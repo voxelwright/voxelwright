@@ -57,7 +57,8 @@ fn a_car_held_against_a_building_works_out_its_columns_once() {
     assert!(contacts >= 5 * substeps, "{contacts} touches in {substeps} substeps");
     // Before, every substep worked out about 1,200 columns again (4,898 an advance of four). Now the first advance
     // works them out, and what is left is five an advance, asked once of the advance rather than of a substep.
-    assert!(first > 500, "the first advance has the building's columns to work out: {first}");
+    // (Some 700 of the first: whole columns are kept too since #2590, and that is 400.)
+    assert!(first > 200, "the first advance has the building's columns to work out: {first}");
     assert!(columns <= 2 * substeps, "{columns} columns worked out over {substeps} substeps after the first advance's {first}");
 }
 

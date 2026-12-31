@@ -390,7 +390,7 @@ await ok('--compare judges an old-format report again from its ring, and says pl
   mkdirSync(withRing); mkdirSync(bare)
   writeFileSync(join(withRing, 'pace-report.json'), JSON.stringify(oldReport)); writeFileSync(join(withRing, 'ring.json'), JSON.stringify(ring))
   writeFileSync(join(bare, 'pace-report.json'), JSON.stringify(oldReport)); writeFileSync(join(dir, 'after.json'), JSON.stringify(analysePace(ring)))
-  const compare = (before) => spawnSync(process.execPath, [fileURLToPath(new URL('../../scripts/frame-pace.mjs', import.meta.url)), '--compare', join(before, 'pace-report.json'), join(dir, 'after.json')], { encoding: 'utf8', timeout: 60_000 })
+  const compare = (before) => spawnSync(process.execPath, [fileURLToPath(new URL('../../scripts/frame-pace.ts', import.meta.url)), '--compare', join(before, 'pace-report.json'), join(dir, 'after.json')], { encoding: 'utf8', timeout: 60_000 })
   const again = compare(withRing)
   assert.equal(again.status, 0, again.stderr)
   assert.match(again.stdout, /old-format report judged again in vsyncs/)

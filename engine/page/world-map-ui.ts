@@ -5,7 +5,7 @@
 //   - Semantic destination detail & service-tag resolver (Garages, DoorSmash, Parks, Landmarks, Hospitals)
 //   - Strict 2-phase mobile bottom-sheet snap physics (1:1 tracking + rubberBand + velocity projection)
 //   - Keyboard-aware visualViewport detection & dynamic DoorSmash shift detection
-import { projectMomentum, rubberBand } from '../kit/src/core/motion.js'
+import { projectMomentum, rubberBand } from '../kit/src/core/motion.ts'
 import type { MapPlace } from './nav-data.ts'
 import type { GpsStop } from './gps.ts'
 import type { SearchIconId } from './map-search.ts'

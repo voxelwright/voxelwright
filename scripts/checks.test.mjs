@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { failureExcerpt } from './checks.mjs'
+import { failureExcerpt } from './checks.ts'
 
 test('failureExcerpt prepends earlier FAIL lines that fell above the tail', () => {
   const lines = [

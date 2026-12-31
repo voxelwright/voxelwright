@@ -46,7 +46,7 @@ const FILLED = 0.5
  * drawn wheel has spokes and dark gaps (the first filled portraits, #584). */
 const ONE_KIND = 0.85
 
-/** A look's cells as kinds (sf/cars.mjs `runsOf`: LEB128 count, palette index). */
+/** A look's cells as kinds (sf/cars.ts `runsOf`: LEB128 count, palette index). */
 function kindsOf(look) {
   const [w, h, d] = look.size, b = Buffer.from(look.runs, 'base64'), out = new Uint16Array(w * h * d)
   let p = 0, i = 0

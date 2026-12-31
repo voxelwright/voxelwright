@@ -992,6 +992,7 @@ impl Bodies {
         self.wake_in_cells(low, top, 2);
         let first = self.next;
         let mut region = self.ground.region(low, size);
+        region.sectors(|x, y, z, region| region.leave_fittings([x, y, z]));
         let (pieces, dust) = support::release(&mut region, None);
         if self.tier == Tier::Phone {
             crate::support::trim_phone_scratch();
@@ -1032,7 +1033,7 @@ impl Bodies {
                 self.tall_far.remove(0);
             }
         }
-        self.tall_far.push(TallFar { low, wait: 0.0, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave: Some((*plane, foot)) });
+        self.queue_tall_far(TallFar { low, wait: 0.0, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave: Some((*plane, foot)) });
     }
 
     /// Lifts off the cut and holds every body over `plane` that was made since `first` (and those of `crossed`), by

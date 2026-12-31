@@ -39,7 +39,15 @@ export function bindWorld(
   for (const fx of windowFx) fx.addEventListener('change', () => { if (fx.checked) page.windowEffect?.set(fx.value as WindowEffect) })
 
   let shownHour = NaN, shownWeather = '', shownWindowFx = '', shownMode: Mode | null | undefined
+  const skyNote = $<HTMLElement>('#esc-pane-world .sky-shared')
+  let shownShared = false
   function syncSky() {
+    // In a shared city the sky is everyone's: the controls still say what it is, and set nothing.
+    if (sky.shared !== shownShared) {
+      shownShared = sky.shared
+      skyNote.hidden = !shownShared
+      for (const el of [hourIn, ...weathers, ...modeKeys]) el.disabled = shownShared
+    }
     if (mode && mode.showing !== shownMode) { shownMode = mode.showing; for (const m of modeKeys) m.checked = m.value === shownMode }
     const h = sky.hour ?? (mode ? OWN_HOUR : UNSET)
     if (!dragging && h !== shownHour && !(h === 0 && hourIn.value === '24')) {

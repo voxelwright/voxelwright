@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { RAIL_HALF_BASE, boxGap, coordinateCablePhases, railPose, withoutSpurs } from '../open-world/street/index.ts'
 
 const SPEED = 42, STEP = 0.25, CYCLE = 60, EVERY = CYCLE * 2
-const HALF_L = 41.5, HALF_W = 12 // actual cable-car model: 8.3 m x 2.4 m (fleet.mjs)
+const HALF_L = 41.5, HALF_W = 12 // actual cable-car model: 8.3 m x 2.4 m (fleet.ts)
 
 function makeLine(pts, seed) {
   const n = pts.length >> 1

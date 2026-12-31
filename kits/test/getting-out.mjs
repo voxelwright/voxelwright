@@ -3,7 +3,7 @@
 // in the frame between the mover's making the body and its saying where that is.
 //
 //   node ../kits/test/getting-out.mjs
-import { createLab, FLAT_STRIP, loadCar, openCore, PAD_Y } from '../../engine/test/lib/drive-lab.mjs'
+import { createLab, FLAT_STRIP, loadCar, openCore, PAD_Y } from '../../engine/test/lib/drive-lab.ts'
 
 const stubElement = () => ({ firstChild: { data: '' }, hidden: false, textContent: '', innerHTML: '', dataset: {}, className: '', style: { setProperty() {}, removeProperty() {} }, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, append() {}, appendChild() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, querySelector: () => stubElement(), querySelectorAll: () => Array.from({ length: 24 }, stubElement), checkVisibility: () => true })
 globalThis.document ??= { documentElement: stubElement(), head: stubElement(), body: stubElement(), createElement: stubElement, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {}, hidden: false }
@@ -187,7 +187,7 @@ for (const fps of [30, 60]) {
     const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
     const sys = living({
       body: () => null, person: () => false, kind: () => 0, wake() {}, hud,
-      input: { ...input, held: (code) => is.held.has(code), push: (layer) => { if (layer.name === 'beside') is.beside = layer.key; if (layer.name !== 'mounted') return () => {}; is.key = layer.key; return () => { is.keptHeld = Boolean(layer.keepHeld) } } },
+      input: { ...input, held: (code) => is.held.has(code), push: (layer) => { if (layer.name === 'beside') is.beside = layer.key; if (layer.name !== 'mounted') return () => {}; is.key = layer.key; is.cameHeld = Boolean(layer.keepHeld); return () => { is.keptHeld = Boolean(layer.keepHeld) } } },
       send: (ask) => {
         if (ask.drive) is.drives.push(ask.drive)
         if (!ask.spawn) return
@@ -206,9 +206,18 @@ for (const fps of [30, 60]) {
       ground: () => 0, made: () => [], pose, seat: true,
     })
     const thing = await sys.spawn(car([0, 0, 0]))
-    sys.mount(thing)
+    sys.mount(thing, hooks.held ? { keepHeld: true } : undefined)
     thing.state = { id: 40, speed: 0, horizontalSpeed: 0, feet: 4, touches: 0, frame: [0, 0, 1], roadPulse: 0 }
     return { is, sys, thing, go: (speed, sideways = 0) => { thing.state.speed = speed; thing.state.horizontalSpeed = Math.hypot(speed, sideways) } }
+  }
+  // #2590: whoever gets in with forward held drives off with it. The seat's own keys and the walker's both let it be, for that time only.
+  for (const held of [true, false]) {
+    const { is, sys } = await wheel({ held }), told = is.ridden.at(-1), came = is.cameHeld
+    sys.mount(null)
+    let mode = null, kept = null
+    const me = person({ send() {}, wake() {}, own: false, kind: () => 0, input: { ...input, push: (layer) => { mode = layer; return () => { kept = Boolean(mode.keepHeld) } } }, hud, pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
+    me.walk(true); me.walk(false, false, undefined, held)
+    check(came === held && told[0] && told[1] === held && is.keptHeld === false && kept === held, `keys held as they get in are ${held ? 'kept' : 'dropped'}`)
   }
   for (const [name, speed, sideways] of [['rolling forward', 60, 0], ['rolling back', -40, 0], ['sliding sideways', 0, 24]]) {
     const { is, sys, thing, go } = await wheel()
@@ -349,7 +358,9 @@ for (const view of ['behind', 'head']) for (const fps of [30, 60]) {
   for (let i = 0; i < fps; i++) { me.frame(1 / fps); const now = [pose.x, pose.y, pose.z]; steps.push(Math.hypot(...now.map((v, a) => v - eye[a]))); eye = now; if (me.back > 0) seen++ }
   const walk = asks.find((a) => a.walk)?.walk, face = walk?.heading ?? 0
   const goes = walk && [Math.cos(face) * walk.go - Math.sin(face) * walk.side, Math.sin(face) * walk.go + Math.cos(face) * walk.side]
-  check(goes && Math.hypot(goes[0] - aside[0], goes[1] - aside[1]) < 0.01, `${view}, ${fps} fps: the run goes round the open door (${goes?.map((v) => v.toFixed(2))})`)
+  // (It is wound up to: from standing it is slow in its first step, and the way is right from there on.)
+  const pace = goes ? Math.hypot(...goes) : 0
+  check(pace > 0.02 && Math.hypot(goes[0] / pace - aside[0], goes[1] / pace - aside[1]) < 0.01, `${view}, ${fps} fps: the run goes round the open door (${goes?.map((v) => v.toFixed(2))})`)
   check(Math.max(...steps) < 3.2 * 0.35, `${view}, ${fps} fps: the eye comes in by ${Math.max(...steps).toFixed(2)} m a frame at the most`)
   if (view === 'head') check(seen > 0 && me.back === 0 && steps.at(-1) < 1e-6, `${view}, ${fps} fps: and it ends in the head`)
 }

@@ -1,23 +1,10 @@
-// Visual style switch (`?style=c`) and decoupled sky/IBL/haze exposure controls (#1042, tracker #1039).
-// Single owner for `?style` query parsing and the decoupled sky/IBL/haze control defaults:
+// Decoupled sky/IBL/haze exposure controls and Plaster & Chrome launch look constants (#1042, #2648).
+// Single owner for the decoupled sky/IBL/haze control defaults:
 //   - visibleSkyGain:   gain on visible sky radiance (`skyBasePhys` + analytic `skyBase` -> water.ts, far.ts)
 //   - reflectedSkyGain: gain on reflected sky radiance (`reflSkyBasePhys` -> split reflections & hero env probe, plus PBR `envSky`)
 //   - skyShGain:        gain on diffuse sky SH irradiance exposure (`evalSkyIrradianceSH`, hero car IBL `skyExposure`)
 //   - aerialGain:       gain on aerial-perspective in-scatter exposure (`sampleAerialPerspective`) and analytic `hazeColour`
 //   - atmoHazeFloor:    lower bound on `atmoHaze` fed into Hillaire `skyLut.update` (day horizon haze floor)
-
-export type VisualStyle = 'default' | 'c'
-
-/** Style C is the launch look. Only `?style=default` selects the previous look (#1435). */
-export function readVisualStyle(search: string): VisualStyle {
-  return new URLSearchParams(search).get('style') === 'default' ? 'default' : 'c'
-}
-
-/** Active visual style for this page or worker, read once at load. */
-export const STYLE: VisualStyle = readVisualStyle(globalThis.location?.search ?? '')
-
-/** True for a normal launch and explicit `?style=c`. */
-export const STYLE_C: boolean = STYLE === 'c'
 
 /** Default linear exposure multiplier applied to Sky-View & Aerial Perspective LUT radiance (#407). */
 export const DEFAULT_SKY_EXPOSURE = 1.12
@@ -65,6 +52,11 @@ export interface SkyControls {
   readonly nightFillChroma: number
   /** Linear RGB of the distance fog at full night (#1117 round 4). Default `[0.07, 0.065, 0.075]`. */
   readonly nightFogTint: readonly [number, number, number]
+  /**
+   * How much of a city's own light (`CITY_GLOW`) stands in the night sky over its roofs: full at the horizon, gone some
+   * twenty degrees up, and gone by day (#2288). Default `0`.
+   */
+  readonly cityGlow: number
   /** 0..1: how far a low fog bank splits into separate banks with open water between them (froxel fog). Default `0`. */
   readonly fogBankBreakup: number
   /** Metres the froxel fog reaches under a low fog bank, so banks lie out by the far shore too (0 = the usual 600 m). Default `0`. */
@@ -79,8 +71,8 @@ export interface SkyControls {
   readonly foliageClean: number
 }
 
-/** Baseline defaults matching pre-#1042 behaviour identically. */
-export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
+/** Physical low-sun / pre-night baseline used as `k=0` in `fadeSkyControls` and `nightW=0` in `march/globals.ts`. */
+export const BASE_SKY_CONTROLS: SkyControls = Object.freeze({
   visibleSkyGain: 1.0,
   reflectedSkyGain: 1.0,
   skyShGain: 1.0,
@@ -100,6 +92,7 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
   nightFillTint: Object.freeze([1, 1, 1]) as readonly [number, number, number],
   nightFillChroma: 0,
   nightFogTint: Object.freeze([0.07, 0.065, 0.075]) as readonly [number, number, number],
+  cityGlow: 0,
   fogBankBreakup: 0,
   fogBankReach: 0,
   fogBankWarm: 0,
@@ -108,18 +101,17 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
   foliageClean: 0,
 })
 
-/** Style C day sky (#1051): deep cobalt zenith, lighter horizon band that stays off white. Values tuned against artbook W-01/C-02. */
-export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
+/** Plaster & Chrome launch sky (#1051, #2648): natural SF clear sky (hue ~240–248°), cool twilight fill, gentler haze. */
+export const SKY_CONTROLS: SkyControls = Object.freeze({
   visibleSkyGain: 0.8,
   reflectedSkyGain: 0.8,
   skyShGain: 1.0,
-  aerialGain: 1.0,
-  atmoHazeFloor: 0.15,
-  // Round 2 (#1440): [0.1, 0.45, 1.4] drew a 24,103,247 sky, the bluest end of the plates (W-01 8,98,240; C-02 35,131,234;
-  // DR-02 56,129,229), and lit every shaded wall with it. This is their middle.
-  rayleighScale: Object.freeze([0.2, 0.56, 1.3]) as readonly [number, number, number],
-  horizonWhiten: 0.4,
-  clearCloudCover: 0.56,
+  aerialGain: 2.0,
+  atmoHazeFloor: 1.3,
+  // Plaster & Chrome (#2648): shift slightly violet [0.42, 0.72, 1.12] toward real SF clear sky (~240-248°).
+  rayleighScale: Object.freeze([0.42, 0.79, 1.10]) as readonly [number, number, number],
+  horizonWhiten: 0.35,
+  clearCloudCover: 0.45,
   fogLowLying: 1,
   reflectedSkyWhiten: 0.4,
   goldenHorizonWarm: 1,
@@ -127,19 +119,21 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   // Night (#1117): cobalt-indigo, never black (W-02, NR-01, NR-02, NR-04); the fill lifts shadowed streets out of crushed black.
   // The fill is the voxel GI's sky, so it lights pale walls as much as the road: at 3.5 the rain night's pale block and canopy
   // read as a lavender daylight wash (round 3). The road and dark paint keep their floor from the night lift instead.
-  nightZenith: Object.freeze([0.008, 0.018, 0.120]) as readonly [number, number, number],
-  nightHorizon: Object.freeze([0.060, 0.050, 0.160]) as readonly [number, number, number],
+  nightZenith: Object.freeze([0.012, 0.030, 0.085]) as readonly [number, number, number],
+  nightHorizon: Object.freeze([0.075, 0.115, 0.215]) as readonly [number, number, number],
   // Round 4 (Ally, Wave 6A): at 2.4 the fill still lit the unlit pale wall (70) above the lamp pool (66) and washed the pale
   // blocks lavender (0.265). The fill is now dimmer and cobalt (the tint, and no grey-out: the 55% grey the surveyed walls
   // put on the fill is what turned pale paint pale lavender and the rain night's mid-tones neutral). The road keeps its
   // floor from the up-facing night lift (march.ts NIGHT_LIFT_UP) and the facades their light from the street glow.
   nightFill: 1.7,
   // A rain night is slate-indigo (CB-03 sky 25, 52, 89), not neutral grey. Lower R keeps B/R >= 2.5 across Ultra, High and Medium.
-  nightOvercast: Object.freeze([0.11, 0.26, 0.68]) as readonly [number, number, number],
-  nightFillTint: Object.freeze([0.8, 0.9, 1.1]) as readonly [number, number, number],
+  nightOvercast: Object.freeze([0.13, 0.25, 0.46]) as readonly [number, number, number],
+  // Plaster & Chrome (#2648): cool sky-matched dusk/night fill (replaces warm pink-leaning [1, 0.95, 0.85]).
+  nightFillTint: Object.freeze([0.90, 0.96, 1.0]) as readonly [number, number, number],
   nightFillChroma: 1,
   // The night fog is indigo, not neutral grey (the rain night's mid-tones read grey: 0.428 neutral against the plates' <= 0.21).
-  nightFogTint: Object.freeze([0.04, 0.06, 0.13]) as readonly [number, number, number],
+  nightFogTint: Object.freeze([0.05, 0.075, 0.125]) as readonly [number, number, number],
+  cityGlow: 0,
   fogBankBreakup: 1,
   fogBankReach: 2200,
   fogBankWarm: 1,
@@ -152,7 +146,7 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
 // on the towers and pearlescent paint against a cool dawn-blue western sky with
 // a warm rose-amber horizon band (balanced Rayleigh R/G so the horizon never shifts green).
 export const BAY_DAWN_SKY: SkyControls = Object.freeze({
-  ...STYLE_C_SKY_CONTROLS,
+  ...SKY_CONTROLS,
   visibleSkyGain: 0.48,
   reflectedSkyGain: 0.62,
   skyShGain: 1.05,
@@ -163,10 +157,15 @@ export const BAY_DAWN_SKY: SkyControls = Object.freeze({
   rayleighScale: Object.freeze([0.75, 0.85, 1.15] as const),
 })
 
-/** Default sky controls for a visual style: `'c'` takes the Style C day sky, 'default' the previous sky. */
-export function defaultSkyControls(style: VisualStyle = STYLE): SkyControls {
-  return style === 'c' ? STYLE_C_SKY_CONTROLS : DEFAULT_SKY_CONTROLS
+/** Default sky controls for the launch look. */
+export function defaultSkyControls(): SkyControls {
+  return SKY_CONTROLS
 }
+
+/** The colour a city's lamps and windows give the sky over it at night (linear RGB, at `cityGlow` 1): rose where it meets the indigo. */
+export const CITY_GLOW = [0.34, 0.155, 0.145] as const
+/** How fast a city's glow (`cityGlow`) falls off with height: by e for each 1/this of the look's rise. */
+export const CITY_GLOW_FALL = 12
 
 /** Sun heights (`rawSun.y`) between which Style C's day sky fades in: none at `lo` (golden hour, C-04's sun is 0.106 high), all of it from `hi` (16:00 is 0.45). Live for sweeps through `engine.style.fadeRange`. */
 export const skyFadeRange = { lo: 0.1, hi: 0.35 }
@@ -224,17 +223,17 @@ export type MutableSkyControls = { -readonly [K in keyof SkyControls]: SkyContro
 
 /** Scratch for `fadeSkyControls`. */
 export function makeSkyControlsScratch(): MutableSkyControls {
-  return { ...DEFAULT_SKY_CONTROLS, rayleighScale: [1, 1, 1], nightZenith: [...DEFAULT_SKY_CONTROLS.nightZenith], nightHorizon: [...DEFAULT_SKY_CONTROLS.nightHorizon], nightOvercast: [...DEFAULT_SKY_CONTROLS.nightOvercast], nightFillTint: [...DEFAULT_SKY_CONTROLS.nightFillTint], nightFogTint: [...DEFAULT_SKY_CONTROLS.nightFogTint] }
+  return { ...BASE_SKY_CONTROLS, rayleighScale: [1, 1, 1], nightZenith: [...BASE_SKY_CONTROLS.nightZenith], nightHorizon: [...BASE_SKY_CONTROLS.nightHorizon], nightOvercast: [...BASE_SKY_CONTROLS.nightOvercast], nightFillTint: [...BASE_SKY_CONTROLS.nightFillTint], nightFogTint: [...BASE_SKY_CONTROLS.nightFogTint] }
 }
 
 /**
- * Style C's sky is a clear-day sky. Fades the hue and haze controls from today's values (`k` = 0) to `controls` (`k` = 1),
+ * The launch day sky is a clear-day sky. Fades the hue and haze controls from `BASE_SKY_CONTROLS` (`k` = 0) to `controls` (`k` = 1),
  * so a low sun (golden hour, C-04) keeps its warm lavender sky instead of the cobalt one. `fogLowLying` and the gains the
- * style does not change stay as set: the low fog bank must hold at dawn. At `k` = 1, or with default controls, the result
+ * style does not change stay as set: the low fog bank must hold at dawn. At `k` = 1, or with baseline controls, the result
  * equals `controls` bit for bit.
  */
 export function fadeSkyControls(controls: SkyControls, k: number, out: MutableSkyControls): MutableSkyControls {
-  const d = DEFAULT_SKY_CONTROLS
+  const d = BASE_SKY_CONTROLS
   const f = k >= 1 ? 1 : k <= 0 ? 0 : k
   const mix = (a: number, b: number): number => (f === 1 ? b : a + (b - a) * f)
   out.visibleSkyGain = mix(d.visibleSkyGain, controls.visibleSkyGain)
@@ -251,6 +250,7 @@ export function fadeSkyControls(controls: SkyControls, k: number, out: MutableSk
   out.dawnHorizonWhiten = controls.dawnHorizonWhiten
   // Night keys apply only at night (march.ts `colours`), so the day fade leaves them as set.
   for (let i = 0; i < 3; i++) { out.nightZenith[i] = controls.nightZenith[i]; out.nightHorizon[i] = controls.nightHorizon[i]; out.nightOvercast[i] = controls.nightOvercast[i]; out.nightFillTint[i] = controls.nightFillTint[i]; out.nightFogTint[i] = controls.nightFogTint[i] }
+  out.cityGlow = controls.cityGlow
   out.nightFill = controls.nightFill
   out.nightFillChroma = controls.nightFillChroma
   out.fogBankBreakup = controls.fogBankBreakup
@@ -296,7 +296,7 @@ export function resolveSkyExposures(
 const finiteNonNeg = (value: number | undefined, fallback: number): number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback
 
-let activeSkyControls: SkyControls = defaultSkyControls(STYLE)
+let activeSkyControls: SkyControls = defaultSkyControls()
 
 /** Current active sky/IBL/haze controls (style defaults plus any live debug overrides). */
 export function getSkyControls(): SkyControls {
@@ -331,26 +331,16 @@ export function setSkyControls(patch: Partial<SkyControls>): SkyControls {
     nightFillTint: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.nightFillTint?.[i], activeSkyControls.nightFillTint[i]))) as unknown as readonly [number, number, number],
     nightFillChroma: Math.min(1, finiteNonNeg(patch.nightFillChroma, activeSkyControls.nightFillChroma)),
     nightFogTint: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.nightFogTint?.[i], activeSkyControls.nightFogTint[i]))) as unknown as readonly [number, number, number],
+    cityGlow: finiteNonNeg(patch.cityGlow, activeSkyControls.cityGlow),
   })
   return activeSkyControls
 }
 
-/** Restore sky/IBL/haze controls to the active style's defaults. */
+/** Restore sky/IBL/haze controls to the launch defaults. */
 export function resetSkyControls(): SkyControls {
-  activeSkyControls = defaultSkyControls(STYLE)
+  activeSkyControls = defaultSkyControls()
   return activeSkyControls
 }
-
-/**
- * Style C walls (#1103): plaster at the mid tones 2 and 3 (what bay.rs gives coloured walls under Style C) is drawn by day
- * at the value of the pale tone 0, so a wall gains colour without losing light. The palette keeps those tones at 0.80
- * (kinds.rs, palette.ts) because every material shares them; tone 0 is 0.93, so in linear light the gain is
- * (0.93 / 0.80)^2.2. Lamps-on (`weather.z`) fades it out exactly as `farDay()` does, so #1117's night is untouched.
- */
-export const STYLE_C_WALL_LIFT = (0.93 / 0.8) ** 2.2
-/** WGSL: the factor a plaster colour `ci` is drawn at under Style C (1 for everything else). Near and far both use it. */
-export const styleCWallWgsl = (stuff: string, ci: string): string =>
-  `select(1.0, 1.0 + ${(STYLE_C_WALL_LIFT - 1).toFixed(5)} * (1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0)), ${stuff} == 9u && ${ci} >= 16u && (${ci} - 16u) % 10u >= 2u && (${ci} - 16u) % 10u <= 3u)`
 
 /** Style C lit windows at full night (#1117): warm panes are deepened to amber and a little brighter; cool (blue-led) panes keep their own. */
 export const WINDOW_AMBER = [1.0, 0.7, 0.38] as const
@@ -363,13 +353,15 @@ export function nightWeight(day: number): number {
 /**
  * Style C street lamps at full night, against today's power. Round 4: at 1.85 the pool on the crossing (Ally, Wave 6A) was
  * 66 against the unlit pale wall's 70 and a cool R/B 0.95, because the road's indigo lift under it outweighed the lamp.
+ * #2591: 3.8 burnt the pools out orange on Clay St. The fill around them is dimmer and less blue now, so 1.7 reads as a lamp.
  */
-export const STREET_LAMP_GAIN = 3.8
+export const STREET_LAMP_GAIN = 1.7
 /**
  * Style C street lamp colour at full night (sodium amber), in place of today's (1, 0.78, 0.48). Under the indigo night lift
  * today's colour left the lamp pool on the crossing a cool grey (R/B 0.98); the plates' lamp pools are warm (NR-01 1.21, NR-02 1.37).
+ * #2591: a paler amber than round 4's (1, 0.5, 0.15), which turned every lit wall and kerb the same orange.
  */
-export const STREET_LAMP_TINT = [1.0, 0.5, 0.15] as const
+export const STREET_LAMP_TINT = [1.0, 0.66, 0.36] as const
 /**
  * Style C street glow at full night (#1117 round 4): the light the lamps, shop fronts and lit windows throw up onto the
  * walls, warm amber (linear RGB, as irradiance beside the night lift), full up to NIGHT_GLOW_FROM_M above the street and
@@ -380,13 +372,19 @@ export const STREET_LAMP_TINT = [1.0, 0.5, 0.15] as const
  * under the cobalt fill sums to the pale lavender-grey the look check fails. It fades out between NIGHT_GLOW_FADE_M[0] and
  * [1] from the eye, before the far model (which has no glow) takes over. The height is taken from the eye, so it slides
  * when the camera rises and is wrong across a hill (an uphill shop front gets none); the night anchors stand on level streets.
+ * #2648: 35% of round 4's (0.70, 0.42, 0.20). It stood in for light nothing gave; lit shop fronts (shop-light.ts), lit panes
+ * in the GI (gi-world.ts) and the lamps now give it where they stand, and the walls between them stay dark.
  */
-export const NIGHT_GLOW = [1.15, 0.69, 0.32] as const
-export const NIGHT_GLOW_FROM_M = 4
-export const NIGHT_GLOW_TO_M = 16
+export const NIGHT_GLOW = [0.245, 0.147, 0.070] as const
+export const NIGHT_GLOW_FROM_M = 1.5
+export const NIGHT_GLOW_TO_M = 10
 export const NIGHT_GLOW_EYE_M = 2
 export const NIGHT_GLOW_PALE = [0.3, 0.5] as const
 export const NIGHT_GLOW_FADE_M = [240, 360] as const
+/** What a storm's sky by night is multiplied by overhead and at the roofs (linear RGB), and how fast one turns into the other as the look rises. */
+export const STORM_SKY_HIGH = [0.85, 1.25, 1.4] as const
+export const STORM_SKY_LOW = [1.4, 2.4, 2.4] as const
+export const STORM_SKY_FALL = 5
 /**
  * Style C rain night on painted walls (#1117 round 5). On the Ally (Wave 6B-1) the rain night's tall red brick wall fell from
  * the lit shop fronts to one flat dark plane above the lamps (upper brick luma 25 against the floor of 32, red paint p90/p10
@@ -403,7 +401,7 @@ export const NIGHT_GLOW_FADE_M = [240, 360] as const
  * and lavender checks fail. The clear night (rain 0) and every daytime frame take none of it.
  */
 export const NIGHT_RAIN_GLOW = 1.2
-export const NIGHT_RAIN_FLOOR = 0.42
+export const NIGHT_RAIN_FLOOR = 0.15
 export const NIGHT_RAIN_SPILL = 2.8
 /**
  * WGSL expression: the street glow's weights (`nightGlowW`) at point `p` of the march, whose cells are `cellsPerM` to the
@@ -413,6 +411,46 @@ export const NIGHT_RAIN_SPILL = 2.8
  */
 export const nightGlowAtWgsl = (p: string, cellsPerM: number, spill = '0.0'): string =>
   `vec2f(1.0 - smoothstep(${NIGHT_GLOW_FROM_M.toFixed(1)}, ${NIGHT_GLOW_TO_M.toFixed(1)}, (${p}.y - g.eye.y) / ${cellsPerM.toFixed(1)} + ${NIGHT_GLOW_EYE_M.toFixed(1)}), ${NIGHT_RAIN_FLOOR.toFixed(2)} + ${NIGHT_RAIN_SPILL.toFixed(2)} * (${spill})) * (1.0 - smoothstep(${(NIGHT_GLOW_FADE_M[0] * cellsPerM).toFixed(1)}, ${(NIGHT_GLOW_FADE_M[1] * cellsPerM).toFixed(1)}, length(${p} - g.eye)))`
+/**
+ * Style C night lift (#1117): ambient added after the GI mix, at full night only (the same weight as colours(): 1 at day 0,
+ * 0 from day 0.35). Where GI is on, the ambient is max(GI, floor), so the sky fill alone left the road between the lamps near
+ * black. It falls off as the paint gets lighter (1 / (1 + NIGHT_LIFT_FALLOFF x albedo luminance squared)): dark paint (the
+ * road, a dark car) keeps most of it and pale walls almost none, so an even lift cannot turn white walls to daylight. A surface that never sets nightAlbedo (the street's mesh car) takes the whole lift.
+ * It is indigo, not grey (green holds the luminance the street floors read, blue carries the tint): an even grey lift made a
+ * clear night read as overcast dusk, with pale walls brighter than the lamp pools.
+ * Round 3: the lift also follows how open the face is to the sky and the street (`giOpenness`, 1 where GI is off), down to
+ * NIGHT_LIFT_SHELTERED of it under an awning, in a bay or a sealed room. An even lift lit the red corner building as
+ * brightly under its awning as on its upper floors, so its bays read flat.
+ * Round 4 (Ally, Wave 6A): the lift is cobalt (less red: on pale paint the red in it read lavender) and follows the face:
+ * NIGHT_LIFT_UP on faces that look up (the road between the lamps keeps its floor while the fill is dimmed), NIGHT_LIFT_WALL
+ * on walls, so the facades' light comes from the street glow (style.ts NIGHT_GLOW, `nightGlowW` set by the march for its
+ * own cells; 0, none, for every other surface) rather than one even wash.
+ * Without the GI (gi=0, the Medium preset) the open sky's fill reached every wall unoccluded: walls 79 and lavender 0.36 on
+ * the Ally. At full night the no-GI ambient keeps NIGHT_NO_GI_SKY of the sky fill, about what the GI gathers on a street; the
+ * cut is in the ambient the GI fades back to, so there is no step where the GI's range ends.
+ * Round 5 (Ally, Wave 6B-1): in rain the glow is stronger on the lower storeys and reaches every storey with a floor and the
+ * lit rooms' spill (`nightGlowW.y`, style.ts NIGHT_RAIN_*), all by the rain amount, so the clear night keeps round 4's values,
+ * and only on red-dominant paint (`nightRed`: brick, red paint; none on concrete, stone or steel), because the amber on a grey
+ * wall under the cobalt lift sums to the near-white the rain night's neutral and lavender checks fail.
+ * Round 6 (#2591): the lift is near neutral and half as strong on a wall. As cobalt it painted every white casing blue and
+ * lit whole streets as evenly as day; the lamps are what draws a wall now.
+ */
+export const NIGHT_LIFT = [0.50, 0.62, 0.86] as const
+/** How fast the lift falls off as the paint gets lighter. */
+export const NIGHT_LIFT_FALLOFF = 40
+/** Its share under an awning, in a bay or in a sealed room. */
+export const NIGHT_LIFT_SHELTERED = 0.3
+/** Its share on a face that looks up, and on a wall. */
+export const NIGHT_LIFT_UP = 0.7
+export const NIGHT_LIFT_WALL = 0.5
+/**
+ * The same light on a wall of strong colour (#2591): near white, and falling off by this share as fast. A painted house
+ * takes the street's light in its own colour; under the pale walls' rule an ochre one kept a sixth of it and went to mud.
+ */
+export const NIGHT_LIFT_PAINT = [0.98, 0.84, 0.76] as const
+export const NIGHT_LIFT_PAINT_FALLOFF = 0.12
+/** What red paint is spared of it: it has the lamps' amber and the rain's glow already. */
+export const NIGHT_LIFT_RED_LESS = 0.45
 /**
  * Style C night fill on a voxel car piece (#1117 round 4): its ambient is the sky fill alone (no GI and no night lift), so
  * dimming the fill for the walls would darken its flank. It takes this share of the march's night lift.

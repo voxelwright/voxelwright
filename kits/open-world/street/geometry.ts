@@ -27,6 +27,8 @@ import {
   GRID_END,
   GRID_HALF_L,
   GRID_HALF_W,
+  SLOT_HALF_L,
+  SLOT_HALF_W,
   GRID_ROW,
   LANE_CELLS,
   RACE_WRECK_CLEAR,
@@ -137,6 +139,7 @@ export function trafficDriverCabin(m: TrafficDriverModel): TrafficDriverCabin | 
     localYaw: Math.atan2(f[0], -f[2]),
     cabinHeight: +Math.max(8, cab.ceilY - cab.floorY).toFixed(2),
     cabinHalfW: cab.halfW,
+    cabinFloorOffset: +(cab.floorY - cab.seat[1]).toFixed(2),
     enclosed: cab.enclosed,
   }
 }
@@ -186,6 +189,12 @@ export function sweptPathNear(
   return near
 }
 
+/** Whether two boxes whose middles lie (`dx`, `dz`) apart cannot touch whichever way they are turned, by the sum of their half sides:
+ * most pairs in a street, and then nobody has to ask how far apart they are. */
+export function boxesApart(dx: number, dz: number, halves: number): boolean {
+  return dx * dx + dz * dz > (halves + 1) * (halves + 1)
+}
+
 /**
  * Returns `true` when stepping a vehicle from `prev` to `next` creates or deepens an oriented-box overlap
  * (`boxGap < -0.5` cells) with another vehicle `other` (#155).
@@ -195,7 +204,8 @@ export function stepDeepensOverlap(
   next: { x: number; z: number; heading: number; halfL: number; halfW: number },
   other: { x: number; z: number; heading: number; halfL: number; halfW: number },
 ): boolean {
-  if (Math.abs(next.x - other.x) > 220 || Math.abs(next.z - other.z) > 220) return false
+  const dx = next.x - other.x, dz = next.z - other.z
+  if (Math.abs(dx) > 220 || Math.abs(dz) > 220 || boxesApart(dx, dz, next.halfL + next.halfW + other.halfL + other.halfW)) return false
   const gapNext = boxGap(
     next.x, next.z, Math.cos(next.heading), Math.sin(next.heading), next.halfL, next.halfW,
     other.x, other.z, Math.cos(other.heading), Math.sin(other.heading), other.halfL, other.halfW,
@@ -209,6 +219,10 @@ export function stepDeepensOverlap(
   return gapNext < gapPrev - 1e-4
 }
 
+/** From this fast on (cells/s) somebody who comes across is reckoned with ahead, over this many seconds, with this much room to either
+ * side (cells). A car that starts over a crossing gathers speed up to `CROSS_PACE`. `TURN_WIDE`: how wide the street is that one turns
+ * across, at `TURN_PACE`. */
+const CROSS_FAST = 60, CROSS_LOOK = 4, CROSS_ROOM = 8, CROSS_PACE = 70, TURN_WIDE = 60, TURN_PACE = 40
 /**
  * Bumper-to-obstacle following/crossing gap (cells) for a traffic vehicle relative to one obstacle,
  * or `Infinity` when clear.
@@ -238,6 +252,69 @@ export function trafficObstacleGap(
   const g = ahead - c.halfL - (Math.abs(dot) * ob.long + Math.abs(ob.hx * c.hz - ob.hz * c.hx) * ob.wide)
   if (Math.abs(dot) < 0.35 && ob.id !== undefined && c.v < 2 && ob.v < 2 && c.id < ob.id && g > -2) return Infinity
   return g
+}
+
+/** Seconds a car takes over `far` cells from `v` on, when it gathers speed up to `pace`. */
+function timeOver(far: number, v: number, gather: number, pace = CROSS_PACE): number {
+  const top = Math.max(v, pace), upTo = (top - v) / gather, driven = ((top + v) / 2) * upTo
+  return far <= driven ? (Math.sqrt(v * v + 2 * gather * far) - v) / gather : upTo + (far - driven) / top
+}
+
+/** Whether `ob` comes down the street so fast that a car which turns across it, `left` cells before the middle of the crossing, would
+ * still be in its lane. */
+export function comesAgainst(
+  c: { x: number; y?: number; z: number; hx: number; hz: number; halfL: number; v: number },
+  ob: { x: number; y?: number; z: number; hx: number; hz: number; long: number; v: number },
+  left: number, gather: number,
+): boolean {
+  if (ob.v < CROSS_FAST || (c.y !== undefined && ob.y !== undefined && Math.abs(c.y - ob.y) > 25)) return false
+  if (c.hx * ob.hx + c.hz * ob.hz > -0.8) return false
+  const dx = ob.x - c.x, dz = ob.z - c.z, off = dx * c.hx + dz * c.hz - left
+  if (Math.abs(dx * c.hz - dz * c.hx) > TURN_WIDE || off + ob.long < -TURN_WIDE) return false
+  const comes = (off - ob.long - TURN_WIDE / 2) / ob.v
+  return comes < CROSS_LOOK && comes < timeOver(left + TURN_WIDE / 2 + c.halfL, c.v, gather, TURN_PACE) + 0.5
+}
+
+/**
+ * How far a car that comes to another's way has to stop short of it (cells from its bumper), or `Infinity` where it may go: `ob` comes
+ * fast across, and both would be there at once. Nobody waits for one who is `CROSS_LOOK` s off or more, who will be past by then, whom
+ * it will be past itself, or for whom it could only stop in the way.
+ */
+export function crossingGap(
+  c: { x: number; y?: number; z: number; hx: number; hz: number; halfL: number; halfW: number; v: number },
+  ob: { x: number; y?: number; z: number; hx: number; hz: number; long: number; wide: number; v: number },
+  brake: number, gather: number,
+): number {
+  if (ob.v < CROSS_FAST || (c.y !== undefined && ob.y !== undefined && Math.abs(c.y - ob.y) > 25)) return Infinity
+  const dot = c.hx * ob.hx + c.hz * ob.hz, sin = c.hx * ob.hz - c.hz * ob.hx
+  if (dot > 0.75 || dot < -0.5) return Infinity
+  // Where the two ways cross: `mine` cells before the car, `theirs` before the other.
+  const dx = ob.x - c.x, dz = ob.z - c.z, mine = (dx * ob.hz - dz * ob.hx) / sin, theirs = (dx * c.hz - dz * c.hx) / sin
+  const across = Math.abs(sin), lean = Math.abs(dot)
+  const myHalf = (ob.wide + CROSS_ROOM + c.halfW * lean) / across + c.halfL, theirHalf = (c.halfW + CROSS_ROOM + ob.wide * lean) / across + ob.long
+  // (Who has crept up closer than the room it likes to leave still waits, as long as it is not in the way yet.)
+  const near = mine - myHalf, bare = near + (CROSS_ROOM - 2) / across, comes = (theirs - theirHalf) / ob.v, gone = (theirs + theirHalf) / ob.v
+  if (bare <= 0 || gone <= 0 || comes > CROSS_LOOK || (c.v * c.v) / (2 * brake) > bare) return Infinity
+  return timeOver(mine + myHalf, c.v, gather) + 0.5 < comes || timeOver(bare, c.v, gather) > gone + 0.3 ? Infinity : Math.max(near, 0.5)
+}
+
+/**
+ * The nearest place where somebody who is inside something can step out of it, or null: eight ways round from the way (`wx`, `wz`),
+ * `far` cells at the most. `at` says of a place whether it is clear, still inside (`in`), or not to be passed (`shut`).
+ */
+export function wayOut(x: number, z: number, wx: number, wz: number, far: number, at: (x: number, z: number) => 'clear' | 'in' | 'shut'): [number, number] | null {
+  const from = Math.atan2(wz, wx)
+  let best: [number, number] | null = null, least = far
+  for (let k = 0; k < 8; k++) {
+    const c = Math.cos(from + k * Math.PI / 4), s = Math.sin(from + k * Math.PI / 4)
+    for (let d = 1; d < least; d++) {
+      const is = at(x + c * d, z + s * d)
+      if (is === 'in') continue
+      if (is === 'clear') { least = d; best = [x + c * d, z + s * d] }
+      break
+    }
+  }
+  return best
 }
 
 /**
@@ -416,7 +493,7 @@ export function along(
 
 /**
  * Half the distance between the two wheel sets of what runs on rails, in cells: a cable car's trucks stand 3.90 m apart
- * and a streetcar's 6.93 m (`wheelbaseMeters`, sculpted-car-manifest.ts). kits/test/rail-corners.mjs holds them together.
+ * and a streetcar's 6.93 m (`wheelbaseMeters`, sculpted-car-manifest.ts). kits/test/rail-corners.ts holds them together.
  */
 export const RAIL_HALF_BASE = { cable: 19.5, tram: 34.7 } as const
 
@@ -558,6 +635,19 @@ export function alignParkedSlot(
   }
   if (bestOneWay && bestDot < -0.9) return { keep: true, yaw: Math.atan2(-fz, -fx) }
   return { keep: true, yaw }
+}
+
+/** From this far over the kerb on (cells) a parked car stands on the pavement; less is a tyre on the kerb's edge. `KERB_STEP`: how far apart the places under it are that are looked at. */
+const OVER_KERB = 4, KERB_STEP = 5
+/** Whether a car of this size, set down here, would reach `OVER_KERB` or more over a kerb with any part of it: `paved` says where pavement is. */
+export function standsOverKerb(paved: (x: number, z: number) => boolean, x: number, z: number, yaw: number, long: number, wide: number): boolean {
+  const hx = Math.cos(yaw), hz = Math.sin(yaw), side = wide / 2 - OVER_KERB, end = long / 2 - OVER_KERB
+  const rows = Math.ceil((2 * side) / KERB_STEP), looks = Math.ceil((2 * end) / KERB_STEP)
+  for (let i = 0; i <= rows; i++) for (let k = 0; k <= looks; k++) {
+    const o = side - (2 * side * i) / rows, a = -end + (2 * end * k) / looks
+    if (paved(Math.round(x + hx * a - hz * o), Math.round(z + hz * a + hx * o))) return true
+  }
+  return false
 }
 
 /** How far a place is from a line of x, z pairs (cells). */
@@ -715,6 +805,21 @@ export function footprintOn(x: number, z: number, heading: number, road: (x: num
   for (const a of [-1, 0, 1]) for (const b of [-1, 1]) {
     const px = x + fx * GRID_HALF_L * a - fz * GRID_HALF_W * b, pz = z + fz * GRID_HALF_L * a + fx * GRID_HALF_W * b
     if (!road(px, pz)) return false
+  }
+  return true
+}
+
+/** Whether a grid car at (x, z) stands clear of every parking slot in `slots`: two boxes, separating axes. */
+export function clearOfSlots(x: number, z: number, heading: number, slots: Iterable<{ x: number; z: number; yaw: number }>): boolean {
+  for (const p of slots) {
+    const dx = p.x - x, dz = p.z - z
+    if (Math.hypot(dx, dz) > 60) continue
+    const c = Math.abs(Math.cos(p.yaw - heading)), s = Math.abs(Math.sin(p.yaw - heading))
+    const past = (t: number, reachL: number, reachW: number) =>
+      Math.abs(dx * Math.cos(t) + dz * Math.sin(t)) > reachL || Math.abs(dz * Math.cos(t) - dx * Math.sin(t)) > reachW
+    const apart = past(heading, GRID_HALF_L + SLOT_HALF_L * c + SLOT_HALF_W * s, GRID_HALF_W + SLOT_HALF_W * c + SLOT_HALF_L * s)
+      || past(p.yaw, SLOT_HALF_L + GRID_HALF_L * c + GRID_HALF_W * s, SLOT_HALF_W + GRID_HALF_W * c + GRID_HALF_L * s)
+    if (!apart) return false
   }
   return true
 }

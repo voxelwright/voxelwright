@@ -12,7 +12,7 @@ import { openSave } from '../../../engine/page/save.ts'
 import { DEFAULTS as DRIVE_TOUCH_DEFAULTS, layout as driveTouchLayout } from '../../../engine/page/drive-touch.ts'
 import { computeMultiStopRoute } from '../../../engine/page/gps.ts'
 import { getInteriorModuleKit } from '../../../engine/page/interior-modules.ts'
-import { storefrontBlueprint, storefrontTheme, synthesizeInteriorBlueprint } from '../../../engine/page/interior-blueprint.ts'
+import { storefrontBlueprint, synthesizeInteriorBlueprint } from '../../../engine/page/interior-blueprint.ts'
 import { buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint, walkInLocalToWorld, walkInWorldToLocal } from '../../../engine/page/walkin-interiors.ts'
 import { computeMobileDriveDock, ROAD_AHEAD } from '../../../engine/page/phone.ts'
 import { arg, has, start } from '../../../engine/test/kit.mjs'
@@ -152,8 +152,8 @@ console.log('3. Modular non-cookie-cutter store & restaurant interiors + 1:1 blu
     const branch = { id: 'branch', brandId, category, name: 'Harbor', x: 33, z: 44 }
     const bp = storefrontBlueprint(branch)
     check(bp.id === `proc:sig:${brandId}` && bp.name === branch.name
-      && bp.signs.some(s => s.title === 'HARBOR') && JSON.stringify(bp.theme) === JSON.stringify(storefrontTheme(branch)),
-      `${category} walk-in uses its signature layout, local sign and matching display palette`)
+      && bp.signs.some(s => s.title === 'HARBOR'),
+      `${category} walk-in uses its signature layout and local sign`)
   }
 
   // Regression gate: no standing NPC inside any solid fixture (e.g. Staff/Chef inside pizza oven),

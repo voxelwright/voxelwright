@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { loadSw } from './sw-fixture.mjs'
+import { loadSw } from './sw-fixture.ts'
 
 test('game service worker leaves Studio navigation and Audio requests to the network', async () => {
   const sw = loadSw({ fetchImpl: () => { throw new Error('Studio must bypass this worker') } })

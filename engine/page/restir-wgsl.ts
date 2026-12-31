@@ -506,7 +506,7 @@ ${occlusionWgsl}
 @group(0) @binding(2) var<storage, read> clusterGrid: array<ClusterCell>;
 @group(0) @binding(3) var<storage, read> clusterIndices: array<u32>;
 @group(0) @binding(4) var<storage, read> lightAlias: array<LightAlias>;
-@group(0) @binding(5) var depthTex: texture_depth_2d;
+@group(0) @binding(5) var depthTex: texture_2d<f32>;
 @group(0) @binding(6) var normalTex: texture_2d<f32>;
 @group(0) @binding(7) var albedoTex: texture_2d<f32>;
 @group(0) @binding(8) var materialTex: texture_2d<f32>;
@@ -532,7 +532,7 @@ fn cs_ris_initial(@builtin(global_invocation_id) gid: vec3u) {
   let px = vec2i(i32(gid.x), i32(gid.y));
   let idx = gid.y * params.sizeU.x + gid.x;
 
-  let rawDepth = textureLoad(depthTex, px, 0);
+  let rawDepth = textureLoad(depthTex, px, 0).x;
   if (rawDepth <= 1e-7) {
     textureStore(geomOut, px, vec4f(0.0, 0.0, 0.0, 0.0));
     textureStore(surfTagOut, px, vec4f(0.0));

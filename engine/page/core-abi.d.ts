@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT BY HAND.
 // Single-source Rust -> TypeScript Wasm ABI contract (#1499).
-// Regenerate with: node engine/core/gen-abi.mjs
+// Regenerate with: node engine/core/gen-abi.ts
 // Verified against compiled core.wasm and Rust sources by: node engine/test/ffi-abi.mjs
 
 /**
@@ -9,6 +9,9 @@
  */
 export interface CoreBrowserExports {
   readonly memory: WebAssembly.Memory
+  // bay/pack.rs
+  bay_bridge_field(x: number, z: number): number
+  bay_bridge_field_words(): number
   // bay/sidewalks.rs
   bay_sidewalk_words(): number
   bay_sidewalks(x: number, z: number): number
@@ -20,9 +23,19 @@ export interface CoreBrowserExports {
   // bay/upper_rooms.rs
   bay_upper_window_at(wx: number, wy: number, wz: number): number
   bay_upper_window_ptr(): number
+  // bay/walk_seams.rs
+  bay_gutter_samples(): number
+  bay_pack_gutters(): number
+  // bay/walk_wells.rs
+  bay_tree_well(x: number, z: number, base: number, radius32: number): bigint
   // bay/wall_planes.rs
   bay_wall_field(x: number, z: number): number
   bay_wall_field_words(): number
+  bay_far_wall_field(x: number, z: number): number
+  bay_far_wall_begin(x: number, z: number): number
+  bay_far_wall_step(budget: number): number
+  bay_far_wall_field_ptr(): number
+  bay_far_wall_field_words(): number
   // crash_field.rs
   crash_field_impacts_room(count: number): number
   crash_field_wheels_room(count: number): number
@@ -35,9 +48,13 @@ export interface CoreBrowserExports {
   acoustics_room_ptr(): number
   acoustics_room_len(): number
   acoustics_probe_room(lx: number, ly: number, lz: number, yaw: number, rays: number, max_dist: number): number
+  acoustics_room_begin(lx: number, ly: number, lz: number, yaw: number, rays: number, max_dist: number): void
+  acoustics_room_step(rays: number): number
   acoustics_path_ptr(): number
   acoustics_path_len(): number
   acoustics_probe_path(sx: number, sy: number, sz: number, lx: number, ly: number, lz: number, max_dist: number): number
+  acoustics_path_begin(sx: number, sy: number, sz: number, lx: number, ly: number, lz: number, max_dist: number): number
+  acoustics_path_step(openings: number): number
   // ffi/ai.rs
   eqs_results_ptr(): number
   // ffi/bodies.rs
@@ -63,6 +80,11 @@ export interface CoreBrowserExports {
   bodies_flush(): number
   bodies_step_stats(): number
   bodies_sector_builds(): number
+  bodies_anomalies_enable(on: number): void
+  bodies_anomalies_count(): number
+  bodies_anomalies_dropped(): number
+  bodies_anomalies_ptr(): number
+  bodies_anomalies_clear(): void
   bodies_words(): number
   bodies_count(): number
   bodies_asleep_unsupported(): number
@@ -84,6 +106,7 @@ export interface CoreBrowserExports {
   world_stops(x: number, y: number, z: number): number
   world_los(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number
   world_clear_way(hx: number, hy: number, hz: number, ox: number, oy: number, oz: number): number
+  world_columns(x: number, y0: number, z: number, dx: number, dz: number, steps: number, lanes: number, gap: number): number
   world_axis_hit(sx: number, sy: number, sz: number, axis: number, step: number, max_cells: number): number
   world_solid_box(ox: number, oy: number, oz: number, step: number, nx: number, ny: number, nz: number): number
   world_under(x: number, y: number, z: number, depth: number): number
@@ -137,6 +160,10 @@ export interface CoreBrowserExports {
   fine_decode_surface_b64(): number
   fine_encode_surface_b64(): number
   fine_coarser(w: number, h: number, d: number, by: number): number
+  // ffi/fold.rs
+  fold_put(words: number): void
+  fold_take(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
+  fold_words(): number
   // ffi/living.rs
   living_spawn(sx: number, sy: number, sz: number, x: number, y: number, z: number, take: number): number
   living_last(): number
@@ -145,7 +172,11 @@ export interface CoreBrowserExports {
   living_mass(id: number, mass: number, cx: number, cy: number, cz: number, ix: number, iy: number, iz: number, front: number): number
   living_slides(id: number, on: number): number
   living_breaks(id: number, on: number): number
+  living_spare(id: number, how: number): number
   living_drive(id: number, go: number, turn: number, rise: number, roll: number, jump: number): number
+  enable_rotorcraft(id: number): number
+  drive_rotorcraft(id: number, collective: number, forward: number, lateral: number, yaw: number): number
+  rotorcraft_telemetry(id: number): number
   living_drive_aux(id: number, boost: number, wetness: number, surface_grip: number): number
   living_repair(id: number): number
   living_puncture_tire(id: number, wheel_idx: number): number
@@ -166,19 +197,31 @@ export interface CoreBrowserExports {
   living_vanish(id: number): number
   living_ways(id: number, fall: number, climb: number): number
   living_ghost(x: number, y: number, z: number, wide: number, tall: number, deep: number): number
+  living_through(ghost: number, body: number): number
   living_kick(id: number, vx: number, vy: number, vz: number): number
+  living_blast(id: number, x: number, y: number, z: number, radius: number): number
   bodies_passing(id: number): number
+  // ffi/mend.rs
+  world_mend_rows(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
+  world_mend_words(): number
+  world_give_back(): void
+  world_bodies_in(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
+  world_burning_in(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
+  world_clear_ruins(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
   // ffi/nav.rs
   nav_dirty_count(): number
   nav_rebake_budget(fx: number, fz: number, max_tiles: number): number
   nav_upkeep(fx: number, fz: number, radius_tiles: number, budget_cells: number): number
   nav_bake_area(fx: number, fz: number, radius_tiles: number, max_tiles: number): number
+  nav_fill(fx: number, fz: number, radius_tiles: number, budget_cells: number): number
   nav_find_path(sx: number, sy: number, sz: number, gx: number, gy: number, gz: number, flags: number): number
   nav_path_ptr(): number
   nav_path_len(): number
   nav_flow_clear(): void
   nav_flow_add_threat(x: number, y: number, z: number, radius: number): void
   nav_flow_build(): number
+  nav_flow_anew(): void
+  nav_flow_step(budget: number): number
   nav_flow_sample(x: number, y: number, z: number): number
   nav_flow_vec_ptr(): number
   crowd_reset(): void
@@ -277,16 +320,29 @@ export interface CoreBrowserExports {
   beams_fire(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, power: number, dt: number): number
   bodies_said(): number
   living_down(id: number, dx: number, dy: number, dz: number, cling: number): number
+  assemble_wrecker(chassis: number, boom: number, ball: number, hinge_x: number, hinge_y: number, hinge_z: number, tip_x: number, tip_y: number, tip_z: number, ball_x: number, ball_y: number, ball_z: number, rope_len: number): number
+  wrecker_last_hinge(): number
+  wrecker_last_rope(): number
+  wrecker_slew(hinge_id: number, command: number): number
+  wrecker_stop(chassis: number, boom: number, ball: number, hinge: number, rope: number): number
+  wrecker_remove(chassis: number, boom: number, ball: number, hinge: number, rope: number, remove_bodies: number): number
+  wrecker_rope_anchors_world(rope_id: number): number
+  wrecker_rope_anchors_ptr(): number
   // ffi/world.rs
   edits_room(words: number): number
   merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number
   merged_words(): number
   core_mem_stat(which: number): number
   fine_cells(on: number): void
+  house_quarters(boxes: number): void
   fine_refused(): number
   make_sector(sx: number, sy: number, sz: number, lod: number): number
   make_finer(sx: number, sy: number, sz: number, fine: number): number
   tree_words(): number
+  world_bedrock_y(): number
+  world_dig_sphere(cx: number, cy: number, cz: number, r: number): number
+  dig_runs_words(): number
+  dig_yield_words(): number
   sector_span(sx: number, sz: number, lod: number): number
   bay_room(bytes: number): number
   bay_cook(strip_wires: number): number
@@ -309,21 +365,41 @@ export interface CoreBrowserExports {
   bay_drop(x0: number, z0: number, gstep: number): number
   bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number
   bay_landmarks(on: number): void
-  bay_style(on: number): void
   bay_furniture_drawn(on: number): void
   bay_furniture(x: number, z: number, size: number): number
   bay_furniture_told(): number
+  bay_trees(x: number, z: number, size: number): number
+  bay_trees_told(): number
+  tree_trunks_drawn(on: number): void
+  fittings_drawn(on: number): void
+  fittings(x: number, z: number, size: number): number
+  fittings_told(): number
+  fittings_text(): number
+  fittings_text_len(): number
   bay_furniture_lockstep(on: number, tile_size: number): void
   bay_furniture_tile_ready(tx: number, tz: number, ready: number): void
   bay_lean_recycle(on: number): void
   bay_trim_lean(): void
   hero_reach(sort: number, which: number): number
   hero_night(sort: number, which: number): number
+  hero_line(sort: number, u: number, which: number): number
+  hero_mark(sort: number, i: number, which: number): number
+  hero_light(sort: number, which: number): number
+  hero_lamp(sort: number, i: number, which: number): number
+  whole_house(i: number, which: number): number
+  whole_house_count(): number
+  whole_house_lot_sig(): bigint
+  houses_near(x: number, z: number, radius: number): number
+  houses_near_ptr(): number
+  whole_house_front(i: number, k: number, which: number): number
   world_set_origin(ox: number, oy: number, oz: number): void
   world_origin_axis(axis: number): number
   world_source_kind(): number
   world_source_caps(): number
   world_landmark_load(): number
+  world_landmark_load_min_step(min_step_dm: number): number
+  world_landmark_min_step(id: number): number
+  world_landmark_evict(id: number): number
   world_landmark_drop(id: number): number
   world_landmark_count(): number
   world_tunnel_load(): number
@@ -333,6 +409,7 @@ export interface CoreBrowserExports {
   town_shop_front(x: number, z: number, shop: number): number
   ground_at(x: number, z: number): number
   feet_at(x: number, z: number): number
+  roof_at(x: number, z: number): number
   surface4_at(x: number, z: number): number
   paving_at(x: number, z: number): number
   top_at(x: number, z: number): number
@@ -420,6 +497,7 @@ export interface CoreOfflineExports {
   sector_top8(cx: number, cz: number, sub: number, below: number): number
   bay_roofs(on: number): void
   bay_roof_kind(pack_idx: number, bldg_idx: number): number
+  bay_roof_section(pack_idx: number, bldg_idx: number, field: number): number
   bay_roof_parapet(pack_idx: number, bldg_idx: number): number
   bay_roof_boxes(pack_idx: number): number
   hero_faces(sort: number, step: number, u: number, y: number, w: number, nu: number, ny: number, nw: number): number
@@ -583,6 +661,7 @@ export type ToldStreamTag =
   | 20 // EDIT_SKIP
   | 21 // WHEELS
   | 22 // SCRAPE
+  | 23 // DRAWN
 
 export interface ToldStreamLayout {
   readonly tag: ToldStreamTag

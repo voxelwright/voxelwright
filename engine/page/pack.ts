@@ -9,6 +9,7 @@
 //   [8+L..]   concatenated raw member payloads
 
 import { LOCAL } from './local.ts'
+import { storedBytes } from './stored-bytes.ts'
 import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
 
@@ -140,9 +141,8 @@ function acquirePack(url: string, pin: boolean, priority?: RequestPriority, hash
     evicted: false,
     pinned: pin,
   }
-  const p = fetchStored(url, { priority }, hash).then(async (r) => {
-    if (!r.ok) return null
-    const buf = await r.arrayBuffer()
+  const p = storedBytes({ url, priority, hash }).then((buf) => {
+    if (!buf) return null
     const bytes = new Uint8Array(buf)
     let map: Map<string, Uint8Array<ArrayBuffer>>
     try {

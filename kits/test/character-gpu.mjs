@@ -5,11 +5,12 @@
 // Chrome with the shipped character packs. Set CHARACTER_BASE to a local revision for GPU timing.
 //
 //   node ../kits/test/character-gpu.mjs
-import { checkCharacters } from '../characters/check.mjs'
+import { checkCharacters } from '../characters/check.ts'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { serve, shotBuffer, start, still } from '../../engine/test/kit.mjs'
+import { mirrorPage } from '../../engine/test/lib/mirror.ts'
 import { parseGlbCharacter, writeCharacterPack } from '../../engine/page/character-format.ts'
 
 /** Builds a self-contained rigged glTF 2.0 `.glb` with a chosen RGB albedo and clips (`Idle`, `Walk`, `Vault Low Cover`). */
@@ -180,7 +181,7 @@ const standOnStreet = async (page) => {
 
 const { browser, city, check, failures, finish, url, page: blank } = await start()
 try {
-  const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0')
+  const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0', { beforeGoto: (p) => mirrorPage(p.context()) })
   const consoleErrors = []
   page.on('console', (m) => {
     if (m.type() !== 'error') return
@@ -194,11 +195,11 @@ try {
   // 1. Zero-cost default before any avatar is loaded + Regression 4 (no auto-vault on voxel figure)
   const init = await page.evaluate(() => ({
     charsNull: globalThis.engine.folk.characters === null,
-    hasVault: globalThis.engine.me.hasVaultAnim,
+    hasVault: !!globalThis.engine.me.takes().vaultStep,
     loaded: globalThis.engine.avatar.status().loadedModels.length,
   }))
   check(init.charsNull && init.loaded === 0, 'zero-cost default: no GPU character renderer allocated before use')
-  check(init.hasVault === false, 'voxel figure has hasVaultAnim === false (Regression 4)')
+  check(init.hasVault === false, 'voxel figure has takes().vaultStep === false (Regression 4)')
 
   const voxelShot = await shotBuffer(page)
 
@@ -207,7 +208,7 @@ try {
   const redInfo = await page.evaluate(async (bytes) => {
     const file = new File([new Uint8Array(bytes)], 'test-hero.chr', { type: 'application/octet-stream' })
     const info = await globalThis.engine.avatar.loadFile(file, { equip: true })
-    return { id: info.id, tris: info.triangles, clips: info.clips, hasVault: globalThis.engine.me.hasVaultAnim }
+    return { id: info.id, tris: info.triangles, clips: info.clips, hasVault: !!globalThis.engine.me.takes().vaultStep }
   }, redChr)
   await waitFrames(page, 6)
   const redStats = await page.evaluate(() => globalThis.engine.avatar.status())
@@ -215,7 +216,7 @@ try {
   const vsVoxel = await countChangedPixels(page, voxelShot, redShot)
   check(redStats.drawnInstances === 1 && redStats.drawnTriangles === 24, `real WebGPU skinned draw ran (${redStats.drawnInstances} inst, ${redStats.drawnTriangles} tris)`)
   check(vsVoxel.changed > 80, `skinned avatar visibly changed rendered RGB pixels vs voxel figure (${vsVoxel.changed} px)`)
-  check(redInfo.hasVault === true, 'hasVaultAnim flips true when equipped avatar includes Vault Low Cover')
+  check(redInfo.hasVault === true, 'takes().vaultStep flips true when equipped avatar includes Vault Low Cover')
 
   // 3. Bug 2 regression: hot-swap the SAME slug ("test-hero") with a bright blue model without page reload
   const blueChr = packSyntheticChr({ color: [0.08, 0.25, 0.98, 1], withVault: false })
@@ -226,7 +227,7 @@ try {
   await waitFrames(page, 6)
   const blueState = await page.evaluate(() => ({
     st: globalThis.engine.avatar.status(),
-    hasVault: globalThis.engine.me.hasVaultAnim,
+    hasVault: !!globalThis.engine.me.takes().vaultStep,
   }))
   const blueShot = await shotBuffer(page)
   const vsRed = await countChangedPixels(page, redShot, blueShot)
@@ -234,7 +235,7 @@ try {
     blueState.st.loadedModels.length === 1 && vsRed.changed > 80 && vsRed.avgDR < -20 && vsRed.avgDB > 20,
     `re-importing same slug replaces GPU model in place (${vsRed.changed} px shifted red->blue: dR=${vsRed.avgDR.toFixed(0)}, dB=${vsRed.avgDB.toFixed(0)}, ${blueState.st.loadedModels.length} model cached)`,
   )
-  check(blueState.hasVault === false, 'hasVaultAnim updates to false when replacement avatar lacks Vault Low Cover')
+  check(blueState.hasVault === false, 'takes().vaultStep updates to false when replacement avatar lacks Vault Low Cover')
 
   // Finish a boot-time download after another character was explicitly equipped.
   // Use the real loader and GPU model so the check catches a stale renderer assignment.
@@ -294,12 +295,12 @@ try {
   }, corruptChr)
   check(corruptResult.rejected && corruptResult.scopeErr === null && corruptResult.drawn === 1, 'corrupt texture upload rejects cleanly without dangling WebGPU error scopes or breaking rendering')
 
-  // 6. Clearing avatar resets hasVaultAnim & stops skinned draws
+  // 6. Clearing avatar resets takes().vaultStep & stops skinned draws
   await page.evaluate(() => globalThis.engine.avatar.clear())
   await waitFrames(page, 4)
   const cleared = await page.evaluate(() => ({
     drawn: globalThis.engine.avatar.status().drawnInstances,
-    hasVault: globalThis.engine.me.hasVaultAnim,
+    hasVault: !!globalThis.engine.me.takes().vaultStep,
   }))
   check(cleared.drawn === 0 && cleared.hasVault === false, 'avatar.clear() restores voxel figure cleanly')
 
@@ -355,6 +356,8 @@ try {
     globalThis.characterTestResidents = people
   }, { slugs, chef })
   await page.waitForFunction(() => globalThis.engine.avatar.status().drawnInstances === 5, null, { timeout: 25_000 })
+  // (The remote player stands there in the default body until their own has come, #2447.)
+  await page.waitForFunction(() => globalThis.engine.folk.characters.avatarFor(globalThis.characterTestResidents[4]) === 'remote-player-test', null, { timeout: 25_000 })
   const assigned = await page.evaluate(() => globalThis.characterTestResidents.map(p => globalThis.engine.folk.characters.avatarFor(p)))
   check([...slugs, chef, 'remote-player-test'].every(slug => loads.filter(x => x === slug).length === 1), `near SF characters load each model once, a remote player's own too (${loads.join(', ')})`)
   // A person the street did not name as a resident still wears a roster skin (#1059), so no one near is voxel.

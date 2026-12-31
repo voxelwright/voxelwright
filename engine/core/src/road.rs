@@ -1,16 +1,18 @@
-//! SF's wearing surface. Voxel rays decide *whether* a road is present and which
-//! deck it belongs to. Only refine a hit on the original asphalt top. Coordinates
+//! SF's wearing surface. Voxel rays decide *whether* a street is present and which
+//! deck it belongs to. Refine only the intact asphalt or pavement course. Coordinates
 //! stay split into integer cells and small offsets all the way to a tyre patch.
 #[cfg(test)]
 use super::state_with_mut;
-use super::{MarkError, Pack, STATE, pick, state_with_ref};
+use super::{MarkError, Pack, STATE, landmarks, pick, state_with_ref};
+use crate::{kinds, tree::Kind, world_source};
 use std::collections::HashMap;
 
 const SIDE: usize = 128;
 // A quarter-metre sample of the local wearing course, 40 m either way.
 // A single additional word advertises an empty area outside detailed blocks.
 const DETAIL: usize = 320;
-const START: usize = 2 + 2 * SIDE * SIDE;
+const AREA: usize = SIDE * SIDE;
+const START: usize = 3 + 2 * AREA;
 // Bound work on the drawing thread separately from the full worker graph.
 // References include every bin a long segment reaches. Raster work counts
 // both repeated strip clipping and the samples inside the clipped spans.
@@ -18,11 +20,20 @@ const FINISH_REFS: usize = 4096;
 const FINISH_WORK: usize = 65536;
 const STEP: i32 = 10; // one metre, the spacing of the bare-earth survey
 const MISSING: f32 = -32768.0;
+// How far off a tie between two cells a landmark's roadway may be and still be either's, in cells: what its cells' own
+// rounding (`landmark_shapes::row`) leaves open. A column missed for it would be a kerb under a wheel.
+const SLACK: f32 = 0.002;
 
-fn knot(packs: &[Pack], x: i32, z: i32) -> f32 {
+fn knot(packs: &[Pack], x: i32, z: i32, upper: bool) -> f32 {
     pick(packs, x, z, 1)
         .filter(|p| p.gstep == STEP)
-        .map_or(MISSING, |p| p.ground_height(x, z) + 1.0)
+        .map_or(MISSING, |p| {
+            if (x - p.gx0) % STEP != 0 || (z - p.gz0) % STEP != 0 {
+                return p.ground_height(x, z) + 1.0;
+            }
+            let index = (z - p.gz0) / STEP * p.gw + (x - p.gx0) / STEP;
+            p.course_sample(index as usize, upper) + 1.
+        })
 }
 
 // The survey rounds elevations to 10 cm. A constant 5% hill therefore
@@ -53,25 +64,64 @@ pub fn field(x: i32, z: i32) -> *const f32 {
         out.resize(START + 1, MISSING);
         out[0] = x0 as f32;
         out[1] = z0 as f32;
-        let (raw, grade) = out[2..START].split_at_mut(SIDE * SIDE);
-        STATE.with(|s| state_with_ref(&s.packs, |packs| {
-            for (j, row) in raw.as_chunks_mut::<SIDE>().0.iter_mut().enumerate() {
-                for (i, val) in row.iter_mut().enumerate() {
-                    *val = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP);
+        let (raw, grade) = out[2..START - 1].split_at_mut(AREA);
+        STATE.with(|s| {
+            state_with_ref(&s.packs, |packs| {
+                for (j, row) in raw.as_chunks_mut::<SIDE>().0.iter_mut().enumerate() {
+                    for (i, val) in row.iter_mut().enumerate() {
+                        *val = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP, false);
+                    }
                 }
-            }
-        }));
-        grade.copy_from_slice(raw);
-        for j in 1..SIDE - 1 {
-            for i in 1..SIDE - 1 {
-                let k = j * SIDE + i;
-                grade[k] = filtered(raw, k, SIDE);
-            }
-        }
+            })
+        });
+        filter_plane(raw, grade);
+        out[START - 1] = 0.;
         out[START] = 0.0;
         STATE.with(|s| state_with_ref(&s.marks, |m| m.lines.field_detail(x0 + 240, z0 + 240, out)));
+        // Narrow split-level medians need the upper street and the
+        // line separating it from the lower one. Most windows have no
+        // such street. The offset stays zero and no extra data moves.
+        STATE.with(|s| {
+            state_with_ref(&s.packs, |packs| {
+                let start = out.len();
+                for p in packs {
+                    for q in &p.walk_back.dividers.samples {
+                        let k = i32::from(q.knot);
+                        let dx = p.gx0 + (k % p.gw) * STEP - x0;
+                        let dz = p.gz0 + (k / p.gw) * STEP - z0;
+                        if (dx as u32) >= SIDE as u32 * STEP as u32
+                            || (dz as u32) >= SIDE as u32 * STEP as u32
+                        {
+                            continue;
+                        }
+                        if out.len() == start {
+                            out[START - 1] = (start - 2) as f32;
+                            out.extend_from_within(2..2 + AREA);
+                            out.resize(start + 3 * AREA, 0.);
+                        }
+                        let i = start + (dz / STEP) as usize * SIDE + (dx / STEP) as usize;
+                        out[i] = p.ground[k as usize] as f32 + f32::from(q.upper) / 32. + 1.;
+                        out[i + 2 * AREA] = f32::from(q.side);
+                    }
+                }
+                if out.len() > start {
+                    let (raw, rest) = out[start..].split_at_mut(AREA);
+                    filter_plane(raw, &mut rest[..AREA]);
+                }
+            })
+        });
         out.as_ptr()
     })
+}
+
+fn filter_plane(raw: &[f32], grade: &mut [f32]) {
+    grade.copy_from_slice(raw);
+    for j in 1..SIDE - 1 {
+        for i in 1..SIDE - 1 {
+            let k = j * SIDE + i;
+            grade[k] = filtered(raw, k, SIDE);
+        }
+    }
 }
 
 // Centred quadratic B-spline. Its nonnegative weights reproduce a plane,
@@ -84,19 +134,115 @@ fn weights(t: f32) -> [f32; 3] {
     ]
 }
 
-/// 'y' is the actual live hit cell. A cut exposing even the next layer
-/// of blacktop, a different deck or an unloaded tile gets no correction.
-pub fn height(cell: [i32; 3], fx: f32, fz: f32) -> Option<f32> {
-    profile(cell, fx, fz).map(|(h, _)| h)
+/// Height and loss of standing water down a grade, off the survey or, where the cell is a landmark's roadway, off that.
+/// `cell` is the actual live hit cell. A cut exposing even the next layer of blacktop, a different deck or an unloaded
+/// tile gets no correction.
+pub fn profile(cell: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+    profile_on(kinds::kind(kinds::ASPHALT, kinds::OWN), cell, fx, fz)
 }
 
-/// Height and loss of standing water down a grade. Differentiate the
-/// same continuous spline used for contact, including between metre knots.
-pub fn profile([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+pub const PAVING: Kind = kinds::kind(kinds::CONCRETE, kinds::grey(5));
+
+// The top of a retaining course is concrete too, but only where
+// the survey confirms both sides and the live tile still owns its top.
+pub const COPING: Kind = kinds::kind(kinds::CONCRETE, kinds::grey(7));
+
+/// Keep the full kind. A sidewalk, a yard, a wall and loose concrete share
+/// a material. The live ray has to meet the original course at the right
+/// height. Feet and tyres use Place coordinates, the survey uses pack cells.
+pub fn profile_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+    if kinds::rubble(laid) || laid & (kinds::CHARGED | kinds::POLISHED) != 0 {
+        return None;
+    }
+    let origin = world_source::origin();
+    let cell = origin.local_to_pack(x, y, z);
+    let (h, runoff) = match kinds::material(laid) {
+        kinds::ASPHALT => surveyed(cell, fx, fz, laid).or_else(|| on_deck(cell, fx, fz)),
+        kinds::CONCRETE => on_deck(cell, fx, fz).or_else(|| surveyed(cell, fx, fz, laid)),
+        kinds::EARTH | kinds::ROCK | kinds::SAND => surveyed(cell, fx, fz, laid),
+        kinds::PLASTER => on_deck(cell, fx, fz),
+        _ => None,
+    }?;
+    Some((h - origin.origin_cells[1] as f32, runoff))
+}
+
+/// How fast water runs off a grade, by its square (a cell a metre is 1).
+fn runoff(grade2: f32) -> f32 {
+    -0.24 * grade2 / (0.36 + grade2)
+}
+
+/// A bridge that is told by its shapes (`landmarks::deck_top_m`) has its cells a step high at a time and its roadway
+/// as smooth as it was built: the page draws that, and a wheel rolls on it. Only the top cell of a column stands for it,
+/// the one whose upper side is nearest its height at the column's middle: where that one is gone, the next is a hole's floor.
+fn on_deck([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+    let (heroes, n) = super::query::heroes_at(x, z, 1);
+    heroes.iter().take(n as usize).flatten().find_map(|(h, u, w)| {
+        let [c, s] = h.along;
+        let top = |u: f32, w: f32| landmarks::deck_top_m(h.sort, u, w).map(|m| h.at[1] as f32 + m * 10.0);
+        top(*u, *w).filter(|mid| (mid - (y + 1) as f32).abs() <= 0.5 + SLACK)?;
+        let (dx, dz) = ((fx - 0.5) * 0.1, (fz - 0.5) * 0.1);
+        let (u, w) = (u + dx * c + dz * s, w + dz * c - dx * s);
+        let here = top(u, w)?;
+        let rise = top(u + 1.0, w).map_or(0.0, |ahead| ahead - here);
+        Some((here, runoff(rise * rise)))
+    })
+}
+
+/// The source height and tangents of the 1 m quad around a
+/// point in the contact stencil. The centre is knot (2, 2).
+#[inline]
+fn walk_quad(raw: &[f32; 25], x: f32, z: f32) -> (f32, [f32; 2]) {
+    let i = usize::from(x < 0.);
+    let j = usize::from(z < 0.);
+    let k = 12 - i - 5 * j;
+    let (a, b, c, d) = (raw[k], raw[k + 1], raw[k + 5], raw[k + 6]);
+    let (u, v) = (x + i as f32, z + j as f32);
+    let mix = |a: f32, b: f32, t| a + (b - a) * t;
+    let base = mix(mix(a, b, u), mix(c, d, u), v);
+    (base, [mix(b - a, d - c, v), mix(c - a, d - b, u)])
+}
+
+// Bound spline overshoot relative to the *continuous* bilinear survey.
+// A cutoff against a rounded voxel height changes by a whole cell when
+// one column rounds differently. The live course has already been checked.
+// Leave ordinary grades untouched and ease from 65 mm to a 95 mm limit.
+// Keep the derivative for runoff in the same units as the metre knots.
+fn limit_walk(raw: &[f32; 25], x: f32, z: f32, h: &mut f32, slope: &mut [f32; 2]) {
+    let (base, tangent) = walk_quad(raw, x, z);
+    let error = *h - base;
+    if error.abs() > 0.65 {
+        let t = ((error.abs() - 0.65) / 0.6).min(1.);
+        *h = base + error.signum() * (0.65 + t * (0.6 - 0.3 * t));
+        for i in 0..2 {
+            slope[i] += (tangent[i] - slope[i]) * t;
+        }
+    }
+}
+
+/// Differentiate the same continuous spline used for contact, including between metre knots.
+pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Option<(f32, f32)> {
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
-        if p.gstep != STEP || p.ground(x, z) != y {
+        if p.gstep != STEP { return None; }
+        let plain = laid & !kinds::FINE;
+        let side = p.upper_side(x, z);
+        let coping = plain == COPING && p.coping(x, z, side);
+        let walk = plain == PAVING || coping;
+        let ground = !walk && kinds::material(plain) != kinds::ASPHALT;
+        let gh = p.ground_height(x, z);
+        let g = (gh + 0.5).floor() as i32;
+        let kerb = if plain == PAVING { p.curb(x, z, gh, g).0 } else { 0 };
+        if g + kerb != y {
             return None;
+        }
+        if (walk || ground) && (p.cell(x, z).is_some_and(|i| p.tread(i)) || super::query::top(x, z) != plain) {
+            return None;
+        }
+        if ground {
+            let (heroes, hero_n) = super::query::heroes_at(x, z, 1);
+            if super::query::tread_ground(&heroes[..hero_n as usize]).is_some() {
+                return None;
+            }
         }
         // A column represents its centre, not the north-west corner.
         let axis = |v: i32, f: f32| {
@@ -110,6 +256,7 @@ pub fn profile([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
         // One extra knot on each side filters the 3x3 fit. Interior
         // patches read five short runs directly out of the metre grid.
         let (x0, z0) = (cx - 2 * STEP, cz - 2 * STEP);
+        let upper = side > 0;
         let mut raw = [0.0; 25];
         if p.holds(x0, z0)
             && p.holds(cx + 2 * STEP, cz + 2 * STEP)
@@ -119,15 +266,27 @@ pub fn profile([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
             let base = ((z0 - p.gz0) / STEP * p.gw + (x0 - p.gx0) / STEP) as usize;
             for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
                 let start = base + j * p.gw as usize;
-                for (v, &y) in row.iter_mut().zip(&p.ground[start..start + 5]) {
-                    *v = y as f32 + 1.0;
+                for (i, v) in row.iter_mut().enumerate() {
+                    *v = p.course_sample(start + i, upper) + 1.0;
                 }
             }
         } else {
             for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
                 for (i, v) in row.iter_mut().enumerate() {
-                    *v = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP);
+                    *v = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP, upper);
                 }
+            }
+        }
+        if walk || ground {
+            // The fitted plane continues *under* a steep bank. A step,
+            // apron or terrace may sit on uncut ground above it. Check
+            // the centre of the actual column, just as roadHit does.
+            // Never clamp the continuous result at a rounding boundary.
+            let (u, v) = ((x - cx) as f32 * 0.1, (z - cz) as f32 * 0.1);
+            let (center, _) = walk_quad(&raw, u, v);
+            let course = if coping { gh } else { gh + 1. };
+            if (center - course).abs() > 0.501 {
+                return None;
             }
         }
         let mut h = 0.0;
@@ -149,9 +308,17 @@ pub fn profile([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
                 slope[1] += a * dz[j] * dy;
             }
         }
+        if walk || ground {
+            limit_walk(&raw, wx[2] - wx[0], wz[2] - wz[0], &mut h, &mut slope);
+            if walk {
+                h += if coping { 1. } else { p.curb_rise(x, z, fx, fz) };
+            }
+        }
         let grade2 = slope[0] * slope[0] + slope[1] * slope[1];
-        let runoff = -0.24 * grade2 / (0.36 + grade2);
-        ((h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff))
+        if ground && grade2 >= 26.0 {
+            return None;
+        }
+        (walk || (h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff(grade2)))
     }))
 }
 
@@ -480,7 +647,8 @@ impl Contact {
     }
 
     pub fn pooling(self, cell: [i32; 3], fx: f32, fz: f32, wet: f32, runoff: f32) -> f32 {
-        puddle(cell, fx, fz, wet, self.finish.retention() + runoff)
+        let [x, y, z] = cell;
+        puddle(world_source::origin().local_to_pack(x, y, z), fx, fz, wet, self.finish.retention() + runoff)
     }
 }
 
@@ -491,10 +659,12 @@ fn band(d: f32, radius: f32) -> f32 {
 
 /// Surveyed top cell before edits, for the support check between wheel hits.
 pub fn original(x: i32, z: i32) -> Option<i32> {
+    let origin = world_source::origin();
+    let [x, _, z] = origin.local_to_pack(x, 0, z);
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
         pick(packs, x, z, 1)
             .filter(|p| p.gstep == STEP)
-            .map(|p| p.ground(x, z))
+            .map(|p| p.ground(x, z) - origin.origin_cells[1])
     }))
 }
 
@@ -600,6 +770,12 @@ pub fn contact(
     mut supported: impl FnMut(i32, i32) -> bool,
 ) -> Contact {
     let mut c = Contact::default();
+    // What is laid in a street is not on a bridge over it.
+    if original(x, z).is_some_and(|street| y > street + 1) {
+        return c;
+    }
+    let origin = world_source::origin();
+    let [x, y, z] = origin.local_to_pack(x, y, z);
     STATE.with(|s| state_with_ref(&s.marks, |m| {
         let count = (travel[0].abs().max(travel[1].abs()) * 1.5)
             .ceil()
@@ -622,7 +798,8 @@ pub fn contact(
                 continue;
             }
             if (checked.0, checked.1) != (cx, cz) {
-                checked = (cx, cz, supported(cx, cz));
+                let [lx, _, lz] = origin.pack_to_local(cx, y, cz);
+                checked = (cx, cz, supported(lx, lz));
             }
             if checked.2 {
                 c.paint += sample.paint * scale;
@@ -836,5 +1013,114 @@ mod tests {
     fn giant_mark_rejected_before_bin_expansion() {
         assert!(Lines::read(&[0, 0, 2000000, 2000000, 1]).is_none());
         assert!(Lines::read(&[i32::MIN, 1, 0, 1, 2]).is_none());
+    }
+
+    #[test]
+    fn lot_standing_height_follows_drawn_surface_and_rejects_cuts_and_steps() {
+        use super::super::{GRASS_HERE, NONE, PAVEMENT, ROAD, STEPS, YARD, ground, load};
+        super::super::clear();
+        let (gw, tw) = (65i32, 128i32);
+        let mut raw: Vec<u8> = Vec::new();
+        for v in [0x3159_4142, 0, 0, 640, 10, gw, 0, 0, 5, tw, 0, 0, 0, 0, 0, 0] {
+            raw.extend(v.to_le_bytes());
+        }
+        // Diagonal 10% x + 10% z slope (14.1% grade, under apply_steep_slope's 19% turf cutoff).
+        for j in 0..gw {
+            for i in 0..gw {
+                raw.extend(((100 + i + j) as i16).to_le_bytes());
+            }
+        }
+        for _ in 0..tw * tw {
+            raw.extend(NONE.to_le_bytes());
+        }
+        // Bands along z (5 cells/sample): road, pavement, yard concrete, earth, grass, steps.
+        for j in 0..tw {
+            let cls = match j {
+                0..20 => ROAD,
+                20..30 => PAVEMENT,
+                30..55 => YARD,
+                55..80 => 3,
+                80..95 => GRASS_HERE,
+                _ => PAVEMENT | STEPS,
+            };
+            raw.extend(std::iter::repeat_n(cls, tw as usize));
+        }
+        raw.extend(std::iter::repeat_n(kinds::grey(8), (tw * tw) as usize));
+        STATE.with(|s| state_with_mut(&s.room, |b| *b = raw));
+        assert_eq!(load(), 1);
+
+        // GPU field knots must agree with standing height on a sloping concrete lot.
+        field(200, 200);
+        let gpu_fit = |x: i32, z: i32, fx: f32, fz: f32| -> f32 {
+            FIELD.with_borrow(|out| {
+                let (x0, z0) = (out[0], out[1]);
+                let p = [(x as f32 + fx - 0.5 - x0) * 0.1, (z as f32 + fz - 0.5 - z0) * 0.1];
+                let i0 = (p[0] + 0.5).floor() as i32;
+                let j0 = (p[1] + 0.5).floor() as i32;
+                let wx = weights(p[0] - i0 as f32);
+                let wz = weights(p[1] - j0 as f32);
+                let mut h = 0.0;
+                for (dj, b) in wz.into_iter().enumerate() {
+                    for (di, a) in wx.into_iter().enumerate() {
+                        let k = 2 + AREA + ((j0 + dj as i32 - 1) as usize * SIDE + (i0 + di as i32 - 1) as usize);
+                        h += a * b * out[k];
+                    }
+                }
+                h
+            })
+        };
+
+        let yard_kind = kinds::kind(kinds::CONCRETE, kinds::grey(8));
+        for x in 120..220 {
+            let z = 190; // j = 38: YARD band, well behind pavement
+            let y = ground(x, z);
+            let (fx, fz) = (0.7, 0.25);
+            let (h, runoff) = profile_on(yard_kind, [x, y, z], fx, fz).expect("yard lot smoothed");
+            let drawn = gpu_fit(x, z, fx, fz);
+            let plane = 101.0 + (x as f32 + fx - 0.5) * 0.1 + (z as f32 + fz - 0.5) * 0.1;
+            assert!((h - drawn).abs() < 0.001, "x={x}: stand={h} drawn={drawn}");
+            assert!((h - plane).abs() < 0.001, "x={x}: stand={h} plane={plane}");
+            assert!(runoff < 0.0, "sloped yard should have runoff");
+
+            // Dug hole and raised block are untouched.
+            assert!(profile_on(yard_kind, [x, y - 1, z], fx, fz).is_none(), "dug hole");
+            assert!(profile_on(yard_kind, [x, y + 1, z], fx, fz).is_none(), "built block");
+            // Edited or non-surveyed materials on the same cell are untouched.
+            for wrong in [
+                yard_kind | kinds::RUBBLE,
+                yard_kind | kinds::POLISHED,
+                yard_kind | kinds::CHARGED,
+                PAVING,
+                kinds::kind(kinds::WOOD, kinds::OWN),
+            ] {
+                assert!(profile_on(wrong, [x, y, z], fx, fz).is_none(), "wrong kind {wrong}");
+            }
+        }
+
+        // Earth lots follow the same surveyed fit; grass and steps stay raw.
+        for (z, laid, expect) in [
+            (320, kinds::kind(kinds::EARTH, kinds::OWN), true),
+            (430, kinds::kind(kinds::GRASS, kinds::OWN), false),
+            (510, PAVING, false),
+        ] {
+            let x = 180;
+            let y = ground(x, z);
+            let res = profile_on(laid, [x, y, z], 0.5, 0.5);
+            assert_eq!(res.is_some(), expect, "z={z} laid={laid}");
+            if let Some((h, _)) = res {
+                assert!((h - gpu_fit(x, z, 0.5, 0.5)).abs() < 0.001);
+            }
+        }
+
+        // Origin shift keeps standing height aligned in local coordinates.
+        let (x, z) = (180, 190);
+        let y = ground(x, z);
+        let base = profile_on(yard_kind, [x, y, z], 0.3, 0.8).unwrap().0;
+        world_source::set_origin(64, 32, 128);
+        let moved = profile_on(yard_kind, [x - 64, y - 32, z - 128], 0.3, 0.8);
+        world_source::set_origin(0, 0, 0);
+        assert_eq!(moved.unwrap().0 + 32.0, base);
+
+        super::super::clear();
     }
 }

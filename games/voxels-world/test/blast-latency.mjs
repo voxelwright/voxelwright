@@ -64,7 +64,7 @@ function makeRecorder() {
   })
 }
 
-async function withBridge({ paged = false, onWorkerPost } = {}, fn) {
+async function withBridge({ paged = false, onWorkerPost, onBlasted = () => {}, onBlast = () => {}, rubble = null } = {}, fn) {
   const was = {
     Worker: globalThis.Worker,
     location: globalThis.location,
@@ -173,7 +173,7 @@ async function withBridge({ paged = false, onWorkerPost } = {}, fn) {
       loseShadow: noop,
       getCleave: () => null,
       getRewind: () => null,
-      getRubble: () => null,
+      getRubble: () => rubble,
       getPillars: () => null,
       getEars: () => null,
       getStreetLife: () => null,
@@ -182,7 +182,7 @@ async function withBridge({ paged = false, onWorkerPost } = {}, fn) {
       getThrown: () => [],
       getKnockByVehicle: () => noop,
       getTelemetry: () => rec,
-      blasted: noop,
+      blasted: onBlasted,
       shots: () => ({ heard: noop }),
       createToldScratch,
       extrapolatePose: () => false,
@@ -194,7 +194,7 @@ async function withBridge({ paged = false, onWorkerPost } = {}, fn) {
       rows: noop,
       splitWideRemovals: () => [],
       strikePedestrians: noop,
-      onBlast: noop,
+      onBlast,
       onRoadContact: noop,
       onCollision: noop,
     })
@@ -364,5 +364,41 @@ test('direct strike without fireball and zero-body blast record cleanly; reset c
       data: { age: bridge.moverAge, words: bornWords(401, 27), ms: 1, bodies: 1, tried: 2, released: true, burning: 0, flowing: false },
     })
     assert.equal(latencyEvents(rec).length, 1, 'reset cleared pending blast latency')
+  })
+})
+
+test('a paged blast whose crater waits behind debris is shown within 100 ms, once (#2443)', async () => {
+  const shown = [], flashes = [], laid = []
+  await withBridge({
+    paged: true,
+    rubble: { floors: () => [], applyFloor: (tile) => laid.push(tile) },
+    onBlasted: (at, _radius, _colour, prepared) => shown.push({ x: at[0], prepared: !!prepared, t: performance.now() }),
+    onBlast: (at) => flashes.push(at[0]),
+  }, async ({ bridge, rec, asks, pendingPagedEdits }) => {
+    const reply = { rooms: [], far: [], impact: { kind: 8, floor: new Float32Array(4096) } }
+    const from = performance.now()
+    for (let i = 0; i < 8; i++) bridge.strike([i, 100, -100], 12, true)
+    // The first crater comes at once: the worker's samples are used.
+    pendingPagedEdits.shift().hooks.receive(reply)
+    assert.deepEqual(shown.map((s) => [s.x, s.prepared]), [[0, true]])
+    // The other seven are stuck. Nothing answers them.
+    await new Promise((r) => setTimeout(r, 200))
+    assert.deepEqual(shown.map((s) => s.x), [0, 1, 2, 3, 4, 5, 6, 7], 'a blast waited for its crater to be seen')
+    assert.ok(shown.at(-1).t - from < 200)
+    assert.deepEqual(flashes, [0, 1, 2, 3, 4, 5, 6, 7])
+    assert.equal(asks.filter((a) => a.blast).length, 1, 'the mover breaks things only once the crater is in the world')
+    // Late craters still reach the mover, and are not shown again.
+    for (const { hooks } of pendingPagedEdits.splice(0)) hooks.receive(reply)
+    assert.equal(asks.filter((a) => a.blast).length, 8)
+    assert.equal(shown.length, 8)
+    assert.equal(flashes.length, 8)
+    // Their rubble was laid before the crater was there: it gets the crater's floor late.
+    assert.deepEqual(laid.map(({ x, z, from }) => [x, z, from]), [1, 2, 3, 4, 5, 6, 7].map((i) => [i - 128, -228, 108]))
+    // A refused crater is never shown late.
+    bridge.strike([9, 100, -100], 12, true)
+    pendingPagedEdits.shift().hooks.receive({ ...reply, refused: true })
+    await new Promise((r) => setTimeout(r, 150))
+    assert.equal(shown.length, 8)
+    assert.ok(rec)
   })
 })

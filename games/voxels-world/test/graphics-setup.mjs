@@ -81,6 +81,17 @@ ok('live core rollback disables road queries and the next upgrade restores them'
   }
 })
 
+ok('a rollback to a core that knows no roofs stands things on the ground of its own city', () => {
+  const old = { feet_at: (x, z) => x + z }, current = { feet_at: (x, z) => x + z, roof_at: (x, z) => x * z }
+  for (const first of [current, old]) {
+    const { core, swapInner } = createCoreHandle(first), { roof_at } = core
+    swapInner(old)
+    assert.deepEqual([core.roof_at(3, 5), roof_at(3, 5)], [8, 8])
+    swapInner(current)
+    assert.deepEqual([core.roof_at(3, 5), roof_at(3, 5)], [15, 15])
+  }
+})
+
 /** A simulated page at 165 Hz with configurable hardware auto-detect tier. */
 const page = (first = 'high', hwTier = 'high', defaultRate) => {
   const blur = []
@@ -1181,6 +1192,7 @@ ok('#1797 phone pacing: streaming takeBudget cap, phone high LOCAL_OCCLUDE=0, an
         turnBurstActive: false,
         hasFrustum: false,
         paged: null,
+        road: new Map(),
         isNearL0Ring: () => true,
         columnInFrustum: () => true,
         protectedColumn: () => true,
@@ -1272,6 +1284,22 @@ ok('#1797 phone pacing: streaming takeBudget cap, phone high LOCAL_OCCLUDE=0, an
   assert.equal(windowed.overlays, null, 'a second march is not an overlay sample')
   assert.equal(windowed.totalGpuMs, windowed.marchSpan, 'second march counted once')
   assert.equal(windowed.totalGpuMs, gpuTimes.computeTotalGpuMs())
+  // Light and fog carried from the frame before were not timed (#2590): what they were measured at stays, and the words left by another phase are not theirs.
+  Object.assign(gpuTimes.sample, { froxelFogRan: true, giRan: true })
+  words[16] = 0n; words[17] = 1_000_000n
+  gpuTimes.readbackOptions.onWords(words)
+  assert.equal(gpuTimes.froxelFogMs, 1)
+  Object.assign(gpuTimes.sample, { fogCarried: true, froxelFogRan: false })
+  gpuTimes.readbackOptions.onWords(words)
+  assert.equal(gpuTimes.froxelFogMs, 1, 'carried fog keeps its time')
+  gpuTimes.sample.fogCarried = false
+  for (const phase of [1, 2]) {
+    Object.assign(gpuTimes.sample, { phase, giCarried: true })
+    sceneRenderer.giMs = sceneRenderer.giCascadeMs = 3
+    gpuTimes.readbackOptions.onWords(words)
+    assert.deepEqual([sceneRenderer.giMs, sceneRenderer.giCascadeMs], [3, 3], `carried light in phase ${phase} keeps its time`)
+  }
+  Object.assign(gpuTimes.sample, { phase: 0, giCarried: false })
   // Now switch to min where gtaoRan=false: stale gtaoMs must reset to 0 immediately.
   gpuTimes.sample.gtaoRan = false
   gpuTimes.readbackOptions.onWords(words)

@@ -2,11 +2,11 @@
 // assets-only `zahynailo` Worker (deploy/cloudflare.config.ts), which serves site/dist; nothing deploys this.
 // Docs: https://developers.cloudflare.com/cf/projects/cloudflare-config/index.md
 import { bindings, defineConfig } from "cf/config";
-import site from "./site.config.mjs";
-import { PAGE_ROUTE_PATTERNS } from "./lib/paths.mjs";
+import site from "./site.config.ts";
+import { PAGE_ROUTE_PATTERNS } from "./lib/paths.ts";
 
 export default defineConfig(({ mode }) => {
-  // The one switch is `negotiateMarkdown` in site.config.mjs. Dev (`--mode development`)
+  // The one switch is `negotiateMarkdown` in site.config.ts. Dev (`--mode development`)
   // always negotiates so the behaviour can be tried locally.
   const negotiate = site.negotiateMarkdown || mode === "development";
 
@@ -22,7 +22,7 @@ export default defineConfig(({ mode }) => {
         ...(negotiate ? { runWorkerFirst: PAGE_ROUTE_PATTERNS } : {}),
       },
       // With negotiation off the deploy is assets-only: no Worker code runs at all.
-      ...(negotiate ? { entrypoint: "./src/worker.mjs", env: { ASSETS: bindings.assets() } } : {}),
+      ...(negotiate ? { entrypoint: "./src/worker.ts", env: { ASSETS: bindings.assets() } } : {}),
     },
   };
 });

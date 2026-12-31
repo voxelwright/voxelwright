@@ -5,18 +5,18 @@
 // and `cockpit.ts` — both in CI-safe CPU/Wasm mode and real Dawn WebGPU mode (`--gpu`).
 //
 //   node engine/test/sculpted-car-integration.mjs
-//   node engine/heavy.mjs gpu -- node engine/test/sculpted-car-integration.mjs --gpu
+//   node engine/heavy.ts gpu -- node engine/test/sculpted-car-integration.mjs --gpu
 
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
+import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import { buildCrashField, VehicleDeformation } from '../page/crash-field.ts'
 import { useFineCore } from '../page/fine-core.ts'
-import { FINE_LOOK_PER, HERO_ALL_PARTS } from '../page/hero-limits.mjs'
+import { FINE_LOOK_PER, HERO_ALL_PARTS } from '../page/hero-limits.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
 import {
   decodeSculptedGlb,
@@ -45,9 +45,9 @@ import {
 import {
   emitGlassShatterShards,
   evaluateVehicleGlassDamage,
-  extractSculptedPaneGeometry,
   syncCockpitWindshieldDamage,
 } from '../page/vehicle-damage-glass.ts'
+import { extractSculptedPaneGeometry } from '../page/sculpted-car-measure.ts'
 import {
   computeSculptedHiddenMask,
   glbMetersToCrashFineCell,
@@ -73,7 +73,7 @@ import {
   verifyCabinCoherence,
 } from '../page/vehicle-damage-understructure.ts'
 import { VEHICLE_DAMAGE_SPEC, VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from '../page/vehicle-damage-wgsl.ts'
-import { createLab, DT, loadCar, openCore, PAD_Y, rotate, WIDE_PAD } from './lib/drive-lab.mjs'
+import { createLab, DT, loadCar, openCore, PAD_Y, rotate, WIDE_PAD } from './lib/drive-lab.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const ok = (msg) => console.log(`  ok   ${msg}`)
@@ -418,6 +418,7 @@ function makeMockGpu() {
 {
   const checkedModules = [
     'engine/page/sculpted-car-decode.ts',
+    'engine/page/sculpted-car-measure.ts',
     'engine/page/sculpted-car-rig.ts',
     'engine/page/sculpted-car-runtime.ts',
     'engine/page/vehicle-damage-wgsl.ts',
@@ -980,9 +981,10 @@ try {
 
   // Real core.wasm lateral wheel shear-off (M6): slam FR wheel into a rigid wheel-height bollard to shear off a REAL
   // detached wheel rigid body (`detached_wheels === 1 << 1`) and track it through moving -> lying -> repair -> despawn!
+  // (0.6 m high, under the car's middle: what stands as high as that pushes the whole side and not the wheel, #2677.)
   const shearLab = createLab(wasmModule, [
     ...WIDE_PAD,
-    [620 + 35, 620 + 43, PAD_Y, PAD_Y + 9, POLE_Z + 22, POLE_Z + 28, 2],
+    [620 + 35, 620 + 43, PAD_Y, PAD_Y + 6, POLE_Z + 22, POLE_Z + 28, 2],
   ])
   const shearId = shearLab.spawn(VALOR_CAR, [620, PAD_Y + 4, POLE_Z])
   shearLab.settle(shearId, 0.5)

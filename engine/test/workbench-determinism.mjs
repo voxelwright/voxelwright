@@ -11,10 +11,10 @@
 import assert from 'node:assert/strict'
 import { createAssetWorkbench } from '../page/workbench.ts'
 import { SEAT_FOV, STROBE_PHASES, lookAtCamera, presetCamera, sameCamera, strobeLights, strobeMask, strobePhase, tiltAngle } from '../page/workbench-camera.ts'
-import { capturePinProblems } from '../sf/capture-pins.mjs'
-import { comparePoses } from '../sf/pose-diff.mjs'
-import { lightsSpec } from '../sf/gates/night-shots.mjs'
-import { resolveWorkbenchSuite } from '../sf/workbench-suites.mjs'
+import { capturePinProblems } from '../sf/capture-pins.ts'
+import { comparePoses } from '../sf/pose-diff.ts'
+import { lightsSpec } from '../sf/gates/night-shots.ts'
+import { resolveWorkbenchSuite } from '../sf/workbench-suites.ts'
 
 let passed = 0
 const test = async (name, fn) => { await fn(); passed++; console.log(`ok - ${name}`) }

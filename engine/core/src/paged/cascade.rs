@@ -1,17 +1,17 @@
 //! Conservative 2x2x2 occupancy and deterministic Kind filtering. One parent
 //! brick lies entirely inside one child sector, including at negative seams.
 use super::{
-    Change, Error, FastMap, Key, Resident, Store,
+    Arena, Change, Error, FastMap, Key, Resident, Sector, Store,
     codec::*,
-    mutation::{Image, Layer, Retention, index},
-    sector,
+    mutation::{Image, Layer, Retention, read_cold_brick},
+    sector, surface,
 };
 use crate::{
     kinds::FINE,
-    tree::{Kind, most},
+    tree::{Kind, UNIFORM, most},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Dirty(pub [u64; 64]);
 impl Default for Dirty {
     fn default() -> Self {
@@ -94,6 +94,7 @@ fn child_bricks(id: usize) -> impl Iterator<Item = usize> {
 
 // A child spans 2x2x2 macros. Visit all eight together even though their
 // directory indices interleave with the other seven children.
+#[cfg(test)]
 fn child_macros() -> impl Iterator<Item = usize> {
     (0..64).map(|i| {
         let spread = |n: usize| (n & 1) | ((n & 2) << 1) | ((n & 4) << 2);
@@ -110,6 +111,112 @@ struct Rebuild {
 
 thread_local! {
     static REBUILD: std::cell::RefCell<Rebuild> = Default::default();
+    static PRE_FILTERED_ATTRS: std::cell::RefCell<FastMap<(Key, usize), [u32; 64]>> = Default::default();
+}
+
+/// Temporarily exposes sparse authored attrs computed alongside `cold_l1` to `Store::propagate`
+/// without bloating untinted `cold_l1` entries or retaining allocations across intents.
+pub(super) fn with_prefiltered_attrs<R>(
+    attrs: FastMap<(Key, usize), [u32; 64]>,
+    f: impl FnOnce() -> R,
+) -> R {
+    if attrs.is_empty() {
+        return f();
+    }
+    struct Reset(FastMap<(Key, usize), [u32; 64]>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PRE_FILTERED_ATTRS.with_borrow_mut(|slot| {
+                *slot = std::mem::take(&mut self.0);
+            });
+        }
+    }
+    let prev = PRE_FILTERED_ATTRS.with_borrow_mut(|slot| std::mem::replace(slot, attrs));
+    let _guard = Reset(prev);
+    f()
+}
+
+/// Decodes a resident brick's cells and optional authored `SurfaceAttr`s in one directory lookup
+/// without allocating fine subcell blocks. Returns `attrs = None` for all untinted/default bricks.
+pub(super) fn read_sector_brick(sector: Sector, arena: &Arena, id: usize) -> ([Kind; 64], Option<[u32; 64]>) {
+    if sector.root & UNIFORM != 0 {
+        return ([sector.root as Kind; 64], None);
+    }
+    let ptr = sector.address(arena, id);
+    let mut cells = [0; 64];
+    if ptr == 0 {
+        return (cells, None);
+    }
+    let b = arena.read(ptr);
+    let occ = mask(b);
+    let attr = b[2] & OFFSET;
+    let extras = (b[5] & 0x03ff_ffff) << 2;
+    if attr == 0 && extras == 0 {
+        let k = b[3] as Kind;
+        for bit in bits(occ) {
+            cells[bit] = k;
+        }
+        let a = b[4];
+        if a != surface::surface(k) {
+            let mut attrs = [0u32; 64];
+            for bit in bits(occ) {
+                attrs[bit] = a;
+            }
+            return (cells, Some(attrs));
+        }
+        return (cells, None);
+    }
+    let mode = b[2] >> 28;
+    let block = if attr == 0 { &[] } else { arena.read(attr) };
+    let side = if extras == 0 { &[] } else { arena.read(extras) };
+    let special_mask = if extras == 0 { 0 } else { mask(side) };
+    let mut attrs = [0u32; 64];
+    let mut custom = false;
+    let mut rank = 2;
+    for bit in bits(occ) {
+        let a = surface::read(mode, b[4], block, bit);
+        attrs[bit] = a;
+        let mut k = surface::kind(a);
+        if special_mask & (1 << bit) != 0 {
+            k = add_side(k, side[rank]);
+            rank += 1;
+        }
+        cells[bit] = k;
+        custom |= a != surface::surface(k);
+    }
+    (cells, custom.then_some(attrs))
+}
+
+/// Majority `SurfaceAttr` among child lanes matching `winner`, tie-breaking in lane order (matching `tree::most`).
+fn winning_attr(occupied: &[Kind], occ_attrs: &[u32], winner: Kind, default_a: u32) -> u32 {
+    let mut uniq = [(0u32, 0u8); 8];
+    let mut ulen = 0usize;
+    for (&k, &raw_a) in occupied.iter().zip(occ_attrs) {
+        if k != winner {
+            continue;
+        }
+        let a = if raw_a != 0 { raw_a } else { default_a };
+        let mut found = false;
+        for slot in &mut uniq[..ulen] {
+            if slot.0 == a {
+                slot.1 += 1;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            uniq[ulen] = (a, 1);
+            ulen += 1;
+        }
+    }
+    let (mut best, mut best_n) = (default_a, 0u8);
+    for &(a, cnt) in &uniq[..ulen] {
+        if cnt > best_n {
+            best = a;
+            best_n = cnt;
+        }
+    }
+    best
 }
 
 impl Store {
@@ -125,7 +232,7 @@ impl Store {
             }
         }
         if key.level >= 2 && key.level < self.filter_to {
-            if let Some(image) = self.overlay.sectors.get_mut(&key).and_then(|b| b.get_mut(&id)) {
+            if let Some(image) = self.overlay.sectors.get_mut(&key).and_then(|b| b.images.get_mut(&id)) {
                 image.retention = Retention::Restore;
             }
         } else {
@@ -135,7 +242,7 @@ impl Store {
 
     fn forget_overlay(&mut self, key: Key, id: usize) {
         let Some(blocks) = self.overlay.sectors.get_mut(&key) else { return };
-        if blocks.remove(&id).is_none() {
+        if !blocks.remove(id) {
             return;
         }
         if key.level == 0 {
@@ -148,6 +255,9 @@ impl Store {
             self.overlay.sectors.remove(&key);
             self.overlay.live = !self.overlay.sectors.is_empty();
         }
+        if key.level == 0 {
+            self.invalidate_floor_log();
+        }
         if !keep && key.level < self.filter_to {
             self.release_overlay(key.parent(), parent_id);
         }
@@ -157,29 +267,60 @@ impl Store {
         changes.iter().find(|c| c.key == key).map(|c| &c.resident).or_else(|| self.active.get(&key))
     }
 
-    pub(super) fn filter(id: usize, read: impl Fn(usize) -> [Kind; 64]) -> [Kind; 64] {
+    pub(super) fn filter(
+        id: usize,
+        read: impl Fn(usize) -> ([Kind; 64], Option<[u32; 64]>),
+    ) -> ([Kind; 64], Option<[u32; 64]>) {
         let mut cells = [0; 64];
+        let mut attrs = [0u32; 64];
+        let mut custom = false;
         // Each child brick contributes eight parent cells. Decode its
         // directory once, preserving lane order for ties in most().
         const STARTS: [usize; 8] = [0, 2, 8, 10, 32, 34, 40, 42];
         for (brick, base) in child_bricks(id).zip(STARTS) {
-            let source = read(brick);
+            let (source, src_attrs) = read(brick);
             for first in STARTS {
-                let mut occupied = [0; 8];
+                let mut occupied = [0 as Kind; 8];
+                let mut occ_attrs = [0u32; 8];
                 let mut n = 0;
                 for bit in [0, 1, 4, 5, 16, 17, 20, 21] {
-                    let k = source[first + bit] & !FINE;
+                    let idx = first + bit;
+                    let k = source[idx] & !FINE;
                     if k != 0 {
                         occupied[n] = k;
+                        if let Some(a) = &src_attrs {
+                            occ_attrs[n] = a[idx];
+                        }
                         n += 1;
                     }
                 }
                 if n != 0 {
-                    cells[base + first / 2] = most(&occupied[..n]);
+                    let out = base + first / 2;
+                    let winner = most(&occupied[..n]);
+                    cells[out] = winner;
+                    if src_attrs.is_some() {
+                        let default_a = surface::surface(winner);
+                        let a = winning_attr(&occupied[..n], &occ_attrs[..n], winner, default_a);
+                        if a != default_a {
+                            if !custom {
+                                for (prev, &pk) in cells.iter().enumerate() {
+                                    if pk != 0 && prev != out {
+                                        attrs[prev] = surface::surface(pk);
+                                    }
+                                }
+                                custom = true;
+                            }
+                            attrs[out] = a;
+                        } else if custom {
+                            attrs[out] = default_a;
+                        }
+                    } else if custom {
+                        attrs[out] = surface::surface(winner);
+                    }
                 }
             }
         }
-        cells
+        (cells, custom.then_some(attrs))
     }
 
     fn rebuild(
@@ -190,7 +331,11 @@ impl Store {
         dirty: Dirty,
         pre_filtered: &FastMap<(Key, usize), [Kind; 64]>,
     ) -> Result<usize, Error> {
-        REBUILD.with_borrow_mut(|work| self.rebuild_with(changes, staged, key, dirty, work, pre_filtered))
+        REBUILD.with_borrow_mut(|work| {
+            PRE_FILTERED_ATTRS.with_borrow(|pre_attrs| {
+                self.rebuild_with(changes, staged, key, dirty, work, pre_filtered, pre_attrs)
+            })
+        })
     }
 
     fn rebuild_with(
@@ -201,67 +346,148 @@ impl Store {
         dirty: Dirty,
         work: &mut Rebuild,
         pre_filtered: &FastMap<(Key, usize), [Kind; 64]>,
+        pre_attrs: &FastMap<(Key, usize), [u32; 64]>,
     ) -> Result<usize, Error> {
         let parent = self.newest(changes, key).cloned();
         let Rebuild { cold, records, ordered } = work;
         records.clear();
         let mut spans = [(0, 0); 64];
-        let mut loaded = None;
         let mut count = 0;
         let mut updated = Dirty::default();
-        for m in child_macros() {
-            if dirty.0[m] == 0 {
+        // Group the 64 macros into their 8 child octants ordered by (x, z, y) so vertical children share
+        // bay's per-(sx, sz) column cache and each cold child calls `with_sector_columns` at most once (#2443).
+        const OCTANTS: [[usize; 3]; 8] = [
+            [0, 0, 0], [0, 1, 0], [0, 0, 1], [0, 1, 1],
+            [1, 0, 0], [1, 1, 0], [1, 0, 1], [1, 1, 1],
+        ];
+        for octant in OCTANTS {
+            let mut oct_macros = [0usize; 8];
+            let mut oct_n = 0usize;
+            for my in 0..2 {
+                for mz in 0..2 {
+                    for mx in 0..2 {
+                        let m = lane([octant[0] * 2 + mx, octant[1] * 2 + my, octant[2] * 2 + mz]);
+                        if dirty.0[m] != 0 {
+                            oct_macros[oct_n] = m;
+                            oct_n += 1;
+                        }
+                    }
+                }
+            }
+            if oct_n == 0 {
                 continue;
             }
-            let child = key.child(xyz(m).map(|v| v >> 1));
+            let child = key.child(octant);
             let source = self.newest(changes, child).filter(|r| !r.provisional);
             let all_prefiltered = source.is_none()
                 && !pre_filtered.is_empty()
-                && bits(dirty.0[m]).all(|bit| pre_filtered.contains_key(&(key, m * 64 + bit)));
-            let scratch = if source.is_none() && !all_prefiltered {
-                // Sample pristine ground plus absolute changes for a cold or provisional child.
+                && oct_macros[..oct_n].iter().all(|&m| {
+                    bits(dirty.0[m]).all(|bit| pre_filtered.contains_key(&(key, m * 64 + bit)))
+                });
+            if source.is_none() && !all_prefiltered {
                 if !staged.contains_key(&child) && !self.overlay.sectors.contains_key(&child) {
                     continue;
                 }
-                let s = cold.get_or_insert_with(crate::Scratch::new);
-                if loaded != Some(child) {
-                    crate::fill(s, child.x, child.y, child.z, child.level, &[]);
-                    for layer in [&self.overlay.sectors, &*staged] {
-                        if let Some(blocks) = layer.get(&child) {
-                            for (&id, image) in blocks {
-                                for (bit, &k) in image.cells.iter().enumerate() {
-                                    s.cells[index(id, bit)] = k;
-                                }
+                let staged_child = staged.get(&child);
+                let overlay_child = self.overlay.sectors.get(&child);
+                let mut need_xz = [0u64; 4];
+                for &m in &oct_macros[..oct_n] {
+                    for bit in bits(dirty.0[m]) {
+                        let id = m * 64 + bit;
+                        if pre_filtered.contains_key(&(key, id)) {
+                            continue;
+                        }
+                        for b in child_bricks(id) {
+                            if staged_child.is_some_and(|map| map.contains_key(&b))
+                                || overlay_child.is_some_and(|map| map.contains_key(&b))
+                            {
+                                continue;
                             }
+                            let [bx, _, bz] = brick_xyz(b);
+                            let col = bz * 16 + bx;
+                            need_xz[col >> 6] |= 1u64 << (col & 63);
                         }
                     }
-                    loaded = Some(child);
                 }
-                Some(&*s)
+                let mut err = Ok(());
+                let mut pending_staged = Vec::new();
+                if need_xz == [0; 4] {
+                    for &m in &oct_macros[..oct_n] {
+                        let start = records.len();
+                        for bit in bits(dirty.0[m]) {
+                            let id = m * 64 + bit;
+                            let (cells, attrs) = if let Some(&pre) = pre_filtered.get(&(key, id)) {
+                                (pre, pre_attrs.get(&(key, id)).copied())
+                            } else {
+                                Self::filter(id, |b| read_cold_brick(staged_child, overlay_child, None, b))
+                            };
+                            if parent.is_some() {
+                                encode_brick_with_attrs(id, &cells, attrs.as_ref(), &[0; 64], &[], records)?;
+                            } else {
+                                pending_staged.push((id, Image::coarse_with_attrs(cells, attrs)));
+                            }
+                            updated.add(id);
+                            count += 1;
+                        }
+                        spans[m] = (start, records.len());
+                    }
+                } else {
+                    let s = cold.get_or_insert_with(crate::Scratch::new);
+                    super::pristine::with_sector_columns(s, child, need_xz, |kept, _| {
+                        for &m in &oct_macros[..oct_n] {
+                            let start = records.len();
+                            for bit in bits(dirty.0[m]) {
+                                let id = m * 64 + bit;
+                                let (cells, attrs) = if let Some(&pre) = pre_filtered.get(&(key, id)) {
+                                    (pre, pre_attrs.get(&(key, id)).copied())
+                                } else {
+                                    Self::filter(id, |b| read_cold_brick(staged_child, overlay_child, Some(kept), b))
+                                };
+                                if parent.is_some() {
+                                    if let Err(e) = encode_brick_with_attrs(id, &cells, attrs.as_ref(), &[0; 64], &[], records) {
+                                        err = Err(e);
+                                        return;
+                                    }
+                                } else {
+                                    pending_staged.push((id, Image::coarse_with_attrs(cells, attrs)));
+                                }
+                                updated.add(id);
+                                count += 1;
+                            }
+                            spans[m] = (start, records.len());
+                        }
+                    });
+                    err?;
+                }
+                if !pending_staged.is_empty() {
+                    let entry = staged.entry(key).or_default();
+                    for (id, img) in pending_staged {
+                        entry.insert(id, img);
+                    }
+                }
             } else {
-                None
-            };
-            let start = records.len();
-            for bit in bits(dirty.0[m]) {
-                let id = m * 64 + bit;
-                let cells = if let Some(r) = source {
-                    Self::filter(id, |b| r.sector.cells(&self.arena, b))
-                } else if let Some(&pre) = pre_filtered.get(&(key, id)) {
-                    pre
-                } else if let Some(s) = scratch {
-                    Self::filter(id, |b| std::array::from_fn(|bit| s.cells[index(b, bit)]))
-                } else {
-                    continue;
-                };
-                if parent.is_some() {
-                    encode_brick(id, &cells, &[0; 64], &[], records)?;
-                } else {
-                    staged.entry(key).or_default().insert(id, Image::coarse(cells));
+                for &m in &oct_macros[..oct_n] {
+                    let start = records.len();
+                    for bit in bits(dirty.0[m]) {
+                        let id = m * 64 + bit;
+                        let (cells, attrs) = if let Some(r) = source {
+                            Self::filter(id, |b| read_sector_brick(r.sector, &self.arena, b))
+                        } else if let Some(&pre) = pre_filtered.get(&(key, id)) {
+                            (pre, pre_attrs.get(&(key, id)).copied())
+                        } else {
+                            continue;
+                        };
+                        if parent.is_some() {
+                            encode_brick_with_attrs(id, &cells, attrs.as_ref(), &[0; 64], &[], records)?;
+                        } else {
+                            staged.entry(key).or_default().insert(id, Image::coarse_with_attrs(cells, attrs));
+                        }
+                        updated.add(id);
+                        count += 1;
+                    }
+                    spans[m] = (start, records.len());
                 }
-                updated.add(id);
-                count += 1;
             }
-            spans[m] = (start, records.len());
         }
         if count == 0 {
             return Ok(0);
@@ -319,7 +545,7 @@ impl Store {
             if key.level != 0 {
                 continue;
             }
-            for &id in blocks.keys() {
+            for id in blocks.occupied().ids() {
                 let (mut child, mut brick) = (key, id);
                 while child.level < self.filter_to {
                     brick = child.parent_brick(brick);
@@ -333,7 +559,7 @@ impl Store {
                 return true;
             }
             let Some(keep) = owned.get(key) else { return false };
-            blocks.retain(|&id, _| keep.0[id / 64] & (1 << (id & 63)) != 0);
+            blocks.retain_ids(keep);
             !blocks.is_empty()
         });
         self.overlay.live = !self.overlay.sectors.is_empty();
@@ -534,6 +760,10 @@ fn resident_filter_decodes_eight_bricks_in_lane_order() {
     }
     let (child, _) = sector::build(&mut arena, super::Sector::default(), &mut data.as_slice(), 8).unwrap();
     sector::DIRECTORY_LOOKUPS.set(0);
-    assert_eq!(Store::filter(0, |b| child.cells(&arena, b)), want);
+    assert_eq!(Store::filter(0, |b| read_sector_brick(child, &arena, b)), (want, None));
     assert_eq!(sector::DIRECTORY_LOOKUPS.get(), 8);
 }
+
+#[cfg(test)]
+#[path = "glass_tint_tests.rs"]
+mod glass_tint_tests;

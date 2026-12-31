@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { test } from 'node:test'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 import {
   buildCrashField, CRASH_MAX_IMPACTS, CRASH_RIG_IN_FLOATS, crashCpuCounts, crashFieldStatus, crashGridShown, crashPointCpu,
   hideCrashGrid, pushCrashImpact, setCrashMode, showCrashGrid, VehicleDeformation,

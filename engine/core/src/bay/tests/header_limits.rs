@@ -262,6 +262,7 @@ fn bayc_roundtrip_matches_raw_pack_bit_for_bit() {
             assert_eq!((a.first, a.count, a.wall, a.trim, a.glass.map(f32::to_bits), a.storey, a.module, a.home),
                        (b.first, b.count, b.wall, b.trim, b.glass.map(f32::to_bits), b.storey, b.module, b.home));
             assert_eq!(a.guessed_wall, b.guessed_wall);
+            assert_eq!(a.traits, b.traits);
             assert_eq!((a.special, a.ground_floor, a.seed, a.base, a.has_surveyed_bays, a.eave_med, a.low, a.high),
                        (b.special, b.ground_floor, b.seed, b.base, b.has_surveyed_bays, b.eave_med, b.low, b.high));
         }

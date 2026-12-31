@@ -1,5 +1,8 @@
 // Per-frame overlay, hero/street mesh, Studio Podium planar reflection, shared TBDR overlay pass,
 // 3D froxel volumetric fog, and plugin draw orchestration extracted from `engine/page/main.ts` (#165, #584, #630).
+import { FITTINGS_ON, TREE_MESH_ON } from '../../../../../engine/page/bay.ts'
+import type { SignSpec } from '../../../../../engine/page/storefront-signs.ts'
+import type { Neighborhood } from '../../../src/neighborhood.ts'
 import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { furnitureView, sparksView } from '../../../../../engine/page/street-furniture.ts'
 import type { HuskStreet, HuskStreetInput } from '../../../../../engine/page/husk-street.ts'
@@ -10,15 +13,18 @@ import { MIRRORS, SHADOWS, type OverlayTemporal, type View } from '../../../../.
 import type { SourceDisplayInput } from '../../../../../engine/page/oracle-glb.ts'
 import { PACE_GPU_PIECES_HERO, paceRan } from '../../../../../engine/page/pace-probe.ts'
 import type { Piece, Pieces } from '../../../../../engine/page/pieces.ts'
+import type { StreetTreeView } from '../../../../../engine/page/street-tree-view.ts'
 import { createPostOverlayFx } from './frame-post-fx.ts'
 import { createOverlayPass } from './overlay-pass.ts'
 import { createRenderGraph, type RenderGraph } from '../../../../../engine/page/render-graph.ts'
-import { createHiZPyramid, type HiZSnapshot, type HiZPyramid } from '../../../../../engine/page/hiz-cull.ts'
+import { createHiZPyramid, lookupSharedHiZ, SHARED_HIZ_MIN_OCCLUDER_CELLS, type HiZSnapshot, type HiZPyramid } from '../../../../../engine/page/hiz-cull.ts'
 import { createSceneColorCopy, isVehicleGlassRefractionEnabled } from '../../../../../engine/page/scene-color-copy.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
+import { drawGhosts, type GhostDraw } from '../../../../../engine/page/ghost-look.ts'
 import { SIDE } from '../../../../../engine/page/world.ts'
 import { fogBank, getSkyControls, nightWeight } from '../../../../../engine/page/style.ts'
+import { gateFog } from '../../../../../engine/page/weather.ts'
 import type { PlayHooks } from '../../../../../engine/page/main/types.ts'
 
 import type {
@@ -60,15 +66,20 @@ interface MutableCatenaryLighting {
 
 const ZERO_V3: readonly [number, number, number] = [0, 0, 0]
 const NDC_ZERO: readonly [number, number] = [0, 0]
+const NOOP_TREE_RECEIVE = (): void => {}
+const NO_SIGNS: readonly SignSpec[] = []
+const EMPTY_SHADES: readonly import('../../../../../engine/page/under.ts').Shade[] = []
 
-/** The pyramid's view is chosen during build. Only the indirect draws outside this graph are roots. */
+/** The pyramid's view is chosen during build (or reused from `far-cull` via `sharedSnapshot`). Only the indirect draws outside this graph are roots. */
 export function addOverlayCulling(
   graph: RenderGraph, to: Target, pyramid: HiZPyramid | null,
   pieces: Pick<Pieces, 'dispatchCull'> | null,
+  streetTrees: Pick<StreetTreeView, 'dispatchCull'> | null = null,
+  sharedSnapshot: HiZSnapshot | null = null,
 ) {
   graph.beginFrame()
-  let snapshot: HiZSnapshot | null = null
-  const dependsOn = pyramid ? [graph.addPass({
+  let snapshot: HiZSnapshot | null = sharedSnapshot
+  const dependsOn = !sharedSnapshot && pyramid ? [graph.addPass({
     name: 'hiz-build',
     kind: 'custom',
     reads: [graph.importTexture('scene-depth-hiz', null, to.depth)],
@@ -80,6 +91,13 @@ export function addOverlayCulling(
     dependsOn,
     sideEffect: true,
     execute: ({ encoder }) => { pieces.dispatchCull(encoder, snapshot) },
+  })
+  if (streetTrees) graph.addPass({
+    name: 'street-trees-gpu-cull',
+    kind: 'custom',
+    dependsOn,
+    sideEffect: true,
+    execute: ({ encoder }) => { streetTrees.dispatchCull(encoder, snapshot) },
   })
 }
 
@@ -114,10 +132,21 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     getCatenaryWires,
     getWindField,
     getClothBanners,
+    getStreetTrees,
+    getStreetTreeView,
+    getFittings,
+    getFittingsView,
+    getTileWorker,
+    getWorld,
     getNeighborhood,
     getWalkInSys,
     getCarplayUnit,
     getRacing,
+    getSpanGlow,
+    ensureSpanGlow,
+    getSpanFog,
+    ensureSpanFog,
+    getHour,
     getPlayHooks,
     getShaderProbeGpu,
     getTaaPass,
@@ -126,6 +155,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     getSeenFirst,
   } = deps
 
+  /** This frame's people in passive mode and their cars, for as long as it takes to draw them. */
+  const ghosts: GhostDraw[] = []
   const overlayPasses: OverlayPasses = {
     passes: 0,
     merged: 0,
@@ -180,6 +211,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     sceneColorUvClamp: null,
   }
   const huskDriverScratch = { carKey: 0, rpm: 0, kmh: 0, gear: 0, throttle: 0 }
+  const probeSizeScratch: [number, number, number] = [44, 15, 20]
+  const probeOffScratch: [number, number, number] = [0, 7, 0]
   const huskDetachedPiecesScratch: Piece[] = []
   let huskWheelSparkAcc = 0
   const huskWheelSparkOptsScratch = { speed: 70, lasts: 0.45, size: 0.16, spread: 0.65 }
@@ -228,7 +261,22 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     depthStencilAttachment: reflDepthAttach,
   }
 
+  /** Whose sign pass letters the fittings' boards now, and with what. */
+  let letteredBy: Neighborhood | null = null, lettered = NO_SIGNS
   const overlayPass = createOverlayPass()
+  /** The Gate's fog as it is told each frame (span-fog.ts), how many frames of it there were, and `?gatefog=`: so much of it, whatever the hour. */
+  const bankLight = { sun: [0, 1, 0] as readonly number[], sunLight: [0, 0, 0, 0] as readonly number[], sky: [0, 0, 0, 0] as readonly number[], horizon: [0, 0, 0] as readonly number[], horizonSun: [0, 0, 0] as readonly number[], lamps: 0 }
+  const bankWeather = { fog: 0, rain: 0 }
+  const bankQuery = query.get('gatefog'), bankAsked = bankQuery === null ? null : Math.max(0, Math.min(1.5, Number(bankQuery) || 0))
+  let bankFrames = 0
+  // However the hour or the weather is set, the fog takes its time: from none to all of a clear night's in four seconds.
+  let bankNow = -1, bankAt = 0
+  const bankEased = (to: number, seconds: number) => {
+    const most = 0.25 * Math.max(0, Math.min(0.1, seconds - bankAt))
+    bankNow = bankNow < 0 ? to : bankNow + Math.max(-most, Math.min(most, to - bankNow))
+    bankAt = seconds
+    return bankNow
+  }
 
   const probeColorAttach: [GPURenderPassColorAttachment] = [
     { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
@@ -259,6 +307,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     drewPieces: false,
     lastCatenaryActive: false,
     froxelFogRan: false,
+    fogCarried: false,
     deferredFroxelSkyWeight: null,
   }
   const overlayGraph = createRenderGraph(device, { cullUnused: 'explicit', mergePasses: true })
@@ -439,22 +488,24 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const huskOwns = huskActive && !off.has('husk') && !podiumActive ? huskActive : null
       const fallingList = falling ? falling.list() : null
       let probePos: readonly [number, number, number] | undefined
+      let probeAnchorPiece: Piece | undefined
       // Anchor the city envProbe to the player's ridden car or the nearest mesh-drawn car piece with 20% distance
       // hysteresis (0.64 on d^2) so equidistant cars never flicker the rolling cubemap origin. When no mesh car
       // is active, leave probePos undefined so envProbe incurs zero idle tracing cost (#961).
       if (probePos === undefined && huskActive && huskActive.hasVisible && !podiumActive && !off.has('husk')) {
         const ridden = ph?.alive.riding !== null && ph?.alive.riding !== undefined ? ph.alive.where(ph.alive.riding)?.at : undefined
         let bestPiece: Piece | undefined
+        let riddenPiece: Piece | undefined
         let riddenMesh = false
         if (fallingList) {
           let bestD2 = Infinity
           let keepD2 = Infinity
           for (let i = 0; i < fallingList.length; i++) {
             const p = fallingList[i]
-            if (!p.meshDrawn) continue
+            if (!p.meshDrawn || p.cellsCast) continue
             if (ridden) {
               const rdx = p.pos[0] - ridden[0], rdy = p.pos[1] - ridden[1], rdz = p.pos[2] - ridden[2]
-              if (rdx * rdx + rdy * rdy + rdz * rdz < 1600) riddenMesh = true
+              if (rdx * rdx + rdy * rdy + rdz * rdz < 1600) { riddenMesh = true; riddenPiece = p }
             }
             const dx = p.pos[0] - v.eye[0], dy = p.pos[1] - v.eye[1], dz = p.pos[2] - v.eye[2]
             const d2 = dx * dx + dy * dy + dz * dz
@@ -467,10 +518,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
         if (ridden && riddenMesh) {
           probePos = ridden
+          probeAnchorPiece = riddenPiece
           lastHuskProbePiece = undefined
         } else if (bestPiece) {
           lastHuskProbePiece = bestPiece
           probePos = bestPiece.pos
+          probeAnchorPiece = bestPiece
         } else {
           lastHuskProbePiece = undefined
         }
@@ -613,7 +666,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       // Shared TBDR overlay pass (#165): run all CPU prep, queue.writeBuffer uploads, and crumbs-compute BEFORE
       // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) (plus velocityView when TSR is active).
       const shadeLight = Math.max(march.day, march.tubeLights.active ? 0.94 : 0.52)
-      const drawShade = Boolean(shade && ph && !off.has('under') && (ph.alive.things.length > 0 || ph.alive.chunks().length > 0) && shade.prepare(to, v, ph.shades(), ph.groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain, dynShadowRan))
+      const shadeList = shade && ph && !off.has('under') ? ph.shades() : EMPTY_SHADES
+      const shadeEditSeq = deps.getWorld?.()?.editCount ?? 0
+      const shadeRoadEpoch = deps.getRoadEpoch?.() ?? 0
+      const drawShade = Boolean(shade && ph && shadeList.length > 0 && shade.prepare(to, v, shadeList, ph.groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain, dynShadowRan, shadeEditSeq, shadeRoadEpoch))
       const drawTracks = Boolean(roadTracks && ph && !off.has('under') && roadTracks.prepare(to, v, ph.groundUnder, overlayTemporal))
       const drawWheels = Boolean(!hideWheels && carWheels && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal, true, 0))
       if (falling) falling.farCut = off.has('fineFar') ? 600 : Infinity
@@ -674,6 +730,23 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         h.rain = march.rain
         h.simTimeSec = seconds
         h.dtSec = dt
+        h.skyLos = deps.skyLos
+        h.probePos = envProbeNow ? probePos : null
+        if (envProbeNow && probeAnchorPiece) {
+          const pCell = probeAnchorPiece.cell
+          const bSize = probeAnchorPiece.born.size
+          const bCom = probeAnchorPiece.born.com
+          probeSizeScratch[0] = bSize[0] * pCell; probeSizeScratch[1] = bSize[1] * pCell; probeSizeScratch[2] = bSize[2] * pCell
+          probeOffScratch[0] = bCom[0] * pCell; probeOffScratch[1] = bCom[1] * pCell; probeOffScratch[2] = bCom[2] * pCell
+          h.probeSize = probeSizeScratch
+          h.probeOff = probeOffScratch
+        } else {
+          h.probeSize = null
+          h.probeOff = null
+        }
+        h.probeCut = Boolean(envProbeOptsScratch.cameraCut)
+        h.worldEditSeq = shadeEditSeq
+        h.worldRoadEpoch = shadeRoadEpoch
         h.reducedMotion = Boolean(huskReducedMotion?.matches)
         huskDetachedPiecesScratch.length = 0
         if (husk.sculptedModels?.length && ph?.moving.size) {
@@ -728,6 +801,25 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       if (ph?.alive.inside) {
         ph.alive.syncCockpitWindshield?.(v, to.size[0] / Math.max(1, to.size[1]))
       }
+      // Awnings, shop signs and ironwork as shapes (#2647). Before the signs, which paint these boards' letters too.
+      const fittings = FITTINGS_ON && !podiumActive ? (getFittings?.() ?? null) : null
+      const fittingsView = fittings ? (getFittingsView?.() ?? null) : null
+      let drawFittings = false
+      if (fittings && fittingsView) {
+        const shown = !off.has('fittings')
+        if (shown) {
+          fittings.update(v.eye[0], v.eye[2])
+          const maker = getTileWorker?.() ?? null
+          if (maker) fittings.request(maker)
+          drawFittings = fittingsView.prepare(to, v, fittings, march, seconds, overlayTemporal)
+        }
+        const letters = shown ? fittings.signs() : NO_SIGNS
+        if (neighborhood?.enabled && neighborhood.ready && (letters !== lettered || neighborhood !== letteredBy)) {
+          neighborhood.lendSigns(letters)
+          letteredBy = neighborhood
+          lettered = letters
+        }
+      }
       const drawSigns = !podiumActive && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
       const drawWalkInSigns = !podiumActive && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
       let drawCrumbs = false
@@ -742,10 +834,41 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const drawTubes = march.tubeLights.prepare(to.size, v, overlayTemporal)
       // A race's checkpoint beacons (#704): added light, depth-tested against the world, no depth written.
       const drawBeacons = !off.has('beacons') && (racing?.prepareBeacons(to, v, overlayTemporal) ?? false)
+      // The sea's fog in the Gate (#2325): over everything solid, under what shines.
+      const bankSpan = !podiumActive && !phone && !isDebugOrPlain && !march.under && qualityTier !== 'min' && !off.has('spanFog') ? march.span : null
+      bankWeather.fog = fogLvl; bankWeather.rain = march.rain
+      const bankAmount = bankSpan ? bankAsked ?? bankEased(gateFog(getHour?.() ?? null, bankWeather), seconds) : 0
+      const bank = bankAmount > 0 ? getSpanFog?.() ?? null : null
+      if (bankAmount > 0 && !bank) ensureSpanFog?.()
+      let drawBank = false
+      if (bank) {
+        bankLight.sun = march.sun.s; bankLight.sunLight = march.overlaySun; bankLight.sky = march.overlayAmbient; bankLight.horizon = march.overlayHorizon; bankLight.horizonSun = march.overlayHorizonSun
+        // (By day, in fog weather, the lamps are lit too, and daylight drowns most of what they throw.)
+        bankLight.lamps = march.lights > 0.02 ? Math.min(1, march.lights * 1.25) * (1 - 0.75 * march.day) : 0
+        drawBank = bank.prepare(to.size, v, bankSpan, bankAmount, bankLight, seconds, taaActive ? bankFrames++ : 0, qualityTier === 'ultra' || qualityTier === 'high' ? 64 : 40, overlayTemporal.ndcJitter, to.allocSize)
+      }
+      froxelFog?.veil(drawBank && bank ? bank.cover.view : null, bank?.cover.x, bank?.cover.y)
+      // The glow round a lit bridge's lamps (#2325, prewarmed behind the loader with lazy fallback): added light too.
+      const spanLit = !podiumActive && Boolean(march.span?.lights) && march.lights > 0.02 && !off.has('spanGlow')
+      const glowing = spanLit ? getSpanGlow?.() ?? null : null
+      if (spanLit && !glowing) ensureSpanGlow?.()
+      const drawGlow = glowing?.prepare(to, v, march.span, march.lights, Math.min(1, fogLvl + 0.5 * march.rain), seconds, overlayTemporal, drawBank ? bank?.field ?? null : null) ?? false
       // The street's lamps, stop signs and poles (#1450), lit as the pieces are.
       const furnishing = furnitureView()
       const drawFurniture = Boolean(furnishing && !podiumActive && !off.has('furniture') && furnishing.prepare(to, v, { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }, { lit: march.lights, tint: streetLampTint(nightWeight(march.day)) }, farModel.depth, overlayTemporal))
       const sparkling = sparksView(), drawSparks = Boolean(sparkling && drawFurniture && !off.has('sparks') && sparkling.prepare(to, v, march.day, overlayTemporal))
+      // Surveyed SF street trees, palms, and stems (#2647), enabled by default (`?treeMesh=0` restores voxel crowns for A/B).
+      const streetTrees = TREE_MESH_ON && !podiumActive && !off.has('trees') ? (getStreetTrees?.() ?? null) : null
+      const streetTreeView = streetTrees ? (getStreetTreeView?.() ?? null) : null
+      let drawStreetTrees = false
+      if (streetTrees && streetTreeView) {
+        streetTrees.update(v.eye[0], v.eye[2])
+        const treeWorker = getTileWorker?.() ?? null
+        if (treeWorker) streetTrees.request(treeWorker, NOOP_TREE_RECEIVE)
+        const treeWorld = getWorld?.()
+        if (treeWorld) streetTrees.followEdits(treeWorld)
+        drawStreetTrees = streetTreeView.prepare(to, v, streetTrees, march, seconds, overlayTemporal)
+      }
       // Analytic overhead catenary wires (#836) + dynamic GPU spring-mass cloth street banners (#1561).
       let drawWires = false
       let drawBanners = false
@@ -786,9 +909,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
       }
       lastCatenaryActive = drawWires
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0) | (drawFurniture ? 16384 : 0) | (drawBanners ? 32768 : 0)
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0) | (drawFurniture ? 16384 : 0) | (drawBanners ? 32768 : 0) | (drawGlow ? 65536 : 0) | (drawStreetTrees ? 131072 : 0) | (drawFittings ? 262144 : 0)
       overlayPasses.mask = overlayMask
-      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0) + (drawFurniture ? 1 : 0) + (drawBanners ? 1 : 0)
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0) + (drawFurniture ? 1 : 0) + (drawBanners ? 1 : 0) + (drawGlow ? 1 : 0) + (drawStreetTrees ? 1 : 0) + (drawFittings ? 1 : 0)
       // TSR (`taa.ts`) and albedo-preserving bloom (`looks.ts` `brightAlbedo`) only read `surfaceAux` on marched
       // world pixels (`isMarchedDepth` / `lookIsMarched`), never overlays; skip the extra overlay aux geometry passes
       // unless a stylized look theme or DoF actually reads overlay `surfaceAux` (#957).
@@ -801,15 +924,27 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const copySceneColorForGlass = Boolean(sceneColorSnap.enabled && drawHusk && (husk?.hasGlass ?? true))
       const inlineCarplay = Boolean(overlayMask && !off.has('pieces') && !off.has('carplay') && getCarplayUnit()?.prepareMips(encoder))
       // All active overlay-aux passes share `(march.surfaceAuxView, to.depth)` and auto-merge into 1 pass via RenderGraph (#1495).
-      overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + (copySceneColorForGlass ? 1 : 0) + (anyOverlayAux ? 1 : 0)
-      // GPU-driven Reversed-Z Hi-Z pyramid + compute culling for pieces (#1495; sculpted street cars cull on the CPU, #2239).
+      overlayPasses.passes = (overlayMask ? 1 : 0) + (drawBank ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + (copySceneColorForGlass ? 1 : 0) + (anyOverlayAux ? 1 : 0)
+      // GPU-driven Reversed-Z Hi-Z pyramid + compute culling for pieces & street trees (#1495, #2646; sculpted street cars cull on the CPU, #2239).
       // Scheduled through the declarative Render Graph before `overlay-tbdr` opens so `hiz-build` orders strictly before cull dispatches.
       const runPiecesCull = Boolean(drawPieces && falling && !activeProbe)
-      if (runPiecesCull) {
-        const useHiZ = !podiumActive && !off.has('hiz') && Boolean(to.depth)
-        addOverlayCulling(overlayGraph, to, useHiZ ? hizPyramid : null, falling)
+      const runTreesCull = Boolean(drawStreetTrees && streetTreeView && !activeProbe)
+      if (runPiecesCull || runTreesCull) {
+        const useHiZ = !podiumActive && !off.has('hiz') && Boolean(to.depth) && (runPiecesCull || qualityTier !== 'min')
+        const sharedHiZ = useHiZ && !off.has('far')
+          ? lookupSharedHiZ(encoder, to.depth, to.size[0], to.size[1], SHARED_HIZ_MIN_OCCLUDER_CELLS)
+          : null
+        addOverlayCulling(
+          overlayGraph,
+          to,
+          useHiZ ? hizPyramid : null,
+          runPiecesCull ? falling : null,
+          runTreesCull ? streetTreeView : null,
+          sharedHiZ,
+        )
         accumOverlayFrameStats(overlayGraph.execute(encoder))
       }
+      let glassWroteReactive = false
       if (overlayMask) {
         paceRan(PACE_GPU_PIECES_HERO)
         const pass = overlayPass.begin(encoder, to.color, taaActive ? march.velocityView : null, to.depth, to.size)
@@ -824,29 +959,50 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawSource && sourceDisplay) sourceDisplay.record(pass)
         if (drawHusk && husk) husk.record(pass)
         if (drawFurniture) furnishing?.record(pass)
+        if (drawStreetTrees && streetTreeView) streetTreeView.record(pass)
+        if (drawFittings && fittingsView) fittingsView.record(pass)
         if (drawSigns && neighborhood) neighborhood.recordSigns(pass)
         if (drawWalkInSigns && walkInSys) walkInSys.recordSigns(pass)
         if (drawPeople && folk) folk.record(pass)
         if (drawWires && catenaryWires) catenaryWires.record(pass)
         if (drawBanners && clothBanners) clothBanners.record(pass)
+        // People in passive mode and their cars, over all that is solid and stands behind them.
+        if (drawHusk && husk) husk.ghosts(ghosts)
+        if (drawPeople && folk) folk.ghosts(ghosts)
+        drawGhosts(pass, ghosts)
         // The crumbs and all after them in a pass of their own, in the same order (main/overlay-pass.ts, #957).
         let tail = drawCrumbs && debris ? overlayPass.tail(encoder, pass, to.size, off.has('crumbsInline')) : pass
         if (drawCrumbs && debris) debris.record(tail)
         if (drawSparks) sparkling?.record(tail)
+        // The Gate's fog (span-fog.ts): what is solid stands in it, what shines shines through it.
+        if (drawBank && bank) tail = overlayPass.air(encoder, tail, to.size, () => bank.draw(encoder, to))
         if (drawTubes) march.tubeLights.record(tail)
         if (drawBeacons) racing?.recordBeacons(tail)
+        if (drawGlow) glowing?.record(tail)
+        const taaPassForGlass = getTaaPass()
+        const glassReactiveView =
+          drawHusk && husk && taaActive && taaPassForGlass && husk.glassReactiveReady?.()
+            ? taaPassForGlass.reactiveTarget(to.allocSize ?? to.size)
+            : null
+        const glassInlineReactive = Boolean(copySceneColorForGlass && glassReactiveView && !drawSource && !drawVoxelGlass)
         // Opaque -> scene-color snapshot copy -> transparent vehicle glass split (#2181, tier >= med, 0 copy cost on min/low).
         if (copySceneColorForGlass) {
           sceneColorCopyEncoder = encoder
           sceneColorCopySrc = to.texture
           sceneColorCopySize = to.size
+          overlayPass.setGlassReactive(glassInlineReactive ? glassReactiveView : null)
           tail = overlayPass.glass(encoder, tail, to.size, runSceneColorCopy)
           sceneColorCopyEncoder = null
           sceneColorCopySrc = null
         }
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(tail)
-        if (drawHusk && husk) husk.recordGlass(tail)
+        if (drawHusk && husk) {
+          if (glassReactiveView && !glassInlineReactive) tail = overlayPass.carGlass(encoder, tail, to.size, glassReactiveView)
+          husk.recordGlass(tail, Boolean(glassReactiveView))
+          glassWroteReactive = Boolean(glassReactiveView)
+          if (glassReactiveView && !glassInlineReactive && drawVoxelGlass && falling) tail = overlayPass.tail(encoder, tail, to.size, false)
+        }
         if (drawVoxelGlass && falling) falling.recordGlass(tail)
         tail.end()
         if (anyOverlayAux) {
@@ -903,6 +1059,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           probePass.end()
         }
       }
+      if (!overlayMask && drawBank) bank?.draw(encoder, to)
       if (!overlayMask && !off.has('pieces') && !off.has('carplay')) {
         drawCarplay(encoder, to, v, seconds, taaActive, overlayTemporal)
       }
@@ -914,6 +1071,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         census.pieceFaces = drawPieces ? ps.faces : 0
       }
       // Froxel fog, contact grounding and the effects that only read depth follow the shared overlay pass.
+      resultScratch.glassWroteReactive = glassWroteReactive
       postFx.record(frameInput, resultScratch)
 
       // What the engine's plugins draw (plugins.ts `passes`): after the world and whoever is in it, before the wand's marker.

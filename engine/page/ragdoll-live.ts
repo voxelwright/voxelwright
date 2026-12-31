@@ -11,6 +11,10 @@ import type { Person } from './people.ts'
 /** Linear impulse threshold (`kg * cells/s`) above which `ragdoll.rs::apply_hit` forces `FullRagdoll`. */
 export const RAGDOLL_KNOCKDOWN_IMPULSE = 450
 
+/** What each bone weighs (kg, in `BONE`'s order), as the core makes them (`ragdoll/build.rs` `standing_scaled`), and all of them. */
+export const BONE_KG: readonly number[] = [11, 25, 6, 2.2, 1.7, 2.2, 1.7, 7.8, 3.6, 1.1, 7.8, 3.6, 1.1]
+export const RAGDOLL_KG = BONE_KG.reduce((sum, kg) => sum + kg, 0)
+
 /** The most a ragdoll goes on in one answer (`step_ragdolls` in the core), however far its world does: below 24 frames a second it falls behind. */
 const RAGDOLL_MOST_SECONDS = 5 / 120
 
@@ -835,6 +839,17 @@ export class RagdollLiveController {
   nudge(npcId: number, push: Readonly<Vec3>): void {
     const actor = this.byNpc.get(npcId)
     if (actor?.ragdollId) void actor.mover.ragdollHit(actor.ragdollId, BONE.Pelvis, [...push], 0)
+  }
+
+  /** Takes so much of the motion (kg cells a second) from somebody's whole body, every bone alike. By the hips alone the
+   * rest of them was flung on round it. */
+  slow(npcId: number, push: Readonly<Vec3>): void {
+    const actor = this.byNpc.get(npcId)
+    if (!actor?.ragdollId) return
+    for (let bone = 0; bone < BONE_COUNT; bone++) {
+      const share = BONE_KG[bone] / RAGDOLL_KG
+      void actor.mover.ragdollHit(actor.ragdollId, bone as BoneId, [push[0] * share, push[1] * share, push[2] * share], 0)
+    }
   }
 
   /** Forget mappings and pending spawns when the mover forgets the world. */

@@ -11,7 +11,7 @@ export const SF_SPECIALIST_SKINS = {
 } as const
 
 /** The San Francisco player's own packed character (#1059): equipped by default where the release ships it. */
-export const SF_PLAYER_SKIN = 'style-c'
+export const SF_PLAYER_SKIN = 'player-one'
 
 export type SfSpecialistSkin = typeof SF_SPECIALIST_SKINS[keyof typeof SF_SPECIALIST_SKINS]
 

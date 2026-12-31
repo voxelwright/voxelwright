@@ -68,6 +68,12 @@ fire({ ...screen, bodyId: car.id })
 assert.equal(glassHits, 2, 'live car off the street: one more glass hit')
 assert.equal(dents, 0, 'live car off the street: still no body dent')
 
+// A car nobody at this page can hurt, by the server's word (#2447), however it looks: no dent, no window and no tyre.
+car.spared = true; fire({ ...screen, bodyId: car.id }); onGlass = false; fire({ ...screen, bodyId: car.id }); onGlass = true
+assert.deepEqual([glassHits, dents], [2, 0], 'nothing of it is hit')
+car.spared = false; car.ghost = 1; fire({ ...screen, bodyId: car.id }); car.ghost = 0
+assert.equal(glassHits, 3, 'and one that only looks like a ghost still is'); glassHits = 2
+
 onGlass = false
 fire({ ...screen, bodyId: car.id, car: { id: 5, kind: 'traffic', living: true }, material: 12, mirror: false, hard: true })
 assert.equal(dents, 1, 'a round on body steel dents once')

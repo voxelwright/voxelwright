@@ -23,6 +23,11 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
     INSTANCE.with_borrow_mut(|i| {
         let tier = bodies::Tier::from_u32(tier);
         bay::reuse_packs(tier == bodies::Tier::Phone);
+        landmarks::set_house_budget(match tier {
+            bodies::Tier::Phone => 8 << 20,
+            bodies::Tier::Tablet => 16 << 20,
+            bodies::Tier::Desktop => 64 << 20,
+        });
         i.fine_buf.phone = tier == bodies::Tier::Phone;
         let clamped = keeps.clamp(4, 256);
         i.keep_limit = Some(clamped);
@@ -55,13 +60,13 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
 /// under zero puts them last.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit(after: i32) {
-    tell_world_edit(after, None, false);
+    tell_world_edit(after, None, false, false);
 }
 
 /// Applies a transient edit. A positive group ID makes its lifetime page-managed.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit_transient(after: i32, group: i32) {
-    tell_world_edit(after, Some(group.max(0) as u32), false);
+    tell_world_edit(after, Some(group.max(0) as u32), false, false);
 }
 
 /// Keeps the local mover's solver edits until they are retired by the page.
@@ -152,10 +157,11 @@ pub extern "C" fn bodies_replay_display_blast(x: i32, y: i32, z: i32, radius: i3
 /// Fitted walk-in geometry, in the same edit order on the page and the mover.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit_walk_in(after: i32, group: u32) {
-    tell_world_edit(after, (group != 0).then_some(group), true);
+    tell_world_edit(after, (group != 0).then_some(group), true, false);
 }
 
-fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
+/// `back`: it gives the world cells it was made with, and cuts nothing.
+pub(super) fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool, back: bool) {
     let after = usize::try_from(after).ok();
     INSTANCE.with_borrow_mut(|i| {
         if let Some(b) = i.bodies.as_ref() {
@@ -183,7 +189,10 @@ fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
                 }
                 b.wake_in_cells(lo, hi, 2);
                 b.stir_edit(&e);
-                b.was_cut(lo, hi);
+                if back { b.gave_back(vec![(lo, hi)]) } else { b.was_cut(lo, hi) }
+                if !back && !walk_in && group.is_none() {
+                    b.built_a_room(&e);
+                }
                 if walk_in {
                     b.ground.push_grouped_walk_in(e, after, group.unwrap_or(0));
                 } else if let Some(group) = group {
@@ -237,6 +246,8 @@ pub extern "C" fn world_forget() {
         i.bodies = None;
         // The counts are statics: the next solver must not be told this one's.
         bodies::stats::begin();
+        bodies::anomalies::clear();
+        bodies::anomalies::forget_burnt();
         i.out_pending = false;
         i.last_focus_xz = None;
         i.explicit_focus = false;
@@ -350,6 +361,37 @@ pub extern "C" fn bodies_sector_builds() -> u32 {
     bodies::stats::sector_builds()
 }
 
+/// Switches the ring of causes on (`on` not 0) or off (#2883, `bodies::anomalies`), and empties it either way. Off
+/// until this is called.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_enable(on: u32) {
+    bodies::anomalies::set_enabled(on != 0);
+}
+
+/// How many `AnomalyRecord`s are kept, `MAX_ANOMALIES` at most.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_count() -> u32 {
+    bodies::anomalies::len()
+}
+
+/// How many were told after the ring was full, and are not kept.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_dropped() -> u32 {
+    bodies::anomalies::dropped()
+}
+
+/// The `u32`s of the records, the oldest first, six to each in the order of `AnomalyRecord`. Null while there are none.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_ptr() -> *const u32 {
+    bodies::anomalies::ptr()
+}
+
+/// Empties the ring and leaves it on or off as it was.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_clear() {
+    bodies::anomalies::clear();
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_words() -> *const u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).out.as_ptr())
@@ -415,7 +457,7 @@ pub extern "C" fn bodies_last_pose_dt() -> f32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.last_pose_dt))
 }
 
-/// One render-only MOVES record, including its tag and payload length.
+/// One render-only DRAWN record, including its tag and payload length.
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_draw_moves() -> *const u32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().filter(|b| !b.draw_moves.is_empty()).map_or(std::ptr::null(), |b| b.draw_moves.as_ptr()))
@@ -514,6 +556,18 @@ pub extern "C" fn world_clear_way(hx: f64, hy: f64, hz: f64, ox: f64, oy: f64, o
     })
 }
 
+/// What stands ahead of a body on foot (`Ground::world_columns`): three words a column, `lanes` rows of `steps` columns.
+/// Null when it is asked for more than 1,024 columns, for none, or from nowhere.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_columns(x: f64, y0: i32, z: f64, dx: f64, dz: f64, steps: u32, lanes: u32, gap: f64) -> *const u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let mut out = std::mem::take(&mut i.columns);
+        moving(i).ground.world_columns([x, z], y0, [dx, dz], steps as usize, lanes as usize, gap, &mut out);
+        i.columns = out;
+        if i.columns.is_empty() { std::ptr::null() } else { i.columns.as_ptr() }
+    })
+}
+
 /// Fast single-call axis-aligned voxel probe matching `engine/page/sound/vehicle-probe.ts`.
 /// Returns `(material << 16) | cell` for the first non-air voxel along `axis` (`0=x, 1=y, 2=z`) by `step` (`±1`), or `0`.
 #[unsafe(no_mangle)]
@@ -582,6 +636,23 @@ fn resolve_rubble_unedited(c: RubbleCol, from_y: i32, depth: i32, up: i32) -> f3
 /// Fills an `n x n` grid of surface heights (cells, `f32`) for GPU rubble at `(x0 + i * step, z0 + j * step)` (#332).
 /// Looks down `depth` cells from `from_y`, and if already solid at `from_y` looks up `up` cells (returning
 /// `from_y + 1000` when still solid, so tall walls deflect rubble horizontally while low roofs/uphill slopes return
+/// Computes the unedited analytical 64×64 rubble floor heights (`step = 4, depth = 96, up = 64`) for the paged
+/// floor cache so repeated turns do not re-evaluate 4,096 Bay columns (#2443).
+pub(crate) fn rubble_tile_base(x0: i32, z0: i32, from_y: i32, cols: &mut Vec<RubbleCol>, out: &mut [f32; 4096]) {
+    let empty_col = RubbleCol { ground_top: 0, ground_kind: 0, build_lo: 0, build_hi: 0, build_kind: 0, deck_lo: 0, deck_hi: 0 };
+    cols.resize(4096, empty_col);
+    if podium::on() {
+        podium::rubble_tile_cols(x0, z0, 4, 64, &mut cols[..4096]);
+    } else if bay::on() {
+        bay::rubble_tile_cols(x0, z0, 4, 64, &mut cols[..4096]);
+    } else {
+        city::rubble_tile_cols(x0, z0, 4, 64, &mut cols[..4096]);
+    }
+    for s in 0..4096 {
+        out[s] = resolve_rubble_unedited(cols[s], from_y, 96, 64);
+    }
+}
+
 /// their true top). Evaluates terrain, buildings and edits, including confirmed paged cells, per column without
 /// building 64³ sectors. Returns a pointer to `n * n` `f32` values in Wasm linear memory, or null while another
 /// call has the instance.

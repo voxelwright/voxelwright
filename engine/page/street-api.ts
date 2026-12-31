@@ -2,6 +2,7 @@ import type { VehicleShotResolution } from './combat-api.ts'
 import type { DrivingSide, GameplayLoopId, PlaceActivityProfile, PlaceManifest, SpeedUnit } from '../runtime/place-manifest.ts'
 import type { VehicleHero } from './hero-vehicle.ts'
 import type { StreetCarHit } from './ray-hit.ts'
+import type { DecksNear } from './decks.ts'
 import type { View } from './march.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Person } from './people.ts'
@@ -126,6 +127,8 @@ export interface DepotRouteState {
 export interface Waking {
   inside: boolean
   push?: [number, number, number]
+  /** The blast it wakes because of (#2590): its middle and radius, and when it went off on the street's clock. What it does to the car is the core's to say, once the car is there; `push` is then only how the street guesses it goes until it is seen. */
+  blast?: { at: readonly [number, number, number]; radius: number; t: number }
   asked?: number
   then?: (t: Thing) => void
   toDrive?: (t: Thing | null) => void
@@ -178,6 +181,11 @@ export interface Ground {
   nav_bake_area?(fx: number, fz: number, radius_tiles: number, max_tiles: number): number
   nav_rebake_budget?(fx: number, fz: number, max_tiles: number): number
   nav_dirty_count?(): number
+  /** Reads the tiles missing round a place, a slice at a time; 0 where none was missing (#2590). */
+  nav_fill?(fx: number, fz: number, radius_tiles: number, budget_cells: number): number
+  /** Another escape field, a slice at a time: the threats told anew, then stepped till it is not -1. The one before serves until then. */
+  nav_flow_anew?(): void
+  nav_flow_step?(budget: number): number
   nav_flow_clear?(): void
   nav_flow_add_threat?(x: number, y: number, z: number, radius: number): void
   nav_flow_build?(): number
@@ -206,6 +214,7 @@ export interface TrafficDriverCabin {
   readonly localYaw: number
   readonly cabinHeight: number
   readonly cabinHalfW: number
+  readonly cabinFloorOffset?: number
   readonly enclosed: boolean
 }
 
@@ -455,6 +464,14 @@ export interface BusPiece {
 
 export type VehicleCategory = 'parked' | 'traffic' | 'cable' | 'tram'
 
+/** Where a car's last step put it (cells, radians) and how fast that went (a second). */
+export interface CarStep {
+  x: number; y: number; z: number; heading: number; pitch: number; roll: number
+  vx: number; vy: number; vz: number; vHeading: number; vPitch: number; vRoll: number
+  /** Where it is shown between two steps. */
+  shownX: number; shownZ: number; between: boolean
+}
+
 /**
  * Cold/structured vehicle record paired 1:1 with a generational SoA slot in `VehicleTable`.
  * All 18 legacy boolean flags are replaced by `lifecycle: VehicleLifecycle`,
@@ -479,6 +496,8 @@ export interface Car {
   pitch: number
   roll?: number
   v: number
+  /** Where its last step put it, for the frames between two of them (kits/open-world/street/between-steps.ts). */
+  step?: CarStep
 
   // Audio/pass-by tracking
   passDistance?: number
@@ -507,6 +526,8 @@ export interface Car {
   stuck?: number
   holdStall?: number
   gridS?: number
+  /** Seconds a retiring car has had clear road ahead (to resume driving once a temporary blockage clears). */
+  retireClearS?: number
   overlapTime?: number
   /** The lane it came onto this road from: a narrower road renumbers it, and the bend is still drawn from the old one. */
   fromLane?: number
@@ -529,6 +550,8 @@ export interface Car {
   plan?: { from: string; to: string }[]
   /** Cells left to back up, and until when it then gives way. */
   backing?: number
+  /** When a car that means to swing out round somebody, but stands too near, looks again whether it can back up for that. */
+  swingAt?: number
   givesWay?: number
   stopped?: number
   held?: number
@@ -568,7 +591,7 @@ export interface Car {
   laneShiftVel?: number
   overtakeShift?: number
   overtakeShiftVel?: number
-  overtake?: { shiftTarget: number; clearS: number; roadKey: string; aroundId?: number; startedAt?: number }
+  overtake?: { shiftTarget: number; clearS: number; roadKey: string; aroundId?: number; startedAt?: number; /** Round a person who stands in the road. */ aroundBody?: boolean }
   overtakeFailedAt?: number
   sirenYieldShift?: number
   sirenYieldVel?: number
@@ -592,9 +615,14 @@ export interface Car {
   dmgX?: number
   dmgZ?: number
   settledAt?: number
+  settledX?: number
+  settledZ?: number
+  settledH?: number
   macro?: MacroCar
   doorFL?: number
   doorFR?: number
+  doorRL?: number
+  doorRR?: number
 }
 
 export interface Junction {
@@ -656,6 +684,8 @@ export interface PedCarBox {
 }
 
 export interface TrafficObstacle {
+  /** For a player's body on foot: how long it has stood there (s). */
+  stood?: number
   x: number
   y?: number
   z: number
@@ -680,6 +710,20 @@ export interface SignalHead {
   piece: Piece | null
   shown: string
   curbed?: boolean
+}
+
+/** A car of the street's own that something coming down can land on (#2363): where its middle stands on the road, and its size (cells). */
+export interface StrikeCar {
+  id: number
+  x: number
+  y: number
+  z: number
+  heading: number
+  long: number
+  wide: number
+  high: number
+  /** A police car on the road, as `policeCars` tells of them. One standing parked is a car like any other. */
+  police: boolean
 }
 
 /** The round behind a `Street.hitCar` strike (#2266). */
@@ -716,13 +760,18 @@ export interface Street {
   /** Once a frame, after `frame`: which cars the mesh pass draws and the wheels drawn under them. */
   meshFrame(): void
   meshWheels(): readonly WheelVehicle[]
+  /** Ground contact shades for drawn non-living street cars (parked & sleeping traffic; skips any car already in `alive.things`). */
+  meshShades?(): readonly import('./under.ts').Shade[]
   huskCars(id: string, out: HuskCarPose[]): HuskCarPose[]
   /** Writes each car model's nearest need (cells from `eye`) into `out`, for husk-residency.ts. */
   huskNeeds(eye: readonly number[], out: Map<string, number>): void
   reset(): void
   raycast(from: readonly number[], dir: readonly number[], maxDist: number): StreetCarHit | null
-  /** The cars only the street moves that are near any of these places, for the solver's next step (`Ask.cars`, #1405). */
-  drawnCars(near: readonly (readonly number[])[]): Float32Array<ArrayBuffer>
+  /** The cars only the street moves that are near any of these places, for the solver's next step (`Ask.cars`, #1405).
+   * `reach`: how near, from a car's side (cells). */
+  drawnCars(near: readonly (readonly number[])[], reach?: number): Float32Array<ArrayBuffer>
+  /** The same cars, for somebody on foot who climbs one or stands on it (decks.ts, #2498). */
+  decks: DecksNear
   /**
    * A weapon strikes a street car. `shot.origin` is the round's start, kept through a parked car's wake so its
    * glass is tested along the real ray (#2266); `shot.glass` is what the caller's own glass probe already did
@@ -758,6 +807,14 @@ export interface Street {
   cars(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; service: string; x: number; y: number; z: number; heading: number; name: string; v: number; living: boolean; wait: string; stuck: number }[]
   snapshot(x: number, z: number, r: number, distance?: 'extent'): { id: number; kind: Car['kind']; model: string; modelId: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; racer?: boolean; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
   policeCars(x: number, z: number, r: number, out?: { id: number; x: number; y: number; z: number; heading: number; v: number }[]): readonly { id: number; x: number; y: number; z: number; heading: number; v: number }[]
+  /** The cars within `r` that something falling must be tested against, in `out`: traffic and parked cars the solver has
+   * no body for, and every police car on the road. The rest live in the solver and meet it there; cable cars and trams
+   * keep to their rails. The entries are used again by the next call. */
+  carsToStrike(x: number, z: number, r: number, out: StrikeCar[]): readonly StrikeCar[]
+  /** A car in traffic brakes for two and a half seconds and then drives on, as after a blast further off. False for any other car. */
+  startle(carId: number): boolean
+  /** How far the cars near by put somebody whose feet are at a place aside: what of a car stands higher than they step up, so that one on
+   * a bonnet is stopped by the windscreen and not put off it. */
   pushOutFoot(x: number, y: number, z: number, radius?: number, out?: [number, number, number]): [number, number, number] | null
   trafficAiStats(): TrafficAiStats
   readonly macro: {

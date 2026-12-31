@@ -170,6 +170,8 @@ export interface FrameLoopDeps {
   readonly getGrade: () => readonly [number, number]
   readonly easeMood: (dt: number, own?: readonly [number, number]) => void
   readonly started?: number
+  /** A shared world's time for what moves in the air (shared-sky.ts), or null: the page's own. */
+  readonly getAirTime?: () => ((now: number) => number) | null
   readonly seen?: SeenTimestamps
   readonly off?: Set<string>
   readonly engineFrame: EngineFrame

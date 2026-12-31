@@ -2,13 +2,14 @@
 // and hides automatically once active gameplay starts while remaining visible on landing/title/blog pages (#16).
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { test } from 'node:test'
 import vm from 'node:vm'
-import { NOTICE_TAG, withNotice } from './notice.mjs'
+import { NOTICE_TAG, withNotice } from './notice.ts'
 
-const ALPHA_JS = readFileSync(new URL('./alpha.js', import.meta.url), 'utf8')
+const ALPHA_JS = stripTypeScriptTypes(readFileSync(new URL('./alpha.ts', import.meta.url), 'utf8'))
 
-/** Minimal DOM harness to run deploy/alpha.js deterministically without a browser. */
+/** Minimal DOM harness to run deploy/alpha.ts deterministically without a browser. */
 function runAlpha({ classes = [], dataset = {}, elements = [], overflowY = 'hidden', storage = {} } = {}) {
   const observers = []
   const listeners = new Map()
@@ -130,7 +131,7 @@ test('a page with no </body> is refused', () => {
   assert.throws(() => withNotice('<html><p>a</p></html>'), /no <\/body>/)
 })
 
-test('alpha.js CSS clears mobile thumb keys, settings gear and safe-area insets on phone screens', () => {
+test('alpha.ts CSS clears mobile thumb keys, settings gear and safe-area insets on phone screens', () => {
   const { style } = runAlpha({ classes: ['first'], dataset: { hud: 'wheel' }, elements: ['realm', 'first'] })
   const css = style()
   assert.match(css, /@media \(pointer: coarse\), \(max-width: 640px\)/)
@@ -145,7 +146,7 @@ test('alpha.js CSS clears mobile thumb keys, settings gear and safe-area insets 
   assert.match(css, /body:has\(#realm \.sky:not\(\[hidden\]\), #first-credits:popover-open\) #alpha-notice/)
 })
 
-test('alpha.js shows on the realm landing view and hides automatically once active gameplay starts', () => {
+test('alpha.ts shows on the realm landing view and hides automatically once active gameplay starts', () => {
   const env = runAlpha({ classes: ['first'], dataset: { hud: 'wheel' }, elements: ['realm', 'first', 'over'] })
   assert.ok(env.notice(), 'notice mounts on the landing view')
   assert.equal(env.notice().hidden, false, 'notice is visible on the landing/first view')
@@ -165,7 +166,7 @@ test('alpha.js shows on the realm landing view and hides automatically once acti
   assert.equal(env.notice().hidden, false, 'notice returns on landing view if never dismissed')
 })
 
-test('alpha.js stays hidden on direct gameplay entry (?first=0) and stays visible on blog/404 pages', () => {
+test('alpha.ts stays hidden on direct gameplay entry (?first=0) and stays visible on blog/404 pages', () => {
   const direct = runAlpha({ classes: [], dataset: { hud: 'wheel' }, elements: ['realm'] })
   assert.ok(direct.notice())
   assert.equal(direct.notice().hidden, true, 'direct gameplay starts with the notice hidden')
@@ -181,7 +182,7 @@ test('alpha.js stays hidden on direct gameplay entry (?first=0) and stays visibl
   assert.equal(blog.body.style.paddingBlockEnd, '')
 })
 
-test('alpha.js leaves on WebGPU failure screen (data-failed)', () => {
+test('alpha.ts leaves on WebGPU failure screen (data-failed)', () => {
   const env = runAlpha({ classes: ['first'], dataset: { hud: 'wheel' }, elements: ['realm'] })
   assert.ok(env.notice()?.isConnected)
   env.markFailed()

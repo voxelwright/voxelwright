@@ -24,12 +24,15 @@ fn vehiclePbrWheelCorner(boneIdx: u32) -> u32 {
   return corner;
 }
 
-// Toksvig / Kaplanyan-Hill geometric specular anti-aliasing variance in roughness-squared space.
-// Pure helper so CPU/GPU tests and fragment evaluation share exact broadening invariants.
-fn vehiclePbrSpecularAaVariance(dn2: f32, fw: f32, aaWeight: f32, isThinFeature: bool) -> f32 {
-  let normalVar = min(0.18, max(dn2, 0.0) * 0.22) * clamp(aaWeight, 0.0, 1.0);
-  let subpixelVar = smoothstep(0.14, 0.95, max(fw, 0.0)) * 0.032 * select(0.0, 1.0, isThinFeature);
-  return normalVar + subpixelVar;
+// Kaplanyan-Hill geometric specular anti-aliasing in roughness^4 space (matching vehicle-pbr-compose.ts
+// slope 0.12 with a raised cap for trim, wheel spokes, lugs, badges & grilles) plus thin-feature
+// subpixel footprint AA. Pure helpers so CPU/GPU tests and fragment evaluation share exact invariants.
+fn vehiclePbrSpecularAaCurv4(dn2: f32, aaWeight: f32) -> f32 {
+  return min(0.045 * clamp(aaWeight, 0.0, 1.0), max(dn2, 0.0) * 0.12);
+}
+
+fn vehiclePbrSpecularAaSubpixel(fw: f32, isThinFeature: bool) -> f32 {
+  return smoothstep(0.14, 0.95, max(fw, 0.0)) * 0.032 * select(0.0, 1.0, isThinFeature);
 }
 
 // Single-exit wheel, tire, rotor, caliper & geometric specular-AA evaluator (all derivatives computed
@@ -59,15 +62,23 @@ fn vehiclePbrWheelSurfaceEval(
   let isGrilleOrBadge = (in.ids.x == 24u) || (in.ids.w == 23u);
   let isExteriorTrim = !isCabin && !isPaint && !isGlass;
 
-  // Geometric Specular AA: broaden roughness on curved/subpixel wheel spokes, lugs, badges & grilles
-  // while keeping wide flat painted body panels, glass & cabin crisp.
+  // Geometric Specular AA: keep compose's single rough^4 curvature estimator (slope 0.12) while
+  // extending its cap for curved trim, wheel spokes, lugs, badges & grilles (never double-counting
+  // surfIn.variance) and adding thin-feature subpixel footprint AA. Wide painted body panels,
+  // glass & cabin stay untouched.
   let aaWeight = select(select(0.0, 0.85, isExteriorTrim), 1.0, isNonRubberWheel || isGrilleOrBadge);
-  let totalAa = vehiclePbrSpecularAaVariance(dn2, fw, aaWeight, isNonRubberWheel || isGrilleOrBadge);
-  let aaFloorRough = clamp(sqrt(0.055 * 0.055 + totalAa), 0.055, 1.0);
-  if (totalAa > 0.0) {
-    out.rough = clamp(sqrt(out.rough * out.rough + totalAa), 0.055, 1.0);
-    out.coatR = clamp(sqrt(out.coatR * out.coatR + totalAa * 0.75), 0.065, 1.0);
-    out.variance = max(out.variance, totalAa);
+  let curvVar4 = vehiclePbrSpecularAaCurv4(dn2, aaWeight);
+  let extraCurv4 = max(curvVar4 - surfIn.variance, 0.0);
+  let subpixelVar = vehiclePbrSpecularAaSubpixel(fw, isNonRubberWheel || isGrilleOrBadge);
+  let totalCurv4 = max(surfIn.variance, curvVar4);
+  let curvFloor = pow(0.055 * 0.055 * 0.055 * 0.055 + totalCurv4, 0.25);
+  let aaFloorRough = clamp(sqrt(curvFloor * curvFloor + subpixelVar), 0.055, 1.0);
+  if (extraCurv4 > 0.0 || subpixelVar > 0.0) {
+    let rCurv = pow(pow(out.rough, 4.0) + extraCurv4, 0.25);
+    let cCurv = pow(pow(out.coatR, 4.0) + extraCurv4 * 0.75, 0.25);
+    out.rough = clamp(sqrt(rCurv * rCurv + subpixelVar), 0.055, 1.0);
+    out.coatR = clamp(sqrt(cCurv * cCurv + subpixelVar * 0.75), 0.065, 1.0);
+    out.variance = max(out.variance, totalCurv4);
   }
 
   if (isWheel) {
@@ -86,6 +97,28 @@ fn vehiclePbrWheelSurfaceEval(
       let axialness = abs(dot(geomN, axleW));
       let outwardFacing = dot(geomN, outwardAxleW);
       let outward = smoothstep(-0.18, 0.48, outwardFacing);
+
+      // Car-chassis wheel-arch occlusion frame (bone[0] never rolls or steers with the wheel):
+      // darkening follows the overhanging fender lip and recessed inner wheel well in car space,
+      // normalized by the vehicle's wheel hub height / radius (modelParams.scale.w, fallback 0.35 m)
+      // so canopy scaling stays consistent from scooters to buses. When detached (bone[0] zeroed),
+      // hasBody is false: no fender canopy applies and outward facing falls back to the wheel's axle.
+      let bodyPose = sculptedPose[in.car].bone[0u];
+      let bodyScale2Raw = dot(bodyPose[0].xyz, bodyPose[0].xyz);
+      let hasBody = bodyScale2Raw > 1e-6;
+      let invBodyScale = inverseSqrt(max(bodyScale2Raw, 1e-8));
+      let bodyUpW = bodyPose[1].xyz * invBodyScale;
+      let bodySideW = bodyPose[2].xyz * invBodyScale;
+      let carOutwardW = bodySideW * select(-1.0, 1.0, isRightSide);
+      let relBodyW = in.p - bodyPose[3].xyz;
+      let carY = dot(relBodyW, bodyUpW) * invBodyScale;
+      let carOutNormal = dot(geomN, carOutwardW);
+      let carUpNormal = dot(geomN, bodyUpW);
+      let wheelHubY = select(0.35, modelParams.scale.w, modelParams.scale.w > 0.05);
+      let archNormY = (carY - wheelHubY) / max(wheelHubY, 0.08);
+      let carOutward = select(outward, smoothstep(-0.22, 0.50, carOutNormal), hasBody);
+      let topCanopy = select(0.0, smoothstep(-0.10, 1.0, archNormY), hasBody);
+      let upIntoFender = select(0.0, smoothstep(-0.10, 0.75, carUpNormal), hasBody);
 
       // Normalize local geometric normal after inverse-pose transform so bone scale never skews tilt tests.
       let localGeomRaw = (vec4f(geomN, 0.0) * pose).xyz;
@@ -186,7 +219,9 @@ fn vehiclePbrWheelSurfaceEval(
         out.spec = mix(0.032, 0.044, max(sidewallW * 0.6, letterContrast));
         out.f0 = vec3f(out.spec);
         out.pile = max(out.pile, vec3f(0.095, 0.100, 0.112) * (0.25 + 0.65 * max(sidewallW, shoulderW * 0.75) + 0.30 * letterContrast));
-        out.ao = mix(0.82, 1.18, max(outward, 1.0 - axialness));
+        let tireBaseAo = mix(0.46, 0.94, max(carOutward, (1.0 - axialness) * 0.45));
+        let tireArch = 1.0 - topCanopy * mix(0.28, 0.56, max(upIntoFender, (1.0 - carOutward) * 0.65));
+        out.ao = clamp(tireBaseAo * tireArch, 0.30, 1.0);
       } else if (isRotor) {
         // ── Brake rotor: radial lathe-turned disc grooves + energy-conserving anisotropic GGX ──
         let latheDetail = (1.0 - smoothstep(0.06, 0.25, fw)) * grooveVis;
@@ -241,21 +276,22 @@ fn vehiclePbrWheelSurfaceEval(
           out.aniso = 0.78 * grooveVis;
           out.f0 = clamp(mix(vec3f(out.spec), out.base.rgb, out.metal), vec3f(0.0), vec3f(1.0));
         }
-        let f0Lum = dot(out.f0, vec3f(0.2126, 0.7152, 0.0722));
-        out.ao = mix(0.84, mix(1.30, 1.02, smoothstep(0.18, 0.72, f0Lum)), outward);
+        let rotorArch = 1.0 - topCanopy * mix(0.24, 0.46, max(upIntoFender, 1.0 - carOutward));
+        out.ao = clamp(mix(0.38, 0.88, carOutward) * rotorArch, 0.30, 1.0);
       } else if (isCaliper) {
         // ── Brake caliper (role == 5u): crisp glossy clearcoat enamel + readable wheel-well contrast ──
         if (out.metal < 0.55) {
           let enamelCoatR = clamp(min(surfIn.coatR, 0.082), 0.065, 0.12);
           out.coat = max(out.coat, 0.90);
-          out.coatR = clamp(sqrt(enamelCoatR * enamelCoatR + totalAa * 0.75), 0.065, 0.42);
+          let enamelCoatCurv = pow(pow(enamelCoatR, 4.0) + totalCurv4 * 0.75, 0.25);
+          out.coatR = clamp(sqrt(enamelCoatCurv * enamelCoatCurv + subpixelVar * 0.75), 0.065, 0.42);
           out.rough = clamp(out.rough, 0.14, 0.55);
         } else {
           out.coat = max(out.coat, 0.55);
           out.coatR = clamp(max(out.coatR, 0.095), 0.065, 0.48);
         }
-        let f0Lum = dot(out.f0, vec3f(0.2126, 0.7152, 0.0722));
-        out.ao = mix(0.88, mix(1.30, 1.02, smoothstep(0.18, 0.72, f0Lum)), outward);
+        let caliperArch = 1.0 - topCanopy * mix(0.20, 0.42, max(upIntoFender, 1.0 - carOutward));
+        out.ao = clamp(mix(0.44, 0.94, carOutward) * caliperArch, 0.34, 1.0);
         out.pile = max(out.pile, vec3f(0.032, 0.034, 0.038) * outward);
       } else {
         // ── Machined / diamond-cut alloy spokes, lugs, center caps & painted rims ──
@@ -295,7 +331,8 @@ fn vehiclePbrWheelSurfaceEval(
               out.rough = max(anisoR, aaFloorRough);
             }
           }
-          let metalFloor = vec3f(0.068, 0.072, 0.078) * outward;
+          // Physically valid dark-gunmetal reflectance floor keeps outward spokes readable day & night with AO <= 1.0.
+          let metalFloor = vec3f(0.088, 0.093, 0.100) * outward;
           out.base = vec4f(clamp(max(out.base.rgb, metalFloor), vec3f(0.0), vec3f(1.0)), out.base.a);
           out.coat = max(out.coat, 0.70);
           out.coatR = clamp(max(out.coatR, 0.075), 0.065, 0.45);
@@ -305,8 +342,8 @@ fn vehiclePbrWheelSurfaceEval(
           out.coat = max(out.coat, select(0.28, 0.68, out.rough < 0.36));
           out.coatR = clamp(max(out.coatR, 0.085), 0.065, 0.48);
         }
-        let f0Lum = dot(out.f0, vec3f(0.2126, 0.7152, 0.0722));
-        out.ao = mix(0.84, mix(1.30, 1.02, smoothstep(0.18, 0.72, f0Lum)), outward);
+        let rimArch = 1.0 - topCanopy * mix(0.22, 0.48, max(upIntoFender, 1.0 - carOutward));
+        out.ao = clamp(mix(0.38, 0.98, carOutward) * rimArch, 0.30, 1.0);
         out.pile = max(out.pile, vec3f(0.036, 0.039, 0.045) * outward * mix(0.45, 1.0, out.metal));
       }
     }

@@ -86,6 +86,22 @@ await ok('restirOff and giOff: the budget says ReSTIR and GI do not run, and mai
   const frameScene = readFileSync(new URL('../places/sf/main/frame-scene.ts', import.meta.url), 'utf8')
   assert.match(frameScene, /const giActive = Boolean\([^\n]*giWanted && lit\.gi &&/, 'GI runs only while the budget lets it')
   assert.match(frameScene, /const restirActive = Boolean\([^\n]*&& lit\.restir &&/, 'ReSTIR runs only while the budget lets it')
+  assert.match(frameScene, /marchExtraScratch\.skipGi = Boolean\(shedding\('giOff'\)/, 'giOff keeps the active shade key via skipGi')
+  assert.match(frameScene, /marchExtraScratch\.skipRestir = Boolean\(shedding\('restirOff'\)/, 'restirOff keeps the active shade key via skipRestir')
+})
+
+// ── ReSTIR-DI by day: one parked car's lamps do not start it (#2591) ─────────────────────────────────────────────
+await ok('in full daylight a few lamps leave ReSTIR off; dusk, a tunnel and a street of lamps start it', async () => {
+  const { lampsWantRestir } = await import('../../../engine/page/light-budget.ts')
+  assert.equal(lampsWantRestir(0, 0, 0, 0, true), false, 'no lamp, no pass')
+  assert.equal(lampsWantRestir(4, 1, 1, 0, false), false, 'a car with its lamps on at noon')
+  assert.equal(lampsWantRestir(4, 1, 1, 0, true), false, 'and it is let go when it was running')
+  assert.equal(lampsWantRestir(4, 0.3, 0, 0, false), true, 'dusk')
+  assert.equal(lampsWantRestir(4, 1, 1, 1, false), true, 'a tunnel by day')
+  assert.equal(lampsWantRestir(80, 1, 1, 0, false), true, 'a street full of lamps by day')
+  for (const n of [30, 36]) assert.equal(lampsWantRestir(n, 1, 1, 0, true) && !lampsWantRestir(n, 1, 1, 0, false), true, `${n} lamps keep last frame's answer`)
+  const { readFileSync } = await import('node:fs')
+  assert.match(readFileSync(new URL('../places/sf/main/frame-scene.ts', import.meta.url), 'utf8'), /const restirActive = Boolean\([^\n]*lampsWantRestir\(march\.localLights\.clusterCount, march\.day, march\.direct, march\.roofed, state\.lastRestirActive\)/, 'the frame asks it')
 })
 
 // ── Local lights: what the cluster stages, keeps a cluster and gives the fog ──────────────────────────────────────
@@ -268,8 +284,8 @@ const noonView = { eye: [0, 100, 0], forward: [0, 0, -1], right: [1, 0, 0], up: 
 let clock = 1000
 performance.now = () => clock
 /** The lights a frame counts, uniform and clustered: cars 17 m to 170 m ahead with `lamps` (head, brake, reverse, hazard, boost), and what `more` adds. */
-const counted = (dark, quality, lamps, more) => {
-  daylight.beginFrame(noonView, 0, 64, 0, quality, dark, 0)
+const counted = (dark, quality, lamps, more, roofed) => {
+  daylight.beginFrame(noonView, 0, 64, 0, quality, dark, 0, roofed)
   for (const z of [-170, -600, -1700]) daylight.addVehicle(0, 100, z, 0, 0, -1, 1, 0, 0, 0, 1, 0, 22, 9, 15, ...lamps, z === -170)
   more?.(daylight)
   daylight.finishFrame()
@@ -294,7 +310,8 @@ await ok('#1880: a light that shows by day still counts, and the lamps of the ca
     assert.ok(settled(0, quality, [0, 1, 0, 0, 0], fire) > alone, 'a fire, and cars braking by it')
     assert.equal(settled(0, quality, [0, 1, 0, 0, 0]), 0, 'the fire out, the cars still braking')
     assert.ok(counted(0, quality, [0, 0, 0, 0, 0], signal) >= 2, 'a spot by day')
-    assert.ok(counted(0, quality, [1, 0, 0, 0, 0]) > 0, 'head lamps by day')
+    assert.equal(settled(0, quality, [1, 1, 0, 0, 0]), 0, 'head lamps under an open sky by day (#2591)')
+    assert.ok(settled(0, quality, [1, 0, 0, 0, 0], undefined, 1) > 0, 'head lamps by day under a roof')
     assert.ok(counted(0, quality, [0, 0, 0, 0, 1]) > 0, 'a boost by day')
   }
 })
@@ -329,9 +346,11 @@ await ok('#1880: no lamp of a car jumps at dusk, in rain, or when a flash by day
     assert.equal(was, 0, `${what}: and go again`)
   }
 })
-await ok('#1880: thin haze and a few clouds light no street lamp, and the lamps come up from there without a step', () => {
+await ok('#1880: thin haze, daytime coastal fog, and a few clouds light no street lamp, and the lamps come up from there without a step', () => {
   assert.equal(lampsLit(1, 0, 0, 0), 0)
   assert.equal(lampsLit(1, 0, 0.1, 0), 0, 'a fog of 0.1 at noon')
+  assert.equal(lampsLit(1, 0, 0.55, 0), 0, 'coastal fog of 0.55 at noon (#2648)')
+  assert.equal(lampsLit(1, 0, 0.65, 0), 0, 'heavy daytime coastal fog of 0.65 at noon (#2648)')
   assert.equal(lampsLit(1, 0, 0, 0.4), 0, 'a sky two fifths covered')
   assert.ok(Math.abs(lampsLit(1, 0, 0, 1) - 0.25) < 1e-9, 'a covered sky as before')
   assert.ok(Math.abs(lampsLit(1, 1, 0, 1) - 0.7) < 1e-9, 'rain as before')

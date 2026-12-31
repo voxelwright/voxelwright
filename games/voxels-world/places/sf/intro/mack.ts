@@ -12,6 +12,7 @@ import type { PlayFeaturesDeps } from '../main/play-features.ts'
 import { headingQuat } from '../../../../../engine/page/main/types.ts'
 import { FREE_ROAM, pickupSettled } from '../north-beach-course.ts'
 import { coatOf, type Respray } from '../../../../../engine/page/paint.ts'
+import { chosenSkin, mySkin, setSkin } from '../../../../../engine/page/player-look.ts'
 import type { PhoneOS } from '../../../../../engine/page/phone.ts'
 import { save } from '../../../../../engine/page/save.ts'
 import { TORO } from './act-zero.ts'
@@ -147,6 +148,8 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
       if (token !== generation) return
       identity = next
       if (!remember({ stage: 'starter', identity })) return
+      // The face on a new ID is the one worn from now on, whatever was picked before it (#2447).
+      setSkin(next.avatar)
       playDeliverySfx(voice(), 'scan')
       cue('hash')
     } catch {
@@ -336,7 +339,7 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
     let fresh: Thing | null = null
     try {
       const issued = save.get('driver')
-      if (issued && issued.avatar !== driver.avatar) await avatar.use(issued.avatar)
+      if (issued && mySkin() !== driver.avatar) await avatar.use(mySkin())
       if (generation !== token) return
       driver = issued ?? driver
       await reach(x, z)
@@ -394,7 +397,7 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
       if ('driver' in point) {
         driver = point.driver
         servicePaint = point.respray
-        await avatar.use(driver.avatar)
+        await avatar.use(chosenSkin() ?? driver.avatar)
         if (!live()) return
         if (point.stage === 'handoff') {
           Object.assign(d.garageChoice, starterCar(driver.starter, servicePaint))
@@ -447,7 +450,7 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
         if (live() && alive.riding === toro) alive.mount(null, { suppressDismount: true })
       } else if (point.stage === 'starter') {
         identity = point.identity
-        await avatar.use(identity.avatar)
+        await avatar.use(chosenSkin() ?? identity.avatar)
       }
       if (!live()) return
       await avatar.setNpc(MACK, MACK_SKIN)

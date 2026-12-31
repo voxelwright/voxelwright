@@ -1,7 +1,7 @@
 // What the first view costs to open (#708): bytes and requests over the wire until the first picture and until the
 // boards are up, how long that takes, and what the page holds once it is up (JS heap, every WebAssembly memory in
-// the page and its workers, the GPU buffers and textures it made). Measures the realm's first view and the landing
-// (the same view, without the game) the same way, so the two can be set side by side.
+// the page and its workers, the GPU buffers and textures it made). Measures the realm's page, by its `globalThis.engine`;
+// zahynailo.dev's page has none, and test/landing-front.mjs holds it to its requests and its first picture.
 //
 //   node test/landing-weight.mjs --dir <a built folder> [--path /sf/index.html] [--mbit 25] [--latency 40] [--settle 6000] [--shot <png>] [--json <file>]
 //
@@ -58,7 +58,7 @@ const server = createServer((req, res) => {
   log.push(entry)
   setTimeout(() => {
     entry.done = Date.now() - t0
-    // The production host's caching (deploy/assemble.mjs `_headers`, worker.mjs): a cold visit fetches each file once.
+    // The production host's caching (deploy/assemble.ts `_headers`, worker.ts): a cold visit fetches each file once.
     const immutable = rel.split(sep).includes('releases') || rel.startsWith(`assets${sep}`) || /^kit[\\/]voxelmorphism-[0-9a-f]+\.css$/.test(rel) || /loading-[^\\/]+\.webp$/.test(rel)
     res.writeHead(200, { 'Content-Type': TYPES[extname(rel)] ?? 'application/octet-stream', 'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : rel.endsWith('current.json') ? 'no-cache' : 'max-age=600', 'Access-Control-Allow-Origin': '*' })
     res.end(body)

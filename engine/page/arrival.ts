@@ -6,7 +6,7 @@
 //   - places 3 m apart on a grid round the middle, square to its facing: the middle first, then 6 m behind and 3 m to a
 //     side, then nearer behind, beside, and ahead last (whoever comes later has the middle in sight, on a phone held
 //     upright too, and stands in nobody's view), dealt out in lanes by the number the door gave this
-//     connection (door.mjs `spot`: the lowest no one else in the server holds), so that people who join in the same
+//     connection (door.ts `spot`: the lowest no one else in the server holds), so that people who join in the same
 //     second never try the same place, and someone already standing in a place is gone round;
 //   - a place is ground or a roof at the middle's level (within 3 m), level under the body, with 2 m of air over it,
 //     nothing standing in it (a made thing is cells), not water, inside what the release lists, and 2.5 m from anyone;

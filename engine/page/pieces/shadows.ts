@@ -32,7 +32,7 @@ export function createPieceShadows(
         const piece = liveList[idx]
         // Mesh-drawn cars (`piece.hero` HMS1 and `piece.meshDrawn` HSK1) cast shadows from their LOD poly meshes
         // via HeroRenderer / HuskStreet instead of voxel `drawPieceFaces` or proxy boxes (#1141).
-        if (!piece.cell || !piece.count || piece.ghost || piece.meshDrawn || piece.sbvDrawn || piece.hero) continue
+        if (!piece.cell || !piece.count || piece.ghost || (piece.meshDrawn && !piece.cellsCast) || piece.sbvDrawn || piece.hero) continue
         const [x, y, z, w] = piece.rot, b = piece.born, cell = piece.cell
         const midX = b.size[0] * 0.5, midY = b.size[1] * 0.5, midZ = b.size[2] * 0.5
         const hx = midX * cell, hy = midY * cell, hz = midZ * cell

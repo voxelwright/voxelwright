@@ -1,5 +1,5 @@
 // Every race's grid stands on the carriageway (#704): the lead saw the right-hand rival on Bay to Broadway's grid half on
-// the kerb. Reads a built SF realm (sf/build.mjs) and, for every course in sf/races/sf-courses.json, makes the grid the
+// the kerb. Reads a built SF realm (sf/build.ts) and, for every course in sf/races/sf-courses.json, makes the grid the
 // page makes (street.ts `roadUnder`, `laneGrid`, `roadBefore`, the street's own lane offsets and rail shift) from the
 // release's own street-life roads, then judges each car's footprint by what the city has, not by the formula that
 // placed it:
@@ -25,7 +25,7 @@ import { RIVALS, gateNodes, slotEdge } from '../../engine/page/features/racing.t
 import { RIVAL_ARCHETYPES, RivalPack } from '../../engine/page/racing/rivals.ts'
 import { JunctionRouter, readJunctionGraph } from '../../engine/page/junction-graph.ts'
 import { place } from '../../engine/page/bay.ts'
-import { ASPHALT_TOP, BROADWAY_BORE_WAY, GRID_HALF_L, GRID_HALF_W, footprintOn, laneGrid, laneOffset, lifeLine, lifeSquareBox, onLine, railShiftFor, roadBefore, roadUnder } from '../open-world/street/index.ts'
+import { ASPHALT_TOP, BROADWAY_BORE_WAY, GRID_HALF_L, GRID_HALF_W, clearOfSlots, footprintOn, laneGrid, laneOffset, lifeLine, lifeSquareBox, onLine, railShiftFor, roadBefore, roadUnder } from '../open-world/street/index.ts'
 
 const ENGINE = fileURLToPath(new URL('../../engine/', import.meta.url))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -40,7 +40,7 @@ const KERB_LOOK = 150
 
 const dist = resolve(ENGINE, arg('dist', 'dist-sf'))
 if (!existsSync(join(dist, 'sf', 'current.json'))) {
-  console.error(`racing-grid: no built realm at ${dist}.\n  Build one: node sf/build.mjs (dist-sf), or node sf/build.mjs --fast --out <dir> and pass --dist <dir>.`)
+  console.error(`racing-grid: no built realm at ${dist}.\n  Build one: node sf/build.ts (dist-sf), or node sf/build.ts --fast --out <dir> and pass --dist <dir>.`)
   process.exit(1)
 }
 console.log(`racing-grid: ${dist}`)
@@ -49,7 +49,7 @@ const release = join(dist, 'sf', dirname(pointer.manifest))
 const manifest = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8'))
 const lifeFiles = manifest.life?.objects ?? {}
 
-// ── The built surface, as the page's core makes it (sf/check-carriageway.mjs reads it the same way): what the grid
+// ── The built surface, as the page's core makes it (sf/check-carriageway.ts reads it the same way): what the grid
 // stands on is chosen by it, as the page chooses (`footprintOn`, asphalt under every corner).
 const levels = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8')).levels
 const level0 = levels.find((l) => l.level === 0)
@@ -81,7 +81,7 @@ const asphalt = (x, z) => {
   return (api.top_at(Math.round(x), Math.round(z)) & 15) === ASPHALT_TOP
 }
 
-// ── The kerbs (sf/kerbs.mjs's format: quarter cells; the road lies right of each line) ──
+// ── The kerbs (sf/kerbs.ts's format: quarter cells; the road lies right of each line) ──
 const kerbSegs = [] // ax, az, bx, bz in cells
 {
   const buf = readFileSync(join(dist, 'bay', 'kerbs.bin'))
@@ -177,7 +177,7 @@ for (const c of courses.courses) {
   check(!!under, `the start stands on a road running the course's way${under ? ` (${under.road.key}, ${under.road.lanes} lane${under.road.lanes > 1 ? 's' : ''} this way)` : ''}`)
   if (!under) continue
   if (under.against) console.log(`  note: ${under.road.key} is one-way against the course: the grid stands on it facing the course's way, and rivals join the street once they reach a road running their way`)
-  const slots = laneGrid(under.road, under.s, 5, offset, (r) => roadBefore(r, roads, under.against), under.against, (gx, gz, gh) => footprintOn(gx, gz, gh, asphalt))
+  const slots = laneGrid(under.road, under.s, 5, offset, (r) => roadBefore(r, roads, under.against), under.against, (gx, gz, gh) => footprintOn(gx, gz, gh, asphalt) && clearOfSlots(gx, gz, gh, park))
   check(slots.length === 5, `a grid of five fits behind the start (${slots.length})`)
   const byKey = new Map(roads.map((r) => [r.key, r]))
   const boxes = []

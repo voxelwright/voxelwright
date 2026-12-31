@@ -54,6 +54,16 @@ export const NIGHT_SURFACE_WGSL = /* wgsl */ `
 // combines a narrow view-aligned wet-film mirror ribbon with a tight damp-asphalt sheen bed and soft-shoulder saturation
 // so twin headlights stay crisp and separated at 16 m without clipping into a merged white bar.
 // Strictly 0 on dry roads (wet == 0) and scales super-linearly from damp to soaked so daylight & dry roads stay untouched.
+// The frame it stretches in comes from the face (#2648): back is the mirrored look, side the level direction the ribbon is
+// narrow across. On the ground that draws it down the road toward the eye; on an upright face, down the wall.
+fn wetSheenBack(rd: vec3f, n: vec3f) -> vec3f {
+  let flat = n.xz * inverseSqrt(max(dot(n.xz, n.xz), 1e-6));
+  return reflect(rd, select(vec3f(0.0, 1.0, 0.0), vec3f(flat.x, 0.0, flat.y), abs(n.y) < 0.5));
+}
+fn wetSheenSide(rd: vec3f, n: vec3f) -> vec2f {
+  let flat = n.xz * inverseSqrt(max(dot(n.xz, n.xz), 1e-6));
+  return select(normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0)), vec2f(flat.y, -flat.x), abs(n.y) < 0.5);
+}
 fn wetLightSheen(back: vec3f, side: vec2f, L: vec3f, ndh: f32, wet: f32) -> f32 {
   let off = back - L;
   let across = dot(off.xz, side);
@@ -305,6 +315,37 @@ fn sampleAerialPerspective(uv: vec2f, distKm: f32) -> vec4f {
 
 `
 
+/** The sky as it is drawn, less the sun, stars and clouds: the look table's, or the painted one where there is no table.
+ *  The far model's sea and hills end in it (far.ts), so it is one text for both. */
+export const SKY_BASE_PHYS_WGSL = /* wgsl */ `
+fn skyBasePhys(rd: vec3f) -> vec3f {
+  let analytic = skyBase(rd);
+  let lutBlend = shadeExtra.atmoInfo.x;
+  if (lutBlend <= 0.001) { return analytic; }
+  let physSun = shadeExtra.skySunDir.xyz;
+  let expo = shadeExtra.skyExposures.x;
+  var phys = sampleSkyView(rd, physSun) * expo;
+  if (rd.y < 0.0) {
+    let horiz = sampleSkyView(normalize(vec3f(rd.x, 0.015, rd.z)), physSun) * expo;
+    phys = mix(phys, horiz * 0.72, clamp(-rd.y * 6.0, 0.0, 1.0));
+  }
+  // Soft-rolloff only extreme >3.0 linear sun-core Mie spikes so golden-hour sky keeps warm luminous glow (#810).
+  phys = phys / (vec3f(1.0) + max(phys - vec3f(3.0), vec3f(0.0)) * 0.28);
+  let dayFade = shadeExtra.skyOvercast.w;
+  let ov = shadeExtra.skyOvercast.x;
+  if (ov > 0.001) {
+    let lum = dot(phys, vec3f(0.2126, 0.7152, 0.0722));
+    // Cool coastal slate-blue mist sky so overcast/foggy glass reflections never read flat tan/beige.
+    let grey = mix(vec3f(0.022, 0.028, 0.044), vec3f(0.50, 0.57, 0.67), dayFade);
+    phys = mix(phys, mix(vec3f(lum), grey, 0.78), ov * 0.90);
+  }
+  let up = clamp(rd.y, 0.0, 1.0);
+  let nightFloor = mix(vec3f(0.020, 0.030, 0.054), vec3f(0.004, 0.007, 0.020), pow(up, 0.55));
+  phys = max(phys, nightFloor * (1.0 - dayFade * 0.92));
+  return mix(analytic, phys, lutBlend);
+}
+`
+
 export const SKY_LUT_WGSL = /* wgsl */ `
 ${SKY_VIEW_SAMPLE_WGSL}
 ${SKY_IRRADIANCE_WGSL}
@@ -321,8 +362,8 @@ fn surfaceSkySH(n: vec3f) -> vec4f {
     let fillRef = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, aboveSh);
     let refLum = max(dot(fillRef, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
     let shBalanced = shRaw * clamp(refLum / shLum, 0.35, 2.2);
-    // Keep directional sky-SH shadow tint subtle cool-slate on walls and neutral on horizontal shaded roads (#810).
-    let shToned = mix(vec3f(refLum), shBalanced, 0.20);
+    // Under half the sky's own hue: cool shade on walls (#2648), short of the cobalt cast; upSoft keeps shaded roads neutral (#810).
+    let shToned = mix(vec3f(refLum), shBalanced, 0.45);
     let upSoft = 1.0 - 0.85 * smoothstep(0.4, 0.85, n.y);
     let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.34 * upSoft;
     return vec4f(shToned, shMix);
@@ -334,29 +375,35 @@ fn surfaceSkySH(n: vec3f) -> vec4f {
 // Opaque walls and their fitted detail must use the same aerial exposure,
 // distance and low-sun glare curve before the separate volumetric composite.
 export const SURFACE_AIR_WGSL = /* wgsl */ `
+// The air between the eye and a face \`dist\` cells off: rgb its light, a what is left of the face's own.
+// The table holds a clean day's air, and a street of houses stood as crisp at its end as at its start, like a model of one
+// (#2591). A town's air is thicker near the ground: a face half a kilometre off asks for two and a half, one at a kilometre
+// for four, and far out the extra ends, so the hills over the bay stay. What a town adds is haze, which scatters all colours
+// alike, so its light is greyer than the table's, or the end of a street turned sky blue.
+fn cityAirKm(km: f32) -> f32 { return km + 4.5 * (1.0 - exp(-1.2 * km)) * exp(-0.04 * km); }
+fn townAir(uv: vec2f, dist: f32) -> vec4f {
+  let km = dist * 0.0001;
+  let ap = sampleAerialPerspective(uv, cityAirKm(km));
+  var light = mix(ap.rgb, vec3f(dot(ap.rgb, vec3f(0.2126, 0.7152, 0.0722))), 0.65 * exp(-0.15 * km)) * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
+  light = light / (vec3f(1.0) + light * (0.45 + 1.35 * g.low));
+  return vec4f(light, clamp(ap.a, 0.0, 1.0));
+}
 fn surfaceAir(col: vec3f, airColour: vec3f, rd: vec3f, dist: f32, uv: vec2f) -> vec3f {
   let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
   if (apBlend >= 0.999) {
-    let ap = sampleAerialPerspective(uv, dist * 0.0001);
-    var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
-    apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
-    return col * clamp(ap.a, 0.0, 1.0) + apScatter;
+    let ap = townAir(uv, dist);
+    return col * ap.a + ap.rgb;
   }
   let hazed = mix(col, airColour, haze(rd, dist));
   if (apBlend <= 0.001) { return hazed; }
-  let ap = sampleAerialPerspective(uv, dist * 0.0001);
-  var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
-  apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
-  let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
-  return mix(hazed, phys, apBlend);
+  let ap = townAir(uv, dist);
+  return mix(hazed, col * ap.a + ap.rgb, apBlend);
 }
 fn surfaceAirLazy(col: vec3f, rd: vec3f, dist: f32, uv: vec2f) -> vec3f {
   let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
   if (apBlend >= 0.999) {
-    let ap = sampleAerialPerspective(uv, dist * 0.0001);
-    var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
-    apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
-    return col * clamp(ap.a, 0.0, 1.0) + apScatter;
+    let ap = townAir(uv, dist);
+    return col * ap.a + ap.rgb;
   }
   return surfaceAir(col, hazeColour(rd), rd, dist, uv);
 }
@@ -851,6 +898,13 @@ struct ClusterCell {
 `
 
 /**
+ * Where a local light's diffuse starts to be held back, and how hard (`compressLocalLightHdr`). One owner: the shop fronts'
+ * trim (lights.ts `localIrradiance`) and a bridge's far lamps (march/span-light.ts) stop where the wall behind them does.
+ */
+export const LOCAL_DIFFUSE_KNEE = 0.55
+export const LOCAL_DIFFUSE_SLOPE = 0.5
+
+/**
  * Shared energy-conserving GGX + multiscattering local-light BRDF, unified attenuation, dual-lobe
  * spot cone, and separated diffuse/specular HDR soft-shoulder compression (#1492).
  *
@@ -889,8 +943,9 @@ fn ${p}ggxMultiScatterComp(NdotV: f32, roughness: f32, f0: vec3f) -> vec3f {
 }
 
 // Unified dry GGX specular balance shared across uniform, clustered, and ReSTIR paths (#1492).
+// Under 0 it is no beam but a dull lamp (lights.ts addSpot): how much less of its glint a face shows.
 fn ${p}localLightSpecBoost(focus: f32) -> f32 {
-  return mix(1.0, 1.25, clamp(focus, 0.0, 1.0));
+  return mix(1.0, 1.25, clamp(focus, 0.0, 1.0)) + min(focus, 0.0);
 }
 
 // Unified wet-asphalt sheen scale shared across uniform, clustered, and ReSTIR paths (#2096).
@@ -917,7 +972,7 @@ fn ${p}localLightSpot(L: vec3f, spotDir: vec3f, cosOuter: f32, cosInner: f32, fo
   if (cosA <= cosOuter) { return 0.0; }
   let u = clamp((cosA - cosOuter) / max(cosInner - cosOuter, 0.001), 0.0, 1.0);
   let cone = u * u * (3.0 - 2.0 * u);
-  return mix(cone, cone * (0.38 + 0.62 * cone * cone), focus);
+  return mix(cone, cone * (0.38 + 0.62 * cone * cone), max(focus, 0.0));
 }
 
 struct ${p}LocalGgxBrdf {
@@ -1001,8 +1056,9 @@ fn ${p}evalLocalGgxBrdf(
 // Separated diffuse & specular HDR soft-shoulder compression (#1492):
 //   - Replaces the old 0.645 hard ceiling (rawSum / (1 + max(peak - 0.12, 0) * 1.55)) that crushed
 //     headlight/taillight/neon speculars far below the night bloom threshold (1.10 / 0.65 = 1.69 linear).
-//   - Diffuse stays lossless up to 0.26 linear and rolls off gently toward 1.14 linear (~1.8x the old
-//     ceiling) so warm streetlamp pools stand out while pale walls and white car doors stay below lit windows.
+//   - Diffuse stays lossless up to LOCAL_DIFFUSE_KNEE (0.55 linear) and rolls off by LOCAL_DIFFUSE_SLOPE (0.50) toward
+//     2.0 linear, so 4 times the light reads 1.8 times as bright (1.0 -> 0.82, 4.0 -> 1.47) and lamp and shop pools keep
+//     their shape (#2648; 0.26 and 0.88 gave 1.5 times). It passes the night bloom threshold only from about 7.9 linear.
 //   - Specular scales uniformly by peak ratio (exact chromaticity preservation for crimson/neon/boost) while
 //     applying a soft-shoulder for low-saturation white/warm-white speculars (knee 1.55, slope 0.24 -> preserves
 //     dry front road & streetlamp illumination while capping soaked wet headlight glare) and keeping high-saturation
@@ -1016,7 +1072,7 @@ fn ${p}compressLocalLightHdr(diffRgb: vec3f, specRgb: vec3f) -> vec3f {
   let sSat = select(0.0, (sPeak - sMin) / max(sPeak, 1e-4), sPeak > 1e-4);
   let sKnee = mix(1.55, 1.80, sSat);
   let sSlope = mix(0.24, 0.14, sSat);
-  let dOut = d / (1.0 + max(dPeak - 0.26, 0.0) * 0.88);
+  let dOut = d / (1.0 + max(dPeak - ${LOCAL_DIFFUSE_KNEE.toFixed(2)}, 0.0) * ${LOCAL_DIFFUSE_SLOPE.toFixed(2)});
   let sOut = s / (1.0 + max(sPeak - sKnee, 0.0) * sSlope);
   return dOut + sOut;
 }
@@ -1283,7 +1339,7 @@ fn evalClusteredLightsGoboGGX(
  * to the eye, so it is the reflected ray's length (`hit*`, `farHit.t`) that must reach it, not only the water's
  * distance (`dist*`, `hit.t`). The default look keeps its own numbers (6000 / 1800..5600 / 2400..7200 / 64 steps).
  */
-export const STYLE_C_WATER_REFL = {
+export const BAY_WATER_REFL = {
   /** Water nearer than this asks for a traced reflection (default 6000; was 14500 under Style C before #1288). */
   askEnd: 26000,
   /** The traced reflection fades into the sky's over the water's distance from the eye (was 3500..13500). */
@@ -1308,10 +1364,21 @@ export const STYLE_C_WATER_REFL = {
 /** A WGSL f32 literal. */
 export const wgslF32 = (n: number): string => (Number.isInteger(n) ? `${n}.0` : `${n}`)
 
+/**
+ * Which level faces of the WATER kind are water (#2356). The survey's seawall caps carry the kind too, from just over the
+ * sea to 4.5 m above it, and are concrete. A pool somebody built is marked `POLISHED` (kinds.rs): it is water at any
+ * height, and stiller than the Bay. `over` is in cells over the sea.
+ */
+export const WATER_FACE_WGSL = /* wgsl */ `
+fn builtWater(kind: u32) -> bool { return (kind & 128u) != 0u; }
+fn waterFace(kind: u32, over: f32) -> bool { return over <= 0.5 || over >= 45.0 || builtWater(kind); }
+fn stillWater(kind: u32, n: vec3f) -> vec3f { return select(n, normalize(vec3f(n.x * 0.3, n.y, n.z * 0.3)), builtWater(kind)); }
+`
+
 // Shared Style C Bay water normal, crest height, and footprint-filtered sparkle helper (#1159).
 // Interpolated into both march-shade.ts (shading + inline reflections) and march-trace.ts (split reflections)
 // so both paths trace the exact same perturbed water surface.
-export const STYLE_C_WATER_NORMAL_WGSL = /* wgsl */ `
+export const BAY_WATER_NORMAL_WGSL = /* wgsl */ `${WATER_FACE_WGSL}
 struct StyleCWaterSurface {
   normal: vec3f,
   crest: f32,

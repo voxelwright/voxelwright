@@ -7,8 +7,9 @@ import type { AmbientAirFrameParams } from '../../../../../engine/page/ambient-a
 import { AERO_VORTEX_MIN_KMH, type DrivingVfxExhaust, type DrivingVfxInput } from '../../../../../engine/page/driving-vfx.ts'
 import type { ShardSunLighting, VoxelCollisionWorld } from '../../../../../engine/page/gpu-particles.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE } from '../../../../../engine/page/sun.ts'
-import { createContactShadowPass } from '../../../../../engine/page/gtao.ts'
-import { createCarReflections, type CarReflBody, type CarReflectionsInput, type CarReflectionsStats } from '../../../../../engine/page/car-reflections.ts'
+import { SELF_LIT_FLOATS } from '../../../../../engine/page/character-renderer.ts'
+import { CONTACT_BODIES, createContactShadowPass } from '../../../../../engine/page/gtao.ts'
+import { CAR_REFL_CULL, createCarReflections, type CarReflBody, type CarReflectionsInput, type CarReflectionsStats } from '../../../../../engine/page/car-reflections.ts'
 import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { isReducedMotion } from '../../../../../engine/page/hud-shell.ts'
 import { MIRRORS, type View } from '../../../../../engine/page/march.ts'
@@ -29,7 +30,7 @@ export function createPostOverlayFx(
 ) {
   const {
     device, sceneFormat, phone, query, off, march, billowsAsked, getFalling, getSmoke, getAmbientAir, getDrivingVfx,
-    ensureDrivingVfx, getRacingRibbon, ensureRacingRibbon, getRoosterParticles, getShallowWaterWakes,
+    ensureDrivingVfx, getJetPlumes, getRacingRibbon, ensureRacingRibbon, getRoosterParticles, getShallowWaterWakes,
     ensureShallowWaterWakes, getDebrisParticles, getGpuSmokeGrid, getGpuSdfSculpt, getWorld, groundAtM, getCombat,
     getFroxelFog, getWindField, getRacing, getPlayHooks, getTaaPass,
   } = deps
@@ -148,6 +149,7 @@ export function createPostOverlayFx(
     ndcJitter: NDC_ZERO,
     cameraCut: false,
     writeReactive: false,
+    cull: true,
   }
   const contactQuery = query.get('contact')
   const contactProjScratch = {
@@ -162,11 +164,15 @@ export function createPostOverlayFx(
   const contactPrepScratch = {
     depth: null as unknown as GPUTextureView,
     vis1: null as GPUTextureView | null,
+    globals: null as GPUBuffer | null,
+    sunMap: null as GPUTextureView | null,
     renderSize: ZERO_V3 as unknown as readonly [number, number],
     projParams: contactProjScratch,
     sunDir: ZERO_V3 as readonly [number, number, number],
     strength: 1,
     jitter: ZERO_V3 as unknown as readonly [number, number],
+    bodies: new Float32Array(CONTACT_BODIES * SELF_LIT_FLOATS),
+    bodyCount: 0,
   }
   // Pre-allocated mutable V4 compute/draw parameter structs (zero per-frame heap allocations, #1568).
   const v4SwStepScratch = { eye: ZERO_V3 as readonly [number, number, number], dt: 0, time: 0, seaLevel: 0, rain: 0, reset: false }
@@ -200,6 +206,7 @@ export function createPostOverlayFx(
     softDepthRange: 2.5,
     turbulence: 8,
     sunLighting: null as ShardSunLighting | null,
+    nightFill: null as readonly number[] | null,
     minShardPixelSize: 1.0,
   }
   const v4DebrisDrawScratch = {
@@ -207,6 +214,7 @@ export function createPostOverlayFx(
     withReactive: false,
     sunMap: null as GPUTextureView | null,
     skySh: null as GPUBuffer | null,
+    localLights: null as GPUBuffer | null,
   }
   const v4SmokeStepScratch = {
     eye: ZERO_V3 as readonly [number, number, number],
@@ -239,7 +247,7 @@ export function createPostOverlayFx(
     withReactive: false,
   }
 
-  type MutableExhaust = { pos: readonly [number, number, number]; dir: readonly [number, number, number]; boost: boolean; strength: number; phase: number }
+  type MutableExhaust = { pos: readonly [number, number, number]; dir: readonly [number, number, number]; boost: boolean; strength: number; phase: number; length?: number; radius?: number }
   const drivingExhaustPool: MutableExhaust[] = Array.from({ length: 4 }, () => ({ pos: ZERO_V3, dir: ZERO_V3, boost: true, strength: 0, phase: 0 }))
   const drivingExhaustScratch: DrivingVfxExhaust[] = []
   const drivingVfxInputScratch: {
@@ -247,12 +255,12 @@ export function createPostOverlayFx(
     day: number; rain: number; fog: number; speedKmh: number
     aeroAnchors: readonly (readonly [number, number, number])[] | null
     carForward: readonly [number, number, number] | null
-    cornerLoad: number; exhausts: DrivingVfxExhaust[]
+    cornerLoad: number; vapour: { readonly strength: number; readonly wide: number } | null; exhausts: DrivingVfxExhaust[]
     lowTier: boolean; reducedMotion: boolean; ndcJitter: readonly [number, number]
   } = {
     view: null, target: null, dt: 0, worldRate: 1, time: 0,
     day: 1, rain: 0, fog: 0, speedKmh: 0,
-    aeroAnchors: null, carForward: null, cornerLoad: 0, exhausts: drivingExhaustScratch,
+    aeroAnchors: null, carForward: null, cornerLoad: 0, vapour: null, exhausts: drivingExhaustScratch,
     lowTier: false, reducedMotion: false, ndcJitter: NDC_ZERO,
   }
   const racingRibbonInputScratch: {
@@ -284,7 +292,7 @@ export function createPostOverlayFx(
 
       // Before the fog: smoke's solid flames write depth, and the fog's composite finds its depth edges in `prepareApply`.
       const reactiveView = taaActive && taaPass ? taaPass.reactiveTarget(to.allocSize ?? to.size) : null
-      let reactiveWritten = false
+      let reactiveWritten = Boolean(result.glassWroteReactive && reactiveView)
       let drawPuffs = false
       // The driven car's boost flame is the Mach-diamond pass's whenever it can draw it; the puffs' jet is the
       // fallback for when it cannot: off on this tier, or not loaded yet (#2095).
@@ -400,6 +408,7 @@ export function createPostOverlayFx(
           carReflInputScratch.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO
           carReflInputScratch.cameraCut = cameraCut || taaReset
           carReflInputScratch.writeReactive = reactiveView !== null
+          carReflInputScratch.cull = !off.has(CAR_REFL_CULL)
           drawCarRefl = carReflections.prepare(carReflInputScratch)
         } else {
           carReflections.markInactive(carReflQuality)
@@ -415,7 +424,7 @@ export function createPostOverlayFx(
         smoke.billowsEnabled = billowsAsked && !off.has('billows')
         // Smoke, steam and flames are effects, not surfaces: debug views leave them out (#584).
         if (!off.has('puffs') && (falling?.debugView ?? 'beauty') === 'beauty') {
-          drawPuffs = smoke.prepare(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal, reactiveView, true)
+          drawPuffs = smoke.prepare(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal, reactiveView, !reactiveWritten)
           if (smoke.billowsWroteReactive) reactiveWritten = true
         }
       }
@@ -442,12 +451,17 @@ export function createPostOverlayFx(
         contactProjScratch.forward = v.forward
         contactPrepScratch.depth = to.depth
         // Single unified contact-shadow pass over exact refined scene + overlay depth (`to.depth`, #1557):
-        // grounds curbs, tires, character shoes, and props without unrefined-vis1 stair-step self-occlusion.
+        // grounds curbs, tires, character shoes, and props without unrefined-vis1 stair-step self-occlusion,
+        // while gating on `march.globals` + `march.sun.all` so indoor rooms & shadowed corners stay untouched (#2648).
         contactPrepScratch.vis1 = null
+        contactPrepScratch.globals = march.globals
+        contactPrepScratch.sunMap = march.sun.all
         contactPrepScratch.renderSize = to.size
         contactPrepScratch.sunDir = march.sun.s
         contactPrepScratch.strength = Math.max(0, Math.min(1, shownDirect * contactDayWeight * (1 - overcast * 0.75)))
         contactPrepScratch.jitter = jitter
+        // In a frame that draws no people the renderer still holds those of the last one that did.
+        contactPrepScratch.bodyCount = frameInput.drawPeople ? deps.getFolk()?.characters?.selfLit?.(v.eye, contactPrepScratch.bodies) ?? 0 : 0
         drawContact = contactShadows.prepare(contactPrepScratch)
       }
       const lowTier = phone || qualityTier === 'min'
@@ -507,9 +521,12 @@ export function createPostOverlayFx(
 
       // >160 km/h airflow condensation vortices & Mach-diamond nitrous/downshift exhaust backfires (#1567, #1600).
       let drawDrivingVfx = false
-      const drivingVfxLowTier = lowTier || drivingOpticsMode !== 'full'
+      // (Nobody flies and drives at once: the car's own come first. A flight's few trails and its spray are drawn on High
+      // too, where a street's worth of cars' are not: over open water they are all there is to see of its speed.)
+      const jet = dv ? null : getJetPlumes?.() ?? null
+      const drivingVfxLowTier = lowTier || (jet ? drivingOpticsMode === 'off' : drivingOpticsMode !== 'full')
       if (drivingVfxShown) {
-        const wantVfxBoot = Boolean(dv && ((!drivingVfxLowTier && !reducedMotionNow && dv.kmh > AERO_VORTEX_MIN_KMH) || dv.boosting))
+        const wantVfxBoot = Boolean(jet || (dv && ((!drivingVfxLowTier && !reducedMotionNow && dv.kmh > AERO_VORTEX_MIN_KMH) || dv.boosting)))
         if (wantVfxBoot && !drivingVfx) ensureDrivingVfx?.()
         if (drivingVfx) {
           drivingExhaustScratch.length = 0
@@ -522,6 +539,19 @@ export function createPostOverlayFx(
               slot.boost = true
               slot.strength = Math.max(0.75, dv.boostEnergy)
               slot.phase = seconds + ti * 0.43
+              slot.length = slot.radius = undefined
+              drivingExhaustScratch.push(slot)
+            }
+          } else if (jet) {
+            for (let k = 0; k < 2; k++) {
+              const slot = drivingExhaustPool[k]
+              slot.pos = jet.mouths[k]
+              slot.dir = jet.along
+              slot.boost = jet.boosting
+              slot.strength = jet.strength
+              slot.phase = seconds + k * 0.43
+              slot.length = jet.length
+              slot.radius = jet.wide
               drivingExhaustScratch.push(slot)
             }
           }
@@ -533,10 +563,11 @@ export function createPostOverlayFx(
           drivingVfxInputScratch.day = march.day
           drivingVfxInputScratch.rain = march.rain
           drivingVfxInputScratch.fog = fogLvl
-          drivingVfxInputScratch.speedKmh = dv?.kmh ?? 0
-          drivingVfxInputScratch.aeroAnchors = dv?.aeroAnchors ?? null
-          drivingVfxInputScratch.carForward = dv?.forward ?? null
-          drivingVfxInputScratch.cornerLoad = dv?.slip ?? 0
+          drivingVfxInputScratch.speedKmh = dv?.kmh ?? jet?.kmh ?? 0
+          drivingVfxInputScratch.aeroAnchors = dv?.aeroAnchors ?? jet?.tips ?? null
+          drivingVfxInputScratch.carForward = dv?.forward ?? jet?.ahead ?? null
+          drivingVfxInputScratch.cornerLoad = dv?.slip ?? jet?.bank ?? 0
+          drivingVfxInputScratch.vapour = jet?.vapour ?? null
           drivingVfxInputScratch.lowTier = drivingVfxLowTier
           drivingVfxInputScratch.reducedMotion = reducedMotionNow
           drivingVfxInputScratch.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO
@@ -547,7 +578,7 @@ export function createPostOverlayFx(
       // Velocity-scaled GPU rain tire rooster-tails (0 compute dispatches & 0 draws when dry/idle or off, #1567, #1600).
       const roosterParticles = getRoosterParticles?.() ?? null
       let drawRooster = false
-      if (drivingOpticsMode === 'full' && roosterParticles && roosterParticles.active && !podiumActive && !march.under && !off.has('roosterTails')) {
+      if ((drivingOpticsMode === 'full' || (jet && !drivingVfxLowTier)) && roosterParticles && roosterParticles.active && !podiumActive && !march.under && !off.has('roosterTails')) {
         roosterParticles.step(encoder, {
           dt: worldRate > 0 ? Math.min(0.1, dt * worldRate) : 0,
           camera: v,
@@ -644,6 +675,7 @@ export function createPostOverlayFx(
         v4DebrisStepScratch.wind = v4Wind3Scratch
         v4DebrisStepScratch.sun = march.sun.s
         v4DebrisStepScratch.day = march.day
+        v4DebrisStepScratch.nightFill = march.overlayAmbient
         if (march.sun.s[1] > 0.04) {
           const sunTold = march.sun.tell(0, v4AnchorScratch)
           v4SunBaseScratch[0] = sunTold.base[0]
@@ -804,6 +836,7 @@ export function createPostOverlayFx(
           v4DebrisDrawScratch.withReactive = useReact
           v4DebrisDrawScratch.sunMap = march.sun.all
           v4DebrisDrawScratch.skySh = march.skySh
+          v4DebrisDrawScratch.localLights = march.localLights.buffer
           overlayGraph.addPass({
             name: 'post-debris-shards',
             kind: 'render',

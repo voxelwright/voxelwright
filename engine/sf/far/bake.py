@@ -8,7 +8,7 @@ building, a row of footprints.geojson counted from 1) and ground.npy (1 m, NAVD8
 square's arrays reach PAD metres past it, so a wall at its edge knows its neighbour.
 
 Writes ~/.village/engine/sf/far/squares/<square>/: index.json and a block of faces for each 500 m tile of the frame's
-grid the square touches (sf/far/pack.mjs packs them into the release's far tiles). Layers:
+grid the square touches (sf/far/pack.ts packs them into the release's far tiles). Layers:
   far      what stands (buildings, trees), cells of 1 m (`--cell`), heights in steps of a cell. Half a metre is #423's
            far layer, for a 25 degree lens over 1 to 3 km; at the 70 degrees a visitor roams with a pixel is a metre and
            more past 600 m, and downtown 1 m is 3.8 MiB a square kilometre at Brotli 5 against 9.6
@@ -41,7 +41,7 @@ def archive(square):
     return next(f'{d}/{square}.zip' for d in INPUTS if os.path.exists(f'{d}/{square}.zip'))
 OUT = os.path.expanduser('~/.village/engine/sf/far/squares')
 E0, N0, SEA = 500_000.0, 4_250_000.0, 1.0
-TILE = 500.0  # metres: the far model's tiles (pack.mjs SIZE)
+TILE = 500.0  # metres: the far model's tiles (pack.ts SIZE)
 VERSION = 4  # Merge rectangles within each block and survey square, keeping neighbour heights at the seam.
 NAMES = os.path.join(HERE, '..', '..', 'landing', 'ina', 'names.json')
 
@@ -74,10 +74,16 @@ def named(frame, ids, cell):
     return out
 
 
-def bake(square, force=False, cell=0.5, out=OUT):
+def bake(square, force=False, cell=0.5, out=OUT, *, tiles=None, adjust=None):
+    # Partial bakes are for the offline comparison only. Never cache one as a whole square.
+    if tiles is not None or adjust is not None:
+        if not tiles or cell != 1 or out == OUT or os.path.exists(f'{out}/{square}'):
+            raise ValueError('a partial bake needs its tiles and a fresh metre-grid destination')
     src = archive(square)
     st = os.stat(src)
     sig = f'{VERSION}:{cell}:{st.st_size}:{int(st.st_mtime)}'
+    if tiles:
+        sig += ':partial'
     sidecar = os.path.splitext(src)[0] + '.detail.json.gz'
     observed = {}
     if os.path.exists(sidecar):
@@ -196,6 +202,8 @@ def bake(square, force=False, cell=0.5, out=OUT):
         held = inside & ours
         for x in np.unique(tx[held.any(0)]):
             for z in np.unique(tz[held.any(1)]):
+                if tiles and f'{x}_{z}' not in tiles:
+                    continue
                 cs, rs = np.flatnonzero(tx == x), np.flatnonzero(tz == z)
                 c0, c1, r0, r1 = cs[0], cs[-1] + 1, rs[0], rs[-1] + 1
                 if not held[r0:r1, c0:c1].any():
@@ -223,6 +231,9 @@ def bake(square, force=False, cell=0.5, out=OUT):
     hq = int(round(cell * 10))
     h = np.maximum(np.round((top - SEA) * 10 / hq).astype(np.int64), 0)
     floor = np.maximum(np.round((ground - SEA) * 10 / hq).astype(np.int64), 0)
+    if adjust:
+        adjust(np.rint((ee - E0) * 10).astype(int), np.rint((N0 - nn) * 10).astype(int),
+               h, floor, ids, (crown, trunk, water), own, names, bid)
     write('far', h, stands & ~water, own, roof, walls, style, bid, floor, hq, 1)
     # The crowns: one slab each, from its own top down to where it hangs, in one green (at a metre a cell past 500 m
     # a crown is a few pixels: the wedge's three slabs and three greens are for 25 cm).
@@ -254,7 +265,8 @@ def bake(square, force=False, cell=0.5, out=OUT):
              'sun': None, 'styles': looks.STYLES, 'credit': 'U.S. Geological Survey 3DEP; City and County of San Francisco (DataSF)'}
     if ponds:
         index['credit'] += '; © OpenStreetMap contributors (ODbL, inland water)'
-    json.dump(index, open(f'{dest}/index.json.part', 'w'))
+    with open(f'{dest}/index.json.part', 'w') as stream:
+        json.dump(index, stream)
     os.replace(f'{dest}/index.json.part', f'{dest}/index.json')
     return {'square': square, 'faces': index['faces'], 'blocks': len(blocks), 'seconds': round(time.time() - began, 1)}
 

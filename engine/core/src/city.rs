@@ -28,7 +28,7 @@ const TOWER_STOREY: i32 = 36;
 /// coarseness. As cells it was crossed in small steps (a look under water cost three times a look through air),
 /// and a coarse cell of it stood 2^k cells high, a step at the edge of every box.
 pub const SEA: i32 = -1;
-/// Nothing but earth lies further than this under the ground.
+/// Nothing but ground lies further than this under its top.
 pub const DEEP: i32 = 192;
 
 const EARTH_KIND: Kind = kind(EARTH, OWN);
@@ -2073,8 +2073,15 @@ pub fn make(s: &mut Scratch) {
             } else {
                 gy
             };
+            let mut beds = crate::subsurface::Beds::new(x, z, g, EARTH_KIND, 1);
             for y in 0..gy.clamp(0, side) {
-                s.cells[at(ux, y as usize, uz)] = if y >= covered { top } else { EARTH_KIND };
+                s.cells[at(ux, y as usize, uz)] = if y >= covered {
+                    top
+                } else if k == 0 {
+                    beds.at(s.low[1] + y)
+                } else {
+                    EARTH_KIND
+                };
             }
             let lifted = if k == 0 { raise } else { 0 };
             for y in gy..=gy + lifted {
@@ -2279,7 +2286,8 @@ mod tests {
     /// again and the sum set to what the failure prints. (Set again on November 12 for the shopping street across
     /// from the water tower and the yard's six-storey office; the shops' row is one of the places since then. Set again
     /// on November 14 for roofs that hold in the coarser copies, #163: the finest cells are as they were. Set again
-    /// on November 27 when plain stamped cars (`stamp_car`) were removed from generated streets, #100.)
+    /// on November 27 when plain stamped cars (`stamp_car`) were removed from generated streets, #100, and on
+    /// December 23 for the beds under the ground, #2540: with those told as plain earth it was what it had been.)
     #[test]
     fn the_town_is_cell_for_cell_what_it_was() {
         let mut sum = 0xcbf29ce484222325u64;
@@ -2298,7 +2306,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(sum, 15269414300296233582, "the town's sum");
+        assert_eq!(sum, 7467273605178318862, "the town's sum");
     }
 
     /// Looking for earth laid bare: in the yard across from the start, at each coarseness, how many columns of a
@@ -2354,7 +2362,11 @@ mod tests {
                 assert!(hi >= lo && hi - lo < 40, "lod {lod} span {lo}..{hi}");
                 s.start(sx, lo - 1, sz, lod);
                 make(&mut s);
-                assert_eq!(encode(&s.cells, &mut tree), Whole::Uniform(EARTH_KIND), "under the span is earth (lod {lod}, {sx} {sz})");
+                if lod == 0 {
+                    assert!(s.cells.iter().all(|&k| crate::subsurface::natural(material(k))), "under the span is ground ({sx} {sz})");
+                } else {
+                    assert_eq!(encode(&s.cells, &mut tree), Whole::Uniform(EARTH_KIND), "under the span is earth (lod {lod}, {sx} {sz})");
+                }
                 s.start(sx, hi + 1, sz, lod);
                 make(&mut s);
                 assert_eq!(encode(&s.cells, &mut tree), Whole::Empty, "over the span is air (lod {lod}, {sx} {sz})");

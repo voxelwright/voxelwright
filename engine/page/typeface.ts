@@ -9,7 +9,7 @@
 // Only the chosen face is fetched: its glyph set by address (as realm-ui.ts asks for the kit), its web font by the
 // kit's stylesheet when a key is first drawn in it.
 
-/** A glyph of a kit glyph set (kit/src/core/fonts/index.js): its rows of cells, '#' for ink, from row `y` (0 the cap line). */
+/** A glyph of a kit glyph set (kit/src/core/fonts/index.ts): its rows of cells, '#' for ink, from row `y` (0 the cap line). */
 export interface Glyph { ch: string; y: number; w: number; rows: string[] }
 /** A kit glyph set, as much of it as the realm reads. */
 export interface GlyphSet { id: string; name: string; cap: number; descent: number; upper: boolean; glyphs: Record<string, Glyph> }
@@ -24,8 +24,8 @@ export interface Lettering {
 }
 
 export const FACES = {
-  zakon: { name: 'Vox Zakon', display: { at: '../kit/src/core/fonts/zakon.js', set: 'zakon' }, compact: { at: '../kit/src/core/fonts/zakon-text.js', set: 'zakoncaps' }, legend: '"Vox Zakon Text"' },
-  block: { name: 'Vox Block', display: { at: '../kit/src/core/fonts/block.js', set: 'block' }, compact: { at: '../kit/src/core/fonts/sign.js', set: 'sign' }, legend: '"Vox Text"' },
+  zakon: { name: 'Vox Zakon', display: { at: '../kit/src/core/fonts/zakon.ts', set: 'zakon' }, compact: { at: '../kit/src/core/fonts/zakon-text.ts', set: 'zakoncaps' }, legend: '"Vox Zakon Text"' },
+  block: { name: 'Vox Block', display: { at: '../kit/src/core/fonts/block.ts', set: 'block' }, compact: { at: '../kit/src/core/fonts/sign.ts', set: 'sign' }, legend: '"Vox Text"' },
 } as const
 export type FaceName = keyof typeof FACES
 export const DEFAULT_FACE: FaceName = 'zakon'
@@ -52,7 +52,7 @@ export function lettering(size: Size = 'display'): Promise<Lettering> {
   if (!got) {
     const run = importGate.then(async () => {
       const chosen = FACES[face][size]
-      const fonts = await import(new URL('../kit/src/core/fonts/index.js', import.meta.url).href)
+      const fonts = await import(new URL('../kit/src/core/fonts/index.ts', import.meta.url).href)
       await nextTick()
       const module = await import(new URL(chosen.at, import.meta.url).href)
       await nextTick()

@@ -39,8 +39,6 @@ import type { Core } from '../../../../../engine/page/main/types.ts'
 import type { CompatHarness } from './compat-global.ts'
 import { coreDroppedWithin } from '../../../../../engine/page/core-dropped.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 /**
  * Pacing and graphics facts read by the flight recorder from the compatibility facade / runtime services:
  * `perf.rate` is a plain getter, read every frame; `governor` and `graphics.resolution` build snapshots only on report.
@@ -369,7 +367,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
   if (!LOCAL || query.get('telemetry') === '1') {
     ready = ensureTelemetry()
   } else {
-    if (!globalThis.VW_LANDING) void behind('telemetry', afterDissolve.then(() => ensureTelemetry()))
+    void behind('telemetry', afterDissolve.then(() => ensureTelemetry()))
     ready = Promise.resolve()
   }
 

@@ -97,6 +97,9 @@ export function portalMaskPipeFor(gs: GlowState, mask: number): GPURenderPipelin
   return gs.portalMaskPipes[0]
 }
 
+/** The softening behind an open wheel (#2414): its blur's radius as a share of the picture's height, and the light it keeps. */
+const VEIL_RADIUS = 0.0042, VEIL_LIGHT = 0.6
+
 export function writeU(gs: GlowState, idx: number, stepX: number, stepY: number, strength: number, pad: number, tr: number, tg: number, tb: number, ta: number, uvMaxX: number, uvMaxY: number, uvClampX: number, uvClampY: number, spreadMaxX: number = 1, spreadMaxY: number = 1, exposure: number = DAY_EXPOSURE, rcasSharp: number = 0, rainAspect: number = 1, rainT: number = 0, rainStr: number = 0, sW: number = 1, sH: number = 1, sStepX: number = 0, sStepY: number = 0, sheltered: boolean = false) {
   gs.scratch[0] = stepX; gs.scratch[1] = stepY; gs.scratch[2] = strength; gs.scratch[3] = pad
   gs.scratch[4] = tr; gs.scratch[5] = tg; gs.scratch[6] = tb; gs.scratch[7] = ta
@@ -104,6 +107,10 @@ export function writeU(gs: GlowState, idx: number, stepX: number, stepY: number,
   gs.scratch[12] = spreadMaxX; gs.scratch[13] = spreadMaxY; gs.scratch[14] = rcasSharp; gs.scratch[15] = exposure
   gs.scratch[16] = rainAspect; gs.scratch[17] = rainT; gs.scratch[18] = rainStr; gs.scratch[19] = sheltered ? 1 : 0
   gs.scratch[20] = sW; gs.scratch[21] = sH; gs.scratch[22] = sStepX; gs.scratch[23] = sStepY
+  // The final composite alone is softened behind an open wheel: a blur as wide on every screen, and the light it keeps.
+  const veiled = idx === 3 && gs.veiled
+  const radius = veiled ? (uvMaxY / Math.max(sStepY, 1e-6)) * VEIL_RADIUS : 0
+  gs.scratch[24] = radius * sStepX; gs.scratch[25] = radius * sStepY; gs.scratch[26] = veiled ? VEIL_LIGHT : 1; gs.scratch[27] = veiled ? 1 : 0
   gs.device.queue.writeBuffer(gs.blocks[idx], 0, gs.scratch)
 }
 
@@ -150,7 +157,7 @@ export function draw(gs: GlowState, encoder: GPUCommandEncoder, from: GlowSource
     if (wantMotion && buffers?.velocity && effDepth && ls.tileMaxView && ls.neighborMaxView && ls.motionOutTex && ls.motionOutView) {
       const activeTileW = Math.max(1, Math.ceil(srcW / MOTION_TILE_K))
       const activeTileH = Math.max(1, Math.ceil(srcH / MOTION_TILE_K))
-      const mStrength = Math.max(0, Math.min(1, look?.motionBlur ?? 0))
+      const mStrength = Math.max(0, Math.min(6, look?.motionBlur ?? 0))
       const mMaxPx = Math.max(4, Math.min(48, look?.motionBlurMaxPx ?? 24))
       const workAlloc = workSrc.allocSize ?? workSrc.size
       packMotionUniforms(
@@ -407,7 +414,9 @@ export function draw(gs: GlowState, encoder: GPUCommandEncoder, from: GlowSource
     // Neutral deadband locks sunlit SF daylight strictly to 1.000x baseExposure (#1407); shifts down smoothly at night.
     gs.histF32[8] = -4.80 + (-2.65 - -4.80) * dayFactor
     gs.histF32[9] = -0.80 + (-0.07 - -0.80) * dayFactor
-    gs.histF32[10] = 0.45
+    // By day the eye opens a little further for a street that lies in the houses' shade (#2569). Not as far as the street would
+    // like: at 0.8 a third of the sunlit towers at its end burnt out (#2571).
+    gs.histF32[10] = 0.45 + 0.10 * dayFactor
     gs.histF32[11] = 0.35
     gs.histF32[12] = exposure
     gs.histF32[13] = alphaDark

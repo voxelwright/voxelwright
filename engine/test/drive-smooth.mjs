@@ -18,7 +18,7 @@
 //   --curve   the same street at 0, 60, 120 and 180 km/h (`--speeds`), each twice in turn, then a stop: what each speed costs
 //   --car     the summoned coupe got into and driven flat out along the street by a pilot that only steers
 //   --ahead   that car four times in one session, drawn as the mover last said it and drawn on to the frame's time in turn
-//   --sf      San Francisco: this checkout's page over the release in a folder `node sf/build.mjs` wrote (by default
+//   --sf      San Francisco: this checkout's page over the release in a folder `node sf/build.ts` wrote (by default
 //             ENGINE_SF_DIST or dist-sf here), so its 6.6 GB of tiles are not written again. Without it, the town.
 //   --busy    a second page of the same place draws beside this one: a GPU with no time to spare
 //   --profile Chrome's own samples of the page's thread: which functions the time went to
@@ -49,7 +49,7 @@ const mean = (fs, get) => fs.reduce((n, f) => n + get(f), 0) / Math.max(1, fs.le
 /** `--sf`, or `--sf <folder>`. */
 const sfNamed = sf ? process.argv[process.argv.indexOf('--sf') + 1] : null
 const sfDist = sf ? resolve(sfNamed && !sfNamed.startsWith('--') ? sfNamed : (process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf'))) : null
-if (sf && !existsSync(join(sfDist, 'sf/index.html'))) { console.error(`${sfDist} is not a built San Francisco (node sf/build.mjs): name one with --sf <folder> or ENGINE_SF_DIST`); process.exit(1) }
+if (sf && !existsSync(join(sfDist, 'sf/index.html'))) { console.error(`${sfDist} is not a built San Francisco (node sf/build.ts): name one with --sf <folder> or ENGINE_SF_DIST`); process.exit(1) }
 /** `--code <engine folder>`: another checkout's page (the one before a change), measured by this script. */
 const code = resolve(arg('code', here))
 /** Under `node test/all.mjs`: the page server every check shares. */

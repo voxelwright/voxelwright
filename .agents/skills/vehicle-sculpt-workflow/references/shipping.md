@@ -8,7 +8,7 @@ Place one checked package folder per vehicle `<id>` under `<pkg>/<id>/` (generic
 
 | File | Required | What it holds and what the shipper verifies |
 | --- | --- | --- |
-| `<id>_base.vlod` | Yes | `VLOD1` binary container with tiers `L1`–`L4`, shared rig, deduplicated PBR materials, and shared PNG textures. `sf/vlod-read.mjs` inflates the geometry payload, checks per-tier vertex/index byte bounds, and enforces `<= 25 MiB` for release deploys. |
+| `<id>_base.vlod` | Yes | `VLOD1` binary container with tiers `L1`–`L4`, shared rig, deduplicated PBR materials, and shared PNG textures. `sf/vlod-read.ts` inflates the geometry payload, checks per-tier vertex/index byte bounds, and enforces `<= 25 MiB` for release deploys. |
 | `<id>_hi.glb` | Yes | glTF 2.0 binary holding `L0` hero exterior, wheels, and cabin. Must be `<= 25 MiB`. Preserve `partId`, `separable`, `detachableWithWheel`, and `*_Rotor` hub-spinning nodes (`#2164`). |
 | `<id>_understructure.glb` | Optional | glTF 2.0 binary holding mechanical under-structure (`revealZone`, `deformWithCrashGrid`, `#2165`), `<= 25 MiB`. |
 | `<id>.json` (or `car-core.json`) | Yes | Fitted 10 cm coarse collision core (`size`, `body.runs`, `motor`, `eye`, `seats`, `wheelProfile`). Road-level cells are cleared automatically on import (`clearRoad`). |
@@ -35,28 +35,28 @@ Confirm these entries exist for the active roster id before shipping a new vehic
 Test the sculpted package in a throwaway local SF build first (never write `--fast` into `engine/dist-sf`). Local `--sculpted-dir` entries override any pinned sculpted package for the same id:
 
 ```sh
-node engine/sf/build.mjs --fast --out /tmp/vw-sf-sculpted --sculpted-dir <pkg-root>
+node engine/sf/build.ts --fast --out /tmp/vw-sf-sculpted --sculpted-dir <pkg-root>
 ```
 
-Verify that `/tmp/vw-sf-sculpted/sf/sculpted/` holds `<id>_base.vlod` and `<id>_hi.glb` (plus `<id>_understructure.glb` if present) and that `realm.sculpted` in `/tmp/vw-sf-sculpted/sf/index.html` lists the cache-busted URLs (`?v=<sha12>`) and SHA-256 digests. Serve with `node engine/player/serve.mjs --dir /tmp/vw-sf-sculpted` and verify on GPU (`node engine/heavy.mjs gpu`):
+Verify that `/tmp/vw-sf-sculpted/sf/sculpted/` holds `<id>_base.vlod` and `<id>_hi.glb` (plus `<id>_understructure.glb` if present) and that `realm.sculpted` in `/tmp/vw-sf-sculpted/sf/index.html` lists the cache-busted URLs (`?v=<sha12>`) and SHA-256 digests. Serve with `node engine/player/serve.ts --dir /tmp/vw-sf-sculpted` and verify on GPU (`node engine/heavy.ts gpu`):
 
 - Verify starter bay / garage selection, driving, door swings, cabin eye height, wet-road reflections (`#2160`), coarse collision core, 5-tier `L0`–`L4` streaming from `realm.sculpted` (with zero `?sculptedCar=` override), and `node engine/test/play-gate.mjs` at target play settings.
 
 ### Restock, pin, build, and bundle the SF release
 
 ```sh
-flock ~/.village/heavy.lock node engine/sf/ship-cars.mjs --add <id> --sculpted-dir <pkg-root> [--pin]
+flock ~/.village/heavy.lock node engine/sf/ship-cars.ts --add <id> --sculpted-dir <pkg-root> [--pin]
 ```
 
 What each step does:
 
-1. `engine/sf/factory-car.mjs` (`addSculptedCar`) validates `VLOD1` (inflated geometry, tiers `L1`–`L4`), `GLB2`, optional `understructure.glb`, `<= 25 MiB` release caps, manifest SHA-256s, kerb weight, and road clearance, then writes `<sha256>.vlod`, `<sha256>.glb`, `<id>.json`, and `index.json`. `ship-cars.mjs --pin` pins sculpted packages directly now that `VLOD1` streaming and `sculpted-view.ts` (`setSculptedDisplay`) are live.
+1. `engine/sf/factory-car.ts` (`addSculptedCar`) validates `VLOD1` (inflated geometry, tiers `L1`–`L4`), `GLB2`, optional `understructure.glb`, `<= 25 MiB` release caps, manifest SHA-256s, kerb weight, and road clearance, then writes `<sha256>.vlod`, `<sha256>.glb`, `<id>.json`, and `index.json`. `ship-cars.ts --pin` pins sculpted packages directly now that `VLOD1` streaming and `sculpted-view.ts` (`setSculptedDisplay`) are live.
 2. `engine/sf/release.py --restock --cars` records every `.vlod` and `.glb` sidecar in `manifest.json` (`hero_sidecars`) and prints the new release digest.
-3. `engine/sf/valet-fleet.mjs` updates `engine/page/valet/<id>.json` and `engine/page/valet-models.ts` (including `<id>` in `meshFleet`).
-4. `engine/sf/valet-podium.mjs` photographs all palette portraits and the role fixture, then `engine/test/valet-portraits.mjs` verifies them.
-5. With `--pin`: `engine/sf/pilot/current.json` and `engine/sf/pilot/releases/<digest>/manifest.json` are written, `engine/sf/intro/route.mjs` refreshes `chase-route.ts`, `engine/sf/build.mjs` builds `engine/dist-sf` (including `sculpted/` in offline inventory, accepted by `engine/page/offline.ts` `planPlace`), and `services/deploy/data.mjs pack` uploads the data bundle and writes `services/deploy/data.json`.
+3. `engine/sf/valet-fleet.ts` updates `engine/page/valet/<id>.json` and `engine/page/valet-models.ts` (including `<id>` in `meshFleet`).
+4. `engine/sf/valet-podium.ts` photographs all palette portraits and the role fixture, then `engine/test/valet-portraits.mjs` verifies them.
+5. With `--pin`: `engine/sf/pilot/current.json` and `engine/sf/pilot/releases/<digest>/manifest.json` are written, `engine/sf/intro/route.ts` refreshes `chase-route.ts`, `engine/sf/build.ts` builds `engine/dist-sf` (including `sculpted/` in offline inventory, accepted by `engine/page/offline.ts` `planPlace`), and `services/deploy/data.ts pack` uploads the data bundle and writes `services/deploy/data.json`.
 
-`services/deploy/assemble.mjs` and `services/deploy/worker.mjs` serve `releases/<pin>/cars/*.vlod` and `*.glb` as Brotli-compressed release objects (`application/octet-stream` and `model/gltf-binary`) and `/sculpted/*` as static assets under `BAY_CACHE`.
+`services/deploy/assemble.ts` and `services/deploy/worker.ts` serve `releases/<pin>/cars/*.vlod` and `*.glb` as Brotli-compressed release objects (`application/octet-stream` and `model/gltf-binary`) and `/sculpted/*` as static assets under `BAY_CACHE`.
 
 ## 4. Surface 2 — Hosted Car Podium (`voxels.world/studio/podium`)
 
@@ -64,29 +64,29 @@ Build and check the hosted Car Podium from the restocked release's `cars/` folde
 
 ```sh
 npm --prefix engine run core -- --release
-node engine/podium/build.mjs --cars "$cars" --out engine/dist-podium
+node engine/podium/build.ts --cars "$cars" --out engine/dist-podium
 ```
 
-- `engine/podium/build.mjs` copies each car's JSON and every content-addressed sidecar (`.vlod`, `.glb`, `.bin`, `.hms`, `.png`), verifies each file's SHA-256 against its filename, validates `VLOD1`/`GLB2` framing and `<= 25 MiB` asset caps, and writes `PodiumCar.sculpted` into `<script id="podium">` and `build.json`.
+- `engine/podium/build.ts` copies each car's JSON and every content-addressed sidecar (`.vlod`, `.glb`, `.bin`, `.hms`, `.png`), verifies each file's SHA-256 against its filename, validates `VLOD1`/`GLB2` framing and `<= 25 MiB` asset caps, and writes `PodiumCar.sculpted` into `<script id="podium">` and `build.json`.
 - `engine/page/podium.ts`, `engine/page/sculpted-view.ts`, and `engine/page/podium-ui.ts` resolve the sculpted sidecar URLs (`podiumHost.sculpted` / `podiumHost.sculptedOf`), reset paint/finish state when switching models, and drive `workbench.setSculptedDisplay` with full L0 hero PBR, planar floor reflections, paint/door/lamp controls, and flat `role` debug views.
 - Run CPU check: `node engine/test/podium.mjs`.
-- Run GPU visit check on a served build (`node engine/heavy.mjs gpu`): `node engine/test/podium-visit.mjs <build-url> <shots-dir>` and inspect full-size shots across model switching, Paint & Finish, and studio light rigs.
+- Run GPU visit check on a served build (`node engine/heavy.ts gpu`): `node engine/test/podium-visit.mjs <build-url> <shots-dir>` and inspect full-size shots across model switching, Paint & Finish, and studio light rigs.
 - Publish to `voxels.world/studio/podium` once verified:
 
 ```sh
-node services/deploy/studio.mjs publish --cars "$cars"
+node services/deploy/studio.ts publish --cars "$cars"
 ```
 
 ## 5. Surface 3 — Valet fleet & portraits
 
-`ship-cars.mjs` runs the Valet pipeline automatically. To run or re-shoot Valet separately:
+`ship-cars.ts` runs the Valet pipeline automatically. To run or re-shoot Valet separately:
 
 ```sh
 # 1. Refresh engine/page/valet/<id>.json + engine/page/valet-models.ts and shoot missing portraits
-node engine/sf/valet-fleet.mjs "$cars" --sculpted-dir <pkg-root> --portraits --strict
+node engine/sf/valet-fleet.ts "$cars" --sculpted-dir <pkg-root> --portraits --strict
 
 # 2. Or photograph and check one car directly on the workbench podium
-node engine/sf/valet-podium.mjs --assets "$cars" --sculpted-dir <pkg-root> --check <id>
+node engine/sf/valet-podium.ts --assets "$cars" --sculpted-dir <pkg-root> --check <id>
 ```
 
 Outputs committed to the repo:
@@ -103,7 +103,7 @@ node engine/test/valet-portraits.mjs --ids <id>
 node engine/test/valet-pipeline.mjs
 ```
 
-`valet-portraits.mjs` requires every palette colour to be `600 x 273`, at least `60%` of paint pixels to carry the requested colour, at most `25%` of glass or lamp pixels to bleed paint colour (and darker glass on White/Silver), and at least `4%` of lamp pixels lit. Release records carrying `sculpted` automatically photograph via `sculpted-view.ts` (`setSculptedDisplay` + `fs_sculpted_role*` + live paint/lamp overrides).
+`valet-portraits.ts` requires every palette colour to be `600 x 273`, at least `60%` of paint pixels to carry the requested colour, at most `25%` of glass or lamp pixels to bleed paint colour (and darker glass on White/Silver), and at least `4%` of lamp pixels lit. Release records carrying `sculpted` automatically photograph via `sculpted-view.ts` (`setSculptedDisplay` + `fs_sculpted_role*` + live paint/lamp overrides).
 
 ## 6. Checks and commit checklist
 

@@ -4,11 +4,12 @@
 // The last tests hold sf/index.html to the checkout's live page: served verbatim from --dist, every overlay playtest
 // ran that build's old HTML and inline CSS under new modules (#1924).
 import assert from 'node:assert/strict'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, normalize } from 'node:path'
 import test from 'node:test'
-import { loaderPage } from '../sf/loading-page.mjs'
+import { loaderPage } from '../sf/loading-page.ts'
+import { openTo } from '../serve/open.ts'
 import { overlay } from './sf-overlay.mjs'
 
 test('every module the page imports is served', async (t) => {
@@ -20,7 +21,7 @@ test('every module the page imports is served', async (t) => {
   t.after(() => site.stop())
   const html = await fetch(site.url + '/sf/index.html')
   const src = (await html.text()).match(/type="module" src="([^"]+)"/)[1]
-  const seen = new Set(), missing = [], next = [[new URL(src, html.url).pathname.slice(1), 'sf/index.html']]
+  const seen = new Set(), missing = [], asks = new Map(), next = [[new URL(src, html.url).pathname.slice(1), 'sf/index.html']]
   for (let at = next.shift(); at; at = next.shift()) {
     const [path, by] = at, url = new URL(path, site.url + '/').href
     if (seen.has(url)) continue
@@ -28,10 +29,27 @@ test('every module the page imports is served', async (t) => {
     const r = await fetch(url), body = await r.text()
     if (!r.ok) { missing.push(`${path} (${r.status}), asked for by ${by}`); continue }
     // Imports as the page has them once its types are stripped; not those in a line of comment.
-    for (const line of body.split('\n')) if (!/^\s*(\/\/|\*)/.test(line)) for (const m of line.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s*)['"](\.{1,2}\/[^'"$]+\.js)['"]/g)) next.push([new URL(m[1], url).pathname.slice(1), path])
+    for (const line of body.split('\n')) if (!/^\s*(\/\/|\*)/.test(line)) for (const m of line.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s*)['"](\.{1,2}\/[^'"$]+\.js)['"]/g)) {
+      const to = new URL(m[1], url).pathname.slice(1)
+      next.push([to, path])
+      asks.set(path, [...asks.get(path) ?? [], to])
+    }
   }
   assert.ok(seen.size > 200, `only ${seen.size} modules were walked`)
   assert.deepEqual(missing, [])
+  // The checkout's own server (serve.ts: `npm run dev`, and every check that opens the city) lets each of them out too,
+  // but for the maker in the page and what only it asks for: a realm with a world's server is made in by that.
+  const engine = new URL('..', import.meta.url).pathname, refused = [], asked = new Set(['page/maker.js']), ways = [new URL(src, html.url).pathname.slice(1)]
+  for (let path = ways.shift(); path; path = ways.shift()) {
+    if (asked.has(path)) continue
+    asked.add(path)
+    ways.push(...asks.get(path) ?? [])
+    const root = /^(kits|games)\//.test(path) ? join(engine, '..') : engine
+    const ext = ['.ts', '.mjs', '.js'].find((e) => existsSync(join(root, path.replace(/\.js$/, e))))
+    if (ext && !openTo(normalize(path.replace(/\.js$/, ext))).ok) refused.push(path)
+  }
+  assert.ok(asked.size > 200, `only ${asked.size} modules were asked for`)
+  assert.deepEqual(refused, [], 'the page imports these and serve/open.ts keeps them in')
   for (const kit of ['vehicles', 'characters', 'combat', 'open-world']) {
     assert.ok([...seen].some(url => new URL(url).pathname.startsWith(`/kits/${kit}/`)), kit)
   }
@@ -151,7 +169,7 @@ test('a snapshot without page/index.html serves the build\'s page and says so', 
 
 test('a frozen snapshot loads the overlay without the page assembly', async (t) => {
   const root = scratch(t, { 'dist/sf/index.html': built(readFileSync(join(engine, 'page/index.html'), 'utf8')), 'engine/page/main.ts': 'export {}' })
-  for (const file of ['test/sf-overlay.mjs', 'player/serve.mjs', 'build/page-paths.mjs']) {
+  for (const file of ['test/sf-overlay.mjs', 'player/serve.ts', 'build/page-paths.ts']) {
     mkdirSync(dirname(join(root, 'engine', file)), { recursive: true })
     copyFileSync(join(engine, file), join(root, 'engine', file))
   }
@@ -169,12 +187,12 @@ test('a page whose shape the build no longer knows is refused, not served stale'
 })
 
 test('the build and the overlay share one assembly of sf/index.html', async () => {
-  const { assembleSfPage, sfPageParts, scriptJson } = await import('../sf/page-html.mjs')
+  const { assembleSfPage, sfPageParts, scriptJson } = await import('../sf/page-html.ts')
   const template = readFileSync(join(engine, 'page/index.html'), 'utf8')
   const loader = loaderPage({ root: engine, name: 'San Francisco', release: '0'.repeat(64), put: () => {}, say: () => {} })
   const realm = { name: 'San Francisco', signs: ['<b>'] }, placeManifestTag = '<script type="application/json" id="place-manifest">{"id":"sf"}</script>\n'
   const mainScriptHref = '../assets/main-0123abcd.js', preloads = PRELOADS
-  // What sf/build.mjs wrote before the assembly had one owner (sf/landing.mjs reads this shape).
+  // What sf/build.ts wrote before the assembly had one owner (sf/landing.ts reads this shape).
   const before = template.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body data-egg-media>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/games/voxels-world/places/sf/client.ts">', `${placeManifestTag}<script type="application/json" id="realm">${escaped(realm)}</script>\n<script type="module" src="${mainScriptHref}">`)
   const after = assembleSfPage(template, { title: realm.name, mainScriptHref, preloads, eggMedia: true, loader, placeManifest: placeManifestTag, realmJson: scriptJson(realm) })
   assert.equal(after, before)

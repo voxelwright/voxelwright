@@ -1,7 +1,11 @@
 // The eye that rides behind someone, on foot (person.ts) or in a seat (living.ts), is kept out of what stands (#264, #367).
 
+import { stepSpring } from './spring.ts'
+
 /** How near what stands the eye comes (cells). */
 const CLEAR = 3
+/** How far apart the places are that a way is looked along at (cells), the first a cell out: here as in the core. */
+const STRIDE = 0.85
 
 /** Fast single-call camera clearance ray (`core.world_clear_way`), matching `clearWay` in one Wasm call. */
 export type ClearWayFast = (hx: number, hy: number, hz: number, ox: number, oy: number, oz: number) => number
@@ -43,7 +47,7 @@ export function clearWay(stands: StandsFn, head: readonly number[], off: readonl
     const invFar = 1 / far
     const ux = ox * invFar, uy = oy * invFar, uz = oz * invFar
     let lastX = 1e9, lastY = 1e9, lastZ = 1e9
-    for (let s = 1; s <= far + CLEAR; s += 0.85) {
+    for (let s = 1; s <= far + CLEAR; s += STRIDE) {
       const ix = Math.floor(hx + ux * s), iy = Math.floor(hy + uy * s), iz = Math.floor(hz + uz * s)
       if (ix === lastX && iy === lastY && iz === lastZ) continue
       lastX = ix; lastY = iy; lastZ = iz
@@ -54,6 +58,62 @@ export function clearWay(stands: StandsFn, head: readonly number[], off: readonl
       if (!(stands(x + 2, y, z) || stands(x - 2, y, z) || stands(x, y + 2, z) || stands(x, y - 2, z) || stands(x, y, z + 2) || stands(x, y, z - 2))) break
       free = Math.max(0, free - invFar)
     }
+  }
+  return free
+}
+
+/** A slim thing is no thicker than `THROUGH` cells along the way, with nothing else in a ring `RING` cells round it: a lamp post, a parking meter, a trunk. */
+const THROUGH = 9, RING = 8
+/** How many such things one way is looked past. */
+const SLIM_MOST = 3
+/** Whether what stands at a place stands alone there: the ring round it is open. (A wall seen along its edge is as thin, and is met in the ring.) */
+const alone = (stands: StandsFn, x: number, y: number, z: number): boolean => {
+  for (let i = 0; i < 12; i++) if (stands(x + RING_X[i], y, z + RING_Z[i])) return false
+  return true
+}
+const RING_X = Array.from({ length: 12 }, (_, i) => RING * Math.cos(i * Math.PI / 6)), RING_Z = Array.from({ length: 12 }, (_, i) => RING * Math.sin(i * Math.PI / 6))
+const PAST = [0, 0, 0], LEFT = [0, 0, 0]
+/** How many slim things the last `clearPast` looked past. */
+let slim = 0
+/**
+ * `clearWay`, past what is slim (#2590). One post a cell thick, met at a run, took the eye from 4.7 m back to 1.9 m and let
+ * it out again, and a street has one every few metres. What hides a hand's breadth of the picture is no wall, and is seen past.
+ */
+export function clearPast(stands: StandsFn, head: readonly number[], off: readonly number[]): number {
+  let free = clearWay(stands, head, off)
+  slim = 0
+  if (free >= 1) return free
+  const far = Math.hypot(off[0], off[1], off[2])
+  if (!(far > 1)) return free
+  const ux = off[0] / far, uy = off[1] / far, uz = off[2] / far
+  const at = (d: number) => stands(head[0] + ux * d, head[1] + uy * d, head[2] + uz * d)
+  for (let n = 0; n < SLIM_MOST; n++) {
+    // What it met is a little further than it lets the eye go. (Looked for at the very places it was met at: it may be no more than a corner clipped.)
+    const look = free * far + CLEAR + 4
+    let d = 1
+    while (d < look && !(d > free * far && at(d))) d += STRIDE
+    if (d >= look) {
+      // Nothing on the way itself: something close beside the end of it.
+      const x = off[0] + head[0], y = off[1] + head[1], z = off[2] + head[2]
+      for (let i = 0; i < 4; i++) {
+        const bx = x + (i === 0 ? 2 : i === 1 ? -2 : 0), bz = z + (i === 2 ? 2 : i === 3 ? -2 : 0)
+        if (stands(bx, y, bz)) return alone(stands, bx, y, bz) ? 1 : free
+      }
+      return free
+    }
+    const met = d
+    while (d <= met + THROUGH && at(d)) d += 0.5
+    const mid = (met + d) / 2
+    if (d > met + THROUGH || !alone(stands, head[0] + ux * mid, head[1] + uy * mid, head[2] + uz * mid)) return free
+    // On from behind it.
+    slim++
+    d += 0.5
+    if (d >= far) return 1
+    PAST[0] = head[0] + ux * d; PAST[1] = head[1] + uy * d; PAST[2] = head[2] + uz * d
+    LEFT[0] = ux * (far - d); LEFT[1] = uy * (far - d); LEFT[2] = uz * (far - d)
+    const on = clearWay(stands, PAST, LEFT)
+    free = (d + (far - d) * on) / far
+    if (on >= 1) return 1
   }
   return free
 }
@@ -95,14 +155,20 @@ const IN = 13, OUT = 4.4, STOP = 8, HEARS = 21
 const STEP = 0.6, BRAKE = 3
 /** How long (seconds) something may stand between the eye and the head before the eye is put on this side of it: a glide in is done by then. */
 const HIDDEN = 0.25
+/** Round something slim that its own place would go through the eye steps aside: how clear of it (cells), at the most, how long before (seconds), and how fast it goes there and comes back (1/s). */
+const ASIDE_GAP = 3, ASIDE_MOST = 8, ASIDE_LEAD = 0.55, ASIDE_GOES = 10, ASIDE_BACK = 5
 /** How many frames ahead (each at least so many seconds) it looks for a corner it will brush by, and how clear of one it goes (cells). */
 const SOON = 4, SOONEST = 0.033, SPARE = 0.5
 /** A head that moves (cells) or a view that turns (radians) this much in a frame was put there: the eye is there at once. */
 const PUT = 20, SPUN = 1.2
+/** Taking aim, how far either side of the middle of the picture is kept clear as far as the body (cells), and the nearest behind the head the eye comes in for that. */
+const SIGHT = 3, SIGHT_NEAREST = 5
 
 export interface FootEye {
-  /** How much of the way from `head` out by `off` the eye is this frame (0 to 1). */
-  room(head: readonly number[], off: readonly number[], dt: number): number
+  /** How much of the way from `head` out by `off` the eye is this frame (0 to 1). `sight`: the way it looks, while someone takes aim along it. */
+  room(head: readonly number[], off: readonly number[], dt: number, sight?: readonly number[]): number
+  /** How far to the right of that way (cells, level) the eye is this frame: round a post it would have gone through. */
+  readonly aside: number
   /** The next frame's eye is at its place at once: a cut, or a body set down elsewhere. */
   cut(): void
 }
@@ -120,8 +186,16 @@ export function footEye(stands: StandsFn): FootEye {
   let short = 0, vel = 0, push = 0, pace = 0, held = false
   // How far the way straight back is clear, and for how long something has stood between the eye and the head.
   let clear = 0, hidden = 0
+  // Whether something slim stands on the way straight back: it is seen past.
+  let hides = false
   // The way back last frame and how fast it turns; where the head was and how fast it goes.
   let roundWas = 0, turning = 0, upWas = 0, rising = 0, wasX = 0, wasY = 0, wasZ = 0, goX = 0, goZ = 0, farWas = 0
+  // How far aside of its way it is and how fast it goes there, and that as a step on the ground.
+  const beside = new Float64Array(2)
+  let besideX = 0, besideZ = 0
+  // How far aside it goes to stay beside someone who takes aim while it comes in (`inSight`).
+  let keeps = 0, kept = false, keptAt = 0
+  const own = [0, 0, 0]
   const way = [0, 0, 0], at = [0, 0, 0], next = [0, 0, 0], stop = [0, 0, 0]
   // What each way of the grid last said (cells), how long that way was, and from where and when it was looked along.
   const said = new Float32Array(TURNS * ROWS), long = new Float32Array(TURNS * ROWS), seen = new Float64Array(TURNS * ROWS).fill(-Infinity), from = new Float64Array(TURNS * ROWS * 3)
@@ -137,7 +211,7 @@ export function footEye(stands: StandsFn): FootEye {
     const age = clock - seen[n], old = age > 1 || long[n] < far
     if (afresh < AFRESH && (old || age > AGE + (n % 7) * 0.03 || Math.hypot(mx, my, mz) > KEEP + slack / 12)) {
       way[0] = ux * reach; way[1] = uy * reach; way[2] = uz * reach
-      said[n] = reach * clearWay(stands, head, way); long[n] = reach; seen[n] = clock
+      said[n] = reach * clearPast(stands, head, way); long[n] = reach; seen[n] = clock
       from[n * 3] = head[0]; from[n * 3 + 1] = head[1]; from[n * 3 + 2] = head[2]
       afresh++
       return Math.min(far, said[n])
@@ -153,7 +227,9 @@ export function footEye(stands: StandsFn): FootEye {
   }
   /** How far it may be from the head (cells), by all it can see coming. */
   const may = (head: readonly number[], off: readonly number[], far: number, round: number, up: number): number => {
-    let most = clear = far * clearWay(stands, head, off)
+    const past = clearPast(stands, head, off)
+    hides = slim > 0
+    let most = clear = far * past
     const steep = Math.max(SHALLOW, Math.min(STEEP, COME / Math.max(1e-3, Math.abs(turning)))) * Math.max(1, far / 50)
     const lead = Math.max(-ROUND_MOST, Math.min(ROUND_MOST, turning * LEAD))
     const lo = round + Math.min(0, lead) - BESIDE, hi = round + Math.max(0, lead) + BESIDE
@@ -194,16 +270,39 @@ export function footEye(stands: StandsFn): FootEye {
         const more = COME * Math.max(0, gone / walks - LEAD)
         if (more >= most) break
         at[0] = head[0] + dirX * d; at[1] = head[1]; at[2] = head[2] + dirZ * d
-        most = Math.min(most, far * clearWay(stands, at, off) + more)
+        most = Math.min(most, far * clearPast(stands, at, off) + more)
         gone = d
       }
     }
     return most
   }
+  /**
+   * How far it may be from the head (cells) with nothing across the middle of the picture nearer than the body itself (#2590).
+   * A trunk is seen past from behind someone who walks; taking aim past it, it stood on the reticle and over half the
+   * picture for as long as the aim was held. The eye comes in past it and stays as far to the side as it was (`keeps`).
+   */
+  const inSight = (head: readonly number[], off: readonly number[], far: number, sight: readonly number[]): number => {
+    keeps = 0
+    const back = -(off[0] * sight[0] + off[1] * sight[1] + off[2] * sight[2]), level = Math.hypot(sight[0], sight[2]), flat = Math.hypot(off[0], off[2])
+    if (!(back > SIGHT_NEAREST && level > 0.1 && flat > 1)) return far
+    way[0] = -sight[0] * back; way[1] = -sight[1] * back; way[2] = -sight[2] * back
+    let open = 1
+    for (let side = -SIGHT; side <= SIGHT; side += SIGHT) {
+      // From beside the head back to the eye.
+      at[0] = head[0] + off[0] - way[0] - sight[2] / level * side; at[1] = head[1] + off[1] - way[1]; at[2] = head[2] + off[2] - way[2] + sight[0] / level * side
+      if (!stands(at[0], at[1], at[2])) open = Math.min(open, clearWay(stands, at, way))
+    }
+    // (One right beside the body is in the picture wherever the eye is.)
+    if (open >= 1 || open * back < SIGHT_NEAREST) return far
+    way[0] = off[0] - way[0] * (1 - open); way[1] = off[1] - way[1] * (1 - open); way[2] = off[2] - way[2] * (1 - open)
+    if (clearWay(stands, head, way) < 1) return far * open
+    keeps = (way[2] * off[0] - way[0] * off[2]) / flat
+    return far * (way[0] * off[0] + way[2] * off[2]) / (flat * flat)
+  }
   /** Moves it in from any place it would stand in something. */
   const comeOut = (head: readonly number[], off: readonly number[], far: number): void => {
     const ux = off[0] / far, uy = off[1] / far, uz = off[2] / far
-    while (short < far && !eyeClear(stands, head[0] + ux * (far - short), head[1] + uy * (far - short), head[2] + uz * (far - short))) short = Math.min(far, short + 0.25)
+    while (short < far && !eyeClear(stands, head[0] + ux * (far - short) + besideX, head[1] + uy * (far - short), head[2] + uz * (far - short) + besideZ)) short = Math.min(far, short + 0.25)
   }
   /** Whether something stands between the head and the eye `out` cells off (not only close beside the way there). */
   const behindIt = (head: readonly number[], off: readonly number[], far: number, out: number): boolean => {
@@ -216,19 +315,50 @@ export function footEye(stands: StandsFn): FootEye {
     for (let k = 1; k <= SOON; k++) {
       const t = k * Math.max(dt, SOONEST), c = Math.cos(turning * t), s = Math.sin(turning * t), then = Math.min(far, short + vel * t)
       const ux = (off[0] * c - off[2] * s) / far, uy = off[1] / far, uz = (off[0] * s + off[2] * c) / far
-      const hx = head[0] + goX * t, hz = head[2] + goZ * t
+      const hx = head[0] + goX * t + besideX, hz = head[2] + goZ * t + besideZ
       let x = then
       while (x < far && x < then + 6 && !eyeClear(stands, hx + ux * (far - x), head[1] + uy * (far - x), hz + uz * (far - x))) x += 0.25
       if (x > then && x < then + 6) most = Math.max(most, (x - then + SPARE) / (t / dt + 1))
     }
     return most
   }
+  /** Where to the side of its way (cells) it should be, for something slim that its place will be at in the next half second. */
+  const stepAside = (head: readonly number[], off: readonly number[], far: number): number => {
+    const flat = Math.hypot(off[0], off[2]), part = (far - short) / far
+    if (flat < 1 || part <= 0) return 0
+    const rx = -off[2] / flat, rz = off[0] / flat
+    // From a little behind where its place is now to where it will be: how that goes across the ground.
+    const c = Math.cos(turning * ASIDE_LEAD), s = Math.sin(turning * ASIDE_LEAD)
+    const x0 = head[0] + off[0] * part, y0 = head[1] + off[1] * part, z0 = head[2] + off[2] * part
+    const mx = goX * ASIDE_LEAD + (off[0] * c - off[2] * s - off[0]) * part, mz = goZ * ASIDE_LEAD + (off[0] * s + off[2] * c - off[2]) * part
+    const goes = Math.hypot(mx, mz)
+    if (goes < 1 && !beside[0]) return 0
+    const dx = goes > 1e-3 ? mx / goes : 0, dz = goes > 1e-3 ? mz / goes : 0, back = 4
+    // (Looks down that way, a cell apart, say whether there is anything at all.)
+    way[0] = dx * (goes + back); way[1] = 0; way[2] = dz * (goes + back)
+    let any = goes < 1
+    for (let i = -3; i <= 3 && !any; i++) { at[0] = x0 - dx * back + rx * i; at[1] = y0; at[2] = z0 - dz * back + rz * i; any = clearWay(stands, at, way) < 1 }
+    if (!any) return 0
+    for (let d = -back; d <= goes; d += 1) {
+      let lo = 99, hi = -99
+      for (let e = 0; e < 4; e++) for (let a = -5; a <= 5; a++) if (stands(x0 + dx * (d + e) + rx * a, y0, z0 + dz * (d + e) + rz * a)) { lo = Math.min(lo, a); hi = Math.max(hi, a) }
+      if (hi < lo) { d += 2; continue }
+      const mid = (lo + hi) / 2
+      if (!alone(stands, x0 + dx * (d + 1.5) + rx * mid, y0, z0 + dz * (d + 1.5) + rz * mid)) return 0
+      const right = hi + ASIDE_GAP, left = lo - ASIDE_GAP
+      if (right <= 0 || left >= 0) return 0
+      const to = beside[0] > 0.5 ? right : beside[0] < -0.5 ? left : right < -left ? right : left
+      return Math.abs(to) <= ASIDE_MOST && eyeClear(stands, x0 + dx * d + rx * to, y0, z0 + dz * d + rz * to) ? to : 0
+    }
+    return 0
+  }
   return {
+    get aside() { return beside[0] },
     cut() { held = false },
-    room(head, off, dt) {
+    room(head, off, dt, sight) {
       const far = Math.hypot(off[0], off[1], off[2])
       // (Nor is there a way back to judge from a place that is no number.)
-      if (!(far >= 1 && Number.isFinite(far + head[0] + head[1] + head[2]))) { held = false; return 1 }
+      if (!(far >= 1 && Number.isFinite(far + head[0] + head[1] + head[2]))) { held = false; beside.fill(0); besideX = besideZ = 0; return 1 }
       const round = Math.atan2(off[2], off[0]), up = Math.asin(off[1] / far)
       const turned = wrap(round - roundWas), movedX = head[0] - wasX, movedZ = head[2] - wasZ
       if (held && (Math.abs(turned) > SPUN || Math.hypot(movedX, head[1] - wasY, movedZ) > PUT)) held = false
@@ -242,6 +372,7 @@ export function footEye(stands: StandsFn): FootEye {
       let to = 0, put = !goesOn
       if (!held) {
         turning = rising = goX = goZ = vel = push = pace = hidden = 0
+        beside.fill(0); besideX = besideZ = 0; kept = false
         seen.fill(-Infinity); afresh = -Infinity // (All of them, this once.)
         short = far - may(head, off, far, round, up)
         held = true
@@ -249,7 +380,19 @@ export function footEye(stands: StandsFn): FootEye {
         const e = 1 - Math.exp(-dt * HEARS)
         turning += (turned / dt - turning) * e; rising += (rose / dt - rising) * e
         goX += (movedX / dt - goX) * e; goZ += (movedZ / dt - goZ) * e
-        to = far - may(head, off, far, round, up)
+        const sees = sight ? inSight(head, off, far, sight) : far
+        // (To the side once it is in: on the way there it would go through the thing.)
+        if (sight && keeps) { kept = true; keptAt = sees } else if (Math.abs(beside[0]) < 1) kept = false
+        const side = sight && keeps ? (far - short < sees + 2 ? keeps : 0) : kept ? 0 : stepAside(head, off, far), pull = side ? ASIDE_GOES : ASIDE_BACK, flat = Math.max(1, Math.hypot(off[0], off[2]))
+        beside[0] -= side
+        stepSpring(beside, pull * pull, 2 * pull, dt)
+        beside[0] += side
+        if (!side && Math.abs(beside[0]) < 0.01 && Math.abs(beside[1]) < 0.1) beside.fill(0)
+        besideX = -off[2] / flat * beside[0]; besideZ = off[0] / flat * beside[0]
+        own[0] = off[0] + besideX; own[1] = off[1]; own[2] = off[2] + besideZ
+        to = far - Math.min(sees, may(head, own, far, round, up))
+        // (The aim let go, it comes back behind the head before it goes out: straight out, the thing is in its way.)
+        if (kept) to = Math.max(to, far - Math.min(far, keptAt))
         ease(to, to > short ? IN : OUT, dt, next)
         let then = next
         if (to <= short && vel > 0) {
@@ -260,13 +403,13 @@ export function footEye(stands: StandsFn): FootEye {
         const on = short + pace * dt, was = short
         short = then[0]; vel = then[1]; push = then[2]
         // What it did not see coming (built there, or a flick of the view) stands between it and the head: it goes to this side of that.
-        hidden = far - short > clear && behindIt(head, off, far, far - short) ? hidden + dt : 0
+        hidden = far - short > clear && !hides && behindIt(head, off, far, far - short) ? hidden + dt : 0
         // A corner it will brush by: it is out of the way of that by then, a little a frame.
         const more = hidden > 0 ? 0 : brush(head, off, far, dt)
         if (more > 0) { short += more; vel += more / dt }
         // (Harder only to stop where it is to be, or within 6 cells.)
-        const most = short < on ? Math.max(STEP, (pace * dt) ** 2 / (BRAKE * Math.max(6, to - was))) : STEP
-        if (Math.abs(short - on) > most) { short = on + most * Math.sign(short - on); vel = (short - was) / dt; push = 0 }
+        const step = short < on ? Math.max(STEP, (pace * dt) ** 2 / (BRAKE * Math.max(6, to - was))) : STEP
+        if (Math.abs(short - on) > step) { short = on + step * Math.sign(short - on); vel = (short - was) / dt; push = 0 }
         if (hidden > HIDDEN) { short = Math.max(short, to); vel = push = pace = hidden = 0; put = true }
       }
       if (short < 0 || short > far) { short = Math.max(0, Math.min(far, short)); vel = push = 0 }

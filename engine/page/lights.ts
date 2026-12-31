@@ -23,7 +23,7 @@
 import type { View } from './march.ts'
 import type { FroxelFogPass } from './froxel-fog.ts'
 import { lightBudget, lightImportance, orderByBands } from './light-budget.ts'
-import { STYLE_C, STREET_LAMP_GAIN, STREET_LAMP_TINT } from './style.ts'
+import { STREET_LAMP_GAIN, STREET_LAMP_TINT } from './style.ts'
 import {
   CLUSTER_COUNT,
   CLUSTER_LIGHTS_WGSL,
@@ -32,6 +32,8 @@ import {
   CLUSTER_Z,
   DEFAULT_CLUSTER_Z_FAR,
   DEFAULT_CLUSTER_Z_NEAR,
+  LOCAL_DIFFUSE_KNEE,
+  LOCAL_DIFFUSE_SLOPE,
   MAX_CLUSTER_LIGHTS,
   clusterLightsBindings,
   clusterZToDepth,
@@ -75,7 +77,12 @@ const WASHED_FADE_MS = 300
 // direct light pools. The whole uniform still fits within 16 KiB.
 const LAMP_GRID = HEADER_FLOATS + CELLS_U32 + MAX_LOCAL_LIGHTS * LIGHT_FLOATS
 const BUCKETS = LAMP_GRID + 8 // origin, inverse cell size, tint and height bounds
-const HEADS = BUCKETS + GRID_DIM * GRID_DIM
+// The faces of the lit signs, for the wet road's mirror (lamp-reflections.ts `wetLitSigns`): drawn after the march, so its
+// trace never meets them. How many there are stands in `info.z`, from bit 8.
+const FACES = BUCKETS + GRID_DIM * GRID_DIM
+const FACE_FLOATS = 12
+export const MAX_SIGN_FACES = 24
+const HEADS = FACES + MAX_SIGN_FACES * FACE_FLOATS
 const MAX_HEADS = 512
 export const LIGHTS_BYTES = (HEADS + MAX_HEADS * 4) * 4
 
@@ -86,10 +93,9 @@ export const LIGHT_EXTRA = 2
 const lampTint: [number, number, number] = [1, 0.78, 0.48]
 /** The colour of a street lamp's light, for `night` as `addStreetLamps` takes it. One array, written anew. */
 export function streetLampTint(nightW: number): readonly [number, number, number] {
-  const night = STYLE_C ? nightW : 0
-  lampTint[0] = 1.0 + (STREET_LAMP_TINT[0] - 1.0) * night
-  lampTint[1] = 0.78 + (STREET_LAMP_TINT[1] - 0.78) * night
-  lampTint[2] = 0.48 + (STREET_LAMP_TINT[2] - 0.48) * night
+  lampTint[0] = 1.0 + (STREET_LAMP_TINT[0] - 1.0) * nightW
+  lampTint[1] = 0.78 + (STREET_LAMP_TINT[1] - 0.78) * nightW
+  lampTint[2] = 0.48 + (STREET_LAMP_TINT[2] - 0.48) * nightW
   return lampTint
 }
 export type LightKind = typeof LIGHT_CAR | typeof LIGHT_STREET | typeof LIGHT_EXTRA
@@ -149,6 +155,16 @@ export interface LocalLightSink {
     range: number, dHalf: number, cosOuter: number, cosInner: number,
     focus: number, shadow: number, spec: number,
     priority: number, kind?: LightKind,
+    /** A saturated light that means to light the street (a neon sign): keep its strength and reach. */
+    keepHue?: boolean,
+  ): void
+  /**
+   * The face of a lit sign, for the wet road to mirror (#2504): its middle, the way it is wide (level, unit), its half width
+   * and half height (cells), its light as one sees it, and the way it looks (level; none for a blade, seen from both sides).
+   */
+  addSignFace?(
+    px: number, py: number, pz: number, ux: number, uz: number, halfWide: number, halfHigh: number,
+    cr: number, cg: number, cb: number, nx?: number, nz?: number,
   ): void
   /** Emits headlights (low/high, twin on High), taillights/brakes, reverse, hazards, and boost glow for one vehicle. */
   addVehicle(
@@ -206,6 +222,8 @@ export interface LocalLights extends LocalLightSink {
     quality: LightQuality,
     dark: number,
     wet: number,
+    /** How much of the sky the eye's roof keeps off (0 to 1). By day, under an open sky, a car's headlamps are washed out like its tail. */
+    roofed?: number,
   ): void
   /** Prioritizes collected lights into the preset budget, builds the 8x8 XZ tile bitmask, and uploads to the GPU. */
   finishFrame(): void
@@ -263,10 +281,15 @@ struct LocalLight {
   // x: 1 / (dHalf * dHalf), y: beam focus (0 smooth, 1 shaped dual-lobe headlight), z: shadowable (1 yes), w: specular boost
   shape: vec4f,
 }
+struct SignFace {
+  at: vec4f, // xyz anchor-relative middle, w half width
+  way: vec4f, // xy the unit way it is wide (x, z), z half height, w the side it is seen from (0 both)
+  rgb: vec4f,
+}
 struct LocalLights {
   // xy: XZ origin of the 8x8 spatial grid (anchor-relative cells); z: 1 / gridCellSize; w: wet (0..1)
   grid: vec4f,
-  // x: active light count; y: quality (0=low, 1=medium, 2=high); z: flags (bit 0 = occlusion); w: mesh lens count
+  // x: active light count; y: quality (0=low, 1=medium, 2=high); z: flags (bit 0 = occlusion, from bit 8 the sign faces); w: mesh lens count
   info: vec4u,
   // 8x8 spatial grid of 64-bit masks (two cells packed per vec4u -> 32 vec4u)
   cells: array<vec4u, 32>,
@@ -274,6 +297,7 @@ struct LocalLights {
   lampGrid: vec4f, // origin XZ, inverse cell size, lowest lens Y
   lampTint: vec4f, // radiance RGB, highest lens Y
   lampBuckets: array<vec4u, 16>,
+  signFaces: array<SignFace, ${MAX_SIGN_FACES}>,
   lampHeads: array<vec4f, ${MAX_HEADS}>, // xyz anchor-relative, w previous head in bucket (1 based)
 }
 `
@@ -302,7 +326,7 @@ fn localLightMask(p: vec3f) -> vec2u {
 // overlapping the spatial tile containing anchor-relative point \`p\`, using shared energy-conserving GGX + clearcoat
 // PBR and separated diffuse/specular HDR compression (#1492).
 // \`clearcoat\`: 0 for matte world/people, 1 for glossy car paint (adds sharp GGX clearcoat lobe).
-// \`wetGround\`: 0..1 on horizontal asphalt/paving in rain (adds shimmering specular road reflections).
+// \`wetGround\`: 0..1 on wet paving and upright walls in rain (adds a streak down the road, or down the wall).
 fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, clearcoat: f32, wetGround: f32${opts.withOcclusion ? ', allowOcc: bool, hitDist: f32' : ''}) -> vec3f {
   if (localLights.info.x == 0u) { return vec3f(0.0); }
   let masks = localLightMask(p);
@@ -313,8 +337,8 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
   var diffSum = vec3f(0.0);
   var specSum = vec3f(0.0);
   ${opts.withWet ? `let wet = wetGround * localLights.grid.w;
-  let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
-  let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));` : ''}
+  let back = wetSheenBack(rd, n);
+  let side = wetSheenSide(rd, n);` : ''}
   for (var word = 0u; word < 2u; word++) {
     var mask = select(masks.x, masks.y, word == 1u);
     let baseIdx = word * 32u;
@@ -365,7 +389,55 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
       }
     }
   }
+  // A lacquered panel is a mirror to a lamp: on a flat plate the whole lobe lands at once and a car behind turned the
+  // player's black tail panel white (#2591). Coated surfaces keep the glint and lose the flood.
+  ${opts.withWet ? 'if (clearcoat > 0.05) { specSum = specSum * 0.3 / (1.0 + 0.6 * max(specSum.r, max(specSum.g, specSum.b))); }' : `// Black trim shows nothing but that flood, and went grey beside its glossier black edge. It gives up what is weaker than a
+  // glint by the square, and what is left is a glint on gloss black but on satin, whose lobe is as wide as the plate, a sheen.
+  let glare = max(specSum.r, max(specSum.g, specSum.b));
+  let trim = 1.0 - smoothstep(0.02, 0.15, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)));
+  let satin = smoothstep(0.10, 0.22, rough) * (1.0 - smoothstep(0.70, 0.95, clearcoat));
+  specSum *= mix(select(1.0, 0.3 / (1.0 + 0.6 * glare), clearcoat > 0.05), mix(0.45, 0.05, satin) * glare / (9.0 + glare * glare), trim);`}
   return ll_compressLocalLightHdr(diffSum, specSum);
+}
+`
+
+/**
+ * The lamps' diffuse light on a face, for a pass that paints its own materials with one irradiance (storefront-signs.ts):
+ * the same mask, falloff and shoulder as `evalLocalLights`, without the highlight. `paint` is the albedo the shoulder
+ * is taken at, so a cornice under a lamp stops where the wall behind it does.
+ */
+export const localLightsDiffuse = () => /* wgsl */ `
+fn localIrradiance(p: vec3f, n: vec3f, paint: f32) -> vec3f {
+  let gxy = vec2i(floor((p.xz - localLights.grid.xy) * localLights.grid.z));
+  if (localLights.info.x == 0u || any(gxy < vec2i(0)) || any(gxy >= vec2i(${GRID_DIM}))) { return vec3f(0.0); }
+  let idx = u32(gxy.y * ${GRID_DIM} + gxy.x);
+  let packed = localLights.cells[idx >> 1u];
+  let masks = select(packed.xy, packed.zw, (idx & 1u) != 0u);
+  var sum = vec3f(0.0);
+  for (var word = 0u; word < 2u; word++) {
+    var mask = select(masks.x, masks.y, word == 1u);
+    while (mask != 0u) {
+      let l = localLights.items[word * 32u + countTrailingZeros(mask)];
+      mask &= mask - 1u;
+      let toL = l.posRange.xyz - p;
+      let d2 = dot(toL, toL);
+      let norm2 = d2 * l.posRange.w;
+      if (norm2 >= 1.0 || d2 <= 1e-6) { continue; }
+      let L = toL * inverseSqrt(d2);
+      let ndl = dot(n, L);
+      if (ndl <= 0.0) { continue; }
+      var spot = 1.0;
+      if (l.dirCone.w > -1.5) {
+        let k = clamp((dot(-L, l.dirCone.xyz) - l.dirCone.w) * l.colSpot.w, 0.0, 1.0);
+        spot = k * k * (3.0 - 2.0 * k);
+        spot = mix(spot, spot * (0.38 + 0.62 * spot * spot), l.shape.y);
+      }
+      let win = 1.0 - norm2 * norm2;
+      sum += l.colSpot.rgb * (win * win / (1.0 + d2 * l.shape.x) * spot * ndl);
+    }
+  }
+  let peak = paint * max(sum.r, max(sum.g, sum.b));
+  return sum / (1.0 + max(peak - ${LOCAL_DIFFUSE_KNEE.toFixed(2)}, 0.0) * ${LOCAL_DIFFUSE_SLOPE.toFixed(2)});
 }
 `
 
@@ -398,6 +470,10 @@ const TIER: Record<LightQuality, {
 // Pre-allocated flat candidate pool (zero per-frame JS heap allocations).
 const MAX_CANDIDATES = 512
 const MAX_CLUSTER_CANDIDATES = 2048
+/** How far behind the eye a street lamp still counts (cells): its light reaches 215. */
+const LAMP_BEHIND = 220
+/** A lamp given less gloss than this is a dull one on the clustered path too. */
+const DULL = 0.5
 const CAND_STRIDE = 16 // px,py,pz, dx,dy,dz, cr,cg,cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec
 const CLUSTER_CAND_STRIDE = 15 // px,py,pz, dx,dy,dz, cr,cg,cb, range, dHalf, cosOuter, cosInner, focus, shadow
 /** How far behind its lamp a tail light starts (cells: 30 mm), clear of the lens it would light from inside. */
@@ -462,9 +538,11 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   const u32 = new Uint32Array(raw)
   let headCount = 0
   const lampInvCell = GRID_DIM / (2 * CLUSTER_REACH)
+  let faceCount = 0
   const writeLights = (words: number) => {
+    u32[6] = u32[6] & 1 | faceCount << 8
     u32[7] = headCount
-    device.queue.writeBuffer(buffer, 0, raw, 0, (headCount ? HEADS + headCount * 4 : words) * 4)
+    device.queue.writeBuffer(buffer, 0, raw, 0, (headCount ? HEADS + headCount * 4 : faceCount ? FACES + faceCount * FACE_FLOATS : words) * 4)
   }
 
   // Flat candidate storage reused every frame.
@@ -496,11 +574,14 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   // with all three lit move 0.7% of the picture by over 16 of 255): the lens glows, the street is the sun's. They used
   // to be counted all the same, and one car braking 170 m off put the whole screen on the night shader (#1880: 7.8 ms on
   // an integrated GPU). So by day they light nothing on their own. Once there is dusk, or anything that lights the
-  // street by day too (a tunnel, a fire, a blast's flash, a strobe, head lamps), they fade in over WASHED_FADE_MS, and
+  // street by day too (a tunnel, a fire, a blast's flash, a strobe), they fade in over WASHED_FADE_MS, and
   // fade out again after it: a switch would be seen on the road behind the player's own car.
+  // Head lamps are the same under an open sky (#2591): a car parked with its lamps on cost 0.6 ms a frame at noon for a pool
+  // nobody sees. Under a roof they count.
   let washedUp = 0
   let washedAt = NaN
   let othersLit = false
+  let headsWashed = false
 
   // Optional 512-light GPU compute 3D frustum-clustered backend (lazily initialized via initClustered()).
   // Staged into a priority-scored candidate pool and top-K selected in finishFrame() so nearby/in-view lights
@@ -676,7 +757,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   }
 
   const clearUniform = () => {
-    if (activeCount === 0 && stats.total === 0 && !headCount && !u32[7]) return
+    if (activeCount === 0 && stats.total === 0 && !headCount && !u32[7] && !faceCount && !(u32[6] >>> 8)) return
     activeCount = 0
     stats.total = 0; stats.car = 0; stats.street = 0; stats.extra = 0
     u32[4] = 0
@@ -685,6 +766,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
 
   const clear = () => {
     headCount = 0
+    faceCount = 0
     emittedCount = 0
     clearUniform()
     clCandCount = 0
@@ -797,7 +879,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       try { buffer.destroy() } catch { /* ignore */ }
     },
     clear,
-    beginFrame(view, anchorX, anchorY, anchorZ, quality, dark, wet) {
+    beginFrame(view, anchorX, anchorY, anchorZ, quality, dark, wet, roofed = 0) {
       candCount = 0
       emittedCount = 0
       carCandCount = 0
@@ -812,11 +894,13 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       frameTier = TIER[quality]
       frameDark = dark
       frameWet = wet
+      headsWashed = dark <= 0 && roofed < 0.25
       const now = performance.now(), washedTo = dark > 0 || othersLit ? 1 : 0, step = (now - washedAt) / WASHED_FADE_MS
       washedUp = step >= 0 ? Math.max(washedUp - step, Math.min(washedUp + step, washedTo)) : washedTo
       washedAt = now
       othersLit = false
       headCount = 0
+      faceCount = 0
       // Brake, hazard, flame & high-energy lights remain visible in daylight (0.48x), full strength at dusk/night.
       frameDayScale = 0.48 + 0.52 * Math.min(1, dark * 1.4)
       stats.quality = quality
@@ -845,8 +929,8 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         pushCluster(px, py, pz, 0, -1, 0, cr, cg, cb, range, dHalf, -2.0, -1.0, 0.0, 0.0, score, kind)
       }
     },
-    addSpot(px, py, pz, dx, dy, dz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, priority, kind = LIGHT_EXTRA) {
-      if (kind === LIGHT_EXTRA) {
+    addSpot(px, py, pz, dx, dy, dz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, priority, kind = LIGHT_EXTRA, keepHue = false) {
+      if (kind === LIGHT_EXTRA && !keepHue) {
         const peak = Math.max(cr, cg, cb)
         const minC = Math.min(cr, cg, cb)
         const satRatio = peak > 1e-4 ? (peak - minC) / peak : 0
@@ -872,8 +956,9 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       if (!inUniform && !inCluster) return
       const ahead = vx * frameFwdX + vy * frameFwdY + vz * frameFwdZ
       const facing = dx * frameFwdX + dy * frameFwdY + dz * frameFwdZ
-      // Allow lights behind the camera if their cone points forward into the view.
-      if (ahead < -50 && (dist > range + 60 || facing < 0.2)) return
+      // A light behind the camera counts if its cone points forward into the view, and a lamp, which shines down, while its
+      // pool may still be seen (as `addStreetLamps` has it): a bridge's went out as one drove out from under it (#2325).
+      if (kind === LIGHT_STREET ? ahead < -LAMP_BEHIND : ahead < -50 && (dist > range + 60 || facing < 0.2)) return
       const inv = 1 / (Math.hypot(dx, dy, dz) || 1)
       const ndx = dx * inv, ndy = dy * inv, ndz = dz * inv
       const inView = ahead > -40 ? 1.0 : 0.45
@@ -883,8 +968,17 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         pushUniform(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, score, kind)
       }
       if (inCluster) {
-        pushCluster(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, score, kind)
+        // (The clusters keep no gloss of a light's own: a dull one's is what its focus, which it has none of, is under 0.)
+        pushCluster(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus === 0 && spec < DULL ? spec - 1 : focus, shadow, score, kind)
       }
+    },
+    addSignFace(px, py, pz, ux, uz, halfWide, halfHigh, cr, cg, cb, nx = 0, nz = 0) {
+      // A dry street mirrors nothing.
+      if (frameWet <= 0.01 || faceCount >= MAX_SIGN_FACES) return
+      const at = FACES + faceCount++ * FACE_FLOATS
+      f32[at] = px - frameAncX; f32[at + 1] = py - frameAncY; f32[at + 2] = pz - frameAncZ; f32[at + 3] = halfWide
+      f32[at + 4] = ux; f32[at + 5] = uz; f32[at + 6] = halfHigh; f32[at + 7] = Math.sign(nz * ux - nx * uz)
+      f32[at + 8] = cr; f32[at + 9] = cg; f32[at + 10] = cb; f32[at + 11] = 0
     },
     addVehicle(
       bx, by, bz,
@@ -977,7 +1071,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat,
               sx * invS, sy * invS, sz * invS,
               cr * lit, cg * lit, cb * lit, range, dHalf, cosOuter, cosInner,
-              focus, 0.0, spec, sc, LIGHT_CAR, ROLE_HEAD | sideBit(side),
+              focus, 0.0, spec, sc, LIGHT_CAR, ROLE_HEAD | sideBit(side), headsWashed,
             )
           }
         } else {
@@ -996,7 +1090,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               inUniform, inCluster,
               bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat, dx, dy, dz,
               cr * beamScale, cg * beamScale, cb * beamScale, range, dHalf, cosOuter, cosInner,
-              focus, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR, ROLE_HEAD,
+              focus, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR, ROLE_HEAD, headsWashed,
             )
           }
         }
@@ -1015,7 +1109,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const braking = stop > 0.05
         const wetTailBoost = 1 + frameWet * 0.65 * nightFade
         const wetBrakeBoost = 1 + frameWet * 0.90 * nightFade
-        const full = Math.max(tail * 0.85 * wetTailBoost, stop * 7.4 * lampDayScale * wetBrakeBoost)
+        const full = Math.max(tail * 0.85 * wetTailBoost, stop * (7.4 - 5.2 * nightFade) * (0.03 + 0.97 * nightFade) * wetBrakeBoost)
         if (full * tailMask > 0.12) {
           const tails = lampAt?.tail
           const left = tails?.[0] ?? null, right = tails?.[1] ?? null
@@ -1025,8 +1119,8 @@ export function createLocalLights(device: GPUDevice): LocalLights {
           const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
           const green = 0.012
           const blue = 0.003
-          const brakeRange = braking ? Math.round(52 + 88 * nightFade) : Math.round(64 + 36 * nightFade)
-          const brakeHalf = braking ? Math.round(14 + 26 * nightFade) : Math.round(16 + 12 * nightFade)
+          const brakeRange = braking ? Math.round(52 + 44 * nightFade) : Math.round(64 + 36 * nightFade)
+          const brakeHalf = braking ? Math.round(14 + 11 * nightFade) : Math.round(16 + 12 * nightFade)
           const spec = (braking ? 1.65 + 0.65 * nightFade : 1.15 + 0.35 * nightFade) * (1 + frameWet * 0.70 * nightFade)
           const score = baseScore * (braking ? 1.15 : 0.85)
           if (twin) {
@@ -1174,8 +1268,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       // Style C (#1117): at full night the lamp pools carry the contrast, so they outshine the unlit walls; dusk keeps today's.
       // The colour warms to sodium amber on the same gate, so the pool reads warm under the indigo lift. The gate is the
       // daylight, not `frameDark`: the lamps are already fully on at dusk and in a downpour.
-      const night = STYLE_C ? nightW : 0
-      const style = 1 + (STREET_LAMP_GAIN - 1) * night
+      const style = 1 + (STREET_LAMP_GAIN - 1) * nightW
       const power = 2.6 * Math.min(1, frameDark * 1.25) * style
       const tint = streetLampTint(nightW), cr = tint[0] * power, cg = tint[1] * power, cb = tint[2] * power
       for (let i = 0; i < count; i += 3) {
@@ -1183,7 +1276,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const dx = lx - frameEyeX, dy = ly - frameEyeY, dz = lz - frameEyeZ
         const d2 = dx * dx + dy * dy + dz * dz
         const ahead = dx * frameFwdX + dy * frameFwdY + dz * frameFwdZ
-        if (ahead < -220) continue
+        if (ahead < -LAMP_BEHIND) continue
         if (meshHeads && frameWet > 0.01 && headCount < MAX_HEADS && d2 <= CLUSTER_REACH * CLUSTER_REACH) {
           if (!headCount) {
             u32.fill(0, BUCKETS, HEADS)
@@ -1289,7 +1382,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       f32[3] = frameWet
       u32[4] = n
       u32[5] = QUALITY_LEVEL[frameQuality]
-      u32[6] = frameQuality === 'high' ? 1 : 0
+      u32[6] = frameQuality === 'high' ? 1 : 0 // (and the sign faces, writeLights)
 
       // Clear 8x8 spatial tile 64-bit masks.
       u32.fill(0, HEADER_FLOATS, HEADER_FLOATS + CELLS_U32)

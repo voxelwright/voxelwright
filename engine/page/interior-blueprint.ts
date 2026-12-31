@@ -1,4 +1,5 @@
 // Deterministic shop layouts shared by the building baker and street-level walk-ins.
+import type { StreetFront } from './storefront-layout.ts'
 import { isCoffeeVenueCategory, isRetailVenueCategory } from './sf-resident-roster.ts'
 import { hash01, hashStr } from './sign-slots.ts'
 import type { SignStyle } from './storefront-signs.ts'
@@ -30,10 +31,14 @@ export interface StorePlaceMeta {
   nz?: number
   widthM?: number
   heightM?: number
+  /** What stands round it was arranged for this very place: its room goes through a half floor in the building sooner than along the front. */
+  pinned?: boolean
   /** Survey from the generated house rule, in cells vertically and metres horizontally. */
   lot?: { floorYCells: number; depthM: number }
   address?: string
   style?: SignStyle
+  /** A shop with no name in the directory: only its front is made (shop-front.ts), and nobody goes in, delivers or calls there. */
+  front?: StreetFront
 }
 
 export interface InteriorLand {
@@ -694,8 +699,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
   }
 }
 
-// Signature shops share a layout and palette across branches. Keep distant windows
-// on the same palette without constructing the furniture or the staff.
+// Signature shops share a layout and palette across branches.
 const signatureShops: Record<string, StorePlaceMeta> = {
   'whole-foods': {
     id: 'sig:whole-foods', name: 'Whole Moods Market', category: 'supermarket', brandId: 'whole-foods', x: 0, z: 0, widthM: 15, heightM: 12,
@@ -710,10 +714,6 @@ const signatureShops: Record<string, StorePlaceMeta> = {
 function signatureShop(place: StorePlaceMeta) {
   const brand = place.brandId?.toLowerCase()
   return brand && Object.hasOwn(signatureShops, brand) ? signatureShops[brand] : undefined
-}
-
-export function storefrontTheme(place: StorePlaceMeta) {
-  return interiorPlan(signatureShop(place) ?? place).theme
 }
 
 export function storefrontBlueprint(place: StorePlaceMeta, driverQueueCount = 2): InteriorBlueprint {

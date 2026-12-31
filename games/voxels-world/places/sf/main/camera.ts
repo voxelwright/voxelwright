@@ -7,7 +7,7 @@ import type { Explore } from '../../../../../engine/page/explore.ts'
 import type { Far } from '../../../../../engine/page/far.ts'
 import { firstView, type First } from '../../../../../engine/page/first.ts'
 import { veil } from '../../../../../engine/page/homecoming.ts'
-import { scopeZoomFovDeg } from '../../../../../engine/page/hud-shell.ts'
+import { isReducedMotion, scopeZoomFovDeg } from '../../../../../engine/page/hud-shell.ts'
 import { cappedVerticalFovDeg } from '../../../../../engine/page/fov.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
@@ -17,8 +17,7 @@ import { podiumInsets, podiumFrame } from '../../../../../engine/page/podium-fra
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import { FINE, M, type Core } from '../../../../../engine/page/main/types.ts'
-
-declare global { var VW_LANDING: boolean | undefined }
+import { film, lensFrame } from './film.ts'
 
 /** How often a resting first view redraws (ms, 30 Hz). */
 export const REST_MS = 1000 / 30
@@ -31,6 +30,8 @@ export interface ArrivePose {
 
 export interface CameraPose extends Pose {
   tilt?: [number, number, number, number]
+  /** On foot (person.ts): how much wider the lens opens (degrees), and how far it rolls (radians). */
+  lens?: { wide: number; roll: number }
 }
 
 export interface CameraShot {
@@ -50,13 +51,13 @@ export interface CameraAndEntryDeps {
   readonly canvas: HTMLCanvasElement
   readonly laid: { readonly w: number; readonly h: number }
   readonly controls: Input
-  readonly core: Pick<Core, 'ground_at' | 'feet_at'>
+  readonly core: Pick<Core, 'ground_at' | 'roof_at'>
   readonly getInner: () => object
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
-  readonly world: Pick<World, 'update' | 'restsWhenWhole' | 'onPoolBuffer'>
+  readonly world: Pick<World, 'update' | 'onPoolBuffer'>
   readonly march: Pick<Marcher, 'rebind' | 'under' | 'screen'>
   readonly farModel: Pick<Far, 'listing' | 'left'>
-  readonly getWorld?: () => Pick<World, 'update' | 'restsWhenWhole' | 'onPoolBuffer'>
+  readonly getWorld?: () => Pick<World, 'update' | 'onPoolBuffer'>
   readonly getMarch?: () => Pick<Marcher, 'rebind' | 'under' | 'screen'>
   readonly getFarModel?: () => Pick<Far, 'listing' | 'left'>
   readonly getStreetLife: () => { enabled: boolean } | null
@@ -102,11 +103,14 @@ export interface CameraAndEntryController {
   driveEnergy: number
   driveDrift: number
   setDriveLens(fovAdd: number, rollAdd: number, energy: number, driftBlur?: number): void
+  /** What a jetpack's flight adds to the lens (features/jetpack.ts), beside the driving one: the page sets that to nothing off the wheel. */
+  setFlightLens(fovAdd: number, rollAdd: number, energy: number): void
   lampPhaseOverride: number | null
   spellFov: number
   spellJolt: readonly [number, number, number]
   shooterZoomBlend: number
-  readonly recoilKickRad: [number, number]
+  /** A shot's kick to the view: up and aside (the spray's and the blow's), roll, radians, and the lens wider, degrees. Never the aim's. */
+  readonly recoilKickRad: [number, number, number, number]
   baseFov(): number
   readonly scenarioAsked: string
   readonly deliveryAsked: boolean
@@ -176,7 +180,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // Frame 1 (and gate `seen.near` on them) so `firstFrame` and `farModel`'s `landing.pack` fetch start immediately.
   let mainSurveyReady = false
   const street = { x: startX / M, y: 0, z: startZ / M }
-  const eagerMainTiles = Boolean(LOCAL && !globalThis.VW_LANDING && !stageWorkbench)
+  const eagerMainTiles = Boolean(LOCAL && !stageWorkbench)
   if (STREAM && !initialPodiumActive) {
     const there = query.get('at')?.split(',').map(Number)
     if (arrive && !there) {
@@ -203,7 +207,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     ? earlyAt
     : stageWorkbench && !query.has('at')
       ? (initialPodiumActive ? [5.8, Math.max(0, core.ground_at(0, 0) / M) + 2.1, 5.0] : [83.5, Math.max(-2, core.ground_at(760, 4074) / M) + 2.4, 412.9])
-      : numbers(query, 'at', [startX / M, Math.max(core.ground_at(startX, startZ), BAY_START ? core.feet_at(startX, startZ) : 0) / M + 12, startZ / M])
+      : numbers(query, 'at', [startX / M, Math.max(core.ground_at(startX, startZ), BAY_START ? core.roof_at(startX, startZ) : 0) / M + 12, startZ / M])
   const look = earlyLook
   /** The eye's angle from top to bottom, degrees. */
   let fov = earlyFov
@@ -211,10 +215,11 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   const roll = (Number(query.get('roll') ?? (directLL ? 0 : LOCAL?.roll) ?? 0) * Math.PI) / 180
   /** Dynamic driving camera offsets set each frame by living.ts (0 whenever not driving). */
   let driveFov = 0, driveRoll = 0, driveEnergy = 0, driveDrift = 0
+  let flightFov = 0, flightRoll = 0, flightEnergy = 0
   /** The strobe mask every lens and light source draws instead of the clock's (`engine.setLampPhases`, #584: a capture pins its strobes); null follows the clock. */
   let lampPhaseOverride: number | null = null
   // The arrival (#711) opens on the map, not the first view.
-  const arrivalWanted = !globalThis.VW_LANDING && query.get('arrival') !== '0' && query.get('first') !== '1' && query.get('intro') !== '1'
+  const arrivalWanted = query.get('arrival') !== '0' && query.get('first') !== '1' && query.get('intro') !== '1'
   const pose: CameraPose = {
     x: at[0],
     y: at[1],
@@ -226,9 +231,6 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   const openEye: readonly [number, number, number] = [pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE]
   applyOpeningFrustum(openEye, pose.yaw, pose.pitch, fov)
   world.update(openEye)
-  // The landing's view stands still (#708): its makers rest once the world is whole (world.ts `restsWhenWhole`).
-  // While they rest its pool's buffer keeps only what it holds (world.ts `fit`), and the march binds the new one.
-  world.restsWhenWhole = !!globalThis.VW_LANDING
   world.onPoolBuffer = () => march.rebind()
   if (mainSurveyReady) street.y = core.ground_at(startX, startZ) / M
   let speed = 12
@@ -240,8 +242,8 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // Act 0 takes the Toro there from the bridge. Both need the garage open.
   const deliveryAsked = query.get('delivery') === '1'
   // The intro's chase (#712, features/intro.ts): `?intro=1` plays it from the Bay Bridge, then hands over to the delivery.
-  const introAsked = query.get('intro') === '1' && !deliveryAsked && !globalThis.VW_LANDING
-  const garagesWanted = !globalThis.VW_LANDING && (deliveryAsked || introAsked || query.get('garages') !== '0')
+  const introAsked = query.get('intro') === '1' && !deliveryAsked
+  const garagesWanted = deliveryAsked || introAsked || query.get('garages') !== '0'
   const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && !introAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', { ...(soundEnabled ? { onRadio: () => openRadioPicker() } : {}), deferKit: afterNearPaint }) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && (PUBLIC_RELEASE || query.get('debug') !== '1')) document.documentElement.classList.add('plain')
@@ -291,12 +293,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // `?boards=0`, boards or a flow that could not be had) the first view ends as it used to, on a key or a click on
   // the picture: nobody is left before a still picture with no way past it.
   let way: Explore | null = null, meant = false, askedAct = false, openly = false
-  // On the landing (#708) the way in is the realm itself, in a tab of its own: the page's `data-play`, else voxels.world.
   const enter = (host: boolean) => {
-    if (globalThis.VW_LANDING) {
-      if (!host) globalThis.open(document.documentElement.dataset.play || 'https://voxels.world/', '_blank', 'noopener')
-      return
-    }
     if (!first || first.engaged) return
     if (way) { if (host) void way.go(); else way.act() }
     else if (openly) first.engage()
@@ -312,7 +309,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   }
   setExplores(() => enter(true))
   // voxels.world opens on the map, as if PLAY had been pressed (#708: the first view is zahynailo.dev's landing now):
-  // its published page says so (`data-opens="map"`, deploy/assemble.mjs). `?first=1` keeps the first view there.
+  // its published page says so (`data-opens="map"`, deploy/assemble.ts). `?first=1` keeps the first view there.
   // The arrival (#711, homecoming.ts; on unless `?arrival=0`): once the realm is ready the map opens over downtown and
   // comes down onto the player where they last were, their last car beside them, instead of the picker. Not for the
   // K3's delivery, the intro's chase, a scenario, a place given by the address or a world joined.
@@ -322,7 +319,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // load never exposes the zahynailo.dev first-view landscape before the 3D arrival map is ready.
   const unveil = arrivalAsked ? veil(document, 0) : null
   setDismissArrivalCover(() => { unveil?.() })
-  if (!arrivalAsked && !globalThis.VW_LANDING && first && !first.engaged && document.documentElement.dataset.opens === 'map' && query.get('first') !== '1') enter(false)
+  if (!arrivalAsked && first && !first.engaged && document.documentElement.dataset.opens === 'map' && query.get('first') !== '1') enter(false)
   // A phone turned while its first view is up is framed for how it is held now (local.ts `upright`): turned upright
   // after it opened wide, the board that leads in would be off its picture. Asked once, the ask leans from the new
   // framing (explore.ts `reframed`); once the flight has begun the first view is over, and nothing is framed again
@@ -359,18 +356,27 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   let spellFov = 0, spellJolt: readonly [number, number, number] = [0, 0, 0]
   /** Shooter scope zoom magnification (1 = hipfire, 2.2 / 4.5 = AWP) and recoil viewkick (pitch, yaw rad). */
   let shooterZoomBlend = 1
-  const recoilKickRad: [number, number] = [0, 0]
+  const recoilKickRad: [number, number, number, number] = [0, 0, 0, 0]
 
   // A photographic lens (such as SF's 25.05° landing cut) can be narrower than the driving camera's 40° floor.
+  const footWide = (): number => (pose.lens && !isReducedMotion() ? pose.lens.wide : 0)
   const baseFov = (): number =>
-    (driveFov === 0 && fov > 0 && fov < 180 ? fov
-      : Math.min(115, Math.max(40, (Number.isFinite(fov) ? fov : 70) + driveFov))) + spellFov
+    footWide() + (driveFov === 0 && flightFov === 0 && fov > 0 && fov < 180 ? fov
+      : Math.min(115, Math.max(40, (Number.isFinite(fov) ? fov : 70) + driveFov + flightFov))) + spellFov + recoilKickRad[3]
 
   /** Scales a 10 cm world-cell position to the octree's fine cells (`FINE = 1 << FINE_ASKED`, #397). */
   const eyeFine = (at: readonly [number, number, number]): readonly [number, number, number] =>
     FINE === 1 ? at : [at[0] * FINE, at[1] * FINE, at[2] * FINE]
 
+  /** Under the sea: under its top, where the ground by itself lies under it too (not in a pit dug on land). */
+  const underSea = (x: number, y: number, z: number): boolean => y < 0 && core.ground_at(Math.round(x * M), Math.round(z * M)) < -1
+
   const view = (): View => {
+    if (film.lens) {
+      const [x, y, z] = film.lens.p, eye = [x * M, y * M, z * M] as const
+      ;(deps.getMarch?.() ?? march).under = underSea(x, y, z)
+      return { eye, eyeFine: eyeFine(eye), ...lensFrame(film.lens) }
+    }
     let pitch = pose.pitch + spellJolt[0] + recoilKickRad[0], yaw = pose.yaw + spellJolt[1] + recoilKickRad[1]
     // One cap for every lens (on foot, driving boosts, the intro): a window wider than 16:9 shows no more than the cap's horizontal angle (#1739).
     const curFov = scopeZoomFovDeg(cappedVerticalFovDeg(baseFov(), laid.w / Math.max(1, laid.h)), shooterZoomBlend)
@@ -383,7 +389,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     const cp = Math.cos(pitch), forward = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp] as const
     const level = [Math.cos(yaw), 0, Math.sin(yaw)] as const
     const plumb = [level[1] * forward[2] - level[2] * forward[1], level[2] * forward[0] - level[0] * forward[2], level[0] * forward[1] - level[1] * forward[0]] as const
-    const curRoll = roll + driveRoll + spellJolt[2]
+    const curRoll = roll + driveRoll + flightRoll + spellJolt[2] + recoilKickRad[2] + (pose.lens && !isReducedMotion() ? pose.lens.roll : 0)
     const cr = Math.cos(curRoll), sr = Math.sin(curRoll)
     const right = curRoll ? ([level[0] * cr + plumb[0] * sr, level[1] * cr + plumb[1] * sr, level[2] * cr + plumb[2] * sr] as const) : level
     const up = curRoll ? ([plumb[0] * cr - level[0] * sr, plumb[1] * cr - level[1] * sr, plumb[2] * cr - level[2] * sr] as const) : plumb
@@ -393,8 +399,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
       const q = pose.tilt
       return { eye, eyeFine: eyeFine(eye), forward: rotateQuat(q, forward), right: rotateQuat(q, right), up: rotateQuat(q, up), tanHalf }
     }
-    // Under the sea: under its top, where the ground by itself lies under it too (not in a pit dug on land).
-    ;(deps.getMarch?.() ?? march).under = pose.y < 0 && core.ground_at(Math.round(pose.x * M), Math.round(pose.z * M)) < -1
+    ;(deps.getMarch?.() ?? march).under = underSea(pose.x, pose.y, pose.z)
     return { eye, eyeFine: eyeFine(eye), forward, right, up, tanHalf }
   }
 
@@ -485,13 +490,14 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     set driveFov(v: number) { driveFov = v },
     get driveRoll() { return driveRoll },
     set driveRoll(v: number) { driveRoll = v },
-    get driveEnergy() { return driveEnergy },
+    get driveEnergy() { return Math.max(driveEnergy, flightEnergy) },
     set driveEnergy(v: number) { driveEnergy = v },
     get driveDrift() { return driveDrift },
     set driveDrift(v: number) { driveDrift = v },
     setDriveLens(fovAdd: number, rollAdd: number, energy: number, driftBlur = 0) {
       driveFov = fovAdd; driveRoll = rollAdd; driveEnergy = energy; driveDrift = driftBlur
     },
+    setFlightLens(fovAdd: number, rollAdd: number, energy: number) { flightFov = fovAdd; flightRoll = rollAdd; flightEnergy = energy },
     get lampPhaseOverride() { return lampPhaseOverride },
     set lampPhaseOverride(v: number | null) { lampPhaseOverride = v },
     get spellFov() { return spellFov },

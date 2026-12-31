@@ -958,6 +958,58 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
   const billowScratch = new Float32Array(new ArrayBuffer(MAX_BILLOW_INSTANCES * BILLOW_INST_FLOATS * 4))
   const sortDistSq = new Float32Array(MAX_BILLOW_INSTANCES)
   const sortOrder = new Int32Array(MAX_BILLOW_INSTANCES)
+  const billowSortLo = new Int32Array(64)
+  const billowSortHi = new Int32Array(64)
+  const sortBillowsDesc = (idx: Int32Array, keys: Float32Array, count: number): void => {
+    if (count <= 1) return
+    if (count <= 24) {
+      for (let i = 1; i < count; i++) {
+        const v = idx[i], kv = keys[v]
+        let j = i - 1
+        while (j >= 0 && keys[idx[j]] < kv) { idx[j + 1] = idx[j]; j-- }
+        idx[j + 1] = v
+      }
+      return
+    }
+    let sp = 1
+    billowSortLo[0] = 0; billowSortHi[0] = count - 1
+    while (sp > 0) {
+      sp--
+      let lo = billowSortLo[sp], hi = billowSortHi[sp]
+      while (hi - lo > 16) {
+        const mid = (lo + hi) >>> 1
+        let a = idx[lo], b = idx[mid], c = idx[hi]
+        let ka = keys[a], kb = keys[b], kc = keys[c]
+        if (ka < kb) { const t = a; a = b; b = t; const tk = ka; ka = kb; kb = tk }
+        if (kb < kc) {
+          const t = b; b = c; c = t; const tk = kb; kb = kc; kc = tk
+          if (ka < kb) { const t2 = a; a = b; b = t2; const tk2 = ka; ka = kb; kb = tk2 }
+        }
+        idx[lo] = a; idx[mid] = b; idx[hi] = c
+        const pivot = kb
+        let i = lo, j = hi
+        for (;;) {
+          while (keys[idx[++i]] > pivot) {}
+          while (keys[idx[--j]] < pivot) {}
+          if (i >= j) break
+          const t = idx[i]; idx[i] = idx[j]; idx[j] = t
+        }
+        if (j - lo < hi - j) {
+          if (j + 1 < hi) { billowSortLo[sp] = j + 1; billowSortHi[sp] = hi; sp++ }
+          hi = j
+        } else {
+          if (lo < j) { billowSortLo[sp] = lo; billowSortHi[sp] = j; sp++ }
+          lo = j + 1
+        }
+      }
+      for (let i = lo + 1; i <= hi; i++) {
+        const v = idx[i], kv = keys[v]
+        let j = i - 1
+        while (j >= lo && keys[idx[j]] < kv) { idx[j + 1] = idx[j]; j-- }
+        idx[j + 1] = v
+      }
+    }
+  }
   const tongueCpu = new Float32Array(new ArrayBuffer(MAX_TONGUES * TONGUE_INST_FLOATS * 4))
 
   const blasts: BlastEvent[] = []
@@ -1114,7 +1166,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
       }
     }
     if (bCount > 1) {
-      sortOrder.subarray(0, bCount).sort((a, b) => sortDistSq[b] - sortDistSq[a])
+      sortBillowsDesc(sortOrder, sortDistSq, bCount)
     }
     for (let k = 0; k < bCount; k++) {
       const src = sortOrder[k] * BILLOW_INST_FLOATS

@@ -57,16 +57,21 @@ export function runBanner(hud: Hud, view: () => void, start: () => void, stop: (
   const panel = hud.panel('north-beach')
   panel.dataset.hudClear = ''
   panel.dataset.slot = EVENT_BANNER_SLOT
+  panel.dataset.vxSurface = 'hardware'
+  panel.dataset.vxGpuReady = ''
   panel.hidden = true
-  panel.innerHTML = `<div class="vx-event-banner"><span class="vx-event-banner-title"></span><span class="vx-event-banner-detail"></span></div>
-    <div class="nb-line" role="status" hidden></div>
-    <div class="nb-actions"><button type="button"></button><button type="button"></button></div>`
+  panel.innerHTML = `<div class="vx-event-banner vx-machined" data-vx-glass data-vx-depth="3"><span class="vx-event-banner-title"></span><span class="vx-event-banner-detail"></span></div>
+    <div class="nb-line vx-machined sm" data-vx-glass data-vx-depth="3" role="status" hidden></div>
+    <div class="nb-actions"><button class="vx-hw-key" type="button"></button><button class="vx-hw-key" type="button"></button></div>`
   const strip = panel.querySelector<HTMLElement>('.vx-event-banner')!
   const sub = panel.querySelector<HTMLElement>('.nb-line')!
   const [first, second] = panel.querySelectorAll('button')
   let timeout = 0, lineTime = 0, damageTime = 0, reading = '', live = false
-  function button(el: HTMLButtonElement, label: string, hit: () => void) {
+  /** The one key that takes the offer, or says the cargo was hit, is Vermilion; the rest are plain keys (#2437). */
+  function button(el: HTMLButtonElement, label: string, hit: () => void, main = false) {
     el.textContent = label
+    if (main) el.dataset.vxKind = 'main'
+    else delete el.dataset.vxKind
     el.hidden = !label
     el.onclick = hit
   }
@@ -99,7 +104,7 @@ export function runBanner(hud: Hud, view: () => void, start: () => void, stop: (
     invite() {
       if (!panel.hidden) return false
       show('North Beach', 'Pizza run  ·  $65 + tips', 10)
-      button(first, 'DoorSmash', view)
+      button(first, 'DoorSmash', view, true)
       button(second, 'Later', clear)
       return true
     },
@@ -121,6 +126,7 @@ export function runBanner(hud: Hud, view: () => void, start: () => void, stop: (
       // and a courier's line can already be on screen together.
       damageTime = 3
       first.dataset.damage = ''
+      first.dataset.vxKind = 'main'
       first.textContent = spilled ? 'Soup spilled' : 'Cargo −' + Math.round(total) + '%'
     },
     driving(book: StreetRecords, distance: number, x: number, cut: boolean) {

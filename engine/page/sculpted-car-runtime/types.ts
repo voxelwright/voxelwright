@@ -3,13 +3,14 @@ import type { HuskStreetInput } from '../husk-street.ts'
 import type { HuskCarPose, HuskPlanned } from '../husk-car.ts'
 import type { HuskPaintOverride } from '../husk-materials.ts'
 import type { DeformState } from '../crash-field.ts'
+import type { GhostDraw } from '../ghost-look.ts'
 import type {
   VehicleDamageBridge,
   VehicleDamageBridgeOptions,
   VehicleDamageBridgeStats,
 } from '../vehicle-damage-bridge.ts'
 import type { DetachedWheelTracker, WheelSparkSample } from '../vehicle-damage-wheels.ts'
-import type { SculptedPaneGeometry } from '../vehicle-damage-glass.ts'
+import type { SculptedPaneGeometry } from '../sculpted-car-measure.ts'
 import type { SculptedUnderstructureAnchors } from '../sculpted-car-decode.ts'
 import type { ShippedSculpts } from '../sculpted-car-release.ts'
 import type { SculptedHiStreamState } from '../sculpted-car-lod.ts'
@@ -23,8 +24,8 @@ export interface SculptedCrossFadeDraw {
   readonly planned: HuskPlanned
   /** Target fixed LOD tier index (`0..4`) for this half of the complementary cross-fade pair. */
   readonly tier: number
-  /** `-1` outgoing mesh (keeps mask < cut), `+1` incoming mesh (keeps mask >= cut). */
-  readonly mode: -1 | 1
+  /** `-1` outgoing mesh (keeps mask < cut), `+1` incoming mesh (keeps mask >= cut), `-2` no cross-fade but a passive player's car, `cut` of a ghost (ghost-look.ts), and `-3` the same one blended. */
+  readonly mode: -3 | -2 | -1 | 1
   /** Cut threshold `1 - t` in `(0, 1)`. */
   readonly cut: number
 }
@@ -91,13 +92,27 @@ export interface SculptedCarRuntime {
   wheelSparks(): readonly WheelSparkSample[]
   repairVehicle(carKey: number): void
   warm(format: GPUTextureFormat, warmShadows?: boolean, warmDither?: boolean): Promise<void>
-  loadModel(modelId: string): Promise<SculptedLoadAssetResult>
+  /** `onDecoded` runs as the upload starts. */
+  loadModel(modelId: string, onDecoded?: () => void): Promise<SculptedLoadAssetResult>
+  /** Fetches and decodes one car while another uploads; null lets it go (#2269). */
+  readAhead(modelId: string | null): void
   ensureHiLoaded(modelId: string): Promise<boolean>
+  evictModel(modelId: string): boolean
   resetFrame(): void
   tickStreams(dtSec: number, heroModelIds?: ReadonlySet<string>): void
   sweepDamage(): number
   damageBridgeStats(): VehicleDamageBridgeStats
   planCar(modelId: string, planned: HuskPlanned, heroCarKey?: number): void
+  evaluateProbeSkyCover(
+    probePos: readonly [number, number, number] | null | undefined,
+    skyLos: HuskStreetInput['skyLos'],
+    dtSec: number,
+    cameraCut: boolean,
+    editSeq?: number,
+    roadEpoch?: number,
+    probeSize?: readonly [number, number, number] | null,
+    probeOff?: readonly [number, number, number] | null,
+  ): number
   beginPrepare(input: HuskStreetInput, worldGroup: GPUBindGroup): void
   prepareModel(
     modelId: string,
@@ -110,7 +125,11 @@ export interface SculptedCarRuntime {
     allPlanned?: readonly HuskPlanned[],
     paintOf?: (car: HuskCarPose) => HuskPaintOverride | null | undefined,
   ): SculptedModelDrawStats
-  draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux'): void
+  draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux', withReactive?: boolean): void
+  /** True when the 3-target sculpted glass velocity+reactive pipeline (`glass1React`) is compiled and ready. */
+  glassReactiveReady(): boolean
+  /** Adds the cars of people in passive mode, to be drawn after all that is solid (ghost-look.ts `drawGhosts`). */
+  ghosts(out: GhostDraw[]): void
   beginCastShadows(): void
   castShadow(modelId: string, planned: HuskPlanned, mask: number, origin: Vec3, deform?: DeformState): void
   finishCast(shadowOriginFallback?: Vec3): void
@@ -121,6 +140,7 @@ export interface SculptedCarRuntime {
     size: Vec3,
     baseCabin: T,
   ): T | undefined
+  seatPlacesFor(modelId: string, size: Vec3): { front?: Vec3; rearLeft?: Vec3; rearRight?: Vec3 } | undefined
   steeringGripLocalFor(
     modelId: string,
     size: Vec3,
@@ -137,7 +157,7 @@ export interface SculptedCarRuntimeOptions {
   readonly query?: Pick<URLSearchParams, 'get' | 'has'> | null
   readonly shippedSculpts?: ShippedSculpts
   readonly baseHref?: string
-  /** Shipped 5-tier VLOD1 packages from `realm.sculpted` (`sf/build.mjs`). */
+  /** Shipped 5-tier VLOD1 packages from `realm.sculpted` (`sf/build.ts`). */
   readonly shipped?: readonly ShippedSculptedPackage[]
   /** Per-model pose buffer capacity (defaults to `SCULPTED_MAX_INSTANCES = 256`). */
   readonly maxInstances?: number
@@ -147,4 +167,6 @@ export interface SculptedCarRuntimeOptions {
   readonly vlodEvictHoldSec?: number
   /** Maximum concurrent L0 cars (`0` on phones to stay on L1–L4 `_base.vlod` without downloading `_hi.glb`). */
   readonly maxL0?: number
+  /** True while the opaque loader hides the world: uploads are not spread over frames then (`sliced-upload.ts`). */
+  readonly unseen?: () => boolean
 }

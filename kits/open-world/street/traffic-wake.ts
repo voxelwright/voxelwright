@@ -39,6 +39,9 @@ import { planParkedWakes, raceLineNear, raceWreckRule } from './geometry.ts'
 import { rotate, turnOf, type FineCells } from './models-render.ts'
 import { RACE_WRECK_GONE, type TrafficShared } from './traffic-state.ts'
 
+/** Seconds after which a blast is over for a car that wakes because of it (#2590): far more than a body takes to make, less than a car is still seen to fly. */
+export const BLAST_OVER = 2
+
 export function createTrafficWake(tc: TrafficShared) {
   const {
     roads,
@@ -229,9 +232,13 @@ export function createTrafficWake(tc: TrafficShared) {
       tc.o.alive.place(thing, [c.x + off[0], c.y + off[1], c.z + off[2]], q)
       let thrownNow = false
       if (o2.push) {
-        tc.o.alive.kick(thing, o2.push)
+        // Its body was not there when the blast went off, so it is told of it now (#2590: it was only thrown, and the first rocket at a car
+        // nobody had touched broke nothing of it). A car that took too long to make stands where it is: the blast is over.
+        const late = o2.blast && tc.o.clock() - o2.blast.t > BLAST_OVER
+        if (!o2.blast) tc.o.alive.kick(thing, o2.push)
+        else if (!late) tc.o.alive.blasted(thing, o2.blast.at, o2.blast.radius)
         thrownNow = true
-        c.going = { x: NaN, z: NaN, vx: o2.push[0], vz: o2.push[2], dt: 0 }
+        c.going = { x: NaN, z: NaN, vx: late ? 0 : o2.push[0], vz: late ? 0 : o2.push[2], dt: 0 }
       }
       if (o2.asked !== undefined) {
         tc.wakeLags.push(Math.min(0.25, Math.max(0.02, performance.now() / 1000 - o2.asked)))

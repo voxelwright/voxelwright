@@ -76,7 +76,7 @@
         "games/voxels-world/places/sf/main.ts",
         "engine/page/march.ts",
         "engine/page/arrival.ts",
-        "games/voxels-world/places/sf/landing.ts",
+        "games/voxels-world/places/sf/landing/view.ts",
         "engine/page/auto-detect.ts",
         "engine/page/auto-detect-runtime.ts",
         "engine/page/gpu-frame-cost.ts"
@@ -91,7 +91,7 @@
         { "id": "perf-play-gate-ally", "text": "[owner-device] ROG Ally / iGPU holds >=30 fps on minimal settings (Intel UHD 770 iGPU floor verified by agents on knz-omarchy)", "ownerOnly": true, "done": true },
         { "id": "perf-play-gate-iphone", "text": "[owner-device] iPhone WebKit passes play-gate & memory footprint (phone browser profile verified by agents on knz-omarchy)", "ownerOnly": true, "done": false },
         { "id": "perf-stream-r3", "text": "150 mph SF hairpin, unannounced shortcut and 180° J-turn meet frame, forward detail, surrounding coverage and collision targets on desktop and phone", "done": false },
-        { "id": "perf-loader-feedback", "text": "Slow launches show measured progress, a first-load range, an ETA checked against actual stage times, current work and an elapsed clock that ticks through main-thread stalls. Long waits keep the reaction test playable. Reload appears only on failure. The optional reaction test opens in under 50 ms without delaying startup.", "done": false },
+        { "id": "perf-loader-feedback", "text": "Slow launches show measured progress, a first-load range, an ETA checked against actual stage times, current work and an elapsed clock that ticks through main-thread stalls. The compact hardware strip stays off the picture on an upright phone. Reload appears only on failure.", "done": false },
         { "id": "perf-loader-ready", "text": "Cold & warm loader holds until 3rd-person handoff has zero hitches", "done": false }
       ],
       "signoffs": []
@@ -119,7 +119,7 @@
         "engine/page/hero-vehicle.ts",
         "engine/page/sculpted-car-runtime.ts",
         "engine/page/valet-models.ts",
-        "engine/sf/cars.mjs"
+        "engine/sf/cars.ts"
       ],
       "subchecks": [
         { "id": "cars-handling", "text": "Responsive arcade steering with perceptible weight transfer. Ordinary powered turns hold grip across the fleet, while deliberate handbrake slides stay recoverable.", "done": false },
@@ -143,11 +143,11 @@
     },
     {
       "id": "art",
-      "name": "Artstyle C Cohesion Floor",
+      "name": "Plaster & Chrome Art Direction & Truthful SF",
       "label": "v1:art",
       "targetLevel": "L3",
       "currentLevel": "L1",
-      "summary": "Style C Phase 2 cohesion floor (#1039) + artbook road surfaces: cobalt day / indigo night sky, vibrant walls, balanced surfaces, improved asphalt/road rendering, zero glaring eyesores across 7 anchor cameras.",
+      "summary": "Plaster & Chrome 5-tier realistic-stylized contract (#2648) with strict time/weather/neighbourhood invariance, quiet real SF tones (no pale-wall chroma boost), shared Lagarde porosity wetness, and Option A truthful SF verified side-by-side against calibrated photos.",
       "gates": [
         "node engine/test/asphalt-look.mjs",
         "node engine/test/taa.mjs",
@@ -167,11 +167,11 @@
         "engine/core/src/bay/vegetation.rs",
         "engine/bay/street_detail.py",
         "engine/bay/street_audit.py",
-        "engine/bay/street-audit.mjs",
+        "engine/bay/street-audit.ts",
         "engine/core/src/bay/sidewalks.rs",
         "engine/core/src/bay/park_walks.rs",
         "engine/core/src/bay/walk_widths.rs",
-        "engine/sf/sidewalk-widths.mjs",
+        "engine/sf/sidewalk-widths.ts",
         "engine/page/sidewalks.ts",
         "engine/page/neighborhood-props.ts",
         "engine/core/src/bay/street_faces.rs",
@@ -186,20 +186,20 @@
         "engine/page/street-trim.ts"
       ],
       "subchecks": [
-        { "id": "art-2a-day", "text": "Style C 2A cobalt day sky, low coastal fog & reflections (#1051)", "done": true },
+        { "id": "art-2a-day", "text": "Plaster & Chrome daylight sky, low coastal fog & reflections (#1051)", "done": true },
         { "id": "art-tsr", "text": "Analytical temporal upscaling keeps fine street detail stable in motion and across resolution changes, with clean reveals and lighting changes. Verify against supersampled motion and live street views (#1844).", "done": true },
-        { "id": "art-2b-night", "text": "Style C 2B rich indigo night sky, damp roads & night IBL lift", "done": false },
-        { "id": "art-2c-surfaces", "text": "Style C 2C surface value balance & far seam cleanup", "done": false },
-        { "id": "art-2d-walls", "text": "Style C 2D vibrant per-building walls (#1057)", "done": true },
+        { "id": "art-2b-night", "text": "Plaster & Chrome night sky, damp roads (shared Lagarde porosity wetness) & night IBL balance", "done": false },
+        { "id": "art-2c-surfaces", "text": "Plaster & Chrome 5-tier surface value balance, time/weather/neighbourhood invariance & far seam cleanup", "done": false },
+        { "id": "art-2d-walls", "text": "Quiet real SF per-building wall tones (C <= 0.055 typical, no pale-wall chroma boost; vibrant accents only where photographed) (#1057, #2648)", "done": true },
         { "id": "art-sf-buildings", "text": "Ordinary SF blocks earn at least 9/10 in independent visual review against the street references on foot and from the car in daylight and wet night (#1407)", "done": false },
         { "id": "art-sf-frontages", "text": "With manual photo notes off, automatic period and use rules preserve neighbouring doors, stoops and garages. Both unseen streets improve in a blind day and wet-night review of five anchors and two held-out streets from main. At least 8.5/10 and no blocking regressions before the format review, distance work or city bake (#1458)", "done": false },
         { "id": "art-sf-windows", "text": "Tenant displays on Columbus read more clearly from the road than the painted version. They contain varied voxel stock that breaks locally and stays broken as the room streams in, on entry and on return. Upper windows show the same room revealed by damage. Block streaming passes player gates and a multi-shop desktop drive has zero stalls over 150 ms (#1443)", "done": false },
         { "id": "art-vegetation", "text": "Existing SF trees, palms and shrubs read as local planting at street level and at distance. The same forms are easy to plant elsewhere (#1433).", "done": false },
         { "id": "art-sf-streets", "text": "Automatically compare and correct SF street layouts, roads, sidewalks and buildings against photos and surveys citywide. Verify unseen blocks on foot and from the car, with routes and entrances intact. Report unverified streets separately (#1446).", "done": false },
         { "id": "art-sf-sidewalks", "text": "Ordinary SF sidewalks fit the curb, recorded city widths, slope and frontage, with legible crossings and varied street life. Compare on foot and from the car against the street references by day and wet night, with entrances clear and a continuous walking route beside steep parks (#1430).", "done": false },
-        { "id": "art-roads", "text": "Citywide continuous grades, locally fitted transit and bike markings, clear turning space and continuous crosswalks at complex intersections, condition-driven asphalt wear, and reflective paint and raised markers on destructible roads in the Style C artbook look (day and wet night)", "done": false },
-        { "id": "art-default-on", "text": "Style C enabled by default (#1435)", "done": true },
-        { "id": "art-anchor-review", "text": "Style C cohesion floor independently signed off on all 7 anchor cameras", "done": false }
+        { "id": "art-roads", "text": "Citywide continuous grades, locally fitted transit and bike markings, clear turning space and continuous crosswalks at complex intersections, condition-driven asphalt wear, and reflective paint and raised markers on destructible roads in the Plaster & Chrome contract (day and wet night)", "done": false },
+        { "id": "art-default-on", "text": "Plaster & Chrome unified art direction enabled by default with zero legacy style aliases (#1435, #2648)", "done": true },
+        { "id": "art-anchor-review", "text": "Plaster & Chrome cohesion floor and Option A truthful SF independently signed off side-by-side against calibrated photos across anchor cameras and holdout blocks", "done": false }
       ],
       "signoffs": []
     },
@@ -209,7 +209,7 @@
       "label": "v1:chars",
       "targetLevel": "L3",
       "currentLevel": "L1",
-      "summary": "Style C planar characters sit naturally in world light (shadows, AO, GI, materials) with grounded, expressive player and NPC movement through locomotion, combat and vehicle interactions.",
+      "summary": "Plaster & Chrome planar characters sit naturally in world light (shadows, AO, GI, materials) with grounded, expressive player and NPC movement through locomotion, combat and vehicle interactions.",
       "gates": [
         "node kits/test/character-gpu.mjs",
         "node kits/test/character-skin.mjs",
@@ -247,7 +247,7 @@
         "kits/characters/avatar-ctrl.ts"
       ],
       "subchecks": [
-        { "id": "chars-no-voxels", "text": "Zero voxel characters at any distance/state (remove 45 m / >64-NPC voxel fallback; no voxel internals) + crowd height & phase variety (#1097)", "done": false },
+        { "id": "chars-no-voxels", "text": "Zero voxel characters at any distance, crowd count, hit state, or ragdoll (no voxel fallback or voxel internals; mesh LODs/culling with crowd height & phase variety) (#1097)", "done": false },
         { "id": "chars-facets", "text": "Player and crowd match the day and night concepts in facial and hair detail, garment folds, natural posture and distinct statures beside vehicles and doors (#1065, #1423)", "done": false },
         { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and distinct skin, hair and matte-satin cloth in sun and night lighting (#1066, #1423) + flat-road shoe height (#1078)", "done": false },
         { "id": "chars-locomotion", "text": "An empty street is fun to walk. Change direction and speed for 30 seconds with immediate control. Match the next recorded step to the supporting foot, pose and path through starts, pivots, braking and interruptions. Weight shifts naturally through distinct walks, runs, sprints, sideways and backward steps, strafing and shooting on every rig. The free arm swings with the stride during a low carry. Repeated everyday actions stay responsive at gameplay speed and vary recognizably with the character and situation (#1083, #1405, #1812)", "done": true },
@@ -315,7 +315,7 @@
       "label": "v1:ux",
       "targetLevel": "L3",
       "currentLevel": "L1",
-      "summary": "Ergonomic GTA Online / FiveM-style controls & HUD across keyboard, gamepad, and touch, with flip & unstuck prompts.",
+      "summary": "Ergonomic third-person open-world action controls & HUD across keyboard, gamepad, and touch, with flip & unstuck prompts.",
       "gates": [
         "node games/voxels-world/test/ui-gates.mjs",
         "node engine/test/intro-hud.mjs",
@@ -374,11 +374,11 @@
     },
     {
       "id": "intro",
-      "name": "First Intro Mission",
+      "name": "Optional Intro Mission",
       "label": "v1:intro",
       "targetLevel": "L3",
       "currentLevel": "L1",
-      "summary": "Escape in the Toro Furia, meet Mack and discover the Blueprint Core, print a local ID, take one starter and install Valet before free roam in North Beach.",
+      "summary": "Off on first visit and playable anytime from Settings without overwriting saved progress: escape in the Toro Furia, meet Mack and discover the Blueprint Core, print a local ID, take one starter and install Valet before free roam in North Beach.",
       "gates": [
         "node games/voxels-world/test/act-zero.mjs",
         "node games/voxels-world/test/mack.mjs",
@@ -409,7 +409,7 @@
         { "id": "intro-act-zero", "text": "The final Act 0 opens at speed on the Bay Bridge, exits downtown and ends with the Toro in Mack’s Bay 2. Radio, boost, hiding and recovery follow play (#1456).", "done": false },
         { "id": "intro-furia-chase", "text": "Chase uses Toro Furia 6.0 + Caliber Hawk cruisers with organic driving/boost/hide tutorial prompts", "done": false },
         { "id": "intro-core", "text": "A physical delivery closes Bay 2. Animated Mack removes the cyan-and-gold Blueprint Core from the frunk and locks the case. The garage returns to service after exit.", "done": false },
-        { "id": "intro-garage-identity", "text": "The fictional workbench registry accepts a local alias, previews the actual Style C cast and equips the selected player. Mack greets the driver by name.", "done": false },
+        { "id": "intro-garage-identity", "text": "The fictional workbench registry accepts a local alias, previews the actual packed character cast and equips the selected player. Mack greets the driver by name.", "done": false },
         { "id": "intro-starter-choice", "text": "Confirm exactly one ready car in the bay (blue Hoshi WRT, yellow Valor Duelist or crimson Marconi 3). The car and paint return on load and can be summoned from Valet.", "done": false },
         { "id": "intro-valet-unlock", "text": "After Mack’s heat advice and about three seconds of driving outside, his BayOS message installs working Valet on tap. Intro completion leaves the driver in North Beach without a job.", "done": false },
         { "id": "intro-recovery-skip", "text": "Desktop and touch recover from retries, interrupted picks and reloads. Returning saves skip silently and replay preserves the first ID, keys, purchases, rewards and free test drives.", "done": false }
@@ -418,11 +418,11 @@
     },
     {
       "id": "loop",
-      "name": "Post-Intro Loop & Soft-Lock Recovery",
+      "name": "Free Roam, Vertical Traversal & Recovery",
       "label": "v1:loop",
       "targetLevel": "L3",
       "currentLevel": "L1",
-      "summary": "Police/shootouts, garage/respray, unified deliveries + money, Auto Stores podium (buy + free Test Drive), and all 5 recovery flows.",
+      "summary": "Make routes through the city on foot or by car, play together, take on chases and deliveries, visit garages and Auto Stores, and recover from all five failure states.",
       "gates": [
         "node games/voxels-world/test/garage.mjs",
         "node games/voxels-world/test/garages.mjs",
@@ -446,6 +446,12 @@
         "games/voxels-world/test/north-beach.mjs",
         "games/voxels-world/test/sf-north-beach.mjs",
         "games/voxels-world/places/sf/features/delivery.ts",
+        "games/voxels-world/places/sf/main/combat-spells.ts",
+        "engine/page/traverse.ts",
+        "engine/page/avbd-rubble.ts",
+        "engine/core/src/scratch.rs",
+        "engine/core/src/kinds.rs",
+        "kits/characters/traversal-clips.ts",
         "engine/page/walkin-interiors.ts",
         "engine/page/shop-joinery.ts",
         "games/voxels-world/test/sf-storefronts.mjs",
@@ -455,13 +461,16 @@
         "engine/page/save.ts"
       ],
       "subchecks": [
+        { "id": "loop-breach", "text": "Sprint through an ordinary wall opened by a rocket, punch or shoulder charge. Heavy supports yield visibly to repeated hits. Debris matches the room and settles on real surfaces (#2965, #2966, #2969).", "done": false },
+        { "id": "loop-vertical", "text": "Charge through two ceilings, catch a ledge, smash inward through a window, cross a furnished room, leap out, crater the street and drive away. Recover from a miss without getting stuck (#2967, #2968, #2970).", "done": false },
+        { "id": "loop-shared-route", "text": "Bystanders react locally and friends can follow a breach, including after joining late. Repairs leave occupants safe. Verify both ordinary and powered play at game speed on Clay St and unfamiliar blocks (#2959, #2971, #2972).", "done": false },
         { "id": "loop-delivery-access", "text": "Players can walk into most SF restaurants, cafés and stores for deliveries. Fitted displays leave the doorway and its approach clear (#1407).", "done": true },
         { "id": "loop-free-roam", "text": "Outside jobs, find persistent breakable shortcuts, repeat street challenges against a personal best and hear the city react to stunts and crashes.", "done": true },
         { "id": "loop-north-beach", "text": "Drive a North Beach pizza run, open a reusable shortcut, hear from a regular and earn an upgrade inside ten minutes. Retry against a personal ghost. Street records, discoveries, local reputation and earned car finishes survive a return visit (#1455).", "done": true },
         { "id": "loop-deliveries", "text": "Unified-pipeline scooter, bespoke delivery vehicles removed, Valet integration, upgrades & shared money", "done": true },
         { "id": "loop-auto-stores", "text": "SF Auto Stores reuse podium w/ preset palm lighting, buy/color/polish + free Test Drive + hover note", "done": true },
         { "id": "loop-recovery-all", "text": "Every death shows Wasted, clears wanted stars and respawns at the nearest hospital. Bay->shore fade, flip prompt, stuck detection + Unstuck, arrest->PD", "done": true },
-        { "id": "loop-prune-cut", "text": "Street races, multiplayer, and unfinished dev modes hidden in public build", "done": true }
+        { "id": "loop-prune-cut", "text": "Street races and unfinished dev modes hidden in public build (friends server gated via Experimental/invite links)", "done": true }
       ],
       "signoffs": []
     },
@@ -473,8 +482,8 @@
       "currentLevel": "L1",
       "summary": "Browser/webview fallback, new logo/favicon/OG card, Cloudflare viral cost protection, staging auto-deploy vs manual prod release, F8 feedback.",
       "gates": [
-        "npm --prefix deploy test",
-        "npm --prefix site run check",
+        "npm --prefix services/deploy test",
+        "npm --prefix services/site run check",
         "node games/voxels-world/test/public-launch.mjs"
       ],
       "watchedPaths": [

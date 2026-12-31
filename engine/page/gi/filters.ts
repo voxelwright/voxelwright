@@ -72,10 +72,27 @@ fn cs_mip_radiance(@builtin(global_invocation_id) gid: vec3u) {
   textureStore(dstMip, vec3i(gid), vec4f(min(avgSurfaceL * mipA, vec3f(65000.0)), mipA));
 }
 `
+// ── One surface or two ───────────────────────────────────────────────────────
+
+/**
+ * How far a neighbour (or last frame's sample) lies off the plane of this pixel's surface, in cells, against how far
+ * it may (#2837). Depth alone cannot tell on ground seen at a slant: 60 m down a street one pixel of the half-size
+ * picture is 10 % of the depth, so every neighbour looked like another surface and the noise of one ray was never
+ * averaged. Nor can the voxel's own plane: the ground of level 1 climbs in steps of 20 cm, each its own plane.
+ * A ledge lower than half a percent of its distance (30 cm at 60 m) is one surface to the bounced light.
+ */
+const PLANE_GAP_WGSL = /* wgsl */ `
+const PLANE_GAP = 0.005;
+fn planeGap(n: vec3f, rayP: vec3f, zP: f32, rayQ: vec3f, zQ: f32) -> f32 {
+  return abs(dot(n, rayQ) * zQ - dot(n, rayP) * zP);
+}
+`
+
 // ── Pass 4a: cs_svgf_temporal ────────────────────────────────────────────────
 
 export const TEMPORAL_WGSL = /* wgsl */ `
 ${COMMON_GI_WGSL}
+${PLANE_GAP_WGSL}
 
 struct TemporalParams {
   // xy: active renderSize, zw: 1 / renderSize
@@ -100,7 +117,7 @@ struct TemporalParams {
 }
 
 @group(0) @binding(0) var rawGiTex: texture_2d<f32>;
-@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(1) var depthTex: texture_2d<f32>;
 @group(0) @binding(2) var normalTex: texture_2d<f32>;
 @group(0) @binding(3) var velTex: texture_2d<f32>;
 @group(0) @binding(4) var histGiIn: texture_2d<f32>;
@@ -127,6 +144,14 @@ fn decodeNorm(raw: vec3f, encoding: f32) -> vec3f {
   return n * inverseSqrt(l2);
 }
 
+// The ray of a picture position (in pixels of this pass), one unit long along the camera's forward.
+fn rayOf(at: vec2f) -> vec3f {
+  let uv = at * params.renderInfo.zw;
+  return params.curFwdTan.xyz
+    + params.curRightAspect.xyz * ((uv.x * 2.0 - 1.0) * params.curFwdTan.w * params.curRightAspect.w)
+    + params.curUp.xyz * ((1.0 - uv.y * 2.0) * params.curFwdTan.w);
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
   let renderSizeF = params.renderInfo.xy;
@@ -141,7 +166,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
   let normEnc = params.camProj.z;
   let resetFlag = params.camProj.w > 0.5;
 
-  let curDepth = textureLoad(depthTex, px, 0);
+  let curDepth = textureLoad(depthTex, px, 0).x;
   let curN = decodeNorm(textureLoad(normalTex, px, 0).xyz, normEnc);
   let curZ = linearDepth(curDepth, nearDist, farDist);
   let curZClamped = min(curZ, GI_F16_MAX);
@@ -167,6 +192,9 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
   let depthRelThresh = params.svgfCfg.z;
   let normalDotThresh = params.svgfCfg.w;
 
+  let rayP = rayOf(vec2f(px) + 0.5);
+  let gapMax = PLANE_GAP * curZClamped + 1e-4;
+
   var outGi = curGi;
   var m1 = curLum;
   var m2 = curLum * curLum;
@@ -179,10 +207,9 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
     let velFinite = all(velRaw >= vec2f(-100.0)) && all(velRaw <= vec2f(100.0));
     let vel = select(vec2f(0.0), velRaw, velFinite);
     let prevUV = curUV + vel;
-    let rayStep = params.curFwdTan.xyz
-      + params.curRightAspect.xyz * ((curUV.x * 2.0 - 1.0) * params.curFwdTan.w * params.curRightAspect.w)
-      + params.curUp.xyz * ((1.0 - curUV.y * 2.0) * params.curFwdTan.w);
-    let expectedPrevZ = min(dot(rayStep * curZ + params.eyeDelta.xyz, params.prevFwd.xyz), GI_F16_MAX);
+    let prevPoint = rayP * curZ + params.eyeDelta.xyz;
+    let expectedPrevZ = min(dot(prevPoint, params.prevFwd.xyz), GI_F16_MAX);
+    let prevRay = prevPoint / max(expectedPrevZ, 1e-3);
 
     if (all(prevUV >= vec2f(0.0)) && all(prevUV < vec2f(1.0))) {
       let prevSizeF = params.prevRenderInfo.xy;
@@ -216,15 +243,18 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
         if (dot(prevN, prevN) < 0.25) {
           continue;
         }
+        // The tap's own ray last frame: as far from the point's as the two are apart in the picture.
+        let tapRay = prevRay + rayOf(vec2f(tc) + 0.5) - rayOf(prevPos + 0.5);
+        let gap = planeGap(curN, prevRay, expectedPrevZ, tapRay, prevZ);
         let prevTag = decodeSurfTagNorm(textureLoad(prevSurfTagIn, tc, 0).r);
-        if (curTag > 0u && prevTag > 0u && curTag != prevTag) {
+        if (curTag > 0u && prevTag > 0u && curTag != prevTag && gap > gapMax) {
           continue;
         }
         let nDot = dot(curN, prevN);
         // Compare with the depth this point had along last frame's forward, not with its depth now: moving towards
         // a wall changes every depth, and is not a disocclusion (#407).
         let relDz = abs(expectedPrevZ - prevZ) / max(expectedPrevZ, 1e-3);
-        if (nDot > normalDotThresh && relDz < depthRelThresh) {
+        if (nDot > normalDotThresh && (relDz < depthRelThresh || gap < gapMax)) {
           let w = bW[i];
           sumGi += cleanRgb(textureLoad(histGiIn, tc, 0).rgb) * w;
           sumMom += textureLoad(histMomIn, tc, 0).xyz * w;
@@ -261,16 +291,17 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
         if (q.x < 0 || q.y < 0 || q.x >= renderSizeI.x || q.y >= renderSizeI.y) {
           continue;
         }
-        let qDepth = textureLoad(depthTex, q, 0);
+        let qDepth = textureLoad(depthTex, q, 0).x;
         if (qDepth <= 1e-7) { continue; }
         let qN = decodeNorm(textureLoad(normalTex, q, 0).xyz, normEnc);
         if (dot(qN, qN) < 0.25) { continue; }
         let qTag = decodeSurfTagNorm(textureLoad(surfTagIn, min(q, surfTagLim), 0).a);
-        if (curTag > 0u && qTag > 0u && curTag != qTag) { continue; }
         let qZ = min(linearDepth(qDepth, nearDist, farDist), GI_F16_MAX);
+        let gap = planeGap(curN, rayP, curZClamped, rayOf(vec2f(q) + 0.5), qZ);
+        if (curTag > 0u && qTag > 0u && curTag != qTag && gap > gapMax) { continue; }
 
         let wN = pow(max(0.0, dot(curN, qN)), 64.0);
-        let wZ = exp(-abs(curZClamped - qZ) / max(0.02 * curZClamped, 0.25));
+        let wZ = exp(-gap / max(gapMax, 0.25));
         let w = wN * wZ;
         if (w > 1e-4) {
           let qLum = giLuma(cleanRgb(textureLoad(rawGiTex, q, 0).rgb));
@@ -291,18 +322,24 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
   textureStore(histMomOut, px, vec4f(clamp(m1, 0.0, GI_F16_MAX), clamp(m2, 0.0, GI_F16_MAX), histLen, 0.0));
 }
 `
+
 // ── Pass 4b: cs_svgf_atrous ──────────────────────────────────────────────────
 
 export const ATROUS_WGSL = /* wgsl */ `
 ${COMMON_GI_WGSL}
+${PLANE_GAP_WGSL}
 
 struct AtrousParams {
   // xy: active renderSize, zw: 1 / renderSize
   renderInfo: vec4f,
   // x: nearDist, y: farDist, z: normalEncoding, w: pad
   camProj: vec4f,
-  // x: stepSize (1, 2, 4), y: sigmaZ, z: sigmaL, w: normalPower (64)
+  // x: stepSize (1, 2, 4), y: pad, z: sigmaL, w: normalPower (64)
   filtCfg: vec4f,
+  // xyz: the camera's forward, right and up scaled so that a pixel's ray is top + x * right + y * down
+  rayTop: vec4f,
+  rayRight: vec4f,
+  rayDown: vec4f,
 }
 
 @group(0) @binding(0) var srcGiTex: texture_2d<f32>;
@@ -328,21 +365,8 @@ fn fastNormalWeight(nDot: f32, normalPow: f32) -> f32 {
   return pow(nDot, normalPow);
 }
 
-fn samePlaneGradZ(px: vec2i, nP: vec3f, zP: f32, centerTag: u32, delta: vec2i, maxI: vec2i) -> f32 {
-  let qA = clamp(px + delta, vec2i(0), maxI);
-  let qB = clamp(px - delta, vec2i(0), maxI);
-  let gA = textureLoad(geomTex, qA, 0);
-  let gB = textureLoad(geomTex, qB, 0);
-  let tA = readTag(qA);
-  let tB = readTag(qB);
-  let okA = gA.w < 64000.0 && dot(nP, gA.xyz) > 0.85 && (centerTag == 0u || tA == 0u || centerTag == tA);
-  let okB = gB.w < 64000.0 && dot(nP, gB.xyz) > 0.85 && (centerTag == 0u || tB == 0u || centerTag == tB);
-  let dA = abs(gA.w - zP);
-  let dB = abs(zP - gB.w);
-  if (okA && okB) { return min(dA, dB); }
-  if (okA) { return dA; }
-  if (okB) { return dB; }
-  return 0.0;
+fn rayOf(px: vec2i) -> vec3f {
+  return params.rayTop.xyz + params.rayRight.xyz * f32(px.x) + params.rayDown.xyz * f32(px.y);
 }
 
 @compute @workgroup_size(8, 8)
@@ -352,7 +376,6 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
   if (px.x >= renderSizeI.x || px.y >= renderSizeI.y) {
     return;
   }
-  let maxI = renderSizeI - vec2i(1);
 
   let centerGeom = textureLoad(geomTex, px, 0);
   let nP = centerGeom.xyz;
@@ -385,17 +408,12 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
 
   let centerTag = readTag(px);
 
-  // Same-plane depth gradient prevents 90-deg corner neighbors from corrupting floor/wall depth slope.
-  let gradZ = vec2f(
-    samePlaneGradZ(px, nP, zP, centerTag, vec2i(1, 0), maxI),
-    samePlaneGradZ(px, nP, zP, centerTag, vec2i(0, 1), maxI),
-  );
+  let rayP = rayOf(px);
 
   let stepSize = i32(params.filtCfg.x);
-  let sigmaZ = params.filtCfg.y;
   let sigmaL = params.filtCfg.z;
   let normalPow = params.filtCfg.w;
-  let baseZ = 0.005 * zP + 1e-4;
+  let gapMax = PLANE_GAP * zP + 1e-4;
   let centerVar = max(varCenter, 0.0);
   let invCenterDenomL = 1.0 / (sigmaL * sqrt(centerVar) + 1e-4);
 
@@ -408,7 +426,6 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
 
   for (var dy = -2; dy <= 2; dy++) {
     let ky = k1d[abs(dy)];
-    let absDyStep = abs(f32(dy * stepSize)) * gradZ.y;
     for (var dx = -2; dx <= 2; dx++) {
       if (dx == 0 && dy == 0) { continue; }
       let q = px + vec2i(dx * stepSize, dy * stepSize);
@@ -425,10 +442,9 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
       let wN = fastNormalWeight(nDot, normalPow);
       if (wN < 1e-5) { continue; }
 
-      let expectedDz = abs(f32(dx * stepSize)) * gradZ.x + absDyStep;
-      var termZ = abs(zP - zQ) / (sigmaZ * expectedDz + baseZ);
+      var termZ = planeGap(nP, rayP, zP, rayOf(q), zQ) / gapMax;
       let qTag = readTag(q);
-      if (centerTag > 0u && qTag > 0u && centerTag != qTag) {
+      if (termZ > 1.0 && centerTag > 0u && qTag > 0u && centerTag != qTag) {
         termZ = termZ * 4.0 + 3.5;
       }
 

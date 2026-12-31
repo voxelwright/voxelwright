@@ -13,10 +13,10 @@ at rest. How it works, what it costs and who uses it: [Blocks and the Vox fonts]
 | `stage.ts` | The page stage: one device, the block pass, sheets drawn once a turn and copied to each part's canvas. Recovers a lost device. |
 | `renderer.ts` | `renderer()`: the kit's renderer on the page stage, or `null` without WebGPU. |
 | `world.ts` | `stand(on, kit, where)`: a panel of kit parts drawn inside a 3D world. |
-| `serve.mjs` | A local server for the kit's showcase on this renderer and for `proof/`. |
+| `serve.ts` | A local server for the kit's showcase on this renderer and for `proof/`. |
 | `proof/check.html` | Parts made by hand, for the check below. |
 
-The kit loads `renderer.ts` by its TypeScript name (`../kit/src/engine.js`). Every engine
+The kit loads `renderer.ts` by its TypeScript name (`../kit/src/engine.ts`). Every engine
 server strips types as it serves a `.ts` file. `npm run player` writes the same modules as plain
 JavaScript under `dist/`.
 
@@ -35,8 +35,8 @@ in `npm run check`.
 ## See the kit drawn by it
 
 ```sh
-node blocks/serve.mjs                 # http://127.0.0.1:5990/kit/showcase/
-node blocks/serve.mjs --port 5991
+node blocks/serve.ts                 # http://127.0.0.1:5990/kit/showcase/
+node blocks/serve.ts --port 5991
 ```
 
 | Flag | Default | What it does |
@@ -53,7 +53,7 @@ kit's tools expect. Use this one when you work on the renderer itself.
 
 ## Proof scripts
 
-The pages and scripts in `proof/` (`index.html`, `proof.js`, `check.html`, `run.mjs`, `look.mjs`,
-`cost.mjs`) run against `node blocks/serve.mjs` (default port `5990`).
+The pages and scripts in `proof/` (`index.html`, `proof.ts`, `check.html`, `run.ts`, `look.ts`,
+`cost.ts`) run against `node blocks/serve.ts` (default port `5990`).
 They were the measurements behind choosing one canvas per part. The findings are in the guide page and in the `raw-webgpu` skill
 (`../../.agents/skills/raw-webgpu/SKILL.md`).

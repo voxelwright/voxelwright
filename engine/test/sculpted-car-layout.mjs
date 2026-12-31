@@ -4,10 +4,10 @@
 // and additionally validates the real W0.2a rebinned Valor GLB (`v2-rebinned/near/car.glb`) when present.
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_PART_ID } from '../page/hero-limits.ts'
 import {
   decodeSculptedGlb,
   SCULPTED_BONE,
@@ -45,6 +45,7 @@ import {
   SCULPTED_CAR_COLOR_WGSL,
   SCULPTED_CAR_SHADOW_WGSL,
 } from '../page/sculpted-car-shader.ts'
+import { initPipelineRegistry } from '../page/pipeline-registry.ts'
 import { composeSculptedCarShaders } from '../page/vehicle-pbr-compose.ts'
 import { VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from '../page/vehicle-damage-wgsl.ts'
 import { VEHICLE_PBR_GLASS_WGSL } from '../page/vehicle-pbr-glass.ts'
@@ -839,16 +840,18 @@ function assertPartRangesValid(decoded, label) {
       return { label: desc.label ?? '', createView: () => ({}), destroy() {} }
     },
     createSampler: () => ({}),
-    createBindGroupLayout: () => ({}),
-    createPipelineLayout: () => ({}),
+    createBindGroupLayout: (d) => ({ kind: 'bgl', label: d?.label ?? '' }),
+    createPipelineLayout: (d) => ({ kind: 'pl', label: d?.label ?? '', bindGroupLayouts: d?.bindGroupLayouts ?? [] }),
     createBindGroup: () => ({}),
     createShaderModule: ({ label }) => ({ label, getCompilationInfo: async () => ({ messages: [] }) }),
     createRenderPipeline: (d) => { pipelineDescs.set(d.label, d); return { label: d.label, getBindGroupLayout: () => ({}) } },
     createRenderPipelineAsync: async (d) => { pipelineDescs.set(d.label, d); return { label: d.label, getBindGroupLayout: () => ({}) } },
   }
+  const cascadeBgl = { kind: 'husk-cascade-bgl' }
   const fakeGpu = {
     worldLayout: {},
-    warmShadowPipelineFor: async () => ({ getBindGroupLayout: () => ({}) }),
+    shadowCascadeLayout: () => cascadeBgl,
+    warmShadowPipelineFor: async () => ({ getBindGroupLayout: () => { throw new Error('must use shadowCascadeLayout, not getBindGroupLayout') } }),
     destroy() {},
   }
   const pass = {
@@ -876,41 +879,95 @@ function assertPartRangesValid(decoded, label) {
     assert.equal(poseBuf?.size, expectedPoseBytes, 'dynamic pose buffer sized for 256 instances')
     assert.equal(shadowPoseBuf?.size, expectedPoseBytes, 'shadow pose buffer sized for 256 instances')
 
-    // Default warm() prewarms all 10 zero-discard Early-Z color pipelines (5 intact + 5 damaged) + 2 shadow pipelines (intact + damaged).
+    // Default warm() prewarms all 12 zero-discard Early-Z color pipelines (6 intact + 6 damaged) + 2 shadow pipelines (intact + damaged).
     await runtime.warm('rgba16float', true, false)
-    assert.equal(pipelineDescs.size, 12, 'default warm builds 5 intact + 5 damaged Early-Z + 2 shadow pipelines')
+    assert.equal(pipelineDescs.size, 14, 'default warm builds 6 intact + 6 damaged Early-Z + 2 shadow pipelines')
     for (const [k, entry] of [
       ['solid0', 'fs_sculpted'],
       ['solid1', 'fs_sculpted_vel'],
       ['glass0', 'fs_sculpted_glass'],
       ['glass1', 'fs_sculpted_glass_vel'],
+      ['glass1React', 'fs_sculpted_glass_vel_react'],
       ['aux', 'fs_sculpted_aux'],
       ['solidDamaged0', 'fs_sculpted'],
       ['solidDamaged1', 'fs_sculpted_vel'],
       ['glassDamaged0', 'fs_sculpted_glass'],
       ['glassDamaged1', 'fs_sculpted_glass_vel'],
+      ['glassDamaged1React', 'fs_sculpted_glass_vel_react'],
       ['auxDamaged', 'fs_sculpted_aux'],
     ]) {
       const desc = pipelineDescs.get(`sculpted-car-${k}`)
       assert.ok(desc, `missing settled Early-Z pipeline sculpted-car-${k}`)
       assert.equal(desc.fragment.entryPoint, entry, `settled pipeline ${k} uses zero-discard ${entry}`)
     }
+    const glassVelTargets = pipelineDescs.get('sculpted-car-glass1').fragment.targets
+    assert.equal(glassVelTargets.length, 2, 'glass1 binds color + velocity')
+    assert.equal(glassVelTargets[1].blend?.color?.srcFactor, 'src-alpha', 'glass1 velocity gates writes via src-alpha')
+    assert.equal(glassVelTargets[1].blend?.color?.dstFactor, 'one-minus-src-alpha', 'glass1 velocity preserves dst when velWeight=0')
+    const glassReactTargets = pipelineDescs.get('sculpted-car-glass1React').fragment.targets
+    assert.equal(glassReactTargets.length, 3, 'glass1React binds color + velocity + reactive')
+    assert.equal(glassReactTargets[2].format, 'r8unorm', 'glass1React reactive target uses r8unorm')
+    assert.equal(glassReactTargets[2].blend?.color?.operation, 'max', 'glass1React reactive target max-blends')
+    assert.ok(runtime.glassReactiveReady(), 'runtime reports glassReactiveReady() once glass1React is warmed')
     assert.ok(pipelineDescs.has('sculpted-car-shadow'), 'missing intact shadow pipeline')
     assert.ok(pipelineDescs.has('sculpted-car-shadowDamaged'), 'missing damaged shadow pipeline')
+    assert.equal(pipelineDescs.get('sculpted-car-shadow').layout.bindGroupLayouts[0], cascadeBgl, 'sculpted shadow pipeline reuses explicit husk cascade bind group layout for warm sweep (#2855)')
 
-    // Opt-in warmDither = true adds the 10 dedicated *_dither cross-fade pipelines (5 intact + 5 damaged) cleanly.
+    // Behind San Francisco's loader the damaged and cross-fading sets are upgrades: `warm` returns with the intact cars, and
+    // those stand in for the rest until it comes.
+    {
+      const arrived = new Set(), held = []
+      const lateDevice = Object.create(device)
+      lateDevice.createRenderPipelineAsync = (desc) => (/Damaged|Dither/.test(desc.label) && !/shadow/.test(desc.label)
+        ? new Promise((resolve) => { held.push(() => resolve({ label: `${desc.label} ${desc.fragment.targets[0].format}`, getBindGroupLayout: () => ({}) })) })
+        : device.createRenderPipelineAsync(desc).then((p) => { arrived.add(desc.label); return p }))
+      initPipelineRegistry(lateDevice, { mode: 'play', maxConcurrentCompiles: 40, upgrades: true })
+      const late = createSculptedCarRuntime(lateDevice, fakeGpu, uniformBuf, ['valor_duelist'])
+      await late.warm('rgba16float', true, true)
+      assert.equal(arrived.size, 8, 'the loader waits for 6 intact and 2 shadow pipelines')
+      assert.equal(held.length, 18, 'the other 18 are on their way')
+      await late.warm('rgba16float', true, true)
+      assert.equal(held.length, 18, 'and are not asked for twice')
+      await late.loadModel('valor_duelist')
+      const dummy = device.createBuffer({ label: 'dummy', size: 64 })
+      const input = { tubeLights: dummy, knobs: dummy, writeVelocity: false, cameraCut: false, rain: 0 }
+      const hurt = { key: 1, pos: [0, 0, 0], rot: [0, 0, 0, 1], off: [24, 0, 10.5], size: [48, 14, 21], hide: [], lamps: [0, 0, 0, 1], partMask: (0xffffffff & ~(1 << SCULPTED_PART_ID.HOOD)) >>> 0 }
+      const planned = { car: hurt, level: 0, d2: 10, px: 500, visible: true }
+      late.resetFrame()
+      late.beginPrepare(input, {})
+      late.prepareModel('valor_duelist', [planned], input, [0, 0, 0], undefined, [{ planned: { ...planned, car: { ...hurt, key: 2, partMask: 0xffffffff } }, tier: 0, mode: 1, cut: 0.6 }])
+      boundPipes.length = drawCalls.length = 0
+      late.draw(pass, 'solid')
+      assert.ok(drawCalls.length >= 2 && boundPipes.every((label) => label === 'sculpted-car-solid0'), `cars that need the late ones are drawn intact meanwhile (${boundPipes})`)
+      // The colour format changes while they compile: the ones for the old format must never be drawn into the new.
+      await late.warm('rg11b10ufloat', true, true)
+      assert.equal(held.length, 36)
+      const drawnAs = () => { boundPipes.length = 0; late.draw(pass, 'solid'); return [...boundPipes] }
+      for (const open of held.splice(0, 18)) open()
+      await new Promise((r) => setTimeout(r, 5))
+      assert.ok(drawnAs().every((label) => label === 'sculpted-car-solid0'), 'late cars of the old format are dropped')
+      for (const open of held.splice(0)) open()
+      await new Promise((r) => setTimeout(r, 5))
+      const now = drawnAs()
+      assert.ok(now.includes('sculpted-car-solidDither0 rg11b10ufloat') && !now.some((label) => label.includes('rgba16float')), `and the new ones take over (${now})`)
+      late.unload()
+    }
+
+    // Opt-in warmDither = true adds the 12 dedicated *_dither cross-fade pipelines (6 intact + 6 damaged) cleanly.
     await runtime.warm('rgba16float', true, true)
-    assert.equal(pipelineDescs.size, 22, 'warmDither adds 5 intact + 5 damaged cross-fade pipelines')
+    assert.equal(pipelineDescs.size, 26, 'warmDither adds 6 intact + 6 damaged cross-fade pipelines')
     for (const [k, entry] of [
       ['solidDither0', 'fs_sculpted_dither'],
       ['solidDither1', 'fs_sculpted_vel_dither'],
       ['glassDither0', 'fs_sculpted_glass_dither'],
       ['glassDither1', 'fs_sculpted_glass_vel_dither'],
+      ['glassDither1React', 'fs_sculpted_glass_vel_react_dither'],
       ['auxDither', 'fs_sculpted_aux_dither'],
       ['solidDamagedDither0', 'fs_sculpted_dither'],
       ['solidDamagedDither1', 'fs_sculpted_vel_dither'],
       ['glassDamagedDither0', 'fs_sculpted_glass_dither'],
       ['glassDamagedDither1', 'fs_sculpted_glass_vel_dither'],
+      ['glassDamagedDither1React', 'fs_sculpted_glass_vel_react_dither'],
       ['auxDamagedDither', 'fs_sculpted_aux_dither'],
     ]) {
       const desc = pipelineDescs.get(`sculpted-car-${k}`)
@@ -974,6 +1031,29 @@ function assertPartRangesValid(decoded, label) {
     assert.ok(boundPipes.includes('sculpted-car-glass0'), 'settled glass draws on glass0')
     assert.ok(boundPipes.includes('sculpted-car-glassDither0'), 'cross-fading glass draws on glassDither0')
 
+    // Cars of people in passive mode (#2447): blended, each by itself and after all that is solid, so a caller can order them.
+    {
+      const ghosts = [[21, 400], [22, 10_000]].map(([key, d2]) => ({ car: { ...baseCar, key, ghost: 1 }, level: 0, d2, px: 400, visible: true }))
+      const lit = { ...streetInput, format: 'rgba16float' }, frame = () => { runtime.resetFrame(); runtime.beginPrepare(lit, {}); runtime.prepareModel('valor_duelist', ghosts, lit, [0, 0, 0]); boundPipes.length = 0; runtime.draw(pass, 'solid') }
+      frame(); await new Promise((r) => setTimeout(r, 0)); frame()
+      assert.ok(!boundPipes.some((p) => /under|ghost/.test(p)), `they are not drawn among the solid ones (${boundPipes})`)
+      const list = []; runtime.ghosts(list)
+      assert.deepEqual(list.map((g) => g.far), [20, 100], 'each is one of its own, with how far it is')
+      boundPipes.length = drawCalls.length = 0; list[1].draw(pass)
+      assert.deepEqual([...new Set(boundPipes)], ['sculpted-car-under0', 'sculpted-car-ghost0'], 'its depth, then its nearest surface')
+      assert.equal(new Set(drawCalls.map((d) => d.firstInstance)).size, 1, 'and of that car alone')
+      // Where no car has levels the pattern's pipelines were never asked for: a ghost asks, or it would be solid until (and if ever) its own come.
+      const { createCarPipelines } = await import('../page/sculpted-car-runtime/pipelines.ts')
+      const plain = createCarPipelines({ device: { ...device, createRenderPipelineAsync: (d) => (/under|ghost/.test(d.label) ? Promise.reject(new Error('no')) : device.createRenderPipelineAsync(d)) }, unloaded: false }, fakeGpu, { colorLayout: {}, shadowModelLayout: {} }, false)
+      const warn = console.warn; console.warn = () => {}
+      await plain.warm('rgba16float', false)
+      assert.equal(plain.pipes.solidDither0, undefined)
+      assert.equal(plain.ghosts('rgba16float', 0), false)
+      for (let i = 0; i < 20 && !plain.pipes.solidDither0; i++) await new Promise((r) => setTimeout(r, 1))
+      console.warn = warn
+      assert.ok(plain.pipes.solidDither0 && plain.pipes.solidDamagedDither0, 'the pattern is there for a ghost whose own pipelines are not')
+    }
+
     // Frame 3: car with detached HOOD & shattered Windshield skips those partRanges cleanly!
     runtime.resetFrame()
     runtime.beginPrepare(streetInput, {})
@@ -1000,6 +1080,40 @@ function assertPartRangesValid(decoded, label) {
     runtime.recordShadow(pass, 0, {})
     const dmgShadowIdx = drawCalls.reduce((s, d) => s + d.indexCount, 0)
     assert.ok(dmgShadowIdx < intactShadowIdx, 'shadow pass skips detached exterior partRanges cleanly')
+
+    // One car, one bonnet (#2590): in a frame that casts its shadow and cross-fades it between two levels, all three show the
+    // sprung bonnet at one angle, and the angle moves on once a frame.
+    {
+      const uploads = {}, write = device.queue.writeBuffer
+      device.queue.writeBuffer = (buf, _to, data, from = 0, size) => {
+        const which = /^sculpted-(shadow-)?poses-valor_duelist$/.exec(buf.label)
+        if (which) uploads[which[1] ? 'shadow' : 'drawn'] = new Float32Array(data.slice(from, from + size))
+      }
+      const sprung = { ...baseCar, key: 31, hide: [{ deform: { panelLoose: Float32Array.of(0, 0, 0.6, 0, 0, 0), impactCount: 0 } }] }
+      const planned = { car: sprung, level: 0, d2: 20, px: 400, visible: true }
+      const lift = (pose, k) => { const b = k * SCULPTED_POSE_WORDS + SCULPTED_BONE.PANEL_HOOD * 16; return Math.atan2(pose[b + 1], pose[b]) }
+      const wheel = { steer: 0, roll: 0, susp: 0, heat: 0, detached: false }
+      // From standing to 90 km/h at once: the air takes the bonnet, and its spring needs many frames to follow.
+      const wheels = (kmh) => new Map([[31, { steer: 0, surface: { speedKmh: kmh, heat: 0, grime: 0 }, wheels: [wheel, wheel, wheel, wheel] }]])
+      const seen = []
+      for (let f = 0; f < 8; f++) {
+        const now = { ...streetInput, wheels: wheels(f < 2 ? 0 : 90), simTimeSec: 3 + f / 60, dtSec: 1 / 60 }
+        runtime.resetFrame()
+        runtime.beginCastShadows()
+        runtime.castShadow('valor_duelist', planned, 1, [0, 0, 0])
+        runtime.finishCast([0, 0, 0])
+        runtime.beginPrepare(now, {})
+        runtime.prepareModel('valor_duelist', [], now, [0, 0, 0], undefined, [{ planned, tier: 0, mode: -1, cut: 0.6 }, { planned, tier: 1, mode: 1, cut: 0.6 }])
+        // The shadows know a speed one frame late, and the first frames settle the spring: judged from the jump on.
+        if (f > 2) seen.push([lift(uploads.drawn, 0), lift(uploads.drawn, 1), lift(uploads.shadow, 0)])
+      }
+      device.queue.writeBuffer = write
+      for (const [near, far, shadow] of seen) {
+        assert.ok(near > 0.05, `the sprung bonnet is up: ${near.toFixed(3)} rad`)
+        assert.ok(Math.abs(near - far) < 1e-4 && Math.abs(near - shadow) < 1e-4, `both levels and the shadow show the bonnet at one angle: ${near.toFixed(4)}, ${far.toFixed(4)}, shadow ${shadow.toFixed(4)} rad`)
+      }
+      assert.equal(new Set(seen.map(([near]) => near)).size, seen.length, 'and it moves on every frame')
+    }
 
     runtime.unload()
 

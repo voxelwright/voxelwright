@@ -9,11 +9,14 @@
 //   2. Any inline style write on the page (play-hud's `place`, the boost bar's width), because one :has() argument named
 //      the style attribute (minimap.ts, `#tools:not([style*="display: none"])`).
 //   3. A `hidden` toggle (DRIFT): `hidden` is named inside many of the page's :has() rules.
+//   4. A class any of those arguments asks for, on any element: the rev bars' `on` was `html:has(#entry-title.on)`'s, and
+//      each bar that lit restyled the whole HUD, 2 ms, some 90 times in a minute's drive (#2590).
 //
 // So this checks: no :has() argument in the page's or the kit's styles names the style attribute, or `:empty` (a
 // precaution: that minimap rule named it too, and with it every text change under html is one a :has() could notice);
 // and the drive HUD's read-outs, written every frame while driving, change no child list and toggle no `hidden` over
-// many frames of changing speed, gear, revs and drift (a stand-in DOM that counts). And no rule animates a property it
+// many frames of changing speed, gear, revs and drift, and put on or take off no class that a :has() argument anchored at
+// html or body names (a stand-in DOM that counts). And no rule animates a property it
 // sets !important: such an animation never shows and restyles its element every frame (the minimap's wanted ring).
 //
 //   node test/hud-mutations.mjs
@@ -46,15 +49,22 @@ const hasArgs = (text) => {
   for (let i = text.indexOf(':has('); i >= 0; i = text.indexOf(':has(', i + 5)) {
     let depth = 0, j = i + 4
     for (; j < text.length; j++) { if (text[j] === '(') depth++; else if (text[j] === ')' && --depth === 0) break }
-    out.push({ line: text.slice(0, i).split('\n').length, arg: text.slice(i + 5, j) })
+    // (The compound it stands on: back to the last space, comma or brace outside parentheses.)
+    let k = i, deep = 0
+    for (; k > 0; k--) { const c = text[k - 1]; if (c === ')') deep++; else if (c === '(') { if (!deep) break; deep-- } else if (!deep && /[\s,{}>]/.test(c)) break }
+    out.push({ line: text.slice(0, i).split('\n').length, arg: text.slice(i + 5, j), root: /^(?:html|:root|body)\b/.test(text.slice(k, i)) || /(?:html|:root|body)[^\s,{}]*:(?:not|where|is)\($/.test(text.slice(0, k)) })
   }
   return out
 }
 let seen = 0
 const bad = []
+/** The classes a :has() on html or body asks for. */
+const asked = new Set()
 for (const f of files) {
-  for (const { line, arg } of hasArgs(readFileSync(f, 'utf8'))) {
+  const text = readFileSync(f, 'utf8')
+  for (const { line, arg, root } of hasArgs(text)) {
     seen++
+    if (root) for (const [, name] of arg.matchAll(/\.([a-z_][\w-]*)/gi)) asked.add(name)
     for (const b of BANNED) if (b.re.test(arg)) bad.push(`${relative(engine, f)}:${line} :has(${arg.slice(0, 80)}): ${b.why}`)
   }
 }
@@ -93,7 +103,7 @@ for (const d of dead) console.log(`       ${d}`)
 check(dead.length === 0, `no rule animates a property it sets !important (${dead.length} do)`)
 
 // ── 2. The drive HUD's read-outs: a stand-in DOM that counts child-list changes ──
-const counts = { childList: 0, characterData: 0, hidden: 0 }
+const counts = { childList: 0, characterData: 0, hidden: 0, asked: new Map(), revs: 0 }
 class Text {
   constructor(data) { this._data = data; this.parentNode = null }
   get data() { return this._data }
@@ -103,10 +113,17 @@ class Text {
 }
 class El {
   constructor(tag, attrs = {}) {
-    this.tagName = tag.toUpperCase(); this.childNodes = []; this.className = attrs.class ?? ''; this._hidden = 'hidden' in attrs
+    this.tagName = tag.toUpperCase(); this.childNodes = []; this._class = attrs.class ?? ''; this._hidden = 'hidden' in attrs
     this.style = {}
+    this.dataset = new Proxy({}, { set(data, k, v) { if (k === 'rev') counts.revs++; data[k] = String(v); return true } })
     const el = this
     this.classList = { toggle(c, on) { const s = new Set(el.className.split(/\s+/).filter(Boolean)); if (on ?? !s.has(c)) s.add(c); else s.delete(c); el.className = [...s].join(' ') }, contains: (c) => el.className.split(/\s+/).includes(c) }
+  }
+  get className() { return this._class }
+  set className(v) {
+    const was = new Set(this._class.split(/\s+/)), is = new Set(String(v).split(/\s+/))
+    for (const c of asked) if (was.has(c) !== is.has(c)) counts.asked.set(c, (counts.asked.get(c) ?? 0) + 1)
+    this._class = String(v)
   }
   get hidden() { return this._hidden }
   set hidden(v) { if (!!v !== this._hidden) counts.hidden++; this._hidden = !!v }
@@ -158,6 +175,8 @@ const spd = panel.querySelector('.dh-spd'), gear = panel.querySelector('.dh-gear
 check(counts.characterData > 100, `${FRAMES} driving frames wrote the read-outs (${counts.characterData} text writes)`)
 check(counts.childList - built === 0, `and changed no child list (${counts.childList - built}; want 0)`)
 check(counts.hidden === 0, `and toggled no \`hidden\` while DRIFT came and went (${counts.hidden}; want 0)`)
+check(asked.has('on') && asked.size > 5, `found the classes the page's html:has() rules ask for (${asked.size}: ${[...asked].slice(0, 8).join(', ')}, …)`)
+check(counts.revs > 100 && counts.asked.size === 0, `the rev bars lit and went out (${counts.revs} writes) and no class one of those rules asks for came or went${counts.asked.size ? ` (${[...counts.asked].map(([c, n]) => `.${c} ${n} times`).join(', ')})` : ''}`)
 check(spd.textContent === String(Math.round(lastKmh)) && gear.textContent === String(lastGear), `speed and gear read what was last written (${spd.textContent} km/h, gear ${gear.textContent})`)
 
 // ── 3. Settings' Speed units and Show speedometer, changed while driving (#1331) ──

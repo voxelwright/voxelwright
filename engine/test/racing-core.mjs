@@ -19,8 +19,8 @@ import {
   BEACON, BEACON_AMBER, BEACON_CYAN, KIND_BURST, KIND_CHEVRON, KIND_COLUMN, MAX_QUADS, VERTEX_FLOATS, beaconLooks, bindFlares,
   buildBeaconMesh, createFlares,
 } from '../page/racing/checkpoints.ts'
-import { worldBounds } from '../sf/corridor-shots.mjs'
-import { latLonToWorldM } from '../sf/places.mjs'
+import { worldBounds } from '../sf/corridor-shots.ts'
+import { latLonToWorldM } from '../sf/places.ts'
 
 const failures = []
 let passed = 0
@@ -50,7 +50,7 @@ await test('the courses file is valid: three courses, a sprint, a 2-lap circuit 
   for (const r of rows) assert.ok(r.worstRoadM <= ROAD_MAX_M && r.lengthM > 2000, r.id)
 })
 
-await test("SF's box in world metres is the corners of SF_BOUNDS by sf/places.mjs, so courses.ts holds no copy of the projection", () => {
+await test("SF's box in world metres is the corners of SF_BOUNDS by sf/places.ts, so courses.ts holds no copy of the projection", () => {
   const box = worldBounds({ lat: [...SF_BOUNDS.lat], lon: [...SF_BOUNDS.lon] })
   assert.deepEqual(box, { x: [...SF_WORLD_BOX.x], z: [...SF_WORLD_BOX.z] })
 })

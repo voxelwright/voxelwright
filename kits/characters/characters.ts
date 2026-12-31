@@ -24,6 +24,7 @@ import {
   createAnimInstance,
   crowdVariety,
   drawnBodyOf,
+  drawnJointsOf,
   hasGroundChangedForLod,
   hasPendingTeleport,
   stepCharacterAnim,
@@ -32,21 +33,28 @@ import {
   type CharacterClipOverride,
   type CharacterPoseResult,
 } from './character-anim.ts'
+import { ghostPhase, IN_CAR } from '../../engine/page/ghost-look.ts'
 import { isTownEye, type Person } from '../../engine/page/people.ts'
 import type { DynamicShadows } from '../../engine/page/dynamic-shadows.ts'
 import { type VoxelGIPass } from '../../engine/page/gi.ts'
+import { frameTurns } from '../../engine/page/turns.ts'
 import { NAMED } from '../../engine/page/moves.ts'
 import { learnEmotes, type Emote } from '../../engine/page/emotes.ts'
 import { learnClips } from '../../engine/page/moves.ts'
 import { chance } from '../../engine/page/residents.ts'
 import { SF_PLAYER_SKIN, sfDonorSkins, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../engine/page/sf-resident-roster.ts'
-import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, canBorrow, clipAsks, donorsChanged, handsInSkin, stepLoans, type ClipAsks } from './character-borrow.ts'
+import { followerRig, poseFollowers, type FollowerRig } from '../../engine/page/character-followers.ts'
+import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, canBorrow, clipAsks, donorsChanged, handsInSkin, MIRRORED_CLIPS, stepLoans, type ClipAsks } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from '../../engine/page/bay.ts'
 import { eyeCentres, skinLut } from '../../engine/page/character-lighting.ts'
 import { mulMat4Into } from './character-ik.ts'
+import { limbFormOf, writeLimbs, type LimbForm } from './character-limbs.ts'
+import { takesOf } from './character-takes.ts'
+import { motionWear } from './motion-wear.ts'
 import { releaseBuffer } from '../../engine/page/wasm.ts'
 import { getTextureCompressor } from '../../engine/page/tex-compress.ts'
+import { mipPicture, type MipPicture } from '../../engine/page/mip-pictures.ts'
 import { createComputePipelineAsync, createRenderPipeline, createRenderPipelineAsync } from '../../engine/page/pipeline-registry.ts'
 import { GI_PROBE_FACES, CHAR_SHADOW_WGSL, CHAR_GI_PROBE_WGSL, CHAR_COMPUTE_WGSL, CHAR_WGSL } from './characters-wgsl.ts'
 export { GI_PROBE_CONE_TAN, GI_PROBE_HEIGHT, GI_PROBE_FACES, CHAR_SHADOW_WGSL, CHAR_GI_PROBE_WGSL, CHAR_COMPUTE_WGSL, CHAR_WGSL } from './characters-wgsl.ts'
@@ -59,6 +67,8 @@ export const PHONE_MAX_CHAR_MODELS = 8
 const IDLE_EVICT_FRAMES = 60
 /** Frames an evicted resident skin waits before reloading, avoiding boundary reload/evict thrash (#544). */
 const EVICT_COOLDOWN_FRAMES = 300
+/** Frames a body someone at a page chose (`Person.avatar`) is kept after they were last in sight (~20 s): looking back at a friend finds them in it (#2447). */
+const CHOSEN_KEPT_FRAMES = 1200
 
 /** Maximum concurrent skinned characters drawn in one frame (player + multiplayer + NPCs). */
 export const MAX_CHAR_INSTANCES = 96
@@ -374,8 +384,8 @@ export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod 
 }
 /** Maximum joint matrices in the shared per-frame GPU skinning palette (64 chars x 64 joints avg, grows if needed). */
 const INIT_JOINT_CAPACITY = 2048
-/** Floats per `CharInstance` in the GPU storage buffer (model 16 + prevModel 16 + meta 4 + fade 4 = 40 floats = 160 bytes). */
-const INSTANCE_FLOATS = 40
+/** Floats per `CharInstance` in the GPU storage buffer (model 16 + prevModel 16 + meta 4 + fade 4 + ghost 4 = 44 floats = 176 bytes). */
+const INSTANCE_FLOATS = 44
 /** Floats per `CharFrameU` uniform (vp 16 + prevVp 16 + eye/hasPrev 4 + jitter/res 4 + block/lamps/pad 4 + anchor/dynOn 4 + gi 4 = 52 floats = 208 bytes). */
 const FRAME_UNIFORM_FLOATS = 52
 /** Float index of `FrameU.dynOn`: 1 once this frame's dynamic sun shadow map holds this frame's casters (#1066). */
@@ -438,13 +448,27 @@ export function shadowCascadeMask(
   if (near1 <= radii[1] + CASTER_REACH && !((mask & 1) && far0 + CASTER_REACH <= alone0)) mask |= 2
   return mask
 }
-/** Floats per MatU (12 material + 16 bind transform + 4 eye landmarks). */
-const MAT_UNIFORM_FLOATS = 32
+/** Floats per MatU (12 material + 16 bind transform + 4 eye landmarks + 4 of map flags). */
+const MAT_UNIFORM_FLOATS = 36
 
 interface GpuMaterial {
   readonly uniform: GPUBuffer
   readonly group: GPUBindGroup
   readonly doubleSided: boolean
+}
+
+/** One index list over a model's vertices, and what it draws. */
+interface MeshLevel {
+  readonly buf: GPUBuffer
+  readonly primitives: readonly CharacterPrimitive[]
+  readonly triangleCount: number
+}
+
+/** The mesh a body is drawn with at a tier: the pack's own levels, or the one built at load, or the full mesh. */
+function meshAt(m: GpuCharacterModel, lod: CharacterLodTier): MeshLevel {
+  if (lod > 0 && m.levels.length) return m.levels[Math.min(lod, m.levels.length) - 1]
+  if (lod >= 2 && m.lodIndexBuf && m.lodPrimitives) return { buf: m.lodIndexBuf, primitives: m.lodPrimitives, triangleCount: m.lodTriangleCount }
+  return { buf: m.indexBuf, primitives: m.asset.primitives, triangleCount: m.asset.triangleCount }
 }
 
 interface GpuCharacterModel {
@@ -471,6 +495,12 @@ interface GpuCharacterModel {
   lodIndexBuf: GPUBuffer | null
   lodPrimitives: readonly CharacterPrimitive[] | null
   lodTriangleCount: number
+  /** A pack's own lighter levels, nearest first (#2498): drawn at tiers 1 and 2 and into the sun's shadow. Empty on packs without. */
+  readonly levels: readonly MeshLevel[]
+  /** The pack says what each vertex is made of (#2498), so its surfaces answer for the sun themselves (`selfLit`): the body as rods. */
+  readonly limbs: LimbForm | null
+  /** How the pack's extra finger joints follow the shared rig's (#2498). */
+  readonly followers: FollowerRig | null
   /** Baked ambient occlusion (x, 255 if absent) and material masks, `unorm8x4` per vertex. */
   readonly aoBuf: GPUBuffer
   readonly textures: GPUTexture[]
@@ -487,9 +517,12 @@ interface QueuedDraw {
   readonly own: boolean
   readonly lod: CharacterLodTier
   readonly pose: CharacterPoseResult
+  /** How far they are from the eye, for the order ghosts are drawn in (cells). */
+  readonly far: number
 }
 
-import type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement, CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
+const NO_TAKES = {}
+import { SELF_LIT_FLOATS, type CharacterModelInfo, type CharacterRendererStats, type CharacterPlacement, type CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
 export type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement }
 export interface CharacterRenderer extends Renderer {
   animOf(seed: number): Readonly<CharacterAnimInstance> | undefined
@@ -524,22 +557,6 @@ export function avatarParam(query: URLSearchParams, paramName = 'avatar'): strin
     return null
   }
   return raw
-}
-
-/**
- * Why a `Person` cannot be drawn skinned, or `null` when it can (#1059). The ragdoll drives the skeleton
- * (`character-ragdoll.ts`); reading or filming plays the pack's phone clip (lent by `character-borrow.ts` where the pack
- * has none); an umbrella is not drawn on a skinned body, which is better than a crowd that turns to voxels in the rain.
- * Only an open parachute canopy is left to `figure()`: a body falling with no canopy drawn would read as a fall.
- */
-export function skinnedDeclineReason(p: Person): string | null {
-  if ((p.canopy ?? 0) > 0.05) return 'canopy'
-  return null
-}
-
-/** Returns true when a `Person` is eligible for skinned rendering (`skinnedDeclineReason` is `null`). */
-export function canClaimSkinnedPerson(p: Person): boolean {
-  return skinnedDeclineReason(p) === null
 }
 
 interface CharBase {
@@ -620,12 +637,14 @@ function charPipelinesFor(device: GPUDevice): Map<string, GPURenderPipeline> {
   return map
 }
 
-const charPipelineKey = (kind: 'lit' | 'vel' | 'aux', fmt: GPUTextureFormat, doubleSided: boolean, cached: boolean) =>
+/** How a body is drawn: `under` and `ghost` are the two draws of one in passive mode (ghost-look.ts), with a velocity target or without. */
+type CharKind = 'lit' | 'vel' | 'aux' | 'under-lit' | 'under-vel' | 'ghost-lit' | 'ghost-vel'
+const charPipelineKey = (kind: CharKind, fmt: GPUTextureFormat, doubleSided: boolean, cached: boolean) =>
   `${cached ? 'cache:' : ''}${kind}:${fmt}:${doubleSided ? 1 : 0}`
 
 function charPipelineDescriptor(
   base: Pick<CharBase, 'layout' | 'module'>,
-  kind: 'lit' | 'vel' | 'aux',
+  kind: CharKind,
   fmt: GPUTextureFormat,
   doubleSided: boolean,
   cached: boolean,
@@ -660,9 +679,13 @@ function charPipelineDescriptor(
       { arrayStride: 4, attributes: [{ shaderLocation: 6, offset: 0, format: 'unorm8x4' }] },
     ],
   }
+  const under = kind.startsWith('under'), ghost = kind.startsWith('ghost')
+  const colour: GPUColorTargetState = under ? { format: fmt, writeMask: 0 } : ghost ? { format: fmt, blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } } : { format: fmt }
   const targets: GPUColorTargetState[] =
     kind === 'aux'
       ? [{ format: VIS_NORMAL_FORMAT }]
+      : under || ghost
+        ? kind.endsWith('vel') ? [colour, { format: VELOCITY_FORMAT, ...(under ? { writeMask: 0 } : {}) }] : [colour]
       : kind === 'vel'
         ? [{ format: fmt }, { format: VELOCITY_FORMAT }]
         : [{ format: fmt }]
@@ -672,11 +695,11 @@ function charPipelineDescriptor(
     vertex,
     fragment: {
       module: base.module,
-      entryPoint: kind === 'aux' ? 'fs_aux' : kind === 'vel' ? 'fs_vel' : 'fs',
+      entryPoint: under ? 'fs_under' : kind === 'ghost-vel' ? 'fs_ghost_vel' : ghost ? 'fs_ghost' : kind === 'aux' ? 'fs_aux' : kind === 'vel' ? 'fs_vel' : 'fs',
       targets,
     },
     primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: doubleSided ? 'none' : 'back' },
-    depthStencil: { format: DEPTH, depthWriteEnabled: kind !== 'aux', depthCompare: kind === 'aux' ? 'greater-equal' : 'greater' },
+    depthStencil: { format: DEPTH, depthWriteEnabled: kind !== 'aux' && !ghost, depthCompare: kind === 'aux' || ghost ? 'greater-equal' : 'greater' },
   }
 }
 
@@ -933,6 +956,8 @@ interface CharGpuState {
   shadowSel: readonly [GPUBuffer, GPUBuffer]
   shadowBgl: GPUBindGroupLayout
   shadowPipeline: GPURenderPipeline
+  /** The same for cut-out materials (hair cards, lace): it reads the picture's coverage, so it casts strands and not cards (#2498). */
+  shadowCutPipeline: GPURenderPipeline
   instanceBuf: GPUBuffer
   currJointsBuf: GPUBuffer
   prevJointsBuf: GPUBuffer
@@ -943,7 +968,59 @@ interface CharGpuState {
   giProbeBuf: GPUBuffer
 }
 
-/** Reuse the spare bytes of the AO stream for exposed skin, head and painted-material masks. */
+/** What a material casts in the sun: its whole form, the shape cut out by its picture (hair cards, lace), or nothing (see-through). */
+export function shadowOf(alphaMode: CharacterMaterial['alphaMode'] | undefined): 'whole' | 'cut' | 'none' {
+  return alphaMode === 'OPAQUE' ? 'whole' : alphaMode === 'MASK' ? 'cut' : 'none'
+}
+
+/** The pictures a pack's materials use, each once, and whether only parts worn under another use it. */
+export function neededImages(asset: Pick<CharacterAsset, 'materials' | 'images' | 'slots'>): Map<string, { imgIdx: number; srgb: boolean; under: boolean }> {
+  const needed = new Map<string, { imgIdx: number; srgb: boolean; under: boolean }>()
+  const underneath = new Set(asset.slots?.filter((s) => s.slot === 'under').map((s) => s.materialIndex))
+  for (const s of asset.slots ?? []) if (s.slot !== 'under') underneath.delete(s.materialIndex)
+  asset.materials.forEach((m, mi) => {
+    for (const [imgIdx, srgb] of [[m.baseColorImage, true], [m.normalImage, false], [m.metallicRoughnessImage, false]] as const) {
+      if (!asset.images[imgIdx]?.bytes.byteLength) continue
+      // A picture two parts share is as large as the one on top needs it, whichever comes first.
+      const key = `${srgb ? 's' : 'l'}:${imgIdx}`
+      needed.set(key, { imgIdx, srgb, under: underneath.has(mi) && (needed.get(key)?.under ?? true) })
+    }
+  })
+  return needed
+}
+
+/** A pack drawn from one of its own lighter levels: that level is the whole mesh, and vertices it does not use are gone (#2498). */
+export function lighterMesh(asset: CharacterAsset, level = 0): CharacterAsset {
+  const from = asset.levels?.[level]
+  if (!from) return asset
+  const to = new Int32Array(asset.vertexCount).fill(-1)
+  let n = 0
+  const moved = (from: Uint32Array): Uint32Array<ArrayBuffer> => {
+    const out = new Uint32Array(from.length)
+    for (let i = 0; i < out.length; i++) {
+      const v = from[i]
+      if (to[v] < 0) to[v] = n++
+      out[i] = to[v]
+    }
+    return out
+  }
+  const indices = moved(from.indices), levels = asset.levels!.slice(level + 1).map((l) => ({ ...l, indices: moved(l.indices) }))
+  const pick = <T extends Float32Array<ArrayBuffer> | Uint16Array<ArrayBuffer> | Uint8Array<ArrayBuffer>>(a: T, wide: number, out: T): T => {
+    for (let v = 0; v < to.length; v++) if (to[v] >= 0) for (let k = 0; k < wide; k++) out[to[v] * wide + k] = a[v * wide + k]
+    return out
+  }
+  return {
+    ...asset, indices, primitives: from.primitives, triangleCount: from.triangleCount, levels, vertexCount: n,
+    ...(asset.slots ? { slots: asset.slots.map((s) => ({ ...s, spans: s.spans.slice(level + 1) })) } : {}),
+    staticVertices: pick(asset.staticVertices, CHR_STATIC_FLOATS, new Float32Array(n * CHR_STATIC_FLOATS)),
+    skinJoints: pick(asset.skinJoints, 4, new Uint16Array(n * 4)),
+    skinWeights: pick(asset.skinWeights, 4, new Uint16Array(n * 4)),
+    ...(asset.ao ? { ao: pick(asset.ao, 1, new Uint8Array(n)) } : {}),
+    ...(asset.materialIds ? { materialIds: pick(asset.materialIds, 1, new Uint8Array(n)) } : {}),
+  }
+}
+
+/** The AO stream's spare bytes: exposed skin, head and painted masks for a painted pack, a surface id for one that has them. */
 export function characterSurface(asset: CharacterAsset): Uint8Array<ArrayBuffer> {
   const surface = new Uint8Array(asset.vertexCount * 4)
   const [mat] = asset.materials
@@ -971,6 +1048,8 @@ export function characterSurface(asset: CharacterAsset): Uint8Array<ArrayBuffer>
   for (let v = 0; v < asset.vertexCount; v++) {
     const i = v * 4
     surface[i] = asset.ao?.[v] ?? 255
+    // A pack that names its surfaces (#2498) has the id in the second byte; the painted masks stay empty for it.
+    if (asset.materialIds) { surface[i + 1] = asset.materialIds[v]; continue }
     if (!painted) continue
     let exposed = 0, head = 0
     for (let k = i; k < i + 4; k++) {
@@ -1013,6 +1092,8 @@ export function createCharacterRenderer(
   const npcClips = new Map<number, CharacterClipOverride>()
   const failedResidentLoads = new Set<string>()
   const evictedUntil = new Map<string, number>()
+  /** The bodies people at other pages wear (`Person.avatar`), and the last frame someone in one was in sight. */
+  const chosen = new Map<string, number>()
   let residentRoster: readonly string[] = []
   let specialistRoster = new Set<SfSpecialistSkin>()
   const maxModelsCap = () => rendererOpts?.maxModels ?? (DEVICE === 'phone' ? PHONE_MAX_CHAR_MODELS : Infinity)
@@ -1021,6 +1102,7 @@ export function createCharacterRenderer(
   let playerAvatarId: string | null = null
   let playerEquip = 0
   let npcDefaultId: string | null = null
+  let ownSeed = NaN
   let clipOverride: CharacterClipOverride | null = null
   let lastError: string | null = null
   let declining: Record<string, number> = {}
@@ -1092,6 +1174,7 @@ export function createCharacterRenderer(
   let jointCursor = 0
   let npcQueuedCount = 0
   const queued: QueuedDraw[] = []
+  const ghostsAsked = new Set<string>()
   let brace: { player: CharacterAnimInstance; driver: number; offset: number; weight: number } | undefined
   const useCompute = rendererOpts?.computeSkinning ?? (typeof location !== 'undefined' && new URLSearchParams(location.search).get('charCompute') === '1')
   let skinPipeline: GPUComputePipeline | undefined
@@ -1101,6 +1184,8 @@ export function createCharacterRenderer(
   let preparedWriteVel = false
   let preparedPanes: GPUTextureView | null = null
   let lastPlayerClip: string | null = null
+  /** The player's own figure as it was drawn last, and in which frame. */
+  let playerInst: CharacterAnimInstance | null = null, playerDrawn = -1
   let lastPlayerUpperClip: string | null = null
   let lastPlayerTime = 0
   let lastDrawnTris = 0
@@ -1132,14 +1217,20 @@ export function createCharacterRenderer(
       })
       const shadowModule = await shader(device, 'character-shadows', CHAR_SHADOW_WGSL)
       // Depth-only, both faces (open cloth, hair cards), with the same raster bias as the dynamic map's box casters.
-      const shadowPipeline = await createRenderPipelineAsync(device, {
-        label: 'char-shadow-caster',
-        layout: device.createPipelineLayout({ label: 'char-shadow-layout', bindGroupLayouts: [bgl0, shadowBgl] }),
+      const shadowCaster = (cut: boolean) => createRenderPipelineAsync(device, {
+        label: cut ? 'char-shadow-cut' : 'char-shadow-caster',
+        layout: device.createPipelineLayout({ label: `char-shadow-layout${cut ? '-cut' : ''}`, bindGroupLayouts: cut ? [bgl0, shadowBgl, bgl2] : [bgl0, shadowBgl] }),
         vertex: {
           module: shadowModule,
-          entryPoint: 'vs_shadow',
+          entryPoint: cut ? 'vs_shadow_cut' : 'vs_shadow',
           buffers: [
-            { arrayStride: CHR_STATIC_FLOATS * 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] },
+            {
+              arrayStride: CHR_STATIC_FLOATS * 4,
+              attributes: [
+                { shaderLocation: 0, offset: 0, format: 'float32x3' },
+                ...(cut ? [{ shaderLocation: 3, offset: 40, format: 'float32x2' as const }] : []),
+              ],
+            },
             {
               arrayStride: 16,
               attributes: [
@@ -1149,9 +1240,11 @@ export function createCharacterRenderer(
             },
           ],
         },
+        ...(cut ? { fragment: { module: shadowModule, entryPoint: 'fs_shadow_cut', targets: [] } } : {}),
         primitive: { topology: 'triangle-list', cullMode: 'none' },
         depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 1, depthBiasSlopeScale: 1.5 },
       }, { warmPhase: 'first5m' })
+      const [shadowPipeline, shadowCutPipeline] = await Promise.all([shadowCaster(false), shadowCaster(true)])
       const shadowSel = [0, 1].map((c) => device.createBuffer({
         label: `char-shadow-sel-${c}`,
         size: 16,
@@ -1219,7 +1312,7 @@ export function createCharacterRenderer(
         bgl0, bgl1, bgl2, layout, module, sampler,
         skinTable: skinLut(device), whiteTex, whiteView: whiteTex.createView(),
         flatNormalTex, flatNormalView: flatNormalTex.createView(),
-        frameUniform, shadowSel, shadowBgl, shadowPipeline, instanceBuf, currJointsBuf, prevJointsBuf, giProbeBuf,
+        frameUniform, shadowSel, shadowBgl, shadowPipeline, shadowCutPipeline, instanceBuf, currJointsBuf, prevJointsBuf, giProbeBuf,
         jointCapacity: INIT_JOINT_CAPACITY,
         group0,
         pipelines: charPipelinesFor(device),
@@ -1309,7 +1402,7 @@ export function createCharacterRenderer(
 
   function pipelineFor(
     g: CharGpuState,
-    kind: 'lit' | 'vel' | 'aux',
+    kind: CharKind,
     fmt: GPUTextureFormat,
     doubleSided: boolean,
   ): GPURenderPipeline {
@@ -1319,6 +1412,40 @@ export function createCharacterRenderer(
     p = createRenderPipeline(device, charPipelineDescriptor(g, kind, fmt, doubleSided, cached), { warmPhase: 'first5m', allowSync: true })
     g.pipelines.set(key, p)
     return p
+  }
+
+  /**
+   * Whether a ghost can be blended this frame: its pipelines are made when the first one is near, off the page's thread,
+   * and until then it is drawn by the pattern (ghost-look.ts).
+   */
+  function ghostReady(g: CharGpuState, q: QueuedDraw, fmt: GPUTextureFormat, vel: boolean): boolean {
+    let ready = true
+    for (const doubleSided of new Set(q.model.materials.map((m) => m.doubleSided)))
+      for (const onCache of skinPipeline ? [false, true] : [false])
+        for (const kind of vel ? ['under-vel', 'ghost-vel'] as const : ['under-lit', 'ghost-lit'] as const) {
+          const key = charPipelineKey(kind, fmt, doubleSided, onCache)
+          if (g.pipelines.has(key)) continue
+          ready = false
+          if (ghostsAsked.has(key)) continue
+          ghostsAsked.add(key)
+          createRenderPipelineAsync(device, charPipelineDescriptor(g, kind, fmt, doubleSided, onCache), { warmPhase: 'first5m' }).then((p) => { g.pipelines.set(key, p) }, (e) => { lastError = `ghost: ${e instanceof Error ? e.message : String(e)}` })
+        }
+    return ready
+  }
+
+  function drawBody(pass: GPURenderPassEncoder, g: CharGpuState, q: QueuedDraw, kind: CharKind, fmt: GPUTextureFormat): void {
+    const m = q.model, mesh = meshAt(m, q.lod)
+    pass.setVertexBuffer(0, m.staticBuf)
+    if (cached) pass.setVertexBuffer(1, cache!.buffer, q.vertexBase * 48)
+    else pass.setVertexBuffer(1, m.skinBuf)
+    pass.setVertexBuffer(2, m.aoBuf)
+    pass.setIndexBuffer(mesh.buf, 'uint32')
+    for (const prim of mesh.primitives) {
+      const mat = m.materials[prim.materialIndex] ?? m.materials[0]
+      pass.setPipeline(pipelineFor(g, kind, fmt, mat.doubleSided))
+      pass.setBindGroup(2, mat.group)
+      pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
+    }
   }
 
   function attachGiProbe(g: CharGpuState, base: CharGiProbeBase): void {
@@ -1389,55 +1516,7 @@ export function createCharacterRenderer(
     return shadowGroupCache.groups
   }
 
-  async function decodeMippedBitmaps(
-    bytes: Uint8Array<ArrayBuffer>,
-    mimeType: string,
-    maxSide: number,
-  ): Promise<{ width: number; height: number; bitmaps: ImageBitmap[] }> {
-    const raw = await createImageBitmap(new Blob([bytes], { type: mimeType || 'image/png' }), {
-      colorSpaceConversion: 'none',
-      premultiplyAlpha: 'none',
-    })
-    let full = raw
-    if (Number.isFinite(maxSide) && Math.max(raw.width, raw.height) > maxSide) {
-      const scale = maxSide / Math.max(raw.width, raw.height)
-      const w = Math.max(1, Math.round(raw.width * scale))
-      const h = Math.max(1, Math.round(raw.height * scale))
-      try {
-        full = await createImageBitmap(raw, {
-          resizeWidth: w,
-          resizeHeight: h,
-          resizeQuality: 'high',
-          colorSpaceConversion: 'none',
-          premultiplyAlpha: 'none',
-        })
-      } finally {
-        raw.close()
-      }
-    }
-    const bitmaps: ImageBitmap[] = [full]
-    try {
-      const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
-      for (let level = 1; level < mips; level++) {
-        const w = Math.max(1, full.width >> level)
-        const h = Math.max(1, full.height >> level)
-        const bmp = await createImageBitmap(full, {
-          resizeWidth: w,
-          resizeHeight: h,
-          resizeQuality: 'high',
-          colorSpaceConversion: 'none',
-          premultiplyAlpha: 'none',
-        })
-        bitmaps.push(bmp)
-      }
-      return { width: full.width, height: full.height, bitmaps }
-    } catch (e) {
-      for (const b of bitmaps) b.close()
-      throw e
-    }
-  }
-
-  function uploadMippedBitmaps(decoded: { width: number; height: number; bitmaps: ImageBitmap[] }, label: string, fmt: GPUTextureFormat): GPUTexture {
+  function uploadMippedBitmaps(decoded: MipPicture, label: string, fmt: GPUTextureFormat): GPUTexture {
     const srgb = fmt === 'rgba8unorm-srgb'
     const compressor = getTextureCompressor(device)
     const spec = compressor.choose(decoded.width, decoded.height, srgb, srgb ? 'albedo' : 'detail')
@@ -1482,6 +1561,7 @@ export function createCharacterRenderer(
     m.batch?.buffer.destroy()
     m.indexBuf.destroy()
     m.lodIndexBuf?.destroy()
+    for (const l of m.levels) l.buf.destroy()
     m.aoBuf.destroy()
     for (const t of m.textures) t.destroy()
     for (const mat of m.materials) mat.uniform.destroy()
@@ -1491,7 +1571,7 @@ export function createCharacterRenderer(
     if (id === protectId || id === playerAvatarId || id === npcDefaultId) return true
     if (donorSlugs().includes(id)) return true
     for (const assigned of npcMap.values()) if (assigned === id) return true
-    return false
+    return frameNo - (chosen.get(id) ?? -Infinity) < CHOSEN_KEPT_FRAMES
   }
 
   /** Evicts least-recently-used idle non-pinned character GPU models when over `maxModelsCap()` (phones, #544). */
@@ -1544,6 +1624,8 @@ export function createCharacterRenderer(
     queueDrop(asset.skinWeights.buffer)
     queueDrop(asset.indices.buffer)
     queueDrop(asset.ao?.buffer)
+    queueDrop(asset.materialIds?.buffer)
+    for (const l of asset.levels ?? []) queueDrop(l.indices.buffer)
     for (const img of asset.images) queueDrop(img.bytes.buffer)
     for (const buf of toDrop) releaseBuffer(buf)
     return {
@@ -1553,6 +1635,8 @@ export function createCharacterRenderer(
       skinWeights: new Uint16Array(0),
       indices: new Uint32Array(0),
       ao: undefined,
+      materialIds: undefined,
+      levels: undefined,
       images: [],
     }
   }
@@ -1560,8 +1644,11 @@ export function createCharacterRenderer(
   async function uploadAsset(id: string, asset: CharacterAsset, bytes: number, keepSource?: ArrayBuffer): Promise<CharacterModelInfo> {
     const t0 = performance.now()
     const g = await ensureGpu()
-    const hasAo = Boolean(asset.ao)
     const texCap = maxTexSide()
+    // A phone's nearest body is the pack's second level: 25,000 triangles of the new player's 90,000 (#2498).
+    if (Number.isFinite(texCap)) asset = lighterMesh(asset)
+    const hasAo = Boolean(asset.ao)
+    const limbs = asset.materialIds ? limbFormOf(asset) : null
 
     // Interleave skin joints (u16x4) + skin weights (unorm16x4) into one 16-byte/vert GPU buffer
     const skinInterleaved = new Uint16Array(asset.vertexCount * 8)
@@ -1579,18 +1666,7 @@ export function createCharacterRenderer(
 
     // Collect unique texture slots; decode, upload (ASTC/BC7), and immediately close each image's
     // ImageBitmap mip chain one at a time so ImageIO never holds all decoded materials simultaneously (#1613).
-    const neededImageSlots = new Map<string, { imgIdx: number; srgb: boolean }>()
-    for (let mi = 0; mi < asset.materials.length; mi++) {
-      const m = asset.materials[mi]
-      const queueImg = (imgIdx: number, srgb: boolean) => {
-        if (imgIdx < 0 || imgIdx >= asset.images.length) return
-        if (!asset.images[imgIdx].bytes.byteLength) return
-        neededImageSlots.set(`${srgb ? 's' : 'l'}:${imgIdx}`, { imgIdx, srgb })
-      }
-      queueImg(m.baseColorImage, true)
-      queueImg(m.normalImage, false)
-      queueImg(m.metallicRoughnessImage, false)
-    }
+    const neededImageSlots = neededImages(asset)
 
     const createdBuffers: GPUBuffer[] = []
     const createdTextures: GPUTexture[] = []
@@ -1600,15 +1676,22 @@ export function createCharacterRenderer(
     let staticBuf: GPUBuffer
     let skinBuf: GPUBuffer
     let indexBuf: GPUBuffer
+    // (Refused here, a pack leaves the body that is worn, and nothing on the card.)
+    const followers = followerRig(asset)
     let lodIndexBuf: GPUBuffer | null = null
     let meshLod: SkeletalMeshLod | null = null
     let aoBuf: GPUBuffer
+    const levels: MeshLevel[] = []
     const materials: GpuMaterial[] = []
 
     try {
       for (const [key, spec] of neededImageSlots) {
         const img = asset.images[spec.imgIdx]
-        const dec = await decodeMippedBitmaps(img.bytes, img.mimeType, texCap)
+        // Where textures are capped (phones), a body in several sets of them keeps its colours at the cap and takes
+        // its folds and gloss at half of it: fifteen maps would otherwise cost five times a painted pack's (#2498).
+        // What is worn under something else shows a collar's worth of itself, and takes half of either.
+        const side = texCap / (asset.materials.length > 1 && !spec.srgb ? 2 : 1) / (spec.under ? 2 : 1)
+        const dec = await mipPicture({ bytes: img.bytes, mimeType: img.mimeType, maxSide: side })
         try {
           const tex = uploadMippedBitmaps(dec, `char-tex-${id}-${spec.imgIdx}`, spec.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm')
           createdTextures.push(tex)
@@ -1638,6 +1721,7 @@ export function createCharacterRenderer(
       })
       createdBuffers.push(skinBuf)
       device.queue.writeBuffer(skinBuf, 0, skinInterleaved)
+      releaseBuffer(skinInterleaved.buffer)
 
       const aoBytes = characterSurface(asset)
       aoBuf = device.createBuffer({
@@ -1656,6 +1740,12 @@ export function createCharacterRenderer(
       })
       createdBuffers.push(indexBuf)
       device.queue.writeBuffer(indexBuf, 0, asset.indices)
+      for (const [i, l] of (asset.levels ?? []).entries()) {
+        const buf = device.createBuffer({ label: `char-idx-level${i + 1}-${id}`, size: Math.max(4, l.indices.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
+        createdBuffers.push(buf)
+        device.queue.writeBuffer(buf, 0, l.indices)
+        levels.push({ buf, primitives: l.primitives, triangleCount: l.triangleCount })
+      }
 
       for (let mi = 0; mi < asset.materials.length; mi++) {
         const m: CharacterMaterial = asset.materials[mi]
@@ -1678,6 +1768,8 @@ export function createCharacterRenderer(
         ])
         mulMat4Into(asset.rootNorm, 0, asset.bindMeshMatrix, 0, words, 12)
         words.set(eyeCentres(asset.name), 28)
+        // The map's red channel is occlusion only where the pack says so: in other files it holds anything (#2498).
+        words[32] = m.occlusionImage !== undefined && m.occlusionImage >= 0 && m.occlusionImage === m.metallicRoughnessImage ? 1 : 0
         device.queue.writeBuffer(uniform, 0, words)
 
         const group = device.createBindGroup({
@@ -1702,6 +1794,7 @@ export function createCharacterRenderer(
       const err = await errPromise
       if (err) throw new Error(`character GPU upload failed (${id}): ${err.message}`)
     } catch (e) {
+      releaseBuffer(skinInterleaved.buffer)
       if (scopeOpen) {
         scopeOpen = false
         try { await device.popErrorScope() } catch { /* device already lost */ }
@@ -1714,7 +1807,7 @@ export function createCharacterRenderer(
     // Build candidate LOD indices while CPU buffers are still present (errors isolated to fallback to full mesh).
     let candidateLod: SkeletalMeshLod | null = null
     try {
-      candidateLod = buildSkeletalLodIndices(asset)
+      candidateLod = asset.levels?.length ? null : buildSkeletalLodIndices(asset)
     } catch {
       candidateLod = null
     }
@@ -1739,6 +1832,9 @@ export function createCharacterRenderer(
       lodIndexBuf: null,
       lodPrimitives: null,
       lodTriangleCount: slimAsset.triangleCount,
+      levels,
+      limbs,
+      followers,
       aoBuf,
       textures,
       materials,
@@ -1853,7 +1949,7 @@ export function createCharacterRenderer(
   async function completeDonor(model: GpuCharacterModel): Promise<void> {
     const { bones, clipAliases } = model.asset
     if (bones.leftFoot < 0 || bones.rightFoot < 0) return
-    const missing = BORROWED_CLIPS.filter(k => k !== 'phoneRead' && k !== 'sit' && k !== 'briskWalk' && clipAliases[k] === undefined)
+    const missing = BORROWED_CLIPS.filter(k => k !== 'phoneRead' && k !== 'sit' && k !== 'briskWalk' && !MIRRORED_CLIPS[k] && clipAliases[k] === undefined)
     if (!missing.length) return
     const url = `/characters/${SF_PLAYER_SKIN}.chr?shipped=1`
     const stop = new AbortController()
@@ -1945,13 +2041,24 @@ export function createCharacterRenderer(
     else if (donorSlugs().includes(id)) learnClips(asset.clips, true)
   }
 
+  /** The steps the player's body is moved by (#2498). A body it cannot be fitted to, or a page that has none, plays the pack's own clips. */
+  const motion = motionWear(async () => {
+    const res = await fetch('/characters/player.mot')
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    return res.arrayBuffer()
+  })
+
+  /** What a frame spends on clips somebody may want later (ms). */
+  const LEND_MS = 0.6
   function stepBorrow(): void {
+    motion.step(playerAvatarId ? models.get(playerAvatarId) : undefined, models.get(SF_PLAYER_SKIN)?.asset)
     if (!residentRoster.length && !specialistRoster.size && models.size <= 1) {
       // A standalone prop or partial rig cannot play full-body donor clips.
       const bones = playerAvatarId && playerAvatarId !== SF_PLAYER_SKIN && models.get(playerAvatarId)?.asset.bones
       if (!bones || bones.hips < 0 || bones.leftFoot < 0 || bones.rightFoot < 0) return
     }
-    lastError = stepLoans({ models, player: playerAvatarId, donorSlugs: donorSlugs(), loading, failed: failedDonors, load }) ?? lastError
+    if (frameTurns.full) return
+    lastError = stepLoans({ models, player: playerAvatarId, donorSlugs: donorSlugs(), loading, failed: failedDonors, load, sliceMs: LEND_MS }) ?? lastError
   }
 
   /**
@@ -1965,10 +2072,20 @@ export function createCharacterRenderer(
     return (evictedUntil.get(slug) ?? 0) <= frameNo
   }
 
+  /** Whether the city's people are here with the player's default body among them (it lends them clips, so it is never let go). */
+  const defaultBody = (): boolean => residentRoster.length > 0 && models.has(SF_PLAYER_SKIN)
+
   function skinFor(p: Person): string | undefined {
-    if (p.avatar && usable(p.avatar)) return p.avatar
+    // The body they chose, or the player's default while it is not to be had: never someone else's.
+    if (p.avatar) {
+      if (models.has(p.avatar) || !failedResidentLoads.has(p.avatar)) return p.avatar
+      if (defaultBody()) return SF_PLAYER_SKIN
+    }
     const own = sfAvatar(p)
-    if (own && usable(own)) return own
+    // (Where models are few, a street whose people would load one more than there is room for beside the bodies people
+    // chose goes in those that are here.)
+    const full = chosen.size > 0 && models.size >= maxModelsCap()
+    if (own && usable(own) && (models.has(own) || !full)) return own
     if (!own && !p.avatar) return undefined
     // A roster skin already loaded first, so they are drawn now; else the first that may still load.
     for (const slug of residentRoster) if (models.has(slug)) return slug
@@ -1984,7 +2101,9 @@ export function createCharacterRenderer(
       if (npcDefaultId && models.has(npcDefaultId)) return npcDefaultId
     }
     const skin = skinFor(p)
-    return skin && models.has(skin) ? skin : null
+    if (skin && models.has(skin)) return skin
+    // Their own body's file is on its way: they are seen in the default one until then, not left out.
+    return p.avatar && defaultBody() ? SF_PLAYER_SKIN : null
   }
 
   return {
@@ -2008,6 +2127,12 @@ export function createCharacterRenderer(
       if (m && !m.needsActions) { m.needsActions = true; m.borrowFor = 0 }
       return info
     },
+    playerTreads: () => playerInst?.matched && frameNo - playerDrawn <= 1 ? playerInst.treads : NaN,
+    playerTakes() {
+      const model = playerAvatarId ? models.get(playerAvatarId) : undefined
+      return model ? takesOf(model.asset) : NO_TAKES
+    },
+
     async setNpcDefaultAvatar(nameOrUrl, opts) {
       if (!nameOrUrl) {
         npcDefaultId = null
@@ -2047,6 +2172,7 @@ export function createCharacterRenderer(
       drawRadius = stepCrowdDrawRadius(drawRadius, wanted, wantedCount, tanHalf, dt)
       wantedCount = 0
       frameNo++
+      for (const [slug, seen] of chosen) if (frameNo - seen >= CHOSEN_KEPT_FRAMES) chosen.delete(slug)
       evictIdleModels()
       stepBorrow()
       frameSeconds = seconds
@@ -2061,6 +2187,7 @@ export function createCharacterRenderer(
       lastDrawnTris = 0
     },
     claim(p, distCells = 0) {
+      if (p.own) ownSeed = p.seed
       if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0 && !p.avatar) return 'figure'
       // Who has a character: they are drawn skinned or not at all, never as the voxel figure (#1097).
       // (By what they were given, not by what has loaded: someone whose every skin failed stays undrawn, not voxel.)
@@ -2069,12 +2196,6 @@ export function createCharacterRenderer(
         if (!wears) return 'figure'
         declining[why] = (declining[why] ?? 0) + 1
         return 'hidden'
-      }
-      const why = skinnedDeclineReason(p)
-      // An open canopy is drawn by `figure()` with its body: a falling body with no canopy drawn would read as a fall.
-      if (why) {
-        decline(why)
-        return 'figure'
       }
       if (!p.own) {
         // Only someone with a skin that is loaded or may still load asks for a place in the budget, chosen as `avatarFor`
@@ -2089,20 +2210,23 @@ export function createCharacterRenderer(
       } else if (queued.length >= MAX_CHAR_INSTANCES) {
         return decline('slots')
       }
+      if (p.avatar && !p.own) chosen.set(p.avatar, frameNo)
       const id = avatarFor(p)
+      // A remote player's character (presence.ts sets `avatar`) or a resident's skin loads the first time it is wanted.
+      const want = p.own || (id && (!p.avatar || id === p.avatar)) ? undefined : skinFor(p)
+      if (want && want !== id && loading.size === 0 && !failedResidentLoads.has(want)) {
+        // (A player's own body is tried again in a while: a line that failed once must not leave them in the default one for good.)
+        const theirs = want === p.avatar
+        void load(want).catch(() => { failedResidentLoads.add(want); if (theirs) setTimeout(() => failedResidentLoads.delete(want), 30_000) })
+      }
       if (!id) {
-        // A remote player's character (presence.ts sets `avatar`) or a resident's skin loads the first time it is wanted.
-        const want = p.own ? undefined : skinFor(p)
-        if (want && loading.size === 0 && !failedResidentLoads.has(want)) {
-          void load(want).catch(() => { failedResidentLoads.add(want) })
-        }
         return decline('loading')
       }
       if (!gpu) return decline('loading')
       const model = models.get(id)
       if (!model) return decline('loading')
       model.lastUsedFrame = frameNo
-      if (p.weaponAnim && !model.needsActions) { model.needsActions = true; model.borrowFor = 0 }
+      if ((p.weaponAnim || p.carEntry?.side === 'right') && !model.needsActions) { model.needsActions = true; model.borrowFor = 0 }
       if (p.moveName) askClip(model.asks, model.asset, p.moveName)
       if (p.ragdollPose?.limbs?.length && !ragdollRigFor(model.asset)) return decline('ragdoll-rig')
       if (!p.own) {
@@ -2145,7 +2269,7 @@ export function createCharacterRenderer(
         inst.ragdollOn ||
         Boolean(p.inCar) !== inst.wasInCar ||
         hasPendingTeleport(inst, p) ||
-        Boolean(p.ragdollPose?.limbs?.length || p.carEntry || p.vaulting || p.gettingUp || p.struck || (p.down ?? 0) > 0.05) ||
+        Boolean(p.ragdollPose?.limbs?.length || p.carEntry || p.vaulting || p.climbing || p.gettingUp || p.struck || (p.down ?? 0) > 0.05) ||
         Boolean(p.weaponAnim && p.weaponAnim.fireAge >= 0 && p.weaponAnim.fireAge < 0.75) ||
         inst.inertializer.active ||
         inst.inertializer.pending ||
@@ -2178,6 +2302,7 @@ export function createCharacterRenderer(
       // Street pedestrians carry the result of their overhead awning probe.
       const sheltered = (p as Person & { sheltered?: boolean }).sheltered
       instanceData[io + 39] = p.umbrella || p.inCar || sheltered ? 0 : 1
+      instanceData[io + 40] = p.ghost ?? 0
       if (!p.own && distCells > farthestDrawing) farthestDrawing = distCells
 
       if (p.own && p.carEntry?.brace && !clipOverride) {
@@ -2185,12 +2310,17 @@ export function createCharacterRenderer(
       }
       currJointData.set(inst.currJoints, jointCursor * 16)
       prevJointData.set(inst.prevJoints, jointCursor * 16)
+      if (model.followers) {
+        poseFollowers(model.followers, currJointData, jointCursor * 16)
+        poseFollowers(model.followers, prevJointData, jointCursor * 16)
+      }
       jointCursor += jCount
 
-      queued.push({ vertexBase: 0, model, slot, seed: p.seed, own: Boolean(p.own), lod, pose })
+      queued.push({ vertexBase: 0, model, slot, seed: p.seed, own: Boolean(p.own), lod, pose, far: distCells - (p.inCar ? IN_CAR : 0) })
       if (!p.own) npcQueuedCount++
-      lastDrawnTris += lod >= 2 && model.lodIndexBuf ? model.lodTriangleCount : model.asset.triangleCount
+      lastDrawnTris += meshAt(model, lod).triangleCount
       if (p.own) {
+        playerInst = inst; playerDrawn = frameNo
         lastPlayerClip = pose.activeClipName
         lastPlayerUpperClip = pose.upperClipName
         lastPlayerTime = pose.activeTime
@@ -2201,6 +2331,10 @@ export function createCharacterRenderer(
       const inst = animInstances.get(seed)
       return inst && inst.seenFrame >= frameNo - 1 ? drawnBodyOf(inst) : null
     },
+    drawnJoints(seed) {
+      const inst = animInstances.get(seed === 'own' ? ownSeed : seed)
+      return inst && inst.seenFrame >= frameNo - 1 ? drawnJointsOf(inst) : null
+    },
     prepare(to, view, temporal) {
       if (!gpu || queued.length === 0) return false
       // claim() can see the members of a pair in either order. Only bind
@@ -2210,6 +2344,8 @@ export function createCharacterRenderer(
         if (driver?.seenFrame === frameNo && driver !== brace.player) {
           braceDriverArm(brace.player, driver, brace.weight)
           currJointData.set(brace.player.currJoints, brace.offset)
+          const own = queued.find((q) => q.own)?.model.followers
+          if (own) poseFollowers(own, currJointData, brace.offset)
         }
         brace = undefined
       }
@@ -2272,9 +2408,14 @@ export function createCharacterRenderer(
       frameUniformData[FRAME_GI_ON + 1] = CHAR_GI_GAIN
       const pbrLodNow = pbrLodOverride ?? (DEVICE === 'phone' || march.fastShade ? 'low' : 'high')
       frameUniformData[FRAME_GI_ON + 2] = pbrLodNow === 'low' ? 1 : pbrLodNow === 'med' ? 0.5 : 0
+      frameUniformData[FRAME_GI_ON + 3] = ghostPhase(frameNo, Boolean(temporal?.writeVelocity))
       giProbedCount = 0
 
       device.queue.writeBuffer(gpu.frameUniform, 0, frameUniformData)
+      for (const q of queued) {
+        const ghost = q.slot * INSTANCE_FLOATS + 40
+        if (instanceData[ghost] > 0 && ghostReady(gpu, q, to.format, Boolean(temporal?.writeVelocity))) instanceData[ghost] *= -1
+      }
       device.queue.writeBuffer(gpu.instanceBuf, 0, instanceData, 0, queued.length * INSTANCE_FLOATS)
       if (jointCursor > 0) {
         device.queue.writeBuffer(gpu.currJointsBuf, 0, currJointData, 0, jointCursor * 16)
@@ -2296,9 +2437,9 @@ export function createCharacterRenderer(
       let lastIndexBuf: GPUBuffer | null = null
       for (let i = 0; i < queued.length; i++) {
         const q = queued[i]
+        if (instanceData[q.slot * INSTANCE_FLOATS + 40] < 0) continue
         const m = q.model
-        const useLod = q.lod >= 2 && m.lodIndexBuf !== null && m.lodPrimitives !== null
-        const idxBuf = useLod ? m.lodIndexBuf! : m.indexBuf
+        const mesh = meshAt(m, q.lod)
         if (m !== lastModel) {
           pass.setVertexBuffer(0, m.staticBuf)
           if (!cached) pass.setVertexBuffer(1, m.skinBuf)
@@ -2306,11 +2447,11 @@ export function createCharacterRenderer(
           lastModel = m
         }
         if (cached) pass.setVertexBuffer(1, cache!.buffer, q.vertexBase * 48)
-        if (idxBuf !== lastIndexBuf) {
-          pass.setIndexBuffer(idxBuf, 'uint32')
-          lastIndexBuf = idxBuf
+        if (mesh.buf !== lastIndexBuf) {
+          pass.setIndexBuffer(mesh.buf, 'uint32')
+          lastIndexBuf = mesh.buf
         }
-        const prims = useLod ? m.lodPrimitives! : m.asset.primitives
+        const prims = mesh.primitives
         for (let pi = 0; pi < prims.length; pi++) {
           const prim = prims[pi]
           const mat = m.materials[prim.materialIndex] ?? m.materials[0]
@@ -2324,6 +2465,15 @@ export function createCharacterRenderer(
         }
       }
     },
+    ghosts(out) {
+      if (!gpu || !preparedFormat || !preparedPanes) return
+      const g = gpu, fmt = preparedFormat, panes = preparedPanes, kind = preparedWriteVel ? 'vel' : 'lit'
+      for (const q of queued) if (instanceData[q.slot * INSTANCE_FLOATS + 40] < 0) out.push({ far: q.far, draw(pass) {
+        pass.setBindGroup(0, g.group0)
+        pass.setBindGroup(1, worldGroupFor(g, panes))
+        for (const draw of ['under', 'ghost'] as const) drawBody(pass, g, q, `${draw}-${kind}`, fmt)
+      } })
+    },
     recordAux(pass) {
       if (!gpu || !queued.length || !preparedPanes) return
       pass.setBindGroup(0, gpu.group0)
@@ -2334,8 +2484,7 @@ export function createCharacterRenderer(
       for (let i = 0; i < queued.length; i++) {
         const q = queued[i]
         const m = q.model
-        const useLod = q.lod >= 2 && m.lodIndexBuf !== null && m.lodPrimitives !== null
-        const idxBuf = useLod ? m.lodIndexBuf! : m.indexBuf
+        const mesh = meshAt(m, q.lod)
         if (m !== lastModel) {
           pass.setVertexBuffer(0, m.staticBuf)
           if (!cached) pass.setVertexBuffer(1, m.skinBuf)
@@ -2343,11 +2492,11 @@ export function createCharacterRenderer(
           lastModel = m
         }
         if (cached) pass.setVertexBuffer(1, cache!.buffer, q.vertexBase * 48)
-        if (idxBuf !== lastIndexBuf) {
-          pass.setIndexBuffer(idxBuf, 'uint32')
-          lastIndexBuf = idxBuf
+        if (mesh.buf !== lastIndexBuf) {
+          pass.setIndexBuffer(mesh.buf, 'uint32')
+          lastIndexBuf = mesh.buf
         }
-        const prims = useLod ? m.lodPrimitives! : m.asset.primitives
+        const prims = mesh.primitives
         for (let pi = 0; pi < prims.length; pi++) {
           const prim = prims[pi]
           const mat = m.materials[prim.materialIndex] ?? m.materials[0]
@@ -2390,9 +2539,10 @@ export function createCharacterRenderer(
         const fx = anchorScratch[0] + instanceData[io + 12], fy = anchorScratch[1] + instanceData[io + 13], fz = anchorScratch[2] + instanceData[io + 14]
         feet0[0] = fx - o0[0]; feet0[1] = fy - o0[1]; feet0[2] = fz - o0[2]
         feet1[0] = fx - o1[0]; feet1[1] = fy - o1[1]; feet1[2] = fz - o1[2]
-        // A body more than half faded out (#1097) or in far LOD 2 (#1497) casts no dynamic sun shadow.
+        // A body more than half faded out (#1097) or in far LOD 2 (#1497) casts no dynamic sun shadow, nor does a ghost
+        // (ghost-look.ts): people.ts lays a thin one of its own under it.
         const mask =
-          queued[i].lod >= 2 || instanceData[io + 36] < 0.5
+          queued[i].lod >= 2 || instanceData[io + 36] < 0.5 || Math.abs(instanceData[io + 40]) > 0.5
             ? 0
             : shadowCascadeMask(feet0, feet1, basisU, basisV, st.cascadeRadii, st.cascade0Alone)
         shadowCascades[i] = mask
@@ -2404,6 +2554,7 @@ export function createCharacterRenderer(
     recordShadow(pass, cascade) {
       if (!gpu || !shadowCasterCount || !shadowGroupCache) return
       const bit = cascade === 0 ? 1 : 2
+      let cut = false
       pass.setPipeline(gpu.shadowPipeline)
       pass.setBindGroup(0, gpu.group0)
       pass.setBindGroup(1, shadowGroupCache.groups[cascade])
@@ -2412,20 +2563,52 @@ export function createCharacterRenderer(
         if (!(shadowCascades[i] & bit)) continue
         const q = queued[i]
         const m = q.model
+        // The pack's first lighter level is plenty for a shadow, even for the player in full detail (#2498).
+        const mesh = m.levels[0] ?? meshAt(m, 0)
         if (m !== lastModel) {
           pass.setVertexBuffer(0, m.staticBuf)
           pass.setVertexBuffer(1, m.skinBuf)
-          pass.setIndexBuffer(m.indexBuf, 'uint32')
+          pass.setIndexBuffer(mesh.buf, 'uint32')
           lastModel = m
         }
-        for (let pi = 0; pi < m.asset.primitives.length; pi++) {
-          const prim = m.asset.primitives[pi]
-          // The depth-only pass has no alpha test, so a cut-out or see-through primitive (hair cards, lace) would
-          // cast its whole quad; it casts nothing instead. Every shipped pack is opaque.
-          if ((m.asset.materials[prim.materialIndex] ?? m.asset.materials[0])?.alphaMode !== 'OPAQUE') continue
+        for (let pi = 0; pi < mesh.primitives.length; pi++) {
+          const prim = mesh.primitives[pi]
+          const casts = shadowOf((m.asset.materials[prim.materialIndex] ?? m.asset.materials[0])?.alphaMode)
+          if (casts === 'none') continue
+          if (cut !== (casts === 'cut')) {
+            cut = casts === 'cut'
+            pass.setPipeline(cut ? gpu.shadowCutPipeline : gpu.shadowPipeline)
+          }
+          if (cut) pass.setBindGroup(2, (m.materials[prim.materialIndex] ?? m.materials[0]).group)
           pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
         }
       }
+    },
+    selfLit(eye, out) {
+      const room = Math.floor(out.length / SELF_LIT_FLOATS)
+      const shift = [anchorScratch[0] - eye[0], anchorScratch[1] - eye[1], anchorScratch[2] - eye[2]]
+      let n = 0
+      for (let i = 0; i < queued.length; i++) {
+        const q = queued[i], form = q.model.limbs
+        // Someone in a car is behind its doors, whose contacts are the car's.
+        if (!form || q.lod >= 2 || q.far < 0) continue
+        const inst = animInstances.get(q.seed)
+        if (!inst || inst.asset.nodes !== q.model.asset.nodes) continue
+        const io = q.slot * INSTANCE_FLOATS
+        const d = Math.hypot(instanceData[io + 12] + shift[0], instanceData[io + 13] + shift[1], instanceData[io + 14] + shift[2])
+        // Kept nearest first: whoever is further than all of a full list is left out.
+        let at = n
+        while (at > 0) {
+          const o = (at - 1) * SELF_LIT_FLOATS
+          if (Math.hypot(out[o], out[o + 1], out[o + 2]) <= d) break
+          if (at < room) out.copyWithin(o + SELF_LIT_FLOATS, o, o + SELF_LIT_FLOATS)
+          at--
+        }
+        if (at >= room) continue
+        writeLimbs(form, inst.worldMats, instanceData, io, shift, out, at * SELF_LIT_FLOATS)
+        if (n < room) n++
+      }
+      return n
     },
     setDynamicShadowLive(live) {
       if (!gpu || !queued.length) return

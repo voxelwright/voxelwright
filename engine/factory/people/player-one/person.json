@@ -1,0 +1,193 @@
+{
+ "name": "player-one",
+ "wears": ["head", "hands", "eyes", "lashes", "hair", "tee", "jacket", "trousers", "shoe"],
+ "body": "~/.village/engine/player-2498/out",
+ "scans": "~/.village/engine/player-2498/scan",
+ "parts": {
+  "jacket": {
+   "kind": "top",
+   "slot": "top",
+   "metres": 0.644,
+   "top": 0.871,
+   "back": 0.008,
+   "seam": 0.00045,
+   "past_wrist": 0.03,
+   "triangles": 17000,
+   "size": 2048,
+   "palette": {
+    "teal": {
+     "colour": [22, 142, 138],
+     "scan": [52, 102, 122],
+     "surface": "nylon",
+     "rough": 0.54,
+     "detail": 0.6
+    },
+    "pink": {
+     "colour": [208, 70, 140],
+     "scan": [167, 72, 103],
+     "surface": "nylon",
+     "rough": 0.54,
+     "detail": 0.6
+    },
+    "yellow": {
+     "colour": [228, 178, 44],
+     "scan": [208, 198, 81],
+     "surface": "nylon",
+     "rough": 0.54,
+     "detail": 0.6
+    },
+    "navy": {
+     "colour": [31, 36, 56],
+     "scan": [27, 25, 35],
+     "surface": "rib",
+     "rough": 0.84,
+     "detail": 0.3,
+     "ribs": [
+      {
+       "round": "body",
+       "below": 0.945,
+       "pitch": 0.0046,
+       "depth": 0.55
+      },
+      {
+       "round": "neck",
+       "above": 1.4,
+       "pitch": 0.0042,
+       "depth": 0.5
+      },
+      {
+       "round": "arm",
+       "beyond": 0.4,
+       "pitch": 0.0042,
+       "depth": 0.55
+      }
+     ],
+     "zip": {
+      "half": 0.0075,
+      "below": 1.335,
+      "pitch": 0.0036,
+      "colour": [118, 122, 130]
+     }
+    }
+   }
+  },
+  "tee": {
+   "kind": "top",
+   "slot": "under",
+   "metres": 0.66,
+   "top": 0.838,
+   "back": 0.01,
+   "wide": 0.93,
+   "triangles": 5000,
+   "size": 512,
+   "palette": {
+    "white": {
+     "colour": [233, 229, 219],
+     "surface": "cotton",
+     "rough": 0.86,
+     "detail": 0.7
+    }
+   },
+   "sleeves": false,
+   "within": 0.168
+  },
+  "trousers": {
+   "kind": "bottom",
+   "slot": "bottom",
+   "metres": 0.785,
+   "top": 0.16,
+   "back": 0.006,
+   "wide": 1.16,
+   "triangles": 12000,
+   "size": 2048,
+   "palette": {
+    "charcoal": {
+     "colour": [66, 65, 67],
+     "surface": "cargo",
+     "rough": 0.8,
+     "detail": 0.95
+    }
+   }
+  },
+  "shoe": {
+   "kind": "shoe",
+   "slot": "shoes",
+   "metres": 0.187,
+   "at": [0.178, -0.05, 0.094],
+   "toe_out": 12.9,
+   "triangles": 7000,
+   "size": 1024,
+   "voxel": 0.0016,
+   "palette": {
+    "teal": {
+     "colour": [26, 132, 134],
+     "scan": [25, 105, 95],
+     "surface": "leather",
+     "rough": 0.46,
+     "detail": 0.7
+    },
+    "white": {
+     "colour": [232, 232, 228],
+     "scan": [225, 235, 235],
+     "surface": "leather",
+     "rough": 0.5,
+     "detail": 0.8
+    }
+   }
+  },
+  "jacket-night": {
+   "like": "jacket",
+   "palette": {
+    "teal": { "colour": [34, 36, 44] },
+    "pink": { "colour": [120, 26, 38] },
+    "yellow": { "colour": [214, 206, 188] },
+    "navy": { "colour": [22, 22, 26] }
+   }
+  },
+  "shoe-night": {
+   "like": "shoe",
+   "palette": {
+    "teal": { "colour": [120, 26, 38] },
+    "white": { "colour": [38, 38, 42] }
+   }
+  },
+  "trousers-sand": {
+   "like": "trousers",
+   "palette": {
+    "charcoal": { "colour": [150, 130, 102] }
+   }
+  }
+ },
+ "head": {
+  "wrap": "head-wrap.npz",
+  "template": "template-head.npz",
+  "scan": "head",
+  "views": "views-head",
+  "size": 2048,
+  "tone": [201, 157, 131],
+  "from": 1.4,
+  "magnify": 1.7,
+  "hair": {
+   "scan": "hair",
+   "views": "views-hair",
+   "to": "hair-to-head.npy",
+   "colour": [33, 26, 23]
+  },
+  "hands": "../packs/makehuman_system_assets/skins/young_asian_male/young_lightskinned_male_diffuse3.png",
+  "lash": [12, 10, 10],
+  "eye": {
+   "ball": 0.0122,
+   "iris": 0.0056,
+   "pupil": 0.34,
+   "bulge": 0.0009,
+   "colour": [48, 27, 17],
+   "white": [204, 195, 188]
+  },
+  "lip": [166, 107, 95]
+ },
+ "hair": {
+  "triangles": 12500,
+  "size": 2048,
+  "locks": 430
+ }
+}

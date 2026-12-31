@@ -130,7 +130,7 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
   }
   ok('#2239: records with only an HMS1 mesh or HSK1 pack are absent; police fall back to a sculpted car')
 
-  // A picture taken again has the same cars at its kerbs (engine/sf/loading-postcards.mjs): a pinned cast holds through the
+  // A picture taken again has the same cars at its kerbs (engine/sf/loading-postcards.ts): a pinned cast holds through the
   // hours that would turn it, and whatever joins the fleet.
   {
     const fleet = ['adler', 'hoshi_wrt', 'pious', 'polygon', 'rove', 'saloon', 'steiner', 'suv'], late = 'valor_duelist'

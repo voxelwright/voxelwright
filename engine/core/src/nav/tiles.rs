@@ -571,22 +571,14 @@ impl TileCache {
             let Some(&key) = self.dirty_queue.last() else { return false };
             (key, true)
         } else {
-            let r = radius_tiles.clamp(0, 16);
-            let cx = world_to_tile(fx.floor() as i32);
-            let cz = world_to_tile(fz.floor() as i32);
-            let mut best: Option<(TileKey, i32)> = None;
-            for dz in -r..=r {
-                for dx in -r..=r {
-                    let key = (cx + dx, cz + dz);
-                    let d2 = dx * dx + dz * dz;
-                    if !self.tiles.contains_key(&key) && best.is_none_or(|(_, b)| d2 < b) {
-                        best = Some((key, d2));
-                    }
-                }
-            }
-            let Some((key, _)) = best else { return false };
+            let Some(key) = self.nearest_missing(fx, fz, radius_tiles) else { return false };
             (key, false)
         };
+        self.begin(key, rebake);
+        true
+    }
+
+    fn begin(&mut self, key: TileKey, rebake: bool) {
         self.pending = Some(PendingBake {
             key,
             rebake,
@@ -596,7 +588,40 @@ impl TileCache {
             tile: None,
             borders: [None, None, None, None],
         });
-        true
+    }
+
+    /// The tile not made yet that is nearest `(fx, fz)`, within `radius_tiles`.
+    fn nearest_missing(&self, fx: f32, fz: f32, radius_tiles: i32) -> Option<TileKey> {
+        let r = radius_tiles.clamp(0, 16);
+        let cx = world_to_tile(fx.floor() as i32);
+        let cz = world_to_tile(fz.floor() as i32);
+        let mut best: Option<(TileKey, i32)> = None;
+        for dz in -r..=r {
+            for dx in -r..=r {
+                let key = (cx + dx, cz + dz);
+                let d2 = dx * dx + dz * dz;
+                if !self.tiles.contains_key(&key) && best.is_none_or(|(_, b)| d2 < b) {
+                    best = Some((key, d2));
+                }
+            }
+        }
+        best.map(|(key, _)| key)
+    }
+
+    /// Makes the tiles missing within `radius_tiles` of `(fx, fz)`, nearest first, for about `budget` cells (`upkeep`'s slices, and it
+    /// first ends the one `upkeep` is at). False where none was missing: a tile a crash has changed is `upkeep`'s to make again.
+    pub fn fill<S: VoxelSource>(&mut self, src: &mut S, fx: f32, fz: f32, radius_tiles: i32, budget: i64) -> bool {
+        let mut left = budget;
+        let mut any = false;
+        while left > 0 {
+            let Some(key) = self.nearest_missing(fx, fz, radius_tiles) else { break };
+            any = true;
+            if self.pending.is_none() {
+                self.begin(key, false);
+            }
+            self.step_pending(src, &mut left);
+        }
+        any
     }
 
     /// One unit of the pending bake's work at a time until `left` is spent; returns `true` when it committed.

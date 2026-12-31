@@ -5,8 +5,8 @@
 // Metal, eliminates 2x2 fragment helper-quad waste on silhouette edges, skips empty sky/air at 1/16th pixel cost,
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 // The passes live in march-trace/; this file re-exports them so callers keep one import path (#1603).
-export { VIS_PACK_WGSL, VIS_SURF_TAG_WGSL, OCTANT_SKIP, treeCommonWgsl, fineCellWgsl } from './march-trace/common.ts'
-export type { TraceCodeDeps } from './march-trace/common.ts'
+export { STREET_IN_GLASS_WGSL, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL, OCTANT_SKIP, treeCommonWgsl, fineCellWgsl } from './march-trace/common.ts'
+export type { TraceCodeDeps, ShaderWorldSpec } from './march-trace/common.ts'
 export { glassClassWgsl, SASH_GAP_WGSL } from './march-trace/core.ts'
 export { beamCode, visCode, visPodiumCode } from './march-trace/vis.ts'
 export { halfGbufCode, restirOcclusionWgsl, patchVelocityCode } from './march-trace/gbuffer.ts'

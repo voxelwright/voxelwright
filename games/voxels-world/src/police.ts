@@ -148,6 +148,14 @@ const SWAT_LOOK: Look = {
 
 const OFFICER_WEAPON = { pistol: 'sixSeven', rifle: 'rifle' } as const
 
+/** What an officer wears, carries and does with it, for officers cast by hand in a film (#2365). */
+export const OFFICER_WARDROBE = {
+  skins: SF_SPECIALIST_SKINS,
+  looks: { pistol: PATROL_PISTOL_LOOK, rifle: PATROL_RIFLE_LOOK, swat: SWAT_LOOK },
+  guns: { pistol: WEAPON_MESHES[OFFICER_WEAPON.pistol], rifle: WEAPON_MESHES[OFFICER_WEAPON.rifle] },
+  moves: NAMED,
+} as const
+
 // ── Interfaces ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface PlayerContext {

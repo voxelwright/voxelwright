@@ -13,7 +13,7 @@ import type { GameBookmark, StudioControlState, StudioCtx, StudioEngineHandle } 
 const HEAT_FLAG = 4 // march.ts HEAT bit
 const SHADOWS_FLAG = 1
 const MIRRORS_FLAG = 2
-const MAX_BRIDGE_FRAME_BYTES = 16 << 20 // engine/studio/ws-server.mjs
+const MAX_BRIDGE_FRAME_BYTES = 16 << 20 // engine/studio/ws-server.ts
 
 function serializeBufferFrame({ width, height, samples, vis0 }: BufferFrame) {
   return {
@@ -40,10 +40,12 @@ export function isWorldSettled(engine: {
 
 /** Applies a weather preset through `weather.ts` `sky.set(w)` (falling back to `setWeather` if present). Returns whether applied (#391). */
 export function applyWeather(
-  engine: { realmControls?: { sky?: { set?(w: string): void; setWeather?(w: string): void } } },
+  engine: { realmControls?: { sky?: { readonly shared?: boolean; set?(w: string): void; setWeather?(w: string): void } } },
   weather: string,
 ): boolean {
   const sky = engine.realmControls?.sky
+  // (A shared city's sky is its server's.)
+  if (sky?.shared) return false
   if (sky && typeof sky.set === 'function') {
     sky.set(weather)
     return true
@@ -133,7 +135,7 @@ type PlayEngine = StudioEngineHandle & {
 const HUD_CONTROLS = [
   '#tools > button', '#hud', '#notices > *', '#where', '#minimap', '#card', '#ask-row', '#aim',
   '#realm .cue.on', '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)', '#realm .held', '#realm .fold', '#realm .sky', '#realm .tools button',
-  '#realm .egg-line', '#realm .lobbies', '#realm .wheel .slot', '#realm .stick.on',
+  '#realm .egg-line', '#realm .wheel .slot', '#realm .stick.on',
   '#first .credits', '#first .corner a',
   '[data-panel="wand-take"] button', '[data-panel="living"] button', '[data-panel="living"] .vx-recess', '[data-panel="living"] .dt-wheel',
   '[data-panel="drive-hud"]', '[data-panel="radio-yt"]', '[data-panel="studio"] .vw-studio-pill',

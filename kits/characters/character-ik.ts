@@ -32,6 +32,8 @@ export interface LimbRig {
   readonly ankleRY: number
   readonly toeLY: number
   readonly toeRY: number
+  /** The top of the head, hair and hat with it, over the head's joint (cells). */
+  readonly crown: number
 }
 
 function normName(name: string): string {
@@ -57,7 +59,8 @@ export function limbRigFor(asset: CharacterAsset): LimbRig {
   const legR = chain('rightupleg', 'rightleg', 'rightfoot')
   const toeL = get('lefttoebase')
   const toeR = get('righttoebase')
-  let ankleLY = 0, ankleRY = 0, toeLY = 0, toeRY = 0
+  let ankleLY = 0, ankleRY = 0, toeLY = 0, toeRY = 0, crown = 2.4
+  const head = asset.bones.head >= 0 ? asset.bones.head : get('head')
   if ((legL || legR) && asset.evalOrder?.length && asset.rootNorm) {
     const n = asset.nodes.length
     const t = new Float32Array(n * 3), r = new Float32Array(n * 4), s = new Float32Array(n * 3), wm = new Float32Array(n * 16)
@@ -68,6 +71,7 @@ export function limbRigFor(asset: CharacterAsset): LimbRig {
       s[i * 3] = nd.scale[0]; s[i * 3 + 1] = nd.scale[1]; s[i * 3 + 2] = nd.scale[2]
     }
     forwardKinematics(asset, t, r, s, wm)
+    if (head >= 0) crown = asset.bounds.heightCells - wm[head * 16 + 13]
     if (legL) ankleLY = wm[legL[2] * 16 + 13]
     if (legR) ankleRY = wm[legR[2] * 16 + 13]
     if (toeL >= 0) toeLY = wm[toeL * 16 + 13]
@@ -79,7 +83,7 @@ export function limbRigFor(asset: CharacterAsset): LimbRig {
     shoulderL: get('leftshoulder'),
     shoulderR: get('rightshoulder'),
     neck: get('neck'),
-    head: asset.bones.head >= 0 ? asset.bones.head : get('head'),
+    head,
     armL: chain('leftarm', 'leftforearm', 'lefthand'),
     armR: chain('rightarm', 'rightforearm', 'righthand'),
     legL,
@@ -90,6 +94,7 @@ export function limbRigFor(asset: CharacterAsset): LimbRig {
     ankleRY,
     toeLY,
     toeRY,
+    crown,
   }
   rigs.set(asset, rig)
   return rig

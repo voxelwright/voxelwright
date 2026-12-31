@@ -9,6 +9,7 @@
 //   5. GTAO_WGSL multi-bounce helper compilation and algebraic sanity on GPU.
 //   6. GPU execution timing at 1280x720 via timestamp-query and paced batch timing.
 //   7. Temporal GTAO (halfRes + temporal: true) noise suppression, plane-ID anti-bleed, and zero reallocs.
+//   8. Visibility-buffer hills and a kerb across eye height (#2606).
 //
 //   node engine/test/gtao.mjs
 import { start } from './kit.mjs'
@@ -257,14 +258,16 @@ fn testMb() {
     const maxFloats = MAX_W * MAX_H * 4
     const rbStorage = device.createBuffer({ size: maxFloats * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
     const rbRead = device.createBuffer({ size: maxFloats * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
-    const rbBG = device.createBindGroup({
+    const readbackGroup = (view) => device.createBindGroup({
       layout: rbPipe.getBindGroupLayout(0),
       entries: [
-        { binding: 0, resource: gtao.view },
+        { binding: 0, resource: view },
         { binding: 1, resource: { buffer: rbStorage } },
         { binding: 2, resource: { buffer: rbUBuf } },
       ],
     })
+
+    const rbBG = readbackGroup(gtao.view)
 
     function renderScene(encoder, mode, renderSize, cam) {
       const [rw, rh] = renderSize
@@ -305,11 +308,14 @@ fn testMb() {
         frameIndex,
         halfRes,
       })
-      const st = gtao.stats()
+      return readAo(enc, gtao.stats(), rbBG)
+    }
+
+    async function readAo(enc, st, group) {
       const [aw, ah] = st.aoSize
       device.queue.writeBuffer(rbUBuf, 0, new Uint32Array([aw, ah, 0, 0]))
       const cp = enc.beginComputePass()
-      cp.setPipeline(rbPipe); cp.setBindGroup(0, rbBG)
+      cp.setPipeline(rbPipe); cp.setBindGroup(0, group)
       cp.dispatchWorkgroups(Math.ceil(aw / 8), Math.ceil(ah / 8))
       cp.end()
       const byteLen = aw * ah * 16
@@ -344,6 +350,78 @@ fn testMb() {
       }
       return { bad, outOfRange }
     }
+
+    // #2606. A level camera 17 cells above a 27% grade looks along -Z.
+    // The open hill crosses eye height halfway down each visibility-buffer strip.
+    const grade = 0.27
+    const slopeMeta = 1 + 1024 + (1024 - 1800 * grade) * 2048
+    const strips = [
+      ['road', 6, slopeMeta],
+      ['sidewalk', 0x607, slopeMeta],
+      ['L1 road', 6 | (1 << 16), 0],
+      ['L1 sidewalk', 7 | (1 << 16), 0],
+      ['ground', 1, 0],
+    ]
+    const stripWidth = 96
+    const size = [stripWidth * strips.length, 192]
+    const [w, h] = size
+    const v0 = new Uint32Array(w * h * 4)
+    const v1 = new Float32Array(w * h * 4)
+    for (let y = 0; y < h; y++) {
+      const dy = (h / 2 - y - 0.5) / h // tanHalfFovY = 0.5
+      const plane = 17 / (grade - dy)
+      // L1 terraces rise two cells at a time. A downward ray may hit
+      // the previous tread before reaching the next vertical riser.
+      const top = 2 * Math.ceil(grade * plane / 2)
+      const riser = top / grade
+      const tread = dy < 0 ? (top - 2 - 17) / dy : Infinity
+      for (let x = 0; x < w; x++) {
+        const [, kind, meta] = strips[Math.floor(x / stripWidth)]
+        const stepped = (kind >> 16) === 1
+        const z = stepped ? Math.min(tread, riser) : plane
+        const face = stepped && riser < tread ? 5 : 3
+        const i = (y * w + x) * 4
+        const rayLength = Math.hypot((x + 0.5 - w / 2) / h, dy, 1)
+        // One-cell kerb facing the camera at z=-32, with asphalt below.
+        if (kind === 0x607 && y >= 146) {
+          const kerb = y < 152
+          v0[i + 1] = kerb ? 8 : 7
+          v0[i + 2] = -32
+          v0[i + 3] = (kerb ? 7 | (5 << 20) : 6 | (3 << 20)) | (1 << 23)
+          v1[i] = (kerb ? 32 : -9.5 / dy) * rayLength
+          continue
+        }
+        v0[i + 1] = stepped ? (top / 2 - (face === 3 ? 2 : 1)) : Math.floor(grade * z)
+        v0[i + 2] = Math.floor(-z / (stepped ? 2 : 1))
+        v0[i + 3] = kind | (face << 20) | (1 << 23)
+        v1[i] = z * rayLength
+        v1[i + 2] = meta
+      }
+    }
+    function uploadVis(format, data) {
+      const texture = device.createTexture({ size, format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      device.queue.writeTexture({ texture }, data, { bytesPerRow: w * 16 }, size)
+      return texture
+    }
+    const vis0 = uploadVis('rgba32uint', v0)
+    const vis1 = uploadVis('rgba32float', v1)
+    const hill = await createGtao(device, size, { visInput: true, halfRes: true })
+    const enc = device.createCommandEncoder()
+    hill.dispatch(enc, {
+      vis0: vis0.createView(), vis1: vis1.createView(), renderSize: size, allocSize: size,
+      projParams: { tanHalfFovY: 0.5 }, surfTagInNormalAlpha: true, power: 1.35, steps: 2,
+    })
+    const { data, width, height } = await readAo(enc, hill.stats(), readbackGroup(hill.view))
+    const uphill = strips.map(([label], i) => {
+      const x = (i + 0.5) * width / strips.length
+      const y = height / 2
+      const band = (row) => regionStats(data, width, x - 16, row, x + 16, row + 6).mean
+      return { label, above: band(y - 6), below: band(y), normalY: data[((y - 1) * width + x) * 4 + 3] }
+    })
+    const kerbNormalY = data[((146 / 2) * width + stripWidth * 0.75) * 4 + 3]
+    hill.destroy()
+    vis0.destroy()
+    vis1.destroy()
 
     // ── 1. Flat open plane (640x360 & 1280x720, explicit & depth-only normals) ──
     const flatCam = makeCam([0, 22, 0], [0, 0, -40], 60)
@@ -664,6 +742,7 @@ fn testMb() {
     return {
       canTime: gpu.canTime,
       faults: gpu.faults,
+      uphill, kerbNormalY,
       mbOut,
       flat640Stats,
       flat720Stats,
@@ -694,6 +773,13 @@ fn testMb() {
 
   // ── Assertions ──────────────────────────────────────────────────────────────
   check(result.faults.length === 0, `zero WebGPU faults (got ${result.faults.length}: ${result.faults.join('; ')})`)
+
+  for (const { label, above, below, normalY } of result.uphill) {
+    check(Math.min(above, below) > 0.9 && Math.abs(above - below) < 0.04 && Math.abs(normalY - 1 / Math.hypot(1, 0.27)) < 0.01,
+      `uphill ${label} AO above/below eye ${above.toFixed(4)}/${below.toFixed(4)}, normal.y=${normalY.toFixed(4)}`)
+  }
+
+  check(result.kerbNormalY === 0, `vertical kerb keeps its face normal (normal.y=${result.kerbNormalY})`)
 
   // Flat open plane (> 0.94 everywhere)
   check(result.flat640Stats.min > 0.94 && result.flat640Stats.bad === 0,

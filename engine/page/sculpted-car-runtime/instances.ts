@@ -12,7 +12,7 @@ import { type TierInstanceRange, type SculptedModelSlot, resolveLoadedTierIdx } 
 
 export interface ResolvedInstanceMeta {
   readonly tierIdx: number
-  readonly mode: -1 | 0 | 1
+  readonly mode: -3 | -2 | -1 | 0 | 1
   readonly cut: number
   readonly crash: SculptedCrashBinding | null
   readonly transform: SculptedCrashTransform | null
@@ -26,6 +26,7 @@ export function resetInstances(slot: SculptedModelSlot): void {
   slot.damagedSettledCount = 0
   slot.fadingCount = 0
   slot.damagedFadingCount = 0
+  slot.ghosts = false
   slot.detachedWheelRange.first = 0
   slot.detachedWheelRange.count = 0
   for (let t = 0; t < SCULPTED_LOD_COUNT; t++) {

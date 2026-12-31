@@ -13,6 +13,8 @@ import { isPistolAnimTool, weaponAnimFamilyOf, type Person, type PersonWeaponAni
 
 /** Cross-fade / inertialization duration (seconds) between locomotion and stance clips. */
 export const CLIP_BLEND_SECONDS = 0.16
+/** How far along to its cruise (0 to 1) a jetpack draws its wearer out straight, and how long that takes them (seconds). */
+export const JET_CRUISE_FROM = 0.35, JET_BLEND_SECONDS = 0.4
 /** Snappier transition (seconds) for upper-body combat shots, aim, and one-shot actions. */
 export const COMBAT_BLEND_SECONDS = 0.08
 /** Blend (seconds) from the animated pose into the ragdoll's when a person is hit (#1059). */
@@ -23,6 +25,8 @@ export const JUMP_OUT_SECONDS = 0.2
 export const RAGDOLL_OUT_SECONDS = 0.35
 /** Seconds off the ground before the jump clip takes the body: running down a stepped slope leaves the feet for a frame or two. */
 export const ALOFT_GRACE_SECONDS = 0.14
+/** Shorter launch grace (2 frames at 60 Hz) for confirmed upward jumps so 1-frame step flickers stay suppressed while jumps respond crisply. */
+export const JUMP_LAUNCH_GRACE = 0.025
 /** Minimum continuous airtime (seconds) required to trigger landing absorption on touchdown (covers short hops while ignoring single-frame curb/slope steps). */
 export const LANDING_MIN_ALOFT = 0.22
 /** Downward vertical velocity (cells/s; 10 cells/s = 1 m/s) at which a non-jump ledge drop enters `Fall Loop` immediately. */
@@ -40,6 +44,9 @@ const STARTLE_EXIT_BLEND = 0.35
 /** Blend (seconds) out of a rise off the ground, let go with the knees still bent: any shorter and a runner springs upright. */
 const RISE_EXIT_BLEND = 0.35
 
+/** Blend (seconds) into and out of a climbing move: there before its hands are on the edge. */
+const CLIMB_BLEND_SECONDS = 0.18
+
 /** Reference ground speeds (world cells/s; 10 cells = 1 m) where walk/run/sprint clips play at 1.0x speed. */
 export const WALK_REF_PACE = 14.5
 export const RUN_REF_PACE = 37.0
@@ -51,8 +58,8 @@ export const SPRINT_REF_PACE = 61.0
  */
 export const RUN_ENTER_PACE = 24
 const RUN_EXIT_PACE = 20
-const SPRINT_ENTER_PACE = 38
-const SPRINT_EXIT_PACE = 34
+const SPRINT_ENTER_PACE = 46
+const SPRINT_EXIT_PACE = 42
 
 /** Gameplay end-clamp fractions for non-looping Mixamo clips that loop back to their start pose at the very end. */
 const VAULT_END_FRAC = 0.68
@@ -66,6 +73,7 @@ const MAX_INERTIAL_SCALE_VEL = 4
 const CURB_PENETRATION_SLACK = 0.08
 
 export type { CharacterClipOverride } from '../../engine/page/character-renderer.ts'
+import { TAKES, takeClip, takeTime } from './climb-clips.ts'
 import type { CharacterClipOverride } from '../../engine/page/character-renderer.ts'
 
 export interface ClipChoice {
@@ -78,6 +86,8 @@ export interface ClipChoice {
   readonly maxTime?: number
   /** Pin hips horizontal XZ translation to frame 0 so physics capsule owns horizontal movement (e.g. Vault). */
   readonly pinHipsXZ?: boolean
+  /** Drawn about its hips, which are kept where a standing body's are: the page moves the body the way the clip's own hips go (#2498). `along`: only over the ground, their height is the clip's. */
+  readonly centred?: boolean | 'along'
   /** The whole take turned and moved so that it ends (at `maxTime`) where idle stands: one that travels hands over in place. */
   readonly restsAtEnd?: boolean
   /** Incrementing token (e.g. `fireSeq` or transition start) forcing an immediate restart when the same clip re-fires. */
@@ -102,6 +112,7 @@ export type AnimStateId =
   | 'struckCatch'
   | 'struck'
   | 'carEntry'
+  | 'climb'
   | 'vault'
   | 'getUp'
   | 'knockdownFall'
@@ -113,6 +124,7 @@ export type AnimStateId =
   | 'filming'
   | 'phone'
   | 'canopy'
+  | 'jet'
   | 'airborne'
   | 'falling'
   | 'landing'
@@ -146,6 +158,12 @@ export interface LocoState {
   velY?: number
   /** True when the current airborne spell started with an upward jump launch (vs. stepping off a ledge). */
   jumpedUp?: boolean
+  /** Peak downward fall speed (positive cells/s) observed during the current airborne spell. */
+  peakFallSpeed?: number
+  /** True once airborne vertical velocity or canopy/jetpack descent has been observed directly. */
+  fallMeasured?: boolean
+  /** Normalized touchdown impact severity (0 light hop .. 1 heavy drop) computed from fall speed. */
+  landingImpact?: number
   /** Remaining seconds of standing/walking touchdown landing absorption playback (`land` clip). */
   landingRem?: number
   /** Active landing clip duration clamp (seconds). */
@@ -322,7 +340,7 @@ function resolveUpperAction(ctx: AnimGraphContext): ClipChoice | null {
   const { asset, person: p, deps } = ctx
   let lowCarryFallback: ClipChoice | null = null
   if (p.weaponAnim) {
-    const w = resolveWeaponLayerClip(asset, p.weaponAnim, !!p.own)
+    const w = resolveWeaponLayerClip(asset, p.weaponAnim, !!(p.own || p.avatar))
     if (w) {
       if (!w.lowCarry) return w
       lowCarryFallback = w
@@ -480,7 +498,7 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
   } else if (isMoving) {
     // Sprint holds both hands at chest height. Keep the same free-swinging Run
     // underneath a one-handed carry even as the other layer changes.
-    const braced = p.weaponAnim?.tool && !(p.own && isPistolAnimTool(p.weaponAnim.tool))
+    const braced = p.weaponAnim?.tool && !((p.own || p.avatar) && isPistolAnimTool(p.weaponAnim.tool))
     if (gait === 3 && asset.clipAliases.sprint !== undefined && (braced || asset.clipAliases.run === undefined)) {
       const c = asset.clipAliases.sprint
       base = { clip: c, loop: true, rate: playback * deps.gaitRate(asset, c, pace, SPRINT_REF_PACE) }
@@ -620,9 +638,10 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
       const ce = person.carEntry
       if (!ce) return null
       const c =
-        ce.phase === 'open' ? pickClipAlias(asset, 'carOpen', 'idle') :
+        ce.phase === 'open' ? pickClipAlias(asset, ...(ce.side === 'right' ? ['carOpenRight' as const] : []), 'carOpen', 'idle') :
         ce.phase === 'pull' ? pickClipAlias(asset, 'carPull', 'carOpen', 'idle') :
-        pickClipAlias(asset, 'carEnter', 'drive', 'sit', 'idle')
+        ce.phase === 'climb' ? pickClipAlias(asset, 'drive', 'sit', 'idle') :
+        pickClipAlias(asset, ...(ce.side === 'right' ? ['carEnterRight' as const] : []), 'carEnter', 'drive', 'sit', 'idle')
       if (c < 0) return null
       const rawDur = asset.clips[c].duration
       const frac = Math.max(0, Math.min(1, ce.t / Math.max(0.05, ce.duration)))
@@ -631,6 +650,22 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
         base: { clip: c, loop: false, rate: 1, maxTime: rawDur, drivenTime: frac * rawDur },
         upper: null,
         blendDuration: CLIP_BLEND_SECONDS,
+        transitionMode: 'inertialize',
+      }
+    },
+  },
+  {
+    id: 'climb',
+    blendDuration: CLIMB_BLEND_SECONDS,
+    transitionMode: 'inertialize',
+    evaluate: ({ asset, person }) => {
+      const c = person.climbing, clip = c ? takeClip(asset, c.take) : -1
+      if (!c || clip < 0) return null
+      return {
+        state: 'climb',
+        base: { clip, loop: false, rate: 1, drivenTime: takeTime(asset, c.take, c.t), centred: TAKES[c.take]?.keepsLow ? 'along' : true },
+        upper: null,
+        blendDuration: CLIMB_BLEND_SECONDS,
         transitionMode: 'inertialize',
       }
     },
@@ -948,12 +983,32 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
     },
   },
   {
+    // A lit jetpack (#2451): hanging upright from it as it hovers, drawn out straight as it cruises. Who flies it is
+    // turned to lie along the way they go (`Person.frame`), so both clips are of someone upright.
+    id: 'jet',
+    blendDuration: JET_BLEND_SECONDS,
+    transitionMode: 'inertialize',
+    evaluate: (ctx) => {
+      const { asset, person } = ctx
+      if (person.jet === undefined) return null
+      const c = person.jet > JET_CRUISE_FROM ? pickClipAlias(asset, 'jetCruise', 'jetHover', 'fall', 'idle') : pickClipAlias(asset, 'jetHover', 'fall', 'idle')
+      return {
+        state: 'jet',
+        base: { clip: c >= 0 ? c : 0, loop: true, rate: 1 },
+        upper: resolveUpperAction(ctx),
+        blendDuration: JET_BLEND_SECONDS,
+        transitionMode: 'inertialize',
+      }
+    },
+  },
+  {
     id: 'airborne',
     blendDuration: COMBAT_BLEND_SECONDS,
     transitionMode: 'inertialize',
     evaluate: (ctx) => {
       const { asset, person, loco } = ctx
-      if (!person.aloft || (loco && loco.aloftFor < ALOFT_GRACE_SECONDS)) return null
+      const launchReady = Boolean(loco && (loco.jumpedUp || (loco.velY ?? 0) > 12) && loco.aloftFor >= JUMP_LAUNCH_GRACE)
+      if (!person.aloft || (loco && loco.aloftFor < ALOFT_GRACE_SECONDS && !launchReady)) return null
       const jumpClip = asset.clipAliases.jump
       const fallClip = asset.clipAliases.fall
       const velY = loco?.velY ?? 0
@@ -1144,12 +1199,14 @@ export function resolveTransitionDecision(args: {
   readonly drivenTarget: boolean
   readonly midBlend: boolean
   readonly leftCarMotion: boolean
+  /** Onto a climbing move, or off one: the body is put where its hands and feet say, not where a stride has it. */
+  readonly climbs?: boolean
   readonly planDuration: number
 }): TransitionDecision {
   if (args.snapImmediate) {
     return { mode: 'immediate', duration: 0, blendModel: false }
   }
-  if (args.leftCarMotion) {
+  if (args.leftCarMotion || (args.climbs && !args.hasOverride)) {
     return { mode: 'inertialize', duration: args.planDuration, blendModel: true }
   }
   if (args.hasOverride) {

@@ -15,11 +15,14 @@ const LOOKING = 0.5
 /** A vehicle seen from above: its middle (cells), its front (a unit vector in x and z), and half its length and width. */
 export interface Footprint { x: number; y: number; z: number; fx: number; fz: number; halfLong: number; halfWide: number }
 
+/** Looking straight past one vehicle to another counts as this much further from the first (cells): between two cars, the one faced is meant. */
+const PAST = 60
 /**
- * How far (cells) a vehicle's body is from `from`, or null where the player may not get in: more than two metres from
- * it, on another floor, or not looking at it. Looking is the nearest part of it, or its middle, being ahead.
+ * How good a vehicle is to get into from `from`, the least first, or null where the player may not get in: more than two
+ * metres from its body, on another floor, or not looking at it. Looking is the nearest part of it, or its middle, being
+ * ahead. It is the distance to its body (cells), and more the further from straight ahead it is.
  */
-export function enterGap(from: readonly number[], lookX: number, lookZ: number, car: Footprint): number | null {
+export function enterRank(from: readonly number[], lookX: number, lookZ: number, car: Footprint): number | null {
   if (Math.abs(car.y - from[1]) > ENTER_DROP) return null
   const dx = from[0] - car.x, dz = from[2] - car.z
   const along = dx * car.fx + dz * car.fz, across = dz * car.fx - dx * car.fz
@@ -29,13 +32,20 @@ export function enterGap(from: readonly number[], lookX: number, lookZ: number, 
   const look = Math.hypot(lookX, lookZ) || 1
   const ahead = (x: number, z: number) => {
     const far = Math.hypot(x, z)
-    return far < 1 || (x * lookX + z * lookZ) / (far * look) >= LOOKING
+    return far < 1 ? 1 : (x * lookX + z * lookZ) / (far * look)
   }
-  return ahead(car.x + car.fx * a - car.fz * b - from[0], car.z + car.fz * a + car.fx * b - from[2]) || ahead(-dx, -dz) ? gap : null
+  const faced = Math.max(ahead(car.x + car.fx * a - car.fz * b - from[0], car.z + car.fz * a + car.fx * b - from[2]), ahead(-dx, -dz))
+  return faced >= LOOKING ? gap + (1 - faced) * PAST : null
 }
 
 /** What may be got into now: the word for it (`drive`, `fly`, `ride`), its name, and what getting in does. */
-export interface EnterOffer { verb: string; name: string; enter(): void }
+export interface EnterOffer {
+  verb: string; name: string; enter(): void
+  /** What it says instead of the verb and the name ("Get in beside Ada"): said every time, for it is never the same car twice (#2447). */ words?: string
+  /** What the touch key does when it is held, where that is something else than a tap. */ hold?(): void
+}
+/** How long a thumb holds the key before it is a hold (ms). */
+const HOLD_MS = 320
 
 const KEPT = 'vw.enteredVehicle.v1'
 const offers = new Map<'beside' | 'take', EnterOffer>()
@@ -95,6 +105,14 @@ export function enteredVehicle() {
 
 const current = () => offers.get('beside') ?? offers.get('take') ?? interaction
 
+/** Down on an offer that has a hold: held long enough it is that, let go before it is the tap. */
+function holdKey() {
+  const offer = current()
+  const done = (act?: () => void) => { clearTimeout(timer); removeEventListener('pointerup', up); removeEventListener('pointercancel', stop); if (current() === offer) act?.() }
+  const up = () => done(() => offer?.enter()), stop = () => done(), timer = setTimeout(() => done(() => offer?.hold?.()), HOLD_MS)
+  addEventListener('pointerup', up); addEventListener('pointercancel', stop)
+}
+
 function press() {
   current()?.enter()
 }
@@ -117,7 +135,7 @@ function show() {
   const pad = input === 'pad'
   const verb = offer ? offer.verb[0].toUpperCase() + offer.verb.slice(1) : ''
   const hand = offer === interaction
-  const words = offer && hand ? offer.name : offer ? `${verb} the ${offer.name}` : ''
+  const words = offer && hand ? offer.name : offer ? offer.words ?? `${verb} the ${offer.name}` : ''
   if (offer && touch) {
     if (!key) {
       key = document.createElement('button')
@@ -127,7 +145,7 @@ function show() {
       key.dataset.playKey = ''
       key.innerHTML = `${WHEEL}<span class="hud-lbl"></span>`
       // On the press, not the click: a phone makes no click for a second finger while the first is on the stick.
-      key.addEventListener('pointerdown', (e) => { e.preventDefault(); press() })
+      key.addEventListener('pointerdown', (e) => { e.preventDefault(); if (current()?.hold) holdKey(); else press() })
       key.addEventListener('click', (e) => { if (e.detail === 0) press() })
     }
     const icon = hand ? 'hand' : 'wheel'
@@ -142,7 +160,7 @@ function show() {
     key.setAttribute('aria-label', words)
     key.hidden = false
   } else if (key) key.hidden = true
-  const showHint = hand ? input !== 'touch' && (!touch || !!input) : (!touch || pad) && !hasEntered()
+  const showHint = hand ? input !== 'touch' && (!touch || !!input) : (!touch || pad) && (!!offer?.words || !hasEntered())
   if (offer && showHint) {
     if (!hint) {
       hint = document.createElement('p')

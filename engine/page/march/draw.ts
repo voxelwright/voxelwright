@@ -3,17 +3,19 @@ import type { MarchState } from './state.ts'
 import { type Target, viewProjection, NEAR, FAR } from '../../probe/gpu.ts'
 import type { View, MarcherDrawExtra } from './types.ts'
 import { marchView, tell, lightsNow, wrap2048 } from './globals.ts'
-import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_PAGED_MIP_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32, BEAM_ON, VIS_NORMAL_FORMAT } from './config.ts'
+import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_PAGED_MIP_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32, BEAM_ON, VIS_NORMAL_FORMAT, CS_SURFACE_GBUF_OFF, SHADE_CLASS_OFF, TILE_LISTS_OFF } from './config.ts'
 import { packDeferredSurfaceWords } from '../deferred-surface-material.ts'
 import { selectShade } from './select-shade.ts'
-import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline } from './pipelines.ts'
-import { DEFAULT_SKY_EXPOSURE } from '../style.ts'
-import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
+import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline, ensureHalfGbuf, halfGbufMaker, wantsHalfGbuf, tileListsWanted, classPipelinesReady } from './pipelines.ts'
+import { DEFAULT_SKY_EXPOSURE, getSkyControls, nightWeight } from '../style.ts'
+import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, FAR_GOES, LATER_RESET_BYTES, NEAR_RESET_BYTES, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, ensureTileListBuffers, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
+import { LATER_GO } from '../march-trace/vis.ts'
+import { SHADE_TILE_ARGS_BYTES, SHADE_TILE_ARGS_STRIDE_BYTES, SHADE_TILE_BUCKETS, SHADE_TILE_MAX_COLS, SHADE_TILE_SPAN_MAX_ROWS, shadeTileGrid } from '../march-shade/tile-lists.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
 import { lightBudget } from '../light-budget.ts'
 import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
 import { warmMarchNeon, warmSdfClay } from './overlays.ts'
-import { addGiPasses, addRestirPasses } from './draw-lighting.ts'
+import { addGiPasses, addRestirPasses, type HalfGbuffer } from './draw-lighting.ts'
 
 export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target, rawView: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, only?: readonly [number, number, number, number], starts?: readonly [number, number, number, number], extra?: MarcherDrawExtra) {
   const view = marchView(st, rawView)
@@ -41,7 +43,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     st.froxelsOwnFog = Boolean(extra?.froxelFogActive)
     st.skyGain[0] = visibleSkyGain
     st.skyGain[1] = reflectedSkyGain
-    st.skyGain[2] = extra?.skyShExposure !== undefined && skyShExposure !== baseSkyExposure && baseSkyExposure > 0 ? skyShExposure / baseSkyExposure : 1.0
+    st.skyGain[2] = getSkyControls().cityGlow * nightWeight(st.day)
     st.skyGain[3] = extra?.aerialExposure !== undefined && aerialExposure !== baseSkyExposure && baseSkyExposure > 0 ? aerialExposure / baseSkyExposure : 1.0
   }
   const richRain = st.detailedRain && !st.fastShadeOn
@@ -60,7 +62,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   const clusterActiveCount = wantsCluster ? Math.max(st.localLights.clusterCount, st.localLights.clustered?.stats().lightCount ?? 0) : 0
   const hasLocal = !extra?.skipLocalLights && (st.localLights.count > 0 || clusterActiveCount > 0)
   const wantNight = !isReadback && (lightsNow(st) > 0 || st.screen.up > 0 || hasLocal)
-  const wantFar = !wantUnder && !podiumFast && st.farMap[3] > 0
+  const wantFar = !wantUnder && !podiumFast && (st.farMap[3] > 0 || st.oneForm)
   const wantFog = !isReadback && !wantUnder && !podiumFast && st.fog > 0 && !extra?.froxelFogActive
   const wantOcc = !wantUnder && !podiumFast && wantNight && hasLocal && st.localLights.stats.quality === 'high'
   const wantClusterShade = wantNight && !wantUnder && wantsCluster
@@ -112,22 +114,32 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   // when `gtaoOff` sheds GTAO (`extra.skipGtao`, binding `gtaoFallbackView` = 1.0), and when shadows are off or FLAT is set.
   const shadeUseGtao = !isReadback && !wantUnder && (runGtao || (st.gtaoWanted && st.hasCompute && !st.behind && !only && (st.deferNonCritical || Boolean(extra?.skipGtao) || (st.gtaoPass !== null && ((marchFlags & SHADOWS) === 0 || (marchFlags & FLAT) !== 0)))))
 
-  const wantGi = Boolean(
-    !podiumFast && runCompute && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive) && st.halfGbufPipeline
-    && extra?.giActive
+  // The A/B switch's render pass is made when it is first asked for, not at boot.
+  if (!st.halfGbufPipeline && st.self.ablate?.has(CS_SURFACE_GBUF_OFF) && wantsHalfGbuf(st)) ensureHalfGbuf(st)
+  const halfMaker = halfGbufMaker(st)
+  const giSupported = Boolean(
+    !podiumFast && runCompute && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive) && halfMaker !== null
     && !isReadback && !wantUnder && !only
     && (flags & SHADOWS) !== 0
     && (flags & (FLAT | HEAT | COUNT | PICK | PLAIN)) === 0
     && w >= 16 && h >= 16,
   )
-  const wantRestir = Boolean(
-    !podiumFast && runCompute && st.extRestir && st.halfGbufPipeline
-    && extra?.restirActive
+  const wantGi = Boolean(giSupported && extra?.giActive && !extra?.skipGi)
+  // Reuse the active USE_GI=1 shade pipeline when `giOff` sheds GI (`extra.skipGi`, zeroing `moonshotInfo.z` and
+  // binding `zeroHalfView`, #2646) so governor shed steps never switch the shade key or trigger mid-play compiles.
+  const shadeUseGi = Boolean(wantGi || (giSupported && st.giOn && Boolean(extra?.skipGi)))
+  const restirSupported = Boolean(
+    !podiumFast && runCompute && st.extRestir && halfMaker !== null
     && wantNight && wantsCluster && clusterActiveCount > 0
     && !isReadback && !wantUnder && !only
     && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
     && w >= 16 && h >= 16,
   )
+  const wantRestir = Boolean(restirSupported && extra?.restirActive && !extra?.skipRestir)
+  // Reuse the already-warmed USE_RESTIR=1 shade pipeline (and its 5 tiled class pipelines) whenever ReSTIR is
+  // supported on a ReSTIR-expected tier (e.g. daytime local lights when lampsWantRestir is false, or `restirOff`
+  // shed steps): `runRestir` stays false so `moonshotInfo.w = 0` and `litPrimary` evaluates clustered lights directly (#2646, #2855).
+  const shadeUseRestir = Boolean(wantRestir || (restirSupported && (st.restirExpected || (Boolean(st.extRestir) && Boolean(extra?.skipRestir)))))
 
   // Select active vis + shade pipelines with non-blocking async warming so FAR_MODEL / MIRRORS / NIGHT / LOCAL_OCCLUDE / CLUSTER / GI / RESTIR
   // transitions never stall the main thread with synchronous Metal compilation.
@@ -145,7 +157,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   if (wantNight && wantsMirrors && st.mirrorsEnabled && st.splitReflOn && st.secondaryWarmStarted && !isReadback && !wantUnder) {
     // The night trace alone cannot display a wet road. Start the common
     // classify/denoise passes with it, before speculative GI and ocean work.
-    if (st.rain > 0.01 && wantsMirrors && !st.reflClassifyPipe) ensureReflPipelines(st)
+    // (GI may have made the classifier without the denoise.)
+    if (st.rain > 0.01 && wantsMirrors && !(st.reflClassifyPipe && st.reflDenoisePipe)) ensureReflPipelines(st)
     if (!st.reflTraceNightPipe) ensureReflNightPipelines(st)
   }
   const reflPipesReady = Boolean(st.reflClassifyPipe && st.reflDenoisePipe && (wantNight ? st.reflTraceNightPipe : st.reflTraceDayPipe))
@@ -162,11 +175,12 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     format: targetFormat, readback: isReadback, isUnder: wantUnder,
     mirrors: wantsMirrors, foggy: wantFog, night: wantNight, occ: wantOcc,
     useGtao: shadeUseGtao, useCluster: wantClusterShade, useClusterGobo: wantClusterGobo,
-    useGi: wantGi, useRestir: wantRestir, useSplitRefl: wantSplitRefl,
+    useGi: shadeUseGi, useRestir: shadeUseRestir, useSplitRefl: wantSplitRefl,
     useCaustics: wantCaustics, useStudioPodium: wantStudioPodium,
   })
   const waitingForSplit = Boolean(wantsMirrors && canSplitRefl && !wantSplitRefl && (st.reflLoading || (wantNight && st.reflNightLoading)))
-  const shade = selectShade(st, request, runCompute, useFar, deferWarmThisFrame, waitingForSplit)
+  const allowTiledWarm = !isReadback && !wantUnder && !only && !podiumFast && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
+  const shade = selectShade(st, request, runCompute, useFar, deferWarmThisFrame, waitingForSplit, allowTiledWarm)
   const { pipeline: activeShade, mirrors, night: useNight, useCluster, useGi, useRestir, useSplitRefl, useCaustics } = shade
   runGtao &&= shade.useGtao
   const runGi = wantGi && useGi
@@ -262,10 +276,12 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   st.shadeExtraBuf[42] = anchor[2]
   st.shadeExtraBuf[43] = extra?.skipLocalLights ? 1 : 0
   // Moonshot half-res G-Buffer dims, GI gain, and ReSTIR-DI active flag (floats 44..47).
+  // Gate on `runGi` / `runRestir` (not `useGi` / `useRestir`) so `giOff` / `restirOff` shed steps keep the same shade
+  // pipeline key while zeroing `moonshotInfo.zw` and skipping GI/ReSTIR sampling cleanly (#2646).
   st.shadeExtraBuf[44] = halfW
   st.shadeExtraBuf[45] = halfH
-  st.shadeExtraBuf[46] = useGi ? (extra?.giGain ?? 0.87) : 0
-  st.shadeExtraBuf[47] = useRestir ? 1 : 0
+  st.shadeExtraBuf[46] = runGi ? (extra?.giGain ?? 0.87) : 0
+  st.shadeExtraBuf[47] = runRestir ? 1 : 0
   // World-fixed pattern lattice phases at the march anchor, wrapped in f64 mod 2048 into [-1024, 1024) so
   // noise2/soft (& 2047) stay seamless across 64-cell anchor hops with zero per-pixel anchor splitting (#407).
   const ax = anchor[0], ay = anchor[1], az = anchor[2]
@@ -432,9 +448,12 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   }
 
   st.lastGiRan = false
+  st.lastGiCarried = false
   st.lastLegacyGiRan = false
   st.lastRestirRan = false
   st.lastReflRan = false
+  st.lastTileListsRan = false
+  if (!isReadback) { st.tileGrid[0] = 0; st.tileGrid[1] = 0; st.lastShadeTiled = false }
 
   if (runCompute) {
     paceRan(PACE_GPU_VIS_TRACE)
@@ -470,6 +489,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       podiumVoidCutoff = rOut * Math.max(vfEnd, vfStart + 0.01) + stageOff + 16
     }
     st.traceParamsF32[12] = jx; st.traceParamsF32[13] = jy; st.traceParamsF32[14] = podiumVoidCutoff; st.traceParamsF32[15] = 0
+    // The veil's words stay 0 here, so a view passes no leaves unless `setTreeVeil` says, before its submit, that the
+    // meshes are drawn over it. A portal, a capture or a probe draws none.
     st.device.queue.writeBuffer(st.traceParams, 0, st.traceParamsRaw)
 
     const frozen = st.self.ablate
@@ -526,13 +547,49 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     const sparse = st.sparseVisOn && !only && w >= 32 && h >= 32 && ((flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === 0 || asDrawn) && !wantUnder
       ? st.sparsePipelines.get(activeVisKey) : undefined
     if (sparse) {
-      const [coarsePipe, flatPipe, edgePipe] = sparse
+      const [coarsePipe, flatPipe, edgePipe, wholePipe] = sparse
       ensureCoarseVisTextures(st, st.visAllocW, st.visAllocH)
       const cw = Math.max(1, (ow + 1) >> 1)
       const ch = Math.max(1, (oh + 1) >> 1)
       // (Frozen for a costing, a stage keeps what it last wrote: the edge list too, so the edge trace does the same work.)
       const noVis = frozen?.has('vis') ?? false, noFlat = noVis || (frozen?.has('visFlat') ?? false)
       if (!noFlat) encoder.copyBufferToBuffer(st.edgeArgsResetBuf!, 0, st.edgeArgsBuf!, 0, 16)
+      // What the stages leave is done after the coarse one and after the edges (visLater): near L0 surface refinement (`cs_vis_near`),
+      // far walls laid smooth (`cs_vis_walls`), and rays taken up again with the whole walk (panes, unveiled foliage, past far walls).
+      const wallsPipe = st.farWallsEnabled ? st.visWallsPipeline : null
+      const nearPipe = st.nearLaterEnabled ? st.visNearPipeline : null
+      // (Only past the end of a wall or a freeway that is told does a ray go on.)
+      const mostGoes = st.farWallsTold || st.bridgesTold ? FAR_GOES : 0
+      const later = wallsPipe !== null || wholePipe !== edgePipe
+      const beginLater = (list: GPUBuffer, goes: number) => { if (later) encoder.copyBufferToBuffer(st.laterResetBuf!, goes * LATER_RESET_BYTES, list, 0, LATER_RESET_BYTES) }
+      const beginNear = (coarse: boolean) => { if (nearPipe) encoder.copyBufferToBuffer(st.nearResetBuf!, (coarse ? 1 : 0) * NEAR_RESET_BYTES, st.nearBuf!, 0, NEAR_RESET_BYTES) }
+      const takeUp = (label: string, list: GPUBuffer, bind: GPUBindGroup) => {
+        const pass = encoder.beginComputePass({ label })
+        pass.setPipeline(wholePipe)
+        pass.setBindGroup(0, activeVisBind0)
+        pass.setBindGroup(1, bind)
+        pass.dispatchWorkgroupsIndirect(list, LATER_GO * 4)
+        pass.end()
+      }
+      const layFarWalls = (label: string, bind: GPUBindGroup) => {
+        const pass = encoder.beginComputePass({ label })
+        pass.setPipeline(wallsPipe!)
+        pass.setBindGroup(0, activeVisBind0)
+        pass.setBindGroup(1, bind)
+        pass.dispatchWorkgroupsIndirect(st.laterBuf!, 0)
+        pass.end()
+      }
+      const layNear = (label: string, bind: GPUBindGroup) => {
+        const pass = encoder.beginComputePass({ label })
+        pass.setPipeline(nearPipe!)
+        pass.setBindGroup(0, activeVisBind0)
+        pass.setBindGroup(1, bind)
+        pass.dispatchWorkgroupsIndirect(st.nearBuf!, 0)
+        pass.end()
+      }
+      beginLater(st.laterBuf!, 1)
+      beginLater(st.againBuf!, 0)
+      beginNear(true)
 
       const coarsePass = encoder.beginComputePass({
         label: 'march-vis-coarse',
@@ -545,7 +602,10 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         coarsePass.dispatchWorkgroups(Math.ceil(cw / 8), Math.ceil(ch / 8), 1)
       }
       coarsePass.end()
+      if (nearPipe && !noVis && !frozen?.has('visCoarse')) layNear('march-vis-near-coarse', st.visNearBind1![0])
+      if (wallsPipe && !noVis && !frozen?.has('visCoarse')) layFarWalls('march-vis-walls-coarse', st.visWallsBind1![0])
 
+      beginLater(st.laterBuf!, mostGoes)
       if (!noFlat) {
         const flatPass = encoder.beginComputePass({ label: 'march-vis-flat' })
         flatPass.setPipeline(flatPipe)
@@ -556,12 +616,28 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       }
 
       if (!noVis && !frozen?.has('visEdges')) {
+        beginNear(false)
         const edgePass = encoder.beginComputePass({ label: 'march-vis-edges' })
         edgePass.setPipeline(edgePipe)
         edgePass.setBindGroup(0, activeVisBind0)
         edgePass.setBindGroup(1, st.visEdgeBind1!)
         edgePass.dispatchWorkgroupsIndirect(st.edgeArgsBuf!, 0)
         edgePass.end()
+        if (wholePipe !== edgePipe && visMirrors) takeUp('march-vis-panes', st.laterBuf!, st.visPanesBind1!)
+        if (nearPipe) layNear('march-vis-near', st.visNearBind1![1])
+        if (wallsPipe) {
+          layFarWalls('march-vis-walls', st.visWallsBind1![1])
+          if (mostGoes > 0) {
+            for (let goes = mostGoes - 1; goes >= 0; goes--) {
+              beginLater(st.laterBuf!, goes)
+              if (nearPipe) beginNear(false)
+              takeUp('march-vis-again', st.againBuf!, st.visAgainBind1!)
+              if (nearPipe) layNear('march-vis-near-again', st.visNearBind1![1])
+              beginLater(st.againBuf!, 0)
+              layFarWalls('march-vis-walls', st.visWallsBind1![1])
+            }
+          }
+        }
       }
     } else {
       const activeVis = st.visPipelines.get(activeVisKey) ?? requireVisPipeline(st, visMirrors, useFar, wantUnder, useFoliageWarp)
@@ -584,8 +660,10 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     // Passes 1.5a..1.6 + Pass 2 + Pass 2b/2c: Declarative Render Graph (#1495) with lifetime-aliased
     // half-res `rgba16float` transient VRAM pool (gtao-raw, half-geom, gi-raw/atrous1, restir-scratch-a/b,
     // refl-raw) and automatic merging of adjacent color-only overlays (march-neon + march-sdf-clay).
-    if ((runGi || runRestir) && st.halfGbufPipeline) ensureHalfGbufTextures(st, st.visAllocW, st.visAllocH)
-    const runHalfGbuf = Boolean((runGi || runRestir) && st.halfGbufPipeline && st.halfGbufBind1)
+    const halfBy = runGi || runRestir ? halfMaker : null
+    const runHalfGbuf = halfBy !== null
+    if (halfBy) ensureHalfGbufTextures(st, st.visAllocW, st.visAllocH, halfBy)
+    if (!isReadback) st.halfGbufBy = halfBy
     const runGiPass = Boolean(runHalfGbuf && runGi && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive))
     const runRestirPass = Boolean(runHalfGbuf && runRestir && st.extRestir && st.localLights.clustered)
     const runGtaoLive = Boolean(runGtao && st.gtaoPass?.ready && st.vis0View && st.vis1View && !frozen?.has('gtao'))
@@ -607,10 +685,20 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       st.boundGiView = st.zeroHalfView
       needShadeBindRebuild = true
     }
+    if (!runRestirPass && st.boundRestirView !== st.zeroHalfArrayView) {
+      st.boundRestirView = st.zeroHalfArrayView
+      needShadeBindRebuild = true
+    }
+    if (!runHalfGbuf && st.halfGeomView !== null) {
+      st.halfGeomView = null
+      needShadeBindRebuild = true
+    }
     // Periodically reclaim idle transient textures left behind by prior canvas/viewport resizes.
     if (st.marchGraph.trim(120) > 0) {
       st.halfGeomView = null
       st.reflRawView = null
+      st.reflClassifyBind1 = null
+      st.reflBoundHalfGeomView = null
       st.boundGiView = st.zeroHalfView
       needShadeBindRebuild = true
     }
@@ -690,59 +778,50 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
 
     let halfGeomH: RgTextureHandle | null = null
     let giAtrousOutH: RgTextureHandle | null = null
-    if (runHalfGbuf) {
-      ensureHalfGbufTextures(st, st.visAllocW, st.visAllocH)
-      halfGeomH = st.marchGraph.createTransient({
-        label: 'march-half-geom',
-        size: [st.halfAllocW, st.halfAllocH],
-        format: VIS_NORMAL_FORMAT,
-        usage: RG_TRANSIENT_RGBA16F_USAGE,
-      })
-      const geomH = halfGeomH
-      const half = {
-        normal: geomH,
-        depth: st.marchGraph.importTexture('half-depth', st.halfDepthTex, st.halfDepthView),
-        velocity: st.marchGraph.importTexture('half-velocity', st.halfVelTex, st.halfVelView),
-        material: st.marchGraph.importTexture('half-material', st.halfMatTex, st.halfMatView),
-        albedo: st.marchGraph.importTexture('half-albedo', st.halfAlbedoTex, st.halfAlbedoView),
-      }
-      st.marchGraph.addPass({
-        name: 'march-half-gbuf',
-        kind: 'custom',
-        reads: vis,
-        writes: Object.values(half),
-        execute({ encoder: enc, resolveView }) {
-          const gView = resolveView(geomH)
-          if (st.halfGeomView !== gView) {
-            st.halfGeomView = gView
-            rebuildShadeBind1(st)
-          }
-          const hgPass = enc.beginRenderPass({
-            label: 'march-half-gbuf',
-            colorAttachments: [
-              { view: gView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
-              { view: st.halfVelView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
-              { view: st.halfMatView, loadOp: 'clear', storeOp: 'store', clearValue: [0.9, 0, 0, 0] },
-              { view: st.halfAlbedoView, loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 0] },
-            ],
-            depthStencilAttachment: { view: st.halfDepthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
-          })
-          hgPass.setViewport?.(0, 0, halfW, halfH, 0, 1)
-          hgPass.setScissorRect?.(0, 0, halfW, halfH)
-          hgPass.setPipeline(st.halfGbufPipeline!)
-          hgPass.setBindGroup(0, st.halfGbufBind0)
-          hgPass.setBindGroup(1, st.halfGbufBind1!)
-          hgPass.draw(3)
-          hgPass.end()
-        },
-      })
-
-      if (runGiPass) giAtrousOutH = addGiPasses(st, half, shadeInputs, giAtrousCount, extra, view, anchor, w, h, halfW, halfH, jx, jy)
-
-      if (runRestirPass) addRestirPasses(st, half, shadeInputs, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount)
+    const bindHalfGeom = (view: GPUTextureView) => {
+      if (st.halfGeomView === view) return
+      st.halfGeomView = view
+      rebuildShadeBind1(st)
     }
-
-    if (runSplitRefl) {
+    // Pass 1.6 stage 1 (#2646): one read of vis0/vis1 fills the reflection worklist, the half G-buffer, and the linear
+    // 16x16 tile-bucket grid, followed in the same compute pass by cs_shade_tile_spans (scanline row-span coalescing).
+    const recordSurface = (enc: GPUCommandEncoder, geomView: GPUTextureView | null, reflect: boolean) => {
+      if (geomView) bindHalfGeom(geomView)
+      const [tilesX, tilesY] = shadeTileGrid(w, h)
+      const emitTiles = tileListsWanted(st)
+        && st.tileSpansPipe !== null
+        && tilesX <= SHADE_TILE_MAX_COLS
+        && tilesY <= SHADE_TILE_SPAN_MAX_ROWS
+      if (emitTiles) ensureTileListBuffers(st, Math.max(st.visAllocW, w), Math.max(st.visAllocH, h))
+      ensureSurfaceBind(st, geomView && { geomView, velView: st.halfVelView, matAlbedoView: st.halfMatAlbedoView!, depthView: st.halfDepthView })
+      if (emitTiles) {
+        enc.copyBufferToBuffer(st.tileArgsResetBuf!, 0, st.tileArgsBuf!, 0, SHADE_TILE_ARGS_BYTES)
+        st.tileGrid[0] = tilesX
+        st.tileGrid[1] = tilesY
+        if (!isReadback) st.lastTileListsRan = true
+      }
+      st.reflParamsU32[0] = w; st.reflParamsU32[1] = h; st.reflParamsU32[2] = halfW; st.reflParamsU32[3] = halfH
+      st.reflParamsU32[4] = reflFrame; st.reflParamsU32[5] = reflTemporalValid; st.reflParamsU32[6] = (flags & SHADOWS) !== 0 ? 1 : 0
+      st.reflParamsU32[7] = (geomView ? 1 : 0) | (reflect ? 2 : 0) // SURFACE_HALF_GBUF, SURFACE_REFL
+      st.reflParamsF32[8] = st.prevReflW; st.reflParamsF32[9] = st.prevReflH; st.reflParamsF32[10] = st.prevFullW; st.reflParamsF32[11] = st.prevFullH
+      st.reflParamsU32[12] = emitTiles ? tilesX : 0
+      st.reflParamsU32[13] = emitTiles ? tilesY : 0
+      st.reflParamsU32[14] = emitTiles ? st.tileMaxTiles : 0
+      st.reflParamsU32[15] = emitTiles ? (1 | (mirrors ? 2 : 0)) : 0
+      st.device.queue.writeBuffer(st.reflParamsBuf!, 0, st.reflParamsRaw)
+      const pass = enc.beginComputePass({ label: 'march-refl-classify' })
+      pass.setPipeline(st.reflClassifyPipe!)
+      pass.setBindGroup(0, st.reflWorldBind0!)
+      pass.setBindGroup(1, st.reflClassifyBind1!)
+      pass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
+      if (emitTiles) {
+        pass.setPipeline(st.tileSpansPipe!)
+        pass.dispatchWorkgroups(1, 1, 1)
+      }
+      pass.end()
+    }
+    // `half`: the G-buffer its first stage writes too. Null where the render pass drew it or nothing reads one.
+    const addReflPass = (half: HalfGbuffer | null) => {
       const reflRawH = st.marchGraph.createTransient({
         label: 'march-refl-raw',
         size: [halfPoolW, halfPoolH],
@@ -753,25 +832,19 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         name: 'march-refl',
         kind: 'custom',
         reads: vis,
-        writes: [reflRawH],
+        writes: half ? [reflRawH, ...Object.values(half)] : [reflRawH],
         sideEffect: true, // Reset indirect args, advance ping-pong history and publish the new reflection view.
         execute({ encoder: enc, resolveView }) {
-          ensureReflTextures(st, st.visAllocW, st.visAllocH, resolveView(reflRawH))
-          st.reflParamsU32[0] = w; st.reflParamsU32[1] = h; st.reflParamsU32[2] = halfW; st.reflParamsU32[3] = halfH
-          st.reflParamsU32[4] = reflFrame; st.reflParamsU32[5] = reflTemporalValid; st.reflParamsU32[6] = (flags & SHADOWS) !== 0 ? 1 : 0; st.reflParamsU32[7] = 0
-          st.reflParamsF32[8] = st.prevReflW; st.reflParamsF32[9] = st.prevReflH; st.reflParamsF32[10] = st.prevFullW; st.reflParamsF32[11] = st.prevFullH
-          st.device.queue.writeBuffer(st.reflParamsBuf!, 0, st.reflParamsRaw)
+          const rawView = resolveView(reflRawH)
+          ensureReflTextures(st, st.visAllocW, st.visAllocH, rawView)
           enc.copyBufferToBuffer(st.reflArgsResetBuf!, 0, st.reflArgsBuf!, 0, 16)
+          recordSurface(enc, half ? resolveView(half.normal) : null, true)
 
-          const clsPass = enc.beginComputePass({ label: 'march-refl-classify' })
-          clsPass.setPipeline(st.reflClassifyPipe!)
-          clsPass.setBindGroup(0, st.reflWorldBind0!)
-          clsPass.setBindGroup(1, st.reflClassifyBind1!)
-          clsPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
-          clsPass.end()
+          // Alpha -1, no reflection, wherever the trace writes nothing.
+          enc.beginRenderPass({ label: 'march-refl-raw-clear', colorAttachments: [{ view: rawView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, -1] }] }).end()
 
           const trPass = enc.beginComputePass({ label: 'march-refl-trace' })
-          trPass.setPipeline(reflTracePipe)
+          trPass.setPipeline(reflTracePipe!)
           trPass.setBindGroup(0, st.reflWorldBind0!)
           trPass.setBindGroup(1, st.reflTraceBind1!)
           trPass.setBindGroup(2, st.reflSkyBind2!)
@@ -799,6 +872,65 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         },
       }))
     }
+    let half: HalfGbuffer | null = null
+    if (runHalfGbuf) {
+      halfGeomH = st.marchGraph.createTransient({
+        label: 'march-half-geom',
+        size: [st.halfAllocW, st.halfAllocH],
+        format: VIS_NORMAL_FORMAT,
+        usage: RG_TRANSIENT_RGBA16F_USAGE,
+      })
+      const geomH = halfGeomH
+      half = {
+        normal: geomH,
+        depth: st.marchGraph.importTexture('half-depth', halfBy === 'surface' ? st.halfDepthFloatTex : st.halfDepthTex, st.halfDepthView),
+        velocity: st.marchGraph.importTexture('half-velocity', st.halfVelTex, st.halfVelView),
+        material: st.marchGraph.importTexture('half-material', st.halfMatTex, st.halfMatView),
+        albedo: st.marchGraph.importTexture('half-albedo', st.halfAlbedoTex, st.halfAlbedoView),
+      }
+      if (halfBy === 'surface') {
+        if (runSplitRefl) addReflPass(half)
+        else st.marchGraph.addPass({
+          name: 'march-surface',
+          kind: 'custom',
+          reads: vis,
+          writes: Object.values(half),
+          execute({ encoder: enc, resolveView }) { recordSurface(enc, resolveView(geomH), false) },
+        })
+      } else st.marchGraph.addPass({
+        name: 'march-half-gbuf',
+        kind: 'custom',
+        reads: vis,
+        writes: Object.values(half),
+        execute({ encoder: enc, resolveView }) {
+          const gView = resolveView(geomH)
+          bindHalfGeom(gView)
+          const hgPass = enc.beginRenderPass({
+            label: 'march-half-gbuf',
+            colorAttachments: [
+              { view: gView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+              { view: st.halfVelView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+              { view: st.halfMatView, loadOp: 'clear', storeOp: 'store', clearValue: [0.9, 0, 0, 0] },
+              { view: st.halfAlbedoView, loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 0] },
+            ],
+            depthStencilAttachment: { view: st.halfDepthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
+          })
+          hgPass.setViewport?.(0, 0, halfW, halfH, 0, 1)
+          hgPass.setScissorRect?.(0, 0, halfW, halfH)
+          hgPass.setPipeline(st.halfGbufPipeline!)
+          hgPass.setBindGroup(0, st.halfGbufBind0)
+          hgPass.setBindGroup(1, st.halfGbufBind1!)
+          hgPass.draw(3)
+          hgPass.end()
+        },
+      })
+
+      if (runGiPass) giAtrousOutH = addGiPasses(st, half, shadeInputs, giAtrousCount, extra, view, anchor, w, h, halfW, halfH, jx, jy)
+
+      if (runRestirPass) addRestirPasses(st, half, shadeInputs, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount)
+    }
+
+    if (runSplitRefl && halfBy !== 'surface') addReflPass(null)
 
     // Keep halfGeom (and giAtrous1 when 2-pass) live through march-shade so nothing aliases over them.
     if (halfGeomH !== null) shadeReads.push(halfGeomH)
@@ -824,7 +956,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
               { view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] },
               { view: aux.velocityView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
               { view: aux.visNormalView, loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 0] },
-              ...(mirrors ? [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] } as const] : []),
+              ...(mirrors ? [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] } satisfies GPURenderPassColorAttachment] : []),
             ]
         if (!isReadback) paceRan(PACE_GPU_SHADE)
         const passTiming: GPURenderPassTimestampWrites | undefined = timing
@@ -841,13 +973,41 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         pass.setViewport?.(0, 0, w, h, 0, 1)
         if (only) pass.setScissorRect?.(only[0], only[1], only[2], only[3])
         else pass.setScissorRect?.(0, 0, w, h)
-        pass.setPipeline(activeShade)
+        const expectedTileGrid = shadeTileGrid(w, h)
+        const drawShade = !st.self.ablate?.has('shade')
+        const classPipes = drawShade
+          && !isReadback && !wantUnder && !only && !podiumFast && !st.fastShadeOn
+          && !shade.isUnder && !shade.readback && !shade.useFastShade && !shade.useStudioPodium
+          && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
+          && !st.self.ablate?.has(SHADE_CLASS_OFF)
+          && !st.self.ablate?.has(TILE_LISTS_OFF)
+          && st.lastTileListsRan
+          && st.tileArgsBuf !== null
+          && st.tileListsBuf !== null
+          && expectedTileGrid[0] <= SHADE_TILE_MAX_COLS
+          && expectedTileGrid[1] <= SHADE_TILE_SPAN_MAX_ROWS
+          && st.tileGrid[0] === expectedTileGrid[0]
+          && st.tileGrid[1] === expectedTileGrid[1]
+          && st.tileMaxTiles >= expectedTileGrid[0] * expectedTileGrid[1]
+          ? classPipelinesReady(st, shade.key)
+          : null
+        const useClassDraw = classPipes !== null
+        pass.setPipeline(useClassDraw ? classPipes[0] : activeShade)
         pass.setBindGroup(0, st.shadeBind0)
         const activeShadeBind1 = runSplitRefl && st.shadeBind1Refl ? st.shadeBind1Refl[st.reflPing] : st.shadeBind1
         if (activeShadeBind1) pass.setBindGroup(1, activeShadeBind1)
         pass.setBindGroup(2, resolveShadeBind2(st))
         pass.setBindGroup(3, resolveShadeBind3(st))
-        if (!st.self.ablate?.has('shade')) pass.draw(3)
+        if (useClassDraw) {
+          const tileArgs = st.tileArgsBuf!
+          for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
+            if (b > 0) pass.setPipeline(classPipes[b])
+            pass.drawIndirect(tileArgs, b * SHADE_TILE_ARGS_STRIDE_BYTES)
+          }
+          st.lastShadeTiled = true
+        } else if (drawShade) {
+          pass.draw(3)
+        }
         pass.end()
       },
     })
@@ -977,7 +1137,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       ? [{ view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }]
       : [
           { view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] },
-          ...(mirrors ? [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] } as const] : []),
+          ...(mirrors ? [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] } satisfies GPURenderPassColorAttachment] : []),
         ]
     if (!isReadback) paceRan(PACE_GPU_SHADE)
     const pass = encoder.beginRenderPass({

@@ -52,7 +52,7 @@ fn fastener(under: vec3f, q: vec2f, p: Prim, amb: vec3f) -> vec3f {
   let studio = litStudioMetal(finish, normal, T.metal.a, 1.0, amb, 0.24);
   let metal = select(env, max(env, studio * 0.62), insert);
   let hex = max(abs(q.x), dot(abs(q), vec2f(0.5, 0.8660254))) - 1.86;
-  let bevel = dot(d, vec2f(-0.41, -0.65));
+  let bevel = dot(d, keyXy()) * 0.77;
   let seat = mix(0.14, 0.60 + 0.34 * bevel, smoothstep(-0.45, 0.55, hex));
   let rim = (1.0 - smoothstep(0.0, 0.85, abs(r - 4.15))) * (0.58 - 0.42 * bevel);
   let land = (1.0 - smoothstep(0.0, 0.88, abs(r - 2.4))) * (0.26 - 0.20 * bevel);

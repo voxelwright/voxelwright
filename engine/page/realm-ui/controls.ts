@@ -5,7 +5,7 @@ import { modes } from "../modes.ts"
 import { bindBankCues, isStudioShortcut, navigateSettings, STUDIO_ROUTE, studioReachable } from "../settings-console.ts"
 import type { ShooterPrefs } from "../hud-shell.ts"
 import { bindOffline } from "../offline-ui.ts"
-import { cue as kitCue } from "../../kit/src/core/sound.js"
+import { cue as kitCue } from "../../kit/src/core/sound.ts"
 import { FOCUSABLE_SEL, isReducedMotion, type KitApi, type RealmPage } from "./options.ts"
 import { bindAim, initialAim } from "./aim.ts"
 import { bindAudio, initialAudio } from "./audio.ts"
@@ -39,7 +39,7 @@ export function realmControls(page: RealmPage) {
 
   const aim = bindAim(dom, page, aimPrefs)
   const bindings = bindKeybindings(dom, rail)
-  const { syncKitSound, syncEngineSound } = bindAudio(dom, page, audio, plainOnly, () => comfort.uiAccess.clickSfx)
+  const { syncKitSound } = bindAudio(dom, audio, plainOnly, () => comfort.uiAccess.clickSfx)
   bindComfort(dom, html, comfort, syncKitSound)
   // ── Offline play (SYSTEM tab, #1623): keep the Place on this device ──
   if (page.offline) bindOffline(root, page.offline)
@@ -62,7 +62,6 @@ export function realmControls(page: RealmPage) {
     world.syncSky()
     graphics.syncPreset()
     world.syncWindowFx()
-    syncEngineSound()
     graphics.syncScreen()
   }
 
@@ -259,7 +258,7 @@ export function realmControls(page: RealmPage) {
   })
 
   // The Settings console and HUD chrome stay machined CSS (#1372, #1490): wire the lightweight switch-click audio
-  // directly from `kit/src/core/sound.js` without booting the legacy kit WebGPU voxel stage.
+  // directly from `kit/src/core/sound.ts` without booting the legacy kit WebGPU voxel stage.
   if (!plainOnly) {
     bindBankCues(panel, (name, opts) => kitCue(name, opts))
     syncKitSound()
@@ -280,6 +279,8 @@ export function realmControls(page: RealmPage) {
     get experimentalDriverCam() { return aim.experimentalDriverCam },
     /** Syncs the Experimental behind-the-wheel camera preference in the Settings UI when toggled externally. */
     syncExperimentalDriverCam(enabled: boolean) { aim.syncExperimentalDriverCam(enabled) },
+    /** Whether Settings shows its experimental entries: Servers, Depth of field, Back to the view. */
+    get experimentalSettings() { return aim.experimentalSettings },
     /** Current Master / SFX / Music volume & Mute state (#1085). */
     get audioPrefs() { return audio.audioApi.get() },
     /** Light, Dark or San Francisco now (modes.ts), where the realm has them. */

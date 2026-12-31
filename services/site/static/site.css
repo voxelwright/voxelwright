@@ -218,7 +218,7 @@ main:focus { outline: 0; }
 }
 
 /* ---- between pages ----
-   Cross-document view transitions; the head's script (generator/pages.mjs, BETWEEN) names the
+   Cross-document view transitions; the head's script (generator/pages.ts, BETWEEN) names the
    stand-ins and sorts each move. The bar stays put. The page's title travels into the next page's
    title: from a list's row into its post, and from the city's sign into the Blog's lettering,
    arriving from the flight the city has just played. Back to the city is instant. Reduced motion

@@ -517,7 +517,7 @@ def half_width(lanes):
 def furthest(lanes):
     """How far from an OSM road's centreline its carriageway may reach at all (cells): half its width and 6 m more, for
     a line OSM draws off the middle of the kerbs, less a metre and a half for a surveyed kerb to settle the edge.
-    sf/check-carriageway.mjs allows half the width and 6 m."""
+    sf/check-carriageway.ts allows half the width and 6 m."""
     return max(70, 17.5 * lanes + 35) + 45
 
 

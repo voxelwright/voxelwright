@@ -80,6 +80,7 @@ export function wireGraphicsSettings(ctx: EngineContext<GameServices>, mountHwUi
       ensureGiPass: () => gpuSvc.pipelines!.ensureGiPass(),
       getRestirPass: () => gpuSvc.pipelines!.restirPass,
       ensureRestirPass: () => gpuSvc.pipelines!.ensureRestirPass(),
+      releaseDisabledPasses: (active) => { gpuSvc.pipelines?.releaseDisabledPasses(active) },
       getOpeningPasses: () => gpuSvc.pipelines!.pendingOpenings(),
       getTaaMs: () => gpuSvc.frameLoop?.taaMs ?? 0,
       getLastFroxelFogActive: () => gpuSvc.sceneRenderer?.lastFroxelFogActive ?? false,

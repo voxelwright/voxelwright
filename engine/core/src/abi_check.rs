@@ -18,8 +18,11 @@
 //! HeroInstance and TubeLights are not here: this tree has no such struct on either side, so there is nothing to lock.
 
 use crate::bay::street_faces::StreetFace;
+use crate::bay::trees::{TREE_STRIDE, TreeWire};
 use crate::bay::upper_rooms::UpperWindowInfo;
 use crate::bodies::StepStats;
+use crate::bodies::anomalies::AnomalyRecord;
+use crate::fittings::{FITTING_STRIDE, FittingWire};
 use crate::paged::{Bmd2Header, BrickRecord, Key, Publication, Upload};
 use crate::sbv::DynamicSbvDesc;
 use crate::acoustics::{EarlyTap, PATH_FLOATS, PathSignature, ROOM_FLOATS, RoomSignature};
@@ -67,6 +70,12 @@ const _: () = assert!(size_of::<BvhInstance>() == 96);
 const _: () = assert!(size_of::<ClusterLight>() == 64);
 const _: () = assert!(size_of::<DynamicSbvDesc>() == 64);
 const _: () = assert!(align_of::<DynamicSbvDesc>() == 16);
+const _: () = assert!(size_of::<FittingWire>() == FITTING_STRIDE * 4);
+const _: () = assert!(size_of::<FittingWire>() == 64);
+const _: () = assert!(size_of::<TreeWire>() == TREE_STRIDE * 4);
+const _: () = assert!(size_of::<TreeWire>() == 48);
+const _: () = assert!(size_of::<AnomalyRecord>() == 24);
+const _: () = assert!(align_of::<AnomalyRecord>() == 4);
 
 /// `"Name":{"size":N,"floats":F,"offsets":{"field":N,…}}`, one per `#[repr(C)]` mirror. `floats` is `size / 4`, the count of
 /// 32-bit lanes the other side reads, which is what the TypeScript `*_FLOATS` constants say.
@@ -255,7 +264,7 @@ fn living_damage_json(s: &mut String) {
 /// and key word offsets across Rust and `page/told.ts` / `page/ragdoll-bridge.ts` / `page/water.ts`.
 fn streams_json(s: &mut String) {
     use crate::bodies::{
-        BORN, BROKE, BURST, DISPLAY_CUT, DUST, EDIT, EDIT_BOXES, FELLED, FIGURE, FIRE, FLOW, GONE,
+        BORN, BROKE, BURST, DISPLAY_CUT, DRAWN, DUST, EDIT, EDIT_BOXES, FELLED, FIGURE, FIRE, FLOW, GONE,
         LIVE, MOVES, POSE, SCRAPE, SCRAPE_WORDS, SKIN_CLIP, STRUCK, WHEELS, WHEELS_WORDS,
     };
     use crate::ragdoll::POSE_WIRE_BYTES;
@@ -289,7 +298,8 @@ fn streams_json(s: &mut String) {
             "\"SKIN_CLIP\":{{\"tag\":{},\"least\":17,\"stride\":0,\"offsets\":{{\"child_id\":0,\"parent_id\":1,\"off\":2,\"size\":5,\"cut_kind\":8,\"params\":9,\"mask\":17}}}},",
             "\"FELLED\":{{\"tag\":{},\"least\":8,\"stride\":0,\"offsets\":{{\"id\":0,\"what\":1,\"at\":2,\"toward\":5,\"how\":7}}}},",
             "\"WHEELS\":{{\"tag\":{},\"least\":0,\"stride\":{},\"offsets\":{{\"id\":0,\"feet\":1,\"wheels\":2}}}},",
-            "\"SCRAPE\":{{\"tag\":{},\"least\":0,\"stride\":{},\"offsets\":{{\"id\":0,\"at\":1,\"slid\":4,\"drag\":5,\"kind\":6}}}}"
+            "\"SCRAPE\":{{\"tag\":{},\"least\":0,\"stride\":{},\"offsets\":{{\"id\":0,\"at\":1,\"slid\":4,\"drag\":5,\"kind\":6}}}},",
+            "\"DRAWN\":{{\"tag\":{},\"least\":0,\"stride\":10,\"offsets\":{{\"id\":0,\"pos\":1,\"rot\":4,\"left\":8}}}}"
         ),
         EDIT,
         EDIT_BOXES,
@@ -316,6 +326,7 @@ fn streams_json(s: &mut String) {
         WHEELS_WORDS,
         SCRAPE,
         SCRAPE_WORDS,
+        DRAWN,
     );
 }
 
@@ -339,7 +350,10 @@ pub fn layout_json() -> String {
     layout!(s, Publication, key, root, high, words);
     layout!(s, Upload, dst, src, words);
     layout!(s, DynamicSbvDesc, body_id, region_handle, pool_root, flags_lod, pos_x, pos_y, pos_z, voxel_scale, quat_x, quat_y, quat_z, quat_w, local_origin_x, local_origin_y, local_origin_z, extents_packed);
+    layout!(s, FittingWire, id, meta, x32, y32, z32, yaw_mirror, width_height, out_mass, kinds01, kind2_pad, text_offset, text_len, anchor01, anchor23, seed, reserved);
+    layout!(s, TreeWire, tree_id, meta, x32, y32, z32, rx32, ry32, rz32, yaw, seed, kinds, veil_y);
     layout!(s, StepStats, substeps, slices, bodies, awake, ragdolls, projectiles, shock_waves, shrapnel, detonations, ballistic_events, born, rested, fractures, contacts, voxel_queries, pair_points, sector_builds, edits, support_jobs, support_left, support_done, gather_slices, solve_slices, cold_sectors, solve_cells, sync_releases, sync_cells, forced_jobs, forced_cells, far_sectors, far_solves, far_gathered, far_releases, far_cells, tall_columns, tall_solves, fuses_fired, far_left, rubble_cells, rubble_left, fire_cells, body_flames, water_cells, bay_columns, contact_builds, support_builds, far_builds, tall_builds, break_builds, rest_builds, tall_cells);
+    layout!(s, AnomalyRecord, event_kind, cause_tag, body_id, material_kind, box_cells, tick);
     s.pop(); // the last comma
     s.push_str("},\"streams\":{");
     streams_json(&mut s);
@@ -397,6 +411,9 @@ mod tests {
             "\"BvhInstance\":{\"size\":96,",
             "\"ClusterLight\":{\"size\":64,",
             "\"DynamicSbvDesc\":{\"size\":64,\"floats\":16,",
+            "\"FittingWire\":{\"size\":64,\"floats\":16,",
+            "\"TreeWire\":{\"size\":48,\"floats\":12,",
+            "\"AnomalyRecord\":{\"size\":24,",
             "\"CrashImpact\":{\"size\":32,\"floats\":8,\"offsets\":{\"point\":0,\"inward\":12,\"closing_speed\":24,\"impulse\":28}}",
         ] {
             assert!(j.contains(needle), "{needle} missing from {j}");

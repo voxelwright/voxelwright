@@ -1,12 +1,13 @@
 // Tier 2 post-picture composition root (#840): loaded dynamically after initial world frame / paint
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
+import { touchGrass } from '../../../../../engine/page/grass-touched.ts'
 import type { PlayerHealth, PlayerDeath } from '../../../../../engine/page/damage-events.ts'
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
 import { behind, STALL_MS } from './behind-loader.ts'
 import { huskStreet, huskStreetModels, huskVariantFor, setHuskStreet } from '../../../../../engine/page/husk-car.ts'
 import type { AvatarController, AvatarControllerDeps } from '../../../../../engine/page/avatar-api.ts'
-import { SF_PLAYER_SKIN } from '../../../../../engine/page/sf-resident-roster.ts'
+import { mySkin } from '../../../../../engine/page/player-look.ts'
 import { createWalkBack } from '../../../../../engine/page/ragdoll-bridge.ts'
 import { ON as BAY_ON, WORLD } from '../../../../../engine/page/bay.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
@@ -19,18 +20,22 @@ import type { Shock } from '../../../../../engine/page/residents.ts'
 import type { StudioExtension } from '../../../../../engine/page/studio/types.ts'
 import { directOf, moonFor } from '../../../../../engine/page/main/atmosphere.ts'
 import type { BootGateController } from './boot-gate.ts'
-import { goal as homecomingGoal } from '../../../../../engine/page/homecoming.ts'
+import { goal as homecomingGoal, startAsked } from '../../../../../engine/page/homecoming.ts'
 import { save } from '../../../../../engine/page/save.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
+import { carDoorsTold } from '../../../../../engine/page/car-told.ts'
+import { friendsFire } from './friends-fire.ts'
 import { createCombatAndSpells, type CombatSpellsController } from './combat-spells.ts'
 import { createLivingWiring } from './living-wiring.ts'
 import { createCarEntryRuntime, type CarEntryRuntime } from './car-entry-runtime.ts'
 import { createLocalRealmUi, type LocalRealmUiController } from './local-ui.ts'
 import { createMapNav } from './map-nav.ts'
+import { createMapPeople } from './map-people.ts'
 import { createMoverBridge, createPersonShadow } from './physics-bridge.ts'
 import { runPacedSlices, secondarySliceDelayMs } from './pipelines.ts'
 import { createPlayFeatures, type PlayFeaturesController } from './play-features.ts'
 import type { createRecovery } from './recovery.ts'
+import type { KnockedOut } from './knocked-out.ts'
 import { getActiveAppHsm } from '../../../../../engine/runtime/app-hsm.ts'
 import type { RacingBootHandle } from './racing-boot.ts'
 import { bootPortalAndFlight, createRealmsAndMaking } from './realms-making.ts'
@@ -44,12 +49,20 @@ import { gettingUp } from './folk-rise.ts'
 import { wireTier2BootGate } from './tier2-boot-gate.ts'
 import { bootTier2HuskStreet, isHuskBootCovered } from './tier2-husk-residency.ts'
 import { loadTier2DeferredModules, rebindTier2Gpu, wireTier2RacingAndShell, wireTier2Recovery, type RetainedFolkProviders } from './tier2-recovery.ts'
-import { EXPERIMENTAL_NAMES, createToolsAndApi } from './tools-api.ts'
+import { createToolsAndApi } from './tools-api.ts'
+import { jetpackFound, liftOf } from '../jetpack-kept.ts'
+import { bindNoclipCommand } from '../noclip.ts'
+import { jetpackFeature } from '../features/jetpack.ts'
+import { isReducedMotion } from '../../../../../engine/page/hud-shell.ts'
+import { EXPERIMENTAL_TOOLS } from '../../../../../engine/page/weapon-roster.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../engine/page/pace-probe.ts'
-import { M } from '../../../../../engine/page/main/types.ts'
+import { FINE, M } from '../../../../../engine/page/main/types.ts'
+import { sharedSky } from '../../../../../engine/page/shared-sky.ts'
+import { worldMarks } from '../../../../../engine/page/world-marks.ts'
+import { cellDrawnAt } from '../../../../../engine/page/world.ts'
+import { sparedPassenger, wirePassive } from './passive-mode.ts'
 
 declare global {
-  var VW_LANDING: boolean | undefined
 }
 
 export interface Gameplay {
@@ -122,6 +135,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   let streetKept: StreetKeptController | null = null
   let playFeat: PlayFeaturesController | null = null
   let recovery: ReturnType<typeof createRecovery> | null = null
+  let knocked: KnockedOut | null = null
   let localUi: LocalRealmUiController | null = null
   let racingBoot: RacingBootHandle | null = null
   let avatarCtrl: ReturnType<typeof createAvatarController> | null = null
@@ -134,7 +148,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     carEntry?.cancel('player_down')
     // (The weapon wheel goes as it was on a death, and the world's pace with it, #1330.)
     localUi?.playedHud?.choose(false)
-    recovery?.onDeath(death)
+    // (Among others they lie there first: knocked-out.ts.)
+    if (knocked) knocked.begin(death); else recovery?.onDeath(death)
   }, () => !recovery || recoveryBusy() || policeOutcome() || racingNow() || getPodiumActive() ||
     worldUi.resetInProgress || !(first?.engaged ?? true) || (far !== null && !far.live))
 
@@ -244,7 +259,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     pipelines.debris ? Promise.resolve(pipelines.debris) : crumbs(device, gpu.sceneFormat, { ...deferPass, localLights: march.localLights.buffer }),
     pipelines.smoke ? Promise.resolve(pipelines.smoke) : puffs(device, gpu.sceneFormat, undefined, deferPass),
     pipelines.water ? Promise.resolve(pipelines.water) : flowing(device, gpu.sceneFormat, undefined, deferPass),
-    pipelines.shade ? Promise.resolve(pipelines.shade) : under(device, gpu.sceneFormat, deferPass),
+    pipelines.shade ? Promise.resolve(pipelines.shade) : under(device, gpu.sceneFormat, { ...deferPass, world: () => ({ globals: march.globals, sunMap: march.sun.all }) }),
     pipelines.roadTracks ? Promise.resolve(pipelines.roadTracks) : tracks(device, gpu.sceneFormat, deferPass),
     pipelines.falling ? Promise.resolve(pipelines.falling) : pieces(device, gpu.sceneFormat, march, {
       ...deferPass, warmVelocity: warmVelocity(),
@@ -263,7 +278,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     return bootTier2(ctx, gameplay)
   }
   Object.assign(pipelines, { debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels })
-  if (!stageWorkbench && !globalThis.VW_LANDING && query.get('shader_warm') !== '0') {
+  if (!stageWorkbench && query.get('shader_warm') !== '0') {
     pipelines.setTier2OverlaysWarm(Promise.allSettled([
       debris.warm?.(),
       smoke.warm?.(),
@@ -293,12 +308,12 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // Sculpted street cars (#2161, #2239) stream by need on the shared mesh car pass (husk-street.ts).
   const huskVariant = huskVariantFor(query, phone, budgetTier)
   const huskModels = huskStreetModels(query, undefined, LOCAL?.sculpted)
-  const honestBoot = Boolean(LOCAL && !globalThis.VW_LANDING && !stageWorkbench && !getPodiumActive())
+  const honestBoot = Boolean(LOCAL && !stageWorkbench && !getPodiumActive())
   let arrivalGoalCells: readonly [number, number, number] | null = null
   if (honestBoot && arrivalAsked) {
     // Prime the arrival landing destination immediately so Stage 1 and HSK1 residency warm the actual
     // landing neighborhood (e.g. North Beach) from t=0 instead of Ina Coolbrith Park (#1611, #1645).
-    const g0 = homecomingGoal(save.get('place'), save.get('car'), LOCAL?.id ?? null)
+    const g0 = homecomingGoal(save.get('place'), save.get('car'), LOCAL?.id ?? null, undefined, startAsked(query))
     arrivalGoalCells = [Math.round(g0.x * M), 1800, Math.round(g0.z * M)]
     if (!camera.ahead) camera.ahead = arrivalGoalCells
   }
@@ -314,8 +329,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         out.push(introRec.bay.driver.starter)
       }
     } else if (covered || !hasLiveHusk) {
-      const savedCar = save.get('car')
-      if (savedCar && savedCar.realm === (LOCAL?.id ?? null) && savedCar.car.from !== 'other') {
+      const savedCar = save.get('car'), start = arrivalAsked ? startAsked(query) : null
+      if (start) out.push(start.car.kind.model)
+      else if (savedCar && savedCar.realm === (LOCAL?.id ?? null) && savedCar.car.from !== 'other') {
         out.push(savedCar.car.model)
       }
     }
@@ -405,6 +421,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getCleave: () => combatSpells?.cleave ?? null, getRewind: () => combatSpells?.rewind ?? null,
     getRubble: () => combatSpells?.rubble ?? null, getPillars: () => combatSpells?.pillars ?? null,
     getEars: () => pipelines.ears, getStreetLife: () => streetKept?.streetLife ?? null,
+    getStreetTrees: () => pipelines.streetTrees,
     getPoliceFeat: () => playFeat?.police ?? null, getLocalRagdolls: () => combatSpells?.localRagdolls ?? false,
     getThrown: () => ragdolls.middles(),
     getKnockByVehicle: () => combatSpells ? combatSpells.knockByVehicle : () => {},
@@ -421,7 +438,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         combatSpells?.onPlayerDamage({ x: at[0], z: at[2] }, 0.8)
       }
     },
-    onCollision: (speed, at, inVehicle) => {
+    onCollision: (speed, at, inVehicle, driven) => {
+      if (sparedPassenger(driven)) return
       // Thrown out of a car, what hits them is felt by the ragdoll (car-bailout.ts), not by the body waiting under it nor,
       // in the answer that brings both, by the seat they have just left: the empty car's crash was theirs a second time.
       const hit = () => {
@@ -450,19 +468,27 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     onSbvUpdate: (descs, count, posF64) => {
       playFeat?.pursuitBreakers?.observeSbvs(descs, count, posF64)
     },
-    onLoosePiecesStep: (born, movingPieces, goneIds) => {
-      playFeat?.pursuitBreakers?.observePieces(born, movingPieces, goneIds)
+    onLoosePiecesStep: (born, movingPieces, goneIds, bySbv) => {
+      if (!bySbv) playFeat?.pursuitBreakers?.observePieces(born, movingPieces, goneIds)
+      playFeat?.adBoards?.observePieces(born, movingPieces)
     },
     shots, createToldScratch, extrapolatePose, readInto, rehireDelay, ball, boxEdit, clusterBoxes, rows, splitWideRemovals, strikePedestrians,
   })
   moverBridge.setMoverLost(() => {
     localUi?.moverLost()
     playFeat?.pursuitBreakers?.reset()
+    playFeat?.adBoards?.observePieces([], new Map())
     // A transfer interrupted during backoff cannot save the old car.
     // The replacement has now discarded the old bodies and their ids.
     localUi?.remembering.hold('pickup', false)
   })
   const { far, mover, moving, went, streaks, hue, change, put, strike, struck, blast, fell, leaning, clearPutting, blockIfShielded } = moverBridge
+  // A shared city's hour and weather, before anything else of a frame (shared-sky.ts). (Its middle is where people meet, realm.json.)
+  if (far) {
+    const skyStep = sharedSky({ far, march, atmos, middle: 516_150 })
+    skyStep()
+    frameLoop.watchers.add(skyStep)
+  }
 
   // 4. Async mesh/surface smoother worker pool.
   const smoother = createSmoother({
@@ -475,6 +501,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
 
   // 5. Living entities, stunts, shade ellipses, car wheel telemetry.
   livingWiring = createLivingWiring({
+    getInner, lay: (edit) => playFeat?.layCells(edit) ?? 0,
     query, core, mover, far, controls, over, pose, march,
     getMe: () => personShadow.me,
     moving, went, wheelsOff: moverBridge.wheelsOff, lookFaces, smoothing, smoothen,
@@ -495,11 +522,17 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     ensureDebrisParticles: () => pipelines.ensureDebrisParticles(),
     getFroxelFog: () => pipelines.froxelFog,
     getPolice: () => playFeat?.police ?? null, getGarages: () => playFeat?.garages ?? null,
-    getRacing: () => racingBoot?.racing ?? null, getPillars: () => combatSpells?.pillars ?? null, getEars: () => pipelines.ears,
+    getRacing: () => racingBoot?.racing ?? null, getEars: () => pipelines.ears,
     getIntro: () => worldUi.intro,
     living, stunts, thing, refitLook, drawsWheels, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
     onEnterThing: (t) => carEntry?.startForLiving(t) ?? false,
     onExitThing: (t) => carEntry?.exitLiving(t) ?? false,
+    onEnterSeat: (t, seat) => seat !== 'driver' && (carEntry?.takeSeat(t, seat,
+      () => { alive.mount(t, { byPlayer: true, seat, granted: true }); return 'mounted' },
+      // (The world has kept the seat for them since they asked.)
+      () => { if (t.ref) void far?.ride(t.ref, false) }) ?? false),
+    onLostSeat: (ref) => carEntry?.lostSeat(ref) ?? false,
+    onLeaveSeat: (t, seat) => seat !== 'driver' && (carEntry?.leaveSeat(t, seat, () => alive.mount(null, { keepEyePosition: true, keepHeld: true })) ?? false),
     exitWaits: (t, now) => carEntry?.exitWaits(t, now) ?? false,
     exitDropped: () => carEntry?.exitDropped(),
     suppressEnter: () => Boolean(carEntry?.active),
@@ -512,8 +545,12 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     controls, over, pose, march, first, joined, report, isLost: () => deviceLoss.isLost(),
     getResetInProgress: () => worldUi.resetInProgress, wakeBodies: () => { if (!far) wake() }, dead: () => playerHealth.health === 0,
     getAlive: () => alive, getTelemetry: () => worldUi.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
+    arms: () => combatSpells?.arms() ?? null, carWay: () => carEntry?.told, carLands: () => carEntry?.landsAt, settling: () => carEntry?.settling ?? null,
+    tripping: () => { const at = mapNav?.entryCtrl?.state; return at === 'going' || at === 'leaving' },
     onFoot: (event) => {
       pipelines.ears?.environment.feet(event)
+      // (A hand or a shoe on a wall leaves no track, and is no fall.)
+      if (event.kind !== 'step' && event.kind !== 'land') return
       const [x, y, z] = event.at
       const gt = pipelines.groundTrails
       if (gt) {
@@ -531,11 +568,31 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       if (event.kind !== 'land') return
       // The Bay already owns water recovery. The bed under the water is not a fatal landing.
       if (BAY_ON && y < 0 && core.ground_at(Math.round(x), Math.round(z)) < -4) return
-      playerHealth.damage({ kind: 'fall', speed: event.speed, jumpSpeed: jumpSpeedOf(personShadow.me.can) }, { x, z })
+      playerHealth.damage({ kind: 'fall', speed: event.speed, jumpSpeed: jumpSpeedOf(personShadow.me.can), rolls: event.rolls }, { x, z })
     },
     setInTheWay: (fn) => { inTheWayFn = fn }, person, behindAt, presence, seedOf, named: NAMED, read, rehireDelay,
   })
   const { others, remoteActors, me, arrival, settle } = personShadow
+  // (The generated town has no bridge to find a jetpack on: there the eye flies free, as it always has.)
+  me.lift = BAY_ON ? liftOf(query) : 'free'
+  bindNoclipCommand({
+    hud: over,
+    me,
+    alive,
+    baseLift: () => (BAY_ON ? (query.get('jetpack') === '1' || jetpackFound() ? 'jet' : null) : 'free'),
+    disabled: () => worldUi.resetInProgress,
+    watch: (fn) => frameLoop.watchers.add(fn),
+  })
+  features.registerAndStart(jetpackFeature, {
+    me, setFlightLens: camera.setFlightLens, still: isReducedMotion, ears: () => pipelines.ears,
+    // (Asked for each time: a lost GPU makes them anew.)
+    smoke: { steam: (at, n) => pipelines.smoke?.steam(at, n), dust: (at, r, n, colour) => pipelines.smoke?.dust(at, r, n, colour) },
+    spray: () => { if (!pipelines.roosterParticles && !phone) pipelines.ensureRoosterParticles(); return pipelines.roosterParticles }, day: () => march.day,
+    wakes: () => { if (!pipelines.shallowWaterWakes && !phone) pipelines.ensureShallowWaterWakes(); return pipelines.shallowWaterWakes },
+    ground: (x, z) => { const g = core.ground_at(Math.round(x), Math.round(z)); return BAY_ON && g < -4 ? null : g },
+    // (As a jump from a car hurts: by the blow, and never to death. The fall after it may, and the parachute is for that.)
+    hurt: (speed, at) => { if (playerHealth.damage({ kind: 'bailout', speed, had: 0 }, at)) combatSpells?.onPlayerDamage(at, 0.65) },
+  })
   inTheWayFn = personShadow.inTheWay
   carEntry = createCarEntryRuntime({
     getMe: () => me,
@@ -570,13 +627,18 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     nearPicture: pipelines.nearPicture, afterDissolve: pipelines.afterDissolve, watchers: frameLoop.watchers, features,
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     playLayer: (ctx2d, map) => playFeat?.mapLayer(ctx2d, map),
-    getGaragesFeat: () => playFeat?.garages ?? null, getStoresFeat: () => playFeat?.autoStores ?? null,
+    getGaragesFeat: () => playFeat?.garages ?? null, getStoresFeat: () => playFeat?.autoStores ?? null, getAdBoardsFeat: () => playFeat?.adBoards ?? null,
     getPaused: () => frameLoop.renderPaused,
     getCleave: () => combatSpells?.cleave ?? null, getResetTeardown: () => localUi?.resetTeardown ?? null,
     getResetGen: () => localUi?.resetGen ?? 0, getResetInProgress: () => worldUi.resetInProgress,
     getTelemetry: () => worldUi.telemetry, getLoaderDismissed: () => pipelines.loaderDismissed,
     getEars: () => pipelines.ears, getHour: () => atmos.hour, getPillars: () => combatSpells?.pillars ?? null,
     getFlags, setFlags,
+    people: createMapPeople({
+      everyone: () => others?.everyone() ?? null, alive, me, pose,
+      keptCar: () => localUi?.carSummon.car ?? null,
+      busy: () => playerHealth.health <= 0 ? 'Get back on your feet first' : playFeat?.police?.active ? 'Not while the police are after you' : racingNow() ? 'Not during a race' : null,
+    }),
   })
   Object.defineProperty(worldUi, 'mapSys', { get: () => mapNav.mapSys, configurable: true, enumerable: true })
 
@@ -650,7 +712,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getFlames: () => sim.flames, getPortalToggle: () => portalToggle,
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     getRacing: () => racingBoot?.racing ?? null,
-    getWalkInSys: () => playFeat?.walkIn ?? null, getPlayedHud: () => localUi?.playedHud ?? null,
+    inRoom: (cx, cz) => playFeat?.inRoom(cx, cz) ?? false, getPlayedHud: () => localUi?.playedHud ?? null,
     getGroundTrails: () => pipelines.groundTrails,
     getWindField: () => pipelines.windField,
     getCatenaryWires: () => pipelines.catenaryWires,
@@ -665,7 +727,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getCarWheels: () => pipelines.carWheels,
     breachUpperWindow: moverBridge.breachUpperWindow,
     resetUpperWindows: () => moverBridge.upperWindows.reset(),
-    isPlayerDead: () => playerHealth.health === 0,
+    isPlayerDead: () => playerHealth.health === 0, aimed: others ? () => others.aimed() : undefined,
     getRealmUiRef: () => localUi?.realmUiRef ?? null, getTelemetry: () => worldUi.telemetry,
     getTools: () => toolsApi?.tools ?? [], getTool: () => toolsApi?.tool ?? 0, pickTool: (i) => { toolsApi?.pickTool(i) },
     getFlags, getHeard: () => moverBridge.heard, getMoverAge: () => moverBridge.moverAge,
@@ -685,6 +747,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     hasSkinnedPlayer: () => Boolean(folk.characters?.stats().playerAvatar),
     drawnBody: (seed) => folk.characters?.drawnBody(seed) ?? null,
   })
+  if (others) others.cars = carDoorsTold((ref) => { const car = alive.things.find((t) => t.ref === ref && t.alive); return car && carEntry ? carEntry.targetOf(car) : null }, (x, z, refY) => groundUnder(x, refY + 10, z))
+  if (far && others) wirePassive({ far, others, folk, alive, say: (line) => over.notice(line, 5000) })
+  if (others) others.ondeed = friendsFire({ smoke: () => gpuSvc.pipelines?.smoke ?? smoke, combat: () => combatSpells?.combat ?? null, ears: () => pipelines.ears, trace: (from, way, reach, seed) => combatSpells?.traceFrom(from, way, reach, seed) ?? null })
   const bindCombatServices = (active: boolean) => {
     Object.defineProperties(worldUi, {
       rewind: { get: () => (active ? combatSpells?.rewind ?? null : null), configurable: true, enumerable: true },
@@ -697,7 +762,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   }
   bindCombatServices(true)
   folk.viewWeapon = () => combatSpells?.firstPersonWeapon ?? null
-  const retainedFolk: RetainedFolkProviders = { from: [], footGround: null, viewWeapon: undefined }
+  folk.mounts = () => jetpackFeature.mounts(folk.ownGhost?.())
+  const retainedFolk: RetainedFolkProviders = { from: [], footGround: null, viewWeapon: undefined, mounts: undefined, ownGhost: undefined }
   gpuSvc.addLifecycleHook({
     destroy() {
       const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
@@ -709,6 +775,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         retainedFolk.from = [...curFolk.from]
         retainedFolk.footGround = curFolk.footGround ?? null
         retainedFolk.viewWeapon = curFolk.viewWeapon
+        retainedFolk.mounts = curFolk.mounts
+        retainedFolk.ownGhost = curFolk.ownGhost
       }
       safe(() => combatSpells?.combat?.destroy())
       safe(() => combatSpells?.rubble?.dispose())
@@ -811,7 +879,13 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getLyingCount: () => moverBridge.lying.length, getLying: () => moverBridge.lying, getPuttingCount: () => moverBridge.putting.length,
     getBodies: () => sim.bodies, getBurning: () => moverBridge.burning,
     getRunning: () => moverBridge.running, getWaiting: () => moverBridge.waiting,
-    getResetInProgress: () => worldUi.resetInProgress, blockIfShielded, mover, afterDissolve: pipelines.afterDissolve,
+    getResetInProgress: () => worldUi.resetInProgress, blockIfShielded, mover,
+    getMoverWorker: () => moverBridge.moverWorker,
+    getTileWorker: () => gpuSvc.pipelines?.tileWorker ?? null,
+    getFittings: () => gpuSvc.pipelines?.fittings ?? null,
+    getNeighborhood: () => worldUi.neighborhood,
+    refreshLandmarkLamps: () => atmos.refreshLandmarkLamps(),
+    afterDissolve: pipelines.afterDissolve,
     getCombat: () => cs.combat, getCleave: () => cs.cleave, getEars: () => pipelines.ears, getTelemetry: () => worldUi.telemetry,
     setWeaponEquipTool: (t) => { cs.weaponEquipTool = t }, setWeaponHeldFor: (t) => { cs.weaponHeldFor = t },
     setTimeKey: (v) => { cs.timeKey = v },
@@ -826,10 +900,12 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
     compat,
   })
+  compat.attach({ carEntry })
   sim.playHooks = { ...toolsApi.playHooks, carEntry,
     moverWorker: () => moverBridge.moverWorker,
     moverAge: () => moverBridge.moverAge,
     beforeStunts(dt, reset) {
+      carEntry?.settle(dt)
       const interrupted = reset || !!cs.rewind && cs.rewind.state !== 'live'
       playFeat?.roam?.frame(dt, interrupted)
       playFeat?.delivery?.ctrl?.northBeach?.beforeStunts(dt, interrupted)
@@ -902,7 +978,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       available: () => recovery?.canRecover() ?? false,
       unstuck: () => recovery?.unstuck() ?? false,
     } : undefined,
-    engineSounds: pipelines.ENGINE_SOUNDS, getEngineSound: () => pipelines.engineSound, setEngineSound: (m) => pipelines.setEngineSound(m),
     audio: pipelines.audio,
     soundEnabled: pipelines.soundEnabled, getSoundVoice: () => pipelines.soundVoice, getEars: () => pipelines.ears,
     openRadioPicker: (tab) => pipelines.openRadioPicker(tab), quickTuner: pipelines.quickTuner, podiumHost: !!podiumHost, agreed, grid, nearMain,
@@ -957,7 +1032,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getLastCatenaryShadowActive: () => gpuSvc.sceneRenderer!.lastCatenaryShadowActive,
     getTools: () => toolsApi.tools, getTool: () => toolsApi.tool, pickTool: toolsApi.pickTool,
     getExperimentalTools: () => toolsApi.experimentalTools, setExperimentalTools: (v) => { toolsApi.experimentalTools = v },
-    experimentalNames: EXPERIMENTAL_NAMES,
+    experimentalNames: EXPERIMENTAL_TOOLS,
     getCombatHitmarkers: () => cs.combatHitmarkers, setCombatHitmarkers: (v) => { cs.combatHitmarkers = v },
     mover, getMoverWorker: () => moverBridge.moverWorker, bumpMoverAge: () => { moverBridge.moverAge++ },
     setMoverPatience: (ms) => { moverBridge.moverPatience = ms },
@@ -969,6 +1044,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getNeighborhood: () => streetKept?.neighborhood ?? null,
     decodeKept: streetKept.decodeKept, askSmoother, prebakeLook, lookFaces, carKinds: streetKept.carKinds,
     onEntryCtrl: (ctrl) => { mapNav.entryCtrl = ctrl },
+    onTrips: (make) => { mapNav.makeTrips = make },
     createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
     place: ctx.place,
@@ -995,10 +1071,13 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   const recoveryWiring = wireTier2Recovery({
     stageWorkbench, far, gpuSvc, worldUi, env, camera, alive, personShadow, moverBridge,
     mapNav, localUi, combatSpells: cs, playerHealth, began, getPodiumActive, racingNow,
-    policeOutcome, getStreetKept: () => streetKept, getPlayFeat: () => playFeat, jumpEye, jumped,
+    policeOutcome, getStreetKept: () => streetKept, getPlayFeat: () => playFeat, jumpEye, jumped, waterEntry: livingWiring.waterEntry,
   })
   const prepareLanding = recoveryWiring.prepareLanding
   recovery = recoveryWiring.recovery
+  knocked = recoveryWiring.knocked
+  // What the player has left, for the checks and the console.
+  compat.defineProp('hurt', { get: () => ({ health: playerHealth.health, out: knocked?.out ?? false, left: knocked?.left ?? 0 }), configurable: true, enumerable: true })
 
   const avatar = avatarCtrl = createAvatarController({
     device,
@@ -1011,7 +1090,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     sfResidents: !stageWorkbench && Boolean(LOCAL?.street || WORLD?.release),
     defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
     afterNearPaint: pipelines.afterNearPaint,
-    defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? (!far && LOCAL.playerAvatar && save.get('driver')?.avatar) || LOCAL.playerAvatar : WORLD?.release ? SF_PLAYER_SKIN : undefined,
+    defaultPlayerAvatar: stageWorkbench ? undefined : (LOCAL ? LOCAL.playerAvatar : WORLD?.release) ? mySkin() : undefined,
     getCharPbrLod: () => (graphics.activeFeatures.fastShade ? 'low' : graphics.activeSpec.charPbrLod),
     resetTaa: () => gpuSvc.pipelines!.resetTaa(),
   })
@@ -1022,7 +1101,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     stunts: stuntHud.engine, prepareLanding, getMoverWorker: () => moverBridge.moverWorker,
     query, device, sceneFormat: gpu.sceneFormat, core, getInner, world, getWorld: () => gpuSvc.world!, mover,
     getShadow: () => personShadow.shadow, getHeard: () => moverBridge.heard, put, change,
-    setGrassNeedsRefresh: (r) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = r }, nearMain, over, controls, far, others,
+    touchGrass: (box) => { if (gpuSvc.sceneRenderer) touchGrass(gpuSvc.sceneRenderer, box) }, nearMain, over, controls, far, others,
     me, alive, pose, view: () => camera.view(), remoteActors, first,
     getMapSys: () => mapNav.mapSys, ensureMap: mapNav.ensureMap, getPlayedHud: () => localUi?.playedHud ?? null,
     setVehiclePreview: graphics.setVehiclePreview,
@@ -1033,7 +1112,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     onStorefrontPlacement: (fit) => streetKept?.neighborhood?.entranceFitted(fit),
     remembering: localUi.remembering,
     carSummon: localUi.carSummon, garageChoice: localUi.garageChoice, summonCarNow: localUi.summonCarNow,
-    carKinds: streetKept.carKinds, carKindOf: localUi.carKindOf, remadeOf: localUi.remadeOf, carWheels,
+    carKinds: streetKept.carKinds, carKindOf: localUi.carKindOf, onLoan: localUi.onLoan, remadeOf: localUi.remadeOf, carWheels,
     stageWorkbench, folk, avatar, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked,
     finishLoading: finishLoadingWithGate,
     awaitBootGate: honestBoot ? () => bootGateDone.then(() => undefined) : undefined,
@@ -1050,6 +1129,17 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     resetting: localUi.resetting, cuts,
     registerRegion: moverBridge.registerRegion,
     registerBreakaway: moverBridge.registerBreakaway,
+    // (Read as they are now: a lost GPU's world, march and far model are replaced.)
+    signs: {
+      passes: pluginDraws, small: phone,
+      strike: (at, radius) => strike(at, radius, false),
+      reach: () => gpuSvc.pipelines!.farModel.reach * M,
+      cell: (x, y, z) => cellDrawnAt(gpuSvc.world!.levels, camera.eyeFine([x, y, z])) / FINE,
+      day: () => gpuSvc.pipelines!.march.day,
+      dull: () => { const { rain, cloud, fog } = gpuSvc.pipelines!.march; return Math.max(rain, cloud, 0.2 * fog) },
+      faced: () => gpuSvc.pipelines!.farModel.depth,
+      drawn: (id) => gpuSvc.pipelines!.march.dynamicSbv?.poseOf(id) ?? null,
+    },
     afterDissolve: pipelines.afterDissolve,
     firstPicture: pipelines.firstPicture, nearPicture: pipelines.nearPicture,
     place: ctx.place,
@@ -1077,6 +1167,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     carEntry?.reset()
     stuntHud.reset()
     localUi?.carSummon.clear()
+    worldMarks(march).clear()
     cs.pillarsResetHook?.()
     worldUi.telemetry?.edit({ op: 'reset' })
   })

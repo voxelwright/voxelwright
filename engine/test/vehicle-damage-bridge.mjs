@@ -30,18 +30,18 @@
 
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
+import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import {
   crashGridShown,
   setCrashTier,
   VehicleDeformation,
 } from '../page/crash-field.ts'
 import { useFineCore } from '../page/fine-core.ts'
-import { FINE_LOOK_PER } from '../page/hero-limits.mjs'
+import { FINE_LOOK_PER } from '../page/hero-limits.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
 import { SCULPTED_PANE_ID, SCULPTED_PART_ID } from '../page/sculpted-car-decode.ts'
 import {

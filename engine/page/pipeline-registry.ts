@@ -7,16 +7,20 @@
 import type { QualityTier } from './perf-mode.ts'
 import { noteBusy, noteFirstUse } from './stall-blame.ts'
 
-export type WarmPhase = 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio'
+/**
+ * `upgrade`: a better version of something the frame can already draw. The loader never waits for one. It takes only
+ * spare slots before the loader goes, and carries on behind play.
+ */
+export type WarmPhase = 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio'
 
-export const WARM_PHASES: readonly WarmPhase[] = ['boot', 'first5m', 'idle', 'lazy', 'studio']
+export const WARM_PHASES: readonly WarmPhase[] = ['boot', 'first5m', 'upgrade', 'idle', 'lazy', 'studio']
 
 const WARM_PHASE_SET: ReadonlySet<string> = new Set(WARM_PHASES)
 
 export interface PipelineRegistrationMeta {
-  /** Mandatory warmup lifecycle phase enforced statically by `scripts/pipeline-registry-lint.mjs`. */
+  /** Mandatory warmup lifecycle phase enforced statically by `scripts/pipeline-registry-lint.ts`. */
   readonly warmPhase: WarmPhase
-  /** Logical shader/module identifier for telemetry (defaults to descriptor.label or '(unlabeled)'). */
+  /** Logical shader/module identifier for telemetry (defaults to descriptor.label, then the shader module and entry points). */
   readonly shaderId?: string
   /** Minimum quality tier at which this pipeline should be prewarmed (defaults to `'min'`). */
   readonly minTier?: QualityTier
@@ -28,6 +32,8 @@ export interface PipelineRegistrationMeta {
   readonly allowSync?: boolean
   /** Marks a multi-second monolithic pipeline (e.g. `march-shade`) so at most 1 compiles at a time without starving lightweight passes (#1796). */
   readonly heavy?: boolean
+  /** Optional callback receiving the individual driver compile duration in ms (excluding queue wait) once created. */
+  readonly onCompiled?: (compileMs: number) => void
 }
 
 export interface LatePipelineCompileEvent {
@@ -182,13 +188,16 @@ export interface PipelineRegistrySnapshot {
   readonly lateCompiles: readonly LatePipelineCompileEvent[]
   /**
    * Every compile asked for or started after the loader in play (#1736): idle ones, failed ones and ones still
-   * compiling included, unlike `latePipelineCompiles` (completed, non-idle). Only studio and recovery are left out.
+   * compiling included, unlike `latePipelineCompiles` (completed, non-idle). Studio and recovery are left out, and so
+   * are upgrades, which have their own count below.
    */
   readonly playCompilesStarted: number
   /** Of `playCompilesStarted`, how many have not finished. */
   readonly playCompilesPending: number
   /** Labels of the first `playCompilesStarted` (at most 64). */
   readonly playCompileLabels: readonly string[]
+  /** Upgrades asked for and not finished: what play still draws with a stand-in. */
+  readonly upgradesPending: number
   readonly idleQueuePending: number
   readonly idleCompiled: number
   readonly prewarmLaunched: number
@@ -211,8 +220,10 @@ interface IdleQueueEntry {
 }
 
 interface AsyncCompileWaiter {
-  readonly priority: number
+  priority: number
   readonly heavy: boolean
+  readonly upgrade: boolean
+  readonly label: string
   readonly start: () => void
 }
 
@@ -258,8 +269,13 @@ interface DeviceRegistryState {
   /** Set around a warm draw's encoding, so its first use is not counted as one in play. */
   warming: boolean
   asyncCompileLimit: number
+  heavyCompileLimit: number
   asyncCompileInFlight: number
   heavyCompileInFlight: number
+  upgradeInFlight: number
+  upgradesPending: number
+  /** Whether the march may leave variants to compile after the loader (`takesUpgrades`). */
+  upgrades: boolean
   readonly asyncCompileWaiters: AsyncCompileWaiter[]
 }
 
@@ -274,6 +290,31 @@ const DEFAULT_IDLE_START_DELAY_MS = 15_000
  * concurrent compiles cuts cold GPU peak by >1 GiB with zero boot-time regression.
  */
 export const DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES = 2
+const DEFAULT_MAX_CONCURRENT_HEAVY_COMPILES = 1
+
+/** Safari, and every browser on an iPhone: it compiles a pipeline at its first draw and freezes for it. */
+export function isWebKit(ua = typeof navigator !== 'undefined' ? navigator.userAgent ?? '' : ''): boolean {
+  return /AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua)
+}
+
+/** How many pipelines a machine compiles at once, and how many of those may be the march's multi-second shaders. */
+export interface CompileSlots {
+  readonly total: number
+  readonly heavy: number
+}
+
+/**
+ * A driver compiles one pipeline on one thread, so a desktop with threads and memory to spare takes more at once. A
+ * phone, WebKit (one serial Metal queue) and a machine short of either stay at the cap that keeps memory down (#1660).
+ * `memoryGb` is `navigator.deviceMemory`, which some browsers round down to 8 and others leave out.
+ */
+export function compileSlotsFor(machine: { readonly phone: boolean; readonly webkit: boolean; readonly cores?: number; readonly memoryGb?: number }): CompileSlots {
+  const cores = machine.cores ?? 0
+  if (!machine.phone && !machine.webkit && cores >= 8 && (machine.memoryGb ?? 8) >= 8) {
+    return cores >= 16 ? { total: 8, heavy: 3 } : { total: 4, heavy: 2 }
+  }
+  return { total: DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES, heavy: DEFAULT_MAX_CONCURRENT_HEAVY_COMPILES }
+}
 
 const TIER_RANK: Readonly<Record<QualityTier, number>> = {
   min: 0,
@@ -318,7 +359,7 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       completedAfterDismiss: 0,
       completedAfterDismissLabels: [],
       totalCompiled: 0,
-      byPhase: { boot: 0, first5m: 0, idle: 0, lazy: 0, studio: 0 },
+      byPhase: { boot: 0, first5m: 0, upgrade: 0, idle: 0, lazy: 0, studio: 0 },
       lateCompileCount: 0,
       lateCompiles: [],
       playStarted: 0,
@@ -343,8 +384,12 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       sweeping: 0,
       warming: false,
       asyncCompileLimit: DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES,
+      heavyCompileLimit: DEFAULT_MAX_CONCURRENT_HEAVY_COMPILES,
       asyncCompileInFlight: 0,
       heavyCompileInFlight: 0,
+      upgradeInFlight: 0,
+      upgradesPending: 0,
+      upgrades: false,
       asyncCompileWaiters: [],
     }
     registryByDevice.set(device, st)
@@ -352,14 +397,13 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
   return st
 }
 
-const MAX_CONCURRENT_HEAVY_COMPILES = 1
-
 function isHeavyCompile(kind: 'render' | 'compute', label: string, meta: PipelineRegistrationMeta): boolean {
   if (typeof meta.heavy === 'boolean') return meta.heavy
   return kind === 'render' && (label === 'march' || label.startsWith('march '))
 }
 
 function compilePriorityFor(phase: WarmPhase, heavy: boolean): number {
+  if (phase === 'upgrade') return 4
   if (phase === 'idle' || phase === 'lazy' || phase === 'studio') return 3
   if (heavy) return 2
   if (phase === 'boot') return 0
@@ -374,12 +418,18 @@ function hasCompileSlot(st: DeviceRegistryState): boolean {
 function canStartHeavy(st: DeviceRegistryState): boolean {
   const limit = st.asyncCompileLimit
   if (!(limit > 0) || !Number.isFinite(limit)) return true
-  return st.heavyCompileInFlight < Math.min(limit, MAX_CONCURRENT_HEAVY_COMPILES)
+  return st.heavyCompileInFlight < Math.min(limit, st.heavyCompileLimit)
+}
+
+/** Behind the loader, two slots stay free of upgrades: with two in all, upgrades wait for the loader to go. */
+function canStartUpgrade(st: DeviceRegistryState): boolean {
+  return st.loaderDismissed || st.upgradeInFlight < st.asyncCompileLimit - DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES
 }
 
 function startBoundedAsyncCompile<T>(
   st: DeviceRegistryState,
   heavy: boolean,
+  upgrade: boolean,
   label: string,
   run: () => Promise<T>,
   draining: boolean,
@@ -387,36 +437,36 @@ function startBoundedAsyncCompile<T>(
   const beforeDismiss = !st.loaderDismissed
   st.asyncCompileInFlight++
   if (heavy) st.heavyCompileInFlight++
+  if (upgrade) st.upgradeInFlight++
   let promise: Promise<T>
   try {
     promise = run()
   } catch (err) {
-    st.asyncCompileInFlight = Math.max(0, st.asyncCompileInFlight - 1)
-    if (heavy) st.heavyCompileInFlight = Math.max(0, st.heavyCompileInFlight - 1)
+    freeCompileSlot(st, heavy, upgrade)
     if (!draining) drainAsyncCompileWaiters(st)
     return Promise.reject(err)
   }
   // Record at slot release, before draining queued work or notifying downstream listeners.
   return Promise.resolve(promise).then(result => {
-    if (beforeDismiss && st.loaderDismissed) {
+    if (beforeDismiss && st.loaderDismissed && !upgrade) {
       st.completedAfterDismiss++
       if (st.completedAfterDismissLabels.length < MAX_PLAY_LABELS) st.completedAfterDismissLabels.push(label)
     }
-    releaseAsyncCompileSlot(st, heavy)
+    releaseAsyncCompileSlot(st, heavy, upgrade)
     return result
   }, error => {
-    releaseAsyncCompileSlot(st, heavy)
+    releaseAsyncCompileSlot(st, heavy, upgrade)
     throw error
   })
 }
 
 function pickNextWaiterIndex(st: DeviceRegistryState): number {
-  const allowHeavy = canStartHeavy(st)
+  const allowHeavy = canStartHeavy(st), allowUpgrade = canStartUpgrade(st)
   let bestIdx = -1
   let bestPri = Infinity
   for (let i = 0; i < st.asyncCompileWaiters.length; i++) {
     const w = st.asyncCompileWaiters[i]
-    if (w.heavy && !allowHeavy) continue
+    if ((w.heavy && !allowHeavy) || (w.upgrade && !allowUpgrade)) continue
     if (w.priority < bestPri) {
       bestPri = w.priority
       bestIdx = i
@@ -440,36 +490,72 @@ function runBoundedAsyncCompile<T>(
   st: DeviceRegistryState,
   priority: number,
   heavy: boolean,
+  upgrade: boolean,
   label: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  if (st.asyncCompileWaiters.length === 0 && hasCompileSlot(st) && (!heavy || canStartHeavy(st))) {
-    return startBoundedAsyncCompile(st, heavy, label, run, false)
+  if (st.asyncCompileWaiters.length === 0 && hasCompileSlot(st) && (!heavy || canStartHeavy(st)) && (!upgrade || canStartUpgrade(st))) {
+    return startBoundedAsyncCompile(st, heavy, upgrade, label, run, false)
   }
   return new Promise<T>((resolve, reject) => {
     st.asyncCompileWaiters.push({
       priority,
       heavy,
+      upgrade,
+      label,
       start: () => {
-        startBoundedAsyncCompile(st, heavy, label, run, true).then(resolve, reject)
+        startBoundedAsyncCompile(st, heavy, upgrade, label, run, true).then(resolve, reject)
       },
     })
     drainAsyncCompileWaiters(st)
   })
 }
 
-function releaseAsyncCompileSlot(st: DeviceRegistryState, heavy: boolean): void {
+/**
+ * Promotes waiting `upgrade` pipeline compiles whose label starts with `labelPrefix` ahead of sibling
+ * upgrade sets (e.g. active tiled shade variant ahead of its day/night neighbour) without ever preempting
+ * `boot`, `first5m`, non-upgrade `heavy`, or `idle` compiles (#2855).
+ */
+export function prioritizeUpgradeCompiles(device: GPUDevice, labelPrefix: string): void {
+  const st = stateFor(device)
+  let changed = false
+  for (let i = 0; i < st.asyncCompileWaiters.length; i++) {
+    const w = st.asyncCompileWaiters[i]
+    if (w.upgrade && w.label.startsWith(labelPrefix) && w.priority > 3.5) {
+      w.priority = 3.5
+      changed = true
+    }
+  }
+  if (changed) drainAsyncCompileWaiters(st)
+}
+
+function freeCompileSlot(st: DeviceRegistryState, heavy: boolean, upgrade: boolean): void {
   st.asyncCompileInFlight = Math.max(0, st.asyncCompileInFlight - 1)
   if (heavy) st.heavyCompileInFlight = Math.max(0, st.heavyCompileInFlight - 1)
+  if (upgrade) st.upgradeInFlight = Math.max(0, st.upgradeInFlight - 1)
+}
+
+function releaseAsyncCompileSlot(st: DeviceRegistryState, heavy: boolean, upgrade: boolean): void {
+  freeCompileSlot(st, heavy, upgrade)
   drainAsyncCompileWaiters(st)
 }
 
 /** Initializes or updates the pipeline registry state when a `GPUDevice` opens. */
 export function initPipelineRegistry(
   device: GPUDevice,
-  opts?: { readonly activeTier?: QualityTier; readonly mode?: string; readonly maxConcurrentCompiles?: number; readonly onBootCompile?: CompileObserver },
+  opts?: {
+    readonly activeTier?: QualityTier
+    readonly mode?: string
+    readonly maxConcurrentCompiles?: number
+    readonly maxHeavyCompiles?: number
+    /** Let the march leave variants it has a stand-in for to compile after the loader. Off by default. */
+    readonly upgrades?: boolean
+    readonly onBootCompile?: CompileObserver
+  },
 ): void {
   const st = stateFor(device)
+  if (opts?.upgrades !== undefined) st.upgrades = opts.upgrades
+  if (opts?.maxHeavyCompiles !== undefined && opts.maxHeavyCompiles >= 1) st.heavyCompileLimit = Math.floor(opts.maxHeavyCompiles)
   if (opts?.onBootCompile) st.onBootCompile = opts.onBootCompile
   if (opts?.activeTier) st.activeTier = opts.activeTier
   if (opts?.mode) st.mode = opts.mode
@@ -496,7 +582,19 @@ export function markLoaderDismissed(device: GPUDevice): void {
   delete st.onBootCompile
   st.loaderDismissed = true
   st.loaderDismissedAtMs = perfNow()
-  st.inFlightAtDismiss = st.asyncCompileInFlight
+  st.inFlightAtDismiss = st.asyncCompileInFlight - st.upgradeInFlight
+  drainAsyncCompileWaiters(st)
+}
+
+/** Whether a variant asked for now, with a stand-in to draw meanwhile, may be made as an `upgrade`: only behind the loader. */
+export function takesUpgrades(device: GPUDevice): boolean {
+  const st = stateFor(device)
+  return st.upgrades && !st.loaderDismissed
+}
+
+/** Whether this page opens on stand-ins at all: the same answer before and after the loader. */
+export function opensOnStandIns(device: GPUDevice): boolean {
+  return stateFor(device).upgrades
 }
 
 /** Returns true once `markLoaderDismissed(device)` has been called. */
@@ -599,6 +697,7 @@ export function getPipelineRegistrySnapshot(device: GPUDevice): PipelineRegistry
     playCompilesStarted: st.playStarted,
     playCompilesPending: st.playPending,
     playCompileLabels: st.playLabels.slice(),
+    upgradesPending: st.upgradesPending,
     idleQueuePending: st.idleQueue.length,
     idleCompiled: st.idleCompiled,
     prewarmLaunched: st.prewarmLaunched,
@@ -648,8 +747,12 @@ function recordPipelineComplete(
   // Async elapsed time includes waiting for JS to run the completion.
   // Keep its overlap visible without treating it as a blocking call.
   const doneAt = perfNow()
+  const compileDurationMs = round2(Math.max(0, doneAt - startedAtMs))
+  if (meta.onCompiled) {
+    try { meta.onCompiled(compileDurationMs) } catch { /* telemetry must never break pipeline creation */ }
+  }
   noteBusy(sync ? 'compile' : 'async-compile', label, startedAtMs, doneAt)
-  if (initiatedAfterDismiss && phase !== 'studio' && phase !== 'idle' && mode !== 'studio' && mode !== 'recovery') {
+  if (initiatedAfterDismiss && phase !== 'studio' && phase !== 'idle' && phase !== 'upgrade' && mode !== 'studio' && mode !== 'recovery') {
     const now = doneAt
     const compileMs = round2(Math.max(0, now - startedAtMs))
     const elapsedSec = st.loaderDismissedAtMs !== null
@@ -680,7 +783,7 @@ const MAX_PLAY_LABELS = 64
 /** Whether a compile asked for now counts as one in play (#1736): after the loader, outside studio and recovery. */
 function countsInPlay(st: DeviceRegistryState, meta: PipelineRegistrationMeta): boolean {
   const mode = meta.mode ?? st.mode
-  return st.loaderDismissed && meta.warmPhase !== 'studio' && mode !== 'studio' && mode !== 'recovery'
+  return st.loaderDismissed && meta.warmPhase !== 'studio' && meta.warmPhase !== 'upgrade' && mode !== 'studio' && mode !== 'recovery'
 }
 
 /** Counts a compile in play at its request or, queued from before the loader went, at its start; returns its release. */
@@ -707,20 +810,43 @@ function trackedAsyncCompile<T>(
   let release: (() => void) | null = countsInPlay(st, meta) ? countPlayCompile(st, label) : null
   let endBootCompile: ReturnType<CompileObserver>
   const heavy = isHeavyCompile(kind, label, meta)
+  const upgrade = meta.warmPhase === 'upgrade'
   const priority = compilePriorityFor(meta.warmPhase, heavy)
+  if (upgrade) st.upgradesPending++
   const finish = (success: boolean) => {
     release?.()
+    if (upgrade) st.upgradesPending--
     try { endBootCompile?.(success) } catch { /* preserve the compile result */ }
   }
-  return runBoundedAsyncCompile(st, priority, heavy, label, () => {
+  return runBoundedAsyncCompile(st, priority, heavy, upgrade, label, () => {
     if (!release && countsInPlay(st, meta)) release = countPlayCompile(st, label)
     // Queued requests have no device slot yet. Only name jobs that have actually started.
-    try { endBootCompile = st.onBootCompile?.(label) } catch { /* telemetry must never prevent a compile */ }
+    try { if (!upgrade) endBootCompile = st.onBootCompile?.(label) } catch { /* telemetry must never prevent a compile */ }
     return run()
   }).then(
     result => { finish(true); return result },
     error => { finish(false); throw error },
   )
+}
+
+/**
+ * Names a pipeline whose descriptor and registration both lack a label by its shader module and entry points, so
+ * telemetry such as `coldDrawLabels` still points at a shader. `(unlabeled-render)` alone when neither is known.
+ */
+function fallbackPipelineLabel(
+  kind: 'render' | 'compute' | 'render-sync' | 'compute-sync',
+  descriptor: GPURenderPipelineDescriptor | GPUComputePipelineDescriptor,
+): string {
+  const parts = 'compute' in descriptor
+    ? [descriptor.compute?.module?.label, descriptor.compute?.entryPoint]
+    : 'vertex' in descriptor
+      ? [
+          descriptor.vertex?.module?.label || descriptor.fragment?.module?.label,
+          descriptor.vertex?.entryPoint,
+          descriptor.fragment?.entryPoint,
+        ]
+      : []
+  return `(${[`unlabeled-${kind}`, ...parts.filter(Boolean)].join(':')})`
 }
 
 /**
@@ -732,7 +858,7 @@ export function createRenderPipelineAsync(
   descriptor: GPURenderPipelineDescriptor,
   meta: PipelineRegistrationMeta,
 ): Promise<GPURenderPipeline> {
-  const label = descriptor.label || meta.shaderId || '(unlabeled-render)'
+  const label = descriptor.label || meta.shaderId || fallbackPipelineLabel('render', descriptor)
   assertWarmPhase(meta.warmPhase, label)
   const st = stateFor(device)
   const overrideMask = formatOverrideMask(
@@ -746,9 +872,11 @@ export function createRenderPipelineAsync(
     startedAtMs = perfNow()
     initiatedAfterDismiss = st.loaderDismissed
     return device.createRenderPipelineAsync(descriptor)
-  }).then((pipeline) => {
+  }).then(async (pipeline) => {
     recordPipelineComplete(st, 'render', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
     watchFirstUse(pipeline, label, st, meta.warmPhase, descriptor)
+    // An upgrade may arrive in play: its first use is paid here, not by the frame that picks it up.
+    if (meta.warmPhase === 'upgrade') await warmUndrawnPipelines(device, { only: pipeline })
     return pipeline
   })
 }
@@ -762,7 +890,7 @@ export function createComputePipelineAsync(
   descriptor: GPUComputePipelineDescriptor,
   meta: PipelineRegistrationMeta,
 ): Promise<GPUComputePipeline> {
-  const label = descriptor.label || meta.shaderId || '(unlabeled-compute)'
+  const label = descriptor.label || meta.shaderId || fallbackPipelineLabel('compute', descriptor)
   assertWarmPhase(meta.warmPhase, label)
   const st = stateFor(device)
   const overrideMask = formatOverrideMask(meta.overrideMask, descriptor.compute?.constants)
@@ -788,7 +916,7 @@ export function createRenderPipeline(
   descriptor: GPURenderPipelineDescriptor,
   meta: PipelineRegistrationMeta,
 ): GPURenderPipeline {
-  const label = descriptor.label || meta.shaderId || '(unlabeled-render-sync)'
+  const label = descriptor.label || meta.shaderId || fallbackPipelineLabel('render-sync', descriptor)
   assertWarmPhase(meta.warmPhase, label)
   const st = stateFor(device)
   const startedAtMs = perfNow()
@@ -815,7 +943,7 @@ export function createComputePipeline(
   descriptor: GPUComputePipelineDescriptor,
   meta: PipelineRegistrationMeta,
 ): GPUComputePipeline {
-  const label = descriptor.label || meta.shaderId || '(unlabeled-compute-sync)'
+  const label = descriptor.label || meta.shaderId || fallbackPipelineLabel('compute-sync', descriptor)
   assertWarmPhase(meta.warmPhase, label)
   const st = stateFor(device)
   const startedAtMs = perfNow()
@@ -1022,6 +1150,8 @@ export interface WarmSweepOptions {
   readonly isStopped?: () => boolean
   /** At most this many pipelines. */
   readonly limit?: number
+  /** This pipeline alone. */
+  readonly only?: GPURenderPipeline | GPUComputePipeline
   /** Starts no warm draw after this long; the rest wait for quiet frames. */
   readonly maxMs?: number
   /** True while a notice covers the picture: a stall costs nothing then, so they go as fast as behind the loader. */
@@ -1043,7 +1173,7 @@ export async function warmUndrawnPipelines(device: GPUDevice, opts: WarmSweepOpt
   const st = stateFor(device)
   const drawn: string[] = []
   const errors: string[] = []
-  const todo = Array.from(st.warmable).slice(0, opts.limit)
+  const todo = Array.from(st.warmable).filter(([pipeline]) => !opts.only || pipeline === opts.only).slice(0, opts.limit)
   if (todo.length === 0) return { drawn, errors }
   const scratch = warmScratch(device)
   const checks: Promise<void>[] = []

@@ -3,7 +3,8 @@
 // piece's roads and lays a piece again only when one of its own keys is loaded, replaced or dropped. Through a random
 // run of squares loading and dropping, every piece it gives must be what laying it afresh gives (the same road objects,
 // beginnings and indices, and the same length); and it counts, not times, its look-ups: none while nothing changes,
-// and after one key changes only the keys of the pieces that name it.
+// and after one key changes only the keys of the pieces that name it. Laid a share at a time (#2504: the city's at once
+// took 10 to 23 ms of the frame the first bus came in), no call looks up more than its share, and all are laid in the end.
 //
 //   node engine/test/bus-route.mjs
 import { createRouteSpans, UNLOADED_LEN } from '../page/bus-route.ts'
@@ -65,6 +66,19 @@ for (let step = 0; step < 400; step++) {
 check(agree === asks, `each piece's roads as laying it afresh gives them in ${agree} of ${asks} asks over 400 loads and drops`)
 check(steadyLookups === 0, `no look-ups when nothing changed (${steadyLookups}; busSpawn made one for every key of every piece twice a second)`)
 check(oneChangeOk === oneChanges, `one key changed lays again only the pieces that name it, in ${oneChangeOk} of ${oneChanges}`)
+
+{
+  const shared = createRouteSpans((key) => roads.get(key)), SHARE = 200
+  let most = 0, calls = 0, done = false
+  while (!done && calls < 1000) { const was = shared.count.lookups; done = shared.lay(pieces, SHARE); most = Math.max(most, shared.count.lookups - was); calls++ }
+  const all = pieces.reduce((sum, p) => sum + p.keys.length, 0), laid = shared.count.lookups
+  check(done && laid === all && most <= SHARE, `laid a share at a time: ${laid} of ${all} look-ups in ${calls} calls, ${most} in one at the most (${SHARE} allowed)`)
+  check(pieces.every((p) => same(shared.of(p), afresh(p))) && shared.count.lookups === laid, 'and what it laid is what laying it afresh gives, with no more look-ups')
+  const key = pieces[0].keys[0]
+  shared.changed(key)
+  const again = shared.lay(pieces, 1e9)
+  check(again && shared.count.lookups - laid === pieces.filter((p) => p.keys.includes(key)).reduce((sum, p) => sum + p.keys.length, 0), 'a changed key has only its own pieces laid again')
+}
 
 console.log(failures.length ? `FAIL bus-route: ${failures.length}` : 'ok bus-route')
 process.exit(failures.length ? 1 : 0)

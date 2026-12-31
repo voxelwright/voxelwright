@@ -8,7 +8,7 @@
 //   TMPDIR=/tmp node engine/test/gi-stall.mjs
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 
 /** Extract the exact COMMON_GI_WGSL + CLIPMAP_TRACE_WGSL literals from engine/page/gi.ts (for pre-export checkouts). */
 function extractDdaWgslFromSource() {

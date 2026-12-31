@@ -40,7 +40,7 @@ cells, and where it bends for us.
   and "a roadmap to guide the agents around obstacles ... is not done in RVO2 Library".
 - **Ours.** `rvo.rs`: 2D half-planes, `linear_program2` then `linear_program3`, up to `MAX_NEIGHBORS = 14`
   (DetourCrowd keeps `DT_CROWDAGENT_MAX_NEIGHBOURS = 6`), time horizon 1.4 s (`street.ts`) or 1.8 s
-  (`about.mjs`), obstacles at `tau.min(0.25).max(dt)`, walls from nav tiles, then `resolve_overlaps` and
+  (`about.ts`), obstacles at `tau.min(0.25).max(dt)`, walls from nav tiles, then `resolve_overlaps` and
   `clamp_to_nav_tile`. Walker radius 3.05 cells; walking 11 to 15 cells/s, so a 1.4 s horizon looks 15 to 21
   cells (1.5 to 2 m) ahead.
 - **Where it fails (Sunshine-Hill, Game AI Pro 3 ch. 19).** "ORCA's solver often does not succeed": each

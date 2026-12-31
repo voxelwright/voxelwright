@@ -36,9 +36,11 @@ import {
   buildTrapStamp,
   validateSfPursuitBreakers,
 } from '../places/sf/pursuit-breakers.ts'
+import { sfPursuitBreakersFeature } from '../places/sf/features/pursuit-breakers.ts'
 import { PoliceSystem } from '../src/police.ts'
+import { createCarsToStrike } from '../../../kits/open-world/street/drawn-cars.ts'
 import { PlayerHealth } from '../../../kits/combat/player-health.ts'
-import { StreetMacro } from '../../../kits/open-world/street/index.ts'
+import { SpatialHashGrid, StreetMacro, VehicleTable } from '../../../kits/open-world/street/index.ts'
 import { JunctionRouter, readJunctionGraph } from '../../../engine/page/junction-graph.ts'
 import { createDetourCache } from '../../../engine/page/traffic-ai.ts'
 import { createToldScratch, readInto } from '../../../engine/page/told.ts'
@@ -50,6 +52,8 @@ const instantiateCore = async () => (await WebAssembly.instantiate(coreWasmBytes
 const ASPHALT_KIND = 6 | (1 << 8)
 const STEEL_KIND = 12 | (1 << 8)
 const STEP = 1 / 120
+/** As `Street.carsToStrike` tells of a police car on the road (valet/patrol.json's size). */
+const asCruiser = (c) => ({ ...c, long: 49, wide: 20, high: 15, police: true })
 
 function writeEditWords(core, words) {
   const ptr = core.edits_room(words.length)
@@ -339,7 +343,7 @@ test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12%, drops all 4 arch
         retained: () => true,
         registerRegion: async () => handle,
         registerBreakaway: async () => 1,
-        nearbyCruisers: () => [{ id: 700 + ki, x: centerCruiserX, y: groundY, z: centerCruiserZ, heading: 0, speed: 0 }],
+        nearbyCars: () => [asCruiser({ id: 700 + ki, x: centerCruiserX, y: groundY, z: centerCruiserZ, heading: 0 })],
         onPoliceImpact: (_carId, _at, impactKind) => {
           if (impactKind === 'crushed' && controllerCrushStep < 0) controllerCrushStep = currentStep
         },
@@ -660,7 +664,7 @@ test('4. Paged settling/rejection, router crater handle cleanup, PoliceSystem fl
       retained: () => true,
       registerRegion: async () => nextRegion++,
       registerBreakaway: async () => nextSupport++,
-      nearbyCruisers: (x, z, r) => [...cruisers.values()].filter((c) => Math.hypot(c.x - x, c.z - z) <= r),
+      nearbyCars: (x, z, r) => [...cruisers.values()].filter((c) => Math.hypot(c.x - x, c.z - z) <= r).map(asCruiser),
       impactVehicle: (carId, at, dir, crush) => { vehicleImpacts.push({ carId, at, dir, crush }) },
       onPoliceImpact: (carId, at, kind) => { police.onPursuitBreakerImpact(carId, at, kind) },
       onRubbleRoadblock: (at, r, id) => { police.onRubbleRoadblock(at[0], at[1], at[2], r, id) },
@@ -966,7 +970,7 @@ test('5. Non-paged observePieces, glancing deflection recovery, atomic arming fa
       retained: () => true,
       registerRegion: async () => nextRegion++,
       registerBreakaway: async () => nextSupport++,
-      nearbyCruisers: (x, z, r) => [...cruisers.values()].filter((c) => Math.hypot(c.x - x, c.z - z) <= r),
+      nearbyCars: (x, z, r) => [...cruisers.values()].filter((c) => Math.hypot(c.x - x, c.z - z) <= r).map(asCruiser),
       impactVehicle: (carId, at, dir, crush) => {
         impacts.push({ carId, at, dir, crush })
         // Matches features/pursuit-breakers.ts: only direct crush removes/wakes car; deflection paces it in-lane!
@@ -1085,4 +1089,137 @@ test('5. Non-paged observePieces, glancing deflection recovery, atomic arming fa
   assert.equal(patrolGuides.at(-1)?.speedCells, 35, 'deflected ambient patrol must slow without stopping at 0')
   for (let i = 0; i < 30; i++) patrolPolice.step(0.1, player)
   assert.equal(patrolGuides.at(-1)?.speedCells, null, 'ambient patrol must restore normal traffic pace after delay')
+})
+
+test('6. A falling deck meets every car (#2363): the solver hits a living one by contact, the street is asked for the rest, and only cruisers reach the police', async () => {
+  // 6A. The player's car is a body in the solver. Standing under the deck it is struck by contact; 12 m aside it is not.
+  const gantry = SF_PURSUIT_BREAKERS.find((p) => p.kind === 'construction_gantry')
+  const placement = { ...gantry, atM: [80.0, 405.0], bearingDeg: 90 }
+  const groundY = 2401
+  const stamp = buildTrapStamp(placement, groundY, 0x9901)
+  const core = await instantiateCore()
+  core.bodies_set_sbv_rubble_batched(1)
+  writeEditBox(core, 50, 1350, 2396, groundY, 3920, 4260, ASPHALT_KIND)
+  writeEditWords(core, stamp.staticEdit.words)
+  const handle = registerRegionGrid(core, stamp.region)
+  for (const s of stamp.supports) core.bodies_breakaway_register(...s.lo, ...s.hi, s.shearDip, handle)
+  const leg = stamp.supports[0]
+  const midX = stamp.region.low[0] + stamp.region.size[0] / 2, midZ = stamp.region.low[2] + stamp.region.size[2] / 2
+  const stand = (z) => {
+    const id = spawnLivingCar(core, [Math.round(midX) - 20, groundY + 1, Math.round(z) - 9], 0)
+    core.living_drive(id, 0, 0, 1, 0, 0)
+    return id
+  }
+  const under = stand(midZ), beside = stand(midZ + 120)
+  spawnLivingCar(core, [leg.lo[0] - 65, groundY + 3, Math.floor((leg.lo[2] + leg.hi[2]) / 2) - 9], CHASE_SPEED_120_MPH_CELLS_S)
+  let deck = 0
+  const blows = { under: 0, beside: 0 }
+  for (let step = 0; step < 260; step++) {
+    const n = core.bodies_advance(STEP)
+    const { struck } = readInto(new Uint32Array(core.memory.buffer, core.bodies_words(), n), toldScratch)
+    deck ||= readSbvs(core).find((s) => s.regionHandle === handle)?.bodyId ?? 0
+    const met = (id) => struck.filter((s) => deck && ((s.a === id && s.b === deck) || (s.a === deck && s.b === id))).length
+    blows.under += met(under)
+    blows.beside += met(beside)
+  }
+  assert.ok(deck > 0, 'the gantry comes down')
+  assert.ok(blows.under > 0, 'the solver tells of the falling gantry striking the living car under it')
+  assert.equal(blows.beside, 0, 'and not the one beside it')
+
+  // 6B. Cars the street only draws, through the real feature and the street's own query.
+  const trap = SF_PURSUIT_BREAKERS[0]
+  const tx = Math.round(trap.atM[0] * CELLS_PER_M), tz = Math.round(trap.atM[1] * CELLS_PER_M)
+  const region = buildTrapStamp(trap, 100, 0).region
+  const model = (long, high, wide) => ({ size: [long, high, wide], long, wide, body: { runs: '', palette: [] }, looks: [], variants: [], front: 0 })
+  const SALOON = model(47, 16, 22), VAN = model(57, 24, 24), TRUCK = model(122, 33, 26), PATROL = model(49, 15, 20)
+  const thing = { id: 9, alive: true }
+  const driving = { kind: 'driving', queued: false, blockedByObstruction: false, resolvingBlock: false }
+
+  /** Lets the trap down over these cars, a frame at a time, and tells what came of it. */
+  const fall = async (cars, heights) => {
+    const vehicles = new VehicleTable()
+    const grid = new SpatialHashGrid(128)
+    const scratch = []
+    for (const c of cars) {
+      const made = vehicles.alloc({ kind: 'traffic', lifecycle: driving, occupant: 'none', paint: -1, seed: 1, pitch: 0, v: 0, heading: 0, y: 100, ...c, x: tx + (c.dx ?? 0), z: tz + (c.dz ?? 0) })
+      if (c.emergency) made.emergency = c.emergency
+      grid.insertCircle(made.slotIdx, made.x, made.z, made.model.long / 2 + 16)
+    }
+    const carsToStrike = createCarsToStrike({ vehicles, allVehicleGrid: grid, vehSlotScratch: scratch, ensureAllVehicleGrid() {} })
+    const crushed = [], startled = [], police = []
+    const street = {
+      carsToStrike,
+      hitCar: (id, _at, _dir, weapon) => { crushed.push(id); assert.equal(weapon, 'rocket'); return true },
+      startle: (id) => { startled.push(id); return true },
+    }
+    let next = 1
+    sfPursuitBreakersFeature.init({
+      ready: (x, z) => x === trap.atM[0] && z === trap.atM[1], roadYAt: () => 100, lay: () => 1, retained: () => true,
+      registerRegion: async () => next++, registerBreakaway: async () => next++,
+      playerPosM: () => trap.atM, suspended: () => false, street: () => street,
+      onPoliceImpact: (id, _at, kind) => { police.push(`${id} ${kind}`) },
+    })
+    sfPursuitBreakersFeature.onTick(0.05, { worldRate: 1 })
+    await new Promise((r) => setTimeout(r, 0))
+    let born = [{ id: 901, low: region.low, size: region.size }]
+    for (const y of heights) {
+      sfPursuitBreakersFeature.observePieces(born, new Map([[901, { pos: [tx, y, tz], rot: [0, 0, 0, 1], born: { size: region.size, com: [22, 24, 10] } }]]), [])
+      born = []
+    }
+    sfPursuitBreakersFeature.destroy()
+    return { crushed, startled, police }
+  }
+  // (The deck's underside is 4 cells over the height given here, and it is 44 long and 20 wide.)
+  const DOWN = [132, 120, 114, 110, 108, 104, 100, 98]
+
+  const one = await fall([
+    { id: 1, model: SALOON },
+    { id: 2, model: SALOON, dz: 60 },
+    { id: 3, model: SALOON, kind: 'parked', lifecycle: { kind: 'parked', slot: 4, fineGround: false } },
+    { id: 4, model: SALOON, kind: 'parked', dz: 60, lifecycle: { kind: 'parked', slot: 5, fineGround: false } },
+    { id: 5, model: SALOON, lifecycle: { kind: 'driven', thing } },
+    { id: 6, model: SALOON, kind: 'parked', lifecycle: { kind: 'living_idle', thing: { id: 10, alive: true } } },
+    { id: 7, model: TRUCK, kind: 'tram' },
+  ], DOWN)
+  assert.deepEqual(one.crushed.sort(), [1, 3], 'the traffic car and the parked car under the deck are crushed once; those beside it, with a body, or on rails are left alone')
+  assert.deepEqual(one.police, [], 'no police consequence for a civilian car')
+
+  const cruiser = await fall([
+    { id: 11, model: PATROL, emergency: 'police' },
+    { id: 12, model: PATROL, emergency: 'police', kind: 'parked', lifecycle: { kind: 'parked', slot: 6, fineGround: false } },
+  ], DOWN)
+  assert.deepEqual(cruiser.crushed.sort(), [11, 12])
+  assert.deepEqual(cruiser.police, ['11 crushed'], 'a cruiser on the road still counts, one standing parked does not')
+
+  const rim = await fall([
+    { id: 21, model: SALOON, dx: 48 },
+    { id: 22, model: PATROL, dx: -48, emergency: 'police' },
+  ], DOWN)
+  assert.deepEqual(rim.crushed, [])
+  assert.deepEqual(rim.startled, [21], 'a glancing hit makes a civilian brake, once')
+  assert.deepEqual(rim.police, ['22 deflected'], 'and only the cruiser is told to the police')
+
+  // Its own roof and length: a van is struck where its roof is, a truck wherever along it the deck lands.
+  assert.deepEqual((await fall([{ id: 31, model: VAN }, { id: 32, model: SALOON }], [132, 121])).crushed, [31])
+  assert.deepEqual((await fall([{ id: 33, model: TRUCK, dx: 50 }], DOWN)).crushed, [33])
+
+  // Asked every frame of a fall, in heavy traffic, it makes nothing. (Counted in a process of its own, with room for no collection to run.)
+  const bytes = Number(execFileSync(process.execPath, ['--expose-gc', '--min-semi-space-size=128', '--max-semi-space-size=128', '--input-type=module', '-e', `
+    import { createCarsToStrike } from ${JSON.stringify(ROOT + 'kits/open-world/street/drawn-cars.ts')}
+    import { SpatialHashGrid, VehicleTable } from ${JSON.stringify(ROOT + 'kits/open-world/street/index.ts')}
+    const vehicles = new VehicleTable(1024), allVehicleGrid = new SpatialHashGrid(128), out = []
+    const model = { size: [47, 16, 22], long: 47, wide: 22 }
+    for (let i = 0; i < 600; i++) {
+      const c = vehicles.alloc({ id: i, model, kind: 'traffic', lifecycle: { kind: 'driving' }, occupant: 'none', x: (i % 30) * 55.5, y: 0.5, z: Math.floor(i / 30) * 30.5, heading: 0.5, pitch: 0, v: 0, seed: 1, paint: -1 })
+      allVehicleGrid.insertCircle(c.slotIdx, c.x, c.z, 40)
+    }
+    const ask = createCarsToStrike({ vehicles, allVehicleGrid, vehSlotScratch: [], ensureAllVehicleGrid() {} })
+    for (let i = 0; i < 5e4; i++) ask(800, 300, 75, out)
+    if (out.length < 15) throw new Error('only ' + out.length + ' cars near')
+    gc()
+    const before = process.memoryUsage().heapUsed
+    for (let i = 0; i < 2e4; i++) ask(800, 300, 75, out)
+    console.log((process.memoryUsage().heapUsed - before) / 2e4)
+  `], { encoding: 'utf8' }).trim().split('\n').at(-1))
+  assert.ok(bytes < 32, `a query makes ${bytes.toFixed(1)} bytes`)
 })

@@ -13,6 +13,8 @@ import {
   type PillarResult,
   type PillarWasmCore,
 } from './contraptions.ts'
+import { FITTING_STRIDE, type FittingAnswer, type FittingAsk } from './fitting-wire.ts'
+import { TREE_STRIDE, type TreeAsk, type TreeAnswer } from './street-trees.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
 
 export type { DrainedPillarEvents, PillarCommand, PillarResult, PillarWasmCore }
@@ -33,6 +35,8 @@ export interface Ask {
   fine?: number
   /** Whether cells may hold finer cells (#259, `?bricks=1`): where not, the core refuses every edit of tags 3 and 4. */
   bricks?: boolean
+  /** In how many of the finest boxes a generated building's cells may hold quarters (the core's `house_quarters`); all it can until told. */
+  houseQuarters?: number
   paged?: boolean
   /** Optional Wave 2C-1 systemic physics / contraption / AI commands executed on this worker's core (#601). */
   pillars?: readonly PillarCommand[]
@@ -91,16 +95,19 @@ export interface PillarAnswer {
   baseWasmBytes?: number
 }
 
-export type WorkerAsk = Ask | PillarAsk
+export type WorkerAsk = Ask | PillarAsk | ((TreeAsk | FittingAsk) & { reply: MessagePort })
 export type WorkerAnswer = Answer | PillarAnswer
 
 import type { CoreSubset } from './core-abi.d.ts'
 
 type Core = PillarWasmCore & CoreSubset<
-  | 'edits_room' | 'make_sector' | 'make_finer' | 'fine_cells' | 'fine_refused'
+  | 'edits_room' | 'make_sector' | 'make_finer' | 'fine_cells' | 'house_quarters' | 'fine_refused'
   | 'tree_words' | 'sector_span' | 'paged_make_sector' | 'paged_packet',
   | 'world_podium' | 'bay_furniture_drawn' | 'bay_furniture' | 'bay_furniture_told'
+  | 'bay_trees' | 'bay_trees_told' | 'tree_trunks_drawn'
+  | 'fittings_drawn' | 'fittings' | 'fittings_told' | 'fittings_text' | 'fittings_text_len'
   | 'bay_lean_recycle' | 'bay_trim_lean'
+  | 'bay_room' | 'world_rules_load'
   | 'world_budget'
 >
 
@@ -118,6 +125,10 @@ const initialTier = (): number | null => {
   return t === 'phone' || t === 'constrained' ? 2 : t === 'tablet' ? 1 : t === 'desktop' ? 0 : null
 }
 const furnitureAsked = new URLSearchParams(globalThis.location?.search ?? '').get('furniture') === '1'
+/** The page draws the street's ironwork as shapes (`?fittings=1`, #2647), so this picture leaves its cells out (Contract S). */
+const fittingsAsked = new URLSearchParams(globalThis.location?.search ?? '').get('fittings') === '1'
+/** The page draws the trees' trunks and the palms' stems as meshes (`?treeMesh=1`, #2647): their cells are the solver's too. */
+const treeMeshAsked = new URLSearchParams(globalThis.location?.search ?? '').get('treeMesh') === '1'
 let furnitureAsCells = false
 let podiumOn = false
 let workerTier: number | null = initialTier()
@@ -130,6 +141,8 @@ const applyInit = (p: Promise<Core>): Promise<Core> => p.then((core) => {
   if (podiumOn) core.world_podium?.(1)
   // The page draws the street's lamps, signs and poles (#1450): their cells are the solver's, not this picture's.
   if (furnitureAsked && !furnitureAsCells) core.bay_furniture_drawn?.(0)
+  if (fittingsAsked) core.fittings_drawn?.(1)
+  if (treeMeshAsked) core.tree_trunks_drawn?.(1)
   if (workerTier === 2) {
     try { core.bay_trim_lean?.() } catch { /* ignore */ }
   }
@@ -231,8 +244,65 @@ async function handlePillars(ask: PillarAsk): Promise<void> {
   }
 }
 
-function isPillarAsk(data: WorkerAsk): data is PillarAsk {
-  return 'kind' in data && data.kind === 'pillars'
+// Standalone, in the same FIFO as columns. The page owns residency, so a tile
+// can be asked again after eviction without keeping another history on each maker.
+async function handleTrees({ id, x, z, size }: TreeAsk, port: MessagePort): Promise<void> {
+  const tag = { kind: 'trees', id } as const
+  if (idleTrimTimer !== null) { clearTimeout(idleTrimTimer); idleTrimTimer = null }
+  try {
+    const core = await ready
+    if (podiumOn || !core.bay_trees || !core.bay_trees_told) {
+      port.postMessage({ ...tag, unavailable: true } satisfies TreeAnswer)
+      return
+    }
+    if (!Number.isInteger(size) || size <= 0 || size > 8192) throw new RangeError('Invalid tree tile size')
+    if (!await need(core, x, z, x + size, z + size, 1, 8000)) {
+      port.postMessage({ ...tag, lacking: true } satisfies TreeAnswer)
+      return
+    }
+    const count = core.bay_trees(x, z, size)
+    const words = count > 0
+      ? wasmView(Int32Array, core.memory, core.bay_trees_told(), count * TREE_STRIDE).slice()
+      : new Int32Array(0)
+    port.postMessage({ ...tag, words } satisfies TreeAnswer, [words.buffer])
+  } catch (failed) {
+    port.postMessage({ ...tag, failed: String(failed) } satisfies TreeAnswer)
+  } finally {
+    port.close()
+    scheduleLeanTrim()
+  }
+}
+
+// As the trees are: in the columns' FIFO, answered on the asker's own port.
+async function handleFittings({ id, x, z, size }: FittingAsk, port: MessagePort): Promise<void> {
+  const tag = { kind: 'fittings', id } as const
+  if (idleTrimTimer !== null) { clearTimeout(idleTrimTimer); idleTrimTimer = null }
+  try {
+    const core = await ready
+    if (podiumOn || !core.fittings || !core.fittings_told || !core.fittings_text || !core.fittings_text_len) {
+      port.postMessage({ ...tag, unavailable: true } satisfies FittingAnswer)
+      return
+    }
+    if (!Number.isInteger(size) || size <= 0 || size > 8192) throw new RangeError('Invalid fitting tile size')
+    if (!await need(core, x, z, x + size, z + size, 1, 8000)) {
+      port.postMessage({ ...tag, lacking: true } satisfies FittingAnswer)
+      return
+    }
+    const count = core.fittings(x, z, size)
+    let words = new Int32Array(0), text = new Uint8Array(0)
+    // With none, the core's two pools still hold the last tile's.
+    if (count > 0) {
+      words = wasmView(Int32Array, core.memory, core.fittings_told(), count * FITTING_STRIDE).slice()
+      const length = core.fittings_text_len()
+      if (length > 0) text = wasmView(Uint8Array, core.memory, core.fittings_text(), length).slice()
+    }
+    port.postMessage({ ...tag, words, text } satisfies FittingAnswer, [words.buffer, text.buffer])
+  } catch (failed) {
+    port.postMessage({ ...tag, failed: String(failed) } satisfies FittingAnswer)
+  } finally {
+    port.close()
+    scheduleLeanTrim()
+  }
 }
 
 async function handle(data: WorkerAsk): Promise<void> {
@@ -264,6 +334,21 @@ async function handle(data: WorkerAsk): Promise<void> {
   }
   const forgotten = (data as unknown as { furnitureForgotten?: string }).furnitureForgotten
   if (forgotten !== undefined) { furnitureTold.delete(forgotten); return }
+  // Live rules reload (#2580): updates the worker core's place rules / HSE1 houses / ARC1 traits / HTUN tuning in place.
+  const rulesMsg = (data as unknown as { rules?: ArrayBuffer }).rules
+  if (rulesMsg instanceof ArrayBuffer) {
+    const core = await ready
+    if (core.bay_room && core.world_rules_load) {
+      const bytes = new Uint8Array(rulesMsg)
+      const at = core.bay_room(bytes.byteLength)
+      if (at) {
+        wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(bytes)
+        if (core.world_rules_load() < 0) console.warn('worker: live place rules pack rejected by core')
+        else furnitureTold.clear()
+      }
+    }
+    return
+  }
   // In-place scratch & lean-tile trim requested by World when approaching soft Wasm headroom mid-drive (#1617).
   const trimMsg = (data as unknown as { trim?: boolean }).trim
   if (trimMsg === true) {
@@ -282,7 +367,12 @@ async function handle(data: WorkerAsk): Promise<void> {
     void prev.then((c) => dropped(c), () => {})
     return
   }
-  if (isPillarAsk(data)) { await handlePillars(data); return }
+  if ('kind' in data) {
+    if (data.kind === 'trees') await handleTrees(data, data.reply)
+    else if (data.kind === 'fittings') await handleFittings(data, data.reply)
+    else await handlePillars(data)
+    return
+  }
   const ask = data, t0 = performance.now()
   if (idleTrimTimer !== null) { clearTimeout(idleTrimTimer); idleTrimTimer = null }
   try {
@@ -303,6 +393,7 @@ async function handle(data: WorkerAsk): Promise<void> {
     const count = ask.y1 - ask.y0 + 1, sizes = new Uint32Array(count)
     let total = 0, refused = 0
     core.fine_cells(ask.bricks ? 1 : 0)
+    core.house_quarters(ask.houseQuarters ?? 2)
     // Check which sectors in `y0..y1` are touched by any edit before touching WASM edit scratch (#544):
     // untouched vertical spans skip copying edits into `edits_room`, and `edits_room(0)` reclaims scratch on exit.
     if (touchedScratch.length < count) touchedScratch = new Uint8Array(count)

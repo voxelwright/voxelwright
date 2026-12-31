@@ -1,10 +1,10 @@
 // Write a glyph set from core/fonts/ as JSON, for tools/vox-text-build.py. Usage: node tools/vox-text-export.mjs sentence > glyphs.json
-import { FONTS, kern } from '../src/core/fonts/index.js';
-import '../src/core/fonts/sign.js';
-import '../src/core/fonts/sentence.js';
-import '../src/core/fonts/block.js';
-import '../src/core/fonts/zakon.js';
-import '../src/core/fonts/zakon-text.js';
+import { FONTS, kern } from '../src/core/fonts/index.ts';
+import '../src/core/fonts/sign.ts';
+import '../src/core/fonts/sentence.ts';
+import '../src/core/fonts/block.ts';
+import '../src/core/fonts/zakon.ts';
+import '../src/core/fonts/zakon-text.ts';
 
 const font = FONTS[process.argv[2] || 'sentence'];
 const chars = Object.keys(font.glyphs);

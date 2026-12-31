@@ -21,11 +21,11 @@ import type { Marcher } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { PacingFeature } from '../../../../../engine/page/features/pacing.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
-import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
 import type { PoliceFeature } from '../features/police.ts'
 import type { Mixer } from '../../../../../engine/page/sound/mixer.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import type { StudioExtension } from '../../../../../engine/page/studio/types.ts'
+import { worldMarks } from '../../../../../engine/page/world-marks.ts'
 
 /** Cells in a metre. */
 const M = 10
@@ -65,7 +65,6 @@ export interface RacingBootDeps {
   readonly mover: { postMessage(ask: Ask): void }
   readonly getInner: () => object
   readonly getShadow: () => { postMessage(msg: unknown): void } | null
-  readonly getPillars: () => Pick<PillarsLoop, 'onTireSkid'> | null
   readonly getEars: () => { readonly mixer: Mixer | undefined } | null
   readonly getStreetLife: () => Street | null
   readonly getPoliceFeat: () => PoliceFeature | null
@@ -88,13 +87,13 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
   const {
     features, alive, me, march, pacing, controls, over, world, marine,
     device, sceneFormat, studioWanted, far, core, pose, mover,
-    getInner, getShadow, getPillars, getEars, getStreetLife, getPoliceFeat,
+    getInner, getShadow, getEars, getStreetLife, getPoliceFeat,
     getHour, setHour, make, registerStudio, onRaceTuner, onRacing,
   } = deps
 
   // Racing (features/): rubber that lasts lap after lap where the driven car slides, what the race does to the mix,
   // and the Race Tuner (F9), each knob reaching the engine.
-  features.start('tireRubber', { stamp: (st) => getPillars()?.onTireSkid(st) })
+  features.start('tireRubber', { stamp: (st) => worldMarks(march).rubber(st) })
   const racingMix = features.start('racingMix', {
     mixer: () => getEars()?.mixer,
     pursuit: () => (getStreetLife()?.trafficAiStats().activeEmergency ?? 0) > 0 || Boolean(getPoliceFeat()?.active),
@@ -147,7 +146,7 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
   // finish card takes R, N and F. A key the race does not want goes on to the page as before.
   if (BAY_ON && !far) {
     let menuMode: (() => void) | null = null
-    const drivenCar = (): Thing | null => (alive.riding && (alive.riding.controls ?? 'drive') === 'drive' ? alive.riding : null)
+    const drivenCar = (): Thing | null => (alive.driving && (alive.driving.controls ?? 'drive') === 'drive' ? alive.driving : null)
     const placeCar = (car: Thing, x: number, y: number, z: number, heading: number) => {
       // (`heading` is clockwise from north, as the courses have it; headingQuat takes the angle of (dx, dz) from +x.)
       alive.place(car, [x, y, z], headingQuat(car.motor.front, heading - Math.PI / 2))
@@ -209,7 +208,7 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
       const r = features.registerAndStart(racingFeature, {
         courses: () => fetch(new URL('races/sf-courses.json', location.href)).then((res) => (res.ok ? res.json() : Promise.reject(new Error(`sf-courses.json: ${res.status}`)))),
         mount: over.panel('race'),
-        kit: { adopt: (root) => { void import(/* @vite-ignore */ new URL('../../../../../engine/kit/src/index.js', import.meta.url).href).then((k: { adopt(root?: Element): void }) => k.adopt(root)).catch(() => {}) } },
+        kit: { adopt: (root) => { void import(/* @vite-ignore */ new URL('../../../../../engine/kit/src/index.ts', import.meta.url).href).then((k: { adopt(root?: Element): void }) => k.adopt(root)).catch(() => {}) } },
         ground: (xM, zM) => { const g = core.ground_at(Math.round(xM * M), Math.round(zM * M)); return g > -25 ? g / M : null },
         bore: (xM, zM) => { const y = core.bay_tunnel_y?.(Math.round(xM * M), Math.round(zM * M)) ?? -1_000_000_000; return y > -1_000_000 ? y / M : null },
         car: () => {

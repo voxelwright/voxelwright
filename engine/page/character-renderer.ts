@@ -4,9 +4,11 @@ import type { Offscreen } from '../probe/gpu.ts'
 import type { CharacterAsset } from './character-format.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import type { Emote } from './emotes.ts'
+import type { GhostDraw } from './ghost-look.ts'
 import type { VoxelGIPass } from './gi.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import type { Person } from './people.ts'
+import type { Takes } from './traverse.ts'
 import type { SfSpecialistSkin } from './sf-resident-roster.ts'
 
 export interface CharacterClipOverride {
@@ -33,6 +35,9 @@ export interface CharacterModelInfo {
   readonly uploadMs: number
   readonly heightCells: number
 }
+
+/** Places on a drawn body (world cells). */
+export type DrawnJoints = Readonly<Record<'hips' | 'crown' | 'palmL' | 'palmR' | 'ankleL' | 'ankleR', readonly [number, number, number]>>
 
 export interface CharacterRendererStats {
   readonly loadedModels: readonly CharacterModelInfo[]
@@ -66,6 +71,10 @@ export interface CharacterRendererStats {
 /** How `claim` places a person this frame: drawn skinned, not drawn at all (they have a character), or the voxel figure (they have none). */
 export type CharacterPlacement = 'skinned' | 'hidden' | 'figure'
 
+/** The rods a body is given as in `CharacterRenderer.selfLit`, and the floats they and the place it stands on take. */
+export const SELF_LIT_LIMBS = 13
+export const SELF_LIT_FLOATS = 4 + SELF_LIT_LIMBS * 8
+
 export interface CharacterRenderer {
   /** Resolves the avatar id that should draw this `Person`, or `null` to keep the procedural voxel figure. */
   avatarFor(p: Person): string | null
@@ -75,6 +84,10 @@ export interface CharacterRenderer {
   loadBuffer(id: string, buffer: ArrayBuffer, source?: string): Promise<CharacterModelInfo>
   /** Sets the local player's avatar (pass `null` to return to the voxel figure). */
   setPlayerAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
+  /** The recordings the player's body can climb by (traverse.ts): none for the voxel figure. */
+  playerTakes(): Takes
+  /** How often a shoe of the player's has come down so far: NaN while they are not drawn, or by clips that do not say. */
+  playerTreads(): number
   /** Sets an optional default avatar for all NPCs (pass `null` to revert NPCs to voxel figures). */
   setNpcDefaultAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
   /** Assigns a specific loaded avatar id to a single NPC seed (`null` clears). */
@@ -92,16 +105,20 @@ export interface CharacterRenderer {
   beginFrame(anchor: readonly [number, number, number], seconds: number, tanHalf?: number): void
   /**
    * Places a `Person` for this frame (`distCells` = distance from camera eye). Someone with a character is drawn skinned
-   * or, past the draw radius or the crowd budget, not at all: never as the voxel figure (#1097). Only someone with no
-   * character, or under an open canopy (`skinnedDeclineReason`), is left to `figure()`.
+   * or, past the draw radius or the crowd budget, not at all: never as the voxel figure (#1097), under an open canopy
+   * neither (#2405: people.ts `drawCanopy` hangs it over them). Only someone with no character is left to `figure()`.
    */
   claim(p: Person, distCells?: number): CharacterPlacement
   /** The body of `seed` as it was drawn in this frame or the last, or null if it was not: what a fall starts from (#1405). */
   drawnBody(seed: number): DrawnBody | null
+  /** Where the hands, feet and head of `seed` (or the player) were drawn in this frame or the last, for the checks. */
+  drawnJoints(seed: number | 'own'): DrawnJoints | null
   /** Uploads instance & joint palettes for all claimed characters and prepares pipelines. */
   prepare(to: Offscreen, view: View, temporal?: OverlayTemporal): boolean
   /** Records skinned character draws into the shared TBDR overlay render pass. */
   record(pass: GPURenderPassEncoder): void
+  /** Adds the people in passive mode, which `record` leaves out: ghost-look.ts `drawGhosts`. */
+  ghosts?(out: GhostDraw[]): void
   /** Records albedo-demodulation aux pass for TSR (`march.surfaceAuxView`). */
   recordAux(pass: GPURenderPassEncoder): void
   /** Whether skinned people cast their own bodies into the dynamic sun shadow map (`?charShadows=0` turns it off). */
@@ -113,6 +130,13 @@ export interface CharacterRenderer {
   castShadows(shadows: DynamicShadows): boolean
   /** Draws this frame's skinned bodies, depth only, into one cascade pass of the dynamic sun shadow map. */
   recordShadow(pass: GPURenderPassEncoder, cascade: 0 | 1): void
+  /**
+   * The bodies of this frame whose own surfaces already answer for the sun on them (#2498), nearest first, as rods with
+   * round ends measured from `eye` (cells): `SELF_LIT_FLOATS` each into `out`, laid out as character-limbs.ts
+   * `writeLimbs` says. Returns how many. The screen's contact shadows leave them alone, since that pass knows only
+   * their flat triangles. Ask only in a frame that has prepared its people.
+   */
+  selfLit?(eye: readonly number[], out: Float32Array): number
   /** Says whether this frame's dynamic sun shadow map was drawn (so the colour pass samples it, never a stale one). */
   setDynamicShadowLive(live: boolean): void
   /**

@@ -12,6 +12,7 @@
 // release's orphans. An interrupted update leaves the old release whole.
 //
 // Yield to near terrain before each foreground object or the handoff to the browser’s transfer scheduler.
+import { BUILDING_INPUTS, boundFiles, inputsWhole, type Buildings } from './building-inputs.ts'
 import { FINEST_BAND, FINEST_BAND_MAX, PHONE_DETAIL_MAX } from './far-stream.ts'
 import { backgroundPlace, discardTransfer } from './background-place.ts'
 import { fetchWireCopy, readStored } from './stored.ts'
@@ -28,6 +29,8 @@ interface Library { index: Rec; objects: Record<string, Rec> }
 interface Inventory { objects: Rec[]; manifestBytes: number; wire: number }
 /** The parts of a release manifest (sf/release.md) a plan reads. */
 export interface Manifest {
+  buildings?: Partial<Buildings>
+  houses?: Rec
   names?: Record<string, Rec>
   life?: Library
   cars?: Library
@@ -35,7 +38,7 @@ export interface Manifest {
   levels: { level: number; size: number; tiles: Record<string, Rec> }[]
   far?: { size: number; tiles: Record<string, (Rec | null)[]>; landing?: { tiles?: Record<string, Rec> } }
 }
-/** The release's wire sizes (sf/build.mjs writes `wire.json` beside the manifest): sha256 to the bytes sent. */
+/** The release's wire sizes (sf/build.ts writes `wire.json` beside the manifest): sha256 to the bytes sent. */
 export interface WireSizes { version: 1; sizes: Record<string, number> }
 
 /** Brotli's measured ratio over San Francisco's tiles (731 MB sent for 6,025 MB decoded): sizes a release with no wire.json. */
@@ -59,6 +62,8 @@ function plan(release: string, tier: OfflineTier, base: URL, recs: Iterable<Rec>
  * keep their members once so a change to one square never downloads its neighbours. */
 function* cityFiles(manifest: Manifest, release: string, base: URL): Generator<Rec> {
   yield* Object.values(manifest.names ?? {})
+  // The generated buildings, which no tile of such a city can be made without (#2844).
+  if (manifest.houses) yield manifest.houses
   for (const lib of [manifest.life, manifest.cars]) if (lib) {
     yield lib.index
     yield* Object.values(lib.objects)
@@ -79,6 +84,32 @@ function* cityFiles(manifest: Manifest, release: string, base: URL): Generator<R
   }
 }
 
+function installedRules(manifest: Manifest, base: URL, files: Record<string, string>) {
+  if (manifest.buildings === undefined) return null
+  const hash = manifest.buildings?.rulesSha256
+  if (manifest.buildings?.version !== 1 || !hash || !/^[a-f0-9]{64}$/.test(hash) ||
+      files[new URL(`../../../bay/rules-${hash}.bin`, base).pathname] !== hash) {
+    throw new Error('City inventory is missing the required building rules')
+  }
+  const { inputs } = manifest.buildings
+  if (!inputsWhole(inputs)) throw new Error('City release does not name the files its buildings are bound to')
+  const named: Record<string, string | undefined> = { ...inputs, 'places.json': manifest.buildings.placesSha256 }
+  for (const name of [...BUILDING_INPUTS, 'places.json']) if (!named[name] || files[new URL(`../../../bay/${name}`, base).pathname] !== named[name]) throw new Error(`City inventory is missing the bound ${name}`)
+  // The same files, not kept twice, where the page asks first (page/bay/packs.ts `at`).
+  for (const [name, sha256] of Object.entries(boundFiles(manifest.buildings as Buildings))) files[new URL(`bay/${name}`, base).pathname] = sha256
+  return hash
+}
+
+// Older, unbound cities can have both a compatibility palette and the
+// release's full rules (including shop exclusions). Only use a versioned
+// file if the installed inventory agrees with its name unambiguously.
+function installedPalette(base: URL, files: Record<string, string>) {
+  const dir = new URL('../../../bay/', base).pathname
+  const hashes = Object.entries(files).filter(([path, hash]) =>
+    /^[a-f0-9]{64}$/.test(hash) && path === `${dir}rules-${hash}.bin`)
+  return hashes.length === 1 ? hashes[0][1] : undefined
+}
+
 export function planPlace(manifest: Manifest, release: string, base: URL, tier: OfflineTier, wire?: WireSizes | null): Plan {
   const files: Record<string, string> = {}
   const result = plan(release, tier, base, (function* () {
@@ -94,7 +125,7 @@ export function planPlace(manifest: Manifest, release: string, base: URL, tier: 
     }
     yield* Object.values(manifest.far?.landing?.tiles ?? {})
   })(), wire)
-  if (manifest.offline) result.city = { manifest: base.pathname, files }
+  if (manifest.offline) result.city = { manifest: base.pathname, files, buildingRules: installedRules(manifest, base, files) }
   return result
 }
 
@@ -417,7 +448,7 @@ export async function openInstalledCity() {
   ;(globalThis as InstalledCityScope).__vwInstalledCityFiles = null
   const tag = document.getElementById('realm')
   if (!tag?.textContent || !tileStore.enabled) return
-  let realm: { id?: string; release?: string; pinned?: unknown; street?: { life?: string; cars?: string }; bay?: unknown; packs?: unknown }
+  let realm: { id?: string; core?: string; release?: string; pinned?: unknown; street?: { life?: string; cars?: string }; bay?: { far?: { file?: string }[] }; packs?: unknown }
   try { realm = JSON.parse(tag.textContent) } catch { return }
   if (!realm?.id || !realm.release || !realm.pinned) return
   const record = await tileStore.place(realm.id)
@@ -425,14 +456,35 @@ export async function openInstalledCity() {
   if (!record?.complete || !city || record.pointer !== new URL(realm.release, location.href).pathname) return
   const base = new URL(city.manifest, location.href)
   if (base.origin !== location.origin || !record.release || city.files[base.pathname] !== record.release) return
-  realm.pinned = { version: 1, release: record.release, manifest: base.pathname }
+  // The current page may carry a different release. Upgrade old install
+  // records only from their own digest-checked copy of the manifest. Rebuilt
+  // buildings are always read there: this page may have come with another core
+  // than theirs, and then it opens its own city, since it could not play that one.
+  let hash = city.buildingRules
+  if (hash !== null) {
+    const bytes = await readStored(record.release)
+    if (!bytes) return
+    try {
+      const manifest = JSON.parse(new TextDecoder().decode(bytes)) as Manifest
+      hash = installedRules(manifest, base, city.files)
+      if (hash && manifest.buildings?.coreSha256 !== realm.core) {
+        console.warn('The downloaded city was built with another engine core than this page has, so the page opens its own. Update the download to play offline.')
+        return
+      }
+    } catch { return }
+  }
+  realm.pinned = { version: 1, release: record.release, manifest: base.pathname,
+    rulesSha256: hash ?? installedPalette(base, city.files), ...(hash ? { buildings: 1 } : {}) }
   if (realm.street) {
     realm.street.life = new URL('life/', base).pathname
     realm.street.cars = new URL('cars/', base).pathname
   }
   // Inline survey metadata and pack layouts belong to the page's build. The installed
   // release has its own loose survey files, car sidecars and individual pack members.
-  delete realm.bay
+  // A landmark's own far tile (far-own.ts) stays where the installed city has the very file.
+  const far = realm.bay?.far?.filter((r) => Object.keys(city.files).some((path) => path.endsWith(`/bay/${r?.file}`)))
+  if (far?.length) realm.bay = { far }
+  else delete realm.bay
   delete realm.packs
   tag.textContent = JSON.stringify(realm)
   ;(globalThis as InstalledCityScope).__vwInstalledCityFiles = city.files
@@ -520,7 +572,10 @@ export class OfflinePlace {
       if (state === 'kept') {
         const claimed = new Set(record.hashes)
         if (checked.missing.length || p.objects.some(o => !claimed.has(o.hash))) state = 'paused'
-        if (p.city && JSON.stringify(p.city) !== JSON.stringify(record.city)) state = record.city ? 'update' : 'paused'
+        // The rule requirement is derived from the manifest. Adding its
+        // cached value to the record does not change the installed files.
+        if (p.city && (!record.city || p.city.manifest !== record.city.manifest ||
+          JSON.stringify(p.city.files) !== JSON.stringify(record.city.files))) state = record.city ? 'update' : 'paused'
       }
       if (state === 'update' && plan) plan.wireBytes = checked.missing.reduce((n, o) => n + (o.wire ?? Math.round(o.bytes * WIRE_RATIO)), 0)
     }

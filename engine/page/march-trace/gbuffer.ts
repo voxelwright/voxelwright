@@ -1,14 +1,15 @@
 // Track C half-resolution inputs: the half G-buffer, ReSTIR occlusion rays and patched velocity (#1603: split from march-trace.ts).
 import { type TraceCodeDeps, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL, treeCommonWgsl } from './common.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
-import { STYLE_C, styleCWallWgsl } from '../style.ts'
 import type { World } from '../world.ts'
 
 /**
- * Generates the shared half-res G-Buffer pass (`vs` + `fs_half_gbuf`) consumed by live Voxel GI
- * and ReSTIR-DI right after Pass 1 (`cs_vis`) and before Pass 2 (`march-shade.ts`).
+ * Generates the raster half-res G-Buffer pass (`vs` + `fs_half_gbuf`) consumed by live Voxel GI
+ * and ReSTIR-DI right after Pass 1 (`cs_vis`) and before Pass 2 (`march-shade.ts`). `cs_refl_classify`
+ * writes the same targets from compute by default (#2646); this one draws for Phase 6 GI, whose depth
+ * binding is a depth texture, and for the A/B switch (`?cs_surface_gbuf=0`).
  * Outputs half-res depth (reversed-Z `depth32float`), world normal + linearZ (`rgba16float`), analytic motion
- * vectors (`rg16float`, `prevUV - jitUV`), surface material (`rgba8unorm`: rough, metal, wetSurf, surfTag),
+ * vectors (`rgba16float`, `prevUV - jitUV` in `.xy`), surface material (`rgba8unorm`: rough, metal, wetSurf, surfTag),
  * and linear surface albedo (`rgba8unorm`: baseAlbedo.rgb, surfTag).
  */
 export function halfGbufCode(deps: Pick<TraceCodeDeps, 'GLOBALS' | 'LIT_LETTERS' | 'EDITS'>): string {
@@ -42,7 +43,7 @@ const FAR = 100000.0;
 
 struct HalfGbufOut {
   @location(0) geom: vec4f,
-  @location(1) velocity: vec2f,
+  @location(1) velocity: vec4f,
   @location(2) material: vec4f,
   @location(3) albedo: vec4f,
   @builtin(frag_depth) depth: f32,
@@ -59,7 +60,7 @@ struct HalfGbufOut {
   let fpx = clamp(hpx * 2, vec2i(0), maxFull);
   let v1 = textureLoad(vis1Tex, fpx, 0);
   if (v1.x < 0.0) {
-    return HalfGbufOut(vec4f(0.0), vec2f(0.0), vec4f(0.9, 0.0, 0.0, 0.0), vec4f(1.0, 1.0, 1.0, 0.0), 0.0);
+    return HalfGbufOut(vec4f(0.0), vec4f(0.0), vec4f(0.9, 0.0, 0.0, 0.0), vec4f(1.0, 1.0, 1.0, 0.0), 0.0);
   }
   let jitUV = (vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy) / g.res;
   let uv = jitUV * 2.0 - 1.0;
@@ -73,8 +74,10 @@ struct HalfGbufOut {
   let ci = (kind >> 8u) & 255u;
   var n = surfaceNormal(v0.w, v1.z);
   if (dot(n, n) < 0.5) { n = -rd; }
-  if (abs(n.y) < 0.5) {
-    if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u) {
+  if (!refinedWall(v0.w, v1.z) && abs(n.y) < 0.5) {
+    // A kerb off the grid is a stair of faces two ways round, and lamps lit it as a comb. It is lit as the walk over it (#2591).
+    let kerbLip = stuff == 7u && v1.z <= -5.0;
+    if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u || kerbLip) {
       n = vec3f(0.0, 1.0, 0.0);
     } else if (stuff == 7u && fpx.y > 0) {
       let above = textureLoad(vis0Tex, vec2i(fpx.x, fpx.y - 1), 0);
@@ -105,9 +108,9 @@ struct HalfGbufOut {
   // Pack 1-based cascade LOD level (1..16 -> 1/255..16/255; 0/255 = untagged) into albedo.a for LOD-aware ReSTIR (#1768).
   let lodCodeNorm = f32(min(lodLevel + 1u, 16u)) / 255.0;
   var baseAlb = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { baseAlb = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { baseAlb = looks.palette[ci].rgb; }
   baseAlb = clamp(baseAlb, vec3f(0.04), vec3f(1.0));
-  return HalfGbufOut(vec4f(n, min(linZ, 65000.0)), vel, vec4f(surfRough, surfMet, wetSurf, surfTagNorm), vec4f(baseAlb, lodCodeNorm), d);
+  return HalfGbufOut(vec4f(n, min(linZ, 65000.0)), vec4f(vel, 0.0, 0.0), vec4f(surfRough, surfMet, wetSurf, surfTagNorm), vec4f(baseAlb, lodCodeNorm), d);
 }
 `
 }

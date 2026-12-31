@@ -22,8 +22,11 @@ use crate::{Edit, SETTLE, WIDE, city, fill_of};
 pub mod ballast;
 pub mod carve;
 mod hull;
+mod fittings;
 mod knock;
 mod living;
+mod mend;
+pub use living::Spared;
 pub use living::{
     LIVING_DAMAGE_CARVED_WHEELS, LIVING_DAMAGE_DETACHED_PANELS, LIVING_DAMAGE_DETACHED_WHEELS,
     LIVING_DAMAGE_FLAGS, LIVING_DAMAGE_HULL_CRUSH, LIVING_DAMAGE_PANEL_HEALTH,
@@ -36,8 +39,10 @@ pub use living::LIVING_SPEC_FLOATS;
 pub(crate) use living::{SCRAPE_WORDS, WHEELS_WORDS};
 mod pilot;
 mod sleep;
+pub mod anomalies;
 pub(crate) mod stats;
 pub use stats::StepStats;
+#[cfg(any(test, feature = "offline-tools"))] pub mod sim_scenarios;
 #[cfg(test)]
 mod contacts;
 #[cfg(test)]
@@ -50,12 +55,16 @@ mod cleave;
 mod domino;
 mod drawn;
 mod far;
+pub(crate) mod float;
 mod ground;
 mod queries;
 mod release;
 mod settle;
 mod solver_step;
 mod systems;
+mod timber;
+mod trunk;
+pub use systems::wrecker::{WreckerRig, WreckerSpec};
 mod vehicle;
 pub use domino::{
     BREAKAWAY_DEFAULT_DIP, BREAKAWAY_MAX_DIP, BREAKAWAY_MIN_DIP, BreakawaySupport,
@@ -105,10 +114,14 @@ pub(crate) const WRECK_SHARE: f32 = 1.2;
 pub(crate) const BLOW_BOUNCE: f32 = 1.1;
 
 /// A vehicle that meets the standing world at under 30 degrees (its speed into it under half its speed there, sine)
-/// glances: it scrapes concrete, brick and steel and breaks none of them (solver_step.rs). A riser of the walkway that
-/// a 20-degree graze broke fell loose before the car that broke it, and the car rammed it at its whole speed. A hedge,
-/// a fence or glass still breaks when brushed, as before: what a car ploughs through is not a wall to slide along.
+/// glances: it scrapes concrete, brick, steel and plaster and breaks none of them (solver_step.rs), nor a fence it could
+/// go through (breach.rs). A riser of the walkway that a 20-degree graze broke fell loose before the car that broke it,
+/// and the car rammed it at its whole speed. A hedge or glass still breaks when brushed: what a car ploughs through is not
+/// a wall to slide along.
 pub(crate) const GLANCE_SIN: f32 = 0.5;
+/// Along a wall higher than its middle it scrapes at under 50 degrees: at 45 a car caught its nose in the hole it had just
+/// made in a house, and stood there or went over (#2590). A lower one gives way from 30 as it did, or the car goes over it.
+pub(crate) const SCRAPE_SIN: f32 = 0.77;
 
 /// What a blow is to a rolling vehicle's chassis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +161,15 @@ pub const MASONRY_POUR_THRESHOLD: usize = 250;
 /// Number of 120 Hz substeps a recent body-body contact stays linked in the island graph (0.125 s), preventing
 /// momentary contact micro-chatter from splitting a resting stack into separate sleeping islands.
 const CONTACT_TTL: u8 = 15;
+/// Two bodies that touch, or did `CONTACT_TTL` steps ago or less.
+#[derive(Clone, Copy)]
+struct Meeting {
+    /// Steps left until they count as apart.
+    left: u8,
+    /// Two vehicles whose first touch was not by a round corner of each (`hull::corners`, #2504): until they are apart
+    /// they meet as whole boxes.
+    end_on: bool,
+}
 /// The most steps one call takes: when the solver cannot keep up, things move slower, they do not pile up work.
 const STEPS: f32 = 3.0;
 /// With no more bodies awake than `MANY`, a call takes at most five steps (~41.7 ms catch-up) so a brief stall
@@ -179,6 +201,10 @@ const HARD: f32 = 8000.0;
 /// A blast this big or bigger is asked about again in a wide box, this many seconds on.
 const FAR_FROM: i32 = 12;
 const FAR_AFTER: f32 = 0.25;
+/// Large charges can start a tower gather immediately. Smaller blasts use
+/// the ordinary gather to check how much of the floor remains first.
+const TALL_CHARGE: i32 = 20;
+const _: () = assert!(FAR_FROM <= TALL_CHARGE);
 /// The page and mover can each retain at most one recent impact history.
 pub(crate) const DISPLAY_HIT_LIMIT: usize = 48;
 
@@ -284,6 +310,15 @@ impl Origin {
         let (p, q) = (self.words(pos), rot.map(f32::to_bits));
         [id, p[0], p[1], p[2], q[0], q[1], q[2], q[3]]
     }
+
+    /// The same for the picture, with what the words left out of x and z. Half a million cells from the world's corner
+    /// an `f32` goes in steps of 3 to 6 mm, and a car drawn on from two places that coarse shook by a centimetre.
+    fn drawn_words(self, id: u32, pos: V, rot: Q) -> [u32; 10] {
+        let w = self.pose_words(id, pos, rot);
+        let (world, told) = (self.world(pos), self.told(pos));
+        let left = |a: usize| ((world[a] - told[a] as f64) as f32).to_bits();
+        [w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], left(0), left(2)]
+    }
 }
 
 /// Re-exported fast deterministic hasher and map from [`crate::hash`] (#1499).
@@ -371,8 +406,11 @@ impl Tier {
 
 /// Maximum recent `Ground` mutations retained for `SupportJob` gather seam repair and finish revalidation.
 /// If a job spans more mutations than this cap, `dropped_mutation_gen` advances and the job falls back to
-/// full live revalidation / full-box re-gather (#259).
-const MUTATION_LOG_CAP: usize = 512;
+/// full live revalidation / full-box re-gather (#259, #2855: large enough that multi-sector fire burn-outs
+/// do not overflow the log inside 1 s and restart active `Far` jobs).
+const MUTATION_LOG_CAP: usize = 4096;
+/// Phone-tier mutation log cap stays compact so retired transient edits shrink edit-index storage (#541, #2855).
+const PHONE_MUTATION_LOG_CAP: usize = 512;
 
 /// Returns `true` when an edit can add solid cells or overwrite an existing solid cell's kind.
 #[inline]
@@ -489,7 +527,9 @@ pub struct Ground {
     pub(crate) edit_gen: u64,
     /// Bounded log of recent mutations `(gen, is_fill, lo, hi)` for `SupportJob` seam repair and finish
     /// revalidation, pruned once older than every active job's tracked generation.
-    recent_mutations: std::collections::VecDeque<(u64, bool, [i32; 3], [i32; 3])>,
+    pub(crate) recent_mutations: std::collections::VecDeque<(u64, bool, [i32; 3], [i32; 3])>,
+    /// Per-tier capacity for `recent_mutations` (`512` on Phone, `4096` on Desktop/Tablet, #2855).
+    pub(crate) mutation_log_cap: usize,
     /// Highest mutation generation evicted or pruned from the front of `recent_mutations`. Any job with
     /// `since_gen >= dropped_mutation_gen` has complete history in `recent_mutations`.
     dropped_mutation_gen: u64,
@@ -536,7 +576,21 @@ pub struct Ground {
     pub(crate) charged: bool,
     /// The boxes of the edits made since the water last asked (water.rs): what flows goes by what stands.
     pub(crate) latest: std::collections::VecDeque<([i32; 3], [i32; 3])>,
+    /// Unedited Bay columns `world_columns` read lately. Empty until the first look.
+    columns: Vec<(Option<ColumnKey>, [u32; 4])>,
 }
+
+/// Which column of the unedited Bay it is, and of which loaded packs: 128 cells up from `low`.
+#[derive(Clone, Copy, PartialEq)]
+struct ColumnKey {
+    x: i32,
+    z: i32,
+    low: i32,
+    packs: u32,
+    origin: [i32; 3],
+}
+/// How many columns `Ground::columns` keeps: some four looks of 72 steps and three lanes. A power of two.
+const COLUMNS_KEPT: usize = 1024;
 
 /// The box an edit can change (high corner exclusive). A blast reaches as far as the weakest material gives: under three radii.
 /// Whatever numbers the edit holds, the box is worked out without running over: it stops at the ends of the numbers.
@@ -644,8 +698,10 @@ pub struct Body {
     /// A car's weight over its cells, fitted to the mass, middle and moments its maker told it (ballast.rs, #1149):
     /// its cells are weighed with it whenever they are weighed again, and a piece cut from it keeps it.
     pub(crate) ballast: Option<Box<ballast::Ballast>>,
-    /// The foot of the street lamp, sign or pole it was until it was knocked down (knock.rs): it stays whole.
-    pub(crate) felled: Option<[i32; 3]>,
+    /// Street furniture and architectural fittings stay whole and share a lying-body cap.
+    felled: Option<knock::Felled>,
+    /// The surveyed trees this body is (timber.rs): it stays whole and lies as it is, drawn as their meshes.
+    timber: Vec<timber::Timber>,
     /// Non-zero [`crate::sbv::RegionHandle`] raw id if detached from a pre-grouped brick region (#1777).
     pub sbv_region_handle: u32,
     /// Paged brick-pool root/slice offset exported in [`crate::sbv::DynamicSbvDesc::pool_root`] (#1777).
@@ -737,7 +793,7 @@ impl Body {
         let mut b = Body {
             prev_pose: None,
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, bvh_proxy: crate::broadphase::NO_PROXY, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: None, sbv_region_handle: 0, sbv_pool_root: 0, sbv_lod: 0, sbv_dynamic: false, domino_cooldown: 0.0,
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, bvh_proxy: crate::broadphase::NO_PROXY, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: None, timber: Vec::new(), sbv_region_handle: 0, sbv_pool_root: 0, sbv_lod: 0, sbv_dynamic: false, domino_cooldown: 0.0,
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -1035,6 +1091,17 @@ impl Body {
             && !self.passing
             && self.count >= SMALL
             && !(brittle(self.stuff) && self.count < MASONRY_POUR_THRESHOLD)
+    }
+
+    /// Whether any of its own cells is inside the box of another body, however either is turned.
+    pub(in crate::bodies) fn in_the_box_of(&self, other: &Body) -> bool {
+        let [rx, ry, rz] = crate::math::quat_to_inv_rot_mat(other.rot);
+        let by = sub(self.pos, other.pos);
+        self.turned.iter().any(|&p| {
+            let p = add(by, p);
+            let q = [dot(rx, p) + other.com[0], dot(ry, p) + other.com[1], dot(rz, p) + other.com[2]];
+            (0..3).all(|k| q[k] > -0.5 && q[k] < other.size[k] as f32 + 0.5)
+        })
     }
 
     /// Conservative AABB enclosing every solid cell and hull point of this oriented body, counted as its
@@ -1337,11 +1404,15 @@ pub const TOOK: u32 = 13; // a ghost was struck (living.rs `ghost`): id, the spe
 pub const EDIT_BOXES: u32 = 15; // low corner (3), high corner (3), then boxes of x0, x1, y0, y1, z0, z1, kind
 pub const DISPLAY_CUT: u32 = 17; // same layout as EDIT_BOXES, permanent cuts from walk-in stock only
 pub const SKIN_CLIP: u32 = 16; // child_id, parent_id, off_xyz (3 i32), size_xyz (3), cut_kind, p0..p7 (8 f32), then ceil(sx*sy*sz/32) packed occupancy mask words (#584)
+/// For architectural fittings, how also includes FITTING and what is the stable fitting ID. For surveyed trees, how includes
+/// TREE, what is the tree's ID (`bay_trees`), and in place of a heading are how high over its foot the tree was parted and how
+/// much of its stem stands (timber.rs).
 pub const FELLED: u32 = 18; // a street lamp, sign or pole came down whole (knock.rs): its body's id, what it was (bay/furniture.rs), its foot (3 i32), its heading (2 floats), how (1 a car, 2 a blast, 4 cut)
 pub const PLOUGH: u32 = 19; // loose cells driven through, before their EDIT: [body id, world x, y, z, original kind] per cell
 pub const EDIT_SKIP: u32 = 20; // 0-word marker emitted in stream order when batched SBV rubble absorbs an owned Ground serial (#1778)
 pub const WHEELS: u32 = 21; // for each rolling vehicle awake that someone has driven: id, how many wheels | on the ground << 8, then three words for each of four wheels (vehicle.rs `WheelDyn::told`)
 pub const SCRAPE: u32 = 22; // for each car someone drives whose body rubs along something: id, where (3 floats), how fast it slides there, how much speed the rubbing takes (cells/s²), what kind it rubs on (vehicle.rs `Rub`)
+pub const DRAWN: u32 = 23; // for the picture alone (`Bodies::draw_moves`), for each body: id, place (3 floats), turn (4 floats) as in MOVES, then what an `f32` left out of the place's x and z (2 floats)
 pub const SKIN_CUT_MASK_ONLY: u32 = 0;
 pub const SKIN_CUT_SPHERE: u32 = 1;
 pub const SKIN_CUT_PLANE: u32 = 2;
@@ -1671,6 +1742,8 @@ const RAGDOLL_RETIRE: f32 = 30.0;
 /// How far round a ragdoll's box (cells) a vehicle is one its bones may meet, and how fast (cells a second) a car under
 /// one at rest may move before it wakes (#704).
 const RAGDOLL_CAR_REACH: f32 = 4.0;
+/// How far under a figure's body what its feet may stand on is looked for (cells).
+const FIGURE_REACH: f32 = 7.0;
 const RAGDOLL_CAR_STIRS: f32 = 2.0;
 
 pub struct ActiveRagdoll {
@@ -1803,7 +1876,7 @@ pub struct Bodies {
     pub list: Vec<Body>,
     next: u32,
     pub out: Vec<u32>,
-    /// Render-only MOVES record. Gameplay reads the whole-step poses in out.
+    /// Render-only DRAWN record. Gameplay reads the whole-step poses in out.
     pub draw_moves: Vec<u32>,
     touches: Vec<Touch>,
     /// The pairs of vehicles that touch this step, each eased apart as one (hull.rs): the two, the way the first is
@@ -1813,8 +1886,11 @@ pub struct Bodies {
     owed: f32,
     /// Fixed 240 Hz ragdoll ceil-accumulator (`ragdoll::RAGDOLL_STEP`, in `(-H, 0.0]` after each call, #334).
     ragdoll_owed: f32,
-    /// The cars the page draws near a ragdoll, solid to its bones though nothing here steps them (drawn.rs, #1405).
+    /// The cars the page draws near a ragdoll, solid to its bones and under its feet though nothing here steps them (drawn.rs, #1405).
     drawn: drawn::DrawnCars,
+    /// Which of those are not in the solver as well (`step_drawn`), and what heavy things a figure is beside: kept to use again.
+    drawn_alone: Vec<usize>,
+    deck_things: Vec<usize>,
     /// Fixed 60 Hz accumulator for per-step queue budgets (`far`, `tall_far`, `fuses`, `let_out`, `rest_budget`, #334).
     queue_owed: f32,
     /// Fractional 60 Hz accumulator for time-sliced `support_jobs` slices (follows `dt.min(STEP * FEW_STEPS)`,
@@ -1882,7 +1958,7 @@ pub struct Bodies {
     query_buf: Vec<usize>,
     /// Union-Find simulation island solver and persistent contact-graph memory for island solving & sleeping.
     islands: IslandSolver,
-    recent_contacts: Map<(u32, u32), u8>,
+    recent_contacts: Map<(u32, u32), Meeting>,
     id_to_idx: Map<u32, usize>,
     /// Who is held, as `settle` last found it (kept between steps for its room).
     held_buf: Vec<bool>,
@@ -1913,6 +1989,15 @@ pub struct Bodies {
     cable_snaps: Vec<crate::joints::CableSnapEvent>,
     /// Where cells were taken out since the last step, for what of the street's furniture they were part of (knock.rs).
     pub(crate) cut_boxes: Vec<([i32; 3], [i32; 3])>,
+    /// Last confirmed ground generation and registry revision checked for wall support.
+    fitting_check: (u64, u64),
+    /// Sectors (x, z) somebody built a room into since the last look: the houses there have to say what they hang on that
+    /// wall before it can be asked about.
+    rooms_built: std::collections::BTreeSet<[i32; 2]>,
+    /// The tree each car has come to, by the car's id (`meet_trunks`): worked out again as it moves.
+    stems: Vec<(u32, trunk::Trunk)>,
+    /// What is about to come down over the stems that cars broke.
+    crowns: Vec<trunk::Crown>,
     /// Where cells that were taken out are back, as a phone let go of the edit that had taken them (knock.rs).
     pub(crate) given_back: Vec<([i32; 3], [i32; 3])>,
     /// Live electrical wire bindings mapping `(chain_id, node_idx, water_wire_id)` for snapped energized cables (#601).
@@ -2253,6 +2338,8 @@ impl Bodies {
             owed: 0.0,
             ragdoll_owed: 0.0,
             drawn: drawn::DrawnCars::default(),
+            drawn_alone: Vec::new(),
+            deck_things: Vec::new(),
             queue_owed: 0.0,
             support_owed: 0.0,
             support_waited: 0,
@@ -2304,7 +2391,7 @@ impl Bodies {
             stress_creaks: Vec::new(),
             pancake_events: Vec::new(),
             cable_snaps: Vec::new(),
-            cut_boxes: Vec::new(), given_back: Vec::new(),
+            cut_boxes: Vec::new(), fitting_check: (0, 0), rooms_built: Default::default(), stems: Vec::new(), crowns: Vec::new(), given_back: Vec::new(),
             cable_live_wires: Vec::new(),
             ragdolls: Vec::new(),
             next_ragdoll: 1,
@@ -2399,6 +2486,7 @@ impl Bodies {
         self.ground.set_keep_limit(keeps);
         self.tier = tier;
         let is_phone = tier == Tier::Phone;
+        self.ground.set_mutation_log_cap(if is_phone { PHONE_MUTATION_LOG_CAP } else { MUTATION_LOG_CAP });
         for job in &mut self.support_jobs {
             job.set_phone(is_phone);
         }
@@ -3679,6 +3767,7 @@ impl Bodies {
             + self.tall_far.len()
             // (What an edit cut a post of, or gave back, is seen to by the next step: `tend_the_fallen`, #1450.)
             + self.cut_boxes.len()
+            + usize::from(self.fittings_pending())
             + self.given_back.len()
             + self.fuses.len()
             + self.support_jobs.len()
@@ -3832,4 +3921,4 @@ impl Bodies {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

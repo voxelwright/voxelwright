@@ -8,13 +8,17 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { createLocalLights, localLightsEval } from '../page/lights.ts'
 import { NIGHT_SURFACE_WGSL, localPbrGgxWgsl } from '../page/march-shade-wgsl.ts'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const failures = [], errors = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+/** The lamps among `emitters` (`vehicleEmitters()`) that belong to one of `cars`: a lamp's `base` is where its own car stands. World cells. */
+const lampsOf = (emitters, cars, within = 10) =>
+  emitters.filter((l) => cars.some((c) => Math.hypot(l.base[0] - c.x, l.base[2] - c.z) < within))
 
 /** Pure-JS CPU verification of addVehicle brake/taillight wet-road radiance, low-beam scatter, and exhaustTips boost anchor. */
 function runCpuChecks() {
@@ -67,7 +71,7 @@ function runCpuChecks() {
     return items
   }
 
-  // (a) Wet-road night taillight/brake radiance, shallower wider cone, longer reach (brakeRange >= 135, dHalf >= 38), and daytime restraint (#2096).
+  // (a) Wet-road night taillight/brake radiance, shallower wider cone, longer reach (#2096), short of the whole street and its houses: at 140 cells they turned both sides of Clay St red (#2591); and daytime restraint.
   const wetBrake = emitOnce({ dark: 1.0, wet: 0.85, head: 1.0, brake: 1.0, boost: 0 })
   const wetTails = wetBrake.filter((l) => l.dx < 0)
   check(wetTails.length === 2, `night wet braking emits twin rear lights (${wetTails.length})`)
@@ -82,14 +86,14 @@ function runCpuChecks() {
   const maxBrakeGRatio = Math.max(...wetTails.map((l) => l.cg / Math.max(l.cr, 1e-6)))
   const maxBrakeBRatio = Math.max(...wetTails.map((l) => l.cb / Math.max(l.cr, 1e-6)))
   const minBrakeChromaRatio = Math.min(...wetTails.map((l) => l.cr / Math.max(l.cg + l.cb, 1e-6)))
-  check(minBrakeRange >= 135 && minBrakeHalf >= 38, `wet night brake range=${minBrakeRange} (>= 135) & dHalf=${minBrakeHalf} (>= 38)`)
-  check(minBrakeCr >= 3.2 && minBrakeSpec >= 3.0, `wet night brake radiance cr=${minBrakeCr.toFixed(2)} (>= 3.2) & spec=${minBrakeSpec.toFixed(2)} (>= 3.0)`)
+  check(minBrakeRange >= 80 && minBrakeRange <= 110 && minBrakeHalf >= 20 && minBrakeHalf <= 30, `wet night brake range=${minBrakeRange} (80 to 110) & dHalf=${minBrakeHalf} (20 to 30)`)
+  check(minBrakeCr >= 1.6 && minBrakeCr <= 2.4 && minBrakeSpec >= 3.0, `wet night brake radiance cr=${minBrakeCr.toFixed(2)} (1.6 to 2.4) & spec=${minBrakeSpec.toFixed(2)} (>= 3.0)`)
   const wetIdle = emitOnce({ dark: 1.0, wet: 0.85, head: 1.0, brake: 0, boost: 0 }).filter((l) => l.dx < 0)
   const wetIdleCr = wetIdle.length ? Math.max(...wetIdle.map((l) => l.cr)) : 0
   const wetBrakeIdleRatio = minBrakeCr / Math.max(wetIdleCr, 1e-6)
   check(
-    wetIdle.length === 2 && wetBrakeIdleRatio >= 6.0,
-    `wet night brake-vs-idle radiance ratio=${wetBrakeIdleRatio.toFixed(2)}x >= 6.0x (brake cr=${minBrakeCr.toFixed(2)} vs idle cr=${wetIdleCr.toFixed(2)})`,
+    wetIdle.length === 2 && wetBrakeIdleRatio >= 2.5,
+    `wet night brake-vs-idle radiance ratio=${wetBrakeIdleRatio.toFixed(2)}x >= 2.5x (brake cr=${minBrakeCr.toFixed(2)} vs idle cr=${wetIdleCr.toFixed(2)})`,
   )
   check(
     minBrakeDy >= -0.44 && maxBrakeDy <= -0.35 && maxBrakeCosOuter <= 0.10 && maxBrakeCosInner <= 0.58,
@@ -127,7 +131,7 @@ function runCpuChecks() {
   )
 
   const dryBrake = emitOnce({ dark: 1.0, wet: 0.0, head: 1.0, brake: 1.0, boost: 0 }).filter((l) => l.dx < 0)
-  check(dryBrake.length === 2 && dryBrake[0].range >= 135 && dryBrake[0].dHalf >= 38 && dryBrake[0].cr >= 2.2, `dry night brake reaches range=${dryBrake[0]?.range}, dHalf=${dryBrake[0]?.dHalf}, cr=${dryBrake[0]?.cr.toFixed(2)}`)
+  check(dryBrake.length === 2 && dryBrake[0].range >= 80 && dryBrake[0].dHalf >= 20 && dryBrake[0].cr >= 0.9 && dryBrake[0].cr <= 1.6, `dry night brake reaches range=${dryBrake[0]?.range}, dHalf=${dryBrake[0]?.dHalf}, cr=${dryBrake[0]?.cr.toFixed(2)}`)
 
   const evalWgsl = localLightsEval({ withOcclusion: false, withWet: true })
   check(/l\.shape\.w/.test(evalWgsl), 'localLightsEval reads per-light spec boost l.shape.w for wet asphalt & car flanks')
@@ -274,8 +278,8 @@ function runCpuChecks() {
     const compDryHead = evalComp({ r: 0, g: 0, b: 0 }, { r: 1.50, g: 1.40, b: 1.25 })
     const crimsonRatio = compCrimson.r / Math.max(compCrimson.g, 1e-6)
     check(
-      compDiff.r > 0.85 && compDiff.r < 1.20 && compCrimson.r > 2.5 && Math.abs(crimsonRatio - 20.0) < 1e-3 && compDryHead.r >= 1.49 && compWhite.r <= 3.05,
-      `compressLocalLightHdr preserves dry low-sat (1.50 -> ${compDryHead.r.toFixed(2)}) & crimson (R=${compCrimson.r.toFixed(2)}>2.5, R/G=${crimsonRatio.toFixed(2)}) while capping white glare (R=${compWhite.r.toFixed(2)} <= 3.05)`,
+      compDiff.r > 1.60 && compDiff.r < 1.75 && compCrimson.r > 2.5 && Math.abs(crimsonRatio - 20.0) < 1e-3 && compDryHead.r >= 1.49 && compWhite.r <= 3.05,
+      `compressLocalLightHdr holds strong diffuse (8.0 -> ${compDiff.r.toFixed(2)} in (1.60, 1.75), #2648), preserves dry low-sat (1.50 -> ${compDryHead.r.toFixed(2)}) & crimson (R=${compCrimson.r.toFixed(2)}>2.5, R/G=${crimsonRatio.toFixed(2)}) while capping white glare (R=${compWhite.r.toFixed(2)} <= 3.05)`,
     )
   }
 
@@ -306,11 +310,14 @@ function runCpuChecks() {
     'living/frame.ts derives chase-cam tyreSmoke from effective emitted slip (zero on wet non-drift braking)',
   )
   const puffsSrc = readFileSync(fileURLToPath(new URL('../page/puffs.ts', import.meta.url)), 'utf8')
-  const coverMatch = puffsSrc.match(/tone\.set\(\[colour\[0\],\s*colour\[1\],\s*colour\[2\],\s*\(([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*k\)\s*\*\s*alphaScale\],\s*i\s*\*\s*4\)/)
+  // A puff is one of a few thick lumps or of the many thin ones (#2573); their mean is the cover the rest was tuned to.
+  const coverMatch = puffsSrc.match(/\(([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*k\)\s*\*\s*alphaScale\s*\*\s*\(thick \? ([0-9.]+) : ([0-9.]+)\)\],\s*i\s*\*\s*4\)/)
+  const thickFrom = Number(puffsSrc.match(/thick = lumpy > ([0-9.]+)/)?.[1] ?? NaN)
+  const lumpMean = coverMatch ? (1 - thickFrom) * Number(coverMatch[3]) + thickFrom * Number(coverMatch[4]) : 0
   const dryDriftCover = coverMatch ? Number(coverMatch[1]) + Number(coverMatch[2]) * 0.40 : 0
   const wetSprayCover = coverMatch ? (Number(coverMatch[1]) + Number(coverMatch[2]) * 0.22) * 0.42 : 1
   check(
-    Boolean(coverMatch) && Math.abs(dryDriftCover - 0.424) < 1e-4 && wetSprayCover <= 0.18,
+    Boolean(coverMatch) && Math.abs(lumpMean - 1) < 0.05 && Math.abs(dryDriftCover - 0.424) < 1e-4 && wetSprayCover <= 0.18,
     `puffs.ts tireSmoke keeps dry/drift cover intact (k=0.40 -> ${dryDriftCover.toFixed(3)}) while 4th-channel wet spray stays translucent (${wetSprayCover.toFixed(3)} <= 0.18)`,
   )
 
@@ -352,6 +359,14 @@ function runCpuChecks() {
     ? Math.hypot(legacyBoost[0].px - legacyExpected[0], legacyBoost[0].py - legacyExpected[1], legacyBoost[0].pz - legacyExpected[2])
     : Infinity
   check(legacyBoost.length === 1 && legacyErr < 1e-4, `exhaustTips: null preserves legacy center-bumper fallback (err=${legacyErr.toFixed(5)})`)
+
+  // (e) What section 7 asks of a street: a parked car's lamps are told from those of a car passing in the next lane.
+  lights.recordVehicleEmitters = true
+  emitOnce({ dark: 1.0, wet: 0, head: 1.0, brake: 1.0, boost: 0, bx: 100, bz: 0 })
+  const recorded = lights.vehicleEmitters()
+  lights.recordVehicleEmitters = false
+  check(lampsOf(recorded, [{ x: 100, z: 0 }]).filter((l) => l.role === 'tail').length === 2, 'a car with its lamps on is caught by its own place, both taillights')
+  check(lampsOf(recorded, [{ x: 100, z: 25 }, { x: 150, z: 0 }]).length === 0, 'and its lamps are not put on the car parked beside it or behind it')
 }
 
 runCpuChecks()
@@ -364,7 +379,7 @@ const dist = resolve(here, arg('dist', 'dist-sf'))
 const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'car-lights-check'))
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })
@@ -396,6 +411,19 @@ const saveShot = async (page, name) => {
   writeFileSync(join(shots, name), buf)
   return buf
 }
+
+/** Every lamp the street's cars emit in one drawn frame, and the cars within `r` cells of (`x`, `z`). */
+const carLamps = (page, x, z, r) => page.evaluate(async ([cx, cz, reach]) => {
+  const e = globalThis.engine, lights = e.march.localLights
+  const frames = async (n) => { for (let i = 0; i < n; i++) await new Promise((next) => requestAnimationFrame(next)) }
+  lights.recordVehicleEmitters = true
+  try {
+    await frames(3)
+    return { emitters: lights.vehicleEmitters(), cars: e.street.cars(cx, cz, reach) }
+  } finally {
+    lights.recordVehicleEmitters = false
+  }
+}, [x, z, r])
 
 /** Reads mean RGB and red-excess from a rectangular region of the canvas screenshot (0..1 fractions). */
 const sampleRegion = async (page, rect = { x: 0, y: 0, w: 1, h: 1 }, preCaptured = null) => {
@@ -431,7 +459,9 @@ try {
   })
   page.on('requestfailed', (r) => console.warn('REQFAIL:', r.url(), r.failure()?.errorText))
 
-  await page.goto(`${site.url}/sf/index.html?hour=22&rest=0`)
+  // (Without the light of the shop signs, #2504, and of the shop windows, #2648: they count as extra lights too, a window's
+  // is as warm as a taillight's to a mean of red, and only the cars' are asked about here.)
+  await page.goto(`${site.url}/sf/index.html?hour=22&rest=0&signlight=0&shoplight=0`)
   try {
     await page.waitForFunction(() => globalThis.engine?.seen?.near > 0 && globalThis.engine.explore && globalThis.engine.map, null, { timeout: 180_000 })
   } catch (err) {
@@ -549,6 +579,11 @@ try {
   check(rearOn.lum > rearOff.lum + 0.015, `rear lights & headlights illuminate street, player & queued cars (${rearOn.lum.toFixed(3)} > ${rearOff.lum.toFixed(3)})`)
   check(rearOn.redExcess > rearOff.redExcess + 0.008, `red taillight/brake splash lifts red channel on road, player & following car (${rearOn.redExcess.toFixed(4)} > ${rearOff.redExcess.toFixed(4)})`)
 
+  // The same record that finds none on the parked cars of section 7 does find them here.
+  const queueLamps = await carLamps(page, stuck.x, stuck.z, 400)
+  const queueTails = lampsOf(queueLamps.emitters, queueLamps.cars.filter((c) => c.kind !== 'parked')).filter((l) => l.role === 'tail')
+  check(queueTails.length > 0, `the stopped traffic's own taillights are on record (${queueTails.length})`)
+
   // ── 2b. Car-to-car view: along the road lane looking forward past the queued follower & PayMo (no sideways offset into buildings!) ──
   await page.evaluate((st) => {
     const e = globalThis.engine
@@ -566,7 +601,7 @@ try {
   await page.waitForTimeout(500)
   await saveShot(page, '02b-car-to-car-high.png')
 
-  // ── 3. Preset comparison (Low / Medium / High) + GPU timing (skipped on mirrored readback pages per mirror.mjs) ──
+  // ── 3. Preset comparison (Low / Medium / High) + GPU timing (skipped on mirrored readback pages per mirror.ts) ──
   console.log('\n3. Graphics presets (Low / Medium / High) & light budgets:')
   const timings = {}
   for (const preset of ['low', 'medium', 'high']) {
@@ -663,19 +698,19 @@ try {
   })
   await settle(page)
   await page.waitForTimeout(800)
-  const parkedCheck = await page.evaluate(() => {
-    const e = globalThis.engine
-    const cars = e.street.cars(525343, 658209, 400)
-    const parked = cars.filter((c) => c.kind === 'parked')
-    return { parkedCount: parked.length, localLights: { ...e.localLights } }
-  })
-  console.log('  parkedCheck:', parkedCheck)
+  const parkedLamps = await carLamps(page, 525343, 658209, 400)
+  const parked = parkedLamps.cars.filter((c) => c.kind === 'parked')
+  const parkedLit = lampsOf(parkedLamps.emitters, parked)
+  const parkedStats = await page.evaluate(() => ({ ...globalThis.engine.localLights }))
+  console.log('  parked cars:', parked.length, 'car lamps in the street:', parkedLamps.emitters.length, 'localLights:', parkedStats)
   const parkedBuf = await saveShot(page, '07-parked-cars-off.png')
-  const parkedSample = await sampleRegion(page, { x: 0.05, y: 0.35, w: 0.9, h: 0.55 }, parkedBuf)
+  // The road and the far kerb with its parked cars. The near kerb is left out: its lit shop windows are themselves warm.
+  const parkedSample = await sampleRegion(page, { x: 0.45, y: 0.45, w: 0.5, h: 0.42 }, parkedBuf)
   console.log(`  parked curb redExcess=${parkedSample.redExcess.toFixed(4)} lum=${parkedSample.lum.toFixed(4)}`)
-  check(parkedCheck.parkedCount >= 4, `parked cars present on Sansome St (${parkedCheck.parkedCount})`)
-  check(parkedCheck.localLights.extra <= 6, `parked cars do not flood localLights.extra with generic LAMP spotlights (${parkedCheck.localLights.extra})`)
-  check(parkedSample.redExcess < 0.04, `parked cars do not cast red taillight glow onto street/buildings (redExcess=${parkedSample.redExcess.toFixed(4)})`)
+  check(parked.length >= 4, `parked cars present on Sansome St (${parked.length})`)
+  check(parkedLit.length === 0, `no parked car emits a headlight, taillight or any other lamp (${parkedLit.length}${parkedLit.length ? `: ${[...new Set(parkedLit.map((l) => l.role))].join(', ')}` : ''})`)
+  check(parkedStats.extra <= 6, `parked cars do not flood localLights.extra with generic LAMP spotlights (${parkedStats.extra})`)
+  check(parkedSample.redExcess < 0.04, `parked cars do not cast red taillight glow onto the road and kerb (redExcess=${parkedSample.redExcess.toFixed(4)})`)
 
   check(errors.length === 0, errors.length ? `console/page errors: ${errors.join('; ')}` : 'zero console or page errors')
 } catch (e) {

@@ -1,9 +1,9 @@
-// worker.mjs with a stand-in for the assets binding (#450): the release's own Brotli copy where the client takes it,
+// worker.ts with a stand-in for the assets binding (#450): the release's own Brotli copy where the client takes it,
 // the plain file where it does not, and the release kept for a year.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import worker, { securityHeaders } from './worker.mjs'
-import { takesBrotli } from './encoding.mjs'
+import worker, { securityHeaders } from './worker.ts'
+import { takesBrotli } from './encoding.ts'
 
 const FILES = { '/releases/p/t.bay': 'PLAIN', '/releases/p/t.bay.br': 'BROTLI', '/releases/p/br-only.bay.br': 'ONLY_BR', '/releases/p/packs/landing.pack.br': 'PACK_BR', '/releases/p/cars/a.vlod.br': 'VLOD_BR', '/releases/p/cars/a.glb.br': 'GLB_BR', '/bay/marks.bin': 'MARKS', '/bay/map.bin.br': 'MAP_BR' }
 const asked = []

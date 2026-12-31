@@ -202,6 +202,8 @@ export interface DynamicSbvRenderer {
    * or `positionsF64` (authoritative f64 sidecar) to preserve sub-millimetre precision at UTM scale.
    */
   setRawDescriptors(words: Uint32Array, count?: number, options?: DynamicSbvRawOptions): void
+  /** Where a body is drawn (its middle, cells) and how it is turned, as last set: with the way it went since its step. Null if it is not. */
+  poseOf(bodyId: number): { readonly pos: readonly [number, number, number]; readonly rot: readonly [number, number, number, number] } | null
   /** Clears all active Dynamic SBVs and invalidates temporal pose/Hi-Z history (zero GPU cost when empty). */
   clear(): void
   /** Advances temporal frame history on an empty main-camera frame so reappearing body IDs emit `(2, 2)` velocity. */
@@ -942,6 +944,15 @@ export function createDynamicSbvRenderer(
       activeCount = n
       boundsDirty = true
       descsDirty = true
+    },
+    poseOf(bodyId) {
+      for (let i = 0; i < activeCount; i++) {
+        const o = i * DYNAMIC_SBV_DESC_WORDS
+        if (descU32[o + SBV_WORD_BODY_ID] !== bodyId) continue
+        const c = DYNAMIC_SBV_CELLS_PER_METRE, q = o + SBV_WORD_QUAT_X
+        return { pos: [posF64[i * 3] * c, posF64[i * 3 + 1] * c, posF64[i * 3 + 2] * c], rot: [descF32[q], descF32[q + 1], descF32[q + 2], descF32[q + 3]] }
+      }
+      return null
     },
     clear() {
       activeCount = 0

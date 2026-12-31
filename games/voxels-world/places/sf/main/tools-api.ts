@@ -2,15 +2,17 @@
 // live WASM core hot-swap (`recore`), `globalThis.engine` public console/test API, `ownHold`,
 // `fine`/`beside` cell handover, and `playHooks` assembly extracted from `engine/page/main.ts`.
 import { behind } from './behind-loader.ts'
+import type { Neighborhood } from '../../../src/neighborhood.ts'
 import type { CompatHarness } from './compat-global.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
 import { offscreen, pace, type Gpu } from '../../../../../engine/probe/gpu.ts'
 import type { Asker } from '../../../../../engine/page/ask.ts'
-import { bootCoreURL, compileCore, dropped, open, STREAM, untilCancelled, workerBuild, workerBuilds } from '../../../../../engine/page/bay.ts'
+import { bootCoreURL, compileCore, dropped, keepsCore, open, ownRules, runsOn, setRulesPack, STREAM, streamedRules, untilCancelled, workerBuild, workerBuilds } from '../../../../../engine/page/bay.ts'
 import type { Cleave } from '../../../../../engine/page/cleave.ts'
 import type { CombatTools, ToolName } from '../../../../../engine/page/combat-api.ts'
 import { crashFieldStatus, crashSettings, setCrashMode } from '../../../../../engine/page/crash-field.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
+import { drill, type DigCore } from '../../../../../engine/page/dig-tool.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
 import type { DynamicShadows } from '../../../../../engine/page/dynamic-shadows.ts'
 import { replayEdits } from '../../../../../engine/page/edits.ts'
@@ -21,6 +23,8 @@ import type { PacingFeature } from '../../../../../engine/page/features/pacing.t
 import type { FrameCost, GpuPassBreakdown } from '../../../../../engine/page/gpu-frame-cost.ts'
 import type { restedRows as restedRowsFn, rowsOf as rowsOfFn, thing as thingFn } from '../../../../../engine/page/fine.ts'
 import { useFineCore } from '../../../../../engine/page/fine-core.ts'
+import type { Fittings } from '../../../../../engine/page/fittings.ts'
+import { attachHouseTuning, clampHouseTuning, HOUSE_TUNING_DEFAULTS, hasTrailingHtun, isDefaultHouseTuning, readHouseTuning, stripTrailingHtun, type HouseTuning } from '../../../../../engine/page/house-tuning.ts'
 import type { Fog } from '../../../../../engine/page/fog.ts'
 import type { FroxelFogPass } from '../../../../../engine/page/froxel-fog.ts'
 import type { Gather } from '../../../../../engine/page/gather.ts'
@@ -30,6 +34,8 @@ import type { Hands, hands as handsFn } from '../../../../../engine/page/hands.t
 import type { before as beforeEyeFn, block as blockFn, inHand as carriedFn } from '../../../../../engine/page/held.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import { loadExperimentalTools } from '../../../../../engine/page/hud-shell.ts'
+import { unlocked } from '../../../../../engine/page/unlocks.ts'
+import { GOLDEN_RPG, offered } from '../../../../../engine/page/weapon-roster.ts'
 import type { Input, Mode } from '../../../../../engine/page/input.ts'
 import type { Kept } from '../../../../../engine/page/kept.ts'
 import type { link as linkFn } from '../../../../../engine/page/link.ts'
@@ -52,7 +58,7 @@ import { GOVERNOR_FEED_FIELDS, QUALITY_STEPS } from '../../../../../engine/page/
 import type { RestirDIPass } from '../../../../../engine/page/restir.ts'
 import type { shots as shotsFn } from '../../../../../engine/page/shots.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
-import { getSkyControls, resetSkyControls, setSkyControls, skyFadeRange, STYLE, STYLE_C, type SkyControls } from '../../../../../engine/page/style.ts'
+import { getSkyControls, resetSkyControls, setSkyControls, skyFadeRange, type SkyControls } from '../../../../../engine/page/style.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Spell } from '../../../../../engine/page/spells.ts'
 import type { Stunts } from '../../../../../engine/page/stunts.ts'
@@ -69,10 +75,10 @@ import type { World } from '../../../../../engine/page/world.ts'
 import { governorBudgetMs } from './frame-loop.ts'
 import type { EngineGraphicsApi } from './graphics-settings.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
+import { film } from './film.ts'
+import type { ToolsSurface } from './tools-surface.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
 
-export const EXPERIMENTAL_NAMES: ReadonlySet<string> = new Set(['Torch'])
 
 const FIGHTS: Readonly<Record<string, ToolName>> = {
   '6.7 Pistol': 'sixSeven',
@@ -82,10 +88,12 @@ const FIGHTS: Readonly<Record<string, ToolName>> = {
   AWP: 'awp',
   Lightsaber: 'saber',
   Rocket: 'rocket',
+  [GOLDEN_RPG]: 'rocket',
   Laser: 'laser',
 }
 const FIREARM_TOOLS = new Set<ToolName>(['rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp'])
-const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp', 'laser'])
+/** What does nothing yet in a shared world: a rope is a joint of the world's own solver, which takes none from a page. */
+const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['grapple'])
 const TOOL_HOTKEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal'] as const
 
 export interface ToolEntry {
@@ -238,7 +246,7 @@ export interface ToolsApiDeps {
   readonly far: ReturnType<typeof linkFn> | null
   readonly joined: Door | null
   readonly arrival: { state: 'waiting' | 'standing' | 'eye' | 'moved'; round?: 'host' | 'own'; at?: number[]; yaw?: number }
-  readonly others: { readonly count: number; say(text: string): void; where(by: string): readonly [number, number, number] | null } | null
+  readonly others: { readonly count: number; say(text: string): void; where(by: string): readonly [number, number, number] | null; everyone(): readonly import('../../../../../engine/page/presence.ts').Here[] } | null
   readonly takenOff: Set<number>
   readonly tempo: { rate: number }
   readonly moving: Map<number, Piece>
@@ -255,6 +263,11 @@ export interface ToolsApiDeps {
   readonly getResetInProgress: () => boolean
   readonly blockIfShielded: () => boolean
   readonly mover: { postMessage(ask: Ask): void }
+  readonly getMoverWorker?: () => Worker | null
+  readonly getTileWorker?: () => Worker | null
+  readonly getNeighborhood?: () => Neighborhood | null
+  readonly getFittings?: () => Fittings | null
+  readonly refreshLandmarkLamps?: () => void
   readonly afterDissolve: Promise<void>
   readonly getCombat: () => CombatTools | null
   readonly getCleave: () => Cleave | null
@@ -335,7 +348,7 @@ export interface ToolsApiController {
 
 /** Reload the page, sector workers and foot shadow together. Loose bodies stay in the mover. */
 export function createRecore(deps: Pick<ToolsApiDeps,
-  'getInner' | 'swapInner' | 'getShadowCoreReverted' | 'applyMainBudget' | 'nearMain' | 'world' | 'getPodiumActive' | 'getAhead' |
+  'getInner' | 'getNeighborhood' | 'swapInner' | 'getShadowCoreReverted' | 'applyMainBudget' | 'nearMain' | 'world' | 'getPodiumActive' | 'getAhead' |
   'setRecoreState' | 'getShadow' | 'getShadowAge' | 'pose' | 'me' | 'controls' | 'march'
 > & { readonly getWorld?: () => World; readonly getMarch?: () => Marcher }, stream = STREAM, manualTimeoutMs = 12_000) {
   const { getInner, swapInner, applyMainBudget, nearMain, getPodiumActive, getAhead,
@@ -381,6 +394,10 @@ export function createRecore(deps: Pick<ToolsApiDeps,
     // Manual reloads and recovery from a failed worker still replace the core.
     if (realm && url === installed && !startWorld.coreReverted && !deps.getShadowCoreReverted()) return 0
     if (startWorld.options.pagedCore) throw new Error('Reload the page to replace the paged world core')
+    // In a shared world the server owns the edits, and swaps no core under a bound release itself (serve.ts). The page
+    // follows it, and then names no release for a snapshot (bay.ts `buildingRelease`).
+    const kept = realm ? undefined : keepsCore()
+    if (kept) { await untilCancelled(kept, signal); checkCurrent() }
     const mod = await untilCancelled(compileCore(url), signal)
     checkCurrent()
     const next = await open<Core>(url, { module: mod, signal })
@@ -444,6 +461,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
     if (!realm) latest?.abort(superseded())
     const prev = getInner()
     swapInner(next)
+    runsOn(url)
     dropped(prev)
     useFineCore(next)
     setRecoreState(url, mod)
@@ -466,6 +484,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       for (const batch of replayEdits(startWorld.done())) shadow.postMessage({ ...batch, age: getShadowAge() } satisfies Ask)
       if (on) { me.walk(true); for (const code of held) dispatchEvent(new KeyboardEvent('keydown', { code })) }
     }
+    deps.getNeighborhood?.()?.refreshHouseLots(next)
     installed = url
     return performance.now() - began
   }
@@ -503,20 +522,13 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   let { gpu, device, world, march, blit, farModel, marine, falling, folk, staff, debris, smoke, water, carWheels } = deps
 
   // ── Tools ───────────────────────────────────────────────────────────────
-  // Reorganized weapon wheel slots:
-  // 1. Pistols (6.7 Pistol, Deagle .50)
-  // 2. SMGs (Mac-10)
-  // 3. Assault Rifles (AK47, AWP)
-  // 4. Melee (Lightsaber)
-  // 5. Explosives & Heavy (Rocket, Laser, Charge, Big charge)
-  // 6. Spells (Fireball, Cleave)
-  // 7. Experimental (Wand, Torch) — opt-in in Settings
+  // Where each stands on the weapon wheel, and which wait behind the Experimental switch: engine/page/weapon-roster.ts.
   let experimentalTools = loadExperimentalTools()
   let toldLocalWeapon = false
   const noteLocalWeapon = (weapon: ToolName | null) => {
     if (!far || toldLocalWeapon || !weapon || !LOCAL_ONLY_WEAPONS.has(weapon)) return
     toldLocalWeapon = true
-    over.notice('This weapon is only a look here: the world keeps its own shape.', 4500)
+    over.notice('The rope does not hold in a shared city yet.', 4500)
   }
   /** A weapon used once (a tap, a check): pressed and let go. */
   const fire = () => {
@@ -537,27 +549,33 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     })
     return null
   }
+  // The core itself, not the page's narrowed view of it: `make` tells the mover and everyone else.
+  const drilling = drill(() => deps.getInner() as unknown as DigCore, make)
+  const dig = async () => {
+    if (getResetInProgress()) return null
+    const v = view(), hit = await march.pick(v)
+    if (!hit || getResetInProgress()) return null
+    const dug = drilling.dig(v.eye, v.forward, hit.t)
+    if (!dug) { over.notice('Nothing to dig here'); return null }
+    over.notice(dug.gave)
+    return { at: dug.at, ...hit }
+  }
   const tools: ToolEntry[] = [
-    // 1. Pistols
     { name: '6.7 Pistol', use: fire },
     { name: 'Deagle .50', use: fire },
-    // 2. SMGs
     { name: 'Mac-10', use: fire },
-    // 3. Assault Rifles
     { name: 'AK47', use: fire },
     { name: 'AWP', use: fire },
-    // 4. Melee
     { name: 'Lightsaber', use: fire },
-    // 5. Explosives & Heavy
     { name: 'Rocket', use: fire },
     { name: 'Laser', use: fire },
     { name: 'Charge', use: () => blast(12) },
     { name: 'Big charge', use: () => blast(32) },
-    // 6. Spells
     { name: 'Fireball', use: castFireball },
     { name: 'Cleave', use: () => { getCleave()?.tap(); return null } },
-    // 7. Experimental (opt-in)
     { name: 'Torch', use: () => ignite(4) },
+    { name: GOLDEN_RPG, use: fire },
+    { name: 'Drill', use: dig },
   ]
   /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and holding aim gives zoom the wheel. */
   const fighting: Mode = {
@@ -605,7 +623,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     const c = getCombat()
     return Boolean(c?.tool && FIREARM_TOOLS.has(c.tool))
   })
-  tools.forEach((t, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => { if (!experimentalTools && EXPERIMENTAL_NAMES.has(t.name)) return; pickTool(i) }) })
+  tools.forEach((t, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => { if (offered(t.name, experimentalTools, unlocked)) pickTool(i) }) })
   // Time (#226): T with nothing in the hands to throw (hands.ts has it then). Tapped it stops, held it winds back.
   own.actionKey = (code) => {
     if (actions.matches('ignite', code)) { void ignite(); return true }
@@ -871,7 +889,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   const casts = () => { staff.powers = [{ name: inHand?.name ?? 'Fireball' }, ...grip.offered.filter((o) => o.aim).map((o) => ({ name: o.word, offer: o }))] }
   grip.onchange = casts
   if (!LOCAL) await ensureSpellsMod()
-  else if (!globalThis.VW_LANDING) void behind('spell tools', afterDissolve.then(() => ensureSpellsMod()))
+  else void behind('spell tools', afterDissolve.then(() => ensureSpellsMod()))
   /** Casts a spell at a target, and says why not if it could not be. */
   const spell = (which: Spell, target: Aim | null) => { if (!magic) return 'spells loading'; const why = magic.cast(which, target, view()); if (why) over.notice(why); return why }
   const bindStaffHandlers = (s: Wand) => {
@@ -915,9 +933,11 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       /** What the ground's top is made of at a column, by the land's rule (cells). */
       top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)),
       /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */
+      /** What the hands fired in a shared world, as told to it (fired.ts). */
+      fired: far?.shots.stats ?? null,
       kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
       folk, folkClock,
-      /** What the picture's own motion is counted from (`started`, page ms: clouds, wind) the world's clock (`sim`), and whether the solver's worker has yet to answer (`solving`), for a take made again to the instant (sf/loading-postcards.mjs). */
+      /** What the picture's own motion is counted from (`started`, page ms: clouds, wind) the world's clock (`sim`), and whether the solver's worker has yet to answer (`solving`), for a take made again to the instant (sf/loading-postcards.ts). */
       clocks,
       paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place,
       registerRegion, detachRegion, registerBreakaway, checkBrickStructure,
@@ -932,6 +952,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       get flowing() { return getRunning() },
       water,
       get others() { return others?.count ?? 0 },
+      /** Everyone else in this shared world, as they are shown now (presence.ts `Here`). */
+      folkHere: () => others?.everyone() ?? [],
       say: (text: string) => others?.say(text),
       shadowsDiffer, fell,
       get dropping() { return loose() + getLyingCount() + getPuttingCount() },
@@ -1022,10 +1044,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
         stats: () => getSkyLut()?.stats() ?? null,
       },
       style: {
-        name: STYLE,
-        c: STYLE_C,
         get sky() { return getSkyControls() },
-        /** Sun heights between which the Style C day sky fades in (`{ lo, hi }`, live for sweeps). */
+        /** Sun heights between which the launch day sky fades in (`{ lo, hi }`, live for sweeps). */
         get fadeRange() { return skyFadeRange },
         setSky: (patch: Partial<SkyControls>) => {
           const prev = getSkyControls()
@@ -1091,21 +1111,21 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
         reset: resetRestir,
         stats: () => getRestirPass()?.stats() ?? null,
       },
-  })
+  } satisfies Partial<ToolsSurface> & Record<string, unknown>)
   const engineObj = deps.compat.target
   Object.defineProperty(engineObj, 'ears', { get: () => getEars() })
   Object.defineProperty(engineObj, 'pillars', { get: () => getPillars(), configurable: true, enumerable: true })
   Object.assign(engineObj, {
     captureBuffers: () => { const p = getPillars(); return p ? p.captureBuffers() : Promise.resolve(null) },
   })
-  if (joined) Object.assign(engineObj, { lobby: joined.lobby, arrival })
+  if (joined) Object.assign(engineObj, { lobby: joined.lobby, arrival, refused: far?.refused })
   // In a lobby: whose server this is in the corner, who is here, what it says, the way out (lobbies.ts).
   if (joined) void import('../../../../../engine/page/lobbies.ts').then((l) => l.inside({ master: MASTER!, hud: over, input: controls, door: joined }))
   Object.assign(engineObj, { kept: ghost })
   // The last thing made in this page, taken out again (page/maker.ts; "undo" on the bar does the same).
   if (makesHere) Object.assign(engineObj, { unmake: () => wishes.rule('', { undo: true }), making: makingSeam })
   // A voice for what people say (#264: being tried, off unless asked for): others' words, not this page's own.
-  if (far && query.has('voices')) { const shown = far.onsaid; far.onsaid = (v) => { shown?.(v); if (v.by !== far.me) getEars()?.spoke(v, query.get('voices')) } }
+  if (far && query.has('voices')) { const shown = far.onsaid; far.onsaid = (v) => { shown?.(v); if (v.by !== far.me) getEars()?.spoke({ ...v, at: others?.where(v.by) ?? v.at }, query.get('voices')) } }
   const recore = createRecore({ ...deps, getWorld: () => world, getMarch: () => march })
   Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
     recore,
@@ -1125,6 +1145,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       read: () => ({ sectors: world.sectorBuild, shadow: workerBuild(deps.getShadow()) }),
     }) })
   }
+  // For filming (#2365): the lens the page draws from while one is set, and what makes a prop out of cells.
+  Object.assign(engineObj, { film, prop: thing })
   // People (#218): which residents a rule of the world has taken off their rounds.
   Object.assign(engineObj, { takenOff })
   // The wand's spells, on a line of their own (#246).
@@ -1149,7 +1171,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     const ownView = me.feet !== null && me.view === 'behind'
     Object.assign(inView.piece, ownView ? { cell: 0 } : beforeEye(v, inView.size, inView.grain))
   }
-  Object.assign(engineObj, { held: { get shown() { return inView && inView.piece.cell > 0 ? { id: inView.id, pos: inView.piece.pos, rot: inView.piece.rot, cell: inView.piece.cell } : null } } })
+  Object.assign(engineObj, { held: { get shown() { return inView && inView.piece.cell > 0 ? { id: inView.id, pos: inView.piece.pos, rot: inView.piece.rot, cell: inView.piece.cell } : null } } satisfies ToolsSurface['held'] })
   // Wire the live Tier 2 simulation hooks into `frame()`, `updateLocalLights()`, and `startSound()`.
   const playHooks: PlayHooks = {
     alive,
@@ -1267,7 +1289,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
    * The windows of the far model the eye sees now, as the eggs' lockers know them (#450, lockers.ts `Key`): for each,
    * its key and style, how many pixels of a picture `size` big its bay covers and how many of them are its glass, the
    * box they lie in (pixels from the top left), and where its glass is (cells: the middle of the points of it). Only
-   * walls with windows, and only windows with at least `least` pixels of glass. For sf/lockers.mjs, which places them.
+   * walls with windows, and only windows with at least `least` pixels of glass. For sf/lockers.ts, which places them.
    */
   const lockerWindows = async (size: [number, number], least = 4) => {
     const v = view(), to = offscreen(gpu, size, 'rgba8unorm'), row = Math.ceil((size[0] * 16) / 256) * 256
@@ -1317,7 +1339,11 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     const middle = (xs: number[]) => [...xs].sort((x, y) => x - y)[xs.length >> 1]
     return { march: middle(alone), withFar: middle(both), withFog: fogged.length ? middle(fogged) : null, size: [canvas.width, canvas.height], ...farModel.stats }
   }
-  Object.assign(engineObj, { fine, fineEdit, fineRest, falling, passes, far: farModel, farIds, lockerWindows, farPasses, pause: (on: boolean) => { setPaused(on) } })
+  Object.assign(engineObj, {
+    fine, fineEdit, fineRest, falling, passes, far: farModel, farIds, lockerWindows, farPasses,
+    ...createLiveRules(deps, () => world, () => march.sun.spoilAll()),
+    pause: (on: boolean) => { setPaused(on) },
+  })
   // (Defined, not assigned: `Object.assign` copies what a getter says once, and this read false for good.)
   Object.defineProperty(engineObj, 'menuPaused', { get: isMenuPaused, enumerable: true, configurable: true })
   // How thick the marine layer is, 0 to 1 (fog.ts): a property, as the hour and the rain are.
@@ -1365,4 +1391,112 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       deps.compat.attach({ wand: staff, falling, far: farModel, wheels: carWheels })
     },
   }
+}
+
+export function createLiveRules(
+  deps: Pick<ToolsApiDeps, 'getInner' | 'getMoverWorker' | 'getTileWorker' | 'getFittings' | 'getNeighborhood' | 'refreshLandmarkLamps' | 'resetTaa'>,
+  getWorld: () => World, spoilSun: () => void,
+) {
+  const { getMoverWorker, getTileWorker, getFittings, refreshLandmarkLamps, resetTaa } = deps
+  let baseRulesBytes: Uint8Array<ArrayBuffer> | null = null
+  let activeHouseTuning: HouseTuning = { ...HOUSE_TUNING_DEFAULTS }
+  const getRulesBytes = async (): Promise<Uint8Array<ArrayBuffer> | null> => {
+    if (!baseRulesBytes) {
+      const loaded = await streamedRules()
+      // A live reload may already have installed newer bytes while we waited.
+      if (loaded && !baseRulesBytes) {
+        const raw = new Uint8Array(loaded)
+        baseRulesBytes = stripTrailingHtun(raw)
+        activeHouseTuning = readHouseTuning(raw)
+      }
+    }
+    return baseRulesBytes?.slice() ?? null
+  }
+  /** Reload a complete place rules pack across the main core, workers, fittings, lamps and sun maps. */
+  const reloadRules = async (
+    source: string | ArrayBuffer | Uint8Array,
+    opts?: { wait?: boolean; timeoutMs?: number; preserveTuning?: boolean },
+  ): Promise<{ ok: boolean; houses: number; bytes: number; ms: number; settled: boolean }> => {
+    const t0 = performance.now()
+    let incoming: Uint8Array<ArrayBuffer>
+    if (typeof source === 'string') {
+      const res = await fetch(source, { cache: 'no-store' })
+      if (!res.ok) throw new Error(`reloadRules: fetch ${source} returned HTTP ${res.status}`)
+      incoming = new Uint8Array(await res.arrayBuffer())
+    } else if (source instanceof Uint8Array) {
+      const copy = new Uint8Array(new ArrayBuffer(source.byteLength))
+      copy.set(source)
+      incoming = copy
+    } else {
+      incoming = new Uint8Array(source.slice(0))
+    }
+    const bare = stripTrailingHtun(incoming)
+    const bytes = (opts?.preserveTuning !== false && !hasTrailingHtun(incoming) && !isDefaultHouseTuning(activeHouseTuning))
+      ? attachHouseTuning(bare, activeHouseTuning)
+      : incoming
+    // Before the main core, the cache or any worker has them. The cache already holds a bound release's own.
+    const bound = ownRules(bytes), own = bound && await bound
+    const inner = deps.getInner()
+    if (!inner.bay_room || !inner.world_rules_load) throw new Error('reloadRules: core does not export bay_room/world_rules_load')
+    const at = inner.bay_room(bytes.byteLength)
+    if (!at) throw new Error('reloadRules: bay_room allocation failed')
+    wasmView(Uint8Array, inner.memory, at, bytes.byteLength).set(bytes)
+    const rc = inner.world_rules_load()
+    if (rc < 0) throw new Error(`reloadRules: core rejected rules pack (code ${rc})`)
+    // A rejected pack must never become the base of a later tuning change.
+    baseRulesBytes = bare
+    activeHouseTuning = readHouseTuning(bytes)
+    if (!own) setRulesPack(bytes.buffer.slice(0))
+    getWorld().reloadRules(bytes)
+    const tileWorker = getTileWorker?.() ?? null
+    if (tileWorker) {
+      const copy = bytes.slice()
+      tileWorker.postMessage({ rules: copy.buffer }, [copy.buffer])
+    }
+    getFittings?.()?.reset()
+    const moverW = getMoverWorker?.() ?? null
+    if (moverW) {
+      const copy = bytes.slice()
+      moverW.postMessage({ rules: copy.buffer }, [copy.buffer])
+    }
+    deps.getNeighborhood?.()?.refreshHouseLots(inner)
+    refreshLandmarkLamps?.()
+    spoilSun()
+    resetTaa()
+    let houses = 0
+    if (inner.whole_house_count) houses = inner.whole_house_count()
+    else while (!Number.isNaN(inner.whole_house(houses, 0))) houses++
+    let settled = false
+    if (opts?.wait) {
+      const deadline = performance.now() + Math.max(500, opts.timeoutMs ?? 10_000)
+      let frames = 0
+      while (performance.now() < deadline) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+        frames++
+        if (frames >= 2 && getWorld().rulesSettled()) { settled = true; break }
+      }
+      if (settled) {
+        spoilSun()
+        resetTaa()
+        await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      }
+    }
+    return { ok: true, houses, bytes: bytes.byteLength, ms: Math.round(performance.now() - t0), settled }
+  }
+  const getHouseTuning = (): HouseTuning => ({ ...activeHouseTuning })
+  const setHouseTuning = async (
+    patch: Partial<HouseTuning>,
+    opts?: { wait?: boolean; timeoutMs?: number },
+  ): Promise<{ ok: boolean; tuning: HouseTuning; houses: number; bytes: number; ms: number; settled: boolean }> => {
+    const base = await getRulesBytes()
+    if (!base) throw new Error('setHouseTuning: no streamed place rules pack is loaded')
+    const tuning = clampHouseTuning(patch, activeHouseTuning)
+    const packed = attachHouseTuning(base, tuning)
+    const res = await reloadRules(packed, { ...opts, preserveTuning: false })
+    return { ...res, tuning: { ...activeHouseTuning } }
+  }
+  const resetHouseTuning = async (opts?: { wait?: boolean; timeoutMs?: number }) => {
+    return setHouseTuning(HOUSE_TUNING_DEFAULTS, opts)
+  }
+  return { reloadRules, getRulesBytes, setHouseTuning, getHouseTuning, resetHouseTuning }
 }

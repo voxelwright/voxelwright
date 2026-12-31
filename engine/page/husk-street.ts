@@ -20,6 +20,7 @@ import type { CarReflBody } from './car-reflections.ts'
 import type { Wheels } from './wheels.ts'
 import type { VehicleLampAt } from './lights.ts'
 import type { Piece } from './pieces.ts'
+import type { GhostDraw } from './ghost-look.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { FAR, NEAR } from '../probe/gpu.ts'
 import { createSculptedCarRuntime, type SculptedLodControls, type SculptedStreamStats } from './sculpted-car-runtime.ts'
@@ -64,6 +65,20 @@ export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'for
   sceneColorUvClamp?: readonly [number, number] | null
   /** Optional explicit frame delta time in seconds (deterministic tests/replays; falls back to wall-clock). */
   frameDtSec?: number
+  /** Optional voxel sky line-of-sight query (`core.world_los`) for per-car & envProbe sky/horizon cover IBL occlusion. */
+  skyLos?: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => number | boolean
+  /** Active envProbe world origin in 10 cm cells so cars near the probe are never darkened twice. */
+  probePos?: readonly [number, number, number] | null
+  /** Anchored car bounding size in 10 cm cells matching `probePos` so probe & car share exact ray origin height. */
+  probeSize?: readonly [number, number, number] | null
+  /** Anchored car COM offset in 10 cm cells matching `probePos` so probe & car share exact ray origin height. */
+  probeOff?: readonly [number, number, number] | null
+  /** True when the envProbe itself snapped (cameraCut or >60 m jump) so probe sky cover snaps in sync. */
+  probeCut?: boolean
+  /** World edit sequence for invalidating cached parked-car sky cover samples. */
+  worldEditSeq?: number
+  /** Bay terrain pack load epoch (`core.bay_road_epoch()`) for invalidating cached parked-car sky cover samples. */
+  worldRoadEpoch?: number
 }
 
 export interface HuskLoadResult {
@@ -80,8 +95,10 @@ export interface HuskLoadResult {
 export interface HuskStreet extends HuskStreetPass {
   /** Loads the first model from one URL (backwards-compatible single-model API). */
   load(url: string): Promise<HuskLoadResult>
-  /** Loads a named model from the first succeeding candidate URL (e.g. `.phone.bin` then `.bin`). */
-  loadModel(name: string, urls: string | readonly string[]): Promise<HuskLoadResult>
+  /** Loads a named model from the first succeeding candidate URL (e.g. `.phone.bin` then `.bin`). `onDecoded` runs as its upload starts. */
+  loadModel(name: string, urls: string | readonly string[], onDecoded?: () => void): Promise<HuskLoadResult>
+  /** Fetches and decodes one car while another uploads; null lets it go (#2269). */
+  readAhead(name: string | null): void
   /** True when `name` (a sculpted car) is on the GPU. Pass `allLevels` for a close-up preview. */
   hasFullPackReady(name: string, allLevels?: boolean): boolean
   /** True when `name` is a configured mesh car slot in this session (#1645). */
@@ -90,6 +107,8 @@ export interface HuskStreet extends HuskStreetPass {
   setPriorityModels(names: readonly string[]): void
   /** Residency eviction hook: sculpted cars are never demoted, so it returns false (#1612, #2239). */
   demoteToLod2(name: string): boolean
+  /** Evicts a far sculpted car's GPU tiers when residency sheds models over cap (#2509). */
+  evictModel(name: string): boolean
   /** Resolves once every level of every loaded model is on the GPU. */
   whenReady(): Promise<void>
   /** Resolves once every level of one named model is on the GPU. */
@@ -98,7 +117,11 @@ export interface HuskStreet extends HuskStreetPass {
   warm(format: GPUTextureFormat): Promise<void>
   prepare(input: HuskStreetInput): boolean
   record(pass: GPURenderPassEncoder): void
-  recordGlass(pass: GPURenderPassEncoder): void
+  /** Adds the cars of people in passive mode, which `record` leaves out: ghost-look.ts `drawGhosts`. */
+  ghosts(out: GhostDraw[]): void
+  recordGlass(pass: GPURenderPassEncoder, withReactive?: boolean): void
+  /** True when the 3-target sculpted glass velocity+reactive pipeline is ready for TAA reactive output. */
+  glassReactiveReady?(): boolean
   recordAux(pass: GPURenderPassEncoder): void
   /** Queues LOD2 (Cascade 0) and LOD3 (Cascade 1) instanced directional shadow casters for all meshed cars (#1141). */
   castShadows(shadows: DynamicShadows): boolean
@@ -178,6 +201,8 @@ export function createHuskStreet(
     sculptedQuery?: Pick<URLSearchParams, 'get' | 'has'> | null
     shippedSculpted?: readonly ShippedSculptedPackage[]
     vlodEvictHoldSec?: number
+    /** True while the opaque loader hides the world: model uploads are not spread over frames then (sliced-upload.ts). */
+    unseen?: () => boolean
   } = {},
 ): HuskStreet {
   const gpu = createHuskGpu(device)
@@ -253,6 +278,23 @@ export function createHuskStreet(
     cachedNames = models.filter((m) => m.loaded !== null).map((m) => m.name)
   }
   let active: { world: GPUBindGroup } | null = null
+  const resolvedProbeScratch: {
+    texture: GPUTextureView
+    sampler: GPUSampler
+    weight?: number
+    maxMip: number
+    exposureScale?: number
+    softboxGain?: number
+    skyCover?: number
+  } = {
+    texture: null as unknown as GPUTextureView,
+    sampler: null as unknown as GPUSampler,
+    weight: 1,
+    maxMip: 0,
+    exposureScale: 1,
+    softboxGain: 1,
+    skyCover: 0,
+  }
   const resolvedWorldScratch: HuskWorld = {
     globals: null as unknown as GPUBuffer,
     sunMap: null as unknown as GPUTextureView,
@@ -284,6 +326,7 @@ export function createHuskStreet(
       shipped: opts.shippedSculpted ?? (opts.shippedSculpts as readonly ShippedSculptedPackage[] | undefined),
       shippedSculpts: shippedList,
       vlodEvictHoldSec: opts.vlodEvictHoldSec,
+      unseen: opts.unseen,
       maxL0: variant === 'phone' ? 0 : undefined,
       baseHref: typeof location !== 'undefined' && typeof location.href === 'string' ? location.href : undefined,
     })
@@ -503,8 +546,22 @@ export function createHuskStreet(
     velocity = input.writeVelocity
     const worldIn = input.world
     let worldBound = worldIn
+    const probeSkyCover = worldIn.envProbe && input.probePos && sculpted
+      ? sculpted.evaluateProbeSkyCover(
+        input.probePos,
+        input.skyLos,
+        frameDtSec,
+        Boolean(input.probeCut ?? input.cameraCut),
+        input.worldEditSeq ?? 0,
+        input.worldRoadEpoch ?? 0,
+        input.probeSize,
+        input.probeOff,
+      )
+      : worldIn.envProbe?.skyCover
+    const needsProbeCover = Boolean(worldIn.envProbe && probeSkyCover !== worldIn.envProbe.skyCover)
     if (
-      (worldIn.sceneColorTex === undefined && input.sceneColorTex !== undefined)
+      needsProbeCover
+      || (worldIn.sceneColorTex === undefined && input.sceneColorTex !== undefined)
       || (worldIn.sceneColorSampler === undefined && input.sceneColorSampler !== undefined)
       || (worldIn.sceneColorEnabled === undefined && input.sceneColorEnabled !== undefined)
       || (worldIn.sceneColorUvScale === undefined && input.sceneColorUvScale !== undefined)
@@ -513,7 +570,18 @@ export function createHuskStreet(
       resolvedWorldScratch.globals = worldIn.globals
       resolvedWorldScratch.sunMap = worldIn.sunMap
       resolvedWorldScratch.localLights = worldIn.localLights
-      resolvedWorldScratch.envProbe = worldIn.envProbe
+      if (worldIn.envProbe && needsProbeCover) {
+        resolvedProbeScratch.texture = worldIn.envProbe.texture
+        resolvedProbeScratch.sampler = worldIn.envProbe.sampler
+        resolvedProbeScratch.weight = worldIn.envProbe.weight
+        resolvedProbeScratch.maxMip = worldIn.envProbe.maxMip
+        resolvedProbeScratch.exposureScale = worldIn.envProbe.exposureScale
+        resolvedProbeScratch.softboxGain = worldIn.envProbe.softboxGain
+        resolvedProbeScratch.skyCover = probeSkyCover
+        resolvedWorldScratch.envProbe = resolvedProbeScratch
+      } else {
+        resolvedWorldScratch.envProbe = worldIn.envProbe
+      }
       resolvedWorldScratch.skySh = worldIn.skySh
       resolvedWorldScratch.sceneColorTex = worldIn.sceneColorTex ?? input.sceneColorTex ?? null
       resolvedWorldScratch.sceneColorSampler = worldIn.sceneColorSampler ?? input.sceneColorSampler ?? null
@@ -554,12 +622,12 @@ export function createHuskStreet(
     return true
   }
 
-  async function loadModel(modelName: string, _urls?: string | readonly string[]): Promise<HuskLoadResult> {
+  async function loadModel(modelName: string, _urls?: string | readonly string[], onDecoded?: () => void): Promise<HuskLoadResult> {
     const slot = byName.get(modelName) ?? makeSlot(modelName)
     slot.loadError = null
     if (sculpted?.handles(modelName)) {
       try {
-        const asset = await sculpted.loadModel(modelName)
+        const asset = await sculpted.loadModel(modelName, onDecoded)
         if (unloaded) {
           const error = new Error(`sculpted car ${modelName} arrived after its street was unloaded`)
           error.name = 'AbortError'
@@ -621,9 +689,27 @@ export function createHuskStreet(
     return false
   }
 
-  /** Sculpted cars stay resident for the street's lifetime (their own tiers stream), so the residency hook never demotes one. */
+  /** Sculpted cars are never demoted to the retired HSK1 LOD2 fleet; use `evictModel` when residency evicts a far model. */
   function demoteToLod2(_modelName: string): boolean {
     return false
+  }
+
+  /** Frees GPU geometry and textures for a far sculpted car evicted by `husk-residency` (#2509). */
+  function evictModel(modelName: string): boolean {
+    const m = byName.get(modelName)
+    if (!m) return false
+    if (sculpted?.handles(modelName)) {
+      const evicted = sculpted.evictModel(modelName)
+      m.loaded = null
+      m.gpuBytes = 0
+      m.shown.length = 0
+      m.activeCars.length = 0
+      m.planned.length = 0
+      m.levelOf.clear()
+      m.lampAt = null
+      return evicted
+    }
+    return demoteToLod2(modelName)
   }
 
   function unload() {
@@ -664,6 +750,7 @@ export function createHuskStreet(
       return byName.get(name)?.loadError ?? null
     },
     demoteToLod2,
+    evictModel,
     get hasVisible() { return totalVisible > 0 },
     get hasGlass() { return hasGlassNow },
     ownsPiece(piece) { return hidden.has(piece) },
@@ -740,6 +827,7 @@ export function createHuskStreet(
       return loadModel(target, url)
     },
     loadModel,
+    readAhead: (name) => { sculpted?.readAhead(name) },
     // Sculpted tiers upload inside `loadModel` and stream on their own, so a loaded model is ready.
     whenReady: () => Promise.resolve(),
     whenModelReady: () => Promise.resolve(),
@@ -756,9 +844,13 @@ export function createHuskStreet(
       if (!active) return
       sculpted?.draw(pass, 'solid')
     },
-    recordGlass(pass) {
+    ghosts(out) { if (active) sculpted?.ghosts(out) },
+    recordGlass(pass, withReactive = false) {
       if (!active) return
-      sculpted?.draw(pass, 'glass')
+      sculpted?.draw(pass, 'glass', withReactive)
+    },
+    glassReactiveReady() {
+      return Boolean(active && sculpted?.glassReactiveReady())
     },
     recordAux(pass) {
       if (!active) return
@@ -838,11 +930,12 @@ export function createHuskStreet(
     exhaustTipsFor: (modelName) => huskExhaustTips(byName.get(modelName)?.loaded?.header.exhaustTips),
     driverDoorFor(name, size, side = 'fl') {
       const model = byName.get(name)?.loaded
-      const door = side === 'fl' ? model?.driverDoor : model?.passengerDoor
+      const door = side === 'fl' ? model?.driverDoor : side === 'fr' ? model?.passengerDoor : side === 'rl' ? model?.rearLeftDoor : model?.rearRightDoor
       if (!door) return undefined
       const [x, y, z] = door.hinge
       return { ...door, hinge: [size[0] / 2 + x, y, size[2] / 2 + z] }
     },
+    seatPlacesFor: (modelName, size) => sculpted?.seatPlacesFor(modelName, size),
     wheelIdOf: (modelName) => byName.get(modelName)?.loaded?.header.wheelId ?? undefined,
     ownsWheel: (wheelId) => Boolean(sculpted?.ownsWheel(wheelId)),
     driverCabinFor: (modelName, size, baseCabin) => sculpted?.driverCabinFor(modelName, size, baseCabin),

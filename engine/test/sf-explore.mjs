@@ -1,4 +1,4 @@
-// The way into the SF realm, checked (#450, #429, #23, page/entry.ts): the folder `node sf/build.mjs` writes, served
+// The way into the SF realm, checked (#450, #429, #23, page/entry.ts): the folder `node sf/build.ts` writes, served
 // as plain files and held in a frame by a host page, as the site holds it. Chrome with WebGPU; one GPU is shared, so a
 // failed run is worth one more before it is believed.
 //
@@ -31,7 +31,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { TOWERS } from './sf-towers.mjs'
 
 const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'explore', 'check')), mbit = Number(arg('mbit', '25'))
@@ -39,7 +39,7 @@ const round = (n, to = 1) => Math.round(n * 10 ** to) / 10 ** to
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })
@@ -212,6 +212,8 @@ const thereAndBack = async (options, phone) => {
   const panelKey = async () => {
     const fold = await realm.evaluate(() => { const r = document.querySelector('#realm .fold').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })
     await press(...fold); await page.waitForTimeout(500)
+    // (An entry of Experimental settings, #2436: switched on as a player would have it.)
+    await realm.evaluate(() => { const i = document.querySelector('#realm input.acc-experimental-settings'); if (!i.checked) i.click() })
     const home = await realm.evaluate(() => { const b = document.querySelector('#realm .home'), r = b?.getBoundingClientRect(); return b && b.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? { at: [r.x + r.width / 2, r.y + r.height / 2], size: [Math.round(r.width), Math.round(r.height)], words: b.textContent.trim() } : null })
     await page.screenshot({ path: join(shots, `back-panel-${size}.png`) })
     if (home) await press(...home.at)
@@ -458,7 +460,7 @@ try {
   check(landed && down.y < streetY + 600, `it lands and the canopy is gone (${round(down.y / 10)} m, on its feet: ${!down.aloft})`)
   await page.keyboard.press('KeyB')
   await page.waitForTimeout(400)
-  check(!(await realm.evaluate(() => globalThis.engine.me.on)), 'B flies: the body is taken up')
+  check(await realm.evaluate(() => globalThis.engine.me.on && !globalThis.engine.me.jet.on && !globalThis.engine.me.aloft), 'B lifts nobody who has not found the jetpack')
   await first.context.close()
 
   // ── The host's word ──

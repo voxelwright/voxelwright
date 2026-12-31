@@ -1,5 +1,7 @@
 use super::*;
 
+pub mod wrecker;
+
 /// How far back towards the car the way someone jumps is looked along (cells): past the widest gap to its flank.
 const BAIL_PATH: f32 = 12.0;
 /// What they clear on the way out (cells): a kerb, not a rail.
@@ -16,6 +18,7 @@ impl Bodies {
     /// Sector gathering and region allocation are deferred until the job reaches the front of `support_jobs`,
     /// so enqueuing is O(1) and does not stall the caller or multiply resident Wasm memory (#259, #332).
     pub fn enqueue_support_job(&mut self, low: [i32; 3], size: [usize; 3], shove: Option<([i32; 3], i32)>) {
+        let _cause = anomalies::scope_explicit();
         let mut job = crate::support::SupportJob::new_deferred(
             low,
             size,
@@ -24,7 +27,7 @@ impl Bodies {
             self.ground.edit_gen,
         );
         job.set_phone(self.tier == Tier::Phone);
-        self.support_jobs.push(job);
+        self.queue_support(job);
     }
 
     pub(crate) fn wake_joint_bodies(&mut self, joint_ids: &[u32]) {
@@ -706,7 +709,7 @@ impl Bodies {
 
         for (idx, b) in self.list.iter().enumerate() {
             // Not a person's own body, nor whoever it stands for: they are not cut as cells are (#332).
-            if b.live.as_ref().is_some_and(|l| l.ghost || l.figure) || b.count == 0 {
+            if b.live.as_ref().is_some_and(|l| l.ghost || l.figure) || b.spared() || b.count == 0 {
                 continue;
             }
             let half = [b.size[0] as f32 * 0.5, b.size[1] as f32 * 0.5, b.size[2] as f32 * 0.5];

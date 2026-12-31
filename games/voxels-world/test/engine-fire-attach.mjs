@@ -14,6 +14,8 @@
 //      stays within its site cap.
 //   7. The real `puffs()` particles of a burning car at 10 and 20 m/s, turning and stopping dead, read back from the
 //      instance buffer the GPU draws: nothing that glows is ever left behind on the street, while cold smoke trails.
+//   8. A struck car's steam clears before it reaches the camera behind it, stands whole over the bonnet, and settles
+//      to a wisp some seconds after the hit (#2504).
 //
 //   node games/voxels-world/test/engine-fire-attach.mjs
 import assert from 'node:assert/strict'
@@ -28,6 +30,7 @@ import {
 } from '../../../engine/page/crash-field.ts'
 import { createLivingWiring } from '../places/sf/main/living-wiring.ts'
 import { puffs } from '../../../engine/page/puffs.ts'
+import { createSteam } from '../../../kits/vehicles/living/steam.ts'
 import { resolveEngineOut, resolveEngineVent } from '../../../engine/page/vent-face.ts'
 
 const failures = []
@@ -724,6 +727,55 @@ function wiringDeps() {
       }
     }
     check(glowing > 0 && worst < ENVELOPE, `rewinding relights nothing behind the car (worst ${(worst / CELLS).toFixed(2)} m over ${glowing} glowing)`)
+  }
+
+  // 9i. The camera follows 6 m behind a struck car, 2.5 m up, looking over it down the road. How much of the picture can the
+  // driver not see through the steam? Every drawn puff is laid over a grid of sight lines, as the pixels lay it.
+  {
+    const veiled = (all, eye) => {
+      let hidden = 0, rays = 0
+      for (let sx = -0.95; sx < 1; sx += 0.1) {
+        for (let sy = -0.95; sy < 1; sy += 0.1) {
+          const across = sx * 0.7 * 16 / 9, up = sy * 0.7
+          let through = 1
+          for (const p of all) {
+            const ahead = p.at[0] - eye[0]
+            if (ahead <= 0.1) continue
+            const r = Math.hypot(p.at[2] - eye[2] - across * ahead, p.at[1] - eye[1] - up * ahead) / p.radius
+            if (r < 1) through *= 1 - p.cover * (1 - r) ** 1.22
+          }
+          rays++
+          if (through < 0.5) hidden++
+        }
+      }
+      return hidden / rays
+    }
+    const drive = async (speed) => {
+      const { smoke, particles } = await realPuffs()
+      const dt = 1 / 60
+      let worst = 0, overBonnet = 0
+      for (let step = 0; step < 240; step++) {
+        const x = 5000 + speed * CELLS * step * dt, vent = [x, 408, 6000], eye = [x - 80, 425, 6000]
+        smoke.engine(vent, 0.45, dt, [1, 0, 0])
+        smoke.step(dt)
+        if (step < 90) continue
+        const all = particles(eye)
+        worst = Math.max(worst, veiled(all, eye))
+        overBonnet = Math.max(overBonnet, ...all.filter((p) => flat(p.at, vent) < 10).map((p) => p.cover))
+      }
+      return { worst, overBonnet }
+    }
+    for (const speed of [0, 3, 8, 15]) {
+      const { worst, overBonnet } = await drive(speed)
+      check(worst < 0.1, `${speed} m/s: a struck car's steam hides ${(worst * 100).toFixed(0)}% of the driver's picture at worst (limit 10%)`)
+      check(overBonnet > 0.7, `${speed} m/s: it still stands whole over the bonnet (cover ${overBonnet.toFixed(2)})`)
+    }
+    const steam = createSteam(), car = {}, at = (t, level = 0.4) => steam(car, level, t)
+    const early = at(0), after = []
+    for (let t = 0.5; t <= 10; t += 0.5) after.push(at(t))
+    check(early === 1 && after[3] === 1 && after.at(-1) > 0.05 && after.at(-1) < 0.25, `steam blows for 2 s after a hit and is a wisp at 10 s (${after.at(-1).toFixed(2)} of full)`)
+    check(at(10.5, 0.5) === 1, 'a new hit lets it off again')
+    check(steam(car, 0.7, 11) === 1, 'an engine that smokes or burns is not thinned')
   }
 
   Math.random = realRandom

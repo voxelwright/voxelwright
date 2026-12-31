@@ -1,5 +1,5 @@
-// A release or bay file read from its stored Brotli copy (#1113). sf/build.mjs writes a quality-11 `<file>.br` beside
-// each file under releases/ and bay/ that Brotli makes smaller. The plain address runs the Worker (deploy/worker.mjs),
+// A release or bay file read from its stored Brotli copy (#1113). sf/build.ts writes a quality-11 `<file>.br` beside
+// each file under releases/ and bay/ that Brotli makes smaller. The plain address runs the Worker (deploy/worker.ts),
 // which sends that copy with `Content-Encoding: br`: one billed request per file, about 220 for a new visit. The `.br`
 // address itself is a static asset (deploy/cloudflare.config.ts leaves it out of runWorkerFirst), free and unlimited,
 // but sent as plain bytes. This asks for the `.br` and decodes it: in a stream where the browser decodes Brotli itself
@@ -8,6 +8,7 @@
 // release built without copies), will not decode, or the decoder will not load, it asks the plain address as before.
 import { sha256, tileStore } from './tile-store.ts'
 import { decodeBrotli, NOT_BROTLI } from './brotli.ts'
+import { releaseBuffer } from './wasm.ts'
 
 const FORMAT = 'brotli' as CompressionFormat
 
@@ -17,12 +18,12 @@ export const decodesBrotli = (() => {
 })()
 
 /** How this context decodes: in a stream, with the wasm decoder, or not at all (the plain address every time). */
-// The landing on zahynailo.dev reads its copies the same way (#2288, sf/landing.mjs): its workers are the realm's.
+// The landing on zahynailo.dev reads its copies the same way (#2288, sf/landing.ts): its workers are the realm's.
 let decoder: 'stream' | 'wasm' | 'none' = decodesBrotli ? 'stream' : typeof WebAssembly === 'object' ? 'wasm' : 'none'
 /** For the checks: decode with the wasm decoder even where a stream would do. */
 export const useWasmDecoder = () => { decoder = 'wasm' }
 
-/** Files under these folders have stored copies (sf/build.mjs `--br-only releases/,bay/`). */
+/** Files under these folders have stored copies (sf/build.ts `--br-only releases/,bay/`). */
 const STORED = /\/(?:releases|bay)\//
 
 // A host with no copies at all (the page server) answers 404 to every `.br` and 200 to the plain address: after a few
@@ -40,42 +41,95 @@ const typeOf = (path: string) => TYPES[path.slice(path.lastIndexOf('.'))] ?? 'ap
 /** What `stored` does, for the checks and sf-live: files decoded here, and plain asks. */
 export const storedTally = { decoded: 0, plain: 0 }
 
+/** Already-verified decoded bodies attached to `fetchStored` responses so `fetchTile` skips a second 3 MB `arrayBuffer()` copy and SHA-256 (#2855). */
+const verifiedStoredBodies = new WeakMap<Response, { body: ArrayBuffer; sha256: string }>()
+
+/** Claims the pre-verified `ArrayBuffer` attached to a `fetchStored` response when its hash matches `expectedHash`. */
+export function takeVerifiedStoredBody(response: Response, expectedHash: string): ArrayBuffer | null {
+  const entry = verifiedStoredBodies.get(response)
+  if (!entry || entry.sha256 !== expectedHash) return null
+  verifiedStoredBodies.delete(response)
+  return entry.body
+}
+
 /**
  * Fetches a release or bay file, from its stored Brotli copy when this context can decode it. Answers as `fetch` would
  * for the plain address: the decoded bytes, the copy's status and caching headers, and no Content-Length (the copy's
  * is the compressed length). A copy that is not there, will not decode, or fails to come falls back to the plain address.
+ * `came` is told of every piece that comes over the wire (page/bay/requests.ts `readSteady`).
  */
-export async function fetchStored(url: string | URL, init?: RequestInit, hash?: string): Promise<Response> {
+export async function fetchStored(url: string | URL, init?: RequestInit, hash?: string, came?: () => void): Promise<Response> {
   if (hash && tileStore.enabled) {
     const hit = await readStored(hash)
-    if (hit) return new Response(hit)
+    if (hit) {
+      const res = new Response(hit)
+      verifiedStoredBodies.set(res, { body: hit, sha256: hash })
+      return res
+    }
     let wire: ArrayBuffer | undefined
-    const response = await fetchWire(url, init, bytes => { wire = bytes.byteLength ? bytes : undefined })
+    const response = await fetchWire(url, init, bytes => { wire = bytes.byteLength ? bytes : undefined }, undefined, came)
     if (!response.ok) return response
     const body = await response.arrayBuffer()
-    if (await sha256(body) !== hash) throw new Error('release object sha256 mismatch')
+    if (await sha256(body) !== hash) {
+      releaseBuffer(body)
+      if (wire) releaseBuffer(wire)
+      throw new Error('release object sha256 mismatch')
+    }
     void saveStored(hash, body, wire)
-    return new Response(body, { headers: response.headers })
+    if (wire) releaseBuffer(wire)
+    const res = new Response(body, { headers: response.headers })
+    verifiedStoredBodies.set(res, { body, sha256: hash })
+    return res
   }
-  return fetchWire(url, init)
+  return fetchWire(url, init, undefined, undefined, came)
+}
+
+/** A release file by its address, with its content hash where it has one. */
+export interface StoredFile { readonly url: string; readonly priority?: RequestPriority; readonly hash?: string }
+
+/** All of a release file's bytes. Null where the host does not have it. */
+export async function readStoredFile({ url, priority, hash }: StoredFile): Promise<ArrayBuffer | null> {
+  const answer = await fetchStored(url, { priority }, hash)
+  return answer.ok ? answer.arrayBuffer() : null
 }
 
 // The key authenticates the decoded bytes. A damaged copy always falls through to a fresh request.
 export async function readStored(hash: string): Promise<ArrayBuffer | null> {
   const data = await tileStore.read(hash, 'wire')
   if (!data) return null
+  let decoded: ArrayBuffer | null = null
   try {
-    const bytes = data.slice(1)
-    const decoded = new Uint8Array(data)[0] === 0 ? bytes : decoder === 'stream'
-      ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream(FORMAT))).arrayBuffer()
-      : await decodeBrotli(bytes)
-    return await sha256(decoded) === hash ? decoded : null
+    const plain = new Uint8Array(data)[0] === 0
+    if (plain) {
+      decoded = data.slice(1)
+    } else if (decoder === 'stream') {
+      decoded = await new Response(new Blob([new Uint8Array(data, 1)]).stream().pipeThrough(new DecompressionStream(FORMAT))).arrayBuffer()
+    } else {
+      const sliced = data.slice(1)
+      try { decoded = await decodeBrotli(sliced) } finally { releaseBuffer(sliced) }
+    }
+    if (await sha256(decoded) === hash) {
+      const ok = decoded
+      decoded = null
+      return ok
+    }
+    return null
   } catch { return null }
+  finally {
+    if (decoded) releaseBuffer(decoded)
+    releaseBuffer(data)
+  }
 }
 
 const wireCopy = (body: ArrayBuffer, wire?: ArrayBuffer) => new Blob([new Uint8Array([wire ? 1 : 0]), wire ?? body])
 export function saveStored(hash: string, body: ArrayBuffer, wire?: ArrayBuffer) {
+  const bytes = 1 + (wire ?? body).byteLength
+  if (!tileStore.canQueue(bytes)) return Promise.resolve(false)
   return tileStore.put(hash, 'wire', wireCopy(body, wire))
+}
+export function saveStoredBlob(hash: string, data: Blob) {
+  if (!tileStore.canQueue(data.size)) return Promise.resolve(false)
+  return tileStore.put(hash, 'wire', data)
 }
 
 /**
@@ -92,7 +146,15 @@ export async function fetchWireCopy(url: string | URL, hash: string, init?: Requ
   return { data: wireCopy(body, wire), wire: (wire ?? body).byteLength }
 }
 
-async function fetchWire(url: string | URL, init?: RequestInit, capture?: (bytes: ArrayBuffer) => void, staged?: Cache): Promise<Response> {
+/** The same answer, telling `came` of its headers and of each piece of its body. */
+function telling(answer: Response, came: () => void): Response {
+  came()
+  if (!answer.body) return answer
+  const told = new TransformStream<Uint8Array, Uint8Array>({ transform(piece, out) { came(); out.enqueue(piece) } })
+  return new Response(answer.body.pipeThrough(told), { status: answer.status, statusText: answer.statusText, headers: answer.headers })
+}
+
+async function fetchWire(url: string | URL, init?: RequestInit, capture?: (bytes: ArrayBuffer) => void, staged?: Cache, came?: () => void): Promise<Response> {
   const read = async (at: URL) => {
     if (staged) {
       const hit = await staged.match(at.href).catch(() => undefined)
@@ -101,7 +163,8 @@ async function fetchWire(url: string | URL, init?: RequestInit, capture?: (bytes
         return hit
       }
     }
-    return fetch(at, init)
+    const answer = await fetch(at, init)
+    return came && answer.ok ? telling(answer, came) : answer
   }
   const href = String(url)
   const at = new URL(href, typeof location !== 'undefined' ? location.href : undefined)

@@ -65,7 +65,7 @@ recovers in-place from `device.lost` without reloading the page (`?gpuRecover=0`
 
 ## Light scale and colour
 
-- No physical units and no auto-exposure: `glow.ts` `DAY_EXPOSURE = 1.08`, `NIGHT_EXPOSURE = 0.70`. The scale of
+- No physical units and no auto-exposure: `glow.ts` `DAY_EXPOSURE = 1.0`, `NIGHT_EXPOSURE = 0.65`. The scale of
   light is spread over files: the march's direct sun `× 3.6` (`shadePbrAo`), the sky LUTs' `sunIlluminance` 20 and
   their own `skyExposure` (`DEFAULT_SKY_EXPOSURE = 1.12` and decoupled `visibleSkyGain`, `reflectedSkyGain`, `skyShGain`, `aerialGain`, `atmoHazeFloor` owned by `style.ts` and re-exported by `march.ts`, #1042), GI's sun `× (7.2 + 4.8 * day)` (under GI, `march.ts` `shadePbrAo` floors ambient at `nightFill + GI_FLOOR` instead of 34 % of outdoor ambient + `ROOM_LIGHT` and scales `envSpec` by `giOpenness`, #407), lamps `3.2` plus `10.5` at
   night, local lights tuned by eye in `lights.ts`.
@@ -87,7 +87,7 @@ recovers in-place from `device.lost` without reloading the page (`?gpuRecover=0`
 ## Time and history
 
 - Jitter (8–64 Halton points via a `createUpscaleJitter` cursor per view in `taa-config.ts`) is applied to
-  the march and to `grass.ts`, `pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`, `catenary-wires.ts`, `under.ts`, `tracks.ts`,
+  the march and to `far.ts` (including `far-cull.ts` and Bay horizon), `grass.ts`, `pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`, `catenary-wires.ts`, `under.ts`, `tracks.ts`,
   `crumbs.ts`, `screens.ts`, and `billows.ts` when `upscaleMode === 'tsr'`.
 - Motion vectors: `march-shade.ts` computes analytic camera + virtual-reflection motion vectors (`hit.t + reflT` when
   `!hasPane` on mirror-dominant glass or smooth wet puddles) into `march.velocityView`, plus `surfaceAux` (`visNormalView` repurposed
@@ -157,7 +157,7 @@ timer read "0.01 to 10 ms for the same work". Measured in headless Chrome WebGPU
 1280×720, 19.9% reflective coverage): compacted split reflections `45.99 ms` vs inline `58.76 ms` (`1.28×` faster),
 matte-only scene `0` tiles / `0` indirect workgroups, parity `mirrorRmse = 0.0033`, `matteRmse = 0.0000`, 2×2 Bayer
 temporal rough GGX `f0→1 RMSE 0.0390 → f10→11 0.0084` (`0.22×`), `0` reallocs across dynamic resolution changes.
-Measured 2026-12-05 by `scripts/frame-ledger.mjs --only march` (#704, Embarcadero chase view, 10 PM, M1 Pro): the
+Measured 2026-12-05 by `scripts/frame-ledger.ts --only march` (#704, Embarcadero chase view, 10 PM, M1 Pro): the
 march costs about 23 ms a rendered megapixel of the frame's 31: shading 15.2 (sun shadow taps 5.1, normals fitted from
 neighbour cells 3.4, autotile and bevels 2.7, road marks 2.1, mirrors 1.5, haze 1.2, the lighting itself 3.8), the
 visibility trace 6.8 (the rays the sparse fill could not answer for are 5.5 of it), the beam 1.4, split reflections

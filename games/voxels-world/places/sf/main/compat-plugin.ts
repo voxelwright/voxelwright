@@ -1,10 +1,34 @@
 // The page's harness global: what checks and scripts read of the running engine (compat-global.ts).
+import { FITTINGS_ON, TREE_MESH_ON } from '../../../../../engine/page/bay.ts'
 import { hud } from '../../../../../engine/page/hud.ts'
 import { input } from '../../../../../engine/page/input.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../engine/page/pace-probe.ts'
 import { getPipelineRegistrySnapshot } from '../../../../../engine/page/pipeline-registry.ts'
 import type { EnginePlugin } from '../../../../../engine/runtime/create-engine.ts'
 import type { GameServices } from './services.ts'
+
+type Pipelines = NonNullable<GameServices['gpu']['pipelines']>
+type StreetTrees = NonNullable<Pipelines['streetTrees']>
+type Fittings = NonNullable<Pipelines['fittings']>
+type GraphStats = ReturnType<NonNullable<Pipelines['march']['renderGraphStats']>> | null
+
+/** The plugin's reports on the page's `engine`: `satisfies` below holds the values to it, and
+ *  scripts/typescript/page-globals.ts gives it to the scripts that run in the page. */
+export interface PluginSurface {
+  readonly renderGraphStats: () => { march: GraphStats; overlay: GraphStats }
+  readonly streetTrees: () => {
+    enabled: boolean
+    store: ReturnType<StreetTrees['stats']> | null
+    view: (NonNullable<Pipelines['streetTreeView']>['stats'] & { triangles: number; inViewTriangles: number }) | null
+    nearCrowns: (maxDistM?: number) => ReturnType<StreetTrees['nearCrowns']>
+  }
+  readonly fittings: () => {
+    enabled: boolean
+    store: ReturnType<Fittings['stats']> | null
+    view: NonNullable<Pipelines['fittingsView']>['stats'] | null
+    nearFittings: (maxDistM?: number) => ReturnType<Fittings['nearFittings']>
+  }
+}
 
 export function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
   return {
@@ -46,9 +70,39 @@ export function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
           overlay: gpuSvc.overlayRenderer?.renderGraphStats?.() ?? gpuSvc.overlayRenderer?.renderGraph?.stats() ?? null,
         }),
         carReflectionsStats: () => gpuSvc.overlayRenderer?.carReflectionsStats?.() ?? null,
+        shadeStats: () => gpuSvc.pipelines?.shade?.stats ?? null,
+        streetTrees: () => {
+          const trees = gpuSvc.pipelines?.streetTrees ?? null
+          const view = gpuSvc.pipelines?.streetTreeView ?? null
+          const cam = camSvc.controller?.view()
+          const aspect = env.canvas.width / Math.max(1, env.canvas.height)
+          return {
+            enabled: TREE_MESH_ON,
+            store: trees?.stats() ?? null,
+            view: view
+              ? {
+                  ...view.stats,
+                  triangles: Math.round(view.stats.vertices / 3),
+                  inViewTriangles: trees && cam ? view.inViewTriangles(cam, trees, aspect) : 0,
+                }
+              : null,
+            nearCrowns: (maxDistM = 60) => (trees && cam ? trees.nearCrowns(cam.eye[0], cam.eye[2], maxDistM * 10) : []),
+          }
+        },
+        fittings: () => {
+          const store = gpuSvc.pipelines?.fittings ?? null
+          const view = gpuSvc.pipelines?.fittingsView ?? null
+          const cam = camSvc.controller?.view()
+          return {
+            enabled: FITTINGS_ON,
+            store: store?.stats() ?? null,
+            view: view ? { ...view.stats } : null,
+            nearFittings: (maxDistM = 80) => (store && cam ? store.nearFittings(cam.eye[0], cam.eye[2], maxDistM * 10) : []),
+          }
+        },
         recoveryCount: () => gpuSvc.deviceLoss?.recoveryCount() ?? 0,
         drawnFrames: () => gpuSvc.frameLoop?.drawnFrames ?? 0,
-      })
+      } satisfies Partial<PluginSurface> & Record<string, unknown>)
     },
     teardown(ctx) {
       ctx.services.compat.detach()

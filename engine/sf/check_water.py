@@ -58,7 +58,7 @@ def ground_faces(blob, x, z):
     head = json.loads(blob[8:8 + length])
     data = np.frombuffer(blob, "u1", offset=8 + length)
     if "delta" in head:
-        codec = Path(__file__).parent / "far" / "codec.mjs"
+        codec = Path(__file__).parent / "far" / "codec.ts"
         data = np.frombuffer(subprocess.check_output(["node", codec], input=blob), "u1")
     elif head.get("grouped"):
         data = data.reshape(20, -1).T.copy()

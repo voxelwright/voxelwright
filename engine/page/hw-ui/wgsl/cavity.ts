@@ -44,7 +44,7 @@ fn shadeRackWell(p: Prim, amb: vec3f) -> Shaded {
   var col = ground * shade;
   if (deep < 3.0) {
     // The walls lean in, so the far one is turned to the lamp and the cut ends in a lit lip.
-    let toLamp = -dot(sdGrad(p.q, p.b, p.r, 0.0), KEY_N_XY);
+    let toLamp = -dot(sdGrad(p.q, p.b, p.r, 0.0), keyXy());
     let wall = mix(ground * mix(0.22, 0.52, pale), mix(ground * mix(1.7, 0.80, pale), vec3f(1.0), 0.012), smoothstep(-0.5, 0.9, toLamp));
     col = mix(col, wall, clamp((1.6 - deep) * p.scale + 0.5, 0.0, 1.0));
     let lip = clamp((0.75 - deep) * p.scale + 0.5, 0.0, 1.0) * smoothstep(0.25, 0.85, toLamp);
@@ -74,8 +74,8 @@ fn shadeCavity(p: Prim, amb: vec3f) -> Shaded {
     // Exact closed-form flat socket floor (n = (0,0,1), ao = 0.62, rough = 0.5 -> sh = 30).
     let floorCol = select(T.plate.rgb * 0.5, T.plate.rgb * 0.59, TRANSLUCENT && T.plate.a > 0.5);
     let kl = keyLevel(amb);
-    let diff = floorCol * (amb * 0.55 + vec3f((0.35 + 0.65 * KEY_N.z) * kl)) * 0.62;
-    let flatSpec = schlick(vec3f(0.04), KEY_H.z) * (32.0 * 0.15915494 * pow(KEY_H.z, 30.0));
+    let diff = floorCol * (amb * 0.55 + vec3f((0.35 + 0.65 * keyN().z) * kl)) * 0.62;
+    let flatSpec = schlick(vec3f(0.04), keyHalf().z) * (32.0 * 0.15915494 * pow(keyHalf().z, 30.0));
     col = diff * 0.96 + (amb * (0.3 * 0.04 * 0.7) + flatSpec * kl) * 0.62;
   } else {
     let g = sdGrad(p.q, p.b, p.r, p.ch);

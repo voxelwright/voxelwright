@@ -5,7 +5,7 @@
 // each change, and none between.
 //
 //   node test/hud-style-reads.mjs
-import { readPlayHud } from './lib/page-source.mjs'
+import { readPlayHud } from './lib/page-source.ts'
 import { readFileSync } from 'node:fs'
 import { cachedLayoutRead, keptRead } from '../page/play-hud.ts'
 
@@ -89,6 +89,16 @@ check(
 check(
   watchIdx > 0 && controlsSrc.slice(watchIdx, toolSyncIdx).includes('if (!panel.hidden) syncPanelControls()') && controlsSrc.includes('if (isOpen) syncPanelControls()') && toolSyncIdx > watchIdx,
   'realm-ui/controls.ts skips hidden Settings DOM/string sync per frame, syncs immediately on open, and keeps external tool radios synced every frame',
+)
+
+// #2855: hud.ts defers periodic notice & chrome layout reads to post-frame macrotasks instead of forcing
+// synchronous style+layout recalculations mid-rAF during bursts of DOM HUD updates.
+const overlayHudSrc = readFileSync(new URL('../page/hud.ts', import.meta.url), 'utf8')
+const frameIdx = overlayHudSrc.indexOf('frame(project, avoid)')
+const frameBody = frameIdx > 0 ? overlayHudSrc.slice(frameIdx) : ''
+check(
+  frameBody.includes('noticeCheckTimer = setTimeout(') && frameBody.includes('chromeCheckTimer = setTimeout('),
+  'hud.ts defers periodic notice and chrome obstacle getBoundingClientRect refreshes to post-frame macrotasks',
 )
 
 console.log(failures.length ? `hud-style-reads: ${failures.length} failed` : 'hud-style-reads: ok')

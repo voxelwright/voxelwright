@@ -23,13 +23,14 @@ export function createModelSlots(
   damageBridge: VehicleDamageBridge,
   createShadowGroup: CarBindings['createShadowGroup'],
 ) {
+  const defaultCap = opts.maxL0 === 0 ? 48 : SCULPTED_MAX_INSTANCES
   const maxInstances = Math.max(
     1,
     Math.min(
       SCULPTED_MAX_INSTANCES,
       typeof opts.maxInstances === 'number' && Number.isFinite(opts.maxInstances)
         ? Math.floor(opts.maxInstances)
-        : SCULPTED_MAX_INSTANCES,
+        : defaultCap,
     ),
   )
   const createPoseBuffer = (label: string, cap: number): GPUBuffer =>
@@ -113,6 +114,7 @@ export function createModelSlots(
       hiStream: createSculptedHiStreamTracker(),
       vlodMode: Boolean(assets.vlodBase),
       hiSeq: 0,
+      baseSeq: 0,
       hiError: null,
       hiPinned: false,
       allowEvict: true,
@@ -148,6 +150,7 @@ export function createModelSlots(
       damagedSettledCount: 0,
       fadingCount: 0,
       damagedFadingCount: 0,
+      ghosts: false,
       casts: 0,
       boundLightBuf: null,
       boundKnobBuf: null,

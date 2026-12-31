@@ -21,9 +21,9 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
-import { decodePng } from '../sf/corridor-shots.mjs'
-import { plain } from '../player/serve.mjs'
+import { mirrorPage } from './lib/mirror.ts'
+import { decodePng } from '../sf/corridor-shots.ts'
+import { plain } from '../player/serve.ts'
 import { nearestColour, PAINT_FAMILIES } from '../page/paint.ts'
 import { defaultCar } from '../page/summon.ts'
 
@@ -36,7 +36,7 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })
@@ -46,7 +46,7 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => {
 const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 
 /** The way into Avenue Body Shop from the K3's start (metres): up South Van Ness in the northbound lane, clear of the cars parked at the kerbs, then a right through the door. */
-import { drive, BAY_ROUTE as ROUTE } from './lib/drive.mjs'
+import { drive, BAY_ROUTE as ROUTE } from './lib/drive.ts'
 /** A curated shade as the card offers it: its name, the cell colour a car wears in it, the `#rrggbb` the save keeps, and its family. */
 const shade = (family, name) => {
   const hex = PAINT_FAMILIES.find((f) => f.id === family).shades.find(([n]) => n === name)[1]
@@ -261,6 +261,8 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   await page.goto(`${site.url}/sf/index.html?delivery=1`)
   await page.waitForFunction(() => globalThis.engine?.garages?.delivery === 'going' && globalThis.engine.alive.riding?.name === 'Richter K3', null, { timeout: 180_000 })
   await page.waitForFunction(() => globalThis.engine.map?.destination, null, { timeout: 30_000 }).catch(() => {})
+  // (A car driven off behind the loading screen can be at the respray card before a phone has warmed its graphics, and the card is then under the cover.)
+  await page.waitForFunction(() => !document.querySelector('#loading')?.checkVisibility({ opacityProperty: true, visibilityProperty: true }), null, { timeout: 120_000 }).catch(() => {})
   await page.waitForTimeout(5000)
   const start = await page.evaluate(() => {
     const e = globalThis.engine, car = e.alive.riding, d = e.alive.damage(car)

@@ -19,7 +19,7 @@
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
 import { packParams } from '../shader/index.ts'
-import { DEFERRED_SURFACE_TIER_PRESETS, deferredSurfaceWgsl, program } from '../shader/surface/build.mjs'
+import { DEFERRED_SURFACE_TIER_PRESETS, deferredSurfaceWgsl, program } from '../shader/surface/build.ts'
 import {
   DEFERRED_SURFACE_MATERIAL,
   DEFERRED_SURFACE_TIER_WORDS,
@@ -330,6 +330,7 @@ try {
     const darkCharcoal = packSurface(0.12, 0.12, 0.14, 7, 0.90, 0.0, 0.0)
     const neonCyan = packSurface(0.05, 0.95, 1.0, 15, 0.20, 0.0, 3.43)
     const brightRed = packSurface(0.95, 0.08, 0.08, 8, 0.85, 0.0, 0.0)
+    const glowGlass = packSurface(0.15, 0.85, 0.95, 11, 0.08, 0.0, 2.286, false, true)
 
     const bAniso = new Uint32Array(64)
     for (let y = 0; y < 4; y++) {
@@ -354,13 +355,21 @@ try {
     bNeon[bitOf(3, 1, 2)] = neonCyan
     bNeon[bitOf(3, 2, 1)] = neonCyan
     bNeon[bitOf(3, 2, 2)] = neonCyan
+    // Single-attribute (mode==0) 2-layer translucent emissive glass brick exercising the bitwise fast path (#2855):
+    // 2 voxels along X -> opacity = 1 - (1 - 0.45)^2 = 0.6975, emiAcc = eVal * (1 + 0.55) = 2.2857 * 1.55 = 3.5429.
+    const bGlowGlass = new Uint32Array(64)
+    for (let y = 0; y < 4; y++) for (let z = 0; z < 4; z++) {
+      bGlowGlass[bitOf(2, y, z)] = glowGlass
+      bGlowGlass[bitOf(3, y, z)] = glowGlass
+    }
 
-    // Sector (0,0,0) at L1: bricks 0..4 hold the 5 core cases.
+    // Sector (0,0,0) at L1: bricks 0..5 hold the core cases.
     applyBrickAttrs(0, 0, 0, 1, brickIdOf(0, 0, 0), bAniso, true)
     applyBrickAttrs(0, 0, 0, 1, brickIdOf(1, 0, 0), bHalfEdge, false)
     applyBrickAttrs(0, 0, 0, 1, brickIdOf(2, 0, 0), bFlatGlass, false)
     applyBrickAttrs(0, 0, 0, 1, brickIdOf(3, 0, 0), bJaggedGlass, false)
-    const rootL1 = applyBrickAttrs(0, 0, 0, 1, brickIdOf(0, 0, 1), bNeon, false)
+    applyBrickAttrs(0, 0, 0, 1, brickIdOf(0, 0, 1), bNeon, false)
+    const rootL1 = applyBrickAttrs(0, 0, 0, 1, brickIdOf(1, 0, 1), bGlowGlass, false)
 
     // Planar glass curtain wall occupying the 4 coplanar +X child octants at L1 -> L2 -> L3 -> L4 -> L5!
     // Place in sector (2,0,0) at L1 (and its ancestors at L2..L5) so it doesn't overlap sector (0,0,0).
@@ -493,6 +502,7 @@ try {
       [32, 0, 0, 3, 1, 0, 0],         // 10: planar glass L3
       [16, 0, 0, 4, 1, 0, 0],         // 11: planar glass L4
       [8, 0, 0, 5, 1, 0, 0],          // 12: planar glass L5
+      [4, 0, 4, 1, 1, 0, 0],          // 13: bGlowGlass +X (mode==0 translucent emissive)
     ])
 
     // ── Test 4: Forced hash-collision race check + Share::Brick dedup isolation + eviction/air + budget=1 cascade ──
@@ -793,7 +803,7 @@ try {
       st.canF16 = useF16
       st.canGroundTrails = true
       st.WATER_CAUSTICS_WGSL = WATER_CAUSTICS_WGSL
-      st.isPhone = false
+      st.isPhone = false; st.inlineRefl = true
       st.waterCausticsBinding = waterCausticsBinding
       st.world = {
         stride: 1024,
@@ -824,7 +834,7 @@ try {
       st.hasCompute = true
       st.canF16 = useF16
       st.behind = false
-      st.isPhone = true
+      st.isPhone = true; st.inlineRefl = false
       st.maps = true
       st.fastShadeOn = false
       st.autotileOn = true
@@ -1214,7 +1224,7 @@ try {
     `GPU unpacks zero-metallic authored steel 0x003c1234 with metallic=${u[5 * 8 + 4]} (not forced to 0.65)`)
 
   // Test 2 & 3: 6-face anisotropic, emissive, & planar glass L1 -> L5
-  const [mPX, mNX, mPY, mHalfZ, mFlatG, mJaggedG, mNeon, mL2, gL1, gL2, gL3, gL4, gL5] = result.mipSamples
+  const [mPX, mNX, mPY, mHalfZ, mFlatG, mJaggedG, mNeon, mL2, gL1, gL2, gL3, gL4, gL5, mGlowG] = result.mipSamples
   check(result.dispatchedCount === 7 && result.mipSamples.every((s) => s.valid),
     `GpuCascadeMips built valid directional mips across L1..L5 (${result.dispatchedCount} sectors, valid=${result.mipSamples.map((s) => s.valid ? 1 : 0).join('')})`)
   check(mPX.albedo[0] > 0.45 && mPX.albedo[0] > mPX.albedo[2] * 5.0
@@ -1231,6 +1241,13 @@ try {
     `hierarchical L1 -> L2 directional mip preserves emissive (${mL2.emissive.toFixed(2)})`)
   check(mNeon.emissive > 0.55 && mNeon.emissiveTint[2] > 0.85 && mNeon.emissiveTint[1] > 0.75 && mNeon.emissiveTint[0] < 0.05,
     `emissive preservation: energy=${mNeon.emissive.toFixed(2)}, undiluted cyan tint=(${mNeon.emissiveTint.map((v) => v.toFixed(2))})`)
+  // Single-attribute (mode==0) 2-layer translucent emissive glass brick parity (opacity=0.6975, emi=3.5429, planar SGGX, #2855).
+  check(mGlowG.valid && Math.abs(mGlowG.opacity - 0.6975) < 0.015 && Math.abs(mGlowG.emissive - 3.5429) < 0.05
+    && mGlowG.sggxConc > 0.95 && mGlowG.recessContrast > 0.30,
+    `mode==0 translucent emissive glass fast path matches Crassin/SGGX/recess (op=${mGlowG.opacity.toFixed(3)}, emi=${mGlowG.emissive.toFixed(2)}, conc=${mGlowG.sggxConc.toFixed(2)}, recess=${mGlowG.recessContrast.toFixed(2)})`)
+  const mipWgslSrc = readFileSync(new URL('../page/paged-cascade-mips-wgsl.ts', import.meta.url), 'utf8')
+  check(mipWgslSrc.includes('var<workgroup> shFaceColOp:') && mipWgslSrc.includes('fn mipOpenIn12(') && !/struct\s+BrickMipData\b/.test(mipWgslSrc),
+    'paged-cascade-mips uses zero-lmem workgroup shared octant reduction and bitwise geometry (#2855)')
 
   // Test 4: Forced hash-collision race-freedom, Share::Brick isolation, eviction & budget=1 transitive cascade
   const cc = result.collideCheck

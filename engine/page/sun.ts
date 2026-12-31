@@ -31,6 +31,13 @@ export function setSunSide(side: number): void {
 type V3 = readonly [number, number, number]
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const mod = (a: number, n: number) => ((a % n) + n) % n
+/**
+ * A sun that goes by itself (#2447, a shared city's day): the shadows are drawn again once it has gone this far from where
+ * they are of, and at once where it is further off than the other (the hour set, a page back from a long sleep). Radians.
+ */
+const FOLLOW_STEP = 0.022, FOLLOW_JUMP = 0.16
+/** How many plans whole maps for the sun's new place wait for a box still being made, before they are taken as they are. */
+const FOLLOW_WAIT = 600
 
 export interface SunTile { level: number; slotX: number; slotY: number; tx: number; ty: number }
 /** World-space AABB `[minX, minY, minZ, maxX, maxY, maxZ]` in finest 10 cm cells for moving shadow casters (#1776). */
@@ -86,6 +93,14 @@ export class SunMaps {
   /** How many tiles round the eye are not drawn yet, as of the last plan; and how many are drawn but wrong since an edit. */
   undrawn = 0
   spoiled = 0
+  /** How many tiles the last plan could have drawn and that were not drawn before it. */
+  wanting = 0
+  /** The maps of where the sun has gone since (`follow`), drawn beside these a few tiles a frame and taken whole; and whether any are being drawn. */
+  ahead: SunMaps | null = null
+  following = false
+  /** Whether they are whole: what is drawn next is drawn by them (`take`). */
+  whole = false
+  private waited = 0
   /** Tiles aged by the most recent `age()` call (diagnostic for toroidal strip invalidation, #1617). */
   lastAged = 0
 
@@ -117,6 +132,7 @@ export class SunMaps {
     const length = Math.hypot(sun[0], sun[1], sun[2])
     // From where it already comes: the maps stand as they are (the hour set again, or maps taken over with their light, #264).
     if (Math.hypot(sun[0] / length - this.s[0], sun[1] / length - this.s[1], sun[2] / length - this.s[2]) < 1e-6) return
+    this.following = false
     this.s = [sun[0] / length, sun[1] / length, sun[2] / length]
     // Across: level, square to the sun. Up: square to both.
     const across = Math.max(1e-4, Math.hypot(this.s[2], this.s[0]))
@@ -124,6 +140,41 @@ export class SunMaps {
     this.v = [this.s[1] * this.u[2] - this.s[2] * this.u[1], this.s[2] * this.u[0] - this.s[0] * this.u[2], this.s[0] * this.u[1] - this.s[1] * this.u[0]]
     for (const h of this.held) h.fill(0x7fffffff)
     this.spoilAll()
+  }
+
+  /**
+   * The sun has gone on a little by itself. Every shadow of the city drawn again would leave it with none for seconds
+   * at each step, so these stay as they are while others are drawn for where the sun is now, and `take` changes them over.
+   */
+  follow(sun: V3, device: GPUDevice) {
+    const length = Math.hypot(sun[0], sun[1], sun[2]), apart = Math.hypot(sun[0] / length - this.s[0], sun[1] / length - this.s[1], sun[2] / length - this.s[2])
+    if (apart > FOLLOW_JUMP) return this.turn(sun)
+    if (this.following || apart < FOLLOW_STEP) return
+    if (!this.ahead) this.ahead = new SunMaps(device, this.levels, sun, this.side)
+    else this.ahead.turn(sun)
+    this.following = true
+    this.whole = false
+    this.waited = 0
+  }
+  /** Some more of the maps for the sun's new place is drawn, `drew` tiles by their last plan: `whole` once that is all that can be. */
+  followed(drew: number) {
+    const next = this.ahead
+    if (this.following && next) this.whole = next.wanting <= drew && (next.undrawn - drew <= this.undrawn || ++this.waited > FOLLOW_WAIT)
+  }
+  /** Changes these maps for the ones drawn for the sun's new place: one copy, into the texture everyone has bound. */
+  take(encoder: GPUCommandEncoder) {
+    const next = this.ahead
+    this.following = false
+    if (!next) return
+    encoder.copyTextureToTexture({ texture: next.texture }, { texture: this.texture }, [this.side, this.side, this.levels])
+    this.change(next)
+    this.tradeEpoch++
+    this.lastDynHash = 0
+  }
+  /** What two sets of maps know of their tiles and their light changes places. */
+  private change(other: SunMaps) {
+    const a = this as unknown as Record<string, unknown>, b = other as unknown as Record<string, unknown>
+    for (const key of ['s', 'u', 'v', 'held', 'drawn', 'wrong', 'dynWrong', 'prevDyn', 'lastDynHash', 'when', 'renderGen', 'renderClock', 'clock', 'undrawn', 'spoiled']) { const mine = a[key]; a[key] = b[key]; b[key] = mine }
   }
 
   /**
@@ -139,8 +190,8 @@ export class SunMaps {
     encoder.copyTextureToTexture({ texture: spare }, { texture: other.texture }, size)
     device.queue.submit([encoder.finish()])
     spare.destroy()
-    const a = this as unknown as Record<string, unknown>, b = other as unknown as Record<string, unknown>
-    for (const key of ['s', 'u', 'v', 'held', 'drawn', 'wrong', 'dynWrong', 'prevDyn', 'lastDynHash', 'when', 'renderGen', 'renderClock', 'clock', 'undrawn', 'spoiled']) { const mine = a[key]; a[key] = b[key]; b[key] = mine }
+    this.following = other.following = false
+    this.change(other)
     // Bump tradeEpoch on both maps so Dynamic SBV static caches invalidate, and schedule any
     // transferred dynamic shadow overlays for clean static refresh (#1776).
     this.tradeEpoch++
@@ -252,6 +303,7 @@ export class SunMaps {
     }
     this.undrawn = undrawn
     this.spoiled = spoiled
+    this.wanting = wantTotal
     if (cap <= 0 || (!wantCount && !dynCount && !wrongCount && !agedCount && !hasOldest)) return []
     // A tile that is used meanwhile is not worth a frame's time: two of those a frame, each a pass of long rays.
     // Moving Dynamic SBV shadow invalidations (`dynCount`) share budget without starving undrawn (`wantCount`)
@@ -310,6 +362,7 @@ export class SunMaps {
    * second, which with its tiles thrown away had the shader tracing every shadow there (three times the march).
    */
   spoil(e: Pick<Edit, 'box'>) {
+    if (this.following) this.ahead?.spoil(e)
     // The ball round the edit's box: every line to the sun through it.
     const b = e.box, at: V3 = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2], r = Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) / 2
     const u = dot(at, this.u), v = dot(at, this.v)
@@ -377,6 +430,7 @@ export class SunMaps {
    * for teleports, initial box placement, or callers without shift bounds (#1617).
    */
   age(level: number, shift?: SunBoxShift): number {
+    if (this.following) this.ahead?.age(level, shift)
     if (level < 0 || level >= this.levels) return 0
     if (!shift) {
       this.when[level].fill(0)
@@ -437,6 +491,7 @@ export class SunMaps {
 
   /** Everything is to be drawn again: the world behind the maps changed wholesale. */
   spoilAll() {
+    if (this.following) this.ahead?.spoilAll()
     for (const d of this.drawn) d.fill(0)
     for (const w of this.wrong) w.fill(0)
     for (const dw of this.dynWrong) dw.fill(0)
@@ -601,6 +656,7 @@ export class SunMaps {
 
   /** Releases the GPU sun shadow texture array (#1495). */
   destroy(): void {
+    this.ahead?.destroy()
     try { this.texture.destroy() } catch { /* already destroyed or device lost */ }
   }
 }

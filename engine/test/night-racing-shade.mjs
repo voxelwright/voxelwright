@@ -131,9 +131,9 @@ try {
     const before = code.slice(start, call).replace(/\/\/[^\n]*/g, '')
     // The painted surface is drawn unless the studio backdrop itself was hit.
     // Neither its setup nor the studio tube lights may enclose this call.
-    const street = before.replace(/if \(!neonVWallHit\) \{\s*(?=if \(USE_CLUSTER_LIGHTS && retro )/, '')
+    const street = before.replace(/if \(!neonVWallHit\) \{\s*(?=if \((?:\(HAS_ROAD \|\| HAS_MASONRY\) && )?USE_CLUSTER_LIGHTS && retro )/, '')
     return start >= 0 && call > start && street.split('{').length - street.split('}').length === 2
-      && /if \(USE_CLUSTER_LIGHTS && retro [^{]+\{\s*$/.test(street)
+      && /if \((?:\(HAS_ROAD \|\| HAS_MASONRY\) && )?USE_CLUSTER_LIGHTS && retro [^{]+\{\s*$/.test(street)
   }), 'retroreflection is reachable with the studio floor, backdrop and tubes all off')
 
   const page = await open({ size: [320, 200], dpr: 1 })

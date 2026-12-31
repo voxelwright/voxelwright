@@ -96,6 +96,10 @@ try {
     const answered = await until(() => m.answers().length > 0)
     check(m.calls.includes('living_kick') && m.calls.includes('bodies_blast'), `{ kick, blast } kicks and blasts (${m.calls.filter((c) => c === 'living_kick' || c === 'bodies_blast').join(', ') || 'neither'})`)
     check(answered && m.answers()[0].released === true && m.answers()[0].age === 2, `{ kick, blast } is answered released (${JSON.stringify(m.answers()[0] ? { released: m.answers()[0].released, age: m.answers()[0].age } : null)})`)
+    // A street car's body is put where the car stood, and told of the blast it wakes from there (#2590): the other way round it is out of its reach.
+    m.on({ data: { blasted: { id: 5, at: [10, 20, 30], radius: 4 }, place: { id: 5, at: [1, 2, 3], rot: [0, 0, 0, 1] }, age: 2 } })
+    await until(() => m.calls.includes('living_blast'), 300)
+    check(m.calls.includes('living_blast') && m.calls.lastIndexOf('living_place') < m.calls.lastIndexOf('living_blast') && m.calls.includes('living_place'), '{ place, blasted } puts a thing in its place before it is told of a blast there')
     m.on({ data: { drive: { id: 5, go: 1, turn: 0, rise: 0 }, edit: new Int32Array([1, 0, 0, 0]), after: -1, age: 2 } })
     await until(() => m.calls.includes('world_edit'), 300)
     check(m.calls.includes('living_drive') && m.calls.includes('world_edit'), '{ drive, edit } drives and applies the edit')

@@ -58,6 +58,8 @@ export function selectTiers(
   driver?: SculptedDriverTelemetry,
   fading?: readonly SculptedCrossFadeDraw[],
   allPlanned?: readonly HuskPlanned[],
+  /** Whether a passive player's car can be blended yet (pipelines.ts `ghosts`). */
+  blended: () => boolean = () => false,
 ) {
   const { requestHiLoad, evictHi } = residency
   let effectiveShown: readonly HuskPlanned[] = shown
@@ -147,6 +149,18 @@ export function selectTiers(
     } else {
       fadeList = null
     }
+  }
+
+  // The car of somebody in passive mode is drawn see-through, by the cross-fade's own pipelines (ghost-look.ts).
+  const isGhost = (p: HuskPlanned) => (p.car.ghost ?? 0) > 0
+  if (effectiveShown.some(isGhost) || fadeList?.some((d) => isGhost(d.planned))) {
+    const drawn: SculptedCrossFadeDraw[] = [], ghost = blended() ? -3 : -2
+    slot.ghosts = ghost === -3
+    for (const p of effectiveShown) if (isGhost(p)) drawn.push({ planned: p, tier: p.level, mode: ghost, cut: p.car.ghost! })
+    // (One that changes its level meanwhile does so at once: two patterns do not go into one.)
+    for (const d of fadeList ?? []) if (!isGhost(d.planned)) drawn.push(d); else if (d.mode > 0) drawn.push({ ...d, mode: ghost, cut: d.planned.car.ghost! })
+    effectiveShown = effectiveShown.filter((p) => !isGhost(p))
+    fadeList = drawn
   }
 
   return { effectiveShown, fadeList }

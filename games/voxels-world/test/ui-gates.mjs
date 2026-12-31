@@ -4,18 +4,20 @@
 // transparency/contrast, overlapping boxes, coverage bloat) into fast, deterministic Node checks.
 //
 //   node test/ui-gates.mjs
-import { readPlayHud } from '../../../engine/test/lib/page-source.mjs'
+import { readPlayHud } from '../../../engine/test/lib/page-source.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../../../engine/page/actions.ts'
 import { activeHudMode, applyUiAccess, computeCoverage, createEventQueue, createHealthVisibility, HEALTH_LOW_FRAC, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../../../engine/page/hud-shell.ts'
 import { DEFAULT_MOUSE_PREFS, input, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../../../engine/page/input.ts'
+import { PANEL, PRESS, RELEASE, SLIDE, springCurve } from '../../../engine/kit/src/core/motion.ts'
 import { PREFS } from '../../../engine/page/save.ts'
 import { FINISHES, hexToHsl, hslToHex, normalizeHex, paintPickerCss, paintPickerHtml } from '../../../engine/page/paint.ts'
 import { GARAGE_STYLE } from '../places/sf/garage-ui.ts'
 import { PODIUM_STYLE } from '../../../engine/page/podium-ui.ts'
-import { FISTS_SLOT, handleWheelKey, slotGroups, WEAPON_SLOTS, weaponSlotOf } from '../../../engine/page/play-hud.ts'
+import { handleWheelKey } from '../../../engine/page/play-hud.ts'
+import { ARSENAL, DIGGING, EARNED, EXPERIMENTAL, EXPERIMENTAL_TOOLS, FISTS_BAY, GOLDEN_RPG, NONE, offered, wheelPages } from '../../../engine/page/weapon-roster.ts'
 import { WHEEL_TIME_SCALE, wheelTimeScale } from '../../../engine/page/radial.ts'
 import { generalStreet, gpsHeaderView, nextTurn, TURN_CALL_M, turnDistance } from '../../../engine/page/hud-shell.ts'
 import { here } from '../../../engine/test/kit.mjs'
@@ -199,7 +201,7 @@ check('Settings console matches e.code === Escape, yields to Phone OS, hides .fo
   assert.match(rui, /#realm\s*>\s*#realm-sky\.sky\s*\{[^}]*env\(safe-area-inset-left,\s*0px\)[^}]*env\(safe-area-inset-right,\s*0px\)/)
   assert.match(rui, /#realm\s*>\s*#realm-sky\.sky\s*\{[^}]*env\(safe-area-inset-top,\s*0px\)[^}]*env\(safe-area-inset-bottom,\s*0px\)/)
   assert.doesNotMatch(rui, /max-block-size:\s*calc\(100dvh\s*-\s*\d+px\)/)
-  assert.match(rui, /<div class="esc-field esc-experimental">[\s\S]*?<h2>Experimental<\/h2>[\s\S]*?acc-experimental-tools[\s\S]*?acc-experimental-driver-cam/)
+  assert.match(rui, /<div class="esc-field esc-experimental">[\s\S]*?<h2>Experimental<\/h2>[\s\S]*?acc-experimental-settings[\s\S]*?acc-experimental-tools[\s\S]*?acc-experimental-driver-cam/)
   const lw = read('../games/voxels-world/places/sf/main/living-wiring.ts')
   assert.match(lw, /loadExperimentalDriverCam\(\)/)
   assert.doesNotMatch(lw, /seat:\s*query\.get\('seat'\)\s*!==\s*'0'/)
@@ -229,7 +231,7 @@ check('hardware-v2.css exports all 4 finishes, >=44px hitboxes, and reduced-tran
 })
 
 check('save.ts PREFS declares UI overhaul keys and play-hud.ts persists cue retirement', () => {
-  for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1', 'vw.experimentalDriverCam.v1']) {
+  for (const k of ['vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1', 'vw.experimentalDriverCam.v1', 'vw.experimentalSettings.v1']) {
     assert.ok(Object.hasOwn(PREFS, k), `PREFS missing ${k}`)
   }
   const playHudTs = readPlayHud()
@@ -763,6 +765,43 @@ check('slide toggle keeps paddle and pip in agreement and a >=44px hit target', 
   assert.match(ruleBody(css, '.vx-slide-toggle'), /width:\s*44px/)
 })
 
+check('a ceramic build: smoked HUD glass keeps light words, ceramic plates dark ones, and no strip wears two sets of bolts (#2436)', () => {
+  // Choosing Ceramic in Settings put Opal's dark ink on the thumb keys, the key prompts and the district's strip, and left
+  // the weapon strip's count and silhouette white on white.
+  const css = stripCssComments(read('page/play-hud/play-hud.css'))
+  const rule = /html\[data-hud\]\[data-vx-finish="opal"\] :is\(([^{]+)\) \{([^}]*)\}/.exec(css)
+  assert.ok(rule, 'no rule for the glass that stays smoked')
+  for (const sel of ['#minimap', '#hood-toast', '.police-hud', '#realm .cue', '#realm .act', '#realm .wheel', '#realm .held']) assert.ok(rule[1].includes(sel), `${sel} is smoked on ceramic`)
+  assert.doesNotMatch(rule[1], /data-vx-gpu/, 'the weapon strip is glass whoever draws it (#2437)')
+  const glass = /data-vx-enclosure="glazed-ceramic"\] \{ --dh-enc-glass:[^}]*--dh-enc-solid: rgb\((\d+) (\d+) (\d+)\)/.exec(css).slice(1).map(Number)
+  const dark = `#${glass.map((v) => v.toString(16).padStart(2, '0')).join('')}`
+  for (const ink of ['--vx-hw-ink', '--vx-hw-cap-ink', '--vx-hw-accent-ink', '--vx-hw-stunt-ink']) {
+    const c = new RegExp(`${ink}:\\s*(#[0-9a-f]{6})`).exec(rule[2])?.[1]
+    assert.ok(c && contrast(c, dark) >= 4.5, `${ink} ${c} on ${dark}`)
+  }
+  // Every piece that wears the enclosure's glass has light words on ceramic (#2437): the mission and stunt strips were left
+  // with Opal's dark ones. Their keys keep the finish's caps, so the ink of a cap is not theirs to change.
+  const strips = /html\[data-hud\]\[data-vx-finish="opal"\] :is\((\[data-panel="stunts"\][^{]+)\) \{([^}]*)\}/.exec(css)
+  const worn = /html\[data-hud\]\[data-vx-enclosure\] :is\(([^{]+)\) \{ --vx-hw-glass: var\(--dh-enc-glass\)/.exec(css)
+  assert.ok(strips && worn, 'no rule for the strips, or for the pieces that wear the enclosure')
+  for (const sel of worn[1].split(', ')) assert.ok(rule[1].includes(sel) || strips[1].includes(sel), `${sel} wears smoked glass with dark words on ceramic`)
+  for (const ink of ['--vx-hw-ink', '--vx-hw-accent-ink', '--vx-hw-stunt-ink']) {
+    const c = new RegExp(`${ink}:\\s*(#[0-9a-f]{6})`).exec(strips[2])?.[1]
+    assert.ok(c && contrast(c, dark) >= 4.5, `strips: ${ink} ${c} on ${dark}`)
+  }
+  assert.doesNotMatch(strips[2], /--vx-hw-cap-ink/)
+  assert.match(rule[2], /--lit-legend:\s*var\(--vx-hw-cap-ink\)/, 'the thumb keys read their words through --lit-legend')
+  for (const sel of ['#realm .held .wp-mag', '#realm .held .ic .tool-ic']) assert.match(ruleBody(css, sel), /(color|fill):\s*var\(--vx-hw-ink/, `${sel} follows its plate`)
+  // Each strip has bolts of its own; a glass build cast two more standoffs a side into it, one through the count.
+  assert.match(read('page/play-hud/hud.ts'), /held\.setAttribute\('data-vx-flush', ''\)/)
+  assert.match(read('../games/voxels-world/src/police-ui.ts'), /pod\.setAttribute\('data-vx-flush', ''\)/)
+})
+
+check('nothing on the page stands over the Settings console: the arrival\'s title goes too (#2436)', () => {
+  const rule = /:has\(#realm\.open\) :is\(([^{]*)\{ visibility: hidden !important; \}/.exec(stripCssComments(read('page/play-hud/play-hud.css')))
+  for (const sel of ['#entry-title', '#realm .held', '#ask:not(.open)']) assert.ok(rule?.[1].includes(sel), sel)
+})
+
 check('HUD edge margin is ~50% tighter: 9 px at 720p, 12-16 px at 1080p, honours safe areas', () => {
   assert.equal(HUD_EDGE_PX, 9)
   assert.equal(hudEdgeScreenPx(1280, 720), 9)
@@ -911,27 +950,43 @@ check('top-centre slot:event banner contract: two tones, progress or draining ti
 // ── 7. UI v1 on-foot HUD and weapon wheel (#1329, #1330) ──
 console.log('\n7. UI v1 on-foot HUD (#1329) and the eight-slot weapon wheel (#1330)')
 
-const ROSTER = ['6.7 Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP', 'Lightsaber', 'Rocket', 'Laser', 'Charge', 'Big charge', 'Fireball', 'Cleave', 'Torch']
-check('the wheel has eight slots in order from twelve o\'clock, fists fifth', () => {
-  assert.deepEqual([...WEAPON_SLOTS], ['Longarm I', 'Longarm II', 'Sidearm I', 'Sidearm II', 'Fists', 'Melee', 'Throw', 'Fun'])
-  assert.equal(WEAPON_SLOTS[FISTS_SLOT], 'Fists')
+const ROSTER = ['6.7 Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP', 'Lightsaber', 'Rocket', 'Laser', 'Charge', 'Big charge', 'Fireball', 'Cleave', 'Torch', GOLDEN_RPG, 'Drill']
+check('every tool the realm lists has a bay of its own, and the arsenal\'s are all real (#2407)', () => {
+  const source = read('../games/voxels-world/places/sf/main/tools-api.ts')
+  const tools = [...source.slice(source.indexOf('const tools: ToolEntry[] = [')).split('\n  ]')[0].matchAll(/\{ name: (?:'([^']+)'|GOLDEN_RPG)/g)].map((m) => m[1] ?? GOLDEN_RPG)
+  assert.deepEqual(tools, ROSTER)
+  assert.deepEqual(tools.filter((t) => !ARSENAL.includes(t) && !EXPERIMENTAL.includes(t) && !DIGGING.includes(t) && !EARNED.has(t)), [])
+  assert.deepEqual(ARSENAL.filter((t) => t !== 'Fists' && !tools.includes(t)), [])
 })
-check('every weapon in the roster has a slot, and the slots read as their names say', () => {
-  const at = (name) => WEAPON_SLOTS[weaponSlotOf(name)]
-  assert.equal(at('AK47'), 'Longarm I')
-  assert.equal(at('AWP'), 'Longarm II')
-  assert.equal(at('6.7 Pistol'), 'Sidearm I')
-  assert.equal(at('Deagle .50'), 'Sidearm I')
-  assert.equal(at('Mac-10'), 'Sidearm II')
-  assert.equal(at('Lightsaber'), 'Melee')
-  assert.equal(at('Charge'), 'Throw')
-  assert.equal(at('Fireball'), 'Fun')
-  assert.equal(at('Something new'), 'Fun', 'an unknown tool lands in Fun, never nowhere')
-  const groups = slotGroups(ROSTER)
-  assert.equal(groups.length, 8)
-  assert.deepEqual(groups[FISTS_SLOT], [-1], 'fists are the holster, tool -1')
-  assert.equal(groups.flat().filter((i) => i >= 0).length, ROSTER.length, 'every tool sits in exactly one slot')
-  assert.deepEqual(slotGroups(ROSTER, (i) => ROSTER[i] !== 'Torch').flat().includes(ROSTER.indexOf('Torch')), false, 'a tool not allowed is left out')
+const wheelNames = (pages, tools) => pages.map((p) => p.map((t) => (t === NONE ? '' : t === -1 ? 'Fists' : tools[t])))
+check('the wheel opens on the finished arsenal, one weapon to a bay, and nothing experimental on it (#2407)', () => {
+  const pages = wheelPages(ROSTER, (n) => offered(n, false, () => false))
+  assert.deepEqual(wheelNames(pages, ROSTER), [['AK47', 'AWP', 'Deagle .50', '6.7 Pistol', 'Fists', 'Laser', 'Mac-10', 'Rocket']])
+  assert.equal(pages[0][FISTS_BAY], -1, 'fists are the holster, tool -1')
+  assert.equal(ARSENAL.some((n) => EXPERIMENTAL_TOOLS.has(n)), false)
+})
+check('with Experimental on, a second page holds the rest and the drill has a third, every tool in one bay, and the arsenal does not move (#2407)', () => {
+  const all = [...ROSTER.filter((n) => !EARNED.has(n)), 'Wand'], pages = wheelPages(all, () => true)
+  assert.deepEqual(wheelNames(pages, all), [[...ARSENAL], [...EXPERIMENTAL], ['Drill', '', '', '', 'Fists', '', '', '']])
+  assert.deepEqual(pages.flat().filter((t) => t >= 0).sort((a, b) => a - b), all.map((_, i) => i), 'every tool sits in exactly one bay')
+  assert.deepEqual([...EXPERIMENTAL_TOOLS].filter((n) => !EXPERIMENTAL.includes(n) && !DIGGING.includes(n)), [])
+})
+check('a tool no page names still gets a bay, and one not allowed leaves its bay empty (#2407)', () => {
+  const pages = wheelPages([...ROSTER, 'Something new'], (n) => offered(n, false, () => false))
+  assert.equal(pages.flat().includes(ROSTER.length), true, 'never nowhere')
+  assert.deepEqual(wheelNames(pages, ROSTER)[0], [...ARSENAL], 'and it moves nothing')
+  assert.equal(wheelPages(ROSTER, (n) => n !== 'Rocket' && !EARNED.has(n))[0][ARSENAL.indexOf('Rocket')], NONE)
+})
+check('the golden RPG is nowhere until it is earned; then it has the Rocket\'s bay, and the Rocket the same one a page on (#2450)', () => {
+  const at = ARSENAL.indexOf('Rocket')
+  for (const experimental of [false, true]) {
+    assert.equal(wheelNames(wheelPages(ROSTER, (n) => offered(n, experimental, () => false)), ROSTER).flat().includes(GOLDEN_RPG), false)
+    const pages = wheelNames(wheelPages(ROSTER, (n) => offered(n, experimental, () => true)), ROSTER)
+    assert.equal(pages[0][at], GOLDEN_RPG)
+    assert.deepEqual(pages[0].filter((_, i) => i !== at), ARSENAL.filter((_, i) => i !== at), 'nothing else moves')
+    assert.deepEqual(pages.slice(1).flatMap((p) => p.flatMap((n, i) => (n === 'Rocket' ? [i] : []))), [at], 'the number of the one is the number of the other')
+    assert.equal(pages.flat().filter((n) => n === GOLDEN_RPG).length, 1)
+  }
 })
 check('slow motion while the wheel is open: 0.15x alone, 1x shared, closed, paused or dead', () => {
   assert.equal(WHEEL_TIME_SCALE, 0.15)
@@ -959,9 +1014,12 @@ check('every clock stepSpells keeps slows with the wheel too (rewind\'s is the f
   assert.match(spells, /rewind\.record\(dt \* simClock\.unpausedRate,/)
   assert.match(spells, /const simStep = dt \* simClock\.unpausedRate/)
 })
-check('the wheel offers the Wand only with experimental tools on, Fists is no wand without one, and a pad\'s d-pad goes through a slot', () => {
+check('the wheel offers the Wand only with experimental tools on, Fists is no wand without one, and a pad\'s d-pad turns the page', () => {
   const play = readPlayHud()
-  assert.match(play, /slotGroups\(choices, \(i\) => experimentalEnabled \|\| !EXPERIMENTAL_TOOLS\.has\(choices\[i\]\)\)/)
+  assert.equal(offered('Wand', false, () => true), false)
+  assert.equal(offered('Wand', true, () => false), true)
+  assert.match(play, /const has = \(n: string\) => offered\(n, experimentalEnabled, unlocked\)/)
+  assert.match(play, /wheelPages\(choices, has\)/)
   assert.match(play, /const take = \(i: number\) => \{ if \(WAND >= 0 && i === WAND\)/)
   const cycled = []
   const stepped = []
@@ -1280,6 +1338,15 @@ check('landscape phone driving keeps [data-panel="stunts"] clear of [data-panel=
 
   // Landscape driving notices step to the bottom edge (overriding any inline hud.ts top unless the phone strip is open) while stunts are active/banked/busted.
   assert.match(idxCss, /@media\s*\(pointer:\s*coarse\)\s*and\s*\(orientation:\s*landscape\)[\s\S]*html\.driving:not\(\.phone-open\):has\([^\n]*\[data-panel="stunts"\]:is\(\[data-state="active"\],\s*\[data-state="banked"\],\s*\[data-state="busted"\]\)[^\n]*\)\s*#notices\s*\{\s*top:\s*auto\s*!important;\s*bottom:\s*calc\(env\(safe-area-inset-bottom,\s*0px\)\s*\+\s*12px\)/)
+})
+
+check("the kit's CSS springs are the ones its voxels move by", () => {
+  const css = readFileSync(new URL('../../../engine/kit/css/_kit.css', import.meta.url), 'utf8')
+  for (const [name, spring] of Object.entries({ press: PRESS, release: RELEASE, slide: SLIDE, panel: PANEL })) {
+    const { time, easing } = springCurve(spring)
+    assert.ok(css.includes(`--vx-${name}-time: ${time}ms;`), `--vx-${name}-time is ${time}ms in motion.ts`)
+    assert.ok(css.includes(`--vx-${name}-ease: ${easing};`), `--vx-${name}-ease is ${easing} in motion.ts`)
+  }
 })
 
 if (failures.length) {

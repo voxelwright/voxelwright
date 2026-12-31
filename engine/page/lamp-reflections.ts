@@ -1,5 +1,6 @@
-// Street furniture draws after the voxel trace. Test standing mesh lenses
+// Street furniture and shop signs draw after the voxel trace. Test standing mesh lenses and lit sign faces
 // on the very same ray as the road reflection, before temporal filtering.
+import { MAX_SIGN_FACES } from './lights.ts'
 import { LENS_DEPTH } from './street-furniture-mesh.ts'
 
 export const WET_LAMP_WGSL = /* wgsl */ `
@@ -52,5 +53,35 @@ fn wetLampHeads(p: vec3f, dir: vec3f, hitT: f32, rough: f32, pixel: f32, eyeT: f
     }
   }
   return vec4f(localLights.lampTint.rgb * glow, nearest);
+}
+// How much of a strip (half as wide as wide) a blur (half as wide as blur) sees when its middle is off by off.
+fn stripSeen(off: f32, wide: f32, blur: f32) -> f32 {
+  return clamp((min(wide, off + blur) - max(-wide, off - blur)) / (2.0 * blur), 0.0, 1.0);
+}
+// The lit signs in the same mirror (#2504): a neon blade is as much a light of the street as the window beside it, which
+// is cells and in the trace. Each is a flat face with one light, the mean of what is painted on it, blurred as wide as the
+// wet road blurs a lamp: the blur spreads its light and adds none, so a streak is never brighter than the sign.
+fn wetLitSigns(p: vec3f, dir: vec3f, hitT: f32, rough: f32, pixel: f32) -> vec4f {
+  var nearest = hitT;
+  var glow = vec3f(0.0);
+  let count = min(localLights.info.z >> 8u, ${MAX_SIGN_FACES}u);
+  for (var i = 0u; i < count; i++) {
+    let face = localLights.signFaces[i];
+    let wide = face.way.xy;
+    let toward = dir.z * wide.x - dir.x * wide.y;
+    // Seen on edge, or a board from behind.
+    if (abs(toward) < 0.03 || face.way.w * toward > 0.0) { continue; }
+    let to = face.at.xyz - p;
+    let t = (to.z * wide.x - to.x * wide.y) / toward;
+    // (A board lies on its wall: the wall the ray met is not in front of it.)
+    if (t <= 0.0 || (hitT >= 0.0 && t > hitT + 2.0)) { continue; }
+    let off = vec2f(dot(dir.xz * t - to.xz, wide), dir.y * t - to.y);
+    let blur = max(t * (vec2f(1.6 * pixel) + rough * vec2f(0.055, 0.34)), vec2f(0.05));
+    let seen = stripSeen(off.x, face.at.w, blur.x) * stripSeen(off.y, face.way.z, blur.y);
+    if (seen <= 0.0) { continue; }
+    glow += face.rgb.rgb * seen;
+    nearest = select(t, min(t, nearest), nearest >= 0.0);
+  }
+  return vec4f(glow, nearest);
 }
 `

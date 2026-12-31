@@ -90,6 +90,12 @@ impl NavWorld {
         self.cache.upkeep(ground, fx, fz, radius_tiles, budget)
     }
 
+    /// The tiles missing round a place, a slice at a time (`TileCache::fill`). False where none was missing.
+    pub fn fill(&mut self, ground: &mut Ground, fx: f32, fz: f32, radius_tiles: i32, budget: i64) -> bool {
+        self.sync_edits(ground);
+        self.cache.fill(ground, fx, fz, radius_tiles, budget)
+    }
+
     /// Ensures tiles within `radius_tiles` around `(fx, fz)` are baked (up to `max_tiles` nearest-first).
     pub fn bake_area(
         &mut self,
@@ -1569,5 +1575,97 @@ mod tests {
         slice_one((&mut ab, &mut an), (&mut bb, &mut bn), bx as f32, bz as f32, 0, budget, &mut calls, neighbour).expect("a dirty tile");
         assert_eq!(cache_digest(&an.cache), cache_digest(&bn.cache));
         assert!(tiles_sliced == 25 && calls > 25 * 3, "tiles took several calls each ({calls} calls)");
+    }
+
+    /// Round `(bx, bz)` in the city, the tiles there are made a slice at a time by `fill`, and the same made whole.
+    fn filled(bx: i32, bz: i32, r: i32) -> (Bodies, NavWorld) {
+        let (mut bodies, mut nav) = (Bodies::new(), NavWorld::new());
+        while nav.fill(&mut bodies.ground, bx as f32, bz as f32, r, 16_000) {}
+        (bodies, nav)
+    }
+
+    /// #2590: the ground round a crash is read a slice at a time, tile for tile what `bake_area` reads at once. It ends though a tile
+    /// a crash has changed waits to be made again, which is `upkeep`'s.
+    #[test]
+    fn ground_filled_in_slices_is_the_ground_baked_at_once() {
+        let (bx, bz) = (700, 4070);
+        let (mut wb, mut whole) = (Bodies::new(), NavWorld::new());
+        assert_eq!(whole.bake_area(&mut wb.ground, bx as f32, bz as f32, 2, 25), 25);
+        let (mut bodies, mut nav) = (Bodies::new(), NavWorld::new());
+        let mut calls = 0;
+        while nav.fill(&mut bodies.ground, bx as f32, bz as f32, 2, 3_000) {
+            calls += 1;
+            assert!(calls < 5_000);
+        }
+        assert!(calls > 25 * 3, "{calls} calls");
+        assert_eq!(cache_digest(&nav.cache), cache_digest(&whole.cache));
+        blast_and_mark(&mut bodies, &mut nav, [bx, city::ground(bx, bz), bz], 12);
+        assert!(nav.cache.dirty_count() > 0 && !nav.fill(&mut bodies.ground, bx as f32, bz as f32, 2, 3_000));
+    }
+
+    /// #2590: a field worked out a slice at a time is to the bit the one worked out at once; the one before serves until it is whole;
+    /// no slice is much over its budget; and a tile made anew in the middle is left out, not run to.
+    #[test]
+    fn sliced_flow_field_is_the_whole_one_and_the_old_one_serves_meanwhile() {
+        let (bx, bz) = (700, 4070);
+        let by = city::ground(bx, bz);
+        let (mut bodies, mut nav) = filled(bx, bz, 5);
+        let threats = [[bx, by, bz, 340], [bx + 60, by, bz - 90, 220]];
+        let probes: Vec<[f32; 3]> = (-40..=40).flat_map(|i| (-40..=40).map(move |j| (i, j))).map(|(i, j)| [(bx + i * 8) as f32, city::ground(bx + i * 8, bz + j * 8) as f32, (bz + j * 8) as f32]).collect();
+        let field = |nav: &NavWorld| -> Vec<Option<[f32; 2]>> { probes.iter().map(|p| nav.flow.sample(&nav.cache, p[0], p[1], p[2])).collect() };
+        let tell = |nav: &mut NavWorld| for [x, y, z, r] in threats { nav.flow.add_threat(x as f32, y as f32, z as f32, r as f32) };
+
+        // The one before: a threat elsewhere.
+        nav.flow.add_threat((bx - 200) as f32, by as f32, bz as f32, 150.0);
+        assert!(nav.flow_build(&mut bodies.ground) > 0);
+        let before = field(&nav);
+        nav.flow.clear();
+        tell(&mut nav);
+        let t = Instant::now();
+        let spans = nav.flow_build(&mut bodies.ground);
+        let whole_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let whole = field(&nav);
+        assert!(whole.iter().flatten().count() > 1_000 && whole != before);
+
+        nav.flow.clear();
+        nav.flow.add_threat((bx - 200) as f32, by as f32, bz as f32, 150.0);
+        nav.flow_build(&mut bodies.ground);
+        nav.flow.anew();
+        tell(&mut nav);
+        let (mut steps, mut worst) = (0, 0.0f64);
+        let sliced = loop {
+            let t = Instant::now();
+            let done = nav.flow.step(&nav.cache, 20_000);
+            worst = worst.max(t.elapsed().as_secs_f64() * 1000.0);
+            steps += 1;
+            if let Some(n) = done {
+                break n;
+            }
+            assert_eq!(field(&nav), before, "the field before serves until this one is whole");
+        };
+        eprintln!("flow field of {spans} spans: {whole_ms:.2} ms at once; {steps} slices of 20,000, {worst:.2} ms the longest");
+        assert_eq!(sliced, spans);
+        assert_eq!(field(&nav), whole);
+        assert!(steps > 5);
+
+        // A tile made anew while it is worked out: nobody in it is told a way, and the others are not sent into it for one.
+        nav.flow.anew();
+        tell(&mut nav);
+        assert_eq!(nav.flow.step(&nav.cache, 1), None);
+        let (tx, tz) = (world_to_tile(bx + 128), world_to_tile(bz));
+        nav.cache.bake_tile(&mut bodies.ground, tx, tz);
+        while nav.flow.step(&nav.cache, 20_000).is_none() {}
+        let after = field(&nav);
+        let inside = |p: &[f32; 3]| (world_to_tile(p[0] as i32), world_to_tile(p[2] as i32)) == (tx, tz);
+        let deep = |p: &[f32; 3]| [(4, 0), (-4, 0), (0, 4), (0, -4), (0, 0)].iter().all(|&(x, z)| (world_to_tile(p[0] as i32 + x), world_to_tile(p[2] as i32 + z)) == (tx, tz));
+        assert!(probes.iter().zip(&after).filter(|(p, _)| deep(p)).all(|(_, v)| v.is_none()));
+        let (mut same, mut all) = (0, 0);
+        for ((p, a), w) in probes.iter().zip(&after).zip(&whole) {
+            if let (false, Some(a), Some(w)) = (inside(p), a, w) {
+                all += 1;
+                same += (a[0] * w[0] + a[1] * w[1] > 0.7) as usize;
+            }
+        }
+        assert!(all > 1_000 && same * 100 > all * 85, "{same} of {all} go on as they did");
     }
 }

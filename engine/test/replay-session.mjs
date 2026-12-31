@@ -1,6 +1,6 @@
 // Phone-emulated Report JSON & unclean_exit session replayer with memory profiling (#255).
 //
-// Reuses `engine/replay.mjs` (`readUncleanExit`, `formatUncleanExit`, `replayKeyframes`,
+// Reuses `engine/replay.ts` (`readUncleanExit`, `formatUncleanExit`, `replayKeyframes`,
 // `replayUncleanExit`) and `engine/test/phone-memory.mjs` (`launchPhoneSession`, `BUDGET`) to
 // re-drive recorded player sessions (keyframes: pose, mode, input/stick, ride, blasts, crashes)
 // AND `unclean_exit` crash breadcrumbs (`previousCrash`) on the phone tier (440x755 @3x, high),
@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, has, here } from './kit.mjs'
-import { formatUncleanExit, readUncleanExit, replayKeyframes, replayUncleanExit } from '../replay.mjs'
+import { formatUncleanExit, readUncleanExit, replayKeyframes, replayUncleanExit } from '../replay.ts'
 import {
   asciiSeries,
   BUDGET,

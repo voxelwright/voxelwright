@@ -9,7 +9,7 @@ import { chromium } from 'playwright'
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { arg, here, serve } from './kit.mjs'
-import { ENTER_REACH, enterGap } from '../page/hud-enter.ts'
+import { ENTER_REACH, enterRank } from '../page/hud-enter.ts'
 
 const shots = arg('shots', null)
 if (shots) mkdirSync(shots, { recursive: true })
@@ -19,7 +19,7 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 console.log('When it may be got into')
 // A car 4.4 m long and 1.8 m wide at the origin, its front toward +x. Cells, ten to a metre.
 const car = { x: 0, y: 0, z: 0, fx: 1, fz: 0, halfLong: 22, halfWide: 9 }
-const at = (x, z, lx, lz, c = car, y = 0) => enterGap([x, y, z], lx, lz, c)
+const at = (x, z, lx, lz, c = car, y = 0) => enterRank([x, y, z], lx, lz, c)
 check(ENTER_REACH >= 10 && ENTER_REACH <= 20, `the reach is between one and two metres (${ENTER_REACH / 10} m)`)
 check(at(0, 19, 0, -1) === 10, `1 m from the door, looking at it: yes (${at(0, 19, 0, -1)})`)
 check(at(0, 28, 0, -1) !== null, '1.9 m from the door, looking at it: yes')
@@ -33,6 +33,12 @@ check(at(43, 0, -1, 0) === null, '2.1 m ahead of the bumper: no')
 const turned = { ...car, fx: 0, fz: 1 }
 check(at(19, 0, -1, 0, turned) === 10 && at(0, 19, 0, -1, turned) !== null && at(0, 45, 0, -1, turned) === null, 'a car turned a quarter is measured by its own length and width')
 check(at(0, 19, 0, -1, car, 40) === null, 'on the floor above: no')
+// Between two cars side by side, nearer one of them (#2359: beside the gold car in the showroom, F took its neighbour).
+const other = { ...car, z: 43 }, pick = (z, lx, lz) => { const a = at(0, z, lx, lz), b = at(0, z, lx, lz, other); return a === null && b === null ? 'none' : b === null || (a !== null && a <= b) ? 'first' : 'other' }
+check(pick(15, 0, -1) === 'first' && pick(15, 0, 1) === 'other', 'between two cars, 0.6 m from one and 1.9 m from the next: the one looked at')
+const nose = { x: 32, y: 0, z: -14, fx: -0.97, fz: 0.26, halfLong: 29, halfWide: 11 }, over = { x: 24, y: 0, z: 22, fx: -1, fz: 0, halfLong: 24, halfWide: 10 }
+const byNose = at(0, 0, 0.9, 0.436, nose), byOver = at(0, 0, 0.9, 0.436, over)
+check(byNose !== null && byOver !== null && byOver < byNose, `a nose at the elbow does not take the place of the car that is faced (${byOver?.toFixed(1)} before ${byNose?.toFixed(1)})`)
 
 console.log('\nNothing floats over a car')
 const page = (name) => readFileSync(join(here, 'page', name), 'utf8')

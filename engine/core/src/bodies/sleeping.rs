@@ -165,11 +165,11 @@ fn an_island_that_is_woken_meets_itself_and_the_road_in_the_step_it_wakes() {
 fn someone_standing_on_a_block_does_not_keep_it_a_body() {
     let mut bodies = Bodies::new();
     level(&mut bodies);
-    // A metre high: their legs, which look for the world alone, do not reach the road through it.
+    // A metre high: their legs do not reach the road through it, and stand on it (`living/decks.rs`).
     let block = body(&mut bodies, [12, 10, 12], CONCRETE, [X, ROAD, Z]);
     let walker = person(&mut bodies, [X + 4, ROAD + 10, Z + 4], 45.0);
     steps(&mut bodies, 3);
-    assert!(has(&bodies, block) && bodies.touches.iter().any(|t| t.b != NONE), "they are on the block from the first, while it is a body yet");
+    assert!(has(&bodies, block) && the(&bodies, walker).hold.is_against(block), "they are on the block from the first, while it is a body yet");
     steps(&mut bodies, 600);
     assert!(!has(&bodies, block) && any_solid(&mut bodies, [X, ROAD, Z], [X + 12, ROAD + 10, Z + 12]), "the block is cells of the world again, with someone standing on it");
     let stood = spot(&bodies, walker)[1];
@@ -704,7 +704,7 @@ fn a_plank_leaning_on_a_cars_side_is_not_put_down_there() {
 }
 
 /// How many numbers of records the world's own process would send while a ghost is put at each of `places`, asked
-/// as it asks (world.mjs): after each it steps, and tells everyone what the step said, only if `bodies_count` is not
+/// as it asks (world.ts): after each it steps, and tells everyone what the step said, only if `bodies_count` is not
 /// nothing.
 fn sent_while_a_ghost_goes(ghost: u32, places: impl Iterator<Item = V>) -> usize {
     let mut sent = 0;
@@ -1810,7 +1810,7 @@ fn propagate_wakes_wakes_all_partners_past_32_islands() {
             of(&mut bodies, id).persist_sleep = true;
         }
         let key = if a < b { (a, b) } else { (b, a) };
-        bodies.recent_contacts.insert(key, 200);
+        bodies.recent_contacts.insert(key, Meeting { left: 200, end_on: false });
         pairs.push((a, b));
     }
     for _ in 0..120 {
@@ -3010,5 +3010,60 @@ fn wake_propagation_stays_linear_and_preserves_invariants() {
         assert!(!bodies.list[80].asleep);
         assert_eq!(st.index_builds, 0, "unrelated propped sleepers must not trigger index build on single parked wake: {st:?}");
         assert!(st.body_visits <= 200, "single parked wake must stay <= 200 visits, got {st:?}");
+    }
+}
+
+/// Regression (#2855):
+/// 1) A speculative `predict_blast` crater beneath a sleeping body must not trigger `asleep_unsupported`
+///    (confirmed geometry still holds the sleeper until the authoritative edit lands).
+/// 2) `settle()` must verify every newly-sleeping member against exact geometric support (`under != Hangs`)
+///    so a stale `hold.on` pointer to a distant/non-supporting body can never put an unsupported body to sleep.
+#[test]
+fn predicted_blast_and_unverified_island_hold_never_leave_asleep_unsupported() {
+    // Part 1: speculative `predict_blast` directly under a sleeping crate on the road.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let crate_ = body(&mut bodies, [6, 6, 6], STEEL, [X, ROAD, Z]);
+        of(&mut bodies, crate_).persist_sleep = true;
+        steps(&mut bodies, 300);
+        assert!(the(&bodies, crate_).asleep, "crate must sleep on confirmed road");
+        assert_eq!(bodies.asleep_unsupported(), 0);
+
+        // Speculative prediction carves the cells beneath the crate without committing confirmed edits.
+        assert!(bodies.predict_blast(1, [X + 3, ROAD - 1, Z + 3], 12));
+        assert_eq!(
+            bodies.asleep_unsupported(),
+            0,
+            "speculative predict_blast must not flag a sleeper standing on confirmed ground"
+        );
+    }
+
+    // Part 2: quiet body hovering 10 cells above another sleeper with a stale `hold.on` link must not sleep.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let lower = body(&mut bodies, [6, 6, 6], STEEL, [X, ROAD, Z]);
+        of(&mut bodies, lower).persist_sleep = true;
+        steps(&mut bodies, 300);
+        assert!(the(&bodies, lower).asleep, "lower crate sleeps on the road");
+
+        let upper = body(&mut bodies, [6, 6, 6], STEEL, [X, ROAD + 18, Z]);
+        {
+            let b = of(&mut bodies, upper);
+            b.persist_sleep = true;
+            b.vel = [0.0; 3];
+            b.spin = [0.0; 3];
+            b.still = STILL_FOR + 1.0;
+            b.hold.rest_on_for_test(lower);
+        }
+        bodies.broadphase_stale = true;
+        let mut budget = 8;
+        bodies.settle(&mut budget);
+        assert!(
+            !the(&bodies, upper).asleep,
+            "settle() must reject putting an unsupported quiet body to sleep even with a stale hold.on"
+        );
+        assert_eq!(bodies.asleep_unsupported(), 0);
     }
 }

@@ -12,9 +12,11 @@
     --vx-light-well: #000000c4;
     --vx-light-seam: #07080a;
     --vx-depth: 12px;
+    /* how wide the wood is: a small unit has narrow cheeks */
+    --_cheek: var(--vx-craft-cheek, 27px);
     position: relative;
     box-sizing: border-box;
-    padding: 16px 40px;
+    padding: 16px calc(var(--_cheek) + 13px);
     background: linear-gradient(#31353c, #23262b 20%, #1b1d21);
     box-shadow: var(--vx-raised);
   }
@@ -26,7 +28,7 @@
     content: "";
     position: absolute;
     inset-block: -4px;
-    inline-size: 27px;
+    inline-size: var(--_cheek);
     border-radius: 4px;
     background:
       linear-gradient(#ffe0bc73 0 1px, #ffe0bc1f 1px 3px, #120703a6 3px 4px, #ffe0bc2e 4px, transparent 9px calc(100% - 12px), #0000004d calc(100% - 4px), #ffe0bc1f calc(100% - 4px) calc(100% - 3px), #00000080 calc(100% - 3px)),
@@ -73,7 +75,7 @@
   }
   .vx-craft-window:has(> picture, > img)::before { content: ""; position: absolute; z-index: 1; inset: 30% 0 0; background: linear-gradient(transparent, #060a0fb8 58%, #060a0fe6); pointer-events: none; }
   @media (forced-colors: active) {
-    .vx-craft-window { border: 1px solid CanvasText; }
+    .vx-craft-window, .vx-craft-cheeks { border: 1px solid CanvasText; }
     .vx-craft-cheeks::before, .vx-craft-cheeks::after { forced-color-adjust: none; }
   }
 }

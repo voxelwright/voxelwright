@@ -38,7 +38,7 @@ struct TraceParams {
   sunDirPad: vec4f,
 }
 
-@group(0) @binding(0) var depthTex: texture_depth_2d;
+@group(0) @binding(0) var depthTex: texture_2d<f32>;
 @group(0) @binding(1) var normalTex: texture_2d<f32>;
 @group(0) @binding(2) var prevCas0: texture_3d<f32>;
 @group(0) @binding(3) var prevCas1: texture_3d<f32>;
@@ -67,7 +67,7 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
 
-  let depth = textureLoad(depthTex, px, 0);
+  let depth = textureLoad(depthTex, px, 0).x;
   let n = decodeNormal(textureLoad(normalTex, px, 0).xyz, params.traceFlags.w);
   if (depth <= 1e-7 || dot(n, n) < 0.25) {
     textureStore(rawGiOut, px, vec4f(0.0, 0.0, 0.0, 1.0));

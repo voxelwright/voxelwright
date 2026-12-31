@@ -41,9 +41,11 @@ export function roamHud(hud: Hud, input: Input, retry: () => void, cancel: () =>
   const panel = hud.panel('free-roam')
   panel.dataset.hudClear = ''
   panel.dataset.slot = EVENT_BANNER_SLOT
+  panel.dataset.vxSurface = 'hardware'
+  panel.dataset.vxGpuReady = ''
   panel.hidden = true
-  panel.innerHTML = `<div class="vx-event-banner"><span class="vx-event-banner-title"></span><span class="vx-event-banner-detail"></span></div>
-    <div class="nb-actions"><button type="button"></button><button type="button"></button></div>`
+  panel.innerHTML = `<div class="vx-event-banner vx-machined" data-vx-glass data-vx-depth="3"><span class="vx-event-banner-title"></span><span class="vx-event-banner-detail"></span></div>
+    <div class="nb-actions"><button class="vx-hw-key" data-vx-kind="main" type="button"></button><button class="vx-hw-key" type="button"></button></div>`
   const strip = panel.querySelector<HTMLElement>('.vx-event-banner')!
   const [again, leave] = panel.querySelectorAll('button')
   again.onclick = retry

@@ -1,5 +1,5 @@
 // A frozen test fixture (#2239): the retired procedural sports coupe (page/car-sculpt.ts `sculptCoupeScript`, #39),
-// kept only so the tests of code that outlived it (skin-clip.ts, sf/chassis.mjs, sf/cabin.mjs, crash-glass) still read
+// kept only so the tests of code that outlived it (skin-clip.ts, sf/chassis.ts, sf/cabin.ts, crash-glass) still read
 // a realistic shell with glass, wheel arches and a cabin. Nothing shipped imports this; never grow it into a pipeline.
 //
 // Lengths are metres; cells are laid `cells[x + w * (z + d * y)]`, x along the car from its back (its front is +x),

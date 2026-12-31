@@ -83,7 +83,7 @@ def rclone(*args, ok=(0,), quiet=True):
 
 
 def cities(folder):
-    """Built copies of the game under a folder, as rclone patterns. engine/sf/build.mjs gives each one sf/current.json."""
+    """Built copies of the game under a folder, as rclone patterns. engine/sf/build.ts gives each one sf/current.json."""
     found = []
     for at, folders, _ in os.walk(folder):
         if os.path.lexists(os.path.join(at, 'sf', 'current.json')):

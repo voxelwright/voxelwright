@@ -61,6 +61,8 @@ export class GlowState {
   spdScratchTexs!: GPUTexture[]
   spdScratchViews!: GPUTextureView[]
   scratch!: Float32Array<ArrayBuffer>
+  /** The next pictures are softened and dimmed, behind an open weapon wheel (#2414). */
+  veiled!: boolean
   qActiveScratch!: [number, number]
   motionWorkSizeScratch!: [number, number]
   motionWorkAllocScratch!: [number, number]

@@ -17,16 +17,17 @@ import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import { bundlePage, createAssetPlugin } from '../sf/bundle.mjs'
+import { bundlePage, createAssetPlugin } from '../sf/bundle.ts'
+import { LENGTHS } from '../sf/lengths.ts'
 import { assembleGameCss, GAME_CSS_FILES } from '../kit/tools/css.mjs'
-import { createStudioBridge } from '../studio/bridge.mjs'
+import { createStudioBridge } from '../studio/bridge.ts'
 import { serve } from './kit.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const engineRoot = resolve(here, '..')
 const require = createRequire(import.meta.url)
 
-// 1. engine/sf/bundle.mjs: importer chunks must rehash when rewritten after __VW_ASSET_* substitution
+// 1. engine/sf/bundle.ts: importer chunks must rehash when rewritten after __VW_ASSET_* substitution
 test('bundlePage rehashes importer chunks to match final bytes when a leaf asset changes', async () => {
   const work = mkdtempSync(join(tmpdir(), 'vw-bundle-hash-'))
   try {
@@ -43,6 +44,7 @@ test('bundlePage rehashes importer chunks to match final bytes when a leaf asset
       put('kit/src/core/audio/LICENSE', 'MIT')
       put('page/core.wasm', `core-${tag}`)
       put('page/brotli.wasm', 'brotli-v1')
+      put('page/engine-sound.wasm', 'engine-sound-v1')
       put('page/sound/dsp.ts', 'export const dsp = 1;\n')
       return { root, out }
     }
@@ -55,7 +57,8 @@ test('bundlePage rehashes importer chunks to match final bytes when a leaf asset
     const makeEsbuild = (workerBody) => ({
       async build(opts) {
         if (opts.splitting === false) {
-          return { outputFiles: [{ contents: Buffer.from('export const dsp=1;') }] }
+          // (The sound worklet, and the landing's workers, each built whole as one file.)
+          return { outputFiles: [{ contents: Buffer.from('export const dsp=1;'), text: workerBody }] }
         }
         mkdirSync(opts.outdir, { recursive: true })
         const outputs = {}
@@ -63,12 +66,14 @@ test('bundlePage rehashes importer chunks to match final bytes when a leaf asset
           writeFileSync(join(opts.outdir, file), body)
           outputs[join(opts.outdir, file)] = { ...(entryPoint ? { entryPoint } : {}), imports }
         }
-        if (opts.entryPoints.landing) {
+        if (opts.entryPoints.view) {
           writeChunk('l-leaf-AAAAAAAA.js', 'export const w="__VW_ASSET_worker__";')
           writeChunk('l-mid-BBBBBBBB.js', 'import{w}from"./l-leaf-AAAAAAAA.js";export const m=w;')
-          writeChunk('landing-CCCCCCCC.js', 'import{m}from"./l-mid-BBBBBBBB.js";console.log(m);', opts.entryPoints.landing, [
-            { kind: 'import-statement', path: join(opts.outdir, 'l-mid-BBBBBBBB.js') },
-          ])
+          for (const [name, id] of [['view', 'CCCCCCCC'], ['extras', 'DDDDDDDD']]) {
+            writeChunk(`${name}-${id}.js`, `import{m}from"./l-mid-BBBBBBBB.js";console.log("${name}",m);`, opts.entryPoints[name], [
+              { kind: 'import-statement', path: join(opts.outdir, 'l-mid-BBBBBBBB.js') },
+            ])
+          }
           return { metafile: { outputs } }
         }
         writeChunk('worker-11111111.js', workerBody, 'page/worker.ts')
@@ -110,7 +115,7 @@ test('bundlePage rehashes importer chunks to match final bytes when a leaf asset
       }
     }
     assert.notEqual(b1.entryFiles.main, b2.entryFiles.main, 'main entry hash must change when transitive worker changes')
-    assert.notEqual(b1.landingScript, b2.landingScript, 'landing entry hash must change when transitive worker changes')
+    assert.notEqual(b1.landingScript.view, b2.landingScript.view, 'landing entry hash must change when transitive worker changes')
     // Cyclic chunks importing the changed leaf must also get fresh hashes.
     const cyc1 = [...a1.keys()].filter((f) => f.startsWith('c-cyc')).sort()
     const cyc2 = [...a2.keys()].filter((f) => f.startsWith('c-cyc')).sort()
@@ -133,11 +138,11 @@ test('SF loads all four kits after the initial client imports', async t => {
       return build
     } },
   })
-  assert.ok(existsSync(join(out, 'assets', result.landingScript)))
+  assert.ok(existsSync(join(out, 'assets', result.landingScript.view)) && existsSync(join(out, 'assets', result.landingScript.extras)))
   const writer = result.entryFiles['paged-worker']
   assert.ok(writer && existsSync(join(out, 'assets', writer)), 'the paged world worker is an addressable entry')
   for (const path of Object.keys(graph.inputs)) {
-    assert.doesNotMatch(path, /(?:kits\/test\/motion\/|motion-lab\.mjs|studio\/motion\.mjs|sf\/character-render\.mjs)/, 'Motion Lab stays offline')
+    assert.doesNotMatch(path, /(?:kits\/test\/motion\/|motion-lab\.mjs|studio\/motion\.ts|sf\/character-render\.ts)/, 'Motion Lab stays offline')
   }
   const outputs = graph.outputs
   const main = Object.keys(outputs).find(file => outputs[file].entryPoint === '../games/voxels-world/places/sf/client.ts')
@@ -166,8 +171,30 @@ test('SF loads all four kits after the initial client imports', async t => {
   }
 })
 
-// 2. engine/serve.mjs: serve /kit/*.css and /kit/*.woff2 with 200 and remove hardcoded personal VPS hostname from CSP
-test('serve.mjs serves kit CSS/fonts and omits hardcoded personal VPS hostname from CSP', async () => {
+// A friend's link has its card ahead of the game (#2386), but only where the realm's own rules let a server be joined.
+test('the entry asks for the join first at a friend\'s link, and never where the realm joins nothing', async t => {
+  const out = mkdtempSync(join(tmpdir(), 'vw-sf-join-'))
+  t.after(() => rmSync(out, { recursive: true, force: true }))
+  const { entryFiles, mainScriptHref } = await bundlePage({ root: engineRoot, out, esbuild: require('esbuild'), fail: assert.fail, extra: { offline: 'page/offline.ts', join: '../games/voxels-world/places/sf/join.ts' } })
+  const entry = readFileSync(join(out, 'assets', mainScriptHref.split('/').at(-1)), 'utf8')
+  const body = entry.replace(/^import\{openInstalledCity\}from"[^"]+";/, '').replaceAll('import(', 'load(')
+  assert.ok(body.startsWith('await openInstalledCity()'), 'the entry is read whole')
+  /** What the entry asks for at an address, in a realm of those rules, in order. */
+  const asked = async (address, realm) => {
+    const got = [], at = new URL(address, 'https://game.example')
+    await new (async () => {}).constructor('openInstalledCity', 'load', 'location', 'document', body)(async () => {}, async (file) => { got.push(file.replace('./', '')) }, at, { getElementById: () => (realm === null ? null : { textContent: realm }) })
+    return got.map((file) => Object.keys(entryFiles).find((key) => entryFiles[key] === file) ?? file)
+  }
+  const on = JSON.stringify({ rules: { lobbies: { master: 'https://master.example' } } }), off = JSON.stringify({ rules: { lobbies: false } })
+  for (const link of ['/foggy-pelican-trolley', '/Foggy-Pelican-Trolley/', '/sf/?join=foggy-pelican-trolley']) {
+    assert.deepEqual(await asked(link, on), ['join', 'main'], link)
+    for (const realm of [off, '{}', '{"rules":{}}', 'not json', null]) assert.deepEqual(await asked(link, realm), ['main'], `${link} in ${realm}`)
+  }
+  assert.deepEqual(await asked('/sf/', on), ['main'])
+})
+
+// 2. engine/serve.ts: serve /kit/*.css and /kit/*.woff2 with 200 and remove hardcoded personal VPS hostname from CSP
+test('serve.ts serves kit CSS/fonts and omits hardcoded personal VPS hostname from CSP', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-serve-mime-'))
   const server = await serve('/dev/null', ['--world', join(dir, 'world.log')])
   try {
@@ -201,7 +228,7 @@ test('serve.mjs serves kit CSS/fonts and omits hardcoded personal VPS hostname f
   }
 })
 
-// 3. engine/studio/bridge.mjs: multi-byte UTF-8 X-Studio-Secret must return 401, not 500 RangeError
+// 3. engine/studio/bridge.ts: multi-byte UTF-8 X-Studio-Secret must return 401, not 500 RangeError
 test('studio bridge rejects multi-byte X-Studio-Secret of equal UTF-16 length with 401 instead of 500', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-bridge-auth-'))
   const bridge = await createStudioBridge({ port: 0, statePath: join(dir, 'state.json'), capturesDir: join(dir, 'captures') })
@@ -220,12 +247,12 @@ test('studio bridge rejects multi-byte X-Studio-Secret of equal UTF-16 length wi
   }
 })
 
-// 6. engine/world.mjs: look(from, [0,0,0]) guard, ground-fetch .catch(), and no double { id, done: true }
-test('world.mjs guards zero-length look(), catches ground-fetch rejections, and avoids double { id, done: true }', async () => {
+// 6. engine/world.ts: look(from, [0,0,0]) guard, ground-fetch .catch(), and no double { id, done: true }
+test('world.ts guards zero-length look(), catches ground-fetch rejections, and avoids double { id, done: true }', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-world-fixes-'))
   try {
     // 6a. look(from, [0, 0, 0]) via Worker directly
-    const worker = new Worker(join(engineRoot, 'world.mjs'), {
+    const worker = new Worker(join(engineRoot, 'world.ts'), {
       workerData: { core: join(engineRoot, 'page', 'core.wasm') },
     })
     try {
@@ -244,14 +271,14 @@ test('world.mjs guards zero-length look(), catches ground-fetch rejections, and 
 
     // 6b & 6c. Released-world (GROUND) worker: no double { id, done: true } on blast/edit/gone asks,
     // and ground-fetch interval has .catch()
-    const worldSrc = readFileSync(join(engineRoot, 'world.mjs'), 'utf8')
+    const worldSrc = readFileSync(join(engineRoot, 'world.ts'), 'utf8')
     const worldLines = worldSrc.split('\n')
     const idx = worldLines.findIndex((l) => l.includes('owners(now).map((b) => groundOf('))
-    assert.ok(idx >= 0, 'could not locate ground refresh Promise.all in world.mjs')
+    assert.ok(idx >= 0, 'could not locate ground refresh Promise.all in world.ts')
     const stmt = worldLines.slice(idx, idx + 4).join('\n')
     assert.ok(
       /\.catch\s*\(/.test(stmt) || /\.then\s*\(\s*fresh\s*,/.test(stmt),
-      `ground refresh Promise.all in world.mjs lacks rejection handler:\n${stmt}`,
+      `ground refresh Promise.all in world.ts lacks rejection handler:\n${stmt}`,
     )
 
     // Test double-post in a real GROUND worker using a minimal synthetic release pointer + manifest
@@ -274,7 +301,7 @@ test('world.mjs guards zero-length look(), catches ground-fetch rejections, and 
       manifest: `releases/${releaseHash}/manifest.json`,
     }))
     writeFileSync(join(relDir, 'current.json'), pointerBytes)
-    const groundWorker = new Worker(join(engineRoot, 'world.mjs'), {
+    const groundWorker = new Worker(join(engineRoot, 'world.ts'), {
       workerData: {
         core: join(engineRoot, 'page', 'core.wasm'),
         ground: {
@@ -403,8 +430,8 @@ test('assembleGameCss is much smaller than full voxelmorphism.css and keeps hard
   assert.deepEqual(missing, [], `kit/css files used by game UI missing from GAME_CSS_FILES: ${missing.join('; ')}`)
 })
 
-// 10. #1494: serve.mjs streams /bay/*.bay asynchronously with Content-Length and serves cached TS cleanly
-test('serve.mjs streams /bay/*.bay tiles asynchronously and caches stripped TS', async () => {
+// 10. #1494: serve.ts streams /bay/*.bay asynchronously with Content-Length and serves cached TS cleanly
+test('serve.ts streams /bay/*.bay tiles asynchronously and caches stripped TS', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-serve-bay-'))
   const bayRoot = join(dir, 'bay')
   mkdirSync(join(bayRoot, 'packs', 'tiles', '0'), { recursive: true })
@@ -437,4 +464,21 @@ test('serve.mjs streams /bay/*.bay tiles asynchronously and caches stripped TS',
     server.stop()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// The game's own bundle asks for thousands of lengths a frame, and V8's `Math.hypot` makes garbage of every number it is given (#2590).
+test('a bundle has no Math.hypot left in it, and its lengths are the same', async () => {
+  const esbuild = await import('esbuild')
+  const source = 'export const long = (...v) => Math.hypot(...v); export const two = (a, b) => Math.hypot(a, b); export const three = (a, b, c) => Math.hypot(a - 1, b, c)'
+  for (const minify of [true, false]) {
+    const built = await esbuild.build({ stdin: { contents: source }, bundle: true, minify, format: 'esm', target: 'es2022', write: false, ...LENGTHS })
+    const text = built.outputFiles[0].text
+    assert.ok(!/Math\s*\.\s*hypot|["']hypot["']/.test(text), text)
+    const { long, two, three } = await import(`data:text/javascript,${encodeURIComponent(text)}`)
+    const same = (a, b) => assert.ok(Object.is(a, b) || Math.abs(a - b) <= Math.abs(b) * 4e-16, `${a}, not ${b}`)
+    for (const v of [[], [-3], [3, 4], [1e-9, -2e-9, 7], [520436.4, 498.7, 668834.9, 0.25], [1, 2, 3, 4, 5, 6], [0, 0], [NaN, 1], [Infinity, 2]]) same(long(...v), Math.hypot(...v))
+    same(two(-0.3, 12.7), Math.hypot(-0.3, 12.7)); same(three(9, 2, 6), Math.hypot(8, 2, 6))
+  }
+  const bundler = readFileSync(join(engineRoot, 'sf/bundle.ts'), 'utf8')
+  assert.equal(bundler.split('esbuild.build(').length - 1, bundler.split('...LENGTHS').length, 'every bundle but the sound worklet has them')
 })

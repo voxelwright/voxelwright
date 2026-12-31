@@ -156,6 +156,8 @@ pub struct SupportJob {
     crush_tag: u32,
     /// A rehire can recover missing stock cuts, never release rubble again.
     pub(crate) display_only: bool,
+    /// Asks what the house would let go had no shop been opened up in it (`Ground::close_walk_ins`, #2504).
+    pub(crate) closed: bool,
 }
 
 impl SupportJob {
@@ -275,6 +277,7 @@ impl SupportJob {
             phone: false,
             crush_tag: 0,
             display_only: false,
+            closed: false,
         }
     }
 
@@ -414,8 +417,9 @@ impl SupportJob {
         edits_gen_at: u64,
         max_dims: [usize; 3],
         crush_tag: u32,
+        closed: bool,
     ) -> bool {
-        if self.display_only || !self.is_unstarted() || self.crush_tag != crush_tag || size[0] == 0 || size[1] == 0 || size[2] == 0 {
+        if self.display_only || self.closed != closed || !self.is_unstarted() || self.crush_tag != crush_tag || size[0] == 0 || size[1] == 0 || size[2] == 0 {
             return false;
         }
         let a0 = self.region.low;
@@ -455,6 +459,7 @@ impl SupportJob {
         *self = Self::new_deferred(u0, usize_box, merged_shove, merged_max, edits_gen_at);
         self.phone = was_phone;
         self.crush_tag = was_tag;
+        self.closed = closed;
         true
     }
 
@@ -1234,7 +1239,7 @@ impl SupportJob {
                             let src_kind = self.region.cells[fi];
                             let src_rubble = rubble(src_kind);
                             let src_leaves = material(src_kind) == LEAVES;
-                            let cells = &self.region.cells;
+                            let (region, cells) = (&self.region, &self.region.cells);
                             let non_vert_built_bits = &self.non_vert_built_bits;
                             let cost_enc = &mut self.cost_enc;
                             let join = &mut self.join;
@@ -1248,7 +1253,7 @@ impl SupportJob {
                                 let kind = cells[fj];
                                 let to = c + more;
                                 let sj = (nx_c - sx0) + snx * ((nz_c - sz0) + snz * (ny_c - sy0));
-                                if to >= cost_enc[sj].wrapping_sub(1) as usize || to > spans(material(kind)) as usize {
+                                if to >= cost_enc[sj].wrapping_sub(1) as usize || region.past_reach(fj, to, 1) {
                                     return;
                                 }
                                 if more != 0 && (rubble(kind) || src_rubble) {
@@ -1303,7 +1308,7 @@ impl SupportJob {
                             let src_kind = self.region.cells[i];
                             let src_rubble = rubble(src_kind);
                             let src_leaves = material(src_kind) == LEAVES;
-                            let cells = &self.region.cells;
+                            let (region, cells) = (&self.region, &self.region.cells);
                             let built_bits = &self.built_bits;
                             let non_vert_built_bits = &self.non_vert_built_bits;
                             let cost_enc = &mut self.cost_enc;
@@ -1317,7 +1322,7 @@ impl SupportJob {
                                 }
                                 let kind = cells[j];
                                 let to = c + more;
-                                if to >= cost_enc[j].wrapping_sub(1) as usize || to > spans(material(kind)) as usize {
+                                if to >= cost_enc[j].wrapping_sub(1) as usize || region.past_reach(j, to, 1) {
                                     return;
                                 }
                                 if more != 0 && (rubble(kind) || src_rubble) {
@@ -1445,8 +1450,7 @@ impl SupportJob {
                                     }
                                 }
                                 let fi = x + nx * (z + nz * y);
-                                let below = self.region.cells[fi - layer];
-                                if running_load > bears(material(below)) {
+                                if self.region.tears(fi, fi - layer, RESTS, running_load, 1, 1) {
                                     tear_y = Some(y);
                                 }
                             } else if in_v {
@@ -1491,11 +1495,7 @@ impl SupportJob {
                             let index = self.load_index(si);
                             let parent = self.load_index(holder_of(si, how, snx, slayer));
                             let fh = holder_of(fi, how, nx, layer);
-                            let over = if how == RESTS {
-                                self.load[index] > bears(material(self.region.cells[fh]))
-                            } else {
-                                self.load[index] > join_carries(material(self.region.cells[fi]), material(self.region.cells[fh]))
-                            };
+                            let over = self.region.tears(fi, fh, how, self.load[index], 1, 1);
                             if self.sub_out[parent] != 0 || over {
                                 self.sub_out[index] = 1;
                                 self.loose_bits[y * layer_words + z * words_x + (x >> 6)] |= 1u64 << (x & 63);
@@ -1529,11 +1529,7 @@ impl SupportJob {
                                 continue;
                             }
                             let h = holder_of(i, how, nx, layer);
-                            let over = if how == RESTS {
-                                self.load[i] > bears(material(self.region.cells[h]))
-                            } else {
-                                self.load[i] > join_carries(material(self.region.cells[i]), material(self.region.cells[h]))
-                            };
+                            let over = self.region.tears(i, h, how, self.load[i], 1, 1);
                             let h_loose = if !over && self.any_loose {
                                 let (hx, hy, hz) = self.region.place(h);
                                 (self.loose_bits[hy * layer_words + hz * words_x + (hx >> 6)] & (1u64 << (hx & 63))) != 0

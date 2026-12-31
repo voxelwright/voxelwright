@@ -1,5 +1,5 @@
 // Hero/Husk skin lifecycle, surface decoding, remeshing, deform masks, repair, and damage reconciliation.
-import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from "../../../engine/page/hero-limits.mjs"
+import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from "../../../engine/page/hero-limits.ts"
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroOwnership, type WornHero } from "../../../engine/page/hero-vehicle.ts"
 import { DEVICE } from "../../../engine/page/bay.ts"
 import { coarsePlaneToHeroPlane, damageOf, heroControlsOf, huskControlsOf, resolveHeroControls, type VehicleDamageSnapshot } from "../../../engine/page/vehicle-damage.ts"
@@ -232,6 +232,8 @@ export function createLivingSkin(ls: LivingShared) {
       glassCrack: new Float64Array(src.glassCrack),
       frontCollisionCrack: src.frontCollisionCrack,
       cornerDamage: new Float32Array(src.cornerDamage),
+      ...(src.panelLoose ? { panelLoose: new Float32Array(src.panelLoose) } : {}),
+      ...(src.panelWear ? { panelWear: new Float64Array(src.panelWear) } : {}),
       scuff: src.scuff,
       cabin: new Float64Array([
         src.cabin[0] - tx, src.cabin[1] - ty, src.cabin[2] - tz,
@@ -298,6 +300,7 @@ export function createLivingSkin(ls: LivingShared) {
     thing.shatteredGlass = 0
     thing.shatteredPaneMask = 0
     thing.tireState = undefined
+    thing.coreHurt = undefined
     thing.durableDamage = undefined
     if (isSculptedThing(thing)) huskStreet()?.repairSculptedVehicle?.(thing.id)
     if (thing.state) {
@@ -386,7 +389,7 @@ export function createLivingSkin(ls: LivingShared) {
   }
   /** F and the Repair button. Not in a race (#704): the race's repair is its reset (a wreck's or R's), partial. */
   const repairByHand = () => {
-    if (!ls.riding || ls.race.keep) return
+    if (!ls.riding || ls.seatName !== 'driver' || ls.race.keep) return
     const pt = powertrainOf(ls.riding)
     if ((ls.riding.controls ?? 'drive') === 'drive' && pt !== 'scooter') {
       ls.o.audio?.event('trunk', 0.72, pt)
@@ -399,6 +402,15 @@ export function createLivingSkin(ls: LivingShared) {
   const chassisOf = (thing: Thing) => (thing === ls.riding ? thing.state : undefined)
   const repairCar = (thing: Thing, wear?: number) => {
     if (!thing.alive) return
+    // In a shared world the car's driver has it mended there, whole, and every page hears of it (#2447).
+    const world = ls.o.world, ref = thing.ref
+    if (world && ref && thing === ls.riding) {
+      void world.valet({ mend: ref }).then((why) => { if (!thing.alive) return; if (why) repairHere(thing, wear); else repairLook(thing) })
+      return
+    }
+    repairHere(thing, wear)
+  }
+  const repairHere = (thing: Thing, wear?: number) => {
     const glass = ls.dents.get(dentId(thing, 0))
     if (ls.o.world && thing.ref && (thing.durableDamage?.bulletGlass || glass?.shatteredPanes || glass?.bulletGlassHits?.length)) {
       ls.sendBulletGlass(thing, 'repair')
@@ -698,7 +710,7 @@ export function createLivingSkin(ls: LivingShared) {
 
   /**
    * Reconciles a living vehicle's visual + hero + structural state against an authoritative durable
-   * `VehicleDamageSnapshot` from `world.mjs` (#1151). Idempotent across live fast clients, slow clients that
+   * `VehicleDamageSnapshot` from `world.ts` (#1151). Idempotent across live fast clients, slow clients that
    * dropped transient `STATE`/`STRUCK` frames, late-joining clients, sleep/wake, and full server restarts.
    */
   const reconcileDamage = (thing: Thing, snap: VehicleDamageSnapshot) => {

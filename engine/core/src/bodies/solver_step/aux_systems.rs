@@ -26,7 +26,7 @@ impl Bodies {
             let views: Vec<crate::fire::DynamicFireBodyView<'_>> = self
                 .list
                 .iter()
-                .filter(|b| !b.live.as_ref().is_some_and(|l| l.figure || l.ghost))
+                .filter(|b| !b.live.as_ref().is_some_and(|l| l.figure || l.ghost) && !b.spared())
                 .map(|b| crate::fire::DynamicFireBodyView { pos: o.told(b.pos), ..crate::fire::DynamicFireBodyView::from_body(b) })
                 .collect();
             self.fire.step_dynamic_bodies(dt, &views, self.sea_level, &self.water, self.rain_intensity)
@@ -75,7 +75,6 @@ impl Bodies {
     pub(in super::super) fn step_ragdolls(&mut self, dt: f32) {
         if self.ragdolls.is_empty() {
             self.ragdoll_owed = 0.0;
-            self.drawn.clear();
             return;
         }
         if !dt.is_finite() || dt <= 0.0 {
@@ -103,7 +102,6 @@ impl Bodies {
                 if (0..3).all(|k| a.min[k] <= hi[k] + RAGDOLL_CAR_REACH && a.max[k] >= lo[k] - RAGDOLL_CAR_REACH) { out.push(i) }
             }
         };
-        self.drawn.step(step_dt, self.origin);
         self.drawn.alone(|same| cars.iter().any(|&i| same(&self.list[i])), &mut sc.ragdoll_drawn);
         let drawn_cars = &sc.ragdoll_drawn;
         let near_drawn = |drawn: &drawn::DrawnCars, r: &ActiveRagdoll, out: &mut Vec<usize>| {
@@ -270,7 +268,7 @@ impl Bodies {
         // Shots and shockwaves fly in the world's own cells (`Origin`): what they may hit is told to them there.
         let o = self.origin;
         for b in &self.list {
-            if b.live.as_ref().is_some_and(|l| l.ghost) || b.count == 0 {
+            if b.live.as_ref().is_some_and(|l| l.ghost) || b.spared() || b.count == 0 {
                 continue;
             }
             let aabb = b.aabb();

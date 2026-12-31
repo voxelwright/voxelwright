@@ -778,6 +778,7 @@ struct Validation {
   shading: f32,
   keepDetail: f32,
   state: u32,
+  left: f32,
 }
 
 // Jitter can swap the visible side of a corner. Find the same plane at its
@@ -820,12 +821,28 @@ fn wasMovingEdge(p: vec2i, outMax: vec2i) -> bool {
   return false;
 }
 
+// The same for a mesh: a body or a car, its edge or all of it, never the voxels round it (a plane of theirs has a tag). A
+// street's own edges move with its walls as the eye goes by, and those keep their detail. Costs no new memory:
+// accumulateSub reads the same nine texels.
+fn leftByMesh(p: vec2i, outMax: vec2i, tag: u32, still: bool) -> bool {
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let bits = textureLoad(metaIn, clamp(p + vec2i(x, y), vec2i(0), outMax), 0).x;
+      let mesh = ((bits >> 11u) & 255u) == 0u;
+      if (((bits >> 19u) & 7u) == 7u && (mesh || tag == 0u)) { return true; }
+      if (mesh && tag != 0u && !still) { return true; }
+    }
+  }
+  return false;
+}
+
 fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, histY: f32) -> Validation {
   var stretch = 0.0;
   var reject = select(0.0, 1.0, s.divergent);
   var shading = 0.0;
   var keep = 0.0;
   var state = 0u;
+  var left = 0.0;
   if (DENSE_HISTORY) {
     let outMax = vec2i(params.outputInfo.xy) - 1;
     let texel = clamp(vec2i(floor(prevUV * params.outputInfo.xy)), vec2i(0), outMax);
@@ -927,9 +944,12 @@ fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, hi
     // lock by one frame. Reserve 3 and 7 for stationary and moving edges.
     if (wasReactive || (prevSign == 3u && !stillEdge)) { keep = 0.0; }
     if (cur.sigma.x < 0.008 && keep > 0.05 && wasMovingEdge(texel, outMax)) { keep = 0.0; }
+    // Ground somebody's shoe has just left. The colour is clipped to what is there now. The finer samples of the shoe's
+    // edge would be kept for detail wherever the ground has a grain of its own, and lie there as an outline (#2498).
+    if (!edge && !s.divergent && (cur.sigma.x >= 0.008 || keep > 0.05) && leftByMesh(texel, outMax, s.tag, stationary)) { left = 1.0; keep = 0.0; }
     if (edge || s.divergent) { state = select(7u, 3u, stillEdge); }
   }
-  return Validation(stretch, reject, shading, keep, state);
+  return Validation(stretch, reject, shading, keep, state, left);
 }
 
 // No correspondence for a procedural overlay. Reconstruct it at the fixed
@@ -988,7 +1008,7 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     let hdr = smoothstep(0.56, 0.86, max(cur.hi.x, histYcc.x));
     if (DENSE_HISTORY && !s.divergent && params.metaFlags.x > 0.5) {
       let coverage = select(0.0, 1.0, cur.sigma.x > 0.008 || v.keepDetail > 0.05);
-      useDetail = coverage * (1.0 - invalid) * (1.0 - smoothstep(0.0, 0.65, s.reactive)) * (1.0 - hdr);
+      useDetail = coverage * (1.0 - v.left) * (1.0 - invalid) * (1.0 - smoothstep(0.0, 0.65, s.reactive)) * (1.0 - hdr);
     }
     var gamma = mix(1.28, 0.92, motion);
     gamma *= 1.0 - 0.18 * motion * s.albedoEdge;

@@ -1,4 +1,4 @@
-// A kept car's detail atlas (#257, sf/detail.mjs), without a page.
+// A kept car's detail atlas (#257, sf/detail.ts), without a page.
 //
 // The owner sent the kept Marconi 3 and Richter K3 back twice: jagged, raw and unpolished as cells; then, polished, with the finer
 // detail of the photos they were made from lost. That detail cannot be kept in cells of 2.5 cm, so the sheet a car was
@@ -25,10 +25,10 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { outsideAir } from '../page/voxel-shell.ts'
-import { read } from '../make/cells.mjs'
-import { cutSheet, DETAIL_SIZE, detailOf, readPng, writePng } from '../sf/detail.mjs'
-import { BRANDS, loadBadge, stampAtlasBadge } from '../sf/badges.mjs'
-import { cleanShell, hollowShell, paintOf, polishShelfCar } from '../sf/sculpt-cars.mjs'
+import { read } from '../make/cells.ts'
+import { cutSheet, DETAIL_SIZE, detailOf, readPng, writePng } from '../sf/detail.ts'
+import { BRANDS, loadBadge, stampAtlasBadge } from '../sf/badges.ts'
+import { cleanShell, hollowShell, paintOf, polishShelfCar } from '../sf/sculpt-cars.ts'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -255,7 +255,7 @@ console.log('the shelf\'s cars')
   if (have.length) {
     const dir = mkdtempSync(join(tmpdir(), 'car-detail-'))
     try {
-      const built = spawnSync(process.execPath, ['sf/cars.mjs', dir], { cwd: here, encoding: 'utf8' })
+      const built = spawnSync(process.execPath, ['sf/cars.ts', dir], { cwd: here, encoding: 'utf8' })
       if (built.status !== 0) throw new Error(built.stderr)
       for (const [id] of have) {
         const record = JSON.parse(readFileSync(join(dir, `${id}.json`), 'utf8')), picture = record.detail && readPng(Buffer.from(record.detail.png, 'base64'))

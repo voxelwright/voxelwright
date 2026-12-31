@@ -8,6 +8,7 @@ pub(crate) use confirmed::Confirmed;
 mod ffi;
 mod mutation;
 mod predict;
+mod pristine;
 pub(crate) use predict::PredictedOpenings;
 mod retire;
 mod sector;
@@ -49,6 +50,9 @@ use codec::{COVER, take};
 use sector::Sector;
 use std::collections::VecDeque;
 
+/// Maximum distinct sectors in one BMD2 mutation and its publication.
+pub(crate) const MAX_EDIT_SECTORS: usize = 256;
+
 #[repr(C)]
 pub struct Publication {
     pub key: Key,
@@ -85,6 +89,19 @@ struct Change {
     snapshot: bool,
 }
 
+pub(super) struct FloorDirty {
+    pub rev: u64,
+    pub key: Key,
+    /// Bit `bz * 16 + bx` for each L0 brick column modified at `rev`.
+    pub xz: [u64; 4],
+}
+
+const FLOOR_LOG_CAP: usize = 512;
+
+thread_local! {
+    static NEXT_STORE_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
 pub struct Store {
     arena: Arena,
     overlay: mutation::Overlay,
@@ -92,6 +109,10 @@ pub struct Store {
     active: FastMap<Key, Resident>,
     pending: VecDeque<Job>,
     filter_to: u32,
+    pub(super) id: u64,
+    pub(super) cell_rev: u64,
+    pub(super) oldest_floor_rev: u64,
+    pub(super) floor_log: VecDeque<FloorDirty>,
     pub publications: Vec<Publication>,
     pub damage: Vec<u32>,
     pub revision: u32,
@@ -101,6 +122,11 @@ pub struct Store {
 
 impl Store {
     pub fn new(words: usize) -> Self {
+        let id = NEXT_STORE_ID.with(|c| {
+            let n = c.get();
+            c.set(n.wrapping_add(1).max(1));
+            n
+        });
         Self {
             arena: Arena::new(words),
             overlay: Default::default(),
@@ -108,12 +134,35 @@ impl Store {
             active: FastMap::default(),
             pending: VecDeque::new(),
             filter_to: 5,
+            id,
+            cell_rev: 0,
+            oldest_floor_rev: 0,
+            floor_log: VecDeque::new(),
             publications: Vec::new(),
             damage: Vec::new(),
             revision: 0,
             ack: 0,
             derived: [0; 6],
         }
+    }
+
+    pub(super) fn note_l0_xz(&mut self, key: Key, xz: [u64; 4]) {
+        if key.level != 0 || xz == [0; 4] {
+            return;
+        }
+        self.cell_rev = self.cell_rev.wrapping_add(1);
+        if self.floor_log.len() >= FLOOR_LOG_CAP
+            && let Some(evicted) = self.floor_log.pop_front()
+        {
+            self.oldest_floor_rev = evicted.rev;
+        }
+        self.floor_log.push_back(FloorDirty { rev: self.cell_rev, key, xz });
+    }
+
+    pub(super) fn invalidate_floor_log(&mut self) {
+        self.cell_rev = self.cell_rev.wrapping_add(1);
+        self.oldest_floor_rev = self.cell_rev;
+        self.floor_log.clear();
     }
 
     // While new makers come online, the prior build remains visible but can
@@ -123,6 +172,7 @@ impl Store {
         for resident in self.active.values_mut() {
             resident.edited = None;
         }
+        self.invalidate_floor_log();
     }
 
     /// A fallback edit is about to replay this sector from history. Keep the
@@ -137,6 +187,9 @@ impl Store {
 
     pub fn remove(&mut self, key: Key) -> bool {
         if let Some(prior) = self.active.remove(&key) {
+            if key.level == 0 && prior.edited.is_some() {
+                self.invalidate_floor_log();
+            }
             prior.sector.release(&mut self.arena);
         }
         // An eviction drops a GPU address. A live edit still has its
@@ -220,7 +273,7 @@ impl Store {
     ) -> Result<(), Error> {
         self.publications.clear();
         let (h, data) = packet.split_at_checked(5).ok_or(Error::Invalid)?;
-        if h[0] != MAGIC || h[1] != VERSION || h[4] > 256 || (h[4] == 0 && staged.is_empty()) {
+        if h[0] != MAGIC || h[1] != VERSION || h[4] as usize > MAX_EDIT_SECTORS || (h[4] == 0 && staged.is_empty()) {
             return Err(Error::Invalid);
         }
         if h[2] <= self.revision || h[3] < self.ack {
@@ -247,6 +300,28 @@ impl Store {
                 change.resident.sector.release(&mut self.arena);
             }
             return Err(e);
+        }
+        for (&key, blocks) in &staged {
+            if key.level == 0 && !blocks.is_empty() {
+                let mut xz = [0u64; 4];
+                for &id in blocks.keys() {
+                    let [bx, _, bz] = codec::brick_xyz(id);
+                    let col = bz * 16 + bx;
+                    xz[col >> 6] |= 1u64 << (col & 63);
+                }
+                self.note_l0_xz(key, xz);
+            }
+        }
+        for c in &changes {
+            if c.key.level == 0 && !c.snapshot && !c.dirty.empty() && !staged.contains_key(&c.key) {
+                let mut xz = [0u64; 4];
+                for id in c.dirty.ids() {
+                    let [bx, _, bz] = codec::brick_xyz(id);
+                    let col = bz * 16 + bx;
+                    xz[col >> 6] |= 1u64 << (col & 63);
+                }
+                self.note_l0_xz(c.key, xz);
+            }
         }
         self.overlay.live |= !staged.is_empty();
         self.overlay.merge(staged);

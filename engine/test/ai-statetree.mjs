@@ -1,17 +1,17 @@
 // Verification suite for Phase 2A classical AI runtime (#164):
-//   - StateTree + Utility AI + Blackboard (statetree.mjs)
-//   - Smart Objects, reservation locks, MRU anti-repeat & geometric overhang/cover/sit scanner (smart-objects.mjs)
-//   - Player-made voxel affordance validator + heuristic auto-tagger (make/affordances.mjs)
-//   - Acoustic & visual Stimulus Event Bus with voxel wall attenuation & divergent crowd reactions (stimulus.mjs)
-//   - Upgraded actor<->actor Sight with spatial-hash bucketing & per-actor LOD throttling (sight.mjs)
+//   - StateTree + Utility AI + Blackboard (statetree.ts)
+//   - Smart Objects, reservation locks, MRU anti-repeat & geometric overhang/cover/sit scanner (smart-objects.ts)
+//   - Player-made voxel affordance validator + heuristic auto-tagger (make/affordances.ts)
+//   - Acoustic & visual Stimulus Event Bus with voxel wall attenuation & divergent crowd reactions (stimulus.ts)
+//   - Upgraded actor<->actor Sight with spatial-hash bucketing & per-actor LOD throttling (sight.ts)
 //
 //   node engine/test/ai-statetree.mjs
 import { performance } from 'node:perf_hooks'
-import { createBlackboard, createCityNpcTree, createStateTree, evalCurve, selectUtility } from '../rules/statetree.mjs'
-import { createSmartObjectRegistry, scanGeometricAffordances } from '../rules/smart-objects.mjs'
-import { AFFORDANCE_KINDS, SLOTS_MOST, inferAffordances, validateAffordances } from '../make/affordances.mjs'
-import { createStimulusBus, chooseReaction, personalityFromSeed, rayAttenuation } from '../rules/stimulus.mjs'
-import { KEPT, SIGHT, sight } from '../rules/sight.mjs'
+import { createBlackboard, createCityNpcTree, createStateTree, evalCurve, selectUtility } from '../rules/statetree.ts'
+import { createSmartObjectRegistry, scanGeometricAffordances } from '../rules/smart-objects.ts'
+import { AFFORDANCE_KINDS, SLOTS_MOST, inferAffordances, validateAffordances } from '../make/affordances.ts'
+import { createStimulusBus, chooseReaction, personalityFromSeed, rayAttenuation } from '../rules/stimulus.ts'
+import { KEPT, SIGHT, sight } from '../rules/sight.ts'
 
 const failures = []
 const check = (ok, what) => {

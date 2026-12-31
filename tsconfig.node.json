@@ -1,0 +1,38 @@
+{
+  // Everything only Node runs: servers, builds, tools, rules and Workers. No browser globals, so `document` here is an
+  // error. A script that holds functions for a page goes in tsconfig.page-scripts.json and is excluded below.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "types": ["node"] },
+  "include": [
+    "scripts/**/*.ts", "tools/**/*.ts", "services/**/*.ts", ".agents/skills/**/*.ts", ".claude/hooks/**/*.ts", "engine/bay/**/*.ts",
+    "engine/build/**/*.ts", "engine/core/**/*.ts", "engine/ears/**/*.ts", "engine/factory/**/*.ts", "engine/make/**/*.ts",
+    "engine/mind/**/*.ts", "engine/perf/**/*.ts", "engine/podium/**/*.ts", "engine/rules/**/*.ts", "engine/serve/**/*.ts", "engine/sf/**/*.ts",
+    "engine/sound/**/*.ts", "engine/workshop/**/*.ts", "engine/*.ts", "engine/plugins/*.ts", "engine/plugins/*/world.ts",
+    "engine/blocks/serve.ts", "engine/landing/ina/heroes.ts", "engine/landing/ina/queue.ts", "engine/player/build.ts",
+    "engine/player/serve.ts", "engine/shader/*/build.ts", "games/sandbox/build.ts",
+    "games/voxels-world/places/sf/ad-boards/check-pictures.ts", "games/voxels-world/places/sf/ad-boards/place.ts",
+    "games/voxels-world/places/sf/placed-things.ts", "games/voxels-world/sound/intro-audio.ts", "kits/weather/publish.ts"
+  ],
+  "exclude": [
+    "**/node_modules", "**/test", "**/tests", "**/fixtures", "**/*.test.ts", "engine/plugins/*/check.ts",
+    "scripts/typescript/page-globals.ts",
+    // The globals of a player's rule (`on`, `World`), which only make/rule-check reads: here they would be everyone's.
+    "engine/make/rule-world.d.ts",
+    "engine/perf/look-dev.ts", "engine/perf/shader-qa.ts", "engine/plugins/paint/bench.ts", "services/site/scripts", "services/site/static", "services/site/types", "services/site/posts",
+    "engine/kit/src", "engine/sound/workbench/public", "services/deploy/alpha.ts", "services/deploy/sw.ts", "services/deploy/save-transfer", "services/deploy/finish-controls.ts",
+    "services/deploy/studio-navigation.ts", "services/deploy/ui-kit-controls.ts", "services/deploy/ui-kit-gpu.ts", "services/deploy/ui-kit-waterfront.ts",
+    ".agents/skills/trailer/rig/cast.ts",
+    ".agents/skills/trailer/rig/director.ts", ".agents/skills/trailer/rig/clock.ts", ".agents/skills/trailer/rig/overlay.ts", ".agents/skills/trailer/rig/set.ts",
+    "engine/bay/house_render_judge.ts", "engine/bay/north-beach-shots.ts", "engine/bay/recon/check_pack.ts", "engine/bay/recon/photograph.ts",
+    "engine/bay/shot.ts", "engine/bay/test_house_render_judge.ts", "engine/blocks/proof/cost.ts", "engine/blocks/proof/look.ts",
+    "engine/blocks/proof/run.ts", "engine/replay.ts", "engine/sf/boards.ts", "engine/sf/connect-shots.ts", "engine/sf/far/check.ts",
+    "engine/sf/landmark-shots.ts", "engine/sf/live-snap.ts", "engine/sf/loading-postcards.ts", "engine/sf/lockers.ts", "engine/sf/sidewalk-views.ts",
+    "engine/sf/street-frame.ts", "engine/sf/street-shots.ts", "kits/characters/check.ts",
+    "kits/characters/face-portraits.ts", "scripts/frame-ledger.ts", "scripts/frame-pace.ts", "scripts/race-pilot.ts", "scripts/shader-weather.ts", "scripts/stream-bench.ts",
+    "scripts/surface-screenshots.ts", "scripts/ui-compare.ts", "scripts/ui-gpu-budget.ts", "services/deploy/parts-bench.ts",
+    "services/deploy/play-server/smoke.ts", "services/deploy/studio-optics.ts", "services/deploy/studio-render.ts", "services/deploy/studio.ts", "services/deploy/world-launch.ts",
+    "services/site/designs/support-button/site-check.ts", "services/site/writing/bench.ts",
+    "services/site/writing/e2e-passkey.ts", "services/deploy/cloudflare.config.ts", "services/deploy/wrangler.config.ts",
+    "services/site/cloudflare.config.ts", "services/site/wrangler.config.ts", "services/site/writing/worker/cloudflare.config.ts"
+  ]
+}

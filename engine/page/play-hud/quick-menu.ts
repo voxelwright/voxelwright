@@ -4,6 +4,7 @@ import type { Hands } from "../hands.ts"
 import type { Offer } from "../link.ts"
 import { getGlobalEngine, type HudOptions } from "./context.ts"
 import type { QuickMenuActions } from "./weapons.ts"
+import { passiveMode, passiveTag } from "../passive.ts"
 
 export const formatQuickHour = (h: number | null | undefined): string => {
   if (h === null || h === undefined || !Number.isFinite(h)) return '--:--'
@@ -52,6 +53,7 @@ export function quickMenu(
             '<button class="vx-hw-key qm-btn qm-summon" type="button"><span class="qm-btn-main"><span class="qm-lbl">Summon car</span></span><span class="qm-tag qm-summon-kbd"></span></button>' +
             '<button class="vx-hw-key qm-btn qm-repair" type="button" hidden><span class="qm-btn-main"><span class="qm-lbl">Repair car</span></span><span class="qm-tag qm-repair-kbd"></span></button>' +
             '<button class="vx-hw-key qm-btn qm-rain" type="button" aria-pressed="false"><span class="qm-btn-main"><span class="qm-lbl">Rain</span></span><span class="qm-tag qm-rain-state">Off</span></button>' +
+            '<button class="vx-hw-key qm-btn qm-passive" type="button" aria-pressed="false" title="Players can\'t hurt you, and you can\'t hurt them" hidden><span class="qm-btn-main"><span class="qm-lbl">Passive</span></span><span class="qm-tag qm-passive-state">Off</span></button>' +
             '<div class="qm-row-2">' +
               '<button class="vx-hw-key qm-btn qm-hour-back" type="button"><span class="qm-btn-main"><span class="qm-lbl">Time -30m</span></span></button>' +
               '<button class="vx-hw-key qm-btn qm-hour-fwd" type="button"><span class="qm-btn-main"><span class="qm-lbl">Time +30m</span></span></button>' +
@@ -78,6 +80,8 @@ export function quickMenu(
   const qmRepairKbd = quickEl.querySelector<HTMLElement>('.qm-repair-kbd')!
   const qmRainBtn = quickEl.querySelector<HTMLButtonElement>('.qm-rain')!
   const qmRainState = quickEl.querySelector<HTMLElement>('.qm-rain-state')!
+  const qmPassiveBtn = quickEl.querySelector<HTMLButtonElement>('.qm-passive')!
+  const qmPassiveState = quickEl.querySelector<HTMLElement>('.qm-passive-state')!
   const qmHourBackBtn = quickEl.querySelector<HTMLButtonElement>('.qm-hour-back')!
   const qmHourFwdBtn = quickEl.querySelector<HTMLButtonElement>('.qm-hour-fwd')!
   const qmPhoneBtn = quickEl.querySelector<HTMLButtonElement>('.qm-phone')!
@@ -217,7 +221,7 @@ export function quickMenu(
     const dev = o.input.device === 'pad' ? 'pad' : coarse.matches ? 'touch' : 'keyboard'
     const eng = getGlobalEngine()
     const sky = eng?.realmControls?.sky
-    const raining = sky?.weather === 'rain'
+    const raining = sky?.weather === 'rain', shared = sky?.shared === true
     const clockText = formatQuickHour(sky?.hour)
     const bindPill = actions.glyph('quickMenu', dev)
     const summonGlyph = actions.glyph('grab', 'keyboard')
@@ -231,7 +235,15 @@ export function quickMenu(
       : dev === 'touch'
         ? 'Tap action · × Close'
         : '↑↓ Navigate · ↵ Select · Esc Close'
-    const sig = `${dev}|${raining ? 1 : 0}|${clockText}|${bindPill}|${summonGlyph}|${canSummon ? 1 : 0}|${canRepair ? 1 : 0}|${repairGlyph}|${phoneGlyph}|${settingsGlyph}|${hintText}`
+    const sig = `${dev}|${raining ? 1 : 0}|${clockText}|${bindPill}|${summonGlyph}|${canSummon ? 1 : 0}|${canRepair ? 1 : 0}|${repairGlyph}|${phoneGlyph}|${settingsGlyph}|${hintText}|${shared ? 1 : 0}`
+    // (Its seconds count down while the menu is open.)
+    const passive = passiveMode()
+    qmPassiveBtn.hidden = !passive
+    if (passive) {
+      const tag = passiveTag(passive), chosen = String(passive.state === 'on' || passive.state === 'waiting')
+      if (qmPassiveState.textContent !== tag) qmPassiveState.textContent = tag
+      if (qmPassiveBtn.getAttribute('aria-pressed') !== chosen) qmPassiveBtn.setAttribute('aria-pressed', chosen)
+    }
     if (!force && sig === lastQuickWorldSig) return
     lastQuickWorldSig = sig
     qmBindPill.textContent = bindPill
@@ -246,7 +258,9 @@ export function quickMenu(
     qmClockOut.value = clockText
     qmPhoneKbd.textContent = phoneGlyph
     qmSettingsKbd.textContent = settingsGlyph
-    qmHint.textContent = hintText
+    // (A shared city's sky is everyone's.)
+    for (const b of [qmRainBtn, qmHourBackBtn, qmHourFwdBtn]) b.disabled = shared
+    qmHint.textContent = shared ? 'The server sets the time and weather here' : hintText
   }
 
   const syncQuickMenu = (force = false) => {
@@ -329,6 +343,11 @@ export function quickMenu(
       const sky = getGlobalEngine()?.realmControls?.sky
       if (sky) sky.set(sky.weather === 'rain' ? 'clear' : 'rain')
     }
+    syncQuickWorld(true)
+  })
+  qmPassiveBtn.addEventListener('click', () => {
+    const passive = passiveMode()
+    passive?.set(passive.state === 'off' || passive.state === 'ending')
     syncQuickWorld(true)
   })
   const stepQuickHour = (delta: number) => {

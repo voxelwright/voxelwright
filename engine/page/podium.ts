@@ -1,9 +1,9 @@
-// The hosted Car Podium (studio.voxelwright.world, podium/build.mjs): the engine's own page on the workbench stage,
+// The hosted Car Podium (studio.voxelwright.world, podium/build.ts): the engine's own page on the workbench stage,
 // with the selected car bakes beside it and the visitor's controls (podium-ui.ts) in place of the workshop's Studio.
 //
 // This module runs before page/main.ts. It reads the build's record (`<script type="application/json" id="podium">`)
 // and names the workbench's modules by literal imports, so the podium's bundle reaches them; the realm's build
-// (sf/build.mjs) never starts here, so they stay out of voxelwright.world. main.ts asks `globalThis.vwPodium` for
+// (sf/build.ts) never starts here, so they stay out of voxelwright.world. main.ts asks `globalThis.vwPodium` for
 // them, loads `asset`, and calls `ready` once the workbench exists.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import type { RealmPage } from './realm-ui.ts'
@@ -25,7 +25,7 @@ export interface PodiumSculptedCar {
   fit?: number
 }
 
-/** What podium/build.mjs writes into the page: which build this is and where its car is. */
+/** What podium/build.ts writes into the page: which build this is and where its car is. */
 export interface PodiumCar {
   /** The car's JSON, relative to the page. */
   car: string
@@ -67,7 +67,7 @@ export interface PodiumHost {
 }
 
 const recordText = document.getElementById('podium')?.textContent
-if (!recordText) throw new Error('podium: the page has no #podium record (build it with podium/build.mjs)')
+if (!recordText) throw new Error('podium: the page has no #podium record (build it with podium/build.ts)')
 const record = JSON.parse(recordText) as PodiumRecord
 
 const requested = new URLSearchParams(location.search).get('model')

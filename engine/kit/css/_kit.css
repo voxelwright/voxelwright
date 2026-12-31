@@ -66,7 +66,7 @@
   src: url("fonts/vox-text/vox-text-700-normal.woff2") format("woff2");
   font-weight: 700; font-style: normal; font-display: swap;
 }
-/* Vox Zakon: the Zakon glyph sets laid flat (src/core/fonts/zakon.js, zakon-text.js). Vox Zakon Text is
+/* Vox Zakon: the Zakon glyph sets laid flat (src/core/fonts/zakon.ts, zakon-text.ts). Vox Zakon Text is
    for keys, as Vox Text is; Vox Zakon is the lettering set. Fetched only by a page that sets them. */
 @font-face {
   font-family: "Vox Zakon Text";
@@ -133,8 +133,8 @@
 
   --vx-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --vx-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
-  /* The press, release and slide springs of src/core/motion.js as CSS (springCurve; tools/feel.mjs checks
-     they still agree), so a plain key moves by the same physics as a voxel one. */
+  /* The press, release and slide springs of src/core/motion.ts as CSS (springCurve; ui-gates.mjs in
+     games/voxels-world/test checks they still agree), so a plain key moves by the same physics as a voxel one. */
   --vx-press-time: 173ms;
   --vx-press-ease: linear(0, 0.035, 0.131, 0.219, 0.34, 0.427, 0.533, 0.602, 0.682, 0.732, 0.789, 0.824, 0.862, 0.886, 0.905, 0.927, 0.94, 0.953, 0.962, 0.97, 0.976, 0.981, 0.985, 0.988, 1);
   --vx-release-time: 271ms;
@@ -363,7 +363,7 @@
 .vx-toggle:has(input:disabled) { color: var(--vx-ink-quiet); cursor: default; }
 .vx-switch { flex: none; inline-size: calc(var(--vx) * 16); block-size: calc(var(--vx) * 8); }
 .vx-toggle input:focus-visible + .vx-switch { outline: 2px solid var(--vx-focus); outline-offset: calc(var(--vx) * 1.5); }
-/* plain: a knob in a channel whose floor fills with signal when on (components/toggle.js) */
+/* plain: a knob in a channel whose floor fills with signal when on (components/toggle.ts) */
 .vx-switch:not([data-vx-live]) { background: var(--vx-slate); box-shadow: inset 0 0 0 var(--vx) var(--vx-steel); }
 .vx-switch:not([data-vx-live])::after {
   content: ""; position: absolute; inset-block: var(--vx); inset-inline-start: var(--vx);
@@ -373,7 +373,7 @@
 }
 .vx-toggle input:checked + .vx-switch:not([data-vx-live]) { background: var(--vx-signal); }
 .vx-toggle input:checked + .vx-switch:not([data-vx-live])::after { transform: translateX(calc(var(--vx) * 8 * var(--_inline-sign))); }
-/* plain, in the lit look: the same slide switch its voxels build (src/looks/lit.js, switchPart). A steel bezel a
+/* plain, in the lit look: the same slide switch its voxels build (src/looks/lit.ts, switchPart). A steel bezel a
    voxel proud round a dark slot whose far walls catch the light; a seven-voxel paddle with a
    raised crest and a grip line; on, the trench behind the paddle fills with light. The paddle
    travels on the SLIDE spring. An instrument's hardware colours come from fittings (--vx-hw-*). */
@@ -659,8 +659,8 @@ dialog.vx-dialog[data-vx-native-exit]:not([open]) {
 
 /* ============================================================================================
    The lit look: one system of depth and light. Put data-vx-look="lit" on <html> (or on any
-   element, for what is inside it). Its parts are drawn in src/looks/lit.js with the tools in
-   src/core/light.js. A theme (theme('rose') from the script) sets the --lit-*-day and
+   element, for what is inside it). Its parts are drawn in src/looks/lit.ts with the tools in
+   src/core/light.ts. A theme (theme('rose') from the script) sets the --lit-*-day and
    --lit-*-night tokens read here; without one the theme is Bay.
    ============================================================================================ */
 

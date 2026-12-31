@@ -8,6 +8,7 @@ import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip 
 import {
   ALOFT_GRACE_SECONDS,
   CLIP_BLEND_SECONDS,
+  JUMP_LAUNCH_GRACE,
   LANDING_MIN_ALOFT,
   LANDING_RUN_BEAT,
   RUN_ENTER_PACE,
@@ -41,12 +42,19 @@ import {
 } from './character-graph.ts'
 import { applyRagdollPose, blendSimilarity, decomposeSimilarity, ragdollRigFor, segmentsOf } from './character-ragdoll.ts'
 import type { DrawnBody } from '../../engine/page/ragdoll-bridge.ts'
+import type { Carried } from '../../engine/page/decks.ts'
+import type { DrawnJoints } from '../../engine/page/character-renderer.ts'
+import { climbOver } from './character-climb.ts'
+import { createWeaponHold, dropHold, holdWeapon, placeHeld, straighten, type WeaponHold } from './weapon-hold.ts'
 import { RISES, type RiseTake } from './character-rise.ts'
 import {
   forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, qrot, quatFromMat, rotateNodeModelAxis, solveLeg, solveTwoBone,
   translateNodeModel, wrapAngle,
 } from './character-ik.ts'
+import { createMatcher, motionOf, POSE_SIZE, type Matcher } from './motion-match.ts'
+import { Contact } from './motion-set.ts'
 import { NAMED } from '../../engine/page/moves.ts'
+import { recoilFeelOf, recoilKick } from '../../engine/page/recoil-feel.ts'
 import { chance } from '../../engine/page/residents.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS } from '../../engine/page/sf-resident-roster.ts'
 import { isPistolAnimTool, stabilizeWeaponHandFrame, weaponAnimFamilyOf, type Person } from '../../engine/page/people.ts'
@@ -79,6 +87,8 @@ const MAX_FREE_TURN = 14
 const RISE_TURN = 7, RISE_TURN_SECONDS = 0.45
 /** Faster when a weapon is out and the body follows the aim. */
 const TURN_RATE_ARMED = 28
+/** How fast it comes round to an aim that is behind it (a second): most of a half turn in a tenth of one. */
+const TURN_RATE_AIM = 24
 /** Backwards locomotion (armed, moving against the way the body faces): enter beyond 105 degrees, leave inside 75. */
 const BACK_ENTER = (105 * Math.PI) / 180
 const BACK_EXIT = (75 * Math.PI) / 180
@@ -266,6 +276,8 @@ export interface CharacterAnimInstance {
   hasLastAt: boolean
   velX: number
   velZ: number
+  /** How far what it stands on had carried it as last seen (`Person.carried`), or null: not seen yet. */
+  carried: Carried | null
   /** Slower velocity sample for the change in momentum through starts, corners and stops. */
   trailingX: number
   trailingZ: number
@@ -275,6 +287,11 @@ export interface CharacterAnimInstance {
   sinceRise: number
   /** Smoothed pedestrian/character head glance toward nearby threats or vehicles (radians, from `p.glance`). */
   glanceYaw: number
+  /** Smoothed vertical look pitch (radians, +up, from `p.lookPitch`). */
+  glancePitch: number
+  /** Smoothed per-foot heel-to-toe ankle slope pitch fallback (radians, +toes up). */
+  footPitchL: number
+  footPitchR: number
   /** Supporting toe in world cells during a free turn. -1 between contacts. */
   turnToe: number
   turnX: number
@@ -292,6 +309,8 @@ export interface CharacterAnimInstance {
   /** How long the last step of the turn was (seconds). */
   pivotStep: number
   pivotWay: number
+  /** What is left of the turn to the aim that it began with (radians), or NaN when it is not aiming. */
+  aimLeft: number
   turnShoes: [TurnShoe, TurnShoe]
   /** The way the body faced when it was asked to set off, NaN while nobody asks it to go. */
   setOff: number
@@ -335,14 +354,41 @@ export interface CharacterAnimInstance {
   wasInCar: boolean
   /** Getting up after a fall: how far the body was last moved onto what carries it, and when (seconds into the rise). */
   letDown: { since: number; dy: number }
+  /** Searches the motion set its figure wears, if it does (`motion-match.ts`), and whether that is what plays. */
+  matcher: Matcher | null
+  matched: boolean
+  /** How often a shoe has come down in what plays, and how long each has been up (seconds): what a footstep is heard by. */
+  treads: number
+  readonly shoeUp: [number, number]
+  /** How far the drawn body stands from the page's (world cells), and the left and right shoe on the ground. */
+  offX: number
+  offZ: number
+  readonly shoes: readonly [HeldShoe, HeldShoe]
+  /** Both toes in the world as last drawn, and how they and the hips went from the frame before: x, y, z each. */
+  readonly toesAt: Float64Array
+  readonly toesGo: Float64Array
   /** Whether the last full frame used the relaxed sidearm-carry hand frame (reused on root-only updates). */
   lastSidearmCarry: boolean
+  /** How the arms have hold of what is carried (weapon-hold.ts). */
+  readonly hold: WeaponHold
+  /** How far a figure has looked about with a long gun lowered (seconds into the recording of it), and whether the look is on its way back (`carried`). */
+  looks: number
+  looksBack: boolean
   /** Last sampled per-foot ground deltas and fitted target ankle heights (model cells) for LOD & post-inertialization floor checks. */
   lastFootSampleL: number
   lastFootSampleR: number
   targetFootAnkleL: number
   targetFootAnkleR: number
   hasLastFootSamples: boolean
+}
+
+/** A shoe that carries the body: where its toe stands in the world, and how far that is from where the recording has it now. */
+interface HeldShoe {
+  on: boolean; x: number; z: number; byX: number; byZ: number
+  /** Put back under the body by a short step (`SHUFFLES`): how far into it (0 to 1, 0 for none), and how far off it was. */
+  step: number; fromX: number; fromZ: number
+  /** The step is a catch on the run (`CATCHES`): the leg could give no more. */
+  quick: boolean
 }
 
 /**
@@ -446,11 +492,15 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     hasLastAt: false,
     velX: 0,
     velZ: 0,
+    carried: null,
     trailingX: 0,
     trailingZ: 0,
     lookAhead: 0,
     sinceRise: Infinity,
     glanceYaw: 0,
+    glancePitch: 0,
+    footPitchL: 0,
+    footPitchR: 0,
     turnToe: -1,
     turnX: 0,
     turnZ: 0,
@@ -462,6 +512,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     pivotDrop: 0,
     pivotStep: 0,
     pivotWay: 0,
+    aimLeft: NaN,
     turnShoes: [turnShoe(NaN, NaN), turnShoe(NaN, NaN)],
     setOff: NaN,
     grade: 0,
@@ -489,7 +540,18 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     basePlanRate: 1,
     wasInCar: false,
     letDown: { since: Infinity, dy: 0 },
+    matcher: null,
+    matched: false,
+    treads: 0, shoeUp: [0, 0],
+    offX: 0,
+    offZ: 0,
+    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false }],
+    toesAt: new Float64Array(6),
+    toesGo: new Float64Array(6),
     lastSidearmCarry: false,
+    hold: createWeaponHold(),
+    looks: 0,
+    looksBack: false,
     lastFootSampleL: 0,
     lastFootSampleR: 0,
     targetFootAnkleL: 0,
@@ -807,6 +869,15 @@ function restOf(asset: CharacterAsset, clip: CharacterClip, end: number): Rest {
   return rest
 }
 
+/** Holds a posed take by its hips where a standing body has them, whatever way the take went (`ClipChoice.centred`): `along`, only over the ground. */
+function centreHips(asset: CharacterAsset, t: Float32Array, r: Float32Array, s: Float32Array, wm: Float32Array, how: true | 'along'): void {
+  const { hips } = asset.bones
+  if (hips < 0) return
+  forwardKinematics(asset, t, r, s, wm)
+  const o = hips * 16 + 12
+  translateNodeModel(asset, wm, t, hips, -wm[o], how === 'along' ? 0 : asset.bounds.standHipYCells - wm[o + 1], -wm[o + 2])
+}
+
 function restAtEnd(asset: CharacterAsset, clip: CharacterClip, end: number, t: Float32Array, r: Float32Array): void {
   const { q, t: by } = restOf(asset, clip, end), h = asset.bones.hips, v = new Float64Array(3)
   qrot(q, 0, t[h * 3], t[h * 3 + 1], t[h * 3 + 2], v)
@@ -822,9 +893,14 @@ interface ShoulderFit { shoulder: number; arm: number; delta: Float64Array }
 interface FreeArmFit { shoulders: ShoulderFit[]; hands: number[]; elbows: number[] }
 const freeArmFits = new WeakMap<CharacterClip, FreeArmFit>()
 
+function isFreeArmClip(asset: CharacterAsset, clip: number): boolean {
+  const a = asset.clipAliases
+  return clip === a.idle || clip === a.walk || clip === a.stroll || clip === a.briskWalk || clip === a.run
+}
+
 function fitFreeArms(asset: CharacterAsset, clip: number, r: Float32Array): void {
   const a = asset.clipAliases
-  if (clip !== a.idle && clip !== a.walk && clip !== a.stroll && clip !== a.briskWalk && clip !== a.run) return
+  if (!isFreeArmClip(asset, clip)) return
   // The borrowed walks have a different donor from the elder's slow
   // shuffle. Calibrate them separately and leave the original stoop alone.
   const borrowedWalk = clip === a.briskWalk || clip === a.stroll
@@ -911,15 +987,37 @@ function evalClipTrs(
   }
 }
 
+/**
+ * The recording of a lowered long gun (`Rifle Hold`, 10.6 s) is of somebody on guard, who looks far to the right, then as far
+ * to the left, the chest up to 73 degrees round. Played over a sprint it ran the bearer along sideways, and turned the stock
+ * into the ribs (#2590). So every figure looks to the right and back, up to where the recording stands still (seconds), and
+ * only standing: on the move the look comes back to straight ahead, so many times as fast, and stays there.
+ */
+const LOOKS = { till: 3.6, back: 2.5, moves: 3 } as const
+function carried(inst: CharacterAnimInstance, p: Person, plan: GraphEvaluation, dt: number, shown: boolean): GraphEvaluation {
+  const hold = inst.asset.clipAliases.rifleHold, is = (c: ClipChoice | null | undefined): c is ClipChoice => !!c && c.clip === hold && c.loop && c.drivenTime === undefined
+  if (shown || hold === undefined || !is(plan.upper) && !is(plan.base)) { inst.looks = 0; inst.looksBack = false; return plan }
+  const till = Math.min(LOOKS.till, inst.asset.clips[hold].duration)
+  const moves = Math.hypot(inst.velX, inst.velZ) > LOOKS.moves || !p.footMotion && (p.walking ?? 0) > 0.12 && (p.pace ?? 0) > LOOKS.moves
+  if (moves) inst.looksBack = true
+  inst.looks = Math.max(0, Math.min(till, inst.looks + (inst.looksBack ? -dt * (moves ? LOOKS.back : 1) : dt)))
+  if (inst.looks >= till) inst.looksBack = true
+  else if (inst.looks <= 0 && !moves) inst.looksBack = false
+  const at = (c: ClipChoice): ClipChoice => ({ ...c, drivenTime: inst.looks }), base = is(plan.base) ? at(plan.base) : plan.base
+  return { ...plan, base, upper: plan.upper === plan.base ? base : is(plan.upper) ? at(plan.upper) : plan.upper }
+}
+
+const HANGS = { walking: 0.62, running: 0.22 } as const
 // Build the layer against the current gait before crossfading it. Do this for
 // the outgoing layer and the inertializer's look-ahead sample too, so a quick
 // interruption never blends through a frame of standing shoulders.
+// `hangs`: how much of the right arm hangs with a pistol in it instead of swinging as the gait has it, or 0 for a layer that is no such carry.
 function composeUpper(
-  asset: CharacterAsset, lowCarry: boolean,
+  asset: CharacterAsset, hangs: number,
   baseT: Float32Array, baseR: Float32Array, baseS: Float32Array,
   t: Float32Array, r: Float32Array, s: Float32Array,
 ): void {
-  const arm = lowCarry && limbRigFor(asset).armR
+  const arm = hangs > 0 && limbRigFor(asset).armR
   if (!arm) {
     compensateSpineForHips(baseR, r, asset.bones.hips, asset.bones.spine)
     return
@@ -927,9 +1025,9 @@ function composeUpper(
   t.set(baseT)
   s.set(baseS)
   for (let i = 0; i < asset.nodes.length; i++) {
-    if (i === arm[0] || i === arm[1]) {
-      blendRotation(baseR, r, i * 4, 0.62)
-    } else if (i !== arm[2] && asset.upperBodyMask[i]) {
+    if (i === arm[0] || i === arm[1] || i === arm[2]) {
+      blendRotation(baseR, r, i * 4, hangs)
+    } else if (asset.upperBodyMask[i]) {
       const j = i * 4
       r[j] = baseR[j]; r[j + 1] = baseR[j + 1]; r[j + 2] = baseR[j + 2]; r[j + 3] = baseR[j + 3]
     }
@@ -968,17 +1066,43 @@ function blendRotation(fromR: Float32Array, toR: Float32Array, o4: number, weigh
   toR[o4] = rx / rl; toR[o4 + 1] = ry / rl; toR[o4 + 2] = rz / rl; toR[o4 + 3] = rw / rl
 }
 
+/** The take of getting in, from either side. */
+const isCarEnter = (asset: CharacterAsset, clip: number): boolean =>
+  clip >= 0 && (clip === asset.clipAliases.carEnter || clip === asset.clipAliases.carEnterRight)
+
 /** Crossfade the two real takes while the vehicle frame unwinds the entrance turn.
  * The upper buffers are free here, before the action layer is sampled. */
-function settleIntoSeat(inst: CharacterAnimInstance, time: number, t: Float32Array, r: Float32Array, s: Float32Array): void {
+function settleIntoSeat(inst: CharacterAnimInstance, clip: number, time: number, passenger: boolean, t: Float32Array, r: Float32Array, s: Float32Array): void {
   const { asset } = inst
-  const { carEnter, drive } = asset.clipAliases
-  if (carEnter === undefined || drive === undefined) return
-  const weight = drivingBlend(time / Math.max(0.05, asset.clips[carEnter].duration))
+  const { drive } = asset.clipAliases
+  if (drive === undefined) return
+  const weight = drivingBlend(time / Math.max(0.05, asset.clips[clip].duration))
   if (weight <= 0) return
   evalClipTrs(asset, asset.clips[drive], 0, inst.upperT, inst.upperR, inst.upperS)
+  if (passenger) restArms(inst, 1, inst.upperR)
   blendTrsInPlace(asset.nodes.length, inst.upperT, inst.upperR, inst.upperS, t, r, s, 1 - weight)
 }
+
+/** A take's arms at rest in a chair, laid over somebody sat as the driver sits: a passenger holds no wheel. */
+function restArms(inst: CharacterAnimInstance, weight: number, r: Float32Array): void {
+  const { asset } = inst, sit = asset.clipAliases.sit
+  if (sit === undefined || weight <= 0) return
+  let arms = armNodes.get(asset)
+  if (!arms) {
+    const rig = limbRigFor(asset), from = [rig.shoulderL, rig.shoulderR, rig.armL?.[0] ?? -1, rig.armR?.[0] ?? -1]
+    arms = asset.nodes.flatMap((_, i) => {
+      for (let n = i; n >= 0; n = asset.nodes[n].parent) if (from.includes(n)) return [i]
+      return []
+    })
+    armNodes.set(asset, arms)
+  }
+  evalClipTrs(asset, asset.clips[sit], 0, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
+  for (const i of arms) blendRotation(inst.upperPrevR, r, i * 4, 1 - weight)
+}
+const armNodes = new WeakMap<CharacterAsset, number[]>()
+
+/** The seat they are in is one with no wheel in front of it: a passenger's, or the one a driver climbs over from. */
+const besideWheel = (ce: NonNullable<Person['carEntry']>): boolean => (ce.seat ?? 'driver') !== 'driver' || ce.side === 'right'
 
 function wrapTime(t: number, duration: number, loop: boolean, maxTime = Infinity): number {
   const cap = Math.min(duration, maxTime)
@@ -986,6 +1110,29 @@ function wrapTime(t: number, duration: number, loop: boolean, maxTime = Infinity
   if (!loop) return Math.max(0, Math.min(cap, t))
   const m = t % cap
   return m < 0 ? m + cap : m
+}
+
+const SEAT_FIT = { blend: 0, scale: 1, yLift: 0 }
+
+/** Computes the cabin-fit root scale and vertical drop shared by `writeCharacterModelMatrix` and `fitCabinFeet`. */
+function computeCarSeatFit(p: Person, bounds: CharacterAsset['bounds'], heightScale: number): void {
+  const blend = p.inCar || p.carEntry?.phase === 'climb'
+    ? 1
+    : (p.carEntry?.phase === 'enter' ? Math.max(0, Math.min(1, p.carEntry.seatBlend ?? 0)) : 0)
+  SEAT_FIT.blend = blend
+  if (blend > 0) {
+    const cabinH = p.cabinHeight ?? 10.2
+    const cabinHalfW = p.cabinHalfW ?? 3.4
+    const hScale = Math.max(0.62, Math.min(0.95, (cabinH - 0.8) / Math.max(8, bounds.heightCells * 0.68)))
+    const wScale = Math.max(0.65, Math.min(1, (cabinHalfW - 0.25) / Math.max(2.2, bounds.radiusCells * 0.72)))
+    const carScale = Math.min(hScale, wScale)
+    const carLift = -bounds.seatHipYCells * carScale * 0.42
+    SEAT_FIT.scale = heightScale + (carScale - heightScale) * blend
+    SEAT_FIT.yLift = carLift * blend
+  } else {
+    SEAT_FIT.scale = heightScale
+    SEAT_FIT.yLift = 0
+  }
 }
 
 /**
@@ -1031,19 +1178,9 @@ export function writeCharacterModelMatrix(
 
   // Scaled about the feet: a crowd's own heights (`crowdVariety`), except in a car (or sliding into the seat
   // during `car_enter`, #1279), where the body is fitted to the cabin.
-  let scale = heightScale
-  let yLift = 0
-  const seatBlend = p.inCar ? 1 : (p.carEntry?.phase === 'enter' ? Math.max(0, Math.min(1, p.carEntry.seatBlend ?? 0)) : 0)
-  if (seatBlend > 0) {
-    const cabinH = p.cabinHeight ?? 10.2
-    const cabinHalfW = p.cabinHalfW ?? 3.4
-    const hScale = Math.max(0.62, Math.min(0.95, (cabinH - 0.8) / Math.max(8, bounds.heightCells * 0.68)))
-    const wScale = Math.max(0.65, Math.min(1, (cabinHalfW - 0.25) / Math.max(2.2, bounds.radiusCells * 0.72)))
-    const carScale = Math.min(hScale, wScale)
-    const carLift = -bounds.seatHipYCells * carScale * 0.42
-    scale = heightScale + (carScale - heightScale) * seatBlend
-    yLift = carLift * seatBlend
-  }
+  computeCarSeatFit(p, bounds, heightScale)
+  const scale = SEAT_FIT.scale
+  const yLift = SEAT_FIT.yLift
 
   out[0] = r00 * scale; out[1] = r10 * scale; out[2] = r20 * scale; out[3] = 0
   out[4] = r01 * scale; out[5] = r11 * scale; out[6] = r21 * scale; out[7] = 0
@@ -1453,6 +1590,23 @@ function keepPlacement(inst: CharacterAnimInstance, anchor: ArrayLike<number>, d
   inst.outModel.set(inst.model)
 }
 
+/** Where the palms, the ankles, the hips and the top of the head were last drawn (world cells): what a check measures a hold and a body in a car by. */
+export function drawnJointsOf(inst: CharacterAnimInstance): DrawnJoints | null {
+  const { asset, worldMats: w, outModel: m, outAnchor: from } = inst, rig = limbRigFor(asset)
+  if (!inst.hasOut || !rig.armL || !rig.armR || !rig.legL || !rig.legR || rig.hips < 0 || rig.head < 0) return null
+  const at = (node: number, x = 0, y = 0, z = 0): [number, number, number] => {
+    const a = w[node * 16 + 12] + x, b = w[node * 16 + 13] + y, c = w[node * 16 + 14] + z
+    return [0, 1, 2].map(k => from[k] + m[12 + k] + m[k] * a + m[4 + k] * b + m[8 + k] * c) as [number, number, number]
+  }
+  const palm = (hand: number, right: boolean) => {
+    const basis = right ? asset.rightHandBasis : leftPalmBasis(asset, hand), o = hand * 16
+    const way = [0, 1, 2].map(k => -w[o + k] * basis[3] - w[o + 4 + k] * basis[4] - w[o + 8 + k] * basis[5])
+    const by = asset.rightHandPalmOffset / (Math.hypot(...way) || 1)
+    return at(hand, way[0] * by, way[1] * by, way[2] * by)
+  }
+  return { hips: at(rig.hips), crown: at(rig.head, 0, rig.crown), palmL: palm(rig.armL[2], false), palmR: palm(rig.armR[2], true), ankleL: at(rig.legL[2]), ankleR: at(rig.legR[2]) }
+}
+
 /** The body as it was last drawn, and as it was going: what somebody who is struck falls from. */
 export function drawnBodyOf(inst: CharacterAnimInstance): DrawnBody | null {
   const rig = inst.hasOut ? ragdollRigFor(inst.asset) : null
@@ -1471,6 +1625,7 @@ const SLOPE_Q = new Float64Array(4)
 const FOOT_Q = new Float64Array(4)
 const END_Q = new Float64Array(4)
 const FOOT_AT = new Float64Array(6)
+const FOOT_ENDS = new Float64Array(4)
 
 /**
  * Samples the highest valid ground elevation (world cells) along a foot's load-bearing centerline (ankle, midfoot,
@@ -1490,6 +1645,8 @@ function sampleFootGround(
   scale: number,
   footGround: (x: number, z: number, refY?: number) => number,
   shiftX = 0, shiftZ = 0,
+  endsOut: Float64Array | null = null,
+  endsOffset = 0,
 ): number {
   const ax = wm[ankle * 16 + 12] + shiftX, az = wm[ankle * 16 + 14] + shiftZ
   const tx = toe >= 0 ? wm[toe * 16 + 12] + shiftX : ax
@@ -1497,18 +1654,20 @@ function sampleFootGround(
 
   let best = -Infinity
   let hits = 0
-  const probe = (lx: number, lz: number): void => {
+  const probe = (lx: number, lz: number, endSlot = -1): void => {
     const wx = px + scale * (cosYaw * lx - sinYaw * lz)
     const wz = pz + scale * (sinYaw * lx + cosYaw * lz)
     const gy = footGround(wx, wz, py)
-    if (Number.isFinite(gy) && Math.abs(gy - py) <= FOOT_GROUND_IGNORE) {
+    const valid = Number.isFinite(gy) && Math.abs(gy - py) <= FOOT_GROUND_IGNORE
+    if (endsOut && endSlot >= 0) endsOut[endsOffset + endSlot] = valid ? gy : NaN
+    if (valid) {
       if (gy > best) best = gy
       hits++
     }
   }
-  probe(ax, az)
+  probe(ax, az, 0)
   probe(0.5 * (ax + tx), 0.5 * (az + tz))
-  probe(tx, tz)
+  probe(tx, tz, 1)
   if (!hits) return 0
   return Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (best - py) / scale))
 }
@@ -1532,16 +1691,17 @@ function adjustPose(
   teleported: boolean,
 ): void {
   const asset = inst.asset
-  if (override?.clip || p.inCar || p.carEntry || p.ragdollPose?.limbs?.length || p.vaulting || p.gettingUp || p.struck?.pronePhase !== undefined || (p.down ?? 0) > 0.05) {
+  if (override?.clip || p.inCar || p.carEntry || p.ragdollPose?.limbs?.length || p.vaulting || p.climbing || p.gettingUp || p.struck?.pronePhase !== undefined || (p.down ?? 0) > 0.05) {
     inst.footOffL = 0; inst.footOffR = 0; inst.hipOff = 0; inst.hasFootGround = false
     inst.slopeGX = 0; inst.slopeGZ = 0
+    inst.footPitchL = 0; inst.footPitchR = 0
     return
   }
   const rig = limbRigFor(asset)
   if (rig.hips < 0 || !rig.spine.length) return
   const warp = Math.abs(inst.warp) > 1e-3 ? inst.warp : 0
-  // A frame or two off the ground (the grace before the jump clip) still stands on the slope.
-  const grounded = inst.loco.aloftFor < ALOFT_GRACE_SECONDS && !p.frame && !p.canopy
+  // A frame or two off the ground (the grace before the jump clip) still stands on the slope; confirmed jumps release promptly.
+  const grounded = (inst.loco.aloftFor < ALOFT_GRACE_SECONDS && !(inst.loco.jumpedUp && inst.loco.aloftFor >= JUMP_LAUNCH_GRACE)) && !p.frame && !p.canopy
   const hasFootSample = grounded && Boolean(rig.legL && rig.legR && (p.footGround || p.footGroundL !== undefined || p.footGroundR !== undefined))
   // Smoothly damped model-space slope gradient (feet at origin, facing -Z) so chest lean & ankle pitch
   // settle cleanly on walk->stop instead of popping when speed crosses 2 cells/s (#1497).
@@ -1566,21 +1726,28 @@ function adjustPose(
   const sloped = Math.abs(gmx) + Math.abs(gmz) > 0.02
   const hitClipActive = inst.activeState === 'struck' || (plan.upper !== null && (plan.upper.clip === asset.clipAliases.hitUnarmed || plan.upper.clip === asset.clipAliases.hitArmed))
   const reel = p.struck && (p.down ?? 0) < 0.5 ? reelEnvelope(p.struck.t) : 0
-  const standing = (!plan.upper || plan.upper.lowCarry) && !reel && isStandingClip(asset, plan.base.clip)
+  const standing = !inst.matched && (!plan.upper || plan.upper.lowCarry) && !reel && isStandingClip(asset, plan.base.clip)
   // The difference between two filtered ground velocities points into a
   // corner, forward at push-off and back when braking. Keep it in world
   // space until now so turning the camera alone cannot tip a stationary body.
-  const free = grounded && inst.activeState === 'locomotion' && !p.crouching && !reel &&
+  // (`matchedFree` adds a smaller bounded lean above the pelvis on unarmed matched clips.)
+  const free = grounded && !inst.matched && inst.activeState === 'locomotion' && !p.crouching && !reel &&
     (!plan.upper || followsTravel(p) && !p.weaponAnim?.transition) && !isAimingFacing(p)
-  const dx = free ? inst.velX - inst.trailingX : 0
-  const dz = free ? inst.velZ - inst.trailingZ : 0
+  const matchedFree = grounded && inst.matched && inst.activeState === 'locomotion' && !p.crouching && !reel &&
+    !armed(p) && !plan.upper && !isAimingFacing(p)
+  const dx = free || matchedFree ? inst.velX - inst.trailingX : 0
+  const dz = free || matchedFree ? inst.velZ - inst.trailingZ : 0
   const shifting = Math.abs(dx) + Math.abs(dz) > 0.12
   const look = free && Math.abs(inst.lookAhead) > 0.001 ? inst.lookAhead : 0
   const glance = grounded && !isAimingFacing(p) && Math.abs(inst.glanceYaw) > 0.002 ? inst.glanceYaw : 0
   const headYaw = Math.max(-0.9, Math.min(0.9, look + glance))
+  const headPitch = grounded && !isAimingFacing(p) && Math.abs(inst.glancePitch) > 0.002 ? inst.glancePitch : 0
   const runLandRem = grounded && inst.activeState === 'locomotion' ? (inst.loco.runLandingRem ?? 0) : 0
-  const runLandingDip = runLandRem > 0 ? -0.75 * Math.sin(Math.PI * Math.max(0, Math.min(1, 1 - runLandRem / LANDING_RUN_BEAT))) : 0
-  if (!shifting && !headYaw && !warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround && !runLandingDip) return
+  const dipMag = 0.35 + 0.75 * (inst.loco.landingImpact ?? 0.5)
+  const runLandingDip = runLandRem > 0 ? -dipMag * Math.sin(Math.PI * Math.max(0, Math.min(1, 1 - runLandRem / LANDING_RUN_BEAT))) : 0
+  const feel = p.weaponAnim && !p.weaponAnim.transition ? recoilFeelOf(p.weaponAnim.tool) : undefined
+  const thrown = feel ? recoilKick(p.weaponAnim!.fireAge, feel.peak) : 0
+  if (!shifting && !headYaw && !headPitch && !warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround && !runLandingDip && thrown <= 0.01) return
 
   const wm = inst.worldMats
   const n = rig.spine.length
@@ -1614,12 +1781,32 @@ function adjustPose(
   if (shifting) {
     const c = Math.cos(inst.facing), s = Math.sin(inst.facing)
     // A small pivot above the pelvis preserves the captured foot contacts.
-    tx += Math.max(-0.15, Math.min(0.15, (c * dx + s * dz) * 0.009))
-    tz += Math.max(-0.09, Math.min(0.09, (c * dz - s * dx) * 0.005))
+    if (matchedFree) {
+      tx += Math.max(-0.11, Math.min(0.11, (c * dx + s * dz) * 0.006))
+      tz += Math.max(-0.08, Math.min(0.08, (c * dz - s * dx) * 0.004))
+    } else {
+      tx += Math.max(-0.15, Math.min(0.15, (c * dx + s * dz) * 0.009))
+      tz += Math.max(-0.09, Math.min(0.09, (c * dz - s * dx) * 0.005))
+    }
   }
-  if (headYaw) {
-    const head = rig.neck >= 0 ? rig.neck : rig.head
-    rotateNodeModelAxis(asset, wm, inst.localR, head, 0, 1, 0, -headYaw)
+  if (headYaw || headPitch) {
+    const spineFree = !armed(p) && !plan.upper && !p.reading && !p.filming && n > 0
+    const spineYaw = spineFree ? headYaw * 0.20 : 0
+    const spinePitch = spineFree ? headPitch * 0.15 : 0
+    const neckYaw = rig.neck >= 0 ? (rig.head >= 0 ? (spineFree ? headYaw * 0.35 : headYaw * 0.45) : headYaw - spineYaw) : 0
+    const neckPitch = rig.neck >= 0 ? (rig.head >= 0 ? (spineFree ? headPitch * 0.35 : headPitch * 0.45) : headPitch - spinePitch) : 0
+    const headShareYaw = rig.head >= 0 ? headYaw - spineYaw - neckYaw : 0
+    const headSharePitch = rig.head >= 0 ? headPitch - spinePitch - neckPitch : 0
+    if (spineYaw) rotateNodeModelAxis(asset, wm, inst.localR, rig.spine[n - 1], 0, 1, 0, -spineYaw)
+    if (spinePitch) rotateNodeModelAxis(asset, wm, inst.localR, rig.spine[n - 1], Math.cos(spineYaw), 0, Math.sin(spineYaw), spinePitch)
+    if (spineYaw || spinePitch) forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+    const neckCumYaw = spineYaw + neckYaw
+    if (neckYaw) rotateNodeModelAxis(asset, wm, inst.localR, rig.neck, 0, 1, 0, -neckYaw)
+    if (neckPitch) rotateNodeModelAxis(asset, wm, inst.localR, rig.neck, Math.cos(neckCumYaw), 0, Math.sin(neckCumYaw), neckPitch)
+    if (neckYaw || neckPitch) forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+    const headCumYaw = neckCumYaw + headShareYaw
+    if (headShareYaw) rotateNodeModelAxis(asset, wm, inst.localR, rig.head, 0, 1, 0, -headShareYaw)
+    if (headSharePitch) rotateNodeModelAxis(asset, wm, inst.localR, rig.head, Math.cos(headCumYaw), 0, Math.sin(headCumYaw), headSharePitch)
   }
   const tilt = Math.hypot(tx, tz)
   if (tilt > 1e-4) {
@@ -1627,6 +1814,8 @@ function adjustPose(
     for (const b of rig.spine) rotateNodeModelAxis(asset, wm, inst.localR, b, tz, 0, -tx, tilt / n)
     const head = rig.neck >= 0 ? rig.neck : rig.head
     rotateNodeModelAxis(asset, wm, inst.localR, head, tz, 0, -tx, -tilt * 0.5)
+    forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+  } else if (headYaw || headPitch) {
     forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
   }
 
@@ -1638,6 +1827,14 @@ function adjustPose(
       const side = Math.sign(wm[arm[0] * 16 + 12] - wm[chest * 16 + 12]) || 1
       rotateNodeModelAxis(asset, wm, inst.localR, arm[0], 0, 0, side, REEL_ARMS_OUT * reel)
     }
+  }
+
+  // 3b. A shot throws both arms up from the shoulder and the chest back, over the clip (recoil-feel.ts, #2590).
+  if (thrown > 0.01) {
+    for (const b of rig.spine) rotateNodeModelAxis(asset, wm, inst.localR, b, 1, 0, 0, feel!.chest * thrown / n)
+    forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+    for (const arm of [rig.armL, rig.armR]) if (arm) rotateNodeModelAxis(asset, wm, inst.localR, arm[0], 1, 0, 0, feel!.arms * thrown)
+    forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
   }
 
   // 4. Per-foot grounding & slope IK (#1176, #1078): each foot is placed on its ground (sampled per shoe footprint
@@ -1656,12 +1853,13 @@ function adjustPose(
     if (hasFootSample) {
       const py = p.at[1]
       const cosYaw = Math.cos(inst.facing), sinYaw = Math.sin(inst.facing)
+      FOOT_ENDS.fill(NaN)
       const dL = p.footGroundL !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundL - py) / scale))
-        : p.footGround ? sampleFootGround(wm, rig.legL[2], rig.toeL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround) : 0
+        : p.footGround ? sampleFootGround(wm, rig.legL[2], rig.toeL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround, 0, 0, FOOT_ENDS, 0) : 0
       const dR = p.footGroundR !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundR - py) / scale))
-        : p.footGround ? sampleFootGround(wm, rig.legR[2], rig.toeR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround) : 0
+        : p.footGround ? sampleFootGround(wm, rig.legR[2], rig.toeR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround, 0, 0, FOOT_ENDS, 2) : 0
 
       const ankleLiftL = FOOT_AT[1] - rig.ankleLY
       const ankleLiftR = FOOT_AT[4] - rig.ankleRY
@@ -1689,6 +1887,30 @@ function adjustPose(
       }
       inst.climbL = lies ? atL : NaN
       inst.climbR = lies ? atR : NaN
+      // Per-foot heel-to-toe ankle pitch fallback on non-planar slopes/steep hills when `roadUnder` is false.
+      // Rejects sheer 1-cell kerb overhangs (`|gt - gh| > 0.85`) so shoes stay level over edges.
+      let rawPitchL = 0, rawPitchR = 0
+      if (!lies && p.footGround) {
+        for (let k = 0; k < 2; k++) {
+          const weight = k === 0 ? wL : wR
+          if (weight <= 0.05) continue
+          const ankle = legs[k][2], toe = k === 0 ? rig.toeL : rig.toeR
+          const ax = wm[ankle * 16 + 12], az = wm[ankle * 16 + 14]
+          const tx = toe >= 0 ? wm[toe * 16 + 12] : ax
+          const tz = toe >= 0 ? wm[toe * 16 + 14] : az - 1.4
+          const span = Math.hypot(tx - ax, tz - az) * scale
+          if (span <= 0.4) continue
+          const gh = FOOT_ENDS[k * 2], gt = FOOT_ENDS[k * 2 + 1]
+          if (Number.isFinite(gh) && Number.isFinite(gt) && Math.abs(gt - gh) <= 0.85) {
+            const pitch = Math.max(-0.42, Math.min(0.42, Math.atan2(gt - gh, span))) * weight
+            if (k === 0) rawPitchL = pitch; else rawPitchR = pitch
+          }
+        }
+      }
+      inst.footPitchL += (rawPitchL - inst.footPitchL) * kTilt
+      inst.footPitchR += (rawPitchR - inst.footPitchR) * kTilt
+      if (Math.abs(inst.footPitchL) < 1e-4 && rawPitchL === 0) inst.footPitchL = 0
+      if (Math.abs(inst.footPitchR) < 1e-4 && rawPitchR === 0) inst.footPitchR = 0
       const gdL = lies ? overL + atL : dL, gdR = lies ? overR + atR : dR
       const rawL = lies ? gdL : dL >= 0 ? Math.max(0, dL - liftL) : dL * wL
       const rawR = lies ? gdR : dR >= 0 ? Math.max(0, dR - liftR) : dR * wR
@@ -1708,6 +1930,7 @@ function adjustPose(
       inst.targetFootAnkleR = FOOT_AT[4] + shiftR
     } else {
       inst.tiltX = inst.tiltZ = 0
+      inst.footPitchL = inst.footPitchR = 0
       inst.climbL = inst.climbR = NaN
     }
     if (!hasFootSample && inst.hasFootGround) {
@@ -1736,7 +1959,8 @@ function adjustPose(
 
     const tilted = hasFootSample && Math.abs(inst.tiltX) + Math.abs(inst.tiltZ) > 1e-3
     const tiltAnkle = tilted || sloped && !hasFootSample
-    if (tiltAnkle || Math.abs(shiftL) > 1e-4 || Math.abs(shiftR) > 1e-4 || Math.abs(hipShift) > 1e-4) {
+    const hasFootPitch = hasFootSample && !tiltAnkle && (Math.abs(inst.footPitchL) > 1e-3 || Math.abs(inst.footPitchR) > 1e-3)
+    if (tiltAnkle || hasFootPitch || Math.abs(shiftL) > 1e-4 || Math.abs(shiftR) > 1e-4 || Math.abs(hipShift) > 1e-4) {
       if (Math.abs(hipShift) > 1e-4) {
         translateNodeModel(asset, wm, inst.localT, rig.hips, 0, hipShift, 0)
         forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
@@ -1747,11 +1971,14 @@ function adjustPose(
       } else if (tiltAnkle) qbetween(0, 1, 0, -gmx, 1, -gmz, SLOPE_Q, 0)
       for (let k = 0; k < 2; k++) {
         const s = k === 0 ? shiftL : shiftR
-        if (!tiltAnkle && Math.abs(s - hipShift) < 1e-4) continue
+        const fp = hasFootPitch ? (k === 0 ? inst.footPitchL : inst.footPitchR) : 0
+        const applyPitch = Math.abs(fp) > 1e-3
+        if (!tiltAnkle && !applyPitch && Math.abs(s - hipShift) < 1e-4) continue
         const c = legs[k][2]
         const fx = FOOT_AT[k * 3], fy = FOOT_AT[k * 3 + 1], fz = FOOT_AT[k * 3 + 2]
         quatFromMat(wm, c * 16, FOOT_Q, 0)
         if (tiltAnkle) qmul(SLOPE_Q, 0, FOOT_Q, 0, END_Q, 0)
+        else if (applyPitch) { qaxis(1, 0, 0, fp, SLOPE_Q, 0); qmul(SLOPE_Q, 0, FOOT_Q, 0, END_Q, 0) }
         else { END_Q[0] = FOOT_Q[0]; END_Q[1] = FOOT_Q[1]; END_Q[2] = FOOT_Q[2]; END_Q[3] = FOOT_Q[3] }
         fitLeg(inst, legs[k], fx, fy + s, fz, 1, END_Q)
       }
@@ -1870,6 +2097,145 @@ function reachOf(wm: CharacterAnimInstance['worldMats'], leg: readonly number[],
   return Math.min(1, Math.sqrt((ax*ax + az*az + 0.8*slack) / Math.max(1e-6, x*x + z*z)))
 }
 
+/** How long one take takes over from another, and from anything else (seconds). */
+const MATCH_BLEND = 0.24, MATCH_ENTERS = 0.3
+/** How soon a body that is no longer matched is back over the page's own (a second), and how far a shoe on the ground is held
+ * from where the recording has it (world cells). */
+const COMES_BACK = 8, HELD_MOST = 2.2
+/** Standing, a shoe further than this from where the body has it (cells: what it stood on went off under it) is picked up and put back, one after the other. */
+const SHUFFLES = { off: 0.7, seconds: 0.3, lift: 0.5 } as const, CREEPS = { off: 0.3, seconds: 0.18, lift: 0.4 } as const, CATCHES = { seconds: 0.13, lift: 0.7 } as const
+const POSE_NOW = new Float32Array(POSE_SIZE), TOE_AT = new Float64Array(3)
+const BOUND = { x: 0, z: 0, vx: 0, vz: 0, goalX: 0, goalZ: 0, yaw: 0, quick: 150 }
+
+/** What the motion set plays for a body on its feet with nothing else to do, or null: the graph's own clip plays. */
+function matchedPlan(inst: CharacterAnimInstance, p: Person, plan: GraphEvaluation, override: CharacterClipOverride | null | undefined, lodTier: number, teleported: boolean, dt: number): ClipChoice | null {
+  const { asset } = inst, worn = motionOf(asset), a = asset.clipAliases, base = plan.base.clip
+  const fits = !!worn && plan.state === 'locomotion' && lodTier === 0 && !override?.clip && !p.crouching && !p.frame && !p.inCar && !p.carEntry && !p.struck && !p.carry && (p.down ?? 0) < 0.05 &&
+    (!armed(p) || followsTravel(p)) && !isAimingFacing(p) && plan.upper !== plan.base &&
+    (base === a.idle || base === a.walk || base === a.briskWalk || base === a.stroll || base === a.run || base === a.sprint)
+  if (!fits) {
+    inst.matched = false
+    const kept = p.climbing || p.inCar || p.ragdollPose || teleported ? 0 : Math.exp(-dt * COMES_BACK)
+    inst.offX = Math.abs(inst.offX * kept) < 0.01 ? 0 : inst.offX * kept
+    inst.offZ = Math.abs(inst.offZ * kept) < 0.01 ? 0 : inst.offZ * kept
+    for (const shoe of inst.shoes) shoe.on = false
+    return null
+  }
+  if (inst.matcher?.index !== worn.index) inst.matcher = createMatcher(worn.index)
+  const enters = !inst.matched || teleported, motion = p.footMotion, goal = motion?.goal
+  // (Its speed is as the page moves it, eased no more than takes the steps out of it.)
+  BOUND.x = p.at[0]; BOUND.z = p.at[2]; BOUND.vx = inst.velX; BOUND.vz = inst.velZ
+  BOUND.goalX = goal ? goal[0] : inst.velX; BOUND.goalZ = goal ? goal[1] : inst.velZ
+  // Held up by a wall it is going nowhere, whatever it is asked.
+  // Slid along it, it walks the way it goes, not the way it is pushed, or its shoes would skate. Hardly moving, it stands.
+  BOUND.yaw = p.yaw
+  const goalSpeed = Math.hypot(BOUND.goalX, BOUND.goalZ), curSpeed = Math.hypot(inst.velX, inst.velZ)
+  if (goalSpeed > 10 && curSpeed > 10 && BOUND.goalX * inst.velX + BOUND.goalZ * inst.velZ < -0.3 * curSpeed * goalSpeed) {
+    BOUND.yaw = Math.atan2(BOUND.goalX, -BOUND.goalZ)
+  }
+  if (limitedByGround(inst.loco)) {
+    const slides = heldUp(inst)
+    BOUND.goalX = inst.velX; BOUND.goalZ = inst.velZ
+    if (slides === 'creeps') BOUND.goalX = BOUND.goalZ = BOUND.vx = BOUND.vz = 0
+    else if (slides) BOUND.yaw = Math.atan2(inst.velX, -inst.velZ)
+  }
+  BOUND.quick = motion?.quick ?? 150
+  let from: { pose: Float32Array; yaw: number } | undefined
+  if (enters) {
+    const yaw = inst.hasFacing ? inst.facing : p.yaw
+    readPose(inst, yaw)
+    from = { pose: POSE_NOW, yaw }
+  }
+  const now = inst.matcher.step(dt * (motion?.timeScale ?? 1), BOUND, from), take = worn.index.set.takes[now.take]
+  inst.matched = true
+  inst.offX = now.offX; inst.offZ = now.offZ
+  for (const k of [0, 1] as const) {
+    if (!(now.contacts & (k ? 12 : 3))) inst.shoeUp[k] += dt
+    else { if (inst.shoeUp[k] > SHOE_UP) inst.treads++; inst.shoeUp[k] = 0 }
+  }
+  return { clip: worn.first + now.take, rate: now.rate, loop: take.loop, drivenTime: now.time, restartToken: now.cuts }
+}
+
+/** What a wall leaves a body that keeps being pushed at it: to walk along it, to creep, or neither yet (it may only be setting off). */
+function heldUp(inst: CharacterAnimInstance): 'walks' | 'creeps' | null {
+  if ((inst.loco.limitedFor ?? 0) < HELD_UP.after) return null
+  return Math.hypot(inst.velX, inst.velZ) < HELD_UP.creeps ? 'creeps' : 'walks'
+}
+/** Seconds of less than was asked before it is a wall's doing, and the speed (cells a second) that is no walk. */
+const HELD_UP = { after: 0.4, creeps: 6 }
+
+/** A shoe up for less than this (seconds) has not been up: a recording gone over to can have it a frame off the ground. */
+const SHOE_UP = 0.09
+
+/** The pose as it was last drawn, as the motion set knows its frames. */
+function readPose(inst: CharacterAnimInstance, yaw: number): void {
+  POSE_NOW.fill(0)
+  const rig = limbRigFor(inst.asset), wm = inst.worldMats, c = Math.cos(yaw), s = Math.sin(yaw), { toesGo } = inst
+  if (!inst.hasOut) return
+  for (const [k, node] of [rig.toeL, rig.toeR].entries()) {
+    for (let a = 0; a < 3; a++) POSE_NOW[k * 3 + a] = wm[node * 16 + 12 + a]
+    const [x, y, z] = [toesGo[k * 3], toesGo[k * 3 + 1], toesGo[k * 3 + 2]]
+    POSE_NOW[6 + k * 3] = c * x + s * z; POSE_NOW[7 + k * 3] = y; POSE_NOW[8 + k * 3] = c * z - s * x
+  }
+  POSE_NOW[12] = c * inst.velX + s * inst.velZ; POSE_NOW[14] = c * inst.velZ - s * inst.velX
+}
+/** Where a node is in the world, as drawn. */
+function drawnAtNode(inst: CharacterAnimInstance, node: number, anchor: readonly number[], out: Float64Array): void {
+  const m = inst.model, o = node * 16 + 12, x = inst.worldMats[o], y = inst.worldMats[o + 1], z = inst.worldMats[o + 2]
+  for (let a = 0; a < 3; a++) out[a] = m[a] * x + m[4 + a] * y + m[8 + a] * z + m[12 + a] + anchor[a]
+}
+function keepToes(inst: CharacterAnimInstance, anchor: readonly number[], dt: number): void {
+  const rig = limbRigFor(inst.asset), { toesAt, toesGo } = inst
+  for (const [k, node] of [rig.toeL, rig.toeR].entries()) {
+    if (node < 0) return
+    drawnAtNode(inst, node, anchor, TOE_AT)
+    for (let a = 0; a < 3; a++) {
+      toesGo[k * 3 + a] = dt > 1e-4 ? (TOE_AT[a] - toesAt[k * 3 + a]) / dt : 0
+      toesAt[k * 3 + a] = TOE_AT[a]
+    }
+  }
+}
+
+/** Holds each shoe the recording says carries the body where it came down, until it lifts again: whatever the drawn body is
+ * let back by, a take played a little quick or slow, or two of them blended, does not show at the ground. */
+function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], contacts: number, dt: number): void {
+  const rig = limbRigFor(inst.asset), wm = inst.worldMats, scale = inst.variety.heightScale, c = Math.cos(inst.facing), s = Math.sin(inst.facing)
+  const creeps = heldUp(inst) === 'creeps', by = creeps ? CREEPS : SHUFFLES
+  const stands = creeps || (p.footMotion?.requested ?? 0) < 1 && Math.hypot(inst.velX, inst.velZ) < 3
+  let moved = false
+  for (const k of [0, 1] as const) {
+    const leg = k ? rig.legR : rig.legL, toe = k ? rig.toeR : rig.toeL, shoe = inst.shoes[k]
+    if (!leg || toe < 0) continue
+    drawnAtNode(inst, toe, anchor, TOE_AT)
+    let lift = 0
+    const carries = !!(contacts & (k ? Contact.rightHeel | Contact.rightBall : Contact.leftHeel | Contact.leftBall))
+    if (carries && shoe.on && !shoe.step && stands && !inst.shoes[1 - k].step && Math.hypot(shoe.byX, shoe.byZ) > by.off) { shoe.step = 1e-6; shoe.fromX = shoe.byX; shoe.fromZ = shoe.byZ }
+    if (shoe.step && carries && (stands || shoe.quick)) {
+      const how = shoe.quick ? CATCHES : by
+      shoe.step = Math.min(1, shoe.step + dt / how.seconds)
+      const left = 1 - smoothstep01(shoe.step)
+      shoe.byX = shoe.fromX * left; shoe.byZ = shoe.fromZ * left
+      lift = how.lift * Math.sin(Math.PI * shoe.step)
+      shoe.x = TOE_AT[0] + shoe.byX; shoe.z = TOE_AT[2] + shoe.byZ
+      if (shoe.step === 1) { shoe.step = 0; shoe.quick = false }
+    } else if (carries) {
+      shoe.step = 0; shoe.quick = false
+      if (!shoe.on) { shoe.on = true; shoe.x = TOE_AT[0] + shoe.byX; shoe.z = TOE_AT[2] + shoe.byZ }
+      shoe.byX = shoe.x - TOE_AT[0]; shoe.byZ = shoe.z - TOE_AT[2]
+      const far = Math.hypot(shoe.byX, shoe.byZ)
+      // (Left further behind than a leg can give, as the body turns off it, it is picked up and put down again: held on to, it was dragged.)
+      if (far > HELD_MOST) { shoe.step = 1e-6; shoe.quick = true; shoe.fromX = shoe.byX; shoe.fromZ = shoe.byZ }
+    } else { shoe.on = false; shoe.step = 0; shoe.quick = false; const kept = Math.exp(-dt / LETS_GO); shoe.byX *= kept; shoe.byZ *= kept }
+    if (Math.hypot(shoe.byX, shoe.byZ) < 0.02 && !lift) continue
+    const f = leg[2] * 16 + 12, h = leg[0] * 16 + 12, x = (c * shoe.byX + s * shoe.byZ) / scale, z = (c * shoe.byZ - s * shoe.byX) / scale
+    const toX = wm[f] - wm[h] + x, toZ = wm[f+2] - wm[h+2] + z, reach = reachOf(wm, leg, toX, toZ)
+    quatFromMat(wm, leg[2] * 16, FOOT_Q, 0)
+    fitLeg(inst, leg, wm[h] + toX * reach, wm[f+1] + lift, wm[h+2] + toZ * reach, 1, FOOT_Q)
+    moved = true
+  }
+  if (moved) forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
+}
+
 /** Whether a shoe moved over by so much (model cells) stands on other ground than the body, a kerb. */
 const offLevel = (inst: CharacterAnimInstance, p: Person, ankle: number, toe: number, shiftX: number, shiftZ: number): boolean =>
   !!p.footGround && Math.abs(sampleFootGround(inst.worldMats, ankle, toe, p.at[0], p.at[1], p.at[2],
@@ -1969,6 +2335,8 @@ const PIVOT_DROP = 0.3, PIVOT_SINK = 20
 /** The least a shoe keeps to its own side of the hips, how far round the other ankle one that steps goes (model cells), and
  * how far ahead the first is looked (seconds). */
 const PIVOT_SIDE = 0.45, PIVOT_ROUND = 0.7, PIVOT_LEAD = 0.04
+/** The nearest one ankle comes to passing the other across the hips (model cells). */
+const PIVOT_APART = 0.1
 /** The fastest a shoe skids to its own side (model cells a second). */
 const PIVOT_SKIDS = 100
 /** How near the road the recorded shoe comes down on it, and how far over it that shoe has left (model cells). */
@@ -2088,6 +2456,14 @@ function turnStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numbe
       PIVOT_LIFT * Math.sin(Math.PI * shoe.leaving) * (1 - smoothstep01(l.lift * (1 - weight) / PIVOT_LIFT))
     // The hips come up as the weight comes off a leaving shoe, not at once.
     want = Math.max(want, weight * Math.min(PIVOT_DROP, l.sink(l.dx, l.dy, l.dz)))
+  }
+  // Neither ankle passes the other across the hips: a shoe the road does not hold, whose recording crosses, goes round.
+  const [a, b] = legs, hipX = wm[b.h] - wm[a.h], hipZ = wm[b.h+2] - wm[a.h+2], hips = Math.max(1e-5, Math.hypot(hipX, hipZ))
+  const short = PIVOT_APART - ((b.ankle[0] + b.dx - a.ankle[0] - a.dx) * hipX + (b.ankle[2] + b.dz - a.ankle[2] - a.dz) * hipZ) / hips
+  if (short > 0) {
+    const free = !a.stands || a.shoe.leaving > 0 ? a : b, by = (free === a ? -short : short) / hips
+    free.dx += by * hipX
+    free.dz += by * hipZ
   }
   inst.pivotDrop += Math.max(-PIVOT_SINK * 0.6 * dt, Math.min(PIVOT_SINK * dt, want - inst.pivotDrop))
   if (inst.pivotDrop > 0.001) {
@@ -2283,6 +2659,16 @@ function legsOverFloor(inst: CharacterAnimInstance, weight: number): void {
   forwardKinematics(asset, localT, localR, localS, w)
 }
 
+/** A roll goes over the ground, not through it: a recorded neck went 16 cm under, and more as one pose blends into another. */
+function overGround(inst: CharacterAnimInstance): void {
+  const { asset, worldMats: w, localT, localR, localS } = inst, { hips } = limbRigFor(asset)
+  sampleSkinFloor(inst, false)
+  const under = Math.min(...low)
+  if (hips < 0 || !(under < 0)) return
+  translateNodeModel(asset, w, localT, hips, 0, -under, 0)
+  forwardKinematics(asset, localT, localR, localS, w)
+}
+
 /** Phase is a normalized fraction of the recorded take. Heights are in model cells. `since`: the seconds since a ragdoll
  * let go of the body, whose hands are then brought to the floor, not put there. `lie`: how the ground lies, where not level. */
 function groundLanding(inst: CharacterAnimInstance, phase: number, take: RiseTake = RISES.prone, since = Infinity, lie?: readonly [number, number, number, number]): void {
@@ -2376,6 +2762,14 @@ export function braceDriverArm(player: CharacterAnimInstance, driver: CharacterA
 
 const wristBeforeBrace = new Float64Array(4)
 const leftPalms = new WeakMap<CharacterAsset, Float32Array<ArrayBuffer>>()
+function leftPalmBasis(asset: CharacterAsset, hand: number): Float32Array<ArrayBuffer> {
+  let left = leftPalms.get(asset)
+  if (!left) {
+    left = detectRightHandBasis(asset.nodes, { ...asset.bones, rightHand: hand }, asset.bounds).basis
+    leftPalms.set(asset, left)
+  }
+  return left
+}
 const palmTurn = new Float64Array(4)
 const palmRot = new Float64Array(4)
 
@@ -2460,14 +2854,7 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
     forwardKinematics(asset, localT, localR, localS, wm)
   }
   let basis = asset.rightHandBasis
-  if (!right) {
-    let left = leftPalms.get(asset)
-    if (!left) {
-      left = detectRightHandBasis(asset.nodes, { ...asset.bones, rightHand: arm[2] }, asset.bounds).basis
-      leftPalms.set(asset, left)
-    }
-    basis = left
-  }
+  if (!right) basis = leftPalmBasis(asset, arm[2])
   const hx = -basis[3], hy = -basis[4], hz = -basis[5]
   const fx = wm[c-12] * hx + wm[c-8] * hy + wm[c-4] * hz
   const fy = wm[c-11] * hx + wm[c-7] * hy + wm[c-3] * hz
@@ -2504,6 +2891,31 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
   forwardKinematics(asset, localT, localR, localS, wm)
 }
 
+/** Which way an arm goes up to a canopy's riser, in the body's own frame (outward, up, back), and how much of its reach it takes: the elbow stays a little bent. */
+const RISER = { out: 0.24, up: 0.95, back: -0.2, reach: 0.95 }
+
+/** Under a canopy (#2405) the hands go up to its risers as it fills, each arm as far as it reaches; the rest hangs as the clip has it. */
+function hangByHands(inst: CharacterAnimInstance, p: Person, anchor: readonly number[]): void {
+  const { asset, model: m, worldMats: wm } = inst, rig = limbRigFor(asset), palm = asset.rightHandPalmOffset
+  const held = p.risers ??= new Float64Array(6)
+  for (let i = 0; i < 2; i++) {
+    const arm = i ? rig.armR : rig.armL
+    if (!arm) continue
+    const a = arm[0] * 16 + 12, b = arm[1] * 16 + 12, c = arm[2] * 16 + 12
+    const span = RISER.reach * (Math.hypot(wm[b] - wm[a], wm[b + 1] - wm[a + 1], wm[b + 2] - wm[a + 2]) + Math.hypot(wm[c] - wm[b], wm[c + 1] - wm[b + 1], wm[c + 2] - wm[b + 2]) + palm)
+    const x = wm[a] + (i ? RISER.out : -RISER.out) * span, y = wm[a + 1] + RISER.up * span, z = wm[a + 2] + RISER.back * span
+    reachForGrip(inst, i > 0, m[0] * x + m[4] * y + m[8] * z, m[1] * x + m[5] * y + m[9] * z, m[2] * x + m[6] * y + m[10] * z, smoothstep01(p.canopy!), false, undefined, true)
+    // The palm as drawn: on the riser, or on its way up there from where the wrist has got to.
+    const dx = x - wm[c], dy = y - wm[c + 1], dz = z - wm[c + 2], k = Math.min(1, palm / Math.max(1e-5, Math.hypot(dx, dy, dz)))
+    const hx = wm[c] + dx * k, hy = wm[c + 1] + dy * k, hz = wm[c + 2] + dz * k
+    for (let e = 0; e < 3; e++) held[i * 3 + e] = m[e] * hx + m[4 + e] * hy + m[8 + e] * hz + m[12 + e] + anchor[e] - p.at[e]
+  }
+}
+
+
+/** Where the arms are fitted to what is held. (In the air and coming down too: let go of for a jump, a rifle turned half round in a frame.) */
+const HELD_IN: ReadonlySet<string> = new Set(['locomotion', 'airborne', 'landing'])
+
 function armed(p: Person): boolean {
   return Boolean(p.weaponAnim?.tool)
 }
@@ -2512,7 +2924,7 @@ function armed(p: Person): boolean {
 // aim point (including the grapple) still allows independent leg steering.
 function followsTravel(p: Person): boolean {
   const wa = p.weaponAnim
-  return !!p.own && !!wa && !wa.ads && !p.move?.aim && weaponAnimFamilyOf(wa.tool) !== 'other'
+  return !!(p.own || p.avatar) && !!wa && !wa.ads && !p.move?.aim && weaponAnimFamilyOf(wa.tool) !== 'other'
 }
 
 function isAimingFacing(p: Person): boolean {
@@ -2560,18 +2972,43 @@ function leftToTurn(inst: CharacterAnimInstance, yaw: number): number {
 
 // Keep the model and the held pose on the same clock. Bound the first
 // frame of a reversal, then ease the last few degrees into the new heading.
-function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, dt: number, snap: boolean): void {
+function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, dt: number, snap: boolean, recorded = NaN): void {
   inst.sinceRise = p.gettingUp?.on ? 0 : inst.sinceRise + dt
   if (!p.gettingUp?.on) inst.letDown.since = Infinity
-  if (!inst.hasFacing || snap || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || isAimingFacing(p)) {
+  if (!inst.hasFacing || snap || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || p.climbing) {
     inst.facing = target
+    inst.aimLeft = isAimingFacing(p) ? 0 : NaN
     inst.hasFacing = true
     inst.lookAhead = 0
     inst.glanceYaw = 0
+    inst.glancePitch = 0
     inst.pivotWay = 0
     return
   }
+  if (isAimingFacing(p)) {
+    // Told to aim behind itself it comes round in a few frames, not in none (#2590). Once round it is where the aim is,
+    // to the frame: only the turn it began with is eased, never what the mouse does after.
+    if (Number.isNaN(inst.aimLeft)) inst.aimLeft = wrapAngle(inst.facing - target)
+    inst.aimLeft *= Math.exp(-dt * TURN_RATE_AIM)
+    if (Math.abs(inst.aimLeft) < 0.004) inst.aimLeft = 0
+    inst.facing = wrapAngle(target + inst.aimLeft)
+    inst.lookAhead = inst.glanceYaw = inst.glancePitch = inst.pivotWay = 0
+    return
+  }
+  inst.aimLeft = NaN
   const free = !armed(p) || followsTravel(p)
+  const rawGlance = p.glance !== undefined && Number.isFinite(p.glance) ? Math.max(-0.85, Math.min(0.85, p.glance)) : 0
+  const rawPitch = p.lookPitch !== undefined && Number.isFinite(p.lookPitch) ? Math.max(-0.45, Math.min(0.45, p.lookPitch)) : 0
+  const kGlance = 1 - Math.exp(-dt * 14)
+  inst.glanceYaw += (rawGlance - inst.glanceYaw) * kGlance
+  inst.glancePitch += (rawPitch - inst.glancePitch) * kGlance
+  if (!Number.isNaN(recorded)) {
+    // The recording turns the body, and looks where it is going by itself.
+    inst.facing = recorded
+    inst.lookAhead *= Math.exp(-dt * 22)
+    inst.pivotWay = 0
+    return
+  }
   chooseWay(inst, p, target)
   const error = leftToTurn(inst, target)
   const rate = free ? TURN_RATE : TURN_RATE_ARMED
@@ -2580,8 +3017,6 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
   inst.facing = wrapAngle(inst.facing + Math.max(-limit, Math.min(limit, delta)))
   const look = free ? Math.max(-0.32, Math.min(0.32, error * 0.7)) : 0
   inst.lookAhead += (look - inst.lookAhead) * (1 - Math.exp(-dt * 22))
-  const rawGlance = p.glance !== undefined && Number.isFinite(p.glance) ? Math.max(-0.85, Math.min(0.85, p.glance)) : 0
-  inst.glanceYaw += (rawGlance - inst.glanceYaw) * (1 - Math.exp(-dt * 14))
 }
 
 // Per-rig scale factor (model cells per joint-local translation unit) so inertializer translation speed caps
@@ -2615,6 +3050,46 @@ function nodeTransScaleFor(asset: CharacterAsset): Float32Array<ArrayBuffer> {
   }
   nodeTransScales.set(asset.nodes, out)
   return out
+}
+
+/** What it stands on has gone on since it was last drawn (a car's roof): every place in the world that this body keeps, its
+ * shoes', its last placement, goes with it, so that what is left between two frames is the body's own doing. */
+function goAlong(inst: CharacterAnimInstance, p: Person): void {
+  const to = p.carried, was = inst.carried
+  if (!to || !was) { inst.carried = to ? { ...to } : null; return }
+  const turn = to.turn - was.turn, dy = to.y - was.y, c = Math.cos(turn), s = Math.sin(turn)
+  // (Stepped onto something that goes, it goes by so much less over it. While that gathers speed it takes the body along.)
+  const steps = !was.vx && !was.vz || !to.vx && !to.vz, dvx = steps ? was.vx - to.vx : 0, dvz = steps ? was.vz - to.vz : 0
+  inst.velX += dvx; inst.velZ += dvz; inst.trailingX += dvx; inst.trailingZ += dvz
+  if (turn || dy || to.x !== was.x || to.z !== was.z) {
+    const x = (px: number, pz: number) => c * (px - was.x) - s * (pz - was.z) + to.x, z = (px: number, pz: number) => s * (px - was.x) + c * (pz - was.z) + to.z
+    const placed = (m: Float32Array, from: [number, number, number]) => {
+      const px = m[12] + from[0], pz = m[14] + from[2]
+      m[12] = x(px, pz) - from[0]; m[13] += dy; m[14] = z(px, pz) - from[2]
+      if (turn) for (let k = 0; k < 12; k += 4) { const a = m[k], b = m[k + 2]; m[k] = c * a - s * b; m[k + 2] = s * a + c * b }
+    }
+    placed(inst.outModel, inst.outAnchor); placed(inst.snapModel, inst.snapAnchor)
+    const { lastAt, toesAt, toesGo, outGoes, snapGoes } = inst, lx = lastAt[0]
+    lastAt[0] = x(lx, lastAt[2]); lastAt[1] += dy; lastAt[2] = z(lx, lastAt[2])
+    const tx = inst.turnX; inst.turnX = x(tx, inst.turnZ); inst.turnZ = z(tx, inst.turnZ)
+    for (const shoe of [...inst.turnShoes, ...inst.shoes]) { const sx = shoe.x; shoe.x = x(sx, shoe.z); shoe.z = z(sx, shoe.z) }
+    for (const k of [0, 3]) { const sx = toesAt[k]; toesAt[k] = x(sx, toesAt[k + 2]); toesAt[k + 1] += dy; toesAt[k + 2] = z(sx, toesAt[k + 2]) }
+    inst.lastGroundY += dy
+    if (turn) {
+      const round = (v: Float64Array | [number, number, number], k: number) => { const a = v[k], b = v[k + 2]; v[k] = c * a - s * b; v[k + 2] = s * a + c * b }
+      round(toesGo, 0); round(toesGo, 3); round(outGoes, 0); round(snapGoes, 0)
+      for (const shoe of inst.shoes) { const a = shoe.byX; shoe.byX = c * a - s * shoe.byZ; shoe.byZ = s * a + c * shoe.byZ }
+      const { velX, trailingX, offX, tiltX } = inst
+      inst.velX = c * velX - s * inst.velZ; inst.velZ = s * velX + c * inst.velZ
+      inst.trailingX = c * trailingX - s * inst.trailingZ; inst.trailingZ = s * trailingX + c * inst.trailingZ
+      inst.offX = c * offX - s * inst.offZ; inst.offZ = s * offX + c * inst.offZ
+      inst.tiltX = c * tiltX - s * inst.tiltZ; inst.tiltZ = s * tiltX + c * inst.tiltZ
+      inst.facing = wrapAngle(inst.facing + turn)
+      inst.setOff += turn
+    }
+    inst.matcher?.carried(turn, { x: lastAt[0], z: lastAt[2], yaw: p.yaw })
+  }
+  Object.assign(was, to)
 }
 
 /**
@@ -2653,12 +3128,33 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
     inst.velZ = inst.trailingZ = 0
     inst.loco.velY = 0
     inst.loco.jumpedUp = false
+    inst.loco.peakFallSpeed = 0
+    inst.loco.fallMeasured = false
+    inst.grade = 0
+  } else if (p.climbing) {
+    // (Its hips are the recording's, up and over: no slope, no jump, and no landing out of it.)
+    inst.loco.velY = 0
+    inst.loco.jumpedUp = false
+    inst.loco.peakFallSpeed = 0
+    inst.loco.fallMeasured = false
     inst.grade = 0
   } else if (!p.aloft) {
     inst.loco.velY = 0
     inst.loco.jumpedUp = false
-  } else if ((inst.loco.velY ?? 0) > 12) {
-    inst.loco.jumpedUp = true
+  } else {
+    const rawVy = !teleported && dt > 1e-4 ? (feetAt[1] - inst.lastAt[1]) / dt : 0
+    if ((inst.loco.velY ?? 0) > 12 || (inst.loco.aloftFor > 0 && rawVy > 18)) {
+      inst.loco.jumpedUp = true
+    }
+    const curFall = Math.max(0, -(inst.loco.velY ?? 0))
+    if ((p.canopy ?? 0) > 0 || p.jet !== undefined) {
+      inst.loco.peakFallSpeed = curFall
+      inst.loco.fallMeasured = true
+    } else {
+      const prevPeak = inst.loco.peakFallSpeed ?? 0
+      inst.loco.peakFallSpeed = Math.max(curFall, dt > 0 ? prevPeak * Math.exp(-dt / 0.15) : prevPeak)
+      if (Math.abs(rawVy) > 0.1) inst.loco.fallMeasured = true
+    }
   }
   inst.lastAt[0] = feetAt[0]; inst.lastAt[1] = feetAt[1]; inst.lastAt[2] = feetAt[2]
   inst.hasLastAt = true
@@ -2668,10 +3164,18 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
     inst.loco.landingRem = 0
     inst.loco.landingDur = 0
     inst.loco.runLandingRem = 0
+    inst.loco.peakFallSpeed = 0
+    inst.loco.fallMeasured = false
   } else if (p.aloft) {
     inst.loco.landingRem = 0
     inst.loco.runLandingRem = 0
   } else if (wasAloft >= LANDING_MIN_ALOFT) {
+    const peakFall = inst.loco.peakFallSpeed ?? 0
+    const fallSpeed = inst.loco.fallMeasured ? peakFall : (peakFall > 1 ? peakFall : wasAloft * 45)
+    const impact = Math.max(0, Math.min(1, (fallSpeed - 18) / 55))
+    inst.loco.landingImpact = impact
+    inst.loco.peakFallSpeed = 0
+    inst.loco.fallMeasured = false
     const landIdx = inst.asset.clipAliases.land
     if (landIdx !== undefined) {
       const reqPace = p.footMotion ? p.footMotion.requested : (p.pace ?? 0)
@@ -2682,13 +3186,15 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
         inst.loco.runLandingRem = LANDING_RUN_BEAT
       } else {
         const clipDur = inst.asset.clips[landIdx].duration
-        const dur = Math.min(clipDur, Math.max(0.38, Math.min(0.85, 0.32 + wasAloft * 0.45)))
+        const dur = Math.min(clipDur, Math.max(0.32, Math.min(0.92, 0.32 + impact * 0.58)))
         inst.loco.landingDur = dur
         inst.loco.landingRem = dur
         inst.loco.runLandingRem = 0
       }
     }
   } else {
+    inst.loco.peakFallSpeed = 0
+    inst.loco.fallMeasured = false
     if ((inst.loco.landingRem ?? 0) > 0) inst.loco.landingRem = Math.max(0, (inst.loco.landingRem ?? 0) - dt)
     if ((inst.loco.runLandingRem ?? 0) > 0) inst.loco.runLandingRem = Math.max(0, (inst.loco.runLandingRem ?? 0) - dt)
   }
@@ -2730,7 +3236,7 @@ function advanceIdleFidget(
   const calmIdle =
     (f1 !== undefined || f2 !== undefined) &&
     !teleported && !override?.clip && !p.aloft && !p.crouching && !p.inCar && !p.carEntry &&
-    !p.ragdollPose?.limbs?.length && !p.vaulting && !p.gettingUp && !p.struck && (p.down ?? 0) <= 0.05 &&
+    !p.ragdollPose?.limbs?.length && !p.vaulting && !p.climbing && !p.gettingUp && !p.struck && (p.down ?? 0) <= 0.05 &&
     !p.move && !p.moveName && !p.weaponAnim?.tool && (p.reading ?? 0) <= 0.05 && (p.filming ?? 0) <= 0.15 &&
     (p.flinch ?? 0) <= 0.28 && (p.walking ?? 0) <= 0.12 && !(p.footMotion && p.footMotion.measured > 1) &&
     (loco.landingRem ?? 0) <= 0
@@ -2790,6 +3296,24 @@ function advanceActiveClipClock(
   }
   if (isGaitClip(asset, inst.activeClip)) {
     inst.loco.stridePhase = gaitPhase(asset, inst.activeClip, inst.activeTime)
+  }
+}
+
+/**
+ * Where the character's upper back is and which way it faces, for what hangs from it (`Person.chest`): right, up, back.
+ * The rigs all stand along their joints' own axes there (up the spine is +Y, out of the chest +Z), whatever their size.
+ */
+function updateChestAttachment(inst: CharacterAnimInstance, p: Person, anchor: readonly [number, number, number]): void {
+  const out = p.chest, bone = inst.asset.bones.chest
+  if (!out || out.length < 12 || bone < 0) return
+  const wm = inst.worldMats, m = inst.model, o = bone * 16
+  for (let row = 0; row < 3; row++) out[9 + row] = m[row] * wm[o + 12] + m[4 + row] * wm[o + 13] + m[8 + row] * wm[o + 14] + m[12 + row] + anchor[row]
+  for (let axis = 0; axis < 3; axis++) {
+    const sign = axis === 1 ? 1 : -1, x = wm[o + axis * 4], y = wm[o + axis * 4 + 1], z = wm[o + axis * 4 + 2]
+    let long = 0
+    for (let row = 0; row < 3; row++) { const v = m[row] * x + m[4 + row] * y + m[8 + row] * z; out[axis * 3 + row] = v; long += v * v }
+    long = sign / (Math.sqrt(long) || 1)
+    for (let row = 0; row < 3; row++) out[axis * 3 + row] *= long
   }
 }
 
@@ -2874,16 +3398,56 @@ function updateRightHandAttachment(
     }
   }
   if (sidearmCarry) {
-    // An open hand's thumb axis rolls the prop across the thigh. Follow the
-    // drawn body through turns, retaining the wrist's swing in its forward plane.
+    // An open hand's thumb axis rolls the prop across the thigh. Standing and walking, keep it
+    // hanging beside the leg; at a run, follow the swinging forearm slightly outward so the barrel
+    // never cuts through the wrist, forearm, or torso.
     const inv = 1 / Math.hypot(m[0], m[1], m[2])
-    const swing = (hu[0] * m[8] + hu[1] * m[9] + hu[2] * m[10]) * inv
+    const bRx = m[0] * inv, bRy = m[1] * inv, bRz = m[2] * inv
+    const bUx = m[4] * inv, bUy = m[5] * inv, bUz = m[6] * inv
+    const bBx = m[8] * inv, bBy = m[9] * inv, bBz = m[10] * inv
+    const swing = hu[0] * bBx + hu[1] * bBy + hu[2] * bBz
     const forward = Math.max(0.32, Math.min(0.65, 0.44 + 0.35 * swing))
     const down = Math.sqrt(1 - forward * forward)
-    for (let k = 0; k < 3; k++) {
-      h[k] = m[k] * inv
-      h[3 + k] = (down * m[4 + k] + forward * m[8 + k]) * inv
-      h[6 + k] = (down * m[8 + k] - forward * m[4 + k]) * inv
+    const runW = smoothstep01((Math.hypot(inst.velX, inst.velZ) - 18) / 14)
+    if (runW <= 1e-4) {
+      h[0] = bRx; h[1] = bRy; h[2] = bRz
+      h[3] = down * bUx + forward * bBx; h[4] = down * bUy + forward * bBy; h[5] = down * bUz + forward * bBz
+      h[6] = down * bBx - forward * bUx; h[7] = down * bBy - forward * bUy; h[8] = down * bBz - forward * bUz
+    } else {
+      const wFx = -down * bUx - forward * bBx, wFy = -down * bUy - forward * bBy, wFz = -down * bUz - forward * bBz
+      const armR = limbRigFor(asset).armR
+      let faX = -bBx, faY = -0.25 * bUy, faZ = -bBz
+      if (armR) {
+        const eo = armR[1] * 16
+        const ex = m[0] * wm[eo + 12] + m[4] * wm[eo + 13] + m[8] * wm[eo + 14] + m[12] + anchor[0]
+        const ey = m[1] * wm[eo + 12] + m[5] * wm[eo + 13] + m[9] * wm[eo + 14] + m[13] + anchor[1]
+        const ez = m[2] * wm[eo + 12] + m[6] * wm[eo + 13] + m[10] * wm[eo + 14] + m[14] + anchor[2]
+        const dx = wx - ex, dy = wy - ey, dz = wz - ez, dl = Math.hypot(dx, dy, dz)
+        if (dl > 1e-4) { faX = dx / dl; faY = dy / dl; faZ = dz / dl }
+      }
+      // Keep the running barrel forward, slightly outward (+right) and only gently pitched down (~15-25 deg)
+      // so the grip stays aligned inside the curled palm instead of poking out the back of the hand or stabbing the thigh.
+      const faOut = Math.max(0, faX * bRx + faY * bRy + faZ * bRz)
+      const faPitch = Math.max(-0.34, Math.min(0.06, faX * bUx + faY * bUy + faZ * bUz))
+      const pitch = -0.24 + 0.35 * faPitch
+      const out = 0.2 + 0.25 * faOut
+      let rFx = -0.92 * bBx + out * bRx + pitch * bUx
+      let rFy = -0.92 * bBy + out * bRy + pitch * bUy
+      let rFz = -0.92 * bBz + out * bRz + pitch * bUz
+      const rFl = Math.hypot(rFx, rFy, rFz) || 1
+      rFx /= rFl; rFy /= rFl; rFz /= rFl
+      let fX = wFx + (rFx - wFx) * runW, fY = wFy + (rFy - wFy) * runW, fZ = wFz + (rFz - wFz) * runW
+      const fL = Math.hypot(fX, fY, fZ) || 1
+      fX /= fL; fY /= fL; fZ /= fL
+      // Orthonormal right-handed weapon frame: col0=right, col1=-barrelFwd, col2=-sightsUp.
+      let rX = fY * bUz - fZ * bUy, rY = fZ * bUx - fX * bUz, rZ = fX * bUy - fY * bUx
+      const rL = Math.hypot(rX, rY, rZ)
+      if (rL > 1e-4) { rX /= rL; rY /= rL; rZ /= rL }
+      else { rX = bRx; rY = bRy; rZ = bRz }
+      const uX = -fX, uY = -fY, uZ = -fZ
+      h[0] = rX; h[1] = rY; h[2] = rZ
+      h[3] = uX; h[4] = uY; h[5] = uZ
+      h[6] = rY * uZ - rZ * uY; h[7] = rZ * uX - rX * uZ; h[8] = rX * uY - rY * uX
     }
     h[9] = rx; h[10] = ry; h[11] = rz
   } else if (!usedTwoHand) {
@@ -2904,7 +3468,10 @@ function updateRightHandAttachment(
   }
   // Seat the handle inside the curled fingers on the palm side.
   if (inst.carryWeight) {
-    for (let k = 0; k < 3; k++) h[9 + k] += inst.carryWeight * (0.16 * h[6 + k] - 0.2 * h[k])
+    const runW = smoothstep01((Math.hypot(inst.velX, inst.velZ) - 18) / 14)
+    const fwdShift = -0.35 * runW
+    const downShift = 0.16 * (1 - runW) - 0.12 * runW
+    for (let k = 0; k < 3; k++) h[9 + k] += inst.carryWeight * (downShift * h[6 + k] + fwdShift * h[3 + k] - 0.2 * h[k])
   }
 }
 
@@ -2980,6 +3547,78 @@ function enforceFootFloor(inst: CharacterAnimInstance, p: Person): void {
   if (lifted) forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
 }
 
+/** Clearance above `cabin.floorY` (world cells) so seated shoes rest on the footwell carpet and stay clear of the underbody tray. */
+const CABIN_FLOOR_MARGIN = 0.45
+/** Natural pedal/footrest dorsiflexion angle (rad, toes up above ankle). */
+const CABIN_FOOT_PITCH = 0.28
+/** Maximum ankle dorsiflexion correction (rad) applied to keep toes off the floorpan. */
+const CABIN_FOOT_PITCH_MAX = 0.9
+/** Maximum forward ankle slide ahead of the hip joint (model cells) so shoes stay behind the firewall and front seatbacks. */
+const CABIN_FOOT_MAX_FWD = 6.6
+
+/**
+ * Keeps a seated occupant's shoes above the vehicle cabin floorpan so feet rest naturally in the footwell
+ * instead of poking through the underbody when viewed from below or overturned.
+ */
+function fitCabinFeet(inst: CharacterAnimInstance, p: Person): void {
+  if (p.carEntry?.steps) return
+  const { asset, worldMats: wm, localT, localR, localS } = inst
+  computeCarSeatFit(p, asset.bounds, inst.variety.heightScale || 1)
+  if (SEAT_FIT.blend <= 0) return
+  const weight = SEAT_FIT.blend >= 1 ? 1 : smoothstep01((SEAT_FIT.blend - 0.35) / 0.65)
+  if (weight <= 0) return
+  const rig = limbRigFor(asset)
+  if (!rig.legL && !rig.legR) return
+  const floorRel = (p.cabinFloorOffset ?? 0) + CABIN_FLOOR_MARGIN
+  const floorModelY = (floorRel - SEAT_FIT.yLift) / Math.max(0.1, SEAT_FIT.scale)
+
+  sampleSkinFloor(inst, true)
+  const legs = [rig.legL, rig.legR] as const
+  const toes = [rig.toeL, rig.toeR] as const
+  if ((low[3] >= floorModelY || !legs[0]) && (low[4] >= floorModelY || !legs[1])) return
+
+  // Dorsiflex any low foot (toes up toward the pedals/footrest), recovering ~1 cell cleanly before lifting the leg.
+  let tilted = false
+  for (let k = 0; k < 2; k++) {
+    const leg = legs[k], toe = toes[k]
+    if (!leg || toe < 0 || !(low[3 + k] < floorModelY)) continue
+    const ao = leg[2] * 16, to = toe * 16
+    const dy = wm[to + 13] - wm[ao + 13], dz = wm[to + 14] - wm[ao + 14]
+    const pitch = Math.atan2(dy, Math.max(0.2, -dz))
+    if (pitch < CABIN_FOOT_PITCH) {
+      const dPitch = Math.min(CABIN_FOOT_PITCH_MAX, CABIN_FOOT_PITCH - pitch) * weight
+      rotateNodeModelAxis(asset, wm, localR, leg[2], 1, 0, 0, dPitch)
+      tilted = true
+    }
+  }
+  if (tilted) {
+    forwardKinematics(asset, localT, localR, localS, wm)
+    sampleSkinFloor(inst, true)
+  }
+
+  // Lift any remaining floor penetration via 2-bone leg IK, sliding the ankle forward into the footwell
+  // along -Z to preserve the clip's knee bend rather than hiking the knee into the steering column.
+  let lifted = false
+  for (let k = 0; k < 2; k++) {
+    const leg = legs[k]
+    if (!leg) continue
+    const pen = floorModelY - low[3 + k]
+    if (!(pen > 1e-3)) continue
+    const ho = leg[0] * 16, ao = leg[2] * 16
+    const hx = wm[ho + 12], hy = wm[ho + 13], hz = wm[ho + 14]
+    const ax = wm[ao + 12], ay = wm[ao + 13], az = wm[ao + 14]
+    const d0 = Math.hypot(ax - hx, ay - hy, az - hz)
+    const targetY = ay + pen
+    const remSq = d0 * d0 - (ax - hx) * (ax - hx) - (targetY - hy) * (targetY - hy)
+    const wantZ = remSq > 0 ? hz - Math.sqrt(remSq) : az
+    const targetZ = Math.min(az, Math.max(hz - CABIN_FOOT_MAX_FWD, wantZ))
+    quatFromMat(wm, ao, FOOT_Q, 0)
+    fitLeg(inst, leg, ax, targetY, targetZ, weight, FOOT_Q)
+    lifted = true
+  }
+  if (lifted) forwardKinematics(asset, localT, localR, localS, wm)
+}
+
 /**
  * Returns true if the character moved past `TELEPORT_CELLS` since `inst.lastAt`, so LOD scheduling forces a full
  * pose evaluation instead of letting a hold frame swallow the teleport reset.
@@ -3037,6 +3676,7 @@ export function stepCharacterRootOnly(
   }
 
   const targetYaw = p.ragdollPose?.yaw ?? p.yaw
+  goAlong(inst, p)
   const teleported = advanceRootMotion(inst, p, dt)
   advanceIdleFidget(inst, p, dt, teleported, null)
 
@@ -3058,7 +3698,8 @@ export function stepCharacterRootOnly(
   inst.wasInCar = Boolean(p.inCar)
 
   // Rebuild world-space weapon hand attachment from the held worldMats + updated model matrix (zero bone resampling).
-  updateRightHandAttachment(inst, p, anchor, inst.lastSidearmCarry, 1)
+  if (!placeHeld(inst, p, anchor)) updateRightHandAttachment(inst, p, anchor, inst.lastSidearmCarry, 1)
+  updateChestAttachment(inst, p, anchor)
 
   return {
     activeClipName: activeClipObj?.name ?? 'bind',
@@ -3101,6 +3742,7 @@ export function stepCharacterAnim(
   // Out of a car they turn from the way they were last drawn in it.
   if (inst.framed && !p.frame && inst.hasOut) inst.facing = Math.atan2(-inst.outModel[8], inst.outModel[10])
   inst.framed = !!p.frame
+  goAlong(inst, p)
   const teleported = advanceRootMotion(inst, p, dt)
 
   // Armed, the body faces the aim and may move any way: the legs go the way it moves (backwards past 105 degrees).
@@ -3134,9 +3776,16 @@ export function stepCharacterAnim(
     ? (inst.loco.limitedFor ?? 0) + dt * (motion.timeScale ?? 1) : 0
   advanceIdleFidget(inst, p, dt, teleported, override)
   // Pass `inst.loco` even while a clip override is active so knockdown recovery clears stale history cleanly.
-  const plan = chooseClipPlanForPerson(asset, p, override, inst.loco)
+  const plan = carried(inst, p, chooseClipPlanForPerson(asset, p, override, inst.loco), dt, Boolean(override?.clip))
+  const wasMatched = inst.matched
+  const matched = matchedPlan(inst, p, plan, override, lodTier, teleported, dt)
+  // What is drawn stands where the recording's own steps have it, a little off the page's body: all from here on goes by that.
+  const pageAt = p.at
+  if (inst.offX || inst.offZ) (p as { at: Person['at'] }).at = [pageAt[0] + inst.offX, pageAt[1], pageAt[2] + inst.offZ]
+  const climbs = (plan.state === 'climb') !== (inst.activeState === 'climb')
   inst.activeState = plan.state
-  const want = plan.base
+  straighten(inst, p, !override?.clip && HELD_IN.has(plan.state))
+  const want = matched ?? plan.base
   // A clip held by an override from the first frame starts at its beginning, not at the phase the idle was given.
   if (!inst.hasPrevPose && override?.clip) inst.activeTime = 0
   const snapImmediate = !inst.hasPrevPose || (override?.time !== undefined && Number.isFinite(override.time))
@@ -3150,10 +3799,10 @@ export function stepCharacterAnim(
   inst.pivotAge = freeStep ? inst.pivotAge + dt * (motion.timeScale ?? 1) : Infinity
   if (want.clip !== inst.activeClip || tokenChanged || freeStep && pivot) {
     // Leaving the car sequence on foot must keep the last drawn grip, plants, and seat fit.
-    const leftCarMotion = !override?.clip && !p.inCar && !p.carEntry && (inst.activeClip === asset.clipAliases.carEnter
-      || inst.activeClip === asset.clipAliases.carOpen || inst.activeClip === asset.clipAliases.carPull)
+    const leftCarMotion = !override?.clip && !p.inCar && !p.carEntry && (isCarEnter(asset, inst.activeClip)
+      || inst.activeClip === asset.clipAliases.carOpen || inst.activeClip === asset.clipAliases.carOpenRight || inst.activeClip === asset.clipAliases.carPull)
     // (Out of a car they stand beside it on both feet, facing it: off into a run from there is stepped round as well.)
-    const fromStanding = leftCarMotion || inst.activeClip === asset.clipAliases.idle ||
+    const fromStanding = leftCarMotion || climbs || inst.activeClip === asset.clipAliases.idle ||
       inst.activeClip === asset.clipAliases.idleFidget1 ||
       inst.activeClip === asset.clipAliases.idleFidget2
     const match = freeStep && (pivot || fromStanding)
@@ -3161,6 +3810,7 @@ export function stepCharacterAnim(
     const isGaitPair = !match && isGaitClip(asset, inst.activeClip) && isGaitClip(asset, want.clip)
     const stride = !override?.clip && want.drivenTime === undefined && !tokenChanged && isGaitPair
       ? gaitPhase(asset, inst.activeClip, inst.activeTime) : -1
+    const lowers = !matched && !climbs && plan.state === 'locomotion' && inst.upperClip >= 0 && inst.upperClip === inst.activeClip && Boolean(plan.upper?.lowCarry)
     const midBlend = (inst.prevClip >= 0 && inst.blendElapsed < inst.blendDuration) || inst.inertializer.active || inst.inertializer.pending
     const decision = resolveTransitionDecision({
       snapImmediate,
@@ -3170,7 +3820,10 @@ export function stepCharacterAnim(
       drivenTarget: want.drivenTime !== undefined,
       midBlend,
       leftCarMotion,
-      planDuration: match ? STEP_BLEND : plan.blendDuration,
+      climbs,
+      // (Standing in a weapon's own clip the chest is turned to the aim: it comes back from it as from any clip, not in the
+      // two frames that end a walk. Every shot from the hip ended in a snap of 88 degrees.)
+      planDuration: lowers ? CLIP_BLEND_SECONDS : matched && !climbs ? wasMatched ? MATCH_BLEND : MATCH_ENTERS : match ? STEP_BLEND : plan.blendDuration,
     })
 
     if (decision.mode === 'immediate') {
@@ -3180,6 +3833,8 @@ export function stepCharacterAnim(
     } else if (decision.mode === 'inertialize') {
       const stop = freeMotion && want.clip === asset.clipAliases.idle && isGaitClip(asset, inst.activeClip)
       snapshotPose(inst, stop ? 2 * decision.duration : decision.duration, null, decision.blendModel)
+      // (At a run on both sides of it: what they leave goes on as it went, or the body is dragged back to where it left it.)
+      if (climbs && !override?.clip) for (let k = 0; k < 3; k++) inst.snapGoes[k] = inst.outGoes[k]
       if (stop) inst.inertializer.followThrough = asset.upperBodyMask
       inst.prevClip = -1
       inst.blendElapsed = inst.blendDuration
@@ -3255,9 +3910,14 @@ export function stepCharacterAnim(
     const activeYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.activeClip, inst.aimYawCache)
     evalClipTrs(asset, activeClipObj, inst.activeTime, inst.localT, inst.localR, inst.localS, inst.activePinHipsXZ, activeYawOff)
     if (lodTier === 0) fitFreeArms(asset, inst.activeClip, inst.localR)
+    if (want.centred) centreHips(asset, inst.localT, inst.localR, inst.localS, inst.worldMats, want.centred)
     if (want.restsAtEnd && !override?.clip) restAtEnd(asset, activeClipObj, inst.activeMaxTime, inst.localT, inst.localR)
-    if (!override?.clip && inst.activeClip === asset.clipAliases.carEnter && p.carEntry) {
-      settleIntoSeat(inst, inst.activeTime, inst.localT, inst.localR, inst.localS)
+    if (!override?.clip && inst.activeClip === asset.clipAliases.drive) {
+      if (p.carEntry?.phase === 'climb') restArms(inst, 1 - (p.carEntry.climb?.u ?? 0), inst.localR)
+      else if (p.inCar && p.passenger) restArms(inst, 1, inst.localR)
+    }
+    if (!override?.clip && isCarEnter(asset, inst.activeClip) && p.carEntry) {
+      settleIntoSeat(inst, inst.activeClip, inst.activeTime, besideWheel(p.carEntry), inst.localT, inst.localR, inst.localS)
     }
     if (inst.prevClip >= 0 && blendAlpha < 1) {
       const prevClipObj = asset.clips[inst.prevClip]
@@ -3265,8 +3925,8 @@ export function stepCharacterAnim(
         const prevYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.prevClip, inst.aimYawCache)
         evalClipTrs(asset, prevClipObj, inst.prevTime, inst.blendT, inst.blendR, inst.blendS, inst.prevPinHipsXZ, prevYawOff)
         if (lodTier === 0) fitFreeArms(asset, inst.prevClip, inst.blendR)
-        if (!override?.clip && inst.prevClip === asset.clipAliases.carEnter && p.inCar) {
-          settleIntoSeat(inst, inst.prevTime, inst.blendT, inst.blendR, inst.blendS)
+        if (!override?.clip && isCarEnter(asset, inst.prevClip) && (p.inCar || p.carEntry?.phase === 'climb')) {
+          settleIntoSeat(inst, inst.prevClip, inst.prevTime, p.carEntry ? besideWheel(p.carEntry) : !!p.passenger, inst.blendT, inst.blendR, inst.blendS)
         }
         const w = blendAlpha * blendAlpha * (3 - 2 * blendAlpha)
         blendTrsInPlace(nNodes, inst.blendT, inst.blendR, inst.blendS, inst.localT, inst.localR, inst.localS, w)
@@ -3322,6 +3982,8 @@ export function stepCharacterAnim(
     inst.upperRate = 0
   }
 
+  // At a walk the arm with the pistol hangs; at a run it swings with the other, which hanging it looked lamed by.
+  const hangs = HANGS.walking + (HANGS.running - HANGS.walking) * smoothstep01((Math.hypot(inst.velX, inst.velZ) - 18) / 14)
   let upperAlpha = 1
   if (inst.upperBlendElapsed < inst.upperBlendDuration) {
     inst.upperBlendElapsed += dt
@@ -3339,20 +4001,21 @@ export function stepCharacterAnim(
   const spineNode = asset.bones.spine
   // Fully settled into the same stance: the base already sampled this exact pose.
   const stance = wantUpper === want && blendAlpha === 1 && upperAlpha === 1
+  const baseFreeArms = lodTier === 0 && isFreeArmClip(asset, inst.activeClip)
   if (!stance && spineNode >= 0 && (upperClipObj || (inst.upperPrevClip >= 0 && upperAlpha < 1))) {
     const smoothU = upperAlpha * upperAlpha * (3 - 2 * upperAlpha)
     if (upperClipObj) {
       const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
       evalClipTrs(asset, upperClipObj, inst.upperTime, inst.upperT, inst.upperR, inst.upperS, false, upperYawOff)
-      fitFreeArms(asset, inst.upperClip, inst.upperR)
-      composeUpper(asset, inst.upperLowCarry, inst.localT, inst.localR, inst.localS, inst.upperT, inst.upperR, inst.upperS)
+      if (!inst.upperLowCarry || baseFreeArms) fitFreeArms(asset, inst.upperClip, inst.upperR)
+      composeUpper(asset, inst.upperLowCarry ? hangs : 0, inst.localT, inst.localR, inst.localS, inst.upperT, inst.upperR, inst.upperS)
       if (inst.upperPrevClip >= 0 && upperAlpha < 1) {
         const upPrev = asset.clips[inst.upperPrevClip]
         if (upPrev) {
           const prevUpperYawOff = clipAimYawCorrection(asset, inst.upperPrevClip, inst.aimYawCache)
           evalClipTrs(asset, upPrev, inst.upperPrevTime, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, prevUpperYawOff)
-          fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
-          composeUpper(asset, inst.upperPrevLowCarry, inst.localT, inst.localR, inst.localS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
+          if (!inst.upperPrevLowCarry || baseFreeArms) fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
+          composeUpper(asset, inst.upperPrevLowCarry ? hangs : 0, inst.localT, inst.localR, inst.localS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
           blendTrsInPlace(nNodes, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, inst.upperT, inst.upperR, inst.upperS, smoothU, mask)
         }
       } else if (upperAlpha < 1) {
@@ -3373,8 +4036,8 @@ export function stepCharacterAnim(
       if (upPrev) {
         const prevUpperYawOff = clipAimYawCorrection(asset, inst.upperPrevClip, inst.aimYawCache)
         evalClipTrs(asset, upPrev, inst.upperPrevTime, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, prevUpperYawOff)
-        fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
-        composeUpper(asset, inst.upperPrevLowCarry, inst.localT, inst.localR, inst.localS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
+        if (!inst.upperPrevLowCarry || baseFreeArms) fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
+        composeUpper(asset, inst.upperPrevLowCarry ? hangs : 0, inst.localT, inst.localR, inst.localS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
         blendTrsInPlace(nNodes, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, inst.localT, inst.localR, inst.localS, smoothU, mask)
       }
     }
@@ -3404,7 +4067,7 @@ export function stepCharacterAnim(
     !override?.paused &&
     inst.prevClip < 0 &&
     upperAlpha === 1 &&
-    want.drivenTime === undefined &&
+    (want.drivenTime === undefined || want.centred || matched) &&
     inst.activeRate !== 0
   ) {
     const eps = 1 / 60
@@ -3412,14 +4075,15 @@ export function stepCharacterAnim(
     const activeYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.activeClip, inst.aimYawCache)
     evalClipTrs(asset, activeClipObj, nextBaseT, inst.blendT, inst.blendR, inst.blendS, inst.activePinHipsXZ, activeYawOff)
     if (lodTier === 0) fitFreeArms(asset, inst.activeClip, inst.blendR)
+    if (want.centred) centreHips(asset, inst.blendT, inst.blendR, inst.blendS, inst.worldMats, want.centred)
     if (!stance && spineNode >= 0 && upperClipObj) {
       const nextUpperT = inst.upperRate !== 0
         ? wrapTime(inst.upperTime + eps * inst.upperRate, upperClipObj.duration, inst.upperLoop, inst.upperMaxTime)
         : inst.upperTime
       const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
       evalClipTrs(asset, upperClipObj, nextUpperT, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, upperYawOff)
-      if (lodTier === 0) fitFreeArms(asset, inst.upperClip, inst.upperPrevR)
-      composeUpper(asset, inst.upperLowCarry, inst.blendT, inst.blendR, inst.blendS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
+      if (!inst.upperLowCarry || baseFreeArms) fitFreeArms(asset, inst.upperClip, inst.upperPrevR)
+      composeUpper(asset, inst.upperLowCarry ? hangs : 0, inst.blendT, inst.blendR, inst.blendS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
       for (let i = 0; i < nNodes; i++) {
         if (!mask[i]) continue
         const o3 = i * 3, o4 = i * 4
@@ -3450,12 +4114,12 @@ export function stepCharacterAnim(
   const sidearmCarry = plan.upper?.lowCarry && !wa?.transition && !p.move?.aim
   const targetGrip = sidearmCarry ? 1 : 0
   const remaining = targetGrip - inst.carryWeight
-  const gripStep = !remaining || snapImmediate || teleported || !p.own || !isPistolAnimTool(wa?.tool)
+  const gripStep = !remaining || snapImmediate || teleported || !(p.own || p.avatar) || !isPistolAnimTool(wa?.tool)
     ? 1 : Math.min(1, dt / (COMBAT_BLEND_SECONDS * Math.abs(remaining)))
   inst.carryWeight += remaining * gripStep
   if (inst.carryWeight) holdSidearm(inst, inst.carryWeight)
   const aiming = isAimingFacing(p)
-  advanceFacing(inst, p, targetYaw, dt, snapImmediate || teleported)
+  advanceFacing(inst, p, targetYaw, dt, snapImmediate || teleported, matched ? inst.matcher!.now.yaw : NaN)
   inst.lastSidearmCarry = Boolean(sidearmCarry)
   // The legs' turn toward the way they go, relative to the drawn facing.
   let warpWant = 0
@@ -3513,6 +4177,8 @@ export function stepCharacterAnim(
         if (aiming) { inst.snapModel.set(inst.model); inst.snapAnchor[0] = anchor[0]; inst.snapAnchor[1] = anchor[1]; inst.snapAnchor[2] = anchor[2] }
         SNAP_MODEL_SCRATCH.set(inst.snapModel)
         for (let k = 0; k < 3; k++) SNAP_MODEL_SCRATCH[12 + k] += inst.snapAnchor[k] + inst.snapGoes[k] * inst.modelBlendElapsed - anchor[k]
+        // (What it was falling at ends at the ground it has come down on.)
+        if (want.centred === 'along') SNAP_MODEL_SCRATCH[13] = Math.max(SNAP_MODEL_SCRATCH[13], inst.model[13])
         const w = mu * mu * (3 - 2 * mu)
         blendSimilarity(SNAP_MODEL_SCRATCH, inst.model, w, inst.model)
       }
@@ -3524,7 +4190,12 @@ export function stepCharacterAnim(
   const stopping = freeMotion && motion.measured < 4 && inst.activeClip === asset.clipAliases.idle &&
     !!inst.inertializer.followThrough
   const level = Math.abs(inst.grade) < 0.01 && Math.abs(inst.footOffL) + Math.abs(inst.footOffR) < 0.01
-  if (freeStep && (level || p.footGround) && lodTier === 0 && !p.crouching && !p.aloft && !p.frame && !p.struck &&
+  if (matched) {
+    inst.turnToe = -1
+    inst.pivotAge = Infinity
+    inst.pivotDrop = 0
+    holdShoes(inst, p, anchor, inst.matcher!.now.contacts, dt)
+  } else if (freeStep && (level || p.footGround) && lodTier === 0 && !p.crouching && !p.aloft && !p.frame && !p.struck &&
       (inst.pivotAge < Infinity || inst.pivotDrop > 0.001)) {
     turnStep(inst, p, anchor, dt * (motion.timeScale ?? 1))
   } else if (lodTier === 0 && !snapImmediate && !teleported && inst.activeState === 'locomotion' &&
@@ -3543,7 +4214,7 @@ export function stepCharacterAnim(
     else inst.heldToe = -1
   }
   if (!override?.clip && !ragOn) {
-    if ((inst.inertializer.active || freeStep) && lodTier < 2 && inst.hasLastFootSamples && !p.inCar && !p.aloft && !p.carEntry && !p.struck && (p.down ?? 0) <= 0.05) {
+    if ((inst.inertializer.active || freeStep || matched) && lodTier < 2 && inst.hasLastFootSamples && !p.inCar && !p.aloft && !p.carEntry && !p.struck && (p.down ?? 0) <= 0.05) {
       enforceFootFloor(inst, p)
     }
     // Take weight on the first boot as it reaches the street. Do this
@@ -3558,8 +4229,20 @@ export function stepCharacterAnim(
     const phase = p.struck?.pronePhase
     if (phase !== undefined && phase < 0.57 && inst.activeClip === asset.clipAliases.getUpProne) groundLanding(inst, phase)
     if (p.gettingUp?.on && want.restsAtEnd) groundLanding(inst, inst.activeTime / asset.clips[inst.activeClip].duration, RISES[p.gettingUp.on], p.gettingUp.t, p.gettingUp.lie)
-    const grip = p.carEntry?.grip
-    if (grip) {
+    const grip = p.carEntry?.grip, climb = p.carEntry?.climb
+    if (want.centred === 'along') overGround(inst)
+    if (p.inCar || p.carEntry?.phase === 'climb' || p.carEntry?.phase === 'enter') fitCabinFeet(inst, p)
+    if (p.climbing) {
+      const m = inst.model, { left, right } = p.climbing
+      for (const hand of [left, right]) if (hand) reachForGrip(inst, hand === right, hand.at[0] - anchor[0] - m[12], hand.at[1] - anchor[1] - m[13], hand.at[2] - anchor[2] - m[14], hand.weight, false, undefined, true)
+    } else if (climb) {
+      const m = inst.model
+      climbOver(inst, climb)
+      for (const right of [true, false]) {
+        const hand = right ? climb.right : climb.left
+        if (hand) reachForGrip(inst, right, hand.at[0] - anchor[0] - m[12], hand.at[1] - anchor[1] - m[13], hand.at[2] - anchor[2] - m[14], hand.weight, false, undefined, true)
+      }
+    } else if (grip) {
       const { at, weight } = grip, m = inst.model
       reachForGrip(inst, grip.hand === 'right', at[0] - anchor[0] - m[12], at[1] - anchor[1] - m[13], at[2] - anchor[2] - m[14], weight, p.carEntry?.phase === 'open', grip.elbow)
     } else if (p.carry) {
@@ -3570,8 +4253,15 @@ export function stepCharacterAnim(
       reachForGrip(inst, true, right[0] - x, right[1] - y, right[2] - z, weight, false, undefined, seatedGrip)
       reachForGrip(inst, false, left[0] - x, left[1] - y, left[2] - z, weight, false, undefined, seatedGrip)
     }
+    if ((p.canopy ?? 0) > 0) hangByHands(inst, p, anchor)
     if (p.carEntry?.steps || p.struck?.steps || p.struck?.catchAt) plantFeet(inst, p, anchor)
   }
+  // The `p.handR` frame as the clip has it, in `people.ts`/`weapon-pose.ts`'s convention, by the rig's own `asset.rightHandBasis`
+  // (from the finger and thumb bones, `character-format.ts`) and, for a rifle, from one palm to the other. Then the arms are
+  // fitted to the weapon.
+  updateRightHandAttachment(inst, p, anchor, Boolean(sidearmCarry), gripStep)
+  if (lodTier === 0 && !override?.clip && !ragOn && HELD_IN.has(inst.activeState)) holdWeapon(inst, p, anchor, dt, snapImmediate || teleported)
+  else dropHold(inst.hold)
   const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt
   if (inst.hasOut && !snapImmediate && !teleported && poseDt > 1e-4) {
     recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))
@@ -3583,6 +4273,7 @@ export function stepCharacterAnim(
   inst.outT.set(inst.localT); inst.outR.set(inst.localR); inst.outS.set(inst.localS)
   keepPlacement(inst, anchor, dt, teleported)
   inst.hasOut = true
+  if (motionOf(asset)) keepToes(inst, anchor, teleported ? 0 : dt)
 
   if (asset.jointNodes.length > 0) {
     writeJointPalette(inst)
@@ -3599,10 +4290,9 @@ export function stepCharacterAnim(
   inst.prevAnchor[1] = anchor[1]
   inst.prevAnchor[2] = anchor[2]
 
-  // Update world-space `p.handR` frame matching `people.ts`/`weapon-pose.ts` convention using the
-  // rig-agnostic `asset.rightHandBasis` (derived from finger/thumb bones in `character-format.ts`)
-  // and two-hand `handR -> handL` barrel alignment for rifles.
-  updateRightHandAttachment(inst, p, anchor, Boolean(sidearmCarry), gripStep)
+  placeHeld(inst, p, anchor)
+  updateChestAttachment(inst, p, anchor)
+  ;(p as { at: Person['at'] }).at = pageAt
 
   return {
     activeClipName: activeClipObj?.name ?? 'bind',

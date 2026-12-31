@@ -25,9 +25,11 @@ export interface Piece {
   ghost?: boolean
   /**
    * Its hero mesh is drawn in its place (a sleeping street car of a mesh model, street-mesh.ts, #584): left out of
-   * the colour, glass and probe passes, still a shadow caster and still lit by its own lamps.
+   * the colour, glass and probe passes, still a shadow caster. Its lamp cells light nothing: the mesh's own lamps do.
    */
   meshDrawn?: boolean
+  /** With `meshDrawn`: its mesh casts no shadow of its own, and its cells go on casting theirs (a felled tree, fallen-trees.ts). */
+  cellsCast?: boolean
   /** True when this dynamic body is rendered directly by the Phase 4A/4C tile-binned GPU Dynamic SBV renderer (#1778). */
   sbvDrawn?: boolean
   /** Its lamps have no current: its lamp cells light nothing (a street lamp that was knocked down, street-furniture.ts). */
@@ -86,7 +88,7 @@ export interface Pieces {
   add(born: Born, share?: boolean): Piece
   /** Read-only snapshot of live Piece handles currently managed by this renderer (#630). */
   list(): readonly Piece[]
-  /** Takes a look's detail atlas (#257, sf/detail.mjs: 1416 x 1040, premultiplied), once a key (or replacing an existing layer when `replace` is true), and answers what a piece's `detail` is to be before the texels a cell are added. */
+  /** Takes a look's detail atlas (#257, sf/detail.ts: 1416 x 1040, premultiplied), once a key (or replacing an existing layer when `replace` is true), and answers what a piece's `detail` is to be before the texels a cell are added. */
   detail(key: string, image: ImageBitmap, replace?: boolean): number
   /**
    * Gives a piece made unshared new faces (and smooth words) for the same look: its square faces once its smooth ones

@@ -6,7 +6,7 @@
 // light through one wall comes out the resin colour (`--vx-craft-resin-hi`), through the thinner centre a paler
 // tint of it, through a boss twice as thick a deep colour of the same hue as `--vx-craft-resin-lo`.
 
-import { HARDWARE_OPTIONS, resolveHardwareBuild } from '../../kit/src/core/hardware-theme.js'
+import { HARDWARE_OPTIONS, HARDWARE_PRESETS, resolveHardwareBuild } from '../../kit/src/core/hardware-theme.js'
 
 type Rgb = [number, number, number]
 
@@ -176,6 +176,16 @@ export function themeFromBuild(choices?: unknown): HwTheme {
   data.set([...hexToLinear(build.lightingColor), power], 48)
   const transmitsLight = power > 0 && enc.translucency > 0 && cap.translucency > 0
   return { build, translucent: enc.translucency > 0 || cap.translucency > 0, transmitsLight, sigma, data }
+}
+
+/**
+ * The LED accent the weapon wheel's grooves light in, by enclosure: its preset's lighting colour (hardware-theme.js), so a preset's
+ * accent has one owner. Obsidian & Walnut and Glossy White Ceramic light Golden Gate Vermilion, Atomic Purple electric
+ * cyan. An enclosure no preset wears lights Vermilion.
+ */
+export function wheelAccent(enclosure: string): string {
+  for (const { build } of Object.values(HARDWARE_PRESETS) as { build: { enclosure: string; lightingColor: string } }[]) if (build.enclosure === enclosure) return build.lightingColor
+  return '#FF4F24'
 }
 
 /** Every option the kit offers has a material here (the test walks `HARDWARE_OPTIONS` with this). */

@@ -119,6 +119,9 @@ export function emitPieceLights(liveList: readonly Held[], sink: LocalLightSink)
   for (let pIdx = 0; pIdx < n; pIdx++) {
     const piece = liveList[pIdx]
     if (!piece.hasLamp || piece.unlit || !piece.cell || !piece.count || piece.ghost) continue
+    // A body hidden behind its mesh throws no light of its own: the lamps one sees are the mesh's, and whoever draws it
+    // lights them. A parked car's hidden cells lit the wet road white under a car whose lamps were off (#2504).
+    if (piece.meshDrawn) continue
     // Vehicles with dynamic `piece.lamps` are emitted explicitly with full dual-lobe optics by street.ts / living.ts.
     if (piece.lamps && piece.lamps[3] !== 0) continue
     const dx0 = piece.pos[0] - sink.eyeX, dy0 = piece.pos[1] - sink.eyeY, dz0 = piece.pos[2] - sink.eyeZ

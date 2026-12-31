@@ -16,8 +16,9 @@
 // glowing ember tips, and backlit sun translucency.
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
-import { STYLE_C } from './style.ts'
+import { NIGHT_LIFT, NIGHT_LIFT_UP } from './style.ts'
 import { WIND_SAMPLE_UNIFORM_BYTES, WIND_SAMPLE_WGSL, windFieldBindings, type WindFieldPass } from './wind-field.ts'
+import { watchGrassGround } from './grass-touched.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export const PATCH_TEXELS = 128
@@ -197,19 +198,19 @@ struct MeadowTone {
 }
 
 fn meadowPalette(wmXZ: vec2f) -> MeadowTone {
-  let g1 = ${STYLE_C ? 'vec3f(0.105, 0.188, 0.046)' : 'vec3f(0.095, 0.295, 0.042)'}; // fresh grass (linear)
-  let g2 = ${STYLE_C ? 'vec3f(0.132, 0.208, 0.050)' : 'vec3f(0.225, 0.385, 0.055)'}; // sun-warmed olive-green
-  let g3 = ${STYLE_C ? 'vec3f(0.155, 0.218, 0.054)' : 'vec3f(0.460, 0.440, 0.095)'}; // warm sunlit grass accents
-  let g4 = ${STYLE_C ? 'vec3f(0.082, 0.158, 0.040)' : 'vec3f(0.036, 0.195, 0.052)'}; // lush shaded green
+  let g1 = vec3f(0.105, 0.188, 0.046); // fresh grass (linear)
+  let g2 = vec3f(0.132, 0.208, 0.050); // sun-warmed olive-green
+  let g3 = vec3f(0.155, 0.218, 0.054); // warm sunlit grass accents
+  let g4 = vec3f(0.082, 0.158, 0.040); // lush shaded green
   let a = gNoise2(wmXZ * 0.03 + vec2f(3.0)) * 0.65 + gNoise2(wmXZ * 0.09 + vec2f(31.0)) * 0.35;
   let lush = gNoise2(wmXZ * 0.07 + vec2f(17.0));
   let dry = gNoise2(wmXZ * 0.016 + vec2f(40.0));
   var tip = mix(g1, g2, smoothstep(0.3, 0.72, a));
-  tip = mix(tip, g3, smoothstep(${STYLE_C ? '0.55' : '0.6'}, 0.86, dry) * ${STYLE_C ? '0.14' : '0.45'});
-  tip = mix(tip, g4, smoothstep(0.58, 0.9, lush) * ${STYLE_C ? '0.35' : '0.6'});
+  tip = mix(tip, g3, smoothstep(0.55, 0.86, dry) * 0.14);
+  tip = mix(tip, g4, smoothstep(0.58, 0.9, lush) * 0.35);
   var out: MeadowTone;
   out.tip = tip;
-  out.root = tip * ${STYLE_C ? 'vec3f(0.68, 0.72, 0.68)' : 'vec3f(0.22, 0.44, 0.48)'};
+  out.root = tip * vec3f(0.68, 0.72, 0.68);
   return out;
 }
 
@@ -294,6 +295,10 @@ fn sunLighting(albedo: vec3f, sunVis: f32, skyOpen: f32) -> vec3f {
   if (u.hasWorld > 0.5 && g.levels > 0u) {
     sunCol = g.lightSun.rgb * 2.2;
     skyCol = g.lightFill.rgb * 0.85;
+    // The town's light at night, as the ground takes it: without it a tuft at the foot of a wall was a black hole in a lit
+    // pavement (#2591). Not lessened for pale paint, for no lamp is asked for here.
+    let night = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
+    skyCol += vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (${NIGHT_LIFT_UP.toFixed(2)} * night * night);
   }
   return albedo * (sunCol * sunVis + skyCol * (0.38 + 0.62 * skyOpen));
 }
@@ -385,7 +390,7 @@ struct BladeOut {
 
   let pal = meadowPalette(wmXZ);
   var tip = pal.tip * (0.82 + 0.36 * seed.w);
-  tip = mix(tip, vec3f(0.50, 0.48, 0.11), step(0.94, seed.z) * ${STYLE_C ? '0.0' : '0.65'});
+  tip = mix(tip, vec3f(0.50, 0.48, 0.11), step(0.94, seed.z) * 0.0);
   var root = pal.root;
 
   // Scorched grass turns to dark charcoal ash with glowing ember tips.
@@ -424,8 +429,8 @@ fn evalFs(in: BladeOut) -> vec4f {
   var col = sunLighting(alb, gSh * (0.5 + 0.5 * in.tHeight), 0.3 + 0.7 * in.tHeight);
   // Backlit sun translucency through thin blades + wind gust specular sheen.
   let sunCol = select(vec3f(1.4, 1.28, 1.08) * mix(0.04, 1.0, u.day), g.lightSun.rgb * 2.0, u.hasWorld > 0.5 && g.levels > 0u);
-  col += alb * sunCol * vec3f(0.85, 1.0, 0.3) * (backLit * gSh * in.tHeight * ${STYLE_C ? '0.08' : '0.35'});
-  col += sunCol * (${STYLE_C ? '0.015' : '0.06'} * gSh * in.gustEmber.x * in.tHeight * in.tHeight);
+  col += alb * sunCol * vec3f(0.85, 1.0, 0.3) * (backLit * gSh * in.tHeight * 0.08);
+  col += sunCol * (0.015 * gSh * in.gustEmber.x * in.tHeight * in.tHeight);
   // Glowing ember tips in linear HDR (blooms cleanly under glow.ts).
   col += vec3f(2.6, 0.55, 0.05) * (in.gustEmber.y * in.tHeight * in.tHeight * in.tHeight);
   return vec4f(max(col, vec3f(0.0)), 1.0);
@@ -719,7 +724,12 @@ export interface GrassUpdateOptions {
   pushStrength?: number
   /** Force full 128x128 patch resample (e.g. after terrain crater edit). */
   forceRefresh?: boolean
+  /** Boxes of cells laid since the last update (a room, a shopfront): only the texels over them are asked for again, and marks stay. */
+  touched?: readonly CellBox[]
 }
+
+/** `[x0, y0, z0, x1, y1, z1]`, high corner exclusive. */
+export type CellBox = readonly [number, number, number, number, number, number]
 
 export interface GrassStats {
   patchOriginTx: number
@@ -951,6 +961,11 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
   /** Rows of the patch (from `rebuildTz`, in the order `rebuildRow` gives) still to re-sample after a refresh; `PATCH_TEXELS` when none. */
   let rebuildNext = PATCH_TEXELS
   let rebuildTz = 0
+  let resurvey = false
+  const stopWatching = watchGrassGround((x, z, side) => {
+    const ox = originTx * CELLS_PER_TEXEL, oz = originTz * CELLS_PER_TEXEL
+    if (initialized && x < ox + PATCH_CELLS && z < oz + PATCH_CELLS && x + side > ox && z + side > oz) resurvey = true
+  })
   /** The `k`th row of a rebuild, nearest the eye's row first: 63, 64, 62, 65, ... 0, 127. */
   const rebuildRow = (k: number) => (PATCH_TEXELS >> 1) - 1 + ((k & 1) !== 0 ? (k + 1) >> 1 : -(k >> 1))
 
@@ -1018,6 +1033,7 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         maskCpu[i + 3] = 0
       }
     }
+    resurvey = false
     rebuildTz = originTz
     rebuildNext = 0
   }
@@ -1033,6 +1049,16 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
     }
     if (sampled > 0) { heightDirty = true; maskDirty = true }
     return sampled
+  }
+
+  /** Asks again for the texels over what was laid, and one round them: a room's edge is asked at the nearest cell. */
+  const resampleBox = (box: CellBox, sampleGround: SampleGround) => {
+    const tx0 = Math.max(originTx, Math.floor(box[0] / CELLS_PER_TEXEL) - 1), tx1 = Math.min(originTx + PATCH_TEXELS - 1, Math.floor(box[3] / CELLS_PER_TEXEL) + 1)
+    const tz0 = Math.max(originTz, Math.floor(box[2] / CELLS_PER_TEXEL) - 1), tz1 = Math.min(originTz + PATCH_TEXELS - 1, Math.floor(box[5] / CELLS_PER_TEXEL) + 1)
+    if (tx0 > tx1 || tz0 > tz1) return
+    for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) sampleTexel(tx, tz, sampleGround, true)
+    heightDirty = true
+    maskDirty = true
   }
 
   const uploadPatch = () => {
@@ -1175,6 +1201,17 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
           beginRebuild(false)
           heightDirty = true
           maskDirty = true
+          updateCount++
+        } else if (options?.touched) {
+          for (const box of options.touched) resampleBox(box, sampleGround)
+        }
+        // Coalesce fine tiles arriving during a jump. Finish the current
+        // pass first so a stream of arrivals cannot starve the outer rows.
+        // Keep marks belonging to this place, including fire and wheel ruts.
+        if (resurvey && rebuildNext === PATCH_TEXELS) {
+          resurvey = false
+          rebuildTz = originTz
+          rebuildNext = 0
           updateCount++
         }
         if (rebuildNext < PATCH_TEXELS) stepRebuild(sampleGround)
@@ -1362,6 +1399,7 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       hasPrevClock = true
     },
     dispose() {
+      stopWatching()
       bladeVB.destroy(); bladeIB.destroy(); bladeSeeds.destroy()
       stemVB.destroy(); stemIB.destroy()
       quadVB.destroy(); quadIB.destroy(); flowerSeeds.destroy()

@@ -110,6 +110,11 @@ export interface CombatToolCallbacks {
   raycast?(origin: Vec3, dir: Vec3, maxDist: number): RayHit | null
   /** Firearm impact query with exact bone hits and cover occlusion. Defaults to the ordinary raycast. */
   firearmRaycast?(origin: Vec3, dir: Vec3, maxDist: number): RayHit | null
+  /**
+   * What the sight is on behind what it met first: whoever is seen sitting in a car, whose side the ray meets. The barrel
+   * is beside the eye, so a round sent to where the sight meets the side goes past them. Null if it is on nobody there.
+   */
+  sightWithin?(eye: Vec3, dir: Vec3, met: RayHit): Vec3 | null
   /** Height of the ground's top (cells) at a column, for `meleeGround: 'plane'`. */
   groundAt?(x: number, z: number): number
   /** Cells a blade carved out of the world (x, y, z triplets): the page edits them out. */
@@ -230,6 +235,8 @@ export interface CombatTools {
   fireRifle(eye: Vec3, dir: Vec3): void
   /** Adds a world-space bullet tracer streak (e.g. for police/NPC shootouts). */
   addTracer(from: Vec3, to: Vec3, opts?: { speed?: number; ricochet?: boolean }): void
+  /** Someone else's laser, by whose it is: drawn for `ms` from now, or until the next word of it. */
+  addBeam(by: string, from: Vec3, to: Vec3, ms: number): void
   fireRocket(eye: Vec3, dir: Vec3): void
   fireLaser(eye: Vec3, dir: Vec3, dt: number): void
   stopLaser(): void

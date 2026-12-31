@@ -1,9 +1,11 @@
 node_modules/
 core/target/
 core/brotli/target/
+core/engine-sound/target/
 page/core.wasm
 page/core.browser.wasm
 page/brotli.wasm
+page/engine-sound.wasm
 dist/
 dist-sf*/
 dist-podium/

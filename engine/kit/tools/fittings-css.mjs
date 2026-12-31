@@ -1,14 +1,14 @@
-// css/fittings.css is written from src/looks/fittings.js, so the stylesheet and the voxels can
+// css/fittings.css is written from src/looks/fittings.ts, so the stylesheet and the voxels can
 // never disagree about an enclosure's colours.
 //   node tools/fittings-css.mjs           writes css/fittings.css (then run node tools/css.mjs)
-//   node tools/fittings-css.mjs --check   exit 1 if that file is not what fittings.js makes
+//   node tools/fittings-css.mjs --check   exit 1 if that file is not what fittings.ts makes
 import { readFile, writeFile } from 'node:fs/promises';
-import { cases, caps, shellTokens, capTokens, ridgeline, ridgelineImage, hardwareTokens } from '../src/looks/fittings.js';
+import { cases, caps, shellTokens, capTokens, ridgeline, ridgelineImage, hardwareTokens } from '../src/looks/fittings.ts';
 
 const out = new URL('../css/fittings.css', import.meta.url);
 const block = (selector, tokens) => `${selector} {\n${Object.entries(tokens).map(([k, v]) => `  ${k}: ${v};`).join('\n')}\n}\n`;
 let css = `/* ---------- Fittings ----------
-   Made by tools/fittings-css.mjs from src/looks/fittings.js. Do not edit: edit that, and run it again.
+   Made by tools/fittings-css.mjs from src/looks/fittings.ts. Do not edit: edit that, and run it again.
    An instrument named in the page's HTML is fitted before any script runs, and where none runs:
      <html data-vx-look="lit" data-shell="walnut" data-caps="field" data-profile="high">
    At night (the system's dark setting, or data-theme="dark") the same enclosure has its lights
@@ -37,8 +37,8 @@ css += block('[data-caps="field"]', {
 css = css.replace(/\n+$/, '\n');
 if (process.argv.includes('--check')) {
   const have = await readFile(out, 'utf8').catch(() => '');
-  if (have !== css) { console.log('FAIL css/fittings.css is not what fittings.js makes: run node tools/fittings-css.mjs'); process.exit(1); }
-  console.log('ok   css/fittings.css is what fittings.js makes');
+  if (have !== css) { console.log('FAIL css/fittings.css is not what fittings.ts makes: run node tools/fittings-css.mjs'); process.exit(1); }
+  console.log('ok   css/fittings.css is what fittings.ts makes');
 } else {
   await writeFile(out, css);
   console.log(`css/fittings.css: ${Object.keys(cases).length} enclosures, ${Object.keys(caps).length} cap sets`);

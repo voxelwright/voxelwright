@@ -4,7 +4,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { pilotDirectory } from '../serve/studio.mjs'
+import { pilotDirectory } from '../serve/studio.ts'
 import { arg, has, here, start } from './kit.mjs'
 
 const dir = pilotDirectory(here, 'tiles')

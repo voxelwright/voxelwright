@@ -1,6 +1,6 @@
 // Wheel stance against the real car (#952): wheelbase and tracks within 2% of the published figures, the gap over
 // each tyre within a third of a square-on photograph's. Synthetic cases always; the three cars of the new route when
-// their split sources are on this machine (~/.village/engine/asset-bench), as engine/sf/wheel-stance.mjs measures them.
+// their split sources are on this machine (~/.village/engine/asset-bench), as engine/sf/wheel-stance.ts measures them.
 //
 //   node test/wheel-stance.mjs
 import assert from 'node:assert/strict'
@@ -8,8 +8,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { tyreDims } from '../page/wheel-spec.ts'
-import { heroVehicle } from '../sf/hero-vehicles.mjs'
-import { compareStance, measureStance, STANCE_EXCEPTIONS, STANCE_LIMITS } from '../sf/wheel-stance.mjs'
+import { heroVehicle } from '../sf/hero-vehicles.ts'
+import { compareStance, measureStance, STANCE_EXCEPTIONS, STANCE_LIMITS } from '../sf/wheel-stance.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 const keyOf = (fault) => fault.startsWith('front arch') ? 'topGapFront' : fault.startsWith('rear arch') ? 'topGapRear' : fault.split(' ')[0]
@@ -60,7 +60,7 @@ for (const id of ['rove', 'steiner', 'pious']) {
 }
 
 // ── The stretch rule against the bake's own output ──
-// engine/sf/wheel-fit.mjs `bakeStretch` restates a rule of core/src/bake.rs `pose_and_fit`. Where a workbench bake of
+// engine/sf/wheel-fit.ts `bakeStretch` restates a rule of core/src/bake.rs `pose_and_fit`. Where a workbench bake of
 // the rove is cached (`VW_WORKBENCH_DIR`, else <tmpdir>/vw-workbench), its tracks as the bake wrote them (`heroWheels`,
 // 10 cm units across the car) must agree with what this tool measures, or the copy has drifted from the bake.
 {

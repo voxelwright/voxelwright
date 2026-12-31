@@ -2,7 +2,7 @@ import { fetchStored } from '../stored.ts'
 
 export function createRequests() {
   /**
-   * How this context reads what a release names (sf/release.md): `fetch` in a page. The world's process (world.mjs,
+   * How this context reads what a release names (sf/release.md): `fetch` in a page. The world's process (world.ts,
    * `hold`) reads files on disk and an address's copies kept on disk with the same calls, through this.
    */
   let get: (url: string | URL, init?: RequestInit) => Promise<Response> = fetchStored
@@ -28,6 +28,24 @@ export function createRequests() {
     })
   }
 
+  /**
+   * `readTimed` for a big file: it may take as long as it keeps coming, and no longer than `ms` without another piece of
+   * it. The buildings of the city are 12 MB, half a minute of a slow link, and a limit on the whole of it never let them in.
+   */
+  async function readSteady<T>(url: string | URL, read: (r: Response) => Promise<T> | T, { hash, ms = fetchTimeout }: { hash?: string; ms?: number } = {}): Promise<T> {
+    const ask = (init?: RequestInit, came?: () => void) => (get === fetchStored ? fetchStored(url, init, hash, came) : get(url, init))
+    if (!(ms > 0 && Number.isFinite(ms)) || typeof AbortController !== 'function') return read(await ask())
+    const ac = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        const came = () => { clearTimeout(timer); timer = setTimeout(() => { const err = new Error('fetch timeout'); ac.abort(err); reject(err) }, ms) }
+        came()
+        ask({ signal: ac.signal }, came).then(read).then(resolve, reject)
+      })
+    } finally { clearTimeout(timer) }
+  }
+
   function useServer(read: typeof get, onPassed?: typeof passed) {
     get = read
     passed = onPassed ?? passed
@@ -36,7 +54,7 @@ export function createRequests() {
   }
 
   return {
-    readTimed, setFetchTimeout, useServer,
+    readTimed, readSteady, setFetchTimeout, useServer,
     get usesStore() { return get === fetchStored },
     read: (url: string | URL, init?: RequestInit) => get(url, init),
     passed: (url: string, body: ArrayBuffer) => passed(url, body),

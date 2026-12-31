@@ -2,8 +2,6 @@
 // Designed for non-cookie-cutter procedural generation from real map/brand data AND seamless future
 // 1:1 custom interiors (including photo/video-derived layouts and custom image wall panels).
 import { faces as facesOf } from './fine.ts'
-import { POLISHED } from './spells.ts'
-import { hash01, hashStr } from './sign-slots.ts'
 import type { Born } from './told.ts'
 import type { SignStyle } from './storefront-signs.ts'
 
@@ -265,36 +263,6 @@ const PRICE_RAIL = k(PLASTER, grey(2))
 /** World-cell module. Both shell writers consume these half-open boxes, so the
  * solver sees exactly the stock behind the glass, including individual labels. */
 export type Fitting = [x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, kind: number]
-
-export function dressWindow(boxes: Fitting[], id: string, lo: number, hi: number) {
-  const seed = hashStr(id) ^ lo
-  const wood = seed & 1 ? CEDAR : WALNUT
-  // Leave air above a long neck. A three-cell body keeps a shoulder on
-  // either side of its cap even when the shell is rasterised on a diagonal.
-  boxes.push([lo, hi, 1, 7, 3, 7, wood], [lo, hi, 7, 8, 2, 8, wood],
-    [lo, hi, 13, 14, 2, 8, wood], [lo, hi, 22, 23, 2, 8, wood])
-  for (const x of [lo, hi - 1]) boxes.push([x, x + 1, 8, 22, 3, 7, wood])
-  const count = Math.floor((hi - lo) / 5)
-  const start = lo + Math.floor((hi - lo - 5 * count) / 2) + 2
-  const glass = (h: number, t: number) => k(GLASS | POLISHED, hue(h, t))
-  for (let i = 0; i < count; i++) {
-    const x = start + i * 5
-    const variant = Math.floor(hash01(seed, x) * 12)
-    const pick = (seed + i + 15) & 3
-    const bottle = glass([9, 2, 12, 0][pick], 3)
-    const foil = glass((seed + i) & 1 ? 0 : 3, 2)
-    const cap = 19 + (i & 1)
-    boxes.push([x - 1, x + 2, 14, 18, 4, 6, bottle],
-      [x - 1, x + 2, 16, 17, 4, 6, glass(variant % 3 ? 4 : 3, 1)],
-      [x, x + 1, 18, cap, 4, 6, bottle], [x, x + 1, cap, cap + 1, 4, 6, foil])
-  }
-  // Short preserve jars, with paper seals under contrasting screw lids.
-  for (let x = lo + 1, i = 0; x + 2 < hi; x += 3, i++) {
-    const fruit = glass([0, 3, 8, 21][(seed + i) & 3], 4)
-    boxes.push([x, x + 2, 8, 11, 4, 6, fruit], [x, x + 1, 9, 10, 4, 6, glass(3, 1)],
-      [x, x + 2, 11, 12, 4, 6, glass(i & 1 ? 0 : 4, 3)])
-  }
-}
 
 let cachedModules: Record<ModuleKind, ModuleAsset> | null = null
 

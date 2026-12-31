@@ -2,7 +2,7 @@
 
 Native in-game T3 Code IDE, one-gesture bug-to-thread capture, live worktree verification, extensible Game-Dev IDE (`StudioExtension`), and native Game-Use MCP server (`voxelwright-game`) for both live user browser tabs and headless Chrome sessions (#98).
 
-Public `voxels.world` static builds (`sf/build.mjs`, `deploy/`) never include Studio code or UI.
+Public `voxels.world` static builds (`sf/build.ts`, `services/deploy/`) never include Studio code or UI.
 
 ## Run it
 
@@ -19,7 +19,7 @@ npm run studio   # Studio Bridge + MCP HTTP endpoint on http://127.0.0.1:5764
 
 `npm run studio` also prints a ready-to-open link containing a per-launch secret in the hash (`#studio=...&secret=...`). On boot, `engine/page/studio/index.ts` stores the session secret in `sessionStorage` and immediately strips it from `location.hash`, or discovers a live local bridge via loopback-only `GET /studio/bootstrap`.
 
-`node studio/bridge.mjs` accepts:
+`node studio/bridge.ts` accepts:
 
 | Flag | Default | What it sets |
 | --- | --- | --- |
@@ -39,38 +39,39 @@ npm run studio   # Studio Bridge + MCP HTTP endpoint on http://127.0.0.1:5764
 
 ## Native T3 Code protocol
 
-`studio/t3-client.mjs` and `page/studio/transport.ts` speak T3 Code's wire protocol directly (both via the local Bridge and directly from standalone browsers via WebCrypto ES256 DPoP):
+`studio/t3-client.ts` and `page/studio/transport.ts` speak T3 Code's wire protocol directly (both via the local Bridge and directly from standalone browsers via WebCrypto ES256 DPoP):
 
 - Local server discovery (`~/.t3/userdata/server-runtime.json`) and one-click local CLI pairing (`t3 auth pairing create --json`), plus multi-environment pairing by URL or code persisted in `~/.village/engine/studio/environments.json`.
-- RFC 9449 ES256 DPoP keypair & proof signing (`studio/dpop.mjs`) across `/oauth/token`, `/api/auth/websocket-ticket/rpc`, HTTP APIs, and WebSocket upgrade.
+- RFC 9449 ES256 DPoP keypair & proof signing (`studio/dpop.ts`) across `/oauth/token`, `/api/auth/websocket-ticket/rpc`, HTTP APIs, and WebSocket upgrade.
 - Effect RPC JSON over `/ws?orchestrationProtocol=2&frameParts=1` with `\u001e` multi-part frame reassembly, stream `Ack`, heartbeat `Ping`/`Pong`, and automatic reconnect.
 - Structured `UnknownContextRecord` attachments (`game-frame`, `game-pick`, `game-timeline`, `game-perf`, plus custom extension collectors) alongside uploaded PNG/WebM attachments and CORP-safe `/studio/api/t3/asset` proxying under COEP.
 
 ## Game-Use MCP (`voxelwright-game`)
 
-The repository enables `voxelwright-game` (`node engine/studio/mcp.mjs`) by default across Claude Code (`.mcp.json` + `.claude/settings.json`), Antigravity (`.agents/plugins/voxelwright-game/mcp_config.json`), and Codex (`.codex/config.toml`). It runs over stdio (proxying to an active Studio Bridge or booting an embedded one automatically) and over Streamable HTTP at `POST http://127.0.0.1:5764/mcp`.
+The repository enables `voxelwright-game` (`node engine/studio/mcp.ts`) by default across Claude Code (`.mcp.json` + `.claude/settings.json`), Antigravity (`.agents/plugins/voxelwright-game/mcp_config.json`), and Codex (`.codex/config.toml`). It runs over stdio (proxying to an active Studio Bridge or booting an embedded one automatically) and over Streamable HTTP at `POST http://127.0.0.1:5764/mcp`.
 
 Core tools exposed to AI agents:
 
-- Sessions: `game_session_list`, `game_session_spawn` (`realm: "city" | "workbench" | "sf"` or `<id>`; headless WebGPU Chrome; defaults `worktreePath` to the MCP server's checkout when omitted and reports `servedFrom`, `settled`, and `settleError`; spawning `realm: "sf"` from a worktree without `engine/dist-sf` throws instead of silently serving main's build — build with `node engine/sf/build.mjs` or `node engine/sf/build.mjs --fast --out /tmp/sf-qa`, or pass `url` explicitly), `game_session_close`
+- Sessions: `game_session_list`, `game_session_spawn` (`realm: "city" | "workbench" | "sf"` or `<id>`; headless WebGPU Chrome; defaults `worktreePath` to the MCP server's checkout when omitted and reports `servedFrom`, `settled`, and `settleError`; spawning `realm: "sf"` from a worktree without `engine/dist-sf` throws instead of silently serving main's build — build with `node engine/sf/build.ts` or `node engine/sf/build.ts --fast --out /tmp/sf-qa`, or pass `url` explicitly), `game_session_close`
 - Observe: `game_status`, `game_snapshot`, `game_frame` (`color`, `heat`, `farIds`, plus false-color fine-piece modes `beauty`, `role`, `material`, `atlas`, `normal`, `deform`), `game_pick` (includes `assetPick` + bake provenance when picking a workbench asset), `game_perf`, `game_flight_recorder` (default 150 keyframes / 30 s, 23 anomaly detectors), `game_assert` (fails with `passed: false` and `unsupported` when headless-only flags `noPageErrors`/`noConsoleErrors`/`noHttpErrors` are requested on a live tab — spawn a headless session to assert those)
+- Local Perf Lab tools run in the server’s checkout without a game session. Use `game_perf_isa` for shader statistics, `game_perf_frame_bench` for frozen GPU frames, `game_perf_autopsy` for late frames, `game_perf_mem_ledger` for allocation budgets, `game_perf_tape` for Wasm replay, `game_perf_ab` for paired benchmark plans and verdicts and `game_perf_ceilings` to rank what is left to gain across those reports. [Perf Lab](../../guide/perf-lab.md) is the reference.
 - Act & debug: `game_camera`, `game_act`, `game_world`, `game_debug` (pause/step/flags/`recoreUrl` with `coreReverted` & `moverRecored`), `game_wait_for`, `game_record_start`, `game_record_stop`, `game_eval`, `game_worktree_verify` (uses bridge-lifetime worktree-scoped wasm tokens, requires `act` access to hot-swap a live tab — if a human holds control, ask them to click **Let Agent Drive** or spawn a headless session via `game_session_spawn`; routes `bodies*` and non-root plugin worktrees through a worktree preview server and rebuilds the core wasm binary whenever `engine/core/` changed; waits for workers after `recore` to report `coreReverted`)
 - Dynamic extension tools: any `gameTools` registered on `engine.studio.registerExtension(...)` are advertised live as `game_ext_<ext>_<tool>` with an optional `sessionId` parameter.
 
-`studio/session-control.mjs` enforces shared human/agent control on live tabs: agents may always `observe` while a person plays, while mutating actions require the human to release control (`Let Agent Drive`). Any live keyboard/pointer input or `Esc` immediately returns control to the human and invalidates in-flight agent epochs.
+`studio/session-control.ts` enforces shared human/agent control on live tabs: agents may always `observe` while a person plays, while mutating actions require the human to release control (`Let Agent Drive`). Any live keyboard/pointer input or `Esc` immediately returns control to the human and invalidates in-flight agent epochs.
 
 ## Extending Studio (`StudioExtension`)
 
 Built-in extensions (`voxel-inspector`, `render-lab`, `city-tiles`, `sound-lab`, `workshop-plus`, `workbench`) and engine plugins (`engine/plugins/*/page.ts`) register panels, context collectors, dynamic MCP tools, and quick-launch playbooks via `engine.studio?.registerExtension(...)`.
 
-The **Asset Workbench** (`?stage=workbench`, `engine/core/src/podium.rs`, `engine/page/tube-lights.ts`, `engine/page/workbench.ts`, `engine/page/workbench-lights.ts`, `engine/page/workbench-vehicle.ts`, `engine/page/studio/workbench-ext.ts`, loopback `/workbench/*` routes in `serve.mjs`) defaults to a pure Studio Podium (`env=podium|city`) with analytical linear LED light-tube rigs (`nfs-white`, `nfs-neon`, `nfs-cyber`, `zebra-tunnel`, `sunlight`, `golden-hour`, `overcast`, `street-night`), hot-swap loading (`piece` + `vehicle` adapters), 6 shader debug views, 3D DDA voxel picking, 5-view semantic part masks (`engine/sf/asset-masks.mjs`), and the warm CLI daemon (`node sf/workbench.mjs`). Legacy Gen 2 `/workbench/bake` and `/workbench/oracle/pack` routes were retired in #1601; new cars are sculpted directly in Blender (`engine/factory/sculpt/`) and load into the workbench as 5-tier sculpted `VLOD1` packages (`#2161`); the HSK1 pack path and the Shader Studio car target were retired (#2239).
+The **Asset Workbench** (`?stage=workbench`, `engine/core/src/podium.rs`, `engine/page/tube-lights.ts`, `engine/page/workbench.ts`, `engine/page/workbench-lights.ts`, `engine/page/workbench-vehicle.ts`, `engine/page/studio/workbench-ext.ts`, loopback `/workbench/*` routes in `serve.ts`) defaults to a pure Studio Podium (`env=podium|city`) with analytical linear LED light-tube rigs (`nfs-white`, `nfs-neon`, `nfs-cyber`, `zebra-tunnel`, `sunlight`, `golden-hour`, `overcast`, `street-night`), hot-swap loading (`piece` + `vehicle` adapters), 6 shader debug views, 3D DDA voxel picking, 5-view semantic part masks (`engine/sf/asset-masks.ts`), and the warm CLI daemon (`node sf/workbench.ts`). Legacy Gen 2 `/workbench/bake` and `/workbench/oracle/pack` routes were retired in #1601; new cars are sculpted directly in Blender (`engine/factory/sculpt/`) and load into the workbench as 5-tier sculpted `VLOD1` packages (`#2161`); the HSK1 pack path and the Shader Studio car target were retired (#2239).
 
 ## Security
 
 - Studio Bridge binds strictly to `127.0.0.1`, refuses foreign `Host` and `Origin` headers (`403`), and requires `X-Studio-Secret` (`401`).
 - `/studio/api/worktree/core.wasm` serves built core WebAssembly binaries only from registered `git worktree list` paths of this repository.
-- Loopback `/workbench/*` routes (`serve.mjs --studio` or `--workbench`) enforce host + socket loopback checks and block path traversal (`403`) outside `--workbench-dir`.
-- `games/voxels-world/places/sf/main.ts` imports Studio and Workbench lazily with computed specifiers gated by `!LOCAL`, so `sf/build.mjs` bundles zero Studio/Workbench bytes into public deployments.
+- Loopback `/workbench/*` routes (`serve.ts --studio` or `--workbench`) enforce host + socket loopback checks and block path traversal (`403`) outside `--workbench-dir`.
+- `games/voxels-world/places/sf/main.ts` imports Studio and Workbench lazily with computed specifiers gated by `!LOCAL`, so `sf/build.ts` bundles zero Studio/Workbench bytes into public deployments.
 
 ## Check
 
@@ -87,7 +88,7 @@ Run from the repository root with Node, ImageMagick 7 and the Liberation Sans fo
 
 ```sh
 npm --prefix engine run core
-lab=scripts/motion-lab.mjs
+lab=scripts/motion-lab.ts
 a=$(node "$lab" motion_replay '{"scenario":"wall","fps":30,"seed":1405}' | jq -r .run)
 b=$(node "$lab" motion_replay '{"scenario":"wall","fps":60,"seed":1405}' | jq -r .run)
 node "$lab" motion_diagnose "{\"run\":\"$b\"}"

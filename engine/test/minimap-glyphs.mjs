@@ -65,7 +65,7 @@ check(!glyphSprites(null).draw(page, 'N', FONT, '#fff', 1, 1, 1), 'with no Offsc
   globalThis.addEventListener = () => {}
   try {
     const stub = {
-      map: null, placesPayload: null, searchIndex: null, categoryPillsDirty: true,
+      opts: {}, map: null, placesPayload: null, searchIndex: null, categoryPillsDirty: true,
       searchCategoryId: null, searchOpen: false, searchCommitted: false, searchQuery: '',
       searchInViewOnly: false, searchResults: [], searchTotal: 0, searchSuggestions: [],
       searchAnchor: null, searchCamAnchor: null, selectedSearchPoiId: null, hoveredSearchPoiId: null,

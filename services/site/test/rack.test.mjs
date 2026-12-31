@@ -1,16 +1,17 @@
-// The blog as rack hardware (generator/rack.mjs): one cap an action, no lamp that cannot be lit or is
+// The blog as rack hardware (generator/rack.ts): one cap an action, no lamp that cannot be lit or is
 // not there when dark, nothing drawn outside the kit's light, and only published words in the search.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { build } from "../generator/build.mjs";
-import { hero, sections } from "../generator/rack.mjs";
-import { search } from "../static/rack/search.js";
+import { build, rackPictures } from "../generator/build.ts";
+import { HARDWARE_BUILD_KEY, HARDWARE_PICKED_KEY, HARDWARE_PRESETS, linkWithFinish, saveHardwareBuild, takeFinish } from "voxelmorphism/hardware-theme";
+import { hero, sections, WEAR } from "../generator/rack.ts";
+import { search } from "../static/rack/search.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const SITE = (await import("../site.config.mjs")).default;
+const SITE = (await import("../site.config.ts")).default;
 const out = fs.mkdtempSync(path.join(os.tmpdir(), "site-rack-"));
 process.on("exit", () => fs.rmSync(out, { recursive: true, force: true }));
 const drafts = await build({ outDir: path.join(out, "drafts"), drafts: true });
@@ -35,6 +36,37 @@ test("a key has one cap: its shortcut is etched on it, answers once, and is neve
   }
 });
 
+// The page's own small script (WEAR) dresses it before the first paint; static/rack.ts then keeps the finish with the
+// kit's takeFinish. Both read the same address, so they must come to the same finish (#2436).
+test("a finish picked in the game is worn here from the first paint, and kept", () => {
+  const memory = () => { const kept = new Map(); return { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) }; };
+  const firstPaint = (localStorage, hash) => {
+    const worn = {}, element = () => ({ dataset: {}, style: { setProperty() {} }, setAttribute: (k, v) => { worn[k] = String(v); } });
+    const document = { documentElement: element(), body: element(), addEventListener() {} };
+    new Function("document", "localStorage", "location", "navigator", "addEventListener", WEAR.replace(/<\/?script>/g, ""))(document, localStorage, { hash }, { platform: "" }, () => {});
+    return worn["data-vx-enclosure"];
+  };
+  const kept = (localStorage, hash) => {
+    takeFinish({ localStorage, location: { hash, pathname: "/blog/", search: "" }, history: { state: null, replaceState() {} } });
+    return firstPaint(localStorage, "");
+  };
+  for (const [id, { build }] of Object.entries(HARDWARE_PRESETS)) {
+    const game = memory();
+    saveHardwareBuild(build, game);
+    game.setItem(HARDWARE_PICKED_KEY, "2000");
+    const hash = new URL(linkWithFinish("https://zahynailo.dev/blog/", game)).hash;
+    for (const [mine, at] of [[null, 0], ["atomic-purple", 1000], ["atomic-purple", 3000]]) {
+      const blog = memory();
+      if (mine) { saveHardwareBuild(HARDWARE_PRESETS[mine].build, blog); blog.setItem(HARDWARE_PICKED_KEY, String(at)); }
+      const want = at > 2000 ? "purple-poly" : build.enclosure;
+      assert.equal(firstPaint(blog, hash), want, `${id} over ${mine} of ${at}: first paint`);
+      assert.equal(kept(blog, hash), want, `${id} over ${mine} of ${at}: kept`);
+    }
+  }
+  assert.equal(firstPaint(memory(), "#finish=constructor.zz"), HARDWARE_PRESETS["obsidian-walnut"].build.enclosure);
+  assert.ok(HARDWARE_BUILD_KEY);
+});
+
 test("a part with a lamp has a state that lights it", () => {
   const state = /\baria-(?:pressed|selected|current)=/;
   for (const [file, html] of pages("drafts")) {
@@ -45,7 +77,7 @@ test("a part with a lamp has a state that lights it", () => {
       assert.match(holder, /aria-pressed=|type="checkbox"|class="ais-opts"/, `${file}: a lamp with no state to show`);
     }
   }
-  const { rack, segments } = { rack: fs.readFileSync(path.join(ROOT, "static/rack.js"), "utf8"), segments: fs.readFileSync(path.join(ROOT, "static/rack/export.js"), "utf8") };
+  const { rack, segments } = { rack: fs.readFileSync(path.join(ROOT, "static/rack.ts"), "utf8"), segments: fs.readFileSync(path.join(ROOT, "static/rack/export.ts"), "utf8") };
   assert.doesNotMatch(rack, /className = "vx-craft-seg/, "a script's plain key is a cap, not a segment");
   assert.match(segments, /setAttribute\("aria-selected"/);
 });
@@ -58,7 +90,7 @@ test("everything to press on a page is a hardware part", () => {
 });
 
 test("the rack's sheets take light and colour from the kit", () => {
-  const sheets = ["site.css", "post.css", "about.css", "fittings.css", "ai-session.css", "rack/windows.css"];
+  const sheets = ["site.css", "post.css", "about.css", "fittings.css", "ai-session.css", "ramble.css", "rack/windows.css"];
   for (const name of sheets) {
     const css = fs.readFileSync(path.join(ROOT, "static", name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     assert.deepEqual(css.match(/#[0-9a-f]{3,8}\b(?=[^{}]*[;}])|\brgba?\(|\bhsla?\(/gi) ?? [], [], `${name}: a colour of its own`);
@@ -91,7 +123,7 @@ test("with nothing published the blog says so, and no draft's words leave the bu
 });
 
 test("the hero is the owner's picture, or the drawn map while there is none", () => {
-  const html = hero(SITE), there = fs.existsSync(path.join(ROOT, "static/rack/hero.webp"));
+  const html = hero({ ...SITE, rackPictures: rackPictures() }), there = fs.existsSync(path.join(ROOT, "static/rack/hero.webp"));
   assert.equal(/<picture>/.test(html), there);
   assert.equal(/rack-hero-map/.test(html), !there);
   if (!there) assert.doesNotMatch(html, /<img/, "nothing stands in for the picture");

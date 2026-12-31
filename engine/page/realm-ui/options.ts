@@ -36,8 +36,8 @@ export function realmLookOptions(selected: LookThemeId) {
 
 export function realmPostFx(options: RealmLookOptions) {
   return [
-    { id: 'dof', label: 'Depth of field / bokeh', checked: options.dof ?? false, disabled: false, change: options.onDof },
-    { id: 'frameInterp', label: 'Frame interpolation', checked: options.frameInterp ?? false, disabled: false, change: options.onFrameInterp },
+    { id: 'dof', label: 'Depth of field / bokeh', checked: options.dof ?? false, disabled: false, change: options.onDof, experimental: true },
+    { id: 'frameInterp', label: 'Frame interpolation', checked: options.frameInterp ?? false, disabled: false, change: options.onFrameInterp, experimental: false },
   ].filter((effect) => effect.change)
 }
 
@@ -115,8 +115,9 @@ export interface RealmPage extends RealmLookOptions {
   windowEffect?: { modes: readonly WindowEffect[]; get(): WindowEffect; set(mode: WindowEffect): void }
   /** Settings → Field of view (#1739): the vertical angle in degrees, kept with the other settings. `set` returns the value kept. Without it the panel has no such row. */
   fov?: { min: number; max: number; get(): number; set(deg: number): number }
+  /** Settings → Comfort → Character (#2447): whether this page's player wears one of player-look.ts's bodies, to be picked there. */
+  character?: boolean
   /** Settings → Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine. */
-  engineSound?: { modes: readonly EngineSound[]; get(): EngineSound; set(mode: EngineSound): void }
   /** Settings → Audio levels (#1085): persisted Master, SFX, and Music sliders plus quick Mute toggle. */
   audio?: {
     get(): AudioPrefs
@@ -131,8 +132,12 @@ export interface RealmPage extends RealmLookOptions {
   radio?(): void
   /** Opens the servers (lobbies.ts, #526): other players' servers to join, or how to host one. Where lobbies may be joined and this page is in none (in one, its tag stands where this key does). */
   servers?(): void
+  /** Opens the server this page is in (lobbies.ts, #2386): its phrase to bring friends by, who is here, and the way out. */
+  invite?(): void
   /** Light, Dark or San Francisco now (#524, modes.ts), where the realm has a real sky to follow. Without it the panel has no such row. */
   modes?: Omit<ModesPage, 'sky' | 'hour' | 'setHour'>
+  /** The blog's address, where the page is not the blog's own site (it opens in a new tab and brings the finish along, #2436). */
+  blog?: string
   /** Opens the in-game feedback / bug reporter (#64, feedback.ts). Returns `false` when loading fails. */
   report?(): boolean | void | Promise<boolean | void>
   /** Opens the touch driving controls sheet (#140, drive-touch.ts): shown by touch only. */
@@ -153,27 +158,6 @@ export interface RealmPage extends RealmLookOptions {
   saved?: { forget(): void; playIntro(): void }
 }
 
-export const UI_FINISHES = ['alloy', 'walnut', 'smoke', 'opal'] as const
-export type UiFinish = (typeof UI_FINISHES)[number]
-
-export const FINISH_LABELS: Record<UiFinish, string> = {
-  alloy: 'Alloy',
-  walnut: 'Walnut',
-  smoke: 'Smoke',
-  opal: 'Opal',
-}
-export const UI_FINISH_PREF = 'vw.uiFinish' as const
-export const isUiFinish = (v: unknown): v is UiFinish => typeof v === 'string' && (UI_FINISHES as readonly string[]).includes(v)
-
-export const loadSavedFinish = (): UiFinish => {
-  try {
-    const raw = save.prefs.getItem(UI_FINISH_PREF)
-    return isUiFinish(raw) ? raw : 'alloy'
-  } catch {
-    return 'alloy'
-  }
-}
-
 export const MODE_NAMES: Record<Mode, string> = { light: 'Light', dark: 'Dark', sf: 'SF now' }
 export const MODE_TITLES: Record<Mode, string> = { light: 'The city at a quarter past five, the sun low and the towers warm', dark: 'The city at half past nine at night, every window lit', sf: "San Francisco's own time, sun and moon, and its weather as the National Weather Service last saw it at SFO" }
 
@@ -185,12 +169,6 @@ export const WINDOW_FX_TITLES: Record<WindowEffect, string> = {
   off: 'Off: dim the windows below video eggs',
 }
 /** How a combustion car's engine sounds: the shared beds every car plays, or its own simulated engine (#715). */
-export type EngineSound = 'shared' | 'sim'
-export const ENGINE_SOUND_NAMES: Record<EngineSound, string> = { shared: 'Shared', sim: 'Simulated' }
-export const ENGINE_SOUND_TITLES: Record<EngineSound, string> = {
-  shared: 'Shared: one engine sound for every car',
-  sim: "Simulated: each car's own engine, simulated from its design (still being made to sound real)",
-}
 /** The Graphics presets: four quality tiers plus Custom; Auto-detect runs before boot and can be re-triggered anytime. */
 export const SETUP_NAMES: Record<GraphicsSetup, string> = { min: 'Min', med: 'Med', high: 'High', ultra: 'Ultra', custom: 'Custom' }
 export const SETUP_TITLES: Record<GraphicsSetup, string> = {
@@ -234,7 +212,7 @@ export function realmGraphicsMarkup(levels: readonly string[]): { setups: string
         </div>`,
     toggles: `<div class="gfx-toggles">
           ${CUSTOM_TOGGLES.map((t) => `<label class="vx-toggle" title="${t.title}">
-            <span class="r-title">${t.label}</span>
+            <span class="r-title">${t.label}<small class="gfx-note" hidden></small></span>
             <input type="checkbox" role="switch" class="gfx-feature" data-feature="${t.key}">
             ${SLIDE_TOGGLE}
           </label>`).join('')}
@@ -283,8 +261,6 @@ export const VISION_OPTIONS: readonly { id: ColorVisionMode; label: string; shor
 ]
 
 export const HOLD_RESET_MS = 850
-
-
 
 export const syncSliderVisual = (input: HTMLInputElement | null): void => {
   if (!input) return

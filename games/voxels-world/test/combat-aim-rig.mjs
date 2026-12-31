@@ -126,12 +126,12 @@ function makeFakePersonRig(input) {
   // Spawn body in core -> asleep (`bodies: 0`) once settled.
   me.heard(
     { figure: 1, spawned: 1, bodies: 0 },
-    { figures: [{ id: 1, com: [0, 8, 0] }], moves: [{ id: 1, pos: [100, 12, 200] }], live: [{ id: 1, frame: [0, 0, 0, 1], feet: 1, aloft: false }] },
+    { figures: [{ id: 1, com: [0, 8, 0] }], moves: [{ id: 1, pos: [100, 12, 200], rot: [0, 0, 0, 1] }], live: [{ id: 1, frame: [0, 0, 0, 1], feet: 1, aloft: false }] },
   )
   const ackAsleep = () => {
     me.heard(
       { step: 1, bodies: 0 },
-      { figures: [], moves: [{ id: 1, pos: [100, 12, 200] }], live: [{ id: 1, frame: [0, 0, 0, 1], feet: 1, aloft: false }] },
+      { figures: [], moves: [{ id: 1, pos: [100, 12, 200], rot: [0, 0, 0, 1] }], live: [{ id: 1, frame: [0, 0, 0, 1], feet: 1, aloft: false }] },
     )
   }
   // Step 1.5s idle so `since >= 1` and body is asleep (`awake = false`).
@@ -280,6 +280,22 @@ withNodeGlobals(({ canvas }) => {
   }
   me.weapon = null
   check(Math.abs(settle() - unarmed) < 0.01, 'holstering restores the unarmed landscape camera')
+})
+
+// #2590: on a desk the gun was behind the body it was aimed over. The eye stands to the right of it, and aiming brings it in.
+withNodeGlobals(({ canvas }) => {
+  pointer.matches = false
+  const { me, pose, ackAsleep } = makeFakePersonRig(createInput(canvas, undefined, undefined, null))
+  const settle = () => { for (let i = 0; i < 60; i++) { me.frame(1 / 60); ackAsleep() } return { aside: Math.abs(pose.x * 10 - me.feet.at[0]), back: me.back } }
+  const bare = settle()
+  me.weapon = { shoulder: true, strafe: false, ads: false }
+  const carries = settle()
+  me.weapon = { shoulder: true, strafe: true, ads: true }
+  const aims = settle()
+  check(carries.aside > bare.aside + 2 && aims.aside > carries.aside, `a gun moves the eye aside (${bare.aside.toFixed(1)}, ${carries.aside.toFixed(1)}, aiming ${aims.aside.toFixed(1)} cells)`)
+  check(aims.back < carries.back - 10, `aiming brings it in over the shoulder (${carries.back.toFixed(1)} to ${aims.back.toFixed(1)} cells)`)
+  me.weapon = null
+  check(Math.abs(settle().back - bare.back) < 0.1, 'and put away, it is where it was')
 })
 
 // #1421: held aim and trigger release are separate, even when the wheel, blur or a disconnect intervenes.

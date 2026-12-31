@@ -8,9 +8,9 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
-import { bundlePage } from '../../../../engine/sf/bundle.mjs'
-import { formatUsage } from '../../../../engine/sf/workbench.mjs'
-import { createWorkbenchHandler } from '../../../../engine/serve/workbench.mjs'
+import { bundlePage } from '../../../../engine/sf/bundle.ts'
+import { formatUsage } from '../../../../engine/sf/workbench.ts'
+import { createWorkbenchHandler } from '../../../../engine/serve/workbench.ts'
 import { makeAssetWorkbenchExtension } from '../../../../engine/page/studio/workbench-ext.ts'
 import { PlayerHealth } from '../../../../kits/combat/player-health.ts'
 import { PoliceSystem } from '../../src/police.ts'
@@ -24,8 +24,8 @@ after(() => rmSync(out, { recursive: true, force: true }))
 // Keep the developer core in place. Neither build writes to engine/page/core.wasm during the check.
 const browser = join(out, 'browser.wasm')
 const dev = join(out, 'dev.wasm')
-execFileSync(process.execPath, ['core/build.mjs', '--release', '--browser', '--out', browser], { cwd: root })
-execFileSync(process.execPath, ['core/build.mjs', '--fast', '--out', dev], { cwd: root })
+execFileSync(process.execPath, ['core/build.ts', '--release', '--browser', '--out', browser], { cwd: root })
+execFileSync(process.execPath, ['core/build.ts', '--fast', '--out', dev], { cwd: root })
 const instantiate = async path => (await WebAssembly.instantiate(readFileSync(path), {})).instance
 const lean = await instantiate(browser), full = await instantiate(dev)
 

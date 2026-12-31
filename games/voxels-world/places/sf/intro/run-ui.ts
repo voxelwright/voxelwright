@@ -41,9 +41,11 @@ export function openingHud(hud: Hud, device: () => InputDevice, sound: () => Sou
   const panel = hud.panel('bay-run')
   panel.dataset.hudClear = ''
   panel.dataset.slot = EVENT_BANNER_SLOT
-  panel.innerHTML = `<div class="vx-event-banner"><span class="vx-event-banner-title"></span><span class="vx-event-banner-detail"></span></div>
-    <button type="button" aria-label="Skip intro and enter free roam">Skip</button>
-    <div class="scanner" role="status" hidden><b></b> <span></span></div>`
+  panel.dataset.vxSurface = 'hardware'
+  panel.dataset.vxGpuReady = ''
+  panel.innerHTML = `<div class="vx-event-banner vx-machined" data-vx-glass data-vx-depth="3"><span class="vx-event-banner-title"></span><span class="vx-event-banner-detail"></span></div>
+    <button class="vx-hw-key" type="button" aria-label="Skip intro and enter free roam">Skip</button>
+    <div class="scanner vx-machined sm" data-vx-glass data-vx-depth="3" role="status" hidden><b></b> <span></span></div>`
   const strip = panel.querySelector<HTMLElement>('.vx-event-banner')!
   const button = panel.querySelector('button')!
   const sub = panel.querySelector<HTMLElement>('.scanner')!

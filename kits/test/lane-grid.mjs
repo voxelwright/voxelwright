@@ -6,7 +6,7 @@
 //   node ../kits/test/lane-grid.mjs
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { laneGrid } from '../open-world/street/index.ts'
+import { clearOfSlots, laneGrid } from '../open-world/street/index.ts'
 
 /** A straight road of two lanes running +x, 100 m long; lane 0 lies at z < 0, lane 1 at z > 0. */
 const road = { key: 'straight', way: 1, a: 1, b: 2, lanes: 2, flags: 1, p: Float64Array.of(0, 0, 1000, 0), cum: Float64Array.of(0, 1000), len: 1000 }
@@ -27,4 +27,18 @@ test('a lane shut ahead stays shut where the asphalt opens again behind it', () 
 test('a row shut across every lane holds no lane against the cars behind it', () => {
   const slots = grid(8, (x) => x < 600 || x > 700)
   assert.ok(slots.some((g) => g.x < 600 && g.lane === 0) && slots.some((g) => g.x < 600 && g.lane === 1), 'both lanes behind the crossing')
+})
+
+test('a lane with a parked car in it holds no grid car, there or behind', () => {
+  const parked = [{ x: 700, z: 25, yaw: 0 }]
+  const slots = grid(8, (x, z, h) => clearOfSlots(x, z, h, parked))
+  assert.equal(slots.length, 8)
+  assert.deepEqual(slots.filter((g) => g.lane === 1 && g.x < 746), [], 'nobody on the parked car or launching into it')
+})
+
+test('a car parked along the kerb leaves the lane beside it open, one across it does not', () => {
+  assert.ok(clearOfSlots(0, 0, 0, [{ x: 0, z: 23, yaw: 0 }]))
+  assert.ok(!clearOfSlots(0, 0, 0, [{ x: 0, z: 21, yaw: 0 }]))
+  assert.ok(!clearOfSlots(0, 0, 0, [{ x: 0, z: 34, yaw: Math.PI / 2 }]))
+  assert.ok(clearOfSlots(0, 0, 0, [{ x: 0, z: 36, yaw: Math.PI / 2 }]))
 })

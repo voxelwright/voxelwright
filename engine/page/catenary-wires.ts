@@ -347,6 +347,10 @@ fn cs_wire_step(
       let flutterPhase = simU.stepInfo.y * 5.2 + f32(spanIdx) * 1.7 + t * 9.42;
       let aeroFlutter = vec3f(0.0, sin(flutterPhase) * gustE * 6.5, 0.0);
 
+      // Wind moves a wire about as far as it hangs, so a taut one keeps its line. The trolley wire is one long wire cut
+      // into 12 m spans that hang 4 cm: swung like slack ones, each bowed on its own and the wire zigzagged (#2504).
+      let slack = clamp(sag / (spanLen * 0.03), 0.05, 1.0);
+
       // Neighbor stretch coupling + geometric catenary pendulum restoring force.
       let fSpring = (dL + dR - 2.0 * d) * simU.springParams.x;
       let sagStiff = clamp(2.2 / max(sag, 0.8), 0.55, 2.2);
@@ -356,7 +360,7 @@ fn cs_wire_step(
         d.z * simU.springParams.y * sagStiff,
       );
 
-      let acc = fSpring + fRestore + aeroForce + vec3f(0.0, downDraft, 0.0) + aeroFlutter;
+      let acc = fSpring + fRestore + (aeroForce + vec3f(0.0, downDraft, 0.0) + aeroFlutter) * slack;
       let damp = exp(-simU.springParams.w * h);
       v = (v + acc * h) * damp;
 

@@ -13,7 +13,7 @@ import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, here, serve } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { car } from '../page/living.ts'
 
 const failures = []
@@ -346,6 +346,26 @@ try {
     again.stop()
   })
 
+  // ── A blast where nobody is (#2590) ─────────────────────────────────────────
+  // Asleep, a car has no body for a blast to find: it stood through a rocket untouched.
+  await step('a blast wakes the living thing that sleeps there, and strikes it', 60_000, async () => {
+    let g, place
+    for (const k of spread(40, 4, [[arrive[0], arrive[2]]])) { g = JSON.parse((await get(truth.url, at(...centre(k).flatMap((v, i) => (i ? [0, v] : [v]))))).text).ground; if (g > 20) { place = centre(k); break } }
+    const [fx, fz] = place, server = await world()
+    await send(server.url, 'join', { by: 'ines', at: [fx, fz] })
+    const made = [await send(server.url, 'ask', carAsk('ines', 'struck', [fx - 20, g + 2, fz - 60])), await send(server.url, 'ask', carAsk('ines', 'let-be', [fx - 20, g + 2, fz + 60]))]
+    check(made.every((m) => m.status === 202 && /"alive":true/.test(m.text)), 'two cars are made where someone stands')
+    await wait(1000)
+    await send(server.url, 'leave', { by: 'ines' })
+    const slept = await until(() => living(server.url), (l) => !l.get('struck') && !l.get('let-be'), 15_000)
+    const kept = await json(server.url, '/world/things')
+    check(!slept.get('struck') && !slept.get('let-be') && kept.length === 2, `once nobody is near they sleep (${[...slept]})`)
+    await send(server.url, 'ask', { by: 'ines', blast: [fx, g + 6, fz - 60 + 18 + 8], radius: 14, wait: true })
+    const left = await until(() => json(server.url, '/world/things'), (ts) => !ts.some((t) => t.id === 'struck'), 8000)
+    check(!left.some((t) => t.id === 'struck') && left.some((t) => t.id === 'let-be'), `a blast beside one breaks it, and the one 12 m off is let be (left: ${left.map((t) => t.id)})`)
+    server.stop()
+  })
+
   // ── A spare tile something waits on is never let go to make room ─────────────
   await step('a tile a question waits on is not let go for another', 40_000, async () => {
     const server = await world(['--tiles-most', '2'], address)
@@ -371,7 +391,7 @@ try {
   // ── A host that says nothing at the start ────────────────────────────────────
   await step('a host that stalls the pointer or the manifest fails the start, plainly, in bounded time', 45_000, async () => {
     const start = (release, n) => new Promise((done) => {
-      const t0 = clock(), child = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', join(scratch, `stall${n}.log`), '--release', release, '--release-cache', join(scratch, `kept-stall${n}`)], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
+      const t0 = clock(), child = spawn('node', ['serve.ts', '--port', '0', '--reports', '/dev/null', '--world', join(scratch, `stall${n}.log`), '--release', release, '--release-cache', join(scratch, `kept-stall${n}`)], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
       let err = ''
       child.stderr.on('data', (d) => { err += d })
       const kill = setTimeout(() => child.kill(), 30_000)

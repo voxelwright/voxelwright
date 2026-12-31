@@ -27,8 +27,9 @@ import {
   warm,
   water as seaAsked,
   where,
+  WORLD,
 } from '../../../../../engine/page/bay.ts'
-import { DROP_SOUND, homecoming } from '../../../../../engine/page/homecoming.ts'
+import { DROP_SOUND, homecoming, startAsked } from '../../../../../engine/page/homecoming.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL, MASTER, RULES } from '../../../../../engine/page/local.ts'
 import { OfflinePlace, trickle } from '../../../../../engine/page/offline.ts'
@@ -37,7 +38,8 @@ import { SIDE, type World } from '../../../../../engine/page/world.ts'
 import type { Heavens, Almanac } from '../../../../../engine/page/sky-api.ts'
 import type { footing as footingFn } from '../../../../../engine/page/arrival.ts'
 import type { AvbdRubble } from '../../../../../engine/page/avbd-rubble.ts'
-import { furniture, furnitureView, sparksView } from '../../../../../engine/page/street-furniture.ts'
+import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
+import { furniture, furnitureView, sparksView, type Fallen, type Furniture, type Thing as StreetThing } from '../../../../../engine/page/street-furniture.ts'
 import type { CatenaryWires } from '../../../../../engine/page/catenary-wires.ts'
 import type { Cleave } from '../../../../../engine/page/cleave.ts'
 import type { CombatTools } from '../../../../../engine/page/combat-api.ts'
@@ -78,7 +80,7 @@ import type { Puffs } from '../../../../../engine/page/puffs.ts'
 import type { initPwa } from '../../../../../engine/page/pwa.ts'
 import { createRadioWaveMarkup, syncRadioOctagonState, type QuickRadioTuner } from '../../../../../engine/page/radio-tuner.ts'
 import type { RagdollLiveController } from '../../../../../engine/page/ragdoll-live.ts'
-import type { EngineSound, realmControls as realmControlsFn } from '../../../../../engine/page/realm-ui.ts'
+import type { realmControls as realmControlsFn } from '../../../../../engine/page/realm-ui.ts'
 import type { Pose, Realms } from '../../../../../engine/page/realms.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type {
@@ -113,17 +115,40 @@ import type { fleetModels as fleetModelsVal, meshFleet as meshFleetVal } from '.
 import type { Wand } from '../../../../../engine/page/wand.ts'
 import type { Wheels } from '../../../../../engine/page/wheels.ts'
 import type { MoodInput, RealmLook } from '../../../../../engine/page/main/atmosphere.ts'
-import type { ShooterApi } from './combat-spells.ts'
+import type { ShooterApi } from './shooter-api.ts'
 import type { EngineGraphicsApi, GraphicsApi, WindowEffectSetting } from './graphics-settings.ts'
 import type { FaceAnswer } from './smoother.ts'
 import type { Kept } from './street-kept.ts'
 import { FOV_MAX, FOV_MIN, loadSavedFov, saveFov } from '../../../../../engine/page/fov.ts'
 import { M, type Core, type Signboards } from '../../../../../engine/page/main/types.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
 
 export type PwaController = ReturnType<typeof initPwa>
 export type RealmControls = ReturnType<typeof realmControlsFn>
+
+/** `engine.mended`: what has been put right since the page began. */
+export interface Mended { movers: number; makers: number; shadows: number; smoothers: number; staleAnswers: number }
+
+/** `engine.tiles`: the city tiles' counts, for checks. */
+export interface TilesSurface { tally: typeof tally; memory: typeof memory; water: typeof seaAsked; where: typeof where; device: typeof DEVICE; hold: typeof HOLD }
+
+type FurnitureStats<View extends () => { stats: object } | null> = NonNullable<ReturnType<View>>['stats'] | null
+
+/** `engine.furniture`: the street's lamps, stop signs and poles (#1450). */
+export interface FurnitureSurface {
+  readonly known: number
+  near: (x: number, z: number, within: number) => StreetThing[]
+  readonly fallen: { id: Fallen['id']; what: StreetThing['what']; how: Fallen['how']; unlit: boolean; at: number[]; lies: number[]; rot: number[]; foot: ReturnType<Furniture['foot']>; under: number; within: number }[]
+  inCar: Furniture['inCar']
+  lit: (x: number, z: number, within: number) => number
+  lines: (at: readonly number[], within: number) => number[][]
+  readonly hung: Furniture['hung']
+  readonly arcing: Furniture['arcing']
+  readonly glow: Furniture['glow']
+  readonly clock: Furniture['clock']
+  readonly drawn: FurnitureStats<typeof furnitureView>
+  readonly sparks: FurnitureStats<typeof sparksView>
+}
 
 export interface SunRoomStats {
   tileMs: number
@@ -166,9 +191,6 @@ export interface LocalRealmUiDeps {
   readonly onSettingsOpenChanged: (open: boolean) => void
   readonly recovery?: { available(): boolean; unstuck(): boolean }
   readonly shooterApi: ShooterApi
-  readonly engineSounds: readonly EngineSound[]
-  readonly getEngineSound: () => EngineSound
-  readonly setEngineSound: (mode: EngineSound) => void
   readonly audio: {
     get(): AudioPrefs
     set(patch: AudioPrefsPatch): AudioPrefs
@@ -341,6 +363,8 @@ export interface LocalRealmUiDeps {
   readonly lookFaces: WeakMap<Uint16Array, Map<string, Born>>
   readonly carKinds: WeakMap<Thing, CarKind>
   readonly onEntryCtrl?: (ctrl: EntryController) => void
+  /** Given once in a page that came in without the first view: makes the controller for trips from the map, the first time one is asked for. */
+  readonly onTrips?: (make: () => Promise<EntryController | null>) => void
   // Tier 2 runtime dependencies (injected from main.ts after Tier 2 loads).
   readonly createCarSummon: typeof createCarSummonFn
   readonly carModels: typeof carModelsVal
@@ -391,6 +415,8 @@ export interface LocalRealmUiController {
   readonly garageChoice: CarChoice
   summonCarNow(): Promise<Thing | null>
   carKindOf(r: Thing): CarKind
+  /** Cars the player drives and the save never remembers (a mission's). */
+  readonly onLoan: WeakSet<Thing>
   remadeOf(kind: CarKind, paint: Respray | null): Remade | null
   readonly remembering: Remember
   readonly savedGame: SavedGameController
@@ -407,7 +433,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     query, canvas, laid, device, core, getInner, world, march, farModel, far, joined,
     over, controls, own, pwa, pacing, graphics, engineGraphics,
     windowEffectSetting, getWindowEffect, setWindowEffect, onSettingsOpenChanged,
-    shooterApi, engineSounds, getEngineSound, setEngineSound, soundEnabled,
+    shooterApi, soundEnabled,
     getSoundVoice, getEars, openRadioPicker, quickTuner,
     podiumHost, agreed, grid, nearMain, first, firstEye, firstStill,
     arrivalAsked, boardsWanted, boardsPromise, directLL, deliveryAsked,
@@ -439,7 +465,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     getSetDownGen, nextSetDownGen, nextFrame, setDown,
     getStreetLife,
     getNeighborhood, decodeKept,
-    askSmoother, prebakeLook, lookFaces, carKinds, onEntryCtrl,
+    askSmoother, prebakeLook, lookFaces, carKinds, onEntryCtrl, onTrips,
     createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
   } = deps
@@ -552,6 +578,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         for (const l of getLying()) l.piece.destroy()
         moving.clear()
         furniture.clear()
+        fallenTrees.clear()
         clearLying()
         clearPutting()
         asked.length = 0
@@ -641,6 +668,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     for (const l of getLying()) l.piece.destroy()
     moving.clear()
     furniture.bodiless()
+    fallenTrees.bodiless()
     clearLying()
     clearPutting()
     asked.length = 0
@@ -675,7 +703,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         shadows: getShadowLossesTotal(),
         smoothers: getSmootherLosses(),
         staleAnswers: stale.answers,
-      }
+      } satisfies Mended
     },
     set patience(ms: number) {
       setMoverPatience(ms)
@@ -735,7 +763,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     return out
   }
   if (LOCAL) {
-    const localCfg = LOCAL
+    const localCfg = LOCAL, blogAt = localCfg.signs?.boards.find((b) => b.id === 'blog')?.to
     own.keys.set('Backspace', () => void askReset())
     // Sync mobile status bar & desktop PWA titlebar theme-color to the live sky zenith, and hold Screen Wake Lock in play.
     watchers.add(() => pwa.theme.update({
@@ -759,15 +787,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     Object.defineProperty(engineObj, 'engineSound', {
       configurable: true,
       enumerable: true,
-      get: () => {
-        const ai = getSoundVoice()?.ai
-        return {
-          setting: getEngineSound(),
-          playing: ai ? (ai.simEngines ? 'sim' : 'shared') : null,
-          simEngine: ai?.simEngine ?? null,
-        }
-      },
-      set: (m: EngineSound) => { setEngineSound(m) },
+      get: () => getSoundVoice()?.ai?.liveEngine ?? null,
     })
 
     // The landing's easter eggs (#450, eggs.ts): on the city's windows, its sky and the banner its plane tows
@@ -798,12 +818,10 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
 
     // Launch the entry/arrival controller immediately once Tier 2 is ready — never gated behind `boardsPromise`
     // (billboards are unused by `entry.ts`) or `realm-ui.ts`, so `voxels.world` drops straight onto the 3D map.
-    if (!(first && !first.engaged && !globalThis.VW_LANDING)) arrivalDropped()
-    else if (arrivalAsked || boardsWanted) {
-      void Promise.all([import('../../../../../engine/page/entry.ts'), lists(), ensureMapSystem(), neighborhoodReady]).then(([{ createEntry }, within, readyMap]) => {
+    const makeEntry = (first: First, tripsOnly: boolean) => Promise.all([import('../../../../../engine/page/entry.ts'), lists(), ensureMapSystem(), neighborhoodReady]).then(([{ createEntry }, within, readyMap]) => {
         let sharedWarmed = false
-        entryCtrl = createEntry({
-          first,
+        return { within, ctrl: createEntry({
+          first, tripsOnly,
           input: controls,
           canvas,
           pose,
@@ -815,7 +833,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           jumped,
           fov: getFov,
           setFov,
-          feet: (x, z) => core.feet_at(x, z),
+          feet: (x, z) => core.roof_at(x, z),
           // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
           // will want there are fetched ahead of them (as far out as the boxes of cells up to 80 cm reach: bay.ts `need`).
           near: (x, z) => {
@@ -849,7 +867,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           },
           ground: {
             within,
-            feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)),
+            feet: (x, z) => core.roof_at(Math.round(x), Math.round(z)),
             kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
           },
           terrainAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
@@ -859,7 +877,13 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             return STREAM ? underfoot(getInner(), x, z) : Promise.resolve(true)
           },
           day: () => march.day,
-        })
+        }) }
+    })
+    if (first?.engaged && far) onTrips?.(() => makeEntry(first, true).then(({ ctrl }) => ctrl))
+    if (!(first && !first.engaged)) arrivalDropped()
+    else if (arrivalAsked || boardsWanted) {
+      void makeEntry(first, false).then(({ ctrl, within }) => {
+        entryCtrl = ctrl
         onEntryCtrl?.(entryCtrl)
         const nextWay = entryCtrl.explore
         setWay(nextWay)
@@ -877,8 +901,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     }
 
     // Load realm-ui.ts and play-hud.ts eagerly for playable SF so the Boot P0 gate (#1611) finishes mounting
-    // them behind the opaque loading cover; keep landing deferred past `afterNearPaint`.
-    const engineSoundSetting = { modes: engineSounds, get: () => getEngineSound(), set: (m: EngineSound) => setEngineSound(m) }
+    // them behind the opaque loading cover.
     // The Place kept on this device (#1623): offered where the page reads a release; a paused download or a newer
     // release carries on by itself on an unmetered desktop or the installed app (offline.ts `trickle`).
     const offlinePointer = releasePointer()
@@ -886,8 +909,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       ? new OfflinePlace({ id: deps.place.id, name: deps.place.name, pointer: offlinePointer }, { tier: offlineTier(), storage: navigator.storage })
       : null
     if (offlinePlace) trickle(offlinePlace)
-    const uiTrigger = globalThis.VW_LANDING ? afterNearPaint : Promise.resolve()
-    uiReady = behind('ui', uiTrigger.then(() => Promise.all([
+    uiReady = behind('ui', Promise.resolve().then(() => Promise.all([
       import('../../../../../engine/page/realm-ui.ts'),
       import('../../../../../engine/page/play-hud.ts'),
     ])).then(([{ realmControls }, { playHud }]) => {
@@ -905,7 +927,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         watch: (each) => void watchers.add(each),
         graphics,
         windowEffect: windowEffectSetting,
-        engineSound: engineSoundSetting,
+        // (As main/tier2.ts dresses the player: `?avatar=` names a body for this visit, and there is none to pick then.)
+        character: Boolean((LOCAL ? LOCAL.playerAvatar : WORLD?.release) && !query.get('avatar')),
         audio: deps.audio,
         fov: {
           min: FOV_MIN,
@@ -947,38 +970,38 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           if (enabled) ensureCarplay()
         },
         say: () => deps.getEggs?.()?.open?.(),
-        ...(!globalThis.VW_LANDING ? {
-          onLookTheme: (theme: LookThemeId) => {
-            const pillars = getPillars()
-            if (pillars) pillars.realmLookOptions.onLookTheme?.(theme)
-            else {
-              march.setLookTheme(theme, true)
-              void startPillars()
-            }
-          },
-          get dof() { return getPillars()?.realmLookOptions.dof ?? false },
-          get frameInterp() { return getPillars()?.realmLookOptions.frameInterp ?? march.frameInterp },
-          onDof: (on: boolean) => {
-            const pillars = getPillars()
-            if (pillars) pillars.realmLookOptions.onDof?.(on)
-            else void startPillars().then((p) => p?.realmLookOptions.onDof?.(on))
-          },
-          onFrameInterp: (on: boolean) => {
-            const pillars = getPillars()
-            if (pillars) pillars.realmLookOptions.onFrameInterp?.(on)
-            else {
-              march.setFrameInterp(on)
-              void startPillars()
-            }
-          },
-          photo: () => { void startPillars().then((p) => p?.realmLookOptions.photo?.()) },
-          sharePhoto: () => {
-            const pillars = getPillars()
-            if (pillars) pillars.realmLookOptions.sharePhoto?.()
-            else over.notice('Take a cinema photo first.')
-          },
-          snapshot: () => { void startPillars().then((p) => p?.realmLookOptions.snapshot?.()) },
-        } : {}),
+        // Settings has the way to the blog, which stands on a site of its own: the game has no BLOG board.
+        ...(blogAt ? { blog: blogAt } : {}),
+        onLookTheme: (theme: LookThemeId) => {
+          const pillars = getPillars()
+          if (pillars) pillars.realmLookOptions.onLookTheme?.(theme)
+          else {
+            march.setLookTheme(theme, true)
+            void startPillars()
+          }
+        },
+        get dof() { return getPillars()?.realmLookOptions.dof ?? false },
+        get frameInterp() { return getPillars()?.realmLookOptions.frameInterp ?? march.frameInterp },
+        onDof: (on: boolean) => {
+          const pillars = getPillars()
+          if (pillars) pillars.realmLookOptions.onDof?.(on)
+          else void startPillars().then((p) => p?.realmLookOptions.onDof?.(on))
+        },
+        onFrameInterp: (on: boolean) => {
+          const pillars = getPillars()
+          if (pillars) pillars.realmLookOptions.onFrameInterp?.(on)
+          else {
+            march.setFrameInterp(on)
+            void startPillars()
+          }
+        },
+        photo: () => { void startPillars().then((p) => p?.realmLookOptions.photo?.()) },
+        sharePhoto: () => {
+          const pillars = getPillars()
+          if (pillars) pillars.realmLookOptions.sharePhoto?.()
+          else over.notice('Take a cinema photo first.')
+        },
+        snapshot: () => { void startPillars().then((p) => p?.realmLookOptions.snapshot?.()) },
         // Light, Dark or Place live sky (#524, #1506): timezone, geo, and weather adapter come from `PlaceManifest`.
         modes: localCfg.air?.sun ? {
           almanac: deps.almanac,
@@ -1002,12 +1025,20 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             if (agreed('list')) void import('../../../../../engine/page/lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null }))
           },
         } : {}),
+        // In a server, its console takes that key's place: the phrase to bring friends by, who is here, the way out.
+        ...(MASTER && joined ? { invite: () => void import('../../../../../engine/page/lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null })) } : {}),
       })
       realmUiRef = realmUi
       deps.onRealmControlsReady?.(realmUi)
       if (alive.seatEnabled !== realmUi.experimentalDriverCam) realmUi.syncExperimentalDriverCam(alive.seatEnabled)
-      first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
-      if (joined || directLL || deliveryAsked || introAsked || entryCtrl?.state === 'going' || entryCtrl?.state === 'in') realmUi.fold(true)
+      // Where nobody was brought down (the first view, a key pressed) the console opens as they engage. One who lands from
+      // the map keeps it folded: opened there, entry.ts folded it away again in the same frame, and laying it out for
+      // nothing was most of the longest frame of the arrival (#2504).
+      const landing = () => entryCtrl?.state === 'going' || entryCtrl?.state === 'in'
+      // An address that says where the eye is (`?at=`, #2612) is a link into the picture, as `?ll=` is: folded, and left so.
+      const atLink = !!query.get('at')
+      first?.during(() => { realmUi.fold(true); return () => { if (!joined && !atLink && !landing()) realmUi.rest() } })
+      if (joined || directLL || atLink || deliveryAsked || introAsked || landing()) realmUi.fold(true)
       entryCtrl?.syncUi()
       const played = playHud({
         ui: realmUi,
@@ -1026,9 +1057,9 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         experimental: getExperimentalTools(),
         quickActions: {
           summonCar: () => {
-            if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow()
+            if (!alive.riding && !(first && !first.engaged)) void summonCarNow()
           },
-          canSummonCar: () => !alive.riding && !(first && !first.engaged) && !far,
+          canSummonCar: () => !alive.riding && !(first && !first.engaged),
           repairCar: () => {
             const car = alive.riding
             if (car && !alive.race.keep) alive.repair(car)
@@ -1037,7 +1068,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             const car = alive.riding
             if (!car || alive.race.keep) return false
             const dmg = alive.damage(car)
-            return Boolean((!far && car.state?.needsRepair) || (dmg && (dmg.impactCount > 0 || dmg.scuff > 0.05 || dmg.hoodDamage > 0.05 || dmg.glassCrack.some((c) => c > 0.05))))
+            return Boolean(car.state?.needsRepair || (dmg && (dmg.impactCount > 0 || dmg.scuff > 0.05 || dmg.hoodDamage > 0.05 || dmg.glassCrack.some((c) => c > 0.05))))
           },
           toggleRain: () => realmUi.sky.set(realmUi.sky.weather === 'rain' ? 'clear' : 'rain'),
           stepHour: (delta) => realmUi.sky.glide((realmUi.sky.hour ?? getHour() ?? 12) + delta),
@@ -1131,7 +1162,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
               }
             },
             feet: () => me.feet?.at ?? null,
-            ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)),
+            ground: (x, z) => core.roof_at(Math.round(x), Math.round(z)),
             far: farModel,
             windowEffect: getWindowEffect,
             setPortal,
@@ -1215,11 +1246,11 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       get drawn() { const view = furnitureView(); return view ? { ...view.stats } : null },
       /** The sparks and bolts in the last picture that had any. */
       get sparks() { const view = sparksView(); return view ? { ...view.stats } : null },
-    },
+    } satisfies FurnitureSurface,
   }))
 
   Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
-    tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD },
+    tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD } satisfies TilesSurface,
     /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */
     get localLights() { return march.localLights.stats },
     /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */
@@ -1260,6 +1291,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       else void ensureTelemetry().then(() => getTelemetry()?.event(kind, data))
     },
     introGate: () => introAsked && !highwayTest(query) && save.get('intro')?.state === 'unseen',
+    shared: !!far,
     requireSculpted: !!LOCAL?.street,
     land: core,
     alive,
@@ -1273,14 +1305,26 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     loadFleetCar: fleetCarLoader(meshFleet, decodeKept),
   })
 
+  // A car of the fleet as a maker takes it, for a check or a script: `engine.alive.spawn({ ...await engine.fleetCar('saloon'), low })`.
+  Object.assign(engineObj, { fleetCar: fleetCarLoader(meshFleet, decodeKept) })
+
   const driver = !far && LOCAL ? save.get('driver') : null
   const garageChoice: CarChoice = driver ? starterCar(driver.starter) : { ...defaultCar }
   const summonCarNow = async () => {
     const choice: CarChoice = { ...garageChoice }
     const thing = await carSummon.summon(choice)
-    if (thing) carKinds.set(thing, { from: 'summon', ...choice })
+    if (thing) { carKinds.set(thing, { from: 'summon', ...choice }); mine = thing }
     return thing
   }
+  /** The car this player last had brought or drove (#2447), alone and in a shared world: what it is called there and where it is now (cells), or null. */
+  let mine: Thing | null = null
+  watchers.add(() => { const r = alive.driving; if (r && (r.controls ?? 'drive') === 'drive') mine = r })
+  const myCar = (): { id: string; at: [number, number, number] } | null => {
+    const car = mine?.alive ? mine : carSummon.car
+    const at = car?.alive ? alive.where(car)?.at : null
+    return car && at ? { id: car.ref ?? String(car.id), at: [at[0], at[1], at[2]] } : null
+  }
+  Object.assign(engineObj, { carSummon, garageChoice, myCar })
 
   /**
    * What a car is, for the save (#711): the garage's car in its choice, a car made again from the save as it was, a
@@ -1291,6 +1335,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     ?? (() => { const c = getStreetLife()?.carOf(r); return c ? { from: 'street' as const, ...c } : null })()
     ?? { from: 'other', name: (r.name || 'car').slice(0, 128) }
 
+  const onLoan = new WeakSet<Thing>()
   // What the game remembers of where the player was (#709, remember.ts): the place on foot, the last car and where it
   // was left, the visits. Not in a shared world, a scenario, or the first view (the intro, #712, and the arrival, #711, hold it too).
   const remembering = remember<Thing>({
@@ -1302,7 +1347,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     },
     riding: () => {
       const r = alive.riding
-      return r ? { thing: r, car: carKindOf(r) } : null
+      return r && !onLoan.has(r) ? { thing: r, car: carKindOf(r) } : null
     },
     where: (t) => {
       const w = t.alive ? alive.where(t) : null
@@ -1312,8 +1357,10 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   if (far) remembering.hold('shared', true)
   if (scenarioAsked) remembering.hold('scenario', true)
   if (introAsked && !highwayTest(query)) remembering.hold('intro', true)
-  if (globalThis.VW_LANDING) remembering.hold('landing', true)
-  else remembering.visit()
+  // A start asked for by name (#2504) is a visit to one side: the player's own place and car stay as they were saved.
+  const start = arrivalAsked ? startAsked(query) : null
+  if (start) remembering.hold('start', true)
+  remembering.visit()
   watchers.add(() => {
     remembering.hold('first', !!first && !first.engaged)
     remembering.tick()
@@ -1339,16 +1386,21 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     return null
   }
 
+  // Nobody arrives home in a shared world, so the car they had last alone is what the valet brings first there.
+  const last = far ? save.get('car')?.car : null, again = last?.from === 'summon' ? remadeOf(last, null) : null
+  if (last?.from === 'summon' && again && 'color' in again) Object.assign(garageChoice, { model: again.model, color: again.color, rims: again.rims, respray: last.respray })
+
   const arriveHome = (ctrl: EntryController, within: (x: number, z: number) => boolean) => {
     const ground = {
       within,
-      feet: (x: number, z: number) => core.feet_at(Math.round(x), Math.round(z)),
+      feet: (x: number, z: number) => core.roof_at(Math.round(x), Math.round(z)),
       kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
     }
     const home = homecoming({
       place: save.get('place'),
       car: save.get('car'),
       realm: LOCAL?.id ?? null,
+      start,
       inside: within,
       footing: (x, z) => footing(ground, x, z),
       spots: (xM, zM, r) => getNeighborhood()?.spots(xM, zM, r) ?? [],
@@ -1418,7 +1470,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   Object.assign(engineObj, { save, remembering, savedGame })
   watchers.add(() => carSummon.sync())
   const onSummonKey = () => {
-    if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow()
+    if (!alive.riding && !(first && !first.engaged)) void summonCarNow()
   }
   let boundSummonCode = actions.codeOf('grab')
   own.keys.set(boundSummonCode, onSummonKey)
@@ -1431,7 +1483,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   summonBtn.setAttribute('aria-label', 'Summon car')
   summonBtn.title = `Summon car (${actions.glyph('grab', 'keyboard')})`
   summonBtn.addEventListener('click', () => {
-    if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow()
+    if (!alive.riding && !(first && !first.engaged)) void summonCarNow()
   })
   summonPanel.append(summonBtn)
 
@@ -1537,6 +1589,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     carKindOf,
     remadeOf,
     remembering,
+    onLoan,
     savedGame,
     get syncRadioTriggers() { return syncRadioTriggers },
   }

@@ -191,6 +191,9 @@ pub struct VehicleState {
     /// It goes through a fence or a pane it has the energy for (#2017), or stops at it as it did before (the Race Tuner's
     /// `breakThrough`).
     pub(crate) breaks: bool,
+    /// The way out of the wall its nose is held by, level, and for how much longer that counts (seconds) (`steer_off`).
+    pub(crate) nosed: V,
+    pub(crate) nosed_for: f32,
     /// Explicit handling traits (`0..1`), decoupled from `top` and `wheelbase` (#307 box 19).
     pub sport: f32,
     pub heavy: f32,
@@ -234,6 +237,8 @@ pub struct VehicleState {
     /// Optional per-vehicle rain wetness override (0..1; combined with core `Bodies::rain_intensity` via max),
     /// optional explicit surface grip override (<= 0 uses live per-wheel `Ground`), and mean dry base grip.
     pub wetness: f32,
+    /// Fraction of the cabin filled by the sea (0..=1), retained through sleep.
+    pub flood: f32,
     pub surface_grip: f32,
     pub surf_base: f32,
     /// Last resolved 2D road plane slopes `(road_grade, road_cross)` held/decayed across rank-1 or diagonal contacts.
@@ -263,6 +268,8 @@ pub struct VehicleState {
     pub(crate) detached_panel_cells: [Vec<([usize; 3], Kind)>; 6],
     /// Remaining seconds of electrical powertrain stall caused by live wire / flooded electrical arcs (#601).
     pub elec_stall: f32,
+    /// Post-impact lateral grip yield (`0..1`), armed only on meaningful off-center or heavy slams and decaying over ~0.32 s.
+    pub(in crate::bodies) impact_slip_loss: f32,
     /// Driven along a line by the solver itself (#712, pilot.rs), until taken off.
     pub pilot: Option<Box<crate::bodies::pilot::Pilot>>,
     /// The wheel angle the pilot asked this substep (radians), set in place of the steering the motor works out.
@@ -339,6 +346,8 @@ impl VehicleState {
             drift_way: 0.0,
             slides: true,
             breaks: true,
+            nosed: [0.0; 3],
+            nosed_for: 0.0,
             sport,
             heavy,
             wheelbase,
@@ -366,6 +375,7 @@ impl VehicleState {
             air_time: 0.0,
             overturned: 0.0,
             wetness: 0.0,
+            flood: 0.0,
             surface_grip: 0.0,
             surf_base: 1.0,
             road_grade: 0.0,
@@ -382,6 +392,7 @@ impl VehicleState {
             panel_health: [1.0; 6],
             detached_panel_cells: std::array::from_fn(|_| Vec::new()),
             elec_stall: 0.0,
+            impact_slip_loss: 0.0,
             pilot: None,
             pilot_steer: None,
             flight,
@@ -435,6 +446,7 @@ impl VehicleState {
         self.drift = 0.0;
         self.road_grade = 0.0;
         self.road_cross = 0.0;
+        self.impact_slip_loss = 0.0;
     }
 
     /// Someone took the wheel: from here it says what its tyres do, and nothing of what they did before. An order to a
@@ -587,6 +599,7 @@ impl VehicleState {
     }
 
     pub fn reset_on_place(&mut self) {
+        self.flood = 0.0;
         (self.steer_now, self.steer_rad) = (0.0, 0.0);
         self.drift = 0.0;
         (self.burnout_charge, self.launch_timer, self.launch_power) = (0.0, 0.0, 0.0);

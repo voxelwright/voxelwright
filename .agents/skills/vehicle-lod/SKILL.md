@@ -141,7 +141,7 @@ the exported triangles. Keep the night frames for sign-off; `--day-only` drops
 them. A renderer change the car needs goes into a repository pull request.
 
 ```sh
-node engine/factory/sculpt/sf-verify.mjs --full <dir-or-glb> --spec <rig.json> --out <dir>
+node engine/factory/sculpt/sf-verify.ts --full <dir-or-glb> --spec <rig.json> --out <dir>
 ```
 
 Its frames don't replace the transition, traffic and timing checks below. Run

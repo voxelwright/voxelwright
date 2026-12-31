@@ -4,21 +4,31 @@
 // gap is kept with the GPU's time, the governor's state and the thread's laps, and test/play-verdict.mjs says whether
 // that was smooth: the same verdict that fails the sessions he reported by hand on 2026-12-08.
 //
-//   node test/play-gate.mjs [--profile desktop-ultrawide|desktop|phone] [--prefs auto|min|med|high|ultra]
+//   node test/play-gate.mjs [--profile desktop-ultrawide|desktop|phone|phone-landscape|owner] [--prefs auto|min|med|high|ultra [--limit fps]]
 //                           [--url https://voxels.world/ | --dist <folder> [--built | --code <engine folder>]]
 //                           [--seconds 30] [--stand | --destruction] [--seed 1] [--wait 600] [--json file] [--headed] [--trace [folder]]
 //                           [--ablate [part,part,...]] [--census] [--query "a=1&b=2"] [--chrome-trace file]
 //                           [--chrome-arg=--switch=value ...] [--off part,nodraw:pass,... [--off-toggle ms]]
 //                           [--shots folder [--shot-every 2]] [--crowd N]
+//                           [--route clay|columbus [--hour 18] [--rain 0]] [--record film.webm]
 //
+//   --help     every flag in a line each. A flag this gate does not have, or one without its value, exits 2 at once (#2883).
 //   --profile  the window: `desktop-ultrawide` is the owner's (3384 x 1289 at 1), `desktop` 1920 x 1080, `phone` an
 //              iPhone's (440 x 755 at 3, touch), `phone-landscape` one held sideways (826 x 378 at 3); on every profile a
 //              pipeline compiled in play after the loader fails the run (#1736)
+//              `owner` is that window headed on a private 164.9 Hz display (test/lib/screen165.ts; Linux with sway and
+//              gcc), in the installed Google Chrome. A blank page measures the refresh first (6.06 ms within 3%, or the
+//              run is void), the verdict also says whether the run held a steady 82 or 165 (play-verdict.mjs
+//              `judgeScreen`), and after the window the player, on foot, turns and jumps 20 times to time a key press to
+//              the screen (test/lib/key-to-screen.ts). Without the display it exits 2: a 60 Hz clock judges nothing.
 //   --prefs    the saved Graphics setting: `auto` is a first visit (the page detects its tier), a tier's name is that
 //              tier chosen in Settings, as the owner's desktop has `ultra`
+//   --limit    with a tier's name: that tier and a frame-rate limit, as Custom keeps them. `--profile owner --prefs ultra
+//              --limit 90` is Ultra held to every second refresh of a 165 Hz display, which is 82 (#2590)
 //   --url      a deployed site (what players have now); otherwise this checkout's page (or `--code`'s) over a built
 //              folder (`--dist`, ENGINE_SF_DIST or dist-sf), or with `--built` that folder as it was built
 //   --stand    no chase: the page stands where it lands for `--seconds` (what the place itself costs)
+//   --demolition tower|shops|drive   Fire up to 50 rockets. With drive, also pass --route clay or columbus.
 //   --destruction  standing run with one ground blast after handoff. Keeps post-trigger gaps and compile counts in --json.
 //   --burst    with --ablate: each reading is `engine.burst`'s (frames drawn back to back, no refresh waited for), so
 //              it is not snapped to the refresh and can read under one; `--no-scales` leaves the render scales out.
@@ -35,6 +45,12 @@
 //   --shots    the picture every `--shot-every` seconds of the window (2 by default), kept in the folder as
 //              `at-<seconds>s.png`: what the chase looked like, for the look before a score (a struck car, a sign, a
 //              person's plate). Reading the picture back holds the page, so such a run is void: it judges nothing.
+//   --route    not the chase: a named street driven from rest as a player drives it (test/play-route.mjs, #2504). In by F
+//              from the pavement, the game's own chase camera, held keys, the street's own traffic, nothing staged; judged
+//              from the pull-away to the end of the line, `--seconds` at most (45 by default). `--hour` and `--rain` pin
+//              the sky. A car that does not get there makes the run void.
+//   --record   the window filmed into this file (the world without its dials). Each frame is read back and encoded, which
+//              costs frames, so the run is void: its numbers beside a run without it are what this filming costs.
 //   --census   what a frame asks of the GPU, counted over the judged frames (test/play-census.mjs): passes, draw calls,
 //              vertices, bind-group sets and separate buffer writes, by pass and by buffer. These are commands the
 //              browser's GPU process works through one at a time whatever the picture's size.
@@ -46,23 +62,132 @@
 // Nothing here is relative to the machine: a GPU too slow for the tier the page chose is the page's fault (its tier,
 // its governor), and the verdict names which. What does void a run is another check drawing on the same GPU: then it
 // exits 2 and says who, and proves nothing either way. Exit 3: the page crashed or could not be played, nothing judged.
+import { FRAME_COST_PASSES } from '../page/gpu-frame-cost.ts'
+import { demolitionShots, judgeDemolition, prepareDemolition, startDemolition } from './demolition-sites.mjs'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { arg, CHROME, has, here, launchChrome, quiet, turn, turnPeers } from './kit.mjs'
-import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, provesNothing, sayHuskLoad, sayVerdict, voided } from './play-verdict.mjs'
+import { arg, CHROME, has, here, launchChrome, quiet, shotBuffer, turn, turnPeers } from './kit.mjs'
+import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, judgeScreen, onRefreshShare, provesNothing, sayHuskLoad, sayScreen, sayVerdict, voided } from './play-verdict.mjs'
+import { driveRoute, routeQuery, ROUTES, routeUnproven, setupRoute } from './play-route.mjs'
+import { mirrorPage } from './lib/mirror.ts'
+import { measureRefresh, SCREEN, screen165Missing, startScreen165 } from './lib/screen165.ts'
+import { keyProbeScript, measureKeys, sayKeys } from './lib/key-to-screen.ts'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
-import { bootFailure, censusScript, sayCensus, summarizeCensus, worldStorage } from './play-census.mjs'
+import { bootFailure, censusScript, frameLapTotals, sayCensus, summarizeCensus, worldStorage } from './play-census.mjs'
+import { inspectCore, inspectDistCore, RELEASE_BUILD, staleLinkedDist } from '../perf/dist-guard.mjs'
 
 export const PROFILES = {
   'desktop-ultrawide': { viewport: { width: 3384, height: 1289 }, deviceScaleFactor: 1 },
   desktop: { viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 },
   phone: { viewport: { width: 440, height: 755 }, screen: { width: 440, height: 956 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
   // The owner's iPhone held sideways in Safari (#1736 reports): 826 x 378 CSS px at 3.
+  // The owner's screen as it is: the window is the display's own (3384 x 1289), at 164.9 Hz (#2272).
+  owner: { viewport: null },
   'phone-landscape': { viewport: { width: 826, height: 378 }, screen: { width: 956, height: 440 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
 }
 const TIERS = ['min', 'med', 'high', 'ultra']
+const NUMBER = 'number'
+/**
+ * Every flag this gate reads, itself or through kit.mjs (`headed`, `igpu`): the one list `--help` prints and
+ * `validatePlayGateArgs` accepts. `value`: it must be given one. `optional`: it may be. `eq`: only `--flag=value` is
+ * read. None of these: a switch. tooling-guards.test.mjs holds the list to the `arg` and `has` calls in this file.
+ */
+export const PLAY_GATE_FLAGS = Object.freeze({
+  profile: { value: Object.keys(PROFILES).join('|'), help: 'the window (desktop-ultrawide)' },
+  prefs: { value: ['auto', ...TIERS].join('|'), help: 'the saved Graphics setting (auto)' },
+  limit: { value: 'fps', type: NUMBER, help: 'a frame-rate limit from 30 up, with a tier in --prefs' },
+  url: { value: 'site', help: 'a deployed site, instead of this checkout over a built folder' },
+  dist: { value: 'folder', help: 'the built SF folder (ENGINE_SF_DIST, or dist-sf)' },
+  built: { help: 'serve --dist as it was built, without this checkout over it' },
+  code: { value: 'engine folder', help: 'the checkout whose page is laid over --dist' },
+  seconds: { value: 'n', type: NUMBER, help: 'the judged window (30; 45 on a route)' },
+  seed: { value: 'n', type: NUMBER, help: 'the seed (1)' },
+  wait: { value: 'seconds', type: NUMBER, help: 'how long to wait for the GPU to be free (600)' },
+  json: { value: 'file', help: 'write the result here' },
+  route: { value: Object.keys(ROUTES).join('|'), help: 'drive a named street instead of the chase' },
+  hour: { value: '0-24', type: NUMBER, help: 'the time of day' },
+  rain: { value: '0-1', type: NUMBER, help: 'the rain on a route (0)' },
+  stand: { help: 'no chase: stand where the page lands' },
+  crowd: { value: 'n', type: NUMBER, help: 'with --stand: people walking in place ahead' },
+  demolition: { value: 'tower|shops|drive', help: '50 rockets; drive also takes --route' },
+  destruction: { help: 'standing, with one ground blast' },
+  query: { value: 'a=1&b=2', empty: true, help: 'more page switches, such as scale=1' },
+  headed: { help: 'show the browser' },
+  igpu: { help: 'run on the Intel iGPU (Linux)' },
+  trace: { optional: 'folder', help: "sample the page's thread" },
+  'chrome-trace': { value: 'file', help: "every Chrome process's own trace" },
+  'chrome-arg': { eq: '--switch=value', help: 'a switch for Chrome itself; repeatable' },
+  census: { help: 'count what a frame asks of the GPU' },
+  ablate: { optional: 'part,part', help: 'after the verdict, leave each part of the frame out in turn' },
+  burst: { help: 'with --ablate: frames drawn back to back' },
+  'no-scales': { help: 'with --ablate: leave the render scales out' },
+  off: { value: 'part,nodraw:pass', help: 'hold these parts out for the whole run' },
+  'off-toggle': { value: 'ms', type: NUMBER, help: 'with --off: out and in, in turns this long' },
+  shots: { value: 'folder', help: 'keep pictures of the window here (not a rocket count); a void run' },
+  'shot-every': { value: 'seconds', type: NUMBER, help: 'with --shots: how often (2)' },
+  record: { value: 'film.webm', help: 'film the window; a void run' },
+})
+const flagForm = (name) => {
+  const { value, optional, eq } = PLAY_GATE_FLAGS[name]
+  return `--${name}${value ? ` <${value}>` : optional ? ` [${optional}]` : eq ? `=${eq}` : ''}`
+}
+export const PLAY_GATE_USAGE = `San Francisco played as a player plays it, and judged for smoothness.
+
+usage: node engine/test/play-gate.mjs [flags]
+
+${Object.entries(PLAY_GATE_FLAGS).map(([name, { help }]) => `  ${flagForm(name)}\n        ${help}`).join('\n')}
+  --help, -h
+        print this and exit
+
+A value may also be given as --flag=value.
+exit: 0 smooth, 1 not smooth or refused, 2 void or bad flags, 3 crashed or could not be played
+`
+/** What a caller who gave a flag that is not one here most likely wanted (#2883). */
+const MEANT = new Map(Object.entries({
+  out: 'use --json <file>',
+  tier: `use --prefs ${PLAY_GATE_FLAGS.prefs.value}`,
+  size: `use --profile ${PLAY_GATE_FLAGS.profile.value}`,
+  scale: 'use --query scale=<n>',
+}))
+
+/**
+ * The command line, checked before anything is started or written (#2883): kit.mjs `arg` and `has` pass over a flag they
+ * are not asked for and a value that is missing, so a run could measure something else than it was asked to.
+ * Gives `{ help }`; throws one Error that names everything wrong.
+ */
+export function validatePlayGateArgs(argv) {
+  if (argv.includes('--help') || argv.includes('-h')) return { help: true }
+  const problems = []
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]
+    if (!token.startsWith('-')) { problems.push(`unexpected argument "${token}"`); continue }
+    const at = token.indexOf('='), given = at < 0 ? undefined : token.slice(at + 1), next = argv[i + 1]
+    const flag = at < 0 ? token : token.slice(0, at), name = flag.slice(2)
+    const known = flag.startsWith('--') && Object.hasOwn(PLAY_GATE_FLAGS, name) ? PLAY_GATE_FLAGS[name] : null
+    if (!known) {
+      const meant = MEANT.get(name)
+      problems.push(`unknown flag ${flag}${meant ? ` (${meant})` : ''}`)
+      // (Its value goes with it: not a second mistake.)
+      if (given === undefined && next !== undefined && !next.startsWith('-')) i++
+    } else if (known.eq) {
+      if (!given) problems.push(`${flag} is read only as ${flagForm(name)}`)
+      if (given === undefined && next !== undefined && !Object.hasOwn(PLAY_GATE_FLAGS, next.slice(2))) i++
+    } else if (known.value) {
+      const isNumber = (text) => text.trim() !== '' && Number.isFinite(Number(text))
+      const taken = given ?? (next !== undefined && (!next.startsWith('-') || (known.type === NUMBER && isNumber(next))) ? argv[++i] : undefined)
+      if (taken === undefined || (taken === '' && !known.empty)) problems.push(`${flag} requires a value (${known.value})`)
+      else if (known.type === NUMBER && !isNumber(taken)) problems.push(`${flag} takes a number, not "${taken}"`)
+      else if (name === 'shots' && isNumber(taken)) problems.push(`--shots takes a folder for pictures, not a count (for a folder named ${taken}, --shots ./${taken})`)
+    } else if (known.optional) {
+      if (given === undefined && next !== undefined && !next.startsWith('-')) i++
+    } else if (given !== undefined) problems.push(`${flag} takes no value, not "${given}"`)
+  }
+  if (problems.length) throw new Error(`${problems.map((problem) => `play-gate: ${problem}.`).join('\n')} Run with --help for valid flags.`)
+  return { help: false }
+}
+
 /** The laps of the page's thread kept for every frame (`engine.laps`), in this order. */
 const LAPS = ['steer', 'fallOn', 'street', 'update', 'spoil', 'step', 'tend', 'draw', 'present']
 
@@ -71,15 +196,32 @@ function shoot(page, shotsDir, everySec) {
   if (!shotsDir) return { stop() {} }
   mkdirSync(shotsDir, { recursive: true })
   const began = Date.now(), everyMs = Math.max(0.25, everySec) * 1000
-  let busy = false, taken = 0
+  let busy = false, taken = 0, missed = null
   const timer = setInterval(async () => {
     if (busy) return
     busy = true
     const at = ((Date.now() - began) / 1000).toFixed(1).padStart(4, '0')
-    try { await page.screenshot({ path: join(shotsDir, `at-${at}s.png`) }); taken++ } catch { /* the page went away: the run says so itself */ }
+    // (`shotBuffer`, not the browser's own screenshot: headless Chrome on Vulkan leaves the world out of that one, and the
+    // folder filled with white pictures of the dials, #2504.)
+    try { writeFileSync(join(shotsDir, `at-${at}s.png`), await shotBuffer(page, { requireCanvas: true })); taken++ } catch (error) { missed ??= String(error?.message ?? error).slice(0, 200) }
     busy = false
   }, everyMs)
-  return { stop() { clearInterval(timer); console.log(`kept ${taken} pictures of the window in ${shotsDir}`) } }
+  return { stop() { clearInterval(timer); console.log(`kept ${taken} pictures of the window in ${shotsDir}${missed ? ` (one was not taken: ${missed})` : ''}`) } }
+}
+/** `--record`: films the world's canvas (its mirror, test/lib/mirror.ts) from now; `stop()` gives the WebM's bytes. */
+async function startFilm(page) {
+  await page.evaluate(() => {
+    const world = document.querySelector('body > canvas[data-hw-overlay="mirror"]')
+    if (!world) throw new Error('the world has no mirror to film')
+    const parts = [], rec = new MediaRecorder(world.captureStream(60), { mimeType: 'video/webm;codecs=vp9', videoBitsPerSecond: 12_000_000 })
+    rec.ondataavailable = (e) => parts.push(e.data)
+    rec.start()
+    globalThis.__playFilm = () => new Promise((done) => {
+      rec.onstop = () => { const r = new FileReader(); r.onload = () => done(String(r.result).split(',')[1]); r.readAsDataURL(new Blob(parts)) }
+      rec.stop()
+    })
+  })
+  return { async stop() { return Buffer.from(await page.evaluate(() => globalThis.__playFilm()), 'base64') } }
 }
 /**
  * How even the frames were (#941): the gaps counted in whole refreshes; the share within half a refresh of the usual
@@ -281,36 +423,65 @@ export async function guardRenderer(page, run, timeoutMs) {
   }
 }
 
+/**
+ * What `--json` keeps of a run whose frames are not the game's (#2872): the GPU refused the page's commands, or a gap
+ * from outside the window was counted. Its verdict is void and never ok, so a reader of the file alone, without the
+ * exit code (3), cannot take it for a measurement. A run already void keeps the reason it was given.
+ */
+export function faultRecord(verdict, { gpuErrors, outsideWindow } = {}) {
+  const errors = gpuErrors ?? [], outside = Boolean(outsideWindow)
+  const voidReason = errors.length ? 'gpu-error' : outside ? 'outside-window' : null
+  return { verdict: voidReason ? { ...verdict, ok: false, void: verdict.void || true, voidReason } : verdict, gpuErrors: errors, outsideWindow: outside }
+}
+
 async function main() {
-  const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'auto')
-  const destruction = has('destruction')
-  const seconds = Number(arg('seconds', '30')), seed = Number(arg('seed', '1')), stand = destruction || has('stand')
+  // First, before a folder, a server, a turn on the GPU or Chrome.
+  try {
+    if (validatePlayGateArgs(process.argv.slice(2)).help) { console.log(PLAY_GATE_USAGE); return 0 }
+  } catch (error) { console.error(error.message); return 2 }
+  const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'auto'), limit = Number(arg('limit', '0'))
+  const destruction = has('destruction'), demolition = arg('demolition', '')
+  const shots = demolition && demolition !== 'drive' ? demolitionShots(demolition) : null
+  if (demolition && (destruction || has('stand') || has('route') !== (demolition === 'drive'))) throw new Error('Use --demolition tower|shops alone, or --demolition drive with --route')
+  const routeName = arg('route', ''), route = ROUTES[routeName] ?? null, recordTo = arg('record', '') ? resolve(arg('record', '')) : ''
+  const seconds = Number(arg('seconds', route ? '45' : '30')), seed = Number(arg('seed', '1')), stand = !!shots || destruction || has('stand')
   const tracing = has('trace'), traceGiven = arg('trace', '')
   const traceDir = tracing ? resolve(!traceGiven || traceGiven.startsWith('--') ? join(tmpdir(), 'voxelwright-play-trace') : traceGiven) : null
   // Every process's own trace (the GPU process, the compositor), for when the page's thread was waiting: `--chrome-trace file`.
   const chromeTrace = arg('chrome-trace', '') ? resolve(arg('chrome-trace', '')) : null
   const CHROME_TRACE = ['toplevel', 'gpu', 'viz', 'cc', 'benchmark', 'latencyInfo', 'blink', 'disabled-by-default-gpu.dawn', 'disabled-by-default-gpu.service', 'disabled-by-default-gpu.debug']
-  /** `--ablate`: the parts `engine.off` leaves out (scripts/frame-ledger.mjs `PARTS`, and the overlays a chase has). */
+  /** `--ablate`: the parts `engine.off` leaves out (scripts/frame-ledger.ts `PARTS`, and the overlays a chase has). */
   const ABLATE = ['shade', 'refl', 'gi', 'restir', 'taa', 'froxelFog', 'far', 'lights', 'clusterLights', 'skyLut', 'dynShadows', 'sun', 'volClouds', 'pieces', 'fine', 'fineFar', 'streetCars', 'heroGlass', 'heroAux', 'pieceShadows', 'hero', 'wheels', 'people', 'signs', 'carplay', 'water', 'grass', 'puffs', 'glow', 'postfx', 'envProbe', 'catenary', 'shedAll']
   const SCALES = [1, 0.8, 0.65, 0.5, 0.35]
   const ablating = has('ablate'), ablateNames = ablating && arg('ablate', '') ? arg('ablate', '').split(',').filter(Boolean) : ABLATE
   if (!PROFILES[profileName]) { console.error(`--profile is one of ${Object.keys(PROFILES).join(', ')}`); process.exit(1) }
   if (prefs !== 'auto' && !TIERS.includes(prefs)) { console.error(`--prefs is auto or one of ${TIERS.join(', ')}`); process.exit(1) }
+  if (has('limit') && !(limit >= 30 && prefs !== 'auto')) { console.error('--limit is a frame rate from 30 up, with --prefs <tier>'); process.exit(1) }
+
+  if (has('route') && !route) { console.error(`--route is one of ${Object.keys(ROUTES).join(', ')}`); process.exit(1) }
+  if (route && stand) { console.error('--route is a drive: it cannot be a --stand or --destruction run'); process.exit(1) }
+
+  const owner = profileName === 'owner'
+  if (owner && screen165Missing()) { console.error(`VOID: --profile owner judges play on a 165 Hz display: ${screen165Missing()}. Nothing was judged.`); process.exit(2) }
 
   const url = arg('url', '')
-  let site
+  let site, core = null, staleDistWarning = null
   if (url) site = { url: url.replace(/\/+$/, ''), address: url, stop: () => {}, commit: 'deployed' }
   else {
     const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
-    if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`FAILED: nothing was judged\n  ${join(dist, 'sf', 'index.html')} is missing: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist <dir>`); process.exit(3) }
+    if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`FAILED: nothing was judged\n  ${join(dist, 'sf', 'index.html')} is missing: build SF (node sf/build.ts --fast --out <dir>) and pass --dist <dir>`); process.exit(3) }
+    core = has('built') ? inspectDistCore(dist) : inspectCore(join(resolve(arg('code', here)), 'page', 'core.wasm'))
+    if (!core.release) console.error(`WARNING: this run uses a core.wasm of profile "${core.profile}", not "release" (${core.file ?? dist}): its timings are not the game's. Build one: ${RELEASE_BUILD}`)
     if (has('built')) {
-      const { plain } = await import('../player/serve.mjs')
+      staleDistWarning = staleLinkedDist(dist, join(here, '..'))
+      if (staleDistWarning) console.error(`WARNING: ${staleDistWarning}`)
+      const { plain } = await import('../player/serve.ts')
       const served = await plain(dist, '127.0.0.1', 0)
       // Which build is judged, said: a folder built days ago is not the head the claim is made for.
       let which = 'the built folder'
       try {
         const release = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8')).release
-        // (The commit the build stamped in its page, sf/build.mjs `realm.commit`: the head the run can be claimed for.)
+        // (The commit the build stamped in its page, sf/build.ts `realm.commit`: the head the run can be claimed for.)
         const commit = /"commit":"([0-9a-f]{7,40})"/.exec(readFileSync(join(dist, 'sf', 'index.html'), 'utf8'))?.[1]
         which = `the built folder, commit ${commit ?? 'unstamped'}, release ${String(release).slice(0, 8)}, built ${statSync(join(dist, 'sf', 'index.html')).mtime.toISOString().slice(0, 10)}`
       } catch { /* said as the folder alone */ }
@@ -338,22 +509,43 @@ async function main() {
   // `--shots <folder>`: pictures of the window (a void run: reading a picture back holds the page).
   const shotsDir = arg('shots', '') ? resolve(arg('shots', '')) : ''
   const shotEverySec = Number(arg('shot-every', '2'))
-  const browser = await launchChrome({ ...CHROME, headless: !has('headed'), args: [...CHROME.args, '--disable-blink-features=AutomationControlled', ...chromeArgs] })
+  let screen = null, refresh = null, browser
+  if (owner) {
+    screen = await startScreen165()
+    const { channel, executablePath, ...chrome } = CHROME
+    browser = await launchChrome({ ...chrome, executablePath: screen.executablePath ?? executablePath, ...(screen.executablePath || executablePath ? {} : { channel }), headless: false, env: screen.env,
+      ignoreDefaultArgs: ['--enable-automation'], args: [...screen.args, '--disable-gpu-shader-disk-cache', '--disable-blink-features=AutomationControlled', ...chromeArgs] })
+    // Before anything is judged: this is a 165 Hz display to the page, or the run says nothing.
+    const off = () => Math.abs(refresh.medianMs - SCREEN.periodMs) / SCREEN.periodMs
+    for (let i = 0; i < 3 && (!refresh || off() > 0.03); i++) refresh = await measureRefresh(browser)
+    console.log(`the private display: a blank page's frames are ${Math.round(refresh.medianMs * 100) / 100} ms apart (median of ${refresh.frames}), its window ${refresh.window.join(' x ')}`)
+    if (off() > 0.03 || refresh.window[0] !== SCREEN.width || refresh.window[1] !== SCREEN.height) {
+      console.error(`\nVOID: the private display is not the owner's screen (wanted ${SCREEN.width} x ${SCREEN.height} with frames ${SCREEN.periodMs.toFixed(2)} ms apart within 3%). Nothing was judged.`)
+      await browser.close().catch(() => {})
+      screen.stop(); site.stop?.(); giveQuiet?.(); giveBack()
+      return 2
+    }
+  } else browser = await launchChrome({ ...CHROME, headless: !has('headed'), args: [...CHROME.args, '--disable-blink-features=AutomationControlled', ...chromeArgs] })
   const context = await browser.newContext({ ...PROFILES[profileName], bypassCSP: true })
+  if (owner) await context.addInitScript(keyProbeScript)
+  // Headless Chrome on an NVIDIA card gives neither a picture nor a film anything of the world: every frame is read back
+  // onto an ordinary canvas for them (such a run is void anyway).
+  if (shotsDir || recordTo) await mirrorPage(context)
   if (prefs !== 'auto') {
-    await context.addInitScript((tier) => {
-      try { localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: tier, autoDetect: false })) } catch { /* no storage: the page detects */ }
-    }, prefs)
+    await context.addInitScript(([tier, fps]) => {
+      const kept = fps ? { v: 4, setup: 'custom', base: tier, autoDetect: false, limit: { fps } } : { v: 4, setup: tier, autoDetect: false }
+      try { localStorage.setItem('village.resolution', JSON.stringify(kept)) } catch { /* no storage: the page detects */ }
+    }, [prefs, limit])
   }
   // Every frame, from before the page's own code: its gap, and once a second what the page says of itself.
   await context.addInitScript(markScript)
   // (The census also holds the probes of single passes that `--ablate frag:far` and its like ask for.)
   const probesAblated = ablateNames.some((name) => name.includes(':'))
-  if (has('census') || probesAblated || holdOff.some((name) => name.includes(':'))) await context.addInitScript(censusScript, { count: has('census') || probesAblated })
+  if (has('census') || probesAblated || holdOff.some((name) => name.includes(':'))) await context.addInitScript(censusScript, { count: has('census') || probesAblated, capacity: FRAME_COST_PASSES })
   await context.addInitScript((LAPS) => {
     // Every frame's start on the page's clock and its laps, in arrays made once: nothing is allocated as frames pass.
     const CAP = 40_000
-    const G = (globalThis.__play = { on: false, openedAt: 0, gaps: [], gapAt: [], slowCalls: [], samples: [], stalls: [], lapMost: {}, gpuSum: 0, gpuN: 0, lastSample: 0, n: 0, ticks: new Float64Array(CAP), laps: new Float32Array(CAP * LAPS.length), calls: {} })
+    const G = (globalThis.__play = { on: false, openedAt: 0, gaps: [], gapAt: [], slowCalls: [], samples: [], stalls: [], lapMost: {}, gpuSum: 0, gpuN: 0, lastSample: 0, n: 0, ticks: new Float64Array(CAP), laps: new Float32Array(CAP * LAPS.length), frameGpu: new Float32Array(CAP), queued: new Float32Array(CAP), calls: {} })
     G.preChaseAt = []
     G.preChaseCalls = []
     G.coverDismissedAt = null
@@ -464,7 +656,17 @@ async function main() {
         // (The laps read at a frame's start are those of the frame before it.)
         const laps = e.laps ?? {}, at = G.n * LAPS.length
         for (let i = 0; i < LAPS.length; i++) G.laps[at + i] = laps[LAPS[i]] ?? 0
+        G.frameGpu[G.n] = Math.max(typeof e.gpuMs === 'number' ? e.gpuMs : 0, typeof e.totalGpuMs === 'number' ? e.totalGpuMs : 0)
+        G.queued[G.n] = e.gpuPassMs?.gpuInFlight ?? -1
         G.ticks[G.n++] = performance.now()
+        if (globalThis.__census) {
+          const active = e.graphics?.resolution?.effective
+          if (active?.shade) {
+            const variants = globalThis.__census.variants ??= {}
+            const key = JSON.stringify(active)
+            variants[key] = (variants[key] ?? 0) + 1
+          }
+        }
       }
       // (A gap that began before the window opened is not the window's: starting the profiler holds the page 400 ms, and
       // read from the last frame drawn before it, that was the window's first "frame" and a freeze in its verdict, #958.)
@@ -514,7 +716,7 @@ async function main() {
   let code = 1, shooting
   async function measure() {
     const t0 = Date.now()
-    const address = buildPlayGateUrl(site.address, { stand, hour: arg('hour', '21.5'), query: arg('query', '') })
+    const address = buildPlayGateUrl(site.address, { stand, hour: arg('hour', '21.5'), query: route ? routeQuery(route, { hour: arg('hour', '18'), rain: arg('rain', '0'), query: arg('query', '') }) : arg('query', '') })
   await page.goto(address.href)
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine?.pipelines?.loaderDismissed !== false && (globalThis.engine.explore || globalThis.engine.alive?.riding || globalThis.engine.me?.feet)), null, { timeout: 300_000 })
   const failure = await page.evaluate(bootFailure)
@@ -532,8 +734,22 @@ async function main() {
   console.log(`in the city in ${Math.round((Date.now() - t0) / 100) / 10} s (${site.commit ?? 'this checkout'}): ${JSON.stringify(device)}`)
   if (prefs !== 'auto' && device.preset !== prefs) throw new Error(`the page runs ${device.preset}, not the ${prefs} it was given: the saved setting was not read`)
 
-  let chase = null, trace = null, impact = null
-  if (!stand) {
+  let chase = null, trace = null, impact = null, routeSetup = null, film = null
+  const openWindow = () => page.evaluate(() => { const G = globalThis.__play, g = globalThis.engine.graphics; G.tierAtOpen = { preset: g?.preset ?? null, downshifts: g?.autoDetect?.settler?.downshifts ?? 0 }; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
+  if (route) {
+    routeSetup = await setupRoute(page, route, { seed, hour: Number(arg('hour', '18')), rain: Number(arg('rain', '0')) })
+    console.log(`in the car on ${route.at} in ${Math.round(routeSetup.setupMs / 100) / 10} s: ${JSON.stringify(routeSetup)}`)
+    await holdParts('route')
+    if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
+    if (tracing) trace = await startTrace(context, page)
+    if (recordTo) film = await startFilm(page)
+    await openWindow()
+    shooting = shoot(page, shotsDir, shotEverySec)
+    if (demolition) await page.evaluate(startDemolition, null)
+    chase = await driveRoute(page, route, { seconds })
+    shooting.stop()
+    shooting = null
+  } else if (!stand) {
     const { NIGHT_CHASE_WAYPOINTS, runHighSpeedDriveBeat, setupScenario } = await import('./scenarios.mjs')
     const setup = await setupScenario(page, 'night-police-chase', { seed, inject: Boolean(url) || has('built') || resolve(arg('code', here)) !== resolve(here) })
     if (!setup?.ok) throw new Error('the night police chase could not be set up')
@@ -551,7 +767,8 @@ async function main() {
     await holdParts('chase')
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
-    await page.evaluate(() => { const G = globalThis.__play, g = globalThis.engine.graphics; G.tierAtOpen = { preset: g?.preset ?? null, downshifts: g?.autoDetect?.settler?.downshifts ?? 0 }; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
+    if (recordTo) film = await startFilm(page)
+    await openWindow()
     shooting = shoot(page, shotsDir, shotEverySec)
     chase = await runHighSpeedDriveBeat(page, { durationSec: seconds, seed: setup.seed, waypoints: NIGHT_CHASE_WAYPOINTS, targetKmh: 165, weave: true })
     shooting.stop()
@@ -579,11 +796,14 @@ async function main() {
       }, crowd)
       console.log(`a crowd of ${crowd} skinned people stood in front of the eye: ${drawn} drawn before the window`)
     }
+    if (shots) await prepareDemolition(page, shots)
     await holdParts(destruction ? 'destruction' : 'stand')
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
-    await page.evaluate(() => { const G = globalThis.__play, g = globalThis.engine.graphics; G.tierAtOpen = { preset: g?.preset ?? null, downshifts: g?.autoDetect?.settler?.downshifts ?? 0 }; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
+    if (recordTo) film = await startFilm(page)
+    await openWindow()
     shooting = shoot(page, shotsDir, shotEverySec)
+    if (shots) await page.evaluate(startDemolition, shots)
     if (destruction) {
       // Anchor a measured gap before asking for the edit. Otherwise the window filter
       // can discard the entire first hitch when it precedes the first drawn frame.
@@ -610,15 +830,17 @@ async function main() {
     G.on = false
     const pm = performance.memory, gl = e.gpuLedger?.() ?? null, cm = e.coreMem?.() ?? null, pr = e.pipelineRegistry?.() ?? null
     return {
+      demolition: globalThis.__stopDemolition?.(),
       gpuPassMs: e.gpuPassMs ?? null,
       recorderStalls: (e.recorder?.anomalies ?? []).filter(a => a.kind === 'frame_stall' && Date.parse(a.at) >= performance.timeOrigin + G.openedAt).map(a => a.detail),
-      windowMs: performance.now() - G.openedAt, openedWallMs: performance.timeOrigin + G.openedAt, openedPageMs: G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.preChaseCalls.concat(G.slowCalls), husk: (() => { const st = e.huskStreet?.(); return e.huskLoad ? { preChaseAt: G.preChaseAt, coverDismissedAt: G.coverDismissedAt, load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: e.recorder?.summary?.() ?? null, arrivals: (() => { const a = e.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: e.governor ?? null, tiered: (() => { const g = e.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = e.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(e.dynShadows?.active), dynamicShadowsMs: e.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = e.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })(), pipelines: pr ? { totalCompiled: pr.totalCompiled, warmupFrames: pr.warmupFrames, latePipelineCompiles: pr.latePipelineCompiles, playCompilesStarted: pr.playCompilesStarted ?? null, playCompilesPending: pr.playCompilesPending ?? null, playCompileLabels: pr.playCompileLabels ?? [], lateCompiles: (pr.lateCompiles ?? []).slice(0, 16).map((c) => ({ ...c, atS: typeof pr.loaderDismissedAtMs === 'number' ? Math.round((pr.loaderDismissedAtMs + c.elapsedSec * 1000 - G.openedAt) / 100) / 10 : null })) } : null, pageMem: { jsUsedMB: pm ? Math.round(pm.usedJSHeapSize / 1048576) : null, jsTotalMB: pm ? Math.round(pm.totalJSHeapSize / 1048576) : null, gpuLedgerMB: gl ? Math.round((gl.totalBytes ?? 0) / 1048576) : null, gpuPeakMB: gl ? Math.round((gl.peakBytes ?? 0) / 1048576) : null, coreWasmMB: cm ? Math.round((cm.wasmBytes ?? 0) / 1048576) : null, workersWasmMB: null, workerCount: null, tilesHeldMB: null },
+      windowMs: performance.now() - G.openedAt, openedWallMs: performance.timeOrigin + G.openedAt, openedPageMs: G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.preChaseCalls.concat(G.slowCalls), husk: (() => { const st = e.huskStreet?.(); return e.huskLoad ? { preChaseAt: G.preChaseAt, coverDismissedAt: G.coverDismissedAt, load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), frameGpu: Array.from(G.frameGpu.subarray(0, G.n)), queued: Array.from(G.queued.subarray(0, G.n)), lock: { fps: e.perf?.lockedFps ?? null, refreshHz: e.perf?.refreshHz ?? null }, laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: e.recorder?.summary?.() ?? null, arrivals: (() => { const a = e.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: e.governor ?? null, tiered: (() => { const g = e.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = e.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(e.dynShadows?.active), dynamicShadowsMs: e.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = e.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null, effective: r.effective ?? null } })(), pipelines: pr ? { totalCompiled: pr.totalCompiled, warmupFrames: pr.warmupFrames, latePipelineCompiles: pr.latePipelineCompiles, playCompilesStarted: pr.playCompilesStarted ?? null, playCompilesPending: pr.playCompilesPending ?? null, playCompileLabels: pr.playCompileLabels ?? [], lateCompiles: (pr.lateCompiles ?? []).slice(0, 16).map((c) => ({ ...c, atS: typeof pr.loaderDismissedAtMs === 'number' ? Math.round((pr.loaderDismissedAtMs + c.elapsedSec * 1000 - G.openedAt) / 100) / 10 : null })) } : null, pageMem: { jsUsedMB: pm ? Math.round(pm.usedJSHeapSize / 1048576) : null, jsTotalMB: pm ? Math.round(pm.totalJSHeapSize / 1048576) : null, gpuLedgerMB: gl ? Math.round((gl.totalBytes ?? 0) / 1048576) : null, gpuPeakMB: gl ? Math.round((gl.peakBytes ?? 0) / 1048576) : null, coreWasmMB: cm ? Math.round((cm.wasmBytes ?? 0) / 1048576) : null, workersWasmMB: null, workerCount: null, tilesHeldMB: null },
     }
   })
   // (The governor's feed is kept in a file of its own: 4096 rows.)
   const feed = got.governor?.feed ?? null
   if (got.governor) delete got.governor.feed
   const traced = trace ? await trace.stop() : null
+  if (film) { mkdirSync(dirname(recordTo), { recursive: true }); writeFileSync(recordTo, await film.stop()); console.log(`kept ${recordTo}`) }
   if (chromeTrace) { mkdirSync(dirname(chromeTrace), { recursive: true }); writeFileSync(chromeTrace, await browser.stopTracing()); console.log(`kept ${chromeTrace}`) }
   const peersAtEnd = peers()
   const storage = await page.evaluate(worldStorage)
@@ -663,21 +885,48 @@ async function main() {
   // whole extra frame time to become one; half of that leaves a margin of two. (A quarter voided honest runs on a busy
   // GPU-bound page, where the driver's 1.4 s road refresh took 5 to 7 ms.)
   const DRIVER_TICK_MS = Math.round((1000 / judgedTargetFps / 2) * 10) / 10
-  const proves = provesNothing({ shots: Boolean(shotsDir), heldOut: holdOff, contended, driverMs: chase?.driverWorstMs, driverMostMs: DRIVER_TICK_MS })
-  const verdict = voided(judgePlay({ summary, targetFps: judgedTargetFps, samples: got.samples, stalls: got.stalls, pace, pipelines: got.pipelines }), proves)
+  const proves = provesNothing({ shots: Boolean(shotsDir), heldOut: holdOff, contended, driverMs: chase?.driverWorstMs, driverMostMs: DRIVER_TICK_MS, onRefresh: owner ? onRefreshShare(got.gaps, SCREEN.periodMs) : 1 })
+  const played = judgePlay({ summary, targetFps: judgedTargetFps, samples: got.samples, stalls: got.stalls, pace, pipelines: got.pipelines })
+  if (demolition) {
+    const { report, failures } = judgeDemolition(demolition, got.demolition, device.preset, got.gaps)
+    got.demolition = report
+    played.failures.push(...failures)
+    played.ok = played.failures.length === 0
+    console.log(`demolition ${demolition}: ${report.fired} fired, ${report.blasts} blasts, ${report.inFlight} in flight, ${report.over} gaps over ${report.limitMs} ms`)
+  }
+  // On the owner's screen the run must also hold a lock (#2272): 55 fps, smooth by the other rules, is not 82.
+  const onScreen = owner ? judgeScreen({ gaps: got.gaps, refreshMs: SCREEN.periodMs }) : null
+  const verdict = voided(onScreen ? { ...played, ok: played.ok && onScreen.ok, failures: [...played.failures, ...onScreen.failures] } : played,
+    proves ?? routeUnproven(routeName, route && chase) ?? (recordTo ? 'the window was filmed (--record): its numbers are the game and the filming together. Run it again without --record for a verdict.' : null))
   // The mesh car's load (#961, `?huskCar=<name>&huskHold=1`): every car of the model a mesh once loaded, and no frame of
   // the load longer than the run's own slow frames by more than a few ms.
   const huskLoad = got.husk ? judgeHuskLoad({ gaps: got.gaps, gapAt: got.gapAt, calls: got.slowCalls, budgetMs: 1000 / judgedTargetFps, ...got.husk }) : null
-  if (huskLoad) console.log(`\n${sayHuskLoad(huskLoad)}`)
+  // On a route the street's cars load while this check is still moving the player and getting them in, before the drive:
+  // those frames are said and kept (`huskLoad`), and are not a verdict on the drive. A load still going on in it is.
+  const loadedInSetup = Boolean(route && got.husk?.load?.readyAt <= got.openedPageMs)
+  if (huskLoad) console.log(`\n${sayHuskLoad(huskLoad)}${loadedInSetup ? '\n  (it was over before the drive began: said here, not judged with it)' : ''}`)
   if (impact) {
     impact.gapsMs = got.gaps.slice(impact.firstGap).map(r1)
     impact.latePipelineCompileCount = got.pipelines.latePipelineCompiles - impact.lateBefore
     impact.playCompilesStarted = got.pipelines.playCompilesStarted - impact.startedBefore
     console.log(`  first destruction at ${r1(impact.atMs)} ms: ${impact.gapsMs.length} gaps, worst ${Math.max(...impact.gapsMs)} ms, latePipelineCompileCount ${impact.latePipelineCompileCount}, ${impact.playCompilesStarted} started`)
   }
-  const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}, ${destruction ? 'first destruction' : stand ? 'standing' : 'night chase'}`
+  const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}${limit ? ` held to ${limit} fps` : ''}, ${demolition ? 'demolition ' + demolition : destruction ? 'first destruction' : stand ? 'standing' : route ? route.at : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
   console.log(`  gaps (ms) over ${summary.durationS} s of play, ${summary.frames} frames: p50 ${summary.gapP50Ms} · p95 ${summary.gapP95Ms} · p99 ${summary.gapP99Ms} · worst ${summary.worstGapMs} · late ${summary.lateFrames} · dropped ${summary.droppedFrames} · >50 ms ${summary.stalls50} · >150 ms ${summary.stalls}`)
+  let keys = null
+  if (onScreen) {
+    const q = (xs, p) => { const s = xs.filter((v) => v >= 0).sort((a, b) => a - b); return s.length ? r1(s[Math.min(s.length - 1, Math.floor(s.length * p))]) : null }
+    const main = frameLapTotals(LAPS, got.laps)
+    const gpu = got.frameGpu.filter((v) => v > 0)
+    const beside = { mainP50: q(main, 0.5), mainP95: q(main, 0.95), gpuP50: q(gpu, 0.5), gpuP95: q(gpu, 0.95), queuedP50: q(got.queued, 0.5), queuedP95: q(got.queued, 0.95),
+      pageRefreshHz: got.lock.refreshHz === null ? got.resolution?.refreshHz ?? null : r1(got.lock.refreshHz), pageLockFps: got.lock.fps, heldFps: got.governor?.heldFps ?? 0 }
+    Object.assign(onScreen, { beside, void: verdict.void })
+    console.log(`\n${sayScreen(onScreen, beside)}`)
+    // After the window: pressing keys is not part of what was judged.
+    keys = await measureKeys(page, { periodMs: refresh.medianMs }).catch((error) => ({ why: String(error?.message ?? error).split('\n')[0] }))
+    console.log(sayKeys(keys))
+  }
   if (got.pipelines) console.log(`  pipelines: ${got.pipelines.totalCompiled} compiled · warmupFrames ${got.pipelines.warmupFrames} · latePipelineCompiles ${got.pipelines.latePipelineCompiles} · in play ${got.pipelines.playCompilesStarted ?? 'unreported'} (${got.pipelines.playCompilesPending ?? '?'} unfinished)`)
   // Each late compile by name, and when: seconds into the window (under zero is before it opened).
   for (const c of got.pipelines?.lateCompiles ?? []) console.log(`    late ${c.sync ? 'synchronous ' : ''}${c.kind}: ${c.label}, ${c.atS ?? '?'} s into the window`)
@@ -728,7 +977,11 @@ async function main() {
   const held = calls.filter((c) => c.worst >= frameMs / 4 || c.aFrame >= 1)
   console.log(`  the browser's calls that held the thread (${Math.round(callsMade / Math.max(1, got.gaps.length))} timed a frame): ${held.length ? held.map((c) => `${c.name} ${c.worst} ms at worst, ${c.aFrame} ms a frame over ${c.n}`).join(' · ') : `none over ${r1(frameMs / 4)} ms`}`)
   for (const c of held) if (c.from) console.log(`    ${c.name}'s longest${c.what ? ` (${c.what})` : ''}: ${c.from}`)
-  if (chase) console.log(`  the chase: ${JSON.stringify({ distM: chase.distM, maxKmh: chase.maxKmh, avgKmh: chase.avgKmh, unsticks: chase.unsticks, driverMs: chase.driverMs, driverWorstMs: chase.driverWorstMs })}`)
+  // (60 frames a second with the governor taking quality away is not the picture the player chose: said beside the rate.)
+  const shedAt = got.samples.flatMap((x) => (typeof x.governor?.shed === 'number' ? [x.governor.shed] : []))
+  if (route && shedAt.length) console.log(`  quality steps the governor had shed: ${shedAt[0]} at the start, ${Math.max(...shedAt)} at most, ${shedAt.at(-1)} at the end; scale ${Math.min(...got.samples.map((x) => x.scale))} at least; slow frames cost the GPU ${r1(got.governor?.cost?.p95 ?? 0)} of ${r1(1000 / judgedTargetFps)} ms`)
+  if (route) console.log(`  the drive: ${JSON.stringify({ ...chase, track: undefined })}\n  second by second: ${chase.track.map((t) => `${t.s} s ${t.m} m ${t.kmh} km/h${t.cars === undefined ? '' : ` ${t.cars} cars`}${t.world.wanted ? ` ${t.world.wanted} wanted` : ''}`).join(' · ')}`)
+  else if (chase) console.log(`  the chase: ${JSON.stringify({ distM: chase.distM, maxKmh: chase.maxKmh, avgKmh: chase.avgKmh, unsticks: chase.unsticks, driverMs: chase.driverMs, driverWorstMs: chase.driverWorstMs })}`)
   // The looks worn in the run (living.ts `arrivals`, #958): how many from a kit made ahead (look-kit.ts), how many came
   // after their car woke, the longest `wear`, and what the street's kits held.
   if (got.arrivals?.worn?.length) {
@@ -760,6 +1013,9 @@ async function main() {
   if (ablating) {
     // In one page, one after another: the scene as it stands (again between every four parts, since the scene and
     // the GPU drift), then without a part. The governor is held where it stood so only the part changes.
+    // Re-fire during attribution. The judged window ends several seconds after
+    // the final blast, by which point most short-lived effects have cleared.
+    if (shots) await page.evaluate(startDemolition, shots)
     ablation = await page.evaluate(async ({ names, scales, burst }) => {
       const e = globalThis.engine, raf = () => new Promise((r) => requestAnimationFrame(r))
       const read = async (settleMs = 500, ms = 2200) => {
@@ -801,6 +1057,7 @@ async function main() {
       if (burst && e.burst && e.perf && rateWas !== undefined) e.perf.rate = rateWas
       return { scale: scaleWas, baseMs: bases.map(r2), parts, atScale, gpuClockMs: r2(e.gpuMs ?? 0), burst: Boolean(burst && e.burst), cpuMs: r2(cpu) }
     }, { names: ablateNames, scales: has('no-scales') ? [] : SCALES, burst: has('burst') })
+    if (shots) ablation.demolition = await page.evaluate(() => globalThis.__stopDemolition())
     const b = ablation.baseMs
     // A probe that breaks drawing must say so: what the GPU refused while parts were left out.
     const refused = (await page.evaluate(() => globalThis.__play.gpuErrors)).slice(got.gpuErrors?.length ?? 0)
@@ -812,7 +1069,7 @@ async function main() {
     for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
     console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
   }
-  const out = { profile: profileName, prefs, off: holdOff.length ? holdOff : null, offToggleMs: Number(arg('off-toggle', '0')) || null, stand, destruction: impact, seconds, seed, site: url || site.commit, device, summary, verdict, pipelines: got.pipelines, memory, huskLoad, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, recorderStalls: got.recorderStalls, gpuPassMs: got.gpuPassMs, arrivals: got.arrivals, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
+  const out = { demolition: got.demolition, profile: profileName, prefs, limit: limit || null, off: holdOff.length ? holdOff : null, offToggleMs: Number(arg('off-toggle', '0')) || null, stand, destruction: impact, seconds, seed, site: url || site.commit, device, effective: got.resolution?.effective, coreProfile: core?.profile ?? null, staleDistWarning, summary, ...faultRecord(verdict, { gpuErrors: got.gpuErrors, outsideWindow }), pipelines: got.pipelines, memory, huskLoad, huskLoadedBeforeDrive: loadedInSetup, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, recorderStalls: got.recorderStalls, gpuPassMs: got.gpuPassMs, arrivals: got.arrivals, chase, screen: onScreen ? { ...onScreen, probe: refresh, keys } : null, route: route ? { name: routeName, ...route, setup: routeSetup } : null, recorded: recordTo || null, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // What the governor was fed frame by frame, and the window's gaps, beside it: test/res-governor.mjs replays a feed
@@ -830,7 +1087,7 @@ async function main() {
   } else if (pageErrors.length) {
     console.error(`\nFAILED\n  page errors: ${pageErrors.join(' | ')}`)
     code = 1
-  } else if (huskLoad && !huskLoad.ok) {
+  } else if (huskLoad && !huskLoad.ok && !loadedInSetup) {
     console.error(`\nFAILED: the mesh car's load (${huskLoad.failures.map((x) => x.rule).join(', ')})`)
     code = 1
   } else if (!verdict.ok) {
@@ -866,6 +1123,7 @@ async function main() {
       new Promise(resolve => { deadline = setTimeout(resolve, 3000) }),
     ])
     clearTimeout(deadline)
+    screen?.stop()
     site.stop?.()
     giveQuiet?.()
     giveBack()

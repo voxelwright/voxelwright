@@ -6,12 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { test } from "node:test";
-import { build } from "../generator/build.mjs";
-import { shareCard, CARD } from "../generator/pages.mjs";
-import { cardJobs, palette, remap, indexedPng, encodeCard } from "../scripts/cards.mjs";
-import { shareProblems } from "../scripts/check.mjs";
+import { build } from "../generator/build.ts";
+import { shareCard, CARD } from "../generator/pages.ts";
+import { cardJobs, palette, remap, indexedPng, encodeCard } from "../scripts/cards.ts";
+import { shareProblems } from "../scripts/check.ts";
 
-const SITE = (await import("../site.config.mjs")).default;
+const SITE = (await import("../site.config.ts")).default;
 // the whole origin, with the home page: what `npm run cards` builds
 const WHOLE = { ...SITE, base: "/" };
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -93,6 +93,42 @@ test("pages without their own card fall back to the home card; drafts never get 
   } finally {
     s.done();
     whole.done();
+  }
+});
+
+test("a post that opens with a picture shows it on links, and needs no card", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "site-hero-"));
+  const hero = path.join(ROOT, "posts", "three-monuments", "hero.jpg");
+  const post = (slug, body, { file = hero, draft = false } = {}) => {
+    const dir = path.join(root, "posts", slug);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(file, path.join(dir, path.basename(file)));
+    fs.writeFileSync(path.join(dir, "index.md"), `---\ntitle: "${slug}"\ndate: 2026-01-02\nsummary: "A fixture."\ntags: [test]\ndraft: ${draft}\n---\n\n${body}\n`);
+  };
+  post("opens", "![Three “monuments” at night.](hero.jpg)\n\nBody.");
+  post("later", "Body.\n\n![Three monuments.](hero.jpg)");
+  post("in-a-line", "![Three monuments.](hero.jpg) and words beside it.");
+  post("drafted", "![Three monuments.](hero.jpg)\n\nBody.", { draft: true });
+  const small = path.join(root, "small.png");
+  fs.writeFileSync(small, indexedPng(new Uint8Array(8), 4, 2, [[0, 0, 0]]));
+  post("small", "![A dot.](small.png)\n\nBody.", { file: small });
+  const out = path.join(root, "out");
+  try {
+    const { pages, site } = await build({ outDir: out, postsDir: path.join(root, "posts"), site: SITE, drafts: true });
+    const html = (slug) => fs.readFileSync(path.join(out, "blog", slug, "index.html"), "utf8");
+    const image = (slug) => /property="og:image" content="([^"]*)"/.exec(html(slug))[1];
+    assert.equal(image("opens"), `${site.origin}/blog/opens/hero.jpg`);
+    assert.match(html("opens"), /og:image:type" content="image\/jpeg"/);
+    assert.match(html("opens"), /og:image:alt" content="Three “monuments” at night\."/);
+    // the size stated is the file's own, and the check reads it
+    assert.deepEqual(shareProblems("/blog/opens/", html("opens"), site, out), []);
+    assert.match(shareProblems("/blog/opens/", html("opens").replace(/(og:image:width" content=")\d+/, "$11"), site, out)[0], /but the page says 1×/);
+    assert.equal(image("drafted"), `${site.origin}/blog/og/home.png`);
+    for (const slug of ["later", "in-a-line", "small"]) assert.equal(image(slug), `${site.origin}/blog/og/blog/${slug}.png`);
+    const files = cardJobs(pages, site).map((job) => job.file);
+    assert.ok(files.includes("blog/later.png") && !files.includes("blog/opens.png"));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 

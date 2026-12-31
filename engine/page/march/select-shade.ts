@@ -2,7 +2,8 @@
 // from today's settings, or claim that it was the variant the frame asked for.
 import type { MarchState } from './state.ts'
 import { lightsNow } from './globals.ts'
-import { type CompiledShade, type ShadeVariant, requireShade, shadeKeyOf, visKeyOf, warmVariant, warmVis } from './pipelines.ts'
+import { takesUpgrades } from '../pipeline-registry.ts'
+import { type CompiledShade, type ShadeVariant, isTransientClassVariant, requireShade, shadeCanWait, shadeKeyOf, visKeyOf, warmClassPipelines, warmVariant, warmVis } from './pipelines.ts'
 
 function sameSurface(a: ShadeVariant, b: ShadeVariant) {
   return a.useFastShade === b.useFastShade && a.useAutotile === b.useAutotile
@@ -18,6 +19,8 @@ function cachedFallback(st: MarchState, request: ShadeVariant, glass: boolean) {
     let match = request.foggy ? cached(clear) : undefined
     if (!match && clear.occ) match = cached({ ...clear, occ: false })
     if (!match && (clear.useGi || clear.useRestir)) match = cached({ ...clear, useGi: false, useRestir: false })
+    // The one night variant the loader waits for (`shadeCanWait`).
+    if (!match && clear.occ) match = cached({ ...clear, occ: false, useGi: false, useRestir: false })
     if (!match && daytimeLight) match = cached({ ...clear, night: false, occ: false, useCluster: false, useClusterGobo: false, useRestir: false })
     if (match) return match
   }
@@ -52,7 +55,7 @@ function recordColdDraw(st: MarchState, pipeline: GPURenderPipeline) {
 /** Without sun maps every shadow is traced, so a variant without the ray would light everything (#1880). */
 const castsShadows = (st: MarchState, s: ShadeVariant) => st.maps || s.traceSun
 
-export function selectShade(st: MarchState, request: ShadeVariant, compute: boolean, far: boolean, defer: boolean, waitingForSplit: boolean): CompiledShade {
+export function selectShade(st: MarchState, request: ShadeVariant, compute: boolean, far: boolean, defer: boolean, waitingForSplit: boolean, allowTiledWarm = true): CompiledShade {
   // Exact attachment layouts. Neither draw changes the last interactive frame.
   if (request.readback || request.isUnder) return requireShade(st, request)
 
@@ -76,19 +79,29 @@ export function selectShade(st: MarchState, request: ShadeVariant, compute: bool
   }
   // No compatible boot/previous frame (e.g. a different target format, or the maps just turned off).
   selected ??= requireShade(st, request.mirrors && !glass ? { ...request, mirrors: false, useSplitRefl: false } : request)
+  const intermediate = request.mirrors && (st.gtaoGrowing || st.reflLoading) && !request.night && !request.foggy
+    && ((st.gtaoWanted && !request.useGtao) || (st.splitReflOn && !request.useSplitRefl))
   if (selected.key !== key) {
     // A live material edit can precede warmSecondary. Only warm the edited
     // boot path here, leaving speculative lighting and visibility deferred.
     const boot = request.mirrors ? st.initMirrors : st.initPlain
     if (!defer || (boot && !request.night && !request.foggy && !sameSurface(boot, request))) {
       if (!defer && request.mirrors && !glass) warmVis(st, true, far, false)
-      const intermediate = request.mirrors && (st.gtaoGrowing || st.reflLoading) && !request.night && !request.foggy
-        && ((st.gtaoWanted && !request.useGtao) || (st.splitReflOn && !request.useSplitRefl))
       if (!intermediate && !waitingForSplit) {
-        warmVariant(st, request)
+        // A hidden frame behind the loader asks too. What it draws meanwhile must be lit by the same sky to stand in: by night
+        // with the lamps, so the loader waits for the variant that has them, and no longer for the rest (#2591).
+        const lit = selected.night === request.night || st.day > 0.5
+        const lamps = { ...request, foggy: false, useGi: false, useRestir: false }
+        const lampsFirst = !lit && shadeCanWait(st, request) && !shadeCanWait(st, lamps)
+        if (lampsFirst) warmVariant(st, lamps)
+        warmVariant(st, request, shadeCanWait(st, request) && selected.foggy === request.foggy && (lit || lampsFirst))
         if (request.mirrors && request.foggy) warmVariant(st, { ...request, foggy: false })
       }
     }
+  }
+  const waitingForLighting = isTransientClassVariant(st, request)
+  if (allowTiledWarm && !defer && !waitingForSplit && !intermediate && !waitingForLighting && takesUpgrades(st.device)) {
+    warmClassPipelines(st, request, true)
   }
   recordColdDraw(st, selected.pipeline)
   st.requestedShadeKey = key

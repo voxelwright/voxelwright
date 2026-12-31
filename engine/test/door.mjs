@@ -1,6 +1,6 @@
-// A dedicated server strangers join (#526): `server.mjs` keeps a released world and opens its door (door.mjs) with the
+// A dedicated server strangers join (#526): `server.ts` keeps a released world and opens its door (door.ts) with the
 // real master server (master/, built here if it is not); pages served by a plain host of files on another port (the
-// static realm, `node sf/build.mjs`) join it through the master and data channels, as strangers to the world's server.
+// static realm, `node sf/build.ts`) join it through the master and data channels, as strangers to the world's server.
 //
 //   node test/door.mjs [--release dist-sf] [--ports 6000]
 //
@@ -12,7 +12,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, chrome, here, still } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { PROTO, fingerprintOf, signed } from '../page/wire.ts'
 
 const failures = []
@@ -35,9 +35,9 @@ stops.push(() => master.kill('SIGINT'))
 for (let i = 0; ; i++) { try { await fetch(MASTER); break } catch { if (i > 100) { console.error('the master did not start'); finish(1) } await wait(100) } }
 
 // ── The dedicated server ──
-/** Starts server.mjs and answers its lobby's id and code once the master has listed it, with how to stop it. */
+/** Starts server.ts and answers its lobby's id and code once the master has listed it, with how to stop it. */
 async function dedicated(more = []) {
-  const p = spawn('node', ['server.mjs', '--world', file, '--release', folder, '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--about', 'a check', '--most', '2', '--admin-password-file', adminFile, '--ice-ports', `${port(4)}-${port(9)}`, ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
+  const p = spawn('node', ['server.ts', '--world', file, '--release', folder, '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--about', 'a check', '--most', '2', '--admin-password-file', adminFile, '--ice-ports', `${port(4)}-${port(9)}`, ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
   const said = []
   p.stderr.on('data', (d) => { const t = String(d); if (!/ExperimentalWarning|trace-warnings/.test(t)) process.stderr.write(`  server: ${t}`) })
   const lobby = await new Promise((done, no) => {
@@ -50,7 +50,7 @@ let server = await dedicated()
 stops.push(() => server.process.kill('SIGKILL'))
 const site = await plain(folder, '127.0.0.1', port(3))
 stops.push(() => site.stop())
-check(!!server.id && !!server.code, `server.mjs keeps the world and is listed with the master as lobby ${server.id}`)
+check(!!server.id && !!server.code, `server.ts keeps the world and is listed with the master as lobby ${server.id}`)
 const json = async (path) => { const r = await fetch(`${WORLD}${path}`); if (!r.ok) throw new Error(`${path}: ${r.status} ${await r.text()}`); return r.json() }
 const ground = await json('/world/ground')
 const arrive = ground.arrive.at.map(Math.round)
@@ -316,7 +316,7 @@ try {
   const unsigned = await wire('Dove', { hello: { sig: Buffer.alloc(64).toString('base64') } })
   // Cleo's key is no secret (every server she joins sees it); without her private key nobody can be her.
   const asCleo = await wire('Dove', { hello: { key: cleoKeys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') } })
-  check(/protocol 1/.test(proto.why) && /release/.test(pinned.why) && /signed/.test(unsigned.why) && /signed/.test(asCleo.why), `a hello of another protocol or release, unsigned, or with another's key is refused ("${proto.why}"; "${pinned.why}"; "${unsigned.why}"; "${asCleo.why}")`)
+  check(/about to update/.test(proto.why) && /release/.test(pinned.why) && /signed/.test(unsigned.why) && /signed/.test(asCleo.why), `a hello of another protocol or release, unsigned, or with another's key is refused ("${proto.why}"; "${pinned.why}"; "${unsigned.why}"; "${asCleo.why}")`)
   const alike = await wire('Ada\u200b')
   check(alike.name === 'Ada (2)', `a name that only looks like Ada's is told apart (${JSON.stringify(alike.name)})`)
   alike.close?.()

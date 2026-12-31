@@ -3,7 +3,7 @@
 //   - orphan: `run` gave up on a daemon after 90 s and left it waiting for a turn, which it then held idle;
 //   - second daemon: a `run` started while a daemon still waited for its turn started another;
 //   - retired bake requests fail locally, even with a running daemon.
-// WORKBENCH_UNDER_TEST runs it against another copy of sf/workbench.mjs (to see it fail on the old one).
+// WORKBENCH_UNDER_TEST runs it against another copy of sf/workbench.ts (to see it fail on the old one).
 //
 //   node test/workbench-daemon.mjs
 import { spawn } from 'node:child_process'
@@ -14,7 +14,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
-const WB = resolve(process.env.WORKBENCH_UNDER_TEST ?? join(ENGINE, 'sf', 'workbench.mjs'))
+const WB = resolve(process.env.WORKBENCH_UNDER_TEST ?? join(ENGINE, 'sf', 'workbench.ts'))
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -104,7 +104,7 @@ try {
       const fake = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' })
       fake.unref()
       const state = join(dir, 'daemon.json')
-      // Its own modules (sf/*.mjs) are older than it; only when it began loading differs.
+      // Its own modules (those of sf/) are older than it; only when it began loading differs.
       writeFileSync(state, JSON.stringify({ version: 2, pid: fake.pid, serverPid: fake.pid, serverUrl, worktreeRoot: resolve(ENGINE, '..'), daemonSourceMtime: Date.now() + 1e9, startedMs }))
       const before = asked
       const r = run([...args, '--state', state])

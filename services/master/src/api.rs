@@ -18,6 +18,7 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use crate::config::secs;
+use crate::phrase;
 use crate::state::{Kind, Record, Refused, Reply, Shared, ToHost, unix_now};
 use crate::text::{self, SdpError};
 
@@ -62,13 +63,18 @@ impl From<Refused> for ApiError {
 /// header must be there (rightmost value of its last instance); without it the
 /// header is ignored, whatever a caller writes.
 pub fn caller(st: &Shared, headers: &HeaderMap, peer: SocketAddr) -> Result<IpAddr, ApiError> {
+    caller_ip(st, headers, peer).map(text::addr_key)
+}
+
+/// The caller's address itself, for what is said back about it.
+pub fn caller_ip(st: &Shared, headers: &HeaderMap, peer: SocketAddr) -> Result<IpAddr, ApiError> {
     let Some(name) = st
         .cfg
         .behind_proxy
         .as_ref()
         .filter(|_| st.cfg.trusts_proxy(peer.ip()))
     else {
-        return Ok(text::addr_key(peer.ip()));
+        return Ok(peer.ip());
     };
     let ip = headers
         .get_all(name.as_str())
@@ -77,7 +83,7 @@ pub fn caller(st: &Shared, headers: &HeaderMap, peer: SocketAddr) -> Result<IpAd
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.rsplit(',').next())
         .and_then(|v| v.trim().parse::<IpAddr>().ok());
-    ip.map(text::addr_key).ok_or_else(|| {
+    ip.ok_or_else(|| {
         ApiError::new(
             StatusCode::BAD_REQUEST,
             format!("no caller address in {name}"),
@@ -128,16 +134,24 @@ pub async fn root(
     })))
 }
 
+/// The STUN servers for a connection. `?host=page` asks for one to a game that a page hosts, from either end.
 pub async fn ice(
     State(st): State<Shared>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    RawQuery(query): RawQuery,
 ) -> Result<Json<Value>, ApiError> {
     st.charge(caller(&st, &headers, peer)?, Kind::Lookup)?;
-    let servers: Vec<Value> = if st.cfg.stun.is_empty() {
+    let page = query.is_some_and(|q| q.split('&').any(|kv| kv == "host=page"));
+    let urls = if page && !st.cfg.page_ice.is_empty() {
+        &st.cfg.page_ice
+    } else {
+        &st.cfg.stun
+    };
+    let servers: Vec<Value> = if urls.is_empty() {
         vec![]
     } else {
-        vec![json!({ "urls": st.cfg.stun })]
+        vec![json!({ "urls": urls })]
     };
     Ok(Json(json!({ "iceServers": servers })))
 }
@@ -188,6 +202,8 @@ pub async fn lobbies(
     struct Page<'a> {
         lobbies: Vec<&'a Record>,
         next: Option<&'a str>,
+        /// Whether whoever can ask for this list may put a server on it (--hosts-listen says no).
+        hosting: bool,
     }
     let g = st.lock();
     let from = match &after {
@@ -206,9 +222,26 @@ pub async fn lobbies(
     } else {
         None
     };
-    let bytes = serde_json::to_vec(&Page { lobbies, next }).expect("a page serializes");
+    let bytes = serde_json::to_vec(&Page {
+        lobbies,
+        next,
+        hosting: st.cfg.hosts_listen.is_none(),
+    })
+    .expect("a page serializes");
     drop(g);
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+}
+
+/// What a request's path names, as it is looked up. Five words name something only where pages may host.
+fn asked(st: &Shared, said: &str) -> Result<String, ApiError> {
+    text::key(said)
+        .or_else(|| {
+            st.cfg
+                .pages_host()
+                .then(|| phrase::page_shape(said))
+                .flatten()
+        })
+        .ok_or_else(ApiError::gone)
 }
 
 pub async fn lobby(
@@ -219,10 +252,10 @@ pub async fn lobby(
 ) -> Result<Json<Value>, ApiError> {
     let addr = caller(&st, &headers, peer)?;
     st.charge(addr, Kind::Lookup)?;
-    let key = text::key(&key).ok_or_else(ApiError::gone)?;
-    let g = st.lock();
-    let id = g.find(&key).ok_or_else(ApiError::gone)?;
-    Ok(Json(json!(g.lobbies[id].rec)))
+    let key = asked(&st, &key)?;
+    let mut g = st.lock();
+    let id = g.seek(&st.cfg, addr, &key)?.ok_or_else(ApiError::gone)?;
+    Ok(Json(json!(g.lobbies[&id].rec)))
 }
 
 #[derive(Deserialize)]
@@ -268,12 +301,12 @@ pub async fn join(
             return Err(ApiError::new(StatusCode::BAD_REQUEST, "that is not an SDP"));
         }
     }
-    let key = text::key(&key).ok_or_else(ApiError::gone)?;
+    let key = asked(&st, &key)?;
     let (rx, waiting) = {
         let mut g = st.lock();
-        let id = g.find(&key).ok_or_else(ApiError::gone)?.to_string();
+        let id = g.seek(&st.cfg, addr, &key)?.ok_or_else(ApiError::gone)?;
         let l = g.lobbies.get_mut(&id).ok_or_else(ApiError::gone)?;
-        if l.pending.len() >= st.cfg.max_pending_joins {
+        if l.pending.len() >= st.cfg.max_pending_joins || !l.take_offer(&st.cfg, Instant::now()) {
             return Err(ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the host is busy; try again",
@@ -338,7 +371,7 @@ pub async fn take_off(
     Path(key): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     operator(&st, &headers, peer)?;
-    let key = text::key(&key).ok_or_else(ApiError::gone)?;
+    let key = asked(&st, &key)?;
     let mut g = st.lock();
     let id = g.find_any(&key).ok_or_else(ApiError::gone)?;
     g.remove(&id);
@@ -365,7 +398,7 @@ pub async fn ban(
     let mut g = st.lock();
     let target = match (&ban.lobby, ban.addr) {
         (Some(k), None) => {
-            let key = text::key(k).ok_or_else(ApiError::gone)?;
+            let key = asked(&st, k)?;
             let id = g.find_any(&key).ok_or_else(ApiError::gone)?;
             g.lobbies[&id].addr
         }

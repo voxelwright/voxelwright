@@ -1,5 +1,21 @@
-// Installed game controls. Serialize requests so a late grant after pause cannot release a newer lock.
+import { FREE, OWN, YIELDED } from './keys.ts'
+import { MASTER, phraseAt } from './local.ts'
+// Installed & fullscreen game controls. Serialize requests so a late grant after pause cannot release a newer lock.
 type Lock = { lock(): Promise<void>; unlock(): void }
+
+/**
+ * Physical keys locked via the W3C Keyboard Lock API while playing in an installed PWA or JS-initiated fullscreen
+ * session, so browser-reserved shortcuts like Ctrl+W, Ctrl+T, Ctrl+N, Ctrl+R, Ctrl+Tab, and Ctrl+1..9 reach the game
+ * instead of closing/switching tabs. Excludes `KeyI` so DevTools (`Ctrl+Shift+I`) remains reachable.
+ */
+export const PLAY_LOCK_KEYS: readonly string[] = [
+  'Escape',
+  'Tab',
+  ...Object.keys(OWN),
+  ...Object.keys(YIELDED).filter((code) => code !== 'KeyI'),
+  ...FREE,
+  'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9',
+]
 export function playLock(api?: Lock) {
   let wanted = false, pending = false, held = false
   async function sync() {
@@ -22,19 +38,20 @@ export function playLock(api?: Lock) {
 }
 
 export function playControls(installed: boolean, mobile: boolean) {
-  if (!installed) return { update() {}, dispose() {} }
-  const keyboard = (navigator as Navigator & { keyboard?: { lock(keys: string[]): Promise<void>; unlock(): void } }).keyboard
-  const orientation = screen.orientation as ScreenOrientation & { lock?(mode: string): Promise<void> }
+  if (typeof document === 'undefined' || typeof window === 'undefined') return { update() {}, dispose() {} }
+  const keyboard = (navigator as Navigator & { keyboard?: { lock(keys: readonly string[]): Promise<void>; unlock(): void } }).keyboard
+  const orientation = (typeof screen !== 'undefined' ? screen.orientation : undefined) as (ScreenOrientation & { lock?(mode: string): Promise<void> }) | undefined
   const keys = playLock(!mobile && keyboard?.lock ? {
-    lock: () => keyboard.lock(['Escape', 'Tab']), unlock: () => keyboard.unlock(),
+    lock: () => keyboard.lock(PLAY_LOCK_KEYS), unlock: () => keyboard.unlock(),
   } : undefined)
-  const landscape = playLock(mobile && orientation?.lock ? {
+  const landscape = playLock(installed && mobile && orientation?.lock ? {
     lock: () => orientation.lock!('landscape'), unlock: () => orientation.unlock(),
   } : undefined)
   let playing = false, driving = false, away = false
   const sync = () => {
     const active = playing && !away && !document.hidden
-    keys(active)
+    // Keyboard Lock captures browser-reserved Ctrl shortcuts (Ctrl+W/T/N/R/Tab) in installed PWAs and any fullscreen tab.
+    keys(active && (installed || Boolean(document.fullscreenElement)))
     landscape(active && driving)
   }
   const hide = () => { away = true; sync() }
@@ -83,7 +100,10 @@ export function gameLaunches(open: (link: NonNullable<ReturnType<typeof gameLink
     first = false
     if (!targetURL || duplicate) return
     const url = new URL(targetURL, initial)
-    if (url.origin !== initial.origin || url.pathname !== initial.pathname) return
+    if (url.origin !== initial.origin) return
+    // A friend's link opened from outside while the game is up (#2386): the page goes there, and joins.
+    if (MASTER && phraseAt(url.pathname) && url.pathname !== initial.pathname) return location.assign(url)
+    if (url.pathname !== initial.pathname) return
     const next = gameLink(url.searchParams)
     if (!next) return
     if (next.kind === 'lobby') {

@@ -2,10 +2,10 @@
 //!
 //! Provides:
 //! 1. **Exact 3D Amanatides-Woo DDA Line-of-Sight** (`has_los`, `los_hit`) treating air (`0`),
-//!    water (`5`), and glass (`11`) as transparent (`kind & 15`), matching `engine/rules/sight.mjs`.
+//!    water (`5`), and glass (`11`) as transparent (`kind & 15`), matching `engine/rules/sight.ts`.
 //! 2. **Acoustic Voxel-Wall Attenuation** (`acoustic_attenuation`) combining inverse-distance
 //!    falloff `(1 - d/R)^1.5` with per-material exponential absorption `exp(-sum(att * seg_len))`,
-//!    matching `engine/rules/stimulus.mjs`.
+//!    matching `engine/rules/stimulus.ts`.
 //! 3. **Batch Spatial Vision** (`VisionBatch`) over a contiguous `256`-agent SoA linear-memory
 //!    buffer (`x, y, z, yaw, lod_ring, flags`), with zero-allocation uniform XZ spatial hashing,
 //!    FOV cone (`WIDE = -0.2`, `NOTICED = 25` cells), Ring 1/2/3 LOD filtering, and eye-to-head
@@ -20,15 +20,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 
-/// Eye height above an actor's feet in fine cells (1.6 m, matching `sight.mjs`).
+/// Eye height above an actor's feet in fine cells (1.6 m, matching `sight.ts`).
 pub const EYES: f32 = 16.0;
-/// Head target height above an actor's feet in fine cells (1.6 m, matching `sight.mjs`).
+/// Head target height above an actor's feet in fine cells (1.6 m, matching `sight.ts`).
 pub const HEAD: f32 = 16.0;
-/// Chest target height above an actor's feet in fine cells (1.1 m, matching `sight.mjs`).
+/// Chest target height above an actor's feet in fine cells (1.1 m, matching `sight.ts`).
 pub const CHEST: f32 = 11.0;
-/// Default sight range in fine cells (60 m, matching `sight.mjs`).
+/// Default sight range in fine cells (60 m, matching `sight.ts`).
 pub const SIGHT_RANGE: f32 = 600.0;
-/// Cosine of half the horizontal field-of-view angle (`-0.2`, matching `sight.mjs`).
+/// Cosine of half the horizontal field-of-view angle (`-0.2`, matching `sight.ts`).
 pub const WIDE: f32 = -0.2;
 /// Proximity radius within which another body is noticed regardless of facing yaw (`25` cells = 2.5 m).
 pub const NOTICED: f32 = 25.0;
@@ -57,7 +57,7 @@ pub const VISION_FLAG_IGNORE_ACTORS: u32 = 1 << 2;
 /// Slot is inactive (neither observes nor can be observed).
 pub const VISION_FLAG_INACTIVE: u32 = 1 << 3;
 
-/// Early-exit threshold for cumulative acoustic absorption (`exp(-5.5) < 0.0041`, matching `stimulus.mjs`).
+/// Early-exit threshold for cumulative acoustic absorption (`exp(-5.5) < 0.0041`, matching `stimulus.ts`).
 const MAX_ABSORPTION: f32 = 5.5;
 /// Maximum DDA voxel steps along a single ray (guards against extreme/degenerate inputs).
 const MAX_DDA_STEPS: i32 = 8192;
@@ -67,7 +67,7 @@ const HASH_BUCKETS: usize = 512;
 const HASH_MASK: usize = HASH_BUCKETS - 1;
 
 /// Per-cell (10 cm) acoustic absorption by engine material id (`kind & 15`),
-/// matching `MATERIAL_ATTENUATION` in `engine/rules/stimulus.mjs`.
+/// matching `MATERIAL_ATTENUATION` in `engine/rules/stimulus.ts`.
 pub const MATERIAL_ATTENUATION: [f32; 16] = [
     0.00, // 0: air
     0.18, // 1: earth
@@ -96,6 +96,21 @@ pub trait VoxelQuery {
     fn is_solid_fast(&mut self, x: i32, y: i32, z: i32) -> bool {
         self.voxel_kind(x, y, z) != 0
     }
+    /// Returns the full `Kind` of fine cell `(x, y, z)` (`0` for air) in a single query.
+    #[inline]
+    fn voxel_kind_fast(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        if self.is_solid_fast(x, y, z) {
+            self.voxel_kind(x, y, z)
+        } else {
+            0
+        }
+    }
+    /// Returns the full `Kind` of fine cell `(x, y, z)` (`0` for air) for distant (> 20 m) rays,
+    /// avoiding synchronous unbuilt-house construction on the page thread (#2855).
+    #[inline]
+    fn voxel_kind_distant(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        self.voxel_kind_fast(x, y, z)
+    }
     /// Returns the full `Kind` of fine cell `(x, y, z)` (`0` for air).
     fn voxel_kind(&mut self, x: i32, y: i32, z: i32) -> Kind;
     /// Transient occupied cell of a landed body, for cover probes against live rubble.
@@ -116,6 +131,16 @@ impl VoxelQuery for Ground {
     }
 
     #[inline]
+    fn voxel_kind_fast(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        Ground::kind_no_alloc(self, x, y, z)
+    }
+
+    #[inline]
+    fn voxel_kind_distant(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        Ground::kind_no_alloc_distant(self, x, y, z)
+    }
+
+    #[inline]
     fn voxel_kind(&mut self, x: i32, y: i32, z: i32) -> Kind {
         Ground::kind_no_alloc(self, x, y, z)
     }
@@ -127,7 +152,7 @@ impl VoxelQuery for Ground {
 }
 
 /// Returns whether a cell kind is visually transparent (air `0`, water `5`, or glass `11`),
-/// matching `clear()` in `engine/rules/sight.mjs`.
+/// matching `clear()` in `engine/rules/sight.ts`.
 #[inline]
 pub const fn is_visually_clear(k: Kind) -> bool {
     let m = (k & 15) as u8;
@@ -261,7 +286,7 @@ pub fn has_los<W: VoxelQuery>(world: &mut W, a: [f32; 3], b: [f32; 3]) -> bool {
 
 /// Computes remaining acoustic salience (`0.0..=1.0`) from `a` to `b` given `max_radius` (cells),
 /// combining distance falloff `(1 - d/max_radius)^1.5` with exact per-material voxel absorption
-/// `exp(-sum(attenuation * seg_len))` matching `engine/rules/stimulus.mjs`.
+/// `exp(-sum(attenuation * seg_len))` matching `engine/rules/stimulus.ts`.
 pub fn acoustic_attenuation<W: VoxelQuery>(
     world: &mut W,
     a: [f32; 3],
@@ -1025,7 +1050,7 @@ impl VisionBatch {
             let bz = (z * inv_cell).floor() as i32;
             self.agent_bx[i] = bx;
             self.agent_bz[i] = bz;
-            // Forward vector matches `sight.mjs`: `(sin(yaw), 0, -cos(yaw))`.
+            // Forward vector matches `sight.ts`: `(sin(yaw), 0, -cos(yaw))`.
             self.fwd_x[i] = yaw.sin();
             self.fwd_z[i] = -yaw.cos();
             self.flags_u32[i] = flg;

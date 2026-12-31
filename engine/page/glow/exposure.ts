@@ -8,7 +8,7 @@ import { createComputePipelineAsync } from '../pipeline-registry.ts'
 export const ADAPT = query?.get('adapt') !== '0'
 
 /** Base scene exposure before display mapping: keeps midday asphalt/shadows deep while holding sunlit whites & clouds crisp. */
-export const DAY_EXPOSURE = 1.08
+export const DAY_EXPOSURE = 1.0
 
 export const NIGHT_EXPOSURE = 0.65
 
@@ -142,7 +142,7 @@ fn cs_hist_reduce(@builtin(local_invocation_index) lid: u32) {
 }
 `
 
-export const UNIFORM_BYTES = 96
+export const UNIFORM_BYTES = 112
 
 export const EXPOSURE_OFFSET = 60
 
@@ -220,7 +220,7 @@ export async function createExposureAndBloom(gs: GlowState): Promise<void> {
     usage: GPUTextureUsage.STORAGE_BINDING,
   }))
   gs.spdScratchViews = gs.spdScratchTexs.map((t) => t.createView())
-  gs.scratch = new Float32Array(24)
+  gs.scratch = new Float32Array(UNIFORM_BYTES / 4)
   gs.qActiveScratch = [1, 1]
   gs.motionWorkSizeScratch = [1, 1]
   gs.motionWorkAllocScratch = [1, 1]

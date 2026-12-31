@@ -1,4 +1,4 @@
-// Issue #334 item 2: `world.mjs` passes `core` as a getter to `blows(...)` and re-registers ghosts on hot swap.
+// Issue #334 item 2: `world.ts` passes `core` as a getter to `blows(...)` and re-registers ghosts on hot swap.
 // Verifies that a throw/collision after a core hot swap reaches the new core and fires `struck`.
 //
 //   node engine/test/blows-swap.mjs
@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 
 const corePath = fileURLToPath(new URL('../page/core.wasm', import.meta.url))
-const worldUrl = new URL('../world.mjs', import.meta.url)
+const worldUrl = new URL('../world.ts', import.meta.url)
 
 const failures = []
 const check = (ok, what) => {
@@ -128,11 +128,24 @@ try {
   await ask({ seat: { op: 'say', by: 'target', text: 'hazard' } })
   const hazard = await until('rule damage', () => messages.find((m) => m.blow?.by === 'cannon-target' && m.blow.hit?.damage.kind === 'hazard'))
   check(hazard?.blow.hit.damage.speed >= 300 && hazard.blow.hit.from.x === 705, `a rule projectile reaches the intended page as a hazard (${JSON.stringify(hazard ?? null)})`)
-  w.postMessage({ here: { by: 'cannon-player', name: 'Shooter', at: [662, shotAt[1], shotAt[2]], yaw: 0 } })
-  await ask({ ask: { by: 'cannon-player', ball: { from: [674, shotAt[1] - 9, shotAt[2]], speed: [430, 0, 0], radius: 2, kind: 12 | (5 << 8) } } })
+  const cannon = () => {
+    w.postMessage({ here: { by: 'cannon-player', name: 'Shooter', at: [662, shotAt[1], shotAt[2]], yaw: 0 } })
+    return ask({ ask: { by: 'cannon-player', ball: { from: [674, shotAt[1] - 9, shotAt[2]], speed: [430, 0, 0], radius: 2, kind: 12 | (5 << 8) } } })
+  }
+  // (Nothing of another player's reaches someone in their first five seconds: rules/passive.ts `FRESH`.)
+  // (The rule's ball has pushed them by then, and lies still.)
+  await wait(1500)
+  const before = messages.length
+  await cannon()
+  for (let i = 0; i < 11; i++) { await wait(500); w.postMessage({ here: { by: 'cannon-target', name: 'Target', at: shotAt, yaw: 0 } }) }
+  check(!messages.some((m) => m.blow?.by === 'cannon-target' && m.blow.hit?.damage.kind === 'weapon'), 'the cannon does not reach someone who has only just come')
+  const shoved = () => messages.slice(before).filter((m) => m.blow?.by === 'cannon-target' && m.blow.push).map((m) => m.blow.push)
+  check(shoved().length === 0, `nor does it push them (${JSON.stringify(shoved().slice(0, 3))})`)
+  await cannon()
   const shot = await until('cannon damage', () => messages.find((m) => m.blow?.by === 'cannon-target' && m.blow.hit?.damage.kind === 'weapon'))
   check(shot?.blow.hit.damage.speed >= 300 && shot.blow.hit.from.z === shotAt[2],
     `the cannon contacts the target as a weapon (${JSON.stringify(shot ?? null)})`)
+  check(shoved().length > 0, 'and it pushes them, once they are not new any more')
   const loose = await until('existing loose strike event', () => said.find((text) => text === 'struck Target by loose'))
   check(!!loose, 'rules still see a cannon impact as a loose strike')
   check(!messages.some((m) => m.blow?.by === 'cannon-player' && m.blow.hit?.damage.kind === 'weapon'), 'the cannon does not damage its shooter')
@@ -183,7 +196,7 @@ try {
   const heldB = messages.find((m) => m.echo?.thing?.id === 'thing-b')
   check(!!refusedHold && !heldB, `pickup refused when currently held thing cannot be put down (refused=${JSON.stringify(refusedHold?.refused ?? null)})`)
 
-  // 7. #398 item 1 (world.mjs half): An ask that throws while applying does NOT emit an echo before failing.
+  // 7. #398 item 1 (world.ts half): An ask that throws while applying does NOT emit an echo before failing.
   const w2 = new Worker(worldUrl, { workerData: { core: corePath } })
   const echoes2 = []
   await new Promise((res) => {

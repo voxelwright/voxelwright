@@ -6,11 +6,11 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { arg, here, shotBuffer, start, still } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const dist = arg('dist', '') || join('/tmp', 'vw-hitch-fixes-page-dist')
 if (!arg('dist', '') || !existsSync(join(dist, 'index.html'))) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--fast', '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--fast', '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 

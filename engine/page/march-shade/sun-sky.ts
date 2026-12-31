@@ -1,23 +1,111 @@
 // The shade pass WGSL, split from march-shade.ts (#1603). `shadeCode` joins the chunks back into one module.
 import { localLightsEval } from '../lights.ts'
-import { NIGHT_SURFACE_WGSL } from '../march-shade-wgsl.ts'
+import { NIGHT_SURFACE_WGSL, SKY_BASE_PHYS_WGSL } from '../march-shade-wgsl.ts'
 import { WET_LAMP_WGSL } from '../lamp-reflections.ts'
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from '../march-trace/common.ts'
 import type { ShadeCodeDeps } from '../march-shade.ts'
 
+/**
+ * Pure CPU mirror of `canopyLeafDapple`'s wind-synced two-octave leaf-gap pattern in `shadeSunSkyWgsl` (#2647).
+ * Uses the exact same period-128 integer lattice hash, 2*PI/512 toroidal wind wave frequencies, 40 cm + 18 cm
+ * rotated octaves, smoothstep(0.56, 0.86, gap), and distance/height/overcast/penumbra fades.
+ */
+export function evalCanopyDapplePattern(
+  uCells: number,
+  vCells: number,
+  windTime: number,
+  opts: {
+    readonly windDirU?: number
+    readonly windDirV?: number
+    readonly windSpeedMs?: number
+    readonly windGust?: number
+    readonly burstEnergy?: number
+    readonly sunVis?: number
+    readonly hitT?: number
+    readonly sunBlock?: number
+    readonly overcast?: number
+  } = {},
+): { readonly gap: number; readonly fleck: number; readonly sunVis: number } {
+  const hash128 = (ix: number, iy: number): number => {
+    const wx = ix & 127
+    const wy = iy & 127
+    let h = (Math.imul(wx, 73856093) ^ Math.imul(wy, 83492791)) >>> 0
+    h = Math.imul(h ^ (h >>> 13), 0x5bd1e995) >>> 0
+    return ((h ^ (h >>> 15)) >>> 8) / 16777216
+  }
+  const noise128 = (px: number, py: number): number => {
+    const ix = Math.floor(px)
+    const iy = Math.floor(py)
+    const fx = px - ix
+    const fy = py - iy
+    const ux = fx * fx * (3 - 2 * fx)
+    const uy = fy * fy * (3 - 2 * fy)
+    const a = hash128(ix, iy)
+    const b = hash128(ix + 1, iy)
+    const c = hash128(ix, iy + 1)
+    const d = hash128(ix + 1, iy + 1)
+    const ab = a + (b - a) * ux
+    const cd = c + (d - c) * ux
+    return ab + (cd - ab) * uy
+  }
+  const clamp = (x: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, x))
+  const smoothstep = (e0: number, e1: number, x: number): number => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1)
+    return t * t * (3 - 2 * t)
+  }
+  const windSpd = clamp(
+    0.25 + (opts.windSpeedMs ?? 3.5) * 0.1 + (opts.windGust ?? 0.3) * 0.28 + (opts.burstEnergy ?? 0) * 0.4,
+    0.2,
+    1.5,
+  )
+  const waveA = Math.sin(windTime * 1.35 + uCells * 0.08590292 + vCells * 0.07363108)
+  const waveB = Math.cos(windTime * 1.92 - uCells * 0.06135923 + vCells * 0.09817477)
+  const wU = opts.windDirU ?? 0.84
+  const wV = opts.windDirV ?? 0.54
+  const wLen2 = wU * wU + wV * wV
+  const invLen = wLen2 > 0.04 ? 1 / Math.sqrt(wLen2) : 0
+  const swayDirU = wLen2 > 0.04 ? wU * invLen : 0.84
+  const swayDirV = wLen2 > 0.04 ? wV * invLen : 0.54
+  const uWind = uCells + swayDirU * (waveA * 0.95 * windSpd) - swayDirV * (waveB * 0.45 * windSpd)
+  const vWind = vCells + swayDirV * (waveA * 0.95 * windSpd) + swayDirU * (waveB * 0.45 * windSpd)
+  const nCoarse = noise128(uWind * 0.25, vWind * 0.25)
+  const nFine = noise128(uWind * 0.5 + vWind * 0.25 + 17.3, -uWind * 0.25 + vWind * 0.5 + 9.1)
+  const gap = clamp(((nCoarse * 0.62 + nFine * 0.38) - 0.5) * 1.18 + 0.5, 0, 1)
+  const fleck = smoothstep(0.56, 0.86, gap)
+  const sunVisIn = opts.sunVis ?? 0
+  const hitT = opts.hitT ?? 120
+  const sunBlock = opts.sunBlock ?? 65
+  const overcast = opts.overcast ?? 0
+  const distFade = smoothstep(800, 450, hitT)
+  const heightFade = smoothstep(12, 22, sunBlock) * smoothstep(300, 240, sunBlock)
+  const clearFade = 1 - overcast * 0.65
+  const shadowFade = smoothstep(0.85, 0.25, sunVisIn)
+  const lift = fleck * 0.58 * distFade * heightFade * clearFade * shadowFade
+  return { gap, fleck, sunVis: clamp(sunVisIn + (1 - sunVisIn) * lift, 0, 1) }
+}
+
 /** Sunlight and sky: shadow-map taps, soft sun, micro-bevel normals, clouds, the physical sky and the wall steps the sky looks past. */
-export function shadeSunSkyWgsl(world: World, deps: ShadeCodeDeps, useF16: boolean): string {
-  return /* wgsl */ `fn sunMapTap(L: u32, uvCenter: vec2f, atCenter: vec2i, centerTile: u32, dBase: f32, slopeTexel: vec2f, maxDd: f32, off: vec2f) -> vec2f {
+export function shadeSunSkyWgsl(world: ShaderWorldSpec, deps: ShadeCodeDeps, useF16: boolean): string {
+  return /* wgsl */ `fn sunTileWord(L: u32, tile: u32) -> u32 {
+  let wIdx = tile >> 5u;
+  let v = select(g.sunLevel[L].drawn0, g.sunLevel[L].drawn1, wIdx >= 4u);
+  let c = wIdx & 3u;
+  return select(select(v.x, v.y, c == 1u), select(v.z, v.w, c == 3u), c >= 2u);
+}
+fn sunMapTap(L: u32, uvCenter: vec2f, atCenter: vec2i, centerTile: u32, dBase: f32, slopeTexel: vec2f, maxDd: f32, graded: bool, off: vec2f) -> vec2f {
   let wrap = vec2i(${deps.SUN_SIDE - 1});
   let at = (vec2i(floor(uvCenter + off)) + ${deps.SUN_SIDE}) & wrap;
   let tile = u32(at.x >> ${Math.log2(deps.SUN_TILE)}u) + ${deps.SUN_SIDE / deps.SUN_TILE}u * u32(at.y >> ${Math.log2(deps.SUN_TILE)}u);
   var useAt = at;
   if (tile != centerTile) {
-    let word = select(g.sunLevel[L].drawn0, g.sunLevel[L].drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
+    let word = sunTileWord(L, tile);
     if (((word >> (tile & 31u)) & 1u) == 0u) { useAt = atCenter; }
   }
   let r = textureLoad(sunMap, useAt, L, 0).r;
-  let dd = clamp(dot(off, slopeTexel), -maxDd, maxDd);
+  // A texel tests its centre. On a reconstructed grade, using the
+  // requested disk offset instead gives a different plane for each tap.
+  let delta = select(off, off + 0.5 - fract(uvCenter + off), graded);
+  let dd = clamp(dot(delta, slopeTexel), -maxDd, maxDd);
   let dTap = dBase + dd;
   let lit = step(r, dTap);
   let bDist = select(0.0, max(r - dTap, 0.0), r > dTap);
@@ -52,8 +140,9 @@ fn terraceUpSun(c: vec3i, level: u32, stuff: u32) -> bool {
 // read lies from the point it was asked about, along the sun; times the sun's height it is how far that thing rises
 // over the point. A terrace rises a cell, a car or a wall or a stair two cells high more (terraceUpSun's gate).
 var<private> sunBlock: f32 = 1e9;
+var<private> sunBlockLevel: u32 = 0u;
 
-fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) -> f32 {
+fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u, graded: bool) -> f32 {
   let wrap = vec2i(${deps.SUN_SIDE - 1});
   let pU = dot(p, g.sunU);
   let pV = dot(p, g.sunV);
@@ -73,11 +162,13 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) ->
     let uvBase = uv + g.sunLevel[L].base;
     let at = (vec2i(floor(uvBase)) + ${deps.SUN_SIDE}) & wrap;
     let tile = u32(at.x >> ${Math.log2(deps.SUN_TILE)}u) + ${deps.SUN_SIDE / deps.SUN_TILE}u * u32(at.y >> ${Math.log2(deps.SUN_TILE)}u);
-    let word = select(g.sunLevel[L].drawn0, g.sunLevel[L].drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
+    let word = sunTileWord(L, tile);
     if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
     let texel = 1.0 / scale;
     let d = pS + select(0.6 * nS + 0.35, proud / max(nS, 0.05), proud > 0.0) * texel;
-    let slope = select(vec2f(0.0), vec2f(nU, nV) * (-texel / max(nS, 0.05)), proud > 0.0);
+    // (A flat top follows its plane too: under a sun lower than 31 degrees a texel's step along it is more than the offset, and
+    // roofs and squares shaded themselves in lines.)
+    let slope = select(vec2f(0.0), vec2f(nU, nV) * (-texel / max(nS, 0.05)), proud > 0.0 || graded || nFace.y > 0.5);
     let between = uvBase - 0.5;
     let low = vec2i(floor(between)) + ${deps.SUN_SIDE};
     let f = fract(between);
@@ -91,6 +182,7 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) ->
     let r01 = textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r;
     let r11 = textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r;
     sunBlock = max(max(r00 - d00, r10 - d10), max(r01 - d01, r11 - d11));
+    sunBlockLevel = L;
 ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d00 < r00)) | (bitcast<u32>(r10) & u32(d10 < r10)) | (bitcast<u32>(r01) & u32(d01 < r01)) | (bitcast<u32>(r11) & u32(d11 < r11)))) & 1u) != 0u) { return -2.0; }\n` : ''}    let s00 = step(r00, d00);
     let s10 = step(r10, d10);
     let s01 = step(r01, d01);
@@ -101,14 +193,42 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d00 < r00)) | (bi
 
     if ((SHADE_CUT & 8192u) != 0u) { tally += 4u; }
     let invNds = -texel / max(nS, 0.18);
-    let slopeTexel = select(vec2f(nU * invNds, nV * invNds), slope, proud > 0.0);
+    let slopeTexel = select(vec2f(nU * invNds, nV * invNds), slope, proud > 0.0 || graded);
     let maxDd = 6.0 * texel;
 
     // Coarse diamond probe at +-3.0 texels detects penumbra zones while fast-exiting deep lit/umbra regions.
-    let c0 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, vec2f(3.0, 0.0));
-    let c1 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, vec2f(-3.0, 0.0));
-    let c2 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, vec2f(0.0, 3.0));
-    let c3 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, vec2f(0.0, -3.0));
+    // When all 4 +-3 texel neighbors lie inside the already-validated sun tile (~66% of pixels), skip floor/sunTileWord (#2855).
+    var c0 = vec2f(0.0);
+    var c1 = vec2f(0.0);
+    var c2 = vec2f(0.0);
+    var c3 = vec2f(0.0);
+    let tileMask = ${deps.SUN_TILE - 1};
+    let inTileX = (at.x & tileMask) >= 3 && (at.x & tileMask) <= ${deps.SUN_TILE - 4};
+    let inTileY = (at.y & tileMask) >= 3 && (at.y & tileMask) <= ${deps.SUN_TILE - 4};
+    if (inTileX && inTileY) {
+      let gOff = select(vec2f(0.0), vec2f(0.5) - fract(uvBase), graded);
+      let dOffX = clamp(dot(vec2f(3.0, 0.0) + gOff, slopeTexel), -maxDd, maxDd);
+      let dOffNX = clamp(dot(vec2f(-3.0, 0.0) + gOff, slopeTexel), -maxDd, maxDd);
+      let dOffY = clamp(dot(vec2f(0.0, 3.0) + gOff, slopeTexel), -maxDd, maxDd);
+      let dOffNY = clamp(dot(vec2f(0.0, -3.0) + gOff, slopeTexel), -maxDd, maxDd);
+      let rC0 = textureLoad(sunMap, at + vec2i(3, 0), L, 0).r;
+      let rC1 = textureLoad(sunMap, at + vec2i(-3, 0), L, 0).r;
+      let rC2 = textureLoad(sunMap, at + vec2i(0, 3), L, 0).r;
+      let rC3 = textureLoad(sunMap, at + vec2i(0, -3), L, 0).r;
+      let dC0 = d + dOffX;
+      let dC1 = d + dOffNX;
+      let dC2 = d + dOffY;
+      let dC3 = d + dOffNY;
+      c0 = vec2f(step(rC0, dC0), max(rC0 - dC0, 0.0));
+      c1 = vec2f(step(rC1, dC1), max(rC1 - dC1, 0.0));
+      c2 = vec2f(step(rC2, dC2), max(rC2 - dC2, 0.0));
+      c3 = vec2f(step(rC3, dC3), max(rC3 - dC3, 0.0));
+    } else {
+      c0 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(3.0, 0.0));
+      c1 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(-3.0, 0.0));
+      c2 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(0.0, 3.0));
+      c3 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(0.0, -3.0));
+    }
     let coarseLit = c0.x + c1.x + c2.x + c3.x;
     if (baseVis >= 0.999 && coarseLit >= 3.99) { return 1.0; }
     if (baseVis <= 0.001 && coarseLit <= 0.01) { return 0.0; }
@@ -139,7 +259,7 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d00 < r00)) | (bi
     var sumW = wBase;
     for (var k = 0; k < 8; k++) {
       let off = SUN_VOGEL_8[k] * penR;
-      let tap = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, off);
+      let tap = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, off);
       // Downweight shallow self-shadow taps on offset probes when center is lit to prevent thin-wall leak.
       let thinGuard = select(1.0, 0.25, tap.x < 0.5 && baseVis > 0.75 && tap.y < 1.2 * texel);
       sumLit += tap.x * thinGuard;
@@ -148,6 +268,92 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d00 < r00)) | (bi
     return clamp(sumLit / max(sumW, 1e-4), 0.0, 1.0);
   }
   return -1.0;
+}
+
+// Period-128 integer lattice hash for world-locked dappled leaf shadows (#2647).
+// Period 128 divides both SUN_SIDE=512 (512 * 0.25 = 128) and SUN_SIDE=1024 (1024 * 0.25 = 256),
+// so adding g.sunLevel[0].base stays continuous across 64-cell anchor hops and toroidal wraps.
+fn canopyDappleHash(c: vec2i) -> f32 {
+  let w = vec2u(c & vec2i(127));
+  var h = (w.x * 73856093u) ^ (w.y * 83492791u);
+  h = (h ^ (h >> 13u)) * 0x5bd1e995u;
+  return f32((h ^ (h >> 15u)) >> 8u) * (1.0 / 16777216.0);
+}
+
+fn canopyDappleNoise(p: vec2f) -> f32 {
+  let i0 = vec2i(floor(p));
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let a = canopyDappleHash(i0);
+  let b = canopyDappleHash(i0 + vec2i(1, 0));
+  let c = canopyDappleHash(i0 + vec2i(0, 1));
+  let d = canopyDappleHash(i0 + vec2i(1, 1));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Wind-synced dappled leaf shadows cast by foliage canopies onto sidewalks, roads, dirt and grass (#2647).
+// Strictly single-exit for fast Apple Silicon Metal compilation; probes at most 2 cells via kindNear
+// and applies ONLY when the sun-map blocker is genuine foliage ((bKind & 15u) == 13u && (bKind & 128u) == 0u),
+// leaving buildings, poles, awnings, cars, and dynamic trunk shadow boxes untouched.
+fn canopyLeafDapple(p: vec3f, nFace: vec3f, level: u32, lvCells: vec3i, sunVis: f32, hitT: f32, stuff: u32) -> f32 {
+  var outVis = sunVis;
+  let isGround = stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u || stuff == 7u;
+  if (isGround && g.day > 0.05 && g.sun.y > 0.08 && abs(nFace.y) > 0.5 && nFace.y > 0.0
+      && sunVis < 0.85 && hitT < 800.0 && sunBlock > 12.0 && sunBlock < 300.0 && (SHADE_CUT & 256u) == 0u) {
+    let maxL = max(g.levels, 1u) - 1u;
+    let sbL = min(sunBlockLevel, maxL);
+    let texel = 1.0 / g.level[sbL].scale;
+    // Exact sunMap ray exit minus 0.5 texel lands inside the sunward-most blocker cell (matching sunlitSoft's 0.6*nFace + 0.35 bias).
+    let bp = p + nFace * (0.6 * texel) + g.sun * (sunBlock - 0.15 * texel);
+    let capL = min(2u, maxL);
+    var probeL = min(max(level, sbL), capL);
+    var lv = g.level[probeL];
+    var rel = (bp - lv.boxMin) * lv.scale;
+    if ((any(rel < vec3f(0.0)) || any(rel >= lv.boxSize)) && probeL < capL) {
+      probeL += 1u;
+      lv = g.level[probeL];
+      rel = (bp - lv.boxMin) * lv.scale;
+    }
+    var bKind = kindNear(vec3i(floor(rel)), probeL);
+    if (bKind == 0u) {
+      // On curved crown edges, sunBlock = max(r00..r11) can sit 1-2 texels above the center ray's exit: step back into the crown.
+      let bpBack = bp - g.sun * (1.5 * texel);
+      bKind = kindNear(vec3i(floor((bpBack - lv.boxMin) * lv.scale)), probeL);
+    }
+    // Strictly foliage LEAVES (13u) and never polished awning cloth (bit 128u), buildings, poles, or cars.
+    if ((bKind & 15u) == 13u && (bKind & 128u) == 0u) {
+      // World-locked sun-perpendicular plane coordinates (in 10 cm cells, wrapped mod SUN_SIDE via f64 CPU sunLevel[0].base).
+      let uv = vec2f(dot(bp, g.sunU), dot(bp, g.sunV)) + g.sunLevel[0].base;
+      let windTime = shadeExtra.windState.x;
+      let windSpd = clamp(0.25 + shadeExtra.windInfo.z * 0.10 + shadeExtra.windInfo.w * 0.28 + shadeExtra.windState.z * 0.40, 0.20, 1.50);
+      // Spatial frequencies are exact multiples of 2*PI / 512 so toroidal wraps are seamless.
+      let waveA = sin(windTime * 1.35 + uv.x * 0.08590292 + uv.y * 0.07363108);
+      let waveB = cos(windTime * 1.92 - uv.x * 0.06135923 + uv.y * 0.09817477);
+      let windDir3 = vec3f(shadeExtra.windInfo.x, 0.0, shadeExtra.windInfo.y);
+      let wU = dot(windDir3, g.sunU);
+      let wV = dot(windDir3, g.sunV);
+      let wLen2 = wU * wU + wV * wV;
+      let swayDir = select(vec2f(0.84, 0.54), vec2f(wU, wV) * inverseSqrt(max(wLen2, 1e-4)), wLen2 > 0.04);
+      let swayCross = vec2f(-swayDir.y, swayDir.x);
+      let uvWind = uv + swayDir * (waveA * 0.95 * windSpd) + swayCross * (waveB * 0.45 * windSpd);
+
+      // Two-octave organic leaf-gap pattern: 40 cm primary clusters + 26.6-deg rotated 18 cm leaf gaps.
+      // Both lattices map 512-cell shifts to exact multiples of 128 (zero anchor-hop seams).
+      let nCoarse = canopyDappleNoise(uvWind * 0.25);
+      let uvFine = vec2f(uvWind.x * 0.50 + uvWind.y * 0.25, -uvWind.x * 0.25 + uvWind.y * 0.50) + vec2f(17.3, 9.1);
+      let nFine = canopyDappleNoise(uvFine);
+      let gap = clamp(((nCoarse * 0.62 + nFine * 0.38) - 0.5) * 1.18 + 0.5, 0.0, 1.0);
+      let fleck = smoothstep(0.56, 0.86, gap);
+
+      let distFade = smoothstep(800.0, 450.0, hitT);
+      let heightFade = smoothstep(12.0, 22.0, sunBlock) * smoothstep(300.0, 240.0, sunBlock);
+      let clearFade = 1.0 - shadeExtra.skyOvercast.x * 0.65;
+      let shadowFade = smoothstep(0.85, 0.25, sunVis);
+      let lift = fleck * 0.58 * distFade * heightFade * clearFade * shadowFade;
+      outVis = clamp(sunVis + (1.0 - sunVis) * lift, 0.0, 1.0);
+    }
+  }
+  return outVis;
 }
 
 // Material-aware analytic sub-cell micro-bevel chamfer normal perturbation (#601, #1560).
@@ -247,32 +453,7 @@ fn cloud(p: vec2f) -> f32 {
   }
   return sum;
 }
-fn skyBasePhys(rd: vec3f) -> vec3f {
-  let analytic = skyBase(rd);
-  let lutBlend = shadeExtra.atmoInfo.x;
-  if (lutBlend <= 0.001) { return analytic; }
-  let physSun = shadeExtra.skySunDir.xyz;
-  let expo = shadeExtra.skyExposures.x;
-  var phys = sampleSkyView(rd, physSun) * expo;
-  if (rd.y < 0.0) {
-    let horiz = sampleSkyView(normalize(vec3f(rd.x, 0.015, rd.z)), physSun) * expo;
-    phys = mix(phys, horiz * 0.72, clamp(-rd.y * 6.0, 0.0, 1.0));
-  }
-  // Soft-rolloff only extreme >3.0 linear sun-core Mie spikes so golden-hour sky keeps warm luminous glow (#810).
-  phys = phys / (vec3f(1.0) + max(phys - vec3f(3.0), vec3f(0.0)) * 0.28);
-  let dayFade = shadeExtra.skyOvercast.w;
-  let ov = shadeExtra.skyOvercast.x;
-  if (ov > 0.001) {
-    let lum = dot(phys, vec3f(0.2126, 0.7152, 0.0722));
-    // Cool coastal slate-blue mist sky so overcast/foggy glass reflections never read flat tan/beige.
-    let grey = mix(vec3f(0.022, 0.028, 0.044), vec3f(0.50, 0.57, 0.67), dayFade);
-    phys = mix(phys, mix(vec3f(lum), grey, 0.78), ov * 0.90);
-  }
-  let up = clamp(rd.y, 0.0, 1.0);
-  let nightFloor = mix(vec3f(0.020, 0.030, 0.054), vec3f(0.004, 0.007, 0.020), pow(up, 0.55));
-  phys = max(phys, nightFloor * (1.0 - dayFade * 0.92));
-  return mix(analytic, phys, lutBlend);
-}
+${SKY_BASE_PHYS_WGSL}
 // Style C Bay water sky reflection (#1159): matches march-trace's reflSkyWaterBasePhys so open Bay water has
 // zero step seam at the reflection trace cutoff and split/inline paths agree.
 fn skyWaterBasePhys(rd: vec3f) -> vec3f {
@@ -353,7 +534,18 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
     let starAdd = vec3f(0.9, 0.93, 1.0) * smoothstep(0.9965, 1.0, star) * (1.0 - g.day) * smoothstep(0.02, 0.3, rd.y) * 0.9 * clamp(1.0 - (g.skyZenith.g - 0.012) * 40.0, 0.0, 1.0);
     ${useF16 ? 'col += vec3<f16>(starAdd);' : 'col += starAdd;'}
   }
-  if (g.air.y > 0.001 && cloudWeight > 0.001 && rd.y > 0.015) {
+  // A storm by night is seen by the town under it: broad bellies of one steel blue, lighter where the deck is thin.
+  // The sky's own colour is shaped, so nothing here lights the street.
+  let storm = g.weather.x * clamp(1.0 - g.day / 0.35, 0.0, 1.0);
+  if (storm > 0.01 && rd.y > 0.0) {
+    let eye = shadeExtra.anchorInfo.xyz + g.eye;
+    let at = (eye.xz + rd.xz * ((9000.0 - eye.y) / (rd.y + 0.10))) / 9000.0 + vec2f(g.time * 0.006, g.time * 0.002);
+    // (Two octaves bend the deck as well as four; 0.094 is the mean of the two left out.)
+    let bent = at * 0.6 + vec2f(4.1, 8.7);
+    let body = cloud(at + 0.35 * (0.094 + 0.5 * noise2(bent) + 0.25 * noise2(bent * 2.03 + vec2f(17.3, 9.1))));
+    let shape = mix(1.0, mix(0.45, 2.1, smoothstep(0.30, 0.68, body)), storm * smoothstep(0.0, 0.12, rd.y));
+    ${useF16 ? 'col *= vec3<f16>(shape * stormSky(rd.y));' : 'col *= shape * stormSky(rd.y);'}
+  } else if (g.air.y > 0.001 && cloudWeight > 0.001 && rd.y > 0.015) {
     // The 2D cloud deck is fixed to the world, not the march's 64-cell corner (#407).
     let eye = shadeExtra.anchorInfo.xyz + g.eye;
     let far = (15000.0 - eye.y) / rd.y;

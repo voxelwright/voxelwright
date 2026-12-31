@@ -1,0 +1,20 @@
+{
+ "dir": "~/.village/engine/player-2498/refs/scan",
+ "cut": 1.1,
+ "views": {
+  "front": {
+   "file": "hair-front.png",
+   "marks": [125, 668],
+   "mid": 512
+  },
+  "side": {
+   "file": "hair-side.png",
+   "marks": [133, 673]
+  },
+  "back": {
+   "file": "hair-back.png",
+   "marks": [127, 672],
+   "mid": 514
+  }
+ }
+}

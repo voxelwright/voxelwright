@@ -16,9 +16,19 @@ import { living } from '../vehicles/living/controller.ts'
 import * as wheels from '../../engine/page/wheels.ts'
 import { serve } from '../../engine/test/kit.mjs'
 
+/** `making` with a 2.5 cm look of its own cells. The preset car has had none since its sculpted one was retired (#2239);
+ * a made thing may still wear one, and the carving, the crash and the repair below are those of a car that does. */
+function withFine(making) {
+  const [w, h, d] = making.size, per = 4, size = [w * per, h * per, d * per], cells = new Uint16Array(size[0] * size[1] * size[2])
+  for (let y = 0; y < size[1]; y++) for (let z = 0; z < size[2]; z++) for (let x = 0; x < size[0]; x++) {
+    cells[x + size[0] * (z + size[2] * y)] = making.cells[Math.floor(x / per) + w * (Math.floor(z / per) + d * Math.floor(y / per))]
+  }
+  return { ...making, fine: [{ size, per, low: [0, 0, 0], cells }] }
+}
+
 /** A 4-wheel AWD test car with rear axle at x=9.2 and front axle at x=35.0 (built from living.ts `car`). */
 function makeAwdCar(low) {
-  const base = live.car(low)
+  const base = withFine(live.car(low))
   const [, , bd] = base.size
   const foot = (x, z, front) => ({ at: [x, 3.1, z], reach: 5.8, steers: front, drives: true })
   return {
@@ -449,7 +459,7 @@ console.log('9b. a race keeps the driven car')
 // no (someone else rides it, it is gone, the world has stopped), the page sets the rider down and says why. Unheard,
 // or with no world at all, nothing is undone.
 console.log('7. the world says whether there is a seat')
-for (const [answer, stays, words] of [['full', false, /Someone else is driving/], ['gone', false, /not there any more/], ['down', false, /world has stopped/], ['unheard', true, null], ['ok', true, null], [null, true, null]]) {
+for (const [answer, stays, words] of [['full', false, /Someone else is driving/], ['far', false, /still catching up with where you are/], ['gone', false, /not there any more/], ['down', false, /world has stopped/], ['unheard', true, null], ['ok', true, null], [null, true, null]]) {
   const asked = []
   const world = answer === null ? null : { ride: (ref, on) => { asked.push([ref, on]); return Promise.resolve(answer) }, drive() {}, onliving: null, fetch: () => Promise.reject(new Error('no')), base: '' }
   const h = harness({ world })
@@ -463,7 +473,7 @@ for (const [answer, stays, words] of [['full', false, /Someone else is driving/]
   check(riding === stays && (words ? words.test(said) : said === '') && (world ? asked.some(([ref, on]) => ref === thing.ref && on) : true), `${answer === null ? 'no world' : `the world says ${answer}`}: ${stays ? 'still riding' : 'set down'} (${riding ? 'riding' : 'on foot'})${said ? `, told "${said}"` : ', nothing said'}`)
 }
 
-// 10. Real shared server path (#410): world.mjs -> serve.mjs -> link.ts -> living.ts on the two-seat coupe (`car()`).
+// 10. Real shared server path (#410): world.ts -> serve.ts -> link.ts -> living.ts on the two-seat coupe (`car()`).
 // When one page is driving it, a second page cannot also take it (pages have no passenger mode): the world refuses
 // with 409, link.ts reads 'full', living.ts sets the second page down and shows the reason. Once the first gets off,
 // the second can drive it.
@@ -552,7 +562,7 @@ console.log('10. real shared server refuses a second page on an occupied two-sea
 console.log('11. Repair reaches the mover and clears the paint on acknowledgement')
 {
   const h = harness()
-  const making = live.car(low())
+  const making = withFine(live.car(low()))
   const com = making.size.map(v => v / 2), at = low().map((v, a) => v + com[a])
   const thing = await h.spawn(making, com, at)
   h.alive.hit(thing, [at[0] + 16, at[1], at[2]], [1, 0, 0], 105, 8000)

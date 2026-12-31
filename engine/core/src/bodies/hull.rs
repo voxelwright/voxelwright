@@ -31,6 +31,18 @@ const GRADE: f32 = 0.5;
 /// fall from one look to the next and still be road (cells): a riser of the road and a kerb on it, each one cell.
 const TREAD: f32 = 2.0;
 const KERB: f32 = 2.0;
+/// How round a vehicle's corners are seen from above (cells), and the most of its half width that may be (#2504). The
+/// drawn cars are nearly as round: their paint goes 1 to 9 cm past it, one wide wedge's tail 17 cm, and a square bus or
+/// cable car 11 to 24 cm. With 45 cm two cars that caught by half a metre still met nearly end on.
+const CORNER: f32 = 7.0;
+const CORNER_SHARE: f32 = 0.75;
+/// Two corners that pass this near each other's middle, as a share of the two radii, across the way one comes at the
+/// other faster than so many cells a second, are not a corner's catch but a hit nearly head on: met end to end.
+const HEAD_ON: f32 = 0.45;
+const HEAD_ON_FROM: f32 = 20.0;
+/// How much of the way back a corner's catch pushes, of what the line between the two round corners has (#2504). By all
+/// of it a car that caught a standing pickup by 20 cm left it 30 degrees aside, over the kerb and into a tree.
+const SLIDE: f32 = 0.2;
 
 pub(super) type CrushPlanes = ([Option<f32>; 3], [Option<f32>; 3]);
 
@@ -226,7 +238,7 @@ impl Hull {
     }
 
     /// Highest Y (COM frame) where `inside` is solid across `(cx, cz)` overlapping `[x0..=x1, z0..=z1]` in `b`'s grid.
-    fn local_top_y(&self, b: &Body, lo_x: f32, hi_x: f32, lo_z: f32, hi_z: f32) -> f32 {
+    pub(super) fn local_top_y(&self, b: &Body, lo_x: f32, hi_x: f32, lo_z: f32, hi_z: f32) -> f32 {
         let [sx, sy, sz] = b.size;
         let x0 = ((lo_x + b.com[0]).floor() as i32).clamp(0, sx as i32 - 1) as usize;
         let x1 = ((hi_x + b.com[0]).floor() as i32).clamp(0, sx as i32 - 1) as usize;
@@ -326,6 +338,74 @@ impl Boxed {
     }
 }
 
+/// Two vehicles met corner to corner, seen from above (#2504): the way the first is pushed off the second, how far
+/// apart the two round corners are on the line between them (under 0, how far they are into each other), where between
+/// them, and that line's way. The push is that way turned towards the side of the one it comes at (`SLIDE`).
+///
+/// By their boxes alone a car whose corner caught a parked one's by 10 cm met it square, end to end: at 55 mph it was
+/// left with 29, as a head-on hit leaves it, and was thrown 66 degrees round. A real corner is round and slides off.
+///
+/// Nothing unless it is a corner of each that is nearest the other, and they come at each other (`v`, the first's speed
+/// past the second) well off head on (`HEAD_ON`): two cars side by side that overlap by more than about 75 cm are met end
+/// to end as they were, and so is a corner into a flat side. A metre's catch met by round corners threw the car round 50
+/// degrees where end to end it turned 4 to 31, and left it no faster. Nothing either for two that lean, or one over the
+/// other.
+fn corners(a: &Boxed, b: &Boxed, v: V) -> Option<(V, f32, V, V)> {
+    let up = [0.0, 1.0, 0.0];
+    let d = sub(a.mid, b.mid);
+    let (tall_a, tall_b) = (a.reach(up), b.reach(up));
+    if a.ways[1][1] < 0.9 || b.ways[1][1] < 0.9 || tall_a + tall_b - d[1].abs() <= OVER * 2.0 * tall_a.min(tall_b) {
+        return None;
+    }
+    let round = |x: &Boxed| CORNER.min(CORNER_SHARE * x.half[0].min(x.half[2]));
+    let (ra, rb) = (round(a), round(b));
+    let flat = |v: V| unit([v[0], 0.0, v[2]]);
+    // The corner of `x` (its middle of rounding) nearest `to`, and whether `to` is off both the end and the side there.
+    let nearest = |x: &Boxed, r: f32, to: V| -> (V, bool) {
+        let from = sub(to, x.mid);
+        [0, 2].into_iter().fold((x.mid, true), |(at, off), k| {
+            let way = flat(x.ways[k]);
+            let (along, half) = (dot(from, way), x.half[k] - r);
+            (add(at, scale(way, half.copysign(along))), off && along.abs() > half)
+        })
+    };
+    // Each one's corner nearest the other's: from the middles, then once more from the corner found.
+    let (mut pa, mut pb) = (nearest(a, ra, b.mid).0, nearest(b, rb, a.mid).0);
+    for _ in 0..2 {
+        pa = nearest(a, ra, pb).0;
+        pb = nearest(b, rb, pa).0;
+    }
+    if !nearest(a, ra, pb).1 || !nearest(b, rb, pa).1 {
+        return None;
+    }
+    let gap = [pa[0] - pb[0], 0.0, pa[2] - pb[2]];
+    let far = dot(gap, gap).sqrt();
+    if far < 1e-3 {
+        return None;
+    }
+    let go = (v[0] * v[0] + v[2] * v[2]).sqrt();
+    let aside = (gap[0] * v[2] - gap[2] * v[0]).abs();
+    if go > HEAD_ON_FROM && dot(gap, v) < 0.0 && aside < HEAD_ON * (ra + rb) * go {
+        return None;
+    }
+    let n = scale(gap, 1.0 / far);
+    let sep = far - ra - rb;
+    let high = ((a.mid[1] - tall_a).max(b.mid[1] - tall_b) + (a.mid[1] + tall_a).min(b.mid[1] + tall_b)) * 0.5;
+    let at = add(pb, scale(n, rb + sep * 0.5));
+    let mut push = n;
+    if go > HEAD_ON_FROM && dot(n, v) < 0.0 {
+        let way = [v[0] / go, 0.0, v[2] / go];
+        let back = dot(n, way);
+        let side = sub(n, scale(way, back));
+        let wide = dot(side, side).sqrt();
+        if wide > 1e-3 {
+            let back = back * SLIDE;
+            push = add(scale(way, back), scale(side, (1.0 - back * back).sqrt() / wide));
+        }
+    }
+    Some((push, sep, [at[0], high, at[2]], n))
+}
+
 /// The way to push the first of two boxes to part them, and how far they are into each other along it. Nothing if
 /// they are apart. Of the ways the two face, up and down only when they share little of their height (`OVER`), and
 /// never when `flat`:
@@ -395,10 +475,32 @@ fn ahead(a: &Boxed, b: &Boxed, vel: V) -> Option<(V, f32)> {
 
 /// Where two vehicles touch: the points of each that are inside the other's hull, every one pushed the pair's one
 /// way, as `(ra, rb, n, depth)` with the first pushed along `n`. Returns that way and how far to ease them apart.
-pub(super) fn meet(a: &Body, ha: &Hull, b: &Body, hb: &Hull, found: &mut Vec<(V, V, V, f32)>) -> Option<(V, f32)> {
+///
+/// `round` says whether they may touch by a round corner of each (`corners`), and after it whether they did. A pair
+/// that first met end to end may not until it has been apart (`Meeting`): slowed by that blow its corners were round
+/// again, the two went on into each other's boxes untouched, and what had held them straight was gone.
+pub(super) fn meet(
+    a: &Body,
+    ha: &Hull,
+    b: &Body,
+    hb: &Hull,
+    round: &mut bool,
+    found: &mut Vec<(V, V, V, f32)>,
+) -> Option<(V, f32)> {
     // Each point is worked out from its own body's middle, and from the other's by the one difference between the
     // two middles: never by way of a place counted from the origin (#321).
-    let (n, over) = part(&Boxed::of(a, ha, a.pos), &Boxed::of(b, hb, a.pos), false, sub(a.vel, b.vel))?;
+    let (box_a, box_b) = (Boxed::of(a, ha, a.pos), Boxed::of(b, hb, a.pos));
+    let (n, over) = part(&box_a, &box_b, false, sub(a.vel, b.vel))?;
+    let corner = if *round { corners(&box_a, &box_b, sub(a.vel, b.vel)) } else { None };
+    *round = corner.is_some();
+    if let Some((n, sep, at, _)) = corner {
+        // Not yet touching, for all that their boxes are: `meet_speculative` sees them come.
+        if sep > 0.0 {
+            return None;
+        }
+        found.push((at, sub(at, sub(b.pos, a.pos)), n, 0.0));
+        return Some((n, -sep));
+    }
     let mut deepest = 0.0f32;
     for (one, mine, other, theirs, flip) in [(a, ha, b, hb, false), (b, hb, a, ha, true)] {
         // The one whose point it is leaves the other along `out`.
@@ -455,23 +557,10 @@ pub(super) fn meet(a: &Body, ha: &Hull, b: &Body, hb: &Hull, found: &mut Vec<(V,
     })
 }
 
-/// Swept speculative contact for two non-overlapping vehicle hulls approaching fast enough to
-/// collide within `h` (#1496). Uses exact 6-axis separating-interval TOI (`[t_enter, t_exit]`) so
-/// fast vehicles approaching head-on or T-boning emit a speculative contact `(ra, rb, n, -sep)`
-/// before penetrating. Returns `Some(toi)` when a speculative contact was emitted.
-pub(super) fn meet_speculative(
-    a: &Body,
-    ha: &Hull,
-    b: &Body,
-    hb: &Hull,
-    h: f32,
-    found: &mut Vec<(V, V, V, f32)>,
-) -> Option<f32> {
-    let v_rel = sub(a.vel, b.vel);
-    if dot(v_rel, v_rel) * h * h < 0.25 {
-        return None;
-    }
-    let (ba, bb) = (Boxed::of(a, ha, a.pos), Boxed::of(b, hb, a.pos));
+/// Exact 6-axis separating-interval TOI `[t_enter, t_exit]` between two OBBs `ba` and `bb` moving
+/// at relative velocity `v_rel = v_a - v_b` over step `h`. Returns `(t_enter, hit_n, hit_sep)` where
+/// `hit_n` pushes `ba` away from `bb` and `t_enter` is in `(0, h]`.
+fn sweep_boxes(ba: &Boxed, bb: &Boxed, v_rel: V, h: f32) -> Option<(f32, V, f32)> {
     let d = sub(ba.mid, bb.mid);
     let mut t_enter = 0.0f32;
     let mut t_exit = h;
@@ -521,6 +610,66 @@ pub(super) fn meet_speculative(
     if !any_sep || t_enter <= 0.0 || t_enter > h || dot(hit_n, hit_n) < 0.5 {
         return None;
     }
+    Some((t_enter, hit_n, hit_sep))
+}
+
+/// Caps a vehicle OBB's top to the solid hull height under `other_box`'s local XZ footprint so people
+/// standing on or falling onto a bonnet/boot never collide with empty roof-height air above it.
+fn capped_veh_box(veh: &Body, hull: &Hull, other_box: &Boxed) -> Boxed {
+    let mut veh_box = Boxed::of(veh, hull, veh.pos);
+    let other_local = back(veh.rot, sub(other_box.mid, veh_box.mid));
+    let other_rx = other_box.reach(veh_box.ways[0]);
+    let other_rz = other_box.reach(veh_box.ways[2]);
+    let (hull_lo, hull_hi) = hull.bounds();
+    let local_mid_x = hull.mid[0] + other_local[0];
+    let local_mid_z = hull.mid[2] + other_local[2];
+    let top_y = hull.local_top_y(veh, local_mid_x - other_rx, local_mid_x + other_rx, local_mid_z - other_rz, local_mid_z + other_rz);
+    if top_y < hull_hi[1] - 0.1 {
+        let new_half_y = ((top_y - hull_lo[1]) * 0.5).max(0.5);
+        let new_mid_y = hull_lo[1] + new_half_y;
+        veh_box.mid = turn(veh.rot, [hull.mid[0], new_mid_y, hull.mid[2]]);
+        veh_box.half[1] = new_half_y;
+    }
+    veh_box
+}
+
+/// Swept speculative contact for two non-overlapping vehicle hulls approaching fast enough to
+/// collide within `h` (#1496). Uses exact 6-axis separating-interval TOI (`[t_enter, t_exit]`) so
+/// fast vehicles approaching head-on or T-boning emit a speculative contact `(ra, rb, n, -sep)`
+/// before penetrating. Returns `Some(toi)` when a speculative contact was emitted. `round` as for `meet`.
+pub(super) fn meet_speculative(
+    a: &Body,
+    ha: &Hull,
+    b: &Body,
+    hb: &Hull,
+    h: f32,
+    round: &mut bool,
+    found: &mut Vec<(V, V, V, f32)>,
+) -> Option<f32> {
+    let v_rel = sub(a.vel, b.vel);
+    if dot(v_rel, v_rel) * h * h < 0.25 {
+        return None;
+    }
+    let (ba, bb) = (Boxed::of(a, ha, a.pos), Boxed::of(b, hb, a.pos));
+    // Corner to corner, where the two are when they touch: looked for again from each place found, as the way changes.
+    // Corners that do not come together in the step are a way the two stay apart, so nothing else of them meets in it.
+    let (mut soon, mut moved) = (0.0f32, Boxed { ..ba });
+    let mut tries = 0;
+    while let Some((push, sep, at, n)) = if *round { corners(&moved, &bb, v_rel) } else { None } {
+        let closing = -dot(v_rel, n);
+        tries += 1;
+        if tries > 6 || closing <= 1e-3 || soon + sep.max(0.0) / closing > h {
+            return None;
+        }
+        soon += sep.max(0.0) / closing;
+        if sep < 0.05 {
+            found.push((sub(at, scale(v_rel, soon)), sub(at, sub(b.pos, a.pos)), push, dot(v_rel, push) * soon));
+            return Some((soon / h).clamp(0.0, 1.0));
+        }
+        moved.mid = add(ba.mid, scale(v_rel, soon));
+    }
+    *round = false;
+    let (t_enter, hit_n, hit_sep) = sweep_boxes(&ba, &bb, v_rel, h)?;
     // Emit contact points on the approaching faces at predicted contact time `t_enter`.
     let apart = sub(b.pos, a.pos);
     let ba_at = Boxed { mid: add(ba.mid, scale(v_rel, t_enter)), ..ba };
@@ -536,27 +685,175 @@ pub(super) fn meet_speculative(
     Some((t_enter / h).clamp(0.0, 1.0))
 }
 
+/// Swept speculative TOI contact for a living vehicle's solid `Hull` approaching a non-hulled living
+/// body (pedestrian/walker figure) fast enough to tunnel in a single 120 Hz step. Shares `meet_body`'s
+/// `local_top_y` bonnet capping evaluated at the predicted contact footprint so people above the bonnet
+/// are never hit by empty roof-height air. Emits `(ra, rb, n, -sep)` ordered by `veh_is_first`.
+pub(super) fn meet_body_speculative(
+    veh: &Body,
+    hull: &Hull,
+    other: &Body,
+    h: f32,
+    veh_is_first: bool,
+    found: &mut Vec<(V, V, V, f32)>,
+) -> Option<f32> {
+    let v_rel = sub(veh.vel, other.vel);
+    if dot(v_rel, v_rel) * h * h < 0.25 {
+        return None;
+    }
+    let ba_full = Boxed::of(veh, hull, veh.pos);
+    let bb = Boxed::of_points(other, veh.pos);
+    let t_probe = if let Some((t_cand, _, _)) = sweep_boxes(&ba_full, &bb, v_rel, h) {
+        t_cand
+    } else if part(&bb, &ba_full, false, scale(v_rel, -1.0)).is_some() {
+        0.0
+    } else {
+        return None;
+    };
+    let other_at = Boxed { mid: sub(bb.mid, scale(v_rel, t_probe)), ..bb };
+    let ba = capped_veh_box(veh, hull, &other_at);
+    let (t_enter, hit_n, hit_sep) = sweep_boxes(&ba, &bb, v_rel, h)?;
+    let apart = sub(other.pos, veh.pos);
+    let ba_at = Boxed { mid: add(ba.mid, scale(v_rel, t_enter)), ..ba };
+    let clamp_to = |pt: V, bx: &Boxed| -> V {
+        (0..3).fold(bx.mid, |acc, k| {
+            add(acc, scale(bx.ways[k], dot(sub(pt, bx.mid), bx.ways[k]).clamp(-bx.half[k], bx.half[k])))
+        })
+    };
+    let mid_at = scale(add(clamp_to(bb.mid, &ba_at), clamp_to(ba_at.mid, &bb)), 0.5);
+    let r_veh = sub(mid_at, scale(v_rel, t_enter));
+    let r_other = sub(mid_at, apart);
+    if veh_is_first {
+        found.push((r_veh, r_other, hit_n, -hit_sep));
+    } else {
+        found.push((r_other, r_veh, scale(hit_n, -1.0), -hit_sep));
+    }
+    Some((t_enter / h).clamp(0.0, 1.0))
+}
+
+/// Swept speculative TOI contact for a living vehicle's solid `Hull` approaching a felled post
+/// (`other.felled.is_some()`). Unlike `meet_body_speculative`, this sweeps the post's actual surface
+/// points against the vehicle OBB (rather than the post's enclosing AABB, which wraps empty air under
+/// a lamp's overhang arm), projects contact leverage onto `post.on_its_line`, and emits all points tied
+/// within `1e-2` of the earliest TOI so posts lying across the bumper get symmetric contacts.
+pub(super) fn meet_post_speculative(
+    veh: &Body,
+    hull: &Hull,
+    post: &Body,
+    h: f32,
+    veh_is_first: bool,
+    found: &mut Vec<(V, V, V, f32)>,
+) -> Option<f32> {
+    let v_rel = sub(veh.vel, post.vel);
+    if dot(v_rel, v_rel) * h * h < 0.25 {
+        return None;
+    }
+    let rel_d_local = back(veh.rot, scale(v_rel, -h));
+    let apart = sub(post.pos, veh.pos);
+    let mut best_toi = f32::MAX;
+    let mut hits: Vec<(f32, V, V, V, f32)> = Vec::new();
+    let fallback_turned: Vec<V>;
+    let post_pts: &[V] = if !post.turned.is_empty() {
+        &post.turned
+    } else {
+        fallback_turned = post.points.iter().map(|&pt| turn(post.rot, pt)).collect();
+        &fallback_turned
+    };
+    for &r_post in post_pts {
+        let p_local = back(veh.rot, add(apart, r_post));
+        let mut t_enter = 0.0f32;
+        let mut t_exit = 1.0f32;
+        let mut hit_axis = 0usize;
+        let mut hit_sign = 0.0f32;
+        let mut separated = false;
+        let mut miss = false;
+        for a in 0..3 {
+            let lo = hull.mid[a] - hull.half[a];
+            let hi = hull.mid[a] + hull.half[a];
+            let d = rel_d_local[a];
+            if p_local[a] < lo {
+                separated = true;
+                if d <= 1e-6 {
+                    miss = true;
+                    break;
+                }
+                let t0 = (lo - p_local[a]) / d;
+                let t1 = (hi - p_local[a]) / d;
+                if t0 > t_enter {
+                    t_enter = t0;
+                    hit_axis = a;
+                    hit_sign = 1.0;
+                }
+                t_exit = t_exit.min(t1);
+            } else if p_local[a] > hi {
+                separated = true;
+                if d >= -1e-6 {
+                    miss = true;
+                    break;
+                }
+                let t0 = (hi - p_local[a]) / d;
+                let t1 = (lo - p_local[a]) / d;
+                if t0 > t_enter {
+                    t_enter = t0;
+                    hit_axis = a;
+                    hit_sign = -1.0;
+                }
+                t_exit = t_exit.min(t1);
+            } else if d.abs() > 1e-6 {
+                let t_out = if d > 0.0 { (hi - p_local[a]) / d } else { (lo - p_local[a]) / d };
+                t_exit = t_exit.min(t_out);
+            }
+            if t_enter > t_exit {
+                miss = true;
+                break;
+            }
+        }
+        if miss || !separated || t_enter <= 0.0 || t_enter > 1.0 || hit_sign == 0.0 || t_enter > best_toi + 1e-2 {
+            continue;
+        }
+        let hit_local = add(p_local, scale(rel_d_local, t_enter));
+        let mut probe = hit_local;
+        probe[hit_axis] += hit_sign * 0.5;
+        if !hull.holds_in_obb(veh, probe) {
+            continue;
+        }
+        let mut n_local = [0.0f32; 3];
+        n_local[hit_axis] = hit_sign;
+        let hit_n = turn(veh.rot, n_local);
+        let closing = -dot(v_rel, hit_n);
+        if closing <= 1e-3 {
+            continue;
+        }
+        let sep = (t_enter * h * closing).max(0.0);
+        let r_line = post.on_its_line(r_post);
+        let r_veh = turn(veh.rot, hit_local);
+        if t_enter < best_toi {
+            best_toi = t_enter;
+        }
+        hits.push((t_enter, r_veh, r_line, hit_n, sep));
+    }
+    if hits.is_empty() {
+        return None;
+    }
+    for (toi, r_veh, r_other, hit_n, sep) in hits {
+        if toi > best_toi + 1e-2 {
+            continue;
+        }
+        if veh_is_first {
+            found.push((r_veh, r_other, hit_n, -sep));
+        } else {
+            found.push((r_other, r_veh, scale(hit_n, -1.0), -sep));
+        }
+    }
+    Some(best_toi.clamp(0.0, 1.0))
+}
+
 /// Collides a living vehicle's solid `Hull` against a non-hulled living body (e.g. a player `figure` or `ghost`) so
 /// people cannot walk through open doors/windows into hollow vehicle cabins, while still allowing standing on bonnets
 /// and roofs (`local_top_y`). Emits contacts as `(ra, rb, n, depth)` ordered by `veh_is_first`.
 pub(super) fn meet_body(veh: &Body, hull: &Hull, other: &Body, veh_is_first: bool, found: &mut Vec<(V, V, V, f32)>) {
     let other_box = Boxed::of_points(other, veh.pos);
-    let mut veh_box = Boxed::of(veh, hull, veh.pos);
-    // Cap the effective vehicle OBB top to the solid hull height under `other`'s local XZ footprint so standing on a
-    // bonnet or boot pushes up (+Y) rather than sideways off the car.
-    let other_local = back(veh.rot, sub(other_box.mid, veh_box.mid));
-    let other_rx = other_box.reach(veh_box.ways[0]);
-    let other_rz = other_box.reach(veh_box.ways[2]);
-    let (hull_lo, hull_hi) = hull.bounds();
-    let local_mid_x = hull.mid[0] + other_local[0];
-    let local_mid_z = hull.mid[2] + other_local[2];
-    let top_y = hull.local_top_y(veh, local_mid_x - other_rx, local_mid_x + other_rx, local_mid_z - other_rz, local_mid_z + other_rz);
-    if top_y < hull_hi[1] - 0.1 {
-        let new_half_y = ((top_y - hull_lo[1]) * 0.5).max(0.5);
-        let new_mid_y = hull_lo[1] + new_half_y;
-        veh_box.mid = turn(veh.rot, [hull.mid[0], new_mid_y, hull.mid[2]]);
-        veh_box.half[1] = new_half_y;
-    }
+    let veh_box = capped_veh_box(veh, hull, &other_box);
 
     let Some((n_out, over)) = part(&other_box, &veh_box, false, sub(other.vel, veh.vel)) else { return };
     // `n_out` pushes `other` away from `veh`. Contacts in `found` must push body `i` (`a` if `veh_is_first`, else `other`).
@@ -1007,7 +1304,7 @@ mod tests {
         let ha = a.live.as_ref().unwrap().hull.as_ref().unwrap();
         let hb = b.live.as_ref().unwrap().hull.as_ref().unwrap();
         let mut found = Vec::new();
-        let res = meet(a, ha, b, hb, &mut found);
+        let res = meet(a, ha, b, hb, &mut true, &mut found);
         assert!(res.is_some() && !found.is_empty(), "overlapping crushed/T-boned hulls must never return empty contacts");
     }
 

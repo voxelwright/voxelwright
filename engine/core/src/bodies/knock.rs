@@ -12,6 +12,13 @@
 //! to break: 160 kJ is a car of 1.4 t at 54 km/h, and a steel one stands whatever meets it.
 use super::*;
 use crate::bay::furniture::{self, Whole};
+use crate::fittings::Sort;
+
+#[derive(Clone, Copy)]
+pub(super) struct Felled {
+    at: [i32; 3],
+    pub(super) fitting: Option<Sort>,
+}
 
 /// What a thing takes to come down (joules), and what it weighs (kg).
 fn takes(what: u32) -> Option<(f32, f32)> {
@@ -26,7 +33,7 @@ fn takes(what: u32) -> Option<(f32, f32)> {
 }
 
 /// One joule in the solver's units (kg·cell²/s², a cell 0.1 m).
-const JOULE: f32 = 100.0;
+pub(super) const JOULE: f32 = 100.0;
 /// What a vehicle on the road weighs for the box it fills (kg a cell of 10 cm): a saloon 1.4 t, a bus 11 t.
 const ON_THE_ROAD: f32 = 0.125;
 /// The slowest a car knocks at all (cells a second).
@@ -49,17 +56,17 @@ fn lie_about(tier: Tier) -> usize {
 /// How far from a thing's foot its cells reach, for who asks what an edit cut.
 const CUT_NEAR: i32 = 20;
 /// How a thing came down, in `FELLED`.
-const BY_CAR: u32 = 1;
+pub(super) const BY_CAR: u32 = 1;
 const BY_BLAST: u32 = 2;
-const CUT: u32 = 4;
+pub(super) const CUT: u32 = 4;
 
 /// A car's box against a post, and what came of it.
-struct Knock {
+pub(super) struct Knock {
     car: usize,
     /// The way out of the car's face, level, and where on it the post is (the world's, as bodies are counted).
-    out: V,
-    on: V,
-    closing: f32,
+    pub out: V,
+    pub on: V,
+    pub closing: f32,
 }
 
 /// What a car weighs as a car: what its maker told, or no more than one of its size does.
@@ -77,11 +84,25 @@ const TIPS: f32 = 7.5;
 const SHAFT: f32 = 3.0;
 
 impl Body {
+    pub(super) fn weigh_felled(&mut self, at: [i32; 3], weight: f32, fitting: Option<Sort>) {
+        let spec = ballast::MassSpec { mass: Some(weight), ..Default::default() };
+        self.ballast = ballast::fit(&self.cells, self.size, self.born, spec).map(Box::new);
+        carve::reweigh(self);
+        // Vehicle ballast clamps very small weights. Thin fittings can be
+        // lighter. A uniform change of density scales both inverse tensors.
+        if fitting.is_some() {
+            let scale = 1.0 / (weight * self.inv_mass);
+            self.inv_mass = 1.0 / weight;
+            self.inv_inertia = self.inv_inertia.map(|row| row.map(|v| v * scale));
+        }
+        self.felled = Some(Felled { at, fitting });
+    }
+
     /// Where a push on a fallen post's shaft is taken: on its middle line, which a round post is pushed towards from any
     /// side. `r` is from its middle of mass, as is the answer. Its cells make it square, and a push at one corner of that
     /// spun a sign up to 76 rad/s, so that it stood on the bonnet of the car like a top.
     pub(super) fn on_its_line(&self, r: V) -> V {
-        let Some(at) = self.felled else { return r };
+        let Some(Felled { at, fitting: None }) = self.felled else { return r };
         let p = back(self.rot, r);
         let [x, z] = [0, 2].map(|a| (at[a] - self.born[a]) as f32 - self.com[a] - p[a]);
         if crate::math::fast_hypot(x, z) > SHAFT { r } else { add(r, turn(self.rot, [x, 0.0, z])) }
@@ -89,7 +110,7 @@ impl Body {
 
     /// Starts a thing over about its foot, the way it hangs over already or, if it is straight, one of its own. What was
     /// cut stands on its end with nothing to push it, and would go to sleep so.
-    fn tip(&mut self, at: [i32; 3]) {
+    pub(super) fn tip(&mut self, at: [i32; 3]) {
         let foot = [(at[0] - self.born[0]) as f32 - self.com[0], -self.com[1], (at[2] - self.born[2]) as f32 - self.com[2]];
         let mut way = [-foot[0], 0.0, -foot[2]];
         if crate::math::fast_hypot(way[0], way[2]) < 0.5 {
@@ -140,7 +161,7 @@ impl Bodies {
     /// Cells are back in the world in these boxes: whether a thing that lies about stands again there is asked as the world
     /// next moves. Only where one lies: the page's own core is told of these too, and never moves.
     pub(crate) fn gave_back(&mut self, boxes: Vec<([i32; 3], [i32; 3])>) {
-        if self.list.iter().any(|b| b.felled.is_some()) {
+        if self.list.iter().any(|b| b.felled.is_some() || !b.timber.is_empty()) {
             self.given_back.extend(boxes);
         }
     }
@@ -148,15 +169,18 @@ impl Bodies {
     /// Once a call, whether or not anything in the world moves: brings down what was cut, and takes away what lies where
     /// it stands again and what there is no more room for, the farthest from the last one first.
     pub(super) fn tend_the_fallen(&mut self) {
+        self.check_fittings();
         let cut = std::mem::take(&mut self.cut_boxes);
         for &(lo, hi) in &cut {
             self.fell_cut(lo, hi);
         }
         let back = std::mem::take(&mut self.given_back);
-        let mut lie: Vec<(u32, [i32; 3])> = self.list.iter().filter_map(|b| b.felled.map(|f| (b.id, f))).collect();
-        let Some(&(_, at)) = lie.iter().max_by_key(|l| l.0) else { return };
+        self.tend_timber(&back);
+        let mut lie: Vec<(u32, Felled)> = self.list.iter().filter_map(|b| b.felled.map(|f| (b.id, f))).collect();
+        let Some(&(_, Felled { at, .. })) = lie.iter().max_by_key(|l| l.0) else { return };
         if !back.is_empty() || !cut.is_empty() {
-            lie.retain(|&(id, [x, y, z])| {
+            lie.retain(|&(id, Felled { at: [x, y, z], fitting })| {
+                if fitting.is_some() { return true; }
                 let post = [x, y + 10, z];
                 let within = |boxes: &[([i32; 3], [i32; 3])]| boxes.iter().any(|(lo, hi)| (0..3).all(|k| post[k] >= lo[k] && post[k] < hi[k]));
                 // (Built there again or given back, it is of what it was made of; a wall someone puts there is not it.)
@@ -176,7 +200,7 @@ impl Bodies {
         }
         let room = lie_about(self.tier);
         if lie.len() > room {
-            lie.sort_by_key(|&(id, f)| (std::cmp::Reverse((f[0] - at[0]).unsigned_abs().max((f[2] - at[2]).unsigned_abs())), id));
+            lie.sort_by_key(|&(id, Felled { at: f, .. })| (std::cmp::Reverse((f[0] - at[0]).unsigned_abs().max((f[2] - at[2]).unsigned_abs())), id));
             let over = lie.len() - room;
             for (id, _) in lie.into_iter().filter(|&(id, _)| !self.held(id) && !self.jointed(id)).take(over).collect::<Vec<_>>() {
                 self.clear_away(id);
@@ -185,7 +209,7 @@ impl Bodies {
     }
 
     /// A fallen thing leaves the world, told as gone.
-    fn clear_away(&mut self, id: u32) {
+    pub(super) fn clear_away(&mut self, id: u32) {
         let Some(i) = self.list.iter().position(|b| b.id == id) else { return };
         let old = if self.list[i].asleep { self.take_out_retired_sleeper(i, true) } else { self.take_out(i, true) };
         self.detach_removed_body(id);
@@ -197,11 +221,17 @@ impl Bodies {
     /// Before the solver meets anything in a step: each car against the posts its box has come to. What has the
     /// energy takes the thing down and goes on with what is left of its speed; what has not is stopped by its cells.
     pub(super) fn knock_down(&mut self, h: f32) {
-        if !crate::bay::on() {
-            return;
-        }
+        self.check_fittings();
+        let bay = crate::bay::on();
+        let fittings = crate::fittings::revision().is_some();
         for i in 0..self.list.len() {
             let b = &self.list[i];
+            if !b.asleep && b.felled.is_some_and(|f| f.fitting == Some(Sort::Awning)) {
+                // Open cloth has strong linear drag (4/s, terminal fall about 2.5 m/s).
+                self.list[i].vel = scale(b.vel, 1.0 / (1.0 + 4.0 * h));
+                continue;
+            }
+            if !bay && !fittings { continue; }
             let fast = crate::math::fast_hypot(b.vel[0], b.vel[2]);
             if b.asleep || fast < SLOWEST || !b.live.as_ref().is_some_and(|l| l.rides() && !l.ghost) {
                 continue;
@@ -209,7 +239,8 @@ impl Bodies {
             let (pos, reach) = (self.origin.told(b.pos), b.radius + fast * h + 4.0);
             let lo = [(pos[0] - reach).floor() as i32, (pos[2] - reach).floor() as i32];
             let hi = [(pos[0] + reach).ceil() as i32, (pos[2] + reach).ceil() as i32];
-            if !furniture::any(lo, hi) {
+            if fittings { self.knock_fittings(i, h, lo, hi); }
+            if !bay || !furniture::any(lo, hi) {
                 continue;
             }
             for f in furniture::standing(lo, hi) {
@@ -218,50 +249,52 @@ impl Bodies {
                 }
                 let Some((energy, weight)) = takes(f.what) else { continue };
                 let Some(k) = self.knocks(i, &f, h) else { continue };
-                // How heavy the car is to a push there: all of it through its middle, less at a corner, which turns it.
-                let b = &self.list[i];
-                let arm = sub(k.on, b.pos);
-                let lever = cross(arm, k.out);
-                let all = 1.0 / (b.inv_mass + dot(lever, b.turn_resist(lever)));
-                // A car's cells are solid steel: a coupe of them is 15 t, and took a lamp down at walking pace.
-                let heavy = all * (road_weight(b) * b.inv_mass).min(1.0);
-                if 0.5 * heavy * k.closing * k.closing < energy * JOULE {
-                    continue;
-                }
-                let Some(id) = self.fell(&f, weight, BY_CAR) else { continue };
-                let left = (k.closing * k.closing - 2.0 * energy * JOULE / heavy).max(0.0).sqrt();
-                let Some(n) = self.list.iter().position(|b| b.id == id) else { continue };
-                let post = &self.list[n];
-                let at = sub(k.on, post.pos);
-                let bar = cross(at, k.out);
-                let light = 1.0 / (post.inv_mass + dot(bar, post.turn_resist(bar)));
-                // The two go on together where they met.
-                let after = left * heavy / (heavy + light);
-                let post = &mut self.list[n];
-                post.vel = add(post.vel, scale(k.out, light * after * post.inv_mass));
-                post.spin = add(post.spin, post.turn_resist(scale(bar, light * after)));
-                let push = all * (k.closing - after);
-                let car = &mut self.list[k.car];
-                car.vel = sub(car.vel, scale(k.out, push * car.inv_mass));
-                car.spin = sub(car.spin, car.turn_resist(scale(lever, push)));
-                let (a, kind) = (car.id, f.rods[0][7] as Kind);
-                // Told as the wall that would have cost it as much: a sign at 50 km/h is a tap, and not a crash at 50.
-                let felt = (k.closing * k.closing - after * after).max(0.0).sqrt();
-                let took = push * self.list[k.car].inv_mass;
-                let again = if self.feels(k.car, took, id, scale(k.out, -1.0), k.on) { living::STRUCK_AGAIN[0] } else { 0 };
-                self.struck.push(living::Struck {
-                    a,
-                    b: 0,
-                    at: k.on,
-                    speed: felt,
-                    push,
-                    kinds: [crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN), kind],
-                    flags: 1 | 4 | living::STRUCK_POST | again,
-                    took: [took, 0.0],
-                    way: scale(k.out, -1.0),
-                });
+                self.strike(k, energy, f.rods[0][7] as Kind, |s| s.fell(&f, weight, BY_CAR));
             }
         }
+    }
+
+    /// A fitting's fixings take the same energy per kg as a sign's post (joules).
+    pub(super) fn strike_fitting(&mut self, k: Knock, mass: f32, kind: Kind, fell: impl FnOnce(&mut Self) -> Option<u32>) {
+        let (energy, weight) = takes(furniture::STOP).unwrap();
+        self.strike(k, energy * mass / weight, kind, fell);
+    }
+
+    fn strike(&mut self, k: Knock, energy: f32, kind: Kind, fell: impl FnOnce(&mut Self) -> Option<u32>) {
+        let (all, heavy, lever) = self.weight_at(&k);
+        if 0.5 * heavy * k.closing * k.closing < energy * JOULE { return; }
+        let Some(id) = fell(self) else { return };
+        let left = (k.closing * k.closing - 2.0 * energy * JOULE / heavy).max(0.0).sqrt();
+        let Some(n) = self.list.iter().position(|b| b.id == id) else { return };
+        let post = &self.list[n];
+        let at = sub(k.on, post.pos);
+        let bar = cross(at, k.out);
+        let light = 1.0 / (post.inv_mass + dot(bar, post.turn_resist(bar)));
+        // The two go on together where they met.
+        let after = left * heavy / (heavy + light);
+        let post = &mut self.list[n];
+        post.vel = add(post.vel, scale(k.out, light * after * post.inv_mass));
+        post.spin = add(post.spin, post.turn_resist(scale(bar, light * after)));
+        let push = all * (k.closing - after);
+        let car = &mut self.list[k.car];
+        car.vel = sub(car.vel, scale(k.out, push * car.inv_mass));
+        car.spin = sub(car.spin, car.turn_resist(scale(lever, push)));
+        let a = car.id;
+        // Told as the wall that would have cost it as much: a sign at 50 km/h is a tap, and not a crash at 50.
+        let felt = (k.closing * k.closing - after * after).max(0.0).sqrt();
+        let took = push * self.list[k.car].inv_mass;
+        let again = if self.feels(k.car, took, id, scale(k.out, -1.0), k.on) { living::STRUCK_AGAIN[0] } else { 0 };
+        self.struck.push(living::Struck {
+            a,
+            b: 0,
+            at: k.on,
+            speed: felt,
+            push,
+            kinds: [crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN), kind],
+            flags: 1 | 4 | living::STRUCK_POST | again,
+            took: [took, 0.0],
+            way: scale(k.out, -1.0),
+        });
     }
 
     /// Where a vehicle's hull meets the posts that stand (`hull::meet_standing`): those it had not the energy to take down.
@@ -287,8 +320,22 @@ impl Bodies {
         }
     }
 
+    /// How heavy a car is to a push where a post meets it: all of it through its middle, less at a corner, which turns it.
+    /// As the solver has it, as a car of its size is, and what turns it by such a push.
+    pub(super) fn weight_at(&self, k: &Knock) -> (f32, f32, V) {
+        let b = &self.list[k.car];
+        let lever = cross(sub(k.on, b.pos), k.out);
+        let all = 1.0 / (b.inv_mass + dot(lever, b.turn_resist(lever)));
+        // A car's cells are solid steel: a coupe of them is 15 t, and took a lamp down at walking pace.
+        (all, all * (road_weight(b) * b.inv_mass).min(1.0), lever)
+    }
+
     /// Whether a car's box has come to a thing's post, and how fast it closes on it.
-    fn knocks(&self, car: usize, f: &Whole, h: f32) -> Option<Knock> {
+    pub(super) fn knocks(&self, car: usize, f: &Whole, h: f32) -> Option<Knock> {
+        self.knock_column(car, self.origin.corner(f.at), f.high as f32, f.thick, h)
+    }
+
+    pub(super) fn knock_column(&self, car: usize, foot: V, high: f32, thick: f32, h: f32) -> Option<Knock> {
         let b = &self.list[car];
         let (lo, hi) = match b.live.as_ref().and_then(|l| l.hull.as_deref()) {
             Some(h) => h.bounds(),
@@ -296,15 +343,14 @@ impl Bodies {
         };
         let (mid, half) = (scale(add(lo, hi), 0.5), scale(sub(hi, lo), 0.5));
         // The post where the car's middle is in height: its foot and its head may be under and over the car.
-        let foot = self.origin.corner(f.at);
-        let at = [foot[0], b.pos[1], foot[2]];
-        if b.pos[1] - half[1] > foot[1] + f.high as f32 || b.pos[1] + half[1] < foot[1] {
+        let at = [foot[0], b.pos[1].max(foot[1]).min(foot[1] + high), foot[2]];
+        if b.pos[1] - half[1] > foot[1] + high || b.pos[1] + half[1] < foot[1] {
             return None;
         }
         let p = sub(back(b.rot, sub(at, b.pos)), mid);
         let vel = back(b.rot, add(b.vel, cross(b.spin, sub(at, b.pos))));
         // Met a step before its cells are: they reach a cell past its radius, and would have stopped the car.
-        let deep = [0, 2].map(|a| half[a] + f.thick + PAST + (vel[a] * p[a].signum()).max(0.0) * h - p[a].abs());
+        let deep = [0, 2].map(|a| half[a] + thick + PAST + (vel[a] * p[a].signum()).max(0.0) * h - p[a].abs());
         if deep[0] <= 0.0 || deep[1] <= 0.0 {
             return None;
         }
@@ -360,10 +406,7 @@ impl Bodies {
         let mut body = Body::new(self.next, support::grid_of(&runs, low, size), size, low).seat(self.origin);
         let whole = count as f32 >= all as f32 * WHOLE_FROM;
         if whole {
-            let spec = ballast::MassSpec { mass: Some(weight), ..Default::default() };
-            body.ballast = ballast::fit(&body.cells, body.size, body.born, spec).map(Box::new);
-            carve::reweigh(&mut body);
-            body.felled = Some(f.at);
+            body.weigh_felled(f.at, weight, None);
         }
         self.next += 1;
         body.limit_points(64);
@@ -944,6 +987,40 @@ mod tests {
         bodies.advance(1.0 / 60.0);
         assert!(bodies.list.iter().all(|b| b.felled.is_none()), "and lies there too");
         assert!(records(&bodies.out, GONE).iter().any(|g| g[0] == id), "the page is told");
+    }
+
+    /// #2447: a mended street comes back some rows at a time, and the world moves between.
+    #[test]
+    fn a_lamp_given_back_in_halves_stands_and_is_not_cut() {
+        let _s = street(&lamp());
+        for back in [true, false] {
+            let mut bodies = Bodies::new();
+            let f = furniture::standing([AT[0], AT[2]], [AT[0] + 1, AT[2] + 1]).remove(0);
+            let cells: Vec<Run> = f.cells().into_iter().map(|[x, y, z]| Run { x0: x, x1: x + 1, y, z, kind: bodies.ground.kind(x, y, z) }).collect();
+            bodies.blast([AT[0] + 10, AT[1] + 4, AT[2]], 14, None, false);
+            bodies.advance(1.0 / 60.0);
+            let was = records(&bodies.out, FELLED).len();
+            assert!(standing_cells(&mut bodies) == 0);
+            bodies.out.clear();
+            let mut felled = 0;
+            for half in [true, false] {
+                let some: Vec<Run> = cells.iter().filter(|r| (r.y < AT[1] + 40) == half).map(|r| Run { ..*r }).collect();
+                let edit = Edit::Runs(some);
+                // (The box round the rows of a whole street has all of the lamp in it.)
+                let (lo, hi) = (AT.map(|v| v - 30), AT.map(|v| v + 120));
+                bodies.ground.push(edit, false, None);
+                if back { bodies.gave_back(vec![(lo, hi)]) } else { bodies.was_cut(lo, hi) }
+                bodies.advance(1.0 / 60.0);
+                felled += records(&bodies.out, FELLED).len() + records(&bodies.out, BORN).len();
+                bodies.out.clear();
+            }
+            if back {
+                assert!(felled == 0 && standing_cells(&mut bodies) > 300, "it stands, all of it ({felled} came down of {was})");
+                assert!(bodies.list.iter().all(|b| b.felled.is_none()), "and does not lie there too");
+            } else {
+                assert!(felled > 0, "told as any edit, its half is taken for a lamp that was cut");
+            }
+        }
     }
 
     /// CodeRabbit on #1454: its cells filled in again, and it stood and lay there at once.

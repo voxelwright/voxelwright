@@ -48,8 +48,6 @@ import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { VolumetricClouds } from '../../../../../engine/page/volumetric-clouds.ts'
 import { CRISP_DESKTOP_MIN_SCALE, CRISP_PHONE_MIN_SCALE, canvasBudgetFor, legacyFeaturesOf, legacyPresetOf, probeSizeFor, scaleRangeFor } from './boot.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 export const RATES = [30, 60, 0] as const
 export const WINDOW_EFFECTS: readonly WindowEffect[] = ['ambilight', 'equalizer', 'off']
 
@@ -236,6 +234,7 @@ export interface GraphicsSettingsDeps {
   readonly ensureGiPass: () => void
   readonly getRestirPass: () => RestirDIPass | null
   readonly ensureRestirPass: () => void
+  readonly releaseDisabledPasses?: (active: { dynShadows: boolean; volClouds: boolean; froxelFog: boolean; gi: boolean; restir: boolean }) => void
   readonly getOpeningPasses: () => readonly (Promise<unknown> | null)[]
   readonly getTaaMs: () => number
   readonly getLastFroxelFogActive: () => boolean
@@ -332,7 +331,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     getDynShadowsEnabled, setDynShadowsEnabled, getDynShadows, getDynShadowsSize, ensureDynShadows,
     getVolCloudsEnabled, setVolCloudsEnabled, getVolClouds, ensureVolClouds,
     getFroxelFogEnabled, setFroxelFogEnabled, getFroxelFog, ensureFroxelFog,
-    getGiPass, ensureGiPass, getRestirPass, ensureRestirPass, getOpeningPasses,
+    getGiPass, ensureGiPass, getRestirPass, ensureRestirPass, releaseDisabledPasses, getOpeningPasses,
     getTaaMs, getLastFroxelFogActive, getFroxelFogMs, getLastDynShadowActive, getDynShadowsMs,
     getLastVolCloudsActive, getVolCloudsMs,
   } = deps
@@ -436,7 +435,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     + (getLastDynShadowActive() ? getDynShadowsMs() : 0)
     + (getLastVolCloudsActive() ? getVolCloudsMs() : 0)
 
-  const governorFrameInput = { budgetMs: 0, intervalMs: 0, workCpuMs: 0, calm: false, heldMs: 0, workMs: 0, arriving: false, refreshMs: 0, slowestMs: 0 }
+  const governorFrameInput = { budgetMs: 0, intervalMs: 0, workCpuMs: 0, calm: false, heldMs: 0, workMs: 0, arriving: false, refreshMs: 0, slowestMs: 0, asked: false }
   const steer = (budget: number, gap: number, calm = false, heldMs = 0, arriving = false, workMs = heldMs) => {
     const governor = pacing.governor, prevShed = governor.shed, was = scale
     governorFrameInput.budgetMs = budget
@@ -448,6 +447,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     governorFrameInput.arriving = arriving
     governorFrameInput.refreshMs = pacing.refreshKnown ? pacing.refreshMs : 0
     governorFrameInput.slowestMs = pacing.slowestMs
+    governorFrameInput.asked = pacing.limited
     const changed = governor.frame(governorFrameInput)
     pacing.feed.frame(governorFrameInput, governor.scale, governor.shed, governor.lockMs)
     scale = governor.scale
@@ -906,7 +906,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       || (march.layeredAsphalt !== undefined && nextLayeredAsphalt !== march.layeredAsphalt)
       || (nextDynShadowsEnabled && (!dynShadows || getDynShadowsSize() !== tierProfile.dynShadowSize))
       || (nextVolCloudsEnabled && !volClouds)
-      || (nextFroxelFogEnabled && !phone && !globalThis.VW_LANDING && (!froxelFog || froxelFog.dims[0] !== tierProfile.froxelDims[0] || froxelFog.dims[1] !== tierProfile.froxelDims[1] || froxelFog.dims[2] !== tierProfile.froxelDims[2]))
+      || (nextFroxelFogEnabled && !phone && (!froxelFog || froxelFog.dims[0] !== tierProfile.froxelDims[0] || froxelFog.dims[1] !== tierProfile.froxelDims[1] || froxelFog.dims[2] !== tierProfile.froxelDims[2]))
       || (nextGi && !giPass)
       || (nextRestir && !restirPass)
       || (!isEnvProbeSize(probeSizeAsked) && march.envProbeStats?.size !== targetProbeSize)
@@ -915,7 +915,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     const needsOpeningPasses = Boolean(
       nextDynShadowsEnabled
       || nextVolCloudsEnabled
-      || (nextFroxelFogEnabled && !phone && !globalThis.VW_LANDING)
+      || (nextFroxelFogEnabled && !phone)
       || nextGi
       || nextRestir || effects.ambientAir || (phone && (nextWind || nextGroundTrails || nextBrickSurface)),
     )
@@ -961,9 +961,16 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       if (farModel) farModel.fineDetail = tier === 'high' || tier === 'ultra'
       if (getDynShadowsEnabled() && canWarmNow) ensureDynShadows(tierProfile.dynShadowSize)
       if (getVolCloudsEnabled() && !getVolClouds() && canWarmNow) ensureVolClouds()
-      if (getFroxelFogEnabled() && !phone && !globalThis.VW_LANDING && canWarmNow) ensureFroxelFog(tierProfile.froxelDims)
+      if (getFroxelFogEnabled() && !phone && canWarmNow) ensureFroxelFog(tierProfile.froxelDims)
       if (nextGi && !getGiPass() && canWarmNow) ensureGiPass()
       if (nextRestir && !getRestirPass() && canWarmNow) ensureRestirPass()
+      releaseDisabledPasses?.({
+        dynShadows: getDynShadowsEnabled(),
+        volClouds: getVolCloudsEnabled(),
+        froxelFog: getFroxelFogEnabled() && !phone,
+        gi: nextGi,
+        restir: nextRestir,
+      })
       return !isEnvProbeSize(probeSizeAsked) ? march.setEnvProbeSize(targetProbeSize) : null
     }
 
@@ -1204,7 +1211,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
         limit: choice.limit,
         target: pacing.rate,
         fixed,
-        lockedFps: pacing.lockedFps,
+        lockedFps: pacing.climbedFps || pacing.lockedFps,
         refreshHz: pacing.refreshHz,
       }),
       set: resolve,

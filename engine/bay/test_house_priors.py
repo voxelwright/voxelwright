@@ -1,0 +1,272 @@
+"""Focused tests for Tier-B observation reading, holdout isolation, and improved SF architectural priors (#2580).
+
+No model runs, and nothing outside the repository is read."""
+
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import house_census as hc
+import house_observe as ho
+import house_priors as hp
+from test_house_observe import building, fused, street, view
+
+
+class ImprovedPriors(unittest.TestCase):
+    def test_bay_overprediction_is_removed_on_wide_commercial_modern_and_1930s_buildings(self):
+        # Wide pre-1930 apartments, hotels, 1930-1945 flats/mixed, and 1980-on buildings stay flat unless observed otherwise.
+        flat_cases = (
+            building(1, year_built=1915, use="apartments", units=18, width_m=22.0),
+            building(2, year_built=1902, use="hotel", units=40, width_m=15.0),
+            building(3, year_built=1936, use="mixed", units=4, width_m=10.0),
+            building(4, year_built=1938, use="flats", units=2, width_m=8.0),
+            building(5, year_built=1992, use="apartments", units=12, width_m=18.0),
+            building(6, year_built=1998, use="house", units=1, width_m=7.6),
+        )
+        for row in flat_cases:
+            self.assertEqual(hp.predict_prior(row)["rules"]["bay"], "none", row["facts"])
+        # Narrow pre-1930 small homes/flats still predict canted bays.
+        self.assertEqual(hp.predict_prior(building(7, year_built=1912, use="flats", units=2, width_m=7.6))["rules"]["bay"], "canted")
+        self.assertEqual(hp.predict_prior(building(8, year_built=1895, use="house", units=1, width_m=7.6))["rules"]["bay"], "canted")
+
+    def test_windows_roof_edge_ground_and_skin_match_sf_census_patterns(self):
+        # Post-1930 buildings default to grouped windows and flat roof edges (no systematic parapet/ribbon/full_height error).
+        post_war = hp.predict_prior(building(10, year_built=1962, use="apartments", units=12, width_m=18.0))["rules"]
+        self.assertEqual((post_war["windows"], post_war["roofEdge"], post_war["skin"]), ("grouped", "flat", "stucco"))
+        modern = hp.predict_prior(building(11, year_built=1995, use="office", units=0, width_m=24.0))["rules"]
+        self.assertEqual((modern["windows"], modern["roofEdge"], modern["ground"]), ("grouped", "flat", "plain"))
+
+        # Civic to-1906 predicts arched windows; industry without shopfront predicts garage ground and flat roof.
+        civic = hp.predict_prior(building(12, year_built=1898, use="civic", units=0, width_m=20.0))["rules"]
+        self.assertEqual((civic["windows"], civic["roofEdge"]), ("arched", "cornice"))
+        ind = hp.predict_prior(building(13, year_built=1955, use="industry", units=0, width_m=20.0))["rules"]
+        self.assertEqual((ind["ground"], ind["roofEdge"], ind["windows"], ind["skin"]), ("garage", "flat", "grouped", "concrete"))
+
+        # Overture place pins on apartment/office/civic footprints do not force fake shopfronts, while retail/mixed/flats keep shop.
+        for year, use, expected in ((1915, "apartments", "plain"), (1965, "apartments", "garage"), (1965, "civic", "plain"), (1965, "office", "plain")):
+            got = hp.predict_prior(building(14, year_built=year, use=use, units=20 if use == "apartments" else 0, place_categories=["fitness"]))["rules"]
+            self.assertEqual(got["ground"], expected, (year, use))
+        self.assertEqual(hp.predict_prior(building(15, year_built=1925, use="shops", units=0, place_categories=["coffee"]))["rules"]["ground"], "shop")
+
+    def test_estimate_floors_accounts_for_sf_assessor_uncounted_residential_garage_storey(self):
+        # SF assessor omits the ground-level garage on small flats/houses (2 assessor storeys under a 9.5 m eave -> 3 visible storeys).
+        flat_over_garage = building(20, use="flats", storeys_assessor=2, storeys_measured=3, eave_m=9.5)
+        self.assertEqual(hp.features(flat_over_garage)["storeys"], 2)  # features() keeps original contract
+        self.assertEqual(hp.estimate_floors(flat_over_garage), 3)
+
+        # Midcentury 2-story-over-garage apartments (assessor=2 living stories under >= 8.4 m eave -> 3 physical stories).
+        midcentury_over_garage = building(23, year_built=1963, use="apartments", units=6, storeys_assessor=2, storeys_measured=3, eave_m=9.9, width_m=7.8)
+        self.assertEqual(hp.predict_prior(midcentury_over_garage)["rules"]["ground"], "garage")
+        self.assertEqual(hp.estimate_floors(midcentury_over_garage), 3)
+
+        # Low-eave 2-story over-garage apartment (< 8.4 m) and taller multi-story apartments (assessor >= 3) stay at assessor count.
+        low_two_story = building(24, year_built=1963, use="apartments", units=6, storeys_assessor=2, storeys_measured=3, eave_m=8.0, width_m=7.8)
+        self.assertEqual(hp.estimate_floors(low_two_story), 2)
+        tall_four_story = building(25, year_built=1965, use="apartments", units=18, storeys_assessor=4, storeys_measured=6, eave_m=18.2, width_m=20.0)
+        self.assertEqual(hp.estimate_floors(tall_four_story), 4)
+
+        # Commercial tall ground storeys keep the assessor storey count (1 tall shop storey at 6.1 m stays 1).
+        tall_shop = building(21, use="shops", storeys_assessor=1, storeys_measured=2, eave_m=6.1)
+        self.assertEqual(hp.estimate_floors(tall_shop), 1)
+
+        # Shared parcels ignore assessor storeys and keep lidar measured storeys.
+        shared = building(22, parcel="multi_building", use="flats", storeys_assessor=1, storeys_measured=4, eave_m=12.5)
+        self.assertEqual(hp.estimate_floors(shared), 4)
+
+    def test_estimate_floors_corrects_stale_assessor_undercounts_across_all_uses(self):
+        # 11.0 m mixed-use corner and 11.2 m commercial shop with stale assessor=2 must resolve to 3 storeys (not 5.2 m mega-windows).
+        broadway_corner = building(26, year_built=1907, use="mixed", units=5, storeys_assessor=2, storeys_measured=3, eave_m=11.0, width_m=24.9, place_categories=["books"])
+        self.assertEqual(hp.estimate_floors(broadway_corner), 3)
+
+        noe_shop = building(27, year_built=1938, use="shops", units=0, storeys_assessor=2, storeys_measured=3, eave_m=11.2, width_m=7.4)
+        self.assertEqual(hp.estimate_floors(noe_shop), 3)
+
+        # 8.0 m mixed shop with stale assessor=1 (even on a steep slope where check_height allows 1) resolves to 2 storeys.
+        noe_gifts = building(28, year_built=None, year_status="uncertain_1900", use="mixed", units=3, storeys_assessor=1, storeys_measured=2, eave_m=8.0, front_rise_m=2.5, width_m=7.3, place_categories=["florist"])
+        self.assertEqual(hp.estimate_floors(noe_gifts), 2)
+
+        # 14.2 m mixed building with stale assessor=2 resolves to 4 storeys.
+        noe_tall_tan = building(29, year_built=2018, use="mixed", units=5, storeys_assessor=2, storeys_measured=4, eave_m=14.2, width_m=7.8)
+        self.assertEqual(hp.estimate_floors(noe_tall_tan), 4)
+
+        # Non-shop 6.0 m office with assessor=1 (>= 3.0 + 2.7 m) resolves to 2; 22 m office with assessor=3 (> 5.2 m/storey) rises.
+        office_2f = building(30, year_built=1950, use="office", units=0, storeys_assessor=1, storeys_measured=2, eave_m=6.0, width_m=12.0)
+        self.assertEqual(hp.estimate_floors(office_2f), 2)
+        office_tall = building(31, year_built=1960, use="office", units=0, storeys_assessor=3, storeys_measured=6, eave_m=22.0, width_m=18.0)
+        self.assertEqual(hp.estimate_floors(office_tall), 6)
+
+        # Missing both assessor and measured storeys returns None safely.
+        unknown_h = building(32, use="unknown", storeys_assessor=None, storeys_measured=None, eave_m=None)
+        self.assertIsNone(hp.estimate_floors(unknown_h))
+
+    def test_estimate_floors_avoids_sloped_victorian_shop_and_gable_fallback_overpromotions(self):
+        # Sloped 2-storey Victorian mixed shopfront (Salon Mio Mio: eave=10.2 m over downhill base, relief=1.5 m -> eff_eave=9.45 m < 9.6 m) stays 2.
+        salon_shop = building(
+            33, hood=hc.HELD_OUT, year_built=None, year_status="uncertain_1900", use="mixed", units=8,
+            storeys_assessor=2, storeys_measured=3, eave_m=10.2, front_rise_m=1.3, site_relief_m=1.5,
+            width_m=26.1, place_categories=["salon"],
+        )
+        self.assertEqual(hp.estimate_floors(salon_shop), 2)
+
+        # Flat-eave 3-storey commercial buildings (11.0-11.2 m) still promote 2 -> 3 even with hillside relief.
+        broadway_sloped = building(
+            34, year_built=1907, use="mixed", units=5, storeys_assessor=2, storeys_measured=3,
+            eave_m=11.0, front_rise_m=1.5, site_relief_m=1.7, width_m=24.9, place_categories=["books"],
+        )
+        self.assertEqual(hp.estimate_floors(broadway_sloped), 3)
+        noe_blue_sloped = building(
+            35, hood=hc.HELD_OUT, year_built=1938, use="shops", units=0, storeys_assessor=2, storeys_measured=3,
+            eave_m=11.2, front_rise_m=0.5, site_relief_m=2.5, width_m=7.4,
+        )
+        self.assertEqual(hp.estimate_floors(noe_blue_sloped), 3)
+
+        # Pitched-gable / canted Victorian shopfront on a multi_building parcel whose eave came from non-street ring fallback
+        # (Toastry Kitchen: eave=10.5 m, eave_source='ring', no single-parcel assessor) returns None (floors=0 inherit), NOT 3!
+        toastry = building(
+            36, hood=hc.HELD_OUT, parcel="multi_building", year_built=1903, use="shops", units=1,
+            storeys_assessor=1, storeys_measured=3, eave_m=10.5, front_rise_m=0.6, site_relief_m=0.9,
+            width_m=7.7, place_categories=["restaurant"], eave_source="ring",
+        )
+        self.assertIsNone(hp.estimate_floors(toastry))
+
+        # Single-parcel pre-1906 gable house discounts 1.8 m attic pitch so a 10.0 m 2-storey house does not become 3 storeys,
+        # and a 5.3 m 1-storey sloped gable house does not become 2 storeys.
+        gable_2f = building(
+            37, hood=hc.HELD_OUT, year_built=1900, year_status="uncertain_1900", use="house", units=1,
+            storeys_assessor=2, storeys_measured=3, eave_m=10.0, site_relief_m=0.6, width_m=7.6, eave_source="ring",
+        )
+        self.assertEqual(hp.estimate_floors(gable_2f), 2)
+        gable_1f = building(
+            38, hood=hc.HELD_OUT, year_built=1902, use="house", units=1,
+            storeys_assessor=1, storeys_measured=2, eave_m=5.3, front_rise_m=0.8, site_relief_m=2.2,
+            width_m=7.8, eave_source="ring",
+        )
+        self.assertEqual(hp.estimate_floors(gable_1f), 1)
+
+        # Unconfirmed measured-only shop with eave=8.5 m (< 9.6 m) never over-promotes to 3 storeys.
+        short_multi_shop = building(
+            39, hood="Mission", parcel="multi_building", year_built=1950, use="shops", units=0,
+            storeys_assessor=None, storeys_measured=3, eave_m=8.5, site_relief_m=0.5,
+            width_m=14.0, place_categories=["coffee"], eave_source="street",
+        )
+        self.assertEqual(hp.estimate_floors(short_multi_shop), 2)
+
+
+class TierBAndHoldoutGuards(unittest.TestCase):
+    def setUp(self):
+        self.rows, self.seen = street(24)
+        self.cp = self.rows[:4]
+        self.multi = self.rows[4:]
+        self.noe = [building(n, hood=hc.HELD_OUT) for n in range(1, 10)]
+        self.census = {
+            "release": "r1",
+            "splits": {
+                "clay_powell": {"buildings": self.cp},
+                "multi_neighbourhood_sample": {"buildings": self.multi},
+                "noe_holdout": {"buildings": self.noe},
+            },
+        }
+
+    def test_read_observations_min_views_one_refuses_doubtful_and_enforces_exclude_split_and_holdout_hood(self):
+        obs_rows = []
+        for i, b in enumerate(self.multi[:4]):
+            v_ok = view(f"{b['id']}-0-0", doubtful=(i == 0), bay="round", count=1, centres=[500], skin="brick")
+            obs_rows.append(
+                {
+                    "id": b["id"],
+                    "neighbourhood": b["neighbourhood"],
+                    "fronts": [{"front": 0, "primary": True, "views": [v_ok], "fused": ho.fuse_observations([v_ok], b, min_views=2)}],
+                }
+            )
+        payload = {"version": 1, "split": "multi_neighbourhood_sample", "release": "r1", "synthetic": False, "buildings": obs_rows}
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "obs.json"
+            path.write_text(json.dumps(payload))
+
+            # Default min_views=2 keeps all single-view fronts abstained.
+            strict = hp.read_observations([path], self.census, min_views=2)
+            self.assertTrue(all(f["status"] == "abstained" for f in strict.values()))
+
+            # min_views=1 accepts the 3 clean single-view fronts and still rejects the doubtful one.
+            tier_b = hp.read_observations([path], self.census, min_views=1)
+            self.assertEqual(tier_b[self.multi[0]["id"]]["status"], "abstained")
+            self.assertEqual(set(tier_b[self.multi[0]["id"]]["abstained"].values()), {"doubtful_pose"})
+            for b in self.multi[1:4]:
+                self.assertEqual(tier_b[b["id"]]["fields"]["bay"], "round")
+                self.assertEqual(tier_b[b["id"]]["fields"]["skin"], "brick")
+
+            # Excluding clay_powell refuses a clay_powell observations file.
+            cp_path = Path(folder) / "cp.json"
+            cp_path.write_text(json.dumps({**payload, "split": "clay_powell", "buildings": []}))
+            with self.assertRaisesRegex(ValueError, "clay_powell"):
+                hp.read_observations([cp_path], self.census, min_views=1, exclude_splits=("clay_powell",))
+
+            # Holding out a custom neighbourhood refuses observations containing buildings in that neighbourhood.
+            with self.assertRaisesRegex(ValueError, "Mission"):
+                hp.read_observations([path], self.census, min_views=1, holdout_neighbourhoods=("Mission",))
+
+    def test_fit_rule_predictor_and_pilot_refuse_excluded_splits_and_custom_holdout_neighbourhoods(self):
+        # Fitting with exclude_splits=('clay_powell',) refuses any clay_powell observation.
+        with self.assertRaisesRegex(ValueError, "noe_holdout"):
+            hp.pilot(self.census, self.seen, exclude_splits=("clay_powell",))
+
+        # Fitting cleanly on multi_neighbourhood_sample only excludes all clay_powell and noe_holdout keys.
+        multi_obs = {b["id"]: self.seen[b["id"]] for b in self.multi}
+        got = hp.pilot(self.census, multi_obs, exclude_splits=("clay_powell",))
+        trained = set(got["model"]["trained_on"])
+        self.assertEqual(len(trained), len(self.multi))
+        self.assertFalse(trained & {b["id"] for b in self.cp})
+        self.assertFalse(trained & {b["id"] for b in self.noe})
+
+        # Custom holdout neighbourhood refuses buildings from that neighbourhood in fit_rule_predictor.
+        sunset = building(500, hood="Sunset/Parkside")
+        with self.assertRaisesRegex(ValueError, "Sunset/Parkside"):
+            hp.fit_rule_predictor([sunset], {}, [self.noe[0]["id"]], holdout_neighbourhoods=("Sunset/Parkside",))
+
+    def test_cli_supports_min_views_exclude_split_and_refuses_git_repo_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            man_path = root / "manifest.json"
+            man_path.write_text(json.dumps(self.census))
+            obs_rows = []
+            for b in self.multi:
+                v_ok = view(f"{b['id']}-0-0", bay="round", count=1, centres=[500])
+                obs_rows.append(
+                    {
+                        "id": b["id"],
+                        "neighbourhood": b["neighbourhood"],
+                        "fronts": [{"front": 0, "primary": True, "views": [v_ok], "fused": ho.fuse_observations([v_ok], b, min_views=2)}],
+                    }
+                )
+            obs_path = root / "obs.json"
+            obs_path.write_text(json.dumps({"version": 1, "split": "multi_neighbourhood_sample", "release": "r1", "synthetic": False, "buildings": obs_rows}))
+            out_path = root / "learned.json"
+
+            argv = [
+                "house_priors.py",
+                "--manifest", str(man_path),
+                "--observations", str(obs_path),
+                "--min-views", "1",
+                "--exclude-split", "clay_powell",
+                "--out", str(out_path),
+            ]
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+                hp.main()
+
+            written = json.loads(out_path.read_text())
+            self.assertEqual(written["counts"]["learned"]["trained_on"], len(self.multi))
+            self.assertFalse(set(written["model"]["trained_on"]) & {b["id"] for b in self.cp})
+
+            with mock.patch.object(sys, "argv", [*argv[:-1], str(Path(__file__).parent / "leak.json")]):
+                with self.assertRaisesRegex(SystemExit, "git repository"):
+                    hp.main()
+
+
+if __name__ == "__main__":
+    unittest.main()

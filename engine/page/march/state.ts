@@ -1,16 +1,17 @@
 // The marcher's shared state (#1603).
 import type { QualityTier } from '../perf-mode.ts'
-import type { CompiledShade } from './pipelines.ts'
+import type { CompiledShade, CompiledTiledShade } from './pipelines.ts'
 import { PipelineVariants } from './variants.ts'
 import type { World } from '../world.ts'
 import type { TraceCodeDeps, ReflCodeDeps } from '../march-trace.ts'
 import type { EnvProbeSize, EnvProbe } from '../env-probe.ts'
+import type { Span } from './span.ts'
 import type { SunMaps } from '../sun.ts'
 import type { ComputeSunUpdater } from '../sun-compute.ts'
 import type { GtaoPass } from '../gtao.ts'
 import type { WorldVoxelizer } from '../gi-world.ts'
 import type { RenderGraph } from '../render-graph.ts'
-import type { TargetAux, Marcher, View, SkylineRadianceFeed, WaterCausticsOptions, Air, Beacon, NeonLight, Moon } from './types.ts'
+import type { TargetAux, Marcher, View, SkylineRadianceFeed, WaterCausticsOptions, Air, Beacon, NeonLight, Moon, ShadeClassCompileRecord } from './types.ts'
 import type { createRoadRunoff } from '../road-runoff.ts'
 import type { LocalLights } from '../lights.ts'
 import type { TubeLights } from '../tube-lights.ts'
@@ -64,12 +65,18 @@ export class MarchState {
   taaMetaOn!: boolean
   sparseVisInit!: boolean
   splitReflOn!: boolean
+  csSurfaceHalfGbuf!: boolean
+  tileListsOn!: boolean
   brickSurfaceEnabled!: boolean
   groundTrailsEnabled!: boolean
   foliageShadeEnabled!: boolean
   foliageWarpEnabled!: boolean
   upperWindowEnabled!: boolean
   layeredAsphaltEnabled!: boolean
+  farWallsEnabled!: boolean
+  /** Whether any far wall, and any freeway, is told round the eye now: with neither their passes are left out. */
+  farWallsTold = false
+  bridgesTold = false
   traceDeps!: TraceCodeDeps
   reflDeps!: ReflCodeDeps
   deferNonCritical!: boolean
@@ -83,11 +90,18 @@ export class MarchState {
   eagerGi!: boolean
   eagerRestir!: boolean
   eagerNight!: boolean
+  inlineRefl!: boolean
+  oneForm!: boolean
   requestedEnvProbeSize!: EnvProbeSize | undefined
   sunMaps!: SunMaps
   maps!: boolean
   /** The sun follows the real sky, and empties the sun maps every minute. */
   liveSun = false
+  /** Whether the light goes on by itself (a shared city's day): the sun's maps follow it, a new set drawn beside the old. */
+  sunFollows = false
+  /** Where the light of the maps in use and of those being drawn is told, to be put in `globals` for the one and back for the other. */
+  sunSwap: GPUBuffer | null = null
+  sunBeat = 0
   globals!: GPUBuffer
   looks!: GPUBuffer
   F!: number
@@ -100,6 +114,12 @@ export class MarchState {
   visFlatLayout1!: GPUBindGroupLayout
   visFlatLayout!: GPUPipelineLayout
   visEdgeLayout1!: GPUBindGroupLayout
+  visCoarseLayout1!: GPUBindGroupLayout
+  visCoarseLayout!: GPUPipelineLayout
+  visWallsLayout1!: GPUBindGroupLayout
+  visWallsLayout!: GPUPipelineLayout
+  visNearLayout1!: GPUBindGroupLayout
+  visNearLayout!: GPUPipelineLayout
   visEdgeLayout!: GPUPipelineLayout
   halfGbufLayout0!: GPUBindGroupLayout
   halfGbufLayout1!: GPUBindGroupLayout
@@ -144,6 +164,7 @@ export class MarchState {
   sunPipeline!: GPURenderPipeline | null
   halfGbufPipeline!: GPURenderPipeline | null
   reflClassifyPipe!: GPUComputePipeline | null
+  tileSpansPipe!: GPUComputePipeline | null
   reflTraceDayPipe!: GPUComputePipeline | null
   reflTraceNightPipe!: GPUComputePipeline | null
   reflDenoisePipe!: GPUComputePipeline | null
@@ -159,6 +180,7 @@ export class MarchState {
   sunRenderLoading!: Promise<void> | null
   sunUpdaterLoading!: Promise<void> | null
   halfGbufLoading!: Promise<void> | null
+  surfaceLoading!: Promise<void> | null
   reflModLoading!: Promise<GPUShaderModule | null> | null
   reflLoading!: Promise<void> | null
   reflNightLoading!: Promise<void> | null
@@ -174,6 +196,7 @@ export class MarchState {
   lastGtaoRan!: boolean
   requestedShadeKey = ''
   lastGiRan!: boolean
+  lastGiCarried!: boolean
   lastLegacyGiRan!: boolean
   lastRestirRan!: boolean
   qualityTier!: QualityTier
@@ -195,13 +218,18 @@ export class MarchState {
   restirPackedH!: number
   sparseVisOn!: boolean
   readonly visPipelines = new PipelineVariants<GPUComputePipeline>()
-  readonly sparsePipelines = new PipelineVariants<readonly [GPUComputePipeline, GPUComputePipeline, GPUComputePipeline]>()
+  /** Coarse, flat and edge stage, and the edge stage with the whole walk in it, for the rays the others leave (the edge stage itself where they leave none). */
+  readonly sparsePipelines = new PipelineVariants<readonly [GPUComputePipeline, GPUComputePipeline, GPUComputePipeline, GPUComputePipeline]>()
   readonly shadePipelines = new PipelineVariants<CompiledShade>()
+  readonly shadeClassPipelines = new PipelineVariants<CompiledTiledShade>()
+  shadeClassCompileByVariant!: Map<string, ShadeClassCompileRecord>
+  lastClassCompileKey = ''
   drawnShadePipelines!: WeakSet<GPURenderPipeline>
   coldShadeDraws!: number
   coldShadePending!: boolean
   coldShadeToken!: number
   lastDrawnShade: CompiledShade | null = null
+  lastShadeTiled = false
   probeShadeMod!: GPUShaderModule | null
   probeShadeLayout1!: GPUBindGroupLayout | null
   probeShadeLayout3!: GPUBindGroupLayout | null
@@ -234,8 +262,15 @@ export class MarchState {
   vis0CoarseView!: GPUTextureView | null
   vis1CoarseTex!: GPUTexture | null
   vis1CoarseView!: GPUTextureView | null
+  /** The render pass's `depth32float` depth and the compute pass's `r32float` one: each made when its maker first runs. */
   halfDepthTex!: GPUTexture | null
+  halfDepthRasterView!: GPUTextureView | null
+  halfDepthFloatTex!: GPUTexture | null
+  halfDepthFloatView!: GPUTextureView | null
+  /** Whichever of the two this frame's half G-buffer was written to: what GI and ReSTIR read. */
   halfDepthView!: GPUTextureView
+  /** What wrote the last frame's half G-buffer; null when nothing asked for one. */
+  halfGbufBy!: 'surface' | 'raster' | null
   halfGeomView!: GPUTextureView | null
   halfVelTex!: GPUTexture | null
   halfVelView!: GPUTextureView
@@ -243,12 +278,41 @@ export class MarchState {
   halfMatView!: GPUTextureView
   halfAlbedoTex!: GPUTexture | null
   halfAlbedoView!: GPUTextureView
+  halfMatAlbedoView!: GPUTextureView | null
   marchGraph!: RenderGraph
   beamBind1!: GPUBindGroup | null
   visBind1!: GPUBindGroup | null
   visCoarseBind1!: GPUBindGroup | null
   visFlatBind1!: GPUBindGroup | null
   visEdgeBind1!: GPUBindGroup | null
+  /** The whole walk's, for rays the edge stage left (they look through a pane, or go on past the end of a far wall). */
+  visPanesBind1!: GPUBindGroup | null
+  visAgainBind1!: GPUBindGroup | null
+  /** The far walls' own pass, onto the coarse stage's textures and the full ones. */
+  visWallsBind1!: readonly [GPUBindGroup, GPUBindGroup] | null
+  /** Near L0 surface refinement pass (`cs_vis_near`), onto the coarse stage's textures and the full ones (#2855). */
+  visNearBind1!: readonly [GPUBindGroup, GPUBindGroup] | null
+  /** What the walking stages leave for later passes (`march-trace/vis.ts` LaterRW), and the rays that go on past a far wall. */
+  laterBuf!: GPUBuffer | null
+  againBuf!: GPUBuffer | null
+  laterCapPixels!: number
+  /** What such a list begins a pass as, by how often its rays may still go on, and one for a pass that leaves nothing. */
+  laterResetBuf!: GPUBuffer | null
+  laterNoneBuf!: GPUBuffer | null
+  /** Compacted near L0 refinement list (`march-trace/vis.ts` NearRW), reset rows (full/coarse), and 1-entry stand-in (#2855). */
+  nearBuf!: GPUBuffer | null
+  nearCapPixels!: number
+  nearResetBuf!: GPUBuffer | null
+  /** The coarse and edge stages leave a pane that is looked through to a pass that has the whole walk in it. */
+  panesLaterEnabled!: boolean
+  /** Desktop coarse/edge stages defer near L0 surface refinement to `cs_vis_near` (#2855). */
+  nearLaterEnabled!: boolean
+  visWallsPipeline: GPUComputePipeline | null = null
+  visWallsOf: GPUShaderModule | null = null
+  visWallsMade: Promise<GPUComputePipeline | null> = Promise.resolve(null)
+  visNearPipeline: GPUComputePipeline | null = null
+  visNearOf: GPUShaderModule | null = null
+  visNearMade: Promise<GPUComputePipeline | null> = Promise.resolve(null)
   edgeArgsResetBuf!: GPUBuffer | null
   edgeArgsBuf!: GPUBuffer | null
   edgeArgsReadBuf!: GPUBuffer | null
@@ -269,12 +333,39 @@ export class MarchState {
   reflArgsReadBuf!: GPUBuffer | null
   reflListBuf!: GPUBuffer | null
   reflListCap!: number
+  /** Bound as the worklist when only the half G-buffer is asked for, so reflections off allocate no list. */
+  reflNoListBuf!: GPUBuffer | null
+  tileArgsResetBuf!: GPUBuffer | null
+  tileArgsBuf!: GPUBuffer | null
+  tileArgsReadBuf!: GPUBuffer | null
+  tileListsBuf!: GPUBuffer | null
+  tileGridBuf!: GPUBuffer | null
+  tileGridReadBuf!: GPUBuffer | null
+  /** Bound as the shade tile list when tile-list emission is off, so off allocates no screen-sized tile list. */
+  tileNoListBuf!: GPUBuffer | null
+  /** 4-byte dummy storage buffer bound at `@group(0) @binding(11)` (`shadeTileLists`) whenever `tileListsBuf` is inactive. */
+  tileListsDummyBuf!: GPUBuffer
+  tileMaxTiles!: number
+  tileGrid!: [number, number]
+  lastTileListsRan!: boolean
   reflAllocW!: number
   reflAllocH!: number
   reflReallocs!: number
   reflDispatches!: number
   reflRawView!: GPUTextureView | null
   reflBoundRawView!: GPUTextureView | null
+  reflHalfGeomFallbackTex!: GPUTexture | null
+  reflHalfGeomFallbackView!: GPUTextureView | null
+  reflHalfVelFallbackTex!: GPUTexture | null
+  reflHalfVelFallbackView!: GPUTextureView | null
+  reflHalfMatFallbackTex!: GPUTexture | null
+  reflHalfMatFallbackView!: GPUTextureView | null
+  reflHalfDepthFallbackTex!: GPUTexture | null
+  reflHalfDepthFallbackView!: GPUTextureView | null
+  reflBoundHalfDepthView!: GPUTextureView | null
+  reflBoundHalfGeomView!: GPUTextureView | null
+  reflBoundHalfVelView!: GPUTextureView | null
+  reflBoundHalfMatView!: GPUTextureView | null
   reflHistTex!: [GPUTexture, GPUTexture] | null
   reflHistView!: [GPUTextureView, GPUTextureView] | null
   reflMetaTex!: [GPUTexture, GPUTexture] | null
@@ -352,6 +443,10 @@ export class MarchState {
   windFallbackUniform!: GPUBuffer
   windFallbackTex!: GPUTexture
   windFallbackView!: GPUTextureView
+  treeVeilFallbackTex!: GPUTexture
+  treeVeilFallbackView!: GPUTextureView
+  /** What the visibility passes read veiled columns from (tree-veil.ts). */
+  treeVeilView!: GPUTextureView
   windFallbackSamp!: GPUSampler
   extDynShadows!: DynamicShadows | null
   dynShadowSourceFor!: DynamicShadows | null | undefined
@@ -457,6 +552,7 @@ export class MarchState {
   skyGain!: Float32Array<ArrayBuffer>
   air!: Air
   beacons!: readonly Beacon[]
+  span!: Span | null
   neonLights!: readonly NeonLight[]
   neonGain!: number
   moon!: Moon
@@ -467,4 +563,7 @@ export class MarchState {
   pointRead!: GPUBuffer
   self!: Marcher
 }
+
+/** Weak registry linking live `Marcher` handles to internal `MarchState` for dev/Studio tooling (zero production overhead). */
+export const marchStates = new WeakMap<object, MarchState>()
 

@@ -1,0 +1,802 @@
+// node engine/perf/damage-latency.mjs run --scene drive --recovery 30 --out raw.json --report analysis.json
+// node engine/perf/damage-latency.mjs analyze raw.json --json
+// node engine/perf/damage-latency.mjs analyze raw.json --impacts --top 8
+// node engine/perf/damage-latency.mjs analyze raw.json --transitions
+// node engine/perf/damage-latency.mjs analyze raw.json --causes
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { ANOMALY_RECORD_FIELDS } from '../page/anomalies.ts'
+import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
+import { formatCauses, groupAnomalies } from './causes.ts'
+import { stats } from './tape-lib.mjs'
+import { watchFrames, withSF } from './readiness.mjs'
+
+const limits = {
+  firstPresented: { p95Ms: 50, maxMs: 100 },
+  confirmedPresented: { p95Ms: 50, maxMs: 100 },
+  recoveryMs: 2000,
+}
+// Chromium rounds the page and worker clocks separately. Allow two
+// 100 µs ticks plus rounding of the epoch offset only across threads.
+const crossClockSlackMs = .201
+const valid = n => Number.isFinite(n) && n >= 0
+const count = n => Number.isSafeInteger(n) && n >= 0
+const roundMs = n => Math.round(n * 1000) / 1000
+const MAX_SUPPORT_TRANSITIONS = 24
+const HEAD_SUPPORT_TRANSITIONS = 12
+const TAIL_SUPPORT_TRANSITIONS = MAX_SUPPORT_TRANSITIONS - HEAD_SUPPORT_TRANSITIONS
+const MAX_ASLEEP_EVENTS = 32
+// Records of the core's ring of causes a run keeps. The rest are counted as dropped.
+const MAX_CAUSAL_ANOMALIES = 20_000
+const DEFAULT_TOP = 10
+const STEP_STATS_LABELS = [
+  ['supportJobs', 'jobs'],
+  ['supportDone', 'done'],
+  ['solveCells', 'cells'],
+  ['born', 'born'],
+  ['fractures', 'frac'],
+  ['farLeft', 'far'],
+  ['farReleases', 'farRel'],
+  ['breakBuilds', 'brk'],
+]
+const CAUSAL_STEP_STATS = STEP_STATS_LABELS.map(([key]) => key)
+
+function sanitizeStepStats(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const out = {}
+  let has = false
+  for (const key of CAUSAL_STEP_STATS) {
+    if (Object.hasOwn(raw, key) && count(raw[key])) {
+      out[key] = raw[key]
+      has = true
+    }
+  }
+  return has ? out : null
+}
+
+// The hops between a hit and its confirmed frame, in order. Hops across
+// threads tolerate clock rounding. `optional` hops never make a run incomplete:
+// older raw files can lack their timestamps, and the hops around `qWait` already
+// report a missing worker clock.
+const hops = [
+  { key: 'impactToWorkerPostMs', label: 'post', from: 'impactMs', to: 'workerPostMs' },
+  { key: 'workerQueueWaitMs', label: 'qWait', from: 'workerPostMs', to: 'workerStartMs', slack: crossClockSlackMs, optional: true },
+  { key: 'workerTurnMs', label: 'wTurn', from: 'workerStartMs', to: 'workerDoneMs' },
+  { key: 'returnToPageMs', label: 'ret', from: 'workerDoneMs', to: 'replyMs', slack: crossClockSlackMs },
+  { key: 'pageApplyMs', label: 'apply', from: 'replyMs', to: 'appliedMs', optional: true },
+  { key: 'applyToSubmitMs', label: 'toSub', from: 'appliedMs', to: 'confirmedSubmitMs', optional: true },
+  { key: 'submitToPresentMs', label: 'raf', from: 'confirmedSubmitMs', to: 'confirmedPresentedMs', optional: true },
+]
+const optionalStages = new Set(hops.filter(h => h.optional).map(h => h.key))
+
+const elapsed = (from, to, slack = 0) => valid(from) && valid(to) && to >= from - slack ? Math.max(0, to - from) : null
+
+// Every stage of one impact in ms, null where a timestamp is absent or out of order.
+function stagesOf(row) {
+  const first = [row.predictedPresentedMs, row.confirmedPresentedMs].filter(valid)
+  return {
+    impactToFirstPresentedMs: elapsed(row.impactMs, Math.min(...first)),
+    impactToConfirmedPresentedMs: elapsed(row.impactMs, row.confirmedPresentedMs),
+    ...Object.fromEntries(hops.map(h => [h.key, elapsed(row[h.from], row[h.to], h.slack)])),
+  }
+}
+
+const phasesOf = work => Object.entries(work ?? {}).filter(([, ms]) => valid(ms))
+
+/** One compact row per impact of a raw run. `idx` is its place in `raw.impacts`. */
+export function buildImpactRows({ impacts = [] }) {
+  const rounded = entries => Object.fromEntries(entries.map(([key, ms]) => [key, ms == null ? null : roundMs(ms)]))
+  return impacts.map((row, idx) => {
+    const work = phasesOf(row.work)
+    return {
+      idx,
+      intent: row.intent ?? null,
+      impactMs: valid(row.impactMs) ? roundMs(row.impactMs) : null,
+      ...rounded(Object.entries(stagesOf(row))),
+      ...(work.length ? { work: rounded(work) } : {}),
+      ...(count(row.rooms) ? { rooms: row.rooms } : {}),
+      ...(count(row.patchLen) ? { patchLen: row.patchLen } : {}),
+    }
+  })
+}
+
+/** The `top` slowest rows by confirmed latency. A hit that was never confirmed is worse than any. */
+export function worstImpacts(rows, top = DEFAULT_TOP) {
+  const latency = row => row.impactToConfirmedPresentedMs ?? Number.MAX_VALUE
+  return rows.toSorted((a, b) => latency(b) - latency(a) || a.idx - b.idx).slice(0, top)
+}
+
+const summary = list => {
+  const { count, p50Ms, p95Ms, maxMs } = stats(list)
+  return { count, p50Ms, p95Ms, maxMs }
+}
+
+function buildRecoveryBreakdown(lastImpactMs, postSamples) {
+  let forcedFlushesPostImpact = 0
+  for (const s of postSamples) forcedFlushesPostImpact += s.forcedFlushes ?? 0
+  // Match the recovery loop verbatim: zero-depth action samples do not judge or clear recovery.
+  const judged = postSamples.filter(s => !(s.action && !s.supportDepth))
+  if (lastImpactMs == null || !judged.length) {
+    return {
+      lastImpactMs,
+      postImpactSamples: postSamples.length,
+      postImpactNonZeroSamples: 0,
+      supportDrainMs: null,
+      owedSimDrainMs: null,
+      supportPeakPostImpact: 0,
+      owedSimPeakPostImpact: 0,
+      forcedFlushesPostImpact,
+      dominantChannel: 'none',
+      supportTransitionCount: 0,
+      supportTransitionsDropped: 0,
+      supportReopenings: 0,
+      supportTransitions: [],
+    }
+  }
+  let postImpactNonZeroSamples = 0
+  let supportPeakPostImpact = 0
+  let owedSimPeakPostImpact = 0
+  const burning = postSamples.map(s => s.burning).filter(valid)
+  let lastSupportNonZero = -1
+  let lastOwedNonZero = -1
+
+  for (let i = 0; i < judged.length; i++) {
+    const s = judged[i]
+    const owed = !s.action ? s.owedSimMs : 0
+    if (s.supportDepth > 0 || owed > 0) postImpactNonZeroSamples++
+    if (s.supportDepth > 0) {
+      lastSupportNonZero = i
+      if (s.supportDepth > supportPeakPostImpact) supportPeakPostImpact = s.supportDepth
+    }
+    if (owed > 0) {
+      lastOwedNonZero = i
+      if (owed > owedSimPeakPostImpact) owedSimPeakPostImpact = owed
+    }
+  }
+
+  // Only a simulation step (`!s.action`) can clear either channel, matching `recoveryMs`.
+  let supportDrainMs = 0
+  if (lastSupportNonZero >= 0) {
+    const cleared = judged.slice(lastSupportNonZero + 1).find(s => !s.action && s.supportDepth === 0)
+    supportDrainMs = cleared ? cleared.atMs - lastImpactMs : null
+  }
+
+  let owedSimDrainMs = 0
+  if (lastOwedNonZero >= 0) {
+    const cleared = judged.slice(lastOwedNonZero + 1).find(s => !s.action && s.owedSimMs === 0)
+    owedSimDrainMs = cleared ? cleared.atMs - lastImpactMs : null
+  }
+
+  const supportHad = supportPeakPostImpact > 0
+  const owedHad = owedSimPeakPostImpact > 0
+  let dominantChannel = 'none'
+  if (supportHad && !owedHad) dominantChannel = 'supportDepth'
+  else if (!supportHad && owedHad) dominantChannel = 'owedSimMs'
+  else if (supportHad && owedHad) {
+    if (supportDrainMs === null && owedSimDrainMs === null) dominantChannel = 'both'
+    else if (supportDrainMs === null) dominantChannel = 'supportDepth'
+    else if (owedSimDrainMs === null) dominantChannel = 'owedSimMs'
+    else if (supportDrainMs > owedSimDrainMs) dominantChannel = 'supportDepth'
+    else if (owedSimDrainMs > supportDrainMs) dominantChannel = 'owedSimMs'
+    else dominantChannel = 'both'
+  }
+
+  const allTransitions = []
+  let prevSupport = 0
+  let sawZeroSupport = false
+  let supportReopenings = 0
+  let lastRecordedIdx = -1
+  const entryOf = (s) => {
+    const entry = {
+      dtMs: Math.max(0, roundMs(s.atMs - lastImpactMs)),
+      supportDepth: s.supportDepth,
+      owedSimMs: s.owedSimMs != null ? roundMs(s.owedSimMs) : null,
+      forcedFlushes: s.forcedFlushes ?? 0,
+      action: s.action ?? null,
+    }
+    if (valid(s.bodies)) entry.bodies = s.bodies
+    if (valid(s.burning)) entry.burning = s.burning
+    const stepStats = sanitizeStepStats(s.stepStats)
+    if (stepStats) entry.stepStats = stepStats
+    return entry
+  }
+  for (let i = 0; i < judged.length; i++) {
+    const s = judged[i]
+    if (s.supportDepth !== prevSupport) {
+      if (sawZeroSupport && prevSupport === 0 && s.supportDepth > 0) supportReopenings++
+      prevSupport = s.supportDepth
+      allTransitions.push(entryOf(s))
+      lastRecordedIdx = i
+    }
+    if (s.supportDepth === 0) sawZeroSupport = true
+  }
+  const lastIdx = judged.length - 1
+  if (judged[lastIdx].supportDepth > 0 && lastRecordedIdx !== lastIdx) {
+    allTransitions.push(entryOf(judged[lastIdx]))
+  }
+  const supportTransitionCount = allTransitions.length
+  const supportTransitions = supportTransitionCount > MAX_SUPPORT_TRANSITIONS
+    ? [...allTransitions.slice(0, HEAD_SUPPORT_TRANSITIONS), ...allTransitions.slice(-TAIL_SUPPORT_TRANSITIONS)]
+    : allTransitions
+  const supportTransitionsDropped = supportTransitionCount - supportTransitions.length
+
+  return {
+    lastImpactMs,
+    postImpactSamples: postSamples.length,
+    postImpactNonZeroSamples,
+    supportDrainMs,
+    owedSimDrainMs,
+    supportPeakPostImpact,
+    owedSimPeakPostImpact: roundMs(owedSimPeakPostImpact),
+    forcedFlushesPostImpact,
+    dominantChannel,
+    supportTransitionCount,
+    supportTransitionsDropped,
+    supportReopenings,
+    supportTransitions,
+    ...(burning.length ? { burningPeakPostImpact: burning.reduce((a, b) => Math.max(a, b)), burningAtEnd: burning.at(-1) } : {}),
+  }
+}
+
+// What opened the queues, grouped. Undefined for a run without --causes, null for one whose core has no ring.
+function buildCausalBreakdown({ causalAnomalies, causalAnomaliesDropped }) {
+  if (!Array.isArray(causalAnomalies)) return causalAnomalies === null ? null : undefined
+  const whole = causalAnomalies.filter(row => ANOMALY_RECORD_FIELDS.every(field => count(row?.[field])))
+  return groupAnomalies(whole, count(causalAnomaliesDropped) ? causalAnomaliesDropped : 0)
+}
+
+// All timestamps in the raw file are ms on the page performance clock.
+// Absence of a prediction is normal. A missing confirmation, worker clock
+// or post-impact queue sample can never produce a clean bill of health.
+export function analyzeDamageRun(raw, budgets = {}) {
+  const { impacts = [], samples = [], demolition, presentationSource } = raw
+  const failures = [], missing = [...(raw.errors ?? [])]
+  if (!impacts.length) missing.push('no impacts')
+  if (demolition && (demolition.fired !== 50 || !(demolition.blasts >= 25) ||
+      demolition.blasts !== impacts.length || demolition.inFlight !== 0)) missing.push('incomplete volley or unmatched blasts')
+  for (const alert of ['worker_lost', 'paged_stall', 'asleep_unsupported']) {
+    if (demolition?.alerts?.includes(alert)) failures.push('demolition reported ' + alert)
+  }
+  const stages = Object.fromEntries(Object.keys(stagesOf({})).map(key => [key, []])), work = new Map()
+  const seen = new Set()
+  let last = -Infinity, ready = -Infinity
+  for (const row of impacts) {
+    const { impactMs, workerPostMs, workerStartMs, replyMs, predictedPresentedMs, confirmedSubmitMs, confirmedPresentedMs } = row
+    if (!valid(impactMs)) { missing.push('invalid impact timestamp'); continue }
+    if (row.intent != null) {
+      if (seen.has(row.intent)) missing.push('duplicate intent ' + row.intent)
+      seen.add(row.intent)
+    }
+    last = Math.max(last, impactMs)
+    ready = Math.max(ready, row.appliedMs ?? impactMs)
+    for (const [key, ms] of Object.entries(stagesOf(row))) if (ms !== null) stages[key].push(ms)
+    for (const [phase, ms] of phasesOf(row.work)) {
+      if (!work.has(phase)) work.set(phase, [])
+      work.get(phase).push(ms)
+    }
+    if (workerStartMs < workerPostMs - crossClockSlackMs || confirmedPresentedMs < replyMs ||
+        (row.appliedMs != null && (!valid(row.appliedMs) || row.appliedMs < replyMs || row.appliedMs > confirmedPresentedMs)) ||
+        (confirmedSubmitMs != null && (!valid(confirmedSubmitMs) || confirmedSubmitMs < row.appliedMs ||
+          confirmedSubmitMs < replyMs || confirmedPresentedMs < confirmedSubmitMs)) ||
+        (predictedPresentedMs != null && (!valid(predictedPresentedMs) || predictedPresentedMs < impactMs))) {
+      missing.push('inconsistent stage timestamps for intent ' + row.intent)
+    }
+  }
+  const metrics = {}
+  for (const [key, list] of Object.entries(stages)) {
+    if (list.length !== impacts.length && !optionalStages.has(key)) missing.push(key + ': missing ' + (impacts.length - list.length))
+    metrics[key] = summary(list)
+  }
+  for (const [name, key] of [['firstPresented', 'impactToFirstPresentedMs'], ['confirmedPresented', 'impactToConfirmedPresentedMs']]) {
+    const bound = { ...limits[name], ...budgets[name] }
+    for (const field of ['p95Ms', 'maxMs']) {
+      if (!valid(bound[field])) throw Error('invalid ' + name + ' budget')
+      if (metrics[key][field] > bound[field]) failures.push(name + ' ' + field + ' exceeds ' + bound[field] + ' ms')
+    }
+  }
+  const recoveryLimit = budgets.recoveryMs ?? limits.recoveryMs
+  if (!valid(recoveryLimit)) throw Error('invalid recovery budget')
+  let recoveryMs = null, firstDrainMs = null, unresolvedAtEnd = null
+  let peakSupportDepth = 0, forcedFlushes = 0, previous = -Infinity
+  const postImpactSamples = []
+  for (const s of samples) {
+    if (!valid(s.atMs) || s.atMs < previous || !count(s.supportDepth) ||
+        (s.postedMs != null && (!valid(s.postedMs) || s.postedMs > s.atMs)) ||
+        (!s.action && !valid(s.owedSimMs)) || !count(s.forcedFlushes ?? 0)) {
+      missing.push('invalid worker sample')
+      continue
+    }
+    previous = s.atMs
+    peakSupportDepth = Math.max(peakSupportDepth, s.supportDepth)
+    forcedFlushes += s.forcedFlushes ?? 0
+    // Exclude a step already in flight when the last crater reached the
+    // mover. Wait for both queues to stay empty through the observation.
+    if (!Number.isFinite(last) || (s.postedMs ?? s.atMs) < ready) continue
+    postImpactSamples.push(s)
+    // A blast/release also reports forced work and can reopen the queue,
+    // but only a simulation step can tell us the remaining time debt.
+    if (s.action && !s.supportDepth) continue
+    unresolvedAtEnd = s.supportDepth !== 0 || s.owedSimMs !== 0
+    if (unresolvedAtEnd) recoveryMs = null
+    else {
+      firstDrainMs ??= s.atMs - last
+      recoveryMs ??= s.atMs - last
+    }
+  }
+  const recoveryBreakdown = buildRecoveryBreakdown(Number.isFinite(last) ? last : null, postImpactSamples)
+  if (unresolvedAtEnd === null) missing.push('no worker sample after the last impact')
+  if (unresolvedAtEnd) failures.push('support or simulation backlog unresolved at end')
+  if (recoveryMs > recoveryLimit) failures.push('recovery exceeds ' + recoveryLimit + ' ms')
+  const causalBreakdown = buildCausalBreakdown(raw)
+  const asleepEvents = raw.asleepUnsupported ?? []
+  const asleepCount = Math.max(raw.asleepUnsupportedCount ?? 0, asleepEvents.length)
+  return { verdict: raw.errors?.length ? 'INCOMPLETE' : failures.length ? 'FAIL' : missing.length ? 'INCOMPLETE' : 'PASS',
+    reasons: [...new Set([...failures, ...missing])], presentationSource,
+    impacts: impacts.length, ...metrics, firstDrainMs, recoveryMs, forcedFlushes, peakSupportDepth, unresolvedAtEnd, recoveryBreakdown,
+    ...(work.size ? { reactionWorkMs: Object.fromEntries([...work].map(([phase, list]) => [phase, summary(list)])) } : {}),
+    ...(asleepCount > 0 ? { asleepUnsupported: { count: asleepCount, events: asleepEvents.slice(0, MAX_ASLEEP_EVENTS) } } : {}),
+    ...(causalBreakdown !== undefined ? { causalBreakdown } : {}) }
+}
+
+// The page init script installs this module ahead of the original worker.
+// Keep the original URL (including the Bay and shared-Wasm switches) for
+// worker modules reading location. No server rewriting or production hooks.
+function workerProbe(url, fields) {
+  Object.defineProperty(self, 'location', { value: new URL(url) })
+  const actions = new Set(['blast', 'release', 'cleave', 'combat', 'ball'])
+  // One survey can defer an impact for several turns. Count the whole
+  // wait from the command's first arrival to its eventual reaction.
+  const arrived = new Map()
+  let started, core, ring
+  self.addEventListener('message', ({ data }) => {
+    if (data?.type !== 'paged') return
+    started = performance.now()
+    for (const c of data.commands) {
+      if (c.request?.impact && !arrived.has(c.intent)) arrived.set(c.intent, started)
+    }
+  })
+  // mover.ts only includes step work on slow replies. Read the existing
+  // counters even on fast steps, where recovery is most likely to happen.
+  const proto = WebAssembly.Instance.prototype
+  const descriptor = Object.getOwnPropertyDescriptor(proto, 'exports')
+  Object.defineProperty(proto, 'exports', { ...descriptor, get() {
+    const exports = descriptor.get.call(this)
+    if (exports.bodies_step_stats) {
+      core = exports
+      if (fields.anomalies && ring !== core) watchCauses()
+    }
+    return exports
+  } })
+  // --causes: the core's opt-in ring (page/anomalies.ts), read out and emptied with every message, so that it never
+  // fills. A core built before it had one is left alone, and says nothing.
+  function watchCauses() {
+    ring?.bodies_anomalies_enable(0)
+    const hasRing =
+      typeof core.bodies_anomalies_enable === 'function' &&
+      typeof core.bodies_anomalies_count === 'function' &&
+      typeof core.bodies_anomalies_dropped === 'function' &&
+      typeof core.bodies_anomalies_ptr === 'function' &&
+      typeof core.bodies_anomalies_clear === 'function'
+    ring = hasRing ? core : undefined
+    ring?.bodies_anomalies_enable(1)
+  }
+  function takeCauses() {
+    const rows = [], n = ring.bodies_anomalies_count()
+    let dropped = ring.bodies_anomalies_dropped()
+    if (n) {
+      const ptr = ring.bodies_anomalies_ptr() >>> 0
+      if (ptr) {
+        const width = fields.anomalies.length
+        const words = new Uint32Array(ring.memory.buffer, ptr, n * width)
+        for (let i = 0; i < n; i++) rows.push(Object.fromEntries(fields.anomalies.map((name, k) => [name, words[i * width + k]])))
+      } else {
+        dropped += n
+      }
+      ring.bodies_anomalies_clear()
+    }
+    return { rows, dropped }
+  }
+  const post = self.postMessage
+  self.postMessage = function (message, ...rest) {
+    if (message.reactions?.length) {
+      const done = performance.now()
+      for (const reaction of message.reactions) {
+        reaction.perfTurn = [performance.timeOrigin, arrived.get(reaction.intent) ?? started, done]
+        arrived.delete(reaction.intent)
+      }
+    }
+    if (core && (message.step || actions.has(message.timing?.kind))) {
+      const ptr = core.bodies_step_stats()
+      if (ptr) {
+        const words = new Uint32Array(core.memory.buffer, ptr >>> 0, fields.length)
+        message.perfStep = [words[fields.support], words[fields.forced]]
+        let stepStats
+        for (const [name, index] of fields.causal) {
+          const value = words[index]
+          if (value > 0) {
+            stepStats ??= {}
+            stepStats[name] = value
+          }
+        }
+        if (stepStats) message.perfStepStats = stepStats
+      }
+    }
+    if (ring && message && typeof message === 'object') {
+      const causes = takeCauses()
+      // An empty answer to a step still says that the ring is there.
+      if (causes.rows.length || causes.dropped || message.step) message.perfCauses = causes
+    }
+    return post.call(this, message, ...rest)
+  }
+}
+
+function installDamage(probe, fields, maxAsleepEvents, maxCauses) {
+  let active = false, debt, shock, causes = null, causesDropped = 0
+  const impacts = [], samples = [], asleepUnsupported = [], intents = new Map()
+  let asleepUnsupportedCount = 0
+  const now = () => performance.now()
+  const blob = text => URL.createObjectURL(new Blob([text], { type: 'text/javascript' }))
+  // Static imports install the probe before the worker registers listeners
+  // and keep startup messages queued until both modules have executed.
+  globalThis.Worker = class extends Worker {
+    constructor(source, options) {
+      const url = new URL(source, location.href)
+      if (!/\/(paged-worker|mover)\.(js|ts)$/.test(url.pathname)) {
+        super(source, options)
+        return
+      }
+      const hook = blob('(' + probe + ')(' + JSON.stringify(url.href) + ',' + JSON.stringify(fields) + ')')
+      const entry = blob('import "' + hook + '"; import ' + JSON.stringify(url.href))
+      super(entry, options)
+      this.addEventListener('message', ({ data }) => {
+        if (!active) return
+        const atMs = now()
+        if (data.reactions) {
+          for (const { intent, perfTurn, work, rooms, patch } of data.reactions) {
+            const row = intents.get(intent)
+            if (!row || !perfTurn) continue
+            const [origin, start, end] = perfTurn, offset = origin - performance.timeOrigin
+            Object.assign(row, { workerStartMs: start + offset, workerDoneMs: end + offset, replyMs: atMs })
+            if (work && typeof work === 'object') {
+              row.work = Object.fromEntries(Object.entries(work).filter(([, ms]) => Number.isFinite(ms)))
+            }
+            if (Array.isArray(rooms)) row.rooms = rooms.length
+            if (patch?.length != null) row.patchLen = patch.length
+          }
+        }
+        if (data.perfCauses) {
+          causes ??= []
+          const kept = data.perfCauses.rows.slice(0, maxCauses - causes.length)
+          causes.push(...kept)
+          causesDropped += data.perfCauses.dropped + data.perfCauses.rows.length - kept.length
+        }
+        // The mover repeats this at most twice a second for as long as a body floats.
+        if (data.asleepUnsupported?.count > 0) {
+          asleepUnsupportedCount++
+          if (asleepUnsupported.length < maxAsleepEvents) asleepUnsupported.push({ atMs, ...data.asleepUnsupported })
+        }
+        const stepStats = data.perfStepStats && typeof data.perfStepStats === 'object' && !Array.isArray(data.perfStepStats) &&
+          Object.keys(data.perfStepStats).length ? data.perfStepStats : null
+        if (data.perfStep && !data.step) {
+          const [supportDepth, forcedFlushes] = data.perfStep
+          const sample = { atMs, action: data.timing.kind, supportDepth, forcedFlushes }
+          if (stepStats) sample.stepStats = stepStats
+          samples.push(sample)
+        }
+        if (data.step && this.tick) {
+          const [supportDepth, forcedFlushes] = data.perfStep ?? []
+          const sample = { ...this.tick, atMs, supportDepth, forcedFlushes }
+          if (Number.isFinite(data.burning)) sample.burning = data.burning
+          if (Number.isFinite(data.bodies)) sample.bodies = data.bodies
+          if (stepStats) sample.stepStats = stepStats
+          samples.push(sample)
+          this.tick = null
+        }
+      })
+    }
+    postMessage(message, ...rest) {
+      if (active && message) {
+        if (message.combat?.op === 'shockwave') shock = now()
+        if (message.type === 'paged') {
+          for (const c of message.commands) {
+            if (c.request?.impact && intents.has(c.intent)) intents.get(c.intent).workerPostMs = now()
+          }
+        }
+        if (message.tick > 0 && debt !== undefined) {
+          this.tick = { postedMs: now(), owedSimMs: debt }
+          debt = undefined
+        }
+      }
+      return super.postMessage(message, ...rest)
+    }
+  }
+
+  globalThis.__damage = { impacts, samples, asleepUnsupported, get asleepUnsupportedCount() { return asleepUnsupportedCount },
+    // Null when no worker's core had a ring to read.
+    get causalAnomalies() { return causes }, get causalAnomaliesDropped() { return causesDropped }, begin() {
+    const { world, me } = globalThis.engine
+    const pages = world.paged, edit = world.edit, asked = me.asked
+    if (!pages) throw Error('damage latency requires the paged world')
+    me.asked = function (owed) {
+      debt = owed * 1000
+      return asked.call(this, owed)
+    }
+    world.edit = function (change, hooks) {
+      if (!hooks?.request?.impact) return edit.call(this, change, hooks)
+      // The rocket sends its shockwave immediately before the crater.
+      const row = { impactMs: shock ?? now() }
+      shock = undefined
+      impacts.push(row)
+      return edit.call(this, change, { ...hooks,
+        onPredicted(intent, predicted, rolledBack) {
+          row.intent = intent
+          intents.set(intent, row)
+          return hooks.onPredicted?.(intent, predicted, rolledBack)
+        },
+        receive(reply) {
+          const result = hooks.receive(reply)
+          if (!reply.refused) row.appliedMs = now()
+          return result
+        },
+      })
+    }
+    globalThis.__perfFrame = submittedMs => {
+      const visible = []
+      // A prediction being accepted does not mean it reached a frame.
+      if (pages.prediction.gpuApplied && !pages.prediction.dirty) {
+        for (const { seq } of pages.prediction.ring) {
+          const row = intents.get(seq)
+          if (row && row.predictedSubmitMs === undefined) {
+            row.predictedSubmitMs = submittedMs
+            visible.push([row, 'predictedPresentedMs'])
+          }
+        }
+      }
+      for (const row of impacts) {
+        if (row.appliedMs !== undefined && row.confirmedSubmitMs === undefined) {
+          row.confirmedSubmitMs = submittedMs
+          visible.push([row, 'confirmedPresentedMs'])
+        }
+      }
+      // WebGPU does not expose per-frame scanout. Use callback entry time
+      // (the rAF animation timestamp can predate submission under load).
+      if (visible.length) requestAnimationFrame(() => {
+        const presented = now()
+        for (const [row, key] of visible) row[key] = presented
+      })
+    }
+    active = true
+  } }
+}
+
+function stepStatIndex(name) {
+  const index = STEP_STATS_FIELDS.indexOf(name)
+  if (index < 0) throw Error('unknown StepStats field: ' + name)
+  return index
+}
+
+export function damageInitScript({ causes = false } = {}) {
+  const fields = {
+    length: STEP_STATS_FIELDS.length,
+    support: stepStatIndex('supportLeft'),
+    forced: stepStatIndex('forcedJobs'),
+    causal: CAUSAL_STEP_STATS.map(name => [name, stepStatIndex(name)]),
+    ...(causes ? { anomalies: ANOMALY_RECORD_FIELDS } : {}),
+  }
+  return '(' + watchFrames + ')(); (' + installDamage + ')(' + workerProbe + ',' + JSON.stringify(fields) + ',' + MAX_ASLEEP_EVENTS + ',' + MAX_CAUSAL_ANOMALIES + ')'
+}
+
+async function run({ scene = 'drive', dist, recovery = '30', causes = false }) {
+  if (!Number.isFinite(+recovery) || +recovery <= 0) throw Error('--recovery must be positive')
+  return withSF({ scene, dist, init: { content: damageInitScript({ causes }) } }, async ({ page, drive, fire, errors }) => {
+    await page.evaluate(() => globalThis.__damage.begin())
+    await fire()
+    const route = scene === 'drive' ? await drive(30) : null
+    // Use the page clock. A drive may end before or well after shot 50.
+    await page.waitForFunction(seconds => {
+      if (globalThis.__perfGpuErrors().length) return true
+      const rocket = engine.combat.state().rocket
+      const last = globalThis.__damage.impacts.at(-1)
+      return rocket.fired >= 50 && !rocket.inFlight && last && performance.now() - last.impactMs >= seconds * 1000
+    }, +recovery, { polling: 100, timeout: (35 + Number(recovery)) * 1000 }).catch(error => {
+      if (error.name !== 'TimeoutError') throw error
+      errors.push('volley or recovery observation timed out')
+    })
+    const raw = await page.evaluate(causes => {
+      const { fired, blasts, inFlight, alerts } = globalThis.__stopDemolition()
+      const { impacts, samples, asleepUnsupported, asleepUnsupportedCount, causalAnomalies, causalAnomaliesDropped } = globalThis.__damage
+      return { demolition: { fired, blasts, inFlight, alerts }, impacts, samples, asleepUnsupported, asleepUnsupportedCount,
+        ...(causes ? { causalAnomalies, causalAnomaliesDropped } : {}) }
+    }, causes)
+    return { ...raw, scene, route, errors, presentationSource: 'post-submit-rAF' }
+  })
+}
+
+const oneDecimal = n => Number.isFinite(n) ? String(Number(n.toFixed(1))) : '-'
+
+function formatImpactTable(rows, top, total) {
+  const worst = worstImpacts(rows, top)
+  if (!worst.length) return ['', 'No impacts to list']
+  const ms = n => n == null ? '-' : n.toFixed(1)
+  const phases = [...new Set(worst.flatMap(row => Object.keys(row.work ?? {})))]
+  const columns = [
+    ['idx', row => row.idx],
+    ['intent', row => row.intent ?? '-'],
+    ['t(s)', row => row.impactMs == null ? '-' : (row.impactMs / 1000).toFixed(2)],
+    ...hops.map(h => [h.label, row => ms(row[h.key])]),
+    ['total', row => ms(row.impactToConfirmedPresentedMs)],
+    ...phases.map(phase => [phase, row => ms(row.work?.[phase])]),
+    ...[['rooms', 'rooms'], ['patch', 'patchLen']].filter(([, key]) => worst.some(row => row[key] != null))
+      .map(([title, key]) => [title, row => row[key] ?? '-']),
+  ].map(([title, cell]) => [title, ...worst.map(row => String(cell(row)))])
+  const widths = columns.map(cells => Math.max(...cells.map(c => c.length)))
+  return ['', `Worst ${worst.length} of ${total} impacts by confirmed latency (ms; t is the page clock)`,
+    ...[...worst.keys(), worst.length].map(line => '  ' + columns.map((cells, i) => cells[line].padStart(widths[i])).join('  '))]
+}
+
+function formatStepStats(stepStats) {
+  if (!stepStats || typeof stepStats !== 'object') return '-'
+  const parts = []
+  for (const [key, label] of STEP_STATS_LABELS) {
+    if (Object.hasOwn(stepStats, key) && count(stepStats[key])) {
+      parts.push(`${label}=${stepStats[key]}`)
+    }
+  }
+  return parts.length ? parts.join(' ') : '-'
+}
+
+function formatTransitionsTable(rb) {
+  const rows = rb?.supportTransitions ?? []
+  if (!rows.length) return ['', 'No post-impact support transitions.']
+  const ms = n => n == null ? '-' : n.toFixed(1)
+  const hasBodies = rows.some(row => row.bodies != null)
+  const hasBurning = rows.some(row => row.burning != null)
+  const hasStepStats = rows.some(row => row.stepStats && Object.keys(row.stepStats).length)
+  const columns = [
+    { title: 'dt(ms)', cell: row => ms(row.dtMs), align: 'right' },
+    { title: 'depth', cell: row => row.supportDepth, align: 'right' },
+    { title: 'owed', cell: row => ms(row.owedSimMs), align: 'right' },
+    { title: 'flush', cell: row => row.forcedFlushes ?? 0, align: 'right' },
+    { title: 'action', cell: row => row.action ?? '-', align: 'right' },
+    ...(hasBodies ? [{ title: 'bodies', cell: row => row.bodies ?? '-', align: 'right' }] : []),
+    ...(hasBurning ? [{ title: 'burning', cell: row => row.burning ?? '-', align: 'right' }] : []),
+    ...(hasStepStats ? [{ title: 'stepStats', cell: row => formatStepStats(row.stepStats), align: 'left' }] : []),
+  ].map(col => ({ align: col.align, cells: [col.title, ...rows.map(row => String(col.cell(row)))] }))
+  const widths = columns.map(col => Math.max(...col.cells.map(c => c.length)))
+  const formatLine = line => '  ' + columns.map((col, i) => {
+    const text = col.cells[line]
+    if (col.align === 'left') return i === columns.length - 1 ? text : text.padEnd(widths[i])
+    return text.padStart(widths[i])
+  }).join('  ')
+  const total = rb.supportTransitionCount ?? rows.length
+  const dropped = rb.supportTransitionsDropped ?? 0
+  const header = dropped > 0
+    ? `Post-impact support transitions (showing first ${HEAD_SUPPORT_TRANSITIONS} and last ${TAIL_SUPPORT_TRANSITIONS} of ${total}; ${dropped} dropped; dt from last impact)`
+    : `Post-impact support transitions (${total} total; dt from last impact)`
+  const lines = ['', header, formatLine(0)]
+  for (let i = 0; i < rows.length; i++) {
+    if (dropped > 0 && i === HEAD_SUPPORT_TRANSITIONS) lines.push(`  ... (${dropped} transitions omitted)`)
+    lines.push(formatLine(i + 1))
+  }
+  return lines
+}
+
+function formatCausesTable(breakdown) {
+  if (breakdown) return ['', ...formatCauses(breakdown)]
+  return ['', breakdown === null
+    ? 'No causes: the core this run measured has no ring of causes (bodies_anomalies_*). Build it again and repeat the run.'
+    : 'No causes in this raw file: record it with `damage run --causes`.']
+}
+
+// The terminal view of a report. --json and --report keep every field.
+// `impacts` adds the table of the `top` slowest rows in `r.impactRows`.
+// `transitions` adds the post-impact `supportDepth` transitions table.
+// `causes` adds the Pareto table of what opened the queues.
+export function formatDamageReport(r, { impacts = false, top = DEFAULT_TOP, transitions = false, causes = false } = {}) {
+  const ms = n => Number.isFinite(n) ? Number(n.toFixed(1)) + ' ms' : 'n/a'
+  const drain = n => n == null ? 'not drained' : ms(n)
+  const latency = (name, m, limit) => `  ${name.padEnd(10)} ${m.count
+    ? `p95 ${ms(m.p95Ms)}, max ${ms(m.maxMs)}` : 'no samples'} (limits ${limit.p95Ms} / ${limit.maxMs} ms)`
+  const drained = r.recoveryMs != null ? ms(r.recoveryMs) : r.unresolvedAtEnd ? 'not drained at end' : 'n/a'
+  const rb = r.recoveryBreakdown
+  const reopen = rb?.supportReopenings > 0 ? `, reopenings ${rb.supportReopenings}` : ''
+  const burning = rb?.burningPeakPostImpact != null ? `, burning peak ${rb.burningPeakPostImpact} / end ${rb.burningAtEnd}` : ''
+  const breakdown = rb && (rb.postImpactNonZeroSamples > 0 || rb.forcedFlushesPostImpact > 0)
+    ? [`  ${'breakdown'.padEnd(10)} dominant ${rb.dominantChannel}, support ${drain(rb.supportDrainMs)} (peak ${rb.supportPeakPostImpact}), owedSim ${drain(rb.owedSimDrainMs)} (peak ${ms(rb.owedSimPeakPostImpact)}), forcedFlushes ${rb.forcedFlushesPostImpact}${reopen}${burning}`]
+    : []
+  const p95max = entries => entries.filter(([, m]) => m?.count).map(([name, m]) => `${name} ${oneDecimal(m.p95Ms)} (${oneDecimal(m.maxMs)})`).join(', ')
+  const stages = p95max(hops.map(h => [h.label, r[h.key]]))
+  const work = p95max(Object.entries(r.reactionWorkMs ?? {}))
+  const asleep = r.asleepUnsupported
+  const { atMs, ...details } = asleep?.events[0] ?? {}
+  const firstAsleep = atMs == null ? '' : `, first at t ${(atMs / 1000).toFixed(2)} s: ` +
+    Object.entries(details).map(([key, value]) => key + ' ' + (Array.isArray(value) ? '[' + value.map(oneDecimal).join(', ') + ']' : value)).join(', ')
+  return [
+    `${r.verdict}: ${r.impacts} impacts`,
+    latency('first', r.impactToFirstPresentedMs, limits.firstPresented),
+    latency('confirmed', r.impactToConfirmedPresentedMs, limits.confirmedPresented),
+    `  ${'stages'.padEnd(10)} ${stages ? 'p95 (max) ms: ' + stages : 'no samples'}; forcedFlushes ${r.forcedFlushes}, peakSupportDepth ${r.peakSupportDepth}`,
+    ...(work ? [`  ${'work'.padEnd(10)} p95 (max) ms: ${work}`] : []),
+    `  ${'recovery'.padEnd(10)} ${drained} (limit ${limits.recoveryMs} ms)`,
+    ...breakdown,
+    ...(asleep ? [`  ${'asleep'.padEnd(10)} ${asleep.count} unsupported ${asleep.count === 1 ? 'report' : 'reports'}${firstAsleep}`] : []),
+    ...r.reasons.map(reason => '  - ' + reason),
+    ...(impacts ? formatImpactTable(r.impactRows ?? [], top, r.impacts) : []),
+    ...(transitions ? formatTransitionsTable(r.recoveryBreakdown) : []),
+    ...(causes ? formatCausesTable(r.causalBreakdown) : []),
+  ].join('\n')
+}
+
+async function save(path, value, indent) {
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, JSON.stringify(value, null, indent) + '\n')
+}
+
+const usage = `node engine/perf/damage-latency.mjs <command> [--json]
+  run [--scene drive|tower|shops] [--dist DIR] [--recovery 30] [--out raw.json] [--report report.json] [--impacts [--top 10]] [--transitions] [--causes]
+  analyze raw.json [--report report.json] [--impacts [--top 10]] [--transitions] [--causes]
+--out saves the raw events and --report the analyzed report, so one run can
+save both. run --out raw.json --json > analysis.json does the same by redirect.
+--impacts lists the --top slowest impacts by confirmed latency, hop by hop, and
+adds them to the JSON as impactRows. A hit that was never confirmed comes first.
+--transitions prints the post-impact supportDepth transitions table to the
+terminal (including bodies, burning and that single step/action's sparse
+StepStats when recorded; --json and --report already include
+recoveryBreakdown.supportTransitions).
+--causes makes run switch on the core's ring of causes, and prints what opened the
+support and wide queues, forced a flush or slept unsupported, by event, cause and
+material, the most frequent first (causalBreakdown in the JSON). It covers the
+whole run from the first shot. analyze needs a raw file recorded with it.
+Hops: post (hit to worker post), qWait (wait for the worker), wTurn (worker
+turn), ret (reply to the page), apply (page applies it), toSub (to the canvas
+submit), raf (to the next animation frame).
+The drive follows Clay St. Recovery is the minimum observation time in
+seconds after the last impact. The first rAF after canvas submission is
+a presentation estimate. Both latencies must meet p95 <= 50 and max <= 100 ms.
+Support and simulation debt must drain within 2000 ms and remain clear.
+Exit 1 for FAIL, 2 for INCOMPLETE.`
+async function main() {
+  const str = { type: 'string' }
+  const { values: opts, positionals: args } = parseArgs({ allowPositionals: true, options: {
+    dist: str, out: str, report: str, scene: str, recovery: str, top: str,
+    impacts: { type: 'boolean' }, transitions: { type: 'boolean' }, causes: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+  } })
+  if (opts.help) return console.log(usage)
+  const [command, path] = args
+  // Check options before a run spends minutes on the GPU. parseArgs already
+  // refuses `--report --json`; this also catches `--report=--json`.
+  for (const [name, kind] of [['report', 'file'], ['out', 'file'], ['dist', 'folder']]) {
+    const value = opts[name]
+    if (value !== undefined && (!value.trim() || value.startsWith('-'))) {
+      throw Error(`--${name} needs a ${kind} path, got ${JSON.stringify(value)}`)
+    }
+  }
+  const top = opts.top === undefined ? DEFAULT_TOP : Number(opts.top)
+  if (opts.top !== undefined && !(/^\d+$/.test(opts.top) && Number.isSafeInteger(top) && top > 0)) {
+    throw Error('--top must be a positive integer, got ' + JSON.stringify(opts.top))
+  }
+  if (opts.top !== undefined && !opts.impacts) throw Error('--top needs --impacts')
+  if (opts.report !== undefined) {
+    const events = command === 'run' ? opts.out : path
+    if (events && resolve(events) === resolve(opts.report)) throw Error('--report would overwrite the raw events in ' + events)
+  }
+  let raw
+  if (command === 'run' && args.length === 1) {
+    raw = await run(opts)
+    if (opts.out) await save(opts.out, raw)
+  } else if (command === 'analyze' && args.length === 2) raw = JSON.parse(await readFile(path, 'utf8'))
+  else throw Error(usage)
+  const report = analyzeDamageRun(raw)
+  if (opts.impacts) report.impactRows = worstImpacts(buildImpactRows(raw), top)
+  if (opts.report) await save(opts.report, report, 2)
+  if (opts.json) console.log(JSON.stringify(report))
+  else console.log(formatDamageReport(report, { impacts: opts.impacts, top, transitions: opts.transitions, causes: opts.causes }))
+  process.exitCode = report.verdict === 'PASS' ? 0 : report.verdict === 'FAIL' ? 1 : 2
+}
+
+if (import.meta.main) main().catch(error => {
+  if (process.argv.includes('--json')) console.log(JSON.stringify({ ok: false, error: error.message }))
+  else console.error(error.message)
+  process.exitCode = 2
+})

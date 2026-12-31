@@ -99,6 +99,7 @@ export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
       shippedSculpted: shippedSculpted ?? LOCAL?.sculpted,
       variant: huskVariant,
       warmShadows: params.warmShadows,
+      unseen: opaqueLoaderUp,
     })
     // Pre-warm mesh car render + shadow pipelines asynchronously BEFORE publishing `hs`
     // so a failed warm or generation change unloads cleanly (#961, #1796).
@@ -117,11 +118,11 @@ export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
     resolveHuskWarm(true)
     const loads: Record<string, Awaited<ReturnType<typeof hs.loadModel>>> = {}
     compat.attach({
-      huskStreet: () => {
+      huskStreet: (() => {
         const sculptedStream: Record<string, ReturnType<NonNullable<HuskStreet['sculptedStreamStats']>>> = {}
         for (const id of hs.sculptedModels ?? []) sculptedStream[id] = hs.sculptedStreamStats?.(id) ?? null
         return { ...hs.stats(), load: loads[huskModels[0]?.id ?? ''] ?? Object.values(loads)[0] ?? null, loads, sculptedStream }
-      },
+      }) satisfies HuskStreetReport,
       sculptedLod: {
         stats: (id: string) => hs.sculptedStreamStats?.(id) ?? null,
         setControls: (id: string, controls: Parameters<NonNullable<HuskStreet['setSculptedLodControls']>>[1]) => hs.setSculptedLodControls?.(id, controls) ?? false,
@@ -134,6 +135,23 @@ export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
   }).catch((e) => { resolveHuskWarm(false); console.warn(`huskCar boot failed: ${e instanceof Error ? e.message : String(e)}`) })
 }
 
+/** `engine.huskLoad`: when loading began and when every loaded model's last level was ready. */
+export interface HuskLoadStamps {
+  startedAt: number | null
+  readyAt: number | null
+  error: string | null
+  variant: string
+  readonly damaged: number
+  models: Record<string, { startedAt: number | null; readyAt: number | null; error: string | null; bytes: number; gpuBytes: number; variant: string; url: string }>
+}
+
+/** `engine.huskStreet()`: what the streaming husk cars hold now. */
+export type HuskStreetReport = () => ReturnType<HuskStreet['stats']> & {
+  load: Awaited<ReturnType<HuskStreet['loadModel']>> | null
+  loads: Record<string, Awaited<ReturnType<HuskStreet['loadModel']>>>
+  sculptedStream: Record<string, ReturnType<NonNullable<HuskStreet['sculptedStreamStats']>>>
+}
+
 /** Runs the sculpted mesh car streaming residency loop for the lifetime of one `HuskStreet` instance (#961). */
 export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise<void> {
   const { hs, huskModels, shippedSculpted, huskVariant, query, loads, compat, stale, getEye, getPriorityModels, isCovered, collectDemand } = params
@@ -141,14 +159,7 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
   // `huskLoad` says when loading began and when every loaded model's last level was ready (the play gate's
   // load-window check, #961). `?huskHold=1` holds the load until `engine.huskGo()`, for a quiet, warm scene.
   // `damaged` is exposed as an enumerable getter so `{ ...engine.huskLoad }` forwards it to `judgeHuskLoad`.
-  const stamps: {
-    startedAt: number | null
-    readyAt: number | null
-    error: string | null
-    variant: string
-    readonly damaged: number
-    models: Record<string, { startedAt: number | null; readyAt: number | null; error: string | null; bytes: number; gpuBytes: number; variant: string; url: string }>
-  } = {
+  const stamps: HuskLoadStamps = {
     startedAt: null, readyAt: null, error: null, variant: huskVariant,
     get damaged() { return hs.stats().damaged },
     models: {},
@@ -167,8 +178,10 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
   const priorityScratch: string[] = []
   const residency = createHuskResidency({
     host: {
-      loadModel: (id, from) => { loadStarted.set(id, performance.now()); return hs.loadModel(id, from) },
+      loadModel: (id, from, onDecoded) => { loadStarted.set(id, performance.now()); return hs.loadModel(id, from, onDecoded) },
+      readAhead: (id) => hs.readAhead(id),
       demoteToLod2: (id) => { delete loads[id]; delete stamps.models[id]; return hs.demoteToLod2(id) },
+      evictModel: (id) => { delete loads[id]; delete stamps.models[id]; return hs.evictModel ? hs.evictModel(id) : hs.demoteToLod2(id) },
       whenModelReady: (id) => hs.whenModelReady(id),
     },
     urls, variant: huskVariant,

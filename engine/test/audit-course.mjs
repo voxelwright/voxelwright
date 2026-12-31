@@ -1,4 +1,4 @@
-// The course auditor (scripts/audit-course.mjs, #704): proves that each detector fires. An auditor that reports zero flags
+// The course auditor (scripts/audit-course.ts, #704): proves that each detector fires. An auditor that reports zero flags
 // looks the same as a broken one, so every detector runs here on input with one planted defect and on a clean control:
 // it must flag the defect (and only it) and must not flag the control. No GPU, no browser, no release needed.
 //
@@ -17,9 +17,9 @@ import {
   BURIED_M, CLEARANCE_M, CLIP_DEPTH_M, EYE_M, FLOAT_M, KERB_TOL_M, MARK_CONTRAST_MIN, Poly, STATION_EVERY_M, breakerGeometry, captureStations, clearanceOf,
   courseNodes, detectBreakerClip, detectDeadEnds, detectDisconnected, detectFloatingBuildings, detectKerbSeams, fakeClient, imagePass,
   blackShare, judgeMarks, makeStations, marksNearRoute, measureMarks, netOf, paintExpected, project, readPack, renderStationSheet, stationCamera, stationOf, unproject,
-} from '../../scripts/audit-course.mjs'
-import { STYLE, marksOf, paintPlan } from '../sf/marks.mjs'
-import { COLOURS, decodePng, encodePng } from '../sf/corridor-shots.mjs'
+} from '../../scripts/audit-course.ts'
+import { STYLE, marksOf, paintPlan } from '../sf/marks.ts'
+import { COLOURS, decodePng, encodePng } from '../sf/corridor-shots.ts'
 
 const failures = []
 let passed = 0
@@ -417,7 +417,7 @@ await test('a BAY1 pack is read for its ground and its buildings as the core rea
 
 // ── The real course, where the data is ──
 
-import * as data from '../../scripts/audit-course.mjs'
+import * as data from '../../scripts/audit-course.ts'
 await test('a bore station\'s camera stands on the engine\'s bore floor, and an eye in the ground is flagged whatever the frame looks like (#704)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'audit-course-'))
   try {

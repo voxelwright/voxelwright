@@ -608,6 +608,10 @@ export interface WheelVehicle {
   decel?: number
   /** Each wheel's own rim speed (cells a second) as the core turns it: locked, spinning or in the air. Left out, it is guessed. */
   rims?: ArrayLike<number>
+  /** Each wheel's physics spring compression (`0..1` of `foot.reach`, static sag `0.4`) from `WHEELS.press`. */
+  press?: ArrayLike<number>
+  /** Each wheel's physics grounded flag (`1` grounded, `0` airborne) from `WHEELS.down`. */
+  down?: ArrayLike<number>
   /** Bitmask (`0..15`) of detached wheels (`1 << footIndex`); omitted or 0 keeps all wheels rendered. */
   detachedWheels?: number
   /** Per-foot tire pressure `[0..1]` (`1` inflated, `0` flat; #2168, #2189) so suspension drops flat hubs onto the road. */
@@ -1530,6 +1534,15 @@ interface VehicleState {
     /** The roll the wheel was drawn at last frame (radians, side-signed as `ActiveWheel.roll`). */
     prevRoll: number
     prevInit: boolean
+    gTick: number
+    gY: number
+    gCX: number
+    gCZ: number
+    gFX: number
+    gFZ: number
+    gBX: number
+    gBZ: number
+    gRes: number
   }[]
   lastSeen: number
 }
@@ -2060,6 +2073,15 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
               prevAz: [0, 0, 1] as [number, number, number],
               prevRoll: 0,
               prevInit: false,
+              gTick: -99,
+              gY: 0,
+              gCX: 0,
+              gCZ: 0,
+              gFX: 0,
+              gFZ: 0,
+              gBX: 0,
+              gBZ: 0,
+              gRes: 0,
             })),
             lastSeen: tick,
           }
@@ -2078,7 +2100,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
 
         // Estimate forward speed from live telemetry when driven, or from frame-to-frame motion when coasting/parked.
         const movedDist = st.prevPos ? Math.hypot(v.pos[0] - st.prevPos[0], v.pos[1] - st.prevPos[1], v.pos[2] - st.prevPos[2]) : 0
-        if (movedDist > 50) for (const ws of st.wheels) { ws.init = false; ws.prevInit = false }
+        if (movedDist > 50) for (const ws of st.wheels) { ws.init = false; ws.prevInit = false; ws.gTick = -99 }
         let fwdSpeed = v.fwdSpeed
         if (fwdSpeed === undefined) {
           if (st.prevPos && movedDist <= 50 && clampedDt > 0.001) {
@@ -2197,12 +2219,27 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
 
           // Independent per-wheel suspension compression sampled across the full tyre contact patch (center + front/back
           // footprint) so tires rest flush atop stepped hillside SF streets without clipping into uphill treads!
+          // Cache the resolved height per wheel across unchanged quantized cells (8-tick TTL) to cut repeated
+          // `world_under` + `world_road_top` FFI work on parked and slow vehicles (#2855).
           const rayY = restW[1] + Math.max(2.5, radius * 0.9)
           const footSpan = Math.min(2.4, radius * 0.55)
-          const gC = groundUnder(restW[0], rayY, restW[2])
-          const gF = groundUnder(restW[0] + bodyFwd[0] * footSpan, rayY, restW[2] + bodyFwd[2] * footSpan)
-          const gB = groundUnder(restW[0] - bodyFwd[0] * footSpan, rayY, restW[2] - bodyFwd[2] * footSpan)
-          const groundY = Math.max(gC, Math.min(gC + 0.45, Math.max(gF, gB)))
+          const fxW = restW[0] + bodyFwd[0] * footSpan, fzW = restW[2] + bodyFwd[2] * footSpan
+          const bxW = restW[0] - bodyFwd[0] * footSpan, bzW = restW[2] - bodyFwd[2] * footSpan
+          const qy = Math.floor(rayY), qcx = Math.floor(restW[0]), qcz = Math.floor(restW[2])
+          const qfx = Math.floor(fxW), qfz = Math.floor(fzW), qbx = Math.floor(bxW), qbz = Math.floor(bzW)
+          let groundY: number
+          if (!reattached && tick - ws.gTick < 8
+            && ws.gY === qy && ws.gCX === qcx && ws.gCZ === qcz
+            && ws.gFX === qfx && ws.gFZ === qfz && ws.gBX === qbx && ws.gBZ === qbz) {
+            groundY = ws.gRes
+          } else {
+            const gC = groundUnder(restW[0], rayY, restW[2])
+            const gF = groundUnder(fxW, rayY, fzW)
+            const gB = groundUnder(bxW, rayY, bzW)
+            groundY = Math.max(gC, Math.min(gC + 0.45, Math.max(gF, gB)))
+            ws.gTick = tick; ws.gY = qy; ws.gCX = qcx; ws.gCZ = qcz
+            ws.gFX = qfx; ws.gFZ = qfz; ws.gBX = qbx; ws.gBZ = qbz; ws.gRes = groundY
+          }
           // A profiled tandem pair seats on its true radius and has short travel in both directions.
           const tandem = prof !== undefined && v.feet.length === 2 && wheelLat === latSpan * 0.5
           const minDroop = tandem ? -maxBump : -Math.min(1.35, Math.max(0.85, Math.min(radius * 0.34, foot.reach * 0.24)))
@@ -2216,7 +2253,22 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
               : 0
           ws.tireDropCells = tireDropCells
           const effectiveRadius = Math.max(0.5, radius - tireDropCells)
-          const rawDelta = bodyUp[1] > 0.35 ? (groundY + effectiveRadius + (tandem ? 0 : 0.04) - restW[1]) / bodyUp[1] : 0
+          const groundDelta = bodyUp[1] > 0.35 ? (groundY + effectiveRadius + (tandem ? 0 : 0.04) - restW[1]) / bodyUp[1] : 0
+          // Prefer real physics spring compression (`WHEELS.press`, static sag 0.4 * foot.reach) when the core reports
+          // it for the driven vehicle so bumpstop slams, dynamic ramps, and airborne droop match the solver directly,
+          // while preventing flat rims or stepped hillside treads from clipping beneath static ground.
+          const hasCorePress = bodyUp[1] > 0.35 && !!(v.press && i < v.press.length && Number.isFinite(v.press[i]))
+          let rawDelta = groundDelta
+          if (hasCorePress) {
+            const isDown = !v.down || i >= v.down.length || v.down[i] !== 0
+            // Align physics spring rest height (`foot.at[1] - 0.6 * foot.reach` at `press = 0.4`) with the
+            // drawn tyre's rest bottom (`restHubY - radius`) so mismatched profiles never float above asphalt.
+            const restOffset = (foot.at[1] - 0.6 * foot.reach) - (restHubY - radius)
+            const physDelta = isDown ? (v.press![i] - 0.4) * foot.reach + restOffset : minDroop
+            rawDelta = isDown && groundDelta > physDelta && groundDelta - physDelta < 1.25
+              ? groundDelta
+              : physDelta
+          }
           const clampedDelta = Math.max(minDroop, Math.min(maxBump, rawDelta))
           if (!ws.init) {
             ws.susp = clampedDelta
@@ -2224,7 +2276,9 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           } else if (calm) {
             ws.susp += (Math.max(Math.max(minDroop, -0.85 - tireDropCells), Math.min(0.45, clampedDelta)) - ws.susp) * Math.min(1, clampedDt * 8)
           } else {
-            const dampRate = clampedDelta > ws.susp ? 24 : 14
+            const dampRate = hasCorePress
+              ? (clampedDelta > ws.susp ? 60 : 28)
+              : (clampedDelta > ws.susp ? 24 : 14)
             ws.susp += (clampedDelta - ws.susp) * Math.min(1, clampedDt * dampRate)
           }
 

@@ -27,6 +27,9 @@ jobs:
       site: ${{ steps.filter.outputs.site }}
       docs_site: ${{ steps.filter.outputs.docs_site }}
       core: ${{ steps.filter.outputs.core }}
+      landmarks: ${{ steps.filter.outputs.landmarks }}
+      together: ${{ steps.filter.outputs.together }}
+      streets: ${{ steps.filter.outputs.streets }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,7 +41,7 @@ jobs:
           set -euo pipefail
           emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
           if [ "${{ github.event_name }}" != "pull_request" ] || ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            for k in deploy site docs_site core; do emit "$k" true; done
+            for k in deploy site docs_site core landmarks together streets; do emit "$k" true; done
             exit 0
           fi
           CHANGED=$(git diff --name-only HEAD^1 HEAD)
@@ -46,10 +49,13 @@ jobs:
           printf '%s\n' "$CHANGED"
           # Here-string avoids SIGPIPE from `grep -q` under `pipefail` on large (>64 KB) diffs.
           match() { if grep -Eq "$1" <<< "$CHANGED"; then echo true; else echo false; fi; }
-          emit deploy "$(match '^(services/deploy/|services/site/|engine/kit/|engine/sound/|engine/podium/|engine/runtime/utm\.ts$|engine/page/(hw-ui/|valet/|bay\.ts$|landing-setup\.ts$|map-gpu\.ts$|nav-data\.ts$|paint\.ts$|pedal-icons\.ts$|save\.ts$|tachometer\.ts$)|engine/test/kit\.mjs$|guide/kit\.md$|\.github/workflows/check\.yml$)')"
+          emit deploy "$(match '^(services/deploy/|services/site/|engine/sf/((build|placed-things|landing|landmarks|tunnels|place-rules|far/codec)\.(mjs|ts)$|heroes\.json$|landmarks/|pilot/current\.json$)|engine/page/building-inputs\.ts$|engine/kit/|engine/sound/|engine/podium/|engine/runtime/utm\.ts$|engine/page/(hw-ui/|valet/|bay\.ts$|map-gpu\.ts$|nav-data\.ts$|paint\.ts$|pedal-icons\.ts$|save\.ts$|tachometer\.ts$)|engine/test/kit\.mjs$|guide/kit\.md$|\.github/workflows/check\.yml$)')"
           emit site "$(match '^(services/site/|engine/kit/|engine/blocks/(renderer|stage|pass)\.ts$|engine/probe/gpu\.ts$|engine/page/(pipeline-registry|stall-blame)\.ts$|kits/open-world/astronomy\.ts$|games/voxels-world/places/sf/almanac\.ts$|\.github/workflows/check\.yml$)')"
-          emit docs_site "$(match '^(guide/|scripts/mint\.mjs$|scripts/check\.mjs$|scripts/checks\.mjs$|\.github/workflows/check\.yml$)')"
+          emit docs_site "$(match '^(guide/|scripts/mint\.ts$|scripts/check\.ts$|scripts/checks\.ts$|\.github/workflows/check\.yml$)')"
           emit core "$(match '^(engine/core/|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
+          emit landmarks "$(match '^(engine/core/(Cargo|src/(landmarks|landmark_shapes|kinds|arch|bay/boundary|bay/query|tree|paged))|engine/sf/(landmark-baker/|landmarks|heroes\.json$|bake-landmarks|far/)|engine/page/(far-own|far-faces|palette|span-fog|weather|march/span(-light)?)\.ts$|engine/test/(landmark-pack|far-own|span-deck|span-light|span-fog)\.mjs$|\.github/workflows/check\.yml$)')"
+          emit together "$(match '^(engine/(core/|rules/|serve/|serve\.ts$|world\.ts$|door\.ts$|(mends|put-back|spared)\.ts$|cell-boxes\.ts$|page/(link|told|wire|frames|door|passive|summon|living/parked|act|fired|presence|person|person-track|body-track|car-told|car-entry|car-seat-actor)\.ts$|test/lib/drive-lab\.ts$|test/(all|kit|passive|shared-valet|valet-hill|shoves|honest-place|car-seats|blows-swap|world-fold|world-file|server-mends|fold-mends|blast-reach|wire-compat)\.mjs$|test/wire-compat\.json$|package(-lock)?\.json$)|games/voxels-world/(places/sf/main/(friends-hit|knocked-out|car-entry-runtime)\.ts$|test/(player-hits|driver-hits|knocked-out|car-ways-in)\.mjs$)|\.github/workflows/check\.yml$)')"
+          emit streets "$(match '^(kits/|games/voxels-world/|engine/(core/|page/|rules/|runtime/|sf/((placed-things|build|houses|landmarks|tunnels|place-rules|boards)\.(mjs|ts)|boards\.json)$|test/(all|kit|placed-things)\.mjs$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
 
   # Required status check: always runs the active root static gates (plus docs-site when guide/ or check scripts change).
   check:
@@ -58,18 +64,25 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # The commit before this one, for js-count and same-code to compare with.
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 25
           cache: npm
           cache-dependency-path: engine/package-lock.json
-      # scripts/docs.mjs loads TypeScript from engine/node_modules; --ignore-scripts skips Playwright.
+      # scripts/docs.ts loads TypeScript from engine/node_modules; --ignore-scripts skips Playwright.
       - env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
         run: npm ci --ignore-scripts
         working-directory: engine
+      # No new JavaScript, only conversions (#2877). Here because this job is the one a merge waits for.
+      - run: node scripts/typescript/js-count.ts --base HEAD^1
+      # A converted file runs the code it did, and shipped code gains no `any` (#2877).
+      - run: node scripts/typescript/same-code.ts --base HEAD^1
       - if: needs.changes.outputs.docs_site == 'true'
-        run: npm run check -- --ci --only skills docs docs-mentions docs-coverage docs-site hygiene arch-lint pipeline-registry-lint antigravity-mcp --timeout 240
+        run: npm run check -- --ci --only skills docs docs-mentions docs-coverage docs-site hygiene arch-lint pipeline-registry-lint typescript-tools antigravity-mcp --timeout 240
       - if: needs.changes.outputs.docs_site != 'true'
         run: npm run check -- --ci --profile=fast --timeout 240
       - if: failure()
@@ -139,7 +152,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .engine-core-passed
-          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', 'engine/core/car-fair/**', 'engine/test/kit.mjs', '.github/workflows/check.yml', 'scripts/core-tests.mjs') }}
+          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', 'engine/core/engine-sound/**', 'engine/core/car-fair/**', 'engine/test/kit.mjs', '.github/workflows/check.yml', 'scripts/core-tests.ts') }}
           lookup-only: true
       - id: key
         shell: bash
@@ -158,7 +171,8 @@ jobs:
             ~/.cargo/git/db/
             engine/core/target
             engine/core/brotli/target
-          key: &core-target-key engine-core-target-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/brotli/Cargo.toml', 'engine/core/brotli/Cargo.lock', 'engine/core/brotli/src/**') }}
+            engine/core/engine-sound/target
+          key: &core-target-key engine-core-target-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/brotli/Cargo.toml', 'engine/core/brotli/Cargo.lock', 'engine/core/brotli/src/**', 'engine/core/engine-sound/Cargo.lock', 'engine/core/engine-sound/src/**') }}
           restore-keys: |
             engine-core-target-${{ env.RUST }}-
       - if: steps.passed.outputs.cache-hit != 'true'
@@ -190,6 +204,10 @@ jobs:
       - if: steps.passed.outputs.cache-hit != 'true'
         working-directory: engine/core/brotli
         run: cargo test --locked
+      # The driven car's live engine sound (#2503), beside it.
+      - if: steps.passed.outputs.cache-hit != 'true'
+        working-directory: engine/core/engine-sound
+        run: cargo test --locked
       - if: steps.passed.outputs.cache-hit != 'true' && steps.cargo-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
@@ -204,7 +222,7 @@ jobs:
           retention-days: 1
 
   # engine/core's unit tests, as is and with every origin shifted (PROBE_SHIFT, #350), split over
-  # 12 shards by scripts/core-tests.mjs using the pre-built binary from engine-core-build.
+  # 12 shards by scripts/core-tests.ts using the pre-built binary from engine-core-build.
   engine-core:
     name: engine-core (${{ matrix.shard }}/12)
     needs: [changes, engine-core-build]
@@ -221,7 +239,10 @@ jobs:
         with:
           name: engine-core-test-bin
           path: .engine-core-bin
-      - run: chmod +x .engine-core-bin/village_core_test && node scripts/core-tests.mjs --bin .engine-core-bin/village_core_test --shard ${{ matrix.shard }}/12
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+      - run: chmod +x .engine-core-bin/village_core_test && node scripts/core-tests.ts --bin .engine-core-bin/village_core_test --shard ${{ matrix.shard }}/12
 
   engine-core-clippy:
     needs: changes
@@ -259,6 +280,7 @@ jobs:
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --no-default-features --lib -- -D warnings
+          cargo clippy --locked --manifest-path engine-sound/Cargo.toml --all-targets -- -D warnings
       - if: steps.passed.outputs.cache-hit != 'true' && steps.clippy-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
@@ -279,6 +301,69 @@ jobs:
           path: .engine-core-passed
           key: ${{ needs.engine-core-build.outputs.core-key }}
 
+  # San Francisco's landmarks (#2325): the rules' own tests (drive lines, weights of the Golden Gate's sectors), that the
+  # baked files that ship are what the rules make, and that the page has the Golden Gate's roadway where the core does. No
+  # release and no built realm.
+  landmark-baker:
+    needs: changes
+    if: needs.changes.outputs.landmarks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+      - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
+      - run: cargo test --release --locked --manifest-path engine/sf/landmark-baker/Cargo.toml
+      - run: node engine/test/landmark-pack.mjs
+      - run: node engine/core/build.ts --fast && node engine/test/far-own.mjs && node engine/test/span-deck.mjs && node engine/test/span-light.mjs && node engine/test/span-fog.mjs
+
+  # Who can hurt whom in a shared city, against a real server (#2447): the rule, the wire and an actual blast, car and fight.
+  shared-city:
+    needs: changes
+    if: needs.changes.outputs.together == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - run: npm --prefix engine ci --ignore-scripts
+      - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
+      - run: node engine/core/build.ts --fast
+      - run: node engine/test/passive.mjs
+      # What else a change to the shared world can break without a page: the valet, blows, seats, places, the fold, mending, older pages (3 min).
+      - run: npm --prefix engine run check -- --only shared-valet,valet-hill,shoves,honest-place,car-seats,blows-swap,world-fold,world-file,server-mends,fold-mends,blast-reach,wire-compat
+      # A player hit by another, on foot, at the wheel and in a car's door, and knocked out (40 s).
+      - run: npm --prefix engine run check -- --only player-hits,driver-hits,knocked-out,car-ways-in
+
+  # The city's traffic, its people and its shop goods, run in plain node: no page, no GPU, no city data. Seven of the
+  # street's checks had been red on main and nothing had said so (#2536).
+  streets:
+    needs: changes
+    if: needs.changes.outputs.streets == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - run: npm --prefix engine ci --ignore-scripts
+      - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
+      - run: node engine/core/build.ts --fast
+      - run: npm --prefix engine run check -- --only crowd-wiring,ped-stuck-sunk,ped-yield-car,combat-bone-panic,neighborhood,specialist-npcs,street-goods,street-slices,prop-breakage,planter-breakage,street-furniture,stunts-delivery-regressions,traffic-ai,traffic-impact,parked-kerb,traffic-drivers,drawn-cars,traffic-dead-end,traffic-turning,traffic-ahead,traffic-crossing,traffic-junctions,street-macro,street-soa,street-road-ask,street-car-detail,cable-overlap,placed-things
+
   # TypeScript only: no install scripts and no Playwright browser download.
   engine-types:
     runs-on: ubuntu-latest
@@ -294,19 +379,36 @@ jobs:
         with:
           node-version: 25
           cache: npm
-          cache-dependency-path: engine/package-lock.json
+          cache-dependency-path: |
+            engine/package-lock.json
+            services/site/package-lock.json
       - run: npm ci --ignore-scripts
-      - run: node core/gen-abi.mjs --check
-      - run: npx tsc --noEmit
+      # The site's files import its own packages, and have no types without them.
+      - run: npm ci --ignore-scripts
+        working-directory: services/site
+      - run: node core/gen-abi.ts --check
+      # Every TypeScript file, each with its own config's globals (#2877).
+      - run: node ../scripts/typescript/check.ts
+      - run: node --test "../scripts/typescript/*.test.ts"
       # Enforce 3-layer one-way architectural imports (with negative tests) and both decoupling canaries (#1508, #1509).
-      - run: node ../scripts/arch-lint.mjs
+      - run: node ../scripts/arch-lint.ts
       - run: node --test ../scripts/arch-lint.test.mjs
       # Enforce single pipeline-registry.ts, mandatory warmPhase, and deterministic WGSL (<1 s, #1610).
-      - run: node ../scripts/pipeline-registry-lint.mjs
+      - run: node ../scripts/pipeline-registry-lint.ts
       - run: node --test ../scripts/pipeline-registry-lint.test.mjs
       - run: node --test ../games/sandbox/canary.test.mjs ../games/voxels-world/second-place.test.mjs
+      # The page's files stay under their line caps and import one way (<1 s): #2468 put two over, and nothing said so.
+      - run: node --test ../games/voxels-world/test/main-structure.mjs
+      # Everything the city says is placed in it at a fixed height, by the page's own rules (#2580).
+      - run: node --test ../games/voxels-world/test/sf-placed-things.mjs
       - run: node ../games/voxels-world/test/place-boot.mjs
       - run: node ../games/voxels-world/test/lazy-passes.mjs
+      # Every module the city imports is one the local servers hand out: main's city did not start on a checkout twice (#2447).
+      - run: node --test test/sf-overlay-modules.mjs
+      # Where friends and the player's own car stand on the maps, and where someone may be set down beside a friend (#2447).
+      - run: node ../games/voxels-world/test/map-people.mjs
+      # The character shader's structure (no entry point calls another: that broke every drawn person, #2447) and its packs.
+      - run: node ../kits/test/character-skin.mjs
       # A check script no runner runs is a check nobody runs (#783 and #801 each left one on main).
       - run: node --test --test-name-pattern="every engine/test/" test/runners.test.mjs
       # The Intel shader-statistics reader and gate, on real driver lines; the capture itself needs an Intel GPU (#1880).

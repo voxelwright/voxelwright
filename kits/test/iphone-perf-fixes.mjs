@@ -4,7 +4,7 @@
 // 3. `trafficObstacleGap` breaks perpendicular mutual deadlocks while preventing overlaps.
 // 4. `street()` rejects short road stubs whose endpoint enters a solid building and trims lanes whose width clips a wall.
 import assert from 'node:assert/strict'
-import { createGovernor } from '../../engine/page/res-governor.ts'
+import { createGovernor, QUALITY_STEPS } from '../../engine/page/res-governor.ts'
 import { clearWay } from '../../engine/page/eye.ts'
 import { street, trafficObstacleGap, stepDeepensOverlap } from '../open-world/street/index.ts'
 import { createRecorder } from '../../engine/page/recorder.ts'
@@ -58,7 +58,8 @@ import { createWalkGraph } from '../../engine/sf-walks.mjs'
   assert.equal(rises, 0, 'a phone whose frames are late never raises its scale')
   assert.equal(sGpu.scale, RANGE.min, 'GPU-bound phone frames end at the floor')
   assert.ok(drops.at(-1) < 600, `and it stays there: no scale change after frame ${drops.at(-1)}`)
-  assert.equal(sGpu.shed, 7, `all 7 steps stay shed at the floor (got ${sGpu.shed})`)
+  // At the floor every step is shed, however many the list has grown to (rcasOff, coarseDetail, gtaoOff came after this test).
+  assert.equal(sGpu.shed, QUALITY_STEPS.length, `all ${QUALITY_STEPS.length} steps stay shed at the floor (got ${sGpu.shed})`)
   assert.equal(shedDropsAfterFloor, 0, 'no shed/restore oscillation once at the floor')
 
   // When no optional passes are active (`stepMask: 0`, e.g. `min` tier), scale drops directly within a few frames.
@@ -370,33 +371,42 @@ import { createWalkGraph } from '../../engine/sf-walks.mjs'
     clock: () => 0, groundAt: () => 0, topAt: () => 0, worldKind: () => 0, whereLabel: () => '',
     endpointBase: null,
   })
-  const pastGrace = performance.now() + 5000
+  // Holds and frames share one clock here, as in a page: since 0bee4739c a hold hides only the time up to its end,
+  // and the rest of the frame that spans it still counts.
+  const realNow = performance.now.bind(performance)
+  const pastGrace = realNow() + 5000
+  let clock = pastGrace
+  performance.now = () => clock
+  const frame = (gapMs, at) => { clock = pastGrace + at; rec.frame(0.1, gapMs, clock) }
 
   // 8a. Nested beginHold/endHold suppresses stalls during hold AND on the first bridging frame after endHold.
   const hOuter = rec.beginHold('captureComposite')
   const hInner = rec.beginHold('shotBuffer')
-  rec.frame(0.1, 320, pastGrace)
+  frame(320, 0)
   rec.endHold(hInner)
   // Outer hold still active -> still suppressed.
-  rec.frame(0.1, 290, pastGrace + 300)
+  frame(290, 300)
+  clock = pastGrace + 640
   rec.endHold(hOuter)
-  // Bridging frame right after outer endHold -> spanned the hold window, so 350 ms gap is not a stall.
-  rec.frame(0.1, 350, pastGrace + 650)
+  // Bridging frame right after outer endHold -> only the 10 ms after the hold count, so its 350 ms gap is not a stall.
+  frame(350, 650)
   assert.equal(rec.anomalies.filter((a) => a.kind === 'frame_stall').length, 0, 'held & bridging frames must not emit frame_stall')
   assert.equal(rec.summary().stalls, 0, 'held & bridging frames must not increment stalls')
-  assert.equal(rec.summary().worstGapMs, 0, 'held & bridging frames must not pollute worstGapMs')
+  assert.ok(rec.summary().worstGapMs <= 10, `held time must not pollute worstGapMs (${rec.summary().worstGapMs})`)
 
   // 8b. Unheld frame immediately after the bridging frame still detects real stalls > 150 ms.
-  rec.frame(0.1, 240, pastGrace + 890)
+  frame(240, 890)
   assert.equal(rec.anomalies.filter((a) => a.kind === 'frame_stall').length, 1, 'real unheld stall after hold must still emit frame_stall')
   assert.equal(rec.summary().stalls, 1, 'real unheld stall increments stalls')
   assert.equal(rec.summary().worstGapMs, 240, 'real unheld stall records worstGapMs')
 
   // 8c. Timed hold(ms) also suppresses gaps while active.
   rec.clear()
-  rec.hold(200, 'timed-shot')
-  rec.frame(0.1, 310, pastGrace + 6000)
+  clock = pastGrace + 6000
+  rec.hold(400, 'timed-shot')
+  frame(310, 6310)
   assert.equal(rec.anomalies.filter((a) => a.kind === 'frame_stall').length, 0, 'timed hold(ms) suppresses frame_stall while active')
+  performance.now = realNow
 }
 
 // ── 9. iPhone driving stutter regressions (real core.wasm Bay no-alloc + acoustics/CarPlay/walk-in pacing) ──

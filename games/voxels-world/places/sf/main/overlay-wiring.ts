@@ -1,6 +1,7 @@
 // The overlay renderer (frame-overlays.ts) built from the game's services: each pass it draws over the scene is read
 // live, so a pass that loads later, or is made again on a new device, is picked up.
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
+import { jetpackFeature } from '../features/jetpack.ts'
 import { createOverlayRenderer } from './frame-overlays.ts'
 import type { GameServices } from './services.ts'
 import type { createShaderProbeOwner } from './shader-probe-owner.ts'
@@ -37,8 +38,14 @@ export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: Ret
     getAmbientAir: () => gpuSvc.pipelines!.ambientAir,
     getDrivingVfx: () => gpuSvc.pipelines!.drivingVfx,
     ensureDrivingVfx: () => gpuSvc.pipelines!.ensureDrivingVfx(),
+    getJetPlumes: () => jetpackFeature.plumes,
     getRacingRibbon: () => gpuSvc.pipelines!.racingRibbon,
     ensureRacingRibbon: () => gpuSvc.pipelines!.ensureRacingRibbon(),
+    getSpanGlow: () => gpuSvc.pipelines!.spanGlow,
+    ensureSpanGlow: () => gpuSvc.pipelines!.ensureSpanGlow(),
+    getSpanFog: () => gpuSvc.pipelines!.spanFog,
+    ensureSpanFog: () => gpuSvc.pipelines!.ensureSpanFog(),
+    getHour: () => gpuSvc.atmos?.hour ?? null,
     getRoosterParticles: () => gpuSvc.pipelines!.roosterParticles,
     getShallowWaterWakes: () => gpuSvc.pipelines!.shallowWaterWakes,
     ensureShallowWaterWakes: () => gpuSvc.pipelines!.ensureShallowWaterWakes(),
@@ -47,6 +54,12 @@ export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: Ret
     getGpuSdfSculpt: () => gpuSvc.pipelines!.gpuSdfSculpt,
     getVolClouds: () => gpuSvc.pipelines!.volClouds,
     getWorld: () => gpuSvc.world,
+    getRoadEpoch: () => shell.core.bay_road_epoch?.() ?? 0,
+    skyLos: shell.core.world_los
+      ? (ax, ay, az, bx, by, bz) => shell.core.world_los!(ax, ay, az, bx, by, bz)
+      : (shell.core.world_clear_way
+        ? (ax, ay, az, bx, by, bz) => (shell.core.world_clear_way!(ax, ay, az, bx - ax, by - ay, bz - az) >= 0.99 ? 1 : 0)
+        : undefined),
     groundAtM: (xM, zM) => { const g = shell.core.ground_at(Math.round(xM * 10), Math.round(zM * 10)); return g > -25 ? g / 10 : null },
     getCombat: () => worldUi.combat,
     getStaff: () => gpuSvc.pipelines!.staff,
@@ -56,6 +69,11 @@ export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: Ret
     getCatenaryWires: () => gpuSvc.pipelines!.catenaryWires,
     getWindField: () => gpuSvc.pipelines?.windField ?? null,
     getClothBanners: () => gpuSvc.pipelines?.clothBanners ?? null,
+    getStreetTrees: () => gpuSvc.pipelines?.streetTrees ?? null,
+    getStreetTreeView: () => gpuSvc.pipelines?.streetTreeView ?? null,
+    getFittings: () => gpuSvc.pipelines?.fittings ?? null,
+    getFittingsView: () => gpuSvc.pipelines?.fittingsView ?? null,
+    getTileWorker: () => gpuSvc.pipelines?.tileWorker ?? null,
     getNeighborhood: () => worldUi.neighborhood,
     getWalkInSys: () => worldUi.walkIn,
     getCarplayUnit: () => env.carplay.unit,

@@ -1,7 +1,14 @@
 // What every trace shares: the deps it is built from, visibility packing, trace params, trees and fine cells (#1603: split from march-trace.ts).
 import { pagedLeafWgsl } from '../paged-bricks-wgsl.ts'
 import { WALL_PACK_WGSL } from '../wall-surface.ts'
-import type { World } from '../world.ts'
+import type { WorldOptions } from '../world-types.ts'
+
+/** Minimal world geometry/feature spec read by pure march WGSL builders (satisfied by `World`). */
+export interface ShaderWorldSpec {
+  readonly stride: number
+  readonly levels: readonly { readonly grid: readonly [number, number, number] }[]
+  readonly options: Pick<WorldOptions, 'grid' | 'fine' | 'bricks' | 'surveyedWalls' | 'fineSun' | 'roadMaterial'>
+}
 
 export interface TraceCodeDeps {
   GLOBALS: string
@@ -37,31 +44,62 @@ fn unpackFace(idx: u32) -> vec3f {
 // Shared by shading, the normal prepass and wet reflections. Panes retain
 // exclusive use of the third floating-point channel when present. A smooth
 // wall (bit 29, wall-surface.ts) uses it too and is never a road.
+// Bit 26 tags L0 hard ground laid smooth by roadHit (distinct from bridge decks in surface.ts).
+// A bridge's deck (march/span.ts) is laid smooth in far cells too: its blacktop, sidewalks and paint, looked down on.
+const GROUND_BIT = 0x04000000u;
 fn refinedRoad(packed: u32, metaValue: f32) -> bool {
-  return metaValue > 0.0 && ((packed & 0x210f000fu) == 6u || (packed & 0x210fff1fu) == 0x0607u);
+  let stuff = packed & 15u;
+  return metaValue > 0.0 && ((packed & 0x210f000fu) == 6u || (packed & 0x210fff1fu) == 0x0607u
+    || (packed & (0x21000000u | GROUND_BIT)) == GROUND_BIT
+    || ((packed & 0x21700000u) == 0x00300000u && (stuff == 6u || stuff == 7u || stuff == 9u)));
 }
 // The primary surface is continuous but secondary rays traverse full cells.
 // Start above the containing block (including a partially filled cap). A
 // constant vertical lift keeps the ray origin continuous across cell edges.
 // Leave cuts, glass, non-roads and the actual puddle coordinates alone.
 fn roadRayPoint(p: vec3f, packed: u32, metaValue: f32, unit: f32) -> vec3f {
-  return p + vec3f(0.0, select(0.0, 1.25 * unit, refinedRoad(packed, metaValue)), 0.0);
+  return p + vec3f(0.0, select(0.0, 1.25 * unit * f32(1u << ((packed >> 16u) & 15u)), refinedRoad(packed, metaValue)), 0.0);
 }
 // Both sun map samplers already lift the receiver by 0.6 texels along
 // the normal. Budget that into the clearance over a refined road so a
-// low curb still casts a shadow. Only L0 road hits carry a slope.
-fn roadSunPoint(p: vec3f, packed: u32, metaValue: f32, n: vec3f, top: f32, unit: f32) -> vec3f {
-  let lift = clamp(top - p.y + 0.025 * unit, 0.8 * unit, 1.025 * unit);
+// low curb still casts a shadow. Only L0 road hits carry a slope, but for
+// a bridge's deck: over far cells, whose top is not told here, a whole one.
+fn roadSunPoint(p: vec3f, packed: u32, metaValue: f32, n: vec3f, unit: f32) -> vec3f {
+  let level = (packed >> 16u) & 15u;
+  let lift = 1.025 * unit * f32(1u << level);
   return p + vec3f(0.0, select(0.0, lift - 0.6 * n.y, refinedRoad(packed, metaValue)), 0.0);
 }
 ${WALL_PACK_WGSL}fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
   if (refinedWall(packed, metaValue)) { return wallNormal(metaValue); }
+  // A continuous curb face has its own azimuth. The top twelve bits
+  // remain available for the depth of the contact band.
+  if (metaValue <= -1024.0 && (packed & 0xff1fu) == 0x0607u) {
+    let bits = u32(-metaValue - 1024.0);
+    let x = f32(bits & 2047u) * (2.0 / 2047.0) - 1.0;
+    return normalize(vec3f(x, 0.0, select(1.0, -1.0, (bits & 2048u) != 0u) * (1.0 - abs(x))));
+  }
   if (refinedRoad(packed, metaValue)) {
     let code = u32(metaValue) - 1u;
     let grade = (vec2f(f32(code & 2047u), f32(code >> 11u)) - 1024.0) / 1800.0;
     return normalize(vec3f(-grade.x, 1.0, -grade.y));
   }
   return unpackFace((packed >> 20u) & 7u);
+}
+// A pane that is not looked through and has a coat on it (#2580): a mirror of its own colour. (With a pane in front the bit
+// is of that pane's level.)
+const COATED = 0x02000000u;
+// How many pixels a cell of a pane spans, at the least, where what it mirrors is traced. A pane is looked at from down the
+// street as much as from the pavement: with 2 for clear ones, a row of shops 40 m off stood there as sheets of white sky.
+const PANE_ASK = 0.5;
+fn visCoated(packed: u32) -> bool { return (packed & 0x03800000u) == 0x02800000u; }
+// How far over its face, in cells, what a surface mirrors is looked for from. A pane on its wall's own bearing is a flight
+// of steps in the cells, whole ones or quarters: from the face itself the ray ends on the next step, a strip of bare sky
+// at each.
+fn mirrorLift(packed: u32, clear: bool, n: vec3f) -> f32 {
+  if (visCoated(packed)) { return 1.2; }
+  if (!clear) { return 0.06; }
+  if ((packed & 64u) != 0u) { return 0.5; }
+  return select(0.06, 1.2, min(abs(n.x), abs(n.z)) > 0.002);
 }
 fn packVis0W(kind: u32, level: u32, faceIdx: u32, hitValid: bool, hasPane: bool, paneLevel: u32) -> u32 {
   return (kind & 0xffffu)
@@ -71,15 +109,46 @@ fn packVis0W(kind: u32, level: u32, faceIdx: u32, hitValid: bool, hasPane: bool,
     | (u32(hasPane) << 24u)
     | ((paneLevel & 15u) << 25u);
 }
-// Packs first-pane metadata into 23 exact integer bits stored safely in f32 (never NaN/Inf).
-fn packPaneMeta(kind: u32, faceIdx: u32, thickCells: f32) -> f32 {
+// Packs first-pane metadata into 24 exact integer bits stored safely in f32 (never NaN/Inf): the swatch, the high kind
+// flags, the face, how thick it is (the root of eighths of a cell, up to 6), whether the ray went out of the room again by
+// another clear pane, and how far its wall is turned from that face, in 32nds of a quarter turn, 0 where it is not (#2580). A wall at 45 degrees is met on two faces by turns, and must mirror one sky.
+fn packPaneMeta(kind: u32, n: vec3f, thickCells: f32, outAgain: bool) -> f32 {
   let ci = (kind >> 8u) & 255u;
   let kf = (kind >> 4u) & 15u;
-  let th = u32(clamp(round(thickCells * 8.0), 0.0, 255.0));
-  return f32(ci | (kf << 8u) | ((faceIdx & 7u) << 12u) | (th << 15u));
+  let th = u32(clamp(round(sqrt(thickCells * 8.0)), 0.0, 7.0));
+  let alongX = abs(n.x) > abs(n.z);
+  let main = select(n, select(vec3f(0.0, 0.0, sign(n.z)), vec3f(sign(n.x), 0.0, 0.0), alongX), abs(n.y) < 0.5 && any(n != vec3f(0.0)));
+  let off = select(0.0, atan2(main.z * n.x - main.x * n.z, dot(main.xz, n.xz)), abs(n.y) < 0.5 && any(n != vec3f(0.0)));
+  let turn = u32(clamp(round(off * ${(32 / (Math.PI / 2)).toFixed(6)}) + 16.0, 0.0, 31.0));
+  return f32(ci | (kf << 8u) | ((packFace(main) & 7u) << 12u) | (th << 15u) | (u32(outAgain) << 18u) | ((turn ^ 16u) << 19u));
+}
+fn paneThick(pMeta: u32) -> f32 { let r = f32((pMeta >> 15u) & 7u); return r * r * 0.125; }
+fn paneOutAgain(pMeta: u32) -> bool { return (pMeta & 0x40000u) != 0u; }
+// Which way a packed pane looks, 0 where it was met with no face.
+fn paneNormal(pMeta: u32) -> vec3f {
+  let main = unpackFace((pMeta >> 12u) & 7u);
+  let off = (f32(((pMeta >> 19u) & 31u) ^ 16u) - 16.0) * ${((Math.PI / 2) / 32).toFixed(9)};
+  if (off == 0.0 || abs(main.y) > 0.5) { return main; }
+  let c = cos(off);
+  let s = sin(off);
+  return vec3f(main.x * c + main.z * s, 0.0, main.z * c - main.x * s);
 }
 `
 /** Shared 8-bit voxel plane/face identifier (1..255, 0 = sky/unmarched/overlay) and single-exit coplanarity weight. */
+/** What a pane mirrors where a trace has no answer: used by both passes that trace mirrors (#2580). */
+export const STREET_IN_GLASS_WGSL = /* wgsl */ `
+// How bright a street is in a pane, of the light that lies on open ground.
+const STREET_IN_GLASS = 0.45;
+fn streetInGlass() -> vec3f {
+  return (g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95)) * STREET_IN_GLASS;
+}
+// Along \`dir\` where a trace met nothing on its way out: the sky, and under the horizon the street. The haze at the sky's
+// foot lay over every shop like milk.
+fn overStreet(dir: vec3f, above: vec3f) -> vec3f { return mix(above, streetInGlass(), smoothstep(0.0, 0.02, -dir.y)); }
+// Along \`dir\` where nothing was traced: a pane over a street has the houses across the way up to their roofs, 5 to 20
+// degrees over the horizon, and only then the sky.
+fn acrossStreet(dir: vec3f, above: vec3f) -> vec3f { return mix(streetInGlass(), above, smoothstep(0.09, 0.34, dir.y)); }
+`
 export const VIS_SURF_TAG_WGSL = /* wgsl */ `
 // Compact 8-bit voxel plane hash (1..255, 0 = sky/unmarched/overlay) from (face, level, planeCoord).
 fn visSurfTag(v0: vec4u, marched: bool) -> u32 {
@@ -138,6 +207,9 @@ export const CASCADE_BAND = (() => {
   const said = Number(new URLSearchParams(globalThis.location?.search ?? '').get('cascadeband') ?? NaN)
   return Number.isFinite(said) ? Math.max(0, Math.min(128, Math.round(said))) : 0
 })()
+/** Bytes of `TraceParams`, and where its `veil` lies. */
+export const TRACE_PARAMS_BYTES = 80
+export const TRACE_PARAMS_VEIL_AT = 64
 export const TRACE_PARAMS_WGSL = /* wgsl */ `
 struct TraceParams {
   // Active full-res pixel rect: x=ox, y=oy, z=ow, w=oh
@@ -148,10 +220,12 @@ struct TraceParams {
   beamFull: vec4u,
   // xy: Halton(2, 3) sub-pixel jitter in render-res pixels ([-0.5, 0.5]), zw: pad
   jitter: vec4f,
+  // The tree veil (tree-veil.ts): xy = its low corner in 1 m texels, z = its side, w = how far a look passes leaves (0 = no veil)
+  veil: vec4i,
 }
 `
 /** Shared 64-tree constants, bit helpers, and node lookup routines (used by trace, beam, sun, and shade). */
-export const treeCommonWgsl = (world: World) => {
+export const treeCommonWgsl = (world: ShaderWorldSpec) => {
   const levels = world.levels?.length ? world.levels : [{ grid: world.options.grid }]
   const g0 = levels[0].grid
   const uniform = levels.every((l) => l.grid[0] === g0[0] && l.grid[1] === g0[1] && l.grid[2] === g0[2])
@@ -402,10 +476,16 @@ fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
   let ahead = max(sign(rd), vec3f(0.0));
   let toward = vec3i(sign(rd));
   let out = ((vec3f(c) + ahead) - q0) * k;
+  let exitT = min(out.x, min(out.y, out.z));
+  let stepX = out.x <= out.y && out.x <= out.z;
+  let stepY = !stepX && out.y <= out.z;
+  let cNext = c + select(select(vec3i(0, 0, toward.z), vec3i(0, toward.y, 0), stepY), vec3i(toward.x, 0, 0), stepX);
+  let outNext = ((vec3f(cNext) + ahead) - q0) * k;
+  let tLeaveNext = min(outNext.x, min(outNext.y, outNext.z));
   var r: Fine;
   r.kind = 0u;
-  r.leave = min(out.x, min(out.y, out.z)) + 0.002 / lv.scale;
-  r.side = select(select(vec3f(0.0, 0.0, -f32(toward.z)), vec3f(0.0, -f32(toward.y), 0.0), out.y <= out.z), vec3f(-f32(toward.x), 0.0, 0.0), out.x <= out.y && out.x <= out.z);
+  r.leave = min(exitT + 0.002 / lv.scale, 0.5 * (exitT + max(tLeaveNext, exitT)));
+  r.side = select(select(vec3f(0.0, 0.0, -f32(toward.z)), vec3f(0.0, -f32(toward.y), 0.0), stepY), vec3f(-f32(toward.x), 0.0, 0.0), stepX);
   let entry = sectorOf(c, hit.level);
   let word = fineWord(entry, c);
   if (word == 0u) { return r; }
@@ -414,6 +494,9 @@ fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
   let fs = f32(side);
   let words = u32(side * side * side) >> 5u;
   var sub = clamp(vec3i(floor((q0 + rd * (hit.t * lv.scale) - vec3f(c)) * fs)), vec3i(0), vec3i(side - 1));
+  if (abs(hit.n.x) > 0.5) { sub.x = select(0, side - 1, hit.n.x > 0.0); }
+  else if (abs(hit.n.y) > 0.5) { sub.y = select(0, side - 1, hit.n.y > 0.0); }
+  else if (abs(hit.n.z) > 0.5) { sub.z = select(0, side - 1, hit.n.z > 0.0); }
   var next = ((vec3f(c) + (vec3f(sub) + ahead) / fs) - q0) * k;
   let each = abs(k) / fs;
   r.t = hit.t;
@@ -439,6 +522,98 @@ fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
     if (any(sub < vec3i(0)) || any(sub >= vec3i(side))) { break; }
     work++;
   }
+  return r;
+}
+`
+/**
+ * `finer` for a look from the eye, which knows the brick it met the cell in (`leaf`): on through that brick, cell by cell,
+ * until it meets something or leaves it. A moulding is a row of cells that hold finer ones, mostly air: walked one by one,
+ * each with the whole tree read twice again (once to find its finer cells, once for the walk to go on), they were the
+ * dearest part of a street of houses.
+ */
+export const FINER_ON_WGSL = /* wgsl */ `
+// The cell it met something in, from the level's own corner.
+var<private> finerCell: vec3i;
+fn finerOn(ro: vec3f, rd: vec3f, hit: Hit, leaf: u32, leaves: vec2u) -> Fine {
+  let lv = g.level[hit.level];
+  var c = hit.cell - lv.cells;
+  let home = c >> vec3u(2u);
+  let q0 = (ro - lv.boxMin) * lv.scale;
+  let k = (1.0 / rd) / lv.scale;
+  let ahead = max(sign(rd), vec3f(0.0));
+  let toward = vec3i(sign(rd));
+  var out = ((vec3f(c) + ahead) - q0) * k;
+  let leafLo = pool[leaf];
+  let leafHi = pool[leaf + 1u];
+  var r: Fine;
+  r.kind = 0u;
+  r.t = hit.t;
+  r.n = hit.n;
+  for (var cells = 0u; cells < 10u; cells++) {
+    let cc = vec3u(c) & vec3u(3u);
+    let at = cc.x + 4u * cc.z + 16u * cc.y;
+    if (has(leafLo, leafHi, at)) {
+      let word = leafFineWord(leaf, at);
+      if (word == 0u) {
+        // A whole cell: what it met, but for leaves a mesh may stand for, which the walk asks about.
+        let whole = pagedKind(leaf, at);
+        if ((whole & 64u) == 0u) {
+          if ((whole & leaves.x) == leaves.y) { r.leave = r.t; r.side = r.n; return r; }
+          r.kind = whole;
+          break;
+        }
+      } else {
+        let block = leafFineBlock(word);
+        let side = select(4, 8, (word >> 31u) != 0u);
+        let fs = f32(side);
+        let words = u32(side * side * side) >> 5u;
+        var sub = clamp(vec3i(floor((q0 + rd * (r.t * lv.scale) - vec3f(c)) * fs)), vec3i(0), vec3i(side - 1));
+        if (abs(r.n.x) > 0.5) { sub.x = select(0, side - 1, r.n.x > 0.0); }
+        else if (abs(r.n.y) > 0.5) { sub.y = select(0, side - 1, r.n.y > 0.0); }
+        else if (abs(r.n.z) > 0.5) { sub.z = select(0, side - 1, r.n.z > 0.0); }
+        var next = ((vec3f(c) + (vec3f(sub) + ahead) / fs) - q0) * k;
+        let each = abs(k) / fs;
+        for (var j = 0; j < 24; j++) {
+          let bit = u32(sub.x + side * (sub.z + side * sub.y));
+          let row = pool[block + (bit >> 5u)];
+          if (((row >> (bit & 31u)) & 1u) != 0u) {
+            r.out = min(next.x, min(next.y, next.z));
+            let one = pool[block + words];
+            if ((one & UNIFORM) != 0u) {
+              r.kind = (one & 0xffffu) | 64u;
+            } else {
+              var i = countOneBits(row & ((1u << (bit & 31u)) - 1u));
+              for (var w = 0u; w < (bit >> 5u); w++) { i += countOneBits(pool[block + w]); }
+              r.kind = ((pool[block + words + 1u + (i >> 1u)] >> (16u * (i & 1u))) & 0xffffu) | 64u;
+            }
+            break;
+          }
+          if (next.x <= next.y && next.x <= next.z) {
+            r.t = next.x; next.x += each.x; sub.x += toward.x; r.n = vec3f(-f32(toward.x), 0.0, 0.0);
+          } else if (next.y <= next.z) {
+            r.t = next.y; next.y += each.y; sub.y += toward.y; r.n = vec3f(0.0, -f32(toward.y), 0.0);
+          } else {
+            r.t = next.z; next.z += each.z; sub.z += toward.z; r.n = vec3f(0.0, 0.0, -f32(toward.z));
+          }
+          if (any(sub < vec3i(0)) || any(sub >= vec3i(side))) { break; }
+          work++;
+        }
+        if (r.kind != 0u) { break; }
+      }
+    }
+    if (out.x <= out.y && out.x <= out.z) {
+      r.t = out.x; out.x += abs(k.x); c.x += toward.x; r.n = vec3f(-f32(toward.x), 0.0, 0.0);
+    } else if (out.y <= out.z) {
+      r.t = out.y; out.y += abs(k.y); c.y += toward.y; r.n = vec3f(0.0, -f32(toward.y), 0.0);
+    } else {
+      r.t = out.z; out.z += abs(k.z); c.z += toward.z; r.n = vec3f(0.0, 0.0, -f32(toward.z));
+    }
+    if (any((c >> vec3u(2u)) != home)) { break; }
+    work++;
+  }
+  finerCell = c;
+  r.leave = min(r.t + 0.002 / lv.scale, 0.5 * (r.t + max(min(out.x, min(out.y, out.z)), r.t)));
+  r.side = r.n;
   return r;
 }
 `

@@ -1,5 +1,5 @@
 // Race Tuner: a toggleable drawer of live knobs for free-roam driving in San Francisco, and the preset a person's
-// settings leave behind so an agent can read, apply and verify them (sf/corridor-shots.mjs photographs the six race
+// settings leave behind so an agent can read, apply and verify them (sf/corridor-shots.ts photographs the six race
 // corridors with a preset applied).
 //
 // Three layers, so that each can be tested and used without the next:
@@ -421,7 +421,7 @@ export function mountRaceTuner(options: RaceTunerMountOptions): RaceTunerMount {
   const kit = options.kit === undefined ? 'auto' : options.kit
   if (kit === 'auto') {
     if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('kit') !== 'plain') {
-      void import(/* @vite-ignore */ new URL('../kit/src/index.js', import.meta.url).href).then((k: { adopt(root?: Element): void }) => k.adopt(panel)).catch(() => {})
+      void import(/* @vite-ignore */ new URL('../kit/src/index.ts', import.meta.url).href).then((k: { adopt(root?: Element): void }) => k.adopt(panel)).catch(() => {})
     }
   } else if (kit) kit.adopt(panel)
 

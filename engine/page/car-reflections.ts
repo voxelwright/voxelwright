@@ -16,7 +16,9 @@
 // Strictly erasable TypeScript (Node stripTypeScriptTypes): no enums, namespaces, or parameter properties.
 import { NEAR, shader } from '../probe/gpu.ts'
 import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
+import { WATER_FACE_WGSL } from './march-shade-wgsl.ts'
 import { VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace/common.ts'
+import { WET_POOL_WGSL } from './march-trace/sky.ts'
 import { NOISE } from './march/wgsl-lib.ts'
 import type { View } from './march.ts'
 import type { CarReflectionQuality } from './perf-mode.ts'
@@ -32,6 +34,21 @@ export const CAR_REFL_GRID_CELLS = CAR_REFL_GRID_DIM * CAR_REFL_GRID_DIM // 64
 /** Uniform struct size in bytes: 25 vec4s/mat4 rows (400 B) + 32 vec4u packed grid masks (512 B) = 912 bytes. */
 export const CAR_REFL_UNIFORM_BYTES = 912
 export const CAR_REFL_UNIFORM_FLOATS = CAR_REFL_UNIFORM_BYTES / 4
+
+/**
+ * The `engine.off` name that puts back the work slice R6 (#2646) skips, for a paired A/B in one build. It is a uniform
+ * bit, so both arms run the same pipelines, and both draw the same picture: only work whose result is known is skipped.
+ */
+export const CAR_REFL_CULL = 'carReflCull'
+/** `srcDims.w` bit that carries it. */
+export const CAR_REFL_CULL_FLAG = 64
+/** Mips a dry frame can sample: only glass (0.045) and water (0.06) reflect then, which stay below mip 0.35. */
+export const CAR_REFL_DRY_MIPS = 2
+
+/** How many levels of the colour pyramid this frame's rays can sample. The wetness test is the shader's own (`wetOn`). */
+export function carReflMipLevels(levels: number, wetness: number, cull: boolean): number {
+  return cull && !(wetness > 0.01) ? Math.min(levels, CAR_REFL_DRY_MIPS) : levels
+}
 
 /** Per-tier reflection budget & trace configuration (pure, CPU-testable). */
 export interface CarReflTierConfig {
@@ -285,7 +302,8 @@ struct CarReflParams {
   // 12: x = fullW, y = fullH, z = traceW, w = traceH
   dims: vec4u,
   // 13: x = srcW, y = srcH, z = carCount, w = flags
-  // flags: bit0=night, bit1=hasSplitRefl, bit2=allowWater, bit3=allowGlass, bit4=temporalValid, bit5=wetModeLocal
+  // flags: bit0=night, bit1=hasSplitRefl, bit2=allowWater, bit3=allowGlass, bit4=temporalValid, bit5=wetModeLocal,
+  //        bit6=cull (skip work whose result is known; engine.off 'carReflCull' clears it)
   srcDims: vec4u,
   // 14: x = rain, y = wetness, z = nightDark, w = day
   weatherDay: vec4f,
@@ -324,6 +342,8 @@ ${NOISE}
 ${VIS_PACK_WGSL}
 ${VIS_SURF_TAG_WGSL}
 ${ASPHALT_WET_WGSL}
+${WET_POOL_WGSL}
+${WATER_FACE_WGSL}
 
 @group(0) @binding(0) var<uniform> u: CarReflParams;
 
@@ -362,13 +382,24 @@ fn crSurfTag(v0: vec4u, v1: vec4f, isGlass: bool) -> f32 {
   return f32(max(visSurfTag(v0, true), 1u));
 }
 
-fn crPuddleCover(p: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
-  let low = noise2(p.xz * 0.023 + u.patPuddle.xy);
-  let mid = noise2(p.xz * 0.071 + u.patPuddle.zw);
-  let field = low * 0.68 + mid * 0.32 + retention;
-  let bias = select(0.0, 0.12, stuff == 6u && (u.srcDims.w & 32u) != 0u);
-  let depth = smoothstep(0.52 - 0.16 * wet, 0.64 - 0.12 * wet, field - bias);
-  return depth * smoothstep(0.04, 0.26, wet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
+// The materials that turn wet. The surface test below and the cull ahead of it share this list.
+fn crCanWet(rawStuff: u32) -> bool {
+  return rawStuff == 6u || rawStuff == 7u || rawStuff == 2u || rawStuff == 8u || rawStuff == 9u || rawStuff == 10u || rawStuff == 12u || rawStuff == 14u;
+}
+
+fn crCull() -> bool { return (u.srcDims.w & 64u) != 0u; }
+
+// Whether crEvalSurface could call this pixel valid, told from its packed word alone. False is certain, true is not.
+fn crMayReflect(packed: u32) -> bool {
+  let glassOn = (u.srcDims.w & 8u) != 0u;
+  let waterOn = (u.srcDims.w & 4u) != 0u;
+  let hit = ((packed >> 23u) & 1u) != 0u;
+  let top = ((packed >> 20u) & 7u) == 3u;
+  let pane = glassOn && ((packed >> 24u) & 1u) != 0u;
+  let glass = glassOn && crWindowGlass(packed);
+  let water = waterOn && (packed & 15u) == 5u;
+  let wet = u.weatherDay.y > 0.01 && crCanWet(packed & 15u);
+  return pane || (hit && (glass || (top && (water || wet))));
 }
 
 struct CrSurface {
@@ -385,9 +416,13 @@ struct CrSurface {
   hitT: f32,
 }
 
+fn crNoSurface() -> CrSurface {
+  return CrSurface(false, false, false, false, 0.0, 0.9, 0.0, 0.0, vec3f(0.0, 1.0, 0.0), vec3f(0.0), -1.0);
+}
+
 // Single-exit reflective-surface evaluator matching march-shade/finish.ts wetness, puddles, ripples, front panes, and Fresnel.
 fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> CrSurface {
-  var res = CrSurface(false, false, false, false, 0.0, 0.9, 0.0, 0.0, vec3f(0.0, 1.0, 0.0), vec3f(0.0), -1.0);
+  var res = crNoSurface();
   let packed = v0.w;
   // Transparent front storefront glass pane (bit 24 of v0.w, v1.y = paneT, v1.z = packed pane meta; march-shade/finish.ts).
   let hasPane = ((packed >> 24u) & 1u) != 0u && (u.srcDims.w & 8u) != 0u && v1.y > 0.0 && v1.y < u.gridInfo.w + 400.0;
@@ -398,8 +433,7 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
     let isOverlay = sceneZ > worldZ * 1.0015 + 1e-6;
     if (!isOverlay) {
       let pMeta = u32(v1.z);
-      let pFace = (pMeta >> 12u) & 7u;
-      var n = unpackFace(pFace);
+      var n = paneNormal(pMeta);
       if (dot(n, n) < 0.5) { n = -rd; }
       let om = 1.0 - max(dot(-rd, n), 0.0);
       let om2 = om * om;
@@ -420,12 +454,9 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
       let rawStuff = packed & 15u;
       let p = u.eyeTanHalf.xyz + rd * hitT;
       let isGlass = crWindowGlass(packed) && (u.srcDims.w & 8u) != 0u;
-      // Exclude dry concrete seawall caps (world y in (sea + 0.5, sea + 45.0), matching march-shade/finish.ts).
-      let waterWorldY = p.y - u.tuning.w;
-      let seawallWater = waterWorldY > 0.5 && waterWorldY < 45.0;
-      let isWater = !isGlass && rawStuff == 5u && !seawallWater && faceIdx == 3u && (u.srcDims.w & 4u) != 0u;
-      let canWet = rawStuff == 6u || rawStuff == 7u || rawStuff == 2u || rawStuff == 8u || rawStuff == 9u || rawStuff == 10u || rawStuff == 12u || rawStuff == 14u;
-      let wetOn = u.weatherDay.y > 0.01 && faceIdx == 3u && canWet;
+      // Dry concrete seawall caps carry the kind too (waterFace, as in march-shade/finish.ts).
+      let isWater = !isGlass && rawStuff == 5u && waterFace(packed, p.y - u.tuning.w) && faceIdx == 3u && (u.srcDims.w & 4u) != 0u;
+      let wetOn = u.weatherDay.y > 0.01 && faceIdx == 3u && crCanWet(rawStuff);
       if (isGlass || isWater || wetOn) {
         var n = surfaceNormal(packed, v1.z);
         if (dot(n, n) < 0.5) { n = -rd; }
@@ -445,24 +476,33 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
           mirror = clamp(0.28 + 0.58 * fres, 0.22, 0.82);
           effRough = 0.06;
         } else if (u.ambientSky.w < 0.0) {
-          // Simple/fastShade wetness mode (Min preset): smooth uniform wet-road reflection without puddle noise or ripples.
+          // Simple/fastShade wetness mode (Min preset): unified Lagarde damp/film roughness & F0 without puddle noise or ripples.
           let localWet = u.weatherDay.y;
+          let sDamp = fn_wet_damp(localWet);
+          let sFilm = fn_wet_film(localWet);
           wetNight = asphWetStreet(packed, rawStuff, localWet, u.weatherDay.w);
-          effRough = mix(0.22, 0.12, wetNight);
+          effRough = asphWetRough(fn_wet_roughness(0.84, sDamp, sFilm, 0.0, 0.0), wetNight);
           let om = 1.0 - max(dot(-rd, n), 0.0);
           let om2 = om * om;
-          let fres = 0.04 + 0.96 * (om2 * om2 * om);
-          mirror = clamp(localWet * mix(0.32, 0.46, wetNight) * (0.30 + 0.70 * fres), 0.0, 0.75);
+          let f0Wet = fn_wet_f0(0.04, sFilm, select(0.0, 1.0, rawStuff == 12u));
+          let fres = f0Wet + (1.0 - f0Wet) * (om2 * om2 * om);
+          mirror = clamp(sDamp * mix(0.28, 0.42, wetNight) * (0.26 + 0.74 * fres), 0.0, 0.75);
         } else {
           let localWet = u.weatherDay.y;
           let ret = select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z));
-          puddle = crPuddleCover(p, rawStuff, ret, localWet);
-          // Micro-wet + gentle raindrop ripple normal matching evalWetPuddle.
+          let level = (packed >> 16u) & 15u;
+          let scale = 1.0 / f32(1u << min(level, 10u));
+          let pixel = (2.0 * u.eyeTanHalf.w) / max(f32(u.dims.y), 1.0);
+          let wide = 1.0 / (scale * max(hitT, 1.0) * pixel);
+          let pe = wetPoolEval(p, rawStuff, ret, localWet, wide, u.patPuddle, u.patRipple.zw, (u.srcDims.w & 32u) != 0u);
+          puddle = pe.pool;
+          // Micro-wet + gentle raindrop ripple normal matching sky.ts surfaceWet.
           let microWet = (vec2f(noise2(p.xz * 0.23 + u.patWet.xy), noise2(p.zx * 0.29 + u.patWet.zw)) - vec2f(0.5))
-            * (0.018 * localWet * (1.0 - puddle * 0.85));
-          var outN = vec3f(n.x + microWet.x, n.y, n.z + microWet.y);
+            * (0.018 * pe.damp * (1.0 - puddle * 0.85));
+          let outN = vec3f(n.x + microWet.x, n.y, n.z + microWet.y);
+          var ripVec = vec3f(0.0);
           if (u.weatherDay.x > 0.01 && puddle > 0.04 && hitT < 500.0) {
-            let ripFade = (1.0 - smoothstep(250.0, 500.0, hitT)) * puddle * min(u.weatherDay.x, localWet);
+            let ripFade = (1.0 - smoothstep(250.0, 500.0, hitT)) * min(u.weatherDay.x, localWet);
             let r0 = p.xz * 0.25 + u.patRipple.xy;
             let ci0 = vec2i(floor(r0)) & vec2i(2047);
             let cf0 = fract(r0);
@@ -475,16 +515,17 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
             let wave0 = sin((dist0 - age0 * 0.42) * 38.0) * exp(-abs(dist0 - age0 * 0.42) * 14.0)
               * (1.0 - age0) * smoothstep(0.0, 0.08, age0) * (1.0 - smoothstep(0.14, 0.32, dist0));
             let ripGrad = (off0 / max(dist0, 1e-4)) * wave0;
-            outN = vec3f(outN.x + ripGrad.x * 0.048 * ripFade, outN.y, outN.z + ripGrad.y * 0.048 * ripFade);
+            ripVec = vec3f(ripGrad.x * 0.048 * ripFade, 0.0, ripGrad.y * 0.048 * ripFade);
           }
-          n = normalize(outN);
+          n = fn_wet_normal(outN, puddle, ripVec);
           wetNight = asphWetStreet(packed, rawStuff, localWet, u.weatherDay.w);
-          effRough = asphWetRough(mix(mix(0.84, 0.24, localWet), 0.045, puddle), wetNight);
+          effRough = asphWetRough(fn_wet_roughness(0.84, pe.damp, pe.film, pe.dampMargin, puddle), wetNight);
           let wetMirror = localWet * (0.24 + 0.72 * puddle) + asphWetMirrorLift(localWet, puddle, wetNight);
           let om = 1.0 - max(dot(-rd, n), 0.0);
           let om2 = om * om;
-          let fres = 0.04 + 0.96 * (om2 * om2 * om);
-          mirror = clamp(wetMirror * (0.25 + 0.75 * fres), 0.0, 0.96);
+          let f0Wet = fn_wet_f0(0.04, pe.film, select(0.0, 1.0, rawStuff == 12u));
+          let fres = f0Wet + (1.0 - f0Wet) * (om2 * om2 * om);
+          mirror = clamp(wetMirror * asphWetFace(fres, puddle, wetNight), 0.0, 0.96);
         }
         if (mirror > 0.03) {
           res = CrSurface(true, isWater, isGlass, wetOn && !isWater && !isGlass, mirror, effRough, wetNight, puddle, n, p, hitT);
@@ -842,10 +883,16 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let fpx = select(gid.xy, min(gid.xy * 2u, maxFull), scale2);
 
   let v0 = textureLoad(trVis0, vec2i(fpx), 0);
-  let v1 = textureLoad(trVis1, vec2i(fpx), 0);
-  let sceneZ = textureLoad(trDepth, vec2i(fpx), 0);
-  let rd = crRayAt(fpx);
-  let surf = crEvalSurface(fpx, v0, v1, sceneZ, rd);
+  var v1 = vec4f(-1.0, 0.0, 0.0, 0.0);
+  var rd = vec3f(0.0, 0.0, 1.0);
+  var surf = crNoSurface();
+  // Dry road, walls and sky are known not to reflect: no more loads, no ray, no wetness.
+  if (!crCull() || crMayReflect(v0.w)) {
+    v1 = textureLoad(trVis1, vec2i(fpx), 0);
+    let sceneZ = textureLoad(trDepth, vec2i(fpx), 0);
+    rd = crRayAt(fpx);
+    surf = crEvalSurface(fpx, v0, v1, sceneZ, rd);
+  }
   if (!surf.valid || u.srcDims.z == 0u) {
     textureStore(trOut, vec2i(gid.xy), vec4f(0.0));
     textureStore(trMetaOut, vec2i(gid.xy), vec4f(-1.0, 0.0, 0.9, 0.0));
@@ -1071,6 +1118,16 @@ override USE_TEMPORAL: bool = false;
 @group(0) @binding(5) var fltHistIn: texture_2d<f32>;
 @group(0) @binding(6) var fltOut: texture_storage_2d<rgba16float, write>;
 
+// Whether none of the nine texels the filter gathers (its own among them) holds a car.
+fn crNoCarNear(coord: vec2i, maxT: vec2i, stretchY: i32) -> bool {
+  var none = true;
+  for (var i = 0; i < 9 && none; i++) {
+    let stepOff = vec2i(i % 3 - 1, (i / 3 - 1) * stretchY);
+    none = textureLoad(fltRawIn, clamp(coord + stepOff, vec2i(0), maxT), 0).a <= 0.0;
+  }
+  return none;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_car_refl_filter(@builtin(global_invocation_id) gid: vec3u) {
   let tW = u.dims.z;
@@ -1087,8 +1144,9 @@ fn cs_car_refl_filter(@builtin(global_invocation_id) gid: vec3u) {
 
   let rawC = textureLoad(fltRawIn, coord, 0);
   let metaC = textureLoad(fltMetaIn, coord, 0);
-  let v1C = textureLoad(fltVis1, vec2i(fpx), 0);
   let curTag = metaC.a;
+  var v1C = vec4f(-1.0, 0.0, 0.0, 0.0);
+  if (!crCull() || curTag >= 0.5) { v1C = textureLoad(fltVis1, vec2i(fpx), 0); }
   let isPane = curTag >= 191.5 && curTag <= 199.5;
   let effRough = clamp(metaC.b, 0.045, 1.0);
   let hitT = max(select(v1C.x, v1C.y, isPane), 0.0);
@@ -1102,6 +1160,11 @@ fn cs_car_refl_filter(@builtin(global_invocation_id) gid: vec3u) {
   let contactScale = smoothstep(3.0, 40.0, reflT);
   let roughScale = smoothstep(0.045, 0.22, effRough);
   let stretchY = 1 + i32(round((0.5 + 1.5 * roughScale) * (0.4 + 0.6 * contactScale)));
+  // No car here or beside: the gather sums to no confidence, and history is clamped to the same, so the answer is zero.
+  if (crCull() && rawC.a <= 0.0 && crNoCarNear(coord, maxT, stretchY)) {
+    textureStore(fltOut, coord, vec4f(0.0));
+    return;
+  }
   let invZSig = 1.0 / max(hitT * 0.09, 2.0);
   let neighborGain = mix(0.28, 1.0, roughScale);
 
@@ -1200,12 +1263,38 @@ struct CompResult {
   hit: bool,
 }
 
+// The half-size texels a full-size pixel is upsampled from: (b0, b1). Its own texel (px >> 1) is always one of the four.
+fn crUpTexels(px: vec2i, maxT: vec2i) -> vec4i {
+  let f = (vec2f(px) - vec2f(0.5)) * 0.5;
+  let b0 = clamp(vec2i(floor(f)), vec2i(0), maxT);
+  return vec4i(b0, min(b0 + vec2i(1), maxT));
+}
+
+// The most confidence the resolve below can give this pixel: its own texel at full size, the best of its four at half.
+fn crConfPeak(px: vec2i) -> f32 {
+  let maxT = max(vec2i(u.dims.zw) - vec2i(1), vec2i(0));
+  var peak = 0.0;
+  if (all(u.dims.zw == u.dims.xy)) {
+    peak = textureLoad(cmpRefl, px, 0).a;
+  } else {
+    let b = crUpTexels(px, maxT);
+    peak = max(
+      max(textureLoad(cmpRefl, b.xy, 0).a, textureLoad(cmpRefl, b.zy, 0).a),
+      max(textureLoad(cmpRefl, b.xw, 0).a, textureLoad(cmpRefl, b.zw, 0).a),
+    );
+  }
+  return peak;
+}
+
 fn evalComposite(fragXY: vec2f) -> CompResult {
   var res = CompResult(vec4f(0.0), vec4f(0.0), false);
   let px = vec2i(fragXY);
   let fullW = i32(u.dims.x);
   let fullH = i32(u.dims.y);
-  if (px.x < 0 || px.y < 0 || px.x >= fullW || px.y >= fullH) { return res; }
+  var wanted = px.x >= 0 && px.y >= 0 && px.x < fullW && px.y < fullH;
+  // Most of the screen reflects no car. Ask that first: the surface costs three wide loads, and wet ground its noise too.
+  if (wanted && crCull()) { wanted = crConfPeak(px) > 0.003; }
+  if (!wanted) { return res; }
 
   let v0 = textureLoad(cmpVis0, px, 0);
   let v1 = textureLoad(cmpVis1, px, 0);
@@ -1229,8 +1318,9 @@ fn evalComposite(fragXY: vec2f) -> CompResult {
     reflT = m.r;
   } else {
     let f = (vec2f(px) - vec2f(0.5)) * 0.5;
-    let b0 = clamp(vec2i(floor(f)), vec2i(0), maxT);
-    let b1 = min(b0 + vec2i(1), maxT);
+    let up = crUpTexels(px, maxT);
+    let b0 = up.xy;
+    let b1 = up.zw;
     let fr = clamp(f - vec2f(b0), vec2f(0.0), vec2f(1.0));
     let maxFull = vec2i(fullW - 1, fullH - 1);
     let invSig = 1.0 / max(surf.hitT * 0.08, 2.0);
@@ -1300,7 +1390,7 @@ fn evalComposite(fragXY: vec2f) -> CompResult {
     let sr = textureLoad(cmpStaticRefl, rCoord, 0);
     var staticSeen = select(vec3f(0.0), sr.rgb, sr.a >= 0.0);
     if (surf.wetNight > 0.0 && sr.a >= 0.0) {
-      staticSeen = asphWetSeen(staticSeen, nightSkyLum, surf.wetNight);
+      staticSeen = asphWetSeen(staticSeen, nightSkyLum, surf.wetNight, surf.puddle);
     }
     let estStatic = min(dstCol, max(staticSeen * surf.mirror, vec3f(0.0)));
     let ownApprox = max(dstCol - estStatic, vec3f(0.0));
@@ -1332,6 +1422,15 @@ struct CompReactOut {
 }
 `
 
+/** Compiled WGSL sources exported for offline Naga validation without creating GPU pipelines. */
+export const CAR_REFL_SHADERS = Object.freeze({
+  prep: CAR_REFL_PREP_WGSL,
+  mip: CAR_REFL_MIP_WGSL,
+  trace: CAR_REFL_TRACE_WGSL,
+  filter: CAR_REFL_FILTER_WGSL,
+  composite: CAR_REFL_COMPOSITE_WGSL,
+})
+
 export interface CarReflectionsInput {
   readonly encoder: GPUCommandEncoder
   readonly quality: CarReflectionQuality
@@ -1358,6 +1457,8 @@ export interface CarReflectionsInput {
   readonly ndcJitter: readonly [number, number]
   readonly cameraCut: boolean
   readonly writeReactive: boolean
+  /** False runs the work the cull skips (`engine.off` `carReflCull`), to time it. The picture is the same. Default true. */
+  readonly cull?: boolean
 }
 
 export interface CarReflectionsStats {
@@ -1367,6 +1468,8 @@ export interface CarReflectionsStats {
   readonly traceWidth: number
   readonly traceHeight: number
   readonly vramBytes: number
+  /** Whether the last frame that ran skipped what it could (`CAR_REFL_CULL`). */
+  readonly culled: boolean
 }
 
 export interface CarReflectionsPass {
@@ -1528,9 +1631,10 @@ export function createCarReflections(device: GPUDevice, sceneFormat: GPUTextureF
   let activeCompBg: GPUBindGroup | null = null
   let activeExactReplace = false
   let activeWriteReactive = false
+  let culling = true
 
   const curStats: { -readonly [K in keyof CarReflectionsStats]: CarReflectionsStats[K] } = {
-    active: false, quality: 'off', cars: 0, traceWidth: 0, traceHeight: 0, vramBytes: 0,
+    active: false, quality: 'off', cars: 0, traceWidth: 0, traceHeight: 0, vramBytes: 0, culled: false,
   }
   const setStats = (active: boolean, quality: CarReflectionQuality, cars: number, traceWidth: number, traceHeight: number) => {
     curStats.active = active
@@ -1539,6 +1643,7 @@ export function createCarReflections(device: GPUDevice, sceneFormat: GPUTextureF
     curStats.traceWidth = traceWidth
     curStats.traceHeight = traceHeight
     curStats.vramBytes = estimateVram()
+    curStats.culled = active && culling
   }
 
   const estimateVram = () => {
@@ -2020,6 +2125,7 @@ export function createCarReflections(device: GPUDevice, sceneFormat: GPUTextureF
         uF32.copyWithin(32, 16, 32)
       }
 
+      culling = input.cull !== false
       const hasSplit = input.staticReflView !== null && input.staticReflDims[0] > 1
       const flags =
         (input.nightDark > 0.01 ? 1 : 0)
@@ -2028,6 +2134,7 @@ export function createCarReflections(device: GPUDevice, sceneFormat: GPUTextureF
         | (cfg.allowGlass ? 8 : 0)
         | (temporalOk ? 16 : 0)
         | (input.rainMode > 0 ? 32 : 0)
+        | (culling ? CAR_REFL_CULL_FLAG : 0)
 
       uU32[48] = fullW; uU32[49] = fullH; uU32[50] = traceW; uU32[51] = traceH
       uU32[52] = srcW; uU32[53] = srcH; uU32[54] = packed.count; uU32[55] = flags
@@ -2085,7 +2192,7 @@ export function createCarReflections(device: GPUDevice, sceneFormat: GPUTextureF
         pPass.end()
 
         let mw = prepDispW, mh = prepDispH
-        const activeMips = Math.min(cfg.mipCount, srcAllocMips)
+        const activeMips = carReflMipLevels(Math.min(cfg.mipCount, srcAllocMips), input.wetness, culling)
         for (let m = 1; m < activeMips; m++) {
           mw = Math.max(1, mw >> 1)
           mh = Math.max(1, mh >> 1)

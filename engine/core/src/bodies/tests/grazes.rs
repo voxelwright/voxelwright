@@ -110,3 +110,107 @@ fn the_same_speed_scrapes_at_ten_degrees_and_wrecks_head_on() {
     let square = meet(car, 85.0, 60.0, 5);
     assert!(square.wrecked, "60 km/h into the walkway at 85 degrees wrecks a car of tough 120: judged at {:.0}", square.jolt);
 }
+
+/// A 6-cell-wide, 9-cell-tall concrete Jersey barrier drawn at an angle to the grid must stop or deflect a rolling car
+/// rather than letting it slide 3-6+ cells through on axis-aligned/upward normals (regression for Paymo/car barrier
+/// penetration).
+#[test]
+fn a_car_meeting_a_diagonal_concrete_barrier_does_not_go_through() {
+    let build_barrier = |bodies: &mut Bodies, x0: f32, z0: f32, deg: f32, x_lo: i32, x_hi: i32| {
+        let (s, c) = deg.to_radians().sin_cos();
+        let mut runs = Vec::new();
+        for x in x_lo..x_hi {
+            for z in 3900..4250 {
+                let across = (x as f32 + 0.5 - x0) * s + (z as f32 + 0.5 - z0) * c;
+                if across > 0.0 && across < 6.0 {
+                    for y in 0..9 {
+                        runs.push(Run { x0: x, x1: x + 1, y: 2400 + y, z, kind: kind(CONCRETE, OWN) });
+                    }
+                }
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        (s, c)
+    };
+    let solid_depth_into_barrier = |bodies: &mut Bodies, id: u32, x0: f32, z0: f32, s: f32, c: f32| -> (f32, f32) {
+        let (b_pos, b_rot, pts) = {
+            let b = living::tests::the(bodies, id);
+            (b.pos, b.rot, b.points.clone())
+        };
+        let origin = bodies.origin;
+        let mut max_across = 0.0f32;
+        let mut max_solid = 0.0f32;
+        for pt in pts {
+            let w = origin.told(add(b_pos, turn(b_rot, pt)));
+            let across = (w[0] - x0) * s + (w[2] - z0) * c;
+            if across > 0.0 && w[1] < 2409.0 {
+                max_across = max_across.max(across);
+                let cell = [w[0].floor() as i32, w[1].floor() as i32, w[2].floor() as i32];
+                if bodies.ground.stops(cell[0], cell[1], cell[2]) && cell[1] >= 2400 {
+                    max_solid = max_solid.max(across);
+                }
+            }
+        }
+        (max_across, max_solid)
+    };
+
+    for (deg, kmh, max_allowed_solid, max_allowed_across) in [
+        (25.0f32, 60.0f32, 2.0f32, 4.5f32),
+        (45.0, 60.0, 2.5, 4.5),
+        (45.0, 100.0, 3.5, 5.5),
+    ] {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::fleet(&mut bodies, "k3", low);
+        living::tests::run(&mut bodies, 0.5, id, [0.0; 3]);
+        assert!(bodies.keep(id, true));
+        let b0 = living::tests::the(&bodies, id);
+        let (x0, z0) = (low[0] as f32 + b0.size[0] as f32 + 40.0, low[2] as f32 + b0.size[2] as f32 + 2.0);
+        let (s, c) = build_barrier(&mut bodies, x0, z0, deg, low[0] + 20, low[0] + 600);
+        bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [kmh / 0.36, 0.0, 0.0];
+        let (mut peak_across, mut peak_solid, mut end_solid) = (0.0f32, 0.0f32, 0.0f32);
+        for step in 0..90 {
+            bodies.drive(id, 0.5, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let (a, sd) = solid_depth_into_barrier(&mut bodies, id, x0, z0, s, c);
+            peak_across = peak_across.max(a);
+            peak_solid = peak_solid.max(sd);
+            if step == 89 {
+                end_solid = sd;
+            }
+        }
+        assert!(
+            peak_solid <= max_allowed_solid && peak_across <= max_allowed_across && end_solid <= 1.0,
+            "deg={deg} kmh={kmh}: went too far into/through 6x9 concrete barrier (peak_solid={peak_solid:.2}, peak_across={peak_across:.2}, end_solid={end_solid:.2})"
+        );
+    }
+
+    // Two-car pileup: a second car shoving a stationary vehicle into a 6x9 angled concrete barrier must not push it through.
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id1 = living::tests::fleet(&mut bodies, "k3", [low[0] + 60, low[1], low[2]]);
+    let id2 = living::tests::fleet(&mut bodies, "patrol", [low[0] - 20, low[1], low[2] - 8]);
+    living::tests::run(&mut bodies, 0.5, id1, [0.0; 3]);
+    assert!(bodies.keep(id1, true));
+    assert!(bodies.keep(id2, true));
+    let (x0, z0) = (low[0] as f32 + 115.0, low[2] as f32 + 12.0);
+    let (s, c) = build_barrier(&mut bodies, x0, z0, 25.0, low[0] + 20, low[0] + 500);
+    bodies.list.iter_mut().find(|b| b.id == id2).unwrap().vel = [220.0, 0.0, 40.0];
+    let (mut peak_across, mut peak_solid, mut end_solid) = (0.0f32, 0.0f32, 0.0f32);
+    for step in 0..180 {
+        bodies.drive(id2, 0.8, 0.0, 0.0, false, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        let (a, sd) = solid_depth_into_barrier(&mut bodies, id1, x0, z0, s, c);
+        peak_across = peak_across.max(a);
+        peak_solid = peak_solid.max(sd);
+        if step == 179 {
+            end_solid = sd;
+        }
+    }
+    assert!(
+        peak_solid <= 4.0 && peak_across <= 5.5 && end_solid <= 0.5,
+        "pileup pushed car into/through 6x9 concrete barrier (peak_solid={peak_solid:.2}, peak_across={peak_across:.2}, end_solid={end_solid:.2})"
+    );
+}

@@ -1,6 +1,6 @@
 // The sky a visitor chooses (#524, page/modes.ts): Light, Dark or San Francisco now, in the settings key's panel.
-// The folder `node sf/build.mjs` writes, served as plain files with a stand-in for the Worker's /weather (a report
-// as the National Weather Service gives it, through deploy/worker.mjs's trim), the page's clock held at known instants
+// The folder `node sf/build.ts` writes, served as plain files with a stand-in for the Worker's /weather (a report
+// as the National Weather Service gives it, through deploy/worker.ts's trim), the page's clock held at known instants
 // (Playwright's clock), Chrome with WebGPU at 1440 x 900 and on an upright phone. One GPU is shared: it waits its turn, and
 // a picture is given 90 s (another worktree's checks on the same GPU have held one past the default 30).
 //
@@ -28,7 +28,7 @@ import { spawnSync } from 'node:child_process'
 import { loadPlaywright } from "../../../engine/test/kit.mjs"
 const { chromium } = await loadPlaywright()
 import { arg, CHROME, has, here, turn } from '../../../engine/test/kit.mjs'
-import { plain } from '../../../engine/player/serve.mjs'
+import { plain } from '../../../engine/player/serve.ts'
 import { heavens, sfHour } from '../places/sf/almanac.ts'
 
 const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'modes'))
@@ -36,7 +36,7 @@ const sizes = arg('sizes', 'desk,phone').split(',')
 const failures = [], errors = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })

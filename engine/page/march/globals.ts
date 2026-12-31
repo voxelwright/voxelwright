@@ -1,21 +1,28 @@
 // Per-frame uniforms: the colours of the hour and the weather, and `tell`, which writes the Globals buffer for a view (#1603).
 import type { MarchState } from './state.ts'
-import { getSkyControls, nightWeight, DEFAULT_SKY_CONTROLS } from '../style.ts'
-import { MOON_DIRECT, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, EDITS, EDITS_AT, UNDER, FOG_THICK, FOG_TOP, NEON_LIGHTS, GLOBALS_SKY_GAIN_F32 } from './config.ts'
+import { getSkyControls, nightWeight, BASE_SKY_CONTROLS } from '../style.ts'
+import { MOON_DIRECT, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, EDITS, EDITS_AT, UNDER, FOG_THICK, FOG_TOP, NEON_LIGHTS, GLOBALS_SKY_GAIN_F32, GLOBALS_SPAN_F32, GLOBALS_SPAN_LIT_F32 } from './config.ts'
 import type { View } from './types.ts'
+import { packSpan } from './span.ts'
+import { packSpanLit } from './span-light.ts'
 import { SIDE } from '../world.ts'
 
 const ease = (t: number): number => { const u = Math.max(0, Math.min(1, t)); return u * u * (3 - 2 * u) }
 /**
  * How far the street's lamps and windows are lit, 0 by day to 1 at night: by the sun's going down, or by weather dark
- * enough for them. Anything over 0 draws the whole screen with the night shader, so a thin haze or a few clouds (under
- * 0.1 of darkness, a fog of 0.22) light none of them (#1880); from there they come up without a step, and from 0.25
- * (a covered sky) the strength is the weather's own.
+ * enough for them. Anything over 0 draws the whole screen with the night shader, so a few clouds (under 0.1 of sky
+ * darkness, #1880) and moderate-to-heavy daytime SF coastal fog (fog <= 0.70, #2648) keep daytime streetlamps and
+ * ReSTIR off; genuine dusk/night (`day` below 0.95), rain/overcast, or extreme whiteout fog (fog > 0.70) ramp up
+ * smoothly without a step.
  */
 export function lampsLit(day: number, rain: number, fog: number, cloud: number): number {
-  const dull = Math.max(0.7 * rain, 0.45 * fog, 0.25 * cloud)
-  return Math.max(1 - ease((day - 0.55) / 0.4), dull * ease((dull - 0.1) / 0.15))
+  const weather = Math.max(0.7 * rain, 0.25 * cloud)
+  const skyDark = weather * ease((weather - 0.1) / 0.15)
+  const fogDark = 0.45 * ease((fog - 0.7) / 0.3)
+  return Math.max(1 - ease((day - 0.55) / 0.4), skyDark, fogDark)
 }
+/** Haze a full night's rain adds (the units of `air.haze`). */
+const RAIN_NIGHT_HAZE = 3.6
 export function lightsNow(st: MarchState) { return lampsLit(st.day, st.rain, st.fog, st.cloud) }
 
 export function colours(st: MarchState) {
@@ -26,14 +33,14 @@ export function colours(st: MarchState) {
   // Night sky and fill come from the style's sky controls (#1117); the default controls hold today's values exactly.
   // Weight 1 at full night, 0 from day 0.35 on, so golden hour (day near 1) keeps today's light.
   const sc = getSkyControls(), nightW = nightWeight(st.day), nightFill = 1 + (sc.nightFill - 1) * nightW
-  const nightZenith = mix(DEFAULT_SKY_CONTROLS.nightZenith, sc.nightZenith, nightW), nightHorizon = mix(DEFAULT_SKY_CONTROLS.nightHorizon, sc.nightHorizon, nightW)
+  const nightZenith = mix(BASE_SKY_CONTROLS.nightZenith, sc.nightZenith, nightW), nightHorizon = mix(BASE_SKY_CONTROLS.nightHorizon, sc.nightHorizon, nightW)
   const [sx, , sz] = st.sunMaps.s, flat = Math.hypot(sx, sz) || 1, white: Colour = [1, 1, 1], dark: Colour = nightHorizon, cloudy: Colour = [0.035, 0.045, 0.075]
   const overcast = Math.max(st.rain, st.cloud, 0.2 * st.fog)
   const some = 0.42 + 0.58 * st.day, grey = times(mix([0.4, 0.43, 0.48], sc.nightOvercast, nightW), some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
   const fillGrey = 0.55 * (1 - sc.nightFillChroma * nightW), fillTint = mix(white, sc.nightFillTint, nightW)
   const fill = (c: Colour): Colour => { const k = st.world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), fillGrey) : c; return [k[0] * fillTint[0], k[1] * fillTint[1], k[2] * fillTint[2]] }
   st.f.set([
-    ...times(mix(times([0.45, 0.58, 0.9], MOON_DIRECT * st.moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], st.low), (1 - 0.45 * st.low) * st.direct), st.day), 1 - 0.8 * overcast), st.day * st.direct * (1 - 0.5 * st.low) * (1 - 0.6 * overcast),
+    ...times(mix(times([0.45, 0.58, 0.9], MOON_DIRECT * st.moon.light), times(mix([0.92, 0.78, 0.60], [1, 0.52, 0.26], st.low), (1 - 0.45 * st.low) * st.direct), st.day), 1 - 0.8 * overcast), st.day * st.direct * (1 - 0.5 * st.low) * (1 - 0.6 * overcast),
     ...times(fill(wet(times(mix([0.19, 0.28, 0.5], [0.3, 0.26, 0.4], st.low), some), 0.7)), nightFill), some,
     ...wet(hour(nightZenith, [0.07, 0.22, 0.62], [0.07, 0.11, 0.36])), 0.42 + 0.18 * st.low,
     ...wet(hour(dark, [0.5, 0.66, 0.88], [0.62, 0.4, 0.46])), 1.1 * st.low * st.day * (1 - overcast),
@@ -44,7 +51,7 @@ export function colours(st: MarchState) {
   ], GLOBALS_LIGHT_SUN_F32)
   const s = (144 + MAX_LEVELS * 128 + 128) / 4
   const lit = mix(mix([0.8, 0.82, 0.85], [0.95, 0.72, 0.6], st.low), [0.6, 0.62, 0.66], Math.max(st.rain, st.cloud) * 0.8)
-  st.f.set(mix(mix(DEFAULT_SKY_CONTROLS.nightFogTint, sc.nightFogTint, nightW), times(lit, 0.9), Math.min(1, st.day * 1.15)), s + 12)
+  st.f.set(mix(mix(BASE_SKY_CONTROLS.nightFogTint, sc.nightFogTint, nightW), times(lit, 0.9), Math.min(1, st.day * 1.15)), s + 12)
   if (st.air.sky && st.day > 0.5 && !st.rain) {
     const own = Math.min(1, (st.day - 0.5) / 0.4)
     for (const [at, colour] of [[44, st.air.sky.zenith], [48, st.air.sky.horizon], [52, st.air.sky.horizon]] as const) { const i = at + MAX_LEVELS * 32; for (let k = 0; k < 3; k++) st.f[i + k] += (colour[k] - st.f[i + k]) * own }
@@ -120,7 +127,8 @@ export function tell(st: MarchState, view: View, size: readonly [number, number]
   })
   const s = (144 + MAX_LEVELS * 128 + 128) / 4
   if (starts) st.f.set([starts[0], starts[1], starts[2], starts[3] * st.fineScale - starts[0] * anchor[0] - starts[1] * anchor[1] - starts[2] * anchor[2]], s); else st.f.fill(0, s, s + 4)
-  st.f.set([st.air.haze, st.air.clouds, st.screen.up, st.screen.moon], s + 4)
+  // Rain hangs in the air between the streets and the towers: by night it is what sets the skyline back.
+  st.f.set([st.air.haze + RAIN_NIGHT_HAZE * st.rain * nightWeight(st.day), st.air.clouds, st.screen.up, st.screen.moon], s + 4)
   // While the froxels fog the picture (froxel-fog.ts, over the march and the far model's depth both) the bank is
   // told as nothing: the far model reads its thickness (far.ts `shadeFar`), and the skyline past the handover was
   // fogged twice, paler than the cells in front of it (#407). The rest of the row (top, front, corner) stays.
@@ -153,6 +161,8 @@ export function tell(st: MarchState, view: View, size: readonly [number, number]
     st.u[at + 19] = 0
   }
   st.f.set(st.skyGain, GLOBALS_SKY_GAIN_F32)
+  packSpan(st.f, GLOBALS_SPAN_F32, st.span, anchor)
+  packSpanLit(st.f, GLOBALS_SPAN_LIT_F32, st.span?.lights ?? null)
   st.device.queue.writeBuffer(st.globals, 0, st.block)
   return anchor as [number, number, number]
 }

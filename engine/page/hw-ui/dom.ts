@@ -82,7 +82,7 @@ const KEY_SELECTOR = ['[data-vx-hw="keycap"]', ...CRAFT_ROLES.filter(([, role]) 
 /** A rack module and a well cut in one, drawn plain in the finish's own colours (HW_FLAG.rack). */
 const RACK = '.vx-craft-module, .vx-craft-well'
 const PART_SELECTOR = ['[data-vx-hw]', ...CRAFT_ROLES.map(([sel]) => sel)].join(', ')
-const STATE_HOLDER = '[data-vx-hw="keycap"], .vx-craft-key, .vx-craft-row, .vx-craft-toggle, [aria-selected], [aria-pressed], [aria-checked], [aria-current]'
+const STATE_HOLDER = '[data-vx-hw="keycap"], .vx-craft-key, .vx-craft-row, .vx-craft-toggle, .vx-toggle, [aria-selected], [aria-pressed], [aria-checked], [aria-current]'
 /**
  * Scrollers and wells whose box cuts what they hold. The shared paint selector scrolls its swatch grid
  * (`.paint-chips`, marked `data-paint-grid`) and its family keys (`.paint-families`) sideways inside the podium's
@@ -357,7 +357,7 @@ const LAYOUT_ATTRS = new Set(['hidden', 'open', 'data-open', 'data-vx-modal-open
 const STATE_ATTRS = new Set([
   'aria-selected', 'aria-pressed', 'aria-checked', 'aria-current', 'aria-valuenow',
   'data-on', 'data-lit', 'disabled', 'aria-disabled', 'data-vx-led', 'data-vx-value', 'data-vx-press',
-  'data-vx-flush', 'data-vx-low', 'data-vx-wings', 'data-vx-wheel', 'data-vx-mounted', 'data-vx-rails',
+  'data-vx-flush', 'data-vx-low', 'data-vx-wings', 'data-vx-mounted', 'data-vx-rails', 'data-vx-glass',
 ])
 
 export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrument }: HwAdapterOptions): HwAdapter {
@@ -673,6 +673,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     if (part.input?.disabled || (part.kind === 'touchGlass' && part.el.getAttribute('aria-disabled') === 'true')) p.flags |= HW_FLAG.disabled
     p.flags |= part.rack
     if (part.el.hasAttribute('data-vx-flush')) p.flags |= HW_FLAG.flush
+    if (part.el.hasAttribute('data-vx-glass')) p.flags |= HW_FLAG.glass
     if (part.el.hasAttribute('data-vx-low')) p.flags |= HW_FLAG.low
     if (part.kind === 'keycap') {
       if (part.slot) p.flags |= HW_FLAG.slot
@@ -680,7 +681,6 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
       else if (finePointer?.matches && part.el.matches(':hover')) p.flags |= HW_FLAG.hover
     }
     if (part.el.hasAttribute('data-vx-wings')) p.flags |= HW_FLAG.wings
-    if (part.el.hasAttribute('data-vx-wheel')) p.flags |= HW_FLAG.wheel
     if (part.el.hasAttribute('data-vx-mounted')) p.flags |= HW_FLAG.mounted
     if (part.el.hasAttribute('data-vx-rails')) p.flags |= HW_FLAG.rails
     // A lamp may move to the bottom of the same key on a phone. Clear cached emitter geometry on layout passes

@@ -6,7 +6,7 @@ import { setImmediate } from 'node:timers/promises'
 import { PlayerHealth, PLAYER_MAX_HEALTH, playerImpactSpeed } from '../../../kits/combat/player-health.ts'
 import { emptyFrame } from '../../../engine/page/feature-registry.ts'
 import { derivePoliceHud } from '../src/police-ui.ts'
-import { POLICE_STATIONS } from '../../../engine/sf/map.mjs'
+import { POLICE_STATIONS } from '../../../engine/sf/map.ts'
 
 // A small, resident Bay tile enables water detection without the streaming server.
 globalThis.location = new URL('http://localhost/?bay=1_1')
@@ -15,7 +15,10 @@ const { createRecovery, RECOVERY_EDGES, recoveryMove } = await import('../places
 const { actions } = await import('../../../engine/page/actions.ts')
 const { policeFeature } = await import('../places/sf/features/police.ts')
 const { jumpSpeedOf } = await import('../../../engine/page/person.ts')
-const { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, landingAt, nearestPlace, ON_FOOT_LANDING, openHeading, openLandingSearch, opensOnto, shoreNear, stuckDetector, tipped } = await import('../../../engine/page/player-recovery.ts')
+const { CAM_MIN_BACK, CLEAR_AHEAD, cameraSightline, clearAhead, facilityNear, findLanding, findOpenLanding, landingAt, nearestPlace, ON_FOOT_LANDING, openHeading, openLandingSearch, opensOnto, playerClear, shoreNear, streetFrontage, stuckDetector, tipped, waterEntry } = await import('../../../engine/page/player-recovery.ts')
+const { clearWay, standsBy } = await import('../../../engine/page/eye.ts')
+const { splash } = await import('../places/sf/main/water-splash.ts')
+const { environmentSound, ENVIRONMENT_SFX } = await import('../../../engine/page/sound/environment.ts')
 delete globalThis.location
 
 const flat = {
@@ -33,13 +36,18 @@ const room = ({ wallZ = -Infinity, waterX = Infinity } = {}) => ({
   kind: (x, y, z) => z <= wallZ ? 7 : x >= waterX ? (y <= 0 ? 5 : 0) : y <= 10 ? 7 : 0,
 })
 
-test('a body facing a wall turns to face open ground, and one already facing open ground keeps its heading', () => {
-  const land = { x: 0, y: 11, z: 0 }, wall = room({ wallZ: -20 })
+test('a body facing a wall turns to face open ground, and one already facing open ground with clear camera sightline keeps its heading', () => {
+  const land = { x: 0, y: 11, z: 0 }, wall = room({ wallZ: -55 }), closeBehind = room({ wallZ: -20 })
   ok(clearAhead(wall, land, 0, ON_FOOT_LANDING, false) < CLEAR_AHEAD, 'yaw 0 faces -z, into the wall')
   ok(clearAhead(wall, land, Math.PI, ON_FOOT_LANDING, false) >= CLEAR_AHEAD, 'yaw pi faces +z, away from it')
   for (const before of [0, 0.4, -0.4]) ok(clearAhead(wall, land, openHeading(wall, land, before, ON_FOOT_LANDING, false), ON_FOOT_LANDING, false) >= CLEAR_AHEAD)
   equal(openHeading(wall, land, Math.PI, ON_FOOT_LANDING, false), Math.PI)
   equal(openHeading(flat, land, 1.234, ON_FOOT_LANDING, false), 1.234)
+  // A wall only 2.0 m behind blocks the follow camera (< 2.0 m clearWay), so arrival turns to keep the camera unobstructed.
+  ok(!cameraSightline(closeBehind, land, Math.PI).clear)
+  const turned = openHeading(closeBehind, land, Math.PI, ON_FOOT_LANDING, false)
+  ok(clearAhead(closeBehind, land, turned, ON_FOOT_LANDING, false) >= CLEAR_AHEAD)
+  ok(cameraSightline(closeBehind, land, turned).full)
 })
 
 test('a one-cell wall, and a corridor narrower than the body, do not count as open ground', () => {
@@ -121,6 +129,109 @@ test('Unstuck from inside a courtyard gets out of it, on foot and in a car', () 
   for (const body of [ON_FOOT_LANDING, { radius: 34, height: 28, rise: 5 }]) {
     const land = findOpenLanding(courtyard(), from, from, body, false, Math.max(10, body.radius))
     ok(land && !inYard(land), `radius ${body.radius} stays in the courtyard`)
+  }
+})
+
+// A hospital block (pin at 0,0) with a narrow back garden strip + 1 m wall slot closer to the pin (z = 165) than the
+// open front concrete sidewalk (z <= -175) and asphalt street (z <= -210), reproducing Chinese Hospital (#2590).
+const hospitalBlock = () => {
+  const wall = (x, z) => {
+    // Hospital main footprint: x in [-180, 180], z in [-160, 160], except a 1 m slot x in [-5, 5], z in [110, 160].
+    if (x >= -180 && x <= 180 && z >= -160 && z <= 160) return !(Math.abs(x) <= 5 && z >= 110)
+    // Neighbouring walls framing the narrow 3 m back garden strip (x in [-24, 6], z in [160, 260]).
+    if (z > 160 && z <= 260 && (x < -24 || x > 6) && Math.abs(x) <= 180) return true
+    return false
+  }
+  const surface = (x, z) => {
+    if (z <= -210 || z > 270) return 6 // open asphalt street front and far back
+    if (z > 160 && z <= 270 && x >= -24 && x <= 6) return 3 // narrow grass garden strip behind hospital
+    return 7 // concrete sidewalk
+  }
+  return {
+    ...flat,
+    kind: (x, y, z) => y <= 10 ? surface(x, z) : wall(x, z) ? 7 : 0,
+    occupied: (x, _y, z, radius) => {
+      for (let dx = -radius; dx <= radius; dx++) for (let dz = -radius; dz <= radius; dz++) if (wall(x + dx, z + dz)) return true
+      return false
+    },
+    street: (x, z, reach) => {
+      const front = { x, z: -260 }, back = { x, z: 300 }
+      const dFront = Math.abs(z - front.z), dBack = Math.abs(z - back.z)
+      const pick = dFront <= dBack ? front : back
+      return Math.abs(z - pick.z) <= reach ? pick : null
+    },
+  }
+}
+
+test('hospital death skips a narrow back garden strip and lands on open street frontage with >= 2 m follow-camera clearance (#2590)', { timeout: 4000 }, async () => {
+  recoveryDocument()
+  const block = hospitalBlock()
+  const stands = standsBy(block.kind)
+  // Direct search with street frontage must reject the closer back garden strip / 1 m wall slot and pick the front sidewalk.
+  const direct = findOpenLanding(block, pin, pin, ON_FOOT_LANDING, false, 0, { frontage: true })
+  ok(direct && direct.z <= -160, `frontage search landed at (${direct?.x}, ${direct?.z}) instead of open front sidewalk`)
+  equal(streetFrontage(block, direct), 'sidewalk')
+  ok(playerClear(block, direct))
+  // Even facing South down the garden strip, the 1 m wall slot behind it fails cameraSightline (wedged between walls).
+  ok(!cameraSightline(block, { x: 0, y: 11, z: 165 }, Math.PI).corridorOk)
+  // Every start yaw on the front sidewalk resolves to >= 8 m ahead and >= 2 m unobstructed camera sightline behind.
+  for (let i = 0; i < 16; i++) {
+    const yaw = openHeading(block, direct, (i / 16) * Math.PI * 2, ON_FOOT_LANDING, false)
+    ok(clearAhead(block, direct, yaw, ON_FOOT_LANDING, false) >= CLEAR_AHEAD)
+    const sight = cameraSightline(block, direct, yaw)
+    ok(sight.clear && sight.back >= CAM_MIN_BACK, `start ${i}: back=${sight.back}, corridorOk=${sight.corridorOk}`)
+  }
+  // End-to-end death recovery (`wasted`) places the player on the open front sidewalk with clear follow-camera sightline.
+  const hx = hospitalX, hz = hospitalZ
+  const pose = { x: (hx + 200) / 10, y: 3, z: (hz + 400) / 10, yaw: 0, pitch: 0 }
+  let relocated
+  const arrived = new Promise((resolve) => { relocated = resolve })
+  const controller = createRecovery({
+    core: {
+      ground_at: flat.ground,
+      feet_at: flat.feet,
+      world_kind: (x, y, z) => block.kind(x - hx, y, z - hz),
+      world_solid: (x, y, z) => Number(block.kind(x - hx, y, z - hz) !== 0),
+    },
+    inner: () => ({}),
+    controls: { push: () => () => {}, always: () => () => {} },
+    me: { on: true, feet: { at: [pose.x * 10, 11, pose.z * 10], yaw: 0 }, walk() {}, down() {} },
+    alive: { riding: null },
+    pose, home: { x: hx, z: hz - 240 }, hud: { notice() {} },
+    map: () => ({
+      places: [{ kind: 'hospital', name: 'Chinese Hospital', x: hx / 10, z: hz / 10 }],
+    }),
+    ensureMap: async () => true,
+    available: () => true, racing: () => false, promptAllowed: () => false, outcomePending: () => false,
+    occupied: () => false, prepare: async () => () => {},
+    jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
+  }, { holds: () => true, need: async () => true })
+  try {
+    controller.release('wasted', { x: hx + 200, z: hz + 400 })
+    controller.frame(0.02)
+    await arrived
+    const lx = Math.round(pose.x * 10) - hx, lz = Math.round(pose.z * 10) - hz
+    // Must land on the open front sidewalk (z <= -160, concrete), never in the narrow back garden strip (z > 160, grass).
+    ok(lz <= -160, `landed in back garden strip instead of front sidewalk: local (${lx}, ${lz})`)
+    equal(block.kind(lx, 10, lz) & 15, 7, 'hospital respawn lands on concrete sidewalk')
+    // Horizontal player clearance >= 1.2 m in every direction.
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a)
+      for (let d = 4; d <= 12; d += 2) {
+        ok(!stands(lx + ca * d, 21, lz + sa * d) && !stands(lx + ca * d, 28, lz + sa * d), `wall within ${d / 10} m of player`)
+      }
+    }
+    // Unobstructed follow-camera sightline >= 2.0 m behind player (straight + desk offset) and never wedged between walls.
+    const yaw = pose.yaw, look = [Math.sin(yaw), 0, -Math.cos(yaw)], right = [Math.cos(yaw), 0, Math.sin(yaw)]
+    const head = [lx, 11 + 16.5, lz]
+    const offDesk = [-look[0] * 46 + right[0] * 6, 2, -look[2] * 46 + right[2] * 6]
+    const offStraight = [-look[0] * 46, 2, -look[2] * 46]
+    const deskM = clearWay(stands, head, offDesk) * Math.hypot(...offDesk) / 10
+    const straightM = clearWay(stands, head, offStraight) * Math.hypot(...offStraight) / 10
+    ok(deskM >= 2 && straightM >= 2, `follow camera blocked behind player: desk=${deskM.toFixed(2)} m, straight=${straightM.toFixed(2)} m`)
+  } finally {
+    controller.reset()
+    delete globalThis.document
   }
 })
 
@@ -454,6 +565,20 @@ for (const hit of [
   }
 })
 
+test('a roll takes a fall of two storeys, some of a higher one and none of a deadly one', () => {
+  const left = (hit) => { const body = new PlayerHealth(() => {}, () => false); body.damage({ kind: 'fall', ...hit }, { x: 0, z: 0 }); return body.health }
+  equal(left({ speed: 110, rolls: true }), 100)
+  ok(left({ speed: 110 }) < 85)
+  let was = 0
+  for (let speed = 60; speed < 220; speed += 5) {
+    const spared = left({ speed, rolls: true }) - left({ speed })
+    ok(spared >= 0, `a roll at ${speed} costs ${-spared} more than none`)
+    if (speed > 115) ok(spared <= was, `at ${speed} a roll spares ${spared}, and ${was} of a slower fall`)
+    was = spared
+  }
+  equal(left({ speed: 220, rolls: true }), 0)
+})
+
 test('damage is ignored during living recovery, and ordinary movement stays harmless', () => {
   let blocked = true
   const body = new PlayerHealth(() => { throw new Error('unexpected death') }, () => blocked)
@@ -463,6 +588,7 @@ test('damage is ignored during living recovery, and ordinary movement stays harm
   equal(body.damage({ kind: 'fall', speed: 40 }, at), false)
   const jumpSpeed = jumpSpeedOf({ jump: 300 })
   equal(body.damage({ kind: 'fall', speed: jumpSpeed + 2, jumpSpeed }, at), false)
+  equal(body.damage({ kind: 'fall', speed: 110, rolls: true }, at), false)
   equal(body.damage({ kind: 'explosion', radius: 16, distance: 51 }, at), false)
   equal(body.damage({ kind: 'collision', speed: 140 }, at), true)
   const after = body.health
@@ -504,7 +630,7 @@ test('every collision producer says whether the player was seated, and tier2 pas
   const calls = [...source('../../kits/open-world/street/traffic-reactive.ts').matchAll(/o\.onPlayerCollision\?\.\((.*)\)$/gm)].map((m) => m[1])
   deepEqual(calls.map((args) => args.split(', ').at(-1)), ['true', 'true', 'true', 'false'])
   // Each handler's own blow: the first `playerHealth.damage` after its name, in whatever it is wrapped.
-  const wired = source('../../games/voxels-world/places/sf/main/tier2.ts').split(/on(?:Player)?Collision: \(speed, at, inVehicle\) =>/).slice(1)
+  const wired = source('../../games/voxels-world/places/sf/main/tier2.ts').split(/on(?:Player)?Collision: \(speed, at, inVehicle(?:, driven)?\) =>/).slice(1)
     .map((body) => body.match(/playerHealth\.damage\(.*/)?.[0] ?? 'no blow')
   equal(wired.length, 2)
   for (const line of wired) ok(line.includes("{ kind: 'collision', speed, inVehicle }"), line)
@@ -1392,4 +1518,107 @@ test('a recovery move is told to the flight recorder as recovery_move, in metres
   // The game sends each one on, as it is, to the recorder.
   const wiring = readFileSync(new URL('../places/sf/main/tier2-recovery.ts', import.meta.url), 'utf8')
   ok(/onMoved: \(move\) => worldUi\.telemetry\?\.event\('recovery_move', \{ \.\.\.move \}\)/.test(wiring), 'tier2-recovery tells recovery_move')
+})
+
+// ── A car going into the Bay (#2362) ──
+/** Runs a path through the crossing test at 60 frames a second and returns the strength of every splash. */
+function splashes(path, seconds, place = (y) => y < 5 ? 'bay' : 'above', dt = 1 / 60) {
+  const entry = waterEntry(), told = []
+  for (let t = 0; t < seconds; t += dt) {
+    const [x, y, z] = path(t), strength = entry.tick(dt, 1, x, y, z, place(y, x))
+    if (strength) told.push(strength)
+  }
+  return told
+}
+/** Off a 3 m quay after a second of road, at `along` cells a second, then slowed by the water. */
+const offQuay = (along) => (t) => {
+  const fall = Math.max(0, t - 1), y = 37 - 49 * fall ** 2
+  return [along * t, y > 5 ? y : 5 - Math.min(20, (fall - 0.8) * 25), 0]
+}
+
+test('a car going into the Bay splashes once, harder the faster it goes in', () => {
+  const fast = splashes(offQuay(250), 4), slow = splashes(offQuay(10), 4)
+  const ramp = splashes((t) => [25 * t, 30 - 6 * t, 0], 6)
+  deepEqual([fast.length, slow.length, ramp.length], [1, 1, 1])
+  ok(fast[0] > slow[0] + 0.2 && slow[0] > ramp[0], `${fast[0]} > ${slow[0]} > ${ramp[0]}`)
+  ok(fast[0] <= 1 && ramp[0] > 0)
+  for (const dt of [1 / 30, 1 / 120]) {
+    const other = splashes(offQuay(250), 4, undefined, dt)
+    equal(other.length, 1)
+    ok(Math.abs(other[0] - fast[0]) < 0.1, `the frame rate changes the strength from ${fast[0]} to ${other[0]}`)
+  }
+})
+
+test('bobbing, a spawn in water, a ford, a tunnel and a relocation do not splash', () => {
+  const bob = (t) => [0, 5 + 4 * Math.sin(t * 5), 0]
+  deepEqual(splashes(bob, 6), [], 'a spawn at the waterline')
+  equal(splashes((t) => t < 2 ? offQuay(100)(t) : [200, bob(t)[1], 0], 8).length, 1, 'bobbing after an entry adds nothing')
+  deepEqual(splashes(() => [0, -10, 0], 2), [], 'a spawn under water')
+  const dip = (t) => [200 * t, 30 - 15 * t, 0]
+  deepEqual(splashes(dip, 3, (y) => y < 5 ? 'shallow' : 'above'), [], 'a ford or puddle')
+  deepEqual(splashes(dip, 3, (y) => y < 5 ? 'covered' : 'above'), [], 'a road tunnel below sea level')
+  deepEqual(splashes(dip, 3, (y, x) => y >= 5 ? 'above' : x > 450 ? 'bay' : 'covered'), [], 'the tunnel floor gives way to a column beside it')
+  deepEqual(splashes((t) => t < 1 ? [0, 30, 0] : [9000, -10, 0], 2), [], 'a car put down in the water')
+})
+
+test('the game tells one splash as the car goes in, and the fade waits for it', { timeout: 4000 }, async () => {
+  const elements = recoveryDocument()
+  const vehicle = { id: 4, alive: true, controls: 'drive', size: [20, 15, 45], motor: { front: 0, feet: [] } }
+  const told = []
+  let t = 0, racing = false
+  const controller = createRecovery({
+    core: { ground_at: () => -60, feet_at: () => -59, world_kind: () => 0 }, inner: () => ({}),
+    controls: { push: () => () => {}, always: () => () => {} }, me: { on: false, feet: null },
+    alive: { riding: vehicle, where: () => ({ at: offQuay(150)(t), rot: [0, 0, 0, 1], front: [0, 0, -1] }) },
+    pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, home: { x: 0, z: 0 }, hud: { notice() {} },
+    map: () => null, ensureMap: async () => false, available: () => true, racing: () => racing, promptAllowed: () => false,
+    outcomePending: () => false, occupied: () => false, prepare: async () => null, jumpEye() {}, onRelocate() {},
+    onWaterEntry: (at, strength) => told.push([t, at[1], strength]),
+  }, { holds: () => true, need: async () => true })
+  try {
+    const covered = () => elements.get('recovery-fade').classList.has('covered')
+    let coveredAt = 0
+    for (; t < 3 && !coveredAt; t += 1 / 60) { controller.frame(1 / 60); if (covered()) coveredAt = t }
+    equal(told.length, 1)
+    ok(told[0][1] < 5 && told[0][2] > 0.4)
+    ok(coveredAt - told[0][0] >= 0.55 && coveredAt - told[0][0] < 0.8, `the fade began ${coveredAt - told[0][0]} s after the splash`)
+    // A race has no shore recovery, and its cars splash all the same.
+    controller.reset()
+    racing = true
+    for (t = 0; t < 3; t += 1 / 60) controller.frame(1 / 60)
+    equal(told.length, 2)
+    equal(covered(), false)
+  } finally {
+    controller.reset()
+    delete globalThis.document
+  }
+})
+
+test('a splash makes spray, a ring where there is one, and a recorded sound, all by its strength', () => {
+  const run = (strength, ring = true) => {
+    const got = { drops: 0, mist: 0, ring: 0, sound: 0 }
+    splash({
+      debris: { burst: (_at, _radius, count) => { got.drops += count } },
+      smoke: { steam: (_at, amount) => { got.mist += amount } },
+      wakes: ring ? { addBlastRing: (_x, _y, _z, radius) => { got.ring = radius } } : null,
+      environment: { carSplash: (_at, force) => { got.sound = force } },
+    }, [10, 3, 20], strength)
+    return got
+  }
+  const hard = run(1), soft = run(0.2), phone = run(1, false)
+  for (const part of ['drops', 'mist', 'ring', 'sound']) ok(hard[part] > soft[part] && soft[part] > 0, part)
+  ok(phone.drops > 0 && phone.sound > 0 && phone.ring === 0)
+  ok(hard.drops <= 200 && hard.mist <= 32, 'the spray stays cheap')
+
+  // The recording of a splash, or the shorter one that is always warm. Never the synth.
+  for (const missing of [false, true]) {
+    const played = []
+    const env = environmentSound({ play: (patch, how) => { played.push([patch, how]); return !(missing && patch === ENVIRONMENT_SFX.splash) } }, { riding: () => true })
+    env.carSplash([10, 0, 20], 0.8)
+    equal(played.length, missing ? 2 : 1)
+    equal(played[0][0], ENVIRONMENT_SFX.splash)
+    ok(played.every(([, how]) => how.sampleOnly && how.force > 0.5))
+  }
+  const ai = readFileSync(new URL('../../../engine/page/sound/ai.ts', import.meta.url), 'utf8')
+  ok(/CORE_WARMUP[^\]]*'world_splash'/.test(ai), 'the splash is loaded before the first one is due')
 })

@@ -2,7 +2,7 @@
 // Streams and arms authored high-speed SF chase-corridor traps (`scaffolding_arch`,
 // `giant_sign`, `water_tower`, `construction_gantry`) using Phase 4 `RegionHandle` O(1)
 // detach and swept `20-40 cm` breakaway support legs, observes falling Dynamic SBVs to
-// physically crush/deflect pursuing cruisers, and reports settled `BMD2` rubble roadblocks
+// physically crush/deflect the street's cars, and reports settled `BMD2` rubble roadblocks
 // to Street + Police AI for dynamic rerouting.
 import {
   DYNAMIC_SBV_DESC_WORDS,
@@ -23,7 +23,7 @@ import {
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { EngineFrame, Feature } from '../../../../../engine/page/feature-registry.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
-import type { Street } from '../../../../../engine/page/street-api.ts'
+import type { Street, StrikeCar } from '../../../../../engine/page/street-api.ts'
 import type { Told } from '../../../../../engine/page/told.ts'
 import {
   CELLS_PER_M,
@@ -32,7 +32,7 @@ import {
   type SfPursuitBreakerPlacement,
 } from '../pursuit-breakers.ts'
 
-export type PursuitBreakersStreet = Pick<Street, 'policeCars' | 'snapshot' | 'hitCar' | 'pace'>
+export type PursuitBreakersStreet = Pick<Street, 'carsToStrike' | 'hitCar' | 'startle'>
 
 export interface SfPursuitBreakersInit {
   ready(xM: number, zM: number): boolean
@@ -62,9 +62,8 @@ export interface SfPursuitBreakersFeature extends Feature<'sf-pursuit-breakers',
 let o: SfPursuitBreakersInit | null = null
 let ctrl: PursuitBreakerController | null = null
 
-const policeScratch: { id: number; x: number; y: number; z: number; heading: number; v: number }[] = []
-const cruiserQueryOut: { id: number; x: number; y: number; z: number; heading: number; speed: number }[] = []
-const cruiserPool: { id: number; x: number; y: number; z: number; heading: number; speed: number }[] = []
+const NO_CARS: readonly StrikeCar[] = []
+const carsScratch: StrikeCar[] = []
 interface SbvScratchItem {
   bodyId: number
   regionHandle: number
@@ -91,41 +90,15 @@ export const sfPursuitBreakersFeature: SfPursuitBreakersFeature = {
       retained: init.retained,
       registerRegion: init.registerRegion,
       registerBreakaway: init.registerBreakaway,
-      nearbyCruisers: (x, z, radiusCells) => {
+      nearbyCars: (x, z, radiusCells) => init.street()?.carsToStrike(x, z, radiusCells, carsScratch) ?? NO_CARS,
+      impactVehicle: (carId, at, dir, crush, police) => {
         const st = init.street()
-        if (!st) return []
-        cruiserQueryOut.length = 0
-        if (st.policeCars) {
-          const list = st.policeCars(x, z, radiusCells, policeScratch)
-          for (let i = 0; i < list.length; i++) {
-            const c = list[i]
-            let item = cruiserPool[i]
-            if (!item) cruiserPool[i] = item = { id: 0, x: 0, y: 0, z: 0, heading: 0, speed: 0 }
-            item.id = c.id; item.x = c.x; item.y = c.y; item.z = c.z; item.heading = c.heading; item.speed = c.v
-            cruiserQueryOut.push(item)
-          }
-          return cruiserQueryOut
-        }
-        const snap = st.snapshot(x, z, radiusCells)
-        let poolIdx = 0
-        for (let i = 0; i < snap.length; i++) {
-          const c = snap[i]
-          if (c.emergency !== 'police') continue
-          let item = cruiserPool[poolIdx]
-          if (!item) cruiserPool[poolIdx] = item = { id: 0, x: 0, y: 0, z: 0, heading: 0, speed: 0 }
-          poolIdx++
-          item.id = c.id; item.x = c.x; item.y = c.y; item.z = c.z; item.heading = c.heading; item.speed = c.v
-          cruiserQueryOut.push(item)
-        }
-        return cruiserQueryOut
-      },
-      impactVehicle: (carId, at, dir, crush) => {
-        const st = init.street()
-        if (!st || !crush) return
-        // Direct crush wakes the cruiser as a thrown physics body and wrecks it under the falling structure.
-        // Glancing rim deflection is owned solely by `onPoliceImpact` -> `guideCruiser` so both pursuing
-        // and patrolling cruisers always restore pace cleanly after their delay.
-        st.hitCar(carId, at, dir, 'rocket', [0, 1, 0])
+        if (!st) return
+        // Direct crush wakes the car as a thrown physics body and wrecks it under the falling structure.
+        if (crush) st.hitCar(carId, at, dir, 'rocket', [0, 1, 0])
+        // Glancing rim deflection of a cruiser is owned solely by `onPoliceImpact` -> `guideCruiser` so both pursuing
+        // and patrolling cruisers always restore pace cleanly after their delay. Anyone else brakes and drives on.
+        else if (!police) st.startle(carId)
       },
       onPoliceImpact: init.onPoliceImpact,
       onRubbleRoadblock: init.onRubbleRoadblock,

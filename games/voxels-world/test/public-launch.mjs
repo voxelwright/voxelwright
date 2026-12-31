@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
-import { decodePng } from '../../../engine/sf/corridor-shots.mjs'
+import { decodePng } from '../../../engine/sf/corridor-shots.ts'
 
 const browser = new EventTarget()
 globalThis.addEventListener = browser.addEventListener.bind(browser)
@@ -213,7 +213,7 @@ test('failed loader stops its reel and ignores late boot stages', async () => {
     style: {}, dataset: {},
     setAttribute: (name, value) => attrs.set(name, value), removeAttribute: (name) => attrs.delete(name),
     addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [],
-    append() {}, getAnimations: () => [], querySelector: () => el,
+    children: [], append() {}, getAnimations: () => [], querySelector: () => el,
   }
   const removed = []
   const document = {

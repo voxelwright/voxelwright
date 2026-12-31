@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { surveyPoint, surveyCamera, framing, cropCamera, project } from "../static/landing/survey.js";
+import { surveyPoint, surveyCamera, framing, cropCamera, project } from "../static/landing/survey.ts";
 
 const index = JSON.parse(readFileSync(new URL("../static/landing/place.json", import.meta.url)));
 const home = surveyCamera(index);
@@ -42,7 +42,7 @@ test("the still, live props and hit regions project the same points at each view
 });
 
 test("leaning the head keeps the park directory on its ray and the rest pose exact", async () => {
-  const { lean } = await import("../static/landing/survey.js");
+  const { lean } = await import("../static/landing/survey.ts");
   const pivot = surveyPoint(551658.15, 4183592.61, 85.05);
   const far = surveyPoint(552006.66, 4183455.89, 70);
   assert.equal(lean(home, pivot, 0, 0), home);
@@ -61,7 +61,7 @@ test("leaning the head keeps the park directory on its ray and the rest pose exa
 
 test("tower beacons sit on the tallest surveyed roofs", async () => {
   const { gunzipSync } = await import("node:zlib");
-  const { findBeacons } = await import("../static/landing/beacons.js");
+  const { findBeacons } = await import("../static/landing/beacons.ts");
   const bytes = gunzipSync(readFileSync(new URL("../static/landing/ina.faces.gz", import.meta.url)));
   const faces = new Uint8Array(bytes.length);
   for (let j = 0; j < 20; j++) for (let i = 0; i < index.faces; i++) faces[i * 20 + j] = bytes[j * index.faces + i];

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { checkStudioAudio } from './studio-smoke.mjs'
+import { checkStudioAudio } from './studio-smoke.ts'
 
 test('Studio production verification requires live Audio and tests configured MCP credentials', async () => {
   const fallback = new Response('{}')

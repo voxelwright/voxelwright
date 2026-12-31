@@ -115,27 +115,6 @@ is logged: send it as the header `Authorization: OAuth <token>`.
   - The token goes in the header for the API; the vector tiles take `?access_token=`. Only our server or a bake
     holds it: a page asks our server.
 
-### A first try at wall colours from it (November 15; an experiment outside the repo, `~/.village/engine/bay/mly/`)
-
-`walls.py` takes a level-0 tile, asks for its panoramas, projects points of each street-facing side into the
-nearest cameras that see it, and keeps the 60th percentile colour; `apply.py` writes it as the wall's kind;
-`view.py` cuts a camera's view out of a panorama so the engine can be shot from the same place.
-
-- A camera's solved place agrees with our frame: its `computed_altitude` is 2.0 m over our ground at the median
-  (a car's roof). `computed_rotation` is an angle-axis taking east, north, up into the camera (x right, y down,
-  z forward), and **the middle of the panorama is the camera's back**: longitude = atan2(x, z) + pi. Found by
-  drawing the projected points on the picture; without the half turn they land on the sky across the street.
-- A list asked of a whole tile is cut at its limit and the busiest street takes all of it: ask in boxes of
-  about 40 m (36 a tile) and keep one camera every 4 m. Then 188 cameras cover a 250 m tile.
-- Result on the tile at Filbert and Grant: 144 of 277 buildings got a colour (241 have a street-facing side);
-  four minutes, nearly all of it fetching 2048-pixel panoramas. From a camera's own place the dark blue house
-  is dark blue in both pictures; a yellow one came out dark grey and another olive.
-- What is wrong with it: a side in shade or behind a tree gives a dark or green colour (lifting dark ones to a
-  usual lightness is a patch); one colour a building loses trim, doors and shop fronts; an outline with many
-  short sides (bay windows) gives few points a side. Next: weigh samples by how head-on and how sunlit, take
-  the colour per side not per building, then per cell near the eye (each cell from the view that
-  faces it most, as the fast-voxels lane does).
-
 ## Needs a key or an account: not used
 
 | Service | What decides it |
@@ -145,7 +124,7 @@ nearest cameras that see it, and keeps the 60th percentile colour; `apply.py` wr
 | Esri World Imagery | "not intended to be used to export tiles for offline"; Esri Master Licence. Pixels may not be kept or served. **read** (item page) |
 | Cesium ion | "You may not copy, store, or redistribute any portion of Cesium Data Output". **read** |
 | Bing or Azure Maps | Terms not reviewed. Not used. |
-| Apple Look Around | Terms not reviewed. Used only in the local #450 experiment below; nothing from it is baked, kept in git or shipped. |
+| Apple Look Around | Terms not reviewed. Not used; nothing from it is baked, kept in git, or shipped. |
 
 ## Tools the bake uses (not shipped: a Python environment outside the repo)
 
@@ -172,13 +151,5 @@ Photographs used to judge the slice, from Wikimedia Commons, kept outside the re
 - Socrata `within_box` wants a geometry column; a text point column fails. It also keeps only what lies wholly inside the
   box: a centreline or kerb that runs on past a square's 120 m margin is dropped from that square. Asked of square
   `552.7_4182.5` on December 5, 2026 it returned 258 street centrelines where `intersects` returned 316; the 58 missing
-  included both carriageways of The Embarcadero and Broadway, and the start of Course 1 was baked as pavement (#704).
-  `fetch.py` asks with `intersects(column, 'POLYGON(...)')`. **fetched**
-
-### Street imagery when a Mapillary square is sparse (#450)
-
-On macOS 27.2.1, `swift engine/bay/lookaround.swift <latitude> <longitude> <local.jpg>` requests a native Look Around scene and snapshots it. At the Dogpatch control the output was 960 × 540, 136,360 bytes, 1.22 s across the scene and snapshot operations. MapKit's public scene and snapshot headers provide the image without its exposure position, heading or intrinsics. Eight perspective crops from each of four independent solved panoramas gave nine shared feature candidates and zero reliable triangulated control points (positive depth 2–100 m, ray residual below 0.75 m). This sample contributed zero registered walls. [Apple Look Around snapshotter](https://developer.apple.com/documentation/mapkit/mklookaroundsnapshotter)
-
-Google Street View Static metadata is free to request and requires an enabled API key. A Dogpatch metadata lookup here returned `REQUEST_DENIED`; no image was fetched. Distinguish a denied request from a street without coverage. [Google Street View metadata](https://developers.google.com/maps/documentation/streetview/metadata)
-
-For storage-only #450 city changes, see `engine/sf/release.md` and `engine/bay/compact_store.py`. The macOS jobs use zstd CLI 1.5.7 at level 3 with independent frames. Every decoded SHA-256 must match the checkpoint before unlinking a raw base. A truncated frame failed the resume regression and left its original available. Recheck the executable and real pack/three-level tile round trips when changing encoders. [Versioned zstd CLI manual](https://github.com/facebook/zstd/blob/v1.5.7/programs/zstd.1.md)
+  included both carriageways of The Embarcadero and Broadway. `fetch.py` asks with `intersects(column, 'POLYGON(...)')`. **fetched**
+- For storage compaction and release packaging, see `engine/sf/release.md` and `engine/bay/compact_store.py`: always verify decoded SHA-256 against the checkpoint before unlinking a raw base.

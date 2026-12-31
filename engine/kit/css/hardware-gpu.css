@@ -4,7 +4,8 @@
    the GPU's cavities, keycaps, LEDs and glass. Only fills, borders, shadows and backdrop blur go: legends, inputs,
    focus outlines and layout stay in the DOM, so nothing moves. The adapter never sets the attribute under
    prefers-reduced-transparency or forced colours, and removes it whenever the pass stops (a lost device, a failed
-   pipeline), so the CSS comes back. A software surface (BayOS, the World Map) is outside the scope. */
+   pipeline), so the CSS comes back. A software surface (BayOS, the World Map) is outside the scope.
+   (An event banner's ::after is its progress bar, a reading, not chrome: it stays.) */
 @scope ([data-vx-gpu="1"]) to ([data-vx-surface="software"]) {
   :scope:is(.vx-craft-plate, .vx-machined, .vx-plate, [data-vx-hw]:not([data-vx-hw="none"])),
   :is(.vx-craft-plate, .vx-machined, .vx-plate, .vx-craft-key, .vx-craft-cap, .vx-hw-key, .vx-hw-key > .led, .paint-key, .vx-key-socket, .vx-key-bank:not([data-vx-hw="none"]),
@@ -15,7 +16,7 @@
       .vx-craft-module:not(dialog, dialog .vx-craft-module, [data-vx-hw="none"]), .vx-craft-well:not(dialog .vx-craft-well, [data-vx-hw="none"]), [data-vx-hw]:not([data-vx-hw="none"]), [data-vx-hw="toggle"] > *),
   :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
       .vx-craft-track, .paint-swatch, .vx-craft-octagon, .vx-craft-module:not(dialog, dialog .vx-craft-module, [data-vx-hw="none"]), [data-vx-hw]:not([data-vx-hw="none"]))::before,
-  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
+  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined:not(.vx-event-banner), .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
       .vx-craft-track, .paint-swatch, .vx-craft-octagon, [data-vx-hw]:not([data-vx-hw="none"]))::after {
     background: transparent !important;
     border-color: transparent !important;

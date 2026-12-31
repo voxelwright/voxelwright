@@ -1,7 +1,7 @@
 # Check the assembled car
 
 The lead supplies the contract as `checks.contract` in a private inspection
-plan. Run `node engine/factory/sculpt/inspect.mjs checks.json` on the saved
+plan. Run `node engine/factory/sculpt/inspect.ts checks.json` on the saved
 car, then repeat on its exported GLB with the corresponding object names.
 Use Blender world metres, +X forward, +Y left and +Z up.
 

@@ -255,14 +255,14 @@ if (existsSync(join(dist, 'sf', 'index.html'))) {
   assert.ok(realmMatch, 'realm JSON tag present in sf/index.html')
   const realm = JSON.parse(realmMatch[1])
 
-  await check('sf/build.mjs embeds bay.heroes and bay.marksSquares in the page record', () => {
+  await check('sf/build.ts embeds bay.heroes and bay.marksSquares in the page record', () => {
     assert.ok(Array.isArray(realm.bay?.heroes) && realm.bay.heroes.length > 0)
     assert.equal(typeof realm.bay?.marksSquares, 'string')
     const decoded = Buffer.from(realm.bay.marksSquares, 'base64')
     assert.equal(decoded.subarray(0, 4).toString('latin1'), 'MARK')
   })
 
-  await check('sf/build.mjs emits content-hashed immutable bundles under assets/ with zero unresolved tokens', () => {
+  await check('sf/build.ts emits content-hashed immutable bundles under assets/ with zero unresolved tokens', () => {
     const mainMatch = html.match(/src="\.\.\/assets\/(main-[0-9a-f]{8}\.js)"/)
     assert.ok(mainMatch, 'index.html loads content-hashed ../assets/main-<hash>.js')
     const assetDir = join(dist, 'assets')
@@ -282,7 +282,7 @@ if (existsSync(join(dist, 'sf', 'index.html'))) {
     }
   })
 
-  await check('sf/build.mjs writes verified VXPK release packs without mutating manifest.json', () => {
+  await check('sf/build.ts writes verified VXPK release packs without mutating manifest.json', () => {
     const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
     const manifestPath = join(dist, 'sf', pointer.manifest)
     const manifestBytes = readFileSync(manifestPath)

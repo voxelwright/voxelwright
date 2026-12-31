@@ -236,7 +236,7 @@ export const JUNCTIONS_WAIT_MS = 15_000
 const junctionLoads = new Map<string, Promise<JunctionGraph>>()
 
 /**
- * The junction graph at `url` (the release's `bay/junctions.bin`, sf/build.mjs), fetched and read once: every later
+ * The junction graph at `url` (the release's `bay/junctions.bin`, sf/build.ts), fetched and read once: every later
  * call has the same graph. It rejects, saying why, when the file is missing, cannot be read or takes longer than
  * `waitMs`; a failure is not kept, so the next race asks again. Nothing calls this until a race starts, so free roam
  * never fetches the graph (guide/macro-routing.md).
@@ -296,7 +296,11 @@ export function loadJunctionRouter(url: string | URL, opts: RouterOptions = {}, 
     load = !w ? here(worker ? 'the worker did not start' : 'no worker here') : new Promise<JunctionRouter>((resolve, reject) => {
       const made = w!
       made.onmessage = (e: MessageEvent<JunctionMakerAnswer>) => {
-        made.terminate()
+        // Defer synchronous worker teardown (~2.7 ms) off the reply microtask so router adoption never stalls a frame (#2855).
+        const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
+        if (typeof ric === 'function') ric(() => made.terminate(), { timeout: 1000 })
+        else if (typeof setTimeout === 'function') setTimeout(() => made.terminate(), 0)
+        else made.terminate()
         const a = e.data
         if ('error' in a) reject(new Error(a.error))
         else resolve(new JunctionRouter(a.graph, { ...opts, tables: a.tables }))
@@ -399,6 +403,8 @@ export interface RouterTables {
   /** Per archetype (`MACRO_ARCHETYPES` order), or null where it shares the floor. */
   readonly tableFrom: readonly (Float32Array | null)[]
   readonly tableTo: readonly (Float32Array | null)[]
+  /** Optional precomputed per-edge rain slickness transferred from `junction-maker.ts` (#2855). */
+  readonly slick?: Float32Array
 }
 
 const DEFAULT_PREPARED: readonly MacroArchetype[] = ['racer', 'interceptor', 'emergency']
@@ -455,20 +461,21 @@ export class JunctionRouter {
   private readonly f64 = new Float64Array(12)
   // 0 cost of the last route, 1 nearT, 2 nearDist, 3 nearX, 4 nearZ, 5 query x, 6 query z, 7 query radius,
   // 8 live cost of the edge `live` last looked at, 9 search limit
-  private readonly g: Float64Array
-  private readonly parent: Int32Array
-  private readonly seen: Uint32Array
-  private readonly done: Uint32Array
-  private readonly heapEdge: Int32Array
-  private readonly heapKey: Float64Array
+  private scratchReady = false
+  private g!: Float64Array
+  private parent!: Int32Array
+  private seen!: Uint32Array
+  private done!: Uint32Array
+  private heapEdge!: Int32Array
+  private heapKey!: Float64Array
   private heapSize = 0
   private stampValue = 0
-  private readonly nodeBest: Float64Array
-  private readonly nodeSeen: Uint32Array
+  private nodeBest!: Float64Array
+  private nodeSeen!: Uint32Array
   private nodeStamp = 0
-  private readonly queue: Int32Array
-  private readonly touched: Int32Array
-  private readonly entryKeys: (string | undefined)[]
+  private queue!: Int32Array
+  private touched!: Int32Array
+  private entryKeys: (string | undefined)[] | null = null
   private blockedCount = 0
   // Craters.
   private readonly craterX: Float64Array
@@ -487,7 +494,7 @@ export class JunctionRouter {
   private readonly floorTo: Float32Array
   private readonly tableFrom: (Float32Array | undefined)[]
   private readonly tableTo: (Float32Array | undefined)[]
-  private readonly dist: Float64Array
+  private dist!: Float64Array
   private openTunnels: boolean
   /** 1 on edges of a dug tunnel (`RouterOptions.openWays`): open whatever `openTunnels` says. */
   private readonly boreOpen: Uint8Array
@@ -509,20 +516,13 @@ export class JunctionRouter {
     this.rubble = new Float32Array(e)
     this.blocked = new Uint16Array(e)
     this.spread = new Float32Array(e)
-    this.slick = new Float32Array(e)
-    for (let i = 0; i < e; i++) this.slick[i] = slickness(graph.edgeFlags[i])
-    this.g = new Float64Array(e)
-    this.parent = new Int32Array(e)
-    this.seen = new Uint32Array(e)
-    this.done = new Uint32Array(e)
-    // Lazy deletion pushes at most once per relaxation: every turn plus every start edge.
-    this.heapEdge = new Int32Array(graph.turnCount + e + 16)
-    this.heapKey = new Float64Array(graph.turnCount + e + 16)
-    this.nodeBest = new Float64Array(n)
-    this.nodeSeen = new Uint32Array(n)
-    this.queue = new Int32Array(e)
-    this.touched = new Int32Array(e)
-    this.entryKeys = new Array(e)
+    const t = opts.tables
+    if (t?.slick && t.slick.length === e) {
+      this.slick = t.slick
+    } else {
+      this.slick = new Float32Array(e)
+      for (let i = 0; i < e; i++) this.slick[i] = slickness(graph.edgeFlags[i])
+    }
     const maxCraters = opts.maxCraters ?? 256
     this.craterX = new Float64Array(maxCraters)
     this.craterZ = new Float64Array(maxCraters)
@@ -540,8 +540,6 @@ export class JunctionRouter {
     this.landmarkCount = Math.max(0, Math.min(32, opts.landmarks ?? 16))
     this.tableFrom = new Array(MACRO_ARCHETYPES.length)
     this.tableTo = new Array(MACRO_ARCHETYPES.length)
-    this.dist = new Float64Array(n)
-    const t = opts.tables
     if (t) {
       if (t.reach0.length !== e || t.landmarkNode.length !== this.landmarkCount || t.floorFrom.length !== this.landmarkCount * n) throw new Error('junction router: the tables were measured for another graph or landmark count')
       this.reachBits = [t.reach0, t.reach1]
@@ -558,6 +556,7 @@ export class JunctionRouter {
     this.hFrom = this.floorFrom
     this.hTo = this.floorTo
     if (!t) {
+      this.ensureScratch()
       this.computeReach()
       if (this.landmarkCount) {
         this.pickLandmarks()
@@ -568,12 +567,33 @@ export class JunctionRouter {
     this.useProfile(1)
   }
 
+  /** Lazily allocates A* / flood scratch buffers on first search or crater edit so adopting prebuilt
+   * `RouterTables` on the main thread avoids ~11 MB of synchronous TypedArray allocation (#2855). */
+  private ensureScratch(): void {
+    if (this.scratchReady) return
+    const g = this.graph, e = g.edgeCount, n = g.nodeCount
+    this.g = new Float64Array(e)
+    this.parent = new Int32Array(e)
+    this.seen = new Uint32Array(e)
+    this.done = new Uint32Array(e)
+    // Lazy deletion pushes at most once per relaxation: every turn plus every start edge.
+    this.heapEdge = new Int32Array(g.turnCount + e + 16)
+    this.heapKey = new Float64Array(g.turnCount + e + 16)
+    this.nodeBest = new Float64Array(n)
+    this.nodeSeen = new Uint32Array(n)
+    this.queue = new Int32Array(e)
+    this.touched = new Int32Array(e)
+    this.dist = new Float64Array(n)
+    this.scratchReady = true
+  }
+
   /** The tables this router measured when it was built, to hand to another thread's `new JunctionRouter(graph,
    * { tables })` (junction-maker.ts). They are this router's own arrays, not copies. */
   tables(): RouterTables {
     return {
       reach0: this.reachBits[0], reach1: this.reachBits[1], landmarkNode: this.landmarkNode, floorFrom: this.floorFrom, floorTo: this.floorTo,
       tableFrom: this.tableFrom.map((a) => a ?? null), tableTo: this.tableTo.map((a) => a ?? null),
+      slick: this.slick,
     }
   }
 
@@ -600,7 +620,8 @@ export class JunctionRouter {
   /** The `way/a/b` key of the first road of edge e, the road a car turns onto to begin it. Built once per edge. */
   entryKey(e: number): string {
     const g = this.graph
-    return (this.entryKeys[e] ??= `${g.edgeFirstWay[e]}/${g.nodeId[g.edgeFrom[e]]}/${g.edgeFirstB[e]}`)
+    const keys = (this.entryKeys ??= new Array(g.edgeCount))
+    return (keys[e] ??= `${g.edgeFirstWay[e]}/${g.nodeId[g.edgeFrom[e]]}/${g.edgeFirstB[e]}`)
   }
 
   /** The edge arriving at junction `j` whose last road is `way` from node `a`, or -1. */
@@ -679,6 +700,7 @@ export class JunctionRouter {
   }
 
   private applyCrater(slot: number, sign: number): void {
+    this.ensureScratch()
     const g = this.graph, q = this.f64
     q[5] = this.craterX[slot]; q[6] = this.craterZ[slot]; q[7] = this.craterReach[slot]
     const count = this.collect(this.craterLayer[slot], this.touched)
@@ -910,6 +932,7 @@ export class JunctionRouter {
   // ── Search ──
 
   private nextStamp(): number {
+    if (!this.scratchReady) this.ensureScratch()
     if (++this.stampValue === 0xffffffff) { this.seen.fill(0); this.done.fill(0); this.nodeSeen.fill(0); this.stampValue = 1 }
     return this.stampValue
   }
@@ -1126,6 +1149,7 @@ export class JunctionRouter {
    * `afterEdge`). Read them with `reachSeconds(node)` until the next search.
    */
   reach(from: number, archetype: MacroArchetype, horizon: number, afterEdge = -1): void {
+    this.ensureScratch()
     this.useProfile(archetypeIndex(archetype))
     this.pocket = false
     this.expansions = 0
@@ -1138,7 +1162,7 @@ export class JunctionRouter {
   }
 
   reachSeconds(node: number): number {
-    return this.nodeSeen[node] === this.nodeStamp ? this.nodeBest[node] : Infinity
+    return this.scratchReady && this.nodeSeen[node] === this.nodeStamp ? this.nodeBest[node] : Infinity
   }
 
   /** Seconds a stored route costs now for `archetype` (Infinity once any edge on it is blocked). */
@@ -1160,6 +1184,7 @@ export class JunctionRouter {
    * before it is skipped. Returns how many were found.
    */
   alternates(from: number, to: number, archetype: MacroArchetype, k: number, out: Int32Array, starts: Int32Array, afterEdge = -1, spreadFactor = 0.6, maxShare = 0.8, altWeight = 1.5): number {
+    this.ensureScratch()
     const g = this.graph, weight = this.weight
     let found = 0, used = 0, touched = 0
     starts[0] = 0
@@ -1190,6 +1215,7 @@ export class JunctionRouter {
   // ── Reachability and landmarks (built when the graph is read or tunnels change, never while routing) ──
 
   private computeReach(): void {
+    this.ensureScratch()
     const g = this.graph, e = g.edgeCount
     for (let mode = 0; mode < 2; mode++) {
       const allowed = new Uint8Array(e)
@@ -1251,6 +1277,7 @@ export class JunctionRouter {
 
   /** Landmark distances over static costs of profile i (-1: the speed-only floor), forward and backward. */
   private measure(i: number, from: Float32Array, to: Float32Array): void {
+    this.ensureScratch()
     const g = this.graph, n = g.nodeCount
     const cost = new Float64Array(g.edgeCount)
     for (let e = 0; e < g.edgeCount; e++) cost[e] = this.staticCost(e, i)

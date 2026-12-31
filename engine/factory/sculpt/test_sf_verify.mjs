@@ -1,4 +1,4 @@
-// Offline unit and contract tests for engine/factory/sculpt/sf-verify.mjs (#2213).
+// Offline unit and contract tests for engine/factory/sculpt/sf-verify.ts (#2213).
 // Run with: node --test engine/factory/sculpt/test_sf_verify.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -29,10 +29,10 @@ import {
   shouldRouteThroughHeavyQueue,
   steeringGripPoints,
   validateRigSpec,
-} from './sf-verify.mjs'
+} from './sf-verify.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const CLI = join(HERE, 'sf-verify.mjs')
+const CLI = join(HERE, 'sf-verify.ts')
 
 // ── Synthetic GLB Builder for Positive & Negative Controls ────────────────────
 
@@ -341,7 +341,7 @@ test('parseSfVerifyArgs validates modes, rejects GPU queue bypass flags on --gat
   assert.equal(g1Dry.paint, 'silver')
   assert.equal(needsGpu(g1Dry), false)
 
-  // Review finding #5: --skip-gpu / --check-driver MUST be rejected with --gate1 so GPU never bypasses heavy.mjs!
+  // Review finding #5: --skip-gpu / --check-driver MUST be rejected with --gate1 so GPU never bypasses heavy.ts!
   assert.throws(() => parseSfVerifyArgs(['--gate1', 'car.glb', '--out', 'out', '--skip-gpu']), /--skip-gpu cannot be combined with --gate1/)
   assert.throws(() => parseSfVerifyArgs(['--gate1', 'car.glb', '--out', 'out', '--check-driver']), /--check-driver cannot be combined with --gate1/)
 
@@ -385,7 +385,7 @@ test('shouldRouteThroughHeavyQueue stays coupled to needsGpu and buildHeavyForwa
   const fullSkip = parseSfVerifyArgs(['--full', 'pkg', '--spec', 'r.json', '--out', '/tmp/o', '--skip-gpu'])
   assert.equal(shouldRouteThroughHeavyQueue(fullSkip, {}), false)
 
-  // Review finding #6: relative paths resolved against caller cwd before forwarding to heavy.mjs!
+  // Review finding #6: relative paths resolved against caller cwd before forwarding to heavy.ts!
   const fakeCwd = '/tmp/caller/subdir'
   const fwdGate1 = buildHeavyForwardArgs(['--gate1', './ext.glb', '--out=../out-g1', '--paint', 'mirror'], 'gate1', fakeCwd)
   const g1Idx = fwdGate1.indexOf('--gate1')

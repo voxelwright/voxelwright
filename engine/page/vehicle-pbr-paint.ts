@@ -137,6 +137,15 @@ fn paintMicroSwirl(restPos: vec3f, fw: f32) -> f32 {
   return modVal;
 }
 
+// How much metal flake a grey, silver or white coat carries (#2574). A coloured coat reads as paint by its colour; a grey one
+// has only what it mirrors, and without flake it was the same matt grey whichever way the panel turned, like clay in the sun.
+// White carries half as much: more, and a white car turns the colour of the road beside it.
+fn paintSilver(rgb: vec3f, coat: f32) -> f32 {
+  let top = max(rgb.r, max(rgb.g, rgb.b));
+  let sat = (top - min(rgb.r, min(rgb.g, rgb.b))) / max(top, 0.04);
+  return smoothstep(0.6, 0.95, coat) * (1.0 - smoothstep(0.12, 0.26, sat)) * smoothstep(0.10, 0.24, top) * mix(0.62, 0.30, smoothstep(0.58, 0.82, top));
+}
+
 struct PaintFinishParams {
   finishOn: bool,
   pearl: bool,
@@ -241,6 +250,9 @@ fn vehiclePbrPaintSurface(
     outSurf.rough = clamp(select(knobRough, sqrt(sqrt(r2 * r2 + outSurf.variance)), fin.finishOn), 0.045, 1.0);
     outSurf.metal = clamp(select(outSurf.metal, mix(outSurf.metal, fin.metal, finishBlend), fin.finishOn) * knobs.paint1.x, 0.0, 1.0);
     outSurf.coat = clamp(select(outSurf.coat, mix(outSurf.coat, fin.coat, finishBlend), fin.finishOn) * knobs.paint0.z, 0.0, 1.0);
+    let silver = paintSilver(outSurf.base.rgb, outSurf.coat);
+    outSurf.metal = max(outSurf.metal, silver);
+    outSurf.rough = mix(outSurf.rough, clamp(outSurf.rough, 0.26, 0.38), min(silver * 2.0, 1.0));
 
     // 3. Clearcoat roughness refinement + subtle 3D micro-swirl roughness modulation.
     let authoredCoatR = clamp(m.mr.w * coatRmap, 0.025, 1.0);
@@ -317,7 +329,7 @@ fn vehiclePbrPaintRadiance(
   if (isPaint) {
     let repaintW = clamp(sculptedPose[in.car].paintColor.a, 0.0, 1.0);
     let fin = paintDecodeFinish(m, surf, paintFinish, repaintW);
-    let clearF = schlickF(litEnv.nv, vec3f(0.04)).r * surf.coat;
+    let clearF = schlickRoughF(litEnv.nv, vec3f(0.04), surf.coatR).r * surf.coat;
     let trans = 1.0 - clearF;
     let directTrans = trans * (1.0 - surf.coat * schlickF(litEnv.nl, vec3f(0.04)).r);
 
@@ -372,7 +384,7 @@ fn vehiclePbrPaintRadiance(
         outLit += studioCoat * litEnv.reflGain;
       }
       // Polyurethane IOR ~1.52 reflection contrast delta (F0 0.04 -> 0.046; total Fresnel stays <= 1.0).
-      let deltaCoatF = max(schlickF(litEnv.nv, vec3f(0.046)).r - schlickF(litEnv.nv, vec3f(0.04)).r, 0.0) * surf.coat;
+      let deltaCoatF = max(schlickRoughF(litEnv.nv, vec3f(0.046), surf.coatR).r - schlickRoughF(litEnv.nv, vec3f(0.04), surf.coatR).r, 0.0) * surf.coat;
       let rawPolish = litEnv.lacquer * (deltaCoatF * litEnv.reflGain);
       let polishKnee = rawPolish / (vec3f(1.0) + rawPolish * 0.35);
       outLit += polishKnee;

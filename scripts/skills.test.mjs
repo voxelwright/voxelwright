@@ -14,11 +14,11 @@ function runSkillsCheckOnFixture(name, skillMd, agentsMd = '# Agents\n') {
     mkdirSync(join(scratch, 'scripts'), { recursive: true })
     mkdirSync(join(scratch, '.agents', 'skills', name), { recursive: true })
     mkdirSync(join(scratch, '.claude', 'skills'), { recursive: true })
-    copyFileSync(join(REPO_ROOT, 'scripts', 'skills.mjs'), join(scratch, 'scripts', 'skills.mjs'))
+    copyFileSync(join(REPO_ROOT, 'scripts', 'skills.ts'), join(scratch, 'scripts', 'skills.ts'))
     writeFileSync(join(scratch, 'AGENTS.md'), agentsMd)
     writeFileSync(join(scratch, '.agents', 'skills', name, 'SKILL.md'), skillMd)
     symlinkSync(`../../.agents/skills/${name}`, join(scratch, '.claude', 'skills', name))
-    return spawnSync(process.execPath, [join(scratch, 'scripts', 'skills.mjs'), 'check'], {
+    return spawnSync(process.execPath, [join(scratch, 'scripts', 'skills.ts'), 'check'], {
       cwd: scratch,
       encoding: 'utf8',
     })
@@ -27,7 +27,7 @@ function runSkillsCheckOnFixture(name, skillMd, agentsMd = '# Agents\n') {
   }
 }
 
-test('skills.mjs check rejects an unquoted " #" in frontmatter description', () => {
+test('skills.ts check rejects an unquoted " #" in frontmatter description', () => {
   const res = runSkillsCheckOnFixture('demo-hash', [
     '---',
     'name: demo-hash',
@@ -41,7 +41,7 @@ test('skills.mjs check rejects an unquoted " #" in frontmatter description', () 
   assert.match(res.stderr, /quote/i)
 })
 
-test('skills.mjs check rejects an unquoted ": " in frontmatter description', () => {
+test('skills.ts check rejects an unquoted ": " in frontmatter description', () => {
   const res = runSkillsCheckOnFixture('demo-colon', [
     '---',
     'name: demo-colon',
@@ -55,7 +55,7 @@ test('skills.mjs check rejects an unquoted ": " in frontmatter description', () 
   assert.match(res.stderr, /quote/i)
 })
 
-test('skills.mjs check rejects unescaped double quotes inside a double-quoted description', () => {
+test('skills.ts check rejects unescaped double quotes inside a double-quoted description', () => {
   const res = runSkillsCheckOnFixture('demo-inner-quote', [
     '---',
     'name: demo-inner-quote',
@@ -68,7 +68,7 @@ test('skills.mjs check rejects unescaped double quotes inside a double-quoted de
   assert.match(res.stderr, /demo-inner-quote/)
 })
 
-test('skills.mjs check enforces description length, SKILL.md line cap, and AGENTS.md byte budget', () => {
+test('skills.ts check enforces description length, SKILL.md line cap, and AGENTS.md byte budget', () => {
   const longDesc = runSkillsCheckOnFixture('demo-long-desc', [
     '---',
     'name: demo-long-desc',
@@ -98,7 +98,7 @@ test('skills.mjs check enforces description length, SKILL.md line cap, and AGENT
   assert.match(hugeAgents.stderr, /AGENTS\.md:.*exceeds/)
 })
 
-test('skills.mjs check accepts quoted descriptions with ": ", " #" and escaped double quotes', () => {
+test('skills.ts check accepts quoted descriptions with ": ", " #" and escaped double quotes', () => {
   const res = runSkillsCheckOnFixture('demo-ok', [
     '---',
     'name: demo-ok',

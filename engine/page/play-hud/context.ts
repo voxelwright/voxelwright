@@ -38,7 +38,7 @@ type HudHost = {
   hands?: Hands
   summonCar?: () => unknown
   realmControls?: {
-    sky?: { weather: string; set(w: string): void; hour: number | null; glide(h: number): void }
+    sky?: { readonly shared?: boolean; weather: string; set(w: string): void; hour: number | null; glide(h: number): void }
     fold?(on: boolean): void
   }
   phone?: { toggle?(): void }

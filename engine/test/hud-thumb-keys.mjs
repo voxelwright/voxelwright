@@ -8,7 +8,8 @@
 // flying and in a car, with and without a stale `flying` class, and runs the recorder's own overlap test
 // (`auditHudLayout`) over what is shown. Each shown key must be 44 px or more and inside the safe area.
 //
-// Fly is not a thumb key (#1333): `.walks` shows only while it says Walk (`.flying`), so a body already aloft can come
+// Fly is not a thumb key (#1333): `.walks` shows only while it says Walk (`.flying`) or for who has the jetpack (`.jet`,
+// #2451), so a body already aloft can come
 // down; Down stays.
 //
 // Beside a vehicle there is one key more, the steering wheel that gets in (#1277, hud-enter.ts): it is placed with the
@@ -57,7 +58,7 @@ const HARNESS = `<!doctype html>
   const up = ui.root.querySelector('.act .up')
   up.before(Object.assign(document.createElement('button'), { className: 'vx-button walks', type: 'button', textContent: 'Fly' }))
   window.__emote = { can: false, asked: [] }
-  const me = { get canEmote() { return window.__emote.can }, emote(name) { if (name) window.__emote.asked.push(name); return true }, get on() { return true }, walk() {}, aloft: false, canopy: false, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, seed: 1, own: true } }
+  const me = { get canEmote() { return window.__emote.can }, emote(name) { if (name) window.__emote.asked.push(name); return true }, get on() { return true }, walk() {}, aloft: false, canopy: false, jet: { on: false, stalled: 0 }, lift: null, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, seed: 1, own: true } }
   const hud = playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true, emotes: () => [{ name: 'wave', label: 'Wave' }] })
   window.__tick = () => { for (const fn of watchers) fn(16) }
   window.__hud = hud
@@ -78,6 +79,10 @@ const STATES = [
   { name: 'weapon flying', down: true, flying: true, riding: false, shooter: true },
   { name: 'aloft, the key says Walk', down: true, flying: true, riding: false, shooter: false, walk: true },
   { name: 'aloft with a weapon, the key says Walk', down: true, flying: true, riding: false, shooter: true, walk: true },
+  { name: 'on foot with the jetpack', down: false, flying: false, riding: false, shooter: false, jet: true },
+  { name: 'weapon and jetpack on foot', down: false, flying: false, riding: false, shooter: true, jet: true },
+  { name: 'beside a car with the jetpack', down: false, flying: false, riding: false, shooter: false, beside: true, jet: true },
+  { name: 'the jetpack lit', down: true, flying: true, riding: false, shooter: false, walk: true, jet: true },
   { name: 'beside a car', down: false, flying: false, riding: false, shooter: false, beside: true },
   { name: 'beside a car, flying', down: true, flying: true, riding: false, shooter: false, beside: true },
   { name: 'beside a car, weapon', down: false, flying: false, riding: false, shooter: true, beside: true },
@@ -112,6 +117,7 @@ try {
         const down = document.querySelector('#realm .act .down')
         html.classList.toggle('flying', state.flying)
         document.querySelector('#realm .act .walks').classList.toggle('flying', Boolean(state.walk))
+        document.querySelector('#realm .act .walks').classList.toggle('jet', Boolean(state.jet))
         html.classList.toggle('riding', state.riding)
         window.__beside(Boolean(state.beside))
         window.__hud.setShooter(state.shooter ? {
@@ -154,7 +160,7 @@ try {
         const names = keys.map((k) => k.name)
         const expect = state.shooter ? ['.shoot', '.reload', '.aim', '.up', '.toolkey'] : ['.use', '.up', '.toolkey']
         check(expect.every((n) => names.includes(n)), `${state.name}: expected thumb keys shown (${names.join(' ')})`)
-        check(names.includes('.walks') === Boolean(state.walk), `${state.name}: ${state.walk ? 'Walk is shown aloft' : 'no Fly key'} (#1333)`)
+        check(names.includes('.walks') === Boolean(state.walk || state.jet), `${state.name}: ${state.jet ? 'the jetpack\'s key is shown (#2451)' : state.walk ? 'Walk is shown aloft (#1333)' : 'no Fly key (#1333)'}`)
         if (state.down === true) check(names.includes('.down'), `${state.name}: Down is shown where the body is off its feet`)
         check(names.includes('.drive') === Boolean(state.beside), `${state.name}: the steering-wheel key is ${state.beside ? 'shown' : 'not there'}`)
       }

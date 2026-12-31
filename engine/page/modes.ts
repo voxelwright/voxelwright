@@ -9,7 +9,7 @@
 // a weather key, the [ and ] keys or an egg change them, and the sync stands aside; an egg gives back what was before
 // and the sync takes up again. The address's hour or rain (`?hour=`, `?rain=`, a realm's look) wins over a kept choice.
 //
-// The choice is kept beside the blog's own (site/static/site.js): `vx-sky` holds it, and Light and Dark are also told
+// The choice is kept beside the blog's own (site/static/site.ts): `vx-sky` holds it, and Light and Dark are also told
 // to `vx-theme`, the blog's night, so the blog follows. With nothing kept, the blog's night says; with none, a dark
 // system has Dark, and a light one the realm's own light (no key pressed) until a choice is made.
 import type { Heavens, Almanac } from './sky-api.ts'
@@ -141,7 +141,8 @@ export function modes(page: ModesPage) {
     wrote = null
     away = false
     pending = null
-    if (!mode) return void (held = false)
+    // (A shared world has its own sky: the choice is kept for when this visitor is alone.)
+    if (!mode || page.sky.shared) return void (held = false)
     page.claim?.()
     if (mode === 'sf') { settled = false; if (now() - askedAt > weatherEverySec * 1000) askWeather(); return }
     page.sky.set('clear')

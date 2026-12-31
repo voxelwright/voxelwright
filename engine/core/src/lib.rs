@@ -5,6 +5,12 @@
 //! What the outside calls is at the bottom: plain functions over the instance's own memory,
 //! no generated glue. An instance does one thing at a time; a page runs one in each worker.
 
+// RUSTFLAGS replaces the target's flags in .cargo/config.toml, and the core then builds without SIMD and says nothing (#2872).
+#[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
+compile_error!(
+    "engine/core wasm32 builds require +simd128; do not override engine/core/.cargo/config.toml via RUSTFLAGS (pass flags with `cargo --config` instead)."
+);
+
 #[cfg(feature = "test-ffi")]
 pub mod abi_check;
 pub mod acoustics;
@@ -19,6 +25,7 @@ pub mod beams;
 mod brick_attr;
 pub mod paged;
 pub mod bridges;
+pub mod landmark_shapes;
 pub mod landmarks;
 pub mod place_rules;
 pub mod tunnels;
@@ -46,7 +53,10 @@ pub mod eqs;
 pub mod ffi;
 pub mod fine;
 pub mod fire;
+pub mod fittings;
+pub mod fold;
 pub mod hash;
+pub mod houses;
 pub mod joints;
 pub mod kinds;
 pub mod land;
@@ -64,6 +74,7 @@ pub mod simd;
 pub mod solver;
 #[cfg(feature = "offline-tools")]
 mod source_gate;
+pub mod subsurface;
 pub mod support;
 pub mod tree;
 pub mod water;
@@ -221,6 +232,15 @@ fn apply_l0(s: &mut Scratch, e: &Edit) {
 
 /// One sector's cells as the world stands: the city's rules, then the edits, in order.
 pub fn fill(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edit]) {
+    if edits.is_empty() {
+        s.start(sx, sy, sz, lod);
+        bodies::stats::built_a_sector();
+        let prev = s.track_thin;
+        s.track_thin = false;
+        city::make(s);
+        s.track_thin = prev;
+        return;
+    }
     fill_of(s, sx, sy, sz, lod, edits.iter());
 }
 
@@ -343,6 +363,7 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
     if defer_bay_fine {
         bay::apply_fine(s, any_edit.then_some(&boundary));
     } else {
+        s.drop_thin();
         s.prune_stale_fine();
     }
     s.release_coarse_scratch();
@@ -469,7 +490,10 @@ fn fill_encoded(
     const RUN_CHUNK: usize = 1024;
     s.start(sx, sy, sz, lod);
     if words.is_empty() {
+        let prev = s.track_thin;
+        s.track_thin = false;
         city::make(s);
+        s.track_thin = prev;
         return;
     }
     let sh = lod.min(31);
@@ -672,6 +696,7 @@ fn fill_encoded(
     if defer_bay_fine {
         bay::apply_fine(s, any_edit.then_some(&boundary));
     } else {
+        s.drop_thin();
         s.prune_stale_fine();
     }
     s.release_coarse_scratch();
@@ -1504,6 +1529,7 @@ mod tests {
             tread_grid: None,
             mask_grid: None,
             decks: Vec::new(),
+            shapes: None, house: None,
         };
         assert_eq!(landmarks::load(&pack.encode_lnd1()), 1);
         // Non-positive dimensions or step must return 0 cleanly.
@@ -1561,31 +1587,14 @@ mod tests {
         check_invalidation("bay_bridges", &|| { let _ = bay_bridges(); });
         check_invalidation("bay_hero", &|| { let _ = bay_hero(0, 0, 0, 0, 0); });
         check_invalidation("bay_landmarks", &|| { bay_landmarks(0); });
-        check_invalidation("bay_style", &|| { bay_style(1); });
         #[cfg(feature = "offline-tools")]
         check_invalidation("bay_roofs", &|| { bay_roofs(0); });
 
         bay_landmarks(1);
-        bay_style(1);
         #[cfg(feature = "offline-tools")]
         bay_roofs(1);
         bay::clear();
         world_forget();
-    }
-
-    #[test]
-    fn bay_style_defaults_on_and_toggling_bumps_gen() {
-        assert!(bay::is_style_c(), "a fresh core must use Style C");
-        bay_style(0);
-        assert!(!bay::is_style_c(), "bay_style(0) must disable Style C flag");
-        let gen0 = bay::pack_gen();
-        bay_style(1);
-        assert!(bay::is_style_c(), "bay_style(1) must enable Style C flag");
-        assert_ne!(bay::pack_gen(), gen0, "bay_style must bump pack_gen");
-        let gen1 = bay::pack_gen();
-        bay_style(-3);
-        assert!(bay::is_style_c(), "any non-zero bay_style input must enable Style C");
-        assert_ne!(bay::pack_gen(), gen1, "bay_style must bump pack_gen on every call");
     }
 
     #[test]

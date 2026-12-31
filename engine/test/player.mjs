@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process'
 import { brotliCompressSync, gzipSync } from 'node:zlib'
 import { chromium, webkit } from 'playwright'
 import { arg, CHROME, has, here, quiet, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1]
 const round = (n, to = 1) => Math.round(n * 10 ** to) / 10 ** to

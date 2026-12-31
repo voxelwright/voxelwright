@@ -20,6 +20,7 @@ import {
 } from './sculpted-car-manifest.ts'
 import {
   sculptedDriverCabin,
+  sculptedSeatPlaces,
   sculptedSteeringGripLocal,
   sculptedWheelKey,
   type SculptedDriverTelemetry,
@@ -106,14 +107,14 @@ export function createSculptedCarRuntime(
   }
   const { frame } = state
   const hasVlodModels = slots.some((s) => s.vlodMode)
-  const { pipes, warm } = createCarPipelines(state, gpu, bindings, hasVlodModels)
+  const { pipes, warm, ghosts } = createCarPipelines(state, gpu, bindings, hasVlodModels)
   const residency = createResidency(state, gpu, opts, bindings)
-  const { loadModel, ensureHiLoaded, tickStreams, destroyAllTiers } = residency
+  const { loadModel, readAhead, ensureHiLoaded, evictModel, tickStreams, destroyAllTiers } = residency
   const damage = createRigDamage(frame)
   const effects = createDamageEffects(detachedWheelTracker)
   const { planInstances } = createInstancePlanner(damageBridge)
-  const { hasDetachedWheels, stagePoses } = createPoseStaging(state, damage, effects)
-  const { tallyDraws, draw } = createColorPass(state, pipes, bindings)
+  const { hasDetachedWheels, stagePoses, evaluateProbeSkyCover } = createPoseStaging(state, damage, effects)
+  const { tallyDraws, draw, ghosts: ghostDraws } = createColorPass(state, pipes, bindings)
   const { beginCastShadows, castShadow, finishCast, recordShadow } = createShadowPass(state, pipes, bindings, damage)
   let frameAdvancedSincePrepare = false
   const ownedWheelIds = new Set<number>()
@@ -122,6 +123,8 @@ export function createSculptedCarRuntime(
     ownedWheelIds.clear()
     effects.reset()
     damageBridge.beginFrame()
+    // The shadows are cast between this and `beginPrepare`, and must read the panel angles that prepare will draw (#2590).
+    if (!frameAdvancedSincePrepare) frame.number++
     frameAdvancedSincePrepare = true
     for (const slot of slots) {
       resetInstances(slot)
@@ -145,9 +148,11 @@ export function createSculptedCarRuntime(
   }
 
   function beginPrepare(input: HuskStreetInput, worldGroup: GPUBindGroup): void {
-    if (!frameAdvancedSincePrepare) damageBridge.beginFrame()
+    if (!frameAdvancedSincePrepare) {
+      damageBridge.beginFrame()
+      frame.number++
+    }
     frameAdvancedSincePrepare = false
-    frame.number++
     plates.beginFrame()
     effects.reset()
     frame.worldGroup = worldGroup
@@ -183,7 +188,7 @@ export function createSculptedCarRuntime(
     resetInstances(slot)
     slot.preparedThisFrame = true
     const hasDetached = hasDetachedWheels(slot, origin, input)
-    const { effectiveShown, fadeList } = selectTiers(slot, residency, shown, input, driver, fading, allPlanned)
+    const { effectiveShown, fadeList } = selectTiers(slot, residency, shown, input, driver, fading, allPlanned, () => ghosts(input.format, input.writeVelocity ? 1 : 0))
     if (!effectiveShown.length && !fadeList && !hasDetached) {
       return emptyDrawStats()
     }
@@ -208,6 +213,7 @@ export function createSculptedCarRuntime(
   function unload(): void {
     if (state.unloaded) return
     state.unloaded = true
+    readAhead(null)
     ownedWheelIds.clear()
     effects.reset()
     detachedWheelTracker.clear()
@@ -247,15 +253,31 @@ export function createSculptedCarRuntime(
     repairVehicle,
     warm,
     loadModel,
+    readAhead,
     ensureHiLoaded,
+    evictModel,
     resetFrame,
     tickStreams,
     sweepDamage: () => damageBridge.sweep(),
     damageBridgeStats: () => damageBridge.stats(),
     planCar,
+    evaluateProbeSkyCover: (probePos, skyLos, dtSec, cameraCut, editSeq = 0, roadEpoch = 0, probeSize = null, probeOff = null) =>
+      evaluateProbeSkyCover(
+        probePos,
+        skyLos,
+        dtSec,
+        frameAdvancedSincePrepare ? frame.number : frame.number + 1,
+        cameraCut,
+        editSeq,
+        roadEpoch,
+        probeSize,
+        probeOff,
+      ),
     beginPrepare,
     prepareModel,
     draw,
+    glassReactiveReady: () => Boolean(pipes.glass1React),
+    ghosts: ghostDraws,
     beginCastShadows,
     castShadow,
     finishCast,
@@ -265,6 +287,10 @@ export function createSculptedCarRuntime(
       const slot = byId.get(modelId)
       if (!slot || !hasAnyLoadedTier(slot)) return undefined
       return sculptedDriverCabin(size, baseCabin, slot.manifest)
+    },
+    seatPlacesFor(modelId, size) {
+      const slot = byId.get(modelId)
+      return slot && hasAnyLoadedTier(slot) ? sculptedSeatPlaces(size, slot.manifest) : undefined
     },
     steeringGripLocalFor(modelId, size, steerRad) {
       const slot = byId.get(modelId)

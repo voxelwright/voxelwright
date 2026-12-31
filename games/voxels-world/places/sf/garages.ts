@@ -32,6 +32,7 @@ export interface GarageSite {
   nx: number
   nz: number
   widthM: number
+  pinned?: boolean
 }
 
 /**
@@ -40,7 +41,7 @@ export interface GarageSite {
  * on South Van Ness, under the Central Freeway where 101 comes down into the Mission, is where the K3 is delivered.
  */
 export const GARAGES: readonly GarageSite[] = GARAGE_SITES
-/** A shop as the places data ships it (bay/places.json, sf/places.mjs): its sign's name (and full name), kind, address, where its front is (metres) and which way it faces, and how wide. */
+/** A shop as the places data ships it (bay/places.json, sf/places.ts): its sign's name (and full name), kind, address, where its front is (metres) and which way it faces, and how wide. */
 export interface PlaceShop { n: string; fn?: string; c: string; a?: string; x: number; z: number; nx: number; nz: number; w: number }
 
 /** What a mechanic's name says (one of these words), and what says it is something else with the same words (parts, glass, sales, a cafe, a gym). */
@@ -168,8 +169,8 @@ export interface Bay {
 
 /** Smallest room a car is worked on in (metres): a K3 is 4.7 m by 1.9 m, with room round it to walk and to turn. */
 export const BAY_LEAST = { width: 4.6, depth: 7, height: 3 } as const
-/** The widest and tallest a door is (cells). */
-const DOOR_WIDE = 42, DOOR_HIGH = 32
+/** Door width range and maximum height, in cells. */
+const DOOR_WIDE = 42, DOOR_MIN = 36, DOOR_HIGH = 32
 /** How far in front of the door its trim is cleared (cells): a car's mirrors, and the awning over a shop. */
 const ENTRY_CLEAR = 14
 
@@ -179,10 +180,10 @@ const ENTRY_CLEAR = 14
  * to the grid, with a door as wide as a car needs.
  */
 export function fitBay(site: GarageSite, land: InteriorLand & { feet_at?(x: number, z: number): number }, neighbors: readonly StorePlaceMeta[] = []): Bay | null {
-  const fit = fitWalkInFootprint({ id: `garage:${site.id}`, name: site.name, category: 'garage', x: site.x, z: site.z, nx: site.nx, nz: site.nz, widthM: site.widthM }, land, neighbors)
+  const fit = fitWalkInFootprint({ id: `garage:${site.id}`, name: site.name, category: 'garage', x: site.x, z: site.z, nx: site.nx, nz: site.nz, widthM: site.widthM, pinned: site.pinned }, land, neighbors)
   if (!fit || fit.compact || fit.widthM < BAY_LEAST.width || fit.depthM < BAY_LEAST.depth || fit.heightM < BAY_LEAST.height) return null
   const W = Math.round(fit.widthM * M), H = Math.round(fit.heightM * M), D = Math.round(fit.depthM * M), mid = Math.round(W / 2)
-  const half = Math.min(DOOR_WIDE / 2, mid - 3), high = Math.min(H - 5, DOOR_HIGH)
+  const high = Math.min(H - 5, DOOR_HIGH)
   // (All four corners: a room at an angle to the grid reaches past the two it is measured by.)
   const corners = [toWorld(fit, -2, -ENTRY_CLEAR - 2), toWorld(fit, W + 2, -ENTRY_CLEAR - 2), toWorld(fit, -2, D + 2), toWorld(fit, W + 2, D + 2)]
   const xs = corners.map((c) => c[0]), zs = corners.map((c) => c[1])
@@ -230,11 +231,17 @@ export function fitBay(site: GarageSite, land: InteriorLand & { feet_at?(x: numb
     }
     return false
   }
-  for (const shift of [0, 5, -5, 10, -10, 15, -15, 20, -20, 25, -25, 30, -30]) {
-    const lane = mid + shift
-    if (lane - half < 3 || lane + half > W - 3) continue
-    const bay: Bay = { site, fit, door: { left: lane - half, right: lane + half, high }, lane, box }
-    if (!wayInCached(bay)) return bay
+  // Keep each door that already fits. Where a post rules out all those
+  // lanes, a narrower opening can fit beside it with both jambs intact.
+  const full = Math.min(DOOR_WIDE / 2, mid - 3)
+  for (const narrow of [false, true]) {
+    for (const shift of [0, 5, -5, 10, -10, 15, -15, 20, -20, 25, -25, 30, -30]) {
+      const lane = mid + shift
+      const half = Math.min(full, lane - 3, W - lane - 3)
+      if ((half < full) !== narrow || half * 2 < DOOR_MIN) continue
+      const bay: Bay = { site, fit, door: { left: lane - half, right: lane + half, high }, lane, box }
+      if (!wayInCached(bay)) return bay
+    }
   }
   return null
 }
@@ -360,11 +367,14 @@ export function bayEdit(bay: Bay, mack = false, raised = false): Edit {
       }
     }
   }
-  return square(fit) ? squareCells(bay, parts) : angledBoxes(bay, parts)
+  return roomCells(bay, parts)
 }
 
+/** A room's parts (seven numbers each, in its own cells: across, up and in, high ends exclusive, and a kind; a later one over an earlier) as world cells. */
+export const roomCells = (room: Pick<Bay, 'fit' | 'box'>, parts: readonly number[]): Edit => square(room.fit) ? squareCells(room, parts) : angledBoxes(room, parts)
+
 /** A bay square to the grid: each part a box of world cells (edits.ts tag 5). */
-function squareCells(bay: Bay, parts: readonly number[]): Edit {
+function squareCells(bay: Pick<Bay, 'fit'>, parts: readonly number[]): Edit {
   const { fit } = bay, y0 = fit.floorYCells, out: number[] = []
   for (let i = 0; i < parts.length; i += 7) {
     const [lx0, lx1, ly0, ly1, lz0, lz1, kind] = parts.slice(i, i + 7)
@@ -383,7 +393,7 @@ function squareCells(bay: Bay, parts: readonly number[]): Edit {
  * against the exact `toRoom` boundary predicates for bit-identical boxes).
  * Boxes survive phone edit pruning in both the renderer and the mover (#763).
  */
-function angledBoxes(bay: Bay, parts: readonly number[]): Edit {
+function angledBoxes(bay: Pick<Bay, 'fit' | 'box'>, parts: readonly number[]): Edit {
   const { fit, box } = bay, [x0, , z0, x1, , z1] = box, y0 = fit.floorYCells
   const doorX10 = fit.doorX * M, doorZ10 = fit.doorZ * M, doorLocalX10 = fit.doorLocalX * M
   const nx = fit.nx, nz = fit.nz
@@ -507,6 +517,11 @@ export function wayIn(bay: Bay, solid: (x: number, y: number, z: number) => bool
 export function inBay(bay: Bay, at: readonly number[], past = 30): boolean {
   const { fit } = bay, [lx, lz] = toRoom(fit, at[0], at[2]), W = fit.widthM * M, D = fit.depthM * M
   return lx > 4 && lx < W - 4 && lz > past && lz < D - 4 && at[1] > fit.floorYCells - 10 && at[1] < fit.floorYCells + fit.heightM * M
+}
+/** Whether a column (cells) is on a room's floor or in its front, so nothing of the ground that was there before it grows (grass.ts). */
+export function onFloor(room: Pick<Bay, 'fit'>, x: number, z: number): boolean {
+  const { fit } = room, [lx, lz] = toRoom(fit, x, z)
+  return lx > -2 && lx < fit.widthM * M + 2 && lz > -4 && lz < fit.depthM * M + 2
 }
 /** Whether a car's middle (cells) is out of the bay (past its door on the street side, or relocated clear of the room). */
 export function outOf(bay: Bay, at: readonly number[]): boolean {

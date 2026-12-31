@@ -1,0 +1,11 @@
+{
+  // Test code: every strict rule except that a parameter's type may be left out. A check holds functions that run in the
+  // page, so both kinds of globals are here. scripts/typescript/check.ts keeps anything that is not a test out of it.
+  "extends": "./tsconfig.page-scripts.json",
+  "compilerOptions": { "noImplicitAny": false },
+  "include": [
+    "scripts/typescript/page-globals.ts", "**/test/**/*.ts", "**/tests/**/*.ts", "**/fixtures/**/*.ts", "**/*.test.ts",
+    ".agents/skills/**/*.test.ts", "engine/plugins/*/check.ts"
+  ],
+  "exclude": ["**/node_modules"]
+}

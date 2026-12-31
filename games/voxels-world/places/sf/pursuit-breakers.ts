@@ -8,6 +8,7 @@
 // except placement coordinates `atM` / `widthM` / `clearanceM` which are explicitly in metres.
 // Zero DOM or WebGPU dependencies so headless Node + Wasm tests run this module directly.
 import { boxes, type Edit } from '../../../../engine/page/edits.ts'
+import type { StrikeCar } from '../../../../engine/page/street-api.ts'
 
 /** World cells per metre (10 cm voxel grid). */
 export const CELLS_PER_M = 10
@@ -23,6 +24,11 @@ export const GRAVITY_CELLS_S2 = 98.0
 export const DETACH_VY_CELLS_S = -4.0
 /** Typical police cruiser roof height above road surface in cells (1.5 m). */
 export const CRUISER_ROOF_CELLS = 15
+/** The tallest car on the street in cells (a bus is 33): a deck higher than this over the road touches none. */
+const TALLEST_CAR_CELLS = 34
+/** How far inside a car's ends and sides its roof is tested (cells). A cruiser's points are 16 along and 8 aside. */
+const ROOF_INSET_LONG = 8.5
+const ROOF_INSET_WIDE = 2
 /** Legal minimum overhead carriageway clearance in metres (15 ft). */
 export const MIN_OVERHEAD_CLEARANCE_M = 4.6
 /** Minimum spacing between authored SF corridor traps in metres. */
@@ -909,8 +915,8 @@ export interface ActiveTrapRecord {
   restSince: number
   /** Where it was reported as a roadblock while its body is still awake (cells), null once that body is gone. If it moves off, the roadblock goes with it. */
   restsAt: readonly [number, number, number] | null
-  /** Highest impact tier already applied to each cruiser during this fall (`deflected` may upgrade to `crushed`). */
-  readonly struckCruisers: Map<number, 'deflected' | 'crushed'>
+  /** Highest impact tier already applied to each car during this fall (`deflected` may upgrade to `crushed`). */
+  readonly struckCars: Map<number, 'deflected' | 'crushed'>
 }
 
 export interface ObservedSbvPose {
@@ -997,11 +1003,11 @@ export interface PursuitBreakerWorldAdapter {
   registerRegion(spec: { cells: Int32Array; size: [number, number, number]; low: [number, number, number]; poolRoot: number; lod?: number }): Promise<number>
   /** Registers a tagged breakaway support leg linked to `triggerRegion` (`bodies_breakaway_register`). */
   registerBreakaway(spec: { lo: [number, number, number]; hi: [number, number, number]; shearDip: number; triggerRegion: number }): Promise<number>
-  /** Optional street cruiser query for physical falling-structure impact & wake-up. */
-  nearbyCruisers?(x: number, z: number, radiusCells: number): readonly { id: number; x: number; y: number; z: number; heading: number; speed: number }[]
-  /** Applies heavy physical crush/deflection impulse to a street vehicle hit by a falling SBV. */
-  impactVehicle?(carId: number, at: readonly [number, number, number], dir: readonly [number, number, number], crush: boolean): void
-  /** Notifies the Police AI of a cruiser hit by a pursuit breaker. */
+  /** The street's cars a falling structure is tested against (`Street.carsToStrike`): cars in the solver, the player's among them, meet it by contact. */
+  nearbyCars?(x: number, z: number, radiusCells: number): readonly StrikeCar[]
+  /** Applies the crush or the glancing hit to a street car of any kind. */
+  impactVehicle?(carId: number, at: readonly [number, number, number], dir: readonly [number, number, number], crush: boolean, police: boolean): void
+  /** Notifies the Police AI of a cruiser hit by a pursuit breaker. Never called for any other car. */
   onPoliceImpact?(carId: number, at: readonly [number, number, number], kind: 'crushed' | 'deflected'): void
   /** Notifies Street + Police AI when a pursuit breaker settles into a static BMD2 rubble roadblock. */
   onRubbleRoadblock?(at: readonly [number, number, number], radiusCells: number, trapId: string): void
@@ -1024,7 +1030,7 @@ const OFF_TURN = Math.cos((15 * Math.PI) / 360)
 
 /**
  * Coordinates streaming/arming of authored SF pursuit breakers, observing Phase 4 Dynamic SBV
- * detachment and fall trajectories, delivering physical crush/deflection to pursuing cruisers,
+ * detachment and fall trajectories, delivering physical crush/deflection to the street's cars,
  * and registering settled `BMD2` rubble roadblocks for Police AI rerouting.
  */
 export class PursuitBreakerController {
@@ -1062,7 +1068,7 @@ export class PursuitBreakerController {
       restPose: [0, 0, 0, 0, 0, 0, 1],
       restSince: -1,
       restsAt: null,
-      struckCruisers: new Map<number, 'deflected' | 'crushed'>(),
+      struckCars: new Map<number, 'deflected' | 'crushed'>(),
     }))
   }
 
@@ -1083,7 +1089,7 @@ export class PursuitBreakerController {
       t.settledAt = -1
       t.roadblockEmitted = false
       t.restsAt = null
-      t.struckCruisers.clear()
+      t.struckCars.clear()
     }
   }
 
@@ -1118,7 +1124,7 @@ export class PursuitBreakerController {
   /**
    * Observes active Phase 4 Dynamic SBVs (`sbvDescs` + optional `posF64`) after each physics step.
    * Detects O(1) `RegionHandle` detachment on leg shear, projects the oriented solid overhead deck
-   * against pursuing police cruisers for physical crush/deflection, and transitions disappeared
+   * against the street's cars for physical crush/deflection, and transitions disappeared
    * payloads to `'settling'` until `onRubbleSettled` confirms the paged `BMD2` commit.
    */
   observeSbvs(active: readonly ObservedSbvPose[]): void {
@@ -1334,7 +1340,7 @@ export class PursuitBreakerController {
     t.staticEditSeq = 0
     t.stamp = null
     t.restsAt = null
-    t.struckCruisers.clear()
+    t.struckCars.clear()
   }
 
   private finalizeWithoutRoadblock(t: ActiveTrapRecord): void {
@@ -1418,26 +1424,26 @@ export class PursuitBreakerController {
     t.triggeredAt = this.simTime
     t.settlingSince = -1
     t.restSince = -1
-    t.struckCruisers.clear()
+    t.struckCars.clear()
     this.byBody.set(bodyId, t)
     this.world.onTrapTriggered?.(t.placement, posCells)
   }
 
-  private checkCruiserImpacts(t: ActiveTrapRecord): void {
-    if (!this.world.nearbyCruisers || !t.stamp) return
+  private checkCarImpacts(t: ActiveTrapRecord): void {
+    if (!this.world.nearbyCars || !t.stamp) return
     const [minX, minY, minZ, maxX, maxY, maxZ] = t.fallBox
-    // Fast broadphase AABB gate before testing exact oriented local-space deck OBB against each cruiser.
+    // Fast broadphase AABB gate before testing exact oriented local-space deck OBB against each car.
     const roadY = t.stamp.groundY
-    if (minY > roadY + CRUISER_ROOF_CELLS + 2) return
+    if (minY > roadY + TALLEST_CAR_CELLS + 2) return
     const cx = 0.5 * (minX + maxX)
     const cz = 0.5 * (minZ + maxZ)
     const halfX = 0.5 * (maxX - minX)
     const halfZ = 0.5 * (maxZ - minZ)
     const queryR = Math.hypot(halfX, halfZ) + 45
-    const cruisers = this.world.nearbyCruisers(cx, cz, queryR)
-    if (!cruisers.length) return
+    const cars = this.world.nearbyCars(cx, cz, queryR)
+    if (!cars.length) return
 
-    // Precompute transpose of R(fallQuat) = R(q^-1) to map cruiser body points into exact deck-local space.
+    // Precompute transpose of R(fallQuat) = R(q^-1) to map car body points into exact deck-local space.
     const [qx, qy, qz, qw] = t.fallQuat
     const r00 = 1 - 2 * (qy * qy + qz * qz)
     const r01 = 2 * (qx * qy - qw * qz)
@@ -1458,29 +1464,33 @@ export class PursuitBreakerController {
     const z0 = t.fallLocalOrigin[2]
     const z1 = z0 + t.fallExtents[2]
 
-    for (let i = 0; i < cruisers.length; i++) {
-      const c = cruisers[i]
-      const prevHit = t.struckCruisers.get(c.id)
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i]
+      const prevHit = t.struckCars.get(c.id)
       if (prevHit === 'crushed') continue
-      if (c.y > maxY + 2 || c.y + CRUISER_ROOF_CELLS + 2 < minY) continue
+      if (c.y > maxY + 2 || c.y + c.high + 2 < minY) continue
 
-      // Sample 5 points on the cruiser roof footprint (center + 4 corners along heading) and 1 mid-body center.
+      // Sample the roof (center + both sides at its ends, and between them on a car longer than a cruiser) and 1 mid-body center.
+      const alongHalf = Math.max(2, c.long * 0.5 - ROOF_INSET_LONG)
+      const sideHalf = Math.max(2, c.wide * 0.5 - ROOF_INSET_WIDE)
+      const spans = Math.ceil(alongHalf / 16)
+      const samples = 2 + 2 * (spans + 1)
       const ch = Math.cos(c.heading)
       const sh = Math.sin(c.heading)
-      const roofY = c.y + CRUISER_ROOF_CELLS
+      const roofY = c.y + c.high
       const midY = c.y + 7
       let directHit = false
       let rimHit = false
 
-      for (let s = 0; s < 6; s++) {
+      for (let s = 0; s < samples; s++) {
         let wx: number, wy: number, wz: number
         if (s === 0) {
           wx = c.x; wy = roofY; wz = c.z
         } else if (s === 1) {
           wx = c.x; wy = midY; wz = c.z
         } else {
-          const alongS = s === 2 || s === 3 ? 16 : -16
-          const sideS = s === 2 || s === 4 ? 8 : -8
+          const alongS = alongHalf * (1 - (2 * ((s - 2) >> 1)) / spans)
+          const sideS = s % 2 === 0 ? sideHalf : -sideHalf
           wx = c.x + ch * alongS - sh * sideS
           wy = roofY
           wz = c.z + sh * alongS + ch * sideS
@@ -1504,7 +1514,8 @@ export class PursuitBreakerController {
       }
 
       if (!directHit && (!rimHit || prevHit === 'deflected')) continue
-      t.struckCruisers.set(c.id, directHit ? 'crushed' : 'deflected')
+      t.struckCars.set(c.id, directHit ? 'crushed' : 'deflected')
+      const police = c.police
       const dx = c.x - cx
       const dz = c.z - cz
       const dl = Math.hypot(dx, dz) || 1
@@ -1512,15 +1523,15 @@ export class PursuitBreakerController {
         ? [(dx / dl) * 0.45, -0.85, (dz / dl) * 0.45]
         : [(dx / dl) * 0.92, -0.2, (dz / dl) * 0.92]
       const hitAt: [number, number, number] = [c.x, c.y + 10, c.z]
-      this.world.impactVehicle?.(c.id, hitAt, pushDir, directHit)
-      this.world.onPoliceImpact?.(c.id, hitAt, directHit ? 'crushed' : 'deflected')
+      this.world.impactVehicle?.(c.id, hitAt, pushDir, directHit, police)
+      if (police) this.world.onPoliceImpact?.(c.id, hitAt, directHit ? 'crushed' : 'deflected')
     }
   }
 
   /** What a deck does where it was just seen: lie on as the roadblock it is, or fall, hit what is under it and come to rest. */
   private follow(t: ActiveTrapRecord): void {
     if (t.restsAt && !this.movedOff(t, t.restsAt)) return
-    this.checkCruiserImpacts(t)
+    this.checkCarImpacts(t)
     this.settleAtRest(t)
   }
 

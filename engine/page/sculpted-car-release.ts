@@ -2,7 +2,7 @@
 // Supports both 5-GLB release sets (`hi` + `lods[0..3]` on desktop) and two-file VLOD1 packages
 // (`_base.vlod` L1..L4 at boot + on-demand `_hi.glb` L0 on desktop, L1..L4 only on phone).
 import type { Local } from './local.ts'
-import { getSculptedCarManifest, sculptedCarsParam, type SculptedCarManifest, type ShippedSculptedPackage } from './sculpted-car-manifest.ts'
+import { getSculptedCarManifest, resolveSculptedCarAssets, sculptedCarsParam, type ResolvedSculptedCarAssets, type SculptedCarManifest, type ShippedSculptedPackage } from './sculpted-car-manifest.ts'
 
 export type ShippedSculpts = Local['sculpted']
 
@@ -54,4 +54,20 @@ export function withReleaseAssets(manifest: SculptedCarManifest, shipped: Shippe
       ...(understructure ? { understructure } : {}),
     },
   }
+}
+
+export interface StreetCarAssetOptions {
+  readonly query: Pick<URLSearchParams, 'get' | 'has'> | null
+  readonly variant: 'desktop' | 'phone'
+  readonly shipped: ShippedSculpts
+  readonly baseHref?: string
+}
+
+/** The files the street loads for a car this release ships, or null when it draws no such car. */
+export function streetCarAssets(id: string, { query, variant, shipped, baseHref }: StreetCarAssetOptions): ResolvedSculptedCarAssets | null {
+  const manifest = getSculptedCarManifest(id)
+  const car = shipped?.find(s => s.id === id)
+  if (!manifest || !car || !streetSculptIds(query, variant, [id], shipped).includes(id)) return null
+  const packed = streetSculptSource(car, variant) === 'vlod1'
+  return resolveSculptedCarAssets(packed ? manifest : withReleaseAssets(manifest, shipped), query, baseHref, packed ? car : null, variant === 'phone')
 }

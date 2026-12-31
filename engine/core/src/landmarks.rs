@@ -5,6 +5,7 @@
 //! place-assigned numeric `id` and provides:
 //! - Bounding reach `[u0, y0, w0, u1, y1, w1]` and optional 12-float night beacon parameters
 //! - Multi-LOD sparse `4×4×4` brickmap voxel volumes (aligned with `brickmap-v1` tiered pools)
+//! - Optional exact shapes (`landmark_shapes`, #2325), asked at any cell size: a long bridge's own form, without bricks
 //! - Optional 2D overlays for ownership spans, ground-surface overrides, smooth elevated bridge
 //!   roadway decks, outdoor stair treads, and tree/road exclusion bitmasks.
 
@@ -12,6 +13,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::brick_attr::{ATTR_MODE_DIRECT, ATTR_MODE_PALETTE4, ATTR_MODE_PALETTE16, ATTR_MODE_UNIFORM};
+use crate::houses::House;
+use crate::landmark_shapes::{LandmarkShapes, Plan, ground_under};
 use crate::tree::Kind;
 
 /// Wire magic for a single streamed landmark pack (`'LND1'`).
@@ -32,6 +35,9 @@ pub const FLAG_HAS_NIGHT: u32 = 1 << 3;
 /// For an axis-aligned reconstruction the 10 cm ownership grid spans exactly
 /// the original survey bounds. Only a loaded replacement hides that row.
 pub const FLAG_REPLACES_LOT: u32 = 1 << 4;
+/// Coated glass: glass cells with a palette colour (`1..=241`) become coated panes carrying
+/// their colour and wall bearing via the standard glass coat encoding (#2580).
+pub const FLAG_COATED_GLASS: u32 = 1 << 5;
 
 /// `mask_grid` per-cell bitflags.
 pub const MASK_ERASE_TREE_STEM: u8 = 1 << 0;
@@ -72,6 +78,14 @@ pub struct LandmarkBrick {
 }
 
 const COORD_BIAS: i64 = 1 << 19;
+const REL_X_BITS: u32 = 12;
+const REL_Z_BITS: u32 = 11;
+const REL_Y_BITS: u32 = 9;
+const REL_X_MAX: i32 = 1 << REL_X_BITS;
+const REL_Z_MAX: i32 = 1 << REL_Z_BITS;
+const REL_Y_MAX: i32 = 1 << REL_Y_BITS;
+const COMPACT_POOL_BIT: u32 = 1 << 31;
+const COMPACT_POOL_OFFSET_MASK: u32 = 0x1FFF_FFFF;
 
 #[inline]
 pub fn pack_brick_key(bx: i32, by: i32, bz: i32) -> Option<u64> {
@@ -82,6 +96,101 @@ pub fn pack_brick_key(bx: i32, by: i32, bz: i32) -> Option<u64> {
         return None;
     }
     Some((x as u64) | ((z as u64) << 20) | ((y as u64) << 40))
+}
+
+#[inline]
+fn unpack_brick_key(key: u64) -> [i32; 3] {
+    let bx = ((key & 0xFFFFF) as i64 - COORD_BIAS) as i32;
+    let bz = (((key >> 20) & 0xFFFFF) as i64 - COORD_BIAS) as i32;
+    let by = (((key >> 40) & 0xFFFFF) as i64 - COORD_BIAS) as i32;
+    [bx, by, bz]
+}
+
+#[inline]
+fn pack_rel_key(bx: i32, by: i32, bz: i32, origin: [i32; 3]) -> Option<u32> {
+    let dx = bx.checked_sub(origin[0])?;
+    let dy = by.checked_sub(origin[1])?;
+    let dz = bz.checked_sub(origin[2])?;
+    if !(0..REL_X_MAX).contains(&dx) || !(0..REL_Y_MAX).contains(&dy) || !(0..REL_Z_MAX).contains(&dz) {
+        return None;
+    }
+    Some(((dy as u32) << (REL_X_BITS + REL_Z_BITS)) | ((dz as u32) << REL_X_BITS) | (dx as u32))
+}
+
+#[inline]
+fn unpack_rel_key(rel: u32, origin: [i32; 3]) -> [i32; 3] {
+    let dx = (rel & ((1 << REL_X_BITS) - 1)) as i32;
+    let dz = ((rel >> REL_X_BITS) & ((1 << REL_Z_BITS) - 1)) as i32;
+    let dy = (rel >> (REL_X_BITS + REL_Z_BITS)) as i32;
+    [origin[0] + dx, origin[1] + dy, origin[2] + dz]
+}
+
+#[inline]
+fn sample_compact_brick(occ: u64, attr: u32, pool: &[u16], lx: usize, ly: usize, lz: usize) -> Kind {
+    let bit = LandmarkBrick::bit_index(lx, ly, lz);
+    if (occ >> bit) & 1 == 0 {
+        return 0;
+    }
+    if attr & COMPACT_POOL_BIT == 0 {
+        return (attr & 0xFFFF) as u16;
+    }
+    let mode = (attr >> 29) & 3;
+    let off = (attr & COMPACT_POOL_OFFSET_MASK) as usize;
+    match mode {
+        ATTR_MODE_PALETTE4 => {
+            if off + 12 > pool.len() {
+                return 0;
+            }
+            let word = pool[off + 4 + (bit >> 3)];
+            let idx = ((word >> ((bit & 7) * 2)) & 3) as usize;
+            pool[off + idx]
+        }
+        ATTR_MODE_PALETTE16 => {
+            if off + 32 > pool.len() {
+                return 0;
+            }
+            let word = pool[off + 16 + (bit >> 2)];
+            let idx = ((word >> ((bit & 3) * 4)) & 15) as usize;
+            pool[off + idx]
+        }
+        _ => {
+            if off + 64 > pool.len() {
+                return 0;
+            }
+            pool[off + bit]
+        }
+    }
+}
+
+#[inline]
+fn compact_brick_to_wide(rel: u32, origin: [i32; 3], occ: u64, attr: u32, pool: &[u16]) -> LandmarkBrick {
+    let [bx, by, bz] = unpack_rel_key(rel, origin);
+    let key = pack_brick_key(bx, by, bz).unwrap_or(0);
+    let occ_lo = occ as u32;
+    let occ_hi = (occ >> 32) as u32;
+    if attr & COMPACT_POOL_BIT == 0 {
+        LandmarkBrick { key, occ_lo, occ_hi, attr_ref: 0, mip_kind: (attr & 0xFFFF) as u16 }
+    } else {
+        let mode = (attr >> 29) & 3;
+        let off = attr & COMPACT_POOL_OFFSET_MASK;
+        let mip_kind = match mode {
+            ATTR_MODE_PALETTE4 | ATTR_MODE_PALETTE16 => pool.get(off as usize).copied().unwrap_or(0),
+            _ => pool.get(off as usize + occ.trailing_zeros().min(63) as usize).copied().unwrap_or(0),
+        };
+        LandmarkBrick { key, occ_lo, occ_hi, attr_ref: ((mode & 3) << 30) | (off & 0x3FFF_FFFF), mip_kind }
+    }
+}
+
+#[inline]
+fn solid_brick_to_wide(rel: u32, origin: [i32; 3], kind: u16) -> LandmarkBrick {
+    let [bx, by, bz] = unpack_rel_key(rel, origin);
+    LandmarkBrick {
+        key: pack_brick_key(bx, by, bz).unwrap_or(0),
+        occ_lo: u32::MAX,
+        occ_hi: u32::MAX,
+        attr_ref: 0,
+        mip_kind: kind,
+    }
 }
 
 impl LandmarkBrick {
@@ -142,22 +251,189 @@ impl LandmarkBrick {
     }
 }
 
+/// Compact, lossless storage for a sorted `LandmarkVolume`'s bricks (#2509).
+///
+/// Completely solid uniform bricks (`occ == u64::MAX`, `ATTR_MODE_UNIFORM`) are stored as 6-byte
+/// `(u32 rel_key, u16 kind)` pairs, while partial/paletted bricks use 16-byte SoA `(u32 rel_key, u64 occ, u32 attr)`
+/// arrays. Volumes whose brick span exceeds `4095 × 511 × 2047` fall back to 64-bit `LandmarkBrick` keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrickStorage {
+    Compact {
+        origin: [i32; 3],
+        solid_keys: Vec<u32>,
+        solid_kinds: Vec<u16>,
+        keys: Vec<u32>,
+        occ: Vec<u64>,
+        attr: Vec<u32>,
+    },
+    Wide(Vec<LandmarkBrick>),
+}
+
+impl BrickStorage {
+    fn from_sorted_bricks(bricks: Vec<LandmarkBrick>, pool_len: usize) -> Self {
+        if bricks.is_empty() {
+            return Self::Compact {
+                origin: [0, 0, 0],
+                solid_keys: Vec::new(),
+                solid_kinds: Vec::new(),
+                keys: Vec::new(),
+                occ: Vec::new(),
+                attr: Vec::new(),
+            };
+        }
+        let mut min_b = [i32::MAX; 3];
+        let mut max_b = [i32::MIN; 3];
+        let mut solid_n = 0usize;
+        let mut other_n = 0usize;
+        for b in &bricks {
+            let [bx, by, bz] = unpack_brick_key(b.key);
+            min_b[0] = min_b[0].min(bx);
+            min_b[1] = min_b[1].min(by);
+            min_b[2] = min_b[2].min(bz);
+            max_b[0] = max_b[0].max(bx);
+            max_b[1] = max_b[1].max(by);
+            max_b[2] = max_b[2].max(bz);
+            if b.mode() == ATTR_MODE_UNIFORM && b.occ_lo == u32::MAX && b.occ_hi == u32::MAX {
+                solid_n += 1;
+            } else {
+                other_n += 1;
+            }
+        }
+        let fits = pool_len <= (COMPACT_POOL_OFFSET_MASK as usize)
+            && max_b[0].checked_sub(min_b[0]).is_some_and(|d| d < REL_X_MAX)
+            && max_b[1].checked_sub(min_b[1]).is_some_and(|d| d < REL_Y_MAX)
+            && max_b[2].checked_sub(min_b[2]).is_some_and(|d| d < REL_Z_MAX);
+        if !fits {
+            return Self::Wide(bricks);
+        }
+        let origin = min_b;
+        let mut solid_keys = Vec::with_capacity(solid_n);
+        let mut solid_kinds = Vec::with_capacity(solid_n);
+        let mut keys = Vec::with_capacity(other_n);
+        let mut occ = Vec::with_capacity(other_n);
+        let mut attr = Vec::with_capacity(other_n);
+        for b in bricks {
+            let [bx, by, bz] = unpack_brick_key(b.key);
+            let Some(rel) = pack_rel_key(bx, by, bz, origin) else {
+                unreachable!("validated bounds above");
+            };
+            let mode = b.mode();
+            if mode == ATTR_MODE_UNIFORM && b.occ_lo == u32::MAX && b.occ_hi == u32::MAX {
+                solid_keys.push(rel);
+                solid_kinds.push(b.mip_kind);
+            } else {
+                let packed_attr = if mode == ATTR_MODE_UNIFORM {
+                    u32::from(b.mip_kind)
+                } else {
+                    COMPACT_POOL_BIT | ((mode & 3) << 29) | (b.attr_ref & COMPACT_POOL_OFFSET_MASK)
+                };
+                keys.push(rel);
+                occ.push(u64::from(b.occ_lo) | (u64::from(b.occ_hi) << 32));
+                attr.push(packed_attr);
+            }
+        }
+        Self::Compact { origin, solid_keys, solid_kinds, keys, occ, attr }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Compact { solid_keys, keys, .. } => solid_keys.len() + keys.len(),
+            Self::Wide(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Compact { solid_keys, solid_kinds, keys, occ, attr, .. } => {
+                solid_keys.capacity() * 4
+                    + solid_kinds.capacity() * 2
+                    + keys.capacity() * 4
+                    + occ.capacity() * 8
+                    + attr.capacity() * 4
+            }
+            Self::Wide(v) => v.capacity() * std::mem::size_of::<LandmarkBrick>(),
+        }
+    }
+
+    pub fn solid_cell_count(&self) -> u32 {
+        match self {
+            Self::Compact { solid_keys, occ, .. } => {
+                (solid_keys.len() as u32) * 64 + occ.iter().map(|m| m.count_ones()).sum::<u32>()
+            }
+            Self::Wide(v) => v.iter().map(|b| b.occ_lo.count_ones() + b.occ_hi.count_ones()).sum(),
+        }
+    }
+
+    fn write_lnd1_bricks(&self, pool: &[u16], out: &mut Vec<u8>) {
+        let emit = |b: LandmarkBrick, out: &mut Vec<u8>| {
+            out.extend_from_slice(&b.key.to_le_bytes());
+            out.extend_from_slice(&b.occ_lo.to_le_bytes());
+            out.extend_from_slice(&b.occ_hi.to_le_bytes());
+            out.extend_from_slice(&b.attr_ref.to_le_bytes());
+            out.extend_from_slice(&u32::from(b.mip_kind).to_le_bytes());
+        };
+        match self {
+            Self::Wide(bricks) => {
+                for &b in bricks {
+                    emit(b, out);
+                }
+            }
+            Self::Compact { origin, solid_keys, solid_kinds, keys, occ, attr } => {
+                let (mut si, mut oi) = (0usize, 0usize);
+                while si < solid_keys.len() && oi < keys.len() {
+                    if solid_keys[si] < keys[oi] {
+                        emit(solid_brick_to_wide(solid_keys[si], *origin, solid_kinds[si]), out);
+                        si += 1;
+                    } else {
+                        emit(compact_brick_to_wide(keys[oi], *origin, occ[oi], attr[oi], pool), out);
+                        oi += 1;
+                    }
+                }
+                while si < solid_keys.len() {
+                    emit(solid_brick_to_wide(solid_keys[si], *origin, solid_kinds[si]), out);
+                    si += 1;
+                }
+                while oi < keys.len() {
+                    emit(compact_brick_to_wide(keys[oi], *origin, occ[oi], attr[oi], pool), out);
+                    oi += 1;
+                }
+            }
+        }
+    }
+}
+
 /// One LOD level of sparse `4×4×4` voxel bricks at cell resolution `step_dm` decimetres.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LandmarkVolume {
     /// Voxel size in 10 cm cells (e.g. `1` = 0.1 m, `2` = 0.2 m, `4` = 0.4 m, `8` = 0.8 m, `16` = 1.6 m).
     pub step_dm: u16,
     /// When true, `y` is sampled relative to local ground (`over_g`) rather than landmark foot (`up`).
     pub over_ground: bool,
-    /// Sorted by `LandmarkBrick::key` for O(log B) lookup.
-    pub bricks: Vec<LandmarkBrick>,
+    /// Sorted sparse bricks (compact SoA or 64-bit fallback) for O(log B) lookup.
+    pub bricks: BrickStorage,
     /// Deduplicated tiered `Kind` attribute pool.
     pub pool: Vec<u16>,
 }
 
 impl LandmarkVolume {
     pub fn heap_bytes(&self) -> usize {
-        self.bricks.capacity() * std::mem::size_of::<LandmarkBrick>() + self.pool.capacity() * 2
+        self.bricks.heap_bytes() + self.pool.capacity() * 2
+    }
+
+    pub fn brick_count(&self) -> usize {
+        self.bricks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bricks.is_empty()
+    }
+
+    pub fn solid_cell_count(&self) -> u32 {
+        self.bricks.solid_cell_count()
     }
 
     /// Samples voxel `(vu, vy, vw)` in this volume's grid coordinates.
@@ -166,16 +442,35 @@ impl LandmarkVolume {
         let bx = vu.div_euclid(4);
         let by = vy.div_euclid(4);
         let bz = vw.div_euclid(4);
-        let Some(key) = pack_brick_key(bx, by, bz) else {
-            return 0;
-        };
-        let Ok(idx) = self.bricks.binary_search_by_key(&key, |b| b.key) else {
-            return 0;
-        };
-        let lx = vu.rem_euclid(4) as usize;
-        let ly = vy.rem_euclid(4) as usize;
-        let lz = vw.rem_euclid(4) as usize;
-        self.bricks[idx].sample(&self.pool, lx, ly, lz)
+        match &self.bricks {
+            BrickStorage::Compact { origin, solid_keys, solid_kinds, keys, occ, attr } => {
+                let Some(rel) = pack_rel_key(bx, by, bz, *origin) else {
+                    return 0;
+                };
+                if let Ok(idx) = solid_keys.binary_search(&rel) {
+                    return solid_kinds[idx];
+                }
+                let Ok(idx) = keys.binary_search(&rel) else {
+                    return 0;
+                };
+                let lx = vu.rem_euclid(4) as usize;
+                let ly = vy.rem_euclid(4) as usize;
+                let lz = vw.rem_euclid(4) as usize;
+                sample_compact_brick(occ[idx], attr[idx], &self.pool, lx, ly, lz)
+            }
+            BrickStorage::Wide(bricks) => {
+                let Some(key) = pack_brick_key(bx, by, bz) else {
+                    return 0;
+                };
+                let Ok(idx) = bricks.binary_search_by_key(&key, |b| b.key) else {
+                    return 0;
+                };
+                let lx = vu.rem_euclid(4) as usize;
+                let ly = vy.rem_euclid(4) as usize;
+                let lz = vw.rem_euclid(4) as usize;
+                bricks[idx].sample(&self.pool, lx, ly, lz)
+            }
+        }
     }
 
     /// Samples local metres `(u, y, w)`.
@@ -186,6 +481,57 @@ impl LandmarkVolume {
         let vy = (y * inv).floor() as i32;
         let vw = (w * inv).floor() as i32;
         self.sample_voxel(vu, vy, vw)
+    }
+
+    /// Estimates the horizontal wall normal `(nu, nw)` at voxel `(vu, vy, vw)` in landmark-local space.
+    /// Uses the solid-vs-air gradient over a radius-3 disk for solid volumes, falling back to the
+    /// minor eigenvector of occupied shell voxels for 1-voxel-thick hollow shells (e.g. open crowns).
+    pub fn wall_normal(&self, vu: i32, vy: i32, vw: i32) -> [f32; 2] {
+        let mut gu = 0.0f32;
+        let mut gw = 0.0f32;
+        let mut cxx = 0.0f32;
+        let mut czz = 0.0f32;
+        let mut cxz = 0.0f32;
+        for dw in -3..=3i32 {
+            for du in -3..=3i32 {
+                let r2 = du * du + dw * dw;
+                if r2 == 0 || r2 > 10 {
+                    continue;
+                }
+                if self.sample_voxel(vu + du, vy, vw + dw) != 0 {
+                    let inv = 1.0 / (r2 as f32);
+                    let fdu = du as f32;
+                    let fdw = dw as f32;
+                    gu -= fdu * inv;
+                    gw -= fdw * inv;
+                    cxx += fdu * fdu;
+                    czz += fdw * fdw;
+                    cxz += fdu * fdw;
+                }
+            }
+        }
+        let g2 = gu * gu + gw * gw;
+        if g2 > 4.0 {
+            let inv = g2.sqrt().recip();
+            return [gu * inv, gw * inv];
+        }
+        let trace = cxx + czz;
+        let diff = cxx - czz;
+        let disc = (diff * diff + 4.0 * cxz * cxz).sqrt();
+        if trace > 0.0 && disc > 1e-3 * trace {
+            let lam = 0.5 * (trace - disc);
+            let (nu, nw) = if cxx <= czz { (czz - lam, -cxz) } else { (-cxz, cxx - lam) };
+            let n2 = nu * nu + nw * nw;
+            if n2 > 1e-6 {
+                let inv = n2.sqrt().recip();
+                return [nu * inv, nw * inv];
+            }
+        }
+        if g2 > 1e-6 {
+            let inv = g2.sqrt().recip();
+            return [gu * inv, gw * inv];
+        }
+        [0.0, 0.0]
     }
 
     /// Builds a deduplicated sparse `LandmarkVolume` from a map of `(bx, by, bz) -> [Kind; 64]`.
@@ -203,10 +549,11 @@ impl LandmarkVolume {
         let mut pool = Vec::new();
         let mut dedup: HashMap<Vec<u16>, u32> = HashMap::new();
 
-        for ([bx, by, bz], cells) in raw {
-            let Some(key) = pack_brick_key(bx, by, bz) else {
-                continue;
-            };
+        // In the order of their keys, whatever order they came in: the pool is laid down as they are met, and one source
+        // must bake to the same bytes every time (a baker hands them over from a `HashMap`, #2325).
+        let mut raw: Vec<(u64, [Kind; 64])> = raw.into_iter().filter_map(|([bx, by, bz], cells)| Some((pack_brick_key(bx, by, bz)?, cells))).collect();
+        raw.sort_by_key(|r| r.0);
+        for (key, cells) in raw {
             let mut occ_lo = 0u32;
             let mut occ_hi = 0u32;
             let mut unique = [0u16; 17];
@@ -277,26 +624,53 @@ impl LandmarkVolume {
                 mip_kind: first_solid,
             });
         }
-        bricks.sort_unstable_by_key(|b| b.key);
+        let bricks = BrickStorage::from_sorted_bricks(bricks, pool.len());
         Self { step_dm, over_ground, bricks, pool }
     }
 }
 
-/// Where each layer of a volume's bricks starts and ends in `bricks` (sorted by height first), as far as it was asked.
+/// Where each layer of a volume's bricks starts and ends (sorted by height first), as far as it was asked.
 #[derive(Default)]
-pub struct Layers(Vec<(i32, usize, usize)>);
+pub struct Layers(Vec<(i32, usize, usize, usize, usize)>);
 
 impl Layers {
-    fn of(&mut self, bricks: &[LandmarkBrick], by: i32) -> (usize, usize) {
-        if let Some(&(_, from, to)) = self.0.iter().find(|l| l.0 == by) {
-            return (from, to);
+    fn of(&mut self, storage: &BrickStorage, by: i32) -> (usize, usize, usize, usize) {
+        if let Some(&(_, sf, st, of, ot)) = self.0.iter().find(|l| l.0 == by) {
+            return (sf, st, of, ot);
         }
-        let layer = |b: &LandmarkBrick| (b.key >> 40) as i64 - COORD_BIAS;
-        let from = bricks.partition_point(|b| layer(b) < i64::from(by));
-        let to = from + bricks[from..].partition_point(|b| layer(b) == i64::from(by));
-        self.0.push((by, from, to));
-        (from, to)
+        let (sf, st, of, ot) = match storage {
+            BrickStorage::Compact { origin, solid_keys, keys, .. } => {
+                let dy = by.checked_sub(origin[1]);
+                if let Some(dy) = dy.filter(|d| (0..REL_Y_MAX).contains(d)) {
+                    let dy = dy as u32;
+                    let shift = REL_X_BITS + REL_Z_BITS;
+                    let sf = solid_keys.partition_point(|&k| (k >> shift) < dy);
+                    let st = sf + solid_keys[sf..].partition_point(|&k| (k >> shift) == dy);
+                    let of = keys.partition_point(|&k| (k >> shift) < dy);
+                    let ot = of + keys[of..].partition_point(|&k| (k >> shift) == dy);
+                    (sf, st, of, ot)
+                } else {
+                    (0, 0, 0, 0)
+                }
+            }
+            BrickStorage::Wide(bricks) => {
+                let layer = |b: &LandmarkBrick| (b.key >> 40) as i64 - COORD_BIAS;
+                let from = bricks.partition_point(|b| layer(b) < i64::from(by));
+                let to = from + bricks[from..].partition_point(|b| layer(b) == i64::from(by));
+                (0, 0, from, to)
+            }
+        };
+        self.0.push((by, sf, st, of, ot));
+        (sf, st, of, ot)
     }
+}
+
+#[derive(Clone, Copy)]
+enum CachedBrick {
+    Empty,
+    Solid(Kind),
+    Compact(u64, u32),
+    Wide(LandmarkBrick),
 }
 
 /// One column of a volume, asked at heights one after another: the brick is looked up again only when the height leaves it.
@@ -307,13 +681,13 @@ struct BrickColumn<'a> {
     vu: i32,
     vw: i32,
     by: i32,
-    brick: Option<LandmarkBrick>,
+    brick: CachedBrick,
 }
 
 impl<'a> BrickColumn<'a> {
     fn new(vol: &'a LandmarkVolume, layers: &'a mut Layers, u: f32, w: f32) -> Self {
         let inv = 10.0 / f32::from(vol.step_dm.max(1));
-        Self { vol, layers, inv, vu: (u * inv).floor() as i32, vw: (w * inv).floor() as i32, by: i32::MIN, brick: None }
+        Self { vol, layers, inv, vu: (u * inv).floor() as i32, vw: (w * inv).floor() as i32, by: i32::MIN, brick: CachedBrick::Empty }
     }
 
     /// The same answer as `LandmarkVolume::sample_metres`.
@@ -323,15 +697,49 @@ impl<'a> BrickColumn<'a> {
         let by = vy.div_euclid(4);
         if by != self.by {
             self.by = by;
-            let (from, to) = self.layers.of(&self.vol.bricks, by);
-            self.brick = pack_brick_key(self.vu.div_euclid(4), by, self.vw.div_euclid(4)).and_then(|key| {
-                let layer = &self.vol.bricks[from..to];
-                layer.binary_search_by_key(&key, |b| b.key).ok().map(|i| layer[i])
-            });
+            let (sf, st, of, ot) = self.layers.of(&self.vol.bricks, by);
+            let bx = self.vu.div_euclid(4);
+            let bz = self.vw.div_euclid(4);
+            self.brick = match &self.vol.bricks {
+                BrickStorage::Compact { origin, solid_keys, solid_kinds, keys, occ, attr } => {
+                    if let Some(rel) = pack_rel_key(bx, by, bz, *origin) {
+                        if let Ok(i) = solid_keys[sf..st].binary_search(&rel) {
+                            CachedBrick::Solid(solid_kinds[sf + i])
+                        } else if let Ok(i) = keys[of..ot].binary_search(&rel) {
+                            CachedBrick::Compact(occ[of + i], attr[of + i])
+                        } else {
+                            CachedBrick::Empty
+                        }
+                    } else {
+                        CachedBrick::Empty
+                    }
+                }
+                BrickStorage::Wide(bricks) => pack_brick_key(bx, by, bz)
+                    .and_then(|key| {
+                        let layer = &bricks[of..ot];
+                        layer.binary_search_by_key(&key, |b| b.key).ok().map(|i| CachedBrick::Wide(layer[i]))
+                    })
+                    .unwrap_or(CachedBrick::Empty),
+            };
         }
-        self.brick.map_or(0, |b| {
-            b.sample(&self.vol.pool, self.vu.rem_euclid(4) as usize, vy.rem_euclid(4) as usize, self.vw.rem_euclid(4) as usize)
-        })
+        match self.brick {
+            CachedBrick::Empty => 0,
+            CachedBrick::Solid(k) => k,
+            CachedBrick::Compact(occ, attr) => sample_compact_brick(
+                occ,
+                attr,
+                &self.vol.pool,
+                self.vu.rem_euclid(4) as usize,
+                vy.rem_euclid(4) as usize,
+                self.vw.rem_euclid(4) as usize,
+            ),
+            CachedBrick::Wide(b) => b.sample(
+                &self.vol.pool,
+                self.vu.rem_euclid(4) as usize,
+                vy.rem_euclid(4) as usize,
+                self.vw.rem_euclid(4) as usize,
+            ),
+        }
     }
 }
 
@@ -440,6 +848,12 @@ impl DeckStrip {
     /// The deck's height there, whichever road asks.
     #[inline]
     pub fn height(&self, u: f32, w: f32) -> Option<f32> {
+        self.height_beside(u, w, 0.0).map(|(top, _)| top)
+    }
+
+    /// The same up to `beside` metres past its edges too, and how far past one that is.
+    #[inline]
+    fn height_beside(&self, u: f32, w: f32, beside: f32) -> Option<(f32, f32)> {
         if self.du <= 0.0 || self.knots.len() < 2 {
             return None;
         }
@@ -457,12 +871,13 @@ impl DeckStrip {
         }
         let cw = a.center_w + (b.center_w - a.center_w) * t;
         let hw = a.half_w + (b.half_w - a.half_w) * t;
-        if hw <= 0.0 || (w - cw).abs() > hw {
+        let off = (w - cw).abs();
+        if hw <= 0.0 || off > hw + beside {
             return None;
         }
         let y_m = a.y_m + (b.y_m - a.y_m) * t;
         let sw = a.slope_w + (b.slope_w - a.slope_w) * t;
-        Some(y_m + sw * (w - cw))
+        Some((y_m + sw * (w - cw), (off - hw).max(0.0)))
     }
 
     pub fn heap_bytes(&self) -> usize {
@@ -484,7 +899,15 @@ pub struct LandmarkPack {
     pub tread_grid: Option<Grid2D<i16>>,
     pub mask_grid: Option<Grid2D<u8>>,
     pub decks: Vec<DeckStrip>,
+    /// What it is made of, asked before its volumes. A pack with shapes has its roadway's surface exactly on its deck, so
+    /// `deck_top_m` may smooth their steps under a wheel.
+    pub shapes: Option<LandmarkShapes>,
+    /// A whole building made from rules (`houses`, #2580). It is all there is of its pack, and never one of a file.
+    pub house: Option<House>,
 }
+
+/// The ids whole buildings take: past every landmark's.
+pub const HOUSES: u32 = 0x4853_0000;
 
 impl LandmarkPack {
     pub fn heap_bytes(&self) -> usize {
@@ -494,6 +917,8 @@ impl LandmarkPack {
             + self.tread_grid.as_ref().map_or(0, Grid2D::heap_bytes)
             + self.mask_grid.as_ref().map_or(0, Grid2D::heap_bytes)
             + self.decks.iter().map(DeckStrip::heap_bytes).sum::<usize>()
+            + self.shapes.as_ref().map_or(0, LandmarkShapes::heap_bytes)
+            + self.house.as_ref().map_or(0, House::heap_bytes)
     }
 
     #[inline]
@@ -511,6 +936,11 @@ impl LandmarkPack {
 
     #[inline]
     pub fn owns_world(&self, u: f32, up: f32, over_g: f32, w: f32) -> bool {
+        if let Some(house) = &self.house {
+            // (Only its lot: a lamp and a tree on the pavement before it are the street's. `Pack::clear_outline` has taken
+            // away what the survey had of the old building there.)
+            return over_g >= 0.0 && house.in_lot(u, w);
+        }
         if self.flags & FLAG_OWNS_OVER_GROUND != 0 {
             if over_g < 0.0 {
                 return false;
@@ -539,12 +969,23 @@ impl LandmarkPack {
 
     #[inline]
     pub fn tread_at(&self, u: f32, w: f32) -> Option<f32> {
+        if let Some(house) = &self.house {
+            return house.dug(u, w);
+        }
         let cm = self.tread_grid.as_ref()?.sample_metres(u, w)?;
         (cm != i16::MIN).then(|| f32::from(cm) * 0.01)
     }
 
     #[inline]
+    pub fn apron_cap_at(&self, u: f32, w: f32) -> Option<f32> {
+        self.house.as_ref().and_then(|house| house.apron_cap(u, w))
+    }
+
+    #[inline]
     pub fn mask_at(&self, u: f32, w: f32) -> u8 {
+        if self.house.as_ref().is_some_and(|h| h.in_lot(u, w)) {
+            return MASK_ERASE_TREE_STEM | MASK_ERASE_TREE_RETURN;
+        }
         self.mask_grid.as_ref().and_then(|g| g.sample_metres(u, w)).unwrap_or(0)
     }
 
@@ -584,12 +1025,52 @@ impl LandmarkPack {
             .or_else(|| self.volume_for_step_mode(step_dm, true))
     }
 
+    /// Night room light code (`248..=253`) for a coated landmark pane at local `(u, y_up, w)`,
+    /// matching `far.ts` `nightWall`: dark (`248`) inside a lit crown (`y >= night[0]`) and
+    /// office-suite floor/bay runs below it.
+    fn coated_room_ci(&self, u: f32, y_up: f32, w: f32) -> u8 {
+        let has_night = self.flags & FLAG_HAS_NIGHT != 0;
+        if has_night && self.night[7] > 0.0 && y_up >= self.night[0] {
+            return 248;
+        }
+        let storey = if has_night && self.night[10] > 0.0 { self.night[10] } else { 3.5 };
+        let bay = if has_night && self.night[11] > 0.0 { self.night[11] } else { 3.0 };
+        let floor = (y_up / storey).floor() as i32;
+        let side = if u.abs() >= w.abs() {
+            if u >= 0.0 { 0i32 } else { 1 }
+        } else if w >= 0.0 {
+            2
+        } else {
+            3
+        };
+        let along = if side < 2 { w } else { u };
+        let bay_i = (along / bay).floor() as i32;
+        let unit = |h: u32| (h >> 8) as f32 * (1.0 / 16_777_216.0);
+        let hf = unit(crate::hash::hash3(self.id as i32, floor, 7, 11));
+        let busy = if has_night && self.night[10] > 0.0 { 0.42 } else { 0.30 };
+        let floor_share = (busy * (0.2 + 2.4 * hf * hf)).min(0.82);
+        let run = ((bay_i as f32) / 6.0 + hf * 6.0).floor() as i32;
+        let h_run = unit(crate::hash::hash3(self.id as i32 + side * 31, floor, run, 31));
+        if h_run < 1.0 - floor_share {
+            return 248;
+        }
+        let h_bay = unit(crate::hash::hash3(self.id as i32 + side * 77, floor, bay_i, 77));
+        if h_bay < 0.14 {
+            return 248;
+        }
+        let cold = unit(crate::hash::hash3(self.id as i32 + side * 19, floor, run, 5));
+        if cold >= 0.92 {
+            return 253;
+        }
+        249 + (((h_bay - 0.14) / 0.86) * 4.0).clamp(0.0, 3.0) as u8
+    }
+
     /// The decks over a place, for cells coarser than 0.4 m: a coarse volume is sampled at its cells' middles, a deck is
     /// thinner than one, and a car ahead of the finer boxes drove over open water (#1972). `bridges::kind_at` has the
     /// same rule for the surveyed bridges.
     #[inline]
     fn coarse_roads(&self, u: f32, w: f32, step_dm: u16) -> [Option<f32>; MAX_DECK_STRIPS] {
-        std::array::from_fn(|i| if step_dm > 4 { self.decks.get(i).and_then(|d| d.height(u, w)) } else { None })
+        std::array::from_fn(|i| if step_dm > 4 && self.shapes.is_none() { self.decks.get(i).and_then(|d| d.height(u, w)) } else { None })
     }
 
     /// The road in the coarse cell whose middle is at `up`: one cell holds each deck, the one whose top is nearest it.
@@ -604,8 +1085,18 @@ impl LandmarkPack {
         (0..6).map(|i| road + 0.15 - i as f32 * 0.1).find_map(|y| fine.map(|v| v.sample_metres(u, y, w)).filter(|&k| k != 0)).unwrap_or(crate::kinds::kind(crate::kinds::ASPHALT, crate::kinds::grey(10)))
     }
 
+    /// `axis` is which way `u` runs in the world's grid (`landmark_shapes::Plan`).
     #[inline]
-    pub fn kind_at_world(&self, u: f32, up: f32, over_g: f32, w: f32, s_m: f32) -> Kind {
+    pub fn kind_at_world(&self, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
+        if let Some(house) = &self.house {
+            return house.kind_at((u, w), up, s_m);
+        }
+        if let Some(shapes) = &self.shapes {
+            let k = shapes.kind_at(&Plan { u, w, axis, ground: Some(ground_under(up, over_g)) }, up, s_m);
+            if k != 0 {
+                return k;
+            }
+        }
         let step_dm = ((s_m * 10.0).round() as u16).max(1);
         if over_g > 0.0 {
             if let Some(og_vol) = self.volume_for_step_mode(step_dm, true) {
@@ -626,7 +1117,20 @@ impl LandmarkPack {
     /// the ground. Writes the kind of each cell `made` has as air, and answers a bit for each whose air the pack owns.
     /// The volumes are picked once and a brick is found once for the cells in it; `layers` keeps where each layer of
     /// bricks is from column to column.
-    fn column_at_world(&self, layers: &mut [Layers; 2], u: f32, w: f32, s_m: f32, at: impl Fn(usize) -> (f32, f32), cells: std::ops::Range<usize>, made: &mut [Kind; 64]) -> u64 {
+    fn column_at_world(&self, layers: &mut [Layers; 2], (u, w): (f32, f32), axis: [f32; 2], s_m: f32, at: impl Fn(usize) -> (f32, f32), cells: std::ops::Range<usize>, made: &mut [Kind; 64]) -> u64 {
+        if let Some(house) = &self.house {
+            let mut own = [0; 64];
+            house.column((u, w), at(0).0, s_m, cells.clone(), &mut own);
+            let mut owned = 0u64;
+            for i in cells {
+                if made[i] == 0 {
+                    made[i] = own[i];
+                    let (up, over_g) = at(i);
+                    owned |= u64::from(own[i] == 0 && self.owns_world(u, up, over_g, w)) << i;
+                }
+            }
+            return owned;
+        }
         let step_dm = ((s_m * 10.0).round() as u16).max(1);
         let [og_layers, foot_layers] = layers;
         let mut over = self.volume_for_step_mode(step_dm, true).map(|v| BrickColumn::new(v, og_layers, u, w));
@@ -640,14 +1144,19 @@ impl LandmarkPack {
         };
         let roads = self.coarse_roads(u, w, step_dm);
         let mut owned = 0u64;
+        let mut shaped = [0; 64];
+        if let Some(shapes) = &self.shapes {
+            let (up, over_g) = at(0);
+            shapes.column(&Plan { u, w, axis, ground: Some(ground_under(up, over_g)) }, up, s_m, cells.clone(), &mut shaped);
+        }
         for i in cells {
             if made[i] != 0 {
                 continue;
             }
             let (up, over_g) = at(i);
             let y = if by_ground { over_g } else { up };
-            let mut k = 0;
-            if over_g > 0.0 {
+            let mut k = shaped[i];
+            if k == 0 && over_g > 0.0 {
                 k = over.as_mut().map_or(0, |v| v.at(over_g));
             }
             if k == 0 {
@@ -673,7 +1182,8 @@ impl LandmarkPack {
         let sections: u32 = u32::from(self.owns_grid.is_some())
             | (u32::from(self.surface_grid.is_some()) << 1)
             | (u32::from(self.tread_grid.is_some()) << 2)
-            | (u32::from(self.mask_grid.is_some()) << 3);
+            | (u32::from(self.mask_grid.is_some()) << 3)
+            | (u32::from(self.shapes.is_some()) << 4);
 
         for w in [
             MAGIC_LND1,
@@ -699,13 +1209,7 @@ impl LandmarkPack {
             out.extend_from_slice(&wire_step.to_le_bytes());
             out.extend_from_slice(&(vol.bricks.len() as u32).to_le_bytes());
             out.extend_from_slice(&(vol.pool.len() as u32).to_le_bytes());
-            for b in &vol.bricks {
-                out.extend_from_slice(&b.key.to_le_bytes());
-                out.extend_from_slice(&b.occ_lo.to_le_bytes());
-                out.extend_from_slice(&b.occ_hi.to_le_bytes());
-                out.extend_from_slice(&b.attr_ref.to_le_bytes());
-                out.extend_from_slice(&u32::from(b.mip_kind).to_le_bytes());
-            }
+            vol.bricks.write_lnd1_bricks(&vol.pool, &mut out);
             for &w in &vol.pool {
                 out.extend_from_slice(&w.to_le_bytes());
             }
@@ -738,6 +1242,9 @@ impl LandmarkPack {
                 out.extend_from_slice(&k.y_m.to_le_bytes());
                 out.extend_from_slice(&k.slope_w.to_le_bytes());
             }
+        }
+        if let Some(ref shapes) = self.shapes {
+            shapes.encode(&mut out);
         }
         out
     }
@@ -944,7 +1451,32 @@ fn decode_rle_u8_grid(bytes: &[u8], cursor: &mut usize) -> Option<Grid2D<u8>> {
     Some(Grid2D { u0_dm, w0_dm, step_dm, nu, nw, data })
 }
 
+fn skip_rle_grid(bytes: &[u8], cursor: &mut usize, run_bytes: usize) -> Option<()> {
+    let _u0_dm = rd_u32(bytes, cursor)?;
+    let _w0_dm = rd_u32(bytes, cursor)?;
+    let step_dm = rd_u32(bytes, cursor)? as i32;
+    let nu = rd_u32(bytes, cursor)?;
+    let nw = rd_u32(bytes, cursor)?;
+    let runs = rd_u32(bytes, cursor)? as usize;
+    let total = (nu as usize).checked_mul(nw as usize)?;
+    if step_dm <= 0 || total > MAX_GRID_CELLS || runs > total.saturating_add(1) {
+        return None;
+    }
+    let skip = runs.checked_mul(run_bytes)?;
+    let end = cursor.checked_add(skip)?;
+    if end > bytes.len() {
+        return None;
+    }
+    *cursor = end;
+    Some(())
+}
+
 fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
+    decode_lnd1_at_filtered(bytes, cursor, 1)
+}
+
+fn decode_lnd1_at_filtered(bytes: &[u8], cursor: &mut usize, min_step_dm: u16) -> Option<LandmarkPack> {
+    let stub_only = min_step_dm == u16::MAX;
     if rd_u32(bytes, cursor)? != MAGIC_LND1 || rd_u32(bytes, cursor)? != LND1_VERSION {
         return None;
     }
@@ -974,7 +1506,7 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
         *slot = v;
     }
 
-    let mut volumes = Vec::with_capacity(vol_n);
+    let mut volumes = Vec::with_capacity(if stub_only { 0 } else { vol_n });
     for _ in 0..vol_n {
         let raw_step = rd_u32(bytes, cursor)?;
         if raw_step > u32::from(u16::MAX) {
@@ -989,53 +1521,144 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
         }
         let brick_bytes = brick_n.checked_mul(24)?;
         let pool_bytes = pool_n.checked_mul(2)?;
-        if cursor.checked_add(brick_bytes)?.checked_add(pool_bytes)? > bytes.len() {
+        let bricks_start = *cursor;
+        let pool_start = bricks_start.checked_add(brick_bytes)?;
+        let vol_end = pool_start.checked_add(pool_bytes)?;
+        if vol_end > bytes.len() {
             return None;
         }
-        let mut bricks = Vec::with_capacity(brick_n);
+        let mut padded_end = vol_end;
+        while padded_end % 4 != 0 {
+            if padded_end >= bytes.len() {
+                return None;
+            }
+            padded_end += 1;
+        }
+        if stub_only || step_dm < min_step_dm {
+            *cursor = padded_end;
+            continue;
+        }
+        // Pass 1: validate sort order + pool bounds, and compute exact compact bounds & counts with zero heap allocs.
+        let mut scan = bricks_start;
         let mut prev_key: Option<u64> = None;
+        let mut min_b = [i32::MAX; 3];
+        let mut max_b = [i32::MIN; 3];
+        let mut solid_n = 0usize;
+        let mut other_n = 0usize;
         for _ in 0..brick_n {
-            let key = rd_u64(bytes, cursor)?;
+            let key = rd_u64(bytes, &mut scan)?;
             if prev_key.is_some_and(|pk| key <= pk) {
                 return None;
             }
             prev_key = Some(key);
-            let occ_lo = rd_u32(bytes, cursor)?;
-            let occ_hi = rd_u32(bytes, cursor)?;
-            let attr_ref = rd_u32(bytes, cursor)?;
-            let mip_kind = (rd_u32(bytes, cursor)? & 0xFFFF) as u16;
-            let b = LandmarkBrick { key, occ_lo, occ_hi, attr_ref, mip_kind };
-            let need = match b.mode() {
+            let occ_lo = rd_u32(bytes, &mut scan)?;
+            let occ_hi = rd_u32(bytes, &mut scan)?;
+            let attr_ref = rd_u32(bytes, &mut scan)?;
+            let _mip_kind = rd_u32(bytes, &mut scan)?;
+            let mode = attr_ref >> 30;
+            let pool_off = (attr_ref & 0x3FFF_FFFF) as usize;
+            let need = match mode {
                 ATTR_MODE_UNIFORM => 0,
                 ATTR_MODE_PALETTE4 => 12,
                 ATTR_MODE_PALETTE16 => 32,
                 _ => 64,
             };
-            if need > 0 && b.pool_offset().checked_add(need)? > pool_n {
+            if need > 0 && pool_off.checked_add(need)? > pool_n {
                 return None;
             }
-            bricks.push(b);
+            let [bx, by, bz] = unpack_brick_key(key);
+            min_b[0] = min_b[0].min(bx);
+            min_b[1] = min_b[1].min(by);
+            min_b[2] = min_b[2].min(bz);
+            max_b[0] = max_b[0].max(bx);
+            max_b[1] = max_b[1].max(by);
+            max_b[2] = max_b[2].max(bz);
+            if mode == ATTR_MODE_UNIFORM && occ_lo == u32::MAX && occ_hi == u32::MAX {
+                solid_n += 1;
+            } else {
+                other_n += 1;
+            }
         }
+        // Pass 2: decode directly into exact-sized compact SoA (or wide fallback) without double allocation.
+        let fits_compact = brick_n == 0
+            || (pool_n <= (COMPACT_POOL_OFFSET_MASK as usize)
+                && max_b[0].checked_sub(min_b[0]).is_some_and(|d| d < REL_X_MAX)
+                && max_b[1].checked_sub(min_b[1]).is_some_and(|d| d < REL_Y_MAX)
+                && max_b[2].checked_sub(min_b[2]).is_some_and(|d| d < REL_Z_MAX));
+        let bricks = if fits_compact {
+            let origin = if brick_n == 0 { [0, 0, 0] } else { min_b };
+            let mut solid_keys = Vec::with_capacity(solid_n);
+            let mut solid_kinds = Vec::with_capacity(solid_n);
+            let mut keys = Vec::with_capacity(other_n);
+            let mut occ = Vec::with_capacity(other_n);
+            let mut attr = Vec::with_capacity(other_n);
+            for _ in 0..brick_n {
+                let key = rd_u64(bytes, cursor)?;
+                let occ_lo = rd_u32(bytes, cursor)?;
+                let occ_hi = rd_u32(bytes, cursor)?;
+                let attr_ref = rd_u32(bytes, cursor)?;
+                let mip_kind = (rd_u32(bytes, cursor)? & 0xFFFF) as u16;
+                let [bx, by, bz] = unpack_brick_key(key);
+                let rel = pack_rel_key(bx, by, bz, origin)?;
+                let mode = attr_ref >> 30;
+                if mode == ATTR_MODE_UNIFORM && occ_lo == u32::MAX && occ_hi == u32::MAX {
+                    solid_keys.push(rel);
+                    solid_kinds.push(mip_kind);
+                } else {
+                    let packed_attr = if mode == ATTR_MODE_UNIFORM {
+                        u32::from(mip_kind)
+                    } else {
+                        COMPACT_POOL_BIT | ((mode & 3) << 29) | (attr_ref & COMPACT_POOL_OFFSET_MASK)
+                    };
+                    keys.push(rel);
+                    occ.push(u64::from(occ_lo) | (u64::from(occ_hi) << 32));
+                    attr.push(packed_attr);
+                }
+            }
+            BrickStorage::Compact { origin, solid_keys, solid_kinds, keys, occ, attr }
+        } else {
+            let mut wide = Vec::with_capacity(brick_n);
+            for _ in 0..brick_n {
+                let key = rd_u64(bytes, cursor)?;
+                let occ_lo = rd_u32(bytes, cursor)?;
+                let occ_hi = rd_u32(bytes, cursor)?;
+                let attr_ref = rd_u32(bytes, cursor)?;
+                let mip_kind = (rd_u32(bytes, cursor)? & 0xFFFF) as u16;
+                wide.push(LandmarkBrick { key, occ_lo, occ_hi, attr_ref, mip_kind });
+            }
+            BrickStorage::Wide(wide)
+        };
         let mut pool = Vec::with_capacity(pool_n);
         for _ in 0..pool_n {
             let s = bytes.get(*cursor..*cursor + 2)?;
             *cursor += 2;
             pool.push(u16::from_le_bytes([s[0], s[1]]));
         }
-        while *cursor % 4 != 0 {
-            if *cursor >= bytes.len() {
-                return None;
-            }
-            *cursor += 1;
-        }
+        *cursor = padded_end;
         volumes.push(LandmarkVolume { step_dm, over_ground, bricks, pool });
     }
     volumes.sort_by_key(|v| (v.over_ground, v.step_dm));
 
-    let owns_grid = if sections & 1 != 0 { Some(decode_rle_u32_grid(bytes, cursor)?) } else { None };
-    let surface_grid = if sections & 2 != 0 { Some(decode_rle_u16_grid(bytes, cursor)?) } else { None };
-    let tread_grid = if sections & 4 != 0 { Some(decode_rle_i16_grid(bytes, cursor)?) } else { None };
-    let mask_grid = if sections & 8 != 0 { Some(decode_rle_u8_grid(bytes, cursor)?) } else { None };
+    let owns_grid = if sections & 1 != 0 {
+        if stub_only { skip_rle_grid(bytes, cursor, 8)?; None } else { Some(decode_rle_u32_grid(bytes, cursor)?) }
+    } else {
+        None
+    };
+    let surface_grid = if sections & 2 != 0 {
+        if stub_only { skip_rle_grid(bytes, cursor, 4)?; None } else { Some(decode_rle_u16_grid(bytes, cursor)?) }
+    } else {
+        None
+    };
+    let tread_grid = if sections & 4 != 0 {
+        if stub_only { skip_rle_grid(bytes, cursor, 4)?; None } else { Some(decode_rle_i16_grid(bytes, cursor)?) }
+    } else {
+        None
+    };
+    let mask_grid = if sections & 8 != 0 {
+        if stub_only { skip_rle_grid(bytes, cursor, 4)?; None } else { Some(decode_rle_u8_grid(bytes, cursor)?) }
+    } else {
+        None
+    };
 
     let mut decks = Vec::with_capacity(deck_n);
     for _ in 0..deck_n {
@@ -1063,6 +1686,7 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
         }
         decks.push(DeckStrip { layer, layer0_u_max, u0, du, knots });
     }
+    let shapes = if sections & 16 != 0 { Some(LandmarkShapes::decode(bytes, cursor)?) } else { None };
 
     Some(LandmarkPack {
         id,
@@ -1075,6 +1699,8 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
         tread_grid,
         mask_grid,
         decks,
+        shapes,
+        house: None,
     })
 }
 
@@ -1095,12 +1721,25 @@ pub fn encode_bundle(packs: &[LandmarkPack]) -> Vec<u8> {
 
 /// Decodes either a single `LND1` pack or a multi-pack `LNDB` bundle.
 pub fn decode_any(bytes: &[u8]) -> Option<Vec<LandmarkPack>> {
+    decode_any_filtered(bytes, 1)
+}
+
+/// Decodes an `LND1` pack or `LNDB` bundle, keeping only volumes with `step_dm >= min_step_dm`.
+/// Pass `u16::MAX` for metadata-only stubs (keeps `reach`, `night`, `decks`, `shapes`; skips volumes and dense grids).
+pub fn decode_any_filtered(bytes: &[u8], min_step_dm: u16) -> Option<Vec<LandmarkPack>> {
     if bytes.len() < 8 {
         return None;
     }
     let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     match magic {
-        MAGIC_LND1 => Some(vec![LandmarkPack::decode_lnd1(bytes)?]),
+        MAGIC_LND1 => {
+            let mut cursor = 0usize;
+            let pack = decode_lnd1_at_filtered(bytes, &mut cursor, min_step_dm)?;
+            if cursor != bytes.len() {
+                return None;
+            }
+            Some(vec![pack])
+        }
         MAGIC_LNDB => {
             if bytes.len() < 16 {
                 return None;
@@ -1119,7 +1758,12 @@ pub fn decode_any(bytes: &[u8]) -> Option<Vec<LandmarkPack>> {
                 let len = rd_u32(bytes, &mut cursor)? as usize;
                 let end = cursor.checked_add(len)?;
                 let slice = bytes.get(cursor..end)?;
-                out.push(LandmarkPack::decode_lnd1(slice)?);
+                let mut inner = 0usize;
+                let pack = decode_lnd1_at_filtered(slice, &mut inner, min_step_dm)?;
+                if inner != slice.len() {
+                    return None;
+                }
+                out.push(pack);
                 cursor = end;
             }
             if cursor != bytes.len() {
@@ -1136,7 +1780,50 @@ pub fn decode_any(bytes: &[u8]) -> Option<Vec<LandmarkPack>> {
 #[derive(Default)]
 struct Registry {
     packs: HashMap<u32, LandmarkPack>,
+    loaded_min_step: HashMap<u32, u16>,
     faces: Vec<u32>,
+    houses: crate::houses::store::HouseStore,
+}
+
+#[inline]
+fn register_fittings(fittings: Vec<(crate::fittings::FittingKey, crate::fittings::PlacedFitting)>) {
+    for (key, fitting) in fittings {
+        crate::fittings::register_keyed(key, fitting);
+    }
+}
+
+#[inline]
+fn remove_fittings(spans: Vec<(u64, u32)>) {
+    for (fkey, count) in spans {
+        for n in 0..count {
+            crate::fittings::remove_keyed((fkey, n));
+        }
+    }
+}
+
+#[inline]
+fn sync_house_fittings(
+    unloaded: Vec<(u64, u32)>,
+    added: Vec<(crate::fittings::FittingKey, crate::fittings::PlacedFitting)>,
+) {
+    if !unloaded.is_empty() {
+        remove_fittings(unloaded);
+    }
+    if !added.is_empty() {
+        register_fittings(added);
+    }
+}
+
+#[inline]
+fn with_house<R>(id: u32, f: impl FnOnce(&House) -> R) -> Option<R> {
+    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (res, added) = reg.houses.with_house(id, f)?;
+        let unloaded = reg.houses.take_unloaded_fittings();
+        Some((res, unloaded, added))
+    })?;
+    sync_house_fittings(unloaded, new_fittings);
+    Some(res)
 }
 
 thread_local! {
@@ -1146,13 +1833,21 @@ thread_local! {
 /// Loads one `LND1` pack or an `LNDB` bundle into this core's landmark registry.
 /// Returns how many landmark packs were loaded, or `-1` on invalid bytes.
 pub fn load(bytes: &[u8]) -> i32 {
-    let Some(decoded) = decode_any(bytes) else {
+    load_min_step(bytes, 1)
+}
+
+/// Loads one `LND1` pack or an `LNDB` bundle, filtering out volumes finer than `min_step_dm`.
+/// Pass `u16::MAX` to register lightweight metadata stubs (`reach`, `night`, `decks`, `shapes`) without brick memory.
+pub fn load_min_step(bytes: &[u8], min_step_dm: u16) -> i32 {
+    let eff = min_step_dm.max(1);
+    let Some(decoded) = decode_any_filtered(bytes, eff) else {
         return -1;
     };
     let n = decoded.len() as i32;
     REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
         for p in decoded {
+            reg.loaded_min_step.insert(p.id, eff);
             reg.packs.insert(p.id, p);
         }
     });
@@ -1161,40 +1856,221 @@ pub fn load(bytes: &[u8]) -> i32 {
     n
 }
 
+/// Returns the finest `min_step_dm` loaded for `id` (`1` = full, `u16::MAX` = stub only), or `None` if absent.
+pub fn loaded_min_step(id: u32) -> Option<u16> {
+    REGISTRY.with(|r| r.borrow().loaded_min_step.get(&id).copied())
+}
+
+/// Drops heavy voxel volumes and 2D overlay grids from a loaded landmark while preserving its lightweight
+/// metadata stub (`id`, `flags`, `reach`, `night`, `decks`, `shapes`) so hero bounds stay registered and
+/// freed Wasm heap is immediately reused when visiting another landmark (#2509).
+pub fn evict_volumes(id: u32) -> i32 {
+    let evicted = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(p) = reg.packs.get_mut(&id) else {
+            return false;
+        };
+        let had = !p.volumes.is_empty()
+            || p.owns_grid.is_some()
+            || p.surface_grid.is_some()
+            || p.tread_grid.is_some()
+            || p.mask_grid.is_some();
+        p.volumes.clear();
+        p.volumes.shrink_to_fit();
+        p.owns_grid = None;
+        p.surface_grid = None;
+        p.tread_grid = None;
+        p.mask_grid = None;
+        reg.loaded_min_step.insert(id, u16::MAX);
+        had
+    });
+    if evicted {
+        crate::bay::bump_public_gen();
+    }
+    i32::from(evicted)
+}
+
 /// Drops one streamed landmark pack by ID. Returns 1 if removed, 0 if not loaded.
 pub fn drop_pack(id: u32) -> i32 {
-    let dropped = REGISTRY.with(|r| r.borrow_mut().packs.remove(&id).is_some());
+    let dropped = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        reg.loaded_min_step.remove(&id);
+        reg.packs.remove(&id).is_some()
+    });
     if dropped {
         crate::bay::bump_public_gen();
     }
     i32::from(dropped)
 }
 
-/// Clears all loaded landmark packs and face output scratch.
+/// Clears all loaded landmark packs, on-demand house records/cache, and face output scratch.
 pub fn clear() {
-    REGISTRY.with(|r| {
+    let old_fittings = REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
         reg.packs.clear();
+        reg.loaded_min_step.clear();
         reg.faces.clear();
+        reg.houses.clear()
     });
+    if !old_fittings.is_empty() {
+        remove_fittings(old_fittings);
+    }
 }
 
 pub fn count() -> usize {
-    REGISTRY.with(|r| r.borrow().packs.len())
+    REGISTRY.with(|r| {
+        let reg = r.borrow();
+        reg.packs.len() + reg.houses.len()
+    })
+}
+
+pub fn house_count() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.len())
+}
+
+pub fn house_lot_sig() -> u64 {
+    REGISTRY.with(|r| r.borrow().houses.lot_sig())
+}
+
+pub fn set_house_budget(bytes: usize) {
+    let unloaded = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        reg.houses.set_budget(bytes);
+        reg.houses.take_unloaded_fittings()
+    });
+    if !unloaded.is_empty() {
+        remove_fittings(unloaded);
+    }
+}
+
+pub fn house_budget_bytes() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.budget_bytes())
+}
+
+pub fn house_cache_bytes() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.cache_heap_bytes())
+}
+
+pub fn house_records_bytes() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.records_heap_bytes())
+}
+
+pub fn house_built_count() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.built_count())
+}
+
+pub fn house_total_builds() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.total_builds())
+}
+
+pub fn house_build_failures() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.failed_builds())
+}
+
+pub fn ensure_house_fittings(id: u32) {
+    if id < HOUSES {
+        return;
+    }
+    let (unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let added = reg.houses.ensure_fittings(id);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
 }
 
 pub fn heap_bytes() -> usize {
     REGISTRY.with(|r| {
         let reg = r.borrow();
-        reg.packs.values().map(LandmarkPack::heap_bytes).sum::<usize>() + reg.faces.capacity() * 4
+        reg.packs.values().map(LandmarkPack::heap_bytes).sum::<usize>()
+            + reg.faces.capacity() * 4
+            + reg.houses.total_heap_bytes()
     })
 }
 
 pub fn reach(id: u32) -> Option<[f32; 6]> {
+    if id >= HOUSES {
+        return REGISTRY.with(|r| r.borrow().houses.reach(id));
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).map(|p| p.reach))
 }
 
+/// Fetches `reach` for a batch of landmark/house IDs under a single `REGISTRY` borrow.
+pub(crate) fn reaches_into(ids: impl Iterator<Item = u32>, out: &mut Vec<Option<[f32; 6]>>) {
+    out.clear();
+    REGISTRY.with(|r| {
+        let reg = r.borrow();
+        for id in ids {
+            let reach = if id >= HOUSES {
+                reg.houses.reach(id)
+            } else {
+                reg.packs.get(&id).map(|p| p.reach)
+            };
+            out.push(reach);
+        }
+    });
+}
+
+/// Runs `f(&house, uses_general_plan)` once for a whole building under a single `REGISTRY` borrow and SLRU touch.
+/// Non-generic (`dyn FnMut`) so all sector phases share one `HouseStore::with_house` monomorphization.
+pub(crate) fn with_house_sector(id: u32, f: &mut dyn FnMut(&House, bool)) -> bool {
+    let Some((unloaded, new_fittings)) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let general = reg.houses.uses_general_plan(id);
+        let ((), added) = reg.houses.with_house(id, |h| f(h, general))?;
+        let unloaded = reg.houses.take_unloaded_fittings();
+        Some((unloaded, added))
+    }) else {
+        return false;
+    };
+    sync_house_fittings(unloaded, new_fittings);
+    true
+}
+
+/// Computes pane coats for one column of an already-borrowed `House` (matching `landmarks::coats`).
+pub(crate) fn house_coats_for(house: &House, general: bool, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> [u16; 64] {
+    let mut out = [0; 64];
+    if !general || house.glass == 0 {
+        return out;
+    }
+    let mut told = [None; 64];
+    house.coats((u, w), up, s_m, &mut told);
+    for (row, (coat, told)) in out.iter_mut().zip(told).enumerate() {
+        let clear = up + row as f32 * s_m < f32::from(house.glass_from) / crate::houses::Q;
+        *coat = told.map_or(if clear { 0 } else { u16::from(house.glass) }, |(tint, [a, o])| {
+            crate::scratch::coat(if clear { 0 } else { tint }, [a * axis[0] - o * axis[1], a * axis[1] + o * axis[0]])
+        });
+    }
+    out
+}
+
+/// Evaluates whether landmark or house `id` actually stands over column `(u, w)` at cell size `s_m`.
+/// Returns priority `3` (authored landmark or solid house geometry), `2` (house lot interior / fine trim),
+/// `1` (street clearing only), or `0` (outside actual reach / nothing at this column).
+pub(crate) fn column_presence(id: u32, u: f32, w: f32, s_m: f32) -> u8 {
+    if id < HOUSES {
+        return REGISTRY.with(|r| {
+            let reg = r.borrow();
+            let Some(p) = reg.packs.get(&id) else { return 0 };
+            let r = p.reach;
+            if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] { 3 } else { 0 }
+        });
+    }
+    let (tier, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (tier, added) = reg.houses.column_presence(id, u, w, s_m);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (tier, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    tier
+}
+
 pub(crate) fn replacement(id: u32, x: i32, z: i32) -> Option<[i32; 4]> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| {
         let reg = r.borrow();
         let p = reg.packs.get(&id)?;
@@ -1209,6 +2085,9 @@ pub(crate) fn replacement(id: u32, x: i32, z: i32) -> Option<[i32; 4]> {
 }
 
 pub fn night(id: u32) -> Option<[f32; 12]> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| {
         r.borrow()
             .packs
@@ -1217,27 +2096,66 @@ pub fn night(id: u32) -> Option<[f32; 12]> {
     })
 }
 
+/// `LandmarkShapes::lights` of a loaded pack, one at a time. None past the last, and where a landmark has none.
+pub fn light(id: u32, which: usize) -> Option<f32> {
+    if id >= HOUSES {
+        return None;
+    }
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.lights().get(which).copied()))
+}
+
 pub fn owns(id: u32, u: f32, y: f32, w: f32) -> bool {
+    if id >= HOUSES {
+        return false;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).is_some_and(|p| p.owns(u, y, w)))
 }
 
 pub fn owns_world(id: u32, u: f32, up: f32, over_g: f32, w: f32) -> bool {
+    if id >= HOUSES {
+        return over_g >= 0.0 && REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w));
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).is_some_and(|p| p.owns_world(u, up, over_g, w)))
 }
 
 pub fn surface_at(id: u32, u: f32, w: f32) -> Option<Kind> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.surface_at(u, w)))
 }
 
 pub fn surface_at_world(id: u32, u: f32, w: f32, ground_m: f32) -> Option<Kind> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.surface_at_world(u, w, ground_m)))
 }
 
 pub fn tread_at(id: u32, u: f32, w: f32) -> Option<f32> {
+    if id >= HOUSES {
+        if !REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w)) {
+            return None;
+        }
+        return with_house(id, |h| h.dug(u, w)).flatten();
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.tread_at(u, w)))
 }
 
+pub fn apron_cap_at(id: u32, u: f32, w: f32) -> Option<f32> {
+    if id < HOUSES {
+        return None;
+    }
+    if !REGISTRY.with(|r| r.borrow().houses.may_have_apron(id, u, w)) {
+        return None;
+    }
+    with_house(id, |h| h.apron_cap(u, w)).flatten()
+}
+
 pub fn erases_tree(id: u32, u: f32, w: f32) -> bool {
+    if id >= HOUSES {
+        return REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w));
+    }
     REGISTRY.with(|r| {
         r.borrow()
             .packs
@@ -1247,6 +2165,9 @@ pub fn erases_tree(id: u32, u: f32, w: f32) -> bool {
 }
 
 pub fn erases_tree_return(id: u32, u: f32, w: f32) -> bool {
+    if id >= HOUSES {
+        return REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w));
+    }
     REGISTRY.with(|r| {
         r.borrow()
             .packs
@@ -1256,6 +2177,9 @@ pub fn erases_tree_return(id: u32, u: f32, w: f32) -> bool {
 }
 
 pub fn draped_road(id: u32, u: f32, w: f32, ground_m: f32) -> bool {
+    if id >= HOUSES {
+        return false;
+    }
     REGISTRY.with(|r| {
         r.borrow().packs.get(&id).is_some_and(|p| {
             if p.mask_at(u, w) & MASK_DRAPED_ROAD == 0 {
@@ -1267,23 +2191,627 @@ pub fn draped_road(id: u32, u: f32, w: f32, ground_m: f32) -> bool {
 }
 
 pub fn bridge_deck_m(id: u32, u: f32, w: f32, layer: i32) -> Option<f32> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.bridge_deck_m(u, w, layer)))
 }
 
-pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32) -> Kind {
+/// How high the roadway a landmark carries is at a place, over its foot, where its cells are the roadway's own to the
+/// nearest cell: a wheel then rolls on this and not on their steps (`bay::road`), as the page draws it
+/// (`page/march/span.ts`): off the very line those cells were made by, as wide as its strip starts out. None where it has
+/// none, or was baked in cells of its own.
+pub fn deck_top_m(id: u32, u: f32, w: f32) -> Option<f32> {
+    if id >= HOUSES {
+        return None;
+    }
+    REGISTRY.with(|r| {
+        let registry = r.borrow();
+        let pack = registry.packs.get(&id)?;
+        let [top, off] = pack.shapes.as_ref()?.road_at(u, w)?;
+        (off.abs() <= pack.decks.first()?.knots.first()?.half_w).then_some(top)
+    })
+}
+
+/// How high a landmark's upper deck is over its foot at a place, or up to `beside` metres past its edges, and how far
+/// past one that is.
+pub fn deck_beside(id: u32, u: f32, w: f32, beside: f32) -> Option<(f32, f32)> {
+    if id >= HOUSES {
+        return None;
+    }
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.decks.iter().find_map(|d| d.height_beside(u, w, beside))))
+}
+
+/// `LandmarkShapes::line` of a loaded pack: where the middle of its roadway is across it at `u`, and how high.
+pub fn line(id: u32, u: f32) -> Option<[f32; 2]> {
+    if id >= HOUSES {
+        return None;
+    }
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.line(u)))
+}
+
+/// `LandmarkShapes::line_ends` of a loaded pack.
+pub fn line_ends(id: u32) -> Option<[f32; 2]> {
+    if id >= HOUSES {
+        return None;
+    }
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(LandmarkShapes::line_ends))
+}
+
+/// `LandmarkShapes::mark` of a loaded pack: the `i`th line painted on its roadway.
+pub fn mark(id: u32, i: usize) -> Option<[f32; 7]> {
+    if id >= HOUSES {
+        return None;
+    }
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.mark(i)))
+}
+
+/// `LandmarkShapes::lamp` of a loaded pack; of a whole building, the lamps of its rooms, the last number 2 and up to 1 more
+/// for how warm, and 2 more than that for one that is out of an evening.
+pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
+    if id >= HOUSES {
+        let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+            let mut reg = r.borrow_mut();
+            let (res, added) = reg.houses.lamp(id, i);
+            let unloaded = reg.houses.take_unloaded_fittings();
+            (res, unloaded, added)
+        });
+        sync_house_fittings(unloaded, new_fittings);
+        return res;
+    }
+    REGISTRY.with(|r| {
+        let registry = r.borrow();
+        let pack = registry.packs.get(&id)?;
+        pack.shapes.as_ref().and_then(|s| s.lamp(i))
+    })
+}
+
+/// `LandmarkShapes::quartered_within` of a loaded pack: which of its shapes `quarters` has to be asked about within `reach`
+/// metres of (u, w), between the heights `rows` over its foot.
+pub fn quartered_within(id: u32, (u, w): (f32, f32), axis: [f32; 2], reach: f32, rows: [f32; 2], s_m: f32, out: &mut Vec<u16>) {
+    out.clear();
+    if id >= HOUSES {
+        if with_house(id, |house| house.fine_within((u, w), reach, rows, s_m)).unwrap_or(false) {
+            out.push(0);
+        }
+        return;
+    }
+    REGISTRY.with(|r| {
+        let registry = r.borrow();
+        let Some(pack) = registry.packs.get(&id) else { return };
+        if let Some(shapes) = &pack.shapes {
+            shapes.quartered_within(&Plan { u, w, axis, ground: None }, reach, rows, s_m, out);
+        }
+    });
+}
+
+/// `LandmarkShapes::quarters` of a loaded pack: what its shapes make of the quarter cells of a column `s_m` wide, `up` and
+/// `over_g` its lowest cell's lower side over the foot and over the ground, and a bit for each whole cell to take from it.
+/// None where the pack has no shapes there.
+pub fn quarters(id: u32, some: &[u16], (u, w): (f32, f32), axis: [f32; 2], s_m: f32, (up, over_g): (f32, f32), near: &mut Vec<u16>, out: &mut [[Kind; 256]; 16]) -> u64 {
+    if id >= HOUSES {
+        return with_house(id, |house| house.quarters((u, w), axis, up, s_m, near, out)).unwrap_or(0);
+    }
+    REGISTRY.with(|r| {
+        let registry = r.borrow();
+        let Some(pack) = registry.packs.get(&id) else { return 0 };
+        let held = pack.shapes.as_ref().map_or(0..0, |s| s.quarters(some, &Plan { u, w, axis, ground: Some(ground_under(up, over_g)) }, up, s_m, near, out));
+        let (from, to) = (held.start / 4, held.end.div_ceil(4).min(64));
+        if from < to { (u64::MAX >> (64 - (to - from))) << from } else { 0 }
+    })
+}
+
+/// Stands whole buildings in the world in the place of those it had, keeping records resident without building them
+/// until queried. Answers where each one's frame is: its id, the cell its corner is in, its foot, and how its front
+/// is turned, millionths of a radian.
+pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
+    raise_with_fitted(sites, None)
+}
+
+/// The optional house is already built for the unique matching site in this slice (`HSU1`), along with its shop uses
+/// so eviction and rebuild remain identical.
+pub(crate) fn raise_with_fitted(
+    sites: &[crate::houses::Site],
+    fitted: Option<(usize, [crate::houses::ShopUse; 3], crate::houses::House)>,
+) -> Vec<(u32, [i32; 2], i32, i32)> {
+    let (stood, old_fittings, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        reg.packs.retain(|id, _| *id < HOUSES);
+        reg.houses.raise(sites, fitted)
+    });
+    if !old_fittings.is_empty() {
+        remove_fittings(old_fittings);
+    }
+    if !new_fittings.is_empty() {
+        register_fittings(new_fittings);
+    }
+    stood
+}
+
+/// Installs validated raw house bytes directly without decoding `Site`s or allocating per-house metadata (#2580).
+pub(crate) fn raise_raw(
+    raw: crate::houses::store::RawHouses,
+    fitted: Option<(usize, [crate::houses::ShopUse; 3], crate::houses::House)>,
+) {
+    let (old_fittings, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        reg.packs.retain(|id, _| *id < HOUSES);
+        reg.houses.raise_raw(raw, fitted)
+    });
+    if !old_fittings.is_empty() {
+        remove_fittings(old_fittings);
+    }
+    if !new_fittings.is_empty() {
+        register_fittings(new_fittings);
+    }
+}
+
+/// Foot and turn of whole building `id` directly from its raw record, matching `bay::stand`.
+pub(crate) fn house_stand(id: u32) -> Option<[f64; 4]> {
+    REGISTRY.with_borrow(|reg| reg.houses.stand(id))
+}
+
+/// `id` of the `pos`th whole building in ascending key placement order.
+pub(crate) fn house_ordered_id(pos: usize) -> Option<u32> {
+    REGISTRY.with_borrow(|reg| reg.houses.ordered_id(pos))
+}
+
+/// `(id, foot)` of the `pos`th whole building in ascending key placement order.
+pub(crate) fn house_ordered_id_and_foot(pos: usize) -> Option<(u32, i32)> {
+    REGISTRY.with_borrow(|reg| reg.houses.ordered_id_and_foot(pos))
+}
+
+/// Visits `(order_pos, fast_world_aabb)` for all houses in placement order under a single `REGISTRY` borrow.
+pub(crate) fn for_each_house_fast_aabb_in_order(f: impl FnMut(usize, [i32; 4])) {
+    REGISTRY.with_borrow(|reg| reg.houses.for_each_fast_world_aabb_in_order(f));
+}
+
+/// Exact `(sort, at, along, low, high)` hero geometry of the `pos`th house in placement order.
+#[cfg(test)]
+pub(crate) fn house_exact_hero_by_order(pos: usize) -> Option<(u32, [i32; 3], [f32; 2], [i32; 2], [i32; 2])> {
+    REGISTRY.with_borrow(|reg| reg.houses.exact_hero_by_order(pos))
+}
+
+/// Exact hero geometry of the `pos`th house ONLY if it overlaps `[x0..=x1] × [z0..=z1]` (cache-first, single borrow).
+pub(crate) fn house_hero_in_box_by_order(
+    pos: usize,
+    x0: i32,
+    z0: i32,
+    x1: i32,
+    z1: i32,
+) -> Option<(u32, [i32; 3], [f32; 2], [i32; 2], [i32; 2])> {
+    REGISTRY.with_borrow(|reg| reg.houses.hero_in_box_by_order(pos, x0, z0, x1, z1))
+}
+
+/// Decodes a `Site` on demand for `id` (tests verifying on-demand parity with full decoding).
+#[cfg(test)]
+pub(crate) fn decode_house_site(id: u32) -> Option<crate::houses::Site> {
+    REGISTRY.with_borrow(|reg| reg.houses.decode_site(id))
+}
+
+/// Whether a whole building stands in the world instead of the surveyed outline of these bounds (`houses::record::key`).
+pub(crate) fn built_over(key: u64) -> bool {
+    REGISTRY.with(|r| r.borrow().houses.built_over(key))
+}
+
+/// Survey identity and the sides, independent of furniture and shop use.
+pub(crate) fn survey_lot(id: u32) -> Option<(u64, Vec<crate::houses::record::LotLine>)> {
+    REGISTRY.with_borrow(|reg| reg.houses.survey_lot(id))
+}
+
+/// Match hero placement on both tile load and refresh. IDs preserve file order among sibling wings.
+pub(crate) fn lot_lines() -> Vec<Vec<crate::houses::record::LotLine>> {
+    REGISTRY.with_borrow(|reg| reg.houses.lot_lines())
+}
+
+/// Lot lines for specific house IDs (already in hero placement order), without building any house.
+pub(crate) fn lot_lines_for_ids(ids: &[u32]) -> Vec<Vec<crate::houses::record::LotLine>> {
+    REGISTRY.with_borrow(|reg| reg.houses.lot_lines_for_ids(ids))
+}
+
+/// Streams lot lines for coarse-tile candidates where `want(aabb)` is true, reusing one buffer under one borrow.
+pub(crate) fn for_each_house_lot_lines_filtered(
+    candidates: &[(u32, [i32; 4])],
+    want: impl FnMut([i32; 4]) -> bool,
+    visit: impl FnMut(&[crate::houses::record::LotLine]),
+) {
+    REGISTRY.with_borrow(|reg| reg.houses.for_each_lot_lines_filtered(candidates, want, visit));
+}
+
+/// Streams outer wall and pitched roof planes for `ids` directly from raw house records without building any house (#2580).
+pub(crate) fn for_each_house_far_walls(
+    ids: &[u32],
+    field_corner: [i32; 2],
+    min_len: f32,
+    emit: impl FnMut(crate::houses::FarWall),
+) {
+    REGISTRY.with_borrow(|reg| reg.houses.for_each_far_walls(ids, field_corner, min_len, emit));
+}
+
+/// Whether a landmark's or whole building's panes are coated at all.
+pub fn is_coated(id: u32) -> bool {
+    if id < HOUSES {
+        return REGISTRY.with(|r| r.borrow().packs.get(&id).is_some_and(|p| p.flags & FLAG_COATED_GLASS != 0));
+    }
+    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (res, added) = reg.houses.is_coated(id);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (res, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    res
+}
+
+/// For a coated authored landmark (`FLAG_COATED_GLASS`), computes `(cy, room_kind, coat)` for each row in `rows`
+/// whose cell in `hero_made` is coloured glass (`GLASS` with palette colour `1..=241`).
+pub fn coat_landmark_column(
+    id: u32,
+    (u, w): (f32, f32),
+    axis: [f32; 2],
+    s_m: f32,
+    (up0, over_g0): (f32, f32),
+    rows: std::ops::Range<usize>,
+    hero_made: &[Kind; 64],
+    out: &mut Vec<(usize, Kind, u16)>,
+) {
+    out.clear();
+    if id >= HOUSES {
+        return;
+    }
+    if !rows.clone().any(|cy| {
+        let k = hero_made[cy];
+        crate::kinds::material(k) == crate::kinds::GLASS && (1..242).contains(&(k >> 8))
+    }) {
+        return;
+    }
+    REGISTRY.with(|r| {
+        let reg = r.borrow();
+        let Some(pack) = reg.packs.get(&id) else {
+            return;
+        };
+        if pack.flags & FLAG_COATED_GLASS == 0 {
+            return;
+        }
+        let step_dm = ((s_m * 10.0).round() as u16).max(1);
+        let by_ground = pack.flags & FLAG_OVER_GROUND_Y != 0;
+        let vol = pack
+            .volume_for_step_mode(step_dm, by_ground)
+            .or_else(|| pack.volume_for_step(step_dm));
+        let inv = vol.map_or(1.0, |v| 10.0 / f32::from(v.step_dm.max(1)));
+        let vu = (u * inv).floor() as i32;
+        let vw = (w * inv).floor() as i32;
+        let mut cached_vy = i32::MIN;
+        let mut cached_world_n = [0.0f32; 2];
+        for cy in rows {
+            let k = hero_made[cy];
+            if crate::kinds::material(k) != crate::kinds::GLASS {
+                continue;
+            }
+            let tint = (k >> 8) as u8;
+            if !(1..242).contains(&tint) {
+                continue;
+            }
+            let y_up = up0 + (cy as f32 + 0.5) * s_m;
+            let y_sample = if by_ground { over_g0 + (cy as f32 + 0.5) * s_m } else { y_up };
+            let world_n = if let Some(v) = vol {
+                let vy = (y_sample * inv).floor() as i32;
+                if vy != cached_vy {
+                    cached_vy = vy;
+                    let [nu, nw] = v.wall_normal(vu, vy, vw);
+                    cached_world_n = [nu * axis[0] - nw * axis[1], nu * axis[1] + nw * axis[0]];
+                }
+                cached_world_n
+            } else {
+                [0.0, 0.0]
+            };
+            let coat = if world_n[0] * world_n[0] + world_n[1] * world_n[1] > 1e-6 {
+                crate::scratch::coat(tint, world_n)
+            } else {
+                u16::from(tint)
+            };
+            let room_ci = pack.coated_room_ci(u, y_up, w);
+            let new_k = (k & 0xff) | (u16::from(room_ci) << 8);
+            out.push((cy, new_k, coat));
+        }
+    });
+}
+
+/// The coat (`scratch::coat`) of the panes in each row of a column of cells, `s_m` wide and `up` metres over the foot at its
+/// lowest side. The clear glass of a shop or a lobby has no tint, and is told its wall alone. `axis` is which way `u` runs in the world.
+pub fn coats(id: u32, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> [u16; 64] {
+    let mut out = [0; 64];
+    if id < HOUSES {
+        REGISTRY.with(|r| {
+            let reg = r.borrow();
+            let Some(pack) = reg.packs.get(&id) else { return };
+            if pack.flags & FLAG_COATED_GLASS == 0 {
+                return;
+            }
+            let step_dm = ((s_m * 10.0).round() as u16).max(1);
+            let Some(vol) = pack.volume_for_step(step_dm) else { return };
+            let inv = 10.0 / f32::from(vol.step_dm.max(1));
+            let vu = (u * inv).floor() as i32;
+            let vw = (w * inv).floor() as i32;
+            let mut cached_vy = i32::MIN;
+            let mut cached_world_n = [0.0f32; 2];
+            for (row, slot) in out.iter_mut().enumerate() {
+                let y = up + (row as f32 + 0.5) * s_m;
+                let vy = (y * inv).floor() as i32;
+                let k = vol.sample_voxel(vu, vy, vw);
+                if crate::kinds::material(k) != crate::kinds::GLASS {
+                    continue;
+                }
+                let tint = (k >> 8) as u8;
+                if !(1..242).contains(&tint) {
+                    continue;
+                }
+                if vy != cached_vy {
+                    cached_vy = vy;
+                    let [nu, nw] = vol.wall_normal(vu, vy, vw);
+                    cached_world_n = [nu * axis[0] - nw * axis[1], nu * axis[1] + nw * axis[0]];
+                }
+                *slot = if cached_world_n[0] * cached_world_n[0] + cached_world_n[1] * cached_world_n[1] > 1e-6 {
+                    crate::scratch::coat(tint, cached_world_n)
+                } else {
+                    u16::from(tint)
+                };
+            }
+        });
+        return out;
+    }
+    if !REGISTRY.with(|r| r.borrow().houses.uses_general_plan(id)) {
+        return out;
+    }
+    with_house(id, |house| {
+        if house.glass == 0 {
+            return;
+        }
+        let mut told = [None; 64];
+        house.coats((u, w), up, s_m, &mut told);
+        for (row, (coat, told)) in out.iter_mut().zip(told).enumerate() {
+            let clear = up + row as f32 * s_m < f32::from(house.glass_from) / crate::houses::Q;
+            *coat = told.map_or(if clear { 0 } else { u16::from(house.glass) }, |(tint, [a, o])| {
+                crate::scratch::coat(if clear { 0 } else { tint }, [a * axis[0] - o * axis[1], a * axis[1] + o * axis[0]])
+            });
+        }
+    });
+    out
+}
+
+/// Its garage doors, by their sills, in the house's final frame, wing flips and all. May build the house on demand.
+pub(crate) fn garage_sills(id: u32, mut tell: impl FnMut([f32; 2], crate::houses::GarageSill)) {
+    if id < HOUSES {
+        return;
+    }
+    let (told, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (told, added) = reg.houses.garage_sills(id);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (told, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    if let Some((origin, sills)) = told {
+        for sill in sills {
+            tell(origin, sill);
+        }
+    }
+}
+
+/// How wide and deep a whole building's lot is, cells (answered from the record without building).
+pub fn house_lot(id: u32) -> Option<[f64; 2]> {
+    REGISTRY.with(|r| r.borrow().houses.lot(id))
+}
+
+/// Whether a whole building's street floor is let to the shops the city's directory has there (`House::let_out`),
+/// answered from the record without building.
+pub fn house_let_out(id: u32) -> bool {
+    REGISTRY.with(|r| r.borrow().houses.let_out(id))
+}
+
+/// The `k`th shop front of a whole building, all metres in the landmark's own frame: the middle of it in plan, which way it
+/// looks, how wide it is, its floor over the foot, and where the board with its name hangs (NaN: it has none). May build the
+/// house on demand.
+pub fn house_front(id: u32, k: usize) -> Option<[f32; 9]> {
+    if id < HOUSES {
+        return None;
+    }
+    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (res, added) = reg.houses.house_front(id, k);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (res, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    res
+}
+
+/// Whether the place is pavement now that a whole building stands on its own lot, and not where the survey had it.
+pub fn paves(id: u32, u: f32, w: f32) -> bool {
+    if id < HOUSES {
+        return false;
+    }
+    let (paved, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (paved, added) = reg.houses.paves(id, u, w);
+        (paved, reg.houses.take_unloaded_fittings(), added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    paved
+}
+
+/// Tells each face of a whole building's walls: from and to in plan, which way it faces and its heights, all metres in the
+/// landmark's own frame, whether it looks into a room, and the paint of the house's boards (`House::boards`).
+/// Releases the `REGISTRY` borrow before invoking `tell` so callbacks may call `landmarks::reach` etc.
+pub fn house_faces(id: u32, mut tell: impl FnMut([f32; 2], [f32; 2], [f32; 2], [f32; 2], bool, u8)) {
+    const M: f32 = 1.0 / crate::houses::Q;
+    let Some(faces) = with_house(id, |house| {
+        let [u, w] = house.origin;
+        house
+            .faces
+            .iter()
+            .map(|f| ([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors, house.boards))
+            .collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    for (from, to, n, y, indoors, boards) in faces {
+        tell(from, to, n, y, indoors, boards);
+    }
+}
+
+/// `House::light_built` of a whole building: 0 for every other landmark.
+pub fn light_built(id: u32, at: (f32, f32), up: f32) -> Kind {
+    if id < HOUSES {
+        return 0;
+    }
+    with_house(id, |h| h.light_built(at, up)).unwrap_or(0)
+}
+
+/// `House::grids` of a whole building, each with the paint of the house's boards (`House::boards`).
+/// Releases the `REGISTRY` borrow before invoking `tell` so callbacks may call `landmarks::*`.
+pub fn house_grids(id: u32, mut tell: impl FnMut(crate::houses::Lattice, u8)) {
+    let Some((grids, boards)) = with_house(id, |house| (house.grids().collect::<Vec<_>>(), house.boards)) else {
+        return;
+    };
+    for grid in grids {
+        tell(grid, boards);
+    }
+}
+
+pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
+    if id >= HOUSES {
+        let pad = s_m + 0.1;
+        let inside = REGISTRY.with(|r| {
+            r.borrow().houses.reach(id).is_some_and(|b| {
+                u >= b[0] - pad
+                    && u <= b[3] + pad
+                    && up >= b[1] - pad
+                    && up <= b[4] + pad
+                    && w >= b[2] - pad
+                    && w <= b[5] + pad
+            })
+        });
+        if !inside {
+            return 0;
+        }
+        return with_house(id, |h| h.kind_at((u, w), up, s_m)).unwrap_or(0);
+    }
     REGISTRY.with(|r| {
         r.borrow()
             .packs
             .get(&id)
-            .map_or(0, |p| p.kind_at_world(u, up, over_g, w, s_m))
+            .map_or(0, |p| p.kind_at_world(u, up, over_g, w, s_m, axis))
+    })
+}
+
+/// Non-building `kind_at_world` for distant (> 20 m) sky-cover and acoustic rays: uses built house geometry
+/// when cached, or falls back to the raw lot footprint & roof envelope without triggering `House::build` (#2855).
+pub fn kind_at_world_no_build(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
+    if id >= HOUSES {
+        return REGISTRY.with(|r| r.borrow().houses.kind_at_no_build(id, u, up, w, s_m));
+    }
+    REGISTRY.with(|r| {
+        r.borrow()
+            .packs
+            .get(&id)
+            .map_or(0, |p| p.kind_at_world(u, up, over_g, w, s_m, axis))
     })
 }
 
 /// `LandmarkPack::column_at_world` of a loaded pack. A sector on the Bay Bridge took 23 ms with each of its 262,144 cells
 /// looking up the pack and searching its bricks, where one beside the bridge took 2: at 90 mph the road ahead never came,
 /// and every coarser box waited behind it (#1972).
-pub fn column_at_world(id: u32, layers: &mut [Layers; 2], (u, w): (f32, f32), s_m: f32, at: impl Fn(usize) -> (f32, f32), cells: std::ops::Range<usize>, made: &mut [Kind; 64]) -> u64 {
-    REGISTRY.with(|r| r.borrow().packs.get(&id).map_or(0, |p| p.column_at_world(layers, u, w, s_m, at, cells, made)))
+pub fn column_at_world(id: u32, layers: &mut [Layers; 2], place: (f32, f32), axis: [f32; 2], s_m: f32, at: impl Fn(usize) -> (f32, f32), cells: std::ops::Range<usize>, made: &mut [Kind; 64]) -> u64 {
+    // Evaluate `at` outside the `REGISTRY` borrow so callbacks can never panic on re-entrant reads.
+    let mut ats = [(0.0f32, 0.0f32); 64];
+    ats[0] = at(0);
+    for i in cells.clone() {
+        if i < ats.len() {
+            ats[i] = at(i);
+        }
+    }
+    if id >= HOUSES {
+        return with_house(id, |house| {
+            let (u, w) = place;
+            let mut own = [0; 64];
+            house.column((u, w), ats[0].0, s_m, cells.clone(), &mut own);
+            let in_lot = house.in_lot(u, w);
+            let mut owned = 0u64;
+            for i in cells {
+                if made[i] == 0 {
+                    made[i] = own[i];
+                    let (_, over_g) = ats[i];
+                    owned |= u64::from(own[i] == 0 && over_g >= 0.0 && in_lot) << i;
+                }
+            }
+            owned
+        })
+        .unwrap_or(0);
+    }
+    REGISTRY.with(|r| r.borrow().packs.get(&id).map_or(0, |p| p.column_at_world(layers, place, axis, s_m, |i| ats[i], cells, made)))
+}
+
+/// What ground a landmark lays is made of where it does not say, as the world has it (`bay::query`).
+pub const LAID: Kind = crate::kinds::kind(crate::kinds::CONCRETE, crate::kinds::colour(2, 7));
+
+/// The cells of a whole building's block for `faces`: a wall in one colour however its bricks have worn, and glass by its coat.
+#[cfg(feature = "offline-tools")]
+fn house_cells(house: &House, s: f32, from: [i32; 3], [gu, gy, gw]: [usize; 3], grid: &mut [Kind]) {
+    let mut column = [0; 64];
+    let mut coats = [None; 64];
+    let glass_from = f32::from(house.glass_from) / crate::houses::Q;
+    for iw in 0..gw {
+        let w = (from[2] + iw as i32 - 1) as f32 * s + s * 0.5;
+        for iu in 0..gu {
+            let u = (from[0] + iu as i32 - 1) as f32 * s + s * 0.5;
+            for low in (0..gy).step_by(64) {
+                let rows = (gy - low).min(64);
+                column.fill(0);
+                let mid = (from[1] + low as i32 - 1) as f32 * s + s * 0.5;
+                house.column((u, w), mid, s, 0..rows, &mut column);
+                let has_glass = column[..rows].iter().any(|&k| crate::kinds::material(k) == crate::kinds::GLASS);
+                if has_glass && house.glass != 0 {
+                    coats.fill(None);
+                    house.coats((u, w), mid - s * 0.5, s, &mut coats);
+                }
+                for (iy, &raw) in column[..rows].iter().enumerate() {
+                    if raw == 0 {
+                        continue;
+                    }
+                    let mut k = raw;
+                    if crate::kinds::material(k) == crate::kinds::GLASS {
+                        let y = mid + iy as f32 * s;
+                        let ci = (k >> 8) as u8;
+                        if y < glass_from {
+                            k = if matches!(ci, 251 | 254 | 255) {
+                                crate::kinds::kind(crate::kinds::GLASS, 0) | crate::kinds::CHARGED
+                            } else {
+                                crate::kinds::kind(crate::kinds::GLASS, 0) | crate::kinds::POLISHED
+                            };
+                        } else if house.glass != 0 {
+                            let coat = coats[iy].map_or(house.glass, |(c, _)| c);
+                            k = if house.board != 0 && house.board != house.glass && coat == house.board {
+                                crate::kinds::kind(crate::kinds::GLASS, house.board) | crate::kinds::POLISHED
+                            } else {
+                                crate::kinds::kind(crate::kinds::GLASS, coat)
+                            };
+                        } else {
+                            k = crate::kinds::kind(crate::kinds::GLASS, if ci < 242 { ci } else { 0 });
+                        }
+                    } else if !house.skins.is_empty() {
+                        for skin in &house.skins {
+                            if skin.to.contains(&k) {
+                                k = skin.of;
+                                break;
+                            }
+                        }
+                    }
+                    grid[((low + iy) * gw + iw) * gu + iu] = k;
+                }
+            }
+        }
+    }
 }
 
 /// Emits outside voxel faces for a block of a loaded landmark pack (for far-bake & audit tools).
@@ -1296,12 +2824,42 @@ pub fn faces(id: u32, step: i32, from: [i32; 3], size: [i32; 3]) -> usize {
     let s = step as f32 * 0.1;
     let (gu, gy, gw) = (nu + 2, ny + 2, nw + 2);
     let mut grid = vec![0u16; gu * gy * gw];
-    let has_pack = REGISTRY.with(|r| {
+    let has_pack = if id >= HOUSES {
+        with_house(id, |house| house_cells(house, s, from, [gu, gy, gw], &mut grid)).is_some()
+    } else { REGISTRY.with(|r| {
         let reg = r.borrow();
         let Some(pack) = reg.packs.get(&id) else {
             return false;
         };
         let step_dm = step.clamp(1, u16::MAX as i32) as u16;
+        if let Some(shapes) = &pack.shapes {
+            // (What stands on the ground is the world's cells' alone: the far model does not know the ground. Of a deck a
+            // landmark lays itself, and of what grows on it, it knows no more than it is told here.)
+            let mut column = [0; 64];
+            let grown = pack.volume_for_step_mode(step_dm, false);
+            for iw in 0..gw {
+                let w = (from[2] + iw as i32 - 1) as f32 * s + s * 0.5;
+                for iu in 0..gu {
+                    let u = (from[0] + iu as i32 - 1) as f32 * s + s * 0.5;
+                    let laid = pack.tread_at(u, w).map(|top| (top, pack.surface_at(u, w).unwrap_or(LAID)));
+                    let plan = Plan { u, w, axis: [1.0, 0.0], ground: None };
+                    for low in (0..gy).step_by(64) {
+                        column.fill(0);
+                        let mid = (from[1] + low as i32 - 1) as f32 * s + s * 0.5;
+                        shapes.column(&plan, mid, s, 0..(gy - low).min(64), &mut column);
+                        for (iy, &k) in column.iter().enumerate().take(gy - low) {
+                            let y = mid + iy as f32 * s;
+                            grid[((low + iy) * gw + iw) * gu + iu] = match laid {
+                                _ if k != 0 => k,
+                                Some((top, paving)) if y < top => paving,
+                                _ => grown.map_or(0, |v| v.sample_metres(u, y, w)),
+                            };
+                        }
+                    }
+                }
+            }
+            return true;
+        }
         let Some(vol) = pack.volume_for_step(step_dm) else {
             return false;
         };
@@ -1317,7 +2875,7 @@ pub fn faces(id: u32, step: i32, from: [i32; 3], size: [i32; 3]) -> usize {
             }
         }
         true
-    });
+    }) };
     if !has_pack {
         return 0;
     }
@@ -1401,10 +2959,53 @@ pub fn faces_at() -> *const u32 {
     REGISTRY.with(|r| r.borrow().faces.as_ptr())
 }
 
+/// A bridge told by its shapes, for the tests: 90 m long and 20 m wide, its roadway 5 m over its foot in the middle, up 3 in
+/// 100 along it and 1 in 100 across, with a line painted down its middle and, every 8 m, a painted line and a joint across.
+#[cfg(test)]
+pub(crate) fn a_bridge(id: u32) -> LandmarkPack {
+    use crate::kinds::{ASPHALT, CONCRETE, OWN, PLASTER, WHITE, grey, kind};
+    use crate::landmark_shapes::{BOX, Frame, Guide, GuideKnot, OVER_GUIDE, Shape, THIN, TOP};
+    let across = |kind: Kind, at: [f32; 2], half: [f32; 2], count: u32| Shape {
+        kind, form: BOX, frame: 0, flags: THIN | TOP, cells: [1, 16], count, every: if count > 1 { 8.0 } else { 0.0 },
+        at: [at[0], -0.3, at[1]], p: [half[0], half[1], half[0], half[1], 0.3, 0.0, 0.0, 0.0],
+    };
+    let knots = |y: f32| GuideKnot { y, fall: 0.01, ..GuideKnot::default() };
+    let line = Guide { u0: -45.0, du: 45.0, knots: [3.65, 5.0, 6.35].map(knots).to_vec() };
+    let shapes = vec![
+        across(kind(ASPHALT, OWN), [0.0, 0.0], [45.0, 10.0], 1),
+        across(kind(PLASTER, WHITE), [0.0, 0.0], [45.0, 0.1], 1),
+        across(kind(PLASTER, WHITE), [-40.0, 0.0], [0.15, 10.0], 11),
+        across(kind(CONCRETE, grey(10)), [-36.0, 0.0], [0.2, 10.0], 10),
+    ];
+    LandmarkPack {
+        id, flags: 0, reach: [-45.0, 0.0, -20.0, 45.0, 20.0, 20.0], night: [0.0; 12], volumes: vec![],
+        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None,
+        decks: vec![DeckStrip {
+            layer: 1, layer0_u_max: f32::NEG_INFINITY, u0: -45.0, du: 45.0,
+            knots: [3.65, 5.0, 6.35].map(|y_m| DeckKnot { center_w: 0.0, half_w: 10.0, y_m, slope_w: 0.01 }).to_vec(),
+        }],
+        shapes: LandmarkShapes::new(vec![line], vec![Frame { height: OVER_GUIDE, follows: true, ..Frame::FOOT }], shapes),
+        house: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::landmark_shapes::{Guide, GuideKnot};
     use crate::kinds::{BRICK, CONCRETE, GLASS, WATER, kind, grey};
+
+    #[test]
+    fn bricks_bake_to_the_same_bytes_in_whatever_order_they_come() {
+        let brick = |i: i32| ([i % 3, i / 3, 7 - i], std::array::from_fn(|c| if c % 5 == 0 { 0 } else { kind(BRICK, (c as i32 % (2 + i)) as u8) }));
+        let bytes = |order: &[i32]| LandmarkVolume::from_bricks(4, order.iter().map(|&i| brick(i)));
+        let (a, b) = (bytes(&[0, 1, 2, 3, 4, 5]), bytes(&[4, 0, 5, 2, 1, 3]));
+        assert_eq!((&a.bricks, &a.pool), (&b.bricks, &b.pool));
+        if let BrickStorage::Compact { solid_keys, keys, .. } = &a.bricks {
+            assert!(solid_keys.windows(2).all(|p| p[0] < p[1]));
+            assert!(keys.windows(2).all(|p| p[0] < p[1]));
+        }
+    }
 
     #[test]
     fn lnd1_and_lndb_roundtrip_with_overlays() {
@@ -1417,6 +3018,7 @@ mod tests {
             flags: FLAG_HAS_NIGHT,
             reach: [-10.0, 0.0, -10.0, 10.0, 40.0, 10.0],
             night: [1.0; 12],
+            house: None,
             volumes: vec![vol],
             owns_grid: Some(Grid2D {
                 u0_dm: -100,
@@ -1475,6 +3077,11 @@ mod tests {
                     ],
                 },
             ],
+            // A pole beside the bricks, and the line of the deck a wheel meets.
+            shapes: LandmarkShapes::new(vec![Guide { u0: -100.0, du: 100.0, knots: vec![GuideKnot { y: 30.0, fall: -0.03, ..GuideKnot::default() }, GuideKnot { centre: 4.0, y: 40.0, ..GuideKnot::default() }] }], vec![crate::landmark_shapes::Frame::FOOT], vec![crate::landmark_shapes::Shape {
+                kind: kind(CONCRETE, 0), form: crate::landmark_shapes::BOX, frame: 0, flags: crate::landmark_shapes::THIN, cells: [1, 16], count: 1, every: 0.0,
+                at: [5.0, 0.0, 5.0], p: [0.1, 0.1, 0.1, 0.1, 9.0, 0.0, 0.0, 0.0],
+            }]),
         };
 
         let wire = encode_bundle(&[pack]);
@@ -1495,9 +3102,12 @@ mod tests {
         assert_eq!(bridge_deck_m(42, -60.0, 1.0, 0), Some(34.0 + (-0.018) * (-0.6)));
         assert_eq!(bridge_deck_m(42, -20.0, 3.0, 0), None);
         assert_eq!(bridge_deck_m(42, 50.0, 0.0, 3), Some(50.0));
-        assert_eq!(kind_at_world(42, 0.2, 0.2, 0.2, 0.2, 0.4), kind(BRICK, grey(4)));
-        assert_eq!(kind_at_world(42, 0.6, 0.2, 0.2, 0.2, 0.4), kind(GLASS, grey(2)));
-        let _ = kind(CONCRETE, 0);
+        assert_eq!(kind_at_world(42, 0.2, 0.2, 0.2, 0.2, 0.4, [1.0, 0.0]), kind(BRICK, grey(4)));
+        assert_eq!(kind_at_world(42, 0.6, 0.2, 0.2, 0.2, 0.4, [1.0, 0.0]), kind(GLASS, grey(2)));
+        for s in [0.1, 0.4, 1.6] {
+            assert_eq!(kind_at_world(42, 5.0, 4.0, 4.0, 5.0, s, [1.0, 0.0]), kind(CONCRETE, 0), "the pole in cells of {s} m");
+        }
+        assert_eq!([deck_top_m(42, -50.0, 2.0), deck_top_m(42, -50.0, 20.0), deck_top_m(42, 1.0, 4.0)], [Some(35.0), None, None], "on it, beside it and past its end");
         clear();
     }
 
@@ -1513,12 +3123,12 @@ mod tests {
                 cells[0] = kind(BRICK, step as u8);
                 LandmarkVolume::from_bricks(step, [([0; 3], cells)])
             }).into(),
-            owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+            owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None, house: None,
         };
         let decoded = LandmarkPack::decode_lnd1(&pack.encode_lnd1()).unwrap();
         for step in [1, 2, 4, 8, REALM_MOST] {
             let s = step as f32 / 10.;
-            assert_eq!(decoded.kind_at_world(s/2., s/2., 1., s/2., s), kind(BRICK, step as u8));
+            assert_eq!(decoded.kind_at_world(s/2., s/2., 1., s/2., s, [1.0, 0.0]), kind(BRICK, step as u8));
         }
     }
 
@@ -1543,7 +3153,7 @@ mod tests {
                     data: vec![owns(OWNS_NONE, 0, 0), owns(OWNS_ALL, 0, 0), owns(OWNS_ABOVE, 6, 0), owns(OWNS_OUTSIDE_GAP, 2, 12)],
                 }),
                 surface_grid: None, tread_grid: None, mask_grid: None,
-                decks: vec![DeckStrip { layer: -1, layer0_u_max: 0., u0: -1., du: 4., knots: vec![DeckKnot { center_w: 0.5, half_w: 1., y_m: 3.1, slope_w: 0.1 }; 2] }],
+                decks: vec![DeckStrip { layer: -1, layer0_u_max: 0., u0: -1., du: 4., knots: vec![DeckKnot { center_w: 0.5, half_w: 1., y_m: 3.1, slope_w: 0.1 }; 2] }], shapes: None, house: None,
             };
             for size in [1, 2, 4, 8, 16] {
                 let (s_m, mut layers, mut solid) = (size as f32 * 0.1, Default::default(), 0);
@@ -1551,10 +3161,10 @@ mod tests {
                     let (u, w, g) = (cu as f32 * 0.1 + 0.05, cw as f32 * 0.1 + 0.05, (cu + cw) % 5);
                     let at = |i: usize| ((i as i32 * size - 12) as f32 * 0.1 + s_m / 2., (i as i32 * size - 12 - g) as f32 * 0.1 + s_m / 2.);
                     let mut made = [0; 64];
-                    let owned = pack.column_at_world(&mut layers, u, w, s_m, at, 0..64, &mut made);
+                    let owned = pack.column_at_world(&mut layers, (u, w), [1.0, 0.0], s_m, at, 0..64, &mut made);
                     for (i, &k) in made.iter().enumerate() {
                         let (up, over_g) = at(i);
-                        assert_eq!(k, pack.kind_at_world(u, up, over_g, w, s_m), "{flags} {size} {u} {w} {i}");
+                        assert_eq!(k, pack.kind_at_world(u, up, over_g, w, s_m, [1.0, 0.0]), "{flags} {size} {u} {w} {i}");
                         assert_eq!(owned >> i & 1 != 0, k == 0 && pack.owns_world(u, up, over_g, w), "{flags} {size} {u} {w} {i}");
                         solid += usize::from(k != 0);
                     }
@@ -1579,14 +3189,14 @@ mod tests {
         let pack = LandmarkPack {
             id: 1, flags: FLAG_OWNS_ALL, reach: [0.; 6], night: [0.; 12],
             volumes: vec![LandmarkVolume::from_bricks(1, bricks), LandmarkVolume::from_bricks(8, [])],
-            owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: decks.map(strip).to_vec(),
+            owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: decks.map(strip).to_vec(), shapes: None, house: None,
         };
         for size in [8, 16] {
             let s_m = size as f32 * 0.1;
             for foot in 0..size {
                 let at = |i: usize| { let up = (i as i32 * size - foot) as f32 * 0.1 + s_m / 2.; (up, up) };
                 let mut made = [0; 64];
-                pack.column_at_world(&mut Default::default(), 0.8, 0.8, s_m, at, 0..64, &mut made);
+                pack.column_at_world(&mut Default::default(), (0.8, 0.8), [1.0, 0.0], s_m, at, 0..64, &mut made);
                 let held: Vec<f32> = (0..64).filter(|&i| made[i] != 0).map(|i| at(i).0 + s_m / 2.).collect();
                 assert_eq!(held.len(), 2, "cells of {size}, foot {foot}: {held:?}");
                 assert!(held.iter().zip(decks).all(|(top, deck)| (top - deck).abs() <= s_m / 2. + 1e-3), "{held:?}");
@@ -1601,9 +3211,8 @@ mod tests {
         a[0] = kind(BRICK, grey(3));
         let mut b = [0u16; 64];
         b[0] = kind(GLASS, grey(2));
-        let mut vol = LandmarkVolume::from_bricks(4, [([0, 0, 0], a), ([1, 0, 0], b)]);
-        vol.bricks.reverse(); // corrupt sort order
-        let bad = LandmarkPack {
+        let vol = LandmarkVolume::from_bricks(4, [([0, 0, 0], a), ([1, 0, 0], b)]);
+        let mut wire = LandmarkPack {
             id: 77,
             flags: 0,
             reach: [0.0; 6],
@@ -1614,8 +3223,17 @@ mod tests {
             tread_grid: None,
             mask_grid: None,
             decks: Vec::new(),
-        };
-        assert!(LandmarkPack::decode_lnd1(&bad.encode_lnd1()).is_none());
+            shapes: None,
+            house: None,
+        }.encode_lnd1();
+        // Swap the two encoded 24-byte bricks inside the LND1 wire buffer to corrupt sort order.
+        let brick0 = 32 + 24 + 48 + 12;
+        let brick1 = brick0 + 24;
+        let mut swapped = [0u8; 24];
+        swapped.copy_from_slice(&wire[brick0..brick1]);
+        wire.copy_within(brick1..brick1 + 24, brick0);
+        wire[brick1..brick1 + 24].copy_from_slice(&swapped);
+        assert!(LandmarkPack::decode_lnd1(&wire).is_none());
 
         // Over-ground volume takes precedence when over_g > 0, falls back to foot-relative otherwise.
         let og = LandmarkVolume::from_bricks_with_mode(4, true, [([0, 0, 0], b)]);
@@ -1631,9 +3249,171 @@ mod tests {
             tread_grid: None,
             mask_grid: None,
             decks: Vec::new(),
+            shapes: None,
+            house: None,
         };
         let dec = LandmarkPack::decode_lnd1(&good.encode_lnd1()).expect("valid pack");
-        assert_eq!(dec.kind_at_world(0.1, 0.1, 0.1, 0.1, 0.4), kind(GLASS, grey(2)));
-        assert_eq!(dec.kind_at_world(0.1, 0.1, 0.0, 0.1, 0.4), kind(BRICK, grey(3)));
+        assert_eq!(dec.kind_at_world(0.1, 0.1, 0.1, 0.1, 0.4, [1.0, 0.0]), kind(GLASS, grey(2)));
+        assert_eq!(dec.kind_at_world(0.1, 0.1, 0.0, 0.1, 0.4, [1.0, 0.0]), kind(BRICK, grey(3)));
+    }
+
+    #[test]
+    fn compact_storage_matches_wide_and_saves_heap() {
+        let mut raw = Vec::new();
+        // Mix of full solid uniform bricks, partial uniform bricks, pal4, pal16, and negative coords.
+        for bx in -3i32..4 {
+            for by in -1i32..3 {
+                for bz in -2i32..3 {
+                    let h = ((bx * 31 + by * 17 + bz * 13) & 7) as usize;
+                    let mut cells = [0u16; 64];
+                    match h {
+                        0..=2 => cells.fill(kind(BRICK, ((bx + bz).rem_euclid(6)) as u8)),
+                        3 | 4 => {
+                            for i in (0..64).step_by(2) {
+                                cells[i] = kind(CONCRETE, (by.rem_euclid(4)) as u8);
+                            }
+                        }
+                        5 | 6 => {
+                            for (i, c) in cells.iter_mut().enumerate() {
+                                if i % 3 != 0 {
+                                    *c = [kind(BRICK, 1), kind(GLASS, 2), kind(CONCRETE, 3), kind(WATER, 0)][i & 3];
+                                }
+                            }
+                        }
+                        _ => {
+                            for (i, c) in cells.iter_mut().enumerate() {
+                                *c = kind(BRICK, (i % 12) as u8);
+                            }
+                        }
+                    }
+                    raw.push(([bx, by, bz], cells));
+                }
+            }
+        }
+        let compact = LandmarkVolume::from_bricks(4, raw.iter().copied());
+        assert!(matches!(compact.bricks, BrickStorage::Compact { .. }));
+        // Build an equivalent Wide volume directly from the encoded wire bricks to compare bit-exact parity & memory.
+        let mut wire_bricks = Vec::new();
+        compact.bricks.write_lnd1_bricks(&compact.pool, &mut wire_bricks);
+        let wide_bricks: Vec<LandmarkBrick> = wire_bricks
+            .as_chunks::<24>()
+            .0
+            .iter()
+            .map(|c| {
+                let key = u64::from_le_bytes(c[0..8].try_into().unwrap());
+                let occ_lo = u32::from_le_bytes(c[8..12].try_into().unwrap());
+                let occ_hi = u32::from_le_bytes(c[12..16].try_into().unwrap());
+                let attr_ref = u32::from_le_bytes(c[16..20].try_into().unwrap());
+                let mip_kind = u16::from_le_bytes(c[20..22].try_into().unwrap());
+                LandmarkBrick { key, occ_lo, occ_hi, attr_ref, mip_kind }
+            })
+            .collect();
+        let wide = LandmarkVolume {
+            step_dm: compact.step_dm,
+            over_ground: compact.over_ground,
+            bricks: BrickStorage::Wide(wide_bricks),
+            pool: compact.pool.clone(),
+        };
+        assert!(
+            compact.heap_bytes() < wide.heap_bytes() * 75 / 100,
+            "expected >=25% heap reduction: compact={} vs wide={}",
+            compact.heap_bytes(),
+            wide.heap_bytes()
+        );
+        // Sample every single voxel cell across the volume bounds via both direct lookup and BrickColumn.
+        let mut c_layers = Layers::default();
+        let mut w_layers = Layers::default();
+        for cx in -12..16 {
+            for cz in -8..12 {
+                let u = (cx as f32 + 0.5) * 0.4;
+                let w = (cz as f32 + 0.5) * 0.4;
+                let mut c_col = BrickColumn::new(&compact, &mut c_layers, u, w);
+                let mut w_col = BrickColumn::new(&wide, &mut w_layers, u, w);
+                for cy in -4..12 {
+                    let y = (cy as f32 + 0.5) * 0.4;
+                    let kc = compact.sample_metres(u, y, w);
+                    let kw = wide.sample_metres(u, y, w);
+                    assert_eq!(kc, kw, "sample mismatch at ({cx},{cy},{cz})");
+                    assert_eq!(c_col.at(y), kw, "column mismatch at ({cx},{cy},{cz})");
+                    assert_eq!(w_col.at(y), kw, "wide column mismatch at ({cx},{cy},{cz})");
+                }
+            }
+        }
+        // Round-trip through LND1 wire format must produce identical bytes for Compact and Wide.
+        let wrap = |v: LandmarkVolume| LandmarkPack {
+            id: 501,
+            flags: 0,
+            reach: [-10.0, -5.0, -10.0, 10.0, 10.0, 10.0],
+            night: [0.0; 12],
+            volumes: vec![v],
+            owns_grid: None,
+            surface_grid: None,
+            tread_grid: None,
+            mask_grid: None,
+            decks: Vec::new(),
+            shapes: None,
+            house: None,
+        };
+        assert_eq!(wrap(compact).encode_lnd1(), wrap(wide).encode_lnd1());
+    }
+
+    #[test]
+    fn stub_load_upgrades_to_full_and_evicts_volumes_keeping_metadata() {
+        let mut cells = [0u16; 64];
+        cells.fill(kind(BRICK, 3));
+        let pack = LandmarkPack {
+            id: 602,
+            flags: FLAG_HAS_NIGHT,
+            reach: [-12.0, 0.0, -8.0, 12.0, 30.0, 8.0],
+            night: [0.5; 12],
+            volumes: vec![
+                LandmarkVolume::from_bricks(1, [([0, 0, 0], cells)]),
+                LandmarkVolume::from_bricks(8, [([0, 0, 0], cells)]),
+            ],
+            owns_grid: Some(Grid2D { u0_dm: -10, w0_dm: -10, step_dm: 10, nu: 2, nw: 2, data: vec![OwnsCell { mode: OWNS_ALL, a_dm: 0, b_dm: 0 }.pack(); 4] }),
+            surface_grid: None,
+            tread_grid: None,
+            mask_grid: None,
+            decks: vec![DeckStrip {
+                layer: -1,
+                layer0_u_max: 0.0,
+                u0: -10.0,
+                du: 20.0,
+                knots: vec![DeckKnot { center_w: 0.0, half_w: 5.0, y_m: 12.0, slope_w: 0.0 }; 2],
+            }],
+            shapes: None,
+            house: None,
+        };
+        let wire = pack.encode_lnd1();
+        clear();
+        // 1. Stub load skips volumes and grids but keeps reach, night, and decks.
+        assert_eq!(load_min_step(&wire, u16::MAX), 1);
+        assert_eq!(loaded_min_step(602), Some(u16::MAX));
+        assert_eq!(reach(602), Some([-12.0, 0.0, -8.0, 12.0, 30.0, 8.0]));
+        assert_eq!(night(602), Some([0.5; 12]));
+        assert_eq!(bridge_deck_m(602, 0.0, 0.0, 1), Some(12.0));
+        assert_eq!(kind_at_world(602, 0.1, 0.1, 0.1, 0.1, 0.1, [1.0, 0.0]), 0);
+        let stub_bytes = heap_bytes();
+
+        // 2. Coarse step=8 load loads only step>=8 volumes.
+        assert_eq!(load_min_step(&wire, 8), 1);
+        assert_eq!(loaded_min_step(602), Some(8));
+        assert_eq!(kind_at_world(602, 0.1, 0.1, 0.1, 0.1, 0.8, [1.0, 0.0]), kind(BRICK, 3));
+
+        // 3. Full upgrade loads all volumes and grids.
+        assert_eq!(load_min_step(&wire, 1), 1);
+        assert_eq!(loaded_min_step(602), Some(1));
+        assert_eq!(kind_at_world(602, 0.1, 0.1, 0.1, 0.1, 0.1, [1.0, 0.0]), kind(BRICK, 3));
+        assert!(owns(602, 0.0, 5.0, 0.0));
+        assert!(heap_bytes() > stub_bytes);
+
+        // 4. Evicting volumes drops heavy storage back to stub bytes while keeping reach/decks.
+        assert_eq!(evict_volumes(602), 1);
+        assert_eq!(evict_volumes(602), 0);
+        assert_eq!(loaded_min_step(602), Some(u16::MAX));
+        assert_eq!(reach(602), Some([-12.0, 0.0, -8.0, 12.0, 30.0, 8.0]));
+        assert_eq!(bridge_deck_m(602, 0.0, 0.0, 1), Some(12.0));
+        assert_eq!(heap_bytes(), stub_bytes);
+        clear();
     }
 }

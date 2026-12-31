@@ -1,6 +1,6 @@
 // Which letter keys are whose (#246): the page's own, the page's but given way to a realm's offer, and the ones the
 // page hands to offers that asked for no key. One list, read by the page (hands.ts) and by the world's process
-// (rules/hands.mjs, which refuses a rule's offer the page's own). `node test/keys.mjs` reads the page's code for
+// (rules/hands.ts, which refuses a rule's offer the page's own). `node test/keys.mjs` reads the page's code for
 // every letter key it listens for and fails on one that is not written here, or that is also handed out.
 //
 // This file is read by the page and by the world's process alike.
@@ -12,7 +12,7 @@ export const OWN: Readonly<Record<string, string>> = {
   KeyQ: 'the wand in hand; open radio while driving',
   KeyX: 'what the wand shares; in a race, its special ability; look back (driving)',
   KeyG: 'pick up and put down', KeyT: 'throw what is held; with nothing held, stop time and hold to wind it back',
-  KeyB: 'on foot or flying', KeyK: 'quick menu', KeyP: 'the portal (shared worlds); phone in solo SF',
+  KeyB: 'the jetpack, lit or out, on foot (once it is found)', KeyK: 'quick menu', KeyP: 'the portal (shared worlds); phone in solo SF',
   // On foot V is the eye's, and the foot's mode is put over the offers whenever the body is taken up again (after a
   // ride, through the portal): an offer on V worked or not by what the person had done since the page opened.
   KeyV: 'where the eye rides, on foot or driving',

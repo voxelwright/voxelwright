@@ -39,15 +39,15 @@ export function bindPanel({ root, panel, $ }: RealmDom, cancelListening: () => v
     watchSize.observe(panesScroll)
     for (const pane of tabPanes.values()) watchSize.observe(pane)
   }
-  const studioKey = $<HTMLButtonElement>('.esc-studio'), badgeKey = $<HTMLButtonElement>('.esc-badge')
+  const studioKey = $<HTMLButtonElement>('.esc-studio'), fittingsKey = $<HTMLButtonElement>('.esc-fittings')
   studioKey.addEventListener('click', () => { if (studioReachable()) navigateSettings(STUDIO_ROUTE) })
-  badgeKey.addEventListener('click', () => { if (studioReachable()) navigateSettings(FINISH_ROUTE) })
-  // No page serves /studio yet: the Studio key, S and the badge's link wait for #1367's hook (or ?studio), as ref 47's console.
+  fittingsKey.addEventListener('click', () => { if (studioReachable()) navigateSettings(FINISH_ROUTE) })
+  // Where no Studio can be reached (?appshell=0, a standalone page) its key, S and the Fittings key are not there.
   const syncStudio = () => {
     const on = studioReachable()
     panel.dataset.escStudio = on ? 'on' : 'off'
     studioKey.hidden = !on
-    badgeKey.disabled = !on
+    fittingsKey.hidden = !on
     craft.sync()
   }
   syncStudio()
@@ -76,6 +76,12 @@ export function bindPanel({ root, panel, $ }: RealmDom, cancelListening: () => v
       panesScroll.scrollTop = 0
       aperture.sync()
     },
+  })
+  // The badge names the finish worn; pressed, it goes to where the finish is picked, right here (#2436).
+  $<HTMLButtonElement>('.esc-badge').addEventListener('click', () => {
+    rail.select('comfort')
+    panesScroll.scrollTop = 0
+    root.querySelector<HTMLElement>('.fin-chip[aria-pressed="true"]')?.focus({ focusVisible: true } as FocusOptions)
   })
   return { backdrop, fold, panesScroll, tabBtns, craft, aperture, rail }
 }

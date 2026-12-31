@@ -99,7 +99,7 @@ const squeezed = (file, bytes) => {
   return n
 }
 
-// Mirror deploy/assemble.mjs `_headers` and deploy/worker.mjs cache rules faithfully.
+// Mirror deploy/assemble.ts `_headers` and deploy/worker.ts cache rules faithfully.
 function cacheHeaderFor(rel) {
   const norm = rel.split(sep).join('/')
   const stripped = norm.startsWith('sf/') ? norm.slice(3) : norm
@@ -107,7 +107,7 @@ function cacheHeaderFor(rel) {
     return 'public, max-age=31536000, immutable'
   }
   if (/^loading-[^/]+\.webp$/.test(stripped) || /^loader-[^/]+\.(?:webp|mp4)$/.test(stripped)) {
-    // Check whether deploy/assemble.mjs marks /loader-* immutable (read dynamically if present, or fall back to rules).
+    // Check whether deploy/assemble.ts marks /loader-* immutable (read dynamically if present, or fall back to rules).
     if (/^loading-[^/]+\.webp$/.test(stripped)) return 'public, max-age=31536000, immutable'
     return LOADER_IMMUTABLE ? 'public, max-age=31536000, immutable' : 'public, max-age=0, must-revalidate'
   }
@@ -117,8 +117,8 @@ function cacheHeaderFor(rel) {
   return 'public, max-age=0, must-revalidate'
 }
 
-// Inspect deploy/assemble.mjs so the test server's `/loader-*` caching reflects the actual repo rules.
-const assemblePath = resolve(new URL('../../services/deploy/assemble.mjs', import.meta.url).pathname)
+// Inspect deploy/assemble.ts so the test server's `/loader-*` caching reflects the actual repo rules.
+const assemblePath = resolve(new URL('../../services/deploy/assemble.ts', import.meta.url).pathname)
 const LOADER_IMMUTABLE = existsSync(assemblePath) && /\/loader-\*/.test(readFileSync(assemblePath, 'utf8'))
 
 const classify = (p) => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { inspectCurbs, sameGeometry } from './street-audit.mjs'
+import { inspectCurbs, sameGeometry } from './street-audit.ts'
 
 // Two adjoining 5 m curb faces running east across a tile boundary.
 const curb = { pts: [[9800, 0], [10000, 0], [10200, 0]], widths: [30, 30] }

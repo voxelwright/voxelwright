@@ -1,5 +1,5 @@
 // What a visitor says to the city (eggs.ts), and the meme clips' phrases (sf/memes.json): in one place, so that
-// sf/add-egg.mjs, which writes a meme's phrases, compares them as the page does.
+// sf/add-egg.ts, which writes a meme's phrases, compares them as the page does.
 import type { Weather } from './weather.ts'
 
 /** The words of a phrase as they are compared: lower case, curly quotes straight, nothing but letters, digits, apostrophes and single spaces. */
@@ -9,7 +9,7 @@ export const words = (text: string) => text.toLowerCase().replace(/[‘’]/g, "
 export type Look = { hour: number; weather: Weather; grade?: readonly [number, number]; tint: readonly [number, number, number] }
 
 /**
- * A meme egg (sf/memes.json, written by sf/add-egg.mjs): a short clip on every window, with its sound, started by any
+ * A meme egg (sf/memes.json, written by sf/add-egg.ts): a short clip on every window, with its sound, started by any
  * of its phrases (as `words` gives them back) and, with the others, by “meme”. Its file is eggs/<id>.mp4. Without a
  * `look`, a clear evening. `youtube`, `source`, `by` and `crop` are the build's and the encoder's.
  */

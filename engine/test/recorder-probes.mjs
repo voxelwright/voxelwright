@@ -560,6 +560,10 @@ test('device loss keeps breadcrumb unclean on pagehide; deviceRecovered restores
   assert.equal(cleanCrumb.lost, undefined)
   assert.equal(locks.held.size, 0)
 
+  // A page that is left gives its device back itself (left-page.ts, #2590): that is told after the pagehide, and is no loss.
+  rec.deviceLost({ reason: 'destroyed', message: 'Device was destroyed.' })
+  assert.equal(JSON.parse(storage.getItem(CRASH_STORAGE_KEY)).clean, true, 'a device given back on the way out leaves the exit clean')
+
   // 5. Subsequent session sees clean breadcrumb and reports zero unclean_exit
   const nextEnv = makeDeps({ storage, locks, deferPeriodic: false })
   const rec2 = createRecorder(nextEnv.deps)
@@ -1319,4 +1323,76 @@ test('frame_stall records dropped_seconds when world_dt is capped (#2268)', () =
   assert.equal(stalls[2].detail.dropped_seconds, undefined, 'uncapped stall omits dropped_seconds')
 
   rec.dispose()
+})
+
+test('createHudProbe.scheduleCheck defers DOM layout audits to requestIdleCallback headroom (#2855)', () => {
+  const origDoc = globalThis.document
+  const origRic = globalThis.requestIdleCallback
+  const origCic = globalThis.cancelIdleCallback
+  let queryCalls = 0
+  const queued = []
+  const cancelled = []
+  let nextId = 1
+  try {
+    globalThis.document = {
+      hidden: false,
+      documentElement: { classList: { contains: () => false }, style: { getPropertyValue: () => '' } },
+      body: { append() {} },
+      getElementById: () => null,
+      querySelectorAll: () => { queryCalls++; return [] },
+      createElement: () => ({ setAttribute() {}, style: {}, isConnected: true, remove() {} }),
+    }
+    globalThis.requestIdleCallback = (cb) => {
+      const id = nextId++
+      queued.push({ id, cb })
+      return id
+    }
+    globalThis.cancelIdleCallback = (id) => { cancelled.push(id) }
+
+    const hud = createHudProbe({
+      perf: () => ({ frameMs: 16, gpuMs: 4, cpuMs: 2, scale: 1, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+      isEnabled: () => true,
+      isActivePage: () => true,
+      playerCell: () => [0, 0, 0],
+      pushAnomaly: () => false,
+      windowTarget: createFakeEventTarget(),
+    })
+    hud.attach()
+    hud.scheduleCheck()
+    hud.scheduleCheck() // coalesces while idle callback is pending
+    assert.equal(queued.length, 1, 'scheduleCheck queues one requestIdleCallback')
+    assert.equal(queryCalls, 0, 'no synchronous DOM query before idle callback fires')
+
+    // Busy frame (< 8 ms headroom, not timed out) reschedules instead of auditing mid-frame.
+    queued.shift().cb({ timeRemaining: () => 2, didTimeout: false })
+    assert.equal(queryCalls, 0, 'busy idle slice defers DOM layout audit')
+    assert.equal(queued.length, 1, 'rescheduled for next idle slice')
+
+    // Idle headroom >= 8 ms runs the audit once.
+    const origGCS = globalThis.getComputedStyle
+    const origW = globalThis.innerWidth
+    const origH = globalThis.innerHeight
+    globalThis.getComputedStyle = () => ({ getPropertyValue: () => '', paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', paddingLeft: '0px' })
+    globalThis.innerWidth = 1280
+    globalThis.innerHeight = 720
+    try {
+      queued.shift().cb({ timeRemaining: () => 12, didTimeout: false })
+      assert.equal(queryCalls, 1, 'idle slice with >= 8 ms headroom executes DOM audit')
+    } finally {
+      globalThis.getComputedStyle = origGCS
+      globalThis.innerWidth = origW
+      globalThis.innerHeight = origH
+    }
+
+    // Disposing cancels any pending idle callback.
+    hud.scheduleCheck()
+    assert.equal(queued.length, 1)
+    const pendingId = queued[0].id
+    hud.dispose()
+    assert.deepEqual(cancelled, [pendingId], 'dispose cancels pending idle audit callback')
+  } finally {
+    globalThis.document = origDoc
+    if (origRic === undefined) delete globalThis.requestIdleCallback; else globalThis.requestIdleCallback = origRic
+    if (origCic === undefined) delete globalThis.cancelIdleCallback; else globalThis.cancelIdleCallback = origCic
+  }
 })

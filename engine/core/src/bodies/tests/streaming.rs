@@ -184,128 +184,17 @@ fn release_latency_follows_world_time_at_low_frame_rates_and_bounds_queue() {
     }
 }
 
-/// SF-like Bay barrage benchmark: Salesforce Tower + Transamerica Pyramid heroes plus dense tall/medium
-/// mapped Bay buildings, 48 overlapping r=40 rockets fired at 4/s sweeping foot faces and neighboring
+/// SF-like Bay barrage benchmark: dense tall/medium mapped Bay buildings round two plots left empty for
+/// towers (`sim_scenarios::streaming_bench_spec`), 48 overlapping r=40 rockets fired at 4/s sweeping foot faces and neighboring
 /// buildings with Desktop sector cache budget (64). Measures sync (`main`) vs queued (`SupportJob`) at
 /// both 60 Hz (`dt = 1/60`) and stressed 25 Hz (`dt = 1/25`, matching headless WebGPU frame gaps) with
 /// an exact per-phase `advance()` split (gather, solve, revalidate, take, other).
 #[test]
 fn sf_like_bay_barrage_profile_and_worst_step() {
-    struct ClearBay;
-    impl Drop for ClearBay {
-        fn drop(&mut self) {
-            crate::bay::clear();
-        }
-    }
-    let _guard = ClearBay;
-    crate::bay::clear();
-
-    // Build a 1280x1280 cell (128 m x 128 m) fine Bay pack with dense mapped medium (28-34 m,
-    // `tall_owned = false` -> 160x224x160 boxes) and tall (46-58 m) buildings around two SF landmarks
-    // (Salesforce Tower 326 m and Transamerica Pyramid 260 m).
-    let (gstep, gw, tstep, tw) = (10i32, 129i32, 10i32, 129i32);
-    let mut b_defs: Vec<(Vec<[i32; 3]>, i32)> = Vec::new();
-    for gz in 0..4i32 {
-        for gx in 0..4i32 {
-            if (gx <= 1 && gz <= 1) || (gx >= 2 && gz == 0) {
-                continue; // Reserve (0..640, 0..640) for Salesforce Tower and (640..1280, 0..380) for Transamerica.
-            }
-            let x0 = 40 + gx * 300;
-            let z0 = 40 + gz * 300;
-            // Mix of 28-34 m (below 36 m TallFar cutoff -> full 160x224x160 release box) and 48-58 m towers.
-            let roof = match (gx + gz * 3) % 4 {
-                0 => 300,
-                1 => 340,
-                2 => 480,
-                _ => 580,
-            };
-            // 8-vertex stepped-L footprint so `bay::make` building polygon tests mirror real SF lots.
-            let verts = vec![
-                [x0, z0, 3 | 4],
-                [x0 + 240, z0, 3 | 4],
-                [x0 + 240, z0 + 110, 3 | 4],
-                [x0 + 180, z0 + 110, 3 | 4],
-                [x0 + 180, z0 + 240, 3 | 4],
-                [x0, z0 + 240, 3 | 4],
-            ];
-            b_defs.push((verts, roof));
-        }
-    }
-    let nb = b_defs.len() as i32;
-    let nv: i32 = b_defs.iter().map(|(v, _)| v.len() as i32).sum();
-    let mut bytes: Vec<u8> = Vec::new();
-    for w in [0x3159_4142i32, 0, 0, 1280, gstep, gw, 0, 0, tstep, tw, 0, 0, nb, nv, 0, 0] {
-        bytes.extend(w.to_le_bytes());
-    }
-    for _ in 0..(gw * gw) { bytes.extend(20i16.to_le_bytes()); }
-    for r in 0..tw {
-        for c in 0..tw {
-            let (wx, wz) = (c * tstep, r * tstep);
-            let mut top = 20i16;
-            for (verts, roof) in &b_defs {
-                if wx >= verts[0][0] && wx <= verts[1][0] && wz >= verts[0][1] && wz <= verts[4][1] {
-                    top = *roof as i16;
-                    break;
-                }
-            }
-            bytes.extend(top.to_le_bytes());
-        }
-    }
-    bytes.extend(std::iter::repeat_n(1u8, (tw * tw) as usize));
-    bytes.extend(vec![1u8; (tw * tw) as usize]);
-    let wall = kind(CONCRETE, OWN) as i32;
-    let trim = kind(PLASTER, OWN) as i32;
-    let style = (30u32 | (30u32 << 8)) as i32;
-    let mut off = 0i32;
-    for (verts, _) in &b_defs {
-        for w in [off, verts.len() as i32, wall, trim, style, 20] {
-            bytes.extend(w.to_le_bytes());
-        }
-        off += verts.len() as i32;
-    }
-    for (verts, _) in &b_defs {
-        for v in verts {
-            for c in v { bytes.extend(c.to_le_bytes()); }
-        }
-    }
-    crate::bay::begin();
-    let ptr = crate::bay::room(bytes.len());
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
-    assert_eq!(crate::bay::load(), 1);
-    crate::bay::hero(crate::heroes::SALESFORCE, 320, 320, 20, 0);
-    crate::bay::hero(crate::heroes::TRANSAMERICA, 960, 220, 20, 0);
+    let (spec, mut targets) = crate::bodies::sim_scenarios::streaming_bench_spec();
+    let _guard = crate::bodies::sim_scenarios::load_synthetic_bay(&spec)
+        .expect("synthetic SF Bay pack must load");
     assert!(crate::bay::on());
-
-    // 48 rockets at 4/s:
-    // - 20 sweeping Salesforce Tower's foot (-240..+240 wide, y = 35..55 so upper hero sectors sy=2,3 are cold),
-    // - 12 sweeping Transamerica Pyramid's foot (y = 35..55),
-    // - 16 sweeping the dense medium & tall buildings behind them (mixing 160x224x160 and 112x144x112 boxes).
-    let mut targets: Vec<[i32; 3]> = Vec::new();
-    for i in 0..20usize {
-        let s = ((i as f32) * 0.618) % 1.0;
-        let row = ((i as f32) * 0.381) % 1.0;
-        let x = 320 + ((s - 0.5) * 480.0) as i32;
-        let y = 35 + (row * 20.0) as i32;
-        let z = 110 + ((i % 3) as i32) * 35;
-        targets.push([x, y, z]);
-    }
-    for i in 0..12usize {
-        let s = ((i as f32) * 0.618) % 1.0;
-        let row = ((i as f32) * 0.381) % 1.0;
-        let x = 960 + ((s - 0.5) * 380.0) as i32;
-        let y = 35 + (row * 20.0) as i32;
-        let z = 90 + ((i % 3) as i32) * 35;
-        targets.push([x, y, z]);
-    }
-    for i in 0..16usize {
-        let b_idx = i % b_defs.len();
-        let v0 = b_defs[b_idx].0[0];
-        let s = ((i as f32) * 0.618) % 1.0;
-        let x = v0[0] + 20 + (s * 180.0) as i32;
-        let y = 40 + ((i % 3) as i32) * 20;
-        let z = v0[1] + 20 + (((i / 2) % 3) as i32) * 60;
-        targets.push([x, y, z]);
-    }
 
     // In debug builds (`cargo test --locked` on CI), run a fast 4-rocket smoke pass so CI stays quick;
     // in release builds, run the full 48-rocket barrage at both 60 Hz and 25 Hz and enforce the #259 bar.
@@ -1223,14 +1112,14 @@ fn region_sector_city_span_is_lazy_on_warm_kept_and_memoized_per_column() {
     );
 }
 
-pub(super) struct BayClearGuard;
+pub(crate) struct BayClearGuard;
 impl Drop for BayClearGuard {
     fn drop(&mut self) {
         crate::bay::clear();
     }
 }
 
-pub(super) fn make_test_bay_pack(gstep: i32, ground_y: i16, building: Option<([i32; 4], i16)>) -> Vec<u8> {
+pub(crate) fn make_test_bay_pack(gstep: i32, ground_y: i16, building: Option<([i32; 4], i16)>) -> Vec<u8> {
     let span = 640i32;
     let gw = span / gstep + 1;
     let tstep = gstep;
@@ -1889,6 +1778,38 @@ fn skin_clip_two_intersecting_cuts_preserve_orig_born_and_cumulative_crop_offset
     assert_eq!(replay_self.2, self2.2, "restore_cut Cut 2 off must match live intersecting cut");
     assert_eq!(replay_self.3, self2.3, "restore_cut Cut 2 size must match live intersecting cut");
     assert_eq!(replay_self.6, self2.6, "restore_cut Cut 2 occupancy mask must match live intersecting cut");
+}
+
+/// A page crumples a wreck from the side the blast came from, so its hulk says which side that was, in the car's own axes
+/// however the car stood; one that broke in a crash says none (#2590).
+#[test]
+fn a_wreck_says_which_side_the_blast_was_on() {
+    let hulk_of = |out: &[u32]| collect_skin_clips(out).into_iter().find(|c| c.4 == SKIN_CUT_WRECK_HULK).expect("a hulk").5;
+    for (yaw, away) in [(0.0f32, [0.0f32, 0.0, 30.0]), (0.0, [-30.0, 0.0, 0.0]), (0.9, [0.0, 0.0, -30.0])] {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        let i = bodies.list.iter().position(|b| b.id == id).unwrap();
+        bodies.list[i].rot = [0.0, (yaw * 0.5).sin(), 0.0, (yaw * 0.5).cos()];
+        let (rot, pos) = (bodies.list[i].rot, bodies.list[i].pos);
+        let at = bodies.origin.cell(add(pos, turn(rot, away)));
+        bodies.shove(at, 24);
+        assert!(bodies.list[i].live.as_ref().unwrap().hurt, "near enough to kill it");
+        let whole = bodies.list.remove(i);
+        bodies.out.clear();
+        bodies.shatter(whole);
+        let p = hulk_of(&bodies.out);
+        let told = [p[1], p[2], p[3]];
+        assert!(dot(told, unit(away)) > 0.98, "blast at {away:?} in its own axes, told {told:?}");
+    }
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    let i = bodies.list.iter().position(|b| b.id == id).unwrap();
+    let whole = bodies.list.remove(i);
+    bodies.out.clear();
+    bodies.shatter(whole);
+    assert_eq!(hulk_of(&bodies.out)[1..4], [0.0; 3], "a crash is no blast");
 }
 
 #[test]
@@ -2715,4 +2636,109 @@ fn rubble_waiting_to_be_laid_is_bounded() {
         assert!(b.spilt.capacity() <= most * 2);
         assert!(b.spilt.iter().all(|c| ((c.0[1] - 60) * 64) < most as i32), "{tier:?}: the lowest are kept");
     }
+}
+
+/// The 40 m floor plate extends through the sides of both ordinary support
+/// windows. A previous cut leaves one pier for a volley of rockets to sever.
+#[test]
+fn rocket_grid_removes_the_roof_only_after_the_tower_is_severed() {
+    let _guard = BayClearGuard;
+    crate::bay::clear();
+    crate::bay::begin();
+    let bytes = make_test_bay_pack(4, 20, Some(([120, 120, 520, 520], 620)));
+    let ptr = crate::bay::room(bytes.len());
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+    assert_eq!(crate::bay::load(), 1);
+    let _ = crate::bay::came();
+    let mut b = Bodies::new();
+    b.set_budget(Tier::Desktop, 64, 128, 12_000);
+    // Drain the actual wide gathers, without unrelated contact and fire jobs.
+    let drain = |b: &mut Bodies| {
+        let mut tall = false;
+        for _ in 0..1500 {
+            for job in &mut b.far { job.wait = 0.0; }
+            b.far(2);
+            tall |= !b.tall_far.is_empty();
+            for job in &mut b.tall_far { job.wait = 0.0; }
+            b.tall_far_step(1);
+            if b.tall_far.is_empty() && b.far.is_empty() { return tall; }
+        }
+        panic!("the tower cascade did not finish");
+    };
+    let slice = |b: &mut Bodies, y| {
+        (298..339).flat_map(|z| (298..339).map(move |x| (x, z))).filter(|&(x, z)| {
+            let k = b.ground.kind_no_alloc(x, y, z);
+            k != 0 && !crate::kinds::rubble(k)
+        }).count()
+    };
+    // A neighboring pier is inside the tall gather but outside the crater.
+    let neighbor = crate::scratch::BoxRun {
+        x0: 560, x1: 568, y0: 20, y1: 220, z0: 320, z1: 328, kind: kind(BRICK, OWN),
+    };
+    b.ground.push(Edit::Boxes(vec![neighbor]), false, None);
+    let roof = slice(&mut b, 617);
+    assert!(roof > 0);
+    b.blast([123, 100, 123], 12, None, false);
+    assert!(!drain(&mut b), "ordinary facade damage needs no tower solve");
+    assert_eq!(slice(&mut b, 617), roof, "a corner hit must not bring the tower down");
+    let cut = |x0, z0, x1, z1| crate::scratch::BoxRun { x0, x1, y0: 88, y1: 112, z0, z1, kind: 0 };
+    b.ground.push(Edit::Boxes(vec![
+        cut(112, 112, 300, 528), cut(336, 112, 528, 528),
+        cut(300, 112, 336, 300), cut(300, 336, 336, 528),
+    ]), false, None);
+    assert!(slice(&mut b, 100) > 0, "the last pier is present");
+    for z in (303..336).step_by(6) {
+        for x in (303..336).step_by(6) {
+            b.blast([x, 100, z], 12, None, false);
+        }
+    }
+    assert_eq!(slice(&mut b, 100), 0, "fixture must sever the whole floor");
+    // The ring of causes says that it was the wide box that handed the tower on (#2883).
+    let on = super::anomalies::On::new();
+    assert!(drain(&mut b), "a cut through the side anchors must reach the tower solver");
+    let handed_on = crate::bodies::anomalies::snapshot().0.into_iter()
+        .find(|r| r.box_cells == stats::count(TALL_WIDE.iter().product()))
+        .expect("a tower's box was queued");
+    assert_eq!(handed_on.cause_tag, crate::bodies::anomalies::CAUSE_FAR_RELEASE);
+    drop(on);
+    assert_eq!(slice(&mut b, 617), 0, "roof still hanging above a complete cut");
+    assert!(slice(&mut b, 48) > 0, "the stump still stands");
+    assert_eq!(b.ground.kind_no_alloc(563, 219, 323), kind(BRICK, OWN), "the neighbor still stands");
+}
+
+/// A tower wave can clear several full storeys and a narrow strip all the way to
+/// the sky. The page must be able to replay every solver edit through BMD2.
+#[test]
+fn tower_boxes_fit_the_paged_edit_limit() {
+    let mut bodies = Bodies::new();
+    let s = SIDE as i32;
+    let low = [-12 * s, -s, 3 * s];
+    let slab = BoxRun { x0: low[0] + 8, x1: 0, y0: low[1] + 8, y1: 3 * s, z0: low[2], z1: 13 * s, kind: 0 };
+    let strip = BoxRun { x0: -8, y0: slab.y1, y1: 15 * s - 1, z1: low[2] + 8, ..slab };
+    bodies.change_tower_boxes(low, vec![slab, strip]);
+    let mut joined = [slab.y0, strip.y0];
+    let mut total = 0;
+    for edit in &bodies.ground.edits {
+        let Edit::Boxes(boxes) = edit else { panic!("expected box edit") };
+        let mut sectors = std::collections::BTreeSet::new();
+        for b in boxes {
+            let i = usize::from(b.x0 == strip.x0);
+            let original = [slab, strip][i];
+            assert_eq!(*b, BoxRun { y0: joined[i], y1: b.y1, ..original });
+            assert!(b.y0 < b.y1 && b.y1 <= original.y1);
+            joined[i] = b.y1;
+            for y in b.y0.div_euclid(s)..=(b.y1 - 1).div_euclid(s) {
+                for z in b.z0.div_euclid(s)..=(b.z1 - 1).div_euclid(s) {
+                    for x in b.x0.div_euclid(s)..=(b.x1 - 1).div_euclid(s) {
+                        sectors.insert([x, y, z]);
+                    }
+                }
+            }
+        }
+        assert!((1..=256).contains(&sectors.len()), "paged edit spans {} sectors", sectors.len());
+        total += sectors.len();
+    }
+    assert_eq!(joined, [slab.y1, strip.y1]);
+    assert_eq!(total, 492);
+    assert_eq!(bodies.ground.edits.len(), 2);
 }

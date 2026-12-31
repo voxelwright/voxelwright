@@ -83,6 +83,20 @@ fn giSpecEnvBrdf(f0: vec3f, roughness: f32, nDotV: f32) -> vec3f {
 }
 `
 
+// What the clipmap's light is made with, shared by the pass that fills it (march/draw-lighting.ts) and the voxelizer
+// (gi-world.ts).
+/** The sun's and the zenith's gain in the clipmap, `base + day * day-part`, over `lightSun` and `lightFill`. */
+export const GI_SUN_GAIN = { base: 7.2, day: 4.8 } as const
+export const GI_SKY_GAIN = { base: 1.08, day: 0.92 } as const
+/** The share of gathered light a clipmap voxel passes on. */
+export const GI_BOUNCE_FEEDBACK = 0.85
+/** The lift the voxelizer gives a paint before it enters the clipmap. */
+export const GI_ALBEDO_LIFT_WGSL = /* wgsl */ `
+fn giLiftAlbedo(albedo: vec3f) -> vec3f {
+  return min(mix(albedo, sqrt(albedo), 0.50), vec3f(0.85));
+}
+`
+
 /**
  * Glossy reflections from the same radiance cache the diffuse bounce uses. Expects
  * `giSpecularBindings()`. Reads only the cascade textures (no storage buffer), so a fragment

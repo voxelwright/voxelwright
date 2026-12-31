@@ -44,7 +44,7 @@ export const COVER_WGSL = /* wgsl */ `
       }
     }
   } else if (kind == ${K.panel}u) {
-    if ((flags & (32u | 1024u | 4096u)) == 0u) { ok = true; }
+    if ((flags & (32u | 4096u)) == 0u) { ok = true; }
   }
   let lo = max(p.rect.xy + vec2f(insetX, insetY), ceil(p.clip.xy) + vec2f(1.0));
   let hi = min(p.rect.xy + p.rect.zw - vec2f(insetX, insetY), floor(p.clip.zw) - vec2f(1.0));

@@ -331,6 +331,26 @@ await check('#1405: somebody asleep on a street car hears that it drives off', (
   assert.deepEqual(result, [[], [[1, 2, 3]], [[2, 2, 3], [3, 2, 3]], [], [[]], []], 'a step for every change of the cars round them, and none while nothing moves')
 })
 
+await check('#2447: a crash that breaks the car still says that another person was driving it', () => {
+  const result = runFreshWorkerProbe(ridingBridge
+    .replace('onCollision: noop', 'onCollision: (speed, at, inVehicle, driven) => crashes.push([speed > 0, inVehicle, driven])')
+    .replace('getAlive: () => ({ riding, things: [car], tune: { crashFeel: 1 }, heard: noop })', 'getAlive: () => alive')
+    .replace('let ticking = false', 'const crashes = [], alive = { riding: car, driving: null, things: [car], tune: { crashFeel: 1 }, where: () => ({ at: [0, 0, 0] }), heard() { alive.riding = alive.driving = null } }\n    let ticking = false') + `
+    bridge.moving.set(car.id, piece)
+    const crash = (driving) => {
+      Object.assign(alive, { riding: car, driving })
+      bridge.fallOn(1 / 30)
+      ticking = false
+      bridge.mover.onmessage({ data: { age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, simDt: 1 / 30, words: Uint32Array.of(10, 15, car.id, 0, 0, 0, 0, 0x43fa0000, 0x461c4000, 0, 0, 0, 0x43fa0000, 0, 0xbf800000, 0, 0) } })
+      return alive.riding
+    }
+    const gone = [crash(null), crash(car)]
+    console.log(JSON.stringify({ crashes, gone }))
+    process.exit(0)
+  `)
+  assert.deepEqual(result, { crashes: [[true, true, true], [true, true, false]], gone: [null, null] })
+})
+
 await check('#1924: 140 km/h through late frames, blast flush and impact recovery', () => {
   const result = runFreshWorkerProbe(ridingBridge + `
     bridge.moving.set(car.id, piece)
@@ -1192,7 +1212,7 @@ await check('#1405: a car its driver jumped out of knocks people down, and nothi
 await check('#1443: a Workbench stage clear retires pending hits and late replies during rehire', () => {
   const reset = runFreshWorkerProbe(`
     import { readFileSync } from 'node:fs'
-    globalThis.location = new URL('http://localhost/?style=c&shopWindows=1&bay=10,11')
+    globalThis.location = new URL('http://localhost/?shopWindows=1&bay=10,11')
     globalThis.Worker = class { postMessage() {} terminate() {} }
     globalThis.fetch = async () => new Response('', { status: 404 })
     globalThis.engine = {}
@@ -2516,6 +2536,32 @@ await check('D16: failing pinned makers recover on stock, including after a late
   assert.deepEqual(result, { boot: true, first: true, stock: 1 })
 })
 
+await check('#2385: a first visit asks for the packs beside the core, and for a dropped core again', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/?bay=1')
+    globalThis.document = { getElementById: () => null }
+    const bytes = readFileSync('./page/core.wasm'), calls = []
+    let dropped = 1, askedWithCore = null
+    globalThis.fetch = async url => {
+      const path = new URL(url, location.href).pathname
+      calls.push(path)
+      if (path !== '/stock') return new Response('', { status: 404 })
+      // Everything asked for by the time the core's own answer begins was asked for beside it.
+      await new Promise(r => setTimeout(r, 20))
+      askedWithCore ??= calls.filter(p => p !== '/stock').map(p => p.split('/').at(-1))
+      if (dropped-- > 0) throw new Error('connection dropped')
+      return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+    }
+    console.warn = console.error = () => {}
+    const bay = await import('./page/bay.ts')
+    const opened = await bay.openPageCore('/stock').then(core => Boolean(core.memory), e => e.message)
+    console.log(JSON.stringify({ opened, asked: calls.filter(p => p === '/stock').length, landmarks: askedWithCore.includes('landmarks.bin') }))
+    process.exit(0)
+  `)
+  assert.deepEqual(result, { opened: true, asked: 2, landmarks: true })
+})
+
 await check('D16: a failed manual replacement leaves the realm candidate pending', async () => {
   const result = runFreshWorkerProbe(`
     import { readFileSync } from 'node:fs'
@@ -2571,7 +2617,7 @@ await check('D16: paged dev reload keeps the live worker and asks for a page rel
 })
 
 await check('D16: retries and rollback leave realms already on the target core running', async () => {
-  const { swapChangedRealms } = await import('../../../engine/plugins.mjs')
+  const { swapChangedRealms } = await import('../../../engine/plugins.ts')
   const calls = []
   const realms = ['west', 'east'].map(id => ({ id, world: {
     coreVersion: 'A',
@@ -2680,16 +2726,16 @@ await check('D16: a page starting up takes only the latest notification and repo
   const result = runFreshWorkerProbe(`
     globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
     const { link } = await import('./page/link.ts')
-    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    const { GROUND, NOW, PLUGGED } = await import('./page/frames.ts')
     const { plugins } = await import('./page/plugins.ts')
     const frame = (kind, core) => {
-      const data = core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
+      const data = kind === GROUND ? Buffer.from('{"release":null}') : core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
       const header = Buffer.alloc(12)
       header.writeUInt32LE(kind)
       header.writeUInt32LE(data.length, 8)
       return Buffer.concat([header, data])
     }
-    const stream = Buffer.concat([frame(NOW), frame(PLUGGED, 'aa'), frame(PLUGGED, 'bb')])
+    const stream = Buffer.concat([frame(GROUND), frame(NOW), frame(PLUGGED, 'aa'), frame(PLUGGED, 'bb')])
     const reports = [], loads = []
     let reader, lastRequest
     globalThis.fetch = async (path, init) => {
@@ -2721,15 +2767,15 @@ await check('D16: a disconnected portal cannot take the origin stream or install
     globalThis.location = new URL('http://localhost/page/?bay=0')
     const { link } = await import('./page/link.ts')
     const { realms } = await import('./page/realms.ts')
-    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    const { GROUND, NOW, PLUGGED } = await import('./page/frames.ts')
     let destination, lost = Promise.withResolvers(), early = false
     globalThis.fetch = async path => new Response(new ReadableStream({ start(c) {
       const away = path.includes('/realm/')
       if (away) destination = c
       if (away && early) { c.close(); return }
       const frames = []
-      for (const kind of away ? [NOW, PLUGGED] : [NOW]) {
-        const data = kind === NOW ? Buffer.alloc(0) : Buffer.from(JSON.stringify({ core: 'cc', receipt: 'cc' }))
+      for (const kind of away ? [GROUND, NOW, PLUGGED] : [GROUND, NOW]) {
+        const data = kind === GROUND ? Buffer.from('{"release":null}') : kind === NOW ? Buffer.alloc(0) : Buffer.from(JSON.stringify({ core: 'cc', receipt: 'cc' }))
         const h = Buffer.alloc(12)
         h.writeUInt32LE(kind)
         h.writeUInt32LE(data.length, 8)
@@ -2778,7 +2824,7 @@ await check('D16: leaving and returning cannot publish the previous stream’s i
     const bytes = readFileSync('./page/core.wasm')
     const { createRecore } = await import('../games/voxels-world/places/sf/main/tools-api.ts')
     const { link } = await import('./page/link.ts')
-    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    const { GROUND, NOW, PLUGGED } = await import('./page/frames.ts')
     const { plugins } = await import('./page/plugins.ts')
     const { open, memory } = await import('./page/bay.ts')
     let builds = ['aa'], reads = 0, installs = 0
@@ -2795,10 +2841,10 @@ await check('D16: leaving and returning cannot publish the previous stream’s i
         return new Response()
       }
       return new Response(new ReadableStream({ start(c) {
-        for (const core of [null, ...builds]) {
-          const data = core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
+        for (const core of [undefined, null, ...builds]) {
+          const data = core === undefined ? Buffer.from('{"release":null}') : core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
           const h = Buffer.alloc(12)
-          h.writeUInt32LE(core ? PLUGGED : NOW)
+          h.writeUInt32LE(core === undefined ? GROUND : core ? PLUGGED : NOW)
           h.writeUInt32LE(data.length, 8)
           c.enqueue(Buffer.concat([h, data]))
         }
@@ -2974,7 +3020,7 @@ await check('#332: a car the core tells as carved lets its look go for good, eve
     alive.frame(1 / 60)
     assert.deepEqual(pieces.get(7).lamps, [0, 0, 0, cut.motor.front + 1], 'the cut car\'s piece made again has its lamps off')
 
-    // A page that joins later hears the world's births before it is told which body is which thing (serve.mjs).
+    // A page that joins later hears the world's births before it is told which body is which thing (serve.ts).
     let lookFetches = 0
     const controls = { scheme: 'drive', motor: { front: 0, grip: 1.3, power: 60, top: 200, steer: 0.55, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 120, feet: [] }, seats: [[19.5, -2.2, 5.5]], size: [42, 10, 18], eye: [19, 10, 5.5], bare: { seats: [[19.5, -5.2, 5.5]], eye: [19, 7, 5.5] }, fine: [{ size: [2, 2, 2], per: 4, low: [0, 0, 0], kept: 'a'.repeat(64) }] }
     let onliving = null

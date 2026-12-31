@@ -1,4 +1,5 @@
 // Data-Oriented Traffic, Parked, Depot, Rail, Wake/Crash & Entry Simulation System (#1497 Unit 2).
+import { createCarsBetween } from './between-steps.ts'
 import type { View } from '../../../engine/page/march.ts'
 import type { LocalLightSink } from '../../../engine/page/lights.ts'
 import type { Thing } from '../../../engine/page/living.ts'
@@ -28,6 +29,12 @@ import {
   HOLD_SEEN,
   LANE_CELLS,
   TRAFFIC_DRIVEN,
+  TRAFFIC_RETIRE,
+  CAR_DRAWN,
+  FILL_WAIT_MS,
+  LANDING_OVER,
+  LANDING_SIDE,
+  ROUTE_KEYS,
   carName,
   cellKeyOf,
   type BusPiece,
@@ -66,6 +73,7 @@ import {
 import { SpatialHashGrid } from './spatial-grid.ts'
 import {
   along,
+  clearOfSlots,
   footprintOn,
   laneGrid,
   lifeSquareBox,
@@ -82,7 +90,7 @@ import {
 export type { TrafficSystemHooks } from './traffic-state.ts'
 import { createTrafficSpawn } from './traffic-spawn.ts'
 import { createTrafficWake } from './traffic-wake.ts'
-import { createDrawnCars } from './drawn-cars.ts'
+import { createCarsToStrike, createDrawnCars } from './drawn-cars.ts'
 import { createTrafficDepots } from './traffic-depots.ts'
 import { createTrafficDrive } from './traffic-drive.ts'
 import { createTrafficTransit } from './traffic-transit.ts'
@@ -299,28 +307,66 @@ export function createTrafficSystem(
   // ── Per-frame orchestrator called from Street.frame ──
   const policeCarsPool: { id: number; x: number; y: number; z: number; heading: number; v: number }[] = []
 
-  const stepFrame = (simDt: number, view: View, lap: (name: string) => void, solverPending: boolean) => {
+  /** Whether the eye is still so high over the ground that no car is drawn: an arrival comes down from over the city. */
+  const aloft = (eye: readonly number[]) => {
+    // (Ground that is not in yet is taken for the lowest there is.)
+    return eye[1] - Math.max(0, o.land.ground_at(Math.round(eye[0]), Math.round(eye[2]))) > CAR_DRAWN
+  }
+  /** Where the first cars are put about: the player's body when the eye is still on its way down to it, else the eye. */
+  const landingView = (view: View): View => {
+    const feet = o.feet(), eye = view.eye
+    if (!feet || eye[1] - feet[1] < LANDING_OVER || Math.hypot(feet[0] - eye[0], feet[2] - eye[2]) > LANDING_SIDE) return view
+    return { ...view, eye: [feet[0], feet[1], feet[2]] }
+  }
+
+  /** The traffic's steps and the frames between them: how long ago the last one was, seconds. */
+  const between = createCarsBetween(syncVehicle)
+  let sinceDrive = 0
+
+  /** One frame. `drives`: it is the traffic's turn to be stepped; in the others it goes on as it went (between-steps.ts). */
+  const stepFrame = (simDt: number, view: View, lap: (name: string) => void, solverPending: boolean, drives = true) => {
     const eye = view.eye
-    tc.probes = tc.filled ? 8 : 48
+    tc.probes = tc.parkFilled ? 8 : 48
+    if (tc.filled) tc.fillAsked = -Infinity
     if (tc.lastEye && Math.hypot(eye[0] - tc.lastEye[0], eye[2] - tc.lastEye[2]) > 1500) {
       const kept = traffic.filter((c) => (c.racer !== undefined || c.macro !== undefined) && Math.hypot(c.x - eye[0], c.z - eye[2]) < TRAFFIC_DRIVEN)
       const keptSet = new Set(kept)
       for (const c of traffic) if (!keptSet.has(c)) freeVehicle(c)
       for (const c of depotCars) freeVehicle(c)
       traffic.length = 0; depotCars.length = 0; traffic.push(...kept)
-      tc.forgetTrams(); holds.clear(); tc.filled = false; tc.parkAt = -Infinity; tc.spawnAt = -Infinity; world.wantedAt = -Infinity
+      tc.forgetTrams(); holds.clear(); tc.filled = tc.parkFilled = tc.arriving = tc.busesIn = tc.carsIn = false; tc.parkAt = -Infinity; tc.spawnAt = -Infinity; world.wantedAt = -Infinity
     }
     tc.lastEye = [eye[0], eye[1], eye[2]]
     tc.lastView = view
     tc.park(eye, o.hour())
     lap('park')
-    if (roads.size && ready.size && (!tc.filled || simDt > 0)) {
-      tc.spawn(view, !tc.filled)
-      tc.busSpawn(view, !tc.filled, o.clock())
-      tc.filled = true
+    // The first cars may stand in view, the later ones may not: they wait for the streets about the player, not for the first of them.
+    // Somebody who comes down from over the city gets them while the eye is still too high for one to be drawn, about their body.
+    const from = tc.filled && !tc.arriving ? view : landingView(view), landing = from !== view
+    if (tc.filled && !landing) tc.arriving = false
+    if (!tc.filled && roads.size && ready.size && tc.fillAsked === -Infinity && (landing || !aloft(eye))) tc.fillAsked = performance.now()
+    const known = tc.filled || world.settledAbout(from.eye[0], from.eye[2], TRAFFIC_DRIVEN) || performance.now() - tc.fillAsked > FILL_WAIT_MS
+    const routesLaid = tc.world.layRoutes(ROUTE_KEYS)
+    if (roads.size && ready.size) tc.parkFilled = true
+    if (roads.size && ready.size && known && (tc.filled ? simDt > 0 && !landing : landing || !aloft(eye))) {
+      if (tc.filled) { tc.spawn(view, false); if (routesLaid) tc.busSpawn(view, false, o.clock()) } else {
+        tc.probes = 400
+        if (landing) tc.arriving = true
+        // The buses first, if their lines are laid: they are drawn from further up. The cars come over some frames, and wait for no bus.
+        if (!tc.busesIn && routesLaid) { tc.busSpawn(from, true, o.clock()); tc.busesIn = true }
+        tc.carsIn ||= tc.spawn(from, true, landing)
+        tc.filled = tc.carsIn && tc.busesIn
+      }
     }
     lap('spawn')
-    tc.drive(simDt, view, o.clock())
+    // (Until the eye is down, who is out of reach is judged from the player it comes down to.)
+    sinceDrive += simDt
+    if (drives) {
+      between.before(traffic)
+      tc.drive(sinceDrive, tc.arriving ? from : view, o.clock())
+      between.after(traffic, sinceDrive)
+      sinceDrive = 0
+    } else between.goOn(traffic, sinceDrive)
     lap('drive')
     tc.depotStep(simDt, view)
     lap('depot')
@@ -409,7 +455,7 @@ export function createTrafficSystem(
     tc.vehicleGridDirty = true
     tc.dropCue()
     o.onEmergencySiren?.(null); o.onWaymoNear?.(null)
-    tc.rng = 0x2545f491; tc.filled = false; tc.parkAt = -Infinity; tc.spawnAt = -Infinity; world.wantedAt = -Infinity
+    tc.rng = 0x2545f491; tc.filled = tc.parkFilled = tc.arriving = tc.busesIn = tc.carsIn = false; tc.parkAt = -Infinity; tc.spawnAt = -Infinity; world.wantedAt = -Infinity
   }
 
   // ── Public Street methods backed by TrafficSystem ──
@@ -558,7 +604,16 @@ export function createTrafficSystem(
       const before = (r: Road) => roadBefore(r, (under.against ? roadsFrom.get(r.b) : roadsTo.get(r.a)) ?? [], under.against)
       let unmade = false
       const road = (x: number, z: number) => { if (o.land.ground_at(Math.round(x), Math.round(z)) <= -25) unmade = true; return tc.asphaltAt(x, z) }
-      const gridSlots = laneGrid(under.road, under.s, n, laneOff, before, under.against, (x, z, h) => footprintOn(x, z, h, road))
+      const parkedNear = (x: number, z: number) => {
+        const out: { x: number; z: number; yaw: number }[] = []
+        for (let gx = Math.floor((x - 60) / GRID); gx <= Math.floor((x + 60) / GRID); gx++) {
+          for (let gz = Math.floor((z - 60) / GRID); gz <= Math.floor((z + 60) / GRID); gz++) {
+            for (const i of slotGrid.get(cellKeyOf(gx, gz)) ?? []) { const p = slots.get(i); if (p) out.push(p) }
+          }
+        }
+        return out
+      }
+      const gridSlots = laneGrid(under.road, under.s, n, laneOff, before, under.against, (x, z, h) => footprintOn(x, z, h, road) && clearOfSlots(x, z, h, parkedNear(x, z)))
       return gridSlots.length && !unmade ? { slots: gridSlots, against: under.against } : null
     },
     holdGrid(grid: Parameters<Street['holdGrid']>[0]): readonly string[] {
@@ -844,9 +899,17 @@ export function createTrafficSystem(
       }
       return dst
     },
+    carsToStrike: createCarsToStrike(tc),
+    startle(carId: number) {
+      const c = vehicles.getById(carId)
+      if (!c || c.kind !== 'traffic' || c.racer !== undefined) return false
+      // (A shaken car stands for five seconds, traffic-drive.ts: half of them are over.)
+      c.shaken = Math.max(c.shaken ?? -Infinity, simTimeNow() - 2.5)
+      return true
+    },
     pushOutFoot: tc.pushOutFoot,
     raycast: tc.raycast,
-    drawnCars: createDrawnCars(tc),
+    ...createDrawnCars(tc),
     hitCar: tc.hitCar,
     glassAt: tc.glassAt,
     lights(sink: LocalLightSink) {
@@ -1139,6 +1202,7 @@ export function createTrafficSystem(
         reactive: { sentAway: tc.sentAwayStat, raceWrecks: tc.raceWrecksStat, raceWreckShoves: tc.raceWreckShoves, raceWrecksCleared: tc.raceWrecksCleared, broke: tc.brokeStat, crashes: tc.crashCountStat, nearMisses: tc.nearMissCountStat, hornResponses: tc.hornResponsesStat, crashLiving: tc.activeCrashLiving() },
         faces: [...models.faces.entries()].map(([k, v]) => `${k}:${v === 'asked' ? 'asked' : 'made'}`),
         asking: models.asking,
+        busRoadsLaid: world.busRoutes.count.lookups,
       }
     },
   }

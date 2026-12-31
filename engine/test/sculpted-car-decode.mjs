@@ -3,13 +3,14 @@
 // Runs in CI with zero `.cache` dependency using synthetic in-memory glTF 2.0 `.glb` payloads,
 // and additionally validates the cached Valor GLB and staged transit records when present on disk.
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { createWorkbenchHandler } from '../serve/workbench.mjs'
+import { createWorkbenchHandler } from '../serve/workbench.ts'
 import {
   getSculptedCarManifest,
   hasSculptedCarManifest,
@@ -37,12 +38,18 @@ import {
   SCULPTED_POSE_WORDS,
   sculptedDriverCabin,
   sculptedDriverDoor,
+  sculptedRearDoor,
+  sculptedSeatPlaces,
   sculptedSteeringGripLocal,
   writeSculptedModelParams,
 } from '../page/sculpted-car-rig.ts'
+import { rearDoorEdges } from '../page/sculpted-car-measure.ts'
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
+import { answerDecodeAsk } from '../page/sculpted-car-worker.ts'
 import { huskStreetModels } from '../page/husk-car.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
+import { seatsOf } from '../rules/car-seats.ts'
+import { fetchCarsAhead } from '../page/sculpted-car-runtime/fetch-ahead.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 
@@ -517,6 +524,8 @@ function buildSyntheticCarGlb({
 {
   const genericFiles = [
     '../page/sculpted-car-decode.ts',
+    '../page/sculpted-car-measure.ts',
+    '../page/sculpted-car-worker.ts',
     '../page/sculpted-car-rig.ts',
     '../page/sculpted-car-shader.ts',
     '../page/sculpted-car-runtime.ts',
@@ -876,6 +885,77 @@ function buildSyntheticCarGlb({
     })
     await assert.rejects(tamperedUnder.loadModel(shipped.id, []), /checksum mismatch/)
     tamperedUnder.unload()
+    // #2385: files fetched before the street could use them are the ones it loads, each asked for once. One that failed early
+    // is asked for again, and a second load of the car does not find bytes the decoder has already taken.
+    const asks = new Map(), failFirst = assets[2].url
+    globalThis.fetch = async (url, init) => {
+      asks.set(url, [...(asks.get(url) ?? []), init?.priority ?? 'street'])
+      if (url === failFirst && asks.get(url).length === 1) throw new Error('connection dropped')
+      return String(url) === underAsset.url ? { ok: true, status: 200, arrayBuffer: async () => underGlbBytes.slice(0) } : syntheticFetch(url)
+    }
+    const everyUrl = [...assets.map(a => a.url), underAsset.url]
+    await fetchCarsAhead([shipped.id, 'not_shipped'], { query: null, variant: 'desktop', shipped: [shippedWithUnder] })
+    assert.deepEqual([...asks.keys()].sort(), [...everyUrl].sort(), 'every file the street loads is fetched ahead, and no other')
+    const early = createHuskStreet(makeMockGpuDevice().device, [shipped.id], { shippedSculpts: [shippedWithUnder] })
+    await early.loadModel(shipped.id, [])
+    for (const url of everyUrl) assert.deepEqual(asks.get(url), url === failFirst ? ['low', 'street'] : ['low'], `${url} is asked for once, unless it failed`)
+    await early.loadModel(shipped.id, [])
+    for (const url of everyUrl) assert.equal(asks.get(url).at(-1), 'street', 'a second load fetches for itself')
+    // #2269: a car decoded while another uploads is loaded from that, not fetched again; one let go is.
+    const asked = () => everyUrl.reduce((n, url) => n + asks.get(url).length, 0)
+    let before = asked(), starts = 0
+    early.readAhead(shipped.id)
+    const held = await early.loadModel(shipped.id, [], () => { starts++ })
+    assert.equal(asked() - before, everyUrl.length, 'a car decoded ahead is fetched once')
+    assert.equal(starts, 1, 'its upload start is told once')
+    assert.ok(held.gpuBytes > 0 && early.hasFullPackReady(shipped.id, true), 'and it is whole on the GPU')
+    before = asked()
+    early.readAhead(shipped.id)
+    early.readAhead(null)
+    await early.loadModel(shipped.id, [])
+    assert.equal(asked() - before, everyUrl.length * 2, 'a car let go is fetched for its own load')
+    // A car dropped while it loads stops, and is not published after all.
+    early.evictModel(shipped.id)
+    await assert.rejects(early.loadModel(shipped.id, [], () => { early.evictModel(shipped.id) }), { name: 'AbortError' }, 'a load whose car was dropped')
+    assert.ok(!early.hasFullPackReady(shipped.id, true), 'and nothing of it is on the street')
+    const [older, newer] = await Promise.allSettled([early.loadModel(shipped.id, []), early.loadModel(shipped.id, [])])
+    assert.deepEqual([older.status, older.reason?.name, newer.status], ['rejected', 'AbortError', 'fulfilled'], 'of two loads of one car the newer lands')
+    early.unload()
+    before = asked()
+    await fetchCarsAhead([shipped.id], { query: new URLSearchParams('sculptedCar=0'), variant: 'desktop', shipped: [shipped] })
+    await fetchCarsAhead([shipped.id], { query: null, variant: 'phone', shipped: [shipped] })
+    assert.equal(asked(), before, 'a page that draws no such car fetches nothing for it')
+    // #2590: in play the decode worker asks for a car's files itself. Fetched on the page's thread, their 5 to 25 MB held frames up.
+    const inWorker = new AsyncLocalStorage(), askedBy = []
+    const pageLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+    globalThis.Worker = class {
+      postMessage(ask) {
+        void inWorker.run(true, () => answerDecodeAsk(ask)).then(({ answer }) => this.onmessage({ data: answer }))
+      }
+      terminate() {}
+    }
+    Object.defineProperty(globalThis, 'location', { value: { href: 'https://voxels.test/play/?start=clay' }, configurable: true })
+    globalThis.fetch = async (url, init) => {
+      askedBy.push([url, inWorker.getStore() ? 'worker' : 'page', init.cache])
+      const path = everyUrl.find(at => new URL(at, location.href).href === url)
+      return path === underAsset.url ? { ok: true, status: 200, arrayBuffer: async () => underGlbBytes.slice(0) } : syntheticFetch(path)
+    }
+    try {
+      const offThread = createHuskStreet(makeMockGpuDevice().device, [shipped.id], { shippedSculpts: [shippedWithUnder] })
+      await offThread.loadModel(shipped.id, [])
+      assert.ok(offThread.hasFullPackReady(shipped.id, true), 'a car whose files the worker fetched is whole on the GPU')
+      offThread.unload()
+      assert.deepEqual(askedBy.sort(), everyUrl.map(url => [new URL(url, location.href).href, 'worker', 'force-cache']).sort(),
+        'the worker asks for each file of a car once, by its whole address, and the page for none')
+      globalThis.fetch = async () => ({ ok: false, status: 503 })
+      const cutOff = createHuskStreet(makeMockGpuDevice().device, [shipped.id], { shippedSculpts: [shippedWithUnder] })
+      await assert.rejects(cutOff.loadModel(shipped.id, []), /failed to fetch .*HTTP 503/, 'a file no address gives is told as that')
+      cutOff.unload()
+    } finally {
+      delete globalThis.Worker
+      if (pageLocation) Object.defineProperty(globalThis, 'location', pageLocation)
+      else delete globalThis.location
+    }
     globalThis.fetch = syntheticFetch
 
     const mock = makeMockGpuDevice()
@@ -885,8 +965,8 @@ function buildSyntheticCarGlb({
     assert.deepEqual(street.sculptedModels, ['valor_duelist'])
     await street.warm('rgba16float')
     const sculptedPipes = mock.pipelinesCreated.filter((l) => l.startsWith('sculpted-car-'))
-    const variants = ['solid0', 'solid1', 'glass0', 'glass1', 'aux', 'shadow',
-      'solidDamaged0', 'solidDamaged1', 'glassDamaged0', 'glassDamaged1', 'auxDamaged', 'shadowDamaged']
+    const variants = ['solid0', 'solid1', 'glass0', 'glass1', 'glass1React', 'aux', 'shadow',
+      'solidDamaged0', 'solidDamaged1', 'glassDamaged0', 'glassDamaged1', 'glassDamaged1React', 'auxDamaged', 'shadowDamaged']
     assert.deepEqual(sculptedPipes.sort(), variants.map(name => 'sculpted-car-' + name).sort())
 
     const loadRes = await street.loadModel('valor_duelist', ['unused-hsk.bin'])
@@ -977,6 +1057,33 @@ function buildSyntheticCarGlb({
     if (!hadTexUsage) delete globalThis.GPUTextureUsage
   }
   ok('unified husk-street.ts integration, reflection collection (#2160), shadows & stock isolation')
+}
+
+// ── 5b. Rear doors and the other seats, measured (#2447) ─────────────────────
+{
+  const words = SCULPTED_VERTEX_STRIDE / 4, scale = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
+  const panel = (bone, from, to) => {
+    const geo = new ArrayBuffer(SCULPTED_VERTEX_STRIDE * 3), at = new Float32Array(geo), bones = new Uint8Array(geo)
+    // Two corners of the panel, and a vertex of another part further back that must not count.
+    ;[[from, bone], [to, bone], [to - 3, 0]].forEach(([x, b], v) => { at[v * words] = x; bones[v * SCULPTED_VERTEX_STRIDE + 40] = b })
+    return geo
+  }
+  const bone = { present: true, pivot: [-0.2, 0.6, -0.8], openRadians: 1.1 }, i = SCULPTED_BONE.DOOR_RL
+  const front = sculptedDriverDoor(bone, VALOR_DUELIST_MANIFEST), rear = sculptedRearDoor(bone, rearDoorEdges(panel(i, -0.2, -1.1)).left, VALOR_DUELIST_MANIFEST)
+  assert.ok(Math.abs(rear.length - 0.9 * scale) < 1e-3, `a rear door is as long as its own panel (${rear.length})`)
+  assert.ok(Math.abs((rear.length - rear.outer[0]) - (front.length - front.outer[0])) < 1e-6, 'its handle is as far from its free edge as the front one')
+  assert.ok(rear.inner[0] > 0 && rear.inner[0] < rear.length, 'its rail is on the panel')
+  assert.equal(sculptedRearDoor(bone, rearDoorEdges(panel(0, -0.2, -1.1)).left, VALOR_DUELIST_MANIFEST), undefined, 'no panel, no door')
+  const size = [48, 13, 20], cabin = { ...VALOR_DUELIST_MANIFEST.cabin, seatOffsetMeters: [-0.1, 0.2, -0.4], seatsMeters: [[-0.1, 0.5, -0.4], [-0.1, 0.5, 0.4], [-1, 0.55, -0.35], [-1, 0.55, 0.35]] }
+  const places = sculptedSeatPlaces(size, { ...VALOR_DUELIST_MANIFEST, cabin })
+  assert.ok(Math.abs(places.front[2] - (size[2] / 2 + 0.4 * scale)) < 1e-3 && places.rearLeft[0] < places.front[0] && places.rearRight[2] > size[2] / 2)
+  assert.deepEqual(Object.keys(sculptedSeatPlaces(size, { ...VALOR_DUELIST_MANIFEST, cabin: { ...cabin, seatsMeters: cabin.seatsMeters.slice(0, 2) } })), ['front'], 'a two-seater has no rear seats')
+  // The city bus lists its back bench first. By their places in the list those were its front seat and its rear pair.
+  const bus = getSculptedCarManifest('bus'), busSize = [122, 32, 26], all = sculptedSeatPlaces(busSize, bus)
+  const named = seatsOf({ scheme: 'drive', size: busSize, motor: { front: 0 }, seats: bus.cabin.seatsMeters.map((p) => [busSize[0] / 2 + p[0] * 10, p[1] * 10, busSize[2] / 2 + p[2] * 10]) })
+  for (const { seat, at } of named.slice(1)) assert.ok(Math.hypot(all[seat][0] - at[0], all[seat][2] - at[2]) < 2, `the bus: ${seat} is where the world has it (${all[seat]?.map((v) => v.toFixed(0))}, ${at.map((v) => v.toFixed(0))})`)
+  assert.deepEqual(Object.keys(all).sort(), named.slice(1).map((s) => s.seat).sort())
+  ok('rear doors take their length from their own panel, the other seats their place from the cabin (#2447)')
 }
 
 // ── 6. Optional real cached Valor GLB validation (skipped cleanly in CI) ─────

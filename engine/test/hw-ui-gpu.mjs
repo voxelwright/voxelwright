@@ -27,7 +27,7 @@ import { CENTER_THICKNESS, ENCLOSURES, FINISHES, KEYCAPS, THEME_BYTES, THEME_VEC
 import { COVER_TILE, DEFAULT_DISPLAY_WGSL, DOWN_VEC4S, DOWN_WGSL, FRAME_VEC4S, MATERIALS, materialIndex, uiWgsl } from '../page/hw-ui/wgsl.ts'
 import { PRIM_ATTRIBUTES, createHwUiRenderer, disjointCoverRects, pyramidSize } from '../page/hw-ui/gpu.ts'
 import { CLIP_HOLDER, CRAFT_ROLES, FEEDBACK_PANEL_ID, HW_ROLES, buildOf, clipChain, createHwUiAdapter, cssColorToLinear, hwGpuDecision, hwPreviewBuild, hwUiSwitch } from '../page/hw-ui/dom.ts'
-import { HWUI_PAGE_ATTR, mountHwUi } from '../page/hw-ui/mount.ts'
+import { HWUI_PAGE_ATTR, WHEEL_GPU_ATTR, mountHwUi } from '../page/hw-ui/mount.ts'
 import { DISPLAY_TRANSFORM_WGSL } from '../page/glow.ts'
 
 // No browser storage here: the build falls back to the default (Node's own localStorage warns when touched).
@@ -92,7 +92,10 @@ await check('each kind reaches its own family for direct and retained rendering'
   const kinds = Object.entries(HW_KIND)
   assert.equal(new Set(kinds.map(([, v]) => v)).size, kinds.length, 'kind ids are unique')
   assert.deepEqual(kinds.map(([, v]) => v), kinds.map((_, i) => i), 'kind ids run 0..n-1 (append only)')
+  assert.ok(UI.includes('@fragment fn fsWheel('))
   for (const [name, id] of kinds) {
+    // The wheel has an entry and a pass to itself, after the HUD's (#2414): it is never in the HUD's list.
+    if (name === 'wheel') continue
     const family = MATERIALS[materialIndex(id)]
     assert.ok(UI.includes('@fragment fn fs' + family + '('))
     assert.ok(UI.includes('@fragment fn bake' + family + '('))
@@ -100,7 +103,8 @@ await check('each kind reaches its own family for direct and retained rendering'
   }
   assert.doesNotMatch(wgslFn('fsKey'), /shadePanel|control\(/)
   assert.doesNotMatch(wgslFn('fsPanel'), /shadeKeycap|control\(/)
-  assert.equal(Object.keys(HW_KIND).length, 13)
+  assert.doesNotMatch(wgslFn('fsWheel'), /shadePanel|shadeKeycap|control\(/)
+  assert.equal(Object.keys(HW_KIND).length, 14)
 })
 
 await check('packPrimitives writes each field at its offset, clamps, skips empties and caps', () => {
@@ -352,8 +356,11 @@ console.log('hw-ui-gpu: Layer 1 on a stand-in device')
 await check('explicit layouts, premultiplied blending, the shared vertex layout and one pipeline per material class', async () => {
   const device = fakeDevice()
   await createHwUiRenderer(device, { format: 'bgra8unorm' })
-  const ui = device.log.pipelines.filter(p => p.vertex?.entryPoint === 'vsUi')
+  const ui = device.log.pipelines.filter(p => p.vertex?.entryPoint === 'vsUi' && p.fragment.entryPoint !== 'fsWheel')
   assert.equal(ui.length, MATERIALS.length * 4)
+  const wheels = device.log.pipelines.filter(p => p.fragment?.entryPoint === 'fsWheel')
+  assert.equal(wheels.length, 1)
+  assert.deepEqual([wheels[0].fragment.targets[0].format, wheels[0].vertex.buffers[0].arrayStride], ['bgra8unorm', PRIM_BYTES])
   assert.equal(new Set(ui.map(p => p.label)).size, ui.length)
   const guides = device.log.pipelines.find(p => p.label === 'hw-ui-guides')
   assert.equal(guides.fragment.targets[0].format, 'rgba16float')
@@ -976,6 +983,23 @@ await check('a toggle says it has its own lamp, a fader draws its own segments, 
   a.destroy()
 })
 
+await check('a Settings switch lights its lamp in the pass when it is on, and only then (#2436)', () => {
+  const { doc, canvas } = makeDoc()
+  const root = new El('section', { 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '' }, [0, 0, 500, 300])
+  const lamps = [true, false].map((on, i) => {
+    const label = new El('label', { class: 'vx-toggle' }, [20, 20 + i * 60, 400, 44])
+    label.append(new Input('input', { type: 'checkbox', role: 'switch', ...on ? { checked: '' } : {} }), new El('i', { 'data-vx-hw': 'pinhole-led' }, [380, 30 + i * 60, 6, 6]))
+    root.append(label)
+    return label
+  })
+  doc.body.append(root)
+  const a = createHwUiAdapter({ canvas, doc })
+  assert.deepEqual(a.sync().filter((p) => p.kind === 'pinholeLed').map((p) => p.led), [1, 0])
+  lamps[1].children[0].setAttribute('checked', '')
+  assert.deepEqual(a.sync().filter((p) => p.kind === 'pinholeLed').map((p) => p.led), [1, 1])
+  a.destroy()
+})
+
 await check('a keycap carries its plastic, its slot, its state and its travel to the shader (#2305)', () => {
   const { doc, canvas, rail, tab } = scenePage()
   const heard = {}
@@ -1494,13 +1518,13 @@ await check('the canvas and roots are watched for size with every root shut, and
   assert.deepEqual([...observed], [canvas])
 }))
 
-await check('a mounted pass asks the page no query a frame, and still steps aside for feedback and the wheel (#1880)', async () => {
+await check('a mounted pass asks the page no query a frame, steps aside for feedback, and draws the wheel over the HUD (#1880, #2414)', async () => {
   const { doc, canvas, rail } = scenePage()
   const body = doc.body
   let queries = 0
   const byClass = (name) => ({ get length() { return body.querySelectorAll(`.${name}`).length }, 0: body.querySelectorAll(`.${name}`)[0] })
   const wheel = new El('div', { class: 'radial' })
-  const pie = new El('div', { class: 'pie', 'data-vx-gpu-ready': '' })
+  const pie = new El('div', { class: 'pie', 'data-vx-gpu-ready': '' }, [280, 70, 400, 400])
   wheel.append(pie)
   const report = new El('div', { id: FEEDBACK_PANEL_ID })
   report.hidden = true
@@ -1521,7 +1545,16 @@ await check('a mounted pass asks the page no query a frame, and still steps asid
   report.hidden = true
   wheel.setAttribute('class', 'radial on')
   m.submit(scene, target, [1920, 1080], 1)
-  assert.equal(rail.getAttribute('data-vx-gpu'), null, 'the wheel up: CSS draws')
+  assert.equal(rail.getAttribute('data-vx-gpu'), '1', 'the wheel up: the HUD stays on the canvas')
+  assert.equal(wheel.getAttribute(WHEEL_GPU_ATTR), '1', 'and the wheel is drawn there too')
+  assert.equal(doc.documentElement.getAttribute(WHEEL_GPU_ATTR), '1')
+  assert.equal(m.wheelNow(), true)
+  // Feedback over an open wheel takes both back to CSS.
+  report.hidden = false
+  assert.equal(m.wheelNow(), false)
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.deepEqual([rail.getAttribute('data-vx-gpu'), wheel.getAttribute(WHEEL_GPU_ATTR), doc.documentElement.getAttribute(WHEEL_GPU_ATTR)], [null, null, null])
+  report.hidden = true
   const one = El.prototype.querySelector, all = El.prototype.querySelectorAll
   // (This stand-in page has no observers, so the adapter re-reads each pass: the wheel's own lookup is counted alone.)
   El.prototype.querySelector = function (s) { if (s.startsWith('.pie')) queries++; return all.call(this, s)[0] ?? null }
@@ -1536,11 +1569,42 @@ await check('a mounted pass asks the page no query a frame, and still steps asid
   wheel.setAttribute('class', 'radial')
   m.submit(scene, target, [1920, 1080], 1)
   assert.equal(rail.getAttribute('data-vx-gpu'), '1')
+  assert.equal(wheel.getAttribute(WHEEL_GPU_ATTR), null, 'a closed wheel is given back')
+  assert.equal(doc.documentElement.getAttribute(WHEEL_GPU_ATTR), null)
   assert.equal(queries, 0)
   wheel.setAttribute('class', 'radial on')
   pie.removeAttribute('data-vx-gpu-ready')
   m.submit(scene, target, [1920, 1080], 1)
   assert.equal(rail.getAttribute('data-vx-gpu'), '1', 'a pie no longer ready is not held to')
+  assert.equal(wheel.getAttribute(WHEEL_GPU_ATTR), null, 'and keeps its own SVG and CSS')
+  m.destroy()
+})
+
+await check('an open Settings console is drawn, alone, on the game\'s own canvas; the report panel over it is not (#2436)', async () => {
+  const { doc, canvas, rail } = scenePage()
+  const realm = new El('div', { id: 'realm' }), sky = new El('section', { id: 'realm-sky', 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '', 'data-vx-hw': 'panel' }, [60, 60, 800, 420])
+  sky.append(new El('button', { class: 'vx-hw-key' }, [100, 100, 120, 40]))
+  realm.append(sky)
+  const report = new El('div', { id: FEEDBACK_PANEL_ID }); report.hidden = true
+  doc.body.append(realm, report)
+  doc.getElementById = (id) => [...doc.body.descendants()].find((e) => e.getAttribute('id') === id) ?? null
+  const device = fakeDevice(), canvases = []
+  doc.createElement = (tag) => { canvases.push(tag); return new El(tag) }
+  const m = await mountHwUi({ device, format: 'bgra8unorm', canvas })
+  const drawn = () => [rail, sky].map((el) => el.getAttribute('data-vx-gpu'))
+  sky.hidden = true
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.equal(drawn()[0], '1', 'shut: the HUD')
+  sky.hidden = false; realm.setAttribute('class', 'open')
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.deepEqual(drawn(), [null, '1'], 'open: the console, and the HUD under it goes back to CSS')
+  report.hidden = false
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.deepEqual(drawn(), [null, null], 'a report dims the whole page from its own box: CSS draws')
+  report.hidden = true; realm.setAttribute('class', ''); sky.hidden = true
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.equal(drawn()[0], '1', 'shut again')
+  assert.ok(!canvases.includes('canvas'), 'no second canvas')
   m.destroy()
 })
 
@@ -1712,13 +1776,33 @@ await check('lazy hw-ui compiles zero pipelines at init, paces needed variants 1
   r.destroy()
 })
 
+await check('a build picked in play goes on once its materials have compiled; until then the one before it is still drawable (#2436)', async () => {
+  const device = fakeDevice(), waiting = []
+  device.createRenderPipelineAsync = (d) => new Promise((resolve) => waiting.push(() => resolve({ label: d.label })))
+  const drain = async (until) => { for (let i = 0; i < 80 && !until(); i++) { waiting.shift()?.(); await new Promise((res) => setTimeout(res, 1)) } }
+  const r = await createHwUiRenderer(device, { format: 'bgra8unorm', lazy: true })
+  const draw = () => r.encode(fakeEncoder(), scene, target, [1920, 1080], { ...frame, retained: true })
+  r.setTheme(HARDWARE_PRESETS['obsidian-walnut'].build)
+  r.setPrimitives([{ kind: 'panel', x: 40, y: 40, w: 300, h: 180 }, { kind: 'keycap', x: 60, y: 60, w: 80, h: 30 }])
+  await drain(draw)
+  assert.ok(draw(), 'the opaque build draws')
+  const jade = HARDWARE_PRESETS['atomic-jade'].build
+  assert.equal(r.themeReady(jade), false, 'its glass has to compile first')
+  assert.ok(draw(), 'and the old build is drawn meanwhile, not the CSS')
+  await drain(() => r.themeReady(jade))
+  assert.ok(r.themeReady(jade))
+  r.setTheme(jade)
+  assert.ok(draw(), 'the frame it goes on is drawn')
+  r.destroy()
+})
+
 await check('lazy hw-ui prewarm() compiles every pipeline either path asks for, so no compile lands in play (#1736)', async () => {
   const device = fakeDevice()
   const r = await createHwUiRenderer(device, { format: 'bgra8unorm', lazy: true })
   r.setTheme(HARDWARE_PRESETS['obsidian-walnut'].build)
   await r.prewarm()
   const warmed = device.log.pipelines.length
-  assert.equal(warmed, 5 + 2 * MATERIALS.length, `prewarm builds down, guide, coverBlend, wipe, occlude and both ui variants of every material (got ${warmed})`)
+  assert.equal(warmed, 6 + 2 * MATERIALS.length, `prewarm builds down, guide, coverBlend, wipe, occlude, the wheel and both ui variants of every material (got ${warmed})`)
   assert.equal(r.stats().pendingPipelines, 0)
   const prims = [{ kind: 'panel', x: 40, y: 40, w: 300, h: 180 }, { kind: 'keycap', x: 60, y: 60, w: 40, h: 40 }, { kind: 'cavity', x: 120, y: 60, w: 40, h: 40 }]
   r.setPrimitives(prims)
@@ -1790,7 +1874,7 @@ console.log('hw-ui-gpu: 0.6 ms GPU budget optimizations (#1673)')
 await check('BAKE specialization override, Early-Z depth occluder pipeline, and glow-free panel/well finishes (#1673)', async () => {
   const device = fakeDevice()
   const r = await createHwUiRenderer(device, { format: 'bgra8unorm' })
-  const ui = device.log.pipelines.filter(p => p.vertex?.entryPoint === 'vsUi')
+  const ui = device.log.pipelines.filter(p => p.vertex?.entryPoint === 'vsUi' && p.fragment.entryPoint !== 'fsWheel')
   for (const p of ui) {
     const isBake = p.label.includes('-bake-')
     assert.equal(p.vertex.constants.BAKE, isBake ? 1 : 0, `${p.label} vertex BAKE override`)

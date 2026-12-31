@@ -1,7 +1,9 @@
 // Early lobby join gating, GPU + WASM core boot, quality/tier resolution, WASM budgets,
 // arrival coordinates, World creation, opening frustum, and pass-flag setup extracted from `engine/page/main.ts`.
+import { grassGroundArrived } from '../../../../../engine/page/grass-touched.ts'
 import { openGpu, WebGpuUnavailable, type Gpu } from '../../../../../engine/probe/gpu.ts'
 import { describe, environment, type Report } from '../../../../../engine/probe/tell.ts'
+import { goneWhenLeft } from '../../../../../engine/page/left-page.ts'
 import { isAppleMobileWebKit, shouldDefaultTo30Fps, type AdapterHints, type DisplayHints } from '../../../../../engine/page/auto-detect.ts'
 import { resolveBootAutoDetect, type BootAutoDetectResult } from '../../../../../engine/page/auto-detect-runtime.ts'
 import {
@@ -25,7 +27,7 @@ import {
   TIER_CODE,
   where,
 } from '../../../../../engine/page/bay.ts'
-import { confirmPatch, pagedBudget, PHONE_MIN_POOL_MIB } from '../../../../../engine/page/paged-bricks.ts'
+import { confirmPatch, houseQuartersFor, pagedBudget, PHONE_MIN_POOL_MIB } from '../../../../../engine/page/paged-bricks.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import { isEnvProbeSize, type EnvProbeSize } from '../../../../../engine/page/env-probe.ts'
@@ -34,10 +36,10 @@ import { useFineCore } from '../../../../../engine/page/fine-core.ts'
 import { probeGpuCapacity } from '../../../../../engine/page/gpu-probe.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
-import { unseen } from '../../../../../engine/page/landing-view.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { gameLink } from '../../../../../engine/page/pwa-play.ts'
-import { LOCAL, MASTER, MASTER_NAMED, PUBLIC_RELEASE, RULES } from '../../../../../engine/page/local.ts'
+import { startJoin, type JoinTicket } from './start-join.ts'
+import { JOIN, LOCAL, MASTER, MASTER_NAMED, RULES } from '../../../../../engine/page/local.ts'
 import { nearInTurn } from '../../../../../engine/page/near-in-turn.ts'
 import { bounded, FINE_ASKED, MAX_LEVELS } from '../../../../../engine/page/march.ts'
 import {
@@ -59,9 +61,10 @@ import {
 import type { PodiumHost } from '../../../../../engine/page/podium.ts'
 import { save } from '../../../../../engine/page/save.ts'
 import { cappedVerticalFovDeg, loadSavedFov } from '../../../../../engine/page/fov.ts'
-import { initPipelineRegistry, setPipelineRegistryTier } from '../../../../../engine/page/pipeline-registry.ts'
+import { compileSlotsFor, initPipelineRegistry, isWebKit, setPipelineRegistryTier } from '../../../../../engine/page/pipeline-registry.ts'
 import { checkpoint } from '../../../../../engine/page/driver.ts'
 import { BAY_DAWN_HOUR, highwayTest } from '../intro/opening.ts'
+import { startAsked } from '../../../../../engine/page/homecoming.ts'
 import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest.ts'
 import { readPlaceArrivalExt, readPlaceRoutesExt } from '../../../../../engine/runtime/place-loader.ts'
 import { setSunSide } from '../../../../../engine/page/sun.ts'
@@ -72,10 +75,6 @@ import { mergeRows } from '../../../../../engine/page/tidy.ts'
 import { furniture } from '../../../../../engine/page/street-furniture.ts'
 import { SIDE, World } from '../../../../../engine/page/world.ts'
 import { FINE, M, type Core } from '../../../../../engine/page/main/types.ts'
-
-declare global {
-  var VW_LANDING: boolean | undefined
-}
 
 const numbers = (query: URLSearchParams, name: string, fallback: number[]): number[] =>
   query.get(name)?.split(',').map(Number) ?? fallback
@@ -114,6 +113,11 @@ export function canvasBudgetFor(profile: QualityProfile, tier: BudgetTier, dynam
 
 /** Minimum dynamic resolution floor on desktop/tablet/iGPU/XR (#1598: Crisp Resolution First — never 0.5x blurry mush). */
 export const CRISP_DESKTOP_MIN_SCALE = 0.8
+/**
+ * The desktop floor of High and Ultra under a frame rate of 72 or more (`GovernorRange.fastMin`, #2590), with the
+ * temporal upscaler on. Only a limit the player chose asks for such a rate; Performance's own lock keeps its floor.
+ */
+export const FAST_DESKTOP_MIN_SCALE = 0.7
 /** Minimum dynamic resolution floor on phone `high`/`ultra` (~1.36–1.68M px on 3x DPR phones capped to 2x Retina, #1598). */
 export const CRISP_PHONE_MIN_SCALE = 0.9
 /** Minimum dynamic resolution floor on phone `med` (1.44M px backing canvas -> 1.30–1.44M px rendered + RCAS, #1598). */
@@ -125,7 +129,7 @@ export const CRISP_PHONE_MED_MIN_SCALE = 0.95
  * while letting an active upscaler preset act as a ceiling without ever dropping below the floor or disabling the governor.
  */
 export function scaleRangeFor(
-  _mode: UpscaleMode,
+  mode: UpscaleMode,
   tier: QualityTier,
   fastShade: boolean,
   phone = DEVICE === 'phone',
@@ -161,6 +165,7 @@ export function scaleRangeFor(
     max,
     quality,
     driveMin,
+    ...(mode === 'tsr' && !phone && !fastShade && (tier === 'high' || tier === 'ultra') ? { fastMin: Math.min(driveMin, FAST_DESKTOP_MIN_SCALE) } : {}),
     emergencyMin,
     ...(stepMask !== undefined ? { stepMask } : {}),
   }
@@ -209,6 +214,8 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     bay_road_field_words: 0,
     bay_wall_field: 2,
     bay_wall_field_words: 0,
+    bay_far_wall_field: 2,
+    bay_far_wall_field_words: 0,
     bay_upper_window_at: 3,
     bay_upper_window_ptr: 0,
     bay_sidewalks: 2,
@@ -221,10 +228,19 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     surface4_at: 2,
     top_at: 2,
     feet_at: 2,
+    roof_at: 2,
     paving_at: 2,
     bay_tunnel_y: 2,
     hero_night: 2,
     hero_reach: 2,
+    hero_line: 3,
+    hero_mark: 3,
+    hero_light: 2,
+    hero_lamp: 3,
+    whole_house_count: 0,
+    whole_house_lot_sig: 0,
+    houses_near: 3,
+    houses_near_ptr: 0,
     world_kind: 3,
     world_solid: 3,
     world_stops: 3,
@@ -242,23 +258,34 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     world_trim_edited: 6,
     acoustics_probe_room: 6,
     acoustics_probe_path: 7,
+    acoustics_room_begin: 6,
+    acoustics_room_step: 1,
+    acoustics_path_begin: 7,
+    acoustics_path_step: 1,
   }
   // A live rollback may predate the survey. Keep optional calls guarded
   // even if the page was first opened on a core with the opposite ABI.
   const optionalQueries = new Set([
-    'bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_wall_field', 'bay_wall_field_words', 'bay_upper_window_at', 'bay_upper_window_ptr', 'bay_sidewalks', 'bay_sidewalk_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step',
+    'bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_wall_field', 'bay_wall_field_words', 'bay_far_wall_field', 'bay_far_wall_field_words', 'bay_upper_window_at', 'bay_upper_window_ptr', 'bay_sidewalks', 'bay_sidewalk_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step',
     'bay_street_revision', 'bay_street_faces_local', 'bay_street_face_count', 'bay_street_blade_edited', 'world_edit_walk_in',
-    'world_stops', 'world_trim_edited', 'world_display_cut_tag', 'surface4_at', 'world_clear_way', 'world_axis_hit', 'world_ped_blocked',
+    'world_stops', 'world_trim_edited', 'world_display_cut_tag', 'surface4_at', 'world_clear_way', 'world_columns', 'world_axis_hit', 'world_ped_blocked',
+    'acoustics_room_begin', 'acoustics_room_step', 'acoustics_path_begin', 'acoustics_path_step',
+    'whole_house_count', 'whole_house_lot_sig', 'houses_near', 'houses_near_ptr',
   ])
+  // A rollback to a core from before `roof_at` (#2844): that city's roofs are its survey's, which `feet_at` stands on.
+  const exported = (k: string): unknown => {
+    const has = inner as unknown as Record<string, unknown>
+    return has[k] ?? (k === 'roof_at' ? has.feet_at : undefined)
+  }
   const core = Object.defineProperties(
     {},
     Object.fromEntries(
-      [...new Set([...Object.keys(inner), ...optionalQueries])].map((k) => {
-        const raw = (inner as unknown as Record<string, unknown>)[k]
+      [...new Set([...Object.keys(inner), ...optionalQueries, 'roof_at'])].map((k) => {
+        const raw = exported(k)
         if (typeof raw !== 'function' && !optionalQueries.has(k)) return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
         let fn = raw as (...a: number[]) => number
         rebindCore.push(() => {
-          fn = (inner as unknown as Record<string, (...a: number[]) => number>)[k]
+          fn = exported(k) as (...a: number[]) => number
         })
         const arity = CORE_ARITY[k]
         const value =
@@ -298,12 +325,6 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
       for (let i = 0; i < rebindCore.length; i++) rebindCore[i]()
     },
   }
-}
-
-export interface JoinTicket {
-  readonly lobby: string
-  readonly name: string | null
-  readonly label: string
 }
 
 export interface LobbyJoinDeps {
@@ -380,11 +401,12 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
       query.set('look', `${((Math.atan2(p.dx, -p.dz) * 180) / Math.PI).toFixed(0)},-8`)
     }
   }
-  if (PUBLIC_RELEASE) return { masterAt: null, agreed: () => false, askedYes: false, ticket: null, joined: null }
+  // No master, nothing to join: no ticket is looked for, and nothing of the servers is fetched.
+  if (!MASTER) return { masterAt: null, agreed: () => false, askedYes: false, ticket: null, joined: null }
   // A lobby (#526): a world on someone else's machine, joined through its door (door.ts) before anything is made; a join that fails says why and the page goes on alone.
-  // Only where the realm's rule allows (local.ts `MASTER`): a link alone takes nobody into a stranger's server. The way
-  // in is the server list (lobbies.ts), which loads the page again with the lobby chosen in this tab's ticket, taken and
-  // forgotten here. A configured realm asks before joining a lobby from a link.
+  // Only where the realm's rule allows (local.ts `MASTER`): a link that names a master of its own takes nobody into
+  // a stranger's server unasked. The ways in are the server list (lobbies.ts), which loads the page again with the
+  // server chosen in this tab's ticket, and a friend's link; both are `startJoin`'s.
   /**
    * Where a request to the master would go, read as the browser reads it (against this page: `//host` and a bare path
    * are addresses too), or null where it is no address and nothing can be sent. The question shows its host only, so
@@ -430,25 +452,13 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
     }
     return true
   }
-  const ticket = ((): JoinTicket | null => {
-    try {
-      const t = sessionStorage.getItem('village.join')
-      sessionStorage.removeItem('village.join')
-      const v = t ? JSON.parse(t) : null
-      return MASTER && v && v.master === MASTER && typeof v.lobby === 'string' && Math.abs(Date.now() - v.at) < 60_000
-        ? { lobby: String(v.lobby), name: typeof v.name === 'string' ? v.name : null, label: String(v.label ?? '') }
-        : null
-    } catch {
-      return null
-    }
-  })()
-  const joined = ticket
-    ? await import('../../../../../engine/page/lobbies.ts').then((l) => l.arrive({ master: MASTER!, ...ticket, hud: over, input: controls }))
-    : // (In a realm a link is not a choice: found on the live preview on November 25, a link with a master and a lobby
-      // had the page ask that master and join that server with no click. It asks first now, and says whose it is;
-      // until the visitor agrees nothing is sent to either, and the door's code is not fetched.)
-      launch?.kind === 'lobby' && MASTER && (RULES.lobbies === 'preview' ? agreed('join')
-        : !!RULES.lobbies && !!masterAt && globalThis.confirm(`Join lobby ${launch.id} through ${masterAt.host}? The host will see your network address and what you do there.`))
+  const join = startJoin({ hud: over, input: controls }) ?? (JOIN && agreed('join') ? startJoin({ hud: over, input: controls }, true) : null)
+  const joined = join
+    ? await join.joined
+    : // (In a preview a link is not a choice: found on the live one on November 25, a link with a master and a lobby had
+      // the page ask that master and join that server with no click. It asks first now, and says whose it is; until the
+      // visitor agrees nothing is sent to either, and the door's code is not fetched.)
+      launch?.kind === 'lobby' && RULES.lobbies === 'preview' && agreed('join')
       ? await import('../../../../../engine/page/door.ts').then((d) =>
           d.enter({ master: MASTER!, lobby: launch.id, name: query.get('name') }).then(
             (door) => {
@@ -469,7 +479,7 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
     get askedYes() {
       return askedYes
     },
-    ticket,
+    ticket: join?.ticket ?? null,
     joined,
   }
 }
@@ -515,6 +525,8 @@ export interface BootWorldDeps {
   readonly podiumHost?: PodiumHost | undefined
   readonly report: Pick<Report, 'env'> & { faults?: unknown }
   readonly isLost: () => boolean
+  /** Told as soon as the machine's budget is known, before the world is built. */
+  readonly onBudgetTier?: ((tier: BudgetTier) => void) | undefined
   readonly place?: PlaceManifest | null
 }
 
@@ -671,6 +683,8 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     context.configure({ device: activeGpu.device, format: activeGpu.format, alphaMode: on ? 'premultiplied' : 'opaque' })
   }
   const setGpu = (next: Gpu) => { activeGpu = next }
+  // (Left by a link and opened again, each visit stayed in the tab's memory and on the card.)
+  goneWhenLeft({ window, scope: globalThis, locks: navigator.locks, letGo: () => activeGpu.device.destroy(), reload: () => location.reload() })
   context.configure({ device, format: gpu.format, alphaMode: 'opaque' })
 
   const { core, getInner, swapInner } = createCoreHandle(innerInit)
@@ -735,6 +749,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
           ? 'igpu'
           : bootAuto.budgetTier
   setBudgetTier(budgetTier)
+  deps.onBudgetTier?.(budgetTier)
   const autoTier: QualityTier = hasExplicitTier || hasSavedTier ? detectQualityTier(budgetTier) : bootAuto.qualityTier
   let savedResPrefs: ReturnType<typeof readResolutionPrefs> = null
   let savedLegacyGfx: string | null = null
@@ -773,7 +788,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const bootSpec = qualitySpecFor(bootTier, phone)
   setPipelineRegistryTier(device, bootTier)
   setSunSide(phone ? 512 : bootSpec.sunSide)
-  const POOL_MB = globalThis.VW_LANDING ? Math.min(BUDGET.pool, 160) : BUDGET.pool
+  const POOL_MB = BUDGET.pool
   // Keep two makers on 4+ core phones. One cannot replenish the driving corridor fast enough.
   const phoneWorkers = Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1)
   const WORKERS = phone ? phoneWorkers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
@@ -791,8 +806,11 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   applyMainBudget(getInner())
   if (podiumActive) getInner().world_podium?.(1)
   // A Bay tile this page's core takes after it was asked about the place (#398 box 4): its paths and anything its
-  // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.mjs).
-  setTaken((c, x0, z0, size) => (c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96))
+  // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.ts).
+  setTaken((c, x0, z0, size) => {
+    ;(c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96)
+    grassGroundArrived(x0, z0, size)
+  })
   // On phones, keep main-thread Bay tiles within `pageKeep` (L0 ±100 m = at most 4 tiles, single L1 tile under the eye
   // matching mover.ts so L1 corners never spike to 4 packs against `pageKeep[1] = 1`, no L2) one place at a time (#255, #544).
   // A bigger device is also given the place ahead of a fast eye (`velocity`, cells a second).
@@ -874,6 +892,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
       // start, `?bricks=0` never; otherwise from the moment this world first holds such a thing, so that a world
       // without one pays nothing (world.ts `bricksLater`).
       bricks: query.get('bricks') === '1' || (BAY_ON && query.get('bricks') !== '0'),
+      houseQuarters: bounded(query.get('housequarters'), houseQuartersFor(devPoolMb), 0, 2, true),
       fineSun: query.get('bricks') === '1' && query.get('finesun') !== '0',
       // Shadows at the thing's own grain are dear where a fine thing fills the view (#372: 47% of the frame against 30% without, a car 5 m off and a house front), so they are for `?finesun=1`; without, a fine thing shades as its cells of 10 cm.
       bricksLater: !BAY_ON && query.get('bricks') === null ? { fineSun: query.get('finesun') === '1' } : undefined,
@@ -927,7 +946,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const earlyYaw = (earlyLook[0] * Math.PI) / 180
   const earlyPitch = (Math.max(-90, Math.min(90, earlyLook[1])) * Math.PI) / 180
   const earlyEye: readonly [number, number, number] = [earlyAt[0] * M * FINE, earlyAt[1] * M * FINE, earlyAt[2] * M * FINE]
-  const applyOpeningFrustum = (eye: readonly [number, number, number], yaw: number, pitch: number, fovDeg: number, only = Boolean(globalThis.VW_LANDING)) => {
+  const applyOpeningFrustum = (eye: readonly [number, number, number], yaw: number, pitch: number, fovDeg: number, only = false) => {
     if (podiumActive) return
     const cp = Math.cos(pitch)
     const aspect = (laid.w || innerWidth || 1280) / Math.max(1, laid.h || innerHeight || 720)
@@ -942,21 +961,11 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     )
   }
   const introRunwayDir: readonly [number, number] | null =
-    query.get('intro') === '1' && !globalThis.VW_LANDING
+    query.get('intro') === '1'
       ? [Math.sin(earlyYaw), -Math.cos(earlyYaw)]
       : null
-  if (!globalThis.VW_LANDING) {
-    applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov, false)
-    world.update(earlyEye)
-  } else {
-    // Landing ships only the 24 wedge tiles: wait for `manifest.json`'s wedge before dispatching worker fetches.
-    void releasedPromise.then((r) => {
-      const w = (r?.farListing as { wedge?: Parameters<typeof unseen>[0] } | undefined)?.wedge
-      if (w && !world.unseen) world.unseen = (x0, z0, x1, z1) => unseen(w, x0, z0, x1, z1)
-      applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov, true)
-      world.update(earlyEye)
-    })
-  }
+  applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov, false)
+  world.update(earlyEye)
   // Build ONLY the critical Frame-1 GPU pipelines in one concurrent Promise.all (#83, #840 Phase 2B);
   // non-Frame-1 passes warm asynchronously after `firstPicture` unless explicitly forced by query flags.
   const savedPinnedScale =
@@ -1187,6 +1196,7 @@ export interface BootEngineShellDeps {
   readonly report: Pick<Report, 'env'> & { faults?: unknown }
   readonly isLost: () => boolean
   readonly onGpuReady?: (gpu: Gpu) => void
+  readonly onBudgetTier?: BootWorldDeps['onBudgetTier']
   readonly place?: PlaceManifest | null
 }
 
@@ -1200,16 +1210,34 @@ export interface BootShell extends LobbyJoinResult, BootWorldResult {
  */
 export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootShell> {
   deps.report.env = environment()
+  // While somebody types a name or a password the graphics open behind the card. (A failure is heard where it is awaited.)
+  const opening = startJoin({ hud: deps.over, input: deps.controls }) ? openGpuAndCore() : null
+  opening?.catch(() => {})
   const lobby = await resolveLobbyJoin({ query: deps.query, over: deps.over, controls: deps.controls, place: deps.place })
+  // `?start=` (#2504) opens in the sky its place was chosen in; what the address says of the sky wins, and a world
+  // joined has its host's.
+  const start = lobby.joined ? null : startAsked(deps.query)
+  if (start) for (const [name, value] of Object.entries(start.sky)) if (!deps.query.has(name)) deps.query.set(name, String(value))
   loading.stageProgress?.('gpu', 0, 'Opening graphics and loading the engine')
-  const { gpu, innerInit } = await openGpuAndCore()
+  const { gpu, innerInit } = await (opening ?? openGpuAndCore())
   let bootLost = false
   gpu.onLost(() => { bootLost = true })
   const isBootLost = () => bootLost || deps.isLost()
   try {
+    const webkit = isWebKit()
+    const slots = compileSlotsFor({
+      phone: deps.phone,
+      webkit,
+      cores: navigator.hardwareConcurrency,
+      memoryGb: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
+    })
     initPipelineRegistry(gpu.device, {
       onBootCompile: loading.compiling,
       mode: deps.stageWorkbench ? 'studio' : deps.podiumActive ? 'podium' : 'play',
+      maxConcurrentCompiles: slots.total,
+      maxHeavyCompiles: slots.heavy,
+      // WebKit compiles at the first draw and freezes for it, so there every variant stays behind the loader.
+      upgrades: !webkit && !deps.stageWorkbench && !deps.podiumActive && deps.query.get('shader_upgrades') !== '0',
     })
     if (isBootLost()) throw new Error('WebGPU device lost during startup')
     loading.step('gpu', 'Checking graphics settings')
@@ -1225,6 +1253,7 @@ export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootSh
       podiumHost: deps.podiumHost,
       report: deps.report,
       isLost: isBootLost,
+      onBudgetTier: deps.onBudgetTier,
       place: deps.place,
     })
     if (isBootLost()) {

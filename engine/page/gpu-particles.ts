@@ -338,6 +338,8 @@ export interface GpuParticlesStepOptions {
   timestampWrites?: GPUComputePassTimestampWrites
   /** Phase 4C (#1778): Optional `sunMap` projection parameters for per-shard vertex shadow sampling. */
   sunLighting?: ShardSunLighting | null
+  /** The march's night fill, linear (`overlayAmbient`), on the 3D shards. */
+  nightFill?: readonly number[] | null
   /** Phase 4C (#1778): Minimum projected pixel diameter before compute sub-pixel culling (default `1.0` px). */
   minShardPixelSize?: number
 }
@@ -351,6 +353,8 @@ export interface GpuParticlesDrawOptions {
   sunMap?: GPUTextureView | null
   /** Phase 4C (#1778): Optional L2 `skySh` spherical harmonics buffer (`march.skySh`) evaluated in the shard vertex stage. */
   skySh?: GPUBuffer | null
+  /** The march's lamps (`march.localLights.buffer`), on the 3D shards. */
+  localLights?: GPUBuffer | null
 }
 
 export interface GpuParticles {
@@ -723,8 +727,8 @@ fn cs_spawn_and_step(
           }
         }
 
-        // Ground height collision bounce.
-        if ((u.counts.w & 1u) != 0u && !collidedVoxel) {
+        // Ground height collision bounce, where there are no voxels to land on: it is level, and a street is not (#2590).
+        if ((u.counts.w & 9u) == 1u) {
           let floorY = u.simParams.y + max(size * 0.5, 0.05);
           if (pos.y < floorY && vel.y < 0.0) {
             pos.y = floorY;
@@ -1401,10 +1405,11 @@ export async function createGpuParticles(
     const spdLen = Math.hypot(carVel[0], carVel[2])
     const bx = spdLen > 1e-3 ? -carVel[0] / spdLen : 0
     const bz = spdLen > 1e-3 ? -carVel[2] / spdLen : 1
-    // Day: bright cool misty spray; Night: wet mist tinted with subtle red taillight & warm streetlight bounce.
-    const r = 0.72 + night * 0.24
-    const g = 0.78 - night * 0.26
-    const b = 0.86 - night * 0.34
+    // Day: bright cool misty spray. By night this is the light the mist sends back, not its colour: a dim grey under the
+    // lamps with a breath of the tail lamps' red. At its day strength it glowed pink over a dark road (#2591).
+    const r = 0.72 - night * 0.55
+    const g = 0.78 - night * 0.65
+    const b = 0.86 - night * 0.72
     let emitted = 0
     for (let k = 0; k < n; k++) {
       spraySeed = (spraySeed * 1664525 + 1013904223) >>> 0
@@ -1727,6 +1732,7 @@ export async function createGpuParticles(
         sun: opts.sun,
         day: opts.day,
         sunLighting: opts.sunLighting,
+        nightFill: opts.nightFill,
         frustumCull: opts.frustumCull,
         minPixelSize: opts.minShardPixelSize,
       })
@@ -1740,6 +1746,7 @@ export async function createGpuParticles(
         withReactive: opts.withReactive,
         sunMap: opts.sunMap,
         skySh: opts.skySh,
+        localLights: opts.localLights,
       })
     }
     if (!shardsSys || pendingSpawns > 0 || liveUntil >= simTime - 0.25) {

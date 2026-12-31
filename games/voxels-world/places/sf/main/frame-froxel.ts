@@ -1,9 +1,10 @@
 // One frame's 3D froxel volumetric fog: the volume's weather, light and Style C terms, its half-rate refresh, and
 // whether the composite is recorded with the post-overlay passes or deferred past TSR.
 import type { FroxelFogApplyParams, FroxelFogPass, FroxelFogUpdateParams, FroxelOrographicParams } from '../../../../../engine/page/froxel-fog.ts'
+import { createHeldView, frameTurns } from '../../../../../engine/page/turns.ts'
 import { MOON_DIRECT_SHARE, type View } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
-import { FROXEL_NIGHT_GROUND, FROXEL_NIGHT_SKY, STYLE_C, fogBank, fogBankDayAmount, fogBankWarmAmount, getSkyControls, nightWeight } from '../../../../../engine/page/style.ts'
+import { FROXEL_NIGHT_GROUND, FROXEL_NIGHT_SKY, fogBank, fogBankDayAmount, fogBankWarmAmount, getSkyControls, nightWeight } from '../../../../../engine/page/style.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import { usesNativeDemod } from '../../../../../engine/page/taa-config.ts'
 import type { OverlayDrawResult, OverlayFrameInput, OverlayRendererDeps } from './frame-overlays-types.ts'
@@ -67,6 +68,8 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
   const { sceneFormat, canvas, phone, march, farModel, getVolClouds, getFroxelFogNeedsReset, setFroxelFogNeedsReset, getClock, shedding } = deps
   let fogCarried = 0
   let fogCarriedDt = 0
+  // The volume lies along the view it was made for: over a turned one its fog would go round with the screen.
+  const fogView = createHeldView()
 
   const fSunColScratch: [number, number, number] = [0, 0, 0]
   const fAmbSkyScratch: [number, number, number] = [0, 0, 0]
@@ -127,12 +130,12 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
      */
     prepare(frameInput: OverlayFrameInput, froxelFog: FroxelFogPass | null, taaPass: TaaPass | null, reactiveView: GPUTextureView | null, result: OverlayDrawResult): boolean {
       const {
-        encoder, to, view: v, seconds, dt, qualityTier = 'high', aspect, studioDarkBackdrop, taaReset, upscaleActive,
+        encoder, to, view: v, seconds, airSeconds = seconds, dt, qualityTier = 'high', aspect, studioDarkBackdrop, taaReset, upscaleActive,
         upscaleMode, jitter, fogLvl, goldenHaze, twilight, shownDirect, shownLow, froxelFogActive, timedBase, timedPace,
         activeProbe,
       } = frameInput
       const clock = getClock()
-      let froxelFogRan = false
+      let froxelFogRan = false, carried = false
       let deferredFroxelSkyWeight: number | null = null
       // Merge adjacent colour-only depth-reading passes (puffs, combat-tools, froxel-fog) into ONE render pass (#1182):
       // hoist `march.updateFroxelFog` + `froxelFog.prepareApply` compute work before opening the shared pass.
@@ -183,7 +186,7 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         const coolSkyB = (0.80 * (1.0 - fogLvl) + 0.95 * fogLvl) * dayLit * rainDim * FOUR_PI * (1 - 0.34 * clearGolden)
         // Style C (#1117 round 4): the night ends of these blends turn cobalt at full night (style.ts FROXEL_NIGHT_SKY / _GROUND),
         // by the night weight, so dusk and the switch off keep exactly today's.
-        const froxelNight = STYLE_C ? nightWeight(march.day) : 0
+        const froxelNight = nightWeight(march.day)
         fAmbSkyScratch[0] = froxelGeoLerp(0.09 + (FROXEL_NIGHT_SKY[0] - 0.09) * froxelNight, coolSkyR, fogDayT)
         fAmbSkyScratch[1] = froxelGeoLerp(0.12 + (FROXEL_NIGHT_SKY[1] - 0.12) * froxelNight, coolSkyG, fogDayT)
         fAmbSkyScratch[2] = froxelGeoLerp(0.21 + (FROXEL_NIGHT_SKY[2] - 0.21) * froxelNight, coolSkyB, fogDayT)
@@ -206,11 +209,12 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         // Quality step `fogHalfRate` (res-governor.ts): the volume is refreshed every other frame and composited every
         // frame; its temporal blend carries the frame between (a reset always refreshes).
         const froxelFogNeedsReset = getFroxelFogNeedsReset()
-        const fogRefresh = froxelFogNeedsReset || taaReset || !shedding('fogHalfRate') || fogCarried >= 1
+        // Drawn faster than 72 times a second, it takes turns with the bounce light (engine/page/turns.ts).
+        const fogRefresh = froxelFogNeedsReset || taaReset || (frameTurns.fog ? !shedding('fogHalfRate') || fogCarried >= 1 : !fogView.holds(v, aspect, froxelFog.dims))
         if (!fogRefresh) { fogCarried++; fogCarriedDt += dt }
         if (fogRefresh) {
           froxelUpdateParamsScratch.view = v; froxelUpdateParamsScratch.aspect = aspect
-          froxelUpdateParamsScratch.time = seconds; froxelUpdateParamsScratch.nearDist = nearDist
+          froxelUpdateParamsScratch.time = airSeconds; froxelUpdateParamsScratch.nearDist = nearDist
           froxelUpdateParamsScratch.ambientNearDist = ambientNearDist
           // Style C (#1160): a daytime/dawn low bank reaches out past the usual 600 m (`fogBankReach`) and breaks into banks (`fogBankBreakup`), leaving night fog (#1117) untouched.
           froxelUpdateParamsScratch.maxDist = skyC.fogBankReach > 600 ? 6000 + (skyC.fogBankReach * 10 - 6000) * fogLowDay : 6000
@@ -250,6 +254,7 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
             froxelUpdateParamsScratch as Omit<FroxelFogUpdateParams, 'orographic'> & { orographic?: FroxelOrographicParams },
           )
           setFroxelFogNeedsReset(false)
+          fogView.keep(v)
           fogCarried = 0
           fogCarriedDt = 0
         }
@@ -278,8 +283,10 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         }
         // (Timed only when refreshed: a carried frame writes no froxel stamps.)
         froxelFogRan = fogRefresh
+        carried = !fogRefresh
       }
       result.froxelFogRan = froxelFogRan
+      result.fogCarried = carried
       result.deferredFroxelSkyWeight = deferredFroxelSkyWeight
       return drawFroxel
     },

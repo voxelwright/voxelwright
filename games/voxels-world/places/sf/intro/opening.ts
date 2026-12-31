@@ -48,12 +48,16 @@ export async function waitForModel(id: string, live: () => boolean, until = perf
   return false
 }
 
-export function startOpening(query: URLSearchParams, saved: IntroRecord | null | undefined, returning: boolean, publicGame: boolean): boolean {
+/** Off by the owner's call (2026-12-23): nobody is put into the opening unasked, a new player lands in the city as a
+ * returning one does. `?intro=1`, `?newGame=1` and the settings' "Play the intro" still play it. True puts it back on a first visit. */
+export const OPENING_ON_FIRST_VISIT = false
+
+export function startOpening(query: URLSearchParams, saved: IntroRecord | null | undefined, returning: boolean, publicGame: boolean, firstVisit: boolean = OPENING_ON_FIRST_VISIT): boolean {
   if (query.get('delivery') === '1' || query.has('shared') || query.has('realm') || query.has('join') || query.has('lobbies') || query.has('scenario')) return false
   if (query.has('intro')) return query.get('intro') === '1'
   if (query.has('at') || query.has('ll') || query.has('first') || query.has('arrival') || query.has('boards') || query.has('studio') || query.has('headless')) return false
   if (saved ? saved.state !== 'unseen' : returning) return false
-  return publicGame || !query.size || query.get('newGame') === '1'
+  return query.get('newGame') === '1' || (firstVisit && (publicGame || !query.size))
 }
 
 /** The old highway is retained for the long-distance driving checks only. */

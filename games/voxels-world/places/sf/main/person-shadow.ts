@@ -1,6 +1,9 @@
 // The local player's own body on the shadow worker: where they arrive, stand and walk (`me`, `settle`, `seated`), the
 // on-foot worker's life and recovery, and the fly key.
+import type { Act } from '../../../../../engine/page/act.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
+import type { CarEntryPose } from '../../../../../engine/page/car-entry.ts'
+import { drawnEntering } from '../../../../../engine/page/car-seat-actor.ts'
 import { BAY, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, withGroundAt } from '../../../../../engine/page/bay.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
 import { replayEdits } from '../../../../../engine/page/edits.ts'
@@ -19,9 +22,11 @@ import type { presence as presenceFn, seedOf as seedOfFn } from '../../../../../
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { SocialCandidate } from '../../../../../engine/page/social.ts'
+import { actOf, type Arms } from '../../../../../engine/page/figure-told.ts'
 import { HELD, streamHeld, streamOn } from '../../../../../engine/page/stream-probe.ts'
 import type { read as readFn } from '../../../../../engine/page/told.ts'
 import type { rehireDelay as rehireDelayFn } from '../../../../../engine/page/worker-recovery.ts'
+import { wasmView } from '../../../../../engine/page/wasm.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import type { Report } from '../../../../../engine/probe/tell.ts'
 import { M, type Core } from '../../../../../engine/page/main/types.ts'
@@ -42,7 +47,7 @@ export interface PersonShadowDeps {
   readonly far: Link | null
   readonly mover: { postMessage(ask: Ask): void }
   readonly mainBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
-  readonly core: Pick<Core, 'world_kind' | 'world_clear_way' | 'feet_at'>
+  readonly core: Pick<Core, 'memory' | 'world_kind' | 'world_clear_way' | 'world_columns' | 'roof_at'>
   readonly getInner: () => object
   readonly world: Pick<World, 'done' | 'onCoreReverted'>
   readonly folk: People
@@ -59,6 +64,16 @@ export interface PersonShadowDeps {
   readonly wakeBodies: () => void
   readonly getAlive: () => Pick<Living, 'rider' | 'inside'>
   readonly getTelemetry: () => Pick<Recorder, 'event'> | null
+  /** What the weapon in the player's hand is doing, for the others to see. */
+  readonly arms?: () => Arms | null
+  /** Whether the eye is on a trip of its own (a dive from the map, the arrival): it is over the city, and the person is not. */
+  readonly tripping?: () => boolean
+  /** The car door they are on their way through, for the same. */
+  readonly carWay?: () => Act['c']
+  /** Where they will stand beside the car they are getting out of (car-entry-runtime.ts `landsAt`). */
+  readonly carLands?: () => readonly [number, number, number] | null | undefined
+  /** They drive, and are still settling into the seat with the door on its way shut (car-entry-runtime.ts). */
+  readonly settling?: () => CarEntryPose | null
   readonly jumpEye: (to: Partial<Pose>) => void
   readonly setFov: (fov: number) => void
   readonly setInTheWay: (fn: () => readonly (readonly [number, number, number])[]) => void
@@ -88,6 +103,9 @@ export interface PersonShadowController {
   readonly arrival: ArrivalState
   settle(told: unknown): Promise<void>
 }
+
+/** How long the hands take from the door and the lap to the wheel (seconds). */
+const HANDS_TO_WHEEL = 0.25
 
 /**
  * Sets up shared-world `presence` (`others`, `remoteActors`), the on-foot `shadow` worker
@@ -131,8 +149,22 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
   } = deps
 
   // Others in a shared world: each person and agent is drawn as the one figure, their name over it (presence.ts).
-  // On foot a person is where their feet are, facing the way their body does; flying, where their eye is.
-  const others = far ? presence(far, folk, over, () => { const f = me.feet; return f ? { at: [f.at[0], f.at[1] + 16.5, f.at[2]], yaw: f.yaw, frame: f.frame, ...(me.emoting ? { emote: me.emoting } : {}) } : { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw } }, takenOff) : null
+  // On foot a person is where their feet are, facing the way their body does; flying, where their eye is. While the eye
+  // comes down from the map they are where they last were, and then where they are set down: not in the air over it all.
+  let eyeAt: [number, number, number] | null = null, eyeYaw = 0
+  const eyeTold = () => {
+    if (!eyeAt || !deps.tripping?.()) { eyeAt = [pose.x * M, pose.y * M, pose.z * M]; eyeYaw = pose.yaw }
+    return { at: eyeAt, yaw: eyeYaw }
+  }
+  const others = far ? presence(far, folk, over, () => {
+    const f = me.feet, out = deps.carLands?.()
+    // (Getting out of a car, they are where they will stand beside it. Their body on foot is made a moment later, and passes over the sill.)
+    if (out) { eyeAt = [out[0], out[1] + 16.5, out[2]]; eyeYaw = f?.yaw ?? me.carEntryPose?.yaw ?? pose.yaw; return { at: eyeAt, yaw: eyeYaw, act: actOf(me.doings, null, deps.carWay?.()) } }
+    // (On their way into one, they are where they are seen to walk. The body on foot waits where they set out.)
+    const at = f && (me.carEntryPose?.at ?? f.at)
+    if (at) { eyeAt = [at[0], at[1] + 16.5, at[2]]; eyeYaw = f.yaw }
+    return at ? { at: [at[0], at[1] + 16.5, at[2]], yaw: f.yaw, frame: f.frame, ...(me.emoting ? { emote: me.emoting } : {}), act: actOf(me.doings, deps.arms?.() ?? null, deps.carWay?.()) } : { ...eyeTold(), ...(me.out ? { act: actOf(me.doings, null) } : {}) }
+  }, takenOff) : null
   const remoteActors = new Map<string, SocialCandidate>()
   if (far) {
     const prevHere = far.onhere
@@ -140,7 +172,8 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
       prevHere?.(who)
       if (who.gone) { remoteActors.delete(who.by); return }
       if (who.by.includes('/')) {
-        remoteActors.set(who.by, { id: who.by, name: who.name || who.by.split('/').pop() || 'Resident', at: who.at, remote: true, seed: who.was ?? seedOf(who.name || who.by) })
+        // (Where they are drawn, which moves with them: the prompt stands on who is seen.)
+        remoteActors.set(who.by, { id: who.by, name: who.name || who.by.split('/').pop() || 'Resident', at: others?.where(who.by) ?? who.at, remote: true, seed: who.was ?? seedOf(who.name || who.by) })
       }
     }
   }
@@ -228,6 +261,10 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
       const fn = core.world_clear_way
       return fn ? fn(hx, hy, hz, ox, oy, oz) : -1
     },
+    columns: (x, y0, z, dx, dz, steps, lanes, gap) => {
+      const at = core.world_columns?.(x, y0, z, dx, dz, steps, lanes, gap)
+      return at ? wasmView(Uint32Array, core.memory, at, steps * lanes * 3) : null
+    },
     send: (ask) => far ? shadow?.postMessage({ ...ask, age: shadowAge }) : mover.postMessage(ask),
     wake: () => { if (!far) wakeBodies() },
     own: !!far,
@@ -272,7 +309,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     const [{ LENS, STAND_REACH, said, stand }, within] = await Promise.all([import('../../../../../engine/page/arrival.ts'), lists()])
     const host = said(told), own = said(LOCAL?.meet ?? LOCAL?.arrive)
     if (!own) return arrived('eye')
-    // A host that names no place sends the realm's own arrival (serve.mjs `groundWord`): the first view's eye, no place to stand.
+    // A host that names no place sends the realm's own arrival (serve.ts `groundWord`): the first view's eye, no place to stand.
     const landing = LOCAL?.arrive ? said(LOCAL.arrive) : null
     const named = host && within(host.x, host.z) && !(landing && Math.hypot(host.x - landing.x, host.z - landing.z) < 1) ? host : null
     const middles = named ? [named, own] : [own]
@@ -289,12 +326,12 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
         host: named && ready[0] ? named : null,
         own: ready[ready.length - 1] ? own : null,
         spot: joined!.spot, others: others?.standing() ?? [],
-        ground: { within, feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) },
+        ground: { within, feet: (x, z) => core.roof_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) },
       })
       if (!found) return null
       const [x, , z] = found.at
       const ax = x + Math.sin(found.yaw) * 100, az = z - Math.cos(found.yaw) * 100
-      return { found, ax, az, ay: core.feet_at(Math.round(ax), Math.round(az)) }
+      return { found, ax, az, ay: core.roof_at(Math.round(ax), Math.round(az)) }
     })
     if (moved()) return arrived('moved')
     if (!placement) return arrived('eye')
@@ -326,6 +363,8 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
   // Whoever rides from this page is seen in their seat (#367): from behind, the kart went up the street with nobody in it.
   // The page places its own rider each frame where the thing is, so they are not the tenth of a second behind that others see them.
   const seated: Person = { at: [0, 0, 0], yaw: 0, seed: seedOf(others?.name ?? 'me'), move: { move: named.drive, t: 10 }, own: true }
+  /** When they were last seen settling into the seat (seconds): the hands go to the wheel from there. */
+  let settledAt = -Infinity
   folk.from.push((_view, seconds) => {
     const alive = getAlive()
     const r = alive.rider
@@ -340,12 +379,23 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     seated.inCar = r.enclosed
     seated.cabinHeight = r.cabinHeight
     seated.cabinHalfW = r.cabinHalfW
+    seated.cabinFloorOffset = r.cabinFloorOffset
+    seated.passenger = r.passenger
     seated.move = { move: r.enclosed ? named.drive : named.sit, t: 10 }
     seated.look = me.carry ? { ...(me.limbs.look ?? {}), carry: me.carry } : me.limbs.look
-    seated.carry = r.steeringGrip ? { left: r.steeringGrip.left, right: r.steeringGrip.right, weight: 1 } : undefined
+    const settling = deps.settling?.()
+    if (settling) {
+      settledAt = seconds
+      seated.carry = undefined
+      Object.assign(seated, drawnEntering(settling))
+      return [seated]
+    }
+    seated.carEntry = seated.moveName = seated.stride = seated.walking = seated.running = seated.pace = undefined
+    const u = Math.max(0, Math.min(1, (seconds - settledAt) / HANDS_TO_WHEEL))
+    seated.carry = r.steeringGrip ? { left: r.steeringGrip.left, right: r.steeringGrip.right, weight: u * u * (3 - 2 * u) } : undefined
     return [seated]
   })
-  const onFlyKey = () => { if (getResetInProgress()) return true; me.walk(!me.on); return true }
+  const onFlyKey = () => { if (!getResetInProgress()) me.fly(); return true }
   let boundFlyCode = actions.codeOf('fly')
   let unbindFly: (() => void) | void = controls.always(boundFlyCode, onFlyKey)
   actions.onChange(() => {

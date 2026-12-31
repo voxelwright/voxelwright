@@ -1,7 +1,7 @@
 //! Nearby joinery is drawn on the actual wall planes. A row of surveyed bays can
 //! have a dozen short returns at the parapet but just one shop at street level.
 use super::segments::{Family, Use};
-use super::{Building, Pack, STATE, is_style_c, landmark_near, landmark_on_wall, pick};
+use super::{Building, Pack, RoofEdge, STATE, WindowStyle, landmark_near, landmark_on_wall, pick};
 use std::cell::RefCell;
 
 #[repr(C)]
@@ -22,11 +22,12 @@ pub struct StreetFace {
 }
 
 impl StreetFace {
-    pub(super) fn edit_bounds(&self, x: i32, z: i32) -> ([i32; 3], [i32; 3]) {
+    /// How far the drawn piece goes past its width, left and right, below its foot and above it.
+    fn margins(&self) -> (f32, f32, f32, f32) {
         // Project the two ends separately. The rail's mitres extend along
         // the street, whereas its projection extends perpendicular to it.
         // Dimensions are in cells, matching the outer panels in shop-joinery.
-        let (left, right, below, above) = match self.form as i32 {
+        match self.form as i32 {
             // The downhill return reaches -4. The cap ends at +38.01.
             // The enamel blade starts in its own band at +39.
             0 => (0.0, 0.0, 4.0, 38.01),
@@ -45,7 +46,11 @@ impl StreetFace {
                  if self.canopy > 0.0 { 4.25 } else { lip }, 0.0, self.height + 2.3)
             }
             _ => (0.0, 0.0, 0.0, self.height),
-        };
+        }
+    }
+
+    pub(super) fn edit_bounds(&self, x: i32, z: i32) -> ([i32; 3], [i32; 3]) {
+        let (left, right, below, above) = self.margins();
         let mut face = *self;
         let shift = (right - left) * 0.5;
         face.x += self.nz * shift;
@@ -248,9 +253,10 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
                 .iter()
                 .map(|v| (v[0] - a[0]) as f32 * nx + (v[1] - a[1]) as f32 * nz)
                 .fold(0.0, f32::max);
-            let covered = faces[..faces.len() - 1]
-                .iter()
-                .any(|v| v[2] >> 24 & 16 != 0);
+            let covered = !b.traits.forbids_awning()
+                && faces[..faces.len() - 1]
+                    .iter()
+                    .any(|v| v[2] >> 24 & 16 != 0);
             let segments = pack.segments_for(original, 1);
             let clipped = segments.first().is_some_and(|s| s.clipped);
             let count = super::frontage::sections(len);
@@ -355,52 +361,50 @@ pub extern "C" fn bay_street_revision() -> u64 {
 pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
     RUNS.with_borrow_mut(|out| {
         out.clear();
-        if is_style_c() {
-            STATE.with(|s| {
-                let packs = s.packs.borrow();
-                for p in packs.iter().filter(|p| p.gstep <= 10) {
-                    let wide = (p.gw - 1) * p.gstep;
-                    if x + RADIUS < p.gx0
-                        || z + RADIUS < p.gz0
-                        || x - RADIUS > p.gx0 + wide
-                        || z - RADIUS > p.gz0 + wide
+        STATE.with(|s| {
+            let packs = s.packs.borrow();
+            for p in packs.iter().filter(|p| p.gstep <= 10) {
+                let wide = (p.gw - 1) * p.gstep;
+                if x + RADIUS < p.gx0
+                    || z + RADIUS < p.gz0
+                    || x - RADIUS > p.gx0 + wide
+                    || z - RADIUS > p.gz0 + wide
+                {
+                    continue;
+                }
+                for b in &p.buildings {
+                    if !b.stands() || b.special != 0
+                        || b.storey > 60
+                        || x + RADIUS < b.low[0]
+                        || z + RADIUS < b.low[1]
+                        || x - RADIUS > b.high[0]
+                        || z - RADIUS > b.high[1]
                     {
                         continue;
                     }
-                    for b in &p.buildings {
-                        if !b.stands() || b.special != 0
-                            || b.storey > 60
-                            || x + RADIUS < b.low[0]
-                            || z + RADIUS < b.low[1]
-                            || x - RADIUS > b.high[0]
-                            || z - RADIUS > b.high[1]
+                    let n = out.len();
+                    if b.ground_floor == 1 {
+                        runs(p, b, [x, z], out);
+                    }
+                    if b.home || b.ground_floor == 1 || b.traits.has_any() || !p.segments_for(b.first, b.count).is_empty() {
+                        joinery(p, b, [x, z], out);
+                    }
+                    let landmark = landmark_near(b);
+                    let mut i = n;
+                    while i < out.len() {
+                        let r = out[i];
+                        if pick(&packs, x + r.x.floor() as i32, z + r.z.floor() as i32, 1)
+                            .is_some_and(|owner| std::ptr::eq(p, owner))
+                            && !(landmark && r.on_landmark(p, x, z))
                         {
-                            continue;
-                        }
-                        let n = out.len();
-                        if b.ground_floor == 1 {
-                            runs(p, b, [x, z], out);
-                        }
-                        if b.home || b.ground_floor == 1 || !p.segments_for(b.first, b.count).is_empty() {
-                            joinery(p, b, [x, z], out);
-                        }
-                        let landmark = landmark_near(b);
-                        let mut i = n;
-                        while i < out.len() {
-                            let r = out[i];
-                            if pick(&packs, x + r.x.floor() as i32, z + r.z.floor() as i32, 1)
-                                .is_some_and(|owner| std::ptr::eq(p, owner))
-                                && !(landmark && r.on_landmark(p, x, z))
-                            {
-                                i += 1;
-                            } else {
-                                out.swap_remove(i);
-                            }
+                            i += 1;
+                        } else {
+                            out.swap_remove(i);
                         }
                     }
                 }
-            });
-        }
+            }
+        });
         crate::INSTANCE.with_borrow(|i| {
             if let Some(bodies) = &i.bodies {
                 for row in out.iter_mut() {
@@ -512,7 +516,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
             let seed = b.seed + s.lo as u32;
             out.push(StreetFace {
                 x, z, nx, nz, width: display.hi - display.lo, ground: s.grade as f32,
-                seed: seed as f32, canopy: display.canopy as u8 as f32,
+                seed: seed as f32, canopy: (display.canopy && !b.traits.forbids_awning()) as u8 as f32,
                 edited: if display.entrance.is_some() { 4.0 } else { 0.0 },
                 form: 0.0, height: 39.0, glass: seed as f32,
             });
@@ -743,9 +747,19 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 stone(start, long);
             }
         }
+        let plain_coping = match b.traits.roof_edge {
+            RoofEdge::Flat | RoofEdge::Gable | RoofEdge::Cornice => false,
+            RoofEdge::Parapet | RoofEdge::Mansard => true,
+            RoofEdge::Inherit => !mid.house.family.bracketed(),
+        };
+        let bracketed_cornice = match b.traits.roof_edge {
+            RoofEdge::Flat | RoofEdge::Parapet | RoofEdge::Gable | RoofEdge::Mansard => false,
+            RoofEdge::Cornice => true,
+            RoofEdge::Inherit => mid.house.family.bracketed(),
+        };
         // Plain coping uses the same mitred lip as a stringcourse. Keep a
         // clear edge around short facets without adding Victorian brackets.
-        if !mid.house.family.bracketed()
+        if plain_coping
             && a[2] & 131 == 131 && long <= 480.0
             && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
         {
@@ -757,7 +771,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
         if long < 10.0 || a[2] & 3 != 3 {
             continue;
         }
-        if mid.house.family.bracketed()
+        if bracketed_cornice
             && a[2] & 128 != 0 && long <= 480.0
             && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
         {
@@ -781,7 +795,9 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 });
             }
         }
-        if let Some(spec) = stoop_spec(b, &mid, top) {
+        if !b.traits.has_central_portal()
+            && let Some(spec) = stoop_spec(b, &mid, top)
+        {
             let p = sample(spec.center);
             let (x, z) = at(spec.center);
             let grade = p
@@ -825,21 +841,40 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
             let entry = stoop_spec(b, &p, top - grade)
                 .map(|s| (s.center, s.half_w + 3.5))
                 .or_else(|| (a[2] >> 24 & 8 != 0).then(|| (frontage::paired_entry(p.long), frontage::ENTRY_HALF)));
-            let base = p
-                .shop
-                .map_or(b.storey.max(p.house.bay_base), |s| s.bay_base);
+            let ends = frontage::bay_ends(b, &p, top);
             let mut clad = false;
-            for floor in 0..=top / b.storey {
-                let bottom = floor * b.storey;
-                let up = bottom + b.storey - 6;
-                if bottom + b.storey <= grade || bottom >= top - 9 {
+            // Anchor upper-storey StreetFace frames (`form 10.0 / 11.0 / 26.0`) to the exact same
+            // `upper_storey_band` used by `detail.rs` and `frontage.rs` when `ARC1` `floors` is set (#2580).
+            let arc_band = if b.traits.floors > 0 && b.special == 0 && b.storey <= 60 {
+                Some(super::upper_storey_band(b, &p, top))
+            } else {
+                None
+            };
+            let n_steps = match arc_band {
+                Some(Some(band)) => 1 + band.count,
+                Some(None) => 1,
+                None => top / b.storey + 1,
+            };
+            for step in 0..n_steps {
+                let (floor, bottom, band_storey) = match arc_band {
+                    Some(Some(band)) if step > 0 => {
+                        (step, band.y0 + (step - 1) * band.storey, band.storey)
+                    }
+                    Some(_) => (0, 0, b.storey),
+                    None => (step, step * b.storey, b.storey),
+                };
+                let up = bottom + band_storey - 6;
+                if bottom + band_storey <= grade || bottom >= top - 9 {
                     continue;
                 }
+                let bay = (bottom < ends[1])
+                    .then(|| Some((ends, projected_module(b, &p, up.min(ends[1] - 4), top, up - grade)?)))
+                    .flatten();
                 let Some(wb) = bay_window_layout(b, &p, up, top, up - grade) else {
                     continue;
                 };
                 let glass =
-                    (window_glass(b.seed, wb.window_side, floor, wb.bay, false) >> 8) as f32;
+                    (window_glass(b.seed, wb.window_side, wb.floor, wb.bay, false) >> 8) as f32;
                 let sash = StreetFace {
                     x,
                     z,
@@ -848,18 +883,19 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                     seed: (b.seed + idx as u32 * 3 + floor as u32 * 7) as f32,
                     ..face
                 };
-                if let Some((_, centre, half, canted, _)) =
-                    projected_module(b, &p, up.min(top - 4), top, up - grade)
-                {
+                if let Some(([base, top], (_, centre, half, canted, _))) = bay {
                     if !canted || (centre - along).abs() > 0.15 {
                         continue;
                     }
                     let sill = (bottom + 8).max(base + 3);
-                    let head = (bottom + b.storey).min(top) - 5;
+                    let head = (bottom + band_storey).min(top) - 5;
                     if head - sill < 10 {
                         continue;
                     }
                     let (span, flat, projection) = frontage::profile(half);
+                    if top - base < 10 {
+                        break;
+                    }
                     // The three painted faces run uninterrupted from the
                     // support to the eaves. Keep each sash as a separate
                     // opening so that it retains its own light and damage.
@@ -882,7 +918,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                         };
                         // Only the first sash can have a tall blind apron
                         // above a shop. Later aprons end at their own floor.
-                        let apron = sill - if clad { bottom } else { base };
+                        let apron = sill - if clad { bottom.max(base) } else { base };
                         out.push(StreetFace {
                             ground: (b.base + sill) as f32,
                             height: (head - sill - inset) as f32,
@@ -919,13 +955,22 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                     clad = true;
                     continue;
                 }
-                // Keep the actual steel grid and picture windows visible.
+                // Keep the actual steel grid, picture windows, and authored non-sash window styles visible.
                 // The generic near-plane sash would draw a meeting rail over them.
-                if floor > 0 && matches!(p.house.family, Family::Masonry | Family::Modern | Family::Stucco) {
+                if floor > 0
+                    && (matches!(p.house.family, Family::Masonry | Family::Modern | Family::Stucco)
+                        || !matches!(b.traits.window_style, WindowStyle::Inherit | WindowStyle::Sash))
+                {
                     continue;
                 }
-                let sill = bottom + wb.eff_foot;
+                let grid_bottom = up.div_euclid(b.storey) * b.storey;
+                let sill = grid_bottom + wb.eff_foot;
                 let half = wb.half + 2.5;
+                let min_sill = if p.shop.is_some_and(|s| up > s.belt) || p.house.lintel.is_some_and(|l| up > l) {
+                    b.storey.min(36)
+                } else {
+                    b.storey
+                };
                 if super::segments::nearby(edge_rows, long, along - half, along + half)
                     .iter().any(|s| s.display.is_some() && b.base + sill < s.grade + 40
                         && s.overlaps(along - half, along + half))
@@ -934,8 +979,11 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                     || !wb.has_opening
                     || sill < grade + 3
                     || wb.half < super::SLIMMEST_SASH
-                    || (sill - grade < b.storey
+                    || (sill - grade < min_sill
                         && (a[2] >> 24 & 4 != 0
+                            || b.ground_floor != 0
+                            || b.traits.suppresses_ground_sashes()
+                            || b.traits.effective_base_kind().is_some()
                             || entry.is_some_and(|(centre, half)| {
                                 (along - centre).abs() < half + wb.half
                             })))

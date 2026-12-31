@@ -2,10 +2,10 @@
 //
 //   1. page/intro/chase-route.ts holds together: it runs from the Bay Bridge to the county line the way it is driven,
 //      its spans and marks are in order, and every exit leaves the line where it says and reaches a street or says not.
-//   2. Where the pinned release is staged here, the file is what sf/intro/route.mjs gives from it (`--check`).
+//   2. Where the pinned release is staged here, the file is what sf/intro/route.ts gives from it (`--check`).
 //   3. Every detector fires on a planted defect and stays quiet on a clean control: a detector that reports nothing
 //      looks the same as one that is broken.
-//   4. The decks the road rides (the core's own `bay_bridge_y` over sf/bridges.mjs's bytes and the hero bridge) have no
+//   4. The decks the road rides (the core's own `bay_bridge_y` over sf/bridges.ts's bytes and the hero bridge) have no
 //      lip along or across the lanes, and 101 South reaches its bridge over Paul Avenue on a deck.
 //
 //   node test/intro-route.mjs
@@ -20,8 +20,8 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { CHASE_ROUTE } from '../places/sf/intro/chase-route.ts'
 import { ACROSS_CELLS, AIR_M, BARRIER_CELLS, FELL_M, HALF_SPAN_M, HUMP_GRADE, IMPACT_DROP, KINK_GRADE, KINK_M, OFF_LINE_M, SAMPLE_M, STEP_CELLS, along, deckHumps, deckSteps, driveFaults, openSteps, routeOf, stretches, surveyFaults } from './sf-intro-route.mjs'
-import { AGAINST_TRAFFIC, bridgesSurvey, fairedSpans, joinedSpans, shutSpans } from '../../../engine/sf/bridges.mjs'
-import { STYLE, ceilingOf, coreDecks, marksIn, underDecks } from '../../../engine/sf/marks.mjs'
+import { AGAINST_TRAFFIC, bridgesSurvey, fairedSpans, joinedSpans, shutSpans } from '../../../engine/sf/bridges.ts'
+import { STYLE, ceilingOf, coreDecks, marksIn, underDecks } from '../../../engine/sf/marks.ts'
 
 const here = new URL('../../../engine/', import.meta.url).pathname
 const failures = []
@@ -69,10 +69,10 @@ test('every exit leaves 101 South where it says, and all but the county line\'s 
   assert.ok(dead.length <= 1 && (!dead.length || dead[0] === CHASE_ROUTE.exits.at(-1)), 'only the last exit may end with the graph')
 })
 const release = join(homedir(), '.village', 'engine', 'bay', '450-city-paint', 'sf', 'releases', CHASE_ROUTE.release)
-if (existsSync(join(release, 'graph'))) test('the file is what sf/intro/route.mjs gives from the pinned release', () => {
+if (existsSync(join(release, 'graph'))) test('the file is what sf/intro/route.ts gives from the pinned release', () => {
   const pin = JSON.parse(readFileSync(join(here, 'sf', 'pilot', 'current.json'), 'utf8')).release
-  assert.equal(CHASE_ROUTE.release, pin, 'the route was written from another release: run node sf/intro/route.mjs')
-  const ran = spawnSync(process.execPath, [join(here, 'sf', 'intro', 'route.mjs'), '--check'], { encoding: 'utf8' })
+  assert.equal(CHASE_ROUTE.release, pin, 'the route was written from another release: run node sf/intro/route.ts')
+  const ran = spawnSync(process.execPath, [join(here, 'sf', 'intro', 'route.ts'), '--check'], { encoding: 'utf8' })
   assert.equal(ran.status, 0, ran.stdout + ran.stderr)
 })
 else console.log(`  skip the file against the release: ${CHASE_ROUTE.release.slice(0, 12)} is not staged here`)
@@ -230,7 +230,7 @@ test('openSteps: an open side with a deck a step away beside it, and a level mer
 })
 const wasm = process.env.INTRO_ROUTE_CORE ?? join(here, 'page', 'core.wasm')
 if (existsSync(wasm)) {
-  const { place } = await import('../../../engine/page/bay.ts'), { bridgesBin } = await import('../../../engine/sf/bridges.mjs'), { loadLandmarksInto } = await import('../../../engine/sf/landmarks.mjs')
+  const { place } = await import('../../../engine/page/bay.ts'), { bridgesBin } = await import('../../../engine/sf/bridges.ts'), { loadLandmarksInto } = await import('../../../engine/sf/landmarks.ts')
   const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(wasm)))).exports
   api.bay_begin()
   loadLandmarksInto(api)
@@ -241,7 +241,7 @@ if (existsSync(wasm)) {
   }
   const bytes = process.env.INTRO_ROUTE_BRIDGES ? readFileSync(process.env.INTRO_ROUTE_BRIDGES) : bridgesBin(), room = api.bay_room(bytes.length)
   new Uint8Array(api.memory.buffer, room, bytes.length).set(bytes)
-  assert.ok(api.bay_bridges() > 0, 'the core reads sf/bridges.mjs\'s bytes')
+  assert.ok(api.bay_bridges() > 0, 'the core reads sf/bridges.ts\'s bytes')
   // A grounded ramp-in tail gives way to the ground road it lands on (core bridges.rs `yield_to_ground`, #2265), so
   // the decks are read over the pinned release's L0 tiles where it is staged: without the ground the yield never runs
   // and a step it makes goes unseen. Tiles load as the route reaches them, at most HELD at a time.
@@ -263,13 +263,13 @@ if (existsSync(wasm)) {
     assert.ok(bare.length <= 12, `${bare.length} m of raised road have no deck under the line: ${bare.slice(0, 20).join(', ')}`)
   })
   test('the decks the road rides have no hump or dip a car at chase speed leaves the road over', () => {
-    // Before the fix (sf/bridges.mjs PROFILE_FIXES): crests of 9% at 2,989 m and 3,086 m, a 14% dip at 3,166 m and
+    // Before the fix (sf/bridges.ts PROFILE_FIXES): crests of 9% at 2,989 m and 3,086 m, a 14% dip at 3,166 m and
     // an 11% crest at 3,187 m on the upper deck's approach, and a 9% crest at 3,910 m on I-80.
     const runs = stretches(deckHumps(route, deckAt).map((f) => ({ kind: f.value < 0 ? 'CREST' : 'DIP', ...f })))
     assert.deepEqual(runs.map((f) => `${f.kind} ${f.from}-${f.to} m, ${f.value}% in the lane ${f.lat} m right of the line`), [])
   })
   test('the decks the road rides have no kink a car at chase speed goes light or bottoms out over, but those listed', () => {
-    // Read over KINK_M at KINK_GRADE. Before the fixes (sf/bridges.mjs PROFILE_FIXES, core heroes.rs bb_road) eleven
+    // Read over KINK_M at KINK_GRADE. Before the fixes (sf/bridges.ts PROFILE_FIXES, core heroes.rs bb_road) eleven
     // stood here, in every lane: on the Bay Bridge a crest of 4% at the Rincon tower (2,499 to 2,503 m) and a dip of
     // 3.8% at its west joint (2,855 m); a dip of 3% on the upper deck's approach (3,253 m); on I-80 dips of 3.5%,
     // 3.5% and 3.2% and a crest of 3.8% (4,119 to 4,209 m) and a crest of 3% (4,866 m); on 101 a crest of 3.7% and
@@ -285,7 +285,7 @@ if (existsSync(wasm)) {
   })
   test('no deck beside the road is open onto a step, but those listed as not fixed yet', () => {
     // Every side the survey leaves open, of every span within 12 m of the line, against the deck beside it (openSteps).
-    // Before the fixes (sf/bridges.mjs JOIN_FIXES, SHUT_FIXES) fourteen more sides of twelve ways stood here: the left
+    // Before the fixes (sf/bridges.ts JOIN_FIXES, SHUT_FIXES) fourteen more sides of twelve ways stood here: the left
     // off-ramp 0.2 to 0.7 m under the lanes it shares (3,914 to 4,074 m), an on-ramp 1.4 m under the road it was open
     // to (4,264 to 4,350 m), the off-ramp at 4,945 m 0.5 to 0.8 m over it (4,955 to 5,015 m), the next on-ramp 1.9 m
     // under and then 0.75 m over it (5,176 to 5,330 m), the median open onto the eastbound road 0.5 to 1.0 m below
@@ -316,7 +316,7 @@ if (existsSync(wasm)) {
     assert.deepEqual(said([...by.keys()]), said(STILL_OPEN).filter((k) => !k.endsWith('level now')), 'a side open onto a step that is not listed')
     assert.deepEqual(STILL_OPEN.filter((k) => !by.has(k)), [], 'listed as open and level now: take it off the list')
   })
-  // The street graphs are the city run's, on this machine only (sf/build.mjs --graphs).
+  // The street graphs are the city run's, on this machine only (sf/build.ts --graphs).
   const graphs = process.env.VILLAGE_BAY_GRAPHS ?? join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph')
   if (existsSync(graphs)) {
     test('the spans flagged as stored against their traffic are those the street graph drives the other way', () => {
@@ -360,7 +360,7 @@ if (existsSync(wasm)) {
     } else segs = underDecks(marksIn(graphs), deckTop).segs
     test('no street\'s mark is drawn on a deck over it, anywhere in the city', () => {
       // Every 2 m of every mark: where a deck stands over it, the mark's ceiling is that deck's top or under it (0.2 m
-      // over at most, where a sloped deck meets the sample between whole cells). Before the fix (sf/marks.mjs
+      // over at most, where a sloped deck meets the sample between whole cells). Before the fix (sf/marks.ts
       // underDecks) no mark had one, and the streets under the Bay Bridge's approach painted its deck across the lanes.
       const bad = []
       for (const s of segs) {
@@ -374,7 +374,7 @@ if (existsSync(wasm)) {
     })
   } else console.log('  skip the marks under the decks: no street graphs here (VILLAGE_BAY_GRAPHS)')
   test('101 South reaches its bridge over Paul Avenue on a deck, for a road of either layer', () => {
-    // Before the fix (sf/bridges.mjs SPAN_FIXES) a layer-0 road had no deck from 11,006 m to the surveyed span at 11,030 m.
+    // Before the fix (sf/bridges.ts SPAN_FIXES) a layer-0 road had no deck from 11,006 m to the surveyed span at 11,030 m.
     for (let s = 11_008; s <= 11_028; s += 2) { const p = along(route, s); assert.notEqual(deckAt(Math.round(p.x * 10), Math.round(p.z * 10), 0), null, `no deck for a street car at ${s} m`) }
     const a = along(route, 11_007), b = along(route, 11_034)
     const rise = deckAt(Math.round(b.x * 10), Math.round(b.z * 10), 1) - deckAt(Math.round(a.x * 10), Math.round(a.z * 10), 0)

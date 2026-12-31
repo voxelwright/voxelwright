@@ -1,4 +1,4 @@
-// The page side of the engine's plugins (#264, the WORKSHOP lane; ../plugins.mjs says what a plugin is). The world
+// The page side of the engine's plugins (#264, the WORKSHOP lane; ../plugins.ts says what a plugin is). The world
 // says which plugins have something for a page; each is a module this page imports when it is told of it, while
 // it runs: nothing is loaded again. A plugin's module is the engine's own code, served from the checkout the server
 // runs from, at an address that changes with its text (`?v=`), so a changed one is new to the browser.

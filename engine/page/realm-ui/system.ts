@@ -1,10 +1,11 @@
 // Saved game and connections. Reporting and graphics changes share the panel’s busy indicator.
+import { linkWithFinish } from "../../kit/src/core/hardware-theme.js"
 import type { RealmPage } from "./options.ts"
 import type { RealmDom } from "./markup.ts"
 
 export function bindSystem(
   { root, panel, $ }: RealmDom,
-  page: Pick<RealmPage, 'saved' | 'servers' | 'ai' | 'radio' | 'report' | 'driveControls' | 'install' | 'graphics' | 'say'>,
+  page: Pick<RealmPage, 'saved' | 'servers' | 'invite' | 'ai' | 'radio' | 'report' | 'driveControls' | 'install' | 'graphics' | 'say'>,
   coarse: MediaQueryList, folded: (on: boolean) => void,
 ) {
   if (page.saved) {
@@ -17,8 +18,7 @@ export function bindSystem(
     if (coarse.matches || root.classList.contains('folds') || !panel.hidden) folded(true)
     fn?.()
   }
-  root.querySelector('button.lobbies')?.addEventListener('click', () => { if (coarse.matches) folded(true); page.servers?.() })
-  root.querySelector('button.esc-servers')?.addEventListener('click', () => closeAndRun(page.servers))
+  root.querySelector('button.esc-servers')?.addEventListener('click', () => closeAndRun(page.invite ?? page.servers))
   root.querySelector('button.ai')?.addEventListener('click', () => closeAndRun(page.ai))
   root.querySelector('button.radio')?.addEventListener('click', () => closeAndRun(page.radio))
   const reportBtns = [...root.querySelectorAll<HTMLButtonElement>('button.report')]
@@ -47,6 +47,9 @@ export function bindSystem(
         for (const b of reportBtns) b.disabled = false
       })
   }))
+  // The blog is another site, with a storage of its own: the finish goes along on the link, as it is when pressed.
+  const blog = root.querySelector<HTMLAnchorElement>('a.blog')
+  for (const press of ['click', 'auxclick']) blog?.addEventListener(press, () => { blog.href = linkWithFinish(blog.href) })
   root.querySelector('button.controls')?.addEventListener('click', () => closeAndRun(page.driveControls))
   const installBtn = root.querySelector<HTMLButtonElement>('button.install')
   if (installBtn && page.install) {

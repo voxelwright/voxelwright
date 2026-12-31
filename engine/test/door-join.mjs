@@ -28,7 +28,7 @@ const master = spawn(binary, ['--listen', '127.0.0.1:6001', '--registrations-per
 stops.push(() => master.kill('SIGINT'))
 for (let i = 0; ; i++) { try { await fetch(MASTER); break } catch { if (i > 100) throw new Error('no master'); await wait(100) } }
 async function dedicated() {
-  const p = spawn('node', ['server.mjs', '--world', file, '--release', folder, '--port', '6002', '--master', MASTER, '--name', 'Measure', '--ice-ports', '6004-6009'], { cwd: here, stdio: ['ignore', 'pipe', 'ignore'] })
+  const p = spawn('node', ['server.ts', '--world', file, '--release', folder, '--port', '6002', '--master', MASTER, '--name', 'Measure', '--ice-ports', '6004-6009'], { cwd: here, stdio: ['ignore', 'pipe', 'ignore'] })
   let out = ''
   const id = await new Promise((done) => p.stdout.on('data', (d) => { out += d; const m = /lobby ([0-9a-z]{12})/.exec(out); if (m) done(m[1]) }))
   return { id, stop: () => new Promise((done) => { p.on('exit', done); p.kill('SIGINT') }) }

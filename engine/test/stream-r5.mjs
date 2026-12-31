@@ -9,14 +9,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { junctionsFor } from '../sf/junctions.mjs'
+import { junctionsFor } from '../sf/junctions.ts'
 import { fileURLToPath } from 'node:url'
 import { JunctionRouter, readJunctionGraph } from '../page/junction-graph.ts'
 import { resetLine } from '../page/features/racing.ts'
 import { parseCourses } from '../page/racing/courses.ts'
 import { createHash } from 'node:crypto'
 import { brotliCompressSync, constants } from 'node:zlib'
-import { opfsFixture } from './lib/opfs.mjs'
+import { opfsFixture } from './lib/opfs.ts'
 import { TileStore, tileStore } from '../page/tile-store.ts'
 import { OfflinePlace, StorageFullError, streamBusy, planCorridor, planPlace, keepCorridor, splitCountdown, COUNTDOWN_BYTES, trickle, trickleAllowed, CORRIDOR_REACH } from '../page/offline.ts'
 import { fetchStored } from '../page/stored.ts'
@@ -478,7 +478,7 @@ test('(c) the store stays under its caps: compressed wire copies, bounded cooked
   assert.ok(u.offline < decoded / 3, `kept ${formatBytes(u.offline)} for ${formatBytes(decoded)} decoded`)
   // Cooked tiles far past their cap, and cache past the cache's: both stay bounded and the kept Place stays whole.
   const big = n => new Blob([new Uint8Array(n)])
-  for (let i = 0; i < 40; i++) await store.put(sha(Buffer.from(`cooked${i}`)), 'bayc2-test', big(64 * 1024))
+  for (let i = 0; i < 40; i++) await store.put(sha(Buffer.from(`cooked${i}`)), 'bayc3-test', big(64 * 1024))
   for (let i = 0; i < 40; i++) await store.put(sha(Buffer.from(`cache${i}`)), 'wire', big(96 * 1024))
   u = await store.usage()
   assert.ok(u.cooked <= 512 * 1024, `cooked ${u.cooked}`)
@@ -938,7 +938,7 @@ test('one missing tile never reads as the full rounded city size on both sides o
 })
 
 test('Background Fetch transfers wire copies through the real SW to R5, and denial resumes in foreground', async () => {
-  const { loadSw } = await import('../../services/deploy/sw-fixture.mjs')
+  const { loadSw } = await import('../../services/deploy/sw-fixture.ts')
   const sw = loadSw()
   globalThis.caches = sw.caches
   globalThis.location = new URL(ORIGIN)
@@ -1202,6 +1202,10 @@ test('a changed survey with the same terrain pin updates only that file and keep
   } })
   await p.download()
   assert.equal(p.snapshot.state, 'kept')
+  const legacy = await store.place('sf')
+  delete legacy.city.buildingRules
+  await store.keepPlace('sf', legacy)
+  assert.equal((await p.refresh()).state, 'kept', 'an older city record alone is no reason to download an update')
   const files = (await store.place('sf')).city.files
   assert.equal(files['/assets/wheels/rim.bin'], wheel.sha256)
   assert.equal(files['/sf/wheels/rim.bin'], wheel.sha256)

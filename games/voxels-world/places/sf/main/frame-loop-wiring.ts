@@ -111,6 +111,7 @@ export function wireFrameLoop(
     getGrade: () => atmos.grade,
     easeMood: atmos.easeMood,
     started: env.started,
+    getAirTime: () => atmos.airTime,
     seen: env.seen,
     off: env.off,
     engineFrame: env.engineFrame,
@@ -150,10 +151,10 @@ export function wireFrameLoop(
     afterDissolve: pipelines.afterDissolve,
     firstPictured: pipelines.firstPictured,
     nearPictured: pipelines.nearPictured,
-    isLoaderDismissed: Boolean(LOCAL && !globalThis.VW_LANDING && !env.stageWorkbench && !env.podiumActive)
+    isLoaderDismissed: Boolean(LOCAL && !env.stageWorkbench && !env.podiumActive)
       ? () => gpuSvc.pipelines?.loaderDismissed ?? true
       : undefined,
-    fullBootFrustum: Boolean(LOCAL && !globalThis.VW_LANDING && !env.stageWorkbench && !env.podiumActive),
+    fullBootFrustum: Boolean(LOCAL && !env.stageWorkbench && !env.podiumActive),
   })
   return frameLoop
 }

@@ -5,7 +5,8 @@
 // The page check (test/sf-arrival.mjs) runs it in San Francisco.
 //
 //   node test/homecoming.mjs
-import { CAR_FAR, DISSOLVE, FIRST_PLACE, SCENIC, SEAT_REACH, SETTLE_MS, SHOP_REACH, SWOOP_CLEAR, bezier3, clearEye, drops, goal, headingOf, homecoming, pick, swoopBend } from '../page/homecoming.ts'
+import { CAR_FAR, DISSOLVE, FIRST_PLACE, SCENIC, SEAT_REACH, SETTLE_MS, SHOP_REACH, STARTS, SWOOP_CLEAR, TO_TABLE, bezier3, clearEye, drops, goal, headingOf, homecoming, pick, startAsked, swoopBend } from '../page/homecoming.ts'
+import { SITTER_OUT } from '../page/neighborhood-props.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -32,6 +33,24 @@ console.log('goal')
   check(goal({ ...place, x: NaN }, null, 'sf').from === 'first', 'a place that is not a number is not used')
   const street = goal(place, { ...summonCar, car: { from: 'street', model: 'suv', paint: 2, name: 'red Richter K3', coat: 3000 } }, 'sf')
   check(street.car?.kind.from === 'street' && street.car.kind.coat === 3000, 'a street car (the K3) comes along in its paint')
+}
+
+console.log('a start asked for by name (#2504)')
+{
+  const ask = (q) => startAsked(new URLSearchParams(q)), clay = STARTS.clay
+  check(ask('start=clay') === clay && ask('start=clay&hour=13&rain=0') === clay, 'the address names it, with an hour and rain of its own or without')
+  check(['', 'start=', 'start=nowhere', 'start=toString', 'start=__proto__'].every((q) => ask(q) === null), 'no name, or one that is not a start, is none')
+  check(['intro=1', 'delivery=1', 'arrival=0', 'first=0', 'first=1', 'll=37.8,-122.4', 'at=1,2,3', 'scenario=rush-hour-rain-night'].every((q) => ask(`start=clay&${q}`) === null), 'another way in beside it (the intro, a delivery, a place, a scenario) goes first')
+  const g = goal(place, summonCar, 'sf', () => true, clay)
+  check(g.from === 'start' && g.x === clay.x && g.z === clay.z && g.yaw === clay.yaw && g.car === clay.car, 'it comes before a saved place and car, with its own car')
+  check(goal(place, summonCar, 'sf', (x) => x !== clay.x * 10, clay).from === 'saved', 'a release without that street: the saved place as before')
+  check(goal(null, null, 'sf').from === 'first' && goal(null, null, 'sf', () => true, null).x === FIRST_PLACE.x, 'a first visit that asks for none still lands at North Beach')
+  for (const [name, s] of Object.entries(STARTS)) {
+    const dx = s.car.left.x / 10 - s.x, dz = s.car.left.z / 10 - s.z, far = Math.hypot(dx, dz)
+    const ahead = (dx * Math.sin(s.yaw) - dz * Math.cos(s.yaw)) / far
+    check(far >= 3 && far <= 12 && ahead > 0.5, `${name}: the car is a few steps off (${far.toFixed(1)} m) and in the view they arrive to`)
+    check(s.sky.hour >= 0 && s.sky.hour < 24 && [s.sky.rain, s.sky.haze, s.sky.clouds].every((v) => v >= 0 && v <= 1), `${name}: opens in a real sky (${JSON.stringify(s.sky)})`)
+  }
 }
 
 console.log('drops')
@@ -70,6 +89,21 @@ console.log('pick')
   check(pick(at, [bench, shop], (x) => (x === 1100 ? null : 50))?.kind === 'shop', 'a seat with no room for a body is passed over')
   check(pick(at, [bench], () => 61)?.y === 61, "the body's height is where its feet stand there")
   check(pick(at, [{ ...bench, yaw: NaN }], free) === null, 'a spot that is not numbers is not taken')
+  // Two tables in a row along Stockton St, as a first visit found them: the nearest chair had the other table's parasol
+  // right before the eye behind it (#2504).
+  check(TO_TABLE === SITTER_OUT.cafe, `a sitter is ${TO_TABLE} cells from the table`)
+  for (const yaw of [0, 0.7, 2.98, -1.9]) {
+    const table = (along, name) => [1, -1].map((dir) => {
+      const face = yaw + (dir < 0 ? Math.PI : 0), x = at.x + Math.sin(yaw) * along, z = at.z - Math.cos(yaw) * along
+      return { x: x - Math.sin(face) * TO_TABLE, y: 40, z: z + Math.cos(face) * TO_TABLE, yaw: face, kind: 'patio', name: `${name}${dir > 0 ? ' on' : ' back'}` }
+    })
+    const near = table(10, 'near'), row = [...near, ...table(-30, 'behind')]
+    check(pick(at, near, free)?.name === 'near on', `facing ${yaw}: a table by itself, its nearest chair`)
+    check(pick(at, row, free)?.name === 'near back', `facing ${yaw}: not the chair with the next table's parasol behind it, but the one across`)
+    check(pick(at, [...row, ...table(50, 'ahead')], free)?.name === 'behind on', `facing ${yaw}: of three in a row, a chair at the end, with the others before it`)
+    const far = { x: at.x - Math.sin(yaw) * 200, y: 40, z: at.z + Math.cos(yaw) * 200, yaw: yaw + Math.PI / 2, kind: 'patio', name: 'far' }
+    check(pick(at, [...near, far], free)?.name === 'near on', `facing ${yaw}: a table further off than the eye is in nobody's way`)
+  }
 }
 
 console.log('heading')
@@ -116,12 +150,27 @@ console.log('wiring')
   arrival.here()
   arrival.here()
   check(log.filter((l) => l === 'point out').length === 1 && arrived.pointed, 'once down, the car is pointed out as theirs, once')
+  // The seat is chosen once the shops round there are built, not from the first few of them (#2504).
+  let built = false
+  const held = [], early = homecoming({ ...needs, settled: () => built, hold: (at) => held.push(at) })
+  check(early.arrival.around({ at: [place.x, 50, place.z], yaw: 1.1 }) === false && held[0]?.x === place.x / 10, 'the shops are built round where they will be before a seat is looked for')
+  built = true
+  check(early.arrival.around({ at: [place.x, 50, place.z], yaw: 1.1 }) === true, 'and then it is')
+  check(homecoming({ ...needs, settled: () => false, start: STARTS.clay }).arrival.around({ at: [0, 0, 0], yaw: 0 }) === true, 'a start that looks for no seat waits for none')
   const gone = homecoming(needs)
   gone.arrival.spot({ at: [place.x, 50, place.z], yaw: 1.1 })
   gone.arrival.abandoned()
   check(log.slice(-2).join() === 'claim,unclaim', 'an arrival cancelled before landing gives the seat back')
   const first = homecoming({ ...needs, place: null, car: null })
   check(first.arrival.goal.name === 'North Beach' && first.arrival.goal.sub === 'San Francisco' && !first.arrival.goal.exact && first.arrived.car === 'none', 'a first visit: North Beach, San Francisco, the nearest place with a view')
+  log.length = 0
+  const begun = homecoming({ ...needs, start: STARTS.clay })
+  check(begun.arrival.goal.exact === true && begun.arrival.goal.yaw === STARTS.clay.yaw && begun.arrival.goal.pin === 'Chinatown' && begun.arrival.goal.sub === 'San Francisco', 'a start is stood on exactly, facing its own way, under its own name')
+  check(begun.arrival.spot({ at: [place.x, 50, place.z], yaw: 1.1 }) === null && !log.includes('claim'), 'on their feet there: no bench is looked for')
+  check(begun.arrived.car === 'asked' && !begun.arrival.playable(), 'the loader waits for its car')
+  begun.arrival.ready({ at: [STARTS.clay.x * 10, 570, STARTS.clay.z * 10], yaw: STARTS.clay.yaw })
+  await new Promise((r) => setTimeout(r, 0))
+  check(begun.arrived.car === 'parked' && log[0].startsWith('restore summon') && begun.arrival.playable(), 'its car is made and parked before they are down')
   const noRestore = homecoming({ ...needs, restore: undefined })
   check(noRestore.arrived.car === 'none' && noRestore.arrival.playable(), 'a saved car without a restore hook never leaves arrival.playable() permanently false (#1071)')
 }

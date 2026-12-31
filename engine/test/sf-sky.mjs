@@ -1,5 +1,5 @@
 // The settings key (a gear) in the SF realm's first view (#506, page/first.ts, page/realm-ui.ts): the weather, the hour and the
-// graphics before the visitor goes in. The folder `node sf/build.mjs` writes, served as plain files; Chrome with
+// graphics before the visitor goes in. The folder `node sf/build.ts` writes, served as plain files; Chrome with
 // WebGPU at 1440 x 900, on an upright phone of 390 x 844 and on one on its side (844 x 390). One GPU is shared, so it
 // waits its turn.
 //
@@ -24,14 +24,14 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'landing-sky'))
 const sizes = arg('sizes', 'desk,phone,side').split(',')
 const failures = [], errors = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF or pass a valid --dist`); process.exit(1) }

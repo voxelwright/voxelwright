@@ -1,14 +1,16 @@
 // What the world's cells are made of: the materials table and the paint, autotile, landmark, neon, leaf and wall WGSL (#1603).
 import { NEON_LIGHTS } from './config.ts'
+import { SPAN_LINE } from './span.ts'
+import { SPAN_LIGHT } from './span-light.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
-import { STYLE_C, styleCWallWgsl } from '../style.ts'
 
 /**
  * The landmarks' own lights by night (#450, heroes.rs `night`): the crown of lamps on Salesforce Tower, the Pyramid's
  * lit spire and its beacon. Whatever is drawn inside a landmark's lit part, cells or the far model's faces, gives
  * off its light: one rule for both, so a landmark is lit one way from across the city and from under it, and no
  * tile is baked again for it. Needs `g`. `p` is a point measured as the eye is (cells), `wide` how many metres a
- * pixel covers there. The answer is light to add, before the weather's share of the dark is taken.
+ * pixel covers there. The answer is light to add, before the weather's share of the dark is taken. With it a lit bridge's
+ * (span-light.ts).
  */
 export const LANDMARK_LIGHT = /* wgsl */ `
 // Radius of the illuminated envelope at a fraction of its height. The corners
@@ -50,7 +52,7 @@ fn landmarkLamp(p: vec3f) -> vec3f {
   }
   return vec3f(0.0);
 }
-`
+${SPAN_LINE}${SPAN_LIGHT}`
 
 /**
  * Neon blade signs' light wash on nearby walls and roofs by night (#429, boards.ts `neon`).
@@ -158,9 +160,17 @@ fn neonLight(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32) -> vec3f 
  * A tree's crown by night (#450). A crown in a city is lit from under and from the side by the sky's glow and the
  * street's lamps, clump by clump: clumps of 30 cells counted from the world's corner (`g.fog.w`, `-g.sea`,
  * `g.fogTint.a`), so they stay put across 64-cell anchor hops (#407). Shared by march and far.ts (both bind `g`).
+ *
+ * `standIn` is how much of the lamps' part to add: it stands in for lamps that are too far off to be lights of the
+ * frame. Where the frame's own lamps light the crown it is 0, or the crown is lit twice (#2504).
+ *
+ * `LEAF_LAMP` is what a crown gives back of a lamp's light, against a solid wall of the same paint (#2504). A crown is
+ * leaves and gaps: most of a near light goes in between them and is lost. Without it a tree by a lamp was the brightest
+ * thing in a night street, a flat yellow-green, brighter than the painted wall behind it.
  */
+export const LEAF_LAMP = 0.2
 export const LEAF_NIGHT = /* wgsl */ `
-fn leafNight(albedo: vec3f, n: vec3f, at: vec3f) -> vec3f {
+fn leafNight(albedo: vec3f, n: vec3f, at: vec3f, standIn: f32) -> vec3f {
   let corner = vec3i(vec3f(g.fog.w, -g.sea, g.fogTint.a));
   let hi = vec3i(floor(vec3f(corner) / 21000.0));
   let lo = vec3f(corner - hi * 21000);
@@ -171,9 +181,12 @@ fn leafNight(albedo: vec3f, n: vec3f, at: vec3f) -> vec3f {
   let clump = f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
   let glow = vec3f(0.62, 0.5, 0.46) * (0.35 + 0.3 * max(n.y, 0.0));
   let lamps = vec3f(1.0, 0.72, 0.4) * (0.2 + 0.5 * max(-n.y, 0.0) + 0.3 * (1.0 - abs(n.y))) * (0.25 + 1.1 * clump * clump);
-  return albedo * (glow + lamps) * 0.95;
+  return albedo * (glow + lamps * standIn) * 0.95;
 }
 `
+
+/** The paints of tree trunks, palm stems and street poles (core/src/bay/query.rs `tree_cell`, bay/street_furniture.py): wood that is no wall. */
+export const BARE_WOOD = [45, 46, 55] as const
 
 /**
  * A wall's windows by night from where its panes are too small to be cells (#450): one rule for the far model's faces
@@ -262,7 +275,7 @@ fn paintBase(kind: u32) -> vec3f {
   let m = looks.material[stuff];
   let ci = (kind >> 8u) & 255u;
   var base = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { base = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { base = looks.palette[ci].rgb; }
   return base;
 }
 fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> vec3f {
@@ -462,17 +475,21 @@ fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3
         v *= 1.0 - 0.22 * crisp * tileBand(fs, 0.15, 0.23, w);
       }
     }
-    let rough = (soft(vec2f(along / 2.5, f32(dot(cell, vec3i(n))) * 0.37), 61u) - 0.5) + (soft(vec2f(along * 1.7, fu * 1.7), 62u) - 0.5) * 0.35;
-    let mottle = 0.55 + 0.45 * soft(vec2f(along * 4.0, fu * 4.0), 65u);
-    if (tileTerrain(low)) {
-      let reach = 0.35 + 0.7 * rough;
-      creep = (1.0 - smoothstep(reach - max(w, 0.12), reach + max(w, 0.12), fu)) * mottle;
-      stain = tileStain(low);
-    }
-    if (tileTerrain(beside)) {
-      let reach = 0.25 + 0.6 * rough;
-      let edge = (1.0 - smoothstep(reach - max(w, 0.12), reach + max(w, 0.12), fs)) * mottle;
-      if (edge > creep) { creep = edge; stain = tileStain(beside); }
+    let lowTerr = tileTerrain(low);
+    let besideTerr = tileTerrain(beside);
+    if (lowTerr || besideTerr) {
+      let rough = (soft(vec2f(along / 2.5, f32(dot(cell, vec3i(n))) * 0.37), 61u) - 0.5) + (soft(vec2f(along * 1.7, fu * 1.7), 62u) - 0.5) * 0.35;
+      let mottle = 0.55 + 0.45 * soft(vec2f(along * 4.0, fu * 4.0), 65u);
+      if (lowTerr) {
+        let reach = 0.35 + 0.7 * rough;
+        creep = (1.0 - smoothstep(reach - max(w, 0.12), reach + max(w, 0.12), fu)) * mottle;
+        stain = tileStain(low);
+      }
+      if (besideTerr) {
+        let reach = 0.25 + 0.6 * rough;
+        let edge = (1.0 - smoothstep(reach - max(w, 0.12), reach + max(w, 0.12), fs)) * mottle;
+        if (edge > creep) { creep = edge; stain = tileStain(beside); }
+      }
     }
   } else if (n.y > 0.5 && paved) {
     // A paved top beside terrain: the terrain's stain creeps over its edge.
@@ -484,15 +501,19 @@ fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3
     if (q.z < 0.5) { sz = vec3i(0, 0, -1); dz = q.z; }
     let kx = kindNear(c + sx, level);
     let kz = kindNear(c + sz, level);
-    let at = vec2f(f32(cell.x), f32(cell.z)) + q.xz;
-    let rough = (soft(at / 2.5, 63u) - 0.5) + (soft(at * 1.7, 64u) - 0.5) * 0.35;
-    let mottle = 0.55 + 0.45 * soft(at * 4.0, 66u);
-    let reach = 0.3 + 0.6 * rough;
-    let fw = max(w, 0.12);
-    if (tileTerrain(kx)) { creep = (1.0 - smoothstep(reach - fw, reach + fw, dx)) * mottle; stain = tileStain(kx); }
-    if (tileTerrain(kz)) {
-      let edge = (1.0 - smoothstep(reach - fw, reach + fw, dz)) * mottle;
-      if (edge > creep) { creep = edge; stain = tileStain(kz); }
+    let kxTerr = tileTerrain(kx);
+    let kzTerr = tileTerrain(kz);
+    if (kxTerr || kzTerr) {
+      let at = vec2f(f32(cell.x), f32(cell.z)) + q.xz;
+      let rough = (soft(at / 2.5, 63u) - 0.5) + (soft(at * 1.7, 64u) - 0.5) * 0.35;
+      let mottle = 0.55 + 0.45 * soft(at * 4.0, 66u);
+      let reach = 0.3 + 0.6 * rough;
+      let fw = max(w, 0.12);
+      if (kxTerr) { creep = (1.0 - smoothstep(reach - fw, reach + fw, dx)) * mottle; stain = tileStain(kx); }
+      if (kzTerr) {
+        let edge = (1.0 - smoothstep(reach - fw, reach + fw, dz)) * mottle;
+        if (edge > creep) { creep = edge; stain = tileStain(kz); }
+      }
     }
   }
   var col = albedo;

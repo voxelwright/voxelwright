@@ -231,11 +231,19 @@ impl Bodies {
                 let vehicle = body.live.as_ref().is_some_and(|live| live.rides());
                 if vehicle && (self.since_crush < 0.32 || t.closing >= -35.0) { continue; }
                 // A vehicle that glances off a wall scrapes it (`GLANCE_SIN`, #704): masonry and steel are not broken so.
-                let glances = vehicle && body.live.as_ref().is_some_and(|live| {
+                // One that stands higher than its middle turns it at a steeper angle too (`SCRAPE_SIN`).
+                let glances = vehicle && t.b == NONE && body.live.as_ref().is_some_and(|live| {
                     let met = add(live.was, cross(body.spin, t.ra));
-                    -t.closing < GLANCE_SIN * dot(met, met).sqrt()
+                    let fast = dot(met, met).sqrt();
+                    -t.closing < GLANCE_SIN * fast || -t.closing < SCRAPE_SIN * fast && {
+                        let in_it = sub(add(body.pos, t.ra), scale(t.n, (-t.depth).max(0.0) + 0.5));
+                        let c = origin.cell([in_it[0], body.pos[1] + 4.0, in_it[2]]);
+                        self.ground.stops(c[0], c[1], c[2])
+                    }
                 });
-                if t.b != NONE || body.is_sbv_tracked() || body.count < 60 || body.lump && body.broken > 0 || body.live.as_ref().is_some_and(|live| t.closing >= -15.0 || live.figure) { continue; }
+                // Resting weight alone (even of a heavy fallen roof slab whose static `mg*h` exceeds `HARD`) must not
+                // chew through intact walls every `crush_gap` without an actual impact blow (`t.closing < -15`, #2855).
+                if t.b != NONE || body.is_sbv_tracked() || body.count < 60 || body.lump && body.broken > 0 || t.closing >= -15.0 || body.live.as_ref().is_some_and(|live| live.figure) { continue; }
                 // A car breaks a wall by all that it pushes that face of it with, and where the middle of that is. By its
                 // hardest touch alone, one that met it square broke a quarter of what one corner did (#2017). What it
                 // pushes another post with, or the far side of a doorway, is not on this one.
@@ -261,17 +269,20 @@ impl Bodies {
                 let first = live.and_then(|(on, n, deep)| on.into_iter().find_map(|p| self.met_first(p, n, deep))).unwrap_or(at);
                 let at = live.and_then(|(on, n, _)| on.into_iter().find_map(|p| self.met(p, n))).unwrap_or(at);
                 let hit_k = self.ground.kind(first[0], first[1], first[2]);
-                let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL);
+                let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL | crate::kinds::PLASTER);
                 // A fallen lamp's mast breaks a window, never the pavement it lands on.
                 let glances = glances || self.list.iter().any(|b| b.id == id && b.felled.is_some());
                 // What had not the energy to take a lamp or a pole down leaves it standing, and what is round its foot: a
                 // blow there empties the cells about it, and the pole went with the garden wall, or fell to a car's own
                 // broken bonnet. A car itself has had its turn (`knock_down`).
-                let stands = self.by_a_thing(at, energy);
+                // Nor does a tree it could not break (`trunk.rs`).
+                let breaks = self.list.iter().any(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.breaks_through()));
+                let stands = self.by_a_thing(at, energy) || breaks && (self.trunk(first).is_some() || self.trunk(at).is_some());
                 if !stands && !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) && !(glances && hard) {
                     self.since_crush = 0.0;
                     self.crushes += 1;
                     self.broke(id, met);
+                    let _cause = anomalies::scope_cause(anomalies::CAUSE_POST_SOLVE_CRUSH, id, u32::from(material(hit_k)));
                     self.crush(at, push, fragments);
                 }
             }
@@ -284,6 +295,15 @@ impl Bodies {
         // second): what its blow is judged by (`judge`), so a wall grazed at speed is the scrape it is (#704).
         let mut closed: Vec<(usize, f32)> = Vec::new();
         for t in &self.touches {
+            // A wall its nose is pressed on, no lower than its middle, or the driver could not steer it off (`steer_off`).
+            if t.b == NONE && t.pushed > 0.0 && t.n[1].abs() < 0.3 && t.ra[1] > -3.0 {
+                let nose = self.list[t.a].live.as_ref().filter(|l| l.rides()).map(|l| turn(self.list[t.a].rot, living::FRONTS[l.front as usize]));
+                if nose.is_some_and(|nose| dot(nose, t.n) < -0.25 && dot(nose, t.ra) > 0.0)
+                    && let Some(veh) = self.list[t.a].live.as_mut().and_then(|l| l.vehicle_mut())
+                {
+                    veh.nose_on(unit([t.n[0], 0.0, t.n[2]]));
+                }
+            }
             for k in [t.a, t.b] {
                 if k == NONE || !self.list[k].live.as_ref().is_some_and(|live| live.rides()) {
                     continue;
@@ -301,8 +321,8 @@ impl Bodies {
             // Living damage uses total delta-V: a chassis shares its blow across many contact points.
             // Rolling bodies spend their crumple reserve; other motors retain their original threshold.
             let (knock, takes) = match &b.live {
-                // A lamp or a pole that was knocked down bends at the worst, and stays whole.
-                None if b.felled.is_some() => (0.0, 1.0),
+                // A lamp or a pole that was knocked down bends at the worst, and stays whole. So does a street tree.
+                None if b.felled.is_some() || !b.timber.is_empty() => (0.0, 1.0),
                 None => (b.knock, breaks_at(b.stuff) * (1.0 + b.broken as f32)),
                 // Bodywork gives against bodywork: of what another vehicle's hull took from it, `hull::YIELDS` is not counted.
                 Some(live) => {

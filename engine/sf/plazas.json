@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "Configurable neighborhood plaza, town square, and park character presets for San Francisco. Edit any hero plaza or archetype and run `node engine/sf/build.mjs` (or deploy) to regenerate bay/places.json and bay/map.bin automatically.",
+  "about": "Configurable neighborhood plaza, town square, and park character presets for San Francisco. Edit any hero plaza or archetype and run `node engine/sf/build.ts` (or deploy) to regenerate bay/places.json and bay/map.bin automatically.",
   "archetypes": {
     "town_square": {
       "pavilion": true,

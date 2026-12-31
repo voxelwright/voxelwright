@@ -554,7 +554,7 @@ fn a_phone_never_retires_a_piece_made_in_the_same_call() {
 #[test]
 fn flames_go_when_the_last_burning_cells_of_bodies_go() {
     // #332 third review: once no body cell burnt and none of the world's, `step_dynamic_fire` returned before
-    // clearing the flames, and `burn` told the last ones every call, which `world.mjs` kept to light on a swap.
+    // clearing the flames, and `burn` told the last ones every call, which `world.ts` kept to light on a swap.
     let ground = city::ground(X, Z);
     let wood = kind(crate::kinds::WOOD, OWN);
     let mut bodies = Bodies::new();

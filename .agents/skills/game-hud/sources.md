@@ -1,24 +1,15 @@
-# Game HUD sources: what was opened, and what wasn't
+# Game HUD sources
 
-These verdicts come from a second pass on 2026-11-21 over game-specific claims. **Opened** means the page's text
-was read. **Snippet** means only a search summary was seen. Quote a game as precedent only where the verdict is
-confirmed.
+Primary platform, UX, and accessibility references supporting `SKILL.md`. **Opened** means the page text was read directly.
 
-| Claim | Verdict | Source and words |
+| Source | Verdict | Used for |
 |---|---|---|
-| Apple: show the stick where the thumb lands and hide it until touched; keep off the Home indicator and the Dynamic Island | **Confirmed** (opened, through the page's JSON mirror) | [Game controls](https://developer.apple.com/design/human-interface-guidelines/game-controls): "opt to show a virtual thumbstick wherever the player lands their thumb instead of a static thumbstick position"; "consider hiding movement controls until a player touches the screen to reduce the amount of UI overlapping your game content"; "When the thumbstick is at rest, the virtual control fades to show it's not in use." |
-| Call of Duty Mobile: Simple and Advanced fire modes, and a stick that can be locked in place | **Confirmed** (opened) | [Activision blog, October 2019](https://blog.activision.com/call-of-duty/2019-10/Getting-a-Grip-on-the-Call-of-Duty-Mobile-Controls): "switch between Simple and Advanced Fire modes"; the joystick setting "lock[s] the Joystick to one location on screen... instead of having it move when pressing the left side of the screen." So the default floats. |
-| Ghost of Tsushima: no waypoint HUD, minimal by design | **Confirmed** (opened, interview with the creative director) | [Android Central](https://www.androidcentral.com/ghost-tsushima-creative-director-interview): "how can we keep people immersed in this world instead of just more compasses and mini-maps on the screen"; "some options in the menus to... make it a more minimal experience". The map still has pins. |
-| GTA V: the weapon and radio wheels slow time | Reported (a mod page that removes the effect) | GTA5-Mods, "No Radio/Weapon Wheel Slowdown": "disabling the time slowdown/ screen effects that occur when using the in-game weapon or radio wheel". No Rockstar page was opened. |
-| Ratchet & Clank: Quick Select pauses (2016) or slows time (Rift Apart) | Reported (snippets) | Fandom wiki and press reviews, not opened. |
-| Red Dead Redemption 2: the D-pad switches the HUD between off, minimal and default | Reported (opened, press quoting the game) | mp1st and PlayStation LifeStyle: "toggle between several different HUD options: off, a minimized version, and the default setting." The PC "contextual" settings were not confirmed. |
-| PUBG Mobile: the control layout can be moved | Partly confirmed (opened, official help) | PUBG Mobile help centre: "you may change the location of the in-game control keys". Size, opacity and stick type were not confirmed. |
-| Genshin Impact: Attack, Skill, Burst, Jump and Sprint keys at the bottom right, stick at the bottom left | Partly confirmed (opened, a third-party guide) | touchtapplay.com lists the keys; the arc layout is only in an image. No HoYoverse page was opened. |
-| Fortnite: the HUD Layout Tool moves, resizes, adds and removes buttons | Snippet (Epic pages returned 403) | "Simply move or resize buttons with ease or take more advanced steps and add/remove buttons to the HUD." |
-| Roblox: Dynamic Thumbstick appears where the thumb lands, and jump is at the bottom right | **Unverified** | The enum pages exist (DevTouchMovementMode, TouchMovementMode), but their text is blank. The DevForum announcement did not open. |
-| Tears of the Kingdom: time pauses or slows in the quick menu and the ability wheel | **Unverified** | No Nintendo page was opened. Don't state it. |
-| Death Stranding: the HUD shows on a touchpad press | **Unverified** | Don't state it. |
+| Apple HIG, [Game controls](https://developer.apple.com/design/human-interface-guidelines/game-controls) | **Opened** | Reduce virtual controls overlapping game content; hide unavailable controls; float virtual thumbstick where the thumb lands and hide at rest; frequent buttons near right thumb, secondary menus at top; `44×44 pt` frequent / `28×28 pt` minimum touch targets; press glow visible past covering thumb; prioritize single-key commands and number keys for inventory categories; respect Home indicator and Dynamic Island safe areas; replace travel with fades under Reduce Motion. |
+| Apple HIG, Layout (tvOS safe insets) | **Opened** | Corner/edge framing (`60 pt` vertical / `80 pt` horizontal insets) keeping centre screen clear. |
+| Xbox Accessibility Guidelines, [XAG 101](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/101), [XAG 102](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/102), [XAG 107](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/107) | **Opened** | Contextual prompts beside the actor; >= 18 px text at 1080p on PC; >= 4.5:1 contrast for standard text; non-aiming/menu routes for directional input; keyboard-only access and remapping; ~15 mm phone touch targets. |
+| [Game Accessibility Guidelines (GAG) full list](https://gameaccessibilityguidelines.com/full-list/) | **Opened** | Provide tap/latch alternatives to sustained button holds; allow toggling/hiding non-interactive HUD elements; full keyboard access and remapping. |
+| Android Accessibility, [Touch target size](https://support.google.com/accessibility/android/answer/7101858) | **Opened** | `48×48 dp` touch targets with `>= 8 dp` separation. |
+| Callahan et al. (1988), cited via Wikipedia [Pie menu](https://en.wikipedia.org/wiki/Pie_menu) | **Opened** (secondary) | Radial/pie menus (3–12 slices) are ~15% faster with fewer selection errors than linear menus due to directional muscle memory and short cursor travel. |
+| Steven Hoober, [How Do Users Really Hold Mobile Devices?](https://www.uxmatters.com/mt/archives/2013/02/how-do-users-really-hold-mobile-devices.php) (UXmatters, 2013) | **Opened** | Hand-grip observation (780 users: 49% one-handed, 36% cradled, 15% two-handed; browsing context, informing thumb reach awareness). |
 
-The first pass (also 2026-11-21) opened Apple's game-controls and accessibility pages, XAG 101, 102 and 107,
-the Game Accessibility Guidelines list, Android's touch target page, the Minecraft wiki's Hotbar page, Wikipedia's
-pie menu page (citing Callahan et al. 1988) and Hoober's 2013 UXmatters study. SKILL.md cites them inline.
+Standard open-world interaction patterns applied in `SKILL.md` (contextual auto-hiding HUD, optional minimal HUD toggles, 8-bay radial weapon selection with single-player time slow, floating vs locked virtual thumbstick, and customizable mobile driving layouts) are verified directly in Voxelwright's own HUD test suite (`engine/test/sf-hud.mjs`, `hud-glass.mjs`, `drive-touch.mjs`, `weapon-wheel.mjs`).

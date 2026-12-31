@@ -142,6 +142,10 @@ export interface Radio {
   setVolume(v: number): void
   /** Called when entering or exiting a driven car (remembers last station/playlist across trips). */
   setDriving(on: boolean, car?: { carId?: number; ambient?: boolean }): void
+  /** What plays on the car's own set, for whoever else is in the car (#2447): the station, which of its tracks and how far in. Null when a streaming account plays, which is its owner's alone. */
+  playing(): { station: string; track: number; sec: number } | null
+  /** Plays what someone else's set plays, from where theirs is; null gives this player's own choice back, off if it was off. */
+  follow(set: { station: string; track: number; sec: number } | null): void
   /** Smoothly ducks radio volume briefly (e.g. loud collisions). */
   duck(strength: number, holdSec?: number): void
   /** Smoothly ducks radio while the car horn is held. */
@@ -1060,6 +1064,35 @@ export function createRadio(
     notify()
   }
 
+  const playing = (): { station: string; track: number; sec: number } | null => {
+    if (activeProvider !== 'fm') return null
+    const st = fmStations[current]
+    if (!st?.mood || pausedByUser) return { station: 'off', track: 0, sec: 0 }
+    const live = voice.ai?.getTrackPosition(st.mood)
+    return { station: st.id, track: live?.trackIndex ?? 0, sec: live?.offsetSec ?? 0 }
+  }
+  /** What this player had chosen before they followed someone else's set. */
+  let own: { last: typeof lastSource; off: boolean; on: boolean } | null = null
+  const follow = (set: { station: string; track: number; sec: number } | null) => {
+    if (!set) {
+      if (!own) return
+      const { last, off, on } = own
+      own = null
+      const mine = on && last.provider === 'fm' ? findStationIndex(last.stationId, last.stationIndex) : 0
+      if (mine !== current || activeProvider !== 'fm') applyStation(mine, { playSfx: false, showUi: false })
+      lastSource = last; explicitlyOff = off
+      persistPref()
+      return
+    }
+    const idx = set.station === 'off' ? 0 : fmStations.findIndex((s) => s.id === set.station)
+    if (idx < 0) return
+    own ??= { last: { ...lastSource }, off: explicitlyOff, on: isSourceActive() }
+    if (idx) savedPositions.set(sourceKey('fm', fmStations[idx].id), { trackIndex: set.track, offsetSec: Math.max(0, set.sec) })
+    // (Put on the station it is on already, a set goes by where it was: off first, and it goes by where theirs is.)
+    if (idx && idx === current) { suppressProcedural(); current = 0 }
+    applyStation(idx, { playSfx: false, showUi: idx > 0 })
+  }
+
   const cycle = (step: 1 | -1 = 1): Station => {
     pendingAutoStart = false
     // If streaming on an external provider, N cycles through that provider's playlists before turning Radio Off.
@@ -1526,6 +1559,8 @@ export function createRadio(
     },
     get state(): RadioState { return getState() },
     cycle,
+    playing,
+    follow,
     tune,
     selectPlaylist,
     togglePlay,

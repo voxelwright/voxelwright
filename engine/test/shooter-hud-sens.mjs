@@ -131,7 +131,7 @@ const HARNESS = `<!doctype html>
     key: (code) => { if (code === 'KeyR') { actionsLog.reload++; return true } return false },
   })
   const me = {
-    on: true, aloft: false, canopy: false, view: 'behind', visible: true,
+    on: true, aloft: false, canopy: false, jet: { on: false, stalled: 0 }, lift: null, view: 'behind', visible: true,
     feet: { at: [0, 0, 0], yaw: 0, speed: 0 },
     handR: null, weapon: null,
   }
@@ -557,9 +557,9 @@ try {
     `opt-in hitmarkers flash distinct color on headshots once enabled (${JSON.stringify(hmOn)})`,
   )
 
-  // 1 to 8 equip a slot straight away (#1330): 1 is Longarm I, which holds the Rifle here.
+  // 1 to 8 equip a bay straight away (#1330): 8 is the Rocket.
   await page.evaluate(() => { window.__hud.setShooter(null); window.__hud.choose(true) })
-  await page.keyboard.press('Digit1') // Longarm I: the Rifle, index 8
+  await page.keyboard.press('Digit8')
   const wheelPicked = await page.evaluate(() => ({ choosing: window.__hud.choosing, tool: window.__tool() }))
   check(!wheelPicked.choosing && wheelPicked.tool >= 0, `radial wheel digit hotkey picks cleanly (${JSON.stringify(wheelPicked)})`)
 
@@ -585,6 +585,8 @@ try {
   await page.click('label:has(input.acc-experimental-tools)')
   await page.click('label:has(input.acc-experimental-driver-cam)')
   await page.evaluate(() => window.__ui.fold(true))
+  // (What is experimental is on the wheel's second page, #2407.)
+  await page.evaluate(() => { window.__hud.choose(true); document.querySelector('#realm .wheel.had .hub-arrow:last-of-type').click() })
   const expEnabled = await page.evaluate(() => ({
     enabled: window.__hud.experimentalEnabled,
     ui: window.__ui.experimentalTools,
@@ -596,6 +598,7 @@ try {
     expEnabled.enabled && expEnabled.ui && expEnabled.driverCamUi && expEnabled.driverCamCb && expEnabled.slots.includes('Torch'),
     `Enabling Experimental toggles in Settings updates tools wheel and driver camera (${JSON.stringify(expEnabled)})`,
   )
+  await page.evaluate(() => window.__hud.choose(false))
 
   // Verify Experimental toggles persist across reload
   await page.waitForTimeout(2100)
@@ -975,7 +978,6 @@ try {
     pacing: { governor: { pinned: false, pin: noop, unpin: noop } }, graphics, engineGraphics: {},
     windowEffectSetting: { modes: ['off'], get: () => 'off', set: noop }, getWindowEffect: () => 'off', setWindowEffect: noop,
     onSettingsOpenChanged: noop, shooterApi: { experimentalTools: false, setExperimentalTools: noop, combatHitmarkers: false, setCombatHitmarkers: noop },
-    engineSounds: ['off'], getEngineSound: () => 'off', setEngineSound: noop,
     audio: { get: () => ({ master: 1, sfx: 1, engine: 1, voice: 1, radio: 1, music: 1, muted: false }), set: () => ({}), subscribe: () => noop },
     soundEnabled: false, getSoundVoice: () => null, getEars: () => null, openRadioPicker: noop,
     podiumHost: false, agreed: () => false, grid: [16, 16, 16], nearMain: async () => true,
@@ -1001,7 +1003,7 @@ try {
     getSigns: () => [], getSignboards: () => null, signs: { list: () => [] },
     carSummon: { prewarm: noop }, summonCarNow: async () => {},
     getTools: () => [{ name: 'Hammer' }], getTool: () => 0, pickTool: noop, staff: { held: false },
-    falling: {}, smoke: {}, debris: {}, me: { on: true, aloft: false, canopy: false, view: 'behind', visible: true },
+    falling: {}, smoke: {}, debris: {}, me: { on: true, aloft: false, canopy: false, jet: { on: false, stalled: 0 }, lift: null, view: 'behind', visible: true },
     loading: { progress: noop }, getTelemetry: () => null, ensureTelemetry: async () => null, getFeedback: () => null,
     onEntryCtrl: noop, lists: async () => ({}), resetting: new Set(), behindSettled: async () => {},
     experimentalNames: new Set(['Torch']),

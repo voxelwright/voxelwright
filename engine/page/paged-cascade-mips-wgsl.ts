@@ -323,45 +323,58 @@ fn sggxConcFromAxisArea(axisArea: vec3f) -> f32 {
   return clamp((3.0 * domFrac - 1.0) * 0.5, 0.0, 1.0);
 }
 
-struct BrickMipData {
-  valid: bool,
-  faceCol: array<vec3f, 6>,
-  faceOp: array<f32, 6>,
-  faceEmi: array<f32, 6>,
-  emissiveTint: vec3f,
-  emissiveEnergy: f32,
-  baseRough: f32,
-  sggxRough: f32,
-  sggxConc: f32,
-  axisArea: vec3f,
-  solidWeight: f32,
-  recessContrast: f32,
+// Shared staging for 8 bricks x 8 child octants per 64-thread workgroup (10,752 B < 16 KiB WebGPU minimum).
+// Eliminates per-thread array<BrickMipData, 8> local-memory spills (3,856 B -> 0 B) and runs child octants in parallel (#2855).
+var<workgroup> shFaceColOp: array<vec4f, 384>;
+var<workgroup> shFaceEmi: array<f32, 384>;
+// shMeta0: (baseRough, solidWeight, recessContrast, emissiveEnergy)
+var<workgroup> shMeta0: array<vec4f, 64>;
+// shMeta1: (axisArea.xyz, validFlag)
+var<workgroup> shMeta1: array<vec4f, 64>;
+// shMeta2: (emissiveTint.xyz, 0.0)
+var<workgroup> shMeta2: array<vec4f, 64>;
+
+fn mipOpenIn12(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32) -> u32 {
+  let x0 = a ^ b; let y0 = a & b;
+  let x1 = c ^ d; let y1 = c & d;
+  let x2 = e ^ f; let y2 = e & f;
+  let b0 = x0 ^ x1 ^ x2;
+  let k1 = (x0 & x1) | (x2 & (x0 ^ x1));
+  let p01 = y0 | y1; let q01 = y0 & y1;
+  let p23 = y2 | k1; let q23 = y2 & k1;
+  let any1 = p01 | p23;
+  let ge2 = q01 | q23 | (p01 & p23);
+  let eq1 = any1 & ~ge2;
+  return (b0 & ~any1) | (~b0 & eq1);
 }
 
-fn emptyBrickMip() -> BrickMipData {
-  var d: BrickMipData;
-  d.valid = false;
-  for (var f = 0u; f < 6u; f++) {
-    d.faceCol[f] = vec3f(0.0);
-    d.faceOp[f] = 0.0;
-    d.faceEmi[f] = 0.0;
-  }
-  d.emissiveTint = vec3f(0.0);
-  d.emissiveEnergy = 0.0;
-  d.baseRough = 0.85;
-  d.sggxRough = 0.85;
-  d.sggxConc = 1.0;
-  d.axisArea = vec3f(0.0);
-  d.solidWeight = 0.0;
-  d.recessContrast = 0.0;
-  return d;
+fn mipBrickGeometry(occLo: u32, occHi: u32) -> vec4f {
+  let pxLo = (occLo & 0x77777777u) & ~(occLo >> 1u);
+  let pxHi = (occHi & 0x77777777u) & ~(occHi >> 1u);
+  let nxLo = (occLo & 0xeeeeeeeeu) & ~(occLo << 1u);
+  let nxHi = (occHi & 0xeeeeeeeeu) & ~(occHi << 1u);
+  let pzLo = (occLo & 0x0fff0fffu) & ~(occLo >> 4u);
+  let pzHi = (occHi & 0x0fff0fffu) & ~(occHi >> 4u);
+  let nzLo = (occLo & 0xfff0fff0u) & ~(occLo << 4u);
+  let nzHi = (occHi & 0xfff0fff0u) & ~(occHi << 4u);
+  let pyLo = occLo & ~((occLo >> 16u) | (occHi << 16u));
+  let pyHi = (occHi & 0x0000ffffu) & ~(occHi >> 16u);
+  let nyLo = (occLo & 0xffff0000u) & ~(occLo << 16u);
+  let nyHi = occHi & ~((occLo >> 16u) | (occHi << 16u));
+  let ax = f32(countOneBits(pxLo) + countOneBits(pxHi) + countOneBits(nxLo) + countOneBits(nxHi));
+  let ay = f32(countOneBits(pyLo) + countOneBits(pyHi) + countOneBits(nyLo) + countOneBits(nyHi));
+  let az = f32(countOneBits(pzLo) + countOneBits(pzHi) + countOneBits(nzLo) + countOneBits(nzHi));
+  let rLo = mipOpenIn12(pxLo, nxLo, pyLo, nyLo, pzLo, nzLo) & 0x6ff66ff6u;
+  let rHi = mipOpenIn12(pxHi, nxHi, pyHi, nyHi, pzHi, nzHi) & 0x6ff66ff6u;
+  let recessCount = f32(countOneBits(rLo) + countOneBits(rHi));
+  return vec4f(ax, ay, az, recessCount);
 }
 
-fn uniformKindBrickMip(rawRoot: u32) -> BrickMipData {
-  var d = emptyBrickMip();
+fn shStoreUniformKind(s: u32, rawRoot: u32) {
   let kind = rawRoot & 65535u;
   if ((kind & 15u) == 0u) {
-    return d;
+    shMeta1[s] = vec4f(0.0);
+    return;
   }
   let attr = pagedUniform(kind);
   let cLin = dirMipDecodeRgb565(attr & 65535u);
@@ -369,60 +382,54 @@ fn uniformKindBrickMip(rawRoot: u32) -> BrickMipData {
   let eVal = f32((attr >> 27u) & 7u) * (4.0 / 7.0);
   let a = voxelAlpha(attr);
   let op = 1.0 - pow(1.0 - a, 4.0);
-  d.valid = true;
+  let fBase = s * 6u;
   for (var f = 0u; f < 6u; f++) {
-    d.faceCol[f] = cLin;
-    d.faceOp[f] = op;
-    d.faceEmi[f] = eVal;
+    shFaceColOp[fBase + f] = vec4f(cLin, op);
+    shFaceEmi[fBase + f] = eVal;
   }
-  d.emissiveTint = select(vec3f(0.0), cLin, eVal > 0.01);
-  d.emissiveEnergy = eVal;
-  d.baseRough = r;
-  d.sggxRough = r;
-  d.sggxConc = 1.0;
-  d.axisArea = vec3f(0.0);
-  d.solidWeight = 64.0;
-  d.recessContrast = 0.0;
-  return d;
+  shMeta0[s] = vec4f(r, 64.0, 0.0, eVal);
+  shMeta1[s] = vec4f(0.0, 0.0, 0.0, 1.0);
+  shMeta2[s] = vec4f(select(vec3f(0.0), cLin, eVal > 0.01), 0.0);
 }
 
-fn loadCachedBrickMip(sx: i32, sy: i32, sz: i32, brickId: u32, level: u32) -> BrickMipData {
-  var d = emptyBrickMip();
+fn shLoadCachedBrickMip(s: u32, sx: i32, sy: i32, sz: i32, brickId: u32, level: u32) -> bool {
   if (params.slotCount < 16u || level == 0u || level > 5u || !dirMipInCoordRange(sx, sy, sz)) {
-    return d;
+    shMeta1[s] = vec4f(0.0);
+    return false;
   }
   let slot = dirMipSlot(sx, sy, sz, brickId, level, params.slotCount);
   let base = params.mipBase + slot * DIR_MIP_STRIDE;
   if (pool[base] != dirMipTag0(sx, sy, level) || pool[base + 1u] != dirMipTag1(sz, brickId, params.stageEpoch)) {
-    return d;
+    shMeta1[s] = vec4f(0.0);
+    return false;
   }
-  d.valid = true;
+  let fBase = s * 6u;
   var maxE = 0.0;
   for (var f = 0u; f < 6u; f++) {
     let w = pool[base + 2u + f];
-    d.faceCol[f] = dirMipDecodeRgb565(w & 65535u);
-    d.faceOp[f] = f32((w >> 16u) & 255u) * (1.0 / 255.0);
-    d.faceEmi[f] = f32((w >> 24u) & 255u) * (4.0 / 255.0);
-    maxE = max(maxE, d.faceEmi[f]);
+    let fCol = dirMipDecodeRgb565(w & 65535u);
+    let fOp = f32((w >> 16u) & 255u) * (1.0 / 255.0);
+    let fEmi = f32((w >> 24u) & 255u) * (4.0 / 255.0);
+    shFaceColOp[fBase + f] = vec4f(fCol, fOp);
+    shFaceEmi[fBase + f] = fEmi;
+    maxE = max(maxE, fEmi);
   }
   let w8 = pool[base + 8u];
-  d.emissiveTint = dirMipDecodeRgb565(w8 & 65535u);
-  d.emissiveEnergy = maxE;
-  d.sggxRough = clamp(0.045 + f32((w8 >> 16u) & 255u) * (0.955 / 255.0), 0.045, 1.0);
-  d.sggxConc = f32((w8 >> 24u) & 15u) * (1.0 / 15.0);
-  d.recessContrast = f32((w8 >> 28u) & 15u) * (1.0 / 15.0);
-
+  let emiTint = dirMipDecodeRgb565(w8 & 65535u);
+  let recess = f32((w8 >> 28u) & 15u) * (1.0 / 15.0);
   let w9 = pool[base + 9u];
-  d.baseRough = clamp(0.045 + f32(w9 & 255u) * (0.955 / 255.0), 0.045, 1.0);
+  let baseRough = clamp(0.045 + f32(w9 & 255u) * (0.955 / 255.0), 0.045, 1.0);
   let totalAxis = max(bitcast<f32>(pool[base + 10u]), 0.0);
   let axFrac = vec3f(
     f32((w9 >> 8u) & 255u) * (1.0 / 255.0),
     f32((w9 >> 16u) & 255u) * (1.0 / 255.0),
     f32((w9 >> 24u) & 255u) * (1.0 / 255.0),
   );
-  d.axisArea = axFrac * totalAxis;
-  d.solidWeight = max(bitcast<f32>(pool[base + 11u]), 1.0);
-  return d;
+  let solidWeight = max(bitcast<f32>(pool[base + 11u]), 1.0);
+  shMeta0[s] = vec4f(baseRough, solidWeight, recess, maxE);
+  shMeta1[s] = vec4f(axFrac * totalAxis, 1.0);
+  shMeta2[s] = vec4f(emiTint, 0.0);
+  return true;
 }
 
 fn voxelAlpha(attr: u32) -> f32 {
@@ -437,19 +444,104 @@ fn voxelAlpha(attr: u32) -> f32 {
   return 1.0;
 }
 
-// Integrates one 4x4x4 brick directly into 6-face anisotropic color/opacity, SGGX orientation moments,
-// raw base roughness, emissive chromaticity/energy preservation, and correlated recess contrast.
-fn integrateBrick4x4x4(brickAddr: u32) -> BrickMipData {
-  var d = emptyBrickMip();
+fn shStoreUniformAxisFaces(fBase: u32, f0: u32, cLin: vec3f, cols: f32, eVal: f32) {
+  let op = clamp(cols * (1.0 / 16.0), 0.0, 1.0);
+  let col = select(vec3f(0.0), cLin, cols > 0.0);
+  let frac = cols * (1.0 / 16.0);
+  let emi = select(0.0, clamp(mix(eVal * frac, eVal * sqrt(frac), 0.72), 0.0, 4.0), eVal > 0.01 && cols > 0.0);
+  shFaceColOp[fBase + f0] = vec4f(col, op);
+  shFaceEmi[fBase + f0] = emi;
+  shFaceColOp[fBase + f0 + 1u] = vec4f(col, op);
+  shFaceEmi[fBase + f0 + 1u] = emi;
+}
+
+// Integrates one 4x4x4 brick directly into workgroup shared slot \`s\` (zero local-memory struct arrays).
+fn shIntegrateBrick4x4x4(s: u32, brickAddr: u32) {
   let occLo = pool[brickAddr + 0u];
   let occHi = pool[brickAddr + 1u];
   if ((occLo | occHi) == 0u) {
-    return d;
+    shMeta1[s] = vec4f(0.0);
+    return;
   }
-  d.valid = true;
+  let fBase = s * 6u;
+  let geom = mipBrickGeometry(occLo, occHi);
+  let solidCount = f32(countOneBits(occLo) + countOneBits(occHi));
+  let fillFrac = solidCount * (1.0 / 64.0);
+  let recess = clamp((geom.w / max(solidCount, 1.0)) * (1.0 - fillFrac * 0.65) * 1.6, 0.0, 1.0);
+
+  let mode = pool[brickAddr + 2u] >> 28u;
+  if (mode == 0u) {
+    // Fast path for single-attribute bricks (majority of L0 bricks): 1 decode, bitwise face coverage.
+    let attr = pool[brickAddr + 4u];
+    let cLin = dirMipDecodeRgb565(attr & 65535u);
+    let a = voxelAlpha(attr);
+    let eVal = f32((attr >> 27u) & 7u) * (4.0 / 7.0);
+    let rough = pagedRoughness(attr);
+    if (a >= 0.999) {
+      let xMaskLo = (occLo | (occLo >> 1u) | (occLo >> 2u) | (occLo >> 3u)) & 0x11111111u;
+      let xMaskHi = (occHi | (occHi >> 1u) | (occHi >> 2u) | (occHi >> 3u)) & 0x11111111u;
+      let xCols = f32(countOneBits(xMaskLo) + countOneBits(xMaskHi));
+      let yMask = (occLo | (occLo >> 16u) | occHi | (occHi >> 16u)) & 0xffffu;
+      let yCols = f32(countOneBits(yMask));
+      let zMaskLo = (occLo | (occLo >> 4u) | (occLo >> 8u) | (occLo >> 12u)) & 0x000f000fu;
+      let zMaskHi = (occHi | (occHi >> 4u) | (occHi >> 8u) | (occHi >> 12u)) & 0x000f000fu;
+      let zCols = f32(countOneBits(zMaskLo) + countOneBits(zMaskHi));
+      shStoreUniformAxisFaces(fBase, 0u, cLin, xCols, eVal);
+      shStoreUniformAxisFaces(fBase, 2u, cLin, yCols, eVal);
+      shStoreUniformAxisFaces(fBase, 4u, cLin, zCols, eVal);
+    } else {
+      let omA = 1.0 - a;
+      let invA = 1.0 / a;
+      for (var axis = 0u; axis < 3u; axis++) {
+        var sumOp = 0.0;
+        var sumEmi = 0.0;
+        var maxEmi = 0.0;
+        var emiCols = 0.0;
+        for (var v = 0u; v < 4u; v++) {
+          for (var u = 0u; u < 4u; u++) {
+            var cnt = 0u;
+            if (axis == 0u) {
+              let word = select(occLo, occHi, v >= 2u);
+              cnt = countOneBits((word >> ((u * 4u) + (v & 1u) * 16u)) & 15u);
+            } else if (axis == 1u) {
+              let sh = u + v * 4u;
+              cnt = ((occLo >> sh) & 1u) + ((occLo >> (sh + 16u)) & 1u) + ((occHi >> sh) & 1u) + ((occHi >> (sh + 16u)) & 1u);
+            } else {
+              let word = select(occLo, occHi, v >= 2u);
+              let sh = u + (v & 1u) * 16u;
+              cnt = ((word >> sh) & 1u) + ((word >> (sh + 4u)) & 1u) + ((word >> (sh + 8u)) & 1u) + ((word >> (sh + 12u)) & 1u);
+            }
+            if (cnt != 0u) {
+              let opAcc = 1.0 - pow(omA, f32(cnt));
+              let emiAcc = eVal * opAcc * invA;
+              sumOp += opAcc;
+              sumEmi += emiAcc;
+              if (emiAcc > 0.01) {
+                maxEmi = max(maxEmi, emiAcc);
+                emiCols += 1.0;
+              }
+            }
+          }
+        }
+        let avgOp = clamp(sumOp * (1.0 / 16.0), 0.0, 1.0);
+        let col = select(vec3f(0.0), cLin, sumOp > 1e-5);
+        let meanEmi = sumEmi * (1.0 / 16.0);
+        let fracEmi = emiCols * (1.0 / 16.0);
+        let fEmi = select(0.0, clamp(mix(meanEmi, maxEmi * sqrt(fracEmi), 0.72), 0.0, 4.0), emiCols > 0.0);
+        let f0 = axis * 2u;
+        shFaceColOp[fBase + f0] = vec4f(col, avgOp);
+        shFaceEmi[fBase + f0] = fEmi;
+        shFaceColOp[fBase + f0 + 1u] = vec4f(col, avgOp);
+        shFaceEmi[fBase + f0 + 1u] = fEmi;
+      }
+    }
+    shMeta0[s] = vec4f(rough, max(solidCount, 1.0), recess, select(0.0, eVal, eVal > 0.01));
+    shMeta1[s] = vec4f(geom.xyz, 1.0);
+    shMeta2[s] = vec4f(select(vec3f(0.0), cLin, eVal > 0.01), 0.0);
+    return;
+  }
 
   // 1. Directional 6-face front-to-back column integration (16 columns per face, Crassin 2011).
-  // Face order: 0=+X (march x=3->0), 1=-X (x=0->3), 2=+Y (y=3->0), 3=-Y (y=0->3), 4=+Z (z=3->0), 5=-Z (z=0->3).
   for (var f = 0u; f < 6u; f++) {
     var sumCol = vec3f(0.0);
     var sumOp = 0.0;
@@ -500,173 +592,39 @@ fn integrateBrick4x4x4(brickAddr: u32) -> BrickMipData {
       }
     }
     let avgOp = sumOp * (1.0 / 16.0);
-    // Normalize by sumOp (premultiplied-alpha recovery) so air columns never cause dark-edge bleed.
-    d.faceCol[f] = select(vec3f(0.0), sumCol / max(sumOp, 1e-5), sumOp > 1e-5);
-    d.faceOp[f] = clamp(avgOp, 0.0, 1.0);
+    let fCol = select(vec3f(0.0), sumCol / max(sumOp, 1e-5), sumOp > 1e-5);
     let meanEmi = sumEmi * (1.0 / 16.0);
     let fracEmi = emiCols * (1.0 / 16.0);
-    // Sub-pixel emissive energy preservation: keeps distant windows & neon signs vivid without diluting to grey.
-    d.faceEmi[f] = select(0.0, clamp(mix(meanEmi, maxEmi * sqrt(fracEmi), 0.72), 0.0, 4.0), emiCols > 0.0);
+    let fEmi = select(0.0, clamp(mix(meanEmi, maxEmi * sqrt(fracEmi), 0.72), 0.0, 4.0), emiCols > 0.0);
+    shFaceColOp[fBase + f] = vec4f(fCol, clamp(avgOp, 0.0, 1.0));
+    shFaceEmi[fBase + f] = fEmi;
   }
 
-  // 2. SGGX diagonal microflake covariance (Heitz 2015), base roughness, undiluted emissive chromaticity & recess contrast.
-  var axisArea = vec3f(0.0);
+  // 2. Base roughness and undiluted emissive chromaticity/energy across occupied voxels.
   var roughSum = 0.0;
-  var solidCount = 0.0;
-  var recessCount = 0.0;
   var emiColorSum = vec3f(0.0);
   var emiWeightSum = 0.0;
-
   for (var half = 0u; half < 2u; half++) {
     var rem = select(occLo, occHi, half == 1u);
     while (rem != 0u) {
       let b32 = countTrailingZeros(rem);
       rem &= rem - 1u;
       let bit = b32 + half * 32u;
-      let p = mipXyzOf(bit);
       let attr = pagedAttr(brickAddr, bit);
-      solidCount += 1.0;
       roughSum += pagedRoughness(attr);
-
       let eVal = f32((attr >> 27u) & 7u) * (4.0 / 7.0);
       if (eVal > 0.01) {
         let eCol = dirMipDecodeRgb565(attr & 65535u);
         emiColorSum += eCol * eVal;
         emiWeightSum += eVal;
       }
-
-      // Check 6 intra-brick transitions (zero extra memory reads; clamp at brick edges so continuous walls
-      // don't hallucinate border caps, and sum symmetric axis exposure so 1-voxel-thin glass stays planar).
-      let openPX = (p.x < 3u) && !mipHasBit(occLo, occHi, mipBitOf(p.x + 1u, p.y, p.z));
-      let openNX = (p.x > 0u) && !mipHasBit(occLo, occHi, mipBitOf(p.x - 1u, p.y, p.z));
-      let openPY = (p.y < 3u) && !mipHasBit(occLo, occHi, mipBitOf(p.x, p.y + 1u, p.z));
-      let openNY = (p.y > 0u) && !mipHasBit(occLo, occHi, mipBitOf(p.x, p.y - 1u, p.z));
-      let openPZ = (p.z < 3u) && !mipHasBit(occLo, occHi, mipBitOf(p.x, p.y, p.z + 1u));
-      let openNZ = (p.z > 0u) && !mipHasBit(occLo, occHi, mipBitOf(p.x, p.y, p.z - 1u));
-
-      axisArea += vec3f(
-        f32(openPX) + f32(openNX),
-        f32(openPY) + f32(openNY),
-        f32(openPZ) + f32(openNZ),
-      );
-      let openCount = u32(openPX) + u32(openNX) + u32(openPY) + u32(openNY) + u32(openPZ) + u32(openNZ);
-      if (openCount >= 1u && openCount <= 2u && (p.x == 1u || p.x == 2u || p.z == 1u || p.z == 2u)) {
-        recessCount += 1.0;
-      }
     }
   }
-
   let baseRough = roughSum / max(solidCount, 1.0);
-  let conc = sggxConcFromAxisArea(axisArea);
-  d.baseRough = baseRough;
-  d.axisArea = axisArea;
-  d.solidWeight = max(solidCount, 1.0);
-  d.sggxConc = conc;
-  d.sggxRough = sggxBroadenRoughness(baseRough, conc);
-  d.emissiveTint = select(vec3f(0.0), emiColorSum / max(emiWeightSum, 1e-5), emiWeightSum > 1e-5);
-  d.emissiveEnergy = emiWeightSum / max(solidCount, 1.0);
-  let fillFrac = solidCount * (1.0 / 64.0);
-  // Correlated recess contrast peaks on partially hollow architectural facades (window bays/reveals), 0 on solid walls.
-  d.recessContrast = clamp((recessCount / max(solidCount, 1.0)) * (1.0 - fillFrac * 0.65) * 1.6, 0.0, 1.0);
-  return d;
-}
-
-// Crassin et al. (2011) hierarchical 2x2x2 directional mip combiner + exact SGGX moment aggregation.
-// Preserves planar concentration across empty octants (flat glass stays crisp L1 -> L5) and never
-// double-broadens already-broadened roughness.
-// Child indexing: cIdx = cx + 2*cz + 4*cy, where cx, cy, cz in {0, 1}.
-fn combineOctantMips(children: array<BrickMipData, 8>) -> BrickMipData {
-  var out = emptyBrickMip();
-  var validCount = 0.0;
-  var baseRoughSum = 0.0;
-  var solidSum = 0.0;
-  var axisAreaSum = vec3f(0.0);
-  var recessSum = 0.0;
-  var emiTintSum = vec3f(0.0);
-  var emiWeightSum = 0.0;
-
-  for (var i = 0u; i < 8u; i++) {
-    let ch = children[i];
-    if (!ch.valid) {
-      continue;
-    }
-    validCount += 1.0;
-    let sw = max(ch.solidWeight, 1.0);
-    baseRoughSum += ch.baseRough * sw;
-    solidSum += sw;
-    axisAreaSum += ch.axisArea;
-    recessSum += ch.recessContrast;
-    if (ch.emissiveEnergy > 0.005) {
-      emiTintSum += ch.emissiveTint * ch.emissiveEnergy;
-      emiWeightSum += ch.emissiveEnergy;
-    }
-  }
-  if (validCount < 0.5) {
-    return out;
-  }
-  out.valid = true;
-
-  for (var f = 0u; f < 6u; f++) {
-    var colSum = vec3f(0.0);
-    var opSum = 0.0;
-    var emiSum = 0.0;
-    var emiMax = 0.0;
-    var emiCols = 0.0;
-
-    for (var p = 0u; p < 4u; p++) {
-      let a = p & 1u;
-      let b = (p >> 1u) & 1u;
-      var frontIdx = 0u;
-      var backIdx = 0u;
-      switch (f) {
-        case 0u: { frontIdx = 1u + 2u * a + 4u * b; backIdx = 0u + 2u * a + 4u * b; }
-        case 1u: { frontIdx = 0u + 2u * a + 4u * b; backIdx = 1u + 2u * a + 4u * b; }
-        case 2u: { frontIdx = a + 2u * b + 4u;      backIdx = a + 2u * b;           }
-        case 3u: { frontIdx = a + 2u * b;           backIdx = a + 2u * b + 4u;      }
-        case 4u: { frontIdx = a + 2u + 4u * b;      backIdx = a + 4u * b;           }
-        default: { frontIdx = a + 4u * b;           backIdx = a + 2u + 4u * b;      }
-      }
-      let cf = children[frontIdx];
-      let cb = children[backIdx];
-      let opF = select(0.0, cf.faceOp[f], cf.valid);
-      let opB = select(0.0, cb.faceOp[f], cb.valid);
-      let cF = select(vec3f(0.0), cf.faceCol[f], cf.valid);
-      let cB = select(vec3f(0.0), cb.faceCol[f], cb.valid);
-      let eF = select(0.0, cf.faceEmi[f], cf.valid);
-      let eB = select(0.0, cb.faceEmi[f], cb.valid);
-
-      let op = opF + (1.0 - opF) * opB;
-      let col = cF * opF + (1.0 - opF) * cB * opB;
-      let emi = eF + (1.0 - opF) * eB;
-
-      colSum += col;
-      opSum += op;
-      emiSum += emi;
-      if (emi > 0.01) {
-        emiMax = max(emiMax, emi);
-        emiCols += 1.0;
-      }
-    }
-    out.faceCol[f] = select(vec3f(0.0), colSum / max(opSum, 1e-5), opSum > 1e-5);
-    out.faceOp[f] = clamp(opSum * 0.25, 0.0, 1.0);
-    let meanE = emiSum * 0.25;
-    let fracE = emiCols * 0.25;
-    out.faceEmi[f] = select(0.0, clamp(mix(meanE, emiMax * sqrt(fracE), 0.72), 0.0, 4.0), emiCols > 0.0);
-  }
-
-  let avgBaseRough = baseRoughSum / max(solidSum, 1.0);
-  // Aggregate orientation moments directly: planar sheets occupying 4 coplanar octants keep conc == 1.0
-  // across L1 -> L5 regardless of empty air octants behind them; multi-axis geometry broadens once from baseRough.
-  let conc = sggxConcFromAxisArea(axisAreaSum);
-  out.baseRough = avgBaseRough;
-  out.axisArea = axisAreaSum;
-  out.solidWeight = solidSum;
-  out.sggxConc = conc;
-  out.sggxRough = sggxBroadenRoughness(avgBaseRough, conc);
-  out.recessContrast = clamp(recessSum / validCount, 0.0, 1.0);
-  out.emissiveTint = select(vec3f(0.0), emiTintSum / max(emiWeightSum, 1e-5), emiWeightSum > 1e-5);
-  out.emissiveEnergy = emiWeightSum / validCount;
-  return out;
+  let emiTint = select(vec3f(0.0), emiColorSum / max(emiWeightSum, 1e-5), emiWeightSum > 1e-5);
+  shMeta0[s] = vec4f(baseRough, max(solidCount, 1.0), recess, emiWeightSum / max(solidCount, 1.0));
+  shMeta1[s] = vec4f(geom.xyz, 1.0);
+  shMeta2[s] = vec4f(emiTint, 0.0);
 }
 
 fn resolveBrickAddr(sectorRoot: u32, mid: u32, loc: u32) -> u32 {
@@ -704,32 +662,130 @@ fn childRootOf(job: CascadeSectorJob, o: u32) -> u32 {
   }
 }
 
-fn writeBrickMip(slot: u32, sx: i32, sy: i32, sz: i32, brickId: u32, level: u32, d: BrickMipData) {
-  let base = params.mipBase + slot * DIR_MIP_STRIDE;
-  pool[base + 2u] = mipPackFace(d.faceCol[0], d.faceOp[0], d.faceEmi[0]);
-  pool[base + 3u] = mipPackFace(d.faceCol[1], d.faceOp[1], d.faceEmi[1]);
-  pool[base + 4u] = mipPackFace(d.faceCol[2], d.faceOp[2], d.faceEmi[2]);
-  pool[base + 5u] = mipPackFace(d.faceCol[3], d.faceOp[3], d.faceEmi[3]);
-  pool[base + 6u] = mipPackFace(d.faceCol[4], d.faceOp[4], d.faceEmi[4]);
-  pool[base + 7u] = mipPackFace(d.faceCol[5], d.faceOp[5], d.faceEmi[5]);
-
-  let emiRgb = packRgb565Linear(d.emissiveTint);
-  let r8 = u32(clamp(round(((d.sggxRough - 0.045) / 0.955) * 255.0), 0.0, 255.0));
-  let c4 = u32(clamp(round(d.sggxConc * 15.0), 0.0, 15.0));
-  let rc4 = u32(clamp(round(d.recessContrast * 15.0), 0.0, 15.0));
+fn writeMipMeta(base: u32, sx: i32, sy: i32, sz: i32, brickId: u32, level: u32, baseRough: f32, axisArea: vec3f, solidWeight: f32, recessContrast: f32, emiTint: vec3f) {
+  let conc = sggxConcFromAxisArea(axisArea);
+  let sggxRough = sggxBroadenRoughness(baseRough, conc);
+  let emiRgb = packRgb565Linear(emiTint);
+  let r8 = u32(clamp(round(((sggxRough - 0.045) / 0.955) * 255.0), 0.0, 255.0));
+  let c4 = u32(clamp(round(conc * 15.0), 0.0, 15.0));
+  let rc4 = u32(clamp(round(recessContrast * 15.0), 0.0, 15.0));
   pool[base + 8u] = emiRgb | (r8 << 16u) | (c4 << 24u) | (rc4 << 28u);
 
-  let br8 = u32(clamp(round(((d.baseRough - 0.045) / 0.955) * 255.0), 0.0, 255.0));
-  let totalAxis = d.axisArea.x + d.axisArea.y + d.axisArea.z;
+  let br8 = u32(clamp(round(((baseRough - 0.045) / 0.955) * 255.0), 0.0, 255.0));
+  let totalAxis = axisArea.x + axisArea.y + axisArea.z;
   let invAxis = select(0.0, 1.0 / totalAxis, totalAxis > 1e-5);
-  let px8 = u32(clamp(round(d.axisArea.x * invAxis * 255.0), 0.0, 255.0));
-  let py8 = u32(clamp(round(d.axisArea.y * invAxis * 255.0), 0.0, 255.0));
-  let pz8 = u32(clamp(round(d.axisArea.z * invAxis * 255.0), 0.0, 255.0));
+  let px8 = u32(clamp(round(axisArea.x * invAxis * 255.0), 0.0, 255.0));
+  let py8 = u32(clamp(round(axisArea.y * invAxis * 255.0), 0.0, 255.0));
+  let pz8 = u32(clamp(round(axisArea.z * invAxis * 255.0), 0.0, 255.0));
   pool[base + 9u] = br8 | (px8 << 8u) | (py8 << 16u) | (pz8 << 24u);
   pool[base + 10u] = bitcast<u32>(totalAxis);
-  pool[base + 11u] = bitcast<u32>(max(d.solidWeight, 1.0));
+  pool[base + 11u] = bitcast<u32>(max(solidWeight, 1.0));
   pool[base + 1u] = dirMipTag1(sz, brickId, params.stageEpoch);
   pool[base + 0u] = dirMipTag0(sx, sy, level);
+}
+
+fn writeBrickMipFromSh(slot: u32, sx: i32, sy: i32, sz: i32, brickId: u32, level: u32, s: u32) {
+  let base = params.mipBase + slot * DIR_MIP_STRIDE;
+  let fBase = s * 6u;
+  for (var f = 0u; f < 6u; f++) {
+    let co = shFaceColOp[fBase + f];
+    pool[base + 2u + f] = mipPackFace(co.rgb, co.a, shFaceEmi[fBase + f]);
+  }
+  let m0 = shMeta0[s];
+  let m1 = shMeta1[s];
+  let m2 = shMeta2[s];
+  writeMipMeta(base, sx, sy, sz, brickId, level, m0.x, m1.xyz, m0.y, m0.z, m2.xyz);
+}
+
+fn combineAndWriteOctants(slot: u32, sx: i32, sy: i32, sz: i32, brickId: u32, level: u32, brickBase: u32) {
+  var validCount = 0.0;
+  var baseRoughSum = 0.0;
+  var solidSum = 0.0;
+  var axisAreaSum = vec3f(0.0);
+  var recessSum = 0.0;
+  var emiTintSum = vec3f(0.0);
+  var emiWeightSum = 0.0;
+
+  for (var i = 0u; i < 8u; i++) {
+    let si = brickBase + i;
+    let m1 = shMeta1[si];
+    if (m1.w < 0.5) {
+      continue;
+    }
+    let m0 = shMeta0[si];
+    validCount += 1.0;
+    let sw = max(m0.y, 1.0);
+    baseRoughSum += m0.x * sw;
+    solidSum += sw;
+    axisAreaSum += m1.xyz;
+    recessSum += m0.z;
+    if (m0.w > 0.005) {
+      emiTintSum += shMeta2[si].xyz * m0.w;
+      emiWeightSum += m0.w;
+    }
+  }
+  if (validCount < 0.5) {
+    return;
+  }
+
+  let base = params.mipBase + slot * DIR_MIP_STRIDE;
+  for (var f = 0u; f < 6u; f++) {
+    var colSum = vec3f(0.0);
+    var opSum = 0.0;
+    var emiSum = 0.0;
+    var emiMax = 0.0;
+    var emiCols = 0.0;
+
+    for (var p = 0u; p < 4u; p++) {
+      let a = p & 1u;
+      let b = (p >> 1u) & 1u;
+      var frontIdx = 0u;
+      var backIdx = 0u;
+      switch (f) {
+        case 0u: { frontIdx = 1u + 2u * a + 4u * b; backIdx = 0u + 2u * a + 4u * b; }
+        case 1u: { frontIdx = 0u + 2u * a + 4u * b; backIdx = 1u + 2u * a + 4u * b; }
+        case 2u: { frontIdx = a + 2u * b + 4u;      backIdx = a + 2u * b;           }
+        case 3u: { frontIdx = a + 2u * b;           backIdx = a + 2u * b + 4u;      }
+        case 4u: { frontIdx = a + 2u + 4u * b;      backIdx = a + 4u * b;           }
+        default: { frontIdx = a + 4u * b;           backIdx = a + 2u + 4u * b;      }
+      }
+      let sf = brickBase + frontIdx;
+      let sb = brickBase + backIdx;
+      let fValid = shMeta1[sf].w > 0.5;
+      let bValid = shMeta1[sb].w > 0.5;
+      let cfCO = shFaceColOp[sf * 6u + f];
+      let cbCO = shFaceColOp[sb * 6u + f];
+      let opF = select(0.0, cfCO.a, fValid);
+      let opB = select(0.0, cbCO.a, bValid);
+      let cF = select(vec3f(0.0), cfCO.rgb, fValid);
+      let cB = select(vec3f(0.0), cbCO.rgb, bValid);
+      let eF = select(0.0, shFaceEmi[sf * 6u + f], fValid);
+      let eB = select(0.0, shFaceEmi[sb * 6u + f], bValid);
+
+      let op = opF + (1.0 - opF) * opB;
+      let col = cF * opF + (1.0 - opF) * cB * opB;
+      let emi = eF + (1.0 - opF) * eB;
+
+      colSum += col;
+      opSum += op;
+      emiSum += emi;
+      if (emi > 0.01) {
+        emiMax = max(emiMax, emi);
+        emiCols += 1.0;
+      }
+    }
+    let outCol = select(vec3f(0.0), colSum / max(opSum, 1e-5), opSum > 1e-5);
+    let outOp = clamp(opSum * 0.25, 0.0, 1.0);
+    let meanE = emiSum * 0.25;
+    let fracE = emiCols * 0.25;
+    let outEmi = select(0.0, clamp(mix(meanE, emiMax * sqrt(fracE), 0.72), 0.0, 4.0), emiCols > 0.0);
+    pool[base + 2u + f] = mipPackFace(outCol, outOp, outEmi);
+  }
+
+  let avgBaseRough = baseRoughSum / max(solidSum, 1.0);
+  let recess = clamp(recessSum / validCount, 0.0, 1.0);
+  let emiTint = select(vec3f(0.0), emiTintSum / max(emiWeightSum, 1e-5), emiWeightSum > 1e-5);
+  writeMipMeta(base, sx, sy, sz, brickId, level, avgBaseRough, axisAreaSum, solidSum, recess, emiTint);
 }
 
 // Pass A: invalidate any cached slots in this level's slice belonging to evicted/air/uniform/rebuilt sectors,
@@ -785,92 +841,90 @@ fn cs_claim_mip_slots(@builtin(global_invocation_id) gid: vec3u) {
   atomicMax(&claims[slot], token);
 }
 
-// Pass C: sole winning invocation per slot computes the directional mip and publishes all 12 words race-free.
+// Pass C: 8 threads per coarse brick evaluate child octants in parallel into workgroup memory (zero lmem spills),
+// then lane 0 of each 8-thread group reduces the octants (or integrates brickAddr fallback) and publishes 12 words.
 @compute @workgroup_size(64, 1, 1)
-fn cs_write_mip_slots(@builtin(global_invocation_id) gid: vec3u) {
-  let jobLocal = gid.x >> 6u;
-  let loc = gid.x & 63u;
-  let mid = gid.y;
-  if (jobLocal >= params.buildCount || mid >= 64u) {
-    return;
-  }
-  let job = jobs[params.buildOffset + jobLocal];
-  if (!dirMipInCoordRange(job.sx, job.sy, job.sz)) {
-    return;
-  }
-  let brickAddr = resolveBrickAddr(job.root, mid, loc);
-  if (brickAddr == 0u) {
-    return;
-  }
-  let brickId = (mid << 6u) | loc;
-  let slot = dirMipSlot(job.sx, job.sy, job.sz, brickId, job.level, params.slotCount);
-  let token = ((jobLocal << 12u) | brickId) + 1u;
-  if (atomicLoad(&claims[slot]) != token) {
-    return;
-  }
+fn cs_write_mip_slots(
+  @builtin(workgroup_id) wid: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+) {
+  let lidx = lid.x;
+  let octO = lidx & 7u;
+  let brickBase = lidx & 56u;
+  let jobLocal = wid.x >> 3u;
+  let loc = ((wid.x & 7u) << 3u) | (lidx >> 3u);
+  let mid = wid.y;
 
-  // Decode (bx, by, bz) in [0..15] for this coarse brick.
-  let mPos = mipXyzOf(mid);
-  let lPos = mipXyzOf(loc);
-  let bPos = mPos * 4u + lPos;
+  shMeta1[lidx] = vec4f(0.0);
 
-  // Map to the 2x2x2 child brick coordinates inside the corresponding child sector octant (ox, oy, oz).
-  let oct = bPos >> vec3u(3u);
-  let octIdx = oct.x + 2u * oct.z + 4u * oct.y;
-  let cRoot = childRootOf(job, octIdx);
-  let childBase = (bPos & vec3u(7u)) * 2u;
-  let csx = (job.sx << 1u) + i32(oct.x);
-  let csy = (job.sy << 1u) + i32(oct.y);
-  let csz = (job.sz << 1u) + i32(oct.z);
+  var isOwner = false;
+  var brickAddr = 0u;
+  var brickId = 0u;
+  var slot = 0u;
+  var job: CascadeSectorJob;
 
-  var children: array<BrickMipData, 8>;
-  var anyChild = false;
-
-  if (cRoot != 0u) {
-    if ((cRoot & UNIFORM) != 0u) {
-      let uMip = uniformKindBrickMip(cRoot);
-      if (uMip.valid) {
-        for (var o = 0u; o < 8u; o++) {
-          children[o] = uMip;
-        }
-        anyChild = true;
+  if (jobLocal < params.buildCount && mid < 64u) {
+    job = jobs[params.buildOffset + jobLocal];
+    if (dirMipInCoordRange(job.sx, job.sy, job.sz)) {
+      brickAddr = resolveBrickAddr(job.root, mid, loc);
+      if (brickAddr != 0u) {
+        brickId = (mid << 6u) | loc;
+        slot = dirMipSlot(job.sx, job.sy, job.sz, brickId, job.level, params.slotCount);
+        let token = ((jobLocal << 12u) | brickId) + 1u;
+        isOwner = atomicLoad(&claims[slot]) == token;
       }
-    } else {
-      for (var o = 0u; o < 8u; o++) {
-        let cbPos = childBase + vec3u(o & 1u, (o >> 2u) & 1u, (o >> 1u) & 1u);
+    }
+  }
+
+  if (isOwner) {
+    let mPos = mipXyzOf(mid);
+    let lPos = mipXyzOf(loc);
+    let bPos = mPos * 4u + lPos;
+    let oct = bPos >> vec3u(3u);
+    let octIdx = oct.x + 2u * oct.z + 4u * oct.y;
+    let cRoot = childRootOf(job, octIdx);
+    if (cRoot != 0u) {
+      if ((cRoot & UNIFORM) != 0u) {
+        shStoreUniformKind(lidx, cRoot);
+      } else {
+        let childBase = (bPos & vec3u(7u)) * 2u;
+        let csx = (job.sx << 1u) + i32(oct.x);
+        let csy = (job.sy << 1u) + i32(oct.y);
+        let csz = (job.sz << 1u) + i32(oct.z);
+        let cbPos = childBase + vec3u(octO & 1u, (octO >> 2u) & 1u, (octO >> 1u) & 1u);
         let cMid = mipBitOf(cbPos.x >> 2u, cbPos.y >> 2u, cbPos.z >> 2u);
         let cLoc = mipBitOf(cbPos.x & 3u, cbPos.y & 3u, cbPos.z & 3u);
         let cBrickId = (cMid << 6u) | cLoc;
         let cAddr = resolveBrickAddr(cRoot, cMid, cLoc);
-        if (cAddr == 0u) {
-          children[o] = emptyBrickMip();
-          continue;
-        }
-        if (job.level == 1u) {
-          children[o] = integrateBrick4x4x4(cAddr);
-        } else {
-          let cached = loadCachedBrickMip(csx, csy, csz, cBrickId, job.level - 1u);
-          if (cached.valid) {
-            children[o] = cached;
-          } else {
-            children[o] = integrateBrick4x4x4(cAddr);
+        if (cAddr != 0u) {
+          if (job.level == 1u) {
+            shIntegrateBrick4x4x4(lidx, cAddr);
+          } else if (!shLoadCachedBrickMip(lidx, csx, csy, csz, cBrickId, job.level - 1u)) {
+            shIntegrateBrick4x4x4(lidx, cAddr);
           }
-        }
-        if (children[o].valid) {
-          anyChild = true;
         }
       }
     }
   }
 
-  var result: BrickMipData;
-  if (anyChild) {
-    result = combineOctantMips(children);
-  } else {
-    result = integrateBrick4x4x4(brickAddr);
-  }
-  if (result.valid) {
-    writeBrickMip(slot, job.sx, job.sy, job.sz, brickId, job.level, result);
+  workgroupBarrier();
+
+  if (isOwner && octO == 0u) {
+    var anyChild = false;
+    for (var i = 0u; i < 8u; i++) {
+      if (shMeta1[brickBase + i].w > 0.5) {
+        anyChild = true;
+        break;
+      }
+    }
+    if (anyChild) {
+      combineAndWriteOctants(slot, job.sx, job.sy, job.sz, brickId, job.level, brickBase);
+    } else {
+      shIntegrateBrick4x4x4(lidx, brickAddr);
+      if (shMeta1[lidx].w > 0.5) {
+        writeBrickMipFromSh(slot, job.sx, job.sy, job.sz, brickId, job.level, lidx);
+      }
+    }
   }
 }
 `

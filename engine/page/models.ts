@@ -9,10 +9,10 @@
 //   - A key is only ever sent to its own provider. The address is one of the four below, never one that was given:
 //     nothing a world, a host, a link or a model's reply says can change where a key goes.
 //   - A question is a brief, the visitor's wish and their pictures. The answer is text, and whoever asked reads it
-//     as data (make/form.mjs): nothing in it is run, and it is given no tools.
+//     as data (make/form.ts): nothing in it is run, and it is given no tools.
 //   - Nothing is asked unless the visitor asked: whoever calls `reply` passes on only what a person typed.
 //
-// The requests are written by hand: the page is plain modules with nothing bundled (sf/build.mjs), so no provider's
+// The requests are written by hand: the page is plain modules with nothing bundled (sf/build.ts), so no provider's
 // SDK can be loaded, and four small requests of one shape are less to carry than four libraries.
 // A subscription (through the provider's own program on the visitor's machine) is another route, not this file's.
 

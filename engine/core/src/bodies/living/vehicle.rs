@@ -79,7 +79,7 @@ fn flat_wobble_wave(phase_rad: f32) -> f32 {
 }
 
 /// Normalized car breakaway panel zones `[s0, s1, y0, y1, w0, w1]` (`s`: 0=rear..1=front, `y`: 0=bottom..1=top,
-/// `w`: 0=left..1=right), shared with `engine/sf/chassis.mjs` `panelBoxesOf` (#584):
+/// `w`: 0=left..1=right), shared with `engine/sf/chassis.ts` `panelBoxesOf` (#584):
 /// `0=frontBumper, 1=rearBumper, 2=hood, 3=trunk, 4=doorL, 5=doorR`.
 pub const PANEL_ZONES: [[f32; 6]; 6] = [
     [0.88, 1.00, 0.10, 0.48, 0.04, 0.96], // 0: frontBumper
@@ -327,6 +327,7 @@ fn begin_step(live: &mut Live, veh: &mut VehicleState, b: &Body, o: Origin, rain
     let sport = veh.sport.clamp(0.0, 1.0);
     let heavy = veh.heavy.clamp(0.0, 1.0);
     live.impact_cool = (live.impact_cool - h).max(0.0);
+    veh.impact_slip_loss = (veh.impact_slip_loss - h * 3.1).max(0.0);
     veh.abs_active = false;
     veh.tc_active = false;
     #[cfg(test)]
@@ -395,4 +396,5 @@ pub(super) fn step_vehicle(
 
     chassis::stabilize(live, veh, b, step, steering, surf, drive.yaw_budget);
     chassis::upright_and_flight(live, veh, b, ground, o, step);
+    steering::steer_off(live, veh, b, step);
 }

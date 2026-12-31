@@ -102,6 +102,17 @@ console.log('\n1. Phone World worker recycle baseline & thrash guard')
       `leaking SF phone worker (66 MiB > 40 + 24 MiB) still recycles cleanly (spawned=${spawned.length}, crashed=${sfWorld.stats.crashed})`)
     sfWorld.close?.()
 
+    // A maker of a generated city begins with its buildings (42 MiB) and stands near 80 with those of one view found and
+    // built: with the room of any other city it was replaced every half second of a first visit (#2844).
+    const { maybeRecycleOp } = await import('../../../engine/page/world-ingest.ts')
+    const replaced = (wasm, headroom) => {
+      let times = 0
+      const slot = { baseWasmBytes: 42 * MB, wasmBytes: wasm * MB, busy: 0, pillarIds: new Set(), retiring: false, consecutiveHardRecycles: 0, softDeferStartAt: NaN }
+      maybeRecycleOp({ maxWorkerWasmBytes: 24 * MB, workerGrowthHeadroomBytes: headroom * MB, workers: [slot], isDrivingFast: false, asks: [], recycleCooldownMs: 0, lastRecycleAt: -Infinity, recycle: () => times++ }, slot)
+      return times
+    }
+    check(replaced(79, 24) === 1 && replaced(79, 40) === 0 && replaced(95, 40) === 1, 'the room a maker has to grow is what the city asks for, and it still ends')
+
     // 1c. Even without baseWasmBytes in a 2-worker pool where a healthy sibling keeps answering under cap,
     // consecutive zero-cooldown hardOver recycles on the over-cap slot cap at 2 and then honor recycleCooldownMs!
     const beforeCap = spawned.length

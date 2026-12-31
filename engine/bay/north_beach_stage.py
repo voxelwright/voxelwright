@@ -164,7 +164,7 @@ def snapshot(dist, output, *, renderer_engine=None):
     if output.resolve().is_relative_to(dist.resolve()) or output.exists():
         raise ValueError("use a fresh destination outside the source build")
     sf = dist / "sf"
-    # sf/build.mjs writes credits after the page, road files and street libraries.
+    # sf/build.ts writes credits after the page, road files and street libraries.
     if not (sf / "CREDITS.txt").is_file():
         raise ValueError("incomplete SF build")
     folders = ("bay", "kit", "page", "sf")
@@ -177,7 +177,7 @@ def snapshot(dist, output, *, renderer_engine=None):
         raise ValueError("build the selected renderer core before staging")
     sources = [dist / folder for folder in folders + optional + modules]
     renderer_sources = {folder: engine / folder for folder in roots}
-    for folder in ("runtime", "render", "sf-walks.mjs", "text.mjs"):
+    for folder in ("runtime", "render", "sf-walks.mjs", "text.ts"):
         if (engine / folder).exists():
             renderer_sources[folder] = engine / folder
     for folder in ("games/voxels-world/src", "games/voxels-world/places/sf", "kits/characters", "kits/combat", "kits/vehicles", "kits/open-world"):

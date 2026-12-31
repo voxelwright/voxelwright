@@ -9,8 +9,6 @@ import type { BurstResult, FrameLoopDeps, SeenTimestamps } from './frame-loop-co
 import type { createFrameScratch } from './frame-scratch.ts'
 import type { SunRoomStats } from './local-ui.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 type SettlerSampleScratch = ReturnType<typeof createFrameScratch>['settlerSample']
 
 /** Populates `settlerSample` in place and ticks the auto-detect performance settler (zero allocations). */
@@ -46,7 +44,7 @@ export function tickFrameSettler(
   settlerSample.eligible = Boolean(
     choice.setup !== 'custom' && !hasExplicitTier && !hasSavedTier && !fixed && !query.has('quality')
     && !navigator.webdriver && !document.hidden
-    && (!first || first.engaged) && !hsm.opaqueCover && !globalThis.VW_LANDING && !podiumActive
+    && (!first || first.engaged) && !hsm.opaqueCover && !podiumActive
     && !hsm.simPaused && !resetInProgress && resetWarmFrames === 0
     // (Streaming frames count once past the opening 3 s arrival window or where the governor reads the frame's whole
     // GPU cost: in a chase sectors arrive ahead of the car continually, and gating phones on `stale === 0` wiped
@@ -146,7 +144,7 @@ export function createHiddenWarmupController(deps: {
 }
 
 /**
- * Debug-only burst frame runner (#704, scripts/frame-ledger.mjs): draws `n` frames back to back
+ * Debug-only burst frame runner (#704, scripts/frame-ledger.ts): draws `n` frames back to back
  * in separate MessageChannel tasks without waiting for display vsync.
  */
 export async function runFrameBurst(
@@ -193,6 +191,8 @@ export interface GpuQueueFence {
   readonly queue: QueueSample
   readonly inFlight: number
   readonly waitMs: number | null
+  /** The graphics card's own time on the last frame it finished, ms: 0 until one has been. */
+  readonly busyMs: number
   readonly sunRoom: SunRoomStats
   sunMost(budget: number, moving: boolean, fastShade?: boolean, shadowFloor?: number): number
   blocked(): boolean
@@ -221,6 +221,7 @@ export function createGpuQueueFence(
   const starts = new Float64Array(maxInFlight || 64)
   let lastDone: number | null = null
   let queueWaitMs: number | null = null
+  let gpuBusyMs = 0
   const queue: QueueSample = { startMs: 0, endMs: null, depth: 0, gpuIntervalMs: null }
   const resetFence = () => {
     completed = submitted // Any outstanding callbacks now belong to a previous run.
@@ -251,6 +252,8 @@ export function createGpuQueueFence(
         // A later fence covers every earlier submission, even if its callback went missing.
         if (seq <= completed) return
         const end = performance.now()
+        // (From when it was handed over, or from when the frame before it was done if that was later: the card's own time on it.)
+        gpuBusyMs = end - (lastDone !== null && seq === completed + 1 ? Math.max(start, lastDone) : start)
         queue.gpuIntervalMs = lastDone !== null && seq === completed + 1 && end - lastDone < STALE_FENCE_MS
           ? end - lastDone : null
         completed = seq
@@ -291,6 +294,7 @@ export function createGpuQueueFence(
     queue,
     get inFlight() { return submitted - completed },
     get waitMs() { return queueWaitMs },
+    get busyMs() { return gpuBusyMs },
     sunRoom,
     sunMost,
     blocked,

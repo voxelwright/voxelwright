@@ -1,6 +1,6 @@
 // Graphics and Screen settings. Both the Screen slider and Comfort keys edit motion blur.
 import type { UpscaleMode, UpscalePreset } from "../taa.ts"
-import { clampLimit, qualitySpecFor, type CarReflectionQuality, type GraphicsSetup } from "../perf-mode.ts"
+import { clampLimit, featureWorks, qualitySpecFor, type CarReflectionQuality, type GraphicsSetup } from "../perf-mode.ts"
 import { bindDrivingHudPrefs, type TabRail } from "../settings-console.ts"
 import { motionBlurLevelOf, motionBlurStrengthFor, type SpeedOpticsLevel } from "../hud-shell.ts"
 import { SETUP_NAMES, limitKeyOf, limitOfKey, syncSliderVisual, type BooleanQualityFeatureKey, type RealmPage, type TabId } from "./options.ts"
@@ -96,7 +96,7 @@ export function bindGraphics(
       ?? r.features?.carReflections
       ?? (r.base ? qualitySpecFor(r.base, isCoarse).carReflections : '')
     const featKey = r.features ? `${Number(r.features.shadows)}${Number(r.features.mirrors)}${Number(r.features.volumetrics)}${Number(r.features.gi)}${Number(r.features.fastShade)},${carReflNow}` : ''
-    const key = `${at},${r.auto},${r.setup},${r.autoDetected ?? ''},${featKey},${limitKey},${r.limit.fps},${r.limit.from ?? ''},${r.fixed},${u?.preset ?? ''}`
+    const key = `${at},${r.auto},${r.setup},${r.base ?? ''},${r.autoDetected ?? ''},${featKey},${limitKey},${r.limit.fps},${r.limit.from ?? ''},${r.fixed},${u?.preset ?? ''}`
     if (key !== shownRes) {
       shownRes = key
       for (const el of setupKeys) el.checked = el.value === r.setup
@@ -104,7 +104,12 @@ export function bindGraphics(
       if (r.features) {
         for (const el of featureToggles) {
           const k = el.dataset.feature as BooleanQualityFeatureKey | undefined
-          if (k) el.checked = r.features[k]
+          if (!k) continue
+          const works = !r.base || featureWorks(k, r.base, r.features, isCoarse)
+          el.checked = works && r.features[k]
+          el.disabled = !works
+          const note = el.closest('label')?.querySelector<HTMLElement>('.gfx-note')
+          if (note) { note.hidden = works; note.textContent = works ? '' : r.features.fastShade ? 'Off in Fast mode' : 'Not on phones' }
         }
       }
       const mirrorsOff = r.features?.mirrors === false

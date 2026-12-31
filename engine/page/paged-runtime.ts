@@ -1,9 +1,9 @@
 // One writer in the world worker. Makers provide immutable snapshots. Only
 // this core allocates GPU addresses or advances world_rev/last_ack_intent.
 import type { CoreBrowserExports } from './core-abi.d.ts'
-import type { Edit } from './edits.ts'
-import { PagedEffects, type Reaction, type ReactionRequest, type SmokeRegion } from './paged-effects.ts'
-import { evict, footprint, prioritizeRoad, promote, sectorKey, surveyBounds, touches } from './paged-schedule.ts'
+import { stream, type Edit } from './edits.ts'
+import { PagedEffects, type Floor, type FloorImage, type Reaction, type ReactionRequest, type SmokeRegion } from './paged-effects.ts'
+import { evict, fold, footprint, prioritizeRoad, promote, sectorKey, surveyBounds, touches } from './paged-schedule.ts'
 import { wasmView } from './wasm.ts'
 
 export interface Seed {
@@ -25,20 +25,22 @@ export interface Drop {
   z: number
 }
 
-interface Write {
+export interface Write {
   type: 'edit'
   intent: number
   group: number
   edit: Edit
   request?: ReactionRequest
+  /** The queued writes this one now stands for, itself first (`fold`). `edit` is all of them. */
+  folded?: Write[]
 }
-interface RubbleStamp {
+export interface RubbleStamp {
   type: 'rubbleStamp'
   box: Edit['box']
   intent: number
   words: Int32Array<ArrayBuffer>
 }
-export type Command = Drop | Seed | Write | RubbleStamp | { type: 'smoke'; region: SmokeRegion } | { type: 'furniture' } | { type: 'resetRooms' }
+export type Command = Drop | Seed | Write | RubbleStamp | { type: 'smoke'; region: SmokeRegion } | { type: 'furniture' } | { type: 'rules'; bytes: Uint8Array<ArrayBuffer> } | { type: 'resetRooms' }
 
 export interface Turn {
   type: 'paged'
@@ -46,7 +48,9 @@ export interface Turn {
   budget: number
   road?: Map<number, number>
   eyeY?: number
-  open?: { module?: WebAssembly.Module; levels: number; words: number; furniture: boolean; podium: boolean; fine: boolean }
+  /** Current camera/eye horizontal cell `(x, z)` so the paged worker pre-warms its Bay L0 tiles ahead of impacts (#2855). */
+  eye?: readonly [number, number]
+  open?: { module?: WebAssembly.Module; levels: number; words: number; furniture: boolean; podium: boolean; fine: boolean; houseQuarters?: number; treeMesh?: boolean; fittings?: boolean }
 }
 
 export interface Result {
@@ -58,6 +62,9 @@ export interface Result {
   rejected: (Omit<Seed, 'data'> & { reason: number })[]
   reactions: Reaction[]
   samples: Uint8Array<ArrayBuffer>[]
+  /** Rubble floors sampled after this turn's writes, and whether more are stale. */
+  floors: FloorImage[]
+  floorsDue: boolean
   blocked: boolean
   remaining: number
   stats: number[]
@@ -70,6 +77,8 @@ export interface Result {
 export type Load = (box: Edit['box']) => Promise<boolean>
 
 const FULL = -4, BUDGET = -5, REFUSED = -6
+// No rows: changes no cell, and still acknowledges its own intent.
+const NOTHING = Int32Array.of(1, 0)
 export class PagedRuntime {
   private readonly effects: PagedEffects
   private commands: Command[] = []
@@ -78,8 +87,10 @@ export class PagedRuntime {
   // The head op's survey. It keeps loading between turns, so a slow tile
   // (`need` waits up to 8 s) no longer holds the seeds or the reply.
   private survey?: { cmd: Command; state: 'pending' | 'ready' | 'missing'; settled: Promise<void> }
-  /** A turn that has spent this long (ms) runs no further op; seeds still go in. */
-  static turnMs = 24
+  /** A turn that has spent this long (ms) stops starting further ops or coarse seeds so arriving blasts post quickly (#2855). */
+  static turnMs = 3.5
+  /** How long (ms) a turn samples rubble floors. In a real city one costs < 1 ms cached (#2443). */
+  static floorMs = 1
   /** How long (ms) a turn waits for the head op's survey before it replies without it. */
   static surveyGraceMs = 30
   private prepareMs = 0
@@ -97,8 +108,13 @@ export class PagedRuntime {
     if (!core.paged_open(options.words)) throw new Error('Cannot open the paged brick pool')
     core.paged_levels(options.levels)
     core.fine_cells(options.fine ? 1 : 0)
+    core.house_quarters(options.houseQuarters ?? 2)
     if (options.podium) core.world_podium(1)
     core.bay_furniture_drawn(options.furniture ? 1 : 0)
+    // This core makes the picture's edited sectors again: without this a blast beside a tree or fitting would bring
+    // its suppressed cells back round the mesh (#2647).
+    if (options.treeMesh) core.tree_trunks_drawn(1)
+    if (options.fittings) core.fittings_drawn(1)
     this.effects = new PagedEffects(core)
   }
 
@@ -125,6 +141,23 @@ export class PagedRuntime {
     const byType: Record<string, number> = {}
     for (const c of this.commands) byType[c.type] = (byType[c.type] ?? 0) + 1
     return { byType, surveying: this.survey?.state === 'pending', blocked: this.blocked }
+  }
+
+  /** Folds the debris queued behind `at` into it, unless its survey or its reactions already hold its own cells. */
+  private gather(at: number) {
+    const cmd = this.commands[at]
+    if (cmd.type !== 'edit' || this.preparedFor === cmd || this.survey?.cmd === cmd) return
+    const more = fold(this.commands, at)
+    if (!more.length) return
+    const all = [...(cmd.folded ?? [{ ...cmd }]), ...more]
+    const box: [number, number, number, number, number, number] = [...cmd.edit.box], floors = new Map<string, Floor>()
+    for (const { edit: { box: b }, request } of all) {
+      for (let a = 0; a < 3; a++) { box[a] = Math.min(box[a], b[a]); box[a + 3] = Math.max(box[a + 3], b[a + 3]) }
+      for (const f of request?.floors ?? []) floors.set(`${f.x}/${f.z}/${f.from}`, f)
+    }
+    cmd.folded = all
+    cmd.edit = { words: stream(all.map(w => w.edit)), box }
+    cmd.request = { ...cmd.request, floors: [...floors.values()] }
   }
 
   private mutate(cmd: Write | RubbleStamp, words: Int32Array): number {
@@ -176,8 +209,16 @@ export class PagedRuntime {
     this.blocked = false
     const heldBoxes: Edit['box'][] = []
     const delayed = new Set<string>()
+    const heldSeeds = new Set<string>()
     const kept: Command[] = []
-    let seedsHeld = false, opsHeld = false, barrier = this.commands.length, ran = 0
+    let fineHeld = false, coarseHeld = false, opsHeld = false, hadImpact = false, barrier = Infinity, ran = 0, fineRan = 0, coarseRan = 0, fineMs = 0, coarseMs = 0
+    const hasImpactFrom = (from: number) => {
+      for (let j = from; j < this.commands.length; j++) {
+        const c = this.commands[j]
+        if (c.type === 'edit' && c.request?.impact) return true
+      }
+      return false
+    }
     const install = (cmd: Seed, budget: number) => {
       const { data, ...key } = cmd
       const at = c.paged_room(data.length)
@@ -192,7 +233,7 @@ export class PagedRuntime {
     // Only resident L0 sectors answer a read (`Store::kind`); one cell of
     // margin covers neighbours. Bounded by the op's own footprint.
     const settle = (box: Edit['box']) => {
-      if (!seedsHeld) return
+      if (!fineHeld) return
       let n = 0
       for (const s of kept) {
         if (s.type === 'seed' && !s.level && touches(s, box)) install(s, 0)
@@ -211,6 +252,13 @@ export class PagedRuntime {
       } else if (cmd.type === 'furniture') {
         c.bay_furniture_drawn(1)
         c.paged_invalidate()
+      } else if (cmd.type === 'rules') {
+        const at = c.bay_room(cmd.bytes.byteLength)
+        if (at) {
+          wasmView(Uint8Array, c.memory, at, cmd.bytes.byteLength).set(cmd.bytes)
+          if (c.world_rules_load() < 0) console.warn('paged: live place rules pack rejected by core')
+        }
+        c.paged_invalidate()
       } else if (cmd.type === 'resetRooms') {
         this.effects.resetRooms()
       } else if (cmd.type === 'rubbleStamp') {
@@ -224,7 +272,7 @@ export class PagedRuntime {
         this.survey = undefined
         if (n === REFUSED) {
           this.lastDelta = 0
-          reactions.push({ intent: cmd.intent, refused: true, rooms: [], far: [], floors: [] })
+          reactions.push({ intent: cmd.intent, refused: true, rooms: [], far: [] })
           return 'done'
         }
         if (n < 0) throw new Error('Rejected paged rubble stamp ' + cmd.intent + ' (' + n + ')')
@@ -233,7 +281,7 @@ export class PagedRuntime {
         const patch = this.lastDelta ? wasmView(Uint32Array, c.memory, c.paged_packet(), this.lastDelta / 4).slice() : undefined
         if (patch) { this.deltaBytes += this.lastDelta; this.deltas++ }
         const damage = patch ? wasmView(Uint32Array, c.memory, c.paged_damage(), c.paged_stat(22)).slice() : undefined
-        reactions.push({ intent: cmd.intent, rooms: [], far: [], floors: [], patch, damage })
+        reactions.push({ intent: cmd.intent, rooms: [], far: [], patch, damage })
       } else {
         if (this.preparedFor !== cmd) {
           const bounds = surveyBounds(cmd.edit.box, cmd.request)
@@ -255,7 +303,10 @@ export class PagedRuntime {
         if (n === REFUSED) {
           this.effects.discard()
           this.lastDelta = 0
-          reactions.push({ intent: cmd.intent, refused: true, rooms: [], far: [], floors: [] })
+          for (const w of cmd.folded ?? [cmd]) {
+            if (w !== (cmd.folded?.[0] ?? cmd)) this.mutate(w, NOTHING)
+            reactions.push({ intent: w.intent, refused: true, rooms: [], far: [] })
+          }
           return 'done'
         }
         if (n < 0) throw new Error('Rejected paged edit ' + cmd.intent + ' (' + n + ')')
@@ -264,11 +315,17 @@ export class PagedRuntime {
         const patch = this.lastDelta ? wasmView(Uint32Array, c.memory, c.paged_packet(), this.lastDelta / 4).slice() : undefined
         if (patch) { this.deltaBytes += this.lastDelta; this.deltas++ }
         const mutated = performance.now()
-        const reply = this.effects.commit(cmd.intent, cmd.edit, prepared, cmd.group, cmd.request)
+        const [first, ...rest] = cmd.folded ?? [cmd]
+        const reply = this.effects.commit(first.intent, first.edit, prepared, first.group, first.request)
         if (reply.impact) reply.work = { prepare: this.prepareMs, mutation: mutated - start, effects: performance.now() - mutated }
         reply.patch = patch
         if (patch) reply.damage = wasmView(Uint32Array, c.memory, c.paged_damage(), c.paged_stat(22)).slice()
         reactions.push(reply)
+        // Their cells went in with the first. Each still answers for itself.
+        for (const w of rest) {
+          if (this.mutate(w, NOTHING) < 0) throw new Error('Rejected folded paged edit ' + w.intent)
+          reactions.push(this.effects.commit(w.intent, w.edit, prepared, w.group, w.request))
+        }
       }
       if (cmd.type === 'smoke') this.survey = undefined
       return 'done'
@@ -276,46 +333,92 @@ export class PagedRuntime {
     for (let i = 0; i < this.commands.length; i++) {
       const cmd = this.commands[i]
       if (cmd.type === 'seed') {
-        if (seedsHeld || (delayed.size && delayed.has(sectorKey(cmd)))) { kept.push(cmd); continue }
-        if (!install(cmd, roots.length ? turn.budget : 0)) { seedsHeld = true; kept.push(cmd) }
+        const isFine = cmd.level === 0
+        if ((isFine ? fineHeld : coarseHeld) || (delayed.size && delayed.has(sectorKey(cmd)))) {
+          heldSeeds.add(sectorKey(cmd))
+          kept.push(cmd)
+          continue
+        }
+        // Once an impact committed (and no other impact waits behind it) and the turn spent
+        // `turnMs`, yield ALL trailing seeds (including L0) so the blast reply reaches the page
+        // without burning the rest of the turn on bypassed streaming work (`paged-bricks.ts`
+        // wakes the next turn right away). On non-impact turns keep L0 and coarse L1+ budgets
+        // independent so coarse streaming never starves local L0 residency while bounding total
+        // per-turn upload size so `apply()` never stalls the page frame (#2855).
+        const yieldAfterImpact = hadImpact && !hasImpactFrom(i) && PagedRuntime.turnMs > 0 && performance.now() - started >= PagedRuntime.turnMs
+        const yieldCoarseForImpact = !isFine && !hadImpact && hasImpactFrom(i) && Number.isFinite(PagedRuntime.turnMs) && PagedRuntime.turnMs > 0
+        const yieldByTime = PagedRuntime.turnMs > 0 && (isFine
+          ? (fineRan > 0 && fineMs >= PagedRuntime.turnMs)
+          : (coarseRan > 0 && (coarseMs >= PagedRuntime.turnMs * 0.5 || fineMs + coarseMs >= PagedRuntime.turnMs)))
+        if (yieldAfterImpact || yieldCoarseForImpact || yieldByTime) {
+          if (yieldAfterImpact) { fineHeld = true; coarseHeld = true }
+          else if (isFine) fineHeld = true
+          else coarseHeld = true
+          heldSeeds.add(sectorKey(cmd))
+          kept.push(cmd)
+          continue
+        }
+        const t0 = performance.now()
+        if (!install(cmd, roots.length ? turn.budget : 0)) {
+          if (isFine) fineHeld = true
+          else coarseHeld = true
+          heldSeeds.add(sectorKey(cmd))
+          kept.push(cmd)
+        } else {
+          const dt = performance.now() - t0
+          if (isFine) { fineRan++; fineMs += dt }
+          else { coarseRan++; coarseMs += dt }
+        }
       } else if (cmd.type === 'drop') {
         // Independent releases already ran. Only this sector's new
-        // snapshot must wait behind its delayed release.
-        if (heldBoxes.some(box => touches(cmd, box))) {
+        // snapshot must wait behind its delayed release, and never let a drop
+        // bypass a held earlier seed for the same sector.
+        if (heldBoxes.some(box => touches(cmd, box)) || (heldSeeds.size && heldSeeds.has(sectorKey(cmd)))) {
           delayed.add(sectorKey(cmd))
           kept.push(cmd)
           continue
         }
         c.paged_drop(cmd.x, cmd.y, cmd.z, cmd.level)
-      } else if (cmd.type === 'furniture' && (seedsHeld || opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs))) {
-        // Seeds behind a furniture switch were made in the new style.
+      } else if ((cmd.type === 'furniture' || cmd.type === 'rules') && (fineHeld || coarseHeld || opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs))) {
+        // Seeds behind a furniture or rules switch were made in the new style.
         barrier = i
         break
-      } else if (opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs)) {
+      } else if (opsHeld || (!(cmd.type === 'edit' && cmd.request?.impact) && ran && performance.now() - started >= PagedRuntime.turnMs) || (hadImpact && !hasImpactFrom(i))) {
         // The first op of a turn always runs, so writes progress even when
-        // seeds spent the time; no later op starts past the turn's time.
+        // seeds spent the time; impacts never defer behind a pulled overlapping
+        // debris write that spent `turnMs`; no later non-impact op starts past
+        // the turn's time, and once a blast finishes (with no further blast
+        // waiting behind it) reply immediately (#2443, #2855).
         opsHeld = true
-        if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture') heldBoxes.push(footprint(cmd))
+        if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture' && cmd.type !== 'rules') heldBoxes.push(footprint(cmd))
         kept.push(cmd)
       } else {
         ran++
+        this.gather(i)
         let result = await op(cmd)
         if (result === 'blocked' && reclaim(i + 1)) result = await op(cmd)
         if (result === 'blocked') { this.blocked = true; barrier = i; break }
+        if (result === 'done' && cmd.type === 'edit' && cmd.request?.impact) hadImpact = true
         if (result === 'held') {
           opsHeld = true
-          if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture') heldBoxes.push(footprint(cmd))
+          if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture' && cmd.type !== 'rules') heldBoxes.push(footprint(cmd))
           kept.push(cmd)
         }
       }
     }
     this.commands = barrier < this.commands.length ? kept.concat(this.commands.slice(barrier)) : kept
-    if (!this.blocked && c.paged_stat(3)) {
-      const n = c.paged_advance(32)
+    // Keep cascade reductions and stale floor refreshes off blast turns and off turns that
+    // already spent `turnMs` so arriving impacts post without waiting on housekeeping (#2443, #2855).
+    const overBudget = (ran > 0 || fineRan > 0 || coarseRan > 0) && performance.now() - started >= PagedRuntime.turnMs
+    const deferHousekeeping = hadImpact || overBudget || this.commands.some(c => c.type === 'edit' && c.request?.impact)
+    if (!this.blocked && !deferHousekeeping && c.paged_stat(3)) {
+      const n = c.paged_advance(4)
       if (n === FULL) this.blocked = true
       else if (n < 0) throw new Error('Invalid paged cascade')
       else publish(n)
     }
+    const deferFloors = deferHousekeeping || (PagedRuntime.turnMs > 0 && performance.now() - started >= PagedRuntime.turnMs)
+    const floors = deferFloors ? [] : this.effects.takeFloors(PagedRuntime.floorMs)
     const count = c.paged_flush()
     const list = wasmView(Uint32Array, c.memory, c.paged_uploads(), count * 3)
     const ranges = new Uint32Array(count * 2)
@@ -331,7 +434,7 @@ export class PagedRuntime {
       data.set(source.subarray(from, from + n), at)
       at += n
     }
-    return { roots: Int32Array.from(roots), ranges, data, rejected, reactions, samples, blocked: this.blocked,
+    return { roots: Int32Array.from(roots), ranges, data, rejected, reactions, samples, floors, floorsDue: this.effects.floorsDue, blocked: this.blocked,
       remaining: this.commands.length, stats: Array.from({ length: 22 }, (_, i) => c.paged_stat(i)), bytes: c.memory.buffer.byteLength,
       deltaBytes: this.deltaBytes, deltas: this.deltas, lastDelta: this.lastDelta }
   }

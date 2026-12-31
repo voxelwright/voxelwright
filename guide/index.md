@@ -22,10 +22,10 @@ flowchart LR
     Realm["voxelwright<br/>static realm, /releases, /bay, /weather, /api/feedback"]
     StudioW["voxelwright-studio-paths<br/>/studio hub, podium, audio and hardware"]
     RedirectW["voxelwright-redirects<br/>legacy host redirects"]
-    SiteW["zahynailo<br/>static site and blog"]
+    SiteW["zahynailo<br/>front page and blog"]
   end
   subgraph Host["Someone's machine"]
-    Server["engine/server.mjs<br/>dedicated server and door"]
+    Server["engine/server.ts<br/>dedicated server and door"]
   end
   Master["services/master/<br/>lobby list"]
   AI["Your AI provider"]
@@ -46,8 +46,8 @@ flowchart LR
 ```
 
 - **The page and the core.** The page (`engine/page`) runs the frame loop, the ray marcher and everything drawn over the world. The core (`engine/core`) holds the cells. The same WebAssembly build runs in the page's workers and in a world server. See [the engine](/engine).
-- **The realm.** `engine/sf/build.mjs` turns the pinned city release into a static folder. The `voxelwright` Worker serves it at voxels.world, sends the city's binary files as stored Brotli, and answers `/weather` for the live sky. See [deploy](/deploy) and [the San Francisco release](/sf-release).
-- **A shared world.** `engine/serve.mjs --world FILE` keeps one world for many pages. `engine/server.mjs` adds a door, so strangers reach it over WebRTC. The master lists lobbies and passes one offer and one answer for each join. Game traffic never goes through it. See [playing together](/multiplayer) and [the master server](/master).
+- **The realm.** `engine/sf/build.ts` turns the pinned city release into a static folder. The `voxelwright` Worker serves it at voxels.world, sends the city's binary files as stored Brotli, and answers `/weather` for the live sky. See [deploy](/deploy) and [the San Francisco release](/sf-release).
+- **A shared world.** `engine/serve.ts --world FILE` keeps one world for many pages. `engine/server.ts` adds a door, so strangers reach it over WebRTC. The master lists lobbies and passes one offer and one answer for each join. Game traffic never goes through it. See [playing together](/multiplayer) and [the master server](/master).
 - **The kit and the site.** Voxelmorphism (`engine/kit`) draws the realm's controls and the site's. The site generator (`site/`) builds the owner's front page and blog, served by the `zahynailo` Worker. See [the kit](/kit) and [the site](/site).
 
 ## I want to…

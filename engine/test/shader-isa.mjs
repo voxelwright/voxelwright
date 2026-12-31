@@ -93,7 +93,7 @@ async function build({ spec, traceSun }) {
   st.format = 'rgba16float'
   st.hasCompute = true
   st.behind = false
-  st.isPhone = false
+  st.isPhone = false; st.inlineRefl = true
   st.canF16 = device.features.has('shader-f16')
   st.canGroundTrails = true
   st.WATER_CAUSTICS_WGSL = WATER_CAUSTICS_WGSL

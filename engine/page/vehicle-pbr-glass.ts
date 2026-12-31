@@ -277,7 +277,8 @@ fn vehiclePbrGlassShade(
     if (huskEnv.probe.x > 0.01 && tubeLights.header.y <= 0.15) {
       let probeW = clamp(huskEnv.probe.x, 0.0, 1.0);
       let mirrorMip = clamp(mirrorRough * huskEnv.probe.y * 0.5, 0.0, huskEnv.probe.y);
-      let sharpProbe = textureSampleLevel(envProbeTex, envProbeSampler, litEnv.r, mirrorMip).rgb * huskEnv.probe.z * ibl;
+      let mirrorCover = select(0.0, fract(max(sculptedPose[in.car].lodDither.w, 0.0)), !cabin);
+      let sharpProbe = textureSampleLevel(envProbeTex, envProbeSampler, litEnv.r, mirrorMip).rgb * huskEnv.probe.z * ibl * vehiclePbrRelativeSkyCoverVis(mirrorCover, huskEnv.sky.w, 1.0, litEnv.r.y);
       mirrorEnv = mix(mirrorEnv, sharpProbe, probeW);
     }
     let mirrorTube = evalTubeReflection(in.p, surf.n, -litEnv.v, 0.92, max(mirrorRough, 0.02)) * knobs.lighting0.w;

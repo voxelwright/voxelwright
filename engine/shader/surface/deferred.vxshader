@@ -8,8 +8,6 @@ shader deferred_surface {
   import stucco_micro_albedo from "./detail.vxshader"
   import stucco_micro_roughness from "./detail.vxshader"
   import stone_micro_albedo from "./detail.vxshader"
-  import wet_asphalt_albedo from "./detail.vxshader"
-  import wet_asphalt_roughness from "./detail.vxshader"
   import glass_tint from "./detail.vxshader"
   import weather_albedo from "./detail.vxshader"
   import weather_roughness from "./detail.vxshader"
@@ -90,13 +88,19 @@ shader deferred_surface {
     roughness = stucco_micro_roughness(roughness, grain_b, w)
   }
 
-  // Layer 4: Layered asphalt & wet-film sheen (material_class == 6, ASPHALT), preserving road markings.
+  // Layer 4: Unified Lagarde porosity wetness on asphalt (material_class == 6), preserving road markings (#2648).
   layer asphalt_wet when (tier_wet_asphalt > 0.0 && material_class > 5.5 && material_class < 6.5 && up_facing > 0.5 && marking < 0.5) {
     let keep_unmarked: unit = invert(smoothstep(0.25, 0.5, marking))
     let wet_eff: unit = wetness * tier_wet_asphalt * keep_unmarked
+    let damp: unit = smoothstep(0.02, 0.60, wet_eff)
+    let film: unit = smoothstep(0.45, 0.95, wet_eff)
+    let por: float = clamp(wet_darken_strength * 2.05, 0.0, 0.75)
+    let p_eff: unit = clamp(0.80 * por * damp, 0.0, 0.85)
+    let one: color = color(1.0, 1.0, 1.0)
+    albedo = albedo * invert(p_eff) * (one + albedo * p_eff)
+    let r_damp: unit = mix(roughness, min(roughness, max(0.30, roughness * 0.45)), damp)
+    roughness = saturate(mix(r_damp, min(r_damp, wet_roughness_floor), film))
     let grazing: unit = grazing_curve(ndotv, 4.0)
-    albedo = wet_asphalt_albedo(albedo, wet_eff, grazing, wet_darken_strength)
-    roughness = wet_asphalt_roughness(roughness, wet_eff, wet_roughness_floor)
     sheen = saturate(grazing * wet_eff * 0.45)
   }
 

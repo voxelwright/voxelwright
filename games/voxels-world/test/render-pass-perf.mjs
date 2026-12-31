@@ -15,7 +15,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mock } from 'node:test'
-import { readSource } from '../../../engine/test/lib/page-source.mjs'
+import { readSource } from '../../../engine/test/lib/page-source.ts'
 
 // Polyfill WebGPU flag globals and browser location for Node headless mock-device runs.
 globalThis.location ??= { href: 'http://127.0.0.1/', search: '' }
@@ -912,8 +912,8 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
   const telSrc = readFileSync(new URL('../places/sf/main/telemetry.ts', import.meta.url), 'utf8')
   const recSrc = readFileSync(new URL('../../../engine/page/recorder.ts', import.meta.url), 'utf8')
   const bridgeSrc = readFileSync(new URL('../../../engine/page/studio/agent-bridge.ts', import.meta.url), 'utf8')
-  const fbSrc = readFileSync(new URL('../../../services/deploy/feedback-store.mjs', import.meta.url), 'utf8')
-  const ledgerSrc = readFileSync(new URL('../../../scripts/frame-ledger.mjs', import.meta.url), 'utf8')
+  const fbSrc = readFileSync(new URL('../../../services/deploy/feedback-store.ts', import.meta.url), 'utf8')
+  const ledgerSrc = readFileSync(new URL('../../../scripts/frame-ledger.ts', import.meta.url), 'utf8')
   check(
     /const clock: FrameTimestampClock \| null = gpu\.canTime[\s\S]*?:\s*null/.test(loopSrc)
     && /get totalGpuMs\(\)/.test(loopSrc)

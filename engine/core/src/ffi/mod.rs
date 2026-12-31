@@ -12,7 +12,9 @@ mod ai;
 mod bake;
 mod bodies;
 mod fine;
+mod fold;
 mod living;
+mod mend;
 mod nav;
 mod pillars;
 mod systemic;
@@ -23,8 +25,11 @@ pub use self::ai::*;
 #[cfg(feature = "offline-tools")]
 pub use self::bake::*;
 pub use self::bodies::*;
+pub(crate) use self::bodies::rubble_tile_base;
 pub use self::fine::*;
+pub use self::fold::*;
 pub use self::living::*;
+pub use self::mend::*;
 pub use self::nav::*;
 pub use self::pillars::*;
 #[cfg(test)]
@@ -41,6 +46,8 @@ pub(super) struct Instance {
     pub(super) out: [i32; 6],
     /// What `merge_rows` made, as `read_edits` reads it.
     pub(super) merged: Vec<i32>,
+    /// What `world_mend_rows` made.
+    pub(super) mended: Vec<i32>,
     /// What has come loose and moves, in the one instance that is asked to move it.
     pub(super) bodies: Option<Box<crate::bodies::Bodies>>,
     /// For `make_finer`: the finer sector's cells, and which sector of the world's own cells the scratch now holds.
@@ -62,6 +69,8 @@ pub(super) struct Instance {
     pub(super) rubble_cols: Vec<RubbleCol>,
     /// Reusable solidity output buffer for `world_solid_box` (32 KB for a 32³ smoke grid).
     pub(super) solid_box: Vec<u8>,
+    /// What stands ahead of a body on foot, as `world_columns` last said it.
+    pub(super) columns: Vec<u32>,
     /// True when `bodies_hang_tick` emitted `EDIT`/`BORN`/`DUST` records into `bodies.out` waiting for the
     /// following `bodies_advance`/`bodies_flush` response to deliver them (#334).
     pub(super) out_pending: bool,
@@ -108,6 +117,7 @@ thread_local! {
         edits: Vec::new(),
         out: [0; 6],
         merged: Vec::new(),
+        mended: Vec::new(),
         bodies: None,
         finer: Vec::new(),
         finer_of: None,
@@ -120,6 +130,7 @@ thread_local! {
         rubble_heights: Vec::new(),
         rubble_cols: Vec::new(),
         solid_box: Vec::new(),
+        columns: Vec::new(),
         out_pending: false,
         run_buf: Vec::new(),
         box_buf: Vec::new(),

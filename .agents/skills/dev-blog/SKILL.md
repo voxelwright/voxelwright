@@ -5,7 +5,7 @@ description: "Curate dev-blog media from Google Drive (dev-blog/) and scaffold p
 
 # Dev blog media & post preparation
 
-Version 2, 2026-12-14 (nightly harvest into the inbox). How Voxelwright stores historical visual material in Google Drive and how agents prepare post-ready media packs and draft scaffolds for the owner.
+Version 4, 2026-12-22 (quoting agents, rambles). How Voxelwright stores historical visual material in Google Drive and how agents prepare post-ready media packs and draft scaffolds for the owner.
 
 ## The golden rule: never write the owner's prose
 
@@ -16,9 +16,29 @@ The owner writes every dev blog post in their own voice. When asked *"let's make
 - **DO** provide a crisp 4–6 bullet outline with empty `<!-- Write here -->` placeholders and embedded media links.
 - **DO NOT** write narrative paragraphs, intros, reflections, or blog prose on the owner's behalf.
 
+## Quoting agents
+
+Every quote of a model in a post is a `<model-note>`, so a reader sees who is speaking before reading a word: its maker's logo and colour, its name, and "Not the author's words". Never use a plain `>` for a model. Plain `>` is for people: the owner's own messages and prompts, and anyone else quoted.
+
+```html
+<model-note model="Claude Opus 5.6" maker="Anthropic">
+The model's words, in Markdown.
+</model-note>
+```
+
+- **One look for all.** A line or two gets a small heading; anything longer gets a full one that folds, open by default. The length decides, so there is nothing to choose.
+- **`model`** is the full name with its version (`GPT-6.3 Astra`, `Gemini 4 Neon`, `Claude Opus 5.6`). **`maker`** is `OpenAI`, `Google` or `Anthropic`; any other maker shows in grey until it has a logo and colour in `services/site/lib/model-note.ts` and `static/model-note.css`.
+- **Verbatim.** Copy from the thread or transcript, mark every cut with `[…]`, and never tidy the words. Say in the prose when a quote is a summary of a model's thinking rather than what it wrote.
+- Quotes from one model that follow each other go in one block, a paragraph each. A few words inside a sentence stay in the sentence, in quotation marks.
+- The block is its own: a blank line before it, no indentation. In the drafts editor the owner makes one with **Agent quote** and changes its words in place.
+
+## Rambles
+
+`<ramble>` … `</ramble>` holds the owner going off track: not needed to follow the post, but good for a curious reader. It shows between "Pasha's ramble starts" and "Ramble ends", and folds. It is the owner's to use (**Ramble** in the drafts editor) and holds only the owner's own words: never write one, and never move a paragraph into one unasked.
+
 ## Where the media library lives
 
-- **Storage:** the `dev-blog/` folder of the owner's private cloud backup (AGENTS.md "Backups"). Scripts reach it through the rclone remote named in `$VW_BACKUP_REMOTE` or in the one-line file `~/.village/backup-remote` (for example `name:`), which stays out of the repository. A machine with neither has no backup access: ask the owner, never copy rclone config.
+- **Storage:** the `dev-blog/` folder of the owner's private cloud backup (`guide/backups.md`). Scripts reach it through the rclone remote named in `$VW_BACKUP_REMOTE` or in the one-line file `~/.village/backup-remote` (for example `name:`), which stays out of the repository. A machine with neither has no backup access: ask the owner, never copy rclone config.
 - **Local catalog cache:** `~/.village/devblog-cache/catalog.json` and the human index markdown beside it
 - **CLI tool:** `scripts/devblog-media.mjs`
 
@@ -29,8 +49,8 @@ Topic folders inside `dev-blog/` (every milestone subfolder is named `YYYY-MM-DD
 | `00-highlights-and-trailers` | Trailers, hero postcards, storyboards, top gameplay reels |
 | `01-world-and-buildings` | SF neighborhoods, facades, walk-in shops, landmarks, hills & steps |
 | `02-rendering-and-lighting` | Day/night lighting, sky & fog, headlights, reflections, shaders, neural experiments |
-| `03-vehicles-and-damage` | Crash deformation, cleave/slicing, PBR materials, car assembler 5-views, wheels, seams, brands |
-| `04-characters-and-animation` | Style C Art Bible, rigging, NPC turnarounds, facets, skinned shadows, retargeting & playtest clips |
+| `03-vehicles-and-damage` | Crash deformation, cleave/slicing, PBR materials, sculpted VLOD1 vehicle renders, wheels, seams, brands |
+| `04-characters-and-animation` | Plaster & Chrome Art Direction, rigging, NPC turnarounds, facets, skinned shadows, retargeting & playtest clips |
 | `05-gameplay-physics-and-combat` | Weapons, cameras, rubble physics, chaos-soak bugs, stunts, recovery loop, QA sweeps |
 | `06-ui-hud-and-mobile` | HUD layouts, arrival, iPhone playtests, touch controls, BayOS phone apps, V1 hardware UI |
 | `07-studio-and-tools` | All-surfaces snapshot packs and T3 Studio capture timelines |
@@ -83,9 +103,11 @@ Topic folders inside `dev-blog/` (every milestone subfolder is named `YYYY-MM-DD
      --tags devlog,buildings \
      --upload
    ```
-   This creates `services/site/posts/<slug>/index.md` (`draft: true`, matching `site/README.md` conventions) with post-ready images/clips copied beside it, factual commit notes, and an **outline only** (zero generated prose), and mirrors the pack to `dev-blog/drafts/<date>_<slug>/`.
+   This creates `services/site/posts/<slug>/index.md` (`draft: true`, matching `services/site/README.md` conventions; git ignores the folder, never commit it: the repository is public) with post-ready images/clips copied beside it, factual commit notes, and an **outline only** (zero generated prose), and mirrors the pack to `dev-blog/drafts/<date>_<slug>/`.
+
+   Then save it as a draft on zahynailo.dev with `npm --prefix services/site run blog -- push <slug>` (needs `BLOG_ACCESS_CLIENT_ID` and `BLOG_ACCESS_CLIENT_SECRET`; without them, leave the folder and say so). `pull <slug>` first when the post is already there. Only the owner can publish.
 6. **Report back concisely.**
-   - List the Drive folder path(s), the included before/after pairs & clips (embedded at full size or keyframe where helpful), the draft post path (`services/site/posts/<slug>/index.md`), and factual bullets ready for the owner to write from.
+   - List the Drive folder path(s), the included before/after pairs & clips (embedded at full size or keyframe where helpful), the draft's address (`https://zahynailo.dev/blog/edit/<slug>/`, or `services/site/posts/<slug>/index.md` if it was not pushed), and factual bullets ready for the owner to write from.
 
 ## Nightly harvest: captures survive worktree and cache cleanup
 
@@ -106,7 +128,3 @@ Rules, all in the script and its test (`scripts/devblog-harvest.test.mjs`):
 - **State:** `~/.village/devblog-cache/harvest-ledger.json` remembers what went up (and what was deliberately left out), so reruns upload only new captures.
 
 It runs nightly on the always-on desktop (a systemd user timer, `vw-devblog-harvest.timer`, from the main checkout). Curating from the inbox into the topic folders stays with `devblog-media.mjs ingest` when a post is being prepared. When adding a new place where captures land, add it to `defaultRoots()` and a case to the test.
-
-## Machines without `rclone`
-
-The always-on desktop has the backup remote configured. On other linked machines (such as `steamdeck` / ROG Ally when `rclone` is not configured), bundle curated files and transfer to `knz-omarchy` via Tailscale Taildrop (`tailscale file cp <archive.tar.gz> knz-omarchy:`), then ingest from `knz-omarchy`. Never copy `rclone.conf` credentials across machines.

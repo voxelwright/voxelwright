@@ -19,7 +19,7 @@ import type { HuskPaintOverride } from './husk-materials.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import type { CarReflBody } from './car-reflections.ts'
 import { isValidName } from './model-name.ts'
-import { HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.mjs'
+import { HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.ts'
 import { activeSculptedCarIds, type ShippedSculptedPackage } from './sculpted-car-manifest.ts'
 
 
@@ -121,6 +121,9 @@ export interface HuskCarPose {
   readonly doorFL?: number
   /** Passenger door, also positive outwards. */
   readonly doorFR?: number
+  /** The rear doors, positive outwards as well. */
+  readonly doorRL?: number
+  readonly doorRR?: number
   /** Authoritative 6-panel health `[frontBumper, rearBumper, hood, tailgate, doorL, doorR]` in `[0, 1]` (#2184, #2189). */
   readonly panelHealth?: readonly number[]
   /** Authoritative 6-bit detached panel bitmask (`0..0x3f`, #2184, #2189). */
@@ -141,6 +144,10 @@ export interface HuskCarPose {
   readonly wrecked?: boolean
   /** Current ground speed in m/s (used for wheel scrape sparks & panel airflow lift). */
   readonly speedMps?: number
+  /** How much of a ghost it is, 0 to 1: driven by somebody in passive mode (ghost-look.ts). */
+  readonly ghost?: number
+  /** It is one part of the car that flew off (`partMask` says which), a body of its own: no hinge swings it, and no engine bay or cabin shows behind it (#2590). */
+  readonly loosePart?: boolean
   /** True when vehicle wheels are grounded on pavement/terrain (suppresses airborne scrape sparks). */
   readonly grounded?: boolean
 }
@@ -517,8 +524,10 @@ export interface HuskStreetPass {
   exhaustTipsFor?(name: string): readonly V3[] | null
   /** Appends all currently visible meshed street & player vehicles into `out` for car reflections (zero allocations). */
   collectReflectionBodies?(out: CarReflBody[], playerPos?: readonly [number, number, number] | null): number
-  /** Transform the loaded driver panel to the body's low-corner frame. */
-  driverDoorFor?(name: string, size: V3, side?: 'fl' | 'fr'): import('./car-entry.ts').DriverDoor | undefined
+  /** A loaded door panel in the body's low-corner frame: the driver's, or the one asked for. */
+  driverDoorFor?(name: string, size: V3, side?: 'fl' | 'fr' | 'rl' | 'rr'): import('./car-entry.ts').DriverDoor | undefined
+  /** The floor under the seats besides the driver's, in local vehicle cells, where a sculpted car gives them (#2447). */
+  seatPlacesFor?(name: string, size: V3): import('./car-entry.ts').CarEntryVehicleSpec['places']
   /** Reusable wheel asset ID recorded in a loaded HSK1 pack's header, if any (#1094). */
   wheelIdOf?(name: string): string | undefined
   /** True when an active sculpted-car GLB renders this vehicle's wheels itself (#2162). */
@@ -534,7 +543,7 @@ export interface HuskStreetPass {
   /** Active opted-in sculpted-car model ids managed by this pass (#2162). */
   readonly sculptedModels?: readonly string[]
   /** Measured decoded glass pane geometry & windshield aperture corners for a loaded sculpted model (#2186, #2189). */
-  paneGeometryFor?(name: string): import('./vehicle-damage-glass.ts').SculptedPaneGeometry | null
+  paneGeometryFor?(name: string): import('./sculpted-car-measure.ts').SculptedPaneGeometry | null
   /** Authored/loaded mechanical under-structure radiator & engine-bay anchors (meters) for a sculpted model (#2188, #2189). */
   understructureAnchorsFor?(name: string): { readonly radiatorAnchor: V3 | null; readonly engineBaySteamAnchor: V3 | null } | null
   /** Active asphalt scrape spark samples collected from buckled/detached sculpted car wheels this frame (#2187, #2189). */

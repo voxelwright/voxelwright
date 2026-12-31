@@ -46,7 +46,7 @@ const mockCarJson = (name, kind = 'car', long = 47, wide = 21, tall = 16) => {
   }
 }
 
-async function runStreet(land, { cx = 700, cz = 4070, walks = [], roads = [], park = [], shocks = [], bodies = [], settled = [], livingThings = [], pushOutProps }, fn) {
+async function runStreet(land, { cx = 700, cz = 4070, walks = [], roads = [], park = [], shocks = [], bodies = [], settled = [], livingThings = [], pushOutProps, across = false }, fn) {
   const origFetch = globalThis.fetch
   const origWorker = globalThis.Worker
   const origMatchMedia = globalThis.matchMedia
@@ -104,6 +104,8 @@ async function runStreet(land, { cx = 700, cz = 4070, walks = [], roads = [], pa
     const view = { eye: [cx, (fy > -25 ? fy : 50) + 16, cz], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     st.warmAt(cx, cz)
     for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 10))
+    // (The street a player looks along is kept clear close before them (#2504), and these streets end 35 m off.)
+    if (across) { view.forward = [0, 0, 1]; view.right = [-1, 0, 0] }
     let simSec = 0
     const stepFolk = (dt = 1 / 60) => {
       simSec += dt
@@ -456,7 +458,7 @@ console.log('4. #1177: Traffic cars (Kensho Pious) and pedestrians steer smoothl
     state: { speed: 0, go: 0 },
     _where: { at: [cx + 80, fy + 8, cz + 16.5], front: [1, 0, 0], size: [47, 16, 21] },
   }
-  await runStreet(core, { cx, cz, roads, livingThings: [blocker] }, async ({ st, view, stepTraffic }) => {
+  await runStreet(core, { cx, cz, roads, livingThings: [blocker], across: true }, async ({ st, view, stepTraffic }) => {
     st.frame(0.05, view)
     await new Promise((r) => setTimeout(r, 30))
     st.frame(0.05, view)
@@ -642,7 +644,7 @@ console.log('5. Review regressions: embedded walker exits stopped car OBB, and c
     [310, 4, 1, 1, 0x30, [110, 2], 0, cx + 700, cz + 300, cx - 350, cz],
   ]
   const living1L = []
-  await runStreet(core1L, { cx, cz, roads: roads1L, livingThings: living1L }, async ({ st, view, stepTraffic }) => {
+  await runStreet(core1L, { cx, cz, roads: roads1L, livingThings: living1L, across: true }, async ({ st, view, stepTraffic }) => {
     st.frame(0.05, view)
     await new Promise((r) => setTimeout(r, 30))
     let placed = false
@@ -707,7 +709,7 @@ console.log('5. Review regressions: embedded walker exits stopped car OBB, and c
     [320, 4, 1, 2, 0x31, [120, 2], 0, cx + 700, cz + 300, cx - 350, cz],
   ]
   const living2L = []
-  await runStreet(core2L, { cx, cz, roads: roads2L, livingThings: living2L }, async ({ st, view, stepTraffic }) => {
+  await runStreet(core2L, { cx, cz, roads: roads2L, livingThings: living2L, across: true }, async ({ st, view, stepTraffic }) => {
     st.frame(0.05, view)
     await new Promise((r) => setTimeout(r, 30))
     let placed = false

@@ -1,4 +1,4 @@
-// How a motor and a mass reach the core (#2017). The page's worker (mover.ts), the shared world (world.mjs) and the
+// How a motor and a mass reach the core (#2017). The page's worker (mover.ts), the shared world (world.ts) and the
 // handling checks all tell the core through these two, so a check cannot drive a car the game does not.
 import type { MassSpec, Motor } from './types.ts'
 
@@ -37,7 +37,7 @@ export interface Curb { mass: number; sport?: number; heavy?: number; front?: nu
  * The cars by model id. A car is drawn as a shell of 10 cm cells and, told no mass, weighs what those cells would: 40 to
  * 70 tonnes, three times the bus it runs into. The coarse core's packer writes the traits it knows and no mass, so what a
  * record leaves out is filled from here; what it says is kept. `test/drive-lab.mjs` holds this against the handling table
- * (sf/fleet.mjs) where both name a car.
+ * (sf/fleet.ts) where both name a car.
  */
 export const CURB: Readonly<Record<string, Curb>> = {
   saloon: { mass: 1680, sport: 0.45, heavy: 0 },

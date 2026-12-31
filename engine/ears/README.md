@@ -6,7 +6,7 @@ How the sound engine works, and the judge's place in it: [guide/sound.md](../../
 
 ```mermaid
 flowchart LR
-  B[bench.mjs] --> W[WAV clips and manifest.json]
+  B[bench.ts] --> W[WAV clips and manifest.json]
   W --> J[judge.py measure] --> M[measures.json]
   M --> S[score.py clips, against ranges.json] --> SJ[score.json and faults in words]
   SJ --> G[test/judged.mjs, against baseline.json] --> V[ok or FAIL]
@@ -36,7 +36,7 @@ node test/judged.mjs --accept             # take the new scores as the baseline,
 The same steps by hand, from this folder, to see every fault and compare two versions:
 
 ```sh
-node bench.mjs --out /tmp/before
+node bench.ts --out /tmp/before
 uv run python judge.py measure /tmp/before
 uv run python score.py clips /tmp/before --json /tmp/before/score.json
 # change the engine, then render, measure and score /tmp/after the same way
@@ -46,7 +46,7 @@ uv run python look.py /tmp/before/hit-wood.wav /tmp/after/hit-wood.wav --out /tm
 
 | Command | Flags | Does |
 | --- | --- | --- |
-| `node bench.mjs --out DIR` | `--only a,b` renders clips whose names start with those; `--held 1` renders the same clips from other seeds | renders every benchmark clip to WAV through `page/sound/dsp.ts` in Node, at 48 kHz, and writes `manifest.json` (names, kinds, event times). A mix is also written as `.world.wav` and `.music.wav` |
+| `node bench.ts --out DIR` | `--only a,b` renders clips whose names start with those; `--held 1` renders the same clips from other seeds | renders every benchmark clip to WAV through `page/sound/dsp.ts` in Node, at 48 kHz, and writes `manifest.json` (names, kinds, event times). A mix is also written as `.world.wav` and `.music.wav` |
 | `judge.py measure DIR` | `--kind K` for a folder without a manifest; `--out FILE` (default: measures.json in the folder) | measures every clip in parallel processes |
 | `score.py clips DIR` | `--json FILE` keeps the scores; `--faults N` faults printed per clip (default 3); `--musiceval` uses the private calibration below | scores each clip and prints the table, its faults and the mean |
 | `score.py ranges REFS` | | rebuilds `ranges.json` from a measured reference folder |
@@ -59,7 +59,7 @@ Never tune on `--held 1` clips: they are there to show that a change did not jus
 
 | File | What it is |
 | --- | --- |
-| `bench.mjs` | the benchmark: which clips, how each is played (as `page/sound/sound.ts` places sounds and the conductor plays music), and their fixed seeds |
+| `bench.ts` | the benchmark: which clips, how each is played (as `page/sound/sound.ts` places sounds and the conductor plays music), and their fixed seeds |
 | `measures.py` | the measures. Level is read on the clip as it is; timbre and music on the clip brought to -23 LUFS (onset peak picking runs in pure NumPy to avoid numba/numpy ABI crashes) |
 | `judge.py` | runs `measures.py` over a folder |
 | `score.py` | which measures apply to which kind of clip (`APPLIES`), the hard faults (`HARD`), the words for each fault, and the score: 100 less the mean cost of the measures that apply, less 25 per hard fault. A measure outside its range costs how far out it is in range widths, up to one |
@@ -75,7 +75,7 @@ Hard faults in the public score are clipping (`clip_ppm`), a lopsided wave (`dc`
 
 ## How the check decides
 
-`../test/judged.mjs` runs `bench.mjs`, `judge.py measure` and `score.py clips --faults 0` in a temporary folder, then fails if:
+`../test/judged.mjs` runs `bench.ts`, `judge.py measure` and `score.py clips --faults 0` in a temporary folder, then fails if:
 
 - a benchmark clip in the baseline was not rendered;
 - any clip has a hard fault;
@@ -94,12 +94,4 @@ The reference recordings and anything rated by people stay on the maintainer's m
 
 ## The racing mix
 
-`race-mix.mjs` renders a fixed ten-second race through the priority ducking matrix of `page/sound/mixer.ts` and prints each tier's loudness (LUFS-S) and ducking depth every half second, then asserts depth, attack and release, the low-pass, the room's tail, clipping and determinism. It reads the synthesiser's own tier stems, not the mixer's numbers. Run `node ears/race-mix.mjs` (`--out dir` keeps a JSON of the curves and the mix as WAV, with and without the matrix). It needs no Python and no GPU, and takes about two seconds. See [the racing mix](../../guide/sound.md#the-racing-mix).
-
-## Engine accuracy yardstick (#715)
-
-`engine-sweep.mjs` and `engine-yardstick.py` measure the simulated combustion engines through the game's actual `EngineLoops` and `VehicleAcoustics` DSP (`page/sound/dsp.ts`) against real vehicle recordings on disk:
-
-- From `engine/`: `node ears/engine-sweep.mjs --pack page/sound/ai --out /tmp/eng-sweep --only b58,gt_v8` decodes each engine MP3 pack and renders steady-state idle/mid/high slices plus a deterministic 12 s driving sweep (dry and through `VehicleAcoustics`).
-- From `engine/ears/`: `uv run python engine-yardstick.py refs --out /tmp/refs.json` builds empirical target envelopes across 7 orthogonal axes (octave bands, harmonic-to-noise ratio by band, order balance, cycle-to-cycle coherence, 500 Hz–3 kHz envelope modulation, high-frequency spectral flatness, and 60-dim MFCC+Δ+Δ² Fréchet distance).
-- From `engine/ears/`: `uv run python engine-yardstick.py eval /tmp/eng-sweep --refs /tmp/refs.json --out /tmp/score.json` scores every engine, checks hard physical invariants (on-load louder than off-load across all rungs, no mid-RPM WOT collapse), and reports `VehicleAcoustics` comb coloration. `compare` diffs two runs and `plot` writes a 3-panel diagnostic PNG.
+`race-mix.ts` renders a fixed ten-second race through the priority ducking matrix of `page/sound/mixer.ts` and prints each tier's loudness (LUFS-S) and ducking depth every half second, then asserts depth, attack and release, the low-pass, the room's tail, clipping and determinism. It reads the synthesiser's own tier stems, not the mixer's numbers. Run `node ears/race-mix.ts` (`--out dir` keeps a JSON of the curves and the mix as WAV, with and without the matrix). It needs no Python and no GPU, and takes about two seconds. See [the racing mix](../../guide/sound.md#the-racing-mix).

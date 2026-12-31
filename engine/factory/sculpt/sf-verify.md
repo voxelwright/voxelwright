@@ -1,21 +1,21 @@
 # `sf-verify` — Repo SF Verification & Gate 1 CLI
 
-`engine/factory/sculpt/sf-verify.mjs` loads bare exterior masters and finished sculpted vehicle packages directly into this repository's real San Francisco / Workbench WebGPU renderer (no private engine forks) and runs exact skinned-driver-vs-exported-GLB-triangle fit checks offline.
+`engine/factory/sculpt/sf-verify.ts` loads bare exterior masters and finished sculpted vehicle packages directly into this repository's real San Francisco / Workbench WebGPU renderer (no private engine forks) and runs exact skinned-driver-vs-exported-GLB-triangle fit checks offline.
 
 ## Quick start
 
 ```sh
 # Gate 1: check a bare exterior master GLB in real SF daylight before sculpting cabin/LODs
-node engine/factory/sculpt/sf-verify.mjs --gate1 /private/exterior.glb --out /tmp/gate1 --paint mirror
+node engine/factory/sculpt/sf-verify.ts --gate1 /private/exterior.glb --out /tmp/gate1 --paint mirror
 
 # Offline driver-fit & rig spec check only (no GPU / Chrome)
-node engine/factory/sculpt/sf-verify.mjs --check-driver /private/car_hi.glb --spec /private/rig.json
+node engine/factory/sculpt/sf-verify.ts --check-driver /private/car_hi.glb --spec /private/rig.json
 
 # Full verification: spec + skinned triangle driver-fit + SF daylight & night captures
-node engine/factory/sculpt/sf-verify.mjs --full /private/delivery/ --spec /private/rig.json --out /tmp/verify
+node engine/factory/sculpt/sf-verify.ts --full /private/delivery/ --spec /private/rig.json --out /tmp/verify
 ```
 
-All GPU capture runs automatically resolve input/output paths to absolute paths and route through `node engine/heavy.mjs gpu` so they respect machine VRAM/GPU slots without private locks. Pass `--no-queue` when already running inside `heavy.mjs`.
+All GPU capture runs automatically resolve input/output paths to absolute paths and route through `node engine/heavy.ts gpu` so they respect machine VRAM/GPU slots without private locks. Pass `--no-queue` when already running inside `heavy.ts`.
 
 ## Modes
 
@@ -108,7 +108,7 @@ Accepts either a single hero `.glb` or a delivery directory containing `*_hi.glb
 | `--night` | Compatible alias for the default day+night `--full` capture |
 | `--skip-gpu` | Run spec + triangle driver-fit + VLOD checks in `--full` without launching Chrome (disallowed with `--gate1`) |
 | `--dry-run` | Validate inputs, compute SHA-256 provenance, and emit capture plan without GPU |
-| `--no-queue` | Run directly without re-dispatching through `node engine/heavy.mjs gpu` |
+| `--no-queue` | Run directly without re-dispatching through `node engine/heavy.ts gpu` |
 | `--viewport <W,H>` | Capture viewport resolution (default `1280,720`) |
 
 Exit codes: `0` pass, `1` verification/driver-fit/WebGPU finding, `2` usage or invalid input.

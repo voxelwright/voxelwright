@@ -217,6 +217,7 @@ mod tests {
             eave_med: 450,
             low: [0, 0],
             high: [200, 200],
+            traits: BuildingTraits::default(),
         }
     }
 
@@ -318,5 +319,79 @@ mod tests {
         }
         assert!(upper_glass >= 16, "expected upper-story glass cells, got {upper_glass}");
         assert!(lit_upper > 0 && unlit_upper > 0, "expected mix of lit ({lit_upper}) and unlit ({unlit_upper}) upper windows");
+    }
+
+    /// Flat ground at 100 and flat roofs at 300 over square outlines, each a plain block of flats. The outlines are
+    /// looked up in the order given, as a survey's overlapping ones are.
+    fn block(lots: &[[i32; 4]]) -> Vec<u8> {
+        let (gw, tw) = (65i32, 128i32);
+        let mut b: Vec<u8> = Vec::new();
+        let n = lots.len() as i32;
+        for v in [0x3159_4142, 0, 0, 640, 10, gw, 0, 0, 5, tw, 0, 0, n, 4 * n, 0, 0] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(std::iter::repeat_n(100i16.to_le_bytes(), (gw * gw) as usize).flatten());
+        for z in 0..tw {
+            for x in 0..tw {
+                let built = lots.iter().any(|l| (l[0]..l[2]).contains(&(x * 5)) && (l[1]..l[3]).contains(&(z * 5)));
+                b.extend((if built { 300i16 } else { NONE }).to_le_bytes());
+            }
+        }
+        b.extend(std::iter::repeat_n(YARD, (tw * tw) as usize));
+        b.extend(std::iter::repeat_n(3u8, (tw * tw) as usize));
+        for i in 0..n {
+            for v in [4 * i, 4, kind(CONCRETE, grey(5)) as i32, kind(PLASTER, WHITE) as i32, 35 | 40 << 8 | (7 + i) << 24, 100] {
+                b.extend(v.to_le_bytes());
+            }
+        }
+        for &[x0, z0, x1, z1] in lots {
+            for v in [[x0, z0, 3], [x1, z0, 1], [x1, z1, 1], [x0, z1, 1 | 4]] {
+                for n in v {
+                    b.extend(n.to_le_bytes());
+                }
+            }
+        }
+        b
+    }
+
+    fn with_block(lots: &[[i32; 4]], f: impl FnOnce()) {
+        reset();
+        STATE.with(|st| state_with_mut(&st.room, |b| *b = block(lots)));
+        assert_eq!(load(), 1);
+        f();
+        reset();
+    }
+
+    /// Every sealed pane standing over a rectangle of the ground.
+    fn sealed_panes([x0, z0, x1, z1]: [i32; 4]) -> Vec<[i32; 3]> {
+        let mut out = Vec::new();
+        for z in z0 - 2..z1 + 2 {
+            for x in x0 - 2..x1 + 2 {
+                out.extend((101..300).map(|y| [x, y, z]).filter(|&[x, y, z]| {
+                    let k = kind_single(x, y, z);
+                    material(k) == GLASS && (WINDOW_UPPER_UNLIT..WINDOW_UNLIT).contains(&((k >> 8) as u8))
+                }));
+            }
+        }
+        out
+    }
+
+    const HOME: [i32; 4] = [100, 200, 260, 400];
+
+    #[test]
+    fn a_sealed_window_without_rooms_answers_as_it_always_did() {
+        with_block(&[HOME], || {
+            let panes = sealed_panes(HOME);
+            assert!(panes.len() > 1000, "{} sealed panes", panes.len());
+            let answers: Vec<_> = panes.iter().filter_map(|&[x, y, z]| upper_window_at(x, y, z)).collect();
+            assert_eq!(answers.len(), panes.len());
+            // The street front's second floor, third window: everything a stamped room is made from.
+            let third = answers.iter().find(|a| a[1] == 0.0 && a[2] == 2.0 && a[3] == 2.0).unwrap();
+            assert_eq!(third[4..], [third[4], 35.0, 40.0, 40.0, 22.0, 200.0, 177.0, 200.0, 0.0, -1.0, 56.0, 170.0]);
+            assert_eq!(unsafe { *bay_upper_window_ptr() }, 0.0);
+            let [x, y, z] = panes[0];
+            assert_eq!(bay_upper_window_at(x, y, z), 1);
+            assert_eq!(UPPER_WINDOW_OUT.with_borrow(|o| *o), upper_window_at(x, y, z).unwrap());
+        });
     }
 }

@@ -369,6 +369,18 @@ pub(super) fn take<'a>(data: &mut &'a [u32], len: usize) -> Option<&'a [u32]> {
     Some(front)
 }
 
+/// Whether `attr` / `attr_k = surface::kind(attr)` is a legal tinted glass swatch (`1..=241`)
+/// paired with logical window glass `k` (`GLASS`, `ci >= 248`, non-`FINE`, matching flags).
+#[inline]
+fn is_glass_tint_pair(k: Kind, attr: u32, attr_k: Kind) -> bool {
+    k & FINE == 0
+        && kinds::material(k) == kinds::GLASS
+        && (k >> 8) >= 248
+        && (1..=241).contains(&(attr_k >> 8))
+        && (attr_k & (15 | kinds::RUBBLE)) == (k & (15 | kinds::RUBBLE))
+        && attr >> 31 != 0
+}
+
 impl<'a> Record<'a> {
     pub fn parse(data: &mut &'a [u32]) -> Option<Self> {
         let w = take(data, 5)?;
@@ -429,7 +441,10 @@ impl<'a> Record<'a> {
         }
         let (lo, hi) = tree::bounds_from_mask(self.occ);
         let k = self.meta as Kind;
-        if kinds::material(k) == 0 || surface::kind(self.mip) != k & !(CHARGED | POLISHED) {
+        let mip_k = surface::kind(self.mip);
+        let mip_matches = mip_k == k & !(CHARGED | POLISHED);
+        let window_tint_mip = !mip_matches && !self.side.is_empty() && is_glass_tint_pair(k, self.mip, mip_k);
+        if kinds::material(k) == 0 || (!mip_matches && !window_tint_mip) {
             return false;
         }
         let mut tag = PAGED;
@@ -454,12 +469,16 @@ impl<'a> Record<'a> {
                     nth += 1;
                     self.side[nth - 1]
                 };
-                let cell = add_side(surface::kind(attr), extra);
+                let attr_k = surface::kind(attr);
+                let cell = add_side(attr_k, extra);
                 if kinds::material(cell) == 0 || special(cell) != extra & !EIGHT {
                     return false;
                 }
+                if attr_k != cell & !(CHARGED | POLISHED | FINE) && !is_glass_tint_pair(cell, attr, attr_k) {
+                    return false;
+                }
                 tag |= flags(cell) | ((attr >> 31) * TRANSLUCENT);
-                representative |= cell & !FINE == k;
+                representative |= cell & !FINE == k && attr == self.mip;
                 uniform &= cell == k && attr == self.mip;
             }
             if !representative {
@@ -472,3 +491,7 @@ impl<'a> Record<'a> {
         self.meta == tree::pack_leaf_word3(k, lo, hi, tag)
     }
 }
+
+#[cfg(test)]
+#[path = "glazing_tests.rs"]
+mod glazing_tests;

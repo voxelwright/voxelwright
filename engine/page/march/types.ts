@@ -27,10 +27,12 @@ import type { SdfSculpt } from '../sdf-sculpt.ts'
 import type { GroundTrails } from '../ground-trails.ts'
 import type { BrickSurfacePass } from '../brick-surface.ts'
 import type { WindFieldPass } from '../wind-field.ts'
+import type { TreeVeil } from '../tree-veil.ts'
 import type { SunComputeStats } from '../sun-compute.ts'
 import type { RoadProfiles } from '../marks.ts'
 import type { Car } from '../street-api.ts'
 import type { SunMaps } from '../sun.ts'
+import type { Span } from './span.ts'
 import type { LocalLights } from '../lights.ts'
 import type { TubeLights } from '../tube-lights.ts'
 import type { WorkbenchKnobsGpu } from '../workbench-knobs.ts'
@@ -97,6 +99,10 @@ export interface MarcherDrawExtra {
   readonly skipLocalLights?: boolean
   /** Skips the GTAO compute passes and binds the 1.0 fallback AO view without switching shade pipelines (`gtaoOff` shed step, #2114). */
   readonly skipGtao?: boolean
+  /** Skips GI compute passes and zeroes `moonshotInfo.z` + binds `zeroHalfView` without switching shade pipelines (`giOff` shed step, #2646). */
+  readonly skipGi?: boolean
+  /** Skips ReSTIR-DI compute passes and zeroes `moonshotInfo.w` + binds `zeroHalfArrayView` (falling through to clustered lights) without switching shade pipelines (`restirOff` shed step, #2646). */
+  readonly skipRestir?: boolean
   /** Suppresses legacy `inFog()` in `march-shade.ts` when 3D froxel volumetric fog composites after overlays, and zeroes the
    * bank's thickness (`g.fog.x`) so that the far model, which reads it, is not fogged a second time (#407). */
   readonly froxelFogActive?: boolean
@@ -108,6 +114,8 @@ export interface MarcherDrawExtra {
   readonly giSvgfReset?: boolean
   /** Forces full clipmap voxelization + injection (no slice amortization) e.g. right after a blast/edit. */
   readonly giForceFull?: boolean
+  /** The bounce light's volumes stay as the last frame left them (turns.ts): neither voxelized nor lit again, unless this is a reset, a full refresh or a timed frame. */
+  readonly giCarry?: boolean
   /** Steady-state Z-slice amortization stride for clipmap updates (`1..8`, default `4`). */
   readonly giAmortizeStride?: number
   /** Active world flames `[x, y, z, ...]` (cells) injected into GI clipmap emissive cache. */
@@ -264,6 +272,34 @@ export interface MarcherQualityFlags {
   readonly fastShade?: boolean
 }
 
+/** Six disjoint tiled shade pipelines (`[fallback, sky, ground, wall, soft, surveyed]`, WS1 slice S7a, #2646, #2855). */
+export type TiledShadePipelines = readonly [
+  GPURenderPipeline,
+  GPURenderPipeline,
+  GPURenderPipeline,
+  GPURenderPipeline,
+  GPURenderPipeline,
+  GPURenderPipeline,
+]
+
+/** Compile-time telemetry for one variant's 6 disjoint tiled class pipelines (ms, #2646 S7a, #2855). */
+export interface ShadeClassCompileRecord {
+  /** Per-bucket driver compile durations in ms: `[fallback, sky, ground, wall, soft, surveyed]`. */
+  readonly buckets: readonly [number, number, number, number, number, number]
+  /** Sum of the 6 per-bucket compile durations in ms. */
+  readonly total: number
+  /** Wall-clock ms across the 6-pipeline batch (excluding pre-dismiss loader queue wait). */
+  readonly wall: number
+}
+
+/** Marcher telemetry snapshot for upgrade-warmed tiled class pipeline compiles (#2646 S7a). */
+export interface ShadeClassCompileMs extends ShadeClassCompileRecord {
+  /** Shade variant key of the most recently compiled tiled class set. */
+  readonly key: string
+  /** Recorded compile timings keyed by shade variant key. */
+  readonly byVariant: Readonly<Record<string, ShadeClassCompileRecord>>
+}
+
 export interface Marcher {
   /** The last draw used the requested glass pipeline, including any reflections. */
   readonly glassReady: boolean
@@ -286,6 +322,8 @@ export interface Marcher {
   readonly gtaoRan: boolean
   /** Whether live Voxel-Native GI + SVGF (or Phase 6 SHaRC GI) ran on the most recent `draw()`. */
   readonly giRan: boolean
+  /** Whether it traced the cascades as an earlier frame left them (`giCarry`): their timestamps were not written. */
+  readonly giCarried: boolean
   /** Whether legacy Voxel-Native GI cascades (`extGi`) ran on the most recent `draw()` (false when Phase 6 SHaRC handled GI). */
   readonly legacyGiRan: boolean
   /** Whether live ReSTIR-DI shadowed local-light resampling ran on the most recent `draw()`. */
@@ -312,6 +350,10 @@ export interface Marcher {
   roadField(knots: Float32Array<ArrayBuffer>, walk?: Float32Array<ArrayBuffer>): void
   /** The wall planes round the eye (wall-surface.ts, #1440). */
   wallField(planes: Float32Array<ArrayBuffer>): void
+  /** Far outer wall planes for the facades of levels 1..5 round the eye (wall-surface.ts, #2580). */
+  farWallField(planes: Float32Array<ArrayBuffer>): void
+  /** Nearby elevated bridge spans round the eye for straight deck lines and barriers (bridge-surface.ts, #2839). */
+  bridgeField?(data: Float32Array<ArrayBuffer>): void
   /** Where the far model (far.ts) takes over from the cells. */
   farCover(corner: readonly [number, number], size: number, reach: number, held: Uint32Array<ArrayBuffer>, wedge?: readonly number[] | null, keep?: readonly number[] | null, edits?: readonly (readonly number[])[]): void
   /** Rebuilds the marcher's shaders while the page runs (#264, workshop). `change` is given the shading's text;
@@ -355,6 +397,45 @@ export interface Marcher {
   sparseVis: boolean
   /** Compacted material-split reflection indirect worklist + 2x2 Bayer temporal rough GGX pass (zero extra VRAM when false on phones). */
   splitRefl: boolean
+  /** A/B switch (#2646): `cs_refl_classify` writes the half-res G-buffer (default); false draws it in the `march-half-gbuf`
+   *  render pass, as does `engine.off` with `csSurfaceGbuf`. Phase 6 GI always takes the render pass. */
+  csSurfaceHalfGbuf: boolean
+  /** A/B switch (#2646, slice S5): `cs_refl_classify` emits 16x16 disjoint shade-class tile lists and `drawIndirect` args
+   *  (default on when compute is available); false or `engine.off` with `tileListsOff` skips tile-list emission for a paired A/B. */
+  tileLists: boolean
+  /** Whether the last drawn frame emitted 16x16 shade-class tile lists in `cs_refl_classify`. */
+  readonly tileListsRan: boolean
+  /** Scanline-ordered packed 16x16 horizontal tile-span buffer (`5 * tileMaxTiles` u32s: buckets 0..4), or null until allocated. */
+  readonly tileListsBuf: GPUBuffer | null
+  /** Linear row-major 16x16 tile-bucket grid (`tileMaxTiles` u32s, `0..4`), or null until allocated. */
+  readonly tileGridBuf: GPUBuffer | null
+  /** Five-bucket `DrawIndirectParameters` argument buffer (80 bytes: `{ 6, spanCount, 0, 0 }` x 5), or null until allocated. */
+  readonly tileArgsBuf: GPUBuffer | null
+  /** Per-bucket span capacity (stride in u32s) of `tileListsBuf`. */
+  readonly tileMaxTiles: number
+  /** Active 16x16 tile grid `[tilesX, tilesY]` of the last frame that emitted tile spans (`[0, 0]` when none). */
+  readonly tileGrid: readonly [number, number]
+  /** Reads back per-bucket coalesced span counts (`counts`), raw 16x16 tile counts (`tileCounts`), and `vertexCount`s. */
+  readShadeTileStats(): Promise<{
+    counts: readonly [number, number, number, number, number, number]
+    tileCounts: readonly [number, number, number, number, number, number]
+    vertexCounts: readonly [number, number, number, number, number, number]
+    totalSpans: number
+    totalTiles: number
+    grid: readonly [number, number]
+    maxTiles: number
+  } | null>
+  /**
+   * Returns all 5 disjoint tiled shade pipelines (`[fallback, sky, ground, wall, soft]`) for `variantKey`
+   * (defaulting to the current active shade variant) ONLY when all 5 have compiled, or `null` otherwise (#2646, S7a).
+   */
+  classPipelinesReady(variantKey?: string): TiledShadePipelines | null
+  /** Per-class compile durations (ms) recorded for upgrade-warmed tiled shade pipelines (`null` until one set completes, #2646 S7a). */
+  readonly classCompileMs: ShadeClassCompileMs | null
+  /** Variant keys currently cached or warming in the bounded tiled class pipeline cache (`<= 2` variants, `<= 10` pipelines, #2646 S7a). */
+  readonly liveClassVariants: readonly string[]
+  /** What wrote the last frame's half-res G-buffer: the switch's other side stands in while the one asked for compiles. */
+  readonly halfGbufBy: 'surface' | 'raster' | null
   /** Lightweight `march-shade` fast-path (128 raymarch steps, single-tap sun, sky-only glass, no cluster gobos or asphalt noise; toggleable live). */
   fastShade: boolean
   /** Procedural tile bevel/autotile detail (toggleable live). */
@@ -382,10 +463,16 @@ export interface Marcher {
   readonly vis0View: GPUTextureView
   /** Primary geometry visibility buffer 1 (rgba32float: hitT, pane1T, pane1Meta or opaque road slope, depth). */
   readonly vis1View: GPUTextureView
+  /** Bound screen-space GTAO texture view (rgba16float: .r = ao, .g = linearZ; 1x1 1.0 fallback when inactive). */
+  readonly gtaoView: GPUTextureView
+  /** Bound half-res voxel GI irradiance view (rgba16float: .rgb = indirect irradiance; 1x1 zero fallback when inactive). */
+  readonly giView: GPUTextureView
   /** Whether the maps are used for shadows (they are, unless a check wants every shadow traced). */
   maps: boolean
   /** Whether the sun follows the real sky: it then empties the maps every minute, and what they miss is traced (#1880). */
   liveSun: boolean
+  /** Set when the light goes on by itself, a little at a time (main/atmosphere.ts `follow`): shadows are kept until those of the light's new place are drawn. */
+  sunFollows: boolean
   /**
    * What is straight ahead: how far (10 cm world cells), of what, what colour. `plain` asks without the skips over empty
    * air. It traces one ray with a visibility pipeline the frames already use, and compiles one only if none is ready (#1877).
@@ -412,11 +499,14 @@ export interface Marcher {
   under: boolean
   /** How far the eye is in a room, 0 to 1. */
   roofed: number
-  /** Debug only (#704, scripts/frame-ledger.mjs): parts of the march left out by name, for costing them by ablation.
+  /** Debug only (#704, scripts/frame-ledger.ts): parts of the march left out by name, for costing them by ablation.
    *  `shade`: Pass 2 draws nothing (its targets are still cleared); `refl`: no split reflection passes. The rest
    *  freeze a pass: it is not run and what it last wrote stays bound, so every later pass does the work it did (a
    *  still view only): `beam`, `visCoarse`, `visFlat`, `visEdges`, `vis` (all three, or the one full-size trace),
-   *  `gtao` (its depth and normal pre-pass too). Null: all drawn. */
+   *  `gtao` (its depth and normal pre-pass too). `csSurfaceGbuf` leaves nothing out: the half G-buffer is drawn in its
+   *  render pass instead of written by `cs_refl_classify`. `tileListsOff` skips 16x16 shade-class tile-list emission
+   *  in `cs_refl_classify` for a paired cost check (#2646, slice S5). `classShade` falls back from 5-bucket tiled
+   *  indirect class shading to the full-screen monolith `draw(3)` for parity and paired A/B checks (slice S7b). Null: all drawn. */
   ablate: ReadonlySet<string> | null
   /** Debug only (#704): the key of the shading pipeline the last picture was drawn with, and whether it was the one
    *  asked for (not another variant standing in while that one compiles). A timing waits for `wanted`. */
@@ -427,6 +517,7 @@ export interface Marcher {
     requestedState: 'cold' | 'warming' | 'ready' | 'failed'
     localLights: boolean
     mirrors: boolean
+    tiled: boolean
   }
   /** Debug only (#704, main.ts `stepsBy`): a step-count picture (`COUNT`) is traced as a frame is, with the beam's head
    *  start, the sparse visibility's flat fill (a pixel it fills counts 1) and the look through glass, where without
@@ -441,12 +532,17 @@ export interface Marcher {
   readonly overlaySun: readonly [number, number, number, number]
   readonly overlayAmbient: readonly [number, number, number, number]
   readonly overlayHorizon: readonly [number, number, number]
+  /** The horizon under the sun, which a low one sets alight; by day and by night the same as `overlayHorizon`. */
+  readonly overlayHorizonSun: readonly [number, number, number]
   readonly overlayFogTint: readonly [number, number, number]
   light(sun: readonly [number, number, number], day: number, low: number, direct?: number): void
   readonly day: number
   /** Base atmosphere and sunlight shared by detail drawn over the voxel walls. */
   readonly direct: number
   readonly aerialView: GPUTextureView
+  /** The sky's look table and its sampler: the far model's sea and hills end in the sky as it is drawn (far.ts farAir). */
+  readonly skyView: GPUTextureView
+  readonly skyViewSampler: GPUSampler
   readonly skySh: GPUBuffer
   /** March cells per 10 cm world cell, including in the shared atmosphere. */
   readonly fineScale: number
@@ -454,6 +550,8 @@ export interface Marcher {
   air: Air
   /** The landmarks as the night knows them (heroes.rs `night`). Eight at most. */
   beacons: readonly Beacon[]
+  /** The bridge whose roadway is drawn as smooth as it was built, not in its cells' steps (span.ts, #2325), and which is lit by night (span-light.ts), or null. */
+  span: Span | null
   /** Neon blade signs' light emitters (`Globals.neon`, #429). Up to `NEON_LIGHTS`. */
   neonLights: readonly NeonLight[]
   /** Multiplies the light neon blade signs throw on walls and roofs (0 to 3, 1 as made; the Race Tuner's Street neon). */
@@ -566,6 +664,13 @@ export interface Marcher {
   readonly waterCausticsEnabled: boolean
   /** Enables, configures, or disables `WATER_CAUSTICS_WGSL` shading (lazy uniform alloc + WGSL `override` gating). */
   setWaterCaustics(opts: WaterCausticsOptions | boolean | null): void
+  /**
+   * Has the view just recorded with `draw` pass the leaves `veil` holds (tree-veil.ts, #2647). Ask after `draw` and
+   * before its submit, on every frame whose picture gets the tree meshes: the next view starts with no veil. False when
+   * the veil was not bound in time for that view (its first frame), and the meshes must then stay out of it too.
+   * Null unbinds, and has to come before the veil is destroyed.
+   */
+  setTreeVeil(veil: TreeVeil | null): boolean
   /** Active auxiliary camera / portal render target descriptors. */
   readonly portalTargets: readonly PortalRenderTarget[]
   /** Registers or clears auxiliary camera / portal render targets. */
@@ -612,6 +717,8 @@ export interface MarcherOptions {
   readonly gi?: boolean
   readonly sparseVis?: boolean
   readonly splitRefl?: boolean
+  readonly csSurfaceHalfGbuf?: boolean
+  readonly tileLists?: boolean
   readonly taaMeta?: boolean
   /**
    * When true, `marcher()` awaits only the critical Frame-1 pipeline set (`march-vis` plain,
@@ -619,13 +726,21 @@ export interface MarcherOptions {
    * velocity patch, split reflections/env probe, and voxelizer for `warmSecondary()`.
    */
   readonly deferNonCritical?: boolean
+  /** Whether a window's reflection is traced in the shade when the split pass has none; without it a window mirrors the sky (a phone's default). */
+  readonly inlineRefl?: boolean
+  /**
+   * For a page with one view that opens in a known light (with `deferNonCritical` and `bootMirrors`): boots exactly the
+   * form its frames draw, handed over to the far model, by night with `eagerNight`. Nothing is compiled ahead after
+   * that: what a frame asks for is compiled when it does, and the boot form stands in.
+   */
+  readonly oneForm?: boolean
   /** True when booting directly into Studio Podium mode (compiles `march-vis-podium` eagerly). */
   readonly podium?: boolean
   /** Keep GTAO awaited at boot even when `deferNonCritical` is true. */
   readonly eagerGtao?: boolean
-  /** Keep `WorldVoxelizer` + `march-half-gbuf` awaited at boot even when `deferNonCritical` is true. */
+  /** Keep `WorldVoxelizer` + the half G-buffer's pipeline awaited at boot even when `deferNonCritical` is true. */
   readonly eagerGi?: boolean
-  /** Keep `march-half-gbuf` awaited at boot for explicit `?restir=1` even when `deferNonCritical` is true. */
+  /** Keep the half G-buffer's pipeline awaited at boot for explicit `?restir=1` even when `deferNonCritical` is true. */
   readonly eagerRestir?: boolean
   /** Keep night split-reflection & env-probe pipelines awaited when starting at dusk/night. */
   readonly eagerNight?: boolean
@@ -640,6 +755,7 @@ export interface MarcherOptions {
   readonly foliageWarp?: boolean
   readonly upperWindow?: boolean
   readonly layeredAsphalt?: boolean
+  readonly farWalls?: boolean
   readonly detailedRain?: boolean
   /** When true with `deferNonCritical`, compile the mirrors-enabled `march-shade` pipeline directly at boot instead of a throwaway non-mirrors variant (#1796). */
   readonly bootMirrors?: boolean

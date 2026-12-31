@@ -13,9 +13,10 @@
 //
 //   node test/driving-hud.mjs
 import { spawnSync } from 'node:child_process'
-import { readPlayHud } from './lib/page-source.mjs'
+import { readPlayHud } from './lib/page-source.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { HARDWARE_BUILD_EVENT } from '../kit/src/core/hardware-theme.js'
 
 let passed = 0
 const failures = []
@@ -25,7 +26,7 @@ const check = (what, fn) => {
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
 
 // ── A stand-in DOM that counts what a frame writes ──
-const counts = { childList: 0, transform: 0, offset: 0, cls: 0 }
+const counts = { childList: 0, transform: 0, offset: 0, cls: 0, revs: 0 }
 class Text {
   constructor(data) { this.data = String(data) }
   get textContent() { return this.data }
@@ -33,7 +34,8 @@ class Text {
 class El {
   constructor(tag, attrs = {}) {
     this.tagName = tag.toUpperCase(); this.childNodes = []; this.cls = attrs.class ?? ''; this.hidden = 'hidden' in attrs
-    this.attrs = new Map(Object.entries(attrs)); this.dataset = {}
+    this.attrs = new Map(Object.entries(attrs))
+    this.dataset = new Proxy({}, { set: (o, k, v) => { if (k === 'rev') counts.revs++; o[k] = String(v); return true } })
     const kept = {}
     this.style = new Proxy(kept, { set: (o, k, v) => { if (k === 'transform') counts.transform++; if (k === 'strokeDashoffset') counts.offset++; o[k] = v; return true } })
     const el = this
@@ -175,10 +177,11 @@ check('a steady frame writes nothing, and no frame changes a child list', () => 
 })
 check('a small change in revs rewrites only the touch bars that change, not all twelve (review of #1387)', () => {
   update(60, 3, 0.5, false)
-  const before = counts.cls
+  const before = { ...counts }
   update(60, 3, 0.53, false)
-  const wrote = counts.cls - before
-  assert.ok(wrote >= 1 && wrote <= 2, `${wrote} class writes for one more bar lit`)
+  const wrote = counts.revs - before.revs
+  assert.ok(wrote >= 1 && wrote <= 2, `${wrote} writes for one more bar lit`)
+  assert.equal(counts.cls, before.cls, 'and no class: html:has() rules ask for classes, and the whole HUD is restyled (#2590)')
 })
 check('with reduced motion the needle is where the revs are at once (the spring is section 7)', () => {
   update(50, 2, 0.37, false)
@@ -210,8 +213,8 @@ const splitFine = (css) => {
   return { inside: inside.join('\n'), outside: outside + css.slice(from) }
 }
 const playCss = splitFine(play)
-const gone = ['html[data-hud].driving #card', 'html[data-hud].driving #lobby-tag', 'html[data-hud].driving #realm .lobbies', 'html[data-hud].driving #realm:not(.open) > .fold', 'html[data-hud].driving [data-panel="phone-trigger"]']
-check('the car\'s card, the servers key, a lobby\'s tag, the gear and the phone\'s key are put away while driving', () => {
+const gone = ['html[data-hud].driving #card', 'html[data-hud].driving #lobby-tag', 'html[data-hud].driving #realm:not(.open) > .fold', 'html[data-hud].driving [data-panel="phone-trigger"]']
+check('the car\'s card, a server\'s tag, the gear and the phone\'s key are put away while driving', () => {
   const rule = [...playCss.inside.matchAll(/([^{}]+)\{ display: none !important; \}/g)].map((m) => m[1]).find((sel) => sel.includes(gone[0]))
   assert.ok(rule, 'no rule hides them')
   for (const sel of gone) assert.ok(rule.includes(sel), `still shown: ${sel}`)
@@ -265,8 +268,10 @@ check('the combo is a slot:event banner in the stunt tone, with its words, score
   const built = counts.childList
   s.frame(0.016)
   assert.equal(s.nearMiss({ kmh: 112 }), true)
+  assert.equal(banner.dataset.state, undefined, 'one small trick is counted and not announced (#2591)')
+  for (let trick = 0; trick < 3; trick++) { for (let i = 0; i < 30; i++) s.frame(0.016); assert.equal(s.nearMiss({ kmh: 112 }), true) }
   assert.equal(banner.dataset.state, 'active')
-  assert.match(banner.querySelector('.st-label').textContent, /NEAR MISS/i)
+  assert.match(banner.querySelector('.st-label').textContent, /^[A-Z][a-z ]+$/, 'a trick is said, not shouted')
   assert.match(banner.querySelector('.st-score').textContent, /^[\d,]+$/)
   assert.match(banner.querySelector('.st-bar i').style.transform, /^scaleX\(/)
   assert.equal(counts.childList, built, 'showing a combo changed a child list')
@@ -282,24 +287,29 @@ check('a mission\'s notice is the chamfered strip on the player\'s page too, not
   // (html.plain is the player's page: main/camera.ts. A rule behind :not(.plain) alone never reaches a player.)
   assert.match(fine, /(^|\n)\s*html #notices p,\s*\n\s*html:not\(\.plain\) #notices p \{/)
 })
-check('the combo is the same strip: the same glass and chamfer, with a green-teal timer along its bottom', () => {
+check('the combo is the same strip: the same glass and chamfer, as wide as its words, with a hairline timer', () => {
   const notice = ruleOf('html:not(.plain) #notices p'), combo = ruleOf('html [data-panel="stunts"]')
   for (const prop of ['background', 'backdrop-filter', 'clip-path']) {
     const value = (body) => new RegExp(`(?:^|[;{\\s])${prop}:\\s*([^;]+);`).exec(body)?.[1].trim()
     assert.ok(value(notice), `the notice has no ${prop}`)
     assert.equal(value(combo), value(notice), prop)
   }
-  assert.match(ruleOf('html [data-panel="stunts"] .st-bar > i'), /--vx-stunt-green.*--vx-nav-teal/)
+  assert.match(combo, /width:\s*max-content/)
+  assert.match(combo, /text-transform:\s*none/)
+  assert.match(ruleOf('html [data-panel="stunts"] .st-bar > i'), /--vx-hw-ink-dim/)
+  // A run that is lost is said in the strip's own quiet ink: no alarm colour, no points struck through (#2591).
+  assert.match(ruleOf('html [data-panel="stunts"][data-state="busted"] :is(.st-label, .st-score)'), /--vx-hw-ink-dim/)
+  assert.doesNotMatch(html, /data-panel="stunts"\][^}]*line-through/)
 })
 check('the multiplier is bright at every tier: a tier\'s dark ink goes with its chip', () => {
   // (The touch tier rules set dark text for a bright chip and outrank the strip's colour: the desk rule that takes the
   // chip away has to set the ink too, or ×2 to ×4 are dark on smoked glass.)
   const body = ruleOf('html [data-panel="stunts"] .st-mult[data-tier]')
   assert.match(body, /background:\s*none/)
-  assert.match(body, /(?:^|;)\s*color:\s*var\(--vx-hw-stunt-ink/)
+  assert.match(body, /(?:^|;)\s*color:\s*var\(--vx-hw-ink,/)
 })
-check('opal with Reduced Transparency: the solid strips are light enough for opal\'s dark inks (4.5:1)', () => {
-  const body = ruleOf('html[data-vx-solid="1"][data-vx-finish="opal"] :is(#notices p, [data-panel="stunts"])')
+check('opal with Reduced Transparency: the solid notices are light enough for opal\'s dark inks (4.5:1)', () => {
+  const body = ruleOf('html[data-vx-solid="1"][data-vx-finish="opal"] #notices p')
   const back = /background:\s*(#[0-9a-f]{6})/i.exec(body)?.[1]
   assert.ok(back, 'no solid background')
   const kit = read('kit/css/hardware-v2.css')
@@ -315,11 +325,8 @@ check('opal with Reduced Transparency: the solid strips are light enough for opa
     const ratio = (hi + 0.05) / (lo + 0.05)
     assert.ok(ratio >= 4.5, `${name} ${ink} on ${back} is ${ratio.toFixed(2)}:1`)
   }
-  // The timer is a shape, not text: 3:1.
-  const fill = /background:\s*(#[0-9a-f]{6})/i.exec(ruleOf('html[data-vx-solid="1"][data-vx-finish="opal"] [data-panel="stunts"] .st-bar > i'))?.[1]
-  assert.ok(fill, 'the timer keeps the bright fill')
-  const [hi, lo] = [light(back), light(fill)].sort((a, b) => b - a)
-  assert.ok((hi + 0.05) / (lo + 0.05) >= 3, `the timer ${fill} on ${back}`)
+  // The combo is smoked glass with light words in every finish (#2437, ui-gates.mjs): no light plate of its own is left.
+  assert.doesNotMatch(read('page/index.html'), /data-vx-finish="opal"\][^{]*data-panel="stunts"/)
 })
 check('a notice is told to stand clear under the combo while both are up', () => {
   // (hud.ts moves a live notice below any `data-hud-clear` panel; page-anomaly-clusters.mjs measures it in a browser.)
@@ -669,15 +676,27 @@ check('the HUD takes its enclosure from a ?hw= preview, else a saved build, else
   const e = new Event('storage'); e.key = 'vw.hwBuild'
   ev.dispatchEvent(e)
   assert.equal(attrs.get('data-vx-enclosure'), 'glazed-ceramic')
-  assert.match(read('page/realm-ui/comfort.ts'), /html\.dataset\.vxFinish = currentFinish\n[^\n]*\n\s*applyHudEnclosure\(html\)/)
+  // One choice dresses it all (#2436): the slim finish follows the build, by itself.
+  assert.equal(attrs.get('data-vx-finish'), 'opal')
+  for (const [enclosure, slim] of Object.entries({ 'graphite-walnut': 'alloy', 'walnut-bronze': 'walnut', 'smoke-poly': 'smoke', 'forged-carbon': 'smoke', 'jade-poly': 'smoke', 'purple-poly': 'smoke' })) {
+    saved = JSON.stringify({ enclosure })
+    ev.dispatchEvent(new Event(HARDWARE_BUILD_EVENT))
+    assert.equal(attrs.get('data-vx-enclosure'), enclosure)
+    assert.equal(attrs.get('data-vx-finish'), slim, enclosure)
+  }
+  saved = null; ev.dispatchEvent(new Event(HARDWARE_BUILD_EVENT))
+  assert.equal(attrs.get('data-vx-finish'), 'alloy', 'no build is Alloy')
+  const comfort = read('page/realm-ui/comfort.ts')
+  assert.match(comfort, /applyHudEnclosure\(html\)/)
+  assert.doesNotMatch(comfort, /vxFinish/, 'nothing else picks a slim finish')
 })
 check('driving, health is a slim strip under the minimap, its width, and the minimap stands up while it shows', () => {
-  assert.match(playFine, /html\[data-hud\]\.driving \.police-hud \.ph-health \{ top: auto !important; left: max\(18px, env\(safe-area-inset-left\)\); bottom: max\(18px, env\(safe-area-inset-bottom\)\); width: var\(--mm-w\); height: (\d+)px;/)
+  assert.match(playFine, /html\[data-hud\]\.driving \.police-hud \.ph-health \{ top: auto !important; left: var\(--vx-hud-edge-left, 9px\); bottom: var\(--vx-hud-edge-bottom, 9px\); width: var\(--mm-w\); height: (\d+)px;/)
   const strip = Number(/\.ph-health \{ top: auto !important;[^}]*height: (\d+)px/.exec(playFine)[1]), lift = Number(/\.ph-health:not\(\[hidden\]\)\) :is\(#minimap, #where\) \{ translate: 0 -(\d+)px; \}/.exec(playFine)?.[1])
   assert.ok(strip <= 14, `${strip} px tall`)
   assert.ok(lift >= strip + 2 && lift <= strip + 6, `the minimap lifts ${lift} px over a ${strip} px strip`)
-  // (The minimap sits at max(18px, safe bottom), left the same: minimap.ts. The strip shares both, so it is under it.)
-  assert.match(read('page/minimap/minimap.css'), /#minimap \{\n  position: fixed;\n  left: max\(18px, env\(safe-area-inset-left\)\);\n  bottom: max\(18px, env\(safe-area-inset-bottom\)\);/)
+  // (The minimap and the strip share one edge line with every other piece of the HUD, #2437: it was twice as far in.)
+  assert.match(read('page/minimap/minimap.css'), /#minimap \{\n  position: fixed;\n  left: var\(--vx-hud-edge-left, 9px\);\n  bottom: var\(--vx-hud-edge-bottom, 9px\);/)
   assert.match(read('../games/voxels-world/src/police-ui.ts'), /background: var\(--vx-signal-emerald, #2ee578\);/, 'Signal Emerald LEDs')
   assert.match(read('kit/css/hardware-v2.css'), /--vx-signal-emerald: #2ee578;/)
 })

@@ -10,13 +10,12 @@ import { isTouchOnlyInput, memoryTierOf, memoryTierToBudgetTier, type MemoryTier
 import { LOCAL } from './local.ts'
 import { setPackBudget } from './pack.ts'
 import { save } from './save.ts'
-import { STYLE } from './style.ts'
 import { setBrotliIdleMs } from './brotli.ts'
 import { tileStore } from './tile-store.ts'
 import { PHONE_MAX_WHEEL_PACKS, setWheelPackCacheCap } from './wheel-pack.ts'
 import { BUDGETS, isIntegratedGpu, type Budget, type TierHints } from './bay/budgets.ts'
 import { buildOf, createCoreCache } from './bay/compile.ts'
-import type { Core, Ground, Landmark, StreamContext } from './bay/context.ts'
+import { digest, type Core, type Ground, type Landmark, type StreamContext } from './bay/context.ts'
 import { createManifestSource, type Source } from './bay/manifest.ts'
 import { createNamesCache } from './bay/names.ts'
 import { createStaticPacks } from './bay/packs.ts'
@@ -43,6 +42,10 @@ const query = new URLSearchParams(globalThis.location?.search ?? '')
 export const CATENARY_WIRES_ON = query.get('catenary') !== '0'
 /** Street lamps, stop signs and poles in their true shapes (#1450, street-furniture.ts): `?furniture=0` leaves them cells. */
 export const FURNITURE_ON = query.get('furniture') !== '0'
+/** Awnings, shop signs and ironwork as shapes and not cells (#2647): enabled by default; `?fittings=0` restores legacy cells for A/B. */
+export const FITTINGS_ON = query.get('fittings') !== '0'
+/** Realistic PBR street trees, palms, branches and concrete wells (#2647): enabled by default; `?treeMesh=0` restores voxel crowns for A/B. */
+export const TREE_MESH_ON = query.get('treeMesh') !== '0'
 
 /**
  * The ground of the world this page is a view of (`?shared=1`, `?realm=`): written into the page by the server that
@@ -82,7 +85,7 @@ let asked = WORLD ? (WORLD.release ? '1' : null) : query.get('bay') ?? LOCAL?.wo
  * folder, #450), the same for the page and its workers, whose modules are all in page/.
  */
 export const BASE = new URL('../bay/', import.meta.url).href
-/** A file the build writes beside the packs (sf/build.mjs: marks.bin, junctions.bin), by name. */
+/** A file the build writes beside the packs (sf/build.ts: marks.bin, junctions.bin), by name. */
 export const bayFile = (name: string) => `${BASE}${name}`
 
 /** Whether this context fetches its own tiles (a page, the world's process) or asks the page for them (a worker). */
@@ -117,7 +120,6 @@ export const BAY = (() => {
     parts.push(`bay=${SQUARES.map(encodeURIComponent).join(',')}`)
   }
   if (ON && query.get('heroes') === '0') parts.push('heroes=0')
-  parts.push(`style=${STYLE}`)
   parts.push('wasm=1')
   return `?${parts.join('&')}`
 })()
@@ -203,8 +205,9 @@ export function setBudgetTier(tier: BudgetTier, keepMode?: 'worker' | 'page'): B
   setPackBudget(BUDGET.packCache, BUDGET.packBytes)
   setWheelPackCacheCap(tier === 'phone' ? PHONE_MAX_WHEEL_PACKS : Infinity)
   setBrotliIdleMs(tier === 'phone' ? 3000 : 0)
-  // Cooked tiles' own cap in the content-addressed store (#1623): a phone's lower.
+  // Cooked tiles' own cap and in-flight OPFS write queue cap (#1623, #2855): a phone's lower.
   tileStore.setCookedLimit((tier === 'phone' ? 128 : 192) * 1024 * 1024)
+  tileStore.setPendingLimit((tier === 'phone' ? 16 : 64) * 1024 * 1024)
   HOLD.keep = [...BUDGET.keep]
   HOLD.pageKeep = [...BUDGET.pageKeep]
   HOLD.bytes = BUDGET.bytes
@@ -227,6 +230,8 @@ export const trackEye = (): VelocityTracker => createVelocityTracker()
 export const profileOf = (tier: BudgetTier, mode: PerfMode) => perfProfile(tier, mode)
 setPackBudget(BUDGET.packCache, BUDGET.packBytes)
 setWheelPackCacheCap(DEVICE === 'phone' ? PHONE_MAX_WHEEL_PACKS : Infinity)
+tileStore.setCookedLimit((DEVICE === 'phone' ? 128 : 192) * 1024 * 1024)
+tileStore.setPendingLimit((DEVICE === 'phone' ? 16 : 64) * 1024 * 1024)
 export const HOLD: { keep: number[]; pageKeep: number[]; bytes: number } = { keep: [...BUDGET.keep], pageKeep: [...BUDGET.pageKeep], bytes: BUDGET.bytes }
 
 /** How many squares' names `whereabouts` keeps (#81, #255): tier-budgeted so a drive across the city does not hold all 155. */
@@ -255,12 +260,12 @@ const requests = createRequests()
 const { readTimed } = requests
 const manifest = createManifestSource(env, requests, pinned, BAKED)
 const worker = createWorkerPort(env, opened, clampWorkerKeep)
-const cache = createCoreCache(env, requests)
-const packs = createStaticPacks(env, requests, worker)
+const cache = createCoreCache(env, requests, () => packs.mayRequire())
+const packs = createStaticPacks(env, requests, worker, manifest.where)
 export const tally = createTally()
 const tiles = createTiles(env, requests, manifest, worker, cache, packs, tally, streamCentre)
 const { tileCache, fixtures } = tiles
-const residency = createResidency(env, manifest, worker, cache, tiles, tally, opened, bridgesReady)
+const residency = createResidency(env, manifest, worker, cache, tiles, tally, opened, bridgesReady, packs)
 const preparation = createPreparation(env, packs, residency, tiles, opened, bridgesWait, query)
 const workers = createWorkers(env, cache, manifest, packs, tiles, opened, {
   get url() { return bootCoreURL },
@@ -271,7 +276,9 @@ export const { setFetchTimeout } = requests
 export const { where, water, lists, keepRaceCorridor, releasePointer, offlineTier } = manifest
 export const { levels } = worker
 export const { compileCore, compiledCore, shareCore } = cache
-export const { heroes, marks, mapData, placesData, releasePlacesData } = packs
+export const { heroes, marks, mapData, placesData, releasePlacesData, setRulesPack, ownRules, streamedRules, rulesName } = packs
+/** Whether this city's buildings are generated, which its rules tell as they come: every core then holds them all (28 MB). */
+export const generatedCity = (): boolean => packs.generated
 export const { recordBreadcrumb, isBreadcrumbTile, clearBreadcrumbs } = tileCache
 export const { streetLamps, loadWireSpans, overheadWiresRevision, overheadWires, overheadMasts } = fixtures
 export const { listed, setTileArrived, tile, warm, clearCorridor } = tiles
@@ -283,8 +290,68 @@ export const { prepare, surveyReady, applyPlacePacks } = preparation
 export const { share, end, workerBuilds, workerBuild, silent, memory } = workers
 export const { loadNames, forgetNames, forgetFar } = createNamesCache(requests, NAMES_KEPT)
 
+/** Every core this page has run its world on, by address, and the digest of each once asked for. */
+const ran = new Map<string, Promise<string | null> | null>()
+/** Says the page's world runs on the core at `url` from here on: at boot, and when a live one takes its place (tools-api.ts `createRecore`). */
+export const runsOn = (url: string) => { if (!ran.has(url)) ran.set(url, null) }
+/** What the core at an address is: its name where the server names it so, else its bytes read again (an immutable file on a built site). */
+const coreDigest = (url: string): Promise<string | null> => {
+  const named = buildOf(url)
+  if (named !== 'other') return Promise.resolve(named)
+  const asked = ran.get(url) ?? readTimed(url, async r => { if (!r.ok) throw new Error(`${url}: ${r.status}`); return digest(await r.arrayBuffer()) }, requests.fetchTimeout, fetch)
+  ran.set(url, asked)
+  asked.catch(() => ran.set(url, null))
+  return asked
+}
+/**
+ * The release saved edits belong to (packs.ts `buildingRelease`), or null. Its digest names the core as well, so it
+ * rejects where this page's world has ever run on another one: a server's own, a live reload's, or a newer page's over
+ * an older installed city.
+ */
+export async function buildingRelease(): Promise<string | null> {
+  const release = await packs.buildingRelease()
+  if (release === null) return null
+  const { buildingCore } = await where()
+  const cores = await Promise.all([...ran.keys()].map(coreDigest))
+  if (!cores.length || cores.some(c => c !== buildingCore)) throw new Error('This page does not run the engine core this city was built with, so its edits belong to no release. Open the city from its own build to use snapshots.')
+  return release
+}
+/** Refuses to put another core under a page whose buildings are bound to a release. Nothing is asked of an ordinary city. */
+export function keepsCore(): undefined | Promise<void> {
+  if (!packs.mayRequire()) return
+  return where().then(({ buildingCore }) => {
+    if (buildingCore) throw new Error("This city's buildings are bound to its release, so its engine core cannot be replaced. Nothing was changed. Build the city again with the new core.")
+  })
+}
+
+/**
+ * A city with rebuilt buildings is played on a core its release names, or not at all (#2580): the one its own pages came
+ * with, or its servers'. Told by the bytes that were compiled, whatever their address says, before a core is made of
+ * them. An ordinary city is not asked.
+ */
+async function builtFor(url: string): Promise<void> {
+  if (!packs.mayRequire()) return
+  await compileCore(url)
+  const { buildingCore, buildingServerCore } = await where()
+  if (!buildingCore) return
+  const runs = await cache.compiledFrom(url)
+  if (!runs || (runs !== buildingCore && runs !== buildingServerCore)) throw new Error(`This city's buildings were built with engine core ${buildingCore.slice(0, 12)}, and this page has ${runs ? runs.slice(0, 12) : 'one it cannot check'}. Load the page again, or open the city from its own build.`)
+}
+
 export async function openPageCore<T>(stock: string): Promise<T> {
-  if (!WORLD?.core) return open<T>(stock, { deferSurvey: true })
+  packs.prefetch()
+  if (!WORLD?.core) {
+    // One dropped connection is no reason for the page to fail: tiles and packs are asked for again too.
+    for (let left = 2; left > 0; left--) {
+      try { await compileCore(stock); break } catch (err) {
+        console.warn(`the engine core did not load, asking again: ${(err as Error).message}`)
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+    }
+    await builtFor(stock)
+    runsOn(stock)
+    return open<T>(stock, { deferSurvey: true })
+  }
   let url = `/page/core.wasm?v=${WORLD.core}`
   try {
     await compileCore(url)
@@ -300,10 +367,12 @@ export async function openPageCore<T>(stock: string): Promise<T> {
     if (!core || core === WORLD.core || !/^[0-9a-f]{64}$/.test(core)) throw err
     url = `/page/core.wasm?v=${core}`
   }
+  await builtFor(url)
   const instance = await open<T>(url, { deferSurvey: true })
   cache.setStockURL(stock)
   bootCoreModule = await compileCore(url)
   bootCoreURL = url
+  runsOn(url)
   return instance
 }
 
@@ -368,6 +437,8 @@ export async function hold(o: {
   read: typeof requests.read
   passed?: (url: string, body: ArrayBuffer) => void
   heroes: Landmark[]
+  /** Their file, which a release with rebuilt buildings names by digest, as it does every pack here. */
+  heroesFile?: ArrayBuffer | null
   squares: ArrayBuffer | null
   kerbs?: ArrayBuffer | null
   bridges?: ArrayBuffer | null
@@ -377,15 +448,15 @@ export async function hold(o: {
   taken?: (core: object, x0: number, z0: number, size: number) => void
   most?: number
 }): Promise<Source> {
-  // A server asks for a tile once, then lets it rest after a miss (world.mjs).
+  // A server asks for a tile once, then lets it rest after a miss (world.ts).
   requests.useServer(o.read, o.passed)
   owns = true
   residency.useServer(o.taken, o.most)
   tiles.clearVerified()
   asked = '1'; STREAM = true; ON = true
   Object.assign(HOLD, { keep: [Infinity, Infinity, Infinity], pageKeep: [Infinity, Infinity, Infinity], bytes: 0 })
-  packs.useServerPacks(o)
   const s = await manifest.useRelease(o.pointer)
+  await packs.useServerPacks(o, s.buildingRules, s.buildingInputs)
   worker.setLevels(s.levels)
   return s
 }

@@ -43,6 +43,7 @@ export const PANEL_ARTICULATION_BOUNDS = Object.freeze({
   bumperMaxDropMeters: 0.12,
   grilleFollowScale: 0.55,
   tailgateMaxLiftRad: 0.48,
+  lidMaxLeanRad: 0.07,
   doorMaxAjarRad: 0.28,
   doorMaxSagPitchRad: 0.035,
   doorOutwardClearanceMeters: 0.008,
@@ -490,6 +491,9 @@ export function evaluateVehiclePanelsInto(
   const frameNo = kin?.frameNo !== undefined && Number.isFinite(kin.frameNo) ? kin.frameNo : undefined
   const seedPhase = ((carKey * 2654435761) >>> 0) * (1 / 4294967296) * Math.PI * 2
   const B = PANEL_ARTICULATION_BOUNDS
+  // A sprung lid never sits square: it leans to the side struck hardest, or to one the car keeps (#2590).
+  const lidLean = (left: number, right: number): -1 | 1 =>
+    left > right + 0.02 ? -1 : right > left + 0.02 ? 1 : (Math.abs(Math.trunc(carKey)) & 1) === 0 ? 1 : -1
 
   for (let p = 0; p < SCULPTED_PANEL_COUNT; p++) {
     const panelIdx = p as SculptedPanelIndex
@@ -608,6 +612,7 @@ export function evaluateVehiclePanelsInto(
 
       // Positive rotation around +Z at rear cowl hinge lifts front edge (dx > 0) upward (+Y).
       art.rotRad[2] = liftRad
+      art.rotRad[0] = lidLean(cd ? clamp01(cd[0] ?? 0) : 0, cd ? clamp01(cd[1] ?? 0) : 0) * B.lidMaxLeanRad * buckle
     } else if (panelIdx === SCULPTED_PANEL_INDEX.TAILGATE) {
       const bone = rig?.[SCULPTED_BONE.PANEL_TAILGATE]
       if (hasNonZeroPivot(bone)) {
@@ -647,6 +652,7 @@ export function evaluateVehiclePanelsInto(
 
       // Tailgate extends behind its hinge (dx < 0): negative rotation around +Z lifts rear lip upward (+Y).
       art.rotRad[2] = -liftRad
+      art.rotRad[0] = lidLean(cd ? clamp01(cd[2] ?? 0) : 0, cd ? clamp01(cd[3] ?? 0) : 0) * B.lidMaxLeanRad * buckle
     } else {
       // Doors: `4 = doorL (DOOR_FL)`, `5 = doorR (DOOR_FR)`.
       const isLeft = panelIdx === SCULPTED_PANEL_INDEX.DOOR_L

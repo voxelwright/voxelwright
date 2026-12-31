@@ -2,9 +2,11 @@
 // TAA/TSR resolve, glow blit, readiness milestones (`seen`), `burst()`, and road marks loader
 // extracted from `engine/page/main.ts` (#73, #140, #165, #255, #330, #450, #704, #840).
 import { huskStreet, type HuskCarPose } from '../../../../../engine/page/husk-car.ts'
+import { frameTurns } from '../../../../../engine/page/turns.ts'
 import { readMappedTimestampBuffer, type Offscreen } from '../../../../../engine/probe/gpu.ts'
 import type { RoadProfiles } from '../../../../../engine/page/marks.ts'
 import { createSurveyScheduler } from '../../../../../engine/page/survey-scheduler.ts'
+import { FAR_WALLS_ON } from '../../../../../engine/page/wall-surface.ts'
 import { TurnBurstController } from '../../../../../engine/page/stream-traversal.ts'
 import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye } from '../../../../../engine/page/bay.ts'
 import { names as streetsNear } from '../bay.ts'
@@ -14,6 +16,7 @@ import { isDofActive, isLookCompositeActive } from '../../../../../engine/page/l
 import type { GlowSource } from '../../../../../engine/page/glow.ts'
 import { weaponHasScope } from '../../../../../engine/page/hud-shell.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
+import { lightInView } from '../../../../../engine/page/hw-ui/key-light.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import type { View } from '../../../../../engine/page/march.ts'
 import { MOTION_CUT, motionOn, motionSample, motionSim, motionStart, motionSubmitted, motionWatchMover, PACE_CLOCK_PHASE, paceOn, paceProbe } from '../../../../../engine/page/pace-probe.ts'
@@ -27,6 +30,7 @@ import type { Rewind } from '../../../../../engine/page/rewind.ts'
 import { createFrameClock, stepFrameClock } from '../../../../../engine/page/steer.ts'
 import { streamProbe } from '../../../../../engine/page/stream-probe.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
+import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
 import { furniture, furnitureView, type Crackle } from '../../../../../engine/page/street-furniture.ts'
 import { createStreetNames } from '../../../../../engine/page/street-names.ts'
 import { playClock } from '../../../../../engine/page/play-clock.ts'
@@ -38,7 +42,6 @@ import { M, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 import { populateOverlayInput, prepareBlitOptics, readbackActiveShaderProbe, resolveGlowLook, resolveTaaAndFroxel, type ResolvedBlitOptics, type TaaResolveOut } from './frame-optics.ts'
 import { createGpuQueueFence, createHiddenWarmupController, installFrameVisibilityListeners, moonShadowFloor, runFrameBurst, tickFrameSettler } from './frame-settler.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
 
 export { governorBudgetMs, SUN_SHARE, worldTakeBudgetMs } from './frame-budget.ts'
 
@@ -293,7 +296,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const bayOn = deps.bayOn ?? BAY_ON
   const started = deps.started ?? performance.now()
   const off = deps.off ?? new Set<string>()
-  // (The march's own parts, `shade` and `refl`, are left out by the same names: scripts/frame-ledger.mjs, #704.)
+  // (The march's own parts, `shade` and `refl`, are left out by the same names: scripts/frame-ledger.ts, #704.)
   march.ablate = off
 
   // The GPU's own time for the march, where the device can say: the page's own march, and the march of the world
@@ -445,7 +448,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let lastCoveredDraw = 0
   let marksAsked = false
   let roadProfiles: RoadProfiles | null = null
-  const surveyScheduler = createSurveyScheduler()
+  const surveyScheduler = createSurveyScheduler(undefined, undefined, pacing.tier !== 'phone' && FAR_WALLS_ON)
   const turnBurst = new TurnBurstController()
   const streamHint = createStreamHint(world, farModel)
   let prevEyeSpeedMps = 0
@@ -461,6 +464,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     eyeWasScratch,
     taaPrevEyeScratch,
     hwUiSizeScratch,
+    hudLightScratch,
     taaPrevFwdScratch,
     frustumScratch,
     sunTendTimingScratch,
@@ -480,6 +484,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     glowRcasSharp: 0,
   }
   let eyeWasValid = false
+  let lookAsked = false, lookBuilt = false
   let taaPrevValid = false
   let taaPrevTanHalf = 1
   let taaPrevFlags = -1
@@ -647,6 +652,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         const gap = ticks.gap
         if (ticks.reset) pacing.resetClock()
         pacing.advance(gap, engineFrame)
+        frameTurns.next(gap)
         frameMs = frameClock.frameMs; screenMs = frameClock.screenMs; fastestMs = frameClock.fastestMs
         for (const each of watchers) each(gap)
         telemetry?.frame(ticks.drawDt, gap, now, rawPerfScratch)
@@ -690,6 +696,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         // (The last frame's own work goes beside it: only that says the thread had a hand in a late frame, since a
         // frame also begins long after its refresh when it is the GPU that is behind.)
         if (draw && !ticks.reset) steer(budget, ticks.gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
+        if (draw && !ticks.reset && !arriving && !bursting) pacing.worked(now, lastWorkMs, gpuFence.busyMs, ticks.gap)
         steerParts.end('governor')
         // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
         ph?.stepSpells(dt)
@@ -809,7 +816,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const worldEye = eyeFine(getAhead() ?? v.eye)
       if (bayOn && !podiumActive && !resetInProgress && (ph?.alive.wheelDrive || world.raceLine || eyeSpeed >= 10)) {
-        streamHint.follow(now, v, mapSys?.data ?? null, engineFrame.eyeVelocity, ph?.alive.wheelDrive)
+        // (One who flies goes over the roads, not along them: no map, and what is ahead is straight on.)
+        streamHint.follow(now, v, ph?.me.jet.on ? null : mapSys?.data ?? null, engineFrame.eyeVelocity, ph?.alive.wheelDrive)
       } else streamHint.stop()
       if (!podiumActive) {
         // Keep frustum-first column prioritization active (`only = false` under #1611 honest boot gate and after `seen.near`)
@@ -834,7 +842,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         world.takeBudgetMs = loaderUp ? (isPhone ? 8 : Infinity) : worldTakeBudgetMs(eyeSpeed, world.stats.wanted, isPhone)
         world.urgentTakeBudgetMs = loaderUp ? (isPhone ? 8 : Infinity) : (isPhone ? 2.0 : 5.0)
       }
-      world.update(worldEye)
+      // Defer starting a new background paged-worker turn inside `world.update()` when this frame
+      // will immediately run `stepFight` + `drawMarch` (`flushFrame`), so arriving rocket impacts
+      // find the worker free and post at `t ≈ 0` instead of waiting on a turn sent 0.8 ms earlier (#2855).
+      const deferPagedSend = Boolean(
+        world.paged && seen.near > 0 && !loaderUp && !podiumActive && !off.has('march') && pose.y <= spaceY,
+      )
+      world.update(worldEye, deferPagedSend)
       if (!podiumActive && seen.near > 0 && now - seen.near >= 3000 && !resetInProgress && getResetWarmFrames() === 0) {
         const newlyLate = world.auditFrustumLateness(worldEye)
         if (newlyLate > 0) telemetry?.recordLateSectorInFrustum(newlyLate, worldEye)
@@ -938,6 +952,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         furniture.step(dt * worldRate, v.eye, kindAt, heldAt, surfaceAt, crackle)
         if (furnitureView()) streetNames.step(v.eye[0], v.eye[2])
       }
+      if (bayOn) fallenTrees.step(dt * worldRate, kindAt, heldAt)
       ph?.gathering.step(dt * worldRate)
       smokeRef?.step(dt * worldRate)
       if (rewind && smokeRef) smokeRef.setClock(rewind.clock)
@@ -1000,6 +1015,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         (flags !== taaPrevFlags ? MOTION_CUT.flags : 0) | (march.maps !== taaPrevMaps ? MOTION_CUT['march.maps'] : 0) | (march.under !== taaPrevUnder ? MOTION_CUT['march.under'] : 0) |
         (sceneRenderer.taaNeedsReset ? MOTION_CUT.requested : 0) | (sceneRenderer.taaWasActive ? 0 : MOTION_CUT['was-inactive'])
       const sceneOut = sceneRenderer.renderScenePass(sceneInputScratch)
+      world.paged?.pump()
       if (motionOn()) motionSample({
         now, simDt: ticks.simDt, drawDt: dt, worldRate, paused: isMenuPaused(), eye: v.eye, forward: v.forward, right: v.right, up: v.up, tanHalf: v.tanHalf, aspect: sceneOut.aspect,
         indoors: !!getWalkInSys()?.inside, taaReset: sceneOut.taaReset, cutBits, held: (code) => controls.held(code), alive: ph?.alive ?? null, husk: huskStreet() ?? null,
@@ -1009,11 +1025,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const upscaleMode = getUpscaleMode()
       const pillars = getPillars()
       const lowTierNow = pacing.tier === 'phone' || activeTierNow === 'min'
-      const rawGlowLook = pillars?.glowLookForFrame((now - started) / 1000) ?? null
-      const glowLook = resolveGlowLook(rawGlowLook, ph, lowTierNow, activeSpecNow, getUserSetMotionBlur, v, sceneOut.aspect, glowLookScratch, heroMaskScratch)
+      // The look comes from the marcher itself: the pillars load only when a photo tool asks for them, and motion blur
+      // waited on them without ever being drawn (#2572). Its shaders are built aside, so the first drive never stops for them.
+      const wantsLook = march.lookTheme !== 'natural' || march.motionBlur > 0 || Boolean(march.dof?.enabled)
+      if (wantsLook && !lookAsked) { lookAsked = true; void blit.warmLook().then((built) => { lookBuilt = built }) }
+      const rawGlowLook = wantsLook && lookBuilt ? march.buildGlowLook({ time: (now - started) / 1000 }) : null
+      const glowLook = resolveGlowLook(rawGlowLook, ph, lowTierNow, activeSpecNow, getUserSetMotionBlur, v, sceneOut.aspect, glowLookScratch, heroMaskScratch, frameMs)
       const overlayAuxNeeded = Boolean(isLookCompositeActive(glowLook) || isDofActive(glowLook))
       let drewPieces = false
-      let froxelFogRan = false
+      let froxelFogRan = false, fogCarried = false
       let deferredFroxelSkyWeight: number | null = null
       if (!sceneOut.inSpace) {
         const overlayOut = getOverlayRenderer().draw(populateOverlayInput(
@@ -1024,6 +1044,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         drewPieces = overlayOut.drewPieces
         sceneRenderer.lastCatenaryActive = overlayOut.lastCatenaryActive
         froxelFogRan = overlayOut.froxelFogRan
+        fogCarried = overlayOut.fogCarried
         deferredFroxelSkyWeight = overlayOut.deferredFroxelSkyWeight
         drawParts.end('overlays')
       }
@@ -1073,6 +1094,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           activeSpecNow, lowTierNow, podiumActive, pose.y, spaceY, rainTime, glowNight, shown.direct, ph, getDriveEnergy,
         )
         const underCover = march.rain > 0 && rainSheltered()
+        blit.setVeil(!off.has('hwui') && !!getHwUi?.()?.wheelNow())
         blit(
           encoder,
           blitSrc,
@@ -1117,7 +1139,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const uiBegan = performance.now()
       if (drawUi) {
         hwUiSizeScratch[0] = canvas.width; hwUiSizeScratch[1] = canvas.height
-        hwUi.submit(blitSrc, backbufferView, hwUiSizeScratch, blit.exposure())
+        hwUi.submit(blitSrc, backbufferView, hwUiSizeScratch, blit.exposure(),
+          // The HUD's one light leans to the side the sun is on, or at night the moon; where there is neither it rests.
+          getWalkInSys()?.inside || march.under || pose.y > spaceY || podiumActive || ph?.alive.inside ? null : lightInView(shown.sun, v.right, v.up, hudLightScratch))
       } else hwUi?.deactivate()
       // DOM measurement and encoding are CPU work, even after the scene submit.
       const uiEnd = performance.now()
@@ -1192,9 +1216,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         sampled.dynShadowRan = sceneOut.dynShadowRan
         sampled.volCloudsRan = sceneOut.volCloudsRan
         sampled.froxelFogRan = froxelFogRan
+        sampled.fogCarried = fogCarried
         sampled.giRan = sceneOut.giRan
+        sampled.giCarried = sceneOut.giCarried
         // The pace phase comes between two of the clock's own (probe on only); they keep their order.
         if (timedPace) clock.paceTurn = false
+        // (Phases 1 and 2 time the light's volumes. A frame that carried them has nothing to time, and the phase goes on all the
+        // same: kept, it could meet such a frame every time and leave the others without their turn.)
         else { clock.phase = sceneOut.giRan ? ((clock.phase + 1) & 3) : 0; clock.paceTurn = paceOn() }
         void readMappedTimestampBuffer(gpuTimes.readbackOptions)
         overlayParts.end('gpuTimes')

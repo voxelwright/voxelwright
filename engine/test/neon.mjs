@@ -1,14 +1,14 @@
 // The PLAY sign's painter and record, checked without a GPU (#429, page/neon.ts, sf/boards.json): what its text says
 // (the arrow's word and the blade's), the chase (the Castro Theatre's: edges, the words red twice, letter by letter from
 // the top, held), its layout (the blade's point where its record stands it, the parts of its picture that are sign),
-// and that sf/boards.mjs lays the file with the way in as a neon sign and refuses one that is wrong.
+// and that sf/boards.ts lays the file with the way in as a neon sign and refuses one that is wrong.
 //
 //   node test/neon.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { bladeAt, bladeCap, bladeLightSpan, bladeOf, bladeParts, bladeWide, chase, neonEmitter, ROUND } from '../page/neon.ts'
-import { seated, wrong } from '../sf/boards.mjs'
+import { seated, wrong } from '../sf/boards.ts'
 import { here } from './kit.mjs'
 
 const failures = []

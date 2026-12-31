@@ -18,6 +18,7 @@ import {
 } from '../page/sculpted-car-rig.ts'
 import { huskModelMatrix, transformPoint } from '../page/husk-car.ts'
 import { detachedWheelCornersFromFeet, SCULPTED_WHEELS } from '../page/vehicle-damage-map.ts'
+import { createDamageEffects } from '../page/sculpted-car-runtime/effects.ts'
 import {
   applyWheelBuckleToRigBones,
   cellsPerSecToMps,
@@ -876,6 +877,195 @@ function buildMinimalSplitWheelGlb() {
   assert.equal(isZeroMat(pose, SCULPTED_BONE.WHEEL_RL_ROLL), false)
   assert.equal(isZeroMat(pose, SCULPTED_BONE.ROTOR_RL), false)
   ok('end-to-end fillSculptedRig root compatibility')
+}
+
+// ── 8. Regression (#2587): createDamageEffects.emit when slot.tiers[0] is null ──
+{
+  const fit = sculptedCarFit(VALOR_DUELIST_MANIFEST)
+  const origin = [20, 0, -10]
+  const baseRig = makeRig({ splitRotors: true })
+  const coarseNoWheelRig = makeRig({ splitRotors: false, presentWheels: false })
+  const hiddenMask = {
+    partMask: 0xffffffff,
+    hiddenPartMask: 0,
+    shatteredGlass: 0,
+    hiddenPaneMask: 0,
+    shatteredPanes: 0,
+    hasHidden: false,
+    tierKind: 'traffic',
+  }
+  const makeBaseCar = (overrides = {}) => ({
+    key: 404,
+    pos: [120, 4, 48],
+    rot: [0, 0, 0, 1],
+    off: [24, 0, 10.5],
+    size: [48, 14, 21],
+    hide: [],
+    lamps: [0, 0, 0, 1],
+    speedMps: 18,
+    grounded: true,
+    ...overrides,
+  })
+  const expectedCornerWorld = (car, rig, cornerIdx) => {
+    const root = new Float64Array(16)
+    huskModelMatrix(root, car, origin)
+    for (let k = 0; k < 12; k++) root[k] *= fit.fineCellsPerMeter
+    const pt = transformPoint(root, rig[SCULPTED_BONE.WHEEL_FL + cornerIdx * 2].pivot)
+    return [pt[0] + origin[0], pt[1] + origin[1], pt[2] + origin[2]]
+  }
+
+  // Case A: VLOD1 slot with unloaded/evicted L0 (tiers[0] === null), resident L1, and populated baseRig.
+  const tracker = new DetachedWheelTracker()
+  const effects = createDamageEffects(tracker)
+  const tier1 = { tierKind: 'traffic', rig: baseRig }
+  const tier2Coarse = { tierKind: 'coarse', rig: coarseNoWheelRig }
+  const vlodSlot = {
+    id: VALOR_DUELIST_MANIFEST.id,
+    manifest: VALOR_DUELIST_MANIFEST,
+    tiers: [null, tier1, tier2Coarse, null, null],
+    baseRig,
+    paneGeometry: null,
+    glassPaneMasks: new Map(),
+  }
+
+  // A1. Attached damaged wheel sparks when tiers[0] is null.
+  effects.reset()
+  const damagedCar = makeBaseCar({ wheelHealth: [0.1, 1, 1, 1] })
+  effects.emit(vlodSlot, damagedCar, tier1, {}, origin, null, hiddenMask, 0, undefined, fit.cellsPerMeter, fit.fineCellsPerMeter)
+  const damagedSparks = effects.wheelSparks()
+  assert.equal(damagedSparks.length, 1, 'damaged FL wheel emits spark even while tiers[0] is null')
+  assert.equal(damagedSparks[0].cornerIdx, 0)
+  assert.equal(damagedSparks[0].detached, false)
+  assert.equal(damagedSparks[0].anchorWorld.every(Number.isFinite), true)
+  assert.ok(damagedSparks[0].rate > 0)
+
+  // A2. Shredded bare-rim sparks on a coarse tier (L2) prefer slot.baseRig over coarse tier.rig lacking wheel bones.
+  effects.reset()
+  const shreddedCar = makeBaseCar({ wheelHealth: [1, 1, 1, 1], tireShredded: 1 << 1 })
+  effects.emit(vlodSlot, shreddedCar, tier2Coarse, {}, origin, null, { ...hiddenMask, tierKind: 'coarse' }, 0, undefined, fit.cellsPerMeter, fit.fineCellsPerMeter)
+  const rimSparks = effects.wheelSparks()
+  assert.equal(rimSparks.length, 1, 'shredded FR rim emits sparks using baseRig when tiers[0] is null and coarse tier lacks wheel bones')
+  assert.equal(rimSparks[0].cornerIdx, 1)
+  assert.equal(rimSparks[0].detached, false)
+  assert.equal(rimSparks[0].anchorLocal[0], baseRig[SCULPTED_BONE.WHEEL_FR].pivot[0])
+  assert.equal(rimSparks[0].anchorLocal[2], baseRig[SCULPTED_BONE.WHEEL_FR].pivot[2])
+  assert.equal(rimSparks[0].anchorWorld.every(Number.isFinite), true)
+  assert.ok(rimSparks[0].rate > 0)
+
+  // A3. Detached-wheel sync & sparks when tiers[0] is null, followed by cleared mask while tracker.count > 0.
+  effects.reset()
+  const detachedCar = makeBaseCar({ wheelHealth: [1, 1, 0, 1] })
+  const rlWorld = expectedCornerWorld(detachedCar, baseRig, 2)
+  const rlPiece = {
+    born: { id: 902, size: [6, 6, 3] },
+    pos: [rlWorld[0] + 0.5, rlWorld[1], rlWorld[2]],
+    rot: [0, 0, 0, 1],
+    meshDrawn: false,
+  }
+  effects.emit(
+    vlodSlot,
+    detachedCar,
+    tier1,
+    { detachedPieces: [rlPiece] },
+    origin,
+    null,
+    hiddenMask,
+    1 << 2,
+    undefined,
+    fit.cellsPerMeter,
+    fit.fineCellsPerMeter,
+  )
+  assert.equal(tracker.count, 1, 'detached RL wheel binds cleanly while tiers[0] is null')
+  assert.equal(rlPiece.meshDrawn, true)
+  const detachedSparks = effects.wheelSparks()
+  assert.equal(detachedSparks.length, 1)
+  assert.equal(detachedSparks[0].cornerIdx, 2)
+  assert.equal(detachedSparks[0].detached, true)
+  assert.ok(detachedSparks[0].rate > 0)
+
+  // Now mask is 0 (repaired/intact car), but tracker.count > 0 still enters the detached-sync branch with tiers[0] === null.
+  effects.reset()
+  const repairedCar = makeBaseCar({ wheelHealth: [1, 1, 1, 1] })
+  effects.emit(
+    vlodSlot,
+    repairedCar,
+    tier1,
+    { detachedPieces: [rlPiece] },
+    origin,
+    null,
+    hiddenMask,
+    0,
+    undefined,
+    fit.cellsPerMeter,
+    fit.fineCellsPerMeter,
+  )
+  assert.equal(tracker.count, 0, 'cleared detached mask releases tracker entry cleanly while tiers[0] is null')
+  assert.equal(rlPiece.meshDrawn, false)
+  assert.equal(effects.wheelSparks().length, 0)
+
+  // Case B: Non-VLOD fallback (tiers[0] === null, baseRig === null, resident tiers[2] with rig).
+  const tier2Rig = makeRig({
+    splitRotors: false,
+    pivots: [
+      [1.4, 0.35, -0.78],
+      [1.4, 0.35, 0.78],
+      [-1.3, 0.35, -0.78],
+      [-1.3, 0.35, 0.78],
+    ],
+  })
+  const tier2WithRig = { tierKind: 'coarse', rig: tier2Rig }
+  const nonVlodSlot = {
+    id: VALOR_DUELIST_MANIFEST.id,
+    manifest: VALOR_DUELIST_MANIFEST,
+    tiers: [null, null, tier2WithRig, null, null],
+    baseRig: null,
+    paneGeometry: null,
+    glassPaneMasks: new Map(),
+  }
+  effects.reset()
+  effects.emit(
+    nonVlodSlot,
+    makeBaseCar({ wheelHealth: [1, 1, 1, 1], tireShredded: 1 << 3 }),
+    tier2WithRig,
+    {},
+    origin,
+    null,
+    { ...hiddenMask, tierKind: 'coarse' },
+    0,
+    undefined,
+    fit.cellsPerMeter,
+    fit.fineCellsPerMeter,
+  )
+  const fallbackSparks = effects.wheelSparks()
+  assert.equal(fallbackSparks.length, 1, 'falls back to active tier.rig when both tiers[0] and baseRig are null')
+  assert.equal(fallbackSparks[0].cornerIdx, 3)
+  assert.equal(fallbackSparks[0].anchorLocal[0], tier2Rig[SCULPTED_BONE.WHEEL_RR].pivot[0])
+
+  // Case C: Defensive guard when no rig is available on any tier.
+  const noRigSlot = {
+    id: VALOR_DUELIST_MANIFEST.id,
+    manifest: VALOR_DUELIST_MANIFEST,
+    tiers: [null, null, null, null, null],
+    baseRig: null,
+    paneGeometry: null,
+    glassPaneMasks: new Map(),
+  }
+  effects.reset()
+  effects.emit(
+    noRigSlot,
+    damagedCar,
+    { tierKind: 'coarse', rig: undefined },
+    { detachedPieces: [] },
+    origin,
+    null,
+    { ...hiddenMask, tierKind: 'coarse' },
+    1 << 0,
+    undefined,
+    fit.cellsPerMeter,
+    fit.fineCellsPerMeter,
+  )
+  assert.equal(effects.wheelSparks().length, 0, 'missing rig on all sources guards safely without throwing')
+  ok('createDamageEffects.emit handles null tiers[0] via baseRig/tier.rig fallback (#2587)')
 }
 
 console.log('vehicle-damage-wheels ok')

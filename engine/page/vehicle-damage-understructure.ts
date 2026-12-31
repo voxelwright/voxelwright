@@ -20,7 +20,7 @@ import {
   type CrashWheel,
   type DeformState,
 } from './crash-field.ts'
-import { FINE_LOOK_PER, HERO_ALL_PARTS } from './hero-limits.mjs'
+import { FINE_LOOK_PER, HERO_ALL_PARTS } from './hero-limits.ts'
 import { HUSK_DOOR_OPEN_EPS } from './husk-car.ts'
 import { SCULPTED_BONE, SCULPTED_PART_ID } from './sculpted-car-decode.ts'
 import type { SculptedCarManifest, SculptedCarRigSpec, Vec3 } from './sculpted-car-manifest.ts'

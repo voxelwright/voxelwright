@@ -1,0 +1,20 @@
+{
+ "dir": "~/.village/engine/player-2498/refs/scan",
+ "cut": 1.1,
+ "views": {
+  "front": {
+   "file": "bald-front.png",
+   "marks": [125, 668],
+   "mid": 512
+  },
+  "side": {
+   "file": "bald-side.png",
+   "marks": [115, 722]
+  },
+  "back": {
+   "file": "bald-back.png",
+   "marks": [113, 745],
+   "mid": 512
+  }
+ }
+}

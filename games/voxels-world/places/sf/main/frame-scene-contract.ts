@@ -26,8 +26,10 @@ import type { RestirDIPass } from '../../../../../engine/page/restir.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../../../../../engine/page/shader-probe.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
 import type { Space } from '../../../../../engine/page/space.ts'
+import type { StreetTrees } from '../../../../../engine/page/street-trees.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
+import type { CellBox } from '../../../../../engine/page/grass.ts'
 import type { VolumetricClouds, VolumetricCloudsParams } from '../../../../../engine/page/volumetric-clouds.ts'
 import type { Flowing, ShallowWaterWakes } from '../../../../../engine/page/water.ts'
 import type { ShownLight } from '../../../../../engine/page/main/atmosphere.ts'
@@ -65,6 +67,8 @@ export interface SceneRendererDeps {
   readonly seen: { readonly first: number }
   readonly off: ReadonlySet<string>
   readonly started: number
+  /** A shared world's time for what moves in the air (shared-sky.ts), or null: the page's own. */
+  readonly getAirTime?: () => ((now: number) => number) | null
   readonly phone: boolean
   readonly eagerAll: boolean
   readonly spaceY: number
@@ -102,6 +106,7 @@ export interface SceneRendererDeps {
   readonly getRestirOverride: () => boolean | null
   readonly getRestirPass: () => RestirDIPass | null
   readonly getCatenaryWires: () => CatenaryWires | null
+  readonly getStreetTrees?: () => StreetTrees | null
   readonly getCatenaryEnabled: () => boolean
   readonly getCatenaryShadowsEnabled: () => boolean
   readonly getLampPhaseOverride: () => number | null
@@ -156,6 +161,7 @@ export interface ScenePassOut {
   overlayTemporal: OverlayTemporal
   activeProbe: ActiveShaderProbe | null
   seconds: number
+  airSeconds: number
   aspect: number
   isDebugOrPlain: boolean
   fogLvl: number
@@ -180,6 +186,8 @@ export interface ScenePassOut {
   volCloudsRan: boolean
   gtaoRan: boolean
   giRan: boolean
+  /** The light's volumes were an earlier frame's (`Marcher.giCarried`). */
+  giCarried: boolean
   restirRan: boolean
   contactShadowsActive: boolean
   windowed: boolean
@@ -210,6 +218,8 @@ export interface SceneRenderer {
   restirNeedsReset: boolean
   restirFrame: number
   grassNeedsRefresh: boolean
+  /** Boxes of cells laid since the grass was last updated; `touchGrass` (grass-touched.ts) adds to it. */
+  grassTouched: CellBox[]
   lastWireRev: number
   lastWireX: number
   lastWireZ: number
@@ -221,44 +231,6 @@ export interface SceneRenderer {
   bumpGiForceFull(): void
   recordPrevOverlayView(v: View, aspect: number): void
   renderScenePass(input: ScenePassInput): ScenePassOut
-}
-
-export interface MutableSkyLutParams {
-  sunDir: readonly [number, number, number]
-  rayleighScattering: [number, number, number]
-  horizonWhiten: number
-  horizonWarm: number
-  haze: number
-  cameraAltitudeKm: number
-  cameraForward: readonly [number, number, number]
-  cameraRight: readonly [number, number, number]
-  cameraUp: readonly [number, number, number]
-  cameraTanHalfFovY: number
-  cameraAspect: number
-}
-
-export interface MutableVolCloudsParams {
-  renderSize: readonly [number, number]
-  cameraPosKm: readonly [number, number, number]
-  cameraForward: readonly [number, number, number]
-  cameraRight: readonly [number, number, number]
-  cameraUp: readonly [number, number, number]
-  tanHalfFovY: number
-  aspect: number
-  sunDir: readonly [number, number, number]
-  sunColor: readonly [number, number, number]
-  applySunTransmittance: boolean
-  ambientSky: readonly [number, number, number]
-  ambientGround: readonly [number, number, number]
-  silverLiningG: number
-  coverage: number
-  densityScale: number
-  cloudType: number
-  detailErosion: number
-  time: number
-  strength: number
-  reset: boolean
-  timestampWrites: VolumetricCloudsParams['timestampWrites']
 }
 
 export interface MutableMarchExtra {
@@ -288,8 +260,11 @@ export interface MutableMarchExtra {
   clusterActive: boolean
   skipLocalLights: boolean
   skipGtao: boolean
+  skipGi: boolean
+  skipRestir: boolean
   froxelFogActive: boolean
   giActive: boolean
+  giCarry: boolean
   giReset: boolean
   giSvgfReset: boolean
   giForceFull: boolean

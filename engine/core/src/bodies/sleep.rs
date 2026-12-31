@@ -27,7 +27,7 @@
 //!
 //! `asleep_unsupported` is the check on all of this, and shares none of it: it looks at where each sleeper is and
 //! what is under it, as the soaks' detector of the same name does.
-use super::living::{QUIET, ray};
+use super::living::{QUIET, ray_unpredicted};
 use super::*;
 
 /// How much of a touch's push must be upward for it to hold a body up: within sixty degrees of straight up.
@@ -222,6 +222,30 @@ impl Body {
     /// Whether it stands for a body moved elsewhere (`Live::ghost`): it is where it is put, and counts as held.
     pub(crate) fn ghostly(&self) -> bool {
         self.live.as_ref().is_some_and(|live| live.ghost)
+    }
+
+    /// Whether shots, blasts, blades and fire pass it by (`Live::spared`).
+    pub(crate) fn spared(&self) -> bool {
+        self.spares() == living::Spared::Yes
+    }
+
+    pub(in crate::bodies) fn spares(&self) -> living::Spared {
+        self.live.as_ref().map_or(living::Spared::No, |live| live.spared)
+    }
+
+    /// Whether the boxes round it and `other` overlap.
+    pub(in crate::bodies) fn amid(&self, other: &Body) -> bool {
+        let (one, two) = (self.aabb(), other.aabb());
+        (0..3).all(|k| one.min[k] <= two.max[k] && one.max[k] >= two.min[k])
+    }
+
+    /// Whether it and `other` pass through each other: a thing nothing touches, or whoever a ghost stands for and what rolls.
+    pub(in crate::bodies) fn passes(&self, other: &Body) -> bool {
+        match self.spares() {
+            living::Spared::No => false,
+            living::Spared::Yes => !self.ghostly() || other.live.as_ref().is_some_and(|live| live.rides()),
+            living::Spared::Leaving => self.live.as_ref().is_some_and(|live| live.within.contains(&other.id)),
+        }
     }
 
     /// Awake, with nothing counted towards sleeping again and nothing known to hold it. The rest of its island is
@@ -827,17 +851,7 @@ impl Bodies {
         if !self.water.gained_in_aabb(lo, hi, d, epoch) {
             return false;
         }
-        let buoy = self.water.compute_buoyancy(
-            self.origin.told(b.pos),
-            b.rot,
-            b.com,
-            b.size,
-            &b.cells,
-            [0.0; 3],
-            [0.0; 3],
-            self.sea_level,
-            b.enclosed_air(),
-        );
+        let buoy = float::at_rest(&self.water, self.origin, self.sea_level, b);
         if buoy.submerged_cells == 0 {
             return false;
         }
@@ -1301,6 +1315,10 @@ impl Bodies {
                         if !other.asleep || other.ghostly() || wake.contains(&other.id) {
                             continue;
                         }
+                        // (The car they are getting out of does not feel them.)
+                        if ghost.live.as_ref().is_some_and(|live| live.through == other.id) {
+                            continue;
+                        }
                         if ghost_sweep_hits(ghost, &m, he, dist, other) {
                             wake.push(other.id);
                         }
@@ -1368,7 +1386,11 @@ impl Bodies {
         }
         for b in &mut self.list {
             if let Some(live) = b.live.as_ref().filter(|live| !b.asleep && !live.ghost) {
-                (b.hold.ground, b.hold.aloft) = (b.hold.ground || live.on > 0, live.holds_itself_up());
+                let (ground, decks) = live.stands_on();
+                (b.hold.ground, b.hold.aloft) = (b.hold.ground || ground, live.holds_itself_up());
+                for id in decks {
+                    b.hold.rest_on(id);
+                }
             }
         }
         // What rests on top of a body is not something that body leans against: a stepped edge contact under
@@ -1511,7 +1533,9 @@ impl Bodies {
                 if rested || old {
                     down.push((b.id, false));
                 }
-            } else if old {
+            } else if old || b.still >= OLD {
+                // An ungrounded loose piece that neither slept nor moved for `OLD` (6 s) is wedged
+                // against walls with `n[1] <= 0.5`; shed it as dust rather than keeping it awake for 18 s (#2855).
                 down.push((b.id, true));
             }
         }
@@ -1554,9 +1578,33 @@ impl Bodies {
         }
         // Who is held: by the world; by a body under it that is held; by a joint at rest to the world or to a body
         // that is held. Found from the world up, until nothing more is.
+        // Verify `b.hold.ground` against `direct_under` for quiet awake candidates so a grazing wall/ledge contact
+        // (`n[1] > 0.5`) can never freeze a body in mid-air and violate `asleep_unsupported == 0` (#2855).
         let mut held = std::mem::take(&mut self.held_buf);
         held.clear();
-        held.extend(self.list.iter().map(|b| b.ghostly() || b.asleep || b.hold.ground || b.hold.aloft));
+        held.resize(n, false);
+        let mut check_ground: Vec<usize> = Vec::new();
+        for i in 0..n {
+            let b = &self.list[i];
+            if b.ghostly() || b.asleep || b.hold.aloft {
+                held[i] = true;
+            } else if b.hold.ground {
+                let quiet = match &b.live {
+                    Some(live) => live.quiet >= QUIET,
+                    None => b.still >= STILL_FOR || (tied(b.id) && b.hold.calm >= HUNG_FOR),
+                };
+                if quiet {
+                    check_ground.push(i);
+                } else {
+                    held[i] = true;
+                }
+            }
+        }
+        for i in check_ground {
+            if self.direct_under(i).is_some() {
+                held[i] = true;
+            }
+        }
         loop {
             let mut more = false;
             for i in 0..n {
@@ -1582,7 +1630,10 @@ impl Bodies {
         let mut slept = false;
         let water_present = self.sea_level.is_some() || self.water.wet() > 0;
         let mut scratch = std::mem::take(&mut self.sleep_scratch);
-        for island in self.islands.build_islands(n) {
+        let mut hits = std::mem::take(&mut self.query_buf);
+        let mut islands = std::mem::replace(&mut self.islands, IslandSolver::new());
+        let mut under_ready = false;
+        for island in islands.build_islands(n) {
             let (mut any, mut all_asleep, mut all_ready) = (false, true, true);
             for &m in &island.members {
                 let b = &self.list[m];
@@ -1597,12 +1648,44 @@ impl Bodies {
                     Some(live) => live.quiet >= QUIET,
                     None => b.still >= STILL_FOR || (jointed && b.hold.calm >= HUNG_FOR),
                 };
-                let waits = b.loose(jointed) && (b.passing || lies(&self.list, &self.id_to_idx, b, &ties, &mut scratch));
+                let waits = b.loose(jointed) && (b.passing || crate::kinds::gives_way(b.stuff) > 0.0 || lies(&self.list, &self.id_to_idx, b, &ties, &mut scratch));
                 // (one that sleeps already is ready, whether or not it has been counted into an island yet)
                 all_ready &= b.asleep || (held[m] && quiet && !waits);
             }
             if !any || all_asleep {
                 continue;
+            }
+            // Verify every newly-sleeping body against the exact geometric support check (`under`)
+            // so `b.hold.on` / `hung` / multi-body edge contacts can never freeze an unsupported body (#2855).
+            if all_ready {
+                let needs_check = island.members.iter().any(|&m| {
+                    let b = &self.list[m];
+                    !b.asleep && !b.ghostly() && !b.live.as_ref().is_some_and(|live| live.holds_itself_up())
+                });
+                if needs_check {
+                    if !under_ready {
+                        if self.broadphase_stale || self.broadphase.bvh.len() != self.list.len() {
+                            self.sync_broadphase_incremental(STEP);
+                        }
+                        if scratch.memo.len() < n {
+                            scratch.memo.resize(n, 0);
+                        }
+                        if scratch.slot.len() < n {
+                            scratch.slot.resize(n, usize::MAX);
+                        }
+                        under_ready = true;
+                    }
+                    for &m in &island.members {
+                        let b = &self.list[m];
+                        if b.asleep || b.ghostly() || b.live.as_ref().is_some_and(|live| live.holds_itself_up()) {
+                            continue;
+                        }
+                        if self.under(m, &mut hits, &mut scratch) == Under::Hangs {
+                            all_ready = false;
+                            break;
+                        }
+                    }
+                }
             }
             if all_ready {
                 let island_id = next_island;
@@ -1624,17 +1707,7 @@ impl Bodies {
                             let (lo, hi) = (self.origin.told(r.min), self.origin.told(r.max));
                             if self.sea_level.is_some_and(|sea| lo[1] < sea) || self.water.wet_in_aabb(lo, hi) {
                                 let b = &self.list[m];
-                                let buoy = self.water.compute_buoyancy(
-                                    self.origin.told(b.pos),
-                                    b.rot,
-                                    b.com,
-                                    b.size,
-                                    &b.cells,
-                                    [0.0; 3],
-                                    [0.0; 3],
-                                    self.sea_level,
-                                    b.enclosed_air(),
-                                );
+                                let buoy = float::at_rest(&self.water, self.origin, self.sea_level, b);
                                 if buoy.submerged_cells > 0 {
                                     w_settled = true;
                                     w_lift = buoy.force[1];
@@ -1662,6 +1735,11 @@ impl Bodies {
                 }
             }
         }
+        for idx in scratch.memo_touched.drain(..) {
+            scratch.memo[idx] = 0;
+        }
+        self.islands = islands;
+        self.query_buf = hits;
         self.sleep_scratch = scratch;
         self.next_island = next_island;
         self.held_buf = held;
@@ -1727,6 +1805,11 @@ impl Bodies {
                 Under::Unjudged => w.unjudged += 1,
                 Under::Hangs => {
                     w.hanging += 1;
+                    if anomalies::enabled() {
+                        let b = &self.list[i];
+                        let _cause = anomalies::scope_cause(anomalies::CAUSE_SLEEP_CHECK, b.id, 0);
+                        anomalies::record(anomalies::EVENT_ASLEEP_UNSUPPORTED, b.id, 0, super::stats::count(b.count));
+                    }
                     if w.first.is_none() {
                         w.first = Some((self.list[i].id, self.place_of(&self.list[i])));
                     }
@@ -1930,22 +2013,28 @@ impl Bodies {
             let (ix, iz) = if ilen > 1e-6 { (iw[0] / ilen, iw[2] / ilen) } else { (0.0, 0.0) };
             // Probe slightly inward horizontally (0.08 cells) to clear exact-face floor() bias and <= 0.02 wall
             // slop, and require an exposed horizontal top surface directly beneath (solid below, air above it) so
-            // grazing a vertical wall with air underneath never counts as ground support.
+            // grazing a vertical wall with air underneath never counts as ground support. Check both `-0.25`
+            // (thin 1-cell horizontal ledges) and `-0.75` (settled clearance above thicker floors).
+            let q0 = [p[0] + ix * 0.08, p[1] - 0.25, p[2] + iz * 0.08];
+            let c0 = origin.cell(q0);
+            if ground.stops_unpredicted(c0[0], c0[1], c0[2]) && !ground.stops_unpredicted(c0[0], c0[1] + 1, c0[2]) {
+                return true;
+            }
             let q1 = [p[0] + ix * 0.08, p[1] - 0.75, p[2] + iz * 0.08];
             let c1 = origin.cell(q1);
-            if ground.stops(c1[0], c1[1], c1[2]) && !ground.stops(c1[0], c1[1] + 1, c1[2]) {
+            if ground.stops_unpredicted(c1[0], c1[1], c1[2]) && !ground.stops_unpredicted(c1[0], c1[1] + 1, c1[2]) {
                 return true;
             }
             // Buried sleeper fallback: solid world directly beneath the corner stepped well inside the body's own
             // footprint (0.35 cells inward horizontally), so a vertical wall grazed from outside cannot match.
             let q2 = [p[0] + ix * 0.35, p[1] - 0.75, p[2] + iz * 0.35];
             let c2 = origin.cell(q2);
-            ground.stops(c2[0], c2[1], c2[2])
+            ground.stops_unpredicted(c2[0], c2[1], c2[2])
         }) {
             return true;
         }
         if let Some(live) = &b.live {
-            if live.foot_rays(b).iter().any(|&(from, way, reach)| ray(ground, origin, from, way, reach + 0.5).is_some()) {
+            if live.foot_rays(b).iter().any(|&(from, way, reach)| ray_unpredicted(ground, origin, from, way, reach + 0.5).is_some()) {
                 return true;
             }
         }
@@ -1967,6 +2056,17 @@ impl Bodies {
         for &k in hits.iter() {
             let Some(c) = self.list.get(k).filter(|_| k != i) else { continue };
             if reach.intersects(&c.aabb()) && (lifted(b, c, b, c, -0.75) || lifted(c, b, b, c, 0.75)) {
+                out.push(k);
+            }
+        }
+        // And what somebody stands on by their legs, their box being clear of it (`living/decks.rs`).
+        let Some(live) = b.live.as_ref().filter(|live| live.figure) else { return };
+        let mut below = reach;
+        below.min[1] -= LEGS;
+        self.broadphase.query_aabb(below, hits);
+        for &k in hits.iter() {
+            let Some(c) = self.list.get(k).filter(|c| k != i && !c.ghostly()) else { continue };
+            if !out.contains(&k) && live.foot_rays(b).iter().any(|&(from, _, reach)| super::living::decks::top_of(c, from, reach + 0.5).is_some_and(|far| far <= reach + 0.5)) {
                 out.push(k);
             }
         }

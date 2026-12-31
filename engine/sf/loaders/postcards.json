@@ -1,5 +1,5 @@
 {
-  "release": "39d893da5941aa0dd5fa35759cd1f7750055a6726fa73f4ada5de1c16d7cfa4f",
+  "release": "8e2bc4efcdb91532db6189754c20c390632694d53c8b587a91b990deff292323",
   "wide": [
     {
       "id": "hill",
@@ -61,6 +61,27 @@
           0.54,
           0.5,
           1.1
+        ]
+      ]
+    },
+    {
+      "id": "bridge",
+      "title": "Northbound over the Golden Gate at golden hour",
+      "file": "card-bridge-wide.webp",
+      "size": [
+        2400,
+        1200
+      ],
+      "pan": [
+        [
+          0.5,
+          0.56,
+          1.1
+        ],
+        [
+          0.5,
+          0.48,
+          1.02
         ]
       ]
     },
@@ -189,6 +210,27 @@
           0.54,
           0.52,
           1.08
+        ]
+      ]
+    },
+    {
+      "id": "bridge",
+      "title": "Northbound over the Golden Gate at golden hour",
+      "file": "card-bridge-upright.webp",
+      "size": [
+        1080,
+        2160
+      ],
+      "pan": [
+        [
+          0.5,
+          0.52,
+          1.08
+        ],
+        [
+          0.5,
+          0.48,
+          1.02
         ]
       ]
     },

@@ -1,11 +1,11 @@
 // The shade pass WGSL, split from march-shade.ts (#1603). `shadeCode` joins the chunks back into one module.
-import { STYLE_C, warmWindowWgsl } from '../style.ts'
+import { warmWindowWgsl } from '../style.ts'
 import { UPPER_WINDOW_PARALLAX_WGSL, UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from '../march-trace/common.ts'
 import type { ShadeCodeDeps } from '../march-shade.ts'
 
 /** Local light and darkness: clustered and retro local lights, openness, lettering, lit windows, rain spill and night panes. */
-export function shadeLightsWgsl(world: World, deps: ShadeCodeDeps, useF16: boolean): string {
+export function shadeLightsWgsl(world: ShaderWorldSpec, deps: ShadeCodeDeps, useF16: boolean): string {
   return /* wgsl */ `fn evalClusteredLocalLights(
   p: vec3f,
   n: vec3f,
@@ -29,8 +29,8 @@ export function shadeLightsWgsl(world: World, deps: ShadeCodeDeps, useF16: boole
   let V = -rd;
   let occOn = LOCAL_OCCLUDE && allowOcclude && viewDist < 600.0 && (localLights.info.z & 1u) != 0u;
   let wet = localLights.grid.w * wetSurface;
-  let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
-  let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));
+  let back = wetSheenBack(rd, n);
+  let side = wetSheenSide(rd, n);
   ${useF16 ? 'var diffSum = vec3<f16>(0.0h);\n  var specSum = vec3<f16>(0.0h);' : 'var diffSum = vec3f(0.0);\n  var specSum = vec3f(0.0);'}
   let lim = min(cell.count, clusterParams.counts.y);
   let poolCap = clusterParams.counts.z;
@@ -195,14 +195,14 @@ struct WindowGlow { power: f32, tint: vec3f }
 fn litWindow(fine: vec3i) -> f32 {
   let w = hash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 23u);
   return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
-}${STYLE_C ? `
+}
 // Style C rain night (#1117 round 5, style.ts NIGHT_RAIN_SPILL): how much a lit room behind this brick throws onto it, by
 // litWindow's rooms (1.6 m by one 3 m storey), strongest at the windows' height and none by the floor slabs.
-fn rainSpill(fine: vec3i) -> f32 { let fy = f32(((fine.y % 30) + 30) % 30); return litWindow(fine) * smoothstep(3.0, 9.0, fy) * (1.0 - smoothstep(22.0, 29.0, fy)); }` : ''}
+fn rainSpill(fine: vec3i) -> f32 { let fy = f32(((fine.y % 30) + 30) % 30); return litWindow(fine) * smoothstep(3.0, 9.0, fy) * (1.0 - smoothstep(22.0, 29.0, fy)); }
 ${UPPER_WINDOW_PARALLAX_WGSL}
 // Coherent per-window night lighting (#352, #1562): bay.rs encodes procedural window states in GLASS colour
 // indices 242..247 (sealed upper-story parallax) and 248..255 (ground-floor / storefront / breached).
-${STYLE_C ? warmWindowWgsl('windowGlow', 'WindowGlow') : 'fn windowGlow'}(ci: u32, fine: vec3i) -> WindowGlow {
+${warmWindowWgsl('windowGlow', 'WindowGlow')}(ci: u32, fine: vec3i) -> WindowGlow {
   let wci = select(ci, ci + 6u, ci >= ${UPPER_WINDOW_CI_MIN}u && ci < 248u);
   if (wci >= 248u) {
     if (wci == 248u) { return WindowGlow(0.0, vec3f(0.0)); }
@@ -232,7 +232,7 @@ fn leavingShadow(ro: vec3f, rd: vec3f, hit: Hit) -> f32 {
   return max(min(out.x, min(out.y, out.z)), hit.t) + 0.002 * size / lv.scale;
 }
 
-struct PrimaryLit { col: vec3f, n: vec3f, rough: f32, alpha: f32, albedo: vec3f, metallic: f32, trailMirror: f32 }
+struct PrimaryLit { col: vec3f, n: vec3f, rough: f32, alpha: f32, albedo: vec3f, metallic: f32, trailMirror: f32, panePaint: u32 }
 
 fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 {
   let sideways = abs(n.x) > abs(n.z);
@@ -241,7 +241,7 @@ fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 
   // Procedural building windows (ci >= 248) already have real 10 cm voxel mullions from bay.rs:
   // add room-coherent ceiling falloff, partial blinds, and soft interior depth without misaligned world mullions (#352).
   // Use exact integer cell height (fine.y, 30 cells = 3 m floor) so blinds and gradients stay world-locked across anchor steps.
-  ${STYLE_C && world.options.surveyedWalls ? '// The shops have their own fittings instead of residential blinds.\n  if (ci >= 254u) { return 1.0; }' : ''}
+  ${world.options.surveyedWalls ? '// The shops have their own fittings instead of residential blinds.\n  if (ci >= 254u) { return 1.0; }' : ''}
   // Min keeps each room's light and tint, using the distant pane average without blind slats.
   if (FAST_SHADE) { return 0.78; }
   if (ci >= ${UPPER_WINDOW_CI_MIN}u) {

@@ -69,8 +69,8 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
     earlyFov,
   } = deps
   const { device } = gpu
-  const { groundTrailsWanted, brickSurfaceWanted, windFieldWanted, clothBannersWanted, ambientAirWanted } = context.wanted
-  const { ensureFurniture, ensurePlanet, ensureSkyEggs, ensureCatenaryWires, ensureGroundTrails, ensureBrickSurface, ensureWindField, ensureClothBanners, ensureAmbientAir, ensureDrivingVfx, ensureRoosterParticles, ensureShallowWaterWakes, ensureDebrisParticles, ensureGpuSmokeGrid, ensureSkyLut, ensureClusterLights, ensureTaa, ensureDynShadows, ensureGiPass, ensureFroxelFog, ensureVolClouds, ensureRestirPass } = context.ensure
+  const { groundTrailsWanted, brickSurfaceWanted, windFieldWanted, clothBannersWanted, ambientAirWanted, treeMeshWanted, fittingsWanted } = context.wanted
+  const { ensureFurniture, ensureStreetTrees, ensureFittings, ensurePlanet, ensureSkyEggs, ensureCatenaryWires, ensureGroundTrails, ensureBrickSurface, ensureWindField, ensureClothBanners, ensureAmbientAir, ensureDrivingVfx, ensureRoosterParticles, ensureShallowWaterWakes, ensureDebrisParticles, ensureGpuSmokeGrid, ensureSkyLut, ensureClusterLights, ensureTaa, ensureDynShadows, ensureGiPass, ensureFroxelFog, ensureVolClouds, ensureRestirPass } = context.ensure
   // Bound once, as soon as the controller exists; nothing here runs before that.
   let ctrl!: PipelinesController
 
@@ -96,7 +96,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
    */
   const runHiddenWarmup = (): Promise<HiddenWarmupResult> => {
     if (hiddenWarmupPromise) return hiddenWarmupPromise
-    if (stageWorkbench || globalThis.VW_LANDING || query.get('shader_warm') === '0' || isStopped()) {
+    if (stageWorkbench || query.get('shader_warm') === '0' || isStopped()) {
       hiddenWarmupPromise = Promise.resolve({
         frames: 0,
         coveredEffects: [],
@@ -151,6 +151,8 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
         ctrl.carWheels?.warm?.(),
         ctrl.folk?.warm?.(),
         ctrl.drivingVfx ? Promise.resolve() : ensureDrivingVfx(),
+        treeMeshWanted && !ctrl.streetTreeView && ensureStreetTrees ? ensureStreetTrees() : Promise.resolve(),
+        fittingsWanted && !ctrl.fittingsView && ensureFittings ? ensureFittings() : Promise.resolve(),
         // Made here rather than by the idle queue after the loader, so their warm draws are in the hidden frames.
         deps.recover ? Promise.resolve() : makeTierPasses(),
         hasCompute && query.get('debris_gpu') !== '0' && !ctrl.debrisParticles ? ensureDebrisParticles() : Promise.resolve(),
@@ -388,6 +390,8 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
             runSafely('normal-oct', () => normalOctMod?.warmDrawNormalOctPipelines(device, ctx.encoder, ctx.deferDestroy))
             runSafely('catenary-wires', () => ctrl.catenaryWires?.warmDraw?.(ctx.encoder, ctx))
             runSafely('street-furniture', () => furnitureView()?.warmDraw?.(ctx.encoder, ctx, worldRef))
+            runSafely('street-trees', () => ctrl.streetTreeView?.warmDraw?.(ctx.encoder, ctx, march))
+            runSafely('fittings', () => ctrl.fittingsView?.warmDraw?.(ctx.encoder, ctx, march))
             runSafely('characters', () => charsMod?.warmDrawCharacterPipelines(device, ctx.encoder, gpu.sceneFormat, march, ctx))
             runSafely('wheels', () => ctrl.carWheels?.warmDraw?.(ctx.encoder, ctx))
             runSafely('people', () => ctrl.folk?.warmDraw?.(ctx.encoder, ctx))
@@ -455,7 +459,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
    * hidden warmup frames do the same.
    */
   const rewarmPasses = (covered?: () => boolean): Promise<unknown> => {
-    if (stageWorkbench || globalThis.VW_LANDING || query.get('shader_warm') === '0' || !isLoaderDismissed(device)) return rewarming
+    if (stageWorkbench || query.get('shader_warm') === '0' || !isLoaderDismissed(device)) return rewarming
     rewarming = rewarming.then(async () => {
       if (isStopped()) return
       await makeTierPasses()
@@ -470,7 +474,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
   const startBootPrewarm = () => {
     // Overlapped t=0 batched `Promise.all` prewarm for active-tier `'first5m'` passes (parallel with chunk/car downloads,
     // never prewarming `'studio'`, `'lazy'`, `'idle'`, or higher-tier shaders, #1610).
-    if (!stageWorkbench && !globalThis.VW_LANDING && query.get('shader_warm') !== '0') {
+    if (!stageWorkbench && query.get('shader_warm') !== '0') {
       const bootTierNow = deps.getActiveTier()
       const bootFeatsNow = deps.getActiveFeatures()
       const bootSpecNow = deps.getActiveSpec()
@@ -527,6 +531,12 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
       })
       if (BAY_ON && FURNITURE_ON && !furnitureView()) {
         first5mTasks.push({ id: 'furniture', warmPhase: 'first5m', minTier: 'min', run: () => ensureFurniture() })
+      }
+      if (treeMeshWanted && !ctrl.streetTreeView && ensureStreetTrees) {
+        first5mTasks.push({ id: 'street-trees', warmPhase: 'first5m', minTier: 'min', run: () => ensureStreetTrees() })
+      }
+      if (fittingsWanted && !ctrl.fittingsView && ensureFittings) {
+        first5mTasks.push({ id: 'fittings', warmPhase: 'first5m', minTier: 'min', run: () => ensureFittings() })
       }
       if (ctrl.clusterLightsEnabled && !march.localLights.clustered && hasCompute) {
         first5mTasks.push({ id: 'cluster-lights', warmPhase: 'first5m', minTier: 'min', run: () => ensureClusterLights() })

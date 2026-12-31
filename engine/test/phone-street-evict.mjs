@@ -11,11 +11,11 @@ import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME, here, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
 if (!existsSync(join(dist, 'sf', 'index.html'))) {
-  console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node engine/sf/build.mjs --fast --out <dir>) and pass --dist <dir>`)
+  console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node engine/sf/build.ts --fast --out <dir>) and pass --dist <dir>`)
   process.exit(1)
 }
 

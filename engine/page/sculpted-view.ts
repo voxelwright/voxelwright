@@ -1,7 +1,7 @@
 // Workbench, Car Podium, and Valet portrait display pass for 5-tier sculpted VLOD1 vehicles (#2161, #2162, #2163).
 // Renders the vehicle's L0 hero GLB with the exact unified sculpted PBR shader (`SCULPTED_CAR_COLOR_WGSL`),
 // dual main + planar-floor-reflection uniform/pose slots (`slots[0]` / `slots[1]`), flat role-ID debug views
-// (`fs_sculpted_role*`) for `sf/valet-podium.mjs` and `test/valet-portraits.mjs`, and live paint/door/lamp overrides.
+// (`fs_sculpted_role*`) for `sf/valet-podium.ts` and `test/valet-portraits.mjs`, and live paint/door/lamp overrides.
 // Strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
 import type { HuskCarPose } from './husk-car.ts'
@@ -252,6 +252,10 @@ export function createSculptedView(
         color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
         alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
       }
+      const glassVelBlend: GPUBlendState = {
+        color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+        alpha: { srcFactor: 'one', dstFactor: 'zero' },
+      }
       const make = (
         key: ViewPipeKey,
         entryPoint: string,
@@ -260,7 +264,13 @@ export function createSculptedView(
         const targets: GPUColorTargetState[] = [
           { format: opts.aux ? VIS_NORMAL_FORMAT : format, ...(opts.glass ? { blend } : {}) },
         ]
-        if (opts.vel) targets.push({ format: VELOCITY_FORMAT, ...(opts.glass ? { writeMask: 0 } : {}) })
+        const glassVelGated = Boolean(opts.glass && entryPoint === 'fs_sculpted_glass_vel')
+        if (opts.vel) {
+          targets.push({
+            format: VELOCITY_FORMAT,
+            ...(glassVelGated ? { blend: glassVelBlend } : opts.glass ? { writeMask: 0 } : {}),
+          })
+        }
         return createRenderPipelineAsync(
           device,
           {
@@ -362,7 +372,7 @@ export function createSculptedView(
     const index = alloc('ibo', decoded.indices.buffer as ArrayBuffer, GPUBufferUsage.INDEX)
     const materials = alloc('materials', renderMaterials(manifest, decoded).buffer as ArrayBuffer, GPUBufferUsage.STORAGE)
     const modelParamsCpu = new Float32Array(SCULPTED_MODEL_PARAMS_WORDS)
-    writeSculptedModelParams(modelParamsCpu, manifest)
+    writeSculptedModelParams(modelParamsCpu, manifest, decoded.rig)
     const modelParams = alloc('model-params', modelParamsCpu.buffer as ArrayBuffer, GPUBufferUsage.UNIFORM)
 
     const allImages = [

@@ -13,7 +13,7 @@
 import { BUDGET, DEVICE } from '../bay.ts'
 import { BUS, CEILING, SET } from './dsp.ts'
 import type { Patch } from './patch.ts'
-import { createSimEngine, engineFor, type SimEngine, type SimEngineEntry } from './sim-engine.ts'
+import { createLiveEngine, LIVE_ENGINES, liveEngineFor, type EngineEvent } from './live-engine.ts'
 
 export const CORE_WARMUP_CONCURRENCY = 2
 export const PHONE_WARMUP_BATCH_DELAY_MS = 16
@@ -97,10 +97,6 @@ export interface AiManifest {
   sfx: Record<string, AiSfxEntry>
   /** Encoded recordings packaged with the game. Clips are byte offsets and lengths within the bundle. */
   recordedBank?: { file: string; clips: Record<string, readonly [number, number]> }
-  /** Each combustion car's simulated engine (engine-sim loops, `engine/sound/engine-loops.mjs`). */
-  engines?: Record<string, SimEngineEntry>
-  /** The engine a car plays when no engine's `match` fits its name. */
-  engineFallback?: string
 }
 
 export interface AiSfxPlay {
@@ -165,6 +161,8 @@ export interface AiAudio {
   /** Fade the recorded environment beds towards the listener's current surroundings. */
   setAmbience(levels: Partial<Readonly<Record<AmbienceBed, number>>>): void
   ambienceGain(gain: number): void
+  /** The player's jetpack: how hard it burns, how much of the boost is in use, and the speed over cruise's (0 to 1, the boost's is more). Null is out. */
+  jet(flight: { readonly throttle: number; readonly boost: number; readonly speed: number } | null): void
   /** Whether a sample is ready. An available sample is prefetched when first needed. */
   hasSample(cue: string): boolean
   /** Whether the manifest has a sample for this exact cue, independent of decoding. */
@@ -181,10 +179,10 @@ export interface AiAudio {
   warmup(cues?: string[]): void
   /** The driven car by name (null when nobody drives): picks its simulated engine, which then replaces the shared engine beds. */
   engineCar(name: string | null): void
+  /** A gear change or an exhaust pop, for the simulated engine to sound itself. False when it cannot, and the caller plays its own. */
+  engineEvent(kind: EngineEvent): boolean
   /** The simulated engine chosen and whether it sounds yet. */
-  readonly simEngine: { id: string | null; live: boolean }
-  /** Each combustion car's own simulated engine (true) or the shared engine beds (false); the Settings panel's Engine sound. */
-  simEngines: boolean
+  readonly liveEngine: { id: string | null; live: boolean }
 }
 
 /** Non-mutating Patch -> AI SFX cue registry (keeps Patch objects strict-schema valid for patch.ts). */
@@ -233,6 +231,11 @@ type AmbienceBed = typeof AMBIENCE[number]
 const ambienceBeds: ReadonlySet<string> = new Set(AMBIENCE)
 const isAmbience = (name: BedName): name is AmbienceBed => ambienceBeds.has(name)
 
+/** The jetpack's own (#2451), told all at once by `jet` and let go once it is quiet. */
+const JET_BEDS = ['jet_burn', 'jet_whine', 'jet_wind'] as const
+type JetBed = typeof JET_BEDS[number]
+const jetBeds: ReadonlySet<string> = new Set(JET_BEDS)
+
 type BedName =
   | 'rain'
   | 'wind'
@@ -253,6 +256,7 @@ type BedName =
   | 'police_yelp'
   | 'scooter_motor'
   | 'scooter_roll'
+  | JetBed
   | AmbienceBed
 
 const ALL_BEDS: readonly BedName[] = [
@@ -275,6 +279,7 @@ const ALL_BEDS: readonly BedName[] = [
   'police_yelp',
   'scooter_motor',
   'scooter_roll',
+  ...JET_BEDS,
   ...AMBIENCE,
 ]
 
@@ -324,7 +329,7 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 function resolveDefaultManifestUrl(): string {
-  // Rewritten by sf/build.mjs when bundled into assets/, and works directly under serve.mjs.
+  // Rewritten by sf/build.ts when bundled into assets/, and works directly under serve.ts.
   return new URL('./ai/manifest.json', import.meta.url).href
 }
 
@@ -393,8 +398,6 @@ export function createAiAudio(
     initialMode?: 'ai' | 'synth'
     cacheCapBytes?: number
     sfxCacheCapBytes?: number
-    /** Play each combustion car's own simulated engine (`?engines=sim`) instead of the shared beds. Off until it sounds real (#715). */
-    simEngines?: boolean
   } = {},
 ): AiAudio {
   const queryMode = (() => {
@@ -498,9 +501,7 @@ export function createAiAudio(
   let trackToken = 0
   let sfxPlayed = 0
 
-  let simEngine: SimEngine | null = null
   const isBufferInUse = (buf: AudioBuffer): boolean => {
-    if (simEngine?.buffer === buf) return true
     for (const b of activeBeds.values()) if (b.source.buffer === buf) return true
     for (const t of activeTracks.values()) if (t.source.buffer === buf) return true
     return false
@@ -538,11 +539,12 @@ export function createAiAudio(
   setVals[SET.play] = 1
   setVals[SET.head] = 1
   setVals[SET.master] = 1
-  let lastSimRpm = NaN, lastSimLoad = NaN, lastSimLevel = NaN
+  let lastEngineRpm = NaN, lastEngineLoad = NaN, lastEngineLevel = NaN
   const surroundings: Record<AmbienceBed, number> = {
     amb_city: 0, amb_city_night: 0, amb_park: 0, amb_night: 0, amb_water: 0, amb_crowd: 0, amb_playground: 0, amb_boat: 0,
   }
   let ambienceDuck = 1
+  let jetOn = 0, jetThrottle = 0, jetBoost = 0, jetSpeed = 0
   let bedsDirty = false
   let bedsFlushQueued = false
   let recordedBytes: Promise<ArrayBuffer | null> | undefined
@@ -602,26 +604,29 @@ export function createAiAudio(
     return p
   }
 
-  // The driven car's simulated engine; the car is told by name before or after the manifest arrives.
-  simEngine = createSimEngine(context, opts.vehicleInput ?? worldInput, () => manifest?.engines, loadBuffer)
+  // The driven car's own engine, simulated in the audio thread (#2503); the car is told by name before or after the
+  // manifest arrives. Until it runs, and where it cannot, the shared `engine` beds play.
+  const liveEngine = createLiveEngine(context, opts.vehicleInput ?? worldInput, (why) => {
+    console.warn('the live engine sound will not run here; playing the shared engine beds', why)
+    scheduleRefreshBeds()
+  })
   let engineCarName: string | null = null
-  let simEngines = !!opts.simEngines
   const chooseEngine = () => {
-    const id = simEngines && mode === 'ai' && manifest && engineCarName !== null ? engineFor(manifest.engines, engineCarName, manifest.engineFallback) : null
-    simEngine?.choose(id)
-    updateSimEngine()
+    const name = mode === 'ai' && manifest ? engineCarName : null
+    liveEngine.choose(name === null ? null : LIVE_ENGINES[liveEngineFor(name)].id)
+    lastEngineLevel = -1
+    updateEngine()
   }
-  /** Loops are levelled by rpm and load when built; this sets them against the other beds. */
-  const SIM_ENGINE_LEVEL = 0.5
-  const updateSimEngine = () => {
-    if (!simEngine) return
+  /** Sets the engine against the other beds. */
+  const ENGINE_LEVEL = 0.5
+  const updateEngine = () => {
     const combustion = Math.round(clamp(setVals[SET.engineKind], 0, 2)) === 0
     const rpm = clamp(setVals[SET.engineRpm], 0, 1)
     const load = clamp(setVals[SET.engineLoad], 0, 1)
-    const level = combustion && mode === 'ai' ? SIM_ENGINE_LEVEL : 0
-    if (Math.abs(rpm - lastSimRpm) <= 1e-4 && Math.abs(load - lastSimLoad) <= 1e-4 && level === lastSimLevel) return
-    lastSimRpm = rpm; lastSimLoad = load; lastSimLevel = level
-    simEngine.update(rpm, load, level)
+    const level = combustion && mode === 'ai' ? ENGINE_LEVEL : 0
+    if (Math.abs(rpm - lastEngineRpm) <= 1e-4 && Math.abs(load - lastEngineLoad) <= 1e-4 && level === lastEngineLevel) return
+    lastEngineRpm = rpm; lastEngineLoad = load; lastEngineLevel = level
+    liveEngine.update(rpm, load, level)
   }
 
   const hasAnyAssets = (m: AiManifest | null): boolean =>
@@ -635,9 +640,13 @@ export function createAiAudio(
   const CORE_WARMUP = [
     'world_step',
     'world_step_soft',
+    'world_run',
+    'world_grab',
+    'world_scuff',
     'world_land',
     'world_landing_voice',
     'world_npc_laugh',
+    'world_splash',
     'world_crack',
     'world_boom',
     'hit_brick',
@@ -658,6 +667,8 @@ export function createAiAudio(
     'world_pass_train',
     'world_pass_truck',
     'world_dog_bark',
+    'world_alarm',
+    'world_phone_ring',
     'world_ev_door',
     'world_ev_start',
     'world_ev_boost',
@@ -691,11 +702,62 @@ export function createAiAudio(
     'npc_pain_female',
     'police_shots_fired',
   ]
+  const SFX_POOL_MAX = 24
+  interface SfxVoiceSlot {
+    filter: BiquadFilterNode
+    panner: StereoPannerNode
+    gain: GainNode
+    active: boolean
+    freeAt: number
+    src: AudioBufferSourceNode | null
+  }
+  const sfxPools = new Map<AudioNode, SfxVoiceSlot[]>()
+  const makeSfxSlot = (dest: AudioNode): SfxVoiceSlot => {
+    const filter = context.createBiquadFilter()
+    filter.type = 'lowpass'
+    filter.frequency.value = 20000
+    filter.Q.value = 0.707
+    const panner = context.createStereoPanner()
+    const gain = context.createGain()
+    filter.connect(panner)
+    panner.connect(gain)
+    gain.connect(dest)
+    return { filter, panner, gain, active: false, freeAt: 0, src: null }
+  }
+  const acquireSfxSlot = (dest: AudioNode, now: number): SfxVoiceSlot | null => {
+    let pool = sfxPools.get(dest)
+    if (!pool) { pool = []; sfxPools.set(dest, pool) }
+    for (let i = 0; i < pool.length; i++) {
+      const slot = pool[i]
+      if (!slot.active || now >= slot.freeAt) {
+        slot.active = true
+        return slot
+      }
+    }
+    if (pool.length < SFX_POOL_MAX) {
+      const slot = makeSfxSlot(dest)
+      slot.active = true
+      pool.push(slot)
+      return slot
+    }
+    return null
+  }
+  let sfxPoolWarmed = false
+  const warmSfxPool = () => {
+    if (sfxPoolWarmed || context.state !== 'running') return
+    sfxPoolWarmed = true
+    let pool = sfxPools.get(worldInput)
+    if (!pool) { pool = []; sfxPools.set(worldInput, pool) }
+    const target = Math.min(16, SFX_POOL_MAX)
+    while (pool.length < target) pool.push(makeSfxSlot(worldInput))
+  }
+
   let warmed = false
   const maybeWarmup = () => {
     if (warmed || !manifestLoaded || mode !== 'ai' || context.state !== 'running') return
     warmed = true
     warmup(CORE_WARMUP)
+    if (typeof setTimeout === 'function') setTimeout(warmSfxPool, 0)
   }
   context.addEventListener('statechange', maybeWarmup)
 
@@ -713,8 +775,6 @@ export function createAiAudio(
           beds: json.beds ?? {},
           sfx: json.sfx ?? {},
           recordedBank: json.recordedBank,
-          engines: json.engines && typeof json.engines === 'object' ? json.engines : undefined,
-          engineFallback: typeof json.engineFallback === 'string' ? json.engineFallback : undefined,
         }
         manifestBaseUrl = manifestUrl
         sfxFiles.clear()
@@ -1051,11 +1111,14 @@ export function createAiAudio(
       case 'rain': return clamp(setVals[SET.rain], 0, 1) * 0.36 * ext
       case 'wind': return clamp(setVals[SET.wind], 0, 1) * 0.28 * ext
       case 'fire': return clamp(setVals[SET.fire], 0, 1) * 0.38
+      case 'jet_burn': return jetOn * (0.2 + 0.14 * jetThrottle + 0.16 * jetBoost)
+      case 'jet_whine': return jetOn * (0.13 + 0.05 * jetThrottle)
+      case 'jet_wind': return clamp(jetSpeed, 0, 1.4) ** 2 * 0.26
       case 'surf': return clamp(setVals[SET.surf], 0, 1) * 0.34 * ext
       case 'under': return clamp(setVals[SET.under], 0, 1) * 0.32
       case 'rumble': return clamp(setVals[SET.rumble], 0, 1) * 0.42
       case 'engine': {
-        if (engineKind !== 0 || simEngine?.live) return 0
+        if (engineKind !== 0 || liveEngine.live) return 0
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const load = clamp(setVals[SET.engineLoad], 0, 1)
         if (rpm <= 0.005) return 0
@@ -1065,7 +1128,7 @@ export function createAiAudio(
         return (0.16 + 0.26 * rpm + 0.14 * load) * 0.72 * Math.max(0.18, cross)
       }
       case 'engine_high': {
-        if (engineKind !== 0 || simEngine?.live) return 0
+        if (engineKind !== 0 || liveEngine.live) return 0
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const load = clamp(setVals[SET.engineLoad], 0, 1)
         const boost = clamp(setVals[SET.turboBoost], 0, 1)
@@ -1074,7 +1137,8 @@ export function createAiAudio(
         return blend * (0.24 + 0.28 * rpm + 0.22 * load + 0.12 * boost) * 0.72
       }
       case 'turbo': {
-        if (engineKind !== 0) return 0
+        // A live engine's turbo whistles by itself.
+        if (engineKind !== 0 || liveEngine.live) return 0
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const boost = clamp(setVals[SET.turboBoost], 0, 1)
         return rpm > 0.05 && boost > 0.03 ? boost * (0.18 + 0.22 * rpm) : 0
@@ -1179,9 +1243,13 @@ export function createAiAudio(
       const target = bedMixGain(name)
       const bed = activeBeds.get(name) ?? (isAi && target > 0.001 ? ensureBed(name) : null)
       if (!bed) continue
-      if (isAmbience(name)) {
+      if (isAmbience(name) || jetBeds.has(name)) {
         const volume = isAi && target > 0.001 ? target : 0
-        setGain(bed, volume, 0.45)
+        setGain(bed, volume, isAmbience(name) ? 0.45 : 0.09)
+        // Its fans wind up and down over an octave; the burner deepens as it idles and tears in the boost.
+        if (name === 'jet_burn') { setRate(bed, 0.8 + 0.2 * jetThrottle + 0.22 * jetBoost, 0.12); setFreq(bed, 1500 + 5000 * jetThrottle + 9000 * jetBoost, 0.1) }
+        else if (name === 'jet_whine') setRate(bed, jetOn ? 0.72 + 0.4 * jetThrottle + 0.2 * jetBoost : 0.45, jetOn ? 0.25 : 0.6)
+        else if (name === 'jet_wind') { setRate(bed, 0.8 + 0.4 * clamp(jetSpeed, 0, 1.4), 0.2); setFreq(bed, 600 + 7000 * clamp(jetSpeed, 0, 1.4), 0.15) }
         if (volume > 0) {
           clearTimeout(bed.release)
           bed.release = undefined
@@ -1303,9 +1371,9 @@ export function createAiAudio(
     }
     const now = context.currentTime
     if (which === SET.engineRpm || which === SET.engineLoad || which === SET.engineKind) {
-      updateSimEngine()
+      updateEngine()
       // A sounding simulated engine owns the combustion engine: the synthesiser's own stays silent.
-      if (which === SET.engineRpm && simEngine?.live && Math.round(clamp(setVals[SET.engineKind], 0, 2)) === 0) {
+      if (which === SET.engineRpm && liveEngine.live && Math.round(clamp(setVals[SET.engineKind], 0, 2)) === 0) {
         scheduleRefreshBeds()
         if (inRange) setHandled[which] = 1
         return true
@@ -1412,27 +1480,8 @@ export function createAiAudio(
     let rate = 0.96 + 0.08 * Math.random()
     if (o.size > 0 && o.size !== 1) rate *= Math.pow(clamp(o.size, 0.25, 6), -0.38)
     if (o.pitch && o.pitch > 0 && o.basePitch && o.basePitch > 0) rate *= clamp(o.pitch / o.basePitch, 0.5, 2.0)
-    src.playbackRate.value = clamp(rate, 0.45, 2.2)
-
-    let tail: AudioNode = src
-    if (o.lp > 0 && o.lp < 19500) {
-      const filter = context.createBiquadFilter()
-      filter.type = 'lowpass'
-      filter.frequency.value = clamp(o.lp, 80, 20000)
-      filter.Q.value = 0.707
-      tail.connect(filter)
-      tail = filter
-    }
-
-    const panner = context.createStereoPanner()
-    panner.pan.value = clamp(o.pan, -1, 1)
-    tail.connect(panner)
-
-    const gain = context.createGain()
-    const forceScale = Math.pow(clamp(o.force, 0.02, 1), 1.15)
-    const level = clamp(o.gain * forceScale * 0.95, 0, 1.35)
-    gain.gain.value = level
-    panner.connect(gain)
+    const clampedRate = clamp(rate, 0.45, 2.2)
+    src.playbackRate.value = clampedRate
 
     const dest =
       o.bus === BUS.vehicle && opts.vehicleInput ? opts.vehicleInput
@@ -1440,12 +1489,54 @@ export function createAiAudio(
       : o.bus === BUS.play ? playBusGain
       : o.bus === BUS.music ? musicInput
       : worldInput
-    gain.connect(dest)
 
-    const startAt = Math.max(context.currentTime, o.when)
+    const forceScale = Math.pow(clamp(o.force, 0.02, 1), 1.15)
+    const level = clamp(o.gain * forceScale * 0.95, 0, 1.35)
+    const now = context.currentTime
+    const startAt = Math.max(now, o.when)
+    const naturalDur = (buf.duration || 0.5) / clampedRate
+    const trimmedDur = o.dur && o.dur > 0.03 && o.dur < naturalDur ? o.dur : 0
+    const trimmed = trimmedDur > 0
+    const stopAt = trimmed ? startAt + trimmedDur : startAt + naturalDur
+
+    // Reuse pre-wired (filter -> panner -> gain -> dest) chains so blast/rubble bursts avoid creating
+    // dozens of BiquadFilterNode + StereoPannerNode graphs synchronously inside mover.onmessage (#2855).
+    const slot = acquireSfxSlot(dest, now)
+    let gain: GainNode
+    if (slot) {
+      slot.filter.frequency.value = o.lp > 0 && o.lp < 19500 ? clamp(o.lp, 80, 20000) : 20000
+      slot.panner.pan.value = clamp(o.pan, -1, 1)
+      gain = slot.gain
+      gain.gain.cancelScheduledValues?.(now)
+      gain.gain.value = level
+      src.connect(slot.filter)
+      slot.freeAt = stopAt + 0.05
+      slot.src = src
+      src.onended = () => {
+        try { src.disconnect() } catch {}
+        if (slot.src === src) { slot.active = false; slot.src = null }
+      }
+    } else {
+      let tail: AudioNode = src
+      if (o.lp > 0 && o.lp < 19500) {
+        const filter = context.createBiquadFilter()
+        filter.type = 'lowpass'
+        filter.frequency.value = clamp(o.lp, 80, 20000)
+        filter.Q.value = 0.707
+        tail.connect(filter)
+        tail = filter
+      }
+      const panner = context.createStereoPanner()
+      panner.pan.value = clamp(o.pan, -1, 1)
+      tail.connect(panner)
+      gain = context.createGain()
+      gain.gain.value = level
+      panner.connect(gain)
+      gain.connect(dest)
+    }
+
     src.start(startAt)
-    if (o.dur && o.dur > 0.03 && o.dur < buf.duration / src.playbackRate.value) {
-      const stopAt = startAt + o.dur
+    if (trimmed) {
       gain.gain.setValueAtTime(level, Math.max(startAt, stopAt - 0.04))
       gain.gain.linearRampToValueAtTime(0.0001, stopAt)
       src.stop(stopAt + 0.02)
@@ -1612,6 +1703,11 @@ export function createAiAudio(
       ambienceDuck = clamp(gain, 0, 1)
       scheduleRefreshBeds()
     },
+    jet(flight) {
+      jetOn = flight ? 1 : 0
+      jetThrottle = clamp(flight?.throttle ?? 0, 0, 1); jetBoost = clamp(flight?.boost ?? 0, 0, 1); jetSpeed = clamp(flight?.speed ?? 0, 0, 1.4)
+      if (flight || JET_BEDS.some((name) => (activeBeds.get(name)?.lastGain ?? 0) > 0)) scheduleRefreshBeds()
+    },
     hasCue(cue) { return mode === 'ai' && Boolean(manifest?.sfx[cue]?.files.length) },
     hasSample(cue) {
       if (mode !== 'ai' || context.state !== 'running') return false
@@ -1659,14 +1755,7 @@ export function createAiAudio(
       engineCarName = name
       chooseEngine()
     },
-    get simEngine() { return { id: simEngine?.id ?? null, live: !!simEngine?.live } },
-    get simEngines() { return simEngines },
-    set simEngines(on: boolean) {
-      if (on === simEngines) return
-      simEngines = on
-      chooseEngine()
-      // The shared beds come back (or step aside) now, not at the next change of rpm.
-      if (manifestLoaded) refreshBeds()
-    },
+    engineEvent: (kind) => liveEngine.event(kind),
+    get liveEngine() { return { id: liveEngine.id, live: liveEngine.live } },
   }
 }

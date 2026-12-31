@@ -5,9 +5,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { GUARDED_SERVERS, SERVERS } from './antigravity-mcp.mjs'
+import { GUARDED_SERVERS, SERVERS } from './antigravity-mcp.ts'
 
-const SCRIPT = new URL('./antigravity-mcp.mjs', import.meta.url).pathname
+const SCRIPT = new URL('./antigravity-mcp.ts', import.meta.url).pathname
 
 function runCli(args) {
   try {

@@ -2,6 +2,7 @@
 
 use super::{INSTANCE, begin_out, keeping, moving, prune_phone_ground_edits, reclaim_edits_scratch};
 use std::cell::RefCell;
+use crate::bodies::Spared;
 use crate::*;
 
 // ── Living things (bodies/living.rs, #245): bodies that are kept, and driven from outside the solver. ──
@@ -87,11 +88,52 @@ pub extern "C" fn living_breaks(id: u32, on: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).breaks(id, on != 0) as u32)
 }
 
+/// Lets what moves pass a living thing by (#2447): 1, no other body meets it and no shot, blast, blade or fire reaches it
+/// (someone's ghost: only what rolls goes through it); 2, the same until it stands in nothing; 0, no more. Returns 1 if it is there.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_spare(id: u32, how: u32) -> u32 {
+    let how = match how {
+        0 => Spared::No,
+        1 => Spared::Yes,
+        _ => Spared::Leaving,
+    };
+    INSTANCE.with_borrow_mut(|i| moving(i).spare(id, how) as u32)
+}
+
 /// Tells a living thing what to do, until it is told again or a second has gone: go, turn and rise from -1 to 1,
 /// whether to roll over once and whether to jump. Returns 1 if there is such a thing.
 #[unsafe(no_mangle)]
 pub extern "C" fn living_drive(id: u32, go: f32, turn: f32, rise: f32, roll: i32, jump: i32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).drive(id, go, turn, rise, roll != 0, jump != 0) as u32)
+}
+
+/// Opt in after fitting a lift motor. Returns 0 for a missing body or incompatible motor.
+#[unsafe(no_mangle)]
+pub extern "C" fn enable_rotorcraft(id: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).enable_rotorcraft(id) as u32)
+}
+
+/// Replace the four held axes together. Only an enabled rotorcraft accepts them.
+#[unsafe(no_mangle)]
+pub extern "C" fn drive_rotorcraft(id: u32, collective: f32, forward: f32, lateral: f32, yaw: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).drive_rotorcraft(id, collective, forward, lateral, yaw) as u32)
+}
+
+thread_local! {
+    static ROTORCRAFT_OUT: RefCell<[f32; 5]> = const { RefCell::new([0.0; 5]) };
+}
+
+/// Five floats valid until the next read: RPM, radians, damaged, clearance in cells (-1 if unknown),
+/// grounded. Returns null for missing bodies and ordinary flyers.
+#[unsafe(no_mangle)]
+pub extern "C" fn rotorcraft_telemetry(id: u32) -> *const f32 {
+    let Some(state) = INSTANCE.with_borrow_mut(|i| moving(i).rotorcraft_telemetry(id)) else {
+        return std::ptr::null();
+    };
+    ROTORCRAFT_OUT.with_borrow_mut(|out| {
+        *out = state;
+        out.as_ptr()
+    })
 }
 
 /// Extra driving state for a living vehicle (#28): nitrous boost (`> 0.5`), rain wetness (`0..1`), and optional
@@ -314,10 +356,24 @@ pub extern "C" fn living_ghost(x: i32, y: i32, z: i32, wide: u32, tall: u32, dee
     INSTANCE.with_borrow_mut(|i| moving(i).ghost([wide as usize, tall as usize, deep as usize], [x, y, z]))
 }
 
+/// Lets a ghost through one body, the car its person has just got out of, for two seconds and then until the two no
+/// longer overlap. Returns 1, or 0 when either is not there.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_through(ghost: u32, body: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).let_through(ghost, body) as u32)
+}
+
 /// A push on a living thing: so much speed added to it at once (cells a second). Returns 1 if it is there.
 #[unsafe(no_mangle)]
 pub extern "C" fn living_kick(id: u32, vx: f32, vy: f32, vz: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).kick(id, [vx, vy, vz]) as u32)
+}
+
+/// Tells one living thing of a blast it was not alive for, a ball at (x, y, z): it is pushed and hurt as those that lived were, and
+/// once, however soon the blast itself comes (`Bodies::blasted`). Returns 1 if the blast reached it.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_blast(id: u32, x: i32, y: i32, z: i32, radius: i32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).blasted(id, [x, y, z], radius) as u32)
 }
 
 /// Marks a loose body as one that passes: come to rest it is gone and leaves no cells (a shot, not litter). Its

@@ -27,6 +27,7 @@ import { stepDeepensOverlap } from '../open-world/street/geometry.ts'
 import { ROBOTAXI_SERVICES } from '../../engine/page/robotaxi.ts'
 import { buildStationGeometry } from '../../engine/page/robotaxi-services.ts'
 import { CYCLE, buildSignalAxes, chance, idSeed, lightFor } from '../../engine/sf-walks.mjs'
+import { countReads } from '../../engine/test/lib/reads.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -109,6 +110,9 @@ async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = 
     if (late && name === 'life/transit.json') await late
     return name ? new Response(JSON.stringify(files[name])) : new Response('{}', { status: 404 })
   }
+  let held = !!late
+  late?.then(() => { held = false })
+  const loaded = countReads((url) => held && url.endsWith('life/transit.json'))
   let clock = from
   const view = { eye: at, forward: [-0.7, 0, 0.7], right: [0.7, 0, 0.7], up: [0, 1, 0], tanHalf: 0.9 }
   try {
@@ -123,13 +127,13 @@ async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = 
     const step = (dt = 0.05) => { clock += dt; st.frame(dt, view) }
     // Every file is in before the first car is: which cars come, and where, is then the seed's alone.
     const eye = view.eye; view.eye = [eye[0], 90, eye[2] + 4000]
-    for (let i = 0; i < 40; i++) { step(1e-4); await new Promise((r) => setTimeout(r, 2)) }
+    for (let i = 0; i < 40; i++) { step(1e-4); await loaded(2) }
     view.eye = eye
-    for (let i = 0; i < 10; i++) { step(1e-4); await new Promise((r) => setTimeout(r, 2)) }
+    for (let i = 0; i < 10; i++) { step(1e-4); await loaded(2) }
     for (const c of st.snapshot(CX, CZ, 9000)) st.remove(c.id)
     st.rng = seed
     state = seed
-    return await fn({ st, view, step, now: () => clock, cars: () => st.snapshot(CX, CZ, 4000).filter((c) => c.kind === 'traffic') })
+    return await fn({ st, view, step, loaded, now: () => clock, cars: () => st.snapshot(CX, CZ, 4000).filter((c) => c.kind === 'traffic') })
   } finally {
     globalThis.fetch = kept.fetch; globalThis.Worker = kept.Worker; globalThis.matchMedia = kept.matchMedia; globalThis.document = kept.document; Math.random = kept.random
   }
@@ -212,7 +216,10 @@ for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
 console.log('1b. A knot in the crossing comes undone')
 // Cars from three sides meet in the middle, as they did on the way to the garage. It stood for five minutes before whoever
 // backs up got clear of the other's way.
-await corner(13, async ({ step, cars }) => {
+// Over fixed seeds: with many of them the first cars come in an order that does not wedge them, so the knot must form
+// with some, and with every one nobody may stand two minutes or go into another.
+let knots = 0
+for (const seed of [8, 9, 10, 11, 12, 13]) await corner(seed, async ({ step, cars }) => {
   const still = new Map(), was = new Map(), back = new Map(), came = new Set()
   let longest = 0, touch = Infinity
   for (let tick = 0; tick < 7200; tick++) {
@@ -227,9 +234,51 @@ await corner(13, async ({ step, cars }) => {
     for (let a = 0; a < near.length; a++) for (let b = a + 1; b < near.length; b++) touch = Math.min(touch, gapOf(near[a], near[b]))
   }
   const backed = [...back.values()].filter((d) => d > 10).length
-  check(backed > 0 && came.size > 30, `it does form: ${backed} of ${came.size} cars have to back up`)
-  check(longest < 120 && touch > -3, `nobody stands there for two minutes (longest ${longest.toFixed(0)} s), and no body goes into another (never nearer than ${touch.toFixed(1)})`)
+  if (backed > 0 && came.size > 30) knots++
+  check(longest < 120 && touch > -3, `seed ${seed}: of ${came.size} cars (${backed} had to back up) nobody stands there for two minutes (longest ${longest.toFixed(0)} s), and no body goes into another (never nearer than ${touch.toFixed(1)})`)
 })
+check(knots > 0, `the knot does form (with ${knots} of the 6 seeds)`)
+
+console.log('1c. Twenty bus-active runs at Third and Mission (#2590)')
+{
+  let locks = 0, busMiss = 0, conflicts = 0, worst = 0
+  for (let seed = 1; seed <= 20; seed++) {
+    await corner(seed, async ({ st, step, cars }) => {
+      const still = new Map()
+      let longest = 0
+      for (let tick = 0; tick < 7200; tick++) {
+        step()
+        if (tick % 5) continue
+        for (const c of cars()) {
+          if (c.v >= 1) { still.delete(c.id); continue }
+          const s = (still.get(c.id) ?? 0) + 0.25
+          still.set(c.id, s); longest = Math.max(longest, s)
+        }
+      }
+      const { left, buses } = st.audit(1)
+      worst = Math.max(worst, longest)
+      if (longest >= 120) locks++
+      if (buses.stops < 2) busMiss++
+      conflicts += left.conflicts
+    }, { from: 1000 + ((seed - 1) % 10) * 17 })
+  }
+  // Seed 29 with default start clock deadlocked for 290.5 s before standoff/overtake fixes.
+  let seed29Worst = 0
+  await corner(29, async ({ step, cars }) => {
+    const still = new Map()
+    for (let tick = 0; tick < 7200; tick++) {
+      step()
+      if (tick % 5) continue
+      for (const c of cars()) {
+        if (c.v >= 1) { still.delete(c.id); continue }
+        const s = (still.get(c.id) ?? 0) + 0.25
+        still.set(c.id, s); seed29Worst = Math.max(seed29Worst, s)
+      }
+    }
+  })
+  check(locks === 0 && busMiss === 0 && conflicts === 0, `20 of 20 bus-active runs clear without locking (${locks}/20 locked, ${busMiss}/20 missed stops, ${conflicts} left-turn conflicts, longest ${worst.toFixed(1)} s)`)
+  check(seed29Worst < 120, `seed 29 clears without locking (longest ${seed29Worst.toFixed(1)} s)`)
+}
 
 // Two wrecks side by side, close behind the crossing, on the only way out of the bus's road.
 const wrecks = (up = 0) => {
@@ -315,7 +364,8 @@ console.log('5. The street before the light is cut into pieces')
     if (key(r[0], r[1], r[2]) !== key(EAST, NE, J)) return [r]
     return [[EAST, NE, MID, 1, 42, [EAST, J], 0, 527905, 675926, mx, mz], [EAST, MID, J, 1, 42, r[5], 2, mx, mz, CX, CZ]]
   })
-  for (const [what, cut] of [['whole', ROADS], ['cut', roads]]) await corner(1, async ({ step, cars, now }) => {
+  // (Dice 3: on one of the first eight only two cars come from there in time, before #2590 as after it.)
+  for (const [what, cut] of [['whole', ROADS], ['cut', roads]]) await corner(3, async ({ step, cars, now }) => {
     const watch = redWatch(), east = new Set()
     for (let t = 0; t < 240; t += 0.25) {
       for (let k = 0; k < 5; k++) step()
@@ -691,7 +741,7 @@ console.log('8. A race, and the tram lines')
   const stands = async (trams, wait) => {
     let open = () => {}
     const late = wait ? new Promise((r) => { open = r }) : null, at = []
-    await corner(2, async ({ st, step, cars }) => {
+    await corner(2, async ({ st, step, loaded, cars }) => {
       st.raceTraffic({ density: 0, line: null })
       const send = (lane) => {
         for (let go = 0; go < 4; go++) {
@@ -709,7 +759,7 @@ console.log('8. A race, and the tram lines')
       }
       for (const lane of [0, 1, 2, 3]) send(lane)
       open()
-      for (let i = 0; i < 20; i++) { step(1e-4); await new Promise((r) => setTimeout(r, 1)) }
+      for (let i = 0; i < 20; i++) { step(1e-4); await loaded(1) }
       for (const lane of [0, 1, 2, 3]) at.push(send(lane))
     }, { trams, late, bus: null })
     return at
@@ -725,7 +775,7 @@ console.log('10. Two lanes into one')
   // As long and wide as the bus that stood there. An ambulance is the one long body that can be put in a lane by hand.
   const models = { ...MODELS, van: model('van', 'van', 122, 26), saloon: model('saloon', 'car', 47, 23) }
   // `bend`: how far the road ahead turns (rad), and `pieces`: the lengths (cells) of roads of their own before the crossing.
-  const merge = async (off, { followed = false, bend = 0, pieces = [], lanes: [busLane, carLane] = [3, 1] }) => {
+  const merge = async (off, { followed = false, bend = 0, pieces = [], lanes: [busLane, carLane] = [3, 1], second = 'police' }) => {
     const ex = ux * Math.cos(bend) - uz * Math.sin(bend), ez = ux * Math.sin(bend) + uz * Math.cos(bend), along = (c) => (c.x - CX) * ex + (c.z - CZ) * ez
     const ids = [1, ...pieces.map((_, i) => 20 + i), 2, 3], ends = [-1500, ...pieces.map((_, i) => -pieces.slice(i).reduce((sum, n) => sum + n, 0)), 0]
     const roads = ends.slice(1).map((end, i) => [MARKET, ids[i], ids[i + 1], 4, 57, [MARKET, ids[i + 2]], 0, ...at(ends[i]), ...at(end)])
@@ -737,7 +787,7 @@ console.log('10. Two lanes into one')
     await corner(1, async ({ st, step, cars }) => {
       st.raceTraffic({ density: 0, line: null })
       const put = (kind, lane, s) => st.spawnEmergency({ kind, roadKey: key(MARKET, 1, ids[1]), lane, s, siren: false })
-      const bus = put('ambulance', busLane, 900), car = put('police', carLane, 900 + off), next = put('police', busLane, 790)
+      const bus = put('ambulance', busLane, 900), car = put(second, carLane, 900 + off), next = put('police', busLane, 790)
       check(bus && car && next, `${off} cells apart: all three are on the road`)
       for (let t = 0; t < 60 && gone.size < 3; t += 0.05) {
         step()
@@ -780,6 +830,11 @@ console.log('10. Two lanes into one')
   {
     const [ok, how] = all3(await merge(30, { bend: 0.55, lanes: [3, 2], followed: true }))
     check(ok, `in a bend, with the player right behind the car: whoever goes first keeps going first (${how})`)
+  }
+  // Two long vehicles side by side at speed need the extended look and must brake when alongside instead of matching the leader's speed.
+  for (const [off, bend, pieces] of [[20, 0, []], [-20, -0.55, [60]]]) {
+    const [ok, how] = all3(await merge(off, { bend, pieces, lanes: [3, 1], second: 'ambulance' }))
+    check(ok, `two long vehicles ${off} cells apart (bend ${bend.toFixed(2)}): all drive on (${how})`)
   }
   const { halt } = await merge(60, { bend: -0.55, pieces: [60] })
   check(halt < 10, `and nobody who drives is stopped dead by whoever goes first (${halt.toFixed(0)} cells a second lost in a step of 0.05 s at most)`)

@@ -518,6 +518,7 @@ export function createTrafficDepots(tc: TrafficShared) {
     c.holdStall = 0
     c.wait = 'queue'
     c.waitReason = undefined
+    c.retireClearS = 0
     c.overlapTime = 0
     tc.syncVehicle(c)
     return false

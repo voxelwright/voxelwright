@@ -1,15 +1,17 @@
 // Split reflections: classify, trace and denoise compute passes and the env probe (#1603: split from march-trace.ts).
-import type { World } from '../world.ts'
-import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './common.ts'
+import type { ShaderWorldSpec } from './common.ts'
+import { fineCellWgsl, treeCommonWgsl, STREET_IN_GLASS_WGSL, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './common.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from '../lights.ts'
 import { NEON_LIGHT } from '../march/materials.ts'
 import { WET_LAMP_WGSL } from '../lamp-reflections.ts'
-import { SKY_LUT_WGSL, skyLutBindings, STYLE_C_WATER_NORMAL_WGSL, wgslF32, STYLE_C_WATER_REFL } from '../march-shade-wgsl.ts'
+import { SKY_LUT_WGSL, skyLutBindings, BAY_WATER_NORMAL_WGSL, wgslF32, BAY_WATER_REFL } from '../march-shade-wgsl.ts'
 import { ASPHALT_WET_WGSL } from '../asphalt-look.ts'
 import { RAIN_PUDDLE_WGSL } from './sky.ts'
-import { STYLE_C, warmWindowWgsl, styleCWallWgsl, nightGlowAtWgsl } from '../style.ts'
-import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
+import { warmWindowWgsl, nightGlowAtWgsl } from '../style.ts'
+import { UPPER_WINDOW_CI_MIN, WINDOW_UNLIT_CI } from '../upper-window.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from '../env-probe.ts'
+import { SHADE_CLASS_WGSL } from '../march-shade/shade-class.ts'
+import { SHADE_TILE_BUCKET_WGSL, SHADE_TILE_BUCKETS } from '../march-shade/tile-lists.ts'
 
 export interface ReflCodeDeps {
   GLOBALS: string
@@ -24,17 +26,23 @@ export interface ReflCodeDeps {
   EDITS: number
   TRIES: number
 }
+
 /**
  * Generates Pass 1.6 — Compacted Material-Split Reflection Indirect Worklist + 2x2 Bayer Temporal Rough GGX Denoiser (#601).
  * Three compute entry points sharing one module and explicit bind group layouts (zero extra VRAM when gated off on phones):
- *   1. `cs_refl_classify`: scans half-res 2x2 tiles in Bayer phase order, skips matte/sky/dry-overhang tiles, and
- *      atomically compacts reflective/mirror/rough-GGX/wet-puddle tiles into `reflListRW` + `reflArgsRW`.
+ *   1. `cs_refl_classify` (the plan's `cs_surface`, #2646): scans half-res 2x2 tiles in Bayer phase order, skips
+ *      matte/sky/dry-overhang tiles, and atomically compacts reflective/mirror/rough-GGX/wet-puddle tiles into
+ *      `reflListRW` + `reflArgsRW`. From the same `vis0`/`vis1` read it writes the half-res G-buffer for GI and ReSTIR,
+ *      and reduces each 8x8 half-res workgroup (one exact 16x16 full-res tile) into 5 disjoint shade-class tile lists
+ *      (`tileListsRW` + `tileArgsRW` `DrawIndirectParameters`, slice S5). `rp.state.w` asks for the half G-buffer or
+ *      reflection job, and `rp.tileInfo.w` toggles tile-list emission (`tileListsOff` in `engine.off`). Its four
+ *      storage textures and six storage buffers stay within WebGPU's core baseline.
  *   2. `cs_refl_trace`: `dispatchWorkgroupsIndirect(reflArgsBuf, 0)` tracing only compacted reflective tiles with
  *      exact mirror or R2-rotated GGX lobe rays and shading via `litReflect` + Hillaire `skyBasePhys`.
  *   3. `cs_refl_denoise`: 3x3 `visSurfTag` plane-ID bilateral filter + virtual reflection path (`hit.t + reflT`)
  *      temporal reprojection with plane-ID validation and variance clamping into ping-pong `reflHistOut` / `reflMetaOut`.
  */
-export function reflCode(world: World, deps: ReflCodeDeps, useF16: boolean): string {
+export function reflCode(world: ShaderWorldSpec, deps: ReflCodeDeps, useF16: boolean): string {
   const fine = fineCellWgsl(deps.TRIES)
   const marchedRefl = `var hit = reflMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);${
     world.options.bricks ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
@@ -75,13 +83,16 @@ struct ShadeExtra {
 struct ReflParams {
   // x=fullW, y=fullH, z=reflW, w=reflH
   dims: vec4u,
-  // x=frameIdx, y=temporalValid, z=shadowsFlag, w=pad
+  // x=frameIdx, y=temporalValid, z=shadowsFlag, w=flags (SURFACE_HALF_GBUF, SURFACE_REFL)
   state: vec4u,
   // xy=prevReflDims, zw=prevFullDims
   prevDims: vec4f,
+  // x=tilesX, y=tilesY, z=tileMaxTiles, w=tileFlags (SURFACE_TILE_LISTS, SURFACE_TILE_MIRRORS)
+  tileInfo: vec4u,
 }
 struct ReflArgsRW { wgX: atomic<u32>, wgY: atomic<u32>, wgZ: u32, count: atomic<u32> }
 struct ReflArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
+struct TileDrawArgsRW { vertexCount: u32, instanceCount: u32, firstVertex: u32, firstInstance: u32 }
 const REFL_WG_X: u32 = 32768u;
 struct EnvProbeParams {
   // xyz: probe origin in march anchor-relative fine cells, w: t0 start distance
@@ -116,22 +127,38 @@ struct EnvProbeParams {
 @group(1) @binding(15) var envProbeOut: texture_storage_2d_array<rgba16float, write>;
 ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(16) var<uniform> localLights: LocalLights;
+@group(1) @binding(17) var halfGeomOut: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(18) var halfVelOut: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(19) var halfMatAlbedoOut: texture_storage_2d_array<rgba8unorm, write>;
+@group(1) @binding(20) var halfDepthOut: texture_storage_2d<r32float, write>;
+@group(1) @binding(28) var<storage, read_write> tileArgsRW: array<TileDrawArgsRW, ${SHADE_TILE_BUCKETS}>;
+@group(1) @binding(29) var<storage, read_write> tileListsRW: array<u32>;
+@group(1) @binding(30) var<storage, read_write> tileGridRW: array<u32>;
 ${WET_LAMP_WGSL}
 ${localLightsEval({ withOcclusion: false, withWet: false })}
 
 ${SKY_LUT_WGSL}
 ${skyLutBindings(2, 0)}
-${STYLE_C_WATER_NORMAL_WGSL}
+${BAY_WATER_NORMAL_WGSL}
 ${ASPHALT_WET_WGSL}
 
 override NIGHT: bool = false;
+override EMIT_TILE_LISTS: bool = true;
 
+const SHADE_TILE_SPAN_CACHE: u32 = 2304u;
 var<workgroup> wgReflCount: atomic<u32>;
 var<workgroup> wgReflBase: u32;
+var<workgroup> wgTileMask: atomic<u32>;
+var<workgroup> wgSpanRows: array<u32, 1536>;
+var<workgroup> wgRowSpans: array<u32, 2304>;
+
+${SHADE_CLASS_WGSL}
+${SHADE_TILE_BUCKET_WGSL}
 
 ${treeCommonWgsl(world)}
 ${VIS_PACK_WGSL}
 ${VIS_SURF_TAG_WGSL}
+${STREET_IN_GLASS_WGSL}
 ${deps.NOISE}
 ${RAIN_PUDDLE_WGSL}
 ${deps.GLASS}
@@ -265,7 +292,7 @@ fn reflLitWindow(fine: vec3i) -> f32 {
   let w = reflHash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 23u);
   return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
 }
-${STYLE_C ? warmWindowWgsl('reflWindowGlow', 'ReflWinGlow') : 'fn reflWindowGlow'}(ci: u32, fine: vec3i) -> ReflWinGlow {
+${warmWindowWgsl('reflWindowGlow', 'ReflWinGlow')}(ci: u32, fine: vec3i) -> ReflWinGlow {
   var res = ReflWinGlow(0.0, vec3f(0.0));
   let wci = select(ci, ci + 6u, ci >= ${UPPER_WINDOW_CI_MIN}u && ci < 248u);
   if (wci >= 248u) {
@@ -413,8 +440,9 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
         }
         let down = (roofTop - q0.y) * k.y;
         if (down > t) {
-          n = vec3f(0.0, 1.0, 0.0);
-          t = down + eps;
+          // (Four columns may reach past the box's edge, and the ray be under their roof only there: see \`beamMarch\`.)
+          if (down < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
+          t = min(down, leaveAt) + eps;
           continue;
         }
       }
@@ -581,15 +609,28 @@ fn reflTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
   return hit;
 }
 
-fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
+// Window lighting stays in the hit. Its daylight coating lives on the brick.
+fn reflAlbedo(hit: Hit) -> vec3f {
+  let stuff = hit.kind & 15u;
+  let ci = (hit.kind >> 8u) & 255u;
+  if (stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u) {
+    if (ci >= ${WINDOW_UNLIT_CI}u) {
+      let attr = pagedSurfaceAt(hit.cell - g.level[hit.level].cells, hit.level);
+      if (((attr >> 16u) & 15u) == 11u && paneHasColour(ci, attr)) { return pagedAlbedoLinear(attr); }
+    }
+  } else if (ci != 0u) { return looks.palette[ci].rgb; }
+  return looks.material[stuff].colour;
+}
+
+// given: how much of the local lights its caller adds (span-light.ts).
+fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, given: f32) -> vec3f {
   let stuff = hit.kind & 15u;
   let m = looks.material[stuff];
   let p = ro + rd * hit.t;
   var n = hit.n;
   if (dot(n, n) < 0.5) { n = -rd; }
   let ci = (hit.kind >> 8u) & 255u;
-  var albedo = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+  let albedo = reflAlbedo(hit);
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, hit.level);
@@ -598,10 +639,10 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   let isSign = stuff == 15u && ci != 46u;
   let surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
-  ${STYLE_C ? `// Style C street glow (#1117 round 4), as the march's own cells take it, so a wall and its reflection agree; the rain
+  // Style C street glow (#1117 round 4), as the march's own cells take it, so a wall and its reflection agree; the rain
   // night's lit-room spill (round 5) at its mean over the rooms (about 0.29 of them lit, at 0.68 on average, over 0.7 of the storey).
   nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), '0.14')};
-  ` : ''}var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(m.glow, 0.0, isSign), surfMet);${STYLE_C ? ' nightGlowW = vec2f(0.0);' : ''}
+  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(m.glow, 0.0, isSign), surfMet); nightGlowW = vec2f(0.0);
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
     // Distance-capped near-field proximity (0 beyond 320 cells = 32 m) for night HDR reflection headroom & local spill (#2095).
@@ -621,7 +662,7 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
       col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod * (1.0 + 0.40 * nearField);
     }
     let own = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
-    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0);
+    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0) + spanLight(p, n, albedo, given) * clamp(dark * 1.25, 0.0, 1.0);
     // Distance-capped (< 32 m) near-field night neon blade wash + wet-street streetlamp spill using Globals-bound data
     // (localLights @group(1) @binding(16) is intentionally omitted from envProbeLayout1; cs_refl_trace adds evalLocalLights separately).
     if (hit.t < 320.0) {
@@ -660,6 +701,100 @@ fn bayerSubOffset(idx: u32) -> vec2u {
   return vec2u(0u, 1u);
 }
 
+const HALF_GBUF_NEAR = 1.0;
+// rp.state.w bits: which of its two jobs cs_refl_classify does this frame.
+const SURFACE_HALF_GBUF = 1u;
+const SURFACE_REFL = 2u;
+// rp.tileInfo.w bits: 16x16 disjoint shade-class tile lists (#2646, slice S5).
+const SURFACE_TILE_LISTS = 1u;
+const SURFACE_TILE_MIRRORS = 2u;
+
+struct HalfGbufEncoded {
+  geom: vec4f,
+  velocity: vec4f,
+  material: vec4f,
+  albedo: vec4f,
+  // Reversed-Z: 0 on sky.
+  depth: f32,
+}
+
+// Single-exit half-res G-buffer encoder matching fs_half_gbuf in march-trace/gbuffer.ts (#2646).
+fn encodeHalfGbuf(fpx: vec2u, v0: vec4u, v1: vec4f) -> HalfGbufEncoded {
+  var res = HalfGbufEncoded(
+    vec4f(0.0),
+    vec4f(0.0),
+    vec4f(0.9, 0.0, 0.0, 0.0),
+    vec4f(1.0, 1.0, 1.0, 0.0),
+    0.0,
+  );
+  if (v1.x >= 0.0) {
+    let jitUV = (vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy) / g.res;
+    let uv = jitUV * 2.0 - 1.0;
+    let rd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
+    let linZ = max(v1.x * dot(rd, g.forward), HALF_GBUF_NEAR);
+
+    let kind = v0.w & 0xffffu;
+    let stuff = kind & 15u;
+    let ci = (kind >> 8u) & 255u;
+    var n = surfaceNormal(v0.w, v1.z);
+    if (dot(n, n) < 0.5) { n = -rd; }
+    if (!refinedWall(v0.w, v1.z) && abs(n.y) < 0.5) {
+      let kerbLip = stuff == 7u && v1.z <= -5.0;
+      if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u || kerbLip) {
+        n = vec3f(0.0, 1.0, 0.0);
+      } else if (stuff == 7u && fpx.y > 0u) {
+        let above = textureLoad(vis0Tex, vec2i(i32(fpx.x), i32(fpx.y) - 1), 0);
+        if (((above.w >> 20u) & 7u) == 3u && above.y == v0.y) {
+          n = vec3f(0.0, 1.0, 0.0);
+        }
+      }
+    }
+
+    var vel = vec2f(0.0);
+    if (shadeExtra.info.x >= 0.5) {
+      let prevClip = shadeExtra.prevViewProj * vec4f(g.eye + rd * v1.x, 1.0);
+      if (prevClip.w <= 1e-4) {
+        vel = vec2f(2.0, 2.0);
+      } else {
+        let prevNdc = prevClip.xy / prevClip.w;
+        let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+        vel = prevUV - jitUV;
+      }
+    }
+
+    let m = looks.material[stuff];
+    let surfRough = select(m.rough, min(m.rough, 0.22), (kind & 128u) != 0u);
+    let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((kind & 128u) != 0u) || ci == 0u));
+    let wetSurf = select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5);
+    let surfTagNorm = f32(visSurfTag(v0, true)) / 255.0;
+    let lodLevel = (v0.w >> 16u) & 15u;
+    let lodCodeNorm = f32(min(lodLevel + 1u, 16u)) / 255.0;
+    var baseAlb = m.colour;
+    if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { baseAlb = looks.palette[ci].rgb; }
+    baseAlb = clamp(baseAlb, vec3f(0.04), vec3f(1.0));
+    res = HalfGbufEncoded(
+      vec4f(n, min(linZ, 65000.0)),
+      vec4f(vel, 0.0, 0.0),
+      vec4f(surfRough, surfMet, wetSurf, surfTagNorm),
+      vec4f(baseAlb, lodCodeNorm),
+      clamp(HALF_GBUF_NEAR / linZ, 0.0, 1.0),
+    );
+  }
+  return res;
+}
+
+// Single-exit v0.w pre-check (#2646, Cut D): true whenever classifyPixel can possibly return hitRefl == true,
+// letting cs_refl_classify and cs_refl_denoise skip vis1Tex loads on matte and sky subpixels with 0.00e+0 drift.
+fn maybeReflectivePacked(packed: u32, wetFrame: bool) -> bool {
+  let rawStuff = packed & 15u;
+  let faceIdx = (packed >> 20u) & 7u;
+  let isGlass = windowGlass(packed);
+  let maybeWater = rawStuff == 5u && faceIdx == 3u;
+  let maybeWet = wetFrame && canWet(rawStuff, faceIdx);
+  let maybeSpec = ((packed & 128u) != 0u && !glassStock(packed) && rawStuff != 13u) || rawStuff == 12u;
+  return isGlass || maybeWater || maybeWet || maybeSpec;
+}
+
 struct ReflClass { hitRefl: bool, isWater: bool, isGlass: bool, isWetTop: bool, isRoughSpec: bool, effRough: f32 }
 
 // Single-exit classifier shared by cs_refl_classify, cs_refl_trace, and cs_refl_denoise.
@@ -670,11 +805,11 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
   if (hitValid && v1.x >= 0.0) {
     let faceIdx = (packed >> 20u) & 7u;
     let rawStuff = packed & 15u;
-    let polished = (packed & 128u) != 0u && !glassStock(packed);
+    let polished = (packed & 128u) != 0u && !glassStock(packed) && (packed & 15u) != 13u;
     let isGlass = windowGlass(packed);
     let maybeWater = rawStuff == 5u && faceIdx == 3u;
-    let canWetRaw = rawStuff == 6u || rawStuff == 7u || rawStuff == 2u || rawStuff == 8u || rawStuff == 9u || rawStuff == 10u || rawStuff == 12u || rawStuff == 14u || rawStuff == 5u;
-    let maybeWet = shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && faceIdx == 3u && canWetRaw && v1.x < 3200.0;
+    // A raw water top already enters through maybeWater. A seawall becomes paving below.
+    let maybeWet = shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && canWet(rawStuff, faceIdx) && v1.x < 3200.0;
     let maybeSpec = polished || (rawStuff == 12u && v1.x < 2400.0);
     // Reject matte non-reflective pixels before computing reflRayAt (avoids normalize/rsqrt on ~85% of dry SF pixels, #1597).
     if (isGlass || maybeWater || maybeWet || maybeSpec) {
@@ -682,35 +817,26 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
       let scale = g.level[level].scale;
       let across = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
       if (isGlass) {
-        if (across >= 2.0) { res = ReflClass(true, false, true, false, false, 0.045); }
+        if (across >= PANE_ASK) { res = ReflClass(true, false, true, false, false, 0.045); }
       } else {
         let rd = reflRayAt(fpx);
         let p = g.eye + rd * v1.x;
-        let seawallWater = rawStuff == 5u && (faceIdx != 3u || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
+        let seawallWater = rawStuff == 5u && (faceIdx != 3u || !waterFace(packed, p.y - g.sea));
         let stuff = select(rawStuff, 7u, seawallWater);
-        let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
-        let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
-        let isWetTop = shadeExtra.skyReflect.w >= 0.0 && !isWater && g.weather.y > 0.01 && faceIdx == 3u && canWet && across >= 1.2 && v1.x < 3200.0;
+        let isWater = stuff == 5u && faceIdx == 3u && waterFace(packed, p.y - g.sea);
+        let isWetTop = shadeExtra.skyReflect.w >= 0.0 && !isWater && g.weather.y > 0.01 && canWet(stuff, faceIdx) && across >= 1.2 && v1.x < 3200.0;
         let isRoughSpec = !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
-        if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
+        if (isWater && v1.x < select(6000.0, ${wgslF32(BAY_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
           res = ReflClass(true, true, false, false, false, 0.06);
-        } else if (isWetTop) {
-          let localWet = surfaceWater(roadRayPoint(p, packed, v1.z, ROAD_UNIT), level, packed, checkRainSky).x;
-          if (localWet > 0.01) {
-            let puddle = puddleCover(p, stuff, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)), localWet);
-            let m = looks.material[stuff];
-            let baseR = select(m.rough, min(m.rough, 0.22), polished);
-            let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetStreet(packed, stuff, localWet, g.day));
-            res = ReflClass(true, false, false, true, isRoughSpec, effR);
-          } else if (isRoughSpec) {
-            let m = looks.material[stuff];
-            let baseR = select(m.rough, min(m.rough, 0.22), polished);
-            res = ReflClass(true, false, false, false, true, baseR);
-          }
-        } else if (isRoughSpec) {
+        } else if (isWetTop || isRoughSpec) {
           let m = looks.material[stuff];
           let baseR = select(m.rough, min(m.rough, 0.22), polished);
-          res = ReflClass(true, false, false, false, true, baseR);
+          if (isRoughSpec) { res = ReflClass(true, false, false, false, true, baseR); }
+          if (isWetTop) {
+            let mode = select(WET_DENOISE, WET_CLASSIFY, checkRainSky);
+            let wp = surfaceWet(p, vec3f(0.0, 1.0, 0.0), packed, stuff, v1.yz, across, baseR, mode, 0.0);
+            if (wp.localWet > 0.01) { res = ReflClass(true, false, false, true, isRoughSpec, wp.rough); }
+          }
         }
       }
     }
@@ -718,44 +844,149 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
   return res;
 }
 
-// Stage 1: Half-res 2x2 Bayer reflection classifier + workgroup atomic compaction into indirect worklist.
+// Stage 1: Half-res 2x2 Bayer reflection classifier + workgroup atomic compaction into indirect worklist,
+// half-res G-buffer from subpixel 0, and 16x16 disjoint shade-class tile lists (#2646 slice S5, #2855).
+// Each 8x8 workgroup of half-res threads spans one exact 16x16 full-res tile (workgroup_id.xy).
+// With SURFACE_REFL off nothing is picked, so the reflection worklist is left alone.
 @compute @workgroup_size(8, 8, 1)
 fn cs_refl_classify(
   @builtin(global_invocation_id) gid: vec3u,
+  @builtin(workgroup_id) wid: vec3u,
   @builtin(local_invocation_index) lidx: u32,
 ) {
   let hpx = gid.xy;
   let inBounds = hpx.x < rp.dims.z && hpx.y < rp.dims.w;
+  let emitTiles = EMIT_TILE_LISTS && (rp.tileInfo.w & SURFACE_TILE_LISTS) != 0u;
+  let tileMirrors = (rp.tileInfo.w & SURFACE_TILE_MIRRORS) != 0u;
   if (lidx == 0u) {
     atomicStore(&wgReflCount, 0u);
+    if (emitTiles) {
+      atomicStore(&wgTileMask, 0u);
+    }
   }
   workgroupBarrier();
 
   var picked = false;
   var pickedSub = 0u;
+  var localClassMask = 0u;
   if (inBounds) {
     let bayerStart = rp.state.x & 3u;
     let maxFull = vec2u(rp.dims.x - 1u, rp.dims.y - 1u);
-    for (var s = 0u; s < 4u; s++) {
-      let sub = (bayerStart + s) & 3u;
-      let fpx = min(hpx * 2u + bayerSubOffset(sub), maxFull);
-      let v0 = textureLoad(vis0Tex, vec2i(fpx), 0);
-      let v1 = textureLoad(vis1Tex, vec2i(fpx), 0);
-      let cls = classifyPixel(fpx, v0, v1, true);
-      if (cls.hitRefl) {
-        picked = true;
-        pickedSub = sub;
-        break;
+    let doHalfGbuf = (rp.state.w & SURFACE_HALF_GBUF) != 0u;
+    let wetFrame = shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01;
+    var haveSub0 = false;
+    var sub0V0 = vec4u(0u);
+    var sub0V1 = vec4f(-1.0, 0.0, 0.0, 0.0);
+    var loadedSubs = 0u;
+    if ((rp.state.w & SURFACE_REFL) != 0u) {
+      var testedSubs = 0u;
+      for (var s = 0u; s < 4u; s++) {
+        let sub = (bayerStart + s) & 3u;
+        let subOff = bayerSubOffset(sub);
+        let rawPx = hpx * 2u + subOff;
+        let inX = rawPx.x < rp.dims.x;
+        let inY = rawPx.y < rp.dims.y;
+        let rawIn = inX && inY;
+        // Out-of-bounds right/bottom odd-edge pixels clamp onto an earlier subpixel in this same 2x2 block:
+        // skip duplicate vis0/vis1 loads once that aliased subpixel has already been tested non-reflective.
+        let effX = select(0u, subOff.x, inX);
+        let effY = select(0u, subOff.y, inY);
+        let effSub = select(select(0u, 3u, effY != 0u), select(2u, 1u, effY != 0u), effX != 0u);
+        if (!rawIn && (testedSubs & (1u << effSub)) != 0u) {
+          if (emitTiles) { loadedSubs |= 1u << sub; }
+          continue;
+        }
+        testedSubs |= 1u << effSub;
+        let fpx = min(rawPx, maxFull);
+        let v0 = textureLoad(vis0Tex, vec2i(fpx), 0);
+        let packed = v0.w;
+        let hitValid = ((packed >> 23u) & 1u) != 0u;
+        let needReflV1 = hitValid && maybeReflectivePacked(packed, wetFrame);
+        let needPaneV1 = emitTiles && rawIn && tileMirrors && ((packed >> 24u) & 1u) != 0u;
+        let needGbufV1 = doHalfGbuf && sub == 0u && hitValid;
+        let needV1 = needReflV1 || needPaneV1 || needGbufV1;
+        var v1 = vec4f(-1.0, 0.0, 0.0, 0.0);
+        if (needV1) {
+          v1 = textureLoad(vis1Tex, vec2i(fpx), 0);
+        }
+        if (emitTiles) {
+          loadedSubs |= 1u << sub;
+          if (rawIn) {
+            let paneMet = needPaneV1 && v1.y >= 0.0;
+            let hitT = select(select(-1.0, 1.0, hitValid), v1.x, needV1);
+            localClassMask |= 1u << shadeTileClassOf(packed, hitT, paneMet);
+          }
+        }
+        if (sub == 0u) {
+          haveSub0 = true;
+          if (doHalfGbuf) {
+            sub0V0 = v0;
+            sub0V1 = v1;
+          }
+        }
+        if (needReflV1) {
+          let cls = classifyPixel(fpx, v0, v1, true);
+          if (cls.hitRefl) {
+            picked = true;
+            pickedSub = sub;
+            break;
+          }
+        }
       }
     }
-    if (!picked) {
-      textureStore(reflRawOut, vec2i(hpx), vec4f(0.0, 0.0, 0.0, -1.0));
+    if ((rp.state.w & SURFACE_HALF_GBUF) != 0u) {
+      let fpx0 = min(hpx * 2u, maxFull);
+      if (!haveSub0) {
+        sub0V0 = textureLoad(vis0Tex, vec2i(fpx0), 0);
+        let hitValid0 = ((sub0V0.w >> 23u) & 1u) != 0u;
+        let needPane0 = emitTiles && tileMirrors && ((sub0V0.w >> 24u) & 1u) != 0u;
+        if (hitValid0 || needPane0) {
+          sub0V1 = textureLoad(vis1Tex, vec2i(fpx0), 0);
+        }
+        if (emitTiles) {
+          loadedSubs |= 1u;
+          let paneMet0 = needPane0 && sub0V1.y >= 0.0;
+          localClassMask |= 1u << shadeTileClassOf(sub0V0.w, sub0V1.x, paneMet0);
+        }
+      }
+      let hg = encodeHalfGbuf(fpx0, sub0V0, sub0V1);
+      textureStore(halfGeomOut, vec2i(hpx), hg.geom);
+      textureStore(halfVelOut, vec2i(hpx), hg.velocity);
+      textureStore(halfMatAlbedoOut, vec2i(hpx), 0, hg.material);
+      textureStore(halfMatAlbedoOut, vec2i(hpx), 1, hg.albedo);
+      textureStore(halfDepthOut, vec2i(hpx), vec4f(hg.depth, 0.0, 0.0, 0.0));
+    }
+    if (emitTiles && loadedSubs != 15u) {
+      // Early out when this 2x2 block already forces bucket 0 (any CLASS_CLEAR pixel, or any solid mix outside pure / wall+surveyed).
+      let initSolid = localClassMask & ~(1u << CLASS_SKY);
+      let canBePure = (localClassMask & (1u << CLASS_CLEAR)) == 0u
+        && (countOneBits(initSolid) <= 1u || (initSolid & ~WALL_SURVEYED_MASK) == 0u);
+      if (canBePure) {
+        for (var sub = 0u; sub < 4u; sub++) {
+          if ((loadedSubs & (1u << sub)) != 0u) { continue; }
+          let rawPx = hpx * 2u + bayerSubOffset(sub);
+          if (rawPx.x < rp.dims.x && rawPx.y < rp.dims.y) {
+            let v0 = textureLoad(vis0Tex, vec2i(rawPx), 0);
+            let hitValid = ((v0.w >> 23u) & 1u) != 0u;
+            let paneMet = tileMirrors && ((v0.w >> 24u) & 1u) != 0u;
+            localClassMask |= 1u << shadeTileClassOf(v0.w, select(-1.0, 1.0, hitValid), paneMet);
+            let curSolid = localClassMask & ~(1u << CLASS_SKY);
+            if ((localClassMask & (1u << CLASS_CLEAR)) != 0u
+                || (countOneBits(curSolid) > 1u && (curSolid & ~WALL_SURVEYED_MASK) != 0u)) {
+              break;
+            }
+          }
+        }
+      }
     }
   }
 
   var localSlot = 0u;
   if (picked) {
     localSlot = atomicAdd(&wgReflCount, 1u);
+  }
+  if (emitTiles && localClassMask != 0u) {
+    atomicOr(&wgTileMask, localClassMask);
   }
   workgroupBarrier();
 
@@ -774,6 +1005,13 @@ fn cs_refl_classify(
     } else {
       wgReflBase = 0u;
     }
+    if (emitTiles && wid.x < rp.tileInfo.x && wid.y < rp.tileInfo.y) {
+      let tileMask = atomicLoad(&wgTileMask);
+      let gridIdx = wid.y * rp.tileInfo.x + wid.x;
+      if (gridIdx < arrayLength(&tileGridRW)) {
+        tileGridRW[gridIdx] = select(CLASS_ALL, shadeTileBucketOfMask(tileMask), tileMask != 0u);
+      }
+    }
   }
   workgroupBarrier();
 
@@ -781,6 +1019,145 @@ fn cs_refl_classify(
     let outIdx = wgReflBase + localSlot;
     if (outIdx < arrayLength(&reflListRW)) {
       reflListRW[outIdx] = (hpx.x & 0xfffu) | ((hpx.y & 0xfffu) << 12u) | ((pickedSub & 3u) << 24u);
+    }
+  }
+}
+
+// Stage 1b (#2646 slice S7b / Cut D, #2855): single-workgroup scanline horizontal row-span coalescer.
+// Runs right after cs_refl_classify in the same compute pass (1 workgroup of 256 row threads = up to 4096 px tall).
+// Scans each row of tileGridRW[ty * cols + tx] once in a flat loop, caching packed (tx0, spanLen, bucket) runs in
+// workgroup shared memory (wgRowSpans + wgSpanRows = 15,360 B <= 16 KiB) with an exact flat-rescan fallback when
+// a row exceeds its per-row cache cap, emitting strict top-to-bottom left-to-right spans into tileListsRW + tileArgsRW[0..5].
+@compute @workgroup_size(256, 1, 1)
+fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
+  let cols = rp.tileInfo.x;
+  let rows = rp.tileInfo.y;
+  let stride = rp.tileInfo.z;
+  let gridLen = arrayLength(&tileGridRW);
+  let listLen = arrayLength(&tileListsRW);
+  let valid = cols > 0u && cols <= SHADE_TILE_MAX_COLS && rows > 0u && rows <= SHADE_TILE_SPAN_MAX_ROWS && stride > 0u;
+
+  var c0 = 0u;
+  var c1 = 0u;
+  var c2 = 0u;
+  var c3 = 0u;
+  var c4 = 0u;
+  var c5 = 0u;
+  var rowTotal = 0u;
+  var rowCap = 0u;
+  if (valid && lidx < rows) {
+    let rawRowCap = SHADE_TILE_SPAN_CACHE / rows;
+    // Keep per-row stride odd so consecutive row threads hit distinct 32-bank shared-memory banks.
+    rowCap = select(rawRowCap, rawRowCap - 1u, (rawRowCap & 1u) == 0u && rawRowCap > 1u);
+    let cacheBase = lidx * rowCap;
+    let rowBase = lidx * cols;
+    let raw0 = select(0u, tileGridRW[rowBase], rowBase < gridLen);
+    var curB = select(raw0, 0u, raw0 >= SHADE_TILE_BUCKETS);
+    var tx0 = 0u;
+    for (var tx = 1u; tx <= cols; tx++) {
+      var nextB = SHADE_TILE_BUCKETS;
+      if (tx < cols) {
+        let idxN = rowBase + tx;
+        let rawN = select(0u, tileGridRW[idxN], idxN < gridLen);
+        nextB = select(rawN, 0u, rawN >= SHADE_TILE_BUCKETS);
+      }
+      if (nextB != curB) {
+        let spanLen = tx - tx0;
+        if (rowTotal < rowCap) {
+          wgRowSpans[cacheBase + rowTotal] = (tx0 & 1023u) | (((spanLen - 1u) & 1023u) << 10u) | (curB << 20u);
+        }
+        rowTotal += 1u;
+        if (curB == 0u) { c0 += 1u; }
+        else if (curB == 1u) { c1 += 1u; }
+        else if (curB == 2u) { c2 += 1u; }
+        else if (curB == 3u) { c3 += 1u; }
+        else if (curB == 4u) { c4 += 1u; }
+        else { c5 += 1u; }
+        curB = nextB;
+        tx0 = tx;
+      }
+    }
+  }
+  wgSpanRows[lidx] = c0;
+  wgSpanRows[256u + lidx] = c1;
+  wgSpanRows[512u + lidx] = c2;
+  wgSpanRows[768u + lidx] = c3;
+  wgSpanRows[1024u + lidx] = c4;
+  wgSpanRows[1280u + lidx] = c5;
+  workgroupBarrier();
+
+  if (lidx < SHADE_TILE_BUCKETS) {
+    let bBase = lidx * 256u;
+    var sum = 0u;
+    if (valid) {
+      for (var r = 0u; r < rows; r++) {
+        let cnt = wgSpanRows[bBase + r];
+        wgSpanRows[bBase + r] = sum;
+        sum += cnt;
+      }
+    }
+    tileArgsRW[lidx].vertexCount = SHADE_TILE_DRAW_VERTICES;
+    tileArgsRW[lidx].instanceCount = min(sum, stride);
+    tileArgsRW[lidx].firstVertex = 0u;
+    tileArgsRW[lidx].firstInstance = 0u;
+  }
+  workgroupBarrier();
+
+  if (valid && lidx < rows) {
+    var o0 = wgSpanRows[lidx];
+    var o1 = wgSpanRows[256u + lidx];
+    var o2 = wgSpanRows[512u + lidx];
+    var o3 = wgSpanRows[768u + lidx];
+    var o4 = wgSpanRows[1024u + lidx];
+    var o5 = wgSpanRows[1280u + lidx];
+    if (rowTotal <= rowCap) {
+      let cacheBase = lidx * rowCap;
+      for (var k = 0u; k < rowTotal; k++) {
+        let entry = wgRowSpans[cacheBase + k];
+        let b = entry >> 20u;
+        let tx0 = entry & 1023u;
+        let spanLen = ((entry >> 10u) & 1023u) + 1u;
+        var slot = 0u;
+        if (b == 0u) { slot = o0; o0 += 1u; }
+        else if (b == 1u) { slot = o1; o1 += 1u; }
+        else if (b == 2u) { slot = o2; o2 += 1u; }
+        else if (b == 3u) { slot = o3; o3 += 1u; }
+        else if (b == 4u) { slot = o4; o4 += 1u; }
+        else { slot = o5; o5 += 1u; }
+        let outIdx = b * stride + slot;
+        if (slot < stride && outIdx < listLen) {
+          tileListsRW[outIdx] = packShadeTileSpan(tx0, spanLen, lidx);
+        }
+      }
+    } else {
+      let rowBase = lidx * cols;
+      let raw0 = select(0u, tileGridRW[rowBase], rowBase < gridLen);
+      var curB = select(raw0, 0u, raw0 >= SHADE_TILE_BUCKETS);
+      var tx0 = 0u;
+      for (var tx = 1u; tx <= cols; tx++) {
+        var nextB = SHADE_TILE_BUCKETS;
+        if (tx < cols) {
+          let idxN = rowBase + tx;
+          let rawN = select(0u, tileGridRW[idxN], idxN < gridLen);
+          nextB = select(rawN, 0u, rawN >= SHADE_TILE_BUCKETS);
+        }
+        if (nextB != curB) {
+          let spanLen = tx - tx0;
+          var slot = 0u;
+          if (curB == 0u) { slot = o0; o0 += 1u; }
+          else if (curB == 1u) { slot = o1; o1 += 1u; }
+          else if (curB == 2u) { slot = o2; o2 += 1u; }
+          else if (curB == 3u) { slot = o3; o3 += 1u; }
+          else if (curB == 4u) { slot = o4; o4 += 1u; }
+          else { slot = o5; o5 += 1u; }
+          let outIdx = curB * stride + slot;
+          if (slot < stride && outIdx < listLen) {
+            tileListsRW[outIdx] = packShadeTileSpan(tx0, spanLen, lidx);
+          }
+          curB = nextB;
+          tx0 = tx;
+        }
+      }
     }
   }
 }
@@ -807,14 +1184,14 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let level = (packed >> 16u) & 15u;
   let faceIdx = (packed >> 20u) & 7u;
   let rawStuff = packed & 15u;
-  let seawallWater = rawStuff == 5u && (faceIdx != 3u || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
+  let seawallWater = rawStuff == 5u && (faceIdx != 3u || !waterFace(packed, p.y - g.sea));
   let stuff = select(rawStuff, 7u, seawallWater);
   let scale = g.level[level].scale;
   let wide = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
   var n = surfaceNormal(packed, v1.z);
   if (dot(n, n) < 0.5) { n = -rd; }
-  let polished = (packed & 128u) != 0u && !glassStock(packed);
-  let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
+  let polished = (packed & 128u) != 0u && !glassStock(packed) && (packed & 15u) != 13u;
+  let isWater = stuff == 5u && faceIdx == 3u && waterFace(packed, p.y - g.sea);
   let isGlass = windowGlass(packed);
 
   var wetNight = 0.0;
@@ -824,20 +1201,17 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   else if (isWater) {
     effRough = 0.06;
     if (shadeExtra.skyReflect.y > 0.001) {
-      n = evalStyleCWater(p, n, v1.x).normal;
+      n = stillWater(packed, evalStyleCWater(p, n, v1.x).normal);
     } else {
       let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - vec2f(0.5)
         + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - vec2f(0.5)) * 0.5;
-      n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0));
+      n = stillWater(packed, normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0)));
     }
-  } else if (g.weather.y > 0.01 && faceIdx == 3u) {
-    let rainPoint = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
-    let wp = evalWetPuddle(rainPoint, n, packed, stuff, surfaceWater(rainPoint, level, packed, true).x, wide, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
-    if (wp.localWet > 0.01) {
-      n = wp.rippleN;
-      wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
-      effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
-    }
+  } else if (g.weather.y > 0.01 && canWet(stuff, faceIdx)) {
+    let wp = surfaceWet(p, n, packed, stuff, v1.yz, wide, effRough, WET_TRACE, 0.0);
+    n = wp.rippleN;
+    wetNight = wp.night;
+    effRough = wp.rough;
   }
 
   var back = ggxSampleDir(rd, n, effRough, hpx, rp.state.x);
@@ -861,31 +1235,31 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let roughTrace = isWater || effRough >= 0.14;
   let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
   let styleWater = shadeExtra.skyReflect.y > 0.001;
-  let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && styleWater);
-  let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (0.06 / scale);
+  let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${BAY_WATER_REFL.stepCap}u, isWater && styleWater);
+  let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (mirrorLift(packed, isGlass, n) / scale);
   let hitR = reflTrace(startR, safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
   var seen = skySeen;
   var outReflT = 60000.0;
+  // (A ray that ran out of steps is somewhere down a street: the sky there stood in rows of windows as white bars, #2580.)
+  if (isGlass) { seen = select(streetInGlass(), overStreet(safe, skySeen), hitR.left); }
   if (hitR.t >= 0.0) {
     outReflT = min(hitR.t, 59000.0);
-    var hitCol = reflLitHit(startR, safe, hitR, rp.state.z * 2u);
+    let spillFade = 1.0 - smoothstep(200.0, 320.0, hitR.t);
+    var hitCol = reflLitHit(startR, safe, hitR, rp.state.z * 2u, spillFade);
     // Distance-capped (< 32 m) dynamic local-light spill in split reflections (localLights is bound in reflTraceLayout1, #2095).
     if (NIGHT && g.weather.z > 0.0 && hitR.t < 320.0) {
-      let spillFade = 1.0 - smoothstep(200.0, 320.0, hitR.t);
       let hStuff = hitR.kind & 15u;
-      let hCi = (hitR.kind >> 8u) & 255u;
       let hMat = looks.material[hStuff];
-      var hAlb = hMat.colour;
-      if (hCi != 0u && !(hStuff == 11u && hCi >= ${UPPER_WINDOW_CI_MIN}u)) { hAlb = looks.palette[hCi].rgb${STYLE_C ? ` * ${styleCWallWgsl('hStuff', 'hCi')}` : ''}; }
+      let hAlb = reflAlbedo(hitR);
       let hN = select(-safe, hitR.n, dot(hitR.n, hitR.n) >= 0.5);
       let hRough = select(hMat.rough, min(hMat.rough, 0.22), (hitR.kind & 128u) != 0u);
       hitCol += evalLocalLights(startR + safe * hitR.t, hN, safe, hAlb, hRough, 0.0, 0.0) * (g.weather.z * spillFade);
     }
     let reflCol = air(hitCol, safe, hitR.t);
     if (isWater) {
-      let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);
-      let hitEnd = select(7200.0, ${wgslF32(STYLE_C_WATER_REFL.hitEnd)}, styleWater);
-      let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(STYLE_C_WATER_REFL.distFrom)}, styleWater), distEnd, v1.x)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(STYLE_C_WATER_REFL.hitFrom)}, styleWater), hitEnd, hitR.t));
+      let distEnd = select(5600.0, ${wgslF32(BAY_WATER_REFL.distEnd)}, styleWater);
+      let hitEnd = select(7200.0, ${wgslF32(BAY_WATER_REFL.hitEnd)}, styleWater);
+      let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(BAY_WATER_REFL.distFrom)}, styleWater), distEnd, v1.x)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(BAY_WATER_REFL.hitFrom)}, styleWater), hitEnd, hitR.t));
       seen = mix(skySeen, reflCol, waterFade);
     } else {
       seen = reflCol;
@@ -893,8 +1267,10 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   }
   if (NIGHT && wetNight > 0.0 && shadeExtra.anchorInfo.w < 0.5) {
     let lamp = wetLampHeads(startR, safe, hitR.t, effRough, g.pixel, v1.x);
-    seen += lamp.rgb;
+    let signs = wetLitSigns(startR, safe, hitR.t, effRough, g.pixel);
+    seen += lamp.rgb + signs.rgb;
     if (lamp.w >= 0.0) { outReflT = min(outReflT, lamp.w); }
+    if (signs.w >= 0.0) { outReflT = min(outReflT, signs.w); }
   }
   textureStore(reflRawOut, vec2i(hpx), vec4f(min(max(seen, vec3f(0.0)), vec3f(60000.0)), outReflT));
 }
@@ -913,20 +1289,26 @@ fn cs_refl_denoise(@builtin(global_invocation_id) gid: vec3u) {
 
   let bayerStart = rp.state.x & 3u;
   let maxFull = vec2u(rp.dims.x - 1u, rp.dims.y - 1u);
+  let wetFrame = shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01;
   var fpx = min(hpx * 2u + bayerSubOffset(bayerStart), maxFull);
   var v0C = textureLoad(vis0Tex, vec2i(fpx), 0);
   var v1C = textureLoad(vis1Tex, vec2i(fpx), 0);
-  var clsC = classifyPixel(fpx, v0C, v1C, false);
+  var clsC = ReflClass(false, false, false, false, false, 0.9);
+  if (((v0C.w >> 23u) & 1u) != 0u && maybeReflectivePacked(v0C.w, wetFrame)) {
+    clsC = classifyPixel(fpx, v0C, v1C, false);
+  }
   if (!clsC.hitRefl) {
     for (var s = 1u; s < 4u; s++) {
       let sub = (bayerStart + s) & 3u;
       let candPx = min(hpx * 2u + bayerSubOffset(sub), maxFull);
       let cv0 = textureLoad(vis0Tex, vec2i(candPx), 0);
-      let cv1 = textureLoad(vis1Tex, vec2i(candPx), 0);
-      let ccls = classifyPixel(candPx, cv0, cv1, false);
-      if (ccls.hitRefl) {
-        fpx = candPx; v0C = cv0; v1C = cv1; clsC = ccls;
-        break;
+      if (((cv0.w >> 23u) & 1u) != 0u && maybeReflectivePacked(cv0.w, wetFrame)) {
+        let cv1 = textureLoad(vis1Tex, vec2i(candPx), 0);
+        let ccls = classifyPixel(candPx, cv0, cv1, false);
+        if (ccls.hitRefl) {
+          fpx = candPx; v0C = cv0; v1C = cv1; clsC = ccls;
+          break;
+        }
       }
     }
   }
@@ -1068,7 +1450,7 @@ fn cs_env_probe(@builtin(global_invocation_id) gid: vec3u) {
   let fogLvl = envProbeParams.fogInfo.x;
   let fogCol = envProbeParams.fogInfo.yzw;
   if (hitR.t >= 0.0) {
-    seen = air(reflLitHit(ro, safe, hitR, envProbeParams.faceInfo.z * 2u), safe, hitR.t);
+    seen = air(reflLitHit(ro, safe, hitR, envProbeParams.faceInfo.z * 2u, 0.0), safe, hitR.t);
     if (fogLvl > 0.01) {
       let fogAmt = 1.0 - exp(-max(hitR.t - 80.0, 0.0) * (0.0006 + 0.0022 * fogLvl) * fogLvl);
       seen = mix(seen, fogCol, clamp(fogAmt, 0.0, 0.92));

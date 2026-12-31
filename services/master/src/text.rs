@@ -1,6 +1,6 @@
 //! What the master accepts as text, and the random ids and codes it hands out.
 
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 /// Text someone typed: control characters and bidirectional overrides removed,
 /// whitespace trimmed. It stays text; nothing here is ever interpreted.
@@ -73,8 +73,11 @@ pub fn random(len: usize) -> String {
         .collect()
 }
 
-/// Ids and codes are looked up in lower case, so a code read aloud or retyped works.
+/// Ids, codes and phrases are looked up in lower case, so one read aloud or retyped works.
 pub fn key(s: &str) -> Option<String> {
+    if s.contains('-') {
+        return crate::phrase::shape(s);
+    }
     let k = s.to_ascii_lowercase();
     let ok = (k.len() == ID_LEN || k.len() == CODE_LEN) && k.bytes().all(|b| ALPHABET.contains(&b));
     ok.then_some(k)
@@ -83,6 +86,46 @@ pub fn key(s: &str) -> Option<String> {
 pub fn digest(token: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(token).into()
+}
+
+/// Whether an address is one the whole internet can reach (Ipv4Addr::is_global is not stable).
+pub fn public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => {
+            let o = a.octets();
+            !(a.is_private()
+                || a.is_loopback()
+                || a.is_link_local()
+                || a.is_multicast()
+                || a.is_documentation()
+                || o[0] == 0
+                || o[0] >= 240
+                || (o[0] == 100 && o[1] & 0xC0 == 64)
+                || (o[0] == 198 && o[1] & 0xFE == 18)
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0))
+        }
+        // Global unicast is 2000::/3; 2001:db8::/32 is for documentation.
+        IpAddr::V6(a) => {
+            let s = a.segments();
+            s[0] & 0xE000 == 0x2000 && !(s[0] == 0x2001 && s[1] == 0xDB8)
+        }
+    }
+}
+
+/// Where a server says it can be pinged. Pages send datagrams there, so it must be the server's own address, or
+/// anyone could aim them at someone else: the address it calls from, or any public one for a server on the
+/// master's own machine, whose address nobody else can call from.
+pub fn ping(caller: IpAddr, port: u16, ip: Option<IpAddr>) -> Result<SocketAddr, String> {
+    let caller = caller.to_canonical();
+    let ip = ip.map_or(caller, |ip| ip.to_canonical());
+    if port < 1024 {
+        return Err("ping's port is under 1024".into());
+    }
+    if ip == caller || (caller.is_loopback() && public(ip)) {
+        Ok(SocketAddr::new(ip, port))
+    } else {
+        Err("ping is not this server's own address".into())
+    }
 }
 
 /// Who a caller is for limits and bans: an IPv4 address, or an IPv6 /64 (a home
@@ -119,6 +162,37 @@ mod tests {
         assert_eq!(key(&code.to_uppercase()).unwrap(), code);
         assert!(key("short").is_none());
         assert!(key("iiiiiiiiiiii").is_none());
+    }
+
+    #[test]
+    fn a_ping_is_only_ever_the_servers_own_address() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let ok = |c, i: Option<&str>| ping(ip(c), 50_000, i.map(ip)).map(|a| a.to_string()).ok();
+        assert_eq!(ok("9.9.9.9", None).unwrap(), "9.9.9.9:50000");
+        assert_eq!(
+            ok("::ffff:9.9.9.9", Some("9.9.9.9")).unwrap(),
+            "9.9.9.9:50000"
+        );
+        assert_eq!(ok("127.0.0.1", Some("9.9.9.9")).unwrap(), "9.9.9.9:50000");
+        assert_eq!(ok("127.0.0.1", None).unwrap(), "127.0.0.1:50000");
+        assert_eq!(ok("2600::1", None).unwrap(), "[2600::1]:50000");
+        assert!(ok("9.9.9.9", Some("8.8.8.8")).is_none(), "someone else's");
+        assert!(ok("9.9.9.9", Some("10.0.0.1")).is_none());
+        for inside in [
+            "10.0.0.1",
+            "192.168.1.1",
+            "100.90.1.1",
+            "169.254.169.254",
+            "224.0.0.1",
+            "255.255.255.255",
+            "0.0.0.0",
+            "fd00::1",
+            "fe80::1",
+            "ff02::1",
+        ] {
+            assert!(ok("127.0.0.1", Some(inside)).is_none(), "{inside}");
+        }
+        assert!(ping(ip("9.9.9.9"), 53, None).is_err(), "a well-known port");
     }
 
     #[test]

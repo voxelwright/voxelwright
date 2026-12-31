@@ -76,6 +76,9 @@ impl Bodies {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("advance, the rest");
         stats::begin();
+        if anomalies::enabled() {
+            anomalies::bump_tick();
+        }
         if !dt.is_finite() || dt < 0.0 {
             self.last_dt = 0.0;
             self.last_dropped_dt = 0.0;
@@ -148,17 +151,36 @@ impl Bodies {
             self.support_owed = 0.0;
         } else {
             let bay_on = crate::bay::on();
-            let support_ops = if self.tier == Tier::Phone { 250_000 } else if bay_on { 320_000 } else { 550_000 };
+            let phone = self.tier == Tier::Phone;
             let queued_pressure = self.support_jobs.len() >= 2;
+            let support_ops = if phone {
+                250_000
+            } else if bay_on {
+                if queued_pressure { 640_000 } else { 480_000 }
+            } else {
+                550_000
+            };
             let gather_cold = if bay_on {
-                if queued_pressure { 2 } else { 1 }
-            } else if self.tier == Tier::Phone {
+                if phone {
+                    if queued_pressure { 2 } else { 1 }
+                } else if queued_pressure {
+                    3
+                } else {
+                    2
+                }
+            } else if phone {
                 4
             } else {
                 6
             };
             let gather_fast = 24usize;
-            let support_cap: u32 = if bay_on { 3 } else if self.tier == Tier::Phone { 4 } else { 6 };
+            let support_cap: u32 = if bay_on {
+                if phone { 3 } else { 5 }
+            } else if phone {
+                4
+            } else {
+                6
+            };
             let frame_dt = dt.min(0.1);
             let support_backlog = QUEUE_TICK * (support_cap as f32 + 1.0);
             self.support_owed = (self.support_owed + frame_dt).min(support_backlog);
@@ -168,14 +190,21 @@ impl Bodies {
                 support_slices += 1;
             }
             let cold_bay_cap: usize = if bay_on {
-                if queued_pressure {
-                    (support_slices as usize + 1).min(3)
+                if phone {
+                    if queued_pressure {
+                        (support_slices as usize + 1).min(3)
+                    } else {
+                        (support_slices as usize).clamp(1, 2)
+                    }
+                } else if queued_pressure {
+                    (support_slices as usize + 2).min(4)
                 } else {
                     (support_slices as usize).clamp(1, 2)
                 }
             } else {
                 usize::MAX
             };
+            let bay_solve_cap: usize = if phone || !queued_pressure { 2 } else { 3 };
             let mut bay_solve_used = 0usize;
             for slice in 0..support_slices {
                 if self.support_jobs.is_empty() {
@@ -225,9 +254,11 @@ impl Bodies {
                         continue;
                     }
                 }
-                // In Bay mode, never stack solve slices onto a call that already paid for cold `bay::make`
-                // builds, and cap pure-solve Bay calls at 2 slices so low-FPS calls never stack more than 640k ops.
-                if bay_on && (cold_bay_used > 0 || bay_solve_used >= 2) {
+                // In Bay mode, keep phone/calm ticks from mixing cold `bay::make` builds with solve slices,
+                // while letting desktop/tablet queue pressure finish a 1-cold-sector tail and start solving so
+                // barrages drain without forced flushes (#2855).
+                let bay_blocks_solve = if phone || !queued_pressure { cold_bay_used > 0 } else { cold_bay_used > 1 };
+                if bay_on && (bay_blocks_solve || bay_solve_used >= bay_solve_cap) {
                     break;
                 }
                 if self.refresh_display_gather() { continue; }
@@ -364,6 +395,7 @@ impl Bodies {
         let max_steps = budget.steps;
         let mut rest_budget = self.rest_budget;
         let has_cables_or_sensors = !self.joints.cables().is_empty() || self.has_enabled_sensor();
+        self.step_drawn(world_dt);
         while self.owed >= STEP && self.steps < max_steps && (has_cables_or_sensors || self.list.iter().any(|b| !b.asleep)) {
             self.owed -= STEP;
             self.step(STEP, &mut rest_budget);
@@ -490,15 +522,16 @@ impl Bodies {
                 b.prev_pose = Some((b.pos, b.rot));
             }
         }
-        self.recent_contacts.retain(|_, ttl| {
-            *ttl = ttl.saturating_sub(1);
-            *ttl > 0
+        self.recent_contacts.retain(|_, met| {
+            met.left = met.left.saturating_sub(1);
+            met.left > 0
         });
         // What lives is moved by its motor; then what pulls and what touches. A wheel or a foot feeling for the ground
         // may be the first to ask for a sector.
         let _asking = stats::asking(stats::Asker::Contacts);
         self.motors(h);
         self.knock_down(h);
+        self.meet_trunks(h);
         self.step_breakaway_supports(h);
         self.touches.clear();
         self.parted.clear();

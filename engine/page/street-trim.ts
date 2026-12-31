@@ -1,6 +1,44 @@
+import { SURFACE_CLASSES } from './material/surface-class.ts'
+
+const { concrete: CONCRETE } = SURFACE_CLASSES
+
+/**
+ * The pavement at the two ends of a stone foundation (material 24), as cells over the panel's base in quarter cells:
+ * ten bits each, exact in the one float of the instance the shader does not otherwise read. The panel is level and starts
+ * under the ground, the street climbs past it, so its own height says nothing about where the splash is (#2648).
+ */
+export const packPavement = (left: number, right: number): number => {
+  const quarters = (cells: number) => Math.min(1023, Math.max(0, Math.round(cells * 4) || 0))
+  return quarters(left) + 1024 * quarters(right)
+}
+
+/** Sidewalk-contact plinth patina on drawn stone foundations (material 24), shared by WGSL and CPU checks (#2648). */
+export const PLINTH_FOOT = {
+  min: 0.72,
+  loCells: 4.0,
+  hiCells: 9.0,
+} as const
+
+/** CPU mirror of WGSL `plinthFootGrade`: grounded sidewalk-contact attenuation on the lowest stone courses (0..90 cm). */
+export function plinthFootGrade(overCells: number): number {
+  const h = Number.isFinite(overCells) ? Math.max(0, overCells) : 0
+  const t = Math.max(0, Math.min(1, (h - PLINTH_FOOT.loCells) / (PLINTH_FOOT.hiCells - PLINTH_FOOT.loCells)))
+  const s = t * t * (3 - 2 * t)
+  return PLINTH_FOOT.min + (1 - PLINTH_FOOT.min) * s
+}
+
 // Close detail along the real wall and the angled cheeks of projecting bays.
 // The march supplies the wall's sun visibility and draws the voxel backing.
 export const STREET_TRIM = /* wgsl */ `
+// Cells over the pavement at u along a foundation, from packPavement in street-trim.ts.
+fn trimOverPavement(packed: f32, u: f32, y: f32) -> f32 {
+  let right = floor(packed / 1024.0);
+  return max(y - mix(packed - 1024.0 * right, right, u) * 0.25, 0.0);
+}
+// Grounded sidewalk-contact patina on the lowest stone courses (0..90 cm), holding across noon, fog, rain, dusk, and night (#2648).
+fn plinthFootGrade(over: f32) -> f32 {
+  return mix(${PLINTH_FOOT.min.toFixed(2)}, 1.0, smoothstep(${PLINTH_FOOT.loCells.toFixed(1)}, ${PLINTH_FOOT.hiCells.toFixed(1)}, max(over, 0.0)));
+}
 fn streetTrim(i: Out, mat: f32, sun: vec3f, sky: vec3f) -> vec3f {
   let uv = i.uv;
   let w = i.uvRect.x;
@@ -9,8 +47,9 @@ fn streetTrim(i: Out, mat: f32, sun: vec3f, sky: vec3f) -> vec3f {
   let pane = i.uvRect.w;
   let day = u.day;
   let night = 1.0 - day;
-  let trim = mix(vec3f(1.58,1.48,1.35), vec3f(1.38,1.52,1.64), (seed%4.0)*0.24) *
-    (sky + sun * 0.58);
+  let tint = mix(vec3f(1.58,1.48,1.35), vec3f(1.38,1.52,1.64), (seed%4.0)*0.24);
+  let light = sky + sun * 0.58;
+  let trim = tint * light;
   let edge = min(uv.x,1.0-uv.x);
   let side = edge * w;
   let v = uv.y;
@@ -25,8 +64,7 @@ fn streetTrim(i: Out, mat: f32, sun: vec3f, sky: vec3f) -> vec3f {
     let course = top / 2.2;
     let board = 0.953 + 0.059 * shopHash(floor(course)) + 0.035 * fract(course);
     let occlusion = (0.45+0.55*smoothstep(1.3,7.3,top)) * (0.65+0.35*smoothstep(0.0,4.0,v*w));
-    let light = sky + sun * 0.87;
-    return i.uvRect.yzw * light * occlusion * board * corner;
+    return i.uvRect.yzw * (sky + sun * 0.87) * occlusion * board * corner;
   }
   if (mat == 25.0) {
     // Panelled carriage door, clerestory lights and a recessed handle.
@@ -47,7 +85,12 @@ fn streetTrim(i: Out, mat: f32, sun: vec3f, sky: vec3f) -> vec3f {
     let course = floor(y / 3.5);
     let joint = fract(uv.x * w / 9.0 + course * 0.5);
     let ashlar = shopHash(floor(uv.x * w / 9.0 + course * 0.5) + 4.0 * course);
-    return trim * (0.34 + 0.10 * ashlar) * select(1.0,0.56,joint < 0.025 || fract(y/3.5)<0.073);
+    // Rain bounces off the pavement onto the foot of the foundation and soaks in as it does into the paving.
+    let cover = shopRainCover(shopRain, i.norm.y, false, trimOverPavement(pane, uv.x, y));
+    let stone = shopWetPaint(tint * (0.34 + 0.10 * ashlar), ${CONCRETE.porosity.toFixed(2)}, cover);
+    shopFilm = shopWetFilm(${CONCRETE.baseRough.toFixed(2)}, cover);
+    let foot = plinthFootGrade(trimOverPavement(pane, uv.x, y));
+    return stone * light * foot * select(1.0,0.56,joint < 0.025 || fract(y/3.5)<0.073);
   }
   if (mat == 21.0) { return trim * 0.72; }
   if (mat == 20.0) {
@@ -273,7 +316,7 @@ fn sashRoom(i: Out, ray: vec3f, at: vec2f, size: vec2f, border: f32, sun: vec3f,
   let above = haze * mix(clear, vec3f(2.5, 2.5, 2.45), puff * 0.7);
   let cosine = clamp(-dot(ray, i.norm), 0.0, 1.0);
   let grazing = pow(1.0 - cosine, 5.0);
-  let mirror = mix(0.17, 0.80, grazing) * (1.0 - 0.75 * night);
+  let mirror = mix(0.17, 0.80, grazing) * (1.0 - select(0.0, 0.75, lit) * night);
   // Old glass is never flat: each pane leans its own way.
   let sheen = 1.0 + 0.16 * (shopHash(seed + step(0.48, uv.y) * 5.0) - 0.5);
   var glass = mix(room, mix(opposite, above, open) * sheen, mirror);

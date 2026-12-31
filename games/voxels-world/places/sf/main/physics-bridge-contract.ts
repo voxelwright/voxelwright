@@ -27,6 +27,7 @@ import type { Rewind } from '../../../../../engine/page/rewind.ts'
 import type { shots as shotsFn } from '../../../../../engine/page/shots.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
+import type { StreetTrees } from '../../../../../engine/page/street-trees.ts'
 import type { Told, createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, readInto as readIntoFn } from '../../../../../engine/page/told.ts'
 import type { strikePedestrians as strikePedestriansFn } from '../../../../../engine/page/vehicle-pedestrian.ts'
 import type { Wand } from '../../../../../engine/page/wand.ts'
@@ -104,7 +105,8 @@ export const writePiecePose = (
 export interface MoverBridgeDeps {
   readonly onBlast: (at: readonly [number, number, number], radius: number) => void
   readonly onRoadContact: (car: Thing, told: Pick<Told, 'ploughed' | 'struck' | 'broke'>, physicalOnly: boolean) => void
-  readonly onCollision: (speed: number, at: readonly number[], inVehicle: boolean) => void
+  /** `driven`: another person was at the wheel of what they rode in. Both as it was before the crash, which may have broken it. */
+  readonly onCollision: (speed: number, at: readonly number[], inVehicle: boolean, driven: boolean) => void
   readonly query: URLSearchParams
   readonly stageWorkbench: boolean
   readonly flying: boolean
@@ -113,10 +115,10 @@ export interface MoverBridgeDeps {
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => Core
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
-  readonly world: Pick<World, 'paged' | 'onPageRetire' | 'onPredictionRollback' | 'cancelPredictions' | 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady' | 'isPredictedOpening' | 'streamHint'>
+  readonly world: Pick<World, 'paged' | 'onFloor' | 'onPageRetire' | 'onPredictionRollback' | 'cancelPredictions' | 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady' | 'isPredictedOpening' | 'streamHint'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited' | 'applyEdit' | 'listing' | 'snapshotExclusions'>
-  readonly march: Pick<Marcher, 'rain' | 'pick' | 'dynamicSbv' | 'ensureDynamicSbv'>
+  readonly march: Pick<Marcher, 'rain' | 'pick' | 'dynamicSbv' | 'ensureDynamicSbv' | 'decalSystem' | 'ensureDecalSystem'>
   readonly staff: Pick<Wand, 'changed'>
   readonly falling: Pick<Pieces, 'add'>
   readonly smoke: Puffs
@@ -160,7 +162,7 @@ export interface MoverBridgeDeps {
   readonly off: ReadonlySet<string>
   readonly colours: Float32Array
   readonly stuff: Float32Array
-  readonly getAlive: () => Pick<Living, 'things' | 'riding' | 'left' | 'chunks' | 'heard' | 'where' | 'tune'>
+  readonly getAlive: () => Pick<Living, 'things' | 'riding' | 'driving' | 'left' | 'chunks' | 'heard' | 'where' | 'tune'>
   readonly getMe: () => Pick<Me, 'edit' | 'heard' | 'id' | 'feet' | 'drawn' | 'asked'>
   readonly getShadow: () => Worker | null
   readonly loseShadow: (w: Worker | null, reason?: string) => void
@@ -170,6 +172,7 @@ export interface MoverBridgeDeps {
   readonly getPillars: () => Pick<PillarsLoop, 'onBlast'> | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly getStreetLife: () => Pick<Street, 'raycast' | 'hitCar' | 'drawnCars'> | null
+  readonly getStreetTrees?: () => Pick<StreetTrees, 'applyEdit'> | null
   readonly getPoliceFeat: () => Pick<PoliceFeature, 'onVehicleHit'> | null
   readonly getLocalRagdolls: () => boolean
   /** Where those are who lie or are thrown about as ragdolls (cells). */
@@ -195,8 +198,8 @@ export interface MoverBridgeDeps {
   readonly onRubbleRejected?: (box: Edit['box']) => void
   /** Phase 4 / Layer 3 (#1774): Fired with authoritative Dynamic SBV descriptors after each mover sync. */
   readonly onSbvUpdate?: (descs: Uint32Array, count: number, posF64: Float64Array | undefined) => void
-  /** Phase 4 / Layer 3 (#1774): Fired with non-paged loose piece births/moves/settlements for pursuit-breaker tracking. */
-  readonly onLoosePiecesStep?: (born: Told['born'], moving: ReadonlyMap<number, Piece>, goneIds: readonly number[]) => void
+  /** Fired with loose pieces' births, moves and settlements. `bySbv`: this answer's Dynamic SBV descriptors (`onSbvUpdate`) tell of the detached regions, so pursuit breakers (#1774) take those instead. */
+  readonly onLoosePiecesStep?: (born: Told['born'], moving: ReadonlyMap<number, Piece>, goneIds: readonly number[], bySbv: boolean) => void
 }
 
 export interface MoverBridge {

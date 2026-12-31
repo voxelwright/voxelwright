@@ -1,7 +1,7 @@
 /* ---------- Data table ----------
    The kit's table (.vx-table: words, one groove under the head), with heads you can press to
    sort, a checkbox a row and one for all of them, and the kit's pagination under it. Nothing of
-   its own is drawn: src/components/data-table.js is the behaviour that makes them one thing.
+   its own is drawn: src/components/data-table.ts is the behaviour that makes them one thing.
      <div class="vx-data-table" id="deploys" data-vx-rows="5">
        <div class="vx-table"><div class="vx-table-scroll" tabindex="0" role="region" aria-labelledby="cap"><table>
          <caption id="cap">Deploys</caption>

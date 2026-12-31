@@ -9,8 +9,8 @@ import type { MapData } from '../../../../../engine/page/nav-data.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
 import type { PlayerDeath } from '../../../../../engine/page/damage-events.ts'
 import {
-  facilityNear, footingAt, headingSearch, landingGround, landingSearch, LEVEL_BAND, nearestLandingSearch, ON_FOOT_LANDING, openLandingSearch, SEABED_DEPTH, shoreNear, stuckDetector, tipped, WATERLINE,
-  type Column, type Footprint, type Landing, type OpenLanding, type RecoveryGround, type Search,
+  facilityNear, footingAt, headingSearch, landingGround, landingSearch, LEVEL_BAND, nearestLandingSearch, ON_FOOT_LANDING, openLandingSearch, SEABED_DEPTH, shoreNear, stuckDetector, tipped, waterEntry, WATERLINE,
+  type Column, type Footprint, type Landing, type OpenLanding, type RecoveryGround, type Search, type WaterPlace,
 } from '../../../../../engine/page/player-recovery.ts'
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import { wasmView } from '../../../../../engine/page/wasm.ts'
@@ -74,6 +74,10 @@ const MAP_ASK_MS = 2500
 const MAP_GIVE_UP_MS = 12_000
 /** How long the screen stays black before a landing search starts. */
 const FADE_MS = 160
+/** The player has been under water this long (seconds) when the shore move begins. */
+const UNDER_FOR = 0.2
+/** After a car's splash the move waits this long instead, so the spray has risen before the screen goes black (#2362). */
+const SPLASH_FOR = 0.6
 /** A death keeps its WASTED banner up this long in total, counted from the fatal hit. */
 const WASTED_HOLD_MS = 2800
 /** The player stays held a moment after the move so the first frame there is already settled. */
@@ -102,6 +106,8 @@ interface RecoveryOptions {
   onRelocate(): void
   /** Recovery moved the player (telemetry's `recovery_move`). */
   onMoved?(move: RecoveryMove): void
+  /** The ridden car went into the Bay: its middle (cells), and how hard, 0 to 1 (#2362). Told in races and shared worlds too. */
+  onWaterEntry?(at: readonly [number, number, number], strength: number): void
   /** An arrest or death finished its move. */
   onFacilityRecovered?(): void
   /** A death was owed a recovery. */
@@ -220,6 +226,8 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
   touch.textContent = 'Unstuck'
   prompt.append(label, touch)
   document.body.append(prompt)
+  /** Put a part away or show it. Asked every frame, so it writes only a change: each write of `hidden` has the browser look its rules over. */
+  const put = (part: HTMLElement, away: boolean) => { if (part.hidden !== away) part.hidden = away }
 
   let state: RecoveryState = 'idle'
   let job: Job | null = null
@@ -246,11 +254,13 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
   let wastedAt = 0
   const mapAsk = { loading: false, nextAt: 0 }
   /** What each frame learns about the player. One reset clears it all; `lastDry` outlives a move and only a reset forgets it. */
-  const sense = { submerged: 0, sampled: 0, embedded: false, stuck: false, lastDry: null as Column | null }
+  const sense = { submerged: 0, under: UNDER_FOR, sampled: 0, embedded: false, stuck: false, lastDry: null as Column | null }
   const jam = stuckDetector()
+  const entry = waterEntry()
   const clearSense = () => {
     sense.submerged = sense.sampled = 0
     sense.stuck = sense.embedded = false
+    sense.under = UNDER_FOR
     jam.reset()
   }
 
@@ -258,6 +268,12 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
   const solid = (x: number, y: number, z: number) => core.world_solid ? Boolean(core.world_solid(x, y, z)) : Boolean(core.world_kind(x, y, z))
   /** Whether a cell holds someone in it: a wall does, a bush they wade through does not (#1447). */
   const stops = (x: number, y: number, z: number) => core.world_stops ? Boolean(core.world_stops(x, y, z)) : solid(x, y, z)
+  const waterAt = (x: number, y: number, z: number, line: number): WaterPlace => {
+    if (!BAY_ON || y >= line) return 'above'
+    const tunnel = core.bay_tunnel_y?.(x, z) ?? -Infinity
+    if ((y >= tunnel && y < tunnel + 55) || !loaded(x, z, 0)) return 'covered'
+    return core.ground_at(x, z) < SEABED_DEPTH ? 'bay' : 'shallow'
+  }
   const available = () => o.available() && !o.racing()
   /** Where the Bay is on, the map names every destination, so an arrest or death waits for it. Elsewhere it goes on without one. */
   const mapMissing = () => BAY_ON && !mapGaveUp && !o.map()
@@ -290,7 +306,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     fading: {
       enter() {
         const move = job!
-        prompt.hidden = true
+        put(prompt, true)
         move.releaseInput = controls.push({ name: 'recovery', solid: true, every: true, neutralMovement: true, key: () => true, use: () => true, move: () => true })
         scrim.classList.add('covered')
         step(move, async () => {
@@ -474,7 +490,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
   }
 
   /** Looks for a landing once the ground it would judge is in, or has been waited for long enough. */
-  const searchThere = async (move: Job, center: Column, { nearest = center, min = 0, onFoot = false } = {}): Promise<OpenLanding | null> => {
+  const searchThere = async (move: Job, center: Column, { nearest = center, min = 0, onFoot = false, frontage = false } = {}): Promise<OpenLanding | null> => {
     const body = onFoot ? ON_FOOT_LANDING : move.body
     const x = Math.round(center.x), z = Math.round(center.z), r = landingGround(body)
     const fresh: object[] = []
@@ -483,7 +499,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
       // A reset or a new move may hold tiles of its own by now.
       if (job === move) { dropPins(); pins = fresh } else tiles.unpin?.(fresh)
     }
-    return current(move) ? inSlices(openLandingSearch(onFoot ? move.footGround : move.ground, center, nearest, body, BAY_ON, min), () => current(move)) : null
+    return current(move) ? inSlices(openLandingSearch(onFoot ? move.footGround : move.ground, center, nearest, body, BAY_ON, min, frontage ? { frontage: true } : undefined), () => current(move)) : null
   }
   /**
    * The arrest or death goes to the nearest map place of its kind. Its tiles may still be loading. With no landing at
@@ -491,7 +507,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
    * never comes cannot hold the player.
    */
   const landingAtFacility = async (move: Job, center: Column) => {
-    const landing = await searchThere(move, center)
+    const landing = await searchThere(move, center, { frontage: true })
     if (landing?.way === 'open' || !current(move)) return landing
     if (loaded(Math.round(center.x), Math.round(center.z), landingGround(move.body))) return landing
     if (landing && ++groundTries >= GROUND_TRIES) return landing
@@ -627,7 +643,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     clearSense()
     hideBanner()
     scrim.classList.remove('covered')
-    prompt.hidden = true
+    put(prompt, true)
   }
 
   touch.addEventListener('click', unstuck)
@@ -692,25 +708,31 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
         // The limit starts once a request is in flight, an earlier one included, so a pause or the loader's rest before it costs nothing.
         if (mapAsk.loading) waitingSince ??= now
       }
+      const car = dt > 0 && drive(alive.riding) ? alive.riding : null
+      const here = car ? alive.where(car) : null
+      let splashed = 0
+      if (car && here) {
+        const [x, y, z] = here.at
+        splashed = entry.tick(dt, car.id, x, y, z, waterAt(Math.round(x), Math.round(y), Math.round(z), WATERLINE.car))
+        if (splashed) o.onWaterEntry?.(here.at, splashed)
+      }
       if (dt <= 0 || !canRecover()) {
-        prompt.hidden = true
+        put(prompt, true)
         clearSense()
         return
       }
-      const car = drive(alive.riding) ? alive.riding : null
-      const here = car ? alive.where(car) : null
       const feet = me.feet
       const at = here?.at ?? feet?.at
-      if (!at) { prompt.hidden = true; sense.stuck = false; jam.reset(); return }
+      if (!at) { put(prompt, true); sense.stuck = false; jam.reset(); return }
       const x = Math.round(at[0]), y = Math.round(at[1]), z = Math.round(at[2])
       const overturned = !!here && tipped(here.rot) && (car?.state?.touches ?? 0) > 0
-      const belowWaterline = BAY_ON && y < (car ? WATERLINE.car : WATERLINE.foot)
-      const tunnel = belowWaterline ? core.bay_tunnel_y?.(x, z) ?? -Infinity : -Infinity
-      const wet = belowWaterline && !(y >= tunnel && y < tunnel + 55) && loaded(x, z, 0) && core.ground_at(x, z) < SEABED_DEPTH
+      const wet = waterAt(x, y, z, car ? WATERLINE.car : WATERLINE.foot) === 'bay'
+      if (splashed) sense.under = SPLASH_FOR
+      else if (!wet) sense.under = UNDER_FOR
       sense.submerged = wet ? sense.submerged + dt : 0
-      if (sense.submerged > 0.2 && state !== 'cooldown') { begin('shore'); return }
+      if (sense.submerged > sense.under && state !== 'cooldown') { begin('shore'); return }
       if (!o.promptAllowed()) {
-        prompt.hidden = true
+        put(prompt, true)
         sense.stuck = sense.embedded = false
         sense.sampled = 0
         jam.reset()
@@ -737,8 +759,8 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
         overturned ? (keyboard ? `Hold ${actions.glyph('moveLeft', 'keyboard')} or ${actions.glyph('moveRight', 'keyboard')} to flip` :
           device === 'pad' ? 'Hold the left stick sideways to flip' : 'Steer left or right to flip') : ''
       if (label.textContent !== text) label.textContent = text
-      touch.hidden = !sense.stuck || device !== 'touch'
-      prompt.hidden = !text && touch.hidden
+      put(touch, !sense.stuck || device !== 'touch')
+      put(prompt, !text && Boolean(touch.hidden))
     },
   }
 }

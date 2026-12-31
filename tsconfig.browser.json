@@ -1,0 +1,25 @@
+{
+  // Browser code outside the page: the site, the interface kit and the sound workbench. No Node globals.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["@webgpu/types"],
+    // The build puts the kit beside the site's page scripts, which name it there (services/site/types).
+    "rootDirs": ["./services/site/static", "./services/site/types"],
+    // The addresses these files are served at.
+    "paths": {
+      "/kit/*": ["./engine/kit/*"],
+      "/page/*": ["./engine/page/*"],
+      "/blocks/*": ["./engine/blocks/*"],
+      "/landing/*": ["./services/site/static/landing/*"],
+      "/blog/*": ["./services/site/static/*"]
+    }
+  },
+  "include": [
+    "services/site/static/**/*.ts", "services/site/types/*.d.ts", "services/site/posts/**/*.ts", "engine/kit/src/**/*.ts", "engine/sound/workbench/public/**/*.ts",
+    "services/deploy/alpha.ts", "services/deploy/sw.ts", "services/deploy/save-transfer/**/*.ts", "services/deploy/finish-controls.ts",
+    "services/deploy/studio-navigation.ts", "services/deploy/ui-kit-controls.ts", "services/deploy/ui-kit-gpu.ts", "services/deploy/ui-kit-waterfront.ts", ".agents/skills/trailer/rig/cast.ts",
+    ".agents/skills/trailer/rig/director.ts"
+  ],
+  "exclude": ["**/node_modules", "**/test", "**/tests", "**/fixtures", "**/*.test.ts"]
+}

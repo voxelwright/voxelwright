@@ -8,6 +8,7 @@
 // painters (and logos.ts `sign`) are the only copy of how each is drawn: the worker runs them, and the page runs
 // `paintGround` alone, for a screen's ground while its words are coming. They use the system's fonts, which a worker
 // has as the page does; none of them is a web font.
+import type { AdArt } from './ad-paint.ts'
 import type { SignSpec, SignStyle } from './storefront-signs.ts'
 import type { Style } from './screens.ts'
 
@@ -18,17 +19,19 @@ export const SLOT_H = 128
 /** What a sign's words are painted with: its ground, a second ground for a wash, and its letters. */
 export type WordsStyle = Pick<Style, 'ground' | 'ground2' | 'ink'>
 /** What a storefront sign's picture is made of. */
-export type SignFace = Pick<SignSpec, 'title' | 'subtitle' | 'category' | 'kind' | 'style'>
+export type SignFace = Pick<SignSpec, 'title' | 'subtitle' | 'category' | 'kind' | 'cabinet' | 'style'>
 /**
  * What a picture shows: words on their ground (a screen's), a storefront sign, a person's name and words over their
- * head (`paintPlate`), or a logo (logos.ts `sign`: the mark by its key in `MARKS`, `legs` rows of roof frame under it,
- * and `seen`, the pixels it is seen at).
+ * head (`paintPlate`), a logo (logos.ts `sign`: the mark by its key in `MARKS`, `legs` rows of roof frame under it,
+ * and `seen`, the pixels it is seen at), or a billboard's ad: its real picture from the site (`photo`, an address), or
+ * set in type (ad-paint.ts) where there is none or it does not come.
  */
 export type SignWork =
   | { words: { text: string; style: WordsStyle; aspect: number } }
   | { sign: SignFace }
-  | { plate: { name: string; says: string } }
+  | { plate: { name: string; says: string; colour?: string } }
   | { logo: { mark: string; legs: number; seen?: readonly [number, number] } }
+  | { ad: AdArt; photo?: string }
 /** A picture to paint, `w` x `h` pixels. */
 export type SignJob = SignWork & { w: number; h: number }
 export type SignAsk = SignJob & { id: number }
@@ -41,7 +44,7 @@ export interface Plate { bitmap: ImageBitmap; wide: number; tall: number }
 export interface SignPainter {
   paint(job: SignJob): Promise<ImageBitmap>
   /** A person's plate, with its size within the picture (measured in the worker). */
-  plate(job: { w: number; h: number; plate: { name: string; says: string } }): Promise<Plate>
+  plate(job: { w: number; h: number; plate: { name: string; says: string; colour?: string } }): Promise<Plate>
 }
 
 let shared: SignPainter | null = null
@@ -132,7 +135,7 @@ const PLATE_NAME = '600 30px -apple-system, system-ui, sans-serif'
  * with pale letters, centred at the picture's foot, the words in at most two lines cut with an ellipsis where they
  * are longer (measured in the font they are drawn in). Returns how wide and tall the plate is.
  */
-export function paintPlate(pen: OffscreenCanvasRenderingContext2D, w: number, h: number, name: string, says: string): [number, number] {
+export function paintPlate(pen: OffscreenCanvasRenderingContext2D, w: number, h: number, name: string, says: string, colour?: string): [number, number] {
   pen.clearRect(0, 0, w, h)
   pen.textBaseline = 'middle'; pen.textAlign = 'center'
   const sayFont = name ? '500 30px -apple-system, system-ui, sans-serif' : '600 28px -apple-system, system-ui, sans-serif'
@@ -156,7 +159,7 @@ export function paintPlate(pen: OffscreenCanvasRenderingContext2D, w: number, h:
   pen.fillStyle = lines.length ? 'rgba(14, 18, 24, 0.88)' : 'rgba(14, 18, 24, 0.62)'
   pen.beginPath(); pen.roundRect(left, top, wide, tall, 14); pen.fill()
   if (name) {
-    pen.fillStyle = lines.length ? '#9aa6b4' : '#d9dee5'
+    pen.fillStyle = colour ?? (lines.length ? '#9aa6b4' : '#d9dee5')
     pen.font = PLATE_NAME
     pen.fillText(name, w / 2, top + 23)
     pen.fillStyle = '#d9dee5'
@@ -318,6 +321,61 @@ function drawBadge(pen: OffscreenCanvasRenderingContext2D, category: string, x: 
   pen.restore()
 }
 
+/**
+ * A tall cabinet's face (cabinet-signs.ts), painted upright and laid on its side in its slot, its top at the slot's
+ * left: a tube round it, the trade's word stacked at its head (or the trade's emblem), a checked band, and the shop's
+ * name read down the rest, on two lines where that lets its letters be bigger.
+ */
+function paintCabinet(pen: OffscreenCanvasRenderingContext2D, spec: SignFace, trade: string) {
+  const W = SLOT_H, H = SLOT_W
+  const { bg, ink, accent, trim } = spec.style
+  pen.save()
+  pen.translate(0, W)
+  pen.rotate(-Math.PI / 2)
+  pen.fillStyle = trim
+  pen.fillRect(0, 0, W, H)
+  pen.fillStyle = bg
+  pen.fillRect(5, 5, W - 10, H - 10)
+  pen.strokeStyle = accent
+  pen.lineWidth = 4
+  pen.beginPath(); pen.roundRect(12, 12, W - 24, H - 24, 12); pen.stroke()
+
+  pen.textAlign = 'center'
+  pen.textBaseline = 'middle'
+  pen.fillStyle = ink
+  const glyphs = [...trade]
+  let y = 24
+  if (glyphs.length) {
+    pen.font = '800 84px "PingFang TC", "Noto Sans CJK TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif'
+    for (const g of glyphs) { pen.fillText(g, W / 2, y + 45, 88); y += 88 }
+  } else {
+    drawBadge(pen, spec.category, W / 2, y + 48, 36, ink)
+    y += 94
+  }
+  y += 6
+  pen.fillStyle = accent
+  for (let i = 0; i < 14; i++) pen.fillRect(22 + (i % 7) * 12, y + (i >= 7 ? 8 : 0), i % 2 ? 0 : 12, 8)
+  y += 26
+
+  const long = H - 24 - y, wide = W - 48
+  const words = spec.title.toUpperCase().split(/\s+/).filter(Boolean)
+  const size = (lines: string[]) => {
+    pen.font = '800 60px "Helvetica Neue", Arial, sans-serif'
+    return Math.min(60, (60 * long) / Math.max(1, ...lines.map((l) => pen.measureText(l).width)), wide / (lines.length * 1.02))
+  }
+  let lines = [words.join(' ')], best = size(lines)
+  for (let cut = 1; cut < words.length; cut++) {
+    const two = [words.slice(0, cut).join(' '), words.slice(cut).join(' ')], s = size(two)
+    if (s > best) { lines = two; best = s }
+  }
+  pen.translate(W / 2, y + long / 2)
+  pen.rotate(Math.PI / 2)
+  pen.font = `800 ${best}px "Helvetica Neue", Arial, sans-serif`
+  pen.fillStyle = ink
+  lines.forEach((l, i) => pen.fillText(l, 0, (i - (lines.length - 1) / 2) * best * 1.04, long))
+  pen.restore()
+}
+
 /** A storefront sign as its slot of the atlas shows it, at `SLOT_W` x `SLOT_H` (scale the pen to the slot first). */
 export function paintSign(pen: OffscreenCanvasRenderingContext2D, spec: SignFace) {
   const W = SLOT_W, H = SLOT_H
@@ -325,6 +383,7 @@ export function paintSign(pen: OffscreenCanvasRenderingContext2D, spec: SignFace
   const { bg, ink, accent, trim, font } = spec.style
   const fam = fontFamily(font)
 
+  if (spec.cabinet) { paintCabinet(pen, spec, spec.cabinet.trade); return }
   if (spec.kind === 'blade') {
     // Compact rounded plaque with bold border for perpendicular projecting blade signs
     const pad = 10

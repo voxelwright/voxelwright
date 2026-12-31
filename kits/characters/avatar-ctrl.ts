@@ -4,7 +4,8 @@
 // a character URL, the SF resident roster, or a `.chr`/`.glb` file drop activates it.
 import type { CharacterClipOverride } from './character-anim.ts'
 import type { CharacterModelInfo, CharacterRenderer, CharacterRendererStats } from './characters.ts'
-import { sfPackedRoster, sfResidentRosterComplete } from '../../engine/page/sf-resident-roster.ts'
+import { mySkin, onSkin } from '../../engine/page/player-look.ts'
+import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../../engine/page/sf-resident-roster.ts'
 
 import type { AvatarController, AvatarControllerDeps, CharacterCatalog, CharacterCatalogEntry, JustAddZExportEntry } from '../../engine/page/avatar-api.ts'
 export type { AvatarController, AvatarControllerDeps, CharacterCatalog, CharacterCatalogEntry, JustAddZExportEntry }
@@ -13,6 +14,8 @@ const HIDE_OWN_WHILE_LOADING_MS = 12_000
 
 /** Raw `.glb` files larger than this threshold (bytes) are automatically optimized server-side in dev mode. */
 const SERVER_OPTIMIZE_THRESHOLD_BYTES = 18 * 1024 * 1024
+
+const NO_TAKES = {}
 
 const EMPTY_STATS: CharacterRendererStats = {
   loadedModels: [],
@@ -38,6 +41,9 @@ function slugFromName(name: string): string {
   return name.replace(/\.(chr|glb)$/i, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'character'
 }
 
+/** Who has the recorded man's breath (`world_effort`). Anyone else climbs without one until there is a recording for them. */
+const MEN: ReadonlySet<string> = new Set([SF_PLAYER_SKIN, 'style-c'])
+
 function safeQuerySlug(query: URLSearchParams, paramName: string): string | null {
   const raw = query.get(paramName)?.trim() ?? ''
   if (!raw || raw === '0' || raw === 'false') return null
@@ -53,6 +59,9 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   const { me, hud, canvas, query, resetTaa } = deps
   let { device, march, folk } = deps
   let renderer: CharacterRenderer | null = null
+  // What the body it wears can climb by (#2498): more as the clips it is lent arrive.
+  me.takes = () => renderer?.playerTakes() ?? NO_TAKES
+  me.treads = () => renderer?.playerTreads() ?? NaN
   let rendererPromise: Promise<CharacterRenderer> | null = null
   let savedPlayerAvatar: { nameOrUrl: string; opts?: { force?: boolean } } | null = null
   let savedNpcDefault: string | null = null
@@ -84,8 +93,24 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     return rendererPromise
   }
 
-  const syncVaultAbility = (info: CharacterModelInfo | null) => {
-    me.hasVaultAnim = Boolean(info && info.clipAliases.vaultLow !== undefined)
+  /** Puts on the body the player picked (#2447), one at a time: someone stepping through the chooser gets the one they stop at, not a queue of every one they passed. */
+  let changing = false
+  const wearPicked = async () => {
+    if (changing) return
+    changing = true
+    for (let slug = mySkin(); savedPlayerAvatar?.nameOrUrl !== slug; slug = mySkin()) {
+      const was = savedPlayerAvatar
+      try { await ctrl.use(slug) } catch (e: unknown) {
+        // What was worn stays on where this one did not come; so does whatever else was put on meanwhile.
+        if (savedPlayerAvatar?.nameOrUrl === slug) savedPlayerAvatar = was
+        else if (slug === mySkin()) break
+        if (slug !== mySkin()) continue
+        console.warn(`player character "${slug}" failed to load:`, e instanceof Error ? e.message : String(e))
+        hud.notice('That character did not load. Try again.', 4000)
+        break
+      }
+    }
+    changing = false
   }
 
   const ctrl: AvatarController = {
@@ -95,14 +120,13 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       const r = await ensureRenderer()
       const info = await r.setPlayerAvatar(nameOrUrl, opts)
       if (!info) throw new Error(`could not equip character "${nameOrUrl}"`)
-      syncVaultAbility(info)
+      me.voice = MEN.has(slugFromName(nameOrUrl.split('/').at(-1)!)) ? 'man' : null
       resetTaa()
       return info
     },
     clear() {
       savedPlayerAvatar = null
       useDefault = false
-      syncVaultAbility(null)
       if (!renderer) return
       void renderer.setPlayerAvatar(null)
       renderer.setClipOverride(null)
@@ -154,7 +178,6 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       if (equip) {
         useDefault = false
         await r.setPlayerAvatar(info.id)
-        syncVaultAbility(info)
       }
       resetTaa()
       hud.notice(`Equipped ${info.name} (${info.triangles.toLocaleString()} tris, ${info.clips.length} clips)`, 3500)
@@ -243,7 +266,6 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       if (opts.equip !== false) {
         useDefault = false
         await r.setPlayerAvatar(info.id)
-        syncVaultAbility(info)
       }
       resetTaa()
       hud.notice(`Imported & equipped ${info.name} (${info.triangles.toLocaleString()} tris, ${info.clips.length} clips)`, 4000)
@@ -255,7 +277,6 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     unload(id) {
       if (!id || renderer?.stats().playerAvatar === id) {
         savedPlayerAvatar = null
-        syncVaultAbility(null)
       }
       renderer?.unload(id)
       resetTaa()
@@ -280,7 +301,6 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       }
       if (savedPlayerAvatar) {
         const info = await r.setPlayerAvatar(savedPlayerAvatar.nameOrUrl, savedPlayerAvatar.opts).catch(() => null)
-        syncVaultAbility(info)
       }
       resetTaa()
     },
@@ -294,6 +314,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       console.warn(`avatar "${initialAvatar}" failed to load:`, e instanceof Error ? e.message : String(e))
     })
   } else if (deps.defaultPlayerAvatar && !avatarOff) {
+    onSkin(() => void wearPicked())
     // The player's own character (#1059): their voxel figure is hidden while it loads, so it never shows and swaps.
     const slug = deps.defaultPlayerAvatar
     folk.hideOwn = true

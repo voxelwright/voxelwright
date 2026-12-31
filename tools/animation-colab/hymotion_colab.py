@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Colab GPU runner for Tencent HY-Motion 1.0 -> Mixamo-compatible BVH/FBX export.
 
-Intended to be executed on a Google Colab GPU VM via `tools/animation-colab/generate_motion.mjs`
+Intended to be executed on a Google Colab GPU VM via `tools/animation-colab/generate_motion.ts`
 (or directly via `python3 hymotion_colab.py --prompt "..." --name slug`).
 """
 

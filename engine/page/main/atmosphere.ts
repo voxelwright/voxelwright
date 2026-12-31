@@ -3,6 +3,9 @@ import type { Heavens } from '../sky-api.ts'
 import { heroes as landmarksOf, ON as BAY_ON, place as placeOf, type Landmark } from '../bay.ts'
 import { LOCAL, type Local } from '../local.ts'
 import { WHOLE_MOON, type Marcher, type Moon } from '../march.ts'
+import { landmarkLamps } from '../landmark-lamps.ts'
+import { spanOf } from '../march/span.ts'
+import { spanLightsOf } from '../march/span-light.ts'
 import type { Core } from './types.ts'
 
 export interface SunState {
@@ -44,8 +47,9 @@ export interface DirectLightTarget {
 }
 
 export interface AtmosphereDeps {
-  march: Pick<Marcher, 'light' | 'liveSun' | 'moon' | 'beacons' | 'air' | 'rain'>
-  core: Pick<Core, 'hero_night' | 'hero_reach'>
+  march: Pick<Marcher, 'light' | 'liveSun' | 'sunFollows' | 'moon' | 'beacons' | 'span' | 'air' | 'rain'>
+  core: Pick<Core, 'hero_night' | 'hero_reach' | 'hero_line' | 'hero_mark' | 'hero_light' | 'hero_lamp' | 'whole_house'>
+    & Partial<Pick<Core, 'memory' | 'whole_house_count' | 'houses_near' | 'houses_near_ptr'>>
   query: Pick<URLSearchParams, 'get' | 'has'>
   resetTaa: () => void
   stageWorkbench: boolean
@@ -80,12 +84,18 @@ export interface Atmosphere {
     rawSun?: readonly [number, number, number],
   ): void
   setHour(h: number | null): void
+  /** The hour of a day that goes on by itself (shared-sky.ts), as often as it is asked: the light follows, and nothing that is kept from frame to frame is let go for it. */
+  follow(h: number): void
+  /** The time the clouds, the rain and the fog are drawn at (s, for a frame's `now`), where a shared world says it; else null, and they go by the page's. */
+  airTime: ((now: number) => number) | null
   setSunAngles(azimuthDeg: number, elevationDeg: number): void
   setSky(h: number, sky: Heavens, ease?: number): boolean
   ownLight(): void
   easeMood(dt: number, own?: readonly [number, number]): void
   setMood(m: MoodInput | null): void
   setRealmLook(look: { grade?: readonly [number, number] | null; tint?: readonly [number, number, number] | null } | null | undefined): void
+  /** Re-reads whole-house interior/exterior lights from the core after an in-place rules reload. */
+  refreshLandmarkLamps(): void
 }
 
 const smoothstep = (lo: number, hi: number, v: number): number => {
@@ -132,6 +142,20 @@ export function sunOf(h: number | null): SunState {
   const ca = Math.cos(a)
   const sa = Math.sin(a)
   return sunlight([ca * 0.8 + sa * -0.27, sa * 0.9, ca * 0.6 + sa * 0.36])
+}
+
+/** The hour the page opens at: the address's, else the realm's own, else none (the sun where it always stood). */
+const openingHour = (query: Pick<URLSearchParams, 'get' | 'has'>, own: { hour?: number | null } | undefined): number | null => (query.has('hour') ? Number(query.get('hour')) : own?.hour ?? null)
+
+/**
+ * Lights the march for the opening before anything else is made. Which shaders the loader waits for goes by the light they are
+ * asked in (`shadeCanWait`), and they are asked for before there is an atmosphere: asked by day for a night opening, the lamps
+ * came half a minute after the street did (#2591).
+ */
+export function lightOpening(march: Pick<Marcher, 'light' | 'rain'>, query: Pick<URLSearchParams, 'get' | 'has'>, own: { hour?: number | null; rain?: number } | undefined = LOCAL?.look): void {
+  const { sun, rawSun, day, low } = sunOf(openingHour(query, own))
+  march.light(sun, day, low, directOf(rawSun[1]))
+  march.rain = Number(query.get('rain') ?? own?.rain ?? 0)
 }
 
 /**
@@ -184,9 +208,9 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     shown.direct = direct
     march.light(sun, day, low, direct)
     march.moon = effMoon
-    // Full day is 1, dusk and night 0. Keep night saturation natural (1.05) and contrast gentler (0.22 vs 0.35) so dark car paint stays readable without oversaturating red cars.
-    grade[0] = own ? own[0] : 1.05
-    grade[1] = own ? own[1] : 0.22
+    // Plaster & Chrome (#2648): neutral saturation (1.00) and gentle contrast (0.16) so shadows stay open and materials read truthfully across all hours.
+    grade[0] = own ? own[0] : 1.00
+    grade[1] = own ? own[1] : 0.16
     deps.getSmoke?.()?.light(sun, day)
     deps.getDebris?.()?.light(sun, day, direct)
     deps.getWater?.()?.light(sun, day)
@@ -202,6 +226,19 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     const { sun, rawSun, day, low } = sunOf(hour)
     march.liveSun = false
     lightBy(sun, day, low, WHOLE_MOON, undefined, rawSun)
+  }
+
+  const follow = (h: number) => {
+    const next = ((h % 24) + 24) % 24
+    // The hour set, or the page back from a sleep: a cut, like any other.
+    const far = hour === null ? 24 : Math.abs(next - hour)
+    if (Math.min(far, 24 - far) > 0.5) resetTaa()
+    hour = next
+    const { sun, rawSun, day, low } = sunOf(hour)
+    march.liveSun = false
+    march.sunFollows = true
+    lightBy(sun, day, low, WHOLE_MOON, undefined, rawSun)
+    march.sunFollows = false
   }
 
   const setSunAngles = (azimuthDeg: number, elevationDeg: number) => {
@@ -276,6 +313,13 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
   }
 
   // The landmarks as the night knows them (#450, heroes.rs `night`): where each stands, and its rule's numbers from the core.
+  let cachedStands: { sort: number; foot: readonly [number, number, number]; turn: number }[] = []
+  const refreshLandmarkLamps = () => {
+    if (!bayOn) return
+    const off = query.get('heroes') === '0'
+    landmarkLamps.read(core, off ? [] : cachedStands)
+    landmarkLamps.trackHouses(off ? null : core)
+  }
   if (bayOn) {
     void loadLandmarks().then((list) => {
       march.beacons = list.flatMap((h) => {
@@ -286,6 +330,15 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
           ? []
           : [{ at: [at.x, h.foot * 10, at.z] as const, night, reach: Math.hypot(Math.max(-box[0], box[3]), Math.max(-box[2], box[5])) }]
       })
+      // The bridge whose roadway the core has the line of (span.ts, #2325), and its lights by night (span-light.ts). One: the city has no second.
+      const stands = list.map((h) => {
+        const at = placeAt(h.at[0], h.at[1]), toward = placeAt(h.toward[0], h.toward[1])
+        return { sort: h.sort, foot: [at.x, h.foot * 10, at.z] as const, turn: Math.atan2(toward.z - at.z, toward.x - at.x) }
+      })
+      cachedStands = stands
+      for (const { sort, foot, turn } of stands) march.span ??= spanOf(core, sort, foot, turn, spanLightsOf(core, sort))
+      // (`?heroes=0` leaves the landmarks out of the world, prepare.ts.)
+      refreshLandmarkLamps()
     }).catch((e: unknown) => {
       console.warn('night landmarks failed:', e)
     })
@@ -300,8 +353,8 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     }
     if (local.air.sun && !query.has('hour') && local.look?.hour === undefined) ownLight()
   }
-  if (query.has('hour')) setHour(Number(query.get('hour')))
-  else if (local?.look?.hour !== undefined) setHour(local.look.hour)
+  const opening = openingHour(query, local?.look)
+  if (opening !== null) setHour(opening)
   else if (stageWorkbench) setHour(12.5)
 
   // `?rain=1` or the R key: rain.
@@ -387,11 +440,14 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     sunOf,
     lightBy,
     setHour,
+    follow,
+    airTime: null,
     setSunAngles,
     setSky,
     ownLight,
     easeMood,
     setMood,
     setRealmLook,
+    refreshLandmarkLamps,
   }
 }

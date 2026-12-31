@@ -1,13 +1,16 @@
 // Critical Frame-1 GPU pipeline creation, lazy secondary pass loaders, staggered warmup, and deferred sound (#83, #708, #840).
 import type { Gpu } from '../../../../../engine/probe/gpu.ts'
 import { behind } from './behind-loader.ts'
-import { BUDGET, CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON, place, type Source } from '../../../../../engine/page/bay.ts'
+import { BAY, BUDGET, CATENARY_WIRES_ON, FITTINGS_ON, FURNITURE_ON, ON as BAY_ON, TIER, TIER_CODE, TREE_MESH_ON, place, share, type Source } from '../../../../../engine/page/bay.ts'
+import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
 import { furniture, furnitureView, openFurniture, setFurnitureView, sparksView } from '../../../../../engine/page/street-furniture.ts'
 import type { CatenaryWires } from '../../../../../engine/page/catenary-wires.ts'
 import type { AmbientAir } from '../../../../../engine/page/ambient-air.ts'
 import type { DrivingVfxPass } from '../../../../../engine/page/driving-vfx.ts'
 import type { GpuParticles } from '../../../../../engine/page/gpu-particles.ts'
 import type { RacingRibbonPass } from '../../../../../engine/page/racing/racing-line.ts'
+import type { SpanFog } from '../../../../../engine/page/span-fog.ts'
+import type { SpanGlow } from '../../../../../engine/page/span-glow.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import type { DynamicShadows } from '../../../../../engine/page/dynamic-shadows.ts'
 import type { EggSky } from '../../../../../engine/page/eggs-sky.ts'
@@ -25,7 +28,6 @@ import type { WindFieldPass } from '../../../../../engine/page/wind-field.ts'
 import type { ClothBanners } from '../../../../../engine/page/cloth-banners.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
-import { unseen } from '../../../../../engine/page/landing-view.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest.ts'
@@ -41,7 +43,6 @@ import type { Puffs } from '../../../../../engine/page/puffs.ts'
 import type { RadioMediaSource } from '../../../../../engine/page/pwa.ts'
 import type { QuickRadioTuner } from '../../../../../engine/page/radio-tuner.ts'
 import type { RagdollLiveController } from '../../../../../engine/page/ragdoll-live.ts'
-import type { EngineSound } from '../../../../../engine/page/realm-ui.ts'
 import type { RestirDIPass, RestirDIOptions } from '../../../../../engine/page/restir.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
 import type { ProviderId, RadioState } from '../../../../../engine/page/sound/radio.ts'
@@ -50,6 +51,10 @@ import type { AudioPrefs, AudioPrefsPatch } from '../../../../../engine/page/sou
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Space } from '../../../../../engine/page/space.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
+import type { StreetTrees } from '../../../../../engine/page/street-trees.ts'
+import type { StreetTreeView } from '../../../../../engine/page/street-tree-view.ts'
+import type { Fittings } from '../../../../../engine/page/fittings.ts'
+import type { FittingsView } from '../../../../../engine/page/fittings-view.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
 import type { Tracks } from '../../../../../engine/page/tracks.ts'
@@ -62,33 +67,33 @@ import type { GpuSmokeGrid } from '../../../../../engine/page/smoke-grid.ts'
 import type { GpuSdfSculpt } from '../../../../../engine/page/sdf-sculpt.ts'
 import type { Wheels } from '../../../../../engine/page/wheels.ts'
 import { SIDE, type World } from '../../../../../engine/page/world.ts'
+import { lightOpening } from '../../../../../engine/page/main/atmosphere.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 import { fetchStored } from '../../../../../engine/page/stored.ts'
 import { carsPackFetch } from '../../../../../engine/page/pack.ts'
 import type { ShaderWarmupProvider } from './boot-gate.ts'
 import {
+  isWebKit,
   markLoaderDismissed,
   type HiddenWarmupEffect,
   type HiddenWarmupResult,
 } from '../../../../../engine/page/pipeline-registry.ts'
 
 import { createDeferredSound } from './deferred-sound.ts'
-import { buildWithLatestOptions, createLazyPasses } from './lazy-passes.ts'
-import type { LazyTrace } from './lazy-owner.ts'
+import { buildWithLatestOptions, createLazyPasses, warmSpanOverlays } from './lazy-passes.ts'
+import { createLazyOwner, type LazyTrace } from './lazy-owner.ts'
 import { createFirst5mPrewarm } from './pipeline-prewarm.ts'
 import { createSecondaryWarmup, type WarmupContext } from './pipeline-warmup.ts'
 
 export { runPacedSlices, secondarySliceDelayMs, type PacedWarmupOptions } from './pipeline-warmup.ts'
-
-declare global { var VW_LANDING: boolean | undefined }
 
 export interface PipelinesDeps {
   readonly gpu: Gpu
   readonly world: World
   readonly core: Pick<
     Core,
-    'memory' | 'ground_at' | 'top_at' | 'paving_at' | 'world_road_step' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box' | 'world_axis_hit'
-  >
+    'memory' | 'ground_at' | 'top_at' | 'paving_at' | 'bay_tree_well' | 'world_road_step' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box' | 'world_axis_hit'
+  > & { readonly surface4_at?: (x: number, z: number) => number }
   readonly controls: Input
   readonly over: Hud
   readonly query: URLSearchParams
@@ -238,9 +243,19 @@ export interface PipelinesController {
   brickSurface: BrickSurfacePass | null
   windField: WindFieldPass | null
   clothBanners: ClothBanners | null
+  streetTrees: StreetTrees | null
+  streetTreeView: StreetTreeView | null
+  fittings: Fittings | null
+  fittingsView: FittingsView | null
+  /** The maker that lists surveyed tiles, for the trees and the fittings alike. */
+  readonly tileWorker: Worker | null
   ambientAir: AmbientAir | null
   drivingVfx: DrivingVfxPass | null
   racingRibbon: RacingRibbonPass | null
+  /** The glow round a lit bridge's lamps (#2325), prewarmed behind the loader (`first5m`) with lazy fallback. */
+  spanGlow: SpanGlow | null
+  /** The sea's fog in the Golden Gate (#2325), prewarmed behind the loader (`first5m`) on desktop `med`+ with lazy fallback. */
+  spanFog: SpanFog | null
   roosterParticles: GpuParticles | null
   shallowWaterWakes: ShallowWaterWakes | null
   debrisParticles: GpuParticles | null
@@ -328,6 +343,8 @@ export interface PipelinesController {
   startSecondaryWarmup(): void
 
   ensureFurniture(): Promise<void>
+  ensureStreetTrees(): Promise<void>
+  ensureFittings(): Promise<void>
   ensurePlanet(): void
   ensureSkyEggs(): void
   ensureCatenaryWires(): void
@@ -338,6 +355,8 @@ export interface PipelinesController {
   ensureAmbientAir(): void
   ensureDrivingVfx(): void
   ensureRacingRibbon(): void
+  ensureSpanGlow(): void
+  ensureSpanFog(): void
   ensureRoosterParticles(): void
   ensureShallowWaterWakes(): void
   ensureDebrisParticles(): void
@@ -352,6 +371,8 @@ export interface PipelinesController {
   ensureVolClouds(): void
   ensureVolCloudsSize(needW: number, needH: number): void
   ensureRestirPass(): void
+  /** Destroys heavy optional GPU passes turned off by a graphics tier downgrade or setting change (#2509). */
+  releaseDisabledPasses(active: { dynShadows: boolean; volClouds: boolean; froxelFog: boolean; gi: boolean; restir: boolean }): number
   ensurePodiumRefl(): void
   updatePhase6Tier(tier: QualityTier): void
   bindSmokeSolidSampler(s: Puffs): void
@@ -366,9 +387,6 @@ export interface PipelinesController {
   readonly soundEnabled: boolean
   readonly taaFailed: boolean
   readonly loaderDismissed: boolean
-  readonly ENGINE_SOUNDS: readonly EngineSound[]
-  engineSound: EngineSound
-  setEngineSound(mode: EngineSound): void
   readonly audio: {
     get(): AudioPrefs
     set(patch: AudioPrefsPatch): AudioPrefs
@@ -468,7 +486,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     clusterExpected: deps.initialClusterLightsEnabled && hasCompute,
     restirExpected: restirAlloc && hasCompute,
     podium: getPodiumActive(),
-    warmUnderwater: !stageWorkbench && !getPodiumActive() && !globalThis.VW_LANDING,
+    warmUnderwater: !stageWorkbench && !getPodiumActive(),
     eagerGtao,
     eagerGi,
     eagerRestir,
@@ -483,6 +501,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     detailedRain: effects.roadSurface === 'full',
   }).then((m) => {
     marchRef = m
+    lightOpening(m, query)
     loading.step('engine')
     return m
   })
@@ -566,8 +585,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           .then(({ createVolumetricClouds }) => createVolumetricClouds(device, renderMax))
           .catch((e) => { console.warn('volClouds init failed:', e); return null })
       : Promise.resolve<VolumetricClouds | null>(null),
-    // On phones and the landing (#708), defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
-    eagerFroxelFog && froxelFogAsked && hasCompute && !phone && !globalThis.VW_LANDING
+    // On phones, defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
+    eagerFroxelFog && froxelFogAsked && hasCompute && !phone
       ? import('../../../../../engine/page/froxel-fog.ts')
           .then(({ createFroxelFog }) => createFroxelFog(device, openSpec.froxelDims))
           .catch((e) => { console.warn('froxelFog init failed:', e); return null })
@@ -596,7 +615,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     eagerAll ? Promise.all([marchPromise, import('../../../../../engine/page/crumbs.ts')]).then(([m, { crumbs }]) => crumbs(device, gpu.sceneFormat, { ...deferPass, localLights: m.localLights.buffer })) : Promise.resolve<Crumbs | null>(null),
     eagerAll ? import('../../../../../engine/page/puffs.ts').then(({ puffs }) => puffs(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Puffs | null>(null),
     eagerAll ? import('../../../../../engine/page/water.ts').then(({ flowing }) => flowing(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Flowing | null>(null),
-    eagerAll ? import('../../../../../engine/page/under.ts').then(({ under }) => under(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Under | null>(null),
+    eagerAll ? Promise.all([marchPromise, import('../../../../../engine/page/under.ts')]).then(([m, { under }]) => under(device, gpu.sceneFormat, { ...deferPass, world: () => ({ globals: m.globals, sunMap: m.sun.all }) })) : Promise.resolve<Under | null>(null),
     eagerAll ? import('../../../../../engine/page/tracks.ts').then(({ tracks }) => tracks(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Tracks | null>(null),
     releasedPromise,
     eagerCluster && clusterLightsEnabled
@@ -654,6 +673,88 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   // Asked for now, with the march made and the heavy passes not yet asked for, so that its pipelines are ahead of theirs for a compile slot: its patience counts the wait (#1461).
   void ensureFurniture()
 
+  const treeMeshWanted = !stageWorkbench && !getPodiumActive() && BAY_ON && TREE_MESH_ON
+  /** One maker of its own lists the tiles of whichever of these are on, away from the sectors' queues. */
+  let tileWorker: Worker | null = null
+  const hireTileWorker = () => {
+    if (tileWorker || typeof Worker !== 'function') return
+    const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
+    const tierQuery = tier ? `&tier=${tier}` : ''
+    tileWorker = share(new Worker(new URL(`../../../../../engine/page/worker.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }), false)
+    tileWorker.onerror = (e) => { e.preventDefault?.() }
+  }
+  const streetTreesOwner = createLazyOwner<true, { readonly trees: StreetTrees; readonly view: StreetTreeView }>(
+    'streetTrees',
+    {
+      wanted: () => (treeMeshWanted ? true : null),
+      installed: () => (ctrl.streetTreeView ? true : null),
+      async create() {
+        const [{ StreetTrees: StreetTreesCtor }, { createStreetTreeView }] = await Promise.all([
+          import('../../../../../engine/page/street-trees.ts'),
+          import('../../../../../engine/page/street-tree-view.ts'),
+        ])
+        const treeTier = phone ? 'phone' : 'desktop'
+        const view = await createStreetTreeView(device, gpu.sceneFormat, { tier: treeTier })
+        const groundProbe = core.ground_at
+          ? {
+              groundAt: (x: number, z: number) => core.ground_at(x, z),
+              wellAt: core.bay_tree_well,
+              surfaceAt: core.surface4_at ? (x: number, z: number) => core.surface4_at!(x, z) / 4 : undefined,
+              worldKind: core.world_kind ? (x: number, y: number, z: number) => core.world_kind(x, y, z) : undefined,
+            }
+          : undefined
+        return { trees: new StreetTreesCtor(treeTier, fallenTrees, groundProbe), view }
+      },
+      install({ trees, view }) {
+        ctrl.streetTrees = trees
+        ctrl.streetTreeView = view
+        hireTileWorker()
+      },
+      dispose({ view }) {
+        view.destroy()
+      },
+      failed(err) {
+        console.warn('streetTreeView lazy init failed:', err)
+      },
+    },
+    () => destroyed,
+    deps.getLost,
+  )
+  /** Surveyed SF street trees, palms, and stems (#2647), enabled by default (`?treeMesh=0` restores voxel crowns for A/B). */
+  const ensureStreetTrees = streetTreesOwner.ensure
+
+  const fittingsWanted = !stageWorkbench && !getPodiumActive() && BAY_ON && FITTINGS_ON
+  const fittingsOwner = createLazyOwner<true, { readonly fittings: Fittings; readonly view: FittingsView }>(
+    'fittings',
+    {
+      wanted: () => (fittingsWanted ? true : null),
+      installed: () => (ctrl.fittingsView ? true : null),
+      async create() {
+        const [store, { createFittingsView }] = await Promise.all([
+          import('../../../../../engine/page/fittings.ts'),
+          import('../../../../../engine/page/fittings-view.ts'),
+        ])
+        const tier = phone ? 'phone' : 'desktop'
+        return { view: await createFittingsView(device, gpu.sceneFormat, { tier }), fittings: new store.Fittings(tier) }
+      },
+      install({ fittings, view }) {
+        ctrl.fittings = fittings
+        ctrl.fittingsView = view
+        hireTileWorker()
+      },
+      dispose({ view }) {
+        view.destroy()
+      },
+      failed(err) {
+        console.warn('fittings lazy init failed:', err)
+      },
+    },
+    () => destroyed,
+    deps.getLost,
+  )
+  /** Awnings, shop signs and ironwork as shapes (#2647), on by default (`?fittings=0` disables for A/B). */
+  const ensureFittings = fittingsOwner.ensure
+
   const resetGi = () => {
     ctrl.giNeedsReset = true
     ctrl.giForceFullFrames = 2
@@ -686,9 +787,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     resetVolumetrics()
   }
 
-  const isWebKitUa = typeof navigator !== 'undefined'
-    && /AppleWebKit/i.test(navigator.userAgent ?? '')
-    && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(navigator.userAgent ?? '')
+  const isWebKitUa = isWebKit()
 
   const passes = createLazyPasses({
     deps, march, ctrl: () => ctrl, destroyed: () => destroyed,
@@ -701,7 +800,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   })
   const {
     ensurePlanet, ensureSkyEggs, ensureCatenaryWires, ensureGroundTrails, ensureBrickSurface, ensureWindField, ensureClothBanners,
-    ensureAmbientAir, ensureDrivingVfx, ensureRacingRibbon, ensureRoosterParticles, ensureShallowWaterWakes, ensureDebrisParticles,
+    ensureAmbientAir, ensureDrivingVfx, ensureRacingRibbon, ensureSpanGlow, ensureSpanFog, ensureRoosterParticles, ensureShallowWaterWakes, ensureDebrisParticles,
     ensureGpuSmokeGrid, ensureGpuSdfSculpt, ensureSkyLut, ensureClusterLights, ensureTaa, ensureDynShadows, ensureFroxelFog,
     ensureVolClouds, ensureVolCloudsSize, ensureGiPass, ensureRestirPass,
   } = passes
@@ -732,9 +831,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   const warmupContext: WarmupContext = {
     deps, march, blit, farModel, isStopped,
-    wanted,
+    wanted: { ...wanted, treeMeshWanted, fittingsWanted },
     ensure: {
-      ensureFurniture, ensurePlanet, ensureSkyEggs, ensureCatenaryWires, ensureGroundTrails, ensureBrickSurface, ensureWindField, ensureClothBanners,
+      ensureFurniture, ensureStreetTrees, ensureFittings, ensurePlanet, ensureSkyEggs, ensureCatenaryWires, ensureGroundTrails, ensureBrickSurface, ensureWindField, ensureClothBanners,
       ensureAmbientAir, ensureDrivingVfx, ensureRoosterParticles, ensureShallowWaterWakes, ensureDebrisParticles, ensureGpuSmokeGrid, ensureSkyLut, ensureClusterLights,
       ensureTaa, ensureDynShadows, ensureGiPass, ensureFroxelFog, ensureVolClouds, ensureRestirPass,
     },
@@ -746,7 +845,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   const sound = createDeferredSound({ deps, march, atmosphereExt, afterLoaderGone })
   const {
-    soundEnabled, ENGINE_SOUNDS, initialEngineSound, setEngineSound, audio, audioOwner, startSound, openRadioPicker,
+    soundEnabled, audio, audioOwner, startSound, openRadioPicker,
     quickTuner, setRadioDriving, silenceAudio,
   } = sound
 
@@ -788,11 +887,18 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     brickSurface: null,
     windField: null,
     clothBanners: null,
+    streetTrees: null,
+    streetTreeView: null,
+    fittings: null,
+    fittingsView: null,
+    get tileWorker() { return tileWorker },
     // A forced air pass can stay resident through a change to fast shading. Hide it from post FX.
     get ambientAir() { return deps.getActiveFeatures().fastShade ? null : air },
     set ambientAir(pass) { air = pass },
     drivingVfx: null,
     racingRibbon: null,
+    spanGlow: null,
+    spanFog: null,
     roosterParticles: null,
     shallowWaterWakes: null,
     debrisParticles: null,
@@ -860,7 +966,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       heldForArrival = true
       releaseEarly()
       // (The sound is set up from the release too, behind the held loader, so its set-up does not stall the drops.)
-      if (soundEnabled && !globalThis.VW_LANDING) void behind('sound', new Promise<void>((r) => setTimeout(r, 0)).then(() => startSound()))
+      if (soundEnabled) void behind('sound', new Promise<void>((r) => setTimeout(r, 0)).then(() => startSound()))
     },
     get heldForArrival() { return heldForArrival },
     shaders,
@@ -885,6 +991,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     startSecondaryWarmup,
 
     ensureFurniture,
+    ensureStreetTrees,
+    ensureFittings,
     ensurePlanet,
     ensureSkyEggs,
     ensureCatenaryWires,
@@ -895,6 +1003,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureAmbientAir,
     ensureDrivingVfx,
     ensureRacingRibbon,
+    ensureSpanGlow,
+    ensureSpanFog,
     ensureRoosterParticles,
     ensureShallowWaterWakes,
     ensureDebrisParticles,
@@ -909,6 +1019,53 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureVolClouds,
     ensureVolCloudsSize,
     ensureRestirPass,
+    releaseDisabledPasses(active) {
+      if (destroyed) return 0
+      const doomed: { destroy(): void }[] = []
+      let dropDynShadows = false
+      let dropVolClouds = false
+      let dropFroxelFog = false
+      let dropGi = false
+      let dropRestir = false
+      if (!active.dynShadows && ctrl.dynShadows) {
+        doomed.push(ctrl.dynShadows)
+        ctrl.dynShadows = null
+        ctrl.dynShadowsSize = 0
+        dropDynShadows = true
+      }
+      if (!active.volClouds && ctrl.volClouds) {
+        doomed.push(ctrl.volClouds)
+        ctrl.volClouds = null
+        dropVolClouds = true
+      }
+      if (!active.froxelFog && ctrl.froxelFog) {
+        doomed.push(ctrl.froxelFog)
+        ctrl.froxelFog = null
+        dropFroxelFog = true
+      }
+      if (!active.gi && ctrl.giPass) {
+        doomed.push(ctrl.giPass)
+        ctrl.giPass = null
+        dropGi = true
+      }
+      if (!active.restir && ctrl.restirPass) {
+        doomed.push(ctrl.restirPass)
+        ctrl.restirPass = null
+        dropRestir = true
+      }
+      if (!doomed.length) return 0
+      march.setExternalPasses({
+        ...(dropDynShadows ? { dynShadows: null } : {}),
+        ...(dropVolClouds ? { volClouds: null } : {}),
+        ...(dropFroxelFog ? { froxelFog: null } : {}),
+        ...(dropGi ? { gi: null } : {}),
+        ...(dropRestir ? { restir: null } : {}),
+      })
+      const finish = () => { for (const p of doomed) try { p.destroy() } catch { /* ignore */ } }
+      if (typeof device.queue?.onSubmittedWorkDone === 'function') void device.queue.onSubmittedWorkDone().then(finish, finish)
+      else finish()
+      return doomed.length
+    },
     ensurePodiumRefl,
     updatePhase6Tier(tier: QualityTier) {
       if (destroyed) return
@@ -948,6 +1105,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         if (phone && wanted.brickSurfaceWanted) void ensureBrickSurface()
         if (phone && wanted.windFieldWanted) void ensureWindField()
         if (wanted.ambientAirWanted) void ensureAmbientAir()
+        if (BAY_ON && hasCompute && !phone && deps.getActiveTier() !== 'min' && !ctrl.spanFog) void ensureSpanFog()
       }
       return passes.pendingOpenings()
     },
@@ -966,9 +1124,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     soundEnabled,
     get taaFailed() { return passes.taaFailed() },
     get loaderDismissed() { return loaderDismissed },
-    ENGINE_SOUNDS,
-    engineSound: initialEngineSound,
-    setEngineSound,
     audio,
     startSound,
     openRadioPicker,
@@ -1004,9 +1159,18 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.brickSurface?.destroy()); ctrl.brickSurface = null
       safe(() => ctrl.windField?.destroy()); ctrl.windField = null
       safe(() => ctrl.clothBanners?.destroy()); ctrl.clothBanners = null
+      safe(() => ctrl.streetTreeView?.destroy()); ctrl.streetTreeView = null
+      ctrl.streetTrees = null
+      fallenTrees.heard = null
+      fallenTrees.asCells()
+      safe(() => ctrl.fittingsView?.destroy()); ctrl.fittingsView = null
+      ctrl.fittings = null
+      if (tileWorker) { safe(() => tileWorker!.terminate()); tileWorker = null }
       safe(() => air?.destroy()); air = null
       safe(() => ctrl.drivingVfx?.destroy()); ctrl.drivingVfx = null
       safe(() => ctrl.racingRibbon?.destroy()); ctrl.racingRibbon = null
+      safe(() => ctrl.spanGlow?.destroy()); ctrl.spanGlow = null
+      safe(() => ctrl.spanFog?.destroy()); ctrl.spanFog = null
       safe(() => ctrl.roosterParticles?.destroy()); ctrl.roosterParticles = null
       safe(() => ctrl.shallowWaterWakes?.destroy()); ctrl.shallowWaterWakes = null
       safe(() => ctrl.debrisParticles?.destroy()); ctrl.debrisParticles = null
@@ -1072,32 +1236,45 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const farFromChanged = world.farFrom !== nearLevels.length
   world.farFrom = nearLevels.length
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
-  // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
-  const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined
-  if (wedge) world.unseen = (x0, z0, x1, z1) => unseen(wedge, x0, z0, x1, z1)
   if (farFromChanged && !getPodiumActive()) {
     world.setFrustum(null, false)
     applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov)
   }
-  // Its folder holds the far model's landing cut and none of its bands: the cut is the far model there on every lens.
-  farModel.cutAlone = !!globalThis.VW_LANDING
   farModel.onFallback = (x0, z0, x1, z1) => world.refreshFar(x0, z0, x1, z1)
   loading.step('skyline')
 
   // The batched first-five-minutes prewarm runs beside the chunk and car downloads (pipeline-prewarm.ts).
   prewarm.startBootPrewarm()
+  // Overlap bridge lamp glow and Gate fog `first5m` compiles with boot downloads, and await them in Stage 3
+  // before `runHiddenWarmup` / `markLoaderDismissed` so dusk/night or fog never triggers late compiles (#2646).
+  const warmSpans = () => warmSpanOverlays({
+    bayOn: BAY_ON,
+    stageWorkbench,
+    podiumActive: getPodiumActive(),
+    hasCompute,
+    phone,
+    tier: deps.getActiveTier(),
+    shaderWarmEnabled: query.get('shader_warm') !== '0',
+    ensureSpanGlow,
+    ensureSpanFog,
+  })
+  registerWarmupProvider({
+    id: 'span-overlays',
+    phases: ['first5m'],
+    warm: warmSpans,
+  })
+  void warmSpans()
 
-  // For non-SF / landing / workbench / podium modes, keep the legacy secondary warmup trigger; playable SF realms
+  // For non-SF / workbench / podium modes, keep the legacy secondary warmup trigger; playable SF realms
   // run `warmActiveShadersBehindLoader({ includeFirst5m: true, deferMarkReady: true })` under BootGate (#1611).
-  if (!LOCAL || globalThis.VW_LANDING || stageWorkbench || getPodiumActive()) {
+  if (!LOCAL || stageWorkbench || getPodiumActive()) {
     void (LOCAL && !stageWorkbench ? afterNearPaint : firstPicture).then(startSecondaryWarmup)
   }
   void afterDissolve.then(() => { ctrl.dissolved = true })
-  // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.
-  // Playable SF realms initialize audio behind the held loader via `releaseBehindLoader` / BootGate (#1611)
+  // (Playable SF realms initialize audio behind the held loader via `releaseBehindLoader` / BootGate (#1611)
   // so `AudioContext` setup never stalls the first frames after camera handoff; non-SF, workbench and podium
   // keep the legacy `afterLoaderGone` startup.)
-  if (soundEnabled && !deps.skipSound && !globalThis.VW_LANDING && (!LOCAL || stageWorkbench || getPodiumActive())) {
+  if (soundEnabled && !deps.skipSound && (!LOCAL || stageWorkbench || getPodiumActive())) {
     void afterLoaderGone.then(() => { if (!destroyed && !deps.getLost()) void startSound() })
   }
 

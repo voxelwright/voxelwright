@@ -4,8 +4,7 @@
 //   node engine/test/style-c-city.mjs                                      (the shader checks, no frame and no GPU)
 //   node engine/test/style-c-city.mjs --png <skyline-day.png> [--png <another.png> ...]
 //
-// With no frame it checks the far model's shader as the page builds it, once with the style off and once under
-// ?style=c: off, it holds none of Style C's far-tower code; on, a far tower's storeys keep their rows where its bays are
+// With no frame it checks the far model's shader as the page builds it: a far tower's storeys keep their rows where its bays are
 // finer than a pixel (the skyline-day tower: bays 0.75 of a pixel across, storeys 4.8 pixels tall), a sliver and a
 // blank strip take the same rows, and a dark tower's glass is a step darker than its wall.
 //
@@ -147,12 +146,11 @@ export function judgeCity(m) {
   return fails
 }
 
-/** The far model's shader as the page builds it with the style off or under ?style=c (STYLE_C is read at import, so
- * each is built in a process of its own). */
-export function farShader(styleC) {
+/** The far model's shader as the page builds it. */
+export function farShader() {
   const far = new URL('../page/far.ts', import.meta.url).href
   const r = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e',
-    `globalThis.location = { search: ${JSON.stringify(styleC ? '?style=c' : '?style=default')} }; process.stdout.write((await import(${JSON.stringify(far)})).FAR_WGSL)`], { encoding: 'utf8', maxBuffer: 1 << 24 })
+    `globalThis.location = { search: '' }; process.stdout.write((await import(${JSON.stringify(far)})).FAR_WGSL)`], { encoding: 'utf8', maxBuffer: 1 << 24 })
   if (r.status !== 0) throw new Error(`building the far shader failed: ${r.stderr}`)
   return r.stdout
 }
@@ -169,12 +167,8 @@ export function scalarFn(wgsl, name, helpers) {
 }
 
 /** The fails of the shader checks, with the measures they read. */
-export function judgeShader(off, on) {
+export function judgeShader(on) {
   const fails = [], seen = {}
-  const styleOnly = ['farPane', 'farRows', 'farWay', 'farSliver', 'farBlankGlass', 'farWall']
-  for (const name of styleOnly) if (new RegExp(`\\b${name}\\b`).test(off)) fails.push(`style off: the far shader holds Style C's ${name}`)
-  const outOff = off.slice(off.indexOf('struct Out {'), off.indexOf('}', off.indexOf('struct Out {')))
-  if (/@location\(9\)|\bspan\b/.test(outOff)) fails.push("style off: the far faces' Out carries a Style C varying (span, @location(9))")
   // The storeys' rows on the skyline-day tower: style 4 ("tower": storey 4 m, bay 1.5 m, glass 0.7 wide and 0.55 tall),
   // 1060 m off at 0.84 m a pixel, its face 42 degrees from the look (decoded from far/0 103_133 to 104_133).
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), fract = (x) => x - Math.floor(x)
@@ -222,7 +216,7 @@ export function judgeShader(off, on) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const pngs = process.argv.flatMap((a, i) => (a === '--png' ? [process.argv[i + 1]] : []))
   if (!pngs.length) {
-    const { fails, seen } = judgeShader(farShader(false), farShader(true))
+    const { fails, seen } = judgeShader(farShader())
     console.log(`far shader: rows down the skyline-day tower before ${seen.rowsBefore.toFixed(3)}, now ${seen.rowsNow.toFixed(3)} (glass share ${seen.paneMean.toFixed(3)}); wall floor ${seen.wallFloor}, glass step ${seen.glassStep}, glass/wall on screen ${seen.bandRatio.toFixed(3)} ${fails.length ? 'FAIL: ' + fails.join('; ') : 'ok'}`)
     process.exit(fails.length ? 1 : 0)
   }

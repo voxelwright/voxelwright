@@ -41,9 +41,9 @@ async function serveSite() {
   const url = arg('url', '')
   if (url) return { address: url, what: `deployed: ${url}`, stop: () => {} }
   const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
-  if (!existsSync(join(dist, 'sf', 'index.html'))) notJudged(`${join(dist, 'sf', 'index.html')} is missing: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist <dir>`)
+  if (!existsSync(join(dist, 'sf', 'index.html'))) notJudged(`${join(dist, 'sf', 'index.html')} is missing: build SF (node sf/build.ts --fast --out <dir>) and pass --dist <dir>`)
   const served = has('built')
-    ? await (await import('../player/serve.mjs')).plain(dist, '127.0.0.1', 0)
+    ? await (await import('../player/serve.ts')).plain(dist, '127.0.0.1', 0)
     : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
   let head = 'unknown'
   try { head = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: resolve(arg('code', here)), encoding: 'utf8' }).trim() } catch { /* not a checkout */ }

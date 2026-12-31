@@ -118,10 +118,10 @@ console.log('1. Extensible WEAPONS registry & distinct firearm meshes')
       -WEAPON_MESHES.ak47.muzzle[1] < -WEAPON_MESHES.awp.muzzle[1],
     'muzzle lengths scale monotonically (6.7 < Deagle < AK47 < AWP)',
   )
-  // The wheel's picture, the shared wedge and the shooter HUD find a weapon by its shown name, so a rename that misses
+  // The wheel's picture, its bay (#2407) and the shooter HUD find a weapon by its shown name, so a rename that misses
   // one leaves the weapon half there (#1302). The SF tool table moved into the game and is held by
   // games/voxels-world/test/weapon-names.mjs.
-  const byName = ['radial.ts', 'play-hud/weapons.ts', 'hud-shell.ts']
+  const byName = ['weapon-silhouettes.ts', 'weapon-roster.ts', 'hud-shell.ts']
   const tables = byName.map((f) => readFileSync(new URL(`../../engine/page/${f}`, import.meta.url), 'utf8'))
   for (const [id] of expected) {
     const key = new RegExp(`(^|[\\s{[(:])'?${WEAPONS[id].name.replace(/[.]/g, '\\.')}'?\\s*[:,}]`, 'm')
@@ -504,12 +504,13 @@ console.log('7. Live core.wasm counter-strafe stop timing & ballistics_fire cali
       return lastPos
     }
 
-    // Settle, then sprint sideways (+Z) for 0.5 s to reach full 45 cells/s.
+    // Settle, then run sideways (+Z) for 0.5 s to reach the 45 cells/s a weapon in the hands allows (a sprint is 70).
+    const armed = 45
     step(0, 0, 180)
-    step(0, 1, 60)
+    step(0, armed / ON_FOOT.top, 60)
 
-    const thresh = ACCURATE_SPEED_RATIO * ON_FOOT.top
-    let prevZ = step(0, 1, 1)[2]
+    const thresh = ACCURATE_SPEED_RATIO * armed
+    let prevZ = step(0, armed / ON_FOOT.top, 1)[2]
     let tAcc = Infinity
     let tStop = Infinity
     for (let k = 1; k <= 60; k++) {

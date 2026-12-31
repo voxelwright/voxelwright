@@ -1,4 +1,4 @@
-// Cells as runs (#450): a kept thing's grid as make/cells.mjs writes it, read on the page. `runs` is base64 of
+// Cells as runs (#450): a kept thing's grid as make/cells.ts writes it, read on the page. `runs` is base64 of
 // unsigned LEB128 numbers, a count and then which kind of the palette, for the grid in order (x fastest, then z,
 // then y); `kinds` is the palette as the core's kinds, 0 first for air. A file that does not fit is refused, not
 // guessed at.

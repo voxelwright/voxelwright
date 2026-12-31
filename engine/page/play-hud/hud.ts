@@ -41,15 +41,17 @@ export function playHud(o: HudOptions): PlayHud {
   const held = Object.assign(document.createElement('button'), {
     className: 'vx-machined sm held',
     type: 'button',
-    innerHTML: '<span class="wp-read"><span class="wp-ammo"><b class="wp-mag"></b><span class="wp-res"></span></span><span class="name"></span></span><span class="ic"></span><i class="vx-bolt tl"></i><i class="vx-bolt tr"></i><i class="vx-bolt bl"></i><i class="vx-bolt br"></i>',
+    innerHTML: '<span class="wp-read"><span class="wp-ammo"><b class="wp-mag"></b><span class="wp-res"></span></span><span class="name"></span></span><span class="ic"></span>',
   })
   held.title = `${initialWheelKey} (hold) · Choose tool   ${initialWheelKey} (tap) · Swap back   ${initialRewindKey} · Rewind time`
   held.setAttribute('aria-haspopup', 'dialog')
   held.dataset.playKey = ''
   held.setAttribute('data-vx-surface', 'hardware')
   held.setAttribute('data-vx-gpu-ready', '')
-  held.setAttribute('data-vx-depth', '1')
-  for (const bolt of held.querySelectorAll('.vx-bolt')) bolt.setAttribute('aria-hidden', 'true')
+  held.setAttribute('data-vx-depth', '3')
+  held.setAttribute('data-vx-glass', '')
+  // (No bolts, its own or a glass build's cast-in standoffs: they have no room in a strip this low and stood in the count.)
+  held.setAttribute('data-vx-flush', '')
   const wpMag = held.querySelector<HTMLElement>('.wp-mag')!, wpRes = held.querySelector<HTMLElement>('.wp-res')!
   // (Kept text nodes: written every shot, a replaced node would restyle other panels, #974.)
   const wpMagText = wpMag.appendChild(document.createTextNode('')), wpResText = wpRes.appendChild(document.createTextNode(''))
@@ -79,6 +81,7 @@ export function playHud(o: HudOptions): PlayHud {
     emotes.choose(false)
   })
   const { current, name, take } = wheel
+  const holster = () => { if (current() >= 0) take(-1) }
   const quick = quickMenu(o, coarse, () => wheel.open)
 
   let shownTool = -2, lastHeldKey = ''
@@ -130,7 +133,7 @@ export function playHud(o: HudOptions): PlayHud {
     input: o.input,
     emotes: () => o.emotes?.() ?? [],
     ready: () => o.engaged() && o.me.canEmote && !o.vehicle?.() && !(coarse.matches && root.classList.contains('open')),
-    start(name) { if (o.me.emote(name) && current() >= 0) take(-1) },
+    start(name) { if (o.me.emote(name)) holster() },
     opening() { if (wheel.open) wheel.close(); if (quick.open) quick.set(false) },
   })
 
@@ -161,7 +164,7 @@ export function playHud(o: HudOptions): PlayHud {
   const idle = (now: number) => down.size === 0 && now - touched > 5000 && !root.classList.contains('open')
 
   // ── Every frame ──
-  let inside = false, panelWas = false
+  let inside = false, panelWas = false, lit = false
   let aimMetAt = -Infinity
   placeEnterKey()
   o.watch((gap) => {
@@ -170,6 +173,8 @@ export function playHud(o: HudOptions): PlayHud {
     const eng = o.engaged()
     emotes.frame(touchControls.isCoarse)
     if (o.me.emoting && current() >= 0) o.me.emote(null)
+    // What is in hand is put away as the jetpack lights (#2451); it can be taken up again in the air.
+    if (o.me.jet.on !== lit) { lit = o.me.jet.on; if (lit) holster() }
     kit.firstLook()
     if (!eng) return
     const now = performance.now(), touch = touchControls.isCoarse
@@ -250,6 +255,7 @@ export function playHud(o: HudOptions): PlayHud {
     get emotesOpen() { return emotes.open },
     emotes: (on) => emotes.choose(on),
     choose: wheel.choose,
+    holster,
     get quickMenuOpen() { return quick.open },
     quickMenu: (nextOpen) => quick.set(nextOpen === undefined ? !quick.open : nextOpen),
     setQuickMenuActions: quick.setActions,

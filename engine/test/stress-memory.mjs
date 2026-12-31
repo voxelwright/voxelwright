@@ -17,7 +17,7 @@
 //
 //   node test/stress-memory.mjs [--dist <an SF build>] [--minutes 5] [--out <folder>] [--guard] [--heap] [--shots] [--headed]
 //
-// `--dist`: a folder `node sf/build.mjs` wrote (`--fast --out <dir>` is enough). `--guard` is the check (`npm run sf`
+// `--dist`: a folder `node sf/build.ts` wrote (`--fast --out <dir>` is enough). `--guard` is the check (`npm run sf`
 // runs it as `sf-memory`): one lap (90 s unless `--minutes`) that fails where a number is over its budget (BUDGET
 // below), where a lent worker is left, or where the GPU's memory does not come back after.
 // The numbers that are checked are the page's own counts, which are the same on any machine; the process sizes are
@@ -29,9 +29,8 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, realmShot, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { arg, CHROME, has, here, launchChrome, realmShot, turn } from './kit.mjs'
+import { plain } from '../player/serve.ts'
 
 const MB = 1 << 20
 const guard = has('guard')
@@ -176,14 +175,14 @@ async function cdp(port) {
   return { send, on: (each) => heard.add(each), off: (each) => heard.delete(each), close: () => ws.close() }
 }
 
-if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist <dir>`); process.exit(1) }
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.ts --fast --out <dir>) and pass --dist <dir>`); process.exit(1) }
 mkdirSync(out, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
 // One turn on the GPU, as any check that draws: the browser is this script's own, and what it counts are the page's
 // own bytes, which another lane's drawing does not change (the frame times it would, and none is measured here).
 const back = await turn()
 const port = await freePort()
-const browser = await chromium.launch({ ...CHROME, args: [...CHROME.args, `--remote-debugging-port=${port}`] })
+const browser = await launchChrome({ ...CHROME, args: [...CHROME.args, `--remote-debugging-port=${port}`] })
 const end = async (code) => { await browser.close().catch(() => {}); site.stop(); back(); process.exit(code) }
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => void end(1))
 

@@ -153,6 +153,19 @@
     box-shadow: var(--vx-raised);
   }
 
+  /* The scale engraved either side of the slot, from one end of the cap's travel to the other: --vx-craft-ticks steps,
+     the quarters cut deeper. It goes between the input and the track. */
+  .vx-craft-scale {
+    --_ink: var(--vx-craft-ink);
+    position: absolute;
+    inset: calc(50% - 16px) calc(var(--vx-craft-thumb) / 2 - .5px);
+    background:
+      repeating-linear-gradient(90deg, color-mix(in srgb, var(--_ink) 66%, transparent) 0 1px, #0000 0 calc((100% - 1px) / 4)),
+      repeating-linear-gradient(90deg, color-mix(in srgb, var(--_ink) 34%, transparent) 0 1px, #0000 0 calc((100% - 1px) / var(--vx-craft-ticks, 12)));
+    mask: linear-gradient(#000 6px, #0000 0 calc(100% - 6px), #000 0);
+    pointer-events: none;
+  }
+
   :is(.vx-craft-toggle, .vx-craft-range):has(> input:disabled) {
     opacity: .62;
     cursor: default;

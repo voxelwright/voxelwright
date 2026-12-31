@@ -1,4 +1,4 @@
-//! Private reconstruction baker driven by bay/recon/pack.mjs. Use the game's
+//! Private reconstruction baker driven by bay/recon/pack.ts. Use the game's
 //! own terrain, structural solver and codecs. Nothing here runs on the page.
 use std::{
     collections::{BTreeMap, HashSet},
@@ -95,13 +95,7 @@ fn verify(pack: &LandmarkPack, r: &Region) {
             }
         }
     }
-    assert_eq!(
-        count,
-        v.bricks
-            .iter()
-            .map(|b| b.occ_lo.count_ones() + b.occ_hi.count_ones())
-            .sum::<u32>()
-    );
+    assert_eq!(count, v.solid_cell_count());
     assert!(count > 0, "empty replacement");
     println!("{}: {count} cells, {} bytes/core", pack.id, pack.heap_bytes());
 }
@@ -386,6 +380,8 @@ fn main() {
             tread_grid: None,
             mask_grid: None,
             decks: vec![],
+            shapes: None,
+            house: None,
         };
         verify(&LandmarkPack::decode_lnd1(&pack.encode_lnd1()).unwrap(), &r);
         assert!(!packs.iter().any(|p| p.id == pack.id));
@@ -428,6 +424,8 @@ mod tests {
             tread_grid: None,
             mask_grid: None,
             decks: vec![],
+            shapes: None,
+            house: None,
         };
         (r, pack)
     }

@@ -13,14 +13,14 @@ Five checks run in `npm run check -- --ci`:
 - **`docs-coverage`** fails a branch that changes a component's source without touching any of that component's pages.
 - **`docs-site`** builds `guide/` with the Mintlify CLI and checks its links.
 
-Run `node scripts/worktree-link.mjs` for the repository’s TypeScript parser. Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root. Then, from the root:
+Run `node scripts/worktree-link.ts` for the repository’s TypeScript parser. Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.ts` from the repository root. Then, from the root:
 
 ```sh
-node scripts/skills.mjs check       # skill frontmatter and symlinks
-node scripts/docs.mjs               # every page against its sources
-node scripts/docs.mjs mentions      # paths, links and commands only
-node scripts/doc-coverage.mjs       # this branch against origin/main
-node scripts/mint.mjs               # the Mintlify build and its links
+node scripts/skills.ts check       # skill frontmatter and symlinks
+node scripts/docs.ts               # every page against its sources
+node scripts/docs.ts mentions      # paths, links and commands only
+node scripts/doc-coverage.ts       # this branch against origin/main
+node scripts/mint.ts               # the Mintlify build and its links
 ```
 
 ## Bind a claim
@@ -40,7 +40,7 @@ The gate hashes each selected surface. [stamps.json](https://github.com/voxelwri
 
 ## Merging stamps
 
-Two branches that verify different pages write neighbouring lines of `stamps.json`, and git's line merge calls that a conflict. A merge driver, [scripts/json-merge.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/json-merge.mjs), merges `guide/stamps.json` and `guide/mention-ignores.json` key by key instead:
+Two branches that verify different pages write neighbouring lines of `stamps.json`, and git's line merge calls that a conflict. A merge driver, [scripts/json-merge.ts](https://github.com/voxelwright/voxelwright/blob/main/scripts/json-merge.ts), merges `guide/stamps.json` and `guide/mention-ignores.json` key by key instead:
 
 | Both branches | Result |
 | --- | --- |
@@ -50,11 +50,11 @@ Two branches that verify different pages write neighbouring lines of `stamps.jso
 
 A page's stamp is one value. The driver never mixes the hashes of two stamps, because that would record a reading nobody did. For `mention-ignores.json` the same holds per page: two branches that add ignores to the same page still conflict.
 
-`.gitattributes` only names the driver (`merge=vwjson`). Git ignores the name until the repository config defines the command, so `npm run check` sets `merge.vwjson.driver` the first time it runs. Linked worktrees share the main repository's git config, so one run covers all of them. If you merge or rebase before ever running the check, run `node scripts/json-merge.mjs --install` once.
+`.gitattributes` only names the driver (`merge=vwjson`). Git ignores the name until the repository config defines the command, so `npm run check` sets `merge.vwjson.driver` the first time it runs. Linked worktrees share the main repository's git config, so one run covers all of them. If you merge or rebase before ever running the check, run `node scripts/json-merge.ts --install` once.
 
 To show a TypeScript schema in a hand-written page, put `{/* schema PATH Name,Name */}` on the line before a `ts` fence. The gate prints the named exported interfaces and type aliases from `PATH` into that fence when the page is verified, and fails the page when the fence differs from the source. Bind the same declarations with `types:Name,Name` so the stamp moves with them.
 
-Use the source of the claim. A directory's modification history makes a poor signal for a single command. When adding prose, check whether its bindings would notice the change that would make that prose false. Generate lists and signatures when a source already enumerates them. The generators live in [scripts/docs.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/docs.mjs).
+Use the source of the claim. A directory's modification history makes a poor signal for a single command. When adding prose, check whether its bindings would notice the change that would make that prose false. Generate lists and signatures when a source already enumerates them. The generators live in [scripts/docs.ts](https://github.com/voxelwright/voxelwright/blob/main/scripts/docs.ts).
 
 ## Write for Mintlify
 
@@ -70,7 +70,7 @@ READMEs and skills render on GitHub, so they keep ordinary relative links.
 
 ## Check what a page mentions
 
-Run `node scripts/docs.mjs mentions` for this check alone. Relative Markdown links resolve from their page. In examples, use `cd` or npm's prefix option to identify another package. A skill with examples throughout can say “Run commands from `engine/`.” A bare module name in prose can refer to a file named elsewhere in the checkout.
+Run `node scripts/docs.ts mentions` for this check alone. Relative Markdown links resolve from their page. In examples, use `cd` or npm's prefix option to identify another package. A skill with examples throughout can say “Run commands from `engine/`.” A bare module name in prose can refer to a file named elsewhere in the checkout.
 
 For a historical source, example filename, external package or private output that looks like a checkout path, record its exact token and reason under the page in [mention-ignores.json](https://github.com/voxelwright/voxelwright/blob/main/guide/mention-ignores.json). The check reads parser declarations and common argument accessors. It does not execute commands from Markdown.
 
@@ -89,8 +89,8 @@ A component with no page at all is listed too. Write its page, or bind an existi
 ## Resolve a failure
 
 1. Read the named page and the printed Git diff, including local edits. A missing source or empty selector needs repair before verification.
-2. Correct the page or its binding. For a generated page run `node scripts/docs.mjs generate guide/plugin-types.md`, substituting the reported page. Inspect the resulting diff.
-3. For a hand-written page, run `node scripts/docs.mjs verify guide/render-passes.md` after reading the source. Commit the stamp with the change. If the prose still holds, say which claim you checked in the PR.
+2. Correct the page or its binding. For a generated page run `node scripts/docs.ts generate guide/plugin-types.md`, substituting the reported page. Inspect the resulting diff.
+3. For a hand-written page, run `node scripts/docs.ts verify guide/render-passes.md` after reading the source. Commit the stamp with the change. `verify` and `generate` also take several pages at once, and write nothing if one of the paths is wrong. If the prose still holds, say which claim you checked in the PR.
 
 <Warning>
 Never update stamps in bulk to clear a failure. A stamp says someone read the change and the page still holds. A stamp written without reading turns the gate into a formality.

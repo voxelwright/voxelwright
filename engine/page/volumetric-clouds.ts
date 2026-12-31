@@ -383,7 +383,8 @@ function writePrevViewProj(
 
 // ── Init Compute Shaders (Tileable 3D Shape, 3D Detail, 2D Weather LUTs) ────
 
-const NOISE_COMMON_WGSL = /* wgsl */ `
+/** Tileable noises of a point in a unit cube, for whatever bakes some of its own (span-fog.ts). */
+export const NOISE_COMMON_WGSL = /* wgsl */ `
 fn remapVal(v: f32, lo: f32, hi: f32, outLo: f32, outHi: f32) -> f32 {
   return outLo + ((v - lo) / max(hi - lo, 1e-5)) * (outHi - outLo);
 }
@@ -1857,8 +1858,18 @@ export async function createVolumetricClouds(
       { binding: 1, resource: { buffer: disoccIndirectBuf } },
     ],
   })
+  const macroBgl = device.createBindGroupLayout({
+    label: 'vol-clouds-occupancy-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+    ],
+  })
   const macroPipe = await createComputePipelineAsync(device, {
-    layout: 'auto', compute: { module: macroMod, entryPoint: 'cs_cloud_occupancy' },
+    label: 'vol-clouds-occupancy',
+    layout: device.createPipelineLayout({ label: 'vol-clouds-occupancy-pl', bindGroupLayouts: [macroBgl] }),
+    compute: { module: macroMod, entryPoint: 'cs_cloud_occupancy' },
   }, { warmPhase: 'first5m', minTier: 'med' })
   const cloudShadowBgl = device.createBindGroupLayout({
     label: 'vol-clouds-shadow-bgl',
@@ -1886,7 +1897,7 @@ export async function createVolumetricClouds(
   })
 
   const macroBind = device.createBindGroup({
-    layout: macroPipe.getBindGroupLayout(0),
+    layout: macroBgl,
     entries: [
       { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: weatherView },
       { binding: 2, resource: { buffer: macroBuffer } },

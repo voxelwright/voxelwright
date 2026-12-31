@@ -11,10 +11,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chrome, here, serve } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
-import { createInboxRoutes, extractUncleanExit, formatCrashLine, listInbox } from '../inbox.mjs'
-import { anomalySignature, briefForCluster, scanInbox } from '../scan.mjs'
-import { formatUncleanExit, readUncleanExit } from '../replay.mjs'
+import { plain } from '../player/serve.ts'
+import { createInboxRoutes, extractUncleanExit, formatCrashLine, listInbox } from '../inbox.ts'
+import { anomalySignature, briefForCluster, scanInbox } from '../scan.ts'
+import { formatUncleanExit, readUncleanExit } from '../replay.ts'
 import { attachGpuLedger, estimateTextureBytes } from '../probe/gpu.ts'
 import { CRASH_STORAGE_KEY, createRecorder } from '../page/recorder.ts'
 
@@ -123,9 +123,9 @@ let server = null
 let targetUrl = ''
 
 if (useSf) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--fast', '--out', distDir], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--fast', '--out', distDir], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) {
-    console.warn(`  sf/build.mjs --fast unavailable (${built.stderr.slice(0, 200)}), falling back to /city`)
+    console.warn(`  sf/build.ts --fast unavailable (${built.stderr.slice(0, 200)}), falling back to /city`)
     useSf = false
   }
 }
@@ -290,19 +290,19 @@ try {
 
   // Verify inbox / scan / replay tooling surface unclean_exit clearly
   const listed = listInbox(inboxDir, { limit: 20 })
-  check(listed.crashes.length >= 1 && formatCrashLine(listed.crashes[0]).includes('[UNCLEAN_EXIT]'), `inbox.mjs lists and formats unclean_exit (${listed.crashes.length} entries)`)
+  check(listed.crashes.length >= 1 && formatCrashLine(listed.crashes[0]).includes('[UNCLEAN_EXIT]'), `inbox.ts lists and formats unclean_exit (${listed.crashes.length} entries)`)
   const extracted = extractUncleanExit(crashBundle)
-  check(extracted?.previousSessionId === preCrash.sessionId && extracted?.gpuBytes > 0 && extracted?.wasmBytes > 0, 'inbox.mjs extractUncleanExit extracts GPU/WASM/session fields')
+  check(extracted?.previousSessionId === preCrash.sessionId && extracted?.gpuBytes > 0 && extracted?.wasmBytes > 0, 'inbox.ts extractUncleanExit extracts GPU/WASM/session fields')
   const scannedDefault = scanInbox(inboxDir, { since: 'all' })
-  check(scannedDefault.totals.sessionCount === 0 && scannedDefault.totals.skippedFaultInjectionSessions >= 1, `scan.mjs skips fault-injection crash-blackbox session by default (skipped=${scannedDefault.totals.skippedFaultInjectionSessions})`)
+  check(scannedDefault.totals.sessionCount === 0 && scannedDefault.totals.skippedFaultInjectionSessions >= 1, `scan.ts skips fault-injection crash-blackbox session by default (skipped=${scannedDefault.totals.skippedFaultInjectionSessions})`)
   const scanned = scanInbox(inboxDir, { since: 'all', includeFaultInjection: true })
   const uncleanCluster = scanned.clusters.find((c) => c.kind === 'unclean_exit')
-  check(!!uncleanCluster && uncleanCluster.severity === 'critical' && scanned.totals.uncleanExitCount >= 1, `scan.mjs clusters unclean_exit as critical when --include-fault-injection is set (${uncleanCluster?.signature})`)
+  check(!!uncleanCluster && uncleanCluster.severity === 'critical' && scanned.totals.uncleanExitCount >= 1, `scan.ts clusters unclean_exit as critical when --include-fault-injection is set (${uncleanCluster?.signature})`)
   const brief = uncleanCluster ? briefForCluster(uncleanCluster) : ''
-  check(brief.includes('crash breadcrumb:') && brief.includes(preCrash.sessionId), 'scan.mjs briefForCluster includes sanitized crash breadcrumb')
+  check(brief.includes('crash breadcrumb:') && brief.includes(preCrash.sessionId), 'scan.ts briefForCluster includes sanitized crash breadcrumb')
   const replayInfo = readUncleanExit(crashBundle)
   const replayLines = formatUncleanExit(replayInfo)
-  check(replayLines.some((l) => l.includes('unclean_exit:')) && replayLines.some((l) => l.includes('memory:')), 'replay.mjs readUncleanExit/formatUncleanExit surfaces crash breadcrumb')
+  check(replayLines.some((l) => l.includes('unclean_exit:')) && replayLines.some((l) => l.includes('memory:')), 'replay.ts readUncleanExit/formatUncleanExit surfaces crash breadcrumb')
 
   const crashSessionsBeforeClean = listInbox(inboxDir, { limit: 50 }).sessions.filter((s) => s.uncleanExit).length
 

@@ -1197,120 +1197,66 @@ export class Synth {
   }
 }
 
-// ── A car's own engine (#715) ─────────────────────────────────────────────
-// Loops rendered by engine-sim (engine/sound/engine-loops.mjs), each a whole number of engine cycles at one rpm, on
-// load and off load. Every loop is read from one engine phase (cycles turned so far), so two rungs sounding together
-// are in step and their crossfade (amplitude, by log rpm) neither swells nor cancels. Rung k reads its sample at
-// ((phase + shift_k) mod cycles_k) * samplesPerCycle_k: at any rpm, at the pitch that rpm asks, with no drift. The
-// shifts are found here when the loops arrive, by lining up each rung's mean cycle with its neighbour's, so a decoder
-// that moves the file by a few milliseconds cannot put rungs out of step. Measured (#715): the worst dip between two
-// rungs went from -17.5 dB at random phase to -1.9 dB.
+// ── A car's own engine (#2503) ────────────────────────────────────────────
 
-export interface EngineLoop { rpm: number; on: boolean; cycles: number; data: Float32Array }
-interface Rung { rpm: number; data: Float32Array; n: number; cycles: number; per: number; shift: number }
-
-/** Points in a cycle's template, for lining rungs up. */
-const ENGINE_TEMPLATE = 512
-
-/** A cycle of `r` averaged over its cycles, ENGINE_TEMPLATE points long. */
-function engineTemplate(r: Rung): Float64Array {
-  const t = new Float64Array(ENGINE_TEMPLATE)
-  for (let c = 0; c < r.cycles; c++) {
-    for (let j = 0; j < ENGINE_TEMPLATE; j++) {
-      const q = (c + j / ENGINE_TEMPLATE) * r.per, i = Math.floor(q), f = q - i
-      t[j] += r.data[i % r.n] * (1 - f) + r.data[(i + 1) % r.n] * f
-    }
-  }
-  return t
+/** What core/engine-sound's wasm offers (engine/core/engine-sound/src/lib.rs). */
+export interface EngineWasm {
+  memory: WebAssembly.Memory
+  kinds(): number
+  start(kind: number, rate: number, seed: number): number
+  drive(revs: number, pedal: number, level: number): void
+  shift(): void
+  pop(): void
+  render(frames: number): number
+  rpm(): number
 }
+/** `BLOCK` in lib.rs: the most frames one `render` makes. */
+const ENGINE_BLOCK = 128
 
-/** How far (a fraction of a cycle) `b` must be read ahead to line up with `a`. */
-function engineLag(a: Float64Array, b: Float64Array): number {
-  let best = -Infinity, at = 0
-  for (let s = 0; s < ENGINE_TEMPLATE; s++) {
-    let c = 0
-    for (let j = 0; j < ENGINE_TEMPLATE; j++) c += a[j] * b[(j + s) % ENGINE_TEMPLATE]
-    if (c > best) { best = c; at = s }
-  }
-  return at / ENGINE_TEMPLATE
-}
-
-export class EngineLoops {
-  on: Rung[] = []
-  off: Rung[] = []
-  /** Engine cycles per minute for each rpm: 1/2 for a four-stroke, 1 for a two-stroke. */
-  perRev = 0.5
-  phase = 0
-  /** Where the game wants it (set from the page) and where it is (eased toward that per sample). */
-  want = { rpm: 0, throttle: 0, level: 0 }
-  rpm = 0; throttle = 0; level = 0
+/** The driven car's engine, simulated as it plays (#2503). */
+export class LiveEngine {
+  readonly wasm: EngineWasm
   readonly sr: number
+  private heard = new Float32Array(0)
+  private at = 0
 
-  constructor(sampleRate: number) { this.sr = sampleRate }
+  constructor(wasm: EngineWasm, sampleRate: number) { this.wasm = wasm; this.sr = sampleRate }
 
-  /** Takes an engine's loops (`stroke` 4 or 2) and lines every rung up with the one below it, off load with on load. */
-  load(loops: EngineLoop[], stroke = 4): void {
-    this.perRev = 2 / stroke
-    const rung = (l: EngineLoop): Rung => ({ rpm: l.rpm, data: l.data, n: l.data.length, cycles: l.cycles, per: l.data.length / l.cycles, shift: 0 })
-    this.on = loops.filter((l) => l.on).map(rung).sort((a, b) => a.rpm - b.rpm)
-    this.off = loops.filter((l) => !l.on).map(rung).sort((a, b) => a.rpm - b.rpm)
-    let anchor: Float64Array | null = null
-    for (const set of [this.on, this.off]) {
-      let prev: Float64Array | null = null
-      for (let k = 0; k < set.length; k++) {
-        const t = engineTemplate(set[k])
-        const ref = prev ?? anchor
-        if (ref) set[k].shift = ((k ? set[k - 1].shift : this.on[0]?.shift ?? 0) + engineLag(ref, t)) % 1
-        if (k === 0 && !anchor) anchor = t
-        prev = t
-      }
+  /** Starts engine `kind`, idling. False when there is none. */
+  start(kind: number, seed = 1): boolean {
+    this.at = this.wasm.start(kind, this.sr, seed)
+    this.heard = new Float32Array(0)
+    return this.at !== 0
+  }
+
+  /** Writes the next `frames` into `l` and `r`; leaves them alone when the engine is silent. */
+  render(l: Float32Array, r: Float32Array, frames: number): void {
+    if (!this.at) return
+    for (let done = 0; done < frames; done += ENGINE_BLOCK) {
+      const n = Math.min(ENGINE_BLOCK, frames - done)
+      if (!this.wasm.render(n)) return
+      // Memory that has grown leaves the old view empty.
+      if (!this.heard.length) this.heard = new Float32Array(this.wasm.memory.buffer, this.at, ENGINE_BLOCK * 2)
+      const h = this.heard
+      for (let i = 0; i < n; i++) { l[done + i] = h[i]; r[done + i] = h[ENGINE_BLOCK + i] }
     }
-    this.level = 0
-  }
-
-  /** Adds the engine into `out` for `frames` samples. */
-  render(out: Float32Array, frames: number): void {
-    const on = this.on, off = this.off
-    if (!on.length && !off.length) return
-    const sr = this.sr, w = this.want
-    const kRpm = 1 - Math.exp(-1 / (0.025 * sr)), kThrottle = 1 - Math.exp(-1 / (0.06 * sr)), kLevel = 1 - Math.exp(-1 / (0.035 * sr))
-    for (let i = 0; i < frames; i++) {
-      this.rpm += (w.rpm - this.rpm) * kRpm
-      this.throttle += (w.throttle - this.throttle) * kThrottle
-      this.level += (w.level - this.level) * kLevel
-      this.phase += this.rpm * this.perRev / 60 / sr
-      if (this.level < 1e-5) continue
-      const t = this.throttle * Math.PI / 2
-      out[i] += this.level * (Math.sin(t) * this.sample(on) + Math.cos(t) * this.sample(off))
-    }
-  }
-
-  /** The set's two rungs either side of the rpm, crossfaded by amplitude on log rpm. */
-  private sample(set: Rung[]): number {
-    const last = set.length - 1
-    if (last < 0) return 0
-    const rpm = this.rpm
-    if (rpm <= set[0].rpm) return this.read(set[0])
-    if (rpm >= set[last].rpm) return this.read(set[last])
-    let k = 0
-    while (set[k + 1].rpm < rpm) k++
-    const t = Math.log(rpm / set[k].rpm) / Math.log(set[k + 1].rpm / set[k].rpm)
-    return (1 - t) * this.read(set[k]) + t * this.read(set[k + 1])
-  }
-
-  private read(r: Rung): number {
-    let c = (this.phase + r.shift) % r.cycles
-    if (c < 0) c += r.cycles
-    const n = r.n, d = r.data
-    const q = c * r.per, i = Math.floor(q), f = q - i
-    const i1 = i % n, i0 = (i1 + n - 1) % n, i2 = (i1 + 1) % n, i3 = (i1 + 2) % n
-    const y0 = d[i0], y1 = d[i1], y2 = d[i2], y3 = d[i3]
-    const a0 = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3
-    const a1 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3
-    const a2 = -0.5 * y0 + 0.5 * y2
-    return ((a0 * f + a1) * f + a2) * f + y1
   }
 }
+
+/** Tells when a device cannot keep up: its audio thread spent over `LATE` of each second on the sound, `LATE_SECONDS` running. */
+export class Pace {
+  private spent = 0; private frames = 0; private late = 0
+  /** `ms` went on making `frames` at `rate`. True once it is too slow. The clock may tick in whole ms: a second evens it out. */
+  slow(ms: number, frames: number, rate: number): boolean {
+    this.spent += ms
+    this.frames += frames
+    if (this.frames < rate) return false
+    this.late = this.spent > this.frames / rate * 1000 * LATE ? this.late + 1 : 0
+    this.spent = this.frames = 0
+    return this.late >= LATE_SECONDS
+  }
+}
+const LATE = 0.6, LATE_SECONDS = 2
 
 // ── In the page: the audio thread's end of it ─────────────────────────────
 // Messages in: {define: [id, compiled]}, {notes: Float64Array}, {set: [which, value, ...]}, {hush: bus}, {release: id}, {glide: [id, hz, level]}, {place: [id, left, right, dull, room, level]}. Once a second
@@ -1365,22 +1311,46 @@ if (typeof AudioWorkletProcessor !== 'undefined') {
   }
   registerProcessor('village-voice', Voice)
 
-  // Messages in: {loops: EngineLoop[], stroke} (an empty list stops it), {want: [rpm, throttle 0..1, level]}.
-  class Engine extends AudioWorkletProcessor {
-    engine = new EngineLoops(sampleRate)
+  // Messages in: {wasm: ArrayBuffer} once, {start: kind}, {want: [revs 0..1, pedal 0..1, level]}, {event: 'shift' | 'pop'}.
+  // Out: {ready: kind}, or {failed: why}, after which it is silent for good.
+  class Live extends AudioWorkletProcessor {
+    engine: LiveEngine | null = null
+    loading: Promise<void> = Promise.resolve()
+    failed = false
+    pace = new Pace()
     constructor() {
       super()
       this.port.onmessage = (e: MessageEvent) => {
         const m = e.data
-        if (m.loops) this.engine.load(m.loops, m.stroke)
-        if (m.want) { const w = this.engine.want; w.rpm = m.want[0]; w.throttle = m.want[1]; w.level = m.want[2] }
+        if (m.wasm) this.loading = WebAssembly.instantiate(m.wasm as ArrayBuffer, {}).then((w) => { this.engine = new LiveEngine(w.instance.exports as unknown as EngineWasm, sampleRate) })
+        if (m.start !== undefined) {
+          this.loading.then(() => {
+            if (!this.engine?.start(m.start, 1 + Math.floor(Math.random() * 1e9))) throw new Error(`no engine ${m.start}`)
+            this.port.postMessage({ ready: m.start })
+          }).catch((why) => this.fail(why))
+        }
+        if (this.failed || !this.engine) return
+        try {
+          if (m.want) this.engine.wasm.drive(m.want[0], m.want[1], m.want[2])
+          if (m.event === 'shift') this.engine.wasm.shift()
+          if (m.event === 'pop') this.engine.wasm.pop()
+        } catch (why) { this.fail(why) }
       }
     }
+    fail(why: unknown) {
+      if (this.failed) return
+      this.failed = true
+      this.port.postMessage({ failed: String(why) })
+    }
     process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
-      const out = outputs[0][0]
-      if (out) this.engine.render(out, out.length)
-      return true
+      const out = outputs[0]
+      if (this.engine && !this.failed && out[0]) {
+        const from = clock()
+        try { this.engine.render(out[0], out[1] ?? out[0], out[0].length) } catch (why) { this.fail(why) }
+        if (this.pace.slow(clock() - from, out[0].length, sampleRate)) this.fail('too slow for this device')
+      }
+      return !this.failed
     }
   }
-  registerProcessor('village-engine', Engine)
+  registerProcessor('village-live-engine', Live)
 }

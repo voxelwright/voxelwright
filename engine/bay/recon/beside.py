@@ -3,7 +3,7 @@
     beside.py views x,y,z OUT [--metres 18] [--count 4] [--px 1200] [--from heldout|pano|both]
         Picks photographs that look at a point (world metres) from clearly different places, levels each one into a
         pinhole view and writes the crops and OUT/shots.json.
-    node photograph.mjs --shots OUT/shots.json --out OUT/game --cells ...
+    node photograph.ts --shots OUT/shots.json --out OUT/game --cells ...
     beside.py sheet OUT
         Writes OUT/beside.jpg: photograph, game, and the game's edges drawn in red on the photograph.
     beside.py score OUT x0,y0,z0,x1,y1,z1

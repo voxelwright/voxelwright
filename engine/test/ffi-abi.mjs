@@ -5,7 +5,7 @@
 // the shaders are compiled from (a layout computed from the text with WGSL's alignment rules). Exact equality, no
 // tolerance: a field added on one side without the other fails here.
 //   node test/ffi-abi.mjs      (after npm run core)
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { BLAST_I32_MAX_RADIUS, blastCrumbles, blastGives } from '../page/paged-predict.ts'
@@ -25,8 +25,9 @@ import { PASSING, SKIN_CLIP_TAG, read as readTold } from '../page/told.ts'
 import { createWheels, readWheels, WHEELS_WORDS } from '../page/living/tyres.ts'
 import { DISPLAY_CUT } from '../page/wasm.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
+import { ANOMALY_CAUSES, ANOMALY_EVENTS, ANOMALY_RECORD_FIELDS, ANOMALY_RECORD_WORDS, readAnomalies } from '../page/anomalies.ts'
 import { fineCoreStatus, useFineCore } from '../page/fine-core.ts'
-import { generateCoreAbiDts, scanRustExports } from '../core/gen-abi.mjs'
+import { generateCoreAbiDts, scanRustExports } from '../core/gen-abi.ts'
 
 const here = new URL('..', import.meta.url).pathname
 let failures = 0, checked = 0
@@ -56,7 +57,7 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
 {
   const expectedDts = generateCoreAbiDts()
   const actualDts = await readFile(here + 'page/core-abi.d.ts', 'utf8')
-  eq('page/core-abi.d.ts matches engine/core/src/** (run: node engine/core/gen-abi.mjs)', actualDts === expectedDts, true)
+  eq('page/core-abi.d.ts matches engine/core/src/** (run: node engine/core/gen-abi.ts)', actualDts === expectedDts, true)
   const rustExports = scanRustExports()
   const rustByName = new Map(rustExports.map((e) => [e.name, e]))
   const wasmFnNames = Object.entries(core)
@@ -90,6 +91,9 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
     'fine_faces', 'fine_faces_smooth', 'fine_coarser',
     'living_spawn', 'living_drive', 'living_puncture_tire', 'living_puncture_tire_at', 'nav_find_path', 'acoustics_probe_room',
     'bodies_step_stats', 'bodies_sector_builds',
+    'bodies_anomalies_enable', 'bodies_anomalies_count', 'bodies_anomalies_dropped', 'bodies_anomalies_ptr', 'bodies_anomalies_clear',
+    'fittings', 'fittings_drawn', 'fittings_told', 'fittings_text', 'fittings_text_len',
+    'bay_trees', 'bay_trees_told', 'bay_tree_well', 'tree_trunks_drawn',
   ]) {
     eq(`required browser export ${required} is unconditional (CoreBrowserExports)`, browserSet.has(required), true)
   }
@@ -111,7 +115,8 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
         here + 'core/target/browser/wasm32-unknown-unknown/fast-wasm/village_core.wasm',
         here + 'core/target/browser/wasm32-unknown-unknown/release/village_core.wasm',
       ]
-  const browserWasmPath = browserWasmCandidates.find((p) => existsSync(p))
+  // (The one built last: a fast build of the day before is not what the tree makes now.)
+  const browserWasmPath = browserWasmCandidates.filter((p) => existsSync(p)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]
   if (bArgIdx !== -1 && !browserWasmPath) {
     failures++
     console.error(`FAIL --browser-wasm file not found: ${browserWasmCandidates[0]}`)
@@ -173,11 +178,11 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   // A shared world's server logs a record for good, or sends it on and forgets it. What goes on must not be logged: WHEELS
   // was, for every car driven (#2017). A new kind of record is put in one of the two here.
   const LOGGED = ['EDIT', 'BORN', 'GONE', 'DUST', 'BROKE', 'BURST', 'FIGURE', 'TOOK', 'POSE', 'EDIT_BOXES', 'SKIN_CLIP', 'DISPLAY_CUT', 'FELLED', 'PLOUGH', 'EDIT_SKIP']
-  const passing = ['MOVES', 'FIRE', 'FLOW', 'STRUCK', 'LIVE', 'WHEELS', 'SCRAPE']
+  const passing = ['MOVES', 'FIRE', 'FLOW', 'STRUCK', 'LIVE', 'WHEELS', 'SCRAPE', 'DRAWN']
   eq('every kind of record is logged or passing', tags.map(([name]) => name).filter((n) => LOGGED.includes(n) === passing.includes(n)).join(), '')
   eq('PASSING is what the server does not log', tags.filter(([, n]) => PASSING.has(n)).map(([name]) => name).sort().join(), [...passing].sort().join())
   const page = { POSE: POSE_TAG, SKIN_CLIP: SKIN_CLIP_TAG, DISPLAY_CUT }
-  for (const m of /^const (EDIT = 1, .*)$/m.exec(told)?.[1].matchAll(/(\w+) = (\d+)/g) ?? []) page[m[1]] = +m[2]
+  for (const [, line] of told.matchAll(/^(?:export )?const ((?:EDIT|BORN) = .*)$/gm)) for (const m of line.matchAll(/(\w+) = (\d+)/g)) page[m[1]] = +m[2]
   for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'FELLED', 'PLOUGH', 'EDIT_SKIP', 'SKIN_CLIP']) eq(`the page reads ${name}`, page[name], Object.fromEntries(tags)[name])
   eq("the page's kinds of record are all different", new Set(Object.values(page)).size, Object.keys(page).length)
 
@@ -195,7 +200,7 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   }
   const pageLeast = Object.fromEntries([...leastLine.matchAll(/\[(\w+)\]:\s*([^,}]+)/g)].map((m) => [m[1], resolveVal(m[2])]))
   const pageStride = Object.fromEntries([...strideLine.matchAll(/\[(\w+)\]:\s*([^,}]+)/g)].map((m) => [m[1], resolveVal(m[2])]))
-  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'BORN', 'GONE', 'DUST', 'MOVES', 'BROKE', 'FIRE', 'FLOW', 'BURST', 'STRUCK', 'LIVE', 'FIGURE', 'POSE', 'SKIN_CLIP', 'FELLED', 'WHEELS', 'SCRAPE']) {
+  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'BORN', 'GONE', 'DUST', 'MOVES', 'BROKE', 'FIRE', 'FLOW', 'BURST', 'STRUCK', 'LIVE', 'FIGURE', 'POSE', 'SKIN_CLIP', 'FELLED', 'WHEELS', 'SCRAPE', 'DRAWN']) {
     const st = T(name)
     eq(`stream ${name} tag matches page/told.ts`, st.tag, page[name])
     eq(`stream ${name} least words matches page/told.ts LEAST`, st.least, pageLeast[name])
@@ -430,11 +435,33 @@ for (const [type, fields] of [
     'quat_x', 'quat_y', 'quat_z', 'quat_w',
     'local_origin_x', 'local_origin_y', 'local_origin_z', 'extents_packed',
   ]],
+  ['FittingWire', [
+    'id', 'meta', 'x32', 'y32', 'z32', 'yaw_mirror',
+    'width_height', 'out_mass', 'kinds01', 'kind2_pad',
+    'text_offset', 'text_len', 'anchor01', 'anchor23', 'seed', 'reserved',
+  ]],
+  ['TreeWire', [
+    'tree_id', 'meta', 'x32', 'y32', 'z32',
+    'rx32', 'ry32', 'rz32', 'yaw', 'seed', 'kinds', 'veil_y',
+  ]],
 ]) {
   const layout = S(type)
   eq(type + ' bytes', layout.size, fields.length * 4)
   fields.forEach((name, i) => { if (name) eq(type + '.' + name, layout.offsets[name], i * 4) })
 }
+
+eq('fittings empty query returns 0', core.fittings(552000, 665000, 64), 0)
+eq('fittings_text_len empty query returns 0', core.fittings_text_len(), 0)
+eq('fittings negative size returns 0', core.fittings(0, 0, -100), 0)
+core.fittings_drawn(1)
+core.fittings_drawn(0)
+eq('fittings_drawn toggle leaves empty query intact', core.fittings(552000, 665000, 64), 0)
+core.tree_trunks_drawn(1)
+core.tree_trunks_drawn(0)
+eq('bay_trees empty query returns 0', core.bay_trees(552000, 665000, 64), 0)
+eq('an unloaded curb has no tree well yet', core.bay_tree_well(552000, 665000, 0, 64), 0n)
+eq('bay_trees zero size returns 0', core.bay_trees(552000, 665000, 0), 0)
+eq('bay_trees negative size returns 0', core.bay_trees(0, 0, -100), 0)
 
 const shop = S('StreetFace')
 eq('StreetFace stride', shop.floats, RUN_FLOATS)
@@ -451,6 +478,39 @@ for (const [field, lane] of Object.entries(UPPER_WINDOW_LANES)) eq('UpperWindowI
   eq('StepStats bytes', layout.size, STEP_STATS_FIELDS.length * 4)
   eq('StepStats fields', Object.keys(layout.offsets).map(camel).join(), STEP_STATS_FIELDS.join())
   Object.entries(layout.offsets).forEach(([name, at]) => eq('StepStats.' + name, at, STEP_STATS_FIELDS.indexOf(camel(name)) * 4))
+}
+// ── The ring of causes: `AnomalyRecord` and its numbers against the names the page reads them by (#2883) ──
+{
+  const camel = (name) => name.replace(/_(\w)/g, (_, c) => c.toUpperCase())
+  const layout = S('AnomalyRecord')
+  eq('AnomalyRecord bytes', layout.size, ANOMALY_RECORD_WORDS * 4)
+  eq('AnomalyRecord fields', Object.keys(layout.offsets).map(camel).join(), ANOMALY_RECORD_FIELDS.join())
+  Object.entries(layout.offsets).forEach(([name, at]) => eq('AnomalyRecord.' + name, at, ANOMALY_RECORD_FIELDS.indexOf(camel(name)) * 4))
+  const lanes = new WebAssembly.Memory({ initial: 1 })
+  new Uint32Array(lanes.buffer, 8, 12).set([...Array(12).keys()])
+  eq('readAnomalies lanes', JSON.stringify(readAnomalies(lanes, 8, 2)), JSON.stringify([0, 6].map(at => Object.fromEntries(ANOMALY_RECORD_FIELDS.map((name, k) => [name, at + k])))))
+  const rust = await readFile(here + 'core/src/bodies/anomalies.rs', 'utf8')
+  const constants = (prefix) => [...rust.matchAll(new RegExp(`^pub const ${prefix}_(\\w+): u32 = (\\d+);`, 'gm'))].map(m => `${m[1]}=${m[2]}`).join()
+  const named = (table) => Object.entries(table).map(([name, n]) => `${name}=${n}`).join()
+  eq('EVENT_* constants', constants('EVENT'), named(ANOMALY_EVENTS))
+  eq('CAUSE_* constants', constants('CAUSE'), named(ANOMALY_CAUSES))
+
+  // And through the real exports: off it tells nothing, on it tells a blast, and it empties.
+  const read = () => readAnomalies(core.memory, core.bodies_anomalies_ptr(), core.bodies_anomalies_count())
+  const blast = () => core.bodies_blast(700, 2400, 4070, 12, -1, 0)
+  blast()
+  eq('the ring is off until asked for', core.bodies_anomalies_count(), 0)
+  eq('an empty ring has no address', core.bodies_anomalies_ptr(), 0)
+  core.world_forget()
+  core.bodies_anomalies_enable(1)
+  blast()
+  const told = read()
+  eq('a blast on an idle queue tells that it reopened', told.some(r => r.eventKind === ANOMALY_EVENTS.SUPPORT_REOPENED && r.causeTag === ANOMALY_CAUSES.BLAST && r.boxCells > 0), true)
+  eq('nothing was dropped', core.bodies_anomalies_dropped(), 0)
+  core.bodies_anomalies_clear()
+  eq('cleared', read().length, 0)
+  core.bodies_anomalies_enable(0)
+  core.world_forget()
 }
 
 if (failures) { console.error(`ffi-abi: ${failures} of ${checked} checks failed`); process.exit(1) }

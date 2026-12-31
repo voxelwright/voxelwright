@@ -10,7 +10,7 @@
 //     hour/weather and simulated `folkClock`) so a given `--seed` repeats its route and distance
 //     independent of frame rate, wall-clock time, or streaming order (#304).
 //   - Records every anomaly's full record and files the session into the local inbox (`saveSession`)
-//     so `node engine/scan.mjs --since 1h` clusters it immediately after the soak ends.
+//     so `node engine/scan.ts --since 1h` clusters it immediately after the soak ends.
 //
 //   node test/drive-soak.mjs [--dist dist-sf] [--minutes 5] [--seed 1] [--guard] [--out DIR] [--inbox DIR | --no-inbox] [--capture-anomalies] [--heap] [--headed]
 //
@@ -120,7 +120,7 @@ JSON report and four keyframe PNGs. A shot that cannot be captured is named in t
                                  driven still varies with frame timing (see route.distM and route.crashes in the report), so compare
                                  those before comparing frame times between two runs
   --rams                         Let the driver steer into traffic to cause crashes, as the long soak does (default: it does not)
-  --replay <bundle.json>         Drive a recorded session bundle (engine/replay.mjs keyframes) instead of the seeded route: the closer
+  --replay <bundle.json>         Drive a recorded session bundle (engine/replay.ts keyframes) instead of the seeded route: the closer
                                  to repeatable (two replays ended about 9 m apart; compare route.endAt), still not bit-identical
   --dist <dir>                   The SF release to serve (default: engine/dist-sf, else the main checkout's)
   --out <dir>                    Where telemetry.json and key-1..4.png go (default: a new folder under the temp dir)
@@ -1088,7 +1088,7 @@ async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, o
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Telemetry mode: the live run, through the `voxelwright-game` MCP handler (studio/mcp.mjs) so it spawns the same
+// Telemetry mode: the live run, through the `voxelwright-game` MCP handler (studio/mcp.ts) so it spawns the same
 // arbitrated headless session an agent's game_session_spawn does, with the device presets and the GPU turn.
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1167,7 +1167,7 @@ export async function runDriveTelemetry(args, log = console.error) {
   const replayMs = bundle ? Math.max(5000, (bundle.keyframes.at(-1).t - bundle.keyframes[0].t)) : 0
   const seconds = bundle ? Math.round(replayMs / 1000) : args.seconds
 
-  const { createStudioBridge } = await import('../studio/bridge.mjs')
+  const { createStudioBridge } = await import('../studio/bridge.ts')
   const capturesDir = join(outDir, '.captures') // the hub's default is ~/.village: a run leaves nothing there
   const bridge = await createStudioBridge({ port: 0, writeRuntimeState: false, autoConnectT3: false, capturesDir })
   const call = async (name, a) => {
@@ -1246,7 +1246,7 @@ export async function runDriveTelemetry(args, log = console.error) {
 
     await page.evaluate(() => globalThis.__vwTelemetry.start())
     if (bundle) {
-      const { replayKeyframes } = await import('../replay.mjs')
+      const { replayKeyframes } = await import('../replay.ts')
       const out = await replayKeyframes(page, bundle, { speed: 1 })
       // The replay measures no distance, so record where the player ends: two replays of one file compare by this.
       const endAt = await page.evaluate(() => { const p = globalThis.engine.pose; return [p.x, p.y, p.z].map((v) => Math.round(v * 100) / 100) }).catch(() => null)

@@ -8,6 +8,7 @@
 //   20..25: 6 breakaway/articulated body panels (FRONT_BUMPER, REAR_BUMPER, HOOD, TAILGATE, GRILLE_FRONT, AUX)
 //   26..27: optional Door_RL, Door_RR
 // Zero hardcoded float offsets live here: every pose slot reads from `SCULPTED_POSE_LAYOUT`.
+import { seatsOf } from '../rules/car-seats.ts'
 import { huskModelMatrix, type HuskCarPose } from './husk-car.ts'
 import { HUSK_MIN_ROUGHNESS, type HuskPaintOverride } from './husk-materials.ts'
 import { STREET_WHEEL_ID, writeVehicleSurface } from './vehicle-surface.ts'
@@ -201,18 +202,45 @@ export function pivotBoneMatrix(
 }
 
 /**
- * Packs per-model uniform parameters (`SculptedModelParams`, 7 x vec4f = 112 bytes) strictly from
- * `manifest`, keeping zero vehicle-specific numbers inside the WGSL shader.
+ * Computes the average wheel hub height (= tire radius, authored meters) from a decoded sculpted rig.
+ * Returns `0` when no wheel bones are present so WGSL falls back to its default sedan radius (`0.35 m`).
  */
-export function writeSculptedModelParams<T extends Float32Array>(out: T, manifest: SculptedCarManifest): T {
+export function sculptedWheelHubHeightMeters(rig?: readonly SculptedRigBone[] | null): number {
+  if (!rig) return 0
+  const B = SCULPTED_BONE
+  let sum = 0
+  let count = 0
+  // Prefer rolling wheel bones (4, 6, 8, 10), falling back to fixed wheel knuckles (3, 5, 7, 9).
+  for (let i = 0; i < 4; i++) {
+    const roll = rig[B.WHEEL_FL_ROLL + i * 2]
+    const fixed = rig[B.WHEEL_FL + i * 2]
+    const bone = roll?.present ? roll : fixed?.present ? fixed : null
+    const y = bone?.pivot?.[1]
+    if (y !== undefined && Number.isFinite(y) && y > 0.05 && y < 2.0) {
+      sum += y
+      count++
+    }
+  }
+  return count > 0 ? sum / count : 0
+}
+
+/**
+ * Packs per-model uniform parameters (`SculptedModelParams`, 7 x vec4f = 112 bytes) strictly from
+ * `manifest` (and optional decoded `rig` wheel hub height), keeping zero vehicle-specific numbers inside the WGSL shader.
+ */
+export function writeSculptedModelParams<T extends Float32Array>(
+  out: T,
+  manifest: SculptedCarManifest,
+  rig?: readonly SculptedRigBone[] | null,
+): T {
   const { fineCellsPerMeter } = sculptedCarFit(manifest)
   const mmPerFineCell = 1000 / fineCellsPerMeter
   out.fill(0, 0, SCULPTED_MODEL_PARAMS_WORDS)
-  // [0..3] scale: (fineCellsPerMeter, 1 / fineCellsPerMeter, mmPerFineCell, 0)
+  // [0..3] scale: (fineCellsPerMeter, 1 / fineCellsPerMeter, mmPerFineCell, wheelHubHeightMeters)
   out[0] = fineCellsPerMeter
   out[1] = 1 / fineCellsPerMeter
   out[2] = mmPerFineCell
-  out[3] = 0
+  out[3] = sculptedWheelHubHeightMeters(rig)
 
   const d = manifest.display
   if (d) {
@@ -257,20 +285,28 @@ export function writeSculptedModelParams<T extends Float32Array>(out: T, manifes
 
 const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0)
 
-/** Writes complementary IGN LOD cross-fade state `(cut, mode, phase, tier)` into `SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET`. */
+/**
+ * Writes complementary IGN LOD cross-fade state `(cut, mode, phase, tier + skyCover)` into
+ * `SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET`. `skyCover` (`[0, 0.99]`, default `0` = open sky) is packed
+ * in the fractional part of `.w` so `tier` (`0..4`) stays exact when `skyCover == 0` and WGSL reads
+ * `fract(lodDither.w)` identically across all LOD tiers without expanding the frozen 940-float ABI.
+ */
 export function writeSculptedLodDither(
   out: Float32Array,
   offset: number,
   cut: number,
-  mode: -1 | 0 | 1,
+  mode: -3 | -2 | -1 | 0 | 1,
   phase: number,
   tier: number,
+  skyCover = 0,
 ): void {
   const at = offset + SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET
+  const tInt = Number.isFinite(tier) ? Math.max(0, Math.floor(tier)) : 0
+  const cover = Number.isFinite(skyCover) ? Math.max(0, Math.min(0.99, skyCover)) : 0
   out[at] = Number.isFinite(cut) ? Math.max(0, Math.min(1, cut)) : 0
   out[at + 1] = mode
   out[at + 2] = Number.isFinite(phase) ? phase : 0
-  out[at + 3] = Number.isFinite(tier) ? tier : 0
+  out[at + 3] = tInt + cover
 }
 
 /** Writes optional per-car repaint color & finish override into `PAINT_COLOR_OFFSET` / `PAINT_FINISH_OFFSET`. */
@@ -350,6 +386,8 @@ export function sculptedVisiblePartRanges(
     const r = ranges[i]
     if (r.count <= 0) continue
     if (r.partId >= 0 && r.partId < 32 && ((mask >>> r.partId) & 1) === 0) continue
+    // Hubs have no bit of their own: they go with the body, so a loose panel does not draw the brakes of four wheels (#2590).
+    if (r.partId >= SCULPTED_PART_ID.HUB_FL && (mask & 1) === 0) continue
     if (skipShatteredPanes && r.paneId > 0) {
       // Match hero-mesh wreck glass rule: clearing GLASS_FIXED hides all panes (including door glass).
       if (!fixedGlassVisible) continue
@@ -540,7 +578,7 @@ function fillDeformScratchFromCar(car: HuskCarPose, explicitDeform?: Partial<Def
 export function fillSculptedRig(
   out: Float32Array,
   offset: number,
-  car: HuskCarPose & { readonly doorRL?: number; readonly doorRR?: number },
+  car: HuskCarPose,
   origin: Vec3,
   rig: readonly SculptedRigBone[],
   manifest: SculptedCarManifest,
@@ -884,7 +922,9 @@ export function fillSculptedRig(
       lampInputScratch.panelHealth = panelHealth
       lampInputScratch.detachedPanels = detachedPanels
       lampInputScratch.manifest = manifest
-      lampInputScratch.simTimeSec = damage?.kinematics?.simTimeSec ?? damage?.simTimeSec
+      // Steady: the lens's cracks and shards read it too, and they must not come and go. The light alone flickers, on the
+      // shader's own clock (`vehiclePbrLampHealth`) (#2590).
+      lampInputScratch.simTimeSec = undefined
       lampInputScratch.carSeed = car.key
       lampInputScratch.wrecked = wrecked
       if (computeLampDamageInto(lampDamageScratch, lampInputScratch)) {
@@ -971,6 +1011,42 @@ export function sculptedDriverDoor(
     outer: [d.outerMeters[0] * cellsPerMeter, d.outerMeters[1] * cellsPerMeter, d.outerMeters[2] * cellsPerMeter],
     inner: [d.innerMeters[0] * cellsPerMeter, d.innerMeters[1] * cellsPerMeter, d.innerMeters[2] * cellsPerMeter],
   }
+}
+
+/**
+ * A rear door, which no car describes: its length is measured off the panel's own vertices (`back`, where they end, in
+ * metres: `rearDoorEdges`), and the grip is where the front door has its own, at the panel's free edge. The rail is one
+ * height along the side of the car.
+ */
+export function sculptedRearDoor(
+  bone: SculptedRigBone,
+  back: number,
+  manifest: SculptedCarManifest,
+): DriverDoor | undefined {
+  const front = sculptedDriverDoor(bone, manifest)
+  const length = (bone.pivot[0] - back) * sculptedCarFit(manifest).cellsPerMeter
+  if (!(length > 4 && length < 20)) return undefined
+  const k = length / front.length
+  return { ...front, length, outer: [length - (front.length - front.outer[0]), front.outer[1], front.outer[2]], inner: [front.inner[0] * k, front.inner[1], front.inner[2]] }
+}
+
+/**
+ * The floor under the other seats, in local vehicle cells, where the car's cabin gives them: as far from the driver's as
+ * the hips are. Each by the name the world gives it for where it is (`seatsOf`): a cabin lists its seats in any order.
+ */
+export function sculptedSeatPlaces(size: Vec3, manifest: SculptedCarManifest): { front?: Vec3; rearLeft?: Vec3; rearRight?: Vec3 } {
+  const { cellsPerMeter } = sculptedCarFit(manifest)
+  const { seatOffsetMeters: floor, seatsMeters: hips = [] } = manifest.cabin
+  const seats = hips.map((at): Vec3 => {
+    const metres = (k: 0 | 1 | 2) => (floor[k] + at[k] - hips[0][k]) * cellsPerMeter
+    return [size[0] / 2 + metres(0), metres(1), size[2] / 2 + metres(2)]
+  })
+  const places: { front?: Vec3; rearLeft?: Vec3; rearRight?: Vec3 } = {}
+  // (`n` past the list: a seat worked out from the size, which this cabin does not have.)
+  if (seats.length) for (const { seat, n } of seatsOf({ scheme: 'drive', size, seats, motor: { front: 0 } })) {
+    if (n < seats.length && (seat === 'front' || seat === 'rearLeft' || seat === 'rearRight')) places[seat] = seats[n]
+  }
+  return places
 }
 
 /** Computes driver cabin seat bounds in local vehicle cells from `manifest.cabin`. */

@@ -10,10 +10,19 @@
 //!     --out engine/sf/landmarks/landmarks.bin \
 //!     --gg-table engine/sf/landmarks/golden-gate-table.json
 
-pub(crate) use village_core::{arch, bay, hash, kinds, tree};
+pub(crate) use village_core::{arch, hash, kinds, tree};
 
+mod astra;
+mod bridge;
+mod google_campus;
+mod green;
 #[allow(dead_code, clippy::all)]
 mod heroes;
+mod hq;
+mod letters;
+mod pier;
+mod seat;
+mod spark;
 
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -24,7 +33,7 @@ use std::time::Instant;
 
 use village_core::landmarks::{
     self, DeckKnot, DeckStrip, Grid2D, LandmarkPack, LandmarkVolume, OwnsCell,
-    FLAG_HAS_NIGHT, FLAG_OVER_GROUND_Y, FLAG_OWNS_ALL, FLAG_OWNS_OVER_GROUND,
+    FLAG_COATED_GLASS, FLAG_HAS_NIGHT, FLAG_OVER_GROUND_Y, FLAG_OWNS_ALL, FLAG_OWNS_OVER_GROUND,
     MASK_DRAPED_ROAD, MASK_ERASE_TREE_RETURN, MASK_ERASE_TREE_STEM,
     OWNS_ABOVE, OWNS_ALL, OWNS_NONE, OWNS_OUTSIDE_GAP,
 };
@@ -47,8 +56,8 @@ struct LandmarkJob {
 }
 
 const SF_JOBS: &[LandmarkJob] = &[
-    LandmarkJob { id: heroes::SALESFORCE, name: "Salesforce Tower", steps: &[8], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
-    LandmarkJob { id: heroes::GOLDEN_GATE, name: "Golden Gate Bridge", steps: &[16, 4], night_only: false, owns_step_dm: 20, surface_step_dm: 20 },
+    LandmarkJob { id: heroes::SALESFORCE, name: "Salesforce Tower", steps: &[16, 8], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
+    LandmarkJob { id: heroes::GOLDEN_GATE, name: "Golden Gate Bridge", steps: &[], night_only: false, owns_step_dm: 20, surface_step_dm: 20 },
     LandmarkJob { id: heroes::TRANSAMERICA, name: "Transamerica Pyramid", steps: &[8], night_only: true, owns_step_dm: 0, surface_step_dm: 0 },
     LandmarkJob { id: heroes::BAY_BRIDGE, name: "Bay Bridge, western span", steps: &[8, 4], night_only: false, owns_step_dm: 20, surface_step_dm: 0 },
     LandmarkJob { id: heroes::FERRY_BUILDING, name: "Ferry Building", steps: &[4], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
@@ -64,6 +73,12 @@ const SF_JOBS: &[LandmarkJob] = &[
     LandmarkJob { id: heroes::DE_YOUNG, name: "de Young Museum", steps: &[4], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
     LandmarkJob { id: heroes::PIER_1_HALF, name: "Pier 1 1/2 Bulkhead", steps: &[4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
     LandmarkJob { id: heroes::PIER_3, name: "Pier 3 Bulkhead", steps: &[4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
+    LandmarkJob { id: heroes::OPENAI_HQ, name: "OpenAI HQ", steps: &[4, 2], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
+    LandmarkJob { id: google_campus::GOOGLE_BAYFRONT, name: "Google Bayfront", steps: &[8, 4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
+    LandmarkJob { id: google_campus::GEMINI_MONUMENT, name: "Gemini Neon Monument", steps: &[8, 4, 2], night_only: false, owns_step_dm: 10, surface_step_dm: 0 },
+    LandmarkJob { id: heroes::ANTHROPIC_HQ, name: "Anthropic HQ", steps: &[], night_only: false, owns_step_dm: 5, surface_step_dm: 2 },
+    LandmarkJob { id: heroes::THE_SPARK, name: "The Spark", steps: &[], night_only: false, owns_step_dm: 5, surface_step_dm: 2 },
+    LandmarkJob { id: heroes::THE_SAVED_SEAT, name: "The Saved Seat", steps: &[], night_only: false, owns_step_dm: 0, surface_step_dm: 2 },
 ];
 
 #[inline]
@@ -297,18 +312,24 @@ fn bake_surface_grid(id: u32, reach: [f32; 6], step_dm: i32) -> Option<Grid2D<u1
     any.then_some(Grid2D { u0_dm, w0_dm, step_dm, nu, nw, data })
 }
 
+/// The ground's height where a landmark lays its own: a stair's treads, or a whole deck.
 fn bake_tread_grid(id: u32) -> Option<Grid2D<i16>> {
-    if id != heroes::CONSERVATORY {
-        return None;
-    }
-    let (u0_dm, w0_dm, step_dm) = (-80, 410, 2);
-    let (nu, nw) = (90u32, 50u32);
+    type Height = fn(f32, f32) -> Option<f32>;
+    let over = |reach: [f32; 6]| [reach[0], reach[2], reach[3], reach[5]].map(|m| (m * 10.0) as i32);
+    let ([u0_dm, w0_dm, u1_dm, w1_dm], step_dm, height): ([i32; 4], i32, Height) = match id {
+        heroes::CONSERVATORY => ([-80, 410, 100, 510], 2, heroes::conservatory_stairs),
+        heroes::ANTHROPIC_HQ => (over(hq::REACH), 5, pier::deck),
+        heroes::THE_SPARK => (over(spark::REACH), 5, spark::deck_top),
+        heroes::THE_SAVED_SEAT => (over(seat::REACH), 2, seat::lay),
+        _ => return None,
+    };
+    let (nu, nw) = (((u1_dm - u0_dm) / step_dm) as u32, ((w1_dm - w0_dm) / step_dm) as u32);
     let mut data = Vec::with_capacity((nu as usize) * (nw as usize));
     for iw in 0..nw {
         let w = (w0_dm as f32 + (iw as f32 + 0.5) * step_dm as f32) * 0.1;
         for iu in 0..nu {
             let u = (u0_dm as f32 + (iu as f32 + 0.5) * step_dm as f32) * 0.1;
-            let cm = heroes::conservatory_stairs(u, w)
+            let cm = height(u, w)
                 .map(|m| (m * 100.0).round().clamp(f32::from(i16::MIN + 1), f32::from(i16::MAX)) as i16)
                 .unwrap_or(i16::MIN);
             data.push(cm);
@@ -359,6 +380,29 @@ fn bake_mask_grid(id: u32, reach: [f32; 6]) -> Option<Grid2D<u8>> {
                         0
                     };
                     data.push(m);
+                }
+            }
+            Some(Grid2D { u0_dm, w0_dm, step_dm, nu, nw, data })
+        }
+        google_campus::GOOGLE_BAYFRONT | google_campus::GEMINI_MONUMENT => {
+            let step_dm = 10;
+            let u0_dm = (reach[0] * 10.0).floor() as i32;
+            let u1_dm = (reach[3] * 10.0).ceil() as i32;
+            let w0_dm = (reach[2] * 10.0).floor() as i32;
+            let w1_dm = (reach[5] * 10.0).ceil() as i32;
+            let nu = ((u1_dm - u0_dm + step_dm - 1) / step_dm).max(1) as u32;
+            let nw = ((w1_dm - w0_dm + step_dm - 1) / step_dm).max(1) as u32;
+            let mut data = Vec::with_capacity((nu as usize) * (nw as usize));
+            for iw in 0..nw {
+                let w = (w0_dm as f32 + (iw as f32 + 0.5) * step_dm as f32) * 0.1;
+                for iu in 0..nu {
+                    let u = (u0_dm as f32 + (iu as f32 + 0.5) * step_dm as f32) * 0.1;
+                    let erase = if id == google_campus::GOOGLE_BAYFRONT {
+                        google_campus::google_bayfront_erase_poles(u, w)
+                    } else {
+                        google_campus::gemini_monument_erase_poles(u, w)
+                    };
+                    data.push(if erase { MASK_ERASE_TREE_STEM | MASK_ERASE_TREE_RETURN } else { 0 });
                 }
             }
             Some(Grid2D { u0_dm, w0_dm, step_dm, nu, nw, data })
@@ -441,6 +485,7 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
             | heroes::SUTRO_TOWER
             | heroes::FORT_POINT
             | heroes::DE_YOUNG
+            | heroes::OPENAI_HQ
     ) {
         flags |= FLAG_OWNS_ALL;
     }
@@ -450,14 +495,20 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
             | heroes::BOTANICAL_GARDEN
             | heroes::ACADEMY_SCIENCES
             | heroes::DE_YOUNG
+            | heroes::OPENAI_HQ
             | heroes::PAINTED_LADIES
             | heroes::FORT_POINT
             | heroes::CONSERVATORY
+            | google_campus::GOOGLE_BAYFRONT
+            | google_campus::GEMINI_MONUMENT
     ) {
         flags |= FLAG_OWNS_OVER_GROUND;
     }
     if matches!(job.id, heroes::JAPANESE_TEA_GARDEN | heroes::BOTANICAL_GARDEN) {
         flags |= FLAG_OVER_GROUND_Y;
+    }
+    if job.id == heroes::SALESFORCE {
+        flags |= FLAG_COATED_GLASS;
     }
 
     let mut volumes = Vec::new();
@@ -476,6 +527,12 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
             volumes.push(bake_conservatory_valley_planting(reach, 4));
         }
         volumes.sort_by_key(|v| (v.over_ground, v.step_dm));
+    }
+    match job.id {
+        heroes::ANTHROPIC_HQ => volumes.extend(hq::green()),
+        heroes::THE_SPARK => volumes.extend(spark::green()),
+        heroes::THE_SAVED_SEAT => volumes.extend(seat::green()),
+        _ => {}
     }
     let owns_grid = if job.owns_step_dm > 0 {
         Some(bake_owns_grid(job.id, reach, job.owns_step_dm))
@@ -502,6 +559,14 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
         tread_grid,
         mask_grid,
         decks,
+        shapes: match job.id {
+            heroes::GOLDEN_GATE => Some(bridge::golden_gate().clone()),
+            heroes::ANTHROPIC_HQ => Some(hq::shapes().clone()),
+            heroes::THE_SPARK => Some(spark::shapes().clone()),
+            heroes::THE_SAVED_SEAT => Some(seat::shapes().clone()),
+            _ => None,
+        },
+        house: None,
     }
 }
 
@@ -523,6 +588,7 @@ fn build_golden_gate_table_json() -> String {
     let names = [
         (8u32, "SOUTH"), (9, "NORTH"), (10, "PLANE"), (11, "BAY_D"), (12, "BAY_RO"),
         (13, "BAY_RI"), (14, "BAR_TOP"), (15, "MOUTH_OUT"), (16, "ABUT"), (17, "MOUTH_U"),
+        (18, "TOWER"), (19, "BALCONY_LONG"), (20, "BALCONY_OUT"),
     ];
     for (idx, (k, name)) in names.iter().enumerate() {
         let comma = if idx + 1 < names.len() { "," } else { "" };
@@ -576,16 +642,17 @@ fn main() {
     for job in SF_JOBS {
         let jt = Instant::now();
         let pack = bake_landmark(job);
-        let bricks: usize = pack.volumes.iter().map(|v| v.bricks.len()).sum();
+        let bricks: usize = pack.volumes.iter().map(LandmarkVolume::brick_count).sum();
         let pool_words: usize = pack.volumes.iter().map(|v| v.pool.len()).sum();
         let encoded_len = pack.encode_lnd1().len();
         eprintln!(
-            "  [{:2}] {:32} vols={} bricks={:6} pool={:6}w lnd1={:8}B ({:.2}s)",
+            "  [{:2}] {:32} vols={} bricks={:6} pool={:6}w shapes={:4} lnd1={:8}B ({:.2}s)",
             job.id,
             job.name,
             pack.volumes.len(),
             bricks,
             pool_words,
+            pack.shapes.as_ref().map_or(0, |s| s.shapes().len()),
             encoded_len,
             jt.elapsed().as_secs_f64()
         );

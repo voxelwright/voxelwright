@@ -156,14 +156,21 @@ pub fn material(attr: u32) -> u8 {
     ((attr >> 16) & 15) as u8
 }
 
+/// (All glass is alike in both: a coat keeps which way its wall looks there, `scratch::coat`.)
 #[inline]
 pub fn roughness(attr: u32) -> f32 {
+    if material(attr) == kinds::GLASS {
+        return 0.045;
+    }
     let r = ((attr >> 20) & 15) as f32 / 15.0;
     (r * r).max(0.045)
 }
 
 #[inline]
 pub fn metallic(attr: u32) -> f32 {
+    if material(attr) == kinds::GLASS {
+        return 0.0;
+    }
     ((attr >> 24) & 7) as f32 / 7.0
 }
 

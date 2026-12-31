@@ -3,6 +3,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { HOLD, hold, memory, tally, tile } from '../page/bay.ts'
+import { BAYC_HEADER_BYTES, BAYC_VERSION, MAGIC_BAYC, createTileStorage } from '../page/bay/storage.ts'
+import { tileStore } from '../page/tile-store.ts'
+import { makeBayPack } from './bay-pack.mjs'
+import { opfsFixture } from './lib/opfs.ts'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const body = Uint8Array.of(1, 2, 3)
@@ -79,16 +83,18 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
     constructor(url) {
       assert.equal(url.href, new URL('../page/bay-cook.ts?wasm=1', import.meta.url).href)
     }
-    postMessage({ id, buf, style }) {
+    postMessage({ id, buf }) {
       if (!buf) return
-      assert.equal(style, true, 'a normal launch cooks Style C tiles')
       cooks++
-      queueMicrotask(() => this.onmessage({ data: { id, cooked: Uint8Array.of(66, 65, 89, 67).buffer } }))
+      const cooked = new Uint32Array(BAYC_HEADER_BYTES / 4)
+      cooked[0] = MAGIC_BAYC
+      cooked[1] = BAYC_VERSION
+      queueMicrotask(() => this.onmessage({ data: { id, cooked: cooked.buffer } }))
     }
     terminate() {}
   }
   WebAssembly.instantiate = async () => ({ exports: {
-    memory: new WebAssembly.Memory({ initial: 1 }), bay_begin() {}, bay_style(on) { this.style = on }, bay_room: () => 0,
+    memory: new WebAssembly.Memory({ initial: 1 }), bay_begin() {}, bay_room: () => 0,
     bay_load() { this.kind = new TextDecoder().decode(new Uint8Array(this.memory.buffer, 0, 4)); return 1 },
   } })
   const channel = Promise.withResolvers()
@@ -97,7 +103,6 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
     const read = async build => {
       const module = await bay.compileCore(url(build))
       const core = await bay.open(url(build), { module })
-      assert.equal(core.style, 1, 'the active core and its replacement both use Style C')
       assert.equal(await bay.need(core, 2600, 5100, 2620, 5120, 1), true)
       return core.kind
     }
@@ -202,6 +207,45 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
   const before = (await bay.memory()).page
   await assert.rejects(start(coverage.slice(0, 8), full.subarray(0, 15)), /marks this core does not read/)
   assert.equal((await bay.memory()).page, before, 'a rejected survey does not retain its candidate core')
+
+  // Real core.wasm bay_cook() output must round-trip through storage.ts (BAYC v3) and load cleanly back into core.wasm.
+  const { exports: cooker } = await WebAssembly.instantiate(wasm, {})
+  const rawPack = makeBayPack({ gx0: 0, gz0: 0, gstep: 10, gw: 5, tstep: 5, tw: 9, buildingsCount: 1 })
+  const roomAt = cooker.bay_room(rawPack.byteLength)
+  new Uint8Array(cooker.memory.buffer, roomAt, rawPack.byteLength).set(rawPack)
+  const cookedLen = cooker.bay_cook(1)
+  assert.ok(cookedLen >= BAYC_HEADER_BYTES, `bay_cook produced valid BAYC (${cookedLen} B)`)
+  const cookedBytes = new Uint8Array(cooker.memory.buffer, cooker.bay_cooked(), cookedLen).slice().buffer
+  const cookedView = new DataView(cookedBytes)
+  assert.equal(cookedView.getUint32(0, true), MAGIC_BAYC, 'real bay_cook emits MAGIC_BAYC')
+  assert.equal(cookedView.getUint32(4, true), BAYC_VERSION, 'real bay_cook version matches storage.ts BAYC_VERSION')
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevBackend = tileStore.backend
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { locks: { request: async (_n, fn) => fn() } },
+  })
+  tileStore.backend = opfsFixture(1 << 20).storage
+  try {
+    let restored = 0
+    const fixtures = { snapshot: () => '{}', restore: () => { restored++ } }
+    const storage = createTileStorage(fixtures, { surveyedBridges: async () => null, rulesName: async () => 'none' }, { cookDigest: Promise.resolve(sha(readFileSync(new URL('../page/core.wasm', import.meta.url)))) })
+    const format = await storage.cookFormat(0, true)
+    assert.ok(format.startsWith(`bayc${BAYC_VERSION}-`), `cookFormat uses BAYC v${BAYC_VERSION} key: ${format}`)
+    const rawHash = sha(rawPack)
+    await storage.saveCooked(rawHash, format, '0/0_0', cookedBytes)
+    const hit = await storage.readCooked(rawHash, format, '0/0_0')
+    assert.ok(hit instanceof ArrayBuffer, 'readCooked restores real bay_cook output')
+    assert.deepEqual(new Uint8Array(hit), new Uint8Array(cookedBytes), 'restored cooked tile matches bay_cook output byte-for-byte')
+    assert.equal(restored, 1, 'readCooked restores fixtures on cache hit')
+    const loadAt = cooker.bay_room(hit.byteLength)
+    new Uint8Array(cooker.memory.buffer, loadAt, hit.byteLength).set(new Uint8Array(hit))
+    assert.equal(cooker.bay_load(), 1, 'core.wasm accepts restored BAYC v3 buffer')
+  } finally {
+    tileStore.backend = prevBackend
+    if (origNav) Object.defineProperty(globalThis, 'navigator', origNav)
+    else delete globalThis.navigator
+  }
 }
 let requests = 0, available = false
 const extraRequests = new Map()
@@ -514,3 +558,97 @@ assert(memAfterBurst.tiles <= HOLD.bytes, `concurrent burst + incompressible til
 }
 
 console.log('Eight callers shared one failed request and one retry, retaining one copy of the tile; 12 tiles compressed under HOLD.bytes served zero duplicate fetches; concurrent burst, SAB sharing, SHA-256 skip, and single-compile module sharing all verified')
+
+// Do not wait for kerbs during startup. If present, send one independent
+// copy to the cook worker before any of a burst of simultaneous fine tiles.
+{
+  const { createCookWorker } = await import('../page/bay/cook.ts')
+  const { createPackReleaseGuard } = await import('../page/bay/pack-release.ts')
+  const saved = globalThis.Worker
+  const sent = []
+  globalThis.Worker = class {
+    postMessage(message, transfer) {
+      const { survey, bytes, id, buf } = structuredClone(message, { transfer })
+      if (survey) {
+        sent.push([survey, ...new Uint8Array(bytes)])
+        return
+      }
+      sent.push('tile')
+      queueMicrotask(() => this.onmessage({ data: { id, cooked: buf } }))
+    }
+  }
+  try {
+    for (const late of [false, true]) {
+      const kerbs = Promise.withResolvers(), source = Uint8Array.of(3, 1, 4)
+      const guard = createPackReleaseGuard({ canRelease: () => false, onRelease() {} })
+      const { cookTile } = createCookWorker({ owns: true }, { shareCore: w => w }, {
+        surveyedBridgesOrWarn: async () => Uint8Array.of(8).buffer, surveyedKerbs: () => kerbs.promise,
+        streamedRules: async () => null, generated: false, mainPackReleaseGuard: guard,
+      }, { cooks: 0 })
+      const raw = new Uint32Array(16)
+      raw[0] = 0x31594142
+      await cookTile(raw.slice().buffer, false)
+      assert.deepEqual(sent.splice(0), ['tile'], 'a coarse tile never requests the street survey')
+      raw[4] = 10
+      raw[8] = 5
+      if (!late) kerbs.resolve(source.buffer)
+      await Promise.all([0, 1, 2].map(() => cookTile(raw.slice().buffer, false)))
+      const survey = ['bay_kerbs', 3, 1, 4]
+      assert.deepEqual(sent.splice(0), [['bay_bridges', 8], ...late ? [] : [survey], 'tile', 'tile', 'tile'])
+      if (late) {
+        assert.equal(guard.activeHandoffs, 1)
+        kerbs.resolve(source.buffer)
+      }
+      await cookTile(raw.slice().buffer, false)
+      assert.deepEqual(sent.splice(0), [...late ? [survey] : [], 'tile'])
+      assert.equal(guard.activeHandoffs, 0)
+      assert.equal(source.byteLength, 3)
+    }
+
+    // The rules go before the first tile, once, and again when others took their place (a live edit). What they leave of a
+    // tile goes with it only when they were there, so a generated city's fine tiles wait for the kerbs as well (#2844).
+    const kerbs = Promise.withResolvers()
+    const first = Uint8Array.of(5, 5).buffer, shared = new SharedArrayBuffer(2)
+    new Uint8Array(shared).set([6, 6])
+    let rules = first, kerbsOf = () => kerbs.promise
+    const { cookTile } = createCookWorker({ owns: true }, { shareCore: w => w }, {
+      surveyedBridgesOrWarn: async () => Uint8Array.of(8).buffer, surveyedKerbs: () => kerbsOf(),
+      streamedRules: async () => rules, generated: true,
+      mainPackReleaseGuard: createPackReleaseGuard({ canRelease: () => false, onRelease() {} }),
+    }, { cooks: 0 })
+    const raw = new Uint32Array(16)
+    raw[0] = 0x31594142
+    await Promise.all([0, 1].map(() => cookTile(raw.slice().buffer, false)))
+    assert.deepEqual(sent.splice(0), [['world_rules_load', 5, 5], 'tile', 'tile'], 'a coarse tile takes the rules and waits for no kerbs')
+    assert.equal(first.byteLength, 2, 'the page keeps its own copy of the rules')
+    raw[4] = 10
+    raw[8] = 5
+    const fine = cookTile(raw.slice().buffer, false)
+    await new Promise(r => setTimeout(r, 5))
+    assert.deepEqual(sent, [], 'a fine tile of a generated city waits for the kerbs')
+    kerbs.resolve(Uint8Array.of(3).buffer)
+    await fine
+    assert.deepEqual(sent.splice(0), [['bay_bridges', 8], ['bay_kerbs', 3], 'tile'])
+    // The page lets its own copy of the kerbs go once every worker has them. The next tile does not wait for it to come again.
+    let asked = 0
+    const again = kerbsOf
+    kerbsOf = () => { asked++; return new Promise(() => {}) }
+    await cookTile(raw.slice().buffer, false)
+    assert.deepEqual([asked, sent.splice(0)], [0, ['tile']])
+    kerbsOf = again
+    // Two tiles at once, either side of an edit: each comes right behind its own rules.
+    const before = cookTile(raw.slice().buffer, false)
+    rules = Uint8Array.of(7, 7).buffer
+    await Promise.all([before, cookTile(raw.slice().buffer, false)])
+    assert.deepEqual(sent.splice(0), ['tile', ['world_rules_load', 7, 7], 'tile'])
+    rules = shared
+    await cookTile(raw.slice().buffer, false)
+    await cookTile(raw.slice().buffer, false)
+    assert.deepEqual(sent.splice(0), [['world_rules_load', 6, 6], 'tile', 'tile'], 'other rules are sent before the next tile')
+  } finally {
+    if (saved) globalThis.Worker = saved
+    else delete globalThis.Worker
+  }
+}
+
+console.log('Fine tiles share one kerb handoff, delayed kerbs leave the first tile unblocked, rules reach the cook worker before its tiles, and the current cooked format survives reload')

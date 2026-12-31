@@ -62,6 +62,8 @@ export interface Scene {
   axisHit?: (sx: number, sy: number, sz: number, axis: number, step: number, maxCells: number) => number
   /** Whether the person at this page is currently riding a vehicle (suppresses walking footsteps). */
   riding?(): boolean
+  /** Whose voice the player's body has, where that is known: an effort is heard in it. */
+  voice?(): 'man' | null
   /** Whether the listener is sitting inside an enclosed vehicle cabin (warms cabin acoustics and softens exterior weather). */
   inside?(): boolean
   cabinSeal?(): number
@@ -151,7 +153,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const sirenSlots: Record<'player' | 'police' | 'street', SirenInfo | null> = { player: null, police: null, street: null }
   const eye = [0, 0, 0] as [number, number, number]
   let yaw = 0, last = [0, 0, 0], shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
-  let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN
+  let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN, roomLook: (() => RoomAcoustics | null) | null = null
   const roomEye = [NaN, NaN, NaN]
   // (`scene.acoustics` may come after the hearing does: the voice is given it when it does, `step` below.)
   let voiceProbe: AcousticProbe | null = scene.acoustics ?? null
@@ -335,17 +337,17 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   /** Each frame: every sound that follows is put where its maker is shown, the nearest few sounded. */
   const followed = (eye: readonly [number, number, number], dt: number) => {
     if (simPaused || !following.size) return
-    const now = voice.context.currentTime, placed: { f: Follow; at: readonly [number, number, number] }[] = []
-    for (const f of following.values()) {
+    const now = voice.context.currentTime, placed: { key: string; f: Follow; at: readonly [number, number, number] }[] = []
+    for (const [key, f] of following) {
       const w = scene.who?.(f.on) ?? null
       const at = w === 'here' ? eye : w
-      f.gain = at ? voice.hear(at, f.reach).gain : 0
-      if (at && f.gain >= 0.004) placed.push({ f, at }); else quiet(f)
+      f.gain = at ? voice.hear(at, f.reach, `follows ${key}`).gain : 0
+      if (at && f.gain >= 0.004) placed.push({ key, f, at }); else quiet(f)
     }
     placed.sort((a, b) => b.f.gain - a.f.gain)
     const named = voice.told?.named
     for (let i = 0; i < placed.length; i++) {
-      const { f, at } = placed[i]
+      const { key, f, at } = placed[i]
       if (i >= NEAREST) { quiet(f); continue }
       // Pitch and loudness go to what the rule last said over a third of a second: a rule speaks twice a second, and a motor does not step.
       const k = 1 - Math.exp(-dt / 0.3)
@@ -367,7 +369,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       }
       const bend = f.hzNow > 0 && Math.abs(f.hzNow / f.sent - 1) > 0.0005
       // The audio thread is told only when where it is heard from, or how loud it is, has changed.
-      const h = voice.hear(at, f.reach), level = Math.min(2, (f.forceNow / f.began) ** 1.2), put = `${h.gain.toFixed(3)} ${h.pan.toFixed(3)} ${Math.round(h.lp / 50)} ${level.toFixed(3)}`
+      const h = voice.hear(at, f.reach, `follows ${key}`), level = Math.min(2, (f.forceNow / f.began) ** 1.2), put = `${h.gain.toFixed(3)} ${h.pan.toFixed(3)} ${Math.round(h.lp / 50)} ${level.toFixed(3)}`
       for (const id of f.ids) { if (put !== f.put) voice.place(id, at, f.reach, level); if (bend) voice.glide(id, f.hzNow) }
       f.put = put
       if (bend) f.sent = f.hzNow
@@ -397,6 +399,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       if (on === simPaused) return
       simPaused = on
       if (on) {
+        voice.ai?.jet(null)
         voice.set(SET.engineRpm, 0)
         voice.set(SET.engineLoad, 0)
         voice.set(SET.engineTone, 0)
@@ -428,6 +431,11 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       }
       tellWorldBus()
       voice.flush()
+    },
+    /** The player's jetpack this frame (#2451), or null while it is out. */
+    jet(flight: Parameters<NonNullable<typeof voice.ai>['jet']>[0]) {
+      if (simPaused && flight) return
+      voice.ai?.jet(flight)
     },
     /** Updates the driven vehicle's continuous engine/motor, tire screech, and road roll beds (null silences them). */
     drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: VehiclePowertrain; car?: string } | null) {
@@ -475,6 +483,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         patch = map[kind]
       }
       if (!patch) return
+      // A car whose engine is simulated live changes gear and pops in its own exhaust (#2503).
+      if (powertrain === 'combustion' && (kind === 'shift' || kind === 'pop') && voice.ai?.engineEvent(kind)) return
       voice.play(patch, { force: f, size: sz, gain: kind === 'wiper' ? 0.55 : 0.75, room: 0.12, bus: probeVehicle && kind === 'pop' ? BUS.vehicle : BUS.impact })
       if (kind === 'thump' && force > 0.55) radio.duck(force * 0.45, 0.2)
     },
@@ -590,7 +600,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         return
       }
       const bed = info.yelp ? 'police_yelp' : 'police_wail'
-      const h = voice.hear(info.at, 26)
+      const h = voice.hear(info.at, 26, 'siren')
       const bedLevel = Math.min(1, h.gain * (0.28 + info.intensity * 0.72))
       voice.set(SET.policeSirenYelp, info.yelp ? 1 : 0)
       voice.set(SET.policeSirenPan, h.pan)
@@ -620,7 +630,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         voice.set(SET.waymoAvas, 0)
         return
       }
-      const h = voice.hear(info.at, 12)
+      const h = voice.hear(info.at, 12, 'robotaxi')
       // Audible when gliding at low-to-moderate city speed or hovering/stuttering while stuck.
       const motion = info.stuck ? 0.52 : Math.min(1, 0.28 + info.speed / 55) * Math.max(0.25, 1 - Math.max(0, info.speed - 95) / 140)
       const level = Math.min(1, h.gain * motion * 1.35)
@@ -812,11 +822,19 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         const yawDiff = Math.abs(yaw - roomYaw)
         const sinceRoom = clock - roomLooked
         const moved = movedSq > 36 || yawDiff > 0.35
-        if (roomDirty || !Number.isFinite(movedSq) || (moved && sinceRoom >= 0.2) || sinceRoom >= 0.5) {
+        if (!roomState || !Number.isFinite(movedSq)) {
           roomLooked = clock; roomDirty = false
           roomEye[0] = eye[0]; roomEye[1] = eye[1]; roomEye[2] = eye[2]; roomYaw = yaw
           roomState = scene.acoustics.probeRoom(eye, yaw)
           applyRoomAcoustics(voice.set, roomState, { under, cabin })
+        } else if (roomLook) {
+          const seen = roomLook()
+          if (seen) { roomLook = null; roomState = seen; applyRoomAcoustics(voice.set, seen, { under, cabin }) }
+        } else if (roomDirty || (moved && sinceRoom >= 0.2) || sinceRoom >= 0.5) {
+          roomLooked = clock; roomDirty = false
+          roomEye[0] = eye[0]; roomEye[1] = eye[1]; roomEye[2] = eye[2]; roomYaw = yaw
+          if (scene.acoustics.lookRoom) roomLook = scene.acoustics.lookRoom(eye, yaw)
+          else { roomState = scene.acoustics.probeRoom(eye, yaw); applyRoomAcoustics(voice.set, roomState, { under, cabin }) }
         }
       }
       // The racing mix: fast and in a tunnel are read from what is so here (the speed of the driven car, and the room the
@@ -836,7 +854,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         const dx = flames[i] - eye[0], dy = flames[i + 1] - eye[1], dz = flames[i + 2] - eye[2], d = Math.hypot(dx, dy, dz) / M, w = 1 / (1 + (d / 6) ** 2)
         fire += w; fx += dx * w; fz += dz * w; near = Math.min(near, d)
       }
-      const where = fire > 0 ? voice.hear([eye[0] + fx / fire, eye[1], eye[2] + fz / fire]) : null
+      const where = fire > 0 ? voice.hear([eye[0] + fx / fire, eye[1], eye[2] + fz / fire], 4, 'fire') : null
       voice.set(SET.fire, Math.min(1, Math.sqrt(fire / 12)))
       if (where) { voice.set(SET.firePan, where.pan); voice.set(SET.fireLp, 600 + 19400 * Math.exp(-near / 60)) }
       // The sea: looked for a few times a second, eight ways round and three distances out.

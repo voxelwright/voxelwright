@@ -1,7 +1,8 @@
 // Per-frame driving physics/audio/FX/camera loop and dynamic vehicle light emission.
+import { tyreThrow } from './tyre-throw.ts'
 import { actions } from "../../../engine/page/actions.ts"
 import { getActiveSimClock } from "../../../engine/runtime/sim-clock.ts"
-import { enterGap, type Footprint } from "../../../engine/page/hud-enter.ts"
+import { enterRank, type Footprint } from "../../../engine/page/hud-enter.ts"
 import { damageOf } from "../../../engine/page/vehicle-damage.ts"
 import { AHEAD, clearWay, roomAfter } from "../../../engine/page/eye.ts"
 import { crashGridShown, ENGINE_FIRE, engineLevel } from "../../../engine/page/crash-field.ts"
@@ -24,12 +25,14 @@ import { feelTyres, resetTyres } from "../../../engine/page/living/tyres.ts"
 import { feelScrape, hearScrape, resetScrape } from "../../../engine/page/living/scrape.ts"
 import { clearEye, fitCabin, landed, rollingOn } from "../../../engine/page/living/cabin.ts"
 import { isSculptedThing, type LivingShared } from "./state.ts"
+import { createSteam } from "./steam.ts"
 
 /** A police car by its model, which has no other paint. A summoned car names its mesh in `husk`, a street car in `modelId`. */
 const marked = (car: Thing): boolean => (car.husk?.id ?? car.modelId) === MARKED_PATROL
 
 /** The core tells of the driven car in every step it takes. After this long without a word (the world's seconds) what it said last is over. */
 const UNHEARD = 0.3
+const NO_WAY = [0, 0, 0] as const
 /** The share of a fall that the eye outside is thrown down by as the wheels come down: the springs take the rest of it slowly. */
 const LANDS = 0.5
 
@@ -87,6 +90,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
   const sculptedEngineAnchorScratch = createUnderstructureEffectAnchorsScratch()
   const sculptedPoseOffScratch: [number, number, number] = [0, 0, 0]
   let cockpitWindshieldActive = false
+  const steamLeft = createSteam()
   const __methods: Pick<Living, "lights" | "frame"> = {
     lights(sink) {
       const emitFor = (car: Thing, head: number, brake: number, rev: number, boost: number, isPlayer: boolean) => {
@@ -192,6 +196,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             if (heat > level) { level = heat; source = piece }
           }
           if (level < 0.25 || !source) continue
+          const engineDt = (ls.reducedMotion.matches ? dt * 0.4 : dt) * steamLeft(thing, level, ls.lampClock)
           const f = FRONTS[thing.motor.front], half = (thing.motor.front < 2 ? thing.size[0] : thing.size[2]) * 0.5
           const lat = [-f[2], 0, f[0]]
           const halfW = (thing.motor.front < 2 ? thing.size[2] : thing.size[0]) * 0.5
@@ -206,7 +211,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             thing.size[1] * ventY,
             thing.size[2] / 2 + f[2] * half * ventFrac + lat[2] * latOff,
           ])
-          if (at && Math.hypot(at[0] - ls.o.pose.x * ls.M, at[1] - ls.o.pose.y * ls.M, at[2] - ls.o.pose.z * ls.M) < ENGINE_SEEN) ls.o.fx.engine(at, level, ls.reducedMotion.matches ? dt * 0.4 : dt, source)
+          if (at && Math.hypot(at[0] - ls.o.pose.x * ls.M, at[1] - ls.o.pose.y * ls.M, at[2] - ls.o.pose.z * ls.M) < ENGINE_SEEN) ls.o.fx.engine(at, level, engineDt, source)
         }
         // Sculpted vehicles with `looks: []` emit radiator steam -> smoke -> engine-bay fire from under-structure anchors (#2188, #2189).
         const hsEngine = huskStreet()
@@ -217,6 +222,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           if (!deform || !body) continue
           const quickLevel = engineLevel(deform.hoodDamage, ls.chassisOf(thing), deform.health)
           if (quickLevel < 0.25) continue
+          const engineDt = (ls.reducedMotion.matches ? dt * 0.4 : dt) * steamLeft(thing, quickLevel, ls.lampClock)
           const modelId = thing.husk?.id ?? thing.modelId
           const manifest = modelId ? getSculptedCarManifest(modelId) : null
           const anchors = modelId ? (hsEngine?.understructureAnchorsFor?.(modelId) ?? null) : null
@@ -248,7 +254,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
               ? sculptedEngineAnchorScratch.radiatorWorld
               : sculptedEngineAnchorScratch.primaryEmitWorld
           if (Math.hypot(at[0] - ls.o.pose.x * ls.M, at[1] - ls.o.pose.y * ls.M, at[2] - ls.o.pose.z * ls.M) < ENGINE_SEEN) {
-            ls.o.fx.engine(at, sculptedEngineAnchorScratch.level, ls.reducedMotion.matches ? dt * 0.4 : dt, undefined, sculptedEngineAnchorScratch.outDir)
+            ls.o.fx.engine(at, sculptedEngineAnchorScratch.level, engineDt, undefined, sculptedEngineAnchorScratch.outDir)
           }
         }
         // Stationary / tumbling charred wreck hulks emit Stage-3 fire & thick soot that gradually settle to dark smoke.
@@ -277,10 +283,12 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         }
         if (ls.o.suppressEnter?.()) {
           ls.near = null
+          ls.company.onFoot(dt)
           ls.reach(null)
           return false
         }
-        // The nearest thing to get into. On foot that is one within two metres of the body and looked at (#1277); with
+        // The nearest thing to get into. On foot that is one within two metres of the body and looked at (#1277), the one
+        // faced before one a little nearer (#2359); with
         // the free camera, which has no body to stand beside a thing, one within a few steps of the eye.
         const body = ls.o.body?.() ?? null
         const lookX = Math.sin(ls.o.pose.yaw), lookZ = -Math.cos(ls.o.pose.yaw)
@@ -297,7 +305,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             const middle = ls.placeOf(thing, [thing.size[0] / 2, thing.size[1] / 2, thing.size[2] / 2]) ?? at.at
             ls.outline.x = middle[0]; ls.outline.y = at.at[1]; ls.outline.z = middle[2]; ls.outline.fx = at.front[0]; ls.outline.fz = at.front[2]
             ls.outline.halfLong = thing.size[alongX ? 0 : 2] / 2; ls.outline.halfWide = thing.size[alongX ? 2 : 0] / 2
-            far = enterGap(body, lookX, lookZ, ls.outline)
+            far = enterRank(body, lookX, lookZ, ls.outline)
           } else {
             far = Math.hypot(at.at[0] - ls.o.pose.x * ls.M, at.at[1] - ls.o.pose.y * ls.M, at.at[2] - ls.o.pose.z * ls.M) - Math.max(...thing.size) / 2
             if (far >= 45) far = null
@@ -305,12 +313,15 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           if (far !== null && far < best) { best = far; ls.near = thing }
         }
         ls.reach(ls.near)
+        ls.company.onFoot(dt)
         return false
       }
       ls.reach(null)
       const scheme = SCHEMES[ls.riding.controls ?? 'drive'], axes = { go: 0, turn: 0, rise: 0 }
-      const isDrive = scheme.name === 'drive'
-      for (const line of scheme.lines) {
+      const isDrive = scheme.name === 'drive', passenger = ls.seatName !== 'driver'
+      if (isDrive) ls.company.listen(ls.riding, dt)
+      if (passenger) ls.company.riding(ls.riding, dt)
+      else for (const line of scheme.lines) {
         if (line.once) continue
         const k0 = schemeCodeOf(line.keys[0]), k1 = schemeCodeOf(line.keys[1])
         const way = (k0 && ls.o.input.held(k0) ? 1 : 0) - (k1 && ls.o.input.held(k1) ? 1 : 0)
@@ -320,27 +331,32 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       // what the keys say. A car by touch never reads the move stick but through its scheme (slide steers by it, across only).
       const gp = ls.o.input.driveAxes ?? null
       const blocked = ls.o.input.movementBlocked
-      const t = isDrive && !blocked ? ls.touch.read() : null
-      if (isDrive) { const n = ls.touch.note(); if (n !== ls.lastNote) { ls.lastNote = n; ls.dhNote.textContent = n; ls.dhNote.hidden = !n } }
+      const t = isDrive && !passenger && !blocked ? ls.touch.read() : null
+      if (passenger) {
+        // What the driver asks of it, as the world tells it: the engine, the lamps and the wheels are heard and seen to answer that.
+        axes.go = ls.riding.state?.go ?? 0; axes.turn = ls.riding.state?.turn ?? 0; axes.rise = 0
+      }
+      if (isDrive && !passenger) { const n = ls.touch.note(); if (n !== ls.lastNote) { ls.lastNote = n; ls.dhNote.textContent = n; ls.dhNote.hidden = !n } }
       if (isDrive && t) {
         axes.go = Math.max(-1, Math.min(1, axes.go + t.go + (gp?.go ?? 0)))
         axes.turn = Math.max(-1, Math.min(1, axes.turn + t.turn + (gp?.turn ?? 0)))
         axes.rise = Math.max(-1, Math.min(1, axes.rise + t.rise + (gp?.handbrake ?? 0)))
-      } else {
+      } else if (!passenger) {
         const stick = ls.o.input.stick
         axes.go = Math.max(-1, Math.min(1, axes.go - stick[1]))
         axes.turn = Math.max(-1, Math.min(1, axes.turn + stick[0]))
         axes.rise = Math.max(-1, Math.min(1, axes.rise + ls.held.rise))
       }
-      if (blocked) axes.go = axes.turn = axes.rise = 0
-      if (isDrive) {
+      if (blocked && !passenger) axes.go = axes.turn = axes.rise = 0
+      if (isDrive && !passenger) {
         axes.turn = curveSteer(axes.turn, ls.tune.steerCurve)
         axes.rise = driftRise(axes.rise, axes.turn, axes.go, ls.telemetryNow?.kmh ?? 0, ls.tune.driftBias)
         if (ls.race.hold) { axes.go = 0; axes.rise = 1 }
       }
       const asked = blocked ? undefined : ls.once
       ls.once = undefined
-      if (asked === 'leave' || ls.leaving !== null) {
+      if (passenger && asked === 'leave' && ls.company.leave(ls.riding) && !ls.riding) return false
+      if (!passenger && (asked === 'leave' || ls.leaving !== null)) {
         // Nobody steps out of a rolling car: the driver stops it first, or jumps. Asked again, off the ground or not stopping, they go at once.
         const air = ls.riding.state?.feet === 0
         ls.leavingAir = air && ls.leaving !== null ? ls.leavingAir + dt : 0
@@ -358,7 +374,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         axes.rise = first === 'brake' && !axes.go ? 1 : 0
       }
       const once = asked === 'leave' ? undefined : asked
-      const boostAsk = isDrive && !blocked && ls.leaving === null && !ls.race.hold && (ls.race.boost ?? (actions.held(ls.o.input, 'sprint') || ls.o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
+      const boostAsk = isDrive && !passenger && !blocked && ls.leaving === null && !ls.race.hold && (ls.race.boost ?? (actions.held(ls.o.input, 'sprint') || ls.o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
       const rainWet = isDrive && ls.o.fx ? Math.max(0, Math.min(1, ls.o.fx.rain())) : 0
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.
       // Rain wetness is owned by the core's `bodies_set_env` (`rain_intensity`) for every vehicle (#307), so
@@ -368,7 +384,10 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       const qRise = Math.round(axes.rise * 1000)
       const qBoost = boostAsk ? 1 : 0
       ls.since += dt
-      if (qGo !== ls.saidGo || qTurn !== ls.saidTurn || qRise !== ls.saidRise || qBoost !== ls.saidBoost || once || (ls.since > 0.25 && (axes.go !== 0 || axes.turn !== 0 || axes.rise !== 0 || boostAsk))) {
+      // A world on a server is told at a pace it takes (drive-pace.ts, #2387); one of the page's own, every frame.
+      if (passenger) { /* Theirs is not the word on what it does. */ }
+      else if (ls.o.world) ls.tellPaced(ls.riding, axes.go, axes.turn, axes.rise, once, isDrive ? boostAsk : undefined)
+      else if (qGo !== ls.saidGo || qTurn !== ls.saidTurn || qRise !== ls.saidRise || qBoost !== ls.saidBoost || once || (ls.since > 0.25 && (axes.go !== 0 || axes.turn !== 0 || axes.rise !== 0 || boostAsk))) {
         ls.tell(ls.riding, axes.go, axes.turn, axes.rise, once, isDrive ? boostAsk : undefined)
         ls.saidGo = qGo; ls.saidTurn = qTurn; ls.saidRise = qRise; ls.saidBoost = qBoost
         ls.since = 0
@@ -383,7 +402,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         const pt = powertrainOf(ls.riding)
         const isCombustion = pt === 'combustion'
         const isPolice = marked(ls.riding) || Boolean(ls.looks.get(ls.riding)?.[0]?.piece.hero?.liveryOn)
-        const wantHorn = actions.held(ls.o.input, 'horn') || ls.held.horn
+        const wantHorn = !passenger && (actions.held(ls.o.input, 'horn') || ls.held.horn)
         stepPoliceHornSiren(ls.policeHornSiren, isPolice, wantHorn, dt)
         if (ls.policeHornSiren.hornOn !== ls.hornOn) { ls.hornOn = ls.policeHornSiren.hornOn; ls.o.audio?.horn(ls.hornOn, pt) }
         ls.riding.strobes = isPolice && ls.policeHornSiren.sirenOn
@@ -629,7 +648,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         ls.boostEnergyPunch += (motion * (boosting ? 0.35 : 0) - ls.boostEnergyPunch) * Math.min(1, dt * 5.5)
         ls.updateDriveHud(kmh, ls.gear, ls.rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric')
         ls.telemetryNow = { kmh, gear: ls.gear, rpm: ls.rpm, slip: slipAmt, drifting, cam: ls.cam.mode, fovAdd: ls.cam.fovAdd + ls.boostFovPunch, boost: boostFuel, boosting, burnout: burnoutCharge, surface: offroad ? 'offroad' : wet ? 'wet' : 'paved' }
-        ls.wheelDriveNow = { id: ls.riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, pinned, decel: Math.max(0, -longAcc), ...(tyres ? { rims: tyres.now.rim } : {}) }
+        ls.wheelDriveNow = { id: ls.riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, pinned, decel: Math.max(0, -longAcc), ...(tyres ? { rims: tyres.now.rim, press: tyres.now.press, down: tyres.now.down } : {}) }
         // Populate zero-GC hero chassis OBB, wheel spheres, mirror/spoiler aero anchors & exhaust tips (#1567).
         {
           const ey1 = ey0 + ls.riding.size[1]
@@ -711,7 +730,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             // The chase eye rises over the cloud a slide lays (#333): derive from effective emitted slip so suppressed wet non-drift braking does not lift the camera (#2096).
             const effectiveSlip = wet && !drifting ? 0 : wheelSlip
             if (!f.steers && effectiveSlip > 0.13 && worldRate > 0) tyreSmoke = Math.max(tyreSmoke, effectiveSlip)
-            if (emitSmoke && puffLevel > 0.13) ls.o.fx.smoke(p, [-ls.velSm[0] * 0.16, 4.2 + puffLevel * 9, -ls.velSm[2] * 0.16], puffLevel, smokeCol)
+            if (emitSmoke && puffLevel > 0.13) ls.o.fx.smoke(p, tyreThrow(ls.velSm, ls.dvFwd, ls.dvRight, (f.at[0] - cx) * lr[0] + (f.at[2] - cz) * lr[2], braking || (handbraking && !burnout) ? 0 : puffLevel, horizSpeed, 4.2 + puffLevel * 9), puffLevel, smokeCol)
             // Volumetric 3D froxel drift-smoke haze lit from inside by red taillights & streetlights (#1567).
             if (emitSmoke && drifting && wheelSlip > 0.22 && footIdx === firstRear) {
               ls.o.fx.driftWake?.(p, [-ls.velSm[0] * 0.16, 4.0, -ls.velSm[2] * 0.16], Math.min(1, wheelSlip))
@@ -773,7 +792,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         if (g.wiperStarted && isDrive && powertrainOf(ls.riding) !== 'scooter') {
           ls.o.audio?.event('wiper', 0.45 + 0.35 * Math.min(1, ls.o.fx ? ls.o.fx.rain() : 0.5), powertrainOf(ls.riding))
         }
-        const baseEye = ls.eyeOf(ls.riding), f = FRONTS[ls.riding.motor.front], r = [-f[2], 0, f[0]]
+        const by = passenger ? ls.company.from(ls.riding, ls.seatName) : NO_WAY, wheelEye = ls.eyeOf(ls.riding), baseEye = [wheelEye[0] + by[0], wheelEye[1] + by[1], wheelEye[2] + by[2]], f = FRONTS[ls.riding.motor.front], r = [-f[2], 0, f[0]]
         const sitting = ls.placeOf(ls.riding, [baseEye[0] + f[0] * g.fwd + r[0] * g.lat, baseEye[1] + g.up, baseEye[2] + f[2] * g.fwd + r[2] * g.lat])
         if (sitting) {
           ls.head[0] += right

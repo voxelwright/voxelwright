@@ -5,9 +5,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliCompressSync, constants } from 'node:zlib'
-import { bundlePage } from '../sf/bundle.mjs'
-import { junctionsFor } from '../sf/junctions.mjs'
-import { pilotDirectory } from '../serve/studio.mjs'
+import { bundlePage } from '../sf/bundle.ts'
+import { junctionsFor } from '../sf/junctions.ts'
+import { pilotDirectory } from '../serve/studio.ts'
 import { here, start } from './kit.mjs'
 
 const dir = pilotDirectory(here, 'tiles')
@@ -133,7 +133,8 @@ try {
   await city.route('**/city-test', route => route.fulfill({ contentType: 'text/html', body:
     '<script type="application/json" id="realm">' + JSON.stringify({ id: 'sf', world: { bay: '1' }, release: '/current.json',
       pinned: active.pointer, street: {}, packs: { cars: 'packs/cars.pack', names: 4, life: 4 } }) + '</script>' }))
-  await city.route(/\/(current\.json|releases\/|bay\/|page\/valet\/|races\/)/, route => {
+  // Only the city data origin goes offline. The test still serves the page's code, including /page/bay/*.ts.
+  await city.route(u => /^\/(current\.json$|releases\/|bay\/|page\/valet\/|races\/)/.test(u.pathname), route => {
     const path = new URL(route.request().url()).pathname.replace(/^\/(releases\/[a-f0-9]+\/)?/, '')
     if (offline) { if (path !== 'current.json') calls.push(path); return route.abort() }
     if (path === 'current.json') return route.fulfill({ json: active.pointer })
@@ -452,6 +453,8 @@ try {
   }
   let brPlain404 = 0, br200 = 0, br304 = 0, brBytes = 0
   await brPage.route('**/br-local-test*', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8">' }))
+  // (Rules this page server has only plain would be one more sign, before the first tile, of a host with no `.br` at all.)
+  await brPage.route('**/bay/rules*', r => r.fulfill({ status: 404 }))
   await brPage.route('**/bay/tiles/**', r => {
     const pathname = new URL(r.request().url()).pathname
     if (pathname.endsWith('/index.json')) return r.fulfill({ json: brIndex })

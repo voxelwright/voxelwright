@@ -2,7 +2,7 @@
 // ask bar, the wand and anything else that wants a thing made call `ask` here; none of them talks to the helper
 // itself.
 //
-// The helper (engine/helper.mjs) runs on the asker's own machine and starts their own model. The page is told
+// The helper (engine/helper.ts) runs on the asker's own machine and starts their own model. The page is told
 // where it is and its secret once, in the part of the address after # (`#helper=http://127.0.0.1:5762&secret=…`),
 // which is taken out of the address at once and kept by this page (localStorage). The world's server never sees it.
 import { RULES } from './local.ts'
@@ -42,7 +42,7 @@ export type Stage =
   /** Waiting for the visitor to connect their own AI before anything is sent to a model (#526). */
   | { stage: 'connect' }
   | { stage: 'asking'; try: number }
-  /** A wish nothing kept answers is being drawn from five sides (#245, make/drawn.mjs), and then carved from the drawing. */
+  /** A wish nothing kept answers is being drawn from five sides (#245, make/drawn.ts), and then carved from the drawing. */
   | { stage: 'drawing' }
   | { stage: 'carving'; name: string }
   | { stage: 'shaped'; name: string; size: [number, number, number]; facing: string }
@@ -80,7 +80,7 @@ export interface Asker {
    * it, it is tried in a world of its own, and put into this one. `change` is the id of a rule that is here, to be
    * changed as asked: it keeps its actors and what it kept. Resolves as `ask` does, with `rule`, `cannot`, `rough`.
    */
-  rule(wish: string, how?: { change?: string; /** The last change to this world's game is taken back: the rule as it was before, from the world's own record. No model is asked. */ undo?: boolean; /** It is the realm's director that is asked for (make/director.mjs): written if there is none, changed as `wish` says if there is, and turned on. */ director?: boolean; signal?: AbortSignal }, each?: (stage: Stage) => void): Promise<Done>
+  rule(wish: string, how?: { change?: string; /** The last change to this world's game is taken back: the rule as it was before, from the world's own record. No model is asked. */ undo?: boolean; /** It is the realm's director that is asked for (make/director.ts): written if there is none, changed as `wish` says if there is, and turned on. */ director?: boolean; signal?: AbortSignal }, each?: (stage: Stage) => void): Promise<Done>
   /** An idea for a realm, fleshed out by the asker's own model before anything is built: what it is about, how it looks, and a few questions where the idea leaves a choice open. Null if it could not be. */
   imagine(idea: string): Promise<{ name: string; about: string; look?: unknown; place?: unknown; questions: { ask: string; options: string[] }[] } | null>
   /** Makes a realm on the world's server and has its rules written into it. Resolves as `ask` does, with `realm` (its id). */
@@ -89,7 +89,7 @@ export interface Asker {
   stop?(): boolean
   /** What is kept that the words typed so far mean, and where it would stand now; null for nothing, or no helper. */
   guess(words: string): Promise<Guess | null>
-  /** Whether words that point at a thing ("make it drivable") would bring what the eye or the wand aims at to life: the asker's own made thing, not alive (the helper says: make.mjs `aimed`). False with no helper. */
+  /** Whether words that point at a thing ("make it drivable") would bring what the eye or the wand aims at to life: the asker's own made thing, not alive (the helper says: make.ts `aimed`). False with no helper. */
   drivable(): Promise<boolean>
   /** The outside faces of a kept thing facing a way (page/fine.ts `faces`), made by the helper ahead of time. */
   faces(id: string, facing: string): Promise<Uint32Array<ArrayBuffer> | null>
@@ -283,7 +283,7 @@ export function asker(eye: () => { eye: [number, number, number]; toward: [numbe
                 : stage.stage === 'sending' ? `Placing ${stage.name}…`
                   : null
   const send = async (path: string, body: string, each: (stage: Stage) => void, end: (done: Done) => Done, from: { eye: [number, number, number]; toward: [number, number, number] }, externalSignal?: AbortSignal): Promise<Done> => {
-    if (!helper) return end(failed('no helper is known to this page: run node helper.mjs on your machine and open the address it prints'))
+    if (!helper) return end(failed('no helper is known to this page: run node helper.ts on your machine and open the address it prints'))
     if (externalSignal?.aborted) return end(failed('stopped'))
     const stop = new AbortController()
     active.add(stop)
@@ -305,7 +305,7 @@ export function asker(eye: () => { eye: [number, number, number]; toward: [numbe
       if (timedOut) { if (!active.size) ui?.hide(); return end(failed('the helper took too long to answer: check if it is stuck and try again')) }
       if (stop.signal.aborted) { if (!active.size) ui?.show('Stopped.', undefined, true, 'bad', 5000); return end(failed('stopped')) }
       if (!active.size) ui?.hide()
-      return end(failed('the helper is not answering: is node helper.mjs running on your machine?'))
+      return end(failed('the helper is not answering: is node helper.ts running on your machine?'))
     }
     clearTimeout(headerTimer)
     if (!res.ok || !res.body) {

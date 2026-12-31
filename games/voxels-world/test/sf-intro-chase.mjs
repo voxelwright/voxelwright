@@ -9,7 +9,7 @@
 //             before the last exit into the city.
 //   exit      from there it takes the Bayshore Boulevard exit; the police must lose it and the delivery must start.
 //
-//   node test/sf-intro-chase.mjs --dist <an sf/build.mjs folder> [--out DIR] [--size 640x360] [--from 4600] [--handover 6125]
+//   node test/sf-intro-chase.mjs --dist <an sf/build.ts folder> [--out DIR] [--size 640x360] [--from 4600] [--handover 6125]
 //                                [--police <model>] [--shots] [--watch N] [--only pack,roadblock,exit] [--hour 16]
 //                                [--plant a,b] [--look M,…]
 //
@@ -51,7 +51,7 @@ const failures = [], notes = []
 const fail = (why) => { failures.push(why); console.log(`  FAIL ${why}`) }
 
 const { launchChrome, turn, realmShot } = await import('../../../engine/test/kit.mjs')
-const { plain } = await import('../../../engine/player/serve.mjs')
+const { plain } = await import('../../../engine/player/serve.ts')
 const site = await plain(dist, '127.0.0.1', 0)
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })

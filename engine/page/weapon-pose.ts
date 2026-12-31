@@ -39,6 +39,10 @@ export interface WeaponAction {
   boltProgress?: number
   /** Active sniper scope zoom stage (`0` hipfire, `1` 2.2x, `2` 4.5x). */
   zoomStage?: 0 | 1 | 2
+  /** How many shots, swings and reloads so far, of any weapon: what everyone else in a shared world is told (figure-told.ts). */
+  shots?: number
+  swings?: number
+  reloads?: number
 }
 
 /** Physics grip anchor. The arena adds 0.5 cells along the blade to reach the mesh emitter. */

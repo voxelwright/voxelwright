@@ -67,9 +67,9 @@ Add the stages along the path from a press to the first thing that changes on sc
 |---|---|---|
 | A page-local verb (walking, a page's own tools, stunts) | input → next frame | about one frame |
 | Moving one's own body in a shared world | the page's own core (`person.ts`) | about one frame; the world learns of it later through `here` |
-| A shared ask (blast, ignite, ball, edit) | page → world (`link.ts`) → core → echo to every page | the network both ways (a ping to a phone by relay was 127 to 429 ms, `cell-engine`), and the world does asks "one after another. A big blast takes up to a second" (`serve.mjs` guide) |
+| A shared ask (blast, ignite, ball, edit) | page → world (`link.ts`) → core → echo to every page | the network both ways (a ping to a phone by relay was 127 to 429 ms, `cell-engine`), and the world does asks "one after another. A big blast takes up to a second" (`serve.ts` guide) |
 | An `act` on a rule's offer | page → world → the rule's thread (one call, up to `CALL_MOST` = 1000 ms) → wants → `obey` → stream → page | the network both ways plus the rule's call |
-| Anything a rule does on time | waits for `tick`, every 500 ms (`world.mjs`) | up to 500 ms more, before the network |
+| Anything a rule does on time | waits for `tick`, every 500 ms (`world.ts`) | up to 500 ms more, before the network |
 
 So: what a player presses must show on the page at once, and the world's or the rule's answer follows. Today:
 
@@ -79,7 +79,7 @@ So: what a player presses must show on the page at once, and the world's or the 
   one gets `on`. The rule's answer is the first feedback. Meier's warning applies: "There's nothing more
   paranoia-inducing than having made a decision and the game just kind of goes on."
 - The engine owns what must be fast for rules: `world.drive` holds a rider's word "and a rider's word lasts one"
-  (`things.mjs` header), the world steers courses, and `crossed` carries `when` to the hundredth of a second, so a
+  (`things.ts` header), the world steers courses, and `crossed` carries `when` to the hundredth of a second, so a
   race is placed by time, not by which event a rule heard first.
 
 When a design needs a fast answer from a rule, the answer is to give the engine a new fast primitive the rule
@@ -106,7 +106,7 @@ What we have:
 
 - On foot, the page keeps no jump buffer or late-jump window of its own: `person.ts` sends a jump once with the next
   step (`jump = false` after `o.send`). Whether the core accepts it in the air is `living.rs`'s.
-- `things.mjs` unwedges a living thing asked to go that made under `NO_WAY` = 5 cells of progress in
+- `things.ts` unwedges a living thing asked to go that made under `NO_WAY` = 5 cells of progress in
   `WEDGED` = 1500 ms, setting it back where it last went faster than `FREELY` = 25 cells/s: "what a racing game does,
   and fair to the one driving". A window with numbers and a reason.
 - Cleave slows the world to a twentieth while the point is out (`SLOW = 0.05` in `cleave.ts`): forgiveness for aim by
@@ -146,4 +146,4 @@ For us:
   cost). Without one, the most significant button is also the cheapest.
 - Hit-stop, shake caps and reduced motion have numbers in `site-craft` for the site; in the world, any freeze must
   not stop the world for others in a shared world: freeze the page's camera and effects, never the shared clock
-  (`world.clock` in `engine/rules/bodies.mjs` is a rule's, and spares a list of at most `SPARED_MOST` = 64 people).
+  (`world.clock` in `engine/rules/bodies.ts` is a rule's, and spares a list of at most `SPARED_MOST` = 64 people).

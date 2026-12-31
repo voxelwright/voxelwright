@@ -33,8 +33,8 @@ assert.ok(raw.length >= 20, `expected the shipped roster, found ${raw.length} pa
 // As the street has them: every pack lent the clips it lacks (character-borrow.ts).
 const packs = raw.map((a) => borrowClips(a, donors))
 const byName = new Map(packs.map((a) => [a.name, a]))
-const player = byName.get('style-c')
-assert.ok(player, 'style-c ships')
+const player = byName.get('player-one')
+assert.ok(player, 'player-one ships')
 
 const FPS = 60, DT = 1 / FPS
 const deg = (r) => (r * 180) / Math.PI
@@ -107,10 +107,36 @@ check(() => {
       assert.ok(h[4] > 0.65 && dot(back, along) > 0.25, tool + ' hangs down and forward')
       assert.ok(dot(right, sub(grip, p.at)) > 1.9, tool + ' clears the leg')
       assert.ok(Math.hypot(...sub(grip, world(inst, player.bones.rightHand))) < 1, tool + ' stays in the palm')
-      assert.ok(Math.hypot(...sub(grip, world(inst, tip))) < 0.83, tool + ' fingers wrap the grip')
+      // (The first finger is on the trigger, a cell ahead of the middle of the grip; how the palm lies is weapon-clearance.mjs's.)
+      assert.ok(Math.hypot(...sub(grip, world(inst, tip))) < 1.25, tool + ' fingers wrap the grip')
     }
   }
   ok('sidearms hang beside the leg with a closed grip while standing, walking and turning')
+})
+
+// Running with a sidearm keeps the barrel forward and slightly outward/down (never pitched
+// steeply into the thigh or poking the grip out the back of the hand).
+check(() => {
+  for (const tool of ['sixSeven', 'deagle', 'mac10']) {
+    const inst = createAnimInstance(player)
+    const h = new Float64Array(12)
+    const p = { at: [0, 0, 0], yaw: 0, seed: 1, own: true, walking: 1, running: 1, pace: 48, handR: h, weaponAnim: { tool, ads: false, fireAge: Infinity } }
+    for (let i = 0; i < 150; i++) {
+      p.at[2] -= p.pace * DT
+      stepCharacterAnim(inst, p, [0, 0, 0], i * DT)
+      if (i < 45) continue
+      const right = norm(inst.model.subarray(0, 3)), back = norm(inst.model.subarray(8, 11))
+      const fwd = [-back[0], -back[1], -back[2]]
+      const barrel = [-h[3], -h[4], -h[5]], sightsUp = [-h[6], -h[7], -h[8]]
+      const grip = h.subarray(9)
+      assert.ok(dot(barrel, fwd) > 0.72, `${tool} running barrel points forward (got ${dot(barrel, fwd).toFixed(2)})`)
+      assert.ok(dot(barrel, right) > 0.05, `${tool} running barrel clears torso outward (got ${dot(barrel, right).toFixed(2)})`)
+      assert.ok(barrel[1] > -0.52 && barrel[1] < 0.25, `${tool} running barrel pitch stays natural (got y=${barrel[1].toFixed(2)})`)
+      assert.ok(sightsUp[1] > 0.75, `${tool} running sights stay upright (got y=${sightsUp[1].toFixed(2)})`)
+      assert.ok(Math.hypot(...sub(grip, world(inst, player.bones.rightHand))) < 1.35, `${tool} grip stays in the right palm`)
+    }
+  }
+  ok('sidearms stay aligned forward-and-outward in the right palm while running')
 })
 
 // #1405. Inspect the composed pose, not the choice of gait. A full idle
@@ -353,7 +379,9 @@ check(() => {
     const rest = span(), joints = bindJoints(asset)
     const hands = [rig.armL, rig.armR].map(([, elbow, hand]) => {
       const index = asset.nodes.findIndex(node => node.parent === hand && /handindex1$/i.test(node.name))
-      const knuckles = skinOf(asset, asset.jointNodes.indexOf(index))
+      // On a pack with whole hands the finger's skin hangs on the joint that follows the rig's (#2498).
+      const joint = asset.jointNodes.indexOf(index), shown = asset.followers?.find(f => f.source === joint)?.joint ?? joint
+      const knuckles = skinOf(asset, shown)
       assert.ok(knuckles.length, asset.name + ' has skinned knuckles')
       const angle = palette => {
         const wrist = local(inst, hand)
@@ -621,7 +649,7 @@ check(() => {
 })
 check(() => {
   // #1078: `Person` allows one explicit foot elevation with no sampler; the other foot keeps the body's height.
-  const asset = byName.get('style-c')
+  const asset = byName.get('player-one')
   for (const [given, other] of [['L', 'R'], ['R', 'L']]) {
     const inst = createAnimInstance(asset)
     stepCharacterAnim(inst, { at: [100.5, 0, 100.5], yaw: 0, seed: 1, [`footGround${given}`]: 1 }, [0, 0, 0], 0)
@@ -715,7 +743,7 @@ check(() => {
   }
 
   let worstWalk = 0
-  for (const name of ['style-c', 'resident-01-tech-founder', 'npc-s01-sfpd-patrol']) {
+  for (const name of ['player-one', 'resident-01-tech-founder', 'npc-s01-sfpd-patrol']) {
     const a = byName.get(name)
     worstWalk = Math.max(worstWalk, checkWalk(a, 'camber-low', 99.5, (x) => (Math.floor(x) >= 100 ? 1 : 0)))
     worstWalk = Math.max(worstWalk, checkWalk(a, 'camber-high', 100.5, (x) => (Math.floor(x) >= 100 ? 1 : 0)))
@@ -770,7 +798,7 @@ const gaitSwitchCheck = (asset, label) => {
 }
 check(() => {
   let total = 0, worst = 0
-  for (const name of ['style-c', 'npc-s01-sfpd-patrol', 'resident-03-marina-runner', 'resident-10-chinatown-elder']) {
+  for (const name of ['player-one', 'npc-s01-sfpd-patrol', 'resident-03-marina-runner', 'resident-10-chinatown-elder']) {
     const a = byName.get(name)
     if (!a) continue
     const r = gaitSwitchCheck(a, name)
@@ -899,10 +927,15 @@ check(() => {
   step({ yaw: Math.PI / 2, walking: 1, pace: 14, weaponAnim: gun(false) })
   step({ yaw: Math.PI / 2, weaponAnim: gun(false) })
   assert.ok(inst.snapElapsed < inst.snapDuration, 'the second change blends from a snapshot')
-  step({ yaw: Math.PI / 2, weaponAnim: gun(true) })
+  // (It comes round to the aim in a few frames, #2590: the drawn body with it, and nothing of the blend on top.)
+  for (let i = 0; i < 12; i++) {
+    step({ yaw: Math.PI / 2, weaponAnim: gun(true) })
+    const off = Math.abs(wrap(drawnYaw(inst) - inst.facing))
+    assert.ok(off < 1e-3, `aiming in the middle of a blend, the body is drawn the way it faces (${deg(off).toFixed(1)} deg off)`)
+  }
   const left = Math.abs(wrap(drawnYaw(inst) - Math.PI / 2))
-  assert.ok(left < 1e-3, `aiming in the middle of a blend, the body faces the aim at once (${deg(left).toFixed(1)} deg left)`)
-  ok('#1083 aiming in the middle of a clip blend turns the drawn body at once')
+  assert.ok(left < 0.02, `and faces the aim within a fifth of a second (${deg(left).toFixed(1)} deg left)`)
+  ok('#1083 aiming in the middle of a clip blend turns the drawn body with the aim')
 })
 check(() => {
   // A bare three-joint limb, for the two solves the shipped rigs do not reach.
@@ -1037,7 +1070,7 @@ check(() => {
 // ── #1131: a push reels the body; hands below the chin, neck straight ──
 check(() => {
   let worstHand = -Infinity, worstNeck = 0, where = ''
-  for (const name of ['style-c', 'resident-04-fidi-executive', 'resident-01-tech-founder', 'npc-s01-sfpd-patrol']) {
+  for (const name of ['player-one', 'resident-04-fidi-executive', 'resident-01-tech-founder', 'npc-s01-sfpd-patrol']) {
     const asset = byName.get(name)
     const rig = limbRigFor(asset)
     const chest = rig.spine[rig.spine.length - 1]
@@ -1121,7 +1154,8 @@ check(() => {
     assert.ok(r.sinkWorst >= flat.sinkWorst - 0.6, `${label}: an ankle sinks ${(flat.sinkWorst - r.sinkWorst).toFixed(2)} cells further into the slope than on the flat`)
     assert.ok(r.leanWorst < (25 * Math.PI) / 180, `${label}: the chest leans ${deg(r.leanWorst).toFixed(0)} deg`)
     assert.ok(r.handWorst < 8.5, `${label}: the hands part ${r.handWorst.toFixed(1)} cells (the rifle needs both)`)
-    assert.ok(r.aimWorst > 0.99, `${label}: the barrel runs from the grip to the other hand (dot ${r.aimWorst.toFixed(3)})`)
+    // (To its wrist, which is under the fore-end the hand holds and not on the barrel's own line: 14 degrees at the most.)
+    assert.ok(r.aimWorst > 0.97, `${label}: the barrel runs from the grip to the other hand (dot ${r.aimWorst.toFixed(3)})`)
   }
   ok(`#1176 armed runs up and down a ${GRADE * 100}% stepped slope keep one gait, no jump clip, ankles no deeper in the slope than on the flat, the chest within 25 deg, the rifle in both hands`)
 })
@@ -1475,7 +1509,7 @@ check(() => {
       asset = lent
     }
     for (let f = 0; f < 30; f++) frame('wave')
-    assert.equal(playing(asset, 'wave', 0), 'Wave (from style-c)', `${rig.name}: told to wave`)
+    assert.equal(playing(asset, 'wave', 0), 'Wave (from player-one)', `${rig.name}: told to wave`)
     assert.equal(bakes, 1, `${rig.name}: one clip asked for, one baked`)
     assert.equal(asset.clips.length, rig.clips.length + 1, `${rig.name}: nothing else came with it`)
     // Nowhere: one look, no bake, no error, and it stands as it stood.
@@ -1489,12 +1523,12 @@ check(() => {
     assert.equal(looks, 2, `${rig.name}: looked for again once the donors change`)
     // Played once, it is over.
     frame('shrug')
-    assert.equal(playing(asset, 'shrug', 0), 'Shrug (from style-c)')
+    assert.equal(playing(asset, 'shrug', 0), 'Shrug (from player-one)')
     assert.equal(playing(asset, 'shrug', 5), idle, `${rig.name}: a clip played once does not hold its last frame`)
     // A fixed slot lent afterwards keeps the names lent before it.
     const armed = borrowClips(asset, from)
     assert.ok(armed.clips.length > asset.clips.length)
-    assert.equal(playing(armed, 'wave', 0), 'Wave (from style-c)', `${rig.name}: still waves after more slots are lent`)
+    assert.equal(playing(armed, 'wave', 0), 'Wave (from player-one)', `${rig.name}: still waves after more slots are lent`)
   }
   const before = rigs.reduce((n, a) => n + bytes(a), 0)
   const one = bytes(named.reduce((a, c) => lendClip(a, from, c.name), rigs[0])) - bytes(rigs[0])
@@ -1505,7 +1539,7 @@ check(() => {
 
 // #1968: what the wheel offers is what the pack holds.
 check(() => {
-  // The pack grows by grafts (engine/sf/character-graft.mjs): the wave is first, every grafted emote (a clip that does not
+  // The pack grows by grafts (engine/sf/character-graft.ts): the wave is first, every grafted emote (a clip that does not
   // claim a non-emote gameplay slot) is on the wheel once, and grafted gameplay clips stay off the wheel.
   const SAID = new Set(['wave', 'cheer', 'clap', 'dance'])
   const held = learnEmotes(donors[0].clips), grafted = JSON.parse(readFileSync(new URL('../../engine/sf/characters/clip-sources.json', import.meta.url), 'utf8')).clips.filter((c) => c.pack === 'style-c.chr')
@@ -1528,7 +1562,7 @@ check(() => {
 check(() => {
   learnEmotes(donors[0].clips)
   const clipOf = (asset, moveName) => asset.clips[chooseClipPlanForPerson(asset, { at: [0, 0, 0], yaw: 0, seed: 1, moveName, move: { move: moveOf(moveName), t: 0 } }).base.clip].name
-  const style = byName.get('style-c')
+  const style = byName.get('player-one')
   assert.equal(clipOf(style, 'fire'), clipOf(style, 'point'), 'a move no clip is called stands as it stood')
   assert.doesNotMatch(clipOf(style, 'fire'), /Pistol/, '"fire" is a move of the cell figure, not part of a gun clip\'s name')
   assert.equal(clipOf(style, 'drive'), 'Driving')
@@ -1549,7 +1583,7 @@ check(() => {
 // #1968: a move played once shows the frame its own age says, not the frame of a clock the drawing started.
 check(() => {
   learnEmotes(donors[0].clips)
-  const name = 'vault low cover', move = moveOf(name), rig = byName.get('style-c')
+  const name = 'vault low cover', move = moveOf(name), rig = byName.get('player-one')
   const long = rig.clips.find((c) => c.name === 'Vault Low Cover').duration
   for (const walking of [0, 1]) {
     const inst = createAnimInstance(rig)
@@ -1623,7 +1657,7 @@ check(() => {
     models.set(slugs[0], model(donors[0]))
     borrow.donorsChanged(models.values())
     for (let f = 0; f < 3; f++) { askClip(one.asks, one.asset, 'wave'); step(one.id) }
-    assert.ok(one.asset.clips.some((c) => c.name === 'Wave (from style-c)'), 'asked again once it is here')
+    assert.ok(one.asset.clips.some((c) => c.name === 'Wave (from player-one)'), 'asked again once it is here')
   }
   { // A second donor that comes late has what the first did not.
     const { models, one, step } = page(slugs.slice(0, 1))
@@ -1642,6 +1676,28 @@ check(() => {
     assert.ok(waves(one), 'another donor\'s wave')
   }
   ok('#1968 the page lends the player\'s asking first, nothing to those gone, and again when a donor comes late')
+  { // #2590: a slot nobody waits for is filled a slice a frame, and comes to the same clips; a clip asked for between two slices is not lost.
+    const slices = (sliceMs, asked) => {
+      const { models, one, loading, failed, load } = page(), clips = one.asset.clips.length
+      let frames = 0, idle = 0
+      while (idle < 3 && frames < 20_000) {
+        const had = one.asset
+        if (asked && frames === 5) askClip(one.asks, one.asset, 'wave')
+        assert.equal(borrow.stepLoans({ models, player: one.id, donorSlugs: slugs, loading, failed, load, sliceMs }), null)
+        assert.ok(one.asset.clips.length <= had.clips.length + 1, 'one clip a frame at the most')
+        idle = one.asset === had && !one.loan && !one.borrowKeys.length ? idle + 1 : 0
+        frames++
+      }
+      return { asset: one.asset, frames, clips }
+    }
+    const whole = slices(undefined), thin = slices(0), asked = slices(0, true)
+    assert.ok(whole.asset.clips.length > whole.clips + 5 && thin.frames > whole.frames * 10, `${thin.asset.clips.length - thin.clips} clips in ${thin.frames} slices (whole: ${whole.frames} frames)`)
+    assert.deepEqual(thin.asset.clipAliases, whole.asset.clipAliases)
+    assert.deepEqual(thin.asset.clips.map((c) => [c.name, c.channels.length, c.channels[0].values.at(-1)]), whole.asset.clips.map((c) => [c.name, c.channels.length, c.channels[0].values.at(-1)]))
+    assert.ok(asked.asset.clipNameLookup.has('wave'), 'the clip asked for between two slices is there')
+    assert.deepEqual(Object.keys(asked.asset.clipAliases).sort(), Object.keys(whole.asset.clipAliases).sort(), 'and so are all the slots')
+    ok(`#2590 ${whole.asset.clips.length - whole.clips} clips are lent in ${thin.frames} slices as they are whole`)
+  }
 })
 
 if (failed.length) {

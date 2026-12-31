@@ -11,6 +11,25 @@ export function wantsFarDetail(band: number, phone: boolean, fine: boolean, visi
   return d * (phone ? Math.max(1.2, pixels) : pixels) < faceFocal * 10
 }
 
+/**
+ * How far out (cells) the detail in view goes when it is more than the far model may hold: the nearest tiles first.
+ * `away` and `faces` are the tiles in view that ask for detail, `n` of them: how far off, and how many faces their detail is.
+ * Infinity when all of it fits in `room`. Taken as it came, a skyline's small far tiles filled the budget before the big near
+ * one was asked for, and the tallest tower in the city was left to 1.6 m cells, or was not, by the order the files came in.
+ */
+export function detailWithin(away: Float64Array, faces: Float64Array, n: number, room: number): number {
+  let sum = 0
+  for (let i = 0; i < n; i++) sum += faces[i]
+  if (sum <= room) return Infinity
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => away[a] - away[b])
+  sum = 0
+  for (const i of order) {
+    sum += faces[i]
+    if (sum > room) return away[i]
+  }
+  return Infinity
+}
+
 /** While driving, a detail band starts at most one new object per this many ms (#1620). */
 export const DRIVE_DETAIL_GAP = 90_000
 /** A heading more than ~120° from the one its current object was chosen for is a reversal (cosine). */

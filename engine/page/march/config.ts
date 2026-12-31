@@ -1,5 +1,8 @@
 // The march's address knobs, uniform layouts and pass flags, shared with its callers (#1603: split from march.ts).
 import type { Moon } from './types.ts'
+import { SPAN_F32 } from './span.ts'
+import { SPAN_LIT_F32 } from './span-light.ts'
+import { SHADE_CLASS_OFF, SHADE_TILE_LISTS_OFF, tileListsAsked } from '../march-shade/tile-lists.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -39,6 +42,30 @@ export const autotileQuery = new URLSearchParams(globalThis.location?.search ?? 
 /** Diagnostic override: `?split_refl=0` falls back to inline reflections in `march-shade.ts`. */
 export const SPLIT_REFL_ASKED = new URLSearchParams(globalThis.location?.search ?? '').get('split_refl') !== '0'
 
+/**
+ * `cs_refl_classify` writes the half-res G-buffer (#2646). Diagnostic override: `?cs_surface_gbuf=0` or
+ * `?legacy_half_gbuf=1` draws it in the `march-half-gbuf` render pass instead.
+ */
+export const csSurfaceGbufAsked = (search: string): boolean => {
+  const q = new URLSearchParams(search)
+  return q.get('cs_surface_gbuf') !== '0' && q.get('legacy_half_gbuf') !== '1'
+}
+export const CS_SURFACE_GBUF_ON = csSurfaceGbufAsked(globalThis.location?.search ?? '')
+
+/** The `engine.off` name (`march.ablate`) that draws the half-res G-buffer in its render pass, for a paired A/B. */
+export const CS_SURFACE_GBUF_OFF = 'csSurfaceGbuf'
+
+/**
+ * `cs_refl_classify` emits 16x16 disjoint shade-class tile lists and `drawIndirect` args (#2646, slice S5).
+ * Diagnostic override: `?tile_lists=0` or `tileListsOff` in `engine.off` disables emission for a paired A/B.
+ * `classShade` in `engine.off` falls back to full-screen monolith `draw(3)` while keeping tile-list emission active (slice S7b).
+ */
+export { SHADE_CLASS_OFF, SHADE_TILE_LISTS_OFF as TILE_LISTS_OFF, tileListsAsked }
+export const TILE_LISTS_ON = tileListsAsked(globalThis.location?.search ?? '')
+
+/** Byte size of `ReflParams` uniform buffer (`dims`, `state`, `prevDims`, `tileInfo`: 4 x vec4 = 64 bytes). */
+export const REFL_PARAMS_BYTES = 64
+
 /** How bright a lit window's pane is, for the march's windows and the far model's (see PANE_LIGHT in the shader). */
 export const PANE_LIGHT = 1.25
 
@@ -51,11 +78,16 @@ export const NEON_LIGHTS = 2
 /** Float32 index of `Globals.lightSun`, after the view and both level arrays. */
 export const GLOBALS_LIGHT_SUN_F32 = 36 + MAX_LEVELS * 32
 
-/** Float32 index of `Globals.skyGain` (`vec4f`: visibleSkyGain, reflectedSkyGain, skyShGain, hazeGain, #1042). */
+/** Float32 index of `Globals.skyGain` (`vec4f`: visibleSkyGain, reflectedSkyGain, cityGlow, hazeGain, #1042). */
 export const GLOBALS_SKY_GAIN_F32 = GLOBALS_LIGHT_SUN_F32 + 184 + NEON_LIGHTS * 20
 
+/** Float32 index of `Globals.span`: the roadway of a bridge told by its shapes (span.ts, #2325). */
+export const GLOBALS_SPAN_F32 = GLOBALS_SKY_GAIN_F32 + 4
+/** Float32 index of `Globals.spanLit`: how that bridge is lit by night (span-light.ts). */
+export const GLOBALS_SPAN_LIT_F32 = GLOBALS_SPAN_F32 + SPAN_F32
+
 /** Byte size of the shared `Globals` uniform buffer across every pass that binds `march.globals`. */
-export const GLOBALS_BYTES = (GLOBALS_SKY_GAIN_F32 + 4) * 4
+export const GLOBALS_BYTES = (GLOBALS_SPAN_LIT_F32 + SPAN_LIT_F32) * 4
 
 /** Float32 index of `ShadeExtra.skyExposures` (`vec4f`: visible, reflected, diffuse SH, aerial perspective, #1042). */
 export const SHADE_EXTRA_SKY_EXPOSURES_F32 = 104
@@ -129,6 +161,12 @@ export const FOG_THICK = 1 / 2400, FOG_TOP = 1400
 export const PANES_FORMAT: GPUTextureFormat = 'rgba16float'
 
 export const VELOCITY_FORMAT: GPUTextureFormat = 'rg16float'
+
+/** Half-res G-buffer velocity format: core WebGPU storage-compatible & filterable float (`rg16float` needs `texture-formats-tier1`; `rg32float` is unfilterable for `gi.ts`, #2646 R1a). */
+export const HALF_VEL_FORMAT: GPUTextureFormat = 'rgba16float'
+
+/** Half-res reversed-Z depth as compute writes it: a core storage format holding the same f32 `depth32float` does (#2646). */
+export const HALF_DEPTH_FLOAT_FORMAT: GPUTextureFormat = 'r32float'
 
 export const VIS_NORMAL_FORMAT: GPUTextureFormat = 'rgba16float'
 

@@ -1,6 +1,6 @@
 # Vox Sign
 
-The kit's narrow lettering face: the Vox Sign glyph set (`../../src/core/fonts/sign.js`,
+The kit's narrow lettering face: the Vox Sign glyph set (`../../src/core/fonts/sign.ts`,
 registered as "Vox Sign 2") laid flat as a web font. Capitals 7 cells tall, used where a column
 is too narrow for Vox Block. Ten cells to the em, so one cell is 2 px at 20 px and one voxel at
 40 px. The stylesheet carries this face inlined as a data URI.

@@ -399,7 +399,8 @@ test('entry.ts arrive() fallback to runMapDive when map cannot load fires ready/
       boards: null,
       first: {
         get engaged() { return engaged },
-        engage() { engaged = true },
+        // (Whoever is told reads the state to know they came down from the map: the console then stays folded, #2504.)
+        engage() { engaged = true; assert.equal(entry.state, 'in', 'the arrival is over before the player engages') },
         back() { engaged = false },
       },
       input: { always() {}, push: () => () => {}, held: () => false },
@@ -468,7 +469,8 @@ for (const lateBoot of [false, true]) test(lateBoot
       boards: null,
       first: {
         get engaged() { return engaged },
-        engage() { engaged = true },
+        // (Whoever is told reads the state to know they came down from the map: the console then stays folded, #2504.)
+        engage() { engaged = true; assert.equal(entry.state, 'in', 'the arrival is over before the player engages') },
         back() { engaged = false },
       },
       input: { always() {}, push: () => () => {}, held: () => false },
@@ -559,7 +561,8 @@ test('entry.ts arrive() waits for underfoot fine tile before caching footing so 
       boards: null,
       first: {
         get engaged() { return engaged },
-        engage() { engaged = true },
+        // (Whoever is told reads the state to know they came down from the map: the console then stays folded, #2504.)
+        engage() { engaged = true; assert.equal(entry.state, 'in', 'the arrival is over before the player engages') },
         back() { engaged = false },
       },
       input: { always() {}, push: () => () => {}, held: () => false },

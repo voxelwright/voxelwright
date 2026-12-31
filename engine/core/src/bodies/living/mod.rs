@@ -1,23 +1,26 @@
 //! Living things (#245, #1497): bodies kept alive and driven each step by typed archetypes (`Vehicle`, `Walker`,
-//! `Flyer`, `WallClinger`) replacing the monolithic 67-field `Live` struct.
+//! `Flyer`, `Boat`, `WallClinger`) replacing the monolithic 67-field `Live` struct.
 //!
 //! - `vehicle.rs`: Rung-2 wheel-spin vehicle dynamics (per-wheel `omega` + inertia, slip ratio/angle,
 //!   combined-slip Brush/Pacejka tyre curves, load-sensitive `mu(Fz)`, drivetrain/differential/LSD,
 //!   ABS/TC assists, suspension/ARB, road plane, burnout/launch/boost, crash damage, and pilot).
 //! - `walker.rs`: Bipedal figures, walkers, frogs, counter-strafe leg braking, wall climb, and `WallClinger`
 //!   gravity-reorienting frames.
-//! - `flyer.rs`: Hovercraft, brooms, helicopters, boats, and shared upright/banking attitude control.
+//! - `boat.rs`: Motor boats that float, plane, carve and beach (#2542).
+//! - `flyer.rs`: Hovercraft, brooms, helicopters, and shared upright/banking attitude control.
 //! - `surface.rs`: Surface friction classes (asphalt, curb, offroad, water), surveyed road markings,
 //!   speed-dependent rain/hydroplaning, and foot ray casts.
 use super::*;
 
+pub mod boat;
+pub(in crate::bodies) mod decks;
 pub mod flyer;
 pub mod surface;
 pub mod vehicle;
 pub mod walker;
 
 pub use flyer::FlyerState;
-pub(in crate::bodies) use surface::ray;
+pub(in crate::bodies) use surface::{ray, ray_unpredicted};
 pub use surface::SurfaceClass;
 pub use vehicle::{VehicleState, panel_local_box};
 pub(crate) use vehicle::Rub;
@@ -44,6 +47,9 @@ const STOP: f32 = 0.05;
 const GRIPS: usize = 4;
 /// Maximum feet a living motor may hold (matches `Live::set`'s `.take(16)`), used for stack-allocated wheel scratch.
 pub(super) const MAX_FEET: usize = 16;
+/// How long a ghost goes through the car its person got out of, apart from it or not: two seconds. Over a line's delay
+/// the world has the car behind where its driver stepped out of it, still coming at them (#2447).
+pub(in crate::bodies) const THROUGH_STEPS: u64 = 240;
 /// Paved-road rolling resistance coefficient (N/N, Chalmers: 0.01 -> ~0.98 cells/s^2 on level ground).
 const ROLL_RESIST: f32 = 0.01;
 /// Quadratic aerodynamic drag factor `0.5 * rho * A * cd / m` (1/cells; ~1.93 cells/s^2 at 100 km/h, Chalmers).
@@ -97,13 +103,16 @@ pub struct Foot {
     pub rise: f32,
     pub surf: f32,
     pub(super) surf_cell: [i32; 3],
-    pub(super) asphalt: bool,
+    /// What the surface under it is laid with, where that may be smoother than its cells (`bay::road::profile_on`).
+    pub(super) laid: Option<Kind>,
     pub(super) rubble: bool,
     pub(super) sheltered: Option<bool>,
     pub(super) relief: f32,
     pub(super) surf_gen: u64,
     pub(super) surf_base: f32,
     pub(super) surf_class: SurfaceClass,
+    /// What is under a figure's foot that is no ground (decks.rs): found anew for each step. After it, what it stands on.
+    pub(super) deck: Option<decks::Deck>,
 }
 
 /// Explicit typed archetype of a living body (#1497): separates vehicle, walker, flyer, and wall-clinger state.
@@ -112,8 +121,10 @@ pub enum Archetype {
     Vehicle(Box<VehicleState>),
     /// Grounded walker or hopper (people, bipedal figures, frogs), with optional flight capability.
     Walker(WalkerState),
-    /// Pure flyer / hovercraft / boat / broom / helicopter.
+    /// Pure flyer / hovercraft / broom / helicopter.
     Flyer(FlyerState),
+    /// Motor boat, by `Bodies::set_boat` alone.
+    Boat(boat::BoatState),
     /// Gravity-reorienting walker with a custom down frame and optional wall-clinging.
     WallClinger(WallClingerState),
 }
@@ -127,6 +138,74 @@ struct Told {
     /// The share of its weight its front axle carries: its springs are made for that. `None`: every wheel's is made for
     /// the same weight.
     share: Option<f32>,
+}
+
+/// Whether what moves touches a living thing (#2447, `rules/harm.ts`): it stands on the world and meets its walls either way.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Spared {
+    /// It meets everything, as all things do.
+    #[default]
+    No,
+    /// No other body meets it, and no shot, blast, blade or fire reaches it. (A ghost: only what rolls passes through it.)
+    Yes,
+    /// Hurt like anything, and met by all but what it stands in (`Live::within`): two cars let go of while one is inside
+    /// the other would be thrown apart. Clear of the last of those, it is `No`.
+    Leaving,
+}
+
+/// Solver steps for which a blast told of by the page and the same blast in the world are known for one (`Felt`): 3 s.
+const ONE_BLAST: u64 = 360;
+
+/// A blast that pushed a living thing (#2590). A street car is made into a body because of a blast, and told of it (`Bodies::blasted`);
+/// the blast itself may come before that or after, and only the first of the two is to reach it.
+#[derive(Clone, Copy, Default)]
+struct Felt {
+    at: [i32; 3],
+    radius: i32,
+    /// Whether it was told of this one, or stood by when it went off.
+    told: bool,
+    until: u64,
+}
+
+impl Felt {
+    /// Whether this blast has come already, by the way named (`told`). It counts for once: a second one at the same place is another.
+    fn came(&mut self, at: [i32; 3], radius: i32, told: bool, now: u64) -> bool {
+        let same = now < self.until && self.told == told && self.at == at && self.radius == radius;
+        if same {
+            *self = Felt::default();
+        }
+        same
+    }
+}
+
+/// Pushes one living thing away from a blast, and marks it hurt where it stands close enough. False where the blast does not reach it.
+fn blow_away(b: &mut Body, centre: V, r: f32) -> bool {
+    let away = sub(b.pos, centre);
+    let far = dot(away, away).sqrt();
+    if b.live.as_ref().is_none_or(|live| live.ghost) || b.spared() || far > r * 3.0 + b.radius {
+        return false;
+    }
+    b.rouse();
+    let push = if b.live.as_ref().is_some_and(|live| live.rides() && live.told.is_some()) {
+        // A car that was told its weight goes by it and by the side it turns to the blast (#2590: told by its count of cells, a
+        // rocket 2 m from one moved it 10 cm, a van of 3 t as far as a car).
+        let l = back(b.rot, unit(away));
+        let [x, y, z] = b.size.map(|s| s as f32);
+        let side = l[0].abs() * y * z + l[1].abs() * x * z + l[2].abs() * x * y;
+        (BLAST_ON_CARS * r * r / (far + r) * side * b.inv_mass).min(160.0)
+    } else {
+        (30.0 * r * r / (far + r) / (b.count as f32).cbrt()).min(160.0)
+    };
+    b.vel = add(b.vel, scale(add(unit(away), [0.0, 0.35, 0.0]), push));
+    b.spin = add(b.spin, scale(unit(cross([0.0, 1.0, 0.0], away)), (push * 0.05).min(4.0)));
+    if let Some(live) = &mut b.live {
+        live.impact_cool = live.impact_cool.max(0.5);
+        if far < r + b.radius * 0.5 {
+            live.hurt = true;
+            live.blast = unit(sub(centre, b.pos));
+        }
+    }
+    true
 }
 
 /// Living body controller: shared motor/input/solver-bridge core + explicit typed `archetype`.
@@ -159,8 +238,16 @@ pub struct Live {
     pub figure: bool,
     pub carved: bool,
     pub ghost: bool,
+    /// The one body this ghost goes through: the car its person has just got out of (`let_through`). 0: none.
+    pub(in crate::bodies) through: u32,
+    /// The solver's step until which it goes through that body even where the two are apart (`THROUGH_STEPS`).
+    pub(in crate::bodies) through_until: u64,
     pub(in crate::bodies) quiet: f32,
     pub(in crate::bodies) hurt: bool,
+    /// Which way the blast that hurt it stood from its middle, one cell long, in the world's axes; zero when none has (#2590).
+    pub(in crate::bodies) blast: V,
+    /// The last blast that pushed it, so that none reaches it twice (`blasted`).
+    felt: Felt,
     pub(in crate::bodies) was: V,
     pub jolt: f32,
     pub(in crate::bodies) impact_cool: f32,
@@ -171,13 +258,21 @@ pub struct Live {
     /// in the same step propagate the chain without one overwriting the other.
     chain: [(u64, u32); 2],
     pub brush: f32,
+    /// How far under where a wall pushes this vehicle (`meet_whole`) it came to it first, this step (cells),
+    /// paired with the exact push height `came_push_y` used so `struck_at` only un-shifts raised contacts.
+    pub(in crate::bodies) came_low: f32,
+    pub(in crate::bodies) came_push_y: f32,
     pub(in crate::bodies) hull: Option<Box<super::hull::Hull>>,
     pub(in crate::bodies) given: V,
     pub keep: bool,
+    /// Whether other bodies, shots and blasts pass it by (`spare`), and whether it stood in one of them this step.
+    pub(in crate::bodies) spared: Spared,
+    /// The bodies it stood in when it was let go of, for as long as it stands in them (`Spared::Leaving`).
+    pub(in crate::bodies) within: Vec<u32>,
     pub wrecked: bool,
     /// What it was last told of its mass. It outlives what kind of thing its motor makes of it, as its weight does.
     told: Option<Told>,
-    /// Typed per-archetype state (`Vehicle`, `Walker`, `Flyer`, `WallClinger`).
+    /// Typed per-archetype state (`Vehicle`, `Walker`, `Flyer`, `Boat`, `WallClinger`).
     pub archetype: Archetype,
 }
 
@@ -188,6 +283,7 @@ impl Live {
         self.chain = Default::default();
         if let Some(veh) = self.vehicle_mut() {
             veh.rub = Rub::default();
+            veh.impact_slip_loss = 0.0;
         }
     }
 
@@ -233,17 +329,25 @@ impl Live {
             figure: false,
             carved: false,
             ghost: false,
+            through: 0,
+            through_until: 0,
             quiet: 0.0,
             hurt: false,
+            blast: [0.0; 3],
+            felt: Felt::default(),
             was: [0.0; 3],
             jolt: 0.0,
             impact_cool: 0.0,
             blows: [Blow::default(); 4],
             chain: [(0, 0); 2],
             brush: 0.0,
+            came_low: 0.0,
+            came_push_y: super::vehicle::WALL_PUSHES,
             hull: None,
             given: [0.0; 3],
             keep: false,
+            spared: Spared::No,
+            within: Vec::new(),
             wrecked: false,
             told: None,
             archetype: Archetype::Walker(WalkerState::default()),
@@ -296,6 +400,7 @@ impl Live {
             Archetype::Walker(wk) => wk.flight.as_ref(),
             Archetype::WallClinger(wc) => wc.walker.flight.as_ref(),
             Archetype::Vehicle(v) => v.flight.as_ref(),
+            Archetype::Boat(_) => None,
         }
     }
 
@@ -307,6 +412,16 @@ impl Live {
             Archetype::Walker(wk) => wk.flight.as_mut(),
             Archetype::WallClinger(wc) => wc.walker.flight.as_mut(),
             Archetype::Vehicle(v) => v.flight.as_mut(),
+            Archetype::Boat(_) => None,
+        }
+    }
+
+    /// Borrows boat state if this living body is an `Archetype::Boat`.
+    #[inline]
+    pub fn boat(&self) -> Option<&boat::BoatState> {
+        match &self.archetype {
+            Archetype::Boat(boat) => Some(boat),
+            _ => None,
         }
     }
 
@@ -417,7 +532,7 @@ impl Live {
     /// The motor's numbers, as a page or a world process gives them: front, grip, power, top, steer, hover, lift,
     /// upright, turns, jump, tough, then for each foot x, y, z, reach, steers, drives, plus optional trailing
     /// explicit handling traits `(sport, heavy)` in `0..1` (#307 box 19).
-    /// Classifies `self.archetype` into `Vehicle`, `Walker`, `Flyer`, or `WallClinger` (#1497).
+    /// Classifies `self.archetype` into `Vehicle`, `Walker`, `Flyer`, or `WallClinger` (#1497). A `Boat` stays one.
     pub fn set(&mut self, n: &[f32]) -> bool {
         if n.len() < 11 || n.iter().any(|v| !v.is_finite()) {
             return false;
@@ -454,13 +569,14 @@ impl Live {
                 rise: 0.0,
                 surf: 1.0,
                 surf_cell: [i32::MIN; 3],
-                asphalt: false,
+                laid: None,
                 rubble: false,
                 sheltered: None,
                 relief: 0.0,
                 surf_gen: u64::MAX,
                 surf_base: 1.0,
                 surf_class: SurfaceClass::Asphalt,
+                deck: None,
             })
             .collect();
         let (sport, heavy) = if rem == 2 {
@@ -482,6 +598,12 @@ impl Live {
             && (wc.frame.is_some() || wc.base.is_some() || wc.cling)
         {
             wc.walker.flight = FlyerState::retune_opt(wc.walker.flight, hover, lift);
+            return true;
+        }
+
+        // A boat stays one (`set_boat`), and has no feet.
+        if self.boat().is_some() {
+            self.feet.clear();
             return true;
         }
 
@@ -557,6 +679,12 @@ impl Live {
         matches!(self.archetype, Archetype::Vehicle(_))
     }
 
+    /// What goes up over the top of a step or a slope it meets low down: a wheel over a riser, a boat's bow up a beach.
+    #[inline]
+    pub(in crate::bodies) fn climbs_steps(&self) -> bool {
+        self.rides() || self.boat().is_some()
+    }
+
     /// Which of its own ways is across it, if it drives: `FRONTS` is along x or along z.
     pub(in crate::bodies) fn across(&self) -> Option<usize> {
         self.rides().then_some(if self.front < 2 { 2 } else { 0 })
@@ -586,6 +714,13 @@ impl Live {
                 (add(b.pos, turn(b.rot, sub(f.at, b.com))), down, reach)
             })
             .collect()
+    }
+
+    /// Whether a foot of its stands on the ground, and which bodies its feet stand on in its place (decks.rs). A car that is
+    /// only drawn is neither: whoever stands on one does not sleep, for it may drive off or be told of no more.
+    pub(in crate::bodies) fn stands_on(&self) -> (bool, impl Iterator<Item = u32> + '_) {
+        let decks = self.feet.iter().filter_map(|f| f.deck);
+        (self.on as usize > decks.clone().count(), decks.map(|d| d.id).filter(|&id| id != 0))
     }
 
     /// Whether it needs nothing under it: it flies and is in the air, or it feels none of the world's pull (`fall`).
@@ -618,6 +753,7 @@ impl Live {
             Archetype::Vehicle(veh) => vehicle::step_vehicle(self, veh, b, ground, o, rain_intensity, h),
             Archetype::Walker(wk) => walker::step_walker(self, wk, b, ground, o, rain_intensity, h),
             Archetype::Flyer(fl) => flyer::step_flyer(self, fl, b, ground, o, h),
+            Archetype::Boat(_) => boat::step_boat(self, b, h),
             Archetype::WallClinger(wc) => walker::step_wall_clinger(self, wc, b, ground, o, rain_intensity, h),
         }
         self.archetype = arch;
@@ -827,6 +963,11 @@ fn fit_told(b: &mut Body, spec: super::ballast::MassSpec) -> bool {
     true
 }
 
+/// What a blast that empties a ball `r` cells round gives a car's side `far` cells off, times `r * r / (far + r)`: kg
+/// cells/s to a square cell. A rocket (12 cells) 2 m from a car's door gives it some 600 N s to the square metre, about
+/// what 4 kg of explosive does at 3 m, and a car of 1.5 t 2.5 m/s.
+const BLAST_ON_CARS: f32 = 17.0;
+
 impl Bodies {
     /// Every living thing that is awake is moved by its motor.
     pub(in crate::bodies) fn motors(&mut self, h: f32) {
@@ -865,7 +1006,13 @@ impl Bodies {
                 ([at[0], at[2]], [b.vel[0], b.vel[2]])
             });
         }
+        if live.figure && !live.ghost {
+            self.find_decks(i, &mut live);
+        }
         live.step(&mut self.list[i], &mut self.ground, self.origin, self.rain_intensity, h);
+        if live.figure && !live.ghost && live.upright > 0.0 && !self.drawn.is_empty() {
+            self.keep_out(i, &live);
+        }
         live.was = self.list[i].vel;
         self.list[i].live = Some(live);
     }
@@ -892,25 +1039,14 @@ impl Bodies {
         self.stir(lo, hi);
     }
 
-    /// A blast's push on the living things near it.
+    /// A blast's push on the living things near it. One that was told of this blast already (`blasted`) is let be.
     pub(in crate::bodies) fn shove(&mut self, at: [i32; 3], radius: i32) {
-        let centre = self.origin.corner(at);
+        let (centre, now) = (self.origin.corner(at), self.solver_step);
         let r = radius as f32;
         for b in &mut self.list {
-            let away = sub(b.pos, centre);
-            let far = dot(away, away).sqrt();
-            if b.live.as_ref().is_none_or(|live| live.ghost) || far > r * 3.0 + b.radius {
-                continue;
-            }
-            b.rouse();
-            let push = (30.0 * r * r / (far + r) / (b.count as f32).cbrt()).min(160.0);
-            b.vel = add(b.vel, scale(add(unit(away), [0.0, 0.35, 0.0]), push));
-            b.spin = add(b.spin, scale(unit(cross([0.0, 1.0, 0.0], away)), (push * 0.05).min(4.0)));
-            if let Some(live) = &mut b.live {
-                live.impact_cool = live.impact_cool.max(0.5);
-                if far < r + b.radius * 0.5 {
-                    live.hurt = true;
-                }
+            let told = b.live.as_mut().is_some_and(|live| live.felt.came(at, radius, true, now));
+            if !told && blow_away(b, centre, r) {
+                b.live.as_mut().unwrap().felt = Felt { at, radius, told: false, until: now + ONE_BLAST };
             }
         }
         if !self.joints.cables().is_empty() {
@@ -935,7 +1071,7 @@ impl Bodies {
     }
 
     /// Spawns a living body of cells with its low corner at `low`. A streetcar is 143 cells long (#1861); its whole
-    /// box still holds no more cells than a cube 96 on a side. `engine/world.mjs` `grid` keeps the same limit.
+    /// box still holds no more cells than a cube 96 on a side. `engine/world.ts` `grid` keeps the same limit.
     pub fn spawn(&mut self, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3], take: bool) -> u32 {
         self.spawned = 0;
         if cells.len() != size[0] * size[1] * size[2] || cells.iter().all(|&k| k == 0) || size.iter().any(|&s| s > 160) || cells.len() > 96 * 96 * 96 {
@@ -1138,6 +1274,7 @@ impl Bodies {
                 veh.detached_panels = veh.carved_panels;
                 veh.panel_health = [1.0; 6];
                 veh.elec_stall = 0.0;
+                veh.flood = 0.0;
                 std::mem::replace(&mut veh.detached_panel_cells, std::array::from_fn(|_| Vec::new()))
             };
             let restored = panels_back(&mut b.cells, b.size, &saved_panels);
@@ -1514,6 +1651,37 @@ impl Bodies {
         true
     }
 
+    /// Lets other bodies, shots and blasts pass a living thing by, or not any more (`Spared`).
+    pub fn spare(&mut self, id: u32, how: Spared) -> bool {
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
+        // (One that nothing passes has nothing to come clear of.)
+        let was = self.list[at].spares();
+        if how == Spared::Leaving && was != Spared::Yes {
+            return true;
+        }
+        let within = if how == Spared::Leaving { self.list.iter().filter(|b| b.id != id && self.list[at].passes(b) && self.list[at].amid(b)).map(|b| b.id).collect() } else { Vec::new() };
+        let live = self.list[at].live.as_mut().unwrap();
+        live.spared = if how == Spared::Leaving && within.is_empty() { Spared::No } else { how };
+        live.within = within;
+        true
+    }
+
+    /// Whoever was let go of inside another body (`Spared::Leaving`) meets it again once it is clear of it, asleep or awake.
+    pub(in crate::bodies) fn come_clear(&mut self) {
+        for at in 0..self.list.len() {
+            if self.list[at].spares() != Spared::Leaving {
+                continue;
+            }
+            let mut within = std::mem::take(&mut self.list[at].live.as_mut().unwrap().within);
+            within.retain(|&id| self.list.iter().any(|b| b.id == id && self.list[at].amid(b)));
+            let live = self.list[at].live.as_mut().unwrap();
+            if within.is_empty() {
+                live.spared = Spared::No;
+            }
+            live.within = within;
+        }
+    }
+
     /// Punctures wheel `wheel_idx` (`0..4`, foot index) on rolling vehicle `id`, waking the body so pressure bleeds out (#2168).
     pub fn puncture_tire(&mut self, id: u32, wheel_idx: usize) -> bool {
         let Some(b) = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else {
@@ -1817,12 +1985,15 @@ impl Bodies {
         let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
         self.broadphase_stale = true;
         if self.list[at].ghostly() {
+            // (Out of the car they left before this: they meet it where they are put now.)
+            self.clear_of(at);
             let b = &mut self.list[at];
             let from = b.aabb();
             (b.pos, b.rot) = (pos, rot.map(|v| v / long));
             let rot = b.rot;
             b.turned = b.points.iter().map(|&p| turn(rot, p)).collect();
             b.lie_as_a_ghost();
+            self.clear_of(at);
             self.moved(at, from);
             return true;
         }
@@ -1910,6 +2081,35 @@ impl Bodies {
         self.spawned
     }
 
+    /// Lets a ghost through one body, the car its person has just got out of (#2447): it stood in the car's side and
+    /// shoved a parked one 40 cm. For `THROUGH_STEPS`, and after that for as long as the two overlap. Everything else
+    /// meets the ghost all the while. False when there is no such ghost or body.
+    pub fn let_through(&mut self, ghost: u32, body: u32) -> bool {
+        let until = self.solver_step + THROUGH_STEPS;
+        let Some(at) = self.list.iter().position(|b| b.id == ghost && b.ghostly()) else { return false };
+        if let Some(live) = &mut self.list[at].live {
+            (live.through, live.through_until) = (body, until);
+        }
+        !self.clear_of(at)
+    }
+
+    /// Whether the ghost at `at` goes through nothing. It meets the body it was let through again once its time is over
+    /// and it is out of that body's box.
+    pub(in crate::bodies) fn clear_of(&mut self, at: usize) -> bool {
+        let (id, until) = self.list[at].live.as_ref().map_or((0, 0), |live| (live.through, live.through_until));
+        if id == 0 {
+            return true;
+        }
+        let early = self.solver_step < until;
+        if self.list.iter().any(|b| b.id == id && (early || self.list[at].in_the_box_of(b))) {
+            return false;
+        }
+        if let Some(live) = &mut self.list[at].live {
+            live.through = 0;
+        }
+        true
+    }
+
     /// A push on a living thing: so much speed added to it at once (cells a second).
     pub fn kick(&mut self, id: u32, speed: V) -> bool {
         let Some(b) = self.living(id) else { return false };
@@ -1920,7 +2120,8 @@ impl Bodies {
         b.vel = add(b.vel, speed.map(|v| v.clamp(-2000.0, 2000.0)));
         if let Some(live) = &mut b.live {
             let speed_sq = dot(speed, speed);
-            if speed_sq >= 225.0 {
+            let horiz_sq = speed[0] * speed[0] + speed[2] * speed[2];
+            if horiz_sq >= 225.0 || (speed[1] < 0.0 && speed_sq >= 225.0) {
                 if let Some(wk) = live.walker_mut() {
                     wk.reel = 0.35;
                 }
@@ -1929,6 +2130,19 @@ impl Bodies {
                 live.impact_cool = live.impact_cool.max(0.35);
             }
         }
+        true
+    }
+
+    /// Tells one living thing of a blast it was not alive for: a car of the street, made into a body because of that blast. It
+    /// is pushed and hurt by the rule that pushes and hurts what lives already (`shove`), from where it stands now, and once:
+    /// the page may have the body made before the blast itself gets here. Returns whether the blast reached it.
+    pub fn blasted(&mut self, id: u32, at: [i32; 3], radius: i32) -> bool {
+        let (centre, now) = (self.origin.corner(at), self.solver_step);
+        let Some(b) = self.living(id) else { return false };
+        if radius <= 0 || b.live.as_mut().unwrap().felt.came(at, radius, false, now) || !blow_away(b, centre, radius as f32) {
+            return false;
+        }
+        b.live.as_mut().unwrap().felt = Felt { at, radius, told: true, until: now + ONE_BLAST };
         true
     }
 
@@ -1999,7 +2213,7 @@ impl Bodies {
         let cur_walker = match &live.archetype {
             Archetype::Walker(wk) => *wk,
             Archetype::WallClinger(wc) => wc.walker,
-            Archetype::Vehicle(_) | Archetype::Flyer(_) => return false,
+            Archetype::Vehicle(_) | Archetype::Flyer(_) | Archetype::Boat(_) => return false,
         };
         if base.is_some() || cling {
             live.archetype = Archetype::WallClinger(WallClingerState {
@@ -2278,7 +2492,7 @@ impl Bodies {
                     Struck {
                         a: body.id,
                         b: if b == NONE { 0 } else { self.list[b].id },
-                        at: add(body.pos, touch.ra),
+                        at: self.struck_at(touch),
                         speed: told,
                         push,
                         kinds: [0, 0],
@@ -2293,7 +2507,7 @@ impl Bodies {
                 None
             };
             if flags & 24 == 0 && !road {
-                let on = add(self.list[a].pos, self.touches[hardest].ra);
+                let on = self.struck_at(&self.touches[hardest]);
                 for (side, (i, other)) in [(a, b), (b, a)].into_iter().enumerate() {
                     if i == NONE || !self.list[i].live.as_ref().is_some_and(|l| l.rides()) {
                         continue;
@@ -2318,9 +2532,54 @@ impl Bodies {
                 }
             }
             if push > 0.0 && flags & 24 == 0 {
-                for (idx, other) in [(a, b), (b, a)] {
+                for (side, (idx, other)) in [(a, b), (b, a)].into_iter().enumerate() {
                     if idx == NONE || (other != NONE && self.list[other].ghostly()) {
                         continue;
+                    }
+                    let body_rot = self.list[idx].rot;
+                    let mut loss = 0.0f32;
+                    let dv = took[side];
+                    // Gate post-impact lateral grip yield on meaningful off-center or heavy slams using the
+                    // angular velocity delta actually imparted by this contact pair (`delta_yaw`, not pre-existing
+                    // drift spin) so brushing trivial debris while drifting never loosens the tyres:
+                    // - Dynamic body/car hits: arm when `dv >= 12` or `delta_yaw >= 0.25` and off-center leverage
+                    //   (`yaw_lever >= 4.5` and `delta_yaw >= 0.25`) or heavy linear slam (`dv >= 110`).
+                    // - Static wall hits: require a heavy steep slam (`closing >= 78%` of approach speed and `dv >= 115`)
+                    //   so wall grazes and outer-fender corner glances never make tyres feel icy.
+                    let speed_before = self.list[idx]
+                        .live
+                        .as_ref()
+                        .map_or(0.0, |l| dot(l.was, l.was).sqrt());
+                    let wall_graze = other == NONE && (dv < 115.0 || closing_speed < speed_before * 0.78);
+                    if !road && !wall_graze {
+                        let body_up = turn(body_rot, [0.0, 1.0, 0.0]);
+                        let mut torque_vec = [0.0f32; 3];
+                        let mut total_j = 0.0f32;
+                        let sign = if idx == a { 1.0f32 } else { -1.0 };
+                        for t in &self.touches[start..end] {
+                            if t.pushed <= 0.0 {
+                                continue;
+                            }
+                            let r = if idx == a { t.ra } else { t.rb };
+                            let j_vec = scale(t.n, t.pushed * sign);
+                            torque_vec = add(torque_vec, cross(r, j_vec));
+                            total_j += t.pushed;
+                        }
+                        if total_j > 0.0 {
+                            let yaw_lever = dot(body_up, torque_vec).abs() / total_j;
+                            let delta_yaw = dot(self.list[idx].turn_resist(torque_vec), body_up).abs();
+                            if dv >= 12.0 || delta_yaw >= 0.25 {
+                                let contact_dv = dv + delta_yaw * yaw_lever;
+                                let imp_t = ((contact_dv - 18.0) / 35.0).clamp(0.0, 1.0);
+                                let off_t = if yaw_lever >= 4.5 && delta_yaw >= 0.25 {
+                                    ((yaw_lever - 3.5) / 10.0).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                let heavy_t = ((dv - 110.0) / 90.0).clamp(0.0, 1.0);
+                                loss = (imp_t * off_t.max(heavy_t * 0.65)).clamp(0.0, 1.0);
+                            }
+                        }
                     }
                     if let Some(live) = &mut self.list[idx].live {
                         let recovering_ground = other == NONE
@@ -2328,6 +2587,11 @@ impl Bodies {
                             && closing_speed < CRUSH_FROM;
                         if live.rides() && !recovering_ground {
                             live.impact_cool = live.impact_cool.max(0.45);
+                            if live.upright == 0.0 && loss > 0.0 {
+                                if let Some(veh) = live.vehicle_mut() {
+                                    veh.impact_slip_loss = (veh.impact_slip_loss + loss).min(1.0);
+                                }
+                            }
                         }
                     }
                 }
@@ -2628,6 +2892,15 @@ impl Bodies {
     }
 
     /// Tells the hardest meetings since the last call.
+    /// Where the first of a touch's two bodies was struck: for a vehicle at a wall the place that came first, its bumper, and
+    /// not the height the wall pushes it at. Dents and cracked glass go by it.
+    fn struck_at(&self, t: &super::Touch) -> V {
+        let body = &self.list[t.a];
+        let (low, push_y) = body.live.as_ref().map_or((0.0, super::vehicle::WALL_PUSHES), |l| (l.came_low, l.came_push_y));
+        let raised = t.b == NONE && low > 0.0 && (t.ra[1] - push_y).abs() < 1e-4;
+        add(body.pos, if raised { [t.ra[0], t.ra[1] - low, t.ra[2]] } else { t.ra })
+    }
+
     pub(in crate::bodies) fn tell_struck(&mut self) {
         let mut struck = std::mem::take(&mut self.struck);
         self.limit_strikes(&mut struck, |hit| hit);
@@ -2661,11 +2934,19 @@ impl Bodies {
 pub mod tests;
 
 #[cfg(test)]
+mod boat_tests;
+
+#[cfg(test)]
 mod handling_tests;
 
 #[cfg(test)]
 #[path = "../road_tests.rs"]
 mod road_tests;
+#[cfg(test)]
+mod house_tests;
 
 #[cfg(test)]
 mod rung2_tests;
+
+#[cfg(test)]
+mod spared_tests;

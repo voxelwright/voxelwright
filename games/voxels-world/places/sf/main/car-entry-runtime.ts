@@ -3,13 +3,22 @@
 // audio, and roof-safe exterior third-person camera placement.
 import { actions } from '../../../../../engine/page/actions.ts'
 import {
+  CAR_ENTRY_HANDOVER,
   createCarEntryController,
   rotateQuat,
   type CarEntryAbortReason,
+  type CarEntryAnchors,
   type CarEntryController,
+  type CarEntryPose,
   type CarEntryTarget,
+  type CarEntryTargetPose,
+  type CarSeat,
+  type CarWay,
 } from '../../../../../engine/page/car-entry.ts'
-import { clearWay, roomAfter, standsBy } from '../../../../../engine/page/eye.ts'
+import type { Act } from '../../../../../engine/page/act.ts'
+import { cabinOf, swingDoor, waysIn } from '../../../../../engine/page/car-doors.ts'
+import { carWayTold } from '../../../../../engine/page/car-told.ts'
+import { clearPast, clearWay, roomAfter, standsBy } from '../../../../../engine/page/eye.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import { powertrainOf, type Living, type Thing } from '../../../../../engine/page/living.ts'
 import { behindAt, type Me } from '../../../../../engine/page/person.ts'
@@ -41,6 +50,16 @@ const EXIT_BRAKING = 125
 /** How fast the eye comes in from the view before the sequence (a second): most of the way within a third of one. */
 const EYE_COMES_IN = 7
 
+/** How far off a wall along the pavement the eye stays while they are at the door (cells). What is drawn of a shop front, its
+ * frames, sills and awning, stands up to 7 out from the wall (shop-joinery.ts) and is no cell: from nearer the picture was
+ * the back of it. And the least it may be out from the door, however near the wall. */
+const FRONT_CLEAR = 8, FRONT_LEAST = 3
+/** Where that wall is looked for: so high over the pavement, so far on and back along the car, and so far out (cells). It is
+ * met at `FRONT_WIDE` of those places at the least: a lamp post or a tree is not a wall. */
+const FRONT_HIGH = [4, 12, 22], FRONT_ALONG = [-40, -32, -24, -16, -8, 0, 8, 16, 24], FRONT_FAR = 60, FRONT_WIDE = 3
+/** The view of the door from the car's tail: how far round to the side (radians) on the left and on the right, and at least. */
+const QUARTER_LEFT = 0.89, QUARTER_RIGHT = 0.4, QUARTER_LEAST = 0.12
+
 export interface CarEntryRuntimeDeps {
   readonly getMe: () => Me
   readonly getAlive: () => Living
@@ -63,12 +82,32 @@ export interface CarEntryRuntime {
   crashed(hit: () => void): void
   startForLiving(thing: Thing): boolean
   exitLiving(thing: Thing): boolean
+  /**
+   * Walks the player to a passenger's door and in (#2447): `seated` is called once they sit, and says whether the car has
+   * them. `dropped` is called instead if they turn back or the car goes. False when there is no such seat or no way to it,
+   * 'busy' when they are at something else, or down.
+   */
+  takeSeat(thing: Thing, seat: Exclude<CarSeat, 'driver'>, seated: NonNullable<CarWay['seated']>, dropped?: () => void): boolean | 'busy'
+  /** The world gave the seat they are on their way to in that car (its record's id) to somebody else: they stop. True when they were. */
+  lostSeat(ref: string): boolean
+  /** Gets a passenger out by their own door. `letGo` takes them off the car, in this same call, keeping the eye where it is. */
+  leaveSeat(thing: Thing, seat: Exclude<CarSeat, 'driver'>, letGo: () => void): boolean
+  /** The car as `car-seat-actor.ts` has somebody else get into it or out. */
+  targetOf(thing: Thing): CarEntryTarget
   /** What a driver who asked to get out does first (`LivingOptions.exitWaits`). */
   exitWaits(thing: Thing, now: boolean): 'brake' | 'coast' | false
   /** The game took that wish away (`LivingOptions.exitDropped`). */
   exitDropped(): void
   startForStreet(target: CarEntryTarget): boolean
+  /** The car door they are on their way through, for the others in a shared city (car-told.ts). */
+  readonly told: Act['c']
+  /** Where they will stand beside the car they are getting out of (cells), clear of it: told as their place, for in the sill the world's body of them would push the car. */
+  readonly landsAt: readonly [number, number, number] | null
   frame(dt: number): boolean
+  /** They drive already, and are still settling into the seat with the door on its way shut: how to draw them. */
+  readonly settling: CarEntryPose | null
+  /** That, a frame on. Called once in every frame that is not paused, at the wheel or not. */
+  settle(dt: number): void
   cancel(reason?: CarEntryAbortReason): boolean
   reset(): void
 }
@@ -76,7 +115,10 @@ export interface CarEntryRuntime {
 export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntime {
   const { getMe, getAlive, getStreetLife, input, pose, playerHealth, kind, clearWay: clearWayFast, groundUnder, onDoorOpenSound } = deps
   const stands = standsBy(kind, clearWayFast)
-  const ctrl = createCarEntryController({ solidAt: stands })
+  const ctrl = createCarEntryController({
+    solidAt: stands,
+    carAt: (x, y, z, radius) => getStreetLife()?.carAt(x, y, z, radius) ?? false,
+  })
 
   const clear = (at: readonly [number, number, number], lying = false): boolean => roomToStand(kind, at, lying)
   const bail = deps.bailout ? createCarBailout({
@@ -90,8 +132,12 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
 
   let modeLeave: (() => void) | null = null
   let cancelPressed = false
+  /** How long they have been on their way (seconds). */
+  let wayFor = 0
+  let hurryPressed = false
   let freshMovePress = false
   let jumpWas = false
+  let enterWas = false
   let escapeLeave: (() => void) | null = null
   let camRoom = 1
   let camFocusX = 0
@@ -106,6 +152,25 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   let eyeBefore: readonly [number, number, number] | null = null
   const eyeBy: [number, number, number] = [0, 0, 0]
 
+  /** The row of houses beside the door: the way out to it, from the door, how far the eye may go that way, and how much
+   * further out than that it still is from before. */
+  let front: { readonly from: readonly number[]; readonly out: readonly [number, number]; readonly most: number; over: number } | null = null
+
+  const findFront = (sample: CarEntryTargetPose, anchors: CarEntryAnchors): void => {
+    const from = sample.placeLocal(anchors.doorStandLocal)
+    if (front && Math.hypot(front.from[0] - from[0], front.from[2] - from[2]) < 3) return
+    const into = rotateQuat(sample.rot, anchors.inLocal), along = rotateQuat(sample.rot, anchors.frontLocal), flat = -Math.hypot(into[0], into[2]) || -1
+    const out: [number, number] = [into[0] / flat, into[2] / flat], way = [out[0] * FRONT_FAR, 0, out[1] * FRONT_FAR]
+    const met = FRONT_ALONG.map((on) => Math.min(...FRONT_HIGH.map((high) => {
+      const free = clearWay(stands, [from[0] + along[0] * on, from[1] + along[1] * on + high, from[2] + along[2] * on], way)
+      return free < 1 ? free * FRONT_FAR + 3 : Infinity
+    }))).sort((a, b) => a - b)
+    const most = Math.max(FRONT_LEAST, met[FRONT_WIDE - 1] - FRONT_CLEAR)
+    front = { from, out, most, over: Math.max(0, front ? front.over : (pose.x * M - from[0]) * out[0] + (pose.z * M - from[2]) * out[1] - most) || 0 }
+  }
+  /** How far out from the door a place is, towards the houses (cells). */
+  const outwards = (x: number, z: number): number => front ? (x - front.from[0]) * front.out[0] + (z - front.from[2]) * front.out[1] : 0
+
   const releaseMode = (): void => {
     modeLeave?.()
     modeLeave = null
@@ -113,6 +178,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     escapeLeave = null
     cancelPressed = false
     freshMovePress = false
+    hurryPressed = false
   }
 
   const drawnEye = (): [number, number, number] => [pose.x * M, pose.y * M, pose.z * M]
@@ -120,13 +186,17 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   /** `from`: the eye to come in from. With none it is cut to, as out of the player's own head, which would come out through the body. */
   const attachMode = (from: readonly [number, number, number] | null): void => {
     releaseMode()
+    wayFor = 0
     eyeBefore = from
     camRoom = 1
     hasCamFocus = false
+    front = null
     userPitched = false
     userOrbited = false
     chaseBlend = 0
     jumpWas = actions.held(input, 'jump')
+    // (Held since they set out, it is let go of before it is a second press.)
+    enterWas = true
     // A browser may release the pointer on Escape without ever sending the key.
     escapeLeave = input.onPointerEscape?.(() => { cancelPressed = true; return true }) ?? null
     modeLeave = input.push({
@@ -138,10 +208,10 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
           cancelPressed = true
           return true
         }
-        // Swallow duplicate Enter-Vehicle presses while already entering so nothing resets mid-sequence.
-        if (actions.matches('vehicle', code)) return true
+        // The enter key again is somebody in a hurry: it never starts anything over.
+        if (actions.matches('vehicle', code)) { if (!e?.repeat) hurryPressed = true; return true }
         if (!e?.repeat && (
-          actions.matches('moveForward', code) ||
+          // (Forward is no turning back: they mean to drive off.)
           actions.matches('moveBack', code) ||
           actions.matches('moveLeft', code) ||
           actions.matches('moveRight', code)
@@ -164,7 +234,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
         front: thing.motor.front,
         seats: thing.seats,
         door: alive.driverDoor?.(thing) ?? getStreetLife()?.entryTargetForThing?.(thing)?.spec.door,
-        ...(thing.cabin ? { cabin: thing.cabin } : {}),
+        ...waysIn(thing.modelId ?? thing.husk?.id, thing.size, cabinOf(thing)),
         kind: thing.controls === 'drive' && pt === 'scooter' ? 'scooter' : 'car',
       },
       powertrain: pt,
@@ -189,13 +259,11 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
         }
       },
       hasOccupant() { return false },
-      setDoorAngle(rad) {
-        thing.doorFL = rad > 0.001 ? rad : 0
-      },
+      setDoorAngle(rad, door) { swingDoor(thing, door, rad) },
       completeMount() {
         if (!thing.alive) return 'failed'
         thing.doorFL = 0
-        alive.mount(thing, { byPlayer: true })
+        alive.mount(thing, { byPlayer: true, keepHeld: true })
         return 'mounted'
       },
     }
@@ -209,17 +277,21 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     return { me, feet: me.feet }
   }
 
+  /** Somebody sits where they would climb over. */
+  const besideWheel = (car: unknown): boolean => Boolean((car as Thing | undefined)?.ref && getAlive().company(car as Thing).some((p) => p.seat === 'front'))
+
   /**
    * True when the request is the sequence's to accept or refuse, so the caller must not mount instantly.
    * False only when there is no body on foot to animate (the free camera).
    */
-  const startTarget = (target: CarEntryTarget): boolean => {
+  const startTarget = (target: CarEntryTarget, way?: CarWay): boolean => {
     const me = getMe()
     if (!me.on || !me.feet) return false
     const ready = canStart()
-    if (ready && ctrl.start(target, ready.feet.at, ready.feet.yaw)) {
+    if (ready && ctrl.start(target, ready.feet.at, ready.feet.yaw, way ?? { side: besideWheel(target.owner) ? 'left' : ctrl.sideFor(target, ready.feet.at) }, ready.feet.speed)) {
       attachMode(ready.me.view === 'head' ? null : drawnEye())
       ready.me.carEntryPose = ctrl.pose
+      onTheWay = [ready.feet.at[0], ready.feet.at[1], ready.feet.at[2]]
     }
     return true
   }
@@ -227,8 +299,26 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   const startForLiving = (thing: Thing): boolean => {
     // Flying, hovering and ridden things have no car door: they are mounted directly.
     if (thing.controls && thing.controls !== 'drive') return false
-    const streetTarget = getStreetLife()?.entryTargetForThing?.(thing) ?? null
-    return startTarget(streetTarget ?? wrapLivingThing(thing))
+    return startTarget(targetOf(thing))
+  }
+
+  const targetOf = (thing: Thing): CarEntryTarget => getStreetLife()?.entryTargetForThing?.(thing) ?? wrapLivingThing(thing)
+
+  /** What becomes of a seat that was kept for them, should they never sit in it. */
+  let seatDropped: (() => void) | null = null
+  const dropSeat = (): void => { const was = seatDropped; seatDropped = null; was?.() }
+  const takeSeat: CarEntryRuntime['takeSeat'] = (thing, seat, seated, dropped) => {
+    if (ctrl.active || bail?.tumbling || (getMe().on && getMe().feet && !canStart())) return 'busy'
+    if (!startTarget(targetOf(thing), { seat, seated }) || !ctrl.active) return false
+    seatDropped = dropped ?? null
+    return true
+  }
+
+  const lostSeat = (ref: string): boolean => {
+    if (!seatDropped || !ctrl.active || (ctrl.target?.owner as Thing | undefined)?.ref !== ref) return false
+    // (It is not theirs to give back.)
+    seatDropped = null
+    return cancel()
   }
 
   const startForStreet = (target: CarEntryTarget): boolean => startTarget(target)
@@ -236,7 +326,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   const groundAt = (x: number, z: number, refY: number): number => groundUnder(x, refY + 10, z)
 
   const exitWaits = (thing: Thing, now: boolean): 'brake' | 'coast' | false => {
-    if (getAlive().riding !== thing || !thing.cabin?.enclosed || playerHealth.health <= 0) { bail?.stop(); return false }
+    if (getAlive().riding !== thing || !cabinOf(thing)?.enclosed || playerHealth.health <= 0) { bail?.stop(); return false }
     const target = wrapLivingThing(thing), speed = target.sample()?.speed ?? Infinity
     if (bail && !bail.leaving(thing) && (now || speed > EXIT_STOP_SPEED) && bail.start(thing, target)) { jumpsNow = false; onDoorOpenSound?.(target.powertrain) }
     if (bail?.leaving(thing)) {
@@ -332,9 +422,15 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
 
   const exitLiving = (thing: Thing): boolean => {
     const alive = getAlive()
-    if (alive.riding !== thing || !thing.cabin?.enclosed || playerHealth.health <= 0) return false
+    if (alive.riding !== thing || !cabinOf(thing)?.enclosed || playerHealth.health <= 0) return false
     if (bail?.leaving(thing)) return jumpOut(thing)
-    if (!ctrl.startExit(wrapLivingThing(thing), groundAt)) return false
+    return stepOut(thing, besideWheel(thing) ? { side: 'left' } : {}, () => alive.mount(null, { keepEyePosition: true, keepHeld: true }))
+  }
+
+  const leaveSeat: CarEntryRuntime['leaveSeat'] = (thing, seat, letGo) => playerHealth.health > 0 && stepOut(thing, { seat }, letGo)
+
+  const stepOut = (thing: Thing, way: CarWay, letGo: () => void): boolean => {
+    if (!ctrl.startExit(wrapLivingThing(thing), groundAt, way)) return false
     // Release control through the usual ride path. Spawn the on-foot body once,
     // at the checked sill. The sequence draws and turns the body
     // until its feet catch up, so no second driver is visible inside the car.
@@ -345,7 +441,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     pose.y = (outside[1] + EYES_CELLS) / M
     pose.z = outside[2] / M
     pose.tilt = undefined
-    alive.mount(null, { keepEyePosition: true, keepHeld: true })
+    letGo()
     pose.yaw = cameraYaw
     attachMode(eye)
     const me = getMe()
@@ -354,11 +450,17 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     return true
   }
 
+  /** Where they were seen on their way to the door, outside the car. */
+  let onTheWay: [number, number, number] | null = null
+
   const restoreOnFoot = (me: Me, leaving: boolean): void => {
     me.carEntryPose = null
+    const safe = ctrl.safeExteriorAt, seen = onTheWay
+    onTheWay = null
     // (Getting out, the body is under the animated one already.)
-    if (leaving || !me.on || playerHealth.health <= 0) return
-    const safe = ctrl.safeExteriorAt
+    if (leaving || !me.on) return
+    // Whoever has nothing left lies where they fell, or beside the car they were climbing into. Their body still stood where they set out.
+    if (playerHealth.health <= 0) { const at = seen ?? safe; if (at) me.standAt(at); return }
     const cur = me.feet
     if (safe && (!cur || Math.hypot(safe[0] - cur.at[0], safe[2] - cur.at[2]) > 2.0)) {
       // `walk(false)` puts the eye back on the old body, so the safe spot is written after it.
@@ -371,8 +473,9 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     }
   }
 
-  /** Puts the eye at `offset` from `focus`, come in from the view before and never through a wall. */
-  const placeEye = (focus: readonly number[], offset: number[], dt: number): void => {
+  /** Puts the eye at `offset` from `focus`, come in from the view before and never through a wall, nor (as far as `street`
+   * goes, 0 to 1) in among the fronts of the shops. */
+  const placeEye = (focus: readonly number[], offset: number[], dt: number, street = 0): void => {
     if (eyeBefore) {
       for (let i = 0; i < 3; i++) eyeBy[i] = eyeBefore[i] - focus[i] - offset[i]
       eyeBefore = null
@@ -380,7 +483,14 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     }
     const left = Math.exp(-EYE_COMES_IN * dt)
     for (let i = 0; i < 3; i++) offset[i] += eyeBy[i] *= left
-    camRoom = roomAfter(camRoom, clearWay(stands, focus, offset), 1, dt)
+    let free = clearPast(stands, focus, offset)
+    if (front && street > 0) {
+      front.over *= left
+      const at = outwards(focus[0], focus[2]), goes = offset[0] * front.out[0] + offset[2] * front.out[1]
+      const room = Math.max(FRONT_LEAST, front.most + front.over - at)
+      if (goes > room) free = Math.min(free, 1 - (1 - room / goes) * street)
+    }
+    camRoom = roomAfter(camRoom, free, 1, dt)
     pose.x = (focus[0] + offset[0] * camRoom) / M
     pose.y = (focus[1] + offset[1] * camRoom) / M
     pose.z = (focus[2] + offset[2] * camRoom) / M
@@ -393,7 +503,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     pose.yaw += rightTurn
     if (Math.abs(upTurn) > 1e-4) userPitched = true
     if (Math.abs(rightTurn) > 1e-4) userOrbited = true
-    // Follow the driver's side of the car through the action. Leave the
+    // Follow the side of the car they use through the action. Leave the
     // orbit alone as soon as the player takes it, in either direction.
     const sample = ctrl.target?.sample()
     const anchors = ctrl.anchors
@@ -401,9 +511,15 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const u = Math.min(1, ctrl.phaseTime / 0.55)
     const ease = u * u * (3 - 2 * u)
     const close = anchors?.hasDoor && p.carEntry ? (1 - seatBlend) * (ctrl.phase === 'open' ? ease : 1) : 0
+    // At the door: from the handle in their hand until the seat, and from the seat until they turn to walk.
+    let street = 0
+    if (sample && anchors?.hasDoor && ctrl.phase !== 'approach') { findFront(sample, anchors); street = ctrl.walkerAt ? 1 : 1 - seatBlend }
     if (!userOrbited && close && sample && anchors && ctrl.phase !== 'enter') {
       const f = rotateQuat(sample.rot, anchors.frontLocal)
-      const rearQuarter = Math.atan2(f[0], -f[2]) + 0.89
+      // On the kerb side from nearer the car's tail, and the nearer the houses are: past what is drawn of a shop's front an eye goes through its window.
+      const most = front ? (front.most - outwards(camFocusX, camFocusZ)) / (ENTRY_CAM_BACK - 17) : 1
+      const quarter = Math.max(QUARTER_LEAST, Math.min(anchors.mirror > 0 ? QUARTER_LEFT : QUARTER_RIGHT, Math.asin(Math.max(0, Math.min(1, most)))))
+      const rearQuarter = Math.atan2(f[0], -f[2]) + anchors.mirror * quarter
       const delta = wrap(rearQuarter - pose.yaw)
       const limit = 2.5 * dt
       pose.yaw += Math.max(-limit, Math.min(limit, delta * (1 - Math.exp(-5 * dt)))) * close
@@ -421,7 +537,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     // without snapping over user orbit or fighting the final 5% once aligned.
     if (!userOrbited && ctrl.phase === 'enter' && sample && ctrl.anchors) {
       const f = rotateQuat(sample.rot, ctrl.anchors.frontLocal)
-      const u = Math.min(1, ctrl.phaseTime / (0.95 * ctrl.phaseDuration))
+      const u = Math.min(1, ctrl.phaseTime / (CAR_ENTRY_HANDOVER * ctrl.phaseDuration))
       const weight = u * u * (3 - 2 * u)
       if (weight > chaseBlend && chaseBlend < 1) {
         const delta = wrap(Math.atan2(f[0], -f[2]) - pose.yaw)
@@ -470,7 +586,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const right = [Math.cos(pose.yaw), 0, Math.sin(pose.yaw)]
     const back = ENTRY_CAM_BACK + seatBlend * 12 - 17 * close
     const over = ENTRY_CAM_OVER
-    const aside = ENTRY_CAM_ASIDE * (1 - seatBlend) * (1 - 0.75 * close)
+    const aside = ENTRY_CAM_ASIDE * (1 - seatBlend) * (1 - 0.75 * close) * (anchors?.mirror ?? 1)
     const offset = [
       -look[0] * back + right[0] * aside,
       over - look[1] * back,
@@ -479,17 +595,26 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const focus = [camFocusX, camFocusY, camFocusZ]
     if (ctrl.phase === 'close') {
       // Finish the camera move before the earliest point the player can walk.
-      towardsWalking(focus, offset, p.at, ctrl.phaseTime / (ctrl.phaseDuration * 0.6))
+      const u = ctrl.phaseTime / (ctrl.phaseDuration * 0.6)
+      towardsWalking(focus, offset, p.at, u)
+      street = Math.max(0, 1 - u)
     }
-    placeEye(focus, offset, dt)
+    placeEye(focus, offset, dt, street)
   }
+
+  /** What they sat down in, and that it was in this very frame, which has moved them on already. */
+  let rode: Thing | null = null, satDown = false
 
   const frame = (dt: number): boolean => {
     if (tumbleFrame(dt)) return true
+    // (On foot again before the door was shut: it shuts by itself.)
+    if (ctrl.settling && !getAlive().riding) ctrl.cancel()
     const wasActive = ctrl.active
+    wayFor = wasActive ? wayFor + dt : 0
     const me = getMe()
     if (wasActive && !me.on) {
       ctrl.cancel('cancel')
+      dropSeat()
       releaseMode()
       me.carEntryPose = null
       return false
@@ -497,7 +622,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
 
     const go = (actions.held(input, 'moveForward') ? 1 : 0) - (actions.held(input, 'moveBack') ? 1 : 0)
     const side = (actions.held(input, 'moveRight') ? 1 : 0) - (actions.held(input, 'moveLeft') ? 1 : 0)
-    const moveMagnitude = Math.min(1, Math.hypot(go - input.stick[1], side + input.stick[0]))
+    const forward = go - input.stick[1], moveMagnitude = Math.min(1, Math.hypot(forward, side + input.stick[0]))
     const leaving = ctrl.walkerAt !== null
     // Somebody already on their way keeps the view they steer by.
     if (leaving && moveMagnitude > 0.25) userOrbited = true
@@ -506,6 +631,10 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const jump = actions.held(input, 'jump')
     if (wasActive && jump && !jumpWas) cancelPressed = true
     jumpWas = jump
+    // A pad's button is only held too: pressed again on the way, it is the same hurry as the key's.
+    const enter = actions.held(input, 'vehicle')
+    if (wasActive && enter && !enterWas) hurryPressed = true
+    enterWas = enter
 
     const res = ctrl.step({
       dt,
@@ -513,16 +642,21 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
       cancelPressed,
       moveMagnitude,
       freshMovePress,
+      onward: forward > 0.2,
+      hurryPressed,
       groundAt,
       walkerAt: me.on ? me.feet?.at : null,
     })
     cancelPressed = false
     freshMovePress = false
+    hurryPressed = false
 
     if (res.doorOpenedNow) onDoorOpenSound?.(activePowertrain)
 
     if (res.active && ctrl.pose) {
       me.carEntryPose = ctrl.pose
+      const [x, y, z] = ctrl.pose.at
+      onTheWay = ctrl.phase === 'approach' || ctrl.phase === 'open' || ctrl.phase === 'pull' ? [x, y, z] : null
       if (ctrl.walkerAt) me.standAt(ctrl.walkerAt)
       updateCamera(dt)
       return true
@@ -530,8 +664,12 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
 
     if (wasActive) {
       releaseMode()
+      if (res.completed) seatDropped = null
+      else dropSeat()
       if (res.completed) {
         me.carEntryPose = null
+        rode = getAlive().riding
+        satDown = true
         // On foot the body takes this very frame: held back one, a runner stood still for it.
         return !leaving
       }
@@ -540,11 +678,22 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     return false
   }
 
+  const settle: CarEntryRuntime['settle'] = (dt) => {
+    const fresh = satDown, riding = getAlive().riding
+    satDown = false
+    // (On foot `frame` moves the door on.)
+    if (!ctrl.closing || !riding || fresh) return
+    // In another car already, they do not go on sitting down in this one.
+    if (ctrl.settling && riding !== rode) ctrl.cancel()
+    ctrl.step({ dt, groundAt })
+  }
+
   const cancel = (reason: CarEntryAbortReason = 'cancel'): boolean => {
     const jumped = endJump()
     if (!ctrl.active) return jumped
     const leaving = ctrl.walkerAt !== null
     const ok = ctrl.cancel(reason)
+    dropSeat()
     releaseMode()
     restoreOnFoot(getMe(), leaving)
     return ok
@@ -553,6 +702,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   const reset = (): void => {
     endJump()
     ctrl.reset()
+    dropSeat()
     releaseMode()
     getMe().carEntryPose = null
   }
@@ -563,10 +713,21 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     crashed: (hit) => { if (bail) bail.crashed(hit); else hit() },
     startForLiving,
     exitLiving,
+    takeSeat,
+    lostSeat,
+    leaveSeat,
+    targetOf,
     exitWaits,
     exitDropped: () => { if (!bail?.tumbling) bail?.stop() },
     startForStreet,
+    get told() {
+      const ref = ctrl.active ? (ctrl.target?.owner as Thing | undefined)?.ref : undefined
+      return ref ? carWayTold(ref, ctrl.way.seat, ctrl.way.side, ctrl.walkerAt !== null, wayFor) : undefined
+    },
+    get landsAt() { return ctrl.active && ctrl.walkerAt ? ctrl.safeExteriorAt : null },
     frame,
+    get settling() { return ctrl.settling },
+    settle,
     cancel,
     reset,
   }

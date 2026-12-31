@@ -3,18 +3,21 @@
 // GGX Metallic/Roughness PBR shading pass (march-shade.ts) that writes linear HDR color, frag_depth,
 // rg16float analytic motion vectors (prevUV - curUV), rgba16float world normals, and rgba16float panes.
 import { palette } from './palette.ts'
-import { DEFAULT_SKY_EXPOSURE, STYLE_C } from './style.ts'
+import { DEFAULT_SKY_EXPOSURE } from './style.ts'
 import type { World } from './world.ts'
 import type { MarcherOptions, Marcher, TargetAux, PortalRenderTarget, Moon, Air, Beacon, NeonLight } from './march/types.ts'
-import { MarchState } from './march/state.ts'
+import { MarchState, marchStates } from './march/state.ts'
 import { DEVICE, BUDGET, BUDGETS } from './bay.ts'
 import { detectQualityTier, parsePhase6GiQuery, TIER_NAMES } from './perf-mode.ts'
-import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, SHADE_EXTRA_SKY_REFLECT_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
+import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, CS_SURFACE_GBUF_ON, TILE_LISTS_ON, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, SHADE_EXTRA_SKY_REFLECT_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
+import { SHADE_TILE_ARGS_BYTES } from './march-shade/tile-lists.ts'
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
-import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
-import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
-import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
+import type { Span } from './march/span.ts'
+import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants, ensureHalfGbuf, wantsHalfGbuf, classPipelinesReady, classCompileMsSnapshot } from './march/pipelines.ts'
+import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, releaseSplitRefl, releaseRestirPacked, releaseHalfGbuf, releaseTileLists, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
+import { WALL_AT, WALL_WORDS, FAR_WALL_AT, FAR_WALL_WORDS, FAR_WALLS_ON } from './wall-surface.ts'
+import { BRIDGE_AT, BRIDGE_WORDS } from './bridge-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
 import { type VoxelBvh, createVoxelBvh } from './voxel-bvh.ts'
 import { createDynamicSbvRenderer } from './dynamic-sbv.ts'
@@ -25,16 +28,16 @@ import { DEPTH } from '../probe/gpu.ts'
 import { createPickTarget, once, pickedHit, probeShade, capturePhoto, saveMainState, restoreMainState, captureBuffers } from './march/capture.ts'
 import { restirOcclusionWgsl } from './march-trace.ts'
 import { warmSdfClay, createMarchDecalSystem } from './march/overlays.ts'
-import { updateFroxelFog, setExternalPasses, reshade, destroyMarcher, setEnvProbeSize, warmSecondarySteps, warmSecondary, updateEnvProbe } from './march/lifecycle.ts'
-import { SIDEWALK_WORDS } from './sidewalks.ts'
-import { ROAD_WORDS } from './road-surface.ts'
+import { updateFroxelFog, setExternalPasses, reshade, destroyMarcher, setTreeVeil, setEnvProbeSize, warmSecondarySteps, warmSecondary, updateEnvProbe } from './march/lifecycle.ts'
+import { SIDEWALK_WORDS } from './walk-field.ts'
+import { ROAD_BUFFER_WORDS, ROAD_WORDS } from './road-surface.ts'
 import { grid as marksGrid } from './marks.ts'
 import { releaseBuffer } from './wasm.ts'
 import { drawMarch } from './march/draw.ts'
-export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE } from './march/config.ts'
+export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE, SHADE_CLASS_OFF, TILE_LISTS_OFF } from './march/config.ts'
 export { LANDMARK_LIGHT, NEON_LIGHT, LEAF_NIGHT, NIGHT_WALL, materials, PAINT, AUTOTILE } from './march/materials.ts'
 export { GLOBALS, SCREEN, NOISE, FOG, sunlitText, SUNLIT, GLASS, HANDOVER, EDITED, AIR, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, LIGHT } from './march/wgsl-lib.ts'
-export type { View, MarcherDrawExtra, SkylineRadianceFeed, PortalRenderTarget, GlowPresentOptions, PhotoCaptureOptions, PhotoCaptureResult, AuxViewOptions, BufferCaptureOptions, WaterCausticsOptions, MarcherExternalPasses, OverlayTemporal, Marcher, MarcherOptions, Moon, Beacon, NeonLight, Air } from './march/types.ts'
+export type { View, MarcherDrawExtra, SkylineRadianceFeed, PortalRenderTarget, GlowPresentOptions, PhotoCaptureOptions, PhotoCaptureResult, AuxViewOptions, BufferCaptureOptions, WaterCausticsOptions, MarcherExternalPasses, OverlayTemporal, Marcher, MarcherOptions, Moon, Beacon, NeonLight, Air, TiledShadePipelines, ShadeClassCompileRecord, ShadeClassCompileMs } from './march/types.ts'
 export { createSkyShFallback, createAuxCache } from './march/resources.ts'
 /** The world's palette lives in palette.ts (#711); the marcher's callers still find it here. */
 export { palette }
@@ -77,12 +80,17 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.taaMetaOn = options?.taaMeta ?? BUDGET.taaMeta
   st.sparseVisInit = options?.sparseVis ?? BUDGET.sparseVis
   st.splitReflOn = (options?.splitRefl ?? (SPLIT_REFL_ASKED && st.sparseVisInit && BUDGET.splitRefl)) && st.hasCompute && !st.behind
+  st.csSurfaceHalfGbuf = Boolean(options?.csSurfaceHalfGbuf ?? CS_SURFACE_GBUF_ON) && st.hasCompute && !st.behind
+  st.tileListsOn = Boolean(options?.tileLists ?? TILE_LISTS_ON) && st.hasCompute && !st.behind
   st.brickSurfaceEnabled = (options?.brickSurface ?? !isPhone) && st.hasCompute
   st.groundTrailsEnabled = (options?.groundTrails ?? !isPhone) && st.hasCompute
   st.foliageShadeEnabled = options?.foliageShade ?? !isPhone
   st.foliageWarpEnabled = (options?.foliageWarp ?? !isPhone) && st.hasCompute
   st.upperWindowEnabled = options?.upperWindow ?? true
   st.layeredAsphaltEnabled = options?.layeredAsphalt ?? !isPhone
+  st.panesLaterEnabled = !isPhone
+  st.nearLaterEnabled = !isPhone && Boolean(st.world.options.surveyedWalls)
+  st.farWallsEnabled = (options?.farWalls ?? (!isPhone && FAR_WALLS_ON)) && Boolean(st.world.options.surveyedWalls)
 
   st.traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }
   st.reflDeps = {
@@ -101,6 +109,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.eagerGi = Boolean(options?.eagerGi)
   st.eagerRestir = Boolean(options?.eagerRestir)
   st.eagerNight = Boolean(options?.eagerNight)
+  st.inlineRefl = options?.inlineRefl ?? !isPhone
+  st.oneForm = Boolean(options?.oneForm && st.hasCompute && !st.behind)
   st.requestedEnvProbeSize = options?.envProbeSize
 
 
@@ -110,6 +120,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     ...(TRIES !== 16 && st.world.options.bricks ? { FINE_TRIES: TRIES } : {}),
     ...(THROUGH_NUM !== 2 ? { GLASS_THROUGH: THROUGH_NUM } : {}),
     ...(PANES !== 2 ? { GLASS_PANES: PANES } : {}),
+    ...(st.world.options.surveyedWalls ? { FAR_WALLS: st.farWallsEnabled ? 1 : 0 } : {}),
   }
   st.shadeExtraConstants = {
     ...(TRIES !== 16 && st.world.options.bricks ? { FINE_TRIES: TRIES } : {}),
@@ -132,6 +143,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.sunRenderLoading = null
   st.sunUpdaterLoading = null
   st.halfGbufLoading = null
+  st.surfaceLoading = null
   st.reflModLoading = null
   st.reflLoading = null
   st.reflNightLoading = null
@@ -146,6 +158,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.voxelizerFailed = false
   st.lastGtaoRan = false
   st.lastGiRan = false
+  st.lastGiCarried = false
   st.lastRestirRan = false
   st.lastReflRan = false
 
@@ -180,6 +193,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.probeShadeLayout3 = null
   st.probeShadeLayout = null
   st.probeShadePipelines = new Map<string, GPURenderPipeline>()
+  st.shadeClassCompileByVariant = new Map()
+  st.lastClassCompileKey = ''
 
   // Background-warm the daytime GI and night mirrors variants only on eager (non-deferred) boots;
   // deferred SF boots schedule them through `warmSecondary()` / `warmClusterShade()` after clustered lights attach (#1796).
@@ -256,7 +271,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // ── Shared Buffers & Bind Groups ──
   st.screenTexture = st.device.createTexture({ label: 'window screen', size: [...SCREEN_SIZE], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT })
   st.screen = { texture: st.screenTexture, view: st.screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
-  st.roadBuffer = st.device.createBuffer({ label: 'road survey', size: st.world.options.surveyedWalls ? (WALL_AT + WALL_WORDS) * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  const roadBufferWords = WALL_AT + WALL_WORDS + (st.farWallsEnabled ? FAR_WALL_WORDS + BRIDGE_WORDS : 0)
+  st.roadBuffer = st.device.createBuffer({ label: 'road survey', size: st.world.options.surveyedWalls ? roadBufferWords * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const noWalk = new Float32Array(4)
   st.fallbackWaterMap = st.device.createBuffer({ label: 'march-water-fallback', size: ROAD_WATER_BYTES, usage: GPUBufferUsage.UNIFORM })
   st.runoff = st.world.options.surveyedWalls && st.detailedRain && st.hasCompute && !st.behind && !st.deferNonCritical
@@ -390,10 +406,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   /** Whether the last frame's draw had the froxels fog the picture: every `tell` until the next one says so (the sun's
    * plan and a readback write the globals too, and the last write before the submit is what the far model reads). */
   st.froxelsOwnFog = false
-  st.skyGain = new Float32Array([1, 1, 1, 1])
+  st.skyGain = new Float32Array([1, 1, 0, 1])
   st.f.set(st.skyGain, GLOBALS_SKY_GAIN_F32)
   st.air = { haze: 1, clouds: 1 }
   st.beacons = []
+  st.span = null
   st.neonLights = []
   st.neonGain = 1
   st.moon = WHOLE_MOON
@@ -443,6 +460,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     fineScale: st.fineScale,
     get skySh() { return st.extSkyLut?.shBuffer ?? st.skyShFallbackBuf },
     get aerialView() { return st.extSkyLut?.aerialView ?? st.skyAerialFallbackView },
+    get skyView() { return st.extSkyLut?.skyView ?? st.skyViewFallbackView },
+    get skyViewSampler() { return st.extSkyLut?.skyViewSampler ?? st.skyFallbackLinear },
     get moon() { return st.moon },
     set moon(m: Moon) { if (m.disc !== st.moon.disc || m.light !== st.moon.light || (m.fade ?? 1) !== (st.moon.fade ?? 1) || m.sun.some((v, i) => v !== st.moon.sun[i])) { st.moon = m; colours(st) } },
     get overlaySun(): readonly [number, number, number, number] {
@@ -457,6 +476,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       const i = GLOBALS_LIGHT_SUN_F32 + 12
       return [st.f[i], st.f[i + 1], st.f[i + 2]]
     },
+    get overlayHorizonSun(): readonly [number, number, number] {
+      const i = GLOBALS_LIGHT_SUN_F32 + 16
+      return [st.f[i], st.f[i + 1], st.f[i + 2]]
+    },
     get overlayFogTint(): readonly [number, number, number] {
       const i = (144 + MAX_LEVELS * 128 + 128) / 4 + 12
       return [st.f[i], st.f[i + 1], st.f[i + 2]]
@@ -466,10 +489,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       // stop inside the first cells they meet and nothing throws a shadow. So the light is kept 0.006 degrees off it.
       const away = 1e-4 * Math.hypot(light[0], light[1], light[2])
       const sun = light.map((c) => Math.abs(c) < away ? (c < 0 ? -away : away) : c) as [number, number, number]
-      if (Math.abs(isDay - st.day) > 0.08 || Math.abs(isLow - st.low) > 0.08 || Math.hypot(sun[0] - st.sunMaps.s[0], sun[1] - st.sunMaps.s[1], sun[2] - st.sunMaps.s[2]) > 0.05) {
+      if (Math.abs(isDay - st.day) > 0.08 || Math.abs(isLow - st.low) > 0.08 || Math.hypot(sun[0] - st.sunMaps.s[0], sun[1] - st.sunMaps.s[1], sun[2] - st.sunMaps.s[2]) > (st.sunFollows ? 0.16 : 0.05)) {
         st.reflNeedsReset = true
       }
-      st.sunMaps.turn(sun); st.day = isDay; st.low = isLow; st.direct = isDirect; colours(st)
+      if (st.sunFollows) st.sunMaps.follow(sun, st.device); else st.sunMaps.turn(sun)
+      st.day = isDay; st.low = isLow; st.direct = isDirect; colours(st)
       if ((isDay < 0.35 || lightsNow(st) > 0) && st.secondaryWarmStarted && st.mirrorsEnabled) ensureReflNightPipelines(st)
       if (lightsNow(st) > 0 && st.secondaryWarmStarted) {
         const wantMirrors = st.warmMirrors
@@ -488,6 +512,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     set air(a: Air) { st.air = a; colours(st) },
     get beacons() { return st.beacons },
     set beacons(b: readonly Beacon[]) { st.beacons = [...b].sort((p, q) => (q.night[7] > 0 ? 1 : 0) - (p.night[7] > 0 ? 1 : 0)).slice(0, 8) },
+    get span() { return st.span },
+    set span(b: Span | null) { st.span = b },
     get neonLights() { return st.neonLights },
     set neonLights(n: readonly NeonLight[]) { st.neonLights = n.slice(0, NEON_LIGHTS) },
     get neonGain() { return st.neonGain },
@@ -507,9 +533,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         key: drawn?.key ?? '', wanted: drawn?.key === st.requestedShadeKey,
         requestedKey: st.requestedShadeKey, requestedState: st.shadePipelines.status(st.requestedShadeKey),
         localLights: drawn?.night ?? false, mirrors: drawn?.mirrors ?? false,
+        tiled: st.lastShadeTiled,
       }
     },
     get giRan() { return st.lastGiRan },
+    get giCarried() { return st.lastGiCarried },
     get legacyGiRan() { return st.lastLegacyGiRan },
     get restirRan() { return st.lastRestirRan },
     get restirLodAware() { return !st.isPhone && !st.fastShadeOn && st.restirLodEnabled },
@@ -555,11 +583,74 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       if (next === st.splitReflOn) return
       st.splitReflOn = next
       st.reflNeedsReset = true
+      if (!next) releaseSplitRefl(st)
       if (next && st.secondaryWarmStarted) ensureReflPipelines(st)
       // A standalone trace-mode switch needs the current light only. Compiling
       // the opposite lighting can stall the first draw of the ready variant.
       if (st.warmMirrors) warmActiveShadeVariants(st, 'current')
     },
+    get csSurfaceHalfGbuf() { return st.csSurfaceHalfGbuf },
+    set csSurfaceHalfGbuf(v: boolean) {
+      const next = Boolean(v) && st.hasCompute && !st.behind
+      if (next === st.csSurfaceHalfGbuf) return
+      st.csSurfaceHalfGbuf = next
+      if (wantsHalfGbuf(st)) ensureHalfGbuf(st)
+    },
+    get tileLists() { return st.tileListsOn },
+    set tileLists(v: boolean) { st.tileListsOn = Boolean(v) && st.hasCompute && !st.behind },
+    get tileListsRan() { return st.lastTileListsRan },
+    get tileListsBuf() { return st.tileListsBuf },
+    get tileGridBuf() { return st.tileGridBuf },
+    get tileArgsBuf() { return st.tileArgsBuf },
+    get tileMaxTiles() { return st.tileMaxTiles },
+    get tileGrid(): readonly [number, number] { return st.tileGrid },
+    async readShadeTileStats() {
+      if (!st.tileArgsBuf) return null
+      if (!st.tileArgsReadBuf) {
+        st.tileArgsReadBuf = st.device.createBuffer({ label: 'march-shade-tile-args-read', size: SHADE_TILE_ARGS_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      }
+      const grid: [number, number] = [st.tileGrid[0], st.tileGrid[1]]
+      const totalTiles = grid[0] * grid[1]
+      const gridBytes = totalTiles > 0 && st.tileGridBuf ? totalTiles * 4 : 0
+      if (gridBytes > 0 && (!st.tileGridReadBuf || st.tileGridReadBuf.size < gridBytes)) {
+        st.tileGridReadBuf?.destroy()
+        st.tileGridReadBuf = st.device.createBuffer({ label: 'march-shade-tile-grid-read', size: Math.max(gridBytes, st.tileMaxTiles * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      }
+      const enc = st.device.createCommandEncoder({ label: 'march-shade-tile-stats-readback' })
+      enc.copyBufferToBuffer(st.tileArgsBuf, 0, st.tileArgsReadBuf, 0, SHADE_TILE_ARGS_BYTES)
+      if (gridBytes > 0 && st.tileGridBuf && st.tileGridReadBuf) {
+        enc.copyBufferToBuffer(st.tileGridBuf, 0, st.tileGridReadBuf, 0, gridBytes)
+      }
+      st.device.queue.submit([enc.finish()])
+      await st.tileArgsReadBuf.mapAsync(GPUMapMode.READ, 0, SHADE_TILE_ARGS_BYTES)
+      const words = new Uint32Array(st.tileArgsReadBuf.getMappedRange(0, SHADE_TILE_ARGS_BYTES).slice(0))
+      st.tileArgsReadBuf.unmap()
+      const tileCounts: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0]
+      if (gridBytes > 0 && st.tileGridReadBuf) {
+        await st.tileGridReadBuf.mapAsync(GPUMapMode.READ, 0, gridBytes)
+        const gridWords = new Uint32Array(st.tileGridReadBuf.getMappedRange(0, gridBytes).slice(0))
+        st.tileGridReadBuf.unmap()
+        for (let i = 0; i < totalTiles; i++) {
+          const b = gridWords[i]!
+          tileCounts[b < 6 ? b : 0]++
+        }
+      }
+      const counts = [words[1], words[5], words[9], words[13], words[17], words[21]] as const
+      const totalSpans = counts[0] + counts[1] + counts[2] + counts[3] + counts[4] + counts[5]
+      return {
+        counts,
+        tileCounts,
+        vertexCounts: [words[0], words[4], words[8], words[12], words[16], words[20]] as const,
+        totalSpans,
+        totalTiles,
+        grid,
+        maxTiles: st.tileMaxTiles,
+      }
+    },
+    classPipelinesReady(variantKey?: string) { return classPipelinesReady(st, variantKey) },
+    get classCompileMs() { return classCompileMsSnapshot(st) },
+    get liveClassVariants() { return [...st.shadeClassPipelines.keys()] },
+    get halfGbufBy() { return st.halfGbufBy },
     get fastShade() { return st.fastShadeOn },
     set fastShade(v: boolean) {
       const next = Boolean(v)
@@ -599,6 +690,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         if (next !== st.splitReflOn) {
           st.splitReflOn = next
           st.reflNeedsReset = true
+          if (!next) releaseSplitRefl(st)
           shadeChanged = true
           if (next && st.secondaryWarmStarted && st.mirrorsEnabled) ensureReflPipelines(st)
         }
@@ -614,9 +706,12 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         const next = Boolean(flags.restir) && st.hasCompute && !st.behind
         if (next !== st.restirExpected) {
           st.restirExpected = next
+          if (!next) releaseRestirPacked(st)
           shadeChanged = true
         }
       }
+      if (!st.giOn && !st.restirExpected) releaseHalfGbuf(st)
+      if (!st.splitReflOn && !st.giOn && !st.restirExpected) releaseTileLists(st)
       if (flags.mirrors !== undefined) {
         const next = Boolean(flags.mirrors) && !st.behind
         if (next !== st.mirrorsEnabled) {
@@ -766,6 +861,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     get vis0View() { return st.vis0View },
     get vis1View() { return st.vis1View },
+    get gtaoView() { return st.boundGtaoView },
+    get giView() { return st.boundGiView },
     get vis0Texture() { return st.vis0Tex },
     get vis1Texture() { return st.vis1Tex },
     get reflView() { return st.lastReflRan && st.reflHistView ? st.reflHistView[st.reflPing] : null },
@@ -984,6 +1081,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       if (!active || !st.localLights.clustered) return 0
       return st.localLights.clustered.addSkylineVideoLights(active.radiance, active.placement, active.gain)
     },
+    setTreeVeil(veil) { return setTreeVeil(st, veil) },
     get waterCausticsEnabled() { return st.waterCausticsEnabled },
     setWaterCaustics(opts) {
       if (opts === null || opts === false) {
@@ -1026,6 +1124,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     set maps(v: boolean) { st.maps = v },
     get liveSun() { return st.liveSun },
     set liveSun(v: boolean) { st.liveSun = v },
+    get sunFollows() { return st.sunFollows },
+    set sunFollows(v: boolean) { st.sunFollows = v },
     setExternalPasses(ext) { return setExternalPasses(st, ext) },
     notifyWorldEdit(box) {
       const cx = (box[0] + box[3]) * 0.5
@@ -1060,14 +1160,29 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     roadField(knots, walk) {
       if (st.world.options.surveyedWalls) {
         st.device.queue.writeBuffer(st.roadBuffer, 0, knots)
+        const packet = walk && walk.length <= SIDEWALK_WORDS ? walk : noWalk
+        // Publish the same generation on both passes, including an empty
+        // index when leaving the survey. Wall records start after this slot.
+        st.device.queue.writeBuffer(st.roadBuffer, ROAD_BUFFER_WORDS * 4, packet)
         const tail = st.marksBuffer.size - SIDEWALK_WORDS * 4
-        if (tail >= 32) st.device.queue.writeBuffer(st.marksBuffer, tail, walk && walk.length <= SIDEWALK_WORDS ? walk : noWalk)
+        if (tail >= 32) st.device.queue.writeBuffer(st.marksBuffer, tail, packet)
         // A rolled-back core with only the two survey planes has no detail flag.
         if (knots.length === ROAD_WORDS) st.device.queue.writeBuffer(st.roadBuffer, ROAD_WORDS * 4, new Uint32Array(1))
       }
     },
     wallField(planes) {
       if (st.world.options.surveyedWalls && planes.length <= WALL_WORDS) st.device.queue.writeBuffer(st.roadBuffer, WALL_AT * 4, planes)
+    },
+    farWallField(planes) {
+      if (!st.world.options.surveyedWalls || !st.farWallsEnabled || planes.length > FAR_WALL_WORDS) return
+      // (A field with no plane in it, its bins and nothing after them, is told as none: the passes for far walls are then left out.)
+      st.farWallsTold = planes[2] > 0 && planes[3] < planes.length
+      st.device.queue.writeBuffer(st.roadBuffer, FAR_WALL_AT * 4, st.farWallsTold ? planes : new Float32Array(4))
+    },
+    bridgeField(data) {
+      if (!st.world.options.surveyedWalls || !st.farWallsEnabled || data.length > BRIDGE_WORDS) return
+      st.bridgesTold = data[2] > 0
+      st.device.queue.writeBuffer(st.roadBuffer, BRIDGE_AT * 4, data)
     },
     marks(bytes, onFinish) {
       const words = marksGrid(bytes, onFinish, !st.isPhone)
@@ -1106,9 +1221,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     releaseScreenTargets() { return releaseScreenTargets(st) },
     destroy() { destroyMarcher(st); pickTarget?.destroy() },
     get envProbeStats() { return (st.pendingEnvProbe ?? st.envProbe)?.stats ?? null },
-    // Under ?style=c also re-reads the style's night sky and fill (#1117): `engine.style.setSky` calls this after a change.
-    // Without the switch this call is main's: the probe only.
-    invalidateEnvProbe() { if (STYLE_C) colours(st); st.envProbe?.invalidate(); st.pendingEnvProbe?.invalidate() },
+    // Also re-reads the night sky and fill (#1117): `engine.style.setSky` calls this after a change.
+    invalidateEnvProbe() { colours(st); st.envProbe?.invalidate(); st.pendingEnvProbe?.invalidate() },
     setEnvProbeSize(size) { return setEnvProbeSize(st, size) },
     async whenWarm() {
       for (;;) {
@@ -1119,6 +1233,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
           ...(st.beamLoading ? [st.beamLoading] : []),
           ...(st.visPodiumLoading ? [st.visPodiumLoading] : []),
           ...(st.halfGbufLoading ? [st.halfGbufLoading] : []),
+          ...(st.surfaceLoading ? [st.surfaceLoading] : []),
           ...(st.voxelizerLoading ? [st.voxelizerLoading] : []),
           ...(st.runoffLoading ? [st.runoffLoading] : []),
           ...(st.gtaoGrowing ? [st.gtaoGrowing] : []),
@@ -1167,6 +1282,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     try { await warmUnderwater(st) }
     catch (error) { console.warn('Underwater warmup draw failed', error) }
   }
+  marchStates.set(st.self, st)
   return st.self
 }
 

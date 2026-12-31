@@ -6,7 +6,7 @@
       {
         "matcher": "mcp__t3-code__delegate_task|mcp__t3-code__t3_thread_launch|Agent",
         "hooks": [
-          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/dispatch-log.mjs\"", "timeout": 10 }
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/dispatch-log.ts\"", "timeout": 10 }
         ]
       }
     ]

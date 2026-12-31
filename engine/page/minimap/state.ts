@@ -8,10 +8,11 @@ import type { SheetSnap } from "../world-map-ui.ts"
 import type { MapData, MapPlace } from "../nav-data.ts"
 import type { PlacesPayload } from "../places-data.ts"
 import type {
-  DestMeta, EntryPickOptions, EntryPickTarget, MapDiveState, MapMarker, MapSystemOptions,
+  CornerMark, DestMeta, EntryPickOptions, FullMark, EntryPickTarget, MapDiveState, MapMarker, MapSystemOptions,
   MapWaypoint, StreetLabel,
 } from "./types.ts"
 import type { glyphSprites } from "./helpers.ts"
+import type { MapFriends } from "./friends.ts"
 
 export interface WmCamState {
   cx: number; cz: number; yaw: number; tilt: number; span: number; extrude: number
@@ -164,6 +165,10 @@ export interface MapShared {
   lastHoverAt: number
   lastWmVP: Float32Array | null
   projectedPlaces: { place: MapPlace; x: number; y: number }[]
+  /** The marks of the other players and of the player's own car, as each map last drew them (#2447). */
+  cornerMarks: CornerMark[]
+  fullMarks: FullMark[]
+  friends: MapFriends | null
   projectedMarkers: { marker: MapMarker; x: number; y: number }[]
   northBtnPos: { x: number; y: number; r: number } | null
   drag: MapDragState | null

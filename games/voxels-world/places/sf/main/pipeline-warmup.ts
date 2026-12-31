@@ -13,6 +13,7 @@ import { headway } from './behind-loader.ts'
 import type { ShaderWarmupProvider } from './boot-gate.ts'
 import {
   getPipelineRegistrySnapshot,
+  isWebKit,
   type HiddenWarmupResult,
 } from '../../../../../engine/page/pipeline-registry.ts'
 import type { PipelinesController, PipelinesDeps, ShaderWarmupStatus } from './pipelines.ts'
@@ -30,8 +31,7 @@ export interface PacedWarmupOptions {
 
 /** Minimum inter-slice delay (ms) between secondary pipeline warmup slices: >= 50 ms on phone/WebKit, >= 32 ms elsewhere. */
 export function secondarySliceDelayMs(phone: boolean, ua = typeof navigator !== 'undefined' ? navigator.userAgent ?? '' : ''): number {
-  const isWebKit = phone || (/AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua))
-  return isWebKit ? 50 : 32
+  return phone || isWebKit(ua) ? 50 : 32
 }
 
 /**
@@ -85,9 +85,9 @@ export interface WarmupContext {
   readonly farModel: Far
   readonly isStopped: () => boolean
   /** Which optional passes this device and query want at all. */
-  readonly wanted: Readonly<Record<'groundTrailsWanted' | 'brickSurfaceWanted' | 'windFieldWanted' | 'clothBannersWanted' | 'ambientAirWanted', boolean>>
+  readonly wanted: Readonly<Record<'groundTrailsWanted' | 'brickSurfaceWanted' | 'windFieldWanted' | 'clothBannersWanted' | 'ambientAirWanted', boolean>> & { readonly treeMeshWanted?: boolean; readonly fittingsWanted?: boolean }
   /** The lazy loaders of the secondary passes. */
-  readonly ensure: Pick<PipelinesController, 'ensureFurniture' | 'ensurePlanet' | 'ensureSkyEggs' | 'ensureCatenaryWires' | 'ensureGroundTrails' | 'ensureBrickSurface' | 'ensureWindField' | 'ensureClothBanners' | 'ensureAmbientAir' | 'ensureDrivingVfx' | 'ensureRoosterParticles' | 'ensureShallowWaterWakes' | 'ensureDebrisParticles' | 'ensureGpuSmokeGrid' | 'ensureSkyLut' | 'ensureClusterLights' | 'ensureTaa' | 'ensureDynShadows' | 'ensureGiPass' | 'ensureFroxelFog' | 'ensureVolClouds' | 'ensureRestirPass'>
+  readonly ensure: Pick<PipelinesController, 'ensureFurniture' | 'ensurePlanet' | 'ensureSkyEggs' | 'ensureCatenaryWires' | 'ensureGroundTrails' | 'ensureBrickSurface' | 'ensureWindField' | 'ensureClothBanners' | 'ensureAmbientAir' | 'ensureDrivingVfx' | 'ensureRoosterParticles' | 'ensureShallowWaterWakes' | 'ensureDebrisParticles' | 'ensureGpuSmokeGrid' | 'ensureSkyLut' | 'ensureClusterLights' | 'ensureTaa' | 'ensureDynShadows' | 'ensureGiPass' | 'ensureFroxelFog' | 'ensureVolClouds' | 'ensureRestirPass'> & { readonly ensureStreetTrees?: () => Promise<void>; readonly ensureFittings?: () => Promise<void> }
 }
 
 export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: () => Promise<HiddenWarmupResult>) {
@@ -231,8 +231,8 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
     if (ctrl.volCloudsEnabled && !ctrl.volClouds && hasCompute) {
       slices.push(() => (ctrl.volCloudsEnabled && !ctrl.volClouds ? ensureVolClouds() : undefined))
     }
-    if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING && hasCompute) {
-      slices.push(() => (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING
+    if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && hasCompute) {
+      slices.push(() => (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone
         ? ensureFroxelFog()
         : undefined))
     }
@@ -262,6 +262,12 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
     pushInitialOverlay('marine', Boolean(ctrl.marine?.warm), () => ctrl.marine?.warm?.())
     pushInitialOverlay('staff', Boolean(ctrl.staff?.warm), () => ctrl.staff?.warm?.())
     if (BAY_ON && FURNITURE_ON && !furnitureView()) slices.unshift(() => ensureFurniture())
+    if (context.wanted.treeMeshWanted && !ctrl.streetTreeView && context.ensure.ensureStreetTrees) {
+      slices.push(() => (!ctrl.streetTreeView ? context.ensure.ensureStreetTrees?.() : undefined))
+    }
+    if (context.wanted.fittingsWanted && !ctrl.fittingsView && context.ensure.ensureFittings) {
+      slices.push(() => (!ctrl.fittingsView ? context.ensure.ensureFittings?.() : undefined))
+    }
     // Route all Track C lazy pipeline builds through individual paced slices (`runPacedSlices`) rather than
     // unpaced Frame-1 fires so WebKit's serial Metal compile queue never jams at boot (#1594).
     // Always push a stable slice list (gating runtime state inside each callback) so resuming from `nextSliceIndex`
@@ -385,7 +391,7 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
 
   const warmActiveShadersBehindLoader = (opts?: { readonly maxMs?: number; readonly deferMarkReady?: boolean; readonly includeFirst5m?: boolean }): Promise<void> => {
     if (loaderWarmPromise) return loaderWarmPromise
-    if (!LOCAL || globalThis.VW_LANDING || stageWorkbench || isStopped() || backgroundWarmStarted || shadersReady || shadersSkipped) {
+    if (!LOCAL || stageWorkbench || isStopped() || backgroundWarmStarted || shadersReady || shadersSkipped) {
       return Promise.resolve()
     }
     if (ctrl.loaderDismissed) {
@@ -507,7 +513,7 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
 
   /** The cover may go before behind-loader warmup ran (fallback timer, arrival hold cap): hand off to the background (#1611). */
   const afterLoaderDismissed = () => {
-    if (LOCAL && !globalThis.VW_LANDING && !stageWorkbench && !getPodiumActive() && !shadersReady && !loaderWarmActive && !backgroundWarmStarted && !isStopped()) {
+    if (LOCAL && !stageWorkbench && !getPodiumActive() && !shadersReady && !loaderWarmActive && !backgroundWarmStarted && !isStopped()) {
       buildSecondarySlices(true)
       startSecondaryWarmup()
     }

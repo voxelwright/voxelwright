@@ -4,7 +4,7 @@ import { BUDGET, DEVICE, shareCore, TIER, WASM_SHARED_QUERY } from '../../../eng
 import { LOCAL } from '../../../engine/page/local.ts'
 import { fetchStored } from '../../../engine/page/stored.ts'
 import { carsPackUrlFor, PACKS_ENABLED, readPackedJson } from '../../../engine/page/pack.ts'
-import { NEAR_CAR_CELLS } from '../../../engine/page/hero-limits.mjs'
+import { NEAR_CAR_CELLS } from '../../../engine/page/hero-limits.ts'
 import { parseHeroWheels } from '../../../engine/page/hero-vehicle.ts'
 import { huskStreet, type HuskCarPose } from '../../../engine/page/husk-car.ts'
 import { isSculptedCarId } from '../../../engine/page/vehicle-damage-map.ts'
@@ -14,6 +14,7 @@ import type { HuskPaintOverride } from '../../../engine/page/husk-materials.ts'
 import type { Piece } from '../../../engine/page/pieces.ts'
 import { STREET_WHEEL_ID } from '../../../engine/page/vehicle-surface.ts'
 import type { WheelVehicle } from '../../../engine/page/wheels.ts'
+import { computeShadeWheels, shadeSlopeFromQuat, type Shade, type ShadeWheel } from '../../../engine/page/under.ts'
 import type { NearCarFact } from '../../../engine/page/street-api.ts'
 import { ownsDetailedExterior } from './car-detail.ts'
 import { rollsOnCarWheels, type WheelProfile } from '../../../engine/page/wheel-carve.ts'
@@ -780,9 +781,20 @@ export function createModelsRender(
 
   const settle = (c: Car, exact = false) => {
     const simTime = hooks.getSimTime()
-    if (!exact && c.kind === 'parked' && vehicles.hasFlag(c, VF_HAS_GROUND) && c.settledAt !== undefined && simTime - c.settledAt < 0.5 && !graph.changedNear(c.x, c.z)) return
+    if (!exact && vehicles.hasFlag(c, VF_HAS_GROUND) && c.settledAt !== undefined && simTime - c.settledAt < 0.5 && !graph.changedNear(c.x, c.z)) {
+      if (c.kind === 'parked') return
+      if (
+        c.settledX !== undefined && c.settledZ !== undefined && c.settledH !== undefined
+        && Math.abs(c.x - c.settledX) < 0.5
+        && Math.abs(c.z - c.settledZ) < 0.5
+        && Math.abs(c.heading - c.settledH) < 0.01
+      ) {
+        vehicles.syncPose(c)
+        return
+      }
+    }
     const st = stanceOf(c.model)
-    const fx = Math.cos(c.heading), fz = Math.sin(c.heading)
+    const at = vehicles.face(c), fx = vehicles.faceX[at], fz = vehicles.faceZ[at]
     const cr = c.road ?? null
     const cAlt = c.road && c.s !== undefined
       ? (c.next && c.s > c.road.len - 40 ? c.next : c.prev && c.s < 40 ? c.prev : null)
@@ -807,6 +819,9 @@ export function createModelsRender(
       vehicles.setFlag(c, VF_GROUND_KNOWN | VF_HAS_GROUND, true)
       vehicles.setFlag(c, VF_PLACED, false)
       c.settledAt = simTime
+      c.settledX = c.x
+      c.settledZ = c.z
+      c.settledH = c.heading
       vehicles.syncPose(c)
       return
     }
@@ -859,6 +874,9 @@ export function createModelsRender(
     vehicles.setFlag(c, VF_GROUND_KNOWN | VF_HAS_GROUND, true)
     vehicles.setFlag(c, VF_PLACED, false)
     c.settledAt = simTime
+    c.settledX = c.x
+    c.settledZ = c.z
+    c.settledH = c.heading
     vehicles.syncPose(c)
   }
 
@@ -916,8 +934,7 @@ export function createModelsRender(
     if (nearEnough(d, maxDraw, was) && (!isMoving || (nearEnough(dFlat, TRAFFIC_DRAWN, was) && hasGroundOk(c))) && (!thing || landing)) {
       const dx = c.x - view.eye[0], dy = c.y - view.eye[1], dz = c.z - view.eye[2]
       const ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
-      const side = Math.hypot(dx - view.forward[0] * ahead, dy - view.forward[1] * ahead, dz - view.forward[2] * ahead)
-      if (ahead > -c.model.long && side < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long) {
+      if (ahead > -c.model.long && Math.hypot(dx - view.forward[0] * ahead, dy - view.forward[1] * ahead, dz - view.forward[2] * ahead) < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long) {
         visible = true
       }
     }
@@ -955,6 +972,48 @@ export function createModelsRender(
   }
 
   const meshWheelList: WheelVehicle[] = []
+  const meshShadeList: Shade[] = []
+  const streetShadeWheelsCache = new WeakMap<Model, readonly ShadeWheel[]>()
+  const streetShadeWheelsOf = (m: Model): readonly ShadeWheel[] | undefined => {
+    const roll = rollingModel(m), drive = roll.motor
+    if (!drive?.feet || drive.feet.length < 2 || m.kind === 'tram' || m.kind === 'cable') return undefined
+    let hit = streetShadeWheelsCache.get(roll)
+    if (!hit) {
+      hit = computeShadeWheels({
+        size: roll.size,
+        front: drive.front,
+        feet: drive.feet,
+        profile: huskWheelsOf(roll),
+      })
+      streetShadeWheelsCache.set(roll, hit)
+    }
+    return hit.length ? hit : undefined
+  }
+  const meshShades = (): readonly Shade[] => {
+    meshShadeList.length = 0
+    for (const c of drawn) {
+      if (c.drawnAs !== 'full' && !c.piece) continue
+      const thing = vehicleThingOf(c.lifecycle)
+      // Once `alive.things` has a live pose (`where(thing)` non-null), `living-wiring.ts` owns the shade:
+      // skipping here prevents any double shadow, while keeping the shade through async `landing` prevents any gap.
+      if (thing && o.alive.where(thing)) continue
+      const m = c.model, sz = m.size
+      const rot = c.rot ?? turnOf(m, c.heading, c.pitch, c.roll ?? 0)
+      const yaw = Math.atan2(-2 * (rot[0] * rot[2] - rot[1] * rot[3]), 1 - 2 * (rot[1] * rot[1] + rot[2] * rot[2]))
+      const wheels = streetShadeWheelsOf(m)
+      meshShadeList.push({
+        at: [c.x, c.y + sz[1] * 0.5, c.z],
+        yaw,
+        half: [sz[0] * 0.5, sz[2] * 0.5] as const,
+        high: sz[1],
+        lift: 0,
+        cacheKey: -1 - c.id,
+        slope: shadeSlopeFromQuat(rot),
+        ...(wheels ? { wheels } : {}),
+      })
+    }
+    return meshShadeList
+  }
   const huskWheelLookCache = new WeakMap<Model, { wheelId: string; look: NonNullable<Motor['wheels']> }>()
   const streetHuskWheelLook = (m: Model, motor: Motor, husk: NonNullable<ReturnType<typeof huskStreet>>) => {
     if (motor.wheels?.wheelId) return motor.wheels
@@ -1028,6 +1087,8 @@ export function createModelsRender(
       const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]
       const doorFL = t.doorFL ?? c.doorFL ?? 0
       const doorFR = t.doorFR ?? c.doorFR ?? 0
+      const doorRL = t.doorRL ?? c.doorRL ?? 0
+      const doorRR = t.doorRR ?? c.doorRR ?? 0
       out.push({
         key: t.id, cabinSeed: c.seed, plate: -1 - c.id, pos: body.pos, rot: body.rot, size: c.model.size, hide: hideList, lamps: body.lamps,
         ...coatOf(c),
@@ -1040,6 +1101,8 @@ export function createModelsRender(
         ...(carved ? { carved } : {}),
         ...(doorFL > 0 ? { doorFL } : {}),
         ...(doorFR > 0 ? { doorFR } : {}),
+        ...(doorRL > 0 ? { doorRL } : {}),
+        ...(doorRR > 0 ? { doorRR } : {}),
         ...(panelHealth ? { panelHealth } : {}),
         ...(detachedPanels !== undefined ? { detachedPanels } : {}),
         ...(wheelHealth ? { wheelHealth } : {}),
@@ -1064,6 +1127,8 @@ export function createModelsRender(
         ...strobeOf(c),
         ...(c.doorFL && c.doorFL > 0 ? { doorFL: c.doorFL } : {}),
         ...(c.doorFR && c.doorFR > 0 ? { doorFR: c.doorFR } : {}),
+        ...(c.doorRL && c.doorRL > 0 ? { doorRL: c.doorRL } : {}),
+        ...(c.doorRR && c.doorRR > 0 ? { doorRR: c.doorRR } : {}),
       })
     }
     return out
@@ -1105,7 +1170,7 @@ export function createModelsRender(
   }
   /**
    * Holds the street to these mesh models, whatever the hour and however the fleet has grown, or with null lets it turn
-   * again: a picture taken again has the same cars at its kerbs (sf/loading-postcards.mjs). Cars already out stay out.
+   * again: a picture taken again has the same cars at its kerbs (sf/loading-postcards.ts). Cars already out stay out.
    */
   const pinCast = (ids: readonly string[] | null) => { castPinned = ids && [...ids]; castAt = -Infinity }
   /** Each model's nearest need in cells, for the pack residency (husk-residency.ts): cars on the street, then the cast. */
@@ -1177,6 +1242,7 @@ export function createModelsRender(
     hasGroundOk,
     meshFrame,
     meshWheels: () => meshWheelList,
+    meshShades,
     huskCars,
     huskNeeds,
     inCast,

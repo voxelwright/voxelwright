@@ -3,13 +3,13 @@
 // scorch/soot, laser burns, wall skidmarks, and player-placed graffiti/posters with zero octree
 // worker rebuilds, plus frame-rate-independent rain wash-off attenuation.
 //
-// Two integration paths for Wave 2:
-//   1. Inline PBR shading in `march-shade.ts`: include `DECAL_WGSL`, bind `decalSystem.buffer`
-//      as `var<storage, read> worldDecals: WorldDecalBuffer`, and call `evalDecalsFromVis0(...)`
-//      to blend decal albedo, roughness, and HDR emissive glow before direct/GI lighting.
-//   2. Standalone deferred overlay pass: call `decalSystem.apply(encoder, params)` reading `vis0`
-//      (and optional `vis1`) to composite decals onto the linear HDR colour target in premultiplied
-//      form with zero `march-shade.ts` pipeline permutations.
+// Two ways to draw them:
+//   1. `decalSystem.apply(encoder, params)`, what the marcher does (march/draw.ts, pass `march-decals`): a box a decal,
+//      drawn over the shaded picture. A pixel reads its place from `vis0` (and `vis1`) and evaluates only the decals whose
+//      boxes cover it, so 256 marks cost what they cover and not 256 tests at every pixel of the screen (#2590).
+//   2. Inline in a shader that has a surface point already: include `DECAL_WGSL`, bind `decalSystem.buffer` as
+//      `var<storage, read> worldDecals: WorldDecalBuffer`, and call `evalDecalsFromVis0(...)`.
+// What stamps them in the game is world-marks.ts.
 import { shader, type V3 } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import { MARK_RAIN_WGSL, rainWashoffStep, surfaceRainExposure } from './marks.ts'
@@ -285,19 +285,24 @@ fn decalVoxelEdgeMask(relPos: vec3f, faceIdx: u32, aaBase: f32) -> f32 {
 
 // Evaluates all projected world decals at reference-relative position \`relPos\` (cells) and \`faceIdx\` (1..6).
 fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f32) -> DecalEval {
+  return evalDecalRange(relPos, faceIdx, surfNormal, pixelFootprint, 0u, ${MAX_WORLD_DECALS}u);
+}
+
+// The same for decals \`first\` up to \`end\`: the pass draws a box a decal and evaluates that one alone in it.
+fn evalDecalRange(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f32, first: u32, end: u32) -> DecalEval {
   var accCol = vec3f(0.0);
   var accAlpha = 0.0;
   var accRough = 0.0;
   var accRoughW = 0.0;
   var accEmit = vec3f(0.0);
 
-  let count = min(u32(max(worldDecals.header.x, 0.0)), ${MAX_WORLD_DECALS}u);
-  if (count > 0u && faceIdx >= 1u && faceIdx <= 6u && worldDecals.info.w > 0.5) {
+  let count = min(min(u32(max(worldDecals.header.x, 0.0)), ${MAX_WORLD_DECALS}u), end);
+  if (count > first && faceIdx >= 1u && faceIdx <= 6u && worldDecals.info.w > 0.5) {
     let rainWet = clamp(worldDecals.header.y, 0.0, 1.0);
     let faceBit = 1u << (faceIdx - 1u);
     let aaBase = clamp(pixelFootprint * 0.08, 0.015, 0.25);
 
-    for (var i = 0u; i < count; i++) {
+    for (var i = first; i < count; i++) {
       let d = worldDecals.items[i];
       let baseOpacity = d.colorAlpha.a;
       if (baseOpacity <= 0.002) {
@@ -580,12 +585,36 @@ struct DecalPassUniforms {
 
 ${DECAL_WGSL}
 
-@vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
-  let uv = vec2f(f32((idx << 1u) & 2u), f32(idx & 2u));
-  return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+struct DecalVs {
+  @builtin(position) pos: vec4f,
+  @location(0) @interpolate(flat) item: u32,
 }
 
-@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+// The box a decal projects through, as a 14-corner strip. Its far sides are drawn (\`cullMode: 'front'\`), so it is
+// there from inside too, and each pixel of it once. Nothing is behind a depth test: the pixel's own place decides.
+// The first decal in the buffer is drawn last, on top of the others: the order evalDecals puts them in.
+@vertex fn vs(@builtin(vertex_index) corner: u32, @builtin(instance_index) nth: u32) -> DecalVs {
+  let item = u32(max(worldDecals.header.x, 1.0)) - 1u - min(nth, u32(max(worldDecals.header.x, 1.0)) - 1u);
+  let d = worldDecals.items[item];
+  let b = 1u << corner;
+  let c = select(vec3f(-1.0), vec3f(1.0), vec3<bool>((0x287au & b) != 0u, (0x02afu & b) != 0u, (0x31e3u & b) != 0u));
+  // (evalDecalRange reads to 1.05 of a half size across, and at least a quarter and half a cell.)
+  let half = vec3f(max(d.tangentSize.w, 0.25) * 1.06, max(d.stampParams.y, 0.25) * 1.06, max(d.normalDepth.w, 0.5) * 1.01);
+  let p = d.posRadius.xyz + d.tangentSize.xyz * (c.x * half.x)
+    + cross(d.normalDepth.xyz, d.tangentSize.xyz) * (c.y * half.y) + d.normalDepth.xyz * (c.z * half.z);
+  let w = dot(p, dp.fwdTan.xyz);
+  let jit = select(vec2f(0.0), 2.0 * dp.resJitter.zw / max(dp.resJitter.xy, vec2f(1.0)), dp.resJitter.x > 1.5);
+  var out: DecalVs;
+  out.pos = vec4f(
+    dot(p, dp.rightAspect.xyz) / (dp.fwdTan.w * dp.rightAspect.w) - jit.x * w,
+    dot(p, dp.upStrength.xyz) / dp.fwdTan.w + jit.y * w,
+    0.5 * w, w);
+  out.item = item;
+  return out;
+}
+
+@fragment fn fs(in: DecalVs) -> @location(0) vec4f {
+  let at = in.pos;
   var out = vec4f(0.0);
   if (worldDecals.header.x >= 0.5 && dp.upStrength.w > 0.001) {
     let px = vec2i(at.xy);
@@ -626,7 +655,7 @@ ${DECAL_WGSL}
       }
       let spread = bitcast<f32>(dp.eyeCellSpread.w);
       let footprint = max(distT * spread, 0.05);
-      let ev = evalDecals(relPos, faceIdx, n, footprint);
+      let ev = evalDecalRange(relPos, faceIdx, n, footprint, in.item, in.item + 1u);
       let effA = clamp(ev.alpha * dp.upStrength.w, 0.0, 0.96);
       // Premultiplied linear HDR output: dst = src.rgb + dst * (1 - src.a).
       out = vec4f(ev.albedo * effA + ev.emissive * dp.upStrength.w, effA);
@@ -1306,8 +1335,8 @@ export async function createDecalSystem(
   const passLayout = device.createBindGroupLayout({
     label: 'world-decals-bgl',
     entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'uint', viewDimension: '2d' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
     ],
@@ -1318,6 +1347,7 @@ export async function createDecalSystem(
     label: `world-decals-${format}`,
     layout: passPipelineLayout,
     vertex: { module: passModule, entryPoint: 'vs' },
+    primitive: { topology: 'triangle-strip', cullMode: 'front' },
     fragment: {
       module: passModule,
       entryPoint: 'fs',
@@ -1331,24 +1361,33 @@ export async function createDecalSystem(
       }],
     },
   })
-  // Pre-compile common HDR decal targets asynchronously so the first bullet hole or scorch mark never stalls `frame()`.
-  if (typeof device.createRenderPipelineAsync === 'function') {
-    const warmFormats: GPUTextureFormat[] = device.features?.has('rg11b10ufloat-renderable')
-      ? ['rg11b10ufloat', 'rgba16float']
-      : ['rgba16float']
-    for (const fmt of warmFormats) {
-      void createRenderPipelineAsync(device, decalDesc(fmt), { warmPhase: 'first5m' }).then((p) => {
-        if (!pipelines.has(fmt)) pipelines.set(fmt, p)
-      }, () => {})
-    }
+  const compiling = new Set<GPUTextureFormat>()
+  const warmFormat = (format: GPUTextureFormat): Promise<void> => {
+    if (compiling.has(format)) return Promise.resolve()
+    compiling.add(format)
+    return createRenderPipelineAsync(device, decalDesc(format), { warmPhase: 'first5m' }).then((p) => { pipelines.set(format, p) }, (e: unknown) => {
+      console.warn(`decals: no pipeline for ${format}:`, e)
+    })
   }
-  const getPipeline = (format: GPUTextureFormat): GPURenderPipeline => {
-    let pipe = pipelines.get(format)
-    if (!pipe) {
-      pipe = createRenderPipeline(device, decalDesc(format), { warmPhase: 'first5m', allowSync: true })
-      pipelines.set(format, pipe)
+  // The scene's formats are compiled before the system is handed over, so no mark is ever stamped into a frame that
+  // would have to compile them.
+  if (typeof device.createRenderPipelineAsync === 'function') {
+    await Promise.all([
+      device.features?.has('rg11b10ufloat-renderable') ? warmFormat('rg11b10ufloat') : null,
+      warmFormat('rgba16float'),
+    ])
+  }
+  /** The pipeline for `format`, or null while it is still being compiled: the marks wait for it, the frame does not. */
+  const getPipeline = (format: GPUTextureFormat): GPURenderPipeline | null => {
+    const pipe = pipelines.get(format)
+    if (pipe) return pipe
+    if (typeof device.createRenderPipelineAsync !== 'function') {
+      const made = createRenderPipeline(device, decalDesc(format), { warmPhase: 'first5m', allowSync: true })
+      pipelines.set(format, made)
+      return made
     }
-    return pipe
+    void warmFormat(format)
+    return null
   }
 
   let cachedVis0: GPUTextureView | null = null
@@ -1400,6 +1439,8 @@ export async function createDecalSystem(
 
     apply(encoder, params) {
       if (destroyed) throw new Error('decals: cannot apply after destroy()')
+      const pipe = getPipeline(params.format)
+      if (!pipe) return
       const count = self.sync(params.view.eye, params.rainWetness ?? 0, params.worldTime ?? 0)
       if (count === 0) return
 
@@ -1444,7 +1485,6 @@ export async function createDecalSystem(
         })
       }
 
-      const pipe = getPipeline(params.format)
       const pass = encoder.beginRenderPass({
         label: 'world-decals-apply',
         colorAttachments: [{ view: params.target, loadOp: 'load', storeOp: 'store' }],
@@ -1456,7 +1496,7 @@ export async function createDecalSystem(
       }
       pass.setPipeline(pipe)
       pass.setBindGroup(0, cachedBind)
-      pass.draw(3)
+      pass.draw(14, count)
       pass.end()
     },
 

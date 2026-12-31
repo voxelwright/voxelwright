@@ -2,7 +2,7 @@
 use std::cell::RefCell;
 
 /// Square RGBA8 atlas sides (header words 20 and 24). Exteriors use 128; a large albedo-atlas sub-mesh may use
-/// 256. `engine/page/hero-limits.mjs` `HMS1_ATLAS_SIDES` keeps the same list.
+/// 256. `engine/page/hero-limits.ts` `HMS1_ATLAS_SIDES` keeps the same list.
 const ATLAS_SIDES: [u32; 2] = [128, 256];
 
 /// Bytes of a square RGBA8 atlas of `side`, when `side` is an allowed HMS1 side.

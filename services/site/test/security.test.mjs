@@ -5,9 +5,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { build } from "../generator/build.mjs";
-import { directoryAssets, headerRules } from "../scripts/serve.mjs";
-import worker, { SECURITY_HEADERS } from "../src/worker.mjs";
+import { build } from "../generator/build.ts";
+import { directoryAssets, headerRules } from "../scripts/serve.ts";
+import worker, { SECURITY_HEADERS } from "../src/worker.ts";
 
 const out = fs.mkdtempSync(path.join(os.tmpdir(), "site-security-"));
 await build({ outDir: out, drafts: false, dev: false, personalHome: true });

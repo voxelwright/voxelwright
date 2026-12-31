@@ -84,6 +84,15 @@ export function shouldSkipBootProbe(opts: {
   return false
 }
 
+/** `globalThis.__vwBoot`: which quality tier this boot chose, and why, for checks to read. */
+export interface BootChoice {
+  display: BootAutoDetectInput['display']
+  tier: ReturnType<typeof selectQualityTier>['tier']
+  reason: ReturnType<typeof selectQualityTier>['reason']
+  probed: boolean
+  breakdown: string[]
+}
+
 /**
  * Resolves memory ceiling, budget tier, and initial quality tier before allocating GPU targets or passes:
  *   1. Computes resolution-independent hardware fingerprint & checks versioned 30-day local cache.
@@ -138,7 +147,7 @@ export async function resolveBootAutoDetect(input: BootAutoDetectInput): Promise
     ? initialDecision
     : selectQualityTier(rates, input.display, memoryTier, effectiveHints)
   const budgetTier = memoryTierToBudgetTier(memoryTier, !!input.display.xr)
-  ;(globalThis as { __vwBoot?: unknown }).__vwBoot = { display: input.display, tier: decision.tier, reason: decision.reason, probed, breakdown: decision.breakdown.map((b) => `${b.tier} ${b.predictedMs}/${Math.round(b.targetMs * TARGET_HEADROOM_SHARE * 100) / 100}`) }
+  ;(globalThis as { __vwBoot?: unknown }).__vwBoot = { display: input.display, tier: decision.tier, reason: decision.reason, probed, breakdown: decision.breakdown.map((b) => `${b.tier} ${b.predictedMs}/${Math.round(b.targetMs * TARGET_HEADROOM_SHARE * 100) / 100}`) } satisfies BootChoice
 
   return {
     memoryTier,

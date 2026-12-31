@@ -90,9 +90,10 @@ export function createDamageEffects(detachedWheelTracker: DetachedWheelTracker) 
       )
     const needDetachedSync = Boolean(input.detachedPieces && (detachedWheelsMask !== 0 || detachedWheelTracker.count > 0))
     if (needWheelSparks || needDetachedSync) {
+      const heroRig = slot.tiers[0]?.rig ?? slot.baseRig ?? tier.rig
+      if (!heroRig) return
       huskModelMatrix(rootSparkScratch, car, origin)
       for (let k = 0; k < 12; k++) rootSparkScratch[k] *= fineCellsPerMeter
-      const heroRig = slot.tiers[0]!.rig
       if (needDetachedSync && input.detachedPieces) {
         detachedWheelTracker.syncCarDetachedWheels(
           car.key,

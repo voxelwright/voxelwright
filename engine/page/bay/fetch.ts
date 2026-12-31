@@ -1,14 +1,23 @@
 import { streamBusy } from '../offline.ts'
 import { readPackedBytes } from '../pack.ts'
-import { fetchStored, readStored, saveStored, WIRE_HEADER } from '../stored.ts'
+import { fetchStored, readStored, saveStored, saveStoredBlob, takeVerifiedStoredBody, WIRE_HEADER } from '../stored.ts'
 import { tileStore } from '../tile-store.ts'
+import { releaseBuffer } from '../wasm.ts'
 import { digest, pause, type StreamContext } from './context.ts'
+import type { DigestBuffer } from './cook.ts'
 import type { ManifestSource, Source } from './manifest.ts'
 import type { Requests } from './requests.ts'
 import type { TileStorage } from './storage.ts'
 import type { Tally } from './telemetry.ts'
 
-export function createTileFetch(env: StreamContext, requests: Requests, { where }: ManifestSource, storage: TileStorage, tally: Tally) {
+export function createTileFetch(
+  env: StreamContext,
+  requests: Requests,
+  { where }: ManifestSource,
+  storage: TileStorage,
+  tally: Tally,
+  digestBuffer?: DigestBuffer,
+) {
   const { readCooked, getLocalValidator, setLocalValidator, deleteLocalValidator } = storage
   const MAX_VERIFIED_KEYS = 4096
   const verifiedTiles = new Set<string>()
@@ -35,7 +44,7 @@ export function createTileFetch(env: StreamContext, requests: Requests, { where 
   /**
    * Fetches a locally served unhashed tile with HTTP conditional revalidation (`If-None-Match`/`If-Modified-Since` ->
    * `304 Not Modified`) and content-hash (`sha256(raw)`) OPFS cooked lookup (#1655). Automatically invalidates when
-   * tile bytes on disk or `cookFormat` (`core.wasm`, `bridges.bin`, `STYLE_C`, wire policy) change.
+   * tile bytes on disk or `cookFormat` (`core.wasm`, `bridges.bin`, wire policy) change.
    */
   async function fetchLocalTile(
     found: NonNullable<ReturnType<Source['find']>>,
@@ -113,7 +122,17 @@ export function createTileFetch(env: StreamContext, requests: Requests, { where 
     tile: string,
   ): Promise<{ cooked: ArrayBuffer | null; raw: ArrayBuffer | null; sha256?: string }> {
     tally.digests++
-    const contentHash = await digest(body)
+    const wantWireBlob = env.DEVICE !== 'phone' && Boolean(etag || lastModified) && tileStore.canQueue(1 + body.byteLength)
+    let contentHash: string | null
+    let wireBlob: Blob | undefined
+    if (digestBuffer) {
+      const res = await digestBuffer(body, { makeWireBlob: wantWireBlob })
+      body = res.buf
+      contentHash = res.sum
+      wireBlob = res.wireBlob
+    } else {
+      contentHash = await digest(body)
+    }
     if (!contentHash) return { cooked: null, raw: body }
     if (etag || lastModified) {
       setLocalValidator(url, {
@@ -124,9 +143,9 @@ export function createTileFetch(env: StreamContext, requests: Requests, { where 
       })
     }
     const hit = await readCooked(contentHash, format, tile)
-    if (hit) { tally.cookedHits++; return { cooked: hit, raw: null, sha256: contentHash } }
+    if (hit) { releaseBuffer(body); tally.cookedHits++; return { cooked: hit, raw: null, sha256: contentHash } }
     if (env.DEVICE !== 'phone' && (etag || lastModified)) {
-      void saveStored(contentHash, body.slice(0))
+      void (wireBlob ? saveStoredBlob(contentHash, wireBlob) : saveStored(contentHash, body))
     }
     return { cooked: null, raw: body, sha256: contentHash }
   }
@@ -139,6 +158,7 @@ export function createTileFetch(env: StreamContext, requests: Requests, { where 
     if (hash) {
       const hit = await readStored(hash)
       if (hit && hit.byteLength === found.bytes) { tally.wireHits++; return hit }
+      if (hit) releaseBuffer(hit)
     }
     for (let again = 0; ; again++) {
       tally.fetched++
@@ -157,13 +177,23 @@ export function createTileFetch(env: StreamContext, requests: Requests, { where 
         if (priority === 'high') { streamBusy.high++; busy = true }
         // A corrupt member retries loose and still passes through the release digest check below.
         let fromPack = false
+        let packBody: ArrayBuffer | null = null
         const loose = () => hash ? fetchStored(found.url, { signal: ac?.signal, priority }, hash) : requests.read(found.url, { signal: ac?.signal, priority })
         const req = again === 0 && found.pack && found.member
           ? readPackedBytes(found.pack, found.member, priority).then(bytes => {
-            ac?.signal.throwIfAborted()
-            if (!bytes || bytes.byteLength !== found.bytes) return loose()
+            if (ac?.signal.aborted) {
+              if (bytes) releaseBuffer(bytes.buffer)
+              ac.signal.throwIfAborted()
+            }
+            if (!bytes || bytes.byteLength !== found.bytes) {
+              if (bytes) releaseBuffer(bytes.buffer)
+              return loose()
+            }
             fromPack = true
-            return new Response(bytes)
+            packBody = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+              ? bytes.buffer
+              : bytes.slice().buffer
+            return null
           })
           : loose()
         answer = await (ac
@@ -171,49 +201,75 @@ export function createTileFetch(env: StreamContext, requests: Requests, { where 
           : req)
         // Under the page server a 404 or 204 is a place nobody made: sea. In a release a listed tile is never water.
         if (answer && !found.listed && (answer.status === 404 || answer.status === 204)) return null
-        if (answer?.ok) {
-          const read = answer.arrayBuffer()
-          const body = await (ac
-            ? Promise.race([read, new Promise<never>((_, rej) => { if (ac.signal.aborted) rej(new Error('tile fetch timeout')); else ac.signal.addEventListener('abort', () => rej(new Error('tile fetch timeout')), { once: true }) })])
-            : read)
-          if (!found.listed && !body.byteLength) return null
+        if (packBody || answer?.ok) {
+          const verifiedStored = !packBody && answer && found.sha256 ? takeVerifiedStoredBody(answer, found.sha256) : null
+          let body = packBody ?? verifiedStored ?? await (() => {
+            const read = answer!.arrayBuffer()
+            return ac
+              ? Promise.race([read, new Promise<never>((_, rej) => { if (ac.signal.aborted) rej(new Error('tile fetch timeout')); else ac.signal.addEventListener('abort', () => rej(new Error('tile fetch timeout')), { once: true }) })])
+              : read
+          })()
+          if (!found.listed && !body.byteLength) { releaseBuffer(body); return null }
           if (meta) {
-            meta.etag = answer.headers?.get('etag') ?? null
-            meta.lastModified = answer.headers?.get('last-modified') ?? null
+            meta.etag = answer?.headers?.get('etag') ?? null
+            meta.lastModified = answer?.headers?.get('last-modified') ?? null
             meta.wireUrl = wireOf(answer, found.url)
           }
           // What the manifest says it is: a host that sends Brotli without saying so, or a file cut short, is caught here.
           if (found.bytes === undefined) { tally.bytes += body.byteLength; return body }
           if (body.byteLength !== found.bytes) {
             mismatch = `size mismatch (got ${body.byteLength}, expected ${found.bytes})`
+            releaseBuffer(body)
             if (!fromPack) evictCorruptAsset(wireOf(answer, found.url))
           } else if (!found.sha256) {
             tally.bytes += body.byteLength
+            return body
+          } else if (verifiedStored) {
+            // `fetchStored` already computed full SHA-256 over these exact bytes and matched `found.sha256` (#2855).
+            tally.bytes += body.byteLength
+            tally.digests++
+            markVerified(found.url, found.bytes, found.sha256, wireOf(answer, found.url))
+            requests.passed(found.url, body)
             return body
           } else {
             // Skip redundant SHA-256 on already-verified SW-immutable cache hits or in-session immutable cache hits
             // (exact byteLength was just checked above); network-fetched tiles always run full SHA-256 verification.
             const swActive = !!globalThis.navigator?.serviceWorker?.controller
-            const swVerified = swActive && answer.headers?.get('x-vw-verified') === found.sha256
+            const swVerified = swActive && answer?.headers?.get('x-vw-verified') === found.sha256
             const immutableHit = verifiedTiles.has(`${found.url}\0${found.bytes}\0${found.sha256}`)
-              && /\bimmutable\b/i.test(answer.headers?.get('cache-control') ?? '')
+              && /\bimmutable\b/i.test(answer?.headers?.get('cache-control') ?? '')
             if (swVerified || immutableHit) {
               tally.bytes += body.byteLength
               tally.verifiedHits++
               return body
             }
             tally.digests++
-            const sum = await digest(body)
+            const wantWireBlob = Boolean(fromPack && hash && tileStore.canQueue(1 + body.byteLength))
+            let sum: string | null
+            let wireBlob: Blob | undefined
+            if (digestBuffer) {
+              const res = await digestBuffer(body, { expectedHash: found.sha256, makeWireBlob: wantWireBlob })
+              body = res.buf
+              sum = res.sum
+              wireBlob = res.wireBlob
+            } else {
+              sum = await digest(body)
+            }
+            if (ac?.signal.aborted) {
+              releaseBuffer(body)
+              ac.signal.throwIfAborted()
+            }
             if ((sum ?? found.sha256) === found.sha256) {
               tally.bytes += body.byteLength
               if (sum) {
-                if (fromPack && hash) void saveStored(hash, body)
+                if (fromPack && hash) void (wireBlob ? saveStoredBlob(hash, wireBlob) : saveStored(hash, body))
                 if (!fromPack) markVerified(found.url, found.bytes, found.sha256, wireOf(answer, found.url))
                 requests.passed(found.url, body)
               }
               return body
             }
             mismatch = `sha256 mismatch (got ${String(sum).slice(0, 12)}, expected ${found.sha256.slice(0, 12)})`
+            releaseBuffer(body)
             if (!fromPack) evictCorruptAsset(wireOf(answer, found.url))
           }
         }

@@ -2,6 +2,7 @@
 // without pitch-height compounding, far/hood/bumper/cinema contrast, dynamic drift swing + lateral blur,
 // speed energy ramping, elastic longitudinal pull/lean-in, and strict prefers-reduced-motion compliance.
 import * as driveCam from '../vehicles/drive-cam.ts'
+import { appendDeckOccluder, appendPieceOccluders, rayObbHit } from '../../engine/page/camera-occluders.ts'
 const { createDriveCam, DRIVE_CAM_MODES, nextDriveCam } = driveCam
 
 const failures = []
@@ -287,6 +288,39 @@ const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, 
     const deep = driveAt({ stands: awning, speed: 25, end: 900, fps, seconds: 6 })
     check(deep.inside === 0 && deep.worst < 0.5, `5 m under, the eye comes in below the edge with no step over 0.5 m (${deep.worst.toFixed(3)} m)`)
   }
+}
+
+// 7c2a. #2590: scraping along a row of shops, the car is under their awnings and so was the eye, 4.6 m back and low, with the
+// underside of one over half the picture. It goes out on the street's side, stays out from one awning to the next, and comes back after.
+{
+  const shops = (deep, low, end = -1e9) => (x, y, z) => x <= 990 || (z > end && x <= 990 + deep && y >= low && y <= low + 6 && ((z % 60) + 60) % 60 < 45)
+  const along = (stands, fps, speed = 100, seconds = 4) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, cam = createDriveCam({ pose, ground: () => 0, stands, lens: () => {} })
+    cam.sync(0, 0, true)
+    const eyes = []
+    let worst = 0, inside = 0, back = 0
+    for (let i = 0, z = 1000; i < seconds * fps; i++) {
+      z -= speed / fps
+      cam.frame(baseCtx({ dt: 1 / fps, at: [1000, 7.5, z], place: (l) => [1000 + l[0] - 9.5, 7.5 + l[1] - 6.5, z + l[2] - 22.5], vel: [0, 0, -speed], fwdSpeed: speed, horizSpeed: speed, topSpeed: 900 }))
+      const n = eyes.push([pose.x - 100, pose.y - 0.75, pose.z - z / 10])
+      if (stands(pose.x * 10, pose.y * 10, pose.z * 10)) inside++
+      if (n > 3) worst = Math.max(worst, Math.hypot(...[0, 1, 2].map((a) => eyes[n - 1][a] - 2 * eyes[n - 2][a] + eyes[n - 3][a])))
+      // (Out, it does not turn back in a gap between two awnings.)
+      if (n > fps * 1.5) back = Math.max(back, eyes[n - 2][0] - eyes[n - 1][0])
+    }
+    return { worst, inside, back, end: eyes.at(-1), far: Math.hypot(...eyes.at(-1)), least: Math.min(...eyes.map((e) => Math.hypot(...e))) }
+  }
+  const open = along((x) => x <= 990, 60)
+  for (const fps of [30, 60]) for (const [deep, low] of [[10, 22], [14, 22], [20, 22], [14, 26]]) {
+    const r = along(shops(deep, low), fps)
+    check(r.far > open.far - 0.6 && r.end[0] > 0.4 && r.end[0] < 1.8, `under awnings ${deep / 10} m deep and ${low / 10} m up at ${fps} fps the eye goes ${r.end[0].toFixed(1)} m out to the street and is ${r.far.toFixed(1)} m back (${open.far.toFixed(1)} m with none)`)
+    check(r.inside === 0 && r.least > 4.1 && r.worst < 0.08 && r.back < 0.002, `on its way it is never in one nor nearer than ${r.least.toFixed(1)} m, with no jerk (${r.worst.toFixed(3)} m a frame at the most), and stays out between them`)
+  }
+  const after = along(shops(14, 22, 800), 60, 100, 6)
+  check(Math.abs(after.end[0]) < 0.05 && after.worst < 0.08, `past the last shop it goes back behind the car (${after.end[0].toFixed(2)} m aside)`)
+  // Under a roof with no open side it stays where it was.
+  const roofed = along((x, y) => y >= 22, 60)
+  check(Math.abs(roofed.end[0]) < 0.01, `with no side open it stays behind the car (${roofed.end[0].toFixed(2)} m aside)`)
 }
 
 // 7c2b. #1924: driving through what the page still says stands (the car broke it, and the page has not heard), the eye stays
@@ -766,12 +800,39 @@ for (const fps of [20, 30, 60]) {
     const road15Ndc = projectNdcY(pose, fov, downhillGround(100, 85), 85)
     const road30Ndc = projectNdcY(pose, fov, downhillGround(100, 70), 70)
     check(
-      pose.pitch < -0.32 && eyeAboveGround > 2.0 && road15Ndc > roofNdc + 0.04 && road30Ndc > road15Ndc,
+      pose.pitch < (w > h ? -0.22 : -0.32) && eyeAboveGround > 2.0 && road15Ndc > roofNdc + 0.04 && road30Ndc > road15Ndc,
       `downhill -15 deg (${label}) clears roofline & keeps road ahead visible (pitch=${pose.pitch.toFixed(3)}, eyeH=${eyeAboveGround.toFixed(2)} m, roof=${roofNdc.toFixed(3)}, r15=${road15Ndc.toFixed(3)}, r30=${road30Ndc.toFixed(3)})`,
     )
   }
   globalThis.innerWidth = 1280
   globalThis.innerHeight = 720
+}
+
+// 8b. #2504: down an ordinary SF hill a wide screen keeps the skyline: it looks down by less than the slope, from the
+// same eye, so the road ahead shows over the roof by as much as on the flat and the whole car stays in the picture.
+{
+  const down = (degrees, lookBack = false, mode = 'close') => {
+    const slope = degrees * Math.PI / 180, speed = 190
+    const ground = (_x, z) => (z - 100) * Math.tan(slope)
+    const { cam, pose, lens } = makeHarness(ground)
+    cam.setMode(mode)
+    for (let i = 0; i < 90; i++) cam.frame(baseCtx({
+      at: [1000, 7.5, 1000], rot: pitchQuat(-slope), lookBack,
+      vel: [0, -Math.sin(slope) * speed, -Math.cos(slope) * speed], fwdSpeed: Math.cos(slope) * speed, horizSpeed: Math.cos(slope) * speed,
+    }))
+    const fov = 58 + lens().fovAdd
+    const onCar = (up, back) => projectNdcY(pose, fov, 0.75 + up * Math.cos(slope) + back * Math.sin(slope), 100 + back * Math.cos(slope) - up * Math.sin(slope))
+    return { pitch: pose.pitch, sky: pose.pitch * 180 / Math.PI + fov / 2, over: projectNdcY(pose, fov, ground(100, 85), 85) - onCar(0.65, 1.1), bumper: onCar(-0.6, 2.25), eye: pose.y - ground(0, pose.z) }
+  }
+  for (const mode of ['close', 'far']) {
+    const flat = down(0, false, mode)
+    for (const degrees of [3, 5, 8, 10, 15, 20]) {
+      const r = down(degrees, false, mode)
+      const least = flat.sky - 0.3 * degrees - Math.max(0, 0.7 * degrees - 6.9) - 0.3
+      check(r.sky > least && r.over > flat.over - 0.03 && r.bumper > -0.9 && r.eye > 2.0,
+        `down ${degrees} deg (${mode}) sees ${r.sky.toFixed(1)} deg up (flat ${flat.sky.toFixed(1)}), road at 15 m ${r.over.toFixed(3)} over the roof (flat ${flat.over.toFixed(3)}), bumper at ${r.bumper.toFixed(2)}`)
+    }
+  }
 }
 
 // 9. Cresting a steep hill (car still level while road ahead drops -15 deg): terrain look-ahead reveals the road ahead
@@ -1479,6 +1540,208 @@ for (const fps of [20, 30, 60]) {
 
   globalThis.innerWidth = 1280
   globalThis.innerHeight = 720
+}
+
+// ── Post-crash dynamic occluder resolution (rear robotaxi, tall bus, fallen lamp post, #2590) ──
+{
+  const invRot = (q, v) => {
+    const [qx, qy, qz, qw] = [-q[0], -q[1], -q[2], q[3]]
+    const tx = 2 * (qy * v[2] - qz * v[1]), ty = 2 * (qz * v[0] - qx * v[2]), tz = 2 * (qx * v[1] - qy * v[0])
+    return [v[0] + qw * tx + (qy * tz - qz * ty), v[1] + qw * ty + (qz * tx - qx * tz), v[2] + qw * tz + (qx * ty - qy * tx)]
+  }
+  /** Independent ray-vs-OBB sightline check (player rear-roof center -> camera eye, in cells). */
+  const sightBlockedBy = (from, to, boxes, pad = 1.5) => {
+    const d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]]
+    for (const b of boxes) {
+      const lo = invRot(b.rot, [from[0] - b.at[0], from[1] - b.at[1], from[2] - b.at[2]])
+      const ld = invRot(b.rot, d)
+      let tMin = -Infinity, tMax = Infinity
+      let hit = true
+      for (let i = 0; i < 3; i++) {
+        const h = b.half[i] + pad
+        if (Math.abs(ld[i]) < 1e-12) {
+          if (lo[i] < -h || lo[i] > h) { hit = false; break }
+        } else {
+          const t1 = (-h - lo[i]) / ld[i], t2 = (h - lo[i]) / ld[i]
+          tMin = Math.max(tMin, Math.min(t1, t2))
+          tMax = Math.min(tMax, Math.max(t1, t2))
+          if (tMin > tMax) { hit = false; break }
+        }
+      }
+      if (hit && tMax > 0.05 && tMin < 1.0 && tMin <= tMax) return true
+    }
+    return false
+  }
+  const runCrashScenario = (label, boxes, { stands = () => false, ceiling = false, expectNoMove = false } = {}) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    let active = false
+    const cam = createDriveCam({
+      pose,
+      ground: () => 0,
+      stands,
+      lens() {},
+      occluders(_x, _y, _z, _reach, out) {
+        if (!active) return 0
+        for (let i = 0; i < boxes.length; i++) {
+          const dst = out[i] ??= { at: [0, 0, 0], rot: [0, 0, 0, 1], half: [0, 0, 0] }
+          dst.at[0] = boxes[i].at[0]; dst.at[1] = boxes[i].at[1]; dst.at[2] = boxes[i].at[2]
+          dst.rot[0] = boxes[i].rot[0]; dst.rot[1] = boxes[i].rot[1]; dst.rot[2] = boxes[i].rot[2]; dst.rot[3] = boxes[i].rot[3]
+          dst.half[0] = boxes[i].half[0]; dst.half[1] = boxes[i].half[1]; dst.half[2] = boxes[i].half[2]
+        }
+        return boxes.length
+      },
+    })
+    cam.sync(0, 0, true)
+    for (let i = 0; i < 60; i++) cam.frame(baseCtx())
+    const restPose = { ...pose }
+    active = true
+    const head = [1000, 7.5 + 6.5 + 5, 1000]
+    const bodyTarget = [1000, 7.5 + 1.5, 1000]
+    const viewBlocked = (eye) =>
+      sightBlockedBy(head, eye, boxes) ||
+      sightBlockedBy(bodyTarget, eye, boxes) ||
+      sightBlockedBy([bodyTarget[0], bodyTarget[1] - 1.5, bodyTarget[2]], [eye[0], eye[1] - 5.5, eye[2]], boxes)
+    let clearAtS = null, maxStepM = 0, prev = [pose.x, pose.y, pose.z]
+    for (let f = 1; f <= 90; f++) {
+      cam.frame(baseCtx())
+      const stepM = Math.hypot(pose.x - prev[0], pose.y - prev[1], pose.z - prev[2])
+      if (f > 1) maxStepM = Math.max(maxStepM, stepM)
+      prev = [pose.x, pose.y, pose.z]
+      const eyeCells = [pose.x * 10, pose.y * 10, pose.z * 10]
+      const blocked = viewBlocked(eyeCells)
+      const inStatic = stands(eyeCells[0], eyeCells[1], eyeCells[2])
+      if (clearAtS === null && !blocked && !inStatic) clearAtS = f / 60
+    }
+    const endEye = [pose.x * 10, pose.y * 10, pose.z * 10]
+    const stillBlocked = viewBlocked(endEye)
+    const inStaticEnd = stands(endEye[0], endEye[1], endEye[2])
+    if (expectNoMove) {
+      const drift = Math.hypot(pose.x - restPose.x, pose.y - restPose.y, pose.z - restPose.z)
+      check(drift < 0.02, `${label}: adjacent-lane traffic causes zero camera disturbance (drift=${drift.toFixed(3)} m)`)
+      return
+    }
+    check(clearAtS !== null && clearAtS < 0.5 && !stillBlocked, `${label}: player car unobstructed in < 0.5 s (cleared at ${clearAtS === null ? 'NEVER' : clearAtS.toFixed(2) + ' s'}, endBlocked=${stillBlocked})`)
+    check(maxStepM < 0.65, `${label}: resolves smoothly without snapping (maxStep=${maxStepM.toFixed(3)} m/frame)`)
+    if (ceiling) check(!inStaticEnd, `${label}: stays clear of overhead static ceiling (eyeY=${pose.y.toFixed(2)} m)`)
+    // After blocker leaves, camera smoothly recovers back to rest pose.
+    active = false
+    for (let f = 0; f < 150; f++) cam.frame(baseCtx())
+    const returnErr = Math.hypot(pose.x - restPose.x, pose.y - restPose.y, pose.z - restPose.z)
+    check(returnErr < 0.12, `${label}: smoothly returns to normal chase pose after blocker clears (err=${returnErr.toFixed(3)} m)`)
+  }
+
+  // 1. Robotaxi / sedan stopped 4.5 m behind player's crashed car (blocks default close chase sightline at z = 1045).
+  runCrashScenario('rear robotaxi', [{ at: [1000, 10, 1045], rot: [0, 0, 0, 1], half: [10, 10, 23] }])
+  // 1b. Low sedan (1.5 m roof) directly behind player's car right under the chase lens (caught by live GPU frame!).
+  runCrashScenario('low rear sedan under lens', [{ at: [1000, 7.5, 1054], rot: [0, 0, 0, 1], half: [10, 7.5, 22] }])
+  // 2. Tall city bus (3.2 m tall) right behind player's crashed car -> must pull in cleanly ahead of bus.
+  runCrashScenario('rear city bus', [{ at: [1000, 16, 1052], rot: [0, 0, 0, 1], half: [13, 16, 26] }])
+  // 3. Fallen street lamp post lying across/behind the rear of the player's car at lens height (y = 2.0 m).
+  runCrashScenario('fallen lamp post', [{ at: [1000, 20, 1042], rot: [0, 0, 0, 1], half: [30, 4, 4] }])
+  // 4. Rear car under a low static ceiling (y >= 3.2 m) -> cannot elevate into ceiling, pulls smoothly ahead instead.
+  runCrashScenario('rear car under ceiling', [{ at: [1000, 10, 1048], rot: [0, 0, 0, 1], half: [10, 10, 23] }], {
+    stands: (_x, y) => y >= 32,
+    ceiling: true,
+  })
+  // 5. Passing traffic in adjacent lane (3.4 m right of centerline) -> must NOT disturb chase camera.
+  runCrashScenario('adjacent-lane traffic', [{ at: [1034, 10, 1045], rot: [0, 0, 0, 1], half: [10, 10, 23] }], { expectNoMove: true })
+
+  // 6. Rotated fallen lamp post (tilted diagonally at lens height behind player car).
+  const q45 = [0, Math.sin(Math.PI / 8), 0, Math.cos(Math.PI / 8)]
+  runCrashScenario('rotated fallen pole', [{ at: [1000, 20, 1042], rot: q45, half: [30, 4, 4] }])
+
+  // 7. Reduced-motion compliance: rear bus still clears cleanly in < 0.5 s without snapping.
+  {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    let active = false
+    const bus = [{ at: [1000, 16, 1052], rot: [0, 0, 0, 1], half: [13, 16, 26] }]
+    const cam = createDriveCam({
+      pose, ground: () => 0, stands: () => false, lens() {},
+      occluders(_x, _y, _z, _r, out) {
+        if (!active) return 0
+        out[0] = { at: [...bus[0].at], rot: [...bus[0].rot], half: [...bus[0].half] }
+        return 1
+      },
+    })
+    cam.sync(0, 0, true)
+    for (let i = 0; i < 60; i++) cam.frame(baseCtx({ reducedMotion: true }))
+    active = true
+    const head = [1000, 19, 1000]
+    let clearAtS = null, maxStepM = 0, prev = [pose.x, pose.y, pose.z]
+    for (let f = 1; f <= 90; f++) {
+      cam.frame(baseCtx({ reducedMotion: true }))
+      if (f > 1) maxStepM = Math.max(maxStepM, Math.hypot(pose.x - prev[0], pose.y - prev[1], pose.z - prev[2]))
+      prev = [pose.x, pose.y, pose.z]
+      if (clearAtS === null && !sightBlockedBy(head, [pose.x * 10, pose.y * 10, pose.z * 10], bus)) clearAtS = f / 60
+    }
+    check(clearAtS !== null && clearAtS < 0.5 && maxStepM < 0.65, `reduced-motion rear bus clears smoothly in < 0.5 s (cleared=${clearAtS?.toFixed(2)} s, maxStep=${maxStepM.toFixed(3)} m/frame)`)
+  }
+
+  // 8. Cinema mode cuts away cleanly when a dynamic vehicle occludes the active camera shot.
+  {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    let blocker = null
+    const cam = createDriveCam({
+      pose, ground: () => 0, stands: () => false, lens() {},
+      occluders(_x, _y, _z, _r, out) {
+        if (!blocker) return 0
+        out[0] = { at: [...blocker.at], rot: [0, 0, 0, 1], half: [...blocker.half] }
+        return 1
+      },
+    })
+    cam.setMode('cinema')
+    cam.sync(0, 0, true)
+    cam.frame(baseCtx())
+    const shotBefore = [pose.x * 10, pose.y * 10, pose.z * 10]
+    // Place a tall bus halfway between the player car and the active cinema camera.
+    blocker = { at: [(1000 + shotBefore[0]) * 0.5, (18 + shotBefore[1]) * 0.5, (1000 + shotBefore[2]) * 0.5], half: [16, 20, 26] }
+    let cutAtS = null
+    for (let f = 1; f <= 45; f++) {
+      cam.frame(baseCtx())
+      const distMoved = Math.hypot(pose.x * 10 - shotBefore[0], pose.y * 10 - shotBefore[1], pose.z * 10 - shotBefore[2])
+      if (cutAtS === null && distMoved > 25) cutAtS = f / 60
+    }
+    check(cutAtS !== null && cutAtS < 0.45, `cinema mode cuts away from a dynamic vehicle blocker in < 0.45 s (cut=${cutAtS?.toFixed(2)} s)`)
+  }
+
+  // 9. Helper unit tests: L-shaped felled street lamp post splits into shaft + arm (zero phantom air),
+  // tiny debris & ghosts are skipped, and street Deck OBB matches rotated bounds.
+  {
+    const packFace = (x, y, z, len = 1, alongZ = false) => [x | (y << 10) | (z << 20), (len & 255) | ((alongZ ? 0 : 1) << 8) | (1 << 16)]
+    const faceWords = []
+    // Slim 2x2 vertical shaft y = 0..82 at x=0..1, z=0..1, plus 18-cell horizontal arm at y=80..82 along +X (x=0..17).
+    for (let y = 0; y < 83; y++) faceWords.push(...packFace(0, y, 0, 2, false), ...packFace(0, y, 1, 2, false))
+    for (let y = 80; y < 83; y++) faceWords.push(...packFace(0, y, 0, 18, false))
+    const lampPiece = {
+      pos: [500, 40, 500],
+      rot: [0, 0, 0, 1],
+      cell: 1,
+      born: { id: 7, cells: 380, low: [0, 0, 0], size: [18, 83, 2], com: [2, 40, 1], faces: new Uint32Array(faceWords) },
+    }
+    const out = []
+    const count = appendPieceOccluders(lampPiece, out, 0)
+    check(count === 2, `felled L-shaped lamp post splits into 2 tight OBBs (shaft + arm), got ${count}`)
+    // Ray passing through empty air beneath the arm (x=512, y=30, z=480..520) must miss both OBBs.
+    const airHit = out.slice(0, count).some((b) => rayObbHit([512, 30, 480], [512, 30, 520], b, 1.5) >= 0)
+    // Ray crossing the shaft (x=499, y=30) and the mast arm (x=512, y=81) must hit.
+    const shaftHit = out.slice(0, count).some((b) => rayObbHit([499, 30, 480], [499, 30, 520], b, 1.5) >= 0)
+    const armHit = out.slice(0, count).some((b) => rayObbHit([512, 81, 480], [512, 81, 520], b, 1.5) >= 0)
+    check(!airHit && shaftHit && armHit, `L-shaped lamp OBBs block shaft & arm without phantom air (air=${airHit}, shaft=${shaftHit}, arm=${armHit})`)
+
+    const tiny = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { id: 8, cells: 24, low: [0, 0, 0], size: [4, 3, 4], com: [2, 1.5, 2], faces: new Uint32Array(0) } }
+    const ghost = { ...lampPiece, ghost: true }
+    check(appendPieceOccluders(tiny, out, 0) === 0 && appendPieceOccluders(ghost, out, 0) === 0, 'tiny debris and ghost previews are excluded from camera occluders')
+
+    // Deck OBB: 20x16x46 car standing with bottom center at (100, 0, 200), rotated 90 deg around Y.
+    const rows = new Float32Array(16 * 4)
+    for (let y = 0; y < 16; y++) rows.set([-10, 10, -23, 23], y * 4)
+    const q90 = [0, Math.SQRT1_2, 0, Math.SQRT1_2]
+    const nDeck = appendDeckOccluder({ at: [100, 0, 200], rot: q90, rows }, out, 0)
+    check(
+      nDeck === 1 && Math.abs(out[0].at[1] - 8) < 1e-4 && Math.abs(out[0].half[0] - 10) < 1e-4 && Math.abs(out[0].half[2] - 23) < 1e-4,
+      `deck OBB extracts exact center y=${out[0]?.at[1].toFixed(1)} and half=[${out[0]?.half.map((v) => v.toFixed(1)).join(',')}]`,
+    )
+  }
 }
 
 if (failures.length) {

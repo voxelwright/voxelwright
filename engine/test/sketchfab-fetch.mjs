@@ -13,7 +13,7 @@ import {
   renderDataLicensesBlock,
   upsertMarkedBlock,
   validateLicense,
-} from '../sf/sketchfab-fetch.mjs'
+} from '../sf/sketchfab-fetch.ts'
 
 describe('sketchfab-fetch pure helpers', () => {
   it('parses Sketchfab UIDs from URLs and raw hex strings', () => {

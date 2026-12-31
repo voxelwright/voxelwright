@@ -11,7 +11,7 @@
 //
 //   node test/wheel-steer-shown.mjs
 import assert from 'node:assert/strict'
-import { holdScript, LAUNCH, KMH, loadCar, openCore, replay } from './lib/drive-lab.mjs'
+import { holdScript, LAUNCH, KMH, loadCar, openCore, replay } from './lib/drive-lab.ts'
 
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
 globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }

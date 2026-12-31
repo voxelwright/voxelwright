@@ -1,4 +1,4 @@
-// The SF realm's words are set in the kit's own faces (#450, page/typeface.ts): the folder `node sf/build.mjs` writes,
+// The SF realm's words are set in the kit's own faces (#450, page/typeface.ts): the folder `node sf/build.ts` writes,
 // served as plain files. Chrome with WebGPU; one GPU is shared, so a failed run is worth one more before it is believed.
 //
 //   node test/sf-type.mjs [--no-build] [--dist dist-sf]
@@ -11,7 +11,7 @@
 //     is set in the face's key font, and that font is loaded (its file came, and the browser took it), at 1280 x 720
 //     and on an upright phone (390 x 844), with no key's words wider or taller than its key and every key on screen;
 //   - only the chosen face is fetched: the other face's key font is not asked for, nor are Zakon's glyph sets with Block
-//     (Block's is the kit's own: its lettering part, kit/src/components/lettering.js, imports it whatever the face);
+//     (Block's is the kit's own: its lettering part, kit/src/components/lettering.ts, imports it whatever the face);
 //   - what the face costs before the park is shown is said (the switch, the glyph set, the key font, as sent);
 //   - a glyph set that does not come leaves out the lettering boards alone: the logos and the banner stand;
 //   - BLOG is unlit by day, and by night its letters strike a beat apart and are all lit within four seconds.
@@ -19,23 +19,23 @@ import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
-import { voxels } from '../kit/src/core/fonts/index.js'
-import { block } from '../kit/src/core/fonts/block.js'
-import { zakon } from '../kit/src/core/fonts/zakon.js'
-import { zakoncaps } from '../kit/src/core/fonts/zakon-text.js'
-import { sign } from '../kit/src/core/fonts/sign.js'
+import { plain } from '../player/serve.ts'
+import { voxels } from '../kit/src/core/fonts/index.ts'
+import { block } from '../kit/src/core/fonts/block.ts'
+import { zakon } from '../kit/src/core/fonts/zakon.ts'
+import { zakoncaps } from '../kit/src/core/fonts/zakon-text.ts'
+import { sign } from '../kit/src/core/fonts/sign.ts'
 
 const dist = join(here, arg('dist', 'dist-sf'))
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 const FACES = [
-  { name: 'Vox Zakon', query: '', set: zakon, compact: zakoncaps, glyphs: '/kit/src/core/fonts/zakon.js', compactGlyphs: '/kit/src/core/fonts/zakon-text.js', key: 'Vox Zakon Text', keyFile: '/kit/fonts/vox-zakon/vox-zakon-text-', not: ['/kit/fonts/vox-text/'] },
-  { name: 'Vox Block', query: 'face=block', set: block, compact: sign, glyphs: '/kit/src/core/fonts/block.js', compactGlyphs: '/kit/src/core/fonts/sign.js', key: 'Vox Text', keyFile: '/kit/fonts/vox-text/vox-text-', not: ['/kit/src/core/fonts/zakon', '/kit/fonts/vox-zakon/'] },
+  { name: 'Vox Zakon', query: '', set: zakon, compact: zakoncaps, glyphs: '/kit/src/core/fonts/zakon.ts', compactGlyphs: '/kit/src/core/fonts/zakon-text.ts', key: 'Vox Zakon Text', keyFile: '/kit/fonts/vox-zakon/vox-zakon-text-', not: ['/kit/fonts/vox-text/'] },
+  { name: 'Vox Block', query: 'face=block', set: block, compact: sign, glyphs: '/kit/src/core/fonts/block.ts', compactGlyphs: '/kit/src/core/fonts/sign.ts', key: 'Vox Text', keyFile: '/kit/fonts/vox-text/vox-text-', not: ['/kit/src/core/fonts/zakon', '/kit/fonts/vox-zakon/'] },
 ]
 const site = await plain(dist, '127.0.0.1', 0, {})
 const back = await turn()
@@ -167,7 +167,7 @@ try {
   check(set === 'Vox Zakon' && said.some((t) => t.includes('?face=comic is no face')), `?face=comic is said on the console ("${said.find((t) => t.includes('face=comic'))?.slice(0, 70)}…") and BLOG is set in ${set}`)
   await context.close()
   // ── A face that does not come: the lettering boards are left out and said, and the other signs stand ──
-  const failing = await plain(dist, '127.0.0.1', 0, { fail: (path) => (path === '/kit/src/core/fonts/zakon.js' ? 503 : 0) })
+  const failing = await plain(dist, '127.0.0.1', 0, { fail: (path) => (path === '/kit/src/core/fonts/zakon.ts' ? 503 : 0) })
   const lost = await browser.newContext({ viewport: { width: 1280, height: 720 } }), torn = await lost.newPage(), warned = []
   torn.on('console', (m) => { if (m.type() === 'warning') warned.push(m.text()) })
   await torn.goto(`${failing.url}/sf/index.html?boards=1`)

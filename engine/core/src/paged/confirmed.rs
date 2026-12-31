@@ -99,6 +99,10 @@ pub(crate) struct Confirmed {
 }
 
 impl Confirmed {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.sectors.is_empty()
+    }
+
     /// Unchanged intents and ordinary streaming revisions have no payload.
     /// The single worker port orders packets. Validate before replacing any
     /// cells, and reject stale packets even if a caller resends one.

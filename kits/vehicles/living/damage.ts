@@ -1,6 +1,7 @@
 // Vehicle fine-look wear/unwear, window pane slicing, window shatter, and crash denting.
+import { PANE } from '../../../engine/rules/shots.ts'
 import type { PanelCrumbHeat } from "../../../engine/page/crumbs.ts"
-import { isWornLook } from "../../../engine/page/hero-limits.mjs"
+import { isWornLook } from "../../../engine/page/hero-limits.ts"
 import { releaseWornHero, updateHeroOccupancy } from "../../../engine/page/hero-vehicle.ts"
 import { damageOf } from "../../../engine/page/vehicle-damage.ts"
 import { SCULPTED_GLASS_SHATTER_THRESHOLD } from "../../../engine/page/vehicle-damage-map.ts"
@@ -55,7 +56,7 @@ export function createLivingDamage(ls: LivingShared) {
     let fromKit = 0
     ls.looks.set(thing, wornParts.map((f, i) => {
       // High-resolution interior cabin parts (i > 0 && per > 4, the kept cars' 1.25 cm seats and dash) need no wheel-well
-      // carving; they are drawn smooth as the outside is (sf/cabin.mjs makes them solids for it, #257), but not pictured.
+      // carving; they are drawn smooth as the outside is (sf/cabin.ts makes them solids for it, #257), but not pictured.
       const interior = i > 0 && f.per > 4
       const carving = carveWheels && !interior
       const preCarved = carving && f.wheelProfile !== undefined
@@ -582,6 +583,9 @@ export function createLivingDamage(ls: LivingShared) {
   const sendBulletGlass: LivingShared['sendBulletGlass'] = (thing, bulletGlass) => {
     const world = ls.o.world, id = thing.ref
     if (!world || !id) return
+    // A shot goes with the rest of what the hands fired (page/fired.ts), whoever's car it is; a repair is an ask of its owner's.
+    if (bulletGlass !== 'repair' && world.shots) return world.shots.fire([PANE, id, bulletGlass])
+    world.shots?.flush()
     const send = async () => {
       const accepted = await world.ask({ thing: { id, bulletGlass } }).catch(() => false)
       if (accepted || !thing.alive) return

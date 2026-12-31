@@ -1,14 +1,14 @@
 // Unit tests for Lane 2 (#584):
-//   - `sf/chassis.mjs` `buildMechanicalInterior` (combustion & electric powertrains, zero exterior/air bleed,
-//     >= 2 cells clearance from every MAT_GLASS cell, passenger cabin clear of `cabin.mjs` overlap)
-//   - `sf/chassis.mjs` `panelBoxesOf` alignment with Rust `living.rs::panel_local_box`
+//   - `sf/chassis.ts` `buildMechanicalInterior` (combustion & electric powertrains, zero exterior/air bleed,
+//     >= 2 cells clearance from every MAT_GLASS cell, passenger cabin clear of `cabin.ts` overlap)
+//   - `sf/chassis.ts` `panelBoxesOf` alignment with Rust `living.rs::panel_local_box`
 //   - `page/told.ts` `SKIN_CLIP = 16` wire decoding and strict `fits()` bounds checks
 
 import assert from 'node:assert/strict'
-import { buildMechanicalInterior, CHASSIS_KINDS, PANEL_NAMES, PANEL_ZONES, panelBoxesOf } from '../sf/chassis.mjs'
+import { buildMechanicalInterior, CHASSIS_KINDS, PANEL_NAMES, PANEL_ZONES, panelBoxesOf } from '../sf/chassis.ts'
 import { outsideAir } from '../page/voxel-shell.ts'
 import { GT_COUPE, sculptCoupeScript } from './fixtures/coupe-shell.ts'
-import { cabinOf, cropToFilled, FLOOR_DEPTH } from '../sf/cabin.mjs'
+import { cabinOf, cropToFilled, FLOOR_DEPTH } from '../sf/cabin.ts'
 import { facesWithSmooth } from '../page/fine.ts'
 import { fits, read, SKIN_CLIP_TAG } from '../page/told.ts'
 
@@ -185,7 +185,7 @@ test('electric mechanical interior builds frunk, inverter, orange HV cables, ska
   assert.equal(CHASSIS_KINDS.hvCable & 15, PLASTER)
 })
 
-test('mechanical interior leaves passenger cabin clear so cabin.mjs clips zero geometry', () => {
+test('mechanical interior leaves passenger cabin clear so cabin.ts clips zero geometry', () => {
   const [w, h, d] = size
   const per = GT_COUPE.per
   const seats = [
@@ -223,7 +223,7 @@ test('mechanical interior leaves passenger cabin clear so cabin.mjs clips zero g
         }
       }
     }
-    assert.equal(overlaps, 0, `${label}: mechanical interior must have 0 overlap with cabin.mjs passenger geometry`)
+    assert.equal(overlaps, 0, `${label}: mechanical interior must have 0 overlap with cabin.ts passenger geometry`)
   }
 })
 

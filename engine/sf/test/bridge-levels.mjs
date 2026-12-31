@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { bridgesSurvey } from '../bridges.mjs'
+import { bridgesSurvey } from '../bridges.ts'
 
 // The lidar's road surface (quarter cells) at span 218's twelve vertices (#2265): the top at the vertex, or the mean
 // of the tops 3 m to either side where a return stood over the lane, read by hand from the sf-450-city inputs. The
-// survey's own deck height rule (bridges_survey.py, read across the deck) must land on it with no fix in bridges.mjs.
+// survey's own deck height rule (bridges_survey.py, read across the deck) must land on it with no fix in bridges.ts.
 const LIDAR = [543, 547, 548, 552, 556, 559, 563, 566, 568, 571, 573, 580]
 
 test('0/208_291 span 218 rides the lidar road surface, not the truck in the scan', () => {

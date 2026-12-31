@@ -5,6 +5,7 @@ A square is a kilometre of UTM zone 10N (EPSG:26910), named by the km of its sou
 Sources and their licences: .agents/skills/bay-sources.
 
     ~/.village/engine/bay/venv/bin/python engine/bay/fetch.py 551.7_4183.5 [--depth 9] [--only lidar]
+    ~/.village/engine/bay/venv/bin/python engine/bay/fetch.py city    # the layers ground_stage.py wants whole
 """
 import concurrent.futures, json, os, sys, time, urllib.parse, urllib.request
 import pyproj
@@ -22,6 +23,10 @@ LAYERS = [('footprints', 'ynuv-fyni', 'shape'), ('streets', '3psu-pn9h', 'line')
 # bake.py treats "not a parcel" as street and draws only each parcel's outer ring (Treasure Island's 2.9 km parcel, Golden Gate Park's);
 # and whole curb polylines that cross a square are walls the carriageway cannot cross (park paths and lake edges of 1-3 km).
 WITHIN_BOX = {'landuse', 'curbs'}
+# The street ground is made again from every kerb at its full length (ground_stage.py, #2418), and from OSM's bike paths, so
+# these two are fetched once for the city into raw/city/.
+OVERPASS = 'https://overpass-api.de/api/interpreter'
+CITY = (37.69, -122.53, 37.84, -122.35)  # south, west, north, east
 
 
 def get(url, tries=5):
@@ -72,8 +77,21 @@ def square(name, size):
     return e, n, e + size, n + size
 
 
+def city():
+    out = os.path.join(RAW, 'city')
+    os.makedirs(out, exist_ok=True)
+    id = next(id for layer, id, _ in LAYERS if layer == 'curbs')
+    path = keep(f'{out}/curbs.geojson', SF.format(id=id) + '?' + urllib.parse.urlencode({'$limit': 200000}))
+    print('curbs', len(json.load(open(path))['features']))
+    query = f'[out:json][timeout:90];way["highway"="cycleway"]({",".join(map(str, CITY))});out geom tags;'
+    path = keep(f'{out}/bikeways.json', OVERPASS + '?' + urllib.parse.urlencode({'data': query}))
+    print('bikeways', len(json.load(open(path))['elements']))
+
+
 def main():
     name = sys.argv[1]
+    if name == 'city':
+        return city()
     arg = lambda k, d: sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d
     size, depth, only = float(arg('--size', 1000)), int(arg('--depth', 9)), arg('--only', None)
     e0, n0, e1, n1 = square(name, size)

@@ -6,6 +6,7 @@ import {
 } from '../vehicle-damage-understructure.ts'
 import { SCULPTED_LOD_COUNT } from '../sculpted-car-decode.ts'
 import { sculptedVisiblePartRanges, type SculptedVisibleSpan } from '../sculpted-car-rig.ts'
+import type { GhostDraw } from '../ghost-look.ts'
 import { drawStats } from './stats.ts'
 import type { SculptedModelDrawStats } from './types.ts'
 import type { CarBindings } from './bindings.ts'
@@ -277,30 +278,36 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
     }
   }
 
-  function draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux'): void {
+  function draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux', withReactive = false): void {
     if (state.unloaded || !frame.worldGroup) return
     const wantGlass = kind === 'glass'
+    const useReact = wantGlass && Boolean(frame.velocityFlag) && withReactive
     const settledKey: SculptedPipeKey =
-      kind === 'aux' ? 'aux' : wantGlass ? (frame.velocityFlag ? 'glass1' : 'glass0') : (frame.velocityFlag ? 'solid1' : 'solid0')
+      kind === 'aux'
+        ? 'aux'
+        : wantGlass
+          ? (frame.velocityFlag ? (useReact ? 'glass1React' : 'glass1') : 'glass0')
+          : (frame.velocityFlag ? 'solid1' : 'solid0')
     const damagedSettledKey: SculptedPipeKey =
       kind === 'aux'
         ? 'auxDamaged'
         : wantGlass
-          ? (frame.velocityFlag ? 'glassDamaged1' : 'glassDamaged0')
+          ? (frame.velocityFlag ? (useReact ? 'glassDamaged1React' : 'glassDamaged1') : 'glassDamaged0')
           : (frame.velocityFlag ? 'solidDamaged1' : 'solidDamaged0')
     const ditherKey: SculptedPipeKey =
       kind === 'aux'
         ? 'auxDither'
         : wantGlass
-          ? (frame.velocityFlag ? 'glassDither1' : 'glassDither0')
+          ? (frame.velocityFlag ? (useReact ? 'glassDither1React' : 'glassDither1') : 'glassDither0')
           : (frame.velocityFlag ? 'solidDither1' : 'solidDither0')
     const damagedDitherKey: SculptedPipeKey =
       kind === 'aux'
         ? 'auxDamagedDither'
         : wantGlass
-          ? (frame.velocityFlag ? 'glassDamagedDither1' : 'glassDamagedDither0')
+          ? (frame.velocityFlag ? (useReact ? 'glassDamagedDither1React' : 'glassDamagedDither1') : 'glassDamagedDither0')
           : (frame.velocityFlag ? 'solidDamagedDither1' : 'solidDamagedDither0')
 
+    // A damaged or cross-fading pipeline still compiling (`later`, pipelines.ts) is stood in for by the settled intact one.
     // 1. Settled intact opaque/glass Early-Z pass (zero discard, zero crash-grid sampling).
     const settledPipe = pipes[settledKey]
     if (settledPipe) {
@@ -316,7 +323,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
     }
 
     // 2. Settled damaged per-car Early-Z pass (binds each car's 3D crashGrid & prevCrashGrid).
-    const damagedSettledPipe = pipes[damagedSettledKey]
+    const damagedSettledPipe = pipes[damagedSettledKey] ?? settledPipe
     if (damagedSettledPipe) {
       const boundRef = { bound: false }
       for (const slot of slots) {
@@ -330,7 +337,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
     }
 
     // 3. Active LOD cross-fade intact dither pass (separate pipeline using dedicated *_dither entry points).
-    const ditherPipe = pipes[ditherKey]
+    const ditherPipe = pipes[ditherKey] ?? settledPipe
     if (ditherPipe) {
       const boundRef = { bound: false }
       for (const slot of slots) {
@@ -344,7 +351,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
     }
 
     // 4. Active LOD cross-fade damaged per-car dither pass.
-    const damagedDitherPipe = pipes[damagedDitherKey]
+    const damagedDitherPipe = pipes[damagedDitherKey] ?? pipes[ditherKey] ?? settledPipe
     if (damagedDitherPipe) {
       const boundRef = { bound: false }
       for (const slot of slots) {
@@ -446,5 +453,27 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
     }
   }
 
-  return { tallyDraws, draw }
+  /** The cars of people in passive mode (mode -3, only once their pipelines are made), each by itself: its depth, then its nearest surface, blended. */
+  function ghosts(out: GhostDraw[]): void {
+    if (state.unloaded || !frame.worldGroup) return
+    const vel = frame.velocityFlag ? 1 : 0
+    for (const slot of slots) {
+      if (!slot.ghosts || !hasAnyLoadedTier(slot)) continue
+      for (const damaged of [false, true]) {
+        const under = pipes[damaged ? (`underDamaged${vel}` as const) : (`under${vel}` as const)], ghost = pipes[damaged ? (`ghostDamaged${vel}` as const) : (`ghost${vel}` as const)]
+        if (!under || !ghost) continue
+        for (let tierIdx = 0; tierIdx < SCULPTED_LOD_COUNT; tierIdx++) {
+          const tier = slot.tiers[tierIdx], range = (damaged ? slot.damagedFadingRanges : slot.fadingRanges)[tierIdx]
+          if (!tier) continue
+          for (let first = range.first; first < range.first + range.count; first++) {
+            const planned = slot.ordered[first]
+            if (!((planned.car.ghost ?? 0) > 0)) continue
+            out.push({ far: Math.sqrt(planned.d2), draw: (pass) => { for (const pipe of [under, ghost]) recordTierBatches(pass, pipe, slot, tier, { first, count: 1 }, false, { bound: false }, damaged) } })
+          }
+        }
+      }
+    }
+  }
+
+  return { tallyDraws, draw, ghosts }
 }

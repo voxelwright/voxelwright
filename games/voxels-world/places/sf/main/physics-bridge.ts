@@ -14,16 +14,19 @@ import type { Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Answer, Ask, DisplayReceipt } from '../../../../../engine/page/mover.ts'
 import { paceProbe } from '../../../../../engine/page/pace-probe.ts'
+import { asOf, bodyLine, type BodyTrack } from '../../../../../engine/page/body-track.ts'
 import { AHEAD_K_MOST, AHEAD_MOST, STRUCK_ROAD_LOAD, type Placed, type Told } from '../../../../../engine/page/told.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { sampleStruckKind } from '../../../../../engine/page/avbd-rubble.ts'
 import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
-import { STYLE_C } from '../../../../../engine/page/style.ts'
 import { noteBusy } from '../../../../../engine/page/stall-blame.ts'
 import { HELD, streamHeld, streamOn } from '../../../../../engine/page/stream-probe.ts'
+import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
+import { fallenFittings } from '../../../../../engine/page/fitting-wire.ts'
 import { furniture, type Near } from '../../../../../engine/page/street-furniture.ts'
 import { releaseBuffer, retireCoreEdits, supportsDisplayCuts, writeWorldEdit } from '../../../../../engine/page/wasm.ts'
 import type { Flowing } from '../../../../../engine/page/water.ts'
+import { worldMarks } from '../../../../../engine/page/world-marks.ts'
 import { M, type Went } from '../../../../../engine/page/main/types.ts'
 import {
   makeWent,
@@ -37,9 +40,11 @@ import {
 } from './physics-bridge-contract.ts'
 import { computeRimSparkState } from '../../../../../engine/page/vehicle-damage-tires.ts'
 import type { PreparedImpact } from '../../../../../engine/page/paged-effects.ts'
+import { impactFloor, impactReveal } from './impact-reveal.ts'
 import { createBlastLatencyTracker, type PendingBlastLatency } from '../../../../../engine/page/spells.ts'
 import { noteCoreDropped } from '../../../../../engine/page/core-dropped.ts'
 import { createPagedSbvBridge } from './physics-sbv-bridge.ts'
+import { KNOCK_SPIN, spinOf, spinOn, TURN_EASE, TURN_FAR, TURN_ON, TURN_STEP, turnOn } from './car-turns.ts'
 import {
   auditInvisibleHits,
   createBallCarCollider,
@@ -47,8 +52,6 @@ import {
   emitToldDustEffects,
   rebindSurvivingPieces,
 } from './physics-mover-effects.ts'
-
-declare global { var VW_LANDING: boolean | undefined }
 
 export type { Went } from '../../../../../engine/page/main/types.ts'
 export { makeWent } from './physics-bridge-contract.ts'
@@ -60,50 +63,11 @@ export type { ArrivalState, PersonShadowDeps, PersonShadowController } from './p
 const MAX_TICK_DEBT = 2 * AHEAD_MOST
 /** The mover's solver step, seconds (the core's `STEP`): as much as its pose horizon can shrink by from one answer to the next. */
 const SOLVER_STEP = 1 / 120
-/** How far (radians) a driven car is drawn turned past what every other body is (`extrapolatePose`), about: 150 degrees a second for 75 ms. */
-const TURN_ON = 0.2
+/** A blow this hard (cells a second) may bend a wheel or wear a panel. */
+const HURTS_FROM = 25
 const EMPTY_FLAMES = new Float32Array(0)
 const NO_WORDS = new Float32Array(0)
 const sameWords = (a: Float32Array, b: Float32Array): boolean => a.length === b.length && a.every((v, k) => v === b[k])
-
-/** Writes the turn from `from` to `to`, gone on past `to` by `k` times as much, with the way past the common guard held to `TURN_ON`. */
-const turnOn = (from: Placed['rot'], to: Placed['rot'], guarded: number, k: number, out: [number, number, number, number]): void => {
-  if (k <= guarded) return
-  const dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3], near = dot < 0 ? -1 : 1
-  const half = Math.acos(Math.min(1, Math.abs(dot)))
-  if (half < 1e-4) return
-  const by = Math.min(k, guarded + TURN_ON / (2 * half)), a = Math.sin((1 + by) * half) / Math.sin(half), b = -near * Math.sin(by * half) / Math.sin(half)
-  for (let i = 0; i < 4; i++) out[i] = to[i] * a + from[i] * b
-}
-
-/** How fast (seconds) a driven car's drawn turn closes on where the latest step says it heads, when the two disagree. */
-const TURN_EASE = 0.12
-/** The part of that (radians, 0.3 degrees) taken up in any one frame, so that small corrections leave no lag. */
-const TURN_STEP = 0.0052
-/** Further apart than this (radians, about 30 degrees) the car was knocked round or set down: drawn there at once. */
-const TURN_FAR = 0.5
-/** A touch that changes how fast the car turns by more than this (radians a second) is a knock, not a rub or a kerb. */
-const KNOCK_SPIN = 3
-
-/** The rate (radians a second, about the world's axes) that turns `from` into `to` in `took` seconds. */
-const spinOf = (from: Placed['rot'], to: Placed['rot'], took: number, out: V3): void => {
-  const [ax, ay, az, aw] = from, [bx, by, bz, bw] = to
-  // `to` times the inverse of `from`, the short way round.
-  const x = bx * aw - bw * ax - by * az + bz * ay, y = by * aw - bw * ay - bz * ax + bx * az, z = bz * aw - bw * az - bx * ay + by * ax
-  const w = bw * aw + bx * ax + by * ay + bz * az, sin = Math.hypot(x, y, z)
-  const per = sin < 1e-9 ? 0 : (2 * Math.atan2(sin, Math.abs(w)) * (w < 0 ? -1 : 1)) / (sin * took)
-  out[0] = x * per; out[1] = y * per; out[2] = z * per
-}
-
-/** Turns `rot` on by `spin` for `dt` seconds, in place. */
-const spinOn = (rot: [number, number, number, number], spin: V3, dt: number): void => {
-  const rate = Math.hypot(spin[0], spin[1], spin[2]), half = (rate * dt) / 2
-  if (Math.abs(half) < 1e-9) return
-  const s = Math.sin(half) / rate, w = Math.cos(half), x = spin[0] * s, y = spin[1] * s, z = spin[2] * s
-  const [bx, by, bz, bw] = rot
-  rot[0] = w * bx + x * bw + y * bz - z * by; rot[1] = w * by - x * bz + y * bw + z * bx
-  rot[2] = w * bz + x * by - y * bx + z * bw; rot[3] = w * bw - x * bx - y * by - z * bz
-}
 
 /**
  * Connects the page to the `mover` physics worker (or shared-world `far` link), owns loose-body
@@ -203,7 +167,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // body that falls, turns and strikes things, drawn as faces while it moves, and cells of the world again where
   // it comes to rest (bodies.rs). The worker makes edits of its own (cells out, cells back); they are applied here
   // in the order it made them, and it is told how many of them a blast came after.
-  // `?shared=1`: the world is the one the page server keeps for everyone (world.mjs), and this page is a view of
+  // `?shared=1`: the world is the one the page server keeps for everyone (world.ts), and this page is a view of
   // it. It applies nothing of its own: what it asks comes back in the world's stream, in the world's order, with
   // what everyone else asked.
   // `?realm=id`: another realm that the server keeps (#264), in place of home.
@@ -225,7 +189,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const manageTransient = !far && moverBudget.tier === 2
   // Solo movers and their replacements use the boot module. Capture its
   // protocol before Studio can replace the page's core independently.
-  const shopWindows = !far && BAY_ON && STYLE_C && SHOP_WINDOWS && supportsDisplayCuts(getInner())
+  const shopWindows = !far && BAY_ON && SHOP_WINDOWS && supportsDisplayCuts(getInner())
   // A blast commits its crater here, then its detached glass on a solver
   // reply. Key by the actual crater so a replacement checks support at
   // that point in the edit log, even for repeated hits at the same spot.
@@ -245,6 +209,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       getInner().paged_predict_rollback?.(intent)
       if (!far && moverWorker) moverWorker.postMessage({ rollbackPredict: intent })
     }
+    w.onFloor = tile => { if (!getResetInProgress() && w === world) getRubble()?.applyFloor(tile) }
     w.onPageRetire = (id, transient) => ({
       request: { floors: getRubble()?.floors(), ...farRequest(w) },
       receive: reply => {
@@ -255,7 +220,6 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         mover.postMessage({ retireEdits: Int32Array.of(id, ...serials), retireGroupCount: 1 })
         if (reply.lamps) deps.showLamps(reply.lamps)
         for (const change of reply.far) farModel.applyEdit?.(change)
-        for (const tile of reply.floors) getRubble()?.applyFloor(tile)
       },
     })
     if (shopWindows) {
@@ -286,6 +250,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           if (!w.paged) { getRubble()?.refresh(box); farModel.edited(box) }
         }
         furniture.changed()
+        fallenTrees.changed()
         markGiEditPending()
       }
     }
@@ -395,8 +360,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     if (wait > 0) setTimeout(rehire, wait)
     else rehire()
   }
-  // (The landing moves nothing, #708: no mover, and what is asked of it is let go, as while one is rehired.)
-  if (!far && !globalThis.VW_LANDING) moverWorker = hireMover()
+  if (!far) moverWorker = hireMover()
   if (FURNITURE_ON && !far) {
     furniture.onUploaded = (tx, tz, ready) => {
       moverWorker?.postMessage({ furnitureReady: { tiles: [[tx, tz, ready ? 1 : 0]] } })
@@ -464,7 +428,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // flying to a place: `ahead` is already where it is going).
   if (STREAM) {
     // Load mover + main-core Bay tiles immediately for playable SF boots (#1611) instead of waiting for afterDissolve.
-    const eagerNear = deliveryAsked || scenarioAsked || query.has('at') || directLL || (Boolean(LOCAL) && !globalThis.VW_LANDING)
+    const eagerNear = deliveryAsked || scenarioAsked || query.has('at') || directLL || Boolean(LOCAL)
     const tell = () => {
       if (!getDissolved() && !eagerNear) return
       const ahead = getAhead()
@@ -489,7 +453,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     setInterval(tell, 500)
   }
   const waitMoverCollision = (x: number, z: number, vel?: readonly [number, number], timeoutMs = 15_000): Promise<boolean> => {
-    if (!STREAM || far || getPodiumActive() || globalThis.VW_LANDING) return Promise.resolve(true)
+    if (!STREAM || far || getPodiumActive()) return Promise.resolve(true)
     if (!moverWorker) return Promise.resolve(false)
     const id = nextBayReadyId++
     const gx = Math.round(x), gz = Math.round(z)
@@ -594,6 +558,25 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     return near
   }
   if (FURNITURE_ON) furniture.among(cars)
+  // In a shared world the steps are the server's, and each place comes with when it was so (#2387): what moves is drawn
+  // between two of them, and the car driven here on from the last (body-track.ts). Places without a time are drawn as they come.
+  const solid = (x: number, y: number, z: number) => core.world_kind(x, y, z) !== 0, tracks = new WeakMap<Piece, BodyTrack>()
+  let line = bodyLine(solid)
+  if (far) far.carrier = (ref) => {
+    for (const thing of getAlive().things) if (thing.ref === ref) { const piece = moving.get(thing.id); return piece && tracks.get(piece) }
+    return undefined
+  }
+  const drawTold = (world: Link, now: number): void => {
+    line.draw(asOf(world.clock() * 1000, performance.now(), now))
+    // (A passenger's car is another's: drawn as the world tells it, not ahead of it.)
+    const ride = getAlive().driving, mine = ride ? moving.get(ride.id) : undefined
+    for (const piece of moving.values()) {
+      const track = tracks.get(piece), w = went.get(piece)
+      if (!track || !w || !track.draw(piece === mine, piece.born)) continue
+      const { pos, rot } = track
+      writePiecePose(piece, w, pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], rot[3])
+    }
+  }
   /** Draws each thing the last step moved on to the time of this frame. */
   const drawAhead = (now: number): void => {
     const elapsed = (now - frameAt) / 1000
@@ -607,6 +590,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // still tests the frame gap when the weapon wheel slows the simulation.
     const rate = Math.min(1, pace)
     pagedSbv.drawAhead(now, pace)
+    if (far) { drawTold(far, now); return }
     const rider = drivingStep ? moving.get(drivingStep) : undefined
     for (const piece of moving.values()) {
       const w = went.get(piece)
@@ -769,6 +753,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   }
   const showEdit = (edit: Edit) => {
     furniture.changed()
+    fallenTrees.changed()
+    deps.getStreetTrees?.()?.applyEdit(edit)
     spoiled.push({ box: edit.box })
     markGiEditPending()
     if (!world.paged || adopted) tellCore(edit)
@@ -776,6 +762,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     getMe().edit(edit.words)
   }
 
+  const struckAt = (at: readonly [number, number, number], radius: number): number => sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius)
   /** The worker owns the edit and the reaction decisions. The page sends
    * the committed order to the mover and presents the returned samples. */
   const submit = (edit: Edit, farToo: boolean, request: ReactionRequest, blastAsk?: Ask, blastLatencyEntry?: PendingBlastLatency) => {
@@ -788,7 +775,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     let resolve!: (ok: boolean) => void
     const promise = new Promise<boolean>(done => { resolve = done })
     let predictedIntent = 0
+    const hit = request.impact, impact = hit && impactReveal((kind, prepared) => {
+      presentImpact(hit.at, hit.radius, kind, prepared, blastLatencyEntry)
+      if (blastAsk) deps.onBlast(hit.at, hit.radius)
+    }, () => age !== moverAge || getResetInProgress() ? null : struckAt(hit.at, hit.radius))
     const cancel = () => {
+      impact?.cancel()
       if (predictedIntent) {
         const roll = predictedIntent
         predictedIntent = 0
@@ -822,7 +814,6 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (ackedPredict) getInner().paged_predict_ack?.(ackedPredict)
       if (reply.lamps) deps.showLamps(reply.lamps)
       for (const change of reply.far) farModel.applyEdit?.(change)
-      for (const tile of reply.floors) getRubble()?.applyFloor(tile)
       if (age === moverAge) {
         for (const ask of queued) mover.postMessage(ask)
       } else if (!far) {
@@ -838,18 +829,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           blastAsk.displayHit = world.editCount
           pendingDisplayHits.set(edit, world.editCount)
         }
-        if (blastLatencyEntry) blastLatency.enqueue(blastLatencyEntry)
+        if (blastLatencyEntry && !impact?.shown) blastLatency.enqueue(blastLatencyEntry)
         mover.postMessage(blastAsk)
-      } else if (ackedPredict && !far && age === moverAge) {
-        mover.postMessage({ ackPredict: ackedPredict })
-      }
-      if (reply.impact && request.impact) {
-        const { at, radius } = request.impact
-        presentImpact(at, radius, reply.impact.kind, reply.impact, blastLatencyEntry)
-        if (blastAsk) deps.onBlast(at, radius)
-      } else if (blastLatencyEntry) {
-        blastLatency.drop(blastLatencyEntry)
-      }
+      } else if (ackedPredict && !far && age === moverAge) mover.postMessage({ ackPredict: ackedPredict })
+      if (impact?.shown && reply.impact?.floor) rubble?.applyFloor({ ...impactFloor(hit!.at, Boolean(reply.impact.deferFloor)), heights: reply.impact.floor })
+      if (reply.impact) impact?.show(reply.impact.kind, reply.impact)
+      else if (blastLatencyEntry) blastLatency.drop(blastLatencyEntry)
       if (edit.transient) world.pruneTransientEdits()
       resolve(!request.breach || reply.rooms.length > 0)
     } })
@@ -980,7 +965,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
       if (!far) noteCoreDropped(answer.droppedSeconds)
       const told = readInto(answer.words, moverTold)
-      const rideBefore = alive.riding
+      const rideBefore = alive.riding, drivenBefore = !!rideBefore && alive.driving !== rideBefore
       const driver = step ? stepRide : rideBefore
       // A place command queued after this tick has already moved the car
       // locally. Keep real cuts and strikes, but discard the obsolete LIVE.
@@ -1011,9 +996,15 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           }
         }
       }
+      if (answer.hurts) for (const { id, ...hurt } of answer.hurts) { const th = alive.things.find((x) => x.id === id); if (th) th.coreHurt = hurt }
       if (answer.repaired !== undefined) {
         const rep = alive.things.find((x) => x.id === answer.repaired)
-        if (rep) rep.tireState = undefined
+        if (rep) rep.tireState = rep.coreHurt = undefined
+      }
+      // (A shared world's server tells this of a car it holds; here nobody did, and no wheel stood bent after a crash, #2590.)
+      if (!far && told.struck.length) {
+        const struck = alive.things.filter((x) => x.alive && x.motor.feet?.length && told.struck.some((s) => s.speed >= HURTS_FROM && (s.a === x.id || s.b === x.id))).map((x) => x.id)
+        if (struck.length) mover.postMessage({ hurts: struck } satisfies Ask)
       }
       if (step) {
         for (const th of alive.things) {
@@ -1050,7 +1041,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!far) me.heard(answer, told)
       if (speed > 0) {
         const at = rideAt ?? me.feet?.at
-        if (at) deps.onCollision(speed, at, Boolean(rideBefore))
+        if (at) deps.onCollision(speed, at, Boolean(rideBefore), drivenBefore)
       }
       // Invisible-hit detector (#1613): log if the player/driven car strikes a world voxel or fells a pole
       // whose visual L0 sector or furniture tile has not uploaded to the GPU yet.
@@ -1108,10 +1099,13 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
             for (let a = 0; a < 3; a++) { w.fromPos[a] += s[a]; w.toPos[a] += s[a] }
             went.set(piece, w)
             piece.pos = [w.toPos[0], w.toPos[1], w.toPos[2]]; piece.rot = [q[0], q[1], q[2], q[3]]
+            const track = tracks.get(was)
+            if (track) { track.shift(d[0], d[1], d[2]); tracks.set(piece, track); piece.pos = [...track.pos]; piece.rot = [...track.rot] }
           }
           dropMovingPiece(was)
           if (furniture.gone(born.id)) piece.unlit = true
-        } else { fell.pieces++; fell.cells += born.cells; newLooseBorn = true }
+          fallenTrees.reborn(born.id)
+        } else { if (far && !moving.size) line = bodyLine(solid); fell.pieces++; fell.cells += born.cells; newLooseBorn = true }
         moving.set(born.id, piece)
       }
       if (newLooseBorn && answer.spawned === undefined && answer.figure === undefined) {
@@ -1121,7 +1115,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       if (world.paged) pagedSbv.applyAnswer(answer)
       // A street lamp, sign or pole that came down is drawn as itself and not as its cells (#1450).
-      if (FURNITURE_ON) for (const f of told.felled) furniture.felled(f, moving.get(f.id), !far || far.live)
+      // A fitting's fall comes the same way, with its own id where a lamp's kind would be (#2647).
+      // So does a street tree's, with the tree's (#2647).
+      for (const f of told.felled) if (!fallenFittings.felled(f) && !fallenTrees.felled(f, moving.get(f.id)) && FURNITURE_ON) furniture.felled(f, moving.get(f.id), !far || far.live)
       if (lapBorn) streamHeld(HELD['mover born'], performance.now() - lapBorn)
       // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
       // it freed, though a wide building or a tower comes loose over later answers.
@@ -1130,7 +1126,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (told.poses.length || answer.steppedSeconds) ragdolls?.ingestPoses(told.poses, answer.steppedSeconds ?? 0)
       for (const l of told.live) if (l.detachedWheels) wheelsOff.set(l.id, l.detachedWheels); else wheelsOff.delete(l.id)
       if (!far || far.live) getEars()?.told(told, moving)
-      for (const id of told.broke) { const p = moving.get(id); if (p) dropMovingPiece(p); moving.delete(id); furniture.gone(id) }
+      for (const id of told.broke) { const p = moving.get(id); if (p) dropMovingPiece(p); moving.delete(id); furniture.gone(id); fallenTrees.gone(id) }
       // Something went up of itself: the cells it emptied came as edits, and this is its fire, smoke and shock.
       if (!far || far.live) {
         const pillars = getPillars()
@@ -1143,6 +1139,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
             })
           } else smoke.blast(at, radius)
           shocks.push({ at, radius, t: folkClock.now() })
+          worldMarks(march).blast(at, radius)
           pillars?.onBlast(at, radius)
           if (!far) deps.onBlast(at, radius)
           fell.bursts++
@@ -1159,6 +1156,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const stepDt = steppedFor(answer)
       // A blast or placement can flush the entire world at the same sample time.
       // Preserve both the history and the drawn pose of every unchanged body.
+      const timed = far !== null && aheadOn && answer.stepAt !== undefined
+      if (timed && told.moves.length) line.told(answer.stepAt!, far.clock() * 1000)
       for (let i = 0; i < told.moves.length; i++) {
         const at = told.moves[i], piece = moving.get(at.id)
         if (!piece) continue
@@ -1168,9 +1167,14 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
             w.toPos[0] === at.pos[0] && w.toPos[1] === at.pos[1] && w.toPos[2] === at.pos[2] &&
             w.toRot[0] === at.rot[0] && w.toRot[1] === at.rot[1] && w.toRot[2] === at.rot[2] && w.toRot[3] === at.rot[3]) continue
         if (!w) { w = makeWent(at.pos, at.rot); went.set(piece, w) }
-        writePiecePose(piece, w, at.pos[0], at.pos[1], at.pos[2], at.rot[0], at.rot[1], at.rot[2], at.rot[3])
+        if (timed) {
+          let track = tracks.get(piece)
+          if (!track) tracks.set(piece, track = line.track())
+          track.hear(at.pos, at.rot)
+        } else writePiecePose(piece, w, at.pos[0], at.pos[1], at.pos[2], at.rot[0], at.rot[1], at.rot[2], at.rot[3])
         if (!step) {
           samples.delete(w)
+          if (far && !timed) tracks.delete(piece)
           w.hasFrom = false; w.step = -1
           w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
           w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
@@ -1222,9 +1226,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         const at = told.gone[i], piece = moving.get(at.id)
         if (piece) { piece.pos = at.pos; piece.rot = at.rot }
       }
-      if (!far && deps.onLoosePiecesStep && !(world.paged && answer.sbvDescs !== undefined) && (told.born.length > 0 || moving.size > 0 || told.gone.length > 0)) {
+      if (!far && deps.onLoosePiecesStep && (told.born.length > 0 || moving.size > 0 || told.gone.length > 0)) {
         const goneIds = told.gone.length ? told.gone.map((g) => g.id) : []
-        deps.onLoosePiecesStep(told.born, moving, goneIds)
+        deps.onLoosePiecesStep(told.born, moving, goneIds, Boolean(world.paged && answer.sbvDescs !== undefined))
       }
       emitSettledPieceEffects(told.gone, moving, lying, hue, smoke, debris)
       if ((!far || far.live) && told.dust.length) {
@@ -1287,6 +1291,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // own process moves them, and this page says only what a rider asks.
   const streaks = shots(smoke, debris)
 
+  /** How near a car's side is to somebody on foot for the solver to be told of it (cells): they fall onto it within a step or two. */
+  const UNDERFOOT = 20
   /** The street's cars as the solver was last told of them, and which solver that was. */
   let carsTold: { readonly age: number; readonly words: Float32Array } = { age: 0, words: NO_WORDS }
 
@@ -1304,9 +1310,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // The sea and the rain that loose bodies meet (#166, `bodies_set_env`): told again when the rain changes, or the mover is new.
     const env = `${moverAge}:${Math.round(march.rain * 20)}`
     if (env !== envTold) { envTold = env; const msg = { env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask; if (!far) mover.postMessage(msg); shadow?.postMessage(msg) }
-    // Where the street's cars are round whoever was thrown. (With nobody thrown the solver forgets them by itself.)
-    const thrown = far || !timeRuns || getTicking() ? [] : getThrown()
-    const cars = thrown.length ? getStreetLife()?.drawnCars(thrown) : undefined
+    // Where the street's cars are round whoever was thrown, and those the player's feet may come down on (#2498). (With
+    // nobody near one the solver forgets them by itself.)
+    const tells = !far && timeRuns && !getTicking(), thrown = tells ? getThrown() : [], afoot = tells ? getMe().feet?.at : undefined
+    const cars = thrown.length ? getStreetLife()?.drawnCars(afoot ? [...thrown, afoot] : thrown) : afoot ? getStreetLife()?.drawnCars([afoot], UNDERFOOT) : undefined
     // Somebody asleep on one of them is no body on the move. Without a step for it they hung in the air as it drove off.
     const carsMoved = cars !== undefined && !(carsTold.age === moverAge && sameWords(cars, carsTold.words))
     if (!far && timeRuns && (getBodies() > 0 || burning > 0 || running || hangOwed > 0 || carsMoved) && !getTicking()) {
@@ -1362,19 +1369,22 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     (kind, data) => (getTelemetry() as { event?: (k: string, d?: Record<string, unknown>) => void } | null)?.event?.(kind, data),
   )
 
+  /** This page's own blasts in a shared world, by place: seen and heard as they were fired, their hole is the world's to tell. */
+  const foretold = new Set<string>()
   /** A blast as it is made in the world this page draws: the cells it empties, its fire and smoke. */
   const struck = (at: readonly [number, number, number], radius: number, seen = true, displayHit?: number): void => {
+    if (far && seen && foretold.delete(at.join())) seen = false
     put()
     const start = performance.now()
     if (world.paged && !recoveringEdits && !adopted) {
       // Shared worlds reach here only on the authoritative echo. Never
       // post another blast or materialize a private room for an echo.
-      const impact = seen ? { at, radius, region: smoke.blastRegion(at), rubble: !!getRubble() } : undefined
+      const impact = seen ? { at, radius, region: smoke.blastRegion(at), rubble: !!getRubble(), deferFloor: true, deferSmoke: true } : undefined
       submit(ball(at[0], at[1], at[2], radius, 0), true, { impact })
       noteBusy('edit', 'impact intent', start, performance.now())
       return
     }
-    const struckKind = seen ? sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius) : 0
+    const struckKind = seen ? struckAt(at, radius) : 0
     const sampled = performance.now()
     if (sampled - start >= 1) noteBusy('edit', 'impact material', start, sampled)
     const crater = ball(at[0], at[1], at[2], radius, 0)
@@ -1385,12 +1395,26 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     if (seen) presentImpact(at, radius, struckKind)
   }
 
+  let smokeSampleAt = 0
+  let smokeSamplePages: typeof world.paged = undefined
   const presentImpact = (at: readonly [number, number, number], radius: number, struckKind: number, prepared?: PreparedImpact, latency?: PendingBlastLatency) => {
     const changed = performance.now()
     blastLatency.onPresentImpact(changed, latency)
     const blastCol = struckKind ? hue(struckKind) : null
     // A glass chip scatters shards. A fireball would obscure the hole.
-    if (radius !== 1 || (struckKind & 15) !== 11) smoke.blast(at, radius, prepared)
+    if (radius !== 1 || (struckKind & 15) !== 11) {
+      smoke.blast(at, radius, prepared)
+      if (prepared?.deferSmoke && prepared.region && world.paged
+        && (smokeSamplePages !== world.paged || changed - smokeSampleAt >= 350)) {
+        const pages = world.paged, region = prepared.region, point: V3 = [at[0], at[1], at[2]], age = moverAge
+        smokeSamplePages = pages
+        smokeSampleAt = changed
+        pages.smoke(region, mask => {
+          if (smokeSamplePages === pages) smokeSamplePages = undefined
+          if (pages === world.paged && age === moverAge) smoke.blastGrid?.(point, radius, { region, smoke: mask })
+        })
+      }
+    }
     noteBusy('edit', 'smoke burst', changed, performance.now())
     shocks.push({ at, radius, t: folkClock.now() })
     getEars()?.blast(at, radius)
@@ -1410,7 +1434,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const start = performance.now()
       put()
       const crater = ball(at[0], at[1], at[2], radius, 0)
-      submit(crater, true, { upper: true, impact: { at, radius, region: smoke.blastRegion(at), rubble: !!getRubble() } },
+      submit(crater, true, { upper: true, impact: { at, radius, region: smoke.blastRegion(at), rubble: !!getRubble(), deferFloor: true, deferSmoke: true } },
         { blast: [...at], radius, after: -1, spark }, latency)
       noteBusy('edit', 'impact intent', start, performance.now())
       return
@@ -1437,6 +1461,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     mover.postMessage(ask)
     // In a shared world the blast is made when the world says so (its echo), for everyone at once.
     if (!far) { struck(at, radius, true, ask.displayHit); deps.onBlast(at, radius) }
+    else if (!foretold.has(at.join())) {
+      const key = at.join()
+      foretold.add(key)
+      setTimeout(() => foretold.delete(key), 10_000)
+      presentImpact(at, radius, sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius))
+    }
   }
 
   /** Breaks what is straight ahead. What it is made of decides how far the break goes (the core's kinds), and what that leaves unheld falls. Returns where, or null for sky. */

@@ -15,7 +15,8 @@
 //
 // Both of this machine's turns on the GPU are held while it runs (a few minutes): other threads' checks wait.
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, quiet, still } from './kit.mjs'
 import { from } from './rows.mjs'
@@ -23,7 +24,7 @@ import { from } from './rows.mjs'
 const PLACES = [['street', 0, 1.8, 0, 90, -2], ['fronts', 0, 1.8, 0, 60, 5], ['roofs', 0, 12, 0, 20, -8], ['high', 0, 130, 0, 30, -22], ['far', 0, 730, 0, 200, -30]]
 const rounds = Number(arg('rounds', 5)), flags = Number(arg('flags', 3)), act = arg('do-file', '') ? readFileSync(arg('do-file', ''), 'utf8') : arg('do', ''), people = has('people')
 const serveFrom = async (dir) => {
-  const server = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null'], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] })
+  const server = spawn('node', [existsSync(join(dir, 'serve.ts')) ? 'serve.ts' : 'serve.mjs' /* another checkout may be from before the rename */, '--port', '0', '--reports', '/dev/null'], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] })
   const port = await new Promise((resolve, reject) => {
     server.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) })
     server.on('exit', (code) => reject(new Error(`the server in ${dir} ended (${code})`)))

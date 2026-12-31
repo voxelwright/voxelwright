@@ -6,9 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { verifyAccessJwt, b64url, loginOptions, MAX_PENDING_CHALLENGES } from "./worker/src/auth.mjs";
-import { checkSubmission } from "./core.mjs";
-import { setupGit, publishGit } from "./store-git.mjs";
+import { verifyAccessJwt, b64url, loginOptions, MAX_PENDING_CHALLENGES } from "./worker/src/auth.ts";
+import { checkSubmission } from "./core.ts";
+import { setupGit, publishGit } from "./store-git.ts";
 
 const enc = (o) => b64url.encode(new TextEncoder().encode(JSON.stringify(o)));
 const { publicKey, privateKey } = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
@@ -48,7 +48,7 @@ test("an Access token with no key id, or an empty one, is refused even when a ke
   assert.equal(await verifyAccessJwt(await jwt({}, { header: { alg: "RS256", kid: 1 } }), { ...env, ACCESS_JWKS: JSON.stringify({ keys: [{ ...unnamed, kid: 1 }] }) }), null);
 });
 
-/** A D1 stand-in holding only the challenges table, for the statements auth.mjs runs on it. */
+/** A D1 stand-in holding only the challenges table, for the statements auth.ts runs on it. */
 function challengeDb() {
   const rows = [];
   const statement = (sql) => ({

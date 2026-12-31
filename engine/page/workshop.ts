@@ -1,6 +1,6 @@
 // The workshop, from inside the game (#264): what models writing rules said the engine could not do, as cards, and
 // a way for the owner of this machine to send one to a development session that builds the missing engine plugin.
-// The helper on this machine does it (workshop/route.mjs); this is what is shown.
+// The helper on this machine does it (workshop/route.ts); this is what is shown.
 //
 // A chip in the corner says how many things are waiting. Open, each is a card: what was asked, by whom, and what
 // could not be done. "Send to the workshop" does not send: it shows the brief the session would be given, whole,

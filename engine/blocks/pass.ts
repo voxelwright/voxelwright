@@ -426,7 +426,7 @@ struct Halo { @builtin(position) at: vec4f, @location(0) c: vec2f, @location(1) 
 }
 `
 
-/** A cube's 36 corners, ten numbers each: where, its face's normal, which face and which corner of it, and where on the face. The order of faces and corners is the kit's (model.js `FACES`, `CORNERS`). */
+/** A cube's 36 corners, ten numbers each: where, its face's normal, which face and which corner of it, and where on the face. The order of faces and corners is the kit's (model.ts `FACES`, `CORNERS`). */
 function cubeCorners(): Float32Array<ArrayBuffer> {
   const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]], out: number[] = []
   FACES.forEach((F, f) => {

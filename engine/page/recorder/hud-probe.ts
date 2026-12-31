@@ -12,7 +12,7 @@ import {
 export const HUD_CONTROL_SELECTOR = [
   '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice',
   '#realm .cue.on', '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)', '#realm .held',
-  '#realm .fold', '#realm .sky', '#realm .egg-line', '#realm .lobbies',
+  '#realm .fold', '#realm .sky', '#realm .egg-line',
   '[data-panel="summon"] button', '[data-panel="wand-take"] button',
   '[data-panel="living"] button', '[data-panel="drive-hud"]', '[data-panel="stunts"]',
   '[data-panel="radio-yt"]', '.police-hud .ph-wanted', '.police-hud .ph-health',
@@ -133,6 +133,7 @@ export function createHudProbe(opts: HudProbeOptions): HudProbe {
   let cachedSafeInsets: SafeInsets | null = null
   let safeProbeEl: HTMLDivElement | null = null
   let hudLayoutTimer: ReturnType<typeof setTimeout> | null = null
+  let hudLayoutIdleId: number | null = null
 
   const invalidateSafeInsets = () => {
     cachedSafeInsets = null
@@ -150,6 +151,11 @@ export function createHudProbe(opts: HudProbeOptions): HudProbe {
     if (hudLayoutTimer !== null) {
       clearTimeout(hudLayoutTimer)
       hudLayoutTimer = null
+    }
+    if (hudLayoutIdleId !== null) {
+      const cic = (globalThis as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback
+      if (typeof cic === 'function') cic(hudLayoutIdleId)
+      hudLayoutIdleId = null
     }
   }
 
@@ -290,11 +296,29 @@ export function createHudProbe(opts: HudProbeOptions): HudProbe {
         return
       }
       if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return
+      if (hudLayoutTimer !== null || hudLayoutIdleId !== null) return
+      // Run the DOM `querySelectorAll` + `getBoundingClientRect` audit only during idle headroom so it
+      // never forces a 5 ms synchronous layout reflow inside a 60 fps driving frame (#2855).
+      const ric = (globalThis as { requestIdleCallback?: (cb: (d: { timeRemaining: () => number; didTimeout: boolean }) => void, opts?: { timeout: number }) => number }).requestIdleCallback
+      if (typeof ric === 'function') {
+        const scheduleIdle = () => {
+          hudLayoutIdleId = ric((deadline) => {
+            hudLayoutIdleId = null
+            if (!attached || !opts.isEnabled() || !opts.isActivePage()) return
+            if (!deadline.didTimeout && deadline.timeRemaining() < 8) {
+              scheduleIdle()
+              return
+            }
+            checkNow()
+          }, { timeout: 4000 })
+        }
+        scheduleIdle()
+        return
+      }
       if (typeof setTimeout !== 'function') {
         checkNow()
         return
       }
-      if (hudLayoutTimer !== null) return
       hudLayoutTimer = setTimeout(() => {
         hudLayoutTimer = null
         if (!attached || !opts.isEnabled() || !opts.isActivePage()) return

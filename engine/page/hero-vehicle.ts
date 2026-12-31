@@ -1,5 +1,5 @@
 // Mount a reviewed surface on the same rest grid and pose as the fine voxel skin.
-import { HERO_ALL_PARTS, NEAR_CAR_CELLS } from './hero-limits.mjs'
+import { HERO_ALL_PARTS, NEAR_CAR_CELLS } from './hero-limits.ts'
 import type { HeroHeat } from './heat-field.ts'
 import type { HeroLamps, HeroLivery } from './hero-livery.ts'
 import { palette } from './march.ts'
@@ -164,7 +164,7 @@ export function parseHeroWheels(feet: unknown, url: string): WheelProfile | unde
 
 /**
  * Which of a hero's rest cells its bake authored as mechanical parts (`record.mechanical`). A record with none owns no
- * cell: the bake shapes combustion parts only (sf/chassis.mjs `buildMechanicalInterior`), so an electric hero (the
+ * cell: the bake shapes combustion parts only (sf/chassis.ts `buildMechanicalInterior`), so an electric hero (the
  * Polygon) has no `mechanical`, and refusing it left the car without its hero mesh (#584).
  */
 export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x: number, y: number, z: number) => boolean> {

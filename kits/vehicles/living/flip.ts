@@ -45,9 +45,11 @@ export function createLivingFlip(ls: LivingShared, place: Living["place"]): Livi
     get offered() { return offered },
     reset() { watches.clear(); offer(null); leaveHeld = 0; leaveWas = false },
     frame(dt) {
-      if (ls.o.world) return
+      const world = ls.o.world
       for (const thing of ls.things) {
-        const driven = thing === ls.riding
+        const driven = thing === ls.riding && ls.seatName === "driver"
+        // In a shared world the one a player drives is theirs to flip, and the world does it (#2447).
+        if (world && !driven) { watches.delete(thing); continue }
         const car = thing.alive && (thing.controls ?? "drive") === "drive" && thing.motor.feet.length > 0
         const at = car ? ls.where(thing) : null
         if (!at) { watches.delete(thing); continue }
@@ -55,7 +57,8 @@ export function createLivingFlip(ls: LivingShared, place: Living["place"]): Livi
         if (!w) { w = new FlipWatch({ solid }); watches.set(thing, w) }
         const key = driven && actions.held(ls.o.input, "vehicle")
         const step = w.step(dt, { at: at.at, rot: at.rot, size: thing.size, front: thing.motor.front }, driven && (key || ls.held.flip), !driven)
-        if (step.place) place(thing, step.place.at, step.place.rot)
+        if (step.place && world) { if (thing.ref) void world.valet({ right: thing.ref }); watches.delete(thing) }
+        else if (step.place) place(thing, step.place.at, step.place.rot)
         if (driven) {
           offer(step)
           // The key that gets off is the key that flips: a tap while it is offered still gets off, a hold flips.

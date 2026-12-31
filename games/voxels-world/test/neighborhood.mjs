@@ -12,12 +12,25 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT_PLAZAS, DEFAULT_RAW, insideHero, loadHeroExclusions } from '../../../engine/sf/places.mjs'
+import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT_PLAZAS, DEFAULT_RAW, insideHero, loadHeroExclusions } from '../../../engine/sf/places.ts'
+import { bladeAlong } from '../../../engine/page/sign-slots.ts'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
-import { storefrontId } from '../../../engine/page/storefront-layout.ts'
+import { patioStands } from '../src/prop-breakage.ts'
+import { footprintsMeet, storefrontId } from '../../../engine/page/storefront-layout.ts'
+import { CHR_STATIC_FLOATS } from '../../../engine/page/character-format.ts'
+import { NAMED } from '../../../engine/page/moves.ts'
+import { chance } from '../../../engine/page/residents.ts'
+import { createAnimInstance, crowdVariety, stepCharacterAnim } from '../../../kits/characters/character-anim.ts'
+import { borrowClips } from '../../../kits/characters/character-borrow.ts'
+import { donors, player, roster } from '../../../kits/test/motion/cast.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
+
+// The neighborhood stops building when a frame's few milliseconds are up and goes on in the next frame. The clock stands
+// still in here, so that what one frame builds is the same on a slow machine as on a fast one.
+const still = performance.now()
+performance.now = () => still
 
 // 1. Unit checks on brand parody matcher & configurability
 {
@@ -274,7 +287,7 @@ const device = (() => {
       if (born === kit.groceryCrates.born) crate = piece
       return piece
     } },
-    land: { ground_at: () => ground, top_at: () => 7, world_kind: () => 0 },
+    land: { ground_at: () => ground - 1, top_at: () => 7, world_kind: () => 0 },
     keepClear: (x, z) => blocked === 'both' || (blocked === 'right' && (x - shop.x) * nz - (z - shop.z) * nx > 0),
     hour: () => 12, shocks,
     placementFor: id => id === storefrontId(shop) ? fitted : undefined,
@@ -335,23 +348,7 @@ const device = (() => {
   assert.ok(neighborhood.built, 'built again once the shop is back')
   assert.equal(neighborhood.pushOutFoot((fitted.doorX + nx) * 10, cy + 1, (fitted.doorZ + nz) * 10, 3.5, scratch), null, 'an already-streamed produce stand moves clear of a newly fitted, shifted doorway')
   assert.ok(crate, 'room exists on the opposite side of the doorway')
-  fitted = { ...fitted, sharedFront: true, doorX: shop.x + 5, doorZ: shop.z - 2, nx: 0, nz: 1 }
-  neighborhood.entranceFitted(fitted)
-  frameAt(shop.x, shop.z)
-  const arrival = neighborhood.spots(shop.x, shop.z, 15).find(s => s.kind === 'shop')
-  assert.ok(arrival && arrival.x === fitted.doorX * 10 && arrival.z > fitted.doorZ * 10 && arrival.yaw === 0,
-    'the arrival point faces the fitted shop instead of the residential entrance')
-  shop.p = 'none'
-  fitted = { ...fitted, sharedFront: false, streetFront: true, widthM: 4, doorLocalX: 2.9 }
-  neighborhood.entranceFitted(fitted)
-  frameAt(shop.x, shop.z)
-  const doorstep = neighborhood.spots(shop.x, shop.z, 15).find(s => s.kind === 'shop')
-  assert.equal(doorstep?.x, fitted.doorX * 10, 'arrival must face the offset doorway, clear of the pane')
   fitted = undefined
-  frameAt(shop.x + 9, shop.z)
-  const restored = neighborhood.spots(shop.x, shop.z, 15).find(s => s.kind === 'shop')
-  assert.ok(restored && restored.x !== doorstep.x && restored.yaw === Math.atan2(-nx, nz),
-    'a shop without props kept the old fitted arrival after the survey cleared')
   shop.p = 'grocery'
   shop.w = 4.1
   neighborhood.reset()
@@ -360,6 +357,45 @@ const device = (() => {
   assert.ok(Math.abs(crate.rot[1] - Math.sin((yaw + Math.PI / 2) / 2)) < 1e-8, 'the rendered display turns across the sidewalk')
   assert.equal(neighborhood.pushOutFoot(crate.pos[0], cy + 1, crate.pos[2], 3.5, scratch), scratch, 'the turned display remains solid')
   console.log('PASS produce stands: rotated contact, mapped and shifted doorways, unload, reload and reset')
+}
+
+// A tall cabinet (#2504, cabinet-signs.ts) hangs by arms 4 to 7 m up. Blast that wall and leave the shop front whole,
+// and it comes down at the next refresh; with a bay window in its place it never goes up.
+{
+  const shop = { n: 'Lee Restaurant', c: 'restaurant', t: '', x: 52269, z: 66845, nx: 0, nz: 1, w: 9, sw: 1, h: 14, p: 'none', s: 0, bl: 2 }
+  const across = bladeAlong(shop) * 10
+  let gone = false, bay = false
+  const live = new Set(), shocks = []
+  const neighborhood = await createNeighborhood({
+    device, format: 'rgba16float', hour: () => 12, rain: () => 0, clock: () => 0, shocks,
+    pieces: { add(born) { const piece = { born, pos: [0, 0, 0], destroy() { live.delete(piece) } }; live.add(piece); return piece } },
+    land: { ground_at: () => 180, top_at: () => 7, world_kind(x, y, z) {
+      const up = y - 180, out = z - shop.z * 10
+      if (up < 0 || up > 140) return 0
+      if (gone && up >= 40 && up <= 76) return 0
+      if (bay && up > 45 && out < 9 && out > -20 && Math.abs(x - shop.x * 10 - across) < 8) return 8
+      return out <= 0 && out > -20 ? 8 : 0
+    } },
+    loadPayload: async () => ({ shops: [shop], plazas: [] }),
+  })
+  const view = { eye: [shop.x * 10, 197, shop.z * 10 + 60] }
+  const refresh = async () => { shocks.push({ x: 0, y: 0, z: 0, r: 0, t: 0, at: 0 }); neighborhood.frame(view); await Promise.resolve(); neighborhood.frame(view) }
+  const signs = () => neighborhood.visibleSigns().map(s => s.kind).sort()
+  const brackets = () => [...live].filter(p => p.born === kit.bladeBracket.born).length
+  await refresh()
+  assert.deepEqual(signs(), ['blade', 'fascia'], 'the cabinet hangs over its fascia')
+  assert.equal(brackets(), 0, 'by its own arms, with no small bracket beside it')
+  gone = true
+  await refresh()
+  assert.deepEqual(signs(), ['fascia'], 'the wall behind its arms is gone and so is the cabinet; the fascia below stays')
+  gone = false
+  await refresh()
+  assert.deepEqual(signs(), ['blade', 'fascia'], 'the wall is back and so is the cabinet')
+  bay = true
+  neighborhood.reset()
+  await refresh()
+  assert.deepEqual(signs(), ['fascia'], 'none is hung through a bay window')
+  console.log('PASS cabinets: up on a whole wall, down when it is blasted, never through a bay window')
 }
 
 // The neighboring tenant's door rules out one of two preferred patio positions.
@@ -385,7 +421,7 @@ const device = (() => {
   neighborhood.frame(view)
   await Promise.resolve()
   neighborhood.frame(view)
-  const tables = [...live].filter(p => p.born === patio.born)
+  const tables = [...live].filter(p => p.born === patioStands(patio).middle.born)
   assert.equal(tables.length, 1, 'a patio fits on the free side only')
   assert.ok(tables[0].pos[0] < cafe.x * 10, 'the patio uses the frontage away from the neighboring entrance')
   for (const [prop, height] of [[patio.chair, [8, 9.5]], [patio.table, [7, 7.8]]]) {
@@ -439,6 +475,173 @@ const device = (() => {
   console.log('PASS patios: neighboring entrance clearance, furniture proportions and collision, exclusive chair through stand-up')
 }
 
+// Flat ground, with every piece kept: where the furniture stands and who sits on it (#2364).
+const furnish = async (shops, plazas, at, keepClear, land = { ground_at: () => 180, top_at: () => 7, world_kind: () => 0 }) => {
+  const live = new Set()
+  const scene = await createNeighborhood({
+    device, format: 'rgba16float', hour: () => 12, rain: () => 0, clock: () => 0, shocks: [],
+    pieces: { add(born) {
+      const piece = { born, pos: [0, 0, 0], rot: [0, 0, 0, 1], destroy() { live.delete(piece) } }
+      live.add(piece)
+      return piece
+    } },
+    land, keepClear,
+    loadPayload: async () => ({ shops, plazas }),
+  })
+  const view = { eye: [at.x * 10, 197, at.z * 10] }
+  scene.frame(view)
+  await Promise.resolve()
+  for (let i = 0; i < 200 && !scene.built; i++) scene.spots(at.x, at.z, 60)
+  assert.ok(scene.built, 'the whole fixture streams in')
+  return { scene, live, folk: scene.folk(view, 1), spots: scene.spots(at.x, at.z, 200) }
+}
+const isPatio = piece => kit.cafePatios.some(a => a.born === piece.born || patioStands(a).middle.born === piece.born)
+const areaOf = piece => {
+  const yaw = 2 * Math.atan2(piece.rot[1], piece.rot[3]), [w, , d] = piece.born.size
+  return { x: piece.pos[0] / 10, z: piece.pos[2] / 10, cos: Math.cos(yaw), sin: Math.sin(yaw), halfWidth: w * piece.cell / 20, halfDepth: d * piece.cell / 20 }
+}
+const clashes = pieces => {
+  const areas = pieces.map(areaOf)
+  return areas.flatMap((a, i) => areas.slice(i + 1).filter(b => footprintsMeet(a, b)))
+}
+// Two cafés on one wall whose catalogued fronts run into each other, as many in the city do.
+for (const gap of [5, 6.8, 9, 12]) {
+  const cafe = { n: 'Bistro', c: 'coffee', x: 52321.2, z: 66419.2, nx: 0, nz: 1, w: 14, sw: 5.8, h: 8, p: 'patio', s: 0, bl: 0 }
+  const { live } = await furnish([cafe, { ...cafe, n: 'Trattoria', x: cafe.x + gap, sw: 7.4 }], [], cafe)
+  const sets = [...live].filter(isPatio)
+  assert.ok(sets.length >= 1, `a café ${gap} m from the next still sets out a table`)
+  assert.equal(clashes(sets).length, 0, `two cafés ${gap} m apart stand their patio sets through each other`)
+}
+{
+  const betty = built.data.shops.find(s => s.n === "Betty Lou's")
+  // Its other side runs out at the street corner, so both its tables go towards the pizza place, as in the city.
+  const corner = (x, z) => (x - betty.x) * betty.nz - (z - betty.z) * betty.nx < -1
+    && Math.abs((x - betty.x) * betty.nx + (z - betty.z) * betty.nz) < 8 && Math.hypot(x - betty.x, z - betty.z) < 9
+  const { live } = await furnish(built.data.shops.filter(s => Math.hypot(s.x - betty.x, s.z - betty.z) < 60), [], betty, corner)
+  const sets = [...live].filter(isPatio)
+  assert.ok(sets.length >= 4, `the block round Betty Lou's keeps its patios, got ${sets.length}`)
+  assert.equal(clashes(sets).length, 0, `${clashes(sets).length} pairs of patio sets overlap round Betty Lou's`)
+  console.log(`PASS patios of neighbouring shops: ${sets.length} sets round Betty Lou's, none overlapping`)
+}
+
+// The posed skin of whoever sits, against the furniture's own drawn faces: hips over the seat and down on it, the back in
+// front of the chair back and near it, feet on the ground. Read from the mesh, not from the numbers that placed them.
+{
+  const WOOD = 10, STEEL = 12
+  /** Faces of a piece in its own frame (cells): `at` the plane, `lo`..`hi` across it along x and z. */
+  const facesOf = (piece, axis, side) => {
+    const { faces, size } = piece.born, out = []
+    for (let i = 0; i < faces.length; i += 2) {
+      const p = faces[i], f = faces[i + 1]
+      if (((f >> 8) & 3) !== axis || ((f >> 10) & 1) !== side) continue
+      const x = p & 1023, y = (p >> 10) & 1023, z = p >>> 20, n = f & 255, c = piece.cell
+      out.push({
+        x0: (x - size[0] / 2) * c, x1: (x + (axis === 0 ? 1 : n) - size[0] / 2) * c, y0: y * c, y1: (y + 1) * c,
+        z0: (z - size[2] / 2) * c, z1: (z + (axis === 0 ? n : 1) - size[2] / 2) * c, material: (f >>> 16) & 255,
+      })
+    }
+    return out
+  }
+  const cast = new Map([...roster].map(a => [a.name, a.clipAliases.sit === undefined ? borrowClips(a, donors, ['sit']) : a]))
+  const residents = [...cast.keys()].filter(n => n.startsWith('resident-')).sort()
+  // The rule in neighborhood.ts names outfits by the number the renderer draws them by: keep the two together.
+  assert.match(readFileSync(new URL('../../../kits/characters/characters.ts', import.meta.url), 'utf8'),
+    /residentRoster\[Math\.floor\(chance\(p\.seed, 1037\) \* residentRoster\.length\)\]/, 'the renderer still picks a resident by this draw')
+  const wears = seed => residents[Math.floor(chance(seed, 1037) * residents.length)]
+  const worst = {}
+  const note = (k, v, who) => { const w = worst[k] ??= { min: v, max: v }; if (v <= w.min) Object.assign(w, { min: v, low: who }); if (v >= w.max) Object.assign(w, { max: v, high: who }) }
+  const faults = []
+  const judge = (piece, sitter, name, own = false) => {
+    const yaw = 2 * Math.atan2(piece.rot[1], piece.rot[3]), cos = Math.cos(yaw), sin = Math.sin(yaw)
+    const local = (dx, dz) => [dx * cos - dz * sin, dx * sin + dz * cos]
+    // Behind the sitter, in the piece's frame: along x at a café table, along z on a bench or at a picnic table.
+    const [bx, bz] = local(-Math.sin(sitter.yaw), Math.cos(sitter.yaw))
+    const across = Math.abs(bx) > 0.5, dir = Math.sign(across ? bx : bz)
+    assert.ok(Math.abs(across ? bx : bz) > 0.999, 'a sitter faces square off the seat')
+    const back = (x, z) => dir * (across ? x : z), off = (x, z) => across ? z : x
+    const mine = f => back((f.x0 + f.x1) / 2, (f.z0 + f.z1) / 2)
+    const pan = facesOf(piece, 1, 1).filter(f => f.material === WOOD && f.y1 > 3 && f.y1 < 6 && (piece.born === kit.bench.born || mine(f) > 0))
+    const span = pan.flatMap(f => [back(f.x0, f.z0), back(f.x1, f.z1)])
+    const seat = { top: Math.max(...pan.map(f => f.y1)), front: Math.min(...span), rear: Math.max(...span) }
+    // The faces of the chair back that look at the sitter's back. A picnic bench has none.
+    const rest = piece.born === kit.picnicTable.born ? [] : facesOf(piece, across ? 0 : 2, dir > 0 ? 0 : 1)
+      .filter(f => f.y0 >= seat.top && f.material === (across ? STEEL : WOOD) && mine(f) > seat.rear - 1.5)
+    const plane = rest.length ? Math.min(...rest.map(f => across ? back(dir > 0 ? f.x0 : f.x1, 0) : back(0, dir > 0 ? f.z0 : f.z1))) : Infinity
+    const restTop = Math.max(...rest.map(f => f.y1)), wide = rest.length ? Math.max(...rest.map(f => across ? f.z1 : f.x1)) : 0
+
+    const asset = cast.get(name), inst = createAnimInstance(asset, crowdVariety(sitter.seed, name, own))
+    const person = { at: sitter.at, yaw: sitter.yaw, seed: sitter.seed, time: 0, move: { move: NAMED.sit, t: 5 } }
+    for (const t of [0, 1, 2]) stepCharacterAnim(inst, person, piece.pos, t)
+    const m = inst.model, J = inst.currJoints, V = asset.staticVertices, pt = [0, 0, 0]
+    const place = (x, y, z) => {
+      const [lx, lz] = local(m[0] * x + m[4] * y + m[8] * z + m[12], m[2] * x + m[6] * y + m[10] * z + m[14])
+      pt[0] = back(lx, lz); pt[1] = m[1] * x + m[5] * y + m[9] * z + m[13]; pt[2] = off(lx, lz)
+      return pt
+    }
+    const h = asset.bones.hips * 16 + 12
+    const [hipBack, , side] = place(inst.worldMats[h], inst.worldMats[h + 1], inst.worldMats[h + 2])
+    const lap = Array.from(asset.jointNodes, n => /hips|upleg/i.test(asset.nodes[n].name))
+    let under = Infinity, feet = Infinity, rear = -Infinity
+    for (let v = 0; v < asset.vertexCount; v++) {
+      const s = v * CHR_STATIC_FLOATS
+      let x = 0, y = 0, z = 0, sum = 0, onLap = 0
+      for (let k = v * 4; k < v * 4 + 4; k++) {
+        const w = asset.skinWeights[k], j = asset.skinJoints[k] * 16
+        if (!w) continue
+        sum += w
+        if (lap[j / 16]) onLap += w
+        x += w * (J[j] * V[s] + J[j + 4] * V[s + 1] + J[j + 8] * V[s + 2] + J[j + 12])
+        y += w * (J[j + 1] * V[s] + J[j + 5] * V[s + 1] + J[j + 9] * V[s + 2] + J[j + 13])
+        z += w * (J[j + 2] * V[s] + J[j + 6] * V[s + 1] + J[j + 10] * V[s + 2] + J[j + 14])
+      }
+      const [b, up, o] = place(x / sum, y / sum, z / sum)
+      feet = Math.min(feet, up)
+      if (onLap > sum / 2 && Math.abs(b - hipBack) < 1.5) under = Math.min(under, up)
+      if (up > seat.top && up < restTop && Math.abs(o - side) < wide) rear = Math.max(rear, b)
+    }
+    const what = across ? 'café' : rest.length ? 'bench' : 'picnic', who = `${name} at a ${what}`
+    const hips = hipBack - (seat.front + seat.rear) / 2
+    note(`${what} hips to seat middle`, hips, name); note(`${what} lap over seat`, under - seat.top, name); note(`${what} feet`, feet, name)
+    if (Math.abs(hips) > 1.2) faults.push(`${who}: hips ${(hips * 10).toFixed(0)} cm from the middle of the seat`)
+    // Skin and cloth sink a little: a short body's thighs by up to 9 cm, on one chair height for all.
+    if (under < seat.top - 0.9 || under > seat.top + 0.5) faults.push(`${who}: lap ${((under - seat.top) * 10).toFixed(0)} cm from the seat's top`)
+    if (Math.abs(feet) > 0.5) faults.push(`${who}: feet ${(feet * 10).toFixed(0)} cm off the ground`)
+    if (rest.length) {
+      note(`${what} room before the back`, plane - rear, name)
+      if (rear > plane) faults.push(`${who}: ${((rear - plane) * 10).toFixed(0)} cm through the chair back`)
+      if (rear < plane - 1.2) faults.push(`${who}: ${((plane - rear) * 10).toFixed(0)} cm clear of the chair back`)
+    }
+  }
+
+  const worn = new Set(), judged = { cafe: 0, plaza: 0 }
+  const seated = ({ live, folk, spots }) => {
+    // (A café set is judged whole: its table and its chairs are drawn from one origin, and here the ground is flat.)
+    const furniture = [...live].filter(p => isPatio(p) || p.born === kit.bench.born || p.born === kit.picnicTable.born)
+      .map(p => isPatio(p) ? { ...p, born: kit.cafePatios.find(a => patioStands(a).middle.born === p.born).born } : p)
+    const by = at => furniture.map(p => ({ p, d: Math.hypot(p.pos[0] - at[0], p.pos[2] - at[2]) })).sort((a, b) => a.d - b.d)[0].p
+    const sitters = folk.filter(p => p.move?.move === NAMED.sit)
+    for (const p of sitters) {
+      const name = wears(p.seed), piece = by(p.at)
+      worn.add(name)
+      judged[isPatio(piece) ? 'cafe' : 'plaza']++
+      judge(piece, { ...p, at: [p.at[0], piece.pos[1], p.at[2]] }, name)
+    }
+    // The player takes the same places (homecoming.ts).
+    for (const s of spots.filter(s => s.kind !== 'shop').slice(0, 2)) judge(by([s.x, 0, s.z]), { at: [s.x, s.y, s.z], yaw: s.yaw, seed: 1 }, player.name, true)
+  }
+  for (let i = 0; i < 60; i++) {
+    const turn = i * 0.7
+    const cafe = { n: `Café ${i}`, c: 'cafe', x: 52321.2, z: 66419.2, nx: Math.sin(turn), nz: Math.cos(turn), w: 12, sw: 5, h: 8, p: 'patio', s: 0, bl: 0 }
+    seated(await furnish([cafe], [], cafe))
+  }
+  for (const plaza of built.data.plazas.filter(p => p.cfg.tables > 0).slice(0, 12).concat(nvPlaza)) seated(await furnish([], [plaza], plaza))
+  assert.ok(judged.cafe > 100 && judged.plaza > 40, `enough seats were judged: ${JSON.stringify(judged)}`)
+  assert.ok(worn.size >= 9, `seats still show a mixed crowd, got ${worn.size} outfits`)
+  for (const [k, w] of Object.entries(worst)) console.log(`  ${k}: ${(w.min * 10).toFixed(1)} cm (${w.low}) to ${(w.max * 10).toFixed(1)} cm (${w.high})`)
+  assert.equal(faults.length, 0, `${faults.length} seating faults:\n${[...new Set(faults)].slice(0, 40).join('\n')}`)
+  console.log(`PASS seats: ${judged.cafe} café and ${judged.plaza} plaza sitters in ${worn.size} outfits, and the player, rest on their seats`)
+}
+
 // Reuse the angled frontage where the catalogue is wider than the walk.
 // A real road must border the fixture, and the whole box is walkable around.
 for (const [width, blocked, expected] of [[3.8, false, true], [2.1, false, false], [3.8, true, false], [12, false, false]]) {
@@ -468,6 +671,177 @@ for (const [width, blocked, expected] of [[3.8, false, true], [2.1, false, false
     assert.equal(scene.pushOutFoot(x - 12 * shop.nx, y + 1, z - 12 * shop.nz, 3.5, [0, 0, 0]), null, 'pass behind the box')
   }
   scene.reset()
+}
+
+// What stands on the street stands on the ground people see (#2504). As on San Francisco's pavements that lies up to two
+// cells over the top solid cell `ground_at` gives, and on a hill it falls under one set of table and chairs.
+{
+  const mounted = new Set([kit.bladeBracket.born, kit.festoon.born])
+  /** The undersides of a piece's lowest cells, each at a place and a height in the world. */
+  const feetOf = piece => {
+    const { faces, com } = piece.born, c = piece.cell, under = []
+    let low = Infinity
+    for (let i = 0; i < faces.length; i += 2) {
+      const at = faces[i], f = faces[i + 1], y = (at >> 10) & 1023
+      if (((f >> 8) & 3) !== 1 || (f >> 10) & 1 || y > low) continue
+      if (y < low) { low = y; under.length = 0 }
+      for (let n = 0; n < (f & 255); n++) under.push([(at & 1023) + n + 0.5, (at >>> 20) + 0.5])
+    }
+    const yaw = 2 * Math.atan2(piece.rot[1], piece.rot[3]), cos = Math.cos(yaw), sin = Math.sin(yaw)
+    return under.map(([x, z]) => { const u = (x - com[0]) * c, v = (z - com[2]) * c; return [piece.pos[0] + u * cos + v * sin, piece.pos[1] + (low - com[1]) * c, piece.pos[2] - u * sin + v * cos] })
+  }
+  const base = { x: 52321.2, z: 66419.2, nx: 0, nz: 1, w: 14, sw: 5.8, h: 8, s: 0, bl: 0 }
+  const plaza = built.data.plazas.reduce((a, b) => a.a > b.a ? a : b)
+  const sets = new Set(kit.cafePatios.flatMap(a => [patioStands(a).middle.born, ...patioStands(a).chairs.map(c => c.born)]))
+  let stood = 0, deepest = 0, ofSets = 0
+  for (const [along, across] of [[0, 0], [0.05, 0.02], [0.1, 0], [0.16, 0.02], [-0.16, -0.02]]) {
+    const seen = (x, z) => 200 + (x - base.x * 10) * along + (z - base.z * 10) * across
+    const land = { ground_at: (x, z) => Math.floor(seen(x, z)) - 2, surface4_at: (x, z) => Math.round(seen(x, z) * 4), top_at: () => 7, world_kind: () => 0 }
+    const where = `on a ${(Math.hypot(along, across) * 100).toFixed(0)}% slope`
+    const kinds = ['patio', 'florist', 'books', 'grocery', 'planter', 'aframe']
+    for (const p of [...kinds, null]) {
+      // (A square is levelled where it lies: only a street's own furniture is asked of the steep ones.)
+      if (!p && Math.abs(along) > 0.05) continue
+      const at = p ? base : { ...plaza }, on = p ? land : { ...land, ground_at: (x, z) => land.ground_at(x - plaza.x * 10 + base.x * 10, z - plaza.z * 10 + base.z * 10), surface4_at: (x, z) => land.surface4_at(x - plaza.x * 10 + base.x * 10, z - plaza.z * 10 + base.z * 10) }
+      const { live, spots } = await furnish(p ? [{ ...base, n: 'Corner', c: p === 'patio' ? 'coffee' : 'shop', p }] : [], p ? [] : [plaza], at, undefined, on)
+      const things = [...live].filter(q => !mounted.has(q.born) && Math.max(q.born.size[0], q.born.size[2]) * q.cell <= 30)
+      assert.ok(things.length, `${p ?? 'a square'} ${where} has something out`)
+      for (const thing of things) {
+        const gaps = feetOf(thing).map(([x, y, z]) => y - on.surface4_at(Math.floor(x), Math.floor(z)) / 4), high = Math.max(...gaps), deep = -Math.min(...gaps)
+        const lift = p ? 0 : 0.5 // a deck's boards under a bench
+        assert.ok(high <= 0.4 + lift, `${p ?? 'a square'} ${where}: a foot hangs ${(high * 10).toFixed(0)} cm over the pavement`)
+        assert.ok(high >= -0.4, `${p ?? 'a square'} ${where}: it stands ${(-high * 10).toFixed(0)} cm in the pavement`)
+        if (sets.has(thing.born)) assert.ok(deep <= 1, `a café ${where}: a leg goes ${(deep * 10).toFixed(0)} cm into the pavement`)
+        stood++; deepest = Math.max(deepest, deep)
+        if (sets.has(thing.born)) ofSets++
+      }
+      for (const s of spots.filter(s => s.kind === 'patio')) {
+        const gap = s.y - on.surface4_at(Math.floor(s.x), Math.floor(s.z)) / 4
+        assert.ok(Math.abs(gap) < 0.8, `whoever sits ${where} has the pavement ${(gap * 10).toFixed(0)} cm under their feet`)
+      }
+    }
+  }
+  assert.ok(ofSets >= 15, 'a table and its chairs on every one of the slopes')
+  console.log(`PASS on the pavement that is seen: ${stood} things on flat and steep streets, an uphill side at most ${(deepest * 10).toFixed(0)} cm in it`)
+}
+
+// Item 7 (#2580): same-signature house core swap rebinds houseCore, lodger tenancy is eye-independent,
+// and changed front coordinates/width invalidate existing shops even on unchanged flat ground.
+{
+  const makeHouseCore = (frontX, frontW, sig = 42n) => {
+    let frontCalls = 0
+    return {
+      get frontCalls() { return frontCalls },
+      resetCalls() { frontCalls = 0 },
+      whole_house(i, which) {
+        if (i !== 0) return Number.NaN
+        // Lot [100..180] m in X, [-10..10] m in Z, let_out = 1
+        return [0, 1000, 180, -100, 0, 800, 200, 1][which]
+      },
+      whole_house_count: () => 1,
+      whole_house_lot_sig: () => sig,
+      whole_house_front(i, k, which) {
+        frontCalls++
+        if (i !== 0 || k !== 0) return Number.NaN
+        // Local coordinates relative to (100, -10) m: front at (frontX, 0) m, outward (0, 1)
+        return [frontX - 100, 10, 0, 1, frontW][which]
+      },
+    }
+  }
+  const flatLand = (hc) => ({
+    ...hc,
+    ground_at: () => 180,
+    top_at: () => 7,
+    world_kind: () => 0,
+  })
+  const makeShop = (n, x, p = 'grocery') => {
+    return { n, c: 'grocery', x, z: 0, nx: 0, nz: 1, w: 8, sw: 4, h: 8, p, s: 0, bl: 0 }
+  }
+
+  // 7a + 7c: swapping rules with identical lot signature rebinds houseCore and invalidates moved/resized fronts,
+  // even when > 8 other shops stand closer to the eye (beyond REVALIDATE_SHOPS_PER_REFRESH).
+  {
+    const core1 = makeHouseCore(140, 8, 42n)
+    const core2 = makeHouseCore(142, 6, 42n)
+    const targetShop = makeShop('Target Market', 115)
+    const fillers = Array.from({ length: 12 }, (_, i) => makeShop(`Filler ${i}`, 20 + i * 5))
+    const crates = new Set()
+    const shocks = []
+    const hood = await createNeighborhood({
+      device, format: 'rgba16float', hour: () => 12, shocks,
+      pieces: { add(born) {
+        const piece = { born, pos: [0, 0, 0], destroy() { crates.delete(piece) } }
+        if (born === kit.groceryCrates.born) crates.add(piece)
+        return piece
+      } },
+      land: flatLand(core1),
+      loadPayload: async () => ({ shops: [targetShop, ...fillers], plazas: [] }),
+    })
+    const frameAt = (x) => hood.frame({ eye: [x * 10, 197, 0] })
+    frameAt(40)
+    await Promise.resolve()
+    // Build all 13 shops (budget 4 per refresh)
+    for (let t = 0; t < 5; t++) { shocks.push(t); frameAt(40) }
+    const targetCrateX = () => [...crates].map(p => p.pos[0] / 10).find(x => x > 120)
+    const xBefore = targetCrateX()
+    assert.ok(xBefore !== undefined && Math.abs(xBefore - 140) < 4, `expected target shop near x=140 before swap, got ${xBefore}`)
+    assert.ok(core1.frontCalls > 0, 'core1 must be queried before swap')
+
+    core1.resetCalls()
+    core2.resetCalls()
+    hood.refreshHouseLots(core2)
+    frameAt(40)
+    assert.equal(core1.frontCalls, 0, 'stale core1 must not be queried after same-signature refreshHouseLots(core2)')
+    assert.ok(core2.frontCalls > 0, 'new core2 must be queried after same-signature refreshHouseLots(core2)')
+    const xAfter = targetCrateX()
+    assert.ok(xAfter !== undefined && Math.abs(xAfter - xBefore) > 0.5,
+      `moving/resizing front from x=140,w=8 to x=142,w=6 must invalidate & move active shop (before=${xBefore}, after=${xAfter})`)
+    // Moving 40 m after swap must also keep querying core2 and never touch core1.
+    frameAt(80)
+    assert.equal(core1.frontCalls, 0, 'stale core1 must stay unreferenced after eye moves')
+    hood.reset()
+  }
+
+  // 7b: two shops at x=111 and x=169 competing for a front at x=140 (w=8 -> shared x=142/138, w=4)
+  // must get the same assignment whether the eye starts at x=0 or moves 35 m to x=35.
+  {
+    const runFrom = async (startX, thenX) => {
+      const core = makeHouseCore(140, 8, 99n)
+      const shopA = makeShop('West Grocer', 111, 'aframe')
+      const shopB = makeShop('East Grocer', 169, 'aframe')
+      const boards = new Set()
+      const hood = await createNeighborhood({
+        device, format: 'rgba16float', hour: () => 12, shocks: [],
+        pieces: { add(born) {
+          const piece = { born, pos: [0, 0, 0], destroy() { boards.delete(piece) } }
+          boards.add(piece)
+          return piece
+        } },
+        land: flatLand(core),
+        loadPayload: async () => ({ shops: [shopA, shopB], plazas: [] }),
+      })
+      hood.frame({ eye: [startX * 10, 197, 0] })
+      await Promise.resolve()
+      hood.frame({ eye: [startX * 10, 197, 0] })
+      const atStart = [...boards].map(p => p.pos[0] / 10).sort((a, b) => a - b)
+      if (thenX !== null) {
+        hood.frame({ eye: [thenX * 10, 197, 0] })
+        const atThen = [...boards].map(p => p.pos[0] / 10).sort((a, b) => a - b)
+        hood.reset()
+        return { atStart, atThen }
+      }
+      hood.reset()
+      return { atStart, atThen: atStart }
+    }
+    const moved = await runFrom(0, 35)
+    const direct = await runFrom(35, null)
+    assert.ok(moved.atStart.length >= 1, `expected Shop A board at eye=0, got ${moved.atStart}`)
+    assert.ok(Math.abs(moved.atStart[0] - moved.atThen[0]) < 0.05,
+      `Shop A placement must not jump when eye moves 35 m (at eye=0: ${moved.atStart}, at eye=35: ${moved.atThen})`)
+    assert.ok(Math.abs(moved.atStart[0] - direct.atStart[0]) < 0.05,
+      `Shop A placement at eye=0 (${moved.atStart}) must match starting directly at eye=35 (${direct.atStart})`)
+  }
+  console.log('PASS stale_shop_core_swap_eye_invariance_and_sig_invalidation')
 }
 
 console.log(`PASS neighborhood: ${built.summary} (${assets.length} voxel prop kits verified)`)

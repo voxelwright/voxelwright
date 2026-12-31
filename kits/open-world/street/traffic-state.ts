@@ -172,7 +172,8 @@ export interface TrafficShared {
   stuckHonksStat: number; lastStuckHorn: number; lastPedHorn: number
   raceWrecksStat: number; raceWreckShoves: number; raceWrecksCleared: number
   crashCountStat: number; nearMissCountStat: number; hornResponsesStat: number; sentAwayStat: number; brokeStat: number
-  filled: boolean; lastEye: number[] | null
+  /** The first cars are all there. `arriving`: they come while an eye comes down to the player, and none may appear before it. */
+  filled: boolean; arriving: boolean; busesIn: boolean; carsIn: boolean; fillAsked: number; parkFilled: boolean; lastEye: number[] | null
   lastView: View | null
   probes: number
 
@@ -258,6 +259,7 @@ export interface TrafficShared {
   carModels: () => Model[]
   mixOf: (r: Road, cars: Model[]) => Model
   isSolidBuildingMat: (m: number) => boolean
+  isBarrierAt: (x: number, baseY: number, z: number, includeBuildings?: boolean) => boolean
   isLateralPathClearOfWalls: (r: Road, lane: number, fromS: number, dist: number, shift: number, halfW: number) => boolean
   open: (r: Road) => boolean
   ensureProfile: (c: Car) => DriverProfile
@@ -297,10 +299,11 @@ export interface TrafficShared {
   reachable: (feet: readonly number[] | null) => void
   passKind: (car: Car, kmh: number) => "car" | "truck" | "tram" | "train"
   passBy: (car: Car, eye: readonly number[], listen: boolean) => void
-  spawn: (view: View, any: boolean) => void
+  spawn: (view: View, any: boolean, landing?: boolean) => boolean
   standsAside: (c: Car) => boolean
+  standsFor: (o: Car, c: Car) => boolean
   laneInto: (c: Car, to: Road, lane: number) => number
-  oncoming: (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => boolean
+  oncoming: (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => Car | undefined
   busSpawn: (view: View, any: boolean, t: number) => void
 
   onRobotaxiModelReady: (built: Model) => void
@@ -503,7 +506,7 @@ export function createTrafficShared(
     busStops: 0, busLooked: -Infinity, stuckHonksStat: 0, lastStuckHorn: -99, lastPedHorn: -99,
     raceWrecksStat: 0, raceWreckShoves: 0, raceWrecksCleared: 0,
     crashCountStat: 0, nearMissCountStat: 0, hornResponsesStat: 0, sentAwayStat: 0, brokeStat: 0,
-    filled: false, lastEye: null, lastView: null, probes: 0,
+    filled: false, arriving: false, busesIn: false, carsIn: false, fillAsked: -Infinity, parkFilled: false, lastEye: null, lastView: null, probes: 0,
     nearMissCb: o.onNearMiss, prevRideId: 0,
     hornWas: false, lastHornPulse: -99, lastTrafficHorn: -99, nearMissAt,
     wakeLag: 0.05, wakeLags, heard: o.shocks.length, cutsHeard: o.cuts?.length ?? 0,
@@ -521,7 +524,7 @@ export function createTrafficShared(
     cableLive, rail, cue: null, beside: null, outline, movers, TOUCH,
     // Placeholders populated by submodules below
     releaseParkedSlot: () => {}, stationFactorAt: () => 0, maxStationFactor: () => 0,
-    carModels: () => [], mixOf: (_r, cars) => cars[0], isSolidBuildingMat: () => false,
+    carModels: () => [], mixOf: (_r, cars) => cars[0], isSolidBuildingMat: () => false, isBarrierAt: () => false,
     isLateralPathClearOfWalls: () => true, open: () => true,
     ensureProfile: () => { throw new Error("uninitialized") },
     roadLookup: () => undefined, leadsToClosedTunnel: () => false,
@@ -534,7 +537,7 @@ export function createTrafficShared(
     taken: () => false, parkedFill: () => 0, park: () => {}, drivenCar: () => undefined,
     wakeReady: () => false, buildFineParts: () => [], wake: async () => false,
     sleep: () => {}, landed: () => {}, reachable: () => {}, passKind: () => "car",
-    passBy: () => {}, spawn: () => {}, standsAside: () => false, laneInto: (_c, _to, lane) => lane, oncoming: () => false, busSpawn: () => {},
+    passBy: () => {}, spawn: () => true, standsAside: () => false, standsFor: () => false, laneInto: (_c, _to, lane) => lane, oncoming: () => undefined, busSpawn: () => {},
     onRobotaxiModelReady: () => {}, smoothWaypoints: () => ({ pts: [], cum: [] }), sampleDepotPath: () => ({ x: 0, z: 0, heading: 0 }),
     exitPathFor: () => ({ pts: [], cum: [] }), enterPathFor: () => ({ pts: [], cum: [] }), attachToCityRoad: () => false,
     spawnDepotRobotaxi: () => { throw new Error('uninitialized') }, hideDepot: () => {}, hideStations: () => {},

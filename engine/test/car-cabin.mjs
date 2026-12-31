@@ -1,4 +1,4 @@
-// The kept saloon's and SUV's cabins as the driver sees them (#257, sf/cabin.mjs), read from the library sf/cars.mjs
+// The kept saloon's and SUV's cabins as the driver sees them (#257, sf/cabin.ts), read from the library sf/cars.ts
 // writes, without a page. A reviewer called the seat view a heap of coarse cubes and a dashboard of grey mush with no
 // steering wheel and no screen; each of these failed on that library:
 //
@@ -11,7 +11,7 @@
 //     but one of them (a speckle), and four kinds or fewer make 95 in 100 of it;
 //   - a screen stands over the dash in the middle (the Marconi 3's one, the Richter K3's display): over the middle 24 cm of the
 //     car, from 4 to 11 cm over the dash's top, most of what lies between half a metre and 90 cm before the eye is filled;
-//   - nothing of the cabin comes within two cells of the skin's outside (sf/sculpt-cars.mjs `clipInteriorToShell`
+//   - nothing of the cabin comes within two cells of the skin's outside (sf/sculpt-cars.ts `clipInteriorToShell`
 //     finds nothing to cut).
 //
 //   node test/car-cabin.mjs [--lib <dir>]   without --lib, the library is built from this machine's shelf
@@ -19,7 +19,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { clipInteriorToShell } from '../sf/sculpt-cars.mjs'
+import { clipInteriorToShell } from '../sf/sculpt-cars.ts'
 import { arg, here } from './kit.mjs'
 
 const failures = []
@@ -122,7 +122,7 @@ if (!lib) {
     process.exit(0)
   }
   dir = lib = mkdtempSync(join(tmpdir(), 'car-cabin-'))
-  const built = spawnSync(process.execPath, ['sf/cars.mjs', dir], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, ['sf/cars.ts', dir], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.log(built.stdout, built.stderr); process.exit(1) }
 }
 try {

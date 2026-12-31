@@ -9,7 +9,7 @@ They are mono excerpts of the pack's sound file, cut around the KeyJ transients 
 press from 24.953 to 25.011 seconds, release from 25.084 to 25.140. The leading silence is
 trimmed, the edges have short fades, and the release is quieter.
 
-`../sound.js` plays them. Sound is off until the page calls `sound(true)` from a user gesture;
+`../sound.ts` plays them. Sound is off until the page calls `sound(true)` from a user gesture;
 `cue('press')` and `cue('release')` then play these files, each stroke with its own small change
 of pitch and level, and voiced through a high shelf for the enclosure. A press or release before
 the files have loaded plays a short synthesized knock instead and is never replayed later. Every other cue

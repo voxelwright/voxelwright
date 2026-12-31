@@ -28,7 +28,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, has, here, turn } from './kit.mjs'
 import { available, open } from './webkit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const MB = 1 << 20
 /** What jetsam allows a WebContent process on the owner's iPhone (its JetsamEvent, #255). */
@@ -64,7 +64,7 @@ const mb = (b) => (b / MB).toFixed(0)
 
 const why = available()
 if (why) { console.log(`webkit-footprint: skipped, ${why}`); process.exit(0) }
-if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist <dir>`); process.exit(1) }
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.ts --fast --out <dir>) and pass --dist <dir>`); process.exit(1) }
 mkdirSync(out, { recursive: true })
 
 /** Districts in the order driven, in the page's cells (10 to a metre). */

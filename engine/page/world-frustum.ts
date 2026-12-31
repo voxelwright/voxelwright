@@ -394,30 +394,30 @@ export function growLevelOp(level: Level, lastEye: readonly [number, number, num
     return
   }
   level.topOrigin = [o[0], o[1], o[2]]
-  const made = (sx: number, sy: number, sz: number) => level.state[level.slot(sx, sy, sz)] >= READY
-  const size = WORLD_SIDE << level.index
-  const low: [number, number, number] = lastEye
-    ? [
-        Math.max(o[0], Math.min(o[0] + g[0] - 1, Math.floor(lastEye[0] / size))),
-        Math.max(o[1], Math.min(o[1] + g[1] - 1, Math.floor(lastEye[1] / size))),
-        Math.max(o[2], Math.min(o[2] + g[2] - 1, Math.floor(lastEye[2] / size))),
-      ]
-    : [o[0] + (g[0] >> 1), o[1] + (g[1] >> 1), o[2] + (g[2] >> 1)]
-  const high: [number, number, number] = [low[0], low[1], low[2]]
-  level.whole = { low, high }
-  if (!made(low[0], low[1], low[2])) return
-  high[0]++; high[1]++; high[2]++
-  const layer = (axis: number, at: number) => {
-    const a = (axis + 1) % 3, b = (axis + 2) % 3, p = [0, 0, 0]
-    p[axis] = at
-    for (p[a] = low[a]; p[a] < high[a]; p[a]++) for (p[b] = low[b]; p[b] < high[b]; p[b]++) if (!made(p[0], p[1], p[2])) return false
-    return true
+  // O(1) fast path when every slot in this level is already `>= READY` (`!statsDirty && wanted === 0`).
+  if (!level.statsDirty && level.wanted === 0) {
+    level.whole = { low: [o[0], o[1], o[2]], high: [o[0] + g[0], o[1] + g[1], o[2] + g[2]] }
+    return
   }
+  const size = WORLD_SIDE << level.index
+  let lx = lastEye ? Math.max(o[0], Math.min(o[0] + g[0] - 1, Math.floor(lastEye[0] / size))) : o[0] + (g[0] >> 1)
+  let ly = lastEye ? Math.max(o[1], Math.min(o[1] + g[1] - 1, Math.floor(lastEye[1] / size))) : o[1] + (g[1] >> 1)
+  let lz = lastEye ? Math.max(o[2], Math.min(o[2] + g[2] - 1, Math.floor(lastEye[2] / size))) : o[2] + (g[2] >> 1)
+  if (level.state[level.slot(lx, ly, lz)] < READY) {
+    level.whole = { low: [lx, ly, lz], high: [lx, ly, lz] }
+    return
+  }
+  let hx = lx + 1, hy = ly + 1, hz = lz + 1
+  const ox = o[0], oy = o[1], oz = o[2]
+  const oxEnd = ox + g[0], oyEnd = oy + g[1], ozEnd = oz + g[2]
   for (let grew = true; grew;) {
     grew = false
-    for (let axis = 0; axis < 3; axis++) {
-      if (low[axis] > o[axis] && layer(axis, low[axis] - 1)) { low[axis]--; grew = true }
-      if (high[axis] < o[axis] + g[axis] && layer(axis, high[axis])) { high[axis]++; grew = true }
-    }
+    if (lx > ox && level.allReady(lx - 1, lx, ly, hy, lz, hz)) { lx--; grew = true }
+    if (hx < oxEnd && level.allReady(hx, hx + 1, ly, hy, lz, hz)) { hx++; grew = true }
+    if (ly > oy && level.allReady(lx, hx, ly - 1, ly, lz, hz)) { ly--; grew = true }
+    if (hy < oyEnd && level.allReady(lx, hx, hy, hy + 1, lz, hz)) { hy++; grew = true }
+    if (lz > oz && level.allReady(lx, hx, ly, hy, lz - 1, lz)) { lz--; grew = true }
+    if (hz < ozEnd && level.allReady(lx, hx, ly, hy, hz, hz + 1)) { hz++; grew = true }
   }
+  level.whole = { low: [lx, ly, lz], high: [hx, hy, hz] }
 }

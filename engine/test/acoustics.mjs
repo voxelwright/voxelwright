@@ -13,6 +13,7 @@ import {
   applyRoomAcoustics,
   createWasmAcoustics,
 } from '../page/sound/acoustics.ts'
+import { EASE_S, KEPT_S, createKeptPaths } from '../page/sound/kept-paths.ts'
 import { vehicleProbe } from '../page/sound/vehicle-probe.ts'
 import { compile } from '../page/sound/patch.ts'
 import { HIT, WORLD } from '../page/sound/kinds.ts'
@@ -275,6 +276,54 @@ console.log('AudioWorklet Synth (dsp.ts) early reflections, RT60 shift, HF dampi
   check(before === null && attachedProbe === probe && later.room !== null && sets.has(SET.roomTime), 'a probe that comes after hearing() is given to the voice and its room is heard')
 }
 
+console.log('A look or a search made over several frames answers as one made at once (#2590)')
+{
+  const at = [40, 30, 40]
+  let rooms = 0, ways = 0, frames = 0
+  for (let k = 0; k < 24; k++) {
+    const eye = [at[0] + k * 17, at[1] + (k % 5) * 6, at[2] - k * 9], from = [eye[0] + 180 - k * 11, eye[1] + 14, eye[2] + 90 + k * 7]
+    const whole = Array.from(probe.probeRoom(eye, k * 0.4).raw), look = probe.lookRoom(eye, k * 0.4)
+    let seen = null
+    for (let i = 0; i < 64 && !seen; i++) { frames = Math.max(frames, i + 1); seen = look() }
+    if (seen && whole.every((v, i) => v === seen.raw[i])) rooms++
+    const one = { ...probe.probePath(from, eye) }, oneDir = [...one.apparentDir], s = probe.searchPath(from, eye)
+    for (let i = 0; i < 64 && !s.done; i++) s.step()
+    if (s.done && s.path.transmission === one.transmission && s.path.cutoffHz === one.cutoffHz && s.path.diffraction === one.diffraction && s.path.apparentDir.every((v, i) => v === oneDir[i])) ways++
+  }
+  check(rooms === 24 && ways === 24 && frames >= 4, `${rooms} of 24 rooms and ${ways} of 24 ways are the same to the bit, a room over ${frames} frames`)
+}
+
+console.log('Sounds that go on: the way to the ear is kept between askings (#2590)')
+{
+  // A siren drives past at 25 m/s while a hum creeps along: two seconds at 60 frames a second.
+  // Four searches of five frames each come round in a third of a second; then the ear is eased there.
+  const kept = createKeptPaths(), SETTLED = 1 + 2 * 24 / 60 + EASE_S * 3
+  const way = (transmission) => ({ transmission, occlusion: 1 - transmission, diffraction: 0, cutoffHz: 20000 * transmission, directTransmission: transmission, apparentDir: [0, 0, -1] })
+  // Each search takes five frames, as one in the core does.
+  const search = (path) => { let left = 5; return { path, get done() { return left <= 0 }, step() { left--; steps++ } } }
+  const hums = [0, 0, 0]
+  let asked = 0, steps = 0, most = 0, behind = 0, jumpiest = 0, was = null
+  for (let i = 0; i < 120; i++) {
+    const t = i / 60, before = asked + steps
+    kept.frame(t)
+    // The siren goes behind a house after one second.
+    const h = kept.path('siren', [i * 4.2, 10, 0], t, () => { asked++; return search(way(t < 1 ? 1 : 0.2)) })
+    for (let k = 0; k < 3; k++) kept.path(`hum ${k}`, [i * 0.3, 10, 40 * k], t, () => { hums[k]++; asked++; return search(way(0.6)) })
+    if (i > 1) most = Math.max(most, asked + steps - before)
+    if (was !== null) jumpiest = Math.max(jumpiest, Math.abs(h.transmission - was))
+    was = h.transmission
+    if (t >= SETTLED) behind = Math.max(behind, Math.abs(h.transmission - 0.2))
+  }
+  check(asked <= 4 * (2 / KEPT_S) && most === 1, `four sounds that move every frame ask ${asked} times in 120 frames (480 before), at most one step of one search in a frame (${most})`)
+  check(Math.min(...hums) >= 3 && Math.max(...hums) - Math.min(...hums) <= 2, `none waits for ever behind another: asked ${hums.join(', ')} times`)
+  check(behind < 0.05 && jumpiest < 0.25, `going behind a house is heard within ${(SETTLED - 1).toFixed(2)} s, without a step (off by ${behind.toFixed(3)}, largest change a frame ${jumpiest.toFixed(3)})`)
+  let again = 0
+  kept.path('siren', [4000, 10, 0], 2, () => { again++; return search(way(1)) })
+  check(again === 1, 'a sound that is suddenly somewhere else is asked about at once')
+  kept.frame(9)
+  check(kept.size === 0, 'sounds nobody places any more are forgotten')
+}
+
 console.log('Safety, sample-rate independence (44.1 / 48 kHz), CEILING & timing')
 {
   let worst = 0, bad = 0, resets = 0
@@ -398,6 +447,89 @@ console.log('Safety, sample-rate independence (44.1 / 48 kHz), CEILING & timing'
   const p95 = a => a.sort((a,b) => a-b)[Math.floor(a.length*0.95)]
   const scan = p95(scans), audio = p95(costs)
   check(scan + audio < 0.5, `vehicle CPU p95 (1000 frames): Wasm scan ${scan.toFixed(3)} ms + 896 DSP samples ${audio.toFixed(3)} ms`)
+}
+
+// 5. #2855: sound.ts spatial one-shot cache reuses resolved diffraction across repeated nearby impacts
+//    without shifting acoustic travel time (`late`) and invalidates when the listener moves > 16 cells.
+{
+  const { sound } = await import('../page/sound/sound.ts')
+  let probePathCalls = 0
+  let searchPathCalls = 0
+  const spyProbe = {
+    probeRoom: () => ({ ...openRoom }),
+    probePath: (src, ear, maxDist) => { probePathCalls++; return probe.probePath(src, ear, maxDist) },
+    searchPath: (src, ear, maxDist) => { searchPathCalls++; return probe.searchPath(src, ear, maxDist) },
+  }
+  const fakeParam = () => ({ value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, setTargetAtTime() {}, cancelScheduledValues() {} })
+  const fakeNode = () => ({
+    connect() {}, disconnect() {}, gain: fakeParam(), pan: fakeParam(), frequency: fakeParam(), Q: fakeParam(),
+    port: { postMessage() {}, onmessage: null },
+  })
+  const fakeCtx = {
+    state: 'running', sampleRate: 48000, currentTime: 1, destination: fakeNode(),
+    addEventListener() {}, removeEventListener() {}, resume: async () => {},
+    createGain: fakeNode, createBiquadFilter: fakeNode, createStereoPanner: fakeNode, createWaveShaper: fakeNode,
+    createDynamicsCompressor: () => ({ ...fakeNode(), threshold: fakeParam(), knee: fakeParam(), ratio: fakeParam(), attack: fakeParam(), release: fakeParam() }),
+    createBuffer: () => ({ getChannelData: () => new Float32Array(128) }),
+    createBufferSource: () => ({ ...fakeNode(), playbackRate: fakeParam(), start() {}, stop() {} }),
+    audioWorklet: { addModule: async () => {} },
+  }
+  const prevAWN = globalThis.AudioWorkletNode
+  const prevCtx = globalThis.AudioContext
+  const prevAdd = globalThis.addEventListener
+  const prevRem = globalThis.removeEventListener
+  const prevDoc = globalThis.document
+  globalThis.AudioWorkletNode = class { constructor() { return fakeNode() } }
+  globalThis.AudioContext = class { constructor() { return fakeCtx } }
+  globalThis.addEventListener = () => {}
+  globalThis.removeEventListener = () => {}
+  globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} }
+  try {
+    const voice = await sound({ acoustics: spyProbe, ai: 'off' })
+    voice.listen(listener, [1, 0], [0, -1])
+    const h1 = voice.hear(outsideOffset, 12)
+    const h2 = voice.hear([outsideOffset[0] + 2, outsideOffset[1], outsideOffset[2] - 1], 12)
+    check(
+      probePathCalls === 1 && searchPathCalls === 0 && h1.transmission === h2.transmission && Math.abs(h1.late - h2.late) < 0.01,
+      `one-shot spatial cache reuses probePath within 2.4 m cell (probePath=${probePathCalls}, searchPath=${searchPathCalls})`,
+    )
+    // Moving the listener > 16 cells invalidates the cache and triggers a fresh probe.
+    voice.listen([listener[0] + 25, listener[1], listener[2]], [1, 0], [0, -1])
+    voice.hear(outsideOffset, 12)
+    check(
+      probePathCalls === 2,
+      `listener movement > 16 cells invalidates one-shot path cache (probePath=${probePathCalls})`,
+    )
+
+    // #2855: sustained driving speed (>= 3 fast frames) routes one-shots to searchPath and caps searchPath <= 3/frame.
+    const origNow = performance.now
+    let fakeMs = 10_000
+    performance.now = () => fakeMs
+    try {
+      voice.setAcoustics(spyProbe)
+      probePathCalls = 0
+      searchPathCalls = 0
+      for (let f = 0; f < 5; f++) {
+        fakeMs += 16
+        voice.listen([listener[0] + f * 12, listener[1], listener[2]], 0)
+      }
+      for (let b = 0; b < 8; b++) {
+        voice.hear([outsideOffset[0] + b * 40, outsideOffset[1], outsideOffset[2]], 20)
+      }
+      check(
+        probePathCalls === 0 && searchPathCalls > 0 && searchPathCalls <= 3,
+        `driving-speed burst uses bounded searchPath without full probePath (probePath=${probePathCalls}, searchPath=${searchPathCalls})`,
+      )
+    } finally {
+      performance.now = origNow
+    }
+  } finally {
+    if (prevAWN === undefined) delete globalThis.AudioWorkletNode; else globalThis.AudioWorkletNode = prevAWN
+    if (prevCtx === undefined) delete globalThis.AudioContext; else globalThis.AudioContext = prevCtx
+    if (prevAdd === undefined) delete globalThis.addEventListener; else globalThis.addEventListener = prevAdd
+    if (prevRem === undefined) delete globalThis.removeEventListener; else globalThis.removeEventListener = prevRem
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc
+  }
 }
 
 if (failures.length) {

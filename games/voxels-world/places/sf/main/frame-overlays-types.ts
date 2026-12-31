@@ -8,6 +8,8 @@ import type { VolumetricClouds } from '../../../../../engine/page/volumetric-clo
 import type { ShallowWaterWakes } from '../../../../../engine/page/water.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import type { RacingRibbonPass } from '../../../../../engine/page/racing/racing-line.ts'
+import type { SpanFog } from '../../../../../engine/page/span-fog.ts'
+import type { SpanGlow } from '../../../../../engine/page/span-glow.ts'
 import type { QualitySpec, QualityTier } from '../../../../../engine/page/perf-mode.ts'
 import type { CarPlay } from '../../../../../engine/page/carplay.ts'
 import type { CarReflectionQuality } from '../../../../../engine/page/perf-mode.ts'
@@ -32,10 +34,15 @@ import type { RenderGraph } from '../../../../../engine/page/render-graph.ts'
 import type { QualityStep } from '../../../../../engine/page/res-governor.ts'
 import type { ShaderProbeGpu } from '../../../../../engine/page/shader-probe.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
+import type { StreetTrees } from '../../../../../engine/page/street-trees.ts'
+import type { StreetTreeView } from '../../../../../engine/page/street-tree-view.ts'
+import type { Fittings } from '../../../../../engine/page/fittings.ts'
+import type { FittingsView } from '../../../../../engine/page/fittings-view.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
 import type { Tracks } from '../../../../../engine/page/tracks.ts'
 import type { Under } from '../../../../../engine/page/under.ts'
+import type { JetPlumes } from '../features/jetpack.ts'
 import type { WalkInManager } from '../../../../../engine/page/walkin-interiors.ts'
 import type { Wand } from '../../../../../engine/page/wand.ts'
 import type { Wheels } from '../../../../../engine/page/wheels.ts'
@@ -72,6 +79,8 @@ export interface OverlayFrameInput {
   readonly view: View
   readonly overlayTemporal: OverlayTemporal
   readonly seconds: number
+  /** The time what moves in the air is drawn at: a shared world's where there is one, else `seconds`. */
+  readonly airSeconds?: number
   readonly dt: number
   readonly worldRate?: number
   readonly qualityTier?: QualityTier
@@ -124,7 +133,11 @@ export interface OverlayDrawResult {
   drewPieces: boolean
   lastCatenaryActive: boolean
   froxelFogRan: boolean
+  /** The fog shown was made by an earlier frame (its passes wrote no timestamps). */
+  fogCarried: boolean
   deferredFroxelSkyWeight: number | null
+  /** True when sculpted vehicle glass wrote TAA reactive weights before post-overlay FX. */
+  glassWroteReactive?: boolean
 }
 
 export interface OverlayRendererDeps {
@@ -152,8 +165,16 @@ export interface OverlayRendererDeps {
   readonly getAmbientAir?: () => AmbientAir | null
   readonly getDrivingVfx?: () => DrivingVfxPass | null
   readonly ensureDrivingVfx?: () => void
+  /** The jetpack's flames and the air off its fins (#2451), or null while it is out. */
+  readonly getJetPlumes?: () => JetPlumes | null
   readonly getRacingRibbon?: () => RacingRibbonPass | null
   readonly ensureRacingRibbon?: () => void
+  readonly getSpanGlow?: () => SpanGlow | null
+  readonly ensureSpanGlow?: () => void
+  readonly getSpanFog?: () => SpanFog | null
+  readonly ensureSpanFog?: () => void
+  /** The hour the place is lit for, or null while it has its own light. */
+  readonly getHour?: () => number | null
   readonly getRoosterParticles?: () => GpuParticles | null
   readonly getShallowWaterWakes?: () => ShallowWaterWakes | null
   readonly ensureShallowWaterWakes?: () => Promise<void> | void
@@ -162,6 +183,8 @@ export interface OverlayRendererDeps {
   readonly getGpuSdfSculpt?: () => GpuSdfSculpt | null
   readonly getVolClouds?: () => VolumetricClouds | null
   readonly getWorld?: () => World | null
+  readonly getRoadEpoch?: () => number
+  readonly skyLos?: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => number | boolean
   readonly groundAtM?: (xM: number, zM: number) => number | null
   readonly getCombat: () => CombatTools | null
   readonly getStaff: () => Wand | null
@@ -171,6 +194,11 @@ export interface OverlayRendererDeps {
   readonly getCatenaryWires: () => CatenaryWires | null
   readonly getWindField?: () => WindFieldPass | null
   readonly getClothBanners?: () => ClothBanners | null
+  readonly getStreetTrees?: () => StreetTrees | null
+  readonly getStreetTreeView?: () => StreetTreeView | null
+  readonly getFittings?: () => Fittings | null
+  readonly getFittingsView?: () => FittingsView | null
+  readonly getTileWorker?: () => Worker | null
   readonly getNeighborhood: () => Neighborhood | null
   readonly getWalkInSys: () => WalkInManager | null
   readonly getCarplayUnit: () => CarPlay | null

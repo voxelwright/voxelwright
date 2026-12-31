@@ -16,13 +16,14 @@ import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip 
 import { buildClipNameLookup, CHR_STATIC_FLOATS } from '../../engine/page/character-format.ts'
 import { moveName } from '../../engine/page/moves.ts'
 import { SF_PLAYER_SKIN } from '../../engine/page/sf-resident-roster.ts'
+import { finish, goOnFor } from '../../engine/page/slices.ts'
 import { forwardKinematics, limbRigFor, solveLeg } from './character-ik.ts'
 import { exactClipIndex, needsBriskWalk, sampleClipPose } from './character-anim.ts'
 import { decomposeSimilarity, faceBindForward } from './character-ragdoll.ts'
 
 /** Only bake these for playable avatars and NPCs that actually use them. */
 export const ACTION_CLIPS: readonly CanonicalClipKey[] = [
-  'strike', 'kick',
+  'carOpenRight', 'carEnterRight', 'strike', 'kick',
   'pistolAim1h', 'pistolFire1h', 'pistolAim2h', 'pistolFire67', 'pistolFireDeagle',
   'rifleAim', 'rifleFire', 'awpFire', 'rifleHold', 'pistolHold2h',
   'pistolDraw', 'rifleDraw', 'pistolHolster', 'rifleHolster', 'pistolSwap', 'pistolToRifle', 'rifleToPistol',
@@ -31,10 +32,16 @@ export const ACTION_CLIPS: readonly CanonicalClipKey[] = [
 /** The clip slots a street character may borrow, in the order they are looked for among the donors. */
 export const BORROWED_CLIPS: readonly CanonicalClipKey[] = [
   'getUpProne', 'getUpSupine', 'hitArmed', 'hitUnarmed', 'hit', 'drive', 'sit', 'phoneRead', 'film', 'yell',
-  'crouch', 'crouchWalk', 'cower', 'startle', 'fall', 'land', 'idleFidget1', 'idleFidget2',
+  'crouch', 'crouchWalk', 'cower', 'startle', 'fall', 'jetHover', 'jetCruise', 'land', 'idleFidget1', 'idleFidget2',
   'carOpen', 'carPull', 'carEnter', 'jump', 'walk', 'run', 'sprint',
-  'briskWalk', 'stroll', ...ACTION_CLIPS,
+  'briskWalk', 'stroll',
+  // Getting over, onto and off things (#2498): the numbers of each take are in traversal-clips.ts.
+  'vaultSpeed', 'vaultKong', 'vaultStep', 'mantleRun', 'mantleHigh', 'wallClimb', 'wallUp', 'ledgeHang', 'ledgeClimb', 'ledgeHop', 'shimmyL', 'shimmyR',
+  'dropRoll', 'landHeavy', 'leap', 'slide', 'hoodSlide', ...ACTION_CLIPS,
 ]
+
+/** The takes for a car's right-hand doors: the left one's as a mirror shows them, made from the rig's own clip (#2447). */
+export const MIRRORED_CLIPS: Readonly<Partial<Record<CanonicalClipKey, CanonicalClipKey>>> = { carOpenRight: 'carOpen', carEnterRight: 'carEnter' }
 
 const BAKE_FPS = 30
 
@@ -49,6 +56,9 @@ const HAND_SKIN_MAX = 0.5
 function normName(name: string): string {
   return name.toLowerCase().replace(/^.*mixamorig:?/, '').replace(/[^a-z0-9]/g, '')
 }
+
+/** The bone on the body's other side: a left one's right one, and the middle ones themselves. */
+export const otherSide = (name: string): string => name.startsWith('left') ? `right${name.slice(4)}` : name.startsWith('right') ? `left${name.slice(5)}` : name
 
 function qmul(a: ArrayLike<number>, ao: number, b: ArrayLike<number>, bo: number, out: Float64Array, oo: number): void {
   const ax = a[ao], ay = a[ao + 1], az = a[ao + 2], aw = a[ao + 3]
@@ -149,15 +159,24 @@ export function canBorrow(target: CharacterAsset, key: CanonicalClipKey): boolea
   return !NEEDS_HANDS.has(key) || handsInSkin(target)
 }
 
-/** Bakes `donor.clips[clipIdx]` onto `target`'s rig. Returns `null` when the two share no hips. */
-export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clipIdx: number): CharacterClip | null {
+/**
+ * Bakes `donor.clips[clipIdx]` onto `target`'s rig. Returns `null` when the two share no hips. `mirrored`: as a mirror
+ * shows it, each bone doing what its fellow on the other side did. (The body faces -Z, so the mirror stands at x = 0. A
+ * turn's axis is a pseudovector: its x stays and its y and z change sign. Taken from the binds, no joint is turned inside out.)
+ */
+export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clipIdx: number, mirrored = false): CharacterClip | null {
+  return finish(retargetSteps(target, donor, clipIdx, mirrored))
+}
+
+/** The same, stopping after every frame of the clip: a clip is 1 to 4 ms of work (#2590). */
+export function* retargetSteps(target: CharacterAsset, donor: CharacterAsset, clipIdx: number, mirrored = false): Generator<void, CharacterClip | null, void> {
   const clip = donor.clips[clipIdx]
   const tn = target.nodes.length, dn = donor.nodes.length
   const donorByName = new Map<string, number>()
   donor.nodes.forEach((nd, i) => { const k = normName(nd.name); if (!donorByName.has(k)) donorByName.set(k, i) })
   // Each target bone's donor bone. Only bones that both skeletons name; the rest keep their bind.
   const match = new Int32Array(tn).fill(-1)
-  target.nodes.forEach((nd, i) => { const d = donorByName.get(normName(nd.name)); if (d !== undefined) match[i] = d })
+  target.nodes.forEach((nd, i) => { const name = normName(nd.name), d = donorByName.get(mirrored ? otherSide(name) : name); if (d !== undefined) match[i] = d })
   const tHips = target.bones.hips, dHips = donor.bones.hips
   if (tHips < 0 || dHips < 0 || match[tHips] !== dHips) return null
 
@@ -196,6 +215,7 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
   const legs = clipIdx === donor.clipAliases.walk || clipIdx === donor.clipAliases.stroll ? limbRigFor(target) : null
   const wm = legs ? new Float32Array(tn * 16) : null
   for (let f = 0; f < frames; f++) {
+    yield
     sampleClipPose(donor, clip, times[f], dT, dR, dS)
     forward(donor, dT, dR, dS, dwq, dwp, dws)
     tT.set(tb.t); tR.set(tb.r); tS.set(tb.s)
@@ -213,13 +233,14 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
         // want = donorWorld * donorBindWorld^-1 * targetBindWorld
         inv[0] = -dbq[d * 4]; inv[1] = -dbq[d * 4 + 1]; inv[2] = -dbq[d * 4 + 2]; inv[3] = dbq[d * 4 + 3]
         qmul(dwq, d * 4, inv, 0, delta, 0)
+        if (mirrored) { delta[1] = -delta[1]; delta[2] = -delta[2] }
         qmul(delta, 0, tbq, i * 4, want, 0)
         inv[0] = -pq[po]; inv[1] = -pq[po + 1]; inv[2] = -pq[po + 2]; inv[3] = pq[po + 3]
         qmul(inv, 0, want, 0, loc, 0)
         tR[i * 4] = loc[0]; tR[i * 4 + 1] = loc[1]; tR[i * 4 + 2] = loc[2]; tR[i * 4 + 3] = loc[3]
         if (i === tHips) {
           // The donor's hip path in model space, scaled to the target's hip height, into the parent's frame.
-          const mx = dwp[dHips * 3] * hipScale, my = dwp[dHips * 3 + 1] * hipScale, mz = dwp[dHips * 3 + 2] * hipScale
+          const mx = dwp[dHips * 3] * (mirrored ? -hipScale : hipScale), my = dwp[dHips * 3 + 1] * hipScale, mz = dwp[dHips * 3 + 2] * hipScale
           qrot(inv, 0, mx - px, my - py, mz - pz, v)
           tT[i * 3] = v[0] / ps; tT[i * 3 + 1] = v[1] / ps; tT[i * 3 + 2] = v[2] / ps
           hipVals.set([tT[i * 3], tT[i * 3 + 1], tT[i * 3 + 2]], f * 3)
@@ -257,8 +278,10 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
   }
   const channels: CharacterChannel[] = driven.map((node, k) => ({ node, path: 'rotation', interpolation: 'LINEAR', times, values: rotVals[k] }))
   channels.push({ node: tHips, path: 'translation', interpolation: 'LINEAR', times, values: hipVals })
-  return { name: `${clip.name} (from ${donor.name})`, duration: clip.duration, channels }
+  return { name: mirrored ? mirroredName(clip.name) : `${clip.name} (from ${donor.name})`, duration: clip.duration, channels }
 }
+
+const mirroredName = (name: string): string => `${name} (mirrored)`
 
 /**
  * Returns `target` with every slot in `keys` it lacks baked from the first donor that has it (the same object when
@@ -270,12 +293,27 @@ export function borrowClips(
   donors: readonly CharacterAsset[],
   keys: readonly CanonicalClipKey[] = BORROWED_CLIPS,
 ): CharacterAsset {
+  return finish(borrowSteps(target, donors, keys))
+}
+
+/** The same, a frame of a clip at a time. */
+export function* borrowSteps(
+  target: CharacterAsset,
+  donors: readonly CharacterAsset[],
+  keys: readonly CanonicalClipKey[] = BORROWED_CLIPS,
+): Generator<void, CharacterAsset, void> {
   const clips = [...target.clips]
   const aliases: Partial<Record<CanonicalClipKey, number>> = { ...target.clipAliases }
   const baked = new Map<string, number>()
   let lent = false
   for (const key of keys) {
     if (aliases[key] !== undefined || !canBorrow(target, key)) continue
+    const of = MIRRORED_CLIPS[key]
+    if (of) {
+      const own = aliases[of], clip = own === undefined ? null : yield* retargetSteps(target, { ...target, clips }, own, true)
+      if (clip) { aliases[key] = clips.length; clips.push(clip); lent = true }
+      continue
+    }
     for (const donor of donors) {
       if (donor === target) continue
       const idx = donor.clipAliases[key === 'briskWalk' ? 'walk' : key]
@@ -285,7 +323,7 @@ export function borrowClips(
       let at = baked.get(tag)
       if (at === undefined) { const had = clips.findIndex((c) => c.name === tag); if (had >= 0) at = had }
       if (at === undefined) {
-        const clip = retargetClip(target, donor, idx)
+        const clip = yield* retargetSteps(target, donor, idx)
         if (!clip) continue
         at = clips.length
         clips.push(clip)
@@ -361,6 +399,8 @@ export interface Borrower {
   borrowFor: number
   borrowKeys: CanonicalClipKey[]
   needsActions: boolean
+  /** The slot being filled over several frames: from which asset and how many donors, and what is left to do. */
+  loan?: { readonly from: CharacterAsset; readonly donors: number; readonly key: CanonicalClipKey; readonly steps: Generator<void, CharacterAsset, void> } | null
 }
 
 /** A donor has come or gone or changed: every rig looks again, for the fixed slots and the names. */
@@ -378,13 +418,16 @@ export interface Loans {
   /** Donors that would not load; they are not asked for again. */
   readonly failed: Set<string>
   load(slug: string): Promise<unknown>
+  /** What a frame may spend on filling a slot (ms). Unset: as long as the clip takes. */
+  readonly sliceMs?: number
 }
 
 /**
- * One frame of lending: fetches the donors that are not here and bakes at most one clip (1 to 3 ms; a whole pack at once
- * is 7 to 17 ms, a visible hitch). Returns what went wrong, or null.
+ * One frame of lending: fetches the donors that are not here and bakes at most one clip (1 to 4 ms; a whole pack at once
+ * is 7 to 17 ms, a visible hitch): at once for someone who is to play it now, else for `sliceMs` of the frame (#2590).
+ * Returns what went wrong, or null.
  */
-export function stepLoans({ models, player, donorSlugs, loading, failed, load }: Loans): string | null {
+export function stepLoans({ models, player, donorSlugs, loading, failed, load, sliceMs = Infinity }: Loans): string | null {
   const donors: CharacterAsset[] = []
   for (const slug of donorSlugs) {
     const m = models.get(slug)
@@ -411,6 +454,14 @@ export function stepLoans({ models, player, donorSlugs, loading, failed, load }:
       if (asked.asset.clips !== had.clips) return error
     }
   }
+  // The slot begun is filled first, unless its rig or the donors have changed: then it is begun again.
+  for (const m of models.values()) {
+    const { loan } = m
+    if (!loan) continue
+    if (loan.from === m.asset && loan.donors === donors.length && m.borrowFor === donors.length) return goOnLending(m, sliceMs) ?? error
+    m.loan = null
+    if (m.borrowFor === donors.length) m.borrowKeys.unshift(loan.key)
+  }
   let next: Borrower | undefined
   for (const m of models.values()) {
     // As the player the default skin has every clip of its own but `sit`: without it the driver of a kart stood on
@@ -418,7 +469,7 @@ export function stepLoans({ models, player, donorSlugs, loading, failed, load }:
     const onlySit = m.id === SF_PLAYER_SKIN && player === SF_PLAYER_SKIN
     if (m.borrowFor !== donors.length) {
       m.borrowFor = donors.length
-      m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined && (!onlySit || k === 'sit') &&
+      m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined && (!onlySit || k === 'sit' || MIRRORED_CLIPS[k] !== undefined) &&
         (m.needsActions || !ACTION_CLIPS.includes(k)))
     }
     if (!m.borrowKeys.length) continue
@@ -428,10 +479,19 @@ export function stepLoans({ models, player, donorSlugs, loading, failed, load }:
   }
   const key = next?.borrowKeys.shift()
   if (!next || key === undefined) return error
+  next.loan = { from: next.asset, donors: donors.length, key, steps: borrowSteps(next.asset, donors, [key]) }
+  return goOnLending(next, sliceMs) ?? error
+}
+
+/** A frame's worth of the slot `to` is being lent. */
+function goOnLending(to: Borrower, ms: number): string | null {
+  const loan = to.loan!
   try {
-    next.asset = borrowClips(next.asset, donors, [key])
+    const done = goOnFor(loan.steps, ms)
+    if (done) { to.asset = done.value; to.loan = null }
+    return null
   } catch (e) {
-    error = `lending ${key} to ${next.id}: ${e instanceof Error ? e.message : String(e)}`
+    to.loan = null
+    return `lending ${loan.key} to ${to.id}: ${e instanceof Error ? e.message : String(e)}`
   }
-  return error
 }

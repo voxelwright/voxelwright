@@ -1,17 +1,17 @@
-// The lamp output gates (#584): sf/gates/night-lamps.mjs (m21), night-spill.mjs (M9), trim-specks.mjs (m2) and their shared reader
-// sf/gates/lamp-frames.mjs, on small synthetic frames. No GPU. The fixtures are 1280 x 720 night frames with the lamps
+// The lamp output gates (#584): sf/gates/night-lamps.ts (m21), night-spill.ts (M9), trim-specks.ts (m2) and their shared reader
+// sf/gates/lamp-frames.ts, on small synthetic frames. No GPU. The fixtures are 1280 x 720 night frames with the lamps
 // where the gates look (the on-axis views' lamp rows), built by `frame`.
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readPng, writePng } from '../sf/detail.mjs'
-import { GATES } from '../sf/gates/index.mjs'
-import { blobsIn, boxOf, meanIn, readShot } from '../sf/gates/lamp-frames.mjs'
-import { gate as nightLamps, MIN_BLOOM_RATIO } from '../sf/gates/night-lamps.mjs'
-import { gate as nightSpill, MIN_HEAD_SPILL, MIN_LENS_CORE, MIN_STROBE_GLOW, MIN_TAIL_SPILL, lampExtent, roadBands, strobeColours } from '../sf/gates/night-spill.mjs'
-import { lightsSpec } from '../sf/gates/night-shots.mjs'
-import { gate as trimSpecks, MAX_SPECKS_PER_K, trimSpecks as readSpecks } from '../sf/gates/trim-specks.mjs'
+import { readPng, writePng } from '../sf/detail.ts'
+import { GATES } from '../sf/gates/index.ts'
+import { blobsIn, boxOf, meanIn, readShot } from '../sf/gates/lamp-frames.ts'
+import { gate as nightLamps, MIN_BLOOM_RATIO } from '../sf/gates/night-lamps.ts'
+import { gate as nightSpill, MIN_HEAD_SPILL, MIN_LENS_CORE, MIN_STROBE_GLOW, MIN_TAIL_SPILL, lampExtent, roadBands, strobeColours } from '../sf/gates/night-spill.ts'
+import { lightsSpec } from '../sf/gates/night-shots.ts'
+import { gate as trimSpecks, MAX_SPECKS_PER_K, trimSpecks as readSpecks } from '../sf/gates/trim-specks.ts'
 
 const W = 1280, H = 720
 let passed = 0

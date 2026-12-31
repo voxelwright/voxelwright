@@ -2598,7 +2598,7 @@ pub(crate) fn sample_triangle_views(
 }
 
 /// Rasterizes the posed mesh into 5 orthographic views (`right, left, top, front, rear`) at `scale`
-/// pixels per cell, matching `pieces.ts` / `detail.mjs` coordinate conventions:
+/// pixels per cell, matching `pieces.ts` / `detail.ts` coordinate conventions:
 /// - `right`: `a = x`, `b = y`, seen from `+z` (`depth = d - z`), dim `w*scale × h*scale`
 /// - `left`:  `a = x`, `b = y`, seen from `-z` (`depth = z`),     dim `w*scale × h*scale`
 /// - `top`:   `a = x`, `b = z`, seen from `+y` (`depth = h - y`), dim `w*scale × d*scale`

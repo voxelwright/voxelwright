@@ -13,12 +13,21 @@ const BAILOUT_THRESHOLD = 70
 const BAILOUT_MAX_HP = 35
 const bailoutAmount = (speed: number): number => Math.min(BAILOUT_MAX_HP, Math.max(0, speed - BAILOUT_THRESHOLD) * (BAILOUT_MAX_HP / 210))
 
+// A fall in cells/s: harmless below the first (a storey), deadly from the second. A roll takes a drop of two storeys, and no more of a deadly one.
+const FALL_FROM = 80, FALL_ROLLED = 115, FALL_KILLS = 220
+
+/** What no air costs, in health a second: a healthy player has ten seconds from their last breath. */
+const DROWNING_RATE = 10
+
 function damageAmount(hit: PlayerDamage): number {
   switch (hit.kind) {
     case 'police': return hit.amount
     case 'bailout': return bailoutAmount(hit.speed) - bailoutAmount(hit.had)
     // Ignore jumps, parachute landings and ordinary road contact. Speeds are in cells/s.
-    case 'fall': return (hit.speed - Math.max(80, (hit.jumpSpeed ?? 0) + 5)) * (100 / 140)
+    case 'fall': {
+      const from = Math.max(FALL_FROM, (hit.jumpSpeed ?? 0) + 5), blow = (hit.speed - from) * (PLAYER_MAX_HEALTH / (FALL_KILLS - FALL_FROM))
+      return hit.rolls ? Math.min(blow, (hit.speed - Math.max(from, FALL_ROLLED)) * (PLAYER_MAX_HEALTH / (FALL_KILLS - FALL_ROLLED))) : blow
+    }
     case 'collision':
       if (hit.inVehicle) {
         if (hit.speed <= VEHICLE_COLLISION_THRESHOLD) return 0
@@ -31,6 +40,7 @@ function damageAmount(hit: PlayerDamage): number {
     case 'explosion':
       if (!(hit.radius > 0 && hit.distance >= 0)) return 0
       return 10 * hit.radius * (1 - hit.distance / blastReach(hit.radius))
+    case 'drowning': return hit.seconds * DROWNING_RATE
   }
 }
 

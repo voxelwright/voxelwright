@@ -6,6 +6,9 @@ use super::super::surface::{
 use super::super::{DAMP, ROAD, STOP};
 use super::*;
 
+/// How far in under the car the road is looked for by a wheel that is in a wall (cells): a tyre's width.
+const BESIDE: i32 = 3;
+
 struct Hit {
     far: f32,
     hit_cell: [i32; 3],
@@ -18,13 +21,27 @@ fn cast_wheel(
     ground: &mut Ground,
     o: Origin,
     foot: &mut Foot,
-    start: V,
+    mut start: V,
+    inward: V,
     down: V,
     eff_reach: f32,
     refine: bool,
     surf_gen: u64,
 ) -> Option<Hit> {
-    let cast = ray_hit(ground, o, start, down, eff_reach + if refine { 1.0 } else { 0.0 });
+    let far = eff_reach + if refine { 1.0 } else { 0.0 };
+    let mut cast = ray_hit(ground, o, start, down, far);
+    // A wheel that scrapes along a wall has its hub in the wall's cells now and then. The road under it is the one beside
+    // the wall: taken for the road, the wall pressed that side's springs home and rolled the car over (#2590).
+    if cast.is_some_and(|(far, _)| far == 0.0) {
+        for by in 1..=BESIDE {
+            let beside = add(start, scale(inward, by as f32));
+            let met = ray_hit(ground, o, beside, down, far);
+            if met.is_some_and(|(far, _)| far > 0.0) {
+                (cast, start) = (met, beside);
+                break;
+            }
+        }
+    }
     let (mut fx, mut fz) = (0.0, 0.0);
     let mut surface = None;
     let hit = cast.and_then(|(mut far, cell)| {
@@ -36,13 +53,13 @@ fn cast_wheel(
             foot.surf_class = surface_class(mat);
             foot.surf_base = material_base_grip(mat);
             foot.rubble = rubble(kind);
-            foot.asphalt = mat == ASPHALT && !foot.rubble;
+            foot.laid = (!foot.rubble).then_some(kind);
             foot.sheltered = None;
         }
-        if refine && foot.asphalt && far > 0.0 && !ground.solid_no_alloc(cell[0], cell[1] + 1, cell[2]) {
+        if refine && let Some(laid) = foot.laid && far > 0.0 && !ground.solid_no_alloc(cell[0], cell[1] + 1, cell[2]) {
             let q = sub(add(start, scale(down, far)), o.corner(cell));
             (fx, fz) = (q[0], q[2]);
-            surface = crate::bay::road::profile(cell, fx, fz);
+            surface = crate::bay::road::profile_on(laid, cell, fx, fz);
             if let Some((y, _)) = surface {
                 far = ((start[1] - y) / -down[1]).max(0.0);
             }
@@ -178,7 +195,9 @@ pub(super) fn gather<'a>(
         let r = turn(b.rot, local_r);
         let start = add(b.pos, r);
         let refine = surveyed && down[1] < -0.7;
-        let hit = cast_wheel(ground, o, foot, start, down, eff_reach, refine, surf_gen);
+        let across = turn(b.rot, [0.0, 0.0, if local_r[2] > 0.0 { -1.0 } else { 1.0 }]);
+        let inward = [across[0], 0.0, across[2]];
+        let hit = cast_wheel(ground, o, foot, start, inward, down, eff_reach, refine, surf_gen);
         let Some(hit) = hit else {
             foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
             foot.road = f32::NAN;
@@ -203,7 +222,7 @@ pub(super) fn gather<'a>(
         };
         live.on += 1;
         let Hit { far, hit_cell, fx, fz, surface } = hit;
-        let contact = if surface.is_some() {
+        let contact = if surface.is_some() && !matches!(foot.laid, Some(crate::bay::road::PAVING | crate::bay::road::COPING)) {
             let v = b.speed_at(r);
             road_contact(ground, hit_cell, fx, fz, [v[0] * h, v[2] * h])
         } else {

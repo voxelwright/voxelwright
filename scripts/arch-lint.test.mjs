@@ -9,10 +9,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { lintWorkspace } from './arch-lint.mjs'
+import { lintWorkspace } from './arch-lint.ts'
 
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
-const LINT_SCRIPT = join(REPO_ROOT, 'scripts', 'arch-lint.mjs')
+const LINT_SCRIPT = join(REPO_ROOT, 'scripts', 'arch-lint.ts')
 
 function writeFixture(root, rel, content) {
   const full = join(root, rel)

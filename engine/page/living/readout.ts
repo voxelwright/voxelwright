@@ -5,7 +5,7 @@ import { HUD_PREFS_EVENT, loadShowSpeedo, loadSpeedUnit, speedInUnit, speedUnitL
 import { atShiftPoint, n2oOffset, needleAt, needleStep, tachBoost, tachFace, tachNeedle } from "../tachometer.ts"
 
 export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<typeof loadSpeedUnit>[0]; events?: Pick<EventTarget, 'addEventListener'> | null; now?: () => number; still?: () => boolean } = {}) {
-  panel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-dial"><i class="dh-glass"></i><i class="dh-bezel" data-vx-surface="hardware" data-vx-gpu-ready data-vx-hw="panel" data-vx-ring></i>' + tachFace() + tachBoost() + tachNeedle() + '<i class="dh-hub"></i><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">MPH</span><span class="dh-gear">N</span><span class="dh-drift" style="display:none">DRIFT</span></div></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
+  panel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-dial"><i class="dh-glass"></i><i class="dh-bezel" data-vx-surface="hardware" data-vx-gpu-ready data-vx-hw="panel" data-vx-ring data-vx-glass></i>' + tachFace() + tachBoost() + tachNeedle() + '<i class="dh-hub"></i><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">MPH</span><span class="dh-gear">N</span><span class="dh-drift" style="display:none">DRIFT</span></div></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
   const spdBox = panel.querySelector<HTMLElement>('.dh-spd')!, unitBox = panel.querySelector<HTMLElement>('.dh-unit')!, gearBox = panel.querySelector<HTMLElement>('.dh-gear')!
   const rpmBox = panel.querySelector<HTMLElement>('.dh-rpm')!
   const spd = spdBox.firstChild as Text
@@ -66,10 +66,12 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
     if (gl !== lastGear) { gear.data = gl; lastGear = gl }
     const lit = Math.max(0, Math.min(12, Math.round(((r - 0.14) / 0.84) * 12)))
     if (lit !== lastBars) {
-      // (Only the bars that change are written: on a desk the bars are not shown, and each write restyles.)
+      // (Only the bars that change are written, and by an attribute of their own: a class called `on` is asked for inside
+      // html:has(#entry-title.on), so a bar that lit made the browser restyle every panel, some 90 times a minute, 2 ms
+      // each, and on a desk the bars are not even shown, #2590.)
       for (let i = 0; i < 12; i++) {
         const want = i < lit ? (i >= 10 ? 'red' : i >= 7 ? 'hot' : 'on') : ''
-        if (bars[i].className !== want) bars[i].className = want
+        if ((bars[i].dataset.rev ?? '') !== want) bars[i].dataset.rev = want
       }
       lastBars = lit
     }

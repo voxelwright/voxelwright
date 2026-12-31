@@ -1,8 +1,8 @@
 // Sensitivity and opt-in shooter and driving settings shared with the play HUD.
 import { clampMouseSensitivity, clampZoomSensitivity, DEFAULT_MOUSE_SENSITIVITY, DEFAULT_ZOOM_SENSITIVITY } from "../input.ts"
 import {
-  loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, saveExperimentalDriverCam,
-  saveExperimentalTools, saveShooterPrefs, type ShooterPrefs,
+  EXPERIMENTAL_ATTR, loadExperimentalDriverCam, loadExperimentalSettings, loadExperimentalTools, loadShooterPrefs, saveExperimentalDriverCam,
+  saveExperimentalSettings, saveExperimentalTools, saveShooterPrefs, type ShooterPrefs,
 } from "../hud-shell.ts"
 import { syncSliderVisual, type RealmPage } from "./options.ts"
 import type { RealmDom } from "./markup.ts"
@@ -12,15 +12,16 @@ export function initialAim() {
     shooterPrefs: loadShooterPrefs(),
     experimentalTools: loadExperimentalTools(),
     experimentalDriverCam: loadExperimentalDriverCam(),
+    experimentalSettings: loadExperimentalSettings(),
   }
 }
 
 export function bindAim(
-  { $ }: Pick<RealmDom, '$'>,
-  page: Pick<RealmPage, 'controls' | 'onShooterPrefs' | 'onExperimentalTools' | 'onExperimentalDriverCam'>,
+  { root, $ }: Pick<RealmDom, 'root' | '$'>,
+  page: Pick<RealmPage, 'controls' | 'onShooterPrefs' | 'onExperimentalTools' | 'onExperimentalDriverCam' | 'onDof'>,
   initial: ReturnType<typeof initialAim>,
 ) {
-  let { shooterPrefs, experimentalTools, experimentalDriverCam } = initial
+  let { shooterPrefs, experimentalTools, experimentalDriverCam, experimentalSettings } = initial
   // ── Mouse sensitivity, zoom ratio & opt-in hitmarkers (CONTROLS tab) ──
   const sensRange = $<HTMLInputElement>('input.sens-range')
   const sensNum = $<HTMLInputElement>('input.sens-num')
@@ -29,6 +30,7 @@ export function bindAim(
   const accHitmarkers = $<HTMLInputElement>('input.acc-hitmarkers')
   const accExperimentalTools = $<HTMLInputElement>('input.acc-experimental-tools')
   const accExperimentalDriverCam = $<HTMLInputElement>('input.acc-experimental-driver-cam')
+  const accExperimentalSettings = $<HTMLInputElement>('input.acc-experimental-settings')
   syncSliderVisual(sensRange)
   syncSliderVisual(zoomSensRange)
 
@@ -79,7 +81,18 @@ export function bindAim(
     saveExperimentalDriverCam(experimentalDriverCam)
     page.onExperimentalDriverCam?.(experimentalDriverCam)
   })
+  accExperimentalSettings.addEventListener('change', () => {
+    experimentalSettings = accExperimentalSettings.checked
+    saveExperimentalSettings(experimentalSettings)
+    root.toggleAttribute(EXPERIMENTAL_ATTR, experimentalSettings)
+    if (experimentalSettings) return
+    // An effect must not stay on with the only switch that turns it off put away.
+    const dof = root.querySelector<HTMLInputElement>('input[data-effect="dof"]')
+    if (dof?.checked) { dof.checked = false; page.onDof?.(false) }
+  })
   return {
+    /** Whether Settings shows its experimental entries (Servers, Depth of field, Back to the view). */
+    get experimentalSettings() { return experimentalSettings },
     get shooterPrefs() { return shooterPrefs },
     syncShooterPrefs(next: ShooterPrefs) {
       shooterPrefs = { combatHitmarkers: Boolean(next.combatHitmarkers) }

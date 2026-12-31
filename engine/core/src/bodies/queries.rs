@@ -960,6 +960,17 @@ impl Ground {
         self.solid(x, y, z) && self.yields(x, y, z) == 0.0
     }
 
+    /// Like [`Ground::stops`], but ignores speculative in-flight `predict_blast` spheres so
+    /// `asleep_unsupported` never falsely flags sleepers before authoritative blast wakeups (#2855).
+    #[inline]
+    pub(crate) fn stops_unpredicted(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if self.predicted.is_empty() {
+            return self.stops(x, y, z);
+        }
+        let k = self.kind_unpredicted_no_alloc(x, y, z);
+        k != 0 && gives_way(material(k)) == 0.0
+    }
+
     /// How the cell gives way to a body in it (kinds.rs `gives_way`): 0 for air and for what stops a body.
     #[inline]
     pub fn yields(&mut self, x: i32, y: i32, z: i32) -> f32 {
@@ -1047,6 +1058,7 @@ impl Ground {
         let (sz0, sz1) = (oz >> 6, z_max >> 6);
         let plane = nx * nz;
         let bay_on = crate::bay::on();
+        let mut span_cache = (i32::MIN, i32::MIN, 0i32, -1i32);
 
         for sy in sy0..=sy1 {
             let Some((iy0, iy1)) = axis_range(oy, ny, sy) else { continue };
@@ -1069,8 +1081,51 @@ impl Ground {
                     if existing.is_none() && bay_on {
                         // A smoke grid takes only a few samples per sector. Baking a whole
                         // 64³ sector for every corner of a blast stalls the impact frame.
-                        let edited = self.sector_edits.contains_key(&key) || self.confirmed.holds(&key);
-                        // Column-major order keeps `bay::SOLID_CACHE` hot for every vertical sample.
+                        let edited = self.sector_edits.contains_key(&key)
+                            || self.confirmed.holds(&key)
+                            || self.blast_patch.is_some();
+                        if !edited {
+                            if span_cache.0 != sx || span_cache.1 != sz {
+                                use crate::world_source::{StreamedPackSource, VoxelWorldSource};
+                                let (first, last) = StreamedPackSource.span(sx, sz, 0);
+                                span_cache = (sx, sz, first, last);
+                            }
+                            if sy > span_cache.3 {
+                                continue;
+                            }
+                            if sy < span_cache.2 {
+                                for iy in iy0..=iy1 {
+                                    let y_off = iy * plane;
+                                    for iz in iz0..=iz1 {
+                                        let row = y_off + iz * nx;
+                                        out[row + ix0..=row + ix1].fill(1);
+                                    }
+                                }
+                                continue;
+                            }
+                            let x_lo = ox + (ix0 as i32) * step;
+                            let x_hi = ox + (ix1 as i32) * step;
+                            let z_lo = oz + (iz0 as i32) * step;
+                            let z_hi = oz + (iz1 as i32) * step;
+                            crate::bay::with_region(x_lo, z_lo, x_hi, z_hi, |region| {
+                                for iz in iz0..=iz1 {
+                                    let wz = oz + (iz as i32) * step;
+                                    let z_off = iz * nx;
+                                    for ix in ix0..=ix1 {
+                                        let wx = ox + (ix as i32) * step;
+                                        let col_off = z_off + ix;
+                                        region.eval_column(wx, wz, |q| {
+                                            for iy in iy0..=iy1 {
+                                                let wy = oy + (iy as i32) * step;
+                                                out[iy * plane + col_off] = (q.kind(wy) != 0) as u8;
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                            continue;
+                        }
+                        // Edited sector: column-major order keeps `bay::SOLID_CACHE` hot for every vertical sample.
                         for iz in iz0..=iz1 {
                             let wz = oz + (iz as i32) * step;
                             let z_off = iz * nx;
@@ -1079,12 +1134,7 @@ impl Ground {
                                 let col_off = z_off + ix;
                                 for iy in iy0..=iy1 {
                                     let wy = oy + (iy as i32) * step;
-                                    let solid = if edited {
-                                        self.solid_no_alloc(wx, wy, wz)
-                                    } else {
-                                        crate::bay::solid_single(wx, wy, wz)
-                                    };
-                                    out[iy * plane + col_off] = solid as u8;
+                                    out[iy * plane + col_off] = self.solid_no_alloc(wx, wy, wz) as u8;
                                 }
                             }
                         }
@@ -1162,11 +1212,17 @@ impl Ground {
     /// and the caller must fall back to full-sector evaluation.
     #[inline]
     pub(super) fn eval_edits_at(&self, cx: i32, cy: i32, cz: i32, key: [i32; 3], respect_fine: bool) -> Option<(Option<(usize, Kind)>, bool)> {
+        self.eval_edits_before(cx, cy, cz, key, usize::MAX, respect_fine)
+    }
+
+    /// As `eval_edits_at`, of the sector's first `before` edits only.
+    #[inline]
+    pub(super) fn eval_edits_before(&self, cx: i32, cy: i32, cz: i32, key: [i32; 3], before: usize, respect_fine: bool) -> Option<(Option<(usize, Kind)>, bool)> {
         let Some(indices) = self.sector_edits.get(&key) else {
             return Some((None, false));
         };
         let mut saw_blast = false;
-        for (pos, &idx) in indices.iter().enumerate().rev() {
+        for (pos, &idx) in indices.iter().enumerate().take(before).rev() {
             let i = idx as usize;
             let (lo, hi) = self.boxes[i];
             if cx < lo[0] || cx >= hi[0] || cy < lo[1] || cy >= hi[1] || cz < lo[2] || cz >= hi[2] {
@@ -1341,8 +1397,21 @@ impl Ground {
         if k != 0 && self.predicted.carves(x, y, z, k) { 0 } else { k }
     }
 
+    /// Distant (> 20 m) variant of `kind_no_alloc` that avoids synchronously building unbuilt Bay houses (#2855).
+    #[inline]
+    pub fn kind_no_alloc_distant(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        let k = self.kind_over_bay(x, y, z, || crate::bay::kind_single_distant(x, y, z));
+        if k != 0 && self.predicted.carves(x, y, z, k) { 0 } else { k }
+    }
+
     #[inline]
     pub(crate) fn kind_unpredicted_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        self.kind_over_bay(x, y, z, || crate::bay::kind_single(x, y, z))
+    }
+
+    /// `kind_unpredicted_no_alloc`, told what the unedited Bay has there by whoever read its column already.
+    #[inline]
+    fn kind_over_bay(&mut self, x: i32, y: i32, z: i32, bay: impl FnOnce() -> Kind) -> Kind {
         if let Some(k) = self.confirmed.get(x, y, z) { return k; }
         if let Some(k) = self.blast_patch.as_ref().and_then(|p| p.get(x, y, z)) { return k; }
         let key = [x >> 6, y >> 6, z >> 6];
@@ -1354,35 +1423,40 @@ impl Ground {
                 Kept::Cells(cells) => cells[at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize)],
             };
         }
-        if !crate::bay::on() {
-            let slot = if key == self.last.0 {
-                Some(self.last.1 as usize)
-            } else {
-                self.sectors.get(&key).map(|&s| s as usize)
-            };
-            if let Some(s) = slot {
-                match &self.slots[s] {
-                    Sector::Air => return 0,
-                    Sector::Bits(bits, _, _) => {
-                        let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
-                        if bits[i >> 6] >> (i & 63) & 1 == 0 {
-                            return 0;
-                        }
+        let slot = if key == self.last.0 {
+            Some(self.last.1 as usize)
+        } else if let Some(&s) = self.sectors.get(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            self.sector_stamps[s as usize] = self.asked;
+            self.last = (key, s);
+            Some(s as usize)
+        } else {
+            None
+        };
+        if let Some(s) = slot {
+            match &self.slots[s] {
+                Sector::Air => return 0,
+                Sector::Bits(bits, _, _) => {
+                    let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
+                    if bits[i >> 6] >> (i & 63) & 1 == 0 {
+                        return 0;
                     }
-                    Sector::Solid => {}
                 }
+                Sector::Solid => {}
             }
+        }
+        if !crate::bay::on() {
             return self.kind_unpredicted(x, y, z);
         }
         if !self.sector_edits.contains_key(&key) {
-            return crate::bay::kind_single(x, y, z);
+            return bay();
         }
         let Some((base, saw_blast)) = self.eval_edits_at(x, y, z, key, true) else {
             return self.kind_unpredicted(x, y, z);
         };
         let (start_pos, k) = match base {
             Some((pos, kind)) => (pos + 1, kind),
-            None => (0, crate::bay::kind_single(x, y, z)),
+            None => (0, bay()),
         };
         if saw_blast && k != 0 {
             self.apply_blasts_at(x, y, z, key, start_pos, k)
@@ -1620,6 +1694,12 @@ impl Ground {
         let max_steps = ((ex - ix).abs() + (ey - iy).abs() + (ez - iz).abs()).clamp(1, 16_384);
         let bay_on = crate::bay::on();
         let mut steps = 0i32;
+        // Cache the current sector column's conservative vertical span `(sx, sz, first, last)` so sky-bound
+        // rays skip open-air sectors above roofs/landmarks/bridges without per-cell `bay::kind_single` calls.
+        let mut col_span = (i32::MIN, i32::MIN, 0i32, -1i32);
+        // Single-column local `air_above` cache so slanted & vertical sky rays stepping vertically within the
+        // same unedited Bay `(ix, iz)` column skip repeated `bay::kind_single*` lookups (#2855).
+        let mut last_air = (i32::MIN, i32::MIN, i32::MAX);
 
         #[inline(always)]
         #[allow(clippy::too_many_arguments)]
@@ -1771,10 +1851,70 @@ impl Ground {
                     }
                 }
                 if !self.sector_edits.contains_key(&key) && !self.confirmed.holds(&key) {
+                    if col_span.0 != key[0] || col_span.1 != key[2] {
+                        use crate::world_source::{StreamedPackSource, VoxelWorldSource};
+                        let (first, last) = StreamedPackSource.span(key[0], key[2], 0);
+                        col_span = (key[0], key[2], first, last);
+                    }
+                    let (first, last) = (col_span.2, col_span.3);
+                    if key[1] > last {
+                        if (ex >> 6) == key[0] && (ey >> 6) == key[1] && (ez >> 6) == key[2] {
+                            return true;
+                        }
+                        while steps < max_steps && (ix >> 6) == key[0] && (iy >> 6) == key[1] && (iz >> 6) == key[2] {
+                            if step_dda(
+                                &mut ix, &mut iy, &mut iz,
+                                ex, ey, ez,
+                                step_x, step_y, step_z,
+                                t_delta_x, t_delta_y, t_delta_z,
+                                &mut t_max_x, &mut t_max_y, &mut t_max_z,
+                            ) {
+                                return true;
+                            }
+                            steps += 1;
+                        }
+                        continue;
+                    }
+                    if key[1] < first {
+                        return false;
+                    }
                     while steps < max_steps && (ix >> 6) == key[0] && (iy >> 6) == key[1] && (iz >> 6) == key[2] {
-                        let k = crate::bay::kind_single(ix, iy, iz);
-                        if !matches!(material(k), 0 | WATER | GLASS | LEAVES) {
-                            return false;
+                        let skip_col_air = step_y > 0 && ix == last_air.0 && iz == last_air.1 && iy > last_air.2;
+                        if !skip_col_air {
+                            // Never invoke synchronous `House::build` from visibility/sky-cover LOS rays; built houses
+                            // and edited sectors remain exact while unbuilt lots resolve in O(1) (#2855).
+                            let k = crate::bay::kind_single_distant(ix, iy, iz);
+                            if !matches!(material(k), 0 | WATER | GLASS | LEAVES) {
+                                return false;
+                            }
+                            if step_y > 0 && (ix != last_air.0 || iz != last_air.1) {
+                                if let Some(air_above) = crate::bay::cached_air_above(ix, iz) {
+                                    last_air = (ix, iz, air_above);
+                                }
+                            }
+                        }
+                        if step_x == 0 && step_z == 0 && step_y > 0 {
+                            let air_above = if ix == last_air.0 && iz == last_air.1 {
+                                Some(last_air.2)
+                            } else {
+                                crate::bay::cached_air_above(ix, iz)
+                            };
+                            if let Some(air_above) = air_above {
+                                if iy > air_above {
+                                    let sector_end = ((key[1] + 1) << 6) - 1;
+                                    if ey <= sector_end && ex == ix && ez == iz {
+                                        return true;
+                                    }
+                                    let jump = (sector_end + 1 - iy).max(1);
+                                    iy += jump;
+                                    t_max_y += t_delta_y * jump as f32;
+                                    steps += jump;
+                                    if t_max_y - t_delta_y >= 1.0 || (ix == ex && iy == ey && iz == ez) {
+                                        return true;
+                                    }
+                                    break;
+                                }
+                            }
                         }
                         if step_dda(
                             &mut ix, &mut iy, &mut iz,
@@ -1839,6 +1979,60 @@ impl Ground {
             }
         }
         true
+    }
+
+    /// Conservative O(1) check that an entire 64³ sector `key` is guaranteed air (`Kind == 0`) with no
+    /// edits, confirmed cells, or active blast patches. Used by acoustic DDA rays to skip open-sky sectors.
+    #[inline]
+    pub(crate) fn is_sector_air(&mut self, key: [i32; 3], span_cache: &mut (i32, i32, i32, i32)) -> bool {
+        if self.confirmed.holds(&key) || self.blast_patch.is_some() {
+            return false;
+        }
+        let cached_slot = if key == self.last.0 {
+            Some(self.last.1 as usize)
+        } else if let Some(&s) = self.sectors.get(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            self.sector_stamps[s as usize] = self.asked;
+            self.last = (key, s);
+            Some(s as usize)
+        } else {
+            None
+        };
+        if let Some(slot) = cached_slot {
+            return matches!(self.slots[slot], Sector::Air);
+        }
+        if let Some(kept) = self.kept.get(&key) {
+            return matches!(kept.0, Kept::Same(0));
+        }
+        if self.sector_edits.contains_key(&key) {
+            return false;
+        }
+        if span_cache.0 != key[0] || span_cache.1 != key[2] {
+            let (first, last) = if crate::bay::on() {
+                use crate::world_source::{StreamedPackSource, VoxelWorldSource};
+                StreamedPackSource.span(key[0], key[2], 0)
+            } else {
+                city::span(key[0], key[2], 0)
+            };
+            *span_cache = (key[0], key[2], first, last);
+        }
+        key[1] > span_cache.3
+    }
+
+    /// Returns the cached conservative `air_above` Y ceiling for `(x, z)` when `key` is an unedited,
+    /// unmaterialized Bay sector with no active blast patch (#2855).
+    #[inline]
+    pub(crate) fn unedited_air_above(&self, key: [i32; 3], x: i32, z: i32) -> Option<i32> {
+        if !crate::bay::on()
+            || self.blast_patch.is_some()
+            || self.confirmed.holds(&key)
+            || self.sector_edits.contains_key(&key)
+            || self.sectors.contains_key(&key)
+            || self.kept.contains_key(&key)
+        {
+            return None;
+        }
+        crate::bay::cached_air_above(x, z)
     }
 
     #[inline]
@@ -1910,6 +2104,89 @@ impl Ground {
             }
         }
         free
+    }
+
+    /// What stands ahead of a body on foot (`engine/page/traverse.ts`, #2498): `lanes` rows of `steps` columns, a cell apart
+    /// along the unit way `(dx, dz)` from `(x, z)`, the rows `gap` cells apart with the first the furthest to the left. Each
+    /// column is three words, bit `n` set where the cell `y0 + n` stands: what the eye's ray takes for solid, so neither
+    /// water nor leaves. Empty when more is asked for than one look needs, or for a place that is no number.
+    pub fn world_columns(&mut self, from: [f64; 2], y0: i32, way: [f64; 2], steps: usize, lanes: usize, gap: f64, out: &mut Vec<u32>) {
+        out.clear();
+        let ([x, z], [dx, dz]) = (from, way);
+        // (Nor for one at the end of all numbers, where a place and the next to it would be on two sides of the world.)
+        if ![x, z].iter().all(|v| v.abs() < 1e9) || ![dx, dz, gap].iter().all(|v| v.abs() <= 64.0) || y0.checked_add(96).is_none() || steps.saturating_mul(lanes) > 1024 {
+            return;
+        }
+        out.reserve(steps * lanes * 3);
+        let place = |lane: usize, step: usize| {
+            let aside = (lane as f64 - (lanes as f64 - 1.0) / 2.0) * gap;
+            [(x + dx * step as f64 - dz * aside).floor() as i32, (z + dz * step as f64 + dx * aside).floor() as i32]
+        };
+        let mut read = |region: &mut Option<&mut crate::bay::BayRegion<'_>>| {
+            let mut last = None;
+            for lane in 0..lanes {
+                for step in 0..steps {
+                    let at = place(lane, step);
+                    if last == Some(at) {
+                        out.extend_from_within(out.len() - 3..);
+                        continue;
+                    }
+                    last = Some(at);
+                    let words = self.column_words(at[0], y0, at[1], region);
+                    out.extend_from_slice(&words);
+                }
+            }
+        };
+        if !crate::bay::on() || steps == 0 || lanes == 0 {
+            return read(&mut None);
+        }
+        let ends = [place(0, 0), place(0, steps - 1), place(lanes - 1, 0), place(lanes - 1, steps - 1)];
+        let (lo, hi) = ends.iter().fold(([i32::MAX; 2], [i32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+        crate::bay::with_region(lo[0], lo[1], hi[0], hi[1], |region| read(&mut Some(region)));
+    }
+
+    /// The three words of one column of `world_columns`. In the Bay the column is built once and read all the way up: a cell
+    /// at a time it cost 150 us beside a facade. One nobody has edited is remembered, for the next look asks most of them again.
+    fn column_words(&mut self, x: i32, y0: i32, z: i32, region: &mut Option<&mut crate::bay::BayRegion<'_>>) -> [u32; 3] {
+        let eye = |k: Kind| { let m = material(k); (m != 0 && m != WATER && m != LEAVES) as u32 };
+        let mut words = [0u32; 3];
+        let Some(region) = region else {
+            for (n, word) in words.iter_mut().enumerate() {
+                for bit in 0..32 {
+                    *word |= (self.eye_stands(x, y0 + (n * 32) as i32 + bit, z) as u32) << bit;
+                }
+            }
+            return words;
+        };
+        // Whole words from a multiple of 32, so that a body going up asks for the same ones.
+        let low = y0 & !31;
+        if !self.unedited_bay_span(x, z, y0, y0 + 95) {
+            let mut bay = [0 as Kind; 96];
+            region.eval_column(x, z, |q| for (n, k) in bay.iter_mut().enumerate() { *k = q.kind(y0 + n as i32) });
+            for (n, &k) in bay.iter().enumerate() {
+                let y = y0 + n as i32;
+                let k = self.kind_over_bay(x, y, z, || k);
+                let k = if k != 0 && self.predicted.carves(x, y, z, k) { 0 } else { k };
+                words[n / 32] |= eye(k) << (n % 32);
+            }
+            return words;
+        }
+        let key = ColumnKey { x, z, low, packs: crate::bay::pack_gen(), origin: crate::world_source::origin().origin_cells };
+        let slot = (x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663) ^ (low >> 5).wrapping_mul(83492791)) as usize & (COLUMNS_KEPT - 1);
+        if self.columns.is_empty() {
+            self.columns.resize(COLUMNS_KEPT, (None, [0; 4]));
+        }
+        if self.columns[slot].0 != Some(key) {
+            let mut four = [0u32; 4];
+            region.eval_column(x, z, |q| for n in 0..128 { four[n / 32] |= eye(q.kind(low + n as i32)) << (n % 32) });
+            self.columns[slot] = (Some(key), four);
+        }
+        let four = &self.columns[slot].1;
+        let shift = (y0 - low) as u32;
+        for (n, word) in words.iter_mut().enumerate() {
+            *word = ((four[n] as u64 | (four[n + 1] as u64) << 32) >> shift) as u32;
+        }
+        words
     }
 
     /// Single-call axis-aligned voxel raycast for vehicle acoustics (`engine/page/sound/vehicle-probe.ts`).
@@ -2093,6 +2370,51 @@ mod tests {
             !ground.world_los([100.5, y as f32 + 0.5, 100.5], [140.5, y as f32 + 0.5, 100.5]),
             "concrete wall must block world_los"
         );
+    }
+
+    #[test]
+    fn world_columns_says_what_stands_ahead() {
+        let mut ground = Ground::new();
+        // High over everything of the city's own: a slab to stand on.
+        let floor = 5000;
+        // A wall 9 high from 10 to 12 cells east, with a gap under its top, and nothing beside it to the right.
+        let mut runs: Vec<Run> = (90..=110).map(|z| Run { x0: 90, x1: 130, y: floor - 1, z, kind: kind(BRICK, OWN) }).collect();
+        for z in 96..=101 {
+            for y in floor..floor + 9 {
+                if y != floor + 5 {
+                    runs.push(Run { x0: 110, x1: 112, y, z, kind: kind(BRICK, OWN) });
+                }
+            }
+        }
+        ground.push(Edit::Runs(runs), false, None);
+        let mut out = Vec::new();
+        ground.world_columns([100.5, 100.5], floor - 10, [1.0, 0.0], 16, 3, 2.0, &mut out);
+        assert_eq!(out.len(), 3 * 16 * 3);
+        let column = |lane: usize, step: usize| &out[(lane * 16 + step) * 3..][..3];
+        let ground_only = column(1, 0)[0];
+        assert_eq!(ground_only >> 10 & 1, 0, "nothing stands on the floor here");
+        assert_eq!(ground_only >> 9 & 1, 1, "the floor stands");
+        for step in 0..16 {
+            let wall = if (10..12).contains(&step) { 0b1_1101_1111 << 10 } else { 0 };
+            // Facing east the right hand is to the south: lanes at z 98.5, 100.5 and 102.5.
+            assert_eq!(column(0, step)[0] & !0x3ff, wall, "left lane, step {step}");
+            assert_eq!(column(1, step)[0] & !0x3ff, wall, "middle lane, step {step}");
+            assert_eq!(column(2, step)[0] & !0x3ff, 0, "right lane, step {step}");
+        }
+        // Cells asked one at a time say the same.
+        for (n, step) in [(0, 10), (15, 11), (19, 10), (40, 3)] {
+            assert_eq!(column(1, step)[n / 32] >> (n % 32) & 1 == 1, ground.eye_stands(100 + step as i32, floor - 10 + n as i32, 100));
+        }
+        ground.world_columns([f64::NAN, 0.0], 0, [1.0, 0.0], 4, 1, 1.0, &mut out);
+        assert!(out.is_empty());
+        ground.world_columns([0.0, 0.0], 0, [1.0, 0.0], 1025, 1, 1.0, &mut out);
+        assert!(out.is_empty());
+        ground.world_columns([0.0, 0.0], i32::MAX - 5, [1.0, 0.0], 4, 1, 1.0, &mut out);
+        assert!(out.is_empty());
+        // The last place there is, asked for first.
+        let far = f64::from(i32::MAX);
+        ground.world_columns([far, far], 0, [0.0, 1.0], 1, 1, 1.0, &mut out);
+        assert!(out.is_empty());
     }
 
     #[test]

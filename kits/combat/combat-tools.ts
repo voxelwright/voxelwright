@@ -673,8 +673,15 @@ export const RESPAWN_GAP = 20
 /** Floats per drawn primitive: a (xyz, radius), b (xyz, radius), premultiplied colour (rgb, alpha), look (core, falloff, depth softness, mode). */
 export const PRIM_FLOATS = 16
 const MOST_PRIMS = 8192
+/** How much wider than a barrel's `flashRadius` its flash is drawn: a pistol's is a hand across, not the size of a coin (#2590). */
+const FLASH_SIZE = 3.2
 /** Minimum interval (s) between full-amplitude muzzle bounce flashes to keep large-area luminance changes below 3 Hz (WCAG 2.3.1). */
 export const MUZZLE_FLASH_MIN_INTERVAL_SEC = 0.34
+/**
+ * How much of its light a face throws back as a glint. The flash is a burning cloud half a metre from the shooter's own
+ * arm and is lit as a point: at a street lamp's gloss it burnt a white spot into their sleeve (#2590).
+ */
+const MUZZLE_LIGHT_GLOSS = 0.3
 /** Single-shot muzzle-flash bounce light duration in seconds (~2 frames at 60 Hz; frame-rate independent, #1566). */
 export const MUZZLE_BOUNCE_DURATION_SEC = 0.036
 /** Continuous flat-plateau auto-fire muzzle glow hold + smooth fade time (s) eliminating > 3 Hz flashing during rapid bursts. */
@@ -685,7 +692,7 @@ export const MUZZLE_AUTO_PLATEAU_SEC = 0.14
 const STEEL: Vec3 = [0.42, 0.44, 0.47]
 const HOT: Vec3 = [1.0, 0.36, 0.06]
 
-interface Tracer { a: V3; b: V3; born: number; speed: number; life: number; wakeLife: number; ricochet: boolean; caliber: number }
+interface Tracer { a: V3; b: V3; born: number; speed: number; life: number; wakeLife: number; ricochet: boolean; caliber: number; /** Not drawn yet, and out of this gun's barrel: it starts where the barrel is in the picture that first shows it. */ leaves?: ToolName }
 interface MuzzleBounceLight {
   pos: V3
   color: V3
@@ -698,7 +705,7 @@ interface MuzzleBounceLight {
 interface Rocket { origin: V3; pos: V3; dir: V3; born: number; hitAt: number; hit: RayHit | null; trail: V3[] }
 type ImpactParticle = 'spark' | 'flesh' | 'dust'
 interface Spark { pos: V3; vel: V3; born: number; life: number; color: V3; kind: ImpactParticle }
-interface Flash { at: V3; born: number; life: number; radius: number; color: Vec3 }
+interface Flash { at: V3; born: number; life: number; radius: number; color: Vec3; /** The gun it is on the end of, and stays on as the gun moves, with its way out of the barrel and its roll about it. */ on?: ToolName; dir?: V3; roll?: number }
 interface Cable { a: CableAnchor; b: CableAnchor; id: number; rest: number; winch: number }
 
 // ── The tools ───────────────────────────────────────────────────────────────
@@ -746,6 +753,7 @@ export async function createCombatTools(
   const rockets: Rocket[] = []
   const sparks: Spark[] = []
   const flashes: Flash[] = []
+  let swings = 0, reloads = 0
   let shots = 0, ricochets = 0, rocketsFired = 0, blasts = 0
   let lastRocketAt = -Infinity
   let lastFullBounceAt = -Infinity
@@ -753,6 +761,8 @@ export async function createCombatTools(
   let laserHeld = false
   let laserSegs: { a: V3; b: V3 }[] = []
   let laserReflections = 0
+  /** Other people's lasers, by whose, until when (this clock) each is drawn. */
+  const beams = new Map<string, { a: V3; b: V3; until: number }>()
   let lastLaserSpark = -1
   const opticsWakesScratch: CombatHeatWake[] = []
   const opticsWakePool: { a: V3; b: V3; radius: number; strength: number }[] = Array.from({ length: 8 }, () => ({
@@ -869,7 +879,7 @@ export async function createCombatTools(
     h.handPos[2] + h.handRight[2] * local[0] + h.handUp[2] * local[1] + h.handBack[2] * local[2],
   ]
   const handFwd = (h: WeaponHolder): V3 => unit([-h.handUp[0], -h.handUp[1], -h.handUp[2]])
-  /** Resolves the crosshair aim point along `(from, d)`, skipping any hit behind a third-person character. */
+  /** Resolves the crosshair aim point along `(from, d)`, skipping any hit behind a third-person character: what it meets, or who is seen inside it. */
   const resolveAim = (from: Vec3, d: V3, maxDist: number, h: WeaponHolder | null, raycast = cb.raycast): { target: V3; hit: RayHit | null } => {
     let hit = raycast?.(from, d, maxDist) ?? null
     if (h && hit) {
@@ -879,7 +889,8 @@ export async function createCombatTools(
         hit = raycast?.(start, d, maxDist - minAhead) ?? null
       }
     }
-    return { target: hit ? [...hit.pos] as V3 : add(from, mul(d, maxDist)), hit }
+    const within = hit?.bodyId ? cb.sightWithin?.(from, d, hit) : null
+    return { target: within ? [...within] as V3 : hit ? [...hit.pos] as V3 : add(from, mul(d, maxDist)), hit }
   }
 
   // ── Saber ──
@@ -1127,6 +1138,7 @@ export async function createCombatTools(
     const st = firearmStateOf(fid)
     if (st.reloading || st.mag >= spec.magSize || st.reserve <= 0) return false
     st.reloading = true
+    reloads++
     st.reloadTimer = spec.reloadSec
     st.boltTimer = 0
     st.pendingBoltZoom = 0
@@ -1270,6 +1282,7 @@ export async function createCombatTools(
       life: reducedFlash ? 0.032 : 0.045,
       radius: spec.flashRadius * (reducedFlash ? 0.72 : 1.0),
       color: mul(spec.flashColor, flashGain),
+      ...(blocked ? {} : { on: activeKind }), dir: [...shotDir], roll: (shots * 2.399) % (Math.PI * 2),
     })
     // Time-enveloped dynamic muzzle-flash bounce light illuminating nearby walls and the shooter (#1566).
     // Bounded for WCAG 2.3.1 / epilepsy safety:
@@ -1314,7 +1327,7 @@ export async function createCombatTools(
     const path = sub(end, origin)
     const flightSec = len(path) / spec.muzzleSpeed
     const wakeLife = flightSec + (spec.impactCaliber >= 2 ? 0.42 : 0.28)
-    tracers.push({ a: [...origin], b: [...end], born: now, speed: spec.muzzleSpeed, life: flightSec + 0.12, wakeLife, ricochet: false, caliber: spec.impactCaliber })
+    tracers.push({ a: [...origin], b: [...end], born: now, speed: spec.muzzleSpeed, life: flightSec + 0.12, wakeLife, ricochet: false, caliber: spec.impactCaliber, ...(h && !blocked ? { leaves: activeKind } : {}) })
 
     // Advance recoil table & bloom for the next shot.
     const nextIdx = Math.min(spec.sprayPattern.length - 1, shotIdx + 1)
@@ -1703,6 +1716,9 @@ export async function createCombatTools(
     for (const t of tracers) {
       const age = now - t.born
       if (age < 0) continue
+      // The hand is posed after the shot is worked out: from where it was before that, a shot off the run left the hip
+      // while the gun in the picture was already up (#2590).
+      if (t.leaves) { if (h) t.a = muzzleOf(base, look, t.leaves, h); t.leaves = undefined }
       const full = len(sub(t.b, t.a))
       if (full < 0.25) continue
       const dir = unit(sub(t.b, t.a))
@@ -1797,8 +1813,10 @@ export async function createCombatTools(
       sprite(sub(r.pos, mul(r.dir, 3.4)), 1.6, [9, 4.5, 1.2], 0, 3, 1.6)
     }
     // Laser: each bounce a red-hot beam with a white core.
-    for (let i = 0; i < laserSegs.length; i++) {
-      const s = laserSegs[i]
+    for (const [by, s] of beams) if (now > s.until) beams.delete(by)
+    const lit = beams.size ? [...laserSegs, ...beams.values()] : laserSegs
+    for (let i = 0; i < lit.length; i++) {
+      const s = lit[i]
       const flicker = 0.85 + 0.15 * Math.sin(now * 90 + i)
       prim(s.a, s.b, 0.55, 0.55, mul([4, 0.5, 0.25], flicker), 0, 0, 2.4, 0.3)
       prim(s.a, s.b, 0.14, 0.14, [8, 1.6, 0.8], 0, 6, 0.8, 0.2)
@@ -1818,6 +1836,18 @@ export async function createCombatTools(
     }
     for (const f of flashes) {
       const k = 1 - (now - f.born) / f.life
+      if (f.on && f.dir) {
+        // Burning gas out of the barrel: a ball at its end, a tongue ahead of it and three short ones about it.
+        const from = h ? muzzleOf(base, look, f.on, h) : f.at, r = f.radius * (reducedFlash ? 1 : FLASH_SIZE), hot = k * k
+        const { right, up } = eyeFrame(f.dir)
+        sprite(add(from, mul(f.dir, r * 0.35)), r * (0.8 + 0.35 * (1 - k)), mul(f.color, 1.6 * hot), 0, 2 * hot, 1.8)
+        prim(from, add(from, mul(f.dir, r * 3.2)), r * 0.42, r * 0.06, mul(f.color, 2.4 * hot), 0, 3 * hot, 1.3, 0.3)
+        if (!reducedFlash) for (let i = 0; i < 3; i++) {
+          const a = (f.roll ?? 0) + i * 2.094, out = add(mul(right, Math.cos(a)), mul(up, Math.sin(a)))
+          prim(from, add(from, add(mul(out, r * 1.35), mul(f.dir, r * 0.8))), r * 0.24, r * 0.04, mul(f.color, 1.5 * hot), 0, 1.5 * hot, 1.3, 0.3)
+        }
+        continue
+      }
       sprite(f.at, f.radius * (0.6 + 0.4 * (1 - k)), mul(f.color, k * k), 0, k, 2)
     }
     // Cables: steel lines that sag when slack (a parabola standing in for the catenary).
@@ -1880,6 +1910,7 @@ export async function createCombatTools(
       reloadProgress: fst && fspec && fst.reloading && fspec.reloadSec > 0 ? clamp(1 - fst.reloadTimer / fspec.reloadSec, 0, 1) : 0,
       boltProgress: fst && fspec && fst.boltTimer > 0 && fspec.boltSec > 0 ? clamp(1 - fst.boltTimer / fspec.boltSec, 0, 1) : 0,
       zoomStage: fst && !fst.reloading ? fst.zoomStage : 0,
+      shots: shots + rocketsFired, swings, reloads,
     }
   }
 
@@ -1929,7 +1960,7 @@ export async function createCombatTools(
         ml.color[0] * k, ml.color[1] * k, ml.color[2] * k,
         ml.range,
         ml.range * 0.24,
-        1.15,
+        MUZZLE_LIGHT_GLOSS,
         160,
         LIGHT_EXTRA,
       )
@@ -2124,7 +2155,7 @@ export async function createCombatTools(
         case 'saber':
           if (!down) return
           if (!saberIgnited) ignite(true)
-          if (swingAt < 0) swingAt = now
+          if (swingAt < 0) { swingAt = now; swings++ }
           return
         case 'rocket': if (down) fireRocket(at, dir); return
         case 'laser': if (down) fireLaser(at, dir, 1 / 60); else stopLaser(); return
@@ -2167,7 +2198,7 @@ export async function createCombatTools(
     telemetry: () => telemetryOf(tool),
     reel,
     ignite,
-    swing() { if (swingAt < 0) swingAt = now },
+    swing() { if (swingAt < 0) { swingAt = now; swings++ } },
     fireRifle,
     addTracer(from, to, opts) {
       const a: V3 = [from[0], from[1], from[2]]
@@ -2178,6 +2209,7 @@ export async function createCombatTools(
       const flightSec = dist / speed
       tracers.push({ a, b, born: now, speed, life: flightSec + 0.11, wakeLife: flightSec + 0.28, ricochet: !!opts?.ricochet, caliber: 1 })
     },
+    addBeam(by, from, to, ms) { beams.set(by, { a: [from[0], from[1], from[2]], b: [to[0], to[1], to[2]], until: now + ms / 1000 }) },
     fireRocket,
     fireLaser,
     stopLaser,

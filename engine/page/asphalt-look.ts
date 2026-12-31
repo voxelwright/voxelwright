@@ -13,24 +13,21 @@
 // and grain fade in by the cell's size on screen (`sharp`, pixels a cell spans), so a far road never shimmers. Wet
 // roads keep their caller's roughness and an unbent normal, so puddle reflections stay clean.
 //
-// Style C (`?style=c`, #1082, the artbook's clean arcade asphalt): every road cell is the bake's one measured grey
+// Clean arcade asphalt (#1082): every road cell is the bake's one measured grey
 // (bay.rs `MEASURED_ASPHALT`, palette grey 9, linear 0.135). On surveyed roads the march uses the base tint
 // and this continuous wear field, since discrete paint noise outlined every block (#1406).
-// Under Style C the bare asphalt's mean is settled to `styleValue` of that grey (0.089 linear)
+// The bare asphalt's mean is settled to `styleValue` of that grey (0.089 linear)
 // and, where a cell spans a few pixels, its deviation from it is compressed to the power `styleSpeckle`, so the
 // road reads as one clean surface a step darker than its pavement. Lane paint at full strength is far outside the band
 // `styleBandIn`..`styleBandOut` and keeps its value. A pixel only partly painted (a line's antialiased edge, under
 // about 13% white or 25% yellow) falls inside the band: near the eye its excess over the road is compressed like
 // speckle (a tenth of white goes from +36% to +13%), which hardens a line's one-pixel fringe; far off (a cell under a
 // pixel) only the even value step runs, so a sub-pixel line keeps its contrast. A wet road's bare asphalt darkens to `styleWetDark` (porous binder holding
-// water), so the coloured lights its mirror path draws over it are not washed in a neutral grey. Roughness, normals
-// and the cracks are the same with the style on or off. The style is chosen when the shader is built (`asphStyleC`).
+// water), so the coloured lights its mirror path draws over it are not washed in a neutral grey.
 //
-// Style C's wet night (#1082 part 2, `asphaltWetWgsl` below, its own constant `asphWetStyleC`) is the mirror path's
+// Wet night (#1082 part 2, `asphaltWetWgsl` below) is the mirror path's
 // share: on soaked asphalt at night the mirror is sharper and stronger, the overcast sky it shows is dimmed and the
 // lights it shows are kept whole, so the road reads as deep dark wet asphalt carrying coloured reflections (C-01, NR-03).
-
-import { STYLE_C } from './style.ts'
 
 /** The numbers of the look, one owner: the WGSL below and the CPU loop-check mirror are written from these. */
 export const ASPHALT = {
@@ -74,9 +71,11 @@ export const ASPHALT = {
   styleWetNightFrom: 0.08,
   styleWetNightTo: 0.4,
   /** Style C wet night: the soaked road's mirror roughness is capped here (the previous path stops at 0.24, a milky blur). */
-  styleWetRough: 0.12,
+  styleWetRough: 0.2,
   /** Style C wet night: a soaked road's mirror between puddles (the previous path's is 0.24); puddles keep 0.96. */
-  styleWetMirror: 0.4,
+  styleWetMirror: 0.34,
+  /** Style C wet night (#2591 / #2648): grounded pool mirror floor at steep downward angles so pools don't read like flat opaque wall paint. */
+  styleWetPoolFloor: 0.26,
   /**
    * Style C wet night: a reflection no brighter than the open sky in its direction (the overcast sky itself, haze, dark
    * facades) keeps `styleWetSky` of itself, so the road stays deep and dark; one brighter than the sky by
@@ -84,11 +83,13 @@ export const ASPHALT = {
    * mirror never returns more than reaches it) at `styleWetSat` of its saturation (luminance kept). The gain rises with
    * brightness, so brightness order is kept.
    */
-  styleWetSky: 0.3,
+  styleWetSky: 0.5,
+  /** The same in a pool: it is a sheet of water, and shows the storm's blue. */
+  styleWetPoolSky: 0.95,
   styleWetLit: 1.0,
   styleWetLitFrom: 1.5,
   styleWetLitTo: 3.5,
-  styleWetSat: 1.25,
+  styleWetSat: 1.5,
   /**
    * Style C wet night: between puddles, the share of the road's own light a mirror does not cover at full mirror. On a
    * soaked road at night that light is mostly the lamps' and headlights' wet streaks (`wetLightSheen`), the mirror's
@@ -181,20 +182,16 @@ export function asphaltCrackMask(cellX: number, cellZ: number, fx = 0.5, fz = 0.
 }
 
 /**
- * `asphaltLook(worldCell, q, n, sharp, wetness, baseAlbedo, baseRough) -> AsphaltLook` (WGSL; no bindings), built for
- * the previous look or Style C (`styleC`, a module-scope `const asphStyleC`).
+ * `asphaltLook(worldCell, q, n, sharp, wetness, baseAlbedo, baseRough) -> AsphaltLook` (WGSL; no bindings).
  *
  * `worldCell` is the hit's corner in whole 10 cm world cells (`hit.cell * i32(1u << hit.level)`), `q` where in it the
  * ray met it in 10 cm cells: [0, 1]^3 for a fine cell; for a coarse one pass `q * f32(1u << hit.level)` and the
  * pattern stays continuous (any whole part of `q` is moved into the cell before the wrap). `n` is the surface's normal,
  * `sharp` how many pixels a cell spans, `wetness` 0 dry to 1 soaked. Helpers are `asph`-prefixed; single exit, no loops.
  */
-export function asphaltLookWgsl(styleC: boolean, layered = false): string {
+export function asphaltLookWgsl(layered = false): string {
   return /* wgsl */ `
 struct AsphaltLook { albedo: vec3f, n: vec3f, rough: f32 }
-
-// Style C (#1082): clean arcade asphalt. Chosen when the shader is built; the previous look never runs the branch.
-const asphStyleC: bool = ${styleC ? 'true' : 'false'};
 
 // A lattice point's hash in [0, 1], all in integers.
 fn asphHash(c: vec2i, seed: u32) -> f32 {
@@ -220,6 +217,21 @@ fn asphStone(c: vec2i, fr: vec2f) -> vec4f {
 
 // Resolved peak and fine inclusion for the direct-light pass.
 var<private> asphPeaks: vec2f;
+// The same further off, where a stone is under a pixel: wetter and drier grit, never finer than a pixel or two on
+// screen (\`foot\` is how much road, in cells, a pixel covers along the view), so the far road is no flat sheet either.
+// Its finest lattice is 2.5 cm.
+fn asphSheen(c: vec2i, fr: vec2f, foot: f32) -> f32 {
+  let k = clamp(log2(max(foot, 1e-3) * 3.0), 0.0, 7.0);
+  let k0 = u32(k);
+  let part = floor(fr * 4.0);
+  let c4 = c * 4 + vec2i(part);
+  let fr4 = fr * 4.0 - part;
+  // (The next lattice is asked for only where it shows: over the last third of each step.)
+  var n = asphNoise(c4, fr4, k0, 91u);
+  let next = smoothstep(0.65, 1.0, fract(k));
+  if (next > 0.0) { n = mix(n, asphNoise(c4, fr4, k0 + 1u, 91u), next); }
+  return mix(0.70 + 0.60 * smoothstep(0.2, 0.8, n), 1.0, 0.85 * smoothstep(2.0, 5.0, k));
+}
 
 // 2D value noise on a lattice of 2^k cells over the wrapped plane (0..${ASPHALT.wrap}).
 fn asphNoise(c: vec2i, fr: vec2f, k: u32, seed: u32) -> f32 {
@@ -251,19 +263,28 @@ fn asphNoise1(coord: i32, fr: f32, lane: i32, k: u32, seed: u32) -> f32 {
 fn asphSeam(along: i32, frAlong: f32, across: i32, frAcross: f32, segLo: f32, seed: u32) -> vec2f {
   let lane = (across >> 6u) & 31;
   let local = f32(across & 63) + frAcross;
-  let n1 = asphNoise1(along, frAlong, lane, 5u, seed);
-  let n2 = asphNoise1(along, frAlong, lane, 3u, seed + 1u);
-  let n3 = asphNoise1(along, frAlong, lane, 1u, seed + 2u);
-  let center = 32.0 + (n1 - 0.5) * 14.0 + (n2 - 0.5) * 2.8 + (n3 - 0.5) * 0.7;
-  let signedD = local - center;
-  let d = abs(signedD);
-  let w = 0.10 + 0.04 * asphNoise1(along, frAlong, lane, 2u, seed + 3u);
-  let line = 1.0 - smoothstep(w * 0.50, w, d);
-  let seg = smoothstep(segLo, segLo + 0.12, asphNoise1(along, frAlong, lane, 3u, seed + 4u));
-  let patchM = smoothstep(0.42, 0.66, asphNoise1(along, frAlong, lane, 6u, seed + 5u));
-  let mask = line * seg * patchM;
-  let lip = select(-1.0, 1.0, signedD >= 0.0) * mask * (1.0 - line);
-  return vec2f(mask, lip);
+  var res = vec2f(0.0);
+  // The seam's own noise is asked for only where it can lie: near enough its lane's middle, within reach of its broad bend.
+  if (abs(local - 32.0) < 8.9) {
+    let n1 = asphNoise1(along, frAlong, lane, 5u, seed);
+    let broad = 32.0 + (n1 - 0.5) * 14.0;
+    if (abs(local - broad) < 1.9) {
+      let n2 = asphNoise1(along, frAlong, lane, 3u, seed + 1u);
+      let n3 = asphNoise1(along, frAlong, lane, 1u, seed + 2u);
+      let center = broad + (n2 - 0.5) * 2.8 + (n3 - 0.5) * 0.7;
+      let signedD = local - center;
+      let d = abs(signedD);
+      if (d < 0.14) {
+        let w = 0.10 + 0.04 * asphNoise1(along, frAlong, lane, 2u, seed + 3u);
+        let line = 1.0 - smoothstep(w * 0.50, w, d);
+        let seg = smoothstep(segLo, segLo + 0.12, asphNoise1(along, frAlong, lane, 3u, seed + 4u));
+        let patchM = smoothstep(0.42, 0.66, asphNoise1(along, frAlong, lane, 6u, seed + 5u));
+        let mask = line * seg * patchM;
+        res = vec2f(mask, select(-1.0, 1.0, signedD >= 0.0) * mask * (1.0 - line));
+      }
+    }
+  }
+  return res;
 }
 
 // Style C's value step (asphaltStyleScale's mirror): bare asphalt near the measured grey keeps its mean at styleValue of
@@ -286,9 +307,8 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
   if (n.y > 0.5) {
     let up = smoothstep(0.5, 0.8, n.y);
     let lumBase = dot(baseAlbedo, vec3f(0.2126, 0.7152, 0.0722));
-    var base = baseAlbedo;
     // In the player roadLayer owns absorption. Wetness still damps relief.
-    if (asphStyleC) { base = baseAlbedo * asphStyleScale(lumBase, ${layered ? '0.0' : 'wetness'}, up, sharp); }
+    let base = baseAlbedo * asphStyleScale(lumBase, ${layered ? '0.0' : 'wetness'}, up, sharp);
     let qi = floor(q.xz);
     let c = (worldCell.xz + vec2i(qi)) & vec2i(${ASPHALT.wrap});
     let fr = q.xz - qi;
@@ -324,6 +344,7 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
       let fleckUV = vec2f(dot(plane, vec2f(7.0, -11.0)), dot(plane, vec2f(11.0, 7.0)));
       let fleck = (asphHash(vec2i(floor(fleckUV)) & vec2i(2047), 59u) - 0.5) * smoothstep(8.0, 23.0, sharp);
       asphPeaks = vec2f(tone * chip * gravelOn, fleck + 0.5);
+      asphGrit = mix(1.0, min(0.70 + 1.65 * tone * chip, 1.75), gravelOn);
       let stone = (tone - 0.5) * chip * 0.50 + fleck * 0.33;
       albedo *= 1.0 + stone * gravelOn * (0.35 + 0.65 * asphaltOnly);
       tilt = (r * chip * (tone - 0.5) + vec2f(fleck, -fleck) * 0.4) * (0.10 * gravelOn * dry);
@@ -347,46 +368,47 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
 `
 }
 
-/** The look as this page draws it: Style C unless `?style=default` (march-shade.ts uses it). */
-export const ASPHALT_LOOK_WGSL = asphaltLookWgsl(STYLE_C)
+/** The asphalt look WGSL as this page draws it. */
+export const ASPHALT_LOOK_WGSL = asphaltLookWgsl()
 
 /**
- * CPU mirror of `asphWetNight`: how much of the Style C wet-night mirror a road pixel takes, 0 with the style off, for
+ * CPU mirror of `asphWetNight`: how much of the wet-night mirror a road pixel takes, 0 for
  * anything but asphalt (stuff 6), dry (`localWet` 0) or by day.
  */
-export function asphaltWetNight(styleC: boolean, stuff: number, localWet: number, day: number): number {
-  if (!styleC || stuff !== 6) return 0
+export function asphaltWetNight(stuff: number, localWet: number, day: number): number {
+  if (stuff !== 6) return 0
   return Math.max(0, Math.min(1, localWet)) * (1 - jsSmoothstep(ASPHALT.styleWetNightFrom, ASPHALT.styleWetNightTo, day))
 }
 
 /** CPU mirror of `asphWetGain`: what a wet-night reflection `ratio` times as bright as the open sky is multiplied by. */
-export function asphaltWetGain(ratio: number): number {
+export function asphaltWetGain(ratio: number, puddle = 0): number {
   const lit = jsSmoothstep(ASPHALT.styleWetLitFrom, ASPHALT.styleWetLitTo, ratio)
-  return ASPHALT.styleWetSky + (ASPHALT.styleWetLit - ASPHALT.styleWetSky) * lit
+  const sky = ASPHALT.styleWetSky + (ASPHALT.styleWetPoolSky - ASPHALT.styleWetSky) * puddle
+  return sky + (ASPHALT.styleWetLit - sky) * lit
 }
 
 /**
- * `asphaltWetWgsl(styleC)`: Style C's wet-night road mirror (#1082 part 2), helpers both march-shade.ts (inline and
+ * `asphaltWetWgsl()`: wet-night road mirror (#1082 part 2), helpers both march-shade.ts (inline and
  * split mirrors) and march-trace.ts (the split pass's classifier and tracer) include, so roughness agrees between the
- * GGX lobe, the denoiser and the composite. No bindings: the caller passes `g.day`. With the style off
- * (`asphWetStyleC` false) `asphWetNight` is 0 and every helper hands back its input: the previous look is untouched.
+ * GGX lobe, the denoiser and the composite. No bindings: the caller passes `g.day`.
  *
  * Why: a soaked road's mirror shows mostly the night's overcast sky, which the city lights from below into a milky
- * grey-brown; mixed over the dark wet binder it lifts the whole road to that grey. The artbook's wet night (C-01, NR-03)
- * is deep dark asphalt carrying only the coloured lights. So under Style C at night the mirror is sharper
+ * grey-brown; mixed over the dark wet binder it lifts the whole road to that grey. Wet night (C-01, NR-03)
+ * is deep dark asphalt carrying only the coloured lights. So at night the mirror is sharper
  * (`styleWetRough`) and stronger between puddles (`styleWetMirror`), what it shows is dimmed where it is no brighter
  * than the open sky and kept whole and saturated where it is a light (`asphWetSeen`), and the road's own lamp sheens are
  * not covered by the mirror as much (`asphWetOwn`).
  */
-export function asphaltWetWgsl(styleC: boolean): string {
+export function asphaltWetWgsl(): string {
   return /* wgsl */ `
-// Style C wet night (#1082). Chosen when the shader is built; the previous look never runs the branch.
-const asphWetStyleC: bool = ${styleC ? 'true' : 'false'};
+// What the stones make of the wet road's mirror: each is its own wet face, and the binder between them shows little. The road's
+// look sets it; a world without surveyed streets has no such look, and leaves it at 1.
+var<private> asphGrit: f32 = 1.0;
 
 // 0..1: how much of the wet-night mirror a top face takes (asphalt only, soaked, at night).
 fn asphWetNight(stuff: u32, localWet: f32, day: f32) -> f32 {
   var w = 0.0;
-  if (asphWetStyleC && stuff == 6u) {
+  if (stuff == 6u) {
     w = clamp(localWet, 0.0, 1.0) * (1.0 - smoothstep(${f(ASPHALT.styleWetNightFrom)}, ${f(ASPHALT.styleWetNightTo)}, day));
   }
   return w;
@@ -397,14 +419,20 @@ fn asphWetNight(stuff: u32, localWet: f32, day: f32) -> f32 {
 // film. The slabs absorb more water than asphalt and their reflection
 // stays a little broader.
 fn asphWetPaving(packed: u32) -> bool {
-  return asphWetStyleC && (packed & 0xff1fu) == 0x0607u;
+  return (packed & 0xff1fu) == 0x0607u;
 }
 fn asphWetStreet(packed: u32, stuff: u32, wet: f32, day: f32) -> f32 {
   if (asphWetPaving(packed)) { return 0.82 * asphWetNight(6u, wet, day); }
   return asphWetNight(stuff, wet, day);
 }
 fn asphWetAlbedo(packed: u32, wet: f32, puddle: f32) -> f32 {
-  return 1.0 - (select(0.26, 0.53, asphWetPaving(packed)) + 0.16 * puddle) * wet;
+  let damp = smoothstep(0.02, 0.60, clamp(wet, 0.0, 1.0));
+  let film = smoothstep(0.45, 0.95, clamp(wet, 0.0, 1.0));
+  let paving = asphWetPaving(packed);
+  let por = select(0.70, 0.65, paving);
+  let nom = select(0.08, 0.40, paving);
+  let pEff = clamp(0.80 * por * damp + 0.05 * por * puddle * film, 0.0, 0.85);
+  return (1.0 - pEff) * (1.0 + nom * pEff);
 }
 
 // The wet mirror's roughness, capped toward a crisp night mirror.
@@ -418,17 +446,22 @@ fn asphWetMirrorLift(localWet: f32, puddle: f32, wn: f32) -> f32 {
 }
 
 // What a reflection as bright as ratio times the open sky is multiplied by (asphaltWetGain's mirror).
-fn asphWetGain(ratio: f32) -> f32 {
-  return mix(${f(ASPHALT.styleWetSky)}, ${f(ASPHALT.styleWetLit)}, smoothstep(${f(ASPHALT.styleWetLitFrom)}, ${f(ASPHALT.styleWetLitTo)}, ratio));
+fn asphWetGain(ratio: f32, puddle: f32) -> f32 {
+  return mix(mix(${f(ASPHALT.styleWetSky)}, ${f(ASPHALT.styleWetPoolSky)}, puddle), ${f(ASPHALT.styleWetLit)}, smoothstep(${f(ASPHALT.styleWetLitFrom)}, ${f(ASPHALT.styleWetLitTo)}, ratio));
 }
 
 // The reflection the wet road shows: no brighter than the sky, dimmed; a light, kept whole and saturated.
-fn asphWetSeen(seen: vec3f, skyLum: f32, wn: f32) -> vec3f {
+fn asphWetSeen(seen: vec3f, skyLum: f32, wn: f32, puddle: f32) -> vec3f {
   let l = dot(seen, vec3f(0.2126, 0.7152, 0.0722));
   let ratio = l / max(skyLum, 1e-4);
   let lit = smoothstep(${f(ASPHALT.styleWetLitFrom)}, ${f(ASPHALT.styleWetLitTo)}, ratio);
   let vivid = max(mix(vec3f(l), seen, mix(1.0, ${f(ASPHALT.styleWetSat)}, lit)), vec3f(0.0));
-  return mix(seen, vivid * asphWetGain(ratio), wn);
+  return mix(seen, vivid * asphWetGain(ratio, puddle), wn);
+}
+
+// How a wet face takes to a mirror as the eye drops: grounded pool floor (~0.26) keeps pools from reading like opaque paint while preserving bright grazing lights.
+fn asphWetFace(fresnel: f32, puddle: f32, wn: f32) -> f32 {
+  return mix(0.25 + 0.75 * fresnel, ${f(ASPHALT.styleWetPoolFloor)} + ${f(1 - ASPHALT.styleWetPoolFloor)} * fresnel, puddle * wn);
 }
 
 // The share of the road's own light left under a mirror of weight m (1 - m by default); puddles cover it as before.
@@ -439,7 +472,7 @@ fn asphWetOwn(m: f32, puddle: f32, wn: f32) -> f32 {
 }
 
 /** The wet-night helpers as this page builds them (march-shade.ts and march-trace.ts include it). */
-export const ASPHALT_WET_WGSL = asphaltWetWgsl(STYLE_C)
+export const ASPHALT_WET_WGSL = asphaltWetWgsl()
 
 // The player links the generated material with MARKS. Reflected light
 // keeps its own trace, this is the coloured film on the binder beneath it.
@@ -489,6 +522,10 @@ fn finishRoad(base: vec3f, rough: f32, normal: vec3f, p: vec3f, rd: vec3f, hit: 
   if (!FAST_SHADE) {
     let sharp = ROAD_UNIT / (max(hit.t, 1.0) * g.pixel);
     look = asphaltLook(cell, q, normal, sharp, water.x, look.albedo, rough);
+    if (water.x > 0.05) {
+      let qi = floor(q.xz);
+      asphGrit *= mix(1.0, asphSheen((cell.xz + vec2i(qi)) & vec2i(2047), q.xz - qi, 1.0 / (sharp * max(-rd.y, 0.02))), min(water.x * 2.0, 1.0));
+    }
   }
   look.albedo /= markFinish.lift;
   look.rough = mix(look.rough, markFinish.rough, markFinish.gloss);

@@ -24,7 +24,6 @@ import type { PodiumHost } from '../../../../engine/page/podium.ts'
 import { initPwa } from '../../../../engine/page/pwa.ts'
 import { blockPageZoom } from '../../../../engine/page/page-zoom.ts'
 import { save } from '../../../../engine/page/save.ts'
-import { STYLE_C } from '../../../../engine/page/style.ts'
 import { createAppHsm, setActiveAppHsm } from '../../../../engine/runtime/app-hsm.ts'
 import type { Engine, EngineContext, EnginePlugin } from '../../../../engine/runtime/create-engine.ts'
 import { bootVoxelsWorldRuntime } from '../../src/runtime.ts'
@@ -32,6 +31,7 @@ import type { PlaceManifest } from '../../../../engine/runtime/place-manifest.ts
 import { createSimClock, setActiveSimClock } from '../../../../engine/runtime/sim-clock.ts'
 import { createAtmosphere } from '../../../../engine/page/main/atmosphere.ts'
 import { hasSupportedIntroScript } from './main/boot.ts'
+import { startJoin } from './main/start-join.ts'
 import { createCompatHarness } from './main/compat-global.ts'
 import { handleBootFailure } from './main/fail-card.ts'
 import type { SeenTimestamps } from './main/frame-loop.ts'
@@ -51,11 +51,6 @@ import { wireFrameLoop } from './main/frame-loop-wiring.ts'
 import { wireOverlayRenderer } from './main/overlay-wiring.ts'
 import { createGpuRecovery } from './main/gpu-recovery.ts'
 import type { LoadGameplay } from './main/gameplay-loader.ts'
-
-// The landing (#708, landing.ts): zahynailo.dev's front page vs realm bundle. Keep `globalThis.VW_LANDING` spelled in full.
-declare global {
-  var VW_LANDING: boolean | undefined
-}
 
 const query = realmQuery()
 const canvas = document.querySelector('canvas')!
@@ -81,6 +76,8 @@ const keys = createKeyGate(window, appHsm)
 blockPageZoom()
 const controls = input(canvas, { phone: TOUCH_ONLY, useButton: document.querySelector('#boom'), hsm: appHsm })
 const over = hud(controls)
+// A friend's link, or a server chosen from the list: the join starts now, so its card is up while the city loads (#2386).
+startJoin({ hud: over, input: controls })
 const pwa = initPwa({ notice: (text, ms) => over.notice(text, ms), deferSw: true })
 
 const { report, post: send } = reporter('city-4')
@@ -167,7 +164,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
     gpuSvc.overlayRenderer = wireOverlayRenderer(ctx, probe)
 
     const introDawnHour = ctx.place?.intro?.startHour ?? BAY_DAWN_HOUR
-    const bayDawn = camera.introAsked && !highwayTest(env.query) && !shell.joined && STYLE_C
+    const bayDawn = camera.introAsked && !highwayTest(env.query) && !shell.joined
     gpuSvc.sceneRenderer = createSceneRenderer({
       query: env.query,
       bayDawn: () => bayDawn && Math.abs((atmos.hour ?? 0) - introDawnHour) < 0.001,
@@ -218,6 +215,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       getRestirOverride: () => gpuSvc.pipelines!.restirOverride,
       getRestirPass: () => gpuSvc.pipelines!.restirPass,
       getCatenaryWires: () => gpuSvc.pipelines!.catenaryWires,
+      getStreetTrees: () => gpuSvc.pipelines?.streetTrees ?? null,
       getCatenaryEnabled: () => gpuSvc.pipelines!.catenaryEnabled,
       getCatenaryShadowsEnabled: () => gpuSvc.pipelines!.catenaryShadowsEnabled,
       getLampPhaseOverride: () => localLights.lampPhaseOverride,
@@ -308,14 +306,14 @@ function buildTier2WorldPlugin(loadGameplay: LoadGameplay): EnginePlugin<GameSer
       const pipelines = gpuSvc.pipelines!
       const camera = camSvc.controller!
 
-      // Tier 2 post-picture split (#840): keep landing/workbench deferred past `nearPicture`, but launch Tier 2
+      // Tier 2 post-picture split (#840): keep workbench deferred past `nearPicture`, but launch Tier 2
       // immediately for playable SF so the Boot P0 gate (#1611) overlaps fleet/UI/collision/shader readiness behind the cover.
-      const honestBoot = Boolean(LOCAL && !globalThis.VW_LANDING && !env.stageWorkbench && !env.podiumActive)
+      const honestBoot = Boolean(LOCAL && !env.stageWorkbench && !env.podiumActive)
       const deferTier2 = !honestBoot && Boolean(
         LOCAL && !shell.eagerAll && !camera.deliveryAsked && !camera.introAsked && !camera.scenarioAsked
         && env.query.get('boards') !== 'edit' && !shell.joined && !env.query.has('realm') && !env.query.has('shared'),
       )
-      if (!deferTier2 && !env.stageWorkbench && !globalThis.VW_LANDING) {
+      if (!deferTier2 && !env.stageWorkbench) {
         pipelines.markTier2OverlaysExpected()
       }
       void (async () => {
@@ -342,13 +340,13 @@ function buildTier2WorldPlugin(loadGameplay: LoadGameplay): EnginePlugin<GameSer
 
 function pageServices(place: PlaceManifest | null, fromColdStudio: boolean) {
   const solo = LOCAL && !fromColdStudio && !embedded
-  const playOpening = !globalThis.VW_LANDING && (solo || query.get('intro') === '1') && hasSupportedIntroScript(place)
+  const playOpening = (solo || query.get('intro') === '1') && hasSupportedIntroScript(place)
     && startOpening(query, save.get('intro'), !!save.get('visit'), PUBLIC_RELEASE)
   if (playOpening) query.set('intro', '1')
   else if (query.get('intro') === '1') query.delete('intro')
   const opening = bindOpening(save, playOpening && !highwayTest(query), () => location.replace(afterOpening(location.href)))
 
-  const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'autoStores', 'police', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner'] as const
+  const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'autoStores', 'police', 'heist', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner', 'savedSeat', 'jetpack', 'jetpackFind'] as const
   const BOOT_FEATURES = [pacingFeature, carplayFeature, tireRubberFeature, racingMixFeature] as const
   const engineFrame = emptyFrame()
   const features: FeatureRegistry<typeof BOOT_FEATURES> = new FeatureRegistry(

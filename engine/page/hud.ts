@@ -285,6 +285,11 @@ export function hud(input: Input): Hud {
   const noticeClearTop = () => {
     const cards = panels.get('shown'), mid = innerWidth / 2, half = Math.min(240, innerWidth * 0.42)
     const under = [...document.querySelectorAll<HTMLElement>('[data-hud-clear]')].filter((e) => !e.hidden && e.offsetParent).map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0 && r.top < innerHeight * 0.45 && r.left < mid + half && r.right > mid - half).map((r) => r.bottom + 6)
+    // On an upright phone the server button and notices share the column under the map.
+    if (matchMedia('(pointer: coarse) and (orientation: portrait)').matches) {
+      const tag = document.getElementById('lobby-tag')?.getBoundingClientRect()
+      if (tag?.height) under.push(tag.bottom + 8)
+    }
     const toast = document.querySelector<HTMLElement>('[data-panel="phone-toast"].show')
     if (toast && toast.offsetWidth > 0 && toast.offsetHeight > 0) {
       const cs = getComputedStyle(toast)
@@ -406,7 +411,7 @@ export function hud(input: Input): Hud {
   // A cue's size is kept in screen px, so a new HUD zoom measures it again and writes its place again (#1184).
   if (typeof addEventListener === 'function') addEventListener(HUD_SCALE_EVENT, () => { for (const c of shown) { c.w = 0; c.h = 0; c.lastX = NaN; c.lastY = NaN } })
   type HudRect = { left: number; top: number; right: number; bottom: number }
-  const CHROME_SEL = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), #realm .held, [data-panel="ammo-vitals"], #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
+  const CHROME_SEL = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), #realm .held, [data-panel="ammo-vitals"], #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="noclip-toggle"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
   let cachedClear: HudRect[] = []
   let cachedChrome: HudRect[] = []
   let cachedRightCol: HudRect[] = []
@@ -414,6 +419,35 @@ export function hud(input: Input): Hud {
   let cachedChromeAt = -1e9
   let cachedNoticeAt = -1e9
   let cachedVw = 0, cachedVh = 0
+  let noticeCheckTimer: ReturnType<typeof setTimeout> | null = null
+  let chromeCheckTimer: ReturnType<typeof setTimeout> | null = null
+  const refreshChromeCache = (vw: number, vh: number) => {
+    cachedVw = vw; cachedVh = vh
+    const visibleRect = (el: Element): HudRect | null => {
+      const node = el as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }
+      if (!node || node.hidden || node.closest?.('[hidden]')) return null
+      if (typeof node.checkVisibility === 'function') {
+        if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null
+      } else if (typeof getComputedStyle === 'function') {
+        const st = getComputedStyle(node)
+        if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return null
+      }
+      const b = node.getBoundingClientRect?.()
+      return b && b.width > 1 && b.height > 1 ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null
+    }
+    cachedClear = []
+    for (const el of document.querySelectorAll('[data-hud-clear]')) { const r = visibleRect(el); if (r) cachedClear.push(r) }
+    cachedChrome = []
+    cachedRightCol = []
+    cachedAimBox = null
+    for (const el of document.querySelectorAll(CHROME_SEL)) {
+      const r = visibleRect(el)
+      if (!r) continue
+      cachedChrome.push(r)
+      if (r.right > vw * 0.55 && r.bottom > vh * 0.45) cachedRightCol.push(r)
+      if (el.id === 'aim') cachedAimBox = r
+    }
+  }
   const invalidateHudCache = () => { cachedChromeAt = -1e9; cachedNoticeAt = -1e9 }
   if (typeof addEventListener === 'function') addEventListener('resize', invalidateHudCache, { passive: true })
   const panels = new Map<string, HTMLElement>()
@@ -498,50 +532,42 @@ export function hud(input: Input): Hud {
     frame(project, avoid) {
       const nowMs = typeof performance !== 'undefined' ? performance.now() : 0
       // Keep any live notice clear of top-center [data-hud-clear] panels (such as stunts) that appear or grow while it is up.
-      // Throttled to ~8 Hz while displayed (notice() already positions immediately on insertion) to avoid per-frame layout reflows.
+      // Deferred to a post-frame macrotask so DOM layout reads run against Chrome's already-clean layout tree instead of
+      // forcing a synchronous mid-rAF style+layout reflow after HUD writes (#2855).
       if (notices.childElementCount > 0) {
-        if (nowMs - cachedNoticeAt >= 120) {
+        if (nowMs - cachedNoticeAt >= 120 && noticeCheckTimer === null) {
           cachedNoticeAt = nowMs
-          const need = noticeClearTop()
-          if (need > 0) {
-            const curTop = notices.getBoundingClientRect().top
-            if (need > curTop + 0.5) notices.style.top = `${Math.ceil(need / hudZoom(notices))}px`
-          }
+          noticeCheckTimer = setTimeout(() => {
+            noticeCheckTimer = null
+            if (notices.childElementCount === 0) return
+            const need = noticeClearTop()
+            if (need > 0) {
+              const curTop = notices.getBoundingClientRect().top
+              if (need > curTop + 0.5) notices.style.top = `${Math.ceil(need / hudZoom(notices))}px`
+            }
+          }, 0)
         }
       } else {
         cachedNoticeAt = -1e9
+        if (noticeCheckTimer !== null) { clearTimeout(noticeCheckTimer); noticeCheckTimer = null }
       }
       if (!shown.size) return
       const vw = typeof innerWidth === 'number' && innerWidth > 0 ? innerWidth : 1280
       const vh = typeof innerHeight === 'number' && innerHeight > 0 ? innerHeight : 720
-      // Cache static/slow-changing HUD obstacle rects (~7 Hz, invalidated on resize) instead of running a 15-selector
-      // querySelectorAll + checkVisibility + getBoundingClientRect pass every single frame.
-      if (nowMs - cachedChromeAt >= 150 || vw !== cachedVw || vh !== cachedVh) {
-        cachedChromeAt = nowMs; cachedVw = vw; cachedVh = vh
-        const visibleRect = (el: Element): HudRect | null => {
-          const node = el as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }
-          if (!node || node.hidden || node.closest?.('[hidden]')) return null
-          if (typeof node.checkVisibility === 'function') {
-            if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null
-          } else if (typeof getComputedStyle === 'function') {
-            const st = getComputedStyle(node)
-            if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return null
-          }
-          const b = node.getBoundingClientRect?.()
-          return b && b.width > 1 && b.height > 1 ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null
-        }
-        cachedClear = []
-        for (const el of document.querySelectorAll('[data-hud-clear]')) { const r = visibleRect(el); if (r) cachedClear.push(r) }
-        cachedChrome = []
-        cachedRightCol = []
-        cachedAimBox = null
-        for (const el of document.querySelectorAll(CHROME_SEL)) {
-          const r = visibleRect(el)
-          if (!r) continue
-          cachedChrome.push(r)
-          if (r.right > vw * 0.55 && r.bottom > vh * 0.45) cachedRightCol.push(r)
-          if (el.id === 'aim') cachedAimBox = r
-        }
+      // Seed HUD obstacle rects synchronously on first cue frame, then refresh in post-frame macrotasks (~6 Hz)
+      // so periodic DOM queries never force synchronous layout recalculation inside rAF (#2855).
+      if (cachedChromeAt < 0 || vw !== cachedVw || vh !== cachedVh) {
+        cachedChromeAt = nowMs
+        refreshChromeCache(vw, vh)
+      } else if (nowMs - cachedChromeAt >= 150 && chromeCheckTimer === null) {
+        cachedChromeAt = nowMs
+        chromeCheckTimer = setTimeout(() => {
+          chromeCheckTimer = null
+          if (!shown.size) return
+          const w = typeof innerWidth === 'number' && innerWidth > 0 ? innerWidth : 1280
+          const h = typeof innerHeight === 'number' && innerHeight > 0 ? innerHeight : 720
+          refreshChromeCache(w, h)
+        }, 0)
       }
       const clear = cachedClear
       const chrome = cachedChrome

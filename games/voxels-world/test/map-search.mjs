@@ -1,5 +1,5 @@
 import { GARAGE_SITES } from '../places/sf/garage-sites.ts'
-// Verifies the Apple Maps-style quick POI search engine (page/map-search.ts, sf/places.mjs, sf/map.mjs):
+// Verifies the Apple Maps-style quick POI search engine (page/map-search.ts, sf/places.ts, sf/map.ts):
 //   1. Full SF catalog indexing combines storefronts, plazas, curated landmarks, parks, hospitals, neighborhoods & streets.
 //   2. Category search ("barbershop", "coffee", "hospitals", "parks", "gas", "fast_food", etc.) returns real SF POIs
 //      strictly ranked by proximity and fixes the raw "barber" -> "bar" misclassification.
@@ -10,7 +10,7 @@ import { GARAGE_SITES } from '../places/sf/garage-sites.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { buildPlaces, latLonToWorldM } from '../../../engine/sf/places.mjs'
+import { buildPlaces, latLonToWorldM } from '../../../engine/sf/places.ts'
 import {
   SEARCH_CATEGORIES,
   buildSearchIndex,

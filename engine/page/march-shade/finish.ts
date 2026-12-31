@@ -1,13 +1,14 @@
 // The shade pass WGSL, split from march-shade.ts (#1603). `shadeCode` joins the chunks back into one module.
-import { STYLE_C, LIT_PANE_SURFACE, styleCWallWgsl } from '../style.ts'
+import { LIT_PANE_SURFACE } from '../style.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
-import { wgslF32, STYLE_C_WATER_REFL } from '../march-shade-wgsl.ts'
-import type { World } from '../world.ts'
+import { wgslF32, BAY_WATER_REFL } from '../march-shade-wgsl.ts'
+import { SHADE_TILE_BUCKETS, SHADE_TILE_SIZE } from './tile-lists.ts'
+import type { ShaderWorldSpec } from '../march-trace/common.ts'
 
 /** Panes, reflections, motion vectors and the shade pass's entry points. */
-export function shadeFinishWgsl(world: World, probe: boolean): string {
-  return /* wgsl */ `fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t: f32, shadows: u32, screenUv: vec2f, pSurf: PagedSurface) -> vec3f {
+export function shadeFinishWgsl(world: ShaderWorldSpec, probe: boolean): string {
+  return /* wgsl */ `fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t: f32, shadows: u32, screenUv: vec2f, pSurf: PagedSurface, coloured: bool) -> vec3f {
   let m = looks.material[11u];
   let ci = (kind >> 8u) & 255u;
   let lvh = g.level[level];
@@ -19,7 +20,7 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
   var panePaged = false;
   if (pSurf.valid && pSurf.materialClass == 11u) {
     panePaged = true;
-    albedo = select(pSurf.albedo, m.colour, ci >= ${UPPER_WINDOW_CI_MIN}u);
+    albedo = select(m.colour, pSurf.albedo, coloured);
     paneRough = pSurf.roughness;
     paneMet = pSurf.metallic;
     paneGlow = pSurf.emissive;
@@ -30,9 +31,10 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, level);
-    if (sunny >= 0.0) { direct *= sunny; }
+    if (sunny >= 0.0) { direct *= sunny; paneSun = sunny; }
   }
-  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, paneRough, paneGlow, paneMet);${STYLE_C ? '\n  var paneSurface = 1.0;' : ''}
+  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, paneRough, paneGlow, paneMet);
+  var paneSurface = 1.0;
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
     let fine = cell * i32(1u << level);
@@ -44,11 +46,11 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
       let wg = windowGlow(ci, fine);
       let pic = select(screenOf(p), vec4f(0.0, 0.0, 0.0, g.air.z * 0.9), g.portal.z > g.portal.x);
       let paneMod = nightPanePattern(p, n, fine, t, ci);
-      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= ${UPPER_WINDOW_CI_MIN}u);${STYLE_C ? `
+      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= ${UPPER_WINDOW_CI_MIN}u);
       // Style C (#1117): a lit pane is a light. Its surface shading (the sky in smooth glass, the night fill, the street
       // lamps) added a pale blue-white on top of the amber and washed every lit window to cream.
       let nightT = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
-      if (wg.power > 0.0) { paneSurface = 1.0 - ${(1 - LIT_PANE_SURFACE).toFixed(2)} * nightT * nightT; col *= paneSurface; }` : ''}
+      if (wg.power > 0.0) { paneSurface = 1.0 - ${(1 - LIT_PANE_SURFACE).toFixed(2)} * nightT * nightT; col *= paneSurface; }
       col += wg.tint * wg.power * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * vGrad * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
     }
   }
@@ -56,10 +58,10 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
     if (USE_CLUSTER_LIGHTS) {
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && t < 4000.0) {
         let linZ = max(t * dot(rd, g.forward), NEAR);
-        col += evalClusteredLocalLights(p, n, rd, albedo, paneRough, paneMet, 0.0, 0.0, shadows == 1u, t, screenUv, linZ)${STYLE_C ? ' * paneSurface' : ''};
+        col += evalClusteredLocalLights(p, n, rd, albedo, paneRough, paneMet, 0.0, 0.0, shadows == 1u, t, screenUv, linZ) * paneSurface;
       }
     } else if (shadeExtra.anchorInfo.w < 0.5 && localLights.info.x > 0u && t < 1600.0) {
-      col += evalLocalLights(p, n, rd, albedo, paneRough, paneMet, 0.0, shadows == 1u, t)${STYLE_C ? ' * paneSurface' : ''};
+      col += evalLocalLights(p, n, rd, albedo, paneRough, paneMet, 0.0, shadows == 1u, t) * paneSurface;
     }
   }
   return col;
@@ -84,8 +86,8 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
     let sh = pagedSurfaceHitAt(hit.cell - g.level[hit.level].cells, hit.level);
     let ps = pagedUnpackSurface(sh.x);
     if (ps.valid && ps.materialClass == stuff) {
-      if (!(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) {
-        albedo = ps.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''};
+      if (stuff != 11u || paneHasColour(ci, sh.x)) {
+        albedo = ps.albedo;
       }
       surfRough = ps.roughness;
       surfMet = ps.metallic;
@@ -95,7 +97,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
       if (hit.level >= 1u && shadeExtra.pagedMipInfo.y >= 16u && shadeExtra.pagedMipInfo.z > 0u) {
         let dm = sampleDirectionalMip(hit.cell, hit.level, n, shadeExtra.pagedMipInfo.x, shadeExtra.pagedMipInfo.y, shadeExtra.pagedMipInfo.w);
         if (dm.valid) {
-          albedo = dm.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''};
+          albedo = dm.albedo;
           if (shadeExtra.pagedMipInfo.z >= 2u) { surfRough = max(surfRough, dm.sggxRough); }
           if (dm.emissive > 0.005) {
             surfGlow = max(surfGlow, dm.emissive);
@@ -106,7 +108,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
       }
     }
   } else if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) {
-    albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''};
+    albedo = looks.palette[ci].rgb;
   }
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
@@ -135,7 +137,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
       col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod;
     }
     let own = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
-    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0);
+    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0) + spanLight(p, n, albedo, select(0.0, 1.0, UNDERWATER && hit.t < 1600.0)) * clamp(dark * 1.25, 0.0, 1.0);
   }
   return col;
 }
@@ -213,6 +215,35 @@ fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
   return vec4f(p * 2.0 - 1.0, 0.5, 1.0);
 }
 
+// Disjoint 16x16 tiled horizontal-span vertex entry point (WS1 slices S7a/S7b, #2646, #2855): expands one 6-vertex quad
+// per scanline-ordered span from \`shadeTileLists[bucket * bucketStride + iid]\` matching WebGPU's top-left viewport.
+@vertex fn vsTile(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4f {
+  let bucketStride = arrayLength(&shadeTileLists) / ${SHADE_TILE_BUCKETS}u;
+  let bucket = select(TILE_BUCKET, CLASS_ALL, TILE_BUCKET >= ${SHADE_TILE_BUCKETS}u);
+  let idx = bucket * bucketStride + iid;
+  var outPos = vec4f(2.0, 2.0, 0.5, 1.0);
+  if (bucketStride > 0u && idx < arrayLength(&shadeTileLists) && g.res.x > 0.0 && g.res.y > 0.0) {
+    let packed = shadeTileLists[idx];
+    let tx0 = packed & 1023u;
+    let spanLen = ((packed >> 10u) & 1023u) + 1u;
+    let ty = packed >> 20u;
+    let x0 = f32(tx0 * ${SHADE_TILE_SIZE}u);
+    let x1 = min(f32((tx0 + spanLen) * ${SHADE_TILE_SIZE}u), g.res.x);
+    let y0 = f32(ty * ${SHADE_TILE_SIZE}u);
+    let y1 = min(y0 + ${SHADE_TILE_SIZE}.0, g.res.y);
+    if (x1 > x0 && y1 > y0) {
+      let ndcX0 = (x0 / g.res.x) * 2.0 - 1.0;
+      let ndcX1 = (x1 / g.res.x) * 2.0 - 1.0;
+      let ndcY0 = 1.0 - (y0 / g.res.y) * 2.0;
+      let ndcY1 = 1.0 - (y1 / g.res.y) * 2.0;
+      let isRight = (vid == 1u) || (vid == 4u) || (vid == 5u);
+      let isBottom = (vid == 2u) || (vid == 3u) || (vid == 5u);
+      outPos = vec4f(select(ndcX0, ndcX1, isRight), select(ndcY0, ndcY1, isBottom), 0.5, 1.0);
+    }
+  }
+  return outPos;
+}
+
 // MRT layout stays <= 32 bytes/sample (24 B with rg11b10ufloat color):
 //   @location(0) colour     : sceneFormat (rg11b10ufloat / rgba16float / rgba8unorm)
 //   @location(1) velocity   : rg16float (analytic prevUV - jitUV motion vectors)
@@ -244,7 +275,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   let v1 = textureLoad(vis1Tex, px, 0);
   let packed = v0.w;
   let hitValid = ((packed >> 23u) & 1u) != 0u;
-  let hasPane = MIRRORS && (((packed >> 24u) & 1u) != 0u) && v1.y >= 0.0;
+  let hasPane = HAS_CLEAR && MIRRORS && (((packed >> 24u) & 1u) != 0u) && v1.y >= 0.0;
   work = u32(max(v1.w, 0.0));
   if ((SHADE_CUT & 28672u) != 0u) { work = 0u; }
 
@@ -266,6 +297,16 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let d = depthOf(hit.t, rd);
     return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(f32(v & 255u), f32((v >> 8u) & 255u), f32((v >> 16u) & 255u), f32(v >> 24u)) / 255.0, vec2f(0.0), vec4f(0.0), vec4f(0.0), d)'};
   }
+
+  ${probe ? '' : `if ((CLASS_CHECK_DISCARD && CLASS != CLASS_ALL) || SHADE_ONLY != CLASS_ALL) {
+    // Another class's pixel. The pane is asked for again, as a class without HAS_CLEAR has no hasPane.
+    let paneMet = MIRRORS && ((packed >> 24u) & 1u) != 0u && v1.y >= 0.0;
+    if (shadeClassOf(packed, hit.t, paneMet) != select(CLASS, SHADE_ONLY, SHADE_ONLY != CLASS_ALL)) {
+      // (A discarded pixel may run on as a helper of its neighbours: the return ends its work.)
+      discard;
+      return Drawn(vec4f(0.0), vec2f(0.0), vec4f(0.0), vec4f(0.0), 0.0);
+    }
+  }`}
 
   // drawMarch selects this specialization only for submerged views. A
   // second, uniform test would keep the entire surface path alive too.
@@ -293,6 +334,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let kc = vec3f(f32(hit.kind & 15u) / 15.0, f32((hit.kind >> 8u) & 255u) / 255.0, select(0.0, 0.5, hitValid));
     return Drawn(vec4f(kc, 1.0), motionVector(rd, hit.t, jitUV), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(0.0, depthOf(max(hit.t, 0.0), rd), hitValid));
   }`}
+  ${probe ? '' : `if (CLASS_VIEW) {
+    return Drawn(vec4f(SHADE_CLASS_COLOUR[shadeClassOf(packed, hit.t, hasPane)], 1.0), motionVector(rd, hit.t, jitUV), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(0.0, depthOf(max(hit.t, 0.0), rd), hitValid));
+  }`}
   ${probe ? '' : `if ((SHADE_CUT & 1024u) != 0u) {
     // The near probes' audit (test/march-cuts.mjs): every cell within five of the one met (four down to four up) is
     // asked both ways, a block at a time and from the top of the tree. Red where any answer differs, green where none.
@@ -309,7 +353,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     return Drawn(vec4f(shown, 1.0), vec2f(0.0), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(0.0, depthOf(max(hit.t, 0.0), rd), hitValid));
   }`}
   // Fast pure-sky early exit (zero material/lighting/reflection work; folds volumetric clouds inline behind USE_VOL_CLOUDS, #1182).
-  if (!hasPane && hit.t < 0.0) {
+  // Also handles sky pixels inside sky+solid mixed tiles (buckets 2..5, CLASS_CHECK_DISCARD=false) so rooflines and tree crowns escape the monolith (#2855).
+  if (CLASS == CLASS_SKY || ((!CLASS_CHECK_DISCARD || CLASS == CLASS_ALL) && !hasPane && hit.t < 0.0)) {
     var col = sky(rd, select(1.0, 0.0, shadeExtra.atmoInfo.y > 0.5));
     if (FOGGY) { col = inFog(col, rd, 1e7); }
     if (USE_VOL_CLOUDS && shadeExtra.atmoInfo.y > 0.5) {
@@ -350,6 +395,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   var lights = shadows;
   roomLit = 1.0;
   skyLit = 1.0;
+  hungAtGlass = 0.0;
+  paneSun = 1.0;
+  rainReach = 1.0 - g.weather.w;
 
   var probeAlbedoOut = vec3f(0.0);
   var probeVoidOut = 0.0;
@@ -362,20 +410,20 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let pMeta = u32(v1.z);
     let pCi = pMeta & 255u;
     let pKf = (pMeta >> 8u) & 15u;
-    let pFace = (pMeta >> 12u) & 7u;
-    let pThick = f32((pMeta >> 15u) & 255u) * 0.125;
+    let pThick = paneThick(pMeta);
     let pane1Kind = 11u | (pKf << 4u) | (pCi << 8u);
     let pane1Level = (packed >> 25u) & 15u;
     let lv1 = g.level[pane1Level];
     let p1 = g.eye + rd * pane1T;
     let pane1Cell = vec3i(floor((g.eye + rd * (pane1T + 0.001 / lv1.scale) - lv1.boxMin) * lv1.scale)) + lv1.cells;
-    var n1 = unpackFace(pFace);
+    var n1 = paneNormal(pMeta);
     if (dot(n1, n1) < 0.5) { n1 = -rd; }
-    var pane1Surf = PagedSurface(vec3f(0.0), 0.08, 0.0, 0.0, 11u, false, false, false);
-    if ((pane1Kind & 64u) == 0u) {
-      pane1Surf = pagedUnpackSurface(pagedSurfaceHitAt(pane1Cell - lv1.cells, pane1Level).x);
-    }
-    var own1 = litPane(rd, p1, n1, pane1Kind, pane1Level, pane1Cell, pane1T, shadows, jitUV, pane1Surf);
+    var paneAttr = pagedSurfaceAt(pane1Cell - lv1.cells, pane1Level);
+    // (A pane in quarter cells has its building's coating on the cell they are of, if on anything.)
+    if ((pane1Kind & 64u) != 0u && !paneHasCoat(pane1Kind, paneAttr)) { paneAttr = 0u; }
+    let pane1Surf = pagedUnpackSurface(paneAttr);
+    let coloured = pane1Surf.valid && pane1Surf.materialClass == 11u && paneHasColour(pCi, paneAttr);
+    var own1 = litPane(rd, p1, n1, pane1Kind, pane1Level, pane1Cell, pane1T, shadows, jitUV, pane1Surf, coloured);
     var lamp1 = 0.0;
     if (NIGHT && g.weather.z > 0.0) {
       let fine1 = pane1Cell * i32(1u << pane1Level);
@@ -385,7 +433,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       if (g.air.z > 0.0) { lamp1 = max(lamp1, screenOf(p1).a); }
     }
-    ${STYLE_C && world.options.surveyedWalls ? `// A lit display would otherwise replace the entire view through the pane with amber.
+    ${world.options.surveyedWalls ? `// A lit display would otherwise replace the entire view through the pane with amber.
     // Tint the lamp light by the actual fittings just behind the glass. The charcoal
     // plaster backboard (bay/frontage.rs) gets a diffuse wash from the pendants.
     if (NIGHT && pCi >= 254u && lamp1 > 0.0 && hit.t > pane1T && hit.t - pane1T < 6.0 / lv1.scale) {
@@ -403,10 +451,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     if (mir1 > 0.0) {
       let back1 = reflect(rd, n1);
       let safe1 = select(back1, vec3f(0.00001), abs(back1) < vec3f(0.00001));
-      add1 += sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5)) * 0.8 * mir1;
+      add1 += acrossStreet(safe1, sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5))) * 0.8 * mir1;
     }
     var paneThroughCol = glassTint(pane1Kind, pThick + 0.5);
-    if ((pane1Kind & 64u) == 0u && pCi < ${UPPER_WINDOW_CI_MIN}u && pane1Surf.valid && pane1Surf.materialClass == 11u) {
+    if (coloured) {
       let absorb = max(vec3f(1.0) - clamp(pane1Surf.albedo, vec3f(0.04), vec3f(0.98)), vec3f(0.02));
       paneThroughCol = exp(-absorb * (pThick + 0.5) * 0.45);
     }
@@ -415,8 +463,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let q1 = (p1 - lv1.boxMin) * lv1.scale;
     let side1 = min(q1, lv1.boxSize - q1);
     let edge1 = select(1e9, min(side1.x, min(side1.y, side1.z)), pane1Level == 1u);
-    let fade1 = smoothstep(GLASS_THROUGH, GLASS_THROUGH * 1.5, across1) * smoothstep(0.0, 48.0, edge1) * smoothstep(0.33, 0.26, mir1);
-    ${STYLE_C && SHOP_WINDOWS ? `// The clear, unlit shop sash has no painted sky or room of its own.
+    let fade1 = smoothstep(GLASS_THROUGH, GLASS_THROUGH * 1.5, across1 / glassFar(pane1Kind)) * smoothstep(0.0, 48.0, edge1) * smoothstep(0.33, 0.26, mir1);
+    ${SHOP_WINDOWS ? `// The clear, unlit shop sash has no painted sky or room of its own.
     // Highlight exposed cut edges where the adjacent ray goes through a hole.
     if (displayPane(pane1Kind) && pane1Level == 0u) {
       add1 = own1 * 0.25 + vec3f(0.060, 0.085, 0.105) * mir1;
@@ -424,7 +472,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       if (across1 > 4.0) {
         let stepPx = i32(clamp(round(across1 * 0.12), 1.0, 3.0));
         for (var i = 0; i < 4; i++) {
-          let d = array<vec2i, 4>(vec2i(1,0), vec2i(-1,0), vec2i(0,1), vec2i(0,-1))[i];
+          let d = select(vec2i(0, select(-1, 1, i == 2)), vec2i(select(-1, 1, i == 0), 0), i < 2);
           let neighbour = px + d * stepPx;
           if (!onScreenPane(neighbour, vec2i(g.res))) { continue; }
           let other = textureLoad(vis1Tex, neighbour, 0);
@@ -451,8 +499,21 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       seenThrough = vec4f(keep, pane1T);
       lights = shadows * 2u;
       roomLit = 0.0;
-      skyLit = mix(INDOORS, 1.0, g.weather.w);
-      ${STYLE_C && SHOP_WINDOWS ? 'if (displayPane(pane1Kind)) { skyLit = 1.0; roomLit = 1.0; }' : ''}
+      // What hangs in the window itself, a blind or a curtain, has the sky in front of it and the sun that falls on the
+      // pane, and not a room's light.
+      hungAtGlass = 1.0 - smoothstep(AT_GLASS.x, AT_GLASS.y, hit.t - pane1T);
+      skyLit = mix(mix(INDOORS, AT_GLASS.z, hungAtGlass), 1.0, g.weather.w);
+      rainReach = g.weather.w;
+      ${SHOP_WINDOWS ? 'if (displayPane(pane1Kind)) { skyLit = 1.0; roomLit = 1.0; }' : ''}
+      if (paneOutAgain(pMeta)) {
+        // Through the far side of the room, and its pane, into the street behind.
+        hungAtGlass = 0.0;
+        keep *= 0.8;
+        lights = shadows;
+        skyLit = 1.0;
+        roomLit = 1.0;
+        rainReach = 1.0 - g.weather.w;
+      }
     } else {
       shadeBehind = false;
       visT = pane1T;
@@ -461,17 +522,17 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
 
   // Primary opaque surface (or surface behind the first transparent glass pane).
   if (shadeBehind) {
-    if (hit.t < 0.0) {
+    if (HAS_CLEAR && hit.t < 0.0) {
       col += keep * sky(rd, select(1.0, 0.35, shadeExtra.atmoInfo.y > 0.5));
       visT = -1.0;
     } else {
       let p = g.eye + rd * hit.t;
       let rawStuff = hit.kind & 15u;
-      let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
+      let seawallWater = HAS_WATER && rawStuff == 5u && (abs(hit.n.y) < 0.5 || !waterFace(hit.kind, p.y - g.sea));
       let stuff = select(rawStuff, 7u, seawallWater);
       // Polished coloured glass is dense stock. Trace already stops on it,
       // so shade its pigment and specular instead of transmitting a second sky.
-      let glass = windowGlass(hit.kind) && MIRRORS;
+      let glass = HAS_GLASS && windowGlass(hit.kind) && MIRRORS;
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
       let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
@@ -483,10 +544,15 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var mirror = m.mirror;
       var ask = false;
       var lamp = 0.0;
-      let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind);
+      // (Polished leaves are cloth, and cloth is matte: no mirror, #2648.)
+      // (Nor is a shop's pane polished: the bit tells it from other glass. It was a mirror wherever the ray stopped at it, #2580.)
+      let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind) && stuff != 13u && !displayPane(hit.kind);
       if (glassStock(hit.kind)) { mirror = 0.0; }
-      let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
-      var wp = WetPuddle(0.0, 0.0, n);
+      // What of the light a mirror throws back, by colour: all alike but on coated glass.
+      var throws = vec3f(1.0);
+      let isWater = HAS_WATER && !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
+      var wp = WetSample(0.0, 0.0, lp.rough, 0.0, n, 0.0, 0.0, 0.0, 0.0);
+      var wetFilmW = 0.0;
       // Style C night on wet streets. Zero by day or with the style off.
       var wetNight = 0.0;
       var effRough = lp.rough;
@@ -509,63 +575,94 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (upperWg.power > 0.0) { lamp = clamp(g.weather.z * 3.0, 0.0, 1.0); }
         }
         if (NIGHT && g.air.z > 0.0) { lamp = max(lamp, screenOf(p).a); }
+        if (NIGHT && g.weather.z > 0.0) {
+          let crownOwn = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
+          if (crownOwn.r + crownOwn.g + crownOwn.b > 0.0) { lamp = max(lamp, clamp(g.weather.z * 3.0, 0.0, 1.0)); }
+        }
         mirror = glassMirror(rd, n);
+        let coated = visCoated(packed) && lp.panePaint != 0u;
+        if (coated) {
+          let back = coatMirror(rd, n, pagedAlbedoLinear(lp.panePaint));
+          mirror = max(back.r, max(back.g, back.b));
+          throws = back / mirror;
+        }
         if (polished) { mirror = max(mirror, 0.62); }
         mirror *= select(1.0 - lamp, 1.0, upperParallax);
         own *= mix(0.1, 1.0, select(lamp, 0.0, upperParallax));
         effRough = 0.045;
-        ask = across >= 2.0 && mirror * max(keep.r, max(keep.g, keep.b)) > 0.12;
+        ask = across >= PANE_ASK && mirror * max(keep.r, max(keep.g, keep.b)) > 0.12;
       } else {
         if (onPodiumFloor) { mirror = 0.0; }
         else {
           if (polished) { mirror = max(mirror, 0.62); }
           if (lp.trailMirror > 0.001) { mirror = max(mirror, lp.trailMirror); }
         }
-        if (!isWater && shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && hit.n.y > 0.5) {
+        if (HAS_PUDDLES && !isWater && shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && hit.n.y > 0.5) {
           if (USE_LAYERED_ASPHALT && !FAST_SHADE) {
-            let rainPoint = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
-            let filmWet = primaryWater.x;
-            wp = evalWetPuddle(rainPoint, n, packed, stuff, filmWet, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
+            if (canWet(stuff, 3u)) {
+              let wetBaseRough = select(
+                select(m.rough, min(m.rough, 0.22), polished),
+                ${world.options.surveyedWalls ? 'mix(m.rough, markFinish.rough, markFinish.gloss)' : 'm.rough'},
+                stuff == 6u,
+              );
+              wp = surfaceWet(p, n, packed, stuff, v1.yz, across, wetBaseRough, WET_PRIMARY, primaryWater.x);
+            }
             if (wp.localWet > 0.01) {
               n = wp.rippleN;
-              // The surveyed road has already absorbed its water in roadLayer.
-              ${world.options.surveyedWalls ? 'if (stuff != 6u) ' : ''}{ own *= asphWetAlbedo(packed, wp.localWet, wp.puddle); }
-              wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
-              effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
+              wetFilmW = wp.film;
+              // Base Lagarde porous darkening already ran in surfaceOf/roadLayer before lighting;
+              // apply only the extra damp-margin rim darkening around pools without double-darkening.
+              let marginMark = ${world.options.surveyedWalls ? 'select(0.0, max(markProtected, markFinish.beads), stuff == 6u && hit.out >= 0.0)' : '0.0'};
+              if (wp.dampMargin > 0.001 && wp.film > 0.001 && wp.porosity > 0.0 && marginMark < 0.5) {
+                let pBase = clamp(0.80 * wp.porosity * wp.damp, 0.0, 0.85);
+                let pFull = clamp(pBase + 0.05 * wp.porosity * wp.dampMargin * wp.film, 0.0, 0.85);
+                let rimAlb = clamp(lp.albedo, vec3f(0.0), vec3f(1.0));
+                let rimRatio = ((1.0 - pFull) * (vec3f(1.0) + rimAlb * pFull)) / max((1.0 - pBase) * (vec3f(1.0) + rimAlb * pBase), vec3f(0.05));
+                own *= mix(vec3f(1.0), rimRatio, 1.0 - marginMark);
+              }
+              wetNight = wp.night;
+              effRough = wp.rough;
               let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
-              mirror = max(mirror, wetMirror);
-              ${world.options.surveyedWalls ? `if (stuff == 6u && markFinish.coating > 0.0) {
+              let grit = select(1.0, mix(asphGrit, 1.0, wp.puddle), stuff == 6u);
+              mirror = max(mirror, wetMirror * grit);
+              own *= mix(1.0, 0.45 + 0.55 * min(grit, 2.2), wetNight);
+              ${world.options.surveyedWalls ? `if (HAS_ROAD && stuff == 6u && markFinish.coating > 0.0) {
                 let film = coatingFilm(markFinish.coating, wp.localWet, wp.puddle);
                 own *= film.x;
                 mirror = min(1.0, mirror + film.y);
               }` : ''}
             }
-          } else {
+          } else if (canWet(stuff, 3u)) {
             let simpleWet = primaryWater.x;
             if (simpleWet > 0.01) {
-              effRough = mix(effRough, 0.20, simpleWet);
-              mirror = max(mirror, simpleWet * 0.28);
+              let sDamp = fn_wet_damp(simpleWet);
+              let sFilm = fn_wet_film(simpleWet);
+              let dryR = select(m.rough, min(m.rough, 0.22), polished);
+              effRough = fn_wet_roughness(dryR, sDamp, sFilm, 0.0, 0.0);
+              wetFilmW = sFilm;
+              mirror = max(mirror, sDamp * (0.12 + 0.16 * sFilm));
             }
           }
         }
         if (isWater) {
           if (waterStyle > 0.001) {
             let ws = evalStyleCWater(p, n, hit.t);
-            n = ws.normal;
+            n = stillWater(hit.kind, ws.normal);
             waterCrest = ws.crest;
             waterSpark = ws.spark;
             effRough = 0.06;
           } else {
             let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - 0.5
               + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - 0.5) * 0.5;
-            n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0));
+            n = stillWater(hit.kind, normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0)));
             effRough = 0.06;
           }
         }
+        let wetF0Val = select(0.04, fn_wet_f0(0.04, wetFilmW, lp.metallic), !isWater && wetFilmW > 0.0);
         let omV = 1.0 - max(dot(-rd, n), 0.0);
         let omV2 = omV * omV;
-        let fresnel = 0.04 + 0.96 * (omV2 * omV2 * omV);
-        mirror = clamp(mirror * (0.25 + 0.75 * fresnel), 0.0, 1.0);
+        let fresnel = wetF0Val + (1.0 - wetF0Val) * (omV2 * omV2 * omV);
+        mirror = clamp(mirror * asphWetFace(fresnel, wp.puddle, wetNight), 0.0, 1.0);
         if (waterDay > 0.001) {
           // Painterly coastal turquoise-to-azure depth/angle gradient (C-02/DR-03/W-01: calm turquoise water, zero mottling).
           let ndvFlat = clamp(-rd.y, 0.0, 1.0);
@@ -583,7 +680,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let horizonGrazW = smoothstep(0.048, 0.010, max(-rd.y, 0.0)) * smoothstep(1600.0, 3400.0, hit.t);
           waterPaleW = max(waterPaleW, max(farDistW, horizonGrazW * 0.80) * waterDay * dot(keep, vec3f(0.3333)));
         }
-        ask = (isWater && hit.t < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, waterStyle > 0.001))
+        ask = (isWater && hit.t < select(6000.0, ${wgslF32(BAY_WATER_REFL.askEnd)}, waterStyle > 0.001))
           || (!isWater && wp.localWet > 0.01 && across >= 1.2 && hit.t < 3200.0)
           || (!isWater && (mirror > 0.0 || isRoughSpec) && across >= 2.0);
       }
@@ -615,6 +712,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             seen = max(skyWaterBasePhys(safe), vec3f(0.0));
           } else {
             seen = sky(safe, reflectCloud) * 0.8;
+            if (glass) { seen = acrossStreet(safe, seen); }
             if (waterDay > 0.001) { seen = mix(seen, max(skyWaterBasePhys(safe), vec3f(0.0)), waterDay); }
           }
         }
@@ -623,8 +721,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let safeDir = select(traceDir, vec3f(0.00001), abs(traceDir) < vec3f(0.00001));
           let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
           let roughTrace = isWater || effRough >= 0.14;
-          let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && waterStyle > 0.001);
-          let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (0.06 / scale);
+          let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${BAY_WATER_REFL.stepCap}u, isWater && waterStyle > 0.001);
+          let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (mirrorLift(packed, glass, n) / scale);
           let farHit = shadeTrace(startR, safeDir, 0.0, hit.level, stepCap, hit.t * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
           var skySeen = vec3f(0.0);
           if (waterDay >= 0.999) {
@@ -634,14 +732,15 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             if (waterDay > 0.001) { skySeen = mix(skySeen, max(skyWaterBasePhys(safeDir), vec3f(0.0)), waterDay); }
           }
           seen = skySeen;
+          if (glass) { seen = select(streetInGlass(), overStreet(safeDir, skySeen), farHit.left); }
           if (farHit.t >= 0.0) {
             reflT = farHit.t;
             let reflCol = air(litReflect(startR, safeDir, farHit, shadows * 2u), safeDir, farHit.t);
             if (isWater) {
               let styleWater = waterStyle > 0.001;
-              let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);
-              let hitEnd = select(7200.0, ${wgslF32(STYLE_C_WATER_REFL.hitEnd)}, styleWater);
-              let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(STYLE_C_WATER_REFL.distFrom)}, styleWater), distEnd, hit.t)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(STYLE_C_WATER_REFL.hitFrom)}, styleWater), hitEnd, farHit.t));
+              let distEnd = select(5600.0, ${wgslF32(BAY_WATER_REFL.distEnd)}, styleWater);
+              let hitEnd = select(7200.0, ${wgslF32(BAY_WATER_REFL.hitEnd)}, styleWater);
+              let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(BAY_WATER_REFL.distFrom)}, styleWater), distEnd, hit.t)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(BAY_WATER_REFL.hitFrom)}, styleWater), hitEnd, farHit.t));
               seen = mix(skySeen, reflCol, waterFade);
             } else {
               seen = reflCol;
@@ -649,13 +748,20 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           }
           if (NIGHT && wetNight > 0.0 && shadeExtra.anchorInfo.w < 0.5) {
             let lamp = wetLampHeads(startR, safeDir, farHit.t, effRough, g.pixel, hit.t);
-            seen += lamp.rgb;
-            reflT = lamp.w;
+            let signs = wetLitSigns(startR, safeDir, farHit.t, effRough, g.pixel);
+            seen += lamp.rgb + signs.rgb;
+            reflT = select(max(lamp.w, signs.w), min(lamp.w, signs.w), lamp.w >= 0.0 && signs.w >= 0.0);
           }
         }
+        // The lit bridge, drawn out down the bay (span-light.ts). Near, the trace has met its cells: the brighter of the two.
+        if (NIGHT && isWater && g.weather.z > 0.0) {
+          let lights = spanMirror(p, rd, n) * clamp(g.weather.z * 1.25, 0.0, 1.0);
+          // (A wave that shows the lamps does not show the sky.)
+          seen = select(seen * (1.0 - 0.8 * clamp(lights.r, 0.0, 1.0)) + lights, max(seen, lights), reflT >= 0.0);
+        }
         if (glass) {
-          add += seen * mirror;
-          ${probe ? 'probeEnv += seen * mirror;' : ''}
+          add += seen * throws * mirror;
+          ${probe ? 'probeEnv += seen * throws * mirror;' : ''}
         } else if (isWater || wp.localWet > 0.01) {
           // Keep mirror weight continuous across reflection boundaries (no sharp diagonal step at shed rooflines) while modulating ripples cleanly.
           let waveMod = select(1.0, 0.68 + 0.64 * smoothstep(-0.38, 0.40, waterCrest), isWater && waterDay > 0.001);
@@ -668,7 +774,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             let lumWet = vec3f(0.2126, 0.7152, 0.0722);
             var wetSkyLum = dot(seen, lumWet);
             if (reflT >= 0.0) { wetSkyLum = dot(sky(safe, reflectCloud), lumWet); }
-            seen = asphWetSeen(seen, wetSkyLum, wetNight);
+            seen = asphWetSeen(seen, wetSkyLum, wetNight, wp.puddle);
             add = own * asphWetOwn(mirror, wp.puddle, wetNight) + seen * waveMod * mirror;
           } else {
             add = mix(own, seen * waveMod, mirror);
@@ -685,8 +791,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             }
             let occluded = clamp(1.0 - dot(seen, lumW) / openSky, 0.0, 1.0);
             let occDist = max(hit.t, reflT);
-            let occW = mix(${wgslF32(STYLE_C_WATER_REFL.occludedNear)}, ${wgslF32(STYLE_C_WATER_REFL.occludedFar)}, smoothstep(${wgslF32(STYLE_C_WATER_REFL.occludedFrom)}, ${wgslF32(STYLE_C_WATER_REFL.occludedTo)}, occDist))
-              * (1.0 - smoothstep(${wgslF32(STYLE_C_WATER_REFL.occludedFadeFrom)}, ${wgslF32(STYLE_C_WATER_REFL.occludedFadeTo)}, hit.t));
+            let occW = mix(${wgslF32(BAY_WATER_REFL.occludedNear)}, ${wgslF32(BAY_WATER_REFL.occludedFar)}, smoothstep(${wgslF32(BAY_WATER_REFL.occludedFrom)}, ${wgslF32(BAY_WATER_REFL.occludedTo)}, occDist))
+              * (1.0 - smoothstep(${wgslF32(BAY_WATER_REFL.occludedFadeFrom)}, ${wgslF32(BAY_WATER_REFL.occludedFadeTo)}, hit.t));
             add = mix(add, seen * waveMod * 0.86, occluded * occW * waterDay);
           }
           ${probe ? 'probeEnv += seen * mirror;' : ''}
@@ -732,13 +838,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       if (glass) {
         var glass2Col = glassTint(hit.kind, 1.5);
-        let ciG2 = (hit.kind >> 8u) & 255u;
-        if ((hit.kind & 64u) == 0u && ciG2 < ${UPPER_WINDOW_CI_MIN}u) {
-          let g2Surf = pagedUnpackSurface(pagedSurfaceHitAt(hit.cell - g.level[hit.level].cells, hit.level).x);
-          if (g2Surf.valid && g2Surf.materialClass == 11u) {
-            let absorb2 = max(vec3f(1.0) - clamp(g2Surf.albedo, vec3f(0.04), vec3f(0.98)), vec3f(0.02));
-            glass2Col = exp(-absorb2 * 1.5 * 0.45);
-          }
+        if (lp.panePaint != 0u) {
+          let absorb2 = max(vec3f(1.0) - clamp(pagedAlbedoLinear(lp.panePaint), vec3f(0.04), vec3f(0.98)), vec3f(0.02));
+          glass2Col = exp(-absorb2 * 1.5 * 0.45);
         }
         let through2 = glass2Col * 0.94 * (1.0 - mirror) * select(1.0 - lamp, 1.0, upperParallax);
         var room2 = (g.lightFill.rgb * 0.3 + g.lightSun.rgb * g.lightSun.a * 0.12) * 0.35 * INDOORS;
@@ -752,7 +854,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (!(NIGHT && g.weather.z > 0.0)) { wgU = windowGlow(ciU, fineU); }
           room2 = upperRoomParallax(rd, n, fineU, qcU, ciU, v1.y, v1.z, wgU.power, wgU.tint, darkU);
         }
-        add += through2 * select(room2, skyBasePhys(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * 0.7, hasPane);
+        // Glass a long way behind a pane is the window across the room, with the day in it. Glass close behind it is the same
+        // window over again, cut coarser, and what is in there is the room: a shop past 30 m was a slab of sky (#2580).
+        let dayBehind = hasPane && hit.t - v1.y > WINDOW_ACROSS;
+        add += through2 * select(room2, overStreet(rd, skyBasePhys(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z))) * 0.7, dayBehind);
         probeTransOut = vec4f(through2, clamp(1.0 - max(through2.r, max(through2.g, through2.b)), 0.0, 1.0));
       }
       if (hasPane) {
@@ -830,7 +935,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   textureStore(probeWorldTex, vec2i(6, pRow), vec4f(1.0, f32(hit.kind), 0.0, 0.0));
   return vec4f(0.0);` : `let depth = depthOf(visT, rd);
   let velT = select(visT, reflVirtT, useReflVel);
-  let isSwayLeaf = USE_FOLIAGE_SHADE && !useReflVel && isFoliageMeta(packed, v1.z);
+  let isSwayLeaf = HAS_SOFT && USE_FOLIAGE_SHADE && !useReflVel && isFoliageMeta(packed, v1.z);
   let swayDelta = select(vec2f(0.0), unpackFoliageDeltaXZ(v1.z), isSwayLeaf);
   let vel = motionVectorSway(rd, velT, jitUV, swayDelta);
   if (isSwayLeaf) { reactive = max(reactive, clamp(length(swayDelta) * 1.25, 0.0, 0.22)); }

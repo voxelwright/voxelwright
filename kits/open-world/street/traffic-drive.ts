@@ -24,6 +24,8 @@ import {
   type Junction,
   type Road,
   type TrafficObstacle,
+  LANE_CELLS,
+  PAVEMENT_TOP,
 } from './types.ts'
 import {
   VF_DMG_HIT,
@@ -45,6 +47,9 @@ import {
 import {
   along,
   boxGap,
+  boxesApart,
+  comesAgainst,
+  crossingGap,
   offLine,
   stepDeepensOverlap,
   trafficObstacleGap,
@@ -62,19 +67,37 @@ const LEAN_ROLL = 15
 const YAW_SLOW = 30
 /** A vehicle this long does not enter a crossing it cannot leave. Cars do: held back, they starve the short blocks behind them. */
 const LONG_VEHICLE = 80
+/** Cells past a crossing without lights at which a car is clear of it, tail and all, and the next may go. */
+const CLEAR_OF = 80
+/** Cells nearer to a crossing without lights than a stop line would be that a car still keeps its turn, and the road it has to have before that. */
+const MOUTH_GAP = 16, MOUTH_ROOM = 90
 /** Seconds in one place, longer than a whole light cycle, after which a car nobody sees goes back to the street's pool. */
 const STOOD_S = 75
 /** Seconds that a circle of cars waits for itself before one of them does something about it: twice this is still under the 12 s a person calls stuck. */
 const STANDOFF_S = 4
+/** Seconds for which two that wait for each other may then close up, before one of them backs up, and the speed (cells/s) that ends the wait:
+ * two that wedge each other side by side creep on by a cell now and then, and never got apart. */
+const PART_S = 4, WAIT_OVER_V = 10
+/** Seconds and clear forward distance (cells) before a car that retired behind a temporary obstruction resumes driving. */
+const RETIRE_RESUME_S = 25, RETIRE_RESUME_GAP = 75
 /** Cells between the places looked at along a car's way, how far it looks ahead, how far one backs up, and the most cars of a file that do so together. */
 const BACK_STEP = 4, WAY_AHEAD = 100, BACK_MOST = 70, FILE_MOST = 6
+/** Someone who stands in the road is honked at, and this long (s) after that gone round, at this pace, with this much room (cells).
+ * Who has stood there for `ROUND_BODY_LONG` s is not going to move: the next driver only stops short.
+ * It goes no further than `ROUND_BODY_SIDE` out of its lane, and plans on `ROUND_BODY_SWEEP` cells aside for each it drives; more than
+ * `ROUND_BODY_STEEP` it cannot steer.
+ * Who comes back into the lane after an overtake looks `BODY_ON` cells on for somebody. */
+const ROUND_BODY_S = 1.5, ROUND_BODY_LONG = 10, BODY_ON = 70, ROUND_BODY_V = 28, ROUND_BODY_ROOM = 9, ROUND_BODY_SIDE = 40, ROUND_BODY_SWEEP = 0.33, ROUND_BODY_STEEP = 0.5
+/** The most cells aside that a car goes for each it drives, below this speed (cells/s) while it swings out round somebody, and the seconds
+ * after which one that stands too near for that looks again whether it can back up. */
+const STEER_MOST = 0.55, SWING_V = 20, SWING_AGAIN_S = 1
 /** Cells a second that a car backs up, and the room it leaves behind it to another body, and to a person or a hole. */
 export const BACK_SPEED = 14
 const BACK_CLEAR = 2, BACK_CLEAR_FEET = 8
 /** Seconds that a car which backed up lets the others go first. */
 const GIVES_WAY_S = 7
-/** Cells before the end of a road from which a car looks for one that runs into the same lane behind it, and the seconds ahead it judges who gets there first. */
-const MERGE_LOOK = 220, MERGE_AHEAD_S = 1
+/** Cells before the end of a road from which a car looks for one that runs into the same lane behind it, extended when two long vehicles approach on the same corridor, and the seconds ahead it judges who gets there first. */
+const MERGE_LOOK = 220, MERGE_LOOK_LONG = 300, MERGE_AHEAD_S = 1
 
 export function createTrafficDrive(tc: TrafficShared) {
   const {
@@ -200,6 +223,16 @@ export function createTrafficDrive(tc: TrafficShared) {
     }
     return undefined
   }
+  /** Whom a standing car waits for at a crossing that others hold: one who stands there because of `c` itself, else one who stands. */
+  const heldBy = (c: Car, h: ReadonlyMap<Car, { ax: number; az: number; straight: boolean }>, ax: number, az: number, straight: boolean): Car | undefined => {
+    let stands: Car | undefined
+    for (const [k, o] of h) {
+      if (k.v >= 2 || k === c || (straight && o.straight && Math.abs(o.ax * ax + o.az * az) > 0.8)) continue
+      if (tc.standsFor(k, c)) return k
+      stands ??= k
+    }
+    return stands
+  }
   const racerWaits = (c: Car): boolean => {
     for (let o = c.waitsOn, k = 0; o && o !== c && k < 64; o = o.waitsOn, k++) if (o.racer !== undefined) return true
     return false
@@ -230,6 +263,19 @@ export function createTrafficDrive(tc: TrafficShared) {
     list.length = k
     c.passed = list
   }
+  /**
+   * Lets go of the crossings that a car is `CLEAR_OF` cells past. The road out of one is often a crosswalk's few metres and ends
+   * before that, so it is measured over all the pieces driven since: a crossing held by somebody long gone kept every other
+   * way into it standing for 25 s (#2602).
+   */
+  const letGoBehind = (c: Car) => {
+    let past = c.s!
+    for (let k = -1, r = c.prev; r; past += r.len, r = c.passed?.[++k]?.road) {
+      if (past <= CLEAR_OF || r.b === c.road!.b) continue
+      const h = tc.holds.get(r.b)
+      if (h?.delete(c) && !h.size) tc.holds.delete(r.b)
+    }
+  }
   /** The road a car may back onto from the start of its own. A bus keeps to its line, and a car with a plan to the road it is on. */
   const backOnto = (c: Car, r: Road, i = c.route?.i): Road | undefined => {
     if (c.macro) return undefined
@@ -240,38 +286,57 @@ export function createTrafficDrive(tc: TrafficShared) {
    * Takes a car `by` cells back along its way, onto the road before its own where that one ends. False where there is none, or
    * where the car would come back to another lane than the one it is in: it would jump sideways.
    */
-  const stepBack = (c: Car, by: number): boolean => {
+  const stepBack = (c: Car, by: number, recenter = false): boolean => {
     const r = c.road!
     // A car that was put on this road did not come round the bend at its start. It may go back round it from before the bend
     // begins; from within, it would jump onto the curve.
     if (!c.prev && c.s! >= Math.min(CURVE, r.len / 2)) c.prev = backOnto(c, r) ?? null
-    if (c.s! - by >= 0) { c.s! -= by; return true }
-    const from = c.prev && backOnto(c, r)
-    if (!from) return false
-    const lane = Math.min(c.fromLane ?? c.lane!, from.lanes - 1)
-    if (tc.laneInto(c, r, lane) !== c.lane) return false
-    if (c.route) {
-      const R = c.route
-      // What it served on the furthest road it was on holds when it comes back there. The stops on the road behind are served.
-      R.past ??= { i: R.i, served: R.served }
-      R.i--; R.served = from.len; R.dwell = undefined
+    if (c.s! - by >= 0) { c.s! -= by }
+    else {
+      const from = c.prev && backOnto(c, r)
+      if (!from) return false
+      const lane = Math.min(c.fromLane ?? c.lane!, from.lanes - 1)
+      if (tc.laneInto(c, r, lane) !== c.lane) return false
+      if (c.route) {
+        const R = c.route
+        // What it served on the furthest road it was on holds when it comes back there. The stops on the road behind are served.
+        R.past ??= { i: R.i, served: R.served }
+        R.i--; R.served = from.len; R.dwell = undefined
+      }
+      // Asked while it is still on the road ahead: after that, "the road before" would be the one it is on.
+      const was = c.passed?.[0], before = was && was.road.b === from.a && !c.route ? was : undefined
+      c.prev = before?.road ?? backOnto(c, from) ?? null
+      c.passed = before ? c.passed!.slice(1) : undefined
+      c.plan = c.next && !c.route && !c.macro ? [{ from: r.key, to: c.next.key }, ...(c.plan ?? [])] : c.plan
+      c.next = r; c.road = from
+      c.lane = lane; c.fromLane = before?.lane
+      c.s! += from.len - by
     }
-    // Asked while it is still on the road ahead: after that, "the road before" would be the one it is on.
-    const was = c.passed?.[0], before = was && was.road.b === from.a && !c.route ? was : undefined
-    c.prev = before?.road ?? backOnto(c, from) ?? null
-    c.passed = before ? c.passed!.slice(1) : undefined
-    c.plan = c.next && !c.route && !c.macro ? [{ from: r.key, to: c.next.key }, ...(c.plan ?? [])] : c.plan
-    c.next = r; c.road = from
-    c.lane = lane; c.fromLane = before?.lane
-    c.s! += from.len - by
+    if (recenter && Math.abs(c.overtakeShift ?? 0) > 0.01) {
+      const sh = c.overtakeShift!, pull = Math.min(Math.abs(sh), by * STEER_MOST)
+      c.overtakeShift = sh > 0 ? sh - pull : sh + pull
+    }
     return true
   }
   /** Runs `look` with a car moved along its way, and puts it back as it was. */
   const imagine = <T>(c: Car, look: () => T): T => {
-    const was = { x: c.x, z: c.z, heading: c.heading, s: c.s, road: c.road, prev: c.prev, next: c.next, lane: c.lane, fromLane: c.fromLane, passed: c.passed, plan: c.plan }, route = c.route && { ...c.route, past: c.route.past }
+    const was = { x: c.x, z: c.z, heading: c.heading, s: c.s, road: c.road, prev: c.prev, next: c.next, lane: c.lane, fromLane: c.fromLane, passed: c.passed, plan: c.plan, overtakeShift: c.overtakeShift }, route = c.route && { ...c.route, past: c.route.past }
     const seen = look()
     Object.assign(c, was); if (route) Object.assign(c.route!, route)
     return seen
+  }
+  /** Has a car that just took another lane start over from where it is drawn. Where the lanes bend they do not lie side by side as they do on
+   * the straight, and it would jump, along its lane or aside. It is to be `on` cells further on than it was drawn last. */
+  const startFromDrawn = (c: Car, r: Road, hx: number, hz: number, on: number) => {
+    const { x, z, heading } = c
+    let ahead = 0, right = 0, turned = 0
+    const look = () => { tc.place(c); ahead = (c.x - x) * hx + (c.z - z) * hz - on; right = (c.z - z) * hx - (c.x - x) * hz; turned = c.heading - heading }
+    for (let n = 0; n < 4; n++) {
+      imagine(c, look)
+      if (Math.abs(ahead) < 0.2 && Math.abs(right) < 0.2) break
+      c.s = Math.max(0, Math.min(r.len - 0.01, c.s! - ahead)); c.laneShift = c.laneShift! - right
+    }
+    c.steerYaw = (c.steerYaw ?? 0) - Math.atan2(Math.sin(turned), Math.cos(turned))
   }
   type Box = { x: number; z: number; hx: number; hz: number; halfL: number; halfW: number }
   const boxOf = (c: Car): Box => ({ x: c.x, z: c.z, hx: Math.cos(c.heading), hz: Math.sin(c.heading), halfL: c.model.long / 2, halfW: c.model.wide / 2 })
@@ -332,26 +397,51 @@ export function createTrafficDrive(tc: TrafficShared) {
     })
     if (!way.length) return 0
     return imagine(c, () => {
-      for (let d = BACK_STEP; d <= BACK_MOST && stepBack(c, BACK_STEP); d += BACK_STEP) {
+      const opposing = c.road && !(c.road.flags & 1) && (c.overtakeShift ?? 0) * tc.sideSign < -4
+      const near = opposing ? nearTo(c, BACK_MOST + 12) : undefined
+      let tight = 0
+      for (let d = BACK_STEP; d <= BACK_MOST; d += BACK_STEP) {
+        const pulled = near && imagine(c, () => stepBack(c, BACK_STEP, true) && (tc.place(c), !runsInto(c, near)))
+        if (!stepBack(c, BACK_STEP, !!pulled)) break
         tc.place(c)
         const box = boxOf(c)
-        if (way.every((b) => between(box, b) > 2)) return d
+        if (way.every((b) => between(box, b) > 5)) return d
+        if (!tight && way.every((b) => between(box, b) > 2)) tight = d
       }
-      return 0
+      return tight
     })
   }
   const near: Car[] = [], MERGE: { room: number; lead: number; by: Car | undefined; lane: number } = { room: Infinity, lead: 0, by: undefined, lane: 0 }
   /** The road (cells) that the street's hardest brake takes to stop from `v`. */
   const stopsIn = (v: number) => (v * v) / (6 * BRAKE)
+  /** The road `car` takes after `r` if already determined (its settled exit, plan, route, or the single way on). */
+  const nextAlong = (car: Car, r: Road): Road | undefined => {
+    if (car.exit?.from === r.key) return roads.get(car.exit.to)
+    const planned = car.plan?.find((e) => e.from === r.key)
+    if (planned) return roads.get(planned.to)
+    if (car.route) {
+      const keys = car.route.piece.keys, idx = keys.indexOf(r.key, car.route.i)
+      return idx >= 0 ? roads.get(keys[idx + 1] ?? '') : undefined
+    }
+    const ways = r.next.filter((k) => { const n = roads.get(k); return n && n.b !== r.a })
+    return ways.length === 1 ? roads.get(ways[0]) : undefined
+  }
   /** The road (cells) `o` has to the end of `from`, over the short pieces before it, and in `MERGE.lane` its lane there. Infinity if it does not go on to `to`. */
-  const roadToEnd = (o: Car, from: Road, to: Road): number => {
+  const roadToEnd = (o: Car, from: Road, to: Road, look: number): number => {
     let r = o.road!, next = o.next ?? undefined, lane = o.lane!, d = r.len - o.s!
     for (; r !== from; d += r.len) {
-      if (!next || d > MERGE_LOOK) return Infinity
-      lane = tc.laneInto(o, next, lane); r = next; next = onward(r)
+      if (!next || d > look) return Infinity
+      lane = tc.laneInto(o, next, lane); r = next; next = nextAlong(o, r)
     }
     MERGE.lane = lane
     return next === to ? d : Infinity
+  }
+  /** Whether `fromCar` already yields to `target` (directly or transitively across a 3+ lane merge) before `now`. */
+  const afterChainHas = (fromCar: Car, target: Car, now: number): boolean => {
+    for (let a = fromCar.after, k = 0; a && a.until > now && k < 16; a = a.car.after, k++) {
+      if (a.car === target) return true
+    }
+    return false
   }
   /**
    * The road (cells) to `c` before it has to stand for another vehicle that runs into the same lane; how fast and who is in `MERGE`. A bus that comes into line swings its tail out, so side by side the guard between
@@ -362,8 +452,9 @@ export function createTrafficDrive(tc: TrafficShared) {
    */
   const mergeAhead = (c: Car, left: number, now: number): number => {
     MERGE.room = Infinity
-    if (!c.next || left >= MERGE_LOOK || tc.isOffLane(c)) return Infinity
-    const long = c.model.long > LONG_VEHICLE, count = tc.trafficGrid.queryRadius(c.x, c.z, MERGE_LOOK + 100, tc.trIdxScratch)
+    const long = c.model.long > LONG_VEHICLE, maxLook = long ? MERGE_LOOK_LONG : MERGE_LOOK
+    if (!c.next || left >= maxLook || tc.isOffLane(c)) return Infinity
+    const count = tc.trafficGrid.queryRadius(c.x, c.z, maxLook + 100, tc.trIdxScratch)
     near.length = 0
     for (let k = 0; k < count; k++) {
       const o = tc.vehicles.records[tc.trIdxScratch[k]]
@@ -372,28 +463,45 @@ export function createTrafficDrive(tc: TrafficShared) {
     }
     // `from` ends where the lanes meet: our road, or one past the short pieces that most streets have before a light.
     let from = c.road!, to: Road | undefined = c.next, end = left, lane = c.lane!
-    for (; near.length && to && end < MERGE_LOOK; from = to, to = onward(to), end += from.len) {
+    for (; near.length && to && end < maxLook; from = to, to = nextAlong(c, to), end += from.len) {
+      // Never extend the long-vehicle look past an intermediate busy junction so waiting vehicles do not block cross-streets.
+      if (from !== c.road && end >= MERGE_LOOK && busyJunction(from.a)) break
       const into = tc.laneInto(c, to, lane), turns = -Math.min(LANE_SMOOTH, from.len / 2), mine = c.model.long / 2 - end
       for (const o of near) {
+        const oLong = o.model.long > LONG_VEHICLE
+        if (end >= MERGE_LOOK && !(long && oLong)) continue
         // Both noses in cells past the end of `from`, and how far each may come while the other turns.
-        const half = o.model.long / 2, meets = o.model.long > LONG_VEHICLE ? turns - half : turns
+        const half = o.model.long / 2, meets = oLong ? turns - half : turns
         let nose = half + o.s!
         if (o.road !== to || o.lane !== into) {
-          nose = half - roadToEnd(o, from, to)
+          const pairLook = long && oLong ? MERGE_LOOK_LONG : MERGE_LOOK
+          nose = half - roadToEnd(o, from, to, pairLook)
           if (nose === -Infinity || MERGE.lane === lane || tc.laneInto(o, to, MERGE.lane) !== into) continue
           const theirs = long ? turns - c.model.long / 2 : turns
           if (nose < theirs && o.v < 2) continue // It stands further back, at a stop or in a queue.
-          if (o.after?.car === c && o.after.until > now) continue
+          if (tc.standsFor(o, c) || afterChainHas(o, c, now)) continue
           if (c.after?.car !== o || c.after.until <= now) {
-            // Whoever can no longer stop before its place goes first, else whoever is judged to be there first.
+            // Whoever is already past its stop line (or can no longer stop before it) clears first, else whoever is judged to be there first.
+            const itPast = nose > theirs, iPast = mine > meets
             const itGoes = nose + stopsIn(o.v) > theirs, iGo = mine + stopsIn(c.v) > meets
-            const ahead = itGoes !== iGo ? (itGoes ? 1 : -1) : nose + o.v * MERGE_AHEAD_S - mine - c.v * MERGE_AHEAD_S
+            const ahead = itPast !== iPast ? (itPast ? 1 : -1)
+              : itGoes !== iGo ? (itGoes ? 1 : -1)
+              : itGoes ? (nose + stopsIn(o.v) - theirs) - (mine + stopsIn(c.v) - meets)
+              : nose + o.v * MERGE_AHEAD_S - mine - c.v * MERGE_AHEAD_S
             if (ahead < 0 || (ahead === 0 && o.id > c.id)) continue
           }
           c.after = { car: o, until: now + 1 }
         }
-        const behind = nose - o.model.long - mine, room = Math.max(behind, meets - mine, stopsIn(c.v) + c.v / 2)
-        if (room < MERGE.room) { MERGE.room = room; MERGE.lead = behind > meets - mine ? o.v : 0; MERGE.by = o }
+        const behind = nose - o.model.long - mine
+        const target = Math.max(behind, meets - mine)
+        const floor = c.v > 4 ? Math.max(6, stopsIn(c.v)) : 0
+        const room = Math.max(target, floor)
+        if (room < MERGE.room) {
+          MERGE.room = room
+          // Only match the leader's speed once our nose is actually behind its tail; alongside it we must brake to let it clear.
+          MERGE.lead = behind > 0 && behind >= meets - mine ? o.v : 0
+          MERGE.by = o
+        }
       }
       lane = into
     }
@@ -403,13 +511,14 @@ export function createTrafficDrive(tc: TrafficShared) {
   const mayBack = (c: Car) => c.kind === 'traffic' && !!c.road && c.racer === undefined && c.v < 2 && !tc.standsAside(c) && !isEvicted(c.lifecycle)
     && !isRetiring(c.lifecycle) && !isEntryHeld(c.lifecycle) && !vehicleRtStuckOf(c.lifecycle) && !vehicleUTurnOf(c.lifecycle)
   /** The cars that have to back up for `c` to have `need` cells: itself and those close behind it, as far as one that has the room. */
-  const fileBehind = (c: Car, need: number): { cars: Car[]; room: number } | undefined => {
+  const fileBehind = (c: Car, need: number, skip?: Car | readonly Car[]): { cars: Car[]; room: number } | undefined => {
     if (!mayBack(c)) return undefined
     const cars = [c]
     for (let last = c; ;) {
       const { room, by } = roomBehind(last)
       if (room >= need) return { cars, room }
-      if (!by || !mayBack(by) || cars.length >= FILE_MOST || cars.includes(by) || Math.cos(by.heading - last.heading) < 0.5) return undefined
+      const excluded = !by || (Array.isArray(skip) ? skip.includes(by) : by === skip)
+      if (excluded || !mayBack(by) || cars.length >= FILE_MOST || cars.includes(by) || Math.cos(by.heading - last.heading) < 0.5) return undefined
       cars.push(last = by)
     }
   }
@@ -420,63 +529,265 @@ export function createTrafficDrive(tc: TrafficShared) {
    * up as far as that goes. No car ever passes through another.
    */
   const endStandoff = (c: Car, now: number) => {
-    if (!c.parting || c.parting.until < now - 10) { c.parting = { car: c.waitsOn!, until: now + STANDOFF_S }; return }
+    if (!c.parting || c.parting.until < now - 10) { c.parting = { car: c.waitsOn!, until: now + PART_S }; c.standoff = STANDOFF_S - PART_S; return }
     const ring = [c]
     for (let o = c.waitsOn; o && o !== c && ring.length < 16; o = o.waitsOn) ring.push(o)
     let best: { cars: Car[]; by: number; past: Car } | undefined, last: { cars: Car[]; by: number } | undefined
-    for (let i = 0; i < ring.length; i++) {
-      const o = ring[i], waits = ring[(i + ring.length - 1) % ring.length]
-      const out = mayBack(o) ? outOfTheWay(o, waits) : 0, file = out ? fileBehind(o, out + 6) : undefined
+    const tryOut = (o: Car, waits: Car) => {
+      const out = mayBack(o) ? outOfTheWay(o, waits) : 0, file = out ? fileBehind(o, out + 6, waits) : undefined
       if (file && (!best || file.cars.length < best.cars.length || (file.cars.length === best.cars.length && out < best.by))) best = { cars: file.cars, by: out, past: waits }
-      const any = best ? undefined : fileBehind(o, BACK_MOST + 6) ?? fileBehind(o, 15)
+    }
+    for (let i = 0; i < ring.length; i++) tryOut(ring[i], ring[(i + ring.length - 1) % ring.length])
+    // Wedged where they stand: then one of those who stand around them and wait for them makes room for another of those.
+    if (!best) for (const w of tc.traffic) {
+      const o = w.waitsOn
+      if (o && w.v < 2 && w.road && !ring.includes(o) && Math.hypot(o.x - c.x, o.z - c.z) < 200 && tc.standsFor(o, c)) tryOut(o, w)
+    }
+    if (!best) for (const o of ring) {
+      const any = fileBehind(o, BACK_MOST + 6, ring) ?? fileBehind(o, 15, ring)
       if (any && (!last || any.room - 6 > last.by)) last = { cars: any.cars, by: Math.min(BACK_MOST, any.room - 6) }
     }
-    // Once it is out of the way, the other drives by close to it, and does not take it for a car ahead.
-    if (best) best.cars[0].parting = { car: best.past, until: now + best.by / BACK_SPEED + GIVES_WAY_S }
+    if (best) {
+      const o = best.cars[0], others: Car[] = []
+      // It gets out of the way of everybody who stands there for it, not only of the one it waits in a circle with.
+      for (const w of tc.traffic) if (w !== best.past && w.v < 2 && w.waitsOn === o && w.road && !best.cars.includes(w)) {
+        const out = outOfTheWay(o, w), file = out > best.by ? fileBehind(o, out + 6) : undefined
+        if (file) { best.cars = file.cars; best.by = out }
+        if (out && out <= best.by) others.push(w)
+      }
+      // Once it is out of the way, they drive by close to it, and do not take it for a car ahead.
+      const until = now + best.by / BACK_SPEED + GIVES_WAY_S
+      o.parting = { car: best.past, until }
+      for (const w of others) w.parting = { car: o, until }
+    }
     const move = best ?? last
-    // Its turn at the crossing goes to the others with it.
-    for (const o of move?.cars ?? []) { o.backing = move!.by; tc.letGo(o) }
+    // Its turn at the crossing goes to the others with it; an opposing-lane overtaker caught in a standoff abandons the pass to pull back into its own lane.
+    for (const o of move?.cars ?? []) {
+      o.backing = move!.by
+      if (o.road && !(o.road.flags & 1) && (o.overtakeShift ?? 0) * tc.sideSign < -4) o.overtake = undefined
+      tc.letGo(o)
+    }
   }
 
-  const drive = (dt: number, view: View, t: number) => {
-    if (dt <= 0) return
-    const simTime = tc.simTimeNow()
-    for (let k = tc.nearMissCues.length - 1; k >= 0; k--) {
-      if (simTime - tc.nearMissCues[k].at > 2.4) tc.nearMissCues.splice(k, 1)
+  /** Since when each body on foot (a player's) has stood where it is. */
+  const bodyStands: { x: number; y: number; z: number; at: number }[] = []
+  /** Where a car would stand, and which way it would look, had it come straight along its lane as that runs `ahead` cells on: what lies
+   * beside its way there is judged from this. One that comes out of a turn still points across the street. */
+  const alongLane = (c: Car, r: Road, ahead: number) => {
+    const on = c.s! + ahead, road = on > r.len && c.next ? c.next : r, was = (c.overtakeShift ?? 0) + (c.sirenYieldShift ?? 0) + (c.laneShift ?? 0)
+    lanePoint(road, Math.min(c.lane!, road.lanes - 1), Math.max(0, Math.min(road.len, road === r ? on : on - r.len)), tc.Q)
+    const { x, z, tx, tz } = tc.Q
+    return { x: x - tx * ahead - tz * was, z: z - tz * ahead + tx * was, tx, tz, was }
+  }
+  /** How far a car that goes `out` cells aside still has to go to be past the side of somebody `ahead` of it. */
+  const asideFor = (c: Car, r: Road, ob: { x: number; z: number }, ahead: number, target: number): { short: number; out: number } => {
+    const { x, z, tx, tz, was } = alongLane(c, r, ahead), out = target - was
+    return { short: c.model.wide / 2 + 6 + Math.sign(out) * ((ob.z - z) * tx - (ob.x - x) * tz), out: Math.abs(out) }
+  }
+  /** Whether a car that swings out round somebody will be past their side by the time it gets to them, `g` cells on. */
+  const willClear = (c: Car, r: Road, hx: number, hz: number, ob: { x: number; z: number }, g: number): boolean => {
+    const { short, out } = asideFor(c, r, ob, (ob.x - c.x) * hx + (ob.z - c.z) * hz, c.overtake!.shiftTarget)
+    return short <= 0 || (out >= short && short < g * ROUND_BODY_STEEP)
+  }
+  /** Sends a car round a person who stands in its way, on the side with the shorter way, if there is roadway free there: no
+   * car, no wall, no pavement, and on a two-way street nobody oncoming. */
+  const goRound = (c: Car, r: Road, hx: number, hz: number, ob: { x: number; z: number }) => {
+    const ahead = (ob.x - c.x) * hx + (ob.z - c.z) * hz, { x, z, tx, tz, was } = alongLane(c, r, ahead)
+    const right = (ob.z - z) * tx - (ob.x - x) * tz + was
+    const half = c.model.wide / 2, room = half + 3 + ROUND_BODY_ROOM, dist = ahead + c.model.long + 20
+    const ways = [right - room, right + room].sort((a, b) => Math.abs(a - was) - Math.abs(b - was))
+    // Who queues behind it waits for it already, and is no reason to stay: only who comes up beside it is.
+    const near = tc.queryLocalAiObstacles(c.x, c.z, dist + 140).filter((o) => {
+      const along = (o.x - x) * tx + (o.z - z) * tz, off = Math.abs((o.z - z) * tx - (o.x - x) * tz)
+      return along > -(c.model.long / 2 + o.halfL) || (o.v > 3 && off > half + o.halfW)
+    })
+    for (const shift of ways) {
+      if (Math.abs(shift) > ROUND_BODY_SIDE) continue
+      const opposing = !(r.flags & 1) && (laneOff(r, c.lane!) + shift) * tc.sideSign < half
+      if (!isLaneClear({ id: c.id, x, y: c.y, z, hx: tx, hz: tz, halfL: c.model.long / 2, halfW: half, v: c.v, lateralShift: shift - was, forwardClear: dist, opposingLane: opposing, margin: 4 }, near)) continue
+      if (!tc.isLateralPathClearOfWalls(r, c.lane!, c.s!, dist, shift, Math.max(9, half)) || !onRoadway(c, r, dist, shift + Math.sign(shift) * half)) continue
+      c.overtake = { shiftTarget: shift, clearS: c.s! + ahead + c.model.long / 2 + 12, roadKey: r.key, startedAt: tc.simTimeNow(), aroundBody: true }
+      c.stuck = 0
+      // From too near it cannot get past their side in one sweep (`willClear`): it backs up for that first, as far as is free.
+      const { short } = asideFor(c, r, ob, ahead, shift), back = short / ROUND_BODY_SWEEP + 3 - (ahead - c.model.long / 2 - 3)
+      if (back > 0) c.backing = Math.min(BACK_MOST, back)
+      return
     }
-    const rainNow = tc.o.rain()
-    tc.obstacles.length = 0
-    tc.aiObstacles.length = 0
-    tc.emitters.length = 0
-    tc.pedPts.length = 0
-    tc.stalledPerRoad.clear()
-    tc.activeCongested.clear()
-    tc.stuckRobotaxis.length = 0
-    tc.obstacleGrid.clear()
-    tc.aiObstacleGrid.clear()
-    tc.trafficGrid.clear()
-    tc.maxTrafficSpeed = 0
-    tc.liveVehicleGrid.clear()
-    tc.pedNearMissGrid.clear()
-    tc.liveEntries.length = 0
-    for (const k of blockedRoads) tc.activeCongested.add(k)
+  }
+  /** A car's next step aside, from `from` to `to`: no faster than `rate`, and all its moves aside together no further than its wheels carry
+   * it at `v` cells/s, whatever way it had on. `moved` is what the others took of that. */
+  const steerAside = (from: number, to: number, dt: number, rate: number, was: number, acc: number, v: number, moved: number): { value: number; vel: number } => {
+    const step = stepLateralShift(from, to, dt, rate, was, acc), most = v * STEER_MOST, by = (step.value - from) / Math.max(dt, 1e-6)
+    const may = Math.max(-most - moved, Math.min(most - moved, by))
+    return may === by ? step : { value: from + may * dt, vel: may }
+  }
+  /** Lets a car that wants to swing out from too near behind somebody back up first, with the cars close behind it, as far as it needs to
+   * get by their side in one sweep. `aside`: how far it still means to go. */
+  const makeRoomToSwing = (c: Car, hx: number, hz: number, ob: TrafficObstacle, gap: number, aside: number) => {
+    const across = Math.abs((ob.x - c.x) * hz - (ob.z - c.z) * hx), wide = Math.abs(ob.hx * hz - ob.hz * hx) * ob.long + Math.abs(ob.hx * hx + ob.hz * hz) * ob.wide
+    const need = Math.min(aside, c.model.wide / 2 + wide + 3 - across) / ROUND_BODY_SWEEP + 5 - gap
+    if (need < BACK_STEP) return
+    const file = fileBehind(c, Math.min(BACK_MOST, need) + BACK_CLEAR) ?? fileBehind(c, BACK_STEP * 3)
+    if (!file) return
+    const by = Math.min(BACK_MOST, need, file.room - BACK_CLEAR)
+    for (const o of file.cars) { o.backing = by; tc.letGo(o) }
+  }
+  /** Whether somebody on foot (a player) is where a car would come back into its lane, `shift` cells to its right: beside it or not far on. */
+  const bodyBeside = (c: Car, hx: number, hz: number, shift: number): boolean => bodyStands.some((b) => {
+    const on = (b.x - c.x) * hx + (b.z - c.z) * hz, right = (b.z - c.z) * hx - (b.x - c.x) * hz
+    return Math.abs(b.y - c.y) < 25 && on > -(c.model.long / 2 + 4) && on < c.model.long / 2 + BODY_ON && Math.abs(right - shift) < c.model.wide / 2 + ROUND_BODY_ROOM
+  })
+  /** Whether a line beside a car's lane, `side` cells to its right, stays off the pavement for `dist` cells on. */
+  const onRoadway = (c: Car, r: Road, dist: number, side: number): boolean => {
+    const top = tc.o.land.top_at
+    if (!top) return true
+    let road = r, from = c.s!
+    for (let d = 0; d <= dist; d += 12) {
+      if (from + d > road.len && c.next && road !== c.next) { from -= road.len; road = c.next }
+      lanePoint(road, Math.min(c.lane!, road.lanes - 1), Math.min(road.len, from + d), tc.Q)
+      if (top(Math.round(tc.Q.x - tc.Q.tz * side), Math.round(tc.Q.z + tc.Q.tx * side)) === PAVEMENT_TOP) return false
+    }
+    return true
+  }
 
-    const pushObstacle = (ob: TrafficObstacle) => {
-      const idx = tc.obstacles.length
-      tc.obstacles.push(ob)
-      const r = Math.max(ob.long, ob.wide) + 8
-      tc.obstacleGrid.insertCircle(idx, ob.x, ob.z, r)
-    }
-    const pushLiveEntry = (x: number, y: number, z: number, heading: number, hx: number, hz: number, halfL: number, halfW: number, v: number, car?: Car) => {
-      const idx = tc.liveEntries.length
-      tc.liveEntries.push({ x, y, z, heading, hx, hz, halfL, halfW, v, car })
-      const r = Math.max(halfL, halfW) + 32
-      tc.liveVehicleGrid.insertCircle(idx, x, z, r)
-    }
+  /** Whether a car's box stands in something solid, by its corners and the middles of its sides and its nose. */
+  const obbHitsBarrier = (box: { x: number; z: number; heading: number; halfL: number; halfW: number }, baseY: number, checkBuildings: boolean): boolean => {
+    const fx = Math.cos(box.heading), fz = Math.sin(box.heading)
+    const rx = -fz, rz = fx
+    const hl = Math.max(1, box.halfL - 0.5), hw = Math.max(1, box.halfW - 0.5)
+    return tc.isBarrierAt(box.x + fx * hl - rx * hw, baseY, box.z + fz * hl - rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x + fx * hl + rx * hw, baseY, box.z + fz * hl + rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x + fx * hl, baseY, box.z + fz * hl, checkBuildings)
+      || tc.isBarrierAt(box.x - rx * hw, baseY, box.z - rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x + rx * hw, baseY, box.z + rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x - fx * hl - rx * hw, baseY, box.z - fz * hl - rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x - fx * hl + rx * hw, baseY, box.z - fz * hl + rz * hw, checkBuildings)
+  }
 
+  /** Where each of `tc.obstacles` stands and how far it reaches whichever way it is turned, three numbers each: every car looks over
+   * all of them at every step, and nearly all lie behind it or beside its way. */
+  let spots = new Float64Array(3 * 512)
+  const pushObstacle = (ob: TrafficObstacle) => {
+    const idx = tc.obstacles.length
+    tc.obstacles.push(ob)
+    tc.obstacleGrid.insertCircle(idx, ob.x, ob.z, Math.max(ob.long, ob.wide) + 8)
+    if (idx * 3 >= spots.length) { const more = new Float64Array(spots.length * 2); more.set(spots); spots = more }
+    spots[idx * 3] = ob.x; spots[idx * 3 + 1] = ob.z; spots[idx * 3 + 2] = ob.long + ob.wide + 3
+  }
+  const LEAD: { gap: number; ob: TrafficObstacle | undefined } = { gap: Infinity, ob: undefined }
+  /** How far a car can go on before one obstacle, or `Infinity` if that is not in its way. `tc.meCarScratch` is the car. */
+  const gapTo = (c: Car, r: Road, hx: number, hz: number, ob: TrafficObstacle, simTime: number, pedYieldBuf: number): number => {
+    if (ob.car === c || (ob.car && partingFrom(c, ob.car, simTime))) return Infinity
+    if (Math.abs(ob.x - c.x) > 450 || Math.abs(ob.z - c.z) > 450) return Infinity
+    let g = trafficObstacleGap(tc.meCarScratch, ob)
+    if (g === Infinity) return g
+    // A car that stands keeps the lean it had: pointed at a parked car beside its lane by that alone, it would stand there for good.
+    if (c.v < 6 && c.steerYaw && !ob.car && !ob.alive && !ob.isPedestrian && !ob.isCrater) {
+      const me = tc.meCarScratch, straight = c.heading - c.steerYaw
+      me.hx = Math.cos(straight); me.hz = Math.sin(straight)
+      g = trafficObstacleGap(me, ob)
+      me.hx = hx; me.hz = hz
+      if (g === Infinity) return g
+    }
+    if (ob.stood !== undefined && c.overtake?.aroundBody) {
+      if (willClear(c, r, hx, hz, ob, g)) return Infinity
+    } else if (ob.isPedestrian && g > 4) g = Math.max(0.5, g - pedYieldBuf)
+    return g
+  }
+  /** The obstacle a car comes to first and how far off it is, into `LEAD`. */
+  const nearestAhead = (c: Car, r: Road, hx: number, hz: number, simTime: number, pedYieldBuf: number) => {
+    const at = spots, n = tc.obstacles.length, x = c.x, z = c.z, side = c.model.wide / 2
+    let gap = Infinity, ob: TrafficObstacle | undefined, tied = false
+    for (let i = 0, k = 0; i < n; i++, k += 3) {
+      const dx = at[k] - x, dz = at[k + 1] - z, reach = at[k + 2], ahead = dx * hx + dz * hz, across = dz * hx - dx * hz
+      // Behind it, too far on, or off its way whichever way it is turned (`trafficObstacleGap` says `Infinity` to all three).
+      if (!(ahead > -reach && ahead < 400 + reach && across < side + reach && across > -side - reach)) continue
+      const g = gapTo(c, r, hx, hz, tc.obstacles[i], simTime, pedYieldBuf)
+      if (g < gap) { gap = g; ob = tc.obstacles[i]; tied = false } else if (g === gap && ob) tied = true
+    }
+    if (tied) {
+      // Two at the same distance: the first in the order the grid gives them.
+      const count = tc.obstacleGrid.queryRadius(x, z, 450, tc.obIdxScratch)
+      for (let oi = 0; oi < count; oi++) {
+        const one = tc.obstacles[tc.obIdxScratch[oi]]
+        if (gapTo(c, r, hx, hz, one, simTime, pedYieldBuf) === gap) { ob = one; break }
+      }
+    }
+    LEAD.gap = gap; LEAD.ob = ob
+  }
+  /** What stopped a car's last move, for `sweptInto`: how it waits for it, and the street's own car if it is one. */
+  type Swept = { wait: string; car: Car | undefined }
+  const BOX_WAS = { x: 0, z: 0, heading: 0, halfL: 0, halfW: 0 }, BOX_IS = { x: 0, z: 0, heading: 0, halfL: 0, halfW: 0 }, BOX_ITS = { x: 0, z: 0, heading: 0, halfL: 0, halfW: 0 }
+  /** What a car's move from `was` (at height `wasY`) to where it now is ran into: something solid, or somebody's body deeper than before. */
+  const sweptInto = (c: Car, wasY: number, checkBuildings: boolean): Swept | null => {
+    const pBox = BOX_WAS, nBox = BOX_IS
+    nBox.x = c.x; nBox.z = c.z; nBox.heading = c.heading; nBox.halfL = pBox.halfL = c.model.long / 2; nBox.halfW = pBox.halfW = c.model.wide / 2
+    const boxMoved = nBox.x !== pBox.x || nBox.z !== pBox.z || nBox.heading !== pBox.heading || c.y !== wasY
+    // (Where it was is asked only once it runs into something: nearly always it does not.)
+    if (boxMoved && obbHitsBarrier(nBox, c.y, checkBuildings) && !obbHitsBarrier(pBox, wasY, checkBuildings)) return { wait: 'blast', car: undefined }
+    if (!bodiesNear(c)) return null
+    const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, c.model.long + 160, tc.lvIdxScratch)
+    for (let j = 0; j < nLv; j++) {
+      const le = tc.liveEntries[tc.lvIdxScratch[j]]
+      if (le.car === c) continue
+      if (le.car) {
+        const oCar = le.car, its = BOX_ITS
+        if (isEvicted(oCar.lifecycle) || Math.abs(oCar.y - c.y) > 25) continue
+        its.x = oCar.x; its.z = oCar.z; its.heading = oCar.heading; its.halfL = oCar.model.long / 2; its.halfW = oCar.model.wide / 2
+        if (stepDeepensOverlap(pBox, nBox, its)) return { wait: oCar.kind === 'tram' || oCar.kind === 'cable' ? 'tram' : 'car', car: oCar.kind === 'traffic' ? oCar : undefined }
+      } else {
+        if (Math.abs(le.y - c.y) > 25) continue
+        if (stepDeepensOverlap(pBox, nBox, le)) return { wait: 'vehicle', car: undefined }
+      }
+    }
+    return null
+  }
+  /** Whether any other body in the street is so near a car that the two could touch. */
+  const bodiesNear = (c: Car): boolean => {
+    const x = c.x, z = c.z, mine = c.model.long / 2 + c.model.wide / 2
+    for (let i = 0; i < tc.liveEntries.length; i++) {
+      const le = tc.liveEntries[i], o = le.car ?? le
+      if (o !== c && !boxesApart(o.x - x, o.z - z, mine + le.halfL + le.halfW)) return true
+    }
+    return false
+  }
+  /** The body a slow car stands in, more than two cells deep: `null` for none, and the car if it is one of the street's own. */
+  const overlapped = (c: Car): { car: Car | undefined } | null => {
+    if (!bodiesNear(c)) return null
+    const cfx = Math.cos(c.heading), cfz = Math.sin(c.heading)
+    const hl = c.model.long / 2, hw = c.model.wide / 2
+    const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, 190, tc.lvIdxScratch)
+    for (let j = 0; j < nLv; j++) {
+      const le = tc.liveEntries[tc.lvIdxScratch[j]]
+      if (le.car === c) continue
+      if (le.car) {
+        const oCar = le.car
+        if (isEvicted(oCar.lifecycle) || Math.abs(oCar.y - c.y) > 25) continue
+        if (oCar.kind === 'traffic' && (oCar.v >= 12 || c.id <= oCar.id)) continue
+        if (Math.abs(oCar.x - c.x) > 180 || Math.abs(oCar.z - c.z) > 180) continue
+        if (boxGap(c.x, c.z, cfx, cfz, hl, hw, oCar.x, oCar.z, Math.cos(oCar.heading), Math.sin(oCar.heading), oCar.model.long / 2, oCar.model.wide / 2) < -2) return { car: oCar.kind === 'traffic' ? oCar : undefined }
+      } else {
+        if (Math.abs(le.x - c.x) > 180 || Math.abs(le.z - c.z) > 180 || Math.abs(le.y - c.y) > 25) continue
+        if (boxGap(c.x, c.z, cfx, cfz, hl, hw, le.x, le.z, le.hx, le.hz, le.halfL, le.halfW) < -2) return { car: undefined }
+      }
+    }
+    return null
+  }
+
+  /** Who comes fast enough for a car to wait for at a crossing, of those `gather` saw. */
+  const fast: TrafficObstacle[] = []
+  const pushLiveEntry = (x: number, y: number, z: number, heading: number, hx: number, hz: number, halfL: number, halfW: number, v: number, car?: Car) => {
+    const idx = tc.liveEntries.length
+    tc.liveEntries.push({ x, y, z, heading, hx, hz, halfL, halfW, v, car })
+    const r = Math.max(halfL, halfW) + 32
+    tc.liveVehicleGrid.insertCircle(idx, x, z, r)
+  }
+  /** Writes down everybody and everything in the street for this step: what a car may have to stop for, drive round or come up against. Gives
+   * the people that a car may pass too close. */
+  const gather = (simTime: number, rainNow: number): [number, number][] => {
     for (let ti = 0; ti < tc.traffic.length; ti++) {
       const c = tc.traffic[ti]
-      const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const rtStuck = vehicleRtStuckOf(c.lifecycle)
       if (rtStuck) tc.stuckRobotaxis.push(c)
       const stalled = Boolean(rtStuck || isRetiring(c.lifecycle) || (c.v < 2 && !isQueued(c.lifecycle) && (c.stuck ?? 0) > 1.2))
@@ -516,13 +827,13 @@ export function createTrafficDrive(tc: TrafficShared) {
     tc.streetMacro?.tick(tc.simMs(), rainNow, tc.craters)
 
     for (const c of tc.depotCars) {
-      const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: c.v, hx: ch, hz: sh, id: c.id, car: c })
       tc.pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: c.v, hx: ch, hz: sh, id: c.id })
     }
     for (const c of tc.parked.values()) if (!vehicleThingOf(c.lifecycle)) {
-      const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: 0, hx: ch, hz: sh })
       tc.pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: 0, hx: ch, hz: sh })
@@ -532,27 +843,31 @@ export function createTrafficDrive(tc: TrafficShared) {
       tc.pushAiObstacle({ x: h.x, z: h.z, halfL: h.r, halfW: h.r, v: 0, hx: 1, hz: 0, isCrater: true })
     }
     for (let j = 0; j < tc.cables.length; j++) {
-      const c = tc.cables[j], ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const c = tc.cables[j], at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: c.v, hx: ch, hz: sh, id: c.id, car: c })
       tc.pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: c.v, hx: ch, hz: sh, id: c.id })
       pushLiveEntry(c.x, c.y, c.z, c.heading, ch, sh, hl, hw, c.v, c)
     }
     for (let j = 0; j < tc.trams.length; j++) {
-      const c = tc.trams[j], ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+      const c = tc.trams[j], at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: c.v, hx: ch, hz: sh, id: c.id, car: c })
       tc.pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: c.v, hx: ch, hz: sh, id: c.id })
       pushLiveEntry(c.x, c.y, c.z, c.heading, ch, sh, hl, hw, c.v, c)
     }
     tc.aliveBoxes.length = 0
+    fast.length = 0
     for (const th of tc.o.alive.things) {
       const w = tc.o.alive.where(th)
       if (w) {
         const hl = Math.max(th.size[0], th.size[2]) / 2, hw = Math.min(th.size[0], th.size[2]) / 2
         const v = th.state ? Math.abs(th.state.speed ?? 0) : 0
         const hdg = Math.atan2(w.front[2], w.front[0])
-        pushObstacle({ x: w.at[0], y: w.at[1], z: w.at[2], long: hl, wide: hw, v, hx: w.front[0], hz: w.front[2], alive: true, stalled: v < 2.5 })
+        const ob: TrafficObstacle = { x: w.at[0], y: w.at[1], z: w.at[2], long: hl, wide: hw, v, hx: w.front[0], hz: w.front[2], alive: true, stalled: v < 2.5 }
+        pushObstacle(ob)
+        const flat = Math.hypot(ob.hx, ob.hz)
+        if (v > 0 && flat > 0.5) { const way = (th.state?.speed ?? 0) < 0 ? -1 / flat : 1 / flat; fast.push({ ...ob, hx: ob.hx * way, hz: ob.hz * way }) }
         tc.pushAiObstacle({ x: w.at[0], y: w.at[1], z: w.at[2], halfL: hl, halfW: hw, v, hx: w.front[0], hz: w.front[2], stalled: v < 2.5 })
         tc.aliveBoxes.push({ x: w.at[0], y: w.at[1], z: w.at[2], heading: hdg, halfL: hl, halfW: hw })
         pushLiveEntry(w.at[0], w.at[1], w.at[2], hdg, w.front[0], w.front[2], hl, hw, v)
@@ -563,8 +878,14 @@ export function createTrafficDrive(tc: TrafficShared) {
       pushObstacle({ x, y, z, long: 3, wide: 3, v: 0, hx: 1, hz: 0, isPedestrian: true })
       tc.pushPedPt(x, z, pedPtIdx++)
     }
+    let bodyIdx = 0
+    bodyStands.length = Math.min(bodyStands.length, tc.o.bodies().length)
     for (const b of tc.o.bodies()) {
-      pushObstacle({ x: b[0], y: b[1], z: b[2], long: 3, wide: 3, v: 0, hx: 1, hz: 0, isPedestrian: true })
+      const was = bodyStands[bodyIdx]
+      const since = was && Math.hypot(was.x - b[0], was.z - b[2]) < 5 ? was : (bodyStands[bodyIdx] = { x: b[0], y: b[1], z: b[2], at: simTime })
+      since.y = b[1]
+      bodyIdx++
+      pushObstacle({ x: b[0], y: b[1], z: b[2], long: 3, wide: 3, v: 0, hx: 1, hz: 0, isPedestrian: true, stood: Math.max(0, simTime - since.at) })
       tc.pushPedPt(b[0], b[2], pedPtIdx++)
     }
     const nearPeds = tc.hooks.getNearPeds()
@@ -578,6 +899,156 @@ export function createTrafficDrive(tc: TrafficShared) {
     for (let k = 0; k < nearMissPeds.length; k++) {
       tc.pedNearMissGrid.insertPoint(k, nearMissPeds[k][0], nearMissPeds[k][1])
     }
+    return nearMissPeds
+  }
+  /** Whether something solid stands close before a car, by the street's own surface or in it: rubble, a wall it broke, a barrier. */
+  const runsUpAgainst = (c: Car, onSurface: boolean, hx: number, hz: number, simTime: number): boolean => {
+    c.dmgAt = simTime
+    c.dmgX = c.x
+    c.dmgZ = c.z
+    let dmgHit = false
+    const d1 = c.model.long * 0.5 + 4
+    const d2 = c.model.long * 0.5 + 14
+    const hw = Math.max(0, c.model.wide * 0.5 - 1)
+    const rx = -hz, rz = hx
+    for (let di = 0; di < 2 && !dmgHit; di++) {
+      const dProbe = di === 0 ? d1 : d2
+      const px = c.x + hx * dProbe, pz = c.z + hz * dProbe
+      if (onSurface) {
+        const pg = tc.o.land.ground_at(Math.round(px), Math.round(pz))
+        const wy = Math.floor(Math.max(c.y, pg > -25 ? pg : c.y) + 8)
+        if (tc.isSolidBuildingMat(tc.o.land.world_kind(Math.floor(px), wy, Math.floor(pz)) & 15)) {
+          dmgHit = true
+          if (!tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) tc.craters.push({ x: px, z: pz, r: 24 })
+          break
+        }
+      }
+      if (tc.isBarrierAt(px, c.y, pz, false)) {
+        dmgHit = true
+        if (onSurface && !tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) {
+          tc.craters.push({ x: px, z: pz, r: 24 })
+        }
+        break
+      }
+      // Check front corners at close range for road barriers (concrete/steel/wood) without tripping on cross-street corner walls.
+      if (di === 0 && (tc.isBarrierAt(px - rx * hw, c.y, pz - rz * hw, false) || tc.isBarrierAt(px + rx * hw, c.y, pz + rz * hw, false))) {
+        dmgHit = true
+        break
+      }
+    }
+    return dmgHit
+  }
+  /** A car before a road that is shut for good turns round, or takes a way out near it, or goes when nobody sees. Whether that is all it does this step. */
+  const leaveBlocked = (c: Car, i: number, r: Road, view: View): boolean => {
+    if (c.macro && tc.streetMacro) tc.streetMacro.detoured(c.macro)
+    const back = roads.get(`${r.way}/${r.b}/${r.a}`)
+    if (back) {
+      const ns = Math.max(0, back.len - c.s!)
+      let backClearOfCraters = !back.blocked
+      if (!backClearOfCraters) {
+        backClearOfCraters = true
+        for (let ds = ns + 15; ds <= back.len; ds += 25) {
+          lanePoint(back, 0, ds, tc.Q)
+          if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 14)) { backClearOfCraters = false; break }
+        }
+      }
+      if (backClearOfCraters) {
+        lanePoint(back, 0, ns, tc.Q)
+        if (!tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) {
+          tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
+          tc.startUTurn(c, back, 0, ns, view)
+          return true
+        }
+      } else if (tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); return true }
+    } else {
+      // One-way street completely sealed by rubble with no reverse edge: first look for a nearby open
+      // cross-street or parallel escape road so visible pursuing police cruisers and traffic can cut
+      // around the roadblock instead of stalling indefinitely (#1774).
+      let escaped = false
+      const allowEscape = c.racer === undefined || (c.emergency === 'police' && !tc.racing)
+      if (allowEscape && ((c.stuck ?? 0) > 2.5 || (c.blockedAheadTime ?? 0) > 2.5)) {
+        let bestCand: typeof r | null = null
+        let bestS = 0
+        let bestDist = Infinity
+        const baseY = Number.isFinite(c.y) ? c.y : tc.o.land.ground_at(Math.round(c.x), Math.round(c.z))
+        const near = roadsNearPoint(c.x, c.z, 180)
+        for (let ni = 0; ni < near.length; ni++) {
+          const cand = near[ni]
+          if (cand === r || cand.blocked || cand.layer !== r.layer || !tc.open(cand)) continue
+          const sharesNode = cand.a === r.a || cand.b === r.a || cand.a === r.b || cand.b === r.b
+          const candS = Math.min(Math.max(8, cand.len * 0.25), Math.max(0, cand.len - 12))
+          lanePoint(cand, 0, candS, tc.Q)
+          const dist = Math.hypot(tc.Q.x - c.x, tc.Q.z - c.z)
+          if (dist >= bestDist || dist > (sharesNode ? 180 : 120)) continue
+          if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 18)) continue
+          // Verify straight-line U-turn chord stays clear of intervening craters, buildings, and rubble mounds.
+          let chordBlocked = false
+          for (let step = 1; step <= 4; step++) {
+            const frac = step * 0.2
+            const sx = c.x + (tc.Q.x - c.x) * frac
+            const sz = c.z + (tc.Q.z - c.z) * frac
+            if (tc.craters.some((h) => Math.hypot(sx - h.x, sz - h.z) < h.r + 14)) {
+              chordBlocked = true
+              break
+            }
+            const sy = tc.o.land.ground_at(Math.round(sx), Math.round(sz))
+            if (sy > baseY + 6) {
+              chordBlocked = true
+              break
+            }
+          }
+          if (chordBlocked) continue
+          if (tc.o.land.ground_at(Math.round(tc.Q.x), Math.round(tc.Q.z)) > baseY + 8) continue
+          if (tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) continue
+          bestCand = cand
+          bestS = candS
+          bestDist = dist
+        }
+        if (bestCand) {
+          tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
+          tc.startUTurn(c, bestCand, 0, bestS, view)
+          escaped = true
+        }
+      }
+      if (escaped) return true
+      if (tc.unseen(c.x, c.z, view)) {
+        tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); return true
+      }
+      if ((c.stuck ?? 0) > 3.5 && allowEscape) {
+        const dBlk = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
+        if (c.emergency === 'police' && !tc.racing) c.racer = undefined
+        tc.aiStats.deadlocksResolved++
+        tc.retireOrRemove(c, i, view, dBlk)
+        return true
+      }
+    }
+    return false
+  }
+
+  const drive = (dt: number, view: View, t: number) => {
+    if (dt <= 0) return
+    const simTime = tc.simTimeNow()
+    for (let k = tc.nearMissCues.length - 1; k >= 0; k--) {
+      if (simTime - tc.nearMissCues[k].at > 2.4) tc.nearMissCues.splice(k, 1)
+    }
+    const rainNow = tc.o.rain()
+    tc.obstacles.length = 0
+    tc.aiObstacles.length = 0
+    tc.emitters.length = 0
+    tc.pedPts.length = 0
+    tc.stalledPerRoad.clear()
+    tc.activeCongested.clear()
+    tc.stuckRobotaxis.length = 0
+    tc.obstacleGrid.clear()
+    tc.aiObstacleGrid.clear()
+    tc.trafficGrid.clear()
+    tc.maxTrafficSpeed = 0
+    tc.liveVehicleGrid.clear()
+    tc.pedNearMissGrid.clear()
+    tc.liveEntries.length = 0
+    for (const k of blockedRoads) tc.activeCongested.add(k)
+
+    const nearMissPeds = gather(simTime, rainNow)
 
     tc.racers.length = 0
     if (tc.racing?.line) {
@@ -597,6 +1068,25 @@ export function createTrafficDrive(tc: TrafficShared) {
         c.gridS = (c.gridS ?? 0) + dt
         if (tc.racing?.line && c.racer === undefined && !c.macro && c.gridS > RACE_GRIDLOCK_S && tc.marshalled(c.x, c.z)) {
           tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
+        }
+        // A visible car that retired behind a temporary obstruction resumes driving once the lane ahead stays clear.
+        if (!r.blocked && c.next) {
+          const rf = tc.vehicles.face(c), rhx = tc.vehicles.faceX[rf], rhz = tc.vehicles.faceZ[rf]
+          tc.meCarScratch.x = c.x; tc.meCarScratch.y = c.y; tc.meCarScratch.z = c.z; tc.meCarScratch.hx = rhx; tc.meCarScratch.hz = rhz
+          tc.meCarScratch.halfL = c.model.long / 2; tc.meCarScratch.halfW = c.model.wide / 2; tc.meCarScratch.v = 0; tc.meCarScratch.id = c.id; tc.meCarScratch.offLane = tc.isOffLane(c)
+          nearestAhead(c, r, rhx, rhz, simTime, 0)
+          c.retireClearS = LEAD.gap > RETIRE_RESUME_GAP ? (c.retireClearS ?? 0) + dt : 0
+          if (c.retireClearS >= RETIRE_RESUME_S) {
+            c.retireClearS = 0; c.gridS = 0; c.stuck = 0; c.blockedAheadTime = 0; c.wait = ''
+            tc.vehicles.transition(c, { kind: 'driving', queued: false, blockedByObstruction: false, resolvingBlock: false })
+            tc.syncVehicle(c)
+            for (const o of tc.traffic) {
+              if (o !== c && isRetiring(o.lifecycle) && o.road === r && o.lane === c.lane && (o.s ?? 0) < (c.s ?? 0)) {
+                o.retireClearS = Math.max(o.retireClearS ?? 0, RETIRE_RESUME_S - 1)
+              }
+            }
+            continue
+          }
         }
         c.v = 0; c.stuck = 0; c.wait = 'queue'
         tc.syncVehicle(c)
@@ -628,55 +1118,35 @@ export function createTrafficDrive(tc: TrafficShared) {
         continue
       }
 
-      const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+      const faces = tc.vehicles.face(c), hx = tc.vehicles.faceX[faces], hz = tc.vehicles.faceZ[faces]
       const profile = tc.ensureProfile(c)
       const rf = rainDrivingFactors(profile, rainNow)
       const pedYieldBuf = crosswalkYieldBuffer(profile, c.v, rainNow)
-      let gap = Infinity, lead = 0, why = '', leadCar: Car | undefined, leadAlive = false, hitCrater = false
+      let gap = Infinity, lead = 0, why = '', ahead: TrafficObstacle | undefined, leadCar: Car | undefined, holder: Car | undefined, leadAlive = false, hitCrater = false, body: (typeof tc.obstacles)[number] | undefined
       tc.meCarScratch.x = c.x; tc.meCarScratch.y = c.y; tc.meCarScratch.z = c.z; tc.meCarScratch.hx = hx; tc.meCarScratch.hz = hz
       tc.meCarScratch.halfL = c.model.long / 2; tc.meCarScratch.halfW = c.model.wide / 2; tc.meCarScratch.v = c.v; tc.meCarScratch.id = c.id; tc.meCarScratch.offLane = tc.isOffLane(c)
 
-      const obCount = tc.obstacleGrid.queryRadius(c.x, c.z, 450, tc.obIdxScratch)
-      for (let oi = 0; oi < obCount; oi++) {
-        const ob = tc.obstacles[tc.obIdxScratch[oi]]
-        if (ob.car === c || (ob.car && partingFrom(c, ob.car, simTime))) continue
-        if (Math.abs(ob.x - c.x) > 450 || Math.abs(ob.z - c.z) > 450) continue
-        let g = trafficObstacleGap(tc.meCarScratch, ob)
-        if (g === Infinity) continue
-        if (ob.isPedestrian && g > 4) g = Math.max(0.5, g - pedYieldBuf)
-        if (g < gap) {
-          gap = g
-          lead = ob.v * (ob.hx * hx + ob.hz * hz)
-          why = ob.car ? 'car' : ob.isPedestrian ? 'person' : ob.isCrater ? 'crater' : 'vehicle'
-          leadCar = ob.car
-          leadAlive = !!ob.alive
-          hitCrater = !!ob.isCrater
-        }
+      nearestAhead(c, r, hx, hz, simTime, pedYieldBuf)
+      if (LEAD.ob) {
+        const ob = LEAD.ob
+        body = ob.stood !== undefined ? ob : undefined
+        ahead = ob
+        gap = LEAD.gap
+        lead = ob.v * (ob.hx * hx + ob.hz * hz)
+        why = ob.car ? 'car' : ob.isPedestrian ? 'person' : ob.isCrater ? 'crater' : 'vehicle'
+        leadCar = ob.car
+        leadAlive = !!ob.alive
+        hitCrater = !!ob.isCrater
       }
-      if (!r.bridge && !(r.layer > 0) && !r.excavatedTunnel) {
+      {
+        const onSurface = !r.bridge && !(r.layer > 0) && !r.excavatedTunnel
         const needCheck = c.dmgAt === undefined || simTime - c.dmgAt >= 0.12 || Math.hypot(c.x - (c.dmgX ?? 0), c.z - (c.dmgZ ?? 0)) >= 10
         if (needCheck) {
-          c.dmgAt = simTime
-          c.dmgX = c.x
-          c.dmgZ = c.z
-          let dmgHit = false
-          const d1 = c.model.long * 0.5 + 4
-          const d2 = c.model.long * 0.5 + 14
-          for (let di = 0; di < 2; di++) {
-            const dProbe = di === 0 ? d1 : d2
-            const px = c.x + hx * dProbe, pz = c.z + hz * dProbe
-            const pg = tc.o.land.ground_at(Math.round(px), Math.round(pz))
-            const wy = Math.floor(Math.max(c.y, pg > -25 ? pg : c.y) + 8)
-            if (tc.isSolidBuildingMat(tc.o.land.world_kind(Math.floor(px), wy, Math.floor(pz)) & 15)) {
-              dmgHit = true
-              if (!tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) tc.craters.push({ x: px, z: pz, r: 24 })
-              break
-            }
-          }
-          tc.vehicles.setFlag(c, VF_DMG_HIT, dmgHit)
+          tc.vehicles.setFlag(c, VF_DMG_HIT, runsUpAgainst(c, onSurface, hx, hz, simTime))
         }
         if (tc.vehicles.hasFlag(c, VF_DMG_HIT)) {
-          gap = 0; lead = 0; why = 'blast'; hitCrater = true; r.blocked = true; blockedRoads.add(r.key)
+          gap = 0; lead = 0; why = 'blast'; hitCrater = true
+          if (onSurface) { r.blocked = true; blockedRoads.add(r.key) }
         }
       }
 
@@ -690,7 +1160,8 @@ export function createTrafficDrive(tc: TrafficShared) {
       } else if (!syYielding && wasSyYielding) {
         tc.vehicles.setFlag(c, VF_SIREN_YIELDING, false)
       }
-      let safeSirenTarget = sy ? sy.targetShift * tc.sideSign : 0
+      // (Who goes round somebody is already on the way out of the siren's: it would stand behind them both for good.)
+      let safeSirenTarget = sy && !c.overtake?.aroundBody ? sy.targetShift * tc.sideSign : 0
       if (Math.abs(safeSirenTarget) > 0.5) {
         const curSy = c.sirenYieldShift ?? 0
         const deltaNeed = safeSirenTarget - curSy
@@ -713,7 +1184,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       let leftTurnCheck: { ax: number; az: number; jx: number; jz: number } | null = null
       const line = (at: number, because: string) => { if (left - at < gap) { gap = left - at; lead = 0; why = because } held = true }
 
-      if (!isEmergencyActive && mergeAhead(c, left, simTime) < gap) { gap = MERGE.room; lead = MERGE.lead; why = 'car'; leadCar = MERGE.by; leadAlive = hitCrater = false }
+      if (!isEmergencyActive && mergeAhead(c, left, simTime) < gap) { gap = MERGE.room; lead = MERGE.lead; why = 'car'; leadCar = MERGE.by; ahead = undefined; leadAlive = hitCrater = false }
 
       // Most signals stand at the end of a piece of road shorter than its own crossing is wide: the stop line is then on a
       // piece before it. It lies clear of the lanes that cross, so a car at it is in nobody's way.
@@ -744,7 +1215,7 @@ export function createTrafficDrive(tc: TrafficShared) {
             const inside = toNode < stopAt - 1
             if (!inside && (light === 'red' || (light === 'amber' && toNode - stopAt > (c.v * c.v) / (2 * effBrakeStop)))) {
               line(stopAt - (toNode - left), 'lights')
-            } else if (across && tc.yieldLeft && left > turnAt - 5.5 && (c.held ?? 0) < 90 && tc.oncoming(c, r, ax, az, j.x, j.z)) {
+            } else if (across && tc.yieldLeft && left > turnAt - 5.5 && (c.held ?? 0) < 90 && (holder = tc.oncoming(c, r, ax, az, j.x, j.z))) {
               line(turnAt, 'oncoming')
             } else if (!inside && c.model.long > LONG_VEHICLE && toNode < stopAt + 70) {
               if (boxedIn(c, last, hops, j)) line(stopAt - (toNode - left), 'no room')
@@ -768,7 +1239,9 @@ export function createTrafficDrive(tc: TrafficShared) {
             let h = tc.holds.get(r.b)
             if (!h) tc.holds.set(r.b, h = new Map())
             if (h.has(c)) {
-              if (c.v < 2 && left > 40) {
+              // It keeps its turn as far back as where it stands clear of the lanes that cross: given back there, both sides took it and met inside.
+              const mouth = c.model.long > LONG_VEHICLE ? 30 : Math.max(30, Math.min(mouthOf(r, c.lane!) + c.model.long / 2 + LINE_CLEAR - MOUTH_GAP, r.len - MOUTH_ROOM))
+              if (c.v < 2 && left > mouth + 10) {
                 c.holdStall = (c.holdStall ?? 0) + dt
                 if (c.holdStall > 2) { tc.letGo(c); c.holdStall = 0 }
               } else {
@@ -791,10 +1264,17 @@ export function createTrafficDrive(tc: TrafficShared) {
                 }
               }
               if ((clear && !yielding) || inside || (c.held ?? 0) > 25) { h.set(c, { ax, az, straight }); c.holdStall = 0 }
-              else line(30, 'its turn')
+              else { line(30, 'its turn'); if (c.v < 2) holder = heldBy(c, h, ax, az, straight) }
             }
           }
         }
+      }
+      // Somebody who comes fast across its way, or down the street it turns across: it waits for them, if it can still stop.
+      if (fast.length && !isEmergencyActive) for (const ob of fast) {
+        if (Math.abs(ob.x - c.x) > 1500 || Math.abs(ob.z - c.z) > 1500) continue
+        const g = crossingGap(tc.meCarScratch, ob, BRAKE * 2, GATHER)
+        if (g < gap) line(left - g, 'fast car')
+        else if (across && left > turnAt - 5.5 && (c.v * c.v) / (BRAKE * 4) <= Math.max(left - turnAt, 1) && comesAgainst(tc.meCarScratch, ob, left, GATHER)) line(turnAt, 'fast car')
       }
       if (c.route && !(tc.racing?.line && tc.raceWay(r) === 1)) {
         const R = c.route
@@ -811,7 +1291,7 @@ export function createTrafficDrive(tc: TrafficShared) {
           break
         }
       }
-      if (c.next && left > 14 && left < 240 && (c.next.blocked || tc.activeCongested.has(c.next.key))) {
+      if (c.next && left > Math.min(LANE_REACH, r.len / 2) && left < 240 && (c.next.blocked || tc.activeCongested.has(c.next.key))) {
         const detour = planLocalDetour(tc.detourGraph, r, tc.activeCongested, { kind: c.model.kind, cache: tc.detourCache, blockedSignature: tc.activeBlockedSig })
         if (detour) {
           const alt = roads.get(detour.nextKey)
@@ -846,6 +1326,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
       if (sy?.yielding) v0 = Math.min(v0, Math.max(6, tc.limit(r) * sy.speedCapScale))
       if (emergencyCaution) v0 = Math.min(v0, 46)
+      if (c.overtake?.aroundBody) v0 = Math.min(v0, ROUND_BODY_V)
 
       let rtStuck = vehicleRtStuckOf(c.lifecycle)
       if (isRT) {
@@ -983,9 +1464,11 @@ export function createTrafficDrive(tc: TrafficShared) {
       if (backs) {
         // Whoever steps behind it ends it there, and so does anything that stands there. Those of its own file back up with it.
         const ds = Math.min(c.backing!, BACK_SPEED * dt), near = nearTo(c, 24).filter((e) => !e.by?.backing)
-        const clear = imagine(c, () => { if (!stepBack(c, ds)) return false; tc.place(c); return !runsInto(c, near) })
-        c.v = 0; c.backing = clear && stepBack(c, ds) ? c.backing! - ds : 0
-        if (c.backing! < 0.01) { c.backing = 0; c.givesWay = simTime + GIVES_WAY_S }
+        const pullBack = !c.overtake && !(c.road!.flags & 1) && (c.overtakeShift ?? 0) * tc.sideSign < -0.01
+        const recenter = pullBack && imagine(c, () => { if (!stepBack(c, ds, true)) return false; tc.place(c); return !runsInto(c, near) })
+        const clear = recenter || imagine(c, () => { if (!stepBack(c, ds)) return false; tc.place(c); return !runsInto(c, near) })
+        c.v = 0; c.backing = clear && stepBack(c, ds, recenter) ? c.backing! - ds : 0
+        if (c.backing! < 0.01) { c.backing = 0; c.givesWay = c.overtake || Math.abs(c.laneShift ?? 0) > 3 ? 0 : simTime + GIVES_WAY_S }
       } else if (givesWay) c.v = 0
       c.s! += c.v * dt
       if (leftTurnCheck && r.len - c.s! < turnAt - 5) {
@@ -1012,8 +1495,10 @@ export function createTrafficDrive(tc: TrafficShared) {
 
       const prevStuck = c.stuck ?? 0
       const leadYielding = !!(leadCar && (isQueued(leadCar.lifecycle) || vehicleRtStuckOf(leadCar.lifecycle) || leadCar.wait === 'person' || leadCar.wait === 'blast'))
-      c.waitsOn = why === 'car' ? leadCar : why ? undefined : c.sweptCar
-      const queued = held || backs || givesWay || why === 'bus stop' || why === 'lights' || why === 'stop sign' || why === 'oncoming' || why === 'its turn' || (why === 'car' && leadYielding)
+      // (Who drives by in front of two that stand in each other's way does not part them: they wait for each other all the same.)
+      const still = why === 'car' && leadCar!.v >= 2 && c.v < 2 && c.waitsOn && c.waitsOn.v < 2 && c.waitsOn.road && !tc.standsAside(c.waitsOn)
+      if (!still) c.waitsOn = why === 'car' ? leadCar : why === 'its turn' || why === 'oncoming' ? holder : why ? undefined : c.sweptCar
+      const queued = held || backs || givesWay || why === 'bus stop' || why === 'lights' || why === 'stop sign' || why === 'oncoming' || why === 'its turn' || why === 'fast car' || (why === 'car' && leadYielding)
       tc.setDrivingFlags(c, c.v < 2 && queued)
       c.held = held && c.v < 2 ? (c.held ?? 0) + dt : 0
       const movingLat = Math.abs(c.laneShiftVel ?? 0) > 1.0 || Math.abs(c.overtakeShiftVel ?? 0) > 1.0
@@ -1099,7 +1584,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       const reactDelay = isEmergencyActive ? 0.2 : 0.25 + (1 - profile.laneChangeWillingness) * 0.95
       const inStartTurn = !!(c.prev && c.s! < LANE_SMOOTH && tc.turning(c.prev, r) !== 0)
       const inEndTurn = !!(c.next && left < LANE_SMOOTH && tc.turning(r, c.next) !== 0)
-      const nearControlledStop = busyJunction(r.b) && left < 40
+      const nearControlledStop = (busyJunction(r.b) && left < 40) || (last.ctl >= 2 && busyJunction(last.b) && toNode < stopAt + 35)
       const onStraightSegment = !inStartTurn && !inEndTurn && !nearControlledStop
       // In the bend between two roads a car is drawn between its lane on each, so it can change lanes there only where both have one.
       const bendFrom = c.prev && c.s! < LANE_SMOOTH ? c.prev : undefined
@@ -1120,9 +1605,9 @@ export function createTrafficDrive(tc: TrafficShared) {
               id: c.id, x: c.x, y: c.y, z: c.z, hx, hz,
               halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
               lateralShift: deltaOff, margin: 4.5,
-            }, localObs)) {
-              c.lane = alt; c.fromLane = fromLane + delta
-              c.laneShift = (c.laneShift ?? 0) - deltaOff
+            }, localObs) && tc.isLateralPathClearOfWalls(r, c.lane!, c.s!, Math.max(55, c.model.long + 24), deltaOff, Math.max(9, c.model.wide * 0.45))) {
+              c.lane = alt; c.fromLane = fromLane + delta; c.laneShift = (c.laneShift ?? 0) - deltaOff
+              startFromDrawn(c, r, hx, hz, c.v * dt)
               c.blockedAheadTime = 0
               c.stuck = 0
               c.waitReason = undefined
@@ -1142,13 +1627,16 @@ export function createTrafficDrive(tc: TrafficShared) {
           const passDist = Math.max(68, (obS - c.s!) + c.model.long + 26)
           // drivingSide-aware overtaking: pass into oncoming side first, then shoulder/kerb side
           const candShifts = !(r.flags & 1) ? [-33 * tc.sideSign, 26 * tc.sideSign] : [-28 * tc.sideSign, 28 * tc.sideSign]
-          const localObs = tc.queryLocalAiObstacles(c.x, c.z, passDist + 140)
+          const localObs = tc.queryLocalAiObstacles(c.x, c.z, passDist + 140), from = alongLane(c, r, obS - c.s!)
+          const hardBlocker = craterObstruction || why === 'vehicle' || Boolean(leadCar && (vehicleRtStuckOf(leadCar.lifecycle) || isRetiring(leadCar.lifecycle)))
           for (const shiftCand of candShifts) {
             const opposing = !(r.flags & 1) && (shiftCand * tc.sideSign < 0)
+            // Do not pull into the oncoming exit lane of a busy junction to pass another traffic car waiting in the queue.
+            if (opposing && !hardBlocker && (busyJunction(last.b) && toNode < stopAt + 180 || toNode < passDist + 30)) continue
             if (isLaneClear({
-              id: c.id, x: c.x, y: c.y, z: c.z, hx, hz,
+              id: c.id, x: from.x, y: c.y, z: from.z, hx: from.tx, hz: from.tz,
               halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
-              lateralShift: shiftCand, forwardClear: passDist, opposingLane: opposing, margin: 4,
+              lateralShift: shiftCand - from.was, forwardClear: passDist, opposingLane: opposing, margin: 4,
             }, localObs) && tc.isLateralPathClearOfWalls(r, c.lane!, c.s!, passDist, shiftCand, Math.max(9, c.model.wide * 0.45))) {
               c.overtake = { shiftTarget: shiftCand, clearS: obS + c.model.long * 0.5 + 24, roadKey: r.key, aroundId: leadCar?.id, startedAt: simTime }
               c.blockedAheadTime = 0
@@ -1165,6 +1653,11 @@ export function createTrafficDrive(tc: TrafficShared) {
           }
         }
       }
+      if (why === 'person' && body && !shifted && !rtStuck && !held && !inEndTurn && !c.overtake && c.v < 2
+        && body.stood! > ROUND_BODY_S && (c.pedBlockedTime ?? 0) > (body.stood! > ROUND_BODY_LONG ? 0.4 : profile.hornImpatience + ROUND_BODY_S) && simTime >= (c.laneChangeCoolAt ?? 0)) {
+        c.laneChangeCoolAt = simTime + 1.4
+        goRound(c, r, hx, hz, body)
+      }
       if (!shifted && !c.overtake && c.v < 2) {
         if (livingObstruction && (c.blockedAheadTime ?? 0) >= reactDelay && (triedBypass || !onStraightSegment)) {
           c.waitReason = 'obstruction-no-bypass'
@@ -1174,12 +1667,18 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
 
       const ackermannRate = Math.min(18, Math.max(0, c.v) * 0.40)
-      const closeBypassActive = !rtStuck && !held && (why === 'car' || why === 'vehicle' || why === 'crater') && gap <= 6 && c.v < 6
-      const bypassRate = closeBypassActive ? Math.max(ackermannRate, 6.0) : ackermannRate
+      // Close behind who it goes round, it steers as hard as it can. From too near it backs up for that first.
+      const swings = c.overtake ? Math.abs((c.overtakeShift ?? 0) - c.overtake.shiftTarget) : Math.abs(c.laneShift ?? 0)
+      const swingsOut = !rtStuck && !held && !backs && swings > 1 && (why === 'car' || why === 'vehicle' || why === 'crater')
+      if (swingsOut && c.v < 2 && lead < 2 && ahead && !c.overtake?.aroundBody && simTime >= (c.swingAt ?? 0)) {
+        c.swingAt = simTime + SWING_AGAIN_S
+        makeRoomToSwing(c, hx, hz, ahead, gap, swings)
+      }
+      const bypassRate = c.overtake?.aroundBody || (swingsOut && c.v < SWING_V) ? Math.min(18, c.v * STEER_MOST) : ackermannRate
       let latVel = 0
       if (c.laneShift) {
         const laneRate = Math.abs(c.laneShift) > 1 ? bypassRate : ackermannRate
-        const lsStep = stepLateralShift(c.laneShift, 0, dt, laneRate, c.laneShiftVel ?? 0, 26)
+        const lsStep = steerAside(c.laneShift, 0, dt, laneRate, c.laneShiftVel ?? 0, 26, c.v, latVel)
         c.laneShift = lsStep.value
         c.laneShiftVel = lsStep.vel
         latVel += lsStep.vel
@@ -1189,7 +1688,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       if (c.overtake) {
         const overtakeAge = simTime - (c.overtake.startedAt ?? 0)
         const shiftingOut = Math.abs(c.overtakeShiftVel ?? 0) > 0.8 && Math.abs((c.overtakeShift ?? 0) - c.overtake.shiftTarget) > 1
-        const blockedOvertake = overtakeAge > 0.8 && !shiftingOut && c.v < 6 && (why === 'car' || why === 'vehicle') && (c.stuck ?? 0) > 0.6
+        const blockedOvertake = overtakeAge > 0.8 && !shiftingOut && c.v < 6 && (why === 'car' || why === 'vehicle' || (why === 'person' && c.overtake.aroundBody)) && (c.stuck ?? 0) > 0.6
         const aroundCar = c.overtake.aroundId !== undefined ? tc.vehicles.getById(c.overtake.aroundId) : null
         const aroundGone = c.overtake.aroundId !== undefined && (
           !aroundCar ||
@@ -1197,9 +1696,11 @@ export function createTrafficDrive(tc: TrafficShared) {
           ((aroundCar.x - c.x) * hx + (aroundCar.z - c.z) * hz) < -(c.model.long * 0.5 + aroundCar.model.long * 0.5 + 18)
         )
         const pastOb = c.overtake.roadKey !== r.key || c.s! >= c.overtake.clearS || blockedOvertake || aroundGone
-        if (pastOb) {
+        // Held up on its way round by the one it goes round: it stands, and looks for a way again from there.
+        if (blockedOvertake && c.overtake.aroundBody && body && c.v < 2) c.overtake = undefined
+        else if (pastOb) {
           const retShift = -(c.overtakeShift ?? 0)
-          if (Math.abs(retShift) < 1 || isLaneClear({
+          if (Math.abs(retShift) < 1 || !bodyBeside(c, hx, hz, retShift) && isLaneClear({
             id: c.id, x: c.x, y: c.y, z: c.z, hx, hz,
             halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
             lateralShift: retShift, forwardClear: 28, rearClear: 18, margin: 3.5,
@@ -1211,8 +1712,9 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
       if (c.overtakeShift || c.overtake) {
         const otOut = c.overtake !== undefined && Math.abs((c.overtakeShift ?? 0) - c.overtake.shiftTarget) > 1
-        const otRate = otOut ? bypassRate : ackermannRate
-        const otStep = stepLateralShift(c.overtakeShift ?? 0, c.overtake ? c.overtake.shiftTarget : 0, dt, otRate, c.overtakeShiftVel ?? 0, 26)
+        // (It backs up straight, and swings out once it drives on.)
+        const otRate = backs ? 0 : otOut ? bypassRate : ackermannRate
+        const otStep = steerAside(c.overtakeShift ?? 0, c.overtake ? c.overtake.shiftTarget : 0, dt, otRate, c.overtakeShiftVel ?? 0, 26, c.v, latVel)
         c.overtakeShift = otStep.value
         c.overtakeShiftVel = otStep.vel
         latVel += otStep.vel
@@ -1221,7 +1723,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
       if (c.sirenYieldShift || safeSirenTarget) {
         const syRate = Math.min(syYielding ? 18 : 12, Math.max(0, c.v) * 0.45)
-        const syStep = stepLateralShift(c.sirenYieldShift ?? 0, safeSirenTarget, dt, syRate, c.sirenYieldVel ?? 0, 24)
+        const syStep = steerAside(c.sirenYieldShift ?? 0, safeSirenTarget, dt, syRate, c.sirenYieldVel ?? 0, 24, c.v, latVel)
         c.sirenYieldShift = syStep.value
         c.sirenYieldVel = syStep.vel
         latVel += syStep.vel
@@ -1230,7 +1732,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
       c.latVel = latVel
       const closeSteerScale = gap < 7 ? Math.min(1, Math.max(0, gap - 1.5) / 5.5) : 1
-      const targetSteerYaw = (c.v > 1.5 || closeBypassActive) && Math.abs(latVel) > 0.05
+      const targetSteerYaw = c.v > 1.5 && Math.abs(latVel) > 0.05
         ? Math.max(-0.28, Math.min(0.28, Math.atan2(latVel, Math.max(c.v, 18)) * closeSteerScale))
         : 0
       const curSteerYaw = c.steerYaw ?? 0
@@ -1247,90 +1749,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         tc.aiStats.deadlocksResolved++
       }
 
-      if (r.blocked && ((c.stuck ?? 0) > 2.0 || (c.blockedAheadTime ?? 0) > 2.0)) {
-        if (c.macro && tc.streetMacro) tc.streetMacro.detoured(c.macro)
-        const back = roads.get(`${r.way}/${r.b}/${r.a}`)
-        if (back) {
-          const ns = Math.max(0, back.len - c.s!)
-          let backClearOfCraters = !back.blocked
-          if (!backClearOfCraters) {
-            backClearOfCraters = true
-            for (let ds = ns + 15; ds <= back.len; ds += 25) {
-              lanePoint(back, 0, ds, tc.Q)
-              if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 14)) { backClearOfCraters = false; break }
-            }
-          }
-          if (backClearOfCraters) {
-            lanePoint(back, 0, ns, tc.Q)
-            if (!tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) {
-              tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
-              tc.startUTurn(c, back, 0, ns, view)
-              continue
-            }
-          } else if (tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
-        } else {
-          // One-way street completely sealed by rubble with no reverse edge: first look for a nearby open
-          // cross-street or parallel escape road so visible pursuing police cruisers and traffic can cut
-          // around the roadblock instead of stalling indefinitely (#1774).
-          let escaped = false
-          const allowEscape = c.racer === undefined || (c.emergency === 'police' && !tc.racing)
-          if (allowEscape && ((c.stuck ?? 0) > 2.5 || (c.blockedAheadTime ?? 0) > 2.5)) {
-            let bestCand: typeof r | null = null
-            let bestS = 0
-            let bestDist = Infinity
-            const baseY = Number.isFinite(c.y) ? c.y : tc.o.land.ground_at(Math.round(c.x), Math.round(c.z))
-            const near = roadsNearPoint(c.x, c.z, 180)
-            for (let ni = 0; ni < near.length; ni++) {
-              const cand = near[ni]
-              if (cand === r || cand.blocked || cand.layer !== r.layer || !tc.open(cand)) continue
-              const sharesNode = cand.a === r.a || cand.b === r.a || cand.a === r.b || cand.b === r.b
-              const candS = Math.min(Math.max(8, cand.len * 0.25), Math.max(0, cand.len - 12))
-              lanePoint(cand, 0, candS, tc.Q)
-              const dist = Math.hypot(tc.Q.x - c.x, tc.Q.z - c.z)
-              if (dist >= bestDist || dist > (sharesNode ? 180 : 120)) continue
-              if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 18)) continue
-              // Verify straight-line U-turn chord stays clear of intervening craters, buildings, and rubble mounds.
-              let chordBlocked = false
-              for (let step = 1; step <= 4; step++) {
-                const frac = step * 0.2
-                const sx = c.x + (tc.Q.x - c.x) * frac
-                const sz = c.z + (tc.Q.z - c.z) * frac
-                if (tc.craters.some((h) => Math.hypot(sx - h.x, sz - h.z) < h.r + 14)) {
-                  chordBlocked = true
-                  break
-                }
-                const sy = tc.o.land.ground_at(Math.round(sx), Math.round(sz))
-                if (sy > baseY + 6) {
-                  chordBlocked = true
-                  break
-                }
-              }
-              if (chordBlocked) continue
-              if (tc.o.land.ground_at(Math.round(tc.Q.x), Math.round(tc.Q.z)) > baseY + 8) continue
-              if (tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) continue
-              bestCand = cand
-              bestS = candS
-              bestDist = dist
-            }
-            if (bestCand) {
-              tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
-              tc.startUTurn(c, bestCand, 0, bestS, view)
-              escaped = true
-            }
-          }
-          if (escaped) continue
-          if (tc.unseen(c.x, c.z, view)) {
-            tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
-          }
-          if ((c.stuck ?? 0) > 3.5 && allowEscape) {
-            const dBlk = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
-            if (c.emergency === 'police' && !tc.racing) c.racer = undefined
-            tc.aiStats.deadlocksResolved++
-            tc.retireOrRemove(c, i, view, dBlk)
-            continue
-          }
-        }
-      }
+      if (r.blocked && ((c.stuck ?? 0) > 2.0 || (c.blockedAheadTime ?? 0) > 2.0) && leaveBlocked(c, i, r, view)) continue
 
       const endLeft = c.road!.len - c.s!
       const dNow = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
@@ -1387,15 +1806,8 @@ export function createTrafficDrive(tc: TrafficShared) {
         c.next = tc.nextOf(c, c.road)
       }
       tc.settleAhead(c)
-      if (c.prev && c.s! > 80) { const h = tc.holds.get(c.prev.b); if (h?.delete(c) && !h.size) tc.holds.delete(c.prev.b) }
+      letGoBehind(c)
       const d = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
-      c.stood = c.v < 2 ? (c.stood ?? 0) + dt : 0
-      c.standoff = c.v < 2 && actsFor(c) === c ? (c.standoff ?? 0) + dt : 0
-      const standoff = c.standoff > STANDOFF_S
-      if ((c.stood > STOOD_S && c.racer === undefined && !c.macro && tc.unseen(c.x, c.z, view)) || (standoff && (tc.unseen(c.x, c.z, view) || racerWaits(c)))) {
-        tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
-      }
-      if (standoff) { c.standoff = 0; endStandoff(c, simTime) }
       const vehicleStall = !rtStuck && why === 'vehicle' && c.stuck! > (c.waitReason === 'obstruction-no-bypass' ? 42 : 11.5)
       if (d > TRAFFIC_RETIRE || (!c.next && c.s! >= c.road!.len - 12 && tc.unseen(c.x, c.z, view)) || (c.stuck! > 10 && tc.unseen(c.x, c.z, view))) {
         tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
@@ -1418,33 +1830,16 @@ export function createTrafficDrive(tc: TrafficShared) {
         if (ds > 0.05) c.bendRate = Math.abs(Math.atan2(Math.sin(turned), Math.cos(turned))) / ds
       }
 
-      // Corner-sweep & lateral-shift OBB guard (spatially queried via liveVehicleGrid)
+      // Corner-sweep & lateral-shift OBB guard (spatially queried via liveVehicleGrid + solid world barriers)
       if (movedPose) {
-        const pBox = { x: prevPose.x, z: prevPose.z, heading: prevPose.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
-        const findSweptBlocker = () => {
-          const nBox = { x: c.x, z: c.z, heading: c.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
-          const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, c.model.long + 160, tc.lvIdxScratch)
-          for (let j = 0; j < nLv; j++) {
-            const le = tc.liveEntries[tc.lvIdxScratch[j]]
-            if (le.car === c) continue
-            if (le.car) {
-              const oCar = le.car
-              if (isEvicted(oCar.lifecycle) || Math.abs(oCar.y - c.y) > 25) continue
-              if (stepDeepensOverlap(pBox, nBox, { x: oCar.x, z: oCar.z, heading: oCar.heading, halfL: oCar.model.long / 2, halfW: oCar.model.wide / 2 })) {
-                return { wait: oCar.kind === 'tram' || oCar.kind === 'cable' ? 'tram' : 'car', car: oCar.kind === 'traffic' ? oCar : undefined }
-              }
-            } else {
-              if (Math.abs(le.y - c.y) > 25) continue
-              if (stepDeepensOverlap(pBox, nBox, le)) return { wait: 'vehicle' as const, car: undefined }
-            }
-          }
-          return null
-        }
-        let swept = findSweptBlocker()
         const latChanged = (c.laneShift ?? 0) !== prevPose.laneShift
           || (c.overtakeShift ?? 0) !== prevPose.overtakeShift
           || (c.sirenYieldShift ?? 0) !== prevPose.sirenYieldShift
+        const checkBuildings = latChanged || Math.abs(c.laneShift ?? 0) > 1 || Math.abs(c.overtakeShift ?? 0) > 1 || Math.abs(c.sirenYieldShift ?? 0) > 1
+        BOX_WAS.x = prevPose.x; BOX_WAS.z = prevPose.z; BOX_WAS.heading = prevPose.heading
+        let swept = sweptInto(c, prevPose.y, checkBuildings)
         if (swept && latChanged) {
+          const hitBarrier = swept.wait === 'blast'
           c.laneShift = prevPose.laneShift
           c.overtakeShift = prevPose.overtakeShift
           c.sirenYieldShift = prevPose.sirenYieldShift
@@ -1453,8 +1848,9 @@ export function createTrafficDrive(tc: TrafficShared) {
           c.sirenYieldVel = prevPose.sirenYieldVel
           c.steerYaw = prevPose.steerYaw
           c.latVel = 0
+          if (hitBarrier && c.overtake) c.overtake = undefined
           tc.pose(c)
-          swept = findSweptBlocker()
+          swept = sweptInto(c, prevPose.y, checkBuildings)
         }
         if (swept) {
           c.x = prevPose.x; c.z = prevPose.z; c.y = prevPose.y
@@ -1481,7 +1877,8 @@ export function createTrafficDrive(tc: TrafficShared) {
           const sweptVehicleStall = !rtStuck && c.wait === 'vehicle' && c.stuck > (c.waitReason === 'obstruction-no-bypass' ? 42 : 11.5)
           if (c.stuck > 10 && tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
           if (sweptVehicleStall) { tc.retireOrRemove(c, i, view, d); continue }
-        } else {
+        } else if (c.v >= 2) {
+          // (Two that scrape along each other are stopped at every other step: until one drives off, they wait for each other.)
           c.sweptCar = undefined
         }
       } else if (c.v >= 2) {
@@ -1490,30 +1887,8 @@ export function createTrafficDrive(tc: TrafficShared) {
 
       // Persistent overlap recovery (spatially queried via liveVehicleGrid)
       if (c.v < 6) {
-        const cfx = Math.cos(c.heading), cfz = Math.sin(c.heading)
-        const hl = c.model.long / 2, hw = c.model.wide / 2
-        let overlapping = false, over: Car | undefined
-        const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, 190, tc.lvIdxScratch)
-        for (let j = 0; j < nLv && !overlapping; j++) {
-          const le = tc.liveEntries[tc.lvIdxScratch[j]]
-          if (le.car === c) continue
-          if (le.car) {
-            const oCar = le.car
-            if (isEvicted(oCar.lifecycle) || Math.abs(oCar.y - c.y) > 25) continue
-            if (oCar.kind === 'traffic' && (oCar.v >= 12 || c.id <= oCar.id)) continue
-            if (Math.abs(oCar.x - c.x) > 180 || Math.abs(oCar.z - c.z) > 180) continue
-            if (boxGap(c.x, c.z, cfx, cfz, hl, hw, oCar.x, oCar.z, Math.cos(oCar.heading), Math.sin(oCar.heading), oCar.model.long / 2, oCar.model.wide / 2) < -2) {
-              overlapping = true
-              if (oCar.kind === 'traffic') over = oCar
-            }
-          } else {
-            if (Math.abs(le.x - c.x) > 180 || Math.abs(le.z - c.z) > 180 || Math.abs(le.y - c.y) > 25) continue
-            if (boxGap(c.x, c.z, cfx, cfz, hl, hw, le.x, le.z, le.hx, le.hz, le.halfL, le.halfW) < -2) {
-              overlapping = true
-            }
-          }
-        }
-        if (overlapping) {
+        const lies = overlapped(c), over = lies?.car
+        if (lies) {
           c.overlapTime = (c.overlapTime ?? 0) + dt
           if (c.overlapTime >= 0.28) {
             if (d > TRAFFIC_RETIRE || tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
@@ -1529,6 +1904,21 @@ export function createTrafficDrive(tc: TrafficShared) {
       } else {
         c.overlapTime = 0
       }
+    }
+
+    // Judge standoffs once every car's final `waitsOn` and post-guard speed `v` are settled for this step:
+    // checking mid-loop missed cycles whose `waitsOn` edge changed after `sweptInto`.
+    for (let i = tc.traffic.length - 1; i >= 0; i--) {
+      const c = tc.traffic[i]
+      if (!c.road || isRetiring(c.lifecycle) || isEntryHeld(c.lifecycle) || vehicleDepotOf(c.lifecycle) || vehicleUTurnOf(c.lifecycle) || c.racer === 0) continue
+      c.stood = c.v < 2 ? (c.stood ?? 0) + dt : 0
+      // (Which of two that stand it is nearer to may change from step to step: the clock runs back then, it does not start anew.)
+      c.standoff = c.v >= WAIT_OVER_V ? 0 : actsFor(c) === c ? (c.standoff ?? 0) + dt : Math.max(0, (c.standoff ?? 0) - dt / 2)
+      const standoff = c.standoff > STANDOFF_S
+      if ((c.stood > STOOD_S && c.racer === undefined && !c.macro && tc.unseen(c.x, c.z, view)) || (standoff && (tc.unseen(c.x, c.z, view) || racerWaits(c)))) {
+        tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
+      }
+      if (standoff) { c.standoff = 0; endStandoff(c, simTime) }
     }
 
     if (tc.o.onWaymoNear) {

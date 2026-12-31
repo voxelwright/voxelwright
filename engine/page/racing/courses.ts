@@ -16,7 +16,7 @@ export const COURSES_FRAME = '10n4250'
 
 /** San Francisco as corridor-shots' cameras have it (WGS84). */
 export const SF_BOUNDS = { lat: [37.7, 37.835], lon: [-122.53, -122.34] } as const
-/** SF_BOUNDS' corners in world metres (x, z): sf/places.mjs `latLonToWorldM`, held to it by test/racing-core.mjs. */
+/** SF_BOUNDS' corners in world metres (x, z): sf/places.ts `latLonToWorldM`, held to it by test/racing-core.mjs. */
 export const SF_WORLD_BOX = { x: [41357.1, 58181.8], z: [62286.6, 77365.8] } as const
 /** A gate may stand at most this far (metres) from its road's segment. */
 export const ROAD_MAX_M = 15

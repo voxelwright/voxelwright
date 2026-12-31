@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { ball, fineRows, rows } from '../page/edits.ts'
 import { GpuCascadeMips } from '../page/paged-cascade-mips.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
-import { confirmPatch as confirm, pagedBudget } from '../page/paged-bricks.ts'
+import { confirmPatch as confirm, houseQuartersFor, pagedBudget, PHONE_DEFAULT_POOL_MIB, PHONE_MIN_POOL_MIB } from '../page/paged-bricks.ts'
 import {
   GpuBrickPredictor,
   PREDICT_RING_CAP,
@@ -21,7 +21,7 @@ import { MISSING, READY, STALE } from '../page/world-slots.ts'
 import { columnKey, UNREADY, World } from '../page/world.ts'
 import { stageWorldSettled } from '../player/stage.ts'
 import { materials } from '../page/march/materials.ts'
-import { pagedSectors } from './lib/paged-sectors.mjs'
+import { pagedSectors } from './lib/paged-sectors.ts'
 import { read as readTold } from '../page/told.ts'
 
 const MiB = 1 << 20, paletteWords = (65536 / 4) + 8192
@@ -90,6 +90,22 @@ test('tier budgets cap a single binding at either adapter limit and on constrain
   assert.equal(pagedBudget({ ...limits, maxBufferSize: 64 * MiB + 123 }, 'high', false), 64)
   assert.throws(() => pagedBudget({ ...limits, maxStorageBuffersPerShaderStage: 7 }, 'min', false))
   assert.throws(() => pagedBudget({ ...limits, maxBufferSize: 1 }, 'min', false))
+  // Quarter cells of house fronts are most of what a city street takes of the pool (#2844): none where it would not be
+  // whole with them, and those of the nearest box alone where it would.
+  assert.deepEqual([PHONE_MIN_POOL_MIB, PHONE_DEFAULT_POOL_MIB, pagedBudget(limits, 'med', true, 2048), pagedBudget(limits, 'min', false)].map(houseQuartersFor), [0, 0, 0, 0])
+  assert.deepEqual(['med', 'high', 'ultra'].map(tier => houseQuartersFor(pagedBudget(limits, tier, false))), [1, 1, 1])
+})
+
+test('a world that is not told how fine its houses are goes by its pool', () => {
+  // The front page's view did not say, had them in both boxes of a phone's pool, and made the same columns without end (#2844).
+  const told = (mib, extra) => {
+    const post = Worker.prototype.postMessage, asked = []
+    Worker.prototype.postMessage = function (data, transfer) { if (data.open) asked.push(data.open.houseQuarters); return post.call(this, data, transfer) }
+    const { world } = setup(mib * MiB / 4, extra)
+    try { return [world.options.houseQuarters, ...asked] } finally { world.destroy(); Worker.prototype.postMessage = post }
+  }
+  assert.deepEqual([PHONE_DEFAULT_POOL_MIB, 160].map(mib => told(mib)), [[0, 0], [1, 1]])
+  assert.deepEqual(told(PHONE_DEFAULT_POOL_MIB, { houseQuarters: 2 }), [2, 2])
 })
 
 test('Wasm BMD2 accepts exact revisions, rejects a gap or a corrupt tail atomically and retains the ACK', () => {
@@ -353,7 +369,8 @@ test('a refused first placement retains the far exclusions it inherited from the
     column(world, 0, 8, new Uint32Array(), 1)
     const fine = fineRows(Int32Array.of(124, 125, 2200, 124, 0x5503), [31, 550, 31, 32, 551, 32])
     world.edit(fine, { request: { farSize: 256, farSeed: [[-2000, 510, -2000, -1800, 565, -1800]] }, receive })
-    world.edit(paint(0x5503), { request: { farSize: 256 }, receive })
+    // (Wide enough to be seen from where the far model stands: edit-reactions.ts leaves a smaller one out.)
+    world.edit(ball(31, 550, 31, 8, 0x5503), { request: { farSize: 256 }, receive })
     await drain(world)
     assert.equal(replies[0].refused, true)
     assert.equal(replies[1].far[0].index, 1)
@@ -518,7 +535,8 @@ test('World.trade rejects mixed paged/unpaged worlds and swaps poolCapacity (#18
 
 test('the worker samples material before the blast and obstacles, lamps, far exclusions and rubble after it', async () => {
   const { world } = setup(MiB, { podium: true })
-  const replies = []
+  const replies = [], floors = []
+  world.onFloor = tile => floors.push(tile)
   const region = { origin: [28, 547, 28], step: 2, side: 4 }
   const at = [31, 550, 31]
   try {
@@ -534,16 +552,18 @@ test('the worker samples material before the blast and obstacles, lamps, far exc
     assert.equal(near.lamps[0].x, 32)
     assert.equal(near.lamps.length, 1)
     assert.deepEqual(blast.lamps, [])
-    assert.equal(first.far[0].index, blast.far[0].index)
-    assert.ok(first.far[0].box[0] > blast.far[0].box[0])
+    // A lamp is too small to be seen from far off and takes nothing of the far model; the blast that takes the lamps does.
+    assert.deepEqual([first.far, near.far], [[{ index: -1 }], [{ index: -1 }]])
+    assert.equal(blast.far[0].index, 0)
+    assert.ok(blast.far[0].box[0] <= at[0] - 10 && blast.far[0].box[3] >= at[0] + 10)
     assert.equal(blast.impact.kind, 0x2e0f)
     assert.equal(blast.impact.smoke.length, 64)
     assert.equal(blast.impact.smoke[1 + 4 + 16], 0)
     assert.equal(blast.impact.floor.length, 4096)
     assert.ok(blast.impact.floor.every(Number.isFinite))
     assert.equal(blast.impact.leaves, 0)
-    assert.equal(blast.floors.length, 1)
-    assert.equal(blast.floors[0].heights.length, 4096)
+    assert.equal(floors.length, 1, 'only the floor the blast reached is sampled')
+    assert.equal(floors[0].heights.length, 4096)
     assert.equal(world.paged.stats.writes, 3)
   } finally { world.destroy() }
 })
@@ -998,6 +1018,75 @@ test('directional mips invalidate with their budgeted replacement, or immediatel
   dispatch(1)
   assert.deepEqual(built, [3])
   assert.deepEqual(invalidated, [])
+})
+
+test('a frame writes the directional mips of one cascade, and each cascade has its turn (#2590)', () => {
+  // A cascade's write waits for the one under it, and takes as long for one sector as for four: five of them were 4.6 ms of a frame.
+  globalThis.GPUShaderStage = { COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 }
+  const device = {
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createShaderModule: () => ({}),
+    createComputePipeline: () => ({}), createBindGroup: () => ({}), createBuffer: d => d, queue: { writeBuffer() {} },
+  }
+  const mips = new GpuCascadeMips(device, 0, 1024), pool = {}
+  const level = () => ({ holds: () => true, slot: x => x % 64, state: new Uint8Array(64).fill(READY), top: new Uint32Array(64).fill(128), provisional: new Uint8Array(64) })
+  const levels = [level(), level(), level(), level(), level(), level()]
+  const writes = []
+  const frame = () => {
+    let made = []
+    mips.dispatch(levels, pool, 16, {
+      clearBuffer() {},
+      beginComputePass: ({ label }) => { const at = label.match(/write-L(\d)/); if (at) made.push(+at[1]); return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} } },
+    })
+    writes.push(made)
+    return made
+  }
+  for (let lv = 1; lv <= 5; lv++) for (let x = 0; x < 4; x++) mips.markSector(lv, x, 0, 0, 128)
+  for (let i = 0; i < 5; i++) frame()
+  assert.deepEqual(writes.slice(0, 5), [[1], [2], [3], [4], [5]])
+  while (mips.stats.pending) frame()
+  // The finest always has more to do, as on a drive into new streets: the coarsest still comes round.
+  mips.markSector(5, 9, 0, 0, 128)
+  writes.length = 0
+  for (let i = 0; i < 6; i++) { mips.markSector(1, 10 + i, 0, 0, 128); frame() }
+  assert.ok(writes.every((w) => w.length <= 1), JSON.stringify(writes))
+  assert.ok(writes.some((w) => w[0] === 5), `L5 had no turn in ${JSON.stringify(writes)}`)
+})
+
+test('directional mips made over a finer sector that still waits are made again after it, wherever the turn stands (#2590)', () => {
+  // Every sector's filter is the number of edits it knows of: its own finest sector's, or what the one under it held when it was written.
+  globalThis.GPUShaderStage = { COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 }
+  const jobs = []
+  const device = {
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createShaderModule: () => ({}),
+    createComputePipeline: () => ({}), createBindGroup: () => ({}), createBuffer: d => d,
+    queue: { writeBuffer(buffer, offset, data, start, count) { if (buffer.label === 'paged-cascade-mips-jobs') for (let i = 0; i < count; i += 16) jobs.push(data[i + 1]) } },
+  }
+  const mips = new GpuCascadeMips(device, 0, 1024), pool = {}
+  const level = () => ({ holds: () => true, slot: x => x % 64, state: new Uint8Array(64).fill(READY), top: new Uint32Array(64).fill(128), provisional: new Uint8Array(64) })
+  const levels = [level(), level(), level(), level(), level(), level()]
+  const knows = [0, 0, 0, 0, 0, 0]
+  const frame = () => {
+    let made = 0
+    mips.dispatch(levels, pool, 16, {
+      clearBuffer() {},
+      beginComputePass: ({ label }) => { const at = label.match(/write-L(\d)/); if (at) { made = +at[1]; knows[made] = made === 1 ? knows[0] : knows[made - 1] } return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} } },
+    })
+    return made
+  }
+  for (let turn = 0; turn < 5; turn++) {
+    // The queue stands at another cascade each time; then one edit marks a sector and all that hold it.
+    for (let lv = 1; lv <= 5; lv++) mips.markSector(lv, 40, 0, 0, 128)
+    for (let i = 0; i <= turn; i++) frame()
+    while (mips.stats.pending) frame()
+    mips.markSector(turn + 1, 40, 0, 0, 128); frame()
+    knows[0]++
+    mips.markAncestors(levels, 0, 0, 0, 0)
+    let n = 0
+    while (mips.stats.pending) { frame(); assert.ok(++n <= 25, 'the queue empties') }
+    assert.deepEqual(knows, Array(6).fill(knows[0]), `the queue at L${(turn + 1) % 5 + 1}: every cascade knows the edit`)
+  }
 })
 
 test('TS i32 brick-relative blast rule matches Rust authority bit-for-bit across mixed materials and coordinates', () => {

@@ -5,9 +5,17 @@ import { lightsNow } from './globals.ts'
 import { GLOBALS_LIGHT_SUN_F32 } from './config.ts'
 import { rebuildShadeBind1, ensureRestirPacked, restirPackedLayers } from './resources.ts'
 import { paceRan, PACE_GPU_GI, PACE_GPU_RESTIR } from '../pace-probe.ts'
+import { GI_BOUNCE_FEEDBACK, GI_SKY_GAIN, GI_SUN_GAIN } from '../gi/sample.ts'
 import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
 
-type HalfGbuffer = Record<'normal' | 'depth' | 'velocity' | 'material' | 'albedo', RgTextureHandle>
+export type HalfGbuffer = Record<'normal' | 'depth' | 'velocity' | 'material' | 'albedo', RgTextureHandle>
+
+/**
+ * Whether a frame traces the bounce light's volumes as an earlier one left them (engine/page/turns.ts). Not that it is timed:
+ * the clock takes a frame that makes them (`Marcher.giCarried`), else every timed frame made them, turn or not.
+ */
+export const carriesLight = (extra: Pick<MarcherDrawExtra, 'giCarry' | 'giForceFull' | 'giReset' | 'giTiming'> | undefined, lit: boolean): boolean =>
+  Boolean(extra?.giCarry) && !extra?.giForceFull && !extra?.giReset && lit
 
 /**
  * The march's half-resolution lighting passes, added to the frame's render graph by `drawMarch` (#1603): the voxel
@@ -41,11 +49,11 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
       const lb = GLOBALS_LIGHT_SUN_F32
       const hDay = st.day
       const golden = st.low * hDay * (1 - Math.max(st.rain, st.cloud))
-      const sunScale = 7.2 + 4.8 * hDay
+      const sunScale = GI_SUN_GAIN.base + GI_SUN_GAIN.day * hDay
       st.giSunIrrBuf[0] = st.f[lb] * sunScale
       st.giSunIrrBuf[1] = st.f[lb + 1] * sunScale
       st.giSunIrrBuf[2] = st.f[lb + 2] * sunScale
-      const skyZenDay = 1.08 + 0.92 * hDay
+      const skyZenDay = GI_SKY_GAIN.base + GI_SKY_GAIN.day * hDay
       st.giSkyZenithBuf[0] = st.f[lb + 4] * (1 + 0.08 * golden) * skyZenDay
       st.giSkyZenithBuf[1] = st.f[lb + 5] * (1 + 0.03 * golden) * skyZenDay
       st.giSkyZenithBuf[2] = st.f[lb + 6] * (1 - 0.04 * golden) * skyZenDay
@@ -108,33 +116,37 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
       const giForceFull = Boolean(extra?.giForceFull || extra?.giReset)
       const giStride = giForceFull ? 1 : (extra?.giAmortizeStride ?? 8)
       const activeSkyline = extra?.giSkylineRadiance !== undefined ? extra.giSkylineRadiance : st.skylineFeed
-      const sources = st.voxelizer!.voxelize(enc, {
-        cameraPosCells: view.eye,
-        anchor,
-        dark: lightsNow(st),
-        day: st.day,
-        flames: extra?.giFlames,
-        emitters: extra?.giEmitters,
-        skylineRadiance: activeSkyline ?? undefined,
-        amortizeStride: giStride,
-        forceFull: giForceFull,
-        beginTimestamp: extra?.giTiming?.cascadeBegin,
-      })
-      st.extGi!.inject(
-        enc,
-        {
+      const carried = carriesLight(extra, st.extGi.lit)
+      st.lastGiCarried = carried
+      if (!carried) {
+        const sources = st.voxelizer!.voxelize(enc, {
           cameraPosCells: view.eye,
-          cascadeSources: sources,
-          sunDir: st.sunMaps.s,
-          sunIrradiance: st.giSunIrrBuf,
-          sky: st.giSkyObj,
-          bounceFeedback: 0.85,
+          anchor,
+          dark: lightsNow(st),
+          day: st.day,
+          flames: extra?.giFlames,
+          emitters: extra?.giEmitters,
+          skylineRadiance: activeSkyline ?? undefined,
           amortizeStride: giStride,
-          gatherRays: giForceFull ? 8 : 6,
-          reset: Boolean(extra?.giReset),
-        },
-        extra?.giTiming?.cascadeEnd ? { all: extra.giTiming.cascadeEnd } : undefined,
-      )
+          forceFull: giForceFull,
+          beginTimestamp: extra?.giTiming?.cascadeBegin,
+        })
+        st.extGi!.inject(
+          enc,
+          {
+            cameraPosCells: view.eye,
+            cascadeSources: sources,
+            sunDir: st.sunMaps.s,
+            sunIrradiance: st.giSunIrrBuf,
+            sky: st.giSkyObj,
+            bounceFeedback: GI_BOUNCE_FEEDBACK,
+            amortizeStride: giStride,
+            gatherRays: giForceFull ? 8 : 6,
+            reset: Boolean(extra?.giReset),
+          },
+          extra?.giTiming?.cascadeEnd ? { all: extra.giTiming.cascadeEnd } : undefined,
+        )
+      }
       const giOut = st.extGi!.traceAndDenoise(
         enc,
         {

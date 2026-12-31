@@ -1,6 +1,6 @@
 # Find ripples in a painted panel
 
-Run `node engine/factory/sculpt/inspect.mjs checks.json` on this plan. Pick the
+Run `node engine/factory/sculpt/inspect.ts checks.json` on this plan. Pick the
 evaluated paint meshes in metres. Use the editable source for connectivity.
 GLB import welds matching positions as for the geometry check.
 

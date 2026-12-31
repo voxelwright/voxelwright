@@ -1,5 +1,6 @@
 // Effects driven by contact and by where the listener is in the realm.
 import { cueOf, tagCues } from './ai.ts'
+import { IMPACT_PATCHES } from './combat.ts'
 import { HIT, MATERIALS, WORLD } from './kinds.ts'
 import { BUS, type Play, type Sound } from './sound.ts'
 import type { Patch } from './patch.ts'
@@ -8,7 +9,9 @@ import type { Scene } from './world.ts'
 /** Contact position in cells and body speed in cells per second. */
 export type FootSound =
   | { kind: 'step'; at: readonly [number, number, number]; speed: number }
-  | { kind: 'land'; at: readonly [number, number, number]; speed: number }
+  | { kind: 'land'; at: readonly [number, number, number]; speed: number; /** It goes on in a roll. */ rolls?: boolean }
+  /** Of a move over things (move-sounds.ts): a palm on an edge, a shoe that pushes off or treads on a wall, one scrape of a slide, cloth on the ground, a breath. */
+  | { kind: 'grab' | 'scuff' | 'slide' | 'cloth' | 'effort'; at: readonly [number, number, number]; speed: number }
 
 const extra = {
   stepGrass: { ...HIT.grass },
@@ -19,6 +22,17 @@ const extra = {
   stepLeaves: { ...HIT.leaves },
   stepMud: { ...WORLD.stepSoft, pitch: 55 },
   stepWater: { ...HIT.water },
+  run: { ...WORLD.step },
+  runSoft: { ...WORLD.stepSoft },
+  runLoose: { ...WORLD.stepLoose },
+  runGrass: { ...HIT.grass },
+  runWood: { ...WORLD.step, pitch: 155 },
+  runMetal: { ...WORLD.step, pitch: 260 },
+  grab: { ...WORLD.stepSoft, pitch: 120 },
+  scuff: { ...WORLD.stepLoose, pitch: 90 },
+  slide: { ...WORLD.stepLoose, pitch: 60 },
+  cloth: { ...WORLD.stepSoft, pitch: 80 },
+  effort: { ...WORLD.bodyBump },
   land: { ...WORLD.bodyBump },
   landSoft: { ...HIT.earth },
   landGrass: { ...HIT.grass },
@@ -36,9 +50,15 @@ const extra = {
   passTruck: { ...WORLD.stepLoose, pitch: 48, air: { from: 700, to: 110, for: 0.75, gain: 0.75 } },
   dogBark: { ...WORLD.bodyBump, pitch: 240 },
   thunder: { ...WORLD.boom, pitch: 37 },
+  alarm: { ...WORLD.bodyBump, pitch: 700 },
+  phoneRing: { ...WORLD.bodyBump, pitch: 1400 },
+  jetLight: { ...WORLD.boom, pitch: 60 },
+  jetOff: { ...WORLD.stepLoose, pitch: 90 },
 } satisfies Record<string, import('./patch.ts').Patch>
 tagCues(extra, (key) => 'world_' + key.replace(/[A-Z]/g, (ch) => '_' + ch.toLowerCase()))
 export const ENVIRONMENT_SFX = extra
+/** How long one round of the alarm lasts (seconds): the next begins as it ends. */
+export const ALARM_ROUND_S = 2.4
 
 export type PassVehicleKind = 'car' | 'truck' | 'tram' | 'train'
 
@@ -48,6 +68,10 @@ const LOOSE = [WORLD.stepLoose, extra.landSoft] as const
 const WATER = [extra.stepWater, extra.landWater] as const
 
 /** Pick a surface from the contact column. World kinds store the base material in the low four bits. */
+/** From this many cells a second a foot comes down as a run's does, ball first and harder: another recording, where there is one. */
+const RUNS_FROM = 26
+const RUNNING = new Map<Patch, Patch>([[WORLD.step, extra.run], [WORLD.stepSoft, extra.runSoft], [WORLD.stepLoose, extra.runLoose], [extra.stepGrass, extra.runGrass], [extra.stepWood, extra.runWood], [extra.stepMetal, extra.runMetal]])
+
 function surface(scene: Scene, { at, kind }: FootSound) {
   const x = Math.floor(at[0]), y = Math.floor(at[1] + 0.4), z = Math.floor(at[2])
   const here = scene.kind(x, y, z)
@@ -81,7 +105,7 @@ function surface(scene: Scene, { at, kind }: FootSound) {
 const unit = (n: number) => Math.min(1, Math.max(0, n))
 const directions = [[1, 0], [0, 1], [-1, 0], [0, -1], [0.707, 0.707], [-0.707, 0.707], [-0.707, -0.707], [0.707, -0.707]] as const
 /** Metres per second. Faster listener motion is treated as a relocation. */
-const TELEPORT_SPEED = 80
+const TELEPORT_SPEED = 110
 const GRUNT_SPEED_CELLS_PER_SECOND = 85
 const LANDING_GAIN_SPEED_CELLS_PER_SECOND = 170
 const THUNDER_OFFSET_CELLS = 1100
@@ -133,15 +157,35 @@ export function environmentSound(voice: Sound, scene: Scene) {
     },
     feet(event: FootSound) {
       if (scene.riding?.() || scene.under()) return
-      const [step, land] = surface(scene, event)
+      // (Off the body's own middle: heard close, not placed in the world.)
+      if (event.kind === 'grab') return void play(extra.grab, { force: Math.min(0.8, 0.5 + event.speed / 160), size: 0.92 + Math.random() * 0.16 })
+      if (event.kind === 'scuff') return void play(extra.scuff, { force: 0.5 + 0.15 * Math.random(), size: 0.9 + Math.random() * 0.2 })
+      if (event.kind === 'slide') return void play(extra.slide, { force: Math.min(0.75, 0.25 + event.speed / 130), size: 1 + Math.random() * 0.25 })
+      if (event.kind === 'cloth') return void play(extra.cloth, { force: 0.6, size: 0.95 + Math.random() * 0.1 })
+      if (event.kind === 'effort') return void (scene.voice?.() === 'man' && play(extra.effort, { force: 0.45, size: 0.97 + Math.random() * 0.06 }))
+      const [walk, land] = surface(scene, event)
       if (event.kind === 'step') {
         side = -side
-        play(step, { force: Math.min(0.83, 0.35 + event.speed / 140), pan: side * 0.1, size: 0.94 + Math.random() * 0.12 })
+        // (Their own steps lie over the street and well under a gun: a run's were 13 dB over the one and 2 under the other, #2590.)
+        const step = event.speed >= RUNS_FROM ? RUNNING.get(walk) ?? walk : walk
+        const how: Play = { force: Math.min(0.42, 0.27 + event.speed / 480), pan: side * 0.1, size: 0.94 + Math.random() * 0.12 }
+        // (One not loaded yet is asked for by being played.)
+        if (!play(step, how) && step !== walk) play(walk, how)
       } else {
-        play(land, { force: Math.min(0.95, 0.35 + event.speed / LANDING_GAIN_SPEED_CELLS_PER_SECOND) })
+        play(land, { force: Math.min(0.62, 0.27 + event.speed / LANDING_GAIN_SPEED_CELLS_PER_SECOND) })
         const cue = cueOf(extra.landingVoice)
         if (event.speed > GRUNT_SPEED_CELLS_PER_SECOND && cue && voice.ai?.hasSample(cue)) play(extra.landingVoice, { force: 0.65 })
       }
+    },
+    /** The driven car goes into the Bay at `at` (cells), `strength` 0 to 1 (#2362). `frame` tells only a person's own dive. */
+    carSplash(at: readonly [number, number, number], strength: number) {
+      const how: Play = { at, force: 0.45 + 0.5 * unit(strength), size: 1.2 + 0.8 * unit(strength), reach: 30, travels: false }
+      if (!play(extra.splash, how)) play(IMPACT_PATCHES.water, how)
+    },
+    /** The jetpack is lit, its boost comes in, or it goes out (#2451). Its steady sound is `voice.ai.jet`. */
+    jet(event: 'lit' | 'boost' | 'out') {
+      if (event === 'out') play(extra.jetOff, { force: 0.6 })
+      else play(extra.jetLight, { force: event === 'lit' ? 0.75 : 0.62, size: event === 'lit' ? 1 : 0.8 })
     },
     /** Vehicle position in cells, speed in kilometres per hour, and vehicle class. */
     pass(at: readonly [number, number, number], kmh: number, kind: PassVehicleKind = 'car') {
@@ -158,6 +202,12 @@ export function environmentSound(voice: Sound, scene: Scene) {
       nextBark = clock + 4
       play(extra.dogBark, { at, force: 0.46 + 0.2 * Math.random(), reach: 14, travels: false, bus: BUS.ambient })
     },
+    /** One round (`ALARM_ROUND_S`) of a building's alarm, at its place in cells. */
+    alarm(at: readonly [number, number, number]) {
+      play(extra.alarm, { at, force: 0.8, reach: 24, travels: false, bus: BUS.ambient })
+    },
+    /** The player's phone rings, once through. Says whether it is heard: its clip may not be in yet. */
+    ring: () => play(extra.phoneRing, { force: 0.7, bus: BUS.head }),
     laugh(at: readonly [number, number, number]) {
       const cue = cueOf(extra.npcLaugh)
       if (!cue || !voice.ai?.hasSample(cue) || clock < nextLaugh) return
@@ -229,10 +279,11 @@ export function environmentSound(voice: Sound, scene: Scene) {
         const d = Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2])
         boat = Math.max(boat, unit(1 - d / PIER_RADIUS_CELLS))
       }
-      const busy = scene.crowd ? unit((scene.crowd(eye) - 2) / 14) * outdoors * (1 - rain * 0.75) : 0
-      // Playground chatter only carries in inhabited city parks/neighborhoods, never empty forested hills.
+      // Crowd chatter only carries when a real group is nearby (never on sparse/empty streets), and hushes at night.
       const crowdCount = scene.crowd ? scene.crowd(eye) : 0
-      const inhabited = unit((built * 1.4 + Math.min(1, crowdCount / 4) - 0.15) / 0.45)
+      const busy = unit((crowdCount - 6) / 14) * outdoors * (1 - rain * 0.75) * (1 - night * 0.65)
+      // Playground chatter only carries in populated daytime parks, never empty streets or forested hills.
+      const inhabited = unit((crowdCount - 2) / 5) * unit((built * 1.4 + Math.min(1, crowdCount / 4) - 0.15) / 0.45)
       const playChatter = unit((grown - 0.15) / 0.85) * inhabited * (1 - night) * (1 - rain * 0.85)
       levels.amb_city = built * (1 - night)
       levels.amb_city_night = built * night

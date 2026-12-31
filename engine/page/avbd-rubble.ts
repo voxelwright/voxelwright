@@ -23,8 +23,9 @@
 //
 // The render pipeline reads directly from `bodies` storage buffer with zero-copy instancing,
 // depth-tested against `to.depth`, lit via Voxelwright's `LIGHT`/`SUNLIT` plus hot ember tint.
-import type { Floor, FloorImage } from './paged-effects.ts'
+import { rubbleFloorOf, type Floor, type FloorImage } from './paged-effects.ts'
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
+import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { GLOBALS, GLOBALS_BYTES, LIGHT, SUNLIT, type Marcher, type View } from './march.ts'
 import { warmupBuffer, warmupGroup, warmupPass, warmupTexture, type WarmDraw, createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
@@ -38,6 +39,9 @@ const TILE_STEP = 4
 /** Seconds a box lies before it sinks into the ground, and before it is gone (asleep or not). */
 const SINK_AT = 38
 const LIFE = 50
+/** How far to each side of their middle somebody on foot reaches, and how tall they stand, cells. */
+export const PERSON_WIDE = 2.5
+export const PERSON_TALL = 17
 /** Stride in f32s per AvbdBody struct (10 x vec4f = 40 floats = 160 bytes). */
 export const AVBD_BODY_FLOATS = 40
 export const AVBD_BODY_BYTES = AVBD_BODY_FLOATS * 4
@@ -87,6 +91,8 @@ struct StepParams {
   bodyCount: u32,
   betaGround: f32,
   betaBox: f32,
+  // Whoever stands among it: xyz = their feet (cells), w = 1 when there is somebody.
+  person: vec4f,
   // Per slab: xy = its floor tile's corner (x, z cells), z = samples a cell.
   tiles: array<vec4f, ${SLABS}>,
 }
@@ -126,6 +132,11 @@ const SLEEP_AT = 0.35;
 const SINK_AT = ${SINK_AT.toFixed(1)};
 const LIFE = ${LIFE.toFixed(1)};
 const SINK = 1.0;
+// The box the core gives somebody on foot, as a capsule (cells), and the furthest one step moves a box off them.
+const PERSON_WIDE = ${PERSON_WIDE.toFixed(1)};
+const PERSON_TALL = ${PERSON_TALL.toFixed(1)};
+const PERSON_PUSH = 3.0;
+const PERSON_SHOVE = 40.0;
 
 fn texelFloor(layer: i32, p: vec2i) -> f32 {
   let c = clamp(p, vec2i(0), vec2i(TILE_LAST));
@@ -347,6 +358,8 @@ fn predictPass(@builtin(global_invocation_id) gid: vec3u) {
   body.prevPos = vec4f(body.pos.xyz, body.prevPos.w);
   body.prevQuat = q0;
 
+  // One that lies where somebody walks is woken, to be pushed out of their way.
+  if (body.spin.w > SLEEP_AT && age < SINK_AT && dot(personPush(id, body.pos.xyz, quatMat(q0), body.halfExt.xyz), vec3f(1.0)) != 0.0) { body.spin.w = 0.0; }
   let sleeping = body.spin.w > SLEEP_AT;
   var inertP = body.pos.xyz;
   var inertQ = q0;
@@ -859,6 +872,31 @@ fn avbdSolvePass(@builtin(global_invocation_id) gid: vec3u) {
   bodiesOut[id] = body;
 }
 
+// How far a box has to move to be off the person who stands there: out of an upright capsule, and always some way to
+// the side, so that what lands on a head slides off it and does not lie there.
+fn personPush(id: u32, pos: vec3f, R: mat3x3f, h: vec3f) -> vec3f {
+  if (sp.person.w < 0.5) { return vec3f(0.0); }
+  let foot = sp.person.xyz + vec3f(0.0, PERSON_WIDE, 0.0);
+  let tall = PERSON_TALL - 2.0 * PERSON_WIDE;
+  if (length(pos - foot - vec3f(0.0, clamp(pos.y - foot.y, 0.0, tall), 0.0)) > PERSON_WIDE + length(h)) { return vec3f(0.0); }
+  var on = foot + vec3f(0.0, clamp(pos.y - foot.y, 0.0, tall), 0.0);
+  let near = clampIntoBox(on, pos, R, h);
+  on.y = foot.y + clamp(near.y - foot.y, 0.0, tall);
+  let off = clampIntoBox(on, pos, R, h) - on;
+  let far = length(off);
+  if (far >= PERSON_WIDE) { return vec3f(0.0); }
+  // Out along the ground from the middle of the body; one that came down on that very spot, by its number.
+  var side = pos.xz - on.xz;
+  let long = length(side);
+  let turn = f32(id) * 2.399963;
+  side = select(vec2f(cos(turn), sin(turn)), side / max(long, 1e-4), long > 0.3);
+  var way = vec3f(side.x, 0.0, side.y);
+  var deep = PERSON_WIDE - far;
+  if (far > 1e-3) { way = normalize(vec3f(off.x / far + way.x * 0.7, max(off.y / far, 0.0), off.z / far + way.z * 0.7)); }
+  else { deep = PERSON_WIDE + dot(abs(transpose(R) * way), h) - long; }
+  return way * min(deep, PERSON_PUSH);
+}
+
 // ── Pass E: Finalize Velocities, Ground Clamp & Sleep Stabilization ────────
 @compute @workgroup_size(64)
 fn finalizePass(@builtin(global_invocation_id) gid: vec3u) {
@@ -877,6 +915,9 @@ fn finalizePass(@builtin(global_invocation_id) gid: vec3u) {
   var wallHit = false;
   var wallN = vec2f(0.0);
   let hf = body.halfExt.xyz;
+  // Off the person first: a wall and the ground have the last word.
+  let aside = personPush(id, body.pos.xyz, R, hf);
+  body.pos += vec4f(aside, 0.0);
   for (var ci = 0u; ci < 8u; ci++) {
     let local = vec3f(select(-hf.x, hf.x, (ci & 1u) != 0u), select(-hf.y, hf.y, (ci & 2u) != 0u), select(-hf.z, hf.z, (ci & 4u) != 0u));
     let c = body.pos.xyz + R * local;
@@ -911,6 +952,10 @@ fn finalizePass(@builtin(global_invocation_id) gid: vec3u) {
   if (speed > most) {
     vel *= most / speed;
   }
+  // Pushed off a person it slides away at no more than a shove, or at the speed it came with.
+  let flat = length(vel.xz);
+  let shove = max(length(vPred.xz), PERSON_SHOVE);
+  if (dot(aside, aside) > 0.0 && flat > shove) { vel = vec3f(vel.x * shove / flat, vel.y, vel.z * shove / flat); }
   var spin = deltaTheta(body.prevQuat, body.quat) * sp.invDt;
 
   if (wallHit) {
@@ -994,11 +1039,14 @@ struct DrawU {
 }
 @group(0) @binding(0) var<uniform> u: DrawU;
 @group(0) @binding(1) var<storage, read> bodies: array<AvbdBody>;
+${LOCAL_LIGHTS_STRUCT}
+@group(0) @binding(2) var<uniform> localLights: LocalLights;
 ${GLOBALS}
 @group(1) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(1) var sunMap: texture_2d_array<f32>;
 ${SUNLIT}
 ${LIGHT}
+${localLightsEval()}
 
 const NEAR_Z = ${NEAR.toFixed(1)};
 const FAR_Z = ${FAR.toFixed(1)};
@@ -1061,7 +1109,11 @@ fn rubbleHash(c: vec3i) -> f32 {
   }
 
   let R = quatMat(body.quat);
-  let worldPos = body.pos.xyz + R * (localPos * body.halfExt.xyz);
+  // Each corner is knocked in by its own share, so what flies is a broken piece and not a box. What collides stays the box.
+  let corner = vec3i(localPos) + vec3i(i32(inst % 1024u) * 7);
+  let knocked = vec3f(rubbleHash(corner), rubbleHash(corner + vec3i(101, 0, 0)), rubbleHash(corner + vec3i(0, 211, 0)));
+  let chipped = localPos * (vec3f(1.0) - 0.46 * knocked);
+  let worldPos = body.pos.xyz + R * (chipped * body.halfExt.xyz);
   let anchor = vec3f(u.anchorX, u.anchorY, u.anchorZ);
   let worldRel = worldPos - anchor;
   let seen = worldRel - u.eye;
@@ -1103,7 +1155,10 @@ fn shadeRubble(in: RubbleOut) -> vec4f {
     rubbleHash(sub + vec3i(0, 17, 0) + seedOff) - 0.5,
     rubbleHash(sub + vec3i(0, 0, 23) + seedOff) - 0.5
   ) * 0.22;
-  let n = normalize(normalize(in.norm) + facet * (0.45 + 0.55 * (1.0 - mortarMask)));
+  // (the face as it is drawn, turned to the eye: its corners are knocked in, so the box's own normal is not it)
+  let drawn = cross(dpdx(in.worldRel), dpdy(in.worldRel));
+  let face = select(normalize(in.norm), normalize(drawn) * select(1.0, -1.0, dot(drawn, rd) > 0.0), dot(drawn, drawn) > 1e-12);
+  let n = normalize(face + facet * (0.45 + 0.55 * (1.0 - mortarMask)));
 
   let e = vec3f(1.0) - abs(in.localUvw);
   let edgeDist = max(min(e.x, e.y), min(max(e.x, e.y), e.z));
@@ -1125,12 +1180,20 @@ fn shadeRubble(in: RubbleOut) -> vec4f {
     let skyCol = mix(vec3f(0.10, 0.10, 0.11), vec3f(0.24, 0.30, 0.42), above) * mix(0.08, 1.0, u.day);
     col = albedo * (sunCol * direct * 1.45 + skyCol);
   }
+  // The street's lamps light a chunk as they light a shard (debris-shards-wgsl.ts), by the same share: without them it was a
+  // dark block on a lit pavement (#2590).
+  col += evalLocalLights(in.worldRel + u.eye, n, rd, albedo, 0.88, 0.0, 0.0) * 0.4;
 
-  // Optional hot ember glow concentrated along edges of freshly blasted chunks.
+  // Heat holds in patches of the chunk, which shrink as it cools. (A line of light along every edge drew each chunk as a
+  // box of bright wire, #2590.)
   if (in.ember > 0.005) {
-    let edgeGlow = 1.0 - smoothstep(0.0, 0.26, edgeDist);
-    let emberCol = mix(vec3f(2.4, 0.42, 0.03), vec3f(4.2, 1.7, 0.25), edgeGlow);
-    col += emberCol * (in.ember * (0.28 + 0.72 * edgeGlow));
+    let p = (in.localUvw * 0.5 + 0.5) * 3.3 + vec3f(seedOff);
+    let c = vec3i(floor(p));
+    let f = smoothstep(vec3f(0.0), vec3f(1.0), fract(p));
+    let low = mix(mix(rubbleHash(c), rubbleHash(c + vec3i(1, 0, 0)), f.x), mix(rubbleHash(c + vec3i(0, 1, 0)), rubbleHash(c + vec3i(1, 1, 0)), f.x), f.y);
+    let high = mix(mix(rubbleHash(c + vec3i(0, 0, 1)), rubbleHash(c + vec3i(1, 0, 1)), f.x), mix(rubbleHash(c + vec3i(0, 1, 1)), rubbleHash(c + vec3i(1, 1, 1)), f.x), f.y);
+    let hot = smoothstep(1.02 - in.ember * 0.5, 1.3 - in.ember * 0.5, mix(low, high, f.z) + (grain - 0.94) * 1.6);
+    col += mix(vec3f(0.9, 0.12, 0.01), vec3f(3.0, 0.95, 0.12), hot) * (hot * min(1.0, in.ember * 2.0));
   }
   return vec4f(max(col, vec3f(0.0)), 1.0);
 }
@@ -1176,6 +1239,8 @@ function buildUnitCube(): Float32Array<ArrayBuffer> {
 export interface RubbleBurstOptions {
   /** Confirmed floor from the paged world worker. */
   floor?: Float32Array
+  /** True when the paged worker will deliver the 64×64 floor tile asynchronously via `applyFloor` (#2855). */
+  deferFloor?: boolean
   /** Initial ember glow intensity in `[0, 1]` (default 0.35). */
   emberHeat?: number
   /** Outward launch speed multiplier (default 1). */
@@ -1222,6 +1287,9 @@ export interface AvbdRubble {
   /** Steps GPU compute AVBD solver (`dt` seconds of the world's time) with ZERO CPU readback. Time stopped (`dt` 0)
    *  stops it; slowed, it steps once 1/240 s is owed. */
   step(encoder: GPUCommandEncoder, dt: number): void
+  /** Where somebody on foot stands (their feet, cells), or nobody: from the next step on boxes are pushed off them. The
+   *  rubble is in no other solver, so their own body in the core never meets it (#2590). */
+  stand(feet: readonly number[] | null): void
   /** Records zero-copy instanced rubble boxes into an active `(to.color, to.depth)` render pass. */
   draw(pass: GPURenderPassEncoder, view: View, sunBindGroup?: GPUBindGroup, aspect?: number, writeVelocity?: boolean): void
   /** Convenience helper: opens a load/store render pass on `(to.color, to.depth)` (plus optional `velocity`) and draws rubble. */
@@ -1298,7 +1366,7 @@ export async function prepareAvbdWarmDraw(device: GPUDevice, format: GPUTextureF
   const p = await avbdPipelinesFor(device, format)
   return ctx => {
     const storage = (size: number) => ({ buffer: warmupBuffer(ctx, size, GPUBufferUsage.STORAGE) })
-    const zero = { buffer: warmupBuffer(ctx, Math.max(GLOBALS_BYTES, 32 + SLABS * 16), GPUBufferUsage.UNIFORM) }
+    const zero = { buffer: warmupBuffer(ctx, Math.max(GLOBALS_BYTES, 32 + SLABS * 16, LIGHTS_BYTES), GPUBufferUsage.UNIFORM) }
     const body = storage(AVBD_BODY_BYTES)
     const map = warmupTexture(ctx, { size: [1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
       .createView({ dimension: '2d-array' })
@@ -1312,7 +1380,7 @@ export async function prepareAvbdWarmDraw(device: GPUDevice, format: GPUTextureF
     }
     compute.end()
     const cube = warmupBuffer(ctx, 3 * 24, GPUBufferUsage.VERTEX)
-    const draw = warmupGroup(ctx, p.rendLayout0, zero, body)
+    const draw = warmupGroup(ctx, p.rendLayout0, zero, body, zero)
     const sun = warmupGroup(ctx, p.sunLayout, zero, map)
     for (const pipe of [p.renderPipe, p.renderVelPipe]) {
       const pass = warmupPass(ctx, pipe, pipe === p.renderPipe ? [ctx.colorView] : [ctx.colorView, ctx.velocityView])
@@ -1355,6 +1423,7 @@ async function buildAvbdPipelines(device: GPUDevice, format: GPUTextureFormat): 
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
     ],
   })
   const sunLayout = device.createBindGroupLayout({
@@ -1434,7 +1503,7 @@ export async function createAvbdRubble(
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
   })
 
-  const STEP_BYTES = 32 + SLABS * 16
+  const STEP_BYTES = 48 + SLABS * 16
   const stepUniformBuf = device.createBuffer({ label: 'avbd-step-u', size: STEP_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const stepBufAb = new ArrayBuffer(STEP_BYTES)
   const stepF32 = new Float32Array(stepBufAb)
@@ -1486,11 +1555,14 @@ export async function createAvbdRubble(
 
   const drawUniformBuf = device.createBuffer({ label: 'avbd-draw-u', size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const drawF32 = new Float32Array(new ArrayBuffer(96))
+  // (no lamps without a march: a zeroed buffer counts none)
+  const noLights = march ? null : device.createBuffer({ label: 'avbd-no-lights', size: LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
   const drawBind = device.createBindGroup({
     layout: rendLayout0,
     entries: [
       { binding: 0, resource: { buffer: drawUniformBuf } },
       { binding: 1, resource: { buffer: bodiesA } },
+      { binding: 2, resource: { buffer: march?.localLights.buffer ?? noLights! } },
     ],
   })
 
@@ -1551,10 +1623,12 @@ export async function createAvbdRubble(
   }
   const fillTile = ground && typeof ground === 'object' ? ground.fillTile : null
   const sampleGround = typeof ground === 'function' ? ground : null
-  const fillSlabTile = (slab: number, prepared?: Float32Array) => {
+  const fillSlabTile = (slab: number, prepared?: Float32Array, deferFloor = false) => {
     const x0 = slabX0[slab], z0 = slabZ0[slab], from = slabFrom[slab], groundY = slabGround[slab]
     if (prepared) {
       tileHeights.set(prepared)
+    } else if (deferFloor) {
+      tileHeights.fill(groundY)
     } else if (fillTile) {
       fillTile(x0, z0, TILE_STEP, TILE_N, from, tileHeights)
     } else if (sampleGround) {
@@ -1572,7 +1646,7 @@ export async function createAvbdRubble(
       else if (h < minFloor) minFloor = h
     }
     device.queue.writeTexture({ texture: floors, origin: [0, 0, slab] }, tileHeights, { bytesPerRow: TILE_N * 4, rowsPerImage: TILE_N }, [TILE_N, TILE_N, 1])
-    stepF32.set([x0, z0, 1 / TILE_STEP, minFloor - 200], 8 + slab * 4)
+    stepF32.set([x0, z0, 1 / TILE_STEP, minFloor - 200], 12 + slab * 4)
   }
   let stepCount = 0
   let burstSeq = 1
@@ -1670,16 +1744,15 @@ export async function createAvbdRubble(
       }
       if (slab < 0) slab = oldest
       slabBorn[slab] = clock
-      // Its floor: the ground under each sample, 25.6 m across round it, looked for from just above the blast, so
-      // that the crater it made (as deep as its radius, under it) is in reach of the look down.
-      const x0 = Math.round(center[0]) - (TILE_N / 2) * TILE_STEP, z0 = Math.round(center[2]) - (TILE_N / 2) * TILE_STEP
-      const from = Math.round(center[1]) + 8
+      // Its floor: 25.6 m tile around the blast (grid-snapped when deferred so consecutive
+      // street blasts share cached worker floor tiles in `rubble_floor_cached`, #2855).
+      const { x: x0, z: z0, from } = rubbleFloorOf(center, Boolean(options?.deferFloor))
       slabX0[slab] = x0
       slabZ0[slab] = z0
       slabFrom[slab] = from
       slabGround[slab] = groundY
       slabDirty &= ~(1 << slab)
-      fillSlabTile(slab, options?.floor)
+      fillSlabTile(slab, options?.floor, Boolean(options?.deferFloor))
       const floorAt = (x: number, z: number) => {
         const i = Math.max(0, Math.min(TILE_N - 1, Math.round((x - x0) / TILE_STEP)))
         const j = Math.max(0, Math.min(TILE_N - 1, Math.round((z - z0) / TILE_STEP)))
@@ -1777,6 +1850,10 @@ export async function createAvbdRubble(
       settleHighWater()
       return n
     },
+    stand(feet) {
+      if (feet) stepF32.set([feet[0], feet[1], feet[2], 1], 8)
+      else stepF32[11] = 0
+    },
     step(encoder, dt) {
       if (highWater === 0) return
       if (slabDirty !== 0) {
@@ -1866,6 +1943,7 @@ export async function createAvbdRubble(
       cubeVB.destroy()
       floors.destroy()
       drawUniformBuf.destroy()
+      noLights?.destroy()
       dummyGlobals.destroy(); dummySun.destroy()
     },
   }

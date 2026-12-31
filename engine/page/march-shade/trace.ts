@@ -1,16 +1,15 @@
 // The shade pass WGSL, split from march-shade.ts (#1603). `shadeCode` joins the chunks back into one module.
-import { STYLE_C } from '../style.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { DISPLAY_CUT_WGSL } from './common.ts'
-import { WALL_FINISH_WGSL } from '../wall-surface.ts'
+import { WALL_DETAIL_WGSL } from '../wall-surface.ts'
 import { RAIN_PUDDLE_WGSL } from '../march-trace.ts'
 import { ASPHALT_FINISH } from '../asphalt-look.ts'
 import { GTAO_WGSL } from '../march-shade-wgsl.ts'
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from '../march-trace/common.ts'
 import type { ShadeCodeDeps } from '../march-shade.ts'
 
 /** The shade pass's own short marches: the cells near a hit, sun and sky lines, and refinement in finer cells. */
-export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER: string; refineVia: (marcher: string) => string }, marchedShade: string): string {
+export function shadeTraceWgsl(world: ShaderWorldSpec, deps: ShadeCodeDeps, fine: { FINER: string; refineVia: (marcher: string) => string }, marchedShade: string): string {
   return /* wgsl */ `fn shadeMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   var hit: Hit;
   hit.t = -1.0;
@@ -115,8 +114,9 @@ export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER:
         }
         let down = (roofTop - q0.y) * k.y;
         if (down > t) {
-          n = vec3f(0.0, 1.0, 0.0);
-          t = down + eps;
+          // (Four columns may reach past the box's edge, and the ray be under their roof only there: see \`beamMarch\`.)
+          if (down < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
+          t = min(down, leaveAt) + eps;
           continue;
         }
       }
@@ -286,9 +286,9 @@ fn shadeTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
 
 ${deps.LIGHT}
 ${deps.GLASS}
-${STYLE_C && SHOP_WINDOWS ? DISPLAY_CUT_WGSL : ''}
+${SHOP_WINDOWS ? DISPLAY_CUT_WGSL : ''}
 ${deps.PAINT}
-${world.options.surveyedWalls ? WALL_FINISH_WGSL : ''}
+${world.options.surveyedWalls ? WALL_DETAIL_WGSL : ''}
 ${deps.AIR}
 ${deps.NOISE}
 ${RAIN_PUDDLE_WGSL}

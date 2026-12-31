@@ -14,7 +14,7 @@ import { coreTrial } from '../places/sf/intro/trial.ts'
 import { downtownRoute } from '../places/sf/intro/act-zero.ts'
 import { numbers as motorNumbers } from '../../../engine/page/living.ts'
 import { tellMass, tellMotor } from '../../../engine/page/living/motor.ts'
-import { loadCar, SPEC } from '../../../engine/test/lib/drive-lab.mjs'
+import { loadCar, SPEC } from '../../../engine/test/lib/drive-lab.ts'
 import { createToldScratch, readInto } from '../../../engine/page/told.ts'
 
 const engine = new URL('../../../engine/', import.meta.url).pathname

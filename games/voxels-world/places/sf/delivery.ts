@@ -67,6 +67,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (session.shift.focus !== focus) { session.shift = { ...session.shift, focus }; emit() }
       return true
     }
+    const closed = opts.closedBecause?.()
+    if (closed) { opts.hud.notice(closed, 3000); return false }
     const startNow = syncPlayMs()
     shiftStartedPlayMs = startNow
     couriers.clearShift()
@@ -80,6 +82,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       likes: 0,
     }
     lastShiftSummary = null
+    if (!session.profile.signedUp) {
+      session.profile.signedUp = true
+      saveProfile(session.profile)
+    }
     dispatch.startShift()
     sfx('tap')
     opts.hud.notice('DoorSmash shift started — now receiving offers!', 3000)
@@ -155,6 +161,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const northBeach = opts.northBeach ? createNorthBeach(opts, opts.northBeach, {
     available: () => !session.shift.active && !session.activeOrders.length,
+    signedUp: () => session.profile.signedUp,
     arrived: impacts.arrived,
     pickup(shop, greeting) {
       vehicles.syncMountedVehicle()
@@ -197,9 +204,9 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const cargoChanged = impacts.step(stepDt, mount.ridingNow, mount.mountedThisFrame)
     northBeach?.frame(stepDt)
     markers.updateMarkers(p)
-    const interiorChanged = updateInterior(dt, p, places)
+    updateInterior(dt, p, places)
     cues.updateCues(p, mount.ridingNow)
-    if (ordersChanged || mount.changed || cargoChanged || interiorChanged) emit()
+    if (ordersChanged || mount.changed || cargoChanged) emit()
   }
 
   const lights = (sink: LocalLightSink, seconds: number) => {

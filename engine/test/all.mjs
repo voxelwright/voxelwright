@@ -7,66 +7,133 @@
 //
 //   node test/all.mjs [--only falls,blast] [--changed [--base <ref>] [--list]] [--no-draw] [--ci] [--jobs 2] [--timeout 600]
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { inspectCore } from '../perf/dist-guard.mjs'
 import { arg, CHROME, chromeLaunchEnv, coreRerunPassed, coreTimingFailures, has, hasEveryTurn, here, killProcessTree, launchChromeServer, parseOnly, performanceCpuList, serve, turn } from './kit.mjs'
 import { pick } from './changed.mjs'
 
-const VALUE_FLAGS = new Set(['--only', '--base', '--jobs', '--cpu-jobs', '--timeout'])
-const BOOL_FLAGS = new Set(['--changed', '--list', '--headed', '--no-draw', '--ci'])
-const USAGE = 'Usage: node test/all.mjs [--only falls,blast] [--changed [--base <ref>]] [--no-draw] [--ci] [--list] [--jobs 2] [--cpu-jobs 4] [--timeout 600] [--headed]'
-for (let i = 2; i < process.argv.length; i++) {
-  const a = process.argv[i]
-  if (a === '--help' || a === '-h') { console.log(USAGE); process.exit(0) }
-  const eq = a.indexOf('=')
-  const flag = eq > 0 ? a.slice(0, eq) : a
-  if (BOOL_FLAGS.has(a)) continue
-  if (VALUE_FLAGS.has(flag)) {
-    if (eq < 0 && process.argv[i + 1] !== undefined && !process.argv[i + 1].startsWith('--')) i++
-    continue
+const CORE_INPUTS = [
+  'core/src',
+  'core/Cargo.toml',
+  'core/Cargo.lock',
+  'core/.cargo/config.toml',
+  'core/brotli/src',
+  'core/brotli/Cargo.toml',
+  'core/brotli/Cargo.lock',
+  'core/engine-sound/src',
+  'core/engine-sound/Cargo.toml',
+  'core/engine-sound/Cargo.lock',
+  'core/build.ts',
+  'page/core-meta.ts',
+]
+
+function anyNewer(path, cutoffMs) {
+  if (!existsSync(path)) return false
+  const st = statSync(path)
+  if (st.mtimeMs > cutoffMs) return true
+  if (!st.isDirectory()) return false
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name === 'target') continue
+    if (anyNewer(join(path, entry.name), cutoffMs)) return true
   }
-  console.error(`unknown option: ${a}\n${USAGE}`)
-  process.exit(2)
+  return false
 }
 
-// Run under a process that holds every turn on the GPU (a wrapper's `quiet`), checks that draw go one at a time: two
-// side by side would each take the GPU for its own.
-const jobs = hasEveryTurn() ? 1 : Number(arg('jobs', '2'))
-const timeoutRaw = has('timeout') ? arg('timeout', null) : null
-const cliTimeoutSec = timeoutRaw === null ? null : Number(timeoutRaw)
-if (has('timeout') && (!Number.isInteger(cliTimeoutSec) || cliTimeoutSec < 1)) {
-  console.error('--timeout takes a whole number of seconds, 1 or more (e.g. --timeout 600)')
-  process.exit(2)
+/**
+ * True only when `page/core.wasm` (alongside brotli and engine-sound) is an up-to-date full release build
+ * (exporting `abi_layout_json_ptr`, not a slim `--browser` core), so `all.mjs` does not silently downgrade
+ * a fresh `--release` core to `fast-wasm` (and wipe `core.symbols.json`).
+ */
+export function canReuseReleaseCore(engineDir) {
+  const coreWasm = join(engineDir, 'page', 'core.wasm')
+  const brotliWasm = join(engineDir, 'page', 'brotli.wasm')
+  const soundWasm = join(engineDir, 'page', 'engine-sound.wasm')
+  if (!existsSync(coreWasm) || !existsSync(brotliWasm) || !existsSync(soundWasm)) return false
+  if (!inspectCore(coreWasm).release) return false
+  try {
+    const mod = new WebAssembly.Module(readFileSync(coreWasm))
+    if (!WebAssembly.Module.exports(mod).some((e) => e.name === 'abi_layout_json_ptr')) return false
+  } catch {
+    return false
+  }
+  const cutoff = Math.min(statSync(coreWasm).mtimeMs, statSync(brotliWasm).mtimeMs, statSync(soundWasm).mtimeMs)
+  for (const rel of CORE_INPUTS) {
+    if (anyNewer(join(engineDir, rel), cutoff)) return false
+  }
+  return true
 }
-const DEFAULT_TIMEOUT_SEC = 600
-if (hasEveryTurn()) console.log('every turn on the GPU is held for this run: checks that draw go one at a time')
-const t0 = Date.now()
+
 /** [name, command, arguments, whether it draws, cwd?, opts?]. */
-let checks = [
+const ALL_CHECKS = [
   ['core', 'cargo', ['test', '--release', '--quiet'], false, `${here}core`, { noCore: true, ciSkip: 'covered by CI engine-core job' }],
-  ['types', 'npx', ['tsc', '--noEmit'], false, here, { noCore: true, ciSkip: 'covered by CI engine-types job' }],
+  ['types', 'node', ['../scripts/typescript/check.ts'], false, here, { noCore: true, ciSkip: 'covered by CI engine-types job' }],
   ['runners', 'node', ['--test', 'test/runners.test.mjs'], false, here, { noCore: true }],
+  // Perf Lab (#2862): CPU only. --unit leaves out the live SF, GPU timestamp and Vulkan device proofs.
+  ['perf-ab', 'node', ['perf/ab.test.mjs'], false, here, { noCore: true }],
+  ['perf-autopsy', 'node', ['perf/autopsy.test.mjs'], false, here, { noCore: true }],
+  ['perf-tape', 'node', ['perf/tape.test.mjs'], false],
+  ['perf-mcp', 'node', ['perf/mcp-perf.test.mjs', '--unit'], false, here, { noCore: true }],
+  ['perf-frame-unit', 'node', ['perf/frame-lab.test.mjs', '--unit'], false, here, { noCore: true }],
+  ['perf-mem-unit', 'node', ['perf/mem-ledger.test.mjs', '--unit'], false, here, { noCore: true }],
+  ['perf-isa-unit', 'node', ['perf/shader-isa.test.mjs', '--unit'], false, here, { noCore: true }],
+  ['perf-ceilings-unit', 'node', ['perf/ceilings.test.mjs', '--unit'], false, here, { noCore: true }],
+  ['perf-damage-unit', 'node', ['perf/damage-latency.test.mjs', '--unit'], false, here, { noCore: true }],
+  ['perf-audio-unit', 'node', ['perf/audio-track.test.mjs', '--unit'], false, here, { noCore: true }],
+  ['perf-readiness-unit', 'node', ['perf/readiness.test.mjs', '--unit'], false, here, { noCore: true }],
+  ['perf-sim-lab-unit', 'node', ['perf/sim-lab.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-sim-gate-unit', 'node', ['perf/sim-gate.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-timeline-unit', 'node', ['perf/timeline.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-gpu-counters-unit', 'node', ['perf/gpu-counters.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-look-dev-unit', 'node', ['perf/look-dev.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-shader-audit-unit', 'node', ['perf/shader-audit.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-mobile-telemetry-unit', 'node', ['perf/mobile-telemetry.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-shader-lint-unit', 'node', ['perf/shader-lint.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-roofline-unit', 'node', ['perf/roofline.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-shader-qa-unit', 'node', ['perf/shader-qa.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-shader-hotswap-unit', 'node', ['perf/shader-hotswap.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-sass-analyze-unit', 'node', ['perf/sass-analyze.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-frame-debug-unit', 'node', ['perf/frame-debug.test.ts', '--unit'], false, here, { noCore: true }],
   ['phase6-restir-march', 'node', ['--test', '../games/voxels-world/test/unit/1875-phase6-restir-march.test.mjs'], false, here, { noCore: true }],
+  ['far-jitter-handoff', 'node', ['--test', '../games/voxels-world/test/unit/far-jitter-handoff.test.mjs'], false, here, { noCore: true }],
   ['play-gate-crash', 'node', ['--test', '../games/voxels-world/test/unit/play-gate-crash.mjs'], false, here, { noCore: true }],
   ['brand-ui', 'node', ['../games/voxels-world/test/brand-ui.mjs'], false, here, { noCore: true }],
   ['sketchfab-fetch', 'node', ['--test', 'test/sketchfab-fetch.mjs'], false, here, { noCore: true }],
   ['main-structure', 'node', ['--test', '../games/voxels-world/test/main-structure.mjs'], false, here, { noCore: true }],
+  ['film-lens', 'node', ['--test', '../games/voxels-world/test/film-lens.mjs'], false, here, { noCore: true }],
+  ['fittings-mesh', 'node', ['--test', 'test/fittings-mesh.mjs'], false, here, { noCore: true }],
+  ['fittings', 'node', ['--test', 'test/fittings.mjs'], false, here, { noCore: true }],
+  ['fittings-look-unit', 'node', ['test/fittings-look.mjs', '--cpu'], false, here, { noCore: true }],
+  ['fittings-look', 'node', ['test/fittings-look.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it compares architectural fittings on Clay St and needs the built SF release' }],
   ['lazy-passes', 'node', ['--test', '../games/voxels-world/test/lazy-passes.mjs'], false, here, { noCore: true }],
   ['hw-ui-owner', 'node', ['--test', '../games/voxels-world/test/hw-ui-owner.mjs'], false, here, { noCore: true }],
   ['highway-grades-options', 'node', ['--test', 'test/highway-grades-options.mjs'], false, here, { noCore: true }],
   ['street-mounds-options', 'node', ['--test', 'test/street-mounds-options.mjs'], false, here, { noCore: true }],
+  ['street-tree-atlas', 'node', ['--test', 'test/street-tree-atlas.mjs'], false, here, { noCore: true }],
+  ['street-tree-mesh', 'node', ['--test', 'test/street-tree-mesh.mjs'], false, here, { noCore: true }],
+  ['street-trees', 'node', ['--test', 'test/street-trees.mjs'], false, here, { noCore: true }],
+  ['street-tree-view', 'node', ['--test', 'test/street-tree-view.mjs'], false, here, { noCore: true }],
+  ['street-tree-look-unit', 'node', ['test/street-tree-look.mjs', '--cpu'], false, here, { noCore: true }],
+  ['street-tree-look', 'node', ['test/street-tree-look.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it compares faceted street-tree crowns on Clay St and needs the built SF release' }],
+  ['tree-veil', 'node', ['--test', 'test/tree-veil.mjs'], false, here, { noCore: true }],
+  ['dappled-leaf-shadow', 'node', ['--test', 'test/dappled-leaf-shadow.mjs'], false, here, { noCore: true }],
   ['acoustics', 'node', ['test/acoustics.mjs'], false],
   ['wasm-pillars-ffi', 'node', ['test/wasm-pillars-ffi.mjs'], false],
   ['ffi-abi', 'node', ['test/ffi-abi.mjs'], false],
   ['core-decoupling', 'node', ['test/core-decoupling.mjs'], false],
+  ['place-rules-arc1', 'node', ['test/place-rules-arc1.mjs'], false],
+  ['sf-live-rules', 'node', ['../games/voxels-world/test/sf-live-rules.mjs'], false],
   ['style-flag', 'node', ['test/style-flag.mjs'], false],
   ['buffer-qa', 'node', ['--test', 'test/buffer-qa.mjs'], false, here, { noCore: true }],
   ['fov', 'node', ['test/fov.mjs'], false, here, { noCore: true }],
   ['race-tuner', 'node', ['test/race-tuner.mjs'], false, here, { noCore: true }],
   ['racing-core', 'node', ['test/racing-core.mjs'], false, here, { noCore: true }],
   ['lane-grid', 'node', ['../kits/test/lane-grid.mjs'], false, here, { noCore: true }],
+  ['solo-hurts', 'node', ['../kits/test/solo-hurts.mjs'], false],
   ['under-shade', 'node', ['test/under-shade.mjs'], false, here, { noCore: true }],
+  ['character-materials', 'node', ['--test', '../kits/test/character-materials.mjs'], false, here, { noCore: true }],
+  ['contact-shadow-sun', 'node', ['test/contact-shadow-sun.mjs'], false, here, { noCore: true }],
   ['audit-course', 'node', ['test/audit-course.mjs'], false, here, { noCore: true }],
   ['intro-route', 'node', ['../games/voxels-world/test/intro-route.mjs'], false, here],
   ['free-roam', 'node', ['../games/voxels-world/test/free-roam.mjs'], false, here, { noCore: true }],
@@ -100,6 +167,7 @@ let checks = [
   ['stream-r5', 'node', ['test/stream-r5.mjs'], false, here, { noCore: true }],
   ['graphics-setup', 'node', ['../games/voxels-world/test/graphics-setup.mjs'], false, here, { noCore: true }],
   ['quality-tier-matrix', 'node', ['../games/voxels-world/test/quality-tier-matrix.mjs'], false, here, { noCore: true }],
+  ['gi-cascade-stride', 'node', ['--test', 'test/gi-cascade-stride.mjs'], false, here, { noCore: true }],
   ['light-budget', 'node', ['../games/voxels-world/test/light-budget.mjs'], false, here, { noCore: true }],
   ['frame-pace', 'node', ['test/frame-pace.mjs'], false, here, { noCore: true }],
   ['pipeline-chokepoint', 'node', ['test/pipeline-chokepoint.mjs'], false, here, { noCore: true }],
@@ -107,8 +175,9 @@ let checks = [
   ['first-use-warmup', 'node', ['--test', '../games/voxels-world/test/first-use-warmup.mjs'], false, here, { noCore: true }],
   ['stall-blame', 'node', ['--test', 'test/stall-blame.mjs'], false, here, { noCore: true }],
   ['play-verdict', 'node', ['test/play-verdict.mjs'], false, here, { noCore: true }],
+  ['play-route', 'node', ['test/play-route.mjs'], false, here, { noCore: true }],
+  ['cold-boot', 'node', ['--test', 'test/cold-boot.test.mjs'], false, here, { noCore: true }],
   ['scenario-setup-stall', 'node', ['--test', 'test/scenario-setup-stall.mjs'], false, here, { noCore: true }],
-  ['shop-drive', 'node', ['--test', 'test/shop-drive.test.mjs'], false, here, { noCore: true }],
   ['play-trace', 'node', ['test/play-trace.mjs'], false, here, { noCore: true }],
   ['play-census', 'node', ['test/play-census.mjs'], false, here, { noCore: true }],
   // Action Slice 1 (#1924): the telemetry analyzer on made-up traces, and the played session it judges.
@@ -135,12 +204,28 @@ let checks = [
   ['stored', 'node', ['test/stored.mjs'], false, here],
   // zahynailo.dev's landing folder (#2288): its stylesheets, and its city's files as stored.ts reads them in a worker.
   ['landing-folder', 'node', ['test/landing-folder.mjs'], false, here, { noCore: true }],
+  // Its still and its live view: one framing, one rule for the sky, and none of the game in its code.
+  ['landing-home', 'node', ['../games/voxels-world/test/landing-home.mjs'], false],
+  // The city's files hard-linked into the realm's build (#2423): no write to the output reaches an original.
+  ['sf-release-files', 'node', ['test/sf-release-files.mjs'], false, here, { noCore: true }],
+  // The light the street's lit shops and signs throw on the pavement and road (#2504, #2648).
+  ['clay-tone', 'node', ['test/clay-tone.mjs'], false, here, { noCore: true }],
+  ['shop-light', 'node', ['test/shop-light.mjs'], false, here, { noCore: true }],
+  ['shop-light-frame', 'node', ['../games/voxels-world/test/shop-light-frame.mjs'], false, here, { noCore: true }],
+  ['shopfront-light', 'node', ['test/shopfront-light.mjs'], false, here, { noCore: true }],
+  ['sign-light', 'node', ['test/sign-light.mjs'], false, here, { noCore: true }],
+  ['sign-light-frame', 'node', ['../games/voxels-world/test/sign-light-frame.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
   ['far-draws', 'node', ['test/far-draws.mjs'], false, here, { noCore: true }],
+  ['far-exclusion', 'node', ['test/far-exclusion.mjs'], false, here, { noCore: true }],
+  ['far-cull', 'node', ['test/far-cull.mjs'], false, here, { noCore: true }],
+  ['far-jitter', 'node', ['test/far-jitter.mjs'], true, here, { noCore: true }],
+  ['far-hiz-pyramid', 'node', ['--test', 'test/far-hiz-pyramid.mjs'], false, here, { noCore: true }],
   ['play-hud', 'node', ['--test', 'test/play-hud.mjs'], false, here, { noCore: true }],
   ['hud-style-reads', 'node', ['test/hud-style-reads.mjs'], false, here, { noCore: true }],
   ['w1-renderer-hardening', 'node', ['../games/voxels-world/test/w1-renderer-hardening.mjs'], false, here, { noCore: true }],
   ['minimap-glyphs', 'node', ['test/minimap-glyphs.mjs'], false, here, { noCore: true }],
+  ['map-people', 'node', ['../games/voxels-world/test/map-people.mjs'], false, here, { noCore: true }],
   ['hud-mutations', 'node', ['test/hud-mutations.mjs'], false, here, { noCore: true }],
   ['driving-hud', 'node', ['test/driving-hud.mjs'], false, here, { noCore: true }],
   ['onfoot-radial-craft', 'node', ['test/onfoot-radial-craft.mjs'], false, here, { noCore: true }],
@@ -153,6 +238,7 @@ let checks = [
   ['stream-at-speed', 'node', ['test/stream-at-speed.mjs'], false, here, { noCore: true }],
   ['stream-late-phone', 'node', ['test/stream-late-phone.mjs'], false, here, { noCore: true }],
   ['stream-reach', 'node', ['test/stream-reach.mjs'], false, here, { noCore: true }],
+  ['stream-walk-hysteresis', 'node', ['--test', 'test/stream-walk-hysteresis.mjs'], false, here, { noCore: true }],
   ['traversal-stutter', 'node', ['--test', '../kits/test/traversal-stutter.mjs'], false, here, { noCore: true }],
   ['piece-refit-upload', 'node', ['../games/voxels-world/test/piece-refit-upload.mjs'], false, here, { noCore: true }],
   ['smoother-watchdog', 'node', ['../games/voxels-world/test/smoother-watchdog.mjs'], false, here, { noCore: true }],
@@ -171,12 +257,14 @@ let checks = [
   ['shader-gpu-parity', 'node', ['test/shader-gpu-parity.mjs'], true, here, { noCore: true }],
   ['sun-walls', 'node', ['test/sun-walls.mjs'], true, here, { noCore: true }],
   ['shader-effect', 'node', ['test/shader-effect.mjs'], true, here, { noCore: true }],
-  ['shader-weather', 'node', ['../scripts/shader-weather.mjs'], true, here, { noCore: true }],
+  ['shader-weather', 'node', ['../scripts/shader-weather.ts'], true, here, { noCore: true }],
   ['shader-fragment', 'node', ['test/shader-fragment.mjs'], true, here, { noCore: true }],
   ['shader-trials', 'node', ['test/shader-trials.mjs'], true, here, { noCore: true }],
   ['brickmap-bmd2', 'node', ['--test', 'test/brickmap-bmd2.mjs'], false],
   ['paged-turns', 'node', ['--test', 'test/paged-turns.mjs'], false],
   ['paged-watchdog', 'node', ['--test', 'test/paged-watchdog.mjs'], false],
+  ['building-damage', 'node', ['--test', 'test/building-damage.mjs'], false],
+  ['house-rooms', 'node', ['--test', '../games/voxels-world/test/house-rooms.mjs'], false],
   ['brickmap-phase4b', 'node', ['--test', 'test/brickmap-phase4b.mjs'], false],
   ['brickmap-paged', 'node', ['test/brickmap-paged.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['brickmap-predict', 'node', ['test/brickmap-predict.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
@@ -245,9 +333,12 @@ let checks = [
   ['hardware-light', 'node', ['test/hardware-light.mjs'], false, here, { noCore: true }],
   ['hw-ui-gpu', 'node', ['test/hw-ui-gpu.mjs'], false, here, { noCore: true }],
   ['hw-ui-budget', 'node', ['test/hw-ui-budget.mjs'], true, here, { noCore: true }],
+  ['wheel-glass', 'node', ['test/wheel-glass.mjs'], true, here, { noCore: true }],
+  ['hud-glass', 'node', ['test/hud-glass.mjs'], true, here, { noCore: true }],
   ['podium-craft', 'node', ['test/podium-craft.mjs'], false, here, { noCore: true }],
   ['garage-craft', 'node', ['../games/voxels-world/test/garage-craft.mjs'], false, here, { noCore: true }],
   ['settings-console', 'node', ['test/settings-console.mjs'], false, here, { noCore: true }],
+  ['eggs-look', 'node', ['test/eggs-look.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['settings-craft', 'node', ['test/settings-craft.mjs'], false, here, { noCore: true }],
   ['app-shell', 'node', ['../games/voxels-world/test/app-shell.mjs'], false, here, { noCore: true }],
   ['runtime-hsm-clock', 'node', ['test/runtime-hsm-clock.mjs'], false, here, { noCore: true }],
@@ -260,6 +351,8 @@ let checks = [
   ['map-card', 'node', ['test/map-card.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['shooter-hud-sens', 'node', ['test/shooter-hud-sens.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['graphics-preset-ui', 'node', ['test/graphics-preset-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['face-settings', 'node', ['test/face-settings.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['finish-link', 'node', ['test/finish-link.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['radio-ui', 'node', ['test/radio-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['radio-tuner', 'node', ['test/radio-tuner.mjs'], false, here, { noCore: true, ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['doorsmash-ui', 'node', ['../games/voxels-world/test/doorsmash-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download; broken on main #431)' }],
@@ -269,11 +362,18 @@ let checks = [
   ['flip-wiring', 'node', ['../kits/test/flip-wiring.mjs'], false],
   ['save', 'node', ['test/save.mjs'], false, here, { noCore: true }],
   ['save-page', 'node', ['test/save-page.mjs'], true],
+  ['player-look', 'node', ['test/player-look.mjs'], false, here, { noCore: true }],
+  ['face-chooser', 'node', ['test/face-chooser.mjs'], false, here, { noCore: true }],
   ['homecoming', 'node', ['test/homecoming.mjs'], false, here, { noCore: true }],
   ['behind-loader', 'node', ['../games/voxels-world/test/behind-loader.mjs'], false, here, { noCore: true }],
   ['garages', 'node', ['../games/voxels-world/test/garages.mjs'], false, here, { noCore: true }],
+  ['flight-pads', 'node', ['../games/voxels-world/test/flight-pads.mjs'], false, here, { noCore: true }],
+  ['flight-pilot', 'node', ['../games/voxels-world/test/flight-pilot.mjs'], false, here, { noCore: true }],
+  ['roadwork-rig', 'node', ['../games/voxels-world/test/roadwork-rig.mjs'], false, here, { noCore: true }],
+  ['saved-seat', 'node', ['../games/voxels-world/test/saved-seat.mjs'], false, here, { noCore: true }],
   ['auto-stores', 'node', ['../games/voxels-world/test/auto-stores.mjs'], false, here, { noCore: true }],
   ['auto-stores-card', 'node', ['../games/voxels-world/test/auto-stores-card.mjs'], false, here, { noCore: true, ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['heist', 'node', ['../games/voxels-world/test/heist.mjs'], false, here, { noCore: true }],
   ['police', 'node', ['../games/voxels-world/test/police.mjs'], false, here, { noCore: true }],
   ['combat-aim-rig', 'node', ['../games/voxels-world/test/combat-aim-rig.mjs'], false, here, { noCore: true }],
   ['combat-vehicle-hits', 'node', ['../games/voxels-world/test/combat-vehicle-hits.mjs'], false, here, { noCore: true }],
@@ -282,6 +382,7 @@ let checks = [
   ['boot-honest-gate', 'node', ['../games/voxels-world/test/boot-honest-gate.mjs'], false, here, { noCore: true }],
   ['tach-fit', 'node', ['test/tach-fit.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['hud-thumb-keys', 'node', ['test/hud-thumb-keys.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['weapon-wheel', 'node', ['test/weapon-wheel.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['mobile-hud-craft', 'node', ['test/mobile-hud-craft.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['feedback-phone', 'node', ['test/feedback-phone.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['feedback-craft', 'node', ['--test', 'test/feedback-craft.mjs'], false, here, { noCore: true }],
@@ -290,11 +391,24 @@ let checks = [
   ['enter-vehicle', 'node', ['test/enter-vehicle.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['pwa', 'node', ['test/pwa.mjs'], false],
+  ['left-page', 'node', ['../games/voxels-world/test/left-page.mjs'], false, here, { noCore: true }],
   ['build-skew', 'node', ['test/build-skew.mjs'], false],
   ['drive-cam', 'node', ['../kits/test/drive-cam.mjs'], false],
   ['getting-out', 'node', ['../kits/test/getting-out.mjs'], false],
   ['person-pace', 'node', ['test/person-pace.mjs'], false],
+  ['run-round', 'node', ['test/run-round.mjs'], false],
+  ['walk-stairs', 'node', ['--test', 'test/walk-stairs.mjs'], false],
+  ['even-car', 'node', ['test/even-car.mjs'], false],
+  // Over, up and across what stands in a body's way, on the built core (#2498).
+  ['traverse', 'node', ['../kits/test/traverse.mjs'], false],
+  ['swim', 'node', ['../games/voxels-world/test/swim.mjs'], false],
+  ['traverse-streets', 'node', ['../kits/test/traverse-streets.mjs'], false],
+  ['jetpack', 'node', ['test/jetpack.mjs'], false],
+  ['jetpack-find', 'node', ['../games/voxels-world/test/jetpack-find.mjs'], false],
+  ['noclip-command', 'node', ['../games/voxels-world/test/noclip-command.mjs'], false],
   ['person-camera', 'node', ['test/person-camera.mjs'], false],
+  ['recoil-feel', 'node', ['test/recoil-feel.mjs'], false],
+  ['drive-pace', 'node', ['../kits/test/drive-pace.mjs'], false],
   ['riding', 'node', ['../kits/test/riding.mjs'], false],
   ['fleet-handling', 'node', ['test/fleet-handling.mjs'], false],
   ['drive-lab', 'node', ['test/drive-lab.mjs'], false],
@@ -321,31 +435,62 @@ let checks = [
   ['far', 'node', ['test/far.mjs'], true],
   ['city-glass', 'node', ['test/city-glass.mjs'], false],
   ['far-ground', 'node', ['test/far-ground.mjs'], false],
+  ['far-houses', 'node', ['test/far-houses.mjs'], false],
+  ['far-coarse', 'node', ['test/far-coarse.mjs'], false],
+  // The whole generated city in a release: one house pack, near, far, in a server and on the landing (#2844).
+  ['city-release', 'node', ['test/city-release.mjs'], false],
+  ['release-restock', 'python3', ['-c', "import sys, unittest; sys.path.insert(0, 'bay'); unittest.main(None, argv=['', 'test_panel_gate.PanelPromotion'])"], false, here, { noCore: true }],
+  ['far-trees', 'node', ['test/far-trees.mjs'], false],
+  ['far-ground-own', 'node', ['test/far-ground-own.mjs'], false],
+  ['shop-glass', 'node', ['test/shop-glass.mjs'], false, here, { noCore: true }],
+  ['wall-trim', 'node', ['test/wall-trim.mjs'], false, here, { noCore: true }],
+  ['far-wall-surface', 'node', ['test/far-wall-surface.mjs'], true, here, { noCore: true }],
+  ['bridge-deck-surface', 'node', ['test/bridge-deck-surface.mjs'], true],
+  ['ground-surface', 'node', ['test/ground-surface.mjs'], true],
+  ['vis-later', 'node', ['test/vis-later.mjs'], true],
+  ['far-own', 'node', ['test/far-own.mjs'], false, here, { noCore: true }],
+  ['landmark-pack', 'node', ['test/landmark-pack.mjs'], false, here, { noCore: true }],
+  ['span-deck', 'node', ['test/span-deck.mjs'], false],
+  ['span-deck-gpu', 'node', ['test/span-deck.mjs', '--gpu'], true],
+  ['span-light', 'node', ['test/span-light.mjs'], false],
+  ['span-light-gpu', 'node', ['test/span-light.mjs', '--gpu'], true],
+  ['span-fog', 'node', ['test/span-fog.mjs'], false],
+  ['span-fog-gpu', 'node', ['test/span-fog.mjs', '--gpu'], true],
   ['far-bay-horizon', 'node', ['test/far-bay-horizon.mjs'], false, here, { noCore: true }],
   ['tile-sharing', 'node', ['test/tile-sharing.mjs'], false],
-  ['landmark-audit', 'node', ['sf/landmark-audit.mjs'], false],
+  ['landmark-audit', 'node', ['sf/landmark-audit.ts'], false],
   ['shared', 'node', ['test/shared.mjs'], true],
   ['people', 'node', ['test/people.mjs'], true],
   ['people-night', 'node', ['test/people-night.mjs'], true],
   ['character-skin', 'node', ['../kits/test/character-skin.mjs'], false, here, { noCore: true }],
   ['character-gi-probe', 'node', ['../kits/test/character-gi-probe.mjs'], false, here, { noCore: true }],
   ['character-donor', 'node', ['../kits/test/character-donor.mjs'], false, here, { noCore: true }],
+  ['traversal-clips', 'node', ['../kits/test/traversal-clips.mjs'], false, here, { noCore: true }],
+  ['motion-set', 'node', ['../kits/test/motion-set.mjs'], false, here, { noCore: true }],
+  ['character-dress', 'node', ['../kits/test/character-dress.mjs'], false, here, { noCore: true }],
   ['rain-cover', 'node', ['test/rain-cover.mjs'], false, here, { noCore: true }],
   ['character-motion', 'node', ['../kits/test/character-motion.mjs'], false, here, { noCore: true }],
+  ['character-moves', 'node', ['../kits/test/character-moves.mjs'], false],
+  ['weapon-clearance', 'node', ['../kits/test/weapon-clearance.mjs'], false],
   ['character-street', 'node', ['../kits/test/character-street.mjs'], false],
   ['character-turns', 'node', ['../kits/test/character-turns.mjs'], false],
   ['motion-lab', 'node', ['../kits/test/motion-lab.mjs'], false],
   ['character-graph', 'node', ['../kits/test/character-graph.mjs'], false, here, { noCore: true }],
   ['character-rise', 'node', ['../kits/test/character-rise.mjs'], false],
   ['character-fall', 'node', ['../kits/test/character-fall.mjs'], false],
+  ['character-canopy', 'node', ['../kits/test/character-canopy.mjs'], false, here, { noCore: true }],
   ['car-entry-clips', 'node', ['../kits/test/car-entry-clips.mjs'], false, here, { noCore: true }],
   ['car-entry', 'node', ['../games/voxels-world/test/car-entry.mjs'], false, here, { noCore: true }],
+  ['car-entry-pace', 'node', ['../games/voxels-world/test/car-entry-pace.mjs'], false, here, { noCore: true }],
+  ['car-ways-in', 'node', ['../games/voxels-world/test/car-ways-in.mjs'], false, here, { noCore: true }],
   ['ragdoll-pedestrian', 'node', ['../kits/test/ragdoll-pedestrian.mjs'], false, here, { noCore: true }],
+  ['roll-people', 'node', ['../games/voxels-world/test/roll-people.mjs'], false],
   ['car-bailout', 'node', ['../games/voxels-world/test/car-bailout.mjs'], false, here, { noCore: true }],
   ['folk-rise', 'node', ['../games/voxels-world/test/folk-rise.mjs'], false],
   ['folk-off-car', 'node', ['../games/voxels-world/test/folk-off-car.mjs'], false],
   ['character-gpu', 'node', ['../kits/test/character-gpu.mjs'], true],
   ['character-shadow', 'node', ['test/character-shadow.mjs'], true],
+  ['character-look', 'node', ['test/character-look.mjs'], true],
   ['living', 'node', ['test/living.mjs'], true],
   ['driven', 'node', ['test/driven.mjs'], true],
   ['seat-view', 'node', ['../kits/test/seat-view.mjs'], true],
@@ -364,6 +509,8 @@ let checks = [
   ['crash-burst', 'node', ['test/crash-burst.mjs'], false],
   ['crash-cpu', 'node', ['test/crash-cpu.mjs'], false],
   ['car-destruction', 'node', ['../kits/test/car-destruction.mjs'], false],
+  ['sculpted-wreck', 'node', ['../kits/test/sculpted-wreck.mjs'], false],
+  ['rocket-first-hit', 'node', ['../kits/test/rocket-first-hit.mjs'], false],
   ['vehicle-damage-snapshot', 'node', ['../kits/test/vehicle-damage-snapshot.mjs'], false],
   ['coarse-core', 'node', ['test/coarse-core.mjs'], false],
   ['mesh-car-wheels', 'node', ['test/mesh-car-wheels.mjs'], false],
@@ -377,15 +524,35 @@ let checks = [
   ['wheel-materials', 'node', ['test/wheel-materials.mjs'], true],
   ['ship-cars', 'node', ['--test', 'test/ship-cars.mjs'], false, here, { noCore: true }],
   ['asphalt-look', 'node', ['--test', 'test/asphalt-look.mjs'], false, here, { noCore: true }],
+  ['city-air', 'node', ['test/city-air.mjs']],
+  ['storm-sky', 'node', ['test/storm-sky.mjs']],
+  ['marks-bins', 'node', ['test/marks-bins.mjs'], false, here, { noCore: true }],
   ['volumetric-clouds-look', 'node', ['--test', 'test/volumetric-clouds-look.mjs'], false, here, { noCore: true }],
   ['style-c-polish', 'node', ['--test', 'test/style-c-polish.mjs'], false, here, { noCore: true }],
   ['style-c-anchors', 'node', ['test/style-c-anchors.mjs', '--self-check'], false, here, { noCore: true }],
   ['style-c-city', 'node', ['test/style-c-city.mjs'], false, here, { noCore: true }],
   ['style-c-walls', 'node', ['test/style-c-walls.mjs'], false],
   ['style-c-finish', 'node', ['test/style-c-finish.mjs'], false, here, { noCore: true }],
+  ['surface-class', 'node', ['--test', 'test/surface-class.mjs'], false, here, { noCore: true }],
+  ['plaster-chrome', 'node', ['--test', 'test/plaster-chrome.mjs'], false, here, { noCore: true }],
+  ['contrast-tuning', 'node', ['--test', 'test/contrast-tuning.mjs'], false, here, { noCore: true }],
   ['entrance-check', 'node', ['--test', 'test/entrance-check.mjs'], false, here, { noCore: true }],
-  ['road-marks', 'node', ['--test', 'sf/road-marks-test.mjs'], false, here, { noCore: true }],
+  ['road-marks', 'node', ['--test', 'sf/road-marks-test.ts'], false, here, { noCore: true }],
   ['kerbs', 'node', ['--test', 'test/kerbs.mjs'], false, here, { noCore: true }],
+  ['cs-surface-gbuf', 'node', ['--test', 'test/cs-surface-gbuf.mjs'], false, here, { noCore: true }],
+  ['march-vis-opt', 'node', ['--test', 'test/march-vis-opt.mjs'], false, here, { noCore: true }],
+  ['box-edge-walk', 'node', ['test/box-edge-walk.mjs'], true, here, { noCore: true }],
+  ['shared-upsample', 'node', ['--test', 'test/shared-upsample.mjs'], false, here, { noCore: true }],
+  // The classes' rule and tile count without a GPU, and the count itself on Clay St (#2646).
+  ['shade-class', 'node', ['test/shade-class-census.mjs', '--cpu'], false, here, { noCore: true }],
+  ['shade-class-gates', 'node', ['--test', 'test/shade-class-gates.mjs'], false, here, { noCore: true }],
+  ['shade-tile-lists', 'node', ['--test', 'test/shade-tile-lists.mjs'], false, here, { noCore: true }],
+  ['shade-class-pipelines', 'node', ['--test', 'test/shade-class-pipelines.mjs'], false, here, { noCore: true }],
+  ['shade-class-parity', 'node', ['test/shade-class-parity.mjs'], false, here, { noCore: true }],
+  ['shade-class-parity-gpu', 'node', ['test/shade-class-parity.mjs', '--gpu'], true, here],
+  ['shade-class-census', 'node', ['test/shade-class-census.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it decides whether tiled class shading is built and needs the built SF release' }],
+  ['car-reflections-opt', 'node', ['--test', 'test/car-reflections-opt.mjs'], false, here, { noCore: true }],
+  ['half-depth-float', 'node', ['--test', 'test/half-depth-float.mjs'], false, here, { noCore: true }],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],
   ['env-probe-calibration', 'node', ['test/env-probe-calibration.mjs'], false, here, { noCore: true }],
   ['workbench-tooling', 'node', ['test/workbench-tooling.mjs'], false],
@@ -396,11 +563,14 @@ let checks = [
   ['heavy-queue', 'node', ['test/heavy-queue.mjs'], false],
   ['oracle-diff', 'node', ['test/oracle-diff.mjs'], false],
   ['oracle-level-wheels', 'node', ['test/oracle-level-wheels.mjs'], false],
-  ['source-fair', 'node', ['test/lib/source-fair.mjs'], false],
+  ['source-fair', 'node', ['test/lib/source-fair.ts'], false],
   ['sculpt-refs', 'node', ['--test', 'factory/sculpt/test_refs.mjs'], false, here, { noCore: true }],
   ['sculpt-prompts', 'node', ['--test', 'factory/sculpt/test_prompts.mjs'], false, here, { noCore: true }],
   ['husk-car', 'node', ['test/husk-car.mjs'], false],
   ['sculpted-car-decode', 'node', ['test/sculpted-car-decode.mjs'], false, here, { noCore: true }],
+  ['sliced-upload', 'node', ['test/sliced-upload.mjs'], false, here, { noCore: true }],
+  ['car-read-ahead', 'node', ['test/car-read-ahead.mjs'], false, here, { noCore: true }],
+  ['idle-worker', 'node', ['test/idle-worker.mjs'], false, here, { noCore: true }],
   ['sculpted-car-lod', 'node', ['test/sculpted-car-lod.mjs'], false, here, { noCore: true }],
   ['sculpted-car-layout', 'node', ['test/sculpted-car-layout.mjs'], false, here, { noCore: true }],
   ['vehicle-pbr-wheels', 'node', ['test/vehicle-pbr-wheels.mjs'], false, here, { noCore: true }],
@@ -411,6 +581,8 @@ let checks = [
   ['vehicle-damage-bridge', 'node', ['test/vehicle-damage-bridge.mjs'], false, here],
   ['vehicle-damage-bridge-gpu', 'node', ['test/vehicle-damage-bridge.mjs', '--gpu'], true, here],
   ['vehicle-damage-panels', 'node', ['test/vehicle-damage-panels.mjs'], false, here],
+  ['crash-visible', 'node', ['test/crash-visible.mjs'], false, here],
+  ['crumple-winding', 'node', ['test/crumple-winding.mjs'], false, here],
   ['vehicle-damage-wheels', 'node', ['test/vehicle-damage-wheels.mjs'], false, here, { noCore: true }],
   ['vehicle-damage-understructure', 'node', ['test/vehicle-damage-understructure.mjs'], false, here],
   ['vehicle-damage-crumple', 'node', ['test/vehicle-damage-crumple.mjs'], false, here, { noCore: true }],
@@ -427,8 +599,11 @@ let checks = [
   ['sculpted-car-integration', 'node', ['test/sculpted-car-integration.mjs'], false, here],
   ['sculpted-car-integration-gpu', 'node', ['test/sculpted-car-integration.mjs', '--gpu'], true, here],
   ['vehicle-pbr-interior', 'node', ['test/vehicle-pbr-interior.mjs'], false, here, { noCore: true }],
+  ['vehicle-sky-cover-grime', 'node', ['test/vehicle-sky-cover-grime.mjs'], false, here, { noCore: true }],
+  ['vehicle-sky-cover-grime-gpu', 'node', ['test/vehicle-sky-cover-grime.mjs', '--gpu'], true, here, { noCore: true }],
   ['patrol-car', 'node', ['../kits/test/patrol-car.mjs'], false, here, { noCore: true }],
   ['husk-residency', 'node', ['test/husk-residency.mjs'], false],
+  ['phone-memory-bloat', 'node', ['test/phone-memory-bloat.mjs'], false],
   ['zero-voxel-cars', 'node', ['../kits/test/zero-voxel-cars.mjs'], false],
   ['street-car-detail', 'node', ['../kits/test/street-car-detail.mjs'], false, here, { noCore: true }],
   ['husk-materials', 'node', ['test/husk-materials.mjs'], true],
@@ -445,6 +620,7 @@ let checks = [
   ['powers', 'node', ['test/powers.mjs'], true],
   ['blows', 'node', ['test/blows.mjs'], true],
   ['ghost', 'node', ['test/ghost.mjs'], false],
+  ['shoves', 'node', ['test/shoves.mjs'], false],
   ['sees', 'node', ['test/sees.mjs'], false],
   ['brings', 'node', ['test/brings.mjs'], false],
   ['tough', 'node', ['test/tough.mjs'], false],
@@ -452,6 +628,44 @@ let checks = [
   ['rules', 'node', ['test/rules.mjs'], true],
   ['realms', 'node', ['test/realms.mjs'], false],
   ['arrival', 'node', ['test/arrival.mjs'], false],
+  ['door-address', 'node', ['test/door-address.mjs'], false],
+  ['ping', 'node', ['test/ping.mjs'], false],
+  ['stream-opening', 'node', ['--test', 'test/stream-opening.mjs'], false],
+  ['newest-pose', 'node', ['--test', '--test-force-exit', '--experimental-test-module-mocks', 'test/newest-pose.mjs'], false],
+  ['door-clock', 'node', ['--test', 'test/door-clock.mjs'], false, here, { noCore: true }],
+  ['timed-people', 'node', ['--test', 'test/timed-people.mjs'], false],
+  ['timed-cars', 'node', ['--test', 'test/timed-cars.mjs'], false, here, { noCore: true }],
+  ['world-sky', 'node', ['test/world-sky.mjs'], false, here, { noCore: true }],
+  ['wire-compat', 'node', ['test/wire-compat.mjs'], false, here, { noCore: true }],
+  ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
+  ['figure', 'node', ['test/figure.mjs'], false, here, { noCore: true }],
+  ['together-mends', 'node', ['test/together-mends.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['together-blasts', 'node', ['test/together-blasts.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['together-hurt', 'node', ['test/together-hurt.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['shared-valet', 'node', ['test/shared-valet.mjs'], false],
+  ['valet-hill', 'node', ['test/valet-hill.mjs'], false],
+  ['together-valet', 'node', ['test/together-valet.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['honest-place', 'node', ['--test', '--test-force-exit', '--experimental-test-module-mocks', 'test/honest-place.mjs'], false],
+  ['car-doors', 'node', ['test/car-doors.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and gets into three parked cars by both sides' }],
+  ['together', 'node', ['test/together.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['together-figures', 'node', ['test/together-figures.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['together-chooser', 'node', ['test/together-chooser.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with a player' }],
+  ['together-sky', 'node', ['test/together-sky.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players at a time' }],
+  ['together-honest', 'node', ['test/together-honest.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['car-seats', 'node', ['--test', 'test/car-seats.mjs'], false, here, { noCore: true }],
+  ['car-boarding', 'node', ['--test', '../kits/test/car-boarding.mjs'], false, here, { noCore: true }],
+  ['passive', 'node', ['test/passive.mjs'], false],
+  ['passive-mode', 'node', ['../games/voxels-world/test/passive-mode.mjs'], false, here, { noCore: true }],
+  ['together-passive', 'node', ['test/together-passive.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['together-seats', 'node', ['test/together-seats.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with three players' }],
+  ['together-unlocks', 'node', ['test/together-unlocks.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['together-map', 'node', ['test/together-map.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['together-evening', 'node', ['test/together-evening.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  ['together-doors', 'node', ['test/together-doors.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
+  // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
+  ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],
+  ['world-packs', 'node', ['test/world-packs.mjs'], false],
+  ['follow-release', 'node', ['test/follow-release.mjs'], false],
   ['plugged', 'node', ['test/plugged.mjs'], true],
   ['plugins', 'node', ['test/plugins.mjs'], true],
   ['workshop', 'node', ['test/workshop.mjs'], true],
@@ -472,6 +686,8 @@ let checks = [
   ['worker-resilience', 'node', ['../kits/test/worker-resilience.mjs'], false],
   ['frame-worker-fixes', 'node', ['../games/voxels-world/test/frame-worker-fixes.mjs'], false],
   ['worker-recovery', 'node', ['test/worker-recovery.mjs'], false],
+  ['rotorcraft-worker', 'node', ['test/rotorcraft-worker.mjs'], false],
+  ['wrecker-worker', 'node', ['test/wrecker-worker.mjs'], false],
   ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
   ['phone-budget-node', 'node', ['../kits/test/phone-budget-node.mjs'], false],
   ['phone-keyboard', 'node', ['test/phone-keyboard.mjs'], false],
@@ -481,6 +697,16 @@ let checks = [
   ['canvas-readback', 'node', ['test/canvas-readback.mjs'], false],
   ['night-racing-shade', 'node', ['test/night-racing-shade.mjs'], true],
   ['beam-pool', 'node', ['test/beam-pool.mjs'], true],
+  ['crown-lamp', 'node', ['test/crown-lamp.mjs'], true],
+  ['kerb-edge', 'node', ['test/kerb-edge.mjs'], true],
+  ['wet-lamp', 'node', ['test/wet-lamp.mjs'], true],
+  ['wet-sign', 'node', ['test/wet-sign.mjs'], true],
+  ['wetness', 'node', ['--test', 'test/wetness.mjs'], false, here, { noCore: true }],
+  ['under-shade-gpu', 'node', ['test/under-shade-gpu.mjs'], true],
+  ['bits-near-gpu', 'node', ['test/bits-near-gpu.mjs'], true],
+  ['trim-lamp-gpu', 'node', ['test/trim-lamp-gpu.mjs'], true],
+  ['tyre-smoke-gpu', 'node', ['../kits/test/tyre-smoke-gpu.mjs'], true],
+  ['hidden-lamps', 'node', ['test/hidden-lamps.mjs'], false],
   ['webkit-gpu-lifecycle', 'node', ['test/webkit-gpu-lifecycle.mjs'], false],
   ['ios-webkit-trackc-perf', 'node', ['test/ios-webkit-trackc-perf.mjs'], false, here, { noCore: true }],
   ['pool-and-reach-bounds', 'node', ['../games/voxels-world/test/pool-and-reach-bounds.mjs'], false],
@@ -492,12 +718,20 @@ let checks = [
   ['hitch-fixes-node', 'node', ['../kits/test/hitch-fixes-node.mjs'], false],
   ['street-road-ask', 'node', ['../kits/test/street-road-ask.mjs'], false],
   ['street-soa', 'node', ['../kits/test/street-soa.mjs'], false, here, { noCore: true }],
+  ['street-between-steps', 'node', ['../kits/test/street-between-steps.mjs']],
   ['feedback-anomalies', 'node', ['../kits/test/feedback-anomalies.mjs'], false],
   ['network-opt', 'node', ['test/network-opt.mjs'], false],
   ['page-anomaly-clusters-node', 'node', ['../kits/test/page-anomaly-clusters.mjs', '--node-only'], false],
   ['ragdoll-live', 'node', ['test/ragdoll-live.mjs', '--wasm'], false],
   ['combat-bone-panic', 'node', ['../kits/test/combat-bone-panic.mjs'], false],
+  ['weapon-shots', 'node', ['../games/voxels-world/test/weapon-shots.mjs'], false],
+  ['player-hits', 'node', ['../games/voxels-world/test/player-hits.mjs'], false],
+  ['driver-hits', 'node', ['../games/voxels-world/test/driver-hits.mjs'], false],
+  ['knocked-out', 'node', ['../games/voxels-world/test/knocked-out.mjs'], false],
+  ['blast-reach', 'node', ['test/blast-reach.mjs'], false],
   ['server-security', 'node', ['test/server-security.mjs'], false],
+  ['server-mends', 'node', ['test/server-mends.mjs'], false],
+  ['fold-mends', 'node', ['test/fold-mends.mjs'], false],
   ['build-server-regressions', 'node', ['--test', 'test/build-server-regressions.mjs'], false],
   ['ai-statetree', 'node', ['test/ai-statetree.mjs'], false],
   ['eqs-perception', 'node', ['test/eqs-perception.mjs'], false],
@@ -509,7 +743,7 @@ let checks = [
   ['witness-dispatch', 'node', ['test/witness-dispatch.mjs'], false],
   ['world-living-city', 'node', ['test/world-living-city.mjs'], false],
   ['cable-overlap', 'node', ['../kits/test/cable-overlap.mjs'], false],
-  ['rail-corners', 'node', ['../kits/test/rail-corners.mjs'], false],
+  ['rail-corners', 'node', ['../kits/test/rail-corners.ts'], false],
   ['banner-fleet', 'node', ['test/banner-fleet.mjs'], false],
   ['boards-gate', 'node', ['test/boards-gate.mjs'], false],
   ['public-launch', 'node', ['../games/voxels-world/test/public-launch.mjs'], false, here, { noCore: true }],
@@ -533,6 +767,8 @@ let checks = [
   ['maker-qa', 'node', ['test/maker-qa.mjs'], false],
   ['build-tools', 'node', ['test/build-tools.mjs'], false],
   ['anchor-zones', 'node', ['test/anchor-zones.mjs'], false],
+  ['world-fold', 'node', ['test/world-fold.mjs'], false],
+  ['world-file', 'node', ['test/world-file.mjs'], false],
   ['fine', 'node', ['test/fine.mjs'], true],
   ['helper', 'node', ['test/helper.mjs'], true],
   ['kept', 'node', ['test/kept.mjs'], true],
@@ -540,20 +776,50 @@ let checks = [
   ['smooth-cars', 'node', ['test/smooth-cars.mjs'], true],
   ['street', 'node', ['test/street.mjs'], true, here, { maxMs: 4500_000, timeoutSec: 4200 }],
   ['neighborhood', 'node', ['../games/voxels-world/test/neighborhood.mjs'], false],
+  ['pavement-push', 'node', ['../games/voxels-world/test/pavement-push.mjs'], false],
+  ['prop-breakage', 'node', ['../games/voxels-world/test/prop-breakage.mjs'], false],
+  ['street-goods', 'node', ['../games/voxels-world/test/street-goods.mjs'], false],
+  ['street-slices', 'node', ['../games/voxels-world/test/street-slices.mjs'], false],
+  ['goods-breakage', 'node', ['../games/voxels-world/test/goods-breakage.mjs'], false],
+  ['planter-breakage', 'node', ['../games/voxels-world/test/planter-breakage.mjs'], false],
   ['specialist-npcs', 'node', ['../games/voxels-world/test/specialist-npcs.mjs'], false, here, { noCore: true }],
+  ['cabinet-signs', 'node', ['test/cabinet-signs.mjs'], false],
   ['storefront-slots', 'node', ['test/storefront-slots.mjs'], false],
   ['shop-props', 'node', ['test/shop-props.mjs'], false],
+  ['shopfront-ends', 'node', ['test/shopfront-ends.mjs'], false],
+  // On Chrome's software adapter: it takes no GPU turn.
+  ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
+  ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
+  ['placed-things', 'node', ['--test', 'test/placed-things.mjs'], false],
+  ['sf-placed-things', 'node', ['--test', '../games/voxels-world/test/sf-placed-things.mjs'], false, here, { noCore: true }],
+  ['building-inputs', 'node', ['--test', 'test/building-inputs.mjs'], false, here, { noCore: true }],
+  ['snapshot-buildings', 'node', ['--test', 'test/snapshot-buildings.mjs'], false, here, { noCore: true }],
+  ['bound-live-edits', 'node', ['--test', '../games/voxels-world/test/bound-live-edits.mjs'], false, here, { noCore: true }],
+  // The bake's side of it: which columns and which towers may change (sf/far/test_*.py).
+  ['far-bake', 'uv', ['run', '--quiet', '--no-project', '--python', '3.13', '--with', 'numpy', '--with', 'scipy', '--with', 'pyproj', '--with', 'shapely', '--with', 'pillow', '--with', 'opencv-python-headless', 'python', '-m', 'unittest', 'discover', '-s', 'sf/far'], false, here, { ciSkip: 'needs uv and a Python environment for the bake' }],
+  // Every building of the city has a generated one, and its record is sound (bay/bake_city.py, bay/building_forms.py).
+  ['generated-city', 'uv', ['run', '--quiet', '--no-project', '--python', '3.13', '--with', 'numpy', '--with', 'scipy', '--with', 'pyproj', '--with', 'shapely', '--with', 'pillow', '--with', 'opencv-python-headless', 'python', '-c',
+    "import sys, unittest; sys.path.insert(0, 'bay'); unittest.main(None, argv=['', 'test_bake_city', 'test_building_forms'])"], false, here, { ciSkip: 'needs uv and a Python environment for the bake' }],
+  ['landmark-lots', 'node', ['test/landmark-lots.mjs'], false],
+  ['select-homes', 'node', ['--test', 'test/select-homes.mjs'], false],
+  ['shop-front', 'node', ['test/shop-front.mjs'], false],
+  ['shop-front-blast', 'node', ['test/shop-front-blast.mjs'], false],
   ['pickup-banner', 'node', ['test/pickup-banner.mjs'], false],
   ['crowd-wiring', 'node', ['../kits/test/crowd-wiring.mjs'], false],
   ['ped-stuck-sunk', 'node', ['../kits/test/ped-stuck-sunk.mjs'], false],
   ['ped-yield-car', 'node', ['../kits/test/ped-yield-car.mjs'], false],
   ['npc-avoid-physics', 'node', ['../kits/test/npc-avoid-physics.mjs'], false],
   ['traffic-ai', 'node', ['../games/voxels-world/test/traffic-ai.mjs'], false],
+  ['parked-kerb', 'node', ['../kits/test/parked-kerb.mjs'], false, here, { noCore: true }],
   ['traffic-impact', 'node', ['../games/voxels-world/test/traffic-impact.mjs'], false],
   ['traffic-drivers', 'node', ['../kits/test/traffic-drivers.mjs'], false],
   ['drawn-cars', 'node', ['../kits/test/drawn-cars.mjs'], false],
   ['traffic-dead-end', 'node', ['../kits/test/traffic-dead-end.mjs'], false],
+  ['traffic-standstill', 'node', ['../kits/test/traffic-standstill.mjs'], false],
   ['traffic-turning', 'node', ['../kits/test/traffic-turning.mjs'], false],
+  ['traffic-ahead', 'node', ['../kits/test/traffic-ahead.mjs'], false],
+  ['traffic-barrier', 'node', ['../kits/test/traffic-barrier.mjs'], false],
+  ['traffic-crossing', 'node', ['../kits/test/traffic-crossing.mjs'], false],
   ['traffic-junctions', 'node', ['../kits/test/traffic-junctions.mjs'], false],
   ['junction-graph', 'node', ['test/junction-graph.mjs', '--pilot-if-missing'], false],
   ['racing-ai', 'node', ['test/racing-ai.mjs'], false],
@@ -568,6 +834,7 @@ let checks = [
   ['street-macro', 'node', ['../kits/test/street-macro.mjs'], false],
   ['racing-breakers', 'node', ['test/racing-breakers.mjs'], false],
   ['sf-pursuit-breakers', 'node', ['--test', '../games/voxels-world/test/sf-pursuit-breakers.mjs'], false],
+  ['ad-boards', 'node', ['--test', '../games/voxels-world/test/ad-boards.mjs'], false],
   ['map-search', 'node', ['../games/voxels-world/test/map-search.mjs'], false],
   ['made-cars', 'node', ['test/made-cars.mjs'], true],
   ['drawn', 'node', ['test/drawn.mjs'], true],
@@ -578,12 +845,13 @@ let checks = [
   ['client-security', 'node', ['test/client-security.mjs'], false],
   ['said', 'node', ['test/said.mjs'], true],
   ['rulewrite', 'node', ['test/rulewrite.mjs'], false, here, { ciSkip: 'takes ~5 min wall time (multi-trial QuickJS worlds)' }],
+  ['rule-check', 'node', ['--test', 'test/rule-check.mjs'], false, here, { noCore: true }],
   ['sound', 'node', ['test/sound.mjs'], false],
   ['sound-combat', 'node', ['../kits/test/sound-combat.mjs'], false],
   ['sound-audit', 'node', ['../games/voxels-world/test/sound-audit.mjs'], false, here, { noCore: true }],
-  ['race-mix', 'node', ['ears/race-mix.mjs'], false],
+  ['race-mix', 'node', ['ears/race-mix.ts'], false],
   ['ai-audio', 'node', ['test/ai-audio.mjs'], true],
-  ['engine-loops', 'node', ['test/engine-loops.mjs'], false],
+  ['engine-live', 'node', ['test/engine-live.mjs'], false],
   ['audio-workbench', 'node', ['test/audio-workbench.mjs'], true],
   ['smoke-grid', 'node', ['test/smoke-grid.mjs'], false],
   ['volumetric-bitmasks', 'node', ['test/volumetric-bitmasks.mjs'], true],
@@ -611,28 +879,65 @@ let checks = [
   ['weapon-roster-recoil', 'node', ['../kits/test/weapon-roster-recoil.mjs'], false],
   ['weapon-names', 'node', ['--test', '../games/voxels-world/test/weapon-names.mjs'], false, here, { noCore: true }],
   ['bullet-carve-decals', 'node', ['test/bullet-carve-decals.mjs'], false],
+  ['decal-boxes', 'node', ['test/decal-boxes.mjs'], true, here, { noCore: true }],
   ['ray-hit-entities', 'node', ['../kits/test/ray-hit-entities.mjs'], false, here, { noCore: true }],
   ['reset-weapons-regressions', 'node', ['test/reset-weapons-regressions.mjs'], true],
   ['bay-wasm-camera', 'node', ['../games/voxels-world/test/bay-wasm-camera.mjs'], false, here, { noCore: true }],
   ['joints-fine-sectors', 'node', ['test/joints-fine-sectors.mjs'], false, here, { noCore: true }],
   ['wand-look', 'node', ['test/wand-look.mjs'], false, here, { noCore: true }],
   ['regrow-and-warm', 'node', ['../games/voxels-world/test/regrow-and-warm.mjs'], false, here],
+  ['gi', 'node', ['test/gi.mjs'], true, here, { noCore: true }],
+  ['gi-ground', 'node', ['test/gi-ground.mjs'], true],
   ['gi-mass', 'node', ['test/gi-mass.mjs'], true, here, { noCore: true }],
+  ['gi-pane', 'node', ['test/gi-pane.mjs'], false, here, { noCore: true }],
   ['gi-stall', 'node', ['test/gi-stall.mjs'], true],
   ['effects-steam-skid', 'node', ['test/effects-steam-skid.mjs'], false, here, { noCore: true }],
   ['fog-water-rooms', 'node', ['test/fog-water-rooms.mjs'], true],
   ['rooms-gi', 'node', ['test/rooms-gi.mjs'], true],
+  ['past-gi-light', 'node', ['test/past-gi-light.mjs'], true],
   ['blast-core', 'node', ['test/blast-core.mjs'], true],
   ['grass-sun-shadow', 'node', ['test/grass-sun-shadow.mjs'], true],
   ['anchor-patterns', 'node', ['test/anchor-patterns.mjs'], true],
 ]
+
+async function main() {
+const VALUE_FLAGS = new Set(['--only', '--base', '--jobs', '--cpu-jobs', '--timeout'])
+const BOOL_FLAGS = new Set(['--changed', '--list', '--headed', '--no-draw', '--ci'])
+const USAGE = 'Usage: node test/all.mjs [--only falls,blast] [--changed [--base <ref>]] [--no-draw] [--ci] [--list] [--jobs 2] [--cpu-jobs 4] [--timeout 600] [--headed]'
+for (let i = 2; i < process.argv.length; i++) {
+  const a = process.argv[i]
+  if (a === '--help' || a === '-h') { console.log(USAGE); process.exit(0) }
+  const eq = a.indexOf('=')
+  const flag = eq > 0 ? a.slice(0, eq) : a
+  if (BOOL_FLAGS.has(a)) continue
+  if (VALUE_FLAGS.has(flag)) {
+    if (eq < 0 && process.argv[i + 1] !== undefined && !process.argv[i + 1].startsWith('--')) i++
+    continue
+  }
+  console.error(`unknown option: ${a}\n${USAGE}`)
+  process.exit(2)
+}
+
+// Run under a process that holds every turn on the GPU (a wrapper's `quiet`), checks that draw go one at a time: two
+// side by side would each take the GPU for its own.
+const jobs = hasEveryTurn() ? 1 : Number(arg('jobs', '2'))
+const timeoutRaw = has('timeout') ? arg('timeout', null) : null
+const cliTimeoutSec = timeoutRaw === null ? null : Number(timeoutRaw)
+if (has('timeout') && (!Number.isInteger(cliTimeoutSec) || cliTimeoutSec < 1)) {
+  console.error('--timeout takes a whole number of seconds, 1 or more (e.g. --timeout 600)')
+  process.exit(2)
+}
+const DEFAULT_TIMEOUT_SEC = 600
+if (hasEveryTurn()) console.log('every turn on the GPU is held for this run: checks that draw go one at a time')
+const t0 = Date.now()
+let checks = [...ALL_CHECKS]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))
 
 let elsewhere = []
 if (has('changed')) {
   const scriptOf = ([name, , args]) => {
-    const script = /^(?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([\w./-]+)\.mjs$/
+    const script = /^(?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([\w./-]+)\.(?:mjs|ts)$/
     const found = args.find((a) => script.test(a))
     return [name, found ? script.exec(found)[1] : name]
   }
@@ -640,7 +945,7 @@ if (has('changed')) {
   elsewhere = picked.elsewhere
   if (elsewhere.some((n) => /^sf(-|$)/.test(n))) console.log(`--changed: the SF realm's checks cover it too (npm --prefix engine run sf -- --changed)`)
   const standalone = elsewhere.filter((n) => !/^sf(-|$)/.test(n))
-  if (standalone.length) console.log(`--changed: standalone checks outside all.mjs also cover it: ${standalone.map((n) => `node engine/test/${n}.mjs`).join(', ')}`)
+  if (standalone.length) console.log(`--changed: standalone checks outside all.mjs also cover it: ${standalone.map((n) => `node engine/test/${n}.${existsSync(join(here, 'test', `${n}.ts`)) ? 'ts' : 'mjs'}`).join(', ')}`)
   checks = checks.filter((c) => picked.run.includes(c[0]))
 }
 // (A played session: a full or `--changed` run does not take the GPU for it.)
@@ -680,8 +985,12 @@ if (!checks.length) {
 const nonDrawing = checks.filter((c) => !c[3]), drawing = checks.filter((c) => c[3])
 const needsCore = checks.some((c) => !c[5]?.noCore)
 if (needsCore) {
-  const built = spawnSync('npm', ['run', '-s', 'core'], { cwd: here, encoding: 'utf8' })
-  if (built.status !== 0) { console.error(built.stdout + built.stderr); console.error('FAILED: the core did not build'); process.exit(1) }
+  if (canReuseReleaseCore(here)) {
+    console.log('core: keeping up-to-date release page/core.wasm')
+  } else {
+    const built = spawnSync('npm', ['run', '-s', 'core'], { cwd: here, encoding: 'utf8' })
+    if (built.status !== 0) { console.error(built.stdout + built.stderr); console.error('FAILED: the core did not build'); process.exit(1) }
+  }
 }
 const chromeEnv = chromeLaunchEnv(process.env)
 const activeChildren = new Set()
@@ -810,3 +1119,6 @@ try {
 const flakeNote = flaked.length ? ` (${flaked.length} flaked beside others, passed alone: ${flaked.join(', ')})` : ''
 console.log(`${failed ? `FAILED: ${failed} of ${total}` : `all ${total} ok`}${flakeNote} in ${((Date.now() - t0) / 1000).toFixed(0)} s`)
 process.exit(failed ? 1 : 0)
+}
+
+if (import.meta.main) await main()

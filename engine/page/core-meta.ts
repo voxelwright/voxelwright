@@ -1,6 +1,6 @@
-// Which core a report came from (#1924). core/build.mjs writes the compiler and optimiser into a custom section of
+// Which core a report came from (#1924). core/build.ts writes the compiler and optimiser into a custom section of
 // core.wasm, so the record travels inside the bytes through the build cache, the deploy cache, the content-hashed
-// rename (sf/bundle.mjs) and every server, and cannot be left behind or describe another file. The page reads it
+// rename (sf/bundle.ts) and every server, and cannot be left behind or describe another file. The page reads it
 // from the file it loads, with that file's size and hash. The one owner of the section's format.
 
 export const CORE_SECTION = 'vw.build'
@@ -12,12 +12,16 @@ export interface CoreStamp {
   wasmOpt: string | null
   /** The optimising arguments it ran with, or null when it did not run. */
   optFlags: string | null
+  /** The Cargo profile core/build.ts built with. Absent in a core stamped before #2872. */
+  profile?: string
 }
 
 export interface CoreBuild {
   rustc: string | null
   wasmOpt: string | null
   optFlags: string | null
+  /** The Cargo profile, where the stamp names one (`release` is what players get). */
+  profile?: string
   /** The file as served. */
   bytes: number
   /** Its SHA-256, first 12 hex digits (null where the page has no `crypto.subtle`: plain http off this machine). */
@@ -79,15 +83,16 @@ export function readStamp(wasm: Uint8Array): CoreStamp | null {
     const cursor = { at: body }, length = leUint(wasm, cursor), data = cursor.at + length
     if (!(data <= end) || text.decode(wasm.subarray(cursor.at, data)) !== CORE_SECTION) continue
     try {
-      const { rustc, wasmOpt = null, optFlags = null } = (JSON.parse(text.decode(wasm.subarray(data, end))) ?? {}) as Record<string, unknown>
-      return word(rustc) && (wasmOpt === null || word(wasmOpt)) && (optFlags === null || word(optFlags)) ? { rustc, wasmOpt, optFlags } : null
+      const { rustc, wasmOpt = null, optFlags = null, profile } = (JSON.parse(text.decode(wasm.subarray(data, end))) ?? {}) as Record<string, unknown>
+      return word(rustc) && (wasmOpt === null || word(wasmOpt)) && (optFlags === null || word(optFlags)) && (profile === undefined || word(profile))
+        ? { rustc, wasmOpt, optFlags, ...(profile === undefined ? {} : { profile }) } : null
     } catch { return null }
   }
   return null
 }
 
 /** The bytes of the module's largest function body, or 0 where it has none. V8 compiles a function whole at its first
- * call, so core/build.mjs bounds this (#1924). */
+ * call, so core/build.ts bounds this (#1924). */
 export function largestFunction(wasm: Uint8Array): number {
   const code = sections(wasm)?.find((s) => s.id === 10)
   if (!code) return 0
@@ -108,6 +113,7 @@ export async function coreBuildOf(wasm: Uint8Array<ArrayBuffer>): Promise<CoreBu
     rustc: stamp?.rustc ?? null,
     wasmOpt: stamp?.wasmOpt ?? null,
     optFlags: stamp?.optFlags ?? null,
+    ...(stamp?.profile === undefined ? {} : { profile: stamp.profile }),
     bytes: wasm.length,
     sha256: digest && Array.from(digest.subarray(0, 6), (b) => b.toString(16).padStart(2, '0')).join(''),
   }

@@ -1,15 +1,16 @@
 // Primary world-marching, atmosphere, dynamic shadows, catenary wire shadows, GI/ReSTIR, rubble, and grass passes inside `frame()` (#140, #165, #407, #584, #704).
-import { overheadMasts, overheadWires, overheadWiresRevision } from '../../../../../engine/page/bay.ts'
+import { overheadMasts, overheadWires, overheadWiresRevision, TREE_MESH_ON } from '../../../../../engine/page/bay.ts'
+import { frameTurns } from '../../../../../engine/page/turns.ts'
 import { tieWires } from '../../../../../engine/page/wire-ties.ts'
 import type { WindFieldPass, WindVehicleInput } from '../../../../../engine/page/wind-field.ts'
 import { LAMP, POLE, STEEL_POLE } from '../../../../../engine/page/street-furniture.ts'
-import type { Grass } from '../../../../../engine/page/grass.ts'
+import type { CellBox, Grass } from '../../../../../engine/page/grass.ts'
 import { GROUND_TRAIL_HIGH_DIM, GROUND_TRAIL_LOW_DIM, type GroundTrails } from '../../../../../engine/page/ground-trails.ts'
 import { patrolPulseMask } from '../../../../../engine/page/hero-constants.ts'
-import { HERO_ALL_PARTS } from '../../../../../engine/page/hero-limits.mjs'
+import { HERO_ALL_PARTS } from '../../../../../engine/page/hero-limits.ts'
 import { huskStreet, type HuskStreetPass } from '../../../../../engine/page/husk-car.ts'
 import { furniture, furnitureView } from '../../../../../engine/page/street-furniture.ts'
-import { lightBudgetFor, setLightBudget } from '../../../../../engine/page/light-budget.ts'
+import { lampsWantRestir, lightBudgetFor, setLightBudget } from '../../../../../engine/page/light-budget.ts'
 import {
   COUNT,
   DEFAULT_SKY_EXPOSURE,
@@ -24,17 +25,15 @@ import {
 } from '../../../../../engine/page/march.ts'
 import { parsePhase6GiQuery } from '../../../../../engine/page/perf-mode.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
-import { DEFAULT_ATMOSPHERE } from '../../../../../engine/page/sky-lut.ts'
-import { BAY_DAWN_SKY, DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, STYLE_C_SKY_CONTROLS, type ResolvedSkyExposures } from '../../../../../engine/page/style.ts'
+import { skyFrame, type SkyInput } from '../../../../../engine/page/sky-frame.ts'
+import { fogBank, getSkyControls } from '../../../../../engine/page/style.ts'
 import { playClock } from '../../../../../engine/page/play-clock.ts'
 import { createUpscaleJitter } from '../../../../../engine/page/taa-config.ts'
 import type { VolumetricCloudsParams } from '../../../../../engine/page/volumetric-clouds.ts'
 import { shouldEmitWaterWake, WIND_SLOT_BASE_Y_OFFSET } from '../../../../../engine/page/water.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
 
-import type { PendingShaderProbe, ActiveShaderProbe, SceneOverlayPasses, SceneRendererDeps, ScenePassInput, ScenePassOut, SceneRenderer, MutableSkyLutParams, MutableVolCloudsParams, MutableMarchExtra } from './frame-scene-contract.ts'
-
-declare global { var VW_LANDING: boolean | undefined }
+import type { PendingShaderProbe, ActiveShaderProbe, SceneOverlayPasses, SceneRendererDeps, ScenePassInput, ScenePassOut, SceneRenderer, MutableMarchExtra } from './frame-scene-contract.ts'
 
 const ZERO_JITTER: readonly [number, number] = [0, 0]
 
@@ -94,6 +93,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     getRestirOverride,
     getRestirPass,
     getCatenaryWires,
+    getStreetTrees,
     getCatenaryEnabled,
     getCatenaryShadowsEnabled,
     getLampPhaseOverride,
@@ -166,11 +166,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     giOff: false,
     fastShade: false,
   }
-  const cloudPosKmScratch: [number, number, number] = [0, 0, 0]
-  const cloudSunDirScratch: [number, number, number] = [0, 0, 0]
-  const cloudSunColScratch: [number, number, number] = [0, 0, 0]
-  const cloudAmbSkyScratch: [number, number, number] = [0, 0, 0]
-  const cloudAmbGndScratch: [number, number, number] = [0, 0, 0]
   const wireAnchorScratch: [number, number, number] = [0, 0, 0]
   /** The overhead lines tied to their poles, and the `furniture.told` and `furniture.stir` they were last tied and hung for. */
   let wiresStrung: readonly number[] = []
@@ -430,42 +425,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     ? { querySet: clock.set, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 }
     : undefined
 
-  const skyLutParamsScratch: MutableSkyLutParams = {
-    sunDir: shown.rawSun,
-    horizonWhiten: 0,
-    horizonWarm: 0,
-    rayleighScattering: [DEFAULT_ATMOSPHERE.rayleighScattering[0], DEFAULT_ATMOSPHERE.rayleighScattering[1], DEFAULT_ATMOSPHERE.rayleighScattering[2]],
-    haze: 1.0,
-    cameraAltitudeKm: 0.05,
-    cameraForward: [0, 0, -1],
-    cameraRight: [1, 0, 0],
-    cameraUp: [0, 1, 0],
-    cameraTanHalfFovY: 1,
-    cameraAspect: 1,
-  }
-  const volCloudsParamsScratch: MutableVolCloudsParams = {
-    renderSize: [1, 1],
-    cameraPosKm: cloudPosKmScratch,
-    cameraForward: [0, 0, -1],
-    cameraRight: [1, 0, 0],
-    cameraUp: [0, 1, 0],
-    tanHalfFovY: 1,
-    aspect: 1,
-    sunDir: cloudSunDirScratch,
-    sunColor: cloudSunColScratch,
-    applySunTransmittance: true,
-    ambientSky: cloudAmbSkyScratch,
-    ambientGround: cloudAmbGndScratch,
-    silverLiningG: 0.72,
-    coverage: 0,
-    densityScale: 7.4,
-    cloudType: 0.78,
-    detailErosion: 0.36,
-    time: 0,
-    strength: 0,
-    reset: false,
-    timestampWrites: undefined,
-  }
   const marchExtraScratch: MutableMarchExtra = {
     dt: 0,
     podiumActive: false,
@@ -493,8 +452,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     clusterActive: false,
     skipLocalLights: false,
     skipGtao: false,
+    skipGi: false,
+    skipRestir: false,
     froxelFogActive: false,
     giActive: false,
+    giCarry: false,
     giReset: false,
     giSvgfReset: false,
     giForceFull: false,
@@ -506,22 +468,16 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     restirFrame: 0,
     restirDt: 0,
   }
-  const grassUpdateScratch: { dt: number; pushPos: readonly [number, number, number] | null; forceRefresh: boolean } = {
+  const grassUpdateScratch: { dt: number; pushPos: readonly [number, number, number] | null; forceRefresh: boolean; touched: readonly CellBox[] } = {
     dt: 0,
     pushPos: null,
     forceRefresh: false,
+    touched: [],
   }
-  const skyControlsScratch = makeSkyControlsScratch()
-  const resolvedSkyScratch: ResolvedSkyExposures = {
-    visibleSkyGain: 1.0,
-    reflectedSkyGain: 1.0,
-    skyShGain: 1.0,
-    aerialGain: 1.0,
-    visibleSkyExposure: DEFAULT_SKY_EXPOSURE,
-    reflectedSkyExposure: DEFAULT_SKY_EXPOSURE,
-    skyShExposure: DEFAULT_SKY_EXPOSURE,
-    aerialExposure: DEFAULT_SKY_EXPOSURE,
-    atmoHazeFloor: DEFAULT_ATMO_HAZE_FLOOR,
+  const heaven = skyFrame(shown)
+  const skyInputScratch: SkyInput = {
+    v: { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 1 }, aspect: 1, size: [1, 1], at: pose,
+    camAltKm: 0.05, seconds: 0, fogLvl: 0, fogSky: 0, overcast: 0, dayFade: 0, goldenHaze: 0, bayDawn: false,
   }
   let shadowPiecesThisFrame = false
   let shadowHuskThisFrame = false
@@ -542,6 +498,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     overlayTemporal: overlayTemporalScratch,
     activeProbe: null,
     seconds: 0,
+    airSeconds: 0,
     aspect: 1,
     isDebugOrPlain: false,
     fogLvl: 0,
@@ -565,6 +522,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     volCloudsRan: false,
     gtaoRan: false,
     giRan: false,
+    giCarried: false,
     restirRan: false,
     contactShadowsActive: false,
     windowed: false,
@@ -595,6 +553,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     restirNeedsReset: true,
     restirFrame: 0,
     grassNeedsRefresh: false,
+    grassTouched: [],
     lastWireRev: -1,
     lastWireX: NaN,
     lastWireZ: NaN,
@@ -661,11 +620,15 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       out.dynShadowRan = false
       out.volCloudsRan = false
       out.giRan = false
+      out.giCarried = false
       out.restirRan = false
 
       const seconds = (now - started) / 1000
+      // What moves in the air and on the water goes by the shared world's clock where there is one, so it is in the same place for everyone in it.
+      const airSeconds = deps.getAirTime?.()?.(now) ?? seconds
       const aspect = to.size[0] / Math.max(1, to.size[1])
       out.seconds = seconds
+      out.airSeconds = airSeconds
       out.aspect = aspect
 
       if (pose.y > spaceY) {
@@ -768,7 +731,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const camAltKm = Math.max(0.005, (v.eye[1] / M) * 0.001)
       // Clear-day golden-hour atmospheric Mie haze (#810): desktop/tablet only when sun is low so
       // sunlit street canyons and distant landmarks get shadowed golden depth without midday froxel cost.
-      const goldenHaze = !phone && !globalThis.VW_LANDING
+      const goldenHaze = !phone
         ? march.day * shown.direct * Math.max(0, Math.min(1, (shown.low - 0.14) / 0.56)) * Math.max(0, 1 - Math.max(fogLvl, march.rain, march.cloud))
         : 0
       const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15 || goldenHaze >= 0.04
@@ -807,7 +770,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       updateLocalLights(v, lampPhases)
       const restirOverride = getRestirOverride()
       const restirWanted = restirOverride ?? (giWanted && activeSpec.restir)
-      const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && lit.restir && !off.has('restir') && !isDebugOrPlain)
+      const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && (restirOverride || lampsWantRestir(march.localLights.clusterCount, march.day, march.direct, march.roofed, state.lastRestirActive)) && lit.restir && !off.has('restir') && !isDebugOrPlain)
       if (!restirActive) state.restirNeedsReset = true
       if (clusterActive && (march.localLights.clusterCount > 0 || state.clusterHadLights)) {
         march.localLights.dispatchCluster(
@@ -822,129 +785,19 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         out.clusterRan = true
       }
 
-      // 2. Physically based Sky & Atmosphere LUTs (dirty-tracked; ~0.03 ms cached noop).
-      // Style C's clear-day sky fades out as the sun nears the horizon (golden hour keeps today's warm sky), unless a fog bank lies on the scene (dawn keeps its clear warm sky).
-      const styleFade = Math.max(skyDayFade(physSun[1]), Math.min(1, fogLvl * 2))
-      const skyControls = deps.bayDawn?.() ? BAY_DAWN_SKY : fadeSkyControls(getSkyControls(), styleFade, skyControlsScratch)
-      let skyExposure = DEFAULT_SKY_EXPOSURE
-      let aerialStrength = 0
-      if (skyLutActive && skyLut) {
-        const altQuantKm = Math.round(Math.max(0.01, camAltKm) * 100) / 100
-        // Cap warm Mie haze during fog so foreground glass reflects cool misty coastal slate-blue sky.
-        const atmoHaze = Math.max(skyControls.atmoHazeFloor, Math.min(2.6, (march.air.haze ?? 1.0) * (1.0 + Math.min(0.35, fogLvl * 0.35) + march.rain * 0.55 + march.cloud * 0.30)))
-        skyLutParamsScratch.sunDir = physSun
-        skyLutParamsScratch.haze = atmoHaze
-        skyLutParamsScratch.horizonWhiten = horizonWhitenAmount(skyControls, styleFade, physSun[1])
-        skyLutParamsScratch.horizonWarm = goldenWarmAmount(skyControls, physSun[1], fogLvl)
-        for (let k = 0; k < 3; k++) skyLutParamsScratch.rayleighScattering[k] = DEFAULT_ATMOSPHERE.rayleighScattering[k] * skyControls.rayleighScale[k]
-        skyLutParamsScratch.cameraAltitudeKm = altQuantKm
-        skyLutParamsScratch.cameraForward = v.forward
-        skyLutParamsScratch.cameraRight = v.right
-        skyLutParamsScratch.cameraUp = v.up
-        skyLutParamsScratch.cameraTanHalfFovY = v.tanHalf
-        skyLutParamsScratch.cameraAspect = aspect
-        skyLut.update(encoder, skyLutParamsScratch)
-        // Calibrate physical Hillaire radiance to vibrant California clear-day blue (~1.12) and a gentle
-        // golden-hour boost (~1.26 max) so sunset stays rich amber without clipping or bleaching downtown.
-        skyExposure = (DEFAULT_SKY_EXPOSURE + 0.14 * shown.low) * (1.0 - 0.18 * overcast)
-        aerialStrength = Math.exp(-Math.max(camAltKm - 1.0, 0) * 0.65) * dayFade * (1.0 - Math.min(1, fogSky * 0.85)) * (1.0 - 0.38 * shown.low) * (1.0 - 0.35 * (froxelFogActive ? goldenHaze : 0))
-      }
-      resolveSkyExposures(skyExposure, skyControls, resolvedSkyScratch)
-
-      // 3. Quarter-res 4x4 temporally amortized Volumetric 3D Clouds (faded cleanly off at night).
+      // 2 and 3. The sky and its clouds (sky-frame.ts), which the front page's view draws too.
+      skyInputScratch.v = v; skyInputScratch.aspect = aspect; skyInputScratch.size = to.size
+      skyInputScratch.at = pose; skyInputScratch.camAltKm = camAltKm; skyInputScratch.seconds = airSeconds
+      skyInputScratch.fogLvl = fogLvl; skyInputScratch.fogSky = fogSky; skyInputScratch.overcast = overcast; skyInputScratch.dayFade = dayFade
+      skyInputScratch.goldenHaze = froxelFogActive ? goldenHaze : 0
+      skyInputScratch.bayDawn = deps.bayDawn?.() ?? false
+      const { controls: skyControls, exposure: skyExposure, aerialStrength } = heaven.sky(encoder, skyLutActive ? skyLut : null, march, skyInputScratch)
       if (volCloudsActive && volClouds) {
         const volCloudsMax = getVolCloudsMax()
         if (to.size[0] > volCloudsMax[0] || to.size[1] > volCloudsMax[1]) {
           ensureVolCloudsSize(to.size[0], to.size[1])
         }
-        const airCloud = Math.max(0, Math.min(1, march.air.clouds))
-        let cov = airCloud <= 0 ? 0 : 0.49 + 0.07 * airCloud
-        let dens = 7.4
-        let cType = 0.78
-        let erosion = 0.36
-        // Style C (#1051): clear days keep readable white cumulus puffs instead of thin wisps; weather paths below win.
-        if (airCloud > 0 && skyControls.clearCloudCover > cov) cov = skyControls.clearCloudCover
-        // Its puffs are cut harder too (#1440): at the base erosion their sides faded over a street's width of sky.
-        // By the share of the clear day sky that is left, so golden hour, the Bay's dawn, cloud, fog and rain keep their own.
-        const crisp = airCloud > 0 && skyControls !== BAY_DAWN_SKY ? Math.min(1, skyControls.clearCloudCover / STYLE_C_SKY_CONTROLS.clearCloudCover) * Math.max(0, 1 - Math.max(march.cloud, march.rain, fogSky) * 4) : 0
-        dens += 2.6 * crisp
-        erosion += 0.2 * crisp
-        if (march.cloud > 0) {
-          cov = Math.max(cov, 0.58 + march.cloud * 0.32)
-          dens = Math.max(dens, 7.2 + march.cloud * 2.0)
-          cType = Math.min(cType, 0.78 - march.cloud * 0.46)
-          erosion = Math.min(erosion, 0.36 - march.cloud * 0.12)
-        }
-        // Style C (#1160): over a low dawn bank the sky stays mostly clear (`fogBankCloudCover`), not the fog's overcast.
-        const bankSky = skyControls.fogBankCloudCover > 0 ? skyControls.fogLowLying * fogBank(fogLvl) : 0
-        if (fogSky > 0) {
-          cov = Math.max(cov, 0.60 + fogSky * 0.26)
-          dens = Math.max(dens, 6.2 + fogSky * 1.8)
-          cType = Math.min(cType, 0.35)
-          erosion = Math.min(erosion, 0.24)
-        }
-        if (march.rain > 0) {
-          cov = Math.max(cov, 0.66 + march.rain * 0.28)
-          dens = Math.max(dens, 6.4 + march.rain * 2.8)
-          cType = Math.min(cType, 0.22)
-          erosion = Math.min(erosion, 0.20)
-        }
-        const drySky = Math.max(0, 1 - Math.max(march.rain, march.cloud) * 4)
-        if (bankSky > 0 && drySky > 0) cov += (skyControls.fogBankCloudCover - cov) * bankSky * drySky
-        // Style C golden hour (C-04, #1160): crisp sculpted clouds with bright gold sun-lit rims and rose-lavender shadow faces.
-        const goldenCloud = goldenWarmAmount(skyControls, physSun[1], fogLvl) * drySky
-        if (goldenCloud > 0) {
-          dens += 3.2 * goldenCloud
-          erosion = Math.min(0.46, erosion + 0.09 * goldenCloud)
-        }
-        cov = Math.min(0.94, cov)
-        const twilightFade = Math.min(1, Math.max(0, (dayFade - 0.12) / 0.26))
-        const cloudStrength = twilightFade * (0.86 + 0.14 * Math.max(airCloud, march.cloud, fogSky, march.rain))
-        const sunAtten = (1.0 - march.rain * 0.45 - march.cloud * 0.28 - fogSky * 0.30) * (1.0 - 0.34 * shown.low)
-        cloudPosKmScratch[0] = pose.x * 0.001; cloudPosKmScratch[1] = camAltKm; cloudPosKmScratch[2] = pose.z * 0.001
-        cloudSunDirScratch[0] = physSun[0]; cloudSunDirScratch[1] = physSun[1]; cloudSunDirScratch[2] = physSun[2]
-        cloudSunColScratch[0] = 3.55 * sunAtten * (1 + 1.05 * goldenCloud)
-        cloudSunColScratch[1] = 3.40 * sunAtten * (1 + 0.65 * goldenCloud)
-        cloudSunColScratch[2] = 3.22 * sunAtten * (1 + 0.04 * goldenCloud)
-        const cloudSilverG = (0.72 - 0.18 * shown.low) * (1.0 - 0.35 * fogSky)
-        const fogAmbBoost = fogSky > 0.05 || march.cloud > 0.1 ? Math.max(fogSky, march.cloud) : 0
-        if (fogAmbBoost > 0) {
-          cloudAmbSkyScratch[0] = 0.34 + 0.20 * fogAmbBoost
-          cloudAmbSkyScratch[1] = 0.42 + 0.18 * fogAmbBoost
-          cloudAmbSkyScratch[2] = 0.54 + 0.14 * fogAmbBoost
-          cloudAmbGndScratch[0] = 0.22 + 0.14 * fogAmbBoost
-          cloudAmbGndScratch[1] = 0.25 + 0.15 * fogAmbBoost
-          cloudAmbGndScratch[2] = 0.30 + 0.16 * fogAmbBoost
-        } else {
-          cloudAmbSkyScratch[0] = 0.30 + 0.08 * shown.low + 0.14 * goldenCloud
-          cloudAmbSkyScratch[1] = 0.44 - 0.12 * shown.low - 0.09 * goldenCloud
-          cloudAmbSkyScratch[2] = 0.68 - 0.26 * shown.low + 0.09 * goldenCloud
-          cloudAmbGndScratch[0] = 0.15 + 0.08 * shown.low + 0.08 * goldenCloud
-          cloudAmbGndScratch[1] = 0.17 - 0.02 * shown.low - 0.03 * goldenCloud
-          cloudAmbGndScratch[2] = 0.22 - 0.06 * shown.low + 0.11 * goldenCloud
-        }
-        volCloudsParamsScratch.renderSize = to.size
-        volCloudsParamsScratch.cameraPosKm = cloudPosKmScratch
-        volCloudsParamsScratch.cameraForward = v.forward
-        volCloudsParamsScratch.cameraRight = v.right
-        volCloudsParamsScratch.cameraUp = v.up
-        volCloudsParamsScratch.tanHalfFovY = v.tanHalf
-        volCloudsParamsScratch.aspect = aspect
-        volCloudsParamsScratch.sunDir = cloudSunDirScratch
-        volCloudsParamsScratch.sunColor = cloudSunColScratch
-        volCloudsParamsScratch.applySunTransmittance = true
-        volCloudsParamsScratch.ambientSky = cloudAmbSkyScratch
-        volCloudsParamsScratch.ambientGround = cloudAmbGndScratch
-        volCloudsParamsScratch.silverLiningG = cloudSilverG
-        volCloudsParamsScratch.coverage = cov
-        volCloudsParamsScratch.densityScale = dens
-        volCloudsParamsScratch.cloudType = cType
-        volCloudsParamsScratch.detailErosion = erosion
-        volCloudsParamsScratch.time = seconds
-        volCloudsParamsScratch.strength = cloudStrength
-        volCloudsParamsScratch.reset = taaReset || state.volCloudsNeedsReset
-        volCloudsParamsScratch.timestampWrites = timedBase ? volCloudsTimingScratch : undefined
-        volClouds.update(encoder, volCloudsParamsScratch)
+        heaven.clouds(encoder, volClouds, march, skyInputScratch, taaReset || state.volCloudsNeedsReset, timedBase ? volCloudsTimingScratch : undefined)
         state.volCloudsNeedsReset = false
         out.volCloudsRan = true
       }
@@ -968,6 +821,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         if (!podiumActive && !off.has('furniture') && !off.has('furnitureShadows')) furnitureView()?.castShadows(dynShadows, v.eye)
         // Skinned people cast their own bodies (#1066); a street with no pieces still needs the cascade passes for them.
         const hasSkinnedCasters = Boolean(drawPeople && folkRef?.hasSkinned && folkRef.characters?.castShadows(dynShadows))
+        // The trees' trunks, whose cells the makers left to their meshes (#2647). Last, so the street's own keep their room.
+        if (TREE_MESH_ON && !podiumActive && !off.has('trees')) getStreetTrees?.()?.castTrunkShadows(dynShadows, v.eye[0], v.eye[2])
         shadowPiecesThisFrame = Boolean(hasShadowMeshes && fallingRef)
         shadowHuskThisFrame = hasHuskShadows
         shadowHuskPass = hasHuskShadows ? huskActive : null
@@ -1035,9 +890,9 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           windParamsScratch.eye = v.eye
           windParamsScratch.marchAnchor = marchAnchorScratch
           windParamsScratch.dt = simDt
-          windParamsScratch.time = seconds
+          windParamsScratch.time = airSeconds
           // Onshore San Francisco Bay WNW breeze that rotates subtly with overcast/fog/rain.
-          const breezeAngle = 0.56 + 0.14 * Math.sin(seconds * 0.03)
+          const breezeAngle = 0.56 + 0.14 * Math.sin(airSeconds * 0.03)
           windParamsScratch.windDirX = Math.cos(breezeAngle)
           windParamsScratch.windDirZ = Math.sin(breezeAngle)
           windParamsScratch.windSpeedMs = 5.4 + march.rain * 5.2 + fogLvl * 2.1
@@ -1218,13 +1073,13 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.skyLutBlend = skyLutActive ? dayFade : 0.0
       marchExtraScratch.skySunDir = physSun
       marchExtraScratch.skyExposure = skyExposure
-      marchExtraScratch.visibleSkyGain = resolvedSkyScratch.visibleSkyGain
-      marchExtraScratch.reflectedSkyGain = resolvedSkyScratch.reflectedSkyGain
+      marchExtraScratch.visibleSkyGain = heaven.resolved.visibleSkyGain
+      marchExtraScratch.reflectedSkyGain = heaven.resolved.reflectedSkyGain
       marchExtraScratch.reflectedSkyWhiten = skyControls.reflectedSkyWhiten
       marchExtraScratch.bayWaterStyle = skyControls.bayWaterStyle
       marchExtraScratch.foliageClean = skyControls.foliageClean
-      marchExtraScratch.skyShExposure = resolvedSkyScratch.skyShExposure
-      marchExtraScratch.aerialExposure = resolvedSkyScratch.aerialExposure
+      marchExtraScratch.skyShExposure = heaven.resolved.skyShExposure
+      marchExtraScratch.aerialExposure = heaven.resolved.aerialExposure
       marchExtraScratch.skyOvercast = overcast
       marchExtraScratch.aerialStrength = aerialStrength
       marchExtraScratch.camAltKm = camAltKm
@@ -1233,11 +1088,14 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.dynShadowActive = dynShadowActive && (dynShadows?.stats().active ?? false)
       marchExtraScratch.clusterActive = clusterActive
       marchExtraScratch.skipGtao = shedding('gtaoOff')
+      marchExtraScratch.skipGi = Boolean(shedding('giOff') && !podiumActive && (giPass || phase6Experimental) && giWanted && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
+      marchExtraScratch.skipRestir = Boolean(shedding('restirOff') && !podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && (restirOverride || lampsWantRestir(march.localLights.clusterCount, march.day, march.direct, march.roofed, true)) && !off.has('restir') && !isDebugOrPlain)
       marchExtraScratch.froxelFogActive = froxelFogActive
       marchExtraScratch.giActive = giActive
       marchExtraScratch.giReset = giDoReset
       marchExtraScratch.giSvgfReset = state.giSvgfReset
       marchExtraScratch.giForceFull = giDoForceFull
+      marchExtraScratch.giCarry = !frameTurns.light
       // Quality step `giHalfRate` (res-governor.ts): the cascades re-traced over 16 frames, not 8.
       marchExtraScratch.giAmortizeStride = shedding('giHalfRate') ? 16 : 8
       marchExtraScratch.giFlames = getFlames()
@@ -1281,7 +1139,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         to,
         v,
         flags,
-        seconds,
+        airSeconds,
         timed ? marchTimingScratch : undefined,
         undefined,
         undefined,
@@ -1293,6 +1151,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (drawPeople && folkRef?.hasSkinned) folkRef.characters?.recordGiProbe(encoder, (phase6Experimental ? march.legacyGiRan : giRan) ? giPass : null)
       const restirRan = march.restirRan
       out.giRan = giRan
+      out.giCarried = march.giCarried
       out.restirRan = restirRan
       state.lastGiActive = giRan
       state.lastRestirActive = restirRan
@@ -1314,13 +1173,13 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (!march.under) {
         // Volumetric 3D clouds are now composited inline in march-shade.ts's sky-miss branch behind USE_VOL_CLOUDS (#1182);
         // farModel and portalDraw overwrite sky pixels cleanly on top.
-        if (!podiumActive && !studioDarkBackdrop && !off.has('far')) farModel.draw(encoder, to, v, sceneVelocity)
+        if (!podiumActive && !studioDarkBackdrop && !off.has('far')) farModel.draw(encoder, to, v, sceneVelocity, ndcJitterScratch)
         if (skyEggs && !studioDarkBackdrop && !podiumDarkroom) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask, sceneVelocity)
-        if (marineRef && !froxelFogActive && !studioDarkBackdrop && !podiumDarkroom) marineRef.draw(encoder, to, farModel.depth, v, seconds)
+        if (marineRef && !froxelFogActive && !studioDarkBackdrop && !podiumDarkroom) marineRef.draw(encoder, to, farModel.depth, v, airSeconds)
       }
-      if (waterRef && !podiumActive && !off.has('water')) waterRef.draw(encoder, to, v, seconds)
+      if (waterRef && !podiumActive && !off.has('water')) waterRef.draw(encoder, to, v, airSeconds)
       // Far model emits static camera-reprojected velocity directly; portal, rubble, and sky-eggs write their own (2, 2) markers (#1181).
-      if (rubble && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v, undefined, sceneVelocity) }
+      if (rubble && !off.has('avbd') && rubble.count > 0) { rubble.stand(ph?.me.feet?.at ?? null); rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v, undefined, sceneVelocity) }
       // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.
       // Skipped on `min` (`fastShade`) and phones (`#1594`) to save 400K blade vertices + a full target load/store pass.
       if (grass && ph && !phone && !activeFeatures.fastShade && !podiumActive && !off.has('grass')) {
@@ -1333,8 +1192,10 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         grassUpdateScratch.dt = dt * worldRate
         grassUpdateScratch.pushPos = ph.me.feet?.at ?? null
         grassUpdateScratch.forceRefresh = state.grassNeedsRefresh
+        grassUpdateScratch.touched = state.grassTouched
         grass.update(v.eye, ph.groundSample, grassUpdateScratch)
         state.grassNeedsRefresh = false
+        state.grassTouched.length = 0
         grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)
       }
       if (!off.has('carplay')) carplay.unit?.frame(now, seconds, v.eye)
@@ -1350,7 +1211,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       out.skyLutActive = skyLutActive
       out.giActive = giActive
       // Forward the decoupled diffuse SH / hero IBL exposure (`skyShExposure`) to overlays (#1042).
-      out.skyExposure = resolvedSkyScratch.skyShExposure
+      out.skyExposure = heaven.resolved.skyShExposure
       out.froxelFogActive = froxelFogActive
       out.lampPhases = lampPhases
       out.aerialStrength = aerialStrength

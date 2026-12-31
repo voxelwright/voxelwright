@@ -95,7 +95,7 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
   // The dish leans in from every side, so it is brightest at the side far from the lamp.
   let u = fq / fb;
   let n = normalize(vec3f(mix(-u * select(0.10, 0.07, low), slope, wall), 1.0));
-  let toKey = 0.10 + max(dot(n, KEY_N), 0.0);
+  let toKey = 0.10 + max(dot(n, keyN()), 0.0);
   // Down in the bore a face sees the lamp and little of the room, so it falls off faster than the open dish.
   let facesKey = mix(toKey, toKey * toKey * 1.15, wall);
   let faceOut = sdGrad(fq, fb, fr, cch);
@@ -142,7 +142,7 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
       through *= 1.0 - select(0.36, 0.28, primary) * max(arms, 0.55 * boss) * (1.0 - wall);
       cap = mix(cap, through * (vec3f(1.0) - frCap) + env + keySpec(n, rough, vec3f(0.04)) * keyLvl * 0.5, capTrans / 0.55) * ao;
       // Light that entered at the lamp's side leaves by the far edge.
-      let leaving = max(-dot(faceOut, KEY_N_XY), 0.0) * exp(-max(-csd, 0.0) / (1.6 * s));
+      let leaving = max(-dot(faceOut, keyXy()), 0.0) * exp(-max(-csd, 0.0) / (1.6 * s));
       cap += capBase * leaving * 0.35 * keyLvl;
     }
     // The key's own lamp warms the resin round it.
@@ -172,10 +172,10 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
   // The two eased edges: round the dish, and the cap's own outline where it faces the light.
   let edgeW = max(0.55 * s, 0.6);
   let ridge = 1.0 - smoothstep(0.3 * edgeW, 1.5 * edgeW, abs(faceSd + 0.4 * edgeW));
-  let catches = 0.42 + 0.58 * max(dot(faceOut, KEY_N_XY), 0.0);
+  let catches = 0.42 + 0.58 * max(dot(faceOut, keyXy()), 0.0);
   cap += (capBase * 0.30 + vec3f(select(0.030, 0.075, capTrans > 0.7))) * ridge * catches * keyLvl;
   let side = sdGrad(cq, cb, cr, cch);
-  let facing = max(dot(side, KEY_N_XY), 0.0);
+  let facing = max(dot(side, keyXy()), 0.0);
   let rim = 1.0 - smoothstep(0.4 * s, 1.3 * s, -csd);
   cap += (capBase * 0.35 + vec3f(0.050)) * (rim * (0.25 + 0.75 * facing) * facing * keyLvl);
   // Down in the bore the plate's upper lip shades the cap's far edge, and the bore all of its outline.

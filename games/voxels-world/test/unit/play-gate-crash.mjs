@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
+import { demolitionShots, judgeDemolition } from '../../../../engine/test/demolition-sites.mjs'
 import * as gate from '../../../../engine/test/play-gate.mjs'
 import { runHighSpeedDriveBeat } from '../../../../engine/test/scenarios.mjs'
 
@@ -110,4 +111,26 @@ test('the chase reaches the page to set itself up', () => {
   assert.equal(run.status, 3, run.error?.message ?? run.stderr)
   assert.match(run.stdout, /setup asked of the page/)
   assert.match(run.stderr, /the night police chase could not be set up/)
+})
+
+test('demolition needs a full volley, real hits and the gap budget of the chosen tier', () => {
+  const shots = demolitionShots('tower')
+  assert.equal(shots.length, 50)
+  assert.equal(demolitionShots('shops').length, 50)
+  assert.equal(new Set(shots.map(s => s.target[1])).size, 3)
+  const full = { fired: 50, blasts: 50 }
+  for (const [preset, limit] of Object.entries({ ultra: 25, med: 50, high: 50, min: 150 })) {
+    assert.deepEqual(judgeDemolition('tower', full, preset, [limit]).failures, [])
+    assert.equal(judgeDemolition('tower', full, preset, [limit + 0.1]).failures[0].rule, 'demolition-gap')
+  }
+  for (const result of [undefined, { fired: 49, blasts: 48 }, { fired: 50, blasts: 24 }]) {
+    assert.equal(judgeDemolition('drive', result, 'ultra', [16.7]).failures[0].rule, 'demolition')
+  }
+})
+
+test('a smooth volley still fails when simulation or streaming breaks', () => {
+  for (const kind of ['worker_lost', 'paged_stall', 'asleep_unsupported']) {
+    const full = { fired: 50, blasts: 50, alerts: [kind] }
+    assert.deepEqual(judgeDemolition('drive', full, 'ultra', [16.7]).failures.map(f => f.rule), [kind])
+  }
 })

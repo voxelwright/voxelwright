@@ -11,7 +11,7 @@
 //      anti-aliased penumbra profile, f64 anchor mismatch alignment, up-sun/above-wire guard, ray-distance
 //      penumbra softening, and zero darkening at night/overcast/in-shadow.
 import { start } from './kit.mjs'
-import { extractBayTileWires, encodeWiresBin, WIRE_DARK_KIND } from '../sf/wires.mjs'
+import { extractBayTileWires, encodeWiresBin, WIRE_DARK_KIND } from '../sf/wires.ts'
 
 const { url, page: open, check, finish } = await start()
 
@@ -61,7 +61,7 @@ try {
   const extractedMap = new Map()
   const addedCount = extractBayTileWires(new Uint8Array(syntheticBay), extractedMap)
   const extractedSpans = [...extractedMap.values()]
-  check(addedCount === 2 && extractedSpans.length === 2, `sf/wires.mjs extracted 2 clean spans (collapsed V-lidar + kept trolley, dropped <4.5m wire): got ${addedCount}`)
+  check(addedCount === 2 && extractedSpans.length === 2, `sf/wires.ts extracted 2 clean spans (collapsed V-lidar + kept trolley, dropped <4.5m wire): got ${addedCount}`)
   const lidarSpan = extractedSpans.find((s) => Math.abs(s[3] - s[0]) === 300)
   check(Boolean(lidarSpan) && lidarSpan[6] === 800, `lidar V-midpoint collapsed into 30m span with 800 mm sag (got ${lidarSpan?.[6]})`)
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildPlan, parseShipArgs, resolveEggMedia } from './ship.mjs'
+import { buildPlan, parseShipArgs, resolveEggMedia } from './ship.ts'
 
 test('parseShipArgs handles defaults, targets and rejects conflicting or unknown flags', () => {
   assert.deepEqual(parseShipArgs([]), {
@@ -33,21 +33,29 @@ test('resolveEggMedia picks up local media by default, respects env override and
 test('buildPlan builds once and deploys chosen targets with commit SHA message', () => {
   const full = buildPlan(parseShipArgs([]), 'abcdef1234')
   assert.deepEqual(full.map((s) => s.label), [
+    'check that the post store is there',
     'build core wasm', 'build SF realm', 'build personal site & blog', 'assemble deploy folders',
-    'verify shipped world recordings', 'deploy voxels.world', 'deploy zahynailo.dev',
+    'check the city in dist-world', 'check the city in dist', 'verify shipped world recordings', 'deploy voxels.world', 'deploy zahynailo.dev',
   ])
-  assert.deepEqual(full[3].args, ['services/deploy/assemble.mjs', '--carry-from', 'https://voxels.world'])
-  assert.deepEqual(full[5].args, ['cf', 'deploy', '--mode', 'world', '--message', 'abcdef1234'])
-  assert.deepEqual(full[6].args, ['cf', 'deploy', '--message', 'abcdef1234'])
+  assert.deepEqual(full[4].args, ['services/deploy/assemble.ts', '--carry-from', 'https://voxels.world'])
+  assert.deepEqual(full[8].args, ['cf', 'deploy', '--mode', 'world', '--message', 'abcdef1234'])
+  assert.deepEqual(full[9].args, ['cf', 'deploy', '--message', 'abcdef1234'])
+
+  assert.deepEqual(full[5].args, ['services/deploy/buildings.ts', 'check', 'services/deploy/dist-world'])
+  assert.deepEqual(full[6].args, ['services/deploy/buildings.ts', 'check', 'services/deploy/dist'])
 
   const devPlan = buildPlan(parseShipArgs(['--dev']), 'feedface')
   assert.deepEqual(devPlan.map((s) => s.label), [
     'build core wasm', 'build SF realm', 'build personal site & blog', 'assemble deploy folders',
-    'deploy dev.voxels.world',
+    'check the city in dist-world-dev', 'deploy dev.voxels.world',
   ])
-  assert.deepEqual(devPlan[3].args, ['services/deploy/assemble.mjs', '--dev', '--carry-from', 'https://dev.voxels.world'])
-  assert.deepEqual(devPlan[4].args, ['cf', 'deploy', '--mode', 'world-dev', '--message', 'feedface'])
+  assert.deepEqual(devPlan[3].args, ['services/deploy/assemble.ts', '--dev', '--carry-from', 'https://dev.voxels.world'])
+  assert.deepEqual(devPlan[5].args, ['cf', 'deploy', '--mode', 'world-dev', '--message', 'feedface'])
+
+  assert.deepEqual(devPlan[4].args, ['services/deploy/buildings.ts', 'check', 'services/deploy/dist-world-dev'])
 
   const fast = buildPlan(parseShipArgs(['--world-only', '--skip-build']), 'deadbeef')
-  assert.deepEqual(fast.map((s) => s.label), ['verify shipped world recordings', 'deploy voxels.world'])
+  assert.deepEqual(fast.map((s) => s.label), ['check the city in dist-world', 'verify shipped world recordings', 'deploy voxels.world'])
+  const site = buildPlan(parseShipArgs(['--site-only', '--skip-build']), 'deadbeef')
+  assert.deepEqual(site.map((s) => s.label), ['check that the post store is there', 'check the city in dist', 'deploy zahynailo.dev'])
 })

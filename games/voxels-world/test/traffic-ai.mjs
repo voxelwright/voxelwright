@@ -26,6 +26,8 @@ import {
 } from '../../../engine/page/traffic-ai.ts'
 import { boxGap, pickCivilianPaint, street, trafficObstacleGap } from '../../../kits/open-world/street/index.ts'
 import { setHuskStreet } from '../../../engine/page/husk-car.ts'
+import { makeBayPack } from '../../../engine/test/bay-pack.mjs'
+import { countReads, mapIn } from '../../../engine/test/lib/reads.ts'
 import { PAVEMENT_TOP } from '../../../kits/open-world/street/types.ts'
 
 const failures = []
@@ -149,7 +151,7 @@ function createMockCarModel(id, kind, long = 44, wide = 18, tall = 15) {
     name: `grey ${id}`,
     kind,
     size: [long, tall, wide],
-    body: { palette: [0, 12], runs },
+    body: { palette: [0, 12], runs: encodeSingleRun(long * tall * wide, 1) },
     motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
     looks: [{ size: [long, tall, wide], per: 1, low: [0, 0, 0], palette: [0, 12], runs }],
     variants: [{ name: 'white', body: [0, 12], looks: [[0, 12]] }],
@@ -198,6 +200,9 @@ function buildTestSquare({ r2Lanes = 2, signalNode = 0, walk = [] } = {}) {
   return { walk, roads, park: [], rail: [], heads: [] }
 }
 
+/** Looks down the walled road from its west end: a street the player looks along gets its cars whatever the dice say (#2504). */
+const ALONG_WALLS = [500, 80, 16.5]
+
 async function runHeadlessStreet(opts, fn) {
   const origFetch = globalThis.fetch
   const origWorker = globalThis.Worker
@@ -230,6 +235,7 @@ async function runHeadlessStreet(opts, fn) {
     for (const [id, car] of Object.entries(cars)) if (s.endsWith(`cars/${id}.json`)) return Response.json(car)
     return new Response('{}', { status: 404 })
   }
+  const loaded = countReads()
 
   let clockSec = opts.startClock ?? 1000
   let rainVal = opts.rain ?? 0
@@ -280,10 +286,11 @@ async function runHeadlessStreet(opts, fn) {
     const view = { eye: opts.eye ?? [650, 80, 250], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     // Boot & let mocked async fetches resolve cleanly.
     st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 30))
+    await loaded()
     st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 30))
+    await loaded()
     st.frame(0.05, view)
+    await mapIn(st, view)
 
     const ctx = {
       st,
@@ -717,9 +724,15 @@ console.log('7. Multi-level viaduct vertical separation, parked-car isolation & 
   })
   // Road concrete is concrete too, of another grey (519): the kerb's cars stay. And 1543 is what the core's rule lays a pavement in.
   {
-    const rule = readFileSync(new URL('../../../engine/core/src/bay/query.rs', import.meta.url), 'utf8'), kinds = readFileSync(new URL('../../../engine/core/src/kinds.rs', import.meta.url), 'utf8')
-    const grey = +rule.match(/\n\s+PAVEMENT => \(kind\(CONCRETE, grey\((\d+)\)\), 1\)/)?.[1], concrete = +kinds.match(/pub const CONCRETE: u8 = (\d+);/)?.[1]
-    check((concrete | (1 + grey) << 8) === PAVEMENT_TOP, `the core lays a pavement in ${concrete | (1 + grey) << 8}, as the street takes it to (${PAVEMENT_TOP})`)
+    // Ask the running core. The class-one strip spans the first twelve samples.
+    const { instance: { exports: core } } = await WebAssembly.instantiate(readFileSync(new URL('../../../engine/page/core.wasm', import.meta.url)), {})
+    const bytes = makeBayPack({ gx0: 0, gz0: 0, gstep: 10, gw: 65, tstep: 5, tw: 129, buildingsCount: 0 })
+    core.bay_begin()
+    const ptr = core.bay_room(bytes.length)
+    new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
+    check(core.bay_load() === 1, 'the core loaded the test pavement')
+    const laid = core.top_at(30, 130)
+    check(laid === PAVEMENT_TOP, `the core lays a pavement in ${laid}, as the street takes it to (${PAVEMENT_TOP})`)
   }
   // From afar a pavement is not told from a road, and a car set down there went in sight, or stayed across the door of who came straight up
   // to it: a kerb's car waits for its ground to be known, and none is ever taken away. A mapped lot's does not wait.
@@ -797,6 +810,7 @@ console.log('7. Delayed blast rubble & lateral roadside wall guards prevent vehi
   }
   await runHeadlessStreet({
     square: buildTestSquare({ r2Lanes: 1 }),
+    eye: ALONG_WALLS,
     alive: stalledAlive,
     land: {
       ground_at: () => 40,
@@ -890,6 +904,7 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
       if (s.endsWith('cars/suv.json')) return new Response(JSON.stringify(suv), { status: 200 })
       return new Response('{}', { status: 404 })
     }
+    const loaded = countReads()
     let clockSec = 100
     const noopPieces = {
       add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }),
@@ -911,7 +926,7 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
       })
       if (seed) st.rng = seed
       const view = { eye: [521770, 300, 663537], forward: [0.95, 0, -0.3], right: [0.3, 0, 0.95], up: [0, 1, 0], tanHalf: 0.9 }
-      for (let i = 0; i < 4; i++) { st.frame(0.05, view); await new Promise((r) => setTimeout(r, 20)) }
+      for (let i = 0; i < 4; i++) { st.frame(0.05, view); await loaded(20) }
       const step = (dt = 0.05) => { clockSec += dt; st.frame(dt, view) }
       await fn({ st, step })
     } finally {
@@ -991,6 +1006,7 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
   }
   await runHeadlessStreet({
     square: buildTestSquare({ r2Lanes: 1 }),
+    eye: ALONG_WALLS,
     alive: walledAlive,
     land: {
       ground_at: () => 40,
@@ -1545,7 +1561,7 @@ console.log('12. Zero-overlap putOnRoad, hidden police spawns, wake repulsion & 
       name: 'grey saloon',
       kind: 'car',
       size: [44, 15, 18],
-      body: { palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18, 0) },
+      body: { palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18, 1) },
       motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
       // Worn fine look (per=8): old code blocked on bornOf/fineCells forever with mocked Worker!
       looks: [{ size: [88, 30, 36], per: 2, low: [0, 0, 0], palette: [0, 12], runs: encodeSingleRun(88 * 30 * 36, 0) }],

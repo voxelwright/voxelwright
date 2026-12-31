@@ -1,4 +1,5 @@
 // Tier 2 GPU device-loss rebinding and player recovery wiring extracted from `tier2.ts` (#1883).
+import type { PacingFeature } from '../../../../../engine/page/features/pacing.ts'
 import type { AvatarController } from '../../../../../engine/page/avatar-api.ts'
 import { STREAM } from '../../../../../engine/page/bay.ts'
 import type { PlayerHealth } from '../../../../../engine/page/damage-events.ts'
@@ -19,18 +20,21 @@ import type { PersonShadowController } from './person-shadow.ts'
 import type { PlayFeaturesController } from './play-features.ts'
 import { initRacingBoot, type RacingBootDeps, type RacingBootHandle } from './racing-boot.ts'
 import { createRecovery, stageRecoveryGround } from './recovery.ts'
+import { type KnockedOut, knockedOut } from './knocked-out.ts'
+import { passiveMode } from '../../../../../engine/page/passive.ts'
 import type { GameServices, GpuRebindPayload } from './services.ts'
 import type { StreetKeptController } from './street-kept.ts'
 import type { createToolsAndApi } from './tools-api.ts'
 
 declare global {
-  var VW_LANDING: boolean | undefined
 }
 
 export interface RetainedFolkProviders {
   from: People['from']
   footGround: People['footGround']
   viewWeapon: People['viewWeapon']
+  mounts: People['mounts']
+  ownGhost: People['ownGhost']
 }
 
 /** Rebinds Tier 2 GPU-backed subsystems onto the replacement WebGPU device after `device.lost` recovery (#1495). */
@@ -94,12 +98,15 @@ export async function rebindTier2Gpu(
     for (const provider of retainedFolk.from) nextPipelines.folk.from.push(provider)
     nextPipelines.folk.footGround = retainedFolk.footGround
     nextPipelines.folk.viewWeapon = retainedFolk.viewWeapon
+    nextPipelines.folk.mounts = retainedFolk.mounts
+    nextPipelines.folk.ownGhost = retainedFolk.ownGhost
   }
   // Rebind walk-in shops to the replacement device.
   if (playFeat?.walkIn && nextPipelines.falling) {
     playFeat.walkIn.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat, pieces: nextPipelines.falling, changes: nextWorld })
     Object.defineProperty(worldUi, 'walkIn', { get: () => deps.getPlayFeat()?.walkIn ?? null, configurable: true, enumerable: true })
   }
+  playFeat?.adBoards?.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat })
   // Recreate Cleave, Rewind (with onPose/onResumePose/onCue), Grass, AVBD Rubble, CombatTools, Neighborhood, and Racing beacons on the replacement device.
   const [, nextNeighborhood] = await Promise.all([
     combatSpells?.rebindGpu({
@@ -161,14 +168,17 @@ export function wireTier2Recovery(deps: {
   readonly getPlayFeat: () => PlayFeaturesController | null
   readonly jumpEye: (to: Partial<NonNullable<GameServices['camera']['controller']>['pose']>) => void
   readonly jumped: () => void
+  readonly waterEntry: ReturnType<typeof createLivingWiring>['waterEntry']
 }): {
   readonly prepareLanding: (x: number, z: number, radius: number) => Promise<(() => void) | null>
   readonly recovery: ReturnType<typeof createRecovery> | null
+  /** In a shared world: who has nothing left lies there first (knocked-out.ts). */
+  readonly knocked: KnockedOut | null
 } {
   const {
     stageWorkbench, far, gpuSvc, worldUi, env, camera, alive, personShadow, moverBridge,
     mapNav, localUi, combatSpells, playerHealth, began, getPodiumActive, racingNow,
-    policeOutcome, getStreetKept, getPlayFeat, jumpEye, jumped,
+    policeOutcome, getStreetKept, getPlayFeat, jumpEye, jumped, waterEntry,
   } = deps
   const shell = gpuSvc.shell!
   const pipelines = gpuSvc.pipelines!
@@ -192,7 +202,7 @@ export function wireTier2Recovery(deps: {
     return release
   }
 
-  let recovery: ReturnType<typeof createRecovery> | null = null
+  let recovery: ReturnType<typeof createRecovery> | null = null, knocked: KnockedOut | null = null
   if (!stageWorkbench) {
     recovery = createRecovery({
       core, inner: getInner, controls, me, alive, pose, hud: over,
@@ -222,25 +232,33 @@ export function wireTier2Recovery(deps: {
       prepare: prepareLanding,
       jumpEye,
       onPlayerDeath: () => getPlayFeat()?.police?.onPlayerDeath(),
-      onFacilityRecovered: () => playerHealth.restore(),
+      onFacilityRecovered: () => { playerHealth.restore(); passiveMode()?.back() },
       onRelocate() {
         jumped()
         pipelines.resetTaa()
         world.noteTeleport()
         worldUi.telemetry?.noteTeleport({ reason: 'teleport' })
       },
+      onWaterEntry: waterEntry,
       onMoved: (move) => worldUi.telemetry?.event('recovery_move', { ...move }),
     })
     const controller = recovery
+    if (far) knocked = knockedOut({
+      me, controls, live: () => far.live, well: () => playerHealth.health > 0,
+      leave: () => { if (alive.riding) alive.mount(null) },
+      hospital: (death) => controller.onDeath(death),
+    })
     localUi.resetting.add(() => { controller.reset(); playerHealth.restore() })
     frameLoop.watchers.add((gap) => {
       const fl = gpuSvc.frameLoop!
       const dt = fl.renderPaused || fl.isMenuPaused() || mapNav.mapSys?.open ? 0 : Math.min(0.1, gap / 1000)
       controller.frame(dt)
+      // (On the world's time, whatever menu is open: everyone else sees them lie.)
+      knocked?.frame(Math.min(1, gap / 1000))
       playerHealth.step(dt * combatSpells.worldPace())
     })
   }
-  return { prepareLanding, recovery }
+  return { prepareLanding, recovery, knocked }
 }
 
 /** Loads all deferred Tier 2 engine modules in a single parallel batch (#840). */
@@ -256,6 +274,13 @@ export function loadTier2DeferredModules() {
     import('../../../../../engine/page/summon.ts'), import('../../../../../engine/page/valet-models.ts'), import('../../../../../engine/page/arrival.ts'),
     import('../../../../../engine/page/refit-look.ts'), import('../intro/plant.ts'), import('../../../../../engine/page/paint.ts'), import('../../../../../engine/page/remember.ts'),
   ])
+}
+
+/** `engine.perf`: the pacing feature's numbers, as checks read and set them. */
+export type PerfSurface = Pick<PacingFeature, 'tier' | 'profile' | 'lockedFps' | 'climbedFps' | 'refreshHz' | 'interval'> & {
+  mode: PacingFeature['mode']
+  rate: PacingFeature['rate']
+  motionBlur: PacingFeature['motionBlur']
 }
 
 /** Boots racing features, PWA play/launch sync, and `compat` perf/rubber/avatar surface (#840, #1883). */
@@ -328,7 +353,7 @@ export async function wireTier2RacingAndShell(deps: {
     },
     features: racingFeatures, alive, me, march, pacing, controls, over, world, marine, device,
     sceneFormat: gpu.sceneFormat, studioWanted, far, core, pose, mover, getInner,
-    getShadow: () => personShadow.shadow, getPillars: () => combatSpells.pillars, getEars: () => pipelines.ears,
+    getShadow: () => personShadow.shadow, getEars: () => pipelines.ears,
     getStreetLife: () => getStreetKept()?.streetLife ?? null, getPoliceFeat: () => getPlayFeat()?.police ?? null,
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h), make, registerStudio,
   })
@@ -338,7 +363,7 @@ export async function wireTier2RacingAndShell(deps: {
     !!alive.riding && (alive.riding.controls ?? 'drive') === 'drive' || racingNow())
   hsm.subscribe(syncPlay)
   frameLoop.watchers.add(syncPlay)
-  if (!globalThis.VW_LANDING) void pipelines.afterLoaderGone.then(() => gameLaunches(link => {
+  void pipelines.afterLoaderGone.then(() => gameLaunches(link => {
     if (link.kind === 'lobby' || link.kind === 'resume') return // boot handles joining and saved arrivals
     first?.engage()
     if (link.kind === 'garage') {
@@ -355,9 +380,9 @@ export async function wireTier2RacingAndShell(deps: {
     perf: {
       get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { pacing.setMode(m) },
       get profile() { return pacing.profile }, get rate() { return pacing.rate }, set rate(fps: number) { graphics.graphics.resolution.set({ target: fps }) },
-      get lockedFps() { return pacing.lockedFps }, get refreshHz() { return pacing.refreshHz }, get interval() { return pacing.interval },
+      get lockedFps() { return pacing.lockedFps }, get climbedFps() { return pacing.climbedFps }, get refreshHz() { return pacing.refreshHz }, get interval() { return pacing.interval },
       get motionBlur() { return pacing.motionBlur }, set motionBlur(strength: number) { pacing.setMotionBlur(strength) },
-    },
+    } satisfies PerfSurface,
     rubber: { get stamped() { return tireRubber.stamped } },
   })
   return racingBoot

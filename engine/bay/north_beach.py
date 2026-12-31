@@ -564,7 +564,7 @@ def bake(inputs, seed, dest, name=NAME):
 def check_reader(engine):
     tiles = fixture()
     probe = subprocess.run(
-        ["node", HERE / "frontage-reader.mjs", engine / "page/core.wasm", str(len(tiles["legacy"]))],
+        ["node", HERE / "frontage-reader.ts", engine / "page/core.wasm", str(len(tiles["legacy"]))],
         input=tiles["after"], capture_output=True,
     )
     if probe.returncode:

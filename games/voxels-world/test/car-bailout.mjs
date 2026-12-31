@@ -485,7 +485,7 @@ const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined, ca
   // Real core.wasm check when built: rolled hoshi_wrt must spawn a bailing ragdoll (> 0) on the first driver-door ask.
   const coreWasm = new URL('../../../engine/page/core.wasm', import.meta.url)
   if (existsSync(coreWasm)) {
-    const { openCore, createLab, loadCar, FLAT_STRIP, PAD_Y } = await import('../../../engine/test/lib/drive-lab.mjs')
+    const { openCore, createLab, loadCar, FLAT_STRIP, PAD_Y } = await import('../../../engine/test/lib/drive-lab.ts')
     const car = loadCar('hoshi_wrt'), lab = createLab(openCore(coreWasm), FLAT_STRIP)
     const id = lab.spawn(car, [1000, PAD_Y + 20, 4050]), sp = lab.spec(id), comLocal = [sp.comX, sp.comY, sp.comZ]
     const worldCom = [1000 + comLocal[0], PAD_Y + 30, 4050 + comLocal[2]]

@@ -7,6 +7,7 @@ import { bayFile, DEVICE, holds, ON as BAY_ON, placesData, STREAM } from '../../
 import { names as streets } from '../bay.ts'
 import { boardsHere, planesHere } from '../../../../../engine/page/boards-gate.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
+import { livingDecks } from '../../../../../engine/page/decks.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { Explore } from '../../../../../engine/page/explore.ts'
 import type { Far } from '../../../../../engine/page/far.ts'
@@ -23,7 +24,7 @@ import type { SharedLent } from '../../../../../engine/page/lent.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Making, Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
-import { onForecourt } from '../auto-stores.ts'
+import { beforeShowroom, onForecourt } from '../auto-stores.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { Neighborhood, PlacesPayload } from '../../../src/neighborhood.ts'
@@ -41,27 +42,26 @@ import { streetSculptIds } from '../../../../../engine/page/sculpted-car-release
 import { isSculptedCarId } from '../../../../../engine/page/vehicle-damage-map.ts'
 import type { CarKind } from '../../../../../engine/page/save.ts'
 import type { Signs } from '../../../../../engine/page/signs.ts'
+import type { PropCar } from '../../../src/prop-breakage.ts'
 import type { Patch } from '../../../../../engine/page/sound/patch.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import type { CarEntryTarget } from '../../../../../engine/page/car-entry.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
 import { withCurb } from '../../../../../engine/page/living/motor.ts'
-import { SIDE, type World } from '../../../../../engine/page/world.ts'
+import { cellDrawnAt, type World } from '../../../../../engine/page/world.ts'
 import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest.ts'
 import type { CompatHarness } from './compat-global.ts'
 import type { FaceAnswer } from './smoother.ts'
 import { FINE, M, POLISHED_BIT, type Core, type Signboards } from '../../../../../engine/page/main/types.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
-/** Run-length encoded voxel palette and base64 LEB128 runs (`sf/kept.mjs`). */
+/** Run-length encoded voxel palette and base64 LEB128 runs (`sf/kept.ts`). */
 export type Runs = { palette: number[]; runs: string; roles?: string[] }
 
-/** Fine voxel look entry on a kept record (`sf/kept.mjs`). */
+/** Fine voxel look entry on a kept record (`sf/kept.ts`). */
 export type KeptLook = Runs & { size: [number, number, number]; per: number; low: [number, number, number]; surface?: string }
 
-/** A kept thing as `sf/kept.mjs` writes it: its body's cells and each part of its look as a palette and runs. */
+/** A kept thing as `sf/kept.ts` writes it: its body's cells and each part of its look as a palette and runs. */
 export type Kept = Omit<Making, 'low' | 'cells' | 'fine' | 'husk' | 'ownWheels'> & {
   wheelProfile?: unknown
   husk?: Making['husk'] | { desktop: unknown; phone?: unknown; wheel?: unknown }
@@ -223,6 +223,20 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     // across a character's stance width without snapping onto overhead awnings or dropping under bridges/interiors.
     folk.footGround = (x, z, refY) => footGroundAt(core, x, z, refY)
   }
+  /** The solver's vehicles a café table near the eye may meet (#2504, src/prop-breakage.ts). */
+  const patioCars: PropCar[] = []
+  const carsAtProps = (): readonly PropCar[] => {
+    patioCars.length = 0
+    for (const thing of alive.things) {
+      if (!thing.alive || (thing.controls ?? 'drive') !== 'drive') continue
+      const at = alive.where(thing)
+      if (!at?.com || !at.size || Math.hypot(at.at[0] - pose.x * 10, at.at[2] - pose.z * 10) > 1000) continue
+      // (One that sleeps keeps the last speed it was told with.)
+      const along = alive.asleep(thing) ? 0 : thing.state?.speed ?? 0, ground = along && Math.max(Math.abs(along), thing.state?.horizontalSpeed ?? 0)
+      patioCars.push({ id: thing.id, pos: at.at, rot: at.rot, size: at.size, com: at.com, mass: thing.motor.mass?.mass || 1500, front: at.front, along, ground })
+    }
+    return patioCars
+  }
   const propPush: [number, number, number] = [0, 0, 0]
   me.footPushOut = (x, y, z, radius, out) => {
     const car = streetLife?.pushOutFoot(x, y, z, radius, out)
@@ -233,11 +247,13 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     out[2] = (car?.[2] ?? 0) + prop[2]
     return out
   }
+  // The cars round somebody on foot, to climb, stand on and ride (#2498): the street's own and those that live.
+  me.decks = (x, z, reach, out) => livingDecks(alive, x, z, reach, out, streetLife?.decks(x, z, reach, out) ?? 0)
   const lively = !!LOCAL?.street && query.get('street') !== '0'
   const storesWanted = !far && BAY_ON && !stageWorkbench && query.get('stores') !== '0'
 
   // ── A realm run alone (#450, local.ts) ─────────────────────────────────
-  // Its living things come from a kept library: each a plain file beside the page (sf/kept.mjs), set down where the
+  // Its living things come from a kept library: each a plain file beside the page (sf/kept.ts), set down where the
   // realm says. Nothing is made: a visitor drives what was kept.
   /** Runs (a count and which of the palette, each unsigned LEB128, in base64) as `n` cells; throws where they do not fill exactly `n`. */
   const unrun = <T extends Int32Array | Uint16Array>(r: Runs, n: number, As: { new (n: number): T }): T => {
@@ -404,7 +420,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   // Defer kept-car spawn (`setDown`) until after `seen.near` so `fine.ts` `thing()` never stalls boot or first control (#83).
   let streetInitPromise: Promise<Street | null> | null = null
-  if (LOCAL?.street && lively && !far && !globalThis.VW_LANDING) {
+  if (LOCAL?.street && lively && !far) {
     // Start the serial car pipeline queue after the first near view, alongside the other Tier 2 passes.
     // The street's assets still wait for the dissolve, and the loader never waits on the queue (#1457).
     const streetCfg = LOCAL.street
@@ -424,7 +440,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         ...(query.get('streetModel') ? { onlyModel: query.get('streetModel')! } : {}),
         // Street life loads and keeps the squares ahead of a fast eye too (#651), and routes the cars the game steers on
         // the city's junction graph (#669, guide/macro-routing.md), which the build folds from the release's street graphs
-        // (sf/build.mjs, `bay/junctions.bin`). Only a race asks for it (`macro.load`): free roam never fetches it.
+        // (sf/build.ts, `bay/junctions.bin`). Only a race asks for it (`macro.load`): free roam never fetches it.
         velocity: () => engineFrame.eyeVelocity,
         // Read and measured in junction-maker.ts, off this thread: the page only adopts the router's tables.
         junctions: junctionsFile ? (opts) => import('../../../../../engine/page/junction-graph.ts').then(({ loadJunctionRouter }) => loadJunctionRouter(bayFile(junctionsFile), opts, () => new Worker(new URL('../../../../../engine/page/junction-maker.ts', import.meta.url), { type: 'module' }))) : undefined,
@@ -490,11 +506,34 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   }): Promise<Neighborhood | null> => import('../../../src/neighborhood.ts').then(({ createNeighborhood }) => createNeighborhood({
     device: next.device, format: next.format, pieces: next.pieces, land: core, march: next.march, world: next.world,
     hour: () => deps.getHour() ?? 11, rain: () => next.march.rain, clock: () => folkClock.now(), shocks,
+    // (A block of shops is 5 to 15 ms of work. Whole, it was the longest frame of every eight metres driven, #2590.)
+    sliceMs: 1,
     load: placesData,
     loadPayload: ensurePlacesPayload,
     placementFor: deps.storefrontPlacement,
     playerFeet: () => me.feet?.at ?? null,
-    keepClear: garagesWanted ? (x, z) => isBeforeGarageDoor(x, z) : undefined,
+    cars: carsAtProps,
+    carStruck: (id, change) => { const thing = alive.things.find((t) => t.id === id); if (thing?.alive) alive.kick(thing, change) },
+    propBroke: (at, speed, kind) => {
+      const force = Math.min(1, speed / 220)
+      if (kind === 'brick') {
+        debris.burst(at, 5, Math.round(12 + force * 30), [0.36, 0.13, 0.09], 0.4, 4, 0.16 + force * 0.2)
+        debris.leaves(at, Math.round(8 + force * 24), { radius: 7, speed: 14 + force * 50, lasts: 4 })
+        deps.getEars()?.carCrash(at, 0.35 + force * 0.45, Math.min(31, speed))
+        return
+      }
+      if (kind === 'planter') {
+        // Leaves off its shrubs, and earth over its rim.
+        debris.leaves(at, Math.round(12 + force * 40), { radius: 7, speed: 14 + force * 50, lasts: 4 })
+        debris.burst(at, 4, Math.round(6 + force * 16), [0.13, 0.08, 0.05], 0.3, 3, 0.14 + force * 0.12)
+        deps.getEars()?.carCrash(at, 0.3 + force * 0.4, Math.min(31, speed))
+        return
+      }
+      debris.burst(at, 5, Math.round(5 + force * 16), [0.34, 0.2, 0.1], 0.32, 4, 0.12 + force * 0.2, 'splinter')
+      deps.getEars()?.carCrash(at, 0.15 + force * 0.3, Math.min(31, speed))
+      deps.getEars()?.used('Hammer', { at, material: 10 })
+    },
+    keepClear: garagesWanted || storesWanted ? (x, z) => (garagesWanted && isBeforeGarageDoor(x, z)) || (storesWanted && beforeShowroom(x, z)) : undefined,
   })).then((n) => {
     neighborhood = n
     if ((deps.isLanding() && !arrivalAsked && first && !first.engaged) || deps.isPodiumActive()) n.enabled = false
@@ -511,7 +550,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     console.warn(`no neighborhood places: ${e instanceof Error ? e.message : String(e)}`)
     return null
   })
-  if (BAY_ON && !far && query.get('neighborhood') !== '0' && !globalThis.VW_LANDING) {
+  if (BAY_ON && !far && query.get('neighborhood') !== '0') {
     neighborhoodWanted = true
     // On playable SF, start neighborhood + storefront-sign pipeline compilation immediately behind the held loader (#1611).
     const startNeighbor = LOCAL && !stageWorkbench ? Promise.resolve() : (arrivalAsked ? nearPicture : afterNearPaint)
@@ -522,9 +561,9 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   // The realm's billboards and the banner its plane tows (#450, boards.ts): decoupled from `loading.done()` so the
   // loader clears as soon as `nearPicture` is ready and boards + their screens/letterlight shaders load cleanly right after.
-  // The banner planes fly everywhere (their eggs ride on them); the rooftop boards only on the landing (boards-gate.ts):
+  // The banner planes fly everywhere (their eggs ride on them); the rooftop boards only when asked (boards-gate.ts):
   // `?boards=1` shows the boards anywhere, `?boards=0` leaves boards and planes out, `?boards=edit` opens their editor
-  // (sf/boards.mjs) immediately.
+  // (sf/boards.ts) immediately.
   let signboards: Signboards | null = null
   const boardsWanted = Boolean(LOCAL?.signs && !far && planesHere(query))
   const roofBoards = boardsHere(query)
@@ -538,11 +577,11 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       kept: (box) => farModel.keep(box),
       lights: () => march.lights, letters: (data) => march.letters(data), neonLights: (data) => { march.neonLights = data },
       reach: () => farModel.reach * M, handover: (x, z) => (farModel.reach > 0 ? farModel.handover(x, z) : Infinity),
-      cell: (x, y, z) => { const p = eyeFine([x, y, z]); for (const l of world.levels) { const size = SIDE << l.index; if (p.every((v, a) => v >= l.origin[a] * size && v < (l.origin[a] + l.grid[a]) * size)) return (1 << l.index) / FINE } return Infinity },
+      cell: (x, y, z) => cellDrawnAt(world.levels, eyeFine([x, y, z])) / FINE,
       done: () => world.editCount,
       edits: () => world.done(),
       editsSince: (from) => world.editsSince(from),
-      kind: (x, y, z) => core.world_kind(x, y, z), feet: (x, z) => core.feet_at(x, z), ground: (x, z) => core.ground_at(x, z), top: (x, z) => core.top_at(x, z),
+      kind: (x, y, z) => core.world_kind(x, y, z), feet: (x, z) => core.roof_at(x, z), ground: (x, z) => core.ground_at(x, z), top: (x, z) => core.top_at(x, z),
       pose, began, view, canvas, input: controls, hud: over, day: () => march.day, dull: () => Math.max(march.rain, march.cloud, 0.2 * march.fog), faced: () => farModel.depth, pick: () => march.pick(view()),
       aloft: () => { if (me.on) me.walk(false) }, edit: boardsEdit,
       does: (b) => { if (b.does !== 'explore' || !first || first.engaged) return false; enter(false); return true },
@@ -571,7 +610,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   let keptBootStarted = false
   let keptBootPromise: Promise<boolean> | null = null
   const ensureKeptReady = (): Promise<boolean> => {
-    if (!LOCAL?.kept?.length || far || globalThis.VW_LANDING) return Promise.resolve(true)
+    if (!LOCAL?.kept?.length || far) return Promise.resolve(true)
     if (keptBootPromise) return keptBootPromise
     keptBootStarted = true
     const bootGen = deps.getSetDownGen()
@@ -595,7 +634,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   if (LOCAL) void Promise.all([nearPicture, boardsPromise]).then(([, b]) => {
     for (const p of b?.planes ?? []) p.begin()
     tell('ready', { boards: b?.listed() ?? [], signs: signs.list().map((s) => ({ id: s.id, kind: s.kind, accepts: s.accepts })) })
-    if (LOCAL?.kept?.length && !far && !globalThis.VW_LANDING && !keptBootStarted) {
+    if (LOCAL?.kept?.length && !far && !keptBootStarted) {
       const bootGen = deps.getSetDownGen()
       setTimeout(() => { if (!keptBootStarted && deps.getSetDownGen() === bootGen && !deps.isResetting()) void ensureKeptReady() }, 0)
     }

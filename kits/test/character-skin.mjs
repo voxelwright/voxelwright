@@ -5,7 +5,7 @@
 //   - Locomotion clip state machine (Idle, Walk, Run, Sprint, Jump/aloft, Crouch, Driving/inCar, Wave/moveName)
 //   - Cross-fade quaternion hemisphere blending & previous-frame joint palette tracking for TAA velocity
 //   - Right-hand bone attachment (`p.handR`) extraction & `inCar` cabin height scaling
-//   - `character-pack.mjs` meshoptimizer welding/decimation, manifest generation & `resolveCharacterUrl`
+//   - `character-pack.ts` meshoptimizer welding/decimation, manifest generation & `resolveCharacterUrl`
 //   - Zero-cost default: `people.ts` never imports or constructs `characters.ts` unless an avatar is requested.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -27,12 +27,15 @@ import {
 import {
   CLIP_BLEND_SECONDS,
   RAGDOLL_OUT_SECONDS,
+  cacheSupportSkin,
   chooseClipForPerson,
   chooseClipPlanForPerson,
   createAnimInstance,
   stepCharacterAnim,
 } from '../characters/character-anim.ts'
-import { avatarParam, characterSurface, canClaimSkinnedPerson, resolveCharacterUrl, shadowCascadeMask } from '../characters/characters.ts'
+import { listSculptedCarManifests } from '../../engine/page/sculpted-car-manifest.ts'
+import { sculptedDriverCabin } from '../../engine/page/sculpted-car-rig.ts'
+import { avatarParam, characterSurface, resolveCharacterUrl, shadowCascadeMask } from '../characters/characters.ts'
 import { mulMat4Into } from '../characters/character-ik.ts'
 import { ragdollRigFor } from '../characters/character-ragdoll.ts'
 import { borrowClips, handsInSkin } from '../characters/character-borrow.ts'
@@ -40,10 +43,11 @@ import { createWalkBack, poseToLimbTransforms } from '../../engine/page/ragdoll-
 import { NAMED } from '../../engine/page/moves.ts'
 import { createPlayClock } from '../../engine/page/play-clock.ts'
 import { createWeaponAnimTracker, packWeaponFrame } from '../../engine/page/people.ts'
-import { WEAPON_MESHES } from '../../engine/page/weapon-mesh.ts'
-import { plain } from '../../engine/player/serve.mjs'
-import { importCharacterGlb, listPackedCharacters, SHIPPED_CHARACTERS_DIR, slugifyCharacterName } from '../../engine/sf/character-pack.mjs'
-import { bakeFacetNormalMap, shadingNormalField } from '../../engine/sf/character-facets.mjs'
+import { WEAPON_MESHES, parseWeaponGlb } from '../../engine/page/weapon-mesh.ts'
+import { bodySolid } from './motion/solid.mjs'
+import { plain } from '../../engine/player/serve.ts'
+import { importCharacterGlb, listPackedCharacters, SHIPPED_CHARACTERS_DIR, slugifyCharacterName } from '../../engine/sf/character-pack.ts'
+import { bakeFacetNormalMap, shadingNormalField } from '../../engine/sf/character-facets.ts'
 
 let passed = 0
 const ok = (msg) => { passed++; console.log(`  ok  ${msg}`) }
@@ -127,7 +131,7 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   const times = new Float32Array([0, 0.5, 1.0])
   const hipsRotIdle = new Float32Array([...qClip, ...qClip, ...qClip])
   const hipsRotWalk = new Float32Array([...qClip, ...qTilt, ...qClip])
-  // Simulate root motion drift on Walk to test root-motion stripping in character-pack.mjs
+  // Simulate root motion drift on Walk to test root-motion stripping in character-pack.ts
   const hipsTransWalk = new Float32Array([0, 0, 0, 0, 0.02 * s, 0.5 * s, 0, 0, 1.0 * s])
   const hipsTransDrive = new Float32Array([0, -0.2 * s, 0, 0, -0.2 * s, 0, 0, -0.2 * s, 0])
 
@@ -283,7 +287,7 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   ok('locomotion state machine, cross-fade blending, TAA prevModel/prevJoints, and inCar cabin fit')
 }
 
-// ── 3. character-pack.mjs end-to-end import: welding, root-motion stripping, CHR1 & manifest ──
+// ── 3. character-pack.ts end-to-end import: welding, root-motion stripping, CHR1 & manifest ──
 {
   const scratch = mkdtempSync(join(tmpdir(), 'vw-char-test-'))
   try {
@@ -313,7 +317,7 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
-  ok('character-pack.mjs welding, root-motion stripping, CHR1 output, and manifest listing')
+  ok('character-pack.ts welding, root-motion stripping, CHR1 output, and manifest listing')
 }
 
 // ── 3b. Facet bake (#1065): a source's facets baked onto a flat low mesh read back as the source's normals ──
@@ -399,9 +403,6 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   assert.equal(clips[seated.base.clip].name, 'Sitting Idle')
   assert.equal(clips[chooseClipPlanForPerson(asset, reading).base.clip].name, 'Texting While Standing')
   assert.ok(seated.base.loop && seated.upper === null)
-  // #1059: a phone no longer turns anyone to voxels; a pack with no phone clip borrows one (character-borrow.ts).
-  assert.equal(canClaimSkinnedPerson(reading), true)
-  assert.equal(canClaimSkinnedPerson({ ...reading, filming: .92 }), true)
   ok('seated and phone poses use their fitted full-body loops')
 }
 
@@ -642,18 +643,8 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   ok('WeaponAnimTracker re-equip draw preservation (Bug 1) and voxel vs skinned holster gating (Regression 5)')
 }
 
-// ── 8. Regression 6 (claim guards), URL query security, non-Mixamo hand basis, parser bounds & concurrent manifest ──
+// ── 8. URL query security, non-Mixamo hand basis, parser bounds & concurrent manifest ──
 {
-  // Regression 6, narrowed by #1059: only an open parachute canopy is left to the voxel figure. A ragdoll drives the
-  // skeleton, phones play a (borrowed) phone clip, an umbrella is not drawn.
-  const basePerson = { at: [0, 0, 0], yaw: 0, seed: 1 }
-  assert.equal(canClaimSkinnedPerson(basePerson), true)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, umbrella: true }), true)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, canopy: 0.4 }), false)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, reading: 0.9 }), true)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, filming: 0.8 }), true)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, ragdollPose: { feetPos: [0, 0, 0], yaw: 0, limbs: [{}] } }), true, "a ragdoll drives the skinned skeleton (#1059)")
-
   // Security: ?avatar= / ?npcAvatar= reject arbitrary URLs, schemes, protocol-relative hosts, data URIs, path traversal
   assert.equal(avatarParam(new URLSearchParams('avatar=https://evil.example/huge.glb')), null)
   assert.equal(avatarParam(new URLSearchParams('avatar=//evil.example/huge.glb')), null)
@@ -818,7 +809,7 @@ if (existsSync(shippedManifest)) {
   assert.equal(base.toString('ascii', 12, 16), 'VP8 ')
   for (const offset of [26, 28]) assert.ok((base.readUInt16LE(offset) & 0x3fff) >= 2048, 'keep the player colour map at source resolution')
   assert.equal(asset.triangleCount, entry.triangles)
-  const authored = characterSurface({ ...asset, materials: [{ ...asset.materials[0], metallicRoughnessImage: 1 }] })
+  const authored = characterSurface({ ...asset, materialIds: undefined, materials: [{ ...asset.materials[0], metallicRoughnessImage: 1 }] })
   assert.ok(authored.every((x, i) => i % 4 === 0 || x === 0), 'an authored roughness map opts out of the painted fallback')
   ok(`the player character ${SF_PLAYER_SKIN} ships with ${asset.clips.length} clips and stays off the street roster`)
 }
@@ -1023,12 +1014,12 @@ if (existsSync(shippedManifest)) {
 
 // ── #1066: every shipped pack carries its bind-pose ambient occlusion, and the bake is the same every time ──
 {
-  const { bakeCharacterAo } = await import('../../engine/sf/character-ao.mjs')
+  const { bakeCharacterAo } = await import('../../engine/sf/character-ao.ts')
   const packs = readdirSync(SHIPPED_CHARACTERS_DIR).filter(f => f.endsWith('.chr')).sort()
   for (const f of packs) {
     const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, f))
     const asset = parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
-    assert.ok(asset.ao && asset.ao.length >= asset.vertexCount, `${f}: has a baked ao section (node sf/character-ao.mjs adds it)`)
+    assert.ok(asset.ao && asset.ao.length >= asset.vertexCount, `${f}: has a baked ao section (node sf/character-ao.ts adds it)`)
     const surface = characterSurface(asset)
     const regions = new Set()
     const bind = new Float32Array(16)
@@ -1048,13 +1039,15 @@ if (existsSync(shippedManifest)) {
         }
       }
       assert.equal(surface[i], asset.ao[v])
+      // A pack that names its surfaces needs no guess at what is skin and what is cloth (#2498).
+      if (asset.materialIds) { assert.deepEqual([...surface.subarray(i + 1, i + 4)], [asset.materialIds[v], 0, 0], `${f}: a named surface goes to the shader as it is`); continue }
       assert.equal(surface[i + 3], 255, `${f}: generated single-material pack needs a material response`)
       if (surface[i + 2] > 200) regions.add('head')
       else if (surface[i + 1] > 200) regions.add('hands or neck')
       else if (surface[i + 1] === 0) regions.add('cloth')
     }
     if (forearms || shins) assert.ok(bare > 0, f + ': sampled bare limbs')
-    assert.equal(regions.size, 3, `${f}: head, hands and clothing must shade separately`)
+    if (!asset.materialIds) assert.equal(regions.size, 3, `${f}: head, hands and clothing must shade separately`)
     let sum = 0, dark = 0, open = 0
     for (let v = 0; v < asset.vertexCount; v++) { const x = asset.ao[v] / 255; sum += x; if (x < 0.5) dark++; if (x > 0.85) open++ }
     const mean = sum / asset.vertexCount
@@ -1148,6 +1141,233 @@ if (existsSync(shippedManifest)) {
   }
   assert.equal(clerkSides, 2, `${SF_SPECIALIST_SKINS.clerk}: both left and right hands checked inside wrist skin`)
   ok(`#1319 all ${packs.length} shipped packs keep wrist joints inside their hand skin (worst ${worstRatio.toFixed(3)} forearm lengths on ${worstAt}, max ${MAX_WRIST_TO_HAND_RATIO})`)
+}
+
+// ── No entry point is called by another (#2447) ──
+// WGSL has no such call: the whole module fails to compile, and everybody is drawn by boxes. The GPU checks see it too.
+{
+  const { CHAR_WGSL } = await import('../characters/characters.ts')
+  const entries = [...CHAR_WGSL.matchAll(/@(?:fragment|vertex|compute)[^\n]*?\bfn (\w+)/g)].map((m) => m[1])
+  assert.ok(entries.includes('fs_vel') && entries.includes('fs_ghost_vel') && entries.length >= 6, `the entry points are found (${entries})`)
+  for (const name of entries) assert.equal(CHAR_WGSL.split(new RegExp(`\\b${name}\\(`)).length - 1, 1, `${name} is an entry point and is only written, never called`)
+  ok('no entry point of the character shader is called by another')
+  // What of a figure is left out near the eye and far away is left out of a ghost's depth as well, and by the one rule.
+  const of = (name) => { const at = CHAR_WGSL.search(new RegExp(`fn ${name}\\(`)); return CHAR_WGSL.slice(at, CHAR_WGSL.indexOf('\n}', at)) }
+  for (const name of ['evalCharacter', 'fs_under', 'fs_aux']) assert.match(of(name), /if \(fadedOut\(in\)\) \{ discard; \}/, `${name} leaves out what is faded`)
+  ok("a ghost's depth is left out where its colour is")
+}
+
+// ── Seated drivers stay strictly above every sculpted car's floorpan (upright & overturned) ──
+{
+  const skinRangeAlongCarUp = (asset, inst, seatAt, carUp) => {
+    const sv = asset.staticVertices, sj = asset.skinJoints, sw = asset.skinWeights
+    const J = inst.currJoints, M = inst.model
+    let minUp = Infinity, maxUp = -Infinity
+    for (let v = 0; v < asset.vertexCount; v++) {
+      const px = sv[v * CHR_STATIC_FLOATS], py = sv[v * CHR_STATIC_FLOATS + 1], pz = sv[v * CHR_STATIC_FLOATS + 2]
+      let lx = 0, ly = 0, lz = 0
+      for (let k = 0; k < 4; k++) {
+        const w = sw[v * 4 + k] / 65535
+        if (!w) continue
+        const jo = sj[v * 4 + k] * 16
+        lx += w * (J[jo] * px + J[jo + 4] * py + J[jo + 8] * pz + J[jo + 12])
+        ly += w * (J[jo + 1] * px + J[jo + 5] * py + J[jo + 9] * pz + J[jo + 13])
+        lz += w * (J[jo + 2] * px + J[jo + 6] * py + J[jo + 10] * pz + J[jo + 14])
+      }
+      const wx = M[0] * lx + M[4] * ly + M[8] * lz + M[12]
+      const wy = M[1] * lx + M[5] * ly + M[9] * lz + M[13]
+      const wz = M[2] * lx + M[6] * ly + M[10] * lz + M[14]
+      const h = (wx - seatAt[0]) * carUp[0] + (wy - seatAt[1]) * carUp[1] + (wz - seatAt[2]) * carUp[2]
+      if (h < minUp) minUp = h
+      if (h > maxUp) maxUp = h
+    }
+    return { minUp, maxUp }
+  }
+  const loadPack = (file) => {
+    const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, file))
+    return parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
+  }
+  const donor = loadPack('style-c.chr')
+  const playerOne = loadPack('player-one.chr')
+  const enclosedCars = listSculptedCarManifests().filter((m) => m.id !== 'scooter' && m.id !== 'paymo')
+  let worstFloorGap = Infinity
+  for (const m of enclosedCars) {
+    const size = [m.authoredLengthMeters * 10, 14, 20]
+    const cab = sculptedDriverCabin(size, { seat: [0, 0, 0], floorY: 0, ceilY: 0, halfW: 0 }, m)
+    const floorOffset = +(cab.floorY - cab.seat[1]).toFixed(2)
+    for (const [label, frame, carUp] of [['upright', [0, 0, 0, 1], [0, 1, 0]], ['overturned', [1, 0, 0, 0], [0, -1, 0]]]) {
+      const inst = createAnimInstance(playerOne)
+      const p = {
+        at: [cab.seat[0], cab.seat[1], cab.seat[2]],
+        yaw: Math.PI / 2,
+        frame,
+        seed: 1,
+        inCar: true,
+        cabinHeight: +(cab.ceilY - cab.floorY).toFixed(2),
+        cabinHalfW: cab.halfW,
+        cabinFloorOffset: floorOffset,
+        move: { move: NAMED.drive, t: 10 },
+        time: 1,
+      }
+      stepCharacterAnim(inst, p, [0, 0, 0], 1.0)
+      const { minUp, maxUp } = skinRangeAlongCarUp(playerOne, inst, cab.seat, carUp)
+      const floorGap = cab.seat[1] + minUp - cab.floorY
+      const roofGap = cab.ceilY - (cab.seat[1] + maxUp)
+      assert.ok(floorGap >= 0.25, `${m.id} (${label}): driver shoe pokes below floorpan (gap=${floorGap.toFixed(2)} cells)`)
+      assert.ok(roofGap >= 0.1, `${m.id} (${label}): driver head pokes above roof (gap=${roofGap.toFixed(2)} cells)`)
+      if (floorGap < worstFloorGap) worstFloorGap = floorGap
+    }
+  }
+  // Verify all 23 shipped packs (including borrowed Driving clips and disposed CPU vertex buffers) stay above steiner's low floorpan.
+  const steiner = enclosedCars.find((m) => m.id === 'steiner')
+  assert.ok(steiner, 'steiner manifest present')
+  const sCab = sculptedDriverCabin([steiner.authoredLengthMeters * 10, 14, 20], { seat: [0, 0, 0], floorY: 0, ceilY: 0, halfW: 0 }, steiner)
+  const sFloorOffset = +(sCab.floorY - sCab.seat[1]).toFixed(2)
+  const allPacks = readdirSync(SHIPPED_CHARACTERS_DIR).filter((f) => f.endsWith('.chr')).sort()
+  let worstCastGap = Infinity
+  for (const file of allPacks) {
+    const raw = loadPack(file)
+    const asset = raw.clipAliases.drive !== undefined ? raw : borrowClips(raw, [donor])
+    cacheSupportSkin(asset)
+    // Simulate post-GPU-upload CPU vertex disposal: fitCabinFeet must rely solely on cached support skin.
+    const slim = { ...asset, staticVertices: new Float32Array(), skinJoints: new Uint16Array(), skinWeights: new Uint16Array() }
+    const inst = createAnimInstance(slim)
+    const p = {
+      at: [sCab.seat[0], sCab.seat[1], sCab.seat[2]],
+      yaw: Math.PI / 2,
+      frame: [1, 0, 0, 0],
+      seed: 1,
+      inCar: true,
+      cabinHeight: +(sCab.ceilY - sCab.floorY).toFixed(2),
+      cabinHalfW: sCab.halfW,
+      cabinFloorOffset: sFloorOffset,
+      move: { move: NAMED.drive, t: 10 },
+      time: 1,
+    }
+    stepCharacterAnim(inst, p, [0, 0, 0], 1.0)
+    const { minUp } = skinRangeAlongCarUp(asset, inst, sCab.seat, [0, -1, 0])
+    const floorGap = sCab.seat[1] + minUp - sCab.floorY
+    assert.ok(floorGap >= 0.25, `${file} on overturned steiner: shoe below floorpan (gap=${floorGap.toFixed(2)} cells)`)
+    if (floorGap < worstCastGap) worstCastGap = floorGap
+  }
+  ok(`seated skinned drivers stay above every sculpted car floorpan upright & overturned (min gap +${worstFloorGap.toFixed(2)} cells across ${enclosedCars.length} vehicles; +${worstCastGap.toFixed(2)} across ${allPacks.length} packs after mesh disposal)`)
+}
+
+// ── #2590: bystanders and police cut the lowered long-gun look-around recording just like the player ──
+{
+  const loadPack = (file) => {
+    const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, file))
+    return parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
+  }
+  const donor = loadPack('style-c.chr')
+  const withClips = (file) => {
+    const a = loadPack(file)
+    return a.clipAliases.rifleHold !== undefined ? a : borrowClips(a, [donor])
+  }
+  const chestYawDeg = (asset, inst) => {
+    const c = asset.bones.chest * 16, w = inst.worldMats
+    return Math.atan2(w[c + 8], -w[c + 10]) * 180 / Math.PI
+  }
+  const wrapDeg = (d) => { let a = d; while (a > 180) a -= 360; while (a < -180) a += 360; return a }
+
+  for (const [slug, tool] of [
+    [`${SF_SPECIALIST_SKINS.patrol}.chr`, 'rifle'],
+    [`${SF_SPECIALIST_SKINS.pursuit}.chr`, 'rifle'],
+    ['player-one.chr', 'ak47'],
+  ]) {
+    const asset = withClips(slug)
+    // Standing: cycles 0 -> 3.6 s -> 0, never enters the late 70 deg twist (t = 3.6..10.6 s).
+    const stand = createAnimInstance(asset)
+    let baseYaw = 0, maxYawDelta = 0, maxStandT = 0, maxLooks = 0
+    for (let i = 0; i < 660; i++) {
+      const t = i / 60
+      stepCharacterAnim(stand, {
+        at: [0, 0, 0], yaw: 0, seed: 900000001,
+        walking: 0, running: 0, pace: 0,
+        weaponAnim: { tool, ads: false, fireAge: Infinity },
+        handR: new Float64Array(12),
+      }, [0, 0, 0], t)
+      if (i === 0) baseYaw = chestYawDeg(asset, stand)
+      maxStandT = Math.max(maxStandT, stand.activeTime)
+      maxLooks = Math.max(maxLooks, stand.looks)
+      if (t > 0.25) maxYawDelta = Math.max(maxYawDelta, Math.abs(wrapDeg(chestYawDeg(asset, stand) - baseYaw)))
+    }
+    assert.ok(maxLooks >= 3.5 && maxStandT <= 3.65, `${slug} standing NPC rifle hold must cut at 3.6 s (maxT=${maxStandT.toFixed(2)} s, maxLooks=${maxLooks.toFixed(2)} s)`)
+    assert.ok(maxYawDelta < 56, `${slug} standing NPC rifle hold must not twist into late look-around (max chest yaw delta=${maxYawDelta.toFixed(1)} deg)`)
+
+    // Moving: returns to straight ahead (0 s) and stays there while running, never playing the guard look-around.
+    const move = createAnimInstance(asset)
+    let z = 0, maxMoveT = 0
+    for (let i = 0; i < 660; i++) {
+      const t = i / 60
+      // Stand for 2.5 s so inst.looks advances, then run forward for 8.5 s.
+      const running = t >= 2.5
+      if (running) z -= 42 / 60
+      stepCharacterAnim(move, {
+        at: [0, 0, z], yaw: 0, seed: 900000002,
+        walking: running ? 1 : 0, running: running ? 1 : 0, pace: running ? 42 : 0,
+        weaponAnim: { tool, ads: false, fireAge: Infinity },
+        handR: new Float64Array(12),
+      }, [0, 0, 0], t)
+      if (t > 4.0) maxMoveT = Math.max(maxMoveT, move.upperTime)
+    }
+    assert.ok(maxMoveT <= 0.15 && move.looks === 0, `${slug} moving NPC rifle hold must settle back to 0 s (maxMoveT=${maxMoveT.toFixed(2)} s, looks=${move.looks.toFixed(2)} s)`)
+  }
+  ok('#2590 bystanders and police cut lowered long-gun look-around at 3.6 s standing and return to 0 s on the move')
+}
+
+// ── #2590: lowered pistols clear the right forearm across diverse shipped character packs ──
+{
+  const loadPack = (file) => {
+    const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, file))
+    return parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
+  }
+  const donor = loadPack('style-c.chr')
+  const withClips = (file) => {
+    const a = loadPack(file)
+    return a.clipAliases.rifleHold !== undefined ? a : borrowClips(a, [donor])
+  }
+  const loadWeaponPts = (name) => {
+    const glb = parseWeaponGlb(new Uint8Array(readFileSync(join(SHIPPED_CHARACTERS_DIR, '..', 'weapons', `${name}.glb`))))
+    const pts = []
+    for (const p of glb.primitives) for (let i = 0; i < p.vertices.length; i += 8) pts.push([p.vertices[i], p.vertices[i + 1], p.vertices[i + 2]])
+    return pts
+  }
+  const out = (h, p) => [0, 1, 2].map((k) => h[9 + k] + h[k] * p[0] + h[3 + k] * p[1] + h[6 + k] * p[2])
+  const ownArm = (part) => part === 'right forearm' || part === 'right upper arm'
+  const weapons = [['sixSeven', loadWeaponPts('sixSeven')], ['deagle', loadWeaponPts('deagle')]]
+  const packs = ['player-one.chr', 'style-c.chr', 'resident-12-streetwear-sneakerhead.chr', 'npc-s03-doorsmash-rider.chr']
+  let worstCm = 0
+  for (const slug of packs) {
+    const asset = withClips(slug), body = bodySolid(asset)
+    for (const [tool, pts] of weapons) {
+      for (const [mode, spd, run, crouch] of [['stand', 0, 0, false], ['jog', 28, 0.5, false], ['sprint', 48, 1, false], ['crouch', 12, 0, true]]) {
+        const inst = createAnimInstance(asset), handR = new Float64Array(12)
+        let z = 0
+        for (let i = 0; i < 180; i++) {
+          const t = i / 60, v = crouch && t < 1.2 ? 0 : spd
+          z -= v / 60
+          stepCharacterAnim(inst, {
+            at: [0, 0, z], yaw: 0, seed: 1, own: true,
+            walking: v > 0 ? 1 : 0, running: run, pace: v, crouching: crouch,
+            weaponAnim: { tool, ads: false, fireAge: Infinity },
+            weaponMesh: WEAPON_MESHES[tool], handR,
+          }, [0, 0, 0], t)
+          if (i < 60 || i % 10 !== 0) continue
+          body.pose(inst.currJoints, inst.outModel, [0, 0, 0])
+          for (const p of pts) {
+            const o = body.into(out(handR, p), ownArm)
+            if (o.part) {
+              const cm = o.deep * 10
+              if (cm > worstCm) worstCm = cm
+              assert.ok(cm <= 0.5, `${slug} ${tool} (${mode} @${t.toFixed(2)} s): lowered pistol clipped ${o.part} by ${cm.toFixed(2)} cm (max 0.5 cm)`)
+            }
+          }
+        }
+      }
+    }
+  }
+  ok(`#2590 lowered pistols (sixSeven, deagle) clear the forearm across ${packs.length} shipped packs (worst ${worstCm.toFixed(2)} cm, max 0.50 cm)`)
 }
 
 console.log(`character-skin: ${passed} checks passed`)

@@ -19,12 +19,14 @@ globalThis.GPUDevice ??= class GPUDevice {
 
 const { warmSecondarySteps } = await import('../page/march/lifecycle.ts')
 const { PipelineVariants } = await import('../page/march/variants.ts')
-const { transientNightWarmup, shadeVariant, shadeKeyOf, requireShade } = await import('../page/march/pipelines.ts')
+const { selectShade } = await import('../page/march/select-shade.ts')
+const { warmActiveShadeVariants, transientNightWarmup, shadeVariant, shadeKeyOf, requireShade } = await import('../page/march/pipelines.ts')
 const {
   createComputePipeline,
   createComputePipelineAsync,
   createRenderPipeline,
   createRenderPipelineAsync,
+  compileSlotsFor,
   DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES,
   enqueueIdlePrewarm,
   FIRST5M_WARMUP_EFFECTS,
@@ -37,6 +39,7 @@ const {
   markLoaderDismissed,
   onLatePipelineCompile,
   onPipelineFirstUse,
+  prioritizeUpgradeCompiles,
   runHiddenWarmupFrames,
   setPipelineRegistryMode,
   setPipelineRegistryTier,
@@ -529,6 +532,38 @@ test('live maxConcurrentCompiles reduction (2 -> 1) and increase (1 -> 2) strict
   assert.equal(active, 0)
 })
 
+test('a machine with threads and memory to spare compiles more at once; a phone, WebKit or a small machine does not', () => {
+  const small = { total: 2, heavy: 1 }
+  assert.deepEqual(compileSlotsFor({ phone: false, webkit: false, cores: 32, memoryGb: 32 }), { total: 8, heavy: 3 })
+  assert.deepEqual(compileSlotsFor({ phone: false, webkit: false, cores: 8, memoryGb: 8 }), { total: 4, heavy: 2 })
+  assert.deepEqual(compileSlotsFor({ phone: false, webkit: false, cores: 8 }), { total: 4, heavy: 2 }, 'a browser that hides its memory')
+  assert.deepEqual(compileSlotsFor({ phone: false, webkit: false, cores: 4, memoryGb: 8 }), small)
+  assert.deepEqual(compileSlotsFor({ phone: false, webkit: false, cores: 16, memoryGb: 4 }), small)
+  assert.deepEqual(compileSlotsFor({ phone: true, webkit: false, cores: 8, memoryGb: 8 }), small)
+  assert.deepEqual(compileSlotsFor({ phone: false, webkit: true, cores: 10 }), small)
+})
+
+test('upgrades leave the loader two free slots, finish behind play and are no compile in play', async () => {
+  for (const [total, early] of [[2, 0], [4, 2]]) {
+    const gates = new Map(), started = []
+    const dev = makeMockDevice({ asyncGate: (desc) => { started.push(desc.label); return new Promise((resolve) => { gates.set(desc.label, resolve) }) } })
+    initPipelineRegistry(dev, { mode: 'play', maxConcurrentCompiles: total, maxHeavyCompiles: total })
+    const upgrades = ['u1', 'u2', 'u3'].map((label) => createRenderPipelineAsync(dev, { label }, { warmPhase: 'upgrade', heavy: true }))
+    assert.equal(started.length, early, `${total} slots start ${early} upgrades behind the loader`)
+    const needed = createComputePipelineAsync(dev, { label: 'needed' }, { warmPhase: 'first5m' })
+    assert.ok(started.includes('needed'), 'an upgrade never holds the slot of a pipeline the loader waits for')
+    gates.get('needed')()
+    await needed
+    markLoaderDismissed(dev)
+    assert.equal(started.length, Math.min(total, 3) + 1, 'the rest start when the loader goes')
+    assert.equal(getPipelineRegistrySnapshot(dev).inFlightAtDismiss, 0)
+    for (let i = 0; i < 3; i++) { for (const open of gates.values()) open(); await new Promise((r) => setTimeout(r, 1)) }
+    await Promise.all(upgrades)
+    const snap = getPipelineRegistrySnapshot(dev)
+    assert.deepEqual([snap.playCompilesStarted, snap.latePipelineCompiles, snap.upgradesPending, snap.byPhase.upgrade], [0, 0, 0, 3])
+  }
+})
+
 test('synchronous driver throw releases compile slots for both immediate and queued compiles', async () => {
   const gates = new Map()
   let active = 0
@@ -945,6 +980,8 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
     dynShadowSource: () => ({ uniform: {}, view: {}, sampler: {} }),
     screen: { view: {} },
     aerialView: {},
+    skyView: {},
+    skyViewSampler: {},
   }
   const worldRef = { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }
 
@@ -1159,7 +1196,7 @@ function nightShadeSession(overrides = {}) {
     giOn: true, splitReflOn: true, gtaoWanted: true, clusterExpected: true, restirExpected: true,
     localLights: { count: 0, stats: { quality: 'high' } },
     // Other secondary passes are ready. Only shade creation reaches the fake device.
-    beamPipeline: {}, halfGbufPipeline: {}, voxelizer: {}, gtaoPass: {}, gtaoMax: [64, 64],
+    beamPipeline: {}, halfGbufPipeline: {}, voxelizer: {}, gtaoPass: { resize() {} }, gtaoMax: [64, 64],
     reflClassifyPipe: {}, reflDenoisePipe: {}, reflTraceDayPipe: {}, reflTraceNightPipe: {},
     envProbe: {}, envProbeDayPipe: {}, envProbeNightPipe: {},
     self: { whenWarm: () => Promise.all(shadePipelines.pending()) },
@@ -1193,6 +1230,74 @@ test('paced loader covers both occluded night cluster keys when ReSTIR skips a f
       assert.ok(compiled.slice(0, handoff).includes(pipeline))
     }
   }
+})
+
+test('the loader waits for one march variant of the light it opens in, and that one stands in for the rest', async () => {
+  for (const day of [1, 0]) {
+    const gate = Promise.withResolvers(), device = makeMockDevice({ asyncGate: (desc) => (desc.label.startsWith('march ') ? gate.promise : null) })
+    const asked = []
+    const make = device.createRenderPipelineAsync
+    device.createRenderPipelineAsync = (desc) => { asked.push(desc.label); return make.call(device, desc) }
+    const st = nightShadeSession({ device, day, visPipelines: new PipelineVariants(), drawnShadePipelines: new Set(), secondaryWarmStarted: true, deferMirrors: false })
+    initPipelineRegistry(device, { mode: 'play', maxConcurrentCompiles: 64, maxHeavyCompiles: 64, upgrades: true })
+    const boot = shadeVariant(st, { mirrors: true, useGtao: true, useSplitRefl: true })
+    st.initMirrors = { ...boot, key: shadeKeyOf(boot), pipeline: { label: 'boot march' } }
+    st.shadePipelines.set(st.initMirrors.key, st.initMirrors)
+    warmActiveShadeVariants(st)
+    assert.ok(asked.length >= 4, 'day, night, bounce and ReSTIR variants are all asked for')
+    assert.deepEqual(asked.filter((label) => / night/.test(label) && !/ occ/.test(label)), [], 'no night variant without occlusion, the slow ones to compile')
+    assert.equal(new Set(asked).size, asked.length, 'and none twice')
+    const waited = [...st.shadePipelines.pending()]
+    assert.equal(waited.length, day ? 0 : 1, day ? 'the boot march is enough by day' : 'the lamps are waited for by night')
+    if (day) { gate.resolve(); continue }
+    // What the night floor is asked for as (no `occ`: every night has it here), and that a full night frame is drawn with it and not with the day's shader.
+    const floor = shadeVariant(st, { mirrors: true, night: true, useCluster: true, useGtao: true, useSplitRefl: true })
+    st.shadePipelines.set(shadeKeyOf(floor), { ...floor, key: shadeKeyOf(floor), pipeline: { label: 'night floor' } })
+    const full = shadeVariant(st, { mirrors: true, night: true, occ: true, useCluster: true, useGtao: true, useSplitRefl: true, useGi: true, useRestir: true })
+    assert.equal(selectShade(st, full, false, false, false, false).pipeline.label, 'night floor')
+    st.localLights.stats.quality = 'medium'
+    assert.equal(shadeVariant(st, { night: true }).occ, false, 'lamps that never occlude keep the variant without it')
+    gate.resolve()
+  }
+  // Safari compiles at the first draw, so it is never told to take upgrades: it waits for all of them.
+  const st = nightShadeSession()
+  st.initMirrors = {}
+  warmActiveShadeVariants(st)
+  assert.ok([...st.shadePipelines.pending()].length >= 4)
+})
+
+test('a night that begins after the shaders were asked for by day still has its lamps when the loader goes (#2591)', async () => {
+  const gate = Promise.withResolvers(), device = makeMockDevice({ asyncGate: (desc) => (desc.label.startsWith('march ') ? gate.promise : null) })
+  const st = nightShadeSession({ device, day: 1, visPipelines: new PipelineVariants(), drawnShadePipelines: new Set(), secondaryWarmStarted: true, deferMirrors: false, maps: true, coldShadeToken: 0, coldShadeDraws: 0 })
+  initPipelineRegistry(device, { mode: 'play', maxConcurrentCompiles: 64, maxHeavyCompiles: 64, upgrades: true })
+  const boot = shadeVariant(st, { mirrors: true, useGtao: true, useSplitRefl: true })
+  st.initMirrors = { ...boot, key: shadeKeyOf(boot), pipeline: { label: 'boot march' } }
+  st.shadePipelines.set(st.initMirrors.key, st.initMirrors)
+  warmActiveShadeVariants(st)
+  assert.equal([...st.shadePipelines.pending()].length, 0, 'by day nothing is waited for')
+  // The sky comes on (a start with its own hour, a world joined at night) and a hidden frame asks for the whole night.
+  st.day = 0
+  st.localLights.count = 48
+  const full = shadeVariant(st, { mirrors: true, night: true, occ: true, useCluster: true, useGtao: true, useSplitRefl: true, useGi: true, useRestir: true })
+  assert.equal(selectShade(st, full, false, false, false, false).pipeline.label, 'boot march')
+  assert.equal([...st.shadePipelines.pending()].length, 1, 'the lamps are waited for, bounce and ReSTIR are not')
+  gate.resolve()
+  await Promise.all(st.shadePipelines.pending())
+  const lamps = shadeVariant(st, { mirrors: true, night: true, occ: true, useCluster: true, useGtao: true, useSplitRefl: true })
+  assert.ok(st.shadePipelines.has(shadeKeyOf(lamps)), 'and they are there when the wait ends')
+})
+
+test('the march is lit for the opening the address or the realm asks for, before its shaders are asked for (#2591)', async () => {
+  const { lightOpening } = await import('../page/main/atmosphere.ts')
+  const opened = (address, own) => {
+    const march = { rain: 0, light(sun, day) { this.day = day } }
+    lightOpening(march, new URLSearchParams(address), own)
+    return march
+  }
+  assert.ok(opened('hour=18.4&rain=0.7').day < 0.01 && opened('hour=18.4&rain=0.7').rain === 0.7, 'a wet dusk')
+  assert.equal(opened('').day, 1, 'no hour: the day it always was')
+  assert.ok(opened('', { hour: 22, rain: 1 }).day === 0 && opened('', { hour: 22, rain: 1 }).rain === 1, "the realm's own night")
+  assert.equal(opened('hour=12', { hour: 22 }).day, 1, 'the address wins')
 })
 
 test('night fallback warmup respects disabled features and tier changes (#2017)', async () => {
@@ -1421,4 +1526,90 @@ test('atmosphere-heat-mirage prewarms and warm-dispatches before handoff on enab
     assert.equal(device.createdPipelines.length, 0, 'disabled session compiles 0 pipelines')
     assert.equal(device.dispatches.length, 0, 'disabled session records 0 dispatches')
   }
+})
+
+test('pipelines without a label are named by shader module and entry point in cold-draw telemetry (#2883)', async (t) => {
+  const prevRenderPass = globalThis.GPURenderPassEncoder
+  const prevComputePass = globalThis.GPUComputePassEncoder
+  class RenderPass { setPipeline() {} }
+  class ComputePass { setPipeline() {} }
+  globalThis.GPURenderPassEncoder = RenderPass
+  globalThis.GPUComputePassEncoder = ComputePass
+  t.after(() => {
+    globalThis.GPURenderPassEncoder = prevRenderPass
+    globalThis.GPUComputePassEncoder = prevComputePass
+  })
+  const module = (label) => ({ label })
+  const meta = { warmPhase: 'lazy', allowSync: true }
+  const C = [createComputePipelineAsync, createComputePipeline, 'compute']
+  const R = [createRenderPipelineAsync, createRenderPipeline, 'render']
+  const cases = [
+    [C, { compute: { module: module('fog'), entryPoint: 'cs_blur' } }, ':fog:cs_blur'],
+    [C, { compute: { module: module('fog') } }, ':fog'],
+    [C, { compute: { module: module(''), entryPoint: 'cs_blur' } }, ':cs_blur'],
+    [C, { compute: { module: module('') } }, ''],
+    [C, {}, ''],
+    [R, { vertex: { module: module('rain'), entryPoint: 'vs' }, fragment: { module: module('other'), entryPoint: 'fs', targets: [] } }, ':rain:vs:fs'],
+    [R, { vertex: { module: module('') }, fragment: { module: module('rain'), entryPoint: 'fs', targets: [] } }, ':rain:fs'],
+    [R, { vertex: { module: module('depth'), entryPoint: 'vs' } }, ':depth:vs'],
+    [R, { vertex: { module: module('') } }, ''],
+    [R, {}, ''],
+  ]
+  for (const [[async, sync, kind], descriptor, suffix] of cases) {
+    for (const [create, variant] of [[async, kind], [sync, `${kind}-sync`]]) {
+      const device = makeMockDevice()
+      initPipelineRegistry(device, { activeTier: 'med', mode: 'play' })
+      const expected = `(unlabeled-${variant}${suffix})`
+      const pipeline = await create(device, descriptor, meta)
+      assert.deepEqual(getPipelineRegistrySnapshot(device).undrawnLabels, [expected])
+      markLoaderDismissed(device)
+      new (kind === 'compute' ? ComputePass : RenderPass)().setPipeline(pipeline)
+      assert.deepEqual(getPipelineRegistrySnapshot(device).coldDrawLabels, [expected])
+
+      // A given name always wins over the shader's.
+      const named = makeMockDevice()
+      initPipelineRegistry(named, { activeTier: 'med', mode: 'play' })
+      await create(named, { ...descriptor, label: 'mine' }, { ...meta, shaderId: 'id' })
+      await create(named, descriptor, { ...meta, shaderId: 'id' })
+      assert.deepEqual(getPipelineRegistrySnapshot(named).undrawnLabels, ['mine', 'id'])
+    }
+  }
+})
+
+test('prioritizeUpgradeCompiles promotes matching queued upgrades ahead of older upgrades while staying below idle/first5m (#2855)', async () => {
+  const gates = []
+  const started = []
+  const device = makeMockDevice({
+    asyncGate: (desc) => {
+      started.push(desc.label)
+      const g = Promise.withResolvers()
+      gates.push({ label: desc.label, resolve: g.resolve })
+      return g.promise
+    },
+  })
+  initPipelineRegistry(device, { activeTier: 'high', mode: 'play', upgrades: true, maxConcurrentCompiles: 1, maxHeavyCompiles: 1 })
+  const desc = (label) => ({ label, vertex: { module: { label }, entryPoint: 'vs' }, fragment: { module: { label }, entryPoint: 'fs', targets: [] } })
+  const p0 = createRenderPipelineAsync(device, desc('occupy-slot'), { warmPhase: 'boot' })
+  const pOld = createRenderPipelineAsync(device, desc('march day tile:fallback'), { warmPhase: 'upgrade' })
+  const pActive = createRenderPipelineAsync(device, desc('march night tile:fallback'), { warmPhase: 'upgrade' })
+  const pIdle = createRenderPipelineAsync(device, desc('idle-shader'), { warmPhase: 'idle' })
+  markLoaderDismissed(device)
+
+  assert.deepEqual(started, ['occupy-slot'])
+  prioritizeUpgradeCompiles(device, 'march night tile:')
+  gates.shift().resolve()
+  await p0
+  await new Promise((r) => setTimeout(r, 10))
+  // Idle (priority 3) still runs before promoted upgrade (priority 3.5), which runs before non-promoted upgrade (priority 4).
+  assert.deepEqual(started, ['occupy-slot', 'idle-shader'])
+  gates.shift().resolve()
+  await pIdle
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(started, ['occupy-slot', 'idle-shader', 'march night tile:fallback'])
+  gates.shift().resolve()
+  await pActive
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(started, ['occupy-slot', 'idle-shader', 'march night tile:fallback', 'march day tile:fallback'])
+  gates.shift().resolve()
+  await pOld
 })

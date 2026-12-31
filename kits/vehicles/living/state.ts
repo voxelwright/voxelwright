@@ -18,7 +18,7 @@ import type { standsBy } from "../../../engine/page/eye.ts"
 import type { Tyres } from "../../../engine/page/living/tyres.ts"
 import type { Scrape } from "../../../engine/page/living/scrape.ts"
 import type { Answered } from "../../../engine/page/living/blows.ts"
-import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.mjs"
+import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
 import {
   computeSculptedHiddenMask,
@@ -35,6 +35,9 @@ import type { Air } from "../../../engine/page/living/cabin.ts"
 import type { driveReadout } from "../../../engine/page/living/readout.ts"
 
 import type { LivingOptions } from "../../../engine/page/living/options.ts"
+import type { Seat } from "../../../engine/page/link.ts"
+import type { createLivingSeats } from "./seats.ts"
+import type { SculptedWrecks } from "./sculpted-wreck.ts"
 export type { LivingOptions }
 
 export interface Worn {
@@ -144,6 +147,11 @@ export interface LivingShared {
   waiting: { making: Making; done: (thing: Thing) => void }[]
   struck: Struck[]
   riding: Thing | null
+  /** Which seat of it this page's person is in (#2447); the scheme of what they ride; and seats.ts, which asks for one. */
+  seatName: Seat
+  schemeNow: Scheme | null
+  company: ReturnType<typeof createLivingSeats>
+  moveOver(seat: Seat): void
   /** The car the player got out of as it went, and how long it has stood still since (the solver's seconds). */
   left: Thing | null
   leftStill: number
@@ -290,6 +298,8 @@ export interface LivingShared {
   heroStatus: WeakMap<Thing, { status: "loading" | "ready" | "failed"; error?: string }>
   chunkSkins: Map<number, ChunkSkin>
   smolderingWrecks: Map<number, { age: number; maxAge: number; hoodFromCom: [number, number, number] }>
+  /** What is left of sculpted cars a blast broke (#2590). */
+  wrecks: SculptedWrecks
   lampClock: number
   rimSparkAcc: number
   carvedBodies: Map<number, Born["low"]>
@@ -435,10 +445,12 @@ export interface LivingShared {
   view: (on: boolean, next?: DriveCamMode, silent?: boolean) => void
   nextView: () => void
   tell: (thing: Thing, go: number, turn: number, rise: number, once?: "roll" | "jump", boost?: boolean, wetness?: number, handbrake?: boolean, surface?: number) => void
+  /** What the driver asks this frame of a car in a world on a server: told when its pace says so (drive-pace.ts). */
+  tellPaced: (thing: Thing, go: number, turn: number, rise: number, once?: "roll" | "jump", boost?: boolean) => void
   tellWrecked: (thing: Thing) => void
   rows: (m: Making) => number[]
   offAt: (thing: Thing, at: { at: readonly number[]; front: readonly number[] }) => [number, number, number]
-  mount: (thing: Thing | null, opts?: { instant?: boolean; byPlayer?: boolean }) => void
+  mount: Living['mount']
   setSeat: (enabled: boolean) => void
   huskCars: Living["huskCars"]
   huskNeeds: Living["huskNeeds"]
@@ -497,15 +509,15 @@ export function sculptedPoseDamageFields(thing: Thing, w0?: Worn): {
   speedMps?: number
   grounded?: boolean
 } {
-  const dmg = thing.durableDamage
+  const dmg = thing.durableDamage, hurt = dmg ?? thing.coreHurt
   const front = (thing.motor.front & 3) as 0 | 1 | 2 | 3
   const feet = thing.motor.feet
   const detachedPanels = ((thing.detachedPanels ?? 0) | (w0?.strippedPanels ?? 0) | (dmg?.detached_panels ?? 0)) & 0x3f
   const rawDetachedWheels = ((thing.state?.detachedWheels ?? 0) | (dmg?.detached_wheels ?? 0)) & 0x0f
   const detachedWheels = rawDetachedWheels !== 0 ? detachedWheelCornersFromFeet(rawDetachedWheels, feet, front) : 0
   let wheelHealth: [number, number, number, number] | undefined
-  if (dmg?.wheel_health && dmg.wheel_health.some((h) => h < 0.999)) {
-    wheelHealth = wheelHealthByCornerFromFeet([1, 1, 1, 1], dmg.wheel_health, feet, front)
+  if (hurt?.wheel_health && hurt.wheel_health.some((h) => h < 0.999)) {
+    wheelHealth = wheelHealthByCornerFromFeet([1, 1, 1, 1], hurt.wheel_health, feet, front)
   }
   const rawTirePressure = thing.tireState?.pressure ?? dmg?.tire_pressure
   const rawTireShredded = (thing.tireState?.shredded ?? dmg?.tire_shredded ?? 0) & 0x0f
@@ -518,8 +530,8 @@ export function sculptedPoseDamageFields(thing: Thing, w0?: Worn): {
       tirePressure[c] = rawTirePressure[i] ?? 1
     }
   }
-  const panelHealth = dmg?.panel_health && dmg.panel_health.some((h) => h < 0.999) ? dmg.panel_health : undefined
-  const hullCrush = dmg?.hull_crush && dmg.hull_crush.some((c) => c > 0) ? dmg.hull_crush : undefined
+  const panelHealth = hurt?.panel_health && hurt.panel_health.some((h) => h < 0.999) ? hurt.panel_health : undefined
+  const hullCrush = hurt?.hull_crush && hurt.hull_crush.some((c) => c > 0) ? hurt.hull_crush : undefined
   const wrecked = Boolean(thing.state?.wrecked || dmg?.wrecked)
   const speedMps = thing.state ? Math.abs(thing.state.horizontalSpeed ?? thing.state.speed) * 0.1 : undefined
   const grounded = thing.state ? !thing.state.aloft : undefined

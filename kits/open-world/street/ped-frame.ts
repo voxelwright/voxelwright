@@ -24,6 +24,8 @@ export interface PedSystemHooks {
   getHornPulse: () => { x: number; y: number; z: number; fx: number; fz: number; t: number } | null
   clearHornPulse: () => void
   getNearMissCues: () => readonly PedestrianNearMissCue[]
+  /** Whether this frame steps the walkers; in the others they go on as they went. */
+  walkersStep(): boolean
 }
 
 /** They are back with their route this near its pace (cells a second) and its place (cells). Until then their steps are timed

@@ -8,6 +8,7 @@ import type { ShotWeapon } from '../../../../../engine/page/ragdoll-live.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import { rayHitVehicleTire } from '../../../../../engine/page/vehicle-damage-tires.ts'
 import type { PoliceFeature } from '../features/police.ts'
+import type { SharedFire } from './combat-shared.ts'
 
 export type VehicleWeapon = 'rifle' | 'rocket' | 'laser' | 'cannon'
 
@@ -16,6 +17,8 @@ export interface CombatVehicleHitsDeps {
   readonly moving: ReadonlyMap<number, Piece>
   readonly mover: { postMessage(ask: Ask): void }
   readonly far: unknown
+  /** Set in a shared world: what a shot does to a car is told to it, by the car's record. */
+  readonly shared: Pick<SharedFire, 'tyre' | 'dent'> | null
   readonly getStreetLife: () => Pick<Street, 'snapshot' | 'hitCar' | 'glassAt'> | null
   readonly getPoliceFeat: () => Pick<PoliceFeature, 'onVehicleHit'> | null
   readonly isResetInProgress: () => boolean
@@ -29,7 +32,7 @@ export interface CombatVehicleHitsDeps {
 }
 
 export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
-  const { alive, moving, mover, far, getStreetLife, getPoliceFeat, isResetInProgress, blockIfShielded, wakeBodies, nowMs, markShot, triggerHitmarker } = deps
+  const { alive, moving, mover, far, shared, getStreetLife, getPoliceFeat, isResetInProgress, blockIfShielded, wakeBodies, nowMs, markShot, triggerHitmarker } = deps
   const livingLaserAt = new WeakMap<Thing, number>()
   const driven = (bodyId: number | undefined): Thing | null => {
     if (!bodyId) return null
@@ -52,6 +55,7 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
     if (!hit.bodyId) return false
     const th = driven(hit.bodyId)
     if (!th) return false
+    if (th.spared) return true // A passive player's car takes no dent, nor one from them: it is the server that says so.
     if (round?.tire === 'hit' || round?.glass === 'hit') {
       triggerHitmarker(false)
       return true
@@ -67,13 +71,14 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
     const speed = weapon === 'rocket' ? 115 : weapon === 'cannon' ? 105 : weapon === 'rifle' ? 38 : 32
     const push = weapon === 'rocket' ? 11000 : weapon === 'cannon' ? 9500 : weapon === 'rifle' ? 2400 : 1800
     alive.hit(th, hit.pos, hit.normal, speed, push)
+    if (shared && th.ref) shared.dent(th.ref, hit.pos, hit.normal, speed, push)
     return true
   }
 
   const probeVehicleTire = (hit: RayHit, origin: readonly [number, number, number], dir: readonly [number, number, number]) => {
-    if (far || isResetInProgress() || blockIfShielded() || !hit.bodyId) return null
+    if (isResetInProgress() || blockIfShielded() || !hit.bodyId) return null
     const th = driven(hit.bodyId)
-    if (!th || !th.motor?.feet?.length) return null
+    if (!th || th.spared || !th.motor?.feet?.length) return null
     const piece = moving.get(hit.bodyId)
     if (!piece) return null
     const tirePunctured = th.tireState?.punctured ?? th.durableDamage?.tire_punctured ?? 0
@@ -100,6 +105,7 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
       punctured: nextPunctured,
       shredded: tireShredded,
     }
+    if (shared) { if (th.ref) shared.tyre(th.ref, tireHit.footIndex); return tireHit }
     mover.postMessage({ punctureTire: { id: hit.bodyId, wheel: tireHit.footIndex } } satisfies Ask)
     wakeBodies()
     return tireHit
@@ -115,7 +121,7 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
       return pane ? { ...pane, deferred: true } : null
     }
     const th = driven(hit.bodyId)
-    if (!th) return null
+    if (!th || th.spared) return null
     return alive.hitGlass?.(th, hit.pos, hit.normal, origin, dir) ?? null
   }
 

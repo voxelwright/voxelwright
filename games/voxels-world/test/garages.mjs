@@ -198,6 +198,32 @@ console.log('the garages of the city')
     for (let i = 0; i < w[1]; i++) { const [x0, x1, y0, y1, z0, z1, kind] = w.slice(2 + i * 7, 9 + i * 7); for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) put(x0, x1, y, z, kind) }
     return (x, y, z) => { let k = null; for (const [x0, x1, kind] of at.get(y * 1e6 + z) ?? []) if (x >= x0 && x < x1) k = kind; return (k ?? world(x, y, z)) !== 0 }
   }
+
+  // A narrow front beside a pavement post.
+  const site = { ...SITE, widthM: 5.6 }
+  const beside = (offset) => ({
+    ...land,
+    world_kind(x, y, z) {
+      return x === 967 && z === 2000 - offset && y <= 430 ? 9 : land.world_kind(x, y, z)
+    },
+  })
+  for (const side of [-1, 1]) {
+    const street = beside(side * 3)
+    const bay = fitBay(site, street)
+    check(bay?.lane === 32 - side * 10 && bay.door.right - bay.door.left === 38,
+      'a 3.8 m door leaves the post beside the driveway')
+    if (bay) {
+      const solid = cut(street.world_kind, bayEdit(bay))
+      check(wayIn(bay, solid) === null && wayIn({ ...bay, lane: 32 }, solid, -14)?.why === 'blocked',
+        'the whole car can drive through the shifted door where a centred approach hits the post')
+      check(solid(967, 415, 2000 - side * 3), 'cutting the door leaves the post in place')
+      check(bay.door.left >= 3 && bay.door.right <= 61, 'each side keeps 30 cm for its jamb and wall')
+    }
+  }
+  check(!fitBay(site, beside(0)), 'no door when both approaches are blocked')
+  const wider = fitBay(site, beside(8))
+  check(wider?.lane === 27 && wider.door.right - wider.door.left === 42, 'a full-width door still takes priority')
+
   // Ground (concrete to 40 m) and a building 20 m deep and 20 wide behind a front at (px, pz) metres facing (nx, nz).
   const city = (px, pz, nx, nz, extra = () => 0) => (x, y, z) => {
     const e = extra(x, y, z)
@@ -450,6 +476,56 @@ if (bay) {
   // The mechanic is hidden for now (owner, 2026-12-05): the garage works with no one in the bay.
   const { MECHANIC_SHOWN } = await import('../places/sf/features/garages.ts')
   check(MECHANIC_SHOWN === false, 'the mechanic is hidden')
+}
+
+console.log('the bays the page cuts, and cuts again')
+{
+  const { garagesFeature: feat } = await import('../places/sf/features/garages.ts')
+  const mack = GARAGES.find((g) => g.id === DELIVERY_GARAGE), off = (g) => Math.hypot(g.x - mack.x, g.z - mack.z)
+  const next = GARAGES.filter((g) => off(g) > 60 && off(g) < 300).sort((a, b) => off(a) - off(b))[0], sites = [mack, next]
+  const under = (g, x, z) => { const dx = x / 10 - g.x, dz = z / 10 - g.z, out = dx * g.nx + dz * g.nz; return out <= 0 && out >= -16 && Math.abs(dz * g.nx - dx * g.nz) <= 12 }
+  const node = () => ({ style: { setProperty() {}, removeProperty() {} }, dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false }, setAttribute() {}, removeAttribute() {}, append() {}, appendChild() {}, replaceChildren() {}, remove() {}, addEventListener() {}, removeEventListener() {}, querySelector: node, querySelectorAll: () => [] })
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+  /** A page with the two garages. */
+  const page = async (built = true) => {
+    const p = { laid: [], live: new Set(), eye: mack, seconds: 0, unrouted: 0 }
+    const land = {
+      ground_at: () => 400, top_at: () => 7, feet_at: (x, z) => (built && sites.some((g) => under(g, x, z)) ? 491 : 401),
+      world_kind: (x, y, z) => (y <= 400 ? 7 : built && y <= 490 && sites.some((g) => under(g, x, z)) ? 9 : 0),
+    }
+    feat.init({
+      land, open: sites.map((g) => g.id), places: async () => ({ shops: [], categories: [], neighborhoods: [] }), ready: () => true,
+      lay: (edit) => { p.laid.push(sites.find((g) => Math.hypot((edit.box[0] + edit.box[3]) / 20 - g.x, (edit.box[2] + edit.box[5]) / 20 - g.z) < 30).id); p.live.add(p.laid.length); return p.laid.length },
+      retained: (n) => p.live.has(n), riding: () => null, where: () => null, speed: () => 0, hold() {}, repair() {}, remake: async () => null, paint: () => null, done() {}, shot() {},
+      eye: () => ({ at: [p.eye.x * 10, 420, p.eye.z * 10], yaw: 0, pitch: 0 }), tall: () => false, setEye() {}, fov: () => 60, setFov() {}, sound() {}, sparks() {}, mist() {}, jet() {},
+      ensureMap: async () => true, route: () => true, unroute: () => { p.unrouted++ }, openMap() {},
+    })
+    p.tick = async (n = 6) => { for (let i = 0; i < n; i++) { p.seconds += 0.3; feat.onTick(0.3, { seconds: p.seconds }); await settle() } }
+    p.pins = () => feat.markers().map((m) => m.name)
+    p.bays = () => feat.bays.map((b) => b.site.id).sort()
+    /** The world lets its cells go. */
+    p.again = async () => { p.live.clear(); p.laid.length = 0; p.seconds += 1; await p.tick() }
+    await p.tick()
+    return p
+  }
+  const both = [mack.id, next.id].sort().join(), names = [mack.name, next.name].join(), had = globalThis.document, warn = console.warn
+  globalThis.document = { head: node(), body: node(), documentElement: node(), getElementById: () => null, createElement: node, addEventListener() {}, removeEventListener() {} }
+  try {
+    let p = await page()
+    check(p.bays().join() === both && p.laid.length === 2, 'both garages open where nothing is in the way')
+    feat.deliver(); await p.tick(12)
+    await p.again()
+    check(p.bays().join() === both && p.laid.length === 2 && p.pins().join() === names, 'cells the world let go are laid again')
+    check(feat.delivery === 'going' && !p.unrouted, 'and the delivery to one goes on')
+    p.live.clear(); p.laid.length = 0; feat.reset(); await p.tick()
+    check(p.bays().join() === both && p.laid.length === 2, 'a world reset is the same')
+    feat.destroy()
+    let warned = 0
+    console.warn = () => { warned++ }
+    p = await page(false); await p.again()
+    check(warned === 2 && !p.pins().length && !p.laid.length, `a site whose building holds no bay is measured once and struck off (${warned})`)
+    feat.destroy()
+  } finally { globalThis.document = had; console.warn = warn }
 }
 
 if (failures.length) { console.log(`\n${failures.length} failed:\n  ${failures.join('\n  ')}`); process.exit(1) }

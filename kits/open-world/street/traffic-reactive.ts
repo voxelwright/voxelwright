@@ -4,7 +4,10 @@ import type { View } from '../../../engine/page/march.ts'
 import type { Thing } from '../../../engine/page/living.ts'
 import type { CarEntryTarget, CarEntryTargetPose, DriverPull } from '../../../engine/page/car-entry.ts'
 import { DRIVER_RECOVERY_SECONDS, DRIVER_RISE_SECONDS, DRIVER_STUMBLE_SECONDS, driverSlide, stumbleDistance } from '../../../engine/page/car-entry.ts'
-import { enterGap, offerEnter } from '../../../engine/page/hud-enter.ts'
+import { enterRank, offerEnter } from '../../../engine/page/hud-enter.ts'
+import { swingDoor, waysIn } from '../../../engine/page/car-doors.ts'
+import { bandOf, outOfBand } from '../../../engine/page/decks.ts'
+import { outlineOf } from './drawn-cars.ts'
 import { huskStreet } from '../../../engine/page/husk-car.ts'
 import { blowForce } from '../../../engine/page/living/blows.ts'
 import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from '../../../engine/page/ray-hit.ts'
@@ -54,6 +57,16 @@ import { type Mover, type TrafficShared } from './traffic-state.ts'
 const MET_FROM = 20
 
 const CONTACT_BAND = 1
+
+/** What somebody on foot steps up by themselves (cells): what of a car is no higher is stood on, and stops nobody. */
+const FOOT_STEP = 4
+/** Turns a rectangle in a model's own axes into one along its way and across it, to the right: by which way its front is. */
+function sidesOf(front: number, rect: [number, number, number, number]): void {
+  const [x0, x1, z0, z1] = rect
+  if (front === 1) { rect[0] = -x1; rect[1] = -x0; rect[2] = -z1; rect[3] = -z0 }
+  else if (front === 2) { rect[0] = -z1; rect[1] = -z0; rect[2] = x0; rect[3] = x1 }
+  else if (front !== 0) { rect[0] = z0; rect[1] = z1; rect[2] = -x1; rect[3] = -x0 }
+}
 
 export function createTrafficReactive(tc: TrafficShared) {
   const {
@@ -116,10 +129,13 @@ export function createTrafficReactive(tc: TrafficShared) {
   } = tc.models
   const probe = () => {
     const simTime = tc.simTimeNow()
-    for (let n = tc.looks.length - 1; n >= 0; n--) {
+    // Time-slice due road blast probes (at most 1 look per frame) so 50-rocket barrages never stall rAF (#2855).
+    let ran = 0
+    for (let n = tc.looks.length - 1; n >= 0 && ran < 1; n--) {
       const s = tc.looks[n]
       if (simTime < s.when) continue
       tc.looks.splice(n, 1)
+      ran++
       const reach = Math.max(s.radius * 3 + 90, 180)
       const seen = new Set<Road>()
       for (let gx = Math.floor((s.at[0] - reach) / GRID); gx <= Math.floor((s.at[0] + reach) / GRID); gx++) {
@@ -127,10 +143,12 @@ export function createTrafficReactive(tc: TrafficShared) {
           for (const r of roadGrid.get(cellKeyOf(gx, gz)) ?? []) seen.add(r)
         }
       }
+      const alreadyHasCrater = tc.craters.some((h) => Math.hypot(h.x - s.at[0], h.z - s.at[2]) < 24)
       let bad = 0, sx = 0, sz = 0
       for (const r of seen) {
+        if (r.blocked && alreadyHasCrater) continue
         let broken = false
-        for (let lane = 0; lane < r.lanes; lane++) for (let d = 0; d <= r.len; d += 8) {
+        for (let lane = 0; lane < r.lanes && !(broken && alreadyHasCrater); lane++) for (let d = 0; d <= r.len; d += 8) {
           lanePoint(r, lane, d, tc.P)
           if (Math.hypot(tc.P.x - s.at[0], tc.P.z - s.at[2]) > reach) continue
           for (const side of [0, -9, 9]) {
@@ -145,8 +163,12 @@ export function createTrafficReactive(tc: TrafficShared) {
               || (tc.o.land.world_kind(x, Math.floor(baseY + 4), z) !== 0 && tc.o.land.world_kind(x, Math.floor(baseY + 7), z) !== 0)
               || (tc.o.land.world_kind(x, Math.floor(baseY + 2), z) !== 0 && tc.o.land.world_kind(x, Math.floor(baseY + 4), z) !== 0)
               || (by <= -1_000_000 && g > -25 && f - g > 8)
-            if (hole || heap) { broken = true; bad++; sx += px; sz += pz }
+            if (hole || heap) {
+              broken = true; bad++; sx += px; sz += pz
+              if (alreadyHasCrater) break
+            }
           }
+          if (broken && alreadyHasCrater) break
         }
         if (broken) {
           const wasBlocked = r.blocked
@@ -164,9 +186,24 @@ export function createTrafficReactive(tc: TrafficShared) {
         const cx = sx / bad, cz = sz / bad
         if (!tc.craters.some((h) => Math.hypot(h.x - cx, h.z - cz) < 24)) tc.craters.push({ x: cx, z: cz, r: s.radius + 10 })
       }
-      if ((s.retries ?? 0) > 0) tc.looks.push({ at: s.at, radius: s.radius, when: simTime + 1.5, retries: s.retries! - 1 })
+      if ((s.retries ?? 0) > 0) {
+        const nextWhen = simTime + 1.5
+        const merged = tc.looks.find((l) => Math.hypot(l.at[0] - s.at[0], l.at[2] - s.at[2]) < 48 && Math.abs(l.when - nextWhen) < 0.75)
+        if (merged) {
+          merged.radius = Math.max(merged.radius, s.radius)
+          merged.retries = Math.max(merged.retries ?? 0, s.retries! - 1)
+        } else {
+          tc.looks.push({ at: s.at, radius: s.radius, when: nextWhen, retries: s.retries! - 1 })
+        }
+      }
       for (const c of tc.parked.values()) if (!vehicleThingOf(c.lifecycle) && Math.hypot(c.x - s.at[0], c.z - s.at[2]) < reach + c.model.long) { settle(c, true); tc.syncVehicle(c) }
     }
+  }
+
+  /** Whether a blast moves a car: the core's own rule for what lives (bodies/living `blow_away`). One it would not move is not made into a body for it. */
+  const blastReaches = (c: Car, s: { at: readonly [number, number, number]; radius: number }) => {
+    const [w, h, d] = c.model.size
+    return Math.hypot(c.x - s.at[0], c.y + h / 2 - s.at[1], c.z - s.at[2]) < s.radius * 3 + Math.hypot(w, h, d) / 2
   }
 
   const shaken = (view: View) => {
@@ -175,7 +212,16 @@ export function createTrafficReactive(tc: TrafficShared) {
       if (tc.o.cuts.length < tc.cutsHeard) tc.cutsHeard = 0
       for (; tc.cutsHeard < tc.o.cuts.length; tc.cutsHeard++) {
         // Probe immediately on newly settled rubble/cuts so approaching cruisers reroute on the same tick (#1774).
-        tc.looks.push({ at: tc.o.cuts[tc.cutsHeard].at, radius: tc.o.cuts[tc.cutsHeard].radius, when: simTime, retries: 4 })
+        // Coalesce overlapping cuts within 4.8 m so rocket barrages do not queue redundant road scans (#2855).
+        const cut = tc.o.cuts[tc.cutsHeard]
+        const merged = tc.looks.find((l) => Math.hypot(l.at[0] - cut.at[0], l.at[2] - cut.at[2]) < 48 && Math.abs(l.when - simTime) < 0.75)
+        if (merged) {
+          merged.radius = Math.max(merged.radius, cut.radius)
+          merged.when = Math.min(merged.when, simTime)
+          merged.retries = Math.max(merged.retries ?? 0, 4)
+        } else {
+          tc.looks.push({ at: cut.at, radius: cut.radius, when: simTime, retries: 4 })
+        }
       }
     }
     if (tc.o.shocks.length < tc.heard) tc.heard = 0
@@ -195,14 +241,14 @@ export function createTrafficReactive(tc: TrafficShared) {
         }
       }
       const candidates = [...tc.parked.values(), ...tc.traffic]
-        .filter((c) => !vehicleThingOf(c.lifecycle) && !!c.model.motor && Math.hypot(c.x - s.at[0], c.z - s.at[2]) < reach && Math.abs(c.y - s.at[1]) < reach)
+        .filter((c) => !vehicleThingOf(c.lifecycle) && !!c.model.motor && blastReaches(c, s))
         .sort((a, b) => Math.hypot(a.x - s.at[0], a.z - s.at[2]) - Math.hypot(b.x - s.at[0], b.z - s.at[2]))
       const near = candidates.filter((c, i) => i < 3 || inside(c))
       for (const c of near) {
         const dx = c.x - s.at[0], dz = c.z - s.at[2], d = Math.hypot(dx, dz) || 1, k = 1 - d / reach
         if (c.kind === 'traffic') { const idx = tc.traffic.indexOf(c); if (idx >= 0) tc.traffic.splice(idx, 1); tc.letGo(c); c.kind = 'parked' }
         tc.releaseParkedSlot(c, true)
-        tc.pending.set(c, { inside: false, push: [(dx / d) * 160 * k, 60 + 80 * k, (dz / d) * 160 * k] })
+        tc.pending.set(c, { inside: false, push: [(dx / d) * 160 * k, 60 + 80 * k, (dz / d) * 160 * k], blast: { at: s.at, radius: s.radius, t: s.t } })
       }
       for (const c of tc.traffic) if (Math.hypot(c.x - s.at[0], c.z - s.at[2]) < 800) c.shaken = simTime
       tc.looks.push({ at: s.at, radius: s.radius, when: simTime + 1.5, retries: 4 })
@@ -337,6 +383,7 @@ export function createTrafficReactive(tc: TrafficShared) {
     const m = car.model
     const front = m.motor?.front ?? m.front
     const hadOccupant = car.occupant !== 'ejected' && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (source === 'traffic' || isDriven(car.lifecycle) || car.occupant === 'seated')
+    const measured = cab ? { seat: cab.seat, enclosed: cab.enclosed, floorY: cab.seat[1], ceilY: cab.seat[1] + cab.cabinHeight, halfW: cab.cabinHalfW } : undefined
     let tookWheel = false
     const ensureAwake = () => {
       const th = vehicleThingOf(car.lifecycle)
@@ -366,7 +413,9 @@ export function createTrafficReactive(tc: TrafficShared) {
         seats: m.seats,
         door: huskStreet()?.driverDoorFor?.(m.id, m.size) ?? (vehicleThingOf(car.lifecycle) && tc.o.alive.driverDoor?.(vehicleThingOf(car.lifecycle)!)) ?? undefined,
         kind: m.kind,
-        ...(cab ? { cabin: { seat: cab.seat, enclosed: cab.enclosed, floorY: cab.seat[1], ceilY: cab.seat[1] + cab.cabinHeight, halfW: cab.cabinHalfW } } : {}),
+        ...waysIn(m.id, m.size, measured),
+        // (A driver is drawn in the measured cabin, and is taken hold of there.)
+        ...(measured && hadOccupant ? { cabin: measured } : {}),
       },
       powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
       sample() {
@@ -418,10 +467,10 @@ export function createTrafficReactive(tc: TrafficShared) {
           tc.vehicles.setOccupant(car, car.occupant === 'ejected' ? 'ejected' : 'seated')
         }
       },
-      setDoorAngle(rad) {
-        car.doorFL = rad > 0.001 ? rad : 0
+      setDoorAngle(rad, door) {
+        swingDoor(car, door, rad)
         const th = vehicleThingOf(car.lifecycle)
-        if (th) th.doorFL = car.doorFL
+        if (th) swingDoor(th, door, rad)
       },
       ejectOccupant(worldAt, outDir, sample, pull) {
         return ejectDriver(car, worldAt, outDir, sample, pull)
@@ -439,7 +488,7 @@ export function createTrafficReactive(tc: TrafficShared) {
             tc.vehicles.transition(car, { kind: 'living_idle', thing: th })
           }
           tc.o.alive.unpilot?.(th)
-          tc.o.alive.mount(th, { byPlayer: true })
+          tc.o.alive.mount(th, { byPlayer: true, keepHeld: true })
           return 'mounted'
         }
         if (isWaking(car.lifecycle) || tc.pending.has(car) || isLanding(car.lifecycle)) return 'waiting'
@@ -454,7 +503,7 @@ export function createTrafficReactive(tc: TrafficShared) {
   const gapTo = (c: Car, feet: readonly number[], look: readonly number[]) => {
     tc.outline.x = c.x; tc.outline.y = c.y; tc.outline.z = c.z; tc.outline.fx = Math.cos(c.heading); tc.outline.fz = Math.sin(c.heading)
     tc.outline.halfLong = c.model.long / 2; tc.outline.halfWide = c.model.wide / 2
-    return enterGap(feet, look[0], look[2], tc.outline)
+    return enterRank(feet, look[0], look[2], tc.outline)
   }
   const offer = (feet: readonly number[] | null, look: readonly number[]) => {
     const wheelOpen = typeof document !== 'undefined' && document.documentElement.classList.contains('choosing')
@@ -832,10 +881,10 @@ export function createTrafficReactive(tc: TrafficShared) {
   }
 
   // ── Square eviction hook (called from world-graph.ts) ──
+  const footBand: [number, number, number, number] = [0, 0, 0, 0], footOut: [number, number] = [0, 0]
   const pushOutFoot: Street['pushOutFoot'] = (x, y, z, radius = 3.0, out) => {
     if (!tc.hooks.isEnabled() || radius <= 0) return null
     let px = x, pz = z, hitSpeed = 0
-    const r2 = radius * radius
     const pushCar = (c: Car) => {
       if (isEvicted(c.lifecycle)) return
       const th = vehicleThingOf(c.lifecycle)
@@ -844,34 +893,23 @@ export function createTrafficReactive(tc: TrafficShared) {
         const w = tc.o.alive.where(th)
         if (w && w.at[1] - c.y <= SKY / 2) return
       }
-      if (y >= c.y + c.model.size[1] - 2.5 || y + 17 <= c.y + 1) return
       const maxHalf = Math.max(c.model.long, c.model.wide) * 0.5 + radius + 2
+      if (y >= c.y + c.model.size[1] + maxHalf || y + 17 + maxHalf <= c.y) return
       const dx = px - c.x, dz = pz - c.z
       if (Math.abs(dx) > maxHalf || Math.abs(dz) > maxHalf) return
       const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
       const rx = -hz, rz = hx
-      const hl = c.model.long * 0.5, hw = c.model.wide * 0.5
-      const lx = dx * hx + dz * hz, lz = dx * rx + dz * rz
-      const cx = lx < -hl ? -hl : lx > hl ? hl : lx
-      const cz = lz < -hw ? -hw : lz > hw ? hw : lz
-      const ex = lx - cx, ez = lz - cz
-      const d2 = ex * ex + ez * ez
-      if (d2 >= r2) return
-      let nlx = 0, nlz = 0, pen = 0
-      if (d2 > 1e-8) {
-        const d = Math.sqrt(d2)
-        pen = radius - d
-        nlx = ex / d; nlz = ez / d
-      } else {
-        const dFront = hl - lx, dBack = lx + hl, dRight = hw - lz, dLeft = lz + hw
-        if (dFront <= dBack && dFront <= dRight && dFront <= dLeft) { nlx = 1; pen = dFront + radius }
-        else if (dBack <= dRight && dBack <= dLeft) { nlx = -1; pen = dBack + radius }
-        else if (dRight <= dLeft) { nlz = 1; pen = dRight + radius }
-        else { nlz = -1; pen = dLeft + radius }
-      }
-      px += (nlx * hx + nlz * rx) * pen
-      pz += (nlx * hz + nlz * rz) * pen
-      hitSpeed = Math.max(hitSpeed, c.v * nlx)
+      // How high the feet are over the road the car stands on, there: up a street its nose is higher than its middle.
+      const along = dx * hx + dz * hz, over = y - c.y - along * Math.tan(c.pitch)
+      // What of it stands between what they step up and the top of their head.
+      const band = bandOf(outlineOf(c.model), over + FOOT_STEP, over + 17, footBand)
+      if (!band) return
+      sidesOf(c.model.front, band)
+      if (!outOfBand(band, along, dx * rx + dz * rz, radius, footOut)) return
+      const [outX, outZ] = footOut
+      px += outX * hx + outZ * rx
+      pz += outX * hz + outZ * rz
+      hitSpeed = Math.max(hitSpeed, c.v * outX / (Math.hypot(outX, outZ) || 1))
     }
     tc.ensureAllVehicleGrid()
     const nSlots = tc.allVehicleGrid.queryRadius(x, z, radius + 90, tc.vehSlotScratch)

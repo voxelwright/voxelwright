@@ -18,7 +18,9 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | `engine-car` | local |  |
 | `engine-render` | local |  |
 | `hygiene` | ci |  |
+| `js-count` | ci |  |
 | `pipeline-registry-lint` | ci |  |
+| `same-code` | ci |  |
 | `sf-carriageway` | local | `engine/dist-sf/sf/current.json` |
 | `sf-highway-grades` | local | `engine/dist-sf/sf/current.json` |
 | `sf-mission-bay` | local | `engine/dist-sf/sf/current.json` |
@@ -26,3 +28,6 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | `sf-steps` | local | `engine/dist-sf/sf/current.json` |
 | `sf-streets` | local | `engine/dist-sf/sf/current.json` |
 | `skills` | ci |  |
+| `trailer-rig` | ci |  |
+| `typescript` | ci |  |
+| `typescript-tools` | ci |  |

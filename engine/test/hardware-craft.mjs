@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { components, listeners } from '../kit/src/index.js'
+import { components, listeners } from '../kit/src/index.ts'
 import {
-  HARDWARE_BUILD_KEY, HARDWARE_OPTIONS, HARDWARE_PRESETS, SWITCH_SOUNDS,
-  applyHardwareBuild, hardwareSwitchSound, loadHardwareBuild, resolveHardwareBuild, saveHardwareBuild,
+  HARDWARE_BUILD_KEY, HARDWARE_OPTIONS, HARDWARE_PICKED_KEY, HARDWARE_PRESETS, SWITCH_SOUNDS,
+  applyHardwareBuild, hardwareSwitchSound, linkWithFinish, loadHardwareBuild, resolveHardwareBuild, saveHardwareBuild, takeFinish,
 } from '../kit/src/core/hardware-theme.js'
-import { bindHardwareRange, mountStereoVu } from '../kit/src/core/hardware-controls.js'
+import { bindHardwareRange, mountStereoVu } from '../kit/src/core/hardware-controls.ts'
 import { HARDWARE_CSS_FILES, hardwareCss } from '../kit/tools/css.mjs'
-import { auditionSwitchSound, cue, sound, synthesizeSwitchStroke, volume } from '../kit/src/core/sound.js'
+import { auditionSwitchSound, cue, sound, synthesizeSwitchStroke, volume } from '../kit/src/core/sound.ts'
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8')
 const cssSource = hardwareCss()
@@ -136,6 +136,68 @@ test('missing or broken storage falls back and bad axes normalize independently'
   assert.equal(HARDWARE_OPTIONS.lightingMode.length, 3)
 })
 
+// Two sites, each with a storage of its own (#2436): the finish goes from one to the other on a link.
+const site = (href = 'https://b.example/blog/') => {
+  const win = { location: new URL(href), history: { state: { kept: 1 }, replaceState(state, _, to) { assert.equal(state, this.state); win.location = new URL(to, win.location) } }, localStorage: memoryStorage() }
+  return win
+}
+const arrive = (win, href) => { win.location = new URL(href); return takeFinish(win) }
+const wears = (win) => loadHardwareBuild(win.localStorage).enclosure
+const pickedAt = (win, at) => win.localStorage.setItem(HARDWARE_PICKED_KEY, String(at))
+
+test('every finish crosses to another site on a link, and leaves nothing in the address', () => {
+  for (const [id, { build }] of Object.entries(HARDWARE_PRESETS)) {
+    const game = site(), blog = site()
+    assert.equal(linkWithFinish('https://b.example/blog/', game.localStorage), 'https://b.example/blog/', 'never picked: the plain address')
+    saveHardwareBuild(build, game.localStorage)
+    const href = linkWithFinish('https://b.example/blog/?a=1', game.localStorage)
+    assert.match(href, new RegExp(`^https://b\\.example/blog/\\?a=1#finish=${id}\\.[0-9a-z]+$`))
+    assert.equal(arrive(blog, href), id)
+    assert.equal(blog.location.href, 'https://b.example/blog/?a=1')
+    assert.deepEqual(loadHardwareBuild(blog.localStorage), build)
+    assert.equal(blog.localStorage.getItem(HARDWARE_PICKED_KEY), game.localStorage.getItem(HARDWARE_PICKED_KEY), 'it stays as old as the pick')
+  }
+})
+
+test('the newest pick wins, whichever site it was made on', () => {
+  const game = site(), blog = site()
+  saveHardwareBuild(HARDWARE_PRESETS['atomic-jade'].build, game.localStorage); pickedAt(game, 2000)
+  saveHardwareBuild({ ...HARDWARE_PRESETS['atomic-purple'].build, switchSound: 'clicky-blue' }, blog.localStorage); pickedAt(blog, 1000)
+  // The blog's older pick does not undo the game's.
+  assert.equal(arrive(game, linkWithFinish('https://a.example/', blog.localStorage)), null)
+  assert.equal(wears(game), 'jade-poly')
+  // The game's newer one is put on the blog, whose switch sound stays its own.
+  assert.equal(arrive(blog, linkWithFinish('https://b.example/blog/', game.localStorage)), 'atomic-jade')
+  assert.equal(wears(blog), 'jade-poly')
+  assert.equal(loadHardwareBuild(blog.localStorage).switchSound, 'clicky-blue')
+  // A link pressed twice says what is worn when it is pressed.
+  const first = linkWithFinish('https://b.example/blog/', game.localStorage)
+  saveHardwareBuild(HARDWARE_PRESETS['prism-poly'].build, game.localStorage)
+  assert.match(linkWithFinish(first, game.localStorage), /^https:\/\/b\.example\/blog\/#finish=prism-poly\.[0-9a-z]+$/)
+})
+
+test('fittings of the same build survive the trip, and a bad address changes nothing', () => {
+  const blog = site(), mine = { ...HARDWARE_PRESETS['atomic-jade'].build, keycapMaterial: 'clear-poly' }
+  saveHardwareBuild(mine, blog.localStorage); pickedAt(blog, 1000)
+  assert.equal(arrive(blog, 'https://b.example/blog/#finish=atomic-jade.zzzz'), null)
+  assert.deepEqual(loadHardwareBuild(blog.localStorage), mine)
+  for (const hash of ['#finish=nope.zzzz', '#finish=constructor.zzzz']) {
+    pickedAt(blog, 1000)
+    assert.equal(arrive(blog, 'https://b.example/blog/' + hash), null, hash)
+    assert.equal(blog.location.hash, '')
+  }
+  // A clock far ahead does not lock the finish: the next pick is still newer, or as new.
+  assert.equal(arrive(blog, 'https://b.example/blog/#finish=bay-mist-horizon.zzzzzzzzz'), 'bay-mist-horizon')
+  assert.ok(Number(blog.localStorage.getItem(HARDWARE_PICKED_KEY)) <= Date.now() / 1000)
+  // Another fragment is the page's own.
+  assert.equal(arrive(blog, 'https://b.example/blog/#notes'), null)
+  assert.equal(blog.location.hash, '#notes')
+  assert.equal(linkWithFinish('https://a.example/#world=abc', blog.localStorage), 'https://a.example/#world=abc')
+  const blocked = { getItem() { throw Error('blocked') }, setItem() { throw Error('blocked') } }
+  assert.equal(linkWithFinish('https://a.example/', blocked), 'https://a.example/')
+  assert.equal(takeFinish({ ...site('https://b.example/#finish=atomic-jade.zz'), localStorage: blocked, history: { replaceState() {} } }), null)
+})
+
 test('BayOS and the world map keep software styling even when nested under a build', () => {
   const hardware = surface()
   applyHardwareBuild(hardware, HARDWARE_PRESETS['glossy-white-ceramic'].build)
@@ -182,7 +244,8 @@ test('only a physical press moves the cap, behind the fixed plate lip', () => {
   assert.match(rule('.vx-craft-cap'), /translate: 0 calc\(var\(--vx-press\) \* var\(--vx-craft-rise\)\)/)
   assert.match(rule('.vx-craft-cap'), /clip-path: inset\([^;]*var\(--vx-press\)/)
   for (const match of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
-    if (/--vx-press: 1/.test(match[2])) assert.match(match[1], /\.vx-craft-key:active:not\(:disabled/)
+    // a finger, or the panel it opened: a disclosure trigger stays down while its panel is open (SPEC.md)
+    if (/--vx-press: 1/.test(match[2])) assert.match(match[1].trim(), /\.vx-craft-key:active:not\(:disabled|^\.vx-craft-key\[aria-expanded="true"\], \[open\] > summary\.vx-craft-key$/)
     if (/vx-craft-key.*\[aria-(?:selected|pressed)/.test(match[1])) assert.doesNotMatch(match[2], /transform:|translate:|--vx-press/)
   }
 })
@@ -460,6 +523,6 @@ test('audition and adopted keys play the same selected profile and the preview s
 test('the generated stylesheet carries the same scoped hardware layer', () => {
   const sheet = read('../kit/voxelmorphism.css')
   for (const name of HARDWARE_CSS_FILES) assert.ok(sheet.includes(read(`../kit/css/${name}`).trim()), `${name}: run node engine/kit/tools/css.mjs`)
-  const entry = read('../kit/src/index.js')
+  const entry = read('../kit/src/index.ts')
   for (const api of ['applyHardwareBuild', 'mountStereoVu', 'bindHardwareRange', 'auditionSwitchSound']) assert.ok(entry.includes(api))
 })

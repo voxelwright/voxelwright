@@ -23,6 +23,7 @@ interface MutableOverlayFrameInput {
   view: View
   overlayTemporal: OverlayFrameInput['overlayTemporal']
   seconds: number
+  airSeconds: number
   dt: number
   worldRate: number
   qualityTier: QualityTier
@@ -136,6 +137,7 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
   const eyeWasScratch: [number, number, number] = [0, 0, 0]
   const taaPrevEyeScratch: [number, number, number] = [0, 0, 0]
   const hwUiSizeScratch: [number, number] = [1, 1]
+  const hudLightScratch: [number, number] = [0, 0]
   const taaPrevFwdScratch: [number, number, number] = [0, 0, 1]
   const frustumScratch: {
     eye: readonly [number, number, number]
@@ -171,6 +173,7 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     view: null as unknown as View,
     overlayTemporal: null as unknown as OverlayFrameInput['overlayTemporal'],
     seconds: 0,
+    airSeconds: 0,
     dt: 0,
     worldRate: 1,
     qualityTier: 'high',
@@ -329,6 +332,7 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     eyeWasScratch,
     taaPrevEyeScratch,
     hwUiSizeScratch,
+    hudLightScratch,
     taaPrevFwdScratch,
     frustumScratch,
     canvasSizeScratch,

@@ -1,5 +1,10 @@
 // Living vehicles/creatures setup, ground contact shades, 3D wheel vehicle feed,
 // ground height queries, and loose body count extracted from `engine/page/main.ts`.
+import { ON as BAY_ON, holds } from '../../../../../engine/page/bay.ts'
+import type { Edit } from '../../../../../engine/page/edits.ts'
+import { flightPilot } from '../flight/pilot.ts'
+import { appendDeckOccluder, appendPieceOccluders } from '../../../../../engine/page/camera-occluders.ts'
+import type { Deck } from '../../../../../engine/page/decks.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import type { DrivingVfxPass } from '../../../../../engine/page/driving-vfx.ts'
 import type { FroxelFogPass } from '../../../../../engine/page/froxel-fog.ts'
@@ -21,7 +26,6 @@ import type { Marcher } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
 import type { Piece, Pieces } from '../../../../../engine/page/pieces.ts'
-import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
 import type {
   Puffs,
   engineOut as engineOutFn,
@@ -38,19 +42,17 @@ import type { Stunts, stunts as stuntsFn } from '../../../../../engine/page/stun
 import type { Things } from '../../../../../engine/page/things.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
 import type { Tracks } from '../../../../../engine/page/tracks.ts'
+import { createCarRadio } from '../../../../../engine/page/sound/car-radio.ts'
 import { resolveEngineOut, resolveEngineVent } from '../../../../../engine/page/vent-face.ts'
 import type { drawsWheels as drawsWheelsFn, rollsOnCarWheels as rollsOnCarWheelsFn } from '../../../../../engine/page/wheel-carve.ts'
 import type { WheelVehicle } from '../../../../../engine/page/wheels.ts'
+import { computeShadeWheels, shadeSlopeFromQuat, type Shade } from '../../../../../engine/page/under.ts'
+import { fleetKnowledge } from './fleet-car.ts'
+import { meshFleet } from '../../../../../engine/page/valet-models.ts'
+import { splash } from './water-splash.ts'
 import { M, type Core, type Went } from '../../../../../engine/page/main/types.ts'
 
-export interface ShadeEntry {
-  at: readonly [number, number, number]
-  yaw: number
-  half: readonly [number, number]
-  high: number
-  lift: number
-  scorch?: number
-}
+export type ShadeEntry = Shade
 
 export interface PlayerSirenInfo {
   readonly at: readonly [number, number, number]
@@ -60,6 +62,8 @@ export interface PlayerSirenInfo {
 
 export interface LivingWiringDeps {
   readonly query: URLSearchParams
+  readonly getInner: () => object
+  readonly lay: (edit: Edit) => number
   readonly core: Pick<Core, 'world_kind' | 'world_clear_way' | 'ground_at' | 'top_at' | 'world_under' | 'world_road_top'>
   readonly mover: { postMessage(ask: Ask): void }
   readonly far: Link | null
@@ -102,9 +106,8 @@ export interface LivingWiringDeps {
   readonly getPolice: () => PoliceFeature | null
   readonly getGarages: () => GaragesFeature | null
   readonly getRacing: () => RacingFeature | null
-  readonly getPillars: () => PillarsLoop | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
-  readonly living: (options: LivingOptions) => Living
+  readonly living: (options: LivingOptions & { rotorcraft?: ReturnType<typeof flightPilot> }) => Living
   readonly stunts: typeof stuntsFn
   readonly thing: typeof thingFn
   readonly refitLook: typeof refitLookFn
@@ -117,6 +120,10 @@ export interface LivingWiringDeps {
   /** Optional physical car-entry hook (#1279): returns true when an animated entry sequence owns mounting `thing`. */
   readonly onEnterThing?: (thing: Thing) => boolean
   readonly onExitThing?: (thing: Thing) => boolean
+  /** The same for a passenger, through the door of their own seat (#2447). */
+  readonly onEnterSeat?: LivingOptions['onEnterSeat']
+  readonly onLostSeat?: LivingOptions['onLostSeat']
+  readonly onLeaveSeat?: LivingOptions['onLeaveSeat']
   readonly exitWaits?: (thing: Thing, now: boolean) => 'brake' | 'coast' | false
   readonly exitDropped?: () => void
   /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
@@ -144,6 +151,8 @@ export interface LivingWiringController {
   readonly wheelVehicles: () => WheelVehicle[]
   readonly groundUnder: (x: number, y: number, z: number) => number
   readonly loose: () => number
+  /** The driven car goes into the Bay at `at` (cells), `strength` 0 to 1 (#2362). */
+  readonly waterEntry: (at: readonly [number, number, number], strength: number) => void
 }
 
 /**
@@ -185,7 +194,6 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     getPolice,
     getGarages,
     getRacing,
-    getPillars,
     getEars,
     living,
     stunts,
@@ -222,11 +230,21 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     return core.ground_at(Math.round(x), Math.round(z))
   }
 
-  const alive = living({
+  const carRadio = far ? createCarRadio(far, () => getEars()?.radio) : null
+  const camDeckScratch: Deck[] = []
+  const alive: Living = living({
+    rotorcraft: BAY_ON && !far && core.world_under ? flightPilot({
+      world_kind: core.world_kind,
+      world_under: core.world_under,
+      loaded: (x0, z0, x1, z1) => holds(deps.getInner(), x0, z0, x1, z1, 1),
+    }, deps.lay, making => alive.spawn(making), pose) : undefined,
     body: () => { const f = getMe().feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === getMe().id,
     onEnter: onEnterThing,
     onExit: (thing) => walkAfterRide && Boolean(deps.onExitThing?.(thing)),
+    onEnterSeat: deps.onEnterSeat,
+    onLostSeat: deps.onLostSeat,
+    onLeaveSeat: (thing, seat) => walkAfterRide && Boolean(deps.onLeaveSeat?.(thing, seat)),
     exitWaits: (thing, now) => walkAfterRide && (deps.exitWaits?.(thing, now) ?? false),
     exitDropped: () => deps.exitDropped?.(),
     suppressEnter,
@@ -234,6 +252,35 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     clearWay: (hx, hy, hz, ox, oy, oz) => {
       const fn = core.world_clear_way
       return fn ? fn(hx, hy, hz, ox, oy, oz) : -1
+    },
+    cameraOccluders: (x, y, z, reach, out, start, ignoreId) => {
+      let n = start
+      const street = getStreetLife()
+      if (street) {
+        const count = street.decks(x, z, reach, camDeckScratch)
+        for (let i = 0; i < count; i++) {
+          const d = camDeckScratch[i]
+          if (Math.abs(d.at[1] - y) > reach + 60) continue
+          n = appendDeckOccluder(d, out, n)
+        }
+      }
+      const meId = getMe().id
+      const liveThings = alive.things
+      for (const [id, piece] of moving) {
+        if (id === ignoreId || id === meId || piece.ghost) continue
+        let isLiving = false
+        for (let i = 0; i < liveThings.length; i++) {
+          if (liveThings[i].id === id) { isLiving = true; break }
+        }
+        if (isLiving) continue
+        const s = piece.born.size, scale = piece.cell || 1
+        const rad = Math.hypot(s[0], s[1], s[2]) * 0.5 * scale
+        const dx = piece.pos[0] - x, dy = piece.pos[1] - y, dz = piece.pos[2] - z
+        const bound = reach + rad
+        if (dx * dx + dy * dy + dz * dz > bound * bound) continue
+        n = appendPieceOccluders(piece, out, n)
+      }
+      return n
     },
     send: (ask) => { if (!far) mover.postMessage(ask) },
     wake,
@@ -282,12 +329,12 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     },
     input: controls, hud: over, pose,
     ground: (x, z) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
-    world: far, made: getMade,
+    world: far, made: getMade, fleetOf: far ? fleetKnowledge(meshFleet) : undefined,
     ridden: (on, eye, keepHeld) => {
       if (on) {
         const me = getMe()
         walkAfterRide = me.on
-        if (walkAfterRide) me.walk(false)
+        if (walkAfterRide) me.walk(false, false, undefined, keepHeld)
         const r = alive.riding
         const stolen = r ? getStreetLife()?.carOf(r) : null
         if (r && stolen && !takenStreetCars.has(r)) {
@@ -338,7 +385,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       lift: (wheel) => roadTracks.lift(wheel),
       rubber: (wheel, at, slip) => tireRubber.lay(wheel, [at[0], groundUnder(at[0], at[1] + 6, at[2]), at[2]], slip),
       rubberLift: (wheel) => tireRubber.lift(wheel),
-      sparks: (at, strength) => { debris.spark(at, Math.round(8 + strength * 14), { speed: 65 + strength * 55, lasts: 0.45 + strength * 0.2, size: 0.16 + strength * 0.05 }); smoke.glint(at, 4.5 + strength * 5.5); getPillars()?.onVehicleSkid([at[0] - 2, at[1], at[2] - 2], [at[0] + 2, at[1], at[2] + 2], [0, 1, 0], Math.min(1, 0.35 + strength * 0.5)) },
+      sparks: (at, strength) => { debris.spark(at, Math.round(8 + strength * 14), { speed: 65 + strength * 55, lasts: 0.45 + strength * 0.2, size: 0.16 + strength * 0.05 }); smoke.glint(at, 4.5 + strength * 5.5) },
       // A hard crash (#37, #62): road dust, tight wreck cluster of painted body chips, dark bumper trim pieces, and glinting glass shards near the impact.
       crash: (at, strength, kind, glass, panel) => {
         racingMix.crash(strength)
@@ -408,6 +455,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
           ears?.radio.setDriving(entering, car)
         }
       },
+      sharedRadio: carRadio ? (car, dt) => { if (car) carRadio.frame(car.id, car.driving, car.others, dt); else carRadio.stop() } : undefined,
       radioKey: deps.quickTuner ? (code, e) => deps.quickTuner!.handleKeyDown(code, e) : undefined,
       bindRadioButton: deps.quickTuner
         ? (el) => deps.quickTuner!.bindOctagon(el, { compact: true }).dispose
@@ -426,14 +474,43 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     },
   })
 
-  /** Where under each living thing & destroyed vehicle chunk the ground is darkened (under.ts): footprint contact shadow + blast scorch stain under charred wrecks (#584). */
+  const shadesScratch: ShadeEntry[] = []
+  /** Where under each living vehicle, drawn street/parked car & destroyed vehicle chunk the ground is darkened (under.ts): footprint contact shadow + 4-tire contact lobes + blast scorch stain under charred wrecks (#584). */
   const shades = (): ShadeEntry[] => {
-    const out: ShadeEntry[] = []
+    const out = shadesScratch
+    out.length = 0
     for (const t of alive.things) {
       const w = alive.where(t)
       if (!w) continue
       const top = groundUnder(w.at[0], w.at[1], w.at[2]), q = w.rot
-      out.push({ at: w.at, yaw: Math.atan2(-2 * (q[0] * q[2] - q[1] * q[3]), 1 - 2 * (q[1] * q[1] + q[2] * q[2])), half: [t.size[0] / 2, t.size[2] / 2] as const, high: t.size[1], lift: Math.max(0, w.at[1] - t.size[1] / 2 - top) })
+      const detachedMask = wheelsOff.get(t.id) ?? t.state?.detachedWheels ?? 0
+      const wheels = drawsWheels(t) && t.motor?.feet?.length
+        ? computeShadeWheels({
+            size: t.size,
+            front: t.motor.front,
+            feet: t.motor.feet,
+            profile: t.wheelProfile,
+            detachedMask,
+            pos: w.at,
+            rot: q,
+            groundUnder,
+          })
+        : undefined
+      out.push({
+        at: w.at,
+        yaw: Math.atan2(-2 * (q[0] * q[2] - q[1] * q[3]), 1 - 2 * (q[1] * q[1] + q[2] * q[2])),
+        half: [t.size[0] / 2, t.size[2] / 2] as const,
+        high: t.size[1],
+        lift: Math.max(0, w.at[1] - t.size[1] / 2 - top),
+        cacheKey: t.id,
+        slope: shadeSlopeFromQuat(q),
+        ...(wheels && wheels.length ? { wheels } : {}),
+      })
+    }
+    const streetLife = getStreetLife()
+    if (streetLife?.meshShades) {
+      const streetList = streetLife.meshShades()
+      for (let i = 0; i < streetList.length; i++) out.push(streetList[i])
     }
     for (const ch of alive.chunks()) {
       const p = ch.piece
@@ -497,7 +574,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
         ...(tireShredded ? { tireShredded } : {}),
         feet: t.motor.feet, look: t.motor.wheels, hasFine: !!(t.fine?.length || t.kept?.length || t.hero || t.coarseMesh), profile: t.wheelProfile,
         ...(look0 && deform ? { deform, fineLow: look0.low, finePer: look0.per } : {}),
-        ...(active ? { steerInput: active.steer, throttle: active.throttle, brake: active.brake, handbrake: active.handbrake, fwdSpeed: active.fwdSpeed, latSpeed: active.latSpeed, slip: active.slip, drifting: active.drifting, burnout: active.burnout, pinned: active.pinned, decel: active.decel, rims: active.rims } : st ? { steerInput: st.turn, throttle: st.go, brake: stBrake, handbrake: st.rise > 0.1, fwdSpeed: st.speed } : {}),
+        ...(active ? { steerInput: active.steer, throttle: active.throttle, brake: active.brake, handbrake: active.handbrake, fwdSpeed: active.fwdSpeed, latSpeed: active.latSpeed, slip: active.slip, drifting: active.drifting, burnout: active.burnout, pinned: active.pinned, decel: active.decel, rims: active.rims, press: active.press, down: active.down } : st ? { steerInput: st.turn, throttle: st.go, brake: stBrake, handbrake: st.rise > 0.1, fwdSpeed: st.speed } : {}),
       })
     }
     // Charred wreck hulks (`cutKind === 4`) keep fire-scorched blackened wheels seated cleanly in their wheel wells (#584).
@@ -550,5 +627,6 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     wheelVehicles,
     groundUnder,
     loose,
+    waterEntry: (at, strength) => splash({ debris, smoke, wakes: getShallowWaterWakes?.(), environment: getEars()?.environment }, at, strength),
   }
 }

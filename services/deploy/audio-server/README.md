@@ -2,7 +2,7 @@
 
 Hardened Node.js origin service for `https://voxels.world/studio/audio`.
 
-Cloudflare Workers Static Assets (`voxelwright-studio`, built by `node deploy/studio.mjs assemble`) serves the slim Voxelmorphism web UI, CSS, fonts, bundled JS, and static fallback catalog/audio directly from the edge. This origin service handles only what Workers cannot run natively:
+Cloudflare Workers Static Assets (`voxelwright-studio`, built by `node deploy/studio.ts assemble`) serves the slim Voxelmorphism web UI, CSS, fonts, bundled JS, and static fallback catalog/audio directly from the edge. This origin service handles only what Workers cannot run natively:
 
 - Live `ffmpeg` / `ffprobe` loudness normalization, seamless loop crossfading, MP3 encoding, and waveform analysis
 - Persistent live saves (local catalog overrides, `manifest.json`, audio files, and owner-only staging drafts)

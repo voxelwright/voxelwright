@@ -1,0 +1,26 @@
+# Which programs of this machine may talk to which (#2386). install.sh fills this in at /etc/voxelwright-play/walls.nft
+# and voxelwright-walls.service loads it: a table of its own, beside whatever firewall the machine has and never in it.
+#
+# Strangers' packets reach the game server, and this machine does other things too. So the server can start nothing
+# towards those, nor towards the private networks the machine is on; the master hears who is calling only from the
+# public Caddy, and takes a server's hello only from the game server.
+table inet voxelwright
+delete table inet voxelwright
+table inet voxelwright {
+	chain out {
+		type filter hook output priority filter; policy accept;
+		oifname "lo" tcp dport 8790 meta skuid != { root, __FRONT_USER__ } reject with tcp reset
+		oifname "lo" tcp dport 8791 meta skuid != { root, vwplay, vwupdate } reject with tcp reset
+		oifname "lo" tcp dport 5747 meta skuid != { root, vwplay, vwupdate } reject with tcp reset
+		meta skuid { vwplay, vwupdate } jump ours
+	}
+	chain ours {
+		ct state established,related accept
+		meta l4proto { tcp, udp } th dport 53 accept
+		oifname "lo" tcp dport { 5747, 8791 } accept
+		oifname "lo" reject
+		# Private networks, and the ones a VPN makes (100.64.0.0/10, fc00::/7).
+		ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } reject
+		ip6 daddr { fc00::/7, fe80::/10 } reject
+	}
+}

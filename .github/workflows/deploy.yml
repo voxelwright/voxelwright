@@ -6,8 +6,8 @@ on:
   push:
     branches: [main]
     # What the deployed folder is made from; a merge that changes none of it leaves the site as it is. Markdown
-    # outside the blog's posts is documentation, so a docs-only merge does not redeploy.
-    paths: [engine/**, kits/**, games/**, services/site/**, services/deploy/**, .github/workflows/deploy.yml, '!**/*.md', services/site/posts/**]
+    # is documentation, and the blog's posts are not in the build (services/deploy/blog-store.ts).
+    paths: [engine/**, kits/**, games/**, services/site/**, services/deploy/**, .github/workflows/deploy.yml, '!**/*.md', '!services/site/posts/**']
   workflow_dispatch:
     inputs:
       target:
@@ -31,10 +31,12 @@ permissions:
 env:
   # The compiler and optimiser the frame and step measurements are made with (#1924): the deployed core is the measured
   # one, and each flight-recorder report names both (meta.coreBuild). Change them together with the development hosts.
+  NODE: '25'
   RUST: '1.100.1'
   BINARYEN: version_134.a
   BINARYEN_SHA256: 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
 
+# site and production both publish the zahynailo Worker, so they share one queue to avoid overwriting a newer build.
 concurrency:
   group: deploy-${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') != 'dev' && 'production' || 'dev' }}
   cancel-in-progress: false
@@ -50,15 +52,27 @@ jobs:
     timeout-minutes: 60
     environment: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') != 'dev' && 'production' || 'staging' }}
     steps:
-      # Shallow: the builds read no history (core/build.mjs only needs HEAD's tree). The release job keeps full history.
+      # Shallow: the builds read no history (core/build.ts only needs HEAD's tree). The release job keeps full history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 25
+          node-version: ${{ env.NODE }}
           cache: npm
           cache-dependency-path: |
             services/site/package-lock.json
             services/deploy/package-lock.json
+
+      # Site-only deploys only read engine/dist-sf/landing/ (#2423). Exact-match only (never restore-keys): a near match
+      # would ship a stale landing. GITHUB_SHA stays out of the key so unchanged engine commits hit; a reused landing
+      # keeps the realm.commit of the commit that built its exact bytes. dev and production check with lookup-only so
+      # they skip downloading before sf/build.ts clears engine/dist-sf/, then save when the key is new.
+      - name: restore sf landing
+        id: landing-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: engine/dist-sf/landing
+          key: sf-landing-v1-${{ runner.os }}-node${{ env.NODE }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-egg-${{ vars.EGG_OVERLAY_TAG || 'none' }}-sound-${{ vars.SOUND_OVERLAY_TAG || 'none' }}-${{ hashFiles('engine/**', 'kits/**', 'games/**', 'services/deploy/data.json', 'services/site/lib/egg-overlay.*s', '.github/workflows/deploy.yml', '!engine/dist-sf/**', '!engine/node_modules/**', '!engine/page/*.wasm', '!engine/**/*.md', '!kits/**/*.md', '!games/**/*.md') }}
+          lookup-only: ${{ inputs.target != 'site' }}
 
       # The private repo opts in before either build. The release tag pins the bytes we unpack, so it keys the cache.
       - name: cache egg media
@@ -93,8 +107,9 @@ jobs:
         if: vars.EGG_OVERLAY_TAG != ''
         run: printf 'VOXELWRIGHT_EGG_MEDIA=%s\n' "$RUNNER_TEMP/egg-media" >> "$GITHUB_ENV"
 
+      # Dev gets them too, and the same check below: a recording the pinned bank lacks fails there first (#2359).
       - name: fetch private game recordings
-        if: github.event_name == 'workflow_dispatch' && (inputs.target || 'production') == 'production' && vars.SOUND_OVERLAY_TAG != ''
+        if: inputs.target != 'site' && vars.SOUND_OVERLAY_TAG != ''
         shell: bash
         env:
           SOUND_OVERLAY_TAG: ${{ vars.SOUND_OVERLAY_TAG }}
@@ -117,30 +132,34 @@ jobs:
           printf 'VOXELWRIGHT_RECORDED_SOUND=%s\n' "$overlay/bank" >> "$GITHUB_ENV"
 
       # The wasm depends only on engine/core and the compiler, so an unchanged core skips Rust entirely. The page's Brotli
-      # decoder (engine/core/brotli, #1113) is built by the same step and kept with it.
+      # decoder (engine/core/brotli, #1113) and engine sound (engine/core/engine-sound, #2503) are built by the same step
+      # and kept with it.
       - name: cache core.wasm
         id: core-wasm
+        if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             engine/page/core.wasm
             engine/page/core.browser.wasm
             engine/page/brotli.wasm
-          key: core-wasm-v3-${{ runner.os }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-${{ hashFiles('engine/core/**', 'engine/page/core-meta.ts') }}
-      # The data bundle restores under ~/.village/engine; data.mjs verifies its stamp and files, and downloads on any mismatch.
-      - name: cache data bundle
+            engine/page/engine-sound.wasm
+          key: core-wasm-v4-${{ runner.os }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-${{ hashFiles('engine/core/**', 'engine/page/core-meta.ts') }}
+      # Generated Brotli copies (release packs and bay/ files) not carried by the data bundle; content-hashed so
+      # restore-keys reuses unchanged packs on misses. The data bundle itself is fetched from Releases in parallel below.
+      - name: cache sf brotli
+        if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.village/engine
-          key: sf-data-v2-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/build.mjs') }}
+          path: ~/.village/engine/sf/br
+          key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.ts', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.ts', 'engine/sf/kerbs.ts', 'engine/sf/bridges.ts', 'engine/sf/tunnels.ts', 'engine/sf/place-rules.ts', 'engine/sf/wires.ts', 'engine/sf/junctions.ts', 'engine/sf/places.ts', 'engine/sf/map.ts', 'engine/sf/far/own.ts') }}
           restore-keys: |
-            sf-data-v2-${{ runner.os }}-
-            sf-data-${{ runner.os }}-
+            sf-br-v1-${{ runner.os }}-
       - name: install rust toolchain
-        if: steps.core-wasm.outputs.cache-hit != 'true'
+        if: (inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true') && steps.core-wasm.outputs.cache-hit != 'true'
         run: rustup toolchain install "$RUST" --profile minimal -t wasm32-unknown-unknown && rustup default "$RUST"
       - name: install binaryen (wasm-opt)
-        if: steps.core-wasm.outputs.cache-hit != 'true'
+        if: (inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true') && steps.core-wasm.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -157,6 +176,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CORE_HIT: ${{ steps.core-wasm.outputs.cache-hit }}
+          LANDING_ONLY_HIT: ${{ inputs.target == 'site' && steps.landing-cache.outputs.cache-hit == 'true' }}
           VW_REQUIRE_WASM_OPT: '1'
         run: |
           set -uo pipefail
@@ -165,9 +185,11 @@ jobs:
           track() { local name=$1; shift; names+=("$name"); ("$@") >"$logs/$name.log" 2>&1 & pids+=($!); }
           track site bash -c 'cd services/site && npm ci && npm test && npm run build'
           track deploy bash -c 'cd services/deploy && npm ci && npm test'
-          track engine bash -c 'cd engine && npm ci --ignore-scripts'
-          track data node services/deploy/data.mjs fetch
-          if [[ "$CORE_HIT" != "true" ]]; then track core bash -c 'cd engine && npm run core -- --release && npm run core:browser -- --out page/core.browser.wasm'; fi
+          if [[ "$LANDING_ONLY_HIT" != "true" ]]; then
+            track engine bash -c 'cd engine && npm ci --ignore-scripts'
+            track data node services/deploy/data.ts fetch
+            if [[ "$CORE_HIT" != "true" ]]; then track core bash -c 'cd engine && npm run core -- --release && npm run core:browser -- --out page/core.browser.wasm'; fi
+          fi
           rc=0
           for i in "${!pids[@]}"; do
             wait "${pids[$i]}"; code=$?
@@ -175,14 +197,15 @@ jobs:
             if (( code != 0 )); then rc=1; echo "::error::${names[$i]} track failed"; fi
           done
           exit $rc
-      # Only releases/ and bay/ keep their Brotli copies (deploy/assemble.mjs drops the rest), so only those are compressed.
-      - run: node sf/build.mjs --br-only releases/,bay/
+      # Only releases/ and bay/ keep their Brotli copies (deploy/assemble.ts drops the rest), so only those are compressed.
+      - if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
+        run: node sf/build.ts --br-only releases/,bay/ --placed-things ../games/voxels-world/places/sf/placed-things.ts
         working-directory: engine
         env:
           VW_REQUIRE_WASM_OPT: '1'
 
       # Assemble target folder(s) before deploying.
-      # --carry-from keeps the live build's and earlier builds' /assets/ chunks for a day (carry.mjs, #1732): a page open
+      # --carry-from keeps the live build's and earlier builds' /assets/ chunks for a day (carry.ts, #1732): a page open
       # on them still loads its lazy chunks after this deploy. Dev is behind Access, hence the service token.
       - name: assemble deploy folders
         env:
@@ -192,12 +215,13 @@ jobs:
         run: |
           printf 'DEPLOY_TARGET=%s\n' "$TARGET" >> "$GITHUB_ENV"
           if [[ "$TARGET" == dev ]]; then
-            node assemble.mjs --dev --carry-from https://dev.voxels.world
+            node assemble.ts --dev --carry-from https://dev.voxels.world
+            node ../../engine/sound/packs/game-bank.ts dist-world-dev/page/sound/ai
           elif [[ "$TARGET" == site ]]; then
-            node assemble.mjs --site-only
+            node assemble.ts --site-only
           else
-            node assemble.mjs --carry-from https://voxels.world
-            node ../../engine/sound/packs/game-bank.mjs dist-world/page/sound/ai
+            node assemble.ts --carry-from https://voxels.world
+            node ../../engine/sound/packs/game-bank.ts dist-world/page/sound/ai
           fi
         working-directory: services/deploy
       - name: deploy and check Workers
@@ -212,6 +236,13 @@ jobs:
           FEEDBACK_R2: ${{ vars.FEEDBACK_R2 }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      - name: save sf landing
+        if: steps.landing-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: engine/dist-sf/landing
+          key: ${{ steps.landing-cache.outputs.cache-primary-key }}
 
   # Runs only after a manual production deploy passes live checks, with the only write access in this workflow.
   release:
@@ -235,12 +266,89 @@ jobs:
       - name: record GitHub release
         run: |
           if [[ -n "$RELEASE_NOTES" ]]; then
-            printf '%s\n' "$RELEASE_NOTES" | node release.mjs --notes-file -
+            printf '%s\n' "$RELEASE_NOTES" | node release.ts --notes-file -
           else
-            node release.mjs
+            node release.ts
           fi
         working-directory: services/deploy
         env:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_BEFORE_SHA: ${{ github.event.before }}
           RELEASE_NOTES: ${{ inputs.notes }}
+
+  # The dedicated server of the commit that has just gone live, for the shared server to follow
+  # (play-server/update.ts). Built after the site, in a job of its own: a failure here is red, and takes nothing back.
+  server:
+    needs: deploy
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.target || 'production') == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+      # The very core the site was deployed with: the deploy job has just used it, or built and kept it.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            engine/page/core.wasm
+            engine/page/core.browser.wasm
+            engine/page/brotli.wasm
+            engine/page/engine-sound.wasm
+          key: core-wasm-v4-${{ runner.os }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-${{ hashFiles('engine/core/**', 'engine/page/core-meta.ts') }}
+          fail-on-cache-miss: true
+      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libarchive-tools # bsdtar
+      - run: node scripts/packages.ts --only server --platforms linux-x64 --built-core
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server
+          path: |
+            dist-packages/voxelwright-server-*.tar.gz
+            dist-packages/voxelwright-server-*.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  # Puts it with the servers of the last deploys, all on one release of their own (tag `servers`), by commit: the site can
+  # go back to an earlier build, and then its server has to be there too. Only this job can write, and it runs nothing but gh.
+  server-publish:
+    needs: server
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server
+          path: server
+      - name: publish the server
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view servers --json tagName >/dev/null 2>&1 ||
+            gh release create servers --prerelease --latest=false --target "$GITHUB_SHA" --title 'Dedicated servers of the last deploys' \
+              --notes 'The dedicated server of each of the last builds of voxels.world, by commit. The shared server fetches its next version here. To host one yourself, see guide/hosting.md.'
+          # The archive first: the .json is what a server looks for, and it must never name a file that is not there yet.
+          gh release upload servers server/*.tar.gz --clobber
+          gh release upload servers server/*.json --clobber
+      - name: let the oldest go
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The twelve newest stay, and the one that is live now whatever its age. Its .json goes before its archive.
+          live="$(curl -fsS --retry 3 https://voxels.world/build.json | jq -r .commit)"
+          [[ "$live" =~ ^[0-9a-f]{12}$ ]]
+          id="$(gh api "repos/$GH_REPO/releases/tags/servers" --jq .id)"
+          gh api --paginate "repos/$GH_REPO/releases/$id/assets?per_page=100" --jq '.[] | {id, name, created_at}' | jq -rs --arg live "$live" '
+            map(select(.name | startswith("voxelwright-server-")) | . + {commit: (.name | split("-")[2])})
+            | group_by(.commit) | sort_by(map(.created_at) | max) | reverse | .[12:][]
+            | select(.[0].commit != $live) | sort_by(.name | endswith(".json") | not)[] | .id' |
+            while read -r asset; do gh api --method DELETE "repos/$GH_REPO/releases/assets/$asset"; done

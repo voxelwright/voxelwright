@@ -10,6 +10,7 @@ import { createWorldGraph } from './world-graph.ts'
 import { createModelsRender, rotate, turnOf } from './models-render.ts'
 import { createPedSystem, type PedSystem } from './ped-system.ts'
 import { createTrafficSystem, type TrafficSystem } from './traffic-system.ts'
+import { createTurns } from '../../../engine/page/turns.ts'
 
 export {
   // Generational entity handles
@@ -148,6 +149,7 @@ export {
   acceptMacroRoad,
   alignParkedSlot,
   boxGap,
+  clearOfSlots,
   coordinateCablePhases,
   farSquaresToEvict,
   footprintOn,
@@ -192,6 +194,8 @@ export function street(o: StreetOptions): Street {
   const vehicles = new VehicleTable(256)
 
   let simTime = 0
+  /** Over 72 frames a second the traffic and the walkers are stepped by turns (engine/page/turns.ts). */
+  const turns = createTurns()
   let ms = 0
   let on = true
   const laps: Record<string, number> = {}
@@ -244,6 +248,7 @@ export function street(o: StreetOptions): Street {
     getHornPulse: () => trafficSys.getHornPulse(),
     clearHornPulse: () => trafficSys.clearHornPulse(),
     getNearMissCues: () => trafficSys.nearMissCues,
+    walkersStep: () => turns.second,
   })
 
   trafficSys = createTrafficSystem(o, placeConfig, vehicles, world, models, {
@@ -263,6 +268,7 @@ export function street(o: StreetOptions): Street {
     get placeConfig() { return placeConfig },
     meshFrame: models.meshFrame,
     meshWheels: models.meshWheels,
+    meshShades: models.meshShades,
     huskCars: models.huskCars,
     huskNeeds: models.huskNeeds,
     nearCars: models.nearCars,
@@ -282,7 +288,8 @@ export function street(o: StreetOptions): Street {
       const lap = (n: string) => { const now = performance.now(); laps[n] = (laps[n] ?? 0) + ((now - tl) - (laps[n] ?? 0)) * 0.1; tl = now }
       const simDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.1, dt) : 0
       simTime += simDt
-      trafficSys.stepFrame(simDt, view, lap, solverPending)
+      turns.next(simDt * 1000)
+      trafficSys.stepFrame(simDt, view, lap, solverPending, turns.first)
       world.showHeads(view, o.clock())
       lap('heads')
       models.maybeTrimPhoneFineKept(t0)
@@ -359,6 +366,8 @@ export function street(o: StreetOptions): Street {
     parkedCars: trafficSys.parked,
     snapshot: trafficSys.snapshot,
     policeCars: trafficSys.policeCars,
+    carsToStrike: trafficSys.carsToStrike,
+    startle: trafficSys.startle,
     pushOutFoot: trafficSys.pushOutFoot,
     carAt: pedSys.carAt,
     macro: trafficSys.macro,
@@ -429,6 +438,7 @@ export function street(o: StreetOptions): Street {
     entryTargetForThing: trafficSys.entryTargetForThing,
     raycast: trafficSys.raycast,
     drawnCars: trafficSys.drawnCars,
+    decks: trafficSys.decks,
     hitCar: trafficSys.hitCar,
     glassAt: trafficSys.glassAt,
   }

@@ -1,13 +1,13 @@
 // Wheels and tyres (#584): one wheel spec per car, in real-world sizes, that every wheel number derives from.
 //
-// A car's spec (sf/hero-vehicles.mjs `wheels`) names, per axle, a tyre size as printed on its sidewall (`245/40R19`:
+// A car's spec (sf/hero-vehicles.ts `wheels`) names, per axle, a tyre size as printed on its sidewall (`245/40R19`:
 // section width mm / aspect % R rim diameter inches), a tyre kind and a rim design from the catalogs below, the rim's
 // finish and offset; and, for the car, the caliper and centre-cap colours. From it come:
 //   - the tyre's outer radius and section width (`tyreDims`): the drawn wheel's radius and width (`heroWheels`), the
 //     cylinders the voxel looks' tyres fill (page/wheels.ts `fillTyres`), and the motor's foot reach (`footReach`);
 //   - the drawn wheel's look (`wheelLook`): how much of the wheel the rim is (`size`, through the rim flange the eye
 //     reads as the rim's edge), the spokes from the rim design, the tread, shoulder and lettering from the tyre kind;
-//   - what fits instead (`proposeTyres`, the fitment command sf/wheel-fit.mjs) and what a garage may swap
+//   - what fits instead (`proposeTyres`, the fitment command sf/wheel-fit.ts) and what a garage may swap
 //     (`swapWheel`, refused with a reason).
 // Data and arithmetic only: no imports, so the bake (Node) and the page share this one owner.
 
@@ -83,7 +83,7 @@ export const TYRE_CROWN = 0.985
 export const LIP_OVER_SEAT = 0.016
 /**
  * How far the rim's visible edge stands above its bead seat, mm: the flange (J, 17.5 mm) and the bead it holds. Set
- * so the two measured references read as their real tyres (sf/gates/tyres.mjs: the Interceptor's .24 is 285/30R20 at
+ * so the two measured references read as their real tyres (sf/gates/tyres.ts: the Interceptor's .24 is 285/30R20 at
  * .244, the Richter's .333 is 245/45R20 at .334).
  */
 export const FLANGE_MM = 19
@@ -108,7 +108,7 @@ export const formatTyreSize = (t: TyreSize) => `${t.width}/${t.aspect}R${t.rim}`
 /**
  * A tyre's dimensions, mm: sidewall height, the rim's bead-seat radius and its visible edge's (the flange), the
  * outer radius, the section width, and `sidewallRatio`, the sidewall's height over the rim's visible radius, as one
- * reads it off a side photograph (sf/gates/tyres.mjs measures the drawn wheel the same way).
+ * reads it off a side photograph (sf/gates/tyres.ts measures the drawn wheel the same way).
  */
 export function tyreDims(size: TyreSize | string) {
   const t = typeof size === 'string' ? parseTyreSize(size) : size

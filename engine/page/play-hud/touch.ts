@@ -82,7 +82,7 @@ export function touchKeys(root: HTMLElement, coarse: MediaQueryList) {
   // Each touch key gets its octagonal lens as its first child (the CSS above paints it), the gear its picture and Radio
   // its waveform. By touch these keys are not taken up by the voxel kit: the lens is their face. (drive-touch.ts builds
   // its keys with their lens; a key that loses it, as when its picture is put in, gets it back on the next pass.)
-  const LENS_KEYS = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), #realm .fold, [data-panel="phone-trigger"] .vx-button, [data-panel="radio-trigger"]:not(.podium-radio) .vx-button, [data-panel="emote-trigger"] .vx-button, html.driving [data-panel="living"] .vx-button'
+  const LENS_KEYS = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), #realm .fold, [data-panel="phone-trigger"] .vx-button, [data-panel="radio-trigger"]:not(.podium-radio) .vx-button, [data-panel="emote-trigger"] .vx-button, [data-panel="noclip-toggle"] .vx-button, html.driving [data-panel="living"] .vx-button'
   // (The kit's wrapLabel, where it does take a key up, moves its lens and gear into .vx-label: they are looked for among
   // all descendants, or each pass puts another beside the one inside.)
   const lensUp = () => {

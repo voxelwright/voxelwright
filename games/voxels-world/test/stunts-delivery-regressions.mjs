@@ -15,6 +15,7 @@
 //   node games/voxels-world/test/stunts-delivery-regressions.mjs
 import assert from 'node:assert/strict'
 import { getEventListeners } from 'node:events'
+import { countReads, mapIn } from '../../../engine/test/lib/reads.ts'
 
 // Minimal browser-event & DOM shim for `delivery.ts` and `stunts.ts` in Node.
 const eventBus = new EventTarget()
@@ -140,6 +141,11 @@ console.log('1. Delivery onCrashEvent: ridden filter and cells/s scale (#411 ite
 {
   const scooter = makeScooter(7)
   const { ctrl } = makeDeliveryHarness({ riding: scooter })
+  assert.equal(ctrl.profile.signedUp, false, 'nobody is signed up for DoorSmash before their first shift (#2504)')
+  ctrl.startShift()
+  assert.equal(ctrl.profile.signedUp, true)
+  ctrl.endShift()
+  assert.equal(makeDeliveryHarness({}).ctrl.profile.signedUp, true, 'signing up outlasts the shift and the page')
   ctrl.startShift()
   const ord = ctrl.generateOffer({ pizza: true })
   assert.ok(ctrl.acceptOffer(ord.id))
@@ -659,6 +665,8 @@ console.log('11. street.ts onCrash emits exact ridden & thingId fields (#411 ite
     motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
     looks: [{ size: [44, 15, 18], per: 1, low: [0, 0, 0], palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18) }],
     variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }],
+    // (Only a car that ships a sculpted package is drawn, and so put on the road, since #2239.)
+    sculpted: { base: 'x' },
   }
   const sq = {
     walk: [],
@@ -684,6 +692,7 @@ console.log('11. street.ts onCrash emits exact ridden & thingId fields (#411 ite
     return new Response('{}', { status: 404 })
   }
   try {
+    const loaded = countReads()
     const crashes = []
     const shocks = []
     const playerCar = { id: 7, size: [44, 15, 18], controls: 'drive', motor: saloon.motor, state: { speed: 0 } }
@@ -713,7 +722,7 @@ console.log('11. street.ts onCrash emits exact ridden & thingId fields (#411 ite
           return th
         },
         place(th, at) { const p = poses.get(th); if (p) poses.set(th, { ...p, at: [at[0], 48.5, at[2]] }) },
-        kick() {}, vanish() {}, hit() {}, mount() {},
+        kick() {}, blasted() {}, vanish() {}, hit() {}, mount() {},
       },
       hud: { cue: () => ({ remove() {} }), notice() {} },
       input: { held: () => false, always: () => () => {}, push: () => () => {} },
@@ -721,10 +730,11 @@ console.log('11. street.ts onCrash emits exact ridden & thingId fields (#411 ite
     })
     const view = { eye: [500, 80, 500], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 30))
+    await loaded()
     st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 30))
+    await loaded()
     st.frame(0.05, view)
+    await mapIn(st, view)
     // Blast behind car 1 wakes it as an unmounted thrown car (`id=99`, `ridden: false`), which strikes car 2 ahead (#411 item 3).
     const thrown = st.spawnEmergency({ roadKey: '7001/1/2', s: 200, siren: false })
     assert.ok(thrown, 'spawned blast-thrown car')

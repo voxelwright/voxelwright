@@ -1,5 +1,5 @@
 // Local-dev T3 Studio & Asset Workbench bootstrap extracted from `engine/page/main.ts` (#98, #630).
-// Computed dynamic import URLs keep workbench, oracle, and studio modules unreachable from static `sf/build.mjs` deploys.
+// Computed dynamic import URLs keep workbench, oracle, and studio modules unreachable from static `sf/build.ts` deploys.
 import { STREAM, underfoot } from '../../../../../engine/page/bay.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { AvbdRubble } from '../../../../../engine/page/avbd-rubble.ts'
@@ -24,6 +24,7 @@ import type { Shock } from '../../../../../engine/page/residents.ts'
 import type { ShaderProbeBreakdown } from '../../../../../engine/page/shader-probe.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
+import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
 import { furniture } from '../../../../../engine/page/street-furniture.ts'
 import type { StudioExtension } from '../../../../../engine/page/studio/types.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
@@ -225,6 +226,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         for (const l of deps.getLying()) l.piece.destroy()
         moving.clear()
         furniture.clear()
+        fallenTrees.clear()
         deps.clearLying()
         deps.clearPutting()
         asked.length = 0

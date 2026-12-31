@@ -146,17 +146,7 @@ impl Bodies {
             // inside the unified island TGS-Soft/XPBD loop below so stacks and joints see sub-stepped gravity (#1496).
             if water_active && b.inv_mass > 0.0 {
                 let wpos = origin.told(b.pos);
-                let buoy = self.water.compute_buoyancy(
-                    wpos,
-                    b.rot,
-                    b.com,
-                    b.size,
-                    &b.cells,
-                    b.vel,
-                    b.spin,
-                    self.sea_level,
-                    b.enclosed_air(),
-                );
+                let buoy = float::step(&self.water, origin, self.sea_level, b, h);
                 if buoy.submerged_cells > 0 {
                     b.vel = add(b.vel, scale(buoy.force, b.inv_mass * h));
                     let other_torque = sub(buoy.torque, buoy.rot_drag_torque);
@@ -252,7 +242,12 @@ impl Bodies {
             // and one of the cells, for the rustle's colour. A car fast enough tears what it goes through (`TEARS`).
             let (mut give, mut brushed, mut brush_at, mut brush_kind) = (0.0f32, 0u32, [0.0f32; 3], 0);
             let tears = self.list[i].live.as_ref().is_some_and(|live| live.rides() && !live.figure) && dot(self.list[i].vel, self.list[i].vel) > TEARS * TEARS;
-            let rides_body = self.list[i].live.as_ref().is_some_and(|live| live.rides());
+            let rides_body = self.list[i].live.as_ref().is_some_and(|live| live.climbs_steps());
+            let veh_fwd = self.list[i]
+                .live
+                .as_ref()
+                .filter(|live| live.rides())
+                .map_or([0.0; 3], |live| turn(rot, living::FRONTS[live.front as usize]));
             let felled_body = self.list[i].felled.is_some();
             let body_upright = turn(rot, [0.0, 1.0, 0.0])[1] > 0.5;
             let felled_upright = felled_body && body_upright;
@@ -282,6 +277,7 @@ impl Bodies {
                                 disp,
                                 r,
                                 rides_body,
+                                veh_fwd,
                                 felled_body,
                                 ploughs_rubble,
                                 origin,
@@ -325,6 +321,7 @@ impl Bodies {
                                 disp,
                                 r,
                                 rides_body,
+                                veh_fwd,
                                 felled_body,
                                 ploughs_rubble,
                                 origin,
@@ -352,6 +349,7 @@ impl Bodies {
                                 disp,
                                 r,
                                 rides_body,
+                                veh_fwd,
                                 felled_body,
                                 ploughs_rubble,
                                 origin,
@@ -366,17 +364,27 @@ impl Bodies {
                 }
                 // What rides on feet goes up over the top of a step it meets low down, as a wheel would: pushed back
                 // out of the riser's face, a car at 190 km/h that grazed one with a corner was stopped dead and broke.
-                let rides = self.list[i].live.as_ref().is_some_and(|live| live.rides());
-                if r[1] < 0.0 && rides && !self.ground.stops(at[0], at[1] + 1, at[2]) {
-                    let n = hill_under(at, &mut self.ground);
-                    found.push((r, [0.0; 3], n, ((cell[1] + 1) as f32 - p[1]) * n[1]));
-                    continue;
+                // A boat's bow goes up a beach the same way (#2542).
+                let rides = self.list[i].live.as_ref().is_some_and(|live| live.climbs_steps());
+                let figure_body = self.list[i].live.as_ref().is_some_and(|live| live.figure && !live.ghost);
+                if r[1] < 0.0 && (rides || figure_body) && !self.ground.stops(at[0], at[1] + 1, at[2]) {
+                    // Only climb 1-2 cell steps/treads, not the top lip of a >= 3-cell sheer vertical barrier edge.
+                    let sheer_edge = [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(dx, dz)| {
+                        !self.ground.stops(at[0] + dx, at[1], at[2] + dz)
+                            && !self.ground.stops(at[0] + dx, at[1] - 1, at[2] + dz)
+                            && !self.ground.stops(at[0] + dx, at[1] - 2, at[2] + dz)
+                    });
+                    if !sheer_edge {
+                        let n = hill_under(at, &mut self.ground);
+                        found.push((r, [0.0; 3], n, ((cell[1] + 1) as f32 - p[1]) * n[1]));
+                        continue;
+                    }
                 }
                 // Sloped voxel terrain (hills and ramps): use the continuous surface normal rather than a 90° riser
                 // or a deeply-buried radial `unit(-r)` wedge pinch (#364).
                 // A lamp or a sign that a car sweeps off its foot too (#1450): on a street of 10% its foot caught on the
                 // next riser, spun it round as it stood and kept it on the bonnet for a second.
-                if (rides || self.list[i].felled.is_some())
+                if (rides || self.list[i].felled.is_some_and(|f| f.fitting.is_none()))
                     && let Some((n, deep)) = ride_slope_contact(p, cell, r, rides, origin, &mut self.ground)
                 {
                     // (Its foot, that is: what lies rolls on its sides.)
@@ -384,10 +392,10 @@ impl Bodies {
                     found.push((r, [0.0; 3], n, deep));
                     continue;
                 }
-                if rides {
+                if rides || figure_body {
                     // A wall beside it (a kerb's face, a walkway, a building) drawn off the grid: its own face, not
                     // a riser of its staircase, so a graze scrapes and is not a head-on stop (#704).
-                    if let Some((n, deep)) = ride_wall_contact(p, cell, r, origin, &mut self.ground) {
+                    if let Some((n, deep)) = ride_wall_contact(p, cell, r, figure_body && !rides, origin, &mut self.ground) {
                         found.push((r, [0.0; 3], n, deep));
                         continue;
                     }
@@ -395,7 +403,6 @@ impl Bodies {
                 // Shut in deep: search up to 3 cells, then 4..=8 for fast vehicles and living figures; if still buried, push coherent
                 // opposite velocity for moving vehicles so symmetric corners never pinch inward along Z (#364, #1705).
                 let vel = self.list[i].vel;
-                let figure_body = self.list[i].live.as_ref().is_some_and(|live| live.figure && !live.ghost);
                 let ground = &mut self.ground;
                 let out_of = if self.list[i].live.is_some() { r } else { [0.0; 3] };
                 let (n, deep) = way_back(p, cell, out_of, |c| { let c = origin.out(c); ground.stops(c[0], c[1], c[2]) })
@@ -415,69 +422,113 @@ impl Bodies {
                     });
                 found.push((r, [0.0; 3], n, deep));
             }
-            // High-speed rolling-vehicle dense leading-bumper sweep (#1778): sparse corner sampling
-            // (`POINTS = 160`) can leave 3-5 cell gaps across a bumper, letting a 20-40 cm (2-4 cell)
-            // support leg slip between corner rays at 120-150 mph. Sweep an additional 1.5-cell-spaced
-            // front-bumper probe strip along the vehicle's velocity vector so thin pillars never tunnel.
-            if rides_body && do_sweep && dot(v_pred, v_pred) >= 200.0 * 200.0 {
+            // High-speed rolling-vehicle dense velocity-oriented leading-face sweep (#1778): sparse corner sampling
+            // (`POINTS = 160`) can leave 3-5 cell gaps across a bumper or flank, letting a 1-4 cell bollard or
+            // support leg slip between corner rays at speed or during sideways drifts. Sweep an additional
+            // 0.95-cell-spaced probe strip across whichever horizontal faces (bumper and/or flank) lead along
+            // the velocity vector from 36 km/h (100 cells/s) upward, anchored to `hull.bounds()` and filtered
+            // by `hull.holds` + actual solid cells so tapered noses/wheel arches never sweep phantom corners.
+            let v_horiz_sq = v_pred[0] * v_pred[0] + v_pred[2] * v_pred[2];
+            if rides_body && do_sweep && v_horiz_sq >= 100.0 * 100.0 {
                 let b_ref = &self.list[i];
-                let fwd_local = match b_ref.live.as_ref().map_or(0, |l| l.front) & 3 {
-                    0 => [1.0f32, 0.0, 0.0],
-                    1 => [-1.0, 0.0, 0.0],
-                    2 => [0.0, 0.0, 1.0],
-                    _ => [0.0, 0.0, -1.0],
-                };
-                let fwd_w = turn(rot, fwd_local);
-                let move_sign = if dot(v_pred, fwd_w) >= 0.0 { 1.0f32 } else { -1.0 };
-                let front_axis = if fwd_local[0] != 0.0 { 0usize } else { 2usize };
-                let lat_axis = 2 - front_axis;
-                let lead_coord = if fwd_local[front_axis] * move_sign > 0.0 {
-                    b_ref.size[front_axis] as f32 - b_ref.com[front_axis]
-                } else {
-                    -b_ref.com[front_axis]
-                };
-                let lat_min = -b_ref.com[lat_axis] + 0.5;
-                let lat_max = b_ref.size[lat_axis] as f32 - b_ref.com[lat_axis] - 0.5;
-                let lat_span = (lat_max - lat_min).max(0.0);
-                let lat_steps = ((lat_span / 1.5).ceil() as usize).clamp(1, 14);
-                let y_low = (-b_ref.com[1] + 2.0).min(b_ref.size[1] as f32 - b_ref.com[1] - 0.5);
-                let y_mid = (-b_ref.com[1] + (b_ref.size[1] as f32 * 0.45)).min(b_ref.size[1] as f32 - b_ref.com[1] - 0.5);
+                let hull_ref = b_ref.live.as_ref().and_then(|l| l.hull.as_ref());
+                let (h_lo, h_hi) = hull_ref.map_or(
+                    (scale(b_ref.com, -1.0), sub(b_ref.size.map(|v| v as f32), b_ref.com)),
+                    |hl| hl.bounds(),
+                );
+                let v_horiz_len = v_horiz_sq.sqrt();
+                let y_low = (h_lo[1] + 1.5).min(h_hi[1] - 0.5);
+                let y_mid = (h_lo[1] + (h_hi[1] - h_lo[1]) * 0.45).min(h_hi[1] - 0.5);
                 let heights = [y_low, y_mid];
-                for &ly in &heights {
-                    for s in 0..=lat_steps {
-                        let frac = s as f32 / lat_steps as f32;
-                        let lat = lat_min + lat_span * frac;
-                        let mut local_r = [0.0f32; 3];
-                        local_r[front_axis] = lead_coord;
-                        local_r[1] = ly;
-                        local_r[lat_axis] = lat;
-                        let r = turn(rot, local_r);
-                        let p = add(pos, r);
-                        let cell = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
-                        let at = origin.out(cell);
-                        if !self.ground.solid(at[0], at[1], at[2]) {
-                            let v_pt = add(v_pred, cross(spin_cur, r));
-                            let disp = scale(v_pt, h);
-                            if dot(disp, disp) >= 1.05 * 1.05 {
-                                if let Some((n, sep, cell)) = sweep_world_point(
-                                    p,
-                                    cell,
-                                    disp,
-                                    r,
-                                    true,
-                                    false,
-                                    ploughs_rubble,
-                                    origin,
-                                    &mut self.ground,
-                                ) {
-                                    found.push((r, sub(cell, pos), n, -sep));
+                for axis in [0usize, 2usize] {
+                    let mut local_axis = [0.0f32; 3];
+                    local_axis[axis] = 1.0;
+                    let axis_w = turn(rot, local_axis);
+                    let proj = v_pred[0] * axis_w[0] + v_pred[2] * axis_w[2];
+                    if proj.abs() < v_horiz_len * 0.25 {
+                        continue;
+                    }
+                    let other_axis = 2 - axis;
+                    let sign = if proj > 0.0 { 1.0f32 } else { -1.0 };
+                    let lead_coord = if sign > 0.0 { h_hi[axis] } else { h_lo[axis] };
+                    let span_min = h_lo[other_axis] + 0.5;
+                    let span_max = h_hi[other_axis] - 0.5;
+                    let span = (span_max - span_min).max(0.0);
+                    let steps = ((span / 0.95).ceil() as usize).clamp(1, 96);
+                    for &ly in &heights {
+                        for s in 0..=steps {
+                            let frac = s as f32 / steps as f32;
+                            let along = span_min + span * frac;
+                            let mut local_r = [0.0f32; 3];
+                            local_r[axis] = lead_coord;
+                            local_r[1] = ly;
+                            local_r[other_axis] = along;
+                            // Fast `hull.holds` reject before the 6 `b.solid` voxel lookups.
+                            if let Some(hull) = hull_ref {
+                                let mut inset = local_r;
+                                inset[axis] -= sign * 0.5;
+                                if !hull.holds(b_ref, inset) {
+                                    continue;
+                                }
+                            }
+                            let gx = (local_r[0] - if axis == 0 { sign * 0.5 } else { 0.0 } + b_ref.com[0]).floor() as i32;
+                            let gy = (local_r[1] + b_ref.com[1]).floor() as i32;
+                            let gz = (local_r[2] - if axis == 2 { sign * 0.5 } else { 0.0 } + b_ref.com[2]).floor() as i32;
+                            let has_cell = (-1..=1).any(|dy| {
+                                b_ref.solid([gx, gy + dy, gz])
+                                    || b_ref.solid([
+                                        gx - if axis == 0 { sign as i32 } else { 0 },
+                                        gy + dy,
+                                        gz - if axis == 2 { sign as i32 } else { 0 },
+                                    ])
+                            });
+                            if !has_cell {
+                                continue;
+                            }
+                            let r = turn(rot, local_r);
+                            let p = add(pos, r);
+                            let cell = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
+                            let at = origin.out(cell);
+                            if !self.ground.solid(at[0], at[1], at[2]) {
+                                let v_pt = add(v_pred, cross(spin_cur, r));
+                                let disp = scale(v_pt, h);
+                                if dot(disp, disp) >= 1.05 * 1.05 {
+                                    if let Some((n, sep, cell)) = sweep_world_point(
+                                        p,
+                                        cell,
+                                        disp,
+                                        r,
+                                        true,
+                                        veh_fwd,
+                                        false,
+                                        ploughs_rubble,
+                                        origin,
+                                        &mut self.ground,
+                                    ) {
+                                        found.push((r, sub(cell, pos), n, -sep));
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+            // What it met of a street's front is that front, not each edge that stands out of it (#2590). One that goes
+            // nowhere slides along nothing.
+            let goes = v_pred[0] * v_pred[0] + v_pred[2] * v_pred[2] > 0.25;
+            if goes && self.list[i].live.as_ref().is_some_and(|live| live.rides()) && found.iter().any(|f| f.2[1].abs() <= 0.3) {
+                let eye = [pos[0], pos[1] + 4.0, pos[2]];
+                let front = Front::round(eye, found, origin, &mut self.ground);
+                front.slide(found, pos, scale(v_pred, h), scale(spin_cur, h), origin, &mut self.ground);
+                slide_alley_corner(found, pos, v_pred, scale(v_pred, h), scale(spin_cur, h), origin, &mut self.ground);
+                let (low, push_y) = meet_whole(&self.list[i], found, origin, &mut self.ground);
+                if let Some(live) = self.list[i].live.as_mut() {
+                    live.came_low = low;
+                    live.came_push_y = push_y;
+                }
+            }
             self.held_off(i, found);
+            self.off_a_trunk(i, found);
             if torn.len() > torn_ends.last().copied().unwrap_or(0) {
                 torn_ends.push(torn.len());
             }
@@ -562,6 +613,18 @@ impl Bodies {
             {
                 continue;
             }
+            // Someone getting out of a car goes through that car until they are out of it (`let_through`).
+            let through = |one: &Body, other: &Body| one.live.as_ref().is_some_and(|live| live.through != 0 && live.through == other.id);
+            if through(a, b) || through(b, a) {
+                let ghost = if through(a, b) { i } else { j };
+                if !self.clear_of(ghost) {
+                    continue;
+                }
+            }
+            let (a, b) = (&self.list[i], &self.list[j]);
+            if a.passes(b) || b.passes(a) {
+                continue;
+            }
             let apart = sub(b.pos, a.pos);
             let v_rel = sub(a.vel, b.vel);
             let sweep_ext = dot(v_rel, v_rel).sqrt() * h + 0.15;
@@ -576,32 +639,48 @@ impl Bodies {
             let hull_a = a.live.as_ref().and_then(|live| live.hull.as_ref());
             let hull_b = b.live.as_ref().and_then(|live| live.hull.as_ref());
             let mut skip_cells = false;
+            let edge = (a.id.min(b.id), a.id.max(b.id));
+            let met = self.recent_contacts.get(&edge).copied();
+            // Whether two vehicles may meet by a round corner of each, and then whether they did.
+            let mut round = met.is_none_or(|m| !m.end_on);
             if let (Some(ha), Some(hb)) = (hull_a, hull_b) {
                 self.paired += (a.points.len() + b.points.len()) as u32;
-                if let Some((n, deep)) = hull::meet(a, ha, b, hb, found) {
+                if let Some((n, deep)) = hull::meet(a, ha, b, hb, &mut round, found) {
                     self.parted.push((i, j, n, deep));
                 } else {
-                    let _ = hull::meet_speculative(a, ha, b, hb, h, found);
+                    let _ = hull::meet_speculative(a, ha, b, hb, h, &mut round, found);
                 }
                 skip_cells = true;
             } else if let Some(ha) = hull_a {
                 if b.live.is_some() {
                     self.paired += (a.points.len() + b.points.len()) as u32;
                     hull::meet_body(a, ha, b, true, found);
+                    if found.is_empty() {
+                        let _ = hull::meet_body_speculative(a, ha, b, h, true, found);
+                    }
                     skip_cells = true;
                 } else if b.felled.is_some() {
                     self.paired += b.points.len() as u32;
                     hull::meet_post(a, ha, b, true, found);
+                    if found.is_empty() {
+                        let _ = hull::meet_post_speculative(a, ha, b, h, true, found);
+                    }
                     skip_cells = true;
                 }
             } else if let Some(hb) = hull_b {
                 if a.live.is_some() {
                     self.paired += (a.points.len() + b.points.len()) as u32;
                     hull::meet_body(b, hb, a, false, found);
+                    if found.is_empty() {
+                        let _ = hull::meet_body_speculative(b, hb, a, h, false, found);
+                    }
                     skip_cells = true;
                 } else if a.felled.is_some() {
                     self.paired += a.points.len() as u32;
                     hull::meet_post(b, hb, a, false, found);
+                    if found.is_empty() {
+                        let _ = hull::meet_post_speculative(b, hb, a, h, false, found);
+                    }
                     skip_cells = true;
                 }
             }
@@ -693,9 +772,8 @@ impl Bodies {
             }
             if !found.is_empty() {
                 let any_real = found.iter().any(|f| f.3 >= 0.0);
-                let (id_a, id_b) = (self.list[i].id, self.list[j].id);
-                let edge = if id_a < id_b { (id_a, id_b) } else { (id_b, id_a) };
-                self.recent_contacts.insert(edge, CONTACT_TTL);
+                let end_on = met.map_or(!round, |m| m.end_on);
+                self.recent_contacts.insert(edge, Meeting { left: CONTACT_TTL, end_on });
                 // A lump on a body that does not live holds neither of the two up: each has touched something, for
                 // whether it is at rest (`apart`, and `footing` below), only by the world and by what is not such a
                 // pair. Lumps met none of these before #335. With every lump about a storey counted as its footing, a
@@ -762,6 +840,7 @@ impl Bodies {
         }
         }
         self.pairs = pairs;
+        self.come_clear();
         timer.mark(1);
     }
 }

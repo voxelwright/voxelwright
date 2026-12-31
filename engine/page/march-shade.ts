@@ -7,29 +7,32 @@
 // rgba16float world normals, and optional rgba16float glass panes MRT.
 //
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
-import type { World } from './world.ts'
+import type { ShaderWorldSpec } from './march-trace/common.ts'
 import { MARKS } from './marks.ts'
-import { STYLE_C } from './style.ts'
 import { asphaltLookWgsl, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
-import { CLUSTER_GOBO_WGSL, DYNAMIC_SHADOW_WGSL, FOLIAGE_SHADE_WGSL, GROUND_TRAIL_WGSL, HOVER_HIGHLIGHT_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL, SKY_LUT_WGSL, SHADE_EXTRA_WGSL, SURFACE_AIR_WGSL, SURFACE_SKY_SH_WGSL, STYLE_C_WATER_NORMAL_WGSL, WIRE_SHADOW_WGSL, clusterGoboBindings, dynamicShadowBindings, groundTrailBindings, skyLutBindings, wireShadowBindings } from './march-shade-wgsl.ts'
+import { CLUSTER_GOBO_WGSL, DYNAMIC_SHADOW_WGSL, FOLIAGE_SHADE_WGSL, GROUND_TRAIL_WGSL, HOVER_HIGHLIGHT_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL, SKY_LUT_WGSL, SHADE_EXTRA_WGSL, SURFACE_AIR_WGSL, SURFACE_SKY_SH_WGSL, BAY_WATER_NORMAL_WGSL, WIRE_SHADOW_WGSL, clusterGoboBindings, dynamicShadowBindings, groundTrailBindings, skyLutBindings, wireShadowBindings } from './march-shade-wgsl.ts'
 import { BRICK_SURFACE_SHADE_WGSL, brickSurfaceBindings } from './brick-surface-wgsl.ts'
 import { DEFERRED_SURFACE_MATERIAL } from './deferred-surface-material.ts'
+import { SURFACE_CLASS_WGSL } from './material/surface-class.ts'
+import { WALL_RAIN_WGSL } from './material/wall-rain.ts'
 import { directionalMipLookupWgsl } from './paged-cascade-mips-wgsl.ts'
 import { FOLIAGE_META_PACK_WGSL } from './wind-field-wgsl.ts'
-import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
+import { fineCellWgsl, treeCommonWgsl, STREET_IN_GLASS_WGSL, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 import { volumetricCloudsBindings, volumetricCloudsWgsl } from './volumetric-clouds.ts'
 import { shadeTraceWgsl } from './march-shade/trace.ts'
 import { shadeTrackCWgsl } from './march-shade/track-c.ts'
 import { shadeSunSkyWgsl } from './march-shade/sun-sky.ts'
 import { shadeLightsWgsl } from './march-shade/lights.ts'
 import { litPrimaryWgsl } from './march-shade/lit-primary.ts'
+import { surfaceWgsl } from './march-shade/surface.ts'
 import { shadeFinishWgsl } from './march-shade/finish.ts'
+import { SHADE_CLASS_GATES_WGSL, SHADE_CLASS_WGSL } from './march-shade/shade-class.ts'
 import { NEAR_PROBES, LAZY_MIRROR_SKY, SUN_VOGEL_8_WGSL, KRING_WGSL, RING_WGSL, BESIDE4_WGSL, AROUND13_WGSL } from './march-shade/common.ts'
-export { STYLE_C_HILL, NEAR_PROBES, LAZY_MIRROR_SKY, DISPLAY_CUT_WGSL } from './march-shade/common.ts'
+export { HILL_FOLDS, NEAR_PROBES, LAZY_MIRROR_SKY, DISPLAY_CUT_WGSL } from './march-shade/common.ts'
 
 export interface ShadeCodeDeps {
   GLOBALS: string
@@ -61,7 +64,7 @@ export interface ShadeCodeDeps {
  * Keeps `litPrimary`, `litPane`, and `litReflect` separated so Metal never duplicates the 200-line primary
  * shading + localLights + worldClear body across reflection/pane loops, preventing the >60 s compile cliff.
  */
-export function shadeCode(world: World, deps: ShadeCodeDeps, useF16: boolean, probe = false, canGroundTrails = true): string {
+export function shadeCode(world: ShaderWorldSpec, deps: ShadeCodeDeps, useF16: boolean, probe = false, canGroundTrails = true): string {
   const fine = fineCellWgsl(deps.TRIES)
   const marchedShade = `var hit = shadeMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);${
     world.options.bricks ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
@@ -78,7 +81,7 @@ ${SHADE_EXTRA_WGSL}
 @group(0) @binding(4) var sunMap: texture_2d_array<f32>;
 @group(0) @binding(5) var screen: texture_2d<f32>;
 ${world.options.surveyedWalls ? MARKS : ''}
-${world.options.surveyedWalls ? asphaltLookWgsl(STYLE_C, true) : ''}
+${world.options.surveyedWalls ? asphaltLookWgsl(true) : ''}
 ${world.options.surveyedWalls ? world.options.roadMaterial ?? '' : ''}
 ${world.options.surveyedWalls ? BROADWAY_WGSL : ''}
 ${LOCAL_LIGHTS_STRUCT}
@@ -87,6 +90,7 @@ ${TUBE_LIGHTS_STRUCT}
 @group(0) @binding(8) var<uniform> tubeLights: TubeLights;
 ${WORKBENCH_KNOBS_STRUCT}
 @group(0) @binding(9) var<uniform> wbKnobs: WorkbenchKnobs;
+@group(0) @binding(11) var<storage, read> shadeTileLists: array<u32>;
 ${TUBE_LIGHTS_EVAL_WGSL}
 @group(1) @binding(0) var vis0Tex: texture_2d<u32>;
 @group(1) @binding(1) var vis1Tex: texture_2d<f32>;
@@ -116,7 +120,7 @@ ${SKY_LUT_WGSL}
 ${SURFACE_AIR_WGSL}
 ${SURFACE_SKY_SH_WGSL}
 ${skyLutBindings(3, 3, true)}
-${STYLE_C_WATER_NORMAL_WGSL}
+${BAY_WATER_NORMAL_WGSL}
 ${ASPHALT_WET_WGSL}
 ${deps.WATER_CAUSTICS_WGSL}
 ${deps.WATER_CAUSTICS_BINDING}
@@ -154,7 +158,7 @@ override USE_UPPER_WINDOW: bool = true;
 override USE_STUDIO_PODIUM: bool = false;
 override AUTOTILE: bool = true;
 override TERRACE_SUN: bool = true;
-// Debug only (#704, scripts/frame-ledger.mjs \`march\`): parts of shading left out for costing them, as bits. The
+// Debug only (#704, scripts/frame-ledger.ts \`march\`): parts of shading left out for costing them, as bits. The
 // ledger swaps this line through \`march.reshade\`, so what a bit turns off is compiled out, not branched round.
 // 1 floor (the surface's kind as a colour, every target still written), 2 normals fitted from neighbour cells,
 // 4 autotile and bevels, 8 the sun's shadow taps, 16 the night's own lights on walls, 32 road marks and the
@@ -166,9 +170,29 @@ override TERRACE_SUN: bool = true;
 // a cut with no clock: walks down the tree from the top made for the near probes, texels of the sun's maps read,
 // and road-mark segments walked, each a pixel.
 const SHADE_CUT: u32 = 0u;
+// Debug only (#2646, test/shade-class-census.mjs): every pixel the flat colour of its shading class, and nothing shaded.
+// Swapped through \`march.reshade\` like SHADE_CUT.
+const CLASS_VIEW: bool = false;
+// The class of pixel this pipeline draws (#2646, shade-class.ts): 0 is the monolith, which draws them all. Any other
+// drops the pixels of the other classes and compiles out the code they need (the HAS_ gates).
+override CLASS: u32 = 0u;
+// Debug only (scripts/frame-ledger.ts): the one class of pixel drawn, whichever code draws it. With CLASS 0 that is the
+// monolith's code and with CLASS the same number the class's own, on the same pixels.
+const SHADE_ONLY: u32 = 0u;
+// A class also keeps the parts its own pixels reach only here and there (shade-class.ts \`reached\`).
+override CLASS_EXACT: bool = false;
+// Per-pixel class discard gate: true for full-screen CLASS != 0 draws (S6); false for disjoint tiled pure buckets (S7a/S7b).
+override CLASS_CHECK_DISCARD: bool = true;
+// Disjoint tiled bucket index for vsTile (0..5) and compile-time surveyed-wall tag for bucket 5 (#2855).
+override TILE_BUCKET: u32 = 0u;
+override TILE_SURVEYED: bool = false;
 override FAST_SHADE: bool = false;
 
 const INDOORS = 0.45;
+// How far behind a pane the sky still lights a thing (from, to, in cells), and how much of it.
+const AT_GLASS = vec3f(4.0, 12.0, 0.9);
+// How far behind a pane (cells) other glass is a window across the room and no longer the same window cut coarser.
+const WINDOW_ACROSS = 20.0;
 // Retroreflective sheeting's return over a white diffuse surface under the same light, inside its cone (gameplay value:
 // real sheeting is ~100x at 0.2 degrees; a chase camera sits further off the headlights' line than a driver).
 const RETRO_GAIN = 24.0;
@@ -188,6 +212,8 @@ fn screenOf(at: vec3f) -> vec4f {
 
 ${treeCommonWgsl(world)}
 ${directionalMipLookupWgsl('pool')}\n${DEFERRED_SURFACE_MATERIAL}
+${SURFACE_CLASS_WGSL}
+${WALL_RAIN_WGSL}
 // (#704) Shading asked up to 16 cells round a wall's and up to 38 round a step's, each from the top of the tree: 13
 // reads in six hops a cell, when all of them lie in one or two blocks of sixteen. \`solidNear\` keeps the walk as far
 // as the block (its sector's entry and its mid node) and asks again only when a cell is in another: \`solidAt\`'s
@@ -262,7 +288,10 @@ ${RING_WGSL}
 ${BESIDE4_WGSL}
 ${AROUND13_WGSL}
 ${VIS_PACK_WGSL}
+${STREET_IN_GLASS_WGSL}
 ${VIS_SURF_TAG_WGSL}
+${SHADE_CLASS_WGSL}
+${SHADE_CLASS_GATES_WGSL}
 ${HOVER_HIGHLIGHT_WGSL}
 
 // Lean octree ray-march used ONLY by shadow fallback (sunMap miss / K mode) and MIRRORS reflection rays.
@@ -272,6 +301,7 @@ ${HOVER_HIGHLIGHT_WGSL}
     + shadeTrackCWgsl()
     + shadeSunSkyWgsl(world, deps, useF16)
     + shadeLightsWgsl(world, deps, useF16)
-    + litPrimaryWgsl(world, useF16, probe, canGroundTrails)
+    + litPrimaryWgsl(world, useF16, probe)
+    + surfaceWgsl(world, canGroundTrails)
     + shadeFinishWgsl(world, probe)
 }
