@@ -23,6 +23,8 @@ export type TierOption = (typeof TIERS)[number]
 export const RATES_HZ = [60, 25] as const
 export type RateHzOption = (typeof RATES_HZ)[number]
 
+export const MAX_ROCKETS = 10_000
+
 export interface SimLabOptions {
   scenario: ScenarioOption
   rockets: number
@@ -107,6 +109,7 @@ export interface SimLabRunReport {
 
 export interface CargoInvocation {
   manifestPath: string
+  targetDir: string
   cargoArgs: string[]
   binPath: string
   binArgs: string[]
@@ -158,11 +161,11 @@ Exit codes:
   2  Usage, build, or execution error`
 
 function isScenario(value: string): value is ScenarioOption {
-  return (SCENARIOS as readonly string[]).includes(value)
+  return value === 'clay' || value === 'tower' || value === 'shops' || value === 'all'
 }
 
 function isTier(value: string): value is TierOption {
-  return (TIERS as readonly string[]).includes(value)
+  return value === 'desktop' || value === 'phone'
 }
 
 function parseNonNegInt(flag: string, raw: string): { ok: true; value: number } | { ok: false; error: string } {
@@ -261,6 +264,9 @@ function parseSimLabArgs(argv: readonly string[], cwd: string = process.cwd()): 
   if (values.rockets !== undefined) {
     const parsed = parseNonNegInt('--rockets', values.rockets)
     if (!parsed.ok) return { kind: 'error', message: parsed.error }
+    if (parsed.value > MAX_ROCKETS) {
+      return { kind: 'error', message: `--rockets ${parsed.value} exceeds maximum ${MAX_ROCKETS}` }
+    }
     options.rockets = parsed.value
   }
   if (values.recovery !== undefined) {
@@ -317,6 +323,7 @@ export function buildCargoArgs(
   options: SimLabOptions,
   env: NodeJS.ProcessEnv = process.env,
   cpuCount: number = cpus().length,
+  cwd: string = process.cwd(),
 ): CargoInvocation {
   const defaultJobs = String(Math.max(1, Math.min(4, cpuCount || 1)))
   const envJobs = typeof env.CARGO_BUILD_JOBS === 'string' && /^[1-9]\d*$/.test(env.CARGO_BUILD_JOBS.trim())
@@ -324,9 +331,11 @@ export function buildCargoArgs(
     : null
   const cargoBuildJobs = options.jobs !== null ? String(options.jobs) : (envJobs ?? defaultJobs)
 
-  const targetDir = typeof env.CARGO_TARGET_DIR === 'string' && env.CARGO_TARGET_DIR.trim()
-    ? resolve(env.CARGO_TARGET_DIR.trim())
-    : join(CORE_DIR, 'target')
+  const rawTargetDir =
+    (typeof env.CARGO_TARGET_DIR === 'string' && env.CARGO_TARGET_DIR.trim()) ||
+    (typeof env.CARGO_BUILD_TARGET_DIR === 'string' && env.CARGO_BUILD_TARGET_DIR.trim()) ||
+    ''
+  const targetDir = rawTargetDir ? resolve(cwd, rawTargetDir) : join(CORE_DIR, 'target')
   const exeName = process.platform === 'win32' ? 'sim-lab.exe' : 'sim-lab'
   const binPath = join(targetDir, 'sim-lab', exeName)
 
@@ -334,6 +343,8 @@ export function buildCargoArgs(
     'build',
     '--manifest-path',
     MANIFEST_PATH,
+    '--target-dir',
+    targetDir,
     '--profile',
     'sim-lab',
     '--features',
@@ -370,6 +381,7 @@ export function buildCargoArgs(
 
   return {
     manifestPath: MANIFEST_PATH,
+    targetDir,
     cargoArgs,
     binPath,
     binArgs,
@@ -377,23 +389,23 @@ export function buildCargoArgs(
   }
 }
 
-function asRecord(value: unknown, label: string): Record<string, unknown> {
+function asObject(value: unknown, label: string): object {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error(`sim-lab report ${label} must be an object`)
   }
-  return value as Record<string, unknown>
+  return value
 }
 
-function readNum(obj: Record<string, unknown>, key: string): number {
-  const v = Reflect.get(obj, key)
+function readNum(obj: object, key: string): number {
+  const v: unknown = Reflect.get(obj, key)
   if (typeof v !== 'number' || !Number.isFinite(v)) {
     throw new Error(`sim-lab report missing finite number "${key}"`)
   }
   return v
 }
 
-function readOptNum(obj: Record<string, unknown>, key: string): number | null {
-  const v = Reflect.get(obj, key)
+function readOptNum(obj: object, key: string): number | null {
+  const v: unknown = Reflect.get(obj, key)
   if (v === null) return null
   if (typeof v !== 'number' || !Number.isFinite(v)) {
     throw new Error(`sim-lab report "${key}" must be a finite number or null`)
@@ -401,16 +413,16 @@ function readOptNum(obj: Record<string, unknown>, key: string): number | null {
   return v
 }
 
-function readStr(obj: Record<string, unknown>, key: string): string {
-  const v = Reflect.get(obj, key)
+function readStr(obj: object, key: string): string {
+  const v: unknown = Reflect.get(obj, key)
   if (typeof v !== 'string') {
     throw new Error(`sim-lab report missing string "${key}"`)
   }
   return v
 }
 
-function readOptStr(obj: Record<string, unknown>, key: string): string | null {
-  const v = Reflect.get(obj, key)
+function readOptStr(obj: object, key: string): string | null {
+  const v: unknown = Reflect.get(obj, key)
   if (v === null || v === undefined) return null
   if (typeof v !== 'string') {
     throw new Error(`sim-lab report "${key}" must be a string or null`)
@@ -418,16 +430,16 @@ function readOptStr(obj: Record<string, unknown>, key: string): string | null {
   return v
 }
 
-function readBool(obj: Record<string, unknown>, key: string): boolean {
-  const v = Reflect.get(obj, key)
+function readBool(obj: object, key: string): boolean {
+  const v: unknown = Reflect.get(obj, key)
   if (typeof v !== 'boolean') {
     throw new Error(`sim-lab report missing boolean "${key}"`)
   }
   return v
 }
 
-function readTiming(obj: Record<string, unknown>, key: string): TimingSummary {
-  const rec = asRecord(Reflect.get(obj, key), key)
+function readTiming(obj: object, key: string): TimingSummary {
+  const rec = asObject(Reflect.get(obj, key), key)
   return {
     p50: readNum(rec, 'p50'),
     p95: readNum(rec, 'p95'),
@@ -436,8 +448,8 @@ function readTiming(obj: Record<string, unknown>, key: string): TimingSummary {
   }
 }
 
-function readStepTiming(obj: Record<string, unknown>, key: string): StepTimingSummary {
-  const rec = asRecord(Reflect.get(obj, key), key)
+function readStepTiming(obj: object, key: string): StepTimingSummary {
+  const rec = asObject(Reflect.get(obj, key), key)
   return {
     p50: readNum(rec, 'p50'),
     p95: readNum(rec, 'p95'),
@@ -447,20 +459,35 @@ function readStepTiming(obj: Record<string, unknown>, key: string): StepTimingSu
   }
 }
 
+function extractRunnerError(rawStdout: string, rawStderr: string): string {
+  if (rawStdout) {
+    try {
+      const parsed: unknown = JSON.parse(rawStdout)
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        const msg: unknown = Reflect.get(parsed, 'error')
+        if (typeof msg === 'string' && msg.trim()) return msg.trim()
+      }
+    } catch {
+      // Non-JSON stdout; fall back to stderr/stdout text below.
+    }
+  }
+  return rawStderr || rawStdout
+}
+
 export function parseSimLabJson(raw: string): SimLabRunReport {
   const parsed: unknown = JSON.parse(raw)
-  const root = asRecord(parsed, 'root')
-  const configRec = asRecord(Reflect.get(root, 'config'), 'config')
-  const threshRec = asRecord(Reflect.get(configRec, 'thresholds'), 'config.thresholds')
-  const rawScenarios = Reflect.get(root, 'scenarios')
+  const root = asObject(parsed, 'root')
+  const configRec = asObject(Reflect.get(root, 'config'), 'config')
+  const threshRec = asObject(Reflect.get(configRec, 'thresholds'), 'config.thresholds')
+  const rawScenarios: unknown = Reflect.get(root, 'scenarios')
   if (!Array.isArray(rawScenarios)) {
     throw new Error('sim-lab report missing "scenarios" array')
   }
 
   const scenarios: ScenarioReport[] = rawScenarios.map((entry, idx) => {
-    const rec = asRecord(entry, `scenarios[${idx}]`)
-    const rawFailures = Reflect.get(rec, 'failures')
-    if (!Array.isArray(rawFailures) || !rawFailures.every((f) => typeof f === 'string')) {
+    const rec = asObject(entry, `scenarios[${idx}]`)
+    const rawFailures: unknown = Reflect.get(rec, 'failures')
+    if (!Array.isArray(rawFailures) || !rawFailures.every((f): f is string => typeof f === 'string')) {
       throw new Error(`sim-lab report scenarios[${idx}].failures must be a string[]`)
     }
     return {
@@ -592,7 +619,7 @@ export async function runSimLab(argv: readonly string[], deps: SimLabDeps = {}):
   }
 
   const { options } = parsed
-  const invocation = buildCargoArgs(options, env, deps.cpuCount ?? cpus().length)
+  const invocation = buildCargoArgs(options, env, deps.cpuCount ?? cpus().length, callerCwd)
   const childEnv: NodeJS.ProcessEnv = { ...env, CARGO_BUILD_JOBS: invocation.cargoBuildJobs }
 
   if (!options.noBuild) {
@@ -628,9 +655,14 @@ export async function runSimLab(argv: readonly string[], deps: SimLabDeps = {}):
   }
 
   const rawStdout = (runRes.stdout ?? '').trim()
+  const rawStderr = (runRes.stderr ?? '').trim()
   if (runRes.status !== 0 && runRes.status !== 1) {
-    const detail = (runRes.stderr ?? '').trim() || rawStdout
-    stderr.write(`sim-lab: runner exited with code ${runRes.status ?? 2}${detail ? `\n${detail}` : ''}\n`)
+    const detail = extractRunnerError(rawStdout, rawStderr)
+    stderr.write(
+      detail
+        ? `sim-lab: ${detail}\n`
+        : `sim-lab: runner exited with code ${runRes.status ?? 2}\n`,
+    )
     return 2
   }
 
@@ -643,15 +675,21 @@ export async function runSimLab(argv: readonly string[], deps: SimLabDeps = {}):
     return 2
   }
 
-  const prettyJson = `${JSON.stringify(report, null, 2)}\n`
-  if (options.outPath !== null) {
-    writeOut(options.outPath, prettyJson)
-  }
-
   if (options.json) {
     stdout.write(`${JSON.stringify(report)}\n`)
   } else {
     stdout.write(`${formatSimLabReport(report)}\n`)
+  }
+
+  if (options.outPath !== null) {
+    const prettyJson = `${JSON.stringify(report, null, 2)}\n`
+    try {
+      writeOut(options.outPath, prettyJson)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      stderr.write(`sim-lab: failed to write --out ${options.outPath}: ${msg}\n`)
+      return 2
+    }
   }
 
   return report.pass ? 0 : 1

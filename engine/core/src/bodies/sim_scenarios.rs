@@ -12,9 +12,8 @@ use crate::bodies::{Bodies, Tier};
 use crate::kinds::{BRICK, CONCRETE, OWN, PLASTER, WOOD, kind};
 use crate::tree::Kind;
 
-/// Landmark IDs matching `bodies/tests/streaming.rs` (`crate::heroes`).
-pub const HERO_SALESFORCE: u32 = 1;
-pub const HERO_TRANSAMERICA: u32 = 3;
+/// Maximum allowed rocket count per run so pathological CLI inputs fail cleanly instead of OOM-aborting.
+pub const MAX_ROCKETS: usize = 10_000;
 
 /// `BAY1` wire magic (`"BAY1"` little-endian).
 const BAY1_MAGIC: i32 = 0x3159_4142;
@@ -55,6 +54,9 @@ pub struct SyntheticTree {
 }
 
 /// Specification for a synthetic `BAY1` pack loaded directly into `crate::bay`.
+///
+/// Native offline runs do not load external `LND1` landmark packs, so tall SF landmarks are
+/// modeled directly as mapped high-rise `BAY1` building footprints.
 #[derive(Clone, Debug)]
 pub struct SyntheticBaySpec {
     pub span: i32,
@@ -65,8 +67,6 @@ pub struct SyntheticBaySpec {
     pub ground_y: i16,
     pub buildings: Vec<SyntheticBuilding>,
     pub trees: Vec<SyntheticTree>,
-    /// Optional landmark placements `(sort, x, z, foot, turn)`.
-    pub heroes: Vec<(u32, i32, i32, i32, i32)>,
 }
 
 impl SyntheticBaySpec {
@@ -81,7 +81,6 @@ impl SyntheticBaySpec {
             ground_y,
             buildings: Vec::new(),
             trees: Vec::new(),
-            heroes: Vec::new(),
         }
     }
 }
@@ -238,16 +237,13 @@ pub fn load_bay_bytes(bytes: &[u8]) -> Result<i32, String> {
     Ok(loaded)
 }
 
-/// Clears `crate::bay`, encodes & loads a [`SyntheticBaySpec`], and registers its landmarks.
+/// Clears `crate::bay` and encodes + loads a [`SyntheticBaySpec`].
 /// Returns a [`ClearBay`] RAII guard that clears Bay state on drop.
 pub fn load_synthetic_bay(spec: &SyntheticBaySpec) -> Result<ClearBay, String> {
     crate::bay::clear();
     let guard = ClearBay;
     let bytes = build_bay1_bytes(spec);
     load_bay_bytes(&bytes)?;
-    for &(sort, x, z, foot, turn) in &spec.heroes {
-        let _ = crate::bay::hero(sort, x, z, foot, turn);
-    }
     Ok(guard)
 }
 
@@ -282,9 +278,6 @@ pub fn streaming_bench_spec() -> (SyntheticBaySpec, Vec<[i32; 3]>) {
             });
         }
     }
-    spec.heroes.push((HERO_SALESFORCE, 320, 320, 20, 0));
-    spec.heroes.push((HERO_TRANSAMERICA, 960, 220, 20, 0));
-
     let mut targets: Vec<[i32; 3]> = Vec::with_capacity(48);
     for i in 0..20usize {
         let s = ((i as f32) * 0.618) % 1.0;
@@ -429,8 +422,6 @@ pub fn scenario_bay_spec(kind_id: ScenarioKind) -> SyntheticBaySpec {
                     crown_radius: 26,
                 });
             }
-            spec.heroes.push((HERO_SALESFORCE, 270, 130, 20, 0));
-            spec.heroes.push((HERO_TRANSAMERICA, 950, 130, 20, 0));
             spec
         }
         ScenarioKind::Tower => {
@@ -465,8 +456,6 @@ pub fn scenario_bay_spec(kind_id: ScenarioKind) -> SyntheticBaySpec {
                     base: 20,
                 });
             }
-            spec.heroes.push((HERO_SALESFORCE, 620, 620, 20, 0));
-            spec.heroes.push((HERO_TRANSAMERICA, 980, 200, 20, 0));
             spec
         }
         ScenarioKind::Shops => {
@@ -850,11 +839,62 @@ fn load_disk_bay(path: &Path) -> Result<(ClearBay, ([i32; 2], [i32; 2])), String
     Ok((guard, bounds))
 }
 
+/// Pure state tracker for post-barrage support queue drain, reopenings, and recovery latency.
+#[derive(Clone, Copy, Debug)]
+pub struct RecoveryTracker {
+    was_empty: bool,
+    first_drain_ms: Option<f64>,
+    last_drain_ms: Option<f64>,
+    reopenings: usize,
+}
+
+impl RecoveryTracker {
+    pub fn new(initially_empty: bool) -> Self {
+        let initial = if initially_empty { Some(0.0) } else { None };
+        Self {
+            was_empty: initially_empty,
+            first_drain_ms: initial,
+            last_drain_ms: initial,
+            reopenings: 0,
+        }
+    }
+
+    pub fn record(&mut self, tail_sim_ms: f64, is_empty: bool) {
+        if is_empty {
+            if self.first_drain_ms.is_none() {
+                self.first_drain_ms = Some(tail_sim_ms);
+            }
+            if !self.was_empty {
+                self.last_drain_ms = Some(tail_sim_ms);
+            }
+        } else {
+            if self.was_empty && self.first_drain_ms.is_some() {
+                self.reopenings += 1;
+            }
+            self.last_drain_ms = None;
+        }
+        self.was_empty = is_empty;
+    }
+
+    /// Returns `(recovery_ms, first_drain_ms, reopenings)` at the end of the recovery tail.
+    pub fn finish(self, end_is_empty: bool) -> (Option<f64>, Option<f64>, usize) {
+        let recovery_ms = if end_is_empty {
+            self.last_drain_ms.or(self.first_drain_ms)
+        } else {
+            None
+        };
+        (recovery_ms, self.first_drain_ms, self.reopenings)
+    }
+}
+
 /// Runs one full native CPU SF Bay demolition scenario through the real `Bodies` + `Ground` + `Fire` +
 /// `Support` + `Far` loop and returns the measured telemetry and invariant verdict.
 pub fn run_scenario(cfg: &ScenarioConfig) -> Result<ScenarioReport, String> {
     if cfg.hz == 0 {
         return Err("hz must be > 0".to_owned());
+    }
+    if cfg.rockets > MAX_ROCKETS {
+        return Err(format!("rockets {} exceeds maximum {MAX_ROCKETS}", cfg.rockets));
     }
     if !cfg.recovery_s.is_finite() || cfg.recovery_s < 0.0 {
         return Err("recovery_s must be finite and >= 0".to_owned());
@@ -911,7 +951,7 @@ pub fn run_scenario(cfg: &ScenarioConfig) -> Result<ScenarioReport, String> {
 
         let st = crate::bodies::stats::told();
         acc.forced_flushes = acc.forced_flushes.saturating_add(u64::from(st.forced_jobs));
-        acc.max_solve_cells = acc.max_solve_cells.max(st.solve_cells);
+        acc.max_solve_cells = acc.max_solve_cells.max(st.solve_cells).max(st.forced_cells);
         acc.max_support_depth = acc.max_support_depth.max(b.support_jobs.len());
         acc.peak_bodies = acc.peak_bodies.max(b.list.len());
         acc.burning_peak = acc.burning_peak.max(st.fire_cells);
@@ -932,12 +972,17 @@ pub fn run_scenario(cfg: &ScenarioConfig) -> Result<ScenarioReport, String> {
     };
 
     let wall_start = Instant::now();
+    let mut diag_s = 0.0f64;
 
     // Phase 1: Rocket barrage at `fire_rate_hz`.
     for (idx, &at) in targets.iter().enumerate() {
+        let _ = crate::bodies::stats::take_tally();
         let tb = Instant::now();
         bodies.blast(at, cfg.blast_radius, None, cfg.spark);
         blast_times_ms.push(tb.elapsed().as_secs_f64() * 1e3);
+        let blast_st = crate::bodies::stats::take_tally();
+        acc.forced_flushes = acc.forced_flushes.saturating_add(u64::from(blast_st.forced_jobs));
+        acc.max_solve_cells = acc.max_solve_cells.max(blast_st.solve_cells).max(blast_st.forced_cells);
         acc.max_support_depth = acc.max_support_depth.max(bodies.support_jobs.len());
         acc.peak_bodies = acc.peak_bodies.max(bodies.list.len());
 
@@ -951,47 +996,29 @@ pub fn run_scenario(cfg: &ScenarioConfig) -> Result<ScenarioReport, String> {
     }
 
     // Phase 2: Recovery tail tracking drain, reopenings, and periodic unsupported-sleeper checks.
-    let mut was_empty = bodies.support_jobs.is_empty();
-    let mut first_drain_ms: Option<f64> = if was_empty { Some(0.0) } else { None };
-    let mut last_drain_ms: Option<f64> = if was_empty { Some(0.0) } else { None };
-    let mut reopenings = 0usize;
+    let mut tracker = RecoveryTracker::new(bodies.support_jobs.is_empty());
     let mut asleep_unsupported_peak = 0usize;
     let check_every = (cfg.hz as usize).max(1);
 
     for frame_idx in 0..recovery_frames {
         step_once(&mut bodies, dt, dt_f64, &mut acc);
         let tail_sim_ms = ((frame_idx + 1) as f64) * dt_f64 * 1000.0;
-        let is_empty = bodies.support_jobs.is_empty();
-        if is_empty {
-            if first_drain_ms.is_none() {
-                first_drain_ms = Some(tail_sim_ms);
-            }
-            if !was_empty {
-                last_drain_ms = Some(tail_sim_ms);
-            }
-        } else {
-            if was_empty && first_drain_ms.is_some() {
-                reopenings += 1;
-            }
-            last_drain_ms = None;
-        }
-        was_empty = is_empty;
+        tracker.record(tail_sim_ms, bodies.support_jobs.is_empty());
 
         if (frame_idx + 1) % check_every == 0 {
+            let td = Instant::now();
             let unsup = bodies.asleep_unsupported();
+            diag_s += td.elapsed().as_secs_f64();
             asleep_unsupported_peak = asleep_unsupported_peak.max(unsup);
         }
     }
 
-    let wall_ms = wall_start.elapsed().as_secs_f64() * 1e3;
+    // Exclude diagnostic `asleep_unsupported()` scan time from simulation wall time & realtime ratio.
+    let wall_ms = (wall_start.elapsed().as_secs_f64() - diag_s).max(0.0) * 1e3;
     let asleep_unsupported = bodies.asleep_unsupported();
     asleep_unsupported_peak = asleep_unsupported_peak.max(asleep_unsupported);
 
-    let recovery_ms = if bodies.support_jobs.is_empty() {
-        last_drain_ms.or(first_drain_ms)
-    } else {
-        None
-    };
+    let (recovery_ms, first_drain_ms, reopenings) = tracker.finish(bodies.support_jobs.is_empty());
 
     let sim_realtime_ratio = if wall_ms > 1e-6 {
         (acc.sim_s * 1000.0) / wall_ms
@@ -1110,5 +1137,65 @@ mod tests {
         assert!(fails.iter().any(|f| f.contains("reopenings 2 > 0")));
         assert!(fails.iter().any(|f| f.contains("forced_flushes 1 > 0")));
         assert!(fails.iter().any(|f| f.contains("asleep_unsupported 1")));
+    }
+
+    #[test]
+    fn sim_scenarios_recovery_tracker_covers_all_four_sequences() {
+        // 1. Already empty at start of tail and stays empty.
+        let mut t1 = RecoveryTracker::new(true);
+        t1.record(16.7, true);
+        t1.record(33.3, true);
+        assert_eq!(t1.finish(true), (Some(0.0), Some(0.0), 0));
+
+        // 2. Non-empty, drains once, stays empty.
+        let mut t2 = RecoveryTracker::new(false);
+        t2.record(16.7, false);
+        t2.record(33.3, true);
+        t2.record(50.0, true);
+        assert_eq!(t2.finish(true), (Some(33.3), Some(33.3), 0));
+
+        // 3a. Drains, reopens, and drains again.
+        let mut t3 = RecoveryTracker::new(false);
+        t3.record(50.0, true);
+        t3.record(100.0, false);
+        t3.record(150.0, false);
+        t3.record(200.0, true);
+        assert_eq!(t3.finish(true), (Some(200.0), Some(50.0), 1));
+
+        // 3b. Drains, reopens, and stays open at end of tail.
+        let mut t3b = RecoveryTracker::new(false);
+        t3b.record(50.0, true);
+        t3b.record(100.0, false);
+        assert_eq!(t3b.finish(false), (None, Some(50.0), 1));
+
+        // 4. Never drains.
+        let mut t4 = RecoveryTracker::new(false);
+        t4.record(16.7, false);
+        t4.record(33.3, false);
+        assert_eq!(t4.finish(false), (None, None, 0));
+    }
+
+    #[test]
+    fn sim_scenarios_counts_forced_flushes_triggered_inside_blast() {
+        // High fire rate on Phone tier (support_jobs cap = 4) saturates the queue directly inside
+        // `Bodies::blast()` -> `finish_front_support_job`, before `advance()` runs.
+        let mut cfg = ScenarioConfig::new(ScenarioKind::Shops);
+        cfg.tier = Tier::Phone;
+        cfg.rockets = 12;
+        cfg.fire_rate_hz = 60.0;
+        cfg.recovery_s = 1.0;
+        cfg.hz = 60;
+        let report = run_scenario(&cfg).expect("high-rate phone scenario must run");
+        assert!(
+            report.forced_flushes > 0,
+            "forced flushes triggered inside blast() must be captured (got {})",
+            report.forced_flushes
+        );
+        assert!(!report.pass, "nonzero forced_flushes must fail default invariants");
+        assert!(
+            report.failures.iter().any(|f| f.contains("forced_flushes")),
+            "failures must cite forced_flushes: {:?}",
+            report.failures
+        );
     }
 }

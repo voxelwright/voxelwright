@@ -1,8 +1,8 @@
 //! Native CPU `sim-lab` scenario runner for fast SF Bay demolition inner loops (#2883).
 //!
 //! Drives real SF Bay demolition scenarios (`clay`, `tower`, `shops`, or `--bay <file>`) through the
-//! real Rust `Bodies` + `Ground` + `Fire` + `Support` + `Far` simulation at 50–200× realtime without
-//! Wasm-opt, SF bundle builds, Chrome, or WebGPU.
+//! real Rust `Bodies` + `Ground` + `Fire` + `Support` + `Far` simulation at multi-× realtime
+//! (typically 4–9× on full 50-rocket SF barrages) without Wasm-opt, SF bundle builds, Chrome, or WebGPU.
 
 use std::env;
 use std::fmt::Write as _;
@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use village_core::bodies::Tier;
 use village_core::bodies::sim_scenarios::{
-    ScenarioConfig, ScenarioKind, ScenarioReport, ScenarioThresholds, run_scenario,
+    MAX_ROCKETS, ScenarioConfig, ScenarioKind, ScenarioReport, ScenarioThresholds, run_scenario,
 };
 
 const USAGE: &str = "\
@@ -134,7 +134,12 @@ fn parse_args(args: &[String]) -> ParseOutcome {
                     Err(e) => return ParseOutcome::Error(e),
                 };
                 rockets = match val.parse::<usize>() {
-                    Ok(n) => n,
+                    Ok(n) if n <= MAX_ROCKETS => n,
+                    Ok(n) => {
+                        return ParseOutcome::Error(format!(
+                            "--rockets {n} exceeds maximum {MAX_ROCKETS}"
+                        ));
+                    }
                     Err(_) => return ParseOutcome::Error(format!("invalid integer for --rockets: {val}")),
                 };
             }
@@ -530,6 +535,7 @@ mod tests {
         assert!(matches!(parse_args(&vec_s(&["--tier", "xbox"])), ParseOutcome::Error(_)));
         assert!(matches!(parse_args(&vec_s(&["--unknown"])), ParseOutcome::Error(_)));
         assert!(matches!(parse_args(&vec_s(&["--rockets"])), ParseOutcome::Error(_)));
+        assert!(matches!(parse_args(&vec_s(&["--rockets", "999999"])), ParseOutcome::Error(_)));
     }
 
     #[test]

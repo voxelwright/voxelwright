@@ -140,6 +140,7 @@ test('parseArgs handles --help/-h and rejects invalid flags cleanly', () => {
     ['--scenario', 'invalid'],
     ['--rockets', '-1'],
     ['--rockets', 'abc'],
+    ['--rockets', '10001'],
     ['--recovery', '-2'],
     ['--hz', '30'],
     ['--tier', 'console'],
@@ -180,6 +181,18 @@ test('buildCargoArgs builds sim-lab profile args and caps CARGO_BUILD_JOBS clean
   assert.equal(withJobs.kind, 'run')
   const explicit = buildCargoArgs(withJobs.options, { CARGO_BUILD_JOBS: '3' }, 16)
   assert.equal(explicit.cargoBuildJobs, '2')
+
+  // Relative CARGO_TARGET_DIR and CARGO_BUILD_TARGET_DIR resolve against caller cwd and pass --target-dir.
+  const relTarget = buildCargoArgs(parsed.options, { CARGO_TARGET_DIR: 'out/cargo-target' }, 16, '/caller/dir')
+  const expectedTarget = resolve('/caller/dir', 'out/cargo-target')
+  assert.equal(relTarget.targetDir, expectedTarget)
+  assert.equal(relTarget.cargoArgs[relTarget.cargoArgs.indexOf('--target-dir') + 1], expectedTarget)
+  assert.ok(relTarget.binPath.startsWith(expectedTarget))
+
+  const relBuildTarget = buildCargoArgs(parsed.options, { CARGO_BUILD_TARGET_DIR: 'custom-target' }, 16, '/caller/dir')
+  const expectedBuildTarget = resolve('/caller/dir', 'custom-target')
+  assert.equal(relBuildTarget.targetDir, expectedBuildTarget)
+  assert.ok(relBuildTarget.binPath.startsWith(expectedBuildTarget))
 })
 
 test('parseSimLabJson validates schema and formatSimLabReport renders PASS and FAIL cleanly', () => {
@@ -190,12 +203,14 @@ test('parseSimLabJson validates schema and formatSimLabReport renders PASS and F
   assert.match(passText, /266\.7/)
   assert.match(passText, /verdict: PASS/)
 
+  const baseScenario = sampleReport().scenarios[0]
+  assert.ok(baseScenario)
   const failInput = sampleReport({
     pass: false,
     verdict: 'FAIL',
     scenarios: [
       {
-        ...sampleReport().scenarios[0]!,
+        ...baseScenario,
         recovery_ms: null,
         reopenings: 2,
         pass: false,
@@ -270,6 +285,33 @@ test('runSimLab orchestrates build, run, --out, --json, --no-build, and exit cod
   })
   assert.equal(missingCode, 2)
   assert.match(missingErr, /compiled binary is missing/)
+
+  // --out write error (e.g. pointing --out at an existing directory -> EISDIR) emits stdout first,
+  // writes a clean 1-line stderr message, and returns exit code 2.
+  let dirOutStdout = ''
+  let dirOutStderr = ''
+  const dirOutCode = await runSimLab(['--no-build', '--out', dir], {
+    cwd: dir,
+    exists: () => true,
+    spawn: () => mockSpawnResult(0, passJson),
+    stdout: { write: (s) => { dirOutStdout += s } },
+    stderr: { write: (s) => { dirOutStderr += s } },
+  })
+  assert.equal(dirOutCode, 2)
+  assert.match(dirOutStdout, /verdict: PASS/)
+  assert.match(dirOutStderr, /^sim-lab: failed to write --out .+\n$/)
+
+  // Native runner JSON error (e.g. missing --bay file) formats cleanly to stderr instead of raw JSON.
+  let bayErr = ''
+  const bayCode = await runSimLab(['--no-build', '--bay', 'missing.bayc'], {
+    cwd: dir,
+    exists: () => true,
+    spawn: () => mockSpawnResult(2, JSON.stringify({ version: 1, pass: false, verdict: 'ERROR', error: 'failed to read bay pack missing.bayc: No such file' })),
+    stdout: { write: () => {} },
+    stderr: { write: (s) => { bayErr += s } },
+  })
+  assert.equal(bayCode, 2)
+  assert.equal(bayErr, 'sim-lab: failed to read bay pack missing.bayc: No such file\n')
 })
 
 test('CLI subprocess --help exits 0 and bad flags exit 2 without invoking cargo', () => {
