@@ -33,4 +33,12 @@ For local solo play, open `/sf/?poweredStrike=1` when serving `engine/dist-sf`, 
 
 In the local storefront check, an automated keyboard and mouse tap and a scripted hold each registered one hit on glass. Physical devices and passage through the storefront remain unverified.
 
-The SF adapter samples the current body's mover reply after movement. While a gesture is active it requests ticks even when all bodies sleep. Sleeping walkers omit `LIVE`, so only previously confirmed support for the same body carries over, with zero running speed. A tap between replies still reaches the next simulation step. Each contact tags its own non-igniting strike on the page. The tag stays with that impact even when the world worker replies late. The mover receives the same blast as before. The tool leaves locomotion and appearance alone. It has no charge meter or synchronized blow yet.
+The SF adapter samples the current body's mover reply after movement. While a gesture is active it requests ticks even when all bodies sleep. Sleeping walkers omit `LIVE`, so only previously confirmed support for the same body carries over, with zero running speed. A tap between replies still reaches the next simulation step. Each contact tags its own non-igniting strike on the page. The tag stays with that impact even when the world worker replies late. The mover receives the same blast as before. The tool leaves locomotion and appearance alone.
+
+### Check the strike readout
+
+Hold the strike while facing open space. The notice strip shows **Charging** with a percentage and fill. The first down sample starts at zero. Only completed simulation steps advance it. At 0.5 seconds it shows **Ready · Release** until you let go.
+
+Release and watch for **Strike · Released** while the swing can still connect. **Strike · Missed** appears for 0.9 seconds only after the whole swing finds no contact. Try again close to glass. An immediate **Strike · Contact** can replace Released in the same frame. Contact confirms the ray met a surface, regardless of how many cells changed.
+
+For a desktop or touch capture, inspect `#notices [data-panel="powered-strike"]` and its `--vx-banner-fill` while holding. Switch tools during a hold and again during a miss. The strip should disappear and stay gone on return until a fresh press.

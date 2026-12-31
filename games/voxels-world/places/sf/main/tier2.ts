@@ -822,6 +822,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // 10. Tools bar, spells, `recore`, fine edits & compatibility harness API.
   toolsApi = await createToolsAndApi({
     query, canvas, gpu, device, core, getInner, swapInner, applyMainBudget, nearMain, world,
+    watch: (each) => frameLoop.watchers.add(each),
     getPodiumActive, getAhead: () => camera.ahead,
     setRecoreState: personShadow.setRecoreState,
     getShadow: () => personShadow.shadow, getShadowAge: () => personShadow.shadowAge,

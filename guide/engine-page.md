@@ -235,6 +235,8 @@ In `sizes`, each sector from `y0` up stores `0` for air, `1` for uniform kind, o
 
 In a solo SF development build, `?poweredStrike=1` adds **Powered Strike** to the tool wheel. While a press or swing is pending, `main/physics-bridge.ts` requests mover steps even when every body sleeps. On each completed step, `main/local-strike.ts` checks the player's current feet and speed. If a sleeping walker drops out of the live rows, only confirmed footing for that same body carries over. Speed falls to zero.
 
+The notice strip reads charge from those same steps. **Ready · Release** appears at half a second of charge. After release, **Contact** means the swing touched material, even if the wall held. **Missed** means the full 160 ms swing found no surface in reach. If the first hit left a hole, aim at a remaining edge. Switching tools or cancelling the action clears the strip.
+
 The page keeps the strike tag with each impact, including while it waits for a paged edit or shows the impact after a timeout. The mover receives the usual non-igniting blast. The strike cuts the wall and keeps the debris, sound and impulse, but skips the fireball and direct explosion damage to the player. An ordinary blast at the same spot still follows its own damage rules.
 
 ## Files to know

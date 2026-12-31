@@ -65,6 +65,7 @@ test('SF tap between replies and charge after the real walker sleeps', t => {
   assert.equal(tool.wantsStep(), false)
   controls.press(true)
   for (let i = 0; i < 36; i++) walk()
+  assert.equal(tool.feedback(16)?.headline, 'Ready', 'even the sleeping walker charges on mover replies')
   assert.equal(edits.length, 1, 'still held')
   controls.press(false)
   walk()
@@ -88,6 +89,163 @@ test('SF tap between replies and charge after the real walker sleeps', t => {
   button.dispatchEvent(new Event('pointerup'))
   walk()
   assert.equal(edits.length, 3)
+})
+
+test('the strike readout follows held solver steps through the exact full-power threshold', t => {
+  const { controls } = controlsFor(t)
+  const { me } = course({ fps: 60 })
+  const radii: (number | undefined)[] = []
+  const tool = localStrike(controls, me, {
+    world_stops: () => 1, world_kind: () => MAT.GLASS,
+  }, (_at, radius) => radii.push(radius), () => false)
+  const reply = (dt = 1 / 120) => tool.step(dt, [{ id: me.id, feet: 1, speed: 0, aloft: false }])
+  assert.ok(controls.press)
+  assert.equal(tool.feedback(16), null, 'ordinary tools have no strike readout')
+  tool.pick(true)
+  assert.equal(tool.feedback(16), null, 'idle')
+  controls.press(true)
+  reply(0.1) // down sample only
+  assert.equal(tool.feedback(16)?.fill, 0)
+  for (let i = 0; i < 30; i++) reply()
+  assert.equal(tool.feedback(16)?.fill, 0.5)
+  reply(0)
+  assert.equal(tool.feedback(5000)?.fill, 0.5, 'paused HUD frames and zero-step replies add no charge')
+  for (let i = 0; i < 29; i++) reply()
+  assert.equal(tool.feedback(16)?.detail, '98%')
+  reply(1 / 120 - 0.001)
+  assert.equal(tool.feedback(16)?.detail, '99%', 'rounding must not announce full charge early')
+  assert.equal(tool.feedback(16)?.headline, 'Charging')
+  reply(0.001)
+  const ready = tool.feedback(16)
+  assert.equal(ready?.fill, 1)
+  assert.equal(ready?.headline, 'Ready')
+  assert.equal(ready?.detail, 'Release')
+  reply(0.1)
+  assert.equal(tool.feedback(5000)?.fill, 1)
+  assert.deepEqual(radii, [])
+  controls.press(false)
+  assert.equal(tool.feedback(16)?.detail, 'Released')
+  reply()
+  assert.deepEqual(radii, [5])
+  assert.equal(tool.feedback(16)?.detail, 'Contact')
+  assert.equal(tool.feedback(1000), null)
+})
+
+test('only a completed swing reports a miss and no feedback leaks into another attempt or tool', t => {
+  const { controls } = controlsFor(t)
+  const { me } = course({ fps: 60 })
+  const tool = localStrike(controls, me, {
+    world_stops: () => 0, world_kind: () => 0,
+  }, () => assert.fail('nothing in reach'), () => false)
+  const reply = (dt: number) => tool.step(dt, [{ id: me.id, feet: 1, speed: 0, aloft: false }])
+  const press = controls.press
+  assert.ok(press)
+  tool.pick(true)
+  const miss = () => {
+    press(true)
+    press(false)
+    reply(0.01)
+    reply(0.1)
+    reply(0.059)
+    assert.equal(tool.feedback(1000)?.detail, 'Released', 'the last millisecond can still connect')
+    reply(0.001)
+    assert.equal(tool.wantsStep(), false, 'no extra mover work for the readout')
+    assert.equal(tool.feedback(1000)?.detail, 'Missed', 'even after a slow frame the result gets shown')
+  }
+  miss()
+  assert.equal(tool.feedback(400)?.detail, 'Missed')
+  assert.equal(tool.feedback(600), null)
+  miss()
+  tool.reset()
+  assert.equal(tool.feedback(16), null, 'reset clears a result even with the same tool equipped')
+  press(true)
+  reply(0.01)
+  reply(0.11)
+  assert.equal(tool.feedback(16), null, 'a cancelled swing has no contact result')
+  press(false)
+  miss()
+  press(true)
+  assert.equal(tool.feedback(16)?.fill, 0, 'the next press replaces the result immediately')
+  tool.cancel()
+  press(false)
+  assert.equal(tool.feedback(16), null)
+  miss()
+  tool.pick(false)
+  assert.equal(tool.feedback(16), null)
+  tool.pick(true)
+  assert.equal(tool.feedback(16), null)
+  miss()
+  const close = controls.push({ name: 'choosing', solid: true })
+  assert.equal(tool.feedback(16), null)
+  close()
+  assert.equal(tool.feedback(16), null, 'closing the wheel cannot restore a stale miss')
+  miss()
+  Object.defineProperty(me, 'id', { value: me.id + 1 })
+  assert.equal(tool.feedback(16), null, 'a new body cannot inherit the result')
+})
+
+test('one HUD strip updates in place and leaves ordinary notices alone on a tool switch', async t => {
+  const { strikeHud } = await import('../places/sf/main/local-strike.ts')
+  const { controls } = controlsFor(t)
+  const { me, core } = course({ fps: 60 })
+  const tool = localStrike(controls, me, core, () => {}, () => false)
+  const ordinary = { textContent: 'Existing notice' }
+  const stack = new Set<object>([ordinary])
+  const notices = {
+    style: { top: '96px' },
+    get childElementCount() { return stack.size },
+    append(node: object) { stack.add(node); Object.assign(node, { parentNode: notices }) },
+  }
+  const title = { textContent: '' }, detail = { textContent: '', ariaHidden: null as string | null }
+  const style = new Map<string, string>(), attrs = new Map<string, string>()
+  const strip = {
+    dataset: {} as DOMStringMap,
+    style: { getPropertyValue: style.get.bind(style), setProperty: style.set.bind(style) },
+    getAttribute: attrs.get.bind(attrs), setAttribute: attrs.set.bind(attrs),
+    querySelector: (sel: string) => sel === '.vx-event-banner-title' ? title : detail,
+    remove() { stack.delete(this); Object.assign(this, { parentNode: null }) },
+  }
+  Object.assign(document, { createElement: () => strip })
+  const frame = strikeHud(notices as unknown as HTMLElement, tool)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  assert.ok(controls.press)
+  frame(16)
+  assert.deepEqual([...stack], [ordinary])
+  tool.pick(true)
+  controls.press(true)
+  const reply = () => tool.step(1 / 60, [{ id: me.id, feet: 1, speed: 0, aloft: false }])
+  reply()
+  for (let i = 0; i < 15; i++) reply()
+  frame(16)
+  assert.deepEqual([...stack], [ordinary, strip])
+  assert.equal(style.get('--vx-banner-fill'), '0.5')
+  assert.equal(detail.ariaHidden, 'true')
+  for (let i = 0; i < 15; i++) reply()
+  frame(16)
+  assert.equal(title.textContent, 'Ready', '30 × 1/60 is just below 0.5 in floating point')
+  assert.equal(detail.textContent, 'Release')
+  assert.equal(detail.ariaHidden, null)
+  assert.equal(style.get('--vx-banner-fill'), '1')
+  controls.press(false)
+  for (let i = 0; i < 11; i++) reply()
+  frame(16)
+  assert.equal(detail.textContent, 'Missed')
+  assert.equal('fill' in strip.dataset, false)
+  tool.pick(false)
+  frame(16)
+  assert.deepEqual([...stack], [ordinary])
+  assert.equal(notices.style.top, '96px', 'an ordinary notice still needs the space')
+  tool.pick(true)
+  controls.press(true)
+  frame(16)
+  t.mock.timers.tick(5000)
+  frame(16)
+  assert.deepEqual([...stack], [ordinary, strip])
+  assert.equal(detail.textContent, '0%')
+  stack.delete(ordinary)
+  tool.pick(false)
+  frame(16)
+  assert.equal(notices.style.top, '', 'an empty stack releases the space for a closed card')
 })
 
 test('SF uses the matching live speed and current feet, cancellation survives re-equipping', async t => {
@@ -116,10 +274,16 @@ test('SF uses the matching live speed and current feet, cancellation survives re
   assert.deepEqual(edits, [[[2, 12, 0], 5, false, POWERED_STRIKE]])
   for (const stop of ['switch', 'air', 'blocked', 'reset', 'blur', 'gamepaddisconnected', 'wheel']) {
     controls.press(true)
-    reply()
+    for (let i = 0; i < 6; i++) reply(0.1)
+    assert.equal(tool.feedback(16)?.headline, 'Ready', stop)
     if (stop === 'switch') { tool.pick(false); tool.pick(true); assert.ok(controls.held('KeyW') && controls.held('ShiftLeft')) }
     if (stop === 'air') { live.feet = 0; reply(); live.feet = 1 }
-    if (stop === 'blocked') { blocked = true; reply(); blocked = false }
+    if (stop === 'blocked') {
+      blocked = true
+      assert.equal(tool.feedback(16), null, 'hide immediately even before the next mover reply')
+      reply()
+      blocked = false
+    }
     if (stop === 'reset') tool.reset()
     if (stop === 'blur' || stop === 'gamepaddisconnected') events.dispatchEvent(new Event(stop))
     if (stop === 'wheel') { const close = controls.push({ name: 'choosing', solid: true }); await Promise.resolve(); close() }
@@ -127,6 +291,7 @@ test('SF uses the matching live speed and current feet, cancellation survives re
     controls.press(false)
     reply()
     assert.equal(edits.length, 1, stop)
+    assert.equal(tool.feedback(16), null, stop)
   }
   feet.at = [2, 1, 14]
   controls.press(true)
@@ -138,6 +303,7 @@ test('SF uses the matching live speed and current feet, cancellation survives re
   feet.at = [2, 1, 7]
   reply()
   assert.equal(edits.length, 1, 'a cancelled swing cannot hit on return')
+  assert.equal(tool.feedback(16), null)
   feet.speed = 70
   live.speed = 0
   controls.press(true)
