@@ -15,6 +15,7 @@
 //     Blends volumetric fog cleanly in linear HDR: `color = color * transmittance + inScatter`.
 import { FAR, NEAR, shader, type V3 } from '../probe/gpu.ts'
 import type { View } from './march.ts'
+import { NOISE } from './march/wgsl-lib.ts'
 import { dtBlendAlpha } from './taa-config.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
 import { createComputePipelineAsync, createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -33,7 +34,7 @@ export const MAX_FROXEL_WAKES = 32
 const METERS_PER_CELL = 0.1
 const INV_4PI = 1 / (4 * Math.PI)
 const GOLDEN_RATIO_CONJ = 0.6180339887498949
-const INJECT_UNIFORM_BYTES = 496
+const INJECT_UNIFORM_BYTES = 512
 /** The history blend inside a vehicle or blast wake, as the share of the new frame taken each 60 Hz frame. */
 export const WAKE_ALPHA_60HZ = 0.35
 const SAMPLING_UNIFORM_BYTES = 32
@@ -168,17 +169,20 @@ struct InjectUniforms {
   oroTerrain: vec4f,
   // 27: xyz=coastalAdvectOrigin ((eye - coastalWind * time) * ridgeScale, f64), w=windShear
   oroAdvect: vec4f,
-  // 28: x=wake history alpha (dt-normalized), y=bankBreakup (0..1, Style C broken fog banks), z=ambientNearDist (cells; 0=use nearDist), w=pad
+  // 28: wake history alpha, bankBreakup, ambientNearDist, weather front X relative to eye (cells, 1e9 = fully in)
   timing: vec4f,
   // 29: x=rainCurtainStrength (0..1), y=nightUrbanDome (0..1, 0 in daylight), z=neonBleedGain (0..2), w=coastalDriftAmp (0..1) (#1568)
   coastalAtmo: vec4f,
   // 30: x=hasCloudShadow (0/1), y=invCloudShadowSpanCells (1 / 40000), z=cloudShadowStrength (0..1), w=pad (#1568)
   cloudShadowMeta: vec4f,
+  // 31: base and height extinction ahead of the front, noise Z origin, previous front X relative to today's eye
+  weather: vec4f,
 }
 `
 
 const INJECT_WGSL = /* wgsl */ `
 ${COMPUTE_COMMON_WGSL}
+${NOISE}
 
 struct FroxelLight {
   // xyz: camera-relative position (cells); w: 1 / (range * range)
@@ -449,9 +453,29 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
   driftSmokeSigmaT = min(driftSmokeSigmaT, 0.45);
 
   // 1. Procedural SF marine-layer height fog + orographic lift/wrap + animated 3D FBM wisps + ambient haze.
-  var sigmaT = max(u.depthBase.w, 0.0);
+  var baseDens = u.depthBase.w;
+  var hDens = u.heightFog.x;
+  if (u.timing.w != 1e9) {
+    // West of the front is foggy, regardless of view direction. Share the
+    // march's world-Z displacement, reserving 20 m of its 120 m bound for
+    // each shoulder of the transition. Only sample noise near the front.
+    let behind = u.timing.w - relPos.x;
+    if (behind < 1200.0) {
+      var cover = 0.0;
+      if (behind > -1200.0) {
+        var shift = 0.0;
+        if (u.albedoNoise.w > 0.001) {
+          let z = u.weather.z + relPos.z * 0.00035;
+          shift = clamp((noise2(vec2f(z, u.upTime.w * 0.01)) - 0.5) * 2400.0, -1000.0, 1000.0);
+        }
+        cover = smoothstep(-200.0, 200.0, behind + shift);
+      }
+      baseDens = mix(u.weather.x, baseDens, cover);
+      hDens = mix(u.weather.y, hDens, cover);
+    }
+  }
+  var sigmaT = max(baseDens, 0.0);
   var crestFactor = 0.5;
-  let hDens = u.heightFog.x;
   let oro = evalOrographic(relPos, worldPos.y);
   let advectedRelPos = relPos + vec3f(oro.z, 0.0, oro.w) + wispWarp;
   if (hDens > 0.0) {
@@ -529,7 +553,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
   if (sigmaT > 0.0) {
-    sigmaT = sigmaT * wakeCarve + (hDens + u.depthBase.w) * wakeRimBoost * 0.45;
+    sigmaT = sigmaT * wakeCarve + (hDens + baseDens) * wakeRimBoost * 0.45;
   }
   let ambNear = u.timing.z;
   if (ambNear > nearDist + 1.0 && sigmaT > 0.0) {
@@ -554,9 +578,9 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     if (sunBaseVis > 0.0 && any(u.sunColVis.xyz > vec3f(0.0))) {
       var sunVis = sunBaseVis;
       // Analytical vertical self-shadowing inside the marine layer bank (brighter near crest).
-      if (u.heightFog.x > 0.0) {
+      if (hDens > 0.0) {
         let depthIntoBank = max(u.heightFog.z - worldPos.y, 0.0) * METERS_PER_CELL;
-        let bankAtten = exp(-depthIntoBank * u.heightFog.x * 0.18);
+        let bankAtten = exp(-depthIntoBank * hDens * 0.18);
         sunVis *= mix(0.45, 1.0, bankAtten);
       }
       if (u.ambSkyMode.w > 2.5) {
@@ -762,7 +786,12 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
   var result = vec4f(inScatter, sigmaT);
 
   // 3. Temporal reprojection against previous frame's unjittered froxel volume.
-  if (u.temporal.z > 0.5) {
+  // Reject history only in the band swept since the last injection. Both
+  // positions use the current eye, so walking does not move a stationary bank.
+  let swept = u.timing.w != u.weather.w
+    && relPos.x >= min(u.timing.w, u.weather.w) - 1200.0
+    && relPos.x <= max(u.timing.w, u.weather.w) + 1200.0;
+  if (u.temporal.z > 0.5 && !swept) {
     let dCenter = sliceToDepthLocal(f32(gid.z) + 0.5, invSlices, nearDist, log2Ratio);
     let relCenter = rayOffset * dCenter;
     let prevClip = u.prevRelViewProj * vec4f(relCenter, 1.0);
@@ -1153,6 +1182,11 @@ export interface FroxelFogUpdateParams {
   baseDensity?: number
   /** Marine-layer height fog extinction in m^-1 (default `0.012`). */
   heightDensity?: number
+  /** Eastern limit of weather fog, world X in cells. Omitted or 1e9 means fully in. */
+  weatherFrontX?: number
+  /** Independent base and height extinction east of the weather front (m^-1, default zero). */
+  aheadBaseDensity?: number
+  aheadHeightDensity?: number
   /** Altitude of peak marine fog in cells (default `0`). */
   heightBase?: number
   /** Marine-layer ceiling altitude in cells (default `1100` = 110 m). */
@@ -1820,6 +1854,7 @@ export async function createFroxelFog(
   let prevAspect = 16 / 9
   let prevNearDist = DEFAULT_NEAR_DIST
   let prevMaxDist = DEFAULT_MAX_DIST
+  let prevWeatherFrontX = 1e9
   let curNearDist = DEFAULT_NEAR_DIST
   let curMaxDist = DEFAULT_MAX_DIST
   let historyValid = false
@@ -2249,7 +2284,7 @@ export async function createFroxelFog(
       wakesU32[3] = 0
       device.queue.writeBuffer(wakesBuffer, 0, wakesBuf, 0, 16 + wCount * 64)
 
-      // Pack compute uniform block (448 bytes).
+      // Pack compute uniform block.
       const jitterPhase = (frame * GOLDEN_RATIO_CONJ) % 1
       injectF32[0] = ex; injectF32[1] = ey; injectF32[2] = ez; injectF32[3] = view.tanHalf
       injectF32[4] = view.right[0]; injectF32[5] = view.right[1]; injectF32[6] = view.right[2]; injectF32[7] = aspect
@@ -2322,7 +2357,9 @@ export async function createFroxelFog(
       injectF32[111] = windShear
       const bankBreakup = Math.max(0, Math.min(1, params.bankBreakup ?? 0))
       const ambientNearDist = Math.max(0, params.ambientNearDist ?? 0)
-      injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = bankBreakup; injectF32[114] = ambientNearDist; injectF32[115] = 0
+      const weatherFrontX = params.weatherFrontX ?? 1e9
+      injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = bankBreakup; injectF32[114] = ambientNearDist
+      injectF32[115] = weatherFrontX === 1e9 ? 1e9 : weatherFrontX - ex
       // Coastal atmosphere polish (#1568): rain curtains, night urban dome, neon/taillight fog bleed, coastal drift, cloud shadows.
       injectF32[116] = Math.max(0, Math.min(1, params.rainCurtains ?? 0))
       injectF32[117] = Math.max(0, Math.min(1, params.nightUrbanDome ?? 0))
@@ -2334,6 +2371,10 @@ export async function createFroxelFog(
       injectF32[121] = 1 / csSpan
       injectF32[122] = hasCloudShadow ? Math.max(0, Math.min(1, params.cloudShadowStrength ?? 1.0)) : 0
       injectF32[123] = 0
+      injectF32[124] = params.aheadBaseDensity ?? 0
+      injectF32[125] = params.aheadHeightDensity ?? 0
+      injectF32[126] = (ez * 0.00035) % 2048
+      injectF32[127] = prevWeatherFrontX === 1e9 ? 1e9 : prevWeatherFrontX - ex
       device.queue.writeBuffer(injectUniforms, 0, injectBuf)
       lastBankBreakup = bankBreakup
       lastHeightBase = heightBase
@@ -2387,6 +2428,7 @@ export async function createFroxelFog(
       prevAspect = aspect
       prevNearDist = nearDist
       prevMaxDist = maxDist
+      prevWeatherFrontX = weatherFrontX
       historyValid = true
       ping = 1 - writeIdx
       frame++

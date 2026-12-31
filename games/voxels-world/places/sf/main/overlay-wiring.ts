@@ -66,6 +66,7 @@ export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: Ret
     getPodiumRefl: () => gpuSvc.pipelines!.podiumRefl,
     getSkyLut: () => gpuSvc.pipelines!.skyLut,
     getFroxelFog: () => gpuSvc.pipelines!.froxelFog,
+    getMarineStrength: () => gpuSvc.pipelines!.marine?.strength ?? 0,
     getCatenaryWires: () => gpuSvc.pipelines!.catenaryWires,
     getWindField: () => gpuSvc.pipelines?.windField ?? null,
     getClothBanners: () => gpuSvc.pipelines?.clothBanners ?? null,

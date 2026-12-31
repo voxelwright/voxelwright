@@ -13,7 +13,7 @@
 // Usage:
 //   node scripts/report-triage.ts ingest [--target both|prod|dev] [--since-date 2026-12-22] [--stale-before 2026-12-22] [--no-blobs] [--no-reconcile] [--json]
 //   node scripts/report-triage.ts brief <cluster_id> [--json]
-//   node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--status issue_opened|needs_owner|fixing] [--dry-run]
+//   node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,area:perf"] [--status issue_opened|needs_owner|fixing] [--dry-run]
 //   node scripts/report-triage.ts mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]
 //   node scripts/report-triage.ts can-merge <cluster_id> --head-sha <40-hex> --reviewed-sha <40-hex> --reviewer-verdict <verdict> [--json]
 //   node scripts/report-triage.ts resolve <cluster_id> [--release SHA] [--status resolved|ignored] [--close-issue] [--comment "..."]
@@ -3012,7 +3012,7 @@ function printUsage() {
     'Usage:',
     '  node scripts/report-triage.ts ingest [--target both|prod|dev] [--since-date 2026-12-22] [--stale-before 2026-12-22] [--no-blobs] [--no-reconcile] [--json]',
     '  node scripts/report-triage.ts brief <cluster_id> [--json]',
-    '  node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--status issue_opened|needs_owner|fixing] [--dry-run]',
+    '  node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,area:perf"] [--status issue_opened|needs_owner|fixing] [--dry-run]',
     '  node scripts/report-triage.ts mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]',
     '  node scripts/report-triage.ts can-merge <cluster_id> --head-sha <40-hex> --reviewed-sha <40-hex> --reviewer-verdict <verdict> [--json]',
     '  node scripts/report-triage.ts resolve <cluster_id> [--release SHA] [--status resolved|ignored] [--close-issue] [--comment "..."]',
