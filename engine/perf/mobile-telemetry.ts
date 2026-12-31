@@ -46,7 +46,10 @@ function deviceClass(trace: Fields, client: Fields) {
   const w = num(list(viewport)[0] ?? obj(viewport).width)
   const h = num(list(viewport)[1] ?? obj(viewport).height)
   const dpr = num(trace.dpr ?? client.dpr)
-  const tier = word(trace.tier ?? client.tier ?? obj(client.resolution).detected)
+  const tier = word(trace.tier ?? client.tier)
+  // compactClient drops the UA but retains GPU identity. Apple alone also matches Macs.
+  const gpu = obj(client.gpu)
+  const apple = word(gpu.vendor) === 'apple' || [gpu.architecture, gpu.description].some(v => /\bapple\b/.test(word(v)))
   const os = word(trace.os ?? client.os ?? client.platform)
   const browser = word(trace.browserFamily ?? client.browserFamily ?? client.browser)
   const ua = word(client.userAgent ?? client.ua ?? obj(client.env).userAgent ?? trace.userAgent)
@@ -54,7 +57,8 @@ function deviceClass(trace: Fields, client: Fields) {
   const android = os === 'android' || /\bandroid\b/.test(ua)
   const phone = tier === 'phone' || tier === 'mobile' ||
     (w && h && Math.min(w, h) < 600 && tier !== 'desktop' && (w < h || !dpr || dpr > 1))
-  if (ios || (phone && !android && ['safari', 'webkit', 'mobile safari'].includes(browser))) return 'phone-ios-webkit'
+  const webkit = ['safari', 'webkit', 'mobile safari'].includes(browser)
+  if (ios || (phone && !android && (apple || webkit))) return 'phone-ios-webkit'
   if (phone || android) return 'phone-other'
   if (tier === 'ultrawide' || (w && h && w / h >= 2.2)) return 'desktop-ultrawide'
   return tier === 'desktop' || (w && h) ? 'desktop' : 'unknown'
@@ -71,6 +75,7 @@ function normalize(report: Fields, trace: Fields) {
   const readiness = obj(trace.readiness ?? report.readiness)
   const previous = obj(trace.previousCrash ?? report.previousCrash)
   const memory = obj(previous.memory)
+  const components = [{ wasmMb: num(memory.wasmMb), jsUsedMb: num(memory.jsUsedMb), gpuMb: num(memory.gpuMb) }]
   const graphics = word(trace.graphics ?? report.graphics ?? obj(client.settings).graphics)
   const events = records(trace.anomalies)
   const extras = records(report.anomalies)
@@ -80,8 +85,14 @@ function normalize(report: Fields, trace: Fields) {
   const has = (kind: string) => anomalies.some(a => a.kind === kind)
     || [trace, report, summary, fallback].some(source => (num(obj(source.anomaliesByKind)[kind]) ?? 0) > 0)
   const unclean = has('unclean_exit')
+  // Loss flags can survive on just one side of a compacted report/trace pair.
+  const faults = events.concat(extras)
+  const deviceLost = has('device_lost') || faults.some(a => a.kind === 'gpu_fault' && obj(a.detail).deviceLost === true)
+  const exits = faults.filter(a => a.kind === 'unclean_exit').map(a => obj(a.detail))
   const hidden = previous.hidden === true || previous.phase === 'hidden'
-    || anomalies.some(a => a.kind === 'unclean_exit' && (obj(a.detail).hidden === true || obj(obj(a.detail).breadcrumb).hidden === true))
+    || exits.some(d => d.hidden === true || obj(d.breadcrumb).hidden === true)
+  const previousDeviceLost = previous.deviceLost === true || isObject(previous.lost)
+    || exits.some(d => d.deviceLost === true || isObject(d.lost) || isObject(obj(d.breadcrumb).lost))
   const pressure: Count[] = []
   const blame: Blame[] = []
   const usedMb: number[] = [], growthMb: number[] = []
@@ -96,6 +107,7 @@ function normalize(report: Fields, trace: Fields) {
     const count = n && Number.isSafeInteger(n) ? n : 1
     if (anomaly.kind === 'memory_pressure') {
       if (typeof d.reason === 'string' && reasons.has(d.reason)) pressure.push({ id: d.reason, count })
+      components.push({ wasmMb: num(d.wasmMb), gpuMb: num(d.gpuMb), jsUsedMb: num(d.jsHeapMb) })
       const used = num(d.usedMb), growth = num(d.growthMb) ?? num(d.netMb) ?? num(d.deltaMb)
       if (used !== undefined) usedMb.push(used)
       if (growth !== undefined) growthMb.push(growth)
@@ -114,22 +126,22 @@ function normalize(report: Fields, trace: Fields) {
     }
   }
   const at = utc(report.created_at ?? trace.created_at)
+  const buildCommit = /^sf@([a-f0-9]{7,40})$/.exec(word(report.build))?.[1].slice(0, 12)
   const gpu = obj(perf.gpuMs), cpu = obj(perf.workCpuMs)
   return {
-    commit: sha(report.commit) ?? sha(trace.commit) ?? 'unknown', at, day: at?.slice(0, 10) ?? 'unknown',
+    commit: sha(report.commit) ?? sha(trace.commit) ?? buildCommit ?? 'unknown', at, day: at?.slice(0, 10) ?? 'unknown',
     graphics: KNOWN_GRAPHICS.has(graphics) ? graphics : 'unknown', device: deviceClass(trace, client),
-    deviceLost: has('device_lost'), gpuFault: has('gpu_fault'), unclean, hidden,
-    previousDeviceLost: previous.deviceLost === true || isObject(previous.lost),
+    deviceLost, gpuFault: has('gpu_fault'), unclean, hidden, previousDeviceLost,
     coldDraws: num(readiness.coldDraws) ?? num(fallback.coldDraws) ?? 0,
     latePipelineCompiles: num(readiness.latePipelineCompiles) ?? num(client.latePipelineCompileCount) ?? 0,
     memoryPressure: has('memory_pressure'), pressure, usedMb, growthMb, blame,
-    wasmMb: num(memory.wasmMb), jsUsedMb: num(memory.jsUsedMb), gpuMb: num(memory.gpuMb),
+    components,
     fpsP50: num(summary.fpsP50) ?? num(fallback.fpsP50), worstGapMs: num(summary.worstGapMs) ?? num(fallback.worstGapMs),
     gpuMs: num(gpu.p50) ?? num(perf.gpuMs), gpuMax: num(gpu.max),
     workCpuMs: num(cpu.p50) ?? num(perf.workCpuMs), cpuMax: num(cpu.max),
     presentWaitMs: num(obj(perf.presentWaitMs).max) ?? num(perf.presentWaitMs),
     minScale: num(perf.minScale) ?? num(governor.minScale) ?? num(governor.scale),
-    shed: num(governor.shed) ?? num(obj(client.governor).shed) ?? (governor.scale !== undefined ? 0 : undefined),
+    shed: num(governor.shed) ?? num(obj(client.governor).shed) ?? (num(governor.scale) !== undefined ? 0 : undefined),
   }
 }
 type Sample = ReturnType<typeof normalize>
@@ -155,7 +167,8 @@ export function readReports(inputs: string[], output?: Stats) {
   function collect(path: string) {
     const file = realpathSync(path)
     if (statSync(file).isDirectory()) {
-      const root = existsSync(join(file, 'blobs')) ? join(file, 'blobs') : file
+      const blobs = join(file, 'blobs')
+      const root = statSync(blobs, { throwIfNoEntry: false })?.isDirectory() ? blobs : file
       for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
         if (entry.isFile() && (entry.name === 'report.json' || entry.name.endsWith('.trace-summary.json')))
           paths.add(join(entry.parentPath, entry.name))
@@ -176,11 +189,14 @@ export function readReports(inputs: string[], output?: Stats) {
   for (const [dir, names] of byDir) {
     const files = readdirSync(dir, { withFileTypes: true }).filter(f => f.isFile()).map(f => f.name)
     if (files.includes('report.json')) {
-      const report = load(join(dir, 'report.json'), output)
       const summaries = files.filter(name => name.endsWith('.trace-summary.json'))
+      // For a direct summary only the synced <id>/<id>.trace-summary.json layout
+      // identifies a sibling report. A loose report can use its sole summary.
+      const includeReport = names.delete('report.json')
       const match = summaries.find(name => name === basename(dir) + '.trace-summary.json')
-        ?? (summaries.length === 1 ? summaries[0] : undefined)
-      if (names.delete('report.json') || (match && names.has(match))) {
+        ?? (includeReport && summaries.length === 1 ? summaries[0] : undefined)
+      if (includeReport || (match && names.has(match))) {
+        const report = load(join(dir, 'report.json'), output)
         const trace = match ? load(join(dir, match), output) : {}
         samples.push(normalize(report, trace))
         if (match) names.delete(match)
@@ -221,7 +237,9 @@ function summarize(key: string, rows: Sample[], top: number) {
   const dates = rows.flatMap(r => r.at ? [r.at] : []).sort()
   const rate = (test: (r: Sample) => boolean) => rows.filter(test).length / rows.length
   const usedMb = stats(rows.flatMap(r => r.usedMb))
-  const counted = stats(rows.map(r => {
+  // Sum only simultaneous readings, even if a report covers several pressure events.
+  const components = rows.flatMap(r => r.components)
+  const counted = stats(components.map(r => {
     if (r.wasmMb === undefined && r.gpuMb === undefined && r.jsUsedMb === undefined) return
     return (r.wasmMb ?? 0) + (r.gpuMb ?? 0) + (r.jsUsedMb ?? 0)
   }))
@@ -235,8 +253,8 @@ function summarize(key: string, rows: Sample[], top: number) {
       coldDraws: rate(r => r.coldDraws > 0), latePipelineCompiles: rate(r => r.latePipelineCompiles > 0),
     },
     memory: {
-      ...memoryHealth(peak), wasmMb: stats(rows.map(r => r.wasmMb)), jsUsedMb: stats(rows.map(r => r.jsUsedMb)),
-      gpuMb: stats(rows.map(r => r.gpuMb)), usedMb, growthMb: stats(rows.flatMap(r => r.growthMb)),
+      ...memoryHealth(peak), wasmMb: stats(components.map(r => r.wasmMb)), jsUsedMb: stats(components.map(r => r.jsUsedMb)),
+      gpuMb: stats(components.map(r => r.gpuMb)), usedMb, growthMb: stats(rows.flatMap(r => r.growthMb)),
       reasons: rank(rows.flatMap(r => r.pressure), top).map(({ id, count }) => ({ reason: id, count })),
     },
     fpsP50: stats(rows.map(r => r.fpsP50)), worstGapMs: stats(rows.map(r => r.worstGapMs)),
@@ -268,7 +286,8 @@ export function detectRegressions(cohorts: Cohort[], opts: Comparison = {}) {
   const min = opts.minSamples ?? 3
   const known = cohorts.filter(c => c.key !== 'unknown')
   const dated = known.filter(c => c.firstAt)
-  function select(ref: string) {
+  function select(commit: string) {
+    const ref = commit.toLowerCase()
     // feedback-store truncates full commits to 12 hex digits.
     const matches = known.filter(c => c.key.startsWith(ref) || ref.startsWith(c.key))
     if (matches.length !== 1) throw new InputError('Commit missing or ambiguous')
@@ -285,7 +304,7 @@ export function detectRegressions(cohorts: Cohort[], opts: Comparison = {}) {
   for (const metric of ['unclean_exit', 'memory_pressure', 'device_lost', 'coldDraws'] as const) {
     const a = base.rates[metric], b = cand.rates[metric]
     const pooled = (a * base.samples + b * cand.samples) / (base.samples + cand.samples)
-    const se = Math.sqrt(pooled * (1 - pooled) * (1 / base.samples + 1 / cand.samples))
+    const se = Math.sqrt(Math.max(0, pooled * (1 - pooled)) * (1 / base.samples + 1 / cand.samples))
     if (b - a > 1.645 * se) regressions.push({ metric, base: a, candidate: b })
   }
   // Apply sample floors per metric too. Missing keyframes must never look like zero FPS.
@@ -305,9 +324,12 @@ export function detectRegressions(cohorts: Cohort[], opts: Comparison = {}) {
 // additive category sizes (bytes). Never add asynchronous peaks from different samples.
 function capturePeaks(data: unknown) {
   let footprint = 0, estimate = 0
+  const seen = new WeakSet<object>()
   const pending = [data]
   while (pending.length) {
     const value = pending.pop()
+    if (typeof value !== 'object' || value === null || seen.has(value)) continue
+    seen.add(value)
     if (Array.isArray(value)) {
       for (const item of value) pending.push(item)
       continue
@@ -322,12 +344,14 @@ function capturePeaks(data: unknown) {
     for (const bytes of [r.phys_footprint, r.physFootprint, r.physicalFootprint, r.footprint, r.footprintBytes]) {
       footprint = Math.max(footprint, (num(bytes) ?? 0) / MiB)
     }
-    if (word(r.type) === 'memory' || Array.isArray(r.categories)) {
-      const payload = obj(r.data)
+    const payload = obj(r.data)
+    if (word(r.type).includes('memory') || Array.isArray(r.categories) || Array.isArray(payload.categories)) {
       const categories = records(r.categories ?? payload.categories)
       const bytes = num(r.totalSize) ?? num(payload.totalSize) ?? categories.reduce((n, c) => n + (num(c.size) ?? 0), 0)
       estimate = Math.max(estimate, bytes / MiB)
     }
+    const gpu = obj(obj(r.diagnostics).gpu)
+    estimate = Math.max(estimate, (num(gpu.peakBytes) ?? 0) / MiB, (num(gpu.totalBytes) ?? 0) / MiB)
     const used = num(r.usedMb) ?? num(r.totalMb)
     const bytes = (num(r.totalWasm) ?? 0) + (num(obj(r.gpu).totalBytes) ?? 0) + (num(obj(r.jsHeap).used) ?? 0)
     const components = (num(r.wasmMb) ?? 0) + (num(r.gpuMb) ?? 0) + (num(r.jsUsedMb) ?? 0)
@@ -375,11 +399,11 @@ export function probeDevice(path = process.env.PATH ?? '') {
 }
 
 const help = `Usage: node engine/perf/mobile-telemetry.ts <command> [options]
-  aggregate [--dir <path> ...] [--group-by commit|device|graphics|day] [--mobile-only]
-  regress   [--dir <path> ...] [--base-commit <sha>] [--cand-commit <sha>] [--min-samples <N>]
-  inspect-ios <file>  (alias inspect-ios-json)
+  aggregate [--dir <path> ...] [--group-by commit|device|graphics|day] [--mobile-only] [--top <N>]
+  regress   [--dir <path> ...] [--mobile-only] [--base-commit <sha>] [--cand-commit <sha>] [--min-samples <N>]
+  inspect-ios <file> [--top <N>]  (alias inspect-ios-json)
   probe-device | playbook
-  --top <N> (default 5)  --json  --out <file>  --help, -h
+  --json  --out <file>  --help, -h
 
 Inputs can also be positional report.json or *.trace-summary.json files.
 Default: ~/.cache/voxelwright-report-triage, falling back to report-triage's state directory.
@@ -400,15 +424,22 @@ export async function runMobileTelemetry(args: string[], emit = print) {
     args, allowPositionals: true,
     options: {
       help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' }, out: { type: 'string' },
-      dir: { type: 'string', multiple: true }, 'group-by': { type: 'string', default: 'commit' },
+      dir: { type: 'string', multiple: true }, 'group-by': { type: 'string' },
       'mobile-only': { type: 'boolean' }, 'base-commit': { type: 'string' }, 'cand-commit': { type: 'string' },
-      'min-samples': { type: 'string', default: '3' }, top: { type: 'string', default: '5' },
+      'min-samples': { type: 'string' }, top: { type: 'string' },
     },
   })
   if (v.help || !args.length) { await emit(help + '\n'); return 0 }
-  const group = v['group-by']
+  const inspect = command === 'inspect-ios' || command === 'inspect-ios-json'
+  const allowed = new Set(['json', 'out'])
+  if (command === 'aggregate' || command === 'regress') allowed.add('dir').add('mobile-only')
+  if (command === 'aggregate') allowed.add('group-by')
+  if (command === 'aggregate' || inspect) allowed.add('top')
+  if (command === 'regress') allowed.add('min-samples').add('base-commit').add('cand-commit')
+  if (Object.keys(v).some(key => !allowed.has(key))) throw new InputError('Option does not apply to this command')
+  const group = v['group-by'] ?? 'commit'
   if (group !== 'commit' && group !== 'graphics' && group !== 'device' && group !== 'day') throw new InputError('Invalid group')
-  const minSamples = positive(v['min-samples']), top = positive(v.top)
+  const minSamples = positive(v['min-samples'] ?? '3'), top = positive(v.top ?? '5')
   const baseCommit = sha(v['base-commit']), candCommit = sha(v['cand-commit'])
   if ((v['base-commit'] !== undefined && !baseCommit) || (v['cand-commit'] !== undefined && !candCommit)) throw new InputError('Invalid SHA')
   const destination = v.out && existsSync(v.out) ? statSync(v.out) : undefined
@@ -420,7 +451,6 @@ export async function runMobileTelemetry(args: string[], emit = print) {
   let result: object, text: string
   let status = 0
   if (command === 'aggregate' || command === 'regress') {
-    if (command === 'regress' && group !== 'commit') throw new InputError('Regress requires commits')
     const samples = readReports([...(v.dir ?? []), ...files], destination).filter(s => !v['mobile-only'] || s.device.startsWith('phone-'))
     const cohorts = aggregate(samples, group, top)
     if (command === 'regress') {
@@ -436,17 +466,17 @@ export async function runMobileTelemetry(args: string[], emit = print) {
         `\n  stalls ${c.topBlame.map(b => b.id + '×' + b.count).join(', ') || '-'}  pressure ${c.memory.reasons.map(r => r.reason + '×' + r.count).join(', ') || '-'}`
       )].join('\n')
     }
-  } else if (command === 'inspect-ios' || command === 'inspect-ios-json') {
-    if (files.length !== 1 || v.dir) throw new InputError('Expected one capture')
+  } else if (inspect) {
+    if (files.length !== 1) throw new InputError('Expected one capture')
     const report = inspectIos(readJson(files[0], destination), top)
     result = report
     status = report.verdict === 'FAIL' ? 1 : 0
     text = `${report.verdict}  ${report.source}  ${report.peakMb ?? '-'} MiB  budget ${BUDGET_MB} MiB  limit ${LIMIT_MB} MiB`
-  } else if (command === 'probe-device' && !files.length && !v.dir) {
+  } else if (command === 'probe-device' && !files.length) {
     const probe = probeDevice()
     result = probe
     text = `Available: ${probe.available.join(', ') || 'none'}\nMissing: ${probe.missing.join(', ')}\n${probe.next}`
-  } else if (command === 'playbook' && !files.length && !v.dir) {
+  } else if (command === 'playbook' && !files.length) {
     result = { steps: playbook }
     text = playbook.map((s, i) => `${i + 1}. ${s}`).join('\n')
   } else throw new InputError('Invalid command')
