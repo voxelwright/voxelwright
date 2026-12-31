@@ -220,7 +220,10 @@ function fakeCaptureKit() {
     server = true
     return { url: 'http://fixture', stop() { server = false } }
   }
+  let pageNumber = 0
   function newPage() {
+    const headlights = pageNumber++ === 0
+    let booting = true, settledAfterBlast = false
     const body = { lamps: [0, 0, 0, 0] }, car = { id: 9, motor: { front: 0 }, parked: true }
     type Place = { x: number; y: number; z: number; yaw: number }
     let mark: Place | undefined, epoch = 0, time = 0, rubble = false, frame = 0, ready = false
@@ -259,7 +262,20 @@ function fakeCaptureKit() {
     return {
       on() {}, addInitScript: evaluate, addStyleTag() {}, evaluate,
       goto(url: string) { assert.equal(new URL(url).searchParams.get('street'), '0') },
+      settle() {
+        if (rubble) {
+          assert.equal(engine.dropping + engine.bodies, 0)
+          settledAfterBlast = true
+        }
+      },
       waitForFunction(fn: CallableFunction, arg: unknown, options: { timeout: number }) {
+        if (booting) {
+          booting = false
+          const summon = engine.carSummon
+          Reflect.deleteProperty(engine, 'carSummon')
+          assert.equal(Boolean(evaluate(fn, arg)), !headlights)
+          engine.carSummon = summon
+        }
         if (rubble && engine.dropping) {
           assert.ok(options.timeout > 0 && options.timeout <= 120000)
           assert.ok(!evaluate(fn, arg))
@@ -279,7 +295,7 @@ function fakeCaptureKit() {
         assert.equal(engine.tempo.rate, 0)
         assert.ok(Math.abs(performance.now() - 1201000) < .01)
         assert.equal(frame, 60)
-        if (rubble) assert.equal(engine.dropping + engine.bodies, 0)
+        if (rubble) assert.ok(settledAfterBlast)
         else {
           assert.ok(mark && lights.recordVehicleEmitters && !car.parked)
           body.lamps = [0, 0, 0, 0]
@@ -290,7 +306,7 @@ function fakeCaptureKit() {
   }
   return {
     here: 'checkout', turn, plain: () => serve('static'), overlay: () => serve('overlay'),
-    mirrorPage() {}, settleStreet() {},
+    mirrorPage() {}, settleStreet(page: ReturnType<typeof newPage>) { page.settle() },
     launchChrome() {
       assert.ok(locked && server)
       return { close() {}, newContext() { return { close() {}, newPage } } }
@@ -311,10 +327,10 @@ import { createContext, runInContext } from 'node:vm'
 export const { here, turn, plain, overlay, mirrorPage, settleStreet, launchChrome, shotBuffer } = (${fakeCaptureKit.toString()})()
 `
 
-function simulatedCapture(dir: string, overlay: boolean, fail: boolean) {
+function simulatedCapture(dir: string, overlay: boolean, fail: boolean, current: { release?: string } = { release: 'test-release' }) {
   const dist = join(dir, 'dist'), out = join(dir, 'shots')
   mkdirSync(join(dist, 'sf'), { recursive: true })
-  writeFileSync(join(dist, 'sf/current.json'), '{}')
+  writeFileSync(join(dist, 'sf/current.json'), JSON.stringify(current))
   writeFileSync(join(dist, 'sf/index.html'), '<script type="application/json" id="realm">{"commit":"abc123456789"}</script>')
   const hooks = `import { registerHooks } from 'node:module'
     registerHooks({resolve(s, context, next) {
@@ -339,6 +355,7 @@ test('static capture takes a turn, stages the lamps and persists the first image
   const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
   assert.equal(manifest.commit, 'abc123456789')
   assert.equal(manifest.dist, dist)
+  assert.equal(manifest.release, 'test-release')
   assert.equal(manifest.overlay, false)
   assert.deepEqual(manifest.paths, [join(out, 'clay-headlights.png')])
 })
@@ -347,8 +364,17 @@ test('explicit overlay records checkout identity and waits for both rubble count
   const { result, out } = simulatedCapture(temporary(t), true, false)
   assert.equal(result.status, 0, result.stderr)
   const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
+  assert.equal(manifest.release, 'test-release')
   assert.equal(manifest.overlay, true)
   assert.match(manifest.commit, /^[0-9a-f]{40}$/)
   assert.deepEqual(manifest.paths, [join(out, 'clay-headlights.png'), join(out, 'tower-rubble.png')])
   assert.deepEqual(JSON.parse(result.stdout), manifest)
+})
+
+test('an unstamped release stays unknown even when the build has a commit', t => {
+  const { result, out } = simulatedCapture(temporary(t), false, false, {})
+  assert.equal(result.status, 0, result.stderr)
+  const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
+  assert.equal(manifest.release, null)
+  assert.equal(manifest.commit, 'abc123456789')
 })

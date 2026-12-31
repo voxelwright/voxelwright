@@ -323,7 +323,9 @@ function captureCommit(dist: string, overlay: boolean) {
 
 async function capture(dist: string, shots: readonly Shot[], out: string, overlay: boolean, json: boolean) {
   const paths: string[] = []
-  const manifest = { dist, overlay, commit: captureCommit(dist, overlay), paths }
+  const current: unknown = JSON.parse(readFileSync(join(dist, 'sf/current.json'), 'utf8'))
+  const release = current && typeof current === 'object' && 'release' in current && typeof current.release === 'string' ? current.release : null
+  const manifest = { dist, overlay, commit: captureCommit(dist, overlay), release, paths }
   const [{ here, launchChrome, turn, shotBuffer }, { mirrorPage }, { settleStreet }] = await Promise.all([
     import('../test/kit.mjs'), import('../test/lib/mirror.ts'), import('../sf/street-frame.ts'),
   ])
@@ -345,7 +347,10 @@ async function capture(dist: string, shots: readonly Shot[], out: string, overla
       await page.addInitScript(installClock)
       await page.addInitScript(() => localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'ultra', autoDetect: false })))
       await page.goto(url + '/sf/index.html?' + query, { waitUntil: 'domcontentloaded', timeout: 120000 })
-      await page.waitForFunction(() => document.documentElement.dataset.failed === '1' || globalThis.engine?.seen?.whole > 0, null, { timeout: 120000 })
+      await page.waitForFunction(headlights => {
+        const e = globalThis.engine
+        return document.documentElement.dataset.failed === '1' || (e?.seen?.whole > 0 && (!headlights || Boolean(e.carSummon)))
+      }, shot.headlights, { timeout: 120000 })
       await page.evaluate((s: Shot) => {
         if (document.documentElement.dataset.failed === '1') throw Error('SF failed to start')
         const e = globalThis.engine, [x, y, z] = s.at
@@ -363,8 +368,8 @@ async function capture(dist: string, shots: readonly Shot[], out: string, overla
       await page.evaluate(() => globalThis.pinLookDevClock(10))
       if (shot.route === 'tower') {
         if (!await page.evaluate(async () => Boolean(await globalThis.engine.blast(32)))) throw Error('Tower blast missed')
-        await settleStreet(page)
         await page.waitForFunction(() => globalThis.engine.dropping === 0 && globalThis.engine.bodies === 0, null, { timeout: 90000 })
+        await settleStreet(page)
       }
       if (shot.headlights) {
         const mark = await page.evaluate(stageHeadlights)

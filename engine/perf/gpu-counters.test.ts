@@ -124,30 +124,32 @@ const triage = `ID,Kernel Name,Metric Name,Metric Unit,Metric Value
 
 test('Compute Triage ratios rank by issue activity even with stray quotes in the log', () => {
   const [row] = parseNcuCsv('Loading 3" texture\n' + triage + '\nDone, "bye')
-  assert.deepEqual(row.metrics.stalls?.map(s => [s.reason, s.pct]), [['not_selected', 45], ['long_scoreboard', 40], ['wait', 12.5]])
+  const stalls = row.metrics.stalls
+  assert.ok(stalls)
+  assert.deepEqual(stalls.map(s => s.reason), ['long_scoreboard', 'wait'])
+  assert.ok(Math.abs((stalls[0].pct ?? 0) - 100 * .4 / .975) < 1e-8)
   assert.equal(row.bottleneck.limiter, 'latency-stall')
   assert.match(row.bottleneck.reason, /long_scoreboard/)
 })
 
-test('not_selected stays in the rankings but cannot mask a latency stall', () => {
-  const stalls = [{ reason: 'not_selected', pct: 45 }, { reason: 'long_scoreboard', pct: 40 }]
+test('neither selection state can mask a latency stall', () => {
+  const stalls = [{ reason: 'selected', pct: 15 }, { reason: 'not_selected', pct: 45 }, { reason: 'long_scoreboard', pct: 40 }]
   assert.equal(classifyBottleneck({ stalls }).limiter, 'latency-stall')
-  assert.equal(classifyBottleneck({ stalls: stalls.slice(0, 1) }).limiter, 'balanced')
+  assert.equal(classifyBottleneck({ stalls: stalls.slice(0, 2) }).limiter, 'balanced')
 })
 
 test('text status distinguishes an absent binary from unknown permissions', () => {
   assert.match(cli('status').stdout, /ncu: missing/)
 })
 
-test('admin-only policy permits root and run requests triage counters with room for verbose diagnostics', async t => {
+test('admin-only policy permits root and run uses the portable full set with room for verbose diagnostics', async t => {
   const dir = temporary(t), paramsPath = join(dir, 'params'), ncu = join(dir, 'ncu')
   writeFileSync(paramsPath, 'RmProfilingAdminOnly: 1')
   // Only this stub runs. It checks the arguments and never starts the named command.
   writeFileSync(ncu, `#!${process.execPath}
 const args = process.argv.slice(2)
-const metrics = args[args.indexOf('--metrics') + 1].split(',')
-if (!metrics.includes('smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio')) process.exit(4)
-if (!metrics.includes('l1tex__throughput.avg.pct_of_peak_sustained_active')) process.exit(5)
+if (args.includes('--metrics') || args[args.indexOf('--set') + 1] !== 'full') process.exit(4)
+if (args[args.indexOf('--kernel-name') + 1] !== 'shade') process.exit(5)
 require('node:fs').writeFileSync(args[args.indexOf('--log-file') + 1], ${JSON.stringify(triage)})
 process.stderr.write('x'.repeat(2 * 1024 * 1024))
 `, { mode: 0o755 })
@@ -167,8 +169,57 @@ test('raw capture uses issue ratios without double counting direct warp percenta
 ,,cycle,%
 0,a,0.35,n/a
 1,b,0.35,18`)
-  assert.deepEqual(a.metrics.stalls, [{ reason: 'wait', pct: 35, perIssue: true }])
+  assert.deepEqual(a.metrics.stalls, [{ reason: 'wait', warpsPerIssue: .35 }])
   assert.deepEqual(b.metrics.stalls, [{ reason: 'wait', pct: 18 }])
-  assert.equal(a.bottleneck.limiter, 'latency-stall')
+  assert.equal(a.bottleneck.limiter, 'balanced')
   assert.equal(b.bottleneck.limiter, 'balanced')
+})
+
+function issueCsv(states: Record<string, number>) {
+  return ['ID,Kernel Name,Metric Name,Metric Unit,Metric Value',
+    '0,shade,sm__throughput.avg.pct_of_peak_sustained_elapsed,%,65',
+    ...Object.entries(states).map(([reason, ratio]) =>
+      `0,shade,smsp__average_warps_issue_stalled_${reason}_per_issue_active.ratio,warp,${ratio}`),
+  ].join('\n')
+}
+
+test('selected and not_selected contribute to the denominator without counting as stalls', () => {
+  for (const reason of ['selected', 'not_selected']) {
+    const [row] = parseNcuCsv(issueCsv({ [reason]: .9, wait: .1 }))
+    assert.equal(row.bottleneck.limiter, 'balanced')
+    assert.deepEqual(row.metrics.stalls?.map(s => [s.reason, s.pct]), [['wait', 10]])
+  }
+})
+
+test('small partial ratios at 65% SM load stay balanced and the two warps/issue boundary is inclusive', () => {
+  for (const wait of [.3, 1.99, 2]) {
+    const [row] = parseNcuCsv(issueCsv({ wait }))
+    assert.equal(row.bottleneck.limiter, wait < 2 ? 'balanced' : 'latency-stall')
+    assert.deepEqual(row.metrics.stalls, [{ reason: 'wait', warpsPerIssue: wait }])
+  }
+})
+
+test('heavy stalls are normalized against all reported issue states', () => {
+  const [row] = parseNcuCsv(issueCsv({ long_scoreboard: 4.5, selected: .8, not_selected: .2 }))
+  assert.equal(row.bottleneck.limiter, 'latency-stall')
+  assert.match(row.bottleneck.reason, /long_scoreboard/)
+  assert.ok(Math.abs((row.metrics.stalls?.[0].pct ?? 0) - 450 / 5.5) < 1e-8)
+})
+
+test('partial captures print raw warps/issue for either instruction metric spelling', t => {
+  const path = join(temporary(t), 'partial.csv')
+  for (const reason of ['no_instruction', 'no_instructions']) {
+    writeFileSync(path, issueCsv({ [reason]: 2.4 }))
+    const result = cli('parse', path)
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(result.stdout.includes(reason + '=2.4 warps/issue'))
+    assert.doesNotMatch(result.stdout, /%/)
+  }
+})
+
+test('direct percentages win without removing a ratio from the other states’ denominator', () => {
+  const [row] = parseNcuCsv(issueCsv({ wait: 1, long_scoreboard: 2, selected: 1 })
+    + '\n0,shade,smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct,%,48')
+  assert.deepEqual(row.metrics.stalls, [{ reason: 'long_scoreboard', pct: 48 }, { reason: 'wait', pct: 25 }])
+  assert.deepEqual(classifyBottleneck(row.metrics), row.bottleneck)
 })

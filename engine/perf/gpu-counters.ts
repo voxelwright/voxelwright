@@ -51,7 +51,10 @@ export function detectGpuCounterTools({
   return { status, ncu, nsys, cupti, adminOnly, remediation }
 }
 
-interface Stall { reason: string; pct: number; perIssue?: boolean }
+type WarpState = { reason: string } & (
+  | { pct: number; warpsPerIssue?: number }
+  | { pct?: undefined; warpsPerIssue: number }
+)
 export interface Metrics {
   smPct?: number
   l1TexPct?: number
@@ -60,10 +63,35 @@ export interface Metrics {
   dramPct?: number
   occupancyPct?: number
   durationUs?: number
-  stalls?: Stall[]
+  stalls?: WarpState[]
+}
+
+// Compare mixed captures by the fraction of each unit's warning threshold.
+function stallStrength(state: WarpState) {
+  return state.pct === undefined ? state.warpsPerIssue / 2 : state.pct / 25
+}
+
+function formatStall(state: WarpState) {
+  return state.pct === undefined ? `${state.warpsPerIssue} warps/issue` : `${Number(state.pct.toFixed(2))}%`
+}
+
+function rankStalls(states: WarpState[]) {
+  const selection = (s: WarpState) => s.reason === 'selected' || s.reason === 'not_selected'
+  // Selection states contribute to active warps, but never describe stalls.
+  // Without them a partial list has no reliable percentage denominator.
+  const total = states.some(s => selection(s) && s.warpsPerIssue !== undefined)
+    ? states.reduce((sum, s) => sum + (s.warpsPerIssue ?? 0), 0) : 0
+  return states.filter(s => !selection(s)).map((s): WarpState => {
+    if (s.pct !== undefined) return { reason: s.reason, pct: s.pct }
+    return total > 0 ? { reason: s.reason, pct: 100 * s.warpsPerIssue / total } : s
+  }).sort((a, b) => stallStrength(b) - stallStrength(a))
 }
 
 export function classifyBottleneck(m: Metrics) {
+  return classify(m, rankStalls(m.stalls ?? [])[0])
+}
+
+function classify(m: Metrics, stall?: WarpState) {
   const loads = [
     { limiter: 'memory-dram', pct: m.dramPct ?? 0 },
     { limiter: 'tex-l1', pct: Math.max(m.l1TexPct ?? 0, m.l1Pct ?? 0) },
@@ -75,9 +103,8 @@ export function classifyBottleneck(m: Metrics) {
   if (peak.pct >= 70 && peak.pct - loads[1].pct >= 5) {
     return { limiter: peak.limiter, reason: `${peak.limiter} reaches ${peak.pct}% of peak throughput` }
   }
-  const stall = m.stalls?.filter(s => s.reason !== 'not_selected').reduce<Stall | undefined>((a, b) => !a || b.pct > a.pct ? b : a, undefined)
-  if (peak.pct < 70 && stall && stall.pct >= 25) {
-    return { limiter: 'latency-stall', reason: `${stall.reason} stalls ${stall.pct}% relative to ${stall.perIssue ? 'issue activity' : 'active warp cycles'}` }
+  if (peak.pct < 70 && stall && stallStrength(stall) >= 1) {
+    return { limiter: 'latency-stall', reason: `${stall.reason} at ${formatStall(stall)}` }
   }
   return { limiter: 'balanced', reason: 'No clear dominant unit or stall in the reported counters' }
 }
@@ -131,15 +158,14 @@ function record(metrics: Metrics, name: string, unit: string, raw: string) {
     if (scale === undefined) return false
     metrics.durationUs = value * scale
   } else if (stall) {
-    // Triage ratios are cycles per issue, which can exceed one. Keep the
-    // denominator visible and prefer direct warp percentages if both exist.
     if (!perIssue && unit && unit !== '%') return false
-    const stalls = metrics.stalls ??= []
-    const reason = stall[1], pct = perIssue && unit !== '%' ? value * 100 : value
-    const index = stalls.findIndex(s => s.reason === reason)
-    const item = perIssue ? { reason, pct, perIssue: true } : { reason, pct }
-    if (index < 0) stalls.push(item)
-    else if (!perIssue || stalls[index].perIssue) stalls[index] = item
+    const states = metrics.stalls ??= []
+    const reason = stall[1], ratio = perIssue && unit !== '%'
+    // Retain both measurements until the launch's complete denominator is known.
+    const previous = states.find(s => s.reason === reason)
+    if (!previous) states.push(ratio ? { reason, warpsPerIssue: value } : { reason, pct: value })
+    else if (ratio) previous.warpsPerIssue = value
+    else previous.pct = value
   } else if (key) {
     if (unit && unit !== '%') return false
     metrics[key] = value
@@ -175,8 +201,9 @@ export function parseNcuCsv(csvText: string) {
     else header.forEach((metric, i) => add(metric, units[i] ?? '', row[i] ?? ''))
   }
   return Array.from(launches.values(), launch => {
-    launch.metrics.stalls?.sort((a, b) => b.pct - a.pct)
-    return { ...launch, bottleneck: classifyBottleneck(launch.metrics) }
+    const { metrics } = launch
+    if (metrics.stalls) metrics.stalls = rankStalls(metrics.stalls)
+    return { ...launch, bottleneck: classify(metrics, metrics.stalls?.[0]) }
   })
 }
 
@@ -187,20 +214,13 @@ export function parseNcuReport(raw: string) {
   return { kernels }
 }
 
-const stallReasons = ['long_scoreboard', 'short_scoreboard', 'tex_throttle', 'wait', 'barrier', 'math_pipe_throttle',
-  'lg_throttle', 'mio_throttle', 'not_selected', 'drain', 'imc_miss', 'no_instruction']
-const requestedMetrics = [
-  ...Array.from(names.keys()).filter(name => name.includes('__')),
-  ...stallReasons.map(reason => `smsp__average_warps_issue_stalled_${reason}_per_issue_active.ratio`),
-]
-
 export function profile(command: string[], set: string, kernel?: string, tools = detectGpuCounterTools()) {
   if (!tools.ncu || tools.status !== 'available') throw Error(tools.remediation)
   const temp = mkdtempSync(join(tmpdir(), 'gpu-counters-'))
   try {
     // Separate profiler output from arbitrary application stdout, including in JSON mode.
     const log = join(temp, 'metrics.csv')
-    const args = ['--csv', '--page', 'raw', '--print-units', 'base', '--log-file', log, '--set', set, '--metrics', requestedMetrics.join(',')]
+    const args = ['--csv', '--page', 'raw', '--print-units', 'base', '--log-file', log, '--set', set]
     if (kernel) args.push('--kernel-name', kernel)
     const result = spawnSync(tools.ncu, [...args, ...command], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['inherit', 'ignore', 'pipe'] })
     if (result.error) throw result.error
@@ -251,7 +271,7 @@ function main(args: string[]) {
   emit({ kernels }, kernels.map(({ kernel, metrics, bottleneck }) => {
     const { stalls, ...values } = metrics
     const summary = Object.entries(values).map(([k, v]) => k + '=' + v).join(' ')
-    return `${kernel} | ${bottleneck.limiter} | ${bottleneck.reason}\n  ${summary} ${stalls?.map(s => s.reason + '=' + s.pct + (s.perIssue ? '%/issue' : '%')).join(' ') ?? ''}`
+    return `${kernel} | ${bottleneck.limiter} | ${bottleneck.reason}\n  ${summary} ${stalls?.map(s => s.reason + '=' + formatStall(s)).join(' ') ?? ''}`
   }).join('\n'))
 }
 
