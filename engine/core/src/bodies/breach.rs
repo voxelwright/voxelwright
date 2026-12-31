@@ -97,8 +97,8 @@ thread_local! {
 
 /// What is in a car's way and can be broken.
 pub(super) struct Breach {
-    /// The car, by its place in the list while the step is worked out.
-    car: usize,
+    /// The car's id: by the time it is opened, the list may have moved on.
+    car: u32,
     /// Whether that is a boat.
     boat: bool,
     /// The cells, and whether each is light built.
@@ -118,7 +118,7 @@ pub(super) struct Breach {
 
 impl Breach {
     /// A tree's stem that a car has broken, met at `middle` (`trunk.rs`): it has paid for it.
-    pub(super) fn of_a_tree(car: usize, cells: Vec<([i32; 3], Kind)>, middle: V, face: Kind, vel: V) -> Breach {
+    pub(super) fn of_a_tree(car: u32, cells: Vec<([i32; 3], Kind)>, middle: V, face: Kind, vel: V) -> Breach {
         let cells = cells.into_iter().map(|(at, kind)| (at, kind, false)).collect();
         Breach { car, boat: false, cells, energy: 0.0, weight: 0.0, middle, face, vel, tree: true }
     }
@@ -216,7 +216,7 @@ impl Bodies {
         gone.sort_unstable();
         let mut touches = std::mem::take(&mut self.touches);
         touches.retain(|t| {
-            if t.b != NONE || !gaps.iter().any(|g| g.car == t.a) {
+            if t.b != NONE || !gaps.iter().any(|g| g.car == self.list[t.a].id) {
                 return true;
             }
             let p = sub(add(self.list[t.a].pos, t.ra), scale(t.n, (-t.depth).max(0.0)));
@@ -324,7 +324,7 @@ impl Bodies {
             face = next;
         }
         let face = self.ground.kind(face[0], face[1], face[2]);
-        let mut found = Breach { car, boat, cells: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3], tree: false };
+        let mut found = Breach { car: self.list[car].id, boat, cells: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3], tree: false };
         for across in u0..u1 {
             // What was cut in the row over this one: under the car's floor only the foot of that goes, and no kerb.
             let mut over: Vec<[i32; 2]> = Vec::new();
@@ -422,6 +422,7 @@ impl Bodies {
             runs.dedup_by(|b, a| a.y == b.y && a.z == b.z && a.x1 == b.x0 && { a.x1 = b.x1; true });
             self.change(runs);
             self.crushes += 1;
+            let _cause = anomalies::scope_cause(anomalies::CAUSE_POST_SOLVE_CRUSH, gap.car, u32::from(material(gap.face)));
             let (lo, hi) = bounds(gap.cells.iter().map(|c| c.0));
             let (before, speed) = (self.next, dot(gap.vel, gap.vel).sqrt().max(1.0));
             let at = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2);
@@ -453,7 +454,7 @@ impl Bodies {
             if gap.tree {
                 let foot = [at[0], hi[1], at[2]];
                 let (top, crown) = self.tree_over(foot).unwrap_or((foot[1] + 128, i32::MAX));
-                self.release_tree(foot, 2, top, crown, before, CRASH_LUMPS);
+                self.release_tree(foot, 2, top, crown, before, CRASH_LUMPS, material(gap.face));
                 continue;
             }
             // What the whole of it held up, and not only what was over the place the car met: the top of a wide pane hung there.

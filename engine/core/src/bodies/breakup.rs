@@ -114,6 +114,7 @@ impl Bodies {
         // A thing of the street that something heavy falls on goes down whole.
         self.fell_round(at, radius, self.ground.edits.len());
         let hit_mat = material(self.ground.kind(at[0], at[1], at[2]));
+        let _chip = (!fragments && radius <= 3).then(|| anomalies::scope_cause_within(anomalies::CAUSE_BLAST_CHIP, u32::from(hit_mat)));
         // Detect street/park trees (wood trunk at/adjacent to impact with a canopy up to 32 m
         // above — real SF palms at 488 Folsom reach 29 m with canopies starting >22 m up, #930) so a severed trunk
         // uses a canopy-sized upward support box and does not leave its crown hovering in mid-air.
@@ -128,7 +129,9 @@ impl Bodies {
         let before = self.next;
         if self.burst(at, radius, burst_budget) {
             if let Some((top, crown)) = tree {
-                self.release_tree(at, radius, top, crown, before, budget);
+                // Struck beside its stem, in the air, it is still the stem's wood that gave.
+                let gave = if hit_mat == 0 { WOOD } else { hit_mat };
+                self.release_tree(at, radius, top, crown, before, budget, gave);
                 return;
             }
             let size = if hit_mat == LEAVES {
@@ -166,8 +169,9 @@ impl Bodies {
     }
 
     /// Lets down a tree whose stem was cut at `at`, `radius` round it. `before` is the first body its pieces were given,
-    /// of `budget` in all.
-    pub(super) fn release_tree(&mut self, at: [i32; 3], radius: i32, tree_top: i32, crown_bot: i32, before: u32, budget: usize) {
+    /// of `budget` in all, and `gave` the material that was struck (gone by now), for `anomalies`.
+    pub(super) fn release_tree(&mut self, at: [i32; 3], radius: i32, tree_top: i32, crown_bot: i32, before: u32, budget: usize, gave: u8) {
+        let _cause = anomalies::scope_cause_within(anomalies::CAUSE_RELEASE_TREE, u32::from(gave));
         let size = [80, (tree_top - at[1] + 36).clamp(160, 360) as usize, 80];
         let remaining = budget.saturating_sub((self.next - before) as usize);
         let canopy_pass = self.tier == Tier::Phone && size[1] > 96;
@@ -304,6 +308,7 @@ impl Bodies {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("fuse");
         let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Break);
+        let _cause = anomalies::scope_cause(anomalies::CAUSE_BLAST, 0, 0);
         self.record(BURST, &[(at[0] as f32).to_bits(), (at[1] as f32).to_bits(), (at[2] as f32).to_bits(), radius as u32]);
         self.burst(at, radius, usize::MAX);
         self.ignite(at, radius + radius / 2, true);

@@ -25,6 +25,7 @@ import { PASSING, SKIN_CLIP_TAG, read as readTold } from '../page/told.ts'
 import { createWheels, readWheels, WHEELS_WORDS } from '../page/living/tyres.ts'
 import { DISPLAY_CUT } from '../page/wasm.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
+import { ANOMALY_CAUSES, ANOMALY_EVENTS, ANOMALY_RECORD_FIELDS, ANOMALY_RECORD_WORDS, readAnomalies } from '../page/anomalies.ts'
 import { fineCoreStatus, useFineCore } from '../page/fine-core.ts'
 import { generateCoreAbiDts, scanRustExports } from '../core/gen-abi.ts'
 
@@ -90,6 +91,7 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
     'fine_faces', 'fine_faces_smooth', 'fine_coarser',
     'living_spawn', 'living_drive', 'living_puncture_tire', 'living_puncture_tire_at', 'nav_find_path', 'acoustics_probe_room',
     'bodies_step_stats', 'bodies_sector_builds',
+    'bodies_anomalies_enable', 'bodies_anomalies_count', 'bodies_anomalies_dropped', 'bodies_anomalies_ptr', 'bodies_anomalies_clear',
     'fittings', 'fittings_drawn', 'fittings_told', 'fittings_text', 'fittings_text_len',
     'bay_trees', 'bay_trees_told', 'bay_tree_well', 'tree_trunks_drawn',
   ]) {
@@ -476,6 +478,39 @@ for (const [field, lane] of Object.entries(UPPER_WINDOW_LANES)) eq('UpperWindowI
   eq('StepStats bytes', layout.size, STEP_STATS_FIELDS.length * 4)
   eq('StepStats fields', Object.keys(layout.offsets).map(camel).join(), STEP_STATS_FIELDS.join())
   Object.entries(layout.offsets).forEach(([name, at]) => eq('StepStats.' + name, at, STEP_STATS_FIELDS.indexOf(camel(name)) * 4))
+}
+// ── The ring of causes: `AnomalyRecord` and its numbers against the names the page reads them by (#2883) ──
+{
+  const camel = (name) => name.replace(/_(\w)/g, (_, c) => c.toUpperCase())
+  const layout = S('AnomalyRecord')
+  eq('AnomalyRecord bytes', layout.size, ANOMALY_RECORD_WORDS * 4)
+  eq('AnomalyRecord fields', Object.keys(layout.offsets).map(camel).join(), ANOMALY_RECORD_FIELDS.join())
+  Object.entries(layout.offsets).forEach(([name, at]) => eq('AnomalyRecord.' + name, at, ANOMALY_RECORD_FIELDS.indexOf(camel(name)) * 4))
+  const lanes = new WebAssembly.Memory({ initial: 1 })
+  new Uint32Array(lanes.buffer, 8, 12).set([...Array(12).keys()])
+  eq('readAnomalies lanes', JSON.stringify(readAnomalies(lanes, 8, 2)), JSON.stringify([0, 6].map(at => Object.fromEntries(ANOMALY_RECORD_FIELDS.map((name, k) => [name, at + k])))))
+  const rust = await readFile(here + 'core/src/bodies/anomalies.rs', 'utf8')
+  const constants = (prefix) => [...rust.matchAll(new RegExp(`^pub const ${prefix}_(\\w+): u32 = (\\d+);`, 'gm'))].map(m => `${m[1]}=${m[2]}`).join()
+  const named = (table) => Object.entries(table).map(([name, n]) => `${name}=${n}`).join()
+  eq('EVENT_* constants', constants('EVENT'), named(ANOMALY_EVENTS))
+  eq('CAUSE_* constants', constants('CAUSE'), named(ANOMALY_CAUSES))
+
+  // And through the real exports: off it tells nothing, on it tells a blast, and it empties.
+  const read = () => readAnomalies(core.memory, core.bodies_anomalies_ptr(), core.bodies_anomalies_count())
+  const blast = () => core.bodies_blast(700, 2400, 4070, 12, -1, 0)
+  blast()
+  eq('the ring is off until asked for', core.bodies_anomalies_count(), 0)
+  eq('an empty ring has no address', core.bodies_anomalies_ptr(), 0)
+  core.world_forget()
+  core.bodies_anomalies_enable(1)
+  blast()
+  const told = read()
+  eq('a blast on an idle queue tells that it reopened', told.some(r => r.eventKind === ANOMALY_EVENTS.SUPPORT_REOPENED && r.causeTag === ANOMALY_CAUSES.BLAST && r.boxCells > 0), true)
+  eq('nothing was dropped', core.bodies_anomalies_dropped(), 0)
+  core.bodies_anomalies_clear()
+  eq('cleared', read().length, 0)
+  core.bodies_anomalies_enable(0)
+  core.world_forget()
 }
 
 if (failures) { console.error(`ffi-abi: ${failures} of ${checked} checks failed`); process.exit(1) }

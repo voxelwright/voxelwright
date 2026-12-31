@@ -39,6 +39,7 @@ pub use living::LIVING_SPEC_FLOATS;
 pub(crate) use living::{SCRAPE_WORDS, WHEELS_WORDS};
 mod pilot;
 mod sleep;
+pub mod anomalies;
 pub(crate) mod stats;
 pub use stats::StepStats;
 #[cfg(test)]

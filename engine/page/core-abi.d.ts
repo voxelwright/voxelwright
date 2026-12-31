@@ -80,6 +80,11 @@ export interface CoreBrowserExports {
   bodies_flush(): number
   bodies_step_stats(): number
   bodies_sector_builds(): number
+  bodies_anomalies_enable(on: number): void
+  bodies_anomalies_count(): number
+  bodies_anomalies_dropped(): number
+  bodies_anomalies_ptr(): number
+  bodies_anomalies_clear(): void
   bodies_words(): number
   bodies_count(): number
   bodies_asleep_unsupported(): number

@@ -110,7 +110,18 @@ impl Bodies {
             }
             self.far.push(next);
         }
+        if anomalies::enabled() {
+            anomalies::record(anomalies::EVENT_FAR_ENQUEUED, 0, 0, super::stats::count(WIDE.iter().product()));
+        }
         self.prune_ground_mutations();
+    }
+
+    /// Every tower box is queued here.
+    pub(super) fn queue_tall_far(&mut self, job: TallFar) {
+        if anomalies::enabled() {
+            anomalies::record(anomalies::EVENT_FAR_ENQUEUED, 0, 0, super::stats::count(TALL_WIDE.iter().product()));
+        }
+        self.tall_far.push(job);
     }
 
     fn defer_display(&mut self, job: Far) {
@@ -381,7 +392,10 @@ impl Bodies {
             // Recovery replays committed edits and must never release twice.
             if !self.far[k].display_only && self.far[k].from_y == low[1]
                 && let Some((at, radius)) = self.tower_cut(&blocks)
-                && self.ask_tall_far(at, radius)
+                && {
+                    let _cause = anomalies::scope_cause(anomalies::CAUSE_FAR_RELEASE, 0, 0);
+                    self.ask_tall_far(at, radius)
+                }
             {
                 self.finish_far(k);
                 self.prune_ground_mutations();
@@ -609,6 +623,7 @@ impl Bodies {
 
     /// What a wide box was found to let go leaves the world and is bodies, all in this call, as the world now stands.
     fn let_go_far(&mut self, k: usize) -> usize {
+        let _cause = anomalies::scope_cause(anomalies::CAUSE_FAR_RELEASE, 0, 0);
         let display_only = self.far[k].display_only;
         let solved = self.far[k].solved.take().unwrap();
         // Something filled or grew back next to what it found loose since, or the edits since are no longer all
@@ -664,6 +679,7 @@ impl Bodies {
     /// `after` is how many of the solver's own edits the blast's maker had heard of; `spark` is whether it sets things
     /// alight. Returns how many bodies were made.
     pub fn blast(&mut self, at: [i32; 3], radius: i32, after: Option<usize>, spark: bool) -> usize {
+        let _cause = anomalies::scope_cause(anomalies::CAUSE_BLAST, 0, 0);
         self.fell_round(at, radius, self.ground.edit_insert_at(after));
         let far = radius * 3 + 2;
         let edit = Edit::Ball { centre: at, radius, kind: 0 };
@@ -897,7 +913,7 @@ impl Bodies {
                         self.tall_far.remove(0);
                     }
                 }
-                self.tall_far.push(TallFar { low, wait: 0.25, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave: None });
+                self.queue_tall_far(TallFar { low, wait: 0.25, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave: None });
             }
         }
         true
@@ -912,6 +928,7 @@ impl Bodies {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("tall far");
         let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Tall);
+        let _cause = anomalies::scope_cause(anomalies::CAUSE_TALL_FAR, 0, 0);
         if self.tier == Tier::Phone && (!self.support_jobs.is_empty() || !self.far.is_empty()) {
             return 0;
         }
@@ -1050,7 +1067,7 @@ impl Bodies {
         if loose_count == 0 {
             let next = recheck_low.unwrap_or(low);
             if recheck && !self.tall_far.iter().any(|f| f.low == next) {
-                self.tall_far.push(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade, cleave });
+                self.queue_tall_far(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade, cleave });
             }
             return 0;
         }
@@ -1458,11 +1475,11 @@ impl Bodies {
                         self.tall_far.remove(0);
                     }
                 }
-                self.tall_far.push(TallFar { low: next_low, wait: 0.05, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: true, cleave });
+                self.queue_tall_far(TallFar { low: next_low, wait: 0.05, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: true, cleave });
             }
         } else if recheck && !self.tall_far.iter().any(|f| f.low == low) {
             let next = recheck_low.unwrap_or(low);
-            self.tall_far.push(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave });
+            self.queue_tall_far(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave });
         }
         made
     }

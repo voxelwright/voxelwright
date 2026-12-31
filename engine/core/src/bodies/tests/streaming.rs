@@ -2804,7 +2804,14 @@ fn rocket_grid_removes_the_roof_only_after_the_tower_is_severed() {
         }
     }
     assert_eq!(slice(&mut b, 100), 0, "fixture must sever the whole floor");
+    // The ring of causes says that it was the wide box that handed the tower on (#2883).
+    let on = super::anomalies::On::new();
     assert!(drain(&mut b), "a cut through the side anchors must reach the tower solver");
+    let handed_on = crate::bodies::anomalies::snapshot().0.into_iter()
+        .find(|r| r.box_cells == stats::count(TALL_WIDE.iter().product()))
+        .expect("a tower's box was queued");
+    assert_eq!(handed_on.cause_tag, crate::bodies::anomalies::CAUSE_FAR_RELEASE);
+    drop(on);
     assert_eq!(slice(&mut b, 617), 0, "roof still hanging above a complete cut");
     assert!(slice(&mut b, 48) > 0, "the stump still stands");
     assert_eq!(b.ground.kind_no_alloc(563, 219, 323), kind(BRICK, OWN), "the neighbor still stands");
