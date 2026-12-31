@@ -12,8 +12,10 @@ import {
   clusterActiveReports,
   evaluateCanMerge,
   filterClustersForStatus,
+  formatExecError,
   formatHardenedClusterBrief,
   formatPromotedClusterIssue,
+  isTransientD1Error,
   loadState,
   MAX_TRACE_UNZIP_BYTES,
   parseReportRow,
@@ -29,6 +31,139 @@ import {
 
 const SHA_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const SHA_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+
+function d1Failure(stderr, extra = {}) {
+  const body = JSON.stringify({ sql: 'SELECT r.id, ' + 'r.message, '.repeat(45) + 'r.build FROM feedback_reports r LIMIT 500' })
+  return Object.assign(new Error(`Command failed: npx cf -q d1 query db --body ${body}`), { status: 1, stderr, ...extra })
+}
+
+test('formatExecError prefers stderr and transport details over the SQL command echo', () => {
+  const upstream = 'HTTP 502 Bad Gateway: Cloudflare D1 upstream error'
+  assert.equal(formatExecError(d1Failure(Buffer.from(upstream + '\n'))), 'exit 1: ' + upstream)
+  assert.equal(formatExecError(d1Failure(' \nHTTP 503\n  unavailable ')), 'exit 1: HTTP 503 unavailable')
+  assert.equal(formatExecError(d1Failure('', { code: 'ETIMEDOUT', status: null, signal: 'SIGTERM' })), 'ETIMEDOUT')
+  assert.equal(formatExecError({ signal: 'SIGTERM', stderr: 'killed' }), 'signal SIGTERM: killed')
+  assert.doesNotMatch(formatExecError(d1Failure('')), /--body|SELECT|r\.message/)
+  const echoed = d1Failure('')
+  echoed.message += '\nHTTP 403 Forbidden'
+  assert.equal(formatExecError(echoed), 'exit 1: HTTP 403 Forbidden')
+  const stdout = Buffer.from('cf warning\n{"success":false,"errors":[{"message":"HTTP 429 Too Many Requests"}]}')
+  assert.match(formatExecError(d1Failure('', { stdout })), /HTTP 429 Too Many Requests/)
+  assert.doesNotMatch(formatExecError(d1Failure('', { stdout: d1Rows([{ message: 'private' }]) })), /private/)
+  assert.equal(formatExecError(new Error('plain error'), 6), 'plain…')
+  assert.equal(formatExecError('oops'), 'oops')
+  assert.doesNotThrow(() => formatExecError(Object.create(null)))
+})
+
+test('formatExecError redacts credentials before truncating diagnostics', () => {
+  for (const secret of ['Bearer fake.secret', 'Authorization: Basic fake.secret', 'api_token=fake.secret',
+    'api-token=fake.secret', '"apiToken":"fake.secret"', 'CLOUDFLARE_API_TOKEN=fake.secret']) {
+    const message = formatExecError(d1Failure('HTTP 403 ' + secret))
+    assert.match(message, /^exit 1: HTTP 403/)
+    assert.doesNotMatch(message, /fake|secret/)
+  }
+})
+
+test('formatExecError redacts credentials in JSON, flags, headers, environment and query strings', () => {
+  for (const field of [
+    '"token":"abcdef"', '{\\"api_token\\":\\"abcdef\\"}', 'token=abcdef', 'CF_TOKEN=abcdef',
+    '?token=abcdef&limit=5', 'X-Auth-Key: abcdef', '--api-token abcdef', 'refresh_token=abcdef',
+    'client_secret=abcdef', 'password=abcdef', 'password="two words abcdef"',
+  ]) {
+    const text = formatExecError(d1Failure(field))
+    assert.doesNotMatch(text, /abcdef/)
+    assert.match(text, /\[redacted\]/)
+  }
+})
+
+test('formatExecError preserves the diagnostic after an Authorization header', () => {
+  const text = formatExecError(d1Failure('Authorization: Bearer abcdef; HTTP 502 upstream failed'))
+  assert.doesNotMatch(text, /abcdef/)
+  assert.match(text, /; HTTP 502 upstream failed$/)
+  assert.match(formatExecError('Authorization: Basic abcdef HTTP 503'), /\[redacted\] HTTP 503$/)
+})
+
+function boxedFailure(statusLine) {
+  return d1Failure(Buffer.from('┌ APIError\n│ [10502] stub message\n│ ' + statusLine + ' · HTTP /accounts/example/query\n└'))
+}
+
+test('isTransientD1Error reads the boxed cf status line, ignoring row numbers and permanent errors', () => {
+  for (const line of ['429 Too Many Requests', '500 Internal Server Error', '502 Bad Gateway', '503 Service Unavailable', '504 Gateway Timeout']) {
+    assert.equal(isTransientD1Error(boxedFailure(line)), true, line)
+  }
+  for (const line of ['400 Bad Request', '401 Unauthorized', '403 Forbidden', 'invalid result at row 500']) {
+    assert.equal(isTransientD1Error(boxedFailure(line)), false, line)
+  }
+})
+
+test('colored cf errors are classified and displayed without terminal escapes', () => {
+  const err = boxedFailure('\x1b[31m502\x1b[0m Bad Gateway')
+  assert.equal(isTransientD1Error(err), true)
+  assert.match(formatExecError(err), /│ 502 Bad Gateway/)
+})
+
+test('D1 overload diagnostics are transient', () => {
+  assert.equal(isTransientD1Error(d1Failure('D1 DB is overloaded. Please try again later.')), true)
+})
+
+test('isTransientD1Error recognizes transport and upstream errors, excluding permanent failures and SQL echoes', () => {
+  for (const code of ['ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED']) {
+    assert.equal(isTransientD1Error({ code }), true, code)
+  }
+  for (const text of ['HTTP 502', 'Error: 502 Bad Gateway', '503 Service Unavailable', 'HTTP 429', 'HTTP 500', 'HTTP 504', 'socket hang up',
+    'fetch failed', 'temporarily unavailable', 'rate limited', 'timed out']) {
+    assert.equal(isTransientD1Error(d1Failure(Buffer.from(text))), true, text)
+  }
+  assert.equal(isTransientD1Error({ killed: true, signal: 'SIGTERM' }), true)
+  assert.equal(isTransientD1Error(d1Failure('', { stdout: '{"status":503,"error":"unavailable"}' })), true)
+  assert.equal(isTransientD1Error({ signal: 'SIGTERM' }), false)
+  assert.equal(isTransientD1Error({ code: 'ENOENT', message: 'fetch failed' }), false)
+  assert.equal(isTransientD1Error(new SyntaxError('Unexpected token at position 502')), false)
+  for (const text of ['', '401 Unauthorized', 'HTTP 403 fetch failed', 'invalid API token', 'SQLITE_ERROR: syntax error',
+    'SQLITE_CONSTRAINT: HTTP 500', 'invalid JSON', 'invalid result at row 500']) {
+    assert.equal(isTransientD1Error(d1Failure(text)), false, text)
+  }
+})
+
+function ingestDev(t, exec) {
+  const stateDir = mkdtempSync(join(tmpdir(), 'vw-triage-d1-'))
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }))
+  return runIngest({ targets: ['dev'], stateDir, exec, retryDelayMs: 0, reconcile: false })
+}
+
+test('ingest retries a transient report query once and continues to stale hotspots', (t) => {
+  const queries = []
+  const result = ingestDev(t, (_, args) => {
+    queries.push(args[args.indexOf('--body') + 1])
+    if (queries.length === 1) throw boxedFailure('502 Bad Gateway')
+    return d1Rows([])
+  })
+  assert.equal(result.targetErrors, undefined)
+  assert.equal(queries.length, 3)
+  assert.match(queries[0], /FROM feedback_reports/)
+  assert.equal(queries[1], queries[0])
+  assert.match(queries[2], /FROM feedback_hotspots/)
+})
+
+test('ingest stops after two stale hotspot attempts and reports the last failure', (t) => {
+  let attempts = 0
+  const result = ingestDev(t, (_, args) => {
+    if (args.at(-1).includes('FROM feedback_reports')) return d1Rows([])
+    throw d1Failure(++attempts === 1 ? 'HTTP 503' : 'HTTP 504')
+  })
+  assert.equal(attempts, 2)
+  assert.equal(result.targetErrors.dev, 'exit 1: HTTP 504')
+})
+
+test('ingest surfaces a permanent auth failure without retrying or printing the query', (t) => {
+  let attempts = 0
+  const result = ingestDev(t, () => {
+    attempts++
+    throw d1Failure('HTTP 401 Unauthorized')
+  })
+  assert.equal(attempts, 1)
+  assert.equal(result.targetErrors.dev, 'exit 1: HTTP 401 Unauthorized')
+})
 
 function makeRow(overrides = {}, target = 'prod') {
   return parseReportRow({
@@ -288,7 +423,7 @@ test('N3, N5, N8, N11: fetch-before-reconcile preserves post-merge recurrences, 
         }
         if (sql.includes('FROM feedback_blobs')) {
           shotAttempts++
-          if (shotAttempts === 1) throw new Error('transient 502')
+          if (shotAttempts === 1) throw d1Failure('HTTP 502 Bad Gateway')
           return JSON.stringify([{ success: true, results: [{ kind: 'shot', content_type: 'image/jpeg', content_encoding: null, hex: shotHex }] }])
         }
         if (sql.includes('UPDATE feedback_hotspots')) {
@@ -308,7 +443,7 @@ test('N3, N5, N8, N11: fetch-before-reconcile preserves post-merge recurrences, 
     const cid = run1.actionableClusters[0].clusterId
     assert.equal(run1.actionableClusters[0].pipelineSystems[0], 'other')
     assert.equal(shotAttempts, 1)
-    assert.equal(run1.actionableClusters[0].reports[0].blobs.blobErrors.length, 1)
+    assert.deepEqual(run1.actionableClusters[0].reports[0].blobs.blobErrors, ['shot-fetch: exit 1: HTTP 502 Bad Gateway'])
 
     // Link a PR to the cluster, then move to Phase 2 (PR merged at 03:00, recurrence arrived at 04:00)
     const st = loadState(stateDir)
@@ -1517,6 +1652,25 @@ test('CLI promote --labels needs-owner keeps the cluster out of later ingests un
   } finally {
     box.remove()
   }
+})
+
+test('ingest never retries a hotspot update, even on a transient error', (t) => {
+  const box = triageSandbox(['2100_2600'])
+  t.after(box.remove)
+  const state = loadState(box.stateDir)
+  Object.assign(state.clusters[box.ids[0]], { status: 'issue_opened', githubIssue: 77 })
+  saveState(state, box.stateDir)
+  let writes = 0
+  const exec = (cmd, args) => {
+    if (cmd === 'gh') return '{"state":"CLOSED","closedAt":"2026-12-30T12:00:00.000Z"}'
+    if (args.at(-1).includes('UPDATE feedback_hotspots')) {
+      writes++
+      throw d1Failure('HTTP 502 Bad Gateway')
+    }
+    return d1Rows([])
+  }
+  runIngest({ targets: ['prod'], stateDir: box.stateDir, exec, retryDelayMs: 0 })
+  assert.equal(writes, 1)
 })
 
 test('a needs_owner cluster follows its issue and never its pull request (#3004)', () => {

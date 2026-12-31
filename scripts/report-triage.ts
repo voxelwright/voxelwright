@@ -36,7 +36,7 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs, type ParseArgsOptionsConfig } from 'node:util'
+import { parseArgs, stripVTControlCharacters, type ParseArgsOptionsConfig } from 'node:util'
 import { gunzipSync } from 'node:zlib'
 import { DEV_FEEDBACK_DB, PROD_FEEDBACK_DB } from '../services/deploy/feedback-db.ts'
 import { fetchBlobRows, fileNameFor } from '../services/deploy/feedback-blob.ts'
@@ -150,6 +150,7 @@ interface LockRecord { pid: number; startTicks: string | null; token: string; cr
 type SentTrace = SentReport & { events?: unknown; edits?: unknown; startedAt?: unknown; capturedAt?: unknown }
 /** How commands are run: `execFileSync`, or a test's own. */
 interface RunOptions { exec?: RunCommand }
+interface ReadOptions extends RunOptions { retryDelayMs?: number }
 type StaleHotspot = Hotspot & { target: Target }
 interface HotspotChange {
   city_id: string; grid_cell: string; status: string; github_issue_number?: number | null; resolved_release?: string | null
@@ -165,9 +166,9 @@ export interface PrVerification { state?: string; isDraft?: boolean; baseRefName
 export interface MergeEvidence { headSha?: string; reviewedSha?: string; reviewerVerdict?: string; prInfo?: PrVerification | null }
 export interface MergeVerdict { allowed: boolean; reasons: string[] }
 
-export interface IngestOptions {
+export interface IngestOptions extends ReadOptions {
   targets?: Target[]; sinceDate?: string; /** `sinceDate` was asked for, so read from there even when the cursor is later. */ explicitSince?: boolean
-  staleBefore?: string; downloadBlobs?: boolean; reconcile?: boolean; stateDir?: string; exec?: RunCommand
+  staleBefore?: string; downloadBlobs?: boolean; reconcile?: boolean; stateDir?: string
 }
 interface TargetCounts { fetchedRows: number; newOpenReports: number; totalActiveReports: number; staleOpenHotspots: number; error?: string }
 
@@ -1823,6 +1824,70 @@ function rebuildTraceSummaryIfStale(tracePath: string, summaryPath: string): str
   return existsSync(summaryPath) ? summaryPath : null
 }
 
+function execText(value: unknown): string {
+  return stripVTControlCharacters(Buffer.isBuffer(value) ? value.toString('utf8') : safeStr(value)).trim()
+    .replace(/^Command failed:.*$/gim, '').trim()
+}
+
+// stdout may contain report rows or blob data. Only take diagnostics from an error response.
+function stdoutError(value: unknown): string {
+  const text = execText(value)
+  const start = text.search(/^(?:\[\s*)?\{/m)
+  if (start < 0) return ''
+  try {
+    const parsed: unknown = JSON.parse(text.slice(start))
+    const response: unknown = Array.isArray(parsed) ? parsed[0] : parsed
+    if (!isRecord(response) || response.success === true) return ''
+    const error: unknown = Array.isArray(response.errors) ? response.errors[0] : response.error
+    const status = typeof response.status === 'number' && response.status >= 400 ? 'HTTP ' + response.status : ''
+    if (!error && !status && response.success !== false) return ''
+    const message = execText(isRecord(error) ? error.message : error) || execText(response.message)
+    return [status, message].filter(Boolean).join(': ')
+  } catch {
+    return ''
+  }
+}
+
+function execFailure(err: unknown) {
+  const e = isRecord(err) ? err : {}
+  const detail = execText(e.stderr) || stdoutError(e.stdout) || execText(e.message)
+    || (typeof err !== 'object' ? execText(String(err)) : '')
+  const code = execText(e.code)
+  const signal = execText(e.signal)
+  const status = typeof e.status === 'number' ? e.status : null
+  return { detail, code, signal, status, killed: e.killed === true }
+}
+
+/** Keep the failure, without the command line, credentials or a partial SQL payload. */
+export function formatExecError(err: unknown, maxLen = 240): string {
+  const { detail, code, signal, status } = execFailure(err)
+  const prefix = code || (signal ? `signal ${signal}` : status !== null ? `exit ${status}` : '')
+  const text = [prefix, detail].filter(Boolean).join(': ') || 'Command failed'
+  const clean = text
+    .replace(/(authorization\\?["']?\s*[:=]\s*)(?:(?:bearer|basic|token)\s+[^\s,;}]+|[^\r\n,;}]+)/gi, '$1[redacted]')
+    .replace(/(\bbearer\s+)[^\s"',;&}]+/gi, '$1[redacted]')
+    // Match token suffixes (including CF_TOKEN) and quoted values in nested JSON.
+    .replace(/((?:token|api[_-]?key|x-auth-key|client[_-]?secret|password)\\?["']?\s*[:=]\s*|--(?:api-)?token\s+)(?:\\?"[^"\r\n]*"|\\?'[^'\r\n]*'|[^\s,;&}]+)/gi, '$1[redacted]')
+    .replace(/\s+/g, ' ').trim()
+  if (maxLen <= 0) return ''
+  return clean.length > maxLen ? clean.slice(0, maxLen - 1).trimEnd() + '…' : clean
+}
+
+export function isTransientD1Error(err: unknown): boolean {
+  if (err instanceof SyntaxError) return false
+  const { detail, code, signal, status, killed } = execFailure(err)
+  const text = [code, detail].filter(Boolean).join(' ')
+  if (status === 400 || status === 401 || status === 403) return false
+  if (/\b(?:400|401|403|ENOENT|unauthorized|forbidden|authentication|auth failed|invalid (?:api )?token|token expired)\b/i.test(text)) return false
+  if (/\b(?:SQLITE_\w+|syntax error|constraint|invalid JSON|incomplete cf d1 query JSON)\b/i.test(text)) return false
+  if (killed && signal === 'SIGTERM') return true
+  if (/\b(?:ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|socket hang up|fetch failed|timed out)\b/i.test(text)) return true
+  if (/\b(?:temporarily unavailable|rate limit(?:ed|ing)?|D1 DB is overloaded)\b/i.test(text)) return true
+  // cf prefixes status lines with a box border. A number mid-sentence could just be a row index.
+  return (status !== null && [429, 500, 502, 503, 504].includes(status))
+    || /(?:^[^\w\r\n]*|\bHTTP(?:\/[\d.]+)?\s+|\bstatus(?: code)?["']?[:=]?\s*|\berror:\s*)(?:429|500|502|503|504)\b/im.test(detail)
+}
+
 /** Downloads D1 blobs one kind at a time with bounded gzip expansion, per-report error isolation, and bounded retries (N8). */
 export function syncReportBlobs(target: Target, dbId: string, report: TriageReport, stateDir: string, { exec = execFileSync, prevAttempts = 0 }: RunOptions & { prevAttempts?: number } = {}): ReportBlobs {
   const dir = join(stateDir, 'blobs', target, report.id)
@@ -1886,7 +1951,7 @@ export function syncReportBlobs(target: Target, dbId: string, report: TriageRepo
               writeFileSync(plainPath, plainBytes)
               result.tracePath = plainPath
             } catch (err) {
-              result.blobErrors.push(`trace-gunzip: ${String((err as Error)?.message || err).slice(0, 120)}`)
+              result.blobErrors.push(`trace-gunzip: ${formatExecError(err, 180)}`)
               continue
             }
           } else {
@@ -1905,10 +1970,22 @@ export function syncReportBlobs(target: Target, dbId: string, report: TriageRepo
         }
       }
     } catch (err) {
-      result.blobErrors.push(`${kind}-fetch: ${String((err as Error)?.message || err).slice(0, 120)}`)
+      result.blobErrors.push(`${kind}-fetch: ${formatExecError(err, 180)}`)
     }
   }
   return result
+}
+
+// Retry the same SELECT once, before advancing its cursor. Writes call runCfD1Query directly.
+function runReadOnlyD1WithRetry<Row>(dbId: string, sql: string, params: unknown[], { exec, retryDelayMs = 500 }: ReadOptions): Row[] {
+  const read = () => runCfD1Query<Row>(dbId, sql, params, { exec })
+  try {
+    return read()
+  } catch (err) {
+    if (!isTransientD1Error(err)) throw err
+    if (retryDelayMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, retryDelayMs)
+    return read()
+  }
 }
 
 /**
@@ -1916,7 +1993,7 @@ export function syncReportBlobs(target: Target, dbId: string, report: TriageRepo
  * (`cursor - 15 min`, or explicit `sinceIso` if earlier) so late commits and async Jev classification updates
  * are never missed or frozen (N5).
  */
-function queryPagedReportsForTarget(target: Target, dbId: string, sinceIso: string, cursor: ReportCursor | null, { explicitSince = false, pageSize = INGEST_PAGE_SIZE, exec = execFileSync }: RunOptions & { explicitSince?: boolean; pageSize?: number } = {}) {
+function queryPagedReportsForTarget(target: Target, dbId: string, sinceIso: string, cursor: ReportCursor | null, { explicitSince = false, pageSize = INGEST_PAGE_SIZE, ...options }: ReadOptions & { explicitSince?: boolean; pageSize?: number } = {}) {
   const collected: TriageReport[] = []
   let startIso = sinceIso
   if (cursor?.created_at) {
@@ -1955,7 +2032,7 @@ function queryPagedReportsForTarget(target: Target, dbId: string, sinceIso: stri
          LIMIT ?`
 
     const params = firstPage ? [curTs, pageSize] : [curTs, curTs, curId, pageSize]
-    const rows = runCfD1Query<ReportRow>(dbId, sql, params, { exec })
+    const rows = runReadOnlyD1WithRetry<ReportRow>(dbId, sql, params, options)
     firstPage = false
     if (!rows.length) break
     for (const row of rows) {
@@ -1978,8 +2055,8 @@ function queryPagedReportsForTarget(target: Target, dbId: string, sinceIso: stri
   return { reports: collected, nextCursor }
 }
 
-function queryStaleOpenHotspots(target: Target, dbId: string, staleBeforeIso: string, { limit = 200, exec = execFileSync }: RunOptions & { limit?: number } = {}): StaleHotspot[] {
-  const rows = runCfD1Query<Hotspot>(
+function queryStaleOpenHotspots(target: Target, dbId: string, staleBeforeIso: string, { limit = 200, ...options }: ReadOptions & { limit?: number } = {}): StaleHotspot[] {
+  const rows = runReadOnlyD1WithRetry<Hotspot>(
     dbId,
     `SELECT city_id, grid_cell, report_count, max_severity, top_bucket AS bucket,
             top_pipeline_system AS pipeline_system, top_canonical_issue AS canonical_issue,
@@ -1989,7 +2066,7 @@ function queryStaleOpenHotspots(target: Target, dbId: string, staleBeforeIso: st
      ORDER BY max_severity_rank DESC, report_count DESC, last_report_at DESC
      LIMIT ?`,
     [staleBeforeIso, limit],
-    { exec },
+    options,
   )
   return rows.map((r) => ({ ...r, target }))
 }
@@ -2722,6 +2799,7 @@ export function runIngest({
   reconcile = true,
   stateDir = DEFAULT_STATE_DIR,
   exec = execFileSync,
+  retryDelayMs,
 }: IngestOptions = {}) {
   return withStateLock(stateDir, () => {
     const sinceIso = normalizeIsoDate(sinceDate, DEFAULT_ACTIVE_SINCE)
@@ -2744,7 +2822,7 @@ export function runIngest({
           db.id,
           sinceIso,
           state.cursors[target],
-          { explicitSince, exec },
+          { explicitSince, exec, retryDelayMs },
         )
         if (nextCursor) state.cursors[target] = nextCursor
 
@@ -2791,7 +2869,7 @@ export function runIngest({
           }
         }
 
-        const stale = queryStaleOpenHotspots(target, db.id, staleIso, { exec })
+        const stale = queryStaleOpenHotspots(target, db.id, staleIso, { exec, retryDelayMs })
         perTargetCounts[target] = {
           fetchedRows: fetched.length,
           newOpenReports: newOpenCount,
@@ -2801,7 +2879,7 @@ export function runIngest({
         staleBacklog.push(...stale)
       } catch (err) {
         // Isolate per-target D1 failures so one failing DB never blocks the other target.
-        targetErrors[target] = String((err as Error)?.message || err).slice(0, 200)
+        targetErrors[target] = formatExecError(err, 280)
         perTargetCounts[target] = {
           fetchedRows: 0,
           newOpenReports: 0,
