@@ -10,11 +10,11 @@ import { course, FLOOR, START } from './course.mjs'
 
 const holds = { normal: 0, tap: 0.1, short: 0.4, full: 0.8, cancel: 0.8 }
 type Shot = keyof typeof holds
-type Rate = 30 | 60 | 120
+type Rate = 30 | 60 | 120 | 144 | 165 | 240
 const ROOF = 23 // 2.3 m above the pad, less headroom than even a tap needs
 const steel = MATERIALS.indexOf('steel')
 
-export function jumpCourse(shot: Shot, fps: Rate, ceiling = false) {
+export function jumpCourse(shot: Shot, fps: Rate, ceiling = false, offsetFrames = 0) {
   const scene = course({ fps })
   const { me, core } = scene
   const heard: FootSound[] = scene.heard
@@ -24,17 +24,18 @@ export function jumpCourse(shot: Shot, fps: Rate, ceiling = false) {
   const advance = (jump: boolean) => {
     if (jump) presses++
     scene.step(jump ? ['KeyW', 'Space'] : ['KeyW'])
+    return core.bodies_last_steps()
   }
-  const holdSteps = Math.round(holds[shot] * fps)
-  for (let i = fps; i > 0; i--) {
-    if (shot === 'cancel' && i === fps / 5) action.cancel()
+  const holdSteps = Math.ceil(holds[shot] * fps)
+  for (let i = fps + offsetFrames; i > 0; i--) {
+    if (shot === 'cancel' && i === Math.round(fps / 5)) action.cancel()
     if (shot === 'normal') advance(false)
     else action.step(i <= holdSteps, 1 / fps, advance)
     assert.ok(!me.aloft, 'left the ground before release')
   }
   assert.equal(presses, 0)
   const start = me.feet!.at
-  let apex = 0, apexMs = 0, maxTop = 0, launch = 0
+  let apex = 0, apexMs = 0, maxTop = 0, launch = 0, releaseSteps = 0
   let contact: { ms: number; speed: number; y: number; material: string } | null = null
   let landing: { ms: number; speed: number; forward: number } | null = null
   let beforeEnd = 0
@@ -52,7 +53,10 @@ export function jumpCourse(shot: Shot, fps: Rate, ceiling = false) {
     // controller sample, independently of the shoe/landing animation.
     maxTop = Math.max(maxTop, runner.pos[1] + BODY[1] / 2 - FLOOR)
     const rise = me.feet!.at[1] - start[1]
-    if (step === 1) launch = rise * fps // mean vertical speed over the release step
+    if (step === 1) {
+      releaseSteps = core.bodies_last_steps()
+      launch = rise * fps // mean vertical speed over the release frame
+    }
     if (rise > apex) { apex = rise; apexMs = ms }
     const hit = told.struck.find(h => h.a === me.id && h.b === 0 && h.way[1] < -0.9 && h.took[0] > 0)
     if (hit && !contact) {
@@ -64,10 +68,10 @@ export function jumpCourse(shot: Shot, fps: Rate, ceiling = false) {
     if (event) {
       landing = { ms, speed: event.speed, forward: start[2] - event.at[2] }
     }
-    if (step === fps * 3.5) beforeEnd = me.feet!.at[2]
+    if (step === Math.round(fps * 3.5)) beforeEnd = me.feet!.at[2]
   }
   return {
-    fps, shot, ceiling, presses, launch, apex, apexMs, maxTop, contact, landing,
+    fps, shot, ceiling, presses, releaseSteps, launch, apex, apexMs, maxTop, contact, landing,
     landings: heard.filter(e => e.kind === 'land').length,
     grounded: !me.aloft && !me.climbing && !me.isDown,
     endY: me.feet!.at[1] - FLOOR, recoveredDistance: beforeEnd - me.feet!.at[2],
