@@ -1,6 +1,9 @@
 // Local fog arrival (#3053). Inspect what the real sky and cloud passes receive, without drawing.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, WHOLE_MOON } from '../page/march/config.ts'
+import { colours, lampsLit, lightsNow, updateFogLight } from '../page/march/globals.ts'
+import { MarchState } from '../page/march/state.ts'
 import type { Marcher } from '../page/march.ts'
 import { setSkyWeather, skyFrame, type SkyInput } from '../page/sky-frame.ts'
 import type { SkyLut } from '../page/sky-lut.ts'
@@ -8,7 +11,8 @@ import type { VolumetricClouds } from '../page/volumetric-clouds.ts'
 import { skies } from '../page/weather.ts'
 
 const origin = 516_000
-const frame = skyFrame({ rawSun: [-0.75425, 0.63442, -0.16918], low: 0 })
+const frameSun = [-0.75425, 0.63442, -0.16918] as const
+const frame = skyFrame({ rawSun: frameSun, low: 0 })
 const encoder = {} as GPUCommandEncoder
 function sample(fog: number, front = 1e9, marine = 0, cloud = 0, rain = 0, eye = origin, sky = frame) {
   const march = { fog, front, cloud, rain, air: { clouds: 1, haze: 1 } }
@@ -29,8 +33,74 @@ function sample(fog: number, front = 1e9, marine = 0, cloud = 0, rain = 0, eye =
   const { exposure, aerialStrength } = sky.sky(encoder, lut, march, input)
   sky.clouds(encoder, pass, march, input, false)
   assert.ok(Number.isFinite(haze) && clouds.length > 0)
-  return { clouds, sun, haze, exposure, aerialStrength, overcast: input.overcast }
+  return { clouds, sun, haze, exposure, aerialStrength, fogLvl: input.fogLvl, overcast: input.overcast }
 }
+
+// Read the same sun and weather words as the shaders, and the lamp value the street reads before upload.
+function lightState(day = 1, rain = 0, cloud = 0) {
+  const st = Object.assign(new MarchState(), {
+    f: new Float32Array(GLOBALS_BYTES / 4), world: { options: { surveyedWalls: true } },
+    sunMaps: { s: frameSun }, moon: WHOLE_MOON, air: {}, day, rain, cloud, direct: 1, low: 0, roofed: 0, fog: 0, front: 1e9,
+  })
+  colours(st)
+  return (fog: number, front: number, eye: number) => {
+    st.fog = fog
+    st.front = front
+    updateFogLight(st, eye)
+    const lamps = lightsNow(st)
+    assert.equal(st.f[GLOBALS_LIGHT_SUN_F32 + 30], Math.fround(lamps))
+    assert.deepEqual([st.fog, st.front], [fog, front])
+    return [st.f[GLOBALS_LIGHT_SUN_F32], st.f[GLOBALS_LIGHT_SUN_F32 + 3], lamps]
+  }
+}
+
+const noonLight = (local: number) => [Math.fround(0.92 * (1 - 0.16 * local)), Math.fround(1 - 0.12 * local), lampsLit(1, 0, local, 0)]
+for (const hz of [30, 60, 120]) {
+  test(`sun and lamps follow sky arrival and withdrawal at ${hz} Hz`, () => {
+    const march = { rain: 0, cloud: 0, fog: 0, front: 1e9 } as Marcher
+    const sky = skies(march, () => null, () => {}, () => origin)
+    const read = lightState()
+    sky.set('fog')
+    for (let i = 0; i <= 18 * hz + 1; i++) {
+      if (i === 12 * hz + 1) sky.set('clear')
+      sky.step(1 / hz)
+      const { fog, front } = march
+      const local = sample(fog, front).fogLvl
+      assert.deepEqual(read(fog, front, origin), noonLight(local), `frame ${i}, front ${(front - origin) / 10} m`)
+    }
+    assert.deepEqual([march.fog, march.front], [0, 1e9])
+  })
+  test(`a moving eye crosses a stationary bank in both directions at ${hz} Hz`, () => {
+    const read = lightState()
+    for (let i = 0; i <= 4 * hz; i++) {
+      const eye = origin + 10_000 * (Math.abs(i / hz - 2) - 1)
+      const local = sample(1, origin, 0, 0, 0, eye).fogLvl
+      assert.deepEqual(read(1, origin, eye), noonLight(local), `frame ${i}`)
+    }
+  })
+}
+test('dry noon keeps the clear, crossing and settled lighting values', () => {
+  const read = lightState()
+  const clear = [Math.fround(0.92), 1, 0], settled = [Math.fround(0.7728), Math.fround(0.88), 0.45]
+  for (const m of [-5983, -900]) assert.deepEqual(read(1, origin + m * 10, origin), clear)
+  assert.deepEqual(read(1, origin, origin), [Math.fround(0.8464), Math.fround(0.94), 0])
+  assert.deepEqual(read(0.8, origin, origin), noonLight(0.4))
+  assert.deepEqual(read(1, origin + 9000, origin), settled)
+  assert.deepEqual(read(1, 1e9, origin), settled)
+  assert.equal(read(0.7, 1e9, origin)[2], 0)
+})
+test('rain, cloud, dusk and night keep their own lamp levels across the front', () => {
+  for (const [day, rain, cloud] of [[1, 1, 0], [1, 0, 1], [0.75, 0, 0], [0, 0, 0]]) {
+    const read = lightState(day, rain, cloud)
+    const clear = read(0, 1e9, origin)
+    for (const m of [-900, -450, 0, 450, 900]) {
+      const local = sample(1, origin + m * 10).fogLvl
+      const actual = read(1, origin + m * 10, origin)
+      assert.equal(actual[2], lampsLit(day, rain, local, cloud))
+      if (rain || cloud || m <= -900) assert.deepEqual(actual.slice(0, 2), clear.slice(0, 2))
+    }
+  }
+})
 
 const gap = (a: number[], b: number[]) => Math.max(...a.map((v, i) => Math.abs(v - b[i])))
 test('a trace of fog cannot switch the clouds in one frame', () => {

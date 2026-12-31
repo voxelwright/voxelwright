@@ -887,26 +887,37 @@ export function createModelsRender(
     return hourNow < 6.5 || hourNow > 19.2
   }
 
+  // Pin one level for the whole street frame, even when simulation time is slowed or stopped.
+  // Standalone model draws use their supplied time. Flash and hazard timing stays on the simulation clock.
+  const AUTO_LAMP_FADE_MS = 300
+  let lampAtMs: number | undefined
+  let autoHead = 0
+  const autoHeadAt = (nowMs: number) => {
+    if (nowMs === lampAtMs) return autoHead
+    const step = lampAtMs === undefined || nowMs < lampAtMs ? 1 : (nowMs - lampAtMs) / AUTO_LAMP_FADE_MS
+    autoHead = isDarkNow() ? Math.min(1, autoHead + step) : Math.max(0, autoHead - step)
+    lampAtMs = nowMs
+    return autoHead
+  }
+  let frameHead: number | undefined
+  const stepAutoLamps = (nowMs: number) => { frameHead = autoHeadAt(nowMs) }
+  const resetAutoLamps = () => { lampAtMs = frameHead = undefined }
+
   const carLampState = (c: Car, nowSec: number): { head: number; brake: number; hazard: number } => {
     const depot = vehicleDepotOf(c.lifecycle)
     if (c.kind === 'parked' && !depot && !isDriven(c.lifecycle) && c.racer === undefined) return { head: 0, brake: 0, hazard: 0 }
-    const darkNow = isDarkNow()
+    const level = frameHead ?? autoHeadAt(nowSec * 1000)
     const beamFlashing = !!c.beamFlash && nowSec < c.beamFlash
     if (c.model.kind === 'robotaxi') {
       const rtStuck = vehicleRtStuckOf(c.lifecycle)
       const stuck = !!rtStuck
       const hazard = stuck && (((nowSec - rtStuck.at) * 2.2) % 1) < 0.65 ? 1.0 : 0.0
       const brake = stuck ? 1.0 : depot?.phase === 'charging' ? 0.25 : c.v < 12 ? 0.85 : 0.0
-      const head = darkNow ? 1.0 : 0.0
-      return { head, brake, hazard }
+      return { head: level, brake, hazard }
     }
-    if (beamFlashing || (c.kind === 'traffic' && (darkNow || c.v < 8))) {
-      return { head: beamFlashing ? 1.8 : darkNow ? 1.0 : 0, brake: c.kind === 'traffic' && c.v < 8 ? 0.65 : 0, hazard: 0 }
-    }
-    if ((c.kind === 'tram' || c.kind === 'cable') && darkNow) {
-      return { head: 1.0, brake: 0, hazard: 0 }
-    }
-    return { head: 0, brake: 0, hazard: 0 }
+    const automatic = c.kind === 'traffic' || c.kind === 'tram' || c.kind === 'cable'
+    const head = beamFlashing ? 1.8 : automatic ? level : 0
+    return { head, brake: c.kind === 'traffic' && c.v < 8 ? 0.65 : 0, hazard: 0 }
   }
 
   const hide = (c: Car) => {
@@ -1238,6 +1249,8 @@ export function createModelsRender(
     settle,
     show,
     hide,
+    stepAutoLamps,
+    resetAutoLamps,
     carLampState,
     hasGroundOk,
     meshFrame,

@@ -13,6 +13,7 @@ const SWING = 0.16 // seconds of contact opportunity after release
 const RUN = 55 // cells/s into the surface, between jog (37) and sprint (70)
 const HEIGHT = 11, REACH = 8 // cells above the feet and forward from the body centre
 const CHIP = 1, BREACH = 5 // nominal radii in cells. Rust owns material response.
+const fullCharge = (held: number) => held + 1e-9 >= CHARGE
 
 export type StrikeResult =
   | { outcome: 'miss' | 'cancelled' }
@@ -28,7 +29,7 @@ export function poweredStrike(world: World) {
   let down = false
   let held: number | null = null
   let swing: { elapsed: number; from: Vec3 } | null = null
-  return function step(dt: number, pressed: boolean, runner: Striker | null, cancel = false): StrikeResult | null {
+  function step(dt: number, pressed: boolean, runner: Striker | null, cancel = false): StrikeResult | null {
     const wasDown = down
     down = pressed
     if (cancel || !runner || !(dt > 0 && dt <= 0.1)) {
@@ -74,7 +75,7 @@ export function poweredStrike(world: World) {
       swing = { elapsed, from: [x, y, z] }
       return null
     }
-    const charged = held + 1e-9 >= CHARGE
+    const charged = fullCharge(held)
     held = null
     swing = null
     if (!hit) return { outcome: 'miss' }
@@ -85,4 +86,9 @@ export function poweredStrike(world: World) {
     world.bodies_blast(...cell, radius, -1, 0)
     return { outcome: 'hit', mode, cell, distance: hit.dist, radius }
   }
+  // Only while winding up. The readout and contact use the same threshold,
+  // including the rounding tolerance for accumulated solver steps.
+  return Object.assign(step, {
+    charge: () => held === null || swing ? null : fullCharge(held) ? 1 : held / CHARGE,
+  })
 }
