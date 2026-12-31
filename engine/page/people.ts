@@ -261,6 +261,20 @@ export interface PersonCarEntryAnim {
   readonly seatBlend?: number
 }
 
+// A runner can lose motor contact for a few ticks descending steps. Check
+// for ground within 20 cm under the body or a trailing foot (60 cm back,
+// up to two steps higher). An echoed reference is no evidence of ground.
+// Only the displayed shoes and root decide where a decal actually fits.
+function nearRunningGround(p: Person): boolean {
+  if (!p.running || !p.footGround) return false
+  const [x, y, z] = p.at
+  const gap = y - p.footGround(x, z, y)
+  if (!(gap > 0 && gap <= 4)) return false
+  if (gap <= 2) return true
+  const behind = y - p.footGround(x - 6 * Math.sin(p.yaw), z + 6 * Math.cos(p.yaw), y)
+  return behind > 0 && behind <= 2 && gap - behind <= 2
+}
+
 /** World cells. Only full ambient strength denotes a supporting tread. */
 export interface ShoeContact { x: number; y: number; z: number; radius: number; ambient: number }
 export interface ShoeContacts {
@@ -2597,11 +2611,11 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           !p.climbing && !p.vaulting && !p.gettingUp && !p.canopy && p.jet === undefined ? contacts : null
         if (shoes) {
           shoes.known = Boolean(p.aloft)
-          shoes.sun = !p.aloft && reach > 0 && march.day > 0 && march.direct > 0
+          shoes.sun = reach > 0 && march.day > 0 && march.direct > 0
           shoes.offMap = false
           shoes.y = NaN
           shoes.left.radius = shoes.right.radius = 0
-          if (!p.aloft) p.shoeContacts = shoes
+          if (!p.aloft || nearRunningGround(p)) p.shoeContacts = shoes
         }
         const placed = chars ? chars.claim(p, off) : 'figure'
         if (shoes) p.shoeContacts = undefined

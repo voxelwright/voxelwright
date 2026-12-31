@@ -13,6 +13,7 @@ import { limbRigFor } from '../characters/character-ik.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
 import { sampleShoeContacts } from '../characters/shoe-contacts.ts'
 import { file, player, roster } from './motion/cast.mjs'
+import { course } from './motion/course.mjs'
 import { street } from './motion/street.mjs'
 import { shoeVertices, skinnedMiddle } from './motion/skin.mjs'
 
@@ -256,6 +257,62 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
     if (misplaced) failures.push(light + ' strip adds ambient shade or leaves the displayed root')
     if (blank || maxChange > 0.55 || faintest < 0.2 || faintest > 0.6) failures.push(light + ' ambient fade')
     if (attachedInAir) failures.push(light + ' false contact')
+  }
+
+  // Unlike street(), this course puts the motor on the steps themselves.
+  // Read the actual treads from the core and keep the raw suspension flag.
+  march.day = march.direct = 1
+  for (const [grade, expectedAloft, minShaded, seed] of [[-0.15, 22, 20, 13], [-0.25, 77, 45, 14], [0, 39, 0, 15]]) {
+    const blocks: number[][] = []
+    for (let d = -20; d < 300; d++) {
+      const h = Math.min(grade ? -1 : 0, Math.floor(grade * d))
+      blocks.push([-20, h - 6, d - 1, 20, h, d])
+    }
+    const { step, core, put } = course({ fps, own: true, floor: -21, takes: false })
+    put(blocks)
+    const ground = (x: number, z: number) => core.world_under(Math.floor(x), 540, Math.floor(z), 150)
+    for (let i = 0; i < 2 * fps; i++) step()
+    let frames = 0, aloft = 0, top = 0, shaded = 0, strips = 0, high = 0
+    // step() already advanced one tick on the first draw. Jump on the flat.
+    for (let i = 1; i < 3.5 * fps; i++) {
+      const p = step(!grade && i === fps ? ['ShiftLeft', 'Space'] : ['ShiftLeft'], [0, -0.9]).p as Person | null
+      assert.ok(p)
+      // Each run gets its own animation instance, independent of the braking test.
+      const frame = draw({ ...p, seed, footGround: ground, weaponAnim: last.weaponAnim }, i / fps)
+      if (i < fps / 2) continue
+      frames++
+      top = Math.max(top, p.pace ?? 0)
+      if (!p.aloft) continue
+      aloft++
+      const { m, anchor, patches } = frame
+      const x = anchor[0] + m[12], y = anchor[1] + m[13], z = anchor[2] + m[14]
+      if (!grade) {
+        if (y - ground(x, z) > 6) high++
+        assert.equal(patches.length, 0, 'running jump clears both rounds and strip')
+        continue
+      }
+      const feet = measure(frame, ground)
+      const rounds = patches.filter(q => q.ambient > 0)
+      if (rounds.length) shaded++
+      assert.ok(rounds.length <= 2 && rounds.length <= feet.filter(f => f.gap < 2).length)
+      assert.ok(rounds.filter(q => q.ambient === 1).length <= feet.filter(f => f.covered).length)
+      for (const q of rounds) {
+        assert.ok(q.ambient <= 1 && q.reach === 0 && Math.abs(q.y - ground(q.x, q.z)) < 0.1)
+        for (const edge of [q.z - q.radius, q.z + q.radius]) {
+          assert.equal(ground(q.x, edge), ground(q.x, q.z), 'round stays on one tread')
+        }
+      }
+      const tails = patches.filter(q => q.reach > 0)
+      strips += tails.length
+      assert.equal(tails.length, Number(Math.abs(y - ground(x, z)) <= 1), 'project only near the root')
+      for (const q of tails) assert.ok(!q.ambient && Math.hypot(q.x - x, q.z - z) < 0.001 && Math.abs(q.y - ground(x, z)) < 0.1)
+    }
+    console.log('motor', { grade, frames, aloft, shaded, strips, high })
+    assert.equal(frames, 180)
+    assert.equal(aloft, expectedAloft)
+    assert.equal(Math.round(top), 70)
+    if (!grade) assert.ok(high > 0, 'jump above 60 cm')
+    if (shaded < minShaded) failures.push('lost shoe shade on stairs ' + grade)
   }
 
   // A real laid floor above the map. The sampler echoes its reference here
