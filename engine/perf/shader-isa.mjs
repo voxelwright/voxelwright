@@ -137,7 +137,13 @@ function usageError(message) {
 }
 
 const IDENT_RE = /^\w+$/
+const FORBIDDEN_OVERRIDE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const MATRIX_VARIANT_KEYS = new Set(['name', 'constants', 'overrides', 'replace', 'wgsl'])
+const U32_MAX = 4294967295
+const I32_MIN = -2147483648
+const I32_MAX = 2147483647
+const F32_MAX = 3.4028234663852886e38
+const F16_MAX = 65504
 
 /** Parses a CLI override/const value into a finite number or boolean. */
 export function parseOverrideValue(raw, name, flag = '--override') {
@@ -167,7 +173,9 @@ export function parseOverrideAssignment(arg, flag = '--override') {
   const eq = arg.indexOf('=')
   if (eq < 1) throw usageError(`Invalid ${flag} '${arg}' (expected NAME=VALUE)`)
   const name = arg.slice(0, eq)
-  if (!IDENT_RE.test(name)) throw usageError(`Invalid ${flag} name '${name}' (expected identifier)`)
+  if (!IDENT_RE.test(name) || FORBIDDEN_OVERRIDE_KEYS.has(name)) {
+    throw usageError(`Invalid ${flag} name '${name}' (expected identifier)`)
+  }
   const value = parseOverrideValue(arg.slice(eq + 1), name, flag)
   return [name, value]
 }
@@ -211,7 +219,7 @@ function validateOverrideMap(map, fieldName, variantName) {
   }
   const normalized = {}
   for (const [k, v] of Object.entries(map)) {
-    if (!IDENT_RE.test(k)) {
+    if (!IDENT_RE.test(k) || FORBIDDEN_OVERRIDE_KEYS.has(k)) {
       throw usageError(`Matrix variant '${variantName}': invalid override name '${k}' in '${fieldName}'`)
     }
     if (typeof v !== 'boolean' && (typeof v !== 'number' || !Number.isFinite(v))) {
@@ -378,14 +386,26 @@ export function materializeOverrides(wgsl, overrides = {}, { allowUnknown = fals
         } else if (t === 'u32') {
           const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
           if (!Number.isFinite(num)) throw usageError(`Invalid u32 value for WGSL override '${name}': ${JSON.stringify(val)}`)
-          val = `${Math.trunc(num)}u`
+          const truncated = Math.trunc(num)
+          if (num < 0 || truncated < 0 || truncated > U32_MAX) {
+            throw usageError(`Out-of-range u32 value for WGSL override '${name}': ${JSON.stringify(val)} (expected 0..${U32_MAX})`)
+          }
+          val = `${truncated === 0 ? 0 : truncated}u`
         } else if (t === 'i32') {
           const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
           if (!Number.isFinite(num)) throw usageError(`Invalid i32 value for WGSL override '${name}': ${JSON.stringify(val)}`)
-          val = `${Math.trunc(num)}i`
+          const truncated = Math.trunc(num)
+          if (truncated < I32_MIN || truncated > I32_MAX) {
+            throw usageError(`Out-of-range i32 value for WGSL override '${name}': ${JSON.stringify(val)} (expected ${I32_MIN}..${I32_MAX})`)
+          }
+          val = `${truncated === 0 ? 0 : truncated}i`
         } else if (t === 'f32' || t === 'f16') {
           const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
           if (!Number.isFinite(num)) throw usageError(`Invalid ${t} value for WGSL override '${name}': ${JSON.stringify(val)}`)
+          const maxAbs = t === 'f16' ? F16_MAX : F32_MAX
+          if (Math.abs(num) > maxAbs) {
+            throw usageError(`Out-of-range ${t} value for WGSL override '${name}': ${JSON.stringify(val)} (expected |v| <= ${maxAbs})`)
+          }
           const s = String(num)
           val = (s.includes('.') || s.includes('e') || s.includes('E')) ? s : `${s}.0`
           if (t === 'f16') val += 'h'
@@ -846,7 +866,10 @@ export function wrapVxShaderWgsl(ir, libraryWgsl, stage = 'fragment') {
 async function compileVxShaderSource(vxPath, rawStage) {
   const absPath = resolve(vxPath)
   if (!existsSync(absPath)) {
-    throw new Error(`Cannot find .vxshader file: ${absPath}`)
+    throw usageError(`Cannot find .vxshader file: ${absPath}`)
+  }
+  if (statSync(absPath).isDirectory()) {
+    throw usageError(`Expected a .vxshader file, got a directory: ${absPath}`)
   }
   const stage = rawStage === 'compute' ? 'compute' : 'fragment'
   const src = readFileSync(absPath, 'utf8')
@@ -1007,7 +1030,7 @@ async function buildStubMarchState({ useF16 = true, liveSun = false } = {}) {
 export async function extractEnginePassShaders(passName, opts = {}) {
   if (passName === 'marchVis') {
     if (opts.pipeline) {
-      throw new Error(
+      throw usageError(
         `--pipeline '${opts.pipeline}' is not supported for pass 'marchVis'. ` +
         `Use --entry <name> instead (${MARCH_VIS_ENTRIES.join(', ')}).`,
       )
@@ -1015,7 +1038,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     let selectedSpecs
     if (opts.entryPoint) {
       if (!MARCH_VIS_ENTRIES.includes(opts.entryPoint)) {
-        throw new Error(`Unknown marchVis entry '${opts.entryPoint}'. Valid entries: ${MARCH_VIS_ENTRIES.join(', ')}.`)
+        throw usageError(`Unknown marchVis entry '${opts.entryPoint}'. Valid entries: ${MARCH_VIS_ENTRIES.join(', ')}.`)
       }
       selectedSpecs = [MARCH_VIS_SPECS.find((s) => s.entryPoint === opts.entryPoint)]
     } else {
@@ -1061,7 +1084,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
   if (passName === 'marchShade') {
     const entry = opts.entryPoint || 'fs'
     if (!MARCH_SHADE_ENTRIES.includes(entry)) {
-      throw new Error(`Unknown marchShade entry '${entry}'. Valid entries: ${MARCH_SHADE_ENTRIES.join(', ')}.`)
+      throw usageError(`Unknown marchShade entry '${entry}'. Valid entries: ${MARCH_SHADE_ENTRIES.join(', ')}.`)
     }
     const variantSel = opts.pipeline || 'all'
     const variants = variantSel === 'all'
@@ -1070,7 +1093,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
         ? [variantSel]
         : null
     if (!variants) {
-      throw new Error(
+      throw usageError(
         `Unknown marchShade variant --pipeline '${variantSel}'. ` +
         `Valid variants: ${MARCH_SHADE_VARIANTS.join(', ')}, all.`,
       )
@@ -1135,7 +1158,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     const { createTaa } = await import('../page/taa.ts')
     await createTaa(device, [1920, 1080], {})
     if (opts.entryPoint) {
-      throw new Error(
+      throw usageError(
         `--entry '${opts.entryPoint}' is not supported for pass 'taa'. ` +
         `Use --pipeline <name> instead (${pipelines.map((p) => p.label).join(', ')}).`,
       )
@@ -1144,7 +1167,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     if (opts.pipeline && opts.pipeline !== 'all') {
       list = list.filter((p) => p.label === opts.pipeline)
       if (!list.length) {
-        throw new Error(`Unknown taa pipeline '${opts.pipeline}'. Available: ${pipelines.map((p) => p.label).join(', ')}.`)
+        throw usageError(`Unknown taa pipeline '${opts.pipeline}'. Available: ${pipelines.map((p) => p.label).join(', ')}.`)
       }
     }
     return list.map((p) => ({ ...p, overrides: { ...p.overrides, ...(opts.overrides ?? {}) } }))
@@ -1155,7 +1178,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     const { puffs } = await import('../page/puffs.ts')
     await puffs(device, 'rgba16float')
     if (opts.entryPoint) {
-      throw new Error(
+      throw usageError(
         `--entry '${opts.entryPoint}' is not supported for pass 'puffs'. ` +
         `Use --pipeline <name> instead (${pipelines.map((p) => p.label).join(', ')}).`,
       )
@@ -1166,7 +1189,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     } else if (opts.pipeline) {
       list = list.filter((p) => p.label === opts.pipeline)
       if (!list.length) {
-        throw new Error(`Unknown puffs pipeline '${opts.pipeline}'. Available: ${pipelines.map((p) => p.label).join(', ')}.`)
+        throw usageError(`Unknown puffs pipeline '${opts.pipeline}'. Available: ${pipelines.map((p) => p.label).join(', ')}.`)
       }
     } else {
       // Default to the two canonical smoke shaders matching engine/test/shader-isa.mjs.
@@ -1175,7 +1198,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     return list.map((p) => ({ ...p, overrides: { ...p.overrides, ...(opts.overrides ?? {}) } }))
   }
 
-  throw new Error(`Unknown engine pass '${passName}'. Expected one of: ${ENGINE_PASSES.join(', ')}, all.`)
+  throw usageError(`Unknown engine pass '${passName}'. Expected one of: ${ENGINE_PASSES.join(', ')}, all.`)
 }
 
 /**
@@ -1184,7 +1207,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
 export async function inspectEnginePass(passName, opts = {}) {
   if (passName === 'all') {
     if (opts.pipeline || opts.entryPoint) {
-      throw new Error(
+      throw usageError(
         `--pipeline and --entry cannot be combined with --pass all; target a single pass (${ENGINE_PASSES.join(', ')}).`,
       )
     }
@@ -1195,35 +1218,41 @@ export async function inspectEnginePass(passName, opts = {}) {
       const specs = await extractEnginePassShaders(name, { ...opts, overrides: {} })
       extracted[name] = specs
       for (const spec of specs) {
-        for (const k of listDeclaredOverrides(spec.wgsl)) unionDeclared.add(k)
+        const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
+        for (const k of listDeclaredOverrides(replaced)) unionDeclared.add(k)
       }
     }
     const unknown = Object.keys(userOverrides).filter((k) => !unionDeclared.has(k))
     if (unknown.length) {
-      throw new Error(
+      throw usageError(
         `Undeclared WGSL override(s) for --pass all: ${unknown.join(', ')}. ` +
         `Declared across engine passes: ${[...unionDeclared].sort().join(', ')}`,
       )
     }
 
-    const passes = {}
-    if (opts.replace?.length) {
-      for (const name of ENGINE_PASSES) {
-        for (const spec of extracted[name]) applyWgslReplacements(spec.wgsl, opts.replace)
-      }
+    // Preflight overrides & replacements across ALL passes before inspecting the first one.
+    const preparedPasses = {}
+    for (const name of ENGINE_PASSES) {
+      preparedPasses[name] = extracted[name].map((spec) => {
+        const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
+        const declared = listDeclaredOverrides(replaced)
+        const matchingUser = Object.fromEntries(
+          Object.entries(userOverrides).filter(([k]) => declared.has(k)),
+        )
+        const merged = { ...spec.overrides, ...matchingUser }
+        if (opts.materializeOverrides !== false) {
+          materializeOverrides(replaced, merged, { allowUnknown: !!opts.allowUnknownOverrides })
+        }
+        return { ...spec, overrides: merged }
+      })
     }
+
+    const passes = {}
     let totalMs = 0
     let device = 'unknown'
     let driver = 'unknown'
     for (const name of ENGINE_PASSES) {
-      const passSpecs = extracted[name].map((spec) => {
-        const declared = listDeclaredOverrides(spec.wgsl)
-        const matchingUser = Object.fromEntries(
-          Object.entries(userOverrides).filter(([k]) => declared.has(k)),
-        )
-        return { ...spec, overrides: { ...spec.overrides, ...matchingUser } }
-      })
-      const r = await inspectExtractedPassSpecs(name, passSpecs, opts)
+      const r = await inspectExtractedPassSpecs(name, preparedPasses[name], opts)
       passes[name] = r
       totalMs += r.timingMs?.totalMs ?? 0
       if (r.device && r.device !== 'unknown') { device = r.device; driver = r.driver }
@@ -1242,8 +1271,12 @@ export async function inspectEnginePass(passName, opts = {}) {
 }
 
 async function inspectExtractedPassSpecs(passName, specs, opts) {
-  if (opts.replace?.length) {
-    for (const spec of specs) applyWgslReplacements(spec.wgsl, opts.replace)
+  // Preflight replacements and overrides across ALL matched pipelines before compiling the first one.
+  for (const spec of specs) {
+    const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
+    if (opts.materializeOverrides !== false) {
+      materializeOverrides(replaced, spec.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+    }
   }
   const runInspect = opts.inspectWgsl ?? inspectWgsl
   const results = []
@@ -1545,6 +1578,9 @@ function fmtKB(bytes) {
 
 function fmtSignedKB(deltaBytes) {
   if (deltaBytes === null || deltaBytes === undefined) return 'n/a'
+  if (deltaBytes !== 0 && Math.abs(deltaBytes) < 102) {
+    return `${deltaBytes > 0 ? '+' : ''}${deltaBytes} B`
+  }
   const kb = (deltaBytes / 1024).toFixed(1)
   return deltaBytes > 0 ? `+${kb} KB` : `${kb} KB`
 }
@@ -1710,21 +1746,118 @@ export function parseCli(argv) {
   return opts
 }
 
+/** Validates an `--out` file path upfront (rejects existing directories or non-directory parent paths). */
+export function validateOutPath(outPath) {
+  if (typeof outPath !== 'string' || !outPath.trim()) {
+    throw usageError('Missing file path for --out')
+  }
+  const abs = resolve(outPath)
+  if (existsSync(abs) && statSync(abs).isDirectory()) {
+    throw usageError(`--out path is an existing directory: ${abs}`)
+  }
+  let cur = dirname(abs)
+  while (true) {
+    if (existsSync(cur)) {
+      if (!statSync(cur).isDirectory()) {
+        throw usageError(`--out parent path is not a directory: ${cur}`)
+      }
+      break
+    }
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+}
+
+function writeOutPayload(out, payload) {
+  validateOutPath(out)
+  mkdirSync(dirname(out), { recursive: true })
+  writeFileSync(out, payload)
+}
+
 /** Saves the JSON payload when `--out` is given, and returns what stdout gets: that JSON, or the summary. */
 export function emitResult(result, text, { json = false, out } = {}) {
   const payload = JSON.stringify(result, null, 2) + '\n'
-  if (out) {
-    mkdirSync(dirname(out), { recursive: true })
-    writeFileSync(out, payload)
-  }
+  if (out) writeOutPayload(out, payload)
   return json ? payload : text + '\n'
 }
 
-async function inspectAnyPath(filePath, opts) {
-  const ext = extname(filePath).toLowerCase()
-  if (ext === '.spv') return inspectSpirv(filePath, { ...opts, validateSpirv: true })
-  if (ext === '.vxshader') return inspectVxShader(filePath, opts)
-  return inspectWgsl(filePath, { ...opts, isFile: true })
+/**
+ * Compares two shader files (`--diff <before> <after>`).
+ * Rejects `--replace`/`--const`/`--override` when either operand is `.spv`, and preflights
+ * both WGSL/vxshader operands before invoking `naga` or Vulkan on either.
+ */
+export async function inspectDiff(beforePath, afterPath, opts = {}) {
+  const hasOverrides = Object.keys(opts.overrides ?? {}).length > 0
+  const hasReplace = (opts.replace?.length ?? 0) > 0
+  const isBeforeSpv = extname(beforePath).toLowerCase() === '.spv'
+  const isAfterSpv = extname(afterPath).toLowerCase() === '.spv'
+  if (isBeforeSpv || isAfterSpv) {
+    if (hasReplace) {
+      throw usageError('--replace cannot be combined with .spv inputs in --diff')
+    }
+    if (hasOverrides) {
+      throw usageError('--override/--const cannot be combined with .spv inputs in --diff')
+    }
+  }
+
+  const prepared = []
+  for (const filePath of [beforePath, afterPath]) {
+    const ext = extname(filePath).toLowerCase()
+    if (ext === '.spv') {
+      const abs = resolve(filePath)
+      if (!existsSync(abs)) throw usageError(`Cannot find SPIR-V file: ${abs}`)
+      if (statSync(abs).isDirectory()) throw usageError(`Expected a SPIR-V file, got a directory: ${abs}`)
+      prepared.push({ kind: 'spv', filePath })
+    } else if (ext === '.vxshader') {
+      const compiled = await compileVxShaderSource(filePath, opts.stage)
+      const replaced = hasReplace ? applyWgslReplacements(compiled.wrappedWgsl, opts.replace) : compiled.wrappedWgsl
+      const wgsl = opts.materializeOverrides === false
+        ? replaced
+        : materializeOverrides(replaced, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+      prepared.push({ kind: 'vxshader', compiled, wgsl })
+    } else {
+      const abs = resolve(filePath)
+      if (!existsSync(abs)) throw usageError(`Cannot find WGSL file: ${abs}`)
+      if (statSync(abs).isDirectory()) throw usageError(`Expected a WGSL file, got a directory: ${abs}`)
+      const rawWgsl = readFileSync(abs, 'utf8')
+      const replaced = hasReplace ? applyWgslReplacements(rawWgsl, opts.replace) : rawWgsl
+      const wgsl = opts.materializeOverrides === false
+        ? replaced
+        : materializeOverrides(replaced, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+      prepared.push({ kind: 'wgsl', abs, wgsl })
+    }
+  }
+
+  const runInspect = opts.inspectWgsl ?? inspectWgsl
+  const runSpirv = opts.inspectSpirv ?? inspectSpirv
+  const reports = []
+  for (const item of prepared) {
+    if (item.kind === 'spv') {
+      reports.push(await runSpirv(item.filePath, { ...opts, validateSpirv: true }))
+    } else if (item.kind === 'vxshader') {
+      const r = await runInspect(item.wgsl, {
+        ...opts,
+        isFile: false,
+        materializeOverrides: false,
+        replace: undefined,
+        stage: item.compiled.stage,
+        entryPoint: item.compiled.entryPoint,
+        sourceLabel: item.compiled.absPath,
+      })
+      reports.push({ ...r, vxShader: item.compiled.vxShader })
+    } else {
+      reports.push(await runInspect(item.wgsl, {
+        ...opts,
+        isFile: false,
+        materializeOverrides: false,
+        replace: undefined,
+        sourceLabel: item.abs,
+      }))
+    }
+  }
+
+  return diffIsa(reports[0], reports[1])
 }
 
 async function main() {
@@ -1758,8 +1891,14 @@ async function main() {
     process.exit(opts.help ? 0 : 2)
   }
 
+  if (opts.out) validateOutPath(opts.out)
+
+  const hasOverrides = Object.keys(opts.overrides).length > 0
   if (opts.replace.length && (opts.listDevices || opts.spv)) {
     throw usageError('--replace cannot be combined with --spv or --list-devices')
+  }
+  if (hasOverrides && (opts.listDevices || opts.spv)) {
+    throw usageError('--override/--const cannot be combined with --spv or --list-devices')
   }
 
   let out
@@ -1783,9 +1922,7 @@ async function main() {
     out = listDevices()
     text = out.devices.map((d) => `[${d.index}] ${d.name} (${d.driverName} ${d.driverInfo}) execProps=${d.pipelineExecutableProperties}`).join('\n')
   } else if (opts.diff) {
-    const before = await inspectAnyPath(opts.diff[0], opts)
-    const after = await inspectAnyPath(opts.diff[1], opts)
-    out = diffIsa(before, after)
+    out = await inspectDiff(opts.diff[0], opts.diff[1], opts)
     text = formatDiff(out)
   } else if (opts.wgsl) {
     out = inspectWgsl(opts.wgsl, { ...opts, isFile: true })
@@ -1801,7 +1938,9 @@ async function main() {
     text = formatReport(out)
   }
 
-  process.stdout.write(emitResult(out, text, opts))
+  const payload = JSON.stringify(out, null, 2) + '\n'
+  process.stdout.write(opts.json ? payload : text + '\n')
+  if (opts.out) writeOutPayload(opts.out, payload)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

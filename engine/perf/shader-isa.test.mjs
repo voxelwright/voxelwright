@@ -19,6 +19,7 @@ import {
   formatDiff,
   formatMatrixReport,
   formatReport,
+  inspectDiff,
   inspectEnginePass,
   inspectMatrix,
   inspectVxShader,
@@ -39,6 +40,7 @@ import {
   parseVkShaderIsaOutput,
   reflectSpirv,
   validateMatrix,
+  validateOutPath,
   wrapVxShaderWgsl,
 } from './shader-isa.mjs'
 
@@ -925,13 +927,179 @@ await test('inspectMatrix offline: layers overrides/replaces, computes deltas, f
     () => inspectMatrix({ pass: 'all' }, [{ name: 'base' }], { inspectWgsl: spyInspector }),
     (err) => err.exitCode === 2 && /cannot be combined with --pass all/.test(err.message),
   )
+
+  // 6. Small binarySize deltas (< 102B, non-zero) render exact signed bytes (never -0.0 KB / +0.0 KB).
+  const mockSmallDelta = makeMockInspector({
+    base: { registers: 32, localMemoryBytes: 0, binarySizeBytes: 1024 },
+    smaller: { registers: 32, localMemoryBytes: 0, binarySizeBytes: 1008 },
+    larger: { registers: 32, localMemoryBytes: 0, binarySizeBytes: 1088 },
+    same: { registers: 32, localMemoryBytes: 0, binarySizeBytes: 1024 },
+  })
+  const smallReport = await inspectMatrix(
+    { wgsl: sampleWgsl },
+    [
+      { name: 'base' },
+      { name: 'smaller', constants: { CLASS: 1 } },
+      { name: 'larger', constants: { CLASS: 2 } },
+      { name: 'same', constants: { CLASS: 3 } },
+    ],
+    { isFile: false, inspectWgsl: mockSmallDelta.fn },
+  )
+  const smallTable = formatReport(smallReport)
+  assert.match(smallTable, /smaller\s+.*-16 B/)
+  assert.match(smallTable, /larger\s+.*\+64 B/)
+  assert.match(smallTable, /same\s+.*0\.0 KB/)
+  assert.doesNotMatch(smallTable, /[+-]0\.0 KB/)
 })
 
-await test('CLI exits with code 2 on bad --const/--replace/--matrix inputs before touching Vulkan or naga', () => {
+await test('materializeOverrides range-checks u32, i32, f32, and f16 with exitCode 2 and matrix preflight fails before inspecting any variant', async () => {
+  const wgsl = [
+    'override U: u32 = 0u;',
+    'override I: i32 = 0i;',
+    'override F: f32 = 0.0;',
+    'override H: f16 = 0.0h;',
+  ].join('\n')
+
+  // Boundary values succeed.
+  const maxOk = materializeOverrides(wgsl, { U: 4294967295, I: 2147483647, F: 3.4028234663852886e38, H: 65504 })
+  assert.match(maxOk, /const U: u32 = 4294967295u;/)
+  assert.match(maxOk, /const I: i32 = 2147483647i;/)
+  assert.match(maxOk, /const H: f16 = 65504\.0h;/)
+  const minOk = materializeOverrides(wgsl, { U: 0, I: -2147483648, F: -3.4028234663852886e38, H: -65504 })
+  assert.match(minOk, /const U: u32 = 0u;/)
+  assert.match(minOk, /const I: i32 = -2147483648i;/)
+  assert.match(minOk, /const H: f16 = -65504\.0h;/)
+
+  // Out-of-range values fail with exitCode 2.
+  const badCases = [
+    [{ U: -1 }, /Out-of-range u32/],
+    [{ U: -0.5 }, /Out-of-range u32/],
+    [{ U: 5000000000 }, /Out-of-range u32/],
+    [{ I: -2147483649 }, /Out-of-range i32/],
+    [{ I: 2147483648 }, /Out-of-range i32/],
+    [{ F: 1e39 }, /Out-of-range f32/],
+    [{ F: -1e39 }, /Out-of-range f32/],
+    [{ H: 65505 }, /Out-of-range f16/],
+    [{ H: -65505 }, /Out-of-range f16/],
+  ]
+  for (const [overrides, pattern] of badCases) {
+    assert.throws(
+      () => materializeOverrides(wgsl, overrides),
+      (err) => err.exitCode === 2 && pattern.test(err.message),
+    )
+  }
+
+  // Matrix preflight rejects an out-of-range LAST variant with exitCode 2 and 0 inspector calls.
+  for (const [overrides, pattern] of [[{ U: -1 }, /Out-of-range u32/], [{ U: 5000000000 }, /Out-of-range u32/], [{ F: 1e39 }, /Out-of-range f32/], [{ H: 65505 }, /Out-of-range f16/]]) {
+    let calls = 0
+    await assert.rejects(
+      () => inspectMatrix(
+        { wgsl },
+        [
+          { name: 'ok-1', constants: { U: 1 } },
+          { name: 'ok-2', constants: { U: 2 } },
+          { name: 'bad-last', constants: overrides },
+        ],
+        { isFile: false, inspectWgsl: () => { calls++; throw new Error('must not be called') } },
+      ),
+      (err) => err.exitCode === 2 && /Variant 'bad-last':/.test(err.message) && pattern.test(err.message),
+    )
+    assert.equal(calls, 0, 'out-of-range LAST matrix variant must fail preflight with 0 inspector calls')
+  }
+})
+
+await test('prototype keys (__proto__/constructor/prototype) are rejected in CLI and matrix overrides with exitCode 2', () => {
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    assert.throws(
+      () => parseCli(['--wgsl', 'a.wgsl', '--const', `${key}=1`]),
+      (err) => err.exitCode === 2 && /Invalid --const name/.test(err.message),
+    )
+    const parsedFromJson = JSON.parse(`[{"name":"bad","constants":{"${key}":1}}]`)
+    assert.throws(
+      () => validateMatrix(parsedFromJson),
+      (err) => err.exitCode === 2 && /invalid override name/.test(err.message),
+    )
+    const parsedOverrides = JSON.parse(`[{"name":"bad","overrides":{"${key}":1}}]`)
+    assert.throws(
+      () => validateMatrix(parsedOverrides),
+      (err) => err.exitCode === 2 && /invalid override name/.test(err.message),
+    )
+  }
+})
+
+await test('complete preflight across --diff, multi-pipeline --pass, --pass all, and --out fails with exitCode 2 and 0 inspector calls', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-isa-preflight-'))
+  try {
+    const beforeWgsl = join(dir, 'before.wgsl')
+    const afterWgsl = join(dir, 'after.wgsl')
+    const regularFile = join(dir, 'regular.txt')
+    writeFileSync(beforeWgsl, 'override U: u32 = 1u;\nfn main() -> u32 { return U + 1u; }\n')
+    writeFileSync(afterWgsl, 'override U: u32 = 1u;\nfn main() -> u32 { return U + 2u; }\n')
+    writeFileSync(regularFile, 'hello')
+
+    // --diff preflights BOTH operands before calling inspector on operand #1.
+    let diffCalls = 0
+    const spyDiff = () => { diffCalls++; throw new Error('must not be called') }
+    await assert.rejects(
+      () => inspectDiff(beforeWgsl, afterWgsl, { replace: [['+ 1u', '+ 9u']], inspectWgsl: spyDiff }),
+      (err) => err.exitCode === 2 && /Missing WGSL text: \+ 1u/.test(err.message),
+    )
+    assert.equal(diffCalls, 0)
+
+    await assert.rejects(
+      () => inspectDiff(beforeWgsl, afterWgsl, { overrides: { U: -1 }, inspectWgsl: spyDiff }),
+      (err) => err.exitCode === 2 && /Out-of-range u32/.test(err.message),
+    )
+    assert.equal(diffCalls, 0)
+
+    // --diff rejects .spv operands with --replace or --const/--override.
+    await assert.rejects(
+      () => inspectDiff(join(dir, 'a.spv'), join(dir, 'b.spv'), { replace: [['a', 'b']], inspectWgsl: spyDiff }),
+      (err) => err.exitCode === 2 && /--replace cannot be combined with \.spv inputs in --diff/.test(err.message),
+    )
+    await assert.rejects(
+      () => inspectDiff(beforeWgsl, join(dir, 'b.spv'), { overrides: { U: 1 }, inspectWgsl: spyDiff }),
+      (err) => err.exitCode === 2 && /--override\/--const cannot be combined with \.spv inputs in --diff/.test(err.message),
+    )
+    assert.equal(diffCalls, 0)
+
+    // Multi-pipeline --pass and --pass all preflight ALL pipelines before compiling pipeline #0.
+    let passCalls = 0
+    const spyPass = () => { passCalls++; throw new Error('must not be called') }
+    await assert.rejects(
+      () => inspectEnginePass('marchShade', { overrides: { CLASS: -1 }, inspectWgsl: spyPass }),
+      (err) => err.exitCode === 2 && /Out-of-range u32/.test(err.message),
+    )
+    assert.equal(passCalls, 0)
+
+    await assert.rejects(
+      () => inspectEnginePass('all', { overrides: { NOPE_NOT_DECLARED: 1 }, inspectWgsl: spyPass }),
+      (err) => err.exitCode === 2 && /Undeclared WGSL override\(s\) for --pass all: NOPE_NOT_DECLARED/.test(err.message),
+    )
+    assert.equal(passCalls, 0)
+
+    await assert.rejects(
+      () => inspectEnginePass('all', { overrides: { CLASS: -1 }, inspectWgsl: spyPass }),
+      (err) => err.exitCode === 2 && /Out-of-range u32/.test(err.message),
+    )
+    assert.equal(passCalls, 0)
+
+    // validateOutPath rejects existing directory and paths under a regular file with exitCode 2.
+    assert.throws(() => validateOutPath(dir), (err) => err.exitCode === 2 && /existing directory/.test(err.message))
+    assert.throws(() => validateOutPath(join(regularFile, 'nested', 'out.json')), (err) => err.exitCode === 2 && /parent path is not a directory/.test(err.message))
+    validateOutPath(join(dir, 'new-sub', 'out.json'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('CLI exits with code 2 on bad --const/--replace/--matrix/--out/.spv inputs before touching Vulkan or naga', () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-isa-cli-offline-'))
   try {
     const wgslPath = join(dir, 'sample.wgsl')
+    const regularFile = join(dir, 'not-a-dir.txt')
     writeFileSync(wgslPath, 'override FOO: u32 = 0u;\nfn main() -> u32 { return FOO; }\n')
+    writeFileSync(regularFile, 'x')
 
     const run = (args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', timeout: 15_000 })
 
@@ -939,6 +1107,10 @@ await test('CLI exits with code 2 on bad --const/--replace/--matrix inputs befor
     let res = run(['--wgsl', wgslPath, '--const', 'FOO=notanumber'])
     assert.equal(res.status, 2)
     assert.match(res.stderr, /Invalid --const value/)
+
+    res = run(['--wgsl', wgslPath, '--const', 'FOO=-1'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /Out-of-range u32/)
 
     res = run(['--wgsl', wgslPath, '--replace', 'no-equals'])
     assert.equal(res.status, 2)
@@ -957,10 +1129,23 @@ await test('CLI exits with code 2 on bad --const/--replace/--matrix inputs befor
     assert.equal(res.status, 2)
     assert.match(res.stderr, /Missing WGSL text: MISSING_SNIPPET/)
 
-    // Undeclared --const fails fast with exit 2.
+    // Undeclared --const fails fast with exit 2 on --wgsl and --pass all.
     res = run(['--wgsl', wgslPath, '--const', 'NO_SUCH_OVERRIDE=1'])
     assert.equal(res.status, 2)
     assert.match(res.stderr, /Undeclared WGSL override\(s\): NO_SUCH_OVERRIDE/)
+
+    res = run(['--pass', 'all', '--const', 'NO_SUCH_OVERRIDE=1'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /Undeclared WGSL override\(s\) for --pass all: NO_SUCH_OVERRIDE/)
+
+    // --out preflight fails fast with exit 2 before touching Vulkan.
+    res = run(['--list-devices', '--out', dir])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /--out path is an existing directory/)
+
+    res = run(['--list-devices', '--out', join(regularFile, 'sub', 'out.json')])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /--out parent path is not a directory/)
 
     // Malformed --matrix files fail fast with exit 2.
     const cases = [
@@ -969,7 +1154,9 @@ await test('CLI exits with code 2 on bad --const/--replace/--matrix inputs befor
       ['dup.json', JSON.stringify([{ name: 'a' }, { name: 'a' }]), /duplicate variant name/],
       ['bad-val.json', JSON.stringify([{ name: 'a', constants: { FOO: 'bad' } }]), /invalid value for 'FOO'/],
       ['bad-rep.json', JSON.stringify([{ name: 'a', replace: [['', 'x']] }]), /nonemptyString/],
+      ['proto.json', '[{"name":"a","constants":{"__proto__":1}}]', /invalid override name '__proto__'/],
       ['preflight-fail.json', JSON.stringify([{ name: 'ok', constants: { FOO: 1 } }, { name: 'bad', replace: [['MISSING', 'x']] }]), /Variant 'bad': Missing WGSL text: MISSING/],
+      ['range-fail.json', JSON.stringify([{ name: 'ok', constants: { FOO: 1 } }, { name: 'bad', constants: { FOO: -1 } }]), /Variant 'bad': Out-of-range u32/],
     ]
     for (const [file, content, pattern] of cases) {
       const p = join(dir, file)
@@ -979,7 +1166,7 @@ await test('CLI exits with code 2 on bad --const/--replace/--matrix inputs befor
       assert.match(res.stderr, pattern)
     }
 
-    // Disallowed mode combinations fail fast with exit 2 (never touching Vulkan/devices).
+    // Disallowed mode combinations, unknown pass, missing .vxshader, and .spv with --replace/--const fail fast with exit 2.
     const okMatrix = join(dir, 'ok.json')
     writeFileSync(okMatrix, JSON.stringify([{ name: 'base' }]))
     res = run(['--list-devices', '--matrix', okMatrix])
@@ -990,9 +1177,45 @@ await test('CLI exits with code 2 on bad --const/--replace/--matrix inputs befor
     assert.equal(res.status, 2)
     assert.match(res.stderr, /cannot be combined with --pass all/)
 
+    res = run(['--pass', 'nonexistentPass', '--matrix', okMatrix])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /Unknown engine pass 'nonexistentPass'/)
+
+    res = run(['--vxshader', join(dir, 'missing.vxshader'), '--matrix', okMatrix])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /Cannot find \.vxshader file/)
+
     res = run(['--spv', 'dummy.spv', '--replace', 'a=b'])
     assert.equal(res.status, 2)
     assert.match(res.stderr, /--replace cannot be combined with/)
+
+    res = run(['--spv', 'dummy.spv', '--const', 'FOO=1'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /--override\/--const cannot be combined with/)
+
+    res = run(['--spv', 'dummy.spv', '--override', 'FOO=1'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /--override\/--const cannot be combined with/)
+
+    res = run(['--list-devices', '--const', 'FOO=1'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /--override\/--const cannot be combined with/)
+
+    res = run(['--diff', 'a.spv', 'b.spv', '--replace', 'nothing=here', '--const', 'NOPE=1'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /--replace cannot be combined with \.spv inputs in --diff/)
+
+    res = run(['--diff', 'a.spv', 'b.spv', '--const', 'NOPE=1'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /--override\/--const cannot be combined with \.spv inputs in --diff/)
+
+    res = run(['--diff', wgslPath, 'b.spv', '--const', 'FOO=1'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /--override\/--const cannot be combined with \.spv inputs in --diff/)
+
+    res = run(['--diff', 'a.spv', wgslPath, '--replace', 'FOO=BAR'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /--replace cannot be combined with \.spv inputs in --diff/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
