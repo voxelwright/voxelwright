@@ -19,7 +19,7 @@ RuntimeDirectoryPreserve=restart
 WorkingDirectory=/var/lib/voxelwright-play
 # run.ts starts the version the updater has put in place, and ends one that stops answering. The world stands on the
 # city voxels.world has now, read from there and checked: the pages that join come from there too.
-ExecStart=/opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/run.mjs \
+ExecStart=/opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/run.ts \
   --world /var/lib/voxelwright-play/world.log \
   --release https://voxels.world/current.json --master http://127.0.0.1:8791 \
   --name ${PLAY_NAME} --about ${PLAY_ABOUT} --most ${PLAY_MOST} \

@@ -147,7 +147,7 @@ systemctl restart voxelwright-master voxelwright-play
 # (Asked as the updater: what it reads is the server's and the updater's to write.)
 phrase=''
 for _ in $(seq 120); do
-  if phrase=$(as "$opt/ops/node" "$opt/ops/update.mjs" --phrase 2> "$kept/said"); then break; fi
+  if phrase=$(as "$opt/ops/node" "$opt/ops/update.ts" --phrase 2> "$kept/said"); then break; fi
   phrase=''; sleep 1
 done
 [[ $(readlink "$servers/live") == "$version" ]] || { echo "$servers/live is not $version" >&2; exit 1; }
@@ -159,7 +159,7 @@ fi
 # ── The public address, last: only a server that is up and locked is shown ──
 # That Caddy may serve other things, so it is touched only when the address changed, and checked first.
 adapted() { XDG_DATA_HOME=$kept XDG_CONFIG_HOME=$kept caddy adapt --config "$1" --adapter caddyfile 2>> "$kept/caddy.said"; }
-front() { "$opt/ops/node" "$here/front.mjs" "$1"; }
+front() { "$opt/ops/node" "$here/front.ts" "$1"; }
 # What each of these addresses answers, <http or https> <host> <port> a line, with its status code; those that work alone.
 answering() { local scheme host port code; while read -r scheme host port _; do code=$(curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$host:$port:$PLAY_ADDRESS" "$scheme://$host:$port/" < /dev/null || true); if [[ $code != 000 && $code != 5* ]]; then echo "$scheme $host $port $code"; fi; done; }
 route=$etc/front.caddy
@@ -213,4 +213,12 @@ if [[ -f $looked ]]; then as mv "$looked" "$looked.old"; state=1; fi
 systemctl start voxelwright-update.timer
 finished=1
 as rm -rf "${servers:?}/${version:?}.old" "${looked:?}.old"
+# (Until #2877 these two were .mjs. They go once no unit starts either: a drop-in of the operator's still may, and the old
+# run.mjs needs the old update.mjs beside it.)
+starts=$(systemctl show -p ExecStart --value voxelwright-play.service voxelwright-update.service)
+if [[ $starts != *"$opt/ops/run.mjs"* && $starts != *"$opt/ops/update.mjs"* ]]; then
+  rm -f "${opt:?}/ops/run.mjs" "${opt:?}/ops/update.mjs"
+else
+  echo "a drop-in still starts $opt/ops/run.mjs or update.mjs, so both are kept: name the .ts there (systemctl edit), restart that unit, and run this again" >&2
+fi
 echo "up: https://voxels.world/$phrase, found through https://$PLAY_MASTER_HOST ($version)"
