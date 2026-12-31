@@ -476,3 +476,297 @@ test('CLI contract: --help, --json, --md, --out stdout-before-write, --strict, -
   assert.equal(runCli(['--wgsl', cleanWgsl, '--out', cleanWgsl]).status, 2)
   assert.equal(runCli(['--wgsl', cleanWgsl, '--max-nesting', '0']).status, 2)
 })
+
+// ── Review regressions (PR #2954 blockers, suggestions, and nit) ─────────────
+
+test('regression 1: --out refuses to overwrite discovered .vxshader entries and imported .vxshader modules', () => {
+  const fibresPath = 'engine/shader/character/fibres.vxshader'
+  const fibresBefore = readFileSync(fibresPath, 'utf8')
+  const importedConflict = runCli([
+    '--vxshader', 'engine/shader/character/surface.vxshader',
+    '--out', fibresPath,
+  ])
+  assert.equal(importedConflict.status, 2)
+  assert.match(importedConflict.stderr, /overwrite input file/)
+  assert.equal(readFileSync(fibresPath, 'utf8'), fibresBefore)
+
+  const blurPath = 'engine/shader/examples/blur.vxshader'
+  const blurBefore = readFileSync(blurPath, 'utf8')
+  const discoveredConflict = runCli(['--vxshader', '--out', blurPath])
+  assert.equal(discoveredConflict.status, 2)
+  assert.match(discoveredConflict.stderr, /overwrite input file/)
+  assert.equal(readFileSync(blurPath, 'utf8'), blurBefore)
+})
+
+test('regression 2: baseline fingerprint distinguishes changed ABI mismatch offsets on unchanged source lines', () => {
+  const abiPath = saveFile('abi-shift.json', JSON.stringify({ S: { fields: { b: 4 } } }))
+  const wgslPath = saveFile('abi-shift.wgsl', `
+struct S {
+  a: vec2f,
+  b: f32,
+}
+@group(0) @binding(0) var<uniform> u: S;
+@fragment fn fs() -> @location(0) vec4f { return vec4f(u.b); }
+`)
+  const baselinePath = join(dir, 'abi-shift-baseline.json')
+  // Initial mismatch: S.b is at offset 8 B, expected 4 B.
+  const first = runCli(['--wgsl', wgslPath, '--rules', 'struct-abi', '--abi-map', abiPath, '--out', baselinePath])
+  assert.equal(first.status, 1)
+
+  // Same `b: f32,` snippet line, now shifted to offset 12 B (still expected 4 B) -> MUST be reported as a NEW finding.
+  writeFileSync(wgslPath, `
+struct S {
+  a: vec3f,
+  b: f32,
+}
+@group(0) @binding(0) var<uniform> u: S;
+@fragment fn fs() -> @location(0) vec4f { return vec4f(u.b); }
+`)
+  const second = runCli(['--wgsl', wgslPath, '--rules', 'struct-abi', '--abi-map', abiPath, '--baseline', baselinePath, '--json'])
+  assert.equal(second.status, 1)
+  const parsed: unknown = JSON.parse(second.stdout)
+  assert.ok(isObject(parsed) && isObject(parsed.baseline) && Array.isArray(parsed.baseline.newFindings))
+  assert.equal(parsed.baseline.newFindings.length, 1)
+})
+
+test('regression 3: inline allow comments do not leak to next line and accept trailing whitespace', () => {
+  const wgsl = `
+fn f(x: f32, y: f32, z: f32) -> f32 {
+  let a = sqrt(x); // shader-lint: allow(nan-hazard): x is pre-clamped
+  let b = sqrt(y);
+  let c = sqrt(z); // shader-lint: allow(nan-hazard)   
+  return a + b + c;
+}
+`
+  const res = lintWgsl(wgsl, { rules: ['nan-hazard'] })
+  assert.equal(res.findings.length, 1, 'inline allow on `a` must not leak onto `b`, while `c` with trailing whitespace is suppressed')
+  assert.equal(res.findings[0].line, 4)
+  assert.equal(res.suppressedCount, 2)
+})
+
+test('regression 4: scalar component aliases, shift const expressions, and explicit unresolved-type errors', () => {
+  const aliased = `
+alias Scalar = f32;
+const N = 1u << 3u;
+struct S {
+  a: vec3<Scalar>,
+  b: Scalar,
+  arr: array<vec4<Scalar>, N>,
+}
+@group(0) @binding(0) var<uniform> u: S;
+@fragment fn fs() -> @location(0) vec4f { return vec4f(u.a, u.b); }
+`
+  const layouts = computeWgslStructLayout(aliased)
+  assert.equal(layouts.S.unresolved, false)
+  assert.equal(layouts.S.fields[0].offset, 0)
+  assert.equal(layouts.S.fields[0].size, 12)
+  assert.equal(layouts.S.fields[1].offset, 12)
+  assert.equal(layouts.S.fields[2].offset, 16)
+  assert.equal(layouts.S.fields[2].arrayLength, 8)
+  assert.equal(layouts.S.fields[2].size, 128)
+  assert.equal(layouts.S.size, 144)
+  assert.equal(lintWgsl(aliased, { rules: ['struct-abi'] }).findings.length, 0)
+
+  // Unresolved types must NEVER silently fall back to 4 bytes.
+  const unresolvedWgsl = `
+struct Broken {
+  mystery: MissingType,
+  tail: f32,
+}
+@group(0) @binding(0) var<uniform> u: Broken;
+@fragment fn fs() -> @location(0) vec4f { return vec4f(u.tail); }
+`
+  const brokenLayouts = computeWgslStructLayout(unresolvedWgsl)
+  assert.equal(brokenLayouts.Broken.unresolved, true)
+  assert.equal(brokenLayouts.Broken.size, null)
+  assert.equal(brokenLayouts.Broken.fields[0].unresolved, true)
+  assert.equal(brokenLayouts.Broken.fields[0].size, null)
+  assert.equal(brokenLayouts.Broken.fields[1].offset, null)
+  const brokenLint = lintWgsl(unresolvedWgsl, { rules: ['struct-abi'] })
+  assert.equal(brokenLint.status, 'FAIL')
+  assert.ok(brokenLint.findings.some((f) => f.code === 'unresolved-struct-type'))
+})
+
+test('regression 5: uniform nested array strides and 16-byte uniform struct/array member alignment', () => {
+  const nestedArr = `
+struct NestedArr {
+  grid: array<array<f32, 4>, 2>,
+}
+@group(0) @binding(0) var<uniform> u: NestedArr;
+@fragment fn fs() -> @location(0) vec4f { return vec4f(u.grid[0][0]); }
+`
+  const nestedRes = lintWgsl(nestedArr, { rules: ['struct-abi'] })
+  assert.equal(nestedRes.status, 'FAIL')
+  assert.ok(nestedRes.findings.some((f) => f.code === 'uniform-array-stride'))
+
+  const misalignedStructArr = `
+struct Small16 { a: u32, b: u32, c: u32, d: u32 }
+struct OuterArr {
+  tag: u32,
+  items: array<Small16, 2>,
+}
+struct OuterStruct {
+  tag: u32,
+  item: Small16,
+}
+@group(0) @binding(0) var<uniform> u0: OuterArr;
+@group(0) @binding(1) var<uniform> u1: OuterStruct;
+@fragment fn fs() -> @location(0) vec4f { return vec4f(f32(u0.items[0].a + u1.item.a)); }
+`
+  const misRes = lintWgsl(misalignedStructArr, { rules: ['struct-abi'] })
+  assert.equal(misRes.status, 'FAIL')
+  const alignErrors = misRes.findings.filter((f) => f.code === 'uniform-struct-alignment')
+  assert.equal(alignErrors.length, 2)
+})
+
+test('regression 6: strict >0 vs >=0 guard modes and control-flow scope for early exits', () => {
+  // x >= 0.0 guards sqrt(x) and pow(x, 2.0), but NOT pow(x, -1.0), inverseSqrt(x), or 1.0 / x.
+  const nonNegOnly = `
+fn f(x: f32) -> f32 {
+  if (x >= 0.0) {
+    let okSq = sqrt(x);
+    let okPow = pow(x, 2.0);
+    let badPow = pow(x, -1.0);
+    let badInv = inverseSqrt(x);
+    let badDiv = 1.0 / x;
+    return okSq + okPow + badPow + badInv + badDiv;
+  }
+  return 0.0;
+}
+`
+  const nonNegRes = lintWgsl(nonNegOnly, { rules: ['nan-hazard'] })
+  const nonNegCodes = nonNegRes.findings.map((f) => f.code).sort()
+  assert.deepEqual(nonNegCodes, ['nan-inverse-sqrt', 'nan-pow', 'nan-zero-div'])
+
+  // `if (x > 0.0) { return 0.0; }` leaves x <= 0.0 afterwards, so sqrt(x) MUST still be flagged!
+  const invertedExit = `
+fn inverted(x: f32) -> f32 {
+  if (x > 0.0) { return 0.0; }
+  return sqrt(x);
+}
+`
+  const invRes = lintWgsl(invertedExit, { rules: ['nan-hazard'] })
+  assert.deepEqual(invRes.findings.map((f) => f.code), ['nan-sqrt'])
+
+  // Conversely, `if (x <= 0.0) { return 0.0; }` proves x > 0.0 afterwards -> inverseSqrt(x) & 1.0 / x are safe.
+  const validExit = `
+fn guarded(x: f32) -> f32 {
+  if (x <= 0.0) { return 0.0; }
+  return inverseSqrt(x) + 1.0 / x;
+}
+`
+  assert.equal(lintWgsl(validExit, { rules: ['nan-hazard'] }).findings.length, 0)
+})
+
+test('regression 7 & 8: unmatched ABI-map structs, independent byteSize/stride checks, and __proto__ rejection', () => {
+  const wgsl = `
+struct BoxU {
+  bounds: vec4f,
+}
+@group(0) @binding(0) var<uniform> b: BoxU;
+@fragment fn fs() -> @location(0) vec4f { return b.bounds; }
+`
+  // Conflicting byteSize (16) and stride (32): stride mismatch must still fail.
+  const conflictRes = lintWgsl(wgsl, {
+    rules: ['struct-abi'],
+    abiMap: { BoxU: { byteSize: 16, stride: 32 }, GhostStruct: { byteSize: 16 } },
+  })
+  assert.equal(conflictRes.status, 'FAIL')
+  assert.ok(conflictRes.findings.some((f) => f.code === 'struct-size-mismatch' && f.message.includes('stride')))
+  assert.ok(conflictRes.findings.some((f) => f.code === 'struct-abi-unmatched' && f.message.includes('GhostStruct')))
+
+  // Multi-target CLI also reports unmatched ABI map structs.
+  const wgslPath = saveFile('box.wgsl', wgsl)
+  const unmatchedAbi = saveFile('unmatched-abi.json', JSON.stringify({ BoxU: { byteSize: 16 }, MissingOne: { byteSize: 16 } }))
+  const unmatchedCli = runCli(['--wgsl', wgslPath, '--rules', 'struct-abi', '--abi-map', unmatchedAbi, '--json'])
+  assert.equal(unmatchedCli.status, 1)
+  assert.match(unmatchedCli.stdout, /struct-abi-unmatched/)
+
+  // Prototype-pollution keys like `__proto__` are rejected with exit 2 instead of silently vanishing.
+  const protoStructAbi = saveFile('proto-struct-abi.json', '{"__proto__": {"byteSize": 16}}')
+  assert.equal(runCli(['--wgsl', wgslPath, '--abi-map', protoStructAbi]).status, 2)
+  const protoFieldAbi = saveFile('proto-field-abi.json', '{"BoxU": {"fields": {"__proto__": 0}}}')
+  assert.equal(runCli(['--wgsl', wgslPath, '--abi-map', protoFieldAbi]).status, 2)
+})
+
+test('regression 9 & 10: scoped function consts, aliased local arrays, and per-site spill suppressions', () => {
+  const wgsl = `
+const N: u32 = 4u;
+alias Buf = array<f32, 8>;
+
+struct S {
+  vals: array<vec4f, N>,
+}
+@group(0) @binding(0) var<uniform> u: S;
+
+fn helper() -> f32 {
+  const N: u32 = 99u;
+  const i: u32 = 1u;
+  return f32(N + i);
+}
+
+@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  var b: Buf;
+  let i = u32(p.x) & 7u;
+  let j = u32(p.y) & 7u;
+  // shader-lint: allow(spill-hazard): first lookup only
+  let x = b[i];
+  let y = b[j];
+  return vec4f(x + y + helper(), u.vals[0].x, 0.0, 1.0);
+}
+`
+  // Module-scope `const N = 4u` must NOT be shadowed by `helper`'s local `const N = 99u`.
+  const layouts = computeWgslStructLayout(wgsl)
+  assert.equal(layouts.S.fields[0].arrayLength, 4)
+  assert.equal(layouts.S.size, 64)
+
+  // `helper`'s local `const i = 1u` must NOT leak into `fs`, `alias Buf` must be recognized,
+  // and suppressing `b[i]` must NOT silence the unsuppressed `b[j]`!
+  const spillRes = lintWgsl(wgsl, { rules: ['spill-hazard'] })
+  assert.equal(spillRes.findings.length, 1)
+  assert.equal(spillRes.findings[0].code, 'spill-dynamic-index')
+  assert.match(spillRes.findings[0].snippet ?? '', /b\[j\]/)
+  assert.equal(spillRes.suppressedCount, 1)
+})
+
+test('regression 11, 12 & 13: select nonzero requires both arms, same-line/@id overrides, and exact f16 gap advice', () => {
+  // 11. `select` nonzero requires BOTH arms to be nonzero/guarded.
+  const badSelect = `
+fn f(ok: bool, v: vec3f) -> vec3f {
+  let bad = normalize(select(vec3f(0.0), vec3f(1.0), ok));
+  let good = normalize(select(vec3f(1.0, 0.0, 0.0), v, dot(v, v) > 1e-6));
+  return bad + good;
+}
+`
+  const selRes = lintWgsl(badSelect, { rules: ['nan-hazard'] })
+  assert.equal(selRes.findings.length, 1)
+  assert.equal(selRes.findings[0].code, 'nan-normalize')
+  assert.match(selRes.findings[0].snippet ?? '', /bad = normalize/)
+
+  // 12. Multiple overrides on one line + whitespace inside `@id( 2 )`.
+  const ovWgsl = `
+override A: bool = false; @id( 2 ) override B: bool = true;
+@fragment fn fs() -> @location(0) vec4f { return vec4f(select(0.0, 1.0, A && B)); }
+`
+  const ovRes = lintWgsl(ovWgsl, { rules: ['complexity'], thresholds: { maxOverrides: 1 } })
+  assert.equal(ovRes.complexity.overrides, 2)
+  assert.equal(ovRes.complexity.booleanOverrides, 2)
+  assert.equal(ovRes.complexity.booleanCombinations, 4)
+  assert.ok(ovRes.findings.some((f) => f.code === 'complexity-overrides'))
+
+  // 13. `vec3h` padding advice reports exact `2 B` gap (not hardcoded `4 B`).
+  const f16Pad = `
+enable f16;
+struct HalfPad {
+  a: vec3h,
+  b: vec2h,
+}
+@group(0) @binding(0) var<storage, read> s: array<HalfPad>;
+@fragment fn fs() -> @location(0) vec4f { return vec4f(f32(s[0].a.x)); }
+`
+  const f16Res = lintWgsl(f16Pad, { rules: ['struct-abi'] })
+  const padFinding = f16Res.findings.find((f) => f.code === 'uniform-vec3-padding')
+  assert.ok(padFinding)
+  assert.match(padFinding.message, /pack a 2 B scalar tail/)
+  assert.doesNotMatch(padFinding.message, /4 B/)
+})

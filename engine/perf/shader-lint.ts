@@ -59,15 +59,16 @@ export interface WgslStructFieldLayout {
   readonly name: string
   readonly type: string
   readonly line: number
-  readonly offset: number
+  readonly offset: number | null
   readonly size: number | null
-  readonly align: number
+  readonly align: number | null
   readonly paddingBefore: number
   readonly explicitAlign: number | null
   readonly explicitSize: number | null
   readonly arrayStride: number | null
   readonly arrayLength: number | null
   readonly runtimeSized: boolean
+  readonly unresolved: boolean
 }
 
 export interface WgslStructLayout {
@@ -76,6 +77,7 @@ export interface WgslStructLayout {
   readonly align: number
   readonly size: number | null
   readonly runtimeSized: boolean
+  readonly unresolved: boolean
   readonly trailingPadding: number
   readonly fields: readonly WgslStructFieldLayout[]
   readonly addressSpaces: readonly ('uniform' | 'storage')[]
@@ -179,6 +181,7 @@ export interface LintWgslOptions {
   readonly rules?: readonly LintRuleId[]
   readonly thresholds?: Partial<ComplexityThresholds>
   readonly abiMap?: AbiMap
+  readonly checkUnmatchedAbiStructs?: boolean
   readonly overrides?: Readonly<Record<string, number | boolean>>
   readonly overrideVariants?: readonly Readonly<Record<string, number | boolean>>[]
   readonly compilers?: readonly CompilerName[]
@@ -291,7 +294,7 @@ interface Suppression {
   readonly reason: string
 }
 
-const SUPPRESS_RE = /\/\/\s*shader-lint\s*:\s*allow\(\s*([^)]+?)\s*\)(?:\s*:\s*(.*))?$/
+const SUPPRESS_RE = /\/\/\s*shader-lint\s*:\s*allow\(\s*([^)]+?)\s*\)(?:\s*:\s*(.*))?\s*$/
 
 function parseSuppressions(origLines: readonly string[]): Map<number, Suppression[]> {
   const byLine = new Map<number, Suppression[]>()
@@ -321,24 +324,67 @@ function isSuppressedAt(
     return entries.some((e) => e.tokens.has(rule) || e.tokens.has(code) || e.tokens.has('all'))
   }
   if (checkLine(line)) return true
-  // Walk upward through immediately preceding comment-only lines.
+  // Walk upward through immediately preceding comment-only lines (never leak inline trailing comments on code lines).
   for (let ln = line - 1; ln >= 1; ln--) {
     const raw = (origLines[ln - 1] ?? '').trim()
-    if (!raw) break
+    if (!raw || !raw.startsWith('//')) break
     if (checkLine(ln)) return true
-    if (!raw.startsWith('//')) break
   }
   return false
 }
 
 // ── Constant integer expression evaluator (for array sizes & attributes) ─────
 
-function collectNumericConsts(code: string): Map<string, string> {
+/** Strips all brace-delimited bodies (`{ ... }`) so only module-scope declarations remain. */
+function moduleScopeOnly(code: string): string {
+  let out = ''
+  let depth = 0
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i]
+    if (ch === '{') {
+      depth++
+      out += ' '
+    } else if (ch === '}') {
+      if (depth > 0) depth--
+      out += ' '
+    } else if (depth === 0) {
+      out += ch
+    } else if (ch === '\n') {
+      out += '\n'
+    } else {
+      out += ' '
+    }
+  }
+  return out
+}
+
+function collectModuleNumericConsts(code: string): Map<string, string> {
+  const top = moduleScopeOnly(code)
   const consts = new Map<string, string>()
-  for (const m of code.matchAll(/\b(?:const|override)\s+(\w+)\s*(?::\s*[^=;]+)?=\s*([^;]+);/g)) {
+  for (const m of top.matchAll(/\b(?:const|override)\s+(\w+)\s*(?::\s*[^=;]+)?=\s*([^;]+);/g)) {
     consts.set(m[1], m[2].trim())
   }
   return consts
+}
+
+function collectFunctionConsts(
+  moduleConsts: ReadonlyMap<string, string>,
+  fnParams: string,
+  fnBody: string,
+): Map<string, string> {
+  const scoped = new Map(moduleConsts)
+  // Remove parameter names and local `var`/`let` names that shadow module-scope constants.
+  for (const param of splitTopLevel(fnParams, ',')) {
+    const pm = /^(?:@\w+(?:\([^)]*\))?\s*)*(\w+)\s*:/.exec(param)
+    if (pm) scoped.delete(pm[1])
+  }
+  for (const m of fnBody.matchAll(/\b(?:var(?:\s*<\s*function\s*>)?|let)\s+(\w+)\b/g)) {
+    scoped.delete(m[1])
+  }
+  for (const m of fnBody.matchAll(/\bconst\s+(\w+)\s*(?::\s*[^=;]+)?=\s*([^;]+);/g)) {
+    scoped.set(m[1], m[2].trim())
+  }
+  return scoped
 }
 
 function evalIntExpr(rawExpr: string, consts: ReadonlyMap<string, string>, depth = 0): number | null {
@@ -348,6 +394,67 @@ function evalIntExpr(rawExpr: string, consts: ReadonlyMap<string, string>, depth
 
   let pos = 0
   const skipWs = (): void => { while (pos < expr.length && /\s/.test(expr[pos])) pos++ }
+
+  const parseBitOr = (): number | null => {
+    let left = parseBitXor()
+    if (left === null) return null
+    while (true) {
+      skipWs()
+      if (expr[pos] !== '|' || expr[pos + 1] === '|') break
+      pos++
+      const right = parseBitXor()
+      if (right === null) return null
+      left = (left | right) >>> 0
+    }
+    return left
+  }
+
+  const parseBitXor = (): number | null => {
+    let left = parseBitAnd()
+    if (left === null) return null
+    while (true) {
+      skipWs()
+      if (expr[pos] !== '^') break
+      pos++
+      const right = parseBitAnd()
+      if (right === null) return null
+      left = (left ^ right) >>> 0
+    }
+    return left
+  }
+
+  const parseBitAnd = (): number | null => {
+    let left = parseShift()
+    if (left === null) return null
+    while (true) {
+      skipWs()
+      if (expr[pos] !== '&' || expr[pos + 1] === '&') break
+      pos++
+      const right = parseShift()
+      if (right === null) return null
+      left = (left & right) >>> 0
+    }
+    return left
+  }
+
+  const parseShift = (): number | null => {
+    let left = parseAdd()
+    if (left === null) return null
+    while (true) {
+      skipWs()
+      const two = expr.slice(pos, pos + 2)
+      if (two !== '<<' && two !== '>>') break
+      pos += 2
+      const right = parseAdd()
+      if (right === null || !Number.isInteger(right) || right < 0 || right >= 32) return null
+      if (two === '<<') {
+        left = left >= 0 ? left * (2 ** right) : (left << right)
+      } else {
+        left = left >= 0 ? Math.floor(left / (2 ** right)) : (left >> right)
+      }
+    }
+    return left
+  }
 
   const parseAdd = (): number | null => {
     let left = parseMul()
@@ -370,13 +477,16 @@ function evalIntExpr(rawExpr: string, consts: ReadonlyMap<string, string>, depth
     while (true) {
       skipWs()
       const op = expr[pos]
-      if (op !== '*' && op !== '/') break
+      if (op !== '*' && op !== '/' && op !== '%') break
       pos++
       const right = parseUnary()
       if (right === null) return null
       if (op === '/') {
         if (right === 0) return null
         left = Math.trunc(left / right)
+      } else if (op === '%') {
+        if (right === 0) return null
+        left = left % right
       } else {
         left *= right
       }
@@ -388,6 +498,7 @@ function evalIntExpr(rawExpr: string, consts: ReadonlyMap<string, string>, depth
     skipWs()
     if (expr[pos] === '+') { pos++; return parseUnary() }
     if (expr[pos] === '-') { pos++; const v = parseUnary(); return v === null ? null : -v }
+    if (expr[pos] === '~') { pos++; const v = parseUnary(); return v === null ? null : ~v }
     return parseAtom()
   }
 
@@ -395,7 +506,7 @@ function evalIntExpr(rawExpr: string, consts: ReadonlyMap<string, string>, depth
     skipWs()
     if (expr[pos] === '(') {
       pos++
-      const v = parseAdd()
+      const v = parseBitOr()
       skipWs()
       if (v === null || expr[pos] !== ')') return null
       pos++
@@ -415,7 +526,7 @@ function evalIntExpr(rawExpr: string, consts: ReadonlyMap<string, string>, depth
     const cast = /^(?:u32|i32)\s*\(/.exec(rest)
     if (cast) {
       pos += cast[0].length
-      const v = parseAdd()
+      const v = parseBitOr()
       skipWs()
       if (v === null || expr[pos] !== ')') return null
       pos++
@@ -430,7 +541,7 @@ function evalIntExpr(rawExpr: string, consts: ReadonlyMap<string, string>, depth
     return null
   }
 
-  const result = parseAdd()
+  const result = parseBitOr()
   skipWs()
   return pos === expr.length && result !== null && Number.isFinite(result) ? result : null
 }
@@ -475,9 +586,11 @@ function scalarMetrics(t: string): { align: number; size: number; isBool: boolea
   return null
 }
 
-function shorthandScalar(suffix: string): { align: number; size: number } | null {
-  if (suffix === 'f' || suffix === 'i' || suffix === 'u') return { align: 4, size: 4 }
-  if (suffix === 'h') return { align: 2, size: 2 }
+function shorthandScalar(suffix: string): { align: number; size: number; isBool: boolean; canonical: string } | null {
+  if (suffix === 'f') return { align: 4, size: 4, isBool: false, canonical: 'f32' }
+  if (suffix === 'i') return { align: 4, size: 4, isBool: false, canonical: 'i32' }
+  if (suffix === 'u') return { align: 4, size: 4, isBool: false, canonical: 'u32' }
+  if (suffix === 'h') return { align: 2, size: 2, isBool: false, canonical: 'f16' }
   return null
 }
 
@@ -558,8 +671,9 @@ function parseRawStructs(code: string, lineStarts: readonly number[], consts: Re
 }
 
 function parseAliases(code: string): Map<string, string> {
+  const top = moduleScopeOnly(code)
   const aliases = new Map<string, string>()
-  for (const m of code.matchAll(/\balias\s+(\w+)\s*=\s*([^;]+);/g)) {
+  for (const m of top.matchAll(/\b(?:alias|type)\s+(\w+)\s*=\s*([^;]+);/g)) {
     aliases.set(m[1], m[2].trim())
   }
   return aliases
@@ -598,7 +712,7 @@ interface LayoutEngine {
 function buildLayoutEngine(wgsl: string): LayoutEngine {
   const code = stripWgslComments(wgsl)
   const lineStarts = buildLineStarts(code)
-  const consts = collectNumericConsts(code)
+  const consts = collectModuleNumericConsts(code)
   const aliases = parseAliases(code)
   const rawStructs = parseRawStructs(code, lineStarts, consts)
   const bindings = parseResourceBindings(code, lineStarts)
@@ -649,6 +763,15 @@ function buildLayoutEngine(wgsl: string): LayoutEngine {
   const computed = new Map<string, WgslStructLayout>()
   const computing = new Set<string>()
 
+  const resolveScalarAlias = (rawScalar: string, depth = 0): { align: number; size: number; isBool: boolean; canonical: string } | null => {
+    if (depth > 16) return null
+    const t = normalizeType(rawScalar)
+    const aliased = aliases.get(t)
+    if (aliased !== undefined) return resolveScalarAlias(aliased, depth + 1)
+    const sc = scalarMetrics(t)
+    return sc ? { ...sc, canonical: t } : null
+  }
+
   const resolveType = (rawType: string, depth = 0): TypeMetrics | null => {
     if (depth > 16) return null
     const t = normalizeType(rawType)
@@ -664,8 +787,10 @@ function buildLayoutEngine(wgsl: string): LayoutEngine {
       }
     }
 
-    const atomic = /^atomic<(u32|i32)>$/.exec(t)
+    const atomic = /^atomic<(\w+)>$/.exec(t)
     if (atomic) {
+      const inner = resolveScalarAlias(atomic[1], depth + 1)
+      if (!inner || (inner.canonical !== 'u32' && inner.canonical !== 'i32')) return null
       return {
         align: 4, size: 4, runtimeSized: false,
         arrayStride: null, arrayLength: null, arrayElementType: null,
@@ -676,7 +801,7 @@ function buildLayoutEngine(wgsl: string): LayoutEngine {
     const vec = /^vec([234])(?:<(\w+)>|([fiuh]))$/.exec(t)
     if (vec) {
       const n = Number(vec[1])
-      const comp = vec[2] ? scalarMetrics(vec[2]) : shorthandScalar(vec[3] ?? '')
+      const comp = vec[2] ? resolveScalarAlias(vec[2], depth + 1) : shorthandScalar(vec[3] ?? '')
       if (!comp) return null
       const align = n === 2 ? comp.size * 2 : comp.size * 4
       const size = comp.size * n
@@ -684,7 +809,7 @@ function buildLayoutEngine(wgsl: string): LayoutEngine {
         align, size, runtimeSized: false,
         arrayStride: null, arrayLength: null, arrayElementType: null,
         structName: null, isVec3: n === 3, isVec4: n === 4,
-        isBool: vec[2] === 'bool',
+        isBool: comp.isBool,
       }
     }
 
@@ -692,8 +817,9 @@ function buildLayoutEngine(wgsl: string): LayoutEngine {
     if (mat) {
       const cols = Number(mat[1])
       const rows = Number(mat[2])
-      const comp = mat[3] ? scalarMetrics(mat[3]) : shorthandScalar(mat[4] ?? '')
+      const comp = mat[3] ? resolveScalarAlias(mat[3], depth + 1) : shorthandScalar(mat[4] ?? '')
       if (!comp) return null
+      if (comp.canonical !== 'f32' && comp.canonical !== 'f16') return null
       const colAlign = rows === 2 ? comp.size * 2 : comp.size * 4
       const colSize = comp.size * rows
       const colStride = roundUp(colAlign, colSize)
@@ -728,7 +854,7 @@ function buildLayoutEngine(wgsl: string): LayoutEngine {
 
     if (rawStructs.has(t)) {
       const layout = computeStruct(t)
-      if (!layout) return null
+      if (!layout || layout.unresolved) return null
       return {
         align: layout.align, size: layout.size, runtimeSized: layout.runtimeSized,
         arrayStride: null, arrayLength: null, arrayElementType: null,
@@ -747,20 +873,39 @@ function buildLayoutEngine(wgsl: string): LayoutEngine {
     computing.add(name)
 
     const fields: WgslStructFieldLayout[] = []
-    let cursor = 0
+    let cursor: number | null = 0
     let maxAlign = 1
     let runtimeSized = false
+    let unresolved = false
 
     for (const f of decl.fields) {
       const info = resolveType(f.type)
-      const baseAlign = info?.align ?? 4
-      const memberAlign = Math.max(baseAlign, f.explicitAlign ?? 0)
-      const offset = roundUp(memberAlign, cursor)
-      const paddingBefore = offset - cursor
-      const baseSize = info ? info.size : 4
-      const memberSize = baseSize === null ? null : Math.max(baseSize, f.explicitSize ?? 0)
+      if (!info) {
+        unresolved = true
+        cursor = null
+        fields.push({
+          name: f.name,
+          type: f.type,
+          line: f.line,
+          offset: null,
+          size: null,
+          align: null,
+          paddingBefore: 0,
+          explicitAlign: f.explicitAlign,
+          explicitSize: f.explicitSize,
+          arrayStride: null,
+          arrayLength: null,
+          runtimeSized: false,
+          unresolved: true,
+        })
+        continue
+      }
+      const memberAlign = Math.max(info.align, f.explicitAlign ?? 0)
+      const offset: number | null = cursor === null ? null : roundUp(memberAlign, cursor)
+      const paddingBefore = cursor !== null && offset !== null ? offset - cursor : 0
+      const memberSize = info.size === null ? null : Math.max(info.size, f.explicitSize ?? 0)
       if (memberAlign > maxAlign) maxAlign = memberAlign
-      if (info?.runtimeSized) runtimeSized = true
+      if (info.runtimeSized) runtimeSized = true
 
       fields.push({
         name: f.name,
@@ -772,17 +917,18 @@ function buildLayoutEngine(wgsl: string): LayoutEngine {
         paddingBefore,
         explicitAlign: f.explicitAlign,
         explicitSize: f.explicitSize,
-        arrayStride: info?.arrayStride ?? null,
-        arrayLength: info?.arrayLength ?? null,
-        runtimeSized: info?.runtimeSized ?? false,
+        arrayStride: info.arrayStride,
+        arrayLength: info.arrayLength,
+        runtimeSized: info.runtimeSized,
+        unresolved: false,
       })
 
-      cursor = memberSize === null ? offset : offset + memberSize
+      cursor = offset === null || memberSize === null ? null : offset + memberSize
     }
 
     const spaces = [...(addressSpaceMap.get(name) ?? [])].sort()
-    const totalSize = runtimeSized ? null : roundUp(maxAlign, cursor)
-    const trailingPadding = totalSize === null ? 0 : totalSize - cursor
+    const totalSize = runtimeSized || unresolved || cursor === null ? null : roundUp(maxAlign, cursor)
+    const trailingPadding = totalSize === null || cursor === null ? 0 : totalSize - cursor
 
     const layout: WgslStructLayout = {
       name: decl.name,
@@ -790,6 +936,7 @@ function buildLayoutEngine(wgsl: string): LayoutEngine {
       align: maxAlign,
       size: totalSize,
       runtimeSized,
+      unresolved,
       trailingPadding,
       fields,
       addressSpaces: spaces,
@@ -820,24 +967,54 @@ function checkStructAbi(
   shader: string,
   pass: string | undefined,
   abiMap: AbiMap | undefined,
+  checkUnmatchedAbiStructs: boolean,
   emit: (f: LintFinding) => void,
 ): void {
-  // 1. Check direct top-level `var<uniform>` bindings (e.g. `var<uniform> arr: array<f32, 4>;`).
+  // Recursively validates uniform array element strides (including nested arrays like `array<array<f32, 4>, 2>`).
+  const checkUniformArraysRecursive = (rawType: string, ownerLabel: string, line: number, depth = 0): void => {
+    if (depth > 16) return
+    const info = engine.resolveType(rawType)
+    if (!info) return
+    if (info.arrayStride !== null) {
+      if (info.arrayStride % 16 !== 0) {
+        emit({
+          rule: 'struct-abi',
+          code: 'uniform-array-stride',
+          severity: 'error',
+          shader,
+          ...(pass ? { pass } : {}),
+          line,
+          message: `${ownerLabel} (${rawType}) has array element stride ${info.arrayStride} B inside var<uniform>; WGSL requires a multiple of 16 B`,
+          snippet: snippetAt(origLines, line),
+        })
+      }
+      if (info.arrayElementType) {
+        checkUniformArraysRecursive(info.arrayElementType, `${ownerLabel} element`, line, depth + 1)
+      }
+    }
+  }
+
+  // 1. Check direct top-level `var<uniform>` / `var<storage>` bindings.
   for (const b of engine.bindings) {
-    if (b.addressSpace !== 'uniform') continue
     const info = engine.resolveType(b.type)
-    if (!info) continue
-    if (info.arrayStride !== null && info.arrayStride % 16 !== 0) {
-      emit({
-        rule: 'struct-abi',
-        code: 'uniform-array-stride',
-        severity: 'error',
-        shader,
-        ...(pass ? { pass } : {}),
-        line: b.line,
-        message: `var<uniform> '${b.name}' has array type '${b.type}' with element stride ${info.arrayStride} B (WGSL uniform arrays require a multiple of 16 B)`,
-        snippet: snippetAt(origLines, b.line),
-      })
+    if (!info) {
+      // Only flag direct unresolved non-struct bindings (struct fields report their own unresolved error below).
+      if (!engine.rawStructs.has(normalizeType(b.type))) {
+        emit({
+          rule: 'struct-abi',
+          code: 'unresolved-struct-type',
+          severity: 'error',
+          shader,
+          ...(pass ? { pass } : {}),
+          line: b.line,
+          message: `var<${b.addressSpace}> '${b.name}' uses unresolved type or array length '${b.type}'; layout cannot be verified`,
+          snippet: snippetAt(origLines, b.line),
+        })
+      }
+      continue
+    }
+    if (b.addressSpace === 'uniform') {
+      checkUniformArraysRecursive(b.type, `var<uniform> '${b.name}'`, b.line)
     }
   }
 
@@ -849,6 +1026,20 @@ function checkStructAbi(
 
     for (let i = 0; i < layout.fields.length; i++) {
       const f = layout.fields[i]
+      if (f.unresolved) {
+        emit({
+          rule: 'struct-abi',
+          code: 'unresolved-struct-type',
+          severity: 'error',
+          shader,
+          ...(pass ? { pass } : {}),
+          line: f.line,
+          message: `struct '${layout.name}.${f.name}' uses unresolved type or array length '${f.type}' in var<${layout.addressSpaces.join('/')}>; layout cannot be verified`,
+          snippet: snippetAt(origLines, f.line),
+        })
+        continue
+      }
+
       const info = engine.resolveType(f.type)
 
       // Host-shareable check (`bool` is illegal in uniform/storage).
@@ -865,23 +1056,15 @@ function checkStructAbi(
         })
       }
 
-      // Uniform array stride constraint (§13.4.3).
-      if (inUniform && f.arrayStride !== null && f.arrayStride % 16 !== 0) {
-        emit({
-          rule: 'struct-abi',
-          code: 'uniform-array-stride',
-          severity: 'error',
-          shader,
-          ...(pass ? { pass } : {}),
-          line: f.line,
-          message: `struct '${layout.name}.${f.name}' (${f.type}) has element stride ${f.arrayStride} B inside var<uniform>; WGSL requires a multiple of 16 B`,
-          snippet: snippetAt(origLines, f.line),
-        })
+      // Uniform array stride constraint (§13.4.3), including nested arrays.
+      if (inUniform && f.arrayStride !== null) {
+        checkUniformArraysRecursive(f.type, `struct '${layout.name}.${f.name}'`, f.line)
       }
 
-      // Uniform nested struct alignment & spacing constraint (§13.4.3).
-      if (inUniform && info?.structName) {
+      // Uniform struct & array member 16-byte alignment & tail-spacing constraint (§13.4.3).
+      if (inUniform && f.offset !== null && info && (info.structName !== null || info.arrayStride !== null)) {
         const reqAlign = roundUp(16, info.align)
+        const kindLabel = info.structName !== null ? 'nested struct' : 'uniform array member'
         if (f.offset % reqAlign !== 0) {
           emit({
             rule: 'struct-abi',
@@ -890,12 +1073,12 @@ function checkStructAbi(
             shader,
             ...(pass ? { pass } : {}),
             line: f.line,
-            message: `nested struct '${layout.name}.${f.name}' (${f.type}) at offset ${f.offset} B is not aligned to ${reqAlign} B in var<uniform>`,
+            message: `${kindLabel} '${layout.name}.${f.name}' (${f.type}) at offset ${f.offset} B is not aligned to ${reqAlign} B in var<uniform>`,
             snippet: snippetAt(origLines, f.line),
           })
         }
         const next = layout.fields[i + 1]
-        if (next && info.size !== null) {
+        if (next && next.offset !== null && info.size !== null) {
           const reqGap = roundUp(16, info.size)
           if (next.offset - f.offset < reqGap) {
             emit({
@@ -905,16 +1088,17 @@ function checkStructAbi(
               shader,
               ...(pass ? { pass } : {}),
               line: next.line,
-              message: `member '${layout.name}.${next.name}' at offset ${next.offset} B violates uniform 16 B tail spacing after nested struct '${f.name}' (requires offset >= ${f.offset + reqGap} B)`,
+              message: `member '${layout.name}.${next.name}' at offset ${next.offset} B violates uniform 16 B tail spacing after ${kindLabel} '${f.name}' (requires offset >= ${f.offset + reqGap} B)`,
               snippet: snippetAt(origLines, next.line),
             })
           }
         }
       }
 
-      // Implicit padding before vec3/vec4 or after vec3 (when not tightly packed with a 4-byte scalar).
+      // Implicit padding before vec3/vec4 or after vec3 (when not tightly packed with a tail scalar).
+      if (f.offset === null) continue
       const prev = i > 0 ? layout.fields[i - 1] : null
-      const prevInfo = prev ? engine.resolveType(prev.type) : null
+      const prevInfo = prev && !prev.unresolved ? engine.resolveType(prev.type) : null
       if (prev && prevInfo?.isVec3 && f.paddingBefore > 0 && f.explicitAlign === null) {
         emit({
           rule: 'struct-abi',
@@ -923,7 +1107,7 @@ function checkStructAbi(
           shader,
           ...(pass ? { pass } : {}),
           line: f.line,
-          message: `implicit ${f.paddingBefore} B padding gap after '${prev.name}: ${prev.type}' before '${f.name}: ${f.type}' in ${layout.name} (offset ${f.offset} B); pack a 4 B scalar tail or use vec4`,
+          message: `implicit ${f.paddingBefore} B padding gap after '${prev.name}: ${prev.type}' before '${f.name}: ${f.type}' in ${layout.name} (offset ${f.offset} B); pack a ${f.paddingBefore} B scalar tail or use vec4`,
           snippet: snippetAt(origLines, f.line),
         })
       } else if ((info?.isVec3 || info?.isVec4) && f.paddingBefore > 0 && f.explicitAlign === null) {
@@ -934,7 +1118,7 @@ function checkStructAbi(
           shader,
           ...(pass ? { pass } : {}),
           line: f.line,
-          message: `implicit ${f.paddingBefore} B padding gap before '${f.name}: ${f.type}' in ${layout.name} (offset ${f.offset} B, align ${f.align} B); add explicit pad fields to prevent TS packing drift`,
+          message: `implicit ${f.paddingBefore} B padding gap before '${f.name}: ${f.type}' in ${layout.name} (offset ${f.offset} B, align ${f.align ?? '?'} B); add explicit ${f.paddingBefore} B pad fields to prevent TS packing drift`,
           snippet: snippetAt(origLines, f.line),
         })
       }
@@ -942,7 +1126,7 @@ function checkStructAbi(
 
     // Trailing vec3 padding in an array element struct.
     const last = layout.fields[layout.fields.length - 1]
-    if (last && layout.trailingPadding > 0 && engine.structsInArrays.has(layout.name) && last.explicitSize === null) {
+    if (last && !last.unresolved && layout.trailingPadding > 0 && engine.structsInArrays.has(layout.name) && last.explicitSize === null) {
       const lastInfo = engine.resolveType(last.type)
       if (lastInfo?.isVec3) {
         emit({
@@ -952,7 +1136,7 @@ function checkStructAbi(
           shader,
           ...(pass ? { pass } : {}),
           line: last.line,
-          message: `trailing '${last.name}: ${last.type}' in array element struct '${layout.name}' leaves ${layout.trailingPadding} B implicit tail padding (stride ${layout.size} B); add an explicit 4 B pad scalar`,
+          message: `trailing '${last.name}: ${last.type}' in array element struct '${layout.name}' leaves ${layout.trailingPadding} B implicit tail padding (stride ${layout.size} B); add an explicit ${layout.trailingPadding} B pad scalar`,
           snippet: snippetAt(origLines, last.line),
         })
       }
@@ -963,9 +1147,21 @@ function checkStructAbi(
   if (abiMap) {
     for (const [structName, expected] of Object.entries(abiMap)) {
       const layout = engine.structs.get(structName)
-      if (!layout) continue
-      const expectedSize = expected.byteSize ?? expected.stride
-      if (expectedSize !== undefined && layout.size !== expectedSize) {
+      if (!layout) {
+        if (checkUnmatchedAbiStructs) {
+          emit({
+            rule: 'struct-abi',
+            code: 'struct-abi-unmatched',
+            severity: 'error',
+            shader,
+            ...(pass ? { pass } : {}),
+            line: 1,
+            message: `ABI map struct '${structName}' was not found in shader '${shader}'`,
+          })
+        }
+        continue
+      }
+      if (expected.byteSize !== undefined && layout.size !== expected.byteSize) {
         emit({
           rule: 'struct-abi',
           code: 'struct-size-mismatch',
@@ -973,7 +1169,19 @@ function checkStructAbi(
           shader,
           ...(pass ? { pass } : {}),
           line: layout.line,
-          message: `struct '${structName}' byte size mismatch: WGSL layout is ${layout.size ?? 'runtime-sized'} B, expected ${expectedSize} B`,
+          message: `struct '${structName}' byte size mismatch: WGSL layout is ${layout.size ?? (layout.unresolved ? 'unresolved' : 'runtime-sized')} B, expected ${expected.byteSize} B`,
+          snippet: snippetAt(origLines, layout.line),
+        })
+      }
+      if (expected.stride !== undefined && layout.size !== expected.stride) {
+        emit({
+          rule: 'struct-abi',
+          code: 'struct-size-mismatch',
+          severity: 'error',
+          shader,
+          ...(pass ? { pass } : {}),
+          line: layout.line,
+          message: `struct '${structName}' stride mismatch: WGSL stride is ${layout.size ?? (layout.unresolved ? 'unresolved' : 'runtime-sized')} B, expected ${expected.stride} B`,
           snippet: snippetAt(origLines, layout.line),
         })
       }
@@ -1016,7 +1224,7 @@ function checkStructAbi(
               shader,
               ...(pass ? { pass } : {}),
               line: actual.line,
-              message: `struct '${structName}.${fieldName}' byte offset mismatch: WGSL offset is ${actual.offset} B, expected ${expOffset} B`,
+              message: `struct '${structName}.${fieldName}' byte offset mismatch: WGSL offset is ${actual.offset ?? 'unresolved'} B, expected ${expOffset} B`,
               snippet: snippetAt(origLines, actual.line),
             })
           }
@@ -1028,7 +1236,7 @@ function checkStructAbi(
               shader,
               ...(pass ? { pass } : {}),
               line: actual.line,
-              message: `struct '${structName}.${fieldName}' byte size mismatch: WGSL size is ${actual.size ?? 'runtime-sized'} B, expected ${expFieldSize} B`,
+              message: `struct '${structName}.${fieldName}' byte size mismatch: WGSL size is ${actual.size ?? (actual.unresolved ? 'unresolved' : 'runtime-sized')} B, expected ${expFieldSize} B`,
               snippet: snippetAt(origLines, actual.line),
             })
           }
@@ -1150,84 +1358,115 @@ function checkSpillHazards(
   code: string,
   lineStarts: readonly number[],
   origLines: readonly string[],
+  suppressions: ReadonlyMap<number, readonly Suppression[]>,
   fns: readonly ParsedFunction[],
   engine: LayoutEngine,
-  consts: ReadonlyMap<string, string>,
+  moduleConsts: ReadonlyMap<string, string>,
   shader: string,
   pass: string | undefined,
-  emit: (f: LintFinding, extraSuppressLine?: number) => void,
+  emit: (f: LintFinding) => void,
+  onSuppressed: () => void,
 ): void {
   const isHotPass = fns.some((f) => f.stage === 'fragment' || f.stage === 'compute')
-  const decls: LocalArrayDecl[] = []
+  interface ScopedLocalArrayDecl extends LocalArrayDecl {
+    readonly scopedConsts: ReadonlyMap<string, string>
+  }
+  const decls: ScopedLocalArrayDecl[] = []
 
-  // Module-scope `var<private>` arrays.
+  const isFixedArrayType = (type: string): { isArray: boolean; bytes: number | null } => {
+    const info = engine.resolveType(type)
+    if (info && info.arrayStride !== null && !info.runtimeSized) {
+      return { isArray: true, bytes: info.size }
+    }
+    return { isArray: /^array\b/.test(type), bytes: info?.size ?? null }
+  }
+
+  // Module-scope `var<private>` arrays (including aliased array types).
   for (const m of code.matchAll(/\bvar\s*<\s*private\s*>\s*(\w+)\s*([:=])/g)) {
     const name = m[1]
     const rhsStart = m.index + m[0].length
     const type = readTypeAt(code, rhsStart)
-    if (!/^array\b/.test(type)) continue
-    const info = engine.resolveType(type)
+    const { isArray, bytes } = isFixedArrayType(type)
+    if (!isArray) continue
     decls.push({
       name,
       kind: 'private',
       type: type.replace(/\s+/g, ' '),
-      bytes: info?.size ?? null,
+      bytes,
       line: lineAtOffset(lineStarts, m.index),
       fnName: null,
       searchText: code,
       searchOffset: 0,
+      scopedConsts: moduleConsts,
     })
   }
 
-  // Function-scope `var`, `var<function>`, and `let` fixed-size arrays.
+  // Function-scope `var`, `var<function>`, and `let` fixed-size arrays (including aliased array types).
   for (const f of fns) {
+    const fnConsts = collectFunctionConsts(moduleConsts, f.params, f.body)
     for (const m of f.body.matchAll(/\b(var(?:\s*<\s*function\s*>)?|let)\s+(\w+)\s*([:=])/g)) {
       const kw = m[1].startsWith('let') ? 'let' : 'function'
       const name = m[2]
       const rhsStart = m.index + m[0].length
       const type = readTypeAt(f.body, rhsStart)
-      if (!/^array\b/.test(type)) continue
-      const info = engine.resolveType(type)
+      const { isArray, bytes } = isFixedArrayType(type)
+      if (!isArray) continue
       decls.push({
         name,
         kind: kw,
         type: type.replace(/\s+/g, ' '),
-        bytes: info?.size ?? null,
+        bytes,
         line: lineAtOffset(lineStarts, f.bodyStartOffset + m.index),
         fnName: f.name,
         searchText: f.body,
         searchOffset: f.bodyStartOffset,
+        scopedConsts: fnConsts,
       })
     }
   }
 
   for (const d of decls) {
     const indexRe = new RegExp(`(?<![\\w.])${d.name}\\s*\\[`, 'g')
-    const dynLines: number[] = []
+    const allDynLines: number[] = []
 
     for (const m of d.searchText.matchAll(indexRe)) {
       const open = m.index + m[0].length - 1
       const close = closingBracket(d.searchText, open, '[', ']')
       const idxExpr = d.searchText.slice(open + 1, close - 1).trim()
-      if (evalIntExpr(idxExpr, consts) !== null) continue
+      if (evalIntExpr(idxExpr, d.scopedConsts) !== null) continue
       const useLine = lineAtOffset(lineStarts, d.searchOffset + m.index)
-      dynLines.push(useLine)
+      allDynLines.push(useLine)
     }
 
-    if (dynLines.length > 0) {
-      const firstLine = dynLines[0]
-      const sizeStr = d.bytes !== null ? `, ${d.bytes} B` : ''
-      const scopeStr = d.fnName ? `in fn '${d.fnName}'` : 'module-scope var<private>'
-      emit({
-        rule: 'spill-hazard',
-        code: 'spill-dynamic-index',
-        severity: 'warning',
-        shader,
-        ...(pass ? { pass } : {}),
-        line: firstLine,
-        message: `dynamic index into ${d.kind} array '${d.name}' (${d.type}${sizeStr}, ${scopeStr}) at ${dynLines.length} site${dynLines.length > 1 ? 's' : ''} forces local-memory spills on NVIDIA/Metal`,
-        snippet: snippetAt(origLines, firstLine),
-      }, d.line)
+    if (allDynLines.length > 0) {
+      // A suppression on the declaration line covers the whole array; otherwise check each access site independently.
+      if (isSuppressedAt(origLines, suppressions, d.line, 'spill-hazard', 'spill-dynamic-index')) {
+        onSuppressed()
+        continue
+      }
+      const unsuppressedLines: number[] = []
+      for (const useLine of allDynLines) {
+        if (isSuppressedAt(origLines, suppressions, useLine, 'spill-hazard', 'spill-dynamic-index')) {
+          onSuppressed()
+        } else {
+          unsuppressedLines.push(useLine)
+        }
+      }
+      if (unsuppressedLines.length > 0) {
+        const firstLine = unsuppressedLines[0]
+        const sizeStr = d.bytes !== null ? `, ${d.bytes} B` : ''
+        const scopeStr = d.fnName ? `in fn '${d.fnName}'` : 'module-scope var<private>'
+        emit({
+          rule: 'spill-hazard',
+          code: 'spill-dynamic-index',
+          severity: 'warning',
+          shader,
+          ...(pass ? { pass } : {}),
+          line: firstLine,
+          message: `dynamic index into ${d.kind} array '${d.name}' (${d.type}${sizeStr}, ${scopeStr}) at ${unsuppressedLines.length} site${unsuppressedLines.length > 1 ? 's' : ''} forces local-memory spills on NVIDIA/Metal`,
+          snippet: snippetAt(origLines, firstLine),
+        })
+      }
     } else if (
       d.kind !== 'let'
       && isHotPass
@@ -1338,10 +1577,15 @@ function isVectorCtor(name: string): boolean {
   return /^vec[234](?:[fiuh]|<\w+>)?$/.test(name)
 }
 
+interface ActiveGuard {
+  readonly cond: string
+  readonly negated: boolean
+}
+
 interface GuardContext {
   readonly locals: ReadonlyMap<string, string>
   readonly consts: ReadonlyMap<string, string>
-  readonly guardText: string
+  readonly guards: readonly ActiveGuard[]
 }
 
 function resolveIdent(raw: string, ctx: GuardContext, depth: number): string | null {
@@ -1486,7 +1730,12 @@ function isProvablyNonZeroVector(raw: string, ctx: GuardContext, depth = 0): boo
       })
     }
     if (name === 'select' && args.length === 3) {
-      return isProvablyNonZeroVector(args[0], ctx, depth + 1) || isProvablyNonZeroVector(args[1], ctx, depth + 1)
+      // Both arms must be provably non-zero (either intrinsically or under `select`'s own condition).
+      const arm0Safe = isProvablyNonZeroVector(args[0], ctx, depth + 1)
+        || conditionImpliesExpr(args[2], true, args[0], 'nonzero')
+      const arm1Safe = isProvablyNonZeroVector(args[1], ctx, depth + 1)
+        || conditionImpliesExpr(args[2], false, args[1], 'nonzero')
+      return arm0Safe && arm1Safe
     }
     if (name === 'normalize' && args.length === 1) return true
   }
@@ -1534,43 +1783,334 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function hasNearbyGuard(expr: string, guardText: string, mode: 'nonzero' | 'positive' | 'nonneg' | 'unit'): boolean {
-  if (!guardText) return false
-  const ids = exprIdentifiers(expr)
-  if (!ids.length) return false
-  for (const id of ids) {
-    const esc = escapeRegExp(id)
-    if (mode === 'unit') {
-      if (new RegExp(`abs\\s*\\(\\s*${esc}\\s*\\)\\s*<=?\\s*1`).test(guardText)) return true
-      continue
+type GuardMode = 'nonzero' | 'positive' | 'nonneg' | 'unit'
+
+function splitTopLevelLogical(expr: string, op: '&&' | '||'): string[] {
+  const s = unwrapParens(expr)
+  const out: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < s.length - 1; i++) {
+    const ch = s[i]
+    if (ch === '(' || ch === '[' || ch === '<') depth++
+    else if ((ch === ')' || ch === ']' || ch === '>') && depth > 0) depth--
+    else if (depth === 0 && s[i] === op[0] && s[i + 1] === op[1]) {
+      out.push(s.slice(start, i).trim())
+      start = i + 2
+      i++
     }
-    // Check `id > ...`, `id >= ...`, `id != 0`, `abs(id) > ...`, `id < eps { return/continue }`, `dot(id, id) > ...`, `length(id) > ...`
-    const patterns = [
-      new RegExp(`\\b${esc}\\s*(?:>=?|!=)\\s*(?:0(?:\\.0*)?|[0-9]+\\.?[0-9]*(?:e[+-]?\\d+)?)`, 'i'),
-      new RegExp(`\\b${esc}\\s*<=?\\s*(?:0(?:\\.0*)?|[0-9]+\\.?[0-9]*(?:e[+-]?\\d+)?)\\s*\\)\\s*\\{[^}]*\\b(?:return|continue|break)\\b`, 'i'),
-      new RegExp(`(?:abs|length)\\s*\\(\\s*${esc}\\s*\\)\\s*(?:>=?|!=)\\s*`, 'i'),
-      new RegExp(`dot\\s*\\(\\s*${esc}\\s*,\\s*${esc}\\s*\\)\\s*(?:>=?|!=)\\s*`, 'i'),
-    ]
-    if (patterns.some((re) => re.test(guardText))) return true
+  }
+  out.push(s.slice(start).trim())
+  return out.filter(Boolean)
+}
+
+function flipComparisonOp(op: string): string {
+  switch (op) {
+    case '>': return '<'
+    case '>=': return '<='
+    case '<': return '>'
+    case '<=': return '>='
+    default: return op
+  }
+}
+
+function negateComparisonOp(op: string): string | null {
+  switch (op) {
+    case '>': return '<='
+    case '>=': return '<'
+    case '<': return '>='
+    case '<=': return '>'
+    case '==': return '!='
+    case '!=': return '=='
+    default: return null
+  }
+}
+
+/**
+ * Checks whether a single atomic comparison (already oriented so `lhs <op> rhsNum` holds true)
+ * proves `mode` for `id`.
+ */
+function atomicComparisonImplies(
+  lhsKind: 'raw' | 'abs' | 'length' | 'dot',
+  op: string,
+  rhsNum: number,
+  mode: GuardMode,
+): boolean {
+  if (mode === 'unit') {
+    if (lhsKind === 'abs') return (op === '<=' || op === '<') && rhsNum <= 1
+    return false
+  }
+  if (mode === 'positive') {
+    if (lhsKind === 'raw') return (op === '>' && rhsNum >= 0) || (op === '>=' && rhsNum > 0)
+    return false
+  }
+  if (mode === 'nonneg') {
+    if (lhsKind === 'raw') return (op === '>' || op === '>=') && rhsNum >= 0
+    return false
+  }
+  // mode === 'nonzero'
+  if (lhsKind === 'raw') {
+    if (op === '!=' && rhsNum === 0) return true
+    if ((op === '>' && rhsNum >= 0) || (op === '>=' && rhsNum > 0)) return true
+    if ((op === '<' && rhsNum <= 0) || (op === '<=' && rhsNum < 0)) return true
+    return false
+  }
+  // abs(id), length(id), dot(id, id) are >= 0; strictly > 0 or >= pos > 0 or != 0 proves nonzero!
+  return (op === '>' && rhsNum >= 0) || (op === '>=' && rhsNum > 0) || (op === '!=' && rhsNum === 0)
+}
+
+function parseTargetLhs(rawLhs: string, id: string): 'raw' | 'abs' | 'length' | 'dot' | null {
+  const s = unwrapParens(rawLhs)
+  if (s === id) return 'raw'
+  const call = parseCallExpr(s)
+  if (!call) return null
+  if (call.name === 'abs' && call.args.length === 1 && unwrapParens(call.args[0]) === id) return 'abs'
+  if (call.name === 'length' && call.args.length === 1 && unwrapParens(call.args[0]) === id) return 'length'
+  if (call.name === 'dot' && call.args.length === 2
+    && unwrapParens(call.args[0]) === id && unwrapParens(call.args[1]) === id) {
+    return 'dot'
+  }
+  return null
+}
+
+function atomicConditionImplies(atomRaw: string, negated: boolean, id: string, mode: GuardMode): boolean {
+  let atom = unwrapParens(atomRaw)
+  let neg = negated
+  while (atom.startsWith('!')) {
+    atom = unwrapParens(atom.slice(1))
+    neg = !neg
+  }
+  // Find top-level comparison operator: `>=`, `<=`, `!=`, `==`, `>`, `<`.
+  let depth = 0
+  let opPos = -1
+  let opLen = 0
+  let opStr = ''
+  for (let i = 0; i < atom.length; i++) {
+    const ch = atom[i]
+    if (ch === '(' || ch === '[' || ch === '<') {
+      // Distinguish `<` / `<=` comparison from generic `<T>` only when not part of comparison.
+      if (ch === '<') {
+        const two = atom.slice(i, i + 2)
+        if (depth === 0 && two === '<=') { opPos = i; opLen = 2; opStr = '<='; break }
+        if (depth === 0 && two !== '<<' && !/^[A-Za-z_]\w*$/.test(atom.slice(0, i).trim())) {
+          opPos = i; opLen = 1; opStr = '<'; break
+        }
+        if (depth === 0 && two !== '<<') {
+          // Identifier `< expr`: in conditions this is a less-than comparison (e.g. `x < 0.5`).
+          opPos = i; opLen = 1; opStr = '<'; break
+        }
+      }
+      depth++
+    } else if ((ch === ')' || ch === ']') && depth > 0) {
+      depth--
+    } else if (depth === 0) {
+      const two = atom.slice(i, i + 2)
+      if (two === '>=' || two === '<=' || two === '!=' || two === '==') {
+        opPos = i; opLen = 2; opStr = two; break
+      }
+      if (ch === '>' && atom[i + 1] !== '>') {
+        opPos = i; opLen = 1; opStr = '>'; break
+      }
+    }
+  }
+  if (opPos < 0) return false
+  const effectiveOp = neg ? negateComparisonOp(opStr) : opStr
+  if (!effectiveOp) return false
+
+  const leftText = atom.slice(0, opPos).trim()
+  const rightText = atom.slice(opPos + opLen).trim()
+
+  const leftNum = parseNumericLiteral(leftText)
+  const rightNum = parseNumericLiteral(rightText)
+
+  if (rightNum !== null) {
+    const kind = parseTargetLhs(leftText, id)
+    if (kind !== null) return atomicComparisonImplies(kind, effectiveOp, rightNum, mode)
+  }
+  if (leftNum !== null) {
+    const kind = parseTargetLhs(rightText, id)
+    if (kind !== null) return atomicComparisonImplies(kind, flipComparisonOp(effectiveOp), leftNum, mode)
   }
   return false
 }
 
-/** Collects surrounding guard text: preceding lines in the same function (up to 4 lines) + enclosing `select(...)` condition. */
-function surroundingGuardText(fnBody: string, localOffset: number): string {
-  // Preceding ~450 chars inside the function (covers enclosing `if (...) {` and preceding early-exit checks).
-  const lookbackStart = Math.max(0, localOffset - 450)
-  let text = fnBody.slice(lookbackStart, localOffset)
+function conditionImpliesExpr(cond: string, negated: boolean, expr: string, mode: GuardMode): boolean {
+  const ids = exprIdentifiers(expr)
+  if (!ids.length) return false
+  // When `!negated`, `A && B` implies both `A` and `B` (`A || B` implies neither).
+  // When `negated`, `!(A || B)` == `!A && !B` implies both `!A` and `!B` (`!(A && B)` implies neither).
+  const clauses = splitTopLevelLogical(cond, negated ? '||' : '&&')
+  for (const id of ids) {
+    if (clauses.some((clause) => atomicConditionImplies(clause, negated, id, mode))) return true
+  }
+  return false
+}
 
-  // Check if inside a `select(a, b, cond)` call on the same statement — include `cond`!
-  const stmtEnd = fnBody.indexOf(';', localOffset)
-  if (stmtEnd > localOffset && stmtEnd - localOffset < 320) {
-    const tail = fnBody.slice(localOffset, stmtEnd)
-    if (/\bselect\s*\(/.test(fnBody.slice(Math.max(0, localOffset - 160), localOffset))) {
-      text += '\n' + tail
+function hasActiveGuard(expr: string, guards: readonly ActiveGuard[], mode: GuardMode): boolean {
+  if (!guards.length) return false
+  for (const g of guards) {
+    if (conditionImpliesExpr(g.cond, g.negated, expr, mode)) return true
+  }
+  return false
+}
+
+/** True when a block body unconditionally exits control flow (`return`, `continue`, `break`, or `discard`). */
+function blockAlwaysExits(blockBody: string): boolean {
+  // Check for top-level (depth 0 inside this block) exit statement.
+  let depth = 0
+  let stmtStart = 0
+  for (let i = 0; i < blockBody.length; i++) {
+    const ch = blockBody[i]
+    if (ch === '{') depth++
+    else if (ch === '}') { if (depth > 0) depth-- }
+    else if (ch === ';' && depth === 0) {
+      const stmt = blockBody.slice(stmtStart, i).trim()
+      if (/^(?:return\b|continue$|break$|discard$)/.test(stmt)) return true
+      stmtStart = i + 1
     }
   }
-  return text
+  return false
+}
+
+/**
+ * Scope-aware guard extraction at `localOffset` inside `fnBody`:
+ * - Tracks enclosing `if (cond) { ... }` and `else { ... }` blocks (discarding conditions once a block closes!).
+ * - Promotes `if (cond) { return/continue/break/discard; }` (without an `else` branch) as a **negated** guard (`!cond`)
+ *   for subsequent statements in the SAME enclosing scope!
+ * - Tracks enclosing `select(falseArm, trueArm, cond)` calls, adding `cond` in `trueArm` and `!cond` in `falseArm`.
+ */
+function extractActiveGuards(fnBody: string, localOffset: number): ActiveGuard[] {
+  interface ScopeFrame {
+    readonly guard: ActiveGuard | null
+    readonly fallthroughGuards: ActiveGuard[]
+    readonly ifCond: string | null
+    readonly blockStart: number
+  }
+  const stack: ScopeFrame[] = [{ guard: null, fallthroughGuards: [], ifCond: null, blockStart: 0 }]
+
+  let i = 0
+  let lastClosedIf: { cond: string; depth: number; endPos: number; exited: boolean } | null = null
+
+  while (i < localOffset) {
+    const ch = fnBody[i]
+    // Match `if (cond) {` or `else if (cond) {` or `else {`.
+    if (/[A-Za-z_]/.test(ch) && (i === 0 || !/[A-Za-z0-9_]/.test(fnBody[i - 1]))) {
+      const rest = fnBody.slice(i)
+      const ifMatch = /^if\s*\(/.exec(rest)
+      if (ifMatch) {
+        const openParen = i + ifMatch[0].length - 1
+        const closeParen = closingBracket(fnBody, openParen, '(', ')')
+        let afterParen = closeParen
+        while (afterParen < fnBody.length && /\s/.test(fnBody[afterParen])) afterParen++
+        if (fnBody[afterParen] === '{') {
+          const cond = fnBody.slice(openParen + 1, closeParen - 1).trim()
+          const isElseIf = lastClosedIf !== null
+            && lastClosedIf.depth === stack.length
+            && /^else\s+$/.test(fnBody.slice(lastClosedIf.endPos, i).trimStart())
+          // If this was `else if`, the preceding `if` branch is false here; keep this `if`'s condition.
+          const negPrev = isElseIf && lastClosedIf ? { cond: lastClosedIf.cond, negated: true } : null
+          const activeGuard: ActiveGuard = { cond, negated: false }
+          stack.push({
+            guard: activeGuard,
+            fallthroughGuards: negPrev ? [negPrev] : [],
+            ifCond: cond,
+            blockStart: afterParen + 1,
+          })
+          lastClosedIf = null
+          i = afterParen + 1
+          continue
+        }
+      }
+      const elseMatch = /^else\b/.exec(rest)
+      if (elseMatch) {
+        let afterElse = i + elseMatch[0].length
+        while (afterElse < fnBody.length && /\s/.test(fnBody[afterElse])) afterElse++
+        if (fnBody[afterElse] === '{') {
+          const prevCond = lastClosedIf && lastClosedIf.depth === stack.length ? lastClosedIf.cond : null
+          stack.push({
+            guard: prevCond ? { cond: prevCond, negated: true } : null,
+            fallthroughGuards: [],
+            ifCond: null,
+            blockStart: afterElse + 1,
+          })
+          lastClosedIf = null
+          i = afterElse + 1
+          continue
+        }
+      }
+    }
+
+    if (ch === '{') {
+      stack.push({ guard: null, fallthroughGuards: [], ifCond: null, blockStart: i + 1 })
+      lastClosedIf = null
+      i++
+      continue
+    }
+
+    if (ch === '}') {
+      if (stack.length > 1) {
+        const popped = stack.pop()
+        if (popped && popped.ifCond !== null) {
+          const bodyText = fnBody.slice(popped.blockStart, i)
+          const exited = blockAlwaysExits(bodyText)
+          const afterBrace = fnBody.slice(i + 1).trimStart()
+          const hasElse = /^else\b/.test(afterBrace)
+          if (exited && !hasElse) {
+            // `if (cond) { return; }` -> `!cond` holds for the rest of the enclosing block!
+            stack[stack.length - 1].fallthroughGuards.push({ cond: popped.ifCond, negated: true })
+          }
+          lastClosedIf = { cond: popped.ifCond, depth: stack.length, endPos: i + 1, exited }
+        } else {
+          lastClosedIf = null
+        }
+      }
+      i++
+      continue
+    }
+
+    i++
+  }
+
+  const guards: ActiveGuard[] = []
+  for (const frame of stack) {
+    if (frame.guard) guards.push(frame.guard)
+    for (const fg of frame.fallthroughGuards) guards.push(fg)
+  }
+
+  // Also inspect enclosing `select(falseArm, trueArm, cond)` calls wrapping `localOffset`.
+  const scanStart = Math.max(0, localOffset - 260)
+  const slice = fnBody.slice(scanStart, localOffset)
+  for (const m of slice.matchAll(/\bselect\s*\(/g)) {
+    const openParen = scanStart + m.index + m[0].length - 1
+    const closeParen = closingBracket(fnBody, openParen, '(', ')')
+    if (closeParen <= localOffset) continue
+    // Split arguments while tracking exact spans so we know which arm contains `localOffset`.
+    const innerStart = openParen + 1
+    const inner = fnBody.slice(innerStart, closeParen - 1)
+    const argSpans: { start: number; end: number; text: string }[] = []
+    let depth = 0
+    let start = 0
+    for (let k = 0; k < inner.length; k++) {
+      const ch = inner[k]
+      if (ch === '(' || ch === '[' || ch === '<' || ch === '{') depth++
+      else if ((ch === ')' || ch === ']' || ch === '>' || ch === '}') && depth > 0) depth--
+      else if (ch === ',' && depth === 0) {
+        argSpans.push({ start: innerStart + start, end: innerStart + k, text: inner.slice(start, k).trim() })
+        start = k + 1
+      }
+    }
+    argSpans.push({ start: innerStart + start, end: innerStart + inner.length, text: inner.slice(start).trim() })
+    if (argSpans.length === 3) {
+      const cond = argSpans[2].text
+      if (localOffset >= argSpans[1].start && localOffset <= argSpans[1].end) {
+        guards.push({ cond, negated: false })
+      } else if (localOffset >= argSpans[0].start && localOffset <= argSpans[0].end) {
+        guards.push({ cond, negated: true })
+      }
+    }
+  }
+
+  return guards
 }
 
 function collectLocalBindings(fnBody: string, upToOffset: number): Map<string, string> {
@@ -1618,7 +2158,7 @@ function isSafeDenominator(raw: string, ctx: GuardContext, depth = 0): boolean {
   const def = resolveIdent(s, ctx, depth)
   if (def !== null && isSafeDenominator(def, ctx, depth + 1)) return true
 
-  return hasNearbyGuard(s, ctx.guardText, 'nonzero')
+  return hasActiveGuard(s, ctx.guards, 'nonzero')
 }
 
 function extractDivRhs(body: string, slashIdx: number): string {
@@ -1655,7 +2195,7 @@ function checkNanHazards(
   lineStarts: readonly number[],
   origLines: readonly string[],
   fns: readonly ParsedFunction[],
-  consts: ReadonlyMap<string, string>,
+  moduleConsts: ReadonlyMap<string, string>,
   shader: string,
   pass: string | undefined,
   emit: (f: LintFinding) => void,
@@ -1663,6 +2203,8 @@ function checkNanHazards(
   const builtinRe = /(?<![.\w])(normalize|pow|inverseSqrt|sqrt|acos|asin)\s*\(/g
 
   for (const f of fns) {
+    const fnConsts = collectFunctionConsts(moduleConsts, f.params, f.body)
+
     // 1. Builtin domain hazards.
     for (const m of f.body.matchAll(builtinRe)) {
       const fnName = m[1]
@@ -1670,13 +2212,13 @@ function checkNanHazards(
       const closeParen = closingBracket(f.body, openParen, '(', ')')
       const args = splitTopLevel(f.body.slice(openParen + 1, closeParen - 1), ',')
       const line = lineAtOffset(lineStarts, f.bodyStartOffset + m.index)
-      const guardText = surroundingGuardText(f.body, m.index)
+      const guards = extractActiveGuards(f.body, m.index)
       const locals = collectLocalBindings(f.body, m.index)
-      const ctx: GuardContext = { locals, consts, guardText }
+      const ctx: GuardContext = { locals, consts: fnConsts, guards }
 
       if (fnName === 'normalize' && args.length === 1) {
         const arg = args[0]
-        const safe = isProvablyNonZeroVector(arg, ctx) || hasNearbyGuard(arg, guardText, 'nonzero')
+        const safe = isProvablyNonZeroVector(arg, ctx) || hasActiveGuard(arg, guards, 'nonzero')
         if (!safe) {
           emit({
             rule: 'nan-hazard',
@@ -1691,8 +2233,8 @@ function checkNanHazards(
         }
       } else if (fnName === 'pow' && args.length === 2) {
         const [base, exp] = args
-        const basePos = isProvablyPositive(base, ctx) || hasNearbyGuard(base, guardText, 'positive')
-        const baseNonNegAndPosExp = (isProvablyNonNeg(base, ctx) || hasNearbyGuard(base, guardText, 'nonneg'))
+        const basePos = isProvablyPositive(base, ctx) || hasActiveGuard(base, guards, 'positive')
+        const baseNonNegAndPosExp = (isProvablyNonNeg(base, ctx) || hasActiveGuard(base, guards, 'nonneg'))
           && isProvablyPositive(exp, ctx)
         if (!basePos && !baseNonNegAndPosExp) {
           emit({
@@ -1708,7 +2250,7 @@ function checkNanHazards(
         }
       } else if (fnName === 'inverseSqrt' && args.length === 1) {
         const arg = args[0]
-        const safe = isProvablyPositive(arg, ctx) || hasNearbyGuard(arg, guardText, 'positive')
+        const safe = isProvablyPositive(arg, ctx) || hasActiveGuard(arg, guards, 'positive')
         if (!safe) {
           emit({
             rule: 'nan-hazard',
@@ -1723,7 +2265,7 @@ function checkNanHazards(
         }
       } else if (fnName === 'sqrt' && args.length === 1) {
         const arg = args[0]
-        const safe = isProvablyNonNeg(arg, ctx) || hasNearbyGuard(arg, guardText, 'nonneg')
+        const safe = isProvablyNonNeg(arg, ctx) || hasActiveGuard(arg, guards, 'nonneg')
         if (!safe) {
           emit({
             rule: 'nan-hazard',
@@ -1738,7 +2280,7 @@ function checkNanHazards(
         }
       } else if ((fnName === 'acos' || fnName === 'asin') && args.length === 1) {
         const arg = args[0]
-        const safe = isProvablyUnitRange(arg, ctx) || hasNearbyGuard(arg, guardText, 'unit')
+        const safe = isProvablyUnitRange(arg, ctx) || hasActiveGuard(arg, guards, 'unit')
         if (!safe) {
           emit({
             rule: 'nan-hazard',
@@ -1764,9 +2306,9 @@ function checkNanHazards(
       // Only inspect variable/expression denominators (skip obvious literals right away).
       if (parseNumericLiteral(rhs) !== null) continue
       const line = lineAtOffset(lineStarts, f.bodyStartOffset + i)
-      const guardText = surroundingGuardText(f.body, i)
+      const guards = extractActiveGuards(f.body, i)
       const locals = collectLocalBindings(f.body, i)
-      const ctx: GuardContext = { locals, consts, guardText }
+      const ctx: GuardContext = { locals, consts: fnConsts, guards }
       if (isSafeDenominator(rhs, ctx)) continue
       // Only flag simple unguarded variable/member denominators (`d`, `len`, `v.x`, `denom`) to keep precision high.
       if (!/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?$/.test(unwrapParens(rhs))) continue
@@ -1792,15 +2334,16 @@ interface OverrideDecl {
   readonly line: number
 }
 
-const OVERRIDE_DECL_RE = /^(\s*)(?:@id\(\d+\)\s+)?override\s+(\w+)(?:\s*:\s*([^=;]+?))?(?:\s*=\s*([^;]+?))?\s*;/gm
+const OVERRIDE_DECL_RE = /(?:@id\(\s*\d+\s*\)\s+)?\boverride\s+(\w+)(?:\s*:\s*([^=;]+?))?(?:\s*=\s*([^;]+?))?\s*;/g
 
 function parseOverrides(code: string, lineStarts: readonly number[]): OverrideDecl[] {
+  const top = moduleScopeOnly(code)
   const out: OverrideDecl[] = []
-  for (const m of code.matchAll(OVERRIDE_DECL_RE)) {
-    const type = (m[3] ?? '').trim()
-    const def = (m[4] ?? '').trim()
+  for (const m of top.matchAll(OVERRIDE_DECL_RE)) {
+    const type = (m[2] ?? '').trim()
+    const def = (m[3] ?? '').trim()
     const isBool = type === 'bool' || (!type && (def === 'true' || def === 'false'))
-    out.push({ name: m[2], isBool, line: lineAtOffset(lineStarts, m.index) })
+    out.push({ name: m[1], isBool, line: lineAtOffset(lineStarts, m.index) })
   }
   return out
 }
@@ -2165,18 +2708,15 @@ export function lintWgsl(wgsl: string, opts: LintWgslOptions = {}): ShaderLintRe
   const suppressions = parseSuppressions(origLines)
   const code = stripWgslComments(wgsl)
   const lineStarts = buildLineStarts(code)
-  const consts = collectNumericConsts(code)
+  const moduleConsts = collectModuleNumericConsts(code)
   const fns = parseFunctions(code, lineStarts)
   const layoutEngine = buildLayoutEngine(wgsl)
 
   const findings: LintFinding[] = []
   let suppressedCount = 0
 
-  const emit = (finding: LintFinding, extraSuppressLine?: number): void => {
-    if (
-      isSuppressedAt(origLines, suppressions, finding.line, finding.rule, finding.code)
-      || (extraSuppressLine !== undefined && isSuppressedAt(origLines, suppressions, extraSuppressLine, finding.rule, finding.code))
-    ) {
+  const emit = (finding: LintFinding): void => {
+    if (isSuppressedAt(origLines, suppressions, finding.line, finding.rule, finding.code)) {
       suppressedCount++
       return
     }
@@ -2184,13 +2724,18 @@ export function lintWgsl(wgsl: string, opts: LintWgslOptions = {}): ShaderLintRe
   }
 
   if (rules.has('struct-abi')) {
-    checkStructAbi(layoutEngine, origLines, shader, pass, opts.abiMap, emit)
+    checkStructAbi(
+      layoutEngine, origLines, shader, pass, opts.abiMap, opts.checkUnmatchedAbiStructs !== false, emit,
+    )
   }
   if (rules.has('spill-hazard')) {
-    checkSpillHazards(code, lineStarts, origLines, fns, layoutEngine, consts, shader, pass, emit)
+    checkSpillHazards(
+      code, lineStarts, origLines, suppressions, fns, layoutEngine, moduleConsts, shader, pass, emit,
+      () => { suppressedCount++ },
+    )
   }
   if (rules.has('nan-hazard')) {
-    checkNanHazards(lineStarts, origLines, fns, consts, shader, pass, emit)
+    checkNanHazards(lineStarts, origLines, fns, moduleConsts, shader, pass, emit)
   }
   const complexity = analyzeComplexity(
     wgsl, code, lineStarts, origLines, fns, opts.entryPoint, thresholds, shader, pass, emit,
@@ -2373,10 +2918,12 @@ function discoverRepoVxShaders(rootDir = REPO_ROOT): string[] {
   return found.sort()
 }
 
-function loadVxBundleMap(entryAbs: string): { files: Map<string, string>; entryName: string } {
+function loadVxBundleMap(entryAbs: string): { files: Map<string, string>; entryName: string; absPaths: string[] } {
   const rootDir = dirname(entryAbs)
   const entryName = entryAbs.slice(rootDir.length + 1).replaceAll('\\', '/')
   const files = new Map<string, string>()
+  const absPaths: string[] = []
+  const seenAbs = new Set<string>()
   const queue = [entryName]
 
   while (queue.length) {
@@ -2387,6 +2934,10 @@ function loadVxBundleMap(entryAbs: string): { files: Map<string, string>; entryN
       abs = SHARED_CURVES_PATH
     }
     if (!existsSync(abs)) continue
+    if (!seenAbs.has(abs)) {
+      seenAbs.add(abs)
+      absPaths.push(abs)
+    }
     const src = readFileSync(abs, 'utf8')
     files.set(rel, src)
     for (const m of src.matchAll(/\bimport\s+\w+\s+from\s+"([^"]+)"/g)) {
@@ -2398,7 +2949,7 @@ function loadVxBundleMap(entryAbs: string): { files: Map<string, string>; entryN
       }
     }
   }
-  return { files, entryName }
+  return { files, entryName, absPaths }
 }
 
 export function compileVxShaderTarget(vxPath: string): LintTarget {
@@ -2450,8 +3001,15 @@ export function compileVxShaderTarget(vxPath: string): LintTarget {
 
 // ── Baseline loading & diffing ───────────────────────────────────────────────
 
-function findingFingerprint(f: LintFinding): string {
-  return `${f.shader}\0${f.rule}\0${f.code}\0${(f.snippet ?? f.message).trim()}`
+function findingFingerprint(f: {
+  readonly shader: string
+  readonly rule: string
+  readonly code: string
+  readonly severity: string
+  readonly message: string
+  readonly snippet?: string
+}): string {
+  return `${f.shader}\0${f.rule}\0${f.code}\0${f.severity}\0${f.message.trim()}\0${(f.snippet ?? '').trim()}`
 }
 
 function loadBaselineFingerprints(filePath: string): Map<string, number> {
@@ -2469,11 +3027,24 @@ function loadBaselineFingerprints(filePath: string): Map<string, number> {
   }
   const counts = new Map<string, number>()
   for (const item of parsed.findings) {
-    if (!isObject(item) || typeof item.shader !== 'string' || typeof item.rule !== 'string' || typeof item.code !== 'string') {
+    if (
+      !isObject(item)
+      || typeof item.shader !== 'string'
+      || typeof item.rule !== 'string'
+      || typeof item.code !== 'string'
+      || typeof item.severity !== 'string'
+      || typeof item.message !== 'string'
+    ) {
       throw new UsageError(`Invalid finding entry in baseline file ${abs}`)
     }
-    const text = typeof item.snippet === 'string' ? item.snippet : (typeof item.message === 'string' ? item.message : '')
-    const key = `${item.shader}\0${item.rule}\0${item.code}\0${text.trim()}`
+    const key = findingFingerprint({
+      shader: item.shader,
+      rule: item.rule,
+      code: item.code,
+      severity: item.severity,
+      message: item.message,
+      snippet: typeof item.snippet === 'string' ? item.snippet : undefined,
+    })
     counts.set(key, (counts.get(key) ?? 0) + 1)
   }
   return counts
@@ -2504,6 +3075,14 @@ function diffAgainstBaseline(
   return { baselineFile: resolve(baselineFile), newFindings, resolvedCount, unchangedCount }
 }
 
+const FORBIDDEN_ABI_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function nullPrototypeRecord<V>(): Record<string, V> {
+  const obj: Record<string, V> = {}
+  Object.setPrototypeOf(obj, null)
+  return obj
+}
+
 function loadAbiMapFile(filePath: string): AbiMap {
   const abs = resolve(filePath)
   if (!existsSync(abs)) throw new UsageError(`ABI map file not found: ${abs}`)
@@ -2516,8 +3095,11 @@ function loadAbiMapFile(filePath: string): AbiMap {
   }
   if (!isObject(parsed)) throw new UsageError(`ABI map ${abs} must be a JSON object keyed by WGSL struct name`)
 
-  const out: Record<string, AbiStructExpectation> = {}
+  const out = nullPrototypeRecord<AbiStructExpectation>()
   for (const [structName, rawEntry] of Object.entries(parsed)) {
+    if (FORBIDDEN_ABI_KEYS.has(structName) || !/^[A-Za-z_]\w*$/.test(structName)) {
+      throw new UsageError(`ABI map contains unsafe or invalid struct name '${structName}'`)
+    }
     if (!isObject(rawEntry)) throw new UsageError(`ABI map entry '${structName}' must be an object`)
     const numOpt = (k: string): number | undefined => {
       const v = rawEntry[k]
@@ -2530,8 +3112,11 @@ function loadAbiMapFile(filePath: string): AbiMap {
     let fields: Record<string, number | AbiFieldExpectation> | undefined
     if (rawEntry.fields !== undefined) {
       if (!isObject(rawEntry.fields)) throw new UsageError(`ABI map '${structName}.fields' must be an object`)
-      fields = {}
+      fields = nullPrototypeRecord<number | AbiFieldExpectation>()
       for (const [fn, fv] of Object.entries(rawEntry.fields)) {
+        if (FORBIDDEN_ABI_KEYS.has(fn) || !/^[A-Za-z_]\w*$/.test(fn)) {
+          throw new UsageError(`ABI map '${structName}.fields' contains unsafe or invalid field name '${fn}'`)
+        }
         if (typeof fv === 'number' && Number.isInteger(fv) && fv >= 0) {
           fields[fn] = fv
         } else if (isObject(fv) && typeof fv.offset === 'number' && Number.isInteger(fv.offset) && fv.offset >= 0) {
@@ -2839,9 +3424,32 @@ export async function runShaderLint(
     return { exitCode: 0, report: null }
   }
 
+  // Collect all explicit, discovered, and recursively imported input paths BEFORE validating `--out`.
+  const vxPaths = [
+    ...opts.vxshaderFiles,
+    ...(opts.all || opts.vxshaderAll ? discoverRepoVxShaders() : []),
+  ]
+  const seenVxInputs = new Set<string>()
+  const uniqueVxPaths: string[] = []
+  const importedVxPaths: string[] = []
+  for (const vx of vxPaths) {
+    const abs = resolve(vx)
+    if (seenVxInputs.has(abs)) continue
+    seenVxInputs.add(abs)
+    uniqueVxPaths.push(abs)
+    if (existsSync(abs) && statSync(abs).isFile()) {
+      const src = readFileSync(abs, 'utf8')
+      if (/\bimport\s+\w+\s+from\s+"/.test(src)) {
+        const { absPaths } = loadVxBundleMap(abs)
+        for (const p of absPaths) importedVxPaths.push(p)
+      }
+    }
+  }
+
   const inputPaths: string[] = [
     ...opts.wgslFiles,
-    ...opts.vxshaderFiles,
+    ...uniqueVxPaths,
+    ...importedVxPaths,
     ...(opts.baselinePath ? [opts.baselinePath] : []),
     ...(opts.abiMapPath ? [opts.abiMapPath] : []),
   ]
@@ -2878,15 +3486,7 @@ export async function runShaderLint(
     totalPipelines++
   }
 
-  const vxPaths = [
-    ...opts.vxshaderFiles,
-    ...(opts.all || opts.vxshaderAll ? discoverRepoVxShaders() : []),
-  ]
-  const seenVx = new Set<string>()
-  for (const vx of vxPaths) {
-    const abs = resolve(vx)
-    if (seenVx.has(abs)) continue
-    seenVx.add(abs)
+  for (const abs of uniqueVxPaths) {
     targets.push(compileVxShaderTarget(abs))
     totalPipelines++
   }
@@ -2897,6 +3497,7 @@ export async function runShaderLint(
   const results: ShaderLintResult[] = []
   const allFindings: LintFinding[] = []
   let suppressedCount = 0
+  const seenStructNames = new Set<string>()
 
   for (const target of targets) {
     const res = lintWgsl(target.wgsl, {
@@ -2907,13 +3508,32 @@ export async function runShaderLint(
       rules: opts.rules,
       thresholds: opts.thresholds,
       abiMap,
+      checkUnmatchedAbiStructs: false,
       overrideVariants: target.overrideVariants,
       compilers: compilerBins.map((c) => c.compiler),
       compilerBins: resolvedBinsMap,
     })
+    for (const structName of Object.keys(res.structs)) seenStructNames.add(structName)
     results.push(res)
     allFindings.push(...res.findings)
     suppressedCount += res.suppressedCount
+  }
+
+  // Report any `--abi-map` struct names that were never matched across all linted targets.
+  if (abiMap && opts.rules.includes('struct-abi')) {
+    const abiSource = opts.abiMapPath ?? '<abi-map>'
+    for (const structName of Object.keys(abiMap)) {
+      if (!seenStructNames.has(structName)) {
+        allFindings.push({
+          rule: 'struct-abi',
+          code: 'struct-abi-unmatched',
+          severity: 'error',
+          shader: abiSource,
+          line: 1,
+          message: `ABI map struct '${structName}' was not found in any linted shader`,
+        })
+      }
+    }
   }
 
   const byRule: Record<LintRuleId, number> = {
