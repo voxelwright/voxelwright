@@ -314,6 +314,11 @@ fn beforeBox(next: f32, lo: vec4f, hi: vec4f, ro: vec3f, inv: vec3f, t: f32) -> 
 // Where a look from the eye goes on from, when what it met at t is ground the far model draws: past that ground, or
 // -1 when there is no end to it. The t it was given where the cells are drawn.
 fn pastFar(rd: vec3f, met: f32, eps: f32, plain: bool) -> f32 {
+  // Neither the wedge nor the dither can hand over this early. The
+  // band takes at most a tenth of either reach. Preserve the work count
+  // of the first iteration that would break before testing coverage.
+  let shortest = select(looks.far.w, min(looks.far.w, looks.wedge.w), looks.wedge.z > 0.0);
+  if (met < shortest - 0.1 * shortest) { work++; return met; }
   var t = met;
   let inv = 1.0 / rd;
   for (var i = 0u; i < 256u; i++) {
@@ -321,7 +326,8 @@ fn pastFar(rd: vec3f, met: f32, eps: f32, plain: bool) -> f32 {
     let p = g.eye + rd * (t + 0.25 * eps);
     let baseReach = select(reachAt(p, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
     let reach = select(baseReach, ditherReach(baseReach, visPx, handoverJit), !plain && (g.flags & 256u) == 0u && ditherOn);
-    if (t <= reach || !farHeld(p) || edited(p)) { break; }
+    // march/globals.ts packs active edit boxes first and zeroes the tail.
+    if (t <= reach || !farHeld(p) || (looks.edits[1].w > 0.0 && edited(p))) { break; }
     let next = farExit(g.eye, rd, inv, p, t);
     if (next <= t) { return -1.0; }
     t = next + eps;
@@ -334,6 +340,7 @@ fn farExit(ro: vec3f, rd: vec3f, inv: vec3f, p: vec3f, t: f32) -> f32 {
   let ends = (sides - ro.xz) * inv.xz;
   var next = min(ends.x, ends.y);
   for (var i = 0u; i < ${deps.EDITS}u; i++) {
+    if (looks.edits[2u * i + 1u].w <= 0.0) { break; }
     next = beforeBox(next, looks.edits[2u * i], looks.edits[2u * i + 1u], ro, inv, t);
   }
   if (t < looks.far.w) {
@@ -730,9 +737,10 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
           size = 4;
           low = kLeaf * 4;
         } else {
-          ${veilLeaves ? `let leafClass = select(0u, leafVeilClass(node, info), !through && tp.veil.w > 0);
+          ${veilLeaves ? `var leafClass = 0u;
+          if (!through && t < f32(tp.veil.w)) { leafClass = leafVeilClass(node, info); }
           var brickVeil = 0u;
-          if (leafClass != 0u && f32(tp.veil.w) > t) {
+          if (leafClass != 0u) {
             if (L <= 1u) {
               brickVeil = select(veilBrick(kLeaf * 4 + reachOf(L).cells, L), lastBrickVeil, ${withWindFoliage ? '(USE_FOLIAGE_WARP || WARP_LATER) && foliageCand && !foliageUnveiled' : 'false'});
             } else {

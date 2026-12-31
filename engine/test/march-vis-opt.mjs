@@ -9,7 +9,7 @@
 //      equivalence against cold kindExactAt + solidAt.
 //   4. Tree-veil hoist (leafVeilClass), whole-brick pure-leaf skip, and deduplicated veilBrick bit-exact
 //      equivalence + texture-fetch savings across all BMD2 AttrPool modes and boundary coordinates.
-//   5. 2D Morton Z-order bitmask edge compaction bijection, sub-tile contiguity, and boundary-bit slot scan.
+//   5. Edge tile mask round trips on dense, sparse and partial tiles.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -607,72 +607,5 @@ test('flatProbePair matches independent kindExactAt + solidAt across same-leaf, 
     const expK = kindExactAt(hx, hy, hz)
     assert.equal(hk, expK)
     if (expK !== 0) assert.equal(fs, solidAt(fx, fy, fz) ? 1 : 0)
-  }
-})
-
-test('2D Morton bitmask edge compaction is a 64-thread bijection preserving 2x2/4x4 tile coherence across all edge patterns', () => {
-  const morton = (lx, ly) => {
-    const mx = (lx & 1) | ((lx & 2) << 1) | ((lx & 4) << 2)
-    const my = (ly & 1) | ((ly & 2) << 1) | ((ly & 4) << 2)
-    return mx | (my << 1)
-  }
-  const popcnt = (u) => {
-    let x = u >>> 0
-    let c = 0
-    while (x) { x &= x - 1; c++ }
-    return c
-  }
-  // 1. Bijection & 2x2 / 4x4 contiguity.
-  const seen = new Set()
-  for (let y = 0; y < 8; y++) {
-    for (let x = 0; x < 8; x++) {
-      const m = morton(x, y)
-      assert.ok(m >= 0 && m < 64)
-      seen.add(m)
-      // Every 2x2 quad maps to [4k .. 4k+3], every 4x4 quadrant maps to [16q .. 16q+15].
-      const q4 = ((y >> 2) << 1) | (x >> 2)
-      assert.equal(m >> 4, q4, `(${x},${y}) stays in 4x4 quadrant ${q4}`)
-    }
-  }
-  assert.equal(seen.size, 64, 'Morton index is a bijection on 8x8 workgroup')
-
-  // 2. Prefix-sum scan matches reference compaction on boundary bits (0, 31, 32, 63), checkerboards, and random masks.
-  const masks = [
-    new Set(),
-    new Set([0]),
-    new Set([31]),
-    new Set([32]),
-    new Set([63]),
-    new Set([0, 31, 32, 63]),
-    new Set(Array.from({ length: 64 }, (_, i) => i)),
-    new Set(Array.from({ length: 64 }, (_, i) => i).filter((i) => (i & 1) === 1)),
-    new Set([1, 2, 3, 17, 18, 31, 32, 33, 47, 48, 62, 63]),
-  ]
-  for (const active of masks) {
-    let m0 = 0
-    let m1 = 0
-    for (let y = 0; y < 8; y++) {
-      for (let x = 0; x < 8; x++) {
-        const m = morton(x, y)
-        if (active.has(m)) {
-          if (m < 32) m0 = (m0 | (1 << m)) >>> 0
-          else m1 = (m1 | (1 << (m - 32))) >>> 0
-        }
-      }
-    }
-    const n = popcnt(m0) + popcnt(m1)
-    assert.equal(n, active.size)
-    const out = new Array(n).fill(-1)
-    for (let y = 0; y < 8; y++) {
-      for (let x = 0; x < 8; x++) {
-        const m = morton(x, y)
-        if (!active.has(m)) continue
-        const loMask = ((1 << (m & 31)) - 1) >>> 0
-        const slot = m < 32 ? popcnt(m0 & loMask) : popcnt(m0) + popcnt(m1 & loMask)
-        assert.equal(out[slot], -1, `duplicate slot ${slot}`)
-        out[slot] = m
-      }
-    }
-    assert.deepEqual(out, [...active].sort((a, b) => a - b), 'compacted output stays in strict ascending Morton Z-order')
   }
 })

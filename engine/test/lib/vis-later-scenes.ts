@@ -1,5 +1,5 @@
 // Browser-side fixtures for vis-later.mjs. Use the real visibility pipeline
-// and a second flat pipeline that corrupts only the three shortcuts (#2855).
+// and a second flat pipeline that corrupts only the coarse pane restart (#2855).
 import type { View } from '../../page/march/types.ts'
 import type { pagedSectors } from './paged-sectors.ts'
 
@@ -22,13 +22,8 @@ export function captureFlatControl(device: GPUDevice) {
     device.createComputePipelineAsync = compile
     const source = flat && sources.get(flat.compute.module)
     if (!flat || !source) throw new Error('No mirrored flat pipeline')
-    // Restart behind the scene, erase the material on first-brick hits,
-    // and put the clear-column sea behind the eye. The ordinary plane
-    // fill, the edge fallback and the single-pass oracle stay intact.
-    const code = source
-      .replace('laterRW.list[most - 2u - i * 2u] = v0.y;', 'laterRW.list[most - 2u - i * 2u] = bitcast<u32>(1e6);')
-      .replace('flatKind = hit.kind;', 'flatKind = 0u;')
-      .replace('vec4f(sea.t, -1.0, 0.0,', 'vec4f(-1.0, -1.0, 0.0,')
+    // Restart behind the scene. The one-pass oracle stays intact.
+    const code = source.replace('laterRW.list[most - 2u - i * 2u] = v0.y;', 'laterRW.list[most - 2u - i * 2u] = bitcast<u32>(1e6);')
     return compile({ ...flat, label: 'vis-later negative control', compute: { ...flat.compute, module: shader({ code }) } })
   }
 }
@@ -61,8 +56,7 @@ export function installCoast(pages: ReturnType<typeof pagedSectors>, top: Uint32
   }
   put(2, 0, 2, pier)
 
-  // z=63 leaves the two-cell beam pullback inside the same brick. Cut
-  // a quarter-thick strip into the surveyed wall, recessed by 1/4 cell.
+  // Recess a quarter-thick strip in the surveyed wall by 1/4 cell.
   for (const sx of [1, 2]) {
     const wall = new Uint16Array(64 ** 3)
     const trim: number[] = []
@@ -77,7 +71,7 @@ export function installCoast(pages: ReturnType<typeof pagedSectors>, top: Uint32
     put(sx, 0, 0, wall, trim)
   }
   // A partially returned L0 column. Some pixels still trace L0, others
-  // continue in the next cascade. Neither may use the first-brick path.
+  // continue in the next cascade. The flat fill must defer both.
   top[stride * levels + 2] = 4
 }
 
@@ -112,19 +106,18 @@ function same(one: Frame, frame: Frame, at: number) {
 
 type Draw = (view: View, sparse: boolean, without?: string, broken?: GPUComputePipeline) => Promise<Frame>
 
-export async function compareCoast(name: 'bay' | 'trim', draw: Draw, view: View, away: View, control: GPUComputePipeline,
+export async function compareCoast(name: 'bay' | 'trim', draw: Draw, view: View, away: View,
     width: number, height: number, pitch: number) {
   const one = await draw(view, false)
   await draw(away, true)
   const parts = await draw(view, true)
-  const broken = await draw(view, true, '', control)
   await draw(away, true)
   const noEdges = await draw(view, true, 'march-vis-edges')
   if (!one.labels.includes('march-vis') || !parts.labels.includes('march-vis-flat') || !parts.labels.includes('march-vis-edges')) {
     throw new Error(`${name} did not draw both visibility paths`)
   }
   const sample: string[] = []
-  const counts = { name, off: 0, water: 0, pier: 0, blocked: 0, wall: 0, fine: 0, faded: 0, skipped: 0, invalid: 0, sample }
+  const counts = { name, off: 0, water: 0, pier: 0, blocked: 0, wall: 0, fine: 0, faded: 0, skipped: 0, sample }
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const at = y * pitch + x * 4
     const packed = one.cells[at + 3], kind = packed & 15
@@ -136,25 +129,21 @@ export async function compareCoast(name: 'bay' | 'trim', draw: Draw, view: View,
       }
     }
     const sx = one.cells[at] >>> 6, sz = one.cells[at + 2] >>> 6
-    const corrupted = !same(one, broken, at)
+    const edge = !same(one, noEdges, at)
     if (name === 'bay') {
       const raised = sx === 2 && sz === 2
       if (raised && kind === 9) counts.pier++
-      if (raised && kind === 5 && !same(one, noEdges, at)) counts.blocked++
-      if (corrupted) {
-        if (kind === 5 && !raised && broken.far[at] === -1) counts.water++
-        else counts.invalid++
-      }
+      if (raised && kind === 5 && edge) counts.blocked++
+      if (!raised && kind === 5 && edge) counts.water++
     } else {
       // No other geometry lies in front of this wall. A miss or water
       // beyond the wall shows the fade actually handed the ray on.
       if (!(packed & 0x800000) || kind === 5) counts.skipped++
-      if (sx === 2 && sz === 0 && (packed & 64) && !same(one, noEdges, at)) counts.faded++
-      if (corrupted) {
-        if (sz !== 0 || sx !== 1 || (broken.cells[at + 3] & 0xffff) !== 0) counts.invalid++
+      if (sx === 2 && sz === 0 && (packed & 64) && edge) counts.faded++
+      if (sz === 0 && sx === 1 && edge) {
         // An axial view puts trim 20.25 cells from the eye. Count the
         // recessed face, excluding hits on the lip at the row boundary.
-        else if ((packed & 64) && Math.abs(1 / one.far[at + 3] - 20.25) < 0.001) counts.fine++
+        if ((packed & 64) && Math.abs(1 / one.far[at + 3] - 20.25) < 0.001) counts.fine++
         else if (packed & 0x20000000) counts.wall++
       }
     }

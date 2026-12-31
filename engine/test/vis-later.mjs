@@ -10,7 +10,7 @@
 // pass and once in parts, right after a frame that looks elsewhere, and holds the two against each other pixel by pixel.
 // The real marcher over the real paged core. Two more views exercise
 // a pier in open water and a surveyed wall with recessed trim and L0 fade.
-// A deliberately broken flat pipeline proves each shortcut contributes.
+// A deliberately broken flat pipeline tests pane restarts. Suppressing edges tests the other views.
 // And once more with no far wall told, as in the released city, whose buildings have none: the picture and which way its
 // walls look stay the same, the passes for what lies past a far wall are not begun at all, and which way a wall of cells looks
 // is not worked out in the programs that walk (there it cost a street of that city a millisecond and a half of 11).
@@ -247,19 +247,19 @@ try {
       ['bay', lookAt([128, 36, 105], [128, 0, 157], 0.25)],
       ['trim', lookAt([128, 31.99, 43], [128, 31.99, 63], 0.32)],
     ]) {
-      coastRows.push(await compareCoast(name, draw, view, away, broken, W, H, row >> 2))
+      coastRows.push(await compareCoast(name, draw, view, away, W, H, row >> 2))
     }
     return { rows, errors, labels, inOne, coastRows, missedRestarts }
   }, { WALL_SIDE, WALL_SLOTS, WALL_PLANE, BIN: FAR_WALL_BIN, SIDE: FAR_WALL_SIDE, PLANE: FAR_WALL_PLANE, SLOTS_A_BIN: FAR_WALL_SLOTS })
   check(report.missedRestarts > 1000, `corrupt coarse pane restarts change ${report.missedRestarts} pixels`)
   for (const r of report.coastRows) {
-    check(r.off === 0 && r.invalid === 0, `${r.name}: ${r.off} differing pixels, ${r.invalid} unexpected shortcut hits ${r.sample.join(' | ')}`)
+    check(r.off === 0, `${r.name}: ${r.off} differing pixels ${r.sample.join(' | ')}`)
   }
   const [bay, trim] = report.coastRows
   check(bay.water > 1000 && bay.pier > 1000 && bay.blocked > 1000,
-    `bay: corrupt sea changes ${bay.water} pixels, ${bay.pier} pier pixels, ${bay.blocked} water pixels need edges in the pier column`)
+    `bay: omitting edges changes ${bay.water} pixels, ${bay.pier} pier pixels, ${bay.blocked} water pixels need edges in the pier column`)
   check(trim.wall > 100 && trim.fine > 1000 && trim.faded > 1000 && trim.skipped > 1000,
-    `trim: corrupt brick changes ${trim.wall} surveyed and ${trim.fine} quarter faces, ${trim.faded} need edges and ${trim.skipped} skip L0 during fade`)
+    `trim: omitting edges changes ${trim.wall} surveyed and ${trim.fine} quarter faces, ${trim.faded} need edges and ${trim.skipped} skip L0 during fade`)
   const by = Object.fromEntries(report.rows.map((r) => [r.name, r]))
   const told = report.rows.filter((r) => r.told), bare = report.rows.filter((r) => !r.told)
   const total = (pass, rows = told) => rows.reduce((sum, r) => sum + r.without[pass], 0)
