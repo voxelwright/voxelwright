@@ -743,6 +743,33 @@ it('links the first opposing hit to its solver step even outside the selected wi
   assert.equal(changed.candidate.approach?.firstImpact?.otherId, 59)
 })
 
+it('describes an unresolved solver material without claiming the runner hit air', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gameplay-material-'))
+  try {
+    const file = join(dir, 'unknown.json')
+    for (const otherId of [0, 59]) for (const material of ['unknown', 'air']) {
+      const report = blockedCourse()
+      Object.assign(report.firstImpact!, { otherId, material, candidateCell: null })
+      assert.equal(inspectTrace(report).approach?.firstImpact?.material, 'unknown')
+      writeFileSync(file, JSON.stringify(report))
+      const run = runCli([file, '--text'])
+      assert.equal(run.exitCode, 0)
+      assert.ok(run.stdout.includes((otherId ? 'body 59' : 'standing world') + ' (material unknown)'))
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('requires an explicit cell result and only permits a solid candidate for standing hits', () => {
+  const base = blockedCourse()
+  for (const change of [{ candidateCell: undefined }, { otherId: 59 }, { candidateCell: { at: [700, 524, 3939], material: 'air' } }]) {
+    const inconsistent = clone(base)
+    Object.assign(inconsistent.firstImpact!, change)
+    assert.equal(compareTraces(base, inconsistent).verdict, 'incomplete_data')
+  }
+})
+
 it('separates an absent probe, a run with no reported hit and inconsistent impact data', () => {
   const legacy = courseTrace()
   const clear = { ...legacy, firstImpact: null }

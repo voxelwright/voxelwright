@@ -339,19 +339,23 @@ function opposingHit(hit: RecorderReport['firstImpact'], frames: Sample[], strik
   if (hit === undefined) return { status: 'unavailable' as const, firstImpact: null }
   if (hit === null) return { status: 'none_reported' as const, firstImpact: null }
   const invalid = { status: 'invalid' as const, firstImpact: null }
-  const { step, t, otherId, material, speedBefore, speedAfter, speedLost, took, pushZ, runner } = hit
+  const { step, t, otherId, speedBefore, speedAfter, speedLost, took, pushZ, runner } = hit
+  // Earlier captures looked up kind zero as air even when the solver had no material.
+  const material = hit.material === 'air' ? 'unknown' : hit.material
+  if (material !== 'unknown' && !MATERIALS.includes(material)) return invalid
   if (!Number.isSafeInteger(step) || step <= 0) return invalid
   const frame = frames[step - 1]
   const at = asVec3(hit.at), size = asVec3(runner?.size), center = asVec3(runner?.center), rot = rotation(runner?.rot)
   if (!strike || !frame || frame.step !== step || frame.tMs !== t || t <= strike.tMs ||
-      !at || !size || size.some(n => n <= 0) || !center || !rot || !MATERIALS.includes(material) ||
+      !at || !size || size.some(n => n <= 0) || !center || !rot ||
       !Number.isSafeInteger(otherId) || otherId < 0 || !Number.isSafeInteger(runner.id) || runner.id <= 0 || otherId === runner.id ||
       !Number.isSafeInteger(runner.groundedFeet) || runner.groundedFeet < 0 ||
       ![speedBefore, speedAfter, speedLost, took, pushZ].every(isFiniteNum) || took <= 0 || pushZ <= 0 || pushZ > 1.00001 ||
       Math.abs(speedBefore - speedAfter - speedLost) > 1e-6) return invalid
   const cell = hit.candidateCell
   let candidateCell: typeof cell = null
-  if (cell != null) {
+  if (cell !== null) {
+    if (!cell || otherId !== 0 || cell.material === 'air') return invalid
     const point = asVec3(cell.at)
     if (!point || !equal(point, at.map(Math.floor)) || !MATERIALS.includes(cell.material)) return invalid
     candidateCell = { at: point, material: cell.material }
@@ -677,10 +681,15 @@ export function compareTraces(baselineReport: RecorderReport, candidateReport: R
   }
 }
 
+function describeObstacle({ otherId, material }: { otherId: number, material: string }) {
+  if (material === 'unknown') return (otherId === 0 ? 'standing world' : 'body ' + otherId) + ' (material unknown)'
+  return otherId === 0 ? 'standing ' + material : material + ' body ' + otherId
+}
+
 function describeApproach(r: ReturnType<typeof inspectCourse>) {
   const hit = r.firstImpact
   const impact = hit
-    ? `${hit.otherId === 0 ? 'standing ' + hit.material : hit.material + ' body ' + hit.otherId} at step ${hit.step} (ends ${hit.stepEndMs}ms), forward speed ${round3(hit.speedBeforeMps)} → ${round3(hit.speedAfterMps)}m/s`
+    ? `${describeObstacle(hit)} at step ${hit.step} (ends ${hit.stepEndMs}ms), forward speed ${round3(hit.speedBeforeMps)} → ${round3(hit.speedAfterMps)}m/s`
     : r.impactStatus.replaceAll('_', ' ')
   return `${r.shot} @ ${r.fps} Hz · first foot past far face=${r.firstPastFarFaceMs == null ? 'unobserved' : r.firstPastFarFaceMs + 'ms'} · final speed=${r.finalSpeedMps ?? '?'}m/s · first opposing hit=${impact}`
 }

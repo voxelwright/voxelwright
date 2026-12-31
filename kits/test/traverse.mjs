@@ -56,6 +56,7 @@ for (const fps of [30, 60, 120]) {
   if (brick.firstImpact) {
     const { otherId, runner, took, pushZ } = brick.firstImpact
     assert.notEqual(otherId, runner.id)
+    if (otherId !== 0) assert.equal(brick.firstImpact.candidateCell, null, 'a body hit cannot identify a standing cell')
     assert.ok(took > 0 && pushZ > 0)
   }
 }

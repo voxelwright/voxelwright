@@ -41,15 +41,17 @@ function impactProbe(core: CoreSubset<'living_last' | 'bodies_words' | 'bodies_s
       if (took <= 0 || pushZ <= 0) continue
       const runner = told.moves.find(m => m.id === id)
       assert.ok(runner)
+      const otherId = isA ? hit.b : hit.a // 0 is the standing world
+      const kind = (isA ? hit.kindB : hit.kindA) & 15
       // The contact point is reported, the exact world voxel is not. Probe
       // just the cell containing that point at the end of the step.
       const cell = hit.at.map(Math.floor) as [number, number, number]
       return {
-        step, t, at: hit.at, otherId: isA ? hit.b : hit.a, // 0 is the standing world
-        material: MATERIALS[(isA ? hit.kindB : hit.kindA) & 15],
+        step, t, at: hit.at, otherId,
+        material: kind ? MATERIALS[kind] : 'unknown',
         took, pushZ, speedBefore, speedAfter, speedLost: speedBefore - speedAfter,
         runner: { id, size: BODY, center: runner.pos, rot: runner.rot, groundedFeet: live.feet },
-        candidateCell: core.world_stops(...cell) ? { at: cell, material: MATERIALS[core.world_kind(...cell) & 15] } : null,
+        candidateCell: otherId === 0 && core.world_stops(...cell) ? { at: cell, material: MATERIALS[core.world_kind(...cell) & 15] } : null,
       }
     }
     return null
