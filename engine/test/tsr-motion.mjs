@@ -72,6 +72,26 @@ fn railing(p: vec2f) -> bool {
   return tread < 0.74 || post < 0.82;
 }
 fn railingColour(front: bool) -> vec3f { return vec3f(select(0.68, 0.075, front)); }
+// A plate for a slow change of light: grain, stripes and 1.2 px lettering, in
+// thirds. The first two are filtered textures, the letters are point sampled.
+const FONT = array<u32, 28>(14, 17, 31, 17, 17, 17, 17, 30, 17, 30, 17, 17, 17, 30, 15, 16, 16, 16, 16, 16, 15, 31, 16, 30, 16, 16, 16, 31);
+fn plateTexel(p: vec2f) -> f32 {
+  if (p.x >= 108.0) { return select(1.65, 0.35, (i32(p.x) & 4) != 0); }
+  return 0.82 + 0.36 * fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453);
+}
+fn plate(p: vec2f) -> f32 {
+  if (p.x < 212.0) {
+    let q = floor(p - 0.5);
+    let f = fract(p - 0.5);
+    return mix(mix(plateTexel(q), plateTexel(q + vec2f(1.0, 0.0)), f.x),
+               mix(plateTexel(q + vec2f(0.0, 1.0)), plateTexel(q + 1.0), f.x), f.y);
+  }
+  let c = vec2i(floor((p - vec2f(212.0, 0.0)) / 1.2));
+  let cell = c / vec2i(7, 9);
+  let at = c - cell * vec2i(7, 9);
+  let ink = all(at < vec2i(5, 7)) && ((FONT[((cell.x + cell.y) % 4) * 7 + min(at.y, 6)] >> u32(max(0, 4 - at.x))) & 1u) == 1u;
+  return select(1.6, 0.2, ink);
+}
 @fragment fn planes(@builtin(position) pixel: vec4f) -> @location(0) vec4u {
   if (u.mode == 20.0) {
     // Even columns alternate between thin facets at different depths.
@@ -84,7 +104,7 @@ fn railingColour(front: bool) -> vec3f { return vec3f(select(0.68, 0.075, front)
     let face = select(1u, 3u, i32(pixel.x) % 2 == 0);
     return vec4u(vec3u(u32(u.gain)), (1u << 23u) | (face << 20u));
   }
-  if (u.mode == 21.0) { return vec4u(vec3u(48u), (1u << 23u) | (1u << 20u)); }
+  if (u.mode == 21.0 || u.mode == 22.0) { return vec4u(vec3u(48u), (1u << 23u) | (1u << 20u)); }
   if (u.mode != 15.0) { return vec4u(0u); }
   let front = railing((pixel.xy + u.jitter) / u.size * OUTPUT + u.offset);
   return select(vec4u(48u, 48u, 48u, (1u << 23u) | (1u << 20u)),
@@ -189,6 +209,10 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     z = select(30.0, 29.6, shoe);
     vel = select(road, u.stepPx, shoe) / OUTPUT;
   }
+  if (u.mode == 22.0) {
+    col = vec3f(plate(uv * OUTPUT) * u.gain);
+    vel = vec2f(0.0);
+  }
   var mask = 0.0;
   if (u.mode == 11.0) {
     // A reactive sprite crosses the sky without changing its depth or motion.
@@ -205,7 +229,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   // on the right. Only a matching vis1.w means that the march supplied depth.
   let fine = u.mode == 10.0 && pixel.x < 160.0;
   let depth = 1.0 / select(z, z * 4.0, fine);
-  return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine || u.mode == 14.0 || u.mode == 15.0 || u.mode == 16.0 || u.mode == 20.0 || (u.mode == 21.0 && !shoe))), mask, depth);
+  return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine || u.mode == 14.0 || u.mode == 15.0 || u.mode == 16.0 || u.mode == 20.0 || u.mode == 22.0 || (u.mode == 21.0 && !shoe))), mask, depth);
 }
 @fragment fn reference(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
   var sum = vec3f(0.0);
@@ -251,7 +275,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
         pass.end()
       }
       scene(draw, targets)
-      const tagged = voxelHistory || mode === 15 || mode === 16 || mode === 20 || mode === 21 || (mode === 14 && gain !== 1)
+      const tagged = voxelHistory || mode === 15 || mode === 16 || mode === 20 || mode === 21 || mode === 22 || (mode === 14 && gain !== 1)
       if (mode === 10 || tagged) scene(drawPlanes, [vis0])
       if (reference) scene(drawRef, [ref])
       if (exposure !== undefined) device.queue.writeBuffer(eye, 0, new Float32Array([exposure]))
@@ -562,6 +586,36 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     }
     legacy.destroy()
 
+    // Headlights or a cloud change the light on a still street over half a second. Its stored detail must arrive at the
+    // same picture as if the light had always been so (#3121), and lettering in constant light must not wander to get there.
+    const relit = async (from, to) => {
+      const frames = []
+      for (let f = 0; f < 312; f++) {
+        const gain = from + (to - from) * Math.min(1, Math.max(0, (f - 63) / 32))
+        const data = await render(taa, f, { mode: 22, gain, jitter: upscaleJitter(f, W, W), voxelHistory: 'steady', pixels: f >= 304 || (f >= 264 && f < 272) })
+        if (data) frames.push(data)
+      }
+      return { early: frames.slice(0, 8), late: frames.slice(8) }
+    }
+    const level = (data, i) => 255 * Math.sqrt(data[i * 4 + 1])
+    const plate = (x0, x1, fn) => {
+      let sum = 0, peak = 0, n = 0
+      for (let y = 12; y < H - 12; y++) for (let x = x0; x < x1; x++) { const d = fn(y * W + x); sum += d; peak = Math.max(peak, d); n++ }
+      return { mean: sum / n, peak }
+    }
+    const relightStart = performance.now(), relight = []
+    const bright = await relit(0.25, 0.25), dim = await relit(0.15, 0.15)
+    for (const [name, ramp, always] of [['rise', await relit(0.15, 0.25), bright], ['fall', await relit(0.25, 0.15), dim]]) {
+      const settled = (x0, x1) => plate(x0, x1, i => ramp.late.reduce((s, d, k) => s + Math.abs(level(d, i) - level(always.late[k], i)), 0) / 8)
+      relight.push({ name, grain: settled(12, 96).mean, stripes: settled(120, 200).mean, letters: settled(224, 308).mean,
+        // The same jitter phases 40 frames apart, then the spread across one cycle of phases.
+        wander: plate(224, 308, i => Math.max(...always.late.map((d, k) => Math.abs(level(d, i) - level(always.early[k], i))))),
+        shimmer: plate(224, 308, i => { const v = always.late.map(d => level(d, i)); return Math.max(...v) - Math.min(...v) }).mean })
+      await save(ramp.late[7], `relight-${name}`)
+      await save(always.late[7], `relight-${name}-always`)
+    }
+    const relightSeconds = (performance.now() - relightStart) / 1000
+
     // Known input radiance and nontrivial exposure steps make accidental pre-exposure or
     // double tone mapping observable. Exposure alone must never drop the surface's confidence.
     let exposureError = 0, lastConfidence = 0
@@ -587,7 +641,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     read.destroy(); uniform.destroy(); eye.destroy()
     for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
     const error = await device.popErrorScope()
-    return { steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+    return { relight, relightSeconds, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
   }, Boolean(capture))
   if (capture) {
     mkdirSync(capture, { recursive: true })
@@ -655,6 +709,13 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   for (const s of report.steps) {
     check(s.worst < 0.1 && s.over < 5e-4, `${s.name} no outline of a shoe on the asphalt it left, ${s.speed} px a frame at ${s.scale}x with the road going by at ${s.road}, brightest ${fmt(s.worst)} over the grain, ${(s.over * 1e4).toFixed(1)} of 10,000 pixels`)
   }
+  for (const r of report.relight) {
+    check(r.grain <= 3 && r.stripes <= 6 && r.letters <= 6,
+      `detail follows a slow ${r.name} of light, mean levels of 255 from constant light: grain ${r.grain.toFixed(2)}, stripes ${r.stripes.toFixed(2)}, lettering ${r.letters.toFixed(2)}`)
+    check(r.wander.mean <= 0.25 && r.wander.peak <= 3 && r.shimmer <= 0.8,
+      `still lettering holds in the ${r.name === 'rise' ? 'brighter' : 'dimmer'} constant light, levels of 255: ${r.wander.mean.toFixed(2)} mean and ${r.wander.peak.toFixed(2)} peak after 40 frames, ${r.shimmer.toFixed(2)} across the jitter`)
+  }
+  console.log(`slow light: 1,248 frames in ${report.relightSeconds.toFixed(1)} s`)
   check(report.exposureError < 0.003 && report.lastConfidence > 0.9, `exposure changes keep scene radiance and history, max error ${fmt(report.exposureError)}, confidence ${fmt(report.lastConfidence)}`)
   check(report.jitterOK, 'per-view jitter continues across scale changes, resets on cuts, and leaves photo phases in order')
   const d = report.drs

@@ -708,7 +708,12 @@ fn subWeights(d: vec2f) -> vec4f {
   return w * w;
 }
 
-fn accumulateSub(prevUV: vec2f, renderPos: vec2f, taps: vec4f, prior: f32) -> vec4f {
+// An 8-bit code is coarser than one still frame's step (2% of the gap), so on
+// its own a quadrant within 25 codes of new light never moves (#3121). histY is
+// what the same quartet averaged before it was rounded, kept in the colour
+// history. While both are exact copies, give the rounding back first, to the
+// quadrants this phase moves the same way. The output keeps the exact mean.
+fn accumulateSub(prevUV: vec2f, renderPos: vec2f, taps: vec4f, prior: f32, histY: f32) -> vec4f {
   // Reproject before computing the four tap weights. Keeping those
   // vectors live across the cubic raises register pressure on integrated GPUs.
   let code = subHistory(prevUV);
@@ -720,8 +725,17 @@ fn accumulateSub(prevUV: vec2f, renderPos: vec2f, taps: vec4f, prior: f32) -> ve
   let e = subWeights(d + scale);
   let lum = taps / (max(1.0 - taps, vec4f(1e-4)) * workExposure());
   let sum = a * lum.x + b * lum.y + c * lum.z + e * lum.w;
-  let old = code / max(1.0 - code, vec4f(1.0 / 255.0));
-  return old + (sum - old * (a + b + c + e)) * min(0.95, 1.3 / max(prior, 1.0));
+  let w = a + b + c + e;
+  var old = code / max(1.0 - code, vec4f(1.0 / 255.0));
+  if (all(abs(2.0 * fract(prevUV * params.outputInfo.xy) - 1.0) < vec2f(0.002))) {
+    // Half a code in each quadrant is all that rounding can have taken.
+    let bound = dot(1.0 + old, 1.0 + old) / 2040.0;
+    let exact = histY / (max(1.0 - histY, 1e-4) * workExposure());
+    let lost = clamp(exact - dot(old, vec4f(0.25)), -bound, bound);
+    let share = max((sum - old * w) * sign(lost), vec4f(0.0)) + 0.001 * (old + 0.004);
+    old += lost * share / dot(share, vec4f(0.25));
+  }
+  return old + (sum - old * w) * min(0.95, 1.3 / max(prior, 1.0));
 }
 
 struct Surface {
@@ -1070,7 +1084,8 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
   var rgb = workInv(mix(history, fresh, alpha));
   let luma = ycocgLuma(rgb);
   var sub = vec4f(luma);
-  let fineDetail = cur.sigma.x > 0.008 || abs(ycocgLuma(hist.rgb) - cur.mean.x) > 0.01;
+  let histY = ycocgLuma(hist.rgb);
+  let fineDetail = cur.sigma.x > 0.008 || abs(histY - cur.mean.x) > 0.01;
   if (DENSE_HISTORY && useDetail > 0.0 && !demod && fineDetail) {
     // Clipping at a stationary edge can drain colour confidence even
     // while the quadrants still cover both sides. Treat the previous
@@ -1079,7 +1094,7 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     if (!s.divergent && !s.effect && length(s.vel * outSize) < 0.12 && any(abs(params.jitterFlags.xy) > vec2f(1e-4)) && hist.a > 0.35) {
       subPrior *= 6.5;
     }
-    var gathered = accumulateSub(prevUV, renderPos, cur.taps, subPrior);
+    var gathered = accumulateSub(prevUV, renderPos, cur.taps, subPrior, histY);
     // Bound the luminance on mixed layers and strong colour edges. On
     // a flat footprint keep the brief hold for a missed subpixel feature.
     let mixed = s.span > 0.004 || s.mixed || s.effect || max(cur.sigma.y, cur.sigma.z) > 0.04;
@@ -1121,7 +1136,11 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
       rgb = mix(rgb, workInv(mean), constant * strength);
     }
   }
-  textureStore(historyOut, px, vec4f(cleanRgb(rgb), clamp(weight / cap, 0.0, 1.0)));
+  var stored = cleanRgb(rgb);
+  // A storage write may truncate to half float. Against a 2% step that is a
+  // constant pull towards black, so round to the nearest half here.
+  if (DENSE_HISTORY) { stored = bitcast<vec3f>((bitcast<vec3u>(stored) + 0x1000u) & vec3u(0xffffe000u)); }
+  textureStore(historyOut, px, vec4f(stored, clamp(weight / cap, 0.0, 1.0)));
   storeMeta(px, s.depth, s.tag, vec2f(cur.lo.x, cur.hi.x), state, sub, select(0.0, s.reactive, s.effect));
 }
 `
