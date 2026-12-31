@@ -969,6 +969,32 @@ fn fit_told(b: &mut Body, spec: super::ballast::MassSpec) -> bool {
 const BLAST_ON_CARS: f32 = 17.0;
 
 impl Bodies {
+    /// Wakes any sleeping non-ghost figure whose torso and head are embedded in solid voxels so
+    /// `advance()` never skips stepping an embedded sleeper when all bodies are asleep (#2975).
+    pub(in crate::bodies) fn wake_buried_figures(&mut self) {
+        let o = self.origin;
+        for i in 0..self.list.len() {
+            if !self.list[i].asleep {
+                continue;
+            }
+            let buried = if let Some(live) = self.list[i].live.as_ref()
+                && live.figure
+                && !live.ghost
+            {
+                let frame = match &live.archetype {
+                    Archetype::WallClinger(wc) => wc.frame,
+                    _ => None,
+                };
+                walker::figure_body_buried(&mut self.ground, o, &self.list[i], live, frame)
+            } else {
+                false
+            };
+            if buried {
+                self.list[i].rouse();
+            }
+        }
+    }
+
     /// Every living thing that is awake is moved by its motor.
     pub(in crate::bodies) fn motors(&mut self, h: f32) {
         for i in 0..self.list.len() {
@@ -976,23 +1002,39 @@ impl Bodies {
         }
     }
 
-    /// One living thing's motor, if it is awake.
+    /// One living thing's motor, if it is awake (or a sleeping figure that became embedded in solid voxels, #2975).
     pub(in crate::bodies) fn motor_of(&mut self, i: usize, h: f32) {
         if self.list[i].asleep {
-            if let Some(live) = &mut self.list[i].live {
-                let has_wet = live.vehicle().is_some_and(|v| v.wetness > 0.0);
-                if has_wet {
-                    live.heard += h;
-                    if live.heard >= HOLD {
-                        if let Some(v) = live.vehicle_mut() {
-                            v.wetness = 0.0;
-                            v.road_pulse = 0;
-                            v.elec_stall = 0.0;
+            let buried_figure = if let Some(live) = self.list[i].live.as_ref()
+                && live.figure
+                && !live.ghost
+            {
+                let frame = match &live.archetype {
+                    Archetype::WallClinger(wc) => wc.frame,
+                    _ => None,
+                };
+                walker::figure_body_buried(&mut self.ground, self.origin, &self.list[i], live, frame)
+            } else {
+                false
+            };
+            if buried_figure {
+                self.list[i].rouse();
+            } else {
+                if let Some(live) = &mut self.list[i].live {
+                    let has_wet = live.vehicle().is_some_and(|v| v.wetness > 0.0);
+                    if has_wet {
+                        live.heard += h;
+                        if live.heard >= HOLD {
+                            if let Some(v) = live.vehicle_mut() {
+                                v.wetness = 0.0;
+                                v.road_pulse = 0;
+                                v.elec_stall = 0.0;
+                            }
                         }
                     }
                 }
+                return;
             }
-            return;
         }
         let Some(mut live) = self.list[i].live.take() else { return };
         if let Some(f) = live
@@ -1998,10 +2040,23 @@ impl Bodies {
             return true;
         }
         self.lets_go(at);
+        let prev_pos = self.list[at].pos;
+        let local_move = (0..3).all(|a| (pos[a] - prev_pos[a]).abs() <= 20.0);
+        {
+            let b = &mut self.list[at];
+            b.rouse();
+            b.prev_pose = None;
+            (b.pos, b.rot, b.vel, b.spin) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3]);
+        }
+        let still_buried_local = local_move
+            && self.list[at].live.as_ref().is_some_and(|live| {
+                let frame = match &live.archetype {
+                    Archetype::WallClinger(wc) => wc.frame,
+                    _ => None,
+                };
+                walker::figure_body_buried(&mut self.ground, self.origin, &self.list[at], live, frame)
+            });
         let b = &mut self.list[at];
-        b.rouse();
-        b.prev_pose = None;
-        (b.pos, b.rot, b.vel, b.spin) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3]);
         let front = turn(b.rot, FRONTS[b.live.as_ref().unwrap().front as usize]);
         let live = b.live.as_mut().unwrap();
         live.heading = front[2].atan2(front[0]);
@@ -2013,7 +2068,11 @@ impl Bodies {
             veh.reset_on_place();
         }
         if let Some(wk) = live.walker_mut() {
-            wk.reset_on_place();
+            if still_buried_local {
+                wk.reset_sea_on_local_place();
+            } else {
+                wk.reset_on_place();
+            }
         }
         for foot in &mut live.feet {
             (foot.road, foot.rise, foot.surf) = (f32::NAN, 0.0, 1.0);

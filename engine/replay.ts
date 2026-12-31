@@ -5,7 +5,8 @@
 // physics/input (keyboard + touch stick + driving) and traffic windows to attempt reproducing recorded anomalies.
 //
 //   node replay.ts <bundle.json> [--out DIR] [--url http://127.0.0.1:port] [--dist dist-sf] [--headed]
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -612,6 +613,50 @@ export async function replayUncleanExit(page: Page, unclean: UncleanExit | null 
 }
 
 /**
+ * Decides whether `replayBundle` should serve a prebuilt `dist-sf` directory instead of the live worktree engine (#2975).
+ * Explicit `--dist` always wins; an explicit `--url` without `--dist` never switches to `dist-sf`; otherwise an auto-discovered
+ * `dist-sf` is used only when its `sf/current.json` mtime is at least as new as the latest source change and the tree is clean,
+ * so linked worktrees with stale shared `dist-sf` symlinks replay against current branch code instead of old assets.
+ */
+export function shouldUseDistSf(opts: {
+  explicitDist?: string
+  explicitUrl?: string
+  localRealm?: string | null
+  distIndexExists: boolean
+  distBuiltMs?: number | null
+  sourceModifiedMs?: number | null
+  sourceDirty?: boolean
+}): boolean {
+  if (opts.explicitDist) return true
+  if (opts.explicitUrl) return false
+  if (opts.localRealm !== 'sf' || !opts.distIndexExists) return false
+  if (opts.sourceDirty) return false
+  if (typeof opts.distBuiltMs !== 'number' || !Number.isFinite(opts.distBuiltMs)) return false
+  if (typeof opts.sourceModifiedMs === 'number' && Number.isFinite(opts.sourceModifiedMs) && opts.sourceModifiedMs > opts.distBuiltMs) {
+    return false
+  }
+  return true
+}
+
+function readDistSfFreshness(distDir: string): { distBuiltMs: number | null; sourceModifiedMs: number | null; sourceDirty: boolean } {
+  let distBuiltMs: number | null = null
+  try {
+    distBuiltMs = statSync(join(distDir, 'sf', 'current.json')).mtimeMs
+  } catch { /* incomplete or missing current.json */ }
+  const repoRoot = resolve(here, '..')
+  const paths = ['engine/sf', 'engine/page', 'engine/core', 'engine/kit', 'games/voxels-world/places/sf']
+  let sourceModifiedMs: number | null = null
+  let sourceDirty = false
+  try {
+    const ct = Number(execFileSync('git', ['log', '-1', '--format=%ct', '--', ...paths], { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim())
+    if (Number.isFinite(ct) && ct > 0) sourceModifiedMs = ct * 1000
+    const status = execFileSync('git', ['status', '--porcelain', '--', ...paths], { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    sourceDirty = status.length > 0
+  } catch { /* outside a git checkout */ }
+  return { distBuiltMs, sourceModifiedMs, sourceDirty }
+}
+
+/**
  * Replays a saved feedback or session bundle against the live engine in headless Chrome.
  * Can be called programmatically (e.g. from games/voxels-world/test/telemetry.mjs) or via CLI.
  */
@@ -631,13 +676,23 @@ export async function replayBundle(bundlePath: string, options: { out?: string; 
   }
 
   const meta: NonNullable<ReplayBundle['meta']> = bundle.meta || {}
-  const useSf = Boolean(options.dist || (meta.localRealm === 'sf' && existsSync(join(here, 'dist-sf', 'sf', 'index.html'))))
   const distDir = options.dist ? resolve(options.dist) : join(here, 'dist-sf')
+  const distIndexExists = existsSync(join(distDir, 'sf', 'index.html'))
+  const freshness = !options.dist && !options.url && meta.localRealm === 'sf' && distIndexExists
+    ? readDistSfFreshness(distDir)
+    : { distBuiltMs: null, sourceModifiedMs: null, sourceDirty: false }
+  const useSf = shouldUseDistSf({
+    explicitDist: options.dist,
+    explicitUrl: options.url,
+    localRealm: meta.localRealm,
+    distIndexExists,
+    ...freshness,
+  })
 
   let server: { url: string; stop(): unknown } | null = null
   let baseUrl = options.url || ''
   if (!baseUrl) {
-    if (useSf && existsSync(join(distDir, 'sf', 'index.html'))) {
+    if (useSf && distIndexExists) {
       server = await plain(distDir, '127.0.0.1', 0)
       baseUrl = server.url
     } else {
@@ -660,7 +715,7 @@ export async function replayBundle(bundlePath: string, options: { out?: string; 
     const params = new URLSearchParams()
     if (!useSf) {
       params.set('fly', '0')
-      if (meta.bay && !meta.localRealm) params.set('bay', '1')
+      if (meta.bay || meta.localRealm === 'sf') params.set('bay', '1')
     }
     if (settings.hour !== null && settings.hour !== undefined) params.set('hour', String(settings.hour))
     if (settings.rain) params.set('rain', String(settings.rain))
@@ -678,10 +733,16 @@ export async function replayBundle(bundlePath: string, options: { out?: string; 
     // If SF landing first-view is up, engage directly so pose/streetLife are live.
     if (useSf) {
       await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine?.explore, null, { timeout: 120_000 }).catch(() => {})
-      await page.evaluate(() => {
-        const e = globalThis.engine
-        if (e.explore && e.explore.state !== 'in') void e.explore.go()
-      })
+    }
+    const hadExplore = await page.evaluate(() => {
+      const e = globalThis.engine
+      if (e.explore && e.explore.state !== 'in') {
+        void e.explore.go()
+        return true
+      }
+      return false
+    })
+    if (hadExplore) {
       await page.waitForFunction(() => !globalThis.engine.explore || globalThis.engine.explore.state === 'in', null, { timeout: 60_000 }).catch(() => {})
     }
 

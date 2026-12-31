@@ -392,6 +392,8 @@ impl Bodies {
         }
         // A ghost put somewhere else wakes what slept on it and what it is now in (sleep.rs, #370).
         self.stir_about_moved();
+        // Wake any sleeping figure that became embedded in solid voxels so the step loop runs unstick (#2975).
+        self.wake_buried_figures();
         let max_steps = budget.steps;
         let mut rest_budget = self.rest_budget;
         let has_cables_or_sensors = !self.joints.cables().is_empty() || self.has_enabled_sensor();

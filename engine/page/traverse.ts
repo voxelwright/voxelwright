@@ -651,11 +651,16 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const [x, z] = ride.wayOut(p.speed[0], p.speed[2]), on = { yaw: p.yaw + ride.turn, speed: [x + ride.speed[0], p.speed[1] + ride.speed[1], z + ride.speed[2]] as Vec3 }
     return isEnd(p) ? { ...p, ...on, feet: p.feet && ride.out(p.feet) } : { ...p, ...on, feet: ride.out(p.feet), left: held(p.left), right: held(p.right) }
   }
-  let move: Move | null = null, doing: TakeName | null = null, waits = false, airFor = 0, crouched = false, balked = 0, lasted = 0, rests = 0
+  let move: Move | null = null, doing: TakeName | null = null, waits = false, airFor = 0, crouched = false, balked = 0, lasted = 0, rests = 0, buriedFor = 0
   /** Where the move had the body last, as the move has it: the way on from there is looked along before it is gone. */
   let last: Vec3 | null = null
   /** Whether a body with its feet there has its chest in something. */
   const shutAt = (feet: Readonly<Vec3>): boolean => { const found = columns(feet[0], Math.round(feet[1]) + CHEST.from, feet[2], 1, 0, 1, 1, 1); return !!found && (found[0] & CHEST_ROWS) !== 0 }
+  /** Whether both chest (`+10`) and head (`+15`) cells are solid (matching `recorder.ts`'s `inside_solid` check, #2975). */
+  const buriedAt = (feet: Readonly<Vec3>): boolean => {
+    const found = columns(feet[0], Math.floor(feet[1]) + 10, feet[2], 1, 0, 1, 1, 1)
+    return !!found && (found[0] & 1) !== 0 && (found[0] & (1 << 5)) !== 0
+  }
   const through = (from: Readonly<Vec3>, to: Readonly<Vec3>): boolean => {
     const dx = to[0] - from[0], dz = to[2] - from[2], far = Math.hypot(dx, dz)
     if (far > 1.5) {
@@ -845,20 +850,26 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
       crouched = asks.crouch
       if (!move && drops && slide && !asks.off && Math.hypot(asks.speed[0], asks.speed[2]) >= SLIDE.from) move = about(now.feet, (asks) => slides(slide, asks, ground))
       if (!move && balked === 0) move = asks.water !== undefined ? fromWater(asks, asks.water) : asks.off ? fromAir(asks) : rests > 0 ? fromGround({ ...asks, jump: false }) : fromGround(asks) ?? (asks.jump && !waits ? bareWall(asks) : null)
-      if (!move) { doing = null; return null }
+      if (!move) { doing = null; buriedFor = 0; return null }
       const asked = asOnIt(now)
       let out = move.step(dt, asked)
       // Through a wall it does not go, whatever the move had in mind: it stops where it last was, and falls from there.
       // (A roll and a slide are lower than that, and look for themselves.)
       const to = out.feet, from: Readonly<Vec3> = last ?? asked.feet
-      if (to && !LOW.has(doing ?? '') && through(from, to)) { balked = BALKS; out = { speed: [0, Math.min(0, asked.speed[1]), 0], grounded: false, yaw: out.yaw, feet: [...from] } }
+      const embedded = !!to && buriedAt(to)
+      buriedFor = embedded ? buriedFor + dt : 0
+      if (to && ((!LOW.has(doing ?? '') && through(from, to)) || buriedFor >= 0.15)) {
+        balked = BALKS
+        buriedFor = 0
+        out = { speed: [0, Math.min(0, asked.speed[1]), 0], grounded: false, yaw: out.yaw, feet: [...from] }
+      }
       last = isEnd(out) || !to ? null : [...to]
       const said = inWorld(out)
       lasted += dt
-      if (isEnd(out)) { if (!out.grounded && lasted < 0.5) balked = BALKS; if (!SMALL.has(doing ?? '')) rests = RESTS; move = null; ride = null; doing = null; airFor = 0 } else doing = out.take
+      if (isEnd(out)) { if (!out.grounded && lasted < 0.5) balked = BALKS; if (!SMALL.has(doing ?? '')) rests = RESTS; move = null; ride = null; doing = null; airFor = 0; buriedFor = 0 } else doing = out.take
       return said
     },
-    drop() { move = null; ride = null; doing = null; waits = false; last = null },
+    drop() { move = null; ride = null; doing = null; waits = false; last = null; buriedFor = 0 },
     lands(now, impact) {
       if (move) return false
       told = now; ride = null

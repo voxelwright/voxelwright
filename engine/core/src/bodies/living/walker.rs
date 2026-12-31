@@ -20,6 +20,53 @@ const ESCAPE_DIRS: [[f32; 2]; 16] = [
     [0.38268343, 0.9238795], [-0.38268343, 0.9238795],
 ];
 
+/// Standing foot-to-body-box offset (cells) matching `person.ts` (`LEG = reach * (1 - SAG) - at[1]`).
+#[inline]
+fn standing_leg_drop(live: &Live) -> f32 {
+    live.feet
+        .iter()
+        .map(|f| f.reach * (1.0 - SAG) - f.at[1])
+        .fold(0.0f32, f32::max)
+}
+
+/// Returns true if a live figure's chest and head are both inside solid `stops` voxels,
+/// checking both the body center column and (for upright legged figures) the flight recorder's
+/// feet-derived `(floor(feet.y) + 10, floor(feet.y) + 15)` cells so the `[0.0, 0.1)` fractional-Y
+/// boundary cannot leave a figure embedded without triggering unstick (#2975).
+#[inline]
+pub(super) fn figure_body_buried(
+    ground: &mut Ground,
+    o: Origin,
+    b: &Body,
+    live: &Live,
+    frame: Option<Q>,
+) -> bool {
+    if !live.figure || live.ghost {
+        return false;
+    }
+    let w = |v: V| frame.map_or(v, |q| turn(q, v));
+    let chest_cell = o.cell(b.pos);
+    let head_off = (b.size[1] as f32 - b.com[1] - 2.0).max(1.0);
+    let head_cell = o.cell(add(b.pos, w([0.0, head_off, 0.0])));
+    if ground.stops(chest_cell[0], chest_cell[1], chest_cell[2])
+        && ground.stops(head_cell[0], head_cell[1], head_cell[2])
+    {
+        return true;
+    }
+    if frame.is_none() && !live.feet.is_empty() {
+        let leg = standing_leg_drop(live);
+        let feet_cell = o.cell(sub(b.pos, [0.0, b.com[1] + leg, 0.0]));
+        if let (Some(cy), Some(hy)) = (feet_cell[1].checked_add(10), feet_cell[1].checked_add(15))
+            && (cy != chest_cell[1] || hy != head_cell[1])
+            && ground.stops(feet_cell[0], cy, feet_cell[2])
+            && ground.stops(feet_cell[0], hy, feet_cell[2])
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Returns true if the figure's chest and head center cells are both inside solid `stops` voxels
 /// (matching the flight recorder's `inside_solid` check).
 #[inline]
@@ -145,14 +192,17 @@ pub(super) fn find_clear_figure_low(ground: &mut Ground, low: [i32; 3], size: [u
         return air_fallback;
     };
     let mut was_solid = ground.stops(cx, mid_y, cz);
-    for dy in 1..=260 {
+    // Scan above 26 m as well (up to 360 m) so figures buried deep inside SF high-rises can escape onto the roof (#2975).
+    for dy in 1..=3600 {
         let Some(y) = low[1].checked_add(dy) else { break };
         let solid = ground.stops(cx, y, cz);
         if was_solid && !solid {
-            if let Some(ry) = y.checked_add(2) {
-                let cand = [low[0], ry, low[2]];
-                if figure_box_clear(ground, cand, size) {
-                    return Some(cand);
+            for pad in [2, 1, 0] {
+                if let Some(ry) = y.checked_add(pad) {
+                    let cand = [low[0], ry, low[2]];
+                    if figure_box_clear(ground, cand, size) {
+                        return Some(cand);
+                    }
                 }
             }
         }
@@ -301,6 +351,12 @@ impl WalkerState {
         self.last_safe = None;
         self.sea = SeaState::default();
     }
+
+    /// Resets only sea state when a local `place` leaves an already-buried figure embedded,
+    /// so repeated pose syncs cannot starve the emergency unstick timer (#2975).
+    pub(in crate::bodies) fn reset_sea_on_local_place(&mut self) {
+        self.sea = SeaState::default();
+    }
 }
 
 /// State unique to gravity-reorienting walkers (`Bodies::down` with custom down vector or `cling`).
@@ -350,16 +406,15 @@ fn step_walker_inner(
     let legs = live.steer == 0.0 && live.upright > 0.0 && !live.feet.is_empty();
     let is_figure = live.figure && !live.ghost;
     let buried_now = if is_figure {
-        let chest_cell = o.cell(b.pos);
-        let head_off = (b.size[1] as f32 - b.com[1] - 2.0).max(1.0);
-        let head_cell = o.cell(add(b.pos, w([0.0, head_off, 0.0])));
-        ground.stops(chest_cell[0], chest_cell[1], chest_cell[2])
-            && ground.stops(head_cell[0], head_cell[1], head_cell[2])
+        figure_body_buried(ground, o, b, live, frame)
     } else {
         false
     };
     if is_figure {
         if buried_now {
+            // Never let a buried figure settle to sleep before emergency unstick clears it (#2975).
+            live.quiet = 0.0;
+            b.still = 0.0;
             wk.buried += h;
             if wk.buried >= FIGURE_BURIED_UNSTICK_S {
                 let cur_low = o.cell(sub(b.pos, b.com));

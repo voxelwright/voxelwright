@@ -14,6 +14,7 @@ import {
   evaluateReplayVerdict,
   replayKeyframes,
   replayUncleanExit,
+  shouldUseDistSf,
   splitReplayEdits,
   trafficWaitMsForBundle,
 } from '../replay.ts'
@@ -979,6 +980,30 @@ try {
       if (prevDocument === undefined) delete globalThis.document; else globalThis.document = prevDocument
     }
   }
+}
+
+// 14. replay.ts shouldUseDistSf ignores stale shared dist-sf symlinks and explicit --url without --dist (#2975)
+{
+  check(
+    shouldUseDistSf({ explicitDist: 'dist-sf', localRealm: 'sf', distIndexExists: true, distBuiltMs: 1000, sourceModifiedMs: 9000, sourceDirty: true }) === true,
+    'shouldUseDistSf honors explicit --dist even when older than source',
+  )
+  check(
+    shouldUseDistSf({ explicitUrl: 'http://127.0.0.1:8080', localRealm: 'sf', distIndexExists: true, distBuiltMs: 9000, sourceModifiedMs: 1000, sourceDirty: false }) === false,
+    'shouldUseDistSf never overrides explicit --url with dist-sf',
+  )
+  check(
+    shouldUseDistSf({ localRealm: 'sf', distIndexExists: true, distBuiltMs: 1000, sourceModifiedMs: 2000, sourceDirty: false }) === false,
+    'shouldUseDistSf rejects stale dist-sf built before latest source commit',
+  )
+  check(
+    shouldUseDistSf({ localRealm: 'sf', distIndexExists: true, distBuiltMs: 2000, sourceModifiedMs: 1000, sourceDirty: true }) === false,
+    'shouldUseDistSf rejects dist-sf when worktree has uncommitted engine changes',
+  )
+  check(
+    shouldUseDistSf({ localRealm: 'sf', distIndexExists: true, distBuiltMs: 2000, sourceModifiedMs: 1000, sourceDirty: false }) === true,
+    'shouldUseDistSf accepts fresh clean dist-sf',
+  )
 }
 
 if (failures.length) {
