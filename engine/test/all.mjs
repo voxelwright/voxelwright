@@ -579,7 +579,7 @@ const ALL_CHECKS = [
   ['source-fair', 'node', ['test/lib/source-fair.ts'], false],
   ['sculpt-refs', 'node', ['--test', 'factory/sculpt/test_refs.mjs'], false, here, { noCore: true }],
   ['sculpt-prompts', 'node', ['--test', 'factory/sculpt/test_prompts.mjs'], false, here, { noCore: true }],
-  ['husk-car', 'node', ['test/husk-car.mjs'], false],
+  ['husk-car', 'node', ['test/husk-car.mjs'], false, here, { noCore: true }],
   ['sculpted-car-decode', 'node', ['test/sculpted-car-decode.mjs'], false, here, { noCore: true }],
   ['sliced-upload', 'node', ['test/sliced-upload.mjs'], false, here, { noCore: true }],
   ['car-read-ahead', 'node', ['test/car-read-ahead.mjs'], false, here, { noCore: true }],
