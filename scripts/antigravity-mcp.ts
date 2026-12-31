@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Register Voxelwright's stdio MCP servers for T3 Code's Antigravity (Neon) sessions (#376).
 //
 // T3 runs Antigravity with `--gemini-dir ~/.t3/userdata/providers/antigravity/<hash> --app-data-dir antigravity-acp`,
@@ -19,12 +18,44 @@ import { basename, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
-export const SERVERS = Object.freeze({
+/** How to start a server, as this script writes it. */
+export interface ServerSpec {
+  readonly command: string
+  readonly args: readonly string[]
+}
+
+/** A server as a config file has it. Somebody else may have written it, so `sameServer` checks each field. */
+interface RegisteredServer {
+  command?: unknown
+  args?: unknown
+  [field: string]: unknown
+}
+
+/** A provider's mcp_config.json. `readMcpConfig` checks that it and its `mcpServers` are objects. */
+interface McpConfig {
+  mcpServers?: Record<string, RegisteredServer | undefined>
+  [field: string]: unknown
+}
+
+interface ReadConfig {
+  exists: boolean
+  nonEmpty: boolean
+  /** The file as it was, for the backup. */
+  raw: string
+  data: McpConfig
+}
+
+/** Where `run` writes: a process's stream, or a test's. */
+interface Output {
+  write(text: string): unknown
+}
+
+export const SERVERS: Readonly<Record<string, ServerSpec>> = Object.freeze({
   'voxelwright-game': Object.freeze({ command: 'node', args: Object.freeze(['engine/studio/mcp.mjs']) }),
   'voxelwright-audio': Object.freeze({ command: 'node', args: Object.freeze(['engine/sound/workbench/mcp.mjs']) }),
 })
 
-export const GUARDED_SERVERS = Object.freeze({
+export const GUARDED_SERVERS: Readonly<Record<string, ServerSpec>> = Object.freeze({
   'voxelwright-game': Object.freeze({
     command: '/bin/sh',
     args: Object.freeze(['-c', '[ -f engine/studio/mcp.mjs ] && grep -q voxelwright package.json 2>/dev/null && exec node engine/studio/mcp.mjs']),
@@ -107,25 +138,26 @@ export function findProviderDirs(t3Dir: string) {
     .sort((a, b) => a.id.localeCompare(b.id))
 }
 
-function sameServer(actual, expected) {
+function sameServer(actual: RegisteredServer | undefined, expected: ServerSpec) {
   if (!actual || typeof actual !== 'object' || Array.isArray(actual)) return false
   if (actual.command !== expected.command) return false
   if (!Array.isArray(actual.args) || actual.args.length !== expected.args.length) return false
-  return actual.args.every((v, i: string | number) => v === expected.args[i])
+  return actual.args.every((v: unknown, i) => v === expected.args[i])
 }
 
 /** Read ONLY <providerDir>/config/mcp_config.json (never any other file in providerDir). */
-function readMcpConfig(configPath: string) {
+function readMcpConfig(configPath: string): ReadConfig {
   if (!existsSync(configPath)) return { exists: false, nonEmpty: false, raw: '', data: {} }
   const st = statSync(configPath)
   if (!st.isFile()) throw new Error(`${configPath} is not a regular file`)
   const raw = readFileSync(configPath, 'utf8')
   if (raw.trim() === '') return { exists: true, nonEmpty: false, raw, data: {} }
-  let parsed
+  let parsed: McpConfig
   try {
     parsed = JSON.parse(raw)
   } catch (err) {
-    throw new Error(`${configPath} contains invalid JSON: ${err.message}`)
+    // JSON.parse throws a SyntaxError.
+    throw new Error(`${configPath} contains invalid JSON: ${(err as Error).message}`)
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`${configPath} must contain a JSON object`)
@@ -136,7 +168,7 @@ function readMcpConfig(configPath: string) {
   return { exists: true, nonEmpty: true, raw, data: parsed }
 }
 
-export async function run(argv = process.argv.slice(2), io = { out: process.stdout, err: process.stderr }) {
+export async function run(argv = process.argv.slice(2), io: { out: Output; err: Output } = { out: process.stdout, err: process.stderr }) {
   let values: { guarded: boolean; check: boolean; force: boolean; 't3-dir'?: string; help: boolean }
   try {
     const parsed = parseArgs({
@@ -153,7 +185,8 @@ export async function run(argv = process.argv.slice(2), io = { out: process.stdo
     })
     values = parsed.values
   } catch (err) {
-    io.err.write(`antigravity-mcp: ${err.message}\nRun with --help for usage.\n`)
+    // parseArgs throws a TypeError for a flag it does not know.
+    io.err.write(`antigravity-mcp: ${(err as Error).message}\nRun with --help for usage.\n`)
     return 2
   }
 
@@ -193,11 +226,12 @@ export async function run(argv = process.argv.slice(2), io = { out: process.stdo
     const configPath = join(configDir, 'mcp_config.json')
     const label = `${provider.id.slice(0, 12)}/config/mcp_config.json`
 
-    let parsed
+    let parsed: ReadConfig
     try {
       parsed = readMcpConfig(configPath)
     } catch (err) {
-      io.err.write(`antigravity-mcp: ${err.message}\n`)
+      // The file system and readMcpConfig throw nothing but Errors.
+      io.err.write(`antigravity-mcp: ${(err as Error).message}\n`)
       ok = false
       continue
     }

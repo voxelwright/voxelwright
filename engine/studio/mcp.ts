@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Voxelwright Game-Use MCP Server (`voxelwright-game`, MCP 2025-03-26 JSON-RPC 2.0) (#98).
 // Gives any AI agent inside T3 Code (Claude, Codex, Antigravity, OpenCode, Cursor) direct native
 // perception and control over Voxelwright — identically across live user tabs (with SessionControl
@@ -17,7 +16,79 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { callMotion, motionTools } from './motion.ts'
 import { callPerf, perfTools } from './perf.ts'
-import { shaderTools, type ShaderRequest, type ShaderRequestOptions } from './shader.ts'
+import { shaderTools, type shaderRequests } from './shader.ts'
+import type { createStudioBridge } from './bridge.ts'
+import type { CommandResult, GameParams, GameSessionHub, SpawnOptions } from './game-hub.ts'
+
+/** One tool as `tools/list` offers it. The agent's program reads the schema; a server here does not check a call against it. */
+export interface McpTool {
+  name: string
+  description: string
+  inputSchema: {
+    type: string
+    /** By argument name, each with a JSON schema of its own. */
+    properties?: Record<string, unknown>
+    required?: readonly string[]
+    additionalProperties?: boolean
+    [keyword: string]: unknown
+  }
+}
+
+/**
+ * A JSON-RPC message as an agent sends it. `handleJsonRpc` checks that it is an object; its fields are taken for this.
+ * `Arguments` is what the server's tools read.
+ */
+export interface JsonRpcMessage<Arguments> {
+  /** Left out of a notification, which gets no reply. A reply carries it back as it came. */
+  id?: unknown
+  method?: string
+  params?: { protocolVersion?: unknown; name?: string; arguments?: Arguments }
+}
+
+export type JsonRpcReply = { jsonrpc: '2.0'; id: unknown } & ({ result: unknown } | { error: { code: number; message: string } })
+
+export type McpContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
+
+/** What a tool call is answered with. A call that failed says so in `isError`, with the reason as its text. */
+export interface McpToolResult {
+  isError?: boolean
+  content: McpContent[]
+  structuredContent?: unknown
+}
+
+/** What a server that runs writes to a file in the home folder, so that a stdio server finds it. */
+export interface RunningServer {
+  pid: number
+  url: string
+  secret: string
+}
+
+/** The arguments of the game's tools, as the agent sent them. The hub, or the page behind it, checks the values. */
+export interface GameToolArguments extends GameParams, SpawnOptions {
+  sessionId?: string
+}
+
+export interface McpHandlerOptions {
+  /** Who owns the sessions this handler spawns. */
+  agentId?: string
+  /** The shader requests of the page's editor. Without them the shader tools are not offered. */
+  shaders?: Pick<ReturnType<typeof shaderRequests>, 'call'>
+}
+
+/** How a tool reaches the page: the command, and whether it needs control of the game. */
+interface GameRoute {
+  op: string
+  access: 'observe' | 'act'
+}
+
+/** A command's answer on its way to the agent. A picture or a clip comes as base64 and leaves as a file or an image block. */
+interface CapturePayload extends CommandResult {
+  imageBase64?: unknown
+  imageMimeType?: string
+  videoBase64?: unknown
+  screenshotPath?: string
+  videoPath?: string
+}
 
 const localTools = [...motionTools, ...perfTools]
 const MCP_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -58,7 +129,7 @@ const bufferLimitSchema = {
   additionalProperties: false,
 }
 
-export const CORE_GAME_TOOLS = [
+export const CORE_GAME_TOOLS: McpTool[] = [
   ...localTools,
   {
     name: 'game_session_list',
@@ -367,19 +438,19 @@ export const CORE_GAME_TOOLS = [
   },
 ]
 
-const jsonContent = (obj) => ({
+const jsonContent = (obj: unknown): McpToolResult => ({
   content: [{ type: 'text', text: JSON.stringify(obj, null, 2) }],
   structuredContent: obj,
 })
 
-const errorResult = (err) => ({
+const errorResult = (err: unknown): McpToolResult => ({
   isError: true,
   content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
 })
 
-/** Creates a reusable MCP JSON-RPC 2.0 handler backed directly by a GameSessionHub. */
-export function createMcpHandler(hub: import('./game-hub.ts').GameSessionHub | null, { agentId = 'mcp', shaders } = {}) {
-  async function listTools() {
+/** Creates a reusable MCP JSON-RPC 2.0 handler backed directly by a GameSessionHub. Only the Motion Lab and Perf Lab tools (`localTools`) work without one. */
+export function createMcpHandler(hub: GameSessionHub, { agentId = 'mcp', shaders }: McpHandlerOptions = {}) {
+  async function listTools(): Promise<McpTool[]> {
     const dynamicTools = hub.listExtensionTools().map((t) => {
       const base = t.schema && typeof t.schema === 'object' ? t.schema : { type: 'object', properties: {} }
       const props = base.properties && typeof base.properties === 'object' ? base.properties : {}
@@ -399,7 +470,7 @@ export function createMcpHandler(hub: import('./game-hub.ts').GameSessionHub | n
     return [...CORE_GAME_TOOLS, ...(shaders ? shaderTools : []), ...dynamicTools]
   }
 
-  async function callTool(name: string, args = {}) {
+  async function callTool(name: string, args: GameToolArguments = {}): Promise<McpToolResult> {
     try {
       if (motionTools.some(t => t.name === name)) return jsonContent(await callMotion(name, args))
       if (perfTools.some(t => t.name === name)) return jsonContent(await callPerf(name, args))
@@ -414,11 +485,13 @@ export function createMcpHandler(hub: import('./game-hub.ts').GameSessionHub | n
         return jsonContent(res)
       }
       if (name === 'game_session_close') {
-        const res = await hub.closeSession(args.sessionId, { agentId })
+        // Without an id the hub finds no session, and answers that.
+        const res = await hub.closeSession(args.sessionId!, { agentId })
         return jsonContent(res)
       }
       if (name === 'game_worktree_verify') {
-        const res = await hub.verifyWorktree(args)
+        // The tool's schema requires the path. Without one `resolve` throws in the hub, and that is the answer.
+        const res = await hub.verifyWorktree(args as GameToolArguments & { worktreePath: string })
         return jsonContent(res)
       }
       if (name === 'game_debug' && args?.action !== undefined) {
@@ -430,6 +503,7 @@ export function createMcpHandler(hub: import('./game-hub.ts').GameSessionHub | n
             if ((!baseline && !baselinePath) || (!candidate && !candidatePath)) {
               return errorResult('bufferDiff requires baseline and candidate captures (inline or via baselinePath/candidatePath).')
             }
+            // @ts-expect-error: the hub also takes one object with all of these, which its signature leaves out.
             return jsonContent(hub.diffBufferCaptures({ baseline, candidate, baselinePath, candidatePath, mode, limits }))
           }
           default:
@@ -453,7 +527,7 @@ export function createMcpHandler(hub: import('./game-hub.ts').GameSessionHub | n
         return jsonContent(typeof res === 'object' && res !== null ? res : { value: res })
       }
 
-      const route = {
+      const route = ({
         game_status: { op: 'status', access: 'observe' },
         game_snapshot: { op: 'snapshot', access: 'observe' },
         game_frame: { op: 'frame', access: 'observe' },
@@ -469,7 +543,7 @@ export function createMcpHandler(hub: import('./game-hub.ts').GameSessionHub | n
         game_record_stop: { op: 'recordStop', access: 'act' },
         game_assert: { op: 'assert', access: 'observe' },
         game_eval: { op: 'eval', access: 'act' },
-      }[name]
+      } as Record<string, GameRoute | undefined>)[name]
 
       if (!route) return errorResult(`Unknown MCP tool: ${name}`)
 
@@ -484,8 +558,8 @@ export function createMcpHandler(hub: import('./game-hub.ts').GameSessionHub | n
       })
 
       // Handle image/video binary persistence & multimodal image blocks cleanly.
-      const content = []
-      const payload = raw && typeof raw === 'object' ? { ...raw } : { value: raw }
+      const content: McpContent[] = []
+      const payload: CapturePayload = raw && typeof raw === 'object' ? { ...raw } : { value: raw }
 
       if ((name === 'game_snapshot' || name === 'game_frame') && typeof payload.imageBase64 === 'string') {
         const mimeType = payload.imageMimeType || 'image/png'
@@ -514,11 +588,11 @@ export function createMcpHandler(hub: import('./game-hub.ts').GameSessionHub | n
     }
   }
 
-  async function handleJsonRpc(msg) {
+  async function handleJsonRpc(msg: unknown): Promise<JsonRpcReply | null> {
     if (!msg || typeof msg !== 'object') {
       return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }
     }
-    const { id, method, params } = msg
+    const { id, method, params } = msg as JsonRpcMessage<GameToolArguments>
     if (id === undefined || method?.startsWith('notifications/')) {
       return null
     }
@@ -553,7 +627,8 @@ export function createMcpHandler(hub: import('./game-hub.ts').GameSessionHub | n
         return { jsonrpc: '2.0', id, result: { prompts: [] } }
       }
       if (method === 'tools/call') {
-        const res = await callTool(params?.name, params?.arguments ?? {})
+        // A call that names no tool is answered as one that names an unknown tool.
+        const res = await callTool(params?.name as string, params?.arguments ?? {})
         return { jsonrpc: '2.0', id, result: res }
       }
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } }
@@ -566,10 +641,11 @@ export function createMcpHandler(hub: import('./game-hub.ts').GameSessionHub | n
 }
 
 /** Reads running Studio Bridge info from ~/.village/engine/studio/bridge-runtime.json if alive. */
-function discoverRunningBridge() {
+function discoverRunningBridge(): RunningServer | null {
   if (!existsSync(BRIDGE_STATE_PATH)) return null
   try {
-    const info = JSON.parse(readFileSync(BRIDGE_STATE_PATH, 'utf8'))
+    // The next line checks it.
+    const info = JSON.parse(readFileSync(BRIDGE_STATE_PATH, 'utf8')) as RunningServer | null
     if (!info?.url || !info?.secret || !Number.isInteger(info?.pid)) return null
     process.kill(info.pid, 0)
     return info
@@ -589,10 +665,11 @@ async function runStdio() {
   const flag = (name: string) => { const i = args.indexOf(`--${name}`); return i < 0 ? undefined : args[i + 1] }
   let bridgeUrl = flag('bridge')
   let bridgeSecret = flag('secret')
-  let embeddedBridge = null
-  let embeddedBridgePromise = null
+  type StudioBridge = Awaited<ReturnType<typeof createStudioBridge>>
+  let embeddedBridge: StudioBridge | null = null
+  let embeddedBridgePromise: Promise<StudioBridge> | null = null
 
-  const resolveBridge = async () => {
+  const resolveBridge = async (): Promise<Pick<RunningServer, 'url' | 'secret'>> => {
     if (bridgeUrl && !bridgeSecret) {
       const running = discoverRunningBridge()
       if (running && running.url.replace(/\/+$/, '') === bridgeUrl.replace(/\/+$/, '')) {
@@ -621,7 +698,7 @@ async function runStdio() {
     return { url: b.url, secret: b.secret }
   }
 
-  const writeRpcError = (id, code: number, message: string) => {
+  const writeRpcError = (id: unknown, code: number, message: string) => {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }) + '\n')
   }
 
@@ -630,7 +707,8 @@ async function runStdio() {
   const handleLine = async (line: string) => {
     const trimmed = line.trim()
     if (!trimmed) return
-    let msg
+    // Taken for a message here, and the code below allows for less. Another JSON value goes to the bridge too, which refuses it.
+    let msg: JsonRpcMessage<GameToolArguments>
     try { msg = JSON.parse(trimmed) } catch {
       // Malformed JSON must get a JSON-RPC Parse error (-32700), never silent drop (#377).
       writeRpcError(null, -32700, 'Parse error: malformed JSON')
@@ -644,7 +722,7 @@ async function runStdio() {
       msg.method === 'tools/call' &&
       msg.params?.name === 'game_session_spawn'
     ) {
-      const spawnArgs = msg.params.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {}
+      const spawnArgs: GameToolArguments = msg.params.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {}
       if (!spawnArgs.worktreePath && !spawnArgs.url && !(spawnArgs.realm === 'sf' && spawnArgs.distDir)) {
         outbound = {
           ...msg,
@@ -658,8 +736,9 @@ async function runStdio() {
     try {
       // A shared bridge may be running another checkout. Keep these
       // tools on this stdio server's own code, core and packs.
+      // They never ask the hub, so there is none (`null!`).
       if (msg?.method === 'tools/call' && localTools.some(t => t.name === msg.params?.name)) {
-        const reply = await createMcpHandler(null).handleJsonRpc(msg)
+        const reply = await createMcpHandler(null!).handleJsonRpc(msg)
         if (reply) process.stdout.write(JSON.stringify(reply) + '\n')
         return
       }
@@ -679,7 +758,8 @@ async function runStdio() {
         if (msg?.id !== undefined) {
           let detail = body.slice(0, 300)
           try {
-            const parsed = JSON.parse(body)
+            // The bridge says `{ error: '...' }`, JSON-RPC says `{ error: { message } }`.
+            const parsed: { error?: { message?: string } | (string & { message?: undefined }) } | null = JSON.parse(body)
             if (parsed?.error?.message) detail = parsed.error.message
             else if (typeof parsed?.error === 'string') detail = parsed.error
           } catch { /* plain text error */ }
@@ -689,9 +769,9 @@ async function runStdio() {
       }
       if (body) {
         try {
-          const reply = JSON.parse(body)
+          const reply: { result?: { tools?: McpTool[] } } = JSON.parse(body)
           if (msg.method === 'tools/list' && Array.isArray(reply.result?.tools)) {
-            reply.result.tools = [...reply.result.tools.filter((t: { name: string }) => !localTools.some(m => m.name === t.name)), ...localTools]
+            reply.result.tools = [...reply.result.tools.filter((t) => !localTools.some(m => m.name === t.name)), ...localTools]
           }
           process.stdout.write(JSON.stringify(reply) + '\n')
         } catch {
@@ -714,7 +794,7 @@ async function runStdio() {
 
   // However the host ends this server (stdin closed, or a signal), the embedded bridge closes its headless Chrome
   // sessions, serve.ts children and GPU turns first, so nothing is left behind running under launchd.
-  let stopping = null
+  let stopping: Promise<void> | null = null
   const stop = (code: number) => {
     stopping ??= (async () => {
       const bridge = embeddedBridge ?? (embeddedBridgePromise ? await embeddedBridgePromise.catch(() => null) : null)

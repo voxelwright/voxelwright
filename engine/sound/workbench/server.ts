@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Voxelwright Audio Workbench HTTP + MCP Server.
 // Local loopback-only developer tool for browsing, auditioning, regenerating (fal.ai / Gemini Lyria 3),
 // uploading, importing by link, and saving game sound effects, ambient/vehicle beds, place music,
@@ -10,10 +9,11 @@
 //   node engine/sound/workbench/server.ts [--port 5750]
 
 import { randomBytes } from 'node:crypto'
-import { readBody as readHttpBody, safeEqual as timingSafeEqualStr } from '../../http-util.ts'
+import { readBody as readHttpBody, safeEqual as timingSafeEqualStr, type HttpProblem } from '../../http-util.ts'
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { stripTypeScriptTypes } from 'node:module'
+import type { AddressInfo } from 'node:net'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { foreign, named } from '../../guard.ts'
@@ -25,13 +25,13 @@ import {
   sanitizeItemForPublic,
   sanitizeStationForPublic,
   sanitizeStatusForPublic,
-  type AddTrackResult,
-  type LibraryStatus,
-  type PublicSound,
-  type SoundDetail,
-  type TakeResult,
+  type AddTrackOptions,
+  type AudioAuth,
+  type AudioLibraryOptions,
+  type LibraryEvent,
 } from './library.ts'
-import { createAudioMcpHandler } from './mcp.ts'
+import { createAudioMcpHandler, type AudioToolArguments } from './mcp.ts'
+import type { RunningServer } from '../../studio/mcp.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const publicDir = join(here, 'public')
@@ -40,10 +40,10 @@ const publicDir = join(here, 'public')
 const engineDir = resolve(here, '../..')
 const KIT_ROOTS = ['kit', 'blocks', 'probe']
 // Of engine/page only the modules that renderer imports: the rest of the folder is the game.
-let pageModules
+let pageModules: ReturnType<typeof engineModules> | undefined
 const isPageModule = (file: string) => (pageModules ??= engineModules()).has(file.split(sep).join('/'))
 
-const MIME = {
+const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
@@ -63,7 +63,7 @@ const MIME = {
 }
 
 /** Sends a file of the kit or of the renderer it draws with; TypeScript goes out with its types stripped. */
-function serveKitFile(res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, path: string) {
+function serveKitFile(res: ServerResponse, path: string) {
   let rel: string
   try {
     rel = decodeURIComponent(path).replace(/^\/+/, '')
@@ -83,21 +83,22 @@ function serveKitFile(res: import('node:http').ServerResponse<import('node:http'
     try {
       return sendText(res, 200, stripTypeScriptTypes(readFileSync(file, 'utf8')), type)
     } catch (err) {
-      return sendText(res, 500, `${rel}: ${err.message}`)
+      // Reading and stripping a file throw nothing but Errors.
+      return sendText(res, 500, `${rel}: ${(err as Error).message}`)
     }
   }
   res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' })
   res.end(readFileSync(file))
 }
 
-function isAllowedHost(host: string | undefined, extraHosts = []) {
+function isAllowedHost(host: string | undefined, extraHosts: string[] = []) {
   if (!host) return false
   const hostname = String(host).replace(/:\d+$/, '').toLowerCase()
   if (hostname === '[::1]' || named(host)) return true
   return extraHosts.includes(hostname)
 }
 
-function isAllowedOrigin(req: import('node:http').IncomingMessage, extraOrigins: string[] = []) {
+function isAllowedOrigin(req: IncomingMessage, extraOrigins: string[] = []) {
   const origin = req.headers.origin
   if (!origin) return true
   if (!foreign(req)) return true
@@ -121,13 +122,14 @@ function isLoopbackOnlyHost(host: string | undefined) {
   return h === '127.0.0.1' || h === 'localhost' || h === '[::1]'
 }
 
-function readBody(req: import('node:http').IncomingMessage, limit = MAX_UPLOAD_BYTES) {
+function readBody(req: IncomingMessage, limit = MAX_UPLOAD_BYTES) {
   return readHttpBody(req, limit)
 }
 
-async function readJson(req: import('node:http').IncomingMessage, limit = 8 * 1024 * 1024) {
+/** A request's body. It is taken for the fields the routes read, which are the tools' own. */
+async function readJson(req: IncomingMessage, limit = 8 * 1024 * 1024): Promise<AudioToolArguments> {
   const buf = await readBody(req, limit)
-  if (!buf.length) return {}
+  if (!buf.length) return {} as AudioToolArguments
   try {
     return JSON.parse(buf.toString('utf8'))
   } catch {
@@ -135,7 +137,7 @@ async function readJson(req: import('node:http').IncomingMessage, limit = 8 * 10
   }
 }
 
-function sendJson(res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, code: number, data) {
+function sendJson(res: ServerResponse, code: number, data: unknown) {
   const body = JSON.stringify(data)
   res.writeHead(code, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -144,7 +146,7 @@ function sendJson(res: import('node:http').ServerResponse<import('node:http').In
   res.end(body)
 }
 
-function sendText(res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, code: number, text: string, contentType = 'text/plain; charset=utf-8') {
+function sendText(res: ServerResponse, code: number, text: string, contentType = 'text/plain; charset=utf-8') {
   res.writeHead(code, {
     'Content-Type': contentType,
     'Cache-Control': 'no-store',
@@ -153,7 +155,7 @@ function sendText(res: import('node:http').ServerResponse<import('node:http').In
 }
 
 /** Streams an audio file with HTTP Range support so browser audio scrubbing is instant. */
-function serveAudioFile(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, baseDir: string, relPath: string, { cacheControl = 'no-store' }: { cacheControl?: string } = {}) {
+function serveAudioFile(req: IncomingMessage, res: ServerResponse, baseDir: string, relPath: string, { cacheControl = 'no-store' }: { cacheControl?: string } = {}) {
   let decoded: string
   try {
     decoded = decodeURIComponent(relPath)
@@ -206,6 +208,28 @@ function serveAudioFile(req: import('node:http').IncomingMessage, res: import('n
   createReadStream(abs).pipe(res)
 }
 
+/** How to run the workbench. Null is as good as left out where a flag may be missing. */
+export interface AudioWorkbenchOptions extends Pick<AudioLibraryOptions, 'fetchImpl'> {
+  port?: number
+  host?: string
+  outDir?: string | null
+  catalogPath?: string | null
+  stagingDir?: string | null
+  /** Where a running workbench says its address, for the stdio server. */
+  runtimePath?: string
+  writeRuntimeState?: boolean
+  secret?: string
+  /** `hosted` stands behind a proxy that signs people in; only the owner may change a sound. */
+  mode?: 'local' | 'hosted'
+  /** What the proxy proves itself with, when hosted. */
+  originSecret?: string
+  ownerEmail?: string | null
+  publicOrigin?: string | null
+  allowedHosts?: string[]
+  /** The folder with the web app. */
+  pages?: string
+}
+
 export async function createAudioWorkbenchServer({
   port = 5750,
   host = '127.0.0.1',
@@ -222,7 +246,7 @@ export async function createAudioWorkbenchServer({
   publicOrigin = process.env.AUDIO_WORKBENCH_PUBLIC_ORIGIN || '',
   allowedHosts = [],
   pages = publicDir,
-} = {}) {
+}: AudioWorkbenchOptions = {}) {
   const hosted = mode === 'hosted'
   const normalizedOwner = String(ownerEmail || '').trim().toLowerCase()
   if (hosted && !originSecret) {
@@ -243,8 +267,8 @@ export async function createAudioWorkbenchServer({
     }
   }
 
-  const sseClients = new Set<import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }>()
-  const broadcast = (event) => {
+  const sseClients = new Set<ServerResponse>()
+  const broadcast = (event: LibraryEvent) => {
     const payload = `data: ${JSON.stringify(event)}\n\n`
     for (const res of sseClients) {
       try {
@@ -267,7 +291,7 @@ export async function createAudioWorkbenchServer({
   let boundUrl: string | null = null
   const mcp = createAudioMcpHandler(library, { getServerUrl: () => boundUrl })
 
-  const authInfoFor = (req: import('node:http').IncomingMessage) => {
+  const authInfoFor = (req: IncomingMessage): AudioAuth => {
     if (!hosted) {
       return {
         mode: 'local',
@@ -290,7 +314,7 @@ export async function createAudioWorkbenchServer({
     }
   }
 
-  const buildStatusPayload = (auth: { mode: string; authenticated: boolean; canEdit: boolean; email: string | null; loginUrl: string | null; logoutUrl: string | null }) => {
+  const buildStatusPayload = (auth: AudioAuth) => {
     const raw = library.getStatus({ serverUrl: hosted ? null : boundUrl })
     if (!auth.canEdit) return sanitizeStatusForPublic(raw, auth)
     if (hosted) {
@@ -584,7 +608,7 @@ export async function createAudioWorkbenchServer({
           return sendJson(res, 201, result)
         }
         const bytes = await readBody(req, MAX_UPLOAD_BYTES)
-        const opts = {
+        const opts: AddTrackOptions = {
           sourceType: 'upload',
           bytes,
           filename: url.searchParams.get('filename') || 'track.mp3',
@@ -620,7 +644,7 @@ export async function createAudioWorkbenchServer({
 
       return sendJson(res, 404, { error: `Route not found: ${method} ${path}` })
     } catch (err) {
-      const code = Number.isInteger(err?.status) ? err.status : 400
+      const code = Number.isInteger((err as HttpProblem | null)?.status) ? (err as HttpProblem).status! : 400
       return sendJson(res, code, { error: err instanceof Error ? err.message : String(err) })
     }
   })
@@ -633,7 +657,8 @@ export async function createAudioWorkbenchServer({
     })
   })
 
-  const addr = server.address()
+  // A server that listens on TCP has an address with a port.
+  const addr = server.address() as AddressInfo
   boundUrl = `http://${host}:${addr.port}`
 
   if (writeRuntimeState) {
@@ -653,7 +678,7 @@ export async function createAudioWorkbenchServer({
     if (writeRuntimeState) {
       try {
         if (existsSync(runtimePath)) {
-          const cur = JSON.parse(readFileSync(runtimePath, 'utf8'))
+          const cur: Partial<RunningServer> | null = JSON.parse(readFileSync(runtimePath, 'utf8'))
           if (cur?.pid === process.pid) rmSync(runtimePath, { force: true })
         }
       } catch {
@@ -668,7 +693,7 @@ export async function createAudioWorkbenchServer({
 
 async function main() {
   const args = process.argv.slice(2)
-  const flag = (name: string, fallback: string | null) => {
+  const flag = <Fallback extends string | null>(name: string, fallback: Fallback): string | Fallback => {
     const i = args.indexOf(`--${name}`)
     return i >= 0 && i + 1 < args.length ? args[i + 1] : fallback
   }
@@ -678,7 +703,8 @@ async function main() {
   const inst = await createAudioWorkbenchServer({
     port,
     host,
-    mode,
+    // Any other word runs as `local` does.
+    mode: mode as AudioWorkbenchOptions['mode'],
     writeRuntimeState: mode !== 'hosted',
     ...(flag('out', process.env.AUDIO_WORKBENCH_OUT || null) ? { outDir: flag('out', process.env.AUDIO_WORKBENCH_OUT || null) } : {}),
     ...(flag('catalog', process.env.AUDIO_WORKBENCH_CATALOG || null) ? { catalogPath: flag('catalog', process.env.AUDIO_WORKBENCH_CATALOG || null) } : {}),

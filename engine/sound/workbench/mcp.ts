@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Voxelwright Audio Workbench MCP Server (`voxelwright-audio`, MCP 2025-03-26 JSON-RPC 2.0).
 // Gives AI agents (Claude, Codex, Antigravity, Cursor) full control over Voxelwright's
 // sounds, ambient/vehicle beds, place music, and FM car radio stations & playlists:
@@ -18,12 +17,40 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { AudioLibraryService, DEFAULT_RUNTIME_PATH, type AddTrackResult, type LibraryStatus, type SoundDetail, type TakeResult } from './library.ts'
+import { AudioLibraryService, DEFAULT_RUNTIME_PATH, type AddTrackOptions, type StationPatch, type TakeResult } from './library.ts'
+import type { JsonRpcMessage, JsonRpcReply, McpTool, McpToolResult, RunningServer } from '../../studio/mcp.ts'
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
 export const MCP_SERVER_INFO = { name: 'voxelwright-audio', version: '1.0.0' }
 
-export const AUDIO_MCP_TOOLS = [
+/**
+ * What the audio tools and the workbench's requests are sent, by name. Each reads its own few, and the fields that are not
+ * optional are the ones some tool requires. Nobody checks a call against its schema: the library refuses an item, a draft,
+ * a station or a track it does not know, also one that was left out, and turns the numbers it gets into numbers.
+ */
+export interface AudioToolArguments extends Omit<AddTrackOptions, 'trackId' | 'url'>, StationPatch {
+  id: string
+  stationId: string
+  trackId: string
+  trackIds: string[]
+  draftId: string
+  url: string
+  bpm?: number
+  // What a list is narrowed by, with `provider` and `stationId`.
+  kind?: string
+  category?: string
+  query?: string
+  hasDraft?: boolean
+  includeWaveform?: boolean
+  /** Save every draft. */
+  all?: boolean
+  dataBase64?: string
+  force?: boolean
+  deleteFiles?: boolean
+  deleteFile?: boolean
+}
+
+export const AUDIO_MCP_TOOLS: McpTool[] = [
   {
     name: 'audio_status',
     description:
@@ -301,19 +328,19 @@ export const AUDIO_MCP_TOOLS = [
   },
 ]
 
-const jsonContent = (obj: LibraryStatus | SoundDetail | TakeResult | AddTrackResult) => ({
+const jsonContent = (obj: unknown): McpToolResult => ({
   content: [{ type: 'text', text: JSON.stringify(obj, null, 2) }],
   structuredContent: obj,
 })
 
-const errorResult = (err) => ({
+const errorResult = (err: unknown): McpToolResult => ({
   isError: true,
   content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
 })
 
 /** Creates a reusable MCP JSON-RPC 2.0 handler backed directly by an AudioLibraryService. */
-export function createAudioMcpHandler(library: AudioLibraryService, { getServerUrl = () => null } = {}) {
-  async function callTool(name, args = {}) {
+export function createAudioMcpHandler(library: AudioLibraryService, { getServerUrl = () => null }: { getServerUrl?: () => string | null } = {}) {
+  async function callTool(name: string, args = {} as AudioToolArguments): Promise<McpToolResult> {
     try {
       switch (name) {
         case 'audio_status':
@@ -365,7 +392,7 @@ export function createAudioMcpHandler(library: AudioLibraryService, { getServerU
 
         case 'audio_import_file': {
           const { id, filePath, dataBase64, filename, ...opts } = args
-          let res: import('./library.ts').TakeResult
+          let res: TakeResult
           if (dataBase64) {
             const cleanB64 = String(dataBase64).replace(/^data:[^;]+;base64,/, '')
             res = library.importBuffer(id, { bytes: Buffer.from(cleanB64, 'base64'), filename: filename || 'upload.mp3', ...opts })
@@ -456,11 +483,11 @@ export function createAudioMcpHandler(library: AudioLibraryService, { getServerU
     }
   }
 
-  async function handleJsonRpc(msg) {
+  async function handleJsonRpc(msg: unknown): Promise<JsonRpcReply | null> {
     if (!msg || typeof msg !== 'object') {
       return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }
     }
-    const { id, method, params } = msg
+    const { id, method, params } = msg as JsonRpcMessage<AudioToolArguments>
     if (id === undefined || method?.startsWith('notifications/')) {
       return null
     }
@@ -486,7 +513,8 @@ export function createAudioMcpHandler(library: AudioLibraryService, { getServerU
       if (method === 'resources/templates/list') return { jsonrpc: '2.0', id, result: { resourceTemplates: [] } }
       if (method === 'prompts/list') return { jsonrpc: '2.0', id, result: { prompts: [] } }
       if (method === 'tools/call') {
-        const result = await callTool(params?.name, params?.arguments ?? {})
+        // A call that names no tool is answered as one that names an unknown tool.
+        const result = await callTool(params?.name as string, params?.arguments ?? {} as AudioToolArguments)
         return { jsonrpc: '2.0', id, result }
       }
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } }
@@ -499,10 +527,11 @@ export function createAudioMcpHandler(library: AudioLibraryService, { getServerU
 }
 
 /** Discovers a running Audio Workbench HTTP server so stdio MCP calls sync live with the browser UI. */
-export function discoverRunningWorkbench(runtimePath = DEFAULT_RUNTIME_PATH) {
+export function discoverRunningWorkbench(runtimePath = DEFAULT_RUNTIME_PATH): RunningServer | null {
   if (!existsSync(runtimePath)) return null
   try {
-    const info = JSON.parse(readFileSync(runtimePath, 'utf8'))
+    // The next line checks it.
+    const info = JSON.parse(readFileSync(runtimePath, 'utf8')) as RunningServer | null
     if (!info?.url || !info?.secret || !Number.isInteger(info?.pid)) return null
     process.kill(info.pid, 0)
     return info
@@ -534,7 +563,8 @@ async function runStdio() {
   rl.on('line', async (line) => {
     const trimmed = line.trim()
     if (!trimmed) return
-    let msg
+    // Taken for a message here. `handleJsonRpc` refuses another JSON value.
+    let msg: JsonRpcMessage<AudioToolArguments> | null
     try {
       msg = JSON.parse(trimmed)
     } catch {
