@@ -397,6 +397,21 @@ Common URL flags for the San Francisco realm (`./world`) and local page server (
 
 ## Where it lives and how it is checked
 
+### Compare two runs at a wall
+
+Build the core with `npm --prefix engine run core`. From the repository root, save two runs of the same sprint on the offline traversal course.
+
+```sh
+node kits/test/motion/breach.ts glass 60 > /tmp/through.json
+node kits/test/motion/breach.ts offset 60 > /tmp/beside.json
+```
+
+Both runs hold forward and sprint. At 1,000 ms the core strikes the glass directly ahead or 5.4 m to the side. Compare the runner’s feet and speed after the strike. The first runner should cross the wall and the second should stop. Try `brick` to inspect the same direct strike on masonry. The course accepts 30, 60 or 120 Hz.
+
+The JSON records a simulation with an injected blast. It has no projectile flight, rendered frames or audio. Times count from the start of the run. The sample at 1,000 ms precedes the strike. Foot and wall positions use 10 cm cells, speed uses cells per second and the camera position uses metres. A crossing here tests the controller and collision on this course. Check the actual street separately.
+
+### Checks by area
+
 Run checks from the repository root (or `npm --prefix engine run check -- --only <name>`):
 
 | Area | Primary source | Checks |

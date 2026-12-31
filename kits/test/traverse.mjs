@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict'
 import { createDecks } from '../../engine/page/decks.ts'
 import { Section, createTraverse, isEnd, movesFor, readAhead } from '../../engine/page/traverse.ts'
-import { RULED, course, onCar, outline } from './motion/course.mjs'
+import { FLOOR, RULED, course, onCar, outline } from './motion/course.mjs'
+import { breachApproach } from './motion/breach.ts'
 
 const FAST = ['KeyW', 'ShiftLeft']
 /** Runs a course by `keys(state)` for `seconds`, and tells what happened. */
@@ -21,6 +22,20 @@ function run({ seconds = 4, fps = 60, keys, can = null, ...o }) {
 const within = (rows, blocks) => rows.find((r) => blocks.some(([x0, y0, z0, x1, y1, z1]) => r.at[0] > x0 && r.at[0] < x1 && r.at[2] > z0 + 0.6 && r.at[2] < z1 - 0.6 && r.at[1] + 15 > y0 + 0.6 && r.at[1] + 11 < y1 - 0.6))
 const smooth = (rows) => Math.max(...rows.slice(1).map((r, i) => Math.hypot(...r.at.map((v, a) => v - rows[i].at[a]))))
 const say = (what, r) => console.log(`  ${what}: ${r.did.join(', ') || 'nothing'} (${r.busy.toFixed(1)} s); ends at ${r.end.at.map((v) => (v / 10).toFixed(1)).join(', ')} m, up to ${(r.high / 10).toFixed(1)} m, ${(smooth(r.rows) / 10).toFixed(2)} m a frame at the most`)
+
+// The same runner and wall with only the strike moved to one side (#2961).
+// The two shots must both remove glass. Only the first opens the runner's path.
+for (const fps of [30, 60, 120]) {
+  const hit = breachApproach('glass', fps), miss = breachApproach('offset', fps)
+  assert.deepEqual(hit.keyframes.slice(0, fps), miss.keyframes.slice(0, fps))
+  assert.equal(hit.keyframes[fps - 1].t, hit.edits[0].t)
+  assert.ok([...hit.keyframes, ...miss.keyframes].every(f => Math.abs(f.foot.at[1] - FLOOR) < 1), 'neither runner fell through the pad')
+  assert.ok(hit.keyframes[fps - 1].foot.speed > 60, 'at least 6 m/s when the blast lands')
+  assert.ok(hit.keyframes.at(-1).foot.at[2] < hit.wall.farZ - 20, 'at least 2 m beyond the wall')
+  assert.ok(hit.keyframes.at(-1).foot.speed > 60, 'running on through')
+  assert.ok(miss.keyframes.at(-1).foot.at[2] > miss.wall.nearZ, 'stopped on the approach side')
+  assert.ok(miss.keyframes.at(-1).foot.speed < 5, 'pressing forward into intact glass')
+}
 
 // A pistol carried low costs a little of a sprint (it held it to the run of a slower game, 4.3 m/s), and a raised one all of it.
 for (const [weapon, least, most] of [[null, 6.9, 7.1], [{}, 6.6, 6.8], [{ strafe: true }, 4.2, 4.4]]) {
