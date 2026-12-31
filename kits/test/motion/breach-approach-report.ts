@@ -60,16 +60,29 @@ export function storefront({ target: [x, y], start: [, , z], sign }: Approach, b
 
 // The motor reports speed along the runner's heading, including negative
 // speeds while backing up. Keep each original sample and its contacts.
-function passage(leg: Step[], sign: number, front: number, far: number, backwards: boolean) {
+function passage(leg: Step[], sign: number, { front, far }: { front: number; far: number },
+  backwards: boolean, startZ: number, intact: boolean) {
   const speed = (step: Step) => step.speed! * (backwards ? -1 : 1)
   const zone = leg.filter(s => s.at && Number.isFinite(s.speed) &&
     sign * (s.at[0] - front) >= -10 && sign * (s.at[0] - far) <= 10)
   if (!zone.length) return null
   const slowest = zone.reduce((low, s) => speed(s) < speed(low) ? s : low)
+  const firstBelowRun = zone.find(s => speed(s) < 40) ?? null
+  const belowWalk = zone.filter(s => speed(s) < 10)
+  // Attribute each batch to its endpoint. Recovery may be beyond the zone,
+  // but only a later reply on this leg can establish it.
+  const endTick = (s: Step) => s.tickBefore + s.substeps
+  const recovered = intact && firstBelowRun && leg.find(s => s.tickBefore >= endTick(firstBelowRun) && speed(s) >= 40)
+  const outside = leg.at(backwards ? -1 : 0)?.at
+  const inside = leg.at(backwards ? 0 : -1)?.at
   return {
+    coversZone: !!outside && !!inside && sign * (outside[0] - front) <= -10 && sign * (inside[0] - far) >= 10,
     slowest, minMps: speed(slowest) / 10,
-    firstBelowRun: zone.find(s => speed(s) < 40) ?? null,
-    firstBelowWalk: zone.find(s => speed(s) < 10) ?? null,
+    firstBelowRun, firstBelowWalk: belowWalk[0] ?? null,
+    belowWalkMs: intact ? belowWalk.reduce((ticks, s) => ticks + s.substeps, 0) * 1000 / 120 : null,
+    recoveryMs: firstBelowRun && recovered ? (endTick(recovered) - endTick(firstBelowRun)) * 1000 / 120 : null,
+    peakLateralM: Math.max(...zone.map(s => Math.abs(s.at![2] - startZ))) / 10,
+    groundedSamples: zone.filter(s => s.groundedFeet === 1).length, samples: zone.length,
   }
 }
 
@@ -80,10 +93,10 @@ export function report(setup: Approach, run: Run, before: Volume, after: Volume,
   const wall = strike && storefront(setup, before)[strike[1]]
   const limit = 'The later volume is taken at the end of travel and can include settlement.'
   if (!strike || !wall || Math.abs(strike[0] - x) > 9 || Math.abs(strike[0] - wall.front) > 2 || Math.abs(strike[2] - z) > 4)
-    return { trip: false, reasons: ['No single strike on the intended storefront'], limit }
+    return { trip: false, sprint: false, reasons: ['No single strike on the intended storefront'], limit }
 
   if (Array.from(steps).some(step => !step))
-    return { trip: false, reasons: ['Missing solver reply'], limit }
+    return { trip: false, sprint: false, reasons: ['Missing solver reply'], limit }
 
   const { front, far, band } = wall
   const original = lookup(before), later = lookup(after)
@@ -107,8 +120,8 @@ export function report(setup: Approach, run: Run, before: Volume, after: Volume,
   const reasons: string[] = []
   if (!shot) reasons.push('Unconfirmed or late rocket')
   const last = steps.at(-1)
-  if (!last || last.tickBefore + last.substeps !== run.endTick || path.includes(null))
-    reasons.push('Missing or discontinuous solver evidence')
+  const intact = !!last && last.tickBefore + last.substeps === run.endTick && !path.includes(null)
+  if (!intact) reasons.push('Missing or discontinuous solver evidence')
   const firing = fireMs === null ? undefined : inward.findLast(s => s.ms <= fireMs)
   if (fireMs === null || !firing?.at || firing.tickBefore + firing.substeps !== run.fireTick ||
       (firing.speed ?? 0) < 60 || fireMs - firing.ms > 100)
@@ -119,7 +132,9 @@ export function report(setup: Approach, run: Run, before: Volume, after: Volume,
   else if (!outside) reasons.push('Did not return one metre outside')
   if (forward.outcome !== 'cleared') reasons.push('Inward ' + forward.outcome)
   if (back.outcome !== 'cleared') reasons.push('Outward ' + back.outcome)
-  const entry = passage(inward, sign, front, far, false)
-  const exit = passage(outward, sign, front, far, true)
-  return { trip: reasons.length === 0, reasons, limit, wall, insideMs: inside?.ms ?? null, outsideMs: outside?.ms ?? null, forward, back, entry, exit }
+  const entry = passage(inward, sign, wall, false, run.start[2], intact)
+  const exit = passage(outward, sign, wall, true, run.start[2], intact)
+  const trip = reasons.length === 0
+  const sprint = trip && [entry, exit].every(p => p?.coversZone && p.minMps >= 4)
+  return { trip, sprint, reasons, limit, wall, insideMs: inside?.ms ?? null, outsideMs: outside?.ms ?? null, forward, back, entry, exit }
 }
