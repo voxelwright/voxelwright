@@ -429,6 +429,12 @@ The raw `solverSteps` start with the sample just before the edit and continue th
 
 Raw positions and sizes use 10 cm cells, speeds use cells per second and the camera uses metres. This injected blast has no projectile flight, rendered frames or audio. Neither the cleared cell nor a foot crossing establishes full body clearance or what the opening looks like in the street.
 
+### Check a round trip in a real storefront
+
+Use `kits/test/motion/breach-approach.ts` with a local SF release and the expected core digest. The setup and flags are in `kits/test/motion/breach-approach.md`. The runner fires once on approach, crosses two metres into the shop, then backs up one metre outside. The report checks the pre-shot wall against each actual path. A detour through a doorway fails even if the runner travels far enough.
+
+Check `entry` and `exit` separately. Each records the slowest speed within a metre of the wall and the contacts when the runner first drops below 4 m/s or 1 m/s. A round trip can include a complete stop. The final snapshot may include settled debris, so use the solver samples to investigate what happened on arrival.
+
 ### Separate moving fragments from settled rubble
 
 Use a second offline control to see why a straight sprint slows down. It uses the same supported floor, a 30 cm wall and the rocket pressure wave. It traces a ray at one second and immediately applies the impact. There is no projectile flight. Start with one material and rate. Omit both filters to run brick, plaster, wood, glass, steel and concrete at 30, 60 and 120 Hz.
