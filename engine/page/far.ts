@@ -2308,7 +2308,13 @@ export async function far(
           }
           if (head.sun && !sunBaked) sunBaked = head.sun.vector
           mark(FAR_UPLOAD)
-          const bornSec = !first && band < C ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
+          // A drawable standalone suppresses its cut faces immediately. Fading it in would
+          // leave a hole. A split landmark can have a cut away from its centre tile.
+          const replacesCut = t.own && tiles.some((city) => {
+            const cut = city.held[C]
+            return cut && cut !== 'coming' && cut.landmarks.includes(t.key)
+          })
+          const bornSec = !first && band < C && !replacesCut ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
           // Record dependencies for stripped bands and tag individual cut sections for drawing.
           const landmarks: string[] = []
           const cutFaces = band === C && ours.length ? new DataView(faces.buffer, faces.byteOffset, faces.byteLength) : null

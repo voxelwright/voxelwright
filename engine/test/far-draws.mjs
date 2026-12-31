@@ -8,6 +8,7 @@
 //   node test/far-draws.mjs            the check
 //   node test/far-draws.mjs --bench    the old loop and the kept list, ms a frame, standing and moving
 import assert from 'node:assert/strict'
+import { mock } from 'node:test'
 import { packFaces } from '../sf/far/codec.ts'
 
 // A page with one standalone landmark. Load its realm before importing the renderer.
@@ -434,7 +435,7 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
 }
 
 // #3114. Run the actual planner, uploads and draws against a tiny FAR1 listing. Only the
-// network and GPU are doubles. The old hero has a different id, so it must match by bounds.
+// network, clock and GPU are doubles. The old hero has a different id, so it must match by bounds.
 {
   const tile = (layer, id, count, box = landmark, ...extra) => {
     const boxes = [box, ...extra]
@@ -451,6 +452,9 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
   const landing = { eye: [0, 0, 0], yaw: 0, pitch: 0, heights: [720], tiles: { '0_-3': rec('cut') } }
   const listing = { size: 5000, bands: [4, 0], lods: [1], tiles: { '0_-3': [rec('city'), rec('detail')] }, landing }
   const pending = new Map(), requests = []
+  let now = 10_000, opened, delivered
+  mock.method(performance, 'now', () => now)
+  const prepare = mock.method(FarDraws.prototype, 'prepare')
   const fetch = globalThis.fetch
   globalThis.fetch = async url => {
     const name = new URL(url).pathname.split('/').at(-1)
@@ -462,6 +466,8 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
   }
   const flush = () => new Promise(resolve => setImmediate(resolve))
   const deliver = async (...names) => {
+    now += 15 // The next draw samples these uploads at age 1 ms.
+    delivered = now
     for (const name of names) {
       assert.ok(pending.has(name), `expected ${name}, requested ${requests}`)
       pending.get(name).resolve(new Response(files[name]))
@@ -472,19 +478,56 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
   Object.assign(globalThis, { requestAnimationFrame: queueMicrotask, GPUShaderStage: {}, GPUBufferUsage: {}, GPUTextureUsage: {}, GPUColorWrite: {} })
   const noop = () => {}, resource = () => ({ destroy: noop })
   const device = {
-    limits: { minUniformBufferOffsetAlignment: 256 }, queue: { writeBuffer: noop },
-    createBindGroupLayout: resource, createPipelineLayout: resource, createBindGroup: resource, createBuffer: resource,
+    limits: { minUniformBufferOffsetAlignment: STRIDE },
+    queue: { writeBuffer(buffer, offset, data, start = 0, count = data.length - start) {
+      const bytes = data.BYTES_PER_ELEMENT
+      buffer.bytes.set(new Uint8Array(data.buffer, data.byteOffset + start * bytes, count * bytes), offset)
+    } },
+    createBindGroupLayout: resource, createPipelineLayout: resource, createBindGroup: desc => desc,
+    createBuffer: ({ size }) => ({ bytes: new Uint8Array(size), destroy: noop }),
     createSampler: resource, createTexture: () => ({ createView: resource, destroy: noop }),
-    createShaderModule: () => ({ getCompilationInfo: () => ({ messages: [] }) }), createRenderPipelineAsync: async () => ({}),
+    createShaderModule: () => ({ getCompilationInfo: () => ({ messages: [] }) }), createRenderPipelineAsync: async desc => desc,
   }
-  const encoder = { beginRenderPass: () => ({ setViewport: noop, setScissorRect: noop, setBindGroup: noop,
-    setVertexBuffer: noop, setPipeline: noop, draw: noop, end: noop }) }
-  const open = (city = listing) => far(device, 'rgba8unorm', { screen: {}, sun: { s: [0, 1, 0] }, farCover: noop }, '/city/', city)
+  // Issued faces can all be discarded by the depth pass. Read B.born at the actual
+  // dynamic offset, and light.w from the bound view, before the equal-depth pass.
+  const depthDraws = []
+  const encoder = { beginRenderPass() {
+    let entry, faces, clock, sections, offset
+    return {
+      setViewport: noop, setScissorRect: noop, end: noop,
+      setPipeline(p) { entry = p.fragment.entryPoint },
+      setVertexBuffer(_, buffer) { faces = buffer },
+      setBindGroup(i, group, offsets) {
+        const buffer = group.entries[0].resource.buffer
+        if (i === 0 && buffer) clock = new DataView(buffer.bytes.buffer).getFloat32(31 * 4, true)
+        if (i === 1) { sections = new DataView(buffer.bytes.buffer); offset = offsets[0] }
+      },
+      draw() {
+        if (entry === 'fsBoundaryDepth') depthDraws.push({ faces, offset, clock, born: sections.getFloat32(offset + 44, true) })
+      },
+    }
+  } }
+  const open = (city = listing) => {
+    opened = now
+    return far(device, 'rgba8unorm', { screen: {}, sun: { s: [0, 1, 0] }, farCover: noop }, '/city/', city)
+  }
   let scene = await open()
   const draw = (y = 0, yaw = 0) => {
+    now++
+    depthDraws.length = 0
     scene.draw(encoder, { size: [1280, 720], depth: {} },
       { eye: [0, y, 0], forward: [Math.sin(yaw), 0, -Math.cos(yaw)], right: [Math.cos(yaw), 0, Math.sin(yaw)], up: [0, 1, 0], tanHalf: 0.25 })
     return scene.stats.faces
+  }
+  const checkBirth = (key, fade, what) => {
+    const [tiles] = prepare.mock.calls.at(-1).arguments
+    const held = tiles.find(t => t.key === key).held[0]
+    const bound = depthDraws.filter(d => d.faces === held.buffer)
+    assert.deepEqual(bound.map(d => d.offset), held.sections.map(s => s.slot * STRIDE))
+    assert.ok(bound.length && bound.every(d => d.clock === Math.fround((now - opened) / 1000)))
+    const expected = fade ? Math.fround((delivered - opened) / 1000) : 0
+    check(Math.fround(held.born) === expected && bound.every(d => d.born === expected),
+      `${what} (held ${held.born}, bound ${bound.map(d => d.born.toFixed(3))}, expected ${expected.toFixed(3)})`)
   }
   draw()
   assert.deepEqual(requests, ['cut'])
@@ -501,6 +544,7 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
   await leave()
   await deliver('standalone')
   assert.equal(draw(300), 6, scene.stats.error)
+  checkBirth('own-42', true, 'outside the landing the standalone still fades in after the cut was dropped')
   assert.equal(scene.held().length, 3)
   const warm = draw()
   assert.ok(scene.whole)
@@ -598,9 +642,25 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
   await deliver('city', 'detail')
   check(draw() === 10 && scene.whole && !pending.has('standalone'), 'an exact cut needs no standalone fetch after leaving')
   check(draw(12) === 8 && !scene.whole, 'complete city bands draw their neighbour and retain only the cut landmark until replaced')
+  checkBirth('0_-3', true, 'ordinary city faces still fade in alongside the cut')
   check(draw() === 10 && scene.whole, 'returning while the model loads restores the whole exact cut')
   await deliver('standalone')
   check(draw(12) === 9 && scene.held().length === 3, 'the full model releases the last cut faces')
+  checkBirth('own-42', false, 'city first, the standalone replaces the retained landmark without fading')
+  scene.destroy()
+
+  scene = await open()
+  draw()
+  await deliver('cut')
+  scene.shown()
+  assert.equal(draw(0, 0.1), 10)
+  await deliver('city')
+  assert.equal(draw(0, 0.1), 10)
+  await deliver('standalone')
+  assert.equal(draw(0, 0.1), 11, 'the cut still supplies the neighbour while detail is pending')
+  checkBirth('own-42', false, 'standalone first, turning off the landing replaces the cut landmark without fading')
+  await deliver('detail')
+  assert.equal(draw(0, 0.1), 9)
   scene.destroy()
   files.city = originalCity
 
@@ -656,6 +716,21 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
   await deliver('detail')
   assert.equal(pending.size, 0, 'no redundant west cut request')
   scene.destroy()
+
+  // Only the west tile has a cut. The model's listed centre is in the east.
+  scene = await open({ ...listing, tiles: { '-1_-3': [rec('west'), null] },
+    landing: { ...landing, tiles: { '-1_-3': rec('westCut') } } })
+  draw()
+  await deliver('westCut')
+  scene.shown()
+  assert.equal(draw(12), 2)
+  await deliver('standalone', 'other')
+  assert.equal(draw(12), 29)
+  checkBirth('own-42', false, 'both sections of a split landmark replace its west cut without fading')
+  checkBirth('own-43', true, 'a different standalone uploaded alongside that cut still fades in')
+  await deliver('west')
+  scene.destroy()
+  mock.restoreAll()
   globalThis.fetch = fetch
   check(pending.size === 0, 'warm landmark return, missing source, pending, loaded, unrelated and failed cuts, non-exact handoff')
 }
