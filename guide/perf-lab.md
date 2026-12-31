@@ -27,6 +27,7 @@ Relative paths (such as `--symbols engine/page/core.symbols.json`, `--dist`, or 
 | Subcommand | Script | Answers | Needs |
 | --- | --- | --- | --- |
 | `isa` | `shader-isa.mjs` | How many registers and how much local memory a shader takes, and where it spills | `naga`, a C++ compiler and Vulkan; no browser |
+| `liveness` | `spirv-liveness.ts` | Where live scalar counts peak and which WGSL definitions contribute | `naga` and SPIRV-Tools, or saved disassembly |
 | `frame` | `frame-lab.mjs` | What a GPU pass costs on one frozen frame, what a variant saves, and what is behind one pixel | built SF release and the GPU; a saved report for `inspect` |
 | `autopsy` | `autopsy.mjs` | What ran before the late frames that does not run before smooth ones | a `play-gate.mjs --trace` run |
 | `symbols` | `wasm-symbols.mjs` | Which Rust function a `wasm-function[N]` is | an unstripped build of the same core |
@@ -61,6 +62,7 @@ Build the SF release with `node engine/sf/build.ts --fast --out <dir>`. A linked
 | Subcommand | Output flag | Writes | Code it measures |
 | --- | --- | --- | --- |
 | `isa` | `--out <file>` | `<file>`, the `--json` payload | Offline: this checkout's shaders, or the file you name. `--from-frame`: the capture's own source, or this checkout's when it has none |
+| `liveness` | `--out <file>` | The printed table or the JSON with `--json` | Offline from an engine pass, WGSL or saved SPIR-V disassembly |
 | `frame` | `pixel`, `stats` and `heatmap --out <file>`; `bench --diff-png <file>` | `pixel` and `stats`: the JSON in `<file>`; `heatmap` and `--diff-png`: the picture in `<file>`; the other actions print to stdout only | Live overlay. `bench --cand-overlay` and `--cand-dist`: static base, `--dist` as built. Offline for `inspect` |
 | `autopsy` | none | stdout only | Offline: a saved trace (`--dist <dir>` adds minified JS bundle snippets, `--inclusive` and `--drill` the whole run's cost, `--onsets` each late-frame onset) |
 | `symbols` | `extract --out <file>` | `<file>` | Offline: wasm files |
@@ -91,6 +93,16 @@ The files feed `ceilings fuse` directly. `<dir>/isa.json` is from `isa --pass al
 ```sh
 node engine/perf/ceilings.mjs fuse --isa <dir>/isa.json --frame <dir>/scan/raw-frame-vis.json --frame <dir>/scan/raw-frame-shade.json --mem <dir>/mem/report.json --out <dir>/fused
 ```
+
+## Live shader values with `liveness`
+
+```sh
+node engine/perf/spirv-liveness.ts --pass taa --pipeline taa-accumulate --top 8
+node engine/perf/spirv-liveness.ts --wgsl shader.wgsl --entry main --const SCALE=2 --json
+node engine/perf/spirv-liveness.ts --disasm saved.txt --wgsl shader.wgsl --contributors 5
+```
+
+Each row shows the most live scalar components at a WGSL line in optimized SPIR-V. Use the contributor lines to find values held across that peak. Span is the distance between source lines, and line 0 means the debug location is missing. Hardware scheduling and register allocation can change the pressure. For offline analysis without compiler tools, save the output of `spirv-dis --no-color --raw-id` and supply the matching WGSL for source excerpts.
 
 ## Shader statistics: `isa`
 
@@ -505,7 +517,7 @@ The marcher's three families (`march-shade`, `march-vis` and `march-refl`) swap 
 
 ## MCP tools
 
-The `voxelwright-game` server offers much the same work without a game session. Calls run in the server's checkout by default, or in an optional `worktreePath` checkout, in a child process of their own. With `worktreePath`, arguments are checked against that checkout's tool schemas. `damage`, `sim-lab`, `sim-gate`, `audio-track`, `readiness`, `timeline`, `gpu-counters`, `look-dev`, `shader-audit`, `mobile-telemetry`, `shader-lint`, `roofline` and `shader-qa` have no MCP tool. A session that lists `game_perf` but none of the tools below is connected to a server started from an older checkout: use the command line.
+The `voxelwright-game` server offers much the same work without a game session. Calls run in the server's checkout by default, or in an optional `worktreePath` checkout, in a child process of their own. With `worktreePath`, arguments are checked against that checkout's tool schemas. `damage`, `sim-lab`, `sim-gate`, `audio-track`, `readiness`, `timeline`, `gpu-counters`, `look-dev`, `shader-audit`, `mobile-telemetry`, `shader-lint`, `roofline`, `shader-qa` and `liveness` have no MCP tool. A session that lists `game_perf` but none of the tools below is connected to a server started from an older checkout: use the command line.
 
 | Tool | Actions and limits |
 | --- | --- |
@@ -530,7 +542,7 @@ To check the tools themselves, run both commands below.
 
 ```sh
 npm --prefix engine run check -- --only perf-ab,perf-autopsy,perf-tape,perf-mcp,perf-frame-unit,perf-mem-unit,perf-isa-unit,perf-ceilings-unit,perf-damage-unit,perf-sim-lab-unit,perf-sim-gate-unit,perf-audio-unit,perf-readiness-unit
-npm --prefix engine run check -- --only perf-timeline-unit,perf-gpu-counters-unit,perf-look-dev-unit,perf-shader-audit-unit,perf-mobile-telemetry-unit,perf-shader-lint-unit,perf-roofline-unit,perf-shader-qa-unit,perf-shader-hotswap-unit,perf-sass-analyze-unit,perf-frame-debug-unit
+npm --prefix engine run check -- --only perf-timeline-unit,perf-gpu-counters-unit,perf-look-dev-unit,perf-shader-audit-unit,perf-mobile-telemetry-unit,perf-shader-lint-unit,perf-roofline-unit,perf-shader-qa-unit,perf-shader-hotswap-unit,perf-sass-analyze-unit,perf-frame-debug-unit,perf-liveness-unit
 ```
 
 The second line is offline throughout and needs no built core. `--changed` picks the checks of the tool you edited. `perf-isa-unit`, `perf-shader-audit-unit` and `perf-shader-lint-unit` need `naga`.
