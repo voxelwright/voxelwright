@@ -92,6 +92,8 @@ export const REACH = { hop: 7.5, vault: 13, mantle: 20.5, climb: 32 } as const
 const SWIMMER = { least: -8, deep: 17, ahead: 14, near: 7, kick: 36 } as const
 /** The deepest thing gone over without a foot on it, and how much room its top needs over it. */
 const VAULT_DEEP = 9, TUCKED = 11
+/** How far under its near edge a top has to fall for what is behind to be a floor of its own, and not more of that top. */
+const LIP = 2
 /** Where the body hangs from its hands: how far its place is under them, and how far out from the face. */
 export const HANGS = { under: 20.5, out: 3.6 } as const
 /** How far up a hand finds the next hold: by itself, and when the player leaps for it. */
@@ -223,11 +225,12 @@ function edgesAt(s: Section, step: number, ground: number, least: number = STEP_
     let at = -1
     for (let i = -Math.min(5, step - 1); i < 4 && at < 0; i++) if (s.solid(MIDDLE, step + i, h - 1) && !s.solid(MIDDLE, step + i, h) && !s.solid(MIDDLE, step + i - 1, h - 1)) at = step + i
     if (at < 0 || !s.clear(MIDDLE, at, h, h + 5) || !s.clear(MIDDLE, at - 1, h - 1, h + 5)) continue
-    let depth = 1, level = h
+    let depth = 1, level = h, thin: { depth: number; beyond: number } | null = null
     const levels = [h]
     while (at + depth < STEPS - 6) {
       const top = s.top(MIDDLE, at + depth, level + 3, level - 4)
       if (Number.isNaN(top)) break
+      if (!thin && depth <= VAULT_DEEP && top <= h - LIP) thin = { depth, beyond: s.top(MIDDLE, Math.min(STEPS - 1, at + depth + 3), h + 2, -DOWN) }
       level = top; depth++; levels.push(top)
     }
     let room = STANDS
@@ -237,6 +240,8 @@ function edgesAt(s: Section, step: number, ground: number, least: number = STEP_
     const into = square(s, at, h - 1)
     if (!into) continue
     edges.push({ ahead: at, rise: h, depth, beyond, room, up: Math.max(0, ...levels.slice(2, 6).map((v) => v - h)), at: s.place(at, 0, h), into })
+    // Tried after that: over it to the floor behind, where there is no room to stand up on it, as under a window's lintel (#2969).
+    if (thin && depth > VAULT_DEEP && h <= REACH.vault && thin.beyond < h) edges.push({ ahead: at, rise: h, ...thin, room, up: 0, at: s.place(at, 0, h), into })
     h += 4
   }
   return edges
