@@ -7,7 +7,7 @@
 //   3. `games/voxels-world/src/` MUST NOT import from `games/voxels-world/places/*`
 //   4. `games/sandbox/` MUST NOT import from `games/voxels-world/` or `kits/open-world/`
 //
-// Parses every source file with the real TypeScript compiler AST (`ts.createSourceFile`) so static
+// Parses candidate source files with the real TypeScript compiler AST (`ts.createSourceFile`) so static
 // `import`/`export ... from`, dynamic `import(...)`, `require(...)`, and `new URL(..., import.meta.url)`
 // are caught accurately with zero false positives in comments or string literals.
 //
@@ -80,7 +80,7 @@ function scriptKindFor(filePath: string) {
  * @returns {Array<{ specifier: string, line: number, kind: string }>}
  */
 export function extractSpecifiers(relPath: string, sourceText: string): Specifier[] {
-  const sf = ts.createSourceFile(relPath, sourceText, ts.ScriptTarget.Latest, true, scriptKindFor(relPath))
+  const sf = ts.createSourceFile(relPath, sourceText, ts.ScriptTarget.Latest, false, scriptKindFor(relPath))
   const found: Specifier[] = []
 
   const record = (node: Node, specifier: string, kind: string) => {
@@ -177,9 +177,20 @@ function resolveTarget(importerRel: string, specifier: string) {
   return null
 }
 
+// Forbidden path segments cannot come from the importer's directory. A token
+// missing from the raw text must contain an escaped character or span a line
+// continuation. Control escapes such as \t cannot produce their letter.
+export function prefilterForTokens(tokens: readonly string[]): RegExp {
+  const literals = tokens.map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const identity = [...new Set(tokens.join(''))].join('').replace(/[bfnrtv]/g, '').replace(/[-\\\]^]/g, '\\$&')
+  const escapes = String.raw`\\[ux0-7\r\n\u2028\u2029${identity}]`
+  return new RegExp([...literals, escapes].join('|'))
+}
+
 const RULES = [
   {
     id: 'engine-no-kits-or-games',
+    requiredTokens: ['kits', 'games'],
     matchesImporter: (file: string) => file.startsWith('engine/'),
     isForbiddenTarget: (target: string) =>
       target === 'kits' || target.startsWith('kits/') || target === 'games' || target.startsWith('games/'),
@@ -187,12 +198,14 @@ const RULES = [
   },
   {
     id: 'kits-no-games',
+    requiredTokens: ['games'],
     matchesImporter: (file: string) => file.startsWith('kits/'),
     isForbiddenTarget: (target: string) => target === 'games' || target.startsWith('games/'),
     help: 'Layer 2 (`kits/`) may import only from `engine/` or sibling `kits/`; pass game-specific data/hooks through plugin options or `PlaceManifest`.',
   },
   {
     id: 'voxels-world-src-no-places',
+    requiredTokens: ['places'],
     matchesImporter: (file: string) => file.startsWith('games/voxels-world/src/'),
     isForbiddenTarget: (target: string) =>
       target === 'games/voxels-world/places' ||
@@ -203,6 +216,7 @@ const RULES = [
   },
   {
     id: 'sandbox-decoupled',
+    requiredTokens: ['voxels-world', 'open-world'],
     matchesImporter: (file: string) => file.startsWith('games/sandbox/'),
     isForbiddenTarget: (target: string) =>
       target === 'games/voxels-world' ||
@@ -211,7 +225,7 @@ const RULES = [
       target.startsWith('kits/open-world/'),
     help: '`games/sandbox/` is the Layer-1 + `kits/vehicles/` decoupling canary; it must never import from `games/voxels-world/` or `kits/open-world/`.',
   },
-]
+].map((rule) => ({ ...rule, prefilter: prefilterForTokens(rule.requiredTokens) }))
 
 /**
  * Lints all JS/TS files under `engine/`, `kits/`, and `games/` inside `rootDir`.
@@ -231,6 +245,7 @@ export function lintWorkspace(rootDir: string = REPO_ROOT): { scannedFiles: numb
     const activeRules = RULES.filter((r) => r.matchesImporter(relFile))
     if (activeRules.length === 0) continue
     const sourceText = readFileSync(join(absRoot, relFile), 'utf8')
+    if (activeRules.every((rule) => !rule.prefilter.test(sourceText))) continue
     const specs = extractSpecifiers(relFile, sourceText)
     for (const item of specs) {
       const target = resolveTarget(relFile, item.specifier)
