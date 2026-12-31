@@ -48,7 +48,7 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 
 ## What the build writes
 
-[site.config.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/site.config.ts) sets `base: "/blog/"`. The base is where the site is mounted on its origin, and [lib/paths.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/paths.ts) owns that rule and the page-to-Markdown mapping. `dist/` mirrors the origin, so [deploy](/deploy) copies it unchanged.
+[site.config.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/site.config.ts) sets `base: "/blog/"`. The base is where the site is mounted on its origin, and [lib/paths.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/paths.ts) owns that rule and the page-to-Markdown mapping. `dist/` mirrors the origin, so [deploy](/deploy) copies it unchanged.
 
 | Address | What it is |
 | --- | --- |

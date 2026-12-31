@@ -152,7 +152,7 @@ A tape is the mover's calls into the core, recorded in the city and replayed in 
 node engine/perf/ab.mjs presets
 node engine/perf/ab.mjs presets --verbose clay-fire
 node engine/perf/ab.mjs run --base <dist|url> --cand <dist|url> --preset clay-calm --out <dir>
-node engine/perf/ab.mjs judge <dir>/matched.json
+node engine/perf/ab.mjs judge <dir> --verbose
 ```
 
 A preset fixes the drive or scene, the metric and what makes a run count. There are ten: eight frame-time runs of `play-gate.mjs`, and `phone-tower` and `phone-shops`, which judge peak memory with `demolition-memory.mjs` from built folders. `presets --verbose` (`-v`), optionally followed by one or more preset names, prints each preset's validity rules and the exact single-capture runner command (`engine/test/play-gate.mjs` or `engine/test/demolition-memory.mjs` with its flags) that `ab run` executes inside `engine/heavy.ts gpu --alone`. Each capture is its own exclusive job in the GPU queue, so do not wrap `ab` in `engine/heavy.ts`: the captures would wait for the job that waits for them. `--dry-run` prints the jobs without starting them.
@@ -166,6 +166,8 @@ Build the core with `node engine/core/build.ts --release` before each folder. `r
 | `INCONCLUSIVE` | 2 | Too few valid pairs, or the result is inside the noise |
 
 Bad usage exits 64. With `--out`, the scoreboard keeps every excluded run and the reason.
+
+`judge` takes the series folder or its `matched.json`, and writes files only with `--out`. To see why a side slowed down, add `--verbose` (`-v`) to `run` or `judge`. It prints the scoreboard after the summary, with four more columns for each capture: duration, demolition impact wall time, peak JS heap, and the alerts that fired with their counts. With `--out`, the saved `<dir>/scoreboard.md` has those columns too; with `--json`, the output gains a `captures` array. `<dir>/scoreboard.json` always has the numbers, under `diagnostics` and `work.durationS`. None of them changes the verdict.
 
 ## What is left: `ceilings`
 

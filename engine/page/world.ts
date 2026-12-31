@@ -1211,7 +1211,7 @@ export class World {
   }
 
   /** Moves the boxes to be round `eye` (in the finest cells), asks for what is missing, and writes what changed to the GPU. */
-  update(eye: readonly [number, number, number]) {
+  update(eye: readonly [number, number, number], deferPagedSend = false) {
     const now = performance.now()
     const timed = streamOn(), t0 = timed ? now : 0
     this.answerSendsThisFrame = 0
@@ -1359,6 +1359,7 @@ export class World {
     if (this.paged) {
       this.paged.road = this.road
       this.paged.eyeY = Math.floor(ey / SIDE)
+      this.paged.eyeXZ = [Math.round(ex), Math.round(ez)]
     }
     const hadPending = this.pendingTakeHead < this.pendingTakes.length
     if (hadPending) this.drainPendingTakes()
@@ -1368,7 +1369,7 @@ export class World {
     const t2 = timed ? performance.now() : 0
     this.send()
     const t3 = timed ? performance.now() : 0
-    this.flush()
+    this.flush(deferPagedSend)
     this.refreshEyeBounds(ex, ey, ez)
     if (timed) {
       streamUpdate(t1 - t0, t2 - t1, t3 - t2, performance.now() - t3, 0, 0)
@@ -1746,7 +1747,7 @@ export class World {
   private take(answer: Answer): boolean { return takeAnswerOp(this.host, answer) }
 
   /** Writes each changed box to the GPU and works out how much of it is whole. */
-  flush() { flushWorldOp(this.host) }
+  flush(deferPagedSend = false) { flushWorldOp(this.host, deferPagedSend) }
 
   /** Whether every box is whole but for a layer of sectors at each side: enough to follow the sun's lines through while the edges are still being made. */
   nearlyWhole(): boolean { return this.wholeFrom() === 0 }

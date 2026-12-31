@@ -20,7 +20,7 @@ pub mod vehicle;
 pub mod walker;
 
 pub use flyer::FlyerState;
-pub(in crate::bodies) use surface::ray;
+pub(in crate::bodies) use surface::{ray, ray_unpredicted};
 pub use surface::SurfaceClass;
 pub use vehicle::{VehicleState, panel_local_box};
 pub(crate) use vehicle::Rub;

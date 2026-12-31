@@ -638,3 +638,47 @@ fn falling_walls_boxes_that_overlap_force_through_no_more_than_one_of_them() {
     assert!(forced <= 1, "{forced} jobs forced through");
     if forced == 1 { assert!(fronts[0] <= CRUSH_CELLS, "what was forced through is a falling wall's box"); }
 }
+
+#[test]
+fn desktop_bay_idle_crush_settles_without_reopening_support_queue() {
+    use super::streaming::{BayClearGuard, make_test_bay_pack};
+    let _bay = BayClearGuard;
+    crate::bay::clear();
+    crate::bay::begin();
+    let bytes = make_test_bay_pack(10, 20, Some(([120, 120, 260, 260], 180)));
+    let ptr = crate::bay::room(bytes.len());
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+    assert_eq!(crate::bay::load(), 1);
+    let _ = crate::bay::came();
+    assert!(crate::bay::on());
+
+    let mut desktop = Bodies::new();
+    desktop.set_budget(Tier::Desktop, 64, 320, 2_000);
+    let gy = city::ground(180, 180);
+    // Idle Desktop Bay queue: a stray falling-wall `[48,96,48]` crush runs synchronously without reopening support_jobs.
+    desktop.release_box_below([180, gy + 20, 180], 6, [48, 96, 48], 48, 4);
+    assert!(desktop.support_jobs.is_empty(), "idle Desktop Bay crush must not reopen support_jobs");
+
+    // Grazing loose LEAVES with no WOOD trunk nearby on idle Desktop Bay must not queue a 1 M-cell release_tree or Far job.
+    let leaf_y = gy + 20;
+    desktop.ground.push(
+        Edit::Boxes(vec![BoxRun { x0: 175, x1: 186, y0: leaf_y, y1: leaf_y + 12, z0: 175, z1: 186, kind: kind(LEAVES, OWN) }]),
+        false,
+        None,
+    );
+    desktop.crush([180, leaf_y + 2, 180], 120_000.0, true);
+    assert!(desktop.support_jobs.is_empty(), "grazing loose LEAVES on idle Desktop Bay must not reopen support_jobs");
+    assert!(desktop.far.is_empty(), "grazing loose LEAVES with no trunk must not schedule a Far job");
+
+    // Busy Desktop Bay queue: while a blast is queued, `[48,96,48]` still queues normally.
+    desktop.release_box_below([180, gy + 20, 180], 16, SETTLE, 48, usize::MAX);
+    assert_eq!(desktop.support_jobs.len(), 1);
+    desktop.release_box_below([500, gy + 20, 180], 6, [48, 96, 48], 48, 4);
+    assert_eq!(desktop.support_jobs.len(), 2, "busy Desktop Bay queue must still defer crush behind blasts");
+
+    // Phone Bay keeps queueing `[48,96,48]` even when idle.
+    let mut phone = Bodies::new();
+    phone.set_budget(Tier::Phone, 16, 48, 1200);
+    phone.release_box_below([180, gy + 20, 180], 6, [48, 96, 48], 48, 4);
+    assert_eq!(phone.support_jobs.len(), 1, "Phone Bay must keep queueing [48,96,48] crush jobs");
+}

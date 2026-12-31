@@ -716,11 +716,11 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       )
     }
     const rubbleStart = performance.now()
-    if (rubble && radius >= 10 && !off.has('avbd')) rubble.spawnBurst(at, radius, Math.min(256, Math.round(radius * 6)), prepared?.ground ?? core.ground_at(Math.round(at[0]), Math.round(at[2])), color ?? [0.42, 0.38, 0.34], { emberHeat: 0.6, floor: prepared?.floor })
+    if (rubble && radius >= 10 && !off.has('avbd')) rubble.spawnBurst(at, radius, Math.min(256, Math.round(radius * 6)), prepared?.ground ?? core.ground_at(Math.round(at[0]), Math.round(at[2])), color ?? [0.42, 0.38, 0.34], { emberHeat: 0.6, floor: prepared?.floor, deferFloor: prepared?.deferFloor })
     const smokeStart = performance.now()
     noteBusy('edit', 'rubble', rubbleStart, smokeStart)
     const r = radius * 2 + 16
-    if (!prepared?.smoke) smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
+    if (!prepared?.smoke && !prepared?.deferSmoke) smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
     noteBusy('edit', 'smoke refresh', smokeStart, performance.now())
     // #1568 / #1778: 3D instanced chipped GPU debris shards inheriting struck voxel SurfaceAttr + paired HDR sparks & dust plumes.
     if (!off.has('debrisGpu')) {

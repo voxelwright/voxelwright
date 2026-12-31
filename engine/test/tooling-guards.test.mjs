@@ -574,3 +574,38 @@ test('the flags play-gate accepts are the ones its code reads, each of its kind 
     if (!value && !eq) assert.deepEqual(validatePlayGateArgs([`--${name}`]), { help: false }, name)
   }
 })
+
+/** The paths a rule's pattern spells out letter by letter: its branches with a wildcard or a class in them are left out. */
+function spelled(source) {
+  let at = 0
+  const branches = () => {
+    const all = [...branch()]
+    while (source[at] === '|') { at++; all.push(...branch()) }
+    return all
+  }
+  const branch = () => {
+    let said = ['']
+    while (at < source.length && source[at] !== '|' && source[at] !== ')') {
+      let part
+      if (source[at] === '(') { at += source.startsWith('(?:', at) ? 3 : 1; part = branches(); at++ }
+      else if (source[at] === '[') { at = source.indexOf(']', at) + 1; part = [null] }
+      else if (source[at] === '\\') { part = [/\w/.test(source[at + 1]) ? null : source[at + 1]]; at += 2 }
+      else if (source[at] === '^' || source[at] === '$') { part = ['']; at++ }
+      else part = [source[at] === '.' ? null : source[at]], at++
+      if (source[at] === '?') { part = [...part, '']; at++ }
+      else if (/[*+{]/.test(source[at] ?? '')) { at = source[at] === '{' ? source.indexOf('}', at) + 1 : at + 1; part = [null] }
+      said = said.flatMap((a) => part.map((b) => (a === null || b === null ? null : a + b)))
+    }
+    return said
+  }
+  return branches().filter((path) => path !== null)
+}
+
+test('every engine/test/changed.mjs rule names a renamed file by the name it has (#2877)', () => {
+  assert.deepEqual(spelled('^engine\\/(?:a|b-(c|d))(-e)?\\.ts$|^kits\\/[a-z]+\\.ts$|^x\\/.*$|^y\\/z'), ['engine/a-e.ts', 'engine/a.ts', 'engine/b-c-e.ts', 'engine/b-c.ts', 'engine/b-d-e.ts', 'engine/b-d.ts', 'y/z'])
+  const old = RULES.flatMap(([pattern]) => spelled(pattern.source)).filter((path) => {
+    const typed = path.replace(/\.m?js$/, '.ts')
+    return typed !== path && !existsSync(join(ROOT, path)) && existsSync(join(ROOT, typed))
+  })
+  assert.deepEqual(old, [], 'each is TypeScript now: a change to it runs none of the checks its rule names')
+})

@@ -281,7 +281,7 @@ async function fetched(offer, at: { site: string; offers: string; servers: strin
     await run('tar', ['-xzf', file, '-C', into, '--no-same-owner', '--no-same-permissions'])
     const made = join(into, nameOf(offer.commit))
     // (The server's own module may be TypeScript, #2877: the archive's bin/voxelwright-server names it.)
-    const entry = existsSync(join(made, 'engine/server.ts')) ? 'engine/server.ts' : 'engine/server.ts'
+    const entry = existsSync(join(made, 'engine/server.ts')) ? 'engine/server.ts' : 'engine/server.mjs'
     for (const f of ['bin/voxelwright-server', 'node/bin/node', entry]) if (!existsSync(join(made, f))) throw new Error(`${offer.file} has no ${f}`)
     if (offer.serverCoreSha256 && digestOf(readFileSync(join(made, 'engine/page/core.wasm'))) !== offer.serverCoreSha256) throw new Error(`${offer.file} has another core than its deploy says`)
     writeFileSync(join(made, 'server.json'), `${JSON.stringify(offer)}\n`)

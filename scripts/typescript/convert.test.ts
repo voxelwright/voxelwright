@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { apartFromDefault, oneComma } from './add-types.ts'
+import { apartFromDefault, onceEach, oneComma } from './add-types.ts'
 import { rawUses } from './convert.ts'
 import { fixture } from './fixture.ts'
 import { ReferenceFinder } from './references.ts'
@@ -259,4 +259,9 @@ test('a setter that is set in two places gets its type once', () => {
   const { status, out } = repo.tool('convert.ts', 'engine/size.mjs')
   assert.equal(status, 0, out)
   assert.match(repo.read('engine/size.ts'), /set width\(v: number\) \{/)
+})
+
+test('of changes at one place a repeated type is one, and commas stay', () => {
+  const at = (...adds: string[]) => adds.map((add) => ({ at: 9, length: 0, add }))
+  assert.deepEqual(onceEach(at(': number', ': number', ',', ' type A', ',', ' type B')), at(': number', ',', ' type A', ',', ' type B'))
 })

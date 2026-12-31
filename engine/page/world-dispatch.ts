@@ -154,10 +154,10 @@ function unreadyLevelOp(level: Level): void {
 }
 
 /** Writes each changed box to the GPU, submits coalesced pool copies, and updates level whole bounds and stats. */
-export function flushWorldOp(host: WorldDispatchHost): void {
+export function flushWorldOp(host: WorldDispatchHost, deferPagedSend = false): void {
   const replyStart = host.paged?.hasReactions ? performance.now() : undefined
   if (host.paged) {
-    const bytes = host.paged.flush(host.uploadRing, host.poolBuffer, Math.floor(host.uploadBudgetBytes / 4), host.pageHooks)
+    const bytes = host.paged.flush(host.uploadRing, host.poolBuffer, Math.floor(host.uploadBudgetBytes / 4), host.pageHooks, deferPagedSend)
     host.uploadBytes += bytes
     host.frameUploadBytes += bytes
   }

@@ -23,6 +23,16 @@ test('passes when only types, comments and renamed paths changed', () => {
   assert.match(out, /2 converted files: 2 run the same code, 0 excepted, 0 differ/)
 })
 
+test('compares a file whose old name stays to run the new one', () => {
+  const { repo, check } = converted(TYPED.replace('a as number) +', 'a as number) -'))
+  using _ = repo
+  repo.write({ 'a/sum.mjs': "await import('./sum.ts')\n" })
+  git(repo.root, 'add', 'a/sum.mjs')
+  const { status, out } = check()
+  assert.equal(status, 1, out)
+  assert.match(out, /FAIL a\/sum\.ts does not run the same code as a\/sum\.mjs/)
+})
+
 test('fails on a changed operator, until an exception with that exact code gives a reason', () => {
   const { repo, check } = converted(TYPED.replace(') + b!', ') - b!'))
   using _ = repo
