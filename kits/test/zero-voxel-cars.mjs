@@ -17,7 +17,7 @@ import { CAR_REC_REF_LUM_OFFSET, writeCarPaintRec } from '../../engine/page/husk
 import { ownsDetailedExterior } from '../open-world/street/car-detail.ts'
 import { createModelsRender } from '../open-world/street/models-render.ts'
 import { createTrafficSystem } from '../open-world/street/traffic-system.ts'
-import { createLocalLights } from '../../engine/page/lights.ts'
+import { beamUnderSky, createLocalLights } from '../../engine/page/lights.ts'
 import { nearEnough } from '../open-world/street/types.ts'
 import { VehicleTable } from '../open-world/street/vehicles.ts'
 import { MARKED_PATROL } from '../../engine/page/traffic-ai.ts'
@@ -208,7 +208,7 @@ ok('a drawn car is kept to a tenth past the line, at a phone\'s distances')
     // Eight header words, 128 grid words, then RGB at word eight of each 16-word light.
     const red = 8 + 128 + 8
     assert.equal(packet[red], packet[red + 16], 'the twin beams have equal power')
-    return packet[red] / (8.4 * 0.76) // fraction of full twin low-beam power
+    return packet[red] / (8.4 * 0.76 * beamUnderSky(dark, 0)) // fraction of the twin low-beam power this sky leaves (#3120)
   }
   for (const hz of [30, 60, 120]) {
     let previous = 0, beam = 0

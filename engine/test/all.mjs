@@ -619,6 +619,7 @@ const ALL_CHECKS = [
   ['husk-residency', 'node', ['test/husk-residency.mjs'], false],
   ['phone-memory-bloat', 'node', ['test/phone-memory-bloat.mjs'], false],
   ['zero-voxel-cars', 'node', ['../kits/test/zero-voxel-cars.mjs'], false],
+  ['daylight-beams', 'node', ['--test', '../kits/test/daylight-beams.test.ts'], false, here, { noCore: true }],
   ['street-car-detail', 'node', ['../kits/test/street-car-detail.mjs'], false, here, { noCore: true }],
   ['husk-materials', 'node', ['test/husk-materials.mjs'], true],
   ['normal-oct', 'node', ['test/normal-oct.mjs'], true],

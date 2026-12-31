@@ -166,7 +166,10 @@ export interface LocalLightSink {
     px: number, py: number, pz: number, ux: number, uz: number, halfWide: number, halfHigh: number,
     cr: number, cg: number, cb: number, nx?: number, nz?: number,
   ): void
-  /** Emits headlights (low/high, twin on High), taillights/brakes, reverse, hazards, and boost glow for one vehicle. */
+  /**
+   * Emits headlights (low/high, twin on High), taillights/brakes, reverse, hazards, and boost glow for one vehicle.
+   * Without `player` the low beams are taken as automatic and give way to a bright sky (`beamUnderSky`).
+   */
   addVehicle(
     bx: number, by: number, bz: number,
     fx: number, fy: number, fz: number,
@@ -222,7 +225,7 @@ export interface LocalLights extends LocalLightSink {
     quality: LightQuality,
     dark: number,
     wet: number,
-    /** How much of the sky the eye's roof keeps off (0 to 1). By day, under an open sky, a car's headlamps are washed out like its tail. */
+    /** How much of the sky the eye's roof keeps off (0 to 1). By day, under an open sky, a car's headlamps are washed out like its tail, and in daylight fog a street car's beams nearly are (`beamUnderSky`). */
     roofed?: number,
   ): void
   /** Prioritizes collected lights into the preset budget, builds the 8x8 XZ tile bitmask, and uploads to the GPU. */
@@ -239,6 +242,21 @@ export interface LocalLights extends LocalLightSink {
  * the car's right (the left side is negative).
  */
 export type LampPoint = readonly [number, number, number]
+/**
+ * How much of an automatic low beam lands under a bright sky (#3120). Beside daylight a real one is lost: a dipped beam
+ * puts some 60 lux on a back 10 m ahead and a foggy sky several thousand. Here a pair puts 5 units of red there against
+ * about 1 of daylight, and overlapping cars add up. A twentieth keeps one pair at 10 m to a quarter of the daylight, and
+ * the 13 units five close pairs throw to less than the daylight, so what they reach keeps its own colour.
+ */
+export const DAYLIGHT_BEAM = 0.05
+/** `lampsLit` for the darkest fog under a high sun, and for a full downpour: the sky is bright up to the first, dark from the second. */
+const SKY_BRIGHT = 0.45, SKY_DARK = 0.7
+/** The share of an automatic low beam that shows: by `dark` (`lampsLit`: the hour and the weather together) and by how much of the sky a roof keeps off. */
+export function beamUnderSky(dark: number, roofed: number): number {
+  const t = Math.max(0, Math.min(1, (dark - SKY_BRIGHT) / (SKY_DARK - SKY_BRIGHT)))
+  return DAYLIGHT_BEAM + (1 - DAYLIGHT_BEAM) * Math.max(t * t * (3 - 2 * t), Math.min(1, roofed))
+}
+
 /** A car's left and right lamp of one class; null on a side that has none. */
 export type LampPair = readonly [LampPoint | null, LampPoint | null]
 /**
@@ -582,6 +600,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   let washedAt = NaN
   let othersLit = false
   let headsWashed = false
+  let beamShare = 1
 
   // Optional 512-light GPU compute 3D frustum-clustered backend (lazily initialized via initClustered()).
   // Staged into a priority-scored candidate pool and top-K selected in finishFrame() so nearby/in-view lights
@@ -895,6 +914,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       frameDark = dark
       frameWet = wet
       headsWashed = dark <= 0 && roofed < 0.25
+      beamShare = beamUnderSky(dark, roofed)
       const now = performance.now(), washedTo = dark > 0 || othersLit ? 1 : 0, step = (now - washedAt) / WASHED_FADE_MS
       washedUp = step >= 0 ? Math.max(washedUp - step, Math.min(washedUp + step, washedTo)) : washedTo
       washedAt = now
@@ -1046,7 +1066,11 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         // Each lamp of a pair takes 0.76 of one beam. A lone marked lamp keeps a whole beam's strength, never more than
         // the pair threw for the same damage.
         const pairShare = twin && !lone ? 0.76 : 1.0
-        const power = (low * 8.4 + hi * 4.2) * pairShare
+        // A street car's lamps come on by themselves in fog, under a sky far brighter than their beams (#3120). Only what
+        // they throw gives way: the lens and the tail lamps are lit by `head`. A flash (`hi`), the player's own lamps, a
+        // damaged car (`lampMask`) and a car with one marked lamp throw what they always did.
+        const sky = player || hi > 0 || lampMask || lone ? 1 : beamShare
+        const power = (low * 8.4 + hi * 4.2) * pairShare * sky
         const cr = 1.0 * power
         const cg = (0.93 + 0.05 * hi) * power
         const cb = (0.82 + 0.14 * hi) * power
