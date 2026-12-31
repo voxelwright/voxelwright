@@ -6,8 +6,11 @@ import { appendFileSync, readFileSync, statSync } from 'node:fs'
 import { createMcpHandler } from '../../engine/studio/mcp.ts'
 import { file, player, roster } from './motion/cast.mjs'
 import { sampleClipPose } from '../characters/character-anim.ts'
+import { limbRigFor } from '../characters/character-ik.ts'
 import { wearMotion } from '../characters/motion-match.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
+import { course } from './motion/course.mjs'
+import { shoeVertices, skinnedMiddle } from './motion/skin.mjs'
 import { street } from './motion/street.mjs'
 import { compare } from './motion/compare.mjs'
 import { diagnose } from './motion/doctor.mjs'
@@ -117,9 +120,39 @@ assert.equal(fuzz.trace.frames.length, 1800)
 assert.ok(Object.keys(fuzz.trace.transitions).length > 5)
 assert.ok(fuzz.trace.frames.some(f => f.graph.inertializing))
 
+const fitted = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose)
+
+// Release Shift+W after two seconds. Once the runner has braked, changing takes mid-step must
+// not throw a shoe across the road (#2962). A 30 cm shuffle in 0.3 s peaks near 1.5 m/s,
+// with room here for the lift and the recorded weight shift. Measure the skin in world space.
+const shoes = shoeVertices(fitted, limbRigFor(fitted))
+for (const fps of [30, 60, 120]) {
+  const c = course({ asset: fitted, fps })
+  let last, fastest = 0, changes = 0
+  for (let i = 0; i < 3.8 * fps; i++) {
+    const { inst, pose } = c.step(i < 2 * fps ? ['KeyW', 'ShiftLeft'] : [])
+    if (i < 2.8 * fps) continue
+    assert.ok(inst.matched)
+    const m = inst.model, feet = shoes.map(vertices => {
+      const [x, y, z] = skinnedMiddle(fitted, inst.currJoints, vertices)
+      return [0, 1, 2].map(k => m[k]*x + m[k+4]*y + m[k+8]*z + m[k+12])
+    })
+    if (last) {
+      if (last.clip !== pose.activeClipName) changes++
+      for (const [k, foot] of feet.entries()) {
+        const speed = Math.hypot(...foot.map((x, j) => x - last.feet[k][j])) * fps / 10
+        fastest = Math.max(fastest, speed)
+      }
+    }
+    last = { clip: pose.activeClipName, feet }
+  }
+  assert.ok(changes > 0, 'a change of take after braking')
+  assert.ok(fastest < 2, `sprint stop at ${fps} Hz moved a shoe at ${fastest.toFixed(2)} m/s after braking`)
+  console.log(`  sprint stop at ${fps} Hz, fastest shoe after braking ${fastest.toFixed(2)} m/s`)
+}
+
 // Compare equivalent 180° inputs on both paths. Only the pack fallback uses pivotWay.
 // The fitted player takes its facing from the motion matcher.
-const fitted = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose)
 function fittedTurn(fps, sign) {
   const joints = []
   const step = street(fps, { asset: fitted, observe({ inst, t }) {
