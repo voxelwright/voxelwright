@@ -65,7 +65,7 @@ export function formatCauses({ total, dropped, groups }: CauseBreakdown, where =
   const title = `Pareto Cause Attribution${where && ` [${where}]`}`
   const lost = dropped > 0 ? `; ${dropped} more dropped, so counts and shares cover only the ones kept` : ''
   if (!groups.length) return [`${title}: nothing told${lost}`]
-  const percent = (n: number) => `${((n / total) * 100).toFixed(1)}%`
+  const percent = (n: number) => (Number.isFinite(total) && total > 0 ? `${((n / total) * 100).toFixed(1)}%` : '0.0%')
   let sum = 0
   const rows = groups.map((g) => {
     sum += g.count

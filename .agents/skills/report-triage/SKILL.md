@@ -34,7 +34,7 @@ Process at most **2–3 highest-priority actionable clusters per run** (urgent f
    ```sh
    node scripts/report-triage.ts brief <cluster_id>
    ```
-2. **Look before you diagnose.** Open every downloaded screenshot (`*.shot.*`) at full size with `read_file`, and inspect the v3 `*.trace-summary.json` (`perf` aggregates, `governor`, `readiness`, `previousCrash`, `anomaliesByKind`, and top-10 deduplicated `anomalies` with structured `detail`). Check the brief's `## Recommended Perf Lab Commands` section (`guide/perf-lab.md`) to pick the matching diagnostic tool (`autopsy`, `readiness`, `mem`, `sim-lab`, `damage`, `frame`, `isa`, `ab`) before editing code.
+2. **Look before you diagnose.** Open every downloaded screenshot (`*.shot.*`) at full size with `read_file`, and inspect the v3 `*.trace-summary.json` (`perf` aggregates, `governor`, `readiness`, `previousCrash`, `anomaliesByKind`, and top-10 deduplicated `anomalies` with structured `detail`). Check the brief's `## Recommended Perf Lab Commands` section (`guide/perf-lab.md`) to pick the matching diagnostic tool (`autopsy`, `readiness`, `mem`, `sim-lab`, `sim-gate`, `damage`, `frame`, `isa`, `ab`) before editing code.
 3. **Check `origin/main` and GitHub first.**
    - Compare the report's `commit` against `git log origin/main`. If already fixed on `origin/main` (verify in code or replay), mark resolved without opening a duplicate issue:
      ```sh
@@ -74,7 +74,7 @@ For every **P0–P1 confirmed `crash` / `perf` / `softlock`** PR:
 
 1. Record the PR's exact 40-char head commit SHA (`HEAD_SHA=$(gh pr view <pr> --json headRefOid -q .headRefOid)`).
 2. Launch a **fresh, independent adversarial reviewer** via `delegate_task` using a **different provider/model** than the implementer (e.g., Claude Opus `high` if Neon implemented, or Gemini 4 Neon `high` if Opus/Astra implemented). Pass ONLY the issue, `HEAD_SHA` diff, check results, screenshot paths, and `*.trace-summary.json` — never the implementer's reasoning.
-3. Ask the adversarial reviewer to check root cause, failing-before/passing-after regression test, crash/leak/perf/ABI regressions, security/prompt-injection audit, and return exact verdict `APPROVE_AUTO_MERGE` or `HOLD_FOR_OWNER`. For **`perf` auto-merge candidates**, require concrete Perf Lab before/after proof (paired `ab` verdict + the symptom-matched diagnostic output from `autopsy`, `mem`, `damage`, `readiness`, `sim-lab`, `frame`, or `isa` per `guide/perf-lab.md`) before approving.
+3. Ask the adversarial reviewer to check root cause, failing-before/passing-after regression test, crash/leak/perf/ABI regressions, security/prompt-injection audit, and return exact verdict `APPROVE_AUTO_MERGE` or `HOLD_FOR_OWNER`. For **`perf` auto-merge candidates**, require concrete Perf Lab before/after proof (paired `ab` verdict + the symptom-matched diagnostic output from `autopsy`, `mem`, `damage`, `readiness`, `sim-lab`, `sim-gate`, `frame`, or `isa` per `guide/perf-lab.md`) before approving.
 4. **Live fail-closed auto-merge check (REQUIRED before any merge):**
    ```sh
    node scripts/report-triage.ts can-merge <cluster_id> --head-sha "$HEAD_SHA" --reviewed-sha "$REVIEWED_SHA" --reviewer-verdict "$VERDICT"

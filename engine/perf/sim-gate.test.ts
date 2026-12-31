@@ -204,6 +204,16 @@ test('an answer that is not one never passes', () => {
   const renamed = judgeRustTests(rustTests(RUST_FILTERS.slice(1)))
   assert.equal(renamed.status, 'FAIL')
   assert.ok(renamed.summary.includes(RUST_FILTERS[0]))
+  // A filter whose matching tests are all #[ignore] must also fail rather than silently pass.
+  const ignoredOnly = judgeRustTests(said([
+    `running ${RUST_FILTERS.length} tests`,
+    `test ${RUST_FILTERS[0]}::works ... ignored`,
+    ...RUST_FILTERS.slice(1).map((f) => `test ${f}::works ... ok`),
+    '',
+    `test result: ok. ${RUST_FILTERS.length - 1} passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.00s`,
+  ].join('\n')))
+  assert.equal(ignoredOnly.status, 'FAIL')
+  assert.ok(ignoredOnly.summary.includes(RUST_FILTERS[0]))
   assert.equal(judgeJsCheck(said('', 1, 'SyntaxError')).status, 'ERROR')
   assert.equal(judgeJsCheck(said('# pass 0\n')).status, 'FAIL')
 })

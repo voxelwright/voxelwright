@@ -372,15 +372,24 @@ function workerProbe(url, fields) {
   // fills. A core built before it had one is left alone, and says nothing.
   function watchCauses() {
     ring?.bodies_anomalies_enable(0)
-    ring = core.bodies_anomalies_enable ? core : undefined
+    const hasRing =
+      typeof core.bodies_anomalies_enable === 'function' &&
+      typeof core.bodies_anomalies_count === 'function' &&
+      typeof core.bodies_anomalies_dropped === 'function' &&
+      typeof core.bodies_anomalies_ptr === 'function' &&
+      typeof core.bodies_anomalies_clear === 'function'
+    ring = hasRing ? core : undefined
     ring?.bodies_anomalies_enable(1)
   }
   function takeCauses() {
     const rows = [], n = ring.bodies_anomalies_count(), dropped = ring.bodies_anomalies_dropped()
     if (n) {
-      const width = fields.anomalies.length
-      const words = new Uint32Array(ring.memory.buffer, ring.bodies_anomalies_ptr() >>> 0, n * width)
-      for (let i = 0; i < n; i++) rows.push(Object.fromEntries(fields.anomalies.map((name, k) => [name, words[i * width + k]])))
+      const ptr = ring.bodies_anomalies_ptr() >>> 0
+      if (ptr) {
+        const width = fields.anomalies.length
+        const words = new Uint32Array(ring.memory.buffer, ptr, n * width)
+        for (let i = 0; i < n; i++) rows.push(Object.fromEntries(fields.anomalies.map((name, k) => [name, words[i * width + k]])))
+      }
       ring.bodies_anomalies_clear()
     }
     return { rows, dropped }

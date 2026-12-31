@@ -250,8 +250,8 @@ export function judgeRustTests(result: RunResult): Judged {
   const ran = [...result.stdout.matchAll(/^test (\S+)(?: - should panic)? \.\.\. (\w+)/gm)]
   const failed = ran.filter((m) => m[2] === 'FAILED').map((m) => m[1])
   if (result.status !== 0 || counts[2] !== '0') return { status: 'FAIL', summary: `${counts[2]} failed: ${failed.join(', ')}`, detail: tail(result.stdout, 40) }
-  // A module that was renamed would otherwise pass by running nothing.
-  const empty = RUST_FILTERS.filter((filter) => !ran.some((m) => m[1]?.includes(filter)))
+  // A module that was renamed or has only #[ignore] tests would otherwise pass by running nothing.
+  const empty = RUST_FILTERS.filter((filter) => !ran.some((m) => m[2] === 'ok' && m[1]?.includes(filter)))
   if (empty.length) return { status: 'FAIL', summary: `no test matches ${empty.join(', ')}: update RUST_FILTERS in engine/perf/sim-gate.ts` }
   return { status: 'PASS', summary: `${counts[1]} passed` }
 }

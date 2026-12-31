@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { ANOMALY_CAUSES, ANOMALY_EVENTS } from '../page/anomalies.ts'
 import { MATERIALS } from '../rules/blows.ts'
+import { formatCauses } from './causes.ts'
 import {
   buildCargoArgs,
   formatSimLabReport,
@@ -261,6 +262,21 @@ test('--causes adds a Pareto table per scenario, and a run without it reads and 
   const quiet = sampleReport({ scenarios: [{ ...base, causes: { enabled: true, total: 0, dropped: 0, groups: [] } }] })
   assert.match(formatSimLabReport(quiet), /Pareto Cause Attribution \[clay\]: nothing told/)
   assert.throws(() => parseSimLabJson(JSON.stringify(told).replace('"dropped":9', '"dropped":"9"')), /dropped/)
+
+  // Hand-edited JSON with total <= 0 alongside non-empty groups must emit 0.0%, never NaN% or Infinity%.
+  for (const badTotal of [0, -3]) {
+    const lines = formatCauses({
+      total: badTotal,
+      dropped: 0,
+      groups: [{
+        event: 'FORCED_FLUSH', cause: 'BLAST', material: 'none', count: 2,
+        totalCells: 100, maxCells: 100, firstTick: 1, lastTick: 2, sampleBodyId: 0,
+      }],
+    }, 'edited')
+    const joined = lines.join('\n')
+    assert.doesNotMatch(joined, /NaN|Infinity/)
+    assert.match(joined, /0\.0%\s+0\.0%/)
+  }
 })
 
 test('the core names its events, causes and materials as the page and the rules do', () => {
