@@ -8,7 +8,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mayStart, treeRamMb } from '../heavy.ts'
+import { explainWait, mayStart, ramBudget, treeRamMb } from '../heavy.ts'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.ts')
@@ -343,6 +343,155 @@ try {
     check(may(big(at - 121_000), 10_000) === '', 'but not for ever: after two minutes memory is left to drain')
     const full = [...three.map((t) => ({ ...t, state: 'running', ramMb: 0 })), job('d', 'gpu', 'waiting', 9000), job('py', 'cpu', 'waiting', 3000)]
     check(may(full, 6000) === 'py', 'a job that waits for a slot holds no memory')
+  }
+
+  // ── Why a job waits (#3004): ten jobs stood 19 minutes beside 15.8 GB free and nothing said what for ──
+  {
+    const at = 1_000_000_000, cfg = { overlap: true, gpuSlots: 3, cpuSlots: 2, vramHeadroomMb: 2048, ramHeadroomMb: 2048 }
+    const job = (id, cls, state, more) => ({ id, cls, kind: cls, label: id, state, ramMb: 0, vramMb: 0, submitted: at - 1000, ...more })
+    const why = (id, live, ctx = {}, c = cfg) => explainWait(live.find((t) => t.id === id), live, c, { now: at, ...ctx })
+    const says = (got, want, what) => check(got === want, `${what} (${got})`)
+
+    const rigs = [job('rig1', 'gpu', 'running', { ramMb: 9400 }), job('rig2', 'gpu', 'running', { ramMb: 8500 })]
+    const held = ramBudget(rigs, cfg, { freeMb: 15_797 }, at)
+    check(JSON.stringify(held) === JSON.stringify({ freeMb: 15_797, headroomMb: 2048, reservedToComeMb: 17_900, availableForNewMb: -4151 }), `the memory running jobs are still to take is counted (${JSON.stringify(held)})`)
+    check(ramBudget(rigs, cfg, null, at) === null, 'no budget without a reading of main memory')
+    check(ramBudget([{ ...rigs[0], started: at - 61_000 }], cfg, { freeMb: 9000 }, at).reservedToComeMb === 0, 'one that nobody measures reserves nothing after a minute, as the queue has it')
+    const ram = { freeMb: 15_797 }, next = job('next', 'gpu', 'waiting', { ramMb: 5120 })
+    says(why('next', [...rigs, next], { ram }), 'main memory (-4151 MB budget after 17900 MB reserved, needs 5120 MB)', 'free memory that running jobs have reserved is said to be reserved')
+    says(why('b', [job('a', 'gpu', 'waiting', { ramMb: 9000 }), job('b', 'gpu', 'waiting', { ramMb: 5000 })], { ram: { freeMb: 13_048 } }), 'main memory (2000 MB budget after 0 MB reserved and 9000 MB for gpu a ahead, needs 5000 MB)', 'and so is what a job ahead is about to take')
+    const starved = [job('one', 'gpu', 'running'), job('big', 'cpu', 'waiting', { ramMb: 15_000, submitted: at - 121_000 }), job('small', 'gpu', 'waiting', { ramMb: 3000 })]
+    says(why('small', starved, { ram: { freeMb: 10_000 } }), 'main memory (queued behind starved waiter big)', 'one held back for a starved job is told so, though it would fit')
+    says(why('big', starved, { ram: { freeMb: 10_000 } }), 'main memory (7952 MB budget after 0 MB reserved, needs 15000 MB)', 'and the starved one what it lacks')
+
+    const timed = (state) => job('timed', 'cpu', state, { alone: true, exclusive: true })
+    says(why('timed', [job('a', 'gpu', 'running'), timed('waiting')]), 'running jobs to finish ([alone]): gpu a', 'an [alone] job waits for what runs')
+    says(why('b', [timed('running'), job('b', 'gpu', 'waiting')]), 'running [alone] job (cpu timed)', 'a job beside a running [alone] one')
+    says(why('b', [job('a', 'gpu', 'running'), timed('waiting'), job('b', 'gpu', 'waiting')]), 'an [alone] job ahead (cpu timed)', 'a job behind a waiting [alone] one')
+    says(why('timed', [job('a', 'gpu', 'waiting'), timed('waiting')]), 'jobs ahead to finish ([alone]): gpu a', 'an [alone] job behind another')
+
+    const solo = (state) => job('solo', 'gpu', state, { exclusive: true })
+    says(why('b', [solo('running'), job('b', 'gpu', 'waiting')]), 'an [exclusive] job (gpu solo, running)', 'a job beside a running [exclusive] one')
+    says(why('b', [job('a', 'gpu', 'running'), solo('waiting'), job('b', 'gpu', 'waiting')]), 'an [exclusive] job (gpu solo, ahead)', 'a job behind a waiting [exclusive] one')
+    says(why('solo', [job('a', 'gpu', 'running'), solo('waiting')]), 'running gpu jobs to finish ([exclusive]): gpu a', 'an [exclusive] job waits for its class')
+
+    says(why('d', [...['a', 'b', 'c'].map((id) => job(id, 'gpu', 'running')), job('d', 'gpu', 'waiting')]), 'gpu slot (3/3 busy: gpu a, gpu b, gpu c)', 'every GPU slot taken')
+    says(why('c', [...['a', 'b'].map((id) => job(id, 'cpu', 'running')), job('c', 'cpu', 'waiting')]), 'cpu slot (2/2 busy: cpu a, cpu b)', 'every CPU slot taken')
+    says(why('c', [job('a', 'cpu', 'running'), job('b', 'cpu', 'waiting'), job('c', 'cpu', 'waiting')]), 'ahead in cpu queue (cpu b)', 'the last free slot is that of the job ahead')
+
+    const vram = { freeMb: 11_000, totalMb: 24_000, usedMb: 13_000 }, ml = (id, state, more) => job(id, 'gpu', state, { vramMb: 6144, ...more })
+    says(why('ml2', [ml('ml1', 'running'), ml('ml2', 'waiting')], { vram }), 'GPU VRAM (4856 MB free after reserve, needs 8192 MB)', 'too little memory on the card')
+    says(why('c', [ml('ml1', 'running'), ml('ml2', 'waiting', { submitted: at - 121_000 }), job('c', 'gpu', 'waiting')], { vram }), 'GPU VRAM (queued behind starved waiter ml2)', 'one held back for a job starved of it')
+    says(why('a', [job('a', 'gpu', 'waiting')], { gpuFree: false, gpuTurns: [{ pid: 7, what: 'a daemon' }] }), 'a free GPU turn (held by pid 7 a daemon)', 'no GPU turn to be had')
+
+    const pair = [job('a', 'cpu', 'running'), job('b', 'cpu', 'waiting')]
+    says(why('b', pair, { legacyWaits: true }), 'a lane on flock', 'a lane on flock goes first')
+    says(why('b', pair), null, 'nothing, when the job is ready to start')
+    says(why('a', pair), null, 'nor for a job that runs')
+    check(explainWait(job('gone', 'gpu', 'waiting', { ramMb: 5000 }), pair, cfg, { now: at, vram: { freeMb: 0 }, ram: { freeMb: 0 } }) === null, 'nor for one that is not in the line')
+    says(why('b', pair, {}, { ...cfg, overlap: false }), 'the running job (cpu a; one at a time)', 'and with overlap off, whatever runs')
+
+    // The short form of the settings (overlap or not) counts main memory as the whole form does.
+    const short = [job('a', 'cpu', 'running', { ramMb: 1000 }), job('g', 'gpu', 'waiting', { ramMb: 5000 })]
+    const least = [8047, 8048].map((freeMb) => [mayStart(short[1], short, true, true, null, at, { freeMb }), ramBudget(short, true, { freeMb }, at).availableForNewMb])
+    check(JSON.stringify(least) === '[[false,4999],[true,5000]]', `a job starts by the budget that is shown, settings in short form too (${JSON.stringify(least)})`)
+
+    // Whatever the line, a reason is given exactly when the job may not start, and by a rule's name.
+    let seed = 3004, wrong = 0, vague = 0, waits = 0, ready = 0
+    const pick = (list) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return list[Math.floor(seed / 2 ** 31 * list.length)] }
+    for (let i = 0; i < 20_000; i++) {
+      const live = Array.from({ length: pick([1, 2, 3, 4, 5, 6]) }, (_, n) => {
+        const alone = pick([false, false, false, false, false, false, true])
+        return job(`j${n}`, pick(['cpu', 'gpu']), pick(['running', 'waiting', 'waiting']), { alone, exclusive: alone || pick([false, false, false, true]), ramMb: pick([0, 3000, 9000]), vramMb: pick([0, 1536, 6144]), submitted: at - pick([1000, 121_000]), started: pick([undefined, at - 1000, at - 61_000]) })
+      })
+      const c = { ...cfg, overlap: pick([true, true, true, false]), gpuSlots: pick([1, 3]), cpuSlots: pick([1, 2]) }
+      const ctx = { gpuFree: pick([true, true, false]), vram: pick([null, { freeMb: 4000 }, { freeMb: 11_000 }]), ram: pick([null, { freeMb: 6000 }, { freeMb: 16_000 }]), legacyWaits: pick([false, false, false, true]), now: at }
+      for (const t of live.filter((o) => o.state === 'waiting')) {
+        const may = mayStart(t, live, c, ctx.gpuFree, ctx.vram, at, ctx.ram) && !ctx.legacyWaits, said = explainWait(t, live, c, ctx)
+        if (may) ready++; else waits++
+        if ((said === null) !== may) wrong++
+        if (said !== null && (/its place in line|\(\)|\(;|: $|NaN|undefined|Infinity/.test(said))) vague++
+      }
+    }
+    check(wrong === 0 && vague === 0 && waits > 1000 && ready > 1000, `a reason exactly when a job may not start, in 20,000 lines (${waits} waited, ${ready} ready; ${wrong} wrong, ${vague} without a rule)`)
+  }
+
+  // ── status and wait say it: a line written by hand, so that nothing runs ──
+  {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const env = { ...baseEnv, VW_HEAVY_RAM_FREE_MB: '15797' }, now = Date.now()
+    const put = (id, more) => {
+      mkdirSync(join(home, '.village', 'heavy', 'tickets'), { recursive: true })
+      writeFileSync(join(home, '.village', 'heavy', 'tickets', `${id}.json`), JSON.stringify({ id, kind: 'gpu', cls: 'gpu', label: id, prio: 0, vramMb: 0, exclusive: false, alone: false, worktree: home, cwd: home, argv: ['true'], submitted: now - 60_000, state: 'waiting', runner: { pid: process.pid, start: null }, ...more }))
+    }
+    const measured = (id, nowMb) => { mkdirSync(join(home, '.cache', 'vw-heavy', id), { recursive: true }); writeFileSync(join(home, '.cache', 'vw-heavy', id, 'ram.json'), JSON.stringify({ nowMb })) }
+    const running = { state: 'running', started: now - 50_000, turnAt: now - 50_000 }
+    put('rig1', { ...running, ramMb: 9400, submitted: now - 90_000 }); measured('rig1', 1900)
+    put('rig2', { ...running, ramMb: 8500, submitted: now - 80_000 })
+    put('page', { ramMb: 5120 })
+    // 15797 - 2048 - (9400 - 1900) - 8500
+    const reason = 'main memory (-2251 MB budget after 16000 MB reserved, needs 5120 MB)'
+    const st = heavy(env, ['status']), row = (id) => st.out.split('\n').find((l) => l.includes(`  gpu ${id}  `)) ?? ''
+    check(st.out.includes('RAM: 15797 MB free (headroom 2048 MB, reserved 16000 MB -> -2251 MB budget)'), `status says what is reserved (${st.out.split('\n')[0]})`)
+    check(row('rig1').endsWith('ram 1900/9400 MB') && row('rig2').endsWith('ram ?/8500 MB'), `and what each running job holds of its need (${row('rig1').trim()})`)
+    check(row('page').endsWith(`— ${reason}`), `and why each waiting job waits (${row('page').trim()})`)
+    const js = JSON.parse(heavy(env, ['status', '--json']).out), rig1 = js.running.find((t) => t.id === 'rig1'), rig2 = js.running.find((t) => t.id === 'rig2')
+    check(js.ramBudget?.reservedToComeMb === 16_000 && js.ramBudget.availableForNewMb === -2251 && js.ram.freeMb === 15_797, `status --json has the budget (${JSON.stringify(js.ramBudget)})`)
+    check(rig1?.nowRamMb === 1900 && rig1.ramToComeMb === 7500 && rig2?.nowRamMb === null && rig2.ramToComeMb === 8500 && js.waiting[0]?.waitReason === reason && js.waiting[0].ramMb === 5120, 'and each job\'s memory and reason beside its ticket')
+    const w = heavy(env, ['wait', 'page', '--max', '1'])
+    check(w.code === 124 && w.out.includes(`heavy: page waiting, 2 ahead (${reason})`), `wait says why as it waits (${w.out.split('\n')[0]})`)
+    check(w.out.includes(`heavy: page still waiting (${reason}); wait again: node engine/heavy.ts wait page`), 'and as it hands back')
+    const r = heavy(env, ['wait', 'rig1', '--max', '1'])
+    check(r.code === 124 && r.out.includes('heavy: rig1 still running; wait again'), 'of a running job there is no reason to give')
+    const roomy = heavy({ ...env, VW_HEAVY_RAM_FREE_MB: '64000' }, ['status']).out.split('\n').find((l) => l.includes('  gpu page  ')) ?? ''
+    check(roomy.endsWith('— ready'), `with room for it, the job is ready (${roomy.trim()})`)
+    const small = fresh(); homes.push(small.home)
+    check(/RAM: 64000 MB free \(headroom 2048 MB\)/.test(heavy(small.env, ['status']).out), 'and with nothing reserved the head of status is as short as it was')
+  }
+
+  // ── ram.json as it is read: one reading for a decision and its numbers, and a null in it is not a missing one ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    // In a process with a home of its own, as the files are found from it. Whoever asks what `rig` needs changes what it is seen to hold.
+    const probe = `import { mkdirSync, writeFileSync } from 'node:fs'
+      import { explainWait, mayStart, ramBudget } from ${JSON.stringify(new URL('../heavy.ts', import.meta.url).href)}
+      const at = 1e9, cfg = { overlap: true, gpuSlots: 3, cpuSlots: 2, vramHeadroomMb: 2048, ramHeadroomMb: 2048 }, dir = process.env.HOME + '/.cache/vw-heavy/rig'
+      mkdirSync(dir, { recursive: true })
+      const say = (nowMb) => writeFileSync(dir + '/ram.json', JSON.stringify({ nowMb }))
+      const job = (id, state, more) => ({ id, kind: 'gpu', cls: 'gpu', label: id, state, vramMb: 0, submitted: at - 1000, ...more })
+      const next = job('next', 'waiting', { ramMb: 1000 }), ram = { freeMb: 6000 }
+      say(null)
+      const old = [job('rig', 'running', { ramMb: 9000, started: at - 61000 }), next]
+      const nulled = { may: mayStart(next, old, cfg, true, null, at, ram), toCome: ramBudget(old, cfg, ram, at).reservedToComeMb }
+      say(0)
+      const moving = [Object.defineProperty(job('rig', 'running', { started: at - 1000 }), 'ramMb', { enumerable: true, get() { say(9000); return 9000 } }), next]
+      const why = explainWait(next, moving, cfg, { now: at, ram })
+      const given = explainWait(next, old, cfg, { now: at, ram, heldRam: new Map([['rig', 4000]]) })
+      console.log(JSON.stringify({ nulled, why, given }))`
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { env, encoding: 'utf8', timeout: 60_000 })
+    const got = r.status === 0 ? JSON.parse(r.stdout) : { nulled: r.stderr }
+    check(got.nulled?.may === false && got.nulled.toCome === 9000, `a null reading keeps a job's memory reserved past the first minute (${JSON.stringify(got.nulled)})`)
+    check(got.why === 'main memory (-5048 MB budget after 9000 MB reserved, needs 1000 MB)', `a reading that changes meanwhile does not contradict the reason (${got.why})`)
+    check(got.given === 'main memory (-1048 MB budget after 5000 MB reserved, needs 1000 MB)', `and a reading given is the one used (${got.given})`)
+  }
+
+  // ── wait asks the card once, however slow it is to answer, and for a CPU job never ──
+  {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const bin = join(home, 'bin'), asked = join(home, 'asked.txt'), tickets = join(home, '.village', 'heavy', 'tickets')
+    mkdirSync(bin, { recursive: true }); mkdirSync(tickets, { recursive: true })
+    writeFileSync(join(bin, 'nvidia-smi'), `#!/bin/sh\necho asked >> '${asked}'\nsleep 1\necho '1000, 24000, 23000'\n`, { mode: 0o755 })
+    const env = { ...baseEnv, PATH: `${bin}:${process.env.PATH}` }
+    delete env.VW_HEAVY_VRAM_FREE_MB
+    for (const cls of ['gpu', 'cpu']) for (const [id, state] of [[`${cls}1`, 'running'], [`${cls}2`, 'waiting']]) {
+      writeFileSync(join(tickets, `${id}.json`), JSON.stringify({ id, kind: cls, cls, label: id, prio: 0, vramMb: 1536, ramMb: cls === 'cpu' ? 99_000 : 0, exclusive: false, alone: false, worktree: home, cwd: home, argv: ['true'], submitted: Date.now() - 100_000 + Number(id.at(-1)), state, ...(state === 'running' ? { started: Date.now() - 90_000 } : {}), runner: { pid: process.pid, start: null } }))
+    }
+    const times = () => (existsSync(asked) ? readFileSync(asked, 'utf8').trim().split('\n').length : 0)
+    const g = heavy(env, ['wait', 'gpu2', '--max', '1'])
+    check(g.code === 124 && times() === 1 && (g.out.match(/GPU VRAM \(1000 MB free after reserve, needs 3584 MB\)/g) ?? []).length === 2, `the card was asked once for both lines of a GPU job's wait (${times()} times)`)
+    rmSync(asked, { force: true })
+    const c = heavy(env, ['wait', 'cpu2', '--max', '1'])
+    check(c.code === 124 && times() === 0 && /still waiting \(main memory/.test(c.out), `and not at all for a CPU job (${times()} times)`)
   }
 
   // ── What a job took is measured with everything under it, whatever group that is in, and is its need the next time ──
