@@ -1,7 +1,4 @@
-// Mover & shadow worker lifecycles, loose-body pose extrapolation (`Went`, `drawAhead`),
-// rubble edit clustering (`put`, `change`), per-frame physics stepping (`fallOn`),
-// blast/strike helpers, and local player body/arrival (`me`, `settle`, `seated`)
-// extracted from `engine/page/main.ts`.
+// Mover worker lifecycle, loose-body poses, edit batching, physics steps and blast presentation.
 import { playerImpactSpeed } from '../../../../../engine/page/damage-events.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
 import { BAY, FURNITURE_ON, ON as BAY_ON, STREAM, TIER, TIER_CODE, levels, share, silent } from '../../../../../engine/page/bay.ts'
@@ -40,6 +37,7 @@ import {
 } from './physics-bridge-contract.ts'
 import { computeRimSparkState } from '../../../../../engine/page/vehicle-damage-tires.ts'
 import type { PreparedImpact } from '../../../../../engine/page/paged-effects.ts'
+import { POWERED_STRIKE, type Strike, type StrikePort } from './local-strike.ts'
 import { impactFloor, impactReveal } from './impact-reveal.ts'
 import { createBlastLatencyTracker, type PendingBlastLatency } from '../../../../../engine/page/spells.ts'
 import { noteCoreDropped } from '../../../../../engine/page/core-dropped.ts'
@@ -60,6 +58,7 @@ export type { FellStats, MoverBridge, MoverBridgeDeps, MoverFailure, MoverProxy 
 export { createPersonShadow } from './person-shadow.ts'
 export type { ArrivalState, PersonShadowDeps, PersonShadowController } from './person-shadow.ts'
 
+type LocalImpact = 'explosion' | typeof POWERED_STRIKE
 const MAX_TICK_DEBT = 2 * AHEAD_MOST
 /** The mover's solver step, seconds (the core's `STEP`): as much as its pose horizon can shrink by from one answer to the next. */
 const SOLVER_STEP = 1 / 120
@@ -319,6 +318,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   let moverLosses = 0
   const loseMover = (w: Worker | null, failure?: MoverFailure): void => {
     if (!w || w !== moverWorker) return
+    mover.localStrike?.reset()
     if (failure) lastMoverFailure = failure
     moverWasmBytes = 0
     settleBayReadyWaiters(false)
@@ -381,13 +381,14 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // Only edit messages wait for their room-before-cut result. Drive,
   // walk, pose, step and drawAhead continue on the mover's existing clock.
   const pendingMoverEdit = new WeakMap<Int32Array, Ask[]>()
-  const mover: MoverProxy = far ? (far as never) : {
+  const mover: MoverProxy & StrikePort = far ? (far as never) : {
     shopWindows,
     // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
     // is told the world afresh (`moverLost`); a step let go is not waited for, so the stall watchdog does not fire on it.
     postMessage: (ask: Ask) => {
       const queued = ask.edit && pendingMoverEdit.get(ask.edit)
       if (queued) { queued.push(ask); return }
+      if (mover.localStrike && (ask.forget || (ask.vanish ?? ask.place?.id) === getMe().id)) mover.localStrike.reset()
       if (ask.forget) {
         // Both a local reset and Workbench stage clearing restart the
         // edit sequence. Reject old replies even during rehire backoff.
@@ -765,7 +766,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const struckAt = (at: readonly [number, number, number], radius: number): number => sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius)
   /** The worker owns the edit and the reaction decisions. The page sends
    * the committed order to the mover and presents the returned samples. */
-  const submit = (edit: Edit, farToo: boolean, request: ReactionRequest, blastAsk?: Ask, blastLatencyEntry?: PendingBlastLatency) => {
+  const submit = (edit: Edit, farToo: boolean, request: ReactionRequest, blast?: { ask: Ask; latency: PendingBlastLatency; source: LocalImpact }) => {
+    const blastAsk = blast?.ask, blastLatencyEntry = blast?.latency
     const queued: Ask[] = []
     const age = moverAge
     if (!blastAsk && !request.breach) pendingMoverEdit.set(edit.words, queued)
@@ -776,8 +778,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     const promise = new Promise<boolean>(done => { resolve = done })
     let predictedIntent = 0
     const hit = request.impact, impact = hit && impactReveal((kind, prepared) => {
-      presentImpact(hit.at, hit.radius, kind, prepared, blastLatencyEntry)
-      if (blastAsk) deps.onBlast(hit.at, hit.radius)
+      presentImpact(hit.at, hit.radius, kind, blast?.source, prepared, blastLatencyEntry)
     }, () => age !== moverAge || getResetInProgress() ? null : struckAt(hit.at, hit.radius))
     const cancel = () => {
       impact?.cancel()
@@ -1267,6 +1268,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           paceProbe.noteMoverStep(steps, answer.ms, answer.steppedSeconds, answer.simDt)
         }
       }
+      // With every body asleep the world clock still advances, with zero rigid substeps.
+      if (step) mover.localStrike?.step(answer.bodies ? stepDt : Math.min(tickWorldDt, answer.steppedSeconds ?? stepDt), told.live)
     } finally {
       const end = performance.now()
       const elapsed = end - t0
@@ -1316,7 +1319,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     const cars = thrown.length ? getStreetLife()?.drawnCars(afoot ? [...thrown, afoot] : thrown) : afoot ? getStreetLife()?.drawnCars([afoot], UNDERFOOT) : undefined
     // Somebody asleep on one of them is no body on the move. Without a step for it they hung in the air as it drove off.
     const carsMoved = cars !== undefined && !(carsTold.age === moverAge && sameWords(cars, carsTold.words))
-    if (!far && timeRuns && (getBodies() > 0 || burning > 0 || running || hangOwed > 0 || carsMoved) && !getTicking()) {
+    if (!far && timeRuns && (mover.localStrike?.wantsStep() || getBodies() > 0 || burning > 0 || running || hangOwed > 0 || carsMoved) && !getTicking()) {
       const rider = getAlive().riding
       stepRide = rider
       drivingStep = rider && !repositioned.has(rider.id) && (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
@@ -1372,7 +1375,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   /** This page's own blasts in a shared world, by place: seen and heard as they were fired, their hole is the world's to tell. */
   const foretold = new Set<string>()
   /** A blast as it is made in the world this page draws: the cells it empties, its fire and smoke. */
-  const struck = (at: readonly [number, number, number], radius: number, seen = true, displayHit?: number): void => {
+  const struck = (at: readonly [number, number, number], radius: number, seen = true, displayHit?: number, source?: LocalImpact): void => {
     if (far && seen && foretold.delete(at.join())) seen = false
     put()
     const start = performance.now()
@@ -1392,17 +1395,17 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     change(crater)
     const changed = performance.now()
     if (changed - sampled >= 1) noteBusy('edit', 'crater', sampled, changed)
-    if (seen) presentImpact(at, radius, struckKind)
+    if (seen) presentImpact(at, radius, struckKind, source)
   }
 
   let smokeSampleAt = 0
   let smokeSamplePages: typeof world.paged = undefined
-  const presentImpact = (at: readonly [number, number, number], radius: number, struckKind: number, prepared?: PreparedImpact, latency?: PendingBlastLatency) => {
+  const presentImpact = (at: readonly [number, number, number], radius: number, struckKind: number, source?: LocalImpact, prepared?: PreparedImpact, latency?: PendingBlastLatency) => {
     const changed = performance.now()
     blastLatency.onPresentImpact(changed, latency)
     const blastCol = struckKind ? hue(struckKind) : null
-    // A glass chip scatters shards. A fireball would obscure the hole.
-    if (radius !== 1 || (struckKind & 15) !== 11) {
+    // A fireball would obscure the contact or a small chip in glass.
+    if (source !== POWERED_STRIKE && (radius !== 1 || (struckKind & 15) !== 11)) {
       smoke.blast(at, radius, prepared)
       if (prepared?.deferSmoke && prepared.region && world.paged
         && (smokeSamplePages !== world.paged || changed - smokeSampleAt >= 350)) {
@@ -1421,11 +1424,13 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     blasted(at, radius, blastCol ? [blastCol[0], blastCol[1], blastCol[2]] : undefined, prepared)
     const end = performance.now()
     noteBusy('edit', 'effects', changed, end)
+    if (source === 'explosion') deps.onBlast(at, radius)
   }
 
   /** A blast at a place (the world's finest cells), whatever is or is not there. */
-  const strike = (at: readonly [number, number, number], radius = force, spark = sparks): void => {
+  const strike: Strike = (at, radius = force, spark = sparks, tool) => {
     if (getResetInProgress() || blockIfShielded()) return
+    const source: LocalImpact = tool === POWERED_STRIKE ? POWERED_STRIKE : 'explosion'
     const latency = blastLatency.begin()
     getTelemetry()?.edit({ op: 'strike', at: [at[0], at[1], at[2]], radius, spark })
     fell.asks++
@@ -1435,7 +1440,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       put()
       const crater = ball(at[0], at[1], at[2], radius, 0)
       submit(crater, true, { upper: true, impact: { at, radius, region: smoke.blastRegion(at), rubble: !!getRubble(), deferFloor: true, deferSmoke: true } },
-        { blast: [...at], radius, after: -1, spark }, latency)
+        { ask: { blast: [...at], radius, after: -1, spark }, latency, source })
       noteBusy('edit', 'impact intent', start, performance.now())
       return
     }
@@ -1460,7 +1465,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     blastLatency.enqueue(latency)
     mover.postMessage(ask)
     // In a shared world the blast is made when the world says so (its echo), for everyone at once.
-    if (!far) { struck(at, radius, true, ask.displayHit); deps.onBlast(at, radius) }
+    if (!far) struck(at, radius, true, ask.displayHit, source)
     else if (!foretold.has(at.join())) {
       const key = at.join()
       foretold.add(key)
@@ -1524,14 +1529,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     set moverHanging(n: number) { moverHanging = n },
     get asleepUnsupported() { return asleepUnsupported },
     set asleepUnsupported(v) { asleepUnsupported = v },
-    fell,
-    stale,
+    fell, stale,
     get invisibleHit() { return invisibleHitCount },
-    wheelsOff,
-    ragdollMade,
-    cleftWaiters,
-    streaks,
-    hue,
+    wheelsOff, ragdollMade, cleftWaiters,
+    streaks, hue,
     change,
     clearPutting,
     put,
@@ -1540,9 +1541,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     wake,
     fallOn,
     blockIfShielded,
-    blast,
-    strike,
-    struck,
+    blast, strike, struck,
     breachUpperWindow,
     upperWindows,
     registerRegion: (regionRegister) => {

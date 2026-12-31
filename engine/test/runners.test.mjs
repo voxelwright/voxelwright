@@ -393,6 +393,15 @@ test('every engine/test/ script and kit or game test, including nested units, ha
   assert.deepEqual(stale, [], `stale or duplicate entries in OUTSIDE_RUNNERS: ${stale.join(', ')}`)
 })
 
+test('both powered strike suites and the SF bridge select the combined check', () => {
+  for (const file of [
+    'kits/test/motion/powered-strike.test.ts',
+    'games/voxels-world/test/powered-strike.test.ts',
+    'games/voxels-world/places/sf/main/local-strike.ts',
+    'games/voxels-world/places/sf/main/physics-bridge.ts',
+  ]) assert.ok(covering([file]).names.has('powered-strike'), file)
+})
+
 test('the shared garage city loader runs the checks for the buildings it opens', () => {
   const { names } = covering(['games/voxels-world/test/lib/garage-city.mjs'])
   for (const name of ['house-rooms', 'garages', 'heist', 'walkin-offframe', 'ffi-abi']) assert.ok(names.has(name), name)
