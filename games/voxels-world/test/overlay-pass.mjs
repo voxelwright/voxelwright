@@ -13,6 +13,7 @@
 //   node ../games/voxels-world/test/overlay-pass.mjs
 import { readFileSync } from 'node:fs'
 import { createOverlayPass } from '../places/sf/main/overlay-pass.ts'
+import { createFroxelFogStage } from '../places/sf/main/frame-froxel.ts'
 import { readSource } from '../../../engine/test/lib/page-source.ts'
 
 const failures = []
@@ -75,6 +76,46 @@ console.log('the air between (#2325)')
   check(enc.order.join(' > ') === 'begin overlay-tbdr > end overlay-tbdr > fog > begin overlay-tbdr-crumbs > end overlay-tbdr-crumbs', `the fog is laid with no pass open, after all that is solid and before all that shines (${enc.order.join(' > ')})`)
   const b = enc.passes[1]
   check(b.colors.length === 2 && b.colors.every((c) => c.loadOp === 'load') && b.depth.loadOp === 'load' && b.depth.view === 'depth' && JSON.stringify(b.viewport) === '[0,0,640,360,0,1]', 'and the pass after it goes on over the same picture')
+}
+
+// Exercise the actual SF maximum of marine and weather fog, including the case
+// where the weaker independent bank would otherwise be lost under the maximum.
+console.log('the weather front in the froxel overlay (#3053)')
+{
+  let marine = 0.08, captured, halfRate = false
+  const march = {
+    fog: 1, front: 514000, rain: 0.4, cloud: 0.3, day: 1, moon: { light: 0 }, sun: { s: [0, 1, 0] },
+    localLights: { feedFroxel() {} }, updateFroxelFog(_, params) { captured = { ...params } },
+  }
+  const stage = createFroxelFogStage({
+    march, getMarineStrength: () => marine, getClock: () => null, getFroxelFogNeedsReset: () => !halfRate,
+    setFroxelFogNeedsReset() {}, farModel: {}, shedding: () => halfRate,
+  })
+  const sample = () => {
+    stage.prepare({
+      view: { eye: [516000, 200, 664000], forward: [-1, 0, 0], right: [0, 0, -1], tanHalf: 0.5 },
+      to: { size: [640, 360] }, aspect: 16 / 9, fogLvl: Math.max(march.fog, marine), froxelFogActive: true,
+      twilight: 1, goldenHaze: 0, shownDirect: 1, shownLow: 0, dt: 1 / 60, seconds: 1,
+    }, { prepareApply() {} }, null, null, {})
+    return captured
+  }
+  const overlap = sample()
+  check(overlap.weatherFrontX === march.front, 'SF forwards the weather boundary at full strength')
+  march.fog = 0
+  const independent = sample()
+  check(overlap.aheadBaseDensity === independent.baseDensity && overlap.aheadHeightDensity === independent.heightDensity
+    && independent.heightDensity > 0 && independent.weatherFrontX === 1e9,
+    'rain, cloud mist and weaker independent marine fog survive ahead of the front')
+  marine = 0
+  march.fog = 0.5
+  march.front = 1e9
+  const thinning = sample()
+  check(thinning.weatherFrontX === 1e9, 'fully arrived weather stays unbounded as it thins')
+  halfRate = true
+  check(sample() === thinning, 'unchanged fog may carry its last injection')
+  sample() // scheduled refresh, so the next frame would normally carry
+  march.front = 456000
+  check(sample().weatherFrontX === march.front, 'a restarted bank refreshes immediately even at half rate')
 }
 
 console.log('the wiring in frame-overlays.ts')
