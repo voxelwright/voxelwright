@@ -1592,7 +1592,7 @@ esac
 
 test('promote status: needs-owner label parks the cluster, --status wins, anything else opens an issue (#3004)', () => {
   assert.equal(resolvePromotedClusterStatus([]), 'issue_opened')
-  assert.equal(resolvePromotedClusterStatus(['bug', 'v1:perf']), 'issue_opened')
+  assert.equal(resolvePromotedClusterStatus(['bug', 'area:perf']), 'issue_opened')
   assert.equal(resolvePromotedClusterStatus(['needs-owner-later']), 'issue_opened', 'only the whole label counts')
   assert.equal(resolvePromotedClusterStatus('bug,needs-owner'.split(',')), 'needs_owner')
   assert.equal(resolvePromotedClusterStatus('bug, NEEDS-OWNER '.split(',')), 'needs_owner')

@@ -61,7 +61,7 @@ For each fixable cluster:
 
 1. Promote once into a clean, neutral GitHub issue (zero raw player quotes; links covered prod/dev hotspots):
    ```sh
-   node scripts/report-triage.ts promote <cluster_id> --title "<neutral engineering title>" --summary "<verified engineering findings>" --priority <P0|P1|P2> --labels "bug,<v1:pillar>"
+   node scripts/report-triage.ts promote <cluster_id> --title "<neutral engineering title>" --summary "<verified engineering findings>" --priority <P0|P1|P2> --labels "bug,<area:pillar>"
    node scripts/report-triage.ts mark <cluster_id> --status fixing
    ```
    `promote` sets `issue_opened`, or `needs_owner` when `--labels` has `needs-owner`; `--status issue_opened|needs_owner|fixing` overrides both, and no other status is accepted.
