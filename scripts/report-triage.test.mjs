@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -11,6 +11,7 @@ import {
   classifyPriorityAndAutoMerge,
   clusterActiveReports,
   evaluateCanMerge,
+  filterClustersForStatus,
   formatHardenedClusterBrief,
   formatPromotedClusterIssue,
   loadState,
@@ -19,6 +20,7 @@ import {
   parseTriageArgs,
   projectClusterForCli,
   recommendPerfLabCommands,
+  resolvePromotedClusterStatus,
   runIngest,
   saveState,
   syncReportBlobs,
@@ -1407,4 +1409,204 @@ test('Reporting v3 hardening: per-kind diversity cap prevents 30 distinct runtim
   assert.equal(summary.anomaliesByKind.runtime_error, 30)
   assert.equal(summary.anomaliesByKind.paged_stall, 1)
   assert.equal(summary.anomaliesByKind.memory_pressure, 1)
+})
+
+const TRIAGE_SCRIPT = fileURLToPath(new URL('report-triage.ts', import.meta.url))
+const d1Rows = (results) => JSON.stringify([{ success: true, results }])
+
+/** A state folder with one new cluster per grid cell, and stand-ins for `gh` and `npx` as the only programs on PATH. */
+function triageSandbox(cells) {
+  const root = mkdtempSync(join(tmpdir(), 'vw-triage-cli-'))
+  const stateDir = join(root, 'state')
+  const bin = join(root, 'bin')
+  const ghLog = join(root, 'gh.log')
+  const issueFile = join(root, 'issue.json')
+  mkdirSync(bin)
+  writeFileSync(ghLog, '')
+  writeFileSync(issueFile, '{"state":"OPEN","closedAt":null}\n')
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh
+printf '%s\\n' "$*" >> '${ghLog}'
+case "$1 $2" in
+  'issue create') echo 'https://github.com/example/repo/issues/77' ;;
+  'issue view') read -r issue < '${issueFile}'; echo "$issue" ;;
+  *) exit 9 ;;
+esac
+`, { mode: 0o755 })
+  writeFileSync(join(bin, 'npx'), `#!/bin/sh\necho '${d1Rows([])}'\n`, { mode: 0o755 })
+
+  const rows = cells.map((grid_cell, i) => ({
+    id: `fb-cli-${i}`, created_at: `2026-12-30T0${i}:00:00.000Z`, city_id: 'sf', grid_cell, category: 'bug', message: 'glitch',
+    bucket: 'bug_glitch', pipeline_system: 'hud_ux', severity: 'medium', hotspot_status: 'open', context_json: '{"anomalies":[]}',
+  }))
+  const exec = (_cmd, args) => d1Rows(JSON.parse(args[args.indexOf('--body') + 1]).sql.includes('FROM feedback_reports r') ? rows : [])
+  runIngest({ targets: ['prod'], downloadBlobs: false, reconcile: false, stateDir, exec })
+  const idOf = (cell) => Object.values(loadState(stateDir).clusters).find((c) => c.sampleGridCell === cell).clusterId
+
+  return {
+    stateDir,
+    ids: cells.map(idOf),
+    cluster: (id) => loadState(stateDir).clusters[id],
+    ghCalls: () => readFileSync(ghLog, 'utf8'),
+    closeIssue: (closedAt) => writeFileSync(issueFile, `${JSON.stringify({ state: 'CLOSED', closedAt })}\n`),
+    run: (...args) => spawnSync(process.execPath, [TRIAGE_SCRIPT, ...args], {
+      encoding: 'utf8', timeout: 60_000, env: { PATH: bin, HOME: root, VOXELWRIGHT_REPORT_TRIAGE_DIR: stateDir },
+    }),
+    remove: () => rmSync(root, { recursive: true, force: true }),
+  }
+}
+
+test('promote status: needs-owner label parks the cluster, --status wins, anything else opens an issue (#3004)', () => {
+  assert.equal(resolvePromotedClusterStatus([]), 'issue_opened')
+  assert.equal(resolvePromotedClusterStatus(['bug', 'v1:perf']), 'issue_opened')
+  assert.equal(resolvePromotedClusterStatus(['needs-owner-later']), 'issue_opened', 'only the whole label counts')
+  assert.equal(resolvePromotedClusterStatus('bug,needs-owner'.split(',')), 'needs_owner')
+  assert.equal(resolvePromotedClusterStatus('bug, NEEDS-OWNER '.split(',')), 'needs_owner')
+  assert.equal(resolvePromotedClusterStatus(['bug'], 'needs_owner'), 'needs_owner')
+  assert.equal(resolvePromotedClusterStatus(['needs-owner'], ' fixing '), 'fixing')
+  assert.throws(() => resolvePromotedClusterStatus([], 'needs-owner'), /Invalid --status "needs-owner"/)
+  assert.throws(() => resolvePromotedClusterStatus(['needs-owner'], ''), /Invalid --status ""/)
+  assert.equal(resolvePromotedClusterStatus(['needs-owner'], 'issue_opened'), 'issue_opened')
+  // A closed status would be reopened by the next ingest and lose its issue; the others do not follow from opening one.
+  for (const status of ['resolved', 'ignored', 'new', 'triaging', 'pr_open', 'merged', 'stale_review']) {
+    assert.throws(() => resolvePromotedClusterStatus([], status), new RegExp(`Invalid --status "${status}" for promote \\(expected one of: issue_opened, needs_owner, fixing\\)`))
+  }
+})
+
+test('CLI promote --labels needs-owner keeps the cluster out of later ingests until its issue is closed (#3004)', () => {
+  const box = triageSandbox(['2100_2600', '2200_2700'])
+  try {
+    const [owner, plain] = box.ids
+    const actionable = () => {
+      const { status, stdout, stderr } = box.run('ingest', '--target', 'prod', '--no-blobs', '--json')
+      assert.equal(status, 0, stderr)
+      return JSON.parse(stdout).actionableClusters.map((c) => c.clusterId).sort()
+    }
+    assert.deepEqual(actionable(), [owner, plain].sort())
+
+    // Neither a bad status nor a dry run may open an issue or change the cluster.
+    for (const status of ['parked', 'resolved', 'ignored', 'new']) {
+      const bad = box.run('promote', owner, '--title', 'T', '--status', status)
+      assert.notEqual(bad.status, 0, status)
+      assert.match(bad.stderr, new RegExp(`Invalid --status "${status}" for promote`))
+      assert.equal(box.ghCalls(), '', `--status ${status} must be refused before gh runs`)
+    }
+    const dry = box.run('promote', owner, '--title', 'T', '--labels', 'needs-owner', '--dry-run')
+    assert.equal(dry.status, 0, dry.stderr)
+    assert.match(dry.stdout, /^TITLE: T\nSTATUS: needs_owner\n\n/)
+    assert.equal(box.ghCalls(), '')
+    assert.equal(box.cluster(owner).status, 'new')
+
+    const parked = box.run('promote', owner, '--title', 'T', '--labels', 'bug, Needs-Owner')
+    assert.equal(parked.status, 0, parked.stderr)
+    assert.equal(parked.stdout, `Promoted cluster ${owner} -> https://github.com/example/repo/issues/77 (#77) [needs_owner]\n`)
+    assert.match(box.ghCalls(), /--label bug --label Needs-Owner/)
+    assert.equal(box.cluster(owner).status, 'needs_owner')
+    assert.equal(box.cluster(owner).githubIssue, 77)
+
+    const opened = box.run('promote', plain, '--title', 'T', '--labels', 'bug')
+    assert.equal(opened.stdout, `Promoted cluster ${plain} -> https://github.com/example/repo/issues/77 (#77)\n`)
+    assert.equal(box.cluster(plain).status, 'issue_opened')
+
+    assert.deepEqual(actionable(), [plain], 'the parked cluster must not come back every hour')
+    assert.equal(box.cluster(owner).status, 'needs_owner')
+
+    // Closing the issue still settles a parked cluster, as it does an issue_opened one.
+    box.closeIssue('2026-12-30T12:00:00.000Z')
+    assert.deepEqual(actionable(), [])
+    assert.equal(box.cluster(owner).status, 'resolved')
+  } finally {
+    box.remove()
+  }
+})
+
+test('a needs_owner cluster follows its issue and never its pull request (#3004)', () => {
+  const box = triageSandbox(['2100_2600'])
+  try {
+    const [id] = box.ids
+    const closedAt = '2026-12-30T12:00:00.000Z'
+    const merged = { state: 'MERGED', mergedAt: closedAt, mergeCommit: { oid: SHA_A } }
+    const unmerged = { state: 'CLOSED', mergedAt: null, mergeCommit: null }
+    const open = { state: 'OPEN', closedAt: null }
+    const closed = { state: 'CLOSED', closedAt }
+    const ingestWith = (links, pr, issue) => {
+      const state = loadState(box.stateDir)
+      Object.assign(state.clusters[id], links)
+      saveState(state, box.stateDir)
+      const exec = (cmd, args) => cmd === 'gh' ? JSON.stringify(args[0] === 'pr' ? pr : issue) : d1Rows([])
+      return runIngest({ targets: ['prod'], downloadBlobs: false, stateDir: box.stateDir, exec })
+    }
+
+    const parked = { status: 'needs_owner', githubIssue: 77, prNumber: 88 }
+    assert.deepEqual(ingestWith(parked, merged, open).reconciled, [], 'a merged PR must not settle an open owner issue')
+    assert.equal(box.cluster(id).status, 'needs_owner')
+    assert.deepEqual(ingestWith({ ...parked, githubIssue: null }, merged, open).reconciled, [], 'nor a cluster with no issue')
+    assert.equal(box.cluster(id).status, 'needs_owner')
+
+    const [settled] = ingestWith(parked, unmerged, closed).reconciled
+    assert.equal(settled?.kind, 'issue', 'a closed owner issue must settle the cluster whatever became of its PR')
+    assert.equal(box.cluster(id).status, 'resolved')
+  } finally {
+    box.remove()
+  }
+})
+
+test('status filters: --active drops closed clusters, --status takes a list, and bad or mixed filters are refused (#3004)', () => {
+  const clusters = ['new', 'issue_opened', 'needs_owner', 'resolved', 'ignored'].map((status) => ({ clusterId: status, status }))
+  const kept = (opts) => filterClustersForStatus(clusters, opts).map((c) => c.status)
+  assert.deepEqual(kept({}), ['new', 'issue_opened', 'needs_owner', 'resolved', 'ignored'])
+  assert.deepEqual(kept({ active: true }), ['new', 'issue_opened', 'needs_owner'])
+  assert.deepEqual(kept({ statuses: ['needs_owner', ' issue_opened '] }), ['issue_opened', 'needs_owner'])
+  assert.deepEqual(kept({ statuses: ['resolved'] }), ['resolved'])
+  assert.deepEqual(kept({ statuses: ['merged'] }), [])
+  assert.throws(() => kept({ statuses: ['new', 'open'] }), /Invalid --status "open"/)
+  assert.throws(() => kept({ statuses: ['new', ' '] }), /Invalid --status ""/)
+  assert.throws(() => kept({ statuses: [] }), /--status needs at least one status/)
+  assert.throws(() => kept({ active: true, statuses: ['new'] }), /--active and --status cannot be combined/)
+})
+
+test('CLI status: filters apply to text and JSON, and no filter prints what it always did (#3004)', () => {
+  const statuses = ['issue_opened', 'needs_owner', 'resolved', 'ignored']
+  const box = triageSandbox(['1_1', '2_2', '3_3', '4_4'])
+  try {
+    const state = loadState(box.stateDir)
+    box.ids.forEach((id, i) => { state.clusters[id].status = statuses[i] })
+    saveState(state, box.stateDir)
+    const show = (...args) => {
+      const { status, stdout, stderr } = box.run('status', ...args)
+      assert.equal(status, 0, stderr)
+      return stdout
+    }
+    const shownIn = (text) => statuses.filter((s) => text.includes(`[${s}]`))
+    const jsonOf = (...args) => JSON.parse(show('--json', ...args))
+
+    const all = show()
+    assert.match(all, /^Report triage state \(.*\): 4 tracked cluster\(s\), updated /)
+    assert.deepEqual(shownIn(all), statuses)
+    const allJson = jsonOf()
+    assert.deepEqual(Object.keys(allJson), ['version', 'updatedAt', 'activeSince', 'cursors', 'clusters'])
+    assert.equal(allJson.clusters.length, 4)
+
+    const active = show('--active')
+    assert.match(active, /: showing 2 of 4 tracked cluster\(s\), updated /)
+    assert.deepEqual(shownIn(active), ['issue_opened', 'needs_owner'])
+    const activeJson = jsonOf('--active')
+    assert.equal(activeJson.totalClusterCount, 4)
+    assert.deepEqual(activeJson.clusters.map((c) => c.status).sort(), ['issue_opened', 'needs_owner'])
+
+    assert.deepEqual(shownIn(show('--status', 'issue_opened,needs_owner')), ['issue_opened', 'needs_owner'])
+    assert.deepEqual(jsonOf('--status', 'resolved').clusters.map((c) => c.status), ['resolved'])
+
+    for (const [args, message] of [
+      [['--status', 'bogus'], /Invalid --status "bogus"/],
+      [['--status', ''], /Invalid --status ""/],
+      [['--active', '--status', 'new'], /--active and --status cannot be combined/],
+    ]) {
+      const refused = box.run('status', ...args)
+      assert.notEqual(refused.status, 0, args.join(' '))
+      assert.match(refused.stderr, message)
+      assert.equal(refused.stdout, '')
+    }
+  } finally {
+    box.remove()
+  }
 })

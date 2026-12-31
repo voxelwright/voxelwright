@@ -13,12 +13,12 @@
 // Usage:
 //   node scripts/report-triage.ts ingest [--target both|prod|dev] [--since-date 2026-12-22] [--stale-before 2026-12-22] [--no-blobs] [--no-reconcile] [--json]
 //   node scripts/report-triage.ts brief <cluster_id> [--json]
-//   node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--dry-run]
+//   node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--status issue_opened|needs_owner|fixing] [--dry-run]
 //   node scripts/report-triage.ts mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]
 //   node scripts/report-triage.ts can-merge <cluster_id> --head-sha <40-hex> --reviewed-sha <40-hex> --reviewer-verdict <verdict> [--json]
 //   node scripts/report-triage.ts resolve <cluster_id> [--release SHA] [--status resolved|ignored] [--close-issue] [--comment "..."]
 //   node scripts/report-triage.ts stale-summary [--target both|prod|dev] [--stale-before 2026-12-22] [--resolve-stale --release SHA] [--json]
-//   node scripts/report-triage.ts status [--json]
+//   node scripts/report-triage.ts status [--active] [--status <status,...>] [--json]
 
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
@@ -207,6 +207,9 @@ const VALID_CLUSTER_STATUSES = new Set<ClusterStatus>([
   'needs_owner',
   'stale_review',
 ]) as ReadonlySet<ClusterStatus> as KnownWords<ClusterStatus>
+/** What a cluster can be once its issue is open. A closed one would be reopened by the next ingest, and lose the issue. */
+const PROMOTED_STATUSES = ['issue_opened', 'needs_owner', 'fixing'] as const satisfies readonly ClusterStatus[]
+type PromotedStatus = (typeof PROMOTED_STATUSES)[number]
 
 // Closed allowlists for client-supplied telemetry enums (N2: never pass raw strings into summaries/issues/headers).
 export const KNOWN_ANOMALY_KINDS = new Set<TriageKind>([
@@ -384,6 +387,7 @@ const CLI_OPTIONS = {
   'no-blobs': { type: 'boolean' },
   'no-reconcile': { type: 'boolean' },
   'resolve-stale': { type: 'boolean' },
+  active: { type: 'boolean' },
 } satisfies ParseArgsOptionsConfig
 
 export function parseTriageArgs(argv: string[]) {
@@ -2074,15 +2078,17 @@ function resolveD1HotspotsIfNoOtherOpenCluster(state: TriageState, cluster: Trac
 export function reconcileTrackedClusters(state: TriageState, { exec = execFileSync }: RunOptions = {}): Reconciled[] {
   const reconciled: Reconciled[] = []
   for (const c of Object.values(state.clusters)) {
-    if (!c || !['issue_opened', 'fixing', 'pr_open'].includes(c.status)) continue
-    if (!c.githubIssue && !c.prNumber) continue
+    if (!c || !['issue_opened', 'needs_owner', 'fixing', 'pr_open'].includes(c.status)) continue
+    // The owner settles a parked cluster by closing its issue, whatever became of a pull request.
+    const prNumber = c.status === 'needs_owner' ? null : c.prNumber
+    if (!c.githubIssue && !prNumber) continue
     try {
       let closedAt: string | null = null
       let sha: string | null = null
       let kind: Reconciled['kind'] = null
 
-      if (c.prNumber) {
-        const out = exec('gh', ['pr', 'view', String(c.prNumber), '--json', 'state,mergedAt,mergeCommit'], {
+      if (prNumber) {
+        const out = exec('gh', ['pr', 'view', String(prNumber), '--json', 'state,mergedAt,mergeCommit'], {
           cwd: REPO_ROOT,
           encoding: 'utf8',
           timeout: GH_EXEC_TIMEOUT_MS,
@@ -2889,6 +2895,35 @@ function findClusterOrThrow(state: TriageState, idPrefix: string) {
   throw new Error(`Cluster "${clean}" not found in state. Run "node scripts/report-triage.ts ingest" first.`)
 }
 
+function parseClusterStatus(raw: string): ClusterStatus {
+  const status = raw.trim()
+  if (!VALID_CLUSTER_STATUSES.has(status)) {
+    throw new Error(`Invalid --status "${status}" (expected one of: ${[...VALID_CLUSTER_STATUSES].join(', ')})`)
+  }
+  return status
+}
+
+/** The status of a cluster once `promote` has opened its issue. One left to the owner is parked, so `ingest` stops offering it. */
+export function resolvePromotedClusterStatus(labels: string[], requestedStatus?: string): PromotedStatus {
+  if (requestedStatus !== undefined) {
+    const status = requestedStatus.trim()
+    const promoted = PROMOTED_STATUSES.find((s) => s === status)
+    if (!promoted) throw new Error(`Invalid --status "${status}" for promote (expected one of: ${PROMOTED_STATUSES.join(', ')})`)
+    return promoted
+  }
+  return labels.some((l) => l.trim().toLowerCase() === 'needs-owner') ? 'needs_owner' : 'issue_opened'
+}
+
+/** The clusters `status` shows: all of them, those not closed (`--active`), or those of the named statuses (`--status`). */
+export function filterClustersForStatus(clusters: TrackedCluster[], { active = false, statuses }: { active?: boolean; statuses?: string[] }): TrackedCluster[] {
+  if (active && statuses) throw new Error('--active and --status cannot be combined')
+  if (active) return clusters.filter((c) => c.status !== 'resolved' && c.status !== 'ignored')
+  if (!statuses) return clusters
+  if (!statuses.length) throw new Error('--status needs at least one status')
+  const wanted = new Set(statuses.map(parseClusterStatus))
+  return clusters.filter((c) => wanted.has(c.status))
+}
+
 function parseIssueNumber(urlText: string) {
   const m = /\/issues\/(\d+)\s*$/.exec(String(urlText ?? '').trim())
   return m ? Number(m[1]) : null
@@ -2899,12 +2934,12 @@ function printUsage() {
     'Usage:',
     '  node scripts/report-triage.ts ingest [--target both|prod|dev] [--since-date 2026-12-22] [--stale-before 2026-12-22] [--no-blobs] [--no-reconcile] [--json]',
     '  node scripts/report-triage.ts brief <cluster_id> [--json]',
-    '  node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--dry-run]',
+    '  node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--status issue_opened|needs_owner|fixing] [--dry-run]',
     '  node scripts/report-triage.ts mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]',
     '  node scripts/report-triage.ts can-merge <cluster_id> --head-sha <40-hex> --reviewed-sha <40-hex> --reviewer-verdict <verdict> [--json]',
     '  node scripts/report-triage.ts resolve <cluster_id> [--release SHA] [--status resolved|ignored] [--close-issue] [--comment "..."]',
     '  node scripts/report-triage.ts stale-summary [--target both|prod|dev] [--stale-before 2026-12-22] [--resolve-stale --release SHA] [--json]',
-    '  node scripts/report-triage.ts status [--json]',
+    '  node scripts/report-triage.ts status [--active] [--status <status,...>] [--json]',
   ].join('\n'))
 }
 
@@ -3011,26 +3046,24 @@ async function main() {
       if (!VALID_PRIORITIES.has(priority)) {
         throw new Error(`Invalid --priority "${flags.priority}" (expected P0, P1, P2, or P3)`)
       }
+      const labels = (flags.labels ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+      const promotedStatus = resolvePromotedClusterStatus(labels, flags.status)
       const { title, body } = formatPromotedClusterIssue(cluster, {
         title: typeof flags.title === 'string' ? flags.title : '',
         summary: typeof flags.summary === 'string' ? flags.summary : '',
         priority,
       })
       if (flags['dry-run']) {
-        console.log(`TITLE: ${title}\n\n${body}`)
+        console.log(`TITLE: ${title}\nSTATUS: ${promotedStatus}\n\n${body}`)
         return
       }
       const ghArgs = ['issue', 'create', '--title', title, '--body', body]
-      if (typeof flags.labels === 'string' && flags.labels.trim()) {
-        for (const lbl of flags.labels.split(',').map((s) => s.trim()).filter(Boolean)) {
-          ghArgs.push('--label', lbl)
-        }
-      }
+      for (const lbl of labels) ghArgs.push('--label', lbl)
       const issueUrl = execFileSync('gh', ghArgs, { cwd: REPO_ROOT, encoding: 'utf8', timeout: GH_EXEC_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
       const issueNumber = parseIssueNumber(issueUrl)
       // Persist issue link BEFORE patching D1 so a transient D1 failure can never lose the issue number and cause duplicates (Finding 8).
       cluster.githubIssue = issueNumber
-      cluster.status = 'issue_opened'
+      cluster.status = promotedStatus
       if (PRIORITY_RANK[priority] < PRIORITY_RANK[cluster.priority]) {
         cluster.priorityOverride = priority
       }
@@ -3048,7 +3081,7 @@ async function main() {
           })
         }
       }
-      console.log(`Promoted cluster ${cluster.clusterId} -> ${issueUrl}${issueNumber ? ` (#${issueNumber})` : ''}`)
+      console.log(`Promoted cluster ${cluster.clusterId} -> ${issueUrl}${issueNumber ? ` (#${issueNumber})` : ''}${promotedStatus === 'issue_opened' ? '' : ` [${promotedStatus}]`}`)
     })
     return
   }
@@ -3058,11 +3091,7 @@ async function main() {
       const state = loadState(stateDir)
       const cluster = findClusterOrThrow(state, positionals[0])
       if (typeof flags.status === 'string') {
-        const status = flags.status.trim()
-        if (!VALID_CLUSTER_STATUSES.has(status)) {
-          throw new Error(`Invalid --status "${status}" (expected one of: ${[...VALID_CLUSTER_STATUSES].join(', ')})`)
-        }
-        cluster.status = status
+        cluster.status = parseClusterStatus(flags.status)
       }
       if (typeof flags.priority === 'string') {
         const p = flags.priority.trim().toUpperCase()
@@ -3198,18 +3227,21 @@ async function main() {
   if (command === 'status') {
     const state = loadState(stateDir)
     const all = Object.values(state.clusters)
+    const filtered = Boolean(flags.active) || flags.status !== undefined
+    const shown = filterClustersForStatus(all, { active: flags.active, statuses: flags.status?.split(',') })
     if (flags.json) {
       console.log(JSON.stringify({
         version: state.version,
         updatedAt: state.updatedAt,
         activeSince: state.activeSince,
         cursors: state.cursors,
-        clusters: all.map(projectClusterForCli),
+        ...(filtered ? { totalClusterCount: all.length } : {}),
+        clusters: shown.map(projectClusterForCli),
       }, null, 2))
       return
     }
-    console.log(`Report triage state (${stateDir}): ${all.length} tracked cluster(s), updated ${state.updatedAt || 'never'}`)
-    for (const c of all) {
+    console.log(`Report triage state (${stateDir}): ${filtered ? `showing ${shown.length} of ` : ''}${all.length} tracked cluster(s), updated ${state.updatedAt || 'never'}`)
+    for (const c of shown) {
       const links = [c.githubIssue ? `issue=#${c.githubIssue}` : null, c.prNumber ? `pr=#${c.prNumber}` : null].filter(Boolean).join(' ')
       console.log(`  [${c.priority}/${c.defectClass || '?'}] ${c.clusterId} [${c.status}] (${c.targets.join('+')}, x${c.reportCount}) ${c.pipelineSystems?.join('/') || 'other'} ${links}`)
     }
