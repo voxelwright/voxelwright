@@ -4,7 +4,7 @@
 import type { Page } from 'playwright'
 import type { CoreSubset } from '../../page/core-abi.d.ts'
 
-type PagedCore = CoreSubset<'world_podium' | 'paged_open' | 'edits_room' | 'make_sector' | 'paged_encode' |
+type PagedCore = CoreSubset<'world_podium' | 'fine_cells' | 'fine_refused' | 'paged_open' | 'edits_room' | 'make_sector' | 'paged_encode' |
   'paged_packet' | 'paged_install' | 'paged_changes' | 'paged_flush' | 'paged_uploads'>
 
 const SIDE = 64
@@ -22,7 +22,8 @@ export function pagedSectors(module: WebAssembly.Module, words: number) {
   if (!core.paged_open(words)) throw new Error(`paged_open refused ${words} words`)
   return {
     core,
-    put(grid: Uint16Array, [sx, sy, sz]: readonly [number, number, number]) {
+    // Optional solid trim runs in sector-local quarter cells (x0, x1, y, z, kind).
+    put(grid: Uint16Array, [sx, sy, sz]: readonly [number, number, number], trim: readonly number[] = []) {
       const runs: number[] = []
       let high = 0
       for (let y = 0; y < SIDE; y++) for (let z = 0; z < SIDE; z++) {
@@ -35,10 +36,21 @@ export function pagedSectors(module: WebAssembly.Module, words: number) {
           runs.push(from, x, MADE_AT[1] * SIDE + y, z, kind)
         }
       }
-      if (!runs.length) return null
-      const at = core.edits_room(2 + runs.length)
-      new Int32Array(core.memory.buffer, at, 2 + runs.length).set([1, runs.length / 5, ...runs])
+      if (!runs.length && !trim.length) return null
+      const edits = [1, runs.length / 5, ...runs]
+      if (trim.length) {
+        core.fine_cells(1)
+        edits.push(3, trim.length / 5)
+        for (let i = 0; i < trim.length; i += 5) {
+          const y = trim[i + 2]
+          edits.push(trim[i], trim[i + 1], MADE_AT[1] * SIDE * 4 + y, trim[i + 3], trim[i + 4])
+          high = Math.max(high, (y >> 2) + 1)
+        }
+      }
+      const at = core.edits_room(edits.length)
+      new Int32Array(core.memory.buffer, at, edits.length).set(edits)
       const made = core.make_sector(...MADE_AT, 0)
+      if (trim.length && core.fine_refused()) throw new Error('quarter-cell trim refused')
       if (!core.paged_encode(...MADE_AT, 0, made, 1, 0, 0, 0, 0, 0, 0)) throw new Error('paged_encode failed')
       new Int32Array(core.memory.buffer, core.paged_packet(), 8).set([sx, sy, sz], 5)
       const changed = core.paged_install(sx, sy, sz, 0, 0, 0)

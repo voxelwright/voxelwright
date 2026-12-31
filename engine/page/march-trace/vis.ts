@@ -1783,8 +1783,8 @@ fn cs_vis_edges(@builtin(global_invocation_id) gid: vec3u) {
   let idx = gid.y * (EDGE_WG_X * 64u) + gid.x;
   if (idx >= (edgeArgsRO.count & ~TAKEN_UP)) { return; }
   var at = idx;
-  // Only wholePipe takes up rays from the back of a list. With pane
-  // deferral this entry reads the primary list exclusively (#2855).
+  // With pane deferral, only the separate wholePipe reads restarts.
+  // Without mirrors, the edge pipeline itself also takes up rays (#2855).
   if (!PANES_LATER && (edgeArgsRO.count & TAKEN_UP) != 0u) {
     let most = arrayLength(&edgeListRO);
     if (idx * 2u + 1u >= most) { return; }
