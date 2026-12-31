@@ -72,6 +72,12 @@ try {
       id, cls, label: id, submitted, started, ended, code: 0,
       waitMs: started == null ? null : started - submitted, runMs: started == null ? null : ended - started, ...more,
     })
+    const slices = [{ submitted: 10, lockAsked: 11, started: 12, ended: 20 }]
+    const demand = job('waiting', 'gpu', 1, null, 60)
+    const resumed = job('resumed', 'cpu', 10, 35, 50, { slices, waitMs: 17, runMs: 23 })
+    const paused = { id: 'paused', cls: 'cpu', submitted: 20, state: 'waiting', slices }
+    const occupied = (done, live) => summarizeQueueStats([demand, ...done], live, { now: 60 }).timeline.gpuIdleWhileCpuBusyMs
+    check(occupied([resumed], []) === 23 && occupied([], [paused]) === 8, 'GPU wait overlaps only active CPU slices, including the part before a live pause')
     const entries = [
       job('old', 'gpu', 0, 1, 9, { ramMb: 999, peakRamMb: 1 }),
       job('legacy', 'gpu', 0, 20, 35, { peakRamMb: 12 }),
@@ -458,7 +464,7 @@ try {
     check(entry?.code === 1 && entry.attempts === 2 && readFileSync(changed.log, 'utf8').includes('inputs changed'), 'changed input fails closed on resume')
     const probe = `import { cpuScan } from ${JSON.stringify(HEAVY)}; if (cpuScan('test')) process.exit(1)`
     const args = [process.execPath, '--input-type=module', '-e', probe]
-    const wrapped = ['sh', '-c', '"$@"; exit $?', 'wrapper', ...args]
+    const wrapped = ['sh', '-c', 'exec "$@"', 'wrapper', ...args]
     check(heavy(env, ['cpu', '--', ...wrapped]).code === 0, 'a child inside a shell wrapper cannot yield its parent')
     check(heavy(env, ['cpu', '--exclusive', '--', ...args]).code === 0, 'exclusive CPU scans do not yield')
   }

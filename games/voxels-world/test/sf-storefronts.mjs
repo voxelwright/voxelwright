@@ -639,7 +639,7 @@ if (scan?.resume) {
   walked = saved.walked
   missing.push(...saved.missing)
   covered.push(...saved.covered)
-  console.log(`Resuming after ${completed} tiles (${checked} storefronts)`)
+  console.log(`Resuming at tile ${completed + 1} of ${tiles.size} after ${checked} of ${stores.length} storefronts`)
 }
 let index = 0
 for (const [key, group] of tiles) {

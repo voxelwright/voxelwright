@@ -248,15 +248,17 @@ const readTicket = (id: string) => readJson<Ticket>(ticketFile(id))
 // Only a cooperating, direct CPU child can request another invocation. A wrapper might
 // contain other commands with side effects. Never replay it or infer a yield from an exit alone.
 const YIELD_SCAN = 76
+/** Direct, restartable node scans only. Pass a stable digest of the inputs. State must round-trip as JSON. */
 export function cpuScan<T>(identity: string) {
   const id = process.env.VW_HEAVY_JOB
   if (!id || process.env.VW_HEAVY_SCAN !== id) return null
   const own = readTicket(id)
   if (!own || own.kind !== 'cpu' || own.exclusive || own.exec?.pid !== process.ppid) return null
+  const head = checkoutHead()
   let resume: T | null = null
   if (own.slices?.length) {
-    const saved = readJson<{ identity: string; state: T }>(join(jobDir(id), 'resume.json'))
-    if (!saved || saved.identity !== identity || saved.state == null) throw Error('CPU scan inputs changed or checkpoint missing. Start a fresh scan.')
+    const saved = readJson<{ identity: string; state: T; head: string | null }>(join(jobDir(id), 'resume.json'))
+    if (!saved || saved.identity !== identity || saved.state == null || saved.head !== head) throw Error('CPU scan inputs changed or checkpoint missing. Start a fresh scan.')
     resume = saved.state
   }
   let nextLook = 0
@@ -270,7 +272,7 @@ export function cpuScan<T>(identity: string) {
       const waiting = liveTickets({ readOnly: true }).find(o => o.state === 'waiting' && o.prio >= own.prio &&
         (o.cls === 'gpu' ? o.alone && gpuTurnFree() : o.exclusive || now - (own.started ?? now) >= 60_000))
       if (!waiting) return
-      writeJson(join(jobDir(id), 'yield.json'), { identity, state })
+      writeJson(join(jobDir(id), 'yield.json'), { identity, state, head })
       console.log(`heavy: yielding at a checkpoint for ${jobName(waiting)}`)
       process.exit(YIELD_SCAN)
     },
@@ -361,6 +363,7 @@ const logJob = (t: Ticket, code: number | null, how: string) => {
   const ranFrom = t.turnAt ?? t.started, ended = Date.now()
   const slices = t.slices ?? [], first = slices[0] ?? t
   const total = (measure: (s: typeof slices[number]) => number) => slices.reduce((sum, s) => sum + measure(s), 0)
+  const ran = total(s => s.ended - s.started) + (ranFrom ? ended - ranFrom : 0)
   const entry = {
     id: t.id, kind: t.kind, cls: t.cls, label: t.label, prio: t.prio, host: t.host ?? LOCAL_HOST, dataRoot: t.dataRoot ?? DATA_ROOT, requires: t.requires ?? null,
     worktree: t.worktree, cwd: t.cwd, argv: t.argv, inputs: t.inputs ?? [], outputs: t.outputs ?? [],
@@ -371,8 +374,8 @@ const logJob = (t: Ticket, code: number | null, how: string) => {
     // Waiting in line, then for heavy.lock, then (a GPU job) for its turn: each apart, and the run itself.
     queueWaitMs: t.lockAsked ? total(s => s.lockAsked - s.submitted) + t.lockAsked - t.submitted : null,
     lockWaitMs: t.started && t.lockAsked ? total(s => s.started - s.lockAsked) + t.started - t.lockAsked : null,
-    waitMs: ranFrom ? total(s => s.started - s.submitted) + ranFrom - t.submitted : null,
-    runMs: ranFrom ? total(s => s.ended - s.started) + ended - ranFrom : null,
+    waitMs: ranFrom || slices.length ? ended - first.submitted - ran : null,
+    runMs: ranFrom || slices.length ? ran : null,
     positionAtSubmit: t.positionAtSubmit, attempts: t.attempts ?? 0, peakRssMb: t.peakRssMb ?? null, peakRamMb: t.peakRamMb ?? null, code, how,
   }
   mkdirSync(HEAVY_HOME, { recursive: true })

@@ -184,6 +184,15 @@ The building `style` word packs cells per storey (bits 0–7), cells per bay (8�
 - Compare the generated sectors with individual cell queries on stepped roofs and ground-floor plinths. Run `cargo test --locked --manifest-path engine/core/Cargo.toml --lib -- a_setback_has_the_same_windows deep_wall_columns_keep`. This covers three levels of detail and a partial column rebuild after an edit.
 - Verify walk-in entrances, storefront trims, and landmark exclusion with `npm --prefix engine run sf -- --only sf-storefronts --dist dist-sf`, and Mission Bay seam lots with `npm run check -- --only sf-mission-bay` (or `node engine/sf/check-mission-bay.ts --dist DIR`).
 
+On the shared workstation, queue the storefront scan directly from the repository root. Use an absolute path to an immutable SF build. Keep the checkout unchanged until the ticket finishes.
+
+```bash
+scan=(node games/voxels-world/test/sf-storefronts.mjs --dist "$DIST")
+node engine/heavy.ts submit cpu --label sf-storefronts --ram 3072 -- "${scan[@]}"
+```
+
+The direct scan can step aside after a tile for a whole-machine measurement or an exclusive CPU job of equal or higher priority. Other CPU work at that priority gets a turn after a minute of scanning. The same ticket resumes at the next tile and evaluates missing rooms, obstructed doors and on-foot round trips across the full catalog. A changed release, core, catalog or checkpoint identity requires a fresh scan. Use `node engine/heavy.ts wait ID --max 540` again after exit 124. Shell and package-manager wrappers run in one piece because replaying their other commands could repeat side effects.
+
 **Optional trailers (after `trunks`, strictly ordered; unknown trailing bytes are rejected):**
 
 - **`SFST` (street fixtures):** `4B` magic `SFST`, `u32` count, then `count × 8 i32` (`x0, y0, z0, x1, y1, z1` in cells, radius `1..100` cm, material kind `1..65535`). Standing lamps/poles landing on asphalt relocate onto the nearest street-grade pavement/verge (re-aiming lamp arms over the carriageway) and stay visible through `L3`; overhead cables (`radius <= 3 cm`) rasterize one subcell thick across `L0–L2` with `>= 4.5 m` ground clearance (`CABLE_CLEAR`).
