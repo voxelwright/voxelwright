@@ -445,7 +445,9 @@ function isaNextCommand(entry) {
   }
   // `frame` is not an engine pass: its pipelines come from a saved capture, which has the constants they ran with.
   if (entry.pass === 'frame' && entry.capture) {
-    return `node engine/perf/cli.mjs isa --from-frame ${shellArg(entry.capture)} --pipeline ${shellArg(entry.label)} --json`
+    // Without a stage, shader-isa inspects a render pipeline's fragment stage alone.
+    const stage = ['compute', 'fragment', 'vertex'].includes(entry.stage) ? ` --stage ${entry.stage}` : ''
+    return `node engine/perf/cli.mjs isa --from-frame ${shellArg(entry.capture)} --pipeline ${shellArg(entry.label)}${stage} --json`
   }
   // shader-isa names a report of an engine pass `<pass>/<pipeline label>`; a report of a file has its path there.
   if (ENGINE_PASSES.includes(entry.pass) && entry.source === `${entry.pass}/${entry.label}`) {

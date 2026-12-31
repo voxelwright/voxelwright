@@ -1149,14 +1149,27 @@ await test('a heavy shader of a --from-frame report points back at its capture, 
     const code = '@compute @workgroup_size(1) fn main() {}'
     const pipe = (label) => ({ label, shaders: [label], entries: ['main'], constants: {}, stages: [{ stage: 'compute', entryPoint: 'main', code, constants: {} }] })
     const heavy = { registers: 200, localMemoryBytes: 64, estimatedOccupancyPct: 12.5 }
-    const inspectWgsl = async () => ({ primary: heavy, executables: [heavy] })
+    const inspectWgsl = async (_wgsl, { stage, entryPoint }) => ({ stage, entryPoint, primary: heavy, executables: [heavy] })
     for (const labels of [['march-shade'], ['march-shade', "far (it's cull)"]]) {
       writeFileSync(file, JSON.stringify({ passes: labels.map((label) => ({ label, dispatches: 1, draws: 0, pipelines: [pipe(label)] })) }))
       const isa = JSON.parse(JSON.stringify(await inspectFromFrame(file, { inspectWgsl })))
       const commands = fuseCeilings({ isa }).opportunities.map((o) => o.nextCommand).sort()
       assert.deepEqual(commands, labels.map((label) =>
-        `node engine/perf/cli.mjs isa --from-frame '${file}' --pipeline ${label === 'march-shade' ? label : "'far (it'\\''s cull)'"} --json`).sort())
+        `node engine/perf/cli.mjs isa --from-frame '${file}' --pipeline ${label === 'march-shade' ? label : "'far (it'\\''s cull)'"} --stage compute --json`).sort())
     }
+    // A render pipeline has two stages, and the command of each inspects that one.
+    const both = '@vertex fn vs() -> @builtin(position) vec4f { return vec4f(); }\n@fragment fn fs() -> @location(0) vec4f { return vec4f(); }'
+    writeFileSync(file, JSON.stringify({ passes: [{ label: 'puffs', dispatches: 0, draws: 1, pipelines: [{ label: 'puffs', shaders: ['puffs'], entries: ['vs', 'fs'], constants: {},
+      stages: [['vertex', 'vs'], ['fragment', 'fs']].map(([stage, entryPoint]) => ({ stage, entryPoint, code: both, constants: {} })) }] }] }))
+    for (const [stage, entryPoint] of [['vertex', 'vs'], ['fragment', 'fs']]) {
+      const isa = await inspectFromFrame(file, { inspectWgsl, stage })
+      const command = fuseCeilings({ isa }).opportunities[0].nextCommand
+      assert.equal(command, `node engine/perf/cli.mjs isa --from-frame '${file}' --pipeline puffs --stage ${stage} --json`)
+      assert.equal((await inspectFromFrame(file, { inspectWgsl, pipeline: 'puffs', stage: /--stage (\w+)/.exec(command)[1] })).entryPoint, entryPoint)
+    }
+    // A report that does not know its stage asks for none.
+    const vague = { ...await inspectFromFrame(file, { inspectWgsl }), stage: 'unknown' }
+    assert.equal(fuseCeilings({ isa: vague }).opportunities[0].nextCommand, `node engine/perf/cli.mjs isa --from-frame '${file}' --pipeline puffs --json`)
     // Without its capture there is nothing to point at, and `--pass frame` would be refused.
     const bare = { pass: 'frame', label: 'march-shade', source: 'frame/march-shade', stage: 'compute', entryPoint: 'main', primary: heavy }
     assert.equal(fuseCeilings({ isa: bare }).opportunities[0].nextCommand, 'node engine/perf/cli.mjs isa --pass all --json')
