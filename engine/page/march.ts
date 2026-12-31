@@ -23,7 +23,7 @@ import { type VoxelBvh, createVoxelBvh } from './voxel-bvh.ts'
 import { createDynamicSbvRenderer } from './dynamic-sbv.ts'
 import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme } from './looks.ts'
 import { makeSunBind0, tendSunTiles } from './march/sun-tiles.ts'
-import { colours, lightsNow, wrap2048 } from './march/globals.ts'
+import { colours, lightsNow, updateFogLight, wrap2048 } from './march/globals.ts'
 import { DEPTH } from '../probe/gpu.ts'
 import { createPickTarget, once, pickedHit, probeShade, capturePhoto, saveMainState, restoreMainState, captureBuffers } from './march/capture.ts'
 import { restirOcclusionWgsl } from './march-trace.ts'
@@ -444,9 +444,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     get cloud() { return st.cloud },
     set cloud(v: number) { st.cloud = Math.max(0, Math.min(1, v)); colours(st) },
     get fog() { return st.fog },
-    set fog(v: number) { st.fog = Math.max(0, Math.min(1, v)); colours(st) },
+    set fog(v: number) { st.fog = Math.max(0, Math.min(1, v)); updateFogLight(st) },
     get front() { return st.front },
-    set front(v: number) { st.front = v },
+    set front(v: number) { st.front = v; updateFogLight(st) },
+    setFogEye(eyeX) { updateFogLight(st, eyeX) },
     get under() { return st.under },
     set under(v: boolean) { st.under = v },
     ablate: null,

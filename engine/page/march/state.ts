@@ -555,6 +555,8 @@ export class MarchState {
   cloud!: number
   fog!: number
   front!: number
+  lightEyeX: number | undefined
+  lightFog = 0
   froxelsOwnFog!: boolean
   skyGain!: Float32Array<ArrayBuffer>
   air!: Air

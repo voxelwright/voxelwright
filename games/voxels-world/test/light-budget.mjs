@@ -346,6 +346,41 @@ await ok('#1880: no lamp of a car jumps at dusk, in rain, or when a flash by day
     assert.equal(was, 0, `${what}: and go again`)
   }
 })
+await ok('#3053: the current view sets fog lighting before street simulation and mesh lamps', async () => {
+  const { readFileSync } = await import('node:fs')
+  const loop = readFileSync(new URL('../places/sf/main/frame-loop.ts', import.meta.url), 'utf8')
+  const view = loop.indexOf('const v = view()')
+  const light = loop.indexOf('march.setFogEye(v.eye[0])')
+  assert.ok(view >= 0 && view < light && light < loop.indexOf('streetLife?.frame(') && light < loop.indexOf('streetLife.meshFrame('))
+})
+await ok('#3053: a camera cut or front change refreshes the sun and lamps together at constant fog strength', async () => {
+  const { marcher } = await import('../../../engine/page/march.ts')
+  const { setSkyWeather } = await import('../../../engine/page/sky-frame.ts')
+  const world = { options: { fine: 0 }, levels: [{ grid: [8, 8, 8] }], stride: 1024, poolBuffer: stub('pool'), topBuffer: stub('top') }
+  const march = await marcher(device, 'rg11b10ufloat', world, false, true, [320, 200], { deferNonCritical: true })
+  const read = () => [march.overlaySun[0], march.overlaySun[3], march.lights]
+  const clear = [Math.fround(0.92), 1, 0], settled = [Math.fround(0.7728), Math.fround(0.88), 0.45]
+  march.front = 516_000
+  march.fog = 1
+  assert.deepEqual(read(), settled, 'without a local view keep direct control')
+  const sky = { v: { eye: [525_000, 500, 0] } }
+  march.setFogEye(sky.v.eye[0])
+  assert.deepEqual(read(), clear)
+  setSkyWeather(sky, march, 0.95)
+  assert.equal(sky.fogLvl, 0.95)
+  assert.deepEqual(read(), clear, 'the marine layer affects the sky alone')
+  assert.deepEqual([march.fog, march.front], [1, 516_000])
+  march.setFogEye(507_000)
+  assert.deepEqual(read(), settled)
+  march.front = 498_000
+  assert.deepEqual(read(), clear)
+  march.front = 1e9
+  assert.deepEqual(read(), settled)
+  march.fog = 0.7
+  assert.equal(march.lights, 0)
+  march.fog = 0
+  assert.deepEqual(read(), clear)
+})
 await ok('#1880: thin haze, daytime coastal fog, and a few clouds light no street lamp, and the lamps come up from there without a step', () => {
   assert.equal(lampsLit(1, 0, 0, 0), 0)
   assert.equal(lampsLit(1, 0, 0.1, 0), 0, 'a fog of 0.1 at noon')

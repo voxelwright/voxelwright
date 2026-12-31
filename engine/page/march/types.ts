@@ -495,6 +495,8 @@ export interface Marcher {
   fog: number
   /** Where the fog's front stands (finest cells east). */
   front: number
+  /** Set the main view's eye X (10 cm world cells) before collecting street lamps and vehicle meshes. */
+  setFogEye(eyeX: number): void
   /** Whether the eye is under the sea. */
   under: boolean
   /** How far the eye is in a room, 0 to 1. */
