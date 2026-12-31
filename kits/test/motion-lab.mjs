@@ -11,6 +11,7 @@ import { sampleClipPose } from '../characters/character-anim.ts'
 import { RUN_ENTER_PACE } from '../characters/character-graph.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
 import { wearMotion } from '../characters/motion-match.ts'
+import { motionWear } from '../characters/motion-wear.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
 import { course } from './motion/course.mjs'
 import { lowest, shoeVertices, skinnedMiddle } from './motion/skin.mjs'
@@ -123,15 +124,24 @@ assert.equal(fuzz.trace.frames.length, 1800)
 assert.ok(Object.keys(fuzz.trace.transitions).length > 5)
 assert.ok(fuzz.trace.frames.some(f => f.graph.inertializing))
 
-const fitted = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose)
+const motions = file('sf/characters/player.mot'), set = parseMotionSet(motions)
+const fitted = wearMotion(player, set, sampleClipPose)
+const shopkeeper = { asset: roster.find(a => a.name === clerk) }
+const wear = motionWear(async () => motions)
+wear.step(shopkeeper, player)
+await Promise.resolve()
+// One frame to start fitting, one per take to borrow and one per take to index, then finish.
+for (let i = 0; i < 2 * set.takes.length + 2; i++) wear.step(shopkeeper, player)
+assert.equal(wear.error, null)
+assert.ok(shopkeeper.asset.motion, 'the clerk wears the same takes on a different rig')
 
 const shoes = shoeVertices(fitted, limbRigFor(fitted))
 
 // Clay's lowered sidearm used to replace the whole braking step with Idle as the
 // graph dropped out of its run, with about 20 cm still to travel (#3041).
 const sidearm = { model: WEAPON_MESHES.sixSeven, anim: { tool: 'sixSeven', ads: false, fireAge: Infinity } }
-for (const fps of [30, 60, 120]) {
-  const c = course({ asset: fitted, fps })
+for (const asset of [fitted, shopkeeper.asset]) for (const fps of [30, 60, 120]) {
+  const c = course({ asset, fps }), soles = shoeVertices(asset, limbRigFor(asset))
   c.me.weapon = sidearm
   c.me.weaponSpeed = WEAPONS.sixSeven.maxMoveSpeed
   let crossed = false
@@ -139,22 +149,22 @@ for (const fps of [30, 60, 120]) {
     const { inst, p, pose } = c.step(i < 2 * fps ? ['KeyW', 'ShiftLeft'] : [])
     if (i < 2 * fps) continue
     const pace = p.footMotion.measured
-    assert.ok(inst.matched, `${fps} Hz frame ${i}, ${pace.toFixed(1)} cells/s switched to ${pose.activeClipName}`)
+    assert.ok(inst.matched, `${asset.name} at ${fps} Hz frame ${i}, ${pace.toFixed(1)} cells/s switched to ${pose.activeClipName}`)
     assert.ok(inst.upperLowCarry && inst.carryWeight === 1, 'keep the lowered grip')
     assert.ok(Math.abs(inst.facing) < 0.15, 'brake straight ahead')
     // On the level pad, a runner who has stopped can shift weight, but at
     // least one sole must stay on the road (1.5 cm for tread and skinning).
     if (pace < 1) {
       const m = inst.outModel
-      const sole = Math.min(...shoes.map(v => lowest(fitted, inst.currJoints, v).y * m[5] + m[13]))
-      assert.ok(sole <= 0.15, `${fps} Hz frame ${i}, both shoes at least ${(sole * 10).toFixed(1)} cm up at rest`)
+      const sole = Math.min(...soles.map(v => lowest(asset, inst.currJoints, v).y * m[5] + m[13]))
+      assert.ok(sole <= 0.15, `${asset.name} at ${fps} Hz frame ${i}, both shoes at least ${(sole * 10).toFixed(1)} cm up at rest`)
     }
     if (!crossed && pace <= RUN_ENTER_PACE) {
       assert.ok(pace > 10 && pose.activeClipName.startsWith('motion:stop-'), 'still taking the braking step')
       crossed = true
     }
   }
-  assert.ok(crossed && fitted.clips[c.inst.activeClip].name.startsWith('motion:idle'), 'settle into a recorded idle')
+  assert.ok(crossed && asset.clips[c.inst.activeClip].name.startsWith('motion:idle'), 'settle into a recorded idle')
   assert.ok(c.me.handR?.[4] > 0.65, 'barrel hangs down at rest')
 }
 
