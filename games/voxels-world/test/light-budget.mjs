@@ -204,10 +204,10 @@ await ok('SF froxels add daylight stratus only for commanded fog above the indep
     march, getMarineStrength: () => marine, getClock: () => null, farModel: {},
     getFroxelFogNeedsReset: () => true, setFroxelFogNeedsReset() {},
   })
-  const sample = ({ fog = 1, bank = 0, rain = 0, sunY = 1, twilight = 1 } = {}) => {
+  const sample = ({ fog = 1, bank = 0, rain = 0, sunY = 1, sun = [0, sunY, 0], twilight = 1 } = {}) => {
     writes.length = 0
     marine = bank
-    march.fog = fog; march.rain = rain; march.sun.s[1] = sunY; march.day = twilight
+    march.fog = fog; march.rain = rain; march.sun.s = sun; march.day = twilight
     stage.prepare({
       encoder, view, to: { size: [640, 360] }, aspect: 16 / 9, fogLvl: Math.max(fog, bank), froxelFogActive: true,
       twilight, goldenHaze: 0, shownDirect: 1, shownLow: 0, dt: 1 / 60, seconds: 1,
@@ -223,6 +223,10 @@ await ok('SF froxels add daylight stratus only for commanded fog above the indep
   assert.equal(sample({ sunY: 0.225 }), 0.5, 'partial daylight')
   assert.equal(sample({ sunY: 0.08, twilight: 0.4 }), 0, 'dawn')
   assert.equal(sample({ sunY: -0.5, twilight: 0 }), 0, 'night')
+  // sunlight() replaces the below-horizon sun with a high light at full night.
+  const nightLight = [0.45, 0.7, -0.55]
+  assert.equal(sample({ fog: 1, sun: nightLight, twilight: 1 }), 1, 'same high light by day')
+  assert.equal(sample({ fog: 1, sun: nightLight, twilight: 0 }), 0, 'full night with the replacement light')
   volume.destroy()
 })
 
