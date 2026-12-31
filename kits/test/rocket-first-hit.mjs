@@ -35,7 +35,7 @@ const page = (path) => readFile(new URL('../../engine/page/' + path, import.meta
 const wasm = await WebAssembly.compile(await page('core.wasm'))
 const spec = JSON.parse(await page('valet/steiner.json'))
 const model = { ...spec, id: 'steiner', front: spec.motor.front, long: spec.size[0], wide: spec.size[2] }
-const ROAD = 2400, X = 500, Z = 400, H = 1 / 60, RADIUS = 14
+const ROAD = 2400, ROCK = 2, X = 500, Z = 400, H = 1 / 60, RADIUS = 14
 const ok = (msg) => console.log(`  ok   ${msg}`)
 
 /**
@@ -46,9 +46,11 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
 async function rocket({ awake = false, making = 0, after = false, away = 16 }) {
   const { exports: core } = await WebAssembly.instantiate(wasm, {})
   useFineCore(core)
-  // (The room first: making it may grow the memory.) The ground is earth, which holds itself up: a floating slab falls once it is blown at.
+  // Ask for the room first, since that may grow the memory.
   const put = (values, Type = Int32Array) => { const room = core.edits_room(values.length); new Type(core.memory.buffer, room, values.length).set(values) }
-  put([5, 1, 0, 1000, ROAD - 40, ROAD, 100, 700, 2]); core.world_edit(-1)
+  // Extend the rock below the blast's support scan. A floating 40-cell slab
+  // broke away under the car even when the crater missed all four wheels.
+  put([5, 1, 0, 1000, ROAD - 140, ROAD, 100, 700, ROCK]); core.world_edit(-1)
   const moving = new Map(), scratch = createToldScratch(), broke = [], orders = [], due = []
   let now = 0, body = 0
   const piece = (b) => ({ born: { ...b, com: [...b.com], low: [...b.low], size: [...b.size] }, pos: b.low.map((v, a) => v + b.com[a]), rot: [0, 0, 0, 1], cell: 1, destroy() {} })
@@ -65,6 +67,13 @@ async function rocket({ awake = false, making = 0, after = false, away = 16 }) {
     if (ask.spawn) {
       const s = ask.spawn
       due.push([now + making, () => {
+        // The late car measures an expired impulse. A falling road would move it too.
+        if (making > BLAST_OVER) {
+          for (const { at: [x, , z] } of model.motor.feet) {
+            const wx = Math.floor(X - model.long / 2 + x), wz = Math.floor(Z - model.wide / 2 + z)
+            assert.equal(core.world_kind(wx, ROAD - 1, wz), ROCK, `intact road under the late car at ${wx}, ${wz}`)
+          }
+        }
         put(s.cells)
         const n = core.living_spawn(...s.size, ...s.low, s.take ? 1 : 0), id = core.living_last()
         body = id
