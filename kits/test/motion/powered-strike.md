@@ -5,7 +5,7 @@ From the repo root with a matching `engine/page/core.wasm` and the course charac
 ```sh
 node kits/test/motion/powered-strike.ts chain 60
 node kits/test/motion/powered-strike.ts
-node --test kits/test/motion/powered-strike.test.ts
+node --test kits/test/motion/powered-strike.test.ts games/voxels-world/test/powered-strike.test.ts
 ```
 
 The CLI prints one JSON record per run. Omit the rate for 30, 60 and 120 Hz. Omit both arguments for all seven cases.

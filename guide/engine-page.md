@@ -233,6 +233,10 @@ export interface Answer {
 
 In `sizes`, each sector from `y0` up stores `0` for air, `1` for uniform kind, or its word count in `words`. `edits` follows [the edit format](/engine-core#the-edit-format). `lacking` indicates a missing/timed-out SF tile: finer boxes leave those sectors `MISSING` under backoff (woken by `World.wakeLacking` on arrival) while coarser boxes retry via `again`. `failed` reports a worker trap or OOM with an optional 2 KB `stack`.
 
+In a solo SF development build, `?poweredStrike=1` adds **Powered Strike** to the tool wheel. While a press or swing is pending, `main/physics-bridge.ts` requests mover steps even when every body sleeps. On each completed step, `main/local-strike.ts` checks the player's current feet and speed. If a sleeping walker drops out of the live rows, only confirmed footing for that same body carries over. Speed falls to zero.
+
+The page keeps the strike tag with each impact, including while it waits for a paged edit or shows the impact after a timeout. The mover receives the usual non-igniting blast. The strike cuts the wall and keeps the debris, sound and impulse, but skips the fireball and direct explosion damage to the player. An ordinary blast at the same spot still follows its own damage rules.
+
 ## Files to know
 
 The SF browser entry (`main.ts`), its `main/` modules, and place-specific features live under `games/voxels-world/places/sf/`. All other modules below live under `engine/page/` unless a path is given.
