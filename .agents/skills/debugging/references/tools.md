@@ -114,7 +114,7 @@ How to drive them is in `game-studio`. For debugging:
 
 ## Perf Lab & causal anomaly ring (`guide/perf-lab.md`)
 
-Run unified Perf Lab subcommands with `npm --prefix engine run -s perf` (see `engine/perf/cli.mjs` and `guide/perf-lab.md` for full flags):
+Run unified Perf Lab subcommands with `npm --prefix engine run -s perf -- <subcommand>` (see `engine/perf/cli.mjs` and `guide/perf-lab.md` for full flags):
 
 - **Late-frame attribution (`engine/perf/autopsy.mjs`):** captures from `node engine/test/play-gate.mjs --trace <dir>` can be diagnosed offline with `autopsy <dir> --symbols <symbols> --dist <dist> --onsets --drill <fn>` (symbolicates Wasm frames via `engine/perf/wasm-symbols.mjs` / `engine/core/build.ts --symbols` and shows minified JS snippets from `--dist`).
 - **In-play compile & cold-draw readiness (`engine/perf/readiness.mjs`):** `node engine/perf/readiness.mjs run --dist <dist>` sweeps weather/hour × drive cameras for `playCompilesStarted`, late compiles, and `cold_draw` gaps.

@@ -25,7 +25,7 @@ Non-negotiables: never declare a fix without re-running the original failure; ev
 
 ## Symptom → Perf Lab tool (`guide/perf-lab.md`)
 
-Run Perf Lab subcommands via `npm --prefix engine run -s perf` (or the script paths directly):
+Run Perf Lab subcommands via `npm --prefix engine run -s perf -- <subcommand>` (or the script paths directly):
 
 | Symptom | Tool & flags |
 |---|---|
