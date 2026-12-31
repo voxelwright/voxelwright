@@ -287,6 +287,23 @@ console.log('wire fog and native TSR')
       'fog sees screens before the wire and cockpit snapshot, while halos and other plugins follow the cockpit')
     pluginDraws.remove('signs')
     pluginDraws.remove('last')
+    // Open the actual ad pass on the stand-in device. Each screen draw reads faced() once,
+    // even with no pictures loaded, so we can trace its slot without spawning boards.
+    const { adBoardsFeature } = await import('../places/sf/features/ad-boards.ts')
+    try {
+      adBoardsFeature.init({
+        device, format: frame.to.format, passes: pluginDraws, media: null,
+        day: () => 1, dull: () => 0, faced() { events.push('ads'); return null },
+      })
+      await new Promise(resolve => setImmediate(resolve)) // Let the stub pipelines resolve and register the pass.
+      frame.froxelFogActive = false
+      run()
+      check(events.join() === 'prepare,inline,snapshot,-42,77,voxel,plugins,ads',
+        'dry ad screens draw once in their original plugin slot')
+      frame.froxelFogActive = true
+      check(run().froxelFogRan && events.join() === 'prepare,snapshot,-42,voxel,ads,refresh,depth,fog,fogged,snapshot,77,plugins',
+        'ad screens draw once before fog reads depth and the cockpit takes its snapshot')
+    } finally { adBoardsFeature.destroy() }
     fog.prepareApply = prepareApply
     frame.froxelFogActive = false
     check(run().glassWroteReactive && events.join() === 'prepare,inline,snapshot,-42,77,voxel,plugins',

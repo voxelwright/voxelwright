@@ -18,7 +18,7 @@ import type { EngineFrame, Feature } from '../../../../../engine/page/feature-re
 import type { MapMarker } from '../../../../../engine/page/minimap.ts'
 import { nearestColour } from '../../../../../engine/page/paint.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
-import type { Passes } from '../../../../../engine/page/plugins.ts'
+import type { Pass, Passes } from '../../../../../engine/page/plugins.ts'
 import { screens, type Screen, type Screens, type Style } from '../../../../../engine/page/screens.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
 import { unlock } from '../../../../../engine/page/unlocks.ts'
@@ -280,11 +280,12 @@ async function openScreens() {
   const mine = ++turn, made = await screens(o.device, o.format)
   if (mine !== turn || !o) return
   drawn = made
-  o.passes.add('ad-boards', (encoder, to, view, time) => {
+  const drawScreens: Pass = (encoder, to, view, time) => {
     lens = { tanHalf: view.tanHalf, tall: to.size[1] }
     if (falling.length) follow()
     made.draw(encoder, to, view, time, o!.day(), o!.dull(), o!.faced())
-  })
+  }
+  o.passes.add('ad-boards', () => {}, { world: drawScreens })
 }
 /** Learns which real pictures the site has. Without them, or without an answer, the ads are set in type. */
 async function learnReal(media: string | null) {
