@@ -64,6 +64,48 @@ test('formatExecError redacts credentials before truncating diagnostics', () => 
   }
 })
 
+test('formatExecError redacts credentials in JSON, flags, headers, environment and query strings', () => {
+  for (const field of [
+    '"token":"abcdef"', '{\\"api_token\\":\\"abcdef\\"}', 'token=abcdef', 'CF_TOKEN=abcdef',
+    '?token=abcdef&limit=5', 'X-Auth-Key: abcdef', '--api-token abcdef', 'refresh_token=abcdef',
+    'client_secret=abcdef', 'password=abcdef', 'password="two words abcdef"',
+  ]) {
+    const text = formatExecError(d1Failure(field))
+    assert.doesNotMatch(text, /abcdef/)
+    assert.match(text, /\[redacted\]/)
+  }
+})
+
+test('formatExecError preserves the diagnostic after an Authorization header', () => {
+  const text = formatExecError(d1Failure('Authorization: Bearer abcdef; HTTP 502 upstream failed'))
+  assert.doesNotMatch(text, /abcdef/)
+  assert.match(text, /; HTTP 502 upstream failed$/)
+  assert.match(formatExecError('Authorization: Basic abcdef HTTP 503'), /\[redacted\] HTTP 503$/)
+})
+
+function boxedFailure(statusLine) {
+  return d1Failure(Buffer.from('┌ APIError\n│ [10502] stub message\n│ ' + statusLine + ' · HTTP /accounts/example/query\n└'))
+}
+
+test('isTransientD1Error reads the boxed cf status line, ignoring row numbers and permanent errors', () => {
+  for (const line of ['429 Too Many Requests', '500 Internal Server Error', '502 Bad Gateway', '503 Service Unavailable', '504 Gateway Timeout']) {
+    assert.equal(isTransientD1Error(boxedFailure(line)), true, line)
+  }
+  for (const line of ['400 Bad Request', '401 Unauthorized', '403 Forbidden', 'invalid result at row 500']) {
+    assert.equal(isTransientD1Error(boxedFailure(line)), false, line)
+  }
+})
+
+test('colored cf errors are classified and displayed without terminal escapes', () => {
+  const err = boxedFailure('\x1b[31m502\x1b[0m Bad Gateway')
+  assert.equal(isTransientD1Error(err), true)
+  assert.match(formatExecError(err), /│ 502 Bad Gateway/)
+})
+
+test('D1 overload diagnostics are transient', () => {
+  assert.equal(isTransientD1Error(d1Failure('D1 DB is overloaded. Please try again later.')), true)
+})
+
 test('isTransientD1Error recognizes transport and upstream errors, excluding permanent failures and SQL echoes', () => {
   for (const code of ['ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED']) {
     assert.equal(isTransientD1Error({ code }), true, code)
@@ -93,7 +135,7 @@ test('ingest retries a transient report query once and continues to stale hotspo
   const queries = []
   const result = ingestDev(t, (_, args) => {
     queries.push(args[args.indexOf('--body') + 1])
-    if (queries.length === 1) throw d1Failure(Buffer.from('HTTP 502 Bad Gateway'))
+    if (queries.length === 1) throw boxedFailure('502 Bad Gateway')
     return d1Rows([])
   })
   assert.equal(result.targetErrors, undefined)

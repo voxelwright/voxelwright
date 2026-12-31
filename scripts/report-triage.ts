@@ -36,7 +36,7 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs, type ParseArgsOptionsConfig } from 'node:util'
+import { parseArgs, stripVTControlCharacters, type ParseArgsOptionsConfig } from 'node:util'
 import { gunzipSync } from 'node:zlib'
 import { DEV_FEEDBACK_DB, PROD_FEEDBACK_DB } from '../services/deploy/feedback-db.ts'
 import { fetchBlobRows, fileNameFor } from '../services/deploy/feedback-blob.ts'
@@ -1825,7 +1825,7 @@ function rebuildTraceSummaryIfStale(tracePath: string, summaryPath: string): str
 }
 
 function execText(value: unknown): string {
-  return (Buffer.isBuffer(value) ? value.toString('utf8') : safeStr(value)).trim()
+  return stripVTControlCharacters(Buffer.isBuffer(value) ? value.toString('utf8') : safeStr(value)).trim()
     .replace(/^Command failed:.*$/gim, '').trim()
 }
 
@@ -1864,9 +1864,10 @@ export function formatExecError(err: unknown, maxLen = 240): string {
   const prefix = code || (signal ? `signal ${signal}` : status !== null ? `exit ${status}` : '')
   const text = [prefix, detail].filter(Boolean).join(': ') || 'Command failed'
   const clean = text
-    .replace(/(authorization["']?\s*[:=]\s*)[^\r\n,}]+/gi, '$1[redacted]')
+    .replace(/(authorization\\?["']?\s*[:=]\s*)(?:(?:bearer|basic|token)\s+[^\s,;}]+|[^\r\n,;}]+)/gi, '$1[redacted]')
     .replace(/(\bbearer\s+)[^\s"',;&}]+/gi, '$1[redacted]')
-    .replace(/((?:api[_-]?(?:token|key)|access[_-]?token)["']?\s*[:=]\s*["']?)[^\s"',;&}]+/gi, '$1[redacted]')
+    // Match token suffixes (including CF_TOKEN) and quoted values in nested JSON.
+    .replace(/((?:token|api[_-]?key|x-auth-key|client[_-]?secret|password)\\?["']?\s*[:=]\s*|--(?:api-)?token\s+)(?:\\?"[^"\r\n]*"|\\?'[^'\r\n]*'|[^\s,;&}]+)/gi, '$1[redacted]')
     .replace(/\s+/g, ' ').trim()
   if (maxLen <= 0) return ''
   return clean.length > maxLen ? clean.slice(0, maxLen - 1).trimEnd() + '…' : clean
@@ -1876,12 +1877,15 @@ export function isTransientD1Error(err: unknown): boolean {
   if (err instanceof SyntaxError) return false
   const { detail, code, signal, status, killed } = execFailure(err)
   const text = [code, detail].filter(Boolean).join(' ')
-  if (status === 401 || status === 403 || /\b(?:401|403|ENOENT|unauthorized|forbidden|authentication|auth failed|invalid (?:api )?token|token expired)\b/i.test(text)) return false
+  if (status === 400 || status === 401 || status === 403) return false
+  if (/\b(?:400|401|403|ENOENT|unauthorized|forbidden|authentication|auth failed|invalid (?:api )?token|token expired)\b/i.test(text)) return false
   if (/\b(?:SQLITE_\w+|syntax error|constraint|invalid JSON|incomplete cf d1 query JSON)\b/i.test(text)) return false
   if (killed && signal === 'SIGTERM') return true
-  if (/\b(?:ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|socket hang up|fetch failed|temporarily unavailable|rate limit(?:ed|ing)?|timed out)\b/i.test(text)) return true
+  if (/\b(?:ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|socket hang up|fetch failed|timed out)\b/i.test(text)) return true
+  if (/\b(?:temporarily unavailable|rate limit(?:ed|ing)?|D1 DB is overloaded)\b/i.test(text)) return true
+  // cf prefixes status lines with a box border. A number mid-sentence could just be a row index.
   return (status !== null && [429, 500, 502, 503, 504].includes(status))
-    || /(?:^|\bHTTP(?:\/[\d.]+)?\s+|\bstatus(?: code)?["']?[:=]?\s*|\berror:\s*)(?:429|500|502|503|504)\b/im.test(detail)
+    || /(?:^[^\w\r\n]*|\bHTTP(?:\/[\d.]+)?\s+|\bstatus(?: code)?["']?[:=]?\s*|\berror:\s*)(?:429|500|502|503|504)\b/im.test(detail)
 }
 
 /** Downloads D1 blobs one kind at a time with bounded gzip expansion, per-report error isolation, and bounded retries (N8). */
