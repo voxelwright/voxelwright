@@ -27,15 +27,21 @@ const say = (what, r) => console.log(`  ${what}: ${r.did.join(', ') || 'nothing'
 
 // The experiment can change only fragments emitted by the blast. It
 // must leave a strong wall standing and an unobstructed sprint alone.
-for (const material of ['glass', 'steel', 'brick']) {
-  const { strike, runs } = compareDebris(material, 60, -1, 0.2, 'struck')
+for (const material of ['glass', 'steel', 'brick']) for (const direction of [-1, 1]) {
+  const { strike, runs } = compareDebris(material, 60, direction, 0.2, 'struck')
   assert.ok(strike.inside)
   assert.deepEqual(runs.map(r => r.mode), ['normal', 'dust-at-rest', 'remove-at-birth'])
   if (material === 'glass') {
     assert.equal(strike.bodies, 0)
     assert.ok(runs.every(r => r.clearedMs && r.crossing.speedMps >= 6))
+    assert.ok(runs.every(r => r.firstLoss === null && r.slowest.speedMps >= 6 && r.stalledMs === 0))
+    assert.ok(runs.every(r => r.returnMs > 0 && r.returnMs <= 2000 && r.returnDriftM < 0.1))
   } else if (material === 'steel') {
     assert.ok(runs.every(r => r.crossing === null && r.clearedMs === null))
+    assert.ok(runs.every(r => r.returnMs === null && r.returnDriftM === null && r.recoveredMs === null && r.stalledMs > 2000), 'a blocked sprint cannot count as a return')
+    assert.ok(runs.every(r => r.firstLoss.speedBeforeMps > 6 && r.firstLoss.depthM < 0 && r.firstLoss.groundedFeet > 0 &&
+      r.firstLoss.contacts.some(h => h.other === 0 && h.material === 'steel' && h.pushMps > 5)),
+    'identify the opposing world contact from either side')
   } else {
     assert.ok(strike.bodies > 0 && strike.cells >= strike.bodies)
     assert.ok(runs[2].clearedMs && runs[2].crossing.speedMps >= 6)
@@ -45,6 +51,7 @@ for (const material of ['glass', 'steel', 'brick']) {
     assert.equal(runs[2].removedCells, strike.cells)
     assert.equal(runs[0].removedCells, 0)
     assert.equal(runs[1].removedCells, 0)
+    assert.ok(runs[2].returnMs && runs[2].slowest.speedMps >= 6, 'a clear pad works in reverse too')
   }
 }
 const rounded = compareDebris('brick', 60, -1, 0.2, 'rounded')

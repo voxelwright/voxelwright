@@ -11,11 +11,15 @@ import { ROCKET_PRESSURE, ROCKET_RADIUS } from '../../combat/combat-tools.ts'
 import { file } from './cast.mjs'
 import { course, FLOOR, START } from './course.mjs'
 
-const walls = ['brick', 'plaster', 'wood', 'glass', 'steel'] as const
+const walls = ['brick', 'plaster', 'wood', 'glass', 'steel', 'concrete'] as const
 const rates = [30, 60, 120] as const
 const modes = ['normal', 'dust-at-rest', 'remove-at-birth'] as const
 type Placement = 'rounded' | 'struck'
 type Crossing = { ms: number; speedMps: number; displayMps: number; lateralM: number }
+type Slowdown = Crossing & {
+  depthM: number; heightM: number; groundedFeet: number; speedBeforeMps: number | null
+  contacts: { other: number; material: string; at: V3; cells: number | null; pushMps: number }[]
+}
 
 export function compareDebris(material: typeof walls[number], fps: typeof rates[number], direction: -1 | 1, offset: number, placement: Placement) {
   const [x, z] = START
@@ -70,7 +74,10 @@ export function compareDebris(material: typeof walls[number], fps: typeof rates[
     assert.deepEqual(strip(), opening, 'intervention must leave the opening unchanged')
 
     let crossing: Crossing | null = null, clearedMs: number | null = null, refilled = 0
+    const fragments = new Map(born.map(b => [b.id, b.cells]))
     let minHeightM = Infinity, maxHeightM = -Infinity, maxDriftM = 0
+    let slowest: Slowdown | null = null, firstLoss: Slowdown | null = null, stalledSteps = 0
+    let speedBeforeMps: number | null = null, recoveredMs: number | null = null
     for (let i = fps + 1; i <= fps * 5; i++) {
       step(held)
       if (i === 2 * fps) refilled = strip().filter((solid, j) => solid && !opening[j]).length
@@ -81,15 +88,58 @@ export function compareDebris(material: typeof walls[number], fps: typeof rates[
       minHeightM = Math.min(minHeightM, height)
       maxHeightM = Math.max(maxHeightM, height)
       maxDriftM = Math.max(maxDriftM, Math.abs(lateralM))
-      if (!crossing && depth >= 0) {
-        const runner = answer(core.bodies_said()).live.find(l => l.id === player)
+      // A fast sample at the far face can hide a complete stop just before it.
+      // Look for the first loss from 3 m out. Score the metre on each side
+      // separately to avoid averaging away a short snag on the sill.
+      if ((depth >= -33 && depth <= 10) || (!crossing && depth >= 0) || (firstLoss && recoveredMs === null)) {
+        const told = answer(core.bodies_said())
+        const runner = told.live.find(l => l.id === player)
         assert.ok(runner)
-        crossing = { ms, speedMps: runner.speed / 10, displayMps: feet.speed / 10, lateralM }
+        const sample = { ms, speedMps: runner.speed / 10, displayMps: feet.speed / 10, lateralM }
+        if (!crossing && depth >= 0) crossing = sample
+        const inWindow = depth >= -13 && depth <= 10
+        const loss = !firstLoss && sample.speedMps < 4
+        const worst = inWindow && (!slowest || sample.speedMps < slowest.speedMps)
+        if (inWindow && sample.speedMps < 1) stalledSteps++
+        if (loss || worst) {
+          // STRUCK lists the largest impulses. A simultaneous contact is a
+          // lead for investigation, not proof of what caused the slowdown.
+          const contacts = told.struck.flatMap(h => {
+            if (h.a !== player && h.b !== player) return []
+            const a = h.a === player, other = a ? h.b : h.a
+            const push = h.took[a ? 0 : 1] * h.way[2] * (a ? -direction : direction)
+            if (push <= 0) return []
+            return [{ other, material: MATERIALS[(a ? h.kindB : h.kindA) & 15], at: h.at,
+              cells: fragments.get(other) ?? null, pushMps: push / 10 }]
+          })
+          const event: Slowdown = { ...sample, depthM: depth / 10, heightM: height, groundedFeet: runner.feet, speedBeforeMps, contacts }
+          if (loss) firstLoss = event
+          if (worst) slowest = event
+        }
+        if (firstLoss && sample.speedMps >= 4) recoveredMs ??= ms - firstLoss.ms
+        speedBeforeMps = sample.speedMps
       }
       if (depth >= 20) clearedMs ??= ms
       if (clearedMs !== null && i >= 2 * fps) break
     }
-    return { setup, result: { mode, crossing, clearedMs, refilled, removedCells, maxDriftM, minHeightM, maxHeightM } }
+    // Start only after a verified entry. Backing away from an intact wall
+    // cannot earn a successful return. Keep the outward measurements frozen.
+    let returnMs: number | null = null, returnDriftM = 0
+    if (clearedMs !== null) for (let i = 1; i <= 2 * fps; i++) {
+      step(['KeyS', 'ShiftLeft'])
+      assert.ok(me.feet)
+      const at = me.feet.at
+      returnDriftM = Math.max(returnDriftM, Math.abs(at[0] - x) / 10)
+      if (direction * (at[2] - near) <= -10) {
+        returnMs = Math.round(i * 1000 / fps)
+        break
+      }
+    }
+    return { setup, result: {
+      mode, crossing, clearedMs, refilled, removedCells, maxDriftM, minHeightM, maxHeightM,
+      firstLoss, slowest, recoveredMs, stalledMs: Math.round(stalledSteps * 1000 / fps),
+      returnMs, returnDriftM: clearedMs === null ? null : returnDriftM,
+    } }
   }
   const trials = modes.map(attempt)
   const setup = trials[0].setup
@@ -119,7 +169,9 @@ if (import.meta.main) {
       const rows = cases.filter(c => c.material === m).flatMap(c => c.runs.filter(r => r.mode === mode))
       const cleared = rows.filter(r => r.clearedMs !== null)
       const fast = cleared.filter(r => r.crossing && r.crossing.speedMps >= 4)
-      console.log(`${m} ${mode} · ${cleared.length}/${rows.length} reached 2 m beyond · ${fast.length}/${rows.length} also crossed at ≥4 m/s`)
+      const sustained = fast.filter(r => r.slowest && r.slowest.speedMps >= 4)
+      const returned = cleared.filter(r => r.returnMs !== null)
+      console.log(`${m} ${mode} · ${cleared.length}/${rows.length} reached 2 m beyond · ${fast.length} crossed at ≥4 m/s · ${sustained.length} sustained ≥4 m/s · ${returned.length} back out`)
     }
   }
 }
