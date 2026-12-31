@@ -288,6 +288,10 @@ node engine/perf/ceilings.mjs fuse --autopsy autopsy.json --mem report.json --ta
 
 ## Hit to screen: `damage`
 
+`run` serves the checkout's `engine/page/core.wasm` over the city assets selected by `--dist`. Changing only `--dist` leaves the engine unchanged. Before firing, the tool reads the browser's startup response and records the first 12 hex digits of its SHA-256 as `coreBuild.sha256` in both the raw capture and the report. The text summary shows this ID too.
+
+When comparing builds, keep the city folder fixed. Pass `--expect-core` with the ID printed by each intended core build. A mismatch stops the run before the first shot. `analyze` checks the ID saved in the capture. Older recordings still work without `--expect-core`. If any capture has an ID, `compare` shows each run's core beside its label and marks missing IDs as `unknown`.
+
 ```sh
 node engine/perf/damage-latency.mjs run --scene drive --out raw.json --report report.json
 node engine/perf/damage-latency.mjs analyze raw.json --json
