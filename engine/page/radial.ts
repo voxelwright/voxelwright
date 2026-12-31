@@ -72,6 +72,13 @@ export function wheelTimeScale(s: { readonly open: boolean; readonly shared: boo
   return Number.isFinite(scale) ? Math.max(0.1, Math.min(0.2, scale)) : WHEEL_TIME_SCALE
 }
 
+/** Short labels for the wheel bays and touch key. The hub, held strip and accessible names use the full name. */
+export function toolCaption(name: string, surface: 'bay' | 'key'): string {
+  if (name === 'Powered Strike') return 'Strike'
+  if (surface === 'key' && name === 'Lightsaber') return 'Saber'
+  return name
+}
+
 /** A tool's picture as a whole SVG, or nothing where it has none. */
 export function toolIcon(name: string, cls = 'tool-ic'): string {
   const icon = ICONS[name]
@@ -434,7 +441,7 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     const name = shown[i], empty = blank.has(i), kind = opts.kindOf?.(name)
     slots[i].setAttribute('aria-label', empty ? 'Empty' : [name, kind, ofs[i]].filter(Boolean).join(', '))
     slots[i].innerHTML = `${toolIcon(name, 'slot-ic') || '<span class="glyph" aria-hidden="true"></span>'}<span class="tag"><span class="n">${i + 1}</span><span class="sep">·</span><span class="name"></span></span>`
-    slots[i].querySelector('.name')!.textContent = name
+    slots[i].querySelector('.name')!.textContent = toolCaption(name, 'bay')
     if (!ICONS[name]) slots[i].querySelector('.glyph')!.textContent = name.slice(0, 1).toUpperCase()
   }
   names.forEach((_, i) => paint(i))

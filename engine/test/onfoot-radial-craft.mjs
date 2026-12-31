@@ -99,7 +99,10 @@ class El {
   }
   querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
 }
+globalThis.addEventListener = () => {}
 globalThis.document = {
+  documentElement: new El('html'),
+  addEventListener() {},
   head: new El('head'),
   activeElement: null,
   createElement: (tag) => new El(tag),
@@ -108,9 +111,10 @@ globalThis.document = {
 }
 
 const radialSrc = read('page/radial.ts')
-const { radial, TOOL_ICONS, WHEEL_TIME_SCALE, wheelTimeScale, wheelAccent, WHEEL_FINISHES } = await import('../page/radial.ts')
+const { radial, toolCaption, TOOL_ICONS, WHEEL_TIME_SCALE, wheelTimeScale, wheelAccent, WHEEL_FINISHES } = await import('../page/radial.ts')
 const { HARDWARE_OPTIONS, HARDWARE_PRESETS } = await import('../kit/src/core/hardware-theme.js')
-const { ARSENAL, WEAPON_CLASS } = await import('../page/weapon-roster.ts')
+const { ARSENAL, EXPERIMENTAL, WEAPON_CLASS } = await import('../page/weapon-roster.ts')
+const { toolWheel } = await import('../page/play-hud/tool-wheel.ts')
 const wheel = radial(ARSENAL, 'Choose a weapon', { kindOf: (n) => WEAPON_CLASS[n] ?? '', idle: 'Unarmed' })
 const leds = () => wheel.el.querySelectorAll('.led')
 const lit = () => leds().filter((e) => e.classList.contains('on'))
@@ -166,6 +170,49 @@ check('the hub reads name, magazine, silhouette and what it is, and the page onl
   assert.equal(hub('word').textContent, 'Rocket')
   assert.equal(hub('ammo').textContent, '', 'no magazine the game does not know')
   wheel.mark(-1)
+})
+check('the hub distinguishes Experimental from More and keeps Powered Strike in its bay (#2969)', () => {
+  // Local SF with the strike enabled, in inventory order. The wheel adds the wand.
+  const tools = ['6.7 Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP', 'Lightsaber', 'Rocket', 'Laser',
+    'Charge', 'Big charge', 'Fireball', 'Cleave', 'Torch', 'Golden RPG', 'Drill', 'Powered Strike']
+  const root = new El('div')
+  let held = 0, choosing
+  const input = { push(mode) { choosing = mode; return () => { choosing = null } } }
+  const picker = toolWheel({ ui: { root }, input, tools, wand: { held: false }, experimental: false,
+    tool: () => held, pickTool: (i) => { held = i } }, 'wheel', { matches: false }, new El('button'), new El('button'), () => {})
+  const key = (code) => choosing.key(code, {})
+  const page = (caption, bays) => {
+    assert.equal(root.querySelector('.middle .of').textContent, caption)
+    assert.deepEqual(root.querySelectorAll('.slot .name').map((el) => el.textContent), bays)
+  }
+  for (const experimental of [false, true]) {
+    picker.setExperimental(experimental)
+    const firstTwo = experimental ? ['Drill', 'Strike'] : ['Strike', '']
+    for (const direction of ['KeyE', 'KeyQ']) {
+      held = 0
+      picker.choose(true)
+      page('Arsenal', ARSENAL)
+      if (experimental && direction === 'KeyE') {
+        key('KeyE')
+        page('Experimental', EXPERIMENTAL)
+      }
+      key(direction)
+      page('More', [...firstTwo, '', '', 'Fists', '', '', ''])
+      const strike = root.querySelectorAll('.slot')[experimental ? 1 : 0]
+      assert.equal(strike.getAttribute('aria-label'), 'Powered Strike')
+      assert.equal(strike.querySelector('.glyph').textContent, 'P')
+      key('ArrowLeft') // Fists
+      key('ArrowLeft') // last occupied bay before Fists
+      assert.equal(root.querySelector('.middle .word').textContent, 'Powered Strike')
+      key(experimental ? 'Digit2' : 'Digit1')
+      assert.equal(tools[held], 'Powered Strike')
+    }
+  }
+})
+check('the touch key uses Strike and keeps its existing short captions', () => {
+  assert.equal(toolCaption('Powered Strike', 'key'), 'Strike')
+  assert.equal(toolCaption('Lightsaber', 'key'), 'Saber')
+  assert.equal(toolCaption('Drill', 'key'), 'Drill')
 })
 check('the guns are cut from the models the game draws, and are not stale (#2407)', () => {
   execFileSync(process.execPath, [fileURLToPath(new URL('../sf/weapons/silhouettes.ts', import.meta.url)), '--check'], { stdio: 'pipe' })
