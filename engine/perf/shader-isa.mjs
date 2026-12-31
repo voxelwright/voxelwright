@@ -40,9 +40,9 @@
 
 import { execFile, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { cpus, homedir, tmpdir } from 'node:os'
-import { basename, delimiter, dirname, extname, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, extname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { analyzeExecutableIr, formatIrAnalysis, stripWgslComments } from './sass-analyze.ts'
 import { ensureBinary } from './vk-shader-isa/build.mjs'
@@ -3083,19 +3083,27 @@ export function parseCli(argv) {
 }
 
 /**
- * Where a write to `path` would land, links followed, whether or not the file or its folders are there yet: the real path
- * of the deepest part that exists, and the rest as it is.
+ * Where a write to `path` would land, links followed, whether or not the file or its folders are there yet. It goes part
+ * by part, as the system does: a `..` in the target of a link leaves the folder that the parts before it really lead to,
+ * so `link/../a` is not `a` beside `link`.
  */
-function landingPath(path, links = 0) {
+function landingPath(path) {
   const abs = resolve(path)
-  try { return realpathSync(abs) } catch { /* Some of it is not there. */ }
-  const parent = dirname(abs)
-  if (parent === abs) return abs
-  const here = join(landingPath(parent, links), basename(abs))
-  let to
-  try { to = readlinkSync(here) } catch { return here }
-  // A link to a file that is not there: a write makes that file. Links that go round lead nowhere.
-  return links < 40 ? landingPath(resolve(dirname(here), to), links + 1) : here
+  let at = parse(abs).root
+  const parts = abs.slice(at.length).split(sep)
+  let links = 0
+  while (parts.length) {
+    const part = parts.shift()
+    if (!part || part === '.') continue
+    if (part === '..') { at = dirname(at); continue }
+    const here = join(at, part)
+    let to
+    try { to = readlinkSync(here) } catch { at = here; continue } // Not a link, or not there.
+    if (++links > 40) return abs // Links that go round lead nowhere.
+    if (isAbsolute(to)) at = parse(to).root
+    parts.unshift(...to.slice(isAbsolute(to) ? at.length : 0).split(sep))
+  }
+  return at
 }
 
 /**

@@ -2202,6 +2202,21 @@ await test('dumpWgsl protects its own source files, also through links and befor
   // --out is a link to a file that the dump is about to make, or one of two links that go round.
   symlinkSync(join('real', 'a-b.wgsl'), join(dir, 'late.json'))
   await assert.rejects(dumpWgsl(real, { specs, out: join(dir, 'late.json') }), both)
+  // `..` after a link leaves the folder the link leads to: turn/../a-b.wgsl is real/a-b.wgsl, not a-b.wgsl beside `turn`.
+  const turned = join(dir, 'turned')
+  mkdirSync(join(turned, 'real', 'sub'), { recursive: true })
+  symlinkSync(join('real', 'sub'), join(turned, 'turn'))
+  symlinkSync('turn/../a-b.wgsl', join(turned, 'out.json'))
+  symlinkSync(`${turned}/turn/.././a-b.wgsl`, join(turned, 'out-abs.json'))
+  symlinkSync('out.json', join(turned, 'out-twice.json'))
+  for (const name of ['out.json', 'out-abs.json', 'out-twice.json']) {
+    await assert.rejects(dumpWgsl(join(turned, 'real'), { specs, out: join(turned, name) }), both, name)
+  }
+  assert.deepEqual(readdirSync(join(turned, 'real')), ['sub'])
+  // The file that only looks like the target is free.
+  await dumpWgsl(turned, { specs, out: join(turned, 'out.json') })
+  writeFileSync(join(turned, 'out.json'), 'json')
+  assert.deepEqual([readFileSync(join(turned, 'real', 'a-b.wgsl'), 'utf8'), readFileSync(join(turned, 'a-b.wgsl'), 'utf8') === 'json'], ['json', false])
   symlinkSync(join(dir, 'round-2'), join(dir, 'round-1'))
   symlinkSync(join(dir, 'round-1'), join(dir, 'round-2'))
   await assert.rejects(dumpWgsl(real, { specs, out: join(dir, 'round-1') }), /ELOOP/)
