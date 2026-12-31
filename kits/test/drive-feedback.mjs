@@ -120,14 +120,19 @@ const DRIVES = {
 }
 // Crashes. The car is doing about 85 km/h when it gets there.
 const Z = 4000, X = 2400, wide = loadCar('saloon').size[2], WALL = [X, X + 30, PAD_Y, PAD_Y + 40, 3700, 4300, 2], parked = (x, z = Z) => [x, PAD_Y + 3, z]
+// Releasing throttle shortly after wall impact (`f=55`, 0.1 s past the f=49 hit) tests one crash + aftermath rather
+// than holding full throttle for 1.7 s after #2677 kept the car upright on all 4 wheels (which drives across the
+// 0.86 m rebound+crush gap for a genuine second 13.5 km/h hit 0.87 s later).
 const CRASHES = {
-  'head on into a wall': { boxes: [...WIDE_PAD, WALL] },
+  'head on into a wall': { boxes: [...WIDE_PAD, WALL], script: [[55, ['KeyW']], [95, []]] },
   'clipping a parked car': { cars: [parked(X, Z + wide - 3)] },
   'into three parked cars': { cars: [parked(X), parked(X + 60), parked(X + 120)] },
   'rubbing along a wall': { boxes: [...WIDE_PAD, [1800, 8000, PAD_Y, PAD_Y + 30, Z + wide + 6, Z + wide + 16, 2]], script: [[8, ['KeyW', 'KeyD']], [150, ['KeyW']]] },
 }
 // Two things met one after the other, each a crash of its own, and one met in two steps of the solver, which is one.
-const CLIPPED = { 'a car met in two steps': { cars: [parked(X + 37)] }, 'a car met softly, then hard': { cars: [parked(X + 44)] }, 'a car clipped, then the wall behind it': { cars: [parked(X, Z + 8)], boxes: [...WIDE_PAD, [X + 19, X + 49, PAD_Y, PAD_Y + 40, 3700, Z + 6, 2]] } }
+// Place parked(X, Z + 11) beside a wall edge at Z + 9 (10.5-cell frontal overlap) so the car clips the parked car and
+// squarely hits the wall behind it instead of glancing past the outer corner.
+const CLIPPED = { 'a car met in two steps': { cars: [parked(X + 37)] }, 'a car met softly, then hard': { cars: [parked(X + 44)] }, 'a car clipped, then the wall behind it': { cars: [parked(X, Z + 11)], boxes: [...WIDE_PAD, [X + 19, X + 49, PAD_Y, PAD_Y + 40, 3700, Z + 9, 2]] } }
 Object.assign(CRASHES, CLIPPED)
 const crash = (name, felt, car = loadCar('saloon'), more = {}) => play(car, { at: [1800, PAD_Y + 3, Z], approach: 80, script: [[150, ['KeyW']]], ...CRASHES[name], felt, ...more })
 /** The crashes a driver was told of: rumble, sparks and bangs, each [frame, how hard]. */
@@ -396,7 +401,7 @@ console.log('A crash is answered once, as hard as what it took of the car:')
   }
   {
     // A fence of boards (kind 10), the width of the street. It is gone through, and told as one knock of what it took.
-    const fence = { boxes: [...WIDE_PAD, [X, X + 1, PAD_Y, PAD_Y + 12, 3900, 4200, 10]] }, through = await crash('head on into a wall', 1, undefined, fence), a = answers(through.rows), met = a.pulses[0]?.[0] ?? -1
+    const fence = { boxes: [...WIDE_PAD, [X, X + 1, PAD_Y, PAD_Y + 12, 3900, 4200, 10]], script: [[150, ['KeyW']]] }, through = await crash('head on into a wall', 1, undefined, fence), a = answers(through.rows), met = a.pulses[0]?.[0] ?? -1
 // (Half a second on and later the car may catch up with a board that lies there: a knock of its own, and no jolt.)
     const broke = a.bangs.filter(([i]) => i < met + 30)
     check(a.pulses.length === 1 && broke.length === 1 && broke[0][0] === met && a.bangs.length <= 2 && hardest(a.pulses) < 0.6 * hardest(wall.now.pulses) && hardest(a.bangs) < hardest(wall.now.bangs), `a board fence is one jolt and one bang, softer than a wall (${hardest(a.pulses).toFixed(2)} against ${hardest(wall.now.pulses).toFixed(2)})`)
