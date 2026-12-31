@@ -248,19 +248,37 @@ const readTicket = (id: string) => readJson<Ticket>(ticketFile(id))
 // Only a cooperating, direct CPU child can request another invocation. A wrapper might
 // contain other commands with side effects. Never replay it or infer a yield from an exit alone.
 const YIELD_SCAN = 76
+// A restart reloads imports. Pin staged, unstaged and new source bytes as well as
+// the commit. Never write a diff to the queue. If Git is unavailable, run in one piece.
+function scanSource() {
+  const head = checkoutHead()
+  if (!head) return null
+  const hash = createHash('sha256').update(head)
+  for (const args of [['diff', '--name-only', '--no-renames', '-z', head], ['ls-files', '-z', '--others', '--exclude-standard']]) {
+    const files = spawnSync('git', [...args, '--', '*.ts', '*.mjs', '*.js', '*.json', '*.mts', '*.cjs', '*.cts'],
+      { cwd: WORKTREE, encoding: 'utf8', timeout: 3000 })
+    if (files.status !== 0) return null
+    for (const name of files.stdout.split('\0').filter(Boolean)) {
+      const file = join(WORKTREE, name)
+      hash.update(name).update('\0').update(existsSync(file) ? sha256(file) : 'deleted')
+    }
+  }
+  return hash.digest('hex')
+}
 /** Direct, restartable node scans only. Pass a stable digest of the inputs. State must round-trip as JSON. */
 export function cpuScan<T>(identity: string) {
   const id = process.env.VW_HEAVY_JOB
   if (!id || process.env.VW_HEAVY_SCAN !== id) return null
   const own = readTicket(id)
   if (!own || own.kind !== 'cpu' || own.exclusive || own.exec?.pid !== process.ppid) return null
-  const head = checkoutHead()
+  const source = scanSource()
   let resume: T | null = null
   if (own.slices?.length) {
-    const saved = readJson<{ identity: string; state: T; head: string | null }>(join(jobDir(id), 'resume.json'))
-    if (!saved || saved.identity !== identity || saved.state == null || saved.head !== head) throw Error('CPU scan inputs changed or checkpoint missing. Start a fresh scan.')
+    const saved = readJson<{ identity: string; state: T; source: string }>(join(jobDir(id), 'resume.json'))
+    if (!saved || saved.identity !== identity || saved.state == null || !source || saved.source !== source) throw Error('CPU scan inputs changed or checkpoint missing. Start a fresh scan.')
     resume = saved.state
   }
+  if (!source) return null
   let nextLook = 0
   return {
     resume,
@@ -269,10 +287,13 @@ export function cpuScan<T>(identity: string) {
       const now = Date.now()
       if (now < nextLook) return
       nextLook = now + 1000
-      const waiting = liveTickets({ readOnly: true }).find(o => o.state === 'waiting' && o.prio >= own.prio &&
-        (o.cls === 'gpu' ? o.alone && gpuTurnFree() : o.exclusive || now - (own.started ?? now) >= 60_000))
+      const live = liveTickets({ readOnly: true })
+      const full = live.filter(o => o.cls === 'cpu' && o.state === 'running').length >= readConfig().cpuSlots
+      const rotate = full && now - (own.started ?? now) >= 60_000
+      const waiting = live.find(o => o.state === 'waiting' && o.prio >= own.prio &&
+        (o.cls === 'gpu' ? o.alone && gpuTurnFree() : o.exclusive || rotate))
       if (!waiting) return
-      writeJson(join(jobDir(id), 'yield.json'), { identity, state, head })
+      writeJson(join(jobDir(id), 'yield.json'), { identity, state, source })
       console.log(`heavy: yielding at a checkpoint for ${jobName(waiting)}`)
       process.exit(YIELD_SCAN)
     },

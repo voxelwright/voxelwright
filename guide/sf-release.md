@@ -191,7 +191,7 @@ scan=(node games/voxels-world/test/sf-storefronts.mjs --dist "$DIST")
 node engine/heavy.ts submit cpu --label sf-storefronts --ram 3072 -- "${scan[@]}"
 ```
 
-The direct scan can step aside after a tile for a whole-machine measurement or an exclusive CPU job of equal or higher priority. Other CPU work at that priority gets a turn after a minute of scanning. The same ticket resumes at the next tile and evaluates missing rooms, obstructed doors and on-foot round trips across the full catalog. A changed release, core, catalog or checkpoint identity requires a fresh scan. Use `node engine/heavy.ts wait ID --max 540` again after exit 124. Shell and package-manager wrappers run in one piece because replaying their other commands could repeat side effects.
+The direct scan can step aside after a tile for a whole-machine measurement or an exclusive CPU job of equal or higher priority. With both CPU slots busy, the scan can also yield to ordinary CPU work after a minute. The same ticket resumes at the next tile and evaluates missing rooms, obstructed doors and on-foot round trips across the full catalog. A changed release, core, catalog or source digest requires a fresh scan. A resumed scan keeps the completed fixture results. If Git cannot identify the sources at startup, the check runs uninterrupted. Use `node engine/heavy.ts wait ID --max 540` again after exit 124. Shell and package-manager wrappers run in one piece because replaying their other commands could repeat side effects.
 
 **Optional trailers (after `trunks`, strictly ordered; unknown trailing bytes are rejected):**
 

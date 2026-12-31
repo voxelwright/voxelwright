@@ -467,6 +467,65 @@ try {
     const wrapped = ['sh', '-c', 'exec "$@"', 'wrapper', ...args]
     check(heavy(env, ['cpu', '--', ...wrapped]).code === 0, 'a child inside a shell wrapper cannot yield its parent')
     check(heavy(env, ['cpu', '--exclusive', '--', ...args]).code === 0, 'exclusive CPU scans do not yield')
+    const parent = `const r = require('node:child_process').spawnSync(process.execPath, ${JSON.stringify(args.slice(1))}); process.exit(r.status ?? 2)`
+    check(heavy(env, ['cpu', '--', process.execPath, '-e', parent]).code === 0, 'a nested node process cannot replay its parent')
+  }
+
+  // Probe the real checkpoint path without sleeping for the one-minute CPU quantum.
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const queue = join(home, '.village', 'heavy', 'tickets')
+    mkdirSync(queue, { recursive: true })
+    const ticket = (id, more) => writeFileSync(join(queue, id+'.json'), JSON.stringify({
+      id, kind: 'cpu', cls: 'cpu', prio: 0, state: 'waiting', submitted: Date.now() - 65000,
+      runner: { pid: process.pid }, ...more,
+    }))
+    ticket('scan', { state: 'running', started: Date.now() - 61000, exec: { pid: process.pid } })
+    const probe = `import { cpuScan } from ${JSON.stringify(HEAVY)}; cpuScan('same').yieldIfNeeded(1)`
+    const run = (turns = '2') => spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
+      env: { ...env, VW_HEAVY_JOB: 'scan', VW_HEAVY_SCAN: 'scan', ENGINE_TURNS: turns },
+    }).status
+    ticket('other', { ramMb: 99999 })
+    check(run() === 0, 'an ordinary CPU waiter with a spare CPU slot cannot churn the scan')
+    ticket('other', { cls: 'gpu', alone: true, exclusive: true })
+    check(run('0') === 0, 'no checkpoint for a whole-machine GPU job with no available turn')
+    ticket('other', {})
+    ticket('full', { state: 'running' })
+    check(run() === 76, 'a full CPU queue rotates at the next checkpoint after a minute')
+  }
+
+  // Pin an imported file, including edits made without changing the checkout HEAD.
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const root = join(home, 'checkout'), script = join(root, 'engine', 'heavy.ts')
+    mkdirSync(dirname(script), { recursive: true })
+    cpSync(HEAVY, script)
+    const source = join(root, 'input.ts'), ready = join(home, 'ready')
+    const git = (...args) => {
+      const r = spawnSync('git', args, { cwd: root, env, encoding: 'utf8' })
+      if (r.status !== 0) throw Error(r.stderr)
+    }
+    git('init', '-q')
+    writeFileSync(source, 'export const value = 1')
+    git('add', 'input.ts', 'engine/heavy.ts')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+    const scan = `
+      import { cpuScan } from ${JSON.stringify(script)}
+      import { value } from ${JSON.stringify(source)}
+      import { writeFileSync } from 'node:fs'
+      import { setTimeout as sleep } from 'node:timers/promises'
+      const progress = cpuScan('same')
+      if (!progress.resume) {
+        writeFileSync(${JSON.stringify(ready)}, 'ready start ' + Date.now())
+        const end = Date.now() + 10000
+        while (Date.now() < end) { progress.yieldIfNeeded(value); await sleep(20) }
+      }
+    `
+    const job = submit(env, ['cpu', '--', process.execPath, '--input-type=module', '-e', scan], script)
+    await begun(ready, 'ready')
+    submit(env, ['cpu', '--alone', '--', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(source)}, 'export const value = 2')`], script)
+    const entry = (await logged(home, 2)).find(e => e.id === job.id)
+    check(entry?.attempts === 2 && entry.code === 1 && readFileSync(job.log, 'utf8').includes('inputs changed'), 'a changed import with the same HEAD invalidates the checkpoint')
   }
 
   // ── A timed job and one before it in line that has not begun: the one before goes first, or both would start at once ──
