@@ -517,6 +517,29 @@ test('far: the Hi-Z pyramid is a capped power of two, not half the screen', () =
   assert.equal(catalogReport({ profile: 'phone', target: 'phone-60' }).passes.find(p => p.name === 'far')?.fixedBytes, 349524)
 })
 
+test('an impossible picture size is refused at once, and never hangs', () => {
+  const huge = 2147483648, bench = variant('c', timing('far', 0.1)), play = census({ 'render far': 0.1 })
+  const saved = (data: unknown, flag = '--frame') => [flag, save(data)]
+  const calls = [
+    ['--catalog', '--width', `${huge}`], ['--catalog', '--height', `${huge}`], ['--catalog', '--width', '65537'],
+    saved({ frame: frame(['far'], { width: huge }), ...bench }), saved({ frame: frame(['far'], { height: huge }), ...bench }),
+    saved({ ...play, device: { canvas: [huge, 1289] } }, '--census'), saved(census({ 'render far': 0.1 }, { target: [3384, huge] }), '--census'),
+  ]
+  for (const args of calls) {
+    // A process of its own with a limit first, so that a hang fails here and does not stop the suite.
+    const result = spawnSync(process.execPath, [join(import.meta.dirname, 'roofline.ts'), ...args], { encoding: 'utf8', timeout: 10_000 })
+    assert.equal(result.status, 2, args.join(' '))
+    assert.match(result.stderr, /^roofline: .*(width|height) \d+ is not a picture size, at most 65536/)
+    assert.equal(result.stdout, '')
+    const start = performance.now()
+    assert.throws(() => runRoofline(args, () => {}), /is not a picture size/)
+    assert.ok(performance.now() - start < 100, args.join(' '))
+  }
+  assert.throws(() => hiZBytes(huge, 1), /not a picture size/)
+  assert.throws(() => catalogReport({ ...ultrawide, width: huge }), /not a picture size/)
+  assert.equal(runRoofline(['--catalog', '--width', '65536', '--height', '65536'], () => {}), 0)
+})
+
 test('a list of a frame without the pass does not make one stage of it complete', () => {
   const prepare = { frame: frame(['taa-prepare']), ...variant('c', timing('taa-prepare', 0.1)) }
   for (const frames of [[prepare, frame(['march-shade'])], [frame(['march-shade']), prepare]]) {

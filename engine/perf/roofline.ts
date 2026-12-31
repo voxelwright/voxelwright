@@ -55,8 +55,17 @@ function occupancyAt(registers: number) {
 
 type FixedBytes = number | ((width: number, height: number) => number)
 
+/** Far beyond any real picture. From 2^31 computeHiZDims would never return. */
+const MAX_SIDE = 65536
+function side(n: number | null, name: string) {
+  if (n !== null && !(n <= MAX_SIDE)) throw Error(`${name} ${n} is not a picture size, at most ${MAX_SIDE}`)
+  return n
+}
+
 /** All mips of the r32float Hi-Z pyramid. Its size is a power of two, capped by hiz-cull.ts. */
 export function hiZBytes(viewWidth: number, viewHeight: number) {
+  side(viewWidth, 'width')
+  side(viewHeight, 'height')
   const { width, height, mipCount } = computeHiZDims(viewWidth, viewHeight)
   return sum(Array.from({ length: mipCount }, (_, mip) => Math.max(1, width >> mip) * Math.max(1, height >> mip) * BYTES_PER_TEXEL.r32float))
 }
@@ -382,7 +391,7 @@ function readFrames(inputs: Input[], into: Evidence) {
     const frame = row(report.frame ?? report, 'frame')
     const passes = list(frame.passes, 'frame.passes (expected frame-lab list, bench or ablate --json)').map(p => row(p, 'frame pass'))
     const capture: Capture = {
-      source, width: amount(frame, 'width'), height: amount(frame, 'height'), scale: amount(frame, 'scale'), shed: amount(frame, 'shed'),
+      source, width: side(amount(frame, 'width'), 'width'), height: side(amount(frame, 'height'), 'height'), scale: amount(frame, 'scale'), shed: amount(frame, 'shed'),
     }
     into.captures.push(capture)
     const rows = report.rows !== undefined ? list(report.rows, 'rows').map(r => row(r, 'variant')) : report.baseMs !== undefined ? [report] : []
@@ -430,7 +439,7 @@ function readCensus({ source, data }: Input, into: Evidence) {
   // over a smaller scene. A window's size is in CSS pixels, so it only stands in where nothing else was recorded.
   const size = (value: unknown) => {
     if (!Array.isArray(value)) return []
-    const [width, height] = [checked(value[0], 'width'), checked(value[1], 'height')]
+    const [width, height] = [side(checked(value[0], 'width'), 'width'), side(checked(value[1], 'height'), 'height')]
     return width === null || height === null ? [] : [{ width, height }]
   }
   const drawn = [
@@ -863,6 +872,7 @@ function options(argv: string[]) {
     if (!(n > 0) || !Number.isFinite(n) || (whole && !Number.isSafeInteger(n))) throw Error(`expected a positive ${whole ? 'integer' : 'number'} for --${name}`)
     return n
   }
+  const size = (value: string | undefined, name: string) => side(positive(value, name, true) ?? null, `--${name}`) ?? undefined
   const profile = values.profile ?? 'rtx4090'
   if (!isProfile(profile)) throw Error(`unknown --profile ${profile}, expected ${Object.keys(GPU_PROFILES).join(' or ')}`)
   const target = values.target ?? (profile === 'phone' ? 'phone-60' : 'ultrawide-82')
@@ -872,7 +882,7 @@ function options(argv: string[]) {
   if (!values.help && !values.catalog === !inputs.length) throw Error(inputs.length ? '--catalog takes no input files' : 'supply at least one input, or --catalog (see --help)')
   if (!values.help && values.catalog && values.strict) throw Error('--strict has nothing to judge in a --catalog')
   const settings: Settings = {
-    profile, target, width: positive(values.width, 'width', true), height: positive(values.height, 'height', true),
+    profile, target, width: size(values.width, 'width'), height: size(values.height, 'height'),
     bandwidthGBs: positive(values['bandwidth-gbs'], 'bandwidth-gbs', false),
   }
   return { ...values, inputs, settings }
