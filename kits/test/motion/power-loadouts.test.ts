@@ -151,11 +151,11 @@ function pad(fps: number) {
   let apex = 0
   function frames(count: number) {
     for (let i = 0; i < count; i++) {
-      jump.step(c.held('jump'), dt, press => {
-        if (press) launches.push(me.can.jump!)
-        step(press ? ['KeyW', 'Space'] : ['KeyW'])
+      const launch = jump.step(c.held('jump'), dt, () => {
+        step(['KeyW'])
         return core.bodies_last_steps()
       })
+      if (launch !== undefined) launches.push(launch)
       const told = read(new Uint32Array(core.memory.buffer, core.bodies_words(), core.bodies_said()))
       const live = told.live.find(body => body.id === me.id)
       assert.ok(live && me.feet)

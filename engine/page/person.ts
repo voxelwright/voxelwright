@@ -180,6 +180,8 @@ const GROUNDED: ReadonlySet<string | undefined> = new Set(['dropRoll', 'landHeav
 const FOLLOWS = 11, SETTLES = 13
 /** How long after a floor's edge a jump is still from it, and how early before a landing one is kept for it (seconds). */
 const COYOTE = 0.12, JUMP_KEPT = 0.14
+/** The longest a requested jump is waited for to leave the floor (seconds). */
+const LAUNCH_MOST = 0.25
 
 /** Somebody getting up off the ground where the ragdoll left them (cells, seconds): `frame` is the lie of the ground. */
 export interface GetsUp { readonly at: readonly [number, number, number]; readonly yaw: number; readonly frame: readonly [number, number, number, number]; readonly lie?: readonly [number, number, number, number]; readonly t: number; readonly duration: number; readonly on: 'prone' | 'supine' }
@@ -199,6 +201,8 @@ export interface Me {
   scoped: boolean
   /** A frame: what the keys ask of the body, and where the eye is. True while on foot (the eye is then not the page's to move). */
   frame(dt: number): boolean
+  /** One local ground jump for the next frame only. Call onLaunch to set the motor if traversal leaves the body free. */
+  requestGroundJump(onLaunch: (() => void) | null): void
   /** What the core that moves the body said. */
   heard(answer: Answer, told: Told): void
   /** A step was asked of the core that moves the body and is not its own, for all the time up to the last frame but `owed` seconds. */
@@ -422,6 +426,11 @@ export function person(o: {
   let downUntil = 0, lying = 0, wasDown = false, out = false
   let gettingUpAt = -1, struckAt = -1, struckForce = 0, struckSeq = 0, hasMoveInput = false
   const struckWay: [number, number, number] = [0, 0, -1]
+  let groundJump: (() => void) | null = null
+  // The suspension still reaches the floor for a few steps after such a jump. Until it lets go, or a step stops rising, the body
+  // is not one that stands: a vault would pull it back down, and the core would add another jump to this one.
+  let launchedAt = -Infinity
+  const takingOff = () => ownTime - launchedAt < LAUNCH_MOST
   // Climbing and going over things (#2498): while `held` the way it goes is traverse.ts's, and the core's body is put after it.
   let treads = () => NaN, trod = NaN, voice: 'man' | null = null
   let takes: () => Takes = () => NO_TAKES, posed: Posed | null = null
@@ -919,7 +928,7 @@ export function person(o: {
   /** What the player asks of the hands and feet, for traverse.ts. */
   const asksOf = (wish: Asks['wish'], jumps: boolean, isPressed: boolean): Asks => ({
     feet: posed ? posed.feet : shownFeet ?? feet()!.at, speed: posed ? posed.speed : carried ? carried.vel : feltAt, yaw: (Number.isNaN(pivotTarget) ? heading : pivotTarget) + Math.PI / 2, wish,
-    jump: jumps, pressed: isPressed, crouch: crouching || actions.held(o.input, 'crouch') || o.input.held('ControlLeft'), off, top: paceArmed(), ...(swim.wet ? { water: SEA } : {}),
+    jump: jumps, pressed: isPressed, crouch: crouching || actions.held(o.input, 'crouch') || o.input.held('ControlLeft'), off: off || takingOff(), top: paceArmed(), ...(swim.wet ? { water: SEA } : {}),
   })
   /** Where a body asked for, and not heard of yet, will have its head (cells). */
   const headAsked: [number, number, number] = [0, 0, 0]
@@ -1000,7 +1009,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; tumble = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; climbs?.drop(); posed = null; pressed = -Infinity; wind = 0; course = NaN; lean = 0; endPivot(); spotCooldown = 0; camOrbitAge = Infinity; lastPoseYaw = NaN; eyeAt[0] = NaN; overCars = climbOut = 0; rushes = 0; rushGoes = 0; dip = 0; dips = 0; o.pose.lens = undefined; struckAt = -1; struckForce = 0; struckSeq = 0; hasMoveInput = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; tumble = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; climbs?.drop(); posed = null; pressed = launchedAt = -Infinity; wind = 0; course = NaN; lean = 0; endPivot(); spotCooldown = 0; camOrbitAge = Infinity; lastPoseYaw = NaN; eyeAt[0] = NaN; overCars = climbOut = 0; rushes = 0; rushGoes = 0; dip = 0; dips = 0; o.pose.lens = undefined; struckAt = -1; struckForce = 0; struckSeq = 0; hasMoveInput = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -1261,6 +1270,8 @@ export function person(o: {
         // Its feet on something, the canopy is done: the air had it and has let it go, or it never took the air at all.
         if (canopy && !l.aloft && (aloft || (l.feet > 0 && playClock.now() - opened > 300))) canopy = false
         aloft = l.aloft; off = l.feet === 0
+        // (An answer to a step from before the jump says nothing of it.)
+        if ((answer.steps ?? answer.steppedSeconds ?? 0) > 0 && !sent.jump && (off || !at || at[1] <= previousY)) launchedAt = -Infinity
         // The suspension ray can regain contact before the body settles. Keep light jumps audible.
         swim.felt(dt, feltAt[1], off && !aloft && !tumble && !carEntryPose)
         // (What the sea has taken of a fall is no landing's.)
@@ -1284,7 +1295,10 @@ export function person(o: {
       stepOut = true; outSince = ownTime; outFrames = 0
       inStep = sent; sent = unsaid()
     },
+    requestGroundJump(onLaunch) { groundJump = onLaunch },
     frame(dt) {
+      const launch = groundJump
+      groundJump = null
       if (!on) return false
       const footY = feet()?.at[1]
       if (footY !== undefined) { if (!off || swim.wet) leftY = peakY = footY; else if (footY > peakY) peakY = footY }
@@ -1500,7 +1514,12 @@ export function person(o: {
         }
         ask = { id, heading, go: posed ? 0 : Math.min(1, long), side: 0, rise: 0, jump: false }
         pressed = -Infinity; jump = false
-      } else if (pressed > -Infinity && !climbs?.waits) {
+      } else if (launch && ask && !o.own && !off && !takingOff() && !isDown && !tumble && !carEntryPose && !canopy && can.fly === 0 && !swim.wet && !jet.on && pressed === -Infinity) {
+        // A separate release never sets pressed or waits for a future obstacle.
+        launch()
+        ask.jump = true
+        launchedAt = ownTime
+      } else if (pressed > -Infinity && !climbs?.waits && !takingOff()) {
         // Not for climbing: a canopy where there is room for one, else a jump, from the floor or a moment past its edge.
         if (open()) pressed = -Infinity
         else if (!off || ownTime - pressed > JUMP_KEPT) { jump = !off; pressed = -Infinity }

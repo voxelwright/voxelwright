@@ -21,16 +21,20 @@ export function jumpCourse(shot: Shot, fps: Rate, ceiling = false, offsetFrames 
   const action = createChargedJump(me)
   if (ceiling) scene.put([[-20, ROOF, 0, 20, ROOF + 5, 220]], steel)
   let presses = 0
-  const advance = (jump: boolean) => {
-    if (jump) presses++
+  const advance = (jump = false) => {
     scene.step(jump ? ['KeyW', 'Space'] : ['KeyW'])
     return core.bodies_last_steps()
+  }
+  const frame = (held: boolean) => {
+    if (shot === 'normal') {
+      advance(held)
+      if (held) presses++
+    } else if (action.step(held, 1 / fps, advance) !== undefined) presses++
   }
   const holdSteps = Math.ceil(holds[shot] * fps)
   for (let i = fps + offsetFrames; i > 0; i--) {
     if (shot === 'cancel' && i === Math.round(fps / 5)) action.cancel()
-    if (shot === 'normal') advance(false)
-    else action.step(i <= holdSteps, 1 / fps, advance)
+    frame(i <= holdSteps)
     assert.ok(!me.aloft, 'left the ground before release')
   }
   assert.equal(presses, 0)
@@ -42,8 +46,7 @@ export function jumpCourse(shot: Shot, fps: Rate, ceiling = false, offsetFrames 
   // Leave time for the real landing take to finish and for a further
   // half-second of forward movement under control.
   for (let step = 1; step <= fps * 4; step++) {
-    if (shot === 'normal') advance(step === 1)
-    else action.step(false, 1 / fps, advance)
+    frame(shot === 'normal' && step === 1)
     const ms = Math.round(step * 1000 / fps)
     const told = read(new Uint32Array(core.memory.buffer, core.bodies_words(), core.bodies_said()))
     assert.equal(told.edits.length, 0, 'no terrain edits during the jump')
