@@ -158,19 +158,13 @@ export function parseTimelineTrace(data, source = 'timeline') {
   if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.traceEvents)) {
     throw Error(`Invalid ${source}: expected a JSON object with a "traceEvents" array`)
   }
-  let originUs = 0
-  if (data.metadata !== undefined) {
-    if (!data.metadata || typeof data.metadata !== 'object' || Array.isArray(data.metadata)) {
-      throw Error(`Invalid ${source}: expected "metadata" to be an object`)
-    }
-    if (data.metadata.originUs !== undefined) {
-      if (typeof data.metadata.originUs !== 'number' || !Number.isFinite(data.metadata.originUs)) {
-        throw Error(`Invalid ${source}: expected finite numeric "metadata.originUs"`)
-      }
-      originUs = data.metadata.originUs
-    }
+  if (!data.metadata || typeof data.metadata !== 'object' || Array.isArray(data.metadata)) {
+    throw Error(`Invalid ${source}: missing "metadata.originUs" (required to align timeline events to the damage clock; generate the trace with engine/perf/timeline.ts)`)
   }
-  return { originUs, traceEvents: data.traceEvents }
+  if (typeof data.metadata.originUs !== 'number' || !Number.isFinite(data.metadata.originUs)) {
+    throw Error(`Invalid ${source}: missing or non-finite "metadata.originUs" (required to align timeline events to the damage clock; generate the trace with engine/perf/timeline.ts)`)
+  }
+  return { originUs: data.metadata.originUs, traceEvents: data.traceEvents }
 }
 
 /** Parses repeatable or comma-separated `--impact` intent IDs into a deduplicated integer list. */
@@ -198,10 +192,11 @@ export function parseImpactFilter(values) {
 }
 
 /**
- * Joins selected damage impacts with overlapping trace events from a saved timeline JSON.
+ * Joins selected damage impacts with overlapping trace events from a saved timeline JSON,
+ * returning both `{ impactTimelines, warnings }`.
  * Converts trace event timestamps to the damage page clock using `metadata.originUs`.
  */
-export function correlateImpactTimelines(
+export function analyzeImpactTimelines(
   raw,
   timeline,
   { top = DEFAULT_TIMELINE_TOP, impacts: impactFilter = null, windowPadMs = DEFAULT_WINDOW_PAD_MS } = {},
@@ -210,6 +205,7 @@ export function correlateImpactTimelines(
   if (typeof windowPadMs !== 'number' || !Number.isFinite(windowPadMs) || windowPadMs < 0) {
     throw Error('--window-pad-ms must be a non-negative number, got ' + JSON.stringify(windowPadMs))
   }
+  const warnings = []
   const processNames = new Map()
   const threadNames = new Map()
   for (const ev of traceEvents) {
@@ -232,7 +228,8 @@ export function correlateImpactTimelines(
   for (let seq = 0; seq < traceEvents.length; seq++) {
     const ev = traceEvents[seq]
     if (!ev || typeof ev !== 'object' || ev.ph === 'M') continue
-    if (ev.args?.timed === false) continue
+    // Exclude untimed events pinned to capture start in engine/perf/timeline.ts.
+    if (ev.cat === 'mean' || ev.args?.timed === false || (ev.cat === 'bodies::anomalies' && !ev.args?.timed)) continue
     if (typeof ev.ts !== 'number' || !Number.isFinite(ev.ts)) continue
     const startMs = (ev.ts + originUs) / 1000
     const durMs = typeof ev.dur === 'number' && Number.isFinite(ev.dur) && ev.dur >= 0 ? ev.dur / 1000 : 0
@@ -250,6 +247,17 @@ export function correlateImpactTimelines(
   }
 
   const rawImpacts = Array.isArray(raw?.impacts) ? raw.impacts : []
+  const validImpactTimes = rawImpacts.map(r => r?.impactMs).filter(valid)
+  const timelineImpactMarkers = timedEvents.filter(ev => ev.cat === 'impact' && ev.name === 'impact')
+  if (timelineImpactMarkers.length > 0 && validImpactTimes.length > 0) {
+    const aligned = timelineImpactMarkers.some(ev => validImpactTimes.some(t => Math.abs(ev.startMs - t) <= 1))
+    if (!aligned) {
+      warnings.push(
+        `Timeline impact markers (${timelineImpactMarkers.length}) do not align within 1 ms of any damage impact timestamp; check that the damage and timeline files are from the same run.`,
+      )
+    }
+  }
+
   const impactRows = buildImpactRows(raw ?? {})
   let selected
   if (Array.isArray(impactFilter) && impactFilter.length > 0) {
@@ -257,11 +265,18 @@ export function correlateImpactTimelines(
     selected = impactRows
       .filter(row => row.intent != null && order.has(row.intent))
       .toSorted((a, b) => order.get(a.intent) - order.get(b.intent) || a.idx - b.idx)
+    const foundIntents = new Set(selected.map(r => r.intent))
+    const missingIntents = impactFilter.filter(id => !foundIntents.has(id))
+    if (missingIntents.length > 0) {
+      warnings.push(
+        `Unknown --impact intent ${missingIntents.length === 1 ? 'ID' : 'IDs'} not found in damage run: ${missingIntents.join(', ')}`,
+      )
+    }
   } else {
     selected = worstImpacts(impactRows, top)
   }
 
-  return selected.map(row => {
+  const impactTimelines = selected.map(row => {
     const src = rawImpacts[row.idx] ?? {}
     const stages = Object.fromEntries(hops.map(h => [h.label, row[h.key]]))
     if (!valid(src.impactMs)) {
@@ -281,13 +296,8 @@ export function correlateImpactTimelines(
       }
     }
     const impactMs = src.impactMs
-    const endWindowMs = valid(src.confirmedPresentedMs)
-      ? src.confirmedPresentedMs
-      : valid(src.appliedMs)
-        ? src.appliedMs
-        : valid(src.workerDoneMs)
-          ? src.workerDoneMs
-          : impactMs + 100
+    const endCandidate = [src.confirmedPresentedMs, src.appliedMs, src.workerDoneMs].find(t => valid(t) && t >= impactMs)
+    const endWindowMs = endCandidate ?? (impactMs + 100)
     const windowStartMs = impactMs - windowPadMs
     const windowEndMs = endWindowMs
     const events = timedEvents
@@ -317,6 +327,13 @@ export function correlateImpactTimelines(
       events,
     }
   })
+
+  return { impactTimelines, warnings }
+}
+
+/** Joins selected damage impacts with overlapping trace events from a saved timeline JSON. */
+export function correlateImpactTimelines(raw, timeline, options = {}) {
+  return analyzeImpactTimelines(raw, timeline, options).impactTimelines
 }
 
 const summary = list => {
@@ -988,6 +1005,7 @@ export function formatDamageReport(r, { impacts = false, top = DEFAULT_TOP, tran
     ...breakdown,
     ...(asleep ? [`  ${'asleep'.padEnd(10)} ${asleep.count} unsupported ${asleep.count === 1 ? 'report' : 'reports'}${firstAsleep}`] : []),
     ...r.reasons.map(reason => '  - ' + reason),
+    ...(Array.isArray(r.warnings) && r.warnings.length ? ['', ...r.warnings.map(w => 'Warning: ' + w)] : []),
     ...(impacts ? formatImpactTable(r.impactRows ?? [], top, r.impacts) : []),
     ...(Array.isArray(r.impactTimelines) ? formatImpactTimelines(r.impactTimelines, { allEvents }) : []),
     ...(transitions ? formatTransitionsTable(r.recoveryBreakdown) : []),
@@ -1095,11 +1113,13 @@ async function main() {
   const report = analyzeDamageRun(raw)
   if (opts.impacts) report.impactRows = worstImpacts(buildImpactRows(raw), top)
   if (hasTimeline) {
-    report.impactTimelines = correlateImpactTimelines(raw, timeline, {
+    const correlated = analyzeImpactTimelines(raw, timeline, {
       top: timelineTop,
       impacts: impactFilter,
       windowPadMs,
     })
+    report.impactTimelines = correlated.impactTimelines
+    if (correlated.warnings.length) report.warnings = correlated.warnings
   }
   if (opts.report) await save(opts.report, report, 2)
   if (opts.json) console.log(JSON.stringify(report))

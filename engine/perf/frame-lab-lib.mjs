@@ -345,15 +345,16 @@ export function renderTargets({ colorAttachments, depthStencilAttachment: ds }) 
 export function isIndirectArgsBuffer(label, size) {
   if (!Number.isInteger(size) || size < 4) return false
   const name = typeof label === 'string' ? label : ''
-  return /(?:^|[-_])(args|counts?|indirect)$/i.test(name) || (size <= 256 && (size % 4) === 0)
+  return /(?:^|[-_\s])(args|counts?|indirect)$/i.test(name) || (size <= 256 && (size % 4) === 0)
 }
 
-export function decodeBufferU32Diff(before, after, maxWords = 16) {
+export function decodeBufferU32Diff(before, after, maxWords = 32) {
   const toView = value => ArrayBuffer.isView(value)
     ? new DataView(value.buffer, value.byteOffset, value.byteLength)
     : new DataView(value)
   const a = toView(before), b = toView(after)
-  const words = Math.min(maxWords, Math.floor(Math.min(a.byteLength, b.byteLength) / 4))
+  const totalWords = Math.floor(Math.min(a.byteLength, b.byteLength) / 4)
+  const words = Math.min(maxWords, totalWords)
   const baseU32 = [], candU32 = [], deltaU32 = []
   for (let k = 0; k < words; k++) {
     const bv = a.getUint32(k * 4, true)
@@ -362,7 +363,9 @@ export function decodeBufferU32Diff(before, after, maxWords = 16) {
     candU32.push(cv)
     deltaU32.push(cv - bv)
   }
-  return { baseU32, candU32, deltaU32 }
+  return totalWords > maxWords
+    ? { baseU32, candU32, deltaU32, totalWords, truncated: true }
+    : { baseU32, candU32, deltaU32 }
 }
 
 export function timestampBatchSize(stride) {

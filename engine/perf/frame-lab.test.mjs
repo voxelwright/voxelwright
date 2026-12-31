@@ -1536,6 +1536,10 @@ test('indirect-args and small buffer u32 readback, formatting, and inspect compa
   // 1. Buffer detection rules
   assert.equal(isIndirectArgsBuffer('march-vis-edge-args', 16), true)
   assert.equal(isIndirectArgsBuffer('march-vis-refl-args', 64), true)
+  assert.equal(isIndirectArgsBuffer('march-shade-tile-args', 96), true)
+  assert.equal(isIndirectArgsBuffer('far cull args', 512), true)
+  assert.equal(isIndirectArgsBuffer('tile draw indirect', 512), true)
+  assert.equal(isIndirectArgsBuffer('edge count', 512), true)
   assert.equal(isIndirectArgsBuffer('tile_counts', 512), true)
   assert.equal(isIndirectArgsBuffer('edge-count', 512), true)
   assert.equal(isIndirectArgsBuffer('indirect', 1024), true)
@@ -1547,23 +1551,32 @@ test('indirect-args and small buffer u32 readback, formatting, and inspect compa
   assert.equal(isIndirectArgsBuffer('tiny-unaligned', 6), false)
   assert.equal(isIndirectArgsBuffer('zero-args', 0), false)
 
-  // 2. Little-endian u32 decoding (including high-bit u32, unaligned Uint8Array slice, and 16-word cap)
-  const rawBase = new Uint8Array(2 + 80)
-  const rawCand = new Uint8Array(2 + 80)
-  const dvBase = new DataView(rawBase.buffer, 2, 80)
-  const dvCand = new DataView(rawCand.buffer, 2, 80)
-  for (let i = 0; i < 20; i++) {
-    dvBase.setUint32(i * 4, i === 0 ? 0xfffffff0 : i * 10, true)
-    dvCand.setUint32(i * 4, i === 0 ? 0xfffffff5 : i * 10 + i, true)
+  // 2. Little-endian u32 decoding (24-word tile-args untruncated, 36-word buffer differing only at word 34, unaligned Uint8Array slice)
+  const tileBase = new Uint32Array(24).fill(1)
+  const tileCand = new Uint32Array(24).fill(1)
+  tileCand[23] = 99
+  const tileDecoded = decodeBufferU32Diff(tileBase, tileCand)
+  assert.equal(tileDecoded.baseU32.length, 24)
+  assert.equal(tileDecoded.deltaU32[23], 98)
+  assert.equal('truncated' in tileDecoded, false)
+
+  const rawBase = new Uint8Array(2 + 144) // 36 words
+  const rawCand = new Uint8Array(2 + 144)
+  const dvBase = new DataView(rawBase.buffer, 2, 144)
+  const dvCand = new DataView(rawCand.buffer, 2, 144)
+  for (let i = 0; i < 36; i++) {
+    const val = i === 0 ? 0xfffffff0 : i * 10
+    dvBase.setUint32(i * 4, val, true)
+    dvCand.setUint32(i * 4, i === 34 ? val + 7 : val, true)
   }
-  const decoded = decodeBufferU32Diff(rawBase.subarray(2), rawCand.subarray(2))
-  assert.equal(decoded.baseU32.length, 16)
-  assert.equal(decoded.candU32.length, 16)
-  assert.equal(decoded.deltaU32.length, 16)
-  assert.equal(decoded.baseU32[0], 0xfffffff0)
-  assert.equal(decoded.candU32[0], 0xfffffff5)
-  assert.equal(decoded.deltaU32[0], 5)
-  assert.equal(decoded.deltaU32[15], 15)
+  const decoded36 = decodeBufferU32Diff(rawBase.subarray(2), rawCand.subarray(2))
+  assert.equal(decoded36.baseU32.length, 32)
+  assert.equal(decoded36.candU32.length, 32)
+  assert.equal(decoded36.deltaU32.length, 32)
+  assert.equal(decoded36.totalWords, 36)
+  assert.equal(decoded36.truncated, true)
+  assert.equal(decoded36.baseU32[0], 0xfffffff0)
+  assert.equal(decoded36.deltaU32.every(d => d === 0), true)
 
   // 3. End-to-end initScript bench() readback with fake WebGPU buffers and texture
   const B = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, STORAGE: 128, QUERY_RESOLVE: 512 }
@@ -1627,7 +1640,7 @@ test('indirect-args and small buffer u32 readback, formatting, and inspect compa
                 const isCand = activePipe === candPipeObj
                 writeU32(argsBuf, isCand ? [1692, 162, 1, 1412010] : [1692, 162, 1, 1984221])
                 writeU32(smallBuf, isCand ? [10, 20, 30, 40] : [10, 20, 30, 40])
-                writeU32(largeIndirectBuf, Array.from({ length: 24 }, (_, k) => isCand ? k + 100 : k))
+                writeU32(largeIndirectBuf, Array.from({ length: 36 }, (_, k) => isCand && k === 34 ? 999 : k))
                 writeU32(bigListBuf, [isCand ? 2 : 1])
               }
             }
@@ -1716,7 +1729,7 @@ test('indirect-args and small buffer u32 readback, formatting, and inspect compa
   const pipe = await device.createComputePipelineAsync({ label: 'march-vis-edges', compute: { module: mod, entryPoint: 'cs_vis_edges' } })
   argsBuf = device.createBuffer({ label: 'march-vis-edge-args', size: 16, usage: B.STORAGE })
   smallBuf = device.createBuffer({ label: 'small-meta', size: 16, usage: B.STORAGE })
-  largeIndirectBuf = device.createBuffer({ label: 'tile-indirect', size: 512, usage: B.STORAGE })
+  largeIndirectBuf = device.createBuffer({ label: 'tile-indirect', size: 144, usage: B.STORAGE })
   bigListBuf = device.createBuffer({ label: 'march-vis-edge-list', size: 1024, usage: B.STORAGE })
   visTex = device.createTexture({ label: 'vis-counts', size: [2, 2], format: 'rgba32uint', usage: T.STORAGE_BINDING })
   const bgl = device.createBindGroupLayout({
@@ -1764,9 +1777,52 @@ test('indirect-args and small buffer u32 readback, formatting, and inspect compa
   assert.deepEqual(byLabel['small-meta'].candU32, [10, 20, 30, 40])
   assert.deepEqual(byLabel['small-meta'].deltaU32, [0, 0, 0, 0])
 
-  assert.equal(byLabel['tile-indirect'].baseU32.length, 16)
-  assert.equal(byLabel['tile-indirect'].candU32[0], 100)
-  assert.equal(byLabel['tile-indirect'].deltaU32[15], 100)
+  assert.equal(byLabel['tile-indirect'].baseU32.length, 32)
+  assert.equal(byLabel['tile-indirect'].totalWords, 36)
+  assert.equal(byLabel['tile-indirect'].truncated, true)
+  assert.equal(byLabel['tile-indirect'].bitExact, false)
+  assert.equal(byLabel['tile-indirect'].differingPixels, 1)
+  assert.equal(byLabel['tile-indirect'].deltaU32.every(d => d === 0), true)
+
+  // Truncated 36-word buffer differing only at word 34 must NOT falsely print (unchanged)
+  const tailDiffFormatted = formatIndirectArgs([{ name: 'cand', outputs: [byLabel['tile-indirect']] }])
+  assert.equal(tailDiffFormatted.includes('(unchanged)'), false, 'diff past word cap must never print (unchanged)')
+  assert.match(tailDiffFormatted, /\.\.\. \+4 words/)
+  assert.match(tailDiffFormatted, /\(first 32 words unchanged; 1 word differs\)/)
+
+  // Truncated buffer differing both in prefix and past prefix notes hidden differing words
+  const mixedTruncFormatted = formatIndirectArgs([{
+    name: 'cand',
+    outputs: [{
+      label: 'mixed-args',
+      bitExact: false,
+      differingPixels: 3,
+      baseU32: [1, 2],
+      candU32: [1, 4],
+      deltaU32: [0, 2],
+      totalWords: 36,
+      truncated: true,
+    }],
+  }])
+  assert.match(mixedTruncFormatted, /\.\.\. \+34 words/)
+  assert.match(mixedTruncFormatted, /\(w1: \+2 \/ \+100\.0%; \+2 more words differ\)/)
+
+  // Truncated buffer that IS bitExact=true may still print (unchanged) with truncation marker
+  const exactTruncFormatted = formatIndirectArgs([{
+    name: 'cand',
+    outputs: [{
+      label: 'exact-args',
+      bitExact: true,
+      differingPixels: 0,
+      baseU32: [1, 2],
+      candU32: [1, 2],
+      deltaU32: [0, 0],
+      totalWords: 36,
+      truncated: true,
+    }],
+  }])
+  assert.match(exactTruncFormatted, /\.\.\. \+34 words/)
+  assert.match(exactTruncFormatted, /\(unchanged\)$/)
 
   assert.equal('baseU32' in byLabel['march-vis-edge-list'], false, 'large non-args buffer must not emit baseU32')
   assert.equal(byLabel['march-vis-edge-list'].scratch, true)

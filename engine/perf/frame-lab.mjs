@@ -371,6 +371,12 @@ export function formatIndirectArgs(rows) {
       const len = Math.min(o.baseU32.length, o.candU32.length)
       const baseWords = o.baseU32.slice(0, len)
       const candWords = o.candU32.slice(0, len)
+      const totalWords = Number.isInteger(o.totalWords) && o.totalWords > len
+        ? o.totalWords
+        : (Number.isInteger(o.totalPixels) && o.totalPixels > len ? o.totalPixels : len)
+      const isTruncated = Boolean(o.truncated) || totalWords > len
+      const extraWords = totalWords > len ? totalWords - len : 0
+      const truncTag = isTruncated ? (extraWords > 0 ? `, ... +${extraWords} words` : ', ...') : ''
       const changes = []
       for (let k = 0; k < len; k++) {
         const bv = baseWords[k]
@@ -383,8 +389,27 @@ export function formatIndirectArgs(rows) {
           : 'n/a'
         changes.push(`w${k}: ${signed} / ${pct}`)
       }
-      const suffix = changes.length ? ` (${changes.join(', ')})` : ' (unchanged)'
-      return `- ${sanitizeHeading(o.label || '(unlabelled)')}: [${baseWords.join(', ')}] -> [${candWords.join(', ')}]${suffix}`
+      const hasDiffCount = Number.isInteger(o.differingPixels) && o.differingPixels >= 0
+      let suffix
+      if (changes.length) {
+        if (hasDiffCount && o.differingPixels > changes.length) {
+          const hidden = o.differingPixels - changes.length
+          suffix = ` (${changes.join(', ')}; +${hidden} more ${hidden === 1 ? 'word differs' : 'words differ'})`
+        } else {
+          suffix = ` (${changes.join(', ')})`
+        }
+      } else if (o.bitExact === false || (hasDiffCount && o.differingPixels > 0)) {
+        if (hasDiffCount && o.differingPixels > 0) {
+          suffix = ` (first ${len} words unchanged; ${o.differingPixels} ${o.differingPixels === 1 ? 'word differs' : 'words differ'})`
+        } else {
+          suffix = ` (first ${len} words unchanged; differs past decoded prefix)`
+        }
+      } else if (isTruncated && o.bitExact !== true) {
+        suffix = ` (first ${len} words unchanged; truncated)`
+      } else {
+        suffix = ' (unchanged)'
+      }
+      return `- ${sanitizeHeading(o.label || '(unlabelled)')}: [${baseWords.join(', ')}${truncTag}] -> [${candWords.join(', ')}${truncTag}]${suffix}`
     })
     const heading = multi
       ? '### Work-list / indirect args: ' + sanitizeHeading(r.name ?? '(unnamed)')
