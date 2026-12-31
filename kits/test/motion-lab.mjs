@@ -193,7 +193,7 @@ for (const fps of [30, 60, 120]) for (const pause of [0.68, 0.84]) {
   c.me.weaponSpeed = WEAPONS.sixSeven.maxMoveSpeed
   const release = Math.round(2.2 * fps), resume = release + Math.round(pause * fps)
   const hips = limbRigFor(fitted).hips
-  let lastHeight
+  let lastHeight, atRest = 0
   for (let i = 0; i < resume + 0.1 * fps; i++) {
     const { inst, p } = c.step(i < release || i >= resume ? ['KeyW', 'ShiftLeft'] : [])
     const m = inst.outModel
@@ -202,13 +202,48 @@ for (const fps of [30, 60, 120]) for (const pause of [0.68, 0.84]) {
       const road = (x, z) => (-slope * (m[14] + m[2] * x + m[10] * z) - m[13]) / m[5]
       const contact = Math.min(...shoes.map(v => lowest(fitted, inst.currJoints, v, road).y)) * m[5]
       assert.ok(Math.abs(contact) <= 0.15, `sprint stop at ${fps} Hz frame ${i}, nearest sole ${(contact * 10).toFixed(2)} cm above road`)
+      atRest++
     }
+    if (fps === 60 && i === resume - 1) assert.ok(inst.settleDrop > 0.3, 'restart from hips lowered by over 3 cm')
     if (i >= resume) {
       assert.ok(p.footMotion.requested > 0 && inst.matched, 'resume the matched sprint immediately')
       const delta = (height - lastHeight) * 10
       assert.ok(Math.abs(delta) <= 90 / fps, `downhill restart at ${fps} Hz after ${pause}s, frame +${i - resume}, hips moved ${delta.toFixed(2)} cm`)
     }
     lastHeight = height
+  }
+  assert.ok(atRest >= 0.1 * fps, 'sampled the stopped sprint before restarting')
+}
+
+// A kerb just inside the road probe breaks the shared plane for three
+// frames. Also lose contact for one frame inside the airborne grace period.
+for (const event of ['kerb', 'aloft', 'missing']) {
+  const slope = -0.22, hips = limbRigFor(fitted).hips
+  const start = 178, end = start + (event === 'kerb' ? 3 : 1)
+  let frame = 0, lastHeight, lastDrop
+  const c = course({ asset: fitted, slope, beforePose(p) {
+    if (frame < start || frame >= end) return
+    if (event === 'aloft') p.aloft = true
+    else if (event === 'missing') p.footGround = undefined
+    else {
+      const road = p.footGround
+      p.footGround = (x, z) => road(x, z) + (x > p.at[0] + 2.75 ? 1 : 0)
+    }
+  } })
+  c.me.weapon = sidearm
+  c.me.weaponSpeed = WEAPONS.sixSeven.maxMoveSpeed
+  for (; frame <= end + 2; frame++) {
+    const { inst } = c.step(frame < 132 ? ['KeyW', 'ShiftLeft'] : [])
+    const m = inst.outModel
+    const height = m[13] + m[5] * inst.worldMats[16 * hips + 13] + slope * m[14]
+    if (frame === start - 1) assert.ok(inst.settleDrop > 0.4, 'interrupt a drop of over 4 cm')
+    if (frame >= start) {
+      const delta = (height - lastHeight) * 10
+      assert.ok(Math.abs(delta) <= 1.5, `${event} frame ${frame}, hips moved ${delta.toFixed(2)} cm`)
+      if (frame < end) assert.ok(inst.settleDrop < lastDrop, 'release while support is missing')
+    }
+    lastHeight = height
+    lastDrop = inst.settleDrop
   }
 }
 

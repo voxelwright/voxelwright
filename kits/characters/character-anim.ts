@@ -3518,14 +3518,14 @@ function updateRightHandAttachment(
 
 // Signed distances into the road, measured before either leg is fitted.
 const footPenetration = new Float64Array(2)
-const SETTLE_DROP = 0.5, SETTLE_RISE = 4 // model cells, model cells/s
+const SETTLE_DROP = 0.5, SETTLE_RISE = 4, SETTLE_SINK = 8.5 // model cells, then model cells/s
 
 /** Clear the road with the final skinned sole, including borrowed shoes.
  * On a raised step, only correct downward pull from a transition. */
-function enforceFootFloor(inst: CharacterAnimInstance, p: Person, release: number): void {
-  if (p.footGroundL === undefined && p.footGroundR === undefined && !p.footGround) return
+function fitFootFloor(inst: CharacterAnimInstance, p: Person, maxDrop: number): boolean {
+  if (p.footGroundL === undefined && p.footGroundR === undefined && !p.footGround) return false
   const rig = limbRigFor(inst.asset)
-  if (!rig.legL || !rig.legR) return
+  if (!rig.legL || !rig.legR) return false
   const wm = inst.worldMats
   const legs = [rig.legL, rig.legR] as const
   const scale = inst.variety.heightScale || 1
@@ -3590,16 +3590,18 @@ function enforceFootFloor(inst: CharacterAnimInstance, p: Person, release: numbe
   // Braking downhill can leave even the planted leg at full reach.
   // Lower the hips only as far as both soles allow on the same road.
   const motion = p.footMotion
-  let drop = canSettle ? release : 0
   if (canSettle && motion && motion.requested < 1 && motion.measured < 4 && inst.shoes.some(shoe => shoe.on && !shoe.step)) {
     const clearance = -Math.max(footPenetration[0], footPenetration[1]) - 0.025
-    if (Number.isFinite(clearance) && clearance > 0) drop = Math.max(drop, Math.min(SETTLE_DROP, clearance) * smoothstep01((4 - motion.measured) / 3))
+    if (Number.isFinite(clearance) && clearance > 0) {
+      const target = Math.min(SETTLE_DROP, clearance) * smoothstep01((4 - motion.measured) / 3)
+      inst.settleDrop = Math.max(inst.settleDrop, Math.min(target, maxDrop))
+    }
   }
   // Solve the legs relative to the lowered hips before translating them.
   // A sole that lands during release can bend its knee as the hips rise.
   let lifted = false
   for (let k = 0; k < 2; k++) {
-    const pen = footPenetration[k] + drop
+    const pen = footPenetration[k] + inst.settleDrop
     if (pen > 1e-3) {
       const ankle = legs[k][2]
       quatFromMat(wm, ankle * 16, FOOT_Q, 0)
@@ -3607,11 +3609,7 @@ function enforceFootFloor(inst: CharacterAnimInstance, p: Person, release: numbe
       lifted = true
     }
   }
-  if (drop > 0) {
-    inst.settleDrop = drop
-    translateNodeModel(inst.asset, wm, inst.localT, rig.hips, 0, -drop, 0)
-  }
-  if (lifted || drop > 0) forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
+  return lifted
 }
 
 /** Clearance above `cabin.floorY` (world cells) so seated shoes rest on the footwell carpet and stay clear of the underbody tray. */
@@ -4281,13 +4279,18 @@ export function stepCharacterAnim(
     if (!p.footMotion && !snapImmediate && !teleported && lodTier === 0 && inst.activeState === 'locomotion') letGo(inst, p, dt)
     else inst.heldToe = -1
   }
-  // Let the hips rise over several frames even if the next stride is requested at once.
-  const release = teleported || snapImmediate ? 0 : Math.max(0, inst.settleDrop - SETTLE_RISE * dt)
-  inst.settleDrop = 0
+  if (!matched || teleported || snapImmediate) inst.settleDrop = 0
   if (!override?.clip && !ragOn) {
+    // A kerb, a missed sample or one frame off the road can interrupt support.
+    // Ease out the last correction even then. Only a shared road can add to it.
+    const maxDrop = inst.settleDrop + SETTLE_SINK * dt
+    inst.settleDrop = Math.max(0, inst.settleDrop - SETTLE_RISE * dt)
+    let lifted = false
     if ((inst.inertializer.active || freeStep || matched) && lodTier < 2 && inst.hasLastFootSamples && !p.inCar && !p.aloft && !p.carEntry && !p.struck && (p.down ?? 0) <= 0.05) {
-      enforceFootFloor(inst, p, release)
+      lifted = fitFootFloor(inst, p, maxDrop)
     }
+    if (inst.settleDrop > 0) translateNodeModel(asset, wm, inst.localT, limbRigFor(asset).hips, 0, -inst.settleDrop, 0)
+    if (lifted || inst.settleDrop > 0) forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
     // Take weight on the first boot as it reaches the street. Do this
     // before solving the shared grip so the wrist stays with the player.
     if (p.carEntry?.phase === 'enter' && p.carEntry.steps) {
