@@ -13,8 +13,10 @@
   h2 { font-size: 13px; margin: 14px 0 4px }
   header { display: flex; gap: 10px; align-items: baseline; white-space: nowrap; margin-bottom: 3px }
   header span, #range { color: #a9bacb }
-  .state { margin-left: auto; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums }
-  .state.held { color: #ffd24d }
+  .rig, .state { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+  .sample, .state { font-variant-numeric: tabular-nums }
+  .sample { flex: none; white-space: nowrap; margin-left: auto }
+  .sample.held { color: #ffd24d }
   .state.flagged { color: #ff8a70 }
   .stage { position: relative }
   .stage canvas { display: block; width: 100%; aspect-ratio: 720 / 300; border-radius: 4px }
@@ -59,7 +61,11 @@
   <ul id="findings"></ul>
   <h2>Your marks</h2>
   <ul id="marks"></ul>
-  <details><summary>Record the runs again</summary><div id="record"></div></details>
+  <details>
+    <summary>Record fresh runs</summary>
+    <p>New recordings may differ. They use the current checkout and omit injected changes. Use the saved IDs in the motion_play command above to reopen the exact poses.</p>
+    <div id="record"></div>
+  </details>
 </aside>
 <script type="application/json" id="data">/*DATA*/</script>
 <script type="module">/*SCRIPT*/</script>

@@ -18,6 +18,12 @@ export function shownAt({ shots, length }: Side, from: number, tick: number, pla
   return null
 }
 
+/** Keep sampling status outside the take details that can be clipped on short screens. */
+export function sampleLabel(shown: Shown | null, fps: number) {
+  if (!shown) return 'No sample'
+  return shown.held ? 'Held from ' + (shown.tick / fps).toFixed(3) + ' s' : 'Frame ' + shown.shot.frame
+}
+
 /** The tick that a clock is at after `ms` of playing. */
 export const tickAfter = (start: number, ms: number, speed: number, fps: number) => start + Math.floor(ms * speed * fps / 1000 + 1e-6)
 
@@ -66,16 +72,16 @@ function open(data: Playback) {
 
   const rows = sides.map((side, row) => {
     const box = make('section', '', 'side'), head = make('header'), stage = make('div', '', 'stage'), canvas = document.createElement('canvas')
-    const state = make('span', '', 'state'), missing = make('p', '', 'missing')
-    head.append(make('b', (row ? 'B ' : 'A ') + side.name), make('span', side.rig + ' · ' + side.fps + ' Hz · ' + side.commit), state)
+    const sample = make('span', '', 'sample'), state = make('span', '', 'state'), missing = make('p', '', 'missing')
+    head.append(make('b', (row ? 'B ' : 'A ') + side.name), make('span', side.rig + ' · ' + side.fps + ' Hz · ' + side.commit, 'rig'), sample, state)
     stage.append(canvas, missing)
     box.append(head, stage)
     $('sides').append(box)
-    return { canvas, state, missing }
+    return { canvas, sample, state, missing }
   })
 
   function drawSide(row: number) {
-    const { canvas, state, missing } = rows[row], side = sides[row]
+    const { canvas, sample, state, missing } = rows[row], side = sides[row]
     const W = tile.w * views.length, zoom = Math.max(1, canvas.clientWidth * devicePixelRatio / W)
     if (canvas.width !== Math.round(W * zoom)) { canvas.width = Math.round(W * zoom); canvas.height = Math.round(tile.h * zoom) }
     const g = canvas.getContext('2d')!
@@ -109,10 +115,10 @@ function open(data: Playback) {
         : 'No sample at ' + seconds(tick) + '. This run has ' + side.fps + ' a second.'
     }
     const flagged = shown && side.findings.filter(f => f.tick === shown.tick).map(f => f.symptom).join(', ')
-    state.textContent = !shown ? 'no sample' : 'frame ' + shown.shot.frame + (shown.held ? ', held from ' + seconds(shown.tick) : '')
-      + ' · ' + shown.shot.take + ' at ' + shown.shot.clipTime.toFixed(2) + ' s · L ' + shown.shot.cm[0].toFixed(1) + ' R ' + shown.shot.cm[1].toFixed(1) + ' cm'
+    sample.textContent = sampleLabel(shown, fps)
+    sample.classList.toggle('held', !shown || shown.held)
+    state.textContent = !shown ? '' : shown.shot.take + ' at ' + shown.shot.clipTime.toFixed(2) + ' s · L ' + shown.shot.cm[0].toFixed(1) + ' R ' + shown.shot.cm[1].toFixed(1) + ' cm'
       + (flagged ? ' · ' + flagged : '')
-    state.classList.toggle('held', !shown)
     state.classList.toggle('flagged', !!flagged)
   }
 

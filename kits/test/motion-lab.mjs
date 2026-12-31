@@ -7,7 +7,7 @@ import { createMcpHandler } from '../../engine/studio/mcp.ts'
 import { roster } from './motion/cast.mjs'
 import { compare } from './motion/compare.mjs'
 import { diagnose } from './motion/doctor.mjs'
-import { firstFinding, reopen, roadMarks, shownAt, tickAfter } from './motion/playback-page.ts'
+import { firstFinding, reopen, roadMarks, sampleLabel, shownAt, tickAfter } from './motion/playback-page.ts'
 import { hash, replay } from './motion/replay.mjs'
 import { save } from '../../scripts/motion-lab.ts'
 
@@ -154,6 +154,8 @@ async function play(a, b, options = {}) {
   assert.equal(statSync(result.html).mode & 0o777, 0o600)
   const page = readFileSync(result.html, 'utf8')
   assert.doesNotMatch(page.replace(/<script type="application\/json"[^]*?<\/script>/, ''), /\/\*(DATA|SCRIPT)\*\/|https?:|\bsrc=|<link/, 'one file, with nothing outside it')
+  assert.match(page, /New recordings may differ/, 're-recording is distinct from reopening the saved run')
+  assert.match(page, /injected changes/, 'recording a scenario cannot reproduce injected frames')
   return { ...result, data: JSON.parse(page.match(/id="data">([^]*?)<\/script>/)[1]) }
 }
 const near = (a, b) => Math.abs(a - b) < 1e-6
@@ -168,9 +170,12 @@ for (let tick = 96; tick < 108; tick++) {
   const still = shownAt(slow, 96, tick, false), moving = shownAt(slow, 96, tick, true)
   if (tick % 2) {
     assert.equal(still, null, 'a missing sample is never filled in')
+    assert.equal(sampleLabel(still, 60), 'No sample')
+    assert.equal(sampleLabel(moving, 60), 'Held from ' + ((tick - 1) / 60).toFixed(3) + ' s')
     assert.ok(moving.held && moving.tick === tick - 1, 'playing holds the last picture and marks it')
   } else assert.ok(!still.held && still.shot.frame === tick / 2)
   assert.equal(shownAt(quick, 96, tick, false).shot.frame, tick)
+  assert.equal(sampleLabel(shownAt(quick, 96, tick, false), 60), 'Frame ' + tick)
 }
 assert.equal(shownAt({ ...slow, length: 100 }, 96, 101, true), null, 'a run that has ended is not held')
 assert.equal(pixelsOf(quick.shots[0].jpeg).length, 3 * 720 * 300)
