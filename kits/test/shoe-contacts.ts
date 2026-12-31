@@ -329,43 +329,66 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
   // Unlike street(), this course puts the motor on the steps themselves.
   // Read the actual treads from the core and keep the raw suspension flag.
   march.day = march.direct = 1
-  for (const [grade, expectedAloft, minShaded, seed, riser = 1] of [
-    [-0.15, 22, 20, 13], [-0.25, 77, 45, 14], [0, 39, 0, 15],
-    // On 12-cell treads the displayed root can still be over the upper
-    // tread when the motor loses contact at a two-cell drop.
-    [-1 / 6, 47, 35, 17, 2],
+  for (const { grade, expectedAloft, minShaded = 0, seed, riser = 1, rate = fps, jump = false, ledge = false } of [
+    { grade: -0.15, expectedAloft: 22, minShaded: 20, seed: 13 },
+    { grade: -0.25, expectedAloft: 77, minShaded: 45, seed: 14 },
+    { grade: -1 / 6, riser: 2, expectedAloft: 47, minShaded: 35, seed: 17 },
+    // On shorter treads one airborne sample has neither level in reach.
+    { grade: -0.2, riser: 2, expectedAloft: 62, seed: 18 },
+    { grade: 0, jump: true, rate: 30, expectedAloft: 19, seed: 19 },
+    { grade: 0, jump: true, rate: 60, expectedAloft: 39, seed: 15 },
+    { grade: 0, jump: true, rate: 120, expectedAloft: 78, seed: 20 },
+    { grade: -1 / 6, riser: 2, jump: true, expectedAloft: 90, seed: 21 },
+    { grade: 0, ledge: true, expectedAloft: 27, seed: 22 },
   ]) {
     const blocks: number[][] = []
     for (let d = -20; d < 300; d++) {
-      const h = riser * Math.min(grade ? -1 : 0, Math.floor(grade * d / riser))
+      const h = ledge && d >= 60 ? -12 : riser * Math.min(grade ? -1 : 0, Math.floor(grade * d / riser))
       blocks.push([-20, h - 6, d - 1, 20, h, d])
     }
-    const { step, core, put } = course({ fps, own: true, floor: -21, takes: false })
+    const { step, core, put } = course({ fps: rate, own: true, floor: -21, takes: false })
     put(blocks)
     const ground = (x: number, z: number) => core.world_under(Math.floor(x), 540, Math.floor(z), 150)
-    for (let i = 0; i < 2 * fps; i++) step()
+    for (let i = 0; i < 2 * rate; i++) step()
     let frames = 0, aloft = 0, top = 0, shaded = 0, strips = 0, high = 0
-    // step() already advanced one tick on the first draw. Jump on the flat.
-    for (let i = 1; i < 3.5 * fps; i++) {
-      const p = step(!grade && i === fps ? ['ShiftLeft', 'Space'] : ['ShiftLeft'], [0, -0.9]).p as Person | null
+    let flight = 0, unsupported = 0, matched = 0, previousY = NaN, rising = 0, falling = 0
+    for (let i = 1; i < 3.5 * rate; i++) {
+      const p = step(jump && i === rate ? ['ShiftLeft', 'Space'] : ['ShiftLeft'], [0, -0.9]).p as Person | null
       assert.ok(p)
       // Each run gets its own animation instance, independent of the braking test.
-      const frame = draw({ ...p, seed, footGround: ground, weaponAnim: last.weaponAnim }, i / fps)
-      if (i < fps / 2) continue
+      const frame = draw({ ...p, seed, footGround: ground, weaponAnim: last.weaponAnim }, i / rate)
+      const dy = p.at[1] - previousY
+      previousY = p.at[1]
+      if (i < rate / 2) continue
       frames++
       top = Math.max(top, p.pace ?? 0)
       if (!p.aloft) continue
       aloft++
       const { m, anchor, patches } = frame
       const x = anchor[0] + m[12], y = anchor[1] + m[13], z = anchor[2] + m[14]
-      if (!grade) {
+      const tails = patches.filter(q => q.reach > 0)
+      const rounds = patches.filter(q => q.ambient > 0)
+      strips += tails.length
+      if (rounds.length) shaded++
+      // The second after Space includes takeoff, descent and the last
+      // aloft draw on landing. On stairs, other strides also lose contact.
+      if (ledge || (jump && i > rate && i <= 2 * rate)) {
+        flight++
+        if (dy > 0) rising++
+        if (dy < 0) falling++
         if (y - ground(x, z) > 6) high++
-        assert.equal(patches.length, 0, 'running jump clears both rounds and strip')
+        if (jump) assert.equal(patches.length, 0, 'running jump clears both rounds and strip')
+        if (tails.length) failures.push('sun strip on ledge fall at frame ' + i)
+        continue
+      }
+      assert.ok(grade && p.running)
+      const [ax, ay, az] = p.at
+      if (ay - ground(ax, az) > 2 && ay - ground(ax, az + 6) > 2) {
+        unsupported++
+        assert.equal(patches.length, 0, 'both treads out of reach')
         continue
       }
       const feet = measure(frame, ground)
-      const rounds = patches.filter(q => q.ambient > 0)
-      if (rounds.length) shaded++
       assert.ok(rounds.length <= 2 && rounds.length <= feet.filter(f => f.gap < 2).length)
       assert.ok(rounds.filter(q => q.ambient === 1).length <= feet.filter(f => f.covered).length)
       for (const q of rounds) {
@@ -374,22 +397,21 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
           assert.equal(ground(q.x, edge), ground(q.x, q.z), 'round stays on one tread')
         }
       }
-      const tails = patches.filter(q => q.reach > 0)
-      strips += tails.length
-      assert.equal(tails.length, Number(Math.abs(y - ground(x, z)) <= 1), 'project only near the root')
-      for (const q of tails) {
-        assert.equal(q.radius, Math.fround(1.4), 'narrow airborne strip')
-        assert.equal(q.ambient, 0)
-        assert.ok(Math.hypot(q.x - x, q.z - z) < 0.001 && Math.abs(q.y - ground(x, z) - 0.08) < 0.001,
-          'strip sits above the tread under the displayed root')
-      }
+      // Independent ordinary projection for this sun (unit horizontal
+      // direction, reach capped at 100). Only the ambient sign changes.
+      const expected = Float32Array.of(ax - anchor[0], ay - anchor[1], az - anchor[2], -2.6, -0.6, -0.8, 100, 0)
+      const actual = uploads.get('people-shadows')?.subarray(0, 8)
+      if (tails.length === 1 && actual && expected.every((v, k) => Object.is(v, actual[k]))) matched++
     }
-    console.log('motor', { grade, frames, aloft, shaded, strips, high })
-    assert.equal(frames, 180)
+    console.log('motor', { grade, rate, frames, aloft, shaded, strips, matched, unsupported, flight, rising, falling, high })
+    assert.equal(frames, 3 * rate)
     assert.equal(aloft, expectedAloft)
-    if (riser === 2) assert.ok(strips > 0 && strips < aloft, 'exercise both airborne strip outcomes')
+    assert.equal(unsupported, grade === -0.2 ? 1 : 0)
+    assert.equal(flight, jump && grade ? 59 : grade ? 0 : aloft)
     assert.equal(Math.round(top), 70)
-    if (!grade) assert.ok(high > 0, 'jump above 60 cm')
+    if (jump) assert.ok(rising && falling && high, 'jump above 60 cm with takeoff and descent')
+    const steps = aloft - flight - unsupported
+    if (matched !== steps) failures.push(grade + ' actor strips ' + matched + '/' + steps)
     if (shaded < minShaded) failures.push('lost shoe shade on stairs ' + grade)
   }
 

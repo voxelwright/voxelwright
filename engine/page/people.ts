@@ -264,7 +264,6 @@ export interface PersonCarEntryAnim {
 // A runner can lose motor contact for a few ticks descending steps. Check
 // for ground within 20 cm under the body or a trailing foot (60 cm back,
 // up to two steps higher). An echoed reference is no evidence of ground.
-// Only the displayed shoes and root decide where a decal actually fits.
 function nearRunningGround(p: Person): boolean {
   if (!p.running || !p.footGround) return false
   const [x, y, z] = p.at
@@ -279,7 +278,7 @@ function nearRunningGround(p: Person): boolean {
 export interface ShoeContact { x: number; y: number; z: number; radius: number; ambient: number }
 export interface ShoeContacts {
   known: boolean; left: ShoeContact; right: ShoeContact
-  /** Ground under the displayed root. A finite y permits a strip. */
+  /** Ground under the displayed root. A finite y permits a grounded strip. */
   sun: boolean; grounded: boolean; x: number; y: number; z: number; offMap: boolean
 }
 
@@ -2363,6 +2362,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     left: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 }, right: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 },
   }
   const bodyShade: ShoeContact = { x: 0, y: 0, z: 0, radius: 2.6, ambient: 0.5 }
+  // Last grounded draw or confirmed descending step of the local player.
+  const runner = { seed: NaN, tick: -1, x: 0, y: 0, z: 0, aloft: false }
   const boxPersonData = new Uint32Array(MOST)
   const personPrevData = new Float32Array(MAX_PEOPLE_TEMPORAL * 8)
   const boxPrevData = new Float32Array(MOST * BOX_PREV_FLOATS)
@@ -2609,6 +2610,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         const decal = lies < 1024 && off < 1500 && (!skipGroundDecal || ((p.ghost ?? 0) > 0.5 && !p.aloft && !p.inCar))
         const shoes = p.own && chars && decal && !p.frame && !p.ragdollPose && !p.down && !p.inCar && !p.carEntry &&
           !p.climbing && !p.vaulting && !p.gettingUp && !p.canopy && p.jet === undefined ? contacts : null
+        const nearStep = shoes && p.aloft && nearRunningGround(p)
         if (shoes) {
           shoes.known = Boolean(p.aloft)
           shoes.grounded = p.aloft === false
@@ -2616,7 +2618,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           shoes.offMap = false
           shoes.y = NaN
           shoes.left.radius = shoes.right.radius = 0
-          if (!p.aloft || nearRunningGround(p)) p.shoeContacts = shoes
+          if (!p.aloft || nearStep) p.shoeContacts = shoes
         }
         const placed = chars ? chars.claim(p, off) : 'figure'
         if (shoes) p.shoeContacts = undefined
@@ -2722,20 +2724,26 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         }
         const local = claimedBySkinned && shoes?.known ? shoes : null
         const upperFloor = local?.offMap && local.grounded
-        const strip = local?.sun && (upperFloor || Number.isFinite(local.y))
+        // A jump on stairs can pass the same ground probes at both ends.
+        // Follow a descent from support, breaking the chain on ascent, lost
+        // ground or a fall steeper than the shoe sampler's maximum grade.
+        let runningStep = false
+        if (local && nearStep && !local.offMap && runner.seed === p.seed && runner.tick === personSeenTick - 1) {
+          const drop = runner.y - at[1]
+          runningStep = (drop > 0 || (drop === 0 && runner.aloft)) &&
+            drop <= 0.45 * Math.hypot(at[0] - runner.x, at[2] - runner.z)
+        }
+        if (local?.grounded || runningStep) {
+          runner.seed = p.seed; runner.tick = personSeenTick; runner.aloft = runningStep
+          runner.x = at[0]; runner.y = at[1]; runner.z = at[2]
+        }
+        const strip = local?.sun && (p.aloft ? runningStep : upperFloor || Number.isFinite(local.y))
         if (decal && (!local || strip)) {
           const o = lies++ * 8, lying = p.down ?? 0
-          if (local && !local.grounded) {
-            // Between steps only the nearby sampled ground can carry a strip.
-            shade[o] = local.x - anchor[0]; shade[o+1] = local.y - anchor[1] - 0.04; shade[o+2] = local.z - anchor[2]
-            shade[o+3] = -1.4
-          } else {
-            // Grounded players keep the ordinary body projection, including
-            // its depth bias. Only the ambient round moves to the shoes.
-            shade[o] = at[0] - anchor[0]; shade[o+1] = at[1] - anchor[1]; shade[o+2] = at[2] - anchor[2]
-            const width = (p.umbrella ? 5 : 2.6) + lying * 2
-            shade[o+3] = local ? -width : width
-          }
+          // The sun strip follows the actor. Only ambient rounds move to the shoes.
+          shade[o] = at[0] - anchor[0]; shade[o+1] = at[1] - anchor[1]; shade[o+2] = at[2] - anchor[2]
+          const width = (p.umbrella ? 5 : 2.6) + lying * 2
+          shade[o+3] = local ? -width : width
           shade[o+4] = -sun[0] / flat; shade[o+5] = -sun[2] / flat
           shade[o+6] = reach * (1 - lying * 0.8); shade[o+7] = p.ghost ?? 0
         }
