@@ -23,6 +23,7 @@ const BODIES = ['core', 'types', 'ffi-abi', 'wasm-pillars-ffi', 'perf-tape', 'pe
   'person', 'person-camera', 'foot-late', 'run-round', 'traverse', 'swim', 'shoves', 'ghost', 'passive', 'car-bailout', 'folk-rise', 'roll-people', 'crowd-wiring', 'ragdoll-live', 'combat-bone-panic', 'bullet-carve-decals', 'wire-compat', 'shared', 'host-env', 'host-timing']
 // These gates also cover inputs with a narrower rule of their own, including WGSL embedded in page modules.
 const EXTRA_GATES = [
+  [/^kits\/(?:characters\/window-entry\.ts|test\/motion\/(?:course\.mjs|window-entry\.test\.ts))$/, ['window-entry']],
   [/^kits\/(?:characters\/charged-jump\.ts|test\/motion\/(?:course\.mjs|charged-jump(?:\.test)?\.ts))$/, ['charged-jump']],
   [/^engine\/(?:page\/.*\.(?:ts|mjs|js)|shader\/.*|perf\/shader-isa\.mjs)$|\.(?:wgsl|vxshader)$/, ['perf-shader-lint', 'perf-shader-audit']],
   [/^engine\/perf\/(?:sim-gate|sim-lab|causes)\.ts$/, ['perf-sim-gate']],
