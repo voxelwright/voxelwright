@@ -337,6 +337,10 @@ export interface CharacterAnimInstance {
   hipOff: number
   /** Extra hip drop (model cells) while the last planted shoe settles on a slope. */
   settleDrop: number
+  /** How far each shoe has been let down out of a blend onto its recorded landing (0..1), left and right. */
+  readonly landing: Float64Array
+  /** How high each sole was last drawn over its road (model cells), or Infinity. */
+  readonly soleUp: Float64Array
   lastGroundY: number
   hasFootGround: boolean
   /** Smoothly damped model-space slope gradient (X/Z) so chest lean and ankle tilt settle cleanly on stop. */
@@ -393,6 +397,8 @@ interface HeldShoe {
   step: number; fromX: number; fromZ: number
   /** The step is a catch on the run (`CATCHES`): the leg could give no more. */
   quick: boolean
+  /** The leg can no longer reach where it stands, so it is dragged. */
+  short: boolean
 }
 
 /**
@@ -534,6 +540,8 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     footOffR: 0,
     hipOff: 0,
     settleDrop: 0,
+    landing: new Float64Array(2),
+    soleUp: new Float64Array(2).fill(Infinity),
     lastGroundY: 0,
     hasFootGround: false,
     slopeGX: 0,
@@ -550,7 +558,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     treads: 0, shoeUp: [0, 0],
     offX: 0,
     offZ: 0,
-    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false }],
+    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, short: false }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, short: false }],
     beforeShoes: new Float32Array(24),
     toesAt: new Float64Array(6),
     toesGo: new Float64Array(6),
@@ -1580,8 +1588,8 @@ export function snapshotPose(
   inst.snapElapsed = 0
   inst.snapDuration = duration
   inst.snapMask = mask
-  // A whole-body blend already starts from the lowered hips in outT.
-  if (mask === null) inst.settleDrop = 0
+  // A whole-body blend already starts from the lowered hips in outT, and from a shoe let down in outR.
+  if (mask === null) { inst.settleDrop = 0; inst.landing.fill(0) }
   requestPoseInertialize(inst.inertializer, inst.outT, inst.outR, inst.outS, duration, mask, blendModel)
 }
 
@@ -2241,6 +2249,7 @@ function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
     const leg = k ? rig.legR : rig.legL, toe = k ? rig.toeR : rig.toeL, shoe = inst.shoes[k]
     if (!leg || toe < 0) continue
     drawnAtNode(inst, toe, anchor, TOE_AT)
+    shoe.short = false
     let lift = 0
     const carries = !!(contacts & SHOE_CONTACT[k])
     if (carries) {
@@ -2270,6 +2279,7 @@ function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
     if (Math.hypot(shoe.byX, shoe.byZ) < 0.02 && !lift) continue
     const f = leg[2] * 16 + 12, h = leg[0] * 16 + 12, x = (c * shoe.byX + s * shoe.byZ) / scale, z = (c * shoe.byZ - s * shoe.byX) / scale
     const toX = wm[f] - wm[h] + x, toZ = wm[f+2] - wm[h+2] + z, reach = reachOf(wm, leg, toX, toZ)
+    shoe.short = reach < 1
     quatFromMat(wm, leg[2] * 16, FOOT_Q, 0)
     fitLeg(inst, leg, wm[h] + toX * reach, wm[f+1] + lift, wm[h+2] + toZ * reach, 1, FOOT_Q)
     moved = true
@@ -3518,11 +3528,40 @@ function updateRightHandAttachment(
 
 // Signed distances into the road, measured before either leg is fitted.
 const footPenetration = new Float64Array(2)
+const footLanding = new Float64Array(2)
 const SETTLE_DROP = 0.5, SETTLE_RISE = 4, SETTLE_SINK = 8.5 // model cells, then model cells/s
+
+/** How long before a recorded contact the shoe starts down, how long it takes, and how soon it is let go again (seconds). */
+const LAND_LEAD = 0.05, LAND_SECONDS = 0.083, LAND_LEAVES = 0.035
+/** How straight the leg may be to get there (of its length: 16 degrees left in the knee), and the fastest a sole comes down
+ * (model cells a second: of 1,162 landings in the player's recordings one in a hundred is faster). */
+const LAND_REACH = 0.99, LAND_FALL = 26
+
+/** A blend out of the last take still holds up a shoe that the recording has on the road. Let it down as it lands,
+ * over the frames either side of the recorded contact, and let the blend have it back as it leaves or the leg runs out. */
+function stepLanding(inst: CharacterAnimInstance, p: Person, dt: number): void {
+  if (!inst.matched || !inst.matcher || !inst.inertializer.active) { inst.landing.fill(0); return }
+  const { now, index: { set } } = inst.matcher, take = set.takes[now.take]
+  const at = Math.round((now.time + LAND_LEAD * now.rate * (p.footMotion?.timeScale ?? 1)) * set.fps)
+  const soon = now.contacts | set.contacts[take.first + (take.loop ? at % take.count : Math.min(take.count - 1, at))]
+  for (const k of [0, 1] as const) {
+    const by = soon & SHOE_CONTACT[k] && !inst.shoes[k].short ? dt / LAND_SECONDS : -dt / LAND_LEAVES
+    inst.landing[k] = Math.max(0, Math.min(1, inst.landing[k] + by))
+  }
+}
+
+/** How far down an ankle can go before the knee is nearly straight (model cells). */
+function reachDown(wm: CharacterAnimInstance['worldMats'], leg: readonly number[]): number {
+  const h = leg[0] * 16 + 12, k = leg[1] * 16 + 12, f = leg[2] * 16 + 12
+  const upper = Math.hypot(wm[h]-wm[k], wm[h+1]-wm[k+1], wm[h+2]-wm[k+2])
+  const lower = Math.hypot(wm[k]-wm[f], wm[k+1]-wm[f+1], wm[k+2]-wm[f+2])
+  const longest = (upper + lower) * LAND_REACH, x = wm[f]-wm[h], z = wm[f+2]-wm[h+2]
+  return Math.max(0, wm[f+1] - wm[h+1] + Math.sqrt(Math.max(0, longest*longest - x*x - z*z)))
+}
 
 /** Clear the road with the final skinned sole, including borrowed shoes.
  * On a raised step, only correct downward pull from a transition. */
-function fitFootFloor(inst: CharacterAnimInstance, p: Person, maxDrop: number): boolean {
+function fitFootFloor(inst: CharacterAnimInstance, p: Person, maxDrop: number, dt: number): boolean {
   if (p.footGroundL === undefined && p.footGroundR === undefined && !p.footGround) return false
   const rig = limbRigFor(inst.asset)
   if (!rig.legL || !rig.legR) return false
@@ -3536,6 +3575,7 @@ function fitFootFloor(inst: CharacterAnimInstance, p: Person, maxDrop: number): 
   const along = walks && roadUnder(inst, p)
   let canSettle = along && inst.matched && rig.hips >= 0
   footPenetration.fill(0)
+  footLanding.fill(0)
   for (let k = 0; k < 2; k++) {
     const ankle = legs[k][2]
     const explicit = k === 0 ? p.footGroundL : p.footGroundR
@@ -3559,6 +3599,8 @@ function fitFootFloor(inst: CharacterAnimInstance, p: Person, maxDrop: number): 
     const turnedOver = inst.pivotAge < Infinity && !Number.isNaN(inst.turnShoes[k].x)
     const level = walks && (turnedOver || (along || Math.abs(road[0]) * scale < ROAD_RELIEF) && Math.abs(d - road[0] - climb) * scale < ROAD_OFF)
     if (!level) canSettle = false
+    const was = inst.soleUp[k]
+    inst.soleUp[k] = Infinity
     if (!level && (!inst.inertializer.active || !(d > 0.08))) continue
     const ankleBindY = k === 0 ? rig.ankleLY : rig.ankleRY
     const targetAnkleY = k === 0 ? inst.targetFootAnkleL : inst.targetFootAnkleR
@@ -3586,6 +3628,13 @@ function fitFootFloor(inst: CharacterAnimInstance, p: Person, maxDrop: number): 
       }
     }
     footPenetration[k] = pen
+    // Down no further than the recording has the ankle, the sole meets the road or the leg reaches.
+    // From high up it takes a frame or two more, so that it lands no faster than a recorded shoe.
+    if (level && pen < 0 && inst.landing[k] > 0) {
+      footLanding[k] = Math.max(0, Math.min(-pen, smoothstep01(inst.landing[k]) * Math.max(0, curAnkleY - targetAnkleY),
+        reachDown(wm, legs[k]), LAND_FALL * dt - pen - was))
+    }
+    inst.soleUp[k] = Math.max(0, -pen) - footLanding[k]
   }
   // Braking downhill can leave even the planted leg at full reach.
   // Lower the hips only as far as both soles allow on the same road.
@@ -3601,8 +3650,9 @@ function fitFootFloor(inst: CharacterAnimInstance, p: Person, maxDrop: number): 
   // A sole that lands during release can bend its knee as the hips rise.
   let lifted = false
   for (let k = 0; k < 2; k++) {
-    const pen = footPenetration[k] + inst.settleDrop
-    if (pen > 1e-3) {
+    const down = footLanding[k] - inst.settleDrop
+    const pen = down > 0 ? -down : footPenetration[k] + inst.settleDrop
+    if (down > 1e-3 || pen > 1e-3) {
       const ankle = legs[k][2]
       quatFromMat(wm, ankle * 16, FOOT_Q, 0)
       fitLeg(inst, legs[k], wm[ankle * 16 + 12], wm[ankle * 16 + 13] + pen, wm[ankle * 16 + 14], 1, FOOT_Q)
@@ -4279,16 +4329,17 @@ export function stepCharacterAnim(
     if (!p.footMotion && !snapImmediate && !teleported && lodTier === 0 && inst.activeState === 'locomotion') letGo(inst, p, dt)
     else inst.heldToe = -1
   }
-  if (!matched || teleported || snapImmediate) inst.settleDrop = 0
+  if (!matched || teleported || snapImmediate) { inst.settleDrop = 0; inst.landing.fill(0) }
   if (!override?.clip && !ragOn) {
     // A kerb, a missed sample or one frame off the road can interrupt support.
     // Ease out the last correction even then. Only a shared road can add to it.
     const maxDrop = inst.settleDrop + SETTLE_SINK * dt
     inst.settleDrop = Math.max(0, inst.settleDrop - SETTLE_RISE * dt)
     let lifted = false
+    stepLanding(inst, p, dt)
     if ((inst.inertializer.active || freeStep || matched) && lodTier < 2 && inst.hasLastFootSamples && !p.inCar && !p.aloft && !p.carEntry && !p.struck && (p.down ?? 0) <= 0.05) {
-      lifted = fitFootFloor(inst, p, maxDrop)
-    }
+      lifted = fitFootFloor(inst, p, maxDrop, dt)
+    } else inst.soleUp.fill(Infinity)
     if (inst.settleDrop > 0) translateNodeModel(asset, wm, inst.localT, limbRigFor(asset).hips, 0, -inst.settleDrop, 0)
     if (lifted || inst.settleDrop > 0) forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
     // Take weight on the first boot as it reaches the street. Do this
