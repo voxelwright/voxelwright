@@ -328,6 +328,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   const resultScratch: OverlayDrawResult = {
     drewPieces: false,
     lastCatenaryActive: false,
+    deferCockpit: false,
     froxelFogRan: false,
     fogCarried: false,
     deferredFroxelSkyWeight: null,
@@ -740,11 +741,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       }
       lastCatenaryActive = drawWires
       // A carried volume still composites every frame. Never use the refresh flag to select this route.
-      const wireFog = drawWires && frameInput.froxelFogActive && !frameInput.studioDarkBackdrop ? froxelFog : null
+      const activeFog = frameInput.froxelFogActive && !frameInput.studioDarkBackdrop ? froxelFog : null
+      const wireFog = drawWires ? activeFog : null
       const inlineWires = drawWires && !wireFog
-      // Only a prepared fogged wire needs a separate cockpit snapshot. Living mesh keys are
-      // physical thing IDs, independent of driver telemetry and of the street car's plate.
-      const cockpitKey = wireFog && ph?.alive.inside ? ph.alive.riding?.id : undefined
+      // The occupied glass must see the fogged street even as wire spans stream in and out.
+      // Living mesh keys are physical thing IDs.
+      const cockpitKey = activeFog && ph?.alive.inside ? ph.alive.riding?.id : undefined
       if (cockpitKey !== undefined) streetGlass.carKey = cockpitGlass.carKey = cockpitKey
       // Generated cars drawn as their HSK1 meshes on the street (#961, `?huskCar=` / `?huskCars=`): intact voxel looks were hidden in collectAll.
       // Prepare the opaque scene-color snapshot for vehicle glass refraction on tier >= med (1x1 fallback + 0 copy cost on min/low, #2181).
@@ -1113,22 +1115,24 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       // Froxel fog, contact grounding and the effects that only read depth follow the shared overlay pass.
       resultScratch.glassWroteReactive = glassWroteReactive
       resultScratch.lastCatenaryActive = lastCatenaryActive
+      resultScratch.deferCockpit = deferCockpit
       postFx.record(frameInput, resultScratch)
+      let pass: GPURenderPassEncoder | null = null
       if (wireFog && catenaryWires) {
-        let pass = beginLate(frameInput, 'post-froxel-wires', null)
+        pass = beginLate(frameInput, 'post-froxel-wires', null)
         catenaryWires.record(pass, wireFog)
-        if (deferCockpit && husk) {
-          // Reuse the early snapshot texture after its readers finish. Without refraction or
-          // a reactive attachment the cockpit can share the wire pass and its read-only depth.
-          if (sceneColorSnap.enabled || glassReactiveView) {
-            pass.end()
-            if (sceneColorSnap.enabled) sceneColorCopy.copyFrom(encoder, to.texture, to.size)
-            pass = beginLate(frameInput, 'cockpit-glass', glassReactiveView)
-          }
-          husk.recordGlass(pass, Boolean(glassReactiveView), cockpitGlass)
-        }
-        pass.end()
       }
+      if (deferCockpit && husk) {
+        // Share the wire pass unless a snapshot or a reactive attachment requires a break.
+        if (sceneColorSnap.enabled || glassReactiveView) {
+          pass?.end()
+          pass = null
+          if (sceneColorSnap.enabled) sceneColorCopy.copyFrom(encoder, to.texture, to.size)
+        }
+        pass ??= beginLate(frameInput, 'cockpit-glass', glassReactiveView)
+        husk.recordGlass(pass, Boolean(glassReactiveView), cockpitGlass)
+      }
+      pass?.end()
 
       // What the engine's plugins draw (plugins.ts `passes`): after the world and whoever is in it, before the wand's marker.
       if (!podiumActive) pluginDraws.draw(encoder, to, v, seconds)

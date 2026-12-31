@@ -155,7 +155,7 @@ console.log('wire fog and native TSR')
     record(pass, volume) { events.push(volume === fog ? 'fogged' : 'inline') },
   }
   const alive = { inside: false }
-  const off = new Set(['contact'])
+  const off = new Set(['contact', 'hiz'])
   let pieces = null
   const renderer = createOverlayRenderer({
     device, sceneFormat: 'rgba16float', canvas: { width: 640, height: 360 }, farModel: {},
@@ -184,7 +184,7 @@ console.log('wire fog and native TSR')
   const run = () => {
     events.length = 0
     frame.encoder = standIn()
-    frame.encoder.copyTextureToTexture = () => events.push('snapshot')
+    frame.encoder.copyTextureToTexture = () => events.push(frame.encoder.passes.some(p => !p.ended) ? 'copy-in-pass' : 'snapshot')
     return renderer.draw(frame)
   }
   check(run().deferredFroxelSkyWeight === null && events.join() === 'prepare,refresh,fog,fogged,plugins',
@@ -219,10 +219,10 @@ console.log('wire fog and native TSR')
   alive.riding = { id: 77 }
   slots.push(car(-42), car(77))
   pieces = {
-    hasGlass: true, list: () => [], prepare: () => true, stats: () => ({}), record() {},
+    hasGlass: true, list: () => [], prepare: () => true, stats: () => ({}), dispatchCull() {}, record() {},
     recordGlass(pass) { events.push(pass.rec.depth.loadOp === 'load' ? 'voxel' : 'wrong-depth') },
   }
-  frame.activeProbe = {} // Direct piece draws, no indirect cull.
+  frame.activeProbe = null // A probe would suppress native TSR's post-resolve fog path.
   setHuskStreet({
     hasGlass: true, record() {}, ghosts() {}, glassReactiveReady: () => true,
     prepare(input) {
@@ -257,7 +257,37 @@ console.log('wire fog and native TSR')
     frame.taaReset = false
     check(run().fogCarried && events.join() === 'prepare,snapshot,-42,voxel,fog,fogged,snapshot,77,plugins',
       'carried fog keeps both snapshots and the same vehicle split')
+    const checkUnwired = (what, expected, carried = false) => {
+      const result = run(), last = frame.encoder.passes.at(-1)
+      check(!result.lastCatenaryActive && result.deferredFroxelSkyWeight === null && result.fogCarried === carried
+        && events.join() === expected && last.label === 'cockpit-glass' && last.depth.readOnly
+        && last.colors.map(c => c.view).join() === 'colour,velocity,reactive' && last.colors.every(c => c.loadOp === 'load')
+        && frame.encoder.passes.every(p => p.ended && p.label !== 'post-froxel-wires'), what)
+    }
+    wires.count = 0
     frame.taaReset = true
+    const mixed = 'snapshot,-42,voxel,refresh,fog,snapshot,77,plugins'
+    checkUnwired('zero spans keep the cockpit after fresh fog at native resolution', mixed)
+    frame.taaReset = false
+    checkUnwired('zero spans keep the cockpit after carried fog', 'snapshot,-42,voxel,fog,snapshot,77,plugins', true)
+    frame.taaReset = true
+    wires.count = 1
+    frame.catenaryWanted = false
+    checkUnwired('disabling wires preserves the same native cockpit snapshots', mixed)
+    frame.jitter = [0.125, 0.25]
+    checkUnwired('jittered TSR also fogs the street before the cockpit', mixed)
+    frame.jitter = [0, 0]
+    slots.shift()
+    checkUnwired('cockpit alone needs only the late snapshot without wires', 'voxel,refresh,fog,snapshot,77,plugins')
+    alive.inside = false
+    check(run().deferredFroxelSkyWeight === 1 && events.join() === 'snapshot,77,voxel,refresh,plugins',
+      'wire-free chase view still defers fog after native TSR')
+    alive.inside = true
+    slots[0] = car(-42)
+    check(run().deferredFroxelSkyWeight === 1 && events.join() === 'snapshot,-42,voxel,refresh,plugins',
+      'missing occupied glass leaves native deferral intact without wires')
+    slots.push(car(77))
+    frame.catenaryWanted = true
     alive.inside = false
     check(run().glassWroteReactive && events.join() === 'prepare,snapshot,-42,77,voxel,refresh,fog,fogged,plugins',
       'chase view keeps the ridden car early')
@@ -286,10 +316,22 @@ console.log('wire fog and native TSR')
       'cockpit alone skips the early snapshot and lets fog initialize reactivity')
     slots.push(car(-42))
     off.add('glassRefraction')
+    check(run().glassWroteReactive && events.join() === 'prepare,-42,voxel,refresh,fog,fogged,77,plugins'
+      && frame.encoder.passes.at(-1).colors[2]?.loadOp === 'load',
+      'a reactive cockpit needs a separate pass even without a snapshot')
     frame.taaActive = frame.upscaleActive = frame.overlayTemporal.writeVelocity = false
     check(!run().glassWroteReactive && events.join() === 'prepare,plain(-42),voxel,refresh,fog,fogged,plain(77),plugins'
       && frame.encoder.passes.at(-1).label === 'post-froxel-wires' && renderer.overlayPasses.passes === 2,
       'without refraction or TAA, the cockpit shares the wire pass and neither group copies')
+    wires.count = 0
+    check(!run().glassWroteReactive && events.join() === 'plain(-42),voxel,refresh,fog,plain(77),plugins'
+      && frame.encoder.passes.at(-1).label === 'cockpit-glass' && renderer.overlayPasses.passes === 2,
+      'without wires, refraction or TAA, only the cockpit needs a late pass')
+    off.delete('glassRefraction')
+    check(!run().glassWroteReactive && events.join() === 'snapshot,plain(-42),voxel,refresh,fog,snapshot,plain(77),plugins'
+      && frame.encoder.passes.at(-1).colors.length === 1,
+      'without wires or TAA, the cockpit still refracts the fogged scene')
+    wires.count = 1
   } finally {
     setHuskStreet(null)
   }

@@ -281,8 +281,8 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         }
         // Defer froxel fog after TSR only when 1:1 irradiance demodulation is active (`usesNativeDemod`, #1129);
         // jittered TSR Native resolves through the standard prepared path with froxel fog composited pre-TAA.
-        // Depthless ribbons composite at their own distance before TSR. A deferred pass would fog them again at sky depth.
-        const deferFroxelAfterTaa = !result.lastCatenaryActive && upscaleActive && !!taaPass && !activeProbe && usesNativeDemod({
+        // Ribbons and occupied glass both need the fogged background before TSR, even if only one draws.
+        const deferFroxelAfterTaa = !result.lastCatenaryActive && !result.deferCockpit && upscaleActive && !!taaPass && !activeProbe && usesNativeDemod({
           depthHistory: taaPass.stats().depthHistory,
           hasSurfAux: Boolean(march.surfaceAuxView),
           hasVis: Boolean(march.vis0View && march.vis1View),
