@@ -26,6 +26,8 @@ export function lampsLit(day: number, rain: number, fog: number, cloud: number):
 const RAIN_NIGHT_HAZE = 3.6
 export function lightsNow(st: MarchState) { return lampsLit(st.day, st.rain, st.lightFog, st.cloud) }
 
+export function dullness(st: MarchState) { return Math.max(st.rain, st.cloud, 0.2 * st.lightFog) }
+
 /** Only weather fog dims the sun and lights the street. Views without a local eye keep full strength. */
 export function updateFogLight(st: MarchState, eyeX = st.lightEyeX) {
   st.lightEyeX = eyeX
@@ -45,7 +47,7 @@ export function colours(st: MarchState) {
   const sc = getSkyControls(), nightW = nightWeight(st.day), nightFill = 1 + (sc.nightFill - 1) * nightW
   const nightZenith = mix(BASE_SKY_CONTROLS.nightZenith, sc.nightZenith, nightW), nightHorizon = mix(BASE_SKY_CONTROLS.nightHorizon, sc.nightHorizon, nightW)
   const [sx, , sz] = st.sunMaps.s, flat = Math.hypot(sx, sz) || 1, white: Colour = [1, 1, 1], dark: Colour = nightHorizon, cloudy: Colour = [0.035, 0.045, 0.075]
-  const overcast = Math.max(st.rain, st.cloud, 0.2 * st.lightFog)
+  const overcast = dullness(st)
   const some = 0.42 + 0.58 * st.day, grey = times(mix([0.4, 0.43, 0.48], sc.nightOvercast, nightW), some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
   const fillGrey = 0.55 * (1 - sc.nightFillChroma * nightW), fillTint = mix(white, sc.nightFillTint, nightW)
   const fill = (c: Colour): Colour => { const k = st.world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), fillGrey) : c; return [k[0] * fillTint[0], k[1] * fillTint[1], k[2] * fillTint[2]] }

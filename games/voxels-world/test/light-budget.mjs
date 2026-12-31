@@ -353,11 +353,32 @@ await ok('#3053: the current view sets fog lighting before street simulation and
   const light = loop.indexOf('march.setFogEye(v.eye[0])')
   assert.ok(view >= 0 && view < light && light < loop.indexOf('streetLife?.frame(') && light < loop.indexOf('streetLife.meshFrame('))
 })
-await ok('#3053: a camera cut or front change refreshes the sun and lamps together at constant fog strength', async () => {
+async function weatherMarcher() {
   const { marcher } = await import('../../../engine/page/march.ts')
-  const { setSkyWeather } = await import('../../../engine/page/sky-frame.ts')
   const world = { options: { fine: 0 }, levels: [{ grid: [8, 8, 8] }], stride: 1024, poolBuffer: stub('pool'), topBuffer: stub('top') }
-  const march = await marcher(device, 'rg11b10ufloat', world, false, true, [320, 200], { deferNonCritical: true })
+  return marcher(device, 'rg11b10ufloat', world, false, true, [320, 200], { deferNonCritical: true })
+}
+await ok('#3053: mesh dullness follows local fog and keeps direct weather, rain and cloud', async () => {
+  const march = await weatherMarcher()
+  const eye = 516_000
+  march.front = eye - 59_830
+  march.fog = 1
+  assert.equal(march.dull, 0.2, 'direct fog without a local eye')
+  march.setFogEye(eye)
+  assert.equal(march.dull, 0, 'bank still 5983 m west')
+  march.front = eye
+  assert.equal(march.dull, 0.1, 'centre of the front')
+  march.front = eye + 9000
+  assert.equal(march.dull, 0.2, 'bank 900 m past the eye')
+  march.rain = 0.6
+  assert.equal(march.dull, 0.6)
+  march.cloud = 0.8
+  assert.equal(march.dull, 0.8)
+  assert.equal(march.fog, 1, 'volume keeps its strength')
+})
+await ok('#3053: a camera cut or front change refreshes the sun and lamps together at constant fog strength', async () => {
+  const { setSkyWeather } = await import('../../../engine/page/sky-frame.ts')
+  const march = await weatherMarcher()
   const read = () => [march.overlaySun[0], march.overlaySun[3], march.lights]
   const clear = [Math.fround(0.92), 1, 0], settled = [Math.fround(0.7728), Math.fround(0.88), 0.45]
   march.front = 516_000

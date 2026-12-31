@@ -491,6 +491,8 @@ export interface Marcher {
   rain: number
   /** How overcast the sky is, 0 to 1. */
   cloud: number
+  /** Fraction of daylight dulled by rain, cloud or weather fog at the eye, 0 to 1. */
+  readonly dull: number
   /** How far the sea's fog has come in (#450), 0 to 1. */
   fog: number
   /** Where the fog's front stands (finest cells east). */

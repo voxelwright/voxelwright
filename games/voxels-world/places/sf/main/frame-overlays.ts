@@ -377,7 +377,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       v,
       seconds,
       march.day,
-      Math.max(march.rain, march.cloud, 0.2 * march.fog),
+      march.dull,
       farModel.depth,
       taaActive ? march.velocityView : null,
       overlayTemporal,
@@ -820,8 +820,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           lettered = letters
         }
       }
-      const drawSigns = !podiumActive && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
-      const drawWalkInSigns = !podiumActive && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
+      const drawSigns = !podiumActive && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, march.dull, farModel.depth, overlayTemporal) ?? false)
+      const drawWalkInSigns = !podiumActive && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, march.dull, overlayTemporal) ?? false)
       let drawCrumbs = false
       if (debris && (seenFirst > 0 || eagerAll) && !off.has('crumbs')) {
         // (crumbs and sparks bounce off what the picture shows, #166)
@@ -954,7 +954,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawWheels && carWheels) carWheels.record(pass)
         if (drawPieces && falling) { falling.record(pass); drewPieces = true }
         if (inlineCarplay) {
-          getCarplayUnit()?.record(pass, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, Boolean(taaActive && overlayTemporal.writeVelocity), overlayTemporal)
+          getCarplayUnit()?.record(pass, to, v, seconds, march.day, march.dull, farModel.depth, Boolean(taaActive && overlayTemporal.writeVelocity), overlayTemporal)
         }
         if (drawSource && sourceDisplay) sourceDisplay.record(pass)
         if (drawHusk && husk) husk.record(pass)
