@@ -102,7 +102,7 @@ test('all.mjs --changed keeps a Perf Lab change to the Perf Lab checks (#2862)',
   assert.deepEqual(listed('engine/perf/ab-lib.mjs'), lab(
     'ab', 'audio-unit', 'autopsy', 'ceilings-unit', 'damage-unit', 'frame-unit', 'isa-unit', 'mcp', 'mem-unit', 'readiness-unit', 'sim-gate-unit', 'sim-lab-unit', 'tape',
     'timeline-unit', 'gpu-counters-unit', 'look-dev-unit', 'shader-audit-unit', 'mobile-telemetry-unit', 'shader-lint-unit', 'roofline-unit', 'shader-qa-unit',
-    'shader-hotswap-unit', 'sass-analyze-unit', 'frame-debug-unit'))
+    'shader-hotswap-unit', 'sass-analyze-unit', 'frame-debug-unit', 'liveness-unit'))
   assert.deepEqual(listed('engine/studio/perf.ts'), ['perf-mcp', 'types'])
   // A tool the others do not read runs its own check and the one of the command line (#2883).
   for (const tool of ['timeline', 'gpu-counters', 'mobile-telemetry', 'shader-audit', 'shader-lint', 'roofline', 'shader-qa']) {
@@ -112,6 +112,8 @@ test('all.mjs --changed keeps a Perf Lab change to the Perf Lab checks (#2862)',
   assert.deepEqual(listed('engine/perf/look-dev.ts'), lab('look-dev-unit', 'shader-qa-unit', 'ceilings-unit'))
   assert.deepEqual(listed('engine/perf/frame-debug.ts'), lab('frame-debug-unit', 'frame-unit'))
   assert.deepEqual(listed('engine/perf/sass-analyze.ts'), lab('sass-analyze-unit', 'isa-unit', 'shader-audit-unit', 'shader-lint-unit', 'mcp'))
+  assert.deepEqual(listed('engine/perf/spirv-liveness.ts'), lab('liveness-unit', 'ceilings-unit'))
+  assert.deepEqual(listed('engine/perf/spirv-liveness.test.ts'), lab('liveness-unit'))
   assert.deepEqual(listed('engine/perf/shader-qa.test.ts'), lab('shader-qa-unit'))
   // mobile-telemetry.ts imports it. The other scripts still select nothing.
   assert.deepEqual(listed('scripts/report-triage.ts'), lab('mobile-telemetry-unit'))

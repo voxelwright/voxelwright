@@ -736,8 +736,8 @@ test('still-camera boil regressions stay wired in shader-qa, GI, clouds, frame-s
     'volumetric clouds must wait 2 full 4x4 Bayer cycles (32 frames) before lowering steady-scene freshW')
 
   const frameSceneSrc = readFileSync(join(here, '../../games/voxels-world/places/sf/main/frame-scene.ts'), 'utf8')
-  assert.match(frameSceneSrc, /localAirSeconds \+= dt \* worldRate/,
-    'SF airSeconds must scale with worldRate so tempo.rate=0 freezes clouds, wind, water, and runoff')
+  assert.match(frameSceneSrc, /Math\.abs\(seconds - prevAirClockSeconds\) > 0\.5\) localAirSeconds = seconds[\s\S]{0,60}localAirSeconds \+= dt \* worldRate/,
+    'SF airSeconds must re-sync on deterministic clock jumps (pinLookDevClock) and scale with worldRate so tempo.rate=0 freezes air/water')
 
   const drawLightingSrc = readFileSync(join(here, '../page/march/draw-lighting.ts'), 'utf8')
   assert.match(drawLightingSrc, /st\.voxelizer\.emitterCount > 0[\s\S]{0,120}activeSkyline != null/,

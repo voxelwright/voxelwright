@@ -480,6 +480,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     camAltKm: 0.05, seconds: 0, fogLvl: 0, fogSky: 0, overcast: 0, dayFade: 0, goldenHaze: 0, bayDawn: false,
   }
   let localAirSeconds = -1
+  let prevAirClockSeconds = -1
   let shadowPiecesThisFrame = false
   let shadowHuskThisFrame = false
   let shadowHuskPass: HuskStreetPass | null = null
@@ -626,10 +627,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
 
       const seconds = (now - started) / 1000
       // What moves in the air and on the water goes by the shared world's clock where there is one, so it is in the same place for everyone in it.
-      // Locally, seed from wall-clock `seconds` on frame 0 and then advance by `dt * worldRate` so
-      // boot/look-dev cloud & wave phases match `seconds` while `engine.tempo.rate = 0` freezes them cleanly (#2883).
-      if (localAirSeconds < 0) localAirSeconds = seconds
+      // Locally, seed from wall-clock `seconds` on frame 0 (and re-sync on deterministic clock jumps such as `pinLookDevClock`),
+      // then advance by `dt * worldRate` so `engine.tempo.rate = 0` freezes clouds, wind, water, and runoff cleanly (#2883).
+      if (localAirSeconds < 0 || Math.abs(seconds - prevAirClockSeconds) > 0.5) localAirSeconds = seconds
       else localAirSeconds += dt * worldRate
+      prevAirClockSeconds = seconds
       const airSeconds = deps.getAirTime?.()?.(now) ?? localAirSeconds
       const aspect = to.size[0] / Math.max(1, to.size[1])
       out.seconds = seconds

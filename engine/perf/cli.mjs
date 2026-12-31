@@ -138,6 +138,12 @@ export const SUBCOMMANDS = Object.freeze([
     summary: 'Gate BRDF energy, exposure, temporal shimmer and seams, live or from saved captures',
     example: 'node engine/perf/cli.mjs shader-qa analyze --dir <captures> --strict',
   },
+  {
+    name: 'liveness',
+    script: 'spirv-liveness.ts',
+    summary: 'Locate peaks in live SPIR-V scalars and the WGSL definitions held across them (offline)',
+    example: 'node engine/perf/cli.mjs liveness --pass taa --pipeline taa-accumulate --top 8',
+  },
 ])
 
 const BY_NAME = new Map(SUBCOMMANDS.map((s) => [s.name, s]))
