@@ -168,6 +168,8 @@ export {
   raceLineIndex,
   raceLineNear,
   raceWreckRule,
+  RAIL_HALF_BASE,
+  railPose,
   railShiftFor,
   roadBefore,
   roadUnder,
@@ -180,6 +182,7 @@ export {
   trafficDriverCabin,
   trafficDriverSeed,
   trafficObstacleGap,
+  withoutSpurs,
 } from './geometry.ts'
 
 /**
