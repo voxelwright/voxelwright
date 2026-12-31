@@ -452,7 +452,7 @@ The first count requires the feet to reach two metres beyond the wall within fiv
 
 ### Check the last instant of a running punch
 
-Run `node --test kits/test/motion/powered-strike.test.ts` for the offline strike. Compare the same approach at 30, 60 and 120 Hz. A wall that enters reach 145 ms after release should take one hit. At 30 Hz the next frame ends at 166.7 ms, so the strike samples the runner’s position at the 160 ms deadline between the last two measured positions. A contact at 161 ms must miss. The ray uses the current facing, so a turn away or a cancellation can still prevent a hit.
+Run `node kits/test/motion/powered-strike.test.ts` for the offline strike. Compare the same approach at 30, 60 and 120 Hz. A wall that enters reach 145 ms after release should take one hit. At 30 Hz the next frame ends at 166.7 ms, so the strike samples the runner’s position at the 160 ms deadline between the last two measured positions. A contact at 161 ms must miss. The ray uses the current facing, so a turn away or a cancellation can still prevent a hit.
 
 Use `node kits/test/motion/powered-strike.ts chain 60` to see the runner cross two glass walls and stop against steel. This course tests contact and passage with the local solver. Live controls and punch animation remain separate work.
 
