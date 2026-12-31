@@ -14,9 +14,12 @@
 //   node games/voxels-world/test/quality-tier-matrix.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readSource } from '../../../engine/test/lib/page-source.ts'
+
+const ts = createRequire(new URL('../../../engine/package.json', import.meta.url))('typescript')
 
 Object.defineProperty(globalThis, 'navigator', {
   value: { maxTouchPoints: 0, userAgent: 'Chrome/130' },
@@ -745,7 +748,14 @@ check('4c. CHARACTER_LIGHTING and characters.ts implement smooth 3-level charPbr
 // spec still carries the knob; nothing reads it.
 const RETIRED_TRACK_C_KNOBS = new Set(['heroSurface'])
 check('5. every active Track C knob is wired in engine/page/main/ and contactShadows/sparseVis are decoupled from legacy gates', () => {
-  const mainFiles = [
+  // The names read off something (`spec.upperWindow`), as TypeScript parses them: not in a comment or a string, and whole
+  // (`.upperWindows` is the window renderer, not the knob).
+  const accessed = new Set()
+  const walk = (node) => {
+    if (ts.isPropertyAccessExpression(node)) accessed.add(node.name.text)
+    ts.forEachChild(node, walk)
+  }
+  for (const file of [
     'main.ts',
     'main/boot.ts',
     'main/pipelines.ts',
@@ -761,15 +771,14 @@ check('5. every active Track C knob is wired in engine/page/main/ and contactSha
     'main/frame-scratch.ts',
     'main/frame-gpu-times.ts',
     'main/tier2.ts',
-  ].map((f) => readPage(f)).join('\n').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '')
+  ]) walk(ts.createSourceFile(file, readPage(file), ts.ScriptTarget.Latest, false))
 
   assert.deepEqual([...RETIRED_TRACK_C_KNOBS], ['heroSurface'], 'heroSurface is the only retired Track C knob')
   for (const knob of RETIRED_TRACK_C_KNOBS) assert.ok(TRACK_C_KNOB_NAMES.includes(knob), `retired knob ${knob} is still in TRACK_C_KNOB_NAMES`)
   const activeKnobs = TRACK_C_KNOB_NAMES.filter((knob) => !RETIRED_TRACK_C_KNOBS.has(knob))
   assert.equal(activeKnobs.length, 11, '11 Track C knobs are active')
   for (const knob of activeKnobs) {
-    // The whole name: `.upperWindows` is the window renderer, not the `upperWindow` knob.
-    assert.match(mainFiles, new RegExp(`\\.${knob}\\b`), `Track C knob .${knob} is actively consumed in engine/page/main/`)
+    assert.ok(accessed.has(knob), `Track C knob .${knob} is actively consumed in engine/page/main/`)
   }
 
   const bootSrc = readPage('main/boot.ts')
