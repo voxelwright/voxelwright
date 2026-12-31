@@ -7,6 +7,7 @@ import { BODY } from '../../engine/page/person.ts'
 import { Section, createTraverse, isEnd, movesFor, readAhead } from '../../engine/page/traverse.ts'
 import { FLOOR, RULED, course, onCar, outline } from './motion/course.mjs'
 import { breachApproach } from './motion/breach.ts'
+import { checkBreachBystanders } from './motion/breach-bystanders.ts'
 import { compareDebris } from './motion/breach-debris.ts'
 
 const FAST = ['KeyW', 'ShiftLeft']
@@ -57,6 +58,9 @@ for (const material of ['glass', 'steel', 'brick']) for (const direction of [-1,
 const rounded = compareDebris('brick', 60, -1, 0.2, 'rounded')
 assert.equal(rounded.strike.inside, false, 'rounding the front face puts this shot outside')
 assert.ok(rounded.runs[2].clearedMs && rounded.runs[2].crossing.speedMps >= 6)
+
+// Both bystanders should flinch and keep their footing on either face (#2965).
+checkBreachBystanders()
 
 // The same runner and wall with only the strike moved to one side (#2961).
 // The two shots must both remove glass. Only the first opens the runner's path.
