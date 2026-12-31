@@ -52,7 +52,7 @@ jobs:
           emit deploy "$(match '^(services/deploy/|services/site/|engine/sf/((build|placed-things|landing|landmarks|tunnels|place-rules|far/codec)\.(mjs|ts)$|heroes\.json$|landmarks/|pilot/current\.json$)|engine/page/building-inputs\.ts$|engine/kit/|engine/sound/|engine/podium/|engine/runtime/utm\.ts$|engine/page/(hw-ui/|valet/|bay\.ts$|map-gpu\.ts$|nav-data\.ts$|paint\.ts$|pedal-icons\.ts$|save\.ts$|tachometer\.ts$)|engine/test/kit\.mjs$|guide/kit\.md$|\.github/workflows/check\.yml$)')"
           emit site "$(match '^(services/site/|engine/kit/|engine/blocks/(renderer|stage|pass)\.ts$|engine/probe/gpu\.ts$|engine/page/(pipeline-registry|stall-blame)\.ts$|kits/open-world/astronomy\.ts$|games/voxels-world/places/sf/almanac\.ts$|\.github/workflows/check\.yml$)')"
           emit docs_site "$(match '^(guide/|scripts/mint\.ts$|scripts/check\.ts$|scripts/checks\.ts$|\.github/workflows/check\.yml$)')"
-          emit core "$(match '^(engine/core/|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
+          emit core "$(match '^(engine/core/|engine/perf/(sim-gate|sim-lab|causes)\.ts$|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
           emit landmarks "$(match '^(engine/core/(Cargo|src/(landmarks|landmark_shapes|kinds|arch|bay/boundary|bay/query|tree|paged))|engine/sf/(landmark-baker/|landmarks|heroes\.json$|bake-landmarks|far/)|engine/page/(far-own|far-faces|palette|span-fog|weather|march/span(-light)?)\.ts$|engine/test/(landmark-pack|far-own|span-deck|span-light|span-fog)\.mjs$|\.github/workflows/check\.yml$)')"
           emit together "$(match '^(engine/(core/|rules/|serve/|serve\.ts$|world\.ts$|door\.ts$|(mends|put-back|spared)\.ts$|cell-boxes\.ts$|page/(link|told|wire|frames|door|passive|summon|living/parked|act|fired|presence|person|person-track|body-track|car-told|car-entry|car-seat-actor)\.ts$|test/lib/drive-lab\.ts$|test/(all|kit|passive|shared-valet|valet-hill|shoves|honest-place|car-seats|blows-swap|world-fold|world-file|server-mends|fold-mends|blast-reach|wire-compat)\.mjs$|test/wire-compat\.json$|package(-lock)?\.json$)|games/voxels-world/(places/sf/main/(friends-hit|knocked-out|car-entry-runtime)\.ts$|test/(player-hits|driver-hits|knocked-out|car-ways-in)\.mjs$)|\.github/workflows/check\.yml$)')"
           emit streets "$(match '^(kits/|games/voxels-world/|engine/(core/|page/|rules/|runtime/|sf/((placed-things|build|houses|landmarks|tunnels|place-rules|boards)\.(mjs|ts)|boards\.json)$|test/(all|kit|placed-things)\.mjs$|test/lib/drive-lab\.ts$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
@@ -152,7 +152,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .engine-core-passed
-          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', 'engine/core/engine-sound/**', 'engine/core/car-fair/**', 'engine/test/kit.mjs', '.github/workflows/check.yml', 'scripts/core-tests.ts') }}
+          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', 'engine/core/engine-sound/**', 'engine/core/car-fair/**', 'engine/test/kit.mjs', 'engine/perf/sim-gate.ts', 'engine/perf/sim-lab.ts', 'engine/perf/causes.ts', '.github/workflows/check.yml', 'scripts/core-tests.ts') }}
           lookup-only: true
       - id: key
         shell: bash
@@ -178,6 +178,10 @@ jobs:
       - if: steps.passed.outputs.cache-hit != 'true'
         run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
       - if: steps.passed.outputs.cache-hit != 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+      - if: steps.passed.outputs.cache-hit != 'true'
         working-directory: engine/core
         shell: bash
         run: |
@@ -195,6 +199,9 @@ jobs:
           cp "$BIN" ../../.engine-core-bin/village_core_test
           # Prune older test binaries so the cached target directory stays bounded.
           find target/debug/deps -maxdepth 1 -name 'village_core-*' ! -name "$(basename "$BIN")*" -delete || true
+      # The shards already run the Rust unit tests. Cache the native sim-lab profile with the core.
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: node engine/perf/sim-gate.ts --skip-rust
       - if: steps.passed.outputs.cache-hit != 'true'
         run: node --test scripts/core-tests.test.mjs
       - if: steps.passed.outputs.cache-hit != 'true'
@@ -396,6 +403,8 @@ jobs:
       # Enforce single pipeline-registry.ts, mandatory warmPhase, and deterministic WGSL (<1 s, #1610).
       - run: node ../scripts/pipeline-registry-lint.ts
       - run: node --test ../scripts/pipeline-registry-lint.test.mjs
+      # Static shader checks use the page's pipeline registrations without a GPU or shader compiler.
+      - run: node test/all.mjs --only perf-shader-lint,perf-shader-audit
       - run: node --test ../games/sandbox/canary.test.mjs ../games/voxels-world/second-place.test.mjs
       # The page's files stay under their line caps and import one way (<1 s): #2468 put two over, and nothing said so.
       - run: node --test ../games/voxels-world/test/main-structure.mjs

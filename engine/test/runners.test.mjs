@@ -106,7 +106,8 @@ test('all.mjs --changed keeps a Perf Lab change to the Perf Lab checks (#2862)',
   assert.deepEqual(listed('engine/studio/perf.ts'), ['perf-mcp', 'types'])
   // A tool the others do not read runs its own check and the one of the command line (#2883).
   for (const tool of ['timeline', 'gpu-counters', 'mobile-telemetry', 'shader-audit', 'shader-lint', 'roofline', 'shader-qa']) {
-    assert.deepEqual(listed(`engine/perf/${tool}.ts`), lab(tool + '-unit', 'ceilings-unit'), tool)
+    const gate = ['shader-lint', 'shader-audit'].includes(tool) ? [tool] : []
+    assert.deepEqual(listed(`engine/perf/${tool}.ts`), lab(tool + '-unit', 'ceilings-unit', ...gate), tool)
   }
   assert.deepEqual(listed('engine/perf/look-dev.ts'), lab('look-dev-unit', 'shader-qa-unit', 'ceilings-unit'))
   assert.deepEqual(listed('engine/perf/frame-debug.ts'), lab('frame-debug-unit', 'frame-unit'))
@@ -116,7 +117,26 @@ test('all.mjs --changed keeps a Perf Lab change to the Perf Lab checks (#2862)',
   assert.deepEqual(listed('scripts/report-triage.ts'), lab('mobile-telemetry-unit'))
   assert.deepEqual([...covering(['scripts/docs.ts']).names], [])
   for (const file of ['engine/page/shader-hotswap.ts', 'engine/page/shader-hotswap-classify.ts', 'engine/serve/shader-hotswap.ts']) {
-    assert.deepEqual(listed(file), [...lab('shader-hotswap-unit'), 'studio'].sort(), file)
+    const gates = file.startsWith('engine/page/') ? ['shader-audit', 'shader-lint'] : []
+    assert.deepEqual(listed(file), [...lab('shader-hotswap-unit', ...gates), 'studio'].sort(), file)
+  }
+})
+
+test('--changed adds the offline shader and simulation gates to the checks for their inputs (#2883)', () => {
+  const shaders = ['perf-shader-audit', 'perf-shader-lint']
+  const sim = ['perf-sim-gate']
+  for (const [files, expected] of [
+    [['engine/page/taa.ts', 'engine/shader/compile.ts', 'kits/weather/rain.vxshader', 'engine/perf/shader-isa.mjs', 'kits/weather/example.wgsl'], shaders],
+    [['engine/core/src/bodies/mod.rs', 'engine/core/src/bodies/sim_scenarios.rs', 'engine/core/src/bin/sim_lab.rs', 'engine/perf/sim-gate.ts'], sim],
+    [['README.md', 'engine/perf/ab-lib.mjs'], []],
+  ]) {
+    for (const file of files) {
+      const r = runNode('test/all.mjs', ['--changed', '--only', [...shaders, ...sim].join(','), '--no-draw', '--list'], { ENGINE_CHANGED_FILES: file })
+      assert.equal(r.status, 0, r.stdout + r.stderr)
+      const last = r.stdout.trim().split('\n').at(-1)
+      const listed = last === 'nothing' ? [] : last.split(', ')
+      assert.deepEqual(listed.sort(), expected, file)
+    }
   }
 })
 

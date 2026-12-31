@@ -80,11 +80,33 @@ test('the audit of every engine pass counts what the page makes, and is within i
   assert.ok(audit.modules.every((m) => m.usedEntryPoints >= 1 && m.usedEntryPoints <= m.entryPoints), 'every entry point is found in its module')
 })
 
-test('the registry gives each recorded pipeline its warm phase, and only the descriptors of the march go without', () => {
-  const audit = auditPermutations(all)
-  assert.deepEqual([...new Set(all.filter((s) => !s.warmPhase).map((s) => s.pass))], ['marchVis', 'marchShade'])
-  assert.ok(audit.warmPhases.boot > 0 && audit.warmPhases.first5m > 0 && audit.warmPhases.idle > 0)
-  assert.deepEqual(audit.unsweepable, [{ pass: 'far', label: 'far depth' }])
+test('every engine pipeline has a warm phase and the warm sweep can draw far depth', () => {
+  const report = auditShaders(all, { passes: ENGINE_PASSES })
+  assert.deepEqual(report.unsweepable, [])
+  assert.equal(report.warmPhases.unrecorded ?? 0, 0)
+  assert.deepEqual(report.notes, [])
+  assert.ok(report.warmPhases.first5m > 0 && report.warmPhases.idle > 0)
+  const farDepth = all.find((s) => s.label === 'far depth')
+  assert.ok(farDepth?.state)
+  assert.equal(farDepth.autoLayout, false)
+  const fixed: unknown = JSON.parse(farDepth.state)
+  assert.ok(Array.isArray(fixed))
+  const entries = [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } }]
+  assert.deepEqual(fixed[0], { __pl: { bindGroupLayouts: [{ __bgl: { entries } }] } })
+  assert.deepEqual(all.filter((s) => s.pass === 'marchVis').map((s) => s.warmPhase), Array(7).fill('boot'))
+  assert.deepEqual(all.filter((s) => s.pass === 'marchShade').map((s) => [s.label, s.warmPhase]), [
+    ['marchShade:day', 'boot'], ['marchShade:night', 'upgrade'], ['marchShade:live-sun', 'upgrade'],
+  ])
+})
+
+test('missing registrations and auto layouts outside Studio fail the structural audit', () => {
+  const report = auditShaders([
+    spec('unknown', { warmPhase: undefined }), spec('auto', { autoLayout: true, state: 'two' }),
+    spec('editor', { warmPhase: 'studio', autoLayout: true, state: 'three' }),
+  ], { passes: ['toy'] })
+  assert.equal(report.ok, false)
+  assert.deepEqual(kinds(report), ['unrecorded', 'unsweepable'])
+  assert.deepEqual(report.unsweepable, [{ pass: 'toy', label: 'auto' }])
 })
 
 test('one shader for two target formats is a state variant, not a redundant pipeline', () => {

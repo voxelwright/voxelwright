@@ -518,6 +518,13 @@ A call that runs longer than 11 minutes is stopped. Run long captures from the c
 
 ## Checks
 
+Run the three offline gates together with `npm --prefix engine run check -- --only perf-shader-lint,perf-shader-audit,perf-sim-gate`.
+
+- For page and shader edits, `--changed` selects both shader gates. CI runs them in `engine-types` without a shader compiler. Lint fails on errors and reports warnings. The strict audit also fails on missing warm phases and on automatic layouts outside Studio. It models a daytime desktop start, with night and moving sunlight warmed as upgrades.
+- For changes under `engine/core/src/bodies/`, `--changed` selects `perf-sim-gate`. CI runs it in `engine-core-build` with the cached Cargo target. Both use `--skip-rust` because the core suite covers the Rust unit tests. The native scenarios still run. A clean CI checkout skips `paged-turns` because it has no built Wasm.
+
+To check the tools themselves, run both commands below.
+
 ```sh
 npm --prefix engine run check -- --only perf-ab,perf-autopsy,perf-tape,perf-mcp,perf-frame-unit,perf-mem-unit,perf-isa-unit,perf-ceilings-unit,perf-damage-unit,perf-sim-lab-unit,perf-sim-gate-unit,perf-audio-unit,perf-readiness-unit
 npm --prefix engine run check -- --only perf-timeline-unit,perf-gpu-counters-unit,perf-look-dev-unit,perf-shader-audit-unit,perf-mobile-telemetry-unit,perf-shader-lint-unit,perf-roofline-unit,perf-shader-qa-unit,perf-shader-hotswap-unit,perf-sass-analyze-unit,perf-frame-debug-unit

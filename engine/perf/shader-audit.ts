@@ -371,7 +371,7 @@ export interface DuplicateGroup {
 }
 
 export interface Violation {
-  readonly kind: 'max-overrides' | 'max-psos-per-pass' | 'max-compile-ms' | 'compile-error' | 'redundant-pso' | 'unwarmed' | 'cold-draw'
+  readonly kind: 'max-overrides' | 'max-psos-per-pass' | 'max-compile-ms' | 'compile-error' | 'redundant-pso' | 'unwarmed' | 'unrecorded' | 'unsweepable' | 'cold-draw'
   /** Null for what a run reports of a pipeline that no audited pass makes. */
   readonly passes: string[] | null
   readonly message: string
@@ -466,10 +466,13 @@ export function auditPermutations(specs: readonly PipelineSpec[], options: Audit
     else if (c.ms > budgets.maxCompileMs) violations.push({ kind: 'max-compile-ms', passes: [c.pass], message: `${c.label} takes ${c.compiler} ${round(c.ms)} ms, over ${budgets.maxCompileMs}` })
   }
   for (const s of specs) {
+    if (!s.warmPhase) violations.push({ kind: 'unrecorded', passes: [s.pass], message: `${s.label} has no recorded warm phase. Check its registration and shader extraction.` })
     if (s.warmPhase === 'lazy') violations.push({ kind: 'unwarmed', passes: [s.pass], message: `${s.label} is registered as lazy, so it compiles when first asked for` })
   }
-  // Not a violation: a frame behind the loader may draw it. A readiness report says whether one did.
   const unsweepable = specs.filter((s) => s.autoLayout && s.warmPhase !== 'studio').map((s) => ({ pass: s.pass, label: s.label }))
+  for (const s of unsweepable) {
+    violations.push({ kind: 'unsweepable', passes: [s.pass], message: `${s.label} uses layout 'auto'. Give it an explicit layout so the warm sweep can draw it.` })
+  }
 
   // With some passes left out, what the others did cold is not this audit's to report.
   const everyPass = ENGINE_PASSES.every((name) => passes.includes(name))
@@ -551,9 +554,6 @@ export function auditShaders(specs: readonly PipelineSpec[], { passes, budgets, 
   const audit = auditPermutations(specs, { passes, budgets, compile, readiness })
   const live = [...(readiness?.compiles ?? []), ...(trace ?? [])].sort((a, b) => b.compileMs - a.compileMs || byText(a.label, b.label))
   const notes: string[] = []
-  const unrecorded = [...new Set(specs.filter((s) => !s.warmPhase).map((s) => s.pass))]
-  if (unrecorded.length) notes.push(`${unrecorded.join(' and ')}: built from the page's descriptors, not its registrations, so there is no warm phase to check.`)
-  if (audit.unsweepable.length) notes.push(`${audit.unsweepable.map((s) => s.label).join(', ')}: layout 'auto', which the warm sweep cannot draw. Cold in play unless a frame behind the loader draws it.`)
   if (readiness && readiness.verdict !== 'PASS' && readiness.verdict !== 'FAIL') notes.push(`The readiness run is ${readiness.verdict}: a pipeline it does not name may still be cold.`)
   if (trace && !trace.length) notes.push("The Chrome trace has no pipeline builds. Record it with Dawn's category (disabled-by-default-gpu.dawn).")
   if (compile.length) notes.push('Compile times are WGSL to SPIR-V with the start of the compiler process, without the driver.')
