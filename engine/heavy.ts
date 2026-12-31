@@ -26,10 +26,12 @@
 //   node engine/heavy.ts <kind> [...] [--] <args...>      # submit and wait to the end
 //   node engine/heavy.ts status [--last <n>] [--json]
 //   node engine/heavy.ts stats [--since <dur>] [--json]   # queue history and live jobs (default 1h, e.g. 30m, 2.5h, 7d, all)
+//   node engine/heavy.ts overlap <id> [--json]            # which jobs ran beside it, and for how long
 //   node engine/heavy.ts cancel <id>
 //   node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 //
 // `status`, and `wait` while it waits, say why each waiting job has not begun, by the rules it is held back by.
+// `wait` also says when a GPU job shared the card with others of the queue, as its timings may then be off.
 //
 // A job starts beside others only while the machine has the main memory for it: what `--ram` says, else the most it
 // took in its last three runs under the same label, else its kind's guess. Three browsers each with a city in them
@@ -616,7 +618,7 @@ function lookAround(cls: JobClass, live: Ticket[], cfg: Config, vram = cls === '
 
 function checkoutHead() {
   try {
-    const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: WORKTREE, encoding: 'utf8', timeout: 500 })
+    const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: WORKTREE, encoding: 'utf8', timeout: 500, killSignal: 'SIGKILL' })
     return git.status === 0 ? git.stdout.trim() : null
   } catch { return null }
 }
@@ -914,6 +916,12 @@ async function waitFor(id: string, maxMs = Infinity) {
       let tail = ''
       try { tail = tailOf(log).split('\n').slice(-40).join('\n') } catch { /* pruned */ }
       console.log(`${tail}\nheavy: ${id} ${ended.how} (exit ${ended.code}): waited ${secs(ended.waitMs)}, ran ${secs(ended.runMs)}; log ${log}`)
+      if (ended.cls === 'gpu') {
+        // The tickets, then the log again: a job that ends loses its ticket before it is logged, and may do so meanwhile.
+        const live = liveTickets({ readOnly: true }), { sameClass, sharedMs } = findJobOverlaps(ended, readLog(), live), extra = sameClass.length - 5
+        const peers = sameClass.slice(0, 5).map((p) => `${p.label || p.id} (${secs(p.overlapMs)})`).join(', ')
+        if (sameClass.length) console.log(`heavy: note: overlapped ${sameClass.length} GPU job(s) (${secs(sharedMs)} shared): ${peers}${extra > 0 ? `, +${extra} more` : ''}${ended.exclusive || ended.alone ? '' : ' (use --exclusive if timing-sensitive)'}`)
+      }
       return ended.code ?? 1
     }
     // A job whose runner and job have both ended with no exit record is logged as lost here (never as done).
@@ -980,6 +988,69 @@ function timings(samples: (number | null)[]) {
   return { count, median, p90: sorted[Math.ceil(count * 0.9) - 1] ?? null, max: sorted.at(-1) ?? null }
 }
 
+/** A time a job ran, ms since 1970. */
+type Span = [from: number, to: number]
+/** When a job ran: each completed slice, then its last run, up to `now` while it goes on. */
+function runSpans(job: LogEntry | Ticket, now: number) {
+  const spans = (job.slices ?? []).map((s): Span => [s.started, s.ended]), ranFrom = job.turnAt ?? job.started
+  if (ranFrom != null && !('state' in job && job.state === 'waiting')) spans.push([ranFrom, 'ended' in job ? job.ended : now])
+  return spans.filter(([from, to]) => Number.isFinite(from) && Number.isFinite(to) && to > from)
+}
+/** The times that are in both. */
+function commonSpans(a: Span[], b: Span[]) {
+  const both: Span[] = []
+  for (const [aFrom, aTo] of a) for (const [bFrom, bTo] of b) {
+    const from = Math.max(aFrom, bFrom), to = Math.min(aTo, bTo)
+    if (from < to) both.push([from, to])
+  }
+  return both
+}
+/** The wall time under any of these: what several cover at once counts once. */
+function unionMs(spans: Span[]) {
+  let ms = 0, end = -Infinity
+  for (const [from, to] of [...spans].sort((a, b) => a[0] - b[0])) if (to > end) { ms += to - Math.max(from, end); end = to }
+  return ms
+}
+/** What tells jobs apart: the id, or the record itself where it has none. */
+const jobKey = (job: LogEntry | Ticket) => job.id ?? job
+/** Each job once: its latest log line (several processes can find the same job lost), and a ticket only of one not logged. */
+function eachJob(entries: LogEntry[], live: Ticket[]) {
+  const logged = new Map(entries.map((e) => [jobKey(e), e]))
+  return { entries: [...logged.values()], live: live.filter((t) => !logged.has(jobKey(t))) }
+}
+/** The jobs that ran beside another of these, by `jobKey`. One pass over their starts and ends: the whole history is thousands of jobs. */
+function sharedJobs(jobs: (LogEntry | Ticket)[], now: number) {
+  type Key = ReturnType<typeof jobKey>
+  const events = jobs.flatMap((job) => runSpans(job, now).flatMap(([from, to]) => [{ at: from, delta: 1, key: jobKey(job) }, { at: to, delta: -1, key: jobKey(job) }]))
+  const shared = new Set<Key>(), active = new Map<Key, number>()
+  // Ends go before starts at the same time: jobs that only touch do not share.
+  for (const { delta, key } of events.sort((a, b) => a.at - b.at || a.delta - b.delta)) {
+    const runs = (active.get(key) ?? 0) + delta
+    if (runs) active.set(key, runs)
+    else active.delete(key)
+    if (delta < 0 || active.size < 2) continue
+    shared.add(key)
+    // (Of three or more, those before it are in already.)
+    if (active.size === 2) for (const other of active.keys()) shared.add(other)
+  }
+  return shared
+}
+
+/** Which jobs ran at the same time as `target`, longest first, and for how much of its run any other of its class did (`sharedMs`). */
+export function findJobOverlaps(target: LogEntry | Ticket, entries: LogEntry[], live: Ticket[] = [], now = Date.now()) {
+  const facts = (job: LogEntry | Ticket) => ({
+    id: job.id, cls: job.cls, kind: job.kind, label: job.label, state: 'state' in job ? job.state : 'completed',
+    alone: Boolean(job.alone), exclusive: Boolean(job.exclusive),
+  })
+  const ran = runSpans(target, now), shared: Span[] = [], jobs = eachJob(entries, live)
+  const peers = [...jobs.entries, ...jobs.live].filter((o) => jobKey(o) !== jobKey(target)).flatMap((o) => {
+    const both = commonSpans(ran, runSpans(o, now))
+    if (o.cls === target.cls) shared.push(...both)
+    return both.length ? [{ ...facts(o), overlapMs: unionMs(both) }] : []
+  }).sort((a, b) => b.overlapMs - a.overlapMs || (a.id < b.id ? -1 : 1))
+  return { ...facts(target), sharedMs: unionMs(shared), sameClass: peers.filter((p) => p.cls === target.cls), otherClass: peers.filter((p) => p.cls !== target.cls) }
+}
+
 /** Count wall time between changes in queue occupancy. Busy means a queued job ran, regardless of hardware load. */
 function gpuTimeline(entries: LogEntry[], live: Ticket[], start: number, now: number) {
   const counts = { gpuRunning: 0, gpuWaiting: 0, cpuRunning: 0, aloneWaiting: 0 }
@@ -1002,13 +1073,14 @@ function gpuTimeline(entries: LogEntry[], live: Ticket[], start: number, now: nu
   for (const e of entries) add(e, e.ended)
   for (const t of live) add(t, now)
 
-  let gpuBusyMs = 0, gpuWaitingMs = 0, gpuIdleWhileWaitingMs = 0, gpuIdleWhileCpuBusyMs = 0, gpuIdleWhileAloneWaitingMs = 0
+  let gpuBusyMs = 0, gpuSharedMs = 0, gpuWaitingMs = 0, gpuIdleWhileWaitingMs = 0, gpuIdleWhileCpuBusyMs = 0, gpuIdleWhileAloneWaitingMs = 0
   let previous = start, gap = 0, longestGpuIdleGapMs = 0
   for (const { at, key, delta } of events.sort((a, b) => a.at - b.at)) {
     const dt = at - previous
     // Simultaneous starts and ends cannot interrupt a contiguous gap.
     if (dt > 0) {
       if (counts.gpuRunning) gpuBusyMs += dt
+      if (counts.gpuRunning >= 2) gpuSharedMs += dt
       if (counts.gpuWaiting) gpuWaitingMs += dt
       if (counts.gpuWaiting && !counts.gpuRunning) {
         gpuIdleWhileWaitingMs += dt
@@ -1021,11 +1093,13 @@ function gpuTimeline(entries: LogEntry[], live: Ticket[], start: number, now: nu
     counts[key] += delta
     previous = at
   }
-  return { gpuBusyMs, gpuWaitingMs, gpuIdleWhileWaitingMs, gpuIdleWhileCpuBusyMs, gpuIdleWhileAloneWaitingMs, longestGpuIdleGapMs }
+  return { gpuBusyMs, gpuSharedMs, gpuWaitingMs, gpuIdleWhileWaitingMs, gpuIdleWhileCpuBusyMs, gpuIdleWhileAloneWaitingMs, longestGpuIdleGapMs }
 }
 
 /** Completion time selects whole-job samples. Only the occupancy timeline clips jobs to the window. */
-export function summarizeQueueStats(entries: LogEntry[], live: Ticket[], { now = Date.now(), sinceMs = null }: { now?: number; sinceMs?: number | null } = {}) {
+export function summarizeQueueStats(logged: LogEntry[], tickets: Ticket[], { now = Date.now(), sinceMs = null }: { now?: number; sinceMs?: number | null } = {}) {
+  // A job logged twice, or logged since its ticket was read, is one job and does not run beside itself.
+  const { entries, live } = eachJob(logged, tickets)
   let windowStart = now
   if (sinceMs != null) windowStart -= sinceMs
   else for (const job of [...entries, ...live]) if (Number.isFinite(job.submitted)) windowStart = Math.min(windowStart, job.slices?.[0]?.submitted ?? job.submitted)
@@ -1042,6 +1116,10 @@ export function summarizeQueueStats(entries: LogEntry[], live: Ticket[], { now =
       waitMs: timings(jobs.map(e => e.waitMs)), runMs: timings(jobs.map(e => e.runMs)),
     }
   }
+
+  // As `findJobOverlaps` has it, against every job and not only those of the window.
+  const shared = sharedJobs([...entries, ...live].filter(o => o.cls === 'gpu'), now)
+  const sharedCount = done.filter(e => shared.has(jobKey(e))).length
 
   const measured = done.flatMap(({ id, cls, label, ramMb, peakRamMb }) =>
     ramMb != null && ramMb > 0 && peakRamMb != null && peakRamMb > 0
@@ -1063,7 +1141,7 @@ export function summarizeQueueStats(entries: LogEntry[], live: Ticket[], { now =
   })
   const top = (key: 'waitMs' | 'runMs') => rows.filter(e => validMs(e[key])).sort((a, b) => Number(b[key]) - Number(a[key])).slice(0, 5)
   return {
-    windowStart, now, gpu: byClass('gpu'), cpu: byClass('cpu'), timeline: gpuTimeline(entries, live, windowStart, now), ram,
+    windowStart, now, gpu: { ...byClass('gpu'), sharedCount }, cpu: byClass('cpu'), timeline: gpuTimeline(entries, live, windowStart, now), ram,
     missingSchedulingFlags: done.filter(e => e.alone == null || e.exclusive == null).length,
     longestWaits: top('waitMs').map(({ peakRamMb, ramMb, ...row }) => row),
     longestRuns: top('runMs').map(({ waitMs, ...row }) => row),
@@ -1081,6 +1159,7 @@ function formatStats(report: ReturnType<typeof summarizeQueueStats>) {
   }
   out.push(`GPU queue  busy ${secs(t.gpuBusyMs)}   waiting ${secs(t.gpuWaitingMs)}   idle while waiting ${secs(t.gpuIdleWhileWaitingMs)}`,
     `     of that idle time  CPU busy ${secs(t.gpuIdleWhileCpuBusyMs)}   [alone] waiting ${secs(t.gpuIdleWhileAloneWaitingMs)}   longest gap ${secs(t.longestGpuIdleGapMs)}`)
+  if (report.gpu.completed > 0 || t.gpuSharedMs > 0) out.push(`     shared ${secs(t.gpuSharedMs)}${report.gpu.completed ? ` (${report.gpu.sharedCount}/${report.gpu.completed} GPU jobs)` : ''}`)
   if (report.missingSchedulingFlags) out.push(`     ${report.missingSchedulingFlags} older records lack scheduling flags. [alone] and [exclusive] figures may be low.`)
   if (report.longestWaits.length) out.push('Longest waits')
   for (const e of report.longestWaits) out.push(`  ${secs(e.waitMs).padStart(9)}  ${e.cls} ${e.label || e.id}${e.alone ? ' [alone]' : e.exclusive ? ' [exclusive]' : ''}  (${e.state})`)
@@ -1106,9 +1185,33 @@ function stats(args: string[]) {
   }
   // A job may finish between reads. Prefer its final record to its live ticket.
   const live = liveTickets({ readOnly: true }), entries = readLog()
-  const finished = new Set(entries.map(e => e.id))
-  const report = summarizeQueueStats(entries, live.filter(t => !finished.has(t.id)), { sinceMs })
+  const report = summarizeQueueStats(entries, live, { sinceMs })
   console.log(json ? JSON.stringify(report, null, 2) : formatStats(report))
+  return 0
+}
+
+/** What ran beside one job. Reads the queue and changes nothing in it. */
+function overlap(args: string[]) {
+  const json = args.includes('--json'), [id, ...more] = args.filter((a) => a !== '--json')
+  const unknown = [id, ...more].find((a) => a?.startsWith('-')) ?? more[0]
+  if (!id || unknown !== undefined) {
+    console.error(`heavy overlap: ${unknown !== undefined ? `unexpected argument "${unknown}"` : 'which job? No <id> given'} (node engine/heavy.ts overlap <id> [--json])`)
+    return 2
+  }
+  // The tickets first: a job may finish between the reads.
+  const live = liveTickets({ readOnly: true }), entries = readLog(), now = Date.now()
+  const job = entries.findLast((e) => e.id === id) ?? live.find((t) => t.id === id)
+  if (!job) { console.error(`heavy overlap: no job ${id} queued, running or logged`); return 1 }
+  const found = findJobOverlaps(job, entries, live, now)
+  if (json) { console.log(JSON.stringify(found, null, 2)); return 0 }
+  const flags = (j: { alone: boolean; exclusive: boolean }) => (j.alone ? ' [alone]' : j.exclusive ? ' [exclusive]' : '')
+  const cls = found.cls.toUpperCase(), other = found.cls === 'gpu' ? 'CPU' : 'GPU'
+  const list = (peers: typeof found.sameClass) => (peers.length ? peers.map((p) => `  ${secs(p.overlapMs).padStart(9)}  ${p.label || p.kind || p.cls}${flags(p)}  ${p.id}  (${p.state})`) : ['  none'])
+  console.log([
+    `${cls} job ${found.id}  ${found.label || found.kind || found.cls}${flags(found)}  (${found.state})`,
+    `     ran ${secs(unionMs(runSpans(job, now)))}, ${secs(found.sharedMs)} of it beside other ${cls} jobs`,
+    `Same-class overlaps (${cls})`, ...list(found.sameClass), `Other-class overlaps (${other})`, ...list(found.otherClass),
+  ].join('\n'))
   return 0
 }
 
@@ -1180,6 +1283,7 @@ const USAGE = `usage:
   node engine/heavy.ts <kind> [--prio ...] [--label ...] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--] <args...>   (submit and wait)
   node engine/heavy.ts status [--last <n>] [--json]
   node engine/heavy.ts stats [--since <dur>] [--json]   (default 1h, positive duration in s/m/h/d or all)
+  node engine/heavy.ts overlap <id> [--json]   (jobs that ran beside it, and for how long)
   node engine/heavy.ts cancel <id>
   node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 kinds: ${Object.entries(KINDS).map(([k, v]) => `${k} (${v.cls}${v.vramMb ? `, ${v.vramMb} MB` : ''}, ram ${v.ramMb} MB)`).join(', ')}`
@@ -1190,6 +1294,7 @@ async function main() {
   if (cmd === '_exec') return exec(argv[0])
   if (!cmd || cmd === '--help' || cmd === 'help') { console.log(USAGE); return 0 }
   if (cmd === 'stats') return stats(argv)
+  if (cmd === 'overlap') return overlap(argv)
   if (cmd === 'status') { const { opts } = parseHeavyArgs(argv); status({ last: Number(opts.last ?? 10), json: !!opts.json }); return 0 }
   if (cmd === 'wait') { const { opts, rest } = parseHeavyArgs(argv.slice(1)); return waitFor(argv[0] ?? rest[0], opts.max ? Number(opts.max) * 1000 : Infinity) }
   if (cmd === 'cancel') return cancel(argv[0])
