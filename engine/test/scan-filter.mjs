@@ -1037,9 +1037,15 @@ try {
     await unpainted.done
     check(unpainted.came === false, 'mirror flush: a resting engine that never painted the world does not claim a picture')
 
-    globalThis.engine.resting = false
     await draw(world)
+    const first = flush(200)
+    await settle()
+    const firstEarly = first.came
     await finishAll()
+    await first.done
+    check(firstEarly === null && first.came === true, 'mirror flush: a resting engine waits for its very first world frame still being read')
+
+    globalThis.engine.resting = false
     const active = flush(5000)
     await settle()
     const early = active.came
@@ -1065,6 +1071,20 @@ try {
     const beforeRead = inFlight.came
     await finishAll()
     check(beforeRead === null && inFlight.came === true, 'mirror flush: a resting engine waits for its last world frame still being read')
+
+    // Four buffers a canvas: the fifth frame is not read, so what is laid down is older than what the engine drew last.
+    globalThis.engine.resting = false
+    for (let i = 0; i < 5; i++) await draw(world)
+    const read = readbacks.length
+    globalThis.engine.resting = true
+    await finishAll()
+    const dropped = flush(20)
+    await dropped.done
+    await draw(world)
+    await finishAll()
+    const restored = flush(20)
+    await restored.done
+    check(read === 4 && dropped.came === false && restored.came === true, `mirror flush: a last world frame that went unread is not called painted, and the next one read is (read ${read} of 5)`)
   } finally {
     for (const [name, d] of before) { if (d) Object.defineProperty(globalThis, name, d); else delete globalThis[name] }
   }
@@ -1082,7 +1102,7 @@ try {
       keyframes: [keyframe(1000), keyframe(1050)], anomalies: [{ kind: 'vehicle_flipped' }],
     }))
     const shots = ['replay-view.png', 'replay-physics-end.png', 'replay-traffic-end.png']
-    const replay = async (out, dead) => {
+    const replay = async (out, dead, noPicture = false) => {
       const calls = [], captures = [], raw = [], warned = []
       const page = {
         on() {},
@@ -1107,6 +1127,7 @@ try {
         screenshot: async (options) => {
           if (!options?.path) return Buffer.from('with the world')
           raw.push(options.path)
+          if (noPicture) throw new Error('screenshot timed out')
           writeFileSync(options.path, 'plain')
         },
       }
@@ -1134,6 +1155,13 @@ try {
         && dead.saved.screenshotWarnings?.length === 3 && shots.every((name, i) => dead.saved.screenshotWarnings[i].startsWith(name) && dead.saved.screenshotWarnings[i].includes('came out black'))
         && dead.warned.length === 3 && dead.saved.pageErrors.length === 0 && dead.saved.physicsRepro && dead.saved.trafficRepro?.reproduced === true,
       `replayBundle falls back to plain screenshots, says so and still writes its report when the world cannot be read (warnings=${dead.saved.screenshotWarnings?.length}, plain=${dead.raw.length})`,
+    )
+    const blind = await replay('blind', true, true)
+    const said = blind.saved.screenshotWarnings ?? []
+    check(
+      said.length === 6 && shots.every((name, i) => said[2 * i].startsWith(name) && said[2 * i].includes('came out black') && said[2 * i + 1].startsWith(name) && said[2 * i + 1].includes('screenshot timed out'))
+        && blind.pictures.every((p) => p === null) && blind.saved.pageErrors.length === 0 && blind.saved.trafficRepro?.reproduced === true,
+      `replayBundle still writes its report when the plain screenshots fail too (warnings=${said.length})`,
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })

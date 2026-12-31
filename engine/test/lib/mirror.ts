@@ -20,7 +20,7 @@ export async function mirrorPage(context) {
     const P = GPUCanvasContext.prototype, configure = P.configure, current = P.getCurrentTexture, submit = GPUQueue.prototype.submit
     /** Each context's device and format, its canvas's copy, and the buffers its frames are read through. */
     const known = new Map<GPUCanvasContext, Mirrored>(), drawn = new Map<GPUCanvasContext, GPUTexture>()
-    // `seq` counts every canvas's frames; `worldSeq` is the world's last one sent for reading, `worldPainted` its last one laid down.
+    // `seq` counts every canvas's frames; `worldSeq` is the world's last one drawn, read or not, `worldPainted` its last one laid down.
     let due = false, seq = 0, worldSeq = 0, worldPainted = 0
     const waiters: Waiter[] = []
     const wakeWaiters = () => {
@@ -35,9 +35,9 @@ export async function mirrorPage(context) {
     /** Resolves once the main WebGPU canvas has completed a readback + blit for a frame submitted after this call: true, or false if none came in time.
      * A resting engine submits no more, so there it is the world's last frame that is waited for, if it is not laid down already (#3004). */
     globalThis.__vwMirrorFlush = (timeoutMs = 5000) => {
-      const rests = globalThis.engine?.resting && worldPainted > 0
-      if (rests && worldPainted >= worldSeq) return Promise.resolve(true)
-      const want = rests ? worldSeq : seq + 1
+      const last = globalThis.engine?.resting ? worldSeq : 0
+      if (last > 0 && worldPainted >= last) return Promise.resolve(true)
+      const want = last || seq + 1
       return new Promise<boolean>((resolve) => {
         const w: Waiter = { want, resolve, timer: 0 }
         w.timer = setTimeout(() => {
@@ -70,13 +70,14 @@ export async function mirrorPage(context) {
       const canvas = context.canvas, k = known.get(context)
       if (!k || !(canvas instanceof HTMLCanvasElement) || !canvas.isConnected || !/^(bgra|rgba)8unorm/.test(k.format)) return
       const isWorld = canvas.parentElement === document.body
+      // Counted before a buffer is found: a last frame that goes without must not leave an older one passing for it.
+      const frameSeq = ++seq
+      if (isWorld) worldSeq = frameSeq
       const { width, height } = texture, stride = Math.ceil(width * 4 / 256) * 256, size = stride * height
       k.spare = k.spare.filter((b) => b.size === size || (b.destroy(), k.made--, false))
       const cap = waiters.length ? 8 : 4
       const buffer = k.spare.pop() ?? (k.made < cap ? (k.made++, k.device.createBuffer({ label: 'test-mirror', size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })) : null)
       if (!buffer) return // (The last four are still on their way: this frame goes without.)
-      const frameSeq = ++seq
-      if (isWorld) worldSeq = frameSeq
       const encoder = k.device.createCommandEncoder({ label: 'test-mirror' })
       encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: stride }, [width, height])
       submit.call(k.device.queue, [encoder.finish()])
