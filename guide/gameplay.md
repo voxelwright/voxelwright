@@ -399,16 +399,25 @@ Common URL flags for the San Francisco realm (`./world`) and local page server (
 
 ### Compare two runs at a wall
 
-Build the core with `npm --prefix engine run core`. From the repository root, save two runs of the same sprint on the offline traversal course.
+Build the core with `npm --prefix engine run core`. From the repository root, compare the same sprint on the offline traversal course at 30, 60 or 120 Hz.
 
 ```sh
-node kits/test/motion/breach.ts glass 60 > /tmp/through.json
-node kits/test/motion/breach.ts offset 60 > /tmp/beside.json
+runs=$(mktemp -d)
+for shot in glass offset brick; do
+  node kits/test/motion/breach.ts "$shot" 60 > "$runs/$shot.json"
+  node -p 'require(process.argv[1]).firstImpact' "$runs/$shot.json"
+done
+node scripts/gameplay-lab.ts "$runs/glass.json" "$runs/offset.json" --text
 ```
 
-Both runs hold forward and sprint. At 1,000 ms the core strikes the glass directly ahead or 5.4 m to the side. Compare the runner’s feet and speed after the strike. The first runner should cross the wall and the second should stop. Try `brick` to inspect the same direct strike on masonry. The course accepts 30, 60 or 120 Hz.
+The runner sprints toward decreasing Z. Just after the 1,000 ms sample, a blast clears the target cell. A direct hit on glass should let the runner through. Moving the strike 5.4 m sideways leaves glass in the way. In the brick runs, a loose brick body slowed the runner before they reached the wall. Later contacts can also contribute to a stop.
 
-The JSON records a simulation with an injected blast. It has no projectile flight, rendered frames or audio. Times count from the start of the run. The sample at 1,000 ms precedes the strike. Foot and wall positions use 10 cm cells, speed uses cells per second and the camera position uses metres. A crossing here tests the controller and collision on this course. Check the actual street separately.
+In each capture, `firstImpact` marks the first controller step after the blast with a reported push against the sprint. The solver keeps only the hardest hits. The capture shows the strongest opposing hit in that step, or `null` if none was reported during the run. Use `step` and `t` (elapsed ms at step end) to find the matching keyframe. The exact substep is unknown.
+
+- `otherId` is zero for the standing world or the ID of the body hit. The solver supplies the contact point `at` and `material`. The course records `candidateCell` only if `world_stops` finds a solid at that point at step end. The solver does not expose the exact voxel.
+- `runner` gives the controller box size, centre, rotation and grounded foot count at step end. `speedLost` compares forward speeds across the whole step. `took` measures the individual hit along its push direction, whose Z component is `pushZ`. The displayed foot speed can lag behind.
+
+Positions and sizes use 10 cm cells, speeds use cells per second and the camera uses metres. This injected blast has no projectile flight, rendered frames or audio. Neither the cleared cell nor a foot crossing establishes full body clearance or what the opening looks like in the street.
 
 ### Checks by area
 

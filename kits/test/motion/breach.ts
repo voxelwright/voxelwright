@@ -2,8 +2,11 @@
 // the traversal course, with a direct voxel blast and no city or renderer.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import type { CoreSubset } from '../../../engine/page/core-abi.d.ts'
 import { coreBuildOf } from '../../../engine/page/core-meta.ts'
+import { BODY } from '../../../engine/page/person.ts'
 import type { Keyframe, ReplayEdit } from '../../../engine/page/recorder.ts'
+import { read } from '../../../engine/page/told.ts'
 import { MATERIALS } from '../../../engine/rules/blows.ts'
 import { file } from './cast.mjs'
 import { course, FLOOR, START } from './course.mjs'
@@ -14,6 +17,43 @@ type Sample = Pick<Keyframe, 't' | 'mode' | 'input'> & {
   // The course has an eye but no screen or field of view.
   pose: [number, number, number, number, number]
   foot: NonNullable<Keyframe['foot']>
+}
+
+// Read the same answer course.step just delivered, before another call replaces
+// it. LIVE is forward speed at the solver, whereas foot.speed eases into a stop.
+function impactProbe(core: CoreSubset<'living_last' | 'bodies_words' | 'bodies_said' | 'world_stops' | 'world_kind'>) {
+  const id = core.living_last()
+  let previous: number | null = null
+  return (step: number, t: number) => {
+    const told = read(new Uint32Array(core.memory.buffer, core.bodies_words(), core.bodies_said()))
+    const live = told.live.find(l => l.id === id)
+    assert.ok(live, 'runner missing from solver answer')
+    const speedBefore = previous, speedAfter = live.speed
+    previous = speedAfter
+    if (speedBefore === null) return null // prime at the pre-blast sample
+
+    // STRUCK retains the hardest hits, ordered by impulse, not substep.
+    // This sprint goes down -Z. Either side of a contact can be the runner.
+    for (const hit of told.struck) {
+      if (hit.a !== id && hit.b !== id) continue
+      const isA = hit.a === id
+      const took = hit.took[isA ? 0 : 1], pushZ = isA ? hit.way[2] : -hit.way[2]
+      if (took <= 0 || pushZ <= 0) continue
+      const runner = told.moves.find(m => m.id === id)
+      assert.ok(runner)
+      // The contact point is reported, the exact world voxel is not. Probe
+      // just the cell containing that point at the end of the step.
+      const cell = hit.at.map(Math.floor) as [number, number, number]
+      return {
+        step, t, at: hit.at, otherId: isA ? hit.b : hit.a, // 0 is the standing world
+        material: MATERIALS[(isA ? hit.kindB : hit.kindA) & 15],
+        took, pushZ, speedBefore, speedAfter, speedLost: speedBefore - speedAfter,
+        runner: { id, size: BODY, center: runner.pos, rot: runner.rot, groundedFeet: live.feet },
+        candidateCell: core.world_stops(...cell) ? { at: cell, material: MATERIALS[core.world_kind(...cell) & 15] } : null,
+      }
+    }
+    return null
+  }
 }
 
 // Times are simulation ms. Sample the end of each controller step. At
@@ -32,13 +72,17 @@ export function breachApproach(shot: Shot, fps: 30 | 60 | 120) {
   const edit = { t: 1000, op: 'strike', at, radius: 12, spark: false } satisfies ReplayEdit
   const held = ['KeyW', 'ShiftLeft']
   const keyframes: Sample[] = []
+  const probe = impactProbe(scene.core)
+  let firstImpact: ReturnType<typeof probe> = null
   for (let step = 1; step <= fps * 2.5; step++) {
     scene.step(held)
     const feet = scene.me.feet
     assert.ok(feet)
     const { x, y, z, yaw, pitch } = scene.pose
+    const t = Math.round(step * 1000 / fps)
+    if (step >= fps) firstImpact ??= probe(step, t)
     keyframes.push({
-      step, t: Math.round(step * 1000 / fps), mode: 'foot', pose: [x, y, z, yaw, pitch],
+      step, t, mode: 'foot', pose: [x, y, z, yaw, pitch],
       input: { held, stick: [0, 0] },
       foot: { at: [...feet.at], speed: feet.speed, yaw: feet.yaw, aloft: scene.me.aloft, canopy: scene.me.canopy },
     })
@@ -50,7 +94,7 @@ export function breachApproach(shot: Shot, fps: 30 | 60 | 120) {
   }
   return {
     scenario: 'breach-approach', shot, fps, seed: 1, wall, clock: 'simulation-ms',
-    keyframes, edits: [edit], events: [],
+    keyframes, edits: [edit], events: [], firstImpact,
   }
 }
 

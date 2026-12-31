@@ -3,6 +3,7 @@
 // ruler (`RULED`), so that this holds whatever the recordings are; kits/test/traversal-clips.mjs holds the recordings themselves.
 import assert from 'node:assert/strict'
 import { createDecks } from '../../engine/page/decks.ts'
+import { BODY } from '../../engine/page/person.ts'
 import { Section, createTraverse, isEnd, movesFor, readAhead } from '../../engine/page/traverse.ts'
 import { FLOOR, RULED, course, onCar, outline } from './motion/course.mjs'
 import { breachApproach } from './motion/breach.ts'
@@ -35,6 +36,28 @@ for (const fps of [30, 60, 120]) {
   assert.ok(hit.keyframes.at(-1).foot.speed > 60, 'running on through')
   assert.ok(miss.keyframes.at(-1).foot.at[2] > miss.wall.nearZ, 'stopped on the approach side')
   assert.ok(miss.keyframes.at(-1).foot.speed < 5, 'pressing forward into intact glass')
+  const impact = miss.firstImpact
+  assert.ok(impact, 'the solver reports an opposing impact for the blocked sprint')
+  assert.equal(hit.firstImpact, null, 'no opposing impact through the opening')
+  assert.equal(impact.otherId, 0, 'standing world')
+  assert.equal(impact.material, 'glass')
+  assert.ok(impact.at[2] >= miss.wall.farZ && impact.at[2] < miss.wall.nearZ)
+  assert.equal(impact.candidateCell?.material, 'glass')
+  assert.notDeepEqual(impact.candidateCell.at, miss.edits[0].at)
+  assert.deepEqual(impact.runner.size, BODY)
+  assert.ok(impact.step > fps && impact.t === miss.keyframes[impact.step - 1].t)
+  assert.ok(impact.speedBefore > 60 && Math.abs(impact.speedAfter) < 5 && impact.speedLost > 60)
+  assert.ok(impact.pushZ > 0 && impact.took > 60, 'the contact itself opposes the sprint')
+
+  // Keep brick exploratory. Check the same approach and attribution, without
+  // requiring a stop, a particular piece of rubble or even an impact.
+  const brick = breachApproach('brick', fps)
+  assert.deepEqual(brick.keyframes.slice(0, fps), hit.keyframes.slice(0, fps))
+  if (brick.firstImpact) {
+    const { otherId, runner, took, pushZ } = brick.firstImpact
+    assert.notEqual(otherId, runner.id)
+    assert.ok(took > 0 && pushZ > 0)
+  }
 }
 
 // A pistol carried low costs a little of a sprint (it held it to the run of a slower game, 4.3 m/s), and a raised one all of it.
