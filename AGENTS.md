@@ -36,6 +36,7 @@ Voxelwright is a systemic, multiplayer 3D voxel world people make by talking, wh
 ## Pointers (load on demand)
 
 - **Orchestration, model routing, waves & reviews:** `.agents/skills/lead-orchestration/SKILL.md`
+- **Performance measurement & profiling (Perf Lab):** `guide/perf-lab.md`
 - **UI & hardware surfaces:** `DESIGN.md`
 - **Vehicle sculpting & Drive masters:** `.agents/skills/vehicle-sculpt-workflow/SKILL.md`, `engine/factory/sculpt/README.md`
 - **Cloud backups & private data:** `guide/backups.md`
