@@ -737,8 +737,17 @@ struct Surface {
   effect: bool,
 }
 
+struct ColourFit {
+  corr: vec2f,
+  lo: vec2f,
+  hi: vec2f,
+}
+
 struct Footprint {
   taps: vec4f,
+  // colourFit reads the correlation from here. cs_accumulate holds its 4-bit fields as one whole number in a float:
+  // from plain bits the driver decodes early, holds six values across accumulateSub and spills 16 B (#2855).
+  fitCode: f32,
   corr: vec2f,
   colour: vec3f,
   spatial: vec3f,
@@ -1087,18 +1096,19 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     sub = mix(sub, gathered, useDetail);
     rgb *= mix(1.0, clamp(subY / max(luma, 1e-5), 0.15, 3.5), strength);
     if (max(cur.sigma.y, cur.sigma.z) > 0.002) {
+      let chroma = colourFit(cur);
       // A two-colour edge has nearly linear chroma as a function of luma.
       // Follow the recovered detail only on channels with a good fit. At
       // unrelated colour changes leave the clipped RGB history in control.
       let ycc = rgbToYCoCg(rgb);
       let denom = ycc.x + 1.0 / workExposure();
-      let slope = cur.corr * cur.sigma.yz / max(cur.sigma.x, 0.008);
+      let slope = chroma.corr * cur.sigma.yz / max(cur.sigma.x, 0.008);
       let pred = cur.mean.yz + (ycc.x / denom - cur.mean.x) * slope;
-      let fit = clamp(pred, cur.lo.yz, cur.hi.yz);
+      let fit = clamp(pred, chroma.lo, chroma.hi);
       // At rest the colour sample is already aligned. Fitting it to each
       // phase of a multi-colour edge can make the hue pulse as we jitter.
       let moving = smoothstep(0.02, 0.18, length(s.vel * outSize));
-      let trust = smoothstep(vec2f(0.7), vec2f(1.0), abs(cur.corr)) * strength * moving;
+      let trust = smoothstep(vec2f(0.7), vec2f(1.0), abs(chroma.corr)) * strength * moving;
       rgb = yCoCgToRgb(vec3f(ycc.x, mix(ycc.yz, fit * denom, trust)));
       // A gold line on green can have nearly constant blue. Scaling it by
       // the recovered luminance makes it flash. Convert the fitted slopes
@@ -1133,6 +1143,8 @@ ${TEMPORAL_WGSL}
 @group(0) @binding(10) var vis1Tex: texture_2d<f32>;
 @group(0) @binding(11) var surfaceAuxTex: texture_2d<f32>;
 @group(0) @binding(12) var reactiveTex: texture_2d<f32>;
+
+fn colourFit(cur: Footprint) -> ColourFit { return ColourFit(cur.corr, cur.lo.yz, cur.hi.yz); }
 
 fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
   return workFwd(cleanRgb(textureLoad(colorTex, clamp(coord, vec2i(0), maxI), 0).rgb));
@@ -1351,7 +1363,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
     select(ownVel, frontVel, front), select(centerTag, frontTag, front), select(centerMarched, frontMarched, front),
     separate && (span < LAYER_GAP || demodMode), mixed, albedoEdge, max(surfReactive, effect), effect > 0.015);
   let corr = colourCorrelation(crossMom * invStat, mu3, sig3);
-  let local = Footprint(taps, corr, select(current, centerColour, bypass), spatial, sharpW, mu3, sig3, boxMin, boxMax);
+  let local = Footprint(taps, 0.0, corr, select(current, centerColour, bypass), spatial, sharpW, mu3, sig3, boxMin, boxMax);
   finishTsr(px, select(centerI, frontCoord, front), surface, local, bypass);
 }
 `
@@ -1643,6 +1655,15 @@ fn prepCol(q: vec4u) -> vec3f {
   return vec3f(unpack2x16float(q.x), unpack2x16float(q.y).x);
 }
 
+// The same values cs_accumulate unpacks into lo.yz and hi.yz, with the correlation.
+fn colourFit(cur: Footprint) -> ColourFit {
+  let code = u32(cur.fitCode);
+  let lo = vec2f(f32(code & 7u), f32((code >> 3u) & 7u)) * vec2f(3.2 / 7.0);
+  let hi = vec2f(f32((code >> 6u) & 7u), f32((code >> 9u) & 7u)) * vec2f(3.2 / 7.0);
+  let corr = vec2f(f32((code >> 12u) & 15u), f32((code >> 16u) & 15u)) / 7.0 - 1.0;
+  return ColourFit(corr, cur.mean.yz - lo * cur.sigma.yz, cur.mean.yz + hi * cur.sigma.yz);
+}
+
 fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
   let q = textureLoad(prepTex, clamp(coord, vec2i(0), maxI), 0);
   return vec3f(unpack2x16float(q.x), unpack2x16float(q.y).x);
@@ -1732,7 +1753,7 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   var sigma: vec3f;
   var loR: vec3f;
   var hiR: vec3f;
-  var corr = vec2f(0.0);
+  var fitCode = 0.0;
   var offset = vec2i(0);
   if (DENSE_HISTORY) {
     let flags = centerQ.w;
@@ -1748,7 +1769,8 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
     let unscale = vec3f(3.2 / 31.0, 3.2 / 7.0, 3.2 / 7.0);
     loR = vec3f(f32(bb & 31u), f32((bb >> 5u) & 7u), f32((bb >> 8u) & 7u)) * unscale;
     hiR = vec3f(f32((bb >> 11u) & 31u), f32((bb >> 16u) & 7u), f32((bb >> 19u) & 7u)) * unscale;
-    corr = vec2f(f32((bb >> 22u) & 15u), f32((bb >> 26u) & 15u)) / 7.0 - 1.0;
+    // Chroma low, chroma high and correlation: 6 + 14 bits, exact in a float.
+    fitCode = f32(((bb >> 5u) & 63u) | (((bb >> 16u) & 0x3fffu) << 6u));
   } else {
     let flags16 = centerQ.y >> 16u;
     surface = Surface(
@@ -1766,7 +1788,7 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
       * vec3f(3.2 / 15.0, 1.6 / 15.0, 1.6 / 15.0);
   }
   let taps = select(vec4f(0.0), vec4f(ycocgLuma(a), ycocgLuma(b), ycocgLuma(c), ycocgLuma(e)), DENSE_HISTORY);
-  let local = Footprint(taps, corr, select(current, prepCol(unjitQ), bypass), spatial, weights.x,
+  let local = Footprint(taps, fitCode, vec2f(0.0), select(current, prepCol(unjitQ), bypass), spatial, weights.x,
     mu, sigma, mu - loR * sigma, mu + hiR * sigma);
   finishTsr(px, clamp(coord + offset, vec2i(0), renderMaxI), surface, local, bypass);
 }

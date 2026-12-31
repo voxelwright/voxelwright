@@ -49,7 +49,7 @@ struct Ray { eye: vec4f, toward: vec4f }
 ${treeCommonWgsl(world)}
 ${functionOf(beamCode(world, deps), 'beamMarch')}
 ${functionOf(shadeTraceWgsl(world, deps, { FINER: '', refineVia: () => '' }, ''), 'shadeMarch')}
-${functionOf(reflCode(world, deps, false), 'reflMarch')}
+${['reflFacing', 'reflFaces', 'reflMarch'].map((name) => functionOf(reflCode(world, deps, false), name)).join('')}
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   g.levels = ${LEVELS}u; g.most = 512u; g.sea = -1e6; g.pixel = 0.0002; g.detail = 1.0;

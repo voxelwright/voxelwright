@@ -44,9 +44,24 @@ export interface ReflCodeDeps {
  */
 export function reflCode(world: ShaderWorldSpec, deps: ReflCodeDeps, useF16: boolean): string {
   const fine = fineCellWgsl(deps.TRIES)
-  const marchedRefl = `var hit = reflMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);${
-    world.options.bricks ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
+  // `refine` (march-trace/common.ts) with the first march folded into its loop: one inlined copy of the march instead of
+  // two, and nothing of a second march's state to hold (#2855). Same steps, same order, same hits.
+  const marchedRefl = world.options.bricks
+    ? /* wgsl */ `var hit: Hit;
+  var start = t0;
+  var startLevel = level0;
+  var side = 0u;
+  for (var tries = 0u; ; tries++) {
+    hit = reflMarch(ro, rd, start, startLevel, most, wide, spread, rough, eyed);
+    if (tries > 0u && hit.t >= 0.0 && hit.t <= start + 0.5 / g.level[hit.level].scale && dot(hit.n, hit.n) < 0.5) { hit.n = reflFacing(rd, side); }
+    if ((hit.kind & 64u) == 0u || tries >= FINE_TRIES || (wide + spread * hit.t) * g.level[hit.level].scale >= 1.0) { break; }
+    let f = finer(ro, rd, hit);
+    if (f.kind != 0u) { hit.t = f.t; hit.kind = f.kind; hit.n = f.n; break; }
+    start = f.leave;
+    startLevel = hit.level;
+    side = reflFaces(abs(f.side) > vec3f(0.5));
   }`
+    : 'var hit = reflMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);'
   return /* wgsl */ `${useF16 ? 'enable f16;\n' : ''}${deps.GLOBALS}
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }
 struct Looks { palette: array<vec4f, 256>, material: array<Material, 16>, far: vec4f, cover: array<vec4u, 32>, wedge: vec4f, bear: vec4f, keep0: vec4f, keep1: vec4f, letters: array<vec4f, ${2 + 2 * deps.LIT_LETTERS}>, edits: array<vec4f, ${2 * deps.EDITS}> }
@@ -336,55 +351,40 @@ fn reflNightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> 
   return mix(0.78, mullions * grad * shadeV, detail);
 }
 
+// The faces a ray came in by, a bit an axis (x, y, z), and the normal they stand for: one register held across the walk, not three (#2855).
+fn reflFacing(rd: vec3f, faces: u32) -> vec3f {
+  return -sign(rd) * vec3f((vec3u(faces) >> vec3u(0u, 1u, 2u)) & vec3u(1u));
+}
+fn reflFaces(at: vec3<bool>) -> u32 {
+  return dot(vec3u(at), vec3u(1u, 2u, 4u));
+}
+
 // Lean 64-tree octree march for compacted reflection worklist rays (strips 20-VGPR Level copy & leaf persistent regs, #1597).
 fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   var hit: Hit;
   hit.t = -1.0;
-  let inv = 1.0 / rd;
-  let negSign = -sign(rd);
-  let ahead = max(sign(rd), vec3f(0.0));
-  let toward = vec3i(sign(rd));
   var t = t0;
-  var n = vec3f(0.0);
+  var face = 0u;
   var L = level0;
   var have = 0u;
   var held = vec3i(0);
-  var supAt = 0xffffffffu;
-  var supLo = 0u; var supHi = 0u;
   var entry = 0u; var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
   var midLo = 0u; var midHi = 0u; var midChild = 0u;
   var lvScale = 1.0;
-  var lvCellY = 0;
-  var lvWrap = vec3u(0u);
-  var lvGrid = GRID;
-  var lvBase = 0u;
-  var lvSlots = SLOTS;
-  var lvRoofs = ROOFS;
-  var lvBlockRoofs = BLOCK_ROOFS;
   var q0 = vec3f(0.0);
-  var rdS = vec3f(0.0);
   var k = vec3f(0.0);
-  var eps = 0.0;
   var leaveAt = 0.0;
-  var last = vec3i(0);
   var fresh = true;
   for (var i = 0u; i < most; i++) {
+    var eps = 0.002 / lvScale;
     if (fresh) {
       if (L >= g.levels) { break; }
       let lv = g.level[L];
       lvScale = lv.scale;
-      lvCellY = lv.cells.y;
-      lvWrap = lv.wrap;
-      lvGrid = levelGrid(L);
-      lvBase = levelBase(L);
-      lvSlots = levelSlots(L);
-      lvRoofs = levelRoofs(L);
-      lvBlockRoofs = levelBlockRoofs(L);
-      q0 = (ro - lv.boxMin) * lvScale;
-      rdS = rd * lvScale;
-      k = inv / lvScale;
       eps = 0.002 / lvScale;
-      last = vec3i(lv.boxSize) - 1;
+      q0 = (ro - lv.boxMin) * lvScale;
+      let inv = 1.0 / rd;
+      k = inv / lvScale;
       let a = -q0 * k;
       let b = (lv.boxSize - q0) * k;
       let nearT = min(a, b);
@@ -396,18 +396,17 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
       if (rd.y > 0.0) { leaveAt = min(leaveAt, (roof - ro.y) * inv.y); }
       if (rd.y < 0.0 && ro.y > g.sea) { leaveAt = min(leaveAt, (g.sea - ro.y) * inv.y); }
       have = 0u;
-      supAt = 0xffffffffu;
       fresh = false;
       if (comeAt > t || leaveAt <= t) { L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
       if (rd.y < 0.0 && ro.y + rd.y * t > roof) {
         let roofT = (roof - ro.y) * inv.y;
-        if (roofT < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
+        if (roofT < leaveAt) { face = 2u; }
         t = min(roofT, leaveAt) + eps;
       }
     }
     if (t >= leaveAt) { L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
-    let q = q0 + rdS * t;
-    let c = clamp(vec3i(floor(q)), vec3i(0), last);
+    let q = q0 + rd * lvScale * t;
+    let c = clamp(vec3i(floor(q)), vec3i(0), vec3i(g.level[L].boxSize) - 1);
     let moved = c ^ held;
     let apart = u32(moved.x | moved.y | moved.z);
     if (apart >= 64u) { have = 0u; } else if (apart >= 16u) { have = min(have, 1u); } else if (apart >= 4u) { have = min(have, 2u); }
@@ -416,38 +415,42 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
     var size = 0;
     var low = c;
     var kind = 0u;
-    var opaqueNode = 0u; var opaqueBit = 0u;
+    var leaf = 0u;
+    let ahead = max(sign(k), vec3f(0.0));
     if (have == 0u) {
       let kSec = c >> vec3u(6u);
-      let w = wrapSec(vec3u(kSec), lvWrap, lvGrid);
-      let base = lvBase;
+      let lvGrid = levelGrid(L);
+      let lvCellY = g.level[L].cells.y;
+      let w = wrapSec(vec3u(kSec), g.level[L].wrap, lvGrid);
+      let base = levelBase(L);
       let sup = w >> vec3u(2u);
-      var roofTop = f32(bitcast<i32>(top[base + lvBlockRoofs + sup.x + (lvGrid.x >> 2u) * sup.z]) - lvCellY);
+      var roofTop = f32(bitcast<i32>(top[base + levelBlockRoofs(L) + sup.x + (lvGrid.x >> 2u) * sup.z]) - lvCellY);
       var across = 256.0;
       var corner = vec2f((kSec.xz - vec2i(w.xz & vec2u(3u))) * 64);
       if (q.y <= roofTop) {
-        roofTop = f32(bitcast<i32>(top[base + lvRoofs + w.x + lvGrid.x * w.z]) - lvCellY);
+        roofTop = f32(bitcast<i32>(top[base + levelRoofs(L) + w.x + lvGrid.x * w.z]) - lvCellY);
         across = 64.0;
         corner = vec2f(kSec.xz * 64);
       }
       if (q.y > roofTop) {
         let o = ((corner + ahead.xz * across) - q0.xz) * k.xz;
         let leave = min(o.x, o.y);
-        if (q0.y + rdS.y * leave > roofTop) {
-          n = negSign * vec3f(f32(o.x <= leave), 0.0, f32(o.y <= leave));
+        if (q0.y + rd.y * lvScale * leave > roofTop) {
+          face = u32(o.x <= leave) | (u32(o.y <= leave) << 2u);
           t = min(max(leave, t), leaveAt) + eps;
           continue;
         }
         let down = (roofTop - q0.y) * k.y;
         if (down > t) {
           // (Four columns may reach past the box's edge, and the ray be under their roof only there: see \`beamMarch\`.)
-          if (down < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
+          if (down < leaveAt) { face = 2u; }
           t = min(down, leaveAt) + eps;
           continue;
         }
       }
-      let at = base + lvSlots + 2u * (sup.x + (lvGrid.x >> 2u) * (sup.z + (lvGrid.z >> 2u) * sup.y));
-      if (at != supAt) { supAt = at; supLo = top[at]; supHi = top[at + 1u]; }
+      let at = base + levelSlots(L) + 2u * (sup.x + (lvGrid.x >> 2u) * (sup.z + (lvGrid.z >> 2u) * sup.y));
+      let supLo = top[at];
+      let supHi = top[at + 1u];
       if ((supLo | supHi) == 0u) {
         size = 256;
         low = (kSec - vec3i(w & vec3u(3u))) * 64;
@@ -476,7 +479,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
             rootLo = pool[entry]; rootHi = pool[entry + 1u]; rootChild = entry + (child & 0xfffffu);
             have = 1u;
             if (enter > t) {
-              n = negSign * vec3f(m.near >= vec3f(enter));
+              face = reflFaces(m.near >= vec3f(enter));
               t = enter + eps;
               continue;
             }
@@ -508,7 +511,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
           midLo = pool[node]; midHi = pool[node + 1u]; midChild = entry + (child & 0xfffffu);
           have = 2u;
           if (enter > t) {
-            n = negSign * vec3f(m.near >= vec3f(enter));
+            face = reflFaces(m.near >= vec3f(enter));
             t = enter + eps;
             continue;
           }
@@ -537,31 +540,34 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
           low = kLeaf * 4;
         } else {
           if (enter > t) {
-            n = negSign * vec3f(m.near >= vec3f(enter));
+            face = reflFaces(m.near >= vec3f(enter));
             t = enter + eps;
             if (t >= leaveAt) { continue; }
-            cell = clamp(vec3i(floor(q0 + rdS * t)), kLeaf * 4, kLeaf * 4 + 3);
+            cell = clamp(vec3i(floor(q0 + rd * lvScale * t)), kLeaf * 4, kLeaf * 4 + 3);
           }
           let leafLo = pool[node];
           let leafHi = pool[node + 1u];
           var side = ((vec3f(cell) + ahead) - q0) * k;
-          let each = abs(k);
+          // The cell in its brick, a byte an axis (x, z, y). A step off the brick on any side sets one of the bits 0xfcfcfc.
+          let inLeaf = vec3u(cell) & vec3u(3u);
+          var at = inLeaf.x | (inLeaf.z << 8u) | (inLeaf.y << 16u);
           loop {
-            let lcc = vec3u(cell) & vec3u(3u);
-            let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
+            let lbit = (at | (at >> 6u) | (at >> 12u)) & 63u;
             if (has(leafLo, leafHi, lbit)) {
-              if (leafOpaque(info)) { opaqueNode = node; opaqueBit = lbit; kind = 0x10000u; break; }
-              kind = pagedKind(node, lbit) | 0x10000u;
+              // Which kind it is, is read once the walk is over.
+              leaf = node;
+              kind = 0x10000u;
+              cell = kLeaf * 4 + vec3i((vec3u(at) >> vec3u(0u, 16u, 8u)) & vec3u(3u));
               break;
             }
             if (side.x <= side.y && side.x <= side.z) {
-              t = side.x; side.x += each.x; cell.x += toward.x; n = vec3f(-f32(toward.x), 0.0, 0.0);
+              t = side.x; side.x += abs(k.x); at += select(0xffffffffu, 1u, k.x > 0.0); face = 1u;
             } else if (side.y <= side.z) {
-              t = side.y; side.y += each.y; cell.y += toward.y; n = vec3f(0.0, -f32(toward.y), 0.0);
+              t = side.y; side.y += abs(k.y); at += select(0xffff0000u, 0x10000u, k.y > 0.0); face = 2u;
             } else {
-              t = side.z; side.z += each.z; cell.z += toward.z; n = vec3f(0.0, 0.0, -f32(toward.z));
+              t = side.z; side.z += abs(k.z); at += select(0xffffff00u, 0x100u, k.z > 0.0); face = 4u;
             }
-            if (any((cell >> vec3u(2u)) != kLeaf)) { break; }
+            if ((at & 0xfcfcfcu) != 0u) { break; }
           }
           if (kind == 0u) { t += eps; continue; }
         }
@@ -570,15 +576,15 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
     if (kind != 0u) {
       hit.t = t;
       hit.kind = kind & 0xffffu;
-      if (opaqueNode != 0u) { hit.kind = pagedKind(opaqueNode, opaqueBit); }
-      hit.n = n;
+      if (leaf != 0u) { let lc = vec3u(cell) & vec3u(3u); hit.kind = pagedKind(leaf, lc.x + 4u * lc.z + 16u * lc.y); }
+      hit.n = reflFacing(rd, face);
       hit.level = L;
       hit.cell = cell + g.level[L].cells;
       break;
     }
     let out = ((vec3f(low) + ahead * f32(size)) - q0) * k;
     let next = min(out.x, min(out.y, out.z));
-    n = negSign * vec3f(out <= vec3f(next));
+    face = reflFaces(out <= vec3f(next));
     t = min(max(next, t), leaveAt) + eps;
   }
   if (hit.t < 0.0) {
@@ -587,7 +593,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
   }
   return hit;
 }
-${world.options.bricks ? fine.FINER + fine.refineVia('reflMarch') : ''}
+${world.options.bricks ? fine.FINER + fine.FINE : ''}
 fn reflTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   ${marchedRefl}
   if (rd.y >= 0.0 || ro.y <= g.sea) { return hit; }
@@ -623,14 +629,13 @@ fn reflAlbedo(hit: Hit) -> vec3f {
 }
 
 // given: how much of the local lights its caller adds (span-light.ts).
-fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, given: f32) -> vec3f {
+fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, albedo: vec3f, shadows: u32, given: f32) -> vec3f {
   let stuff = hit.kind & 15u;
   let m = looks.material[stuff];
   let p = ro + rd * hit.t;
   var n = hit.n;
   if (dot(n, n) < 0.5) { n = -rd; }
   let ci = (hit.kind >> 8u) & 255u;
-  let albedo = reflAlbedo(hit);
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, hit.level);
@@ -1162,6 +1167,17 @@ fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
   }
 }
 
+// The sky along a traced ray: whitened for paint and glass, the Bay's own over open water (#1159).
+fn reflSkySeen(dir: vec3f, isWater: bool) -> vec3f {
+  let waterDayR = select(0.0, shadeExtra.skyReflect.y * clamp(g.day * 1.4, 0.0, 1.0), isWater);
+  var sky = vec3f(0.0);
+  if (waterDayR < 0.999) { sky = reflSky(dir, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5)); }
+  if (waterDayR > 0.001) {
+    sky = mix(sky, max(reflSkyWaterBasePhys(dir), vec3f(0.0)), select(waterDayR, 1.0, waterDayR >= 0.999));
+  }
+  return sky;
+}
+
 // Stage 2: Indirect compacted reflection trace — only full warps of reflective/wet/rough-GGX tiles trace secondary rays.
 @compute @workgroup_size(64, 1, 1)
 fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
@@ -1221,36 +1237,28 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     safe = vec3f(abs(safe.x) * select(-1.0, 1.0, rd.x > 0.0), safe.y, abs(safe.z) * select(-1.0, 1.0, rd.z > 0.0));
   }
 
-  let reflectCloud = select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5);
-  let waterDayR = select(0.0, shadeExtra.skyReflect.y * clamp(g.day * 1.4, 0.0, 1.0), isWater);
-  var skySeen = vec3f(0.0);
-  if (waterDayR >= 0.999) {
-    skySeen = max(reflSkyWaterBasePhys(safe), vec3f(0.0));
-  } else {
-    skySeen = reflSky(safe, reflectCloud);
-    if (waterDayR > 0.001) {
-      skySeen = mix(skySeen, max(reflSkyWaterBasePhys(safe), vec3f(0.0)), waterDayR);
-    }
-  }
   let roughTrace = isWater || effRough >= 0.14;
   let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
   let styleWater = shadeExtra.skyReflect.y > 0.001;
   let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${BAY_WATER_REFL.stepCap}u, isWater && styleWater);
   let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (mirrorLift(packed, isGlass, n) / scale);
   let hitR = reflTrace(startR, safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
-  var seen = skySeen;
+  // The sky is asked for after the trace, and only by a ray that shows it: one that met nothing, or one off the water.
+  let met = hitR.t >= 0.0;
+  var seen = vec3f(0.0);
+  if (select(!isGlass || hitR.left, isWater, met)) { seen = reflSkySeen(safe, isWater); }
   var outReflT = 60000.0;
   // (A ray that ran out of steps is somewhere down a street: the sky there stood in rows of windows as white bars, #2580.)
-  if (isGlass) { seen = select(streetInGlass(), overStreet(safe, skySeen), hitR.left); }
-  if (hitR.t >= 0.0) {
+  if (isGlass && !met) { seen = select(streetInGlass(), overStreet(safe, seen), hitR.left); }
+  if (met) {
     outReflT = min(hitR.t, 59000.0);
     let spillFade = 1.0 - smoothstep(200.0, 320.0, hitR.t);
-    var hitCol = reflLitHit(startR, safe, hitR, rp.state.z * 2u, spillFade);
+    let hAlb = reflAlbedo(hitR);
+    var hitCol = reflLitHit(startR, safe, hitR, hAlb, rp.state.z * 2u, spillFade);
     // Distance-capped (< 32 m) dynamic local-light spill in split reflections (localLights is bound in reflTraceLayout1, #2095).
     if (NIGHT && g.weather.z > 0.0 && hitR.t < 320.0) {
       let hStuff = hitR.kind & 15u;
       let hMat = looks.material[hStuff];
-      let hAlb = reflAlbedo(hitR);
       let hN = select(-safe, hitR.n, dot(hitR.n, hitR.n) >= 0.5);
       let hRough = select(hMat.rough, min(hMat.rough, 0.22), (hitR.kind & 128u) != 0u);
       hitCol += evalLocalLights(startR + safe * hitR.t, hN, safe, hAlb, hRough, 0.0, 0.0) * (g.weather.z * spillFade);
@@ -1260,7 +1268,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
       let distEnd = select(5600.0, ${wgslF32(BAY_WATER_REFL.distEnd)}, styleWater);
       let hitEnd = select(7200.0, ${wgslF32(BAY_WATER_REFL.hitEnd)}, styleWater);
       let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(BAY_WATER_REFL.distFrom)}, styleWater), distEnd, v1.x)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(BAY_WATER_REFL.hitFrom)}, styleWater), hitEnd, hitR.t));
-      seen = mix(skySeen, reflCol, waterFade);
+      seen = mix(seen, reflCol, waterFade);
     } else {
       seen = reflCol;
     }
@@ -1465,7 +1473,7 @@ fn cs_env_probe(@builtin(global_invocation_id) gid: vec3u) {
   let fogLvl = envProbeParams.fogInfo.x;
   let fogCol = envProbeParams.fogInfo.yzw;
   if (hitR.t >= 0.0) {
-    seen = air(reflLitHit(ro, safe, hitR, envProbeParams.faceInfo.z * 2u, 0.0), safe, hitR.t);
+    seen = air(reflLitHit(ro, safe, hitR, reflAlbedo(hitR), envProbeParams.faceInfo.z * 2u, 0.0), safe, hitR.t);
     if (fogLvl > 0.01) {
       let fogAmt = 1.0 - exp(-max(hitR.t - 80.0, 0.0) * (0.0006 + 0.0022 * fogLvl) * fogLvl);
       seen = mix(seen, fogCol, clamp(fogAmt, 0.0, 0.92));
