@@ -408,6 +408,7 @@ const ALL_CHECKS = [
   ['even-car', 'node', ['test/even-car.mjs'], false],
   // Over, up and across what stands in a body's way, on the built core (#2498).
   ['traverse', 'node', ['../kits/test/traverse.mjs'], false],
+  ['breach-path', 'node', ['--test', '../kits/test/motion/breach-path.test.ts'], false, here, { noCore: true }],
   ['swim', 'node', ['../games/voxels-world/test/swim.mjs'], false],
   ['traverse-streets', 'node', ['../kits/test/traverse-streets.mjs'], false],
   ['jetpack', 'node', ['test/jetpack.mjs'], false],
@@ -482,6 +483,7 @@ const ALL_CHECKS = [
   ['weapon-clearance', 'node', ['../kits/test/weapon-clearance.mjs'], false],
   ['character-street', 'node', ['../kits/test/character-street.mjs'], false],
   ['character-turns', 'node', ['../kits/test/character-turns.mjs'], false],
+  ['power-loadouts', 'node', ['--test', '../kits/test/motion/power-loadouts.test.ts'], false],
   ['window-entry', 'node', ['--test', '../kits/test/motion/window-entry.test.ts'], false],
   ['motion-lab', 'node', ['../kits/test/motion-lab.mjs'], false],
   ['character-graph', 'node', ['../kits/test/character-graph.mjs'], false, here, { noCore: true }],

@@ -431,7 +431,7 @@ Raw positions and sizes use 10 cm cells, speeds use cells per second and the cam
 
 ### Separate moving fragments from settled rubble
 
-Use a second offline control to see why a straight sprint slows down. It uses the same supported floor, a 30 cm wall and the rocket pressure wave. It traces a ray at one second and immediately applies the impact. There is no projectile flight. Start with one material and rate. Omit both filters to run brick, plaster, wood, glass and steel at 30, 60 and 120 Hz.
+Use a second offline control to see why a straight sprint slows down. It uses the same supported floor, a 30 cm wall and the rocket pressure wave. It traces a ray at one second and immediately applies the impact. There is no projectile flight. Start with one material and rate. Omit both filters to run brick, plaster, wood, glass, steel and concrete at 30, 60 and 120 Hz.
 
 ```sh
 node kits/test/motion/breach-debris.ts --material brick --fps 60
@@ -448,7 +448,19 @@ Each group shoots from both sides with two aim offsets. The default rounds the f
 
 The last two runs are diagnostic interventions. Both verify the starting panel, the initial fragments and the opening before movement resumes. A change can also wake neighbours or affect subsequent contacts. Keep the ordinary run as the gameplay result.
 
+Read `firstLoss` from three metres before the near face. It records the first forward speed below 4 m/s, foot height, lateral drift, grounded feet and opposing contacts. Compare with the previous sample in `speedBeforeMps`. The time in `recoveredMs` runs from this first loss until forward speed first returns to 4 m/s. It is `null` without a loss or a recovery. Body zero means the standing world. A cell count identifies a fragment from the initial blast. The solver reports only the strongest contacts, so an empty list cannot rule out a collision.
+
+Check `slowest` from one metre before the near face to one metre beyond the far face. The sustained count requires 4 m/s throughout that window as well as a fast crossing. `stalledMs` adds up the samples below 1 m/s in the window. A runner can stall, regain speed and still post an excellent crossing speed.
+
+When the runner reaches two metres inside, reverse for up to two seconds. `returnMs` measures the time to get one metre clear on the starting side. A missing entry or a failed return gives `null`. Check `maxDriftM` and `returnDriftM` separately. On a real facade, verify both crossings against the wall before the shot so a detour through a doorway cannot pass.
+
 The first count requires the feet to reach two metres beyond the wall within five seconds from the start. The second also requires at least 4 m/s of solver speed at the first far-face crossing. Use `--json` to check shot placement, lateral drift, speeds and the number of cells that filled in again (`refilled`). That count samples a fixed strip two seconds from the start. It covers the central 40 cm, from 30 cm to 1.7 m above the floor, through the wall and 30 cm beyond each face. It counts standing cells that were clear immediately after the blast. A moving body can still be in the way when that count is zero.
+
+### Check the last instant of a running punch
+
+Run `node kits/test/motion/powered-strike.test.ts` for the offline strike. Compare the same approach at 30, 60 and 120 Hz. A wall that enters reach 145 ms after release should take one hit. At 30 Hz the next frame ends at 166.7 ms, so the strike samples the runner’s position at the 160 ms deadline between the last two measured positions. A contact at 161 ms must miss. The ray uses the current facing, so a turn away or a cancellation can still prevent a hit.
+
+Use `node kits/test/motion/powered-strike.ts chain 60` to see the runner cross two glass walls and stop against steel. This course tests contact and passage with the local solver. Live controls and punch animation remain separate work.
 
 ### Checks by area
 

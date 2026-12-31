@@ -2,6 +2,8 @@
 
 Run `node --test kits/test/motion/window-entry.test.ts` from the repo root with a matching `engine/page/core.wasm`. The motion course builds upper floors, walls and panes with ordinary world edits. The first test removes glass from the same wall in stages, leaving one corner cell in the way before clearing it.
 
+Run `node --test games/voxels-world/test/house-rooms.mjs` for the generated café. Facing +Z from the third-storey sill at (147, 181, 199), the probe returns `low` even after a core strike clears the lower pane. The wooden bottom rail blocks the first row at z = 201. The two panes offer only eight and seven rows between rails. The floor at (147, 175, 204) has room to stand, but the walker cannot reach it through this sash. At x = 149 the stone divider makes the approach `narrow`.
+
 ## Asking about a climb
 
 Import `windowEntry` from `../../characters/window-entry.ts`. Pass the local core, the climbing pose's `feet` in world cells and the unit wall normal pointing inward (`into` in traversal). The caller owns the climb and decides when to ask. The query reads `world_stops` for collision and `world_kind` for material. It does no editing or movement.

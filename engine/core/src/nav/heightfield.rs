@@ -607,6 +607,36 @@ pub(crate) struct TileBuffers {
     solid_rows: Vec<u64>,
 }
 
+/// Bit x records whether the cell at x blocks a gap probe. Classify the row in
+/// parallel before packing so the compiler can vectorize the material checks.
+#[inline]
+fn solid_mask(row: &[Kind; 64]) -> u64 {
+    let flags = row.map(|kind| u8::from(walked(kind) != 0));
+    let mut mask = [0u8; 8];
+    for (byte, group) in mask.iter_mut().zip(flags.as_chunks::<8>().0) {
+        // Each byte holds just one bit. The multiply shifts bit 8*i by
+        // 7*(8-i) into bit 56+i, with no overlapping terms or carries.
+        *byte = (u64::from_le_bytes(*group).wrapping_mul(0x0102_0408_1020_4080) >> 56) as u8;
+    }
+    u64::from_le_bytes(mask)
+}
+
+#[test]
+fn solid_mask_matches_walked_for_every_kind_and_bit() {
+    for x in 0..64 {
+        let mut row = [0; 64];
+        row[x] = crate::kinds::ROCK as Kind;
+        assert_eq!(solid_mask(&row), 1u64 << x);
+    }
+    for first in (0..=Kind::MAX).step_by(64) {
+        let row = std::array::from_fn(|x| first + x as Kind);
+        let mask = solid_mask(&row);
+        for (x, &kind) in row.iter().enumerate() {
+            assert_eq!((mask >> x) & 1 != 0, walked(kind) != 0, "kind {kind}");
+        }
+    }
+}
+
 impl TileBuffers {
     fn gather(&mut self, region: Region, ly: usize, height: usize) {
         if ly == 0 {
@@ -616,11 +646,7 @@ impl TileBuffers {
         for (dy, layer) in region.cells.as_chunks::<{ 64 * 64 }>().0.iter().enumerate() {
             let y = ly + dy;
             for (z, row) in layer.as_chunks::<64>().0.iter().enumerate() {
-                let mut solid = 0;
-                for (x, &kind) in row.iter().enumerate() {
-                    solid |= u64::from(walked(kind) != 0) << x;
-                }
-                self.solid_rows[y * 64 + z] = solid;
+                self.solid_rows[y * 64 + z] = solid_mask(row);
             }
             for cz in 0..TILE_COLS {
                 for cx in 0..TILE_COLS {

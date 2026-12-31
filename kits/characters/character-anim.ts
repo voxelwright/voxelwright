@@ -364,6 +364,8 @@ export interface CharacterAnimInstance {
   offX: number
   offZ: number
   readonly shoes: readonly [HeldShoe, HeldShoe]
+  /** Hip, knee and ankle rotations of each leg before fitting the shoes. */
+  readonly beforeShoes: Float32Array
   /** Both toes in the world as last drawn, and how they and the hips went from the frame before: x, y, z each. */
   readonly toesAt: Float64Array
   readonly toesGo: Float64Array
@@ -546,6 +548,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     offX: 0,
     offZ: 0,
     shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false }],
+    beforeShoes: new Float32Array(24),
     toesAt: new Float64Array(6),
     toesGo: new Float64Array(6),
     lastSidearmCarry: false,
@@ -2196,20 +2199,49 @@ function keepToes(inst: CharacterAnimInstance, anchor: readonly number[], dt: nu
   }
 }
 
+const SHOE_CONTACT = [Contact.leftHeel | Contact.leftBall, Contact.rightHeel | Contact.rightBall] as const
+
+function needsShuffle(shoe: HeldShoe, other: HeldShoe, off: number): boolean {
+  return shoe.on && !shoe.step && !other.step && Math.hypot(shoe.byX, shoe.byZ) > off
+}
+
+function standsStill(inst: CharacterAnimInstance, p: Person): boolean {
+  return (p.footMotion?.requested ?? 0) < 1 && Math.hypot(inst.velX, inst.velZ) < 3
+}
+
+/** The last drawn leg already includes the step back under a stopped body. When the next take
+ * continues that step, blend from the leg before the fit or holdShoes adds its lift and travel twice. */
+function resumeShuffle(inst: CharacterAnimInstance, p: Person): void {
+  if (!standsStill(inst, p)) return
+  const rig = limbRigFor(inst.asset), contacts = inst.matcher!.now.contacts
+  for (const k of [0, 1] as const) {
+    const shoe = inst.shoes[k], leg = k ? rig.legR : rig.legL
+    if (!leg || !shoe.on || shoe.quick || !(contacts & SHOE_CONTACT[k])) continue
+    if (!shoe.step && !needsShuffle(shoe, inst.shoes[1 - k], SHUFFLES.off)) continue
+    let from = k * 12
+    for (const node of leg) for (let i = 0; i < 4; i++) inst.inertializer.srcR[node * 4 + i] = inst.beforeShoes[from++]
+    return // As in holdShoes, only one shoe steps at a time.
+  }
+}
+
 /** Holds each shoe the recording says carries the body where it came down, until it lifts again: whatever the drawn body is
  * let back by, a take played a little quick or slow, or two of them blended, does not show at the ground. */
 function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], contacts: number, dt: number): void {
   const rig = limbRigFor(inst.asset), wm = inst.worldMats, scale = inst.variety.heightScale, c = Math.cos(inst.facing), s = Math.sin(inst.facing)
   const creeps = heldUp(inst) === 'creeps', by = creeps ? CREEPS : SHUFFLES
-  const stands = creeps || (p.footMotion?.requested ?? 0) < 1 && Math.hypot(inst.velX, inst.velZ) < 3
+  const stands = creeps || standsStill(inst, p)
   let moved = false
   for (const k of [0, 1] as const) {
     const leg = k ? rig.legR : rig.legL, toe = k ? rig.toeR : rig.toeL, shoe = inst.shoes[k]
     if (!leg || toe < 0) continue
     drawnAtNode(inst, toe, anchor, TOE_AT)
     let lift = 0
-    const carries = !!(contacts & (k ? Contact.rightHeel | Contact.rightBall : Contact.leftHeel | Contact.leftBall))
-    if (carries && shoe.on && !shoe.step && stands && !inst.shoes[1 - k].step && Math.hypot(shoe.byX, shoe.byZ) > by.off) { shoe.step = 1e-6; shoe.fromX = shoe.byX; shoe.fromZ = shoe.byZ }
+    const carries = !!(contacts & SHOE_CONTACT[k])
+    if (carries) {
+      let to = k * 12
+      for (const node of leg) for (let i = 0; i < 4; i++) inst.beforeShoes[to++] = inst.localR[node * 4 + i]
+    }
+    if (carries && stands && needsShuffle(shoe, inst.shoes[1 - k], by.off)) { shoe.step = 1e-6; shoe.fromX = shoe.byX; shoe.fromZ = shoe.byZ }
     if (shoe.step && carries && (stands || shoe.quick)) {
       const how = shoe.quick ? CATCHES : by
       shoe.step = Math.min(1, shoe.step + dt / how.seconds)
@@ -3833,6 +3865,7 @@ export function stepCharacterAnim(
     } else if (decision.mode === 'inertialize') {
       const stop = freeMotion && want.clip === asset.clipAliases.idle && isGaitClip(asset, inst.activeClip)
       snapshotPose(inst, stop ? 2 * decision.duration : decision.duration, null, decision.blendModel)
+      if (matched && wasMatched) resumeShuffle(inst, p)
       // (At a run on both sides of it: what they leave goes on as it went, or the body is dragged back to where it left it.)
       if (climbs && !override?.clip) for (let k = 0; k < 3; k++) inst.snapGoes[k] = inst.outGoes[k]
       if (stop) inst.inertializer.followThrough = asset.upperBodyMask

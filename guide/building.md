@@ -147,4 +147,6 @@ To diagnose a [sprint through a broken wall](/gameplay#compare-two-runs-at-a-wal
 
 The linker installs packages once per lockfile hash under `~/.cache/vw-node-modules`. Set `VW_NODE_MODULES_STORE` to use another cache root. It replaces old links to the main checkout automatically and leaves real directories alone. The root gate checks packages before running other checks. Use `node scripts/worktree-link.ts --check` to check the SF build too.
 
+If core.wasm is absent from `engine/page` and `engine/core` is clean, the linker also copies a matching full set of Wasm modules (core, Brotli and engine sound) from `~/.village/engine/core-cache` (override with `VW_CORE_CACHE`). It prefers release, then fast-wasm. These are private copies. An existing core file or symlink leaves all three untouched. Use `--no-core` to skip lookup or `--check` to report availability. A miss is harmless and never starts Cargo. Run `npm --prefix engine run core` when needed. `--unlink` leaves the copies in place.
+
 Never run `npm ci` in a linked worktree. Avoid `npm install` there too. Some npm versions replace the link with a private directory, which the linker leaves alone. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.ts` from the repository root.
