@@ -21,13 +21,14 @@ section when it works.
   failures over N runs before and after a fix; one green run proves nothing.
 - **Not on this machine during soaks.** Extra load shows up as `frame_stall` in whoever is recording. Use an
   isolated machine for load experiments.
-- **Perf Lab attribution.** For `frame_stall` hitches, capture with `node engine/test/play-gate.mjs --trace <dir>` and diagnose with `autopsy <dir> --symbols <symbols> --dist <dist> --onsets --drill <fn>` (`engine/perf/autopsy.mjs`). For compile or `cold_draw` hitches, run `node engine/perf/readiness.mjs run --dist <dist>`. Prove timing fixes with paired `ab run --verbose` (`guide/perf-lab.md`).
+- **Perf Lab attribution.** For `frame_stall` hitches, capture with `node engine/test/play-gate.mjs --trace <dir>` and diagnose with `autopsy <dir> --symbols <symbols> --dist <dist> --onsets --drill <fn>` (`engine/perf/autopsy.mjs`). For compile or `cold_draw` hitches, run `node engine/perf/readiness.mjs run --dist <dist>`. When the wait is on another thread, `npm --prefix engine run -s perf -- timeline --autopsy <dir>` shows the path across workers and GPU. Prove timing fixes with paired `ab run --verbose` (`guide/perf-lab.md`).
 
 ## WebGPU
 
 - **What you get.** "an error message that shows up in the console that has no associated line number" (Jones).
   Ours goes `uncapturederror` → `gpu.faults` → `gpu_fault` anomaly, and console errors matching WebGPU words
   become critical `console_error`.
+- **Check the shader without a GPU.** `npm --prefix engine run -s perf -- shader-lint --pass all --validate` compiles every engine pass offline and flags struct layouts and unguarded NaN sources.
 - **Attribute it.** Wrap the suspect encoder or pass in `device.pushErrorScope('validation')` (or
   `'out-of-memory'`, `'internal'`); `popErrorScope()` resolves to "the first error captured in the scope, or null".
   Push and pop in the same synchronous stretch: across an `await`, scopes pop "effectively at random". Bisect by
@@ -82,6 +83,7 @@ section when it works.
 - **What survives.** The crash breadcrumb (`vw.crashbox.v1`), every 2 s and on notable events; the next boot
   reports `unclean_exit` with memory, counts and the last 20 events (#296).
 - **Reproduce in desktop Chrome.** `node engine/perf/mem-ledger.mjs run --profile phone --route tower --dist <dist>` attributes peak JS/Wasm/GPU memory and leaks against phone/iOS caps; `engine/test/phone-memory.mjs`, `drive-soak.mjs`, `chaos-soak.mjs` (seeded), and `replay-session.mjs` cover soak/breadcrumb repro; prove phone memory fixes with paired `ab run --preset phone-tower --verbose` (`guide/perf-lab.md`). The old scripted test passed while the phone died; prefer the plain drive.
+- **Which phones, since when.** `npm --prefix engine run -s perf -- mobile-telemetry aggregate --group-by device` and `npm --prefix engine run -s perf -- mobile-telemetry regress` read the triaged reports; `npm --prefix engine run -s perf -- mobile-telemetry playbook` says how to record memory on a real iPhone.
 - **Phone-only timing.** iOS waits on the swapchain inside `getCurrentTexture()`/`submit()` (case 4), and its
   `timestamp-query` is not trusted (`raw-webgpu`). Read `presentWaitMs`, not `cpuMs`, for that wait.
 - **Blind spots.** `performance.memory` is absent on Safari (though `memory_pressure` still watches `crashState` WASM + GPU ledger budgets). Desktop emulation does not reproduce jetsam; the owner's

@@ -21,6 +21,7 @@ import {
 } from './ceilings-lib.mjs'
 import { buildFrameLabAblateArgs, fuseFiles, parseCliArgs, scanCeilings, validateOutDir } from './ceilings.mjs'
 import { formatHelp, resolveChildCwd, runCli, SUBCOMMANDS } from './cli.mjs'
+import { ENGINE_PASSES } from './shader-isa.mjs'
 import { SYMBOLS_FORMAT, SYMBOLS_VERSION } from './wasm-symbols.mjs'
 import { MARK_NAME } from '../test/play-trace.mjs'
 
@@ -704,14 +705,15 @@ await test('empty and invalid inputs throw clear descriptive errors', () => {
 
 console.log('=== Unit Tests: cli.mjs & ceilings.mjs CLI ===')
 
-await test('cli.mjs --help / -h / help exits 0, lists all 13 subcommands, and documents -s flag (#16)', () => {
+await test('cli.mjs --help / -h / help exits 0, lists all 21 subcommands, and documents -s flag (#16)', () => {
   assert.deepEqual(SUBCOMMANDS.map((s) => s.name),
-    ['isa', 'frame', 'autopsy', 'symbols', 'mem', 'tape', 'ab', 'ceilings', 'damage', 'sim-lab', 'sim-gate', 'audio-track', 'readiness'])
+    ['isa', 'frame', 'autopsy', 'symbols', 'mem', 'tape', 'ab', 'ceilings', 'damage', 'sim-lab', 'sim-gate', 'audio-track', 'readiness',
+      'timeline', 'gpu-counters', 'look-dev', 'shader-audit', 'mobile-telemetry', 'shader-lint', 'roofline', 'shader-qa'])
   for (const arg of ['--help', '-h', 'help']) {
     const res = spawnSync(process.execPath, [CLI, arg], { cwd: REPO_ROOT, encoding: 'utf8' })
     assert.equal(res.status, 0, `${arg} should exit 0`)
     for (const sub of SUBCOMMANDS) {
-      assert.ok(res.stdout.includes(`\n  ${sub.name.padEnd(12)} ${sub.summary}\n`), `help output missing subcommand ${sub.name}`)
+      assert.ok(res.stdout.split('\n').some((line) => line.trim().replace(/ +/, ' ') === `${sub.name} ${sub.summary}`), `help output missing subcommand ${sub.name}`)
     }
   }
   assert.match(formatHelp(), /npm --prefix engine run -s perf --/)
@@ -731,7 +733,7 @@ await test('cli.mjs unknown subcommand exits 2 with actual value, valid list, an
   const res = spawnSync(process.execPath, [CLI, 'bogus-cmd'], { cwd: REPO_ROOT, encoding: 'utf8' })
   assert.equal(res.status, 2)
   assert.match(res.stderr, /bogus-cmd/)
-  assert.match(res.stderr, /isa, frame, autopsy, symbols, mem, tape, ab, ceilings, damage, sim-lab, sim-gate, audio-track, readiness, help/)
+  assert.match(res.stderr, /isa, frame, autopsy, symbols, mem, tape, ab, ceilings, damage, sim-lab, sim-gate, audio-track, readiness, timeline, gpu-counters, look-dev, shader-audit, mobile-telemetry, shader-lint, roofline, shader-qa, help/)
   assert.match(res.stderr, /--help/)
 })
 
@@ -1124,6 +1126,18 @@ await test('ceilings.mjs scan parses and forwards --size and --dist to frame-lab
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+await test('a heavy shader of any engine pass points back at that pass and pipeline, and --isa-pass takes them all (#2883)', async () => {
+  const heavy = (pass, label, source = `${pass}/${label}`) => ({ pass, label, source, stage: 'compute', entryPoint: 'main',
+    primary: { registers: 200, localMemoryBytes: 64, estimatedOccupancyPct: 12.5 } })
+  const next = (isa) => fuseCeilings({ isa }).opportunities[0].nextCommand
+  assert.equal(next(heavy('gi', 'gi-trace')), 'node engine/perf/cli.mjs isa --pass gi --pipeline gi-trace --json')
+  assert.equal(next(heavy('far', 'far cull draws')), "node engine/perf/cli.mjs isa --pass far --pipeline 'far cull draws' --json")
+  assert.equal(next(heavy('shader', 'main', '/tmp/a.wgsl')), 'node engine/perf/cli.mjs isa --pass all --json')
+  const help = spawnSync(process.execPath, [CEILINGS_CLI, '--help'], { encoding: 'utf8' }).stdout
+  assert.ok(help.includes(ENGINE_PASSES.join(', ')), help)
+  await assert.rejects(scanCeilings({ isa: true, isaPass: 'water' }), /unknown --isa-pass "water"; expected one of: all, .*pagedCascadeMips/)
 })
 
 await test('extractIsa ranks all live marchVis entries with per-entry nextCommand and moves fallback cs_vis to skippedOrLowValue', () => {

@@ -4,7 +4,7 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "lib": ["ES2023", "DOM", "DOM.Iterable"], "types": ["node", "@webgpu/types"] },
   "include": [
-    "scripts/typescript/page-globals.ts", "engine/kit/tools/**/*.ts", "engine/perf/**/*.ts",
+    "scripts/typescript/page-globals.ts", "engine/kit/tools/**/*.ts", "engine/perf/look-dev.ts", "engine/perf/shader-qa.ts",
     "engine/plugins/paint/bench.ts", "engine/studio/**/*.ts", "engine/shader/examples/**/*.ts",
     "services/site/scripts/**/*.ts", ".agents/skills/trailer/rig/clock.ts", ".agents/skills/trailer/rig/overlay.ts", ".agents/skills/trailer/rig/set.ts",
     "engine/bay/house_render_judge.ts", "engine/bay/north-beach-shots.ts", "engine/bay/recon/check_pack.ts", "engine/bay/recon/photograph.ts",
@@ -18,5 +18,5 @@
     "services/deploy/studio-render.ts", "services/deploy/studio.ts", "services/deploy/world-launch.ts", "services/site/designs/support-button/site-check.ts",
     "services/site/writing/bench.ts", "services/site/writing/e2e-passkey.ts"
   ],
-  "exclude": ["**/node_modules", "**/test", "**/tests", "**/fixtures", "**/*.test.ts", "engine/plugins/*/check.ts", "engine/perf/causes.ts", "engine/perf/sass-analyze.ts", "engine/perf/sim-gate.ts", "engine/perf/sim-lab.ts"]
+  "exclude": ["**/node_modules", "**/test", "**/tests", "**/fixtures", "**/*.test.ts", "engine/plugins/*/check.ts"]
 }

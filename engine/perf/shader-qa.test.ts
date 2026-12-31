@@ -475,6 +475,14 @@ test('boundary continuity passes smooth ramp, fails abrupt step, and rejects fra
   assert.equal(horizonOnly.pass, true)
   assert.equal(horizonOnly.nearFarSeamStatus, 'not-measured')
 
+  // Only a whole word names a near/far seam: 'linear' and 'farm' hold the letters and are not one.
+  const statusOf = (name: string, source?: string) => evaluateBoundaryContinuity(smooth, [
+    { name, orientation: 'horizontal', position: 16, bandWidth: 4, ...(source ? { source } : {}) },
+  ]).nearFarSeamStatus
+  for (const name of ['linear-ramp', 'farm-road', 'nearest-filter']) assert.equal(statusOf(name), 'not-measured', name)
+  for (const name of ['near-far', 'FAR tile edge', 'near_far_band', 'voxel/impostor']) assert.equal(statusOf(name), 'measured', name)
+  assert.equal(statusOf('band-1', 'near-voxel-far-impostor'), 'measured')
+
   // Abrupt brightness step across horizontal seam at y = 16
   const stepped = solidFrame(32, 32, 90, 90, 90, 'stepped-seam')
   for (let y = 16; y < 32; y++) {

@@ -12,6 +12,7 @@ import { coreBuildOf } from '../page/core-meta.ts'
 import { createMcpHandler } from '../studio/mcp.ts'
 import { MARK_NAME } from '../test/play-trace.mjs'
 import { assertReport } from './autopsy.mjs'
+import { ENGINE_PASSES } from './shader-isa.mjs'
 import { writeTape } from './tape-lib.mjs'
 import { loadSymbols, parseWasm, verifySymbols } from './wasm-symbols.mjs'
 
@@ -50,6 +51,10 @@ test('tools/list advertises seven distinct Perf Lab tools with closed object sch
   const ceilProps = lab.find(t => t.name === 'game_perf_ceilings').inputSchema.properties
   assert.match(ceilProps.size.description, /3384x1289/)
   assert.match(ceilProps.dist.description, /frame-lab/)
+  // Studio spells the passes out, so a pass added to shader-isa.mjs has to be added there too.
+  const { pass } = lab.find(t => t.name === 'game_perf_isa').inputSchema.properties
+  assert.deepEqual(pass.enum, ['all', ...ENGINE_PASSES])
+  assert.deepEqual(ceilProps.isaPass.enum, pass.enum)
   for (const { inputSchema: schema } of lab) {
     assert.equal(schema.type, 'object')
     assert.equal(schema.additionalProperties, false)
@@ -336,6 +341,7 @@ test('ceilings rejects options that do not apply and reports bad inputs', async 
 test('invalid arguments return actionable MCP errors and leave the server usable', async () => {
   await call('isa', { pass: 'marchVis', wgsl: 'a.wgsl' }, /exactly one/)
   await call('isa', { diff: ['one.wgsl'] }, /two WGSL paths/)
+  await call('isa', { pass: 'water' }, /pass must be one of all, marchVis.*pagedCascadeMips/)
   await call('frame_bench', { action: 'bench' }, /--pass/)
   await call('frame_bench', { action: 'bench', iters: 3 }, /iters.*multiple of 2/)
   await call('frame_bench', { action: 'ablate', pass: 'march-vis', matrix: 'script.mjs' }, /\.json/)

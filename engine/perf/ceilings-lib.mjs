@@ -432,8 +432,10 @@ function isaNextCommand(entry) {
   if (entry.pass === 'marchShade') {
     return framePassNextCommand(entry.pass)
   }
-  if (entry.pass === 'taa' || entry.pass === 'puffs') {
-    return `node engine/perf/cli.mjs isa --pass ${entry.pass} --pipeline ${entry.label} --json`
+  // shader-isa names a report of an engine pass `<pass>/<pipeline label>`; a report of a file has its path there.
+  if (entry.source === `${entry.pass}/${entry.label}`) {
+    const label = /\s/.test(entry.label) ? `'${entry.label}'` : entry.label
+    return `node engine/perf/cli.mjs isa --pass ${entry.pass} --pipeline ${label} --json`
   }
   return `node engine/perf/cli.mjs isa --pass all --json`
 }

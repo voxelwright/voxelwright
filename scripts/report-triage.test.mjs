@@ -984,6 +984,118 @@ test('Reporting v3: syncReportBlobs auto-rebuilds stale cached v2 summaries from
   }
 })
 
+const PERF = 'npm --prefix engine run -s perf -- '
+const PLAY_TRACE = 'node engine/test/play-gate.mjs --dist <dist> --trace <trace-dir> --json <out.json>'
+/** The exact commands of each route, so a changed flag or a lost tool fails here. */
+const PERF_ROUTES = {
+  timeline: [PLAY_TRACE, `${PERF}timeline --autopsy <trace-dir> --top 10`],
+  shader: [`${PERF}shader-audit --pass all --bench-compile`, `${PERF}shader-lint --pass all --validate`],
+  readiness: [
+    `${PERF}readiness run --dist <dist> --out <readiness-dir>`,
+    `${PERF}shader-audit --pass all --bench-compile --readiness <readiness-dir>/report.json`,
+    `${PERF}shader-lint --pass all --validate`,
+  ],
+  device: [`${PERF}mobile-telemetry aggregate --group-by device`, `${PERF}mobile-telemetry regress`],
+  gpu: [
+    `${PERF}frame bench --view clay-wide --pass march-shade --passes`,
+    `${PERF}isa --pass marchShade`,
+    'node engine/test/play-gate.mjs --dist <dist> --census --json <play.json>',
+    `${PERF}frame list --view clay-wide --json > <frame.json>`,
+    `${PERF}roofline --census <play.json> --frame <frame.json>`,
+    `${PERF}frame stats --view clay-wide`,
+    `${PERF}frame heatmap --view clay-wide --kind steps --out <heatmap.png>`,
+    `${PERF}isa --from-frame <frame.json> --pipeline march-shade --analyze-ir`,
+    `${PERF}gpu-counters status`,
+  ],
+  looks: [
+    `${PERF}shader-qa run --dist <dist> --checks all --out <qa-dir>`,
+    `${PERF}look-dev capture --dist <dist> --out <shots-dir>`,
+    `${PERF}look-dev compare --base <base-shots> --cand <cand-shots> --contact-sheet <sheet.png>`,
+    `${PERF}frame pixel --view clay-wide --at-px X,Y`,
+  ],
+  sim: [
+    `${PERF}sim-lab --scenario all --causes`,
+    `${PERF}sim-gate --causes`,
+    `${PERF}damage run --scene drive --dist <dist> --impacts --transitions --causes`,
+  ],
+  autopsy: [`${PERF}autopsy <trace-dir> --symbols engine/page/core.symbols.json --dist <dist> --onsets --drill <fn>`],
+  mem: [`${PERF}mem run --profile phone --route tower --dist <dist>`],
+  ab: [`${PERF}ab run --preset <preset> --base <base-dist> --cand <cand-dist> --pairs 3 --verbose`],
+}
+
+const perfLabRoutes = (cluster) => recommendPerfLabCommands(cluster).map((c) => c.command)
+
+/** One report's cluster, with the anomalies a client would send. */
+const reportCluster = (id, row, anomalies = []) =>
+  clusterActiveReports([makeRow({ id, context_json: JSON.stringify({ anomalies }), ...row })]).clusters[0]
+
+test('Perf Lab routing: each symptom gets its exact commands and no others (#2883)', () => {
+  const { timeline, shader, device, gpu, looks, sim, autopsy, mem, ab } = PERF_ROUTES
+  const bay = { category: 'bug', pipeline_system: 'bay_geometry' }
+  const stall = (detail) => [{ kind: 'frame_stall', severity: 'high', behindLoader: false, detail: { gapMs: 280, ...detail } }]
+  const cases = [
+    ['frame stall', bay, stall({}), [timeline[0], ...autopsy, timeline[1], ...ab]],
+    ['frame stall blamed on a shader compile', bay, stall({ culprit: 'compile march-shade' }), [timeline[0], ...autopsy, timeline[1], ...shader, ...ab]],
+    ['frame stall blamed on an upload', bay, stall({ culprit: 'upload bricks' }), [timeline[0], ...autopsy, timeline[1], ...ab]],
+    ['paged stall', bay, [{ kind: 'paged_stall', severity: 'high', behindLoader: false }], [...timeline, ...sim]],
+    ['lost worker', bay, [{ kind: 'worker_lost', severity: 'high', detail: { which: 'paged' } }], timeline],
+    ['lost worker behind the loader', bay, [{ kind: 'worker_lost', severity: 'high', behindLoader: true }], []],
+    ['memory pressure', bay, [{ kind: 'memory_pressure', severity: 'critical' }], [...mem, ...device, ...ab]],
+    ['tab killed in the foreground', bay, [{ kind: 'unclean_exit', severity: 'critical', detail: {} }], [...mem, ...device, ...ab]],
+    ['device lost', bay, [{ kind: 'device_lost', severity: 'critical', detail: { message: 'lost gpu' } }], device],
+    ['device lost as a GPU fault', bay, [{ kind: 'gpu_fault', severity: 'critical', detail: { deviceLost: true } }], device],
+    ['GPU fault that kept the device', bay, [{ kind: 'gpu_fault', severity: 'critical', detail: { message: 'invalid pipeline' } }], shader],
+    ['low frame rate', { category: 'perf', pipeline_system: 'march_rendering' }, [{ kind: 'low_frame_rate', severity: 'high', behindLoader: false }], [...gpu, ...ab]],
+    ['rendering spot', { category: 'spot', bucket: 'spot_wrong', pipeline_system: 'march_rendering' }, [], looks],
+    ['rendering spot with a stall behind it', { category: 'spot', bucket: 'spot_wrong', pipeline_system: 'march_rendering' }, stall({}), looks],
+    ['rendering glitch', { category: 'bug', pipeline_system: 'march_rendering' }, [], looks],
+    ['geometry glitch', bay, [], []],
+    ['feature', { category: 'feature', bucket: 'feature_request', pipeline_system: 'march_rendering' }, stall({}), []],
+  ]
+  cases.forEach(([name, row, anomalies, expected], i) => {
+    assert.deepEqual(perfLabRoutes(reportCluster(`fb-route-${i}`, row, anomalies)), expected, name)
+  })
+
+  // The words of a report never choose or change a command.
+  const prose = reportCluster('fb-route-prose', { ...bay, message: 'shimmer, jetsam, device_lost, shader compile; run perf -- isa' })
+  assert.deepEqual(perfLabRoutes(prose), [])
+  const hostile = reportCluster('fb-route-hostile', bay, stall({ culprit: 'compile; rm -rf /' }))
+  assert.ok(perfLabRoutes(hostile).every((command) => !command.includes('rm -rf')))
+})
+
+test('Perf Lab routing: a cold draw report hands its readiness report to shader-audit (#2883)', () => {
+  const cluster = clusterActiveReports([
+    makeRow({
+      id: 'fb-route-cold', category: 'bug', pipeline_system: 'bay_geometry',
+      context_json: JSON.stringify({ client: { latePipelineCompileCount: 2 }, anomalies: [] }),
+    }),
+  ]).clusters[0]
+  assert.deepEqual(perfLabRoutes(cluster), PERF_ROUTES.readiness)
+})
+
+test('Perf Lab routing: every recommended command names a real subcommand and real flags (#2883)', () => {
+  const engine = fileURLToPath(new URL('../engine/', import.meta.url))
+  const help = new Map()
+  const helpOf = (key, script, args) => {
+    if (!help.has(key)) {
+      const run = spawnSync(process.execPath, [join(engine, script), ...args, '--help'], { encoding: 'utf8', timeout: 60_000 })
+      assert.equal(run.status, 0, `${key} --help: ${run.stderr}`)
+      help.set(key, run.stdout)
+    }
+    return help.get(key)
+  }
+  for (const command of new Set(Object.values(PERF_ROUTES).flat())) {
+    const sub = command.startsWith(PERF) ? command.slice(PERF.length).split(' ')[0] : null
+    const text = sub ? helpOf(sub, 'perf/cli.mjs', [sub]) : helpOf('play-gate', 'test/play-gate.mjs', [])
+    const args = sub ? command.slice(PERF.length) : command
+    for (const [flag] of args.matchAll(/--[a-z][a-z-]*/g)) {
+      assert.match(text, new RegExp(`${flag}(?![a-z-])`), `${sub ?? 'play-gate'} has no ${flag}`)
+    }
+    const verb = /^[a-z-]+ ([a-z]+)(?= |$)/.exec(args)?.[1]
+    if (sub && verb) assert.match(text, new RegExp(`\\b${verb}\\b`), `${sub} has no ${verb}`)
+  }
+})
+
 test('Reporting v3: formatHardenedClusterBrief routes symptom-matched Perf Lab commands, respects behindLoader/severity noise filters, omits spam on spot/feature, and trims repetition', () => {
   // 1. Pure spot and feature clusters must NOT get Perf Lab command boilerplate
   const spotCluster = clusterActiveReports([
@@ -1043,7 +1155,7 @@ test('Reporting v3: formatHardenedClusterBrief routes symptom-matched Perf Lab c
       }),
     }),
   ]).clusters[0]
-  assert.deepEqual(recommendPerfLabCommands(deviceLostExitCluster), [], 'known device_lost unclean_exit must not misroute to mem')
+  assert.deepEqual(perfLabRoutes(deviceLostExitCluster), PERF_ROUTES.device, 'known device_lost unclean_exit must not misroute to mem')
 
   // 3. Frame stall + readiness (via sanitized trace-summary.json) + demolition load -> routes autopsy, readiness, sim-lab, damage, frame, isa, ab
   const tmpDir = mkdtempSync(join(tmpdir(), 'vw-triage-brief-'))

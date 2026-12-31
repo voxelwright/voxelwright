@@ -1496,6 +1496,9 @@ function validateSeamThresholds(thresholds: SeamThresholds, name: string): void 
   }
 }
 
+/** A whole word, with `_` as a separator too, so that `linear-ramp` is not a near seam. */
+const NEAR_FAR_WORD = /(?<![a-z0-9])(?:near|far|impostors?)(?![a-z0-9])/i
+
 export function evaluateBoundaryContinuity(
   image: SrgbFrame,
   seams: readonly SeamSpec[],
@@ -1633,7 +1636,7 @@ export function evaluateBoundaryContinuity(
     }
   })
 
-  const hasNearFarSeam = seams.some((s) => /near|far|impostor/i.test(s.name) || /near|far|impostor/i.test(s.source ?? ''))
+  const hasNearFarSeam = seams.some((s) => NEAR_FAR_WORD.test(s.name) || NEAR_FAR_WORD.test(s.source ?? ''))
   const nearFarSeamStatus: 'measured' | 'not-measured' = opts.nearFarSeamStatus ?? (hasNearFarSeam ? 'measured' : 'not-measured')
 
   return {

@@ -1,6 +1,6 @@
 ---
 title: Perf Lab
-description: Command-line and MCP tools that say where frame time and memory go, what a change could gain, and whether it gained it.
+description: Command-line and MCP tools that say where frame time and memory go, whether shaders are sound and look right, what a change could gain, and whether it gained it.
 ---
 
 Perf Lab (`engine/perf/`) is built for agents: each tool takes files or flags and prints a report, with `--json` for a program to read. Player-facing smoothness claims still come from `node engine/test/play-gate.mjs`.
@@ -8,11 +8,12 @@ Perf Lab (`engine/perf/`) is built for agents: each tool takes files or flags an
 ## Workflow
 
 1. **Rank** what is left with `ceilings`.
-2. **Look closer** at the top item: `isa` for a shader, `frame` for a GPU pass, `autopsy` for late frames, `mem` for memory, `tape` for the physics worker.
-3. **Gate** a change to the physics or the demolition code with `sim-gate` before any GPU run. It takes about 15 seconds once built, and needs no GPU.
-4. **Prove** the change with `ab`. A gain that `ab` does not ship is not a gain.
+2. **Look closer** at the top item: `roofline` for the pass furthest from its budget, `isa` for a shader, `frame` for a GPU pass, `autopsy` for late frames, `timeline` for a stall that crosses threads, `mem` for memory, `tape` for the physics worker.
+3. **Gate** a change before any GPU run. `sim-gate` checks the physics and the demolition code in about 15 seconds once built. `shader-lint` and `shader-audit` check the shaders. None of them needs a GPU.
+4. **Look** at what a rendering change did to the picture with `look-dev` and `shader-qa`.
+5. **Prove** the change with `ab`. A gain that `ab` does not ship is not a gain.
 
-Frame times do not show everything a player feels. `damage` times a hit until it is on screen, `audio-track` finds sounds that moved or went missing, and `readiness` finds pipelines that compile or draws that are not ready during play.
+Frame times do not show everything a player feels. `damage` times a hit until it is on screen, `audio-track` finds sounds that moved or went missing, and `readiness` finds pipelines that compile or draws that are not ready during play. `mobile-telemetry` groups what players' phones reported.
 
 ## Command line
 
@@ -26,7 +27,7 @@ Relative paths (such as `--symbols engine/page/core.symbols.json`, `--dist`, or 
 | Subcommand | Script | Answers | Needs |
 | --- | --- | --- | --- |
 | `isa` | `shader-isa.mjs` | How many registers and how much local memory a shader takes, and where it spills | `naga`, a C++ compiler and Vulkan; no browser |
-| `frame` | `frame-lab.mjs` | What a GPU pass costs on one frozen frame, and what a variant saves | built SF release and the GPU for `list`/`bench`/`ablate`; a saved report for `inspect` |
+| `frame` | `frame-lab.mjs` | What a GPU pass costs on one frozen frame, what a variant saves, and what is behind one pixel | built SF release and the GPU; a saved report for `inspect` |
 | `autopsy` | `autopsy.mjs` | What ran before the late frames that does not run before smooth ones | a `play-gate.mjs --trace` run |
 | `symbols` | `wasm-symbols.mjs` | Which Rust function a `wasm-function[N]` is | an unstripped build of the same core |
 | `mem` | `mem-ledger.mjs` | Which allocations make the memory peak | the GPU for `run`; a saved timeline for `analyze` |
@@ -38,6 +39,14 @@ Relative paths (such as `--symbols engine/page/core.symbols.json`, `--dist`, or 
 | `sim-gate` | `sim-gate.ts` | Whether the simulation still holds, before a GPU run | Rust toolchain; `engine/page/core.wasm` for one of its checks |
 | `audio-track` | `audio-track.mjs` | Whether a change moved, added or dropped a sound | built SF release and the GPU for `record`; two saved tracks for `compare` |
 | `readiness` | `readiness.mjs` | Whether weather or camera changes compile pipelines or meet cold draws | built SF release and the GPU for `run`; a saved report for `judge` |
+| `timeline` | `timeline.ts` | Which thread or GPU pass a stall came from, on one shared clock | saved captures of one run |
+| `gpu-counters` | `gpu-counters.ts` | What a CUDA kernel waits for. It does not read WebGPU passes | `ncu` for `run`; a saved CSV for `parse` |
+| `look-dev` | `look-dev.ts` | Whether two builds look the same in seven fixed shots, and how they compare with photos | built SF release and the GPU for `capture`; saved PNGs for the rest |
+| `shader-audit` | `shader-audit.ts` | How many shader variants there are, which are redundant or cold, and what they cost to compile | `naga` for `--bench-compile` |
+| `mobile-telemetry` | `mobile-telemetry.ts` | Which device or commit loses memory, the tab or the GPU device | reports saved by `scripts/report-triage.ts` |
+| `shader-lint` | `shader-lint.ts` | Whether the WGSL has layout, spill, NaN or complexity hazards | `naga` for `--validate` |
+| `roofline` | `roofline.ts` | How far each pass is from memory bandwidth, its budget and the shader limits | saved reports from the tools above |
+| `shader-qa` | `shader-qa.ts` | Whether materials conserve energy, exposure is sane, and the picture shimmers or shows seams | built SF release and the GPU for `run`; saved captures for `analyze` |
 
 Build the SF release with `node engine/sf/build.ts --fast --out <dir>`. A linked worktree's shared `engine/dist-sf` may be older than your change: `engine/sf/build.ts` refuses to build into that link, and warns on stderr when `--fast` bundles a non-release `engine/page/core.wasm` (which `ab` refuses). These warn about it and still run, so read the warnings:
 
@@ -52,7 +61,7 @@ Build the SF release with `node engine/sf/build.ts --fast --out <dir>`. A linked
 | Subcommand | Output flag | Writes | Code it measures |
 | --- | --- | --- | --- |
 | `isa` | `--out <file>` | `<file>`, the `--json` payload | Offline: this checkout's shaders, or the file you name. `--from-frame`: the capture's own source, or this checkout's when it has none |
-| `frame` | none; `bench --diff-png <file>` | stdout only; the picture in `<file>` | Live overlay for `list`/`bench`/`ablate`; offline for `inspect` |
+| `frame` | `pixel`, `stats` and `heatmap --out <file>`; `bench --diff-png <file>` | `pixel` and `stats`: the JSON in `<file>`; `heatmap` and `--diff-png`: the picture in `<file>`; the other actions print to stdout only | Live overlay. `bench --cand-overlay` and `--cand-dist`: static base, `--dist` as built. Offline for `inspect` |
 | `autopsy` | none | stdout only | Offline: a saved trace (`--dist <dir>` adds minified JS bundle snippets, `--inclusive` and `--drill` the whole run's cost, `--onsets` each late-frame onset) |
 | `symbols` | `extract --out <file>` | `<file>` | Offline: wasm files |
 | `mem` | `run --out <dir>` | `<dir>/report.json`, `<dir>/report.txt`, `<dir>/timeline.json` | Live overlay; static with `--built`, or when `engine/page/core.wasm` is missing |
@@ -64,10 +73,18 @@ Build the SF release with `node engine/sf/build.ts --fast --out <dir>`. A linked
 | `sim-gate` | `--out <file.json>` | `<file.json>`, the `--json` payload | Offline: the same native build, the core's Rust tests, and Node checks |
 | `audio-track` | `record --out <file>` | `<file>`, and the bare events in `<file>.events.json` | Live overlay for `record`; offline for `compare` |
 | `readiness` | `run --out <dir>` | `<dir>/report.json` | Live overlay for `run`; offline for `judge` |
+| `timeline` | `--out <file>` | `<file>`, a Chrome trace. `--json` prints the summary | Offline: saved captures |
+| `gpu-counters` | `parse --out <file>`, `run --out <file>` | `<file>`, always JSON | Offline for `status` and `parse`; `run` starts the CUDA command you give |
+| `look-dev` | `capture --out <dir>`, `compare --out <file>`, `reference --out <file>` | `capture`: `<dir>/manifest.json` and a picture per shot, such as `<dir>/clay-noon.png`; `compare`: the JSON report; `reference`: the contact sheet | Static for `capture`; live overlay with `--overlay`; offline for the rest |
+| `shader-audit` | `--out <file>` | `<file>`, JSON, or Markdown with `--md` | Offline: this checkout's shaders |
+| `mobile-telemetry` | `--out <file>` | `<file>`, the `--json` payload | Offline: saved reports |
+| `shader-lint` | `--out <file>` | `<file>`, JSON, or Markdown with `--md` | Offline: this checkout's shaders, or the file you name |
+| `roofline` | `--out <file>` | `<file>`: `.json` as JSON, `.md` as Markdown, any other as printed | Offline: saved reports |
+| `shader-qa` | `run --out <dir>`, `analyze --out <file>` | `run`: `<dir>/report.json` (`<dir>/report.md` with `--md`) and the captures, in `shader-qa-out` without the flag; `analyze`: the report | Static for `run`; live overlay with `--overlay`; offline for `analyze` |
 
 - **Live overlay** (`engine/test/sf-overlay.mjs`) serves this checkout's `engine/page/`, `engine/page/core.wasm` included, over the city assets in `--dist`. A page edit is measured without a new SF build. Build the core with `node engine/core/build.ts --release` before you quote times.
-- **Static** serves the folder exactly as it was built. An edit is not measured until you build that folder again. `play-gate.mjs` does this with `--built`, and uses the overlay for `--dist` without it.
-- **Offline** starts no browser. `isa` still asks the Vulkan driver.
+- **Static** serves the folder exactly as it was built. An edit is not measured until you build that folder again. `play-gate.mjs` does this with `--built`, and uses the overlay for `--dist` without it. `look-dev capture` and `shader-qa run` are the other way round: static, unless you add `--overlay`.
+- **Offline** starts no browser. `isa` still asks the Vulkan driver, except with `--compare-compilers`.
 
 The files feed `ceilings fuse` directly. `<dir>/isa.json` is from `isa --pass all --out <dir>/isa.json`, the two frame reports from `ceilings scan --frame-vis --frame-shade --out <dir>/scan`, and `<dir>/mem/report.json` from `mem run --out <dir>/mem`:
 
@@ -83,6 +100,8 @@ node engine/perf/shader-isa.mjs --pass marchShade --pipeline day --const CLASS=1
 node engine/perf/shader-isa.mjs --pass marchShade --pipeline day --replace 'old=new' --matrix variants.json
 node engine/perf/shader-isa.mjs --diff before.wgsl after.wgsl
 node engine/perf/shader-isa.mjs --from-frame frame.json --pipeline march-shade --analyze-ir
+node engine/perf/shader-isa.mjs --pass marchShade --compiler tint
+node engine/perf/shader-isa.mjs --pass marchShade --compare-compilers   # no GPU
 ```
 
 It compiles WGSL, a `.vxshader` file or an engine pass with `naga` and reads the driver's `VK_KHR_pipeline_executable_properties`. The default device is the discrete NVIDIA card. `--pass` takes one of these names, also in kebab case (`froxel-fog`), or `all`, which is `marchVis`, `marchShade`, `taa` and `puffs`:
@@ -111,9 +130,11 @@ Variant and matrix flags match `frame-lab.mjs`:
 node engine/perf/sass-analyze.ts dump-ir.json --wgsl shader.wgsl --entry fs
 ```
 
+`--compiler` picks the WGSL compiler: `naga` (the default), `tint`, which is the one in Chrome, or `auto`, which takes Tint when there is one. Tint is looked for in `TINT_BIN`, `~/.local/bin`, `~/.cargo/bin` and `PATH`. With `tint` and no Tint it exits with 2, and the message says how to build it. Reports name the compiler that ran. `--compare-compilers` compiles a target with both and compares the SPIR-V: instructions, blocks, variables and bytes.
+
 Read the numbers as A/B deltas:
 
-- Chrome compiles with Tint, so its binary differs from this one.
+- Chrome compiles with Tint, so its binary differs from a `naga` one. `--compiler tint` comes closer, but without the workarounds Chrome picks for one driver.
 - On the RTX 4090 the instruction count is estimated from binary size and printed with `~`.
 - NVIDIA reports local memory per thread, which includes indexed private arrays. It does not say how much of that is spill; `--analyze-ir` counts it. Intel Mesa reports a spill count.
 - Occupancy is an upper bound from registers alone.
@@ -125,11 +146,30 @@ node engine/perf/frame-lab.mjs list --view clay-wide
 node engine/perf/frame-lab.mjs bench --pass march-shade --replace 'old=new' --diff-png diff.png
 node engine/perf/frame-lab.mjs ablate --pass march-shade --preset shade-flags --passes --json
 node engine/perf/frame-lab.mjs inspect <dir>/raw-frame-vis.json --passes
+node engine/perf/frame-lab.mjs bench --pass march-shade --cand-overlay --dist <dir>        # this checkout against a build
+node engine/perf/frame-lab.mjs bench --pass march-shade --cand-dist <cand> --dist <base>   # one build against another
 ```
 
 It captures one frame of the running city, then replays the chosen pass with base and variant in ABBA order under GPU timestamps. The canvas size follows the view: `3384x1289` for `clay-wide`, `1920x1080` for `clay-calm` (the default view) and `tower`. `--size WxH` overrides it. Positive saved milliseconds mean faster. The pixel oracle reports `bitExact`, the number of differing pixels and the largest colour difference (delta E), so a saving that changes the picture is visible. A warning means warmup was unstable or the baseline moved more than 10% between variants: run it again before believing it.
 
 Pass `--passes` to `bench`, `ablate` or `inspect` to append a per-subpass timing table for each variant that recorded `passTimings` (such as `march-vis-coarse` and `march-vis-edges`). `inspect <report.json> [--passes] [--json]` reads a saved `ablate`, `bench` or `ceilings scan` `raw-frame-*.json` file offline without launching a browser or touching the GPU.
+
+`--cand-overlay` takes the candidate's shaders from this checkout, and `--cand-dist` takes them from a second build. Both run on the same frozen frame, with the shaders of `--dist` as built for the base, so you need not write the change as a `--replace`. `--const` can go on top. They do not combine with each other or with `--wgsl`, `--replace` or `--patch`.
+
+`list --json` also saves the source of each stage (`pipelines[].stages[].code`), which `isa --from-frame` compiles.
+
+Three more actions look inside the same frozen frame:
+
+```sh
+node engine/perf/frame-lab.mjs pixel --view clay-wide --at-px 1692,644
+node engine/perf/frame-lab.mjs pixel --view clay-wide --worst-diff --replace 'old=new'
+node engine/perf/frame-lab.mjs stats --view clay-wide --json
+node engine/perf/frame-lab.mjs heatmap --view clay-wide --kind steps --out steps.png
+```
+
+- `pixel` decodes what the frame knows about one pixel: the material, face and distance, the shade class and the bucket of its 16×16 tile. With an edit it compares base and candidate there. `--worst-diff` finds the pixel that an edit changed most, so it needs one.
+- `stats` reads the work lists the GPU made for itself, such as edges and reflections, and how many shade tiles each bucket got.
+- `heatmap` colours the picture by `bucket`, `steps`, `overdraw` or `diff`, and prints a legend. `--max` fixes the top of the scale, so two pictures compare. `overdraw` is an estimate of the shading work per pixel, not a hardware count of overlapping triangles. `diff` needs an edit.
 
 ## Late frames: `autopsy`
 
@@ -210,7 +250,7 @@ node engine/perf/ceilings.mjs scan --isa --frame-vis --frame-shade --out <dir>
 node engine/perf/ceilings.mjs fuse --autopsy autopsy.json --mem report.json --tape tape.json
 ```
 
-`scan` runs the chosen tools and then fuses their reports. With `--frame-vis` or `--frame-shade`, `--size WxH` and `--dist <dir>` go to `frame`, and its stale-build warnings are listed in the report's `warnings`. `fuse` only reads saved `--json` reports. Both rank opportunities against the frame, memory and worker targets, which `--targets` overrides. Each entry has a confidence, a caveat and a `nextCommand`. A ceiling is the most that one item could give: ablations overlap, so do not add them up. Items too small to keep are listed apart, and `diagnosticGaps` names what could not be attributed. `--out <dir>` requires a directory path (not a `.json`/`.md`/`.txt` file path or an existing file) and fails fast with exit 2 before running any scan work; with `--out`, `scan` saves each raw report as it finishes, and a later failure prints the `fuse` command that resumes from them.
+`scan` runs the chosen tools and then fuses their reports. With `--frame-vis` or `--frame-shade`, `--size WxH` and `--dist <dir>` go to `frame`, and its stale-build warnings are listed in the report's `warnings`. `fuse` only reads saved `--json` reports. Both rank opportunities against the frame, memory and worker targets, which `--targets` overrides. `scan --isa-pass` takes `all` or any pass name of [`isa`](#shader-statistics-isa). Each entry has a confidence, a caveat and a `nextCommand`. A ceiling is the most that one item could give: ablations overlap, so do not add them up. Items too small to keep are listed apart, and `diagnosticGaps` names what could not be attributed. `--out <dir>` requires a directory path (not a `.json`/`.md`/`.txt` file path or an existing file) and fails fast with exit 2 before running any scan work; with `--out`, `scan` saves each raw report as it finishes, and a later failure prints the `fuse` command that resumes from them.
 
 ## Hit to screen: `damage`
 
@@ -321,14 +361,133 @@ node engine/perf/readiness.mjs judge <dir>/report.json
 
 `PASS` needs all 36 views with all three counts at zero. Exit 0 is `PASS`, 1 `FAIL`, and 2 `INCOMPLETE` or bad usage.
 
+## Across threads: `timeline`
+
+```sh
+node engine/test/play-gate.mjs ... --trace <dir> --json capture.json
+node engine/perf/timeline.ts --autopsy <dir> --top 10 --out trace.json
+node engine/perf/timeline.ts --damage raw.json
+```
+
+`autopsy` explains late frames of the page thread. `timeline` puts the main thread, the mover and paged workers and the GPU on one clock, and ranks the longest paths that cross from one to another. It reads a trace folder of `play-gate.mjs` (`--autopsy`, or `--cpuprofile` with `--frames`), the raw file of `damage run` (`--damage`), a `play-gate.mjs --census` report (`--census`) and a Chrome trace (`--chrome-trace`).
+
+Combine only captures of the same run: it cannot tell that two files come from different ones. A Chrome trace has a clock of its own, which `--offset-ms` shifts. `--out` saves a Chrome trace that `ui.perfetto.dev` and `chrome://tracing` open. Exit 2 is a bad option or input.
+
+## Pass budgets: `roofline`
+
+```sh
+node engine/test/play-gate.mjs --dist <dir> --census --json play.json
+node engine/perf/roofline.ts --census play.json --isa isa.json --strict
+node engine/perf/roofline.ts --census play.json --frame frame.json --target 1080p-120 --md
+node engine/perf/roofline.ts --catalog
+```
+
+A pass must move its textures through memory, and at the card's peak bandwidth that takes a time that can be computed: the floor. `roofline` compares each pass's measured time with that floor and with the pass's share of the frame budget, and its shader with limits on registers, local memory and binary size. A pass near its floor needs fewer or smaller textures. A pass far above it spends its time in the shader.
+
+- `--frame`, `--census`, `--isa` and `--counters` take saved reports, and at least one is required. The times come from a census of `play-gate.mjs`, or from `frame bench` and `ablate` for the pass they ran. `frame list` has picture sizes and no times.
+- `--profile` is `rtx4090` or `phone`. `--target` is `ultrawide-82` (3384×1289 at 82 fps), `1080p-120` or `phone-60`. A run at a lowered render scale or with quality shed never passes: its rows read `GOVERNED`.
+- An efficiency above 100% means that caches or compression served part of the traffic, or that the pass drew only part of the screen.
+- `PARTIAL` means a pass was timed only in part. With `--strict` that exits with 1, as a violation does.
+
+## Hardware counters: `gpu-counters`
+
+```sh
+node engine/perf/gpu-counters.ts status
+node engine/perf/gpu-counters.ts parse ncu.csv --top 10 --json
+node engine/perf/gpu-counters.ts run --kernel <name> --out counters.json -- <CUDA command>
+```
+
+It runs Nsight Compute (`ncu`), or reads its CSV, and says what limits each kernel. `ncu` counts CUDA kernels only, so this does not measure the page's WebGPU passes: port a shader to a kernel first, or use `frame` and `isa`. `status` says what is installed and whether the driver keeps the counters for administrators. `NCU_BIN` and `NSYS_BIN` name the binaries when they are not on `PATH`. `roofline --counters` reads the JSON when the kernels are named after passes.
+
+## Shader variants: `shader-audit`
+
+```sh
+node engine/perf/shader-audit.ts --pass all --bench-compile
+node engine/perf/shader-audit.ts --readiness <dir>/report.json --strict
+```
+
+It lists every pipeline the engine's passes make, without a browser. The pipelines come from the page's own code. It counts modules, override constants and pipelines, and names the ones that are the same twice, that no warm-up prepares or that a real run drew cold. Here `--pass all` (the default) is all eleven passes, and `core` is the four that `isa --pass all` takes.
+
+- `--bench-compile` times the WGSL compiler on each pipeline. That is the front end alone. The driver's part is far longer, and only a live capture has it.
+- `--readiness` reads the report of [`readiness`](#ready-before-play-readiness), and counts its cold draws and compiles in play as violations. `--chrome-trace` adds the compile times of a Chrome trace.
+- `--max-overrides`, `--max-psos-per-pass` and `--max-compile-ms` set the limits. Violations exit with 1 only with `--strict`.
+
+## Shader hygiene: `shader-lint`
+
+```sh
+node engine/perf/shader-lint.ts --all
+node engine/perf/shader-lint.ts --pass marchShade --validate --md
+node engine/perf/shader-lint.ts --wgsl shader.wgsl --abi-map layout.json --strict
+```
+
+It reads the WGSL of the engine's passes (`--pass`), of the `.vxshader` files (`--vxshader`) or of a file (`--wgsl`), and reports:
+
+- `struct-abi`: struct sizes and offsets that differ from what the CPU writes, and padding that wastes space.
+- `spill-hazard`: large arrays inside functions and other things that push registers to memory.
+- `nan-hazard`: `normalize`, `pow` and divisions that nothing guards against zero. The engine has many of these that never meet a zero, so they are warnings.
+- `complexity`: too many overrides, or functions too long or too deeply nested.
+- `compiler-validate`: what `naga` says, and Tint when there is one. It runs with `--validate`.
+
+`--baseline` takes a report saved earlier with `--json` and shows what a change added. Errors exit with 1, and warnings too with `--strict`.
+
+## The look: `look-dev`
+
+```sh
+node engine/perf/look-dev.ts capture --dist <base> --out <dir>/base
+node engine/perf/look-dev.ts capture --dist <base> --overlay --out <dir>/cand
+node engine/perf/look-dev.ts compare --base <dir>/base --cand <dir>/cand --contact-sheet <dir>/sheet.png
+node engine/perf/look-dev.ts reference --renders <dir>/cand --photos <photos> --out <dir>/reference.png
+```
+
+`list` prints the seven shots: Clay St at noon, golden hour, night, in rain and with headlights, the bay under water, and the tower's rubble. `compare` fails a shot when 5% of its pixels differ by more than 2.3 in Lab colour (ΔE76, about the smallest difference an eye sees), or when its structural similarity (SSIM) is under 0.99. `--max-err` and `--min-ssim` change that. Exit 0 is a pass, 1 a change, 2 an error.
+
+A pass means that nothing changed, not that it looks good. For that, open the sheet at full size beside a photo. `reference` puts renders next to photos, and `compare --reference` does the same with both builds and adds their brightness and tone. Match a photo to a shot by its name, such as `clay-noon.png`. Keep photos out of the repository.
+
+## Shading that behaves: `shader-qa`
+
+```sh
+node engine/perf/shader-qa.ts run --dist <dir> --out <captures> --strict
+node engine/perf/shader-qa.ts run --dist <dir> --overlay --checks temporal,seams --out <captures>
+node engine/perf/shader-qa.ts analyze --dir <captures> --md
+node engine/perf/shader-qa.ts analyze --analytical-furnace   # no captures and no GPU
+```
+
+| Check | What it measures |
+| --- | --- |
+| `furnace` | Whether a material in even white light sends back more light than it got, or far too little, and any NaN, infinite or negative result |
+| `exposure` | The brightness of the street at noon, at golden hour, under cloud, in rain and at night: the median, the range, and how much is clipped white or crushed black |
+| `temporal` | How much a still picture boils, how edges shimmer in a slow pan, and the trail behind a moving edge |
+| `seams` | Jumps in brightness or colour where two ways of drawing meet |
+
+A check that a capture cannot support is reported as `not-measured`, which is not a pass: a PNG has no HDR values, and a frame without a near to far boundary says nothing about that seam. Without `--strict` a failed check still exits with 0.
+
+## Players' phones: `mobile-telemetry`
+
+```sh
+node scripts/report-triage.ts ingest
+node engine/perf/mobile-telemetry.ts aggregate --group-by device --mobile-only
+node engine/perf/mobile-telemetry.ts regress
+node engine/perf/mobile-telemetry.ts inspect-ios capture.json
+```
+
+It reads the reports that `scripts/report-triage.ts` saved, or the folders you name with `--dir`. `aggregate` groups memory, tab kills and lost GPU devices by commit, device, graphics setting or day. `regress` compares the two latest commits, and needs at least 3 reports (`--min-samples`) from each. The rates are shares of the reports, not of the players. Many reports do not say which device they came from, and `--mobile-only` leaves those out.
+
+`inspect-ios` reads a Safari memory recording or a recorder snapshot against the 1640 MiB budget and the 2048 MiB limit at which iOS kills the tab. `playbook` prints how to make one on an iPhone, and `probe-device` which USB tools are installed. Exit 1 is a regression or a failed budget, 2 a bad input.
+
+## Edit a shader in the running game
+
+`npm run dev` watches the shader sources. In a Studio page on this machine (`?studio=1`), saving a file of the marcher swaps the new shader into the running game, with no reload and the camera where it was. The new pipelines are compiled first. If one fails, the old ones stay and the error is shown.
+
+The marcher's three families (`march-shade`, `march-vis` and `march-refl`) swap live. For any other pass the page says to reload. `/__dev/shader-events` is the event stream the page listens to, and `/__dev/shader-status` says whether the server is watching and how many pages listen. Both answer only this machine, and neither is in a build. Quote times from `frame` or `ab`, not from a swapped page.
+
 ## MCP tools
 
-The `voxelwright-game` server offers much the same work without a game session. Calls run in the server's checkout by default, or in an optional `worktreePath` checkout, in a child process of their own. With `worktreePath`, arguments are checked against that checkout's tool schemas. `damage`, `sim-lab`, `sim-gate`, `audio-track` and `readiness` have no MCP tool. A session that lists `game_perf` but none of the tools below is connected to a server started from an older checkout: use the command line.
+The `voxelwright-game` server offers much the same work without a game session. Calls run in the server's checkout by default, or in an optional `worktreePath` checkout, in a child process of their own. With `worktreePath`, arguments are checked against that checkout's tool schemas. `damage`, `sim-lab`, `sim-gate`, `audio-track`, `readiness`, `timeline`, `gpu-counters`, `look-dev`, `shader-audit`, `mobile-telemetry`, `shader-lint`, `roofline` and `shader-qa` have no MCP tool. A session that lists `game_perf` but none of the tools below is connected to a server started from an older checkout: use the command line.
 
 | Tool | Actions and limits |
 | --- | --- |
-| `game_perf_isa` | One of `wgsl`, `vxshader`, `pass` or `diff` |
-| `game_perf_frame_bench` | `list`, `bench`, `ablate`; `size` overrides the view's canvas size; patches and matrices are `.json` files only |
+| `game_perf_isa` | One of `wgsl`, `vxshader`, `pass` or `diff`; `pass` is `all` or any of the eleven names |
+| `game_perf_frame_bench` | `list`, `bench`, `ablate`; the other actions are on the command line; `size` overrides the view's canvas size; patches and matrices are `.json` files only |
 | `game_perf_autopsy` | Uses the checkout's `core.symbols.json` when it exists; `symbols: false` keeps numbers |
 | `game_perf_mem_ledger` | `analyze`, `run` |
 | `game_perf_tape` | `bench`, `verify`, `diff`; record from the command line |
@@ -341,6 +500,9 @@ A call that runs longer than 11 minutes is stopped. Run long captures from the c
 
 ```sh
 npm --prefix engine run check -- --only perf-ab,perf-autopsy,perf-tape,perf-mcp,perf-frame-unit,perf-mem-unit,perf-isa-unit,perf-ceilings-unit,perf-damage-unit,perf-sim-lab-unit,perf-sim-gate-unit,perf-audio-unit,perf-readiness-unit
+npm --prefix engine run check -- --only perf-timeline-unit,perf-gpu-counters-unit,perf-look-dev-unit,perf-shader-audit-unit,perf-mobile-telemetry-unit,perf-shader-lint-unit,perf-roofline-unit,perf-shader-qa-unit,perf-shader-hotswap-unit,perf-sass-analyze-unit,perf-frame-debug-unit
 ```
+
+The second line is offline throughout and needs no built core. `--changed` picks the checks of the tool you edited. `perf-isa-unit`, `perf-shader-audit-unit` and `perf-shader-lint-unit` need `naga`.
 
 `perf-mcp` and the `-unit` checks leave out the live proofs. On a machine with the GPU, `frame-lab.test.mjs`, `mem-ledger.test.mjs`, `shader-isa.test.mjs`, `ceilings.test.mjs` and `mcp-perf.test.mjs` run theirs when called without `--unit`, for example `node engine/perf/frame-lab.test.mjs`. The `perf-damage-unit`, `perf-audio-unit` and `perf-readiness-unit` suites are offline only: for a live GPU run of those, use `damage`, `audio-track` or `readiness` itself. `sim-lab.test.ts` and `sim-gate.test.ts` run the native binary when called without `--unit`, which needs Rust and no GPU.

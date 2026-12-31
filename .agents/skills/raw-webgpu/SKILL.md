@@ -17,12 +17,13 @@ The engine's pages use WebGPU directly: no wrapper engine, no bundler (`@webgpu/
 ## Timing honestly
 
 - Swapchain presentation is paced to display refresh, so fps alone hides headroom. **Pace** instead: submit a batch into an offscreen target, await `queue.onSubmittedWorkDone()` plus a 1-pixel readback, and divide (`pace()`).
-- Both paced time and `timestamp-query` measure wall time on a shared GPU. Judge a change with Perf Lab ([guide/perf-lab.md](../../../guide/perf-lab.md)): `node engine/perf/frame-lab.mjs` times a shader or pass on one frozen SF frame in ABBA order and diffs the pixels, `node engine/perf/shader-isa.mjs` reads RTX 4090 register and local-memory statistics, and `node engine/perf/ab.mjs` runs paired A/B captures, each with the GPU queue to itself, and gives the verdict.
+- Both paced time and `timestamp-query` measure wall time on a shared GPU. Judge a change with Perf Lab ([guide/perf-lab.md](../../../guide/perf-lab.md)): `node engine/perf/frame-lab.mjs` times a shader or pass on one frozen SF frame in ABBA order and diffs the pixels, `node engine/perf/shader-isa.mjs` reads RTX 4090 register and local-memory statistics, and `node engine/perf/ab.mjs` runs paired A/B captures, each with the GPU queue to itself, and gives the verdict. `npm --prefix engine run -s perf -- roofline --census <play.json>` scores each pass against memory bandwidth and its budget.
 - **iOS/mobile `timestamp-query` is not a measure:** on iPhone WebKit a pass's timestamp varies 0.01–10 ms for identical work. Use pacing or late-frame counts (`node engine/test/play-gate.mjs`), never raw timestamps alone.
 - TBDR GPUs (Apple Silicon) discard hidden opaque layers (HSR), so fill-rate tests must blend layers or they time only one.
 
 ## WGSL and layout traps
 
+- Most of these are caught without a GPU: `npm --prefix engine run -s perf -- shader-lint --pass all --validate` for layout, NaN and compile errors, `npm --prefix engine run -s perf -- shader-audit --pass all` for redundant or unwarmed pipelines, and `node engine/perf/shader-isa.mjs --pass marchShade --compare-compilers` for what Tint, Chrome's compiler, does differently.
 - A backtick inside a WGSL comment terminates the surrounding TypeScript template string.
 - Avoid WGSL reserved words (`patch`, `half`, `far`, `filter`, `sample`, `cast`, `pass`, `from`). A `let` declares one name (`let a = 1.0, b = 2.0;` is invalid).
 - Scene depth (`DEPTH = 'depth32float'`, `DEPTH_CLEAR = 0`, `NEAR = 1` cell in `engine/probe/gpu.ts`) uses **unified infinite reversed-Z** (`ndc.z = NEAR / d`, `depthCompare: 'greater'` / `'greater-equal'`); from `d > 0`, linear distance is `NEAR / d` (~0.06 mm at 500 m, ~0.6 cm at 5 km). Read depth in a later pass via `texture_depth_2d` + `textureLoad` when the texture has `TEXTURE_BINDING` and no active depth attachment. Orthographic shadow maps and 2D UI maps keep standard-Z (`clear: 1`, `'less'`/`'less-equal'`).
