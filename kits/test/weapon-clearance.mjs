@@ -315,7 +315,8 @@ for (const r of rows) {
 }
 // #2962. The empty arm also gets fitted against the body. Follow the sleeve through a reversal at display
 // rate: skipping even one pose can hide the elbow straightening and bending again as the hand passes the hip.
-if (!only && !gaits && !table) {
+// `forward`: frames of W; `watched`: frames of S. The late one has an elbow in the hip pushing a wrist that is out already.
+if (!only && !gaits && !table) for (const { forward: ahead, watched: [first, last] } of [{ forward: 75, watched: [2, 6] }, { forward: 82, watched: [32, 36] }]) {
   const c = course({ asset, fps: 60, slope: 0 }), [, elbow, wrist] = rig.armR
   c.me.weapon = null
   c.me.weaponSpeed = null
@@ -324,18 +325,18 @@ if (!only && !gaits && !table) {
   assert.ok(hand.length && parts.every(p => p.vertices.length), 'the free right hand and sleeve have skin')
 
   let forward, frame = 0
-  for (const [n, held] of [[90, []], [75, ['KeyA']], [75, ['KeyW']]]) {
+  for (const [n, held] of [[90, []], [75, ['KeyA']], [ahead, ['KeyW']]]) {
     for (let i = 0; i < n; i++, frame++) forward = c.step(held)
   }
   assert.ok(c.inst.matched && forward.p.footMotion?.goal[1] < 0, 'running forward before the reversal')
   const before = c.inst.matcher.now.cuts
   let was
-  for (let tick = 0; tick < 7; tick++, frame++) {
+  for (let tick = 0; tick <= last; tick++, frame++) {
     const { inst, p, hidden, anchor } = c.step(['KeyS'])
-    if (tick < 2) continue // The five displayed poses around the change, frames 242–246.
+    if (tick < first) continue // The five displayed poses around the change: frames 242–246, and 279–283.
     assert.ok(!hidden && inst.matched && c.me.chest && !p.weaponMesh && !p.weaponAnim && p.footMotion?.goal[1] > 0, `visible empty-hand reversal at frame ${frame}`)
     const { take, time } = inst.matcher.now
-    const where = `empty A → W → S, frame ${frame}, ${inst.matcher.index.set.takes[take].name} at ${time.toFixed(4)} s`
+    const where = `empty A → W (${ahead}) → S, frame ${frame}, ${inst.matcher.index.set.takes[take].name} at ${time.toFixed(4)} s`
     const check = (what, value, limit, unit) => {
       checked++
       if (!(value <= limit)) wrong.push(`${where}: ${what} ${value.toFixed(2)} ${unit} (at most ${limit})`)

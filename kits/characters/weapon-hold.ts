@@ -278,8 +278,8 @@ const PACK = { wide: 2.55, from: 1.2, to: 3.6, low: -3.8, high: 2.2 }
 let pack: readonly V3[] | null = null
 /** An arm is kept out of the pack too; what lies on a shoulder only out of the head. */
 type Kept = 'arm' | 'held' | 'over'
-/** The way out that `deepIn` found. */
-let outX = 0, outY = 0, outZ = 0
+/** The way out that `deepIn` found, and how far out of a part's middle that was: 0 on its axis, 1 at its skin. */
+let outX = 0, outY = 0, outZ = 0, outAt = 1
 /** How deep a ball of radius `r` at `p` is in the body, 0 when it is clear. (Asked some hundred times a frame: it makes nothing.) */
 function deepIn(shape: Shape, p: Vec, r: number, what: Kept = 'arm'): number {
   let most = 0
@@ -290,15 +290,16 @@ function deepIn(shape: Shape, p: Vec, r: number, what: Kept = 'arm'): number {
     const dx = NOW[o + 12] * px + NOW[o + 15] * py + NOW[o + 18] * pz + NOW[o + 21] - t.from[0], dy = NOW[o + 13] * px + NOW[o + 16] * py + NOW[o + 19] * pz + NOW[o + 22] - t.from[1], dz = NOW[o + 14] * px + NOW[o + 17] * py + NOW[o + 20] * pz + NOW[o + 23] - t.from[2]
     const h = dx * t.axis[0] + dy * t.axis[1] + dz * t.axis[2], over = Math.max(-h, h - t.high, 0)
     if (over > 2 * t.step) continue
-    const x = dx * t.e1[0] + dy * t.e1[1] + dz * t.e1[2], y = dx * t.e2[0] + dy * t.e2[1] + dz * t.e2[2], out = Math.sqrt(x * x + y * y), scale = Math.sqrt(NOW[o] * NOW[o] + NOW[o + 1] * NOW[o + 1] + NOW[o + 2] * NOW[o + 2])
-    if (out < 1e-6 || (t.wide - out) * scale + r <= most) continue
+    const x = dx * t.e1[0] + dy * t.e1[1] + dz * t.e1[2], y = dx * t.e2[0] + dy * t.e2[1] + dz * t.e2[2], out = Math.max(1e-6, Math.sqrt(x * x + y * y)), scale = Math.sqrt(NOW[o] * NOW[o] + NOW[o + 1] * NOW[o + 1] + NOW[o + 2] * NOW[o + 2])
+    // (On the axis itself there is no way out: an arm has its own side to go to, `pushed`.)
+    if ((out <= 1e-6 && what !== 'arm') || (t.wide - out) * scale + r <= most) continue
     const R = t.rings, rows = R.length / AROUND, row = Math.max(0, Math.min(rows - 1.001, h / t.step)), k = Math.floor(row), f = row - k, turn = (Math.atan2(y, x) / (2 * Math.PI) + 1) * AROUND % AROUND
     const a = Math.floor(turn) % AROUND, g = turn - Math.floor(turn), b = (a + 1) % AROUND, lo = k * AROUND, hi = Math.min(rows - 1, k + 1) * AROUND
     const ring = (R[lo + a] * (1 - g) + R[lo + b] * g) * (1 - f) + (R[hi + a] * (1 - g) + R[hi + b] * g) * f
     // (A part goes on half a cell past its joints and is rounded off after that, so nothing is let go of from one frame to the next.)
     const past = Math.max(0, over - t.step), deep = (ring > out ? (ring - out) * Math.max(0, 1 - over / t.step) - past : -Math.sqrt((ring - out) ** 2 + past * past)) * scale + r
     if (deep <= most) continue
-    most = deep
+    most = deep; outAt = ring > 0 ? out / ring : 1
     const ex = (t.e1[0] * x + t.e2[0] * y) / out, ey = (t.e1[1] * x + t.e2[1] * y) / out, ez = (t.e1[2] * x + t.e2[2] * y) / out
     outX = (NOW[o] * ex + NOW[o + 3] * ey + NOW[o + 6] * ez) / scale; outY = (NOW[o + 1] * ex + NOW[o + 4] * ey + NOW[o + 7] * ez) / scale; outZ = (NOW[o + 2] * ex + NOW[o + 5] * ey + NOW[o + 8] * ez) / scale
   }
@@ -306,7 +307,7 @@ function deepIn(shape: Shape, p: Vec, r: number, what: Kept = 'arm'): number {
     // Out of the pack to the side, by as much more as the ball is further behind its front.
     const [right, up, back, from] = pack, dx = px - from[0], dy = py - from[1], dz = pz - from[2], x = dx * right[0] + dy * right[1] + dz * right[2], y = dx * up[0] + dy * up[1] + dz * up[2], z = dx * back[0] + dy * back[1] + dz * back[2]
     const share = Math.min(1, (z + r - PACK.from) / 0.6, (PACK.to + r - z) / 0.6, (y + r - PACK.low) / 0.6, (PACK.high + r - y) / 0.6), deep = share > 0 ? (PACK.wide + r - Math.abs(x)) * share : 0
-    if (deep > most) { const side = Math.sign(x) || 1; most = deep; outX = right[0] * side; outY = right[1] * side; outZ = right[2] * side }
+    if (deep > most) { const side = Math.sign(x) || 1; most = deep; outAt = 1; outX = right[0] * side; outY = right[1] * side; outZ = right[2] * side }
   }
   return most
 }
@@ -349,14 +350,22 @@ const BARS = 0.25
 const ARM_BALLS = [[0.1, 0.58], [0.4, 0.52], [0.7, 0.48]] as const
 /** A forearm and its wrist as balls, the elbow lagging behind the hand. */
 const forearm = (E: Vec, W: Vec): [Vec, number, number][] => [[mix(E, W, 0.05), 0.64, 0.55], [mix(E, W, 0.5), 0.52, 0.75], [W, 0.42, 1]]
-/** How far a set of balls that move as one has to go to be clear of the body: `[place, radius, share]`, a share of the way for one that lags. `side`: an arm's own, 1 its right: it is never sent across the body. */
-function pushed(shape: Shape, balls: readonly (readonly [Vec, number, number])[], what: Kept = 'arm', side = 0): V3 {
+/** From how near a part's axis (`outAt`) an arm goes to its own side instead of straight out, and where it does so altogether. */
+const INNER = [0.75, 0.35] as const
+/** How far a set of balls that move as one has to go to be clear of the body: `[place, radius, share]`, a share of the way for one that lags. `side`: an arm's own, 1 its right: it is never sent across the body. `free`: an empty-handed arm (`INNER`). */
+function pushed(shape: Shape, balls: readonly (readonly [Vec, number, number])[], what: Kept = 'arm', side = 0, free = false): V3 {
   let by: V3 = [0, 0, 0]
   for (let pass = 0; pass < 8; pass++) {
     let most = 0.01, next: V3 | null = null
     for (const [at, r, share] of balls) {
       const l = deepIn(shape, add(at, by, share), r, what)
-      if (l > most) { most = l; next = [(side ? side * Math.abs(outX) : outX) * l, outY * l, outZ * l] }
+      if (l <= most) continue
+      most = l
+      let x = side ? side * Math.abs(outX) : outX, y = outY, z = outZ
+      // Straight out turns right round as a hand goes past the middle of a thigh: for a frame it sent the wrist out of reach and the elbow straight (#2962).
+      const aside = free ? smooth((INNER[0] - outAt) / (INNER[0] - INNER[1])) : 0
+      if (aside > 0) { x += (side - x) * aside; y -= y * aside; z -= z * aside; const d = Math.sqrt(x * x + y * y + z * z); x /= d; y /= d; z /= d }
+      next = [x * l, y * l, z * l]
     }
     if (!next) break
     by = add(by, next)
@@ -581,7 +590,7 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
   hold.tipped = toward(hold.tipped, reloads ? during(hold.reload, TIPS) : 0, dt / (reloads ? 0.1 : BREAKS))
   hold.handed = toward(hold.handed, reloads ? during(hold.reload, [HAND[0], HAND[1], HAND[8], HAND[9]]) : 0, dt / (reloads ? 0.1 : BREAKS))
   hold.taken = snap ? +holds : Math.max(0, Math.min(1, hold.taken + (holds ? dt : -dt) / TAKES))
-  if (!spec || !h || !rightHand || !leftHand || hold.taken <= 0) { const { freed } = hold; dropHold(hold); hold.freed = freed; clearArm(inst, shape, false, kept); clearArm(inst, shape, true, kept); return }
+  if (!spec || !h || !rightHand || !leftHand || hold.taken <= 0) { const { freed } = hold; dropHold(hold); hold.freed = freed; clearArm(inst, shape, false, kept, !pack); clearArm(inst, shape, true, kept, !pack); return }
   const taken = smooth(hold.taken), fired = holds && !reloads && wa!.fireAge >= 0 && wa!.fireAge < 0.75, up = holds && !reloads && !wa!.transition && (wa!.ads || !!p.move?.aim || fired)
   hold.raised = snap ? +up : Math.max(0, Math.min(1, hold.raised + (up ? dt / (fired && wa!.fireAge < 0.2 ? SNAPS : RAISES) : -dt / (spec.butt ? LONG_LOWERS : LOWERS))))
   const raised = smooth(hold.raised), ease = snap || taken < 1 ? 1 : 1 - Math.exp(-dt * 16)
@@ -830,15 +839,22 @@ function blendAxes(a: readonly Vec[], b: readonly Vec[], t: number): V3[] {
   return [[1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)], [2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)], [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]]
 }
 
-/** Keeps an arm that swings with the gait out of the trunk and the thighs: the wrist goes out by as much as it is in. */
-function clearArm(inst: CharacterAnimInstance, shape: Shape, right: boolean, weight: number): void {
+/** How much of its length an arm is put out to at most to get clear, unless the clip has it straighter: past that it swings about the shoulder. */
+const REACHES = 0.92
+/** Keeps an arm that swings with the gait out of the trunk and the thighs: the wrist goes out by as much as it is in. `free`: with nothing in either hand nor on the back (`INNER`, `REACHES`). */
+function clearArm(inst: CharacterAnimInstance, shape: Shape, right: boolean, weight: number, free = false): void {
   const { asset, worldMats: wm, localT, localR, localS } = inst, rig = limbRigFor(asset), arm = right ? rig.armR : rig.armL, hand = handsOf(asset)[right ? 1 : 0]
   if (!arm || !hand) return
+  let reach = Infinity
   for (let pass = 0; pass < (weight < 1 ? 1 : 3); pass++) {
     const S = bone(inst, arm[0]), E = bone(inst, arm[1]), W = bone(inst, arm[2]), K = add(W, axisOf(inst, arm[2], hand.along), 0.9)
-    const by = pushed(shape, [...forearm(E, W), [K, 0.36, 1], [bone(inst, hand.fingers[2]), 0.3, 1], [add(K, axisOf(inst, hand.fingers[1], [0, 1, 0]), 0.9), 0.24, 1], [bone(inst, hand.thumb[hand.thumb.length - 1]), 0.3, 1]], 'arm', right ? 1 : -1)
+    const by = pushed(shape, [...forearm(E, W), [K, 0.36, 1], [bone(inst, hand.fingers[2]), 0.3, 1], [add(K, axisOf(inst, hand.fingers[1], [0, 1, 0]), 0.9), 0.24, 1], [bone(inst, hand.thumb[hand.thumb.length - 1]), 0.3, 1]], 'arm', right ? 1 : -1, free)
     if (len(by) < 0.01) return
-    const to = add(W, by, weight), pole = add(sub(E, S), by, 0.6 * weight)
+    const pole = add(sub(E, S), by, 0.6 * weight)
+    if (free && !pass) reach = Math.max(len(sub(W, S)), REACHES * (len(sub(E, S)) + len(sub(W, E))))
+    let to = add(W, by, weight)
+    const far = len(sub(to, S))
+    if (far > reach) to = mix(S, to, reach / far)
     solveTwoBone(asset, wm, localR, arm, to[0], to[1], to[2], pole[0], pole[1], pole[2], 1)
     forwardKinematics(asset, localT, localR, localS, wm)
   }
