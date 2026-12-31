@@ -5,11 +5,11 @@
 // Pure offline math and analysis run on CPU with zero browser/Playwright imports.
 // Only the `run` subcommand lazily loads the SF server and headless Chrome capture harness.
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { decodePng, deltaE76, rec709Luma, srgbToLinear } from './look-dev.ts'
+import { assertNotOverwritingInputs, decodePng, deltaE76, rec709Luma, srgbToLinear } from './look-dev.ts'
 import { sfPageParts } from '../sf/page-html.ts'
 
 declare global {
@@ -23,6 +23,7 @@ export const LIGHTING_CONDITIONS = ['noon', 'golden-hour', 'overcast', 'rain', '
 export type LightingCondition = (typeof LIGHTING_CONDITIONS)[number]
 
 export const WHITE_FURNACE_ROUGHNESS_SWEEP: readonly number[] = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+export const MAX_SEAM_BAND_WIDTH = 64
 
 export interface SrgbFrame {
   readonly rgba: Uint8Array
@@ -55,8 +56,20 @@ export interface WhiteFurnaceSample {
 }
 
 export interface WhiteFurnaceThresholds {
+  /** Allowed energy excess above 1.0 for metallic/ideal surfaces (`maxRadiance <= 1 + maxGainTolerance`). */
   readonly maxGainTolerance: number
+  /**
+   * Optional explicit dielectric per-angle ceiling. Defaults to `1 + maxGainTolerance` for ideal Lambert+GGX.
+   * For Voxelwright's `evalLocalGgxBrdf`, `pow(ndl, 0.72)` headlight-pool wrap (`march-shade-wgsl.ts:1005`)
+   * plus grazing `kD = 1 - F(V.H)` at low roughness yields ~1.15-1.24 mean and up to 1.56 at NdotV=0.15,
+   * while metals remain strictly <= 1.05.
+   */
+  readonly maxDielectricRadiance?: number
+  /** Optional explicit dielectric mean ceiling across angles (e.g. 1.32 for Voxelwright's wrapped diffuse). */
+  readonly maxDielectricMeanRadiance?: number
   readonly minMeanRadiance: number
+  /** Per-angle/per-pixel minimum radiance floor so grazing collapses cannot hide inside a passing mean. */
+  readonly minAngleRadiance: number
   readonly maxNonFinite: number
   readonly maxNegative: number
 }
@@ -64,6 +77,23 @@ export interface WhiteFurnaceThresholds {
 export const DEFAULT_FURNACE_THRESHOLDS: WhiteFurnaceThresholds = {
   maxGainTolerance: 0.02,
   minMeanRadiance: 0.70,
+  minAngleRadiance: 0.55,
+  maxNonFinite: 0,
+  maxNegative: 0,
+}
+
+/**
+ * Calibrated bounds for Voxelwright's `evalLocalGgxBrdf` (`engine/page/march-shade-wgsl.ts`):
+ * - Metals stay strictly energy-conserving within Turquin multiscattering fit tolerance (<= 1.05).
+ * - Dielectrics allow mean <= 1.32 and grazing peak <= 1.60 exclusively for the deliberate
+ *   `pow(ndl, 0.72)` headlight-pool wrap + single-light `kD = 1 - F(V.H)` at NdotV = 0.15, r <= 0.2.
+ */
+export const VOXELWRIGHT_FURNACE_THRESHOLDS: WhiteFurnaceThresholds = {
+  maxGainTolerance: 0.05,
+  maxDielectricRadiance: 1.60,
+  maxDielectricMeanRadiance: 1.32,
+  minMeanRadiance: 0.70,
+  minAngleRadiance: 0.55,
   maxNonFinite: 0,
   maxNegative: 0,
 }
@@ -79,8 +109,10 @@ export interface WhiteFurnaceSampleResult {
   readonly maxRadiance: number
   readonly meanRadiance: number
   readonly p95Radiance: number
+  readonly upperBound: number
   readonly maxChannelExcess: number
   readonly energyGainViolations: number
+  readonly grazingCollapseViolations: number
   readonly pass: boolean
   readonly failures: readonly string[]
 }
@@ -91,6 +123,7 @@ export interface WhiteFurnaceReport {
   readonly totalNonFinite: number
   readonly totalNegative: number
   readonly worstMaxRadiance: number
+  readonly worstMinRadiance: number
   readonly worstMinMeanRadiance: number
   readonly samples: readonly WhiteFurnaceSampleResult[]
   readonly failures: readonly string[]
@@ -107,56 +140,60 @@ export interface ExposureBounds {
   readonly clippedThreshold: number
 }
 
+/**
+ * Linear Rec.709 luminance bounds across lighting conditions.
+ * Both 8-bit sRGB PNGs (linearized via sRGB EOTF) and linear HDR float buffers are evaluated in linear light.
+ */
 export const DEFAULT_EXPOSURE_BOUNDS: Record<LightingCondition, ExposureBounds> = {
   noon: {
-    minP50: 0.22,
-    maxP50: 0.78,
+    minP50: 0.06,
+    maxP50: 0.58,
     maxClippedPct: 5.0,
     maxCrushedPct: 10.0,
-    minDynamicRangeStops: 1.0,
+    minDynamicRangeStops: 1.5,
     maxDynamicRangeStops: 12.0,
-    crushedThreshold: 0.01,
-    clippedThreshold: 0.99,
+    crushedThreshold: 0.001,
+    clippedThreshold: 0.96,
   },
   'golden-hour': {
-    minP50: 0.14,
-    maxP50: 0.70,
+    minP50: 0.025,
+    maxP50: 0.45,
     maxClippedPct: 8.0,
     maxCrushedPct: 20.0,
-    minDynamicRangeStops: 1.0,
+    minDynamicRangeStops: 1.5,
     maxDynamicRangeStops: 12.0,
-    crushedThreshold: 0.01,
-    clippedThreshold: 0.99,
+    crushedThreshold: 0.001,
+    clippedThreshold: 0.96,
   },
   overcast: {
-    minP50: 0.18,
-    maxP50: 0.74,
+    minP50: 0.04,
+    maxP50: 0.52,
     maxClippedPct: 5.0,
     maxCrushedPct: 12.0,
-    minDynamicRangeStops: 0.8,
+    minDynamicRangeStops: 1.2,
     maxDynamicRangeStops: 11.0,
-    crushedThreshold: 0.01,
-    clippedThreshold: 0.99,
+    crushedThreshold: 0.001,
+    clippedThreshold: 0.96,
   },
   rain: {
-    minP50: 0.12,
-    maxP50: 0.66,
+    minP50: 0.02,
+    maxP50: 0.40,
     maxClippedPct: 6.0,
     maxCrushedPct: 22.0,
-    minDynamicRangeStops: 0.8,
+    minDynamicRangeStops: 1.2,
     maxDynamicRangeStops: 12.0,
-    crushedThreshold: 0.01,
-    clippedThreshold: 0.99,
+    crushedThreshold: 0.001,
+    clippedThreshold: 0.96,
   },
   night: {
-    minP50: 0.02,
-    maxP50: 0.38,
+    minP50: 0.002,
+    maxP50: 0.14,
     maxClippedPct: 5.0,
     maxCrushedPct: 65.0,
-    minDynamicRangeStops: 0.5,
+    minDynamicRangeStops: 1.0,
     maxDynamicRangeStops: 13.0,
-    crushedThreshold: 0.01,
-    clippedThreshold: 0.99,
+    crushedThreshold: 0.001,
+    clippedThreshold: 0.96,
   },
 }
 
@@ -174,9 +211,10 @@ export interface ExposureFrameResult {
   readonly condition: LightingCondition
   readonly label: string
   readonly kind: 'hdr' | 'srgb'
+  readonly hdrSanity: 'checked' | 'not-measured'
   readonly pixelCount: number
-  readonly nonFiniteCount: number
-  readonly negativeCount: number
+  readonly nonFiniteCount: number | null
+  readonly negativeCount: number | null
   readonly p01: number
   readonly p05: number
   readonly p50: number
@@ -195,8 +233,9 @@ export interface ExposureFrameResult {
 
 export interface ExposureReport {
   readonly pass: boolean
-  readonly totalNonFinite: number
-  readonly totalNegative: number
+  readonly hdrSanity: 'checked' | 'partial' | 'not-measured'
+  readonly totalNonFinite: number | null
+  readonly totalNegative: number | null
   readonly frames: readonly ExposureFrameResult[]
   readonly failures: readonly string[]
 }
@@ -243,6 +282,10 @@ export interface GhostInput {
 export interface TemporalInput {
   readonly still?: readonly SrgbFrame[]
   readonly pan?: readonly SrgbFrame[]
+  /** Known horizontal shift in pixels from frame t to t+1 (positive = image content shifts right). */
+  readonly panShiftPx?: number | readonly number[]
+  /** Known vertical shift in pixels from frame t to t+1 (positive = image content shifts down). */
+  readonly panShiftPy?: number | readonly number[]
   readonly ghost?: GhostInput
 }
 
@@ -260,6 +303,8 @@ export interface StillBoilMetrics {
 export interface EdgeShimmerMetrics {
   readonly source: 'pan' | 'still'
   readonly frameCount: number
+  readonly shiftMode: 'known' | 'estimated' | 'none'
+  readonly meanAbsShiftPx: number
   readonly edgePixelCount: number
   readonly edgeShimmerMean: number
   readonly edgeShimmerP95: number
@@ -280,6 +325,7 @@ export interface GhostTrailMetrics {
 export interface TemporalReport {
   readonly pass: boolean
   readonly thresholds: TemporalThresholds
+  readonly ghostStatus: 'measured' | 'unmeasured'
   readonly still?: StillBoilMetrics
   readonly shimmer?: EdgeShimmerMetrics
   readonly ghost?: GhostTrailMetrics
@@ -311,6 +357,7 @@ export interface SeamSpec {
   readonly rangeStart?: number
   readonly rangeEnd?: number
   readonly bandWidth?: number
+  readonly source?: string
   readonly thresholds?: Partial<SeamThresholds>
 }
 
@@ -356,16 +403,18 @@ interface LightingPreset {
   readonly at: readonly [number, number | null, number]
   readonly look: readonly [number, number]
   readonly hour: number
-  readonly weather: 'clear' | 'rain'
+  readonly rain: number
+  readonly cloud: number
   readonly fog: number
 }
 
+/** Matches `SKY` weather states in `engine/page/weather.ts` (`overcast: { rain: 0, cloud: 1, fog: 0 }`). */
 export const QA_LIGHTING_PRESETS: readonly LightingPreset[] = [
-  { condition: 'noon', route: 'clay', at: [51992.5, null, 66891], look: [80.6, -3], hour: 12, weather: 'clear', fog: 0 },
-  { condition: 'golden-hour', route: 'clay', at: [51992.5, null, 66891], look: [80.6, -3], hour: 18, weather: 'clear', fog: 0 },
-  { condition: 'overcast', route: 'clay', at: [51992.5, null, 66891], look: [80.6, -3], hour: 13.5, weather: 'clear', fog: 0.65 },
-  { condition: 'rain', route: 'clay', at: [51992.5, null, 66891], look: [80.6, -3], hour: 13, weather: 'rain', fog: 0.35 },
-  { condition: 'night', route: 'clay', at: [51992.5, null, 66891], look: [80.6, -3], hour: 23, weather: 'clear', fog: 0 },
+  { condition: 'noon', route: 'clay', at: [51992.5, null, 66891], look: [80.6, -3], hour: 12, rain: 0, cloud: 0, fog: 0 },
+  { condition: 'golden-hour', route: 'clay', at: [51992.5, null, 66891], look: [80.6, -3], hour: 18, rain: 0, cloud: 0, fog: 0 },
+  { condition: 'overcast', route: 'clay', at: [51992.5, null, 66891], look: [80.6, -3], hour: 13.5, rain: 0, cloud: 1, fog: 0 },
+  { condition: 'rain', route: 'clay', at: [51992.5, null, 66891], look: [80.6, -3], hour: 13, rain: 1, cloud: 1, fog: 0 },
+  { condition: 'night', route: 'clay', at: [51992.5, null, 66891], look: [80.6, -3], hour: 23, rain: 0, cloud: 0, fog: 0 },
 ]
 
 function validateDims(width: number, height: number): number {
@@ -385,6 +434,16 @@ function percentileSorted(sorted: Float64Array, p: number): number {
   return sorted[idx]
 }
 
+/** Converts a small horizontal camera yaw step (radians, +yaw = turn right) to screen-space image shift (pixels). */
+export function yawStepToShiftPx(yawStepRad: number, width: number, height: number, fovDeg: number): number {
+  if (!Number.isFinite(yawStepRad) || !Number.isFinite(fovDeg) || fovDeg <= 1 || fovDeg >= 179) {
+    throw Error('Invalid yawStepRad or fovDeg for pan reprojection')
+  }
+  validateDims(width, height)
+  const focalPx = (height * 0.5) / Math.tan((fovDeg * Math.PI) / 360)
+  return -yawStepRad * focalPx
+}
+
 // ---------------------------------------------------------------------------
 // 1. White Furnace Energy-Conservation Check
 // ---------------------------------------------------------------------------
@@ -402,13 +461,29 @@ export function evaluateWhiteFurnace(
   if (!Number.isFinite(thresholds.maxGainTolerance) || thresholds.maxGainTolerance < 0) {
     throw Error('Expected maxGainTolerance >= 0')
   }
+  if (
+    thresholds.maxDielectricRadiance !== undefined &&
+    (!Number.isFinite(thresholds.maxDielectricRadiance) || thresholds.maxDielectricRadiance < 1.0)
+  ) {
+    throw Error('Expected maxDielectricRadiance >= 1.0')
+  }
+  if (
+    thresholds.maxDielectricMeanRadiance !== undefined &&
+    (!Number.isFinite(thresholds.maxDielectricMeanRadiance) || thresholds.maxDielectricMeanRadiance < 1.0)
+  ) {
+    throw Error('Expected maxDielectricMeanRadiance >= 1.0')
+  }
   if (!Number.isFinite(thresholds.minMeanRadiance) || thresholds.minMeanRadiance < 0 || thresholds.minMeanRadiance > 1.5) {
     throw Error('Expected minMeanRadiance in [0, 1.5]')
+  }
+  if (!Number.isFinite(thresholds.minAngleRadiance) || thresholds.minAngleRadiance < 0 || thresholds.minAngleRadiance > 1.5) {
+    throw Error('Expected minAngleRadiance in [0, 1.5]')
   }
 
   let totalNonFinite = 0
   let totalNegative = 0
   let worstMaxRadiance = 0
+  let worstMinRadiance = Infinity
   let worstMinMeanRadiance = Infinity
   const allFailures: string[] = []
 
@@ -421,12 +496,15 @@ export function evaluateWhiteFurnace(
     let nonFiniteCount = 0
     let negativeCount = 0
     let energyGainViolations = 0
+    let grazingCollapseViolations = 0
     let minRadiance = Infinity
     let maxRadiance = -Infinity
     let sumRadiance = 0
     const finiteLumas = new Float64Array(pixelCount)
     let finiteCount = 0
-    const upperBound = 1.0 + thresholds.maxGainTolerance
+    const upperBound = sample.material === 'dielectric' && thresholds.maxDielectricRadiance !== undefined
+      ? thresholds.maxDielectricRadiance
+      : 1.0 + thresholds.maxGainTolerance
 
     if (sample.data !== undefined) {
       const channels = sample.channels ?? (sample.data.length === pixelCount * 3 ? 3 : 4)
@@ -442,13 +520,12 @@ export function evaluateWhiteFurnace(
           nonFiniteCount++
           continue
         }
-        if (r < 0 || g < 0 || b < 0) {
-          negativeCount++
-        }
+        if (r < 0 || g < 0 || b < 0) negativeCount++
         const peak = Math.max(r, g, b)
         const low = Math.min(r, g, b)
         const lum = rec709Linear(r, g, b)
         if (peak > upperBound) energyGainViolations++
+        if (lum < thresholds.minAngleRadiance) grazingCollapseViolations++
         if (low < minRadiance) minRadiance = low
         if (peak > maxRadiance) maxRadiance = peak
         sumRadiance += lum
@@ -467,6 +544,7 @@ export function evaluateWhiteFurnace(
         const low = Math.min(r, g, b)
         const lum = rec709Linear(r, g, b)
         if (peak > upperBound) energyGainViolations++
+        if (lum < thresholds.minAngleRadiance) grazingCollapseViolations++
         if (low < minRadiance) minRadiance = low
         if (peak > maxRadiance) maxRadiance = peak
         sumRadiance += lum
@@ -495,13 +573,28 @@ export function evaluateWhiteFurnace(
     if (maxRadiance > upperBound) {
       failures.push(`${label}: energy gain max=${maxRadiance.toFixed(4)} > ${upperBound.toFixed(4)} (${energyGainViolations} px)`)
     }
+    if (
+      sample.material === 'dielectric' &&
+      thresholds.maxDielectricMeanRadiance !== undefined &&
+      meanRadiance > thresholds.maxDielectricMeanRadiance
+    ) {
+      failures.push(
+        `${label}: dielectric mean radiance=${meanRadiance.toFixed(4)} > ${thresholds.maxDielectricMeanRadiance.toFixed(4)}`,
+      )
+    }
     if (meanRadiance < thresholds.minMeanRadiance) {
       failures.push(`${label}: energy loss mean=${meanRadiance.toFixed(4)} < ${thresholds.minMeanRadiance.toFixed(4)}`)
+    }
+    if (minRadiance < thresholds.minAngleRadiance) {
+      failures.push(
+        `${label}: grazing/angle energy collapse min=${minRadiance.toFixed(4)} < ${thresholds.minAngleRadiance.toFixed(4)} (${grazingCollapseViolations} px)`,
+      )
     }
 
     totalNonFinite += nonFiniteCount
     totalNegative += negativeCount
     if (maxRadiance > worstMaxRadiance) worstMaxRadiance = maxRadiance
+    if (minRadiance < worstMinRadiance) worstMinRadiance = minRadiance
     if (meanRadiance < worstMinMeanRadiance) worstMinMeanRadiance = meanRadiance
     allFailures.push(...failures)
 
@@ -516,13 +609,16 @@ export function evaluateWhiteFurnace(
       maxRadiance,
       meanRadiance,
       p95Radiance,
+      upperBound,
       maxChannelExcess,
       energyGainViolations,
+      grazingCollapseViolations,
       pass: failures.length === 0,
       failures,
     }
   })
 
+  if (!Number.isFinite(worstMinRadiance)) worstMinRadiance = 0
   if (!Number.isFinite(worstMinMeanRadiance)) worstMinMeanRadiance = 0
   return {
     pass: allFailures.length === 0,
@@ -530,6 +626,7 @@ export function evaluateWhiteFurnace(
     totalNonFinite,
     totalNegative,
     worstMaxRadiance,
+    worstMinRadiance,
     worstMinMeanRadiance,
     samples: results,
     failures: allFailures,
@@ -549,7 +646,7 @@ function radicalInverseBase2(bits: number): number {
 
 /**
  * Exact CPU mirror of Voxelwright's analytic Turquin multiscattering compensation
- * (`ggxMultiScatterComp` in `engine/page/march-shade-wgsl.ts`).
+ * (`ggxMultiScatterComp` in `engine/page/march-shade-wgsl.ts:927-943`).
  */
 export function ggxMultiScatterComp(ndotv: number, roughness: number, f0: number): number {
   const r = Math.max(0.045, Math.min(1.0, roughness))
@@ -571,6 +668,49 @@ export function ggxMultiScatterComp(ndotv: number, roughness: number, f0: number
   return 1.0 + f0 * kms
 }
 
+/**
+ * Exact CPU mirror of Voxelwright's `evalLocalGgxBrdf` (`engine/page/march-shade-wgsl.ts:989-1054`)
+ * for unit white albedo (`vec3f(1.0)`) and `clearcoat = 0`. Returns irradiance/PI transfer factors.
+ */
+export function evalLocalGgxBrdfCpu(
+  ndvIn: number,
+  ndlRaw: number,
+  ndh: number,
+  vdh: number,
+  roughness: number,
+  metallic: number,
+  multiscatter = true,
+): { readonly diffFactor: number; readonly specFactor: number } {
+  if (ndlRaw <= -0.04) return { diffFactor: 0, specFactor: 0 }
+  const ndl = Math.max(ndlRaw, 0)
+  const diffPow = ndl ** 0.72
+  const m = Math.max(0, Math.min(1, metallic))
+  const r = Math.max(0.045, Math.min(1, roughness))
+  const specEnergy = (1 - 0.78 * r * r) * (1 - m) + m
+  if (ndl <= 0) return { diffFactor: (1 - m) * diffPow, specFactor: 0 }
+
+  const ndv = Math.max(ndvIn, 1e-3)
+  const a = r * r
+  const a2 = a * a
+  const dDen = ndh * ndh * (a2 - 1) + 1
+  const D = a2 / Math.max(Math.PI * dDen * dDen, 1e-12)
+  const gv = ndl * Math.sqrt(ndv * ndv * (1 - a2) + a2)
+  const gl = ndv * Math.sqrt(ndl * ndl * (1 - a2) + a2)
+  const vis = 0.5 / Math.max(gv + gl, 1e-7)
+  const dv = Math.min(D * vis, 1e6)
+
+  const f0 = 0.04 * (1 - m) + 1.0 * m
+  const omV = 1 - Math.max(0, Math.min(1, vdh))
+  const omV2 = omV * omV
+  const F = f0 + (1 - f0) * omV2 * omV2 * omV
+  const kD = (1 - F * specEnergy) * (1 - m)
+  const msComp = multiscatter ? ggxMultiScatterComp(ndv, r, f0) : 1.0
+  return {
+    diffFactor: kD * diffPow,
+    specFactor: F * (dv * Math.PI * specEnergy * ndl) * msComp,
+  }
+}
+
 export interface AnalyticalFurnaceOptions {
   readonly roughnesses?: readonly number[]
   readonly ndotvGrid?: readonly number[]
@@ -580,19 +720,18 @@ export interface AnalyticalFurnaceOptions {
 }
 
 /**
- * Pure CPU analytical white-furnace integration of Voxelwright's height-correlated Smith GGX +
- * Schlick Fresnel + Turquin multiscattering BRDF under a unit radiance dome (`L_i = 1.0`, `albedo = 1.0`).
- * Uses deterministic Hammersley GGX-NDF importance sampling (specular) and cosine-weighted sampling (diffuse).
+ * Pure CPU analytical white-furnace integration of Voxelwright's actual `evalLocalGgxBrdf`
+ * (`engine/page/march-shade-wgsl.ts:989-1054`) under a unit radiance dome (`L_i = 1.0`, `albedo = 1.0`).
+ * Integrates specular via GGX-NDF importance sampling (`(specFactor / PI) / p_spec`) and diffuse via
+ * cosine-weighted hemisphere sampling (`diffFactor / ndl`).
  */
 export function evaluateBrdfFurnaceAnalytical(opts: AnalyticalFurnaceOptions = {}): WhiteFurnaceReport {
   const roughnesses = opts.roughnesses ?? WHITE_FURNACE_ROUGHNESS_SWEEP
   const ndotvGrid = opts.ndotvGrid ?? [0.15, 0.35, 0.55, 0.75, 0.9, 1.0]
   const sampleCount = opts.sampleCount ?? 512
   const multiscatter = opts.multiscatter ?? true
-  // Voxelwright's fitted Turquin multiscattering polynomial documents <= 4.1% max furnace error
-  // (engine/page/march-shade-wgsl.ts:925); honor explicit caller overrides if passed.
   const thresholds: Partial<WhiteFurnaceThresholds> = {
-    maxGainTolerance: multiscatter ? 0.05 : DEFAULT_FURNACE_THRESHOLDS.maxGainTolerance,
+    ...VOXELWRIGHT_FURNACE_THRESHOLDS,
     ...opts.thresholds,
   }
 
@@ -602,7 +741,6 @@ export function evaluateBrdfFurnaceAnalytical(opts: AnalyticalFurnaceOptions = {
 
   for (const material of materials) {
     const metallic = material === 'metallic' ? 1.0 : 0.0
-    const f0 = metallic > 0.5 ? 1.0 : 0.04
     for (const roughness of roughnesses) {
       const r = Math.max(0.045, Math.min(1.0, roughness))
       const a = r * r
@@ -619,54 +757,50 @@ export function evaluateBrdfFurnaceAnalytical(opts: AnalyticalFurnaceOptions = {
         for (let k = 0; k < sampleCount; k++) {
           const u1 = (k + 0.5) / sampleCount
           const u2 = radicalInverseBase2(k)
-
-          // GGX NDF importance sampling for specular lobe: p(H) = D(H) * (N.H), p(L) = p(H) / (4 * V.H)
           const phi = twoPi * u2
+          const cosPhi = Math.cos(phi)
+          const sinPhi = Math.sin(phi)
+
+          // Specular lobe: sample H from GGX NDF p(H) = D(H)*(N.H), p(L) = p(H)/(4*(V.H)).
           const cosThetaH = Math.sqrt((1 - u1) / (1 + (a2 - 1) * u1))
           const sinThetaH = Math.sqrt(Math.max(0, 1 - cosThetaH * cosThetaH))
-          const hx = sinThetaH * Math.cos(phi)
-          const hy = sinThetaH * Math.sin(phi)
+          const hx = sinThetaH * cosPhi
           const hz = cosThetaH
           const vdh = vx * hx + vz * hz
           if (vdh > 1e-6) {
             const lz = 2 * vdh * hz - vz
             if (lz > 1e-6) {
-              const ndl = lz
               const ndh = Math.max(hz, 1e-6)
-              const gv = ndl * Math.sqrt(ndv * ndv * (1 - a2) + a2)
-              const gl = ndv * Math.sqrt(ndl * ndl * (1 - a2) + a2)
-              const vis = 0.5 / Math.max(gv + gl, 1e-7)
-              const om = 1 - Math.min(1, vdh)
-              const om2 = om * om
-              const fresnel = f0 + (1 - f0) * om2 * om2 * om
-              specAcc += fresnel * (4 * vis * ndl * vdh / ndh)
+              const dDen = ndh * ndh * (a2 - 1) + 1
+              const D = a2 / Math.max(Math.PI * dDen * dDen, 1e-12)
+              const pdfL = (D * ndh) / Math.max(4 * vdh, 1e-12)
+              const brdf = evalLocalGgxBrdfCpu(ndv, lz, ndh, vdh, roughness, metallic, multiscatter)
+              specAcc += (brdf.specFactor / Math.PI) / Math.max(pdfL, 1e-12)
             }
           }
 
-          // Cosine-weighted hemisphere sampling for dielectric Lambertian diffuse with
-          // roughness-aware Fresnel energy split (Lagarde IBL split: 1 - F_rough(N.V, r)).
+          // Diffuse lobe: cosine-weighted hemisphere p(L) = (N.L)/PI -> integrand (diffFactor/PI)/p(L) = diffFactor/ndl.
           if (metallic < 0.5) {
             const cosThetaL = Math.sqrt(1 - u1)
             const sinThetaL = Math.sqrt(Math.max(0, u1))
-            const lx = sinThetaL * Math.cos(phi)
-            const ly = sinThetaL * Math.sin(phi)
-            const lz = cosThetaL
-            if (lz > 0) {
-              const omV = 1 - ndv
-              const omV2 = omV * omV
-              const fRoughMax = Math.max(1 - r, f0)
-              const fRough = f0 + (fRoughMax - f0) * omV2 * omV2 * omV
-              // Keep lx/ly used to mirror hemisphere direction sampling cleanly.
-              const dirLen = Math.hypot(lx, ly, lz)
-              if (dirLen > 0) diffAcc += 1 - fRough
+            if (cosThetaL > 1e-6) {
+              const lx = sinThetaL * cosPhi
+              const ly = sinThetaL * sinPhi
+              const lz = cosThetaL
+              const hRawX = lx + vx
+              const hRawY = ly
+              const hRawZ = lz + vz
+              const hLen = Math.hypot(hRawX, hRawY, hRawZ)
+              const invH = hLen > 1e-7 ? 1 / hLen : 0
+              const ndhD = hLen > 1e-7 ? Math.max(0, hRawZ * invH) : 1
+              const vdhD = hLen > 1e-7 ? Math.max(0, (vx * hRawX + vz * hRawZ) * invH) : ndv
+              const brdf = evalLocalGgxBrdfCpu(ndv, lz, ndhD, vdhD, roughness, metallic, multiscatter)
+              diffAcc += brdf.diffFactor / cosThetaL
             }
           }
         }
 
-        const msComp = multiscatter ? ggxMultiScatterComp(ndv, r, f0) : 1.0
-        const spec = (specAcc / sampleCount) * msComp
-        const diff = metallic < 0.5 ? diffAcc / sampleCount : 0
-        const radiance = spec + diff
+        const radiance = (specAcc + diffAcc) / sampleCount
         data[vi * 3] = radiance
         data[vi * 3 + 1] = radiance
         data[vi * 3 + 2] = radiance
@@ -688,7 +822,7 @@ export function evaluateBrdfFurnaceAnalytical(opts: AnalyticalFurnaceOptions = {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Exposure, Albedo & NaN/Inf Sanity Check
+// 2. Exposure, Albedo & NaN/Inf Sanity Check (Linear Rec.709 Luminance)
 // ---------------------------------------------------------------------------
 
 export function evaluateExposureHistogram(
@@ -696,8 +830,9 @@ export function evaluateExposureHistogram(
   boundsOverrides: Partial<Record<LightingCondition, Partial<ExposureBounds>>> = {},
 ): ExposureReport {
   if (!frames.length) throw Error('Exposure check requires at least one frame')
-  let totalNonFinite = 0
-  let totalNegative = 0
+  let checkedCount = 0
+  let nonFiniteSum = 0
+  let negativeSum = 0
   const allFailures: string[] = []
 
   const results: ExposureFrameResult[] = frames.map((frame) => {
@@ -705,6 +840,7 @@ export function evaluateExposureHistogram(
     const label = frame.label ?? frame.condition
     const bounds: ExposureBounds = { ...DEFAULT_EXPOSURE_BOUNDS[frame.condition], ...boundsOverrides[frame.condition] }
     const kind: 'hdr' | 'srgb' = frame.data !== undefined ? 'hdr' : 'srgb'
+    const hdrSanity: 'checked' | 'not-measured' = kind === 'hdr' ? 'checked' : 'not-measured'
 
     let nonFiniteCount = 0
     let negativeCount = 0
@@ -721,6 +857,7 @@ export function evaluateExposureHistogram(
       if (frame.data.length !== pixelCount * channels) {
         throw Error(`Exposure HDR frame "${label}" length ${frame.data.length} does not match ${frame.width}x${frame.height}x${channels}`)
       }
+      checkedCount++
       for (let p = 0; p < pixelCount; p++) {
         const i = p * channels
         const r = frame.data[i]
@@ -746,7 +883,11 @@ export function evaluateExposureHistogram(
       }
       for (let p = 0; p < pixelCount; p++) {
         const i = p * 4
-        const lum = rec709Luma(frame.rgba, i) / 255
+        // Linearize sRGB bytes before applying Rec.709 luminance weights so stops and p50 match linear HDR.
+        const rLin = srgbToLinear(frame.rgba[i] / 255)
+        const gLin = srgbToLinear(frame.rgba[i + 1] / 255)
+        const bLin = srgbToLinear(frame.rgba[i + 2] / 255)
+        const lum = rec709Linear(rLin, gLin, bLin)
         if (lum < bounds.crushedThreshold) crushedCount++
         if (lum >= bounds.clippedThreshold) clippedCount++
         if (lum > maxLuminance) maxLuminance = lum
@@ -774,10 +915,10 @@ export function evaluateExposureHistogram(
     const histogram16 = hist16.map((n) => n / denom)
 
     const failures: string[] = []
-    if (nonFiniteCount > 0) failures.push(`${label}: ${nonFiniteCount} non-finite (NaN/Inf) pixels`)
-    if (negativeCount > 0) failures.push(`${label}: ${negativeCount} negative channel pixels`)
-    if (p50 < bounds.minP50) failures.push(`${label}: median luma p50=${p50.toFixed(4)} < min ${bounds.minP50.toFixed(4)}`)
-    if (p50 > bounds.maxP50) failures.push(`${label}: median luma p50=${p50.toFixed(4)} > max ${bounds.maxP50.toFixed(4)}`)
+    if (kind === 'hdr' && nonFiniteCount > 0) failures.push(`${label}: ${nonFiniteCount} non-finite (NaN/Inf) pixels`)
+    if (kind === 'hdr' && negativeCount > 0) failures.push(`${label}: ${negativeCount} negative channel pixels`)
+    if (p50 < bounds.minP50) failures.push(`${label}: linear median luma p50=${p50.toFixed(4)} < min ${bounds.minP50.toFixed(4)}`)
+    if (p50 > bounds.maxP50) failures.push(`${label}: linear median luma p50=${p50.toFixed(4)} > max ${bounds.maxP50.toFixed(4)}`)
     if (clippedHighlightPct > bounds.maxClippedPct) {
       failures.push(`${label}: clipped highlights ${clippedHighlightPct.toFixed(2)}% > max ${bounds.maxClippedPct.toFixed(2)}%`)
     }
@@ -791,17 +932,20 @@ export function evaluateExposureHistogram(
       failures.push(`${label}: dynamic range ${dynamicRangeStops.toFixed(2)} stops > max ${bounds.maxDynamicRangeStops.toFixed(2)}`)
     }
 
-    totalNonFinite += nonFiniteCount
-    totalNegative += negativeCount
+    if (kind === 'hdr') {
+      nonFiniteSum += nonFiniteCount
+      negativeSum += negativeCount
+    }
     allFailures.push(...failures)
 
     return {
       condition: frame.condition,
       label,
       kind,
+      hdrSanity,
       pixelCount,
-      nonFiniteCount,
-      negativeCount,
+      nonFiniteCount: kind === 'hdr' ? nonFiniteCount : null,
+      negativeCount: kind === 'hdr' ? negativeCount : null,
       p01,
       p05,
       p50,
@@ -819,10 +963,14 @@ export function evaluateExposureHistogram(
     }
   })
 
+  const hdrSanity: 'checked' | 'partial' | 'not-measured' =
+    checkedCount === 0 ? 'not-measured' : checkedCount === results.length ? 'checked' : 'partial'
+
   return {
     pass: allFailures.length === 0,
-    totalNonFinite,
-    totalNegative,
+    hdrSanity,
+    totalNonFinite: checkedCount > 0 ? nonFiniteSum : null,
+    totalNegative: checkedCount > 0 ? negativeSum : null,
     frames: results,
     failures: allFailures,
   }
@@ -850,6 +998,65 @@ function assertSameDimensions(frames: readonly SrgbFrame[], name: string): { wid
     }
   }
   return { width, height, count }
+}
+
+function sampleBilinear(plane: Float32Array, width: number, height: number, x: number, y: number): number {
+  const cx = Math.max(0, Math.min(width - 1, x))
+  const cy = Math.max(0, Math.min(height - 1, y))
+  const x0 = Math.floor(cx)
+  const y0 = Math.floor(cy)
+  const x1 = Math.min(width - 1, x0 + 1)
+  const y1 = Math.min(height - 1, y0 + 1)
+  const fx = cx - x0
+  const fy = cy - y0
+  const a = plane[y0 * width + x0] * (1 - fx) + plane[y0 * width + x1] * fx
+  const b = plane[y1 * width + x0] * (1 - fx) + plane[y1 * width + x1] * fx
+  return a * (1 - fy) + b * fy
+}
+
+/** Estimates rigid horizontal pixel translation from frame `a` to frame `b` via bounded interior SAD search. */
+function estimateHorizontalShift(a: Float32Array, b: Float32Array, width: number, height: number): number {
+  const maxShift = Math.min(16, Math.floor((width - 4) / 3))
+  if (maxShift < 1) return 0
+  const xStart = maxShift
+  const xEnd = width - maxShift
+  const yStart = Math.max(0, Math.floor(height * 0.1))
+  const yEnd = Math.min(height, Math.ceil(height * 0.9))
+  let bestDx = 0
+  let bestScore = Infinity
+  for (let dx = -maxShift; dx <= maxShift; dx++) {
+    let sad = 0
+    for (let y = yStart; y < yEnd; y++) {
+      const row = y * width
+      for (let x = xStart; x < xEnd; x++) {
+        sad += Math.abs(b[row + x + dx] - a[row + x])
+      }
+    }
+    if (sad < bestScore) {
+      bestScore = sad
+      bestDx = dx
+    }
+  }
+  return bestDx
+}
+
+function resolveStepShifts(
+  spec: number | readonly number[] | undefined,
+  stepCount: number,
+  label: string,
+): number[] | undefined {
+  if (spec === undefined) return undefined
+  if (typeof spec === 'number') {
+    if (!Number.isFinite(spec)) throw Error(`Expected finite ${label}`)
+    return new Array<number>(stepCount).fill(spec)
+  }
+  if (spec.length !== stepCount) {
+    throw Error(`${label} length (${spec.length}) must equal frame transitions (${stepCount})`)
+  }
+  for (const s of spec) {
+    if (!Number.isFinite(s)) throw Error(`Expected finite entries in ${label}`)
+  }
+  return [...spec]
 }
 
 function computeStillBoil(frames: readonly SrgbFrame[], thresholds: TemporalThresholds): StillBoilMetrics {
@@ -927,12 +1134,41 @@ function computeEdgeSpecularShimmer(
   frames: readonly SrgbFrame[],
   source: 'pan' | 'still',
   thresholds: TemporalThresholds,
+  panShiftPx?: number | readonly number[],
+  panShiftPy?: number | readonly number[],
 ): EdgeShimmerMetrics {
   if (frames.length < 3) throw Error(`Edge/specular shimmer on "${source}" requires at least 3 frames`)
-  const { width, height, count } = assertSameDimensions(frames, source)
+  const { width, height } = assertSameDimensions(frames, source)
   const lumas = frames.map(extractLumaPlane)
+  const stepCount = frames.length - 1
   const triplets = frames.length - 2
 
+  let dxSteps: number[]
+  let dySteps: number[]
+  let shiftMode: 'known' | 'estimated' | 'none'
+
+  if (source === 'pan') {
+    const knownDx = resolveStepShifts(panShiftPx, stepCount, 'panShiftPx')
+    const knownDy = resolveStepShifts(panShiftPy, stepCount, 'panShiftPy')
+    if (knownDx || knownDy) {
+      dxSteps = knownDx ?? new Array<number>(stepCount).fill(0)
+      dySteps = knownDy ?? new Array<number>(stepCount).fill(0)
+      shiftMode = 'known'
+    } else {
+      dxSteps = []
+      dySteps = new Array<number>(stepCount).fill(0)
+      for (let t = 0; t < stepCount; t++) {
+        dxSteps.push(estimateHorizontalShift(lumas[t], lumas[t + 1], width, height))
+      }
+      shiftMode = 'estimated'
+    }
+  } else {
+    dxSteps = new Array<number>(stepCount).fill(0)
+    dySteps = new Array<number>(stepCount).fill(0)
+    shiftMode = 'none'
+  }
+
+  const meanAbsShiftPx = dxSteps.reduce((acc, v, idx) => acc + Math.hypot(v, dySteps[idx]), 0) / stepCount
   const edgeD2Values: number[] = []
   let weightedSum = 0
   let weightTotal = 0
@@ -943,20 +1179,32 @@ function computeEdgeSpecularShimmer(
     const prev = lumas[t - 1]
     const curr = lumas[t]
     const next = lumas[t + 1]
-    for (let y = 0; y < height; y++) {
+    const dxPrev = dxSteps[t - 1]
+    const dyPrev = dySteps[t - 1]
+    const dxNext = dxSteps[t]
+    const dyNext = dySteps[t]
+
+    const xLo = Math.max(0, Math.ceil(Math.max(dxPrev, -dxNext, 0)))
+    const xHi = Math.min(width, Math.floor(Math.min(width + dxPrev, width - dxNext, width)))
+    const yLo = Math.max(0, Math.ceil(Math.max(dyPrev, -dyNext, 0)))
+    const yHi = Math.min(height, Math.floor(Math.min(height + dyPrev, height - dyNext, height)))
+    if (xHi <= xLo || yHi <= yLo) {
+      throw Error(`Pan shift (${dxPrev.toFixed(1)}, ${dxNext.toFixed(1)}) leaves no overlapping interior on ${width}x${height} frame`)
+    }
+
+    for (let y = yLo; y < yHi; y++) {
       const ym = Math.max(0, y - 1)
       const yp = Math.min(height - 1, y + 1)
-      for (let x = 0; x < width; x++) {
+      for (let x = xLo; x < xHi; x++) {
         const xm = Math.max(0, x - 1)
         const xp = Math.min(width - 1, x + 1)
         const p = y * width + x
-        const lPrev = prev[p]
+        const lPrev = shiftMode === 'none' ? prev[p] : sampleBilinear(prev, width, height, x - dxPrev, y - dyPrev)
         const lCurr = curr[p]
-        const lNext = next[p]
-        // Second temporal difference cancels linear motion/ramps while isolating alternating flicker & single-frame fireflies.
+        const lNext = shiftMode === 'none' ? next[p] : sampleBilinear(next, width, height, x + dxNext, y + dyNext)
+        // Reprojected second temporal difference vanishes on clean rigid pans while isolating edge flicker & fireflies.
         const d2 = Math.abs(lNext - 2 * lCurr + lPrev) * 0.5
 
-        // Sobel gradient on current frame for edge weighting.
         const tl = curr[ym * width + xm], tc = curr[ym * width + x], tr = curr[ym * width + xp]
         const ml = curr[y * width + xm], mr = curr[y * width + xp]
         const bl = curr[yp * width + xm], bc = curr[yp * width + x], br = curr[yp * width + xp]
@@ -999,6 +1247,8 @@ function computeEdgeSpecularShimmer(
   return {
     source,
     frameCount: frames.length,
+    shiftMode,
+    meanAbsShiftPx,
     edgePixelCount: edgeD2Values.length,
     edgeShimmerMean,
     edgeShimmerP95,
@@ -1010,9 +1260,16 @@ function computeEdgeSpecularShimmer(
 
 function computeGhostTrail(ghost: GhostInput, thresholds: TemporalThresholds): GhostTrailMetrics {
   const { count } = assertSameDimensions(ghost.frames, 'ghost')
-  if (ghost.frames.length < 2) throw Error('TAA ghosting check requires at least 2 frames')
+  if (!ghost.background && ghost.frames.length < 3) {
+    throw Error('TAA ghosting check requires either an explicit background frame or at least 3 frames ([bg, occupied, cleared])')
+  }
+  if (ghost.background && ghost.frames.length < 2 && !(ghost.prevMask && ghost.currMask && ghost.frames.length >= 1)) {
+    throw Error('TAA ghosting check with explicit background requires at least 2 frames (or 1 final frame with prevMask & currMask)')
+  }
+
   const finalFrame = ghost.frames[ghost.frames.length - 1]
   const bgFrame = ghost.background ?? ghost.frames[0]
+  const prevFrame = ghost.frames.length >= 2 ? ghost.frames[ghost.frames.length - 2] : finalFrame
   if (bgFrame.width !== finalFrame.width || bgFrame.height !== finalFrame.height || bgFrame.rgba.length !== count * 4) {
     throw Error('Ghost background frame dimensions must match ghost sequence')
   }
@@ -1021,7 +1278,7 @@ function computeGhostTrail(ghost: GhostInput, thresholds: TemporalThresholds): G
 
   const finalLuma = extractLumaPlane(finalFrame)
   const bgLuma = extractLumaPlane(bgFrame)
-  const prevLuma = extractLumaPlane(ghost.frames[ghost.frames.length - 2])
+  const prevLuma = extractLumaPlane(prevFrame)
 
   const residuals: number[] = []
   let sumResidual = 0
@@ -1032,12 +1289,11 @@ function computeGhostTrail(ghost: GhostInput, thresholds: TemporalThresholds): G
     if (ghost.prevMask && ghost.currMask) {
       inTrailZone = ghost.prevMask[p] !== 0 && ghost.currMask[p] === 0
     } else if (ghost.currMask) {
-      inTrailZone = ghost.currMask[p] === 0
+      inTrailZone = ghost.currMask[p] === 0 && Math.abs(prevLuma[p] - bgLuma[p]) > 0.08
     } else {
-      // Automatic disoccluded wake: pixels occupied in frame t-1 (differing from bg) that are no longer foreground.
-      const prevDiff = Math.abs(prevLuma[p] - bgLuma[p])
-      const currDiff = Math.abs(finalLuma[p] - bgLuma[p])
-      inTrailZone = prevDiff > 0.10 && currDiff < prevDiff * 0.9
+      // Maskless 3-frame [cleanBg, occupied, cleared/jumped]: every pixel occupied in prev (differing from bg)
+      // belongs to the wake zone — never drop heavy (>=90%) ghost trails!
+      inTrailZone = Math.abs(prevLuma[p] - bgLuma[p]) > 0.08
     }
     if (!inTrailZone) continue
     const residual = Math.abs(finalLuma[p] - bgLuma[p])
@@ -1054,11 +1310,15 @@ function computeGhostTrail(ghost: GhostInput, thresholds: TemporalThresholds): G
   const ghostTrailPixelPct = trailSampleCount > 0 ? (100 * ghostCount) / trailSampleCount : 0
   const failures: string[] = []
 
-  if (ghostTrailMean > thresholds.maxGhostTrailMean) {
-    failures.push(`TAA ghost trail mean=${ghostTrailMean.toFixed(4)} > ${thresholds.maxGhostTrailMean.toFixed(4)}`)
-  }
-  if (ghostTrailPixelPct > thresholds.maxGhostTrailPixelPct) {
-    failures.push(`TAA ghost trail pixels=${ghostTrailPixelPct.toFixed(2)}% > ${thresholds.maxGhostTrailPixelPct.toFixed(2)}%`)
+  if (trailSampleCount === 0) {
+    failures.push('TAA ghost check found 0 wake samples (unmeasured — provide clean background + occupied/moved foreground)')
+  } else {
+    if (ghostTrailMean > thresholds.maxGhostTrailMean) {
+      failures.push(`TAA ghost trail mean=${ghostTrailMean.toFixed(4)} > ${thresholds.maxGhostTrailMean.toFixed(4)}`)
+    }
+    if (ghostTrailPixelPct > thresholds.maxGhostTrailPixelPct) {
+      failures.push(`TAA ghost trail pixels=${ghostTrailPixelPct.toFixed(2)}% > ${thresholds.maxGhostTrailPixelPct.toFixed(2)}%`)
+    }
   }
 
   return {
@@ -1084,25 +1344,29 @@ export function evaluateTemporalStability(
   let shimmer: EdgeShimmerMetrics | undefined
   let ghost: GhostTrailMetrics | undefined
 
-  if (input.still) {
+  if (input.still !== undefined) {
     still = computeStillBoil(input.still, thresholds)
     failures.push(...still.failures)
   }
-  if (input.pan && input.pan.length >= 3) {
-    shimmer = computeEdgeSpecularShimmer(input.pan, 'pan', thresholds)
+  if (input.pan !== undefined) {
+    // Never silently ignore short pan sequences; require >= 3 frames explicitly.
+    shimmer = computeEdgeSpecularShimmer(input.pan, 'pan', thresholds, input.panShiftPx, input.panShiftPy)
     failures.push(...shimmer.failures)
   } else if (input.still && input.still.length >= 3) {
     shimmer = computeEdgeSpecularShimmer(input.still, 'still', thresholds)
     failures.push(...shimmer.failures)
   }
-  if (input.ghost) {
+  if (input.ghost !== undefined) {
     ghost = computeGhostTrail(input.ghost, thresholds)
     failures.push(...ghost.failures)
   }
 
+  const ghostStatus: 'measured' | 'unmeasured' = ghost && ghost.trailSampleCount > 0 ? 'measured' : 'unmeasured'
+
   return {
     pass: failures.length === 0,
     thresholds,
+    ghostStatus,
     ...(still ? { still } : {}),
     ...(shimmer ? { shimmer } : {}),
     ...(ghost ? { ghost } : {}),
@@ -1113,6 +1377,22 @@ export function evaluateTemporalStability(
 // ---------------------------------------------------------------------------
 // 4. Boundary Continuity / Seam Check
 // ---------------------------------------------------------------------------
+
+function validateSeamThresholds(thresholds: SeamThresholds, name: string): void {
+  const checks: readonly [string, number, boolean][] = [
+    ['maxSeamRatio', thresholds.maxSeamRatio, false],
+    ['minVisibleLumaStep', thresholds.minVisibleLumaStep, false],
+    ['maxCrossLumaDelta', thresholds.maxCrossLumaDelta, false],
+    ['maxCrossDeltaE', thresholds.maxCrossDeltaE, false],
+    ['lumaEps', thresholds.lumaEps, true],
+    ['deltaEEps', thresholds.deltaEEps, true],
+  ]
+  for (const [key, value, strictlyPositive] of checks) {
+    if (!Number.isFinite(value) || (strictlyPositive ? value <= 0 : value < 0)) {
+      throw Error(`Seam "${name}" invalid threshold ${key}=${value}`)
+    }
+  }
+}
 
 export function evaluateBoundaryContinuity(
   image: SrgbFrame,
@@ -1129,17 +1409,25 @@ export function evaluateBoundaryContinuity(
 
   const results: SeamResult[] = seams.map((seam) => {
     const thresholds: SeamThresholds = { ...DEFAULT_SEAM_THRESHOLDS, ...thresholdOverrides, ...seam.thresholds }
+    validateSeamThresholds(thresholds, seam.name)
     const bandWidth = seam.bandWidth ?? 3
-    if (!Number.isSafeInteger(bandWidth) || bandWidth < 1) throw Error(`Seam "${seam.name}" invalid bandWidth ${bandWidth}`)
+    if (!Number.isSafeInteger(bandWidth) || bandWidth < 1 || bandWidth > MAX_SEAM_BAND_WIDTH) {
+      throw Error(`Seam "${seam.name}" bandWidth must be an integer in [1, ${MAX_SEAM_BAND_WIDTH}], got ${bandWidth}`)
+    }
 
     const axisLimit = seam.orientation === 'horizontal' ? height : width
     const spanLimit = seam.orientation === 'horizontal' ? width : height
     if (!Number.isSafeInteger(seam.position) || seam.position < 1 || seam.position >= axisLimit) {
       throw Error(`Seam "${seam.name}" position ${seam.position} out of range [1, ${axisLimit - 1}]`)
     }
-    const rangeStart = Math.max(0, seam.rangeStart ?? 0)
-    const rangeEnd = Math.min(spanLimit, seam.rangeEnd ?? spanLimit)
-    if (rangeEnd <= rangeStart) throw Error(`Seam "${seam.name}" has empty range [${rangeStart}, ${rangeEnd})`)
+    const rangeStart = seam.rangeStart ?? 0
+    const rangeEnd = seam.rangeEnd ?? spanLimit
+    if (!Number.isSafeInteger(rangeStart) || !Number.isSafeInteger(rangeEnd)) {
+      throw Error(`Seam "${seam.name}" rangeStart (${rangeStart}) and rangeEnd (${rangeEnd}) must be safe integers`)
+    }
+    if (rangeStart < 0 || rangeEnd > spanLimit || rangeEnd <= rangeStart) {
+      throw Error(`Seam "${seam.name}" range [${rangeStart}, ${rangeEnd}) out of bounds [0, ${spanLimit}]`)
+    }
 
     const span = rangeEnd - rangeStart
     const crossLumas = new Float64Array(span)
@@ -1196,6 +1484,14 @@ export function evaluateBoundaryContinuity(
     const p95CrossDeltaE = percentileSorted(crossDeltaEs, 0.95)
     const meanIntraDeltaE = intraSamples > 0 ? sumIntraDeltaE / intraSamples : 0
     const seamDeltaERatio = meanCrossDeltaE / Math.max(meanIntraDeltaE, thresholds.deltaEEps)
+
+    const metrics = [
+      meanCrossLumaDelta, p95CrossLumaDelta, meanIntraLumaDelta, seamLumaRatio,
+      meanCrossDeltaE, p95CrossDeltaE, meanIntraDeltaE, seamDeltaERatio,
+    ]
+    if (metrics.some((v) => !Number.isFinite(v))) {
+      throw Error(`Seam "${seam.name}" produced non-finite continuity metric`)
+    }
 
     const failures: string[] = []
     if (seamLumaRatio > thresholds.maxSeamRatio && meanCrossLumaDelta > thresholds.minVisibleLumaStep) {
@@ -1275,10 +1571,28 @@ function isLightingCondition(value: string): value is LightingCondition {
   return LIGHTING_CONDITIONS.some((c) => c === value)
 }
 
+/** Whole-token lighting condition matching. Rejects ambiguous filenames like `rain-night.png` and ignores `afternoon.png`. */
+export function matchLightingConditionFromFilename(filename: string): LightingCondition | null {
+  const stem = basename(filename, extname(filename)).toLowerCase()
+  const matched: LightingCondition[] = []
+  for (const cond of LIGHTING_CONDITIONS) {
+    const pattern = new RegExp(`(?:^|[_-])${cond}(?:$|[_-])`)
+    if (pattern.test(stem)) matched.push(cond)
+  }
+  if (matched.length > 1) {
+    throw Error(`Ambiguous lighting condition in filename "${filename}" (matched: ${matched.join(', ')})`)
+  }
+  return matched.length === 1 ? matched[0] : null
+}
+
 function readPngFrame(path: string, label?: string): SrgbFrame {
   if (!existsSync(path)) throw Error(`PNG frame not found: ${path}`)
-  const decoded = decodePng(readFileSync(path))
-  return { rgba: decoded.rgba, width: decoded.width, height: decoded.height, label: label ?? basename(path, '.png') }
+  try {
+    const decoded = decodePng(readFileSync(path))
+    return { rgba: decoded.rgba, width: decoded.width, height: decoded.height, label: label ?? basename(path, '.png') }
+  } catch (err) {
+    throw Error(`${path}: ${err instanceof Error ? err.message : String(err)}`)
+  }
 }
 
 function loadFurnaceInput(path: string, inputFiles: Set<string>): { samples: WhiteFurnaceSample[]; thresholds: Partial<WhiteFurnaceThresholds> } {
@@ -1313,7 +1627,12 @@ function loadFurnaceInput(path: string, inputFiles: Set<string>): { samples: Whi
   if (isRecord(raw.thresholds)) {
     const t = raw.thresholds
     if (typeof t.maxGainTolerance === 'number') Object.assign(thresholds, { maxGainTolerance: t.maxGainTolerance })
+    if (typeof t.maxDielectricRadiance === 'number') Object.assign(thresholds, { maxDielectricRadiance: t.maxDielectricRadiance })
+    if (typeof t.maxDielectricMeanRadiance === 'number') Object.assign(thresholds, { maxDielectricMeanRadiance: t.maxDielectricMeanRadiance })
     if (typeof t.minMeanRadiance === 'number') Object.assign(thresholds, { minMeanRadiance: t.minMeanRadiance })
+    if (typeof t.minAngleRadiance === 'number') Object.assign(thresholds, { minAngleRadiance: t.minAngleRadiance })
+    if (typeof t.maxNonFinite === 'number') Object.assign(thresholds, { maxNonFinite: t.maxNonFinite })
+    if (typeof t.maxNegative === 'number') Object.assign(thresholds, { maxNegative: t.maxNegative })
   }
   return { samples, thresholds }
 }
@@ -1325,16 +1644,15 @@ function loadExposureInput(path: string, inputFiles: Set<string>): ExposureFrame
     const files = readdirSync(path).filter((f) => extname(f).toLowerCase() === '.png').sort()
     const frames: ExposureFrameInput[] = []
     for (const file of files) {
-      const stem = basename(file, extname(file)).toLowerCase()
-      const cond = LIGHTING_CONDITIONS.find((c) => stem === c || stem.endsWith('-' + c) || stem.includes(c))
+      const cond = matchLightingConditionFromFilename(file)
       if (!cond) continue
       const full = join(path, file)
       inputFiles.add(resolve(full))
-      const img = readPngFrame(full, stem)
-      frames.push({ condition: cond, label: stem, width: img.width, height: img.height, rgba: img.rgba })
+      const img = readPngFrame(full, basename(file, extname(file)))
+      frames.push({ condition: cond, label: basename(file, extname(file)), width: img.width, height: img.height, rgba: img.rgba })
     }
     if (!frames.length) {
-      throw Error(`No PNG frames matching lighting conditions (${LIGHTING_CONDITIONS.join(', ')}) found in ${path}`)
+      throw Error(`No PNG frames matching whole-token lighting conditions (${LIGHTING_CONDITIONS.join(', ')}) found in ${path}`)
     }
     return frames
   }
@@ -1378,17 +1696,31 @@ function loadTemporalInput(dir: string, inputFiles: Set<string>): TemporalInput 
   const still = loadPngSequence(join(dir, 'still'), inputFiles)
   const pan = loadPngSequence(join(dir, 'pan'), inputFiles)
   const ghostFrames = loadPngSequence(join(dir, 'ghost'), inputFiles)
-  let ghost: GhostInput | undefined
-  if (ghostFrames.length >= 2) {
-    ghost = { frames: ghostFrames }
+  let panShiftPx: number | number[] | undefined
+  let panShiftPy: number | number[] | undefined
+  const panMetaPath = join(dir, 'pan', 'pan-meta.json')
+  if (pan.length > 0 && existsSync(panMetaPath)) {
+    inputFiles.add(resolve(panMetaPath))
+    const meta = readJsonFile(panMetaPath, 'pan metadata')
+    if (!isRecord(meta)) throw Error(`pan-meta.json (${panMetaPath}) must be a JSON object`)
+    if (typeof meta.dxPx === 'number') panShiftPx = meta.dxPx
+    else if (Array.isArray(meta.dxPx)) panShiftPx = readNumberArray(meta.dxPx, 'pan-meta dxPx')
+    if (typeof meta.dyPx === 'number') panShiftPy = meta.dyPx
+    else if (Array.isArray(meta.dyPx)) panShiftPy = readNumberArray(meta.dyPx, 'pan-meta dyPx')
   }
-  if (still.length < 2 && pan.length < 3 && !ghost) {
-    throw Error(`Temporal directory (${dir}) needs still/ (>=2 PNGs), pan/ (>=3 PNGs), or ghost/ (>=2 PNGs)`)
+
+  if (still.length > 0 && still.length < 2) throw Error(`Temporal still/ (${dir}) needs at least 2 PNGs, found ${still.length}`)
+  if (pan.length > 0 && pan.length < 3) throw Error(`Temporal pan/ (${dir}) needs at least 3 PNGs, found ${pan.length}`)
+  if (ghostFrames.length > 0 && ghostFrames.length < 3) {
+    throw Error(`Temporal ghost/ (${dir}) needs at least 3 PNGs ([cleanBg, occupied, cleared]), found ${ghostFrames.length}`)
+  }
+  if (!still.length && !pan.length && !ghostFrames.length) {
+    throw Error(`Temporal directory (${dir}) needs still/ (>=2 PNGs), pan/ (>=3 PNGs), or ghost/ (>=3 PNGs)`)
   }
   return {
     ...(still.length >= 2 ? { still } : {}),
-    ...(pan.length >= 3 ? { pan } : {}),
-    ...(ghost ? { ghost } : {}),
+    ...(pan.length >= 3 ? { pan, ...(panShiftPx !== undefined ? { panShiftPx } : {}), ...(panShiftPy !== undefined ? { panShiftPy } : {}) } : {}),
+    ...(ghostFrames.length >= 3 ? { ghost: { frames: ghostFrames } } : {}),
   }
 }
 
@@ -1412,6 +1744,15 @@ function loadSeamsInput(path: string, inputFiles: Set<string>): { image: SrgbFra
     if (typeof entry.position !== 'number' || !Number.isSafeInteger(entry.position)) {
       throw Error(`Seam "${entry.name}" requires an integer position`)
     }
+    if (entry.rangeStart !== undefined && (typeof entry.rangeStart !== 'number' || !Number.isSafeInteger(entry.rangeStart))) {
+      throw Error(`Seam "${entry.name}" rangeStart must be a safe integer`)
+    }
+    if (entry.rangeEnd !== undefined && (typeof entry.rangeEnd !== 'number' || !Number.isSafeInteger(entry.rangeEnd))) {
+      throw Error(`Seam "${entry.name}" rangeEnd must be a safe integer`)
+    }
+    if (entry.bandWidth !== undefined && (typeof entry.bandWidth !== 'number' || !Number.isSafeInteger(entry.bandWidth))) {
+      throw Error(`Seam "${entry.name}" bandWidth must be a safe integer`)
+    }
     return {
       name: entry.name.trim(),
       orientation,
@@ -1419,6 +1760,7 @@ function loadSeamsInput(path: string, inputFiles: Set<string>): { image: SrgbFra
       ...(typeof entry.rangeStart === 'number' ? { rangeStart: entry.rangeStart } : {}),
       ...(typeof entry.rangeEnd === 'number' ? { rangeEnd: entry.rangeEnd } : {}),
       ...(typeof entry.bandWidth === 'number' ? { bandWidth: entry.bandWidth } : {}),
+      ...(typeof entry.source === 'string' ? { source: entry.source } : {}),
     }
   })
   return { image, seams }
@@ -1438,22 +1780,26 @@ export function formatMarkdownScorecard(report: ShaderQaReport): string {
   if (report.furnace) {
     const f = report.furnace
     lines.push(
-      `| White Furnace | ${f.pass ? 'PASS' : 'FAIL'} | samples=${f.samples.length}, maxRad=${f.worstMaxRadiance.toFixed(4)}, minMean=${f.worstMinMeanRadiance.toFixed(4)}, nonFinite=${f.totalNonFinite}, neg=${f.totalNegative} |`,
+      `| White Furnace | ${f.pass ? 'PASS' : 'FAIL'} | samples=${f.samples.length}, maxRad=${f.worstMaxRadiance.toFixed(4)}, minMean=${f.worstMinMeanRadiance.toFixed(4)}, minAngle=${f.worstMinRadiance.toFixed(4)}, nonFinite=${f.totalNonFinite}, neg=${f.totalNegative} |`,
     )
   }
   if (report.exposure) {
     const e = report.exposure
     const summary = e.frames
-      .map((fr) => `${fr.condition}: p50=${fr.p50.toFixed(2)} clip=${fr.clippedHighlightPct.toFixed(1)}%`)
+      .map((fr) => `${fr.condition}: linP50=${fr.p50.toFixed(3)} stops=${fr.dynamicRangeStops.toFixed(1)} clip=${fr.clippedHighlightPct.toFixed(1)}%`)
       .join('; ')
-    lines.push(`| Exposure & Sanity | ${e.pass ? 'PASS' : 'FAIL'} | ${summary} (nonFinite=${e.totalNonFinite}, neg=${e.totalNegative}) |`)
+    const hdrNote = e.hdrSanity === 'not-measured'
+      ? 'hdrSanity=not-measured (sRGB PNG)'
+      : `hdrSanity=${e.hdrSanity} (nonFinite=${e.totalNonFinite}, neg=${e.totalNegative})`
+    lines.push(`| Exposure & Sanity | ${e.pass ? 'PASS' : 'FAIL'} | ${summary} (${hdrNote}) |`)
   }
   if (report.temporal) {
     const t = report.temporal
     const parts: string[] = []
     if (t.still) parts.push(`stillStd=${t.still.stillMeanStd.toFixed(4)}, boil=${t.still.boilPixelPct.toFixed(2)}%`)
-    if (t.shimmer) parts.push(`shimmerMean=${t.shimmer.edgeShimmerMean.toFixed(4)}, fireflies=${t.shimmer.fireflyPixelPct.toFixed(2)}%`)
+    if (t.shimmer) parts.push(`shimmerMean=${t.shimmer.edgeShimmerMean.toFixed(4)} (${t.shimmer.shiftMode} dx=${t.shimmer.meanAbsShiftPx.toFixed(1)}px), fireflies=${t.shimmer.fireflyPixelPct.toFixed(2)}%`)
     if (t.ghost) parts.push(`ghostMean=${t.ghost.ghostTrailMean.toFixed(4)}, trail=${t.ghost.ghostTrailPixelPct.toFixed(2)}%`)
+    else parts.push(`ghost=${t.ghostStatus}`)
     lines.push(`| Temporal Shimmer | ${t.pass ? 'PASS' : 'FAIL'} | ${parts.join('; ')} |`)
   }
   if (report.seams) {
@@ -1473,13 +1819,13 @@ export function formatSummaryText(report: ShaderQaReport): string {
   if (report.furnace) {
     const f = report.furnace
     lines.push(
-      `  ${f.pass ? 'PASS' : 'FAIL'} furnace samples=${f.samples.length} worstMax=${f.worstMaxRadiance.toFixed(4)} worstMinMean=${f.worstMinMeanRadiance.toFixed(4)} nonFinite=${f.totalNonFinite} neg=${f.totalNegative}`,
+      `  ${f.pass ? 'PASS' : 'FAIL'} furnace samples=${f.samples.length} worstMax=${f.worstMaxRadiance.toFixed(4)} worstMinMean=${f.worstMinMeanRadiance.toFixed(4)} worstMinAngle=${f.worstMinRadiance.toFixed(4)} nonFinite=${f.totalNonFinite} neg=${f.totalNegative}`,
     )
   }
   if (report.exposure) {
     for (const fr of report.exposure.frames) {
       lines.push(
-        `  ${fr.pass ? 'PASS' : 'FAIL'} exposure:${fr.condition} p05=${fr.p05.toFixed(3)} p50=${fr.p50.toFixed(3)} p95=${fr.p95.toFixed(3)} stops=${fr.dynamicRangeStops.toFixed(2)} clip=${fr.clippedHighlightPct.toFixed(2)}% crush=${fr.crushedBlackPct.toFixed(2)}%`,
+        `  ${fr.pass ? 'PASS' : 'FAIL'} exposure:${fr.condition} linP05=${fr.p05.toFixed(4)} linP50=${fr.p50.toFixed(4)} linP95=${fr.p95.toFixed(4)} stops=${fr.dynamicRangeStops.toFixed(2)} clip=${fr.clippedHighlightPct.toFixed(2)}% crush=${fr.crushedBlackPct.toFixed(2)}% hdrSanity=${fr.hdrSanity}`,
       )
     }
   }
@@ -1492,13 +1838,15 @@ export function formatSummaryText(report: ShaderQaReport): string {
     }
     if (t.shimmer) {
       lines.push(
-        `  ${t.shimmer.pass ? 'PASS' : 'FAIL'} temporal:shimmer(${t.shimmer.source}) mean=${t.shimmer.edgeShimmerMean.toFixed(4)} p95=${t.shimmer.edgeShimmerP95.toFixed(4)} fireflies=${t.shimmer.fireflyPixelPct.toFixed(2)}%`,
+        `  ${t.shimmer.pass ? 'PASS' : 'FAIL'} temporal:shimmer(${t.shimmer.source},${t.shimmer.shiftMode}) mean=${t.shimmer.edgeShimmerMean.toFixed(4)} p95=${t.shimmer.edgeShimmerP95.toFixed(4)} fireflies=${t.shimmer.fireflyPixelPct.toFixed(2)}%`,
       )
     }
     if (t.ghost) {
       lines.push(
-        `  ${t.ghost.pass ? 'PASS' : 'FAIL'} temporal:ghost mean=${t.ghost.ghostTrailMean.toFixed(4)} p95=${t.ghost.ghostTrailP95.toFixed(4)} trail=${t.ghost.ghostTrailPixelPct.toFixed(2)}%`,
+        `  ${t.ghost.pass ? 'PASS' : 'FAIL'} temporal:ghost samples=${t.ghost.trailSampleCount} mean=${t.ghost.ghostTrailMean.toFixed(4)} p95=${t.ghost.ghostTrailP95.toFixed(4)} trail=${t.ghost.ghostTrailPixelPct.toFixed(2)}%`,
       )
+    } else {
+      lines.push(`  INFO temporal:ghost status=${t.ghostStatus}`)
     }
   }
   if (report.seams) {
@@ -1527,13 +1875,55 @@ function captureCommit(dist: string, overlay: boolean): string | null {
   return isRecord(realm) && typeof realm.commit === 'string' ? realm.commit : null
 }
 
+function clearStaleRunArtifacts(outDir: string): void {
+  const staleEntries = [
+    'report.json',
+    'report.md',
+    'capture-meta.json',
+    'furnace.json',
+    'seams.json',
+    'seams-frame.png',
+    'exposure',
+    'temporal',
+  ]
+  for (const entry of staleEntries) {
+    rmSync(join(outDir, entry), { recursive: true, force: true })
+  }
+}
+
+async function applyCameraAndWeather(page: import('playwright').Page, preset: LightingPreset): Promise<void> {
+  await page.evaluate((p: LightingPreset) => {
+    const e = globalThis.engine
+    const [x, y, z] = p.at
+    e.realmControls?.fold(true)
+    e.me.walk(false)
+    Object.assign(e.pose, {
+      x,
+      y: y ?? e.ground(x, z) + 3,
+      z,
+      yaw: (p.look[0] * Math.PI) / 180,
+      pitch: (p.look[1] * Math.PI) / 180,
+    })
+    e.world?.noteTeleport()
+    e.hour = p.hour
+    e.rain = p.rain
+    if (e.march) e.march.cloud = p.cloud
+    e.fog = p.fog
+    e.scale = 1
+  }, preset)
+}
+
 async function runLiveCapture(
   dist: string,
   checks: readonly QaCheckName[],
   outDir: string,
   overlay: boolean,
 ): Promise<ShaderQaReport> {
-  const [{ here, launchChrome, turn, shotBuffer }, { mirrorPage }, { settleStreet }] = await Promise.all([
+  // Resolve commit metadata and clear stale artifacts BEFORE launching Chrome/GPU work.
+  const commit = captureCommit(dist, overlay)
+  clearStaleRunArtifacts(outDir)
+
+  const [{ here, launchChrome, turn, shotBuffer }, { mirrorPage }, { settleStreet, streetFrame, watchStreetFrame }] = await Promise.all([
     import('../test/kit.mjs'),
     import('../test/lib/mirror.ts'),
     import('../sf/street-frame.ts'),
@@ -1554,7 +1944,7 @@ async function runLiveCapture(
     try {
       const browser: import('playwright').Browser = await launchChrome()
       try {
-        // White-furnace GPU probe using Voxelwright's actual localPbrGgxWgsl() BRDF on WebGPU.
+        // White-furnace GPU probe calling Voxelwright's ACTUAL `evalLocalGgxBrdf` from `localPbrGgxWgsl`.
         if (checksSet.has('furnace')) {
           const { localPbrGgxWgsl } = await import('../page/march-shade-wgsl.ts')
           const furnaceWgsl = /* wgsl */ `
@@ -1579,10 +1969,10 @@ async function runLiveCapture(
               if (idx >= p.ndotvCount) { return; }
               let ndv = mix(0.15, 1.0, (f32(idx) + 0.5) / f32(p.ndotvCount));
               let V = vec3f(sqrt(max(0.0, 1.0 - ndv * ndv)), 0.0, ndv);
+              let N = vec3f(0.0, 0.0, 1.0);
               let r = clamp(p.roughness, 0.045, 1.0);
               let a = r * r;
               let a2 = a * a;
-              let f0 = mix(vec3f(0.04), vec3f(1.0), p.metallic);
               var specAcc = vec3f(0.0);
               var diffAcc = vec3f(0.0);
               let nF = f32(p.sampleCount);
@@ -1597,25 +1987,24 @@ async function runLiveCapture(
                 if (vdh > 1e-6) {
                   let L = normalize(2.0 * vdh * H - V);
                   if (L.z > 1e-6) {
-                    let ndl = L.z;
-                    let gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
-                    let gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
-                    let vis = 0.5 / max(gv + gl, 1e-7);
-                    let om = 1.0 - clamp(vdh, 0.0, 1.0);
-                    let om2 = om * om;
-                    let F = f0 + (vec3f(1.0) - f0) * (om2 * om2 * om);
-                    specAcc += F * (4.0 * vis * ndl * vdh / max(cosH, 1e-6));
+                    let dDen = cosH * cosH * (a2 - 1.0) + 1.0;
+                    let D = a2 / max(LOCAL_PBR_PI * dDen * dDen, 1e-12);
+                    let pdfL = (D * cosH) / max(4.0 * vdh, 1e-12);
+                    let brdf = evalLocalGgxBrdf(N, V, L, vec3f(1.0), p.roughness, p.metallic, 0.0);
+                    specAcc += (brdf.specFactor / LOCAL_PBR_PI) / max(pdfL, 1e-12);
                   }
                 }
                 if (p.metallic < 0.5) {
-                  let omV = 1.0 - ndv;
-                  let omV2 = omV * omV;
-                  let fRough = f0 + (max(vec3f(1.0 - r), f0) - f0) * (omV2 * omV2 * omV);
-                  diffAcc += vec3f(1.0) - fRough;
+                  let cosL = sqrt(1.0 - u1);
+                  let sinL = sqrt(max(0.0, u1));
+                  if (cosL > 1e-6) {
+                    let L = vec3f(sinL * cos(phi), sinL * sin(phi), cosL);
+                    let brdf = evalLocalGgxBrdf(N, V, L, vec3f(1.0), p.roughness, p.metallic, 0.0);
+                    diffAcc += brdf.diffFactor / cosL;
+                  }
                 }
               }
-              let ms = ggxMultiScatterComp(ndv, r, f0);
-              let rad = (specAcc / nF) * ms + select(vec3f(0.0), diffAcc / nF, p.metallic < 0.5);
+              let rad = (specAcc + diffAcc) / nF;
               outRad[p.rowIndex * p.ndotvCount + idx] = vec4f(rad, 1.0);
             }
           `
@@ -1626,6 +2015,8 @@ async function runLiveCapture(
           try {
             await mirrorPage(context)
             const page = await context.newPage()
+            const furnaceErrors: string[] = []
+            page.on('pageerror', (err) => furnaceErrors.push(err.message))
             await page.route('**/shader-qa-registry/pipeline-registry.ts', (r) => r.fulfill({ contentType: 'text/javascript', body: registryJs }))
             await page.route('**/shader-qa-registry/stall-blame.ts', (r) => r.fulfill({ contentType: 'text/javascript', body: stallBlameJs }))
             await page.route('**/shader-qa-furnace', (r) => r.fulfill({
@@ -1695,8 +2086,9 @@ async function runLiveCapture(
               const mapped = Array.from(new Float32Array(readBuf.getMappedRange()))
               readBuf.unmap()
               uniformBuf.destroy(); outBuf.destroy(); readBuf.destroy(); device.destroy()
-              return { ndotvCount, mapped }
+              return { ndotvCount, sampleCount, mapped }
             }, { roughnesses: WHITE_FURNACE_ROUGHNESS_SWEEP, code: furnaceWgsl })
+            if (furnaceErrors.length) throw Error('furnace probe pageerror: ' + furnaceErrors.join(', '))
 
             const samples: WhiteFurnaceSample[] = []
             let row = 0
@@ -1717,8 +2109,17 @@ async function runLiveCapture(
               }
             }
             mkdirSync(outDir, { recursive: true })
-            writeFileSync(join(outDir, 'furnace.json'), JSON.stringify({ samples }, null, 2) + '\n')
-            furnace = evaluateWhiteFurnace(samples, { maxGainTolerance: 0.05 })
+            // Persist exact thresholds and grid metadata so `analyze --dir` agrees 1:1 with `run`.
+            writeFileSync(
+              join(outDir, 'furnace.json'),
+              JSON.stringify({
+                brdf: 'evalLocalGgxBrdf',
+                grid: { roughnesses: WHITE_FURNACE_ROUGHNESS_SWEEP, ndotvCount: gpuSamples.ndotvCount, sampleCount: gpuSamples.sampleCount },
+                thresholds: VOXELWRIGHT_FURNACE_THRESHOLDS,
+                samples,
+              }, null, 2) + '\n',
+            )
+            furnace = evaluateWhiteFurnace(samples, VOXELWRIGHT_FURNACE_THRESHOLDS)
             failures.push(...furnace.failures)
           } finally {
             await context.close()
@@ -1727,10 +2128,15 @@ async function runLiveCapture(
 
         const needsSf = checksSet.has('exposure') || checksSet.has('temporal') || checksSet.has('seams')
         if (needsSf) {
-          const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })
+          const width = 1280
+          const height = 720
+          const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
           try {
             await mirrorPage(context)
+            if (checksSet.has('seams')) await watchStreetFrame(context)
             const page = await context.newPage()
+            const pageErrors: string[] = []
+            page.on('pageerror', (err) => pageErrors.push(err.message))
             const basePreset = QA_LIGHTING_PRESETS[0]
             const [sx, sy, sz] = basePreset.at
             const query = new URLSearchParams({
@@ -1741,25 +2147,18 @@ async function runLiveCapture(
             await page.addInitScript(() => localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'ultra', autoDetect: false })))
             await page.goto(`${site.url}/sf/index.html?${query}`, { waitUntil: 'domcontentloaded', timeout: 120000 })
             await page.waitForFunction(() => document.documentElement.dataset.failed === '1' || Boolean(globalThis.engine?.seen?.whole), null, { timeout: 120000 })
+            const bootFailed = await page.evaluate(() => document.documentElement.dataset.failed === '1')
+            if (bootFailed) throw Error('SF failed to start (dataset.failed === "1")')
             await page.addStyleTag({ content: 'body > :not(canvas) { visibility: hidden !important }' })
+            // Apply shared ground-relative camera pose unconditionally before any SF check runs.
+            await applyCameraAndWeather(page, basePreset)
 
             if (checksSet.has('exposure')) {
               const expDir = join(outDir, 'exposure')
               mkdirSync(expDir, { recursive: true })
               const exposureFrames: ExposureFrameInput[] = []
               for (const preset of QA_LIGHTING_PRESETS) {
-                await page.evaluate((p: LightingPreset) => {
-                  const e = globalThis.engine
-                  const [x, y, z] = p.at
-                  e.realmControls?.fold(true)
-                  e.me.walk(false)
-                  Object.assign(e.pose, { x, y: y ?? e.ground(x, z) + 3, z, yaw: p.look[0] * Math.PI / 180, pitch: p.look[1] * Math.PI / 180 })
-                  e.world?.noteTeleport()
-                  e.hour = p.hour
-                  e.rain = p.weather === 'rain' ? 1 : 0
-                  e.fog = p.fog
-                  e.scale = 1
-                }, preset)
+                await applyCameraAndWeather(page, preset)
                 await settleStreet(page, 24)
                 const png = await shotBuffer(page, { requireCanvas: true })
                 writeFileSync(join(expDir, `${preset.condition}.png`), png)
@@ -1775,10 +2174,8 @@ async function runLiveCapture(
               const panDir = join(outDir, 'temporal', 'pan')
               mkdirSync(stillDir, { recursive: true })
               mkdirSync(panDir, { recursive: true })
-              await page.evaluate(() => {
-                const e = globalThis.engine
-                e.hour = 12; e.rain = 0; e.fog = 0; e.tempo.rate = 0
-              })
+              await applyCameraAndWeather(page, basePreset)
+              await page.evaluate(() => { globalThis.engine.tempo.rate = 0 })
               await settleStreet(page, 24)
               const stillFrames: SrgbFrame[] = []
               for (let i = 0; i < 6; i++) {
@@ -1789,40 +2186,97 @@ async function runLiveCapture(
                 const decoded = decodePng(png)
                 stillFrames.push({ ...decoded, label: name })
               }
+              // Pan smoothly without resetting TAA between frames; record exact dxPx from yawStep + fov.
+              const yawStepRad = 0.004
+              const fovDeg = await page.evaluate(() => globalThis.engine.fov)
+              const dxPx = yawStepToShiftPx(yawStepRad, width, height, fovDeg)
               const panFrames: SrgbFrame[] = []
               for (let i = 0; i < 6; i++) {
-                await page.evaluate(() => {
-                  globalThis.engine.pose.yaw += 0.008
-                  return new Promise((r) => requestAnimationFrame(() => r(undefined)))
-                })
+                if (i > 0) {
+                  await page.evaluate((step: number) => {
+                    globalThis.engine.pose.yaw += step
+                    return new Promise((r) => requestAnimationFrame(() => r(undefined)))
+                  }, yawStepRad)
+                }
                 const png = await shotBuffer(page, { requireCanvas: true })
                 const name = `pan-${String(i).padStart(2, '0')}`
                 writeFileSync(join(panDir, `${name}.png`), png)
                 const decoded = decodePng(png)
                 panFrames.push({ ...decoded, label: name })
               }
-              temporal = evaluateTemporalStability({ still: stillFrames, pan: panFrames })
+              writeFileSync(
+                join(panDir, 'pan-meta.json'),
+                JSON.stringify({ yawStepRad, fovDeg, dxPx, dyPx: 0 }, null, 2) + '\n',
+              )
+              temporal = evaluateTemporalStability({ still: stillFrames, pan: panFrames, panShiftPx: dxPx })
               failures.push(...temporal.failures)
             }
 
             if (checksSet.has('seams')) {
-              await page.evaluate(() => {
-                const e = globalThis.engine
-                e.hour = 12; e.rain = 0; e.fog = 0
-              })
+              await applyCameraAndWeather(page, basePreset)
               await settleStreet(page, 20)
+              const frameInfo = await streetFrame(page, width, height, { first: 8, dx: 16, dy: 8 })
               const png = await shotBuffer(page, { requireCanvas: true })
               const seamImgPath = join(outDir, 'seams-frame.png')
               writeFileSync(seamImgPath, png)
               const decoded = decodePng(png)
-              const defaultSeams: SeamSpec[] = [
-                { name: 'horizon-band', orientation: 'horizontal', position: Math.floor(decoded.height * 0.45), bandWidth: 4 },
-                { name: 'near-far-transition', orientation: 'horizontal', position: Math.floor(decoded.height * 0.62), bandWidth: 4 },
-              ]
-              writeFileSync(join(outDir, 'seams.json'), JSON.stringify({ image: 'seams-frame.png', seams: defaultSeams }, null, 2) + '\n')
-              seams = evaluateBoundaryContinuity({ ...decoded, label: 'seams-frame' }, defaultSeams)
+              const derivedSeams: SeamSpec[] = []
+              const bandWidth = 4
+              const minRow = bandWidth + 1
+              const maxRow = decoded.height - bandWidth - 2
+
+              // Derive camera horizon row from actual camera forward vector + tanHalf.
+              const pitchSin = Math.max(-0.95, Math.min(0.95, frameInfo.forward[1]))
+              const pitchTan = pitchSin / Math.sqrt(Math.max(1e-6, 1 - pitchSin * pitchSin))
+              const horizonRow = Math.round(decoded.height * 0.5 + (pitchTan * decoded.height * 0.5) / frameInfo.tanHalf)
+              if (horizonRow >= minRow && horizonRow <= maxRow) {
+                derivedSeams.push({ name: 'camera-horizon', orientation: 'horizontal', position: horizonRow, bandWidth, source: 'camera-horizon' })
+              }
+
+              // Derive near-voxel <-> far-impostor/sky depth transition row from actual visibility hits.
+              const rowDepths = new Map<number, number[]>()
+              for (const hit of frameInfo.grid) {
+                const py = hit[1]
+                const dist = hit[4]
+                const list = rowDepths.get(py) ?? []
+                list.push(dist)
+                rowDepths.set(py, list)
+              }
+              const sortedRows = [...rowDepths.keys()].sort((a, b) => a - b)
+              let bestJump = 0
+              let bestRow: number | undefined
+              for (let i = 1; i < sortedRows.length; i++) {
+                const rPrev = sortedRows[i - 1]
+                const rCurr = sortedRows[i]
+                if (rCurr < minRow || rCurr > maxRow) continue
+                const prevVals = rowDepths.get(rPrev) ?? []
+                const currVals = rowDepths.get(rCurr) ?? []
+                const prevMed = prevVals.sort((a, b) => a - b)[Math.floor(prevVals.length / 2)] ?? 0
+                const currMed = currVals.sort((a, b) => a - b)[Math.floor(currVals.length / 2)] ?? 0
+                const jump = Math.abs(prevMed - currMed)
+                if (jump > bestJump) {
+                  bestJump = jump
+                  bestRow = rCurr
+                }
+              }
+              if (bestRow !== undefined && bestRow !== horizonRow) {
+                derivedSeams.push({
+                  name: 'visibility-depth-transition',
+                  orientation: 'horizontal',
+                  position: bestRow,
+                  bandWidth,
+                  source: 'visibility-depth-transition',
+                })
+              }
+              if (!derivedSeams.length) {
+                throw Error('Could not derive any in-bounds boundary seams from camera/visibility frame')
+              }
+              writeFileSync(join(outDir, 'seams.json'), JSON.stringify({ image: 'seams-frame.png', seams: derivedSeams }, null, 2) + '\n')
+              seams = evaluateBoundaryContinuity({ ...decoded, label: 'seams-frame' }, derivedSeams)
               failures.push(...seams.failures)
             }
+
+            if (pageErrors.length) throw Error('SF pageerror: ' + pageErrors.join(', '))
           } finally {
             await context.close()
           }
@@ -1839,7 +2293,7 @@ async function runLiveCapture(
 
   const metaPath = join(outDir, 'capture-meta.json')
   mkdirSync(outDir, { recursive: true })
-  writeFileSync(metaPath, JSON.stringify({ dist, overlay, commit: captureCommit(dist, overlay), checks }, null, 2) + '\n')
+  writeFileSync(metaPath, JSON.stringify({ dist, overlay, commit, checks }, null, 2) + '\n')
 
   return {
     version: 1,
@@ -1869,10 +2323,10 @@ Usage:
                                     [--out <dir>] [--json] [--md] [--strict]
 
 Checks:
-  furnace   White-furnace BRDF energy conservation + NaN/Inf/negative check
-  exposure  Rec.709 luminance histogram & plaster/night exposure bounds
-  temporal  Still-camera boil, edge/specular shimmer (2nd diff), and TAA ghost trail
-  seams     Luminance & Lab ΔE gradient continuity across declared seam bands
+  furnace   White-furnace BRDF energy conservation (evalLocalGgxBrdf) + grazing floor + NaN/Inf/negative check
+  exposure  Linearized Rec.709 luminance histogram & plaster/night exposure bounds + honest HDR sanity
+  temporal  Still-camera boil, motion-reprojected pan edge/specular shimmer, and TAA ghost trail
+  seams     Luminance & Lab ΔE gradient continuity across declared or visibility-derived seam bands
 
 Exit codes:
   0  Pass (or non-strict report)
@@ -1880,10 +2334,10 @@ Exit codes:
   2  Invalid flags, missing inputs, or malformed JSON`
 
 function prepareOutputFile(path: string, inputFiles: ReadonlySet<string>): void {
-  const abs = resolve(path)
-  if (inputFiles.has(abs)) throw Error('Output path would overwrite input file: ' + path)
+  assertNotOverwritingInputs(path, inputFiles)
   if (existsSync(path) && !statSync(path).isFile()) throw Error('Expected output file path: ' + path)
   mkdirSync(dirname(path), { recursive: true })
+  assertNotOverwritingInputs(path, inputFiles)
   accessSync(existsSync(path) ? path : dirname(path), constants.W_OK)
 }
 
@@ -1954,6 +2408,7 @@ async function main(args: string[]): Promise<void> {
       presets: QA_LIGHTING_PRESETS,
       thresholds: {
         furnace: DEFAULT_FURNACE_THRESHOLDS,
+        voxelwrightFurnace: VOXELWRIGHT_FURNACE_THRESHOLDS,
         exposure: DEFAULT_EXPOSURE_BOUNDS,
         temporal: DEFAULT_TEMPORAL_THRESHOLDS,
         seams: DEFAULT_SEAM_THRESHOLDS,
@@ -1966,7 +2421,8 @@ async function main(args: string[]): Promise<void> {
         `checks: ${QA_CHECKS.join(', ')}`,
         `roughnessSweep: ${WHITE_FURNACE_ROUGHNESS_SWEEP.join(', ')}`,
         `lightingConditions: ${LIGHTING_CONDITIONS.join(', ')}`,
-        `furnace: maxGainTolerance=${DEFAULT_FURNACE_THRESHOLDS.maxGainTolerance} minMeanRadiance=${DEFAULT_FURNACE_THRESHOLDS.minMeanRadiance}`,
+        `furnace: maxGainTolerance=${DEFAULT_FURNACE_THRESHOLDS.maxGainTolerance} minMeanRadiance=${DEFAULT_FURNACE_THRESHOLDS.minMeanRadiance} minAngleRadiance=${DEFAULT_FURNACE_THRESHOLDS.minAngleRadiance}`,
+        `voxelwrightFurnace: maxGainTolerance=${VOXELWRIGHT_FURNACE_THRESHOLDS.maxGainTolerance} maxDielectricRadiance=${VOXELWRIGHT_FURNACE_THRESHOLDS.maxDielectricRadiance}`,
         `temporal: maxStillMeanStd=${DEFAULT_TEMPORAL_THRESHOLDS.maxStillMeanStd} maxBoilPixelPct=${DEFAULT_TEMPORAL_THRESHOLDS.maxBoilPixelPct}% maxEdgeShimmerMean=${DEFAULT_TEMPORAL_THRESHOLDS.maxEdgeShimmerMean}`,
         `seams: maxSeamRatio=${DEFAULT_SEAM_THRESHOLDS.maxSeamRatio}x maxCrossLumaDelta=${DEFAULT_SEAM_THRESHOLDS.maxCrossLumaDelta} maxCrossDeltaE=${DEFAULT_SEAM_THRESHOLDS.maxCrossDeltaE}`,
       ]
@@ -1986,6 +2442,8 @@ async function main(args: string[]): Promise<void> {
     }
     mkdirSync(outDir, { recursive: true })
     accessSync(outDir, constants.W_OK)
+    // Redirect console.log to stderr so kit.mjs turn logs never pollute --json/--md stdout.
+    console.log = console.error
     const report = await runLiveCapture(resolve(opts.dist), checks, outDir, Boolean(opts.overlay))
     const payload = opts.json
       ? JSON.stringify(report, null, 2) + '\n'

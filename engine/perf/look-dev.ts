@@ -1,6 +1,6 @@
 // PNG comparisons are entirely offline. Only capture loads the SF server and browser kit.
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { crc32, deflateSync, inflateSync } from 'node:zlib'
@@ -676,10 +676,47 @@ function indexPngDir(dir: string): { pngs: Map<string, string>; nonPng: string[]
   return { pngs, nonPng }
 }
 
+export function assertNotOverwritingInputs(outPath: string, inputPaths: Iterable<string>): void {
+  const outAbs = resolve(outPath)
+  const outStat = statSync(outPath, { throwIfNoEntry: false })
+  let outParentReal: string | undefined
+  try {
+    outParentReal = realpathSync(dirname(outAbs))
+  } catch {
+    outParentReal = undefined
+  }
+  const outCanonical = outParentReal ? join(outParentReal, basename(outAbs)) : undefined
+  for (const input of inputPaths) {
+    const inAbs = resolve(input)
+    if (outAbs === inAbs) throw Error(`Output would overwrite input ${outPath}`)
+    const inStat = statSync(input, { throwIfNoEntry: false })
+    if (outStat && inStat && outStat.dev === inStat.dev && outStat.ino === inStat.ino) {
+      throw Error(`Output "${outPath}" would overwrite input "${input}" (same file, symlink, or hardlink)`)
+    }
+    if (outCanonical && inStat) {
+      try {
+        if (realpathSync(input) === outCanonical) {
+          throw Error(`Output "${outPath}" would overwrite input "${input}"`)
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('would overwrite')) throw err
+      }
+    }
+  }
+}
+
+function readPngFile(path: string) {
+  try {
+    return decodePng(readFileSync(path))
+  } catch (err) {
+    throw Error(`${path}: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
 function resolveReferenceMatches(
   names: readonly string[],
   referencePath: string,
-): Map<string, string> {
+): { matched: Map<string, string>; manifestPath?: string } {
   if (!existsSync(referencePath)) throw Error('Reference photo path not found: ' + referencePath)
   const stat = statSync(referencePath)
   const matched = new Map<string, string>()
@@ -689,9 +726,11 @@ function resolveReferenceMatches(
     }
     if (names.length !== 1) throw Error('Supply a reference photo directory when matching multiple shots')
     matched.set(names[0], referencePath)
-    return matched
+    return { matched }
   }
   const { pngs, nonPng } = indexPngDir(referencePath)
+  const manifestPath = join(referencePath, 'manifest.json')
+  const hasManifest = existsSync(manifestPath)
   const manifest = readPhotoManifest(referencePath)
   if (!pngs.size && !manifest.size) {
     if (nonPng.length) {
@@ -715,7 +754,7 @@ function resolveReferenceMatches(
     }
     matched.set(name, direct)
   }
-  return matched
+  return { matched, manifestPath: hasManifest ? manifestPath : undefined }
 }
 
 function matchRenderToPhotos(renders: string, photos: string, selected?: readonly Shot[]) {
@@ -729,19 +768,25 @@ function matchRenderToPhotos(renders: string, photos: string, selected?: readonl
     if (extname(renders).toLowerCase() !== '.png' || extname(photos).toLowerCase() !== '.png') {
       throw Error('Reference mode requires PNG files (convert JPEG/HEIC/WebP photos to .png first)')
     }
-    return [{ name: selected?.[0].name ?? basename(renders, extname(renders)), render: renders, photo: photos }]
+    return {
+      pairs: [{ name: selected?.[0].name ?? basename(renders, extname(renders)), render: renders, photo: photos }],
+      manifestPath: undefined,
+    }
   }
   const { pngs: renderPngs } = indexPngDir(renders)
   const names = selected?.map(s => s.name) ?? [...renderPngs.keys()].sort()
   if (!names.length) throw Error('No render PNGs found in ' + renders)
-  const photoMap = resolveReferenceMatches(names, photos)
-  return names.map(name => {
-    const render = renderPngs.get(name)
-    if (!render) throw Error(`Missing render PNG for shot "${name}" in ${renders}`)
-    const photo = photoMap.get(name)
-    if (!photo) throw Error(`Missing reference PNG for shot "${name}" in ${photos}`)
-    return { name, render, photo }
-  })
+  const { matched: photoMap, manifestPath } = resolveReferenceMatches(names, photos)
+  return {
+    pairs: names.map(name => {
+      const render = renderPngs.get(name)
+      if (!render) throw Error(`Missing render PNG for shot "${name}" in ${renders}`)
+      const photo = photoMap.get(name)
+      if (!photo) throw Error(`Missing reference PNG for shot "${name}" in ${photos}`)
+      return { name, render, photo }
+    }),
+    manifestPath,
+  }
 }
 
 function compare(
@@ -749,13 +794,14 @@ function compare(
   { maxDeltaEP95, minSsim, maxDeltaE }: Limits,
   sheet?: string,
   refPhotos?: Map<string, string>,
+  referenceSheet?: string,
   panelOpts?: { panelWidth?: number; panelHeight?: number },
 ) {
   const pairs: Pair[] = []
   const refRows: ReferenceRow[] = []
   const shots = files.map(({ base, cand, name }, index) => {
-    const { width, height, rgba } = decodePng(readFileSync(base))
-    const candidate = decodePng(readFileSync(cand))
+    const { width, height, rgba } = readPngFile(base)
+    const candidate = readPngFile(cand)
     if (width !== candidate.width || height !== candidate.height) throw Error('Image sizes differ for ' + name)
     const preset = LOOK_DEV_SHOTS.find(s => s.name === name)?.threshold ?? defaults
     const threshold = { maxDeltaEP95: maxDeltaEP95 ?? preset.maxDeltaEP95, minSsim: minSsim ?? preset.minSsim, maxDeltaE }
@@ -768,6 +814,11 @@ function compare(
       for (let i = 0; i < errMap.length; i++) errMap[i] = Math.abs(rgba[4 * i + 3] - candidate.rgba[4 * i + 3])
       crops.push(...findWorstDiffRegions(errMap, width, height))
     }
+    if (sheet && (crops.length || (index === files.length - 1 && !pairs.length))) {
+      // A completely identical comparison still produces one reference triptych.
+      if (!crops.length) crops.push({ x: 0, y: 0, w: Math.min(256, width), h: Math.min(256, height) })
+      pairs.push({ base: rgba, cand: candidate.rgba, width, height, crops, errMap })
+    }
     const refPath = refPhotos?.get(name)
     let reference: {
       readonly photo: string
@@ -779,7 +830,7 @@ function compare(
       readonly deltaCandContrastStops: number
     } | undefined
     if (refPath) {
-      const photoImg = decodePng(readFileSync(refPath))
+      const photoImg = readPngFile(refPath)
       const baseTone = summarizeImageTone(rgba, width, height)
       const candTone = summarizeImageTone(candidate.rgba, width, height)
       const photoTone = summarizeImageTone(photoImg.rgba, photoImg.width, photoImg.height)
@@ -792,7 +843,7 @@ function compare(
         deltaCandMedianLuma: candTone.medianLuma - photoTone.medianLuma,
         deltaCandContrastStops: candTone.contrastStops - photoTone.contrastStops,
       }
-      if (sheet) {
+      if (referenceSheet) {
         refRows.push({
           name,
           panels: [
@@ -802,31 +853,29 @@ function compare(
           ],
         })
       }
-    } else if (sheet && (crops.length || (index === files.length - 1 && !pairs.length))) {
-      // A completely identical comparison still produces one reference triptych.
-      if (!crops.length) crops.push({ x: 0, y: 0, w: Math.min(256, width), h: Math.min(256, height) })
-      pairs.push({ base: rgba, cand: candidate.rgba, width, height, crops, errMap })
     }
     return {
       name, width, height, pass, threshold, ...stats, maxDeltaE: stats.maxPerceptualErr,
       pctOverThreshold: stats.pctAboveThreshold, crops, ...(reference ? { reference } : {}),
     }
   })
-  const png = sheet
-    ? (refRows.length ? buildReferenceContactSheet(refRows, panelOpts) : buildContactSheet(pairs))
-    : undefined
-  return { report: { pass: shots.every(s => s.pass), shots }, png }
+  return {
+    report: { pass: shots.every(s => s.pass), shots },
+    png: sheet ? buildContactSheet(pairs) : undefined,
+    refPng: referenceSheet && refRows.length ? buildReferenceContactSheet(refRows, panelOpts) : undefined,
+  }
 }
 
 const usage = `node engine/perf/look-dev.ts list [--shots <csv>] [--json]
-  compare --base <dir-or-png> --cand <dir-or-png> [--shots <csv>] [--reference <photo-dir-or-png>]
-          [--contact-sheet <out.png>] [--panel <WxH>]
+  compare --base <dir-or-png> --cand <dir-or-png> [--shots <csv>] [--contact-sheet <out.png>]
+          [--reference <photo-dir-or-png>] [--reference-sheet <out.png>] [--panel <WxH>]
           [--max-err N] [--max-delta-e N] [--min-ssim N] [--json] [--out <report.json>]
   reference --renders <dir-or-png> --photos <dir-or-png> --out <contact.png> [--shots <csv>] [--panel <WxH>] [--json]
   capture --dist <dir> --out <shots-dir> [--overlay] [--shots <csv>] [--json]
 Compare gates p95 Lab ΔE76 (--max-err, default 2.3) and mean 8x8 SSIM (default 0.99).
 --max-delta-e also caps the worst pixel. PSNR is null in JSON for exact RGB.
---reference adds aspect-preserving side-by-side contact sheets and luminance/tone summaries against real PNG photos.
+--reference adds luminance/tone summaries against real PNG photos; --reference-sheet writes the
+aspect-preserving [Base | Cand | Reference] contact sheet without replacing --contact-sheet.
 Capture serves the built files. --overlay uses checkout code and Wasm over the built assets.
 Exit 0 pass, 1 regression, 2 argument or I/O error.`
 
@@ -842,7 +891,7 @@ async function main(args: string[]) {
   const string = { type: 'string' } as const
   const { positionals, values: opts } = parseArgs({ args, allowPositionals: true, options: {
     help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' }, shots: string, dist: string, out: string,
-    base: string, cand: string, overlay: { type: 'boolean' }, 'contact-sheet': string,
+    base: string, cand: string, overlay: { type: 'boolean' }, 'contact-sheet': string, 'reference-sheet': string,
     'max-err': string, 'max-delta-e': string, 'min-ssim': string,
     reference: string, renders: string, photos: string, panel: string,
   } })
@@ -852,7 +901,7 @@ async function main(args: string[]) {
   const allowedByMode: Record<string, readonly string[]> = {
     list: ['shots', 'json'],
     capture: ['shots', 'json', 'dist', 'out', 'overlay'],
-    compare: ['shots', 'json', 'base', 'cand', 'out', 'contact-sheet', 'max-err', 'max-delta-e', 'min-ssim', 'reference', 'panel'],
+    compare: ['shots', 'json', 'base', 'cand', 'out', 'contact-sheet', 'reference-sheet', 'max-err', 'max-delta-e', 'min-ssim', 'reference', 'panel'],
     reference: ['shots', 'json', 'renders', 'photos', 'out', 'panel'],
   }
   const allowed = allowedByMode[mode]
@@ -885,16 +934,18 @@ async function main(args: string[]) {
   if (mode === 'reference') {
     if (!opts.renders || !opts.photos || !opts.out) throw Error('reference requires --renders <dir-or-png>, --photos <dir-or-png>, and --out <contact.png>')
     const panelOpts = parsePanelSize(opts.panel)
-    const matched = matchRenderToPhotos(opts.renders, opts.photos, selected)
-    const outAbs = resolve(opts.out)
-    if (matched.some(m => resolve(m.render) === outAbs || resolve(m.photo) === outAbs)) {
-      throw Error('Output would overwrite input ' + opts.out)
-    }
+    const { pairs: matched, manifestPath } = matchRenderToPhotos(opts.renders, opts.photos, selected)
+    const protectedInputs = [
+      ...matched.flatMap(m => [m.render, m.photo]),
+      ...(manifestPath ? [manifestPath] : []),
+    ]
+    assertNotOverwritingInputs(opts.out, protectedInputs)
     prepare(opts.out)
+    assertNotOverwritingInputs(opts.out, protectedInputs)
     const rows: ReferenceRow[] = []
     const pairs = matched.map(({ name, render, photo }) => {
-      const renderImg = decodePng(readFileSync(render))
-      const photoImg = decodePng(readFileSync(photo))
+      const renderImg = readPngFile(render)
+      const photoImg = readPngFile(photo)
       const renderTone = summarizeImageTone(renderImg.rgba, renderImg.width, renderImg.height)
       const photoTone = summarizeImageTone(photoImg.rgba, photoImg.width, photoImg.height)
       rows.push({
@@ -937,16 +988,24 @@ async function main(args: string[]) {
   if (maxDeltaEP95 !== undefined && (!Number.isFinite(maxDeltaEP95) || maxDeltaEP95 < 0)) throw Error('Expected --max-err >= 0')
   if (minSsim !== undefined && !(minSsim >= 0 && minSsim <= 1)) throw Error('Expected --min-ssim in [0,1]')
   const sheet = opts['contact-sheet']
-  if (opts.out && sheet && resolve(opts.out) === resolve(sheet)) throw Error('Choose separate report and sheet paths')
-  const files = matches(opts.base, opts.cand, selected)
-  const refPhotos = opts.reference ? resolveReferenceMatches(files.map(f => f.name), opts.reference) : undefined
-  for (const path of [opts.out, sheet]) if (path) {
-    const abs = resolve(path)
-    if (files.some(f => resolve(f.base) === abs || resolve(f.cand) === abs)) throw Error('Output would overwrite input ' + path)
-    if (refPhotos && [...refPhotos.values()].some(r => resolve(r) === abs)) throw Error('Output would overwrite reference input ' + path)
-    prepare(path)
+  const refSheet = opts['reference-sheet']
+  if (refSheet && !opts.reference) throw Error('--reference-sheet requires --reference <photo-dir-or-png>')
+  const outputs = [opts.out, sheet, refSheet].filter((p): p is string => Boolean(p))
+  if (new Set(outputs.map(p => resolve(p))).size !== outputs.length) {
+    throw Error('Choose separate paths for --out, --contact-sheet, and --reference-sheet')
   }
-  const { report, png } = compare(files, { maxDeltaEP95, minSsim, maxDeltaE }, sheet, refPhotos, panelOpts)
+  const files = matches(opts.base, opts.cand, selected)
+  const refResolved = opts.reference ? resolveReferenceMatches(files.map(f => f.name), opts.reference) : undefined
+  const protectedInputs = [
+    ...files.flatMap(f => [f.base, f.cand]),
+    ...(refResolved ? [...refResolved.matched.values(), ...(refResolved.manifestPath ? [refResolved.manifestPath] : [])] : []),
+  ]
+  for (const path of outputs) {
+    assertNotOverwritingInputs(path, protectedInputs)
+    prepare(path)
+    assertNotOverwritingInputs(path, protectedInputs)
+  }
+  const { report, png, refPng } = compare(files, { maxDeltaEP95, minSsim, maxDeltaE }, sheet, refResolved?.matched, refSheet, panelOpts)
   const json = emit(report, report.shots.map(s => [
     s.pass ? 'PASS' : 'FAIL', s.name, `SSIM=${s.ssim.toFixed(6)}`, `minBlock=${s.minBlockSsim.toFixed(6)}`,
     `ΔE mean/p95=${s.meanPerceptualErr.toFixed(3)}/${s.p95PerceptualErr.toFixed(3)}`,
@@ -957,6 +1016,7 @@ async function main(args: string[]) {
   ].join(' ')).join('\n'))
   if (opts.out) writeFileSync(opts.out, json)
   if (sheet && png) writeFileSync(sheet, png)
+  if (refSheet && refPng) writeFileSync(refSheet, refPng)
   if (!report.pass) process.exitCode = 1
 }
 

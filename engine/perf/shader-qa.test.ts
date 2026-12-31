@@ -2,7 +2,7 @@
 // node --test engine/perf/shader-qa.test.ts
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -19,8 +19,12 @@ import {
   evaluateWhiteFurnace,
   formatMarkdownScorecard,
   LIGHTING_CONDITIONS,
+  matchLightingConditionFromFilename,
   QA_CHECKS,
+  QA_LIGHTING_PRESETS,
+  VOXELWRIGHT_FURNACE_THRESHOLDS,
   WHITE_FURNACE_ROUGHNESS_SWEEP,
+  yawStepToShiftPx,
   type SrgbFrame,
   type WhiteFurnaceSample,
 } from './shader-qa.ts'
@@ -39,6 +43,12 @@ function solidFrame(width: number, height: number, r: number, g = r, b = r, labe
   return { rgba, width, height, label }
 }
 
+function linearToSrgbByte(v: number): number {
+  const c = Math.max(0, Math.min(1, v))
+  const s = c <= 0.0031308 ? 12.92 * c : 1.055 * (c ** (1 / 2.4)) - 0.055
+  return Math.max(0, Math.min(255, Math.round(s * 255)))
+}
+
 function rampFrame(width: number, height: number, minVal: number, maxVal: number, horizontal = true, label = 'ramp'): SrgbFrame {
   const rgba = Buffer.alloc(width * height * 4)
   for (let y = 0; y < height; y++) {
@@ -47,6 +57,24 @@ function rampFrame(width: number, height: number, minVal: number, maxVal: number
       const v = Math.max(0, Math.min(255, Math.round(minVal + (maxVal - minVal) * t)))
       const i = (y * width + x) * 4
       rgba[i] = v; rgba[i + 1] = v; rgba[i + 2] = v; rgba[i + 3] = 255
+    }
+  }
+  return { rgba, width, height, label }
+}
+
+/** High-contrast textured building facade shifted rigidly by `shiftX` pixels. */
+function texturedFacade(width: number, height: number, shiftX: number, label = 'facade'): SrgbFrame {
+  const rgba = Buffer.alloc(width * height * 4)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const u = x - shiftX
+      const windowX = ((u % 12) + 12) % 12
+      const windowY = y % 10
+      const isWindow = windowX >= 3 && windowX <= 7 && windowY >= 2 && windowY <= 6
+      const isTrim = windowX === 2 || windowX === 8
+      const val = isWindow ? 32 : isTrim ? 215 : 148
+      const i = (y * width + x) * 4
+      rgba[i] = val; rgba[i + 1] = val; rgba[i + 2] = val; rgba[i + 3] = 255
     }
   }
   return { rgba, width, height, label }
@@ -80,7 +108,7 @@ function cli(...args: string[]) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. White Furnace Tests
+// 1. White Furnace Tests (Blocker 1, #7, #9)
 // ---------------------------------------------------------------------------
 
 test('white furnace passes energy-conserving dome across full roughness sweep', () => {
@@ -97,10 +125,11 @@ test('white furnace passes energy-conserving dome across full roughness sweep', 
   assert.equal(report.totalNegative, 0)
   assert.ok(report.worstMaxRadiance <= 1 + DEFAULT_FURNACE_THRESHOLDS.maxGainTolerance)
   assert.ok(report.worstMinMeanRadiance >= DEFAULT_FURNACE_THRESHOLDS.minMeanRadiance)
+  assert.ok(report.worstMinRadiance >= DEFAULT_FURNACE_THRESHOLDS.minAngleRadiance)
   assert.equal(report.samples.length, 12)
 })
 
-test('white furnace rejects energy gain (1.15), dark grazing collapse (0.40), and NaN/negative pixels', () => {
+test('white furnace rejects energy gain (1.15), dark grazing collapse (0.40), per-angle grazing collapse, and NaN/negative pixels', () => {
   const gain = evaluateWhiteFurnace([
     { roughness: 0.4, material: 'metallic', width: 4, height: 4, channels: 3, data: uniformHdr(4, 4, 1.15) },
   ])
@@ -115,6 +144,20 @@ test('white furnace rejects energy gain (1.15), dark grazing collapse (0.40), an
   assert.equal(loss.pass, false)
   assert.ok(loss.worstMinMeanRadiance < 0.41)
   assert.match(loss.failures[0], /energy loss/)
+
+  // Per-angle grazing collapse: 15 angles at 1.0 + 3 angles at 0.05 has mean ~0.84 (>= 0.70) yet MUST FAIL minAngleRadiance!
+  const grazing = new Float32Array(18 * 3)
+  for (let i = 0; i < 18; i++) {
+    const v = i < 3 ? 0.05 : 1.0
+    grazing[i * 3] = v; grazing[i * 3 + 1] = v; grazing[i * 3 + 2] = v
+  }
+  const grazingRes = evaluateWhiteFurnace([
+    { roughness: 0.6, material: 'metallic', width: 18, height: 1, channels: 3, data: grazing },
+  ])
+  assert.equal(grazingRes.pass, false)
+  assert.ok(grazingRes.samples[0].meanRadiance > DEFAULT_FURNACE_THRESHOLDS.minMeanRadiance)
+  assert.equal(grazingRes.samples[0].grazingCollapseViolations, 3)
+  assert.match(grazingRes.failures.join(' '), /grazing\/angle energy collapse/)
 
   const nanBuf = uniformHdr(4, 4, 0.95)
   nanBuf[3] = Number.NaN
@@ -135,38 +178,80 @@ test('white furnace rejects energy gain (1.15), dark grazing collapse (0.40), an
   assert.match(negRes.failures[0], /negative/)
 })
 
-test('analytical Voxelwright GGX + Turquin multiscattering white furnace check passes', () => {
+test('analytical Voxelwright evalLocalGgxBrdf furnace separates strict metallic conservation from wrapped dielectric bound', () => {
   const report = evaluateBrdfFurnaceAnalytical({ sampleCount: 256 })
   assert.equal(report.pass, true, report.failures.join('; '))
   assert.equal(report.totalNonFinite, 0)
   assert.equal(report.totalNegative, 0)
   assert.equal(report.samples.length, WHITE_FURNACE_ROUGHNESS_SWEEP.length * 2)
-  assert.ok(report.worstMinMeanRadiance > 0.92, `expected multiscattering mean > 0.92, got ${report.worstMinMeanRadiance}`)
-  assert.ok(report.worstMaxRadiance <= 1.05, `expected max <= 1.05, got ${report.worstMaxRadiance}`)
+
+  const metallicSamples = report.samples.filter((s) => s.material === 'metallic')
+  const dielectricSamples = report.samples.filter((s) => s.material === 'dielectric')
+  // Metals obey strict <= 1.05 energy conservation (matching ggxMultiScatterComp's 4.1% fit).
+  for (const s of metallicSamples) {
+    assert.ok(s.maxRadiance <= 1.05, `${s.label} metallic max=${s.maxRadiance} > 1.05`)
+    assert.ok(s.minRadiance >= 0.90, `${s.label} metallic min=${s.minRadiance} < 0.90`)
+    assert.equal(s.upperBound, 1 + VOXELWRIGHT_FURNACE_THRESHOLDS.maxGainTolerance)
+  }
+  // Dielectrics reflect the real pow(ndl, 0.72) wrap + grazing 1-F(V.H): mean <= 1.32, grazing peak <= 1.60.
+  assert.ok(dielectricSamples.some((s) => s.meanRadiance > 1.10), 'expected evalLocalGgxBrdf pow(ndl,0.72) dielectric wrap > 1.10')
+  for (const s of dielectricSamples) {
+    assert.ok(s.meanRadiance <= 1.32, `${s.label} dielectric mean=${s.meanRadiance} > 1.32`)
+    assert.ok(s.maxRadiance <= 1.60, `${s.label} dielectric max=${s.maxRadiance} > 1.60`)
+    assert.equal(s.upperBound, VOXELWRIGHT_FURNACE_THRESHOLDS.maxDielectricRadiance)
+  }
 })
 
 // ---------------------------------------------------------------------------
-// 2. Exposure, Albedo & NaN/Inf Sanity Tests
+// 2. Exposure, Albedo & Linearized Luminance Parity Tests (Blocker 4, #12, #13)
 // ---------------------------------------------------------------------------
 
-test('exposure histogram passes valid noon and night frames with realistic dynamic range', () => {
-  const noon = rampFrame(32, 16, 30, 225, true, 'sf-noon')
-  const night = rampFrame(32, 16, 6, 110, true, 'sf-night')
-  const report = evaluateExposureHistogram([
+test('exposure histogram linearizes sRGB identically to linear HDR and reports hdrSanity honestly', () => {
+  // Build identical linear ramp in [0.02 .. 0.80] as Float32Array HDR and as 8-bit sRGB PNG buffer.
+  const n = 64
+  const hdr = new Float32Array(n * 3)
+  const rgba = Buffer.alloc(n * 4)
+  for (let i = 0; i < n; i++) {
+    const lin = 0.02 + (i / (n - 1)) * 0.78
+    hdr[i * 3] = lin; hdr[i * 3 + 1] = lin; hdr[i * 3 + 2] = lin
+    const b = linearToSrgbByte(lin)
+    rgba[i * 4] = b; rgba[i * 4 + 1] = b; rgba[i * 4 + 2] = b; rgba[i * 4 + 3] = 255
+  }
+  const rep = evaluateExposureHistogram([
+    { condition: 'noon', label: 'hdr-ramp', width: n, height: 1, channels: 3, data: hdr },
+    { condition: 'noon', label: 'srgb-ramp', width: n, height: 1, rgba },
+  ])
+  assert.equal(rep.pass, true, rep.failures.join('; '))
+  assert.equal(rep.hdrSanity, 'partial')
+  const [hdrRes, srgbRes] = rep.frames
+  assert.equal(hdrRes.hdrSanity, 'checked')
+  assert.equal(hdrRes.nonFiniteCount, 0)
+  assert.equal(hdrRes.negativeCount, 0)
+  assert.equal(srgbRes.hdrSanity, 'not-measured')
+  assert.equal(srgbRes.nonFiniteCount, null)
+  assert.equal(srgbRes.negativeCount, null)
+  assert.ok(Math.abs(hdrRes.p50 - srgbRes.p50) < 0.005, `HDR p50=${hdrRes.p50} vs sRGB p50=${srgbRes.p50}`)
+  assert.ok(
+    Math.abs(hdrRes.dynamicRangeStops - srgbRes.dynamicRangeStops) < 0.08,
+    `HDR stops=${hdrRes.dynamicRangeStops} vs sRGB stops=${srgbRes.dynamicRangeStops}`,
+  )
+})
+
+test('exposure histogram passes valid noon/night and fails clipped plaster, crushed noon, and HDR NaN/Inf', () => {
+  const noon = rampFrame(32, 16, 40, 225, true, 'sf-noon')
+  const night = rampFrame(32, 16, 10, 120, true, 'sf-night')
+  const ok = evaluateExposureHistogram([
     { condition: 'noon', ...noon },
     { condition: 'night', ...night },
   ])
-  assert.equal(report.pass, true, report.failures.join('; '))
-  assert.equal(report.frames.length, 2)
-  assert.ok(report.frames[0].p50 >= DEFAULT_EXPOSURE_BOUNDS.noon.minP50)
-  assert.ok(report.frames[0].clippedHighlightPct === 0)
-  assert.ok(report.frames[1].p50 <= DEFAULT_EXPOSURE_BOUNDS.night.maxP50)
-  assert.ok(report.frames[0].dynamicRangeStops > 2)
-})
+  assert.equal(ok.pass, true, ok.failures.join('; '))
+  assert.equal(ok.hdrSanity, 'not-measured')
+  assert.equal(ok.totalNonFinite, null)
+  assert.ok(ok.frames[0].p50 >= DEFAULT_EXPOSURE_BOUNDS.noon.minP50)
+  assert.ok(ok.frames[0].dynamicRangeStops > 4)
 
-test('exposure histogram fails clipped noon plaster (>10% at 1.0), crushed-black noon, and HDR NaN/Inf', () => {
   // >10% clipped white plaster on a noon frame
-  const clipped = rampFrame(20, 10, 40, 200, true, 'noon-clipped')
+  const clipped = rampFrame(20, 10, 50, 200, true, 'noon-clipped')
   for (let p = 0; p < 30; p++) {
     clipped.rgba[p * 4] = 255; clipped.rgba[p * 4 + 1] = 255; clipped.rgba[p * 4 + 2] = 255
   }
@@ -185,7 +270,7 @@ test('exposure histogram fails clipped noon plaster (>10% at 1.0), crushed-black
   // HDR NaN + Inf + negative
   const hdr = new Float32Array(16 * 3)
   for (let p = 0; p < 16; p++) {
-    const v = 0.15 + (p / 15) * 0.65
+    const v = 0.05 + (p / 15) * 0.65
     hdr[p * 3] = v; hdr[p * 3 + 1] = v; hdr[p * 3 + 2] = v
   }
   hdr[0] = Number.NaN
@@ -195,85 +280,127 @@ test('exposure histogram fails clipped noon plaster (>10% at 1.0), crushed-black
     { condition: 'noon', label: 'hdr-bad', width: 16, height: 1, channels: 3, data: hdr },
   ])
   assert.equal(hdrReport.pass, false)
+  assert.equal(hdrReport.hdrSanity, 'checked')
   assert.equal(hdrReport.totalNonFinite, 2)
   assert.equal(hdrReport.totalNegative, 1)
 })
 
-// ---------------------------------------------------------------------------
-// 3. Temporal Stability / Motion Shimmer & TAA Ghosting Tests
-// ---------------------------------------------------------------------------
+test('overcast preset uses real cloud=1/fog=0 weather and whole-token condition matcher rejects ambiguous names', () => {
+  const overcast = QA_LIGHTING_PRESETS.find((p) => p.condition === 'overcast')
+  assert.ok(overcast)
+  assert.equal(overcast.cloud, 1)
+  assert.equal(overcast.fog, 0)
+  assert.equal(overcast.rain, 0)
 
-test('temporal stability passes identical still frames and smooth linear pan', () => {
-  const stillBase = rampFrame(16, 16, 30, 210)
-  const still = [stillBase, stillBase, stillBase, stillBase]
-  // Smooth linear luminance drift has zero second temporal difference
-  const pan = [0, 1, 2, 3, 4].map((t) => solidFrame(16, 16, 80 + t * 8, 80 + t * 8, 80 + t * 8, `pan-${t}`))
-  const report = evaluateTemporalStability({ still, pan })
-  assert.equal(report.pass, true, report.failures.join('; '))
-  assert.equal(report.still?.stillMeanStd, 0)
-  assert.equal(report.still?.boilPixelPct, 0)
-  assert.ok((report.shimmer?.edgeShimmerMean ?? 1) < 0.005)
-  assert.equal(report.shimmer?.fireflyPixelPct, 0)
+  assert.equal(matchLightingConditionFromFilename('clay-noon.png'), 'noon')
+  assert.equal(matchLightingConditionFromFilename('sf_golden-hour_01.png'), 'golden-hour')
+  assert.equal(matchLightingConditionFromFilename('afternoon.png'), null)
+  assert.throws(() => matchLightingConditionFromFilename('rain-night.png'), /Ambiguous lighting condition/)
 })
 
-test('temporal stability catches still boil, alternating flicker / specular fireflies, and TAA ghosting', () => {
-  // Alternating flicker / specular fireflies on edges
-  const flickerA = solidFrame(16, 16, 40)
-  const flickerB = solidFrame(16, 16, 40)
-  for (let y = 0; y < 16; y++) {
-    for (let x = 8; x < 16; x++) {
-      const i = (y * 16 + x) * 4
-      flickerA.rgba[i] = 245; flickerA.rgba[i + 1] = 245; flickerA.rgba[i + 2] = 245
-      flickerB.rgba[i] = 60; flickerB.rgba[i + 1] = 60; flickerB.rgba[i + 2] = 60
-    }
-  }
-  const flickerReport = evaluateTemporalStability({ still: [flickerA, flickerB, flickerA, flickerB] })
-  assert.equal(flickerReport.pass, false)
-  assert.ok((flickerReport.still?.boilPixelPct ?? 0) > 40)
-  assert.ok((flickerReport.shimmer?.edgeShimmerMean ?? 0) > DEFAULT_TEMPORAL_THRESHOLDS.maxEdgeShimmerMean)
-  assert.ok((flickerReport.shimmer?.fireflyPixelPct ?? 0) > 40)
+// ---------------------------------------------------------------------------
+// 3. Temporal Stability, Reprojected Pan Shimmer & Ghosting Tests (Blockers 2 & 3)
+// ---------------------------------------------------------------------------
 
-  // TAA ghosting trail left behind in disoccluded wake after object jumps from left half to right half
-  const bg = solidFrame(16, 8, 50)
-  const prevMask = new Uint8Array(16 * 8)
-  const currMask = new Uint8Array(16 * 8)
-  const prevFrame = solidFrame(16, 8, 50)
-  const ghostedFinal = solidFrame(16, 8, 50)
-  const cleanFinal = solidFrame(16, 8, 50)
+test('reprojected pan shimmer passes clean 1px/4px/8px textured facade pans and fails injected edge shimmer', () => {
+  for (const shift of [1, 4, 8]) {
+    const pan = [0, 1, 2, 3, 4].map((t) => texturedFacade(80, 32, t * shift, `pan-${shift}-${t}`))
+    // With known shift
+    const knownRes = evaluateTemporalStability({ pan, panShiftPx: shift })
+    assert.equal(knownRes.pass, true, `known shift=${shift} failed: ${knownRes.failures.join('; ')}`)
+    assert.equal(knownRes.shimmer?.shiftMode, 'known')
+    assert.equal(knownRes.shimmer?.edgeShimmerMean, 0)
+    assert.equal(knownRes.ghostStatus, 'unmeasured')
+
+    // With automatic shift estimation (no panShiftPx supplied)
+    const estRes = evaluateTemporalStability({ pan })
+    assert.equal(estRes.pass, true, `estimated shift=${shift} failed: ${estRes.failures.join('; ')}`)
+    assert.equal(estRes.shimmer?.shiftMode, 'estimated')
+    assert.equal(estRes.shimmer?.edgeShimmerMean, 0)
+  }
+
+  // Inject alternating shimmer/fireflies along the translating facade's window edges -> MUST FAIL!
+  const shimmeringPan = [0, 1, 2, 3, 4].map((t) => {
+    const f = texturedFacade(80, 32, t * 4, `shimmer-${t}`)
+    if (t % 2 === 1) {
+      for (let y = 4; y < 28; y++) {
+        for (let x = 20; x < 60; x++) {
+          const i = (y * 80 + x) * 4
+          if (f.rgba[i] === 215 || f.rgba[i] === 32) {
+            f.rgba[i] = 255; f.rgba[i + 1] = 255; f.rgba[i + 2] = 255
+          }
+        }
+      }
+    }
+    return f
+  })
+  const shimmerFail = evaluateTemporalStability({ pan: shimmeringPan, panShiftPx: 4 })
+  assert.equal(shimmerFail.pass, false)
+  assert.ok((shimmerFail.shimmer?.edgeShimmerMean ?? 0) > DEFAULT_TEMPORAL_THRESHOLDS.maxEdgeShimmerMean)
+  assert.ok(yawStepToShiftPx(0.01, 1280, 720, 60) < 0)
+})
+
+test('temporal stability rejects short pan/still/ghost sequences, 0-sample ghosting, and catches 95% ghost trails', () => {
+  // Never silently return pass=true on 1-frame pan!
+  assert.throws(() => evaluateTemporalStability({ pan: [solidFrame(8, 8, 100)] }), /requires at least 3 frames/)
+  assert.throws(() => evaluateTemporalStability({ still: [solidFrame(8, 8, 100)] }), /requires at least 2 frames/)
+  // 2-frame maskless ghost without explicit background must be rejected!
+  assert.throws(
+    () => evaluateTemporalStability({ ghost: { frames: [solidFrame(8, 8, 50), solidFrame(8, 8, 50)] } }),
+    /at least 3 frames/,
+  )
+
+  // 3 identical frames -> 0 wake samples -> MUST FAIL (never silently pass!)
+  const zeroWake = evaluateTemporalStability({
+    ghost: { frames: [solidFrame(8, 8, 50), solidFrame(8, 8, 50), solidFrame(8, 8, 50)] },
+  })
+  assert.equal(zeroWake.pass, false)
+  assert.equal(zeroWake.ghost?.trailSampleCount, 0)
+  assert.equal(zeroWake.ghostStatus, 'unmeasured')
+  assert.match(zeroWake.failures[0], /0 wake samples/)
+
+  // Heavy 95% ghost trail in maskless 3-frame [bg, occupied, 95%-stuck-trail] MUST FAIL!
+  const bg = solidFrame(16, 8, 40)
+  const occupied = solidFrame(16, 8, 40)
+  const heavyTrail = solidFrame(16, 8, 40)
+  const cleanCleared = solidFrame(16, 8, 40)
   for (let y = 0; y < 8; y++) {
-    for (let x = 0; x < 6; x++) {
-      const p = y * 16 + x
-      prevMask[p] = 1
-      prevFrame.rgba[p * 4] = 230; prevFrame.rgba[p * 4 + 1] = 230; prevFrame.rgba[p * 4 + 2] = 230
-      // Residual TAA trail of +60 luma over background 50
-      ghostedFinal.rgba[p * 4] = 110; ghostedFinal.rgba[p * 4 + 1] = 110; ghostedFinal.rgba[p * 4 + 2] = 110
-    }
-    for (let x = 10; x < 16; x++) {
-      const p = y * 16 + x
-      currMask[p] = 1
-      ghostedFinal.rgba[p * 4] = 230; ghostedFinal.rgba[p * 4 + 1] = 230; ghostedFinal.rgba[p * 4 + 2] = 230
-      cleanFinal.rgba[p * 4] = 230; cleanFinal.rgba[p * 4 + 1] = 230; cleanFinal.rgba[p * 4 + 2] = 230
+    for (let x = 2; x < 8; x++) {
+      const i = (y * 16 + x) * 4
+      occupied.rgba[i] = 240; occupied.rgba[i + 1] = 240; occupied.rgba[i + 2] = 240
+      // 95% of the delta (40 + 0.95 * 200 = 230) remains stuck as a TAA trail!
+      heavyTrail.rgba[i] = 230; heavyTrail.rgba[i + 1] = 230; heavyTrail.rgba[i + 2] = 230
     }
   }
-  const ghostFail = evaluateTemporalStability({
-    ghost: { frames: [prevFrame, ghostedFinal], background: bg, prevMask, currMask },
-  })
-  assert.equal(ghostFail.pass, false)
-  assert.ok((ghostFail.ghost?.ghostTrailMean ?? 0) > 0.2)
-  assert.equal(ghostFail.ghost?.ghostTrailPixelPct, 100)
+  const heavyFail = evaluateTemporalStability({ ghost: { frames: [bg, occupied, heavyTrail] } })
+  assert.equal(heavyFail.pass, false)
+  assert.equal(heavyFail.ghostStatus, 'measured')
+  assert.equal(heavyFail.ghost?.trailSampleCount, 48)
+  assert.ok((heavyFail.ghost?.ghostTrailMean ?? 0) > 0.7)
 
-  const ghostPass = evaluateTemporalStability({
-    ghost: { frames: [prevFrame, cleanFinal], background: bg, prevMask, currMask },
-  })
-  assert.equal(ghostPass.pass, true)
-  assert.equal(ghostPass.ghost?.ghostTrailMean, 0)
+  const cleanPass = evaluateTemporalStability({ ghost: { frames: [bg, occupied, cleanCleared] } })
+  assert.equal(cleanPass.pass, true)
+  assert.equal(cleanPass.ghostStatus, 'measured')
+  assert.equal(cleanPass.ghost?.ghostTrailMean, 0)
+})
+
+test('still-camera stability catches boil and passes identical still frames', () => {
+  const base = rampFrame(16, 16, 30, 210)
+  const pass = evaluateTemporalStability({ still: [base, base, base, base] })
+  assert.equal(pass.pass, true)
+  assert.equal(pass.still?.stillMeanStd, 0)
+
+  const a = solidFrame(16, 16, 40), b = solidFrame(16, 16, 220)
+  const fail = evaluateTemporalStability({ still: [a, b, a, b] })
+  assert.equal(fail.pass, false)
+  assert.ok((fail.still?.boilPixelPct ?? 0) > 90)
 })
 
 // ---------------------------------------------------------------------------
-// 4. Boundary Continuity / Seam Tests
+// 4. Boundary Continuity / Seam Validation Tests (Blocker 5)
 // ---------------------------------------------------------------------------
 
-test('boundary continuity passes smooth ramp across seam and fails abrupt near-far brightness step', () => {
+test('boundary continuity passes smooth ramp, fails abrupt step, and rejects fractional range or huge bandWidth', () => {
   const smooth = rampFrame(32, 32, 40, 220, false, 'smooth-vertical')
   const passReport = evaluateBoundaryContinuity(smooth, [
     { name: 'near-far-smooth', orientation: 'horizontal', position: 16, bandWidth: 4 },
@@ -294,25 +421,24 @@ test('boundary continuity passes smooth ramp across seam and fails abrupt near-f
   ])
   assert.equal(failReport.pass, false)
   assert.ok(failReport.seams[0].seamLumaRatio > 20)
-  assert.match(failReport.failures[0], /near-voxel-far-impostor/)
 
-  // Vertical seam check (voxel <-> vehicle)
-  const vStepped = solidFrame(32, 16, 80)
-  for (let y = 0; y < 16; y++) {
-    for (let x = 16; x < 32; x++) {
-      const i = (y * 32 + x) * 4
-      vStepped.rgba[i] = 180; vStepped.rgba[i + 1] = 180; vStepped.rgba[i + 2] = 180
-    }
-  }
-  const vFail = evaluateBoundaryContinuity(vStepped, [
-    { name: 'voxel-vehicle', orientation: 'vertical', position: 16, bandWidth: 3 },
-  ])
-  assert.equal(vFail.pass, false)
-  assert.match(vFail.failures[0], /voxel-vehicle/)
+  // Blocker 5 regressions: fractional rangeStart, NaN rangeEnd, and huge bandWidth MUST throw immediately!
+  assert.throws(
+    () => evaluateBoundaryContinuity(smooth, [{ name: 'bad-range', orientation: 'horizontal', position: 16, rangeStart: 0.5 }]),
+    /safe integers/,
+  )
+  assert.throws(
+    () => evaluateBoundaryContinuity(smooth, [{ name: 'nan-range', orientation: 'horizontal', position: 16, rangeEnd: Number.NaN }]),
+    /safe integers/,
+  )
+  assert.throws(
+    () => evaluateBoundaryContinuity(smooth, [{ name: 'huge-band', orientation: 'horizontal', position: 16, bandWidth: 2_000_000_000 }]),
+    /bandWidth/,
+  )
 })
 
 // ---------------------------------------------------------------------------
-// 5. CLI Contract & Lazy-Import Guard Tests
+// 5. CLI Contract, Threshold Parity, Symlink/Hardlink Guard & Lazy-Import Tests
 // ---------------------------------------------------------------------------
 
 test('CLI list and --help work offline with zero browser/Playwright imports', () => {
@@ -326,9 +452,11 @@ test('CLI list and --help work offline with zero browser/Playwright imports', ()
   assert.deepEqual(parsed.checks, [...QA_CHECKS])
   assert.deepEqual(parsed.lightingConditions, [...LIGHTING_CONDITIONS])
   assert.deepEqual(parsed.roughnessSweep, [...WHITE_FURNACE_ROUGHNESS_SWEEP])
+  assert.equal(parsed.thresholds.voxelwrightFurnace.maxDielectricRadiance, 1.60)
+  assert.equal(parsed.thresholds.voxelwrightFurnace.maxDielectricMeanRadiance, 1.32)
 })
 
-test('CLI analyze runs all 4 checks offline, respects --strict exit codes, writes --md/--out safely', (t) => {
+test('CLI analyze preserves furnace.json thresholds, guards symlink/hardlink overwrites, and rejects ambiguous exposure/bad seams', (t) => {
   const dir = temporary(t)
   const captures = join(dir, 'captures')
   const expDir = join(captures, 'exposure')
@@ -338,28 +466,34 @@ test('CLI analyze runs all 4 checks offline, respects --strict exit codes, write
   mkdirSync(stillDir, { recursive: true })
   mkdirSync(panDir, { recursive: true })
 
-  // Valid furnace.json
+  // Furnace JSON persisting VOXELWRIGHT_FURNACE_THRESHOLDS (Blocker 7 parity between run & analyze)
+  const furnacePath = join(captures, 'furnace.json')
   writeFileSync(
-    join(captures, 'furnace.json'),
+    furnacePath,
     JSON.stringify({
+      thresholds: VOXELWRIGHT_FURNACE_THRESHOLDS,
       samples: [
-        { roughness: 0.2, material: 'dielectric', width: 2, height: 2, channels: 3, data: Array(12).fill(0.97) },
-        { roughness: 0.6, material: 'metallic', width: 2, height: 2, channels: 3, data: Array(12).fill(0.94) },
+        { roughness: 0.2, material: 'dielectric', width: 2, height: 2, channels: 3, data: Array(12).fill(1.22) },
+        { roughness: 0.6, material: 'metallic', width: 2, height: 2, channels: 3, data: Array(12).fill(1.01) },
       ],
     }),
   )
-  // Valid exposure frames
-  const noon = rampFrame(24, 12, 30, 220)
-  const night = rampFrame(24, 12, 6, 100)
+  // Valid exposure frames + unrelated afternoon.png (must be ignored by whole-token matching)
+  const noon = rampFrame(24, 12, 40, 220)
+  const night = rampFrame(24, 12, 10, 110)
   writeFileSync(join(expDir, 'noon.png'), encodePng(noon.rgba, noon.width, noon.height))
   writeFileSync(join(expDir, 'night.png'), encodePng(night.rgba, night.width, night.height))
-  // Valid temporal frames
+  writeFileSync(join(expDir, 'afternoon.png'), encodePng(solidFrame(8, 8, 0).rgba, 8, 8))
+
+  // Valid temporal frames with pan-meta.json
   const basePng = encodePng(noon.rgba, noon.width, noon.height)
   for (let i = 0; i < 4; i++) {
     writeFileSync(join(stillDir, `s${i}.png`), basePng)
-    const p = solidFrame(16, 12, 80 + i * 6)
-    writeFileSync(join(panDir, `p${i}.png`), encodePng(p.rgba, p.width, p.height))
+    const f = texturedFacade(64, 24, i * 4)
+    writeFileSync(join(panDir, `p${i}.png`), encodePng(f.rgba, f.width, f.height))
   }
+  writeFileSync(join(panDir, 'pan-meta.json'), JSON.stringify({ dxPx: 4, dyPx: 0 }))
+
   // Valid smooth seams.json
   const smooth = rampFrame(24, 24, 40, 200, false)
   writeFileSync(join(captures, 'seam.png'), encodePng(smooth.rgba, smooth.width, smooth.height))
@@ -372,16 +506,41 @@ test('CLI analyze runs all 4 checks offline, respects --strict exit codes, write
   const passRun = cli('analyze', '--dir', captures, '--md', '--out', outMd, '--strict')
   assert.equal(passRun.status, 0, passRun.stderr)
   assert.match(passRun.stdout, /# Shader QA Scorecard — PASS/)
+  assert.match(passRun.stdout, /hdrSanity=not-measured/)
+  assert.match(passRun.stdout, /ghost=unmeasured/)
   assert.equal(readFileSync(outMd, 'utf8'), passRun.stdout)
 
-  // Overwriting an input file must be rejected with exit 2
-  const overwrite = cli('analyze', '--dir', captures, '--out', join(captures, 'furnace.json'))
-  assert.equal(overwrite.status, 2)
-  assert.match(overwrite.stderr, /overwrite input/)
+  // Overwriting an input file via direct path, symlink, OR hardlink MUST exit 2 without touching input!
+  const originalFurnace = readFileSync(furnacePath, 'utf8')
+  const symOut = join(dir, 'furnace-symlink.json')
+  const hardOut = join(dir, 'furnace-hardlink.json')
+  symlinkSync(furnacePath, symOut)
+  linkSync(furnacePath, hardOut)
+  for (const target of [furnacePath, symOut, hardOut]) {
+    const res = cli('analyze', '--dir', captures, '--out', target)
+    assert.equal(res.status, 2, `expected exit 2 when --out aliases input via ${target}`)
+    assert.match(res.stderr, /overwrite input/)
+  }
+  assert.equal(readFileSync(furnacePath, 'utf8'), originalFurnace)
 
-  // Now inject an energy-gaining furnace failure -> strict exits 1, non-strict exits 0
+  // Ambiguous exposure filename rain-night.png -> exit 2
+  const ambigDir = join(dir, 'ambig-exp')
+  mkdirSync(ambigDir)
+  writeFileSync(join(ambigDir, 'rain-night.png'), basePng)
+  assert.equal(cli('analyze', '--exposure', ambigDir).status, 2)
+
+  // Bad seams.json (fractional rangeStart & huge bandWidth) -> exit 2
+  const badSeamsA = join(dir, 'bad-seams-a.json')
+  writeFileSync(badSeamsA, JSON.stringify({ image: join(captures, 'seam.png'), seams: [{ name: 's', orientation: 'horizontal', position: 12, rangeStart: 0.5 }] }))
+  assert.equal(cli('analyze', '--seams', badSeamsA).status, 2)
+
+  const badSeamsB = join(dir, 'bad-seams-b.json')
+  writeFileSync(badSeamsB, JSON.stringify({ image: join(captures, 'seam.png'), seams: [{ name: 's', orientation: 'horizontal', position: 12, bandWidth: 2_000_000_000 }] }))
+  assert.equal(cli('analyze', '--seams', badSeamsB).status, 2)
+
+  // Energy-gaining metallic failure -> strict exits 1, non-strict exits 0
   writeFileSync(
-    join(captures, 'furnace.json'),
+    furnacePath,
     JSON.stringify({
       samples: [{ roughness: 0.2, material: 'metallic', width: 2, height: 2, channels: 3, data: Array(12).fill(1.25) }],
     }),

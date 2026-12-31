@@ -1,7 +1,7 @@
 // node engine/perf/look-dev.test.ts --unit
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -454,18 +454,52 @@ test('reference subcommand and compare --reference build aspect-preserving conta
   assert.equal(decodedRef.rgba[(8 * 88 + 8) * 4], 120)
   assert.equal(decodedRef.rgba[(17 * 88 + 64) * 4], 160)
 
-  // `compare --reference` -> [Base | Cand | Photo] 3-panel sheet + reference tone summary
-  const cmpSheet = join(dir, 'cmp-ref-sheet.png')
-  const cmpRes = cli('compare', '--base', renders, '--cand', cand, '--reference', photos, '--contact-sheet', cmpSheet, '--json')
+  // `compare --reference` preserves `--contact-sheet` (native diff-crop triptych) AND writes `--reference-sheet` ([Base | Cand | Photo])!
+  const diffSheet = join(dir, 'diff-sheet.png')
+  const cmpRefSheet = join(dir, 'cmp-ref-sheet.png')
+  const cmpRes = cli(
+    'compare', '--base', renders, '--cand', cand, '--reference', photos,
+    '--contact-sheet', diffSheet, '--reference-sheet', cmpRefSheet, '--json',
+  )
   assert.equal(cmpRes.status, 0, cmpRes.stderr)
   const cmpJson = JSON.parse(cmpRes.stdout)
   assert.equal(cmpJson.pass, true)
   assert.ok(cmpJson.shots[0].reference)
   assert.equal(cmpJson.shots[0].reference.photoTone.width, 40)
-  const decodedCmp = decodePng(readFileSync(cmpSheet))
-  // 3 panels of 32x18 -> width = 16 + 96 + 16 = 128, height = 34
+  // Native diff-crop sheet keeps 3 * 32 = 96 width, 18 height (no letterbox pad)
+  const decodedDiff = decodePng(readFileSync(diffSheet))
+  assert.equal(decodedDiff.width, 96)
+  assert.equal(decodedDiff.height, 18)
+  // Reference sheet has 3 panels of 32x18 + pad=8, gap=8 -> width = 16 + 96 + 16 = 128, height = 34
+  const decodedCmp = decodePng(readFileSync(cmpRefSheet))
   assert.equal(decodedCmp.width, 128)
   assert.equal(decodedCmp.height, 34)
+  // --reference-sheet without --reference exits 2
+  assert.equal(cli('compare', '--base', renders, '--cand', cand, '--reference-sheet', cmpRefSheet).status, 2)
+
+  // Overwrite protection via symlink, hardlink, and <photos>/manifest.json MUST exit 2 without touching inputs!
+  const manifestPath = join(photos, 'manifest.json')
+  const manifestBody = JSON.stringify({ shots: { 'clay-noon': 'clay-noon.png' } })
+  writeFileSync(manifestPath, manifestBody)
+  const photoSym = join(dir, 'photo-symlink.png')
+  const photoHard = join(dir, 'photo-hardlink.png')
+  symlinkSync(join(photos, 'clay-noon.png'), photoSym)
+  linkSync(join(photos, 'clay-noon.png'), photoHard)
+  for (const target of [manifestPath, photoSym, photoHard]) {
+    const res = cli('reference', '--renders', renders, '--photos', photos, '--out', target)
+    assert.equal(res.status, 2, `expected exit 2 overwriting ${target}`)
+    assert.match(res.stderr, /overwrite input/)
+  }
+  assert.equal(readFileSync(manifestPath, 'utf8'), manifestBody)
+
+  // Invalid PNG file error includes the offending filename
+  const corruptDir = join(dir, 'corrupt-photos')
+  mkdirSync(corruptDir)
+  writeFileSync(join(corruptDir, 'clay-noon.png'), Buffer.from('not-a-png'))
+  const corruptRes = cli('reference', '--renders', renders, '--photos', corruptDir, '--out', refSheet)
+  assert.equal(corruptRes.status, 2)
+  assert.match(corruptRes.stderr, /clay-noon\.png/)
+  assert.match(corruptRes.stderr, /Invalid PNG signature/)
 
   // Direct buildReferenceContactSheet helper sanity
   const helperPng = buildReferenceContactSheet([{
