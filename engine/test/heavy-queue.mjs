@@ -72,6 +72,12 @@ try {
       id, cls, label: id, submitted, started, ended, code: 0,
       waitMs: started == null ? null : started - submitted, runMs: started == null ? null : ended - started, ...more,
     })
+    const slices = [{ submitted: 10, lockAsked: 11, started: 12, ended: 20 }]
+    const demand = job('waiting', 'gpu', 1, null, 60)
+    const resumed = job('resumed', 'cpu', 10, 35, 50, { slices, waitMs: 17, runMs: 23 })
+    const paused = { id: 'paused', cls: 'cpu', submitted: 20, state: 'waiting', slices }
+    const occupied = (done, live) => summarizeQueueStats([demand, ...done], live, { now: 60 }).timeline.gpuIdleWhileCpuBusyMs
+    check(occupied([resumed], []) === 23 && occupied([], [paused]) === 8, 'GPU wait overlaps only active CPU slices, including the part before a live pause')
     const entries = [
       job('old', 'gpu', 0, 1, 9, { ramMb: 999, peakRamMb: 1 }),
       job('legacy', 'gpu', 0, 20, 35, { peakRamMb: 12 }),
@@ -402,6 +408,124 @@ try {
     const s = spans(file)
     check(s.solo.start >= s.before.end, '--exclusive GPU job waited for running GPU job to drain')
     check(s.after.start >= s.solo.end, 'GPU job behind --exclusive waited until solo finished')
+  }
+
+  // A CPU scan may step aside between records. The benchmark must run in the gap, with the
+  // same ticket still waitable, and resume must neither repeat nor omit a record.
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const file = join(home, 'scan.txt'), ready = join(home, 'ready')
+    const scan = `
+      import * as heavy from ${JSON.stringify(HEAVY)}
+      import { appendFileSync, existsSync } from 'node:fs'
+      import { setTimeout as sleep } from 'node:timers/promises'
+      const progress = heavy.cpuScan('pinned-input')
+      const mark = name => appendFileSync(${JSON.stringify(file)}, name+' start '+Date.now()+'\\n')
+      if (!progress?.resume) {
+        mark('first')
+        const end = Date.now() + 10000
+        while (!existsSync(${JSON.stringify(ready)}) && Date.now() < end) await sleep(20)
+        progress.yieldIfNeeded({ next: 1 })
+      } else if (progress.resume.next !== 1) throw Error('bad scan position')
+      mark('second')
+    `
+    const job = submit(env, ['cpu', '--', process.execPath, '--input-type=module', '-e', scan])
+    await begun(file, 'first')
+    submit(env, ['gpu', '--alone', ...marker(file, 'timed', 400)])
+    writeFileSync(ready, 'go')
+    const entries = await logged(home, 2), s = spans(file)
+    const entry = entries.find(e => e.id === job.id)
+    check(s.first.start < s.timed.start && s.timed.end <= s.second.start, 'timed job between CPU scan slices')
+    check(entry?.code === 0 && entry.attempts === 2 && entries.length === 2 && readFileSync(file, 'utf8').trim().split('\n').length === 4, 'one completion covers both slices with no repeat')
+    check(entry.waitMs >= 400 && entry.waitMs + entry.runMs === entry.ended - entry.submitted, 'time spent yielding is waiting, not running')
+    const failed = submit(env, ['cpu', '--', process.execPath, '-e', 'process.exit(76)'])
+    check((await logged(home, 3)).find(e => e.id === failed.id)?.code === 76, 'a bare exit code cannot resume a failed command')
+  }
+
+  // Changing inputs between slices is an error. A lone exit code, a wrapper or an
+  // exclusive run cannot cause a command to be replayed.
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const file = join(home, 'changed.txt')
+    const scan = `
+      import { cpuScan } from ${JSON.stringify(HEAVY)}
+      import { appendFileSync, existsSync } from 'node:fs'
+      import { setTimeout as sleep } from 'node:timers/promises'
+      const file = ${JSON.stringify(file)}
+      const progress = cpuScan(existsSync(file) ? 'new' : 'old')
+      appendFileSync(file, 'first start '+Date.now()+'\\n')
+      const end = Date.now() + 10000
+      while (Date.now() < end) { progress.yieldIfNeeded(1); await sleep(20) }
+    `
+    const changed = submit(env, ['cpu', '--', process.execPath, '--input-type=module', '-e', scan])
+    await begun(file, 'first')
+    submit(env, ['gpu', '--alone', ...marker(file, 'timed', 100)])
+    const entry = (await logged(home, 2)).find(e => e.id === changed.id)
+    check(entry?.code === 1 && entry.attempts === 2 && readFileSync(changed.log, 'utf8').includes('inputs changed'), 'changed input fails closed on resume')
+    const probe = `import { cpuScan } from ${JSON.stringify(HEAVY)}; if (cpuScan('test')) process.exit(1)`
+    const args = [process.execPath, '--input-type=module', '-e', probe]
+    const wrapped = ['sh', '-c', 'exec "$@"', 'wrapper', ...args]
+    check(heavy(env, ['cpu', '--', ...wrapped]).code === 0, 'a child inside a shell wrapper cannot yield its parent')
+    check(heavy(env, ['cpu', '--exclusive', '--', ...args]).code === 0, 'exclusive CPU scans do not yield')
+    const parent = `const r = require('node:child_process').spawnSync(process.execPath, ${JSON.stringify(args.slice(1))}); process.exit(r.status ?? 2)`
+    check(heavy(env, ['cpu', '--', process.execPath, '-e', parent]).code === 0, 'a nested node process cannot replay its parent')
+  }
+
+  // Probe the real checkpoint path without sleeping for the one-minute CPU quantum.
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const queue = join(home, '.village', 'heavy', 'tickets')
+    mkdirSync(queue, { recursive: true })
+    const ticket = (id, more) => writeFileSync(join(queue, id+'.json'), JSON.stringify({
+      id, kind: 'cpu', cls: 'cpu', prio: 0, state: 'waiting', submitted: Date.now() - 65000,
+      runner: { pid: process.pid }, ...more,
+    }))
+    ticket('scan', { state: 'running', started: Date.now() - 61000, exec: { pid: process.pid } })
+    const probe = `import { cpuScan } from ${JSON.stringify(HEAVY)}; cpuScan('same').yieldIfNeeded(1)`
+    const run = (turns = '2') => spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
+      env: { ...env, VW_HEAVY_JOB: 'scan', VW_HEAVY_SCAN: 'scan', ENGINE_TURNS: turns },
+    }).status
+    ticket('other', { ramMb: 99999 })
+    check(run() === 0, 'an ordinary CPU waiter with a spare CPU slot cannot churn the scan')
+    ticket('other', { cls: 'gpu', alone: true, exclusive: true })
+    check(run('0') === 0, 'no checkpoint for a whole-machine GPU job with no available turn')
+    ticket('other', {})
+    ticket('full', { state: 'running' })
+    check(run() === 76, 'a full CPU queue rotates at the next checkpoint after a minute')
+  }
+
+  // Pin an imported file, including edits made without changing the checkout HEAD.
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const root = join(home, 'checkout'), script = join(root, 'engine', 'heavy.ts')
+    mkdirSync(dirname(script), { recursive: true })
+    cpSync(HEAVY, script)
+    const source = join(root, 'input.ts'), ready = join(home, 'ready')
+    const git = (...args) => {
+      const r = spawnSync('git', args, { cwd: root, env, encoding: 'utf8' })
+      if (r.status !== 0) throw Error(r.stderr)
+    }
+    git('init', '-q')
+    writeFileSync(source, 'export const value = 1')
+    git('add', 'input.ts', 'engine/heavy.ts')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+    const scan = `
+      import { cpuScan } from ${JSON.stringify(script)}
+      import { value } from ${JSON.stringify(source)}
+      import { writeFileSync } from 'node:fs'
+      import { setTimeout as sleep } from 'node:timers/promises'
+      const progress = cpuScan('same')
+      if (!progress.resume) {
+        writeFileSync(${JSON.stringify(ready)}, 'ready start ' + Date.now())
+        const end = Date.now() + 10000
+        while (Date.now() < end) { progress.yieldIfNeeded(value); await sleep(20) }
+      }
+    `
+    const job = submit(env, ['cpu', '--', process.execPath, '--input-type=module', '-e', scan], script)
+    await begun(ready, 'ready')
+    submit(env, ['cpu', '--alone', '--', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(source)}, 'export const value = 2')`], script)
+    const entry = (await logged(home, 2)).find(e => e.id === job.id)
+    check(entry?.attempts === 2 && entry.code === 1 && readFileSync(job.log, 'utf8').includes('inputs changed'), 'a changed import with the same HEAD invalidates the checkpoint')
   }
 
   // ── A timed job and one before it in line that has not begun: the one before goes first, or both would start at once ──

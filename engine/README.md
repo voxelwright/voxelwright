@@ -132,6 +132,7 @@ node ../scripts/worktree-link.ts    # share the main SF build and link read-only
 node heavy.ts submit capture <capture arguments>  # also bake, fair, split, cpu, gpu, ml (--ram <mb>, --vram <mb>: what it needs; for what is timed, --exclusive: no other job of its class, --alone: no other job at all)
 node heavy.ts wait <job id> --max 540          # the job's exit code, or 124 while it is still queued or running
 node heavy.ts status                           # running, waiting, free VRAM and main memory, lanes still on flock, GPU turn holders (4 turns default), last jobs
+node heavy.ts stats --since 1h                 # wait/run times and gaps with GPU work waiting, including time spent beside active CPU jobs
 node heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 node test/core-time.mjs --paged    # release Wasm on a resident SF tile, separating generation, packet encoding and copies
 node test/core-time.mjs --paged --wasm /path/to/previous.wasm  # alternate builds and require identical sector sizes and output bytes

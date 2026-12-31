@@ -1,7 +1,10 @@
 // Check every existing food and grocery doorway against the released SF tiles.
 // npm --prefix engine run sf -- --only sf-storefronts --dist <built SF directory>
 // npm --prefix engine run sf -- --only sf-storefronts --style-c --dist <built SF directory>
+// On the shared host, submit this script directly as a CPU job so it can yield between tiles.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { cpuScan } from '../../../engine/heavy.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { hasStoreInterior, rawShopToMeta } from '../places/sf/delivery.ts'
@@ -51,7 +54,8 @@ const surveyRules = releaseRules ?? placeRulesBin()
 const rules = manifest.houses ? Buffer.from(withHouses(surveyRules, readFileSync(join(dirname(manifestPath), manifest.houses.path)))) : surveyRules
 if (!hasRules) console.log(`no bay/rules.bin in ${dist}: loading the repository's WRL1 rules`)
 const level = manifest.levels.find(level => level.level === 0)
-const module = new WebAssembly.Module(readFileSync(resolve(here, arg('wasm', 'page/core.wasm'))))
+const wasm = readFileSync(resolve(here, arg('wasm', 'page/core.wasm')))
+const module = new WebAssembly.Module(wasm)
 const stores = payload.shops.filter(s => hasStoreInterior(s.c)).map(s => rawShopToMeta(s, payload))
 assert.ok(stores.length, 'SF storefront catalog is empty')
 const tileOf = value => Math.floor(value * 10 / level.size)
@@ -152,37 +156,48 @@ function checkFrontage(core, bp, fit, name) {
   assert.equal(doorBlocks, 0, name + ': door and threshold leave the central approach walkable')
 }
 
-// Exercise the actual reported rotated shop and an axis-aligned, recessed storefront.
-const grocer = stores.find(s => Math.hypot(s.x - 52548.1, s.z - 66294.1) < 0.15 && s.category === 'supermarket')
-assert.ok(grocer, 'Neighborhood Grocer is present')
-const key = tileOf(grocer.x) + '_' + tileOf(grocer.z)
-const { core: grocerCore, neighbors: grocerNeighbors } = loadNeighborhood(key)
-const fit = fitWalkInFootprint(grocer, grocerCore, grocerNeighbors)
-assert.ok(fit && fit.nx !== 0 && fit.nz !== 0, 'Neighborhood Grocer uses the angled writer')
-const bp = synthesizeInteriorBlueprint(grocer)
-checkFrontage(grocerCore, bp, fit, 'Neighborhood Grocer')
-const square = new WebAssembly.Instance(module, {}).exports
-checkFrontage(square, bp, {
-  doorX: 120, doorZ: 100, nx: 0, nz: 1, floorYCells: 450,
-  widthM: 8, depthM: 4, heightM: 3.2, doorLocalX: 4, recessM: 1.2,
-  box: [1159, 446, 958, 1242, 483, 1026],
-}, 'axis-aligned recessed storefront')
-console.log('2 storefront frontages: single glazing, open glazed door leaf, flush sill and clear approach')
+// A tile owns its core, including all edits by earlier shops in that tile. Resume only
+// between tiles, against the same pinned inputs, and apply every citywide gate once.
+const digest = createHash('sha256').update(readFileSync(import.meta.filename)).update(wasm).update(rules)
+  .update(JSON.stringify([release, manifest, styleC, stores]))
+for (const [, bytes] of overlays) digest.update(bytes)
+const scan = cpuScan(digest.digest('hex'))
 
-{
-  const { core } = loadNeighborhood('210_265', surveyRules)
-  for (const x of [525_600, 525_605, 525_610]) {
-    for (const y of [240, 250, 270, 290]) {
-      const cell = core.world_kind(x, y, 662_955)
-      assert.equal(cell & 15, 9, 'Vallejo upper setback is still plaster; ' + releaseNote)
-      assert.equal(cell >> 8, 5, 'Vallejo upper setback no longer inherits the green podium wall (WRL1 rules pack); ' + releaseNote)
+// A checkpoint is written only after these fixtures pass. Their round trips are
+// already in the saved count. Validate the checkpoint before doing any of them.
+if (!scan?.resume) {
+  // Exercise the actual reported rotated shop and an axis-aligned, recessed storefront.
+  const grocer = stores.find(s => Math.hypot(s.x - 52548.1, s.z - 66294.1) < 0.15 && s.category === 'supermarket')
+  assert.ok(grocer, 'Neighborhood Grocer is present')
+  const key = tileOf(grocer.x) + '_' + tileOf(grocer.z)
+  const { core: grocerCore, neighbors: grocerNeighbors } = loadNeighborhood(key)
+  const fit = fitWalkInFootprint(grocer, grocerCore, grocerNeighbors)
+  assert.ok(fit && fit.nx !== 0 && fit.nz !== 0, 'Neighborhood Grocer uses the angled writer')
+  const bp = synthesizeInteriorBlueprint(grocer)
+  checkFrontage(grocerCore, bp, fit, 'Neighborhood Grocer')
+  const square = new WebAssembly.Instance(module, {}).exports
+  checkFrontage(square, bp, {
+    doorX: 120, doorZ: 100, nx: 0, nz: 1, floorYCells: 450,
+    widthM: 8, depthM: 4, heightM: 3.2, doorLocalX: 4, recessM: 1.2,
+    box: [1159, 446, 958, 1242, 483, 1026],
+  }, 'axis-aligned recessed storefront')
+  console.log('2 storefront frontages: single glazing, open glazed door leaf, flush sill and clear approach')
+
+  {
+    const { core } = loadNeighborhood('210_265', surveyRules)
+    for (const x of [525_600, 525_605, 525_610]) {
+      for (const y of [240, 250, 270, 290]) {
+        const cell = core.world_kind(x, y, 662_955)
+        assert.equal(cell & 15, 9, 'Vallejo upper setback is still plaster; ' + releaseNote)
+        assert.equal(cell >> 8, 5, 'Vallejo upper setback no longer inherits the green podium wall (WRL1 rules pack); ' + releaseNote)
+      }
     }
+    const podium = core.world_kind(525_605, 212, 662_940)
+    assert.ok((podium >> 8) >= 106 && (podium >> 8) <= 115, 'the lower wing retains its siding')
+    assert.equal(core.world_solid(525_605, 250, 662_940), 0, 'the low roof stays below the upper setback')
   }
-  const podium = core.world_kind(525_605, 212, 662_940)
-  assert.ok((podium >> 8) >= 106 && (podium >> 8) <= 115, 'the lower wing retains its siding')
-  assert.equal(core.world_solid(525_605, 250, 662_940), 0, 'the low roof stays below the upper setback')
+  console.log('Vallejo palette: neutral upper setback and intact low podium')
 }
-console.log('Vallejo palette: neutral upper setback and intact low podium')
 
 // The renderer uploads positions in a local frame. Compare them with
 // surveyed landmarks in double precision and inspect the actual vertex axes.
@@ -205,7 +220,7 @@ function shopJoinery(...args) {
   return panels
 }
 
-if (styleC) {
+if (styleC && !scan?.resume) {
   const memory = new WebAssembly.Memory({initial: 1})
   const example = new Float32Array(memory.buffer, 0, RUN_FLOATS)
   example.set([10.02,120,4,12,0,1,5,24,0,11,18,0])
@@ -261,7 +276,7 @@ if (styleC) {
 
 }
 
-if (styleC) {
+if (styleC && !scan?.resume) {
   // The actual angled deli was a row of disconnected windows and a strip of
   // floating trim. It must have a single pitched cover over the whole shop.
   const { core, neighbors } = loadNeighborhood('208_265', surveyRules)
@@ -538,7 +553,7 @@ if (styleC) {
 
 // City Hall wore a parade of shops over its own stone (#2318). No landmark keeps trim from the surveyed buildings it
 // replaced. The last block has none and must keep its shops, so an empty street cannot pass this.
-if (styleC) {
+if (styleC && !scan?.resume) {
   const heroes = json(resolve(here, 'sf/heroes.json')), boxes = loadHeroExclusions()
   const landmarks = readFileSync(join(dist, 'bay/landmarks.bin'))
   const trimAt = (x, z, reach, inside, hero, form) => {
@@ -620,7 +635,20 @@ function acrossOpening(core, fit) {
 }
 
 const covered = []
+let checked = 0, completed = 0
+if (scan?.resume) {
+  const saved = scan.resume
+  assert.ok(Number.isInteger(saved.completed) && saved.completed > 0 && saved.completed < tiles.size, 'invalid storefront checkpoint')
+  completed = saved.completed
+  checked = saved.checked
+  walked = saved.walked
+  missing.push(...saved.missing)
+  covered.push(...saved.covered)
+  console.log(`Resuming at tile ${completed + 1} of ${tiles.size} after ${checked} of ${stores.length} storefronts`)
+}
+let index = 0
 for (const [key, group] of tiles) {
+  if (index++ < completed) continue
   const { core, neighbors } = loadNeighborhood(key)
   for (const store of group) {
     const fit = fitWalkInFootprint(store, core, neighbors)
@@ -640,7 +668,10 @@ for (const [key, group] of tiles) {
     if (approachRegressions.has(store.name)) crossThreshold(core, fit, store)
     core.world_forget()
   }
+  checked += group.length
+  if (index < tiles.size) scan?.yieldIfNeeded({ completed: index, checked, walked, missing, covered })
 }
+assert.equal(checked, stores.length, 'incomplete storefront scan')
 // (Some pins stand in an arcade, at a party wall, at the point of a corner house or before a strip of a lot too narrow for
 // any room, or before a house with a half floor low over all of it. A room there would cut the building next door or a storey.
 // The generated city has 87 of these in 6,998, 1.24 %.)

@@ -66,6 +66,8 @@ export interface Ticket {
   host?: string; dataRoot?: string; requires?: Requirements
   /** The checkout it was submitted from, where it was, and its command. */ worktree: string; gitHead?: string | null; cwd: string; argv: string[]
   inputs?: JobFile[]; outputs?: JobFile[]
+  /** Completed portions of a cooperative CPU scan. submitted below orders the current portion, even in old runners. */
+  slices?: { submitted: number; lockAsked: number; started: number; ended: number }[]
   submitted: number; state: 'waiting' | 'running'; attempts?: number
   /** How many of its line were before it when it came. */ positionAtSubmit?: number
   /** Its runner, the process inside the lock, and the job's own number. */ runner?: Process; exec?: Process | null; jobPid?: number
@@ -243,6 +245,60 @@ const writeJson = (file: string, value: unknown) => {
 const ticketFile = (id: string) => join(TICKETS, `${id}.json`)
 export const jobDir = (id: string) => join(JOBS_ROOT, id)
 const readTicket = (id: string) => readJson<Ticket>(ticketFile(id))
+// Only a cooperating, direct CPU child can request another invocation. A wrapper might
+// contain other commands with side effects. Never replay it or infer a yield from an exit alone.
+const YIELD_SCAN = 76
+// A restart reloads imports. Pin staged, unstaged and new source bytes as well as
+// the commit. Never write a diff to the queue. If Git is unavailable, run in one piece.
+function scanSource() {
+  const head = checkoutHead()
+  if (!head) return null
+  const hash = createHash('sha256').update(head)
+  for (const args of [['diff', '--name-only', '--no-renames', '-z', head], ['ls-files', '-z', '--others', '--exclude-standard']]) {
+    const files = spawnSync('git', [...args, '--', '*.ts', '*.mjs', '*.js', '*.json', '*.mts', '*.cjs', '*.cts'],
+      { cwd: WORKTREE, encoding: 'utf8', timeout: 3000 })
+    if (files.status !== 0) return null
+    for (const name of files.stdout.split('\0').filter(Boolean)) {
+      const file = join(WORKTREE, name)
+      hash.update(name).update('\0').update(existsSync(file) ? sha256(file) : 'deleted')
+    }
+  }
+  return hash.digest('hex')
+}
+/** Direct, restartable node scans only. Pass a stable digest of the inputs. State must round-trip as JSON. */
+export function cpuScan<T>(identity: string) {
+  const id = process.env.VW_HEAVY_JOB
+  if (!id || process.env.VW_HEAVY_SCAN !== id) return null
+  const own = readTicket(id)
+  if (!own || own.kind !== 'cpu' || own.exclusive || own.exec?.pid !== process.ppid) return null
+  const source = scanSource()
+  let resume: T | null = null
+  if (own.slices?.length) {
+    const saved = readJson<{ identity: string; state: T; source: string }>(join(jobDir(id), 'resume.json'))
+    if (!saved || saved.identity !== identity || saved.state == null || !source || saved.source !== source) throw Error('CPU scan inputs changed or checkpoint missing. Start a fresh scan.')
+    resume = saved.state
+  }
+  if (!source) return null
+  let nextLook = 0
+  return {
+    resume,
+    /** Call between independent records, with the position of the next one and accumulated results. */
+    yieldIfNeeded(state: T) {
+      const now = Date.now()
+      if (now < nextLook) return
+      nextLook = now + 1000
+      const live = liveTickets({ readOnly: true })
+      const full = live.filter(o => o.cls === 'cpu' && o.state === 'running').length >= readConfig().cpuSlots
+      const rotate = full && now - (own.started ?? now) >= 60_000
+      const waiting = live.find(o => o.state === 'waiting' && o.prio >= own.prio &&
+        (o.cls === 'gpu' ? o.alone && gpuTurnFree() : o.exclusive || rotate))
+      if (!waiting) return
+      writeJson(join(jobDir(id), 'yield.json'), { identity, state, source })
+      console.log(`heavy: yielding at a checkpoint for ${jobName(waiting)}`)
+      process.exit(YIELD_SCAN)
+    },
+  }
+}
 /** Changes a ticket in place (read, change, write whole). Each ticket is written by its own runner and exec only. */
 const updateTicket = (id: string, change: Partial<Ticket>) => {
   const t = readTicket(id)
@@ -326,14 +382,21 @@ const ramBefore = (kind: string, label: string) => {
 /** Appends one finished job to the log, with its times. */
 const logJob = (t: Ticket, code: number | null, how: string) => {
   const ranFrom = t.turnAt ?? t.started, ended = Date.now()
+  const slices = t.slices ?? [], first = slices[0] ?? t
+  const total = (measure: (s: typeof slices[number]) => number) => slices.reduce((sum, s) => sum + measure(s), 0)
+  const ran = total(s => s.ended - s.started) + (ranFrom ? ended - ranFrom : 0)
   const entry = {
     id: t.id, kind: t.kind, cls: t.cls, label: t.label, prio: t.prio, host: t.host ?? LOCAL_HOST, dataRoot: t.dataRoot ?? DATA_ROOT, requires: t.requires ?? null,
     worktree: t.worktree, cwd: t.cwd, argv: t.argv, inputs: t.inputs ?? [], outputs: t.outputs ?? [],
     alone: Boolean(t.alone), exclusive: Boolean(t.exclusive), ramMb: ramNeed(t), vramMb: t.vramMb ?? null, gitHead: t.gitHead ?? null,
-    submitted: t.submitted, lockAsked: t.lockAsked ?? null, started: t.started ?? null, turnAt: t.turnAt ?? null, ended,
+    // Report the whole wait/run totals. The last start and preceding slices give exact occupancy.
+    submitted: first.submitted, lockAsked: t.lockAsked ?? null, started: t.started ?? null, turnAt: t.turnAt ?? null, ended,
+    ...(slices.length ? { slices } : {}),
     // Waiting in line, then for heavy.lock, then (a GPU job) for its turn: each apart, and the run itself.
-    queueWaitMs: t.lockAsked ? t.lockAsked - t.submitted : null, lockWaitMs: t.started && t.lockAsked ? t.started - t.lockAsked : null,
-    waitMs: ranFrom ? ranFrom - t.submitted : null, runMs: ranFrom ? ended - ranFrom : null,
+    queueWaitMs: t.lockAsked ? total(s => s.lockAsked - s.submitted) + t.lockAsked - t.submitted : null,
+    lockWaitMs: t.started && t.lockAsked ? total(s => s.started - s.lockAsked) + t.started - t.lockAsked : null,
+    waitMs: ranFrom || slices.length ? ended - first.submitted - ran : null,
+    runMs: ranFrom || slices.length ? ran : null,
     positionAtSubmit: t.positionAtSubmit, attempts: t.attempts ?? 0, peakRssMb: t.peakRssMb ?? null, peakRamMb: t.peakRamMb ?? null, code, how,
   }
   mkdirSync(HEAVY_HOME, { recursive: true })
@@ -679,6 +742,17 @@ async function runner(id: string) {
         continue
       }
       const done = readTicket(id) ?? t
+      const checkpoint = join(jobDir(id), 'yield.json')
+      if (!stopping && code === YIELD_SCAN && done.kind === 'cpu' && !done.exclusive && done.started && done.lockAsked && existsSync(checkpoint)) {
+        // flock and the old process tree are gone. Leave this ticket behind the waiting work,
+        // preserving priority, cancellation and a single final result for callers of wait.
+        renameSync(checkpoint, join(jobDir(id), 'resume.json'))
+        const ended = Date.now()
+        const slice = { submitted: done.submitted, lockAsked: done.lockAsked, started: done.started, ended }
+        updateTicket(id, { slices: [...(done.slices ?? []), slice], submitted: ended,
+          state: 'waiting', exec: null, jobPid: undefined, lockAsked: undefined, started: null })
+        continue
+      }
       trimLog(join(jobDir(id), 'out.log'))
       rmSync(ticketFile(id), { force: true })
       const entry = logJob(done, code, stopping ? 'cancelled' : code === 0 ? 'ok' : 'failed')
@@ -770,6 +844,8 @@ async function exec(id: string) {
   const lent = t.cls === 'gpu' && process.env.VW_HEAVY_TURN_LENT === '1' && !!process.env.ENGINE_TURN_LEASE_REF
   const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp, VW_WORKBENCH_STATE: join(dir, 'daemon.json'), VW_HEAVY_JOB: id }
   delete env.VW_HEAVY_TURN_LENT
+  if (t.kind === 'cpu' && !t.exclusive && basename(t.argv[0]) === 'node') env.VW_HEAVY_SCAN = id
+  else delete env.VW_HEAVY_SCAN
   // The runner's turn, lent on to the job; any other turn or every-turn hold from the submitting shell is not this job's.
   for (const k of ['ENGINE_QUIET', 'ENGINE_QUIET_REF', ...(lent ? [] : ['ENGINE_TURN', 'ENGINE_TURN_LEASE_REF'])]) { delete env[k]; delete process.env[k] }
   let back: Turn | null = null
@@ -790,7 +866,7 @@ async function exec(id: string) {
   }
   const job = spawn(t.argv[0], t.argv.slice(1), { cwd: t.cwd, env, detached: true, stdio: 'inherit' })
   updateTicket(id, { jobPid: job.pid })
-  let peakRssMb = 0, peakRamMb = 0
+  let peakRssMb = t.peakRssMb ?? 0, peakRamMb = t.peakRamMb ?? 0
   const sampler = setInterval(() => {
     try {
       const pids = [job.pid, ...jobDaemons(id)], nowMb = treeRamMb(pids)
@@ -915,6 +991,7 @@ function gpuTimeline(entries: LogEntry[], live: Ticket[], start: number, now: nu
   }
   const add = (job: LogEntry | Ticket, end: number) => {
     const { submitted, cls } = job
+    if (cls === 'cpu') for (const slice of job.slices ?? []) interval('cpuRunning', slice.started, slice.ended)
     if (!Number.isFinite(submitted) || !Number.isFinite(end) || end <= start || submitted >= now || submitted >= end) return
     const ranFrom = 'state' in job && job.state === 'waiting' ? now : job.turnAt ?? job.started ?? end
     if (!Number.isFinite(ranFrom) || ranFrom < submitted || ranFrom > end) return
@@ -951,7 +1028,7 @@ function gpuTimeline(entries: LogEntry[], live: Ticket[], start: number, now: nu
 export function summarizeQueueStats(entries: LogEntry[], live: Ticket[], { now = Date.now(), sinceMs = null }: { now?: number; sinceMs?: number | null } = {}) {
   let windowStart = now
   if (sinceMs != null) windowStart -= sinceMs
-  else for (const job of [...entries, ...live]) if (Number.isFinite(job.submitted)) windowStart = Math.min(windowStart, job.submitted)
+  else for (const job of [...entries, ...live]) if (Number.isFinite(job.submitted)) windowStart = Math.min(windowStart, job.slices?.[0]?.submitted ?? job.submitted)
 
   const done = entries.filter(e => e.ended >= windowStart && e.ended <= now)
   const byClass = (cls: JobClass) => {
