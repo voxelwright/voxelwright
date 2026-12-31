@@ -8,7 +8,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { explainWait, mayStart, ramBudget, treeRamMb } from '../heavy.ts'
+import { isDeepStrictEqual } from 'node:util'
+import { explainWait, mayStart, parseDurationMs, ramBudget, summarizeQueueStats, treeRamMb } from '../heavy.ts'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.ts')
@@ -19,7 +20,7 @@ const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { r
 // Under ~/.cache like the queue's own temp files, never /tmp.
 const ROOT = join(homedir(), '.cache', 'vw-heavy-test')
 mkdirSync(ROOT, { recursive: true })
-const clean = { ENGINE_TURN: '', ENGINE_TURN_LEASE_REF: '', ENGINE_QUIET: '', ENGINE_QUIET_REF: '', ENGINE_TURNS: '2', VW_HEAVY_VRAM_FREE_MB: '20000', VW_HEAVY_RAM_FREE_MB: '64000' }
+const clean = { VW_DATA_ROOT: '', ENGINE_TURN: '', ENGINE_TURN_LEASE_REF: '', ENGINE_QUIET: '', ENGINE_QUIET_REF: '', ENGINE_TURNS: '2', VW_HEAVY_VRAM_FREE_MB: '20000', VW_HEAVY_RAM_FREE_MB: '64000' }
 const fresh = () => {
   const home = mkdtempSync(join(ROOT, 'home-'))
   mkdirSync(join(home, '.village'), { recursive: true })
@@ -29,7 +30,7 @@ const fresh = () => {
 }
 const heavy = (env, args, script = HEAVY) => {
   const r = spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8', timeout: 60_000 })
-  return { code: r.status, out: `${r.stdout}${r.stderr}` }
+  return { code: r.status, out: `${r.stdout}${r.stderr}`, stderr: r.stderr }
 }
 const submit = (env, args, script) => {
   const r = heavy(env, ['submit', ...args], script)
@@ -51,6 +52,89 @@ const spans = (file) => {
 const homes = []
 
 try {
+  // ── Queue stats use wall time for occupancy, whole jobs for percentiles ──
+  {
+    for (const [raw, ms] of [['all', null], ['2s', 2000], ['30m', 1_800_000], ['1h', 3_600_000], ['2.5h', 9_000_000], ['24h', 86_400_000], ['7d', 604_800_000]]) {
+      check(parseDurationMs(raw) === ms, `--since ${raw} gives ${ms} ms`)
+    }
+    for (const raw of ['', '0h', '-2m', '1', '10ms', '1w', '1h30m', '1..5m', 'NaNs', 'Infinityd']) {
+      let rejected = false
+      try { parseDurationMs(raw) } catch (err) { rejected = /--since/.test(err.message) }
+      check(rejected, `rejects --since "${raw}"`)
+    }
+
+    const empty = summarizeQueueStats([], [], { now: 110, sinceMs: null })
+    const noSamples = { count: 0, median: null, p90: null, max: null }
+    check(empty.windowStart === 110 && isDeepStrictEqual(empty.gpu.waitMs, noSamples) && isDeepStrictEqual(empty.cpu.runMs, noSamples), 'empty history starts now and has no timing samples')
+    check(Object.values(empty.timeline).every(v => v === 0) && !empty.longestWaits.length && !empty.longestRuns.length, 'empty queue has no occupancy or rankings')
+
+    const job = (id, cls, submitted, started, ended, more) => ({
+      id, cls, label: id, submitted, started, ended, code: 0,
+      waitMs: started == null ? null : started - submitted, runMs: started == null ? null : ended - started, ...more,
+    })
+    const entries = [
+      job('old', 'gpu', 0, 1, 9, { ramMb: 999, peakRamMb: 1 }),
+      job('legacy', 'gpu', 0, 20, 35, { peakRamMb: 12 }),
+      job('pair', 'gpu', 15, 22, 40, { turnAt: 30, waitMs: 15, runMs: 10, ramMb: 800, peakRamMb: 600 }),
+      job('bench', 'gpu', 45, 65, 70, { alone: true, exclusive: true, ramMb: 700, peakRamMb: 100, code: 1 }),
+      job('lost', 'gpu', 80, null, 99, { code: null, ramMb: 800, peakRamMb: 0 }),
+      job('first', 'cpu', 5, 12, 55, { ramMb: 300, peakRamMb: 500 }),
+      job('second', 'cpu', 50, 60, 95, { exclusive: true, ramMb: 0, peakRamMb: 500 }),
+    ]
+    const live = [
+      { id: 'waiting', cls: 'gpu', state: 'waiting', submitted: 40, started: 41 },
+      { id: 'running', cls: 'cpu', state: 'running', submitted: 75, started: 90, alone: true, ramMb: 400 },
+    ]
+    const s = summarizeQueueStats(entries, live, { now: 110, sinceMs: 100 })
+    // GPU running [20,40), [65,70). Idle with demand [10,20), [40,65), [70,110).
+    // CPU running [12,55), [60,110). Alone waiting [45,65), [75,90).
+    check(isDeepStrictEqual(s.timeline, {
+      gpuBusyMs: 25, gpuWaitingMs: 90, gpuIdleWhileWaitingMs: 75, gpuIdleWhileCpuBusyMs: 68,
+      gpuIdleWhileAloneWaitingMs: 35, longestGpuIdleGapMs: 40,
+    }), `overlapping jobs count once, with exact idle overlaps and uninterrupted gaps (${JSON.stringify(s.timeline)})`)
+    check(s.windowStart === 10 && s.gpu.completed === 4 && s.gpu.failed === 2 && s.gpu.aloneCount === 1 && s.gpu.exclusiveCount === 1, 'completion window includes failed and lost jobs and tolerates old logs')
+    check(s.cpu.completed === 2 && s.cpu.failed === 0 && s.cpu.exclusiveCount === 1 && s.cpu.aloneCount === 0, 'only completed jobs count towards the class totals')
+    check(s.gpu.waitingNow === 1 && s.gpu.longestWaitingNowMs === 70 && s.cpu.runningNow === 1 && !s.cpu.waitingNow && !s.gpu.runningNow, 'current counts and longest live wait come from tickets')
+    check(isDeepStrictEqual(s.gpu.waitMs, { count: 3, median: 20, p90: 20, max: 20 }) && isDeepStrictEqual(s.gpu.runMs, { count: 3, median: 10, p90: 15, max: 15 }), 'whole-job timings include pre-window waits and exclude unstarted jobs')
+    check(s.longestWaits[0].id === 'waiting' && s.longestWaits[0].waitMs === 70 && s.longestWaits[0].state === 'waiting' && s.longestWaits[1].alone === false, 'top waits include live demand and legacy flags default to false')
+    check(s.longestRuns.map(e => e.id).join() === 'first,second,running,legacy,pair' && s.longestRuns[2].runMs === 20 && s.longestRuns[2].ramMb === 400, 'top five runs include running jobs and reservations')
+    check(s.ram.measuredCount === 3 && s.ram.totalReservedMb === 1800 && s.ram.totalPeakMb === 1200 && s.ram.topOverReserved.map(e => e.overReservedMb).join() === '600,200', 'only positive measured pairs count and only excess reservations rank')
+    const waits = [0, 9, 2, 7, 4, 3, 6, 5, 8, 1, -1, NaN, Infinity]
+    const sample = summarizeQueueStats(waits.map((n, i) => job(String(i), 'cpu', 10, 20, 30, { waitMs: n, runMs: n, ramMb: i + 1, peakRamMb: 1 })), [], { now: 30 })
+    check(isDeepStrictEqual(sample.cpu.waitMs, { count: 10, median: 4.5, p90: 8, max: 9 }) && isDeepStrictEqual(sample.cpu.waitMs, sample.cpu.runMs), 'even median, nearest-rank p90 and max ignore negative and non-finite times')
+    check(sample.longestWaits.map(e => e.waitMs).join() === '9,8,7,6,5' && sample.ram.topOverReserved.map(e => e.overReservedMb).join() === '12,11,10,9,8', 'wait and RAM rankings are sorted and capped')
+    const clipped = summarizeQueueStats([job('later', 'gpu', 30, 45, 70), job('bad', 'gpu', 39, 21, 20)], [
+      { cls: 'gpu', state: 'running', submitted: 0, started: 10, turnAt: 20 },
+    ], { now: 40, sinceMs: null })
+    check(clipped.windowStart === 0 && clipped.gpu.completed === 1 && clipped.timeline.gpuBusyMs === 20 && clipped.timeline.gpuWaitingMs === 30 && clipped.timeline.gpuIdleWhileWaitingMs === 20, 'all starts at the earliest ticket, ignores inverted intervals and clips future completions at now')
+    const adjacent = summarizeQueueStats([job('a', 'gpu', 0, null, 10), job('b', 'gpu', 10, null, 20)], [], { now: 20 })
+    check(adjacent.timeline.longestGpuIdleGapMs === 20, 'waiters that change at the same instant leave one continuous idle gap')
+  }
+
+  // ── Read-only CLI, including a legacy entry and a dead ticket that status would reap ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const dir = join(home, '.village', 'heavy'), now = Date.now()
+    mkdirSync(join(dir, 'tickets'), { recursive: true })
+    const record = { id: 'one', label: 'legacy', cls: 'gpu', submitted: now - 20_000, started: now - 5000, ended: now - 1000, waitMs: 15_000, runMs: 4000, code: 0 }
+    writeFileSync(join(dir, 'log.jsonl'), JSON.stringify(record) + '\n')
+    const dead = join(dir, 'tickets', 'dead.json')
+    writeFileSync(dead, JSON.stringify({ id: 'dead', state: 'waiting', cls: 'gpu', submitted: now - 100_000 }))
+    writeFileSync(join(dir, 'tickets', 'live.json'), JSON.stringify({ id: 'live', state: 'waiting', cls: 'cpu', submitted: now - 5000, runner: { pid: process.pid } }))
+    const human = heavy(env, ['stats', '--since', '1h'])
+    check(human.out.includes('lack scheduling flags'), 'stats warns that older logs can undercount [alone] and [exclusive]')
+    check(human.code === 0 && /GPU +1 completed/.test(human.out) && /median \/ p90 \/ max/.test(human.out) && /idle while waiting 15 s/.test(human.out) && /Longest waits/.test(human.out) && /legacy/.test(human.out), 'stats reports completions, timings, idle time and top waits')
+    for (const args of [[], ['--since', '1h'], ['--since=all']]) {
+      const result = heavy(env, ['stats', '--json', ...args]), report = JSON.parse(result.out)
+      check(result.code === 0 && report.gpu.completed === 1 && report.cpu.waitingNow === 1 && report.timeline.gpuBusyMs === 4000 && report.windowStart === (args[0] === '--since=all' ? record.submitted : report.now - 3_600_000), `stats --json ${args.join(' ')} gives a clean snapshot`)
+    }
+    check(existsSync(dead) && log(home).length === 1, 'stats neither reaps tickets nor appends to the log')
+    for (const arg of [[], ['0m'], ['oops']]) {
+      const result = heavy(env, ['stats', '--since', ...arg])
+      check(result.code === 2 && /--since/.test(result.stderr), `invalid --since ${arg} exits 2 with a diagnostic on stderr`)
+    }
+  }
+
   // ── Order: first come first served, a high priority ahead of those waiting, never two at once (overlap off) ──
   {
     const { home, env } = fresh(); homes.push(home)
@@ -241,8 +325,11 @@ try {
     const { home, env } = fresh(); homes.push(home)
     const out = join(home, 'out.txt'), input = join(home, 'in.txt')
     writeFileSync(input, 'abc')
-    submit(env, ['gpu', '--input', input, '--output', out, '--', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(out)}, 'xyz')`])
+    submit(env, ['gpu', '--alone', '--ram', '4567', '--vram', '1234', '--input', input, '--output', out, '--', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(out)}, 'xyz')`])
     const [e] = await logged(home, 1)
+    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ENGINE, encoding: 'utf8' })
+    check(head.status === 0 && e?.gitHead === head.stdout.trim(), 'the log records the submitting checkout HEAD')
+    check(e?.alone === true && e.exclusive === true && e.ramMb === 4567 && e.vramMb === 1234, 'the log records both scheduling flags and the reservations')
     const sha = (t) => createHash('sha256').update(t).digest('hex')
     check(e?.host && e.dataRoot === join(home, '.village') && e.requires?.node === '>=24' && e.requires.webgpu === true, `host, data root and requirements (${JSON.stringify(e?.requires)})`)
     check(e?.inputs?.[0]?.sha256 === sha('abc') && e.inputs[0].equal === 'byte' && e.outputs?.[0]?.sha256 === sha('xyz'), 'inputs hashed as the job started, outputs as it ended')
@@ -260,7 +347,8 @@ try {
       return wt
     })
     for (const wt of wts) submit(env, ['bake', 'car.glb', '--id', 'x'], join(wt, 'engine', 'heavy.ts'))
-    await logged(home, 2)
+    const entries = await logged(home, 2)
+    check(entries.length === 2 && entries.every(e => e.gitHead === null && e.alone === false && e.exclusive === false && e.ramMb === 3072 && e.vramMb === 0), 'non-git checkouts log a null HEAD and the default reservations')
     const ran = readFileSync(join(home, 'ran.txt'), 'utf8').trim().split('\n').sort()
     check(ran[0] === 'one bake car.glb --id x --offline' && ran[1] === 'two bake car.glb --id x --offline', `each bake ran its own worktree's workbench.ts (${ran.join('; ')})`)
   }

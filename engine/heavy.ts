@@ -16,7 +16,8 @@
 //     with a state file of the job's, started and stopped by the job);
 //   - has its temp files under ~/.cache/vw-heavy/<id>/tmp (TMPDIR), removed when it ends: /tmp is a 16 GB tmpfs;
 //   - is stopped by process number with everything it started, whatever way it ends;
-//   - is logged (`~/.village/heavy/log.jsonl`): place in line when it came, wait, run time, peak memory, exit code;
+//   - is logged (`~/.village/heavy/log.jsonl`): checkout HEAD, scheduling flags and reservations, place in line,
+//     wait, run time, peak memory and exit code;
 //   - is one command with its host (this machine today) and the files it reads and writes named in its record
 //     (`--input`/`--output`, and a bake's or a capture's own from its arguments), so it can be moved to another host.
 //
@@ -24,6 +25,7 @@
 //   node engine/heavy.ts wait <id> [--max <seconds>]     # exit 124: still queued or running, wait again
 //   node engine/heavy.ts <kind> [...] [--] <args...>      # submit and wait to the end
 //   node engine/heavy.ts status [--last <n>] [--json]
+//   node engine/heavy.ts stats [--since <dur>] [--json]   # queue history and live jobs (default 1h, e.g. 30m, 2.5h, 7d, all)
 //   node engine/heavy.ts cancel <id>
 //   node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 //
@@ -62,7 +64,7 @@ export interface Ticket {
   /** The memory it is taken to need, MB. */ vramMb?: number; ramMb?: number
   exclusive: boolean; alone: boolean
   host?: string; dataRoot?: string; requires?: Requirements
-  /** The checkout it was submitted from, where it was, and its command. */ worktree: string; cwd: string; argv: string[]
+  /** The checkout it was submitted from, where it was, and its command. */ worktree: string; gitHead?: string | null; cwd: string; argv: string[]
   inputs?: JobFile[]; outputs?: JobFile[]
   submitted: number; state: 'waiting' | 'running'; attempts?: number
   /** How many of its line were before it when it came. */ positionAtSubmit?: number
@@ -71,8 +73,10 @@ export interface Ticket {
   turnTaken?: number | null; lockAsked?: number; started?: number | null; turnAt?: number | null
   peakRssMb?: number; peakRamMb?: number
 }
-/** A finished job, a line of the log. */
-export type LogEntry = ReturnType<typeof logJob>
+/** Older log lines predate the scheduling fields and checkout revision. */
+type NewEntry = ReturnType<typeof logJob>
+type Metadata = 'alone' | 'exclusive' | 'ramMb' | 'vramMb' | 'gitHead'
+export type LogEntry = Omit<NewEntry, Metadata> & Partial<Pick<NewEntry, Metadata>>
 /** The queue's settings (config.json). */
 export type Config = typeof DEFAULT_CONFIG
 /** GPU memory, and main memory, MB. */
@@ -325,6 +329,7 @@ const logJob = (t: Ticket, code: number | null, how: string) => {
   const entry = {
     id: t.id, kind: t.kind, cls: t.cls, label: t.label, prio: t.prio, host: t.host ?? LOCAL_HOST, dataRoot: t.dataRoot ?? DATA_ROOT, requires: t.requires ?? null,
     worktree: t.worktree, cwd: t.cwd, argv: t.argv, inputs: t.inputs ?? [], outputs: t.outputs ?? [],
+    alone: Boolean(t.alone), exclusive: Boolean(t.exclusive), ramMb: ramNeed(t), vramMb: t.vramMb ?? null, gitHead: t.gitHead ?? null,
     submitted: t.submitted, lockAsked: t.lockAsked ?? null, started: t.started ?? null, turnAt: t.turnAt ?? null, ended,
     // Waiting in line, then for heavy.lock, then (a GPU job) for its turn: each apart, and the run itself.
     queueWaitMs: t.lockAsked ? t.lockAsked - t.submitted : null, lockWaitMs: t.started && t.lockAsked ? t.started - t.lockAsked : null,
@@ -343,9 +348,9 @@ export const readLog = (): LogEntry[] => {
 
 /**
  * The tickets still live, oldest first. One whose runner and job have both gone is logged as lost and removed; one
- * whose runner has not said itself yet is given 30 s.
+ * whose runner has not said itself yet is given 30 s. Stats skips dead tickets without changing the queue.
  */
-export function liveTickets() {
+export function liveTickets({ readOnly = false } = {}) {
   let names: string[] = []
   try { names = readdirSync(TICKETS).filter((n) => n.endsWith('.json')) } catch { return [] }
   const live: Ticket[] = []
@@ -354,6 +359,7 @@ export function liveTickets() {
     if (!t) continue
     const young = !t.runner && Date.now() - t.submitted < 30_000
     if (young || alive(t.runner) || alive(t.exec)) { live.push(t); continue }
+    if (readOnly) continue
     rmSync(join(TICKETS, name), { force: true })
     logJob(t, null, 'lost: its runner and job ended without finishing it')
   }
@@ -545,6 +551,13 @@ function lookAround(cls: JobClass, live: Ticket[], cfg: Config, vram = cls === '
   }
 }
 
+function checkoutHead() {
+  try {
+    const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: WORKTREE, encoding: 'utf8', timeout: 500 })
+    return git.status === 0 ? git.stdout.trim() : null
+  } catch { return null }
+}
+
 function submit(kind: string, args: string[], { prio = 'normal', label = '', vramMb = null, ramMb = null, exclusive = false, alone = false, cwd = process.cwd(), inputs = [], outputs = [], assetId = null }: SubmitOptions = {}) {
   const k = KINDS[kind]
   if (!k) throw new Error(`unknown kind "${kind}": one of ${Object.keys(KINDS).join(', ')}`)
@@ -561,7 +574,7 @@ function submit(kind: string, args: string[], { prio = 'normal', label = '', vra
   const ticket: Ticket = {
     id, kind, cls: k.cls, prio: PRIO[prio], label, vramMb: resolvedVram, ramMb: ramMb !== null ? Number(ramMb) : ramBefore(kind, label) ?? k.ramMb, exclusive: !!(exclusive || alone), alone: !!alone,
     host: LOCAL_HOST, dataRoot: DATA_ROOT, requires: requirements(kind, label, k.cls),
-    worktree: WORKTREE, cwd: resolve(cwd), argv, ...jobFiles(kind, args, { inputs, outputs, assetId }, cwd), submitted, state: 'waiting', attempts: 0,
+    worktree: WORKTREE, gitHead: checkoutHead(), cwd: resolve(cwd), argv, ...jobFiles(kind, args, { inputs, outputs, assetId }, cwd), submitted, state: 'waiting', attempts: 0,
   }
   ticket.positionAtSubmit = liveTickets().filter((o) => sameLine(o, ticket, cfg.overlap) && order(o, ticket) < 0).length
   mkdirSync(jobDir(id), { recursive: true })
@@ -871,6 +884,157 @@ export function gpuTurnFree() {
   return held.length < turns
 }
 
+/** A lookback in milliseconds, or null for the entire queue history. */
+export function parseDurationMs(raw: string): number | null {
+  if (raw === 'all') return null
+  const units: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }
+  const match = /^(\d+(?:\.\d+)?|\.\d+)([smhd])$/.exec(raw)
+  const ms = match && Number(match[1]) * units[match[2]]
+  if (!ms || !Number.isFinite(ms) || ms > 8.64e15) throw new Error('--since expects a positive duration in s/m/h/d (e.g. 30m, 2.5h) or all')
+  return ms
+}
+
+const validMs = (ms: number | null): ms is number => ms !== null && Number.isFinite(ms) && ms >= 0
+
+/** Median averages the middle pair. p90 is the nearest rank (90% of samples at or below it). */
+function timings(samples: (number | null)[]) {
+  const sorted = samples.filter(validMs).sort((a, b) => a - b)
+  const count = sorted.length, mid = Math.floor(count / 2)
+  const median = count === 0 ? null : count % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+  return { count, median, p90: sorted[Math.ceil(count * 0.9) - 1] ?? null, max: sorted.at(-1) ?? null }
+}
+
+/** Count wall time between changes in queue occupancy. Busy means a queued job ran, regardless of hardware load. */
+function gpuTimeline(entries: LogEntry[], live: Ticket[], start: number, now: number) {
+  const counts = { gpuRunning: 0, gpuWaiting: 0, cpuRunning: 0, aloneWaiting: 0 }
+  type Counter = keyof typeof counts
+  const events: { at: number; key: Counter; delta: number }[] = []
+  const interval = (key: Counter, from: number, to: number) => {
+    const a = Math.max(start, from), b = Math.min(now, to)
+    if (a < b) events.push({ at: a, key, delta: 1 }, { at: b, key, delta: -1 })
+  }
+  const add = (job: LogEntry | Ticket, end: number) => {
+    const { submitted, cls } = job
+    if (!Number.isFinite(submitted) || !Number.isFinite(end) || end <= start || submitted >= now || submitted >= end) return
+    const ranFrom = 'state' in job && job.state === 'waiting' ? now : job.turnAt ?? job.started ?? end
+    if (!Number.isFinite(ranFrom) || ranFrom < submitted || ranFrom > end) return
+    if (cls === 'gpu') interval('gpuWaiting', submitted, ranFrom)
+    if (job.alone === true) interval('aloneWaiting', submitted, ranFrom)
+    interval(cls === 'gpu' ? 'gpuRunning' : 'cpuRunning', ranFrom, end)
+  }
+  for (const e of entries) add(e, e.ended)
+  for (const t of live) add(t, now)
+
+  let gpuBusyMs = 0, gpuWaitingMs = 0, gpuIdleWhileWaitingMs = 0, gpuIdleWhileCpuBusyMs = 0, gpuIdleWhileAloneWaitingMs = 0
+  let previous = start, gap = 0, longestGpuIdleGapMs = 0
+  for (const { at, key, delta } of events.sort((a, b) => a.at - b.at)) {
+    const dt = at - previous
+    // Simultaneous starts and ends cannot interrupt a contiguous gap.
+    if (dt > 0) {
+      if (counts.gpuRunning) gpuBusyMs += dt
+      if (counts.gpuWaiting) gpuWaitingMs += dt
+      if (counts.gpuWaiting && !counts.gpuRunning) {
+        gpuIdleWhileWaitingMs += dt
+        if (counts.cpuRunning) gpuIdleWhileCpuBusyMs += dt
+        if (counts.aloneWaiting) gpuIdleWhileAloneWaitingMs += dt
+        gap += dt
+        longestGpuIdleGapMs = Math.max(longestGpuIdleGapMs, gap)
+      } else gap = 0
+    }
+    counts[key] += delta
+    previous = at
+  }
+  return { gpuBusyMs, gpuWaitingMs, gpuIdleWhileWaitingMs, gpuIdleWhileCpuBusyMs, gpuIdleWhileAloneWaitingMs, longestGpuIdleGapMs }
+}
+
+/** Completion time selects whole-job samples. Only the occupancy timeline clips jobs to the window. */
+export function summarizeQueueStats(entries: LogEntry[], live: Ticket[], { now = Date.now(), sinceMs = null }: { now?: number; sinceMs?: number | null } = {}) {
+  let windowStart = now
+  if (sinceMs != null) windowStart -= sinceMs
+  else for (const job of [...entries, ...live]) if (Number.isFinite(job.submitted)) windowStart = Math.min(windowStart, job.submitted)
+
+  const done = entries.filter(e => e.ended >= windowStart && e.ended <= now)
+  const byClass = (cls: JobClass) => {
+    const jobs = done.filter(e => e.cls === cls), current = live.filter(t => t.cls === cls)
+    const waiting = current.filter(t => t.state === 'waiting')
+    return {
+      completed: jobs.length, failed: jobs.filter(e => e.code !== 0).length,
+      aloneCount: jobs.filter(e => e.alone === true).length, exclusiveCount: jobs.filter(e => e.exclusive === true).length,
+      runningNow: current.length - waiting.length, waitingNow: waiting.length,
+      longestWaitingNowMs: waiting.reduce((max, t) => Math.max(max, now - t.submitted), 0),
+      waitMs: timings(jobs.map(e => e.waitMs)), runMs: timings(jobs.map(e => e.runMs)),
+    }
+  }
+
+  const measured = done.flatMap(({ id, cls, label, ramMb, peakRamMb }) =>
+    ramMb != null && ramMb > 0 && peakRamMb != null && peakRamMb > 0
+      ? [{ id, cls, label, ramMb, peakRamMb, overReservedMb: ramMb - peakRamMb }] : [])
+  const ram = {
+    measuredCount: measured.length,
+    totalReservedMb: measured.reduce((sum, e) => sum + e.ramMb, 0),
+    totalPeakMb: measured.reduce((sum, e) => sum + e.peakRamMb, 0),
+    topOverReserved: measured.filter(e => e.overReservedMb > 0).sort((a, b) => b.overReservedMb - a.overReservedMb).slice(0, 5),
+  }
+
+  const rows = [...done, ...live].map(job => {
+    const { id, cls, label, alone, exclusive } = job
+    const state = 'state' in job ? job.state : 'completed'
+    const waitMs = 'waitMs' in job ? job.waitMs : state === 'waiting' ? now - job.submitted : null
+    const ranFrom = job.turnAt ?? job.started
+    const runMs = 'runMs' in job ? job.runMs : state === 'running' && ranFrom != null ? now - ranFrom : null
+    return { id, cls, label, state, alone: !!alone, exclusive: !!exclusive, waitMs, runMs, peakRamMb: job.peakRamMb ?? null, ramMb: job.ramMb ?? null }
+  })
+  const top = (key: 'waitMs' | 'runMs') => rows.filter(e => validMs(e[key])).sort((a, b) => Number(b[key]) - Number(a[key])).slice(0, 5)
+  return {
+    windowStart, now, gpu: byClass('gpu'), cpu: byClass('cpu'), timeline: gpuTimeline(entries, live, windowStart, now), ram,
+    missingSchedulingFlags: done.filter(e => e.alone == null || e.exclusive == null).length,
+    longestWaits: top('waitMs').map(({ peakRamMb, ramMb, ...row }) => row),
+    longestRuns: top('runMs').map(({ waitMs, ...row }) => row),
+  }
+}
+
+function formatStats(report: ReturnType<typeof summarizeQueueStats>) {
+  const { windowStart, now, timeline: t, ram } = report
+  const out = [`Heavy queue  ${new Date(windowStart).toISOString()} – ${new Date(now).toISOString()}`]
+  const times = (s: ReturnType<typeof timings>) => [s.median, s.p90, s.max].map(ms => ms != null && ms < 1000 ? `${ms} ms` : secs(ms)).join(' / ')
+  for (const cls of ['gpu', 'cpu'] as const) {
+    const s = report[cls]
+    out.push(`${cls.toUpperCase()}  ${s.completed} completed (${s.failed} failed, ${s.aloneCount} alone, ${s.exclusiveCount} exclusive)  ${s.runningNow} running, ${s.waitingNow} waiting${s.waitingNow ? ` (longest ${secs(s.longestWaitingNowMs)})` : ''}`,
+      `     median / p90 / max   wait ${times(s.waitMs)}   run ${times(s.runMs)}`)
+  }
+  out.push(`GPU queue  busy ${secs(t.gpuBusyMs)}   waiting ${secs(t.gpuWaitingMs)}   idle while waiting ${secs(t.gpuIdleWhileWaitingMs)}`,
+    `     of that idle time  CPU busy ${secs(t.gpuIdleWhileCpuBusyMs)}   [alone] waiting ${secs(t.gpuIdleWhileAloneWaitingMs)}   longest gap ${secs(t.longestGpuIdleGapMs)}`)
+  if (report.missingSchedulingFlags) out.push(`     ${report.missingSchedulingFlags} older records lack scheduling flags. [alone] and [exclusive] figures may be low.`)
+  if (report.longestWaits.length) out.push('Longest waits')
+  for (const e of report.longestWaits) out.push(`  ${secs(e.waitMs).padStart(9)}  ${e.cls} ${e.label || e.id}${e.alone ? ' [alone]' : e.exclusive ? ' [exclusive]' : ''}  (${e.state})`)
+  if (ram.measuredCount) out.push(`RAM across ${ram.measuredCount} measured jobs  ${ram.totalReservedMb} MB reserved, ${ram.totalPeakMb} MB summed peaks`)
+  if (ram.topOverReserved.length) out.push('Most over-reserved RAM')
+  for (const e of ram.topOverReserved) out.push(`  ${e.overReservedMb} MB  ${e.cls} ${e.label || e.id}  (${e.ramMb} MB reserved, ${e.peakRamMb} MB peak)`)
+  return out.join('\n')
+}
+
+function stats(args: string[]) {
+  let sinceMs = parseDurationMs('1h'), json = false
+  try {
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]
+      if (arg === '--json') json = true
+      else if (arg === '--since') sinceMs = parseDurationMs(args[++i] ?? '')
+      else if (arg.startsWith('--since=')) sinceMs = parseDurationMs(arg.slice('--since='.length))
+      else throw new Error(`unexpected argument "${arg}"`)
+    }
+  } catch (err) {
+    console.error(`heavy stats: ${err instanceof Error ? err.message : err}`)
+    return 2
+  }
+  // A job may finish between reads. Prefer its final record to its live ticket.
+  const live = liveTickets({ readOnly: true }), entries = readLog()
+  const finished = new Set(entries.map(e => e.id))
+  const report = summarizeQueueStats(entries, live.filter(t => !finished.has(t.id)), { sinceMs })
+  console.log(json ? JSON.stringify(report, null, 2) : formatStats(report))
+  return 0
+}
+
 function status({ last = 10, json = false }: { last?: number; json?: boolean } = {}) {
   const live = liveTickets(), cfg = readConfig(), seen = lookAround('gpu', live, cfg), { vram, ram, now, heldRam } = seen
   const legacy = legacyLock(), turns = gpuTurns(), done = readLog().slice(-last)
@@ -938,6 +1102,7 @@ const USAGE = `usage:
   node engine/heavy.ts wait <id> [--max <seconds>]   (exit ${STILL_GOING}: still queued or running)
   node engine/heavy.ts <kind> [--prio ...] [--label ...] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--] <args...>   (submit and wait)
   node engine/heavy.ts status [--last <n>] [--json]
+  node engine/heavy.ts stats [--since <dur>] [--json]   (default 1h, positive duration in s/m/h/d or all)
   node engine/heavy.ts cancel <id>
   node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 kinds: ${Object.entries(KINDS).map(([k, v]) => `${k} (${v.cls}${v.vramMb ? `, ${v.vramMb} MB` : ''}, ram ${v.ramMb} MB)`).join(', ')}`
@@ -947,6 +1112,7 @@ async function main() {
   if (cmd === '_run') return runner(argv[0])
   if (cmd === '_exec') return exec(argv[0])
   if (!cmd || cmd === '--help' || cmd === 'help') { console.log(USAGE); return 0 }
+  if (cmd === 'stats') return stats(argv)
   if (cmd === 'status') { const { opts } = parseHeavyArgs(argv); status({ last: Number(opts.last ?? 10), json: !!opts.json }); return 0 }
   if (cmd === 'wait') { const { opts, rest } = parseHeavyArgs(argv.slice(1)); return waitFor(argv[0] ?? rest[0], opts.max ? Number(opts.max) * 1000 : Infinity) }
   if (cmd === 'cancel') return cancel(argv[0])
