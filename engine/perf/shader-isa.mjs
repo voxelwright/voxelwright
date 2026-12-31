@@ -32,14 +32,17 @@
 //   node engine/perf/shader-isa.mjs --list-devices [--json]
 // Every mode that compiles takes --compiler naga|tint|auto. --compare-compilers compiles with both and asks no GPU.
 // Pass names: ENGINE_PASSES below. `all` is the four of CORE_ENGINE_PASSES, so that saved `all` reports stay comparable.
+// `--pass marchShadeTiled` (ON_DEMAND_ENGINE_PASSES) is the six tiled buckets of the live city's shading, by day and by night.
+// --dump-wgsl <dir> saves the WGSL of a target instead of compiling it. --ablate-fns [a,b] stubs one function at a time and
+// ranks them by what the driver saves. --jobs <N> compiles that many shaders at once.
 // Every mode that compiles takes --analyze-ir: spills, instruction mix and hot blocks from the driver's IR (sass-analyze.ts).
 // Every mode also takes --out <file>: the --json payload goes to the file, the summary (or --json) still to stdout.
 
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
-import { delimiter, dirname, extname, join, resolve } from 'node:path'
+import { cpus, homedir, tmpdir } from 'node:os'
+import { basename, delimiter, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { analyzeExecutableIr, formatIrAnalysis, stripWgslComments } from './sass-analyze.ts'
 import { ensureBinary } from './vk-shader-isa/build.mjs'
@@ -52,6 +55,12 @@ export const CORE_ENGINE_PASSES = Object.freeze(['marchVis', 'marchShade', 'taa'
 export const ENGINE_PASSES = Object.freeze([
   ...CORE_ENGINE_PASSES, 'marchRefl', 'far', 'gi', 'gtao', 'froxelFog', 'glow', 'pagedCascadeMips',
 ])
+/**
+ * Passes that `--pass` takes too, but that the tools which go through every pass (Studio, lint, audit) do not: their
+ * shaders are those of a pass in ENGINE_PASSES with other constants.
+ */
+export const ON_DEMAND_ENGINE_PASSES = Object.freeze(['marchShadeTiled'])
+const PASS_NAMES = Object.freeze([...ENGINE_PASSES, ...ON_DEMAND_ENGINE_PASSES])
 export const MARCH_VIS_LIVE_ENTRIES = ['cs_vis_coarse', 'cs_vis_edges', 'cs_vis_flat', 'cs_vis_near', 'cs_vis_walls']
 export const MARCH_VIS_ENTRIES = [...MARCH_VIS_LIVE_ENTRIES, 'cs_vis']
 export const MARCH_VIS_LIVE_SPECS = Object.freeze([
@@ -68,6 +77,7 @@ export const MARCH_VIS_SPECS = Object.freeze([
 ])
 export const MARCH_SHADE_VARIANTS = ['day', 'night', 'live-sun']
 export const MARCH_SHADE_ENTRIES = ['fs', 'vs', 'vsTile']
+const MARCH_SHADE_TILED_ENTRIES = ['fs', 'vsTile']
 
 const NVIDIA_VENDOR_ID = 0x10de
 
@@ -80,6 +90,68 @@ function findInPath(exe) {
     if (existsSync(p)) return p
   }
   return null
+}
+
+// ── Running tools, one at a time or several at once ──────────────────────────
+
+/** `spawnSync` without blocking: the same `{ status, signal, stdout, stderr, error }`. */
+function spawnAsync(bin, args, opts) {
+  return new Promise((done) => {
+    execFile(bin, args, opts, (err, stdout, stderr) => {
+      // An exit code is a number. A string is the name of a failure to start, or of output that was too long.
+      const failed = err && (typeof err.code === 'string' || (err.killed && opts.timeout))
+      const error = failed ? (typeof err.code === 'string' ? err : new Error(`timed out after ${opts.timeout} ms`)) : undefined
+      done({ status: err ? (typeof err.code === 'number' ? err.code : null) : 0, signal: err?.signal ?? null, stdout, stderr, error })
+    })
+  })
+}
+
+/**
+ * The compile and inspect steps are generators that yield `[bin, args, options]` for each tool they need and are handed
+ * what it returned, so that one body serves the blocking calls and the ones that run side by side.
+ */
+function runStepsSync(steps) {
+  let step = steps.next()
+  while (!step.done) step = steps.next(spawnSync(...step.value))
+  return step.value
+}
+
+async function runSteps(steps) {
+  let step = steps.next()
+  while (!step.done) step = steps.next(await spawnAsync(...step.value))
+  return step.value
+}
+
+export const MAX_JOBS = 16
+
+/** Checks a `--jobs` value: a whole number from 1 to MAX_JOBS. */
+export function parseJobs(value) {
+  const jobs = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
+  if (!Number.isInteger(jobs) || jobs < 1 || jobs > MAX_JOBS) {
+    throw usageError(`Invalid --jobs '${value ?? ''}' (expected a whole number from 1 to ${MAX_JOBS})`)
+  }
+  return jobs
+}
+
+/** How many of `count` variants to compile at once when nobody said. */
+const sweepJobs = (jobs, count) => (jobs !== undefined ? parseJobs(jobs) : count > 1 ? Math.min(6, cpus().length) : 1)
+
+/**
+ * `fn(item, index)` for every item, at most `jobs` at once, results in the order of the items. After a failure nothing
+ * new starts; what is running is waited for, so that it cleans up, and the first failure by position is thrown.
+ */
+export async function mapPool(items, jobs, fn) {
+  const results = new Array(items.length)
+  const failures = new Map()
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(jobs, items.length) }, async () => {
+    while (next < items.length && !failures.size) {
+      const i = next++
+      try { results[i] = await fn(items[i], i) } catch (err) { failures.set(i, err) }
+    }
+  }))
+  if (failures.size) throw failures.get(Math.min(...failures.keys()))
+  return results
 }
 
 /** Finds the `naga` CLI executable in NAGA_BIN, PATH, or `~/.cargo/bin/naga`. */
@@ -862,8 +934,8 @@ function soleEntryPoint(wgsl, { entryPoint, stage, sourceLabel = '<inline-wgsl>'
     : `${sourceLabel} has no ${stage ? `${stage} ` : ''}entry point for Tint to compile`)
 }
 
-/** Runs a compiler on WGSL in `opts.dir`, or in a folder of its own that is gone afterwards. */
-function runCompiler(compiler, bin, wgsl, argsFor, { sourceLabel = '<inline-wgsl>', dir: givenDir, timeoutMs = 60_000 }) {
+/** The steps to run a compiler on WGSL in `opts.dir`, or in a folder of its own that is gone afterwards. */
+function* compilerSteps(compiler, bin, wgsl, argsFor, { sourceLabel = '<inline-wgsl>', dir: givenDir, timeoutMs = 60_000 }) {
   const dir = givenDir ?? mkdtempSync(join(tmpdir(), 'vw-shader-isa-'))
   try {
     const wgslPath = join(dir, 'shader.wgsl')
@@ -871,7 +943,7 @@ function runCompiler(compiler, bin, wgsl, argsFor, { sourceLabel = '<inline-wgsl
     rmSync(spvPath, { force: true })
     writeFileSync(wgslPath, wgsl)
     const t0 = performance.now()
-    const res = spawnSync(bin, argsFor(wgslPath, spvPath), { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 })
+    const res = yield [bin, argsFor(wgslPath, spvPath), { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 }]
     const compileMs = Number((performance.now() - t0).toFixed(2))
     if (res.error) {
       throw new Error(`Failed to run ${compiler} (${bin}): ${res.error.message}`)
@@ -894,9 +966,13 @@ function runCompiler(compiler, bin, wgsl, argsFor, { sourceLabel = '<inline-wgsl
  * as `shader.spv`. `opts.compact` drops what the entry point does not reach, as Tint always does.
  */
 export function compileWgslWithNaga(wgsl, opts = {}) {
+  return runStepsSync(nagaSteps(wgsl, opts))
+}
+
+function* nagaSteps(wgsl, opts) {
   const source = opts.materializeOverrides === false ? wgsl : materializeOverrides(wgsl, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
   checkEntryPoint(source, opts)
-  return runCompiler('naga', opts.nagaBin ?? findNaga(), source, (wgslPath, spvPath) => [
+  return yield* compilerSteps('naga', opts.nagaBin ?? findNaga(), source, (wgslPath, spvPath) => [
     '--spirv-version', opts.spirvVersion ?? '1.5',
     ...(opts.compact ? ['--compact'] : []),
     ...(opts.entryPoint ? ['--entry-point', opts.entryPoint] : []),
@@ -911,6 +987,10 @@ export function compileWgslWithNaga(wgsl, opts = {}) {
  * its output with the SPIR-V validator it was built with.
  */
 export function compileWgslWithTint(wgsl, opts = {}) {
+  return runStepsSync(tintSteps(wgsl, opts))
+}
+
+function* tintSteps(wgsl, opts) {
   const tintBin = opts.tintBin ?? findTint()
   if (!tintBin) throw missingTint()
   // Also in native mode: it refuses undeclared names, values out of range, and required overrides without a value.
@@ -921,7 +1001,7 @@ export function compileWgslWithTint(wgsl, opts = {}) {
     ? Object.entries(mergeOverrides(decls, opts.overrides)).filter(([name]) => decls.some((d) => d.name === name)).map(([name, value]) => `${name}=${Number(value)}`)
     : []
   const entryPoint = soleEntryPoint(wgsl, opts)
-  return runCompiler('tint', tintBin, opts.nativeOverrides ? wgsl : constant, (wgslPath, spvPath) => [
+  return yield* compilerSteps('tint', tintBin, opts.nativeOverrides ? wgsl : constant, (wgslPath, spvPath) => [
     '--format', 'spirv', '--entry-point', entryPoint,
     ...(native.length ? ['--overrides', native.join(',')] : []),
     ...(opts.validate ? ['--validate'] : []),
@@ -983,16 +1063,20 @@ function withIrAnalysis(report, opts, wgsl) {
 
 /** The WGSL inspector of these options. An injected one gets its reports analysed as the native one does. */
 function wgslInspector(opts) {
-  if (!opts.inspectWgsl) return inspectWgsl
+  if (!opts.inspectWgsl) return inspectWgslAsync
   return async (wgsl, o) => withIrAnalysis(await opts.inspectWgsl(wgsl, o.analyzeIr ? { ...o, dumpIr: true } : o), o, wgsl)
 }
 
 /** Runs `vk-shader-isa` on a SPIR-V file path. */
 export function inspectSpirv(spvPath, opts = {}) {
+  return runStepsSync(spirvSteps(spvPath, opts))
+}
+
+function* spirvSteps(spvPath, opts) {
   if (opts.validateSpirv) {
     const spirvVal = findSpirvVal()
     if (spirvVal) {
-      const val = spawnSync(spirvVal, [spvPath], { encoding: 'utf8', timeout: 30_000 })
+      const val = yield [spirvVal, [spvPath], { encoding: 'utf8', timeout: 30_000 }]
       if (val.status !== 0) {
         throw new Error(
           `spirv-val rejected ${spvPath} (exit ${val.status}):\n${(val.stderr || val.stdout || '').trim()}`,
@@ -1010,7 +1094,7 @@ export function inspectSpirv(spvPath, opts = {}) {
   if (opts.dumpIr || opts.analyzeIr) args.push('--dump-ir')
 
   const t0 = performance.now()
-  const res = spawnSync(bin, args, { encoding: 'utf8', timeout: opts.timeoutMs ?? 120_000, maxBuffer: 32 * 1024 * 1024 })
+  const res = yield [bin, args, { encoding: 'utf8', timeout: opts.timeoutMs ?? 120_000, maxBuffer: 32 * 1024 * 1024 }]
   const vulkanMs = Number((performance.now() - t0).toFixed(1))
   if (res.error) {
     throw new Error(`Failed to execute vk-shader-isa at ${bin}: ${res.error.message}`)
@@ -1037,6 +1121,15 @@ export function inspectSpirv(spvPath, opts = {}) {
  * default), `tint` or `auto`; the report names the one that ran.
  */
 export function inspectWgsl(sourceOrPath, opts = {}) {
+  return runStepsSync(wgslSteps(sourceOrPath, opts))
+}
+
+/** `inspectWgsl` without blocking, so that several can run at once. Each call works in a temporary folder of its own. */
+export async function inspectWgslAsync(sourceOrPath, opts = {}) {
+  return runSteps(wgslSteps(sourceOrPath, opts))
+}
+
+function* wgslSteps(sourceOrPath, opts) {
   const isPath = opts.isFile ?? (
     typeof sourceOrPath === 'string' &&
     !sourceOrPath.includes('\n') &&
@@ -1055,19 +1148,19 @@ export function inspectWgsl(sourceOrPath, opts = {}) {
   // Before the native tool is built or a GPU is asked: a missing compiler is the caller's to fix.
   const found = resolveCompiler(opts.compiler, opts)
   const { compiler, compilerBin } = found
-  const compile = compiler === 'tint' ? compileWgslWithTint : compileWgslWithNaga
+  const compile = compiler === 'tint' ? tintSteps : nagaSteps
   const entryPoint = compiler === 'tint' ? soleEntryPoint(wgsl, { ...opts, sourceLabel }) : opts.entryPoint
   const bin = opts.binaryPath ?? ensureBinary()
 
   const dir = mkdtempSync(join(tmpdir(), 'vw-shader-isa-'))
   try {
-    const built = compile(wgsl, {
+    const built = yield* compile(wgsl, {
       dir, sourceLabel, entryPoint, stage: opts.stage, spirvVersion: opts.spirvVersion, materializeOverrides: false,
       nagaBin: compilerBin, tintBin: compilerBin,
     })
     const compileMs = Number(built.compileMs.toFixed(1))
 
-    const report = inspectSpirv(join(dir, 'shader.spv'), {
+    const report = yield* spirvSteps(join(dir, 'shader.spv'), {
       ...opts,
       entryPoint,
       validateSpirv: false,
@@ -1294,6 +1387,7 @@ async function createRecordingDevice({ behindLoader = false } = {}) {
       shader: stageDesc.module.__label,
       state: pipelineState(d),
       autoLayout: d.layout === 'auto',
+      ...(d.vertex?.constants ? { vertexConstants: d.vertex.constants } : {}),
     })
     return stub()
   }
@@ -1354,15 +1448,15 @@ async function marchRecorder() {
     const warmPhase = WARM_PHASES.find((phase) => after[phase] > before[phase])
     return { ...pipelines.pop(), label, warmPhase }
   }
-  return { device, record }
+  return { device, record, pipelines }
 }
 
-async function buildStubMarchState({ useF16 = true } = {}) {
+async function buildStubMarchState({ useF16 = true, tier = 'med' } = {}) {
   const [{ MarchState }, { QUALITY_SPECS }] = await Promise.all([
     import('../page/march/state.ts'),
     import('../page/perf-mode.ts'),
   ])
-  const q = QUALITY_SPECS.med
+  const q = QUALITY_SPECS[tier]
   const st = new MarchState()
   st.format = 'rgba16float'
   st.hasCompute = true
@@ -1471,10 +1565,84 @@ async function extractRecordedPass(passName, opts) {
   return list.map((p) => ({ ...p, overrides: { ...p.overrides, ...(opts.overrides ?? {}) } }))
 }
 
-/** The name in ENGINE_PASSES for `froxel-fog` or `froxelFog`. A name that is not there comes back as it was. */
+/** The name in ENGINE_PASSES or ON_DEMAND_ENGINE_PASSES for `froxel-fog` or `froxelFog`. A name that is not there comes back as it was. */
 export function enginePassName(name) {
   const camel = String(name).replace(/-([a-z])/g, (_, c) => c.toUpperCase())
-  return ENGINE_PASSES.includes(camel) ? camel : name
+  return PASS_NAMES.includes(camel) ? camel : name
+}
+
+/** The shading module of the city, which the whole-screen pipelines and the tiled ones share. */
+async function marchShadeWgsl(useF16) {
+  const [
+    { shadeCode },
+    { GLOBALS, SCREEN, lightWgsl, GLASS, AIR, NOISE, FOG, sunlitText },
+    { PAINT, AUTOTILE, NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT },
+    { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH },
+    { SUN_AROUND, SUN_SIDE, SUN_TILE },
+    { WATER_CAUSTICS_WGSL, waterCausticsBinding },
+  ] = await Promise.all([
+    import('../page/march-shade.ts'),
+    import('../page/march/wgsl-lib.ts'),
+    import('../page/march/materials.ts'),
+    import('../page/march/config.ts'),
+    import('../page/sun.ts'),
+    import('../page/water.ts'),
+  ])
+  const shadeDeps = {
+    GLOBALS, SCREEN, LIGHT: lightWgsl(useF16), GLASS, PAINT: PAINT + AUTOTILE, AIR, NOISE,
+    NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT, FOG, sunlitText,
+    PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH,
+    SUN_AROUND, SUN_SIDE, SUN_TILE,
+    WATER_CAUSTICS_WGSL,
+    WATER_CAUSTICS_BINDING: waterCausticsBinding(3, 8),
+  }
+  return shadeCode(DEFAULT_CITY_WORLD, shadeDeps, useF16, false, true)
+}
+
+/**
+ * The tiled shading pipelines of the live city: six buckets by day and by night. The page's own `warmClassPipelines`
+ * makes them, for the settings of the `high` tier once its lights, GI and reflections are up, so the variants, the
+ * constants and the buckets are whatever the page decides.
+ */
+async function extractTiledShade(opts) {
+  const entry = opts.entryPoint || 'fs'
+  if (!MARCH_SHADE_TILED_ENTRIES.includes(entry)) {
+    throw usageError(`Unknown marchShadeTiled entry '${entry}'. Valid entries: ${MARCH_SHADE_TILED_ENTRIES.join(', ')}.`)
+  }
+  const [{ shadeVariant, warmClassPipelines }, { SHADE_TILE_BUCKETS, SHADE_TILE_BUCKET_NAMES }] = await Promise.all([
+    import('../page/march/pipelines.ts'), import('../page/march-shade/tile-lists.ts'),
+  ])
+  const useF16 = opts.f16 ?? true
+  const { device, pipelines } = await marchRecorder()
+  const { st, q } = await buildStubMarchState({ useF16, tier: 'high' })
+  Object.assign(st, {
+    device, tileListsOn: true, splitReflOn: !!q.splitRefl, clusterExpected: true, restirExpected: !!q.restir,
+    shadeClassCompileByVariant: new Map(),
+    shadeModNow: device.createShaderModule({ label: 'march-shade', code: await marchShadeWgsl(useF16) }),
+  })
+  // The day variant on screen. The page adds its night neighbour itself.
+  warmClassPipelines(st, shadeVariant(st, { mirrors: !!q.mirrors, useGtao: !!q.gtao, useGi: !!q.gi, useSplitRefl: !!q.splitRefl }))
+  const sets = st.shadeClassPipelines
+  for (let turn = 0; turn < 1000 && [...sets.keys()].some((key) => sets.status(key) === 'warming'); turn++) {
+    await new Promise((done) => { setImmediate(done) })
+  }
+  const ready = [...sets.keys()].filter((key) => sets.has(key))
+  if (ready.length !== 2 || pipelines.length !== 2 * SHADE_TILE_BUCKETS) {
+    throw new Error(`expected a day and a night set of ${SHADE_TILE_BUCKETS} tiled shading pipelines, the page made ${pipelines.length} in ${ready.length} sets`)
+  }
+  const all = pipelines.map(({ vertexConstants, ...p }) => {
+    const time = p.overrides.NIGHT ? 'night' : 'day'
+    const bucket = SHADE_TILE_BUCKET_NAMES[vertexConstants.TILE_BUCKET]
+    const stage = entry === 'fs' ? {} : { stage: 'vertex', entryPoint: entry, overrides: vertexConstants }
+    // `upgrade` is the only phase that warmClassPipelines registers with.
+    return { ...p, ...stage, time, bucket, label: `marchShadeTiled:${time}:${bucket}${entry === 'fs' ? '' : `:${entry}`}`, warmPhase: 'upgrade' }
+  })
+  const asked = opts.pipeline ?? 'all'
+  const list = all.filter((p) => asked === 'all' || [p.time, p.bucket, `${p.time}:${p.bucket}`, p.label].includes(asked))
+  if (!list.length) {
+    throw usageError(`Unknown marchShadeTiled --pipeline '${asked}'. Valid: day, night, ${SHADE_TILE_BUCKET_NAMES.join(', ')}, <day|night>:<bucket>, all.`)
+  }
+  return list.map(({ time: _time, bucket: _bucket, ...p }) => ({ ...p, overrides: { ...p.overrides, ...opts.overrides } }))
 }
 
 /**
@@ -1484,6 +1652,7 @@ export function enginePassName(name) {
 export async function extractEnginePassShaders(name, opts = {}) {
   const passName = enginePassName(name)
   if (Object.hasOwn(RECORDED_PASSES, passName)) return extractRecordedPass(passName, opts)
+  if (passName === 'marchShadeTiled') return extractTiledShade(opts)
   if (passName === 'marchVis') {
     if (opts.pipeline) {
       throw usageError(
@@ -1548,33 +1717,9 @@ export async function extractEnginePassShaders(name, opts = {}) {
       )
     }
 
-    const [
-      { shadeCode },
-      { shading, warmShade },
-      { GLOBALS, SCREEN, lightWgsl, GLASS, AIR, NOISE, FOG, sunlitText },
-      { PAINT, AUTOTILE, NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT },
-      { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH },
-      { SUN_AROUND, SUN_SIDE, SUN_TILE },
-      { WATER_CAUSTICS_WGSL, waterCausticsBinding },
-    ] = await Promise.all([
-      import('../page/march-shade.ts'),
-      import('../page/march/pipelines.ts'),
-      import('../page/march/wgsl-lib.ts'),
-      import('../page/march/materials.ts'),
-      import('../page/march/config.ts'),
-      import('../page/sun.ts'),
-      import('../page/water.ts'),
-    ])
+    const { shading, warmShade } = await import('../page/march/pipelines.ts')
     const useF16 = opts.f16 ?? true
-    const shadeDeps = {
-      GLOBALS, SCREEN, LIGHT: lightWgsl(useF16), GLASS, PAINT: PAINT + AUTOTILE, AIR, NOISE,
-      NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT, FOG, sunlitText,
-      PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH,
-      SUN_AROUND, SUN_SIDE, SUN_TILE,
-      WATER_CAUSTICS_WGSL,
-      WATER_CAUSTICS_BINDING: waterCausticsBinding(3, 8),
-    }
-    const wgsl = shadeCode(DEFAULT_CITY_WORLD, shadeDeps, useF16, false, true)
+    const wgsl = await marchShadeWgsl(useF16)
     const stage = entry === 'fs' ? 'fragment' : 'vertex'
 
     // A daytime desktop opening boots the mirror pipeline. It stands in for the night
@@ -1649,18 +1794,18 @@ export async function extractEnginePassShaders(name, opts = {}) {
     return list.map((p) => ({ ...p, overrides: { ...p.overrides, ...(opts.overrides ?? {}) } }))
   }
 
-  throw usageError(`Unknown engine pass '${passName}'. Expected one of: ${ENGINE_PASSES.join(', ')}, all.`)
+  throw usageError(`Unknown engine pass '${passName}'. Expected one of: ${PASS_NAMES.join(', ')}, all.`)
 }
 
 /**
- * Inspects one engine pass (a name of ENGINE_PASSES), or `'all'` for those of CORE_ENGINE_PASSES, on Vulkan.
+ * Inspects one engine pass (a name of ENGINE_PASSES or ON_DEMAND_ENGINE_PASSES), or `'all'` for those of CORE_ENGINE_PASSES, on Vulkan.
  */
 export async function inspectEnginePass(name, opts = {}) {
   const passName = enginePassName(name)
   if (passName === 'all') {
     if (opts.pipeline || opts.entryPoint) {
       throw usageError(
-        `--pipeline and --entry cannot be combined with --pass all; target a single pass (${ENGINE_PASSES.join(', ')}).`,
+        `--pipeline and --entry cannot be combined with --pass all; target a single pass (${PASS_NAMES.join(', ')}).`,
       )
     }
     const preparedPasses = await prepareCorePasses(opts)
@@ -1740,8 +1885,7 @@ async function inspectExtractedPassSpecs(passName, specs, opts) {
     checkEntryPoint(replaced, { ...spec, sourceLabel: `${passName}/${spec.label}` })
   }
   const runInspect = wgslInspector(opts)
-  const results = []
-  for (const spec of specs) {
+  const results = await mapPool(specs, parseJobs(opts.jobs ?? 1), async (spec) => {
     const r = await runInspect(spec.wgsl, {
       ...opts,
       isFile: false,
@@ -1750,8 +1894,8 @@ async function inspectExtractedPassSpecs(passName, specs, opts) {
       overrides: spec.overrides,
       sourceLabel: `${passName}/${spec.label}`,
     })
-    results.push({ label: spec.label, ...(spec.role ? { role: spec.role } : {}), overrides: spec.overrides, ...r })
-  }
+    return { label: spec.label, ...(spec.role ? { role: spec.role } : {}), overrides: spec.overrides, ...r }
+  })
 
   const first = results[0]
   if (results.length === 1) {
@@ -2074,7 +2218,7 @@ export async function inspectMatrix(target, variantsInput, opts = {}) {
   } else if (target?.pass) {
     if (target.pass === 'all') {
       throw usageError(
-        `--matrix cannot be combined with --pass all; target a single pass (${ENGINE_PASSES.join(', ')}).`,
+        `--matrix cannot be combined with --pass all; target a single pass (${PASS_NAMES.join(', ')}).`,
       )
     }
     baseSpecs = await extractEnginePassShaders(target.pass, {
@@ -2173,17 +2317,18 @@ export async function inspectMatrix(target, variantsInput, opts = {}) {
   let driver = 'unknown'
   let compiler = {}
 
-  for (const item of plan) {
-    const r = await runInspect(item.preparedWgsl, {
-      ...opts,
-      isFile: false,
-      materializeOverrides: false,
-      replace: undefined,
-      stage: item.base.stage,
-      entryPoint: item.base.entryPoint,
-      overrides: item.effectiveOverrides,
-      sourceLabel: item.sourceLabel,
-    })
+  const reports = await mapPool(plan, sweepJobs(opts.jobs, variants.length), (item) => runInspect(item.preparedWgsl, {
+    ...opts,
+    isFile: false,
+    materializeOverrides: false,
+    replace: undefined,
+    stage: item.base.stage,
+    entryPoint: item.base.entryPoint,
+    overrides: item.effectiveOverrides,
+    sourceLabel: item.sourceLabel,
+  }))
+  for (const [i, item] of plan.entries()) {
+    const r = reports[i]
     compiler = compilerOf(r)
     if (r.device && r.device !== 'unknown') {
       device = r.device
@@ -2278,8 +2423,8 @@ function readShaderFile(path, kind) {
   return { abs, text: readFileSync(abs, 'utf8') }
 }
 
-/** The shaders that a `--compare-compilers` command names, ready to compile. */
-async function comparedSpecs(opts) {
+/** The shaders that a `--compare-compilers`, `--dump-wgsl` or `--ablate-fns` command names, ready to compile. */
+async function targetSpecs(opts) {
   if (opts.specs) return opts.specs
   if (opts.wgsl) {
     const { abs, text } = readShaderFile(opts.wgsl, 'WGSL')
@@ -2295,7 +2440,7 @@ async function comparedSpecs(opts) {
   }
   if (opts.pass !== 'all') return extractEnginePassShaders(opts.pass, opts)
   if (opts.pipeline || opts.entryPoint) {
-    throw usageError(`--pipeline and --entry cannot be combined with --pass all; target a single pass (${ENGINE_PASSES.join(', ')}).`)
+    throw usageError(`--pipeline and --entry cannot be combined with --pass all; target a single pass (${PASS_NAMES.join(', ')}).`)
   }
   return Object.values(await prepareCorePasses(opts)).flat()
 }
@@ -2322,7 +2467,7 @@ export async function compareCompilers(opts = {}) {
     const how = [!naga && 'Install naga-cli (cargo install naga-cli) or set NAGA_BIN=/path/to/naga.', !tint && missingTint().message]
     throw usageError(`--compare-compilers needs naga and tint; missing: ${missing.join(', ')}. ${how.filter(Boolean).join(' ')}`)
   }
-  const prepared = (await comparedSpecs(opts)).map((spec) => {
+  const prepared = (await targetSpecs(opts)).map((spec) => {
     const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
     const wgsl = materializeOverrides(replaced, spec.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
     const entryPoint = soleEntryPoint(wgsl, { entryPoint: spec.entryPoint, stage: spec.stage, sourceLabel: spec.label })
@@ -2348,6 +2493,270 @@ export async function compareCompilers(opts = {}) {
   }
 }
 
+// ── Saving the WGSL of a target ──────────────────────────────────────────────
+
+/** The WGSL the inspector would compile for a spec: with the replacements made and the overrides written in as constants. */
+function preparedWgsl(spec, opts) {
+  const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
+  const wgsl = materializeOverrides(replaced, spec.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+  checkEntryPoint(wgsl, { entryPoint: spec.entryPoint, stage: spec.stage, sourceLabel: spec.label })
+  return wgsl
+}
+
+/** A file name for a pipeline label. The label of a shader file is its path, of which the name is enough. */
+function labelSlug(label) {
+  const name = label.startsWith('/') ? basename(label, extname(label)) : label
+  return name.replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 120) || 'shader'
+}
+
+/**
+ * Saves the WGSL of every shader that `opts` names (as `compareCompilers` takes them) as `<dir>/<slug>.wgsl`, and
+ * `<dir>/manifest.json`, which is also what it returns. Nothing is compiled. The source is what the inspector would hand
+ * to the compiler, so `--wgsl <file>` on it gives the numbers of the pipeline. Everything is checked before the first
+ * write, and none of `opts.inputs` is written over.
+ */
+export async function dumpWgsl(dir, opts = {}) {
+  if (typeof dir !== 'string' || !dir.trim()) throw usageError('Missing folder path for --dump-wgsl')
+  const abs = resolve(dir)
+  if (existsSync(abs) && !statSync(abs).isDirectory()) throw usageError(`--dump-wgsl path is not a directory: ${abs}`)
+  const taken = new Set()
+  const shaders = (await targetSpecs(opts)).map((spec) => {
+    const wgsl = preparedWgsl(spec, opts)
+    const sole = [...entryStages(wgsl)].filter(([, stage]) => !spec.stage || stage === spec.stage)
+    const entryPoint = spec.entryPoint ?? (sole.length === 1 ? sole[0][0] : null)
+    const slug = labelSlug(spec.label)
+    let file = `${slug}.wgsl`
+    // Lower case: two names that differ in case alone are one file on some systems.
+    for (let n = 2; taken.has(file.toLowerCase()); n++) file = `${slug}-${n}.wgsl`
+    taken.add(file.toLowerCase())
+    return {
+      wgsl,
+      row: {
+        label: spec.label, stage: entryStages(wgsl).get(entryPoint) ?? spec.stage ?? null, entryPoint, overrides: spec.overrides ?? {},
+        file, lines: wgsl.replace(/\n$/, '').split('\n').length, bytes: Buffer.byteLength(wgsl),
+      },
+    }
+  })
+  const manifest = { mode: 'dump-wgsl', dir: abs, pipelines: shaders.map((s) => s.row) }
+  const files = [...shaders.map(({ row, wgsl }) => [join(abs, row.file), wgsl]), [join(abs, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`]]
+  for (const [path] of files) {
+    if (existsSync(path) && statSync(path).isDirectory()) throw usageError(`--dump-wgsl cannot write ${path}: it is a directory`)
+    const input = (opts.inputs ?? []).find((f) => f && isSameFile(path, f))
+    if (input) throw usageError(`--dump-wgsl would overwrite an input file: ${input}`)
+    if (opts.out && isSameFile(path, opts.out)) throw usageError(`--out and --dump-wgsl would both write ${path}`)
+  }
+  try {
+    mkdirSync(abs, { recursive: true })
+  } catch (err) {
+    throw usageError(`Cannot create the --dump-wgsl folder ${abs}: ${err.message}`)
+  }
+  for (const [path, text] of files) writeFileSync(path, text)
+  return manifest
+}
+
+function formatDump({ dir, pipelines }) {
+  const width = Math.max(...pipelines.map((p) => p.file.length))
+  return [
+    `WGSL of ${pipelines.length} ${pipelines.length === 1 ? 'pipeline' : 'pipelines'} in ${dir} (manifest.json lists them; nothing was compiled)`,
+    ...pipelines.map((p) => `  ${p.file.padEnd(width)}  ${`${p.stage ?? '?'}:${p.entryPoint ?? '?'}`}  ${p.lines} lines  ${fmtKiB(p.bytes)}`),
+  ].join('\n')
+}
+
+// ── What each function costs ─────────────────────────────────────────────────
+
+const WGSL_NAME = '[\\p{XID_Start}_]\\p{XID_Continue}*'
+
+/** Index of the bracket that closes the one at `open`, or -1. */
+function closingBracket(code, open) {
+  const left = code[open], right = left === '(' ? ')' : '}'
+  let depth = 0
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === left) depth++
+    else if (code[i] === right && --depth === 0) return i
+  }
+  return -1
+}
+
+/**
+ * The functions of a WGSL module. `returns` is the return type without its attributes, null for none; `bodyStart` and
+ * `bodyEnd` are where the body is, braces included; `lines` counts its lines that hold more than braces; `calls` names
+ * the functions of the module that it calls.
+ * @param {string} wgsl
+ * @returns {{ name: string, returns: string | null, bodyStart: number, bodyEnd: number, lines: number, calls: string[] }[]}
+ */
+export function parseWgslFunctions(wgsl) {
+  const code = blankWgslComments(wgsl)
+  const found = []
+  for (const m of code.matchAll(new RegExp(`(?<![\\p{XID_Continue}])fn\\s+(${WGSL_NAME})\\s*\\(`, 'gu'))) {
+    const params = closingBracket(code, m.index + m[0].length - 1)
+    const bodyStart = params < 0 ? -1 : code.indexOf('{', params)
+    const close = bodyStart < 0 ? -1 : closingBracket(code, bodyStart)
+    if (close < 0) throw usageError(`WGSL function '${m[1]}' has no end: its brackets do not match`)
+    const returns = code.slice(params + 1, bodyStart).replace(/^\s*->/, '').replace(/@\s*\w+\s*(?:\([^)]*\))?/g, '').trim().replace(/\s+/g, ' ')
+    const body = code.slice(bodyStart + 1, close)
+    found.push({ name: m[1], returns: returns || null, bodyStart, bodyEnd: close + 1, lines: body.split('\n').filter((l) => /[^\s{};]/.test(l)).length, body })
+  }
+  const names = new Set(found.map((f) => f.name))
+  const call = new RegExp(`(?<![\\p{XID_Continue}.])(${WGSL_NAME})\\s*\\(`, 'gu')
+  return found.map(({ body, ...f }) => ({ ...f, calls: [...new Set([...body.matchAll(call)].map((c) => c[1]).filter((name) => names.has(name)))] }))
+}
+
+/** The names that `entryPoint` reaches through calls, itself included. */
+export function reachableFunctions(functions, entryPoint) {
+  const byName = new Map(functions.map((f) => [f.name, f]))
+  const reached = new Set()
+  const queue = [entryPoint]
+  while (queue.length) {
+    const f = byName.get(queue.pop())
+    if (!f || reached.has(f.name)) continue
+    reached.add(f.name)
+    queue.push(...f.calls)
+  }
+  return reached
+}
+
+/** `wgsl` with the body of one of its functions replaced: it returns a zero value of its type, or does nothing. */
+export function stubWgslFunction(wgsl, { returns, bodyStart, bodyEnd }) {
+  const body = returns ? `{ var _ablate_r: ${returns}; return _ablate_r; }` : '{}'
+  return wgsl.slice(0, bodyStart) + body + wgsl.slice(bodyEnd)
+}
+
+/** The one shader of a target for `--ablate-fns`. */
+function soleSpec(specs, opts) {
+  // As with --matrix: `march-shade` may also be the start of other labels of a capture.
+  const list = specs.length > 1 && opts.fromFrame ? specs.filter((s) => s.label === opts.pipeline) : specs
+  if (list.length === 1) return list[0]
+  throw usageError(
+    `--ablate-fns needs one pipeline, and ${specs.length} match: ${specs.map((s) => `${s.label} (${s.entryPoint})`).join(', ')}. ` +
+    'Name one with --pipeline or --entry.',
+  )
+}
+
+const savedFirst = (...fields) => (a, b) => {
+  for (const field of fields) {
+    const d = (a.delta?.[field] ?? Infinity) - (b.delta?.[field] ?? Infinity)
+    if (d) return d || 0
+  }
+  return 0
+}
+/** Most local memory saved first, then most registers. Deltas are variant less base, so a saving is negative. */
+const bySpill = savedFirst('localMemoryBytes', 'registers', 'binarySizeBytes')
+const byBinary = savedFirst('binarySizeBytes', 'localMemoryBytes', 'registers')
+
+/**
+ * What each function of one shader costs: compiles it as it is, then once for each function with that function's body
+ * replaced by a stub, and reports what registers, local memory and binary size do. `opts` names the target as
+ * `compareCompilers` does. `opts.functions` lists the functions; without it, all that the entry point reaches and that
+ * have at least `opts.minLines` lines. A stub also takes away whatever only that function called, and whatever
+ * only fed it, so the savings overlap and do not add up. A variant that does not compile gets an `error`, and the rest go on.
+ */
+export async function ablateFunctions(opts = {}) {
+  const minLines = opts.minLines ?? 1
+  if (!Number.isInteger(minLines) || minLines < 1) throw usageError(`Invalid --min-lines '${minLines}' (expected a whole number from 1)`)
+  if (opts.pass === 'all') throw usageError(`--ablate-fns cannot be combined with --pass all; target a single pass (${PASS_NAMES.join(', ')})`)
+  if (opts.jobs !== undefined) parseJobs(opts.jobs)
+  const spec = soleSpec(await targetSpecs(opts), opts)
+  const wgsl = preparedWgsl(spec, opts)
+  const stages = [...entryStages(wgsl)].filter(([, stage]) => !spec.stage || stage === spec.stage)
+  if (!spec.entryPoint && stages.length !== 1) {
+    throw usageError(`${spec.label} has ${stages.length} entry points${stages.length ? ` (${stages.map(([name]) => name).join(', ')}). Name one with --entry` : ''}`)
+  }
+  const entryPoint = spec.entryPoint ?? stages[0][0]
+
+  const functions = parseWgslFunctions(wgsl)
+  const reached = reachableFunctions(functions, entryPoint)
+  let chosen
+  if (opts.functions?.length) {
+    const byName = new Map(functions.map((f) => [f.name, f]))
+    const names = [...new Set(opts.functions)]
+    const missing = names.filter((name) => !byName.has(name))
+    if (missing.length) throw usageError(`${spec.label} has no function ${missing.map((n) => `'${n}'`).join(', ')}. '${entryPoint}' reaches: ${[...reached].filter((n) => n !== entryPoint).sort().join(', ') || 'none'}`)
+    if (names.includes(entryPoint)) throw usageError(`--ablate-fns cannot stub '${entryPoint}': it is the entry point`)
+    const unused = names.filter((name) => !reached.has(name))
+    if (unused.length) throw usageError(`Entry point '${entryPoint}' does not call ${unused.map((n) => `'${n}'`).join(', ')}, so a stub would change nothing`)
+    chosen = names.map((name) => byName.get(name))
+  } else {
+    chosen = functions.filter((f) => f.name !== entryPoint && reached.has(f.name) && f.lines >= minLines)
+    if (!chosen.length) throw usageError(`Entry point '${entryPoint}' of ${spec.label} calls no function of ${minLines} or more lines`)
+  }
+
+  const jobs = sweepJobs(opts.jobs, chosen.length + 1)
+  // A large shader takes seconds for each function, so say what is coming.
+  opts.log?.(`${spec.label}: compiling it and ${chosen.length} variants, ${jobs} at a time`)
+  const runInspect = wgslInspector(opts)
+  const t0 = performance.now()
+  const [base, ...reports] = await mapPool([null, ...chosen], jobs, async (f) => {
+    try {
+      return await runInspect(f ? stubWgslFunction(wgsl, f) : wgsl, {
+        ...opts, isFile: false, materializeOverrides: false, replace: undefined, overrides: {},
+        stage: spec.stage, entryPoint, sourceLabel: f ? `${spec.label} without ${f.name}` : spec.label,
+      })
+    } catch (err) {
+      // Without the base there is nothing to compare with.
+      if (!f) throw err
+      return { error: err.message }
+    }
+  })
+  const wallMs = Number((performance.now() - t0).toFixed(1))
+
+  const stats = (report) => {
+    const e = primaryExec(report)
+    return { registers: e?.registers ?? null, localMemoryBytes: e?.localMemoryBytes ?? null, binarySizeBytes: e?.binarySizeBytes ?? null }
+  }
+  const baseStats = stats(base)
+  const less = (a, b) => (a === null || b === null ? null : a - b)
+  const rows = chosen.map((f, i) => {
+    const { error } = reports[i]
+    if (error !== undefined) return { name: f.name, lines: f.lines, registers: null, localMemoryBytes: null, binarySizeBytes: null, delta: null, error }
+    const now = stats(reports[i])
+    const binarySizeBytes = less(now.binarySizeBytes, baseStats.binarySizeBytes)
+    return {
+      name: f.name, lines: f.lines, ...now,
+      delta: {
+        registers: less(now.registers, baseStats.registers), localMemoryBytes: less(now.localMemoryBytes, baseStats.localMemoryBytes),
+        binarySizeBytes, binarySizeKB: binarySizeBytes === null ? null : Number((binarySizeBytes / 1024).toFixed(2)),
+      },
+    }
+  })
+  return {
+    mode: 'ablate-fns',
+    target: { label: spec.label, ...(opts.pass ? { pass: enginePassName(opts.pass) } : {}), stage: base.stage ?? spec.stage ?? null, entryPoint, overrides: spec.overrides ?? {} },
+    device: base.device ?? 'unknown', vendorId: base.vendorId ?? 0, driver: base.driver ?? 'unknown', ...compilerOf(base),
+    jobs,
+    base: { ...baseStats, binarySizeKB: baseStats.binarySizeBytes === null ? null : Number((baseStats.binarySizeBytes / 1024).toFixed(2)) },
+    functions: rows.sort(bySpill),
+    // `timingMs` adds up the compiles, `wallMs` is how long they took side by side.
+    timingMs: sumTimings([base, ...reports].map((r) => r.timingMs)), wallMs,
+  }
+}
+
+const ABLATE_ROWS = 15
+
+export function formatAblation(report) {
+  const { base, target } = report
+  const measured = report.functions.filter((f) => f.delta)
+  const failed = report.functions.filter((f) => !f.delta)
+  const table = (title, order) => {
+    const rows = [...measured].sort(order).slice(0, ABLATE_ROWS)
+    if (!rows.length) return []
+    const cells = [['Function', 'Lines', 'dLmem', 'dRegs', 'dBin'], ...rows.map((f) => [
+      f.name, String(f.lines), fmtSigned(f.delta.localMemoryBytes, 'B'), fmtSigned(f.delta.registers), f.delta.binarySizeBytes === null ? 'n/a' : `${f.delta.binarySizeBytes > 0 ? '+' : ''}${fmtKiB(f.delta.binarySizeBytes)}`,
+    ])]
+    const widths = cells[0].map((_, col) => Math.max(...cells.map((r) => r[col].length)))
+    const more = measured.length - rows.length
+    return ['', `  ${title}`, ...cells.map((r) => `    ${r.map((c, col) => (col ? c.padStart(widths[col]) : c.padEnd(widths[col]))).join('  ')}`),
+      ...(more ? [`    ... and ${more} more (--json has all)`] : [])]
+  }
+  return [
+    `Function ablation of ${target.label} [${target.stage}:${target.entryPoint}] on ${report.device} (${report.driver})${viaCompiler(report)}`,
+    `  base: regs=${fmtNum(base.registers)}  lmem=${fmtNum(base.localMemoryBytes, 'B')}  bin=${fmtKiB(base.binarySizeBytes)}`,
+    `  ${report.functions.length} functions, each with its body stubbed in turn (jobs=${report.jobs}, ${(report.wallMs / 1000).toFixed(1)} s). Negative is what the shader saves without it.`,
+    ...table('Top spill / VGPR movers', bySpill),
+    ...table('Top binary size movers', byBinary),
+    ...(failed.length ? ['', `  Did not compile (${failed.length}):`, ...failed.map((f) => `    ${f.name}: ${f.error.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 2).join(' ').slice(0, 240)}`)] : []),
+  ].join('\n')
+}
+
 // ── Human-readable formatting ────────────────────────────────────────────────
 
 function fmtNum(v, unit = '') {
@@ -2369,6 +2778,11 @@ function fmtInstr(count, source) {
 function fmtKB(bytes) {
   if (bytes === null || bytes === undefined) return 'n/a'
   return `${(bytes / 1024).toFixed(1)} KB`
+}
+
+/** Kibibytes for the ISA summaries: how much of the instruction cache a shader fills. */
+function fmtKiB(bytes) {
+  return bytes === null || bytes === undefined ? 'n/a' : `${(bytes / 1024).toFixed(1)}KiB`
 }
 
 function fmtSignedKB(deltaBytes) {
@@ -2488,6 +2902,8 @@ function formatIsa(report) {
     return formatMatrixReport(report)
   }
   if (report.mode === 'compare-compilers') return formatCompilerComparison(report)
+  if (report.mode === 'ablate-fns') return formatAblation(report)
+  if (report.mode === 'dump-wgsl') return formatDump(report)
   if (report.pass === 'all') {
     return Object.entries(report.passes).map(([, p]) => formatReport(p)).join('\n\n')
   }
@@ -2499,7 +2915,7 @@ function formatIsa(report) {
       const spillPart = e.spillCount !== null ? `spills=${e.spillCount}` : `lmem=${fmtNum(e.localMemoryBytes, 'B')}`
       const occPart = e.occupancyPct !== null ? `occ=${e.occupancyPct}%` : `occ<=${fmtNum(e.estimatedOccupancyPct, '%')}`
       const rolePart = p.role ? ` [${p.role}]` : ''
-      return `  ${(p.label + rolePart).padEnd(width)} ${p.stage.padEnd(8)} regs=${fmtNum(e.registers).padEnd(4)} ${spillPart.padEnd(10)} instr=${fmtInstr(e.instructionCount, e.instructionCountSource).padEnd(12)} ${occPart.padEnd(11)} (${p.timingMs.totalMs} ms)`
+      return `  ${(p.label + rolePart).padEnd(width)} ${p.stage.padEnd(8)} regs=${fmtNum(e.registers).padEnd(4)} ${spillPart.padEnd(10)} instr=${fmtInstr(e.instructionCount, e.instructionCountSource).padEnd(12)} bin=${fmtKiB(e.binarySizeBytes).padEnd(9)} ${occPart.padEnd(11)} (${p.timingMs.totalMs} ms)`
     })
     const irLines = report.pipelines.flatMap((p) => [...irSummary(p), ...diagnosticLines(p)].map((l) => `  ${p.label}: ${l}`))
     return [head, ...rows, ...irLines].join('\n')
@@ -2513,7 +2929,7 @@ function formatIsa(report) {
   const lines = [
     `${report.source}${roleTag} [${report.stage}:${report.entryPoint}] on ${report.device} (${report.driver})${viaCompiler(report)}`,
     `  registers=${fmtNum(e.registers)}  localMem=${fmtNum(e.localMemoryBytes, 'B')}${spillLine}  stack=${fmtNum(e.stackBytes, 'B')}  shared=${fmtNum(e.sharedMemoryBytes, 'B')}`,
-    `  instructions=${fmtInstr(e.instructionCount, e.instructionCountSource)}  binarySize=${fmtNum(e.binarySizeBytes, 'B')}  subgroup=${fmtNum(e.subgroupSize)}  occupancy=${occText}`,
+    `  instructions=${fmtInstr(e.instructionCount, e.instructionCountSource)}  binarySize=${typeof e.binarySizeBytes === 'number' ? `${e.binarySizeBytes}B (${fmtKiB(e.binarySizeBytes)})` : 'n/a'}  subgroup=${fmtNum(e.subgroupSize)}  occupancy=${occText}`,
     `  bindings=${report.reflectedBindings}  time=${report.timingMs?.totalMs ?? 0} ms (${report.compiler ?? 'naga'} ${report.timingMs?.[`${report.compiler ?? 'naga'}Ms`] ?? 0} ms, vk ${report.timingMs?.vulkanMs ?? 0} ms)`,
   ]
   lines.push(...diagnosticLines(report).map((l) => `  ${l}`))
@@ -2596,6 +3012,26 @@ export function parseCli(argv) {
     }
     else if (a === '--compiler' || a.startsWith('--compiler=')) {
       opts.compiler = parseCompilerChoice(a === '--compiler' ? argv[++i] : a.slice('--compiler='.length))
+    }
+    else if (a === '--jobs' || a.startsWith('--jobs=')) opts.jobs = parseJobs(a === '--jobs' ? argv[++i] : a.slice('--jobs='.length))
+    else if (a === '--dump-wgsl' || a.startsWith('--dump-wgsl=')) {
+      const dir = a === '--dump-wgsl' ? argv[++i] : a.slice('--dump-wgsl='.length)
+      if (!dir?.trim() || (a === '--dump-wgsl' && dir.startsWith('-'))) throw usageError('Missing folder path for --dump-wgsl')
+      opts.dumpWgsl = dir
+    }
+    else if (a === '--ablate-fns' || a.startsWith('--ablate-fns=')) {
+      // The names are optional: without them every function that the entry point reaches is tried.
+      const said = a !== '--ablate-fns' ? a.slice('--ablate-fns='.length) : argv[i + 1] === undefined || argv[i + 1].startsWith('-') ? undefined : argv[++i]
+      const names = said === undefined ? [] : said.split(',').map((name) => name.trim())
+      const bad = names.find((name) => !new RegExp(`^${WGSL_NAME}$`, 'u').test(name))
+      if (bad !== undefined) throw usageError(`Invalid function name '${bad}' in --ablate-fns (expected fn1,fn2,...)`)
+      opts.ablateFns = true
+      opts.functions = names
+    }
+    else if (a === '--min-lines' || a.startsWith('--min-lines=')) {
+      const said = a === '--min-lines' ? argv[++i] : a.slice('--min-lines='.length)
+      if (!/^[1-9]\d*$/.test(said ?? '')) throw usageError(`Invalid --min-lines '${said ?? ''}' (expected a whole number from 1)`)
+      opts.minLines = Number(said)
     }
     else if (a === '--compare-compilers') opts.compareCompilers = true
     else if (a === '--dump-ir') opts.dumpIr = true
@@ -2766,7 +3202,7 @@ export async function inspectDiff(beforePath, afterPath, opts = {}) {
 
 async function main() {
   const opts = parseCli(process.argv.slice(2))
-  if (opts.help || (!opts.wgsl && !opts.vxshader && !opts.spv && !opts.pass && !opts.diff && !opts.fromFrame && !opts.listDevices && !opts.compareCompilers)) {
+  if (opts.help || (!opts.wgsl && !opts.vxshader && !opts.spv && !opts.pass && !opts.diff && !opts.fromFrame && !opts.listDevices && !opts.compareCompilers && !opts.dumpWgsl && !opts.ablateFns)) {
     console.log([
       'Usage: node engine/perf/shader-isa.mjs [mode] [options]',
       '',
@@ -2777,21 +3213,28 @@ async function main() {
       '  --pass <name|all>              Inspect real engine WGSL without a browser. Names:',
       `                                 ${ENGINE_PASSES.join(', ')}`,
       `                                 all: ${CORE_ENGINE_PASSES.join(', ')}`,
+      `                                 only here: ${ON_DEMAND_ENGINE_PASSES.join(', ')} (the live city's six tile buckets, day and night)`,
       '  --from-frame <frame-lab.json>  Inspect the pipelines a saved frame-lab capture drew with, with their constants',
       '                                 (source from this checkout when the capture has none)',
       '  --diff <before> <after>        Compare register, local-memory, and instruction deltas',
       '  --compare-compilers            Compile a --wgsl, --vxshader, --pass or --from-frame target with naga and tint,',
       '                                 and compare the SPIR-V: instructions, blocks, variables, bytes (no GPU)',
+      '  --dump-wgsl <dir>              Save the WGSL of a --wgsl, --vxshader, --pass or --from-frame target, with the constants and',
+      '                                 replacements in it, as <dir>/<label>.wgsl and <dir>/manifest.json. Compiles nothing, asks no GPU',
+      '  --ablate-fns [fn1,fn2,...]     Stub one function at a time in one pipeline of such a target, and rank the functions by the local',
+      '                                 memory, registers and binary size the shader saves. Without names: all that the entry point reaches',
       '  --list-devices                 List Vulkan devices and extension support',
       '',
       'Options:',
       '  --stage <compute|fragment|vertex>  Target shader stage (--from-frame: keep this stage)',
       '  --entry <name>                     Target entry point (every --pass but taa and puffs, --from-frame, --wgsl, --spv)',
-      '  --pipeline <name|all>              Variant/sub-pipeline (marchShade: day|night|live-sun|all; other passes: pipeline name; --from-frame: a frame pass, or part of a label)',
+      '  --pipeline <name|all>              Variant/sub-pipeline (marchShade: day|night|live-sun|all; marchShadeTiled: day|night|<bucket>|day:<bucket>; other passes: pipeline name; --from-frame: a frame pass, or part of a label)',
       '  --override <NAME=VALUE>            Specialize WGSL override constant, by name or @id number (repeatable; layers on top of pass defaults)',
       '  --const <NAME=VALUE>               Alias for --override (repeatable; matches frame-lab.mjs)',
       '  --replace <old=new>                Literal global WGSL replacement split on first = (repeatable; fails fast if missing)',
       '  --matrix <variants.json>           Compare an array of { name, constants?, overrides?, replace? } variants (frame-lab.mjs compatible)',
+      '  --min-lines <N>                    --ablate-fns without names: only functions of N or more lines (default 1)',
+      `  --jobs <N>                         Compile up to N shaders at once, 1 to ${MAX_JOBS} (default 1; --matrix and --ablate-fns: 6, or fewer on fewer cores)`,
       '  --compiler <naga|tint|auto>        WGSL compiler (default naga). tint is the one in Chrome: TINT_BIN, ~/.local/bin, ~/.cargo/bin, PATH.',
       '                                     auto: tint if there is one, else naga. The report names the one that ran',
       '  --device <substr|index>            Select Vulkan GPU (default: discrete NVIDIA)',
@@ -2804,7 +3247,7 @@ async function main() {
     process.exit(opts.help ? 0 : 2)
   }
 
-  const inputs = opts.out ? inputFiles(opts) : []
+  const inputs = opts.out || opts.dumpWgsl ? inputFiles(opts) : []
   if (opts.out) validateOutPath(opts.out, inputs)
 
   const hasOverrides = Object.keys(opts.overrides).length > 0
@@ -2834,9 +3277,30 @@ async function main() {
     }
   }
 
+  const targets = [opts.wgsl, opts.vxshader, opts.pass, opts.fromFrame].filter(Boolean).length
+  for (const [flag, on] of [['--dump-wgsl', opts.dumpWgsl], ['--ablate-fns', opts.ablateFns]]) {
+    if (on && (targets !== 1 || opts.spv || opts.diff || opts.listDevices || opts.matrix || opts.compareCompilers)) {
+      throw usageError(`${flag} needs one of --wgsl, --vxshader, --pass or --from-frame, and no --spv, --diff, --matrix, --compare-compilers or --list-devices`)
+    }
+  }
+  if (opts.dumpWgsl && (opts.ablateFns || opts.compiler || opts.dumpIr || opts.device || opts.layoutPath || opts.jobs !== undefined)) {
+    throw usageError('--dump-wgsl compiles nothing: drop --ablate-fns, --compiler, --dump-ir, --analyze-ir, --device, --layout and --jobs')
+  }
+  if (opts.ablateFns && opts.dumpIr) throw usageError('--ablate-fns reports statistics only: drop --dump-ir and --analyze-ir')
+  if (opts.minLines !== undefined && (!opts.ablateFns || opts.functions.length)) throw usageError('--min-lines needs --ablate-fns without function names')
+  if (opts.jobs !== undefined && (opts.spv || opts.diff || opts.listDevices || opts.compareCompilers)) {
+    throw usageError('--jobs cannot be combined with --spv, --diff, --compare-compilers or --list-devices')
+  }
+
   let out
   let text
-  if (opts.compareCompilers) {
+  if (opts.dumpWgsl) {
+    out = await dumpWgsl(opts.dumpWgsl, { ...opts, inputs })
+    text = formatReport(out)
+  } else if (opts.ablateFns) {
+    out = await ablateFunctions({ ...opts, log: (line) => console.error(line) })
+    text = formatReport(out)
+  } else if (opts.compareCompilers) {
     out = await compareCompilers(opts)
     text = formatReport(out)
   } else if (opts.fromFrame) {
@@ -2847,7 +3311,7 @@ async function main() {
       throw usageError('--matrix can only be combined with --wgsl, --vxshader, --from-frame, or --pass <name>')
     }
     if (opts.pass === 'all') {
-      throw usageError(`--matrix cannot be combined with --pass all; target a single pass (${ENGINE_PASSES.join(', ')})`)
+      throw usageError(`--matrix cannot be combined with --pass all; target a single pass (${PASS_NAMES.join(', ')})`)
     }
     const variants = await loadMatrixFile(opts.matrix)
     const target = opts.wgsl

@@ -9,11 +9,13 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  ablateFunctions,
   applyWgslReplacements,
   compareCompilers,
   compileWgslWithTint,
   CORE_ENGINE_PASSES,
   diffIsa,
+  dumpWgsl,
   emitResult,
   ENGINE_PASSES,
   enginePassName,
@@ -32,9 +34,11 @@ import {
   inspectMatrix,
   inspectVxShader,
   inspectWgsl,
+  inspectWgslAsync,
   listDeclaredOverrides,
   listDevices,
   loadMatrixFile,
+  mapPool,
   MARCH_SHADE_VARIANTS,
   MARCH_VIS_ENTRIES,
   MARCH_VIS_LIVE_ENTRIES,
@@ -42,14 +46,19 @@ import {
   MARCH_VIS_SPECS,
   materializeOverrides,
   normalizeExecutable,
+  ON_DEMAND_ENGINE_PASSES,
   parseCli,
+  parseJobs,
   parseOverrideDecls,
   parseOverrideAssignment,
   parseReplaceAssignment,
   parseVkShaderIsaOutput,
+  parseWgslFunctions,
+  reachableFunctions,
   reflectSpirv,
   resolveCompiler,
   spirvStats,
+  stubWgslFunction,
   validateMatrix,
   validateOutPath,
   wrapVxShaderWgsl,
@@ -2010,6 +2019,287 @@ await test('warnings of a compiler that succeeds stay in the reports, cut where 
   assert.match(formatReport(compared), /\n  s: tint warnings: shader\.wgsl:1:1/)
 }))
 
+// ── Binary size, dumps, ablation, tiled shading and parallel compiles (#3004) ─
+
+const usage = (pattern) => (e) => e.exitCode === 2 && pattern.test(e.message)
+const DEAD = '// fn ghost() -> f32 { return 1.0; }'
+const ABLATE_WGSL = `
+struct Hit { at: vec3f, n: u32 }
+@group(0) @binding(0) var<storage, read_write> buf: array<vec4f>;
+override GAIN: f32 = 2.0;
+${DEAD}
+fn leaf(x: f32) -> f32 { return sin(x) * GAIN; }
+fn trace(
+  p: vec3f, /* a } in a comment { */
+) -> Hit {
+  var h: Hit;
+  h.at = p * leaf(p.x); // }
+  h.n = 3u;
+  return h;
+}
+fn turn(v: vec3f) -> mat3x3<f32> { return mat3x3<f32>(v, v.yzx, v.zxy); }
+@must_use fn tint(v: vec3f) -> vec4<f32> {
+  if (v.x > 0.5) { return vec4<f32>(v, 1.0); }
+  return vec4<f32>(turn(v) * v, 0.0);
+}
+fn store(i: u32, v: vec4f) {
+  buf[i] = v;
+}
+fn unused() -> f32 { return leaf(1.0); }
+@compute @workgroup_size(8)
+fn cs_main(@builtin(global_invocation_id) id: vec3u) {
+  let h = trace(vec3f(id));
+  store(id.x, tint(h.at) + f32(h.n));
+}
+@compute @workgroup_size(8) fn cs_other() { store(0u, vec4f()); }
+`
+
+await test('the summaries show the binary size in KiB, and n/a where the driver gives none', async () => {
+  const pass = await inspectEnginePass('marchRefl', { inspectWgsl: fakeInspector([]) })
+  for (const p of pass.pipelines) p.primary.binarySizeBytes = 191488
+  pass.pipelines[1].primary.binarySizeBytes = null
+  const rows = formatReport(pass).split('\n').slice(1)
+  assert.match(rows[0], /regs=33 +lmem=0B +instr=~4 \(est\) +bin=187\.0KiB +occ<=100%/)
+  assert.match(rows[1], / bin=n\/a /)
+  const one = await inspectEnginePass('marchRefl', { pipeline: 'march-refl-denoise', inspectWgsl: fakeInspector([]) })
+  one.primary.binarySizeBytes = 4096
+  assert.match(formatReport(one), /binarySize=4096B \(4\.0KiB\) {2}subgroup/)
+  one.primary.binarySizeBytes = null
+  assert.match(formatReport(one), /binarySize=n\/a {2}subgroup/)
+})
+
+await test('parseWgslFunctions reads names, return types, bodies and calls, and nothing in comments', () => {
+  const functions = parseWgslFunctions(ABLATE_WGSL)
+  assert.deepEqual(functions.map((f) => [f.name, f.returns, f.lines, f.calls]), [
+    ['leaf', 'f32', 1, []], ['trace', 'Hit', 4, ['leaf']], ['turn', 'mat3x3<f32>', 1, []], ['tint', 'vec4<f32>', 2, ['turn']], ['store', null, 1, []],
+    ['unused', 'f32', 1, ['leaf']], ['cs_main', null, 2, ['trace', 'store', 'tint']], ['cs_other', null, 1, ['store']],
+  ])
+  assert.deepEqual([...reachableFunctions(functions, 'cs_main')].sort(), ['cs_main', 'leaf', 'store', 'tint', 'trace', 'turn'])
+  assert.deepEqual([...reachableFunctions(functions, 'cs_other')].sort(), ['cs_other', 'store'])
+  assert.deepEqual([...reachableFunctions(parseWgslFunctions('fn a() { b(); }\nfn b() { a(); }'), 'a')].sort(), ['a', 'b'], 'a cycle ends')
+  assert.equal(parseWgslFunctions('@fragment fn fs() -> @location(0) @interpolate(flat, either) u32 { return 1u; }')[0].returns, 'u32')
+  assert.throws(() => parseWgslFunctions('fn broken() { if (true) {'), usage(/'broken' has no end/))
+})
+
+await test(`a stub returns a zero of any type, or does nothing${hasNaga ? ', and naga compiles each' : ''}`, () => inTempDir((dir) => {
+  const functions = parseWgslFunctions(ABLATE_WGSL)
+  const stub = (name) => stubWgslFunction(ABLATE_WGSL, functions.find((f) => f.name === name))
+  assert.ok(stub('leaf').includes('fn leaf(x: f32) -> f32 { var _ablate_r: f32; return _ablate_r; }\nfn trace('))
+  assert.ok(stub('trace').includes(') -> Hit { var _ablate_r: Hit; return _ablate_r; }\nfn turn('))
+  assert.ok(stub('store').includes('fn store(i: u32, v: vec4f) {}\nfn unused('))
+  if (!hasNaga) return
+  for (const name of ['leaf', 'trace', 'turn', 'tint', 'store']) nagaCompile({ label: name, wgsl: stub(name), overrides: {}, entryPoint: 'cs_main' }, dir)
+}))
+
+/** Answers with sizes by which function is stubbed; `tint` does not compile. */
+function ablationInspector(seen = []) {
+  const sizes = { '': [80, 64, 10240], leaf: [80, 64, 9216], trace: [72, 0, 9000], turn: [64, 64, 10240], store: [80, 64, 1024] }
+  return async (wgsl, o) => {
+    seen.push({ ...o, wgsl })
+    const stubbed = parseWgslFunctions(wgsl).filter((f) => /_ablate_r/.test(wgsl.slice(f.bodyStart, f.bodyEnd)) || (f.name === 'store' && f.lines === 0))
+    assert.ok(stubbed.length <= 1, 'one function at a time')
+    const name = stubbed[0]?.name ?? ''
+    if (name === 'tint') throw new Error('naga failed:\n  error: no tint')
+    const [registers, localMemoryBytes, binarySizeBytes] = sizes[name]
+    const primary = { registers, localMemoryBytes, binarySizeBytes }
+    return { device: 'fake', vendorId: 0x10de, driver: 'test', stage: 'compute', entryPoint: o.entryPoint, primary, executables: [primary], timingMs: { nagaMs: 1, vulkanMs: 2, totalMs: 3 } }
+  }
+}
+
+await test('ablateFunctions ranks what the entry point reaches, and goes on past a variant that does not compile', () => inTempDir(async (dir) => {
+  const wgsl = join(dir, 'a.wgsl')
+  writeFileSync(wgsl, ABLATE_WGSL)
+  const seen = []
+  const report = await ablateFunctions({ wgsl, entryPoint: 'cs_main', overrides: { GAIN: 5 }, jobs: 3, inspectWgsl: ablationInspector(seen) })
+  assert.equal(report.mode, 'ablate-fns')
+  assert.deepEqual(report.base, { registers: 80, localMemoryBytes: 64, binarySizeBytes: 10240, binarySizeKB: 10 })
+  assert.deepEqual(report.functions.map((f) => f.name), ['trace', 'turn', 'store', 'leaf', 'tint'], 'local memory, then registers, then size; errors last')
+  assert.deepEqual(report.functions[0], {
+    name: 'trace', lines: 4, registers: 72, localMemoryBytes: 0, binarySizeBytes: 9000,
+    delta: { registers: -8, localMemoryBytes: -64, binarySizeBytes: -1240, binarySizeKB: -1.21 },
+  })
+  assert.deepEqual([report.functions[4].delta, report.functions[4].error], [null, 'naga failed:\n  error: no tint'])
+  assert.deepEqual([report.jobs, report.timingMs.totalMs, seen.length], [3, 15, 6])
+  assert.ok(seen.every((s) => s.entryPoint === 'cs_main' && s.wgsl.includes('const GAIN: f32 = 5.0;')))
+
+  const text = formatReport(report)
+  assert.match(text, /base: regs=80 {2}lmem=64B {2}bin=10\.0KiB/)
+  assert.match(text, /Top spill \/ VGPR movers\n.*dLmem.*\n +trace +4 +-64B +-8 +-1\.2KiB\n +turn/)
+  assert.match(text, /Top binary size movers\n.*\n +store +1 +0B +0 +-9\.0KiB\n +trace/)
+  assert.match(text, /Did not compile \(1\):\n +tint: naga failed: error: no tint/)
+
+  const common = { wgsl, entryPoint: 'cs_main', inspectWgsl: ablationInspector() }
+  assert.deepEqual((await ablateFunctions({ ...common, minLines: 2 })).functions.map((f) => f.name), ['trace', 'tint'])
+  assert.deepEqual((await ablateFunctions({ ...common, functions: ['leaf', 'turn', 'leaf'] })).functions.map((f) => f.name), ['turn', 'leaf'])
+  await assert.rejects(ablateFunctions({ ...common, inspectWgsl: async () => { throw new Error('no base') } }), /no base/)
+
+  const none = { ...common, inspectWgsl: () => assert.fail('nothing may be compiled') }
+  await assert.rejects(ablateFunctions({ ...none, functions: ['leaf', 'ghost'] }), usage(/has no function 'ghost'\. 'cs_main' reaches: leaf, store, tint, trace, turn/))
+  await assert.rejects(ablateFunctions({ ...none, functions: ['cs_main'] }), usage(/it is the entry point/))
+  await assert.rejects(ablateFunctions({ ...none, functions: ['unused'] }), usage(/does not call 'unused'/))
+  await assert.rejects(ablateFunctions({ ...none, minLines: 99 }), usage(/calls no function of 99 or more lines/))
+  await assert.rejects(ablateFunctions({ ...none, entryPoint: undefined }), usage(/2 entry points \(cs_main, cs_other\).*--entry/))
+  await assert.rejects(ablateFunctions({ pass: 'marchRefl', inspectWgsl: none.inspectWgsl }), usage(/needs one pipeline, and 7 match: march-refl-classify/))
+  await assert.rejects(ablateFunctions({ pass: 'all' }), usage(/--pass all/))
+}))
+
+await test('--dump-wgsl saves the WGSL that would be compiled, and a manifest, with no compiler and no GPU', () => inTempDir(async (dir) => {
+  const wgsl = join(dir, 'my shader.wgsl')
+  writeFileSync(wgsl, ABLATE_WGSL)
+  const vulkan = fakeVulkan(dir)
+  const out = join(dir, 'new', 'dump'), saved = join(dir, 'm.json')
+  const res = runCli(dir, ['--wgsl', wgsl, '--entry', 'cs_main', '--const', 'GAIN=7', '--replace', 'sin(=cos(', '--dump-wgsl', out, '--out', saved, '--json'])
+  assert.equal(res.status, 0, res.stderr)
+  const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
+  assert.deepEqual([JSON.parse(res.stdout), JSON.parse(readFileSync(saved, 'utf8'))], [manifest, manifest])
+  const text = readFileSync(join(out, 'my-shader.wgsl'), 'utf8')
+  assert.match(text, /const GAIN: f32 = 7\.0;[\s\S]*return cos\(x\)/)
+  assert.deepEqual(manifest.pipelines, [{
+    label: wgsl, stage: 'compute', entryPoint: 'cs_main', overrides: { GAIN: 7 }, file: 'my-shader.wgsl', lines: ABLATE_WGSL.split('\n').length - 1, bytes: Buffer.byteLength(text),
+  }])
+  assert.match(runCli(dir, ['--wgsl', wgsl, `--dump-wgsl=${out}`]).stdout, /^WGSL of 1 pipeline in .*dump[\s\S]*my-shader\.wgsl +\?:\? /)
+  assert.equal(vulkan.asked(), false)
+
+  const refl = await dumpWgsl(join(dir, 'refl'), { pass: 'marchRefl', overrides: {} })
+  const specs = await extractEnginePassShaders('marchRefl')
+  assert.deepEqual(refl.pipelines.map((p) => [p.label, p.stage, p.entryPoint, p.overrides]), specs.map((s) => [s.label, s.stage, s.entryPoint, s.overrides]))
+  assert.equal(readFileSync(join(dir, 'refl', 'march-refl-trace-night.wgsl'), 'utf8'), materializeOverrides(specs[3].wgsl, specs[3].overrides))
+  const alike = await dumpWgsl(join(dir, 'alike'), { specs: ['a b', 'a/b', 'A-B'].map((label) => ({ label, wgsl: ABLATE_WGSL, entryPoint: 'cs_main' })) })
+  assert.deepEqual(alike.pipelines.map((p) => p.file), ['a-b.wgsl', 'a-b-2.wgsl', 'A-B-3.wgsl'])
+}))
+
+await test('--dump-wgsl refuses a bad folder and never writes over an input', () => inTempDir((dir) => {
+  const wgsl = join(dir, 'a.wgsl')
+  writeFileSync(wgsl, ABLATE_WGSL)
+  const target = ['--wgsl', wgsl]
+  for (const [args, pattern] of [
+    [[...target, '--dump-wgsl'], /Missing folder path/], [[...target, '--dump-wgsl', '--json'], /Missing folder path/], [[...target, '--dump-wgsl='], /Missing folder path/],
+    [[...target, '--dump-wgsl', wgsl], /is not a directory/], [[...target, '--dump-wgsl', join(wgsl, 'x')], /Cannot create/],
+    [[...target, '--dump-wgsl', dir], /would overwrite an input file/],
+    [[...target, '--dump-wgsl', join(dir, 'd'), '--out', join(dir, 'd', 'manifest.json')], /would both write/],
+    [[...target, '--dump-wgsl', join(dir, 'd'), '--const', 'NOPE=1'], /Undeclared WGSL override/],
+    [['--dump-wgsl', dir], /--dump-wgsl needs one of/], [['--list-devices', '--dump-wgsl', dir], /--dump-wgsl needs one of/], [['--spv', wgsl, '--dump-wgsl', dir], /--dump-wgsl needs one of/],
+    [[...target, '--dump-wgsl', dir, '--ablate-fns'], /compiles nothing/], [[...target, '--dump-wgsl', dir, '--jobs', '2'], /compiles nothing/],
+  ]) {
+    const res = runCli(dir, args)
+    assert.equal(res.status, 2, `${args.join(' ')}: ${res.status} ${res.stderr}`)
+    assert.match(res.stderr, pattern)
+  }
+  assert.equal(readFileSync(wgsl, 'utf8'), ABLATE_WGSL)
+  assert.equal(existsSync(join(dir, 'd')), false)
+}))
+
+await test('--ablate-fns, --min-lines and --jobs are parsed with exit code 2 for what they cannot take', () => inTempDir((dir) => {
+  assert.deepEqual([parseCli(['--ablate-fns']).functions, parseCli(['--ablate-fns', '--json']).json], [[], true])
+  assert.deepEqual(parseCli(['--ablate-fns', 'a, b', '--jobs=4']).functions, ['a', 'b'])
+  assert.deepEqual([parseCli(['--ablate-fns=a']).functions, parseCli(['--jobs', '16']).jobs, parseCli(['--min-lines', '5']).minLines], [['a'], 16, 5])
+  for (const bad of ['0', '17', '-1', '1.5', 'x', '', undefined]) assert.throws(() => parseCli(['--jobs', ...(bad === undefined ? [] : [bad])]), usage(/Invalid --jobs/))
+  assert.equal(parseJobs(1), 1)
+  for (const bad of ['a,,b', '1a', '']) assert.throws(() => parseCli([`--ablate-fns=${bad}`]), usage(/Invalid function name/))
+  assert.throws(() => parseCli(['--min-lines', '0']), usage(/Invalid --min-lines/))
+  const wgsl = join(dir, 'a.wgsl')
+  writeFileSync(wgsl, ABLATE_WGSL)
+  const vulkan = fakeVulkan(dir)
+  const naga = fakeNaga(dir)
+  for (const [args, pattern] of [
+    [['--spv', wgsl, '--ablate-fns'], /--ablate-fns needs one of/], [['--diff', wgsl, wgsl, '--ablate-fns'], /--ablate-fns needs one of/],
+    [['--wgsl', wgsl, '--entry', 'cs_main', '--ablate-fns', 'ghost'], /has no function 'ghost'/], [['--pass', 'all', '--ablate-fns'], /cannot be combined with --pass all/],
+    [['--pass', 'marchShadeTiled', '--pipeline', 'day', '--ablate-fns'], /needs one pipeline, and 6 match/],
+    [['--wgsl', wgsl, '--min-lines', '3'], /--min-lines needs --ablate-fns/], [['--wgsl', wgsl, '--ablate-fns', '--analyze-ir'], /statistics only/],
+    [['--list-devices', '--jobs', '2'], /--jobs cannot be combined/], [['--diff', wgsl, wgsl, '--jobs', '2'], /--jobs cannot be combined/],
+  ]) {
+    const res = runCli(dir, args, { naga })
+    assert.equal(res.status, 2, `${args.join(' ')}: ${res.status} ${res.stderr}`)
+    assert.match(res.stderr, pattern)
+  }
+  assert.equal(vulkan.asked(), false)
+  const ran = runCli(dir, ['--wgsl', wgsl, '--entry', 'cs_main', '--ablate-fns', 'leaf,trace', '--jobs', '2', '--json'], { naga })
+  assert.equal(ran.status, 0, ran.stderr)
+  assert.deepEqual(JSON.parse(ran.stdout).functions.map((f) => f.delta.binarySizeBytes), [0, 0])
+}))
+
+await test('marchShadeTiled gives the six buckets by day and by night, with the constants of pipelines.ts', async () => {
+  const { shadeVariant, tiledShadeDesc } = await import('../page/march/pipelines.ts')
+  const { SHADE_TILE_BUCKET_NAMES } = await import('../page/march-shade/tile-lists.ts')
+  const { MarchState } = await import('../page/march/state.ts')
+  assert.deepEqual([[...ON_DEMAND_ENGINE_PASSES], enginePassName('march-shade-tiled'), ENGINE_PASSES.includes('marchShadeTiled')], [['marchShadeTiled'], 'marchShadeTiled', false])
+
+  const st = Object.assign(new MarchState(), {
+    format: 'rgba16float', hasCompute: true, inlineRefl: true, maps: true, canGroundTrails: true, autotileOn: true, brickSurfaceEnabled: true,
+    groundTrailsEnabled: true, foliageShadeEnabled: true, upperWindowEnabled: true, layeredAsphaltEnabled: true,
+  })
+  const lit = { mirrors: true, useGtao: true, useGi: true, useSplitRefl: true }
+  const variants = { day: shadeVariant(st, lit), night: shadeVariant(st, { ...lit, night: true, occ: true, useCluster: true, useRestir: true }) }
+  const expected = Object.entries(variants).flatMap(([time, variant]) => SHADE_TILE_BUCKET_NAMES.map((bucket, i) => [`marchShadeTiled:${time}:${bucket}`, tiledShadeDesc(st, null, variant, i)]))
+  assert.equal(expected.length, 12)
+
+  const specs = await extractEnginePassShaders('march-shade-tiled')
+  assert.deepEqual(specs.map((s) => [s.label, s.stage, s.entryPoint, s.overrides]), expected.map(([label, d]) => [label, 'fragment', 'fs', d.fragment.constants]))
+  const vertex = await extractEnginePassShaders('marchShadeTiled', { entryPoint: 'vsTile' })
+  assert.deepEqual(vertex.map((s) => [s.label, s.stage, s.entryPoint, s.overrides]), expected.map(([label, d]) => [`${label}:vsTile`, 'vertex', 'vsTile', d.vertex.constants]))
+  const [monolith] = await extractEnginePassShaders('marchShade', { pipeline: 'day' })
+  for (const s of [...specs, ...vertex]) {
+    assert.equal(s.wgsl === monolith.wgsl, true, 'the module of the whole-screen pipelines')
+    materializeOverrides(s.wgsl, s.overrides)
+  }
+
+  const labels = async (pipeline) => (await extractEnginePassShaders('marchShadeTiled', { pipeline })).map((s) => s.label.replace('marchShadeTiled:', ''))
+  assert.equal((await labels('day')).length, 6)
+  assert.deepEqual(await labels('wall'), ['day:wall', 'night:wall'])
+  assert.deepEqual([await labels('night:surveyed'), await labels('marchShadeTiled:day:sky')], [['night:surveyed'], ['day:sky']])
+  assert.equal((await extractEnginePassShaders('marchShadeTiled', { pipeline: 'day:sky', overrides: { FOGGY: 1 } }))[0].overrides.FOGGY, 1)
+  await assert.rejects(extractEnginePassShaders('marchShadeTiled', { pipeline: 'glass' }), usage(/Valid: day, night, fallback, sky, ground, wall, soft, surveyed/))
+  await assert.rejects(extractEnginePassShaders('marchShadeTiled', { entryPoint: 'vs' }), usage(/Valid entries: fs, vsTile/))
+})
+
+await test('mapPool keeps the order, never runs more than it may, and throws the first failure once the rest are done', async () => {
+  let running = 0, most = 0
+  const wait = (ms) => new Promise((done) => { setTimeout(done, ms) })
+  const work = async (n) => { most = Math.max(most, ++running); await wait(n); running--; return n * 2 }
+  assert.deepEqual(await mapPool([12, 1, 8, 2, 5], 3, work), [24, 2, 16, 4, 10])
+  assert.equal(most, 3)
+  most = 0
+  assert.deepEqual(await mapPool([3, 1], 1, work), [6, 2])
+  assert.equal(most, 1)
+  assert.deepEqual(await mapPool([], 4, work), [])
+  const started = []
+  await assert.rejects(mapPool([0, 1, 2, 3, 4], 2, async (n) => { started.push(n); await wait(n ? 1 : 10); throw new Error(`failed ${n}`) }), /failed 0/)
+  assert.deepEqual(started, [0, 1], 'nothing new starts after a failure')
+})
+
+await test('compiles that run side by side keep to their own files, and give what one at a time gives', () => inTempDir(async (dir) => {
+  const nagaPath = fakeTool(join(dir, 'tools', 'slow-naga'), `
+    if (argv[0] === '--version') { console.log('99.0.0'); process.exit(0) }
+    const [from, to] = argv.slice(-2)
+    const wgsl = fs.readFileSync(from, 'utf8')
+    if (wgsl.includes('BROKEN')) { console.error('broken'); process.exit(1) }
+    setTimeout(() => { fs.writeFileSync(to, fs.readFileSync(from, 'utf8')); console.error(from) }, 60)
+  `)
+  // Reads the constant out of what the compiler left in the same folder.
+  const binaryPath = fakeTool(join(dir, 'tools', 'vk'), `
+    const steps = Number(/STEPS: u32 = (\\d+)u/.exec(fs.readFileSync(argv[argv.indexOf('--spv') + 1], 'utf8'))[1])
+    console.log(JSON.stringify({ device: 'fake', vendorId: 0x10de, driver: 'test', stage: 'compute', entryPoint: 'cs_main', executables: [{ name: 'CS', subgroupSize: 32, statistics: { 'Register Count': steps, 'Binary Size': 256 } }] }))
+  `)
+  const opts = { nagaPath, binaryPath, entryPoint: 'cs_main', isFile: false }
+  const variants = Array.from({ length: 8 }, (_, i) => ({ name: `v${i}`, constants: { STEPS: 10 + i } }))
+  const strip = (report) => report.variants.map((v) => [v.name, v.registers, v.deltas?.registers ?? null])
+  const many = await inspectMatrix({ wgsl: TINT_WGSL }, variants, { ...opts, jobs: 8 })
+  assert.deepEqual(many.variants.map((v) => v.registers), [10, 11, 12, 13, 14, 15, 16, 17])
+  const folders = many.variants.map((v) => dirname(v.compilerDiagnostics))
+  assert.equal(new Set(folders).size, 8, 'a folder for each')
+  assert.ok(folders.every((f) => !existsSync(f)), 'and none is left')
+  assert.deepEqual(strip(await inspectMatrix({ wgsl: TINT_WGSL }, variants, { ...opts, jobs: 1 })), strip(many))
+
+  const drop = ({ timingMs: _t, compilerDiagnostics: _d, ...r }) => r
+  assert.deepEqual(drop(await inspectWgslAsync(TINT_WGSL, opts)), drop(inspectWgsl(TINT_WGSL, opts)))
+  for (const bad of [{ wgsl: `${TINT_WGSL}// BROKEN`, more: {}, pattern: /compilation failed for <inline-wgsl> \(exit 1\):\nbroken/ }, { wgsl: TINT_WGSL, more: { binaryPath: join(dir, 'gone') }, pattern: /Failed to execute vk-shader-isa at .*ENOENT/ }]) {
+    assert.throws(() => inspectWgsl(bad.wgsl, { ...opts, ...bad.more }), bad.pattern)
+    await assert.rejects(inspectWgslAsync(bad.wgsl, { ...opts, ...bad.more }), bad.pattern)
+  }
+  const slow = fakeTool(join(dir, 'tools', 'stuck'), 'setTimeout(() => {}, 20000)')
+  await assert.rejects(inspectWgslAsync(TINT_WGSL, { ...opts, binaryPath: slow, timeoutMs: 300 }), /Failed to execute vk-shader-isa at .*(timed out|ETIMEDOUT)/)
+}))
+
 // ── Live Vulkan / RTX 4090 hardware tests ────────────────────────────────────
 
 console.log('\n=== Hardware tests (live Vulkan + naga) ===')
@@ -2202,6 +2492,35 @@ await test('live GPU: inspect real Voxelwright engine shaders (puffs, taa-prepar
   assert.deepEqual(all.passes.marchShade.pipelines.map((p) => p.label), ['marchShade:day', 'marchShade:night', 'marchShade:live-sun'])
   assert.ok(all.passes.taa.pipelines.length >= 1)
   assert.ok(all.passes.puffs.pipelines.length >= 1)
+})
+
+await test('live GPU: --ablate-fns finds the function that spills, and --jobs changes no number', async () => {
+  if (!hasHw) return 'skip'
+  const dir = mkdtempSync(join(tmpdir(), 'vw-isa-ablate-'))
+  try {
+    const wgsl = join(dir, 'a.wgsl')
+    writeFileSync(wgsl, `
+@group(0) @binding(0) var<storage, read_write> buf: array<vec4f>;
+fn cheap(v: vec4f) -> vec4f { return v * 2.0; }
+fn spills(at: u32) -> vec4f {
+  var arr: array<vec4f, 64>;
+  for (var i = 0u; i < 64u; i++) { arr[i] = buf[at + i] * f32(i + 1u); }
+  var acc = vec4f(0.0);
+  for (var j = 0u; j < 64u; j++) { acc += arr[(at + j) & 63u]; }
+  return acc;
+}
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) { buf[id.x] = cheap(vec4f(id.xyzx)) + spills(id.x); }
+`)
+    const four = await ablateFunctions({ wgsl, jobs: 4, binaryPath: nativeBin })
+    assert.ok(four.base.localMemoryBytes >= 1024)
+    assert.equal(four.functions[0].name, 'spills')
+    assert.equal(four.functions[0].localMemoryBytes, 0)
+    assert.ok(four.functions[0].delta.binarySizeBytes < 0)
+    const one = await ablateFunctions({ wgsl, jobs: 1, binaryPath: nativeBin })
+    assert.deepEqual([one.base, one.functions], [four.base, four.functions])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 await test('live GPU: CLI --diff --json produces strict machine-readable JSON', () => {

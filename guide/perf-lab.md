@@ -114,20 +114,37 @@ node engine/perf/shader-isa.mjs --diff before.wgsl after.wgsl
 node engine/perf/shader-isa.mjs --from-frame frame.json --pipeline march-shade --analyze-ir
 node engine/perf/shader-isa.mjs --pass marchShade --compiler tint
 node engine/perf/shader-isa.mjs --pass marchShade --compare-compilers   # no GPU
+node engine/perf/shader-isa.mjs --pass marchShadeTiled --jobs 6
+node engine/perf/shader-isa.mjs --pass marchRefl --dump-wgsl <dir>       # no GPU
+node engine/perf/shader-isa.mjs --pass marchRefl --pipeline "march-refl-trace night" --ablate-fns verticalSkyColumn,reflMarch
 ```
 
 It compiles WGSL, a `.vxshader` file or an engine pass with `naga` and reads the driver's `VK_KHR_pipeline_executable_properties`. The default device is the discrete NVIDIA card. `--pass` takes one of these names, also in kebab case (`froxel-fog`), or `all`, which is `marchVis`, `marchShade`, `taa` and `puffs`:
 
 - `marchVis` reports the six pipelines the desktop city runs (`cs_vis_coarse`, `cs_vis_edges`, `cs_vis_edges:panes`, `cs_vis_flat`, `cs_vis_walls`, `cs_vis_near`), with the constants `engine/page/march/pipelines.ts` sets for them, and the fallback `cs_vis`. `--entry` picks one entry point.
 - `marchShade` reports the `day`, `night` and `live-sun` variants. `--pipeline` picks one.
+- `marchShadeTiled` reports what the live city shades with: the six tile buckets (`fallback`, `sky`, `ground`, `wall`, `soft`, `surveyed`) by day and by night, with the constants the page gives them on the `high` tier. `--pipeline` takes `day`, `night`, a bucket or both (`night:wall`), and `--entry vsTile` the vertex stage. Ask for it by name: `all`, Studio, `shader-lint` and `shader-audit` leave it out, as its source is that of `marchShade`.
 - `taa` and `puffs` report the pipelines the page makes. `--pipeline` picks one by its label.
 - `marchRefl`, `far`, `gi`, `gtao`, `froxelFog`, `glow` and `pagedCascadeMips` do too, and also take `--entry`. `marchRefl` includes the shade tile lists, the day's lamp tiles and the environment probe, `far` the culling and the depth pyramid, `gtao` the contact shadows. A name that matches nothing exits with 2 and lists what there is.
+
+The summary shows registers, local memory, instructions, binary size and occupancy for each pipeline. `bin=187.0KiB` is the binary, to hold against the GPU's instruction cache; `--json` has it as `binarySizeBytes`.
+
+`--jobs <N>` compiles up to N shaders at once, from 1 to 16. The default is 1, and for `--matrix` and `--ablate-fns` it is 6, or the number of cores if that is smaller. The statistics are the same for any N. The milliseconds are not: compiles that run side by side slow each other down, and the total adds them up. Compare compile times with `--jobs 1`.
 
 Variant and matrix flags match `frame-lab.mjs`:
 
 - `--const <NAME=VALUE>` (repeatable alias for `--override`) layers numeric or boolean WGSL override values on top of any extracted pass defaults without mutating cached specs; works on `--wgsl`, `--vxshader`, `--pass` (including `--pass all`) and non-`.spv` `--diff` targets, and fails fast with exit 2 on `--spv`, `.spv` `--diff` operands, `--list-devices` or out-of-range scalar values.
 - `--replace '<old>=<new>'` (repeatable) applies literal global WGSL string replacements split on the first `=` on `--wgsl`, `--vxshader`, `--pass` (including `--pass all`) and non-`.spv` `--diff` targets, failing fast with exit 2 if `<old>` is empty, unchanged, missing from the shader or combined with `.spv`/`--list-devices`.
 - `--matrix <variants.json>` works on `--wgsl`, `--vxshader`, single `--pass` targets and one pipeline of `--from-frame` (not `--pass all`, `--diff`, `--spv` or `--list-devices`). It reads a JSON array of `{ name, constants?, overrides?, replace? }` objects (the same shape `frame-lab.mjs ablate --matrix` uses), validates the file and preflights every variant's replacements and overrides upfront (exit 2 on errors before touching `naga` or Vulkan), and layers each variant on top of base pass defaults plus any CLI `--const`/`--override`/`--replace` flags. When `--pass` matches multiple base pipelines, each row is labeled `<base>:<variant>` and diffed against its own pipeline's first variant; pass `--pipeline` or `--entry` to select one base pipeline. The summary table shows `Regs`, `LocalMem`, `Instr`, `BinSize` (KB), `Occ<=` and deltas vs the first variant, and `--json` / `--out <file>` emit the full structured matrix report.
+
+`--dump-wgsl <dir>` saves the WGSL of a `--wgsl`, `--vxshader`, `--pass` or `--from-frame` target and stops there: it needs no compiler and no GPU. Each pipeline becomes `<dir>/<label>.wgsl`, with `--replace` made and all constants written in, so `--wgsl` on that file gives the numbers of the pipeline. `<dir>/manifest.json` lists `label`, `stage`, `entryPoint`, `overrides`, `file`, `lines` and `bytes`; `--json` prints it and `--out` saves another copy. Files of an earlier dump stay in the folder unless they have the same name, so go by the manifest. It does not write over an input file.
+
+`--ablate-fns [fn1,fn2,...]` shows which functions a shader's registers, local memory and binary size come from. It takes the same targets, narrowed to one pipeline. It compiles the shader as it is, then once for each function with that function's body replaced by one that returns zero, and ranks the functions twice: by local memory and registers, and by binary size.
+
+- Without names it tries every function the entry point reaches. `--min-lines <N>` leaves out the shorter ones. A large shader takes seconds for each function: the 201 functions of five or more lines in `night:surveyed` took 4.6 minutes on the RTX 4090 with 6 jobs. There, name the functions or raise `--min-lines`.
+- Deltas are the stubbed shader less the whole one, so a negative number is a saving. In the JSON (`mode: 'ablate-fns'`), `functions` is in the order of the first table.
+- A stub also takes away what only that function called, and the driver drops the work whose result only that function used. So a small function at the end of a chain can show the cost of the whole chain. Savings overlap and do not add up, and a function can even show a rise.
+- A function whose stub does not compile is listed with its error, and the others go on. A name that is not in the shader, or that the entry point does not reach, exits with 2.
 
 `--from-frame <file>` inspects the pipelines that a saved capture drew with, each with the constants of that draw. It reads the JSON of `frame-lab.mjs list`, `bench` or `ablate` with `--json`, and the `raw-frame-*.json` files of `ceilings scan`:
 
