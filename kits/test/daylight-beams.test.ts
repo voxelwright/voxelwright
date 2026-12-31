@@ -32,8 +32,9 @@ const stub = (label: string): any => new Proxy(function () {}, {
   apply: () => stub(`${label}()`),
 })
 
-const { createLocalLights } = await import('../../engine/page/lights.ts')
-const { lampsLit } = await import('../../engine/page/march/globals.ts')
+const { beamUnderSky, createLocalLights } = await import('../../engine/page/lights.ts')
+const { dullness, lampsLit, skyLight } = await import('../../engine/page/march/globals.ts')
+const { sunOf } = await import('../../engine/page/main/atmosphere.ts')
 const { createModelsRender } = await import('../open-world/street/models-render.ts')
 const { createTrafficSystem } = await import('../open-world/street/traffic-system.ts')
 const { VehicleTable } = await import('../open-world/street/vehicles.ts')
@@ -46,8 +47,12 @@ await lights.initClustered()
 const view = { eye: [0, 20, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.577 } as any
 /** A jacket's back 4.5 m past the eye, world cells. */
 const BACK = [0, 13, 45] as const
-/** The skies, each as `lampsLit` gives it: day, rain, fog, cloud. */
-const FOG = lampsLit(1, 0, 1, 0), RAIN = lampsLit(1, 1, 0, 1), DUSK = lampsLit(0.55, 0, 0, 0), NIGHT = lampsLit(0, 0, 0, 0)
+/** What a frame is given of a sky: when lamps come on, and how bright it is. */
+interface Sky { dark: number; sky: number }
+const under = (day: number, rain: number, fog: number, cloud: number): Sky => ({
+  dark: lampsLit(day, rain, fog, cloud), sky: skyLight(day, dullness({ rain, cloud, lightFog: fog } as any)),
+})
+const FOG = under(1, 0, 1, 0), DUSK = under(0.55, 0, 0, 0), NIGHT = under(0, 0, 0, 0)
 const FULL = 8.4 * 0.76
 
 interface Lamp { at: number[]; dir: number[]; red: number; rgb: number[]; range2: number; half2: number; outer: number; slope: number; focus: number }
@@ -72,7 +77,7 @@ const landed = (all: Lamp[]) => beams(all).reduce((sum, l) => {
 }, 0)
 
 /** One frame of a street with cars `metres` behind the back, all facing it. */
-const street = (metres: readonly number[], dark: number, o: { roofed?: number; flash?: boolean; lampAt?: unknown } = {}) => {
+const street = (metres: readonly number[], { dark, sky }: Sky, o: { roofed?: number; flash?: boolean; quality?: 'low' | 'medium' | 'high'; road?: object; s?: number } = {}) => {
   const vehicles = new VehicleTable(), hooks = { isEnabled: () => true, getSimTime: () => 0 } as any
   const options = { shocks: [], lights: () => dark, huskStreet: () => undefined } as any
   const models = createModelsRender(options, vehicles, {} as any, hooks)
@@ -81,10 +86,10 @@ const street = (metres: readonly number[], dark: number, o: { roofed?: number; f
     system.traffic.push({
       id: i, kind: 'traffic', lifecycle: { kind: 'driving' }, v: 45, beamFlash: o.flash ? 9 : undefined,
       model: { id: 'car', kind: 'car', front: 0, long: 44, wide: 18, size: [44, 15, 18] },
-      x: i % 2 ? 6 : -6, y: 0, z: BACK[2] - 10 * m - 22, pitch: 0, heading: Math.PI / 2,
+      road: o.road, s: o.s, x: i % 2 ? 6 : -6, y: 0, z: BACK[2] - 10 * m - 22, pitch: 0, heading: Math.PI / 2,
     } as any)
   }
-  lights.beginFrame(view, 0, 0, 0, 'high', dark, 0, o.roofed)
+  lights.beginFrame(view, 0, 0, 0, o.quality ?? 'high', dark, 0, o.roofed, sky)
   system.lights(lights)
   lights.finishFrame()
   const uniform = packed()
@@ -97,8 +102,8 @@ const street = (metres: readonly number[], dark: number, o: { roofed?: number; f
 const tails = (all: Lamp[]) => all.filter((l) => l.focus !== 1)
 const headReds = (all: Lamp[]) => all.filter((l) => l.focus === 1).map((l) => l.red)
 /** One car on its own, lamps on, with a damage `mask` and its model's marked lamps. */
-const one = (player: boolean, dark: number, mask?: readonly [number, number, number, number], lampAt: any = null, brake = 0) => {
-  lights.beginFrame(view, 0, 0, 0, 'high', dark, 0)
+const one = (player: boolean, { dark, sky }: Sky, mask?: readonly [number, number, number, number], lampAt: any = null, brake = 0) => {
+  lights.beginFrame(view, 0, 0, 0, 'high', dark, 0, 0, sky)
   lights.addVehicle(0, 0, -60, 0, 0, 1, 1, 0, 0, 0, 1, 0, 22, 9, 15, 1, brake, 0, 0, 0, player, mask, lampAt)
   lights.finishFrame()
   return packed()
@@ -106,7 +111,7 @@ const one = (player: boolean, dark: number, mask?: readonly [number, number, num
 const clusterHas = (words: number[], red: number, half: number) => words.some((v) => Math.abs(v - red * half * half) < 1e-3 * red * half * half)
 
 test('in daylight fog one near pair, and several together, put less light on a jacket than the day does', () => {
-  assert.equal(FOG, 0.45)
+  assert.equal(FOG.dark, 0.45)
   for (const [what, metres, before] of [['one pair at 4.3 m', [4.3], 5], ['one pair at 9 m', [9], 2], ['a queue of four pairs', [4.3, 17, 17.5, 25], 12]] as const) {
     const night = landed(street(metres, NIGHT).uniform), fog = street(metres, FOG)
     assert.equal(beams(fog.uniform).length, 2 * metres.length, `${what}: both lamps of every car are packed`)
@@ -119,26 +124,90 @@ test('in daylight fog one near pair, and several together, put less light on a j
 })
 
 test('the clustered list, which the march and ReSTIR read, takes the same beam as the uniform grid', () => {
-  for (const dark of [FOG, 0.55, NIGHT]) {
-    const { uniform, clustered } = street([9], dark), red = beams(uniform)[0].red
-    assert.ok(clusterHas(clustered, red, 82), `dark ${dark}: a clustered beam of ${red.toFixed(3)}`)
+  for (const sky of [FOG, under(0.75, 0, 1, 0), NIGHT]) {
+    const { uniform, clustered } = street([9], sky), red = beams(uniform)[0].red
+    assert.ok(clusterHas(clustered, red, 82), `sky ${sky.sky.toFixed(2)}: a clustered beam of ${red.toFixed(3)}`)
   }
 })
 
-test('night, dusk, a downpour and a roof keep the whole beam', () => {
-  for (const [what, dark, roofed] of [['night', NIGHT, 0], ['dusk', DUSK, 0], ['a downpour by day', RAIN, 0], ['a tunnel in daylight fog', FOG, 1]] as const) {
-    for (const b of beams(street([4.3, 9], dark, { roofed }).uniform)) assert.ok(near(b.red, FULL), `${what}: ${b.red}`)
+/** The share of its night beam that a car 9 m behind the jacket throws. */
+const share = (sky: Sky, o: Parameters<typeof street>[2] = {}) => beams(street([9], sky, o).uniform)[0].red / FULL
+
+test('a darker sky never leaves a weaker beam: fog, rain, cloud, night', () => {
+  const noon = [['fog 1', FOG], ['rain 0.5', under(1, 0.5, 0, 0)], ['rain 0.7', under(1, 0.7, 0, 0)], ['rain 1', under(1, 1, 0, 0)], ['cloud 1', under(1, 0, 0, 1)]] as const
+  let was = 0.05
+  for (const [what, sky] of noon) {
+    const now = share(sky)
+    assert.ok(now >= was - 1e-6, `${what}: ${now.toFixed(3)} after ${was.toFixed(3)}`)
+    was = now
+  }
+  // Above this the saved street views lose the jacket's stripe: its red less blue falls under 80.
+  assert.ok(share(FOG) < 0.065 && was < 0.22, `${share(FOG).toFixed(3)} in fog, ${was.toFixed(3)} under cloud`)
+  for (const sky of [DUSK, NIGHT, under(0, 1, 1, 1)]) assert.ok(near(share(sky), 1), 'the whole beam from dusk to dawn')
+})
+
+test('the game hands each frame\'s sky to the lights', () => {
+  const code = readFileSync(new URL('../../games/voxels-world/places/sf/main/local-lights.ts', import.meta.url), 'utf8')
+  assert.match(code, /localLights\.beginFrame\([^)]*march\.roofed, march\.skyLight\)/)
+})
+
+test('through dusk and dawn the beam comes and goes without a step', () => {
+  for (const [what, rain, fog, cloud] of [['fog', 0, 1, 0], ['rain', 0.7, 0, 0], ['cloud', 0, 0, 1]] as const) {
+    for (const [from, to] of [[17.5, 18.6], [6.6, 5.4]]) {
+      let was = share(under(sunOf(from).day, rain, fog, cloud))
+      assert.ok(was < 0.22, `${what} at ${from}: ${was.toFixed(3)} by day`)
+      // Four seconds of the sky's own clock a step.
+      const steps = Math.round(Math.abs(to - from) * 900)
+      for (let i = 1; i <= steps; i++) {
+        const hour = from + (to - from) * i / steps, now = share(under(sunOf(hour).day, rain, fog, cloud))
+        assert.ok(now >= was - 1e-6 && now - was < 0.03, `${what} at ${hour.toFixed(3)}: ${was.toFixed(3)} to ${now.toFixed(3)}`)
+        was = now
+      }
+      assert.ok(near(was, 1), `${what} at ${to}: ${was}`)
+    }
   }
 })
 
-test('the beam returns smoothly as the sky darkens, never falling', () => {
-  let was = 0
-  for (let i = 0; i <= 100; i++) {
-    const dark = 0.21 + 0.79 * i / 100, red = beams(street([9], dark).uniform)[0].red / FULL
-    assert.ok(red >= was - 1e-6 && (i === 0 || red - was < 0.05), `dark ${dark.toFixed(3)}: ${was.toFixed(3)} to ${red.toFixed(3)}`)
-    was = red
+test('one light between the lamps gives way too: Low, Medium, and High beyond 24 m', () => {
+  for (const [what, metres, quality] of [['Low', 9, 'low'], ['Medium', 9, 'medium'], ['High at 30 m', 30, 'high']] as const) {
+    const night = beams(street([metres], NIGHT, { quality }).uniform), fog = beams(street([metres], FOG, { quality }).uniform)
+    assert.equal(night.length, 1, `${what}: one light for the pair`)
+    assert.ok(near(night[0].red, 8.4), `${what}: ${night[0].red} by night`)
+    assert.ok(near(fog[0].red, 8.4 * beamUnderSky(FOG.sky)), `${what}: ${fog[0].red} in daylight fog`)
   }
-  assert.ok(near(was, 1))
+})
+
+test('the roof that counts is the car\'s, not the viewer\'s', () => {
+  const bore = { excavatedTunnel: true, tunnel: true, len: 5857 }, open = share(FOG)
+  assert.ok(near(share(FOG, { road: bore, s: 2900, roofed: 0 }), 1), 'a car in the bore, the viewer in the open')
+  assert.ok(near(share(FOG, { road: { len: 5857 }, s: 2900, roofed: 1 }), open), 'a car in the street, the viewer in a room')
+  // A closed tunnel's road, or a bridge's, has no bore over it.
+  assert.ok(near(share(FOG, { road: { tunnel: true, bridge: true, layer: -1, len: 5857 }, s: 2900 }), open))
+  for (const end of [(d: number) => d, (d: number) => bore.len - d]) {
+    let was = share(FOG, { road: bore, s: end(0) })
+    assert.ok(near(was, open), 'the open sky\'s share at the mouth')
+    // Half a metre a step, a frame at 100 km/h.
+    for (let d = 5; d <= 200; d += 5) {
+      const now = share(FOG, { road: bore, s: end(d) })
+      assert.ok(now >= was - 1e-6 && now - was < 0.07, `${d / 10} m in: ${was.toFixed(3)} to ${now.toFixed(3)}`)
+      was = now
+    }
+    assert.ok(near(was, 1), 'all of it 20 m in')
+  }
+})
+
+test('a washed-out beam takes no slot from a brake light', () => {
+  // More cars than Low has lights for, all braking.
+  const kept = (sky: Sky) => {
+    lights.beginFrame(view, 0, 0, 0, 'low', sky.dark, 0, 0, sky.sky)
+    for (let i = 0; i < 12; i++) lights.addVehicle(i % 2 ? 40 : -40, 0, 70 + i * 20, 0, 0, 1, 1, 0, 0, 0, 1, 0, 22, 9, 15, 1, 1, 0, 0, 0, false)
+    lights.finishFrame()
+    const all = packed()
+    return { heads: beams(all).length, tails: tails(all).length }
+  }
+  const night = kept(NIGHT), fog = kept(FOG)
+  assert.ok(night.heads > 0 && night.tails < 12, `by night both compete: ${JSON.stringify(night)}`)
+  assert.ok(fog.tails > night.tails && fog.heads < night.heads, `in daylight fog the brakes come first: ${JSON.stringify(fog)}`)
 })
 
 test('a street car with a broken or lone lamp gives way like the rest, and keeps its pattern', () => {
@@ -152,7 +221,7 @@ test('a street car with a broken or lone lamp gives way like the rest, and keeps
     assert.equal(night.length, 1, `${what}: one side stays dark by night`)
     assert.ok(near(night[0], full), `${what}: ${night[0]} by night`)
     assert.equal(fog.length, 1, `${what}: and by day`)
-    assert.ok(near(fog[0], full * 0.05), `${what}: ${fog[0]} in daylight fog`)
+    assert.ok(near(fog[0], full * beamUnderSky(FOG.sky)), `${what}: ${fog[0]} in daylight fog`)
     // The player's own damaged car is not touched.
     assert.ok(near(headReds(one(true, FOG, mask, lampAt))[0], full), `${what}: the player's`)
   }
@@ -171,7 +240,7 @@ test('a woken street car that nobody drives throws no beam, and the ridden car t
     o: { piece: (id: number) => ({ lamps: id === 2 ? [0, 0, 0, 1] : [0, 0, 1, 1] }) },
     where: (c: { x: number }) => ({ at: [c.x, 7, 60], rot: [0, 0, 0, 1] }), placeOf: (c: { x: number }) => [c.x, 0, 60], computeLampMask: () => undefined,
   } as any)
-  lights.beginFrame(view, 0, 0, 0, 'high', FOG, 0)
+  lights.beginFrame(view, 0, 0, 0, 'high', FOG.dark, 0, 0, FOG.sky)
   living.lights(lights)
   lights.finishFrame()
   const reds = headReds(packed())
