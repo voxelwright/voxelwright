@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 // Native Vulkan shader ISA / register / spill / occupancy inspector CLI & ESM library (#2862).
 //
-// Compiles WGSL / .vxshader / real Voxelwright engine passes to SPIR-V via `naga`, then runs
+// Compiles WGSL / .vxshader / real Voxelwright engine passes to SPIR-V via `naga` (or Dawn's `tint`), then runs
 // the native C++17 `vk-shader-isa` binary against Vulkan `VK_KHR_pipeline_executable_properties`
 // (RTX 4090 NVIDIA driver or Intel Mesa ANV) with zero browser launch.
 //
 // Interpreting numbers:
-//   - naga vs Chrome's Tint: compiles WGSL via `naga` (default bounds checking), whereas Chrome
-//     WebGPU uses Dawn/Tint (with WebGPU robustness). Treat numbers as fast A/B deltas and
-//     regression indicators rather than exact browser ISA parity.
+//   - naga vs Chrome's Tint: compiles WGSL via `naga` by default (no bounds checks), whereas Chrome
+//     WebGPU uses Dawn/Tint (with WebGPU robustness). Treat naga's numbers as fast A/B deltas and
+//     regression indicators rather than exact browser ISA parity. `--compiler tint` lowers with Chrome's
+//     compiler instead, at the CLI's own defaults, not with the workarounds Dawn picks for one driver.
+//     `--compiler auto` takes tint if there is one, else naga. Reports say which one ran, and which build.
+//     Tint is found in TINT_BIN, ~/.local/bin, ~/.cargo/bin or PATH.
 //   - instructionCountSource: Intel Mesa reports exact driver `Instructions` (`'driver'`);
 //     NVIDIA reports `Binary Size` in bytes, so SM 8.x/8.9 fixed 128-bit SASS instructions are
 //     derived as `binarySize / 16` (`'binarySize/16'`, printed as `~N (est)`).
@@ -25,16 +28,18 @@
 //   node engine/perf/shader-isa.mjs --pass <name|all> [--pipeline <name>] [--entry <name>] [--override|--const K=V] [--replace 'old=new'] [--matrix variants.json] [--json]
 //   node engine/perf/shader-isa.mjs --from-frame <frame-lab.json> [--pipeline <substr>] [--entry <name>] [--stage ...] [--override|--const K=V] [--replace 'old=new'] [--matrix variants.json] [--json]
 //   node engine/perf/shader-isa.mjs --diff <before.wgsl> <after.wgsl> [--stage ...] [--entry ...] [--override|--const K=V] [--replace 'old=new'] [--json]
+//   node engine/perf/shader-isa.mjs --compare-compilers (--wgsl <path>|--vxshader <path>|--pass <name|all>|--from-frame <json>) [--json]
 //   node engine/perf/shader-isa.mjs --list-devices [--json]
+// Every mode that compiles takes --compiler naga|tint|auto. --compare-compilers compiles with both and asks no GPU.
 // Pass names: ENGINE_PASSES below. `all` is the four of CORE_ENGINE_PASSES, so that saved `all` reports stay comparable.
 // Every mode that compiles takes --analyze-ir: spills, instruction mix and hot blocks from the driver's IR (sass-analyze.ts).
 // Every mode also takes --out <file>: the --json payload goes to the file, the summary (or --json) still to stdout.
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, extname, join, resolve } from 'node:path'
+import { delimiter, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { analyzeExecutableIr, formatIrAnalysis, stripWgslComments } from './sass-analyze.ts'
 import { ensureBinary } from './vk-shader-isa/build.mjs'
@@ -89,6 +94,31 @@ export function findNaga() {
     `Could not find 'naga' CLI in NAGA_BIN, PATH, or ~/.cargo/bin/${exe}. ` +
     `Install naga-cli (cargo install naga-cli) or set NAGA_BIN=/path/to/naga.`,
   )
+}
+
+/** The path when it is a file this user may run, else null. */
+function runnable(path) {
+  try {
+    accessSync(path, constants.X_OK)
+    return statSync(path).isFile() ? path : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Finds Dawn's `tint` CLI in TINT_BIN, `~/.local/bin`, `~/.cargo/bin` or PATH; null when there is none. A TINT_BIN that
+ * cannot be run gives null as well: another build in its place would be measured under the wrong name.
+ */
+export function findTint({ env = process.env, home = homedir() } = {}) {
+  if (env.TINT_BIN) return runnable(env.TINT_BIN)
+  const exe = process.platform === 'win32' ? 'tint.exe' : 'tint'
+  const dirs = [join(home, '.local', 'bin'), join(home, '.cargo', 'bin'), ...(env.PATH || '').split(delimiter).filter(Boolean)]
+  for (const dir of dirs) {
+    const found = runnable(join(dir, exe))
+    if (found) return found
+  }
+  return null
 }
 
 /** Finds `spirv-val` on PATH if installed (returns null if absent). */
@@ -148,6 +178,8 @@ function usageError(message) {
 
 const IDENT_RE = /^\w+$/
 const FORBIDDEN_OVERRIDE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+/** A name, or the number of an `@id` as WebGPU writes it in `constants`. */
+const isOverrideKey = (key) => (/^\d/.test(key) ? /^(0|[1-9]\d*)$/.test(key) && Number(key) <= 65535 : IDENT_RE.test(key) && !FORBIDDEN_OVERRIDE_KEYS.has(key))
 const MATRIX_VARIANT_KEYS = new Set(['name', 'constants', 'overrides', 'replace', 'wgsl'])
 const U32_MAX = 4294967295
 const I32_MIN = -2147483648
@@ -183,8 +215,8 @@ export function parseOverrideAssignment(arg, flag = '--override') {
   const eq = arg.indexOf('=')
   if (eq < 1) throw usageError(`Invalid ${flag} '${arg}' (expected NAME=VALUE)`)
   const name = arg.slice(0, eq)
-  if (!IDENT_RE.test(name) || FORBIDDEN_OVERRIDE_KEYS.has(name)) {
-    throw usageError(`Invalid ${flag} name '${name}' (expected identifier)`)
+  if (!isOverrideKey(name)) {
+    throw usageError(`Invalid ${flag} name '${name}' (expected identifier or @id number)`)
   }
   const value = parseOverrideValue(arg.slice(eq + 1), name, flag)
   return [name, value]
@@ -229,7 +261,7 @@ function validateOverrideMap(map, fieldName, variantName) {
   }
   const normalized = {}
   for (const [k, v] of Object.entries(map)) {
-    if (!IDENT_RE.test(k) || FORBIDDEN_OVERRIDE_KEYS.has(k)) {
+    if (!isOverrideKey(k)) {
       throw usageError(`Matrix variant '${variantName}': invalid override name '${k}' in '${fieldName}'`)
     }
     if (typeof v !== 'boolean' && (typeof v !== 'number' || !Number.isFinite(v))) {
@@ -351,13 +383,52 @@ export async function loadMatrixFile(filePath) {
   return validateMatrix(raw)
 }
 
-const OVERRIDE_DECL_RE = /^(\s*)(?:@id\(\d+\)\s+)?override\s+(\w+)(?:\s*:\s*([^=;]+?))?(?:\s*=\s*([^;]+?))?\s*;/gm
+const OVERRIDE_DECL_RE = /(?:@\s*id\s*\(([^;]*?)\)\s*)?(?<![\p{XID_Continue}])override\s+([\p{XID_Start}_]\p{XID_Continue}*)\s*(?::\s*([^=;]+?)\s*)?(?:=\s*([^;]+?)\s*)?;/gu
 
-/** Returns the set of WGSL `override` constant names declared in `wgsl`. */
+/** `wgsl` with spaces for comments, so that an index into one is an index into the other. */
+function blankWgslComments(wgsl) {
+  const lines = wgsl.split('\n')
+  return stripWgslComments(wgsl).split('\n').map((line, i) => line.padEnd(lines[i].length)).join('\n')
+}
+
+/** The number in `@id(...)`, or null where it is an expression. */
+function overrideId(text) {
+  const literal = text?.trim().replace(/\s*,$/, '').match(/^(0x[\da-f]+|\d+)[iu]?$/i)
+  return literal ? Number(literal[1]) : null
+}
+
+/**
+ * The WGSL `override` declarations of `wgsl`, comments left out. `type` and `default` are the source text, null where
+ * it has none; `id` is the number of an `@id`; `start` and `end` are where the declaration is, `@id` and `;` included.
+ * @param {string} wgsl
+ * @returns {{ name: string, id: number | null, type: string | null, default: string | null, start: number, end: number }[]}
+ */
+export function parseOverrideDecls(wgsl) {
+  return [...blankWgslComments(wgsl).matchAll(OVERRIDE_DECL_RE)].map((m) => ({
+    name: m[2], id: overrideId(m[1]), type: m[3] ?? null, default: m[4] ?? null, start: m.index, end: m.index + m[0].length,
+  }))
+}
+
+/** What `constants` may call the overrides of `wgsl`: their names, and the numbers of those with an `@id`. */
 export function listDeclaredOverrides(wgsl) {
-  const names = new Set()
-  for (const m of wgsl.matchAll(OVERRIDE_DECL_RE)) names.add(m[2])
-  return names
+  return new Set(parseOverrideDecls(wgsl).flatMap((d) => (d.id === null ? [d.name] : [d.name, String(d.id)])))
+}
+
+/**
+ * One map of override values by name, later layers over earlier ones. A key may be the number of an `@id`; a layer that
+ * gives one override by name and by number is a usage error. A key that nothing declares is kept.
+ */
+function mergeOverrides(decls, ...layers) {
+  const names = new Map(decls.filter((d) => d.id !== null).map((d) => [String(d.id), d.name]))
+  const merged = new Map()
+  for (const layer of layers) {
+    for (const [key, value] of Object.entries(layer ?? {})) {
+      const name = names.get(key) ?? key
+      if (name !== key && Object.hasOwn(layer, name)) throw usageError(`WGSL override '${name}' is given twice, by its name and as @id(${key})`)
+      merged.set(name, value)
+    }
+  }
+  return Object.fromEntries(merged)
 }
 
 /**
@@ -370,9 +441,11 @@ export function listDeclaredOverrides(wgsl) {
  * - any declared `override` has no default value and was not supplied in `overrides`.
  */
 export function materializeOverrides(wgsl, overrides = {}, { allowUnknown = false } = {}) {
-  const declared = listDeclaredOverrides(wgsl)
+  const decls = parseOverrideDecls(wgsl)
+  const declared = new Set(decls.map((d) => d.name))
+  const given = mergeOverrides(decls, overrides)
   if (!allowUnknown) {
-    const unknown = Object.keys(overrides).filter((k) => !declared.has(k))
+    const unknown = Object.keys(given).filter((k) => !declared.has(k))
     if (unknown.length) {
       const list = [...declared].sort()
       throw usageError(
@@ -382,54 +455,53 @@ export function materializeOverrides(wgsl, overrides = {}, { allowUnknown = fals
     }
   }
 
-  return wgsl.replace(
-    OVERRIDE_DECL_RE,
-    (_, indent, name, type, def) => {
-      const t = type?.trim()
-      const hasOverride = Object.hasOwn(overrides, name)
-      let val = hasOverride ? overrides[name] : undefined
-      if (val !== undefined) {
-        if (t === 'bool' || (t === undefined && (def?.trim() === 'true' || def?.trim() === 'false'))) {
-          if (val === true || val === 1 || val === '1' || val === 'true') val = 'true'
-          else if (val === false || val === 0 || val === '0' || val === 'false') val = 'false'
-          else throw usageError(`Invalid boolean value for WGSL override '${name}': ${JSON.stringify(val)}`)
-        } else if (t === 'u32') {
-          const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
-          if (!Number.isFinite(num)) throw usageError(`Invalid u32 value for WGSL override '${name}': ${JSON.stringify(val)}`)
-          const truncated = Math.trunc(num)
-          if (num < 0 || truncated < 0 || truncated > U32_MAX) {
-            throw usageError(`Out-of-range u32 value for WGSL override '${name}': ${JSON.stringify(val)} (expected 0..${U32_MAX})`)
-          }
-          val = `${truncated === 0 ? 0 : truncated}u`
-        } else if (t === 'i32') {
-          const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
-          if (!Number.isFinite(num)) throw usageError(`Invalid i32 value for WGSL override '${name}': ${JSON.stringify(val)}`)
-          const truncated = Math.trunc(num)
-          if (truncated < I32_MIN || truncated > I32_MAX) {
-            throw usageError(`Out-of-range i32 value for WGSL override '${name}': ${JSON.stringify(val)} (expected ${I32_MIN}..${I32_MAX})`)
-          }
-          val = `${truncated === 0 ? 0 : truncated}i`
-        } else if (t === 'f32' || t === 'f16') {
-          const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
-          if (!Number.isFinite(num)) throw usageError(`Invalid ${t} value for WGSL override '${name}': ${JSON.stringify(val)}`)
-          const maxAbs = t === 'f16' ? F16_MAX : F32_MAX
-          if (Math.abs(num) > maxAbs) {
-            throw usageError(`Out-of-range ${t} value for WGSL override '${name}': ${JSON.stringify(val)} (expected |v| <= ${maxAbs})`)
-          }
-          const s = String(num)
-          val = (s.includes('.') || s.includes('e') || s.includes('E')) ? s : `${s}.0`
-          if (t === 'f16') val += 'h'
-        } else {
-          val = String(val)
+  let out = ''
+  let copied = 0
+  for (const { name, type: t, default: def, start, end } of decls) {
+    let val = Object.hasOwn(given, name) ? given[name] : undefined
+    if (val !== undefined) {
+      if (t === 'bool' || (t === null && (def === 'true' || def === 'false'))) {
+        if (val === true || val === 1 || val === '1' || val === 'true') val = 'true'
+        else if (val === false || val === 0 || val === '0' || val === 'false') val = 'false'
+        else throw usageError(`Invalid boolean value for WGSL override '${name}': ${JSON.stringify(val)}`)
+      } else if (t === 'u32') {
+        const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
+        if (!Number.isFinite(num)) throw usageError(`Invalid u32 value for WGSL override '${name}': ${JSON.stringify(val)}`)
+        const truncated = Math.trunc(num)
+        if (num < 0 || truncated < 0 || truncated > U32_MAX) {
+          throw usageError(`Out-of-range u32 value for WGSL override '${name}': ${JSON.stringify(val)} (expected 0..${U32_MAX})`)
         }
-      } else if (def !== undefined) {
-        val = def.trim()
+        val = `${truncated === 0 ? 0 : truncated}u`
+      } else if (t === 'i32') {
+        const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
+        if (!Number.isFinite(num)) throw usageError(`Invalid i32 value for WGSL override '${name}': ${JSON.stringify(val)}`)
+        const truncated = Math.trunc(num)
+        if (truncated < I32_MIN || truncated > I32_MAX) {
+          throw usageError(`Out-of-range i32 value for WGSL override '${name}': ${JSON.stringify(val)} (expected ${I32_MIN}..${I32_MAX})`)
+        }
+        val = `${truncated === 0 ? 0 : truncated}i`
+      } else if (t === 'f32' || t === 'f16') {
+        const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
+        if (!Number.isFinite(num)) throw usageError(`Invalid ${t} value for WGSL override '${name}': ${JSON.stringify(val)}`)
+        const maxAbs = t === 'f16' ? F16_MAX : F32_MAX
+        if (Math.abs(num) > maxAbs) {
+          throw usageError(`Out-of-range ${t} value for WGSL override '${name}': ${JSON.stringify(val)} (expected |v| <= ${maxAbs})`)
+        }
+        const s = String(num)
+        val = (s.includes('.') || s.includes('e') || s.includes('E')) ? s : `${s}.0`
+        if (t === 'f16') val += 'h'
       } else {
-        throw usageError(`WGSL override '${name}' has no default; pass --override ${name}=<value>`)
+        val = String(val)
       }
-      return `${indent}const ${name}${t ? `: ${t}` : ''} = ${val};`
-    },
-  )
+    } else if (def !== null) {
+      val = def
+    } else {
+      throw usageError(`WGSL override '${name}' has no default; pass --override ${name}=<value>`)
+    }
+    out += `${wgsl.slice(copied, start)}const ${name}${t ? `: ${t}` : ''} = ${val};`
+    copied = end
+  }
+  return out + wgsl.slice(copied)
 }
 
 // ── Executable normalization & occupancy estimation ──────────────────────────
@@ -635,6 +707,7 @@ export function diffIsa(beforeReport, afterReport) {
   return {
     device: afterReport.device ?? beforeReport.device ?? 'unknown',
     driver: afterReport.driver ?? beforeReport.driver ?? 'unknown',
+    ...compilerOf(afterReport.compiler ? afterReport : beforeReport),
     verdict,
     before: {
       source: beforeReport.source ?? null,
@@ -647,6 +720,7 @@ export function diffIsa(beforeReport, afterReport) {
       instructionCountSource: b.instructionCountSource ?? null,
       binarySizeBytes: b.binarySizeBytes ?? null,
       estimatedOccupancyPct: b.estimatedOccupancyPct ?? null,
+      ...(beforeReport.compilerDiagnostics ? { compilerDiagnostics: beforeReport.compilerDiagnostics } : {}),
     },
     after: {
       source: afterReport.source ?? null,
@@ -659,6 +733,7 @@ export function diffIsa(beforeReport, afterReport) {
       instructionCountSource: a.instructionCountSource ?? null,
       binarySizeBytes: a.binarySizeBytes ?? null,
       estimatedOccupancyPct: a.estimatedOccupancyPct ?? null,
+      ...(afterReport.compilerDiagnostics ? { compilerDiagnostics: afterReport.compilerDiagnostics } : {}),
     },
     deltas,
     statisticsDeltas,
@@ -669,6 +744,217 @@ export function diffIsa(beforeReport, afterReport) {
 }
 
 // ── Native inspection pipeline ───────────────────────────────────────────────
+
+export const COMPILERS = Object.freeze(['naga', 'tint'])
+export const COMPILER_CHOICES = Object.freeze([...COMPILERS, 'auto'])
+
+/** Checks a `--compiler` value. */
+export function parseCompilerChoice(value) {
+  if (!COMPILER_CHOICES.includes(value)) {
+    throw usageError(`Unknown --compiler '${value ?? ''}'. Expected one of: ${COMPILER_CHOICES.join(', ')}.`)
+  }
+  return value
+}
+
+const compilerVersions = new Map()
+
+/**
+ * Which build a compiler is: what `naga --version` prints. Tint's CLI has no such flag, so its build is named by the
+ * hash of the executable. Null when neither can be read.
+ */
+export function compilerVersionOf(compiler, bin) {
+  const key = `${compiler}:${bin}`
+  if (!compilerVersions.has(key)) {
+    let version = null
+    if (compiler === 'naga') {
+      const res = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 15_000 })
+      if (res.status === 0) version = res.stdout.trim().replace(/^naga\s+/, '').split('\n')[0] || null
+    } else {
+      try {
+        version = `sha256:${createHash('sha256').update(readFileSync(bin)).digest('hex').slice(0, 12)}`
+      } catch { /* Not readable, though it may still run. */ }
+    }
+    compilerVersions.set(key, version)
+  }
+  return compilerVersions.get(key)
+}
+
+function missingTint(env = process.env) {
+  const why = env.TINT_BIN
+    ? `TINT_BIN=${env.TINT_BIN} is not a file that can be run`
+    : `Could not find Dawn's 'tint' CLI in TINT_BIN, ~/.local/bin, ~/.cargo/bin or PATH`
+  return usageError(
+    `${why}. Set TINT_BIN=/path/to/tint, or build it from a Dawn checkout (https://dawn.googlesource.com/dawn): ` +
+    `cmake -B out/Release -DCMAKE_BUILD_TYPE=Release -DDAWN_FETCH_DEPENDENCIES=ON -DTINT_BUILD_CMD_TOOLS=ON -DTINT_BUILD_SPV_WRITER=ON && ` +
+    `cmake --build out/Release --target tint_cmd_tint_cmd`,
+  )
+}
+
+/**
+ * The compiler for a `--compiler` choice: `{ compiler, compilerBin, compilerVersion }`, and `compilerRequested` for
+ * `auto`, which takes Tint if there is one and else naga. A compiler that was named and is missing is a usage error
+ * (exit code 2). `opts.nagaPath` and `opts.tintPath` skip the search.
+ */
+export function resolveCompiler(choice, opts = {}) {
+  if (choice !== undefined) parseCompilerChoice(choice)
+  const describe = (compiler, compilerBin) => ({
+    compiler, compilerBin, compilerVersion: compilerVersionOf(compiler, compilerBin),
+    ...(choice === 'auto' ? { compilerRequested: 'auto' } : {}),
+  })
+  if (choice === 'tint' || choice === 'auto') {
+    const tint = opts.tintPath ?? findTint()
+    if (tint) return describe('tint', tint)
+    if (choice === 'tint') throw missingTint()
+  }
+  let naga
+  try {
+    naga = opts.nagaPath ?? findNaga()
+  } catch (err) {
+    throw choice === undefined ? err : usageError(err.message)
+  }
+  return describe('naga', naga)
+}
+
+/** What a report says about the compiler that made it. Reports of `.spv` files have nothing to say. */
+function compilerOf({ compiler, compilerVersion, compilerRequested } = {}) {
+  if (!compiler) return {}
+  return { compiler, compilerVersion: compilerVersion ?? null, ...(compilerRequested ? { compilerRequested } : {}) }
+}
+
+/** Refuses a named entry point that the module does not have, or has in another stage. */
+function checkEntryPoint(wgsl, { entryPoint, stage, sourceLabel = '<inline-wgsl>' }) {
+  if (!entryPoint) return
+  const stages = entryStages(wgsl)
+  const found = stages.get(entryPoint)
+  if (!found) {
+    const has = [...stages].map(([name, s]) => `${name} (${s})`).join(', ')
+    throw usageError(`${sourceLabel} has no entry point '${entryPoint}'. It has: ${has || 'none'}`)
+  }
+  if (stage && stage !== found) throw usageError(`${sourceLabel}: entry point '${entryPoint}' is a ${found} shader, not ${stage}`)
+}
+
+const MAX_DIAGNOSTICS = 4000
+
+/** What a compiler said about WGSL that it did compile, for a report: warnings, cut where they are very long. */
+function diagnosticsOf(diagnostics) {
+  if (!diagnostics) return {}
+  const cut = diagnostics.length - MAX_DIAGNOSTICS
+  return { compilerDiagnostics: cut > 0 ? `${diagnostics.slice(0, MAX_DIAGNOSTICS)}\n... (${cut} more characters)` : diagnostics }
+}
+
+/** One line on those warnings, for the text reports. */
+function diagnosticLines({ compilerDiagnostics: said } = {}, who = 'compiler') {
+  if (!said) return []
+  const lines = said.split('\n').filter((l) => l.trim())
+  return [`${who} warnings: ${lines[0].trim().slice(0, 200)}${lines.length > 1 ? ` (${lines.length} lines, --json has them)` : ''}`]
+}
+
+/** The one entry point to compile when none is named. Tint writes a file for one entry point only. */
+function soleEntryPoint(wgsl, { entryPoint, stage, sourceLabel = '<inline-wgsl>' }) {
+  if (entryPoint) {
+    checkEntryPoint(wgsl, { entryPoint, stage, sourceLabel })
+    return entryPoint
+  }
+  const found = [...entryStages(wgsl)].filter(([, s]) => !stage || s === stage).map(([name]) => name)
+  if (found.length === 1) return found[0]
+  throw usageError(found.length
+    ? `${sourceLabel} has ${found.length} entry points (${found.join(', ')}), and Tint compiles one at a time. Name it with --entry.`
+    : `${sourceLabel} has no ${stage ? `${stage} ` : ''}entry point for Tint to compile`)
+}
+
+/** Runs a compiler on WGSL in `opts.dir`, or in a folder of its own that is gone afterwards. */
+function runCompiler(compiler, bin, wgsl, argsFor, { sourceLabel = '<inline-wgsl>', dir: givenDir, timeoutMs = 60_000 }) {
+  const dir = givenDir ?? mkdtempSync(join(tmpdir(), 'vw-shader-isa-'))
+  try {
+    const wgslPath = join(dir, 'shader.wgsl')
+    const spvPath = join(dir, 'shader.spv')
+    rmSync(spvPath, { force: true })
+    writeFileSync(wgslPath, wgsl)
+    const t0 = performance.now()
+    const res = spawnSync(bin, argsFor(wgslPath, spvPath), { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 })
+    const compileMs = Number((performance.now() - t0).toFixed(2))
+    if (res.error) {
+      throw new Error(`Failed to run ${compiler} (${bin}): ${res.error.message}`)
+    }
+    const said = (res.stderr || res.stdout || '').trim()
+    if (res.status !== 0) {
+      const sig = res.signal ? ` (signal ${res.signal})` : ''
+      throw new Error(`${compiler} WGSL->SPIR-V compilation failed for ${sourceLabel} (exit ${res.status}${sig}):\n${said}`)
+    }
+    if (!existsSync(spvPath)) throw new Error(`${compiler} (${bin}) wrote no SPIR-V for ${sourceLabel}${said ? `:\n${said}` : ''}`)
+    return { compiler, spirv: readFileSync(spvPath), compileMs, diagnostics: (res.stderr || '').trim() }
+  } finally {
+    if (!givenDir) rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Compiles WGSL to SPIR-V with naga: `{ compiler, spirv, compileMs, diagnostics }`. `opts.overrides` are written into
+ * the source as constants (`opts.materializeOverrides: false` leaves it alone). With `opts.dir` the module stays there
+ * as `shader.spv`. `opts.compact` drops what the entry point does not reach, as Tint always does.
+ */
+export function compileWgslWithNaga(wgsl, opts = {}) {
+  const source = opts.materializeOverrides === false ? wgsl : materializeOverrides(wgsl, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+  checkEntryPoint(source, opts)
+  return runCompiler('naga', opts.nagaBin ?? findNaga(), source, (wgslPath, spvPath) => [
+    '--spirv-version', opts.spirvVersion ?? '1.5',
+    ...(opts.compact ? ['--compact'] : []),
+    ...(opts.entryPoint ? ['--entry-point', opts.entryPoint] : []),
+    wgslPath, spvPath,
+  ], opts)
+}
+
+/**
+ * Compiles one entry point of WGSL to SPIR-V with Dawn's Tint, as `compileWgslWithNaga` does. Without
+ * `opts.entryPoint` the module must have one entry point (of `opts.stage`). `opts.nativeOverrides` hands the overrides
+ * to Tint's own `--overrides`, as Dawn does, instead of writing them into the source. `opts.validate` has Tint check
+ * its output with the SPIR-V validator it was built with.
+ */
+export function compileWgslWithTint(wgsl, opts = {}) {
+  const tintBin = opts.tintBin ?? findTint()
+  if (!tintBin) throw missingTint()
+  // Also in native mode: it refuses undeclared names, values out of range, and required overrides without a value.
+  const constant = opts.materializeOverrides === false ? wgsl : materializeOverrides(wgsl, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+  const decls = parseOverrideDecls(wgsl)
+  // Tint reads every value as a number.
+  const native = opts.nativeOverrides
+    ? Object.entries(mergeOverrides(decls, opts.overrides)).filter(([name]) => decls.some((d) => d.name === name)).map(([name, value]) => `${name}=${Number(value)}`)
+    : []
+  const entryPoint = soleEntryPoint(wgsl, opts)
+  return runCompiler('tint', tintBin, opts.nativeOverrides ? wgsl : constant, (wgslPath, spvPath) => [
+    '--format', 'spirv', '--entry-point', entryPoint,
+    ...(native.length ? ['--overrides', native.join(',')] : []),
+    ...(opts.validate ? ['--validate'] : []),
+    '-o', spvPath, wgslPath,
+  ], opts)
+}
+
+/** `OpSource`, `OpName`, `OpLine` and the like: what a compiler says about the source, not code. */
+const SPIRV_DEBUG_OPS = new Set([2, 3, 4, 5, 6, 7, 8, 317, 330])
+
+/** Sizes of a SPIR-V module, read from its instruction stream. `bodyInstructions` are those inside functions. */
+export function spirvStats(spirv) {
+  const view = new DataView(spirv.buffer, spirv.byteOffset, spirv.byteLength)
+  if (spirv.byteLength < 20 || spirv.byteLength % 4 || view.getUint32(0, true) !== 0x07230203) throw new Error('not a valid SPIR-V binary')
+  const version = view.getUint32(4, true)
+  const stats = { binaryBytes: spirv.byteLength, instructions: 0, bodyInstructions: 0, functions: 0, blocks: 0, variables: 0, debugInstructions: 0 }
+  let inBody = false
+  for (let at = 20; at < spirv.byteLength;) {
+    const word = view.getUint32(at, true)
+    const op = word & 0xffff
+    const size = (word >>> 16) * 4
+    if (!size || at + size > spirv.byteLength) throw new Error(`not a valid SPIR-V binary: bad instruction length at byte ${at}`)
+    if (op === 54) { stats.functions++; inBody = true } // OpFunction
+    if (op === 248) stats.blocks++ // OpLabel
+    if (op === 59) stats.variables++ // OpVariable
+    if (SPIRV_DEBUG_OPS.has(op)) stats.debugInstructions++
+    if (inBody) stats.bodyInstructions++
+    if (op === 56) inBody = false // OpFunctionEnd
+    stats.instructions++
+    at += size
+  }
+  return { spirvVersion: `${(version >>> 16) & 0xff}.${(version >>> 8) & 0xff}`, ...stats }
+}
 
 /** Lists Vulkan physical devices visible to `vk-shader-isa`. */
 export function listDevices({ binaryPath } = {}) {
@@ -747,7 +1033,8 @@ export function inspectSpirv(spvPath, opts = {}) {
 }
 
 /**
- * Compiles WGSL (file path or source string) via `naga` to SPIR-V and inspects it on Vulkan.
+ * Compiles WGSL (file path or source string) to SPIR-V and inspects it on Vulkan. `opts.compiler` is `naga` (the
+ * default), `tint` or `auto`; the report names the one that ran.
  */
 export function inspectWgsl(sourceOrPath, opts = {}) {
   const isPath = opts.isFile ?? (
@@ -763,35 +1050,26 @@ export function inspectWgsl(sourceOrPath, opts = {}) {
     ? replacedWgsl
     : materializeOverrides(replacedWgsl, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
 
-  const nagaBin = opts.nagaPath ?? findNaga()
+  checkEntryPoint(wgsl, { ...opts, sourceLabel })
+
+  // Before the native tool is built or a GPU is asked: a missing compiler is the caller's to fix.
+  const found = resolveCompiler(opts.compiler, opts)
+  const { compiler, compilerBin } = found
+  const compile = compiler === 'tint' ? compileWgslWithTint : compileWgslWithNaga
+  const entryPoint = compiler === 'tint' ? soleEntryPoint(wgsl, { ...opts, sourceLabel }) : opts.entryPoint
   const bin = opts.binaryPath ?? ensureBinary()
 
   const dir = mkdtempSync(join(tmpdir(), 'vw-shader-isa-'))
   try {
-    const wgslPath = join(dir, 'shader.wgsl')
-    const spvPath = join(dir, 'shader.spv')
-    writeFileSync(wgslPath, wgsl)
+    const built = compile(wgsl, {
+      dir, sourceLabel, entryPoint, stage: opts.stage, spirvVersion: opts.spirvVersion, materializeOverrides: false,
+      nagaBin: compilerBin, tintBin: compilerBin,
+    })
+    const compileMs = Number(built.compileMs.toFixed(1))
 
-    const nagaArgs = ['--spirv-version', opts.spirvVersion ?? '1.5']
-    if (opts.entryPoint) nagaArgs.push('--entry-point', opts.entryPoint)
-    nagaArgs.push(wgslPath, spvPath)
-
-    const t0 = performance.now()
-    const nagaRes = spawnSync(nagaBin, nagaArgs, { encoding: 'utf8', timeout: 60_000 })
-    const nagaMs = Number((performance.now() - t0).toFixed(1))
-    if (nagaRes.error) {
-      throw new Error(`Failed to run naga (${nagaBin}): ${nagaRes.error.message}`)
-    }
-    if (nagaRes.status !== 0) {
-      const sig = nagaRes.signal ? ` (signal ${nagaRes.signal})` : ''
-      throw new Error(
-        `naga WGSL->SPIR-V compilation failed for ${sourceLabel} (exit ${nagaRes.status}${sig}):\n` +
-        `${(nagaRes.stderr || nagaRes.stdout || '').trim()}`,
-      )
-    }
-
-    const report = inspectSpirv(spvPath, {
+    const report = inspectSpirv(join(dir, 'shader.spv'), {
       ...opts,
+      entryPoint,
       validateSpirv: false,
       binaryPath: bin,
       sourceLabel,
@@ -799,14 +1077,25 @@ export function inspectWgsl(sourceOrPath, opts = {}) {
     })
     return {
       ...report,
-      timingMs: {
-        nagaMs,
-        vulkanMs: report.timingMs.vulkanMs,
-        totalMs: Number((nagaMs + report.timingMs.vulkanMs).toFixed(1)),
-      },
+      ...compilerOf(found),
+      ...diagnosticsOf(built.diagnostics),
+      timingMs: sumTimings([{ [`${compiler}Ms`]: compileMs, vulkanMs: report.timingMs.vulkanMs }]),
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/** Adds up the timings of reports. `tintMs` is there only when Tint ran, so that naga's reports stay as they were. */
+function sumTimings(timings) {
+  const sum = (key) => timings.reduce((n, t) => n + (t?.[key] ?? 0), 0)
+  const round = (n) => Number(n.toFixed(1))
+  const nagaMs = sum('nagaMs'), tintMs = sum('tintMs'), vulkanMs = sum('vulkanMs')
+  return {
+    nagaMs: round(nagaMs),
+    ...(timings.some((t) => t?.tintMs !== undefined) ? { tintMs: round(tintMs) } : {}),
+    vulkanMs: round(vulkanMs),
+    totalMs: round(nagaMs + tintMs + vulkanMs),
   }
 }
 
@@ -967,8 +1256,17 @@ function installWebGpuGlobals() {
   globalThis.GPUMapMode ??= { READ: 1, WRITE: 2 }
 }
 
-function createRecordingDevice() {
+/** What a pipeline fixes besides its shader. Two that differ here are different pipelines, whatever their shaders. */
+function pipelineState(d) {
+  const plain = (v) => JSON.stringify(v, (_, x) => (x?.__wgsl !== undefined ? createHash('sha256').update(x.__wgsl).digest('hex').slice(0, 16) : x))
+  if (d.compute) return plain([d.layout])
+  const { targets } = d.fragment ?? {}
+  return plain([d.layout, d.vertex, targets, d.primitive, d.depthStencil, d.multisample])
+}
+
+async function createRecordingDevice() {
   installWebGpuGlobals()
+  const { getPipelineRegistrySnapshot, markLoaderDismissed, onLatePipelineCompile } = await import('../page/pipeline-registry.ts')
   const pipelines = []
   const stub = (extra = {}) => ({ destroy() {}, createView() { return {} }, ...extra })
   const recordCompute = (d) => {
@@ -979,6 +1277,8 @@ function createRecordingDevice() {
       overrides: d.compute.constants ?? {},
       wgsl: d.compute.module.__wgsl,
       shader: d.compute.module.__label,
+      state: pipelineState(d),
+      autoLayout: d.layout === 'auto',
     })
     return stub()
   }
@@ -992,6 +1292,8 @@ function createRecordingDevice() {
       overrides: stageDesc.constants ?? {},
       wgsl: stageDesc.module.__wgsl,
       shader: stageDesc.module.__label,
+      state: pipelineState(d),
+      autoLayout: d.layout === 'auto',
     })
     return stub()
   }
@@ -1013,7 +1315,20 @@ function createRecordingDevice() {
     createRenderPipeline: recordRender,
     createRenderPipelineAsync: async (d) => recordRender(d),
   }
-  return { device, pipelines }
+  // The registry names the warm phase of a pipeline only when it is made after the loader, and then not of the phases
+  // that may be late. If all of those that it leaves out are in one phase, that is the phase of the rest.
+  const phases = new Map()
+  markLoaderDismissed(device)
+  onLatePipelineCompile(device, (e) => { phases.set(e.label, e.warmPhase) })
+  /** The recorded pipelines, each with the `warmPhase` the page registered it with, or null when that is not known. */
+  const registered = async () => {
+    await new Promise((done) => { setImmediate(done) })
+    const { byPhase } = getPipelineRegistrySnapshot(device)
+    const silent = ['upgrade', 'idle', 'studio'].filter((phase) => byPhase[phase] > 0)
+    const rest = silent.length === 1 ? silent[0] : null
+    return pipelines.map((p) => ({ ...p, warmPhase: phases.get(p.label) ?? rest }))
+  }
+  return { device, pipelines, registered }
 }
 
 const DEFAULT_CITY_WORLD = {
@@ -1124,8 +1439,9 @@ const RECORDED_PASSES = {
 }
 
 async function extractRecordedPass(passName, opts) {
-  const { device, pipelines } = createRecordingDevice()
-  await RECORDED_PASSES[passName](device, { f16: opts.f16 ?? true, pipelines })
+  const { device, pipelines: recorded, registered } = await createRecordingDevice()
+  await RECORDED_PASSES[passName](device, { f16: opts.f16 ?? true, pipelines: recorded })
+  const pipelines = await registered()
   const list = pipelines.filter((p) => (!opts.pipeline || opts.pipeline === 'all' || p.label === opts.pipeline)
     && (!opts.entryPoint || p.entryPoint === opts.entryPoint))
   if (!list.length) {
@@ -1276,9 +1592,10 @@ export async function extractEnginePassShaders(name, opts = {}) {
   }
 
   if (passName === 'taa') {
-    const { device, pipelines } = createRecordingDevice()
+    const { device, registered } = await createRecordingDevice()
     const { createTaa } = await import('../page/taa.ts')
     await createTaa(device, [1920, 1080], {})
+    const pipelines = await registered()
     if (opts.entryPoint) {
       throw usageError(
         `--entry '${opts.entryPoint}' is not supported for pass 'taa'. ` +
@@ -1296,9 +1613,10 @@ export async function extractEnginePassShaders(name, opts = {}) {
   }
 
   if (passName === 'puffs') {
-    const { device, pipelines } = createRecordingDevice()
+    const { device, registered } = await createRecordingDevice()
     const { puffs } = await import('../page/puffs.ts')
     await puffs(device, 'rgba16float')
+    const pipelines = await registered()
     if (opts.entryPoint) {
       throw usageError(
         `--entry '${opts.entryPoint}' is not supported for pass 'puffs'. ` +
@@ -1334,56 +1652,24 @@ export async function inspectEnginePass(name, opts = {}) {
         `--pipeline and --entry cannot be combined with --pass all; target a single pass (${ENGINE_PASSES.join(', ')}).`,
       )
     }
-    const userOverrides = opts.overrides ?? {}
-    const extracted = {}
-    const unionDeclared = new Set()
-    for (const name of CORE_ENGINE_PASSES) {
-      const specs = await extractEnginePassShaders(name, { ...opts, overrides: {} })
-      extracted[name] = specs
-      for (const spec of specs) {
-        const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
-        for (const k of listDeclaredOverrides(replaced)) unionDeclared.add(k)
-      }
-    }
-    const unknown = Object.keys(userOverrides).filter((k) => !unionDeclared.has(k))
-    if (unknown.length) {
-      throw usageError(
-        `Undeclared WGSL override(s) for --pass all: ${unknown.join(', ')}. ` +
-        `Declared across engine passes: ${[...unionDeclared].sort().join(', ')}`,
-      )
-    }
-
-    // Preflight overrides & replacements across ALL passes before inspecting the first one.
-    const preparedPasses = {}
-    for (const name of CORE_ENGINE_PASSES) {
-      preparedPasses[name] = extracted[name].map((spec) => {
-        const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
-        const declared = listDeclaredOverrides(replaced)
-        const matchingUser = Object.fromEntries(
-          Object.entries(userOverrides).filter(([k]) => declared.has(k)),
-        )
-        const merged = { ...spec.overrides, ...matchingUser }
-        if (opts.materializeOverrides !== false) {
-          materializeOverrides(replaced, merged, { allowUnknown: !!opts.allowUnknownOverrides })
-        }
-        return { ...spec, overrides: merged }
-      })
-    }
-
+    const preparedPasses = await prepareCorePasses(opts)
     const passes = {}
     let totalMs = 0
     let device = 'unknown'
     let driver = 'unknown'
+    let compiler = {}
     for (const name of CORE_ENGINE_PASSES) {
       const r = await inspectExtractedPassSpecs(name, preparedPasses[name], opts)
       passes[name] = r
       totalMs += r.timingMs?.totalMs ?? 0
       if (r.device && r.device !== 'unknown') { device = r.device; driver = r.driver }
+      compiler = compilerOf(r)
     }
     return {
       pass: 'all',
       device,
       driver,
+      ...compiler,
       passes,
       timingMs: { totalMs: Number(totalMs.toFixed(1)) },
     }
@@ -1393,6 +1679,46 @@ export async function inspectEnginePass(name, opts = {}) {
   return inspectExtractedPassSpecs(passName, specs, opts)
 }
 
+/** The specs of every core pass, for `--pass all`: overrides go to the shaders that declare them, and one that none does is an error. */
+async function prepareCorePasses(opts) {
+  const userOverrides = opts.overrides ?? {}
+  const extracted = {}
+  const unionDeclared = new Set()
+  for (const name of CORE_ENGINE_PASSES) {
+    const specs = await extractEnginePassShaders(name, { ...opts, overrides: {} })
+    extracted[name] = specs
+    for (const spec of specs) {
+      const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
+      for (const k of listDeclaredOverrides(replaced)) unionDeclared.add(k)
+    }
+  }
+  const unknown = Object.keys(userOverrides).filter((k) => !unionDeclared.has(k))
+  if (unknown.length) {
+    throw usageError(
+      `Undeclared WGSL override(s) for --pass all: ${unknown.join(', ')}. ` +
+      `Declared across engine passes: ${[...unionDeclared].sort().join(', ')}`,
+    )
+  }
+
+  // Preflight overrides & replacements across ALL passes before inspecting the first one.
+  const preparedPasses = {}
+  for (const name of CORE_ENGINE_PASSES) {
+    preparedPasses[name] = extracted[name].map((spec) => {
+      const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
+      const declared = listDeclaredOverrides(replaced)
+      const matchingUser = Object.fromEntries(
+        Object.entries(userOverrides).filter(([k]) => declared.has(k)),
+      )
+      const merged = { ...spec.overrides, ...matchingUser }
+      if (opts.materializeOverrides !== false) {
+        materializeOverrides(replaced, merged, { allowUnknown: !!opts.allowUnknownOverrides })
+      }
+      return { ...spec, overrides: merged }
+    })
+  }
+  return preparedPasses
+}
+
 async function inspectExtractedPassSpecs(passName, specs, opts) {
   // Preflight replacements and overrides across ALL matched pipelines before compiling the first one.
   for (const spec of specs) {
@@ -1400,11 +1726,10 @@ async function inspectExtractedPassSpecs(passName, specs, opts) {
     if (opts.materializeOverrides !== false) {
       materializeOverrides(replaced, spec.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
     }
+    checkEntryPoint(replaced, { ...spec, sourceLabel: `${passName}/${spec.label}` })
   }
   const runInspect = wgslInspector(opts)
   const results = []
-  let totalNagaMs = 0
-  let totalVulkanMs = 0
   for (const spec of specs) {
     const r = await runInspect(spec.wgsl, {
       ...opts,
@@ -1414,8 +1739,6 @@ async function inspectExtractedPassSpecs(passName, specs, opts) {
       overrides: spec.overrides,
       sourceLabel: `${passName}/${spec.label}`,
     })
-    totalNagaMs += r.timingMs?.nagaMs ?? 0
-    totalVulkanMs += r.timingMs?.vulkanMs ?? 0
     results.push({ label: spec.label, ...(spec.role ? { role: spec.role } : {}), overrides: spec.overrides, ...r })
   }
 
@@ -1431,12 +1754,9 @@ async function inspectExtractedPassSpecs(passName, specs, opts) {
     device: first?.device ?? 'unknown',
     vendorId: first?.vendorId ?? 0,
     driver: first?.driver ?? 'unknown',
+    ...compilerOf(first),
     pipelines: results,
-    timingMs: {
-      nagaMs: Number(totalNagaMs.toFixed(1)),
-      vulkanMs: Number(totalVulkanMs.toFixed(1)),
-      totalMs: Number((totalNagaMs + totalVulkanMs).toFixed(1)),
-    },
+    timingMs: sumTimings(results.map((r) => r.timingMs)),
   }
 }
 
@@ -1445,9 +1765,9 @@ async function inspectExtractedPassSpecs(passName, specs, opts) {
 const STAGES = ['compute', 'fragment', 'vertex']
 
 /** Entry point name to stage, for every entry point the WGSL declares. */
-function entryStages(wgsl) {
+export function entryStages(wgsl) {
   const found = new Map()
-  for (const m of stripWgslComments(wgsl).matchAll(/@(compute|fragment|vertex)\b[^{};]*?\bfn\s+(\w+)/g)) found.set(m[2], m[1])
+  for (const m of stripWgslComments(wgsl).matchAll(/@\s*(compute|fragment|vertex)\b[^{};]*?\bfn\s+([\p{XID_Start}_]\p{XID_Continue}*)/gu)) found.set(m[2], m[1])
   return found
 }
 
@@ -1460,6 +1780,15 @@ const CAPTURE_LABELS = [
   [/^(taa|fsr)\b/, 'taa'], [/^(puffs?|billows|flame-tongues)\b/, 'puffs'], [/^paged-cascade-mips\b/, 'pagedCascadeMips'], [/^(far|hiz-spd)\b/, 'far'],
   [/^gi\b/, 'gi'], [/^(gtao|contact-shadow)\b/, 'gtao'], [/^froxel\b/, 'froxelFog'], [/^glow\b/, 'glow'],
 ]
+
+/**
+ * The engine pass that makes what the page calls `label` (a pipeline, shader module or frame pass), or null.
+ * @param {string | undefined} label
+ * @returns {string | null}
+ */
+export function enginePassOfLabel(label) {
+  return CAPTURE_LABELS.find(([re]) => re.test(label ?? ''))?.[1] ?? null
+}
 
 /**
  * Finds the source of captured pipelines that were saved without it, as frame-lab does today, in this checkout's engine
@@ -1479,7 +1808,7 @@ function checkoutSources() {
   }
   return async (pipe, framePass, entryPoint) => {
     const shaders = (Array.isArray(pipe.shaders) ? pipe.shaders : []).filter((s) => typeof s === 'string' && s)
-    const names = new Set([...shaders, framePass, pipe.label].map((l) => CAPTURE_LABELS.find(([re]) => re.test(l ?? ''))?.[1]).filter(Boolean))
+    const names = new Set([...shaders, framePass, pipe.label].map(enginePassOfLabel).filter(Boolean))
     if (!names.size) return { missing: 'no engine pass here has such a label' }
     const reasons = []
     for (const name of names) {
@@ -1629,12 +1958,13 @@ export async function extractFrameCapturePipelines(json, opts = {}) {
   const used = new Set()
   const specs = matched.map((p) => {
     const { kept, ignored } = capturedConstants(p.label, p.stage, p.stages)
-    const declared = listDeclaredOverrides(opts.replace?.length ? applyWgslReplacements(p.stage.wgsl, opts.replace) : p.stage.wgsl)
+    const source = opts.replace?.length ? applyWgslReplacements(p.stage.wgsl, opts.replace) : p.stage.wgsl
+    const declared = listDeclaredOverrides(source)
     const over = Object.entries(asked).filter(([k]) => declared.has(k))
     for (const [k] of over) used.add(k)
     return {
       label: p.label, stage: p.stage.stage, entryPoint: p.stage.entryPoint, framePasses: [...p.passes], wgslHash: p.wgslHash,
-      overrides: { ...kept, ...Object.fromEntries(over) }, wgsl: p.stage.wgsl,
+      overrides: mergeOverrides(parseOverrideDecls(source), kept, Object.fromEntries(over)), wgsl: p.stage.wgsl,
       ...(p.stage.enginePass ? { enginePass: p.stage.enginePass, ignoredConstants: ignored } : {}),
     }
   })
@@ -1794,19 +2124,16 @@ export async function inspectMatrix(target, variantsInput, opts = {}) {
       const v = variants[vi]
       const displayName = multiBase ? `${baseLabel}:${v.name}` : v.name
       const effectiveReplace = [...cliReplace, ...v.replace]
-      const effectiveOverrides = {
-        ...(base.overrides ?? {}),
-        ...cliOverrides,
-        ...v.constants,
-        ...v.overrides,
-      }
       const rawSource = v.wgsl ?? base.wgsl
       let preparedWgsl
+      let effectiveOverrides
       try {
         const replaced = effectiveReplace.length ? applyWgslReplacements(rawSource, effectiveReplace) : rawSource
+        effectiveOverrides = mergeOverrides(parseOverrideDecls(replaced), base.overrides, cliOverrides, v.constants, v.overrides)
         preparedWgsl = opts.materializeOverrides === false
           ? replaced
           : materializeOverrides(replaced, effectiveOverrides, { allowUnknown: !!opts.allowUnknownOverrides })
+        checkEntryPoint(preparedWgsl, { ...base, sourceLabel: baseLabel })
       } catch (err) {
         throw usageError(`Variant '${displayName}': ${err.message}`)
       }
@@ -1830,11 +2157,10 @@ export async function inspectMatrix(target, variantsInput, opts = {}) {
   const runInspect = wgslInspector(opts)
   const rows = []
   const baselinesByBase = new Map()
-  let totalNagaMs = 0
-  let totalVulkanMs = 0
   let device = 'unknown'
   let vendorId = 0
   let driver = 'unknown'
+  let compiler = {}
 
   for (const item of plan) {
     const r = await runInspect(item.preparedWgsl, {
@@ -1847,10 +2173,7 @@ export async function inspectMatrix(target, variantsInput, opts = {}) {
       overrides: item.effectiveOverrides,
       sourceLabel: item.sourceLabel,
     })
-    const nagaMs = r.timingMs?.nagaMs ?? 0
-    const vulkanMs = r.timingMs?.vulkanMs ?? 0
-    totalNagaMs += nagaMs
-    totalVulkanMs += vulkanMs
+    compiler = compilerOf(r)
     if (r.device && r.device !== 'unknown') {
       device = r.device
       vendorId = r.vendorId ?? vendorId
@@ -1915,6 +2238,7 @@ export async function inspectMatrix(target, variantsInput, opts = {}) {
       reflectedBindings: r.reflectedBindings ?? 0,
       primary: r.primary ?? null,
       executables: r.executables ?? [],
+      ...(r.compilerDiagnostics ? { compilerDiagnostics: r.compilerDiagnostics } : {}),
       timingMs: r.timingMs ?? { nagaMs: 0, vulkanMs: 0, totalMs: 0 },
     })
   }
@@ -1925,13 +2249,91 @@ export async function inspectMatrix(target, variantsInput, opts = {}) {
     device,
     vendorId,
     driver,
+    ...compiler,
     baseline: variants[0].name,
     variants: rows,
-    timingMs: {
-      nagaMs: Number(totalNagaMs.toFixed(1)),
-      vulkanMs: Number(totalVulkanMs.toFixed(1)),
-      totalMs: Number((totalNagaMs + totalVulkanMs).toFixed(1)),
+    timingMs: sumTimings(rows.map((r) => r.timingMs)),
+  }
+}
+
+// ── naga beside Tint ─────────────────────────────────────────────────────────
+
+const COMPARED_FIELDS = ['binaryBytes', 'instructions', 'bodyInstructions', 'blocks', 'variables', 'functions']
+
+function readShaderFile(path, kind) {
+  const abs = resolve(path)
+  if (!existsSync(abs)) throw usageError(`Cannot find ${kind} file: ${abs}`)
+  if (statSync(abs).isDirectory()) throw usageError(`Expected a ${kind} file, got a directory: ${abs}`)
+  return { abs, text: readFileSync(abs, 'utf8') }
+}
+
+/** The shaders that a `--compare-compilers` command names, ready to compile. */
+async function comparedSpecs(opts) {
+  if (opts.specs) return opts.specs
+  if (opts.wgsl) {
+    const { abs, text } = readShaderFile(opts.wgsl, 'WGSL')
+    return [{ label: abs, stage: opts.stage, entryPoint: opts.entryPoint, overrides: opts.overrides, wgsl: text }]
+  }
+  if (opts.vxshader) {
+    const { absPath, stage, entryPoint, wrappedWgsl } = await compileVxShaderSource(opts.vxshader, opts.stage)
+    return [{ label: absPath, stage, entryPoint: opts.entryPoint ?? entryPoint, overrides: opts.overrides, wgsl: wrappedWgsl }]
+  }
+  if (opts.fromFrame) {
+    const { abs, json } = loadFrameCapture(opts.fromFrame)
+    return extractFrameCapturePipelines(json, { ...opts, sourceLabel: abs })
+  }
+  if (opts.pass !== 'all') return extractEnginePassShaders(opts.pass, opts)
+  if (opts.pipeline || opts.entryPoint) {
+    throw usageError(`--pipeline and --entry cannot be combined with --pass all; target a single pass (${ENGINE_PASSES.join(', ')}).`)
+  }
+  return Object.values(await prepareCorePasses(opts)).flat()
+}
+
+/** `{ naga, tint, delta, pct }` of each compared field, Tint against naga. */
+function compareStats(naga, tint) {
+  return Object.fromEntries(COMPARED_FIELDS.map((field) => {
+    const delta = tint[field] - naga[field]
+    return [field, { naga: naga[field], tint: tint[field], delta, pct: naga[field] ? Number(((delta / naga[field]) * 100).toFixed(2)) : null }]
+  }))
+}
+
+/**
+ * Compiles the same shaders with naga and Tint and compares the SPIR-V. No GPU is asked. The target is `opts.wgsl` or
+ * `opts.vxshader` (paths), `opts.pass`, `opts.fromFrame` or `opts.specs`. naga runs with `--compact`, because Tint also
+ * leaves out what the entry point does not reach. A compiler that is missing is a usage error that names it.
+ */
+export async function compareCompilers(opts = {}) {
+  const tint = opts.tintPath ?? findTint()
+  let naga = null
+  try { naga = opts.nagaPath ?? findNaga() } catch { /* Named below. */ }
+  if (!tint || !naga) {
+    const missing = [!naga && 'naga', !tint && 'tint'].filter(Boolean)
+    const how = [!naga && 'Install naga-cli (cargo install naga-cli) or set NAGA_BIN=/path/to/naga.', !tint && missingTint().message]
+    throw usageError(`--compare-compilers needs naga and tint; missing: ${missing.join(', ')}. ${how.filter(Boolean).join(' ')}`)
+  }
+  const prepared = (await comparedSpecs(opts)).map((spec) => {
+    const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
+    const wgsl = materializeOverrides(replaced, spec.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+    const entryPoint = soleEntryPoint(wgsl, { entryPoint: spec.entryPoint, stage: spec.stage, sourceLabel: spec.label })
+    return { label: spec.label, stage: spec.stage ?? entryStages(wgsl).get(entryPoint) ?? null, entryPoint, overrides: spec.overrides ?? {}, wgsl }
+  })
+  const pipelines = prepared.map(({ wgsl, ...spec }) => {
+    const common = { entryPoint: spec.entryPoint, stage: spec.stage, sourceLabel: spec.label, materializeOverrides: false }
+    const side = ({ spirv, compileMs, diagnostics }) => ({ ...spirvStats(spirv), compileMs, ...diagnosticsOf(diagnostics) })
+    const byNaga = side(compileWgslWithNaga(wgsl, { ...common, nagaBin: naga, compact: true }))
+    const byTint = side(compileWgslWithTint(wgsl, { ...common, tintBin: tint }))
+    return { ...spec, naga: byNaga, tint: byTint, deltas: compareStats(byNaga, byTint) }
+  })
+  const total = (side) => Object.fromEntries(COMPARED_FIELDS.map((f) => [f, pipelines.reduce((n, p) => n + p[side][f], 0)]))
+  return {
+    mode: 'compare-compilers',
+    compilers: {
+      naga: { path: naga, version: compilerVersionOf('naga', naga) },
+      tint: { path: tint, version: compilerVersionOf('tint', tint) },
     },
+    pipelines,
+    totals: compareStats(total('naga'), total('tint')),
+    timingMs: sumTimings(pipelines.map((p) => ({ nagaMs: p.naga.compileMs, tintMs: p.tint.compileMs }))),
   }
 }
 
@@ -1967,6 +2369,21 @@ function fmtSignedKB(deltaBytes) {
   return deltaBytes > 0 ? `+${kb} KB` : `${kb} KB`
 }
 
+export function formatCompilerComparison(report) {
+  const { naga, tint } = report.compilers
+  const cell = (d) => `${d.naga} -> ${d.tint} (${fmtSigned(d.pct, '%')})`
+  const rows = [...report.pipelines, ...(report.pipelines.length > 1 ? [{ label: 'total', deltas: report.totals }] : [])]
+    .map(({ label, deltas: d }) => [label, cell(d.binaryBytes), cell(d.bodyInstructions), cell(d.blocks), cell(d.variables)])
+  const table = [['Shader', 'SPIR-V bytes', 'Body instr', 'Blocks', 'Vars'], ...rows]
+  const widths = table[0].map((_, col) => Math.max(...table.map((r) => r[col].length)))
+  return [
+    `SPIR-V of naga ${naga.version ?? ''} -> tint ${tint.version ?? ''} (compile ${report.timingMs.nagaMs} -> ${report.timingMs.tintMs} ms, no GPU)`,
+    ...table.map((r) => `  ${r.map((c, col) => c.padEnd(widths[col])).join('  ').trimEnd()}`),
+    '  Tint clamps indices for WebGPU robustness and naga here does not, so more code from Tint is expected.',
+    ...report.pipelines.flatMap((p) => COMPILERS.flatMap((name) => diagnosticLines(p[name], name)).map((l) => `  ${p.label}: ${l}`)),
+  ].join('\n')
+}
+
 /** One line for each analysed executable, for the tables. A report of one shader prints the whole analysis. */
 function irSummary(report) {
   return (report.executables ?? []).filter((e) => e.irAnalysis).map(({ name, irAnalysis: a }) => {
@@ -1976,6 +2393,13 @@ function irSummary(report) {
       `tex ${a.mix.tex}, global ${a.mix.globalMem}, control ${a.mix.control}` +
       (hot ? `, hottest ${hot.label} ${hot.spillOps}/${hot.instructions}` : '')
   })
+}
+
+/** ` via naga 31.0.1`, or nothing for a report that names no compiler. */
+function viaCompiler({ compiler, compilerVersion, compilerRequested }) {
+  if (!compiler) return ''
+  const fellBack = compilerRequested === 'auto' && compiler === 'naga' ? ' (auto: no tint found)' : ''
+  return ` via ${compiler}${compilerVersion ? ` ${compilerVersion}` : ''}${fellBack}`
 }
 
 export function formatMatrixReport(report) {
@@ -2027,9 +2451,9 @@ export function formatMatrixReport(report) {
     rightAlign.has(headers[col]) ? c.padStart(widths[col]) : c.padEnd(widths[col])
   )).join('  ')
 
-  const irLines = rows.flatMap((r) => irSummary(r).map((l) => `  ${r.name}: ${l}`))
+  const irLines = rows.flatMap((r) => [...irSummary(r), ...diagnosticLines(r)].map((l) => `  ${r.name}: ${l}`))
   const sep = '  ' + widths.map((w) => '-'.repeat(w)).join('  ')
-  const head = `ISA matrix (${targetDesc}) on ${report.device} (${report.driver}) [${report.timingMs?.totalMs ?? 0} ms]`
+  const head = `ISA matrix (${targetDesc}) on ${report.device} (${report.driver})${viaCompiler(report)} [${report.timingMs?.totalMs ?? 0} ms]`
   return [head, `  ${baselineNote}`, fmtRow(headers), sep, ...tableRows.map(fmtRow), ...irLines].join('\n')
 }
 
@@ -2052,11 +2476,12 @@ function formatIsa(report) {
   if (report.mode === 'matrix' && Array.isArray(report.variants)) {
     return formatMatrixReport(report)
   }
+  if (report.mode === 'compare-compilers') return formatCompilerComparison(report)
   if (report.pass === 'all') {
     return Object.entries(report.passes).map(([, p]) => formatReport(p)).join('\n\n')
   }
   if (Array.isArray(report.pipelines) && report.pipelines.length > 1) {
-    const head = `${report.pass} on ${report.device} (${report.driver}) [${report.timingMs.totalMs} ms]`
+    const head = `${report.pass} on ${report.device} (${report.driver})${viaCompiler(report)} [${report.timingMs.totalMs} ms]`
     const width = Math.max(32, ...report.pipelines.map((p) => p.label.length + (p.role ? p.role.length + 3 : 0)))
     const rows = report.pipelines.map((p) => {
       const e = p.primary ?? {}
@@ -2065,7 +2490,7 @@ function formatIsa(report) {
       const rolePart = p.role ? ` [${p.role}]` : ''
       return `  ${(p.label + rolePart).padEnd(width)} ${p.stage.padEnd(8)} regs=${fmtNum(e.registers).padEnd(4)} ${spillPart.padEnd(10)} instr=${fmtInstr(e.instructionCount, e.instructionCountSource).padEnd(12)} ${occPart.padEnd(11)} (${p.timingMs.totalMs} ms)`
     })
-    const irLines = report.pipelines.flatMap((p) => irSummary(p).map((l) => `  ${p.label}: ${l}`))
+    const irLines = report.pipelines.flatMap((p) => [...irSummary(p), ...diagnosticLines(p)].map((l) => `  ${p.label}: ${l}`))
     return [head, ...rows, ...irLines].join('\n')
   }
   const e = report.primary ?? {}
@@ -2075,11 +2500,12 @@ function formatIsa(report) {
   const spillLine = e.spillCount !== null ? `  spills=${e.spillCount}` : ''
   const roleTag = report.role ? ` (${report.role})` : ''
   const lines = [
-    `${report.source}${roleTag} [${report.stage}:${report.entryPoint}] on ${report.device} (${report.driver})`,
+    `${report.source}${roleTag} [${report.stage}:${report.entryPoint}] on ${report.device} (${report.driver})${viaCompiler(report)}`,
     `  registers=${fmtNum(e.registers)}  localMem=${fmtNum(e.localMemoryBytes, 'B')}${spillLine}  stack=${fmtNum(e.stackBytes, 'B')}  shared=${fmtNum(e.sharedMemoryBytes, 'B')}`,
     `  instructions=${fmtInstr(e.instructionCount, e.instructionCountSource)}  binarySize=${fmtNum(e.binarySizeBytes, 'B')}  subgroup=${fmtNum(e.subgroupSize)}  occupancy=${occText}`,
-    `  bindings=${report.reflectedBindings}  time=${report.timingMs?.totalMs ?? 0} ms (naga ${report.timingMs?.nagaMs ?? 0} ms, vk ${report.timingMs?.vulkanMs ?? 0} ms)`,
+    `  bindings=${report.reflectedBindings}  time=${report.timingMs?.totalMs ?? 0} ms (${report.compiler ?? 'naga'} ${report.timingMs?.[`${report.compiler ?? 'naga'}Ms`] ?? 0} ms, vk ${report.timingMs?.vulkanMs ?? 0} ms)`,
   ]
+  lines.push(...diagnosticLines(report).map((l) => `  ${l}`))
   for (const { name, irAnalysis } of report.executables ?? []) {
     if (irAnalysis) lines.push(`  IR [${name}]`, ...formatIrAnalysis(irAnalysis).split('\n').map((l) => `    ${l}`))
   }
@@ -2090,7 +2516,7 @@ export function formatDiff(diff) {
   const d = diff.deltas
   const status = diff.verdict.toUpperCase()
   const lines = [
-    `ISA diff (${status}) on ${diff.device} (${diff.driver})`,
+    `ISA diff (${status}) on ${diff.device} (${diff.driver})${viaCompiler(diff)}`,
     `  before: ${diff.before.source} [${diff.before.stage}:${diff.before.entryPoint}]`,
     `  after:  ${diff.after.source} [${diff.after.stage}:${diff.after.entryPoint}]`,
     `  registers:    ${fmtNum(d.registers.before)} -> ${fmtNum(d.registers.after)} (${fmtSigned(d.registers.delta)}${d.registers.pct !== null ? `, ${fmtSigned(d.registers.pct, '%')}` : ''})`,
@@ -2101,7 +2527,7 @@ export function formatDiff(diff) {
     `  instructions: ${fmtInstr(d.instructionCount.before, diff.before.instructionCountSource)} -> ${fmtInstr(d.instructionCount.after, diff.after.instructionCountSource)} (${fmtSigned(d.instructionCount.delta)}${d.instructionCount.pct !== null ? `, ${fmtSigned(d.instructionCount.pct, '%')}` : ''})`,
     `  binarySize:   ${fmtNum(d.binarySizeBytes.before, 'B')} -> ${fmtNum(d.binarySizeBytes.after, 'B')} (${fmtSigned(d.binarySizeBytes.delta, 'B')})`,
     `  occupancy<=:  ${fmtNum(d.estimatedOccupancyPct.before, '%')} -> ${fmtNum(d.estimatedOccupancyPct.after, '%')} (${fmtSigned(d.estimatedOccupancyPct.delta, '%')}, reg-only est)`,
-    ...[['before', diff.before], ['after', diff.after]].flatMap(([side, r]) => irSummary(r).map((l) => `  ${side}: ${l}`)),
+    ...[['before', diff.before], ['after', diff.after]].flatMap(([side, r]) => [...irSummary(r), ...diagnosticLines(r)].map((l) => `  ${side}: ${l}`)),
   ]
   return lines.join('\n')
 }
@@ -2157,6 +2583,10 @@ export function parseCli(argv) {
       if (!file?.trim() || (a === '--out' && file.startsWith('-'))) throw new Error('Missing file path for --out')
       opts.out = file
     }
+    else if (a === '--compiler' || a.startsWith('--compiler=')) {
+      opts.compiler = parseCompilerChoice(a === '--compiler' ? argv[++i] : a.slice('--compiler='.length))
+    }
+    else if (a === '--compare-compilers') opts.compareCompilers = true
     else if (a === '--dump-ir') opts.dumpIr = true
     else if (a === '--analyze-ir') opts.analyzeIr = opts.dumpIr = true
     else if (a === '--list-devices') opts.listDevices = true
@@ -2167,8 +2597,24 @@ export function parseCli(argv) {
   return opts
 }
 
-/** Validates an `--out` file path upfront (rejects existing directories or non-directory parent paths). */
-export function validateOutPath(outPath) {
+/**
+ * Whether two paths name one file: the same path once `..` is resolved, or the same file through a link. Each path is
+ * looked up as written and resolved, as readers do either: `absent/../a.wgsl` is a file only once it is resolved.
+ */
+function isSameFile(a, b) {
+  if (resolve(a) === resolve(b)) return true
+  const [x, y] = [a, b].map((path) => [path, resolve(path)].map((p) => statSync(p, { throwIfNoEntry: false })).filter(Boolean))
+  return x.some((i) => y.some((j) => i.dev === j.dev && i.ino === j.ino))
+}
+
+/**
+ * Validates an `--out` file path upfront: no existing directory, no parent that is a file, and none of the files in
+ * `inputs`. Returns the absolute path to write.
+ * @param {string} outPath
+ * @param {readonly (string | undefined)[]} [inputs]
+ * @returns {string}
+ */
+export function validateOutPath(outPath, inputs = []) {
   if (typeof outPath !== 'string' || !outPath.trim()) {
     throw usageError('Missing file path for --out')
   }
@@ -2188,12 +2634,31 @@ export function validateOutPath(outPath) {
     if (parent === cur) break
     cur = parent
   }
+  for (const input of inputs) {
+    if (input && isSameFile(abs, input)) throw usageError(`--out would overwrite an input file: ${input}`)
+  }
+  return abs
 }
 
-function writeOutPayload(out, payload) {
-  validateOutPath(out)
-  mkdirSync(dirname(out), { recursive: true })
-  writeFileSync(out, payload)
+/**
+ * Writes an `--out` file, making its folders. The path is the one that was checked, with `..` resolved, and the inputs
+ * are checked again right before the write: files and links may have changed since the start.
+ * @param {string} out
+ * @param {string} payload
+ * @param {readonly (string | undefined)[]} [inputs]
+ */
+export function writeOutPayload(out, payload, inputs = []) {
+  mkdirSync(dirname(validateOutPath(out, inputs)), { recursive: true })
+  writeFileSync(validateOutPath(out, inputs), payload)
+}
+
+/** Every file that a command reads, the imports of a .vxshader included. */
+function inputFiles(opts) {
+  const named = [opts.wgsl, opts.vxshader, opts.spv, ...(opts.diff ?? []), opts.fromFrame, opts.matrix, opts.layoutPath].filter(Boolean)
+  return named.flatMap((path) => {
+    if (extname(path) !== '.vxshader' || !statSync(resolve(path), { throwIfNoEntry: false })?.isFile()) return [path]
+    return [path, ...[...loadVxBundleFiles(path).files.keys()].map((rel) => join(dirname(resolve(path)), rel))]
+  })
 }
 
 /** Saves the JSON payload when `--out` is given, and returns what stdout gets: that JSON, or the summary. */
@@ -2246,6 +2711,7 @@ export async function inspectDiff(beforePath, afterPath, opts = {}) {
       const wgsl = opts.materializeOverrides === false
         ? replaced
         : materializeOverrides(replaced, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+      checkEntryPoint(wgsl, { ...opts, sourceLabel: abs })
       prepared.push({ kind: 'wgsl', abs, wgsl })
     }
   }
@@ -2289,7 +2755,7 @@ export async function inspectDiff(beforePath, afterPath, opts = {}) {
 
 async function main() {
   const opts = parseCli(process.argv.slice(2))
-  if (opts.help || (!opts.wgsl && !opts.vxshader && !opts.spv && !opts.pass && !opts.diff && !opts.fromFrame && !opts.listDevices)) {
+  if (opts.help || (!opts.wgsl && !opts.vxshader && !opts.spv && !opts.pass && !opts.diff && !opts.fromFrame && !opts.listDevices && !opts.compareCompilers)) {
     console.log([
       'Usage: node engine/perf/shader-isa.mjs [mode] [options]',
       '',
@@ -2303,16 +2769,20 @@ async function main() {
       '  --from-frame <frame-lab.json>  Inspect the pipelines a saved frame-lab capture drew with, with their constants',
       '                                 (source from this checkout when the capture has none)',
       '  --diff <before> <after>        Compare register, local-memory, and instruction deltas',
+      '  --compare-compilers            Compile a --wgsl, --vxshader, --pass or --from-frame target with naga and tint,',
+      '                                 and compare the SPIR-V: instructions, blocks, variables, bytes (no GPU)',
       '  --list-devices                 List Vulkan devices and extension support',
       '',
       'Options:',
       '  --stage <compute|fragment|vertex>  Target shader stage (--from-frame: keep this stage)',
       '  --entry <name>                     Target entry point (every --pass but taa and puffs, --from-frame, --wgsl, --spv)',
       '  --pipeline <name|all>              Variant/sub-pipeline (marchShade: day|night|live-sun|all; other passes: pipeline name; --from-frame: a frame pass, or part of a label)',
-      '  --override <NAME=VALUE>            Specialize WGSL override constant (repeatable; layers on top of pass defaults)',
+      '  --override <NAME=VALUE>            Specialize WGSL override constant, by name or @id number (repeatable; layers on top of pass defaults)',
       '  --const <NAME=VALUE>               Alias for --override (repeatable; matches frame-lab.mjs)',
       '  --replace <old=new>                Literal global WGSL replacement split on first = (repeatable; fails fast if missing)',
       '  --matrix <variants.json>           Compare an array of { name, constants?, overrides?, replace? } variants (frame-lab.mjs compatible)',
+      '  --compiler <naga|tint|auto>        WGSL compiler (default naga). tint is the one in Chrome: TINT_BIN, ~/.local/bin, ~/.cargo/bin, PATH.',
+      '                                     auto: tint if there is one, else naga. The report names the one that ran',
       '  --device <substr|index>            Select Vulkan GPU (default: discrete NVIDIA)',
       '  --layout <layout.json>             Override automatic SPIR-V descriptor reflection',
       '  --dump-ir                          Query driver internal representations',
@@ -2323,7 +2793,8 @@ async function main() {
     process.exit(opts.help ? 0 : 2)
   }
 
-  if (opts.out) validateOutPath(opts.out)
+  const inputs = opts.out ? inputFiles(opts) : []
+  if (opts.out) validateOutPath(opts.out, inputs)
 
   const hasOverrides = Object.keys(opts.overrides).length > 0
   if (opts.replace.length && (opts.listDevices || opts.spv)) {
@@ -2338,9 +2809,26 @@ async function main() {
     throw usageError('--from-frame cannot be combined with --wgsl, --vxshader, --spv, --pass, --diff or --list-devices')
   }
 
+  if (opts.compiler !== undefined) {
+    if (opts.spv || opts.listDevices) throw usageError('--compiler cannot be combined with --spv or --list-devices, which compile nothing')
+    if (opts.compareCompilers) throw usageError('--compiler cannot be combined with --compare-compilers, which runs both')
+    resolveCompiler(opts.compiler)
+  }
+  if (opts.compareCompilers) {
+    if (!(opts.wgsl || opts.vxshader || opts.pass || opts.fromFrame) || opts.spv || opts.diff || opts.listDevices || opts.matrix) {
+      throw usageError('--compare-compilers needs --wgsl, --vxshader, --pass or --from-frame, and no --spv, --diff, --matrix or --list-devices')
+    }
+    if (opts.dumpIr || opts.device || opts.layoutPath) {
+      throw usageError('--compare-compilers asks no GPU: drop --dump-ir, --analyze-ir, --device and --layout')
+    }
+  }
+
   let out
   let text
-  if (opts.fromFrame) {
+  if (opts.compareCompilers) {
+    out = await compareCompilers(opts)
+    text = formatReport(out)
+  } else if (opts.fromFrame) {
     out = await inspectFromFrame(opts.fromFrame, { ...opts, matrix: opts.matrix ? await loadMatrixFile(opts.matrix) : undefined })
     text = formatReport(out)
   } else if (opts.matrix) {
@@ -2380,7 +2868,7 @@ async function main() {
 
   const payload = JSON.stringify(out, null, 2) + '\n'
   process.stdout.write(opts.json ? payload : text + '\n')
-  if (opts.out) writeOutPayload(opts.out, payload)
+  if (opts.out) writeOutPayload(opts.out, payload, inputs)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

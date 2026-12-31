@@ -4,12 +4,14 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   applyWgslReplacements,
+  compareCompilers,
+  compileWgslWithTint,
   CORE_ENGINE_PASSES,
   diffIsa,
   emitResult,
@@ -20,6 +22,7 @@ import {
   extractEnginePassShaders,
   extractFrameCapturePipelines,
   findNaga,
+  findTint,
   formatDiff,
   formatMatrixReport,
   formatReport,
@@ -40,14 +43,19 @@ import {
   materializeOverrides,
   normalizeExecutable,
   parseCli,
+  parseOverrideDecls,
   parseOverrideAssignment,
   parseReplaceAssignment,
   parseVkShaderIsaOutput,
   reflectSpirv,
+  resolveCompiler,
+  spirvStats,
   validateMatrix,
   validateOutPath,
   wrapVxShaderWgsl,
+  writeOutPayload,
 } from './shader-isa.mjs'
+import { binaryPathFor, SOURCE_PATH } from './vk-shader-isa/build.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENGINE_ROOT = dirname(HERE)
@@ -718,6 +726,7 @@ await test('inspectMatrix offline: layers overrides/replaces, computes deltas, f
     'override GAIN: f32 = 1.0;',
     'const SHADE_CUT: u32 = 0u;',
     'fn shade() -> f32 { return GAIN + f32(CLASS) + f32(SHADE_CUT); }',
+    '@fragment fn fs() -> @location(0) vec4f { return vec4f(shade()); }',
   ].join('\n')
 
   const makeMockInspector = (statsByName, vendorId = 0x10de) => {
@@ -1621,6 +1630,385 @@ await test('CLI --from-frame exits with code 2 on a bad file, a capture without 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// ── Dawn's Tint beside naga (#2883) ──────────────────────────────────────────
+
+/** Writes a Node script that can be run as a tool of that name. */
+function fakeTool(path, body) {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, `#!${process.execPath}\nconst fs = require('node:fs')\nconst argv = process.argv.slice(2)\n${body}\n`)
+  chmodSync(path, 0o755)
+  return path
+}
+
+/** A module of `blocks` blocks in one function, one variable, one name: 3 + 2 * blocks + 1 instructions. */
+function functionSpirv(blocks) {
+  const words = [0x07230203, 0x00010300, 0, 100, 0, ...spvInst(5, 9, ...encodeSpvStr('main')), ...spvInst(59, 20, 40, 2), ...spvInst(54, 1, 9, 0, 2)]
+  for (let i = 0; i < blocks; i++) words.push(...spvInst(248, 10 + i), ...spvInst(253))
+  return new Uint8Array(new Uint32Array([...words, ...spvInst(56)]).buffer)
+}
+
+/**
+ * Stands in for the `tint` CLI with the flags that Dawn's src/tint/cmd/tint/main.cc takes: an unknown one, or a second
+ * input, fails as it does there. Every run is appended to `log`.
+ */
+function fakeTint(dir, { blocks = 3, path = join(dir, 'tools', 'tint') } = {}) {
+  const log = join(dir, 'tint.log')
+  fakeTool(path, `
+    const takes = { '--format': 1, '--entry-point': 1, '--overrides': 1, '-o': 1, '--validate': 0 }
+    const flags = {}, files = []
+    for (let i = 0; i < argv.length; i++) {
+      if (argv[i] in takes) flags[argv[i]] = takes[argv[i]] ? argv[++i] : true
+      else if (argv[i].startsWith('-')) { console.error('unknown flag: ' + argv[i]); process.exit(1) }
+      else files.push(argv[i])
+    }
+    if (files.length !== 1) { console.error('More than one input file specified'); process.exit(1) }
+    const wgsl = fs.readFileSync(files[0], 'utf8')
+    fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ flags, wgsl }) + '\\n')
+    if (wgsl.includes('BROKEN')) { console.error("shader.wgsl:1:1 error: unresolved value 'BROKEN'"); process.exit(1) }
+    if (wgsl.includes('WARNS')) console.error('shader.wgsl:1:1 warning: odd\\nsecond line' + (wgsl.includes('LOUDLY') ? '!'.repeat(9000) : ''))
+    if (!wgsl.includes('SILENT')) fs.writeFileSync(flags['-o'], Buffer.from('${Buffer.from(functionSpirv(blocks)).toString('base64')}', 'base64'))
+  `)
+  const runs = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [])
+  return { path, runs }
+}
+
+function fakeNaga(dir, { blocks = 2 } = {}) {
+  return fakeTool(join(dir, 'tools', 'naga'), `
+    if (argv[0] === '--version') { console.log('99.0.0'); process.exit(0) }
+    fs.writeFileSync(argv.at(-1), Buffer.from('${Buffer.from(functionSpirv(blocks)).toString('base64')}', 'base64'))
+  `)
+}
+
+/** Stands in for the native Vulkan tool, where ensureBinary would have built it: no GPU is asked. */
+function fakeVulkan(dir) {
+  const cacheDir = join(dir, 'vk-cache')
+  const path = fakeTool(binaryPathFor(SOURCE_PATH, cacheDir), `
+    fs.writeFileSync(${JSON.stringify(join(dir, 'vulkan-was-asked'))}, argv.join(' '))
+    console.log(JSON.stringify({ device: 'fake', vendorId: 0x10de, driver: 'test', stage: 'compute', entryPoint: argv[argv.indexOf('--entry') + 1], reflectedBindings: 0,
+      executables: [{ name: 'CS', stages: 'compute', subgroupSize: 32, statistics: { 'Register Count': 16, 'Binary Size': 256 } }] }))
+  `)
+  return { path, cacheDir, asked: () => existsSync(join(dir, 'vulkan-was-asked')) }
+}
+
+const inTempDir = async (fn) => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-isa-tint-'))
+  try { return await fn(dir) } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
+/** Runs the CLI where the only compilers to be found are the given ones. */
+function runCli(dir, args, { tint, naga, env = {} } = {}) {
+  return spawnSync(process.execPath, [CLI, ...args], {
+    encoding: 'utf8', timeout: 60_000,
+    env: { HOME: join(dir, 'home'), PATH: join(dir, 'nothing-here'), VW_PERF_CACHE_DIR: join(dir, 'vk-cache'), ...(tint ? { TINT_BIN: tint } : {}), ...(naga ? { NAGA_BIN: naga } : {}), ...env },
+  })
+}
+
+const TINT_WGSL = 'override FAST: bool = false;\noverride STEPS: u32 = 4u;\n@compute @workgroup_size(8) fn cs_main() { if (FAST) { let n = STEPS; } }\n@fragment fn fs_main() -> @location(0) vec4f { return vec4f(); }\n'
+
+await test('findTint looks in TINT_BIN, ~/.local/bin, ~/.cargo/bin and PATH in that order, and takes only what can be run', () => inTempDir((dir) => {
+  const home = join(dir, 'home')
+  const env = { PATH: `${join(dir, 'a')}:${join(dir, 'b')}` }
+  assert.equal(findTint({ env, home }), null)
+  assert.equal(findTint({ env: {}, home }), null)
+  mkdirSync(join(dir, 'a', 'tint'), { recursive: true })
+  const onPath = fakeTool(join(dir, 'b', 'tint'), '')
+  assert.equal(findTint({ env, home }), onPath, 'a folder of that name is not the tool')
+  const cargo = fakeTool(join(home, '.cargo', 'bin', 'tint'), '')
+  assert.equal(findTint({ env, home }), cargo)
+  const local = fakeTool(join(home, '.local', 'bin', 'tint'), '')
+  assert.equal(findTint({ env, home }), local)
+  chmodSync(local, 0o644)
+  assert.equal(findTint({ env, home }), cargo)
+  assert.equal(findTint({ env: { ...env, TINT_BIN: onPath }, home }), onPath)
+  assert.equal(findTint({ env: { ...env, TINT_BIN: join(dir, 'gone') }, home }), null, 'a wrong TINT_BIN is not replaced by another build')
+}))
+
+await test('compileWgslWithTint passes the CLI flags of Dawn, with overrides in the source or as --overrides', () => inTempDir((dir) => {
+  const { path: tintBin, runs } = fakeTint(dir)
+  const overrides = { FAST: true, STEPS: 9 }
+  const built = compileWgslWithTint(TINT_WGSL, { tintBin, entryPoint: 'cs_main', overrides })
+  assert.equal(built.compiler, 'tint')
+  assert.ok(built.compileMs > 0)
+  assert.equal(spirvStats(built.spirv).blocks, 3)
+  compileWgslWithTint(TINT_WGSL, { tintBin, stage: 'fragment', overrides, nativeOverrides: true, validate: true })
+  const [constant, native] = runs()
+  assert.deepEqual({ ...constant.flags, '-o': null }, { '--format': 'spirv', '--entry-point': 'cs_main', '-o': null })
+  assert.match(constant.wgsl, /const FAST: bool = true;\nconst STEPS: u32 = 9u;/)
+  assert.deepEqual({ ...native.flags, '-o': null }, { '--format': 'spirv', '--entry-point': 'fs_main', '--overrides': 'FAST=1,STEPS=9', '--validate': true, '-o': null })
+  assert.equal(native.wgsl, TINT_WGSL)
+
+  const usage = (pattern) => (e) => e.exitCode === 2 && pattern.test(e.message)
+  assert.throws(() => compileWgslWithTint(TINT_WGSL, { tintBin }), usage(/2 entry points \(cs_main, fs_main\).*--entry/))
+  for (const nativeOverrides of [false, true]) {
+    assert.throws(() => compileWgslWithTint(TINT_WGSL, { tintBin, entryPoint: 'cs_main', overrides: { NOPE: 1 }, nativeOverrides }), usage(/Undeclared WGSL override\(s\): NOPE/))
+  }
+  assert.equal(runs().length, 2, 'nothing wrong with the call reaches the compiler')
+  assert.throws(() => compileWgslWithTint(`${TINT_WGSL}// BROKEN`, { tintBin, entryPoint: 'cs_main', sourceLabel: 'a.wgsl' }), /tint WGSL->SPIR-V compilation failed for a\.wgsl \(exit 1\):\n.*unresolved value 'BROKEN'/)
+  assert.throws(() => compileWgslWithTint(`${TINT_WGSL}// SILENT`, { tintBin, entryPoint: 'cs_main' }), /wrote no SPIR-V/)
+}))
+
+await test('CLI --compiler tint and auto record the compiler that ran, and auto falls back to naga', () => inTempDir((dir) => {
+  const wgsl = join(dir, 'a.wgsl')
+  writeFileSync(wgsl, TINT_WGSL)
+  const { path: tint, runs } = fakeTint(dir)
+  const naga = fakeNaga(dir)
+  fakeVulkan(dir)
+  const target = ['--wgsl', wgsl, '--entry', 'cs_main', '--const', 'STEPS=6']
+  const json = (args, tools) => {
+    const res = runCli(dir, [...target, ...args, '--json'], tools)
+    assert.equal(res.status, 0, res.stderr)
+    return JSON.parse(res.stdout)
+  }
+
+  const byTint = json(['--compiler', 'tint'], { tint, naga })
+  assert.equal(byTint.compiler, 'tint')
+  assert.match(byTint.compilerVersion, /^sha256:[0-9a-f]{12}$/)
+  assert.equal(byTint.compilerRequested, undefined)
+  assert.equal(byTint.timingMs.nagaMs, 0)
+  assert.ok(byTint.timingMs.tintMs > 0)
+  assert.match(runs()[0].wgsl, /const STEPS: u32 = 6u;/)
+
+  const auto = json(['--compiler=auto'], { tint, naga })
+  assert.deepEqual([auto.compiler, auto.compilerRequested], ['tint', 'auto'])
+  const fellBack = json(['--compiler', 'auto'], { naga })
+  assert.deepEqual([fellBack.compiler, fellBack.compilerVersion, fellBack.compilerRequested], ['naga', '99.0.0', 'auto'])
+  const plain = json([], { tint, naga })
+  assert.deepEqual([plain.compiler, plain.compilerRequested, 'tintMs' in plain.timingMs], ['naga', undefined, false], 'naga stays the default')
+  assert.equal(runs().length, 2)
+
+  const text = (args, tools) => runCli(dir, [...target, ...args], tools).stdout
+  assert.match(text(['--compiler', 'tint'], { tint, naga }), /on fake \(test\) via tint sha256:[\s\S]*\(tint [\d.]+ ms, vk/)
+  assert.match(text(['--compiler', 'auto'], { naga }), /via naga 99\.0\.0 \(auto: no tint found\)/)
+  const diff = runCli(dir, ['--diff', wgsl, wgsl, '--entry', 'cs_main', '--compiler', 'tint', '--json'], { tint })
+  assert.equal(JSON.parse(diff.stdout).compiler, 'tint', diff.stderr)
+}))
+
+await test('a report of several pipelines, or of a matrix, names its compiler and adds up its times', () => inTempDir(async (dir) => {
+  const { path: tintPath } = fakeTint(dir)
+  const opts = { compiler: 'tint', tintPath, binaryPath: fakeVulkan(dir).path }
+  const pass = await inspectEnginePass('gtao', opts)
+  assert.equal(pass.compiler, 'tint')
+  assert.ok(pass.pipelines.length > 1 && pass.pipelines.every((p) => p.compiler === 'tint'))
+  assert.ok(Math.abs(pass.timingMs.tintMs - pass.pipelines.reduce((n, p) => n + p.timingMs.tintMs, 0)) < 0.2)
+  assert.match(formatReport(pass), /^gtao on fake \(test\) via tint sha256:/)
+  const matrix = await inspectMatrix({ wgsl: TINT_WGSL }, [{ name: 'a' }, { name: 'b', constants: { FAST: 1 } }], { ...opts, entryPoint: 'cs_main' })
+  assert.equal(matrix.compiler, 'tint')
+  assert.ok(matrix.timingMs.tintMs > 0)
+  assert.match(formatMatrixReport(matrix), /via tint/)
+}))
+
+await test('CLI exits with code 2 for a missing or unknown compiler, before Vulkan is asked', () => inTempDir((dir) => {
+  const wgsl = join(dir, 'a.wgsl')
+  writeFileSync(wgsl, TINT_WGSL)
+  const { path: tint } = fakeTint(dir)
+  const naga = fakeNaga(dir)
+  const vulkan = fakeVulkan(dir)
+  const target = ['--wgsl', wgsl, '--entry', 'cs_main']
+  for (const [args, tools, pattern] of [
+    [[...target, '--compiler', 'tint'], { naga }, /Could not find Dawn's 'tint' CLI[\s\S]*TINT_BIN=\/path\/to\/tint.*tint_cmd_tint_cmd/],
+    [[...target, '--compiler', 'tint'], { naga, tint: join(dir, 'gone') }, /TINT_BIN=.*gone is not a file that can be run/],
+    [[...target, '--compiler', 'bogus'], { naga, tint }, /Unknown --compiler 'bogus'\. Expected one of: naga, tint, auto/],
+    [[...target, '--compiler'], { naga, tint }, /Unknown --compiler ''/],
+    [[...target, '--compiler', 'naga'], { tint }, /Could not find 'naga' CLI/],
+    [[...target, '--compiler', 'auto'], {}, /Could not find 'naga' CLI/],
+    [['--spv', 'a.spv', '--compiler', 'tint'], { tint }, /--compiler cannot be combined with --spv/],
+    [['--wgsl', wgsl, '--compiler', 'tint'], { tint }, /2 entry points/],
+    [[...target, '--compare-compilers'], { naga }, /needs naga and tint; missing: tint\./],
+    [[...target, '--compare-compilers'], { tint }, /needs naga and tint; missing: naga\./],
+    [[...target, '--compare-compilers'], {}, /missing: naga, tint\./],
+    [[...target, '--compare-compilers', '--compiler', 'tint'], { naga, tint }, /which runs both/],
+    [[...target, '--compare-compilers', '--analyze-ir'], { naga, tint }, /asks no GPU/],
+    [['--diff', wgsl, wgsl, '--compare-compilers'], { naga, tint }, /--compare-compilers needs --wgsl/],
+    [['--compare-compilers'], { naga, tint }, /--compare-compilers needs --wgsl/],
+    [['--wgsl', join(dir, 'gone.wgsl'), '--compare-compilers'], { naga, tint }, /Cannot find WGSL file/],
+  ]) {
+    const res = runCli(dir, args, tools)
+    assert.equal(res.status, 2, `${args.join(' ')}: ${res.status} ${res.stderr}`)
+    assert.match(res.stderr, pattern)
+  }
+  assert.equal(vulkan.asked(), false)
+  assert.throws(() => resolveCompiler('dawn'), (e) => e.exitCode === 2)
+}))
+
+await test('--compare-compilers reports what naga and tint make of the same shaders, with no GPU', () => inTempDir(async (dir) => {
+  const wgsl = join(dir, 'a.wgsl')
+  writeFileSync(wgsl, TINT_WGSL)
+  const { path: tint, runs } = fakeTint(dir, { blocks: 3 })
+  const naga = fakeNaga(dir, { blocks: 2 })
+  const vulkan = fakeVulkan(dir)
+  const res = runCli(dir, ['--wgsl', wgsl, '--entry', 'cs_main', '--const', 'STEPS=7', '--compare-compilers', '--json'], { naga, tint })
+  assert.equal(res.status, 0, res.stderr)
+  const report = JSON.parse(res.stdout)
+  assert.equal(report.mode, 'compare-compilers')
+  assert.equal(report.compilers.naga.version, '99.0.0')
+  assert.match(report.compilers.tint.version, /^sha256:/)
+  const [p] = report.pipelines
+  assert.deepEqual([p.stage, p.entryPoint, p.overrides], ['compute', 'cs_main', { STEPS: 7 }])
+  assert.deepEqual(p.deltas.blocks, { naga: 2, tint: 3, delta: 1, pct: 50 })
+  assert.deepEqual(p.deltas.variables, { naga: 1, tint: 1, delta: 0, pct: 0 })
+  assert.deepEqual(p.deltas.bodyInstructions, { naga: 6, tint: 8, delta: 2, pct: 33.33 })
+  assert.deepEqual(p.deltas.binaryBytes, { naga: functionSpirv(2).length, tint: functionSpirv(3).length, delta: 12, pct: p.deltas.binaryBytes.pct })
+  assert.match(runs()[0].wgsl, /const STEPS: u32 = 7u;/)
+  assert.equal(vulkan.asked(), false)
+
+  const taa = await compareCompilers({ pass: 'taa', tintPath: tint, nagaPath: naga })
+  assert.ok(taa.pipelines.length > 1)
+  assert.equal(taa.totals.blocks.tint, taa.pipelines.length * 3)
+  assert.match(formatReport(taa), /SPIR-V of naga 99\.0\.0 -> tint sha256:[\s\S]*taa-resolve[\s\S]*2 -> 3 \(\+50%\)[\s\S]*total/)
+}))
+
+await test('spirvStats counts instructions, functions, blocks and variables, and refuses what is not SPIR-V', () => {
+  const stats = spirvStats(functionSpirv(4))
+  assert.deepEqual(stats, { spirvVersion: '1.3', binaryBytes: functionSpirv(4).length, instructions: 12, bodyInstructions: 10, functions: 1, blocks: 4, variables: 1, debugInstructions: 1 })
+  assert.throws(() => spirvStats(new Uint8Array(24)), /not a valid SPIR-V binary/)
+  assert.throws(() => spirvStats(functionSpirv(4).slice(0, -12)), /bad instruction length/)
+})
+
+await test('extracted pipelines carry the warm phase the page registers them with, and what they fix besides the shader', async () => {
+  const glow = Object.fromEntries((await extractEnginePassShaders('glow')).map((s) => [s.label, s]))
+  assert.equal(glow['glow last'].warmPhase, 'boot')
+  assert.equal(glow['glow last rain'].warmPhase, 'first5m')
+  assert.equal(glow['glow lastLook'].warmPhase, 'idle')
+  const fog = Object.fromEntries((await extractEnginePassShaders('froxelFog')).map((s) => [s.label, s]))
+  const [a, b] = [fog['froxel-composite-rgba16float'], fog['froxel-composite-rg11b10ufloat']]
+  assert.equal(a.wgsl, b.wgsl)
+  assert.notEqual(a.state, b.state, 'they draw to different formats')
+})
+
+await test('overrides are found wherever WGSL allows them, never in comments, and an @id number names one', () => {
+  const read = (wgsl) => parseOverrideDecls(wgsl).map((d) => [d.name, d.id, d.type, d.default])
+  const wgsl = 'override A: bool = true; override B: u32 = 1u;\n@id( 7 ) override C: u32 = 2u;'
+  assert.deepEqual(read(wgsl), [['A', null, 'bool', 'true'], ['B', null, 'u32', '1u'], ['C', 7, 'u32', '2u']])
+  assert.equal(materializeOverrides(wgsl), 'const A: bool = true; const B: u32 = 1u;\nconst C: u32 = 2u;')
+  assert.equal(materializeOverrides(wgsl, { A: false, B: 5, 7: 9 }), 'const A: bool = false; const B: u32 = 5u;\nconst C: u32 = 9u;')
+  assert.equal(materializeOverrides(wgsl, { C: 9 }), materializeOverrides(wgsl, { 7: 9 }))
+  assert.deepEqual([...listDeclaredOverrides(wgsl)], ['A', 'B', 'C', '7'])
+
+  const comments = [
+    '/* override X: bool = false; */ // override Y: u32 = 1u;', '/* outer /* inner */', 'override Z: bool = false; */',
+    '@id(0x8,)', 'override /* its name */ D /* and type */ : f32', '  = 2.0 /* ; */ ; // kept', 'override E: i32;const overrides = 1; fn/**/myoverride() {}',
+  ].join('\n')
+  assert.deepEqual(read(comments), [['D', 8, 'f32', '2.0'], ['E', null, 'i32', null]])
+  assert.equal(materializeOverrides(comments, { E: 3 }), [
+    ...comments.split('\n').slice(0, 3), 'const D: f32 = 2.0; // kept', 'const E: i32 = 3i;const overrides = 1; fn/**/myoverride() {}',
+  ].join('\n'))
+
+  const usage = (pattern) => (e) => e.exitCode === 2 && pattern.test(e.message)
+  assert.throws(() => materializeOverrides(comments, { X: true, E: 1 }), usage(/Undeclared WGSL override\(s\): X\. Declared overrides: D, E$/))
+  assert.throws(() => materializeOverrides(wgsl, { 8: 1 }), usage(/Undeclared WGSL override\(s\): 8/))
+  assert.throws(() => materializeOverrides(wgsl, { C: 1, 7: 2 }), usage(/'C' is given twice/))
+  assert.deepEqual(parseOverrideAssignment('7=9'), ['7', 9])
+  for (const bad of ['07=1', '65536=1', '7a=1']) assert.throws(() => parseOverrideAssignment(bad), usage(/expected identifier or @id number/))
+})
+
+await test('an @id number reaches the shader through a matrix, a frame capture and Tint, over the same override by name', () => inTempDir(async (dir) => {
+  const wgsl = '@id(7) override N: u32 = 1u; @compute @workgroup_size(N) fn cs() {}'
+  const seen = []
+  const matrix = await inspectMatrix({ wgsl }, [{ name: 'a' }, { name: 'b', constants: { 7: 4 } }], { isFile: false, entryPoint: 'cs', overrides: { N: 2 }, inspectWgsl: fakeInspector(seen) })
+  assert.deepEqual(matrix.variants.map((v) => v.overrides), [{ N: 2 }, { N: 4 }])
+  const frame = { passes: [{ label: 'p', pipelines: [{ label: 'q', stage: 'compute', entryPoint: 'cs', code: wgsl, constants: { 7: 3 } }] }] }
+  assert.deepEqual((await extractFrameCapturePipelines({ frame })).map((s) => s.overrides), [{ N: 3 }])
+  assert.deepEqual((await extractFrameCapturePipelines({ frame }, { overrides: { N: 5 } })).map((s) => s.overrides), [{ N: 5 }])
+  const { path: tintBin, runs } = fakeTint(dir)
+  compileWgslWithTint(wgsl, { tintBin, overrides: { 7: 6 }, nativeOverrides: true })
+  assert.equal(runs()[0].flags['--overrides'], 'N=6')
+}))
+
+await test('--out never replaces an input file, however either path is written', () => inTempDir((dir) => {
+  const naga = fakeNaga(dir)
+  const { path: tint, runs } = fakeTint(dir)
+  const vulkan = fakeVulkan(dir)
+  const wgsl = join(dir, 'copy.wgsl'), link = join(dir, 'link.wgsl'), hard = join(dir, 'hard.wgsl')
+  writeFileSync(wgsl, TINT_WGSL)
+  symlinkSync(wgsl, link)
+  linkSync(wgsl, hard)
+  const matrix = join(dir, 'm.json')
+  writeFileSync(matrix, '[{"name":"a"}]')
+  const lib = join(dir, 'lib.vxshader'), main = join(dir, 'main.vxshader')
+  writeFileSync(lib, 'shader lib {}')
+  writeFileSync(main, 'import lib from "./lib.vxshader"\n')
+  const compare = ['--entry', 'cs_main', '--compare-compilers', '--out']
+  for (const args of [
+    ['--wgsl', wgsl, ...compare, wgsl], ['--wgsl', wgsl, ...compare, `${dir}/absent/../copy.wgsl`], ['--wgsl', wgsl, ...compare, link], ['--wgsl', link, ...compare, wgsl],
+    ['--wgsl', wgsl, ...compare, hard], ['--wgsl', wgsl, '--entry', 'cs_main', '--out', wgsl], ['--diff', hard, wgsl, '--entry', 'cs_main', '--out', wgsl],
+    ['--wgsl', wgsl, '--entry', 'cs_main', '--matrix', matrix, '--out', matrix], ['--from-frame', matrix, '--out', matrix], ['--spv', wgsl, '--out', wgsl],
+    ['--wgsl', wgsl, '--entry', 'cs_main', '--layout', matrix, '--out', matrix], ['--vxshader', main, '--out', lib],
+    // The input is read with its `..` resolved, though no folder `absent` is there, and --out is a link to it.
+    ['--wgsl', `${dir}/absent/../copy.wgsl`, ...compare, hard], ['--wgsl', `${dir}/absent/../copy.wgsl`, ...compare, link],
+    ['--vxshader', `${dir}/absent/../main.vxshader`, '--out', lib],
+  ]) {
+    const res = runCli(dir, args, { naga, tint })
+    assert.equal(res.status, 2, `${args.join(' ')}: ${res.status} ${res.stderr}`)
+    assert.match(res.stderr, /--out would overwrite an input file/)
+    assert.equal(res.stdout, '')
+  }
+  assert.deepEqual([wgsl, matrix, lib].map((f) => readFileSync(f, 'utf8')), [TINT_WGSL, '[{"name":"a"}]', 'shader lib {}'])
+  assert.equal(existsSync(join(dir, 'absent')), false)
+  assert.deepEqual([runs().length, vulkan.asked()], [0, false], 'refused before any work')
+
+  const saved = runCli(dir, ['--wgsl', wgsl, ...compare, `${dir}/absent/../new/out.json`], { naga, tint })
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.equal(JSON.parse(readFileSync(join(dir, 'new', 'out.json'), 'utf8')).mode, 'compare-compilers')
+
+  // The path was free at the start, and became a link to the input while the command ran.
+  const late = join(dir, 'late.json')
+  assert.equal(validateOutPath(late, [wgsl]), late)
+  symlinkSync(wgsl, late)
+  assert.throws(() => writeOutPayload(late, 'x', [wgsl]), (e) => e.exitCode === 2 && /would overwrite/.test(e.message))
+  assert.equal(readFileSync(wgsl, 'utf8'), TINT_WGSL)
+}))
+
+await test('--entry must be in the module, and of the --stage that is asked for', () => inTempDir(async (dir) => {
+  const wgsl = join(dir, 'a.wgsl')
+  writeFileSync(wgsl, '@compute @workgroup_size(1) fn cs() {}\n// @fragment fn cs_old() {}\n')
+  const naga = fakeNaga(dir)
+  const { path: tint, runs } = fakeTint(dir)
+  const vulkan = fakeVulkan(dir)
+  for (const mode of [['--wgsl', wgsl, '--compare-compilers'], ['--wgsl', wgsl, '--compiler', 'tint'], ['--wgsl', wgsl], ['--diff', wgsl, wgsl]]) {
+    for (const [args, pattern] of [
+      [['--entry', 'cs', '--stage', 'fragment'], /entry point 'cs' is a compute shader, not fragment/],
+      [['--entry', 'cs_old'], /has no entry point 'cs_old'\. It has: cs \(compute\)/],
+    ]) {
+      const res = runCli(dir, [...mode, ...args], { naga, tint })
+      assert.equal(res.status, 2, `${[...mode, ...args].join(' ')}: ${res.status} ${res.stderr}`)
+      assert.match(res.stderr, pattern)
+      assert.equal(res.stdout, '')
+    }
+  }
+  assert.deepEqual([runs().length, vulkan.asked()], [0, false])
+  const right = runCli(dir, ['--wgsl', wgsl, '--compare-compilers', '--entry', 'cs', '--stage', 'compute', '--json'], { naga, tint })
+  assert.equal(JSON.parse(right.stdout).pipelines[0].stage, 'compute', right.stderr)
+  const variants = [{ name: 'a' }, { name: 'renamed', replace: [['fn cs(', 'fn other(']] }]
+  const seen = []
+  await assert.rejects(inspectMatrix({ wgsl }, variants, { isFile: true, entryPoint: 'cs', inspectWgsl: fakeInspector(seen) }), (e) => e.exitCode === 2 && /'renamed'.*no entry point 'cs'/.test(e.message))
+  assert.equal(seen.length, 0, 'no variant runs when one cannot')
+}))
+
+await test('warnings of a compiler that succeeds stay in the reports, cut where they are very long', () => inTempDir(async (dir) => {
+  const { path: tintPath } = fakeTint(dir)
+  const nagaPath = fakeNaga(dir)
+  const binaryPath = fakeVulkan(dir).path
+  const warned = `${TINT_WGSL}// WARNS`, loud = `${TINT_WGSL}// WARNS LOUDLY`
+  const opts = { isFile: false, entryPoint: 'cs_main', compiler: 'tint', tintPath, nagaPath, binaryPath }
+  const quiet = await inspectWgsl(TINT_WGSL, opts)
+  assert.equal('compilerDiagnostics' in quiet, false)
+  assert.doesNotMatch(formatReport(quiet), /warnings/)
+  const one = await inspectWgsl(warned, opts)
+  assert.equal(one.compilerDiagnostics, 'shader.wgsl:1:1 warning: odd\nsecond line')
+  assert.match(formatReport(one), /compiler warnings: shader\.wgsl:1:1 warning: odd \(2 lines, --json has them\)/)
+  const long = (await inspectWgsl(loud, opts)).compilerDiagnostics
+  assert.ok(long.length < 4100 && /\n\.\.\. \(\d+ more characters\)$/.test(long), `${long.length} characters`)
+
+  const matrix = await inspectMatrix({ wgsl: TINT_WGSL }, [{ name: 'a' }, { name: 'b', wgsl: warned }], opts)
+  assert.deepEqual(matrix.variants.map((v) => v.compilerDiagnostics !== undefined), [false, true])
+  assert.match(formatReport(matrix), /\n  b: compiler warnings: /)
+  assert.match(formatDiff(diffIsa(quiet, one)), /\n  after: compiler warnings: /)
+  const compared = await compareCompilers({ specs: [{ label: 's', entryPoint: 'cs_main', wgsl: warned }], tintPath, nagaPath })
+  assert.equal(compared.pipelines[0].tint.compilerDiagnostics, one.compilerDiagnostics)
+  assert.equal('compilerDiagnostics' in compared.pipelines[0].naga, false)
+  assert.match(formatReport(compared), /\n  s: tint warnings: shader\.wgsl:1:1/)
+}))
 
 // ── Live Vulkan / RTX 4090 hardware tests ────────────────────────────────────
 
