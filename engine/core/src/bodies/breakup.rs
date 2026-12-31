@@ -93,7 +93,7 @@ impl Bodies {
                 loose = kept;
             }
             loose.sort_unstable_by_key(|&(c, _)| (c[1], c[2], c[0]));
-            self.heap(&loose);
+            self.heap_around(&loose, &made_here);
         } else if !loose.is_empty() {
             // Crash crumbs cost no solver bodies or subsequent world/GPU sector rebuilds.
             self.record(DUST, &[(at[0] as f32).to_bits(), (at[1] as f32).to_bits(), (at[2] as f32).to_bits(), loose[0].1 as u32, loose.len() as u32]);

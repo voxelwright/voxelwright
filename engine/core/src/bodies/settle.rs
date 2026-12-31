@@ -43,16 +43,110 @@ const DUST_GREY_PERCENT: u32 = 15;
 
 /// Roll down even a single cell. Two-cell steps can catch a walker's leading corners (#2268).
 /// Keep rolling in the same direction where possible, turning only when blocked.
-fn downhill([x, y, z]: [i32; 3], direction: &mut usize, mut full: impl FnMut([i32; 3]) -> bool) -> Option<[i32; 3]> {
+fn downhill(
+    [x, y, z]: [i32; 3], direction: &mut usize, slide: &mut usize,
+    mut full: impl FnMut([i32; 3]) -> bool, mut blocked_below: impl FnMut([i32; 3]) -> bool,
+) -> Option<[i32; 3]> {
     // Directions are paired by axis. Try either side before reversing, breaking ties by position.
     let forward = *direction;
     let side = ((forward & 2) ^ 2) | (hash3(x, y, z, 77) & 1) as usize;
+    let mut best = None;
+    let mut reach = SLIDES - *slide;
     for next in [forward, side, side ^ 1, forward ^ 1] {
         let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][next];
-        let step = [x + dx, y - 1, z + dz];
-        if !full([x + dx, y, z + dz]) && !full(step) {
-            *direction = next;
-            return Some(step);
+        // A fragment below a ledge rules out a landing, but the air above it
+        // is still open. Find the nearest drop without crossing solid cells.
+        for distance in 1..=reach {
+            let (px, pz) = (x + dx * distance as i32, z + dz * distance as i32);
+            let step = [px, y - 1, pz];
+            if full([px, y, pz]) || full(step) { break; }
+            if blocked_below(step) { continue; }
+            best = Some((next, step, distance));
+            reach = distance - 1;
+            break;
+        }
+        if reach == 0 { break; }
+    }
+    let (next, step, distance) = best?;
+    *direction = next;
+    *slide += distance;
+    Some(step)
+}
+
+/// A pour needs the heights already filled in each column. One index per
+/// column and one link per brick avoid allocating a Vec for every column.
+struct HeapColumns {
+    heads: Vec<usize>,
+    heights: Vec<(i32, usize)>,
+}
+
+impl HeapColumns {
+    fn add(&mut self, column: usize, y: i32) {
+        let next = self.heads[column];
+        self.heads[column] = self.heights.len();
+        self.heights.push((y, next));
+    }
+
+    fn in_column(&self, column: usize) -> impl Iterator<Item = i32> + '_ {
+        let mut i = self.heads[column];
+        std::iter::from_fn(move || {
+            let &(y, next) = self.heights.get(i)?;
+            i = next;
+            Some(y)
+        })
+    }
+}
+
+enum DropCell {
+    Blocked,
+    Occupied,
+    Pile,
+    Clear,
+}
+
+/// Find the nearest column clear of chunks. Search opposite directions in
+/// pairs to avoid favouring one face. Stop at intact walls or other bodies.
+/// A short lift lets gravel leave an open crater through the air above it.
+fn blast_drop(at: [i32; 3], probes: &mut usize, limit: usize, mut check: impl FnMut([i32; 3]) -> DropCell) -> Option<[i32; 3]> {
+    let mut inspect = |p| {
+        if *probes >= limit { return DropCell::Blocked; }
+        *probes += 1;
+        check(p)
+    };
+    let toss = hash3(at[0], at[1], at[2], 61);
+    let start = (toss & 3) as usize;
+    let mut y = at[1];
+    for lift in [0, 6] {
+        while y < at[1] + lift {
+            y += 1;
+            if matches!(inspect([at[0], y, at[2]]), DropCell::Blocked) { return None; }
+        }
+        let mut blocked = [false; 4];
+        for distance in 1..=SLIDES as i32 {
+            for (d, stopped) in blocked.iter_mut().enumerate() {
+                if *stopped { continue; }
+                let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][start ^ d];
+                let mut p = [at[0] + dx * distance, y, at[2] + dz * distance];
+                match inspect(p) {
+                    DropCell::Blocked => *stopped = true,
+                    DropCell::Occupied => (),
+                    DropCell::Clear => return Some(p),
+                    DropCell::Pile => {
+                        // Cross a lip that has already caught rubble before
+                        // building it higher. Stay within the spill radius.
+                        for _ in distance..SLIDES as i32 {
+                            let next = [p[0] + dx, y, p[2] + dz];
+                            match inspect(next) {
+                                DropCell::Clear => return Some(next),
+                                DropCell::Pile => p = next,
+                                _ => break,
+                            }
+                        }
+                        return Some(p);
+                    }
+                }
+            }
+            if blocked.iter().all(|&b| b) { break; }
         }
     }
     None
@@ -158,6 +252,12 @@ impl Bodies {
     /// cars and loose bodies are never encased, and climbs up to `HEAP_CLIMB` cells or searches outward horizontally
     /// when a newer build covers queued cells.
     pub(super) fn heap(&mut self, loose: &[([i32; 3], Kind)]) {
+        self.heap_around(loose, &[]);
+    }
+
+    /// Only the initial pile must clear the chunks from its own blast. Their IDs
+    /// are in birth order and their grids have not moved or turned yet.
+    pub(super) fn heap_around(&mut self, loose: &[([i32; 3], Kind)], released: &[u32]) {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("rubble");
         let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Rest);
@@ -194,7 +294,8 @@ impl Bodies {
             if b.ghostly() || b.passing {
                 continue;
             }
-            let protect = b.live.is_some()
+            let fresh = b.lump && released.binary_search(&b.id).is_ok();
+            let protect = fresh || b.live.is_some()
                 || b.persist_sleep
                 || b.asleep
                 || (b.broken == 0 && !b.lump && b.count < BREAKS && dot(b.vel, b.vel) < 25.0);
@@ -206,9 +307,13 @@ impl Bodies {
             if pw[0] + r < rx0 || pw[0] - r > rx1 || pw[2] + r < rz0 || pw[2] - r > rz1 || pw[1] - r > ry_max {
                 continue;
             }
-            let a = b.aabb();
-            let mut b_lo = origin.out(a.min.map(|v| v.floor() as i32));
-            let b_hi = origin.out(a.max.map(|v| v.ceil() as i32));
+            let (mut b_lo, b_hi) = if fresh {
+                // The solver's padded box would reserve an extra cell on every side.
+                (b.born, std::array::from_fn(|i| b.born[i] + b.size[i] as i32))
+            } else {
+                let a = b.aabb();
+                (origin.out(a.min.map(|v| v.floor() as i32)), origin.out(a.max.map(|v| v.ceil() as i32)))
+            };
             if let Some(live) = &b.live {
                 if let Some(fy) = live.foot_rays(b).iter().map(|&(from, way, reach)| (from[1] + way[1] * reach).floor() as i32).min() {
                     b_lo[1] = b_lo[1].min(fy);
@@ -255,12 +360,20 @@ impl Bodies {
             [opts[0].2, opts[1].2, opts[2].2, opts[3].2]
         };
         if use_grid {
-            let mut cols: Vec<Vec<(i32, Kind)>> = vec![Vec::new(); gw * gd];
+            let mut cols = HeapColumns {
+                heads: vec![usize::MAX; gw * gd],
+                heights: Vec::with_capacity(loose.len()),
+            };
             let mut col_body: Vec<u16> = if body_boxes.is_empty() { Vec::new() } else { vec![0u16; gw * gd] };
             let mut multi_col: Map<usize, Vec<u16>> = Map::default();
             let (gx1, gz1) = (gx0 + gw as i32, gz0 + gd as i32);
             if !body_boxes.is_empty() {
-                for (k, &(b_lo, b_hi, _)) in body_boxes.iter().enumerate() {
+                for (k, &(b_lo, b_hi, idx)) in body_boxes.iter().enumerate() {
+                    let b = &self.list[idx];
+                    // Chunks are still grid aligned. Check their actual footprint
+                    // except on phones, which reserve the whole box to bound debris work.
+                    let check_gaps = self.tier != Tier::Phone && b.lump && b.count < b.cells.len()
+                        && released.binary_search(&b.id).is_ok();
                     let x0 = b_lo[0].max(gx0);
                     let x1 = b_hi[0].min(gx1);
                     let z0 = b_lo[2].max(gz0);
@@ -269,6 +382,10 @@ impl Bodies {
                     for z in z0..z1 {
                         let row = gw * (z - gz0) as usize;
                         for x in x0..x1 {
+                            if check_gaps {
+                                let (bx, bz) = ((x - b_lo[0]) as usize, (z - b_lo[2]) as usize);
+                                if !(0..b.size[1]).any(|y| b.cells[b.at(bx, y, bz)] != 0) { continue; }
+                            }
                             let ci = (x - gx0) as usize + row;
                             let cur = col_body[ci];
                             if cur == 0 {
@@ -285,12 +402,12 @@ impl Bodies {
             }
             let in_grid = |x: i32, z: i32| x >= gx0 && x < gx1 && z >= gz0 && z < gz1;
             let ground = &mut self.ground;
-            let col_has = |cols: &[Vec<(i32, Kind)>], x: i32, y: i32, z: i32| -> bool {
+            let col_has = |cols: &HeapColumns, x: i32, y: i32, z: i32| -> bool {
                 if !in_grid(x, z) {
                     return true;
                 }
                 let ci = (x - gx0) as usize + gw * (z - gz0) as usize;
-                cols[ci].iter().any(|&(py, _)| py == y)
+                cols.in_column(ci).any(|py| py == y)
             };
             let body_at = |c: [i32; 3]| -> Option<usize> {
                 if col_body.is_empty() || !in_grid(c[0], c[2]) {
@@ -333,7 +450,7 @@ impl Bodies {
                     })
                 }
             };
-            let full = |cols: &[Vec<(i32, Kind)>], ground: &mut Ground, c: [i32; 3]| -> bool {
+            let full = |cols: &HeapColumns, ground: &mut Ground, c: [i32; 3]| -> bool {
                 col_has(cols, c[0], c[1], c[2]) || ground.solid(c[0], c[1], c[2]) || body_at(c).is_some()
             };
             let mut buried_col: Vec<i32> = Vec::new();
@@ -344,8 +461,32 @@ impl Bodies {
                     continue;
                 }
                 let mut c = at;
+                // A blocked blast must not climb through an intact lintel or
+                // roof. Look through the hole and, in a crater, over its rim.
+                // An earlier grain can also have fallen into this starting cell.
+                if !released.is_empty() && (col_has(&cols, at[0], at[1], at[2])
+                    || body_at(at).is_some() || body_top_below(at[0], at[1], at[2]).is_some())
+                {
+                    let Some(drop) = blast_drop(at, &mut total_escape_probes, MAX_TOTAL_ESCAPE_PROBES, |p| {
+                        let [x, y, z] = p;
+                        if !in_grid(x, z) || ground.solid(x, y, z) {
+                            return DropCell::Blocked;
+                        }
+                        let ci = (x - gx0) as usize + gw * (z - gz0) as usize;
+                        if col_body[ci] == 0 && !col_has(&cols, x, y, z) {
+                            return if cols.in_column(ci).any(|py| py < y) { DropCell::Pile } else { DropCell::Clear };
+                        }
+                        if let Some(bi) = body_at(p) {
+                            let id = self.list[body_boxes[bi].2].id;
+                            if released.binary_search(&id).is_err() { return DropCell::Blocked; }
+                        }
+                        DropCell::Occupied
+                    }) else { continue };
+                    c = drop;
+                }
                 let climb_max = at[1] + HEAP_CLIMB;
                 let mut climbed_free = !full(&cols, ground, c);
+                if !climbed_free && !released.is_empty() { continue; }
                 if !climbed_free {
                     for _ in 0..4 {
                         c[1] += 1;
@@ -409,7 +550,7 @@ impl Bodies {
                 let mut deflections = 0u8;
                 loop {
                     let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
-                    let col_max_below = cols[ci].iter().map(|&(py, _)| py).filter(|&py| py < c[1]).max();
+                    let col_max_below = cols.in_column(ci).filter(|&py| py < c[1]).max();
                     let mut stop_y = col_max_below.map_or(floor, |py| (py + 1).max(floor));
                     if let Some(by) = body_top_below(c[0], c[1], c[2]) {
                         stop_y = stop_y.max(by);
@@ -449,9 +590,11 @@ impl Bodies {
                     if slide == SLIDES {
                         break;
                     }
-                    let Some(next) = downhill(c, &mut direction, |s| full(&cols, ground, s)) else { break };
+                    let Some(next) = downhill(c, &mut direction, &mut slide,
+                        |s| full(&cols, ground, s),
+                        |[x, y, z]| !released.is_empty() && body_top_below(x, y, z).is_some(),
+                    ) else { break };
                     c = next;
-                    slide += 1;
                 }
                 // Never commit rubble inside a solid/body cell, on top of a protected body, or floating in empty air.
                 let below = [c[0], c[1] - 1, c[2]];
@@ -466,7 +609,7 @@ impl Bodies {
                         kind
                     };
                 let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
-                cols[ci].push((c[1], out_kind));
+                cols.add(ci, c[1]);
                 cells.push((c, out_kind));
                 if carry { landed.push((at, c)); }
             }
@@ -582,9 +725,8 @@ impl Bodies {
                     if slide == SLIDES {
                         break;
                     }
-                    let Some(next) = downhill(c, &mut direction, |s| full(&put, s)) else { break };
+                    let Some(next) = downhill(c, &mut direction, &mut slide, |s| full(&put, s), |_| false) else { break };
                     c = next;
-                    slide += 1;
                 }
                 let below = [c[0], c[1] - 1, c[2]];
                 if full(&put, c) || body_at(below).is_some() || !full(&put, below) {
@@ -595,6 +737,24 @@ impl Bodies {
                 put.insert(c, crate::kinds::RUBBLE | if d % 100 < DUST_GREY_PERCENT { crate::kinds::kind(material(kind), crate::kinds::grey(4 + (d >> 8) as u8 % 3)) } else { kind });
             }
             cells.extend(put);
+        }
+        // Confined craters and the bounded search can leave no supported
+        // landing. Account for those crumbs by material, including on the
+        // sparse path, without adding them back inside moving bodies.
+        if !released.is_empty() && cells.len() < loose.len() {
+            let mut missed = [(0u32, [0; 3], 0); 16];
+            for &(p, k) in loose {
+                let m = &mut missed[material(k) as usize];
+                *m = (m.0 + 1, p, k);
+            }
+            for &(_, k) in &cells {
+                missed[material(k) as usize].0 -= 1;
+            }
+            for (n, p, k) in missed {
+                if n != 0 {
+                    self.record(DUST, &[(p[0] as f32).to_bits(), (p[1] as f32).to_bits(), (p[2] as f32).to_bits(), k as u32, n]);
+                }
+            }
         }
         for (bi, &hit) in hit_bodies.iter().enumerate() {
             if hit {
