@@ -282,6 +282,7 @@ impl Bodies {
                     self.since_crush = 0.0;
                     self.crushes += 1;
                     self.broke(id, met);
+                    let _cause = anomalies::scope_cause(anomalies::CAUSE_POST_SOLVE_CRUSH, id, 0);
                     self.crush(at, push, fragments);
                 }
             }

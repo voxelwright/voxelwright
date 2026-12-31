@@ -246,6 +246,7 @@ pub extern "C" fn world_forget() {
         i.bodies = None;
         // The counts are statics: the next solver must not be told this one's.
         bodies::stats::begin();
+        bodies::anomalies::clear();
         i.out_pending = false;
         i.last_focus_xz = None;
         i.explicit_focus = false;
@@ -357,6 +358,37 @@ pub extern "C" fn bodies_step_stats() -> *const u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_sector_builds() -> u32 {
     bodies::stats::sector_builds()
+}
+
+/// Switches the ring of causes on (`on` not 0) or off (#2883, `bodies::anomalies`), and empties it either way. Off
+/// until this is called.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_enable(on: u32) {
+    bodies::anomalies::set_enabled(on != 0);
+}
+
+/// How many `AnomalyRecord`s are kept, `MAX_ANOMALIES` at most.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_count() -> u32 {
+    bodies::anomalies::len()
+}
+
+/// How many were told after the ring was full, and are not kept.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_dropped() -> u32 {
+    bodies::anomalies::dropped()
+}
+
+/// The `u32`s of the records, the oldest first, six to each in the order of `AnomalyRecord`. Null while there are none.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_ptr() -> *const u32 {
+    bodies::anomalies::ptr()
+}
+
+/// Empties the ring and leaves it on or off as it was.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_clear() {
+    bodies::anomalies::clear();
 }
 
 #[unsafe(no_mangle)]

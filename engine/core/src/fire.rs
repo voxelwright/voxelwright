@@ -7,7 +7,7 @@
 //! Fire is part of what the solver holds (bodies.rs): it reads the same standing world and
 //! changes it the same way. Flames and smoke are the page's, drawn where this says cells burn.
 
-use crate::bodies::{Bodies, Body, DUST, FIRE, Map, Tier};
+use crate::bodies::{Bodies, Body, DUST, FIRE, Map, Tier, anomalies};
 use crate::city;
 use crate::hash::hash3;
 use crate::kinds::{EARTH, GRASS, LEAVES, ROCK, WOOD, burns, gives_way, grey, kind, material};
@@ -994,10 +994,15 @@ impl Bodies {
                     lo[1] + hi[1].saturating_sub(lo[1]) / 2,
                     lo[2] + hi[2].saturating_sub(lo[2]) / 2,
                 ];
+                let _cause = anomalies::enabled()
+                    .then(|| anomalies::scope_cause(anomalies::CAUSE_FIRE_BURN, 0, anomalies::take_burnt(key)));
                 self.release_in(center, 0, side);
             }
         } else if self.fire.since > 1.5 {
             self.fire.burnt_buckets.clear();
+            if anomalies::enabled() {
+                anomalies::forget_burnt();
+            }
             self.fire.since = 0.0;
         }
     }
@@ -1178,6 +1183,9 @@ impl Bodies {
                                         }
                                     } else if self.fire.burnt_buckets.len() < 32 {
                                         self.fire.burnt_buckets.insert(bkey, (1, c, c));
+                                    }
+                                    if anomalies::enabled() && self.fire.burnt_buckets.contains_key(&bkey) {
+                                        anomalies::burnt_out(bkey, u32::from(burnt_stuff));
                                     }
                                 }
                             }
@@ -2111,5 +2119,33 @@ mod tests {
             burn_out(&mut bodies);
             assert_eq!(bodies.support_jobs.len(), 1, "localized 10x10 undercut over air must schedule a support job");
         }
+    }
+
+    #[test]
+    fn anomalies_name_the_fuel_that_burnt_out() {
+        use crate::Edit;
+        use crate::bodies::anomalies::{CAUSE_FIRE_BURN, EVENT_SUPPORT_REOPENED, set_enabled, snapshot};
+        use crate::kinds::{BRICK, OWN, ROOFING, kind};
+        use crate::scratch::Run;
+
+        let mut bodies = Bodies::new();
+        let y = city::ground(704, 4_096) + 140;
+        let mut runs = Vec::new();
+        for z in 4_096..4_106 {
+            runs.push(Run { x0: 704, x1: 714, y, z, kind: kind(ROOFING, OWN) });
+            runs.push(Run { x0: 704, x1: 714, y: y + 1, z, kind: kind(BRICK, OWN) });
+            for x in 704..714 {
+                bodies.fire.alight.insert([x, y, z], 11);
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        set_enabled(true);
+        for _ in 0..15 {
+            bodies.burn(0.1);
+        }
+        let told = snapshot().0;
+        set_enabled(false);
+        let reopened: Vec<_> = told.iter().filter(|r| r.event_kind == EVENT_SUPPORT_REOPENED).map(|r| (r.cause_tag, r.body_id, r.material_kind)).collect();
+        assert_eq!(reopened, [(CAUSE_FIRE_BURN, 0, u32::from(ROOFING))]);
     }
 }

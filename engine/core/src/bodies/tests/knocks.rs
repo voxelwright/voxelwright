@@ -428,6 +428,17 @@ fn a_young_street_tree_breaks_and_the_car_drives_on() {
     assert!(wrong.is_empty() && thick < thin - 10.0, "a taller one costs more: {thick:.0} cells/s left of it, {thin:.0} of the low one; and trees that did not break:{wrong}");
 }
 
+/// The ring of causes (#2883) names the car and the wood when a car fells a tree.
+#[test]
+fn anomalies_name_the_car_that_felled_a_tree() {
+    use crate::bodies::anomalies::{CAUSE_RELEASE_TREE, snapshot};
+    let _on = super::anomalies::On::new();
+    assert!(!into_tree(3, 56, 60.0, MEETS[0], 0.7).stands);
+    let felled: Vec<_> = snapshot().0.into_iter().filter(|r| r.cause_tag == CAUSE_RELEASE_TREE).collect();
+    assert!(!felled.is_empty(), "{:?}", snapshot());
+    assert!(felled.iter().all(|r| r.body_id != 0 && r.body_id == felled[0].body_id && r.material_kind == u32::from(WOOD)), "{felled:?}");
+}
+
 /// A tree 12 m high stops a car at 60 km/h, and one of 5.5 m a car at walking pace. It stands there unhurt, nothing of it
 /// comes down on the car, and the car can back off.
 #[test]

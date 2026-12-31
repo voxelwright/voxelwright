@@ -1805,6 +1805,11 @@ impl Bodies {
                 Under::Unjudged => w.unjudged += 1,
                 Under::Hangs => {
                     w.hanging += 1;
+                    if anomalies::enabled() {
+                        let b = &self.list[i];
+                        let _cause = anomalies::scope_cause(anomalies::CAUSE_SLEEP_CHECK, b.id, 0);
+                        anomalies::record(anomalies::EVENT_ASLEEP_UNSUPPORTED, b.id, 0, super::stats::count(b.count));
+                    }
                     if w.first.is_none() {
                         w.first = Some((self.list[i].id, self.place_of(&self.list[i])));
                     }

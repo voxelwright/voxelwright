@@ -76,6 +76,9 @@ impl Bodies {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("advance, the rest");
         stats::begin();
+        if anomalies::enabled() {
+            anomalies::bump_tick();
+        }
         if !dt.is_finite() || dt < 0.0 {
             self.last_dt = 0.0;
             self.last_dropped_dt = 0.0;
