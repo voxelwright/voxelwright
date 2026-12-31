@@ -12,7 +12,7 @@ import { coreBuildOf } from '../page/core-meta.ts'
 import { createMcpHandler } from '../studio/mcp.ts'
 import { MARK_NAME } from '../test/play-trace.mjs'
 import { assertReport } from './autopsy.mjs'
-import { ENGINE_PASSES } from './shader-isa.mjs'
+import { ENGINE_PASSES, extractEnginePassShaders } from './shader-isa.mjs'
 import { writeTape } from './tape-lib.mjs'
 import { loadSymbols, parseWasm, verifySymbols } from './wasm-symbols.mjs'
 
@@ -361,7 +361,9 @@ test('live ISA inspects marchVis, a material and WGSL files including a diff whe
   } catch (err) { return t.skip(err.message) }
   const result = await call('isa', { pass: 'marchVis' })
   assert.equal(result.pass, 'marchVis')
-  assert.equal(result.pipelines.length, 6)
+  const expectedVis = (await extractEnginePassShaders('marchVis')).length
+  assert.ok(expectedVis >= 6, `expected at least 6 marchVis pipelines, got ${expectedVis}`)
+  assert.equal(result.pipelines.length, expectedVis)
   assert.ok(result.pipelines.some(p => p.label === 'marchVis:cs_vis_edges' && p.role === 'live'))
   assert.ok(result.pipelines.some(p => p.label === 'marchVis:cs_vis_edges:panes' && p.role === 'live'))
   assert.ok(result.pipelines.some(p => p.label === 'marchVis:cs_vis' && p.role === 'fallback'))

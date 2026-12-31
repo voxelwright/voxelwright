@@ -352,6 +352,7 @@ export async function scanCeilings(options = {}) {
         input: options.autopsy,
         symbols: options.symbols ?? null,
         wasm: options.autopsyWasm ?? null,
+        dist: options.dist ?? null,
       })
       saveRaw('raw-autopsy.json', collected.autopsy, 'autopsy')
       sources.push(`autopsy:${options.autopsy}`)
