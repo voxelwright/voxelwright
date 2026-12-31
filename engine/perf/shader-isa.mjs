@@ -1632,7 +1632,7 @@ async function extractTiledShade(opts) {
     import('../page/march/pipelines.ts'), import('../page/march-shade/tile-lists.ts'),
   ])
   const useF16 = opts.f16 ?? true
-  const { device, pipelines } = await marchRecorder()
+  const { device, pipelines: recorded } = await marchRecorder()
   const { st, q } = await buildStubMarchState({ useF16, tier: 'high' })
   Object.assign(st, {
     device, tileListsOn: true, splitReflOn: !!q.splitRefl, clusterExpected: true, restirExpected: !!q.restir,
@@ -1646,6 +1646,8 @@ async function extractTiledShade(opts) {
     await new Promise((done) => { setImmediate(done) })
   }
   const ready = [...sets.keys()].filter((key) => sets.has(key))
+  // It also queues the lamp tile dispatches (`march-shade/lamp-tiles.ts`), which draw no bucket. `marchRefl` reports those.
+  const pipelines = recorded.filter((p) => p.vertexConstants?.TILE_BUCKET !== undefined)
   if (ready.length !== 2 || pipelines.length !== 2 * SHADE_TILE_BUCKETS) {
     throw new Error(`expected a day and a night set of ${SHADE_TILE_BUCKETS} tiled shading pipelines, the page made ${pipelines.length} in ${ready.length} sets`)
   }

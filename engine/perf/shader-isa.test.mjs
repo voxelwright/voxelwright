@@ -2147,7 +2147,7 @@ await test('ablateFunctions ranks what the entry point reaches, and goes on past
   await assert.rejects(ablateFunctions({ ...none, functions: ['unused'] }), usage(/does not call 'unused'/))
   await assert.rejects(ablateFunctions({ ...none, minLines: 99 }), usage(/calls no function of 99 or more lines/))
   await assert.rejects(ablateFunctions({ ...none, entryPoint: undefined }), usage(/2 entry points \(cs_main, cs_other\).*--entry/))
-  await assert.rejects(ablateFunctions({ pass: 'marchRefl', inspectWgsl: none.inspectWgsl }), usage(/needs one pipeline, and 7 match: march-refl-classify/))
+  await assert.rejects(ablateFunctions({ pass: 'marchRefl', inspectWgsl: none.inspectWgsl }), usage(/needs one pipeline, and \d+ match: march-refl-classify/))
   await assert.rejects(ablateFunctions({ pass: 'all' }), usage(/--pass all/))
 }))
 
