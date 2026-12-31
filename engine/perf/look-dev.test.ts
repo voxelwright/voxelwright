@@ -268,13 +268,17 @@ function fakeCaptureKit() {
   }
   let pageNumber = 0
   function newPage() {
-    const headlights = pageNumber++ === 0, fail = !headlights && Boolean(process.env.FAIL_SHOT)
+    const headlights = pageNumber++ === 0, fault = headlights ? '' : process.env.FAULT
     let booting = true, closed = false
     const body = { lamps: [0, 0, 0, 0] }, car = { id: 9, motor: { front: 0 }, parked: true }
     type Place = { x: number; y: number; z: number; yaw: number }
     let mark: Place | undefined, epoch = 0, time = 0, wall = 0, frame = 0, drawnAt = 0, ready = false
-    // Frames since the blow. The heap falls for a while, then sleeps where it lies.
-    let fallen = -1, unanswered = 0
+    // Steps since the blow. The heap falls for a while, then sleeps where it lies.
+    let fallen = -1, unanswered = 0, stuck = false
+    // Then one sign of unrest at a time comes back for one step, every 20 steps: too
+    // often for 25 calm frames in a row, unless one of the signs goes unread.
+    const signs = ['spoiled', 'undrawn', 'stale', 'wanted', 'shade', 'dropping', 'burning', 'settling', 'bodies']
+    const restless = (sign: string) => !fault && fallen === 40 + 20 * signs.indexOf(sign)
     const painted: ((fresh: boolean) => void)[] = []
     const lights = {
       recordVehicleEmitters: false,
@@ -283,7 +287,11 @@ function fakeCaptureKit() {
     const engine = {
       seen: { whole: 1 }, pose: { yaw: 0 }, ground: () => 8, feet: () => 80, me: { walk() {} }, tempo: { rate: 1 },
       runtime: { services: { env: { started: 0 } },
-        clock: { worldCursor: 13, simTime: 17.3, setEpoch(value: number) { epoch = value } } },
+        clock: { worldCursor: 13, simTime: 17.3, setEpoch(value: number) {
+          epoch = value
+          // Minute 15: the picture is about to be prepared.
+          if (fallen >= 0 && epoch + 13 === 1800000900) assert.ok(fallen >= 225, `the rubble was taken for settled after ${fallen} steps`)
+        } } },
       march: { localLights: lights, shadeDrawn: { wanted: true }, sun: { undrawn: 0, spoiled: 0 } },
       world: { noteTeleport() {}, stats: { wanted: 0, stale: 0 } },
       settling: 0, dropping: 0, bodies: 0, burning: 0, resting: false, drawnFrames: () => frame,
@@ -313,14 +321,18 @@ function fakeCaptureKit() {
       postMessage(message: object) {
         assert.ok('tick' in message)
         unanswered++
+        if (fault === 'silent' && fallen > 10) { stuck = true; return }
         setImmediate(() => setImmediate(() => {
           unanswered--
           if (fallen >= 0) {
             fallen++
-            engine.settling = fallen < 4 ? 1 : 0
-            engine.dropping = fallen < 4 ? 0 : 14
-            engine.bodies = fallen < 4 ? 0 : fail || fallen < 40 ? 3 : 0
-            engine.march.sun.spoiled = fallen >= 40 && fallen < 50 ? 2 : 0
+            engine.settling = fallen < 4 || restless('settling') ? 1 : 0
+            engine.dropping = fallen < 4 ? 0 : restless('dropping') ? 15 : 14
+            engine.bodies = fallen >= 4 && (fallen < 30 || fault || restless('bodies')) ? 3 : 0
+            engine.burning = restless('burning') ? 1 : 0
+            engine.march.sun = { undrawn: restless('undrawn') ? 1 : 0, spoiled: restless('spoiled') ? 1 : 0 }
+            engine.march.shadeDrawn.wanted = !restless('shade')
+            engine.world.stats = { wanted: restless('wanted') ? 1 : 0, stale: restless('stale') ? 1 : 0 }
           }
           for (const listener of this.heard) listener({ data: { step: true } })
         }))
@@ -329,10 +341,17 @@ function fakeCaptureKit() {
     const physics = new Worker()
     const performance = { now: () => time }
     const context = createContext({ engine, performance, Worker, localStorage: { setItem() {} },
-      Date: { now: () => wall }, setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms).unref(),
+      Date: { now: () => wall }, clearTimeout,
+      setTimeout(fn: () => void, ms: number) {
+        assert.ok(ms > 10000, 'gave up before the page would')
+        return setTimeout(fn, stuck ? 0 : ms)
+      },
       document: { documentElement: { dataset: {} } },
       __vwMirrorFlush: () => new Promise<boolean>(resolve => painted.push(resolve)),
-      requestAnimationFrame(fn: (ms: number) => void) { return setImmediate(() => { time += 37; fn(time) }) },
+      requestAnimationFrame(fn: (ms: number) => void) {
+        if (fault === 'no-frame' && fallen > 10) { stuck = true; return 0 }
+        return setImmediate(() => { time += 37; fn(time) })
+      },
       cancelAnimationFrame: clearImmediate })
     // Like the page's frame pacer, skip every third refresh unless frames are at least 33 ms apart.
     let refreshes = 0, last = 0
@@ -344,8 +363,9 @@ function fakeCaptureKit() {
       if (engine.resting || (!long && ++refreshes % 3 === 0)) return
       // The first frame after the blow may still run by itself.
       if (fallen > 2) assert.equal(unanswered, 0, 'a frame was let go before the physics worker answered')
+      if (fault === 'throws' && fallen > 10) throw Error('the frame broke')
       frame++
-      if (fail) wall += 1000
+      if (fault === 'restless') wall += 1000
       drawnAt = context.performance.now()
       engine.runtime.clock.simTime += .04 * engine.tempo.rate
       if (!unanswered) physics.postMessage({ tick: 1 })
@@ -385,7 +405,6 @@ function fakeCaptureKit() {
         assert.equal(frame % 64, 0)
         assert.ok(Math.abs(engine.runtime.clock.simTime - 300) < 1e-6)
         if (!headlights) {
-          assert.ok(fallen >= 50 + 25, 'the picture was taken before the rubble and the shadows had settled')
           assert.equal(engine.dropping, 14)
         } else {
           assert.equal(fallen, -1)
@@ -420,7 +439,7 @@ import { createContext, runInContext } from 'node:vm'
 export const { here, turn, plain, overlay, mirrorPage, settleStreet, launchChrome, shotBuffer } = (${fakeCaptureKit.toString()})()
 `
 
-function simulatedCapture(dir: string, overlay: boolean, fail: boolean, current: { release?: string } = { release: 'test-release' }) {
+function simulatedCapture(dir: string, overlay: boolean, fault = '', current: { release?: string } = { release: 'test-release' }) {
   const dist = join(dir, 'dist'), out = join(dir, 'shots')
   mkdirSync(join(dist, 'sf'), { recursive: true })
   writeFileSync(join(dist, 'sf/current.json'), JSON.stringify(current))
@@ -435,12 +454,12 @@ function simulatedCapture(dir: string, overlay: boolean, fail: boolean, current:
   const result = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(hooks),
     join(import.meta.dirname, 'look-dev.ts'), 'capture', '--dist', dist, '--out', out, '--shots', 'clay-headlights,tower-rubble',
     ...(overlay ? ['--overlay', '--json'] : [])], { encoding: 'utf8', timeout: 10000,
-    env: { ...process.env, OUT: out, FAIL_SHOT: fail ? '1' : '', PNG: encodePng(solid(1, 1), 1, 1).toString('base64') } })
+    env: { ...process.env, OUT: out, FAULT: fault, PNG: encodePng(solid(1, 1), 1, 1).toString('base64') } })
   return { result, out, dist }
 }
 
 test('static capture takes a turn, stages the lamps and persists the first image before a failed rubble wait', t => {
-  const { result, out, dist } = simulatedCapture(temporary(t), false, true)
+  const { result, out, dist } = simulatedCapture(temporary(t), false, 'restless')
   assert.equal(result.status, 2)
   // The message names the shot, what it waited for and the counters that did not come to rest.
   assert.match(result.stderr, /tower-rubble: waiting for the rubble to rest: .*Timeout 90000ms exceeded/)
@@ -456,7 +475,7 @@ test('static capture takes a turn, stages the lamps and persists the first image
 })
 
 test('overlay capture steps past the physics replies until the rubble sleeps, though some always lies loose', t => {
-  const { result, out } = simulatedCapture(temporary(t), true, false)
+  const { result, out } = simulatedCapture(temporary(t), true)
   assert.equal(result.status, 0, result.stderr)
   const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
   assert.equal(manifest.release, 'test-release')
@@ -466,8 +485,18 @@ test('overlay capture steps past the physics replies until the rubble sleeps, th
   assert.deepEqual(JSON.parse(result.stdout), manifest)
 })
 
+test('a frame that throws, never comes or gets no physics answer ends the shot with its name and step', t => {
+  for (const [fault, message] of [['throws', 'the frame broke'], ['no-frame', 'No animation frame came in 20 s'],
+    ['silent', 'The physics worker did not answer in 20 s']]) {
+    const { result, out } = simulatedCapture(temporary(t), false, fault)
+    assert.equal(result.status, 2, fault + ': ' + result.stderr)
+    assert.match(result.stderr, new RegExp('tower-rubble: waiting for the rubble to rest: .*' + message + ' \\(engine .*"bodies":3'))
+    assert.equal(existsSync(join(out, 'tower-rubble.png')), false)
+  }
+})
+
 test('an unstamped release stays unknown even when the build has a commit', t => {
-  const { result, out } = simulatedCapture(temporary(t), false, false, {})
+  const { result, out } = simulatedCapture(temporary(t), false, '', {})
   assert.equal(result.status, 0, result.stderr)
   const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
   assert.equal(manifest.release, null)
@@ -483,7 +512,7 @@ test('capture removes stale shot PNGs and manifest before starting a new run', t
   writeFileSync(join(out, 'manifest.json'), JSON.stringify({ stale: true }))
   // Simulated run succeeds on clay-headlights (1x1) and fails on tower-rubble.
   // Pre-existing stale tower-rubble.png must be gone rather than looking current!
-  const { result } = simulatedCapture(dir, false, true)
+  const { result } = simulatedCapture(dir, false, 'restless')
   assert.equal(result.status, 2)
   assert.equal(existsSync(join(out, 'tower-rubble.png')), false)
   assert.equal(decodePng(readFileSync(join(out, 'clay-headlights.png'))).width, 1)

@@ -441,7 +441,7 @@ node engine/perf/look-dev.ts reference --renders <dir>/cand --photos <photos> --
 
 `list` prints the seven shots and their limits: Clay St at noon, golden hour, night, in rain and with headlights, the bay under water, and a downtown corner that a blast has just brought down.
 
-`capture` lets go of one frame at a time and waits for the GPU and the physics worker before the next, so every picture is the same frame of the same moment. It takes under four minutes for all seven on an RTX 4090. For the rubble it waits until nothing moves, no shadow map is out of date and the count of loose pieces stands still. That count does not go back to zero, because pieces that sleep on the heap stay in it. A shot that fails is named in the message, with the step it was in and the engine's counters:
+`capture` lets go of one frame at a time and waits for the GPU and the physics worker before the next, so every picture is the same frame of the same moment. If a frame, the GPU or the worker does not answer in 10 to 20 seconds, the shot fails. It takes under four minutes for all seven on an RTX 4090. For the rubble it waits until nothing moves, no shadow map is out of date and the count of loose pieces stands still. That count does not go back to zero, because pieces that sleep on the heap stay in it. A shot that fails is named in the message, with the step it was in and the engine's counters:
 
 ```text
 look-dev: tower-rubble: waiting for the rubble to rest: Timeout 90000ms exceeded (engine {"settling":0,"dropping":14,"bodies":3,…})

@@ -461,7 +461,7 @@ export function buildReferenceContactSheet(rows: readonly ReferenceRow[], opts: 
 }
 
 declare global {
-  var pinLookDevClock: (minute: number) => void
+  var pinLookDevClock: (minute: number) => Promise<void>
   /** Draw exactly this many frames, each one finished on the GPU before the next begins. With `rest`, stop on the last. */
   var stepLookDev: (frames: number, rest?: boolean) => Promise<void>
 }
@@ -473,6 +473,7 @@ function installClock() {
   const now = performance.now.bind(performance)
   const request = requestAnimationFrame.bind(globalThis)
   const cancel = cancelAnimationFrame.bind(globalThis)
+  const later = setTimeout.bind(globalThis), forget = clearTimeout.bind(globalThis)
   const held = new Map<number, FrameRequestCallback>()
   let stepping = false, ticket = 0
   const frame = 1000 / 60 // while stepping, 40 ms: no lock of the frame pacer skips a frame that long
@@ -492,38 +493,43 @@ function installClock() {
     return ticket
   }
   globalThis.cancelAnimationFrame = id => { if (!held.delete(id)) cancel(id) }
-  const release = () => new Promise<void>(resolve => request(timestamp => {
+  // Nothing below waits for ever. 20 s of real time is twice what the page gives its physics worker.
+  const within = <T>(work: Promise<T>, missing: string) => new Promise<T>((resolve, reject) => {
+    const timer = later(() => reject(Error(missing + ' in 20 s')), 20000)
+    work.then(resolve, reject).finally(() => forget(timer))
+  })
+  const nextFrame = (draw: (timestamp: number) => void) => within(new Promise<void>((resolve, reject) => request(timestamp => {
+    try { draw(timestamp); resolve() } catch (error) { reject(error) }
+  })), 'No animation frame came')
+  const release = () => nextFrame(timestamp => {
     const callbacks = [...held.values()], at = tick(timestamp)
     held.clear()
     for (const callback of callbacks) callback(at)
-    resolve()
-  }))
+  })
   // The physics worker answers in its own time. A step waits for that answer, so
   // the same blow brings down the same rubble in every run.
-  const movers = new Map<Worker, number>()
+  const movers = new Map<Worker, boolean>()
   let answered = () => {}
   Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, { apply(post, worker: Worker, args: [message: unknown]) {
     const [message] = args
     if (message && typeof message === 'object' && 'tick' in message) {
       if (!movers.has(worker)) worker.addEventListener('message', ({ data }) => {
         if (!data?.step) return
-        movers.set(worker, 0)
+        movers.set(worker, false)
         answered()
       })
-      movers.set(worker, now())
+      movers.set(worker, true)
     }
     Reflect.apply(post, worker, args)
   } })
-  const physics = async () => {
-    // A worker silent for 5 s has been replaced by the page.
-    while ([...movers.values()].some(sent => sent && now() - sent < 5000)) {
-      await new Promise<void>(resolve => { answered = resolve; setTimeout(resolve, 1000) })
-    }
+  const settled = async () => {
+    while ([...movers.values()].some(Boolean)) await new Promise<void>(resolve => { answered = resolve })
   }
+  const physics = () => within(settled(), 'The physics worker did not answer')
   globalThis.stepLookDev = async (frames, rest = false) => {
     const e = globalThis.engine
     // Frames asked for before stepping began still run by themselves.
-    if (!stepping) { stepping = true; await new Promise<void>(resolve => request(() => resolve())) }
+    if (!stepping) { stepping = true; await nextFrame(() => {}) }
     for (let i = 0; i < frames; i++) {
       const painted = globalThis.__vwMirrorFlush(10000), before = e.drawnFrames()
       // The frame pacer can let a refresh go by without drawing.
@@ -545,7 +551,9 @@ function installClock() {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
     return seed / 4294967296
   }
-  globalThis.pinLookDevClock = minute => {
+  globalThis.pinLookDevClock = async minute => {
+    // The page would take a step asked for before the clock jumps for one that stalled.
+    await physics()
     const { clock, services } = globalThis.engine.runtime
     const target = services.env.started + minute * 60000
     if (target < performance.now()) throw Error('Shot exceeded its clock budget')
@@ -615,7 +623,7 @@ function lightCar(id: number) {
 // Leaves in the wind and the small stones on a heap still lie elsewhere each time.
 async function drawPicture() {
   const e = globalThis.engine, { clock } = e.runtime
-  globalThis.pinLookDevClock(15)
+  await globalThis.pinLookDevClock(15)
   e.tempo.rate = 0
   await globalThis.stepLookDev(4)
   // The rain has fallen for as long as the city took to load. Run it on to a round
@@ -625,7 +633,7 @@ async function drawPicture() {
   await globalThis.stepLookDev(250)
   e.tempo.rate = 0
   await globalThis.stepLookDev(64 - e.drawnFrames() % 64)
-  globalThis.pinLookDevClock(20)
+  await globalThis.pinLookDevClock(20)
   e.taa?.reset()
   e.gi?.reset()
   e.restir?.reset()
