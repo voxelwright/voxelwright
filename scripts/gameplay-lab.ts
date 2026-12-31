@@ -6,7 +6,7 @@
 //   node scripts/gameplay-lab.ts <baseline.json> <candidate.json> [options]
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
-import type { breachApproach } from '../kits/test/motion/breach.ts'
+import type { breachApproach, SolverStep } from '../kits/test/motion/breach.ts'
 import { MATERIALS } from '../engine/rules/blows.ts'
 import { TRACKED_KEYS } from '../engine/page/recorder/shared.ts'
 import { WEAPON_CLASS } from '../engine/page/weapon-roster.ts'
@@ -43,6 +43,7 @@ export type RecorderReport = Partial<Omit<SessionTrace, 'meta' | 'summary' | 'ke
   scenario?: string
   shot?: string
   firstImpact?: ReturnType<typeof breachApproach>['firstImpact']
+  solverSteps?: SolverStep[]
   fps?: number
   seed?: number
   wall?: { material: string; nearZ: number; farZ: number }
@@ -368,7 +369,52 @@ function opposingHit(hit: RecorderReport['firstImpact'], frames: Sample[], strik
   } }
 }
 
-function inspectCourse(report: RecorderReport, frames: Sample[], strike: Edit | null) {
+function readHit(hit: SolverStep['hits'][number], start: number, step: number) {
+  if (!hit || !Number.isSafeInteger(hit.otherId) || hit.otherId < 0 || !isFiniteNum(hit.closing)) return null
+  const { otherId, closing, fragment } = hit
+  const closingMps = closing / 10
+  if (fragment === null) return { otherId, closingMps, fragment: null }
+  if (!otherId || !fragment) return null
+  const { bornStep, cells, forward, lastWorldStep } = fragment
+  const low = asVec3(fragment.low)
+  if (!low?.every(Number.isSafeInteger) || !Number.isSafeInteger(cells) || cells <= 0 ||
+      !Number.isSafeInteger(bornStep) || bornStep < start || bornStep >= step ||
+      (lastWorldStep !== null && (!Number.isSafeInteger(lastWorldStep) || lastWorldStep < bornStep || lastWorldStep >= step)) ||
+      (forward !== null && (!isFiniteNum(forward) || step - bornStep < 2))) return null
+  return { otherId, closingMps, fragment: { bornStep, cells, low, forwardMps: forward === null ? null : forward / 10, lastWorldStep } }
+}
+
+// Keep every opposing contact in a step. Peak forward loss can occur on
+// another step entirely, including one with no reported collision.
+function solverTimeline(report: RecorderReport, frames: Sample[], strike: Edit | null) {
+  const rows = report.solverSteps
+  const start = frames.findIndex(f => f.tMs === strike?.tMs)
+  if (!Array.isArray(rows) || start < 0 || rows.length !== frames.length - start) return null
+  type Contact = NonNullable<ReturnType<typeof readHit>>
+  const timeline: { step: number; stepEndMs: number; keyframeIndex: number; speedMps: number; speedLostMps: number; hits: Contact[] }[] = []
+  for (const [i, row] of rows.entries()) {
+    const frame = frames[start + i]
+    if (!row || row.step !== start + i + 1 || row.step !== frame.step || !isFiniteNum(row.speed) ||
+        !Array.isArray(row.hits) || row.hits.length > 8 || (!i && row.hits.length)) return null
+    const hits: Contact[] = []
+    for (const value of row.hits) {
+      const hit = readHit(value, start + 1, row.step)
+      if (!hit) return null
+      hits.push(hit)
+    }
+    const speedLostMps = i ? (rows[i - 1].speed - row.speed) / 10 : 0
+    timeline.push({ step: row.step, stepEndMs: frame.tMs, keyframeIndex: frame.keyframeIndex, speedMps: row.speed / 10, speedLostMps, hits })
+  }
+  const first = timeline.find(s => s.hits.length)
+  const original = report.firstImpact
+  if (original === undefined || (!original && first) || (original && (!first || !isFiniteNum(original.speedAfter) ||
+      !isFiniteNum(original.speedLost) || original.step !== first.step ||
+      original.otherId !== first.hits[0].otherId || original.speedAfter / 10 !== first.speedMps ||
+      Math.abs(original.speedLost / 10 - first.speedLostMps) > 1e-6))) return null
+  return timeline
+}
+
+function inspectCourse(report: RecorderReport, frames: Sample[], strike: Edit | null, timeline: ReturnType<typeof solverTimeline>) {
   const near = numeric(report.wall?.nearZ), far = numeric(report.wall?.farZ)
   const shot = report.shot === 'glass' || report.shot === 'brick' || report.shot === 'offset' ? report.shot : null
   const fps = report.fps === 30 || report.fps === 60 || report.fps === 120 ? report.fps : null
@@ -377,8 +423,14 @@ function inspectCourse(report: RecorderReport, frames: Sample[], strike: Edit | 
   // This course runs down -Z. A foot sample beyond the far plane proves
   // progress, without asserting time of contact or full body clearance.
   const firstPast = far === null || !strike ? null : frames.find(k => k.tMs > strike.tMs && k.foot && k.foot.at[2] < far)
+  const crossing = timeline?.find(s => s.step === firstPast?.step)
+  const solver = timeline && {
+    firstHit: timeline.find(s => s.hits.length)?.hits[0] ?? null,
+    largestLoss: timeline.reduce<typeof timeline[number] | null>((best, s) => s.speedLostMps > (best?.speedLostMps ?? 0) ? s : best, null),
+    crossing: crossing ? { step: crossing.step, speedMps: crossing.speedMps, displayMps: firstPast?.foot?.speed == null ? null : firstPast.foot.speed / 10 } : null,
+  }
   return {
-    shot, fps, impactStatus, firstImpact, nearZ: near, farZ: far, material: safeToken(report.wall?.material, 16),
+    shot, fps, impactStatus, firstImpact, solver, nearZ: near, farZ: far, material: safeToken(report.wall?.material, 16),
     firstPastFarFaceMs: firstPast?.tMs ?? null, firstPastFarFaceIndex: firstPast?.keyframeIndex ?? null,
     finalSpeedMps: final?.speed == null ? null : round3(final.speed / 10),
     finalBeyondFarFaceM: final && far !== null ? round3((far - final.at[2]) / 10) : null,
@@ -431,7 +483,8 @@ function analyse(report: RecorderReport, options: InspectOptions) {
   // its own blast even when the chosen window does not contain it.
   const courseStrike = course ? strikes[0] ?? null : null
   const surrounding = bracket(frames, anchorTMs, course, courseStrike?.tMs === anchorTMs)
-  const approach = course ? inspectCourse(report, frames, courseStrike) : null
+  const timeline = course && report.solverSteps !== undefined ? solverTimeline(report, frames, courseStrike) : null
+  const approach = course ? inspectCourse(report, frames, courseStrike, timeline) : null
   const missingFields: string[] = []
   const missing = (field: string) => missingFields.push(field)
   if (!source.build) missing('meta.build')
@@ -464,12 +517,16 @@ function analyse(report: RecorderReport, options: InspectOptions) {
   if (!surrounding.before) missing('bracket.before_keyframe')
   if (!surrounding.after) missing('bracket.after_keyframe')
   const fps = approach?.fps
-  if (!fps || frames.length !== fps * 2.5 || frames.some((k, i) =>
+  // Older brick captures ended at 2.5 s, before the per-step solver probe.
+  const legacyBrick = report.solverSteps === undefined && fps && frames.length === fps * 2.5
+  const seconds = approach?.shot === 'brick' && !legacyBrick ? 4 : 2.5
+  if (!fps || frames.length !== fps * seconds || frames.some((k, i) =>
     k.step !== i + 1 || k.tMs !== Math.round((i + 1) * 1000 / fps) || k.input.missing || !k.input.stick)) missing('per_tick_inputs')
   if (course && (!fps || !approach.shot || approach.farZ === null || approach.nearZ === null || !approach.material)) missing('course')
   if (course && frames.some(k => k.foot?.speed == null)) missing('keyframes.foot')
   if (!approach || approach.impactStatus === 'unavailable') missing('contact_events')
   if (approach?.impactStatus === 'invalid') missing('course.invalid_impact')
+  if (course && report.solverSteps !== undefined && !timeline) missing('course.invalid_solver')
 
   const windowStartMs = anchorTMs === null ? null : anchorTMs - (options.beforeMs ?? DEFAULT_BEFORE_MS)
   const windowEndMs = anchorTMs === null ? null : anchorTMs + (options.afterMs ?? DEFAULT_AFTER_MS)
@@ -512,8 +569,8 @@ function analyse(report: RecorderReport, options: InspectOptions) {
   }
   const incomplete = missingFields.some(f => f.startsWith('truncated.') || f.startsWith('bracket.') ||
     ['edits', 'edits.event_only', 'course.strike', 'course.invalid_impact', 'keyframes', 'keyframes.t', 'keyframes.pose', 'keyframes.input', 'keyframes.input.stick', 'keyframes.mode', 'strike', 'strike.geometry'].includes(f) ||
-    (course && ['course', 'seed', 'keyframes.foot', 'per_tick_inputs'].includes(f)))
-  return { summary, frames, strikes, deduped, clock, incomplete, window: { keyframes, edits, events, anomalies, omittedEvents: nearby.length - events.length } }
+    (course && ['course', 'seed', 'course.invalid_solver', 'keyframes.foot', 'per_tick_inputs'].includes(f)))
+  return { summary, frames, strikes, deduped, clock, incomplete, timeline, window: { keyframes, edits, events, anomalies, omittedEvents: nearby.length - events.length } }
 }
 
 export function inspectTrace(report: RecorderReport, options: InspectOptions = {}) {
@@ -641,6 +698,16 @@ export function compareTraces(baselineReport: RecorderReport, candidateReport: R
     for (const k of ['material', 'nearZ', 'farZ', 'fps'] as const) if (baseline.approach[k] !== candidate.approach[k]) setup.push(k)
     const left = baseline.approach, right = candidate.approach
     impactUnavailable = (left.impactStatus === 'unavailable') !== (right.impactStatus === 'unavailable')
+    if (Boolean(a.timeline) !== Boolean(b.timeline)) impactUnavailable = true
+    if (a.timeline && b.timeline) {
+      const other = b.timeline
+      const i = a.timeline.findIndex((row, i) => i < other.length && !equal(row, other[i]))
+      if (i >= 0) differences.push({
+        kind: 'solver', keyframeIndex: a.timeline[i].keyframeIndex,
+        baselineTMs: a.timeline[i].stepEndMs, candidateTMs: other[i].stepEndMs,
+        detail: `Solver speed or opposing contacts differ at step ${a.timeline[i].step}`,
+      })
+    }
     const x = left.firstImpact, y = right.firstImpact
     const first = x && y ? (x.stepEndMs <= y.stepEndMs ? x : y) : x ?? y
     if (first && !impactUnavailable && left.impactStatus !== 'invalid' && right.impactStatus !== 'invalid' && !equal(x, y)) {
@@ -691,7 +758,18 @@ function describeApproach(r: ReturnType<typeof inspectCourse>) {
   const impact = hit
     ? `${describeObstacle(hit)} at step ${hit.step} (ends ${hit.stepEndMs}ms), forward speed ${round3(hit.speedBeforeMps)} → ${round3(hit.speedAfterMps)}m/s`
     : r.impactStatus.replaceAll('_', ' ')
-  return `${r.shot} @ ${r.fps} Hz · first foot past far face=${r.firstPastFarFaceMs == null ? 'unobserved' : r.firstPastFarFaceMs + 'ms'} · final speed=${r.finalSpeedMps ?? '?'}m/s · first opposing hit=${impact}`
+  const lines = [`${r.shot} @ ${r.fps} Hz · first foot past far face=${r.firstPastFarFaceMs == null ? 'unobserved' : r.firstPastFarFaceMs + 'ms'} · final speed=${r.finalSpeedMps ?? '?'}m/s · first opposing hit=${impact}`]
+  if (r.solver) {
+    const { firstHit, largestLoss, crossing } = r.solver
+    const piece = firstHit?.fragment
+    if (piece) lines.push(`first fragment=${piece.cells} cells born at step ${piece.bornStep} · preceding forward motion=${piece.forwardMps === null ? '?' : round3(piece.forwardMps)}m/s · last world hit=${piece.lastWorldStep ?? 'unreported'} · closing=${round3(firstHit.closingMps)}m/s`)
+    if (largestLoss) {
+      const contacts = new Set(largestLoss.hits.map(h => h.otherId ? `body ${h.otherId}` : 'standing world'))
+      lines.push(`largest forward loss=${round3(largestLoss.speedLostMps)}m/s at step ${largestLoss.step} (${largestLoss.stepEndMs}ms) · opposing contacts=${[...contacts].join(', ') || 'none reported'}`)
+    }
+    if (crossing) lines.push(`far face at step ${crossing.step} · solver=${round3(crossing.speedMps)}m/s · display=${crossing.displayMps === null ? '?' : round3(crossing.displayMps)}m/s`)
+  }
+  return lines.join('\n    ')
 }
 
 function formatTextInspect(res: ReturnType<typeof inspectTrace>) {

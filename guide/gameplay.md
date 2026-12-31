@@ -419,7 +419,15 @@ In each capture, `firstImpact` marks the first controller step after the blast w
 
 Gameplay Lab prints the first opposing hit beside the crossing and final speed. Inspect `approach.firstImpact` in its JSON for the keyframe index and the new speeds in metres per second. To inspect the surrounding frames, use `--t-ms` with `stepEndMs`. An older capture without the probe has unknown impact evidence. Comparing one with a newer run reports incomplete data.
 
-Positions and sizes use 10 cm cells, speeds use cells per second and the camera uses metres. This injected blast has no projectile flight, rendered frames or audio. Neither the cleared cell nor a foot crossing establishes full body clearance or what the opening looks like in the street.
+For a slowdown, compare three moments in `approach.solver`. All its speeds are in metres per second.
+
+- `firstHit` gives the closing speed along the contact normal. For a known fragment, check its cell count, low corner at birth, birth step and last earlier reported hit against the world. A world hit can be a bounce. It cannot establish ongoing support. Negative `forwardMps` means the fragment moved toward the start between the last two pre-contact positions. Missing samples give `null`.
+- `largestLoss` gives the step with the largest drop in the runner's forward speed after the blast. Check every opposing body ID there against the first hit. A step can lose speed without a reported hit. Simultaneous reports do not establish which impact caused the loss.
+- `crossing` pairs the solver speed with the eased foot speed at the first sample beyond the far face. Both can be much lower than the final speed. No crossing gives `null`.
+
+The raw `solverSteps` start with the sample just before the edit and continue through every remaining controller step. Older captures have no solver history. Compare two new captures to detect the first change in speed or reported contacts. Mixing old and new gives an incomplete comparison.
+
+Raw positions and sizes use 10 cm cells, speeds use cells per second and the camera uses metres. This injected blast has no projectile flight, rendered frames or audio. Neither the cleared cell nor a foot crossing establishes full body clearance or what the opening looks like in the street.
 
 ### Checks by area
 
