@@ -10,7 +10,7 @@ globalThis.window ??= globalThis
 globalThis.innerWidth = 1280
 globalThis.innerHeight = 720
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
-const { footEye } = await import('../page/eye.ts')
+const { clearWay, footEye, standsBy } = await import('../page/eye.ts')
 const { rows } = await import('../page/edits.ts')
 const { stepSpring } = await import('../page/spring.ts')
 const { BODY, ON_FOOT, person } = await import('../page/person.ts')
@@ -27,11 +27,11 @@ const JERK = 0.08
 const PI = Math.PI, smooth = (a, b, t) => { const u = Math.max(0, Math.min(1, (t - a) / (b - a))); return u * u * u * (u * (u * 6 - 15) + 10) }
 
 /** Someone at `at(t)` (cells, feet on FLOOR) looking `yaw(t)` and `pitch(t)`, through frames of `dts`, in a world of `kind`. */
-const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {} }) => {
+const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {}, held = () => false, grounded = false, draw }) => {
   const asks = [], p0 = at(0), from = []
   const pose = { x: p0[0] / 10, y: (FLOOR + EYES) / 10, z: p0[1] / 10, yaw: yaw(0), pitch: pitch(0) }
   let turnBy = [0, 0]
-  const me = person({ send: (a) => asks.push(a), wake() {}, own: true, kind, input: { held: () => false, turn: () => turnBy, stick: [0, 0], push: () => () => {} }, hud, pose, folk: { from, draw() {}, drop() {} }, seed: 1, onFoot() {} })
+  const me = person({ send: (a) => asks.push(a), wake() {}, own: true, kind, input: { held, turn: () => turnBy, stick: [0, 0], push: () => () => {} }, hud, pose, folk: { from, draw() {}, drop() {} }, seed: 1, onFoot() {} })
   me.walk(true)
   const made = createToldScratch().told
   made.figures.push({ id: ID, com: COM })
@@ -52,12 +52,13 @@ const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {} 
     const { told } = createToldScratch()
     const { speed, rot } = going(solver)
     told.moves.push({ id: ID, pos: body(solver), rot })
-    told.live.push({ id: ID, speed, feet: (at(solver)[2] ?? 0) > 0 ? 0 : 1, touches: 0, go: 1, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
+    told.live.push({ id: ID, speed, feet: !grounded && (at(solver)[2] ?? 0) > 0 ? 0 : 1, touches: 0, go: 1, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
     me.heard({ step: true, steps, simDt: asked, poseHorizon: 0.1, bodies: 1, drawMoves: word(body(solver - STEP + owed)) }, told)
     t += dt
     turnBy = [yaw(t) - pose.yaw, pitch(t) - pose.pitch]
     set(me, t)
     me.frame(dt)
+    draw?.(me, from.flatMap((submit) => submit({}, t)))
     asked = dt
     const eye = [pose.x * 10, pose.y * 10, pose.z * 10], f = me.figure.at, head = [f[0], f[1] + EYES, f[2]]
     const off = eye.map((v, a) => v - head[a]), far = Math.hypot(...off)
@@ -94,6 +95,43 @@ const shop = world(...SHOP)
 const FRAMES = [['33 ms', [1 / 30]], ['17 ms', [1 / 60]], ['33 and 50 ms', [1 / 30, 1 / 30, 1 / 20]], ['17, 33, 50 and 67 ms', [1 / 60, 1 / 30, 1 / 20, 1 / 60, 1 / 30, 1 / 15]], ['4 ms', [1 / 240]], ['50 ms', [1 / 20]], ['16, 67, 16 and 50 ms', [0.016, 0.067, 0.016, 0.05]]]
 const say = (r) => `${r.worst.toFixed(3)} m at ${r.when.toFixed(2)} s, ${r.jerks} over ${JERK} m, from ${(r.near / 10).toFixed(2)} to ${(r.most / 10).toFixed(2)} m back, ${r.inside} frames in a wall, ${r.longest.toFixed(2)} s behind one`
 const smoothly = (what, r, { hidden = 0 } = {}) => check(r.worst <= JERK && r.inside === 0 && r.longest <= hidden, `${what}: ${say(r)}`)
+
+// Sprint backwards up an open 15.5% grade (#3055). A cached ray down to the road pulled the eye through
+// the 9-cell hide distance. Check the actual figure submission and keep beyond the 32-cell knee crop.
+for (const hz of [30, 60, 120]) {
+  const yaw = 1.36, dx = Math.sin(yaw), dz = -Math.cos(yaw), grade = 0.155
+  const kind = (x, y, z) => y < Math.round(F - grade * (x * dx + z * dz)) ? 6 : 0
+  // Settle for a second, then accelerate to 67 cells/s over 0.6 s.
+  const at = (t) => {
+    const s = Math.max(0, t - 1), d = 67 * (s < 0.6 ? s * s / 1.2 : s - 0.3)
+    return [-dx * d, -dz * d, grade * d]
+  }
+  let running = false, missing = 0, nearest = Infinity
+  const r = play({
+    dts: [1 / hz], at, yaw: () => yaw, seconds: 3, kind, grounded: true,
+    held: (key) => running && (key === 'ShiftLeft' || key === 'KeyS'),
+    set(me, t) { me.weapon = { shoulder: true }; running = t >= 1 },
+    draw(me, figures) {
+      if (me.view !== 'behind' || !me.visible || figures.length !== 1) missing++
+      nearest = Math.min(nearest, me.back)
+    },
+  })
+  // The full desktop sprint offset, with the weapon carried at the shoulder.
+  const stands = standsBy(kind), back = 53 * Math.cos(0.1), full = [-dx * back - dz * 9, 2 + 53 * Math.sin(0.1), -dz * back + dx * 9]
+  check(r.rows.every(({ head }) => clearWay(stands, head, full) === 1), `uphill at ${hz} Hz: full sprint offset is clear`)
+  check(!missing && nearest > 32, `uphill at ${hz} Hz: ${missing} missing figures, nearest eye ${nearest.toFixed(2)} cells back`)
+  smoothly(`uphill at ${hz} Hz`, r)
+}
+for (const view of ['wall', 'head', 'scoped']) {
+  const kind = view === 'wall' ? world((_x, _y, z) => z >= 7) : world()
+  let hidden = true
+  const r = play({
+    dts: [1 / 60], at: () => [0, 0], yaw: () => 0, seconds: 1, kind,
+    set(me) { if (view === 'head') me.view = 'head'; if (view === 'scoped') me.scoped = true },
+    draw(me, figures) { hidden &&= !me.visible && !figures.length && (view === 'wall' ? me.back > 0 && me.back < 9 : me.back === 0) },
+  })
+  check(hidden && (view !== 'wall' || r.rows.every(({ eye }) => eye[2] + 1 < 7)), `${view}: the near eye deliberately hides the figure`)
+}
 
 for (const [name, dts] of FRAMES) {
   console.log(`frames of ${name}`)
