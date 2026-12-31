@@ -1368,8 +1368,8 @@ fn cs_refl_denoise(@builtin(global_invocation_id) gid: vec3u) {
     var prevHist = vec4f(0.0);
     var prevMeta = vec4f(0.0);
     let halfDimsF = max(vec2f(rp.dims.zw), vec2f(1.0));
-    var reprojectedUV = (vec2f(hpx) + vec2f(0.5)) / halfDimsF;
-    let curHUV = reprojectedUV;
+    let curRayUV = (vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy) / max(g.res, vec2f(1.0));
+    var reprojectedUV = curRayUV;
 
     // 1. Virtual reflection path (hit.t + reflT) tracks reflected parallax across smooth & moderately glossy planes.
     let useVirt = rawC.a >= 0.0 && effRough < 0.30;
@@ -1413,10 +1413,14 @@ fn cs_refl_denoise(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     if (histValid) {
-      // On a stationary reflection pixel, accumulate across 4+ full 2x2 Bayer cycles (maxLen 16..24) so sharp
-      // window glass averages subpixels smoothly instead of oscillating at alpha=0.25; keep 4..12 while moving.
-      let reflMovePx = length((reprojectedUV - curHUV) * halfDimsF);
-      let stillRefl = 1.0 - smoothstep(0.05, 0.35, reflMovePx);
+      // On a stationary reflection pixel with steady content, accumulate across 4+ full 2x2 Bayer cycles
+      // (maxLen 16..24) so sharp window glass averages subpixels smoothly; moving camera or moving reflected
+      // objects (cars/flames shifting prevHist away from meanCol) drop straight back to responsive 4..12 (#2883).
+      let reflMovePx = length((reprojectedUV - curRayUV) * halfDimsF);
+      let contentDiff = length(prevHist.rgb - meanCol);
+      let sigLen = length(sigma);
+      let contentStill = 1.0 - smoothstep(max(0.05, sigLen * 1.6), max(0.14, sigLen * 3.0), contentDiff);
+      let stillRefl = (1.0 - smoothstep(0.05, 0.35, reflMovePx)) * contentStill;
       let gamma = mix(mix(1.35, 2.4, smoothstep(0.06, 0.35, effRough)), 2.8, stillRefl);
       let pad = vec3f(0.025) + meanCol * 0.04;
       let clamped = clamp(prevHist.rgb, max(meanCol - sigma * gamma - pad, vec3f(0.0)), meanCol + sigma * gamma + pad);

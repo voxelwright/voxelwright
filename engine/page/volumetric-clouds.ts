@@ -2011,7 +2011,15 @@ export async function createVolumetricClouds(
   let prevTime = 0
   let prevCoverage = -1
   let prevDensityScale = -1
+  let prevCloudType = -1
+  let prevDetailErosion = -1
+  let prevG1 = -1
+  let prevG2 = 1
   const prevSunDir: [number, number, number] = [0, 1, 0]
+  const prevSunCol: [number, number, number] = [-1, -1, -1]
+  const prevAmbSky: [number, number, number] = [-1, -1, -1]
+  const prevAmbGnd: [number, number, number] = [-1, -1, -1]
+  const prevWind: [number, number, number] = [0, 0, 0]
   let steadyFrames = 0
   let prevCloudW = maxCloudW
   let prevCloudH = maxCloudH
@@ -2269,7 +2277,15 @@ export async function createVolumetricClouds(
         && cloudW === prevCloudW && cloudH === prevCloudH
         && Math.abs(coverage - prevCoverage) < 1e-5
         && Math.abs(densityScale - prevDensityScale) < 1e-5
+        && Math.abs(cloudType - prevCloudType) < 1e-5
+        && Math.abs(detailErosion - prevDetailErosion) < 1e-5
+        && Math.abs(g1 - prevG1) < 1e-5
+        && Math.abs(g2 - prevG2) < 1e-5
         && Math.abs(sunDir[0] - prevSunDir[0]) + Math.abs(sunDir[1] - prevSunDir[1]) + Math.abs(sunDir[2] - prevSunDir[2]) < 1e-5
+        && Math.abs(effSunR - prevSunCol[0]) + Math.abs(effSunG - prevSunCol[1]) + Math.abs(effSunB - prevSunCol[2]) < 1e-4
+        && Math.abs(ambSkyR - prevAmbSky[0]) + Math.abs(ambSkyG - prevAmbSky[1]) + Math.abs(ambSkyB - prevAmbSky[2]) < 1e-4
+        && Math.abs(ambGndR - prevAmbGnd[0]) + Math.abs(ambGndG - prevAmbGnd[1]) + Math.abs(ambGndB - prevAmbGnd[2]) < 1e-4
+        && Math.abs(wind[0] - prevWind[0]) + Math.abs(wind[1] - prevWind[1]) + Math.abs(wind[2] - prevWind[2]) < 1e-6
       steadyFrames = sceneSteadyNow ? steadyFrames + 1 : 0
       // Require 2 full 4x4 Bayer cycles (32 frames) of identical camera/weather/sun before lowering
       // freshW so a coverage or lighting step still updates all 16 sub-pixels within one cycle.
@@ -2391,7 +2407,15 @@ export async function createVolumetricClouds(
       prevTime = time
       prevCoverage = coverage
       prevDensityScale = densityScale
+      prevCloudType = cloudType
+      prevDetailErosion = detailErosion
+      prevG1 = g1
+      prevG2 = g2
       prevSunDir[0] = sunDir[0]; prevSunDir[1] = sunDir[1]; prevSunDir[2] = sunDir[2]
+      prevSunCol[0] = effSunR; prevSunCol[1] = effSunG; prevSunCol[2] = effSunB
+      prevAmbSky[0] = ambSkyR; prevAmbSky[1] = ambSkyG; prevAmbSky[2] = ambSkyB
+      prevAmbGnd[0] = ambGndR; prevAmbGnd[1] = ambGndG; prevAmbGnd[2] = ambGndB
+      prevWind[0] = wind[0]; prevWind[1] = wind[1]; prevWind[2] = wind[2]
       prevCloudW = cloudW
       prevCloudH = cloudH
       lastRenderW = renderW

@@ -717,7 +717,7 @@ test('still-camera boil regressions stay wired in shader-qa, GI, clouds, frame-s
   const exposureIdx = qaSrc.indexOf("if (checksSet.has('exposure'))")
   assert.ok(temporalIdx > 0 && exposureIdx > 0 && temporalIdx < exposureIdx,
     'shader-qa must capture temporal before exposure so rain runoff drying cannot contaminate dry-noon boil')
-  assert.match(qaSrc, /await settleStreet\(page,\s*96\)/, 'temporal still capture must settle amortized GI/cloud cycles')
+  assert.match(qaSrc, /await settleStreet\(page,\s*128\)/, 'temporal still capture must settle amortized GI/cloud/exposure cycles')
 
   const scenariosSrc = readFileSync(join(here, '../page/scenarios.ts'), 'utf8')
   assert.match(scenariosSrc, /Salesforce Tower[\s\S]{0,120}streetAt:\s*\[530470,\s*673360\]/,

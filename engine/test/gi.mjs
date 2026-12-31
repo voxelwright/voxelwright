@@ -866,6 +866,60 @@ struct GbufOut {
       backMinX + 8, backMinY + 8, backMaxX - 8, backMaxY - 8,
       [0, 0, 1],
     )
+    // Case 2C (#2883): Settle sealed room for 40 stationary injects (steady gatherAlpha = 0.05),
+    // then break the roof open with forceFull=true (no reset) and verify bounce light updates immediately.
+    const sealedEditRoom = buildRoofRoom(false)
+    gi.reset()
+    for (let i = 0; i < 40; i++) {
+      const enc = device.createCommandEncoder()
+      gi.inject(enc, {
+        cameraPosCells: cornellCam.eye,
+        source: sealedEditRoom.source,
+        sunDir: roofSunDir,
+        sunIrradiance: roofSunIrr,
+        sky: daySky,
+        reset: i === 0,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    sealedEditRoom.destroy()
+    for (let i = 0; i < 3; i++) {
+      const enc = device.createCommandEncoder()
+      gi.inject(enc, {
+        cameraPosCells: cornellCam.eye,
+        source: openRoom.source,
+        sunDir: roofSunDir,
+        sunIrradiance: roofSunIrr,
+        sky: daySky,
+        forceFull: i < 2,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    for (let f = 0; f < 6; f++) {
+      const enc = device.createCommandEncoder()
+      renderGBuffer(enc, openRoom, cornellCam, cornellCam, TEST_W, TEST_H)
+      gi.traceAndDenoise(enc, {
+        depth: depthView,
+        normal: normalView,
+        velocity: velView,
+        renderSize: [TEST_W, TEST_H],
+        allocSize: [MAX_W, MAX_H],
+        camera: { ...cornellCam, aspect: TEST_W / TEST_H },
+        sunDir: roofSunDir,
+        sky: daySky,
+        mode: giMod.GI_MODE_STOCHASTIC,
+        spp: 1,
+        reset: f === 0,
+        dynamicLighting: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const editGi = await readRgba16f2D(gi.giTexture, TEST_W, TEST_H)
+    const editWall = regionMeanRgb(
+      editGi.data, openNorm.data, TEST_W, TEST_H,
+      backMinX + 8, backMinY + 8, backMaxX - 8, backMaxY - 8,
+      [0, 0, 1],
+    )
     openRoom.destroy()
 
     // ════════════════════════════════════════════════════════════════════════
@@ -1457,7 +1511,8 @@ fn main() {
         sealedMaxLum,
         openFloorLum: luma(openFloor.r, openFloor.g, openFloor.b),
         openWallLum: luma(openWall.r, openWall.g, openWall.b),
-        nonFinite: sealedGi.nonFinite + openGi.nonFinite,
+        editWallLum: luma(editWall.r, editWall.g, editWall.b),
+        nonFinite: sealedGi.nonFinite + openGi.nonFinite + editGi.nonFinite,
       },
       test3: {
         rawBackVar,
@@ -1540,8 +1595,8 @@ fn main() {
     `Test 2 (sealed 1-voxel room, zero light leak): floor=${t2.sealedFloorLum.toFixed(5)}, wall=${t2.sealedWallLum.toFixed(5)}, max=${t2.sealedMaxLum.toFixed(5)}`,
   )
   check(
-    t2.openFloorLum > 0.15 && roofGain > 5.0 && t2.openWallLum > 0.05 && t2.nonFinite === 0,
-    `Test 2 (broken-roof skylight daylight): open floor=${t2.openFloorLum.toFixed(3)} (${roofGain.toFixed(1)}x vs sealed), open back wall=${t2.openWallLum.toFixed(3)} (nonFinite=${t2.nonFinite})`,
+    t2.openFloorLum > 0.15 && roofGain > 5.0 && t2.openWallLum > 0.05 && t2.editWallLum > t2.openWallLum * 0.60 && t2.nonFinite === 0,
+    `Test 2 (broken-roof skylight daylight): open floor=${t2.openFloorLum.toFixed(3)} (${roofGain.toFixed(1)}x vs sealed), open back wall=${t2.openWallLum.toFixed(3)}, post-settle forceFull edit=${t2.editWallLum.toFixed(3)} (nonFinite=${t2.nonFinite})`,
   )
 
   // ── Test 3 Checks ─────────────────────────────────────────────────────────

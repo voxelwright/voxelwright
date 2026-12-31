@@ -296,8 +296,14 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
         let invW = 1.0 / sumW;
         let prevGi = sumGi * invW;
         let prevMom = sumMom * invW;
-        histLen = min(max(prevMom.z, 0.0) + 1.0, maxHistory);
-        let alpha = max(1.0 / histLen, minAlpha);
+        // Only apply extended stationary history (> 32 frames) on pixels with near-zero screen motion
+        // (purely geometric gate so the 1-spp Monte Carlo EMA stays strictly unbiased; edits, blasts,
+        // lighting steps, flames, and emitters drop maxHistory/minAlpha to 32/0.05 on the CPU, #2883).
+        let steadyPx = length(vel * params.renderInfo.xy) < 0.15;
+        let effMaxHist = select(min(maxHistory, 32.0), maxHistory, steadyPx);
+        let effMinAlpha = select(max(minAlpha, 0.05), minAlpha, steadyPx);
+        histLen = min(max(prevMom.z, 0.0) + 1.0, effMaxHist);
+        let alpha = max(1.0 / histLen, effMinAlpha);
 
         outGi = mix(prevGi, curGi, alpha);
         m1 = mix(max(prevMom.x, 0.0), curLum, alpha);

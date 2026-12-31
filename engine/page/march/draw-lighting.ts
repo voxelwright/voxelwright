@@ -142,6 +142,7 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
             bounceFeedback: GI_BOUNCE_FEEDBACK,
             amortizeStride: giStride,
             gatherRays: giForceFull ? 8 : 6,
+            forceFull: giForceFull,
             reset: Boolean(extra?.giReset),
           },
           extra?.giTiming?.cascadeEnd ? { all: extra.giTiming.cascadeEnd } : undefined,
@@ -171,6 +172,11 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
           atrousPasses: 3,
           surfTag: st.halfMatView,
           reset: Boolean(extra?.giReset || extra?.giSvgfReset),
+          dynamicLighting: Boolean(
+            giForceFull
+            || (extra?.giFlames && extra.giFlames.length > 0)
+            || (extra?.giEmitters && extra.giEmitters.length > 0),
+          ),
           scratchRaw: { texture: resolveTexture(giRawH), view: resolveView(giRawH) },
           scratchAtrous: { texture: resolveTexture(atrous1H), view: resolveView(atrous1H) },
         },

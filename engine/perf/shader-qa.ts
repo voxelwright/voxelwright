@@ -2328,8 +2328,8 @@ async function runLiveCapture(
               await applyCameraAndWeather(page, basePreset)
               await page.evaluate(() => { globalThis.engine.tempo.rate = 0 })
               // Allow amortized GI cascades (8-frame stride x 4-frame c2 stagger), SVGF temporal history,
-              // volumetric cloud 4x4 cycle, and TAA stationary samples to converge after teleport before measuring boil.
-              await settleStreet(page, 96)
+              // volumetric cloud 4x4 cycle, auto-exposure, and TAA stationary samples to converge after teleport.
+              await settleStreet(page, 128)
               const stillFrames: SrgbFrame[] = []
               for (let i = 0; i < RUN_TEMPORAL_FRAME_COUNT; i++) {
                 await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(undefined))))

@@ -1005,12 +1005,14 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     let motion = clamp(length(s.vel * outSize) * 0.16, 0.0, 1.0);
     let invalid = max(v.reject, v.shading);
     // Static reflective facades (glass/metal) write surfaceAux.a without VFX (s.effect).
-    // Attenuate surfaceAux.a ONLY when the pixel is stationary AND its local neighborhood mean
-    // matches history (pure subpixel jitter). Real moving reflections or lighting changes shift
-    // cur.mean.x away from histYcc.x (or raise invalid), keeping 100% surface reactivity.
-    let stillSurface = !s.divergent && !s.effect && motion < 0.02 && invalid < 0.05;
-    let steadyReflective = !s.divergent && !s.effect && motion < 0.02 && any(abs(params.jitterFlags.xy) > vec2f(1e-4))
-        && abs(cur.mean.x - histYcc.x) < max(0.04, cur.sigma.x * 1.5);
+    // Gate stationary anti-boil damping strictly on DENSE_HISTORY (where validateHistory computes v.shading),
+    // exclude water (reactive >= 0.65), and attenuate surfaceAux.a ONLY on stationary geometric voxel edges
+    // (s.mixed || s.span > 0.004) whose history YCoCg sits inside the current 3x3 box [cur.lo, cur.hi].
+    // Flat reflective panes (moving reflections/glints), hue shifts, water, and lighting steps stay 100% reactive (#2883).
+    let stillSurface = DENSE_HISTORY && !s.divergent && !s.effect && motion < 0.02 && invalid < 0.05;
+    let geomEdge = s.mixed || s.span > 0.004;
+    let histInBox = all(histYcc >= cur.lo - vec3f(0.015)) && all(histYcc <= cur.hi + vec3f(0.015));
+    let steadyReflective = stillSurface && geomEdge && s.reactive < 0.65 && any(abs(params.jitterFlags.xy) > vec2f(1e-4)) && histInBox;
     let effReactive = select(s.reactive, s.reactive * 0.15, steadyReflective);
     let response = max(invalid, effReactive);
     let hdr = smoothstep(0.56, 0.86, max(cur.hi.x, histYcc.x));
@@ -1053,7 +1055,7 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     // both the color blend alpha and quadrant sub-luminance step (~45-sample effective EMA) so
     // 8-phase Halton jitter on 1-px edges settles cleanly without altering the confidence cap (#2883).
     if (stillSurface && any(abs(params.jitterFlags.xy) > vec2f(1e-4)) && hist.a > 0.35) {
-      alpha = max(alpha * 0.22, reactiveAlpha);
+      alpha = max(alpha * 0.14, reactiveAlpha);
     }
   }
   var rgb = workInv(mix(history, fresh, alpha));
@@ -1066,7 +1068,7 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     // grid as at least four samples to limit the influence of one phase.
     var subPrior = max(hist.a * params.timeInfo.z, select(0.0, 4.0, state == 3u && !s.effect));
     if (!s.divergent && !s.effect && length(s.vel * outSize) < 0.12 && any(abs(params.jitterFlags.xy) > vec2f(1e-4)) && hist.a > 0.35) {
-      subPrior *= 4.5;
+      subPrior *= 6.5;
     }
     var gathered = accumulateSub(prevUV, renderPos, cur.taps, subPrior);
     // Bound the luminance on mixed layers and strong colour edges. On

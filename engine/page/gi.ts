@@ -137,6 +137,8 @@ export interface VoxelGIInjectInput {
   gatherRays?: number
   /** Force full cascade refresh without reading previous radiance history. */
   reset?: boolean
+  /** World edit / sun-map refresh: force full gather alpha (0.55) and restart multi-bounce warmup. */
+  forceFull?: boolean
   /**
    * This frame's depth for demand activation: only visible cascade voxels (and a slow background
    * share of the rest) trace gather rays. Overrides `setDepthSource()`; `null` forces a full update.
@@ -175,6 +177,8 @@ export interface VoxelGITraceInput {
   indirectScale?: number
   /** Hard temporal history reset on teleport, camera cut, or scene switch. */
   reset?: boolean
+  /** True when dynamic emitters, flames, blasts, or edits are active so SVGF keeps its responsive 32-frame cap. */
+  dynamicLighting?: boolean
   /** Optional Render Graph transient texture overriding `rawGiTex` (and `atrousTex[1]` when `atrousPasses !== 2`) for VRAM aliasing (#1495). */
   scratchRaw?: { readonly texture: GPUTexture; readonly view: GPUTextureView }
   /** Optional Render Graph transient texture overriding `atrousTex[1]` for VRAM aliasing (#1495). */
@@ -1020,6 +1024,9 @@ export async function createVoxelGI(
   let frames = 0
   let injectCalls = 0
   let stableInjects = 0
+  const prevInjectSunDir: [number, number, number] = [0, 1, 0]
+  const prevInjectSunIrr: [number, number, number] = [-1, -1, -1]
+  const prevInjectSkyZen: [number, number, number] = [-1, -1, -1]
   let resets = 0
   let lastOutTex: GPUTexture = atrousTex[0]
   let lastOutView: GPUTextureView = atrousView[0]
@@ -1171,14 +1178,21 @@ export async function createVoxelGI(
           snapAnchor(input.cameraPosCells[2], cascadeVoxelCells[2], dimZ),
         ],
       ]
-      // Lower multi-bounce gather EMA once each cascade has converged after boot/teleport (#2883):
+      // Lower multi-bounce gather EMA once each cascade has converged after boot/teleport/edit/relight (#2883):
       // keep 0.55 during initial force-full bounce warmup and 0.35 through the first 2 sweeps per cascade
-      // so shadows/doorways reach steady state quickly, then drop to 0.05 to eliminate still-camera GI boil.
+      // so edits, blasts, shadows, and doorways reach steady state quickly, then drop to 0.05 on steady scenes.
       const anyOriginShifted = doReset || [0, 1, 2].some((c) => {
         const p = curOrigins[c], n = nextOrigins[c]
         return p[0] !== n[0] || p[1] !== n[1] || p[2] !== n[2]
       })
-      if (anyOriginShifted) stableInjects = 0
+      const lightingChanged =
+        Math.abs(sunDir[0] - prevInjectSunDir[0]) + Math.abs(sunDir[1] - prevInjectSunDir[1]) + Math.abs(sunDir[2] - prevInjectSunDir[2]) > 1e-3
+        || Math.abs(input.sunIrradiance[0] - prevInjectSunIrr[0]) + Math.abs(input.sunIrradiance[1] - prevInjectSunIrr[1]) + Math.abs(input.sunIrradiance[2] - prevInjectSunIrr[2]) > 1e-2
+        || Math.abs(input.sky.zenith[0] - prevInjectSkyZen[0]) + Math.abs(input.sky.zenith[1] - prevInjectSkyZen[1]) + Math.abs(input.sky.zenith[2] - prevInjectSkyZen[2]) > 1e-2
+      prevInjectSunDir[0] = sunDir[0]; prevInjectSunDir[1] = sunDir[1]; prevInjectSunDir[2] = sunDir[2]
+      prevInjectSunIrr[0] = input.sunIrradiance[0]; prevInjectSunIrr[1] = input.sunIrradiance[1]; prevInjectSunIrr[2] = input.sunIrradiance[2]
+      prevInjectSkyZen[0] = input.sky.zenith[0]; prevInjectSkyZen[1] = input.sky.zenith[1]; prevInjectSkyZen[2] = input.sky.zenith[2]
+      if (anyOriginShifted || input.forceFull === true || lightingChanged) stableInjects = 0
       else stableInjects++
 
       // Count actual injections, since the frame pacer can carry the entire GI pass. The
@@ -1257,7 +1271,7 @@ export async function createVoxelGI(
         injectF32[33] = input.sky.horizon[1]
         injectF32[34] = input.sky.horizon[2]
         const cascadeWarmSweeps = 16 * (1 << c)
-        const cascadeDefaultAlpha = stableInjects <= 4 ? 0.55 : stableInjects < cascadeWarmSweeps ? 0.35 : 0.05
+        const cascadeDefaultAlpha = (input.forceFull === true || stableInjects <= 4) ? 0.55 : stableInjects < cascadeWarmSweeps ? 0.35 : 0.05
         const gatherAlpha = Math.max(0.04, Math.min(1.0, input.gatherTemporalAlpha ?? cascadeDefaultAlpha))
         injectF32[35] = gatherAlpha
 
@@ -1610,7 +1624,7 @@ export async function createVoxelGI(
       if (!prevCamValid) { prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]; prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2] }
       const dEyeX = cam.eye[0] - prevEye[0], dEyeY = cam.eye[1] - prevEye[1], dEyeZ = cam.eye[2] - prevEye[2]
       const dFwdX = cam.forward[0] - prevFwd[0], dFwdY = cam.forward[1] - prevFwd[1], dFwdZ = cam.forward[2] - prevFwd[2]
-      const camStill = prevCamValid && !doReset
+      const camStill = prevCamValid && !doReset && !input.dynamicLighting && stableInjects >= 24
         && (dEyeX * dEyeX + dEyeY * dEyeY + dEyeZ * dEyeZ) < 1e-8
         && (dFwdX * dFwdX + dFwdY * dFwdY + dFwdZ * dFwdZ) < 1e-10
       temporalF32[12] = camStill ? Math.max(maxHistory, 128) : maxHistory
