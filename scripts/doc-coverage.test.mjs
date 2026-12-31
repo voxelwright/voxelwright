@@ -382,6 +382,85 @@ test('docs.ts prints clean help and actionable errors without stack traces', () 
   assert.match(unknown.stderr, /node scripts\/docs\.ts/)
 })
 
+/** A repository with two hand-written and two generated pages, none of them stamped, and docs.ts to run in it. */
+function docsFixture() {
+  const root = mkdtempSync(join(tmpdir(), 'vw-docs-pages-'))
+  git(root, 'init', '-b', 'main')
+  mkdirSync(join(root, 'scripts'), { recursive: true })
+  for (const file of ['docs.ts', 'doc-options.ts', 'doc-mentions.ts', 'doc-site.ts', 'json-merge.ts']) {
+    copyFileSync(join(REPO_ROOT, 'scripts', file), join(root, 'scripts', file))
+  }
+  const json = (rel, value) => writeFile(root, rel, JSON.stringify(value) + '\n')
+  json('package.json', { scripts: { check: 'true' } })
+  json('engine/package.json', {})
+  writeFile(root, 'engine/page/plugins.ts', 'export interface Pass { name: string }\n')
+  writeFile(root, 'scripts/check.ts', '')
+  writeFile(root, 'scripts/checks.ts', "export const CHECKS = [{ name: 'docs' }]\n")
+  writeFile(root, 'src.txt', 'fact\n')
+  json('guide/bindings.json', {
+    'guide/one.md': { 'src.txt': 'file' }, 'guide/two.md': { 'src.txt': 'file' },
+    'guide/checks.md': { 'scripts/checks.ts': 'checks' }, 'guide/plugin-types.md': { 'engine/page/plugins.ts': 'types' },
+  })
+  json('guide/stamps.json', {})
+  json('guide/mention-ignores.json', { 'guide/checks.md': { '--only': 'the fixture has no check runner' }, 'guide/plugin-types.md': { '/render-passes': 'not in the fixture' } })
+  json('guide/docs.json', { navigation: { groups: [{ group: 'G', pages: ['one', 'two', 'checks', 'plugin-types'] }] } })
+  for (const name of ['one', 'two', 'checks', 'plugin-types']) writeFile(root, `guide/${name}.md`, `---\ntitle: ${name}\ndescription: A page.\n---\n\nText.\n`)
+  git(root, 'add', '-A')
+  git(root, 'commit', '-m', 'pages')
+  return {
+    root,
+    run: (...args) => spawnSync(process.execPath, [join(root, 'scripts/docs.ts'), ...args], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, NODE_PATH: join(REPO_ROOT, 'engine', 'node_modules') },
+    }),
+    stamped: () => Object.keys(JSON.parse(readFileSync(join(root, 'guide/stamps.json'), 'utf8'))),
+    changed: () => git(root, 'status', '--porcelain').trim(),
+    [Symbol.dispose]: () => rmSync(root, { recursive: true, force: true }),
+  }
+}
+
+test('docs.ts verify and generate take one page or several (#2883)', () => {
+  using docs = docsFixture()
+  const ok = (args, stdout, stamped) => {
+    const res = docs.run(...args)
+    assert.equal(res.status, 0, res.stderr)
+    assert.equal(res.stdout, stdout)
+    assert.deepEqual(docs.stamped(), stamped)
+  }
+  ok(['verify', 'guide/one.md'], 'Verified guide/one.md\n', ['guide/one.md'])
+  // A page named twice is verified once, and the order given is kept.
+  ok(['verify', 'guide/two.md', 'guide/one.md', 'guide/two.md'], 'Verified guide/two.md\nVerified guide/one.md\n', ['guide/one.md', 'guide/two.md'])
+  ok(['generate', 'guide/checks.md', 'guide/plugin-types.md'], 'Verified guide/checks.md\nVerified guide/plugin-types.md\n', ['guide/checks.md', 'guide/one.md', 'guide/plugin-types.md', 'guide/two.md'])
+  assert.match(readFileSync(join(docs.root, 'guide/checks.md'), 'utf8'), /\| `docs` \| ci \|/)
+  assert.match(readFileSync(join(docs.root, 'guide/plugin-types.md'), 'utf8'), /export interface Pass/)
+})
+
+test('docs.ts refuses a bad page list before it writes anything (#2883)', () => {
+  using docs = docsFixture()
+  for (const [args, ...errors] of [
+    [['verify'], /"verify" needs at least one page path: run `node scripts\/docs\.ts verify PAGE \[PAGE \.\.\.\]`/],
+    [['generate'], /"generate" needs at least one page path: run `node scripts\/docs\.ts generate PAGE \[PAGE \.\.\.\]`/],
+    [['verify', 'guide/one.md', 'guide/none.md'], /"guide\/none\.md" is not in guide\/bindings\.json/],
+    [['verify', 'guide/one.md', 'guide/checks.md', 'guide/none.md'], /"guide\/checks\.md" is a generated page/, /"guide\/none\.md" is not in/],
+    [['generate', 'guide/checks.md', 'guide/one.md'], /"guide\/one\.md" is not a generated page/],
+  ]) {
+    const res = docs.run(...args)
+    assert.equal(res.status, 2, `${args}: ${res.stderr}`)
+    for (const error of errors) assert.match(res.stderr, error)
+    assert.equal(res.stdout, '')
+    assert.equal(docs.changed(), '', `${args} wrote to the repository`)
+  }
+})
+
+test('docs.ts verify exits 1 when one of several pages does not hold, and names only the ones it stamped (#2883)', () => {
+  using docs = docsFixture()
+  writeFile(docs.root, 'guide/one.md', '---\ntitle: one\n---\n\nText.\n')
+  const res = docs.run('verify', 'guide/one.md', 'guide/two.md')
+  assert.equal(res.status, 1, res.stderr)
+  assert.match(res.stderr, /STALE guide\/one\.md\n.*frontmatter needs a description/)
+  assert.equal(res.stdout, 'Verified guide/two.md\n')
+  assert.deepEqual(docs.stamped(), ['guide/two.md'])
+})
+
 test('docs.ts inventory includes guide/*.mdx pages', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'vw-docs-mdx-'))
   try {

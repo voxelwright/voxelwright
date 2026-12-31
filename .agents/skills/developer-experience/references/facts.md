@@ -58,7 +58,7 @@ and tests for `master/`.
 
 - `guide/bindings.json` maps each page (READMEs, skills, guide pages; 109 on this date) to the source it describes,
   by selector: dotted JSON paths, `lines:<regex>`, `types`, `options`, `checks` or `file`.
-- `guide/stamps.json` records the hashes at the last verification. `node scripts/docs.ts verify <page>` writes one.
+- `guide/stamps.json` records the hashes at the last verification. `node scripts/docs.ts verify <page> [<page> ...]` writes one per page.
   A page is stale when a hash differs.
 - `node scripts/doc-coverage.ts` fails a branch that changes a component's source with no page of that component
   changed or re-verified, unless a `Docs-unchanged:` line says why.

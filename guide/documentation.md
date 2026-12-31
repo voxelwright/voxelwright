@@ -90,7 +90,7 @@ A component with no page at all is listed too. Write its page, or bind an existi
 
 1. Read the named page and the printed Git diff, including local edits. A missing source or empty selector needs repair before verification.
 2. Correct the page or its binding. For a generated page run `node scripts/docs.ts generate guide/plugin-types.md`, substituting the reported page. Inspect the resulting diff.
-3. For a hand-written page, run `node scripts/docs.ts verify guide/render-passes.md` after reading the source. Commit the stamp with the change. If the prose still holds, say which claim you checked in the PR.
+3. For a hand-written page, run `node scripts/docs.ts verify guide/render-passes.md` after reading the source. Commit the stamp with the change. `verify` and `generate` also take several pages at once, and write nothing if one of the paths is wrong. If the prose still holds, say which claim you checked in the PR.
 
 <Warning>
 Never update stamps in bulk to clear a failure. A stamp says someone read the change and the page still holds. A stamp written without reading turns the gate into a formality.

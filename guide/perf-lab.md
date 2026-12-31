@@ -170,7 +170,9 @@ Build the core with `node engine/core/build.ts --release` before each folder. `r
 
 Bad usage exits 64. With `--out`, the scoreboard keeps every excluded run and the reason.
 
-`judge` takes the series folder or its `matched.json`, and writes files only with `--out`. To see why a side slowed down, add `--verbose` (`-v`) to `run` or `judge`. It prints the scoreboard after the summary, with four more columns for each capture: duration, demolition impact wall time, peak JS heap, and the alerts that fired with their counts. With `--out`, the saved `<dir>/scoreboard.md` has those columns too; with `--json`, the output gains a `captures` array. `<dir>/scoreboard.json` always has the numbers, under `diagnostics` and `work.durationS`. None of them changes the verdict.
+`judge` takes the series folder or its `matched.json`, and writes files only with `--out`. To see why a side slowed down, add `--verbose` (`-v`) to `run` or `judge`. It prints the scoreboard after the summary, with five more columns for each capture: duration, `Scale / shed`, demolition impact wall time, peak JS heap, and the alerts that fired with their counts. With `--out`, the saved `<dir>/scoreboard.md` has those columns too; with `--json`, the output gains a `captures` array. `<dir>/scoreboard.json` always has the numbers, under `diagnostics` and `work.durationS`. None of them changes the verdict.
+
+`Scale / shed` is the lowest render scale and the most quality steps the adaptive governor shed during the capture: `0.875 / 10` against `1 / 2` means the first build drew fewer pixels and less detail to hold its frame rate. Read it before the GPU median. When the base gave up more than the candidate, the paired median understates what the candidate saves. A dash means the capture has no governor reading.
 
 ## What is left: `ceilings`
 

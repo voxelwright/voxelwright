@@ -27,8 +27,9 @@ type Statement = import('typescript').Statement
 type TypeStatement = import('typescript').InterfaceDeclaration | import('typescript').TypeAliasDeclaration
 
 const ignores: Record<string, Record<string, string>> = JSON.parse(readFileSync('guide/mention-ignores.json', 'utf8'))
-const usage = 'node scripts/docs.ts [mentions | verify PAGE | generate PAGE]'
-const [action, target] = process.argv.slice(2)
+const usage = 'node scripts/docs.ts [mentions | verify PAGE [PAGE ...] | generate PAGE [PAGE ...]]'
+const action = process.argv[2]
+const targets = [...new Set(process.argv.slice(3))]
 const read = (path: string) => readFileSync(path, 'utf8')
 const git = (...args: string[]) => execFileSync('git', args, {encoding: 'utf8'}).trimEnd()
 const bindingSource = read('guide/bindings.json')
@@ -186,7 +187,8 @@ function report(page: string, changed: string[], reasons: string[], sources: str
   process.exitCode = 1
 }
 
-async function checkPage(page: string) {
+/** Whether the page holds. With an action, a page that does is written and stamped. */
+async function checkPage(page: string): Promise<boolean> {
   const sources = bindings[page]
   const content = existsSync(page) ? read(page) : ''
   const stamp = stamps[page]
@@ -229,20 +231,21 @@ async function checkPage(page: string) {
     if (body !== content) writeFileSync(page, body)
     stamps[page] = {verified: base, sources: hashes}
     saveStamps()
-    return
+    return true
   }
   if (!stamp?.verified) reasons.push('missing verification stamp')
   if (changed.length) reasons.push('binding differs from its verified surface')
   if (generate && body !== content) reasons.push('generated page differs from source')
   if (reasons.length) report(page, changed, reasons, Object.keys(sources), base)
+  return !reasons.length
 }
 
 const HELP = `Usage: ${usage}
 
-  (no arguments)     Check every bound page against its sources, mentions and Mintlify rules
-  mentions           Check paths, links, commands and flags mentioned in every bound page
-  verify PAGE        Re-verify a hand-written page after reading its bound source changes
-  generate PAGE      Regenerate a generated reference page from its source
+  (no arguments)             Check every bound page against its sources, mentions and Mintlify rules
+  mentions                   Check paths, links, commands and flags mentioned in every bound page
+  verify PAGE [PAGE ...]     Re-verify hand-written pages after reading their bound source changes
+  generate PAGE [PAGE ...]   Regenerate generated reference pages from their sources
 `
 
 if (action === '--help' || action === '-h' || action === 'help') {
@@ -265,23 +268,24 @@ if (process.argv.length > 2) {
     console.error(`Unknown action "${action}".\nUsage: ${usage}`)
     process.exit(2)
   }
-  if (process.argv.length !== 4) {
-    console.error(`"${action}" needs exactly one page path: run \`node scripts/docs.ts ${action} PAGE\`.`)
+  if (!targets.length) {
+    console.error(`"${action}" needs at least one page path: run \`node scripts/docs.ts ${action} PAGE [PAGE ...]\`.`)
     process.exit(2)
   }
-  if (!Object.hasOwn(bindings, target)) {
-    console.error(`"${target}" is not in guide/bindings.json: add a binding there before running "${action}".`)
-    process.exit(2)
-  }
-  if (action === 'verify' && generators[target]) {
-    console.error(`"${target}" is a generated page: run \`node scripts/docs.ts generate ${target}\`.`)
-    process.exit(2)
-  }
-  if (action === 'generate' && !generators[target]) {
-    console.error(`"${target}" is not a generated page: run \`node scripts/docs.ts verify ${target}\`.`)
+  // Every page is checked before the first is written: a mistyped second path must not leave the first one stamped.
+  const refused = targets.flatMap(page => {
+    if (!Object.hasOwn(bindings, page)) return [`"${page}" is not in guide/bindings.json: add a binding there before running "${action}".`]
+    if (action === 'verify' && generators[page]) return [`"${page}" is a generated page: run \`node scripts/docs.ts generate ${page}\`.`]
+    if (action === 'generate' && !generators[page]) return [`"${page}" is not a generated page: run \`node scripts/docs.ts verify ${page}\`.`]
+    return []
+  })
+  if (refused.length) {
+    console.error(refused.join('\n'))
     process.exit(2)
   }
 }
 inventory()
-for (const page of target ? [target] : Object.keys(bindings)) await checkPage(page)
-if (!process.exitCode) console.log(target ? `Verified ${target}` : `Docs current: ${Object.keys(bindings).length} pages, ${Object.keys(generators).length} generated, 1 example passed.`)
+for (const page of action ? targets : Object.keys(bindings)) {
+  if (await checkPage(page) && action) console.log(`Verified ${page}`)
+}
+if (!action && !process.exitCode) console.log(`Docs current: ${Object.keys(bindings).length} pages, ${Object.keys(generators).length} generated, 1 example passed.`)
