@@ -535,6 +535,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     worldRate: 1,
     budget: 16.67,
     samplingCost: false,
+    costOrigin: 0,
     resetInProgress: false,
     telemetry: null as Recorder | null,
     ph: null as PlayHooks | null,
@@ -612,6 +613,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       hsm.setPauseReason('opaque-map', Boolean(mapSys?.opaque))
       rawPerfScratch.rawCpuMs = lastRawCpuMs
       if (hsm.renderPaused) {
+        pacing.governor.resetCostOrigin()
         if (externalDriver && inBurst !== true) simClock.applyRewindDelta(0, 0, now, true)
         simClock.setPaused(true, now)
         getEars()?.setPaused(true)
@@ -623,6 +625,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         return false
       }
       if (hsm.opaqueCover && hiddenWarmup.pending === 0) {
+        pacing.governor.resetCostOrigin()
         if (externalDriver && inBurst !== true) simClock.applyRewindDelta(0, 0, now, true)
         simClock.setPaused(true, now)
         getEars()?.setPaused(true)
@@ -665,6 +668,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const isShared = Boolean(farLink ?? joined)
       hsm.setShared(isShared)
       const menuPaused = isMenuPaused()
+      if (draw && (menuPaused || ticks.reset)) {
+        prepared.costOrigin = 0
+        pacing.governor.resetCostOrigin()
+      }
       simClock.setShared(isShared, farLink?.clock ?? null, now)
       simClock.setPaused(menuPaused, now)
       playClock.hold(menuPaused && !isShared, now)
@@ -695,7 +702,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         const arriving = !(seen.near > 0) || now - seen.near < 3000 || resetInProgress || getResetWarmFrames() > 0 || now - lastColdShadeDrawAt < coldShadeGuardMs
         // (The last frame's own work goes beside it: only that says the thread had a hand in a late frame, since a
         // frame also begins long after its refresh when it is the GPU that is behind.)
-        if (draw && !ticks.reset) steer(budget, ticks.gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
+        if (draw && !ticks.reset) {
+          steer(budget, ticks.gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
+          // begin() precedes the decision. Keep the picture chosen here through either resolve.
+          prepared.costOrigin = pacing.governor.turn
+        }
         if (draw && !ticks.reset && !arriving && !bursting) pacing.worked(now, lastWorkMs, gpuFence.busyMs, ticks.gap)
         steerParts.end('governor')
         // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
@@ -932,7 +943,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     prepared.valid = false
     const {
       now, began, gap, dt, podiumActive, nowResting, worldRate,
-      budget, samplingCost, resetInProgress, telemetry, ph,
+      budget, samplingCost, costOrigin, resetInProgress, telemetry, ph,
       rewind, smokeRef, v, to, eyeSpeed, worldEye, sceneRenderer,
     } = prepared
     try {
@@ -1129,7 +1140,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const hwUi = getHwUi?.()
       const drawUi = hwUi && !off.has('glow') && !off.has('hwui')
-      if (!drawUi) frameCost?.resolve(encoder, getScale())
+      if (!drawUi) frameCost?.resolve(encoder, getScale(), costOrigin)
       const subBegan = performance.now()
       drawParts.end('blit', subBegan)
       device.queue.submit([encoder.finish()])
@@ -1154,7 +1165,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         // Include the separately submitted UI passes. Keep the readback independent
         // of a rejected or empty UI command buffer. Only in-order GPUs sample here.
         const readback = device.createCommandEncoder({ label: 'frame-cost-readback' })
-        frameCost.resolve(readback, getScale())
+        frameCost.resolve(readback, getScale(), costOrigin)
         device.queue.submit([readback.finish()])
       }
       frameCost?.submitted()

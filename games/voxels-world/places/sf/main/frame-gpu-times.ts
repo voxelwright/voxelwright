@@ -29,6 +29,7 @@ export function createGpuTimes({ deps, clock, sunRoom, onReadbackDone, onReadbac
     fixedGpuMs,
   } = deps
   let gpuMs = 0, marchMs = 0, windowMs = 0
+  const costGovernor = pacing.governor
   let taaMs = 0, gtaoMs = 0, clusterLightsMs = 0, dynShadowsMs = 0, volCloudsMs = 0, froxelFogMs = 0
   // The frame's whole GPU cost (gpu-frame-cost.ts, #941): every pass stamped, on a GPU that draws them in order and
   // whose clock the governor believes (`clocked`: not a phone's). `?framecost=0` leaves it out.
@@ -37,7 +38,15 @@ export function createGpuTimes({ deps, clock, sunRoom, onReadbackDone, onReadbac
         device, isLost, faults: gpu.faults,
         // The governor's whole-cost sample: the frame's passes added up, of which the march's share (its last reading,
         // by the pixels) grows with the scale and the rest is taken as fixed.
-        onCost: (at, sumMs) => { if (marchPerScale2 > 0) { pacing.governor.sample(at, marchPerScale2 * at * at, 0, sumMs); pacing.feed.sample(at, marchPerScale2 * at * at, 0, sumMs) } },
+        onCost: (at, sumMs, _spanMs, origin) => {
+          if (!(marchPerScale2 > 0)) return
+          // The sum belongs to the resolved draw. The independent march clock only estimates its split.
+          const governor = pacing.governor, scaled = marchPerScale2 * at * at
+          const age = governor === costGovernor && Number.isSafeInteger(origin) && origin > 0 && origin <= governor.turn
+            ? governor.turn + 1 - origin : 0
+          governor.sample(at, scaled, 0, sumMs, age)
+          pacing.feed.sample(at, scaled, 0, sumMs, age)
+        },
         onOff: (why) => { report.notes.push(`frame cost off: ${why}`) },
       })
     : null
