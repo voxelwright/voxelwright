@@ -1,12 +1,13 @@
 use super::*;
 
-/// A brick can be thrown or already lying in the opening, never both (#2965).
+/// A direct blast must account for each brick once, even at the phone debris cap (#2965).
 #[test]
 fn a_blast_cannot_heap_the_bricks_it_also_throws() {
     use crate::kinds::{ROCK, rubble};
     let y = 513;
-    for overlap in [false, true] {
+    for (tier, overlap) in [(Tier::Desktop, false), (Tier::Desktop, true), (Tier::Phone, false)] {
         let mut b = Bodies::new();
+        b.tier = tier;
         b.ground.push(Edit::Boxes(vec![
             BoxRun { x0: X - 64, x1: X + 64, y0: y - 60, y1: y, z0: Z - 64, z1: Z + 64, kind: kind(ROCK, OWN) },
             BoxRun { x0: X - 32, x1: X + 32, y0: y, y1: y + 35, z0: Z - 3, z1: Z, kind: kind(BRICK, OWN) },
@@ -21,9 +22,12 @@ fn a_blast_cannot_heap_the_bricks_it_also_throws() {
         let standing = area.cells.iter().filter(|&&k| material(k) == BRICK && !rubble(k)).count();
         let heaped = area.cells.iter().filter(|&&k| material(k) == BRICK && rubble(k)).count();
         let thrown: usize = b.list.iter().filter(|body| body.lump).map(|body| body.count).sum();
+        let dust: usize = streaming::collect_dust(&b.out).into_iter()
+            .filter(|&(k, _)| material(k) == BRICK).map(|(_, count)| count as usize).sum();
         let removed = 64 * 35 * 3 - standing;
-        assert!(thrown > removed / 2 && heaped > 0, "most of the thin wall should fly out in chunks, with a smaller rubble pile");
-        assert!(thrown + heaped <= removed, "overlap={overlap}: {removed} bricks removed, {thrown} thrown and {heaped} heaped");
+        assert!(thrown > heaped && heaped > 0, "more bricks should fly than land immediately");
+        assert_eq!(dust > 0, tier == Tier::Phone, "only the phone runs out of room for chunks on this wall");
+        assert_eq!(thrown + heaped + dust, removed, "overlap={overlap}: {removed} bricks removed, {thrown} thrown, {heaped} heaped, {dust} dust");
     }
 }
 

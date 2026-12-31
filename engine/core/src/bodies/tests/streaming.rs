@@ -1557,7 +1557,7 @@ fn collect_skin_clips(out: &[u32]) -> Vec<(u32, u32, [i32; 3], [u32; 3], u32, [f
 }
 
 /// Helper to parse all `DUST = 4` records `(kind, amount)` from `bodies.out`.
-fn collect_dust(out: &[u32]) -> Vec<(Kind, u32)> {
+pub(super) fn collect_dust(out: &[u32]) -> Vec<(Kind, u32)> {
     let mut res = Vec::new();
     let mut i = 0;
     while i + 2 <= out.len() {
