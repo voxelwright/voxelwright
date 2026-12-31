@@ -116,7 +116,7 @@ node engine/perf/shader-isa.mjs --pass marchShade --compiler tint
 node engine/perf/shader-isa.mjs --pass marchShade --compare-compilers   # no GPU
 node engine/perf/shader-isa.mjs --pass marchShadeTiled --jobs 6
 node engine/perf/shader-isa.mjs --pass marchRefl --dump-wgsl <dir>       # no GPU
-node engine/perf/shader-isa.mjs --pass marchRefl --pipeline "march-refl-trace night" --ablate-fns verticalSkyColumn,reflMarch
+node engine/perf/shader-isa.mjs --pass marchRefl --pipeline "march-refl-trace night" --ablate-fns reflMarch,surfaceWet+reflLitHit
 ```
 
 It compiles WGSL, a `.vxshader` file or an engine pass with `naga` and reads the driver's `VK_KHR_pipeline_executable_properties`. The default device is the discrete NVIDIA card. `--pass` takes one of these names, also in kebab case (`froxel-fog`), or `all`, which is `marchVis`, `marchShade`, `taa` and `puffs`:
@@ -139,12 +139,13 @@ Variant and matrix flags match `frame-lab.mjs`:
 
 `--dump-wgsl <dir>` saves the WGSL of a `--wgsl`, `--vxshader`, `--pass` or `--from-frame` target and stops there: it needs no compiler and no GPU. Each pipeline becomes `<dir>/<label>.wgsl`, with `--replace` made and all constants written in, so `--wgsl` on that file gives the numbers of the pipeline. The file is the whole module, and most of ours have several entry points: pass the `entryPoint` of its manifest row as `--entry`, and its `stage` as `--stage` if you want that checked too. `<dir>/manifest.json` lists `label`, `stage`, `entryPoint`, `overrides`, `file`, `lines` and `bytes`; `--json` prints it and `--out` saves another copy. Files of an earlier dump stay in the folder unless they have the same name, so go by the manifest. It does not write over an input file.
 
-`--ablate-fns [fn1,fn2,...]` shows which functions a shader's registers, local memory and binary size come from. It takes the same targets, narrowed to one pipeline. It compiles the shader as it is, then once for each function with that function's body replaced by one that returns zero, and ranks the functions twice: by local memory and registers, and by binary size.
+`--ablate-fns [fn1,fn2+fn3,...]` shows which functions a shader's registers, local memory and binary size come from. It takes the same targets, narrowed to one pipeline. It compiles the shader as it is, then once for each entry with its function body (or bodies) replaced by stubs that return zero, and ranks the variants twice: by local memory and registers, and by binary size.
 
 - Without names it tries every function the entry point reaches. `--min-lines <N>` leaves out the shorter ones. A large shader takes seconds for each function: the 201 functions of five or more lines in `night:surveyed` took 4.6 minutes on the RTX 4090 with 6 jobs. There, name the functions or raise `--min-lines`.
+- Join function names with `+` (such as `--ablate-fns reflMarch,surfaceWet+reflLitHit`) to stub all listed functions together in a single variant. Use `+` groups when two helpers hold overlapping register peaks so stubbing either alone leaves VGPRs unchanged while stubbing both drops them. A group's `lines` is the sum of its unique members' body lines, and its `--json` entry adds `members: string[]` while single-function entries stay unchanged.
 - Deltas are the stubbed shader less the whole one, so a negative number is a saving. In the JSON (`mode: 'ablate-fns'`), `functions` is in the order of the first table.
 - A stub also takes away what only that function called, and the driver drops the work whose result only that function used. So a small function at the end of a chain can show the cost of the whole chain. Savings overlap and do not add up, and a function can even show a rise.
-- A function whose stub does not compile is listed with its error, and the others go on. A name that is not in the shader, or that the entry point does not reach, exits with 2.
+- A function or group whose stub does not compile is listed with its error, and the others go on. Any missing, empty, unreachable, or entry-point function name (including inside a `+` group) exits with 2.
 
 `--from-frame <file>` inspects the pipelines that a saved capture drew with, each with the constants of that draw. It reads the JSON of `frame-lab.mjs list`, `bench` or `ablate` with `--json`, and the `raw-frame-*.json` files of `ceilings scan`:
 
@@ -182,6 +183,10 @@ node engine/perf/frame-lab.mjs bench --pass march-shade --cand-dist <cand> --dis
 It captures one frame of the running city, then replays the chosen pass with base and variant in ABBA order under GPU timestamps. The canvas size follows the view: `3384x1289` for `clay-wide`, `1920x1080` for `clay-calm` (the default view) and `tower`. `--size WxH` overrides it. Positive saved milliseconds mean faster. The pixel oracle reports `bitExact`, the number of differing pixels and the largest colour difference (delta E), so a saving that changes the picture is visible. A warning means warmup was unstable or the baseline moved more than 10% between variants: run it again before believing it.
 
 Pass `--passes` to `bench`, `ablate` or `inspect` to append a per-subpass timing table for each variant that recorded `passTimings` (such as `march-vis-coarse` and `march-vis-edges`). `inspect <report.json> [--passes] [--json]` reads a saved `ablate`, `bench` or `ceilings scan` `raw-frame-*.json` file offline without launching a browser or touching the GPU.
+
+For small buffer outputs (`<= 256` bytes, 4-byte aligned) and indirect-args / work-list buffers whose label ends in `args`, `count`, `counts` or `indirect` (including `march-vis-edge-args` and `march-shade-tile-args`), `bench`, `ablate` and `inspect` automatically decode up to 32 little-endian `u32` words into `baseU32`, `candU32` and `deltaU32` on each buffer output (with `totalWords` and `truncated: true` when longer than 32 words) and print a `Work-list / indirect args` summary with per-word deltas.
+
+Note the `--json` top-level shape difference: `bench --json` spreads the single variant row at top level (so `outputs`, `baseMs` and `candMs` live at top level), whereas `ablate --json` and `inspect --json` put each variant's `outputs` inside `rows[]` (`rows[i].outputs`).
 
 `--cand-overlay` takes the candidate's shaders from this checkout, and `--cand-dist` takes them from a second build. Both run on the same frozen frame, with the shaders of `--dist` as built for the base, so you need not write the change as a `--replace`. `--const` can go on top. They do not combine with each other or with `--wgsl`, `--replace` or `--patch`.
 
@@ -287,6 +292,7 @@ node engine/perf/ceilings.mjs fuse --autopsy autopsy.json --mem report.json --ta
 node engine/perf/damage-latency.mjs run --scene drive --out raw.json --report report.json
 node engine/perf/damage-latency.mjs analyze raw.json --json
 node engine/perf/damage-latency.mjs analyze raw.json --impacts --top 8   # the 8 slowest hits, hop by hop
+node engine/perf/damage-latency.mjs analyze raw.json --timeline timeline.json --top 5
 node engine/perf/damage-latency.mjs analyze raw.json --transitions       # post-impact support transitions
 node engine/perf/damage-latency.mjs run --scene tower --causes --out raw.json   # what opened the queues
 ```
@@ -308,6 +314,7 @@ The `stages` line splits the way to the confirmed picture into hops, each with i
 | `raf` | `submitToPresentMs` | that submit, the next animation frame |
 
 - `--impacts` adds a table of the slowest hits by confirmed latency, with these hops and the total for each. `--top` says how many, 10 by default. A hit that was never confirmed comes first. `t(s)` is the page clock, as in the raw file. With `--json` or `--report`, the same rows are saved as `impactRows`.
+- `--timeline <timeline.json>` on `analyze` correlates selected impacts with overlapping trace events from a saved `timeline.ts` trace, aligning clocks via `metadata.originUs` (required finite number; missing or invalid exits with 2). It selects the `--top` slowest impacts (default `5` with `--timeline`), or specific intent IDs via repeatable / comma-separated `--impact <ID[,ID]>`, and gathers timed events overlapping `[impactMs - pad, endWindowMs]` where `--window-pad-ms` defaults to `5` ms (excluding untimed `mean` / `timed: false` entries). Terminal output prints each impact's hops alongside up to 25 overlapping events unless `--all-events` is passed; `--json` and `--report` attach `impactTimelines` (plus `warnings` if timeline impact markers fail to align within 1 ms or `--impact` names unknown IDs).
 - `--transitions` affects terminal output only (`--json` and `--report` already include `recoveryBreakdown.supportTransitions`): it prints an aligned table of `supportTransitions` (`dt(ms)`, `depth`, `owed`, `flush`, `action`, plus `bodies`, `burning`, and compact causal `stepStats` when present). During `run`, active worker steps and actions sparsely record non-zero `StepStats` counters (`supportJobs`, `supportDone`, `solveCells`, `born`, `fractures`, `farLeft`, `farReleases`, `breakBuilds`) on each sample as `stepStats`, leaving idle zero steps untouched. Each transition row reports the `StepStats` of that single step or action (not cumulative since the previous transition; `supportJobs` is the queue depth at call start, `solveCells` is the largest job solved in that call, and `farLeft` is the end-of-call queue depth).
 - The `work` line (`reactionWorkMs`) reports elapsed time per phase. Alongside `prepare`, `mutation` and `effects`, newer captures report earlier turns (`priorTurns`), preceding commands and scheduling (`beforeImpact`), survey wait (`survey`), arena retries (`retry`) and shared upload packing (`pack`). The per-hit table also shows rooms reached and patch size in 32-bit words.
 - The `asleep` line (`asleepUnsupported`) counts the physics worker's reports of bodies asleep with nothing under them, and shows the first: how many bodies, and the id and place of one. The worker repeats a report while a body floats, so this is not a number of bodies. The first 32 reports are kept.
