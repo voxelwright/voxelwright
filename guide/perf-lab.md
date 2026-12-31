@@ -35,7 +35,7 @@ Relative paths (such as `--symbols engine/page/core.symbols.json`, `--dist`, or 
 | `tape` | `tape.mjs` | Whether a core build returns the same results, and how fast | Node only; a built SF release to `record` |
 | `ab` | `ab.mjs` | Whether the candidate build is better than the base | two builds, an idle GPU |
 | `ceilings` | `ceilings.mjs` | What could be gained, largest first | reports from the tools above |
-| `damage` | `damage-latency.mjs` | How long a rocket hit takes to show, and whether the physics backlog drains | built SF release and the GPU for `run`; a saved run for `analyze` |
+| `damage` | `damage-latency.mjs` | How long a rocket hit takes to show, and whether the physics backlog drains | built SF release and the GPU for `run`, one saved run for `analyze` or two or more for `compare` |
 | `sim-lab` | `sim-lab.ts` | How fast the native core simulates a demolition, whether it recovers, and what opened its queues | Rust toolchain; no browser, wasm or GPU |
 | `sim-gate` | `sim-gate.ts` | Whether the simulation still holds, before a GPU run | Rust toolchain; `engine/page/core.wasm` for one of its checks |
 | `audio-track` | `audio-track.mjs` | Whether a change moved, added or dropped a sound | built SF release and the GPU for `record`; two saved tracks for `compare` |
@@ -70,7 +70,7 @@ Build the SF release with `node engine/sf/build.ts --fast --out <dir>`. A linked
 | `tape` | `record --out <stem>` | `<stem>.vwtape.json`, `<stem>.vwtape.bin`; the other actions print to stdout only | Live overlay for `record`; offline for the rest |
 | `ab` | `run --out <dir>`, `judge --out <dir>` | `<dir>/scoreboard.json`, `<dir>/scoreboard.md`; `run` adds `<dir>/matched.json` and a capture per run, such as `<dir>/01-base.json` | Static: `--base` and `--cand` as built, or a URL |
 | `ceilings` | `scan --out <dir>`, `fuse --out <dir>` | `<dir>/ceilings.json`, `<dir>/ceilings.md`; `scan` adds a raw report per tool it ran: `<dir>/raw-isa.json`, `<dir>/raw-frame-vis.json`, `<dir>/raw-frame-shade.json`, `<dir>/raw-autopsy.json`, `<dir>/raw-mem.json`, `<dir>/raw-tape.json` | Offline for `fuse`; `scan --frame-vis` and `--frame-shade` run `frame` |
-| `damage` | `run --out <file>`, `run --report <file>`, `analyze --report <file>` | `--out`: the raw events; `--report`: the analyzed report | Live overlay for `run`; offline for `analyze` |
+| `damage` | `run --out <file>`, `run --report <file>`, `analyze --report <file>` | `--out`: the raw events; `--report`: the analyzed report | Live overlay for `run`, offline for `analyze` and `compare` |
 | `sim-lab` | `--out <file.json>` | `<file.json>`, the `--json` payload | Offline: a native build of this checkout's core (`--no-build` reuses the last one) |
 | `sim-gate` | `--out <file.json>` | `<file.json>`, the `--json` payload | Offline: the same native build, the core's Rust tests, and Node checks |
 | `audio-track` | `record --out <file>` | `<file>`, and the bare events in `<file>.events.json` | Live overlay for `record`; offline for `compare` |
@@ -294,12 +294,15 @@ node engine/perf/damage-latency.mjs analyze raw.json --json
 node engine/perf/damage-latency.mjs analyze raw.json --impacts --top 8   # the 8 slowest hits, hop by hop
 node engine/perf/damage-latency.mjs analyze raw.json --timeline timeline.json --top 5
 node engine/perf/damage-latency.mjs analyze raw.json --transitions       # post-impact support transitions
+node engine/perf/cli.mjs damage compare base.json cand.json
 node engine/perf/damage-latency.mjs run --scene tower --causes --out raw.json   # what opened the queues
 ```
 
 `run` fires 50 rockets and follows each hit to the first frame that shows it, predicted or confirmed. `--scene` is `drive` (the default, along Clay St), `tower` or `shops`. `--recovery` is the least time watched after the last hit, 30 seconds by default. A frame counts as shown at the first animation frame after it is submitted, which is an estimate and not the screen's own scanout.
 
 `--out` keeps the raw events, which `analyze` can judge again, and `--report` keeps the judged report. The report includes `recoveryBreakdown` (`dominantChannel`, `supportDrainMs`, `owedSimDrainMs`, post-impact peaks, `forcedFlushesPostImpact`, `supportReopenings`, `supportTransitionCount`, `supportTransitionsDropped` and `supportTransitions` — keeping the first 12 and last 12 when more than 24 occur) so you can see whether `supportDepth` or `owedSimMs` kept recovery open. Without `--json` the terminal shows a short summary, including a one-line breakdown (with `reopenings` when non-zero) whenever recovery debt occurred.
+
+`compare` reads two or more raw `--out` files and uses the first run as the base. Deltas are `candidate - base` (negative means faster or fewer). Check `unconf` before interpreting a lower p95 because confirmed timings exclude unconfirmed hits. Compare step gaps during and after the volley alongside hit times and worker costs. Each gap counts where it ends. Use `--labels base,trial` to give the runs unique names or `--json` for all measurements, deltas and verdict reasons. A valid comparison exits 0 even if a run failed its gate.
 
 The `stages` line splits the way to the confirmed picture into hops, each with its own p95 and worst in milliseconds. The p95 of one hop can come from a different hit than the next, so they do not add up to the total.
 
