@@ -330,7 +330,9 @@ const I80_VIADUCT_M: readonly (readonly [number, number, number])[] = [
 
 /** Downtown skyscraper stops for `tower-collapse` (cells): wide-street vantage & tower footprint center. */
 const DOWNTOWN_TOWER_STOPS: readonly ScenarioTowerStop[] = [
-  { name: 'Salesforce Tower', streetAt: [530460, 673950], towerAt: [530991, 673381] },
+  // Open Mission St vantage outside Salesforce Tower (matching look-dev tower-rubble [53047, 67336] m;
+  // prior [530460, 673950] stood inside the south-side building footprint).
+  { name: 'Salesforce Tower', streetAt: [530470, 673360], towerAt: [530991, 673381] },
   { name: 'Millennium Tower (301 Mission)', streetAt: [531520, 672980], towerAt: [531627, 672463] },
   { name: 'Embarcadero / California Tower', streetAt: [527206, 669606], towerAt: [527620, 669240] },
 ]

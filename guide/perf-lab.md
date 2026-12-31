@@ -523,7 +523,7 @@ A call that runs longer than 11 minutes is stopped. Run long captures from the c
 
 Run the three offline gates together with `npm --prefix engine run check -- --only perf-shader-lint,perf-shader-audit,perf-sim-gate`.
 
-- For page and shader edits, `--changed` selects both shader gates. CI runs them in `engine-types` without a shader compiler. Lint fails on errors and reports warnings. The strict audit also fails on missing warm phases and on automatic layouts outside Studio. It models a daytime desktop start, with night and moving sunlight warmed as upgrades.
+- For page and shader edits, `--changed` selects both shader gates. CI runs them in `engine-types` without a shader compiler. Lint runs strictly against `engine/perf/shader-lint-baseline.json` (zero tolerance for `struct-abi` and `spill-hazard`, and zero per-shader increases in `nan-hazard` or `complexity`). The strict audit also fails on missing warm phases and on automatic layouts outside Studio. It models a daytime desktop start, with night and moving sunlight warmed as upgrades.
 - For changes under `engine/core/src/bodies/`, `--changed` selects `perf-sim-gate`. CI runs it in `engine-core-build` with the cached Cargo target. Both use `--skip-rust` because the core suite covers the Rust unit tests. The native scenarios still run. A clean CI checkout skips `paged-turns` because it has no built Wasm.
 
 To check the tools themselves, run both commands below.

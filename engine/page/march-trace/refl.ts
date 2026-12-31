@@ -1367,6 +1367,9 @@ fn cs_refl_denoise(@builtin(global_invocation_id) gid: vec3u) {
     var histValid = false;
     var prevHist = vec4f(0.0);
     var prevMeta = vec4f(0.0);
+    let halfDimsF = max(vec2f(rp.dims.zw), vec2f(1.0));
+    let curRayUV = (vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy) / max(g.res, vec2f(1.0));
+    var reprojectedUV = curRayUV;
 
     // 1. Virtual reflection path (hit.t + reflT) tracks reflected parallax across smooth & moderately glossy planes.
     let useVirt = rawC.a >= 0.0 && effRough < 0.30;
@@ -1384,6 +1387,7 @@ fn cs_refl_denoise(@builtin(global_invocation_id) gid: vec3u) {
             histValid = true;
             prevHist = hTap;
             prevMeta = mTap;
+            reprojectedUV = vUV;
           }
         }
       }
@@ -1402,16 +1406,27 @@ fn cs_refl_denoise(@builtin(global_invocation_id) gid: vec3u) {
             histValid = true;
             prevHist = hTap;
             prevMeta = mTap;
+            reprojectedUV = sUV;
           }
         }
       }
     }
 
     if (histValid) {
-      let gamma = mix(1.35, 2.4, smoothstep(0.06, 0.35, effRough));
+      // On a stationary reflection pixel with steady content, accumulate across 4+ full 2x2 Bayer cycles
+      // (maxLen 16..24) so sharp window glass averages subpixels smoothly; moving camera or moving reflected
+      // objects (cars/flames shifting prevHist away from meanCol) drop straight back to responsive 4..12 (#2883).
+      let reflMovePx = length((reprojectedUV - curRayUV) * halfDimsF);
+      let contentDiff = length(prevHist.rgb - meanCol);
+      let sigLen = length(sigma);
+      let contentStill = 1.0 - smoothstep(max(0.05, sigLen * 1.6), max(0.14, sigLen * 3.0), contentDiff);
+      let stillRefl = (1.0 - smoothstep(0.05, 0.35, reflMovePx)) * contentStill;
+      let gamma = mix(mix(1.35, 2.4, smoothstep(0.06, 0.35, effRough)), 2.8, stillRefl);
       let pad = vec3f(0.025) + meanCol * 0.04;
       let clamped = clamp(prevHist.rgb, max(meanCol - sigma * gamma - pad, vec3f(0.0)), meanCol + sigma * gamma + pad);
-      let maxLen = mix(4.0, 12.0, smoothstep(0.05, 0.35, effRough));
+      let moveLen = mix(4.0, 12.0, smoothstep(0.05, 0.35, effRough));
+      let stillLen = mix(16.0, 24.0, smoothstep(0.05, 0.35, effRough));
+      let maxLen = mix(moveLen, stillLen, stillRefl);
       outLen = min(prevMeta.b + 1.0, maxLen);
       let alpha = 1.0 / outLen;
       outCol = mix(clamped, spatCol, alpha);

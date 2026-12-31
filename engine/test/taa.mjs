@@ -1415,9 +1415,10 @@ struct DvOut {
     taaDemod.destroy()
     taaNoDemod.destroy()
 
-    // Test 9b: Property reactive mask (surfaceAux.a = 0.70 vs 0.0 on abrupt shading jump at 1:1 native).
+    // Test 9b: Property reactive mask (surfaceAux.a = 0.70 vs 0.0, plus jittered reflective 0.50 step, #2883).
     const taaReactYes = await taaMod.createTaa(device, [OUT_W, OUT_H])
     const taaReactNo = await taaMod.createTaa(device, [OUT_W, OUT_H])
+    const taaReactJitter = await taaMod.createTaa(device, [OUT_W, OUT_H])
     for (let f = 0; f <= 8; f++) {
       const enc = device.createCommandEncoder()
       encodePillarScene(enc, 2, f, 0.0, 0.70)
@@ -1438,10 +1439,21 @@ struct DvOut {
         jitter: [0, 0], reset: f === 0, sharpness: 0, disableDemod: true,
       })
       device.queue.submit([enc0.finish()])
+
+      const encJ = device.createCommandEncoder()
+      encodePillarScene(encJ, 2, f, 0.0, 0.60)
+      taaReactJitter.resolve(encJ, {
+        color: pColorView, depth: depthView, velocity: velView,
+        vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+        renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: taaMod.haltonJitter(f, 8), reset: f === 0, sharpness: 0, disableDemod: true,
+      })
+      device.queue.submit([encJ.finish()])
     }
     let reactYesPx = await readRgba16f(taaReactYes.texture)
     const reactNoPx = await readRgba16f(taaReactNo.texture)
-    let reactYesErr = 0, reactNoErr = 0, reactSamples = 0
+    const reactJitterPx = await readRgba16f(taaReactJitter.texture)
+    let reactYesErr = 0, reactNoErr = 0, reactJitterErr = 0, reactSamples = 0
     for (let y = 140; y < 220; y++) {
       for (let x = 260; x < 340; x++) {
         if (x % 3 !== 1 || y % 3 !== 1) continue
@@ -1449,13 +1461,16 @@ struct DvOut {
         const expected = 0.15
         reactYesErr += Math.abs(reactYesPx[i] - expected)
         reactNoErr += Math.abs(reactNoPx[i] - expected)
+        reactJitterErr += Math.abs(reactJitterPx[i] - expected)
         reactSamples++
       }
     }
     reactYesErr /= Math.max(1, reactSamples)
     reactNoErr /= Math.max(1, reactSamples)
+    reactJitterErr /= Math.max(1, reactSamples)
     taaReactYes.destroy()
     taaReactNo.destroy()
+    taaReactJitter.destroy()
 
     // Test 9d (#1492): Continuous translucent/VFX reactive mask (`input.reactive` r8unorm, with surfaceAux.a = 0
     // and disableDemod held constant) eliminates temporal smearing across BOTH prepared and legacy resolve paths,
@@ -1856,7 +1871,7 @@ struct DvOut {
         phoneReallocs: phoneStats.reallocs,
       },
       test8: { planeYesErr, planeNoErr, faceEdgeDiff, faceEdgeCount },
-      test9: { demodBrickErr, noDemodBrickErr, maxSkyHaloErr, reactYesErr, reactNoErr, vfxYesErr, vfxNoErr, vfxLegYesErr, vfxLegNoErr, vfxBgDiff, vfxNonFinite, vfxReallocs, internalReactStable, intActiveErr, checkerMeanDiff, checkerEdgeMean, checkerMaxDiff, checkerEdgeN, jitterCheckerPath, demodUnitOk },
+      test9: { demodBrickErr, noDemodBrickErr, maxSkyHaloErr, reactYesErr, reactNoErr, reactJitterErr, vfxYesErr, vfxNoErr, vfxLegYesErr, vfxLegNoErr, vfxBgDiff, vfxNonFinite, vfxReallocs, internalReactStable, intActiveErr, checkerMeanDiff, checkerEdgeMean, checkerMaxDiff, checkerEdgeN, jitterCheckerPath, demodUnitOk },
       test10: { sparseRmse, denseMs: denseRes.medianMs, sparseMs: sparseRes.medianMs },
       test11: { prepParityRmse, prepNonFinite, prepPaths, prepCost, compactParityRmse, compactNonFinite, compactPaths },
       test12: { qualMotion, nativeMotion },
@@ -1944,8 +1959,8 @@ struct DvOut {
   )
   const t9 = report.test9
   check(
-    t9.demodBrickErr < t9.noDemodBrickErr && t9.maxSkyHaloErr < 0.005 && t9.reactYesErr < t9.reactNoErr * 0.65,
-    `Test 9 (1:1 albedo demod + zero sky halo + reactive mask): brickErr ${t9.noDemodBrickErr.toFixed(4)} -> ${t9.demodBrickErr.toFixed(4)}, maxSkyHalo=${t9.maxSkyHaloErr.toFixed(5)}, reactErr ${t9.reactNoErr.toFixed(4)} -> ${t9.reactYesErr.toFixed(4)}`,
+    t9.demodBrickErr < t9.noDemodBrickErr && t9.maxSkyHaloErr < 0.005 && t9.reactYesErr < t9.reactNoErr * 0.65 && t9.reactJitterErr < t9.reactNoErr * 0.65,
+    `Test 9 (1:1 albedo demod + zero sky halo + reactive mask): brickErr ${t9.noDemodBrickErr.toFixed(4)} -> ${t9.demodBrickErr.toFixed(4)}, maxSkyHalo=${t9.maxSkyHaloErr.toFixed(5)}, reactErr ${t9.reactNoErr.toFixed(4)} -> ${t9.reactYesErr.toFixed(4)} (jittered=${t9.reactJitterErr.toFixed(4)})`,
   )
   check(
     t9.demodUnitOk && t9.checkerEdgeN > 10_000 && t9.checkerEdgeMean < 0.025 && t9.checkerMaxDiff < 0.12 && t9.jitterCheckerPath === 'prepared',
