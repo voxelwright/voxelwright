@@ -415,7 +415,8 @@ It lists every pipeline the engine's passes make, without a browser. The pipelin
 ## Shader hygiene: `shader-lint`
 
 ```sh
-node engine/perf/shader-lint.ts --all
+node engine/perf/shader-lint.ts --all --validate --baseline engine/perf/shader-lint-baseline.json --strict
+node engine/perf/shader-lint.ts --all --validate --update-baseline engine/perf/shader-lint-baseline.json --strict
 node engine/perf/shader-lint.ts --pass marchShade --validate --md
 node engine/perf/shader-lint.ts --wgsl shader.wgsl --abi-map layout.json --strict
 ```
@@ -428,7 +429,7 @@ It reads the WGSL of the engine's passes (`--pass`), of the `.vxshader` files (`
 - `complexity`: too many overrides, or functions too long or too deeply nested.
 - `compiler-validate`: what `naga` says, and Tint when there is one. It runs with `--validate`.
 
-`--baseline` takes a report saved earlier with `--json` and shows what a change added. Errors exit with 1, and warnings too with `--strict`.
+`--baseline` accepts either a compact per-shader count baseline (`schemaVersion: 1`, such as `engine/perf/shader-lint-baseline.json`, written with `--update-baseline [file]`) or a full report saved earlier with `--json`. Under a count baseline with `--strict`, any error, any `struct-abi` or `spill-hazard` warning (zero-tolerance), or any per-shader increase in `nan-hazard` or `complexity` exits with 1. Errors always exit with 1, and warnings too with `--strict`.
 
 ## The look: `look-dev`
 

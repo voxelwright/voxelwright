@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
+  buildCountBaseline,
   computeWgslStructLayout,
   formatMarkdownReport,
   lintWgsl,
@@ -939,4 +940,155 @@ fn localNested(i: u32) -> f32 {
   const spillRes = lintWgsl(wgsl, { rules: ['spill-hazard'] })
   assert.equal(spillRes.findings.length, 1)
   assert.equal(spillRes.findings[0].code, 'spill-dynamic-index')
+})
+
+// ── Count baseline & --update-baseline gating (#2883) ────────────────────────
+
+test('count baseline: --update-baseline writes schemaVersion 1 counts, gates regressions, and enforces zero-tolerance on struct-abi & spill-hazard', async () => {
+  const baselinePath = join(dir, 'counts-baseline.json')
+  const baseWgsl = saveFile('count-base.wgsl', `
+@fragment fn fs(@location(0) v: vec3f) -> @location(0) vec4f {
+  return vec4f(normalize(v), 1.0);
+}
+`)
+
+  // 1. --update-baseline creates a compact schemaVersion 1 count baseline (stdout before write).
+  let stdoutSeen = ''
+  const genRun = await runShaderLint(
+    ['--wgsl', baseWgsl, '--update-baseline', baselinePath, '--strict'],
+    async (text) => {
+      await Promise.resolve()
+      assert.equal(existsSync(baselinePath), false, 'stdout must complete before --update-baseline writes')
+      stdoutSeen = text
+    },
+  )
+  assert.equal(genRun.exitCode, 0)
+  assert.ok(stdoutSeen.includes('PASS (strict)'))
+  assert.equal(existsSync(baselinePath), true)
+  const written: unknown = JSON.parse(readFileSync(baselinePath, 'utf8'))
+  assert.ok(isObject(written) && written.schemaVersion === 1 && isObject(written.shaders) && isObject(written.totals))
+  assert.equal(written.totals['struct-abi'], 0)
+  assert.equal(written.totals['spill-hazard'], 0)
+  assert.equal(written.totals['nan-hazard'], 1)
+  assert.equal(written.totals.complexity, 0)
+
+  // Also works via `--baseline <file> --update-baseline`.
+  const viaPair = runCli(['--wgsl', baseWgsl, '--baseline', baselinePath, '--update-baseline', '--strict'])
+  assert.equal(viaPair.status, 0)
+
+  // 2. Matching counts pass --strict; fewer findings pass --strict and report resolved count.
+  const sameRun = runCli(['--wgsl', baseWgsl, '--baseline', baselinePath, '--strict', '--json'])
+  assert.equal(sameRun.status, 0)
+  const sameJson: unknown = JSON.parse(sameRun.stdout)
+  assert.ok(isObject(sameJson) && isObject(sameJson.baseline))
+  assert.equal(sameJson.baseline.format, 'counts')
+  assert.equal(sameJson.baseline.resolvedCount, 0)
+  assert.equal(sameJson.baseline.unchangedCount, 1)
+
+  writeFileSync(baseWgsl, `
+@fragment fn fs() -> @location(0) vec4f {
+  return vec4f(normalize(vec3f(1.0, 0.0, 0.0)), 1.0);
+}
+`)
+  const improvedRun = runCli(['--wgsl', baseWgsl, '--baseline', baselinePath, '--strict', '--json'])
+  assert.equal(improvedRun.status, 0)
+  const improvedJson: unknown = JSON.parse(improvedRun.stdout)
+  assert.ok(isObject(improvedJson) && isObject(improvedJson.baseline))
+  assert.equal(improvedJson.baseline.resolvedCount, 1)
+  assert.equal(improvedJson.baseline.unchangedCount, 0)
+
+  // 3. +1 nan-hazard over baseline fails --strict with explicit regression metadata.
+  writeFileSync(baseWgsl, `
+@fragment fn fs(@location(0) v: vec3f) -> @location(0) vec4f {
+  let a = normalize(v);
+  let b = pow(v.x, 2.2);
+  return vec4f(a * b, 1.0);
+}
+`)
+  const nanRegress = runCli(['--wgsl', baseWgsl, '--baseline', baselinePath, '--strict', '--json'])
+  assert.equal(nanRegress.status, 1)
+  const nanJson: unknown = JSON.parse(nanRegress.stdout)
+  assert.ok(isObject(nanJson) && isObject(nanJson.baseline) && Array.isArray(nanJson.baseline.regressions))
+  assert.equal(nanJson.baseline.regressions.length, 1)
+  assert.equal(nanJson.baseline.regressions[0].rule, 'nan-hazard')
+  assert.equal(nanJson.baseline.regressions[0].delta, 1)
+
+  // 4. Zero-tolerance rules (struct-abi & spill-hazard) ALWAYS fail --strict even if baseline JSON tampers their counts > 0.
+  const tamperedPath = saveFile('tampered-baseline.json', JSON.stringify({
+    schemaVersion: 1,
+    shaders: {
+      [baseWgsl]: { 'struct-abi': 5, 'spill-hazard': 5, 'nan-hazard': 10, complexity: 10 },
+    },
+  }))
+  writeFileSync(baseWgsl, `
+struct PaddedU {
+  a: vec3f,
+  b: vec2f,
+}
+@group(0) @binding(0) var<uniform> u: PaddedU;
+@fragment fn fs() -> @location(0) vec4f { return vec4f(u.a, u.b.x); }
+`)
+  const structFail = runCli(['--wgsl', baseWgsl, '--baseline', tamperedPath, '--strict'])
+  assert.equal(structFail.status, 1)
+  assert.match(structFail.stdout, /Baseline Regressions/)
+
+  // --update-baseline --strict refuses to bless a struct-abi or spill-hazard finding.
+  const refusePath = join(dir, 'refused-baseline.json')
+  const refuseRun = runCli(['--wgsl', baseWgsl, '--update-baseline', refusePath, '--strict'])
+  assert.equal(refuseRun.status, 1)
+  assert.equal(existsSync(refusePath), false)
+
+  writeFileSync(baseWgsl, `
+@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  var buf: array<f32, 4>;
+  let i = u32(p.x) & 3u;
+  return vec4f(buf[i]);
+}
+`)
+  const spillFail = runCli(['--wgsl', baseWgsl, '--baseline', tamperedPath, '--strict'])
+  assert.equal(spillFail.status, 1)
+
+  // 5. Errors (e.g. naga compile error) fail even without --strict.
+  writeFileSync(baseWgsl, `
+@fragment fn fs() -> @location(0) vec4f { return does_not_exist; }
+`)
+  const errFail = runCli(['--wgsl', baseWgsl, '--validate', '--baseline', baselinePath])
+  assert.equal(errFail.status, 1)
+
+  // 6. New shader absent from baseline: passes when clean, fails --strict when warned.
+  const newClean = saveFile('new-clean.wgsl', `@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }\n`)
+  const newWarn = saveFile('new-warn.wgsl', `@fragment fn fs(@location(0) v: vec3f) -> @location(0) vec4f { return vec4f(normalize(v), 1.0); }\n`)
+  assert.equal(runCli(['--wgsl', newClean, '--baseline', baselinePath, '--strict']).status, 0)
+  assert.equal(runCli(['--wgsl', newWarn, '--baseline', baselinePath, '--strict']).status, 1)
+
+  // 7. Usage errors (exit 2) for invalid --update-baseline combinations & malformed count baselines.
+  assert.equal(runCli(['--wgsl', newClean, '--update-baseline']).status, 2)
+  assert.equal(runCli(['--wgsl', newClean, '--baseline', baselinePath, '--update-baseline', tamperedPath]).status, 2)
+  assert.equal(runCli(['--wgsl', newClean, '--out', baselinePath, '--update-baseline', baselinePath]).status, 2)
+  const protoBaseline = saveFile('proto-baseline.json', '{"schemaVersion":1,"shaders":{"__proto__":{"nan-hazard":0,"complexity":0}}}')
+  assert.equal(runCli(['--wgsl', newClean, '--baseline', protoBaseline]).status, 2)
+  const badBaseline = saveFile('bad-baseline.json', '{"schemaVersion":1,"shaders":{"foo":{"nan-hazard":-1,"complexity":0}}}')
+  assert.equal(runCli(['--wgsl', newClean, '--baseline', badBaseline]).status, 2)
+})
+
+test('committed shader-lint-baseline.json stays clean (zero struct-abi & spill-hazard) and passes --all --validate --strict', async () => {
+  const repoBaselinePath = fileURLToPath(new URL('./shader-lint-baseline.json', import.meta.url))
+  const parsed: unknown = JSON.parse(readFileSync(repoBaselinePath, 'utf8'))
+  assert.ok(isObject(parsed) && parsed.schemaVersion === 1 && isObject(parsed.totals) && isObject(parsed.shaders))
+  assert.equal(parsed.totals['struct-abi'], 0)
+  assert.equal(parsed.totals['spill-hazard'], 0)
+
+  const run = await runShaderLint(
+    ['--all', '--validate', '--baseline', repoBaselinePath, '--strict', '--json'],
+    () => {},
+  )
+  assert.equal(run.exitCode, 0)
+  assert.ok(run.report)
+  assert.equal(run.report.totals.errors, 0)
+  assert.equal(run.report.totals.byRule['struct-abi'], 0)
+  assert.equal(run.report.totals.byRule['spill-hazard'], 0)
+  assert.equal(run.report.passed, true)
+  const rebuilt = buildCountBaseline(run.report.shaders)
+  assert.equal(rebuilt.totals['struct-abi'], 0)
+  assert.equal(rebuilt.totals['spill-hazard'], 0)
 })

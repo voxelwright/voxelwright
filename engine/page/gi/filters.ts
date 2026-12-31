@@ -13,6 +13,13 @@ struct MipParams {
 @group(0) @binding(1) var dstMip: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(2) var<uniform> params: MipParams;
 
+fn loadMipTap(p: vec3i) -> vec4f {
+  let v = textureLoad(srcMip, p, 0);
+  let a = clamp(v.a, 0.0, 1.0);
+  let rgb = select(vec3f(0.0), v.rgb, v.rgb >= vec3f(0.0));
+  return vec4f(min(rgb, vec3f(65000.0)), a);
+}
+
 @compute @workgroup_size(4, 4, 4)
 fn cs_mip_radiance(@builtin(global_invocation_id) gid: vec3u) {
   let dst = params.dstDims.xyz;
@@ -23,25 +30,22 @@ fn cs_mip_radiance(@builtin(global_invocation_id) gid: vec3u) {
   let base = vec3i(gid * 2u);
   let srcMax = vec3i(params.srcDims.xyz) - vec3i(1);
 
-  var c = array<vec4f, 8>();
-  var sumRgb = vec3f(0.0);
-  var sumA = 0.0;
-
-  var idx = 0u;
-  for (var dz = 0; dz <= 1; dz++) {
-    for (var dy = 0; dy <= 1; dy++) {
-      for (var dx = 0; dx <= 1; dx++) {
-        let p = min(base + vec3i(dx, dy, dz), srcMax);
-        let v = textureLoad(srcMip, p, 0);
-        let a = clamp(v.a, 0.0, 1.0);
-        let rgb = select(vec3f(0.0), v.rgb, v.rgb >= vec3f(0.0));
-        c[idx] = vec4f(min(rgb, vec3f(65000.0)), a);
-        sumRgb += c[idx].rgb;
-        sumA += a;
-        idx += 1u;
-      }
-    }
-  }
+  let t0 = loadMipTap(min(base + vec3i(0, 0, 0), srcMax));
+  let a0 = t0.a; var sumRgb = t0.rgb; var sumA = a0;
+  let t1 = loadMipTap(min(base + vec3i(1, 0, 0), srcMax));
+  let a1 = t1.a; sumRgb += t1.rgb; sumA += a1;
+  let t2 = loadMipTap(min(base + vec3i(0, 1, 0), srcMax));
+  let a2 = t2.a; sumRgb += t2.rgb; sumA += a2;
+  let t3 = loadMipTap(min(base + vec3i(1, 1, 0), srcMax));
+  let a3 = t3.a; sumRgb += t3.rgb; sumA += a3;
+  let t4 = loadMipTap(min(base + vec3i(0, 0, 1), srcMax));
+  let a4 = t4.a; sumRgb += t4.rgb; sumA += a4;
+  let t5 = loadMipTap(min(base + vec3i(1, 0, 1), srcMax));
+  let a5 = t5.a; sumRgb += t5.rgb; sumA += a5;
+  let t6 = loadMipTap(min(base + vec3i(0, 1, 1), srcMax));
+  let a6 = t6.a; sumRgb += t6.rgb; sumA += a6;
+  let t7 = loadMipTap(min(base + vec3i(1, 1, 1), srcMax));
+  let a7 = t7.a; sumRgb += t7.rgb; sumA += a7;
 
   if (sumA <= 1e-5) {
     textureStore(dstMip, vec3i(gid), vec4f(0.0));
@@ -50,22 +54,22 @@ fn cs_mip_radiance(@builtin(global_invocation_id) gid: vec3u) {
 
   // Directional-average volumetric opacity (preserves thin-wall blocking without darkening color).
   let aX = 0.25 * (
-    (c[0].a + c[1].a - c[0].a * c[1].a) +
-    (c[2].a + c[3].a - c[2].a * c[3].a) +
-    (c[4].a + c[5].a - c[4].a * c[5].a) +
-    (c[6].a + c[7].a - c[6].a * c[7].a)
+    (a0 + a1 - a0 * a1) +
+    (a2 + a3 - a2 * a3) +
+    (a4 + a5 - a4 * a5) +
+    (a6 + a7 - a6 * a7)
   );
   let aY = 0.25 * (
-    (c[0].a + c[2].a - c[0].a * c[2].a) +
-    (c[1].a + c[3].a - c[1].a * c[3].a) +
-    (c[4].a + c[6].a - c[4].a * c[6].a) +
-    (c[5].a + c[7].a - c[5].a * c[7].a)
+    (a0 + a2 - a0 * a2) +
+    (a1 + a3 - a1 * a3) +
+    (a4 + a6 - a4 * a6) +
+    (a5 + a7 - a5 * a7)
   );
   let aZ = 0.25 * (
-    (c[0].a + c[4].a - c[0].a * c[4].a) +
-    (c[1].a + c[5].a - c[1].a * c[5].a) +
-    (c[2].a + c[6].a - c[2].a * c[6].a) +
-    (c[3].a + c[7].a - c[3].a * c[7].a)
+    (a0 + a4 - a0 * a4) +
+    (a1 + a5 - a1 * a5) +
+    (a2 + a6 - a2 * a6) +
+    (a3 + a7 - a3 * a7)
   );
   let mipA = clamp((aX + aY + aZ) * (1.0 / 3.0), 0.0, 1.0);
   let avgSurfaceL = sumRgb / sumA;
@@ -218,22 +222,12 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
       let baseI = vec2i(floor(prevPos));
       let frac = clamp(prevPos - vec2f(baseI), vec2f(0.0), vec2f(1.0));
 
-      let bW = array<f32, 4>(
-        (1.0 - frac.x) * (1.0 - frac.y),
-        frac.x * (1.0 - frac.y),
-        (1.0 - frac.x) * frac.y,
-        frac.x * frac.y,
-      );
-      let offs = array<vec2i, 4>(
-        vec2i(0, 0), vec2i(1, 0), vec2i(0, 1), vec2i(1, 1),
-      );
-
       var sumGi = vec3f(0.0);
       var sumMom = vec3f(0.0);
       var sumW = 0.0;
 
       for (var i = 0u; i < 4u; i++) {
-        let tc = baseI + offs[i];
+        let tc = baseI + vec2i(i32(i & 1u), i32((i >> 1u) & 1u));
         if (tc.x < 0 || tc.y < 0 || tc.x >= prevSizeI.x || tc.y >= prevSizeI.y) {
           continue;
         }
@@ -255,7 +249,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
         // a wall changes every depth, and is not a disocclusion (#407).
         let relDz = abs(expectedPrevZ - prevZ) / max(expectedPrevZ, 1e-3);
         if (nDot > normalDotThresh && (relDz < depthRelThresh || gap < gapMax)) {
-          let w = bW[i];
+          let w = select(1.0 - frac.x, frac.x, (i & 1u) != 0u) * select(1.0 - frac.y, frac.y, (i & 2u) != 0u);
           sumGi += cleanRgb(textureLoad(histGiIn, tc, 0).rgb) * w;
           sumMom += textureLoad(histMomIn, tc, 0).xyz * w;
           sumW += w;
@@ -354,6 +348,9 @@ fn readTag(coord: vec2i) -> u32 {
 }
 
 fn fastNormalWeight(nDot: f32, normalPow: f32) -> f32 {
+  if (nDot <= 0.0) {
+    return 0.0;
+  }
   if (abs(normalPow - 64.0) < 0.01) {
     let d2 = nDot * nDot;
     let d4 = d2 * d2;
@@ -363,6 +360,11 @@ fn fastNormalWeight(nDot: f32, normalPow: f32) -> f32 {
     return d32 * d32;
   }
   return pow(nDot, normalPow);
+}
+
+// Separable 5x5 B3-spline wavelet weights: [1/16, 1/4, 3/8, 1/4, 1/16].
+fn atrousWeight1d(ad: i32) -> f32 {
+  return select(select(0.0625, 0.25, ad == 1), 0.375, ad == 0);
 }
 
 fn rayOf(px: vec2i) -> vec3f {
@@ -413,19 +415,17 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
   let stepSize = i32(params.filtCfg.x);
   let sigmaL = params.filtCfg.z;
   let normalPow = params.filtCfg.w;
-  let gapMax = PLANE_GAP * zP + 1e-4;
+  let gapMax = max(PLANE_GAP * zP + 1e-4, 1e-4);
   let centerVar = max(varCenter, 0.0);
   let invCenterDenomL = 1.0 / (sigmaL * sqrt(centerVar) + 1e-4);
 
-  // Separable 5x5 B3-spline wavelet weights: [1/16, 1/4, 3/8, 1/4, 1/16].
-  let k1d = array<f32, 3>(0.375, 0.25, 0.0625);
-
-  var sumCol = cP * (k1d[0] * k1d[0]);
-  var sumVar = max(centerData.a, 0.0) * (k1d[0] * k1d[0]) * (k1d[0] * k1d[0]);
-  var sumW = k1d[0] * k1d[0];
+  let k0 = 0.375;
+  var sumCol = cP * (k0 * k0);
+  var sumVar = max(centerData.a, 0.0) * (k0 * k0) * (k0 * k0);
+  var sumW = k0 * k0;
 
   for (var dy = -2; dy <= 2; dy++) {
-    let ky = k1d[abs(dy)];
+    let ky = atrousWeight1d(abs(dy));
     for (var dx = -2; dx <= 2; dx++) {
       if (dx == 0 && dy == 0) { continue; }
       let q = px + vec2i(dx * stepSize, dy * stepSize);
@@ -458,7 +458,7 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
         termL = abs(lP - lQ) / (sigmaL * sqrt(qVar) + 1e-4);
       }
 
-      let w = k1d[abs(dx)] * ky * wN * exp(-(termZ + termL));
+      let w = atrousWeight1d(abs(dx)) * ky * wN * exp(-(termZ + termL));
       sumCol += cQ * w;
       sumVar += qVar * (w * w);
       sumW += w;

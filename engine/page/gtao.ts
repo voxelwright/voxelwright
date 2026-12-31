@@ -447,7 +447,8 @@ fn gtaoMain(@builtin(global_invocation_id) gid: vec3u) {
 
   let centerPx = vec2f(fullPx) + vec2f(0.5);
   let pC = viewPosFast(centerPx, zC, ndcScale, ndcBias);
-  let viewVec = normalize(-pC);
+  let pCLenSq = dot(pC, pC);
+  let viewVec = select(vec3f(0.0, 0.0, 1.0), -pC * inverseSqrt(max(pCLenSq, 1e-12)), pCLenSq > 1e-12);
 
   var viewN: vec3f;
   var riserBias = 0.0;
@@ -580,7 +581,7 @@ ${visInput ? /* wgsl */ `
 
     for (var stepIdx = 0u; stepIdx < stepsPerSide; stepIdx++) {
       let t = (f32(stepIdx) + sliceJitter) * invSteps;
-      let sNorm = t * sqrt(t);
+      let sNorm = t * sqrt(max(t, 0.0));
       let stepPx = max(sNorm * screenRadius, 1.0);
       let mip = clamp(i32(31u - countLeadingZeros(max(u32(stepPx), 1u))) - 1, 0, maxMip);
       let mipShift = u32(mip);
@@ -765,18 +766,11 @@ fn denoiseMain(@builtin(global_invocation_id) gid: vec3u) {
           let prevPos = (prevUV * u.prevAoSize.zw - 0.5) / prevHalfScale;
           let b0 = vec2i(floor(prevPos));
           let frac = clamp(prevPos - vec2f(b0), vec2f(0.0), vec2f(1.0));
-          let wArr = array<f32, 4>(
-            (1.0 - frac.x) * (1.0 - frac.y),
-            frac.x * (1.0 - frac.y),
-            (1.0 - frac.x) * frac.y,
-            frac.x * frac.y,
-          );
-          let oArr = array<vec2i, 4>(vec2i(0, 0), vec2i(1, 0), vec2i(0, 1), vec2i(1, 1));
           var hAoSum = 0.0;
           var hLenSum = 0.0;
           var hWSum = 0.0;
           for (var i = 0u; i < 4u; i++) {
-            let tc = b0 + oArr[i];
+            let tc = b0 + vec2i(i32(i & 1u), i32((i >> 1u) & 1u));
             if (tc.x < 0 || tc.y < 0 || tc.x > prevLimI.x || tc.y > prevLimI.y) { continue; }
             let hTap = textureLoad(inHistAo, tc, 0);
             let hZ = hTap.y;
@@ -787,7 +781,7 @@ fn denoiseMain(@builtin(global_invocation_id) gid: vec3u) {
               let hTag = decodeGtaoTag(hTap.z);
               if (hTag > 0u && hTag != curTag) { continue; }
             }
-            let hw = wArr[i];
+            let hw = select(1.0 - frac.x, frac.x, (i & 1u) != 0u) * select(1.0 - frac.y, frac.y, (i & 2u) != 0u);
             hAoSum += hTap.x * hw;
             hLenSum += hTap.w * hw;
             hWSum += hw;

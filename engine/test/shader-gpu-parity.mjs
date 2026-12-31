@@ -107,11 +107,11 @@ struct BodyCoatIn {
 struct BodyCoatParams {
   tint_color: vec3f,
   tint_weight: f32,
-  ref_luminance: f32,
-  flake_gain: f32,
   flop_color: vec3f,
   flop_power: f32,
   flop_strength: f32,
+  ref_luminance: f32,
+  flake_gain: f32,
 }
 
 struct BodyCoatOut {

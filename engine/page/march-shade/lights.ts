@@ -133,25 +133,26 @@ fn openness(p: vec3f, n: vec3f, hit: Hit, ground: bool) -> f32 {
   var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
   var mid = 0u;
   if (!whole) { rootLo = pool[entry]; rootHi = pool[entry + 1u]; rootChild = pool[entry + 2u]; mid = midOf(entry, rootLo, rootHi, rootChild, front); }
-  var side = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+  var w = 0.0; var e = 0.0; var s = 0.0; var nn = 0.0;
   for (var i = 0; i < 4; i++) {
     let c = front + select(u, v, i >= 2) * select(-1, 1, (i & 1) == 1);
+    var val = 0.0;
     if (all((c >> vec3u(6u)) == (front >> vec3u(6u)))) {
       if (entry != 0u) {
-        if (!whole && all((c >> vec3u(4u)) == (front >> vec3u(4u)))) { side[i] = f32(solidInMid(entry, mid, c)); } else { side[i] = f32(solidIn(entry, rootLo, rootHi, rootChild, c)); }
+        if (!whole && all((c >> vec3u(4u)) == (front >> vec3u(4u)))) { val = f32(solidInMid(entry, mid, c)); } else { val = f32(solidIn(entry, rootLo, rootHi, rootChild, c)); }
       }
-      if (ground && side[i] > 0.5) {
+      if (ground && val > 0.5) {
         let over = kindAt(c + vec3i(0, 1, 0), hit.level);
-        if (over == 0u || (over & 79u) == 71u) { side[i] = 0.0; }
+        if (over == 0u || (over & 79u) == 71u) { val = 0.0; }
       }
     } else {
       let other = sectorOf(c, hit.level);
       if (other != 0u) {
-        if ((other & UNIFORM) != 0u) { side[i] = f32((other & 0xffffu) != 0u); } else { side[i] = f32(solidIn(other, pool[other], pool[other + 1u], pool[other + 2u], c)); }
+        if ((other & UNIFORM) != 0u) { val = f32((other & 0xffffu) != 0u); } else { val = f32(solidIn(other, pool[other], pool[other + 1u], pool[other + 2u], c)); }
       }
     }
+    if (i == 0) { w = val; } else if (i == 1) { e = val; } else if (i == 2) { s = val; } else { nn = val; }
   }
-  let w = side[0]; let e = side[1]; let s = side[2]; let nn = side[3];
   let c00 = 3.0 - (w + s + w * s);
   let c10 = 3.0 - (e + s + e * s);
   let c01 = 3.0 - (w + nn + w * nn);

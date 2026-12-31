@@ -13,11 +13,11 @@ shader body_coat {
   param {
     tint_color: color = color(0.82, 0.14, 0.09)
     tint_weight: unit = 1.0
-    ref_luminance: float in 0.0..1.0 = 0.35
-    flake_gain: unit = 0.75
     flop_color: color = color(0.52, 0.54, 0.62)
     flop_power: float in 0.25..4.0 = 1.65
     flop_strength: unit = 0.65
+    ref_luminance: float in 0.0..1.0 = 0.35
+    flake_gain: unit = 0.75
   }
 
   output {
