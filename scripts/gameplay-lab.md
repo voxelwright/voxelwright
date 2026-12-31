@@ -1,54 +1,40 @@
-# Gameplay Lab (Offline CLI)
+# Gameplay Lab
 
-Offline inspection and comparison CLI for recorded Reporting v3 session traces (`SessionTrace` / `FeedbackPayload` from `engine/page/recorder.ts`), built for the first offline slice of `#2961`.
+Find the first difference between two saved attempts without starting a browser or loading the city. Use the checked-in anonymized fixtures or local test captures. Keep paths, identifiers and output local. Route raw private reports through `engine/replay.ts` only.
 
-It reads saved local JSON traces directly without booting a browser or the city, uses recorded `t` timestamps in milliseconds (`engine/replay.ts` clamps playback delays to `40..350 ms`), deduplicates `edits[]` against mirrored `edit:*` events by 1-to-1 identity while retaining both source indices, and never infers exact contact time from sparse 5 Hz keyframes.
+## Check the timing control
 
-## Usage
-
-Run commands from the repository root:
+Run from the repository root. Omit `--text` for JSON with source indices, build information, missing observations, and the rerun command.
 
 ```sh
-# Inspect a single recorded trace around its last deduplicated strike (JSON output)
-node scripts/gameplay-lab.ts engine/test/fixtures/sessions/sf-blasts-foot.json
-
-# Concise plain-text summary
 node scripts/gameplay-lab.ts engine/test/fixtures/sessions/sf-blasts-foot.json --text
-
-# Inspect a specific 0-based strike or explicit recorded timestamp with custom window bounds
-node scripts/gameplay-lab.ts engine/test/fixtures/sessions/sf-blasts-foot.json --strike 14 --before-ms 1000 --after-ms 1000
-node scripts/gameplay-lab.ts engine/test/fixtures/sessions/sf-blasts-foot.json --t-ms 40801 --max-events 32
-
-# Compare two recorded traces (baseline then candidate)
-node scripts/gameplay-lab.ts <baseline.json> <candidate.json>
-
-# Flag mismatched clock sources explicitly (refuses fake alignment)
-node scripts/gameplay-lab.ts <baseline.json> <candidate.json> --baseline-clock recorder_t_ms --candidate-clock replay_wall_ms
+node scripts/gameplay-lab.ts engine/test/fixtures/sessions/sf-blasts-foot.json --strike 14 --before-ms 500 --after-ms 500
 ```
 
-## Options
+The 15th strike at 40,801 ms has two sources, edit 14 and event 75. Their timestamps can differ by up to 5 ms. The lab pairs equal geometry one to one, reserving exact matches first. The two neighbouring samples at 40,726 and 40,993 ms show a stationary player. Those 267 ms are unobserved. A frame stamped at the same millisecond as a recorded strike stays in the window because its order relative to the strike is unknown.
 
-- `--strike <n|last>`: 0-based deduplicated strike index or `last` (default: `last`).
-- `--t-ms <ms>`: anchor the bounded window at an explicit recorded timestamp in ms instead of a strike.
-- `--before-ms <ms>`: bounded evidence window before the anchor in recorded ms (default: `1500`).
-- `--after-ms <ms>`: bounded evidence window after the anchor in recorded ms (default: `1500`).
-- `--max-events <n>`: maximum non-edit events included in the bounded window (default: `64`).
-- `--clock <source>`: declared clock source label for single-trace inspection (default: `recorder_t_ms`).
-- `--baseline-clock <source>`: declared clock source label for the baseline trace in compare mode.
-- `--candidate-clock <source>`: declared clock source label for the candidate trace in compare mode.
-- `--text`: print a concise plain-text summary instead of JSON.
-- `--help`: print usage text.
+## Compare a moving approach
 
-## Guarantees & Limits (First Offline Slice)
-
-- **Recorded-only provenance**: sets `observationMode: "recorded_only"` and lists missing fields (`seed`, `meta.release`, `meta.coreBuild`, `per_tick_inputs`, `contact_events`, truncation gaps) explicitly.
-- **Identity deduplication**: pairs each `edits[]` record 1-to-1 with its mirrored `events[]` `edit:<op>` entry by `(op, at, radius)`, preserving simultaneous strikes as distinct entries, handling small clock-tick mirror offsets (`<= 5 ms`) with `sourceOffsetMs`, and retaining both `editIndex` and `eventIndex`.
-- **No hidden offsets or fake clock alignment**: reports exact `anchorOffsetMs`, per-strike `offsetMs`, and `timeOffsetMs` at the first changed input; refuses alignment when clock sources or timestamp domains disagree (`verdict: "incompatible_clocks"`).
-- **No inferred contact times**: `contactTimeMs` is always `null` for sparse keyframe traces. For `engine/test/fixtures/sessions/sf-blasts-foot.json`, the adjacent keyframes (`[137]` at `40,726 ms` and `[138]` at `40,993 ms`) leave `267 ms` unobserved and report a stationary player (`caseRole: "timing_control_stationary"`).
-- **Sanitized output**: omits raw feedback text, URLs/query strings, environment bags, screenshots, anomaly message text, and arbitrary event strings, and POSIX-quotes `rerun.command` safely.
-
-## Tests
+With the traversal course and a built core, capture a repeat and a changed shot. Write to a private temporary directory. For a comparison across builds, repeat the same capture command on each revision with its corresponding core. Check the build, dirty flag, core hash, seed, rate and wall material in the JSON before judging the result.
 
 ```sh
-node scripts/gameplay-lab.test.ts
+runs=$(mktemp -d)
+node kits/test/motion/breach.ts glass 60 > "$runs/a.json"
+node kits/test/motion/breach.ts glass 60 > "$runs/b.json"
+node kits/test/motion/breach.ts offset 60 > "$runs/offset.json"
+node scripts/gameplay-lab.ts "$runs/a.json" "$runs/b.json" --text
+node scripts/gameplay-lab.ts "$runs/a.json" "$runs/offset.json" --text
+node scripts/gameplay-lab.ts "$runs/a.json" --t-ms 2033 --before-ms 50 --after-ms 50
 ```
+
+The course applies a direct voxel blast after the controller sample at 1,000 ms. At 60 Hz the next sample is at 1,017 ms. The runner moves toward decreasing Z. The lab reports the first sampled foot position beyond the far plane and the final speed in metres per second. The runner can still be partly inside the opening. `contactTimeMs` stays null. This course cannot tell us when the wall first became passable, whether a live rocket would hit it, or how the action looked.
+
+## Read a comparison
+
+- Read `verdict` first. `incompatible_clocks` rules out alignment. The lab keeps recorded elapsed milliseconds separate from simulation time and the bounded sleep delays in replay. `incomplete_data` flags missing evidence such as a truncated bracket. Check `missingFields` on both sides.
+- For `diverged`, inspect `firstDivergence` and then `inputComparison` and `strikeComparison`. A different starting surface or seed is a different experiment. A changed input or strike can precede a changed pose. Identical controls alone cannot explain the result.
+- `identical` means the compared observations agree. The lab checks the full ordered streams of sampled controls, poses, timestamps and strike geometry. It does not resimulate a recording or certify identical world state. Capture matching starts and sampling rates. No time shift or interpolation is applied.
+- Use `evidenceLinks` to find the original frame, event and edit indices. Inspect one file around the mismatch with `--t-ms` or a zero-based `--strike` (default last). The evidence window defaults to 1,500 ms each way and 64 non-edit events. Adjust it with `--before-ms`, `--after-ms` and `--max-events`. Window size only changes the evidence shown.
+- Use `--baseline-clock` and `--candidate-clock` to declare the expected sources, or `--clock` for both. A conflicting declaration rejects the comparison.
+
+Run `node --test scripts/gameplay-lab.test.ts` for the offline cases. They also run under the root fast checks.

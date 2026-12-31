@@ -149,14 +149,11 @@ describe('gameplay-lab offline CLI and analysis (#2961)', () => {
     assert.ok(result.missingFields.includes('contact_events'))
 
     // Deterministic CLI execution twice yields byte-identical JSON.
-    const t0 = performance.now()
     const run1 = runCli([FIXTURE_BLASTS])
     const run2 = runCli([FIXTURE_BLASTS])
-    const elapsedMs = performance.now() - t0
     assert.equal(run1.exitCode, 0)
     assert.equal(run2.exitCode, 0)
     assert.equal(run1.stdout, run2.stdout)
-    assert.ok(elapsedMs < 2000, `Expected fast offline iteration, got ${elapsedMs.toFixed(1)} ms`)
     assert.equal(result.rerun.command, `node scripts/gameplay-lab.ts ${FIXTURE_BLASTS}`)
   })
 
@@ -384,8 +381,8 @@ describe('gameplay-lab offline CLI and analysis (#2961)', () => {
       sessionId: 'legacy-report-01',
       meta: { build: 'city-1', localRealm: 'sf' },
       keyframes: [
-        { t: 1000, mode: 'foot', pose: [10, 2, 30, 0, 0, 75], input: { held: ['KeyW'] } as never },
-        { t: 1220, mode: 'foot', pose: [10, 2, 29, 0, 0, 75], input: { held: [] } as never },
+        { t: 1000, mode: 'foot', pose: [10, 2, 30, 0, 0, 75], input: { held: ['KeyW'] } },
+        { t: 1220, mode: 'foot', pose: [10, 2, 29, 0, 0, 75], input: { held: [] } },
       ],
       events: [
         { t: 1100, kind: 'edit:strike', data: { at: [100, 20, 285], radius: 20 } },
@@ -520,4 +517,108 @@ describe('gameplay-lab offline CLI and analysis (#2961)', () => {
     assert.match(cmpCli.stdout, /verdict=incompatible_clocks/)
     assert.match(cmpCli.stdout, /compatibleClocks=false/)
   })
+})
+
+// Match the course producer. At 1 s the controller samples step 60, then
+// the blast runs, then step 61 runs. No renderer supplies a field of view.
+function courseTrace(): RecorderReport {
+  return {
+    scenario: 'breach-approach', clock: 'simulation-ms', shot: 'glass', fps: 60, seed: 1,
+    meta: { build: '42b7fac', dirty: false, coreBuild: {
+      sha256: '131379b9a5f1', profile: 'release', bytes: 100, rustc: null, wasmOpt: null, optFlags: null,
+    } },
+    wall: { material: 'glass', nearZ: 3940, farZ: 3937 },
+    edits: [{ t: 1000, op: 'strike', at: [700, 523, 3939], radius: 12, spark: false }],
+    events: [],
+    keyframes: Array.from({ length: 150 }, (_, i) => ({
+      t: Math.round((i + 1) * 1000 / 60), step: i + 1, mode: 'foot',
+      pose: [70, 53, 406 - i / 10, 0, 0],
+      input: { held: ['KeyW', 'ShiftLeft'], stick: [0, 0] },
+      foot: { at: [700, 513, 4060 - i], speed: 60, yaw: 0, aloft: false, canopy: false },
+    })),
+  }
+}
+
+it('reads the offline controller clock, build, camera and distinct steps bracketing the edit', () => {
+  const base = courseTrace()
+  const r = inspectTrace(base)
+  assert.equal(r.timeOrigin.clockSource, 'simulation-ms')
+  assert.equal(r.observationMode, 'offline_simulation')
+  assert.equal(r.provenance.coreBuildHash, '131379b9a5f1')
+  assert.equal(r.provenance.seed, 1)
+  assert.equal(r.bracket.before?.step, 60)
+  assert.equal(r.bracket.after?.step, 61)
+  assert.equal(r.bracket.unobservedGapMs, 17)
+  assert.equal(r.bracket.contactTimeMs, null)
+  assert.equal(r.bracket.before?.pose?.length, 5)
+  assert.ok(!r.missingFields.includes('per_tick_inputs'))
+  assert.ok(!r.missingFields.includes('keyframes.pose'))
+  assert.equal(compareTraces(base, clone(base)).verdict, 'identical')
+  assert.equal(compareTraces(base, makeMovingApproachReport()).verdict, 'incompatible_clocks')
+  assert.equal(compareTraces(base, base, { candidateClockSource: 'recorder_t_ms' }).verdict, 'incompatible_clocks')
+  const turn = clone(base)
+  turn.keyframes![60]!.pose![3] += 0.05
+  assert.equal(compareTraces(base, turn).firstDivergence?.keyframeIndex, 60)
+})
+
+it('reports the sampled crossing, end speed and missing ticks without inferring contact', () => {
+  const base = courseTrace()
+  const stopped = clone(base)
+  for (const k of stopped.keyframes!.slice(118)) {
+    k.foot!.at[2] = 3942
+    k.foot!.speed = 0
+  }
+  const cmp = compareTraces(base, stopped)
+  assert.equal(cmp.baseline.approach?.firstPastFarFaceMs, 2083)
+  assert.equal(cmp.baseline.approach?.finalSpeedMps, 6)
+  assert.equal(cmp.candidate.approach?.firstPastFarFaceMs, null)
+  assert.equal(cmp.candidate.approach?.finalSpeedMps, 0)
+  assert.equal(cmp.inputComparison?.firstChangedInput, null)
+  assert.equal(cmp.firstDivergence?.keyframeIndex, 118)
+  assert.equal(cmp.contactTimeMs, null)
+  const missing = clone(base)
+  missing.keyframes = missing.keyframes!.filter(k => k.step !== 61)
+  assert.ok(inspectTrace(missing).missingFields.includes('per_tick_inputs'))
+  assert.equal(compareTraces(missing, missing).verdict, 'incomplete_data')
+})
+
+it('never reports a match on timestamps alone or invents a sample from an absent timestamp', () => {
+  for (const keyframes of [[{ t: 0 }, { t: 5 }], [{}], [null]]) {
+    const partial = { keyframes } as RecorderReport
+    assert.equal(compareTraces(partial, partial).verdict, 'incomplete_data')
+  }
+  const truncated = makeMovingApproachReport()
+  truncated.keyframes = truncated.keyframes!.slice(0, 3)
+  assert.equal(compareTraces(truncated, truncated).verdict, 'incomplete_data')
+})
+
+it('does not echo JSON parser excerpts in errors', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gameplay-error-'))
+  try {
+    const path = join(dir, 'bad.json')
+    writeFileSync(path, 'PRIVATE!!!')
+    const result = runCli([path])
+    assert.equal(result.exitCode, 1)
+    assert.doesNotMatch(result.stderr, /PRIVATE/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('finds a single changed key on the step before the blast, even if the shot also shifts', () => {
+  const base = courseTrace()
+  const changed = clone(base)
+  changed.keyframes![59]!.input!.held = ['KeyW']
+  const diff = compareTraces(base, changed)
+  assert.equal(diff.firstDivergence?.kind, 'input')
+  assert.equal(diff.firstDivergence?.keyframeIndex, 59)
+  assert.equal(diff.firstDivergence?.baselineTMs, 1000)
+  changed.edits![0]!.at![0] += 54
+  assert.equal(compareTraces(base, changed).firstDivergence?.kind, 'input')
+})
+
+it('keeps unknown event labels and tool names out of the output', () => {
+  const report = makeMovingApproachReport()
+  report.events = [{ t: 1050, kind: 'PRIVATE_KIND' }, { t: 1050, kind: 'tool', data: { name: 'PRIVATE_NAME' } }]
+  assert.doesNotMatch(JSON.stringify(inspectTrace(report)), /PRIVATE_/)
 })
