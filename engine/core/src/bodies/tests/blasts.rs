@@ -1,5 +1,32 @@
 use super::*;
 
+/// A brick can be thrown or already lying in the opening, never both (#2965).
+#[test]
+fn a_blast_cannot_heap_the_bricks_it_also_throws() {
+    use crate::kinds::{ROCK, rubble};
+    let y = 513;
+    for overlap in [false, true] {
+        let mut b = Bodies::new();
+        b.ground.push(Edit::Boxes(vec![
+            BoxRun { x0: X - 64, x1: X + 64, y0: y - 60, y1: y, z0: Z - 64, z1: Z + 64, kind: kind(ROCK, OWN) },
+            BoxRun { x0: X - 32, x1: X + 32, y0: y, y1: y + 35, z0: Z - 3, z1: Z, kind: kind(BRICK, OWN) },
+        ]), false, None);
+        // A later solver edit in the blast box but outside the wall takes the overlap path.
+        if overlap {
+            b.ground.push(Edit::Runs(vec![Run { x0: X, x1: X + 1, y: y + 10, z: Z + 4, kind: 0 }]), true, None);
+        }
+        let at = [X, y + 10, Z - 1];
+        b.blast(at, 12, overlap.then_some(0), false);
+        let area = b.ground.region([X - 32, y, Z - 24], [64, 35, 48]);
+        let standing = area.cells.iter().filter(|&&k| material(k) == BRICK && !rubble(k)).count();
+        let heaped = area.cells.iter().filter(|&&k| material(k) == BRICK && rubble(k)).count();
+        let thrown: usize = b.list.iter().filter(|body| body.lump).map(|body| body.count).sum();
+        let removed = 64 * 35 * 3 - standing;
+        assert!(thrown > removed / 2 && heaped > 0, "most of the thin wall should fly out in chunks, with a smaller rubble pile");
+        assert!(thrown + heaped <= removed, "overlap={overlap}: {removed} bricks removed, {thrown} thrown and {heaped} heaped");
+    }
+}
+
 #[test]
 fn what_goes_up_when_hit_sets_off_the_next() {
     // Three drums of the kind that goes up, put on the street by an edit, 2.5 m apart along a house front. A

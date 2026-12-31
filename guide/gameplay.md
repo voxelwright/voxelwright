@@ -410,7 +410,7 @@ done
 node scripts/gameplay-lab.ts "$runs/glass.json" "$runs/offset.json" --text
 ```
 
-The runner sprints toward decreasing Z. Just after the 1,000 ms sample, a blast clears the target cell. A direct hit on glass should let the runner through. Moving the strike 5.4 m sideways leaves glass in the way. In the brick runs, a loose brick body slowed the runner before they reached the wall. Later contacts can also contribute to a stop.
+The runner sprints toward decreasing Z. Just after the 1,000 ms sample, a blast clears the target cell. A direct hit on glass should let the runner through. Moving the strike 5.4 m sideways leaves glass in the way. The brick run follows the runner for four seconds. Loose bricks can slow them down, but they should reach two metres past the wall on the same line without jumping. This control places the blast one cell into the wall. A rocket hitting the outside face can leave a different opening and needs a separate run in the game.
 
 In each capture, `firstImpact` marks the first controller step after the blast with a reported push against the sprint. The solver skips standing-world contacts with closing speed below 0.8 m/s (`STRUCK_FROM`) and retains at most eight hits per answer. An earlier soft touch can go unreported. The capture shows the strongest reported opposing hit in that step, or `null` if none was reported during the run. Use `step` and `t` (elapsed ms at step end) to find the matching keyframe. The exact substep is unknown.
 

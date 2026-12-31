@@ -76,7 +76,10 @@ export function breachApproach(shot: Shot, fps: 30 | 60 | 120) {
   const keyframes: Sample[] = []
   const probe = impactProbe(scene.core)
   let firstImpact: ReturnType<typeof probe> = null
-  for (let step = 1; step <= fps * 2.5; step++) {
+  // Follow the runner past the debris too. At 2.5 s they can still be
+  // moving through the bricks, even when the opening is passable.
+  const seconds = shot === 'brick' ? 4 : 2.5
+  for (let step = 1; step <= fps * seconds; step++) {
     scene.step(held)
     const feet = scene.me.feet
     assert.ok(feet)
