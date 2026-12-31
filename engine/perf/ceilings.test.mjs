@@ -21,7 +21,7 @@ import {
 } from './ceilings-lib.mjs'
 import { buildFrameLabAblateArgs, fuseFiles, parseCliArgs, scanCeilings, validateOutDir } from './ceilings.mjs'
 import { formatHelp, resolveChildCwd, runCli, SUBCOMMANDS } from './cli.mjs'
-import { ENGINE_PASSES, inspectFromFrame } from './shader-isa.mjs'
+import { ENGINE_PASSES, extractEnginePassShaders, inspectFromFrame } from './shader-isa.mjs'
 import { SYMBOLS_FORMAT, SYMBOLS_VERSION } from './wasm-symbols.mjs'
 import { MARK_NAME } from '../test/play-trace.mjs'
 
@@ -298,6 +298,41 @@ function makeTapeFixture() {
       },
     },
   }
+}
+
+/** Writes a trace `runAutopsy` can read: every frame calls `callFrame` for 4 ms, or for 30 ms (and one refresh late) on `slow` frames. */
+function writeTraceFixture(traceDir, callFrame, { frames = 10, slow = [] } = {}) {
+  const nodes = [
+    { id: 1, callFrame: { functionName: '(root)', url: '', lineNumber: -1, columnNumber: -1 }, children: [2, 3, 4] },
+    { id: 2, callFrame: { functionName: '(idle)', url: '', lineNumber: -1, columnNumber: -1 }, children: [] },
+    { id: 3, callFrame: { functionName: MARK_NAME, url: '', lineNumber: 0, columnNumber: 0 }, children: [] },
+    { id: 4, callFrame: { functionName: 'frame', url: 'http://127.0.0.1/engine/page/loop.ts', lineNumber: 9, columnNumber: 0 }, children: [5] },
+    { id: 5, callFrame, children: [] },
+  ]
+  const STEP = 0.5
+  const REFRESH = 1000 / 60
+  const ticks = []
+  const work = [[3, 20, 44]]
+  let t = 100
+  for (let i = 0; i < frames; i++) {
+    const isSlow = slow.includes(i)
+    ticks.push(t)
+    work.push([5, t, t + (isSlow ? 30 : 4)])
+    t += isSlow ? 2 * REFRESH : REFRESH
+  }
+  const last = t + 40
+  work.push([3, last, last + 24])
+  const samples = []
+  const timeDeltas = []
+  for (let now = 0, w = 0; now < last + 30; now += STEP) {
+    while (w < work.length && work[w][2] <= now) w++
+    const id = w < work.length && now >= work[w][1] ? work[w][0] : 2
+    samples.push(id)
+    timeDeltas.push(STEP * 1000)
+  }
+  mkdirSync(traceDir, { recursive: true })
+  writeFileSync(join(traceDir, 'play.cpuprofile'), JSON.stringify({ nodes, samples, timeDeltas, startTime: (5000 - STEP) * 1000, endTime: 0 }))
+  writeFileSync(join(traceDir, 'frames.json'), JSON.stringify({ ticks, marks: [[20, 44], [last, last + 24]] }))
 }
 
 console.log('=== Unit Tests: ceilings-lib.mjs ===')
@@ -794,39 +829,10 @@ await test('[Blocker #6 & #2883] cli.mjs gates INIT_CWD on npm perf + absolute e
     // run from `dir`, proving repo-root-relative paths resolve cleanly without needing $PWD/.
     const traceDir = join(dir, 'traces', 'run.trace')
     const symDir = join(dir, 'engine', 'page')
-    mkdirSync(traceDir, { recursive: true })
     mkdirSync(symDir, { recursive: true })
 
-    // Build a minimal 10-frame trace with clock marks and one wasm-function[2] frame.
-    const nodes = [
-      { id: 1, callFrame: { functionName: '(root)', url: '', lineNumber: -1, columnNumber: -1 }, children: [2, 3, 4] },
-      { id: 2, callFrame: { functionName: '(idle)', url: '', lineNumber: -1, columnNumber: -1 }, children: [] },
-      { id: 3, callFrame: { functionName: MARK_NAME, url: '', lineNumber: 0, columnNumber: 0 }, children: [] },
-      { id: 4, callFrame: { functionName: 'frame', url: 'http://127.0.0.1/engine/page/loop.ts', lineNumber: 9, columnNumber: 0 }, children: [5] },
-      { id: 5, callFrame: { functionName: 'wasm-function[2]', url: 'http://127.0.0.1/core.wasm', lineNumber: 0, columnNumber: 64 }, children: [] },
-    ]
-    const STEP = 0.5
-    const REFRESH = 1000 / 60
-    const ticks = []
-    const work = [[3, 20, 44]]
-    let t = 100
-    for (let i = 0; i < 10; i++) {
-      ticks.push(t)
-      work.push([5, t, t + 4])
-      t += REFRESH
-    }
-    const last = t + 40
-    work.push([3, last, last + 24])
-    const samples = []
-    const timeDeltas = []
-    for (let now = 0, w = 0; now < last + 30; now += STEP) {
-      while (w < work.length && work[w][2] <= now) w++
-      const id = w < work.length && now >= work[w][1] ? work[w][0] : 2
-      samples.push(id)
-      timeDeltas.push(STEP * 1000)
-    }
-    writeFileSync(join(traceDir, 'play.cpuprofile'), JSON.stringify({ nodes, samples, timeDeltas, startTime: (5000 - STEP) * 1000, endTime: 0 }))
-    writeFileSync(join(traceDir, 'frames.json'), JSON.stringify({ ticks, marks: [[20, 44], [last, last + 24]] }))
+    // A minimal 10-frame trace with clock marks and one wasm-function[2] frame.
+    writeTraceFixture(traceDir, { functionName: 'wasm-function[2]', url: 'http://127.0.0.1/core.wasm', lineNumber: 0, columnNumber: 64 })
     writeFileSync(
       join(symDir, 'core.symbols.json'),
       JSON.stringify({
@@ -1128,6 +1134,38 @@ await test('ceilings.mjs scan parses and forwards --size and --dist to frame-lab
   }
 })
 
+await test('scanCeilings forwards --dist to the autopsy, so minified bundle culprits get snippets and no "pass --dist" warning (#3004)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-ceilings-autopsy-dist-'))
+  try {
+    const dist = join(dir, 'dist-sf'), trace = join(dir, 'run.trace'), out = join(dir, 'out')
+    const script = 'assets/c-chunk-869f9fc7.js', code = 'const a=1;function Ve(){for(let i=0;i<9;i++);return a}'
+    mkdirSync(join(dist, 'assets'), { recursive: true })
+    writeFileSync(join(dist, script), code)
+    const callFrame = { functionName: 'Ve', url: `http://127.0.0.1:4173/${script}`, lineNumber: 0, columnNumber: code.indexOf('Ve(){') }
+    writeTraceFixture(trace, callFrame, { frames: 40, slow: [14, 28] })
+    const scan = async (options) => {
+      await scanCeilings({ autopsy: trace, out, ...options })
+      const raw = JSON.parse(readFileSync(join(out, 'raw-autopsy.json'), 'utf8'))
+      const { culprits } = raw.diagnosis
+      return { raw, hints: raw.warnings.filter((w) => w.includes('--dist')), snippets: culprits.flatMap((c) => [c.snippet, c.hotspot?.snippet]).filter(Boolean) }
+    }
+
+    // The same trace without --dist does hint: the silence below comes from the forwarded folder.
+    const without = await scan({})
+    assert.equal('dist' in without.raw.files, false)
+    assert.deepEqual(without.snippets, [])
+    assert.equal(without.hints.length, 1)
+    assert.match(without.hints[0], /pass --dist/)
+
+    const given = await scan({ dist })
+    assert.equal(given.raw.files.dist, dist)
+    assert.deepEqual(given.hints, [])
+    assert.ok(given.snippets.some((s) => s.includes('▸Ve(){for(let i=0')), `expected a snippet of the bundle, got ${JSON.stringify(given.snippets)}`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 await test('a heavy shader of any engine pass points back at that pass and pipeline, and --isa-pass takes them all (#2883)', async () => {
   const heavy = (pass, label, source = `${pass}/${label}`) => ({ pass, label, source, stage: 'compute', entryPoint: 'main',
     primary: { registers: 200, localMemoryBytes: 64, estimatedOccupancyPct: 12.5 } })
@@ -1211,6 +1249,7 @@ await test('extractIsa ranks all live marchVis entries with per-entry nextComman
       mkPipe('cs_vis_edges', 'live', 168, 25),
       mkPipe('cs_vis_edges', 'live', 128, 33.3, 'marchVis:cs_vis_edges:panes'),
       mkPipe('cs_vis_flat', 'live', 128, 33.3),
+      mkPipe('cs_vis_near', 'live', 128, 33.3),
       mkPipe('cs_vis_walls', 'live', 128, 33.3),
       mkPipe('cs_vis', 'fallback', 168, 25),
     ],
@@ -1221,13 +1260,14 @@ await test('extractIsa ranks all live marchVis entries with per-entry nextComman
   assert.ok(byTarget['marchVis:cs_vis_edges'])
   assert.ok(byTarget['marchVis:cs_vis_edges:panes'])
   assert.ok(byTarget['marchVis:cs_vis_flat'])
+  assert.ok(byTarget['marchVis:cs_vis_near'])
   assert.ok(byTarget['marchVis:cs_vis_walls'])
   assert.equal(Boolean(byTarget['marchVis:cs_vis']), false, 'fallback cs_vis should not clutter Pareto rows when live entries are present')
   for (const o of rep.leaderboards.gpuIsa) {
     assert.equal(o.details.role, 'live')
     assertValidNextCommand(o.nextCommand)
   }
-  // Each live marchVis entry maps to its own specific pass label instead of collapsing to march-vis.
+  // These live marchVis entries map to their own specific pass labels instead of collapsing to march-vis.
   assert.match(byTarget['marchVis:cs_vis_coarse'].nextCommand, /--pass march-vis-coarse --preset vis-lobes/)
   assert.match(byTarget['marchVis:cs_vis_edges'].nextCommand, /--pass march-vis-edges --preset vis-lobes/)
   assert.match(byTarget['marchVis:cs_vis_edges:panes'].nextCommand, /--pass march-vis-panes --preset vis-lobes/)
@@ -1273,9 +1313,11 @@ await test('scanCeilings({ isa: true, out }) surfaces marchVis/marchShade ceilin
     assert.ok(existsSync(join(dir, 'ceilings.json')))
     assert.ok(existsSync(join(dir, 'ceilings.md')))
 
-    // raw-isa.json covers all 6 marchVis specs (5 live incl. panes + fallback) and all 3 marchShade variants.
+    // raw-isa.json covers every marchVis pipeline the engine has (live incl. panes + fallback) and all 3 marchShade variants.
     const rawIsa = JSON.parse(readFileSync(join(dir, 'raw-isa.json'), 'utf8'))
-    assert.equal(rawIsa.passes.marchVis.pipelines.length, 6)
+    const expectedVis = (await extractEnginePassShaders('marchVis')).length
+    assert.ok(expectedVis >= 6, `expected at least 6 marchVis pipelines, got ${expectedVis}`)
+    assert.equal(rawIsa.passes.marchVis.pipelines.length, expectedVis)
     assert.equal(rawIsa.passes.marchShade.pipelines.length, 3)
 
     // NVIDIA localMemoryBytes should be labeled uses-local-memory, not spilling (#10)
