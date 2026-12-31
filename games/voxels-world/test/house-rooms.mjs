@@ -8,12 +8,15 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fallenFittings } from '../../../engine/page/fitting-wire.ts'
+import { MAT, materialOfKind } from '../../../engine/page/ray-hit.ts'
 import { read } from '../../../engine/page/told.ts'
+import { HANGS } from '../../../engine/page/traverse.ts'
 import { buildWalkInShellEdit, fitWalkInFootprint, walkInLocalToWorld } from '../../../engine/page/walkin-interiors.ts'
 import { houseLotsNear } from '../../../engine/page/whole-houses.ts'
 import { writeWorldEdit } from '../../../engine/page/wasm.ts'
 import { encodeHouses, give } from '../../../engine/sf/houses.ts'
 import { placeRulesBin } from '../../../engine/sf/place-rules.ts'
+import { windowEntry } from '../../../kits/characters/window-entry.ts'
 import { bayEdit, fitBay } from '../places/sf/garages.ts'
 import { createCoreHandle } from '../places/sf/main/boot.ts'
 import { walkInLand } from '../places/sf/main/play-features.ts'
@@ -109,6 +112,32 @@ const block = (c, x0, x1, z0, z1, y0 = GROUND + 1, y1 = GROUND + 60) => {
 
 /** That these cells are as they were. (Counted: the difference of two such lists, written out, takes all the memory there is.) */
 const same = (now, was, what = 'cells changed') => assert.equal(now.reduce((n, k, i) => n + (k !== was[i]), 0) + Math.abs(now.length - was.length), 0, what)
+
+test('the wooden sash still blocks entry after the upper café window breaks', () => {
+  const c = city()
+  // Hang from the projecting stone sill on the third storey of the west building, facing +Z.
+  const entry = (x) => windowEntry(c, [x, 181 - HANGS.under, 199 - HANGS.out], [0, 1])
+  const pane = () => block(c, 144, 149, 201, 202, 182, 190)
+  assert.equal(materialOfKind(c.world_kind(147, 180, 199)), MAT.CONCRETE)
+  assert.ok(pane().every(k => materialOfKind(k) === MAT.GLASS))
+  assert.equal(c.world_stops(146, 186, 201), 1)
+  assert.equal(entry(147).state, 'low')
+
+  c.bodies_blast(146, 186, 201, 2, -1, 0)
+  assert.ok(pane().every(k => k === 0))
+  // The floor six cells below the sill has room for the whole descent.
+  for (let x = 145; x < 149; x++) for (let z = 202; z < 206; z++) {
+    assert.equal(materialOfKind(c.world_kind(x, 174, z)), MAT.WOOD)
+    assert.equal(c.world_stops(x, 174, z), 1)
+    for (let y = 175; y < 195; y++) assert.equal(c.world_stops(x, y, z), 0)
+  }
+  for (const y of [181, 190]) {
+    assert.ok(block(c, 145, 149, 201, 202, y, y + 1).every(k => materialOfKind(k) === MAT.WOOD))
+  }
+  assert.equal(entry(147).state, 'low', 'the bottom rail spans the first row above the sill')
+  assert.equal(materialOfKind(c.world_kind(150, 181, 200)), MAT.CONCRETE)
+  assert.equal(entry(149).state, 'narrow', 'one shoulder meets the stone divider')
+})
 
 test('a shop under a low ceiling is as low, though part of its floor is open further up, and the storey over it stays', () => {
   const c = city(), land = landOf(c), y = GROUND + 31
