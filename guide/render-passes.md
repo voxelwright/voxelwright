@@ -46,6 +46,12 @@ Before plugin draws and TSR/TAA resolve, the engine schedules translucent scene 
 
 Adjacent passes sharing `(scene-color, taa-reactive)` attachments auto-merge into a single TBDR render pass with zero extra attachment load/store. Each pass samples unified reversed-Z `to.depth` (`NEAR / d`) for soft depth occlusion without binding a depth-stencil attachment, blends in linear HDR premultiplied alpha, and max-blends continuous reactive weights into `taa-reactive` (`r8unorm`) so fast-moving particles, tracers, plumes, and wisps remain ghost-free under TSR/TAA.
 
+### Overhead wires in fog
+
+With volumetric fog active, SF draws the prepared wire ribbons once in `post-froxel-wires`, after the background fog and before plugins and temporal resolve. This also applies on frames that reuse the previous volume. Each fragment samples the integrated volume at its own forward distance (`NEAR / position.z`). Its coverage weights both the transmitted material colour and the scattered light. The uncovered part keeps the fogged background, even where a cable crosses from a wall into the sky.
+
+Wires depth-test without writing depth and supply motion vectors when temporal resolve is active. From the seat, the refraction snapshot and vehicle panes follow the wires so the windshield can show them. Other depthless effects such as smoke and passive characters still draw earlier and can appear behind a wire. With volumetric fog disabled, wires remain in the shared overlay pass.
+
 ## Pre-bloom driving, combat & atmosphere optics Render Graphs (`#1566`, `#1567`, `#1568`)
 
 Before HDR auto-exposure and SPD bloom inside `engine/page/glow.ts`, three lazy-initialized `RenderGraph` stages compile their compute pipelines asynchronously (`createComputePipelineAsync`, cleanly passing the source through while pending so activation never stalls WebKit, `#1594`) and run only when their respective features are active (`0` passes / `0` transients / `0 ms` overhead when idle, releasing lazily allocated GPU targets after 60 consecutive idle frames):

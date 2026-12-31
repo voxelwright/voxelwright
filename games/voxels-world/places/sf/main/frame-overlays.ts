@@ -264,6 +264,28 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   /** Whose sign pass letters the fittings' boards now, and with what. */
   let letteredBy: Neighborhood | null = null, lettered = NO_SIGNS
   const overlayPass = createOverlayPass()
+  // Load the already fogged scene, preserving the reactive mask even when a cockpit pane follows.
+  const loadColor = (): GPURenderPassColorAttachment => ({ view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' })
+  const lateColor = loadColor(), lateVelocity = loadColor(), lateReactive = loadColor()
+  const lateTargets = [[lateColor], [lateColor, lateVelocity], [lateColor, lateVelocity, lateReactive]]
+  const wireDepth: GPURenderPassDepthStencilAttachment = { view: null as unknown as GPUTextureView, depthReadOnly: true }
+  const paneDepth: GPURenderPassDepthStencilAttachment = { view: null as unknown as GPUTextureView, depthLoadOp: 'load', depthStoreOp: 'store' }
+  const lateDesc: GPURenderPassDescriptor = { colorAttachments: lateTargets[0] }
+  const beginLate = (frame: OverlayFrameInput, label: string, reactive: GPUTextureView | null, voxelGlass: boolean) => {
+    const { to, encoder, taaActive } = frame
+    lateColor.view = to.color
+    if (taaActive) lateVelocity.view = march.velocityView
+    if (reactive) lateReactive.view = reactive
+    lateDesc.label = label
+    lateDesc.colorAttachments = lateTargets[reactive ? 2 : taaActive ? 1 : 0]
+    lateDesc.depthStencilAttachment = voxelGlass ? paneDepth : wireDepth
+    lateDesc.depthStencilAttachment.view = to.depth
+    const pass = encoder.beginRenderPass(lateDesc)
+    pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+    pass.setScissorRect(0, 0, to.size[0], to.size[1])
+    overlayPasses.passes++
+    return pass
+  }
   /** The Gate's fog as it is told each frame (span-fog.ts), how many frames of it there were, and `?gatefog=`: so much of it, whatever the hour. */
   const bankLight = { sun: [0, 1, 0] as readonly number[], sunLight: [0, 0, 0, 0] as readonly number[], sky: [0, 0, 0, 0] as readonly number[], horizon: [0, 0, 0] as readonly number[], horizonSun: [0, 0, 0] as readonly number[], lamps: 0 }
   const bankWeather = { fog: 0, rain: 0 }
@@ -909,9 +931,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
       }
       lastCatenaryActive = drawWires
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0) | (drawFurniture ? 16384 : 0) | (drawBanners ? 32768 : 0) | (drawGlow ? 65536 : 0) | (drawStreetTrees ? 131072 : 0) | (drawFittings ? 262144 : 0)
-      overlayPasses.mask = overlayMask
-      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0) + (drawFurniture ? 1 : 0) + (drawBanners ? 1 : 0) + (drawGlow ? 1 : 0) + (drawStreetTrees ? 1 : 0) + (drawFittings ? 1 : 0)
+      // A carried volume still composites every frame. Never use the refresh flag to select this route.
+      const wireFog = drawWires && frameInput.froxelFogActive && !frameInput.studioDarkBackdrop ? froxelFog : null
+      const inlineWires = drawWires && !wireFog
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (drawBeacons ? 1024 : 0) | (inlineWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0) | (drawFurniture ? 16384 : 0) | (drawBanners ? 32768 : 0) | (drawGlow ? 65536 : 0) | (drawStreetTrees ? 131072 : 0) | (drawFittings ? 262144 : 0)
+      overlayPasses.mask = overlayMask | (wireFog ? 2048 : 0)
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (inlineWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0) + (drawFurniture ? 1 : 0) + (drawBanners ? 1 : 0) + (drawGlow ? 1 : 0) + (drawStreetTrees ? 1 : 0) + (drawFittings ? 1 : 0)
       // TSR (`taa.ts`) and albedo-preserving bloom (`looks.ts` `brightAlbedo`) only read `surfaceAux` on marched
       // world pixels (`isMarchedDepth` / `lookIsMarched`), never overlays; skip the extra overlay aux geometry passes
       // unless a stylized look theme or DoF actually reads overlay `surfaceAux` (#957).
@@ -921,7 +946,15 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const drawPeopleAux = Boolean(runOverlayAux && drawPeople && folk?.hasSkinned)
       const anyOverlayAux = drawSourceAux || drawHuskAux || drawPeopleAux
       const drawVoxelGlass = Boolean(drawPieces && falling?.hasGlass)
-      const copySceneColorForGlass = Boolean(sceneColorSnap.enabled && drawHusk && (husk?.hasGlass ?? true))
+      // In the seat the panes surround the eye. Include the ribbons in the refraction snapshot and
+      // let voxel glass lay down its nearest depth only after they have been seen through it.
+      const cockpitGlass = Boolean(wireFog && ph?.alive.inside)
+      const sculptedGlass = drawHusk && (husk?.hasGlass ?? true)
+      const copySceneColorForGlass = Boolean(!cockpitGlass && sceneColorSnap.enabled && sculptedGlass)
+      const glassReactiveView =
+        drawHusk && husk && taaActive && taaPass && husk.glassReactiveReady?.()
+          ? taaPass.reactiveTarget(to.allocSize ?? to.size)
+          : null
       const inlineCarplay = Boolean(overlayMask && !off.has('pieces') && !off.has('carplay') && getCarplayUnit()?.prepareMips(encoder))
       // All active overlay-aux passes share `(march.surfaceAuxView, to.depth)` and auto-merge into 1 pass via RenderGraph (#1495).
       overlayPasses.passes = (overlayMask ? 1 : 0) + (drawBank ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + (copySceneColorForGlass ? 1 : 0) + (anyOverlayAux ? 1 : 0)
@@ -964,7 +997,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawSigns && neighborhood) neighborhood.recordSigns(pass)
         if (drawWalkInSigns && walkInSys) walkInSys.recordSigns(pass)
         if (drawPeople && folk) folk.record(pass)
-        if (drawWires && catenaryWires) catenaryWires.record(pass)
+        if (inlineWires && catenaryWires) catenaryWires.record(pass)
         if (drawBanners && clothBanners) clothBanners.record(pass)
         // People in passive mode and their cars, over all that is solid and stands behind them.
         if (drawHusk && husk) husk.ghosts(ghosts)
@@ -979,11 +1012,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawTubes) march.tubeLights.record(tail)
         if (drawBeacons) racing?.recordBeacons(tail)
         if (drawGlow) glowing?.record(tail)
-        const taaPassForGlass = getTaaPass()
-        const glassReactiveView =
-          drawHusk && husk && taaActive && taaPassForGlass && husk.glassReactiveReady?.()
-            ? taaPassForGlass.reactiveTarget(to.allocSize ?? to.size)
-            : null
         const glassInlineReactive = Boolean(copySceneColorForGlass && glassReactiveView && !drawSource && !drawVoxelGlass)
         // Opaque -> scene-color snapshot copy -> transparent vehicle glass split (#2181, tier >= med, 0 copy cost on min/low).
         if (copySceneColorForGlass) {
@@ -997,13 +1025,13 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(tail)
-        if (drawHusk && husk) {
+        if (!cockpitGlass && drawHusk && husk) {
           if (glassReactiveView && !glassInlineReactive) tail = overlayPass.carGlass(encoder, tail, to.size, glassReactiveView)
           husk.recordGlass(tail, Boolean(glassReactiveView))
           glassWroteReactive = Boolean(glassReactiveView)
           if (glassReactiveView && !glassInlineReactive && drawVoxelGlass && falling) tail = overlayPass.tail(encoder, tail, to.size, false)
         }
-        if (drawVoxelGlass && falling) falling.recordGlass(tail)
+        if (!cockpitGlass && drawVoxelGlass && falling) falling.recordGlass(tail)
         tail.end()
         if (anyOverlayAux) {
           // Declarative Render Graph auto-merges adjacent overlay-aux passes sharing `(surfaceAuxView, to.depth)` into ONE pass (#1495).
@@ -1072,14 +1100,37 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       }
       // Froxel fog, contact grounding and the effects that only read depth follow the shared overlay pass.
       resultScratch.glassWroteReactive = glassWroteReactive
+      resultScratch.lastCatenaryActive = lastCatenaryActive
       postFx.record(frameInput, resultScratch)
+      if (wireFog && catenaryWires) {
+        // Keep compatible panes in the same pass. Only the snapshot and a change of reactive
+        // attachment require a split. Only a voxel pane may write depth.
+        const lateHusk = cockpitGlass && sculptedGlass ? husk : null
+        const lateVoxel = cockpitGlass && drawVoxelGlass ? falling : null
+        const splitGlass = lateHusk && (sceneColorSnap.enabled || glassReactiveView)
+        let pass = beginLate(frameInput, 'post-froxel-wires', null, Boolean(lateVoxel && !splitGlass))
+        catenaryWires.record(pass, wireFog)
+        if (lateHusk) {
+          if (splitGlass) {
+            pass.end()
+            if (sceneColorSnap.enabled) sceneColorCopy.copyFrom(encoder, to.texture, to.size)
+            pass = beginLate(frameInput, 'cockpit-glass', glassReactiveView, Boolean(lateVoxel && !glassReactiveView))
+          }
+          lateHusk.recordGlass(pass, Boolean(glassReactiveView))
+          if (lateVoxel && glassReactiveView) {
+            pass.end()
+            pass = beginLate(frameInput, 'cockpit-voxel-glass', null, true)
+          }
+        }
+        lateVoxel?.recordGlass(pass)
+        pass.end()
+      }
 
       // What the engine's plugins draw (plugins.ts `passes`): after the world and whoever is in it, before the wand's marker.
       if (!podiumActive) pluginDraws.draw(encoder, to, v, seconds)
       staff?.draw(encoder, to, v, seconds)
       if (activeProbe && shaderProbeGpu) { shaderProbeGpu.captureHdr(encoder, to.color); shaderProbeGpu.copyForReadback(encoder) }
       resultScratch.drewPieces = drewPieces
-      resultScratch.lastCatenaryActive = lastCatenaryActive
       return resultScratch
     },
     renderGraph: overlayGraph,

@@ -27,7 +27,7 @@ function standIn() {
       const rec = {
         label: d.label,
         colors: d.colorAttachments.map((c) => ({ view: c.view, loadOp: c.loadOp })),
-        depth: { view: d.depthStencilAttachment.view, loadOp: d.depthStencilAttachment.depthLoadOp },
+        depth: { view: d.depthStencilAttachment?.view, loadOp: d.depthStencilAttachment?.depthLoadOp, readOnly: d.depthStencilAttachment?.depthReadOnly },
         draws: [], viewport: null, scissor: null, ended: false,
       }
       passes.push(rec); order.push(`begin ${d.label}`)
@@ -90,6 +90,102 @@ const onTail = [...block.matchAll(/(\w[\w.?]*)\((tail)[,)]/g)].map((m) => ({ at:
   check(JSON.stringify(onTail.map((c) => c.call)) === JSON.stringify(['debris.record', 'sparkling?.record', 'march.tubeLights.record', 'racing?.recordBeacons', 'glowing?.record', 'sourceDisplay.recordGlass?.', 'husk.recordGlass', 'falling.recordGlass']), `the crumbs, sparks, tube lights, beacons, lamps' glow and glass on the tail, in their order (${onTail.map((c) => c.call).join(', ')})`)
   const rec = crumbs.slice(crumbs.indexOf('    record(pass) {'), crumbs.indexOf('    draw(encoder, to, view, temporal) {'))
   check(/drawIndirect\(/.test(rec), 'the crumbs\' record is the indirect draw (crumbs.ts), the reason for the split')
+}
+
+console.log('wire fog and native TSR')
+{
+  const { createOverlayRenderer } = await import('../places/sf/main/frame-overlays.ts')
+  const { setHuskStreet } = await import('../../../engine/page/husk-car.ts')
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= { UNIFORM: 64, COPY_DST: 8 }
+  globalThis.GPUTextureUsage ??= { COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8 }
+  const device = {
+    createTexture: () => ({ createView: () => ({}), destroy() {} }), createBuffer: () => ({ destroy() {} }),
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}),
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+    createComputePipelineAsync: async () => ({}), createRenderPipelineAsync: async () => ({}),
+    queue: { writeTexture() {} },
+  }
+  const events = [], none = () => null
+  const fog = { veil() {}, prepareApply: () => true, recordApply() { events.push('fog') } }
+  const wires = {
+    count: 1,
+    prepare() { events.push('prepare'); return true },
+    record(pass, volume) { events.push(volume === fog ? 'fogged' : 'inline') },
+  }
+  const alive = { inside: false }
+  let pieces = null
+  const renderer = createOverlayRenderer({
+    device, sceneFormat: 'rgba16float', canvas: { width: 640, height: 360 }, farModel: {},
+    query: new URLSearchParams(), off: new Set(['contact']), pluginDraws: { draw() { events.push('plugins') } },
+    getClock: none, getFroxelFogNeedsReset: () => false, setFroxelFogNeedsReset() {},
+    shedding: (step) => step === 'fogHalfRate', getFroxelFog: () => fog, getCatenaryWires: () => wires,
+    getTaaPass: () => ({ stats: () => ({ depthHistory: true }), reactiveTarget: () => 'reactive', setFrameReactive() {} }),
+    getCarWheels: none, getFalling: () => pieces, getShade: none, getRoadTracks: none, getFolk: none, getDebris: none,
+    getSmoke: none, getCombat: none, getStaff: none, getPodiumRefl: none, getSkyLut: none, getNeighborhood: none,
+    getWalkInSys: none, getRacing: none, getShaderProbeGpu: none, getEagerAll: none, getSeenFirst: none,
+    getCarplayUnit: none, getPlayHooks: () => ({ alive }),
+    march: {
+      day: 1, rain: 0, cloud: 0, sun: { s: [0, 1, 0] }, moon: { light: 0 },
+      surfaceAuxView: {}, vis0View: {}, vis1View: {}, velocityView: 'velocity', localLights: { feedFroxel() {} },
+      tubeLights: { prepare: () => false }, knobs: {}, overlaySun: [1, 1, 1], overlayAmbient: [1, 1, 1],
+      overlayHorizon: [1, 1, 1], overlayFogTint: [1, 1, 1], updateFroxelFog() { events.push('refresh') },
+    },
+  })
+  const frame = {
+    to: { size: [640, 360], allocSize: [800, 450], texture: {}, color: 'colour', depth: 'depth', format: 'rgba16float' },
+    view: { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], tanHalf: 0.7 },
+    aspect: 640 / 360, dt: 1 / 60, seconds: 0, fogLvl: 1, goldenHaze: 0, twilight: 1, shownLow: 0, shownDirect: 1,
+    froxelFogActive: true, upscaleActive: true, upscaleMode: 'tsr', jitter: [0, 0], taaReset: true,
+    catenaryWanted: true, taaActive: true, overlayTemporal: { ndcJitter: [0, 0], writeVelocity: true },
+  }
+  const run = () => {
+    events.length = 0
+    frame.encoder = standIn()
+    frame.encoder.copyTextureToTexture = () => events.push('snapshot')
+    return renderer.draw(frame)
+  }
+  check(run().deferredFroxelSkyWeight === null && events.join() === 'prepare,refresh,fog,fogged,plugins',
+    'native zero-jitter TSR fogs the scene before wires on a volume refresh')
+  const late = frame.encoder.passes.at(-1)
+  check(renderer.overlayPasses.passes === 1 && frame.encoder.passes.length === 2 && late.depth.readOnly
+    && late.colors.map(c => c.view).join() === 'colour,velocity' && late.colors.every(c => c.loadOp === 'load')
+    && late.viewport.join() === '0,0,640,360,0,1' && late.scissor.join() === '0,0,640,360',
+    'wire-only fog frame skips empty early pass and loads both targets at active size with read-only depth')
+  frame.taaReset = false
+  check(run().fogCarried && events.join() === 'prepare,fog,fogged,plugins',
+    'carried volume still composites before wires without another refresh')
+  frame.catenaryWanted = false
+  check(run().deferredFroxelSkyWeight === 1, 'wire-free native TSR can still defer fog')
+  frame.catenaryWanted = true
+  frame.froxelFogActive = false
+  run()
+  check(events.join() === 'prepare,inline,plugins' && frame.encoder.passes.length === 1, 'dry wires stay in the shared overlay')
+  frame.froxelFogActive = true
+  alive.inside = true
+  setHuskStreet({
+    hasGlass: true, prepare: () => true, record() {}, ghosts() {}, glassReactiveReady: () => true,
+    recordGlass(pass, reactive) { events.push(reactive ? 'glass-reactive' : 'glass') },
+  })
+  try {
+    run()
+    const pane = frame.encoder.passes.at(-1)
+    check(events.join() === 'prepare,fog,fogged,snapshot,glass-reactive,plugins'
+      && pane.colors[2]?.view === 'reactive' && pane.colors[2].loadOp === 'load',
+      'cockpit glass refracts the fogged wire and preserves background reactivity')
+  } finally {
+    setHuskStreet(null)
+  }
+  pieces = {
+    hasGlass: true, list: () => [], prepare: () => true, stats: () => ({}), record() {},
+    recordGlass(pass) { events.push(pass.rec.depth.loadOp === 'load' ? 'voxel-pane' : 'wrong-depth') },
+  }
+  frame.activeProbe = {} // Direct piece draws, no indirect cull.
+  frame.taaActive = frame.upscaleActive = frame.overlayTemporal.writeVelocity = false
+  run()
+  check(events.join() === 'prepare,refresh,fog,fogged,voxel-pane,plugins' && frame.encoder.passes.at(-1).colors.length === 1
+    && renderer.overlayPasses.passes === 2, 'voxel cockpit glass writes its depth after the wire in the same colour-only pass')
+  renderer.destroy()
 }
 
 console.log('a frame through the stand-in')
