@@ -8,7 +8,6 @@
 // whose clocks agree have the same sky; no record a hostile server could send puts any of it out of bounds; and while the
 // sun goes by itself the shadows in use stay whole until those of its new place are.
 import assert from 'node:assert/strict'
-import './sky-frame.ts'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

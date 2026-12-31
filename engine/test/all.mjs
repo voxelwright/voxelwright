@@ -649,6 +649,7 @@ const ALL_CHECKS = [
   ['timed-people', 'node', ['--test', 'test/timed-people.mjs'], false],
   ['timed-cars', 'node', ['--test', 'test/timed-cars.mjs'], false, here, { noCore: true }],
   ['world-sky', 'node', ['test/world-sky.mjs'], false, here, { noCore: true }],
+  ['sky-frame', 'node', ['--test', 'test/sky-frame.ts'], false, here, { noCore: true }],
   ['wire-compat', 'node', ['test/wire-compat.mjs'], false, here, { noCore: true }],
   ['phrase-links', 'node', ['test/phrase-links.mjs'], false],
   ['figure', 'node', ['test/figure.mjs'], false, here, { noCore: true }],
