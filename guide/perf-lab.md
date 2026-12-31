@@ -74,6 +74,8 @@ node engine/perf/ceilings.mjs fuse --isa <dir>/isa.json --frame <dir>/scan/raw-f
 
 ```sh
 node engine/perf/shader-isa.mjs --pass all --out isa.json   # saves the JSON and prints the summary
+node engine/perf/shader-isa.mjs --pass marchShade --pipeline day --const CLASS=1 --const CLASS_EXACT=true
+node engine/perf/shader-isa.mjs --pass marchShade --pipeline day --replace 'old=new' --matrix variants.json
 node engine/perf/shader-isa.mjs --diff before.wgsl after.wgsl
 ```
 
@@ -81,6 +83,12 @@ It compiles WGSL, a `.vxshader` file or an engine pass with `naga` and reads the
 
 - `marchVis` reports the six pipelines the desktop city runs (`cs_vis_coarse`, `cs_vis_edges`, `cs_vis_edges:panes`, `cs_vis_flat`, `cs_vis_walls`, `cs_vis_near`), with the constants `engine/page/march/pipelines.ts` sets for them, and the fallback `cs_vis`. `--entry` picks one entry point.
 - `marchShade` reports the `day`, `night` and `live-sun` variants. `--pipeline` picks one.
+
+Variant and matrix flags match `frame-lab.mjs`:
+
+- `--const <NAME=VALUE>` (repeatable alias for `--override`) layers numeric or boolean WGSL override values on top of any extracted pass defaults without mutating cached specs; works on `--wgsl`, `--vxshader`, `--pass` (including `--pass all`) and non-`.spv` `--diff` targets, and fails fast with exit 2 on `--spv`, `.spv` `--diff` operands, `--list-devices` or out-of-range scalar values.
+- `--replace '<old>=<new>'` (repeatable) applies literal global WGSL string replacements split on the first `=` on `--wgsl`, `--vxshader`, `--pass` (including `--pass all`) and non-`.spv` `--diff` targets, failing fast with exit 2 if `<old>` is empty, unchanged, missing from the shader or combined with `.spv`/`--list-devices`.
+- `--matrix <variants.json>` works on `--wgsl`, `--vxshader` and single `--pass` targets (not `--pass all`, `--diff`, `--spv` or `--list-devices`). It reads a JSON array of `{ name, constants?, overrides?, replace? }` objects (the same shape `frame-lab.mjs ablate --matrix` uses), validates the file and preflights every variant's replacements and overrides upfront (exit 2 on errors before touching `naga` or Vulkan), and layers each variant on top of base pass defaults plus any CLI `--const`/`--override`/`--replace` flags. When `--pass` matches multiple base pipelines, each row is labeled `<base>:<variant>` and diffed against its own pipeline's first variant; pass `--pipeline` or `--entry` to select one base pipeline. The summary table shows `Regs`, `LocalMem`, `Instr`, `BinSize` (KB), `Occ<=` and deltas vs the first variant, and `--json` / `--out <file>` emit the full structured matrix report.
 
 Read the numbers as A/B deltas:
 

@@ -20,18 +20,18 @@
 //     workgroup-size/barrier limits, and local-memory spill overhead.
 //
 // Usage:
-//   node engine/perf/shader-isa.mjs --wgsl <path> [--stage compute|fragment|vertex] [--entry <name>] [--override K=V] [--json]
-//   node engine/perf/shader-isa.mjs --vxshader <path> [--stage fragment|compute] [--json]
-//   node engine/perf/shader-isa.mjs --pass <marchVis|marchShade|taa|puffs|all> [--pipeline <name>] [--entry <name>] [--json]
-//   node engine/perf/shader-isa.mjs --diff <before.wgsl> <after.wgsl> [--stage ...] [--entry ...] [--json]
+//   node engine/perf/shader-isa.mjs --wgsl <path> [--stage compute|fragment|vertex] [--entry <name>] [--override|--const K=V] [--replace 'old=new'] [--matrix variants.json] [--json]
+//   node engine/perf/shader-isa.mjs --vxshader <path> [--stage fragment|compute] [--override|--const K=V] [--replace 'old=new'] [--matrix variants.json] [--json]
+//   node engine/perf/shader-isa.mjs --pass <marchVis|marchShade|taa|puffs|all> [--pipeline <name>] [--entry <name>] [--override|--const K=V] [--replace 'old=new'] [--matrix variants.json] [--json]
+//   node engine/perf/shader-isa.mjs --diff <before.wgsl> <after.wgsl> [--stage ...] [--entry ...] [--override|--const K=V] [--replace 'old=new'] [--json]
 //   node engine/perf/shader-isa.mjs --list-devices [--json]
 // Every mode also takes --out <file>: the --json payload goes to the file, the summary (or --json) still to stdout.
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ensureBinary } from './vk-shader-isa/build.mjs'
 
 export { ensureBinary }
@@ -128,7 +128,218 @@ export function reflectSpirv(spvInput, opts = {}) {
   }
 }
 
-// ── WGSL override materialization ────────────────────────────────────────────
+// ── Validation & WGSL replacements / override materialization ────────────────
+
+function usageError(message) {
+  const err = new Error(message)
+  err.exitCode = 2
+  return err
+}
+
+const IDENT_RE = /^\w+$/
+const FORBIDDEN_OVERRIDE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const MATRIX_VARIANT_KEYS = new Set(['name', 'constants', 'overrides', 'replace', 'wgsl'])
+const U32_MAX = 4294967295
+const I32_MIN = -2147483648
+const I32_MAX = 2147483647
+const F32_MAX = 3.4028234663852886e38
+const F16_MAX = 65504
+
+/** Parses a CLI override/const value into a finite number or boolean. */
+export function parseOverrideValue(raw, name, flag = '--override') {
+  if (typeof raw === 'boolean') return raw
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) {
+      throw usageError(`Invalid ${flag} value for '${name}': ${raw} (expected finite number or true/false)`)
+    }
+    return raw
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (trimmed === 'true') return true
+    if (trimmed === 'false') return false
+    if (trimmed !== '') {
+      const num = Number(trimmed)
+      if (Number.isFinite(num)) return num
+    }
+  }
+  throw usageError(
+    `Invalid ${flag} value for '${name}': ${JSON.stringify(raw)} (expected finite number or true/false)`,
+  )
+}
+
+/** Parses `NAME=VALUE` for `--override` / `--const`. */
+export function parseOverrideAssignment(arg, flag = '--override') {
+  const eq = arg.indexOf('=')
+  if (eq < 1) throw usageError(`Invalid ${flag} '${arg}' (expected NAME=VALUE)`)
+  const name = arg.slice(0, eq)
+  if (!IDENT_RE.test(name) || FORBIDDEN_OVERRIDE_KEYS.has(name)) {
+    throw usageError(`Invalid ${flag} name '${name}' (expected identifier)`)
+  }
+  const value = parseOverrideValue(arg.slice(eq + 1), name, flag)
+  return [name, value]
+}
+
+/** Parses `<old>=<new>` for `--replace` (split on first `=`, matching frame-lab.mjs). */
+export function parseReplaceAssignment(arg) {
+  const eq = arg.indexOf('=')
+  if (eq < 1) throw usageError(`Invalid --replace '${arg}' (expected <old>=<new> with nonempty <old>)`)
+  const from = arg.slice(0, eq)
+  const to = arg.slice(eq + 1)
+  if (from === to) throw usageError(`Unchanged --replace '${arg}' (<old> and <new> are identical)`)
+  return [from, to]
+}
+
+/**
+ * Applies literal global WGSL string replacements `[old, new][]` (matching `frame-lab.mjs`).
+ * Fails fast with exitCode 2 if any pair is invalid, unchanged, or `<old>` is missing from `wgsl`.
+ */
+export function applyWgslReplacements(wgsl, edits = []) {
+  if (!edits || edits.length === 0) return String(wgsl)
+  if (!Array.isArray(edits)) {
+    throw usageError('Expected WGSL replacements to be an array of [old, new] pairs')
+  }
+  let out = String(wgsl)
+  for (let i = 0; i < edits.length; i++) {
+    const edit = edits[i]
+    if (!Array.isArray(edit) || edit.length !== 2 || typeof edit[0] !== 'string' || typeof edit[1] !== 'string' || !edit[0]) {
+      throw usageError(`Expected [nonempty WGSL, replacement] at replace[${i}]`)
+    }
+    const [from, to] = edit
+    if (from === to) throw usageError(`Unchanged WGSL replacement: ${JSON.stringify(from.slice(0, 100))}`)
+    if (!out.includes(from)) throw usageError(`Missing WGSL text: ${from.slice(0, 100)}`)
+    out = out.replaceAll(from, () => to)
+  }
+  return out
+}
+
+function validateOverrideMap(map, fieldName, variantName) {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) {
+    throw usageError(`Matrix variant '${variantName}': '${fieldName}' must be an object of { NAME: number|boolean }`)
+  }
+  const normalized = {}
+  for (const [k, v] of Object.entries(map)) {
+    if (!IDENT_RE.test(k) || FORBIDDEN_OVERRIDE_KEYS.has(k)) {
+      throw usageError(`Matrix variant '${variantName}': invalid override name '${k}' in '${fieldName}'`)
+    }
+    if (typeof v !== 'boolean' && (typeof v !== 'number' || !Number.isFinite(v))) {
+      throw usageError(
+        `Matrix variant '${variantName}': invalid value for '${k}' in '${fieldName}' ` +
+        `(expected finite number or boolean, got ${v === null ? 'null' : typeof v}: ${JSON.stringify(v)})`,
+      )
+    }
+    normalized[k] = v
+  }
+  return normalized
+}
+
+/**
+ * Validates a `--matrix` variant list upfront before touching Vulkan or `naga`.
+ * Accepts `frame-lab.mjs`-compatible entries: `{ name, constants?, overrides?, replace?, wgsl? }`.
+ */
+export function validateMatrix(variants) {
+  if (!Array.isArray(variants) || variants.length === 0) {
+    throw usageError('Matrix must be a non-empty array of variant objects')
+  }
+  const seenNames = new Set()
+  const normalized = []
+  for (let i = 0; i < variants.length; i++) {
+    const v = variants[i]
+    if (!v || typeof v !== 'object' || Array.isArray(v)) {
+      throw usageError(`Matrix entry #${i} must be an object`)
+    }
+    if (typeof v.name !== 'string' || !v.name.trim()) {
+      throw usageError(`Matrix entry #${i} is missing a non-empty string 'name'`)
+    }
+    const name = v.name
+    if (seenNames.has(name)) {
+      throw usageError(`Matrix has duplicate variant name '${name}'`)
+    }
+    seenNames.add(name)
+
+    for (const k of Object.keys(v)) {
+      if (!MATRIX_VARIANT_KEYS.has(k)) {
+        throw usageError(
+          `Matrix variant '${name}': unknown field '${k}' (allowed: name, constants, overrides, replace, wgsl)`,
+        )
+      }
+    }
+
+    const constants = v.constants !== undefined ? validateOverrideMap(v.constants, 'constants', name) : {}
+    const overrides = v.overrides !== undefined ? validateOverrideMap(v.overrides, 'overrides', name) : {}
+
+    let replace = []
+    if (v.replace !== undefined) {
+      if (!Array.isArray(v.replace)) {
+        throw usageError(`Matrix variant '${name}': 'replace' must be an array of [old, new] string pairs`)
+      }
+      replace = v.replace.map((pair, j) => {
+        if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string' || !pair[0]) {
+          throw usageError(`Matrix variant '${name}': replace[${j}] must be a [nonemptyString, string] pair`)
+        }
+        if (pair[0] === pair[1]) {
+          throw usageError(`Matrix variant '${name}': replace[${j}] has identical old and new text`)
+        }
+        return [pair[0], pair[1]]
+      })
+    }
+
+    let wgsl
+    if (v.wgsl !== undefined) {
+      if (typeof v.wgsl !== 'string' || !v.wgsl.length) {
+        throw usageError(`Matrix variant '${name}': 'wgsl' must be a non-empty string`)
+      }
+      wgsl = v.wgsl
+    }
+
+    normalized.push({
+      name,
+      constants,
+      overrides,
+      replace,
+      ...(wgsl !== undefined ? { wgsl } : {}),
+    })
+  }
+  return normalized
+}
+
+/** Loads and validates a `--matrix` JSON (or `.mjs`/`.ts` default export) file upfront. */
+export async function loadMatrixFile(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    throw usageError('Missing file path for --matrix')
+  }
+  const abs = resolve(filePath)
+  let st
+  try {
+    st = statSync(abs)
+  } catch {
+    throw usageError(`Matrix file not found: ${abs}`)
+  }
+  if (st.isDirectory()) {
+    throw usageError(`Expected a matrix JSON file, got a directory: ${abs}`)
+  }
+  let raw
+  if (/\.(mjs|ts)$/.test(abs)) {
+    try {
+      raw = (await import(pathToFileURL(abs).href)).default
+    } catch (err) {
+      throw usageError(`Failed to load matrix module ${abs}: ${err.message}`)
+    }
+  } else {
+    let text
+    try {
+      text = readFileSync(abs, 'utf8')
+    } catch (err) {
+      throw usageError(`Cannot read matrix file ${abs}: ${err.message}`)
+    }
+    try {
+      raw = JSON.parse(text)
+    } catch (err) {
+      throw usageError(`Invalid JSON in matrix file ${abs}: ${err.message}`)
+    }
+  }
+  return validateMatrix(raw)
+}
 
 const OVERRIDE_DECL_RE = /^(\s*)(?:@id\(\d+\)\s+)?override\s+(\w+)(?:\s*:\s*([^=;]+?))?(?:\s*=\s*([^;]+?))?\s*;/gm
 
@@ -154,7 +365,7 @@ export function materializeOverrides(wgsl, overrides = {}, { allowUnknown = fals
     const unknown = Object.keys(overrides).filter((k) => !declared.has(k))
     if (unknown.length) {
       const list = [...declared].sort()
-      throw new Error(
+      throw usageError(
         `Undeclared WGSL override(s): ${unknown.join(', ')}. ` +
         (list.length ? `Declared overrides: ${list.join(', ')}` : 'This shader declares no overrides.'),
       )
@@ -169,13 +380,33 @@ export function materializeOverrides(wgsl, overrides = {}, { allowUnknown = fals
       let val = hasOverride ? overrides[name] : undefined
       if (val !== undefined) {
         if (t === 'bool' || (t === undefined && (def?.trim() === 'true' || def?.trim() === 'false'))) {
-          val = (val === true || val === 1 || val === '1' || val === 'true') ? 'true' : 'false'
+          if (val === true || val === 1 || val === '1' || val === 'true') val = 'true'
+          else if (val === false || val === 0 || val === '0' || val === 'false') val = 'false'
+          else throw usageError(`Invalid boolean value for WGSL override '${name}': ${JSON.stringify(val)}`)
         } else if (t === 'u32') {
-          val = `${Math.trunc(Number(val))}u`
+          const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
+          if (!Number.isFinite(num)) throw usageError(`Invalid u32 value for WGSL override '${name}': ${JSON.stringify(val)}`)
+          const truncated = Math.trunc(num)
+          if (num < 0 || truncated < 0 || truncated > U32_MAX) {
+            throw usageError(`Out-of-range u32 value for WGSL override '${name}': ${JSON.stringify(val)} (expected 0..${U32_MAX})`)
+          }
+          val = `${truncated === 0 ? 0 : truncated}u`
         } else if (t === 'i32') {
-          val = `${Math.trunc(Number(val))}i`
+          const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
+          if (!Number.isFinite(num)) throw usageError(`Invalid i32 value for WGSL override '${name}': ${JSON.stringify(val)}`)
+          const truncated = Math.trunc(num)
+          if (truncated < I32_MIN || truncated > I32_MAX) {
+            throw usageError(`Out-of-range i32 value for WGSL override '${name}': ${JSON.stringify(val)} (expected ${I32_MIN}..${I32_MAX})`)
+          }
+          val = `${truncated === 0 ? 0 : truncated}i`
         } else if (t === 'f32' || t === 'f16') {
-          const s = String(Number(val))
+          const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
+          if (!Number.isFinite(num)) throw usageError(`Invalid ${t} value for WGSL override '${name}': ${JSON.stringify(val)}`)
+          const maxAbs = t === 'f16' ? F16_MAX : F32_MAX
+          if (Math.abs(num) > maxAbs) {
+            throw usageError(`Out-of-range ${t} value for WGSL override '${name}': ${JSON.stringify(val)} (expected |v| <= ${maxAbs})`)
+          }
+          const s = String(num)
           val = (s.includes('.') || s.includes('e') || s.includes('E')) ? s : `${s}.0`
           if (t === 'f16') val += 'h'
         } else {
@@ -184,7 +415,7 @@ export function materializeOverrides(wgsl, overrides = {}, { allowUnknown = fals
       } else if (def !== undefined) {
         val = def.trim()
       } else {
-        throw new Error(`WGSL override '${name}' has no default; pass --override ${name}=<value>`)
+        throw usageError(`WGSL override '${name}' has no default; pass --override ${name}=<value>`)
       }
       return `${indent}const ${name}${t ? `: ${t}` : ''} = ${val};`
     },
@@ -497,9 +728,10 @@ export function inspectWgsl(sourceOrPath, opts = {}) {
   )
   const rawWgsl = isPath ? readFileSync(sourceOrPath, 'utf8') : String(sourceOrPath)
   const sourceLabel = opts.sourceLabel ?? (isPath ? resolve(sourceOrPath) : '<inline-wgsl>')
+  const replacedWgsl = opts.replace?.length ? applyWgslReplacements(rawWgsl, opts.replace) : rawWgsl
   const wgsl = opts.materializeOverrides === false
-    ? rawWgsl
-    : materializeOverrides(rawWgsl, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+    ? replacedWgsl
+    : materializeOverrides(replacedWgsl, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
 
   const nagaBin = opts.nagaPath ?? findNaga()
   const bin = opts.binaryPath ?? ensureBinary()
@@ -631,15 +863,15 @@ export function wrapVxShaderWgsl(ir, libraryWgsl, stage = 'fragment') {
   return `${libraryWgsl}\n${bindings}\n@fragment\nfn fs_vx(@builtin(position) pos: vec4f) -> @location(0) vec4f {\n  let base = (u32(pos.x) + u32(pos.y) * 1920u) * VX_STRIDE;\n  let res = ${callExpr};\n  var acc = vec4f(0.0);\n${accumLines}\n  return acc;\n}\n`
 }
 
-/**
- * Compiles a `.vxshader` file (supporting relative imports via bundle.ts) into WGSL -> SPIR-V -> Vulkan ISA stats.
- */
-export async function inspectVxShader(vxPath, opts = {}) {
+async function compileVxShaderSource(vxPath, rawStage) {
   const absPath = resolve(vxPath)
   if (!existsSync(absPath)) {
-    throw new Error(`Cannot find .vxshader file: ${absPath}`)
+    throw usageError(`Cannot find .vxshader file: ${absPath}`)
   }
-  const stage = opts.stage === 'compute' ? 'compute' : 'fragment'
+  if (statSync(absPath).isDirectory()) {
+    throw usageError(`Expected a .vxshader file, got a directory: ${absPath}`)
+  }
+  const stage = rawStage === 'compute' ? 'compute' : 'fragment'
   const src = readFileSync(absPath, 'utf8')
 
   let compiled
@@ -656,22 +888,36 @@ export async function inspectVxShader(vxPath, opts = {}) {
     throw new Error(`Failed to compile .vxshader '${absPath}': ${msgs || 'unknown error'}`)
   }
 
-  const wrappedWgsl = wrapVxShaderWgsl(compiled.ir, compiled.wgsl, stage)
-  const report = inspectWgsl(wrappedWgsl, {
-    ...opts,
-    isFile: false,
+  return {
+    absPath,
     stage,
     entryPoint: stage === 'compute' ? 'cs_vx' : 'fs_vx',
-    sourceLabel: absPath,
-  })
-  return {
-    ...report,
+    wrappedWgsl: wrapVxShaderWgsl(compiled.ir, compiled.wgsl, stage),
     vxShader: {
       name: compiled.ir.name,
       inputs: compiled.ir.inputs.map((i) => `${i.name}:${i.type}`),
       params: compiled.ir.params.map((p) => `${p.name}:${p.type}`),
       outputs: compiled.ir.outputs.map((o) => `${o.name}:${o.type}`),
     },
+  }
+}
+
+/**
+ * Compiles a `.vxshader` file (supporting relative imports via bundle.ts) into WGSL -> SPIR-V -> Vulkan ISA stats.
+ */
+export async function inspectVxShader(vxPath, opts = {}) {
+  const { absPath, stage, entryPoint, wrappedWgsl, vxShader } = await compileVxShaderSource(vxPath, opts.stage)
+  const runInspect = opts.inspectWgsl ?? inspectWgsl
+  const report = await runInspect(wrappedWgsl, {
+    ...opts,
+    isFile: false,
+    stage,
+    entryPoint,
+    sourceLabel: absPath,
+  })
+  return {
+    ...report,
+    vxShader,
   }
 }
 
@@ -784,7 +1030,7 @@ async function buildStubMarchState({ useF16 = true, liveSun = false } = {}) {
 export async function extractEnginePassShaders(passName, opts = {}) {
   if (passName === 'marchVis') {
     if (opts.pipeline) {
-      throw new Error(
+      throw usageError(
         `--pipeline '${opts.pipeline}' is not supported for pass 'marchVis'. ` +
         `Use --entry <name> instead (${MARCH_VIS_ENTRIES.join(', ')}).`,
       )
@@ -792,7 +1038,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     let selectedSpecs
     if (opts.entryPoint) {
       if (!MARCH_VIS_ENTRIES.includes(opts.entryPoint)) {
-        throw new Error(`Unknown marchVis entry '${opts.entryPoint}'. Valid entries: ${MARCH_VIS_ENTRIES.join(', ')}.`)
+        throw usageError(`Unknown marchVis entry '${opts.entryPoint}'. Valid entries: ${MARCH_VIS_ENTRIES.join(', ')}.`)
       }
       selectedSpecs = [MARCH_VIS_SPECS.find((s) => s.entryPoint === opts.entryPoint)]
     } else {
@@ -838,7 +1084,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
   if (passName === 'marchShade') {
     const entry = opts.entryPoint || 'fs'
     if (!MARCH_SHADE_ENTRIES.includes(entry)) {
-      throw new Error(`Unknown marchShade entry '${entry}'. Valid entries: ${MARCH_SHADE_ENTRIES.join(', ')}.`)
+      throw usageError(`Unknown marchShade entry '${entry}'. Valid entries: ${MARCH_SHADE_ENTRIES.join(', ')}.`)
     }
     const variantSel = opts.pipeline || 'all'
     const variants = variantSel === 'all'
@@ -847,7 +1093,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
         ? [variantSel]
         : null
     if (!variants) {
-      throw new Error(
+      throw usageError(
         `Unknown marchShade variant --pipeline '${variantSel}'. ` +
         `Valid variants: ${MARCH_SHADE_VARIANTS.join(', ')}, all.`,
       )
@@ -912,7 +1158,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     const { createTaa } = await import('../page/taa.ts')
     await createTaa(device, [1920, 1080], {})
     if (opts.entryPoint) {
-      throw new Error(
+      throw usageError(
         `--entry '${opts.entryPoint}' is not supported for pass 'taa'. ` +
         `Use --pipeline <name> instead (${pipelines.map((p) => p.label).join(', ')}).`,
       )
@@ -921,7 +1167,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     if (opts.pipeline && opts.pipeline !== 'all') {
       list = list.filter((p) => p.label === opts.pipeline)
       if (!list.length) {
-        throw new Error(`Unknown taa pipeline '${opts.pipeline}'. Available: ${pipelines.map((p) => p.label).join(', ')}.`)
+        throw usageError(`Unknown taa pipeline '${opts.pipeline}'. Available: ${pipelines.map((p) => p.label).join(', ')}.`)
       }
     }
     return list.map((p) => ({ ...p, overrides: { ...p.overrides, ...(opts.overrides ?? {}) } }))
@@ -932,7 +1178,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     const { puffs } = await import('../page/puffs.ts')
     await puffs(device, 'rgba16float')
     if (opts.entryPoint) {
-      throw new Error(
+      throw usageError(
         `--entry '${opts.entryPoint}' is not supported for pass 'puffs'. ` +
         `Use --pipeline <name> instead (${pipelines.map((p) => p.label).join(', ')}).`,
       )
@@ -943,7 +1189,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     } else if (opts.pipeline) {
       list = list.filter((p) => p.label === opts.pipeline)
       if (!list.length) {
-        throw new Error(`Unknown puffs pipeline '${opts.pipeline}'. Available: ${pipelines.map((p) => p.label).join(', ')}.`)
+        throw usageError(`Unknown puffs pipeline '${opts.pipeline}'. Available: ${pipelines.map((p) => p.label).join(', ')}.`)
       }
     } else {
       // Default to the two canonical smoke shaders matching engine/test/shader-isa.mjs.
@@ -952,7 +1198,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     return list.map((p) => ({ ...p, overrides: { ...p.overrides, ...(opts.overrides ?? {}) } }))
   }
 
-  throw new Error(`Unknown engine pass '${passName}'. Expected one of: ${ENGINE_PASSES.join(', ')}, all.`)
+  throw usageError(`Unknown engine pass '${passName}'. Expected one of: ${ENGINE_PASSES.join(', ')}, all.`)
 }
 
 /**
@@ -961,7 +1207,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
 export async function inspectEnginePass(passName, opts = {}) {
   if (passName === 'all') {
     if (opts.pipeline || opts.entryPoint) {
-      throw new Error(
+      throw usageError(
         `--pipeline and --entry cannot be combined with --pass all; target a single pass (${ENGINE_PASSES.join(', ')}).`,
       )
     }
@@ -972,15 +1218,33 @@ export async function inspectEnginePass(passName, opts = {}) {
       const specs = await extractEnginePassShaders(name, { ...opts, overrides: {} })
       extracted[name] = specs
       for (const spec of specs) {
-        for (const k of listDeclaredOverrides(spec.wgsl)) unionDeclared.add(k)
+        const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
+        for (const k of listDeclaredOverrides(replaced)) unionDeclared.add(k)
       }
     }
     const unknown = Object.keys(userOverrides).filter((k) => !unionDeclared.has(k))
     if (unknown.length) {
-      throw new Error(
+      throw usageError(
         `Undeclared WGSL override(s) for --pass all: ${unknown.join(', ')}. ` +
         `Declared across engine passes: ${[...unionDeclared].sort().join(', ')}`,
       )
+    }
+
+    // Preflight overrides & replacements across ALL passes before inspecting the first one.
+    const preparedPasses = {}
+    for (const name of ENGINE_PASSES) {
+      preparedPasses[name] = extracted[name].map((spec) => {
+        const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
+        const declared = listDeclaredOverrides(replaced)
+        const matchingUser = Object.fromEntries(
+          Object.entries(userOverrides).filter(([k]) => declared.has(k)),
+        )
+        const merged = { ...spec.overrides, ...matchingUser }
+        if (opts.materializeOverrides !== false) {
+          materializeOverrides(replaced, merged, { allowUnknown: !!opts.allowUnknownOverrides })
+        }
+        return { ...spec, overrides: merged }
+      })
     }
 
     const passes = {}
@@ -988,14 +1252,7 @@ export async function inspectEnginePass(passName, opts = {}) {
     let device = 'unknown'
     let driver = 'unknown'
     for (const name of ENGINE_PASSES) {
-      const passSpecs = extracted[name].map((spec) => {
-        const declared = listDeclaredOverrides(spec.wgsl)
-        const matchingUser = Object.fromEntries(
-          Object.entries(userOverrides).filter(([k]) => declared.has(k)),
-        )
-        return { ...spec, overrides: { ...spec.overrides, ...matchingUser } }
-      })
-      const r = inspectExtractedPassSpecs(name, passSpecs, opts)
+      const r = await inspectExtractedPassSpecs(name, preparedPasses[name], opts)
       passes[name] = r
       totalMs += r.timingMs?.totalMs ?? 0
       if (r.device && r.device !== 'unknown') { device = r.device; driver = r.driver }
@@ -1013,12 +1270,20 @@ export async function inspectEnginePass(passName, opts = {}) {
   return inspectExtractedPassSpecs(passName, specs, opts)
 }
 
-function inspectExtractedPassSpecs(passName, specs, opts) {
+async function inspectExtractedPassSpecs(passName, specs, opts) {
+  // Preflight replacements and overrides across ALL matched pipelines before compiling the first one.
+  for (const spec of specs) {
+    const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
+    if (opts.materializeOverrides !== false) {
+      materializeOverrides(replaced, spec.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+    }
+  }
+  const runInspect = opts.inspectWgsl ?? inspectWgsl
   const results = []
   let totalNagaMs = 0
   let totalVulkanMs = 0
   for (const spec of specs) {
-    const r = inspectWgsl(spec.wgsl, {
+    const r = await runInspect(spec.wgsl, {
       ...opts,
       isFile: false,
       stage: spec.stage,
@@ -1026,8 +1291,8 @@ function inspectExtractedPassSpecs(passName, specs, opts) {
       overrides: spec.overrides,
       sourceLabel: `${passName}/${spec.label}`,
     })
-    totalNagaMs += r.timingMs.nagaMs
-    totalVulkanMs += r.timingMs.vulkanMs
+    totalNagaMs += r.timingMs?.nagaMs ?? 0
+    totalVulkanMs += r.timingMs?.vulkanMs ?? 0
     results.push({ label: spec.label, ...(spec.role ? { role: spec.role } : {}), overrides: spec.overrides, ...r })
   }
 
@@ -1044,6 +1309,242 @@ function inspectExtractedPassSpecs(passName, specs, opts) {
     vendorId: first?.vendorId ?? 0,
     driver: first?.driver ?? 'unknown',
     pipelines: results,
+    timingMs: {
+      nagaMs: Number(totalNagaMs.toFixed(1)),
+      vulkanMs: Number(totalVulkanMs.toFixed(1)),
+      totalMs: Number((totalNagaMs + totalVulkanMs).toFixed(1)),
+    },
+  }
+}
+
+/**
+ * Inspects a validated matrix of shader variants (`[{ name, constants?, overrides?, replace?, wgsl? }]`)
+ * layered on top of a `--wgsl`, `--vxshader`, `--pass`, or pre-extracted `{ specs }` target.
+ *
+ * Validates the matrix and preflights all WGSL replacements and override materializations upfront
+ * (failing fast with exitCode 2) before invoking `naga` / Vulkan for any variant.
+ */
+export async function inspectMatrix(target, variantsInput, opts = {}) {
+  const variants = validateMatrix(variantsInput)
+  const cliReplace = opts.replace ?? []
+  if (cliReplace.length) {
+    if (!Array.isArray(cliReplace)) {
+      throw usageError('Expected opts.replace to be an array of [old, new] pairs')
+    }
+    for (let i = 0; i < cliReplace.length; i++) {
+      const pair = cliReplace[i]
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string' || !pair[0]) {
+        throw usageError(`Expected [nonempty WGSL, replacement] at opts.replace[${i}]`)
+      }
+      if (pair[0] === pair[1]) {
+        throw usageError(`Unchanged WGSL replacement at opts.replace[${i}]`)
+      }
+    }
+  }
+
+  let baseSpecs
+  let targetMeta
+  if (Array.isArray(target?.specs)) {
+    if (!target.specs.length) throw usageError('inspectMatrix target.specs must be a non-empty array')
+    baseSpecs = target.specs.map((s) => ({ ...s, overrides: { ...(s.overrides ?? {}) } }))
+    targetMeta = { kind: target.kind ?? 'specs', pipelines: baseSpecs.map((s) => s.label ?? 'shader') }
+  } else if (target?.pass) {
+    if (target.pass === 'all') {
+      throw usageError(
+        `--matrix cannot be combined with --pass all; target a single pass (${ENGINE_PASSES.join(', ')}).`,
+      )
+    }
+    baseSpecs = await extractEnginePassShaders(target.pass, {
+      pipeline: target.pipeline ?? opts.pipeline,
+      entryPoint: target.entryPoint ?? opts.entryPoint,
+      f16: target.f16 ?? opts.f16,
+      overrides: {},
+    })
+    targetMeta = {
+      kind: 'pass',
+      pass: target.pass,
+      pipelines: baseSpecs.map((s) => s.label),
+    }
+  } else if (target?.wgsl !== undefined) {
+    const srcOrPath = target.wgsl
+    const isPath = opts.isFile ?? (
+      typeof srcOrPath === 'string' &&
+      !srcOrPath.includes('\n') &&
+      srcOrPath.length < 512 &&
+      existsSync(srcOrPath)
+    )
+    if (opts.isFile === true) {
+      if (!existsSync(srcOrPath)) throw usageError(`Cannot find WGSL file: ${resolve(srcOrPath)}`)
+      if (statSync(srcOrPath).isDirectory()) throw usageError(`Expected a WGSL file, got a directory: ${resolve(srcOrPath)}`)
+    }
+    const rawWgsl = isPath ? readFileSync(srcOrPath, 'utf8') : String(srcOrPath)
+    const label = opts.sourceLabel ?? (isPath ? resolve(srcOrPath) : '<inline-wgsl>')
+    baseSpecs = [{
+      label,
+      stage: opts.stage,
+      entryPoint: opts.entryPoint,
+      overrides: {},
+      wgsl: rawWgsl,
+    }]
+    targetMeta = { kind: 'wgsl', source: label, pipelines: [label] }
+  } else if (target?.vxshader) {
+    const { absPath, stage, entryPoint, wrappedWgsl, vxShader } = await compileVxShaderSource(target.vxshader, opts.stage)
+    baseSpecs = [{
+      label: absPath,
+      stage,
+      entryPoint,
+      overrides: {},
+      wgsl: wrappedWgsl,
+      vxShader,
+    }]
+    targetMeta = { kind: 'vxshader', source: absPath, pipelines: [absPath] }
+  } else {
+    throw usageError('inspectMatrix requires target { wgsl }, { vxshader }, { pass }, or { specs }')
+  }
+
+  const multiBase = baseSpecs.length > 1
+  const cliOverrides = opts.overrides ?? {}
+  const plan = []
+  for (const base of baseSpecs) {
+    const baseLabel = base.label ?? 'shader'
+    const baseFirstName = multiBase ? `${baseLabel}:${variants[0].name}` : variants[0].name
+    for (let vi = 0; vi < variants.length; vi++) {
+      const v = variants[vi]
+      const displayName = multiBase ? `${baseLabel}:${v.name}` : v.name
+      const effectiveReplace = [...cliReplace, ...v.replace]
+      const effectiveOverrides = {
+        ...(base.overrides ?? {}),
+        ...cliOverrides,
+        ...v.constants,
+        ...v.overrides,
+      }
+      const rawSource = v.wgsl ?? base.wgsl
+      let preparedWgsl
+      try {
+        const replaced = effectiveReplace.length ? applyWgslReplacements(rawSource, effectiveReplace) : rawSource
+        preparedWgsl = opts.materializeOverrides === false
+          ? replaced
+          : materializeOverrides(replaced, effectiveOverrides, { allowUnknown: !!opts.allowUnknownOverrides })
+      } catch (err) {
+        throw usageError(`Variant '${displayName}': ${err.message}`)
+      }
+      plan.push({
+        base,
+        baseLabel,
+        variant: v,
+        displayName,
+        isBaseline: vi === 0,
+        baselineName: baseFirstName,
+        effectiveReplace,
+        effectiveOverrides,
+        preparedWgsl,
+        sourceLabel: targetMeta.kind === 'pass'
+          ? `${targetMeta.pass}/${baseLabel}:${v.name}`
+          : `${baseLabel}:${v.name}`,
+      })
+    }
+  }
+
+  const runInspect = opts.inspectWgsl ?? inspectWgsl
+  const rows = []
+  const baselinesByBase = new Map()
+  let totalNagaMs = 0
+  let totalVulkanMs = 0
+  let device = 'unknown'
+  let vendorId = 0
+  let driver = 'unknown'
+
+  for (const item of plan) {
+    const r = await runInspect(item.preparedWgsl, {
+      ...opts,
+      isFile: false,
+      materializeOverrides: false,
+      replace: undefined,
+      stage: item.base.stage,
+      entryPoint: item.base.entryPoint,
+      overrides: item.effectiveOverrides,
+      sourceLabel: item.sourceLabel,
+    })
+    const nagaMs = r.timingMs?.nagaMs ?? 0
+    const vulkanMs = r.timingMs?.vulkanMs ?? 0
+    totalNagaMs += nagaMs
+    totalVulkanMs += vulkanMs
+    if (r.device && r.device !== 'unknown') {
+      device = r.device
+      vendorId = r.vendorId ?? vendorId
+      driver = r.driver ?? driver
+    }
+    const e = primaryExec(r) ?? {}
+    const binarySizeBytes = e.binarySizeBytes ?? null
+    const binarySizeKB = typeof binarySizeBytes === 'number'
+      ? Number((binarySizeBytes / 1024).toFixed(2))
+      : null
+
+    let deltas = null
+    if (item.isBaseline) {
+      baselinesByBase.set(item.baseLabel, r)
+    } else {
+      const baseReport = baselinesByBase.get(item.baseLabel)
+      if (baseReport && primaryExec(baseReport) && primaryExec(r)) {
+        const diff = diffIsa(baseReport, r)
+        const baseBin = primaryExec(baseReport).binarySizeBytes ?? null
+        deltas = {
+          verdict: diff.verdict,
+          registers: diff.deltas.registers.delta,
+          localMemoryBytes: diff.deltas.localMemoryBytes.delta,
+          spillCount: diff.deltas.spillCount.delta,
+          instructionCount: diff.deltas.instructionCount.delta,
+          binarySizeBytes: diff.deltas.binarySizeBytes.delta,
+          binarySizeKB: (typeof binarySizeBytes === 'number' && typeof baseBin === 'number')
+            ? Number(((binarySizeBytes - baseBin) / 1024).toFixed(2))
+            : null,
+          estimatedOccupancyPct: diff.deltas.estimatedOccupancyPct.delta,
+        }
+      }
+    }
+
+    rows.push({
+      name: item.displayName,
+      variantName: item.variant.name,
+      baseLabel: item.baseLabel,
+      baselineName: item.baselineName,
+      isBaseline: item.isBaseline,
+      label: `${item.baseLabel}:${item.variant.name}`,
+      ...(item.base.role ? { role: item.base.role } : {}),
+      ...(item.base.vxShader ? { vxShader: item.base.vxShader } : {}),
+      source: r.source ?? item.sourceLabel,
+      stage: r.stage ?? item.base.stage ?? 'unknown',
+      entryPoint: r.entryPoint ?? item.base.entryPoint ?? 'unknown',
+      overrides: item.effectiveOverrides,
+      replaceCount: item.effectiveReplace.length,
+      registers: e.registers ?? null,
+      localMemoryBytes: e.localMemoryBytes ?? null,
+      spillCount: e.spillCount ?? null,
+      instructionCount: e.instructionCount ?? null,
+      instructionCountSource: e.instructionCountSource ?? null,
+      binarySizeBytes,
+      binarySizeKB,
+      occupancyPct: e.occupancyPct ?? null,
+      estimatedOccupancyPct: e.estimatedOccupancyPct ?? null,
+      deltas,
+      device: r.device ?? device,
+      vendorId: r.vendorId ?? vendorId,
+      driver: r.driver ?? driver,
+      reflectedBindings: r.reflectedBindings ?? 0,
+      primary: r.primary ?? null,
+      executables: r.executables ?? [],
+      timingMs: r.timingMs ?? { nagaMs: 0, vulkanMs: 0, totalMs: 0 },
+    })
+  }
+
+  return {
+    mode: 'matrix',
+    target: targetMeta,
+    device,
+    vendorId,
+    driver,
+    baseline: variants[0].name,
+    variants: rows,
     timingMs: {
       nagaMs: Number(totalNagaMs.toFixed(1)),
       vulkanMs: Number(totalVulkanMs.toFixed(1)),
@@ -1070,7 +1571,78 @@ function fmtInstr(count, source) {
   return source === 'binarySize/16' ? `~${count} (est)` : String(count)
 }
 
+function fmtKB(bytes) {
+  if (bytes === null || bytes === undefined) return 'n/a'
+  return `${(bytes / 1024).toFixed(1)} KB`
+}
+
+function fmtSignedKB(deltaBytes) {
+  if (deltaBytes === null || deltaBytes === undefined) return 'n/a'
+  if (deltaBytes !== 0 && Math.abs(deltaBytes) < 102) {
+    return `${deltaBytes > 0 ? '+' : ''}${deltaBytes} B`
+  }
+  const kb = (deltaBytes / 1024).toFixed(1)
+  return deltaBytes > 0 ? `+${kb} KB` : `${kb} KB`
+}
+
+export function formatMatrixReport(report) {
+  const rows = report.variants ?? []
+  const targetDesc = report.target?.kind === 'pass'
+    ? (report.target.pipelines?.length === 1 ? report.target.pipelines[0] : report.target.pass)
+    : (report.target?.source ?? 'shader')
+  const multiBase = (report.target?.pipelines?.length ?? 1) > 1
+  const baselineNote = multiBase
+    ? `Baseline: first variant per pipeline (${report.baseline})`
+    : `Baseline: ${report.baseline}`
+  const hasSpills = rows.some((r) => r.spillCount !== null && r.spillCount !== undefined)
+
+  const headers = [
+    'Variant',
+    'Regs', 'dRegs',
+    'LocalMem', 'dLocalMem',
+    ...(hasSpills ? ['Spills', 'dSpills'] : []),
+    'Instr', 'dInstr',
+    'BinSize', 'dBinSize',
+    'Occ<=', 'dOcc',
+  ]
+  const rightAlign = new Set(headers.slice(1))
+
+  const tableRows = rows.map((r) => {
+    const d = r.deltas
+    const dash = r.isBaseline || !d
+    const occVal = r.occupancyPct !== null && r.occupancyPct !== undefined
+      ? fmtNum(r.occupancyPct, '%')
+      : fmtNum(r.estimatedOccupancyPct, '%')
+    return [
+      r.name,
+      fmtNum(r.registers),
+      dash ? '-' : fmtSigned(d.registers),
+      fmtNum(r.localMemoryBytes, 'B'),
+      dash ? '-' : fmtSigned(d.localMemoryBytes, 'B'),
+      ...(hasSpills ? [fmtNum(r.spillCount), dash ? '-' : fmtSigned(d.spillCount)] : []),
+      fmtInstr(r.instructionCount, r.instructionCountSource),
+      dash ? '-' : fmtSigned(d.instructionCount),
+      fmtKB(r.binarySizeBytes),
+      dash ? '-' : fmtSignedKB(d.binarySizeBytes),
+      occVal,
+      dash ? '-' : fmtSigned(d.estimatedOccupancyPct, '%'),
+    ]
+  })
+
+  const widths = headers.map((h, col) => Math.max(h.length, ...tableRows.map((row) => row[col].length)))
+  const fmtRow = (cells) => '  ' + cells.map((c, col) => (
+    rightAlign.has(headers[col]) ? c.padStart(widths[col]) : c.padEnd(widths[col])
+  )).join('  ')
+
+  const sep = '  ' + widths.map((w) => '-'.repeat(w)).join('  ')
+  const head = `ISA matrix (${targetDesc}) on ${report.device} (${report.driver}) [${report.timingMs?.totalMs ?? 0} ms]`
+  return [head, `  ${baselineNote}`, fmtRow(headers), sep, ...tableRows.map(fmtRow)].join('\n')
+}
+
 export function formatReport(report) {
+  if (report.mode === 'matrix' && Array.isArray(report.variants)) {
+    return formatMatrixReport(report)
+  }
   if (report.pass === 'all') {
     return Object.entries(report.passes).map(([, p]) => formatReport(p)).join('\n\n')
   }
@@ -1122,11 +1694,14 @@ export function formatDiff(diff) {
 // ── CLI entry point ──────────────────────────────────────────────────────────
 
 export function parseCli(argv) {
-  const opts = { overrides: {}, json: false, dumpIr: false, listDevices: false }
+  const opts = { overrides: {}, replace: [], json: false, dumpIr: false, listDevices: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    const need = (flag) => {
-      if (i + 1 >= argv.length) throw new Error(`Missing argument for ${flag}`)
+    const need = (flag, isUsage = false) => {
+      if (i + 1 >= argv.length) {
+        const msg = `Missing argument for ${flag}`
+        throw isUsage ? usageError(msg) : new Error(msg)
+      }
       return argv[++i]
     }
     if (a === '--wgsl') opts.wgsl = need(a)
@@ -1139,11 +1714,22 @@ export function parseCli(argv) {
     else if (a === '--entry') opts.entryPoint = need(a)
     else if (a === '--device') opts.device = need(a)
     else if (a === '--layout') opts.layoutPath = need(a)
-    else if (a === '--override') {
-      const kv = need(a)
-      const eq = kv.indexOf('=')
-      if (eq < 1) throw new Error(`Invalid --override '${kv}' (expected NAME=VALUE)`)
-      opts.overrides[kv.slice(0, eq)] = kv.slice(eq + 1)
+    else if (a === '--override' || a.startsWith('--override=') || a === '--const' || a.startsWith('--const=')) {
+      const flag = a.startsWith('--const') ? '--const' : '--override'
+      const kv = a === flag ? need(flag, true) : a.slice(flag.length + 1)
+      const [k, v] = parseOverrideAssignment(kv, flag)
+      opts.overrides[k] = v
+    }
+    else if (a === '--replace' || a.startsWith('--replace=')) {
+      const pair = a === '--replace' ? need('--replace', true) : a.slice('--replace='.length)
+      opts.replace.push(parseReplaceAssignment(pair))
+    }
+    else if (a === '--matrix' || a.startsWith('--matrix=')) {
+      const file = a === '--matrix' ? argv[++i] : a.slice('--matrix='.length)
+      if (!file?.trim() || (a === '--matrix' && file.startsWith('-'))) {
+        throw usageError('Missing file path for --matrix')
+      }
+      opts.matrix = file
     }
     else if (a === '--out' || a.startsWith('--out=')) {
       const file = a === '--out' ? argv[++i] : a.slice('--out='.length)
@@ -1160,21 +1746,118 @@ export function parseCli(argv) {
   return opts
 }
 
+/** Validates an `--out` file path upfront (rejects existing directories or non-directory parent paths). */
+export function validateOutPath(outPath) {
+  if (typeof outPath !== 'string' || !outPath.trim()) {
+    throw usageError('Missing file path for --out')
+  }
+  const abs = resolve(outPath)
+  if (existsSync(abs) && statSync(abs).isDirectory()) {
+    throw usageError(`--out path is an existing directory: ${abs}`)
+  }
+  let cur = dirname(abs)
+  while (true) {
+    if (existsSync(cur)) {
+      if (!statSync(cur).isDirectory()) {
+        throw usageError(`--out parent path is not a directory: ${cur}`)
+      }
+      break
+    }
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+}
+
+function writeOutPayload(out, payload) {
+  validateOutPath(out)
+  mkdirSync(dirname(out), { recursive: true })
+  writeFileSync(out, payload)
+}
+
 /** Saves the JSON payload when `--out` is given, and returns what stdout gets: that JSON, or the summary. */
 export function emitResult(result, text, { json = false, out } = {}) {
   const payload = JSON.stringify(result, null, 2) + '\n'
-  if (out) {
-    mkdirSync(dirname(out), { recursive: true })
-    writeFileSync(out, payload)
-  }
+  if (out) writeOutPayload(out, payload)
   return json ? payload : text + '\n'
 }
 
-async function inspectAnyPath(filePath, opts) {
-  const ext = extname(filePath).toLowerCase()
-  if (ext === '.spv') return inspectSpirv(filePath, { ...opts, validateSpirv: true })
-  if (ext === '.vxshader') return inspectVxShader(filePath, opts)
-  return inspectWgsl(filePath, { ...opts, isFile: true })
+/**
+ * Compares two shader files (`--diff <before> <after>`).
+ * Rejects `--replace`/`--const`/`--override` when either operand is `.spv`, and preflights
+ * both WGSL/vxshader operands before invoking `naga` or Vulkan on either.
+ */
+export async function inspectDiff(beforePath, afterPath, opts = {}) {
+  const hasOverrides = Object.keys(opts.overrides ?? {}).length > 0
+  const hasReplace = (opts.replace?.length ?? 0) > 0
+  const isBeforeSpv = extname(beforePath).toLowerCase() === '.spv'
+  const isAfterSpv = extname(afterPath).toLowerCase() === '.spv'
+  if (isBeforeSpv || isAfterSpv) {
+    if (hasReplace) {
+      throw usageError('--replace cannot be combined with .spv inputs in --diff')
+    }
+    if (hasOverrides) {
+      throw usageError('--override/--const cannot be combined with .spv inputs in --diff')
+    }
+  }
+
+  const prepared = []
+  for (const filePath of [beforePath, afterPath]) {
+    const ext = extname(filePath).toLowerCase()
+    if (ext === '.spv') {
+      const abs = resolve(filePath)
+      if (!existsSync(abs)) throw usageError(`Cannot find SPIR-V file: ${abs}`)
+      if (statSync(abs).isDirectory()) throw usageError(`Expected a SPIR-V file, got a directory: ${abs}`)
+      prepared.push({ kind: 'spv', filePath })
+    } else if (ext === '.vxshader') {
+      const compiled = await compileVxShaderSource(filePath, opts.stage)
+      const replaced = hasReplace ? applyWgslReplacements(compiled.wrappedWgsl, opts.replace) : compiled.wrappedWgsl
+      const wgsl = opts.materializeOverrides === false
+        ? replaced
+        : materializeOverrides(replaced, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+      prepared.push({ kind: 'vxshader', compiled, wgsl })
+    } else {
+      const abs = resolve(filePath)
+      if (!existsSync(abs)) throw usageError(`Cannot find WGSL file: ${abs}`)
+      if (statSync(abs).isDirectory()) throw usageError(`Expected a WGSL file, got a directory: ${abs}`)
+      const rawWgsl = readFileSync(abs, 'utf8')
+      const replaced = hasReplace ? applyWgslReplacements(rawWgsl, opts.replace) : rawWgsl
+      const wgsl = opts.materializeOverrides === false
+        ? replaced
+        : materializeOverrides(replaced, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+      prepared.push({ kind: 'wgsl', abs, wgsl })
+    }
+  }
+
+  const runInspect = opts.inspectWgsl ?? inspectWgsl
+  const runSpirv = opts.inspectSpirv ?? inspectSpirv
+  const reports = []
+  for (const item of prepared) {
+    if (item.kind === 'spv') {
+      reports.push(await runSpirv(item.filePath, { ...opts, validateSpirv: true }))
+    } else if (item.kind === 'vxshader') {
+      const r = await runInspect(item.wgsl, {
+        ...opts,
+        isFile: false,
+        materializeOverrides: false,
+        replace: undefined,
+        stage: item.compiled.stage,
+        entryPoint: item.compiled.entryPoint,
+        sourceLabel: item.compiled.absPath,
+      })
+      reports.push({ ...r, vxShader: item.compiled.vxShader })
+    } else {
+      reports.push(await runInspect(item.wgsl, {
+        ...opts,
+        isFile: false,
+        materializeOverrides: false,
+        replace: undefined,
+        sourceLabel: item.abs,
+      }))
+    }
+  }
+
+  return diffIsa(reports[0], reports[1])
 }
 
 async function main() {
@@ -1195,7 +1878,10 @@ async function main() {
       '  --stage <compute|fragment|vertex>  Target shader stage',
       '  --entry <name>                     Target entry point (marchVis, marchShade, --wgsl, --spv)',
       '  --pipeline <name|all>              Variant/sub-pipeline (marchShade: day|night|live-sun|all; taa/puffs: pipeline name)',
-      '  --override <NAME=VALUE>            Specialize WGSL override constant (repeatable)',
+      '  --override <NAME=VALUE>            Specialize WGSL override constant (repeatable; layers on top of pass defaults)',
+      '  --const <NAME=VALUE>               Alias for --override (repeatable; matches frame-lab.mjs)',
+      '  --replace <old=new>                Literal global WGSL replacement split on first = (repeatable; fails fast if missing)',
+      '  --matrix <variants.json>           Compare an array of { name, constants?, overrides?, replace? } variants (frame-lab.mjs compatible)',
       '  --device <substr|index>            Select Vulkan GPU (default: discrete NVIDIA)',
       '  --layout <layout.json>             Override automatic SPIR-V descriptor reflection',
       '  --dump-ir                          Query driver internal representations',
@@ -1205,15 +1891,38 @@ async function main() {
     process.exit(opts.help ? 0 : 2)
   }
 
+  if (opts.out) validateOutPath(opts.out)
+
+  const hasOverrides = Object.keys(opts.overrides).length > 0
+  if (opts.replace.length && (opts.listDevices || opts.spv)) {
+    throw usageError('--replace cannot be combined with --spv or --list-devices')
+  }
+  if (hasOverrides && (opts.listDevices || opts.spv)) {
+    throw usageError('--override/--const cannot be combined with --spv or --list-devices')
+  }
+
   let out
   let text
-  if (opts.listDevices) {
+  if (opts.matrix) {
+    if (opts.listDevices || opts.spv || opts.diff) {
+      throw usageError('--matrix can only be combined with --wgsl, --vxshader, or --pass <name>')
+    }
+    if (opts.pass === 'all') {
+      throw usageError(`--matrix cannot be combined with --pass all; target a single pass (${ENGINE_PASSES.join(', ')})`)
+    }
+    const variants = await loadMatrixFile(opts.matrix)
+    const target = opts.wgsl
+      ? { wgsl: opts.wgsl }
+      : opts.vxshader
+        ? { vxshader: opts.vxshader }
+        : { pass: opts.pass, pipeline: opts.pipeline, entryPoint: opts.entryPoint }
+    out = await inspectMatrix(target, variants, { ...opts, isFile: !!opts.wgsl })
+    text = formatReport(out)
+  } else if (opts.listDevices) {
     out = listDevices()
     text = out.devices.map((d) => `[${d.index}] ${d.name} (${d.driverName} ${d.driverInfo}) execProps=${d.pipelineExecutableProperties}`).join('\n')
   } else if (opts.diff) {
-    const before = await inspectAnyPath(opts.diff[0], opts)
-    const after = await inspectAnyPath(opts.diff[1], opts)
-    out = diffIsa(before, after)
+    out = await inspectDiff(opts.diff[0], opts.diff[1], opts)
     text = formatDiff(out)
   } else if (opts.wgsl) {
     out = inspectWgsl(opts.wgsl, { ...opts, isFile: true })
@@ -1229,12 +1938,14 @@ async function main() {
     text = formatReport(out)
   }
 
-  process.stdout.write(emitResult(out, text, opts))
+  const payload = JSON.stringify(out, null, 2) + '\n'
+  process.stdout.write(opts.json ? payload : text + '\n')
+  if (opts.out) writeOutPayload(opts.out, payload)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((err) => {
     console.error(`shader-isa: ${err.message}`)
-    process.exit(1)
+    process.exit(typeof err?.exitCode === 'number' ? err.exitCode : 1)
   })
 }
