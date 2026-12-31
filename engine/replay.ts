@@ -7,9 +7,10 @@
 //   node replay.ts <bundle.json> [--out DIR] [--url http://127.0.0.1:port] [--dist dist-sf] [--headed]
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, extname, join, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { arg, chrome, here, serve, still } from './test/kit.mjs'
+import { arg, chrome, here, serve, shotBuffer, still } from './test/kit.mjs'
+import { mirrorPage } from './test/lib/mirror.ts'
 import { plain } from './player/serve.ts'
 import { classifyFeedback } from './scan.ts'
 import type { Browser, Page } from 'playwright'
@@ -612,6 +613,15 @@ export async function replayUncleanExit(page: Page, unclean: UncleanExit | null 
 }
 
 /**
+ * Writes the page's picture with the world in it: a bare `page.screenshot` has a blank where headless Chrome's WebGPU
+ * canvas is (#3004). The page's context must have had `mirrorPage`. Throws when the world cannot be read,
+ * or no picture of its last frame comes `within` so many milliseconds.
+ */
+export async function captureReplayShot(page: Page, path: string, within = 15_000) {
+  writeFileSync(path, await shotBuffer(page, { requireCanvas: true, within }))
+}
+
+/**
  * Replays a saved feedback or session bundle against the live engine in headless Chrome.
  * Can be called programmatically (e.g. from games/voxels-world/test/telemetry.mjs) or via CLI.
  */
@@ -651,8 +661,25 @@ export async function replayBundle(bundlePath: string, options: { out?: string; 
   const viewport = Array.isArray(meta.viewport) && meta.viewport.length === 2 ? { width: Math.max(320, Math.min(1920, meta.viewport[0])), height: Math.max(240, Math.min(1200, meta.viewport[1])) } : { width: 1280, height: 720 }
 
   const pageErrors: string[] = []
+  /** Which pictures were taken without the world's canvas, or not at all, and why. */
+  const screenshotWarnings: string[] = []
+  const warnShot = (path: string, what: string, err: unknown) => {
+    const warning = `${basename(path)}: ${what}: ${err instanceof Error ? err.message : String(err)}`
+    screenshotWarnings.push(warning)
+    console.warn(`replay: ${warning}`)
+  }
+  // A crash bundle can lose the GPU again: its report is still worth having, with whatever picture the browser gives.
+  const shoot = async (page: Page, path: string) => {
+    try {
+      await captureReplayShot(page, path)
+    } catch (err) {
+      warnShot(path, 'the world canvas could not be captured, so this is a plain page screenshot', err)
+      await page.screenshot({ path }).catch((e) => warnShot(path, 'no picture was taken', e))
+    }
+  }
   try {
     const context = await browser.newContext({ viewport, deviceScaleFactor: 1 })
+    await mirrorPage(context)
     const page = await context.newPage()
     page.on('pageerror', (e) => pageErrors.push(e.message))
 
@@ -750,7 +777,7 @@ export async function replayBundle(bundlePath: string, options: { out?: string; 
     }
 
     const replayViewPath = join(outDir, 'replay-view.png')
-    await page.screenshot({ path: replayViewPath })
+    await shoot(page, replayViewPath)
     const replayPick = await page.evaluate((pin) => globalThis.engine.recorder!.pickAt(pin ?? null), bundle.feedback?.pin ?? null)
 
     const origPick = bundle.pick || null
@@ -784,7 +811,7 @@ export async function replayBundle(bundlePath: string, options: { out?: string; 
         )
 
         const physShot = join(outDir, 'replay-physics-end.png')
-        await page.screenshot({ path: physShot })
+        await shoot(page, physShot)
         const physState = await page.evaluate(() => {
           const e = globalThis.engine
           const ride = e.alive?.riding ? e.alive.where(e.alive.riding) : null
@@ -846,7 +873,7 @@ export async function replayBundle(bundlePath: string, options: { out?: string; 
           if (trState.anomalies.some((a) => matchKinds.has(a.kind)) || Date.now() >= deadline) break
         }
         const trShot = join(outDir, 'replay-traffic-end.png')
-        await page.screenshot({ path: trShot })
+        await shoot(page, trShot)
         const vehAnom = trState.anomalies.filter((a) => matchKinds.has(a.kind))
         trafficRepro = {
           streetRng: firstKf.streetRng,
@@ -875,6 +902,7 @@ export async function replayBundle(bundlePath: string, options: { out?: string; 
       editsReplayed: editsToApply.length,
       unreplayableEdits: bundle.summary?.unreplayableEdits ?? null,
       pageErrors,
+      screenshotWarnings,
       visual: {
         pose: visualPose,
         screenshot: replayViewPath,
