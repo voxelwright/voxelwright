@@ -143,6 +143,8 @@ node scripts/report-triage.ts ingest       # ingest active prod+dev F8 reports +
 npm --prefix engine run pre-push:shaders    # fast (~10-15 s) local GPU pre-push check (3-camera GPU pass diff vs engine/perf-baseline.json + First-5-Min smoke burst asserting latePipelineCompiles === 0); wired into .githooks/pre-push (which also checks vw-review-receipt.json when VW_REQUIRE_REVIEW=1 / VW_REQUIRE_DUAL_REVIEW=1 or the worktree sentinel is present)
 ```
 
+To inspect the first reported hit on a [sprint through a broken wall](/gameplay#compare-two-runs-at-a-wall), pass the saved course JSON to `scripts/gameplay-lab.ts`. Compare two captures by passing their paths in order. The solver reports impacts by step and the camera records the pose at step end.
+
 The linker installs packages once per lockfile hash under `~/.cache/vw-node-modules`. Set `VW_NODE_MODULES_STORE` to use another cache root. It replaces old links to the main checkout automatically and leaves real directories alone. The root gate checks packages before running other checks. Use `node scripts/worktree-link.ts --check` to check the SF build too.
 
 Never run `npm ci` in a linked worktree. Avoid `npm install` there too. Some npm versions replace the link with a private directory, which the linker leaves alone. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.ts` from the repository root.
