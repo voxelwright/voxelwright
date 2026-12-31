@@ -65,7 +65,7 @@ low-profile hardware tier suited to live gameplay HUDs over a 3D scene:
 
 ## Machined smoked-glass look (UI v1)
 
-The Public Release 1 HUD, radial wheel, Settings console, Garage and Podium share one hardware
+The HUD, radial wheel, Settings console, Garage and Podium share one hardware
 language (#1328, owner, December 10, 2026). The primitives are plain CSS in `css/hardware-v2.css` and
 work with any finish (`data-vx-finish="alloy|opal|walnut|smoke"`); a live renderer can take over a
 housing with `data-vx-live` and the painted faces step aside with no layout shift.
