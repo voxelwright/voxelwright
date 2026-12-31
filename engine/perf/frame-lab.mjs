@@ -24,6 +24,14 @@ import {
   unpackTriptychRgba,
   upscaleTileGrid,
 } from './frame-debug.ts'
+import {
+  buildCandidateFromExtracted,
+  createOverlayCoreWasmHandler,
+  extractWorktreeCandidate,
+  flattenCapturedPasses,
+  normalizeLiveMarchRuntime,
+  validateBuiltSfDist,
+} from './cand-extract.ts'
 import { classifyShadeTiles16 } from '../page/march-shade/tile-lists.ts'
 
 const ENGINE_DIR = fileURLToPath(new URL('..', import.meta.url))
@@ -131,20 +139,55 @@ function tuple(value, n) {
   return list
 }
 
-export async function withFrame({ pass, view = 'clay-calm', at, look, size, scale = 1, dist, beforeFreeze }, run) {
+/** Browser-side helper: snapshots world/feature config from `globalThis.engine` for `--cand-overlay` worktree extraction. */
+export function readLiveMarchRuntimeInPage(e = globalThis.engine) {
+  const w = e?.world
+  const g = e?.gpu
+  const m = e?.march
+  return {
+    world: w ? {
+      stride: w.stride,
+      levels: Array.isArray(w.levels) ? w.levels.map(lv => ({ grid: lv?.grid })) : [],
+      options: w.options ? {
+        grid: w.options.grid,
+        fine: w.options.fine,
+        bricks: w.options.bricks,
+        surveyedWalls: w.options.surveyedWalls,
+        fineSun: w.options.fineSun,
+        roadMaterial: w.options.roadMaterial,
+      } : {},
+    } : null,
+    canF16: typeof g?.canF16 === 'boolean' ? g.canF16 : Boolean(g?.device?.features?.has?.('shader-f16')),
+    canGroundTrails: typeof m?.canGroundTrails === 'boolean' ? m.canGroundTrails : true,
+    behind: Boolean(m?.behind),
+    sceneFormat: typeof g?.sceneFormat === 'string' ? g.sceneFormat : (typeof g?.format === 'string' ? g.format : 'rgba16float'),
+  }
+}
+
+export function wrapFrameError(err, errors = []) {
+  const baseMessage = err instanceof Error ? err.message : String(err)
+  const wrapped = Error([baseMessage, ...errors.slice(-4)].join('\n'), { cause: err })
+  if (err && typeof err === 'object' && Number.isInteger(err.exitCode)) {
+    wrapped.exitCode = err.exitCode
+  }
+  return wrapped
+}
+
+export async function withFrame({ pass, view = 'clay-calm', at, look, size, scale = 1, dist, pureDist = false, beforeFreeze, prepareCandidate }, run) {
   const preset = VIEWS[view]
   if (!preset) throw Error('Unknown view ' + view)
   const [width, height] = tuple(size ?? preset.size, 2)
   const [x, y, z] = at ? tuple(at, 3) : preset.at
   const [yaw, pitch] = look ? tuple(look, 2) : preset.look
   if (![width, height].every(v => Number.isInteger(v) && v > 0) || !(scale > 0 && scale <= 1)) throw Error('Expected positive size and scale in (0,1]')
-  const staleDistWarning = detectStaleLinkedDist({ distArg: dist })
+  const staleDistWarning = pureDist ? null : detectStaleLinkedDist({ distArg: dist })
   if (staleDistWarning) console.error('warn: ' + staleDistWarning)
-  const staleCoreWarning = detectStaleCoreWasm()
+  const staleCoreWarning = pureDist ? null : detectStaleCoreWasm()
   if (staleCoreWarning) console.error('warn: ' + staleCoreWarning)
-  const [{ here, launchChrome, quiet, turn }, { overlay }, { encodePNG, initScript }] = await Promise.all([
+  const [{ here, launchChrome, quiet, turn }, { overlay }, { plain }, { encodePNG, initScript }] = await Promise.all([
     import('../test/kit.mjs'),
     import('../test/sf-overlay.mjs'),
+    import('../player/serve.ts'),
     import('./frame-lab-lib.mjs'),
   ])
   const resolvedDist = dist ?? process.env.ENGINE_SF_DIST ?? resolve(here, 'dist-sf')
@@ -152,19 +195,17 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
     intro: 0, cars: 0, people: 0, hour: 13, rain: 0, scale, sound: 0 })
   const back = await turn()
   let site, browser, unlock
-  try {
-    site = await overlay(resolve(resolvedDist), here)
-    browser = await launchChrome()
-    const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 })
-    const errors = []
-    page.on('pageerror', err => errors.push(err.message))
-    page.on('console', msg => { if (msg.type() === 'error' && !msg.text().startsWith('Failed to load resource')) errors.push(msg.text().slice(0, 400)) })
-    await page.addInitScript({ content: initScript })
-    await page.addInitScript(() => localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'ultra', autoDetect: false })))
-    await page.goto(site.url + '/sf/index.html?' + query, { waitUntil: 'domcontentloaded', timeout: 120000 })
+  async function openReadyPage(url, extraBeforeFreeze) {
+    const p = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 })
+    const errs = []
+    p.on('pageerror', err => errs.push(err.message))
+    p.on('console', msg => { if (msg.type() === 'error' && !msg.text().startsWith('Failed to load resource')) errs.push(msg.text().slice(0, 400)) })
+    await p.addInitScript({ content: initScript })
+    await p.addInitScript(() => localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'ultra', autoDetect: false })))
+    await p.goto(url + '/sf/index.html?' + query, { waitUntil: 'domcontentloaded', timeout: 120000 })
     try {
-      await page.waitForFunction(() => document.documentElement.dataset.failed === '1' || globalThis.engine?.seen?.whole > 0, null, { timeout: 120000 })
-      await page.evaluate(({ x, y, z, yaw, pitch, above, scale }) => {
+      await p.waitForFunction(() => document.documentElement.dataset.failed === '1' || globalThis.engine?.seen?.whole > 0, null, { timeout: 120000 })
+      await p.evaluate(({ x, y, z, yaw, pitch, above, scale }) => {
         const e = globalThis.engine
         if (document.documentElement.dataset.failed === '1' || !e || !window.frameLab) throw Error('SF or WebGPU failed to start')
         e.realmControls?.fold?.(true)
@@ -174,12 +215,24 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
         e.hour = 13
         e.rain = 0
       }, { x, y, z, yaw, pitch, above: preset.above, scale: Number(scale) })
-      await page.waitForFunction(() => window.frameLab.ready(), null, { timeout: 120000 })
-      const preCapture = beforeFreeze ? await beforeFreeze(page, { width, height, scale: Number(scale) }) : null
-      if (beforeFreeze) {
+      await p.waitForFunction(() => window.frameLab.ready(), null, { timeout: 120000 })
+      const preCapture = extraBeforeFreeze ? await extraBeforeFreeze(p, { width, height, scale: Number(scale) }) : null
+      if (extraBeforeFreeze) {
         // Extra debug draws (e.g. COUNT step readback) may compile a variant and bump totalCompiled.
-        await page.waitForFunction(() => window.frameLab.ready(), null, { timeout: 120000 })
+        await p.waitForFunction(() => window.frameLab.ready(), null, { timeout: 120000 })
       }
+      return { page: p, errors: errs, preCapture }
+    } catch (err) {
+      await p.close().catch(() => {})
+      throw wrapFrameError(err, errs)
+    }
+  }
+  try {
+    site = pureDist ? await plain(resolve(resolvedDist), '127.0.0.1', 0) : await overlay(resolve(resolvedDist), here)
+    browser = await launchChrome()
+    const { page, errors, preCapture } = await openReadyPage(site.url, beforeFreeze)
+    try {
+      const runtime = normalizeLiveMarchRuntime(await page.evaluate(readLiveMarchRuntimeInPage))
       const frame = await page.evaluate(async label => {
         const e = globalThis.engine, info = e.gpu.device.adapterInfo
         if (!window.frameLab.ready()) throw Error('Frame became unstable before capture')
@@ -188,6 +241,35 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
         if (upgradesPending || playCompilesPending) throw Error('Pipeline compilation resumed during capture')
         return { upgradesPending, playCompilesPending, tiled: e.march.shadeDrawn.tiled, pose: { ...e.pose }, scale: e.scale, adapter: [info.vendor, info.architecture, info.description].join(' ').trim(), passes }
       }, pass)
+      const captureCandidatePasses = async ({ distDir, useOverlay = false }) => {
+        let candSite, candPage
+        try {
+          if (useOverlay) {
+            const extraHandler = createOverlayCoreWasmHandler({ distDir, codeDir: here })
+            candSite = await overlay(resolve(distDir), here, {
+              allowMissingWasm: Boolean(extraHandler),
+              ...(extraHandler ? { extraHandler } : {}),
+            })
+          } else {
+            candSite = await plain(resolve(distDir), '127.0.0.1', 0)
+          }
+          const opened = await openReadyPage(candSite.url, null)
+          candPage = opened.page
+          try {
+            return await candPage.evaluate(async label => {
+              if (!window.frameLab.ready()) throw Error('Candidate frame became unstable before capture')
+              return window.frameLab.capture(label)
+            }, pass)
+          } catch (err) {
+            throw wrapFrameError(err, opened.errors)
+          }
+        } finally {
+          try { await candPage?.close() } finally { candSite?.stop() }
+        }
+      }
+      const preparedCandidate = prepareCandidate
+        ? await prepareCandidate({ ...frame, view, width, height }, { runtime, resolvedDist: resolve(resolvedDist), captureCandidatePasses })
+        : null
       if (pass) {
         // heavy lends a turn with a five-second startup wait. Give other SF
         // checks time to finish after capture, before taking the timestamps.
@@ -215,9 +297,9 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
           imageHeight: res.image.height,
         }
       }
-      return await run({ ...frame, view, width, height, staleDistWarning, staleCoreWarning }, measure, { page, preCapture, benchPreview })
+      return await run({ ...frame, view, width, height, staleDistWarning, staleCoreWarning }, measure, { page, preCapture, benchPreview, preparedCandidate, runtime })
     } catch (err) {
-      throw Error([err.message, ...errors.slice(-4)].join('\n'), { cause: err })
+      throw wrapFrameError(err, errors)
     }
   } finally {
     unlock?.()
@@ -231,7 +313,8 @@ const usage = `node engine/perf/frame-lab.mjs list | bench | ablate | inspect <r
   --pass march-vis|march-shade|LABEL|PREFIX* --iters 32 (even ABBA pair count) --passes
 bench
   --wgsl source.wgsl | --replace 'old=new' (repeatable) | --patch edits.json
-  --const KEY=NUMBER (repeatable) --diff-png triptych.png [--passes]
+  --cand-overlay | --cand-dist <dir> (compare live worktree or second built dist vs pure --dist base on one frozen frame)
+  --const KEY=NUMBER (repeatable; layers on top of edits or --cand-overlay/--cand-dist) --diff-png triptych.png [--passes]
 ablate
   --preset vis-lobes|shade-flags | --matrix variants.json [--passes]
   USE_GTAO=0 selects the legacy openness() raymarch for ambient occlusion.
@@ -375,8 +458,59 @@ export async function inspectReport(filePath, { passes = false, json = false } =
   }
   return table
 }
-const INSPECT_DISALLOWED_OPTS = ['view', 'at', 'look', 'size', 'scale', 'dist', 'pass', 'iters', 'preset', 'matrix', 'patch', 'wgsl', 'diff-png', 'at-px', 'worst-diff', 'kind', 'out', 'max']
+const INSPECT_DISALLOWED_OPTS = ['view', 'at', 'look', 'size', 'scale', 'dist', 'pass', 'iters', 'preset', 'matrix', 'patch', 'wgsl', 'diff-png', 'at-px', 'worst-diff', 'kind', 'out', 'max', 'cand-overlay', 'cand-dist']
 const DEBUG_COMMANDS = new Set(['pixel', 'stats', 'heatmap'])
+
+/** Validates `--cand-overlay` and `--cand-dist <dir>` CLI combinations up front (exit code 2 on error). */
+export function validateBenchCandidateOptions(opts, { engineDir = ENGINE_DIR, envDist = process.env.ENGINE_SF_DIST } = {}) {
+  const candOverlay = Boolean(opts['cand-overlay'])
+  const hasCandDist = opts['cand-dist'] !== undefined
+  if (!candOverlay && !hasCandDist) return null
+  if (candOverlay && hasCandDist) {
+    throw usageError('Choose at most one of --cand-overlay or --cand-dist')
+  }
+  if (opts.wgsl || opts.replace.length || opts.patch) {
+    throw usageError('--cand-overlay and --cand-dist cannot be combined with --wgsl, --replace, or --patch (use --const to layer override constants)')
+  }
+  const baseRaw = opts.dist ?? envDist ?? resolve(engineDir, 'dist-sf')
+  const baseDist = validateBuiltSfDist(baseRaw, opts.dist ? '--dist' : 'base dist')
+  if (hasCandDist) {
+    const candDist = validateBuiltSfDist(opts['cand-dist'], '--cand-dist')
+    return { mode: 'cand-dist', baseDist, candDist }
+  }
+  return { mode: 'cand-overlay', baseDist, candDist: null }
+}
+
+/** Resolves a `--cand-overlay` or `--cand-dist` candidate variant against captured base passes. */
+export async function resolveCandidateBenchVariant({
+  mode,
+  baseDist,
+  candDist,
+  basePasses,
+  runtime,
+  constants = {},
+  extractWorktree = extractWorktreeCandidate,
+  captureCandidatePasses,
+}) {
+  if (mode === 'cand-dist') {
+    if (typeof captureCandidatePasses !== 'function') throw Error('captureCandidatePasses is required for --cand-dist')
+    const candPasses = await captureCandidatePasses({ distDir: candDist, useOverlay: false })
+    const pipelineStages = flattenCapturedPasses(candPasses)
+    if (!pipelineStages.length) throw Error(`No captured pipeline stages found in --cand-dist ${candDist}`)
+    return validateMatrix([buildCandidateFromExtracted({ name: 'cand-dist', pipelineStages, constants })])[0]
+  }
+  const direct = await extractWorktree({ basePasses, runtime })
+  let pipelineStages = [...direct.pipelineStages]
+  const shaderModules = { ...direct.shaderModules }
+  if (direct.uncoveredShaders.length > 0 && typeof captureCandidatePasses === 'function') {
+    const candPasses = await captureCandidatePasses({ distDir: baseDist, useOverlay: true })
+    pipelineStages = [...pipelineStages, ...flattenCapturedPasses(candPasses)]
+  }
+  if (!Object.keys(shaderModules).length && !pipelineStages.length) {
+    throw Error('No candidate shaders extracted from live worktree overlay for the selected pass')
+  }
+  return validateMatrix([buildCandidateFromExtracted({ name: 'cand-overlay', shaderModules, pipelineStages, constants })])[0]
+}
 
 function usageError(message) {
   const err = Error(message)
@@ -823,12 +957,15 @@ export async function main(args, { emit } = {}) {
     parsed = parseArgs({ args, allowPositionals: true, options: {
       view: string, at: string, look: string, size: string, scale: string, dist: string, pass: string, iters: string,
       matrix: string, preset: string, patch: string, wgsl: string, replace: repeated, const: repeated, 'diff-png': string,
+      'cand-overlay': { type: 'boolean' }, 'cand-dist': string,
       'at-px': string, 'worst-diff': { type: 'boolean' }, kind: string, out: string, max: string,
       passes: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' },
     } })
   } catch (err) {
     const first = args.find(a => !a.startsWith('-'))
-    if (DEBUG_COMMANDS.has(first)) throw usageError(err.message)
+    if (DEBUG_COMMANDS.has(first) || args.includes('--cand-dist') || args.includes('--cand-overlay')) {
+      throw usageError(err.message)
+    }
     throw err
   }
   const { values: opts, positionals } = parsed
@@ -845,7 +982,7 @@ export async function main(args, { emit } = {}) {
   }
   if (command === 'pixel') {
     if (positionals.length !== 1) throw usageError('pixel takes no extra positional arguments')
-    if (opts.preset || opts.matrix || opts['diff-png'] || opts.iters !== undefined || opts.passes || opts.kind !== undefined || opts.max !== undefined) {
+    if (opts.preset || opts.matrix || opts['diff-png'] || opts.iters !== undefined || opts.passes || opts.kind !== undefined || opts.max !== undefined || opts['cand-overlay'] || opts['cand-dist'] !== undefined) {
       throw usageError('pixel only accepts view options, --at-px X,Y or --worst-diff, optional candidate edits, --pass, --json, and --out')
     }
     const viewInfo = validateViewOptions(opts)
@@ -913,12 +1050,14 @@ export async function main(args, { emit } = {}) {
               l1: worstDiff.worst.l1,
               linf: worstDiff.worst.linf,
               preview: true,
+              ...(worstDiff.worst.maskSeverity !== undefined ? { diffMask: worstDiff.worst.maskSeverity } : {}),
             }
           } else {
             const cOff = (targetY * preview.imageWidth + targetX) * 4
             const base = [baseRgba[cOff], baseRgba[cOff + 1], baseRgba[cOff + 2], baseRgba[cOff + 3]]
             const cand = [candRgba[cOff], candRgba[cOff + 1], candRgba[cOff + 2], candRgba[cOff + 3]]
-            color = { base, cand, delta: [0, 0, 0, 0], l1: 0, linf: 0, preview: true }
+            const pxDiffMask = diffMask[targetY * preview.imageWidth + targetX] ?? 0
+            color = { base, cand, delta: [0, 0, 0, 0], l1: 0, linf: 0, preview: true, diffMask: pxDiffMask }
           }
         } else {
           const pre = debug.preCapture
@@ -931,7 +1070,8 @@ export async function main(args, { emit } = {}) {
           const delta = [cand[0] - base[0], cand[1] - base[1], cand[2] - base[2], cand[3] - base[3]]
           const linf = Math.max(Math.abs(delta[0]), Math.abs(delta[1]), Math.abs(delta[2]))
           const l1 = Math.abs(delta[0]) + Math.abs(delta[1]) + Math.abs(delta[2])
-          color = { base, cand, delta, l1, linf, preview: true }
+          const pxDiffMask = diffMask[cy * preview.imageWidth + cx] ?? 0
+          color = { base, cand, delta, l1, linf, preview: true, diffMask: pxDiffMask }
           worstDiff = findWorstDiffPixel(baseRgba, candRgba, preview.imageWidth, preview.imageHeight, { diffMask, oracle })
         }
       } else {
@@ -939,10 +1079,11 @@ export async function main(args, { emit } = {}) {
         decoded = decodeVisPixel(pre.vis0Words, pre.vis1Floats, { x: atPx.x, y: atPx.y, mirrors: shadeDrawn?.mirrors ?? true, tileBucket: pre.tileBucket })
         if (pre.rawColorBytes && pre.colorFormat) {
           const texel = decodeTexelColor(pre.rawColorBytes, pre.colorFormat)
-          color = { base: texel.rgba, format: texel.format, colorSpace: texel.colorSpace, preview: false }
+          color = { base: texel.rgba, format: texel.format, colorSpace: texel.colorSpace, preview: false, marchRedraw: true }
         }
       }
-      const md = formatPixelReport({ view: frame.view, width: frame.width, height: frame.height, decoded, shadeDrawn, color, worstDiff })
+      const mode = worstDiffMode ? 'worst-diff' : 'at-px'
+      const md = formatPixelReport({ view: frame.view, width: frame.width, height: frame.height, mode, decoded, shadeDrawn, color, worstDiff })
       const payload = {
         command: 'pixel',
         mode: worstDiffMode ? 'worst-diff' : 'at-px',
@@ -963,7 +1104,8 @@ export async function main(args, { emit } = {}) {
   if (command === 'stats') {
     if (positionals.length !== 1) throw usageError('stats takes no extra positional arguments')
     if (opts.pass || opts.iters !== undefined || opts.passes || opts.preset || opts.matrix || hasCandidateEdits(opts)
-      || opts['diff-png'] || opts['at-px'] !== undefined || opts['worst-diff'] || opts.kind !== undefined || opts.max !== undefined) {
+      || opts['diff-png'] || opts['at-px'] !== undefined || opts['worst-diff'] || opts.kind !== undefined || opts.max !== undefined
+      || opts['cand-overlay'] || opts['cand-dist'] !== undefined) {
       throw usageError('stats only accepts view options (--view, --at, --look, --size, --scale, --dist), --json, and --out')
     }
     validateViewOptions(opts)
@@ -999,7 +1141,8 @@ export async function main(args, { emit } = {}) {
   }
   if (command === 'heatmap') {
     if (positionals.length !== 1) throw usageError('heatmap takes no extra positional arguments')
-    if (opts.iters !== undefined || opts.passes || opts.preset || opts.matrix || opts['diff-png'] || opts['at-px'] !== undefined || opts['worst-diff']) {
+    if (opts.iters !== undefined || opts.passes || opts.preset || opts.matrix || opts['diff-png'] || opts['at-px'] !== undefined || opts['worst-diff']
+      || opts['cand-overlay'] || opts['cand-dist'] !== undefined) {
       throw usageError('heatmap only accepts --kind, --out, view options, optional --max, and (for --kind diff) candidate edits + --pass')
     }
     if (!opts.kind || !isHeatmapKind(opts.kind)) {
@@ -1086,6 +1229,9 @@ export async function main(args, { emit } = {}) {
   if (opts['at-px'] !== undefined || opts['worst-diff'] || opts.kind !== undefined || opts.out !== undefined || opts.max !== undefined) {
     throw Error('--at-px, --worst-diff, --kind, --out, and --max are only valid for pixel, stats, or heatmap')
   }
+  if (command !== 'bench' && (opts['cand-overlay'] || opts['cand-dist'] !== undefined)) {
+    throw usageError('--cand-overlay and --cand-dist are only valid for bench')
+  }
   if (command !== 'list' && !opts.pass) throw Error('Provide --pass (try list)')
   if (command === 'list' && (opts.pass || opts.iters || opts.passes)) throw Error('list takes view options only')
   if (command !== 'bench' && (opts.patch || opts.wgsl || opts.replace.length || opts.const.length || opts['diff-png'])) throw Error('Shader edits and --diff-png require bench')
@@ -1093,18 +1239,53 @@ export async function main(args, { emit } = {}) {
   const iters = Number(opts.iters ?? 32)
   abba(iters)
   let variants
+  let candMode = null
+  let extraConstants = {}
   if (command === 'bench') {
-    variants = [await buildCandidateVariant(opts)]
+    candMode = validateBenchCandidateOptions(opts)
+    if (candMode) {
+      if (opts.const.length) {
+        try {
+          extraConstants = Object.fromEntries(opts.const.map(arg => {
+            const [k, v] = assignment(arg)
+            const n = v.trim() ? Number(v) : NaN
+            if (!Number.isFinite(n)) throw Error('Expected numeric constants')
+            return [k, n]
+          }))
+        } catch (err) {
+          throw usageError('Invalid --const: ' + err.message)
+        }
+      }
+    } else {
+      variants = [await buildCandidateVariant(opts)]
+    }
   }
   if (command === 'ablate') {
     if (!!opts.preset === !!opts.matrix) throw Error('Choose --preset or --matrix')
     if (opts.matrix) variants = validateMatrix(await load(opts.matrix))
   }
-  return withFrame(opts, async (frame, measure) => {
+  const frameOpts = candMode
+    ? {
+        ...opts,
+        dist: candMode.baseDist,
+        pureDist: true,
+        prepareCandidate: (baseFrame, ctx) => resolveCandidateBenchVariant({
+          mode: candMode.mode,
+          baseDist: candMode.baseDist,
+          candDist: candMode.candDist,
+          basePasses: baseFrame.passes,
+          runtime: ctx.runtime,
+          constants: extraConstants,
+          captureCandidatePasses: ctx.captureCandidatePasses,
+        }),
+      }
+    : opts
+  return withFrame(frameOpts, async (frame, measure, debug) => {
     const present = data => JSON.stringify(data, null, 2)
     if (command === 'list') return opts.json ? present(frame) : frame.passes.map(p =>
       [p.label || '(unlabelled)', p.pipelines.flatMap(v => v.shaders).join(', '), p.dispatches + ' dispatches', p.draws + ' draws', p.outputs.map(t => t.format).join(', ')].join(' | ')).join('\n')
-    const rows = await runMatrix(variants ?? matrixFor(opts.preset, frame.passes),
+    const activeVariants = candMode ? [debug.preparedCandidate] : (variants ?? matrixFor(opts.preset, frame.passes))
+    const rows = await runMatrix(activeVariants,
       variant => measure(variant, iters, opts['diff-png']))
     const table = markdown(rows, { passes: Boolean(opts.passes) })
     if (opts.json) return present({ frame, clockDriftWarning: clockDriftWarning(rows), staleDistWarning: frame.staleDistWarning ?? null, staleCoreWarning: frame.staleCoreWarning ?? null,

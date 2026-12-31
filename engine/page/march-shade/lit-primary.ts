@@ -5,10 +5,10 @@ import { nightGlowAtWgsl } from '../style.ts'
 import { wgslF32 } from '../march-shade-wgsl.ts'
 import { BRICK_SURF_TUNE } from '../brick-surface-wgsl.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from '../march-trace/common.ts'
 
 /** `litPrimary`: the colour of what the eye sees first, from material, sun, sky, local lights, GI and weather. */
-export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): string {
+export function litPrimaryWgsl(world: ShaderWorldSpec, useF16: boolean, probe: boolean): string {
   return /* wgsl */ `fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u, roadMeta: f32) -> PrimaryLit {
   let rawStuff = hit.kind & 15u;
   let p = ro + rd * hit.t;

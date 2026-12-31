@@ -4,7 +4,6 @@
 import { crc32, deflateSync } from 'node:zlib'
 import {
   CLASS_ALL,
-  CLASS_CLEAR,
   SHADE_CLASS_NAMES,
   shadeClassOf,
 } from '../page/march-shade/shade-class.ts'
@@ -12,6 +11,8 @@ import {
   SHADE_TILE_BUCKET_NAMES,
   SHADE_TILE_BUCKETS,
   SHADE_TILE_SIZE,
+  shadeTileBucketOfMask,
+  shadeTileClassOf,
   shadeTileGrid,
 } from '../page/march-shade/tile-lists.ts'
 
@@ -113,9 +114,29 @@ export interface DecodeVisPixelOptions {
 }
 
 export type ScalarMetric = number | 'Infinity'
+export type JsonFloat = number | 'NaN' | 'Infinity' | '-Infinity'
+export type JsonVec4 = readonly [JsonFloat, JsonFloat, JsonFloat, JsonFloat]
+
+/** Serializes a float channel safely for JSON so NaN/Infinity never silently become `null`. */
+export function serializeColorChannel(v: number): JsonFloat {
+  if (Number.isNaN(v)) return 'NaN'
+  if (v === Number.POSITIVE_INFINITY) return 'Infinity'
+  if (v === Number.NEGATIVE_INFINITY) return '-Infinity'
+  return v
+}
+
+/** Serializes a 4-channel color tuple safely for JSON. */
+export function serializeVec4(v: Vec4): JsonVec4 {
+  return [
+    serializeColorChannel(v[0]),
+    serializeColorChannel(v[1]),
+    serializeColorChannel(v[2]),
+    serializeColorChannel(v[3]),
+  ]
+}
 
 export interface DecodedTexelColor {
-  readonly rgba: Vec4
+  readonly rgba: JsonVec4
   readonly format: string
   readonly colorSpace: 'srgb-8bit' | 'linear-hdr' | 'linear-unorm'
 }
@@ -189,9 +210,9 @@ export interface DiffPixelEntry {
   readonly y: number
   readonly tx: number
   readonly ty: number
-  readonly base: Vec4
-  readonly cand: Vec4
-  readonly delta: Vec4
+  readonly base: JsonVec4
+  readonly cand: JsonVec4
+  readonly delta: JsonVec4
   readonly l1: ScalarMetric
   readonly linf: ScalarMetric
   readonly nonFinite: boolean
@@ -591,7 +612,8 @@ export function decodeVisPixel(
   const { normal, source: normalSource } = surfaceNormal(packed, meta)
   const shadeClass = shadeClassOf(packed, hitT, hasPane)
   const shadeClassName: ShadeClassName = SHADE_CLASS_NAMES[shadeClass] ?? 'all'
-  const pixelTileBucket = shadeClass === CLASS_CLEAR || shadeClass >= SHADE_TILE_BUCKETS ? CLASS_ALL : shadeClass
+  const pixelTileClass = shadeTileClassOf(packed, hitT, hasPane)
+  const pixelTileBucket = shadeTileBucketOfMask(1 << pixelTileClass)
   const pixelTileBucketName: ShadeBucketName = SHADE_TILE_BUCKET_NAMES[pixelTileBucket] ?? 'fallback'
 
   const hasCoords = opts.x !== undefined && opts.y !== undefined
@@ -719,12 +741,12 @@ export function decodeTexelColor(bytes: Uint8Array | readonly number[], format: 
     if (raw.byteLength < 4) throw new RangeError(`${format} requires 4 bytes, got ${raw.byteLength}`)
     const w = view.getUint32(0, true)
     return {
-      rgba: [
+      rgba: serializeVec4([
         decodeUnsignedFloat(w & 2047, 6),
         decodeUnsignedFloat((w >>> 11) & 2047, 6),
         decodeUnsignedFloat(w >>> 22, 5),
         1,
-      ],
+      ]),
       format,
       colorSpace: 'linear-hdr',
     }
@@ -733,12 +755,12 @@ export function decodeTexelColor(bytes: Uint8Array | readonly number[], format: 
     if (raw.byteLength < 4) throw new RangeError(`${format} requires 4 bytes, got ${raw.byteLength}`)
     const w = view.getUint32(0, true)
     return {
-      rgba: [
+      rgba: serializeVec4([
         (w & 1023) / 1023,
         ((w >>> 10) & 1023) / 1023,
         ((w >>> 20) & 1023) / 1023,
         (w >>> 30) / 3,
-      ],
+      ]),
       format,
       colorSpace: 'linear-unorm',
     }
@@ -746,12 +768,12 @@ export function decodeTexelColor(bytes: Uint8Array | readonly number[], format: 
   if (format === 'rgba16float') {
     if (raw.byteLength < 8) throw new RangeError(`${format} requires 8 bytes, got ${raw.byteLength}`)
     return {
-      rgba: [
+      rgba: serializeVec4([
         decodeFloat16Bits(view.getUint16(0, true)),
         decodeFloat16Bits(view.getUint16(2, true)),
         decodeFloat16Bits(view.getUint16(4, true)),
         decodeFloat16Bits(view.getUint16(6, true)),
-      ],
+      ]),
       format,
       colorSpace: 'linear-hdr',
     }
@@ -759,12 +781,12 @@ export function decodeTexelColor(bytes: Uint8Array | readonly number[], format: 
   if (format === 'rgba32float') {
     if (raw.byteLength < 16) throw new RangeError(`${format} requires 16 bytes, got ${raw.byteLength}`)
     return {
-      rgba: [
+      rgba: serializeVec4([
         view.getFloat32(0, true),
         view.getFloat32(4, true),
         view.getFloat32(8, true),
         view.getFloat32(12, true),
-      ],
+      ]),
       format,
       colorSpace: 'linear-hdr',
     }
@@ -972,9 +994,9 @@ export function findWorstDiffPixel(
       y,
       tx: Math.floor(x / SHADE_TILE_SIZE),
       ty: Math.floor(y / SHADE_TILE_SIZE),
-      base: [br, bg, bb, ba],
-      cand: [cr, cg, cb, ca],
-      delta: [dr, dg, db, da],
+      base: serializeVec4([br, bg, bb, ba]),
+      cand: serializeVec4([cr, cg, cb, ca]),
+      delta: serializeVec4([dr, dg, db, da]),
       l1,
       linf,
       nonFinite,
@@ -1017,7 +1039,7 @@ export function findWorstDiffPixel(
     totalPixels: oracle ? Math.max(totalPixels, oracle.totalPixels) : totalPixels,
     differingPixels,
     previewDifferingPixels,
-    nonFinitePixels: oracle ? Math.max(nonFinitePixels, oracle.nonFiniteDiffs) : nonFinitePixels,
+    nonFinitePixels,
     bitExact,
     maxLinf: worst ? worst.linf : 0,
     maxL1: worst ? worst.l1 : 0,
@@ -1386,7 +1408,7 @@ export function renderHeatmapRgba(
     }
     const histogram: Record<string, number> = {}
     const legend: HeatmapLegendEntry[] = []
-    const seen = new Set<number>([0, 1, 2, 3, 4, ...counts.keys()])
+    const seen = new Set<number>([...Array.from({ length: SHADE_TILE_BUCKETS }, (_, idx) => idx), ...counts.keys()])
     const sortedBuckets = [...seen].sort((a, b) => a - b)
     for (const b of sortedBuckets) {
       const name = SHADE_TILE_BUCKET_NAMES[b] ?? `bucket-${b}`
@@ -1514,17 +1536,20 @@ export function formatPixelReport(report: {
   readonly view: string
   readonly width: number
   readonly height: number
+  readonly mode?: 'at-px' | 'worst-diff'
   readonly decoded: DecodedVisPixel
   readonly shadeDrawn?: ShadeDrawnInput | null
   readonly color?: {
-    readonly base?: Vec4 | null
-    readonly cand?: Vec4 | null
-    readonly delta?: Vec4 | null
+    readonly base?: JsonVec4 | null
+    readonly cand?: JsonVec4 | null
+    readonly delta?: JsonVec4 | null
     readonly l1?: ScalarMetric
     readonly linf?: ScalarMetric
     readonly format?: string | null
     readonly colorSpace?: string | null
     readonly preview?: boolean
+    readonly marchRedraw?: boolean
+    readonly diffMask?: number
   } | null
   readonly worstDiff?: WorstDiffResult | null
 }): string {
@@ -1563,21 +1588,30 @@ export function formatPixelReport(report: {
     lines.push(`| Shade pipeline | \`${report.shadeDrawn.key}\` (tiled=\`${report.shadeDrawn.tiled}\`) |`)
   }
   const isPreviewColor = Boolean(report.color?.preview)
-  const colorQual = isPreviewColor
-    ? ' (8-bit display preview)'
-    : report.color?.format
-      ? ` (${report.color.format}${report.color.colorSpace ? `, ${report.color.colorSpace}` : ''})`
-      : ''
+  const formatQual = report.color?.format
+    ? ` (${report.color.format}${report.color.colorSpace ? `, ${report.color.colorSpace}` : ''})`
+    : ''
+  const colorQual = isPreviewColor ? ' (8-bit display preview)' : formatQual
+  const baseLabel = report.color?.marchRedraw
+    ? `Base RGBA (march redraw)${formatQual}`
+    : `Base RGBA${colorQual}`
   if (report.color?.base) {
-    lines.push(`| Base RGBA${colorQual} | \`[${report.color.base.join(', ')}]\` |`)
+    lines.push(`| ${baseLabel} | \`[${report.color.base.join(', ')}]\` |`)
   }
   if (report.color?.cand) {
     lines.push(`| Cand RGBA${colorQual} | \`[${report.color.cand.join(', ')}]\` |`)
   }
   if (report.color?.delta) {
+    const maskNote = isPreviewColor && report.color.diffMask !== undefined && report.color.linf === 0
+      ? `, diffMask=\`${report.color.diffMask}\`${report.color.diffMask > 0 ? ' (raw GPU target changed outside 8-bit preview)' : ''}`
+      : ''
     lines.push(
-      `| Pixel Delta${isPreviewColor ? ' (8-bit preview)' : ''} | \`[${report.color.delta.join(', ')}]\` (Linf=\`${formatScalarMetric(report.color.linf)}\`, L1=\`${formatScalarMetric(report.color.l1)}\`) |`,
+      `| Pixel Delta${isPreviewColor ? ' (8-bit preview)' : ''} | \`[${report.color.delta.join(', ')}]\` (Linf=\`${formatScalarMetric(report.color.linf)}\`, L1=\`${formatScalarMetric(report.color.l1)}\`${maskNote}) |`,
     )
+  }
+  if (report.mode === 'worst-diff') {
+    lines.push('')
+    lines.push('_Note: G-buffer `vis0`/`vis1` and 16x16 tile bucket were sampled pre-freeze from the live base frame (visibility-pass edits are reflected in the diff oracle, not the pre-freeze G-buffer fields)._')
   }
   if (report.worstDiff) {
     lines.push('')

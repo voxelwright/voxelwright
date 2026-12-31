@@ -1,7 +1,14 @@
 // What every trace shares: the deps it is built from, visibility packing, trace params, trees and fine cells (#1603: split from march-trace.ts).
 import { pagedLeafWgsl } from '../paged-bricks-wgsl.ts'
 import { WALL_PACK_WGSL } from '../wall-surface.ts'
-import type { World } from '../world.ts'
+import type { WorldOptions } from '../world-types.ts'
+
+/** Minimal world geometry/feature spec read by pure march WGSL builders (satisfied by `World`). */
+export interface ShaderWorldSpec {
+  readonly stride: number
+  readonly levels: readonly { readonly grid: readonly [number, number, number] }[]
+  readonly options: Pick<WorldOptions, 'grid' | 'fine' | 'bricks' | 'surveyedWalls' | 'fineSun' | 'roadMaterial'>
+}
 
 export interface TraceCodeDeps {
   GLOBALS: string
@@ -218,7 +225,7 @@ struct TraceParams {
 }
 `
 /** Shared 64-tree constants, bit helpers, and node lookup routines (used by trace, beam, sun, and shade). */
-export const treeCommonWgsl = (world: World) => {
+export const treeCommonWgsl = (world: ShaderWorldSpec) => {
   const levels = world.levels?.length ? world.levels : [{ grid: world.options.grid }]
   const g0 = levels[0].grid
   const uniform = levels.every((l) => l.grid[0] === g0[0] && l.grid[1] === g0[1] && l.grid[2] === g0[2])

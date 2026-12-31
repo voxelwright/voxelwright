@@ -1,5 +1,5 @@
 // Split reflections: classify, trace and denoise compute passes and the env probe (#1603: split from march-trace.ts).
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from './common.ts'
 import { fineCellWgsl, treeCommonWgsl, STREET_IN_GLASS_WGSL, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './common.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from '../lights.ts'
 import { NEON_LIGHT } from '../march/materials.ts'
@@ -42,7 +42,7 @@ export interface ReflCodeDeps {
  *   3. `cs_refl_denoise`: 3x3 `visSurfTag` plane-ID bilateral filter + virtual reflection path (`hit.t + reflT`)
  *      temporal reprojection with plane-ID validation and variance clamping into ping-pong `reflHistOut` / `reflMetaOut`.
  */
-export function reflCode(world: World, deps: ReflCodeDeps, useF16: boolean): string {
+export function reflCode(world: ShaderWorldSpec, deps: ReflCodeDeps, useF16: boolean): string {
   const fine = fineCellWgsl(deps.TRIES)
   const marchedRefl = `var hit = reflMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);${
     world.options.bricks ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''

@@ -8,6 +8,7 @@ import { registerBuiltInExtensions } from './extensions.ts'
 import { createBridgeTransport, createDirectT3Transport } from './transport.ts'
 import type { StudioCtx, StudioEngineHandle, StudioExtension, T3Transport } from './types.ts'
 import { createStudioUI, type StudioUIHandle } from './ui.ts'
+import { connectDevShaderEvents, createLiveMarchHotSwapTarget, createShaderHotswapClient } from '../shader-hotswap.ts'
 
 const CONN_STORAGE_KEY = 'voxelwright.studio.bridge.v1'
 
@@ -152,6 +153,15 @@ export async function bootStudio(opts: {
     })
   }
 
+  let devShaderEvents: { readonly close: () => void } | null = null
+  if (!headless && ['127.0.0.1', 'localhost', '::1'].includes(location.hostname) && typeof EventSource === 'function') {
+    const hotswapClient = createShaderHotswapClient({
+      march: createLiveMarchHotSwapTarget(engine.march),
+      onNotice: (text, ms) => engine.hud.notice(text, ms),
+    })
+    devShaderEvents = connectDevShaderEvents({ client: hotswapClient })
+  }
+
   const handle: StudioRuntimeHandle = {
     get open() { return ui?.open ?? false },
     get sessionId() { return bridge.sessionId },
@@ -166,6 +176,8 @@ export async function bootStudio(opts: {
     fireRewindBug: (prefill) => ctx.fireRewindBug(prefill),
     registerExtension: (ext) => registry.register(ext),
     dispose() {
+      devShaderEvents?.close()
+      devShaderEvents = null
       ui?.dispose()
       bugCapture?.dispose()
       bridge.dispose()

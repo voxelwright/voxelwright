@@ -5,11 +5,11 @@ import { WALL_DETAIL_WGSL } from '../wall-surface.ts'
 import { RAIN_PUDDLE_WGSL } from '../march-trace.ts'
 import { ASPHALT_FINISH } from '../asphalt-look.ts'
 import { GTAO_WGSL } from '../march-shade-wgsl.ts'
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from '../march-trace/common.ts'
 import type { ShadeCodeDeps } from '../march-shade.ts'
 
 /** The shade pass's own short marches: the cells near a hit, sun and sky lines, and refinement in finer cells. */
-export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER: string; refineVia: (marcher: string) => string }, marchedShade: string): string {
+export function shadeTraceWgsl(world: ShaderWorldSpec, deps: ShadeCodeDeps, fine: { FINER: string; refineVia: (marcher: string) => string }, marchedShade: string): string {
   return /* wgsl */ `fn shadeMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   var hit: Hit;
   hit.t = -1.0;

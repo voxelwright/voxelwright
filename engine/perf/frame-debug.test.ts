@@ -45,7 +45,7 @@ import {
 } from './frame-debug.ts'
 import { comparePixels } from './frame-lab-lib.mjs'
 import { SHADE_CLASS_NAMES, SHADE_CLASS_OF_STUFF, shadeClassOf } from '../page/march-shade/shade-class.ts'
-import { SHADE_TILE_BUCKET_NAMES, SHADE_TILE_SIZE } from '../page/march-shade/tile-lists.ts'
+import { SHADE_TILE_BUCKET_NAMES, SHADE_TILE_BUCKETS, SHADE_TILE_SIZE } from '../page/march-shade/tile-lists.ts'
 import { MATERIALS } from '../rules/blows.ts'
 
 const COMMON_TS = fileURLToPath(new URL('../page/march-trace/common.ts', import.meta.url))
@@ -197,6 +197,20 @@ test('decodeVisPixel decodes GROUND_BIT refined roads, curbs, surveyed walls, co
   assert.equal(wall.wallInfo?.down, false)
   assert.ok(Math.abs((wall.wallInfo?.ambientShade ?? 0) - 16 / 31) < 1e-6)
   assert.ok(Math.abs((wall.wallInfo?.sunShade ?? 0) - 42 / 63) < 1e-6)
+  assert.equal(wall.pixelTileBucket, 5)
+  assert.equal(wall.pixelTileBucketName, 'surveyed')
+
+  // Surveyed brick wall (stuff=8, VIS_WALL_BIT, face=+X, !hasPane) decodes to bucket 5 ('surveyed'),
+  // while non-surveyed brick decodes to bucket 3 ('wall').
+  const surveyedBrickPacked = (packVis0W(8, 0, 1, true, false, 0) | VIS_WALL_BIT) >>> 0
+  const surveyedBrick = decodeVisPixel([5, 6, 7, surveyedBrickPacked], [14, -1, wallMeta, 0.07])
+  assert.equal(surveyedBrick.material, 'brick')
+  assert.equal(surveyedBrick.shadeClassName, 'wall')
+  assert.equal(surveyedBrick.pixelTileBucket, 5)
+  assert.equal(surveyedBrick.pixelTileBucketName, 'surveyed')
+  const plainBrick = decodeVisPixel([5, 6, 7, packVis0W(8, 0, 1, true, false, 0)], [14, -1, 0, 0.07])
+  assert.equal(plainBrick.pixelTileBucket, 3)
+  assert.equal(plainBrick.pixelTileBucketName, 'wall')
 
   // 4. Downward-facing soffit / roof slope (negative wall meta, bit 22 = down)
   const roofMeta = -(1 + 0 + (512 << 12) + 0x400000)
@@ -215,7 +229,7 @@ test('decodeVisPixel decodes GROUND_BIT refined roads, curbs, surveyed walls, co
   assert.equal(coated.flags.hasPane, false)
   assert.equal(coated.paneLevel, null)
   assert.equal(coated.shadeClassName, 'clear')
-  assert.equal(coated.pixelTileBucketName, 'fallback')
+  assert.equal(coated.pixelTileBucketName, 'wall')
 
   // 6. Transparent pane in front of brick wall (with paneMeta)
   // ci=77, kf=4, mainFace=5 (+Z), th=2 (r=2 -> 4*0.125=0.5 cells), outAgain=true, turn=16 (off=0 -> stored as 16^16 = 0)
@@ -322,6 +336,24 @@ test('findWorstDiffPixel finds exact max-delta pixel, top-K distinct hotspots, n
   const nfJson = JSON.parse(JSON.stringify(nf))
   assert.equal(nfJson.maxLinf, 'Infinity')
   assert.equal(nfJson.worst.linf, 'Infinity')
+  assert.equal(nfJson.worst.cand[0], 'NaN')
+  assert.equal(nfJson.worst.delta[0], 'NaN')
+
+  // nonFinitePixels stays a pixel count and never takes Math.max against oracle.nonFiniteDiffs (a channel count)
+  const nfWithOracle = findWorstDiffPixel(fb, fc, 2, 2, {
+    oracle: {
+      bitExact: false,
+      allOutputsBitExact: false,
+      differingPixels: 1,
+      totalPixels: 4,
+      nonFiniteDiffs: 12,
+      maxChannelDiff: null,
+      maxDeltaE: null,
+      targetCount: 1,
+    },
+  })
+  assert.equal(nfWithOracle.nonFinitePixels, 1)
+  assert.equal(nfWithOracle.oracle?.nonFiniteDiffs, 12)
 
   // Triptych round-trip against frame-lab-lib comparePixels
   const a8 = new Uint8Array(4 * 3 * 4).fill(20)
@@ -414,6 +446,54 @@ test('decodeTexelColor decodes BGRA swap, RGBA8, rg11b10ufloat, rgba16float, rgb
   const f32 = new Uint8Array(new Float32Array([0.25, 1.5, 3.75, 1]).buffer)
   assert.deepEqual(decodeTexelColor(f32, 'rgba32float').rgba, [0.25, 1.5, 3.75, 1])
 
+  // rgb10a2unorm: r=1023 (1.0), g=511 (511/1023), b=0 (0.0), a=2 (2/3)
+  const packed102 = new Uint8Array(new Uint32Array([1023 | (511 << 10) | (0 << 20) | (2 << 30)]).buffer)
+  const norm102 = decodeTexelColor(packed102, 'rgb10a2unorm')
+  assert.equal(norm102.colorSpace, 'linear-unorm')
+  assert.equal(norm102.rgba[0], 1)
+  assert.ok(typeof norm102.rgba[1] === 'number' && Math.abs(norm102.rgba[1] - 511 / 1023) < 1e-6)
+  assert.equal(norm102.rgba[2], 0)
+  assert.ok(typeof norm102.rgba[3] === 'number' && Math.abs(norm102.rgba[3] - 2 / 3) < 1e-6)
+
+  // Non-finite HDR channels serialize safely as strings (never null in JSON)
+  const nfF16 = new Uint8Array(new Uint16Array([0x7e00, 0x7c00, 0xfc00, 0x3c00]).buffer)
+  const nfDecoded = decodeTexelColor(nfF16, 'rgba16float')
+  assert.deepEqual(nfDecoded.rgba, ['NaN', 'Infinity', '-Infinity', 1])
+  assert.deepEqual(JSON.parse(JSON.stringify({ color: { base: nfDecoded.rgba } })).color.base, ['NaN', 'Infinity', '-Infinity', 1])
+
+  // formatPixelReport renders Base RGBA (march redraw), diffMask when preview delta is 0, and pre-freeze vis note on worst-diff
+  const decoded = decodeVisPixel([0, 0, 0, 0], [-1, -1, 0, 0], { x: 4, y: 5 })
+  const redrawMd = formatPixelReport({
+    view: 'clay-calm',
+    width: 16,
+    height: 16,
+    mode: 'at-px',
+    decoded,
+    color: { base: nfDecoded.rgba, format: 'rgba16float', colorSpace: 'linear-hdr', preview: false, marchRedraw: true },
+  })
+  assert.match(redrawMd, /\| Base RGBA \(march redraw\) \(rgba16float, linear-hdr\) \| `\[NaN, Infinity, -Infinity, 1\]` \|/)
+
+  const maskMd = formatPixelReport({
+    view: 'clay-calm',
+    width: 16,
+    height: 16,
+    mode: 'at-px',
+    decoded,
+    color: { base: [10, 10, 10, 255], cand: [10, 10, 10, 255], delta: [0, 0, 0, 0], l1: 0, linf: 0, preview: true, diffMask: 48 },
+  })
+  assert.match(maskMd, /diffMask=`48`/)
+
+  const worstMd = formatPixelReport({
+    view: 'clay-calm',
+    width: 16,
+    height: 16,
+    mode: 'worst-diff',
+    decoded,
+    color: { base: [10, 10, 10, 255], cand: [10, 10, 10, 255], delta: [0, 0, 0, 0], l1: 0, linf: 0, preview: true, diffMask: 64 },
+  })
+  assert.match(worstMd, /sampled pre-freeze from the live base frame/)
+  assert.match(worstMd, /diffMask=`64`/)
+
   assert.throws(() => decodeTexelColor([0, 0], 'bgra8unorm'), /requires 4 bytes/)
   assert.throws(() => decodeTexelColor([0, 0, 0, 0], 'unknown'), /Unsupported texel color format/)
 })
@@ -428,9 +508,9 @@ test('summarizeWorklistStats computes exact bucket shares, worklist fill ratios,
       totalTiles: 8160,
       maxTiles: 8160,
       totalSpans: 1020,
-      counts: [400, 120, 180, 220, 100],
-      tileCounts: [1632, 2448, 1632, 1632, 816],
-      vertexCounts: [6, 6, 6, 6, 6],
+      counts: [400, 120, 180, 160, 100, 60],
+      tileCounts: [1632, 2448, 1632, 1224, 816, 408],
+      vertexCounts: [6, 6, 6, 6, 6, 6],
     },
     edges: { wgX: 4000, wgY: 1, count: 256000 },
     refl: { wgX: 120, wgY: 1, count: 1200, totalTiles: 8160 },
@@ -444,8 +524,9 @@ test('summarizeWorklistStats computes exact bucket shares, worklist fill ratios,
   assert.equal(full.tiles.totalSpans, 1020)
   assert.ok(Math.abs(full.tiles.fallbackTilePct - 20) < 1e-6)
   assert.ok(Math.abs(full.tiles.pureTilePct - 80) < 1e-6)
-  assert.equal(full.tiles.buckets.length, 5)
+  assert.equal(full.tiles.buckets.length, SHADE_TILE_BUCKETS)
   assert.equal(full.tiles.buckets[1]?.name, 'sky')
+  assert.equal(full.tiles.buckets[5]?.name, 'surveyed')
   assert.ok(Math.abs((full.tiles.buckets[1]?.tilePct ?? 0) - 30) < 1e-6)
   assert.equal(full.worklists.length, 5)
   const edges = full.worklists.find((w) => w.name === 'edges')
