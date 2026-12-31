@@ -2,6 +2,7 @@
 // including the subpixel camera offset, instead of re-marching thousands
 // of unjittered rays in subsequent frames with different geometry resident.
 import type { BrowserContext, Page } from 'playwright'
+import { cappedTanHalf } from '../page/fov.ts'
 
 declare global {
   /** The city's own device, and the subpixel offset of its last frame: kept by `watchStreetFrame`. */
@@ -16,6 +17,81 @@ export type FrameHit = [
 ]
 /** What a settled frame was drawn from and with. */
 export type FrameInfo = Awaited<ReturnType<typeof settleStreet>>
+
+/** A camera as a shot asks for it: metres, radians, and the vertical field of view in degrees. */
+export interface RequestedStreetCamera {
+  readonly x: number
+  readonly y: number
+  readonly z: number
+  readonly yaw: number
+  readonly pitch: number
+  readonly fov: number
+}
+/** A camera as the page drew it: the eye in cells, and the tangent of half the vertical angle. Subpixel jitter is not in it. */
+export interface ObservedStreetCamera {
+  readonly eye: readonly [number, number, number]
+  readonly forward: readonly [number, number, number]
+  readonly tanHalf: number
+  readonly width?: number
+  readonly height?: number
+}
+
+const EYE_TOLERANCE = 0.05 // cells: 5 mm
+const FORWARD_TOLERANCE = 1e-3
+const FORWARD_MIN_DOT = 0.99999
+const TAN_HALF_TOLERANCE = 1e-3
+
+/** What the page's `view()` gives for a camera (places/sf/main/camera.ts), wide-window cap included. */
+export function expectedStreetCamera(requested: RequestedStreetCamera, aspect = 16 / 9): { eye: [number, number, number]; forward: [number, number, number]; tanHalf: number } {
+  const { x, y, z, yaw, pitch, fov } = requested
+  const cp = Math.cos(pitch)
+  return {
+    eye: [x * 10, y * 10, z * 10],
+    forward: [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp],
+    tanHalf: cappedTanHalf(Math.tan((fov * Math.PI) / 360), aspect),
+  }
+}
+
+/** Throws unless a frame was drawn from the camera asked for (#3024: a shot at 25 degrees passed for one at 70). */
+export function verifyStreetCamera(requested: RequestedStreetCamera, actual: ObservedStreetCamera, label: string, aspect?: number): void {
+  const { x, y, z, yaw, pitch, fov } = requested
+  if (![x, y, z, yaw, pitch, fov].every(Number.isFinite)) throw Error(`${label}: non-finite requested camera ${JSON.stringify({ x, y, z, yaw, pitch, fov })}`)
+  const { eye, forward, tanHalf } = actual
+  if (eye.length !== 3 || forward.length !== 3 || ![...eye, ...forward, tanHalf].every(Number.isFinite)) {
+    throw Error(`${label}: non-finite drawn camera eye [${eye.join(', ')}] forward [${forward.join(', ')}] tanHalf ${tanHalf}`)
+  }
+  const ratio = aspect ?? (actual.width && actual.height ? actual.width / actual.height : undefined)
+  if (ratio === undefined || !Number.isFinite(ratio) || ratio <= 0) throw Error(`${label}: missing or invalid aspect ${ratio}`)
+
+  const expected = expectedStreetCamera(requested, ratio)
+  const furthest = (a: readonly number[], b: readonly number[]) => Math.max(...a.map((v, i) => Math.abs(v - b[i])))
+  const dot = forward.reduce((sum, v, i) => sum + v * expected.forward[i], 0)
+  const wrong: string[] = []
+  if (furthest(eye, expected.eye) > EYE_TOLERANCE) wrong.push('eye')
+  if (furthest(forward, expected.forward) > FORWARD_TOLERANCE || dot < FORWARD_MIN_DOT) wrong.push('forward')
+  if (Math.abs(tanHalf - expected.tanHalf) > TAN_HALF_TOLERANCE) wrong.push('fov')
+  if (!wrong.length) return
+  const say = (c: Pick<ObservedStreetCamera, 'eye' | 'forward' | 'tanHalf'>) =>
+    `${(360 * Math.atan(c.tanHalf) / Math.PI).toFixed(2)}° (tanHalf ${c.tanHalf.toFixed(6)}), eye [${c.eye.map(v => v.toFixed(3)).join(', ')}], forward [${c.forward.map(v => v.toFixed(5)).join(', ')}]`
+  throw Error(`${label}: drawn from the wrong camera (${wrong.join(', ')})\n  requested ${say(expected)}\n  actual    ${say(actual)}`)
+}
+
+/** The built city's address for a run of shots, opened at the first camera. A `fov=` in `extraQuery` stands alone, as the page reads the first one. */
+export function streetShotUrl(baseUrl: string, start: Pick<RequestedStreetCamera, 'x' | 'y' | 'z' | 'fov'>, extraQuery = ''): string {
+  const fov = /(?:^|[?&])fov=/.test(extraQuery) ? '' : `&fov=${start.fov}`
+  return `${baseUrl}/sf/index.html?intro=0&arrival=0&first=0&fly=1&hour=12.5&street=0&people=0&sound=0&scale=1&at=${start.x},${start.y},${start.z}${fov}${extraQuery}`
+}
+
+/** Whether writes to the page's `engine` reach the camera, the sky and the flags. Before they are accessors a write only makes a dead property (#3024). */
+export function hasStreetCameraControls(engineObj: object | null | undefined): boolean {
+  return ['fov', 'hour', 'flags'].every((key) => {
+    for (let o: object | null = engineObj ?? null; o; o = Object.getPrototypeOf(o)) {
+      const own = Object.getOwnPropertyDescriptor(o, key)
+      if (own) return typeof own.set === 'function'
+    }
+    return false
+  })
+}
 
 export async function watchStreetFrame(context: BrowserContext) {
   await context.addInitScript(() => {

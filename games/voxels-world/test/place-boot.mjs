@@ -23,6 +23,7 @@ import { getDefaultSpeedUnit, loadSpeedUnit, setDefaultSpeedUnit } from '../../.
 import { WebGpuUnavailable } from '../../../engine/probe/gpu.ts'
 import { bootWorldAndConfig, openGpuAndCore, requirePagedCore, sfBrickmapMode } from '../places/sf/main/boot.ts'
 import { createCompatHarness } from '../places/sf/main/compat-global.ts'
+import { buildCompatHarnessPlugin } from '../places/sf/main/compat-plugin.ts'
 import { dismissFailCard, handleBootFailure } from '../places/sf/main/fail-card.ts'
 import { modes } from '../../../engine/page/modes.ts'
 import {
@@ -338,6 +339,41 @@ await check('SF Place #1 boots cleanly on createEngine + plugins with HTTP weath
     'teardown:compat-harness',
     'teardown:place-runtime',
   ])
+})
+
+await check('Tier-1 facade controls reach their services and survive the Tier-2 redefinition (#3024)', () => {
+  const camera = { fov: 25.05, rests: true, pose: {}, view: () => ({}), first: null }
+  const atmos = { hour: null, setHour(h) { this.hour = h } }
+  const march = { rain: 0 }
+  const env = { flags: 1, controls: {}, over: {}, seen: { first: 1 }, off: new Set(), pacing: { governor: { pin() {} } }, canvas: { width: 960, height: 540 } }
+  const compat = createCompatHarness()
+  const ctx = { engine: {}, place: null, services: { env, compat, camera: { controller: camera }, gpu: { atmos, pipelines: { march }, graphics: { scale: 1 } } } }
+  const plugin = buildCompatHarnessPlugin()
+  plugin.boot(ctx)
+  try {
+    const e = globalThis.engine
+    assert.deepEqual([e.fov, e.hour, e.flags, e.rain, e.rests], [25.05, null, 1, 0, true], 'Tier 1 reads the live services')
+    const asked = { fov: 70, hour: 12.5, flags: 0, rain: 0.25, rests: false }
+    Object.assign(e, asked)
+    const backing = () => ({ fov: camera.fov, hour: atmos.hour, flags: env.flags, rain: march.rain, rests: camera.rests })
+    assert.deepEqual(backing(), asked, 'a write before Tier 2 reaches the service, not a dead property of the facade')
+
+    // What local-ui.ts and tools-api.ts do to the same object once Tier 2 has loaded.
+    Object.defineProperties(e, Object.getOwnPropertyDescriptors({
+      get fov() { return camera.fov }, set fov(v) { camera.fov = v },
+      get rests() { return camera.rests }, set rests(on) { camera.rests = on },
+      get hour() { return atmos.hour }, set hour(h) { atmos.setHour(h) },
+      get rain() { return march.rain }, set rain(v) { march.rain = v },
+      get flags() { return env.flags }, set flags(v) { env.flags = v },
+    }))
+    assert.equal(globalThis.engine, e)
+    assert.deepEqual({ fov: e.fov, hour: e.hour, flags: e.flags, rain: e.rain, rests: e.rests }, asked, 'Tier 2 keeps what was asked in Tier 1')
+    e.fov = 55
+    assert.equal(camera.fov, 55, 'Tier 2 setters still work')
+  } finally {
+    plugin.teardown(ctx)
+  }
+  assert.equal(globalThis.engine, undefined)
 })
 
 // ── 3. Synthetic non-SF Place manifest boot test ──
