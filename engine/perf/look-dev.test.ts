@@ -234,7 +234,7 @@ function fakeCaptureKit() {
     const engine = {
       seen: { whole: 1 }, pose: { yaw: 0 }, ground: () => 8, feet: () => 80, me: { walk() {} }, tempo: { rate: 1 },
       runtime: { services: { env: { started: 0 } }, clock: { worldCursor: 13, setEpoch(value: number) { epoch = value } } },
-      march: { localLights: lights }, dropping: 0, bodies: 0,
+      march: { localLights: lights }, settling: false, dropping: 0, bodies: 0,
       carSummon: { remake(spec: { model: string }, at: Place) {
         assert.equal(spec.model, 'valor_duelist')
         assert.ok(Math.abs(Math.hypot(at.x - 519925, at.z - 668910) - 100) < 1)
@@ -247,7 +247,7 @@ function fakeCaptureKit() {
         things: [car],
         heroStatus() { ready = true; return { status: 'ready' } },
       },
-      blast() { engine.dropping = 1; engine.bodies = 1; rubble = true; return true },
+      blast() { engine.settling = true; return true },
     }
     const performance = { now: () => time }
     const context = createContext({ engine, performance, localStorage: { setItem() {} },
@@ -263,6 +263,7 @@ function fakeCaptureKit() {
       on() {}, addInitScript: evaluate, addStyleTag() {}, evaluate,
       goto(url: string) { assert.equal(new URL(url).searchParams.get('street'), '0') },
       settle() {
+        assert.equal(engine.settling, false)
         if (rubble) {
           assert.equal(engine.dropping + engine.bodies, 0)
           settledAfterBlast = true
@@ -276,8 +277,13 @@ function fakeCaptureKit() {
           assert.equal(Boolean(evaluate(fn, arg)), !headlights)
           engine.carSummon = summon
         }
-        if (rubble && engine.dropping) {
+        if (engine.settling) {
           assert.ok(options.timeout > 0 && options.timeout <= 120000)
+          assert.ok(!evaluate(fn, arg), 'capture accepted zero counters before the physics worker replied')
+          engine.settling = false
+          rubble = true
+          engine.dropping = 1
+          engine.bodies = 1
           assert.ok(!evaluate(fn, arg))
           engine.dropping = 0
           assert.ok(!evaluate(fn, arg))
@@ -360,7 +366,7 @@ test('static capture takes a turn, stages the lamps and persists the first image
   assert.deepEqual(manifest.paths, [join(out, 'clay-headlights.png')])
 })
 
-test('explicit overlay records checkout identity and waits for both rubble counters under a pinned clock', t => {
+test('overlay capture waits for the physics reply and both rubble counters under a pinned clock', t => {
   const { result, out } = simulatedCapture(temporary(t), true, false)
   assert.equal(result.status, 0, result.stderr)
   const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))

@@ -368,7 +368,7 @@ async function capture(dist: string, shots: readonly Shot[], out: string, overla
       await page.evaluate(() => globalThis.pinLookDevClock(10))
       if (shot.route === 'tower') {
         if (!await page.evaluate(async () => Boolean(await globalThis.engine.blast(32)))) throw Error('Tower blast missed')
-        await page.waitForFunction(() => globalThis.engine.dropping === 0 && globalThis.engine.bodies === 0, null, { timeout: 90000 })
+        await page.waitForFunction(() => !globalThis.engine.settling && globalThis.engine.dropping === 0 && globalThis.engine.bodies === 0, null, { timeout: 90000 })
         await settleStreet(page)
       }
       if (shot.headlights) {
