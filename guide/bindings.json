@@ -464,12 +464,9 @@
   "engine/kit/BUILDING.md": {
     "engine/kit/src/looks/lit.ts": "lines:^rise: |^slab: |^export const (groove|recess|lamp) =|^const (key|bar|notice) =",
     "engine/kit/src/core/light.ts": "lines:^export function (ring|cap|bezel|hole)\\(|^export const (halo|byTheme|warmth) =",
-    "engine/kit/src/core/model.ts": "lines:^(box|slab|carve|notch|text|plot|grow)\\(",
-    "engine/kit/tools/part.mjs": "lines:^//   PORT"
+    "engine/kit/src/core/model.ts": "lines:^(box|slab|carve|notch|text|plot|grow)\\("
   },
   "engine/kit/HILL.md": {
-    "engine/kit/tools/baseline.mjs": "lines:^//   PORT",
-    "engine/kit/tools/film.mjs": "lines:rehearsal passed",
     "engine/kit/tools/refs.mjs": "lines:writes shots"
   },
   "engine/kit/README.md": {

@@ -366,7 +366,7 @@ high with 4 of travel, a card 5, a menu 6, a dialog 7, and cuts a well 4 deep.
   270 ms with the same 14% carry past rest. Its side is a registered length (`--_lift`), so the
   body follows the face. A mouse resting on a plain key raises it half a voxel: the body grows up
   and to the left and the face stays under the pointer, so the hit box never moves. A plain switch
-  slides on SLIDE the same way. With less motion a plain key or switch changes state at once. `PORT=5989 node tools/feel.mjs` checks all of it.
+  slides on SLIDE the same way. With less motion a plain key or switch changes state at once.
 
 ## 7. Motion: building and breaking
 
@@ -470,7 +470,6 @@ Decide by how often it happens (from the site-craft rules):
   - A board is an object more than a line of text, so on a board every mouse press is play: it
     breaks on the press and brushes at once, and its text is selected by dragging in from
     outside it. `data-vx-press="text"` on a board, or `"play"` on a heading, swaps this.
-  - `PORT=5989 node tools/select.mjs` checks all of it with real pointer input, in two browsers.
 - A dialog may be modal (`showModal()`) or not (`show()`, when the page behind must stay usable
   while a setting changes). Both assemble on entry and break down on exit; only a modal one has a backdrop.
 - A value set from code (`input.value = 3`, `input.checked = true`) is drawn at once, with no
@@ -528,7 +527,6 @@ Decide by how often it happens (from the site-craft rules):
   drawing into one hidden canvas and copying. It draws the same picture. It goes when the plain
   version looks right; a browser without WebGPU then gets the plain page.
 - A page that is plain by choice (`data-vx-plain` on the root) asks for no GPU device.
-  `PORT=5989 node tools/default.mjs` checks who draws in each case.
 - At rest nothing runs: no frame loop, no timers. A part is redrawn only when its state changes.
   Parts off screen are not drawn until they come near.
 - Voxels are instanced cubes with per-voxel colour, corner occlusion and a seam; one extra pass
@@ -580,25 +578,17 @@ adopt();
 
 Looking at one screenshot misses motion. Before a motion is done, film it and read every frame.
 
-```sh
-PORT=5989 node tools/film.mjs                 # every scene
-PORT=5989 node tools/film.mjs dialog-open --dark
-```
-
-- Time is stepped by hand (`stage.manual = true`, `stage.advance(1 / 60)`), so the film is the same
-  on any machine. Each scene becomes a contact sheet, with the time on every frame, in the `film` folder of
-  the kit's uncommitted `shots` output.
-- The report reads the voxels themselves and prints, per scene: how long it took to settle against
-  the range this spec gives, and any `no response` (nothing changed on the frame of the input),
-  `pop` (voxels that appear at over a third of their size in one frame), `snap` (a voxel that moves
-  far more in one frame than in the frames around it) or `empty frame`.
-- `rehearsal passed` is necessary, not sufficient. Then read the sheet: does the first frame answer
-  the input, does anything arrive before the thing that carries it, is any frame just noise?
+- Step time by hand (`stage.manual = true`, `stage.advance(1 / 60)`), so the film is the same on any
+  machine, and lay every frame on one sheet with its time.
+- Look for four faults: no response (nothing changed on the frame of the input), a pop (voxels that
+  appear at over a third of their size in one frame), a snap (a voxel that moves far more in one frame
+  than in the frames around it) and an empty frame.
+- Then read the sheet: does the first frame answer the input, does anything arrive before the thing
+  that carries it, is any frame just noise?
 - Do not clear a line by hiding what it points at. The one exception is marked in code: voxels that
   appear inside another solid (`part.covered`), such as a lit track under its knob.
 
-The idea of filming your own work and gating on it comes from Benji Taylor's Stageshow skill
-(MIT). Its own scripts film a React stage; this tool is ours because it has to read a canvas.
+The idea of filming your own work comes from Benji Taylor's Stageshow skill (MIT).
 
 ## 15. Type
 
@@ -617,7 +607,7 @@ text face on top of them.
   set), sized ten voxels to the em and trimmed to the cap line and baseline. A heading therefore
   has the same box with and without voxels, and nothing moves when they arrive. A board cannot
   ask the script which glyph set fits, so a page that knows its own word sets the steps with a
-  container query (see the showcase). `PORT=5989 node tools/shift.mjs <page>` measures what moves.
+  container query (see the showcase).
 - **Text** is IBM Plex Sans, with IBM Plex Mono for code: sturdy at 14 to 20 px, level in its
   box, with a 1 that has a foot. Weights 400 to 700 only; nothing is faux bold. Everything you
   read or type is text.

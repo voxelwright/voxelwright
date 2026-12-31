@@ -227,13 +227,12 @@ Before writing one, decide what real object it is. BUILDING.md has the five tool
 4. One mechanism everywhere: something pressed is the keycap (`cap()` on `ring()`), something that slides is a knob in a bezelled slot.
 5. Write the plain HTML and CSS first, then the voxels.
 
-A new part owns its script in `engine/kit/src/components/`, its sheet in `engine/kit/css/`, and, if it has behaviour, a check in `engine/kit/tools/parts/`. Then:
+A new part owns its script in `engine/kit/src/components/` and its sheet in `engine/kit/css/`. If it has behaviour, give it a check in `engine/test/`. Then:
 
 ```sh
 cd engine/kit
 node tools/css.mjs                       # rebuild voxelmorphism.css after a change in css/
-PORT=5989 node tools/part.mjs thing      # shoot the part's page every way; read shots/parts/thing/sheet.png
-PORT=5989 node tools/parts.mjs thing     # the harness and the part's own check
+node tools/contrast.mjs                  # the palette's text against its surfaces
 ```
 
 ## The package and the site
@@ -264,9 +263,10 @@ The site depends on the kit as `"voxelmorphism": "file:../../engine/kit"` in `se
 
 ```sh
 cd engine/kit
-PORT=5989 node tools/serve.mjs          # the showcase at http://127.0.0.1:5989/kit/showcase/
-PORT=5989 node tools/links.mjs          # every showcase page loads
-PORT=5989 node tools/default.mjs        # which renderer draws in each case
+node tools/css.mjs --check              # voxelmorphism.css is what css/ makes
+node tools/contrast.mjs                 # the palette's text against its surfaces
 ```
+
+Look at the parts themselves in Studio at `/studio/ui-kit`.
 
 [HILL.md](https://github.com/voxelwright/voxelwright/blob/main/engine/kit/HILL.md) lists the full set of gates and how a change to the look is judged. Run `npm test` in `services/site/` for the tailored build. Visual changes follow [DESIGN.md](https://github.com/voxelwright/voxelwright/blob/main/DESIGN.md).

@@ -65,13 +65,11 @@ folder, then copy the stylesheet, `fonts/` and `NOTICE` beside it.
 
 ## Check a change
 
-Run from `engine/kit` with the showcase server up:
+Run from `engine/kit`:
 
 ```sh
 node tools/css.mjs --check              # voxelmorphism.css is what css/ makes
-PORT=5989 node tools/links.mjs          # every showcase page loads
-PORT=5989 node tools/instrument.mjs     # Signal Desk's controls, lighting, phone layout, renderer choice
-PORT=5989 node tools/parts.mjs          # every part page and every part's own check
+node tools/contrast.mjs                 # the palette's text against its surfaces
 ```
 
 The full set of gates is in [HILL.md](HILL.md). Visual changes follow [DESIGN.md](../../DESIGN.md). The site's tailored build of the kit is checked by
