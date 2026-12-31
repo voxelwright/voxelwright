@@ -3,7 +3,7 @@
 import type { CoreBrowserExports } from './core-abi.d.ts'
 import { stream, type Edit } from './edits.ts'
 import { PagedEffects, type Floor, type FloorImage, type Reaction, type ReactionRequest, type SmokeRegion } from './paged-effects.ts'
-import { evict, fold, footprint, prioritizeRoad, promote, sectorKey, surveyBounds, touches } from './paged-schedule.ts'
+import { bulk, evict, fold, footprint, prioritizeRoad, promote, sectorKey, surveyBounds, touches } from './paged-schedule.ts'
 import { wasmView } from './wasm.ts'
 
 export interface Seed {
@@ -33,6 +33,8 @@ export interface Write {
   request?: ReactionRequest
   /** The queued writes this one now stands for, itself first (`fold`). `edit` is all of them. */
   folded?: Write[]
+  /** Worker-local time of the first turn that received this impact. */
+  arrivedMs?: number
 }
 export interface RubbleStamp {
   type: 'rubbleStamp'
@@ -93,7 +95,6 @@ export class PagedRuntime {
   static floorMs = 1
   /** How long (ms) a turn waits for the head op's survey before it replies without it. */
   static surveyGraceMs = 30
-  private prepareMs = 0
   private deltaBytes = 0
   private deltas = 0
   private lastDelta = 0
@@ -190,7 +191,10 @@ export class PagedRuntime {
       }
     }
     const started = performance.now()
-    for (const cmd of turn.commands) this.commands.push(cmd)
+    for (const cmd of turn.commands) {
+      if (cmd.type === 'edit' && cmd.request?.impact) cmd.arrivedMs = started
+      this.commands.push(cmd)
+    }
     const release = (d: Drop) => c.paged_drop(d.x, d.y, d.z, d.level)
     evict(this.commands, release)
     // FULL is special. The write has already read its pre-image and the
@@ -212,13 +216,12 @@ export class PagedRuntime {
     const heldSeeds = new Set<string>()
     const kept: Command[] = []
     let fineHeld = false, coarseHeld = false, opsHeld = false, hadImpact = false, barrier = Infinity, ran = 0, fineRan = 0, coarseRan = 0, fineMs = 0, coarseMs = 0
-    const hasImpactFrom = (from: number) => {
-      for (let j = from; j < this.commands.length; j++) {
-        const c = this.commands[j]
-        if (c.type === 'edit' && c.request?.impact) return true
-      }
-      return false
-    }
+    // Folding splices the queue but never consumes a blast. Track the command
+    // itself instead of scanning the suffix for every seed and trailing write.
+    const lastImpact = this.commands.findLast(cmd => cmd.type === 'edit' && cmd.request?.impact)
+    let impactPending = !!lastImpact
+    const writeBudget = (cmd: Command) =>
+      impactPending && !hadImpact && bulk(cmd) ? 2 * PagedRuntime.turnMs : PagedRuntime.turnMs
     const install = (cmd: Seed, budget: number) => {
       const { data, ...key } = cmd
       const at = c.paged_room(data.length)
@@ -283,16 +286,19 @@ export class PagedRuntime {
         const damage = patch ? wasmView(Uint32Array, c.memory, c.paged_damage(), c.paged_stat(22)).slice() : undefined
         reactions.push({ intent: cmd.intent, rooms: [], far: [], patch, damage })
       } else {
+        let surveyMs = 0, prepareMs = 0
         if (this.preparedFor !== cmd) {
           const bounds = surveyBounds(cmd.edit.box, cmd.request)
           settle(footprint(cmd))
+          const surveyStart = performance.now()
           const ready = await this.surveyed(cmd, bounds)
           if (ready === 'pending') return 'held'
           if (!ready) throw new Error('Missing survey for paged edit ' + cmd.intent)
           const start = performance.now()
+          surveyMs = start - surveyStart
           this.prepared = this.effects.prepare(cmd.edit, cmd.request)
           this.preparedFor = cmd
-          this.prepareMs = performance.now() - start
+          prepareMs = performance.now() - start
         }
         const prepared = this.prepared!
         const start = performance.now()
@@ -317,7 +323,11 @@ export class PagedRuntime {
         const mutated = performance.now()
         const [first, ...rest] = cmd.folded ?? [cmd]
         const reply = this.effects.commit(first.intent, first.edit, prepared, first.group, first.request)
-        if (reply.impact) reply.work = { prepare: this.prepareMs, mutation: mutated - start, effects: performance.now() - mutated }
+        if (reply.impact) reply.work = {
+          priorTurns: started - (cmd.arrivedMs ?? started),
+          beforeImpact: Math.max(0, start - started - prepareMs - surveyMs),
+          survey: surveyMs, prepare: prepareMs, mutation: mutated - start, effects: performance.now() - mutated, pack: 0,
+        }
         reply.patch = patch
         if (patch) reply.damage = wasmView(Uint32Array, c.memory, c.paged_damage(), c.paged_stat(22)).slice()
         reactions.push(reply)
@@ -331,28 +341,29 @@ export class PagedRuntime {
       return 'done'
     }
     for (let i = 0; i < this.commands.length; i++) {
+      // Leave the suffix in order once the last blast has spent the slice.
+      // Walking it to collect held footprints only delays the completed reply.
+      if (hadImpact && !impactPending && PagedRuntime.turnMs > 0 && performance.now() - started >= PagedRuntime.turnMs) {
+        barrier = i
+        break
+      }
       const cmd = this.commands[i]
       if (cmd.type === 'seed') {
         const isFine = cmd.level === 0
-        if ((isFine ? fineHeld : coarseHeld) || (delayed.size && delayed.has(sectorKey(cmd)))) {
+        if ((isFine ? fineHeld : coarseHeld) || (delayed.size && delayed.has(sectorKey(cmd)))
+          || (isFine && heldBoxes.some(box => touches(cmd, box)))) {
           heldSeeds.add(sectorKey(cmd))
           kept.push(cmd)
           continue
         }
-        // Once an impact committed (and no other impact waits behind it) and the turn spent
-        // `turnMs`, yield ALL trailing seeds (including L0) so the blast reply reaches the page
-        // without burning the rest of the turn on bypassed streaming work (`paged-bricks.ts`
-        // wakes the next turn right away). On non-impact turns keep L0 and coarse L1+ budgets
-        // independent so coarse streaming never starves local L0 residency while bounding total
-        // per-turn upload size so `apply()` never stalls the page frame (#2855).
-        const yieldAfterImpact = hadImpact && !hasImpactFrom(i) && PagedRuntime.turnMs > 0 && performance.now() - started >= PagedRuntime.turnMs
-        const yieldCoarseForImpact = !isFine && !hadImpact && hasImpactFrom(i) && Number.isFinite(PagedRuntime.turnMs) && PagedRuntime.turnMs > 0
+        // Keep L0 and coarse budgets independent so coarse streaming never
+        // starves local residency, and defer coarse work for a waiting blast.
+        const yieldCoarseForImpact = !isFine && !hadImpact && impactPending && Number.isFinite(PagedRuntime.turnMs) && PagedRuntime.turnMs > 0
         const yieldByTime = PagedRuntime.turnMs > 0 && (isFine
           ? (fineRan > 0 && fineMs >= PagedRuntime.turnMs)
           : (coarseRan > 0 && (coarseMs >= PagedRuntime.turnMs * 0.5 || fineMs + coarseMs >= PagedRuntime.turnMs)))
-        if (yieldAfterImpact || yieldCoarseForImpact || yieldByTime) {
-          if (yieldAfterImpact) { fineHeld = true; coarseHeld = true }
-          else if (isFine) fineHeld = true
+        if (yieldCoarseForImpact || yieldByTime) {
+          if (isFine) fineHeld = true
           else coarseHeld = true
           heldSeeds.add(sectorKey(cmd))
           kept.push(cmd)
@@ -383,12 +394,12 @@ export class PagedRuntime {
         // Seeds behind a furniture or rules switch were made in the new style.
         barrier = i
         break
-      } else if (opsHeld || (!(cmd.type === 'edit' && cmd.request?.impact) && ran && performance.now() - started >= PagedRuntime.turnMs) || (hadImpact && !hasImpactFrom(i))) {
+      } else if (opsHeld || (!(cmd.type === 'edit' && cmd.request?.impact) && ran
+        && performance.now() - started >= writeBudget(cmd)) || (hadImpact && !impactPending)) {
         // The first op of a turn always runs, so writes progress even when
-        // seeds spent the time; impacts never defer behind a pulled overlapping
-        // debris write that spent `turnMs`; no later non-impact op starts past
-        // the turn's time, and once a blast finishes (with no further blast
-        // waiting behind it) reply immediately (#2443, #2855).
+        // seeds spent the time. Allow one extra slice for bulk work ahead
+        // of the first blast. Otherwise a second dependency holds the blast
+        // across a page round trip even when its survey is ready (#2855).
         opsHeld = true
         if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture' && cmd.type !== 'rules') heldBoxes.push(footprint(cmd))
         kept.push(cmd)
@@ -398,7 +409,10 @@ export class PagedRuntime {
         let result = await op(cmd)
         if (result === 'blocked' && reclaim(i + 1)) result = await op(cmd)
         if (result === 'blocked') { this.blocked = true; barrier = i; break }
-        if (result === 'done' && cmd.type === 'edit' && cmd.request?.impact) hadImpact = true
+        if (result === 'done' && cmd.type === 'edit' && cmd.request?.impact) {
+          hadImpact = true
+          if (cmd === lastImpact) impactPending = false
+        }
         if (result === 'held') {
           opsHeld = true
           if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture' && cmd.type !== 'rules') heldBoxes.push(footprint(cmd))
@@ -419,6 +433,7 @@ export class PagedRuntime {
     }
     const deferFloors = deferHousekeeping || (PagedRuntime.turnMs > 0 && performance.now() - started >= PagedRuntime.turnMs)
     const floors = deferFloors ? [] : this.effects.takeFloors(PagedRuntime.floorMs)
+    const packStart = hadImpact ? performance.now() : 0
     const count = c.paged_flush()
     const list = wasmView(Uint32Array, c.memory, c.paged_uploads(), count * 3)
     const ranges = new Uint32Array(count * 2)
@@ -433,6 +448,10 @@ export class PagedRuntime {
       const from = list[3 * i + 1] >>> 2, n = list[3 * i + 2]
       data.set(source.subarray(from, from + n), at)
       at += n
+    }
+    if (hadImpact) {
+      const pack = performance.now() - packStart
+      for (const reply of reactions) if (reply.work) reply.work.pack = pack
     }
     return { roots: Int32Array.from(roots), ranges, data, rejected, reactions, samples, floors, floorsDue: this.effects.floorsDue, blocked: this.blocked,
       remaining: this.commands.length, stats: Array.from({ length: 22 }, (_, i) => c.paged_stat(i)), bytes: c.memory.buffer.byteLength,

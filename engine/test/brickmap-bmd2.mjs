@@ -169,7 +169,8 @@ function setup(poolWords = MiB, extra = {}) {
   }
   const world = new World(device, { grid: [4, 4, 4], levels: 1, poolWords, workers: 0, pagedCore: module, ...extra })
   const l = world.levels[0], slot = l.slot(0, 8, 0)
-  world.update([32, 550, 32])
+  // At 32 the half-sector tie rounds up and drops the -2 rim used by the eviction tests.
+  world.update([31, 550, 31])
   const take = (id, words, sx = 0, sz = 0) => world.take({ id, level: 0, sx, sz, y0: 8,
     sizes: Uint32Array.of(words.length), words, ms: 1, refused: 0 })
   return { world, writes, l, slot, take, device }
@@ -835,7 +836,8 @@ for (const mixed of [false, true]) test('a full worker keeps a rim miss cold and
     const p = mixed ? encode(edit.words, 0, true, [0, 0, 0, 0, 0, 0]) : make(0x2203)
     assert.equal(p[(p[9] & 0x40000000) ? 13 : 11] >> 12 & 7, Number(mixed))
     for (let tries = 0; tries < 4 && l.state[slot] !== READY; tries++) {
-      column(world, 0, 8, p, ++id)
+      // Each attempt transfers its buffer to the worker. Keep the original packet for retries.
+      column(world, 0, 8, p.slice(), ++id)
       await drain(world)
     }
     assert.equal(l.state[slot], READY)

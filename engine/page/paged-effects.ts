@@ -61,7 +61,9 @@ export interface Reaction {
   lamps?: PlacedLamp[]
   far: FarEdit[]
   impact?: PreparedImpact
-  work?: { prepare: number; mutation: number; effects: number }
+  /** Milliseconds. priorTurns includes the page round trips before this turn.
+   * beforeImpact includes scheduling and earlier commands in the winning turn. */
+  work?: { priorTurns: number; beforeImpact: number; survey: number; prepare: number; mutation: number; effects: number; pack: number }
 }
 
 export class PagedEffects {
