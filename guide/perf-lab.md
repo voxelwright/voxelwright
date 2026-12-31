@@ -404,6 +404,20 @@ node engine/perf/readiness.mjs judge <dir>/report.json
 
 `PASS` needs all 36 views with all three counts at zero. Exit 0 is `PASS`, 1 `FAIL`, and 2 `INCOMPLETE` or bad usage.
 
+## Frame by frame, without a trace: `--frames-out`
+
+```sh
+node engine/test/play-gate.mjs ... --frames-out frames.json
+```
+
+`--trace` slows the frames it explains. `--frames-out <file>` writes what every run already gathers, after the window closes, so it adds no work to the frames and does not void the run. It works with or without `--json`, and whenever the measurement finished, a failed or void verdict included. Nothing is rounded.
+
+- `gaps` is the time between drawn frames in ms, and `gapAt` is when each ended.
+- `ticks` is when each frame was read. `frameGpu` (GPU ms), `queued` (GPU work in flight, `-1` when unknown) and `laps` have one entry per tick. `laps` is flat: lap `names[i]` of tick `n` is `laps[n * names.length + i]`, in ms of the page thread. Laps and GPU times are the latest the page had at that tick, so they can belong to the frame before.
+- `openedPageMs` and `openedWallMs` are the moment the window opened on the page's clock and on the wall clock, and `windowMs` is how long it stayed open. `gapAt` and `ticks` use the page's clock: add `openedWallMs - openedPageMs` for wall time.
+
+`gaps` and `ticks` can differ in length, so match them by time, not by index.
+
 ## Across threads: `timeline`
 
 ```sh

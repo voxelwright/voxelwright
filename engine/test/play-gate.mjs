@@ -10,7 +10,7 @@
 //                           [--ablate [part,part,...]] [--census] [--query "a=1&b=2"] [--chrome-trace file]
 //                           [--chrome-arg=--switch=value ...] [--off part,nodraw:pass,... [--off-toggle ms]]
 //                           [--shots folder [--shot-every 2]] [--crowd N]
-//                           [--route clay|columbus [--hour 18] [--rain 0]] [--record film.webm]
+//                           [--route clay|columbus [--hour 18] [--rain 0]] [--record film.webm] [--frames-out file]
 //
 //   --help     every flag in a line each. A flag this gate does not have, or one without its value, exits 2 at once (#2883).
 //   --profile  the window: `desktop-ultrawide` is the owner's (3384 x 1289 at 1), `desktop` 1920 x 1080, `phone` an
@@ -54,6 +54,8 @@
 //   --census   what a frame asks of the GPU, counted over the judged frames (test/play-census.mjs): passes, draw calls,
 //              vertices, bind-group sets and separate buffer writes, by pass and by buffer. These are commands the
 //              browser's GPU process works through one at a time whatever the picture's size.
+//   --frames-out  the window frame by frame, unrounded: gaps, ticks, laps, queue depth, GPU ms and the clock anchors. Every
+//              run gathers these anyway and they are written after the window closes, so it costs no frame and voids nothing.
 //   --trace    why, not only whether: Chrome's samples of the page's thread laid over the run's frames
 //              (test/play-trace.mjs), so the late frames have the functions that held them by name and line, and
 //              `play.cpuprofile` is kept in the folder (DevTools opens it). The profiler costs frame time: a traced
@@ -106,6 +108,7 @@ export const PLAY_GATE_FLAGS = Object.freeze({
   seed: { value: 'n', type: NUMBER, help: 'the seed (1)' },
   wait: { value: 'seconds', type: NUMBER, help: 'how long to wait for the GPU to be free (600)' },
   json: { value: 'file', help: 'write the result here' },
+  'frames-out': { value: 'file', help: 'write per-frame gaps, ticks, CPU laps, queue depth, GPU ms and clock anchors (no trace overhead)' },
   route: { value: Object.keys(ROUTES).join('|'), help: 'drive a named street instead of the chase' },
   hour: { value: '0-24', type: NUMBER, help: 'the time of day' },
   rain: { value: '0-1', type: NUMBER, help: 'the rain on a route (0)' },
@@ -147,6 +150,7 @@ exit: 0 smooth, 1 not smooth or refused, 2 void or bad flags, 3 crashed or could
 /** What a caller who gave a flag that is not one here most likely wanted (#2883). */
 const MEANT = new Map(Object.entries({
   out: 'use --json <file>',
+  'laps-out': 'use --frames-out <file>',
   tier: `use --prefs ${PLAY_GATE_FLAGS.prefs.value}`,
   size: `use --profile ${PLAY_GATE_FLAGS.profile.value}`,
   scale: 'use --query scale=<n>',
@@ -189,7 +193,37 @@ export function validatePlayGateArgs(argv) {
 }
 
 /** The laps of the page's thread kept for every frame (`engine.laps`), in this order. */
-const LAPS = ['steer', 'fallOn', 'street', 'update', 'spoil', 'step', 'tend', 'draw', 'present']
+export const LAPS = Object.freeze(['steer', 'fallOn', 'street', 'update', 'spoil', 'step', 'tend', 'draw', 'present'])
+
+/**
+ * The window frame by frame, as the page handed it over and unrounded (`--frames-out`). Two series: `gaps` with `gapAt`,
+ * and `ticks` with `frameGpu`, `queued` (-1: not known) and `laps`, which is flat with `names.length` values a tick. They
+ * can differ in length, so join them by time (both on the page's clock) and not by index.
+ */
+export function buildFrameSeries(got, names = LAPS) {
+  const list = (value) => Array.isArray(value) ? value : []
+  return {
+    names: [...names],
+    openedPageMs: got?.openedPageMs ?? null,
+    openedWallMs: got?.openedWallMs ?? null,
+    windowMs: got?.windowMs ?? null,
+    gaps: list(got?.gaps),
+    gapAt: list(got?.gapAt),
+    ticks: list(got?.ticks),
+    frameGpu: list(got?.frameGpu),
+    queued: list(got?.queued),
+    laps: list(got?.laps),
+  }
+}
+
+/** Writes `buildFrameSeries` to a file, its folders made, and gives the resolved path; without a path, nothing and null. */
+export function writeFrameSeries(filePath, got, names = LAPS) {
+  if (!filePath) return null
+  const resolved = resolve(filePath)
+  mkdirSync(dirname(resolved), { recursive: true })
+  writeFileSync(resolved, JSON.stringify(buildFrameSeries(got, names)) + '\n')
+  return resolved
+}
 
 /** `--shots`: the page's picture every `--shot-every` seconds from now until `stop()`, one at a time, named by when it was asked for. */
 function shoot(page, shotsDir, everySec) {
@@ -461,6 +495,7 @@ async function main() {
   if (demolition && (destruction || has('stand') || has('route') !== (demolition === 'drive'))) throw new Error('Use --demolition tower|shops alone, or --demolition drive with --route')
   const routeName = arg('route', ''), route = ROUTES[routeName] ?? null, recordTo = arg('record', '') ? resolve(arg('record', '')) : ''
   const seconds = Number(arg('seconds', route ? '45' : '30')), seed = Number(arg('seed', '1')), stand = !!shots || destruction || has('stand')
+  const framesOut = arg('frames-out', '')
   const tracing = has('trace'), traceGiven = arg('trace', '')
   const traceDir = tracing ? resolve(!traceGiven || traceGiven.startsWith('--') ? join(tmpdir(), 'voxelwright-play-trace') : traceGiven) : null
   // Every process's own trace (the GPU process, the compositor), for when the page's thread was waiting: `--chrome-trace file`.
@@ -1089,6 +1124,8 @@ async function main() {
   // What the governor was fed frame by frame, and the window's gaps, beside it: test/res-governor.mjs replays a feed
   // through the governor in Node (`--replay <file>`), so a machine's play is tried against a change without its GPU.
   if (json && feed) writeFileSync(resolve(json).replace(/\.json$/, '') + '.feed.json', JSON.stringify({ site: out.site, profile: profileName, prefs, device, range: got.governor?.range ?? null, fields: feed.fields, rows: feed.rows, gaps: got.gaps.map((g) => Math.round(g * 100) / 100) }))
+  const framesKept = writeFrameSeries(framesOut, got, LAPS)
+  if (framesKept) console.log(`kept ${framesKept}`)
   if (verdict.void) {
     console.error(`\nVOID: ${verdict.void}`)
     code = 2
