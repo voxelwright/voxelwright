@@ -5,7 +5,7 @@
 // Each file goes by the first rule it matches. A file no rule matches runs everything, as does any rule that is not
 // sure: every module of the page comes in through the SF entry, so a change to one can break any check that opens it.
 import { spawnSync } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const here = new URL('..', import.meta.url).pathname
@@ -450,6 +450,9 @@ export const OUTSIDE_RUNNERS = {
   'words-base.mjs': { kind: 'tool', reason: 'baseline phrasing snapshot generator' },
 }
 
+/** A test/ file that is a check or has to say why not: fixtures, declarations and libraries below the folder are not. */
+export const isTestScript = (f) => /(?<!\.d)\.(mjs|ts)$/.test(f) && !f.startsWith('fixtures/') && (!f.includes('/') || f.startsWith('unit/') || /\.test\.(mjs|ts)$/.test(f))
+
 const tests = join(here, 'test'), KIT = ['all.mjs', 'changed.mjs', 'sf-suite.mjs', 'lobby-suite.mjs']
 const stem = (f) => f.replace(/\.(mjs|ts)$/, '')
 /** Read each check once per dependency walk, even when a shared helper has many importers. */
@@ -472,6 +475,29 @@ const readers = (path) => {
   return by.length ? [...new Set(by.flatMap((s) => script(s.name, sources)))] : EVERY
 }
 
+/** The test/ scripts these runners start, as paths from engine/ (`test/falls.mjs`, `../kits/test/lane-grid.mjs`). */
+export const runnerScripts = (runners = ['all.mjs', 'sf-suite.mjs', 'lobby-suite.mjs']) => new Set(runners.flatMap((runner) =>
+  [...readFileSync(join(tests, runner), 'utf8').matchAll(/['"]((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w./-]+\.(?:mjs|ts))['"]/g)].map((m) => m[1])))
+/** The Perf Lab tests all.mjs runs (`perf/ab.test.mjs`). */
+const perfScripts = () => new Set([...readFileSync(join(tests, 'all.mjs'), 'utf8').matchAll(/['"](perf\/[\w.-]+\.test\.(?:mjs|ts))['"]/g)].map((m) => m[1]))
+
+/**
+ * Whether a changed file is a test script the runners do not have right (#3004): one that no runner and no
+ * OUTSIDE_RUNNERS entry names, a rename to TypeScript whose entry still says `.mjs`, or a deleted one still named.
+ * runners.test.mjs fails on these in CI, so `--changed` has to run it here. `registered` reads the runners on demand.
+ */
+const misregistered = (file, registered, exists) => {
+  const onDisk = () => exists(join(here, '..', file))
+  const perf = /^engine\/(perf\/[^/]+\.test\.(?:mjs|ts))$/.exec(file)
+  if (perf) return !registered().perf.has(perf[1]) || !onDisk()
+  const [, root, rel] = /^(engine|kits|games\/voxels-world)\/test\/(.+)$/.exec(file) ?? []
+  if (!rel || !isTestScript(rel)) return false
+  const known = (f) => registered().tests.has((root === 'engine' ? 'test/' : `../${root}/test/`) + f) || Boolean(OUTSIDE_RUNNERS[f])
+  if (known(rel)) return !onDisk()
+  // A `.ts` name that is not on disk goes by its `.mjs` entry, as the rules do.
+  return onDisk() || !rel.endsWith('.ts') || !known(rel.replace(/ts$/, 'mjs'))
+}
+
 /** The files changed against `base`, committed or not, from the repo's root; null where git cannot say. */
 export function changedFiles(base = 'origin/main') {
   if (typeof process.env.ENGINE_CHANGED_FILES === 'string') {
@@ -486,8 +512,12 @@ export function changedFiles(base = 'origin/main') {
   return [...new Set(asked.flatMap((r) => r.stdout.split('\n').filter(Boolean)))].sort()
 }
 
-/** For each file, the rule it went by and the checks it names; and every check named (EVERY among them if any file is unsure). */
-export function covering(files) {
+/** For each file, the rule it went by and the checks it names; and every check named (EVERY among them if any file is unsure). `exists` says what is on disk, for tests. */
+export function covering(files, { exists = existsSync } = {}) {
+  // (A copy of this file without the runners beside it has no list to judge by.)
+  const judged = existsSync(join(tests, 'all.mjs'))
+  let read = null
+  const registered = () => (read ??= { tests: runnerScripts(), perf: perfScripts() })
   const why = files.map((file) => {
     // A module renamed to TypeScript (#2877) still goes by the rule that names it `.mjs` or `.js`.
     const names = file.endsWith('.ts') ? [file, file.replace(/ts$/, 'mjs'), file.replace(/ts$/, 'js')] : [file]
@@ -497,7 +527,8 @@ export function covering(files) {
       const selected = typeof checks === 'function' ? [checks(m)].flat().filter(Boolean) : checks === EVERY ? [EVERY] : checks
       if (selected.includes(EVERY)) return { file, what, checks: selected }
       const extra = EXTRA_GATES.flatMap(([pattern, gates]) => pattern.test(file) ? gates : [])
-      return { file, what, checks: [...selected, ...extra] }
+      if (judged && misregistered(file, registered, exists)) extra.push('runners')
+      return { file, what, checks: [...new Set([...selected, ...extra])] }
     }
     return { file, what: 'no rule says', checks: [EVERY] }
   })

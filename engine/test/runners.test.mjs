@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { after, suite, test } from 'node:test'
 import { setImmediate as nextTask } from 'node:timers/promises'
-import { EVERY, OUTSIDE_RUNNERS, covering, pick } from './changed.mjs'
+import { EVERY, OUTSIDE_RUNNERS, covering, isTestScript, pick } from './changed.mjs'
 import * as kit from './kit.mjs'
 import { servePagedSectors } from './lib/paged-sectors.ts'
 import { DEFAULT_RESUME_WAIT_MS, DEFAULT_TURN_IDLE_MS, GameSessionHub } from '../studio/game-hub.ts'
@@ -165,6 +165,7 @@ suite('runner CLIs', { concurrency: 4 }, () => {
       if (f !== 'tape.test.mjs') assert.match(line, /noCore: true/, f)
       if (f.endsWith('.ts')) assert.match(line, /'--unit'/, f)
     }
+    for (const [, f] of src.matchAll(/'perf\/([\w.-]+\.test\.(?:mjs|ts))'/g)) assert.ok(files.includes(f), `test/all.mjs runs engine/perf/${f}, which does not exist`)
   })
 
   test('all.mjs validates --timeout and kills a hanging check after --timeout seconds', async () => {
@@ -329,12 +330,9 @@ suite('runner CLIs', { concurrency: 4 }, () => {
   })
 })
 
-/** A test/ file that is a check or has to say why not: fixtures, declarations and libraries below the folder are not. */
-const isScript = (f) => /(?<!\.d)\.(mjs|ts)$/.test(f) && !f.startsWith('fixtures/') && (!f.includes('/') || f.startsWith('unit/') || /\.test\.(mjs|ts)$/.test(f))
-
 test('a check renamed to TypeScript is still found, mapped and listed as it was (#2877)', async () => {
-  for (const f of ['falls.ts', 'unit/a.ts', 'feature-cuts/compatibility.test.ts']) assert.ok(isScript(f), f)
-  for (const f of ['fixtures/a.ts', 'kit.d.ts', 'lib/a.ts']) assert.ok(!isScript(f), f)
+  for (const f of ['falls.ts', 'unit/a.ts', 'feature-cuts/compatibility.test.ts']) assert.ok(isTestScript(f), f)
+  for (const f of ['fixtures/a.ts', 'kit.d.ts', 'lib/a.ts']) assert.ok(!isTestScript(f), f)
   for (const file of ['engine/sf/landing.ts', 'engine/test/falls.mjs', 'engine/test/player.mjs', 'games/voxels-world/test/unit/play-gate-crash.mjs', 'games/voxels-world/test/lib/garage-city.mjs', 'kits/test/lane-grid.mjs', 'engine/plugins.ts']) {
     assert.deepEqual([...covering([file.replace(/mjs$/, 'ts')]).names], [...covering([file]).names], file)
   }
@@ -377,7 +375,7 @@ test('every engine/test/ script and kit or game test, including nested units, ha
   const files = ['test', '../kits/test', '../games/voxels-world/test'].flatMap((dir) =>
     readdirSync(join(here, dir), { recursive: true })
       // Nested libraries, fixtures and bench inputs are not standalone checks.
-      .filter((f) => isScript(f))
+      .filter((f) => isTestScript(f))
       .map((f) => [f, dir + '/' + f]))
   const referenced = new Set()
   for (const runner of ['all.mjs', 'sf-suite.mjs', 'lobby-suite.mjs']) {
@@ -388,6 +386,8 @@ test('every engine/test/ script and kit or game test, including nested units, ha
   }
 
   assertRegistered(files, referenced)
+  const gone = [...referenced].filter((path) => !existsSync(join(here, path)))
+  assert.deepEqual(gone, [], `runners name test scripts that do not exist: ${gone.join(', ')}`)
 
   const stale = Object.keys(OUTSIDE_RUNNERS).filter((f) => !files.some(([name, path]) => (name === f || name.replace(/ts$/, 'mjs') === f) && !referenced.has(path)))
   assert.deepEqual(stale, [], `stale or duplicate entries in OUTSIDE_RUNNERS: ${stale.join(', ')}`)
@@ -756,7 +756,7 @@ test('all.mjs --changed --no-draw and --changed --ci report excluded checks', as
   assert.match(r.stdout, /--no-draw: skipped 1 drawing check: falls/)
   assert.match(r.stdout, /\bnothing\b/)
 
-  const rCi = await runNode('test/all.mjs', ['--changed', '--no-draw', '--ci', '--list'], { ENGINE_CHANGED_FILES: 'engine/test/doorsmash-ui.mjs' })
+  const rCi = await runNode('test/all.mjs', ['--changed', '--no-draw', '--ci', '--list'], { ENGINE_CHANGED_FILES: 'games/voxels-world/test/doorsmash-ui.mjs' })
   assert.equal(rCi.status, 0, rCi.stdout + rCi.stderr)
   assert.match(rCi.stdout, /--ci: skipped 1 check: doorsmash-ui/)
   assert.match(rCi.stdout, /\bnothing\b/)
@@ -1480,4 +1480,58 @@ test('changed.mjs triggers runners for static player and SF --no-bundle import-g
   assert.ok(!covering(['engine/kit/voxelmorphism.css']).names.has('runners'), 'non-source kit assets stay off runners')
   assert.ok(!covering(['games/voxels-world/places/sf/almanac.ts']).names.has('runners'), 'narrow SF files stay off runners')
   assert.ok(!covering(['games/voxels-world/src/something.ts']).names.has('runners'), 'broad games/voxels-world/src/ rule stays off runners')
+})
+
+const UNREGISTERED = [
+  'engine/test/unregistered-probe.ts',
+  'engine/test/unit/unregistered-probe.ts',
+  'kits/test/unregistered-probe.ts',
+  'kits/test/motion/unregistered-probe.test.ts',
+  'games/voxels-world/test/unregistered-probe.ts',
+  'games/voxels-world/test/unit/unregistered-probe.ts',
+  'engine/perf/unregistered-probe.test.ts',
+]
+
+test('--changed runs runners for a test script no runner knows, and does not call it a standalone check (#3004)', async () => {
+  await Promise.all(UNREGISTERED.map(async (file) => {
+    const { why, names } = covering([file])
+    assert.ok(names.has('runners'), `${file} should select runners`)
+    assert.equal(why[0].checks.filter((n) => n === 'runners').length, 1, `${file} names runners once`)
+    const r = await runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.ok(r.stdout.trim().split('\n').at(-1).split(', ').includes('runners'), `${file} should list runners:\n${r.stdout}`)
+    assert.doesNotMatch(r.stdout, /standalone checks outside all\.mjs also cover it/, file)
+  }))
+})
+
+test('--changed leaves runners out for registered test scripts and for files that are not checks (#3004)', () => {
+  for (const file of ['engine/test/falls.mjs', 'engine/test/player.mjs', 'kits/test/lane-grid.mjs', 'engine/perf/spirv-liveness.test.ts',
+    'engine/test/lib/helper.ts', 'engine/test/fixtures/sample.ts', 'engine/test/kit.d.ts']) {
+    assert.ok(!covering([file]).names.has('runners'), file)
+  }
+})
+
+test('--changed runs runners for a half-done rename and for a deleted script still registered (#3004)', () => {
+  const runs = (file, onDisk) => covering([file], { exists: () => onDisk }).names.has('runners')
+  // all.mjs still runs falls.mjs: a real falls.ts is an unfinished rename, a name that is not on disk is not.
+  assert.ok(runs('engine/test/falls.ts', true))
+  assert.ok(!runs('engine/test/falls.ts', false))
+  assert.ok(!covering(['engine/test/falls.ts']).names.has('runners'))
+  // Registered in all.mjs, in OUTSIDE_RUNNERS, from the kits, and in the Perf Lab.
+  for (const file of ['engine/test/falls.mjs', 'engine/test/player.mjs', 'kits/test/lane-grid.mjs', 'engine/perf/spirv-liveness.test.ts']) {
+    assert.ok(runs(file, false), `${file} deleted`)
+    assert.ok(!runs(file, true), `${file} on disk`)
+  }
+})
+
+test('--changed names a standalone check where it is, and the checks only another suite runs (#3004)', async () => {
+  for (const [file, command] of [
+    ['kits/test/street-cost.mjs', 'node kits/test/street-cost.mjs'],
+    ['engine/test/door-silent.mjs', 'node engine/test/door-silent.mjs'],
+    ['engine/test/sbv-hit.mjs', 'node engine/test/sbv-hit.mjs'],
+  ]) {
+    const r = await runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.ok(r.stdout.includes(command), `expected ${command} in:\n${r.stdout}`)
+  }
 })
