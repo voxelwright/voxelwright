@@ -928,9 +928,6 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
 
   let srcLo = max(vec2f(0.0005), u.srcStep.zw * 0.5);
   let srcHi = max(srcLo, u.uvClamp);
-  // The bloom picture keeps its own lower bound: the scene's half texel is too far in when the source shrinks.
-  let sprLo = vec2f(0.0005);
-  let sprHi = max(sprLo, u.spreadMax - vec2f(0.001));
   let picUv = clamp(sampleUv * u.uvMax, srcLo, srcHi);
   let focused = lensFocus(sampleUv, sampleScene(picUv, srcLo, srcHi));
   let rawC = lookCleanRgb(focused.rgb);
@@ -1039,7 +1036,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   }
 
   // Add linear HDR bloom (albedo-preserving bloom buffer when surfaceAux was supplied).
-  let bloom = lookCleanRgb(textureSampleLevel(spread, smooth_, clamp(sampleUv * u.spreadMax, sprLo, sprHi), 0.0).rgb);
+  let bloom = lookCleanRgb(textureSampleLevel(spread, smooth_, bloomUv(sampleUv), 0.0).rgb);
   let bloomScale = select(u.strength, u.strength * 0.45, mode == 4u);
   exposed += bloom * bloomScale;
 
@@ -1101,7 +1098,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
           (2.0 * lk.camF.w * max(forward, 0.01));
         let edge = min(uv, 1.0 - uv);
         let weight = smoothstep(0.0, 0.09, min(edge.x, edge.y)) * smoothstep(0.05, 0.3, forward);
-        let light = textureSampleLevel(spread, smooth_, clamp(uv * u.spreadMax, sprLo, sprHi), 0.0).rgb;
+        let light = textureSampleLevel(spread, smooth_, bloomUv(uv), 0.0).rgb;
         let sheen = 0.22 * (1.0 - smoothstep(0.0, 0.7, abs(ray.y)));
         outCol += sheen * (vec3f(0.16, 0.11, 0.30) + weight * light / (1.0 + light));
       }
@@ -1221,7 +1218,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
 
   // Realm tint, 8-bit triangular dither (skipped on Retro 16-bit palette quantization), folded rain, and cinema letterbox bars.
   let dither = select(dither8Bit(in.pos.xy), 0.0, mode == 5u && pixelGrid > 0.5);
-  var finalRgb = clamp(outCol * u.tint.rgb + vec3f(dither) + rainStreak(in.uv), vec3f(0.0), vec3f(1.0));
+  var finalRgb = clamp(outCol * u.tint.rgb + vec3f(dither) + rainStreak(in.uv, rawC * exposure, bloom * bloomScale), vec3f(0.0), vec3f(1.0));
   if (inBars) {
     finalRgb = vec3f(0.0);
   }

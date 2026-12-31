@@ -18,11 +18,11 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 
 ## Rain
 
-- Ours: two additive streak layers drawn after the tone map, scaled by day and halved inside; wet roads darken, mirror
-  and ripple inside the march; a windscreen canvas with drops and wipers in cars.
-- After the tone map, rain is not exposed, not bloomed and not anti-aliased, and its brightness does not follow the
-  scene: by night it is as bright as by day except for its own `day` factor. Draw it before TAA in linear HDR if it
-  must belong to the scene, or keep it after and say why.
+- Four layers of falling streaks draw after tone mapping to keep moving drops out of temporal history. Each drop
+  uses the resolved scene and bloom already sampled by that view. Streaks fade against bright sky and take on
+  the colour of nearby lamps. Size them against the resolved picture even when depth runs at a smaller scale.
+- Under cover, use the depth seen through the lens to suppress nearby rain and leave lighter distant streaks.
+  Wet roads darken, mirror and ripple in the march. Cars have a windscreen canvas with drops and wipers.
 - Lightning and thunder do not exist yet. When they come, they are flashes (below).
 
 ## Screen effects

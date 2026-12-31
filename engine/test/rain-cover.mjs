@@ -88,6 +88,16 @@ check(!coveredOverhead(() => 0, 0, 100, 0), 'open sky is open')
 
   const wet = open.flat().filter((c) => light(c) > 4 / 255).length / open.flat().length
   check(wet > 0.05 && wet < 0.3, `a downpour covers ${(wet * 100).toFixed(1)}% of the picture (5 to 30%: plain to see, the street still legible)`)
+  // Scope and shelter use the render depth. At half resolution, the same resolved picture
+  // still gets exactly the same streaks. A scope bends the view, including its cover test.
+  const half = some({ depthScale: 0.5, scope: true })
+  check(half.every((line, i) => line.every((c, j) => c.every((v, k) => v === open[i][j][k]))), 'a reduced depth buffer keeps the resolved drop widths and brightness')
+  let depthX = -1
+  rain({ uv: [0.95, 0.1], scope: true, cover: true, depth: ([x]) => { depthX = x; return 0 } })
+  check(depthX === 1779, `the eyepiece brings the shelter sample in by 45 px (x=${depthX})`)
+  const edge = rain({ uv: [1, 1], spreadEdge: true })
+  check(Math.abs(edge[0] - (360 - 0.5) / 480) < 1e-6 && Math.abs(edge[1] - (171 - 0.5) / 270) < 1e-6,
+    'after shrinking bloom to 360 by 171 the last sample lands on the last active texel')
   check(total(some({ strength: 0.1 })) < 0.3 * total(open), 'lighter rain is fainter')
   check(total(some({ on: false })) === 0 && total(some({ strength: 0 })) === 0, 'a dry picture gets nothing')
   check(total(some({ cover: true, depth: () => 1 / 60 })) === 0, 'from under a roof, no rain before what is 6 m off')
@@ -102,7 +112,7 @@ console.log('\nrain-cover: all passed')
 /** The shipped `rainStreak`, as a function of what the composite gives it: enough of WGSL, in f32, to run these few functions. */
 function rainShader() {
   const text = (HEAD + DISPLAY).replace(/\/\/[^\n]*/g, '')
-  const names = [...text.matchAll(/\bfn (rain\w+|luma)\(/g)].map((m) => m[1])
+  const names = [...text.matchAll(/\bfn (rain\w+|luma|lensUv|lensRadius|bloomUv)\(/g)].map((m) => m[1])
   const f = Math.fround, each = (g) => (...v) => {
     const n = Math.max(...v.map((a) => Array.isArray(a) ? a.length : 0))
     return n ? Array.from({ length: n }, (_, i) => g(...v.map((a) => Array.isArray(a) ? a[i] : a))) : g(...v)
@@ -121,7 +131,7 @@ function rainShader() {
     dot: (a, b) => f(a.reduce((s, x, i) => s + x * b[i], 0)), length: (a) => f(Math.hypot(...a)),
     vec2f: vec(2), vec3f: vec(3), vec2i: (...v) => vec(2)(...v).map(Math.trunc),
     f32: (x) => f(Number(x)), i32: (x) => Math.trunc(Number(x)), u32: (x) => BigInt.asUintN(32, BigInt(x)),
-    textureLoad: (t, at) => f(t(at)), textureSampleLevel: (t) => [...t(), 1], smooth_: 0,
+    textureLoad: (t, at) => f(t(at)), textureDimensions: (t) => t,
     op, get: (v, k) => { if (!Array.isArray(v)) return v[k]; const at = [...k].map((c) => v['xyzw'.includes(c) ? 'xyzw'.indexOf(c) : 'rgba'.indexOf(c)]); return at.length > 1 ? at : at[0] },
   }
   const order = [['||'], ['&&'], ['<', '>', '<=', '>=', '==', '!='], ['^'], ['>>'], ['+', '-'], ['*', '/']]
@@ -165,12 +175,16 @@ function rainShader() {
     return `function ${name}(${args.join(', ')}) ${block()}`
   }
   const keys = Object.keys(lib)
-  const make = new Function(...keys, `let u, RAIN, picture, spread, scopeDepth;
+  const make = new Function(...keys, `let u, RAIN, SCOPE, spread, scopeDepth;
     ${names.map(translate).join('\n')}
-    return (given) => { ({ u, RAIN, picture, spread, scopeDepth } = given); return rainStreak(given.uv) }`)(...keys.map((k) => lib[k]))
+    return (given) => {
+      ({ u, RAIN, SCOPE, spread, scopeDepth } = given)
+      if (given.spreadEdge) return bloomUv(given.uv)
+      return rainStreak(given.uv, given.behind, given.glow)
+    }`)(...keys.map((k) => lib[k]))
   const W = 1920, H = 1080
-  return ({ uv, time = 300, strength = 0.4, on = true, cover = false, depth = () => 0, behind = [0.15, 0.15, 0.15], glow = [0, 0, 0] }) => make({
-    uv, RAIN: on, picture: () => behind, spread: () => glow, scopeDepth: depth,
-    u: { rain: [f(W / H), f(time), f(strength), cover ? 1 : 0], srcStep: [W, H, 1 / W, 1 / H], uvMax: [1, 1], uvClamp: [1 - 0.5 / W, 1 - 0.5 / H], spreadMax: [1, 1], extra: [0, 1], strength: 0.38 },
+  return ({ uv, time = 300, strength = 0.4, on = true, cover = false, depthScale = 1, scope = false, spreadEdge = false, depth = () => 0, behind = [0.15, 0.15, 0.15], glow = [0, 0, 0] }) => make({
+    uv, RAIN: on, SCOPE: scope, spreadEdge, behind, glow: glow.map(v => f(v * 0.38)), spread: [480, 270], scopeDepth: depth,
+    u: { rain: [f(W / H), f(time), f(strength), cover ? 1 : 0], srcStep: [W * depthScale, H * depthScale, 1 / W, 1 / H], uvMax: [1, 1], uvClamp: [1 - 0.5 / W, 1 - 0.5 / H], spreadMax: [360 / 480, 171 / 270] },
   })
 }
