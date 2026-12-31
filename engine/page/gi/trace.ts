@@ -112,7 +112,6 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
   let toEyeLen = length(toEye);
   let V = select(n, toEye / max(toEyeLen, 1e-4), toEyeLen > 1e-4);
   let maxDistV = max(toEyeLen - 0.5, 0.0);
-  let voxSizes = array<f32, 3>(params.cascadeVoxels.x, params.cascadeVoxels.y, params.cascadeVoxels.z);
   let dimI = vec3i(dimU);
   // Start 1 fine cell (0.125 * vox0 = 10 cm) off the surface so floor rays in normal-height rooms
   // do not jump 42 cm toward the ceiling when already in Cascade-0 air, while still clearing depth
@@ -122,7 +121,7 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
   for (var ciC = 0u; ciC < 3u; ciC++) {
     let origC = params.cascadeOrigins[ciC];
     if (origC.w == 0) { continue; }
-    let sC = voxSizes[ciC];
+    let sC = voxSizeOf(params.cascadeVoxels.xyz, ciC);
     let relTest = vec3i(floor(startPos / sC)) - origC.xyz;
     if (all(relTest >= vec3i(1)) && all(relTest < dimI - vec3i(1))) {
       startC = ciC;
@@ -130,7 +129,7 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
   if (startC < 3u) {
-    let activeVox = voxSizes[startC];
+    let activeVox = voxSizeOf(params.cascadeVoxels.xyz, startC);
     let origA = params.cascadeOrigins[startC];
     let activeOrigin = vec3f(origA.xyz) * activeVox;
     let surfCell = vec3i(floor((worldPos - n * (vox0 * 0.05) - activeOrigin) / activeVox));
@@ -181,19 +180,19 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
       let stepBoth = stepNear + stepFar;
       var escaped = false;
       if (sameCell) {
-        let sameCands = array<vec3f, 9>(
-          nClearPos,
-          nClearPos + V * min(activeVox * 0.30, maxDistV),
-          nClearPos + stepNear,
-          nClearPos + stepFar,
-          nClearPos + stepBoth,
-          worldPos + dBlend * min(activeVox * 0.65, maxDistV),
-          worldPos + V * min(activeVox * 0.75, maxDistV),
-          worldPos + V * min(activeVox * 1.35, maxDistV),
-          worldPos + V * min(activeVox * 1.95, maxDistV),
-        );
         for (var ci = 0u; ci < 9u; ci++) {
-          let candPos = sameCands[ci];
+          var candPos = nClearPos;
+          switch (ci) {
+            case 0u: { candPos = nClearPos; }
+            case 1u: { candPos = nClearPos + V * min(activeVox * 0.30, maxDistV); }
+            case 2u: { candPos = nClearPos + stepNear; }
+            case 3u: { candPos = nClearPos + stepFar; }
+            case 4u: { candPos = nClearPos + stepBoth; }
+            case 5u: { candPos = worldPos + dBlend * min(activeVox * 0.65, maxDistV); }
+            case 6u: { candPos = worldPos + V * min(activeVox * 0.75, maxDistV); }
+            case 7u: { candPos = worldPos + V * min(activeVox * 1.35, maxDistV); }
+            default: { candPos = worldPos + V * min(activeVox * 1.95, maxDistV); }
+          }
           let relCand = vec3i(floor((candPos - activeOrigin) / activeVox));
           if (any(relCand < vec3i(1)) || any(relCand >= dimI - vec3i(1))) { continue; }
           let vCand = origA.xyz + relCand;
@@ -204,20 +203,20 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
           }
         }
         if (!escaped) {
-          startPos = sameCands[6];
+          startPos = worldPos + V * min(activeVox * 0.75, maxDistV);
         }
       } else {
-        let diffCands = array<vec3f, 7>(
-          worldPos + dBlend * min(activeVox * 0.55, maxDistV),
-          worldPos + V * min(activeVox * 0.75, maxDistV),
-          startPos + stepNear,
-          startPos + stepFar,
-          startPos + stepBoth,
-          worldPos + V * min(activeVox * 1.35, maxDistV),
-          worldPos + V * min(activeVox * 1.95, maxDistV),
-        );
         for (var ci = 0u; ci < 7u; ci++) {
-          let candPos = diffCands[ci];
+          var candPos = startPos;
+          switch (ci) {
+            case 0u: { candPos = worldPos + dBlend * min(activeVox * 0.55, maxDistV); }
+            case 1u: { candPos = worldPos + V * min(activeVox * 0.75, maxDistV); }
+            case 2u: { candPos = startPos + stepNear; }
+            case 3u: { candPos = startPos + stepFar; }
+            case 4u: { candPos = startPos + stepBoth; }
+            case 5u: { candPos = worldPos + V * min(activeVox * 1.35, maxDistV); }
+            default: { candPos = worldPos + V * min(activeVox * 1.95, maxDistV); }
+          }
           let relCand = vec3i(floor((candPos - activeOrigin) / activeVox));
           if (any(relCand < vec3i(1)) || any(relCand >= dimI - vec3i(1))) { continue; }
           let vCand = origA.xyz + relCand;
@@ -228,7 +227,7 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
           }
         }
         if (!escaped) {
-          startPos = diffCands[1];
+          startPos = worldPos + V * min(activeVox * 0.75, maxDistV);
         }
       }
     }

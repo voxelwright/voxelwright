@@ -10,13 +10,13 @@
 //     [--rules struct-abi,spill-hazard,nan-hazard,complexity,compiler-validate]
 //     [--validate] [--compilers naga,tint] [--abi-map <file>]
 //     [--max-overrides N] [--max-fn-lines N] [--max-nesting N]
-//     [--baseline <file>] [--json] [--md] [--out <file>] [--strict] [--help]
+//     [--baseline <file>] [--update-baseline [file]] [--json] [--md] [--out <file>] [--strict] [--help]
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { compileShader } from '../shader/compile.ts'
 import { shaderBundle } from '../shader/bundle.ts'
@@ -148,9 +148,36 @@ export interface ShaderLintResult {
   readonly status: 'PASS' | 'WARN' | 'FAIL'
 }
 
+export const ZERO_TOLERANCE_RULES = ['struct-abi', 'spill-hazard'] as const
+export type BaselineCountRuleId = 'struct-abi' | 'spill-hazard' | 'nan-hazard' | 'complexity'
+
+export interface ShaderBaselineCounts {
+  readonly 'struct-abi': number
+  readonly 'spill-hazard': number
+  readonly 'nan-hazard': number
+  readonly complexity: number
+}
+
+export interface ShaderLintBaseline {
+  readonly schemaVersion: 1
+  readonly zeroToleranceRules: readonly ('struct-abi' | 'spill-hazard')[]
+  readonly totals: ShaderBaselineCounts
+  readonly shaders: Readonly<Record<string, ShaderBaselineCounts>>
+}
+
+export interface BaselineRegression {
+  readonly shader: string
+  readonly rule: BaselineCountRuleId
+  readonly baseline: number
+  readonly actual: number
+  readonly delta: number
+}
+
 export interface BaselineDiff {
   readonly baselineFile: string
+  readonly format: 'report' | 'counts'
   readonly newFindings: readonly LintFinding[]
+  readonly regressions?: readonly BaselineRegression[]
   readonly resolvedCount: number
   readonly unchangedCount: number
 }
@@ -3061,7 +3088,18 @@ export function compileVxShaderTarget(vxPath: string): LintTarget {
   }
 }
 
-// ── Baseline loading & diffing ───────────────────────────────────────────────
+// ── Baseline loading, building & diffing ─────────────────────────────────────
+
+const COUNT_BASELINE_RULES: readonly BaselineCountRuleId[] = [
+  'struct-abi',
+  'spill-hazard',
+  'nan-hazard',
+  'complexity',
+]
+
+type LoadedBaseline =
+  | { readonly format: 'report'; readonly fingerprints: ReadonlyMap<string, number> }
+  | { readonly format: 'counts'; readonly shaders: ReadonlyMap<string, ShaderBaselineCounts> }
 
 function findingFingerprint(f: {
   readonly shader: string
@@ -3074,7 +3112,19 @@ function findingFingerprint(f: {
   return `${f.shader}\0${f.rule}\0${f.code}\0${f.severity}\0${f.message.trim()}\0${(f.snippet ?? '').trim()}`
 }
 
-function loadBaselineFingerprints(filePath: string): Map<string, number> {
+function readBaselineCount(obj: JsonObject, key: BaselineCountRuleId, required: boolean, abs: string, shaderName: string): number {
+  const value = obj[key]
+  if (value === undefined) {
+    if (required) throw new UsageError(`Baseline file ${abs} is missing '${key}' count for shader '${shaderName}'`)
+    return 0
+  }
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new UsageError(`Baseline file ${abs} has invalid '${key}' count for shader '${shaderName}' (expected non-negative integer)`)
+  }
+  return value
+}
+
+function loadBaseline(filePath: string): LoadedBaseline {
   const abs = resolve(filePath)
   if (!existsSync(abs)) throw new UsageError(`Baseline file not found: ${abs}`)
   if (statSync(abs).isDirectory()) throw new UsageError(`Expected a baseline JSON file, got a directory: ${abs}`)
@@ -3084,35 +3134,103 @@ function loadBaselineFingerprints(filePath: string): Map<string, number> {
   } catch (err) {
     throw new UsageError(`Invalid JSON in baseline file ${abs}: ${err instanceof Error ? err.message : String(err)}`)
   }
-  if (!isObject(parsed) || !Array.isArray(parsed.findings)) {
-    throw new UsageError(`Baseline file ${abs} must be a shader-lint JSON report with a 'findings' array`)
+  if (!isObject(parsed)) {
+    throw new UsageError(`Baseline file ${abs} must be a JSON object`)
   }
-  const counts = new Map<string, number>()
-  for (const item of parsed.findings) {
-    if (
-      !isObject(item)
-      || typeof item.shader !== 'string'
-      || typeof item.rule !== 'string'
-      || typeof item.code !== 'string'
-      || typeof item.severity !== 'string'
-      || typeof item.message !== 'string'
-    ) {
-      throw new UsageError(`Invalid finding entry in baseline file ${abs}`)
+
+  // Format A: full shader-lint `--json` report with exact finding fingerprints.
+  if (Array.isArray(parsed.findings)) {
+    const counts = new Map<string, number>()
+    for (const item of parsed.findings) {
+      if (
+        !isObject(item)
+        || typeof item.shader !== 'string'
+        || typeof item.rule !== 'string'
+        || typeof item.code !== 'string'
+        || typeof item.severity !== 'string'
+        || typeof item.message !== 'string'
+      ) {
+        throw new UsageError(`Invalid finding entry in baseline file ${abs}`)
+      }
+      const key = findingFingerprint({
+        shader: item.shader,
+        rule: item.rule,
+        code: item.code,
+        severity: item.severity,
+        message: item.message,
+        snippet: typeof item.snippet === 'string' ? item.snippet : undefined,
+      })
+      counts.set(key, (counts.get(key) ?? 0) + 1)
     }
-    const key = findingFingerprint({
-      shader: item.shader,
-      rule: item.rule,
-      code: item.code,
-      severity: item.severity,
-      message: item.message,
-      snippet: typeof item.snippet === 'string' ? item.snippet : undefined,
-    })
-    counts.set(key, (counts.get(key) ?? 0) + 1)
+    return { format: 'report', fingerprints: counts }
   }
-  return counts
+
+  // Format B: compact per-shader count baseline (`schemaVersion: 1`, `shaders` map).
+  if (parsed.schemaVersion === 1 && isObject(parsed.shaders)) {
+    const shaders = new Map<string, ShaderBaselineCounts>()
+    for (const [shaderName, rawEntry] of Object.entries(parsed.shaders)) {
+      if (FORBIDDEN_ABI_KEYS.has(shaderName) || !shaderName.trim()) {
+        throw new UsageError(`Baseline file ${abs} contains unsafe or invalid shader name '${shaderName}'`)
+      }
+      if (!isObject(rawEntry)) {
+        throw new UsageError(`Baseline file ${abs} entry for '${shaderName}' must be an object`)
+      }
+      shaders.set(shaderName, {
+        'struct-abi': readBaselineCount(rawEntry, 'struct-abi', false, abs, shaderName),
+        'spill-hazard': readBaselineCount(rawEntry, 'spill-hazard', false, abs, shaderName),
+        'nan-hazard': readBaselineCount(rawEntry, 'nan-hazard', true, abs, shaderName),
+        complexity: readBaselineCount(rawEntry, 'complexity', true, abs, shaderName),
+      })
+    }
+    return { format: 'counts', shaders }
+  }
+
+  throw new UsageError(`Baseline file ${abs} must be a shader-lint JSON report ('findings' array) or count baseline (schemaVersion: 1 with 'shaders' map)`)
 }
 
-function diffAgainstBaseline(
+export function buildCountBaseline(results: readonly ShaderLintResult[]): ShaderLintBaseline {
+  const sorted = [...results].sort((a, b) => a.shader.localeCompare(b.shader))
+  const shaders: Record<string, ShaderBaselineCounts> = {}
+  for (const s of sorted) {
+    const prev = shaders[s.shader]
+    shaders[s.shader] = prev
+      ? {
+          'struct-abi': Math.max(prev['struct-abi'], s.ruleCounts['struct-abi']),
+          'spill-hazard': Math.max(prev['spill-hazard'], s.ruleCounts['spill-hazard']),
+          'nan-hazard': Math.max(prev['nan-hazard'], s.ruleCounts['nan-hazard']),
+          complexity: Math.max(prev.complexity, s.ruleCounts.complexity),
+        }
+      : {
+          'struct-abi': s.ruleCounts['struct-abi'],
+          'spill-hazard': s.ruleCounts['spill-hazard'],
+          'nan-hazard': s.ruleCounts['nan-hazard'],
+          complexity: s.ruleCounts.complexity,
+        }
+  }
+  let structAbi = 0
+  let spillHazard = 0
+  let nanHazard = 0
+  let complexity = 0
+  for (const entry of Object.values(shaders)) {
+    structAbi += entry['struct-abi']
+    spillHazard += entry['spill-hazard']
+    nanHazard += entry['nan-hazard']
+    complexity += entry.complexity
+  }
+  return {
+    schemaVersion: 1,
+    zeroToleranceRules: [...ZERO_TOLERANCE_RULES],
+    totals: {
+      'struct-abi': structAbi,
+      'spill-hazard': spillHazard,
+      'nan-hazard': nanHazard,
+      complexity,
+    },
+    shaders,
+  }
+}
+
+function diffAgainstReportBaseline(
   findings: readonly LintFinding[],
   baselineFile: string,
   baselineCounts: ReadonlyMap<string, number>,
@@ -3134,7 +3252,57 @@ function diffAgainstBaseline(
   let resolvedCount = 0
   for (const left of remaining.values()) resolvedCount += left
 
-  return { baselineFile: resolve(baselineFile), newFindings, resolvedCount, unchangedCount }
+  return { baselineFile: resolve(baselineFile), format: 'report', newFindings, resolvedCount, unchangedCount }
+}
+
+function diffAgainstCountBaseline(
+  results: readonly ShaderLintResult[],
+  allFindings: readonly LintFinding[],
+  baselineFile: string,
+  baselineShaders: ReadonlyMap<string, ShaderBaselineCounts>,
+): BaselineDiff {
+  const regressions: BaselineRegression[] = []
+  const newFindings: LintFinding[] = allFindings.filter((f) => f.severity === 'error')
+  let resolvedCount = 0
+  let unchangedCount = 0
+
+  for (const s of results) {
+    const base = baselineShaders.get(s.shader)
+    for (const rule of COUNT_BASELINE_RULES) {
+      // Zero-tolerance rules (`struct-abi`, `spill-hazard`) always have an allowed ceiling of 0.
+      const allowed = rule === 'struct-abi' || rule === 'spill-hazard'
+        ? 0
+        : (base ? base[rule] : 0)
+      const actual = s.ruleCounts[rule]
+      if (actual > allowed) {
+        regressions.push({
+          shader: s.shader,
+          rule,
+          baseline: allowed,
+          actual,
+          delta: actual - allowed,
+        })
+        unchangedCount += allowed
+        for (const f of s.findings) {
+          if (f.rule === rule && f.severity !== 'error') newFindings.push(f)
+        }
+      } else {
+        unchangedCount += actual
+        if (base && rule !== 'struct-abi' && rule !== 'spill-hazard') {
+          resolvedCount += allowed - actual
+        }
+      }
+    }
+  }
+
+  return {
+    baselineFile: resolve(baselineFile),
+    format: 'counts',
+    newFindings,
+    regressions,
+    resolvedCount,
+    unchangedCount,
+  }
 }
 
 const FORBIDDEN_ABI_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -3220,7 +3388,9 @@ export function formatMarkdownReport(report: LintReport): string {
     `- **Rules:** ${report.rules.join(', ')}`,
     `- **Totals:** ${report.totals.errors} errors, ${report.totals.warnings} warnings, ${report.totals.infos} info (${report.suppressedCount} suppressed)`,
     ...(report.baseline
-      ? [`- **Baseline diff:** +${report.baseline.newFindings.length} new, -${report.baseline.resolvedCount} resolved, ${report.baseline.unchangedCount} unchanged`]
+      ? report.baseline.format === 'counts'
+        ? [`- **Baseline diff:** +${(report.baseline.regressions ?? []).reduce((s, r) => s + r.delta, 0)} regression(s), -${report.baseline.resolvedCount} resolved, ${report.baseline.unchangedCount} within baseline`]
+        : [`- **Baseline diff:** +${report.baseline.newFindings.length} new, -${report.baseline.resolvedCount} resolved, ${report.baseline.unchangedCount} unchanged`]
       : []),
     `- **Verdict:** ${report.passed ? 'PASS' : 'FAIL'}${report.strict ? ' (strict)' : ''}`,
     '',
@@ -3233,6 +3403,13 @@ export function formatMarkdownReport(report: LintReport): string {
     lines.push(
       `| ${s.shader} | ${c['struct-abi']} | ${c['spill-hazard']} | ${c['nan-hazard']} | ${c.complexity} | ${formatValidateCell(s, ranValidate)} | ${s.status} |`,
     )
+  }
+
+  if (report.baseline?.regressions && report.baseline.regressions.length > 0) {
+    lines.push('', `### Baseline Regressions (${report.baseline.regressions.length})`, '')
+    for (const r of report.baseline.regressions) {
+      lines.push(`- \`${r.shader}\` (\`${r.rule}\`): baseline ${r.baseline} -> actual ${r.actual} (+${r.delta})`)
+    }
   }
 
   const shownFindings = report.baseline ? report.baseline.newFindings : report.findings
@@ -3271,6 +3448,8 @@ export interface CliOptions {
   readonly abiMapPath?: string
   readonly thresholds: ComplexityThresholds
   readonly baselinePath?: string
+  readonly updateBaseline: boolean
+  readonly updateBaselinePath?: string
   readonly json: boolean
   readonly md: boolean
   readonly outPath?: string
@@ -3294,14 +3473,15 @@ Options:
   --max-overrides <N>        Override declaration ceiling (default ${DEFAULT_THRESHOLDS.maxOverrides})
   --max-fn-lines <N>         Function LOC ceiling (default ${DEFAULT_THRESHOLDS.maxFnLines})
   --max-nesting <N>          Maximum brace nesting ceiling (default ${DEFAULT_THRESHOLDS.maxNesting})
-  --baseline <file>          Compare findings against a prior --json report
+  --baseline <file>          Gate against a count baseline (schemaVersion: 1) or prior --json report
+  --update-baseline [file]   Write/refresh a per-shader count baseline JSON file (uses --baseline path if omitted)
   --json                     Emit strict JSON report to stdout
   --md                       Emit Markdown summary table & findings
   --out <file>               Write report to file after stdout completes (JSON, or Markdown for --md *.md)
-  --strict                   Exit 1 on warnings as well as errors
+  --strict                   Exit 1 on warnings (or any baseline regression / struct-abi / spill-hazard finding)
   --help, -h                 Show this help
 
-Exit codes: 0 clean, 1 lint errors (or warnings under --strict), 2 usage/input/compiler error`
+Exit codes: 0 clean, 1 lint errors (or warnings/regressions under --strict), 2 usage/input/compiler error`
 
 function parsePositiveIntFlag(raw: string, flag: string): number {
   const n = Number(raw)
@@ -3326,6 +3506,8 @@ export function parseCli(argv: readonly string[]): CliOptions {
   let maxFnLines = DEFAULT_THRESHOLDS.maxFnLines
   let maxNesting = DEFAULT_THRESHOLDS.maxNesting
   let baselinePath: string | undefined
+  let updateBaseline = false
+  let updateBaselinePath: string | undefined
   let json = false
   let md = false
   let outPath: string | undefined
@@ -3393,6 +3575,15 @@ export function parseCli(argv: readonly string[]): CliOptions {
       maxNesting = parsePositiveIntFlag(a === '--max-nesting' ? needValue('--max-nesting') : splitEq('--max-nesting'), '--max-nesting')
     } else if (a === '--baseline' || a.startsWith('--baseline=')) {
       baselinePath = a === '--baseline' ? needValue('--baseline') : splitEq('--baseline')
+    } else if (a === '--update-baseline') {
+      updateBaseline = true
+      const next = argv[i + 1]
+      if (next !== undefined && !next.startsWith('-')) {
+        updateBaselinePath = argv[++i]
+      }
+    } else if (a.startsWith('--update-baseline=')) {
+      updateBaseline = true
+      updateBaselinePath = splitEq('--update-baseline')
     } else if (a === '--out' || a.startsWith('--out=')) {
       outPath = a === '--out' ? needValue('--out') : splitEq('--out')
     } else {
@@ -3405,6 +3596,19 @@ export function parseCli(argv: readonly string[]): CliOptions {
 
   if (!help && !pass && !wgslFiles.length && !vxshaderAll && !vxshaderFiles.length && !all) {
     throw new UsageError('Supply at least one target (--pass, --wgsl, --vxshader, or --all). See --help.')
+  }
+
+  if (!help && updateBaseline) {
+    if (baselinePath && updateBaselinePath && !pathsAliasSameFile(baselinePath, updateBaselinePath)) {
+      throw new UsageError('Conflicting paths passed to --baseline and --update-baseline')
+    }
+    if (!baselinePath && !updateBaselinePath) {
+      throw new UsageError('--update-baseline requires a file path (pass --update-baseline <file> or --baseline <file> --update-baseline)')
+    }
+    const target = updateBaselinePath ?? baselinePath
+    if (outPath && target && pathsAliasSameFile(outPath, target)) {
+      throw new UsageError('--out and --update-baseline cannot point to the same file')
+    }
   }
 
   return {
@@ -3420,11 +3624,70 @@ export function parseCli(argv: readonly string[]): CliOptions {
     abiMapPath,
     thresholds: { maxOverrides, maxFnLines, maxNesting },
     baselinePath,
+    updateBaseline,
+    updateBaselinePath: updateBaseline ? (updateBaselinePath ?? baselinePath) : undefined,
     json,
     md,
     outPath,
     strict,
   }
+}
+
+function canonicalPathForCheck(filePath: string): string {
+  let cur = resolve(filePath)
+  for (let hop = 0; hop < 16; hop++) {
+    if (existsSync(cur)) {
+      try {
+        return realpathSync(cur)
+      } catch {
+        return cur
+      }
+    }
+    // Resolve dangling symlinks so two aliases pointing to the same missing target still match.
+    try {
+      const lst = lstatSync(cur)
+      if (lst.isSymbolicLink()) {
+        cur = resolve(dirname(cur), readlinkSync(cur))
+        continue
+      }
+    } catch {
+      // Path does not exist yet; canonicalize its deepest existing ancestor below.
+    }
+    break
+  }
+  const tail: string[] = []
+  let probe = cur
+  while (!existsSync(probe)) {
+    const parent = dirname(probe)
+    if (parent === probe) break
+    tail.push(basename(probe))
+    probe = parent
+  }
+  let base = probe
+  if (existsSync(probe)) {
+    try {
+      base = realpathSync(probe)
+    } catch {
+      base = probe
+    }
+  }
+  return tail.length ? join(base, ...tail.reverse()) : base
+}
+
+function pathsAliasSameFile(a: string, b: string): boolean {
+  if (canonicalPathForCheck(a) === canonicalPathForCheck(b)) return true
+  const absA = resolve(a)
+  const absB = resolve(b)
+  if (existsSync(absA) && existsSync(absB)) {
+    try {
+      const stA = statSync(absA)
+      const stB = statSync(absB)
+      return stA.dev === stB.dev && stA.ino === stB.ino
+    } catch {
+      return false
+    }
+  }
+  return false
 }
 
 function validateOutFile(outPath: string, inputFiles: readonly string[]): void {
@@ -3508,18 +3771,24 @@ export async function runShaderLint(
     }
   }
 
-  const inputPaths: string[] = [
+  const baseInputPaths: string[] = [
     ...opts.wgslFiles,
     ...uniqueVxPaths,
     ...importedVxPaths,
-    ...(opts.baselinePath ? [opts.baselinePath] : []),
     ...(opts.abiMapPath ? [opts.abiMapPath] : []),
   ]
+  const inputPaths: string[] = [
+    ...baseInputPaths,
+    ...(!opts.updateBaseline && opts.baselinePath ? [opts.baselinePath] : []),
+  ]
   if (opts.outPath) validateOutFile(opts.outPath, inputPaths)
+  if (opts.updateBaseline && opts.updateBaselinePath) {
+    validateOutFile(opts.updateBaselinePath, baseInputPaths)
+  }
 
   // Preflight optional external files and requested compilers before linting.
   const abiMap = opts.abiMapPath ? loadAbiMapFile(opts.abiMapPath) : undefined
-  const baselineCounts = opts.baselinePath ? loadBaselineFingerprints(opts.baselinePath) : undefined
+  const loadedBaseline = !opts.updateBaseline && opts.baselinePath ? loadBaseline(opts.baselinePath) : undefined
   const compilerBins = opts.validate ? resolveCompilerBinaries(opts.compilers) : []
 
   const targets: LintTarget[] = []
@@ -3532,8 +3801,16 @@ export async function runShaderLint(
     totalPipelines += engine.totalPipelines
   }
 
+  const seenWgslInputs = new Set<string>()
+  const uniqueWgslPaths: string[] = []
   for (const wgslFile of opts.wgslFiles) {
     const abs = resolve(wgslFile)
+    if (seenWgslInputs.has(abs)) continue
+    seenWgslInputs.add(abs)
+    uniqueWgslPaths.push(abs)
+  }
+
+  for (const abs of uniqueWgslPaths) {
     if (!existsSync(abs)) throw new UsageError(`Cannot find WGSL file: ${abs}`)
     if (statSync(abs).isDirectory()) throw new UsageError(`Expected a WGSL file, got a directory: ${abs}`)
     const wgsl = readFileSync(abs, 'utf8')
@@ -3615,14 +3892,25 @@ export async function runShaderLint(
     else infos++
   }
 
-  const baseline = opts.baselinePath && baselineCounts
-    ? diffAgainstBaseline(allFindings, opts.baselinePath, baselineCounts)
+  const baseline = opts.baselinePath && loadedBaseline
+    ? loadedBaseline.format === 'counts'
+      ? diffAgainstCountBaseline(results, allFindings, opts.baselinePath, loadedBaseline.shaders)
+      : diffAgainstReportBaseline(allFindings, opts.baselinePath, loadedBaseline.fingerprints)
     : undefined
 
-  const activeForGate = baseline ? baseline.newFindings : allFindings
-  const gateErrors = activeForGate.filter((f) => f.severity === 'error').length
-  const gateWarnings = activeForGate.filter((f) => f.severity === 'warning').length
-  const passed = gateErrors === 0 && (!opts.strict || gateWarnings === 0)
+  let passed: boolean
+  if (opts.updateBaseline) {
+    const zeroToleranceViolations = byRule['struct-abi'] + byRule['spill-hazard']
+    passed = errors === 0 && (!opts.strict || zeroToleranceViolations === 0)
+  } else if (baseline?.format === 'counts') {
+    const regressionCount = baseline.regressions?.length ?? 0
+    passed = errors === 0 && (!opts.strict || regressionCount === 0)
+  } else {
+    const activeForGate = baseline ? baseline.newFindings : allFindings
+    const gateErrors = activeForGate.filter((f) => f.severity === 'error').length
+    const gateWarnings = activeForGate.filter((f) => f.severity === 'warning').length
+    passed = gateErrors === 0 && (!opts.strict || gateWarnings === 0)
+  }
 
   const report: LintReport = {
     rules: opts.rules,
@@ -3642,13 +3930,18 @@ export async function runShaderLint(
   const mdPayload = formatMarkdownReport(report)
   const stdoutText = opts.json ? jsonPayload : mdPayload
 
-  // Contract: stdout finishes before writing `--out`.
+  // Contract: stdout finishes before writing `--out` or `--update-baseline`.
   await output(stdoutText)
   if (opts.outPath) {
     const outAbs = resolve(opts.outPath)
     mkdirSync(dirname(outAbs), { recursive: true })
     const filePayload = opts.md && outAbs.toLowerCase().endsWith('.md') ? `${mdPayload}\n` : `${jsonPayload}\n`
     writeFileSync(outAbs, filePayload)
+  }
+  if (opts.updateBaseline && opts.updateBaselinePath && passed) {
+    const baseAbs = resolve(opts.updateBaselinePath)
+    mkdirSync(dirname(baseAbs), { recursive: true })
+    writeFileSync(baseAbs, `${JSON.stringify(buildCountBaseline(results), null, 2)}\n`)
   }
 
   return { exitCode: passed ? 0 : 1, report }

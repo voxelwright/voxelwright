@@ -1,0 +1,351 @@
+{
+  "schemaVersion": 1,
+  "zeroToleranceRules": [
+    "struct-abi",
+    "spill-hazard"
+  ],
+  "totals": {
+    "struct-abi": 0,
+    "spill-hazard": 0,
+    "nan-hazard": 447,
+    "complexity": 17
+  },
+  "shaders": {
+    "engine/shader/character/surface.vxshader": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 2,
+      "complexity": 0
+    },
+    "engine/shader/examples/blur.vxshader": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "engine/shader/examples/body-coat.vxshader": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 1,
+      "complexity": 0
+    },
+    "engine/shader/examples/printed-tile.vxshader": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "engine/shader/examples/wet-surface.vxshader": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 1,
+      "complexity": 0
+    },
+    "engine/shader/road/asphalt.vxshader": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "engine/shader/surface/deferred.vxshader": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 1,
+      "complexity": 0
+    },
+    "engine/shader/surface/wetness.vxshader": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 1,
+      "complexity": 0
+    },
+    "engine/shader/vehicle/swatch.vxshader": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 2,
+      "complexity": 0
+    },
+    "far/far": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 30,
+      "complexity": 0
+    },
+    "far/far cull compact": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "far/far cull count": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 8,
+      "complexity": 0
+    },
+    "far/far cull draws": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 3,
+      "complexity": 0
+    },
+    "far/far depth": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "far/far shown": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 30,
+      "complexity": 0
+    },
+    "far/hiz-spd-base": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "far/hiz-spd-tail": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "froxelFog/froxel-fog-composite": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 5,
+      "complexity": 0
+    },
+    "froxelFog/froxel-fog-inject": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 3,
+      "complexity": 1
+    },
+    "froxelFog/froxel-fog-integrate": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "gi/gi-demand-clear": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "gi/gi-demand-compact": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 1,
+      "complexity": 0
+    },
+    "gi/gi-demand-finalize": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "gi/gi-demand-mark": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 1,
+      "complexity": 0
+    },
+    "gi/gi-inject": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 8,
+      "complexity": 0
+    },
+    "gi/gi-mip": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "gi/gi-svgf-atrous": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 1,
+      "complexity": 0
+    },
+    "gi/gi-svgf-temporal": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 1,
+      "complexity": 0
+    },
+    "gi/gi-trace": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 17,
+      "complexity": 0
+    },
+    "glow/glow": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 3,
+      "complexity": 0
+    },
+    "glow/glow bright-albedo": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "glow/glow dof-bokeh": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 1,
+      "complexity": 0
+    },
+    "glow/glow fx": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 27,
+      "complexity": 1
+    },
+    "glow/glow look": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 15,
+      "complexity": 0
+    },
+    "glow/glow motion-blur": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "glow/glow-bloom-spd": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 1,
+      "complexity": 0
+    },
+    "glow/glow-hist-exposure": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "gtao/contact-shadow": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 4,
+      "complexity": 0
+    },
+    "gtao/gtao-denoise-vis": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "gtao/gtao-horizon-vis": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 4,
+      "complexity": 0
+    },
+    "gtao/gtao-prefilter-vis": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 1,
+      "complexity": 0
+    },
+    "gtao/gtao-prefilter4": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "kits/weather/rain.vxshader": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 1,
+      "complexity": 0
+    },
+    "marchRefl/march-refl": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 36,
+      "complexity": 1
+    },
+    "marchShade/march-shade": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 143,
+      "complexity": 6
+    },
+    "marchVis/march-vis": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 54,
+      "complexity": 8
+    },
+    "pagedCascadeMips/paged-cascade-mips": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 4,
+      "complexity": 0
+    },
+    "puffs/billows": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 5,
+      "complexity": 0
+    },
+    "puffs/flame-tongues": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 7,
+      "complexity": 0
+    },
+    "puffs/puffs": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 14,
+      "complexity": 0
+    },
+    "puffs/puffs-spread": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 3,
+      "complexity": 0
+    },
+    "taa/taa-accumulate": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 4,
+      "complexity": 0
+    },
+    "taa/taa-interp": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "taa/taa-prepare": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    },
+    "taa/taa-resolve": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 4,
+      "complexity": 0
+    },
+    "taa/taa-sharpen": {
+      "struct-abi": 0,
+      "spill-hazard": 0,
+      "nan-hazard": 0,
+      "complexity": 0
+    }
+  }
+}

@@ -52,15 +52,29 @@ struct InjectParams {
 
 ${CLIPMAP_TRACE_WGSL}
 
-fn writeSixFaces(cascadeIdx: u32, tc: vec3u, dimU: vec3u, fRad: array<vec3f, 6>) {
+fn writeFacePair(base: u32, pair: u32, rawA: vec3f, rawB: vec3f) {
+  let a = cleanRgb(rawA);
+  let b = cleanRgb(rawB);
+  facesOut[base + pair * 3u]      = pack2x16float(vec2f(a.r, a.g));
+  facesOut[base + pair * 3u + 1u] = pack2x16float(vec2f(a.b, b.r));
+  facesOut[base + pair * 3u + 2u] = pack2x16float(vec2f(b.g, b.b));
+}
+
+fn writeSixFaces(
+  cascadeIdx: u32,
+  tc: vec3u,
+  dimU: vec3u,
+  f0: vec3f,
+  f1: vec3f,
+  f2: vec3f,
+  f3: vec3f,
+  f4: vec3f,
+  f5: vec3f,
+) {
   let base = voxelLinearIndex(cascadeIdx, tc, dimU) * GI_FACE_WORDS;
-  for (var pair = 0u; pair < 3u; pair++) {
-    let a = cleanRgb(fRad[pair * 2u]);
-    let b = cleanRgb(fRad[pair * 2u + 1u]);
-    facesOut[base + pair * 3u]      = pack2x16float(vec2f(a.r, a.g));
-    facesOut[base + pair * 3u + 1u] = pack2x16float(vec2f(a.b, b.r));
-    facesOut[base + pair * 3u + 2u] = pack2x16float(vec2f(b.g, b.b));
-  }
+  writeFacePair(base, 0u, f0, f1);
+  writeFacePair(base, 1u, f2, f3);
+  writeFacePair(base, 2u, f4, f5);
 }
 
 fn copySixFaces(cascadeIdx: u32, tc: vec3u, dimU: vec3u) {
@@ -201,16 +215,18 @@ fn injectCell(w: vec3i, tc: vec3u, isNewSlab: bool, doGather: bool) {
   let worldCenter = (vec3f(w) + 0.5) * casVoxel;
   let src = sampleSourceVoxel(worldCenter, casVoxel);
 
-  var faceRad = array<vec3f, 6>(
-    vec3f(0.0), vec3f(0.0), vec3f(0.0),
-    vec3f(0.0), vec3f(0.0), vec3f(0.0),
-  );
-
   if (src.opacity <= 0.001) {
     // Empty air voxels have m0.a == 0 so facesOut is never read; skip 36-byte DRAM write.
     textureStore(cascadeOut, vec3i(tc), vec4f(0.0));
     return;
   }
+
+  var f0 = vec3f(0.0);
+  var f1 = vec3f(0.0);
+  var f2 = vec3f(0.0);
+  var f3 = vec3f(0.0);
+  var f4 = vec3f(0.0);
+  var f5 = vec3f(0.0);
 
   let maxAlb = params.skyZenithMaxAlb.w;
   let albedo = clamp(src.albedo, vec3f(0.0), vec3f(maxAlb));
@@ -321,7 +337,14 @@ fn injectCell(w: vec3i, tc: vec3u, isNewSlab: bool, doGather: bool) {
     }
 
     let finalRad = min(cleanRgb(directPlusEmissive + indirectRad), vec3f(maxRad));
-    faceRad[f] = finalRad;
+    switch (f) {
+      case 0u: { f0 = finalRad; }
+      case 1u: { f1 = finalRad; }
+      case 2u: { f2 = finalRad; }
+      case 3u: { f3 = finalRad; }
+      case 4u: { f4 = finalRad; }
+      default: { f5 = finalRad; }
+    }
     exposedSum += finalRad;
     exposedCount += 1.0;
   }
@@ -329,7 +352,7 @@ fn injectCell(w: vec3i, tc: vec3u, isNewSlab: bool, doGather: bool) {
   let avgRad = select(vec3f(0.0), exposedSum / exposedCount, exposedCount > 0.0);
   // Store premultiplied radiance (.rgb = L * opacity) and opacity (.a) in mip 0.
   textureStore(cascadeOut, vec3i(tc), vec4f(min(avgRad, vec3f(maxRad)) * src.opacity, src.opacity));
-  writeSixFaces(cascadeIdx, tc, dimU, faceRad);
+  writeSixFaces(cascadeIdx, tc, dimU, f0, f1, f2, f3, f4, f5);
 }
 
 // Like voxelization, a whole group should gather or carry a Z slice together.

@@ -59,10 +59,9 @@ fn cs_demand_mark(@builtin(global_invocation_id) gid: vec3u) {
 
   let dimU = params.cascadeDim.xyz;
   let dimI = vec3i(dimU);
-  let voxSizes = array<f32, 3>(params.cascadeVoxels.x, params.cascadeVoxels.y, params.cascadeVoxels.z);
   for (var c = 0u; c < 3u; c++) {
     let origin = params.cascadeOrigins[c].xyz;
-    let v = vec3i(floor(worldPos / voxSizes[c]));
+    let v = vec3i(floor(worldPos / voxSizeOf(params.cascadeVoxels.xyz, c)));
     let rel = v - origin;
     if (any(rel < vec3i(-1)) || any(rel > dimI)) {
       continue;

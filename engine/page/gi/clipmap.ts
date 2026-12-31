@@ -74,7 +74,6 @@ fn traceClipmapDDA(
   let stepSign = select(vec3i(-1), vec3i(1), rd >= vec3f(0.0));
   let ahead = select(vec3f(0.0), vec3f(1.0), rd >= vec3f(0.0));
   let dimI = vec3i(dimU);
-  let voxSizes = array<f32, 3>(voxels.x, voxels.y, voxels.z);
 
   var t = 0.0;
   var curC = 0u;
@@ -90,7 +89,7 @@ fn traceClipmapDDA(
       curC += 1u;
       continue;
     }
-    let s = voxSizes[curC];
+    let s = voxSizeOf(voxels.xyz, curC);
     // March relative to the active cascade origin (#397, #407): at San Francisco coordinates
     // (x ~ 516,000, z ~ 664,000 cells) an absolute f32 is 0.0625 cells apart, so the 0.002 * s
     // push past a -x/-z face rounded back onto the face and stalled rays until their step budget
@@ -168,8 +167,7 @@ fn traceSingleCone(
 ) -> vec4f {
   let dimF = vec3f(dimU);
   let dimI = vec3i(dimU);
-  let voxSizes = array<f32, 3>(voxels.x, voxels.y, voxels.z);
-  let s0 = voxSizes[0];
+  let s0 = voxels.x;
 
   var t = s0 * 0.75;
   var accRgb = vec3f(0.0);
@@ -187,7 +185,7 @@ fn traceSingleCone(
     for (var c = 0u; c < 3u; c++) {
       let orig = origins[c];
       if (orig.w == 0) { continue; }
-      let s = voxSizes[c];
+      let s = voxSizeOf(voxels.xyz, c);
       if (diam > s * 5.0 && c < 2u) { continue; }
       let rel = p / s - vec3f(orig.xyz);
       if (all(rel >= vec3f(1.5)) && all(rel <= dimF - vec3f(1.5))) {
@@ -199,7 +197,7 @@ fn traceSingleCone(
       break;
     }
 
-    let s = voxSizes[chosenC];
+    let s = voxSizeOf(voxels.xyz, chosenC);
     let lod = clamp(log2(max(1.0, diam / s)), 0.0, 2.0);
     let stepLen = max(diam * 0.55, s * 0.75);
 

@@ -126,12 +126,15 @@ fn giSpecSky(rd: vec3f) -> vec3f {
   return max(col, vec3f(0.0));
 }
 
+fn giSpecVoxSize(v: vec3f, c: u32) -> f32 {
+  return select(select(v.z, v.y, c == 1u), v.x, c == 0u);
+}
+
 // One cone through the cascades, front to back. The cone's width picks the cascade and its mip.
 // Returns .rgb = radiance, .a = how much of the cone reached the sky.
 fn giSpecCone(ro: vec3f, dir: vec3f, tanHalfAngle: f32, startJitter: f32) -> vec4f {
   let dimF = giSpec.cascadeDim.xyz;
-  let voxSizes = array<f32, 3>(giSpec.cascadeVoxels.x, giSpec.cascadeVoxels.y, giSpec.cascadeVoxels.z);
-  let s0 = voxSizes[0];
+  let s0 = giSpec.cascadeVoxels.x;
   var t = s0 * (0.35 + 0.5 * startJitter);
   var accRgb = vec3f(0.0);
   var accA = 0.0;
@@ -146,7 +149,7 @@ fn giSpecCone(ro: vec3f, dir: vec3f, tanHalfAngle: f32, startJitter: f32) -> vec
     for (var c = 0u; c < 3u; c++) {
       let orig = giSpec.cascadeOrigins[c];
       if (orig.w == 0) { continue; }
-      let s = voxSizes[c];
+      let s = giSpecVoxSize(giSpec.cascadeVoxels.xyz, c);
       if (diam > s * 5.0 && c < 2u) { continue; }
       let rel = p / s - vec3f(orig.xyz);
       if (all(rel >= vec3f(1.5)) && all(rel <= dimF - vec3f(1.5))) {
@@ -157,7 +160,7 @@ fn giSpecCone(ro: vec3f, dir: vec3f, tanHalfAngle: f32, startJitter: f32) -> vec
     if (chosen >= 3u) {
       break;
     }
-    let s = voxSizes[chosen];
+    let s = giSpecVoxSize(giSpec.cascadeVoxels.xyz, chosen);
     let lod = clamp(log2(max(1.0, diam / s)), 0.0, 2.0);
     let stepLen = max(diam * 0.5, s * 0.5);
     // World voxel -> texel is a plain wrap (the clipmap is toroidal), so no origin offset is needed.
@@ -282,8 +285,13 @@ fn makeBasis(n: vec3f) -> mat3x3<f32> {
   return mat3x3<f32>(t, bt, n);
 }
 
+fn voxSizeOf(v: vec3f, c: u32) -> f32 {
+  return select(select(v.z, v.y, c == 1u), v.x, c == 0u);
+}
+
 fn evalSky(rd: vec3f, sunDir: vec3f, zenith: vec3f, horizon: vec3f, ground: vec3f, sunGlow: f32) -> vec3f {
-  let d = normalize(rd);
+  let rdLen2 = dot(rd, rd);
+  let d = select(vec3f(0.0, 1.0, 0.0), rd * inverseSqrt(max(rdLen2, 1e-8)), rdLen2 > 1e-8);
   let up = clamp(d.y, 0.0, 1.0);
   let down = clamp(-d.y, 0.0, 1.0);
   var col = mix(horizon, zenith, pow(up, 0.55));
