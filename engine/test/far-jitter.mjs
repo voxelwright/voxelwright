@@ -323,9 +323,11 @@ try {
       aerialView: aerialTex.createView(),
       skyView: lookTex.createView(),
       skyViewSampler: device.createSampler({}),
-      day: 1, rain: 0, cloud: 0, fog: 0, lights: 0, neonLights: [], under: false, fastShade: false,
+      day: 1, rain: 0, cloud: 0, fog: 0, dull: 0, lights: 0, neonLights: [], under: false, fastShade: false,
       farCover() {},
     }
+    // Far writes photo fill and gain even without a photo wedge.
+    if (![mockMarch.day, mockMarch.dull].every(Number.isFinite)) throw new Error('far lighting requires finite Marcher.day and Marcher.dull')
 
     const readColorVel = async (enc) => {
       const colBytes = W * H * 8
