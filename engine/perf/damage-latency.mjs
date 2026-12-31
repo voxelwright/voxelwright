@@ -4,8 +4,9 @@
 // node engine/perf/damage-latency.mjs analyze raw.json --timeline timeline.json --top 5
 // node engine/perf/damage-latency.mjs analyze raw.json --transitions
 // node engine/perf/damage-latency.mjs analyze raw.json --causes
+// node engine/perf/damage-latency.mjs compare base.json cand.json --labels base,trial
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { ANOMALY_RECORD_FIELDS } from '../page/anomalies.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
@@ -1013,22 +1014,168 @@ export function formatDamageReport(r, { impacts = false, top = DEFAULT_TOP, tran
   ].join('\n')
 }
 
+// Use analyze's percentiles where available. Missing measurements must not
+// appear as zero-cost work or create spurious improvements against the base.
+function distribution(values, metric = stats(values)) {
+  if (!metric.count) return { mean: null, p50: null, p95: null, max: null }
+  const mean = metric.meanMs ?? values.reduce((sum, n) => sum + n, 0) / metric.count
+  return { mean, p50: metric.p50Ms, p95: metric.p95Ms, max: metric.maxMs }
+}
+
+function cadence(gaps) {
+  return { n: gaps.length, ...distribution(gaps),
+    over25ms: gaps.filter(ms => ms > 25).length, over50ms: gaps.filter(ms => ms > 50).length }
+}
+
+function compareRun({ label, raw }) {
+  const report = analyzeDamageRun(raw)
+  const hits = (raw.impacts ?? []).filter(row => valid(row.impactMs))
+  const stages = hits.map(stagesOf)
+  const values = key => stages.map(row => row[key]).filter(valid)
+  const confirmed = values('impactToConfirmedPresentedMs')
+  const work = key => distribution(hits.map(row => row.work?.[key]).filter(valid), report.reactionWorkMs?.[key])
+  const firstImpact = Math.min(...hits.map(row => row.impactMs))
+  const lastImpact = report.recoveryBreakdown.lastImpactMs
+  const ready = Math.max(...hits.map(row => row.appliedMs ?? row.impactMs))
+  const steps = (raw.samples ?? []).filter(s => !s.action)
+  const volley = [], post = []
+  // A gap belongs to the step that ends it, including across either boundary.
+  for (let i = 1; i < steps.length; i++) {
+    const end = steps[i].atMs
+    const gap = elapsed(steps[i - 1].atMs, end)
+    if (gap === null || end < firstImpact) continue
+    if (end <= lastImpact) volley.push(gap)
+    else post.push(gap)
+  }
+  const owed = steps.filter(s => valid(s.owedSimMs) && s.owedSimMs > 0)
+  const bodies = distribution(steps.map(s => s.bodies).filter(count))
+  return {
+    label, verdict: report.verdict, impacts: report.impacts, over50ms: confirmed.filter(ms => ms > 50).length,
+    confirmed: distribution(confirmed, report.impactToConfirmedPresentedMs),
+    first: distribution(values('impactToFirstPresentedMs'), report.impactToFirstPresentedMs),
+    hops: Object.fromEntries(hops.map(h => [h.label, distribution(values(h.key), report[h.key])])),
+    mutation: work('mutation'), beforeImpact: work('beforeImpact'),
+    priorTurnsGt0: hits.filter(row => row.work?.priorTurns > 0).length,
+    patchLen: distribution(hits.map(row => row.patchLen).filter(count)),
+    stepCadence: { volley: cadence(volley), post: cadence(post) },
+    recoveryMs: report.recoveryMs, owedTotal: owed.length,
+    owedPostImpact: owed.filter(s => Number.isFinite(ready) && s.atMs >= ready).length,
+    owedMaxMs: owed.reduce((peak, s) => Math.max(peak, s.owedSimMs), 0),
+    bodiesMean: bodies.mean, bodiesMax: bodies.max,
+  }
+}
+
+const difference = (value, base) => Number.isFinite(value) && Number.isFinite(base) ? value - base : null
+
+/** Compare every candidate to the same first capture, in input order. */
+export function compareDamageRuns(entries) {
+  if (entries.length < 2) throw Error('compare requires at least two raw damage runs')
+  const runs = entries.map(compareRun)
+  const base = runs[0]
+  const changes = (a, b, keys = ['p95']) => Object.fromEntries(keys.map(key => [key, difference(a[key], b[key])]))
+  const deltas = runs.slice(1).map(run => ({
+    label: run.label,
+    confirmed: changes(run.confirmed, base.confirmed, ['p50', 'p95', 'max']),
+    first: changes(run.first, base.first),
+    hops: Object.fromEntries(hops.map(({ label }) => [label, changes(run.hops[label], base.hops[label])])),
+    mutation: changes(run.mutation, base.mutation),
+    beforeImpact: changes(run.beforeImpact, base.beforeImpact),
+    priorTurnsGt0: difference(run.priorTurnsGt0, base.priorTurnsGt0),
+    patchLen: changes(run.patchLen, base.patchLen),
+    stepCadence: { volley: changes(run.stepCadence.volley, base.stepCadence.volley, ['p50', 'p95', 'over50ms']) },
+    recoveryMs: difference(run.recoveryMs, base.recoveryMs),
+  }))
+  return { runs, deltas }
+}
+
+function compareTable(header, rows) {
+  const lines = [header, ...rows].map(row => row.map(String))
+  const widths = header.map((_, i) => Math.max(...lines.map(row => row[i].length)))
+  return lines.map(row => row.map((cell, i) => i ? cell.padStart(widths[i]) : cell.padEnd(widths[i])).join('  ')).join('\n')
+}
+
+export function formatDamageCompare({ runs, deltas }) {
+  const signed = n => {
+    const value = oneDecimal(n)
+    return Number(value) > 0 ? '+' + value : value
+  }
+  const hopRow = (r, delta) => {
+    const fmt = delta ? signed : oneDecimal
+    return [delta ? 'Δ ' + r.label : r.label, ...hops.map(h => fmt(r.hops[h.label].p95)),
+      fmt(r.mutation.p95), fmt(r.beforeImpact.p95), fmt(r.priorTurnsGt0), fmt(r.patchLen.p95)]
+  }
+  return [
+    'Damage latency (ms) · confirmed p50/p95/max · Δ vs ' + runs[0].label,
+    compareTable(['run', 'verdict', 'impacts', 'p50', 'p95', 'max', 'Δp95', '>50ms', 'first p95', 'recovery', 'owed post', 'bodies mean/max'],
+      runs.map((r, i) => [r.label, r.verdict, r.impacts, ...[r.confirmed.p50, r.confirmed.p95, r.confirmed.max].map(oneDecimal),
+        signed(deltas[i - 1]?.confirmed.p95), r.over50ms, oneDecimal(r.first.p95), oneDecimal(r.recoveryMs),
+        r.owedPostImpact, oneDecimal(r.bodiesMean) + '/' + oneDecimal(r.bodiesMax)])),
+    '', 'Hops and worker p95 (ms) · prior>0 counts hits · patchLen in words',
+    compareTable(['run', ...hops.map(h => h.label), 'mutation', 'beforeImp', 'prior>0', 'patchLen'],
+      runs.flatMap((r, i) => i ? [hopRow(r, false), hopRow(deltas[i - 1], true)] : [hopRow(r, false)])),
+    '', 'Step cadence (ms)',
+    compareTable(['run', 'volley p50', 'p95', 'max', '>25ms', '>50ms', 'post p50', 'p95', 'max', '>25ms', '>50ms'],
+      runs.map(r => [r.label, ...[r.stepCadence.volley, r.stepCadence.post].flatMap(s =>
+        [oneDecimal(s.p50), oneDecimal(s.p95), oneDecimal(s.max), s.over25ms, s.over50ms])])),
+  ].join('\n')
+}
+
 async function save(path, value, indent) {
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, JSON.stringify(value, null, indent) + '\n')
 }
 
+function captureLabels(paths, labels) {
+  if (labels !== undefined) {
+    const names = labels.split(',').map(s => s.trim())
+    if (names.length !== paths.length || names.some(name => !name)) {
+      throw Error('--labels needs one non-empty comma-separated label per file')
+    }
+    return names
+  }
+  const names = paths.map(path => basename(path, '.json') || basename(path))
+  const reserved = new Set(names)
+  const next = new Map()
+  return names.map(name => {
+    if (names.indexOf(name) === names.lastIndexOf(name)) return name
+    let index = next.get(name) ?? 1
+    while (reserved.has(name + '#' + index)) index++
+    next.set(name, index + 1)
+    return name + '#' + index
+  })
+}
+
+async function readCapture(path) {
+  const text = await readFile(path, 'utf8')
+  let raw
+  try {
+    raw = JSON.parse(text)
+  } catch (err) {
+    throw Error(`Invalid JSON in ${path}: ${err.message}`, { cause: err })
+  }
+  const records = (rows, key) => Array.isArray(rows) && rows.every(row => row && Object.hasOwn(row, key))
+  if (!records(raw?.impacts, 'impactMs') || !records(raw?.samples, 'atMs')) {
+    throw Error(`${path} is not a raw damage capture. Use the file saved by run --out.`)
+  }
+  return raw
+}
+
 const usage = `node engine/perf/damage-latency.mjs <command> [--json]
   run [--scene drive|tower|shops] [--dist DIR] [--recovery 30] [--out raw.json] [--report report.json] [--impacts [--top 10]] [--transitions] [--causes]
-  analyze raw.json [--report report.json] [--impacts [--top 10]] [--timeline timeline.json [--top 5] [--impact ID[,ID]] [--window-pad-ms 5] [--all-events]] [--transitions] [--causes]
+  analyze raw.json [--report report.json] [--impacts [--top 10]] [--transitions] [--causes]
+          [--timeline <timeline.json> [--top 5] [--impact <intentId,...>] [--window-pad-ms <N>] [--all-events]]
+  compare <base.json> <cand.json> [more.json...] [--labels a,b,...] [--json]
+compare reads raw captures offline. It shows latency, hops and step cadence
+with signed changes from the first run. Labels default to file names.
 --out saves the raw events and --report the analyzed report, so one run can
 save both. run --out raw.json --json > analysis.json does the same by redirect.
 --impacts lists the --top slowest impacts by confirmed latency, hop by hop, and
 adds them to the JSON as impactRows. A hit that was never confirmed comes first.
 --timeline joins the --top worst (default 5) or --impact filtered impacts with
-overlapping events from a saved timeline JSON in [impactMs - pad, endWindowMs],
-attaching impactTimelines to the JSON and printing per-impact stage + event
-windows (capped at 25 events per impact unless --all-events is passed).
+overlapping events from a saved timeline JSON in [impactMs - pad, endWindowMs]
+(--window-pad-ms defaults to 5). Repeat --impact or separate IDs with commas.
+The JSON includes impactTimelines. The terminal shows each impact's stages
+and up to 25 overlapping events unless --all-events is passed.
 --transitions prints the post-impact supportDepth transitions table to the
 terminal (including bodies, burning and that single step/action's sparse
 StepStats when recorded; --json and --report already include
@@ -1044,16 +1191,30 @@ The drive follows Clay St. Recovery is the minimum observation time in
 seconds after the last impact. The first rAF after canvas submission is
 a presentation estimate. Both latencies must meet p95 <= 50 and max <= 100 ms.
 Support and simulation debt must drain within 2000 ms and remain clear.
-Exit 1 for FAIL, 2 for INCOMPLETE.`
+run and analyze exit 1 for FAIL, 2 for INCOMPLETE.
+compare exits 0 regardless of verdict. Invalid input exits 2.`
 async function main() {
   const str = { type: 'string' }
   const { values: opts, positionals: args } = parseArgs({ allowPositionals: true, options: {
     dist: str, out: str, report: str, scene: str, recovery: str, top: str,
-    timeline: str, impact: { ...str, multiple: true, default: [] }, 'window-pad-ms': str, 'all-events': { type: 'boolean' },
+    labels: str, timeline: str, impact: { ...str, multiple: true }, 'window-pad-ms': str, 'all-events': { type: 'boolean' },
     impacts: { type: 'boolean' }, transitions: { type: 'boolean' }, causes: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } })
   if (opts.help) return console.log(usage)
   const [command, path] = args
+  if (command === 'compare') {
+    for (const name of Object.keys(opts)) {
+      if (name !== 'labels' && name !== 'json') throw Error(`--${name} is not valid with compare`)
+    }
+    const paths = args.slice(1)
+    if (paths.length < 2) throw Error('compare requires at least two raw damage files')
+    const labels = captureLabels(paths, opts.labels)
+    const entries = await Promise.all(paths.map(async (path, i) => ({ label: labels[i], raw: await readCapture(path) })))
+    const comparison = compareDamageRuns(entries)
+    return console.log(opts.json ? JSON.stringify(comparison) : formatDamageCompare(comparison))
+  }
+  if (opts.labels !== undefined) throw Error('--labels is only valid with compare')
+  opts.impact ??= []
   // Check options before a run spends minutes on the GPU. parseArgs already
   // refuses `--report --json`; this also catches `--report=--json`.
   for (const [name, kind] of [['report', 'file'], ['out', 'file'], ['dist', 'folder'], ['timeline', 'file']]) {
