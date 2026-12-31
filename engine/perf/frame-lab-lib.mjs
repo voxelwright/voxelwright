@@ -342,6 +342,29 @@ export function renderTargets({ colorAttachments, depthStencilAttachment: ds }) 
   return views
 }
 
+export function isIndirectArgsBuffer(label, size) {
+  if (!Number.isInteger(size) || size < 4) return false
+  const name = typeof label === 'string' ? label : ''
+  return /(?:^|[-_])(args|counts?|indirect)$/i.test(name) || (size <= 256 && (size % 4) === 0)
+}
+
+export function decodeBufferU32Diff(before, after, maxWords = 16) {
+  const toView = value => ArrayBuffer.isView(value)
+    ? new DataView(value.buffer, value.byteOffset, value.byteLength)
+    : new DataView(value)
+  const a = toView(before), b = toView(after)
+  const words = Math.min(maxWords, Math.floor(Math.min(a.byteLength, b.byteLength) / 4))
+  const baseU32 = [], candU32 = [], deltaU32 = []
+  for (let k = 0; k < words; k++) {
+    const bv = a.getUint32(k * 4, true)
+    const cv = b.getUint32(k * 4, true)
+    baseU32.push(bv)
+    candU32.push(cv)
+    deltaU32.push(cv - bv)
+  }
+  return { baseU32, candU32, deltaU32 }
+}
+
 export function timestampBatchSize(stride) {
   const size = Math.min(32, Math.floor(8192 / stride / 4) * 4)
   if (size < 4) throw Error('Too many passes for a complete ABBA block')
@@ -788,7 +811,8 @@ function installLab() {
       // Atomic work queues are unordered. Expose their raw word differences but
       // don't count them as image pixels in the aggregate visibility oracle.
       const scratch = buffer && /^march-vis-(edge-list|later|again)$/.test(t.label)
-      return { label: t.label, scratch, ...metrics }
+      const u32 = buffer && isIndirectArgsBuffer(t.label, t.size) ? decodeBufferU32Diff(a[i], b[i]) : null
+      return { label: t.label, scratch, ...metrics, ...(u32 ?? {}) }
     })
     if (preview && !image) throw Error('PNG needs a texture target')
     return { ms, timings, diffs, image, warmup }
@@ -809,4 +833,4 @@ function installLab() {
   }
 }
 
-export const initScript = '(() => {\n' + [abba, pairedStats, pixelFormat, comparePixels, replaceWGSL, extractPipelineStages, matchCandidatePipeline, checked, readyForCapture, replayUsage, renderTargets, timestampBatchSize, installLab].map(fn => fn.toString()).join('\n') + '\ninstallLab()\n})()'
+export const initScript = '(() => {\n' + [abba, pairedStats, pixelFormat, comparePixels, replaceWGSL, extractPipelineStages, matchCandidatePipeline, isIndirectArgsBuffer, decodeBufferU32Diff, checked, readyForCapture, replayUsage, renderTargets, timestampBatchSize, installLab].map(fn => fn.toString()).join('\n') + '\ninstallLab()\n})()'

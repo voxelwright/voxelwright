@@ -1,6 +1,7 @@
 // node engine/perf/damage-latency.mjs run --scene drive --recovery 30 --out raw.json --report analysis.json
 // node engine/perf/damage-latency.mjs analyze raw.json --json
 // node engine/perf/damage-latency.mjs analyze raw.json --impacts --top 8
+// node engine/perf/damage-latency.mjs analyze raw.json --timeline timeline.json --top 5
 // node engine/perf/damage-latency.mjs analyze raw.json --transitions
 // node engine/perf/damage-latency.mjs analyze raw.json --causes
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -30,6 +31,9 @@ const MAX_ASLEEP_EVENTS = 32
 // Records of the core's ring of causes a run keeps. The rest are counted as dropped.
 const MAX_CAUSAL_ANOMALIES = 20_000
 const DEFAULT_TOP = 10
+const DEFAULT_TIMELINE_TOP = 5
+const DEFAULT_WINDOW_PAD_MS = 5
+const DEFAULT_TIMELINE_MAX_EVENTS = 25
 const STEP_STATS_LABELS = [
   ['supportJobs', 'jobs'],
   ['supportDone', 'done'],
@@ -105,6 +109,214 @@ export function buildImpactRows({ impacts = [] }) {
 export function worstImpacts(rows, top = DEFAULT_TOP) {
   const latency = row => row.impactToConfirmedPresentedMs ?? Number.MAX_VALUE
   return rows.toSorted((a, b) => latency(b) - latency(a) || a.idx - b.idx).slice(0, top)
+}
+
+function cleanText(value) {
+  return String(value ?? '').replace(/\r\n?|\n/g, ' ')
+}
+
+function summarizeArgValue(value) {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null
+    return Number.isInteger(value) ? String(value) : String(roundMs(value))
+  }
+  if (typeof value === 'boolean') return String(value)
+  if (typeof value === 'string') {
+    const s = cleanText(value)
+    return s.length > 40 ? s.slice(0, 37) + '...' : s
+  }
+  if (Array.isArray(value)) {
+    if (!value.length) return null
+    const items = value.slice(0, 4).map(v => summarizeArgValue(v) ?? 'null')
+    return `[${items.join(',')}${value.length > 4 ? ',...' : ''}]`
+  }
+  if (typeof value === 'object') {
+    const parts = []
+    for (const [k, v] of Object.entries(value)) {
+      const rendered = summarizeArgValue(v)
+      if (rendered !== null) parts.push(`${cleanText(k)}=${rendered}`)
+    }
+    return parts.length ? `{${parts.join(' ')}}` : null
+  }
+  return null
+}
+
+function summarizeTraceArgs(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return ''
+  const parts = []
+  for (const [k, v] of Object.entries(args)) {
+    const rendered = summarizeArgValue(v)
+    if (rendered !== null) parts.push(`${cleanText(k)}=${rendered}`)
+  }
+  const text = parts.join(' ')
+  return text.length > 140 ? text.slice(0, 137) + '...' : text
+}
+
+/** Validates a saved Chrome/Voxelwright timeline JSON object and extracts its clock origin and events. */
+export function parseTimelineTrace(data, source = 'timeline') {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.traceEvents)) {
+    throw Error(`Invalid ${source}: expected a JSON object with a "traceEvents" array`)
+  }
+  let originUs = 0
+  if (data.metadata !== undefined) {
+    if (!data.metadata || typeof data.metadata !== 'object' || Array.isArray(data.metadata)) {
+      throw Error(`Invalid ${source}: expected "metadata" to be an object`)
+    }
+    if (data.metadata.originUs !== undefined) {
+      if (typeof data.metadata.originUs !== 'number' || !Number.isFinite(data.metadata.originUs)) {
+        throw Error(`Invalid ${source}: expected finite numeric "metadata.originUs"`)
+      }
+      originUs = data.metadata.originUs
+    }
+  }
+  return { originUs, traceEvents: data.traceEvents }
+}
+
+/** Parses repeatable or comma-separated `--impact` intent IDs into a deduplicated integer list. */
+export function parseImpactFilter(values) {
+  const list = Array.isArray(values) ? values : [values]
+  const out = []
+  const seen = new Set()
+  for (const item of list) {
+    if (typeof item !== 'string' || !item.trim()) {
+      throw Error('--impact must be a non-negative integer intent ID (or comma-separated list), got ' + JSON.stringify(item))
+    }
+    for (const rawToken of item.split(',')) {
+      const token = rawToken.trim()
+      const n = Number(token)
+      if (!/^\d+$/.test(token) || !Number.isSafeInteger(n)) {
+        throw Error('--impact must be a non-negative integer intent ID (or comma-separated list), got ' + JSON.stringify(item))
+      }
+      if (!seen.has(n)) {
+        seen.add(n)
+        out.push(n)
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * Joins selected damage impacts with overlapping trace events from a saved timeline JSON.
+ * Converts trace event timestamps to the damage page clock using `metadata.originUs`.
+ */
+export function correlateImpactTimelines(
+  raw,
+  timeline,
+  { top = DEFAULT_TIMELINE_TOP, impacts: impactFilter = null, windowPadMs = DEFAULT_WINDOW_PAD_MS } = {},
+) {
+  const { originUs, traceEvents } = parseTimelineTrace(timeline)
+  if (typeof windowPadMs !== 'number' || !Number.isFinite(windowPadMs) || windowPadMs < 0) {
+    throw Error('--window-pad-ms must be a non-negative number, got ' + JSON.stringify(windowPadMs))
+  }
+  const processNames = new Map()
+  const threadNames = new Map()
+  for (const ev of traceEvents) {
+    if (!ev || typeof ev !== 'object' || ev.ph !== 'M') continue
+    const label = typeof ev.args?.name === 'string' && ev.args.name.trim() ? cleanText(ev.args.name.trim()) : null
+    if (!label) continue
+    if (ev.name === 'process_name' && ev.pid != null) processNames.set(ev.pid, label)
+    if (ev.name === 'thread_name' && ev.pid != null && ev.tid != null) threadNames.set(`${ev.pid}:${ev.tid}`, label)
+  }
+  const multiProcess = processNames.size > 1
+  const resolveThread = (pid, tid) => {
+    const tName = pid != null && tid != null ? threadNames.get(`${pid}:${tid}`) : undefined
+    const pName = pid != null ? processNames.get(pid) : undefined
+    if (tName) return multiProcess && pName && !tName.includes(pName) ? `${pName}/${tName}` : tName
+    if (pName) return tid != null ? `${pName}:${tid}` : pName
+    return tid != null ? `tid:${tid}` : `pid:${pid ?? '?'}`
+  }
+
+  const timedEvents = []
+  for (let seq = 0; seq < traceEvents.length; seq++) {
+    const ev = traceEvents[seq]
+    if (!ev || typeof ev !== 'object' || ev.ph === 'M') continue
+    if (ev.args?.timed === false) continue
+    if (typeof ev.ts !== 'number' || !Number.isFinite(ev.ts)) continue
+    const startMs = (ev.ts + originUs) / 1000
+    const durMs = typeof ev.dur === 'number' && Number.isFinite(ev.dur) && ev.dur >= 0 ? ev.dur / 1000 : 0
+    timedEvents.push({
+      seq,
+      startMs,
+      endMs: startMs + durMs,
+      durMs,
+      ph: typeof ev.ph === 'string' && ev.ph ? cleanText(ev.ph) : '?',
+      thread: resolveThread(ev.pid, ev.tid),
+      cat: typeof ev.cat === 'string' ? cleanText(ev.cat) : '',
+      name: typeof ev.name === 'string' ? cleanText(ev.name) : '',
+      args: summarizeTraceArgs(ev.args),
+    })
+  }
+
+  const rawImpacts = Array.isArray(raw?.impacts) ? raw.impacts : []
+  const impactRows = buildImpactRows(raw ?? {})
+  let selected
+  if (Array.isArray(impactFilter) && impactFilter.length > 0) {
+    const order = new Map(impactFilter.map((id, i) => [id, i]))
+    selected = impactRows
+      .filter(row => row.intent != null && order.has(row.intent))
+      .toSorted((a, b) => order.get(a.intent) - order.get(b.intent) || a.idx - b.idx)
+  } else {
+    selected = worstImpacts(impactRows, top)
+  }
+
+  return selected.map(row => {
+    const src = rawImpacts[row.idx] ?? {}
+    const stages = Object.fromEntries(hops.map(h => [h.label, row[h.key]]))
+    if (!valid(src.impactMs)) {
+      return {
+        idx: row.idx,
+        intent: row.intent,
+        impactMs: null,
+        windowStartMs: null,
+        windowEndMs: null,
+        confirmedMs: row.impactToConfirmedPresentedMs,
+        stages,
+        ...(row.work ? { work: row.work } : {}),
+        ...(row.rooms != null ? { rooms: row.rooms } : {}),
+        ...(row.patchLen != null ? { patchLen: row.patchLen } : {}),
+        eventCount: 0,
+        events: [],
+      }
+    }
+    const impactMs = src.impactMs
+    const endWindowMs = valid(src.confirmedPresentedMs)
+      ? src.confirmedPresentedMs
+      : valid(src.appliedMs)
+        ? src.appliedMs
+        : valid(src.workerDoneMs)
+          ? src.workerDoneMs
+          : impactMs + 100
+    const windowStartMs = impactMs - windowPadMs
+    const windowEndMs = endWindowMs
+    const events = timedEvents
+      .filter(ev => ev.endMs >= windowStartMs && ev.startMs <= windowEndMs)
+      .toSorted((a, b) => a.startMs - b.startMs || a.seq - b.seq)
+      .map(ev => ({
+        relStartMs: roundMs(ev.startMs - impactMs),
+        durMs: roundMs(ev.durMs),
+        ph: ev.ph,
+        thread: ev.thread,
+        cat: ev.cat,
+        name: ev.name,
+        ...(ev.args ? { args: ev.args } : {}),
+      }))
+    return {
+      idx: row.idx,
+      intent: row.intent,
+      impactMs: roundMs(impactMs),
+      windowStartMs: roundMs(windowStartMs),
+      windowEndMs: roundMs(windowEndMs),
+      confirmedMs: row.impactToConfirmedPresentedMs,
+      stages,
+      ...(row.work ? { work: row.work } : {}),
+      ...(row.rooms != null ? { rooms: row.rooms } : {}),
+      ...(row.patchLen != null ? { patchLen: row.patchLen } : {}),
+      eventCount: events.length,
+      events,
+    }
+  })
 }
 
 const summary = list => {
@@ -689,11 +901,65 @@ function formatCausesTable(breakdown) {
     : 'No causes in this raw file: record it with `damage run --causes`.']
 }
 
+function formatImpactTimelines(impactTimelines, { allEvents = false, maxEvents = DEFAULT_TIMELINE_MAX_EVENTS } = {}) {
+  if (!impactTimelines.length) return ['', 'Impact timelines: no matching impacts.']
+  const ms = n => n == null ? '-' : n.toFixed(1)
+  const signedMs = n => n == null ? '-' : `${n >= 0 ? '+' : ''}${n.toFixed(1)}`
+  const lines = ['', `Impact timeline windows (${impactTimelines.length} ${impactTimelines.length === 1 ? 'impact' : 'impacts'})`]
+  for (const it of impactTimelines) {
+    const tStr = it.impactMs != null ? (it.impactMs / 1000).toFixed(3) + 's' : 'n/a'
+    const totalStr = it.confirmedMs != null ? it.confirmedMs.toFixed(1) + ' ms' : 'unconfirmed'
+    const winStr = it.impactMs != null && it.windowStartMs != null && it.windowEndMs != null
+      ? `[${signedMs(it.windowStartMs - it.impactMs)}, ${signedMs(it.windowEndMs - it.impactMs)}] ms`
+      : 'n/a'
+    lines.push('')
+    lines.push(`Impact #${it.idx} (intent ${it.intent ?? '-'}, t=${tStr}, total=${totalStr}, window=${winStr}, ${it.eventCount} events)`)
+    const stageParts = hops.map(h => `${h.label}=${ms(it.stages?.[h.label])}`)
+    const extraParts = []
+    if (it.work && Object.keys(it.work).length) {
+      extraParts.push('work(' + Object.entries(it.work).map(([k, v]) => `${k}=${ms(v)}`).join(' ') + ')')
+    }
+    if (it.rooms != null) extraParts.push(`rooms=${it.rooms}`)
+    if (it.patchLen != null) extraParts.push(`patch=${it.patchLen}`)
+    lines.push(`  stages: ${stageParts.join(' ')}${extraParts.length ? ' | ' + extraParts.join(' ') : ''}`)
+    const all = Array.isArray(it.events) ? it.events : []
+    if (!all.length) {
+      lines.push('  (no overlapping timeline events)')
+      continue
+    }
+    const shown = allEvents ? all : all.slice(0, maxEvents)
+    const hasArgs = shown.some(ev => ev.args)
+    const columns = [
+      { title: 'rel(ms)', align: 'right', cell: ev => signedMs(ev.relStartMs) },
+      { title: 'dur(ms)', align: 'right', cell: ev => ev.durMs > 0 ? ev.durMs.toFixed(1) : '-' },
+      { title: 'ph', align: 'left', cell: ev => ev.ph ?? '?' },
+      { title: 'thread', align: 'left', cell: ev => ev.thread ?? '-' },
+      { title: 'cat', align: 'left', cell: ev => ev.cat || '-' },
+      { title: 'name', align: 'left', cell: ev => ev.name || '-' },
+      ...(hasArgs ? [{ title: 'args', align: 'left', cell: ev => ev.args || '' }] : []),
+    ].map(col => ({ align: col.align, cells: [col.title, ...shown.map(ev => String(col.cell(ev)))] }))
+    const widths = columns.map(col => Math.max(...col.cells.map(c => c.length)))
+    for (let rowIdx = 0; rowIdx <= shown.length; rowIdx++) {
+      lines.push('  ' + columns.map((col, i) => {
+        const text = col.cells[rowIdx]
+        if (col.align === 'left') return i === columns.length - 1 ? text : text.padEnd(widths[i])
+        return text.padStart(widths[i])
+      }).join('  ').trimEnd())
+    }
+    if (!allEvents && all.length > shown.length) {
+      const omitted = all.length - shown.length
+      lines.push(`  ... (${omitted} more ${omitted === 1 ? 'event' : 'events'} omitted; pass --all-events to show all ${all.length})`)
+    }
+  }
+  return lines
+}
+
 // The terminal view of a report. --json and --report keep every field.
 // `impacts` adds the table of the `top` slowest rows in `r.impactRows`.
 // `transitions` adds the post-impact `supportDepth` transitions table.
 // `causes` adds the Pareto table of what opened the queues.
-export function formatDamageReport(r, { impacts = false, top = DEFAULT_TOP, transitions = false, causes = false } = {}) {
+// `allEvents` expands per-impact timeline events beyond the default 25-event cap.
+export function formatDamageReport(r, { impacts = false, top = DEFAULT_TOP, transitions = false, causes = false, allEvents = false } = {}) {
   const ms = n => Number.isFinite(n) ? Number(n.toFixed(1)) + ' ms' : 'n/a'
   const drain = n => n == null ? 'not drained' : ms(n)
   const latency = (name, m, limit) => `  ${name.padEnd(10)} ${m.count
@@ -723,6 +989,7 @@ export function formatDamageReport(r, { impacts = false, top = DEFAULT_TOP, tran
     ...(asleep ? [`  ${'asleep'.padEnd(10)} ${asleep.count} unsupported ${asleep.count === 1 ? 'report' : 'reports'}${firstAsleep}`] : []),
     ...r.reasons.map(reason => '  - ' + reason),
     ...(impacts ? formatImpactTable(r.impactRows ?? [], top, r.impacts) : []),
+    ...(Array.isArray(r.impactTimelines) ? formatImpactTimelines(r.impactTimelines, { allEvents }) : []),
     ...(transitions ? formatTransitionsTable(r.recoveryBreakdown) : []),
     ...(causes ? formatCausesTable(r.causalBreakdown) : []),
   ].join('\n')
@@ -735,11 +1002,15 @@ async function save(path, value, indent) {
 
 const usage = `node engine/perf/damage-latency.mjs <command> [--json]
   run [--scene drive|tower|shops] [--dist DIR] [--recovery 30] [--out raw.json] [--report report.json] [--impacts [--top 10]] [--transitions] [--causes]
-  analyze raw.json [--report report.json] [--impacts [--top 10]] [--transitions] [--causes]
+  analyze raw.json [--report report.json] [--impacts [--top 10]] [--timeline timeline.json [--top 5] [--impact ID[,ID]] [--window-pad-ms 5] [--all-events]] [--transitions] [--causes]
 --out saves the raw events and --report the analyzed report, so one run can
 save both. run --out raw.json --json > analysis.json does the same by redirect.
 --impacts lists the --top slowest impacts by confirmed latency, hop by hop, and
 adds them to the JSON as impactRows. A hit that was never confirmed comes first.
+--timeline joins the --top worst (default 5) or --impact filtered impacts with
+overlapping events from a saved timeline JSON in [impactMs - pad, endWindowMs],
+attaching impactTimelines to the JSON and printing per-impact stage + event
+windows (capped at 25 events per impact unless --all-events is passed).
 --transitions prints the post-impact supportDepth transitions table to the
 terminal (including bodies, burning and that single step/action's sparse
 StepStats when recorded; --json and --report already include
@@ -760,38 +1031,85 @@ async function main() {
   const str = { type: 'string' }
   const { values: opts, positionals: args } = parseArgs({ allowPositionals: true, options: {
     dist: str, out: str, report: str, scene: str, recovery: str, top: str,
+    timeline: str, impact: { ...str, multiple: true, default: [] }, 'window-pad-ms': str, 'all-events': { type: 'boolean' },
     impacts: { type: 'boolean' }, transitions: { type: 'boolean' }, causes: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } })
   if (opts.help) return console.log(usage)
   const [command, path] = args
   // Check options before a run spends minutes on the GPU. parseArgs already
   // refuses `--report --json`; this also catches `--report=--json`.
-  for (const [name, kind] of [['report', 'file'], ['out', 'file'], ['dist', 'folder']]) {
+  for (const [name, kind] of [['report', 'file'], ['out', 'file'], ['dist', 'folder'], ['timeline', 'file']]) {
     const value = opts[name]
     if (value !== undefined && (!value.trim() || value.startsWith('-'))) {
       throw Error(`--${name} needs a ${kind} path, got ${JSON.stringify(value)}`)
     }
   }
+  const hasTimeline = opts.timeline !== undefined
+  if (hasTimeline && command !== 'analyze') {
+    throw Error('--timeline is only valid with analyze')
+  }
+  if (!hasTimeline) {
+    if (opts.impact.length) throw Error('--impact requires --timeline')
+    if (opts['window-pad-ms'] !== undefined) throw Error('--window-pad-ms requires --timeline')
+    if (opts['all-events']) throw Error('--all-events requires --timeline')
+  }
   const top = opts.top === undefined ? DEFAULT_TOP : Number(opts.top)
   if (opts.top !== undefined && !(/^\d+$/.test(opts.top) && Number.isSafeInteger(top) && top > 0)) {
     throw Error('--top must be a positive integer, got ' + JSON.stringify(opts.top))
   }
-  if (opts.top !== undefined && !opts.impacts) throw Error('--top needs --impacts')
+  if (opts.top !== undefined && !opts.impacts && !hasTimeline) throw Error('--top needs --impacts or --timeline')
+  const timelineTop = opts.top === undefined ? DEFAULT_TIMELINE_TOP : top
+  const impactFilter = opts.impact.length ? parseImpactFilter(opts.impact) : null
+  const windowPadMs = opts['window-pad-ms'] === undefined ? DEFAULT_WINDOW_PAD_MS : Number(opts['window-pad-ms'])
+  if (opts['window-pad-ms'] !== undefined && (!opts['window-pad-ms'].trim() || !Number.isFinite(windowPadMs) || windowPadMs < 0)) {
+    throw Error('--window-pad-ms must be a non-negative number, got ' + JSON.stringify(opts['window-pad-ms']))
+  }
   if (opts.report !== undefined) {
     const events = command === 'run' ? opts.out : path
     if (events && resolve(events) === resolve(opts.report)) throw Error('--report would overwrite the raw events in ' + events)
+    if (hasTimeline && resolve(opts.timeline) === resolve(opts.report)) throw Error('--report would overwrite the timeline in ' + opts.timeline)
   }
-  let raw
+  let raw, timeline
   if (command === 'run' && args.length === 1) {
     raw = await run(opts)
     if (opts.out) await save(opts.out, raw)
-  } else if (command === 'analyze' && args.length === 2) raw = JSON.parse(await readFile(path, 'utf8'))
-  else throw Error(usage)
+  } else if (command === 'analyze' && args.length === 2) {
+    raw = JSON.parse(await readFile(path, 'utf8'))
+    if (hasTimeline) {
+      let timelineText
+      try {
+        timelineText = await readFile(opts.timeline, 'utf8')
+      } catch (err) {
+        throw Error(`Cannot read --timeline file ${opts.timeline}: ${err.message}`, { cause: err })
+      }
+      let parsedTimeline
+      try {
+        parsedTimeline = JSON.parse(timelineText)
+      } catch (err) {
+        throw Error(`Invalid JSON in --timeline file ${opts.timeline}: ${err.message}`, { cause: err })
+      }
+      parseTimelineTrace(parsedTimeline, `--timeline file ${opts.timeline}`)
+      timeline = parsedTimeline
+    }
+  } else throw Error(usage)
   const report = analyzeDamageRun(raw)
   if (opts.impacts) report.impactRows = worstImpacts(buildImpactRows(raw), top)
+  if (hasTimeline) {
+    report.impactTimelines = correlateImpactTimelines(raw, timeline, {
+      top: timelineTop,
+      impacts: impactFilter,
+      windowPadMs,
+    })
+  }
   if (opts.report) await save(opts.report, report, 2)
   if (opts.json) console.log(JSON.stringify(report))
-  else console.log(formatDamageReport(report, { impacts: opts.impacts, top, transitions: opts.transitions, causes: opts.causes }))
+  else console.log(formatDamageReport(report, {
+    impacts: opts.impacts,
+    top,
+    transitions: opts.transitions,
+    causes: opts.causes,
+    allEvents: Boolean(opts['all-events']),
+  }))
   process.exitCode = report.verdict === 'PASS' ? 0 : report.verdict === 'FAIL' ? 1 : 2
 }
 
