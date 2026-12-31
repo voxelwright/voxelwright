@@ -227,7 +227,7 @@ The `stages` line splits the way to the confirmed picture into hops, each with i
 - The `work` line (`reactionWorkMs`) says what the worker spent on `prepare`, `mutation` and `effects`. The table adds them per hit, with the rooms the hit reached and the size of its patch in 32-bit words.
 - The `asleep` line (`asleepUnsupported`) counts the physics worker's reports of bodies asleep with nothing under them, and shows the first: how many bodies, and the id and place of one. The worker repeats a report while a body floats, so this is not a number of bodies. The first 32 reports are kept.
 - `burning peak X / end Y` on the breakdown line (`burningPeakPostImpact`, `burningAtEnd`) is how many cells were alight after the last hit.
-- `--causes` on `run` switches on the core's ring of causes in the physics worker, and prints the table described under [What opened the queues](#what-opened-the-queues---causes). It covers the whole run from the first shot. The raw file keeps the records (`causalAnomalies`, the first 20,000, and `causalAnomaliesDropped`) and the report gains `causalBreakdown`. `analyze --causes` needs a raw file recorded with the flag, and says so when it has none. A core built before the ring existed records nothing, and the report says that too.
+- `--causes` on `run` switches on the core's ring of causes in the physics worker, and prints the table described under [What opened the queues](#what-opened-the-queues). It covers the whole run from the first shot. The raw file keeps the records (`causalAnomalies`, the first 20,000, and `causalAnomaliesDropped`) and the report gains `causalBreakdown`. `analyze --causes` needs a raw file recorded with the flag, and says so when it has none. A core built before the ring existed records nothing, and the report says that too.
 
 Raw files saved before these were recorded still analyze, without the `work`, `asleep`, `burning` and `stepStats` parts.
 
@@ -248,7 +248,7 @@ Three synthetic SF Bay scenarios (`clay`, `tower`, `shops`, or `all`) fire 50 ro
 
 `max_solve_cells` is the volume of the largest support box solved, `nx × ny × nz`, with the air in it. It is not the number of solid cells, so a tall, mostly empty box reads large.
 
-### What opened the queues: `--causes`
+### What opened the queues
 
 The core can record why it did support work: a ring of events, each with its cause, the material and body, and the size of the box (`bodies_anomalies_*`, see [Engine core](/engine-core)). It is off unless a tool switches it on. With `--causes`, `sim-lab`, `sim-gate` and `damage` group the records by event, cause and material, and print them with the most frequent first:
 
