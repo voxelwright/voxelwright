@@ -674,8 +674,8 @@ impl Bodies {
         }
     }
 
-    /// A blast at a point. What it empties does not all vanish: away from its middle the stuff comes out in lumps,
-    /// which are bodies thrown from it (glass, and the middle, are dust). Then what it left unheld comes loose.
+    /// A blast at a point. The centre drops as rubble and the outer shell flies out in lumps.
+    /// Glass shatters, charged cells go off in turn, and what is left unheld comes loose.
     /// `after` is how many of the solver's own edits the blast's maker had heard of; `spark` is whether it sets things
     /// alight. Returns how many bodies were made.
     pub fn blast(&mut self, at: [i32; 3], radius: i32, after: Option<usize>, spark: bool) -> usize {
@@ -719,76 +719,38 @@ impl Bodies {
         let mut lumps: Map<[i32; 3], Vec<([i32; 3], Kind)>> = Map::default();
         let mut loose: Vec<([i32; 3], Kind)> = Vec::new();
         let (wide, tall) = ((radius / 3).clamp(5, 14), (radius / 4).clamp(4, 11));
-        let r2_f = (radius * radius) as f32;
-        let inner_r2 = r2_f * 0.45;
-        let core_r2 = r2_f * 0.16;
+        // Keep the existing 40% radius for the pulverised core. Throw the same shell as before,
+        // but never also put those flying bricks straight back in the opening as rubble (#2965).
+        let core_r2 = (radius * radius) as f32 * 0.16;
         let wander = |a: i32, b: i32, seed: u32| (hash3(a >> 2, b >> 2, seed as i32, 11) & 3) as i32;
 
         // A one-cell chip needs the actual material set, including glass in
         // cold sectors. Skipping those sectors would make support depend on cache state.
         let in_shop = radius == 1 && self.ground.walk_in_fitting(at);
         let mut hit_materials = 0u16;
+        let emptied = |c: [i32; 3], kind: Kind, d2: i64| {
+            // Rubble holds nothing up.
+            if !crate::kinds::rubble(kind) {
+                hit_materials |= 1u16 << material(kind);
+            }
+            if material(kind) == GLASS || charged(kind) {
+                return;
+            }
+            if (d2 as f32) < core_r2 {
+                loose.push((c, kind));
+                return;
+            }
+            let key = [
+                (c[0] + wander(c[1], c[2], 1)).div_euclid(wide),
+                (c[1] + wander(c[0], c[2], 2)).div_euclid(tall),
+                (c[2] + wander(c[0], c[1], 3)).div_euclid(wide),
+            ];
+            lumps.entry(key).or_default().push((c, kind));
+        };
         if commutes {
-            self.ground.blast_stream(
-                at,
-                radius,
-                Some(insert_at),
-                Some(rel_sbox),
-                radius != 1,
-                |c| caught_seeds.push(c),
-                |c, kind, d2| {
-                    // Rubble holds nothing up.
-                    if !crate::kinds::rubble(kind) {
-                        hit_materials |= 1u16 << material(kind);
-                    }
-                    if material(kind) == GLASS || charged(kind) {
-                        return;
-                    }
-                    let d2f = d2 as f32;
-                    if d2f < inner_r2 {
-                        loose.push((c, kind));
-                    }
-                    if d2f < core_r2 {
-                        return;
-                    }
-                    let key = [
-                        (c[0] + wander(c[1], c[2], 1)).div_euclid(wide),
-                        (c[1] + wander(c[0], c[2], 2)).div_euclid(tall),
-                        (c[2] + wander(c[0], c[1], 3)).div_euclid(wide),
-                    ];
-                    lumps.entry(key).or_default().push((c, kind));
-                },
-            );
+            self.ground.blast_stream(at, radius, Some(insert_at), Some(rel_sbox), radius != 1, |c| caught_seeds.push(c), emptied);
         } else {
-            self.ground.blast_stream_overlap(
-                at,
-                radius,
-                after,
-                Some(rel_sbox),
-                |c| caught_seeds.push(c),
-                |c, kind, d2| {
-                    // Rubble holds nothing up.
-                    if !crate::kinds::rubble(kind) {
-                        hit_materials |= 1u16 << material(kind);
-                    }
-                    if material(kind) == GLASS || charged(kind) {
-                        return;
-                    }
-                    let d2f = d2 as f32;
-                    if d2f < inner_r2 {
-                        loose.push((c, kind));
-                    }
-                    if d2f < core_r2 {
-                        return;
-                    }
-                    let key = [
-                        (c[0] + wander(c[1], c[2], 1)).div_euclid(wide),
-                        (c[1] + wander(c[0], c[2], 2)).div_euclid(tall),
-                        (c[2] + wander(c[0], c[1], 3)).div_euclid(wide),
-                    ];
-                    lumps.entry(key).or_default().push((c, kind));
-                },
-            );
+            self.ground.blast_stream_overlap(at, radius, after, Some(rel_sbox), |c| caught_seeds.push(c), emptied);
         }
         #[cfg(test)]
         let t1 = std::time::Instant::now();

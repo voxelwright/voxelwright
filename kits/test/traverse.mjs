@@ -49,10 +49,17 @@ for (const fps of [30, 60, 120]) {
   assert.ok(impact.speedBefore > 60 && Math.abs(impact.speedAfter) < 5 && impact.speedLost > 60)
   assert.ok(impact.pushZ > 0 && impact.took > 60, 'the contact itself opposes the sprint')
 
-  // Keep brick exploratory. Check the same approach and attribution, without
-  // requiring a stop, a particular piece of rubble or even an impact.
+  // A direct blast one cell into the brick wall (#2965). Debris can slow
+  // the runner, but holding forward alone should take them through the gap.
   const brick = breachApproach('brick', fps)
   assert.deepEqual(brick.keyframes.slice(0, fps), hit.keyframes.slice(0, fps))
+  const through = brick.keyframes.findIndex(f => f.foot.at[2] < brick.wall.farZ - 20)
+  assert.ok(through >= 0, `brick at ${fps} Hz: reach 2 m beyond the wall within 4 seconds`)
+  const path = brick.keyframes.slice(0, through + 1).map(f => f.foot)
+  const x = brick.edits[0].at[0]
+  assert.ok(path.every(({ at }) => Math.abs(at[0] - x) <= 10 && at[1] >= FLOOR - 1 && at[1] < FLOOR + 10),
+    'through the opening, within a metre of the shot and on the pad or its rubble')
+  assert.ok(smooth(path) < 100 / fps, 'no jump in position through the wall')
   if (brick.firstImpact) {
     const { otherId, runner, took, pushZ } = brick.firstImpact
     assert.notEqual(otherId, runner.id)

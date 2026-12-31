@@ -489,11 +489,11 @@ for (let i = 0; i <= STEPS; i++) {
     moverCore.ballistics_fire(4, tx, y + 100, tz, 0, -1, 0)
     rockets++
     mainCore.nav_flow_add_threat(tx, y, tz, 350)
-  }
-  if (i % 4 === 0) {
-    const y = moverCore.feet_at(cx - 55, cz + 45)
-    edits.push(ball(cx - 55, y, cz + 45, 18, 0))
-    readMoverEdits(moverCore.bodies_blast(cx - 55, y, cz + 45, 18, -1, 1), edits)
+    // Pair each rocket with a separate ground blast. Without duplicate
+    // rubble, a blast every 200 m fell short of the 500-edit workload.
+    const ground = moverCore.feet_at(cx - 55, cz + 45)
+    edits.push(ball(cx - 55, ground, cz + 45, 18, 0))
+    readMoverEdits(moverCore.bodies_blast(cx - 55, ground, cz + 45, 18, -1, 1), edits)
   }
   for (let frame = 0; frame < 30; frame++) {
     readMoverEdits(moverCore.bodies_advance(1 / 60), edits)
