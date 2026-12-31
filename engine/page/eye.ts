@@ -216,8 +216,15 @@ export function footEye(stands: StandsFn): FootEye {
       afresh++
       return Math.min(far, said[n])
     }
-    // What stands there is where it was, and the head has moved. (With nothing to go by yet, its turn comes in a frame or two.)
-    return age === Infinity || said[n] >= long[n] - 1e-3 ? far : Math.min(far, Math.max(0, said[n] - mx * ux - my * uy - mz * uz))
+    if (age === Infinity || said[n] >= long[n] - 1e-3) return far
+    const alongRay = mx * ux + my * uy + mz * uz
+    const limit = Math.min(far, Math.max(0, said[n] - alongRay))
+    // Sprinting uphill can leave a downward ray waiting for a refresh (#3055). After projecting the
+    // head's move along it, the new parallel ray can pass well above the old road hit. Fade that limit
+    // over one clearance radius beyond CLEAR. Sideways motion still needs the warning at a doorway.
+    const above = my - alongRay * uy
+    if (uy >= 0 || above <= CLEAR) return limit
+    return limit + (far - limit) * Math.min(1, (above - CLEAR) / CLEAR)
   }
   /** The exact step of three equal lags towards `goal`, into `to3`: where it is then, its speed and its push. */
   const ease = (goal: number, w: number, dt: number, to3: number[]): void => {

@@ -753,6 +753,7 @@ try {
         nearDist: opts.nearDist ?? 24,
         ambientNearDist: opts.ambientNearDist ?? 0,
         baseDensity: opts.baseDensity ?? 0.002,
+        weatherFrontX: opts.weatherFrontX,
         heightDensity: 0,
         noiseAmount: 0,
         sunColor: [0, 0, 0],
@@ -1018,6 +1019,51 @@ try {
     const pacedMs = (performance.now() - t0) / batchFrames
     fenceBuf.destroy()
 
+    // Test 6: homogeneous air, a bank west of a plane, and an independent
+    // Beer–Lambert integral. The eye is far enough out that rounding the two
+    // world X values before subtracting would move the boundary by metres.
+    const frontChecks = []
+    const eye = [2 ** 30 + 19, 0, 664000]
+    const probeFront = async (name, heading, front, reset = true, mixed = false) => {
+      const view = camera(eye, [eye[0] + heading, 0, eye[2]], 60)
+      const enc = device.createCommandEncoder()
+      fog.update(enc, {
+        view, aspect, nearDist: 20, maxDist: 6000,
+        baseDensity: 0.001, heightDensity: 0.002, heightBase: 1000, heightTop: 2000,
+        weatherFrontX: front, aheadBaseDensity: mixed ? 0.0004 : 0, aheadHeightDensity: mixed ? 0.0002 : 0,
+        noiseAmount: 0, coastalDrift: 0, localLights: [], temporalJitter: false, reset, dt: 1 / 60,
+      })
+      device.queue.submit([enc.finish()])
+      const { data, nonFinite } = await readVolume(fog.integratedTexture)
+      const rayLen = Math.hypot(1, view.tanHalf * aspect / W, view.tanHalf / H)
+      const offset = front === undefined || front === 1e9 ? Infinity : front - eye[0]
+      let maxError = 0, strayLight = 0
+      for (let z = 0; z < D; z++) {
+        const end = 20 * 300 ** ((z + 1) / D)
+        // Beyond both shoulders a symmetric soft edge has the same integral as the plane.
+        if (Math.abs(heading * end - offset) < 200) continue
+        const inside = heading < 0 ? Math.max(0, end - Math.max(20, -offset)) : Math.max(0, Math.min(end, offset) - 20)
+        const outside = end - 20 - inside
+        const expected = Math.exp(-0.1 * rayLen * (0.003 * inside + (mixed ? 0.0006 : 0) * outside))
+        const pixel = at(data, W >> 1, H >> 1, z)
+        maxError = Math.max(maxError, Math.abs(pixel[3] - expected))
+        if (expected === 1) strayLight = Math.max(strayLight, lum(pixel))
+      }
+      frontChecks.push({ name, nonFinite, maxError, strayLight, light: lum(at(data, W >> 1, H >> 1, D - 1)) })
+    }
+    await probeFront('outside', -1, eye[0] - 8000)
+    await probeFront('arriving west', -1, eye[0] - 1000, false)
+    await probeFront('stationary west', -1, eye[0] - 1000, false)
+    await probeFront('east exit', 1, eye[0] + 1000)
+    await probeFront('fully in', 1, 1e9, false)
+    await probeFront('second rollout', 1, eye[0] - 8000, false)
+    await probeFront('independent mist', 1, eye[0] + 1000, true, true)
+    await probeFront('unbounded control', 1, undefined)
+    fog.pushDriftSmokeWake([0, 25, 92], [1, 0, 0], 24, 0.9, 2.0)
+    const localOnly = await evalNightLocal(brakeLight, { baseDensity: 0, rainCurtains: 0.9 })
+    const localAhead = await evalNightLocal(brakeLight, { baseDensity: 0.004, rainCurtains: 0.9, weatherFrontX: -8000 })
+    const localError = Math.max(...localAhead.px.map((v, i) => Math.abs(v - localOnly.px[i])))
+
     const stats = fog.stats()
     const faults = [...gpu.faults]
     readBuf.destroy()
@@ -1081,6 +1127,8 @@ try {
         resetMaxScatter,
       },
       test5: { injectMs, integrateMs, combinedGpuMs, pacedMs },
+      frontChecks,
+      localError, localRed: localAhead.px[0],
     }
   })
 
@@ -1139,6 +1187,13 @@ try {
     : `paced=${result.test5.pacedMs.toFixed(3)} ms (timestamp-query unavailable)`
   const measuredMs = result.test5.combinedGpuMs ?? result.test5.pacedMs
   check(Number.isFinite(measuredMs) && measuredMs > 0 && measuredMs < 5.0, `Test 5 perf (160x90x64 + 8 lights): ${gpuTimingStr}`)
+  for (const { name, nonFinite, maxError, strayLight, light } of result.frontChecks) {
+    const empty = name === 'outside' || name === 'second rollout'
+    check(!nonFinite && maxError < 0.002 && strayLight === 0 && (empty || light > 0),
+      `Test 6 ${name}: Beer–Lambert max error ${maxError.toExponential(2)}, clear-air scatter ${strayLight.toExponential(2)}, end light ${light.toFixed(4)}`)
+  }
+  check(result.localRed > 0 && result.localError < 0.001,
+    `Test 6 lit smoke and rain ahead of the bank match the local control (max error ${result.localError.toExponential(2)})`)
 } catch (e) {
   failures.push(String(e?.stack ?? e))
 }

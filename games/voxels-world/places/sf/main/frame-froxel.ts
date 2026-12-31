@@ -18,6 +18,9 @@ interface MutableFroxelUpdateParams {
   maxDist: number
   baseDensity: number
   heightDensity: number
+  weatherFrontX: number
+  aheadBaseDensity: number
+  aheadHeightDensity: number
   heightBase: number
   heightTop: number
   heightFalloff: number
@@ -60,6 +63,10 @@ interface MutableFroxelApplyParams {
 const FOUR_PI = 12.5663706
 const ZERO_V3: readonly [number, number, number] = [0, 0, 0]
 
+const fogBase = (level: number, low: number, lowDay: number): number =>
+  level * (0.00095 + 0.00145 * level) * (1 - 0.9 * low - 0.1 * lowDay)
+const fogHeight = (level: number): number => level * (0.0049 + 0.0048 * level)
+
 const froxelGeoLerp = (night: number, dayLevel: number, fogDayT: number): number =>
   night * Math.pow(Math.max(dayLevel, 1e-6) / night, fogDayT)
 
@@ -92,6 +99,9 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
     maxDist: 6000,
     baseDensity: 0,
     heightDensity: 0,
+    weatherFrontX: 1e9,
+    aheadBaseDensity: 0,
+    aheadHeightDensity: 0,
     heightBase: 0,
     heightTop: 1200,
     heightFalloff: 360,
@@ -156,8 +166,14 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         const skyC = getSkyControls()
         const fogLow = skyC.fogLowLying * fogBank(fogLvl)
         const fogLowDay = fogBankDayAmount(skyC, fogLvl, fogDayBlend)
-        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) * (1 - 0.9 * fogLow - 0.1 * fogLowDay) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000032
-        const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00014
+        const ambientBase = march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000032
+        const ambientHeight = march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00014
+        const baseDens = fogBase(fogLvl, fogLow, fogLowDay) + ambientBase
+        const heightDens = fogHeight(fogLvl) + ambientHeight
+        // frame-scene takes max(weather, marine). Ahead of the front only the
+        // independent marine bank remains alongside rain, cloud and haze.
+        const marine = deps.getMarineStrength?.() ?? 0
+        const weatherFrontX = march.fog > marine ? march.front : 1e9
         // Keep ambient atmospheric fog past the immediate foreground (13 m in dense coastal fog, 19 m in light mist, 16 m in golden haze)
         // via `ambientNearDist`, while starting the froxel volume at 24 cells (2.4 m) so chase-cam drift smoke (4-6 m behind rear bumper)
         // and night rain mist sit inside the volume (#2095).
@@ -210,7 +226,9 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         // frame; its temporal blend carries the frame between (a reset always refreshes).
         const froxelFogNeedsReset = getFroxelFogNeedsReset()
         // Drawn faster than 72 times a second, it takes turns with the bounce light (engine/page/turns.ts).
-        const fogRefresh = froxelFogNeedsReset || taaReset || (frameTurns.fog ? !shedding('fogHalfRate') || fogCarried >= 1 : !fogView.holds(v, aspect, froxelFog.dims))
+        // A restarted bank or a jump in shared weather must not carry the old volume.
+        const frontJump = Math.abs(weatherFrontX - froxelUpdateParamsScratch.weatherFrontX) > 1200
+        const fogRefresh = froxelFogNeedsReset || taaReset || frontJump || (frameTurns.fog ? !shedding('fogHalfRate') || fogCarried >= 1 : !fogView.holds(v, aspect, froxelFog.dims))
         if (!fogRefresh) { fogCarried++; fogCarriedDt += dt }
         if (fogRefresh) {
           froxelUpdateParamsScratch.view = v; froxelUpdateParamsScratch.aspect = aspect
@@ -220,6 +238,9 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
           froxelUpdateParamsScratch.maxDist = skyC.fogBankReach > 600 ? 6000 + (skyC.fogBankReach * 10 - 6000) * fogLowDay : 6000
           froxelUpdateParamsScratch.bankBreakup = skyC.fogBankBreakup * fogLowDay
           froxelUpdateParamsScratch.baseDensity = baseDens; froxelUpdateParamsScratch.heightDensity = heightDens
+          froxelUpdateParamsScratch.weatherFrontX = weatherFrontX
+          froxelUpdateParamsScratch.aheadBaseDensity = fogBase(marine, skyC.fogLowLying * fogBank(marine), fogBankDayAmount(skyC, marine, fogDayBlend)) + ambientBase
+          froxelUpdateParamsScratch.aheadHeightDensity = fogHeight(marine) + ambientHeight
           froxelUpdateParamsScratch.heightBase = 0
           froxelUpdateParamsScratch.heightTop = (fogLvl < 0.05 && clearGolden > 0.04 ? 1050 : 1200) * (1 - fogLow) + (450 - 70 * fogLowDay) * fogLow
           froxelUpdateParamsScratch.heightFalloff = (fogLvl < 0.05 && clearGolden > 0.04 ? 300 : 360) * (1 - fogLow) + (160 + 320 * fogLowDay) * fogLow

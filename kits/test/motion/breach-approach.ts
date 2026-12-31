@@ -156,8 +156,13 @@ export async function sprint({ id, comY, sign, fireAfter, walls }: Runner & { si
   }
 }
 
+export function approachPassed(result: ReturnType<typeof report>, requireSprint = false) {
+  return requireSprint ? result.sprint : result.trip
+}
+
 if (import.meta.main) {
   const { values } = parseArgs({ options: {
+    'require-sprint': { type: 'boolean' },
     dist: { type: 'string' }, core: { type: 'string' }, out: { type: 'string' }, name: { type: 'string' },
     index: { type: 'string', default: '12' }, offset: { type: 'string', default: '0' },
     pitch: { type: 'string', default: '-0.035' }, distance: { type: 'string', default: '187' }, fire: { type: 'string', default: '20' },
@@ -213,11 +218,12 @@ if (import.meta.main) {
     const result = report(setup, run, before, after, pageErrors)
     save('report', result)
     console.log(out, result.trip ? 'round trip' : result.reasons, result.limit)
+    console.log('sprint', result.sprint ? 'pass' : 'fail')
     for (const name of ['entry', 'exit'] as const) {
       const passage = result[name]
       if (passage) console.log(name, 'minimum', passage.minMps.toFixed(2), 'm/s')
     }
-    if (!result.trip) process.exitCode = 1
+    if (!approachPassed(result, values['require-sprint'])) process.exitCode = 1
   } finally {
     await browser?.close().catch(() => {})
     site?.stop()

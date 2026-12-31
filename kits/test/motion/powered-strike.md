@@ -5,7 +5,7 @@ From the repo root with a matching `engine/page/core.wasm` and the course charac
 ```sh
 node kits/test/motion/powered-strike.ts chain 60
 node kits/test/motion/powered-strike.ts
-node --test kits/test/motion/powered-strike.test.ts
+node --test kits/test/motion/powered-strike.test.ts games/voxels-world/test/powered-strike.test.ts
 ```
 
 The CLI prints one JSON record per run. Omit the rate for 30, 60 and 120 Hz. Omit both arguments for all seven cases.
@@ -20,4 +20,17 @@ With fast Wasm `9d0b7e0af233`, tap dents three of four glass layers (23 cells). 
 
 Glass is the demonstrated light material. In a separate sprint trial with the current radius of 5 cells, the blast punched a hole through all four layers of plaster at 30, 60 and 120 Hz. The runner stopped short in every run. An earlier radius-12 plaster experiment removed 1,418 cells at 60 Hz but lifted the runner and failed passage.
 
-The blast physically pushes the runner. The course plays ordinary locomotion without a synchronized punch, camera effect or recoil animation. The release window is provisional. Live inputs, shared authority, SF and visual checks remain open.
+The blast physically pushes the runner. The course plays ordinary locomotion without a synchronized punch, camera effect or recoil animation. The release window is provisional.
+
+## Local SF playtest
+
+For local solo play, open `/sf/?poweredStrike=1` when serving `engine/dist-sf`, or `/?poweredStrike=1` when serving the world assembled with `--dev`. Public builds, shared worlds, other realms and ordinary URLs keep the existing roster. The flag adds **Powered Strike** after Drill (index 15).
+
+1. On foot with Experimental off, **hold Tab** until the wheel opens. Keep holding Tab, press **E** once for **More**, then press **1** for **Powered Strike**. Release Tab. A quick tap of Tab toggles the holster.
+2. If the pointer is free, click the world once to capture it. Face the glass squarely within 8 cells (0.8 m). The ray starts 11 cells above the feet and follows the body. From a standstill, tap the left mouse button for a small strike (radius 1), or hold it for at least 0.5 seconds of simulation time and release for full power (radius 5). Contact still kicks up debris and can push you back. The strike itself costs no health and makes no fireball. Other explosions and collisions can still hurt you.
+3. For a shoulder strike, sprint with **Shift + W** and release as you approach the pane. At full speed try releasing about 1.5 m from the face. Stay on foot through contact. Compare against a column, then try releasing too early or switching tools mid-hold.
+4. On a pad, open the wheel with LB, change pages with the D-pad and hold and release RT or RB. On touch, choose the tool and hold and release Use or Shoot. Escape, blur, losing footing, opening the wheel or changing tools cancels. Start each attempt with a fresh press.
+
+In the local storefront check, an automated keyboard and mouse tap and a scripted hold each registered one hit on glass. Physical devices and passage through the storefront remain unverified.
+
+The SF adapter samples the current body's mover reply after movement. While a gesture is active it requests ticks even when all bodies sleep. Sleeping walkers omit `LIVE`, so only previously confirmed support for the same body carries over, with zero running speed. A tap between replies still reaches the next simulation step. Each contact tags its own non-igniting strike on the page. The tag stays with that impact even when the world worker replies late. The mover receives the same blast as before. The tool leaves locomotion and appearance alone. It has no charge meter or synchronized blow yet.

@@ -5,7 +5,7 @@ description: "Plaster & Chrome art direction, light scale, tone mapping, shadows
 
 # Rendering the world of cells
 
-Discipline skill for light transport, sampling, and colour judgment across Voxelwright's passes. WebGPU traps and timing live in `raw-webgpu`; the `4³` paged SBV world and marcher layout in `cell-engine`; frame budgets and uploads in `performance`; particles, smoke, explosions, decals, and screen effects in `visual-effects`. Fire simulation belongs to `engine/core/src/fire.rs`. Full target architecture and `min`–`ultra` matrix live in [guide/engine-architecture.md](../../../guide/engine-architecture.md) (`#1759`). **Phase 6 GI (`SHaRC` / Split Radiance Cascades) is quarantined post-v1 (`#1875`)** with zero default-path VRAM or compile coupling.
+Discipline skill for light transport, sampling, and colour judgment across Voxelwright's passes. WebGPU traps and timing live in `raw-webgpu`; the `4³` paged SBV world and marcher layout in `cell-engine`; frame budgets and uploads in `performance`; particles, smoke, explosions, decals, and screen effects in `visual-effects`. Fire simulation belongs to `engine/core/src/fire.rs`. Full target architecture and `min`–`ultra` matrix live in [guide/engine-architecture.md](../../../guide/engine-architecture.md) (`#1759`). **Phase 6 GI (`SHaRC` / Split Radiance Cascades) is an opt-in experiment (`?gi_phase6=1`, desktop `high` and `ultra` only, `#1875`).** Keep these passes off by default with no VRAM allocations or pipeline compilation.
 
 Depth lives in `references/` (read only what the task needs):
 - [references/facts.md](references/facts.md): frame pass order, presets/tiers, anchors, depths, light scale, histories, and shadow casters/receivers.

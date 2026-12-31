@@ -32,6 +32,7 @@ const EXTRA_GATES = [
   [/^engine\/(?:page\/.*\.(?:ts|mjs|js)|shader\/.*|perf\/shader-isa\.mjs)$|\.(?:wgsl|vxshader)$/, ['perf-shader-lint', 'perf-shader-audit']],
   [/^engine\/perf\/(?:sim-gate|sim-lab|causes)\.ts$/, ['perf-sim-gate']],
   [/^kits\/(?:combat\/powered-strike\.ts|test\/motion\/(?:course\.mjs|powered-strike(?:\.test)?\.ts))$/, ['powered-strike']],
+  [/^games\/voxels-world\/places\/sf\/main\/(?:local-strike|physics-bridge)\.ts$/, ['powered-strike']],
 ]
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
@@ -44,6 +45,7 @@ export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
   [/^(?:engine|kits|games\/voxels-world)\/test\/(unit\/[\w./-]+|[\w./-]+\/[\w.-]+\.test)\.mjs$/, 'nested test script', (m) => m[1]],
   [/^games\/voxels-world\/test\/intro-sim\.mjs$/, "the opening's stand-in street", ['intro-chase', 'intro-pacing']],
+  [/^games\/voxels-world\/test\/powered-strike\.test\.ts$/, 'SF powered strike integration', ['powered-strike']],
   [/^games\/voxels-world\/test\/lib\/garage-city\.mjs$/, "the buildings the driving checks cut a garage and the showroom out of (#2580)", ['core', 'types', 'house-rooms', 'garages', 'heist', 'walkin-offframe', 'ffi-abi']],
   [/^(?:kits|games\/voxels-world)\/test\/([a-z0-9.-]+)\.mjs$/, 'gameplay integration check', (m) => m[1]],
   [/^kits\/characters\//, 'skeletal animation and avatars', ['types', 'character-materials', 'character-skin', 'character-motion', 'weapon-clearance', 'character-street', 'character-turns', 'motion-lab', 'character-graph', 'character-dress', 'character-rise', 'character-fall', 'car-bailout', 'folk-rise', 'folk-off-car', 'car-entry-clips', 'car-entry', 'car-entry-pace', 'car-ways-in', 'character-gpu', 'character-shadow', 'character-look', 'people', 'phone-streaming-lifecycle', 'wgsl-dawn-check']],

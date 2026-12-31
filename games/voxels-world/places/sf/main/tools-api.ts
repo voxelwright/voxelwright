@@ -40,7 +40,7 @@ import type { Input, Mode } from '../../../../../engine/page/input.ts'
 import type { Kept } from '../../../../../engine/page/kept.ts'
 import type { link as linkFn } from '../../../../../engine/page/link.ts'
 import type { car as carFn, fineCar as fineCarFn, Living } from '../../../../../engine/page/living.ts'
-import { LOCAL, MASTER, RULES } from '../../../../../engine/page/local.ts'
+import { LOCAL, MASTER, PUBLIC_RELEASE, RULES } from '../../../../../engine/page/local.ts'
 import type { Making } from '../../../../../engine/page/making.ts'
 import { COUNT, HEAT, MIRRORS, PICK, SHADOWS, type Marcher, type View } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
@@ -76,6 +76,7 @@ import { governorBudgetMs } from './frame-loop.ts'
 import type { EngineGraphicsApi } from './graphics-settings.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 import { film } from './film.ts'
+import { localStrike, strikeEnabled, type Strike, type StrikePort } from './local-strike.ts'
 import type { ToolsSurface } from './tools-surface.ts'
 
 
@@ -262,7 +263,7 @@ export interface ToolsApiDeps {
   readonly getWaiting: () => number
   readonly getResetInProgress: () => boolean
   readonly blockIfShielded: () => boolean
-  readonly mover: { postMessage(ask: Ask): void }
+  readonly mover: StrikePort & { postMessage(ask: Ask): void }
   readonly getMoverWorker?: () => Worker | null
   readonly getTileWorker?: () => Worker | null
   readonly getNeighborhood?: () => Neighborhood | null
@@ -278,7 +279,7 @@ export interface ToolsApiDeps {
   readonly setTimeKey: (v: boolean) => void
   readonly blast: (radius?: number, spark?: boolean) => Promise<unknown>
   readonly ignite: (radius?: number) => Promise<unknown>
-  readonly strike: (at: readonly [number, number, number], radius?: number, spark?: boolean) => void
+  readonly strike: Strike
   readonly make: (edit: Edit, at: [number, number, number]) => void
   readonly put: () => void
   readonly change: (edit: Edit, farToo?: boolean) => void | Promise<boolean>
@@ -577,6 +578,11 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     { name: GOLDEN_RPG, use: fire },
     { name: 'Drill', use: dig },
   ]
+  const powered = strikeEnabled(query, LOCAL?.id, PUBLIC_RELEASE, !!far || !!joined) && core.world_stops
+    ? localStrike(controls, me, core, strike, () => getResetInProgress() || getPaused() || isMenuPaused() ||
+      deps.getPodiumActive() || !!alive.riding || staff.held || blockIfShielded())
+    : null
+  if (powered) { tools.push(powered.tool); mover.localStrike = powered }
   /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and holding aim gives zoom the wheel. */
   const fighting: Mode = {
     name: 'fighting',
@@ -607,6 +613,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   const bar = over.tools(tools.map((t) => t.name), (i) => pickTool(i))
   const pickTool = (i: number) => {
     tool = i; bar.picked(i)
+    powered?.pick(tools[i] === powered.tool)
     const name = tools[i]?.name ?? ''
     const cleave = getCleave()
     // The Cleave's gesture is the picture's while it is in hand; put away, whatever was begun comes to nothing.
