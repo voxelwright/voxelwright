@@ -10,6 +10,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { file, player } from './motion/cast.mjs'
 import { course } from './motion/course.mjs'
+import { rotationDegrees, skinOf } from './motion/skin.mjs'
 import { bodySolid, solidOf } from './motion/solid.mjs'
 import { picture } from './motion/still.mjs'
 import { sampleClipPose } from '../characters/character-anim.ts'
@@ -312,6 +313,55 @@ for (const r of rows) {
   if (r['at a jump'] && r.what !== 'raise, lower') hold('at a jump', r['at a jump'].much, JUMP)
   if (!r['off aim']) { for (const [key, most] of Object.entries(POINTS)) hold(key, r[key].much, most); hold('at itself', cm(r['at itself']?.much ?? 0), 0) }
 }
+// #2962. The empty arm also gets fitted against the body. Follow the sleeve through a reversal at display
+// rate: skipping even one pose can hide the elbow straightening and bending again as the hand passes the hip.
+if (!only && !gaits && !table) {
+  const c = course({ asset, fps: 60, slope: 0 }), [, elbow, wrist] = rig.armR
+  c.me.weapon = null
+  c.me.weaponSpeed = null
+  const hand = skinOf(asset, asset.jointNodes.indexOf(wrist))
+  const parts = ['right hand', 'right forearm'].map(name => ({ name, vertices: body.lies.flatMap((p, v) => p === name ? [v] : []) }))
+  assert.ok(hand.length && parts.every(p => p.vertices.length), 'the free right hand and sleeve have skin')
+
+  let forward, frame = 0
+  for (const [n, held] of [[90, []], [75, ['KeyA']], [75, ['KeyW']]]) {
+    for (let i = 0; i < n; i++, frame++) forward = c.step(held)
+  }
+  assert.ok(c.inst.matched && forward.p.footMotion?.goal[1] < 0, 'running forward before the reversal')
+  const before = c.inst.matcher.now.cuts
+  let was
+  for (let tick = 0; tick < 7; tick++, frame++) {
+    const { inst, p, hidden, anchor } = c.step(['KeyS'])
+    if (tick < 2) continue // The five displayed poses around the change, frames 242–246.
+    assert.ok(!hidden && inst.matched && c.me.chest && !p.weaponMesh && !p.weaponAnim && p.footMotion?.goal[1] > 0, `visible empty-hand reversal at frame ${frame}`)
+    const { take, time } = inst.matcher.now
+    const where = `empty A → W → S, frame ${frame}, ${inst.matcher.index.set.takes[take].name} at ${time.toFixed(4)} s`
+    const check = (what, value, limit, unit) => {
+      checked++
+      if (!(value <= limit)) wrong.push(`${where}: ${what} ${value.toFixed(2)} ${unit} (at most ${limit})`)
+    }
+    const m = inst.outModel, w = inst.worldMats, o = wrist * 16 + 12
+    body.pose(inst.currJoints, m, anchor)
+    for (const { name, vertices } of parts) {
+      let depth = 0, target = 'body'
+      for (const v of vertices) {
+        const hit = body.into(body.drawn(v), isBody)
+        if (hit.deep > depth) { depth = hit.deep; target = hit.part }
+      }
+      check(`${name} in ${target}`, cm(depth), MOST['arm in body'], 'cm')
+    }
+    const joint = anchor.map((a, k) => a + m[12 + k] + m[k] * w[o] + m[4 + k] * w[o + 1] + m[8 + k] * w[o + 2])
+    const skin = hand.map(v => body.drawn(v)), middle = [0, 1, 2].map(k => skin.reduce((sum, point) => sum + point[k], 0) / skin.length)
+    const now = { turn: inst.outR.slice(elbow * 4, elbow * 4 + 4), wrist: into(p.chest, joint), skin: into(p.chest, middle) }
+    if (was) {
+      // Allow the full 30 Hz joint turn from motion-set.mjs even in a single 60 Hz step.
+      check('right forearm turn', rotationDegrees(was.turn, 0, now.turn, 0), 60, 'degrees')
+      for (const part of ['wrist', 'skin']) check(`right ${part} travel in chest axes`, cm(Math.hypot(...sub(now[part], was[part]))), STEPS['hand in a frame'], 'cm')
+    }
+    was = now
+  }
+  assert.ok(c.inst.matcher.now.cuts > before, 'the matcher changed motion during the reversal')
+}
 for (const w of wrong) console.log('  FAIL  ' + w)
 console.log(`weapon-clearance: ${checked - wrong.length} of ${checked} measures within bounds, ${rows.length} runs of ${Object.keys(things).length} weapons`)
-if (!table) assert.equal(wrong.length, 0, 'a weapon goes through its bearer, is off the hand, or points where it should not')
+if (!table) assert.equal(wrong.length, 0, 'weapon or arm clearance, grip, aim or continuity out of bounds')
