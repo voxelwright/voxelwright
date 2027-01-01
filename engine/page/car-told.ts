@@ -95,13 +95,13 @@ export function carDoorsTold(targetOf: (thing: string) => CarEntryTarget | null,
       } else if (w.riding !== riding && !c && Math.hypot(at[0] - w.foot[0], at[2] - w.foot[2]) < NEAR) {
         w.held += dt
         // (Somebody who jumps out of a car on the move is out of it at once.)
-        if (w.held < HELD && (w.riding === undefined || (targetOf(w.riding)?.sample()?.speed ?? 0) < 3)) show = { at: w.foot, yaw: w.yaw, walking: 0, ...w.seen }
+        if (w.held < HELD && (w.riding === undefined || (targetOf(w.riding)?.sample()?.speed ?? 0) < 3)) show = { at: w.foot, yaw: w.yaw, walking: 0, inCabin: undefined, ...w.seen }
       }
       if (show) {
         Object.assign(person, show); w.dressed = true
         return true
       }
-      if (w.dressed) { w.dressed = false; person.at = at; person.carEntry = undefined; person.cabinHeight = undefined; person.cabinHalfW = undefined; person.cabinFloorOffset = undefined }
+      if (w.dressed) { w.dressed = false; person.at = at; person.carEntry = undefined; person.inCabin = undefined; person.cabinHeight = undefined; person.cabinHalfW = undefined; person.cabinFloorOffset = undefined }
       if (!w.held || w.held >= HELD) {
         w.riding = riding; w.held = 0
         w.foot[0] = at[0]; w.foot[1] = at[1]; w.foot[2] = at[2]; w.yaw = person.yaw

@@ -154,6 +154,17 @@ test('a dry frame builds only the mips its rays can sample', () => {
   assert.equal(carReflMipLevels(4, NaN, true), 2, 'NaN is not over 0.01 for the shader either')
 })
 
+test('trace: the march to a car asks crCarTexel at every step, and a person\'s march takes people only (#3140)', () => {
+  const main = body(trace, 'cs_car_refl_trace'), march = main.slice(main.indexOf('for (var si = 0u'))
+  // The step, each halving, and the last look. A halving that takes people leaves the car's own stand-in where its picture was.
+  assert.deepEqual(march.match(/crCarTexel\(\w+\.g\)/g), ['crCarTexel(dm.g)', 'crCarTexel(mdm.g)', 'crCarTexel(hdm.g)'])
+  assert.deepEqual(march.match(/\w+\.g [<>]=? [\d.]+/g), ['dm.g < 0.5'], 'the only other question is whether nothing covers the pixel')
+  assert.equal(body(trace, 'crCarTexel').trim(), 'return kind > 0.5 && kind < 1.5;')
+  assert.match(body(trace, 'crMarchPerson'), /on = dm\.g > 1\.5 &&/)
+  // Nothing divides by a number of steps that may be none.
+  assert.match(main, /let steps = u32\(max\(u\.tuning\.x, 8\.0\)\);/)
+})
+
 function stubDevice() {
   const made = { pipelines: [], groups: 0, textures: 0, buffers: 0 }
   const uniform = new Map()
