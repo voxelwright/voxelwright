@@ -158,7 +158,8 @@ pub fn profile_on(laid: Kind, cell: [i32; 3], fx: f32, fz: f32) -> Option<(f32, 
 }
 
 /// `profile_on`, and how steep the surface is there: cells up for each cell along x and along z. A kerb is a step on it
-/// and no slope. What is level to one in ten thousand is level, whatever its weights round to.
+/// and no slope, and so is one lowered to the road, though that one is a short ramp: its few centimetres are left out. What
+/// is level to one in ten thousand is level, whatever its weights round to, and so is what has no slope that makes sense.
 pub fn graded_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<Graded> {
     if kinds::rubble(laid) || laid & (kinds::CHARGED | kinds::POLISHED) != 0 {
         return None;
@@ -173,7 +174,8 @@ pub fn graded_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<Gr
         _ => None,
     }?;
     let level = slope[0].abs().max(slope[1].abs()) < 1e-3;
-    let grade = if level { [0.0; 2] } else { slope.map(|s| s * 0.1) };
+    let sane = slope.iter().all(|s| s.abs() < 1e3); // (Neither is NaN.)
+    let grade = if level || !sane { [0.0; 2] } else { slope.map(|s| s * 0.1) };
     Some((h - origin.origin_cells[1] as f32, runoff, grade))
 }
 
@@ -194,8 +196,13 @@ fn on_deck([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<Graded> {
         let (dx, dz) = ((fx - 0.5) * 0.1, (fz - 0.5) * 0.1);
         let (u, w) = (u + dx * c + dz * s, w + dz * c - dx * s);
         let here = top(u, w)?;
-        let rise = top(u + 1.0, w).map_or(0.0, |ahead| ahead - here);
-        Some((here, runoff(rise * rise), [rise * c, rise * s]))
+        let ahead = top(u + 1.0, w).map(|ahead| ahead - here);
+        let rise = ahead.unwrap_or(0.0);
+        // By the metre, along it and across. At its end or its edge, off what is behind.
+        let along = ahead.or_else(|| top(u - 1.0, w).map(|behind| here - behind)).unwrap_or(0.0);
+        let side = |by: f32| top(u, w + by).map(|beside| (beside - here) / by);
+        let across = side(0.5).or_else(|| side(-0.5)).unwrap_or(0.0);
+        Some((here, runoff(rise * rise), [along * c - across * s, along * s + across * c]))
     })
 }
 

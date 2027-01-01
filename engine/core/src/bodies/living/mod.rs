@@ -109,6 +109,8 @@ pub struct Foot {
     pub(super) sheltered: Option<bool>,
     pub(super) relief: f32,
     pub(super) surf_gen: u64,
+    /// How steep what a walker's leg stands on is, along x and z: of its survey, and fading where that has ended.
+    pub(super) grade: [f32; 2],
     pub(super) surf_base: f32,
     pub(super) surf_class: SurfaceClass,
     /// What is under a figure's foot that is no ground (decks.rs): found anew for each step. After it, what it stands on.
@@ -574,6 +576,7 @@ impl Live {
                 sheltered: None,
                 relief: 0.0,
                 surf_gen: u64::MAX,
+                grade: [0.0; 2],
                 surf_base: 1.0,
                 surf_class: SurfaceClass::Asphalt,
                 deck: None,

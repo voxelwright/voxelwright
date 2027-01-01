@@ -185,6 +185,9 @@ const PLUNGE: f32 = 0.05;
 const WADE_LIFT: f32 = 0.7;
 /// What the water takes of a wader's speed (1/s), that deep.
 const WADE_DRAG: f32 = 1.5;
+/// How soon a leg forgets the slope of a survey it has run off (1/s), and the least it still minds.
+const FORGETS: f32 = 1.0;
+const LEAST_GRADE: f32 = 0.01;
 
 /// How fast a figure swims that is told to go at this share of its sprint (cells/s).
 fn swim_pace(share: f32) -> f32 {
@@ -454,7 +457,7 @@ fn step_walker_inner(
         // Its legs hold it on nothing and drive it nowhere while it swims.
         if swims {
             foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
-            (foot.deck, foot.road, foot.surf) = (None, f32::NAN, 1.0);
+            (foot.deck, foot.road, foot.surf, foot.grade) = (None, f32::NAN, 1.0, [0.0; 2]);
             continue;
         }
         let local_r = sub(foot.at, b.com);
@@ -498,6 +501,7 @@ fn step_walker_inner(
             foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
             foot.road = f32::NAN;
             foot.surf = 1.0;
+            foot.grade = [0.0; 2];
             continue;
         };
         // While a living figure is buried inside solid voxels, suppress foot spring/drive forces
@@ -531,7 +535,21 @@ fn step_walker_inner(
         // What bounces is how fast it goes at the ground, not at the level: a slope comes up or falls away under whoever
         // runs on it (#3167). Cells that no survey smooths are level, each of them, and steps.
         let v = b.speed_at(r);
-        let rising = surface.map_or(0.0, |(_, _, [x, z])| v[0] * x + v[2] * z);
+        let rising = if let Some((_, _, grade)) = surface {
+            foot.grade = grade;
+            v[0] * grade[0] + v[2] * grade[1]
+        } else if deck.is_none() && foot.grade != [0.0; 2] {
+            // Where the survey ends on the way down, the cells may well go on down: a leg that braked at once for a level
+            // floor would throw the body off them. So the slope fades, and counts only as far as the body is higher than
+            // it stands. On a floor that is level it never is.
+            let [x, z] = foot.grade.map(|g| g * (1.0 - FORGETS * h));
+            foot.grade = if x.abs().max(z.abs()) < LEAST_GRADE { [0.0; 2] } else { [x, z] };
+            let high = ((SAG * foot.reach - foot.pressed) * 2.0).clamp(0.0, 1.0);
+            (v[0] * x + v[2] * z).min(0.0) * high
+        } else {
+            foot.grade = [0.0; 2];
+            0.0
+        };
         let v_up = dot(sub(v, under), up) - rising;
         let press = (spring * foot.pressed - damp * v_up).clamp(0.0, weight * 4.0 / n);
         if n_pushes < pushes.len() {
