@@ -223,7 +223,7 @@ export function normalizeName(s: string) {
 // Legitimate retail/food/drink businesses whose names mention transit words (e.g. "Bus Stop Pizza", "Wok Station",
 // "SFSU Station Cafe"). Deliberately omits "market" because SF bus stop names cite Market St ("MUNI Bus Stop - Market & 3rd").
 const RETAIL_SHOP_EXEMPT_RE =
-  /\b(?:pizza|pizzeria|liquors?|deli|cafe|café|coffee|restaurant|bakery|flowers?|salon|spa|barber|dispensary|tours?|souvenirs?|clothiers?|antiques?|floors?|ebikes?|party shop|t-mobile|valero|chevron|post office|chorus|museum|training|wireless|milk tea|bank|lounge|tavern|grill|kitchen|bistro|pub|taproom|brewery|saloon|bar)\b/i
+  /\b(?:pizza|pizzeria|liquors?|deli|cafe|café|coffee|restaurant|bakery|flowers?|salon|spa|barber(?:s|shop)?|dispensary|tours?|souvenirs?|clothiers?|antiques?|floors?|ebikes?|party shop|t-mobile|valero|chevron|post office|chorus|museum|training|wireless|milk tea|bank|lounge|tavern|grill|kitchen|bistro|pub|taproom|brewery|saloon|bar)\b/i
 const TRANSIT_AGENCY_RE =
   /\b(?:sf\s+)?muni\b|\bsfmta\b|\bsan francisco municipal transportation agency\b|\b(?:golden gate transit|samtrans|ac transit|greyhound(?:\s+bus|\s+tickets)?|transbay\s+terminal|salesforce\s+transit\s+center|charter\s+bus\s+rental|(?:mv|intelligent)\s+transportation|gogo\s+charters?)\b/i
 const TRANSIT_STOP_STATION_RE =
@@ -247,8 +247,9 @@ export function isTransitStopPoi(poi: Pick<Poi, 'n' | 'name' | 'b' | 'brand' | '
   if (RETAIL_SHOP_EXEMPT_RE.test(name)) return false
   const combined = brand ? `${name} ${brand}` : name
   if (TRANSIT_AGENCY_RE.test(combined)) return true
-  // Keep bare "Bus Stop" (e.g. the real sports bar at 1901 Union St).
-  if (normalizeName(name) !== 'bus stop' && TRANSIT_STOP_STATION_RE.test(combined)) return true
+  // Keep bare "Bus Stop" only at 1901 Union St (the real sports bar); filter other bare "Bus Stop" transit POIs (e.g. 1162 Leavenworth St).
+  const isUnionBusStopBar = normalizeName(name) === 'bus stop' && /\b1901\s+union\b/i.test(addr)
+  if (!isUnionBusStopBar && TRANSIT_STOP_STATION_RE.test(combined)) return true
   if (TRANSIT_SHUTTLE_STOP_RE.test(name)) return true
   if (cat === 'bar') {
     if (TRANSIT_OPERATOR_BAR_RE.test(combined)) return true

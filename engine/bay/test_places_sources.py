@@ -114,7 +114,10 @@ class PlacesSourcesTests(unittest.TestCase):
         self.assertEqual(ps.classify_overture("retail", [], "", "The Booksmith"), "books")
         self.assertEqual(ps.classify_overture("eat_and_drink", [], "", "Pizzalicious"), "pizza")
         self.assertEqual(ps.classify_overture("retail", ["shopping"], "retail", "The Plant Lady SF"), "florist")
+        self.assertEqual(ps.classify_overture("nursery_and_gardening_store", ["shopping"], "nursery_and_gardening_store", "Flowercraft"), "florist")
+        self.assertEqual(ps.classify_overture("retail", ["shopping"], "retail", "Pinelli's Flowerland"), "florist")
         self.assertEqual(ps.classify_overture("barber_shop", ["beauty_and_spa"], "barber", "People's Barber and Shop"), "salon")
+        self.assertEqual(ps.classify_overture("barber", ["beauty_and_spa"], "barber", "The Bus Stop Barbershop"), "salon")
         self.assertEqual(ps.classify_overture("barbecue_restaurant", ["eat_and_drink"], "barbecue", "Memphis Minnie's BBQ"), "restaurant")
         self.assertGreaterEqual(ps.CACHE_VERSION, 3)
         # Real bars, pubs, spas, and transit-named shops must remain classified cleanly

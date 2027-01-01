@@ -243,7 +243,7 @@ SKIP_TAXONOMY_TOKENS = {
 # Intentionally omits "market" because San Francisco bus stops include "Market St" (e.g. "MUNI Bus Stop - Market & 3rd").
 RETAIL_SHOP_EXEMPT_RE = re.compile(
     r"\b(?:pizza|pizzeria|liquors?|deli|cafe|café|coffee|restaurant|bakery|flowers?|"
-    r"salon|spa|barber|dispensary|tours?|souvenirs?|clothiers?|antiques?|floors?|ebikes?|"
+    r"salon|spa|barber(?:s|shop)?|dispensary|tours?|souvenirs?|clothiers?|antiques?|floors?|ebikes?|"
     r"party shop|t-mobile|valero|chevron|post office|chorus|museum|training|wireless|"
     r"milk tea|bank|lounge|tavern|grill|kitchen|bistro|pub|taproom|brewery|saloon|bar)\b",
     re.I,
@@ -359,8 +359,8 @@ def classify_overture(primary: str, hierarchy: list[str], basic: str, name: str,
     if _has_taxonomy(slugs, words, ("book_store", "bookstore", "comic_book", "newsstand")) or BOOKS_NAME_RE.search(nl):
         return "books"
     if (
-        _has_taxonomy(slugs, words, ("florist", "florists", "flower", "flowers", "plant_nursery", "garden_center", "plant_shop"))
-        or _has_name_token(nl, ("flower", "flowers", "florist", "nursery", "botanical", "houseplant", "houseplants", "plant shop", "plant store", "plant studio", "plant boutique"))
+        _has_taxonomy(slugs, words, ("florist", "florists", "flower", "flowers", "plant_nursery", "garden_center", "plant_shop", "nursery_and_gardening_store"))
+        or _has_name_token(nl, ("flower", "flowers", "florist", "flowerland", "flowercraft", "nursery", "botanical", "houseplant", "houseplants", "plant shop", "plant store", "plant studio", "plant boutique"))
         or (
             _has_name_token(nl, ("plant", "plants"))
             and not INDUSTRIAL_PLANT_RE.search(nl)

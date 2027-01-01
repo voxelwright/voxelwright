@@ -226,6 +226,16 @@ for (const keepId of ['noe-valley-town-square', 'alamo-square', 'ferry-plaza', '
     built.data.shops.some((s) => s.a === '2000 Irving St' && s.c === 'bank'),
     'legitimate intersection-named bank "21st & Irving" (2000 Irving St) must survive transit filter',
   )
+  // Bare "Bus Stop" bar at 1901 Union St must survive, while bare "Bus Stop" transit POI at 1162 Leavenworth St is dropped.
+  assert.ok(
+    built.data.shops.some((s) => s.n === 'Bus Stop' && /1901\s+union/i.test(s.a ?? '')),
+    'legitimate bar "Bus Stop" at 1901 Union St must survive transit filter',
+  )
+  assert.ok(
+    !built.data.shops.some((s) => s.n === 'Bus Stop' && /1162\s+leavenworth/i.test(s.a ?? '')),
+    'transit stop "Bus Stop" at 1162 Leavenworth St must be filtered out',
+  )
+  assert.equal(isTransitStopPoi({ n: 'The Bus Stop Barbershop', c: 'salon' }), false)
 }
 
 // 5. Config-driven regeneration proof: editing brands.json updates BOTH places.json AND map.bin POIs!
