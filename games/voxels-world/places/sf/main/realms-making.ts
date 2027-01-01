@@ -355,6 +355,7 @@ export interface PortalFlightDeps {
   readonly people: typeof peopleFn
   readonly loadCharacters?: () => Promise<{ readonly createCharacterRenderer: (device: GPUDevice, march: Marcher) => CharacterRenderer }>
   readonly getCharPbrLod?: () => 'low' | 'med' | 'high'
+  readonly onPortalCharRenderer?: (renderer: CharacterRenderer) => void
   readonly townsfolk: typeof townsfolkFn
   readonly core: Pick<Core, 'feet_at' | 'roof_at' | 'paving_at' | 'world_kind'>
   readonly folkClock: { readonly now: () => number }
@@ -405,7 +406,7 @@ export interface PortalFlightResult {
 export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<PortalFlightResult> {
   const {
     gpu, device, query, canvas, far, realm, world, march, pose, began, eyeFine,
-    people, loadCharacters, getCharPbrLod, townsfolk, core, folkClock, ownLook, sunOf, directOf, moonFor, setPaused,
+    people, loadCharacters, getCharPbrLod, onPortalCharRenderer, townsfolk, core, folkClock, ownLook, sunOf, directOf, moonFor, setPaused,
     me, over, controls, beginRealm, getEnterRealm, setEnterRealm, joined, getFlags,
     setPortalToggle, setPortalDraw, setPortalLights, flying, report, post, street,
     view, getFrameMs, getGpuMs, getScale, watchers, setSaying, blast, getWaiting,
@@ -430,6 +431,7 @@ export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<Porta
         const r = createCharacterRenderer(device, m)
         const initialLod = getCharPbrLod?.()
         if (initialLod) r.setPbrLod(initialLod)
+        onPortalCharRenderer?.(r)
         r.setResidentRoster(FALLBACK_RESIDENT_ROSTER)
         for (const slug of FALLBACK_RESIDENT_ROSTER) void r.load(slug).catch(() => {})
         f.characters = r

@@ -728,6 +728,170 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
         realFolk.destroy()
       }
 
+      // #3252 Round 2 regression gates: keep retrying desired player body after Settings/use() failure,
+      // same-skin re-pick, pre-default use() failure, or GPU device loss while offline; stop on clear()/detach.
+      {
+        const { mySkin, setSkin } = await import('../../../engine/page/player-look.ts')
+        const prevSkin = mySkin()
+        try {
+          // Scenario 1: Initial default attempts fail during outage, then player picks a body in Settings -> recovers on cooldown.
+          {
+            setSkin('player-one')
+            let outage = true
+            globalThis.fetch = async (url, init) => outage ? { ok: false, status: 503 } : serveWithManifest(url, init)
+            const realFolk = await makeFolk([own])
+            const s1 = boot('', { folk: realFolk })
+            await flushAsync(10)
+            mock.timers.tick(1_500)
+            await flushAsync(10)
+            setSkin('resident-03-marina-runner')
+            await flushAsync(10)
+            const duringOutage = s1.avatar.status().playerAvatar
+            outage = false
+            mock.timers.tick(30_000)
+            for (let f = 0; f < 6; f++) {
+              await flushAsync(10)
+              realFolk.prepare(folkTarget, folkView, 60 + f * 0.1)
+            }
+            const after = s1.avatar.status().playerAvatar
+            const claim = realFolk.characters?.claim(own) ?? 'hidden'
+            check(duringOutage === null && after === 'resident-03-marina-runner' && claim === 'skinned',
+              `Settings pick during outage recovers chosen body on cooldown (during=${duringOutage}, after=${after}/${claim})`)
+            realFolk.destroy()
+          }
+
+          // Scenario 2: Re-picking the same body once network is back (via Settings setSkin early-return AND via direct ctrl.use).
+          {
+            setSkin('player-one')
+            let outage = true
+            globalThis.fetch = async (url, init) => outage ? { ok: false, status: 503 } : serveWithManifest(url, init)
+            const realFolk = await makeFolk([own])
+            const s2a = boot('', { folk: realFolk })
+            await flushAsync(10)
+            mock.timers.tick(1_500)
+            await flushAsync(10)
+            setSkin('resident-05-dog-walker')
+            await flushAsync(10)
+            outage = false
+            setSkin('resident-05-dog-walker')
+            await flushAsync(10)
+            mock.timers.tick(30_000)
+            for (let f = 0; f < 6; f++) {
+              await flushAsync(10)
+              realFolk.prepare(folkTarget, folkView, 70 + f * 0.1)
+            }
+            const afterSameSetSkin = s2a.avatar.status().playerAvatar
+            const claimSameSetSkin = realFolk.characters?.claim(own) ?? 'hidden'
+            realFolk.destroy()
+
+            outage = true
+            const realFolk2 = await makeFolk([own])
+            const s2b = boot('', { folk: realFolk2 })
+            await flushAsync(10)
+            mock.timers.tick(1_500)
+            await flushAsync(10)
+            await s2b.avatar.use('resident-05-dog-walker').catch(() => null)
+            outage = false
+            await s2b.avatar.use('resident-05-dog-walker')
+            realFolk2.prepare(folkTarget, folkView, 75)
+            const afterSameUse = s2b.avatar.status().playerAvatar
+            const claimSameUse = realFolk2.characters?.claim(own) ?? 'hidden'
+            realFolk2.destroy()
+
+            check(afterSameSetSkin === 'resident-05-dog-walker' && claimSameSetSkin === 'skinned'
+              && afterSameUse === 'resident-05-dog-walker' && claimSameUse === 'skinned',
+              `re-picking same body after outage recovers via cooldown setSkin (${afterSameSetSkin}/${claimSameSetSkin}) and immediate use() (${afterSameUse}/${claimSameUse})`)
+          }
+
+          // Scenario 3: Explicit use(id) before default is equipped fails during outage -> recovers on cooldown.
+          {
+            let outage = true
+            globalThis.fetch = async (url, init) => outage ? { ok: false, status: 503 } : serveWithManifest(url, init)
+            const realFolk = await makeFolk([own])
+            const s3 = boot('', { folk: realFolk, afterNearPaint: new Promise(() => {}) })
+            await s3.avatar.use('resident-03-marina-runner').catch(() => null)
+            const duringOutage = s3.avatar.status().playerAvatar
+            outage = false
+            mock.timers.tick(30_000)
+            for (let f = 0; f < 6; f++) {
+              await flushAsync(10)
+              realFolk.prepare(folkTarget, folkView, 80 + f * 0.1)
+            }
+            const after = s3.avatar.status().playerAvatar
+            const claim = realFolk.characters?.claim(own) ?? 'hidden'
+            check(duringOutage === null && after === 'resident-03-marina-runner' && claim === 'skinned',
+              `pre-default use() failure during outage recovers chosen body on cooldown (during=${duringOutage}, after=${after}/${claim})`)
+            realFolk.destroy()
+          }
+
+          // Scenario 4: GPU device loss while offline after player-one was already worn -> recovers on cooldown when network returns.
+          {
+            let outage = false
+            globalThis.fetch = async (url, init) => outage ? { ok: false, status: 503 } : serveWithManifest(url, init)
+            const realFolk = await makeFolk([own])
+            const s4 = boot('', { folk: realFolk })
+            await flushAsync(10)
+            const beforeLoss = s4.avatar.status().playerAvatar
+            outage = true
+            const nextFolk = await makeFolk([own])
+            await s4.avatar.rebindGpu({ device, march: folkMarch, folk: nextFolk })
+            nextFolk.prepare(folkTarget, folkView, 90)
+            const duringOutage = s4.avatar.status().playerAvatar
+            outage = false
+            mock.timers.tick(30_000)
+            for (let f = 0; f < 6; f++) {
+              await flushAsync(10)
+              nextFolk.prepare(folkTarget, folkView, 121 + f * 0.1)
+            }
+            const after = s4.avatar.status().playerAvatar
+            const claim = nextFolk.characters?.claim(own) ?? 'hidden'
+            check(beforeLoss === 'player-one' && duringOutage === null && after === 'player-one' && claim === 'skinned',
+              `GPU rebind failure while offline recovers player body on cooldown (before=${beforeLoss}, during=${duringOutage}, after=${after}/${claim})`)
+            nextFolk.destroy()
+            realFolk.destroy()
+          }
+
+          // Guard: clear() and detach() stop player retries strictly.
+          {
+            let outage = true
+            let postStopFetches = 0
+            let counting = false
+            globalThis.fetch = async (url, init) => {
+              if (counting) postStopFetches++
+              return outage ? { ok: false, status: 503 } : serveWithManifest(url, init)
+            }
+            const clearFolk = await makeFolk([own])
+            const cleared = boot('', { folk: clearFolk, afterNearPaint: new Promise(() => {}) })
+            await cleared.avatar.use('resident-03-marina-runner').catch(() => null)
+            cleared.avatar.clear()
+            outage = false
+            counting = true
+            mock.timers.tick(90_000)
+            await flushAsync(10)
+            const clearAvatar = cleared.avatar.status().playerAvatar
+            const clearFetches = postStopFetches
+            clearFolk.destroy()
+
+            outage = true
+            counting = false
+            postStopFetches = 0
+            const detachFolk = await makeFolk([own])
+            const detached = boot('', { folk: detachFolk, afterNearPaint: new Promise(() => {}) })
+            await detached.avatar.use('resident-03-marina-runner').catch(() => null)
+            detachFolk.destroy()
+            outage = false
+            counting = true
+            mock.timers.tick(90_000)
+            await flushAsync(10)
+            const detachFetches = postStopFetches
+            check(clearAvatar === null && clearFetches === 0 && detachFetches === 0,
+              `clear() and detach() stop player retries strictly (clearAvatar=${clearAvatar}, clearFetches=${clearFetches}, detachFetches=${detachFetches})`)
+          }
+        } finally {
+          setSkin(prevSkin)
+        }
+      }
+
       // Partial manifest with specialists populated and incomplete resident list still skins ordinary NPCs (#3252).
       {
         const specialistOnlyManifest = {

@@ -1274,7 +1274,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // 17. Portal, realm wheel & scripted benchmark flight (`?fly=1`).
   await bootPortalAndFlight({
     gpu, device, query, canvas, far, realm, world, march, pose, began, eyeFine: camera.eyeFine,
-    people, loadCharacters: gameplay.loadCharacters, getCharPbrLod, townsfolk, core, folkClock, ownLook: atmos.ownLook, sunOf: atmos.sunOf, directOf, moonFor,
+    people, loadCharacters: gameplay.loadCharacters, getCharPbrLod,
+    onPortalCharRenderer: (r) => { worldUi.portalCharacters = r },
+    townsfolk, core, folkClock, ownLook: atmos.ownLook, sunOf: atmos.sunOf, directOf, moonFor,
     setPaused: (on) => { frameLoop.paused = on }, me, over, controls, beginRealm,
     getEnterRealm: () => realmsMaking.enterRealm, setEnterRealm: (fn) => { realmsMaking.enterRealm = fn },
     joined, getFlags, setPortalToggle: (fn) => { portalToggle = fn },

@@ -90,7 +90,10 @@ export function wireGraphicsSettings(ctx: EngineContext<GameServices>, mountHwUi
       getLastVolCloudsActive: () => gpuSvc.sceneRenderer?.lastVolCloudsActive ?? false,
       getVolCloudsMs: () => gpuSvc.frameLoop?.volCloudsMs ?? 0,
       onWakeEggsAudio: () => { worldUi.eggs?.wakeAudio?.() },
-      onCharPbrLod: (lod) => { gpuSvc.pipelines?.folk?.characters?.setPbrLod(lod) },
+      onCharPbrLod: (lod) => {
+        gpuSvc.pipelines?.folk?.characters?.setPbrLod(lod)
+        worldUi.portalCharacters?.setPbrLod(lod)
+      },
       onReleaseScreenTargets: () => {
         const p = gpuSvc.pipelines
         if (!p) return

@@ -197,6 +197,7 @@ export interface GameWorldUiServices {
   telemetry: Recorder | null
   feedback: FeedbackUi | null
   portalDraw: PortalDrawFn | null
+  portalCharacters: { setPbrLod(lod: 'low' | 'med' | 'high'): void } | null
   sourceDisplay: SourceDisplayPass | null
   resetInProgress: boolean
   resetWarmFrames: number
@@ -281,6 +282,7 @@ export function createGameServices(init: {
     telemetry: null,
     feedback: null,
     portalDraw: null,
+    portalCharacters: null,
     sourceDisplay: null,
     resetInProgress: false,
     resetWarmFrames: 0,

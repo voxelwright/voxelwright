@@ -36,6 +36,7 @@ const EXTRA_GATES = [
   [/^games\/voxels-world\/places\/sf\/main\/(?:local-strike|physics-bridge)\.ts$/, ['powered-strike']],
   [/^engine\/page\/step-round\.ts$/, ['powered-strike']],
   [/^kits\/open-world\/street\/(?:brake-lamp|models-render)\.ts$/, ['brake-lamps']],
+  [/^games\/voxels-world\/places\/sf\/main\/realms-making\.ts$/, ['portal']],
 ]
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
