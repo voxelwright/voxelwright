@@ -4,12 +4,12 @@
 //   node test/heavy-queue.mjs
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { explainWait, mayStart, parseDurationMs, ramBudget, summarizeQueueStats, treeRamMb } from '../heavy.ts'
+import { explainWait, findJobOverlaps, mayStart, parseDurationMs, ramBudget, ramOverReserveAdvice, submitRamAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.ts')
@@ -30,7 +30,7 @@ const fresh = () => {
 }
 const heavy = (env, args, script = HEAVY) => {
   const r = spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8', timeout: 60_000 })
-  return { code: r.status, out: `${r.stdout}${r.stderr}`, stderr: r.stderr }
+  return { code: r.status, out: `${r.stdout}${r.stderr}`, stdout: r.stdout, stderr: r.stderr }
 }
 const submit = (env, args, script) => {
   const r = heavy(env, ['submit', ...args], script)
@@ -95,7 +95,7 @@ try {
     // GPU running [20,40), [65,70). Idle with demand [10,20), [40,65), [70,110).
     // CPU running [12,55), [60,110). Alone waiting [45,65), [75,90).
     check(isDeepStrictEqual(s.timeline, {
-      gpuBusyMs: 25, gpuWaitingMs: 90, gpuIdleWhileWaitingMs: 75, gpuIdleWhileCpuBusyMs: 68,
+      gpuBusyMs: 25, gpuSharedMs: 5, gpuWaitingMs: 90, gpuIdleWhileWaitingMs: 75, gpuIdleWhileCpuBusyMs: 68,
       gpuIdleWhileAloneWaitingMs: 35, longestGpuIdleGapMs: 40,
     }), `overlapping jobs count once, with exact idle overlaps and uninterrupted gaps (${JSON.stringify(s.timeline)})`)
     check(s.windowStart === 10 && s.gpu.completed === 4 && s.gpu.failed === 2 && s.gpu.aloneCount === 1 && s.gpu.exclusiveCount === 1, 'completion window includes failed and lost jobs and tolerates old logs')
@@ -139,6 +139,168 @@ try {
       const result = heavy(env, ['stats', '--since', ...arg])
       check(result.code === 2 && /--since/.test(result.stderr), `invalid --since ${arg} exits 2 with a diagnostic on stderr`)
     }
+  }
+
+  // ── What ran beside a job (#3004): 27 of an hour's 46 GPU jobs shared the card, and nothing said so ──
+  {
+    const job = (id, cls, started, ended, more) => ({ id, cls, kind: cls, label: `${id}-label`, submitted: 0, started, ended, code: 0, ...more })
+    const beside = (o) => [o.sharedMs, o.sameClass.map((p) => `${p.id}:${p.overlapMs}`).join(), o.otherClass.map((p) => `${p.id}:${p.overlapMs}`).join()].join(' | ')
+    const is = (got, want, what) => check(got === want, `${what} (${got})`)
+    const a = job('a', 'gpu', 100, 200)
+    is(beside(findJobOverlaps(a, [a, job('b', 'gpu', 300, 400), job('c', 'cpu', 0, 50)])), '0 |  | ', 'jobs apart do not overlap')
+    is(beside(findJobOverlaps(a, [a, job('b', 'gpu', 200, 300), job('c', 'gpu', 50, 100), job('d', 'cpu', 200, 300)])), '0 |  | ', 'nor do jobs that only touch')
+    const pair = [a, job('b', 'gpu', 150, 300, { exclusive: true }), job('c', 'cpu', 190, 195, { alone: true })]
+    check(isDeepStrictEqual(findJobOverlaps(a, pair), {
+      id: 'a', cls: 'gpu', kind: 'gpu', label: 'a-label', state: 'completed', alone: false, exclusive: false, sharedMs: 50,
+      sameClass: [{ id: 'b', cls: 'gpu', kind: 'gpu', label: 'b-label', state: 'completed', alone: false, exclusive: true, overlapMs: 50 }],
+      otherClass: [{ id: 'c', cls: 'cpu', kind: 'cpu', label: 'c-label', state: 'completed', alone: true, exclusive: false, overlapMs: 5 }],
+    }), 'a partial overlap is exact, its peers split by class, with what is known of each')
+    is(beside(findJobOverlaps(a, [job('d', 'gpu', 180, 250), job('c', 'gpu', 120, 160), job('b', 'gpu', 140, 180), job('e', 'gpu', 110, 115), a])), '85 | b:40,c:40,d:20,e:5 | ', 'time beside several at once counts once, and peers go by length, then id')
+    is(beside(findJobOverlaps(a, [a, job('b', 'gpu', 0, 900), job('c', 'gpu', 50, 950)])), '100 | b:100,c:100 | ', 'so what is shared is never more than the run')
+    is(beside(findJobOverlaps(job('late', 'gpu', 0, 200, { turnAt: 150 }), [job('b', 'gpu', 100, 160)])), '10 | b:10 | ', 'a GPU job runs from when it had its turn')
+    const scan = job('scan', 'cpu', 80, 100, { slices: [{ started: 0, ended: 20 }, { started: 40, ended: 60 }, { started: 70, ended: 70 }, { started: null, ended: 75 }] })
+    is(beside(findJobOverlaps(scan, [job('g', 'gpu', 10, 50), job('gap', 'gpu', 20, 40), job('c', 'cpu', 55, 90)])), '15 | c:15 | g:20', 'a job in slices ran in each of them and not between')
+    is(beside(findJobOverlaps(job('g', 'gpu', 10, 90), [scan])), '0 |  | scan:40', 'as a peer too')
+    const ticket = (id, state, started, more) => ({ id, cls: 'gpu', kind: 'gpu', label: id, state, submitted: 0, started, ...more })
+    const running = findJobOverlaps(a, [a], [ticket('r', 'running', 170), ticket('w', 'waiting', 100), ticket('new', 'running', null)], 180)
+    is(beside(running), '10 | r:10 | ', 'a running job counts up to now, one that waits or has not begun not at all')
+    check(running.sameClass[0].state === 'running', 'and is said to run')
+    const both = findJobOverlaps(a, [a, job('r', 'gpu', 170, 175)], [ticket('r', 'running', 170), ticket('a', 'running', 100)], 500)
+    is(beside(both), '5 | r:5 | ', 'a log line goes before a ticket of the same job')
+    check(both.sameClass[0].state === 'completed', 'and says that it has ended')
+    is(beside(findJobOverlaps(a, [job('b', 'gpu', 150, 160), job('b', 'gpu', 150, 170), job('a', 'gpu', 100, 190)])), '20 | b:20 | ', 'of two log lines of a job the later counts, and a job is not its own peer')
+    is(beside(findJobOverlaps(ticket('w', 'waiting', null, { slices: [{ started: 0, ended: 30 }] }), [a, job('b', 'gpu', 20, 90)], [], 500)), '10 | b:10 | ', 'a paused job has only its slices')
+    is(beside(findJobOverlaps(ticket('w', 'waiting', 100), [a], [], 500)), '0 |  | ', 'and one that waits has no run to share')
+
+    // Counted in the window by completion, against every job: `before` ended ahead of it, `on` still runs.
+    const entries = [job('before', 'gpu', 0, 95), job('one', 'gpu', 90, 120), job('two', 'gpu', 130, 140), job('three', 'gpu', 150, 170), job('cpu', 'cpu', 130, 200)]
+    const s = summarizeQueueStats(entries, [ticket('on', 'running', 160)], { now: 200, sinceMs: 100 })
+    check(s.gpu.sharedCount === 2 && s.gpu.completed === 3 && s.timeline.gpuSharedMs === 10, `GPU jobs that shared the card are counted, also beside a job outside the window (${s.gpu.sharedCount}/${s.gpu.completed}, ${s.timeline.gpuSharedMs} ms)`)
+    check(!('sharedCount' in s.cpu), 'CPU jobs are not')
+    const lost = summarizeQueueStats([job('x', 'gpu', 0, 50), job('x', 'gpu', 0, 60)], [], { now: 100 })
+    check(lost.timeline.gpuSharedMs === 0 && lost.gpu.sharedCount === 0 && lost.timeline.gpuBusyMs === 60, 'a job logged twice does not share the card with itself')
+    const agree = (jobs, on, o) => { const s = summarizeQueueStats(jobs, on, o); return `${s.gpu.sharedCount}/${s.gpu.completed} ${s.timeline.gpuSharedMs} ms, ${s.gpu.runningNow} running` }
+    is(agree([job('x', 'gpu', 100, 200)], [ticket('x', 'running', 100)], { now: 250 }), '0/1 0 ms, 0 running', 'nor does one that has both a log line and a ticket')
+    const redone = [job('x', 'gpu', 100, 200), job('x', 'gpu', 100, 140), job('y', 'gpu', 150, 250)]
+    is(agree(redone, [], { now: 300 }), '0/2 0 ms, 0 running', 'a log line that a later one replaces counts nowhere')
+    is(beside(findJobOverlaps(redone[2], redone)), '0 |  | ', 'and its peer is told the same')
+    is(agree([job(undefined, 'gpu', 100, 200), job(undefined, 'gpu', 150, 250)], [{ cls: 'gpu', state: 'running', submitted: 0, started: 240 }], { now: 300 }), '2/2 60 ms, 1 running', 'records with no id are jobs of their own')
+    is(agree([job('p', 'gpu', 0, 10), job('q', 'gpu', 10, 20), job('r', 'gpu', 20, 30)], [], { now: 30 }), '0/3 0 ms, 0 running', 'jobs that only touch do not share the card')
+    const skewed = job('skewed', 'gpu', 40, 100, { slices: [{ started: 0, ended: 60 }, { started: 30, ended: 50 }] })
+    is(beside(findJobOverlaps(skewed, [job('b', 'gpu', 0, 100)])), '100 | b:100 | ', 'slices that overlap count once, for a peer as for all')
+    is(agree([skewed], [], { now: 100 }), '0/1 0 ms, 0 running', 'and are not two jobs')
+
+    let seed = 3004
+    const n = (max) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return Math.floor(seed / 2 ** 31 * max) }
+    const many = Array.from({ length: 300 }, (_, i) => { const at = n(20_000); return job(`j${n(280)}`, i % 3 ? 'gpu' : 'cpu', at, at + n(120)) })
+    const on = [ticket('on1', 'running', 19_900), ticket('on2', 'waiting', 100)], all = summarizeQueueStats(many, on, { now: 20_000, sinceMs: 15_000 })
+    const byHand = [...new Map(many.map((e) => [e.id, e])).values()].filter((e) => e.cls === 'gpu' && e.ended >= 5000 && e.ended <= 20_000 && findJobOverlaps(e, many, on, 20_000).sameClass.length).length
+    check(all.gpu.sharedCount === byHand && byHand > 20 && byHand < all.gpu.completed, `the count is that of findJobOverlaps, job by job (${all.gpu.sharedCount} and ${byHand} of ${all.gpu.completed})`)
+    let wrong = 0, some = 0, none = 0
+    for (let i = 0; i < 300; i++) {
+      // Short times, so that many jobs touch or start at once, some of them logged twice, in slices or still with a ticket.
+      const span = () => { const at = n(60); return [at, at + n(12)] }
+      const jobs = Array.from({ length: 1 + n(14) }, () => { const [from, to] = span(), [a, b] = span(); return job(`j${n(12)}`, n(4) ? 'gpu' : 'cpu', from, to, n(4) ? {} : { slices: [{ started: a, ended: b }] }) })
+      const live = Array.from({ length: n(4) }, () => ticket(`j${n(16)}`, n(3) ? 'running' : 'waiting', n(70)))
+      const latest = [...new Map(jobs.map((e) => [e.id, e])).values()].filter((e) => e.cls === 'gpu')
+      const want = latest.filter((e) => findJobOverlaps(e, jobs, live, 80).sameClass.length).length
+      if (summarizeQueueStats(jobs, live, { now: 80 }).gpu.sharedCount !== want) wrong++
+      some += want; none += latest.length - want
+    }
+    check(wrong === 0 && some > 200 && none > 200, `also with ties, slices, tickets and jobs logged twice, in 300 queues (${some} shared, ${none} not; ${wrong} wrong)`)
+    // One job after another is the worst case for a look at every pair (over a second). The best of three, as the machine may be busy.
+    const long = Array.from({ length: 10_000 }, (_, i) => job(`l${i}`, 'gpu', i * 10, i * 10 + (i % 100 ? 10 : 15)))
+    const took = Math.min(...[1, 2, 3].map(() => { const from = performance.now(); summarizeQueueStats(long, [], { now: 100_010 }); return performance.now() - from }))
+    const history = summarizeQueueStats(long, [], { now: 100_010 })
+    check(took < 200 && history.gpu.sharedCount === 200 && history.timeline.gpuSharedMs === 500, `a history of 10,000 GPU jobs is summed up at once (${took.toFixed(0)} ms, ${history.gpu.sharedCount} shared)`)
+  }
+
+  // ── overlap, wait and stats say it, from a queue written by hand, and change nothing in it ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const dir = join(home, '.village', 'heavy'), t0 = Date.now() - 1_000_000, logFile = join(dir, 'log.jsonl')
+    mkdirSync(join(dir, 'tickets'), { recursive: true })
+    const job = (id, cls, from, to, more) => ({ id, cls, kind: cls, label: id, submitted: t0, started: t0 + from * 1000, ended: t0 + to * 1000, waitMs: from * 1000, runMs: (to - from) * 1000, code: 0, how: 'ok', ...more })
+    writeFileSync(logFile, [
+      job('film', 'gpu', 0, 100), job('beam', 'gpu', 40, 70), job('', 'gpu', 60, 80, { id: 'unnamed' }), job('bake', 'cpu', 90, 110), job('bake2', 'cpu', 100, 120),
+      job('solo', 'gpu', 200, 230), job('crowd', 'gpu', 300, 400, { code: 3, how: 'failed' }), ...[1, 2, 3, 4, 5, 6, 7].map((i) => job(`p${i}`, 'gpu', 300, 300 + i)),
+    ].map((e) => `${JSON.stringify(e)}\n`).join(''))
+    const put = (id, more) => writeFileSync(join(dir, 'tickets', `${id}.json`), JSON.stringify({ id, kind: 'gpu', cls: 'gpu', label: id, prio: 0, submitted: t0, state: 'running', started: t0 + 900_000, runner: { pid: process.pid, start: null }, ...more }))
+    put('live'); put('live2', { started: t0 + 950_000 }); put('queued', { state: 'waiting', started: null }); put('dead', { runner: { pid: 2 ** 30, start: null } })
+    const files = () => JSON.stringify([readFileSync(logFile, 'utf8'), readdirSync(join(dir, 'tickets')).sort().map((f) => [f, readFileSync(join(dir, 'tickets', f), 'utf8')])])
+    const before = files()
+
+    const film = heavy(env, ['overlap', 'film'])
+    check(film.code === 0 && film.stdout === [
+      'GPU job film  film  (completed)', '     ran 100 s, 40 s of it beside other GPU jobs',
+      'Same-class overlaps (GPU)', '       30 s  beam  beam  (completed)', '       20 s  gpu  unnamed  (completed)',
+      'Other-class overlaps (CPU)', '       10 s  bake  bake  (completed)', '',
+    ].join('\n'), `overlap says which jobs ran beside one (${JSON.stringify(film.out)})`)
+    for (const args of [['film', '--json'], ['--json', 'film']]) {
+      const r = heavy(env, ['overlap', ...args]), o = JSON.parse(r.stdout)
+      check(r.code === 0 && o.id === 'film' && o.sharedMs === 40_000 && o.sameClass.map((p) => p.overlapMs).join() === '30000,20000' && o.otherClass[0]?.id === 'bake', `overlap ${args.join(' ')} gives the same as data`)
+    }
+    const solo = heavy(env, ['overlap', 'solo']), soloJson = JSON.parse(heavy(env, ['overlap', 'solo', '--json']).stdout)
+    check(solo.code === 0 && /ran 30 s, 0 s of it/.test(solo.out) && (solo.out.match(/^ {2}none$/gm) ?? []).length === 2 && soloJson.sharedMs === 0 && !soloJson.sameClass.length && !soloJson.otherClass.length, 'a job that ran by itself has none')
+    const live = JSON.parse(heavy(env, ['overlap', 'live', '--json']).stdout)
+    check(live.state === 'running' && live.sameClass.length === 1 && live.sameClass[0].id === 'live2' && live.sameClass[0].state === 'running' && live.sharedMs >= 50_000 && live.sharedMs < 100_000, `a running job is compared up to now, and not with a dead or a waiting one (${JSON.stringify(live)})`)
+    check(/\(running\)/.test(heavy(env, ['overlap', 'live']).out) && /ran 0 s/.test(heavy(env, ['overlap', 'queued']).out), 'and a running and a queued job can be asked after')
+    for (const id of ['nobody', 'dead']) {
+      const r = heavy(env, ['overlap', id])
+      check(r.code === 1 && r.stdout === '' && r.stderr === `heavy overlap: no job ${id} queued, running or logged\n`, `overlap of a job that is not there (${id}) exits 1`)
+    }
+    for (const args of [[], ['--json'], ['film', '--jsn'], ['--since', 'film'], ['film', 'beam']]) {
+      const r = heavy(env, ['overlap', ...args])
+      check(r.code === 2 && r.stdout === '' && r.stderr.startsWith('heavy overlap: '), `overlap ${args.join(' ') || 'with no job'} exits 2 (${r.stderr.trim()})`)
+    }
+
+    const wait = (id) => { const r = heavy(env, ['wait', id]); return { code: r.code, lines: r.stdout.trim().split('\n') } }
+    const line = (id, how, waited, ran) => `heavy: ${id} ${how}: waited ${waited}, ran ${ran}; log ${join(home, '.cache', 'vw-heavy', id, 'out.log')}`
+    const w = wait('film')
+    check(w.code === 0 && isDeepStrictEqual(w.lines, [line('film', 'ok (exit 0)', '0 s', '100 s'), 'heavy: note: overlapped 2 GPU job(s) (40 s shared): beam (30 s), unnamed (20 s) (use --exclusive if timing-sensitive)']), `wait notes the GPU jobs that ran beside one, after the line it always had (${JSON.stringify(w.lines)})`)
+    const many = wait('crowd')
+    check(many.code === 3 && many.lines[1] === 'heavy: note: overlapped 7 GPU job(s) (7 s shared): p7 (7 s), p6 (6 s), p5 (5 s), p4 (4 s), p3 (3 s), +2 more (use --exclusive if timing-sensitive)', `it names five, and the exit code is the job's (${many.lines[1]})`)
+    check(isDeepStrictEqual(wait('solo').lines, [line('solo', 'ok (exit 0)', '3.3 min', '30 s')]), 'a GPU job that had the card to itself gets no note')
+    check(isDeepStrictEqual(wait('bake').lines, [line('bake', 'ok (exit 0)', '90 s', '20 s')]), 'nor does a CPU job, whatever ran beside it')
+
+    const json = JSON.parse(heavy(env, ['stats', '--json']).stdout), text = heavy(env, ['stats']).out
+    check(json.gpu.sharedCount === 11 && json.gpu.completed === 12 && json.timeline.gpuSharedMs >= 97_000 && json.timeline.gpuSharedMs < 150_000, `stats --json has the shared time and count (${json.gpu.sharedCount}/${json.gpu.completed}, ${json.timeline.gpuSharedMs} ms)`)
+    check(/\nGPU queue .*\n.*\n {5}shared (9\d|1[01]\d) s \(11\/12 GPU jobs\)\n/.test(text), `and stats a line for them (${text.split('\n').find((l) => l.includes('shared'))?.trim()})`)
+    check(files() === before, 'none of them changed the log or took a dead ticket away')
+
+    // A job that ends loses its ticket and is then logged. Here a peer does so while `wait` reads the tickets: its
+    // ticket is a pipe, which opens for writing only once `wait` reads it.
+    {
+      const ticket = join(dir, 'tickets', 'ending.json')
+      appendFileSync(logFile, `${JSON.stringify(job('raced', 'gpu', 500, 600))}\n`)
+      spawnSync('mkfifo', [ticket])
+      const waiting = spawn(process.execPath, [HEAVY, 'wait', 'raced'], { env, stdio: ['ignore', 'pipe', 'inherit'] })
+      let said = '', pipe = null
+      waiting.stdout.on('data', (d) => { said += d })
+      const over = new Promise((done) => waiting.once('close', done))
+      for (const until = Date.now() + 20_000; pipe === null && Date.now() < until && waiting.exitCode === null;) {
+        try { pipe = openSync(ticket, constants.O_WRONLY | constants.O_NONBLOCK) } catch { await sleep(10) }
+      }
+      rmSync(ticket, { force: true })
+      appendFileSync(logFile, `${JSON.stringify(job('ending', 'gpu', 550, 650))}\n`)
+      if (pipe !== null) closeSync(pipe)
+      else waiting.kill()
+      await over
+      check(pipe !== null && said.includes('note: overlapped 1 GPU job(s) (50 s shared): ending (50 s)'), `wait does not miss a peer that ends as it looks (${said.trim().split('\n').at(-1)})`)
+    }
+
+    // Old lines without a kind, and a job that asked for the card to itself (another queue's rules let one in beside it).
+    appendFileSync(logFile, [job('own', 'gpu', 700, 750, { exclusive: true }), job('', 'gpu', 740, 760, { id: 'old', kind: undefined })].map((e) => `${JSON.stringify(e)}\n`).join(''))
+    check(wait('own').lines[1] === 'heavy: note: overlapped 1 GPU job(s) (10 s shared): old (10 s)', 'a job that was [exclusive] already is not told to be')
+    const old = heavy(env, ['overlap', 'old']).out, own = heavy(env, ['overlap', 'own']).out
+    check(old.startsWith('GPU job old  gpu  (completed)') && /10 s {2}gpu {2}old/.test(own) && !/undefined/.test(old + own), 'a job logged without a kind goes by its class')
+
+    const now = fresh(); homes.push(now.home)
+    mkdirSync(join(now.home, '.village', 'heavy', 'tickets'), { recursive: true })
+    for (const id of ['live', 'live2']) cpSync(join(dir, 'tickets', `${id}.json`), join(now.home, '.village', 'heavy', 'tickets', `${id}.json`))
+    check(/\n {5}shared \d+ s\n/.test(heavy(now.env, ['stats']).out), 'with no GPU job completed the shared time stands without a count')
+    const idle = fresh(); homes.push(idle.home)
+    check(!heavy(idle.env, ['stats']).out.includes('shared'), 'with no GPU jobs there is no such line')
   }
 
   // ── Order: first come first served, a high priority ahead of those waiting, never two at once (overlap off) ──
@@ -732,6 +894,86 @@ try {
     await logged(home, 3)
     const s = spans(file)
     check(s.rig2.start >= s.rig.end && s.small.start < s.rig.end, 'the second big job waited for memory and a small one ran beside the first')
+  }
+
+  // ── Memory reserved and never taken (#3004): 9000 MB for jobs of 4.2–4.7 GB kept the card idle, and nothing told who asked ──
+  {
+    const is = (got, want, what) => check(isDeepStrictEqual(got, want), `${what} (${JSON.stringify(got)})`)
+    is(ramOverReserveAdvice(3047, 1000), null, '2047 MB unused is not worth a note')
+    is(ramOverReserveAdvice(3048, 1000), { reservedMb: 3048, peakMb: 1000, unusedMb: 2048, suggestedMb: 1200, ramSource: null }, '2048 MB is')
+    is(ramOverReserveAdvice(6228, 4180), null, 'but not where it is 1.49 times the peak')
+    is(ramOverReserveAdvice(6144, 4096)?.unusedMb, 2048, 'and at 1.5 times it is')
+    is(ramOverReserveAdvice(9000, 4390, 'flag'), { reservedMb: 9000, peakMb: 4390, unusedMb: 4610, suggestedMb: 5300, ramSource: 'flag' }, '9000 MB for a 4390 MB job is told 5300')
+    is(ramOverReserveAdvice(6000, 1555, 'history'), { reservedMb: 6000, peakMb: 1555, unusedMb: 4445, suggestedMb: 1900, ramSource: 'history' }, '6000 MB for a 1555 MB job is told 1900')
+    is([ramOverReserveAdvice(9900, 8947), ramOverReserveAdvice(9900, 7402)], [null, null], 'a real city run keeps its 9900 MB without a word')
+    const none = [null, undefined, 0, -1, NaN, Infinity]
+    check(none.every((n) => ramOverReserveAdvice(n, 1000) === null && ramOverReserveAdvice(9000, n) === null), 'nothing is said without both numbers')
+
+    const run = (id, peakRamMb, more) => ({ id, kind: 'gpu', label: 'page', code: 0, how: 'ok', peakRamMb, ...more })
+    const four = [run('a', 8000), run('b', 3000), run('c', 4200), run('d', 4000)]
+    is(submitRamAdvice('gpu', 'page', 9000, four), { reservedMb: 9000, peakMb: 4200, unusedMb: 4800, suggestedMb: 5100, ramSource: 'flag', recentPeakMb: 4200, samples: 3 }, 'a --ram is held against the most of the last three runs')
+    is(submitRamAdvice('gpu', 'page', 9000, four.slice(0, 3)), null, 'so one big run among them is enough to say nothing')
+    const bad = [run('e', 100, { code: 1, how: 'failed' }), run('f', 100, { code: null, how: 'cancelled' }), run('g', 100, { code: 1 }), run('h', 100, { how: 'lost' }), run('i', null), run('j', 0)]
+    is(submitRamAdvice('gpu', 'page', 9000, [...four, ...bad])?.recentPeakMb, 4200, 'failed, cancelled, lost and unmeasured runs do not count')
+    is(submitRamAdvice('gpu', 'page', 9000, bad), null, 'nor do they alone make a history')
+    is(submitRamAdvice('gpu', 'page', 9000, [run('a', 8000), run('b', 3000), run('c', 3000), run('c', 3000), run('c', 3000)]), null, 'a job logged three times is one of the three runs')
+    is([submitRamAdvice('gpu', '', 9000, four.map((e) => ({ ...e, label: '' }))), submitRamAdvice('cpu', 'page', 9000, four), submitRamAdvice('gpu', 'pag', 9000, four)], [null, null, null], 'no label, another kind or another label has no history')
+    check(none.every((n) => submitRamAdvice('gpu', 'page', n, four) === null), 'and no --ram, or none that is a number, gets no advice')
+  }
+  {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const env = { ...baseEnv, VW_DATA_ROOT: join(home, '.village') }, dir = join(home, '.village', 'heavy'), logFile = join(dir, 'log.jsonl'), t0 = Date.now() - 1_000_000
+    mkdirSync(dir, { recursive: true })
+    const past = (id, ramMb, peakRamMb, more) => ({ id, cls: 'cpu', kind: 'cpu', label: id, submitted: t0, started: t0, ended: t0 + 1000, waitMs: 0, runMs: 1000, code: 0, how: 'ok', ramMb, peakRamMb, ...more })
+    const write = (...jobs) => appendFileSync(logFile, jobs.map((e) => `${JSON.stringify(e)}\n`).join(''))
+    write(past('probe', 9000, 4200), past('tight', 9900, 8947))
+
+    const quick = ['--', process.execPath, '-e', '0'], told = heavy(env, ['submit', 'cpu', '--ram', '9000', '--label', 'probe', ...quick])
+    let job = null
+    try { job = JSON.parse(told.stdout) } catch { /* said below */ }
+    check(isDeepStrictEqual(Object.keys(job ?? {}), ['id', 'runnerPid', 'position', 'log']), `submit still prints its job alone on stdout (${told.stdout.trim()})`)
+    check(told.stderr === 'heavy: note: --ram 9000 MB for cpu probe is 2.1x its recent peak (4200 MB); omit --ram to auto-size or pass --ram 5100\n', `and the note on stderr (${told.stderr.trim()})`)
+    const quiet = [['--label', 'probe'], ['--label', 'new'], ['--ram', '9900', '--label', 'tight'], ['--ram', '9000', '--label', 'first']].map((flags) => heavy(env, ['submit', 'cpu', ...flags, ...quick]))
+    check(quiet.every((r) => r.code === 0 && r.stderr === '' && JSON.parse(r.stdout).id), 'without --ram, near the peak or with no history there is no note')
+    await logged(home, 7)
+    const source = (r) => { const e = log(home).find((o) => o.id === JSON.parse(r.stdout).id); return `${e?.ramSource} ${e?.ramMb}` }
+    const sources = [told, ...quiet].map(source).join()
+    check(sources === 'flag 9000,history 4200,default 3072,flag 9900,flag 9000', `the log says where each reservation came from (${sources})`)
+  }
+  {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const env = { ...baseEnv, VW_DATA_ROOT: join(home, '.village') }, dir = join(home, '.village', 'heavy'), t0 = Date.now() - 1_000_000
+    mkdirSync(dir, { recursive: true })
+    const past = (id, ramMb, peakRamMb, more) => ({ id, cls: 'cpu', kind: 'cpu', label: id, submitted: t0, started: t0, ended: t0 + 1000, waitMs: 0, runMs: 1000, code: 0, how: 'ok', ramMb, peakRamMb, ...more })
+    const write = (jobs) => writeFileSync(join(dir, 'log.jsonl'), jobs.map((e) => `${JSON.stringify(e)}\n`).join(''))
+    const legacy = past('legacy', 6000, 1555), tight = past('tight', 9900, 8947, { ramSource: 'flag' })
+    write([
+      past('flag', 9000, 4390, { ramSource: 'flag' }), past('bare', 9000, 4390, { ramSource: 'flag', label: '' }), past('history', 8000, 4000, { ramSource: 'history' }),
+      past('default', 3072, 700, { ramSource: 'default' }), past('guess', 3072, 700, { ramSource: 'default', label: '' }), legacy, tight, past('over', 1000, 1500, { ramSource: 'flag' }),
+      past('failed', 9000, 100, { ramSource: 'flag', code: 3, how: 'failed' }), past('odd', 9000, 100, { ramSource: 'flag', how: 'cancelled' }),
+    ])
+    const note = (id) => heavy(env, ['wait', id]).stdout.trim().split('\n').slice(1).join('\n')
+    for (const [id, want] of [
+      ['flag', '9000 MB RAM (--ram), peaked at 4390 MB (4610 MB unused; omit --ram to auto-size or pass --ram 5300)'],
+      ['bare', '9000 MB RAM (--ram), peaked at 4390 MB (4610 MB unused; pass --ram 5300)'],
+      ['history', '8000 MB RAM, peaked at 4000 MB (4000 MB unused; future runs with --label history auto-size from recent peaks, or pass --ram 4800)'],
+      ['default', '3072 MB RAM, peaked at 700 MB (2372 MB unused; future runs with --label default auto-size from recent peaks, or pass --ram 900)'],
+      ['guess', '3072 MB RAM, peaked at 700 MB (2372 MB unused; pass --ram 900 or a --label to auto-size)'],
+      ['legacy', '6000 MB RAM, peaked at 1555 MB (4445 MB unused; future runs with --label legacy auto-size from recent peaks, or pass --ram 1900)'],
+    ]) { const got = note(id); check(got === `heavy: note: reserved ${want}`, `wait says what ${id} reserved and did not take (${got})`) }
+    check(['tight', 'over', 'failed', 'odd'].every((id) => note(id) === ''), 'and nothing of a job near or over its reservation, or one that failed or was cancelled')
+
+    const stats = () => ({ json: JSON.parse(heavy(env, ['stats', '--json']).stdout).ram, text: heavy(env, ['stats']).stdout })
+    write([past('flag', 9000, 4390, { ramSource: 'flag' }), past('history', 8000, 4000, { ramSource: 'history' }), past('default', 3072, 700, { ramSource: 'default' }), legacy, past('over', 1000, 1500, { ramSource: 'flag' })])
+    const { json, text } = stats()
+    check(json.overReservedTotalMb === 15_427 && json.explicitFlagOverReservedMb === 4610 && json.missingRamSource === 1, `stats adds up what was not taken, and what of it was asked for by --ram (${json.overReservedTotalMb}, ${json.explicitFlagOverReservedMb}, ${json.missingRamSource} without a source)`)
+    check(json.topOverReserved.map((e) => `${e.id}:${e.ramSource}`).join() === 'flag:flag,legacy:null,history:history,default:default', 'with the source of each')
+    check(text.includes('27072 MB reserved, 12145 MB summed peaks (4610 MB over-reserved via --ram)\n'), 'and says so in its text')
+    const ends = ['flag', 'history', 'default', 'legacy'].map((id) => text.split('\n').find((l) => l.includes(` cpu ${id}  (`) && l.includes('peak)'))?.split('peak)')[1])
+    check(isDeepStrictEqual(ends, [' [--ram]', ' [history]', ' [default]', '']), `each line has its tag, and an old record none (${JSON.stringify(ends)})`)
+    write([legacy])
+    const old = stats()
+    check(old.json.explicitFlagOverReservedMb === 0 && old.json.missingRamSource === 1 && old.text.includes('6000 MB reserved, 1555 MB summed peaks\n') && old.text.trimEnd().endsWith('(6000 MB reserved, 1555 MB peak)'), 'the text for old logs is as it was')
   }
 
   // ── --exclusive is of its own class; --alone is of the whole queue, for what is timed (#2017: a build ran beside one) ──

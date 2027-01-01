@@ -65,6 +65,7 @@ export function playHud(o: HudOptions): PlayHud {
   })
   timeStopPill.setAttribute('role', 'status')
   timeStopPill.setAttribute('aria-label', 'Resume time')
+  timeStopPill.setAttribute('data-hud-clear', '')
   timeStopPill.addEventListener('click', (e) => {
     e.stopPropagation()
     getGlobalEngine()?.rewind?.end?.()

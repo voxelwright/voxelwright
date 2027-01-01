@@ -96,6 +96,18 @@ import { createTrafficDrive } from './traffic-drive.ts'
 import { createTrafficTransit } from './traffic-transit.ts'
 import { createTrafficReactive } from './traffic-reactive.ts'
 
+const MOUTH = 22, MOUTH_EASE = 120
+/**
+ * How far a car is under the roof of a tunnel (0 to 1), for its low beams (lights.ts `beamUnderSky`, #3120). Only a road
+ * marked `excavatedTunnel` has a roof traffic drives under, and its line is the bore itself, ending within 2.2 m of each
+ * mouth; the open approaches are other roads. It comes in over 12 m from there, a second's drive, so no beam pops.
+ */
+function tunnelCover(c: Car): number {
+  if (!c.road?.excavatedTunnel) return 0
+  const s = c.s ?? 0, t = Math.max(0, Math.min(1, (Math.min(s, c.road.len - s) - MOUTH) / MOUTH_EASE))
+  return t * t * (3 - 2 * t)
+}
+
 export function createTrafficSystem(
   o: StreetOptions,
   placeConfig: StreetPlaceConfig,
@@ -939,7 +951,7 @@ export function createTrafficSystem(
             -ch * sp, cp, -sh * sp,
             c.model.long * 0.5, c.model.wide * 0.5, c.model.size[1],
             ls.head, ls.brake, 0, ls.hazard, 0, false,
-            undefined, husk?.lampAtFor(c.model.id) ?? null,
+            undefined, husk?.lampAtFor(c.model.id) ?? null, undefined, tunnelCover(c),
           )
         }
       }

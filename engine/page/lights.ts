@@ -166,7 +166,11 @@ export interface LocalLightSink {
     px: number, py: number, pz: number, ux: number, uz: number, halfWide: number, halfHigh: number,
     cr: number, cg: number, cb: number, nx?: number, nz?: number,
   ): void
-  /** Emits headlights (low/high, twin on High), taillights/brakes, reverse, hazards, and boost glow for one vehicle. */
+  /**
+   * Emits headlights (low/high, twin on High), taillights/brakes, reverse, hazards, and boost glow for one vehicle.
+   * Without `player` the low beams are taken as automatic and give way to a bright sky (`beamUnderSky`), as far as
+   * the car is not `covered` by a tunnel's roof (0 to 1).
+   */
   addVehicle(
     bx: number, by: number, bz: number,
     fx: number, fy: number, fz: number,
@@ -178,6 +182,7 @@ export interface LocalLightSink {
     lampMask?: readonly [number, number, number, number],
     lampAt?: VehicleLampAt | null,
     exhaustTips?: readonly LampPoint[] | null,
+    covered?: number,
   ): void
   /** Emits nearby San Francisco street lamps `[x, y, z, ...]` extracted from `.bay` `SFST` trailers. */
   /** `night` is `nightWeight(day)`: how far the lamps take the Style C night gain and tint. */
@@ -224,6 +229,8 @@ export interface LocalLights extends LocalLightSink {
     wet: number,
     /** How much of the sky the eye's roof keeps off (0 to 1). By day, under an open sky, a car's headlamps are washed out like its tail. */
     roofed?: number,
+    /** How bright the sky is (`skyLight` in march/globals.ts), which automatic low beams give way to. 0, as by night, if left out. */
+    sky?: number,
   ): void
   /** Prioritizes collected lights into the preset budget, builds the 8x8 XZ tile bitmask, and uploads to the GPU. */
   finishFrame(): void
@@ -239,6 +246,18 @@ export interface LocalLights extends LocalLightSink {
  * the car's right (the left side is negative).
  */
 export type LampPoint = readonly [number, number, number]
+/**
+ * The share of an automatic low beam that lands (#3120), by how bright the sky is (`skyLight` in march/globals.ts: 0 by
+ * night, 1 at a clear noon) and how far the car is under a tunnel's roof (0 to 1). Beside daylight a real beam is lost: a
+ * dipped one puts some 60 lux on a back 10 m ahead and a foggy sky several thousand. Here a pair puts 5 units of red there
+ * against about 1 of daylight, and overlapping cars add up. So 5% is left at a clear noon, 6% in the densest fog and 21%
+ * under full cloud or rain, where a jacket ahead still shows its own colour, and all of it by night or well inside a tunnel.
+ */
+export function beamUnderSky(sky: number, covered = 0): number {
+  const open = 1 / (1 + 19 * sky)
+  return open + (1 - open) * covered
+}
+
 /** A car's left and right lamp of one class; null on a side that has none. */
 export type LampPair = readonly [LampPoint | null, LampPoint | null]
 /**
@@ -582,6 +601,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   let washedAt = NaN
   let othersLit = false
   let headsWashed = false
+  let skyNow = 0
 
   // Optional 512-light GPU compute 3D frustum-clustered backend (lazily initialized via initClustered()).
   // Staged into a priority-scored candidate pool and top-K selected in finishFrame() so nearby/in-view lights
@@ -879,7 +899,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       try { buffer.destroy() } catch { /* ignore */ }
     },
     clear,
-    beginFrame(view, anchorX, anchorY, anchorZ, quality, dark, wet, roofed = 0) {
+    beginFrame(view, anchorX, anchorY, anchorZ, quality, dark, wet, roofed = 0, sky = 0) {
       candCount = 0
       emittedCount = 0
       carCandCount = 0
@@ -895,6 +915,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       frameDark = dark
       frameWet = wet
       headsWashed = dark <= 0 && roofed < 0.25
+      skyNow = sky
       const now = performance.now(), washedTo = dark > 0 || othersLit ? 1 : 0, step = (now - washedAt) / WASHED_FADE_MS
       washedUp = step >= 0 ? Math.max(washedUp - step, Math.min(washedUp + step, washedTo)) : washedTo
       washedAt = now
@@ -991,6 +1012,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       lampMask,
       lampAt,
       exhaustTips,
+      covered = 0,
     ) {
       const vx = bx - frameEyeX, vy = by - frameEyeY, vz = bz - frameEyeZ
       const dist = Math.hypot(vx, vy, vz)
@@ -1046,7 +1068,13 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         // Each lamp of a pair takes 0.76 of one beam. A lone marked lamp keeps a whole beam's strength, never more than
         // the pair threw for the same damage.
         const pairShare = twin && !lone ? 0.76 : 1.0
-        const power = (low * 8.4 + hi * 4.2) * pairShare
+        // A street car's lamps come on by themselves in fog, under a sky far brighter than their beams (#3120). Only what
+        // they throw gives way: the lens and the tail lamps are lit by `head`. A flash (`hi`) and the player's own lamps
+        // throw what they always did. A broken or lone lamp gives way like any other, or it would outshine every whole car.
+        const share = player || hi > 0 ? 1 : beamUnderSky(skyNow, covered)
+        const power = (low * 8.4 + hi * 4.2) * pairShare * share
+        // Ranked by what it throws, so a washed-out beam takes no slot from a brake light or a tunnel lamp.
+        const headScore = baseScore * share
         const cr = 1.0 * power
         const cg = (0.93 + 0.05 * hi) * power
         const cb = (0.82 + 0.14 * hi) * power
@@ -1056,7 +1084,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const spec = hi > 0.2 ? 1.45 : 1.15
 
         if (twin) {
-          const sc = baseScore * (1.35 + hi * 0.35)
+          const sc = headScore * (1.35 + hi * 0.35)
           for (let side = -1; side <= 1; side += 2) {
             const corner = side === -1 ? fl : fr
             const own = side === -1 ? left : right
@@ -1090,7 +1118,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               inUniform, inCluster,
               bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat, dx, dy, dz,
               cr * beamScale, cg * beamScale, cb * beamScale, range, dHalf, cosOuter, cosInner,
-              focus, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR, ROLE_HEAD, headsWashed,
+              focus, 0.0, spec, headScore * (1.3 + hi * 0.3), LIGHT_CAR, ROLE_HEAD, headsWashed,
             )
           }
         }
