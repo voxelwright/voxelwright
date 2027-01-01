@@ -745,10 +745,13 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     for (let lane = middle - FOOTING.side; lane <= middle + FOOTING.side; lane += every) {
       // (Off a floor that falls it is in the air, where nothing slows it, for as long as that takes.)
       for (let step = stands + 1, was = high, least = high, most = high; step < runs + Math.min(flies, pace * Math.sqrt(2 * (high - least) / pull)) + 1; step++) {
-        // (What is too high for the legs stops it: from as high as it may still be, which over a dip is where it ran off and not the bottom.)
+        // (What is too high for the legs stops it. Over a dip it may be as low as the bottom or as high as where it ran off, so only what does from
+        // all the way between is that: not a lip, nor a roof over a street that goes down. Else it is on the lowest floor there is to it.)
         if (first + step >= end) return null
-        if (s.solid(lane, first + step, most + STEP_UP)) break
-        const top = s.top(lane, first + step, most + STEP_UP, -DOWN)
+        let from = was + STEP_UP
+        while (from <= most + STEP_UP && s.solid(lane, first + step, from)) from++
+        if (from > most + STEP_UP) break
+        const top = s.top(lane, first + step, from, -DOWN)
         if (!(top >= Math.max(was, high - (step - FOOTING.back) * FOOTING.slope) - FOOTING.uneven)) return null
         was = top; least = Math.min(least, top); most = Math.max(most, top)
       }

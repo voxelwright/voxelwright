@@ -252,6 +252,20 @@ test('not off a lip behind a dip, which is no wall to who runs over the dip', ()
   }
 })
 
+test('not under a roof over where a street down ends, which is no wall to who is far below it, nor a floor', () => {
+  // (As high over the landing as the legs reach, and by the end of the street 10 over the feet and more. Taken for a wall, or for the floor, it
+  // ended the look before the pit.)
+  const street = (long: number) => Array.from({ length: Math.ceil(long / 3) }, (_, i) => [-90, -40, BACK + i * 3, 90, 2 - i, BACK + Math.min(long, (i + 1) * 3)])
+  for (const [low, high] of [[5, 6], [4, 5], [6, 10]]) for (const long of [32, 36, 40]) for (const keys of PACES) for (const head of [false, true]) {
+    const how = `${low} to ${high} up, ${long} on, ${keys.join('+')}${head ? ', head view' : ''}`, roof = [-90, low, BACK + long, 90, high, BACK + long + 30]
+    const r = at(behind(...street(long), roof), BACK, keys, { head, lets: true })
+    assert.deepEqual(r.did, [], `${how}: as low as ${r.low.toFixed(0)}`)
+    assert.equal(at(behind(...street(150), roof), BACK, keys, { head, lets: true }).did.length, 1, `${how}: where the street goes on under it, they go`)
+  }
+  // (Floors out of a seed that they went out onto for a roof over the end of them, and for nothing else.)
+  for (const seed of [130134, 130143, 130153, 130162, 130258, 130292, 130303, 130306, 130307, 130352, 130370, 130390, 130485, 130501, 130503, 130532, 130538, 130580, 130590, 130612, 130639, 130688, 130693]) assert.equal(goOver(farFloor(seed, 12, 'roofs')).take, null, `seed ${seed}`)
+})
+
 test('a flat floor that ends is long enough from 29 cells on, and not before', () => {
   // (This holds the allowance for the run-on where it is, `FOOTING.runs`: 260 for 220 takes 25. None was found to fall with that: the 4 cells between are
   // to spare for a page or a physics worker that is late. With 300 they fall, at 20 frames a second.)
