@@ -91,6 +91,9 @@ const RISE_TURN = 7, RISE_TURN_SECONDS = 0.45
 const TURN_RATE_ARMED = 28
 /** How fast it comes round to an aim that is behind it (a second): most of a half turn in a tenth of one. */
 const TURN_RATE_AIM = 24
+/** The page's mover turns to the aim a frame after the gun comes up. A jump of more than this in that frame is the turn to
+ * the aim and is eased with it; less is the mouse, and followed (radians). */
+const AIM_LATE = 0.3
 /** Backwards locomotion (armed, moving against the way the body faces): enter beyond 105 degrees, leave inside 75. */
 const BACK_ENTER = (105 * Math.PI) / 180
 const BACK_EXIT = (75 * Math.PI) / 180
@@ -313,6 +316,10 @@ export interface CharacterAnimInstance {
   pivotWay: number
   /** What is left of the turn to the aim that it began with (radians), or NaN when it is not aiming. */
   aimLeft: number
+  /** The gun has just come up, and the way to face may follow a frame later (`AIM_LATE`); whether it was up, and the way last asked for. */
+  aimAwaits: boolean
+  aimRaised: boolean
+  aimYaw: number
   turnShoes: [TurnShoe, TurnShoe]
   /** The way the body faced when it was asked to set off, NaN while nobody asks it to go. */
   setOff: number
@@ -529,6 +536,9 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     pivotStep: 0,
     pivotWay: 0,
     aimLeft: NaN,
+    aimAwaits: false,
+    aimRaised: false,
+    aimYaw: 0,
     turnShoes: [turnShoe(NaN, NaN), turnShoe(NaN, NaN)],
     setOff: NaN,
     grade: 0,
@@ -3091,6 +3101,7 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
   if (!inst.hasFacing || snap || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || p.climbing) {
     inst.facing = target
     inst.aimLeft = isAimingFacing(p) ? 0 : NaN
+    inst.aimAwaits = false
     inst.hasFacing = true
     inst.lookAhead = 0
     inst.glanceYaw = 0
@@ -3101,7 +3112,13 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
   if (isAimingFacing(p)) {
     // Told to aim behind itself it comes round in a few frames, not in none (#2590). Once round it is where the aim is,
     // to the frame: only the turn it began with is eased, never what the mouse does after.
-    if (Number.isNaN(inst.aimLeft)) inst.aimLeft = wrapAngle(inst.facing - target)
+    const raised = Boolean(p.weaponAnim?.ads), begins = Number.isNaN(inst.aimLeft), comes = begins || raised && !inst.aimRaised
+    const late = inst.aimAwaits && Math.abs(wrapAngle(target - inst.aimYaw)) > AIM_LATE
+    if (begins || late) inst.aimLeft = wrapAngle(inst.facing - target)
+    if (comes) inst.aimAwaits = true
+    else if (late || dt > 0) inst.aimAwaits = false
+    inst.aimRaised = raised
+    inst.aimYaw = target
     inst.aimLeft *= Math.exp(-dt * TURN_RATE_AIM)
     if (Math.abs(inst.aimLeft) < 0.004) inst.aimLeft = 0
     inst.facing = wrapAngle(target + inst.aimLeft)
@@ -3109,6 +3126,7 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
     return
   }
   inst.aimLeft = NaN
+  inst.aimAwaits = false
   const free = !armed(p) || followsTravel(p)
   const rawGlance = p.glance !== undefined && Number.isFinite(p.glance) ? Math.max(-0.85, Math.min(0.85, p.glance)) : 0
   const rawPitch = p.lookPitch !== undefined && Number.isFinite(p.lookPitch) ? Math.max(-0.45, Math.min(0.45, p.lookPitch)) : 0
