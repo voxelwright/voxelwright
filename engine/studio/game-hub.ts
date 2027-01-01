@@ -26,8 +26,12 @@ export const DEFAULT_TURN_IDLE_MS = 90_000
 export const DEFAULT_SESSION_IDLE_MS = 10 * 60_000
 /** How long a resuming session waits for a GPU turn: less than the MCP proxy waits for its call (mcp.ts, 11 min). */
 export const DEFAULT_RESUME_WAIT_MS = 9 * 60_000
-/** How long past that the hub gives up itself, so that kit.mjs `turn()` normally speaks first and names the holders. */
+/** The longest a new session waits for a GPU turn unless told otherwise (VW_STUDIO_SPAWN_TURN_WAIT_MS): half of the 180 s an agent's program gives a call, so that the page has the other half. */
+export const DEFAULT_SPAWN_TURN_WAIT_MS = 90_000
+/** How long past either wait the hub gives up itself, so that kit.mjs `turn()` normally speaks first and names the holders. */
 const RESUME_GRACE_MS = 2000
+/** How long a failed or cancelled spawn waits for a Chrome that is still starting, to close it. Playwright gives a launch 30 s. */
+const LAUNCH_SETTLE_MS = 35_000
 /** How long an unpaused page has to answer that it is drawing again. */
 const UNPAUSE_DEADLINE_MS = 5000
 const UNCONFIRMED_UNPAUSE = 'could not confirm that the page resumed drawing'
@@ -72,12 +76,15 @@ export async function withTimeout(promise: unknown, ms: number, onTimeout?: () =
 }
 
 /** The time a caller asked for, in ms, kept within 1 s and 5 min; null for what is no positive number, which counts as not asked. */
-export function askedTimeoutMs(value: unknown): number | null {
+export function askedTimeoutMs(value: unknown, maxMs = MAX_TOOL_TIMEOUT_MS): number | null {
   const asked = Number(value ?? NaN)
-  return Number.isFinite(asked) && asked > 0 ? Math.min(MAX_TOOL_TIMEOUT_MS, Math.max(MIN_TOOL_TIMEOUT_MS, Math.trunc(asked))) : null
+  return Number.isFinite(asked) && asked > 0 ? Math.min(maxMs, Math.max(MIN_TOOL_TIMEOUT_MS, Math.trunc(asked))) : null
 }
+/** The same for a spawn's `timeoutMs` and `turnWaitMs`, which may be up to 10 min. */
+export const askedSpawnTimeoutMs = (value: unknown) => askedTimeoutMs(value, MAX_SPAWN_TIMEOUT_MS)
 export const MIN_TOOL_TIMEOUT_MS = 1_000
 export const MAX_TOOL_TIMEOUT_MS = 300_000
+export const MAX_SPAWN_TIMEOUT_MS = 600_000
 
 /** `promise`, or `message` as an error after `ms` (null: no limit). `late` is given a value that still comes after that. */
 function orTimeout<T>(promise: Promise<T>, ms: number | null, message: string, late?: (value: T) => void): Promise<T> {
@@ -89,6 +96,23 @@ function orTimeout<T>(promise: Promise<T>, ms: number | null, message: string, l
       (value) => { clearTimeout(timer); if (over) late?.(value); else resolveValue(value) },
       (error) => { clearTimeout(timer); reject(error) },
     )
+  })
+}
+
+/** `promise`, or the reason of `signal` as soon as that fires. `late` is given a value that still comes after that. */
+function orAbort<T>(promise: Promise<T>, signal: AbortSignal, late?: (value: T) => unknown): Promise<T> {
+  return new Promise<T>((resolveValue, reject) => {
+    const stop = () => reject(signal.reason)
+    if (signal.aborted) stop()
+    else signal.addEventListener('abort', stop, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', stop)
+        if (!signal.aborted) resolveValue(value)
+        else return late?.(value)
+      },
+      (error) => { signal.removeEventListener('abort', stop); reject(error) },
+    ).catch(() => {}) // `late` has nobody left to tell
   })
 }
 
@@ -280,7 +304,8 @@ export async function compositeShot(page: Page, { scale = 'css', timeoutMs }: { 
     const timeout = left()
     const png = await page.screenshot({ scale, ...(timeout === null ? {} : { timeout }) })
     const viewport = page.viewportSize()
-    const canvasLaid = await orTimeout(frame.evaluate((picture) => !!picture).catch(() => false), left(), expired)
+    const lookMs = left() // throws once the time is up, before the page is asked anything more
+    const canvasLaid = await orTimeout(frame.evaluate((picture) => !!picture).catch(() => false), lookMs, expired)
     return { png, width: viewport?.width ?? null, height: viewport?.height ?? null, canvasLaid }
   } finally {
     // A page that has stopped answering must not hold the caller here: past the deadline the picture goes when it can.
@@ -720,6 +745,7 @@ export interface HubOptions {
   turnIdleMs?: number
   idleMs?: number
   resumeWaitMs?: number
+  spawnTurnWaitMs?: number
   loadRuntime?: () => Promise<HeadlessRuntime>
   now?: () => number
 }
@@ -741,7 +767,12 @@ export interface SpawnOptions {
   flags?: unknown
   viewport?: unknown
   waitSettled?: boolean
+  /** For the GPU turn and the page together, unless `turnWaitMs` is given: then for the page alone. See `spawnHeadless`. */
   timeoutMs?: number
+  /** How long to wait for a free GPU turn. */
+  turnWaitMs?: number
+  /** Stops the spawn, whatever it is doing, and cleans up after it. It has no effect once the session is there. */
+  signal?: AbortSignal
 }
 
 export class GameSessionHub {
@@ -758,6 +789,7 @@ export class GameSessionHub {
   #turnIdleMs: number
   #idleMs: number
   #resumeWaitMs: number
+  #spawnTurnWaitMs: number
   #idleTimer: NodeJS.Timeout | null = null
   #loadRuntime: () => Promise<HeadlessRuntime>
   #now: () => number
@@ -770,6 +802,8 @@ export class GameSessionHub {
    *   running on it (`VW_STUDIO_IDLE_MS`, default 10 min; 0 disables hard-close). Dead browsers/pages are always reaped
    *   immediately.
    * - `resumeWaitMs`: how long a paused session's next call waits for a GPU turn before it fails.
+   * - `spawnTurnWaitMs`: the longest a new session waits for one, unless its caller gives `turnWaitMs`
+   *   (`VW_STUDIO_SPAWN_TURN_WAIT_MS`, default 90 s).
    */
   constructor({
     capturesDir = DEFAULT_CAPTURES_DIR,
@@ -779,6 +813,7 @@ export class GameSessionHub {
     turnIdleMs = parseIdleEnv(process.env.VW_STUDIO_TURN_IDLE_MS, DEFAULT_TURN_IDLE_MS),
     idleMs = parseIdleEnv(process.env.VW_STUDIO_IDLE_MS, DEFAULT_SESSION_IDLE_MS),
     resumeWaitMs = DEFAULT_RESUME_WAIT_MS,
+    spawnTurnWaitMs = askedSpawnTimeoutMs(process.env.VW_STUDIO_SPAWN_TURN_WAIT_MS) ?? DEFAULT_SPAWN_TURN_WAIT_MS,
     loadRuntime = loadHeadlessRuntime,
     now = () => Date.now(),
   }: HubOptions = {}) {
@@ -789,6 +824,7 @@ export class GameSessionHub {
     this.#turnIdleMs = turnIdleMs
     this.#idleMs = idleMs
     this.#resumeWaitMs = resumeWaitMs
+    this.#spawnTurnWaitMs = spawnTurnWaitMs
     this.#loadRuntime = loadRuntime
     this.#now = now
   }
@@ -1037,7 +1073,7 @@ export class GameSessionHub {
         const gone = () => h.turnState === 'closed' || this.#sessions.get(record.sessionId) !== record
         let rawRelease: ReleaseTurn
         try {
-          rawRelease = await this.#waitForResumeTurn(h, abort)
+          rawRelease = await this.#waitForGpuTurn(h.acquireTurn, this.#resumeWaitMs, abort)
         } catch (err) {
           if (gone()) throw new Error(`Headless game session "${record.sessionId}" closed while waiting for a GPU turn.`)
           h.turnState = 'paused'
@@ -1093,25 +1129,19 @@ export class GameSessionHub {
   }
 
   /**
-   * Waits in line for a turn for at most `resumeWaitMs`, or until `abort` fires (closeSession). kit.mjs `turn()` takes
+   * Waits in line for a turn for at most `waitMs`, or until `abort` fires (closeSession, a cancelled spawn). kit.mjs `turn()` takes
    * both and leaves the line itself; the deadline and a late grant's release are kept here too, for an older kit
    * loaded from the main checkout (loadHeadlessRuntime), which knows neither.
    */
-  async #waitForResumeTurn(h: Headless, abort: AbortController) {
+  async #waitForGpuTurn(acquireTurn: AcquireTurn, waitMs: number, abort: AbortController) {
     const { signal } = abort
-    let timer: NodeJS.Timeout | null = null
-    const stopped = new Promise<never>((_, reject) => {
-      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-      timer = setTimeout(() => abort.abort(new Error(`waited ${fmtDurationMs(this.#resumeWaitMs)} for a GPU turn and gave up`)), this.#resumeWaitMs + RESUME_GRACE_MS)
-    })
-    const grant = (async () => h.acquireTurn({ mine: false, waitMs: this.#resumeWaitMs, signal }))()
+    signal.throwIfAborted()
+    const timer = setTimeout(() => abort.abort(new Error(`waited ${fmtDurationMs(waitMs)} for a GPU turn and gave up`)), waitMs + RESUME_GRACE_MS)
+    const grant = (async () => acquireTurn({ mine: false, waitMs, signal }))()
     try {
-      return await Promise.race([grant, stopped])
-    } catch (err) {
-      grant.then((release) => release?.(), () => {})
-      throw err
+      return await orAbort(grant, signal, (release) => release?.())
     } finally {
-      clearTimeout(timer!)
+      clearTimeout(timer)
     }
   }
 
@@ -1586,6 +1616,13 @@ export class GameSessionHub {
    *   loads Studio itself). Any other realm is passed to the page as `?realm=<id>` (#264).
    * - `url` keeps its own path and query unless `path` is given; `path` may carry a query too.
    * - `device` sizes the page as a desktop or an iPhone held upright or on its side (DEVICE_PRESETS).
+   * - `timeoutMs` (45 s; 180 s for a served SF build) is for the wait for a GPU turn and the page's start together. The
+   *   wait takes at most `spawnTurnWaitMs` of it, and the page always gets at least half, so a wait that took nearly all
+   *   of a short `timeoutMs` still ends in a page: together they end within one and a half times `timeoutMs`. With
+   *   `turnWaitMs` given the two are apart: that long for the turn, then the whole of `timeoutMs` for the page.
+   *   Checking the arguments and building a worktree's stale core come before either.
+   * - `signal` stops it at any point. Nothing is served or started before there is a turn, and whatever was started is
+   *   closed before the turn goes back.
    */
   async spawnHeadless({
     agentId = 'mcp',
@@ -1604,7 +1641,10 @@ export class GameSessionHub {
     viewport,
     waitSettled = true,
     timeoutMs,
+    turnWaitMs,
+    signal,
   }: SpawnOptions = {}) {
+    signal?.throwIfAborted()
     if (!this.#bridgeUrl || !this.#secret) {
       throw new Error('Studio Bridge URL/secret not initialized before spawnHeadless.')
     }
@@ -1612,7 +1652,9 @@ export class GameSessionHub {
     if (!preset) throw new Error(`Unknown device "${device}". Use one of: ${Object.keys(DEVICE_PRESETS).join(', ')}.`)
     const size = Array.isArray(viewport) && viewport.length === 2 ? viewport.map(Number) : preset.viewport
     const staticSf = realm === 'sf' && !url
-    const budgetMs = Number(timeoutMs ?? (staticSf ? 180_000 : 45_000))
+    const budgetMs = askedSpawnTimeoutMs(timeoutMs) ?? (staticSf ? 180_000 : 45_000)
+    const askedTurnWaitMs = askedSpawnTimeoutMs(turnWaitMs)
+    const turnWaitBudgetMs = askedTurnWaitMs ?? Math.min(this.#spawnTurnWaitMs, budgetMs)
     const sessionId = `headless_${randomUUID().slice(0, 8)}`
     let releaseTurn = () => {}
     let turnReleased = false
@@ -1623,11 +1665,16 @@ export class GameSessionHub {
     }
     let ownedServer: EngineServer | null = null
     let ownedSite: OwnedSite | null = null
-    let browser: Browser | null = null
-    let regTimer: NodeJS.Timeout | null = null
+    let launching: Promise<Browser> | null = null
+    let bootTimer: NodeJS.Timeout | undefined
+    // Fires for whatever ends the spawn early: the caller's `signal`, or its own limits for the turn and the page.
+    const abort = new AbortController()
+    const stopped = abort.signal
+    const cancel = () => abort.abort(signal!.reason)
+    signal?.addEventListener('abort', cancel, { once: true })
 
     try {
-      const { chromium, CHROME, acquireGpuTurn, launchChrome } = await this.#loadRuntime()
+      const { chromium, CHROME, acquireGpuTurn, launchChrome } = await orAbort(this.#loadRuntime(), stopped)
       const engineDir = worktreePath ? join(resolve(worktreePath), 'engine') : ENGINE_ROOT
       let baseUrl = url
       let dist: string | null = null
@@ -1641,15 +1688,35 @@ export class GameSessionHub {
         const main = await mainCheckoutRoot()
         const inWorktree = isWorktreeOf(main, worktreePath)
         usedOverlay = shouldUseSfOverlay({ engineDir, distDir, overlay, inWorktree })
+      } else if (!baseUrl && worktreePath) {
+        // Minutes of compiling, which must not hold a GPU turn. Cancelled, it still finishes, for the next one to use.
+        await orAbort(this.#buildWorktreeCore(engineDir), stopped)
+      }
+
+      const waitStart = this.#now()
+      try {
+        releaseTurn = await this.#waitForGpuTurn(acquireGpuTurn, turnWaitBudgetMs, abort)
+      } catch (err) {
+        if (signal?.aborted) throw err
+        throw new Error(`No headless session was started: ${err instanceof Error ? err.message : err}. Check \`node engine/heavy.ts status\`, or retry / pass a larger turnWaitMs once a GPU turn is free.`, { cause: err })
+      }
+      stopped.throwIfAborted()
+      const turnFreeAt = this.#now()
+      const bootMs = askedTurnWaitMs !== null ? budgetMs : Math.ceil(Math.min(budgetMs, Math.max(budgetMs / 2, budgetMs - (turnFreeAt - waitStart))))
+      const bootLeftMs = () => Math.max(MIN_TOOL_TIMEOUT_MS, Math.ceil(turnFreeAt + bootMs - this.#now()))
+      bootTimer = setTimeout(() => abort.abort(new Error(`Headless game did not connect to Studio Bridge within ${bootMs} ms`)), bootMs)
+
+      if (dist) {
+        const stopSite = (site: OwnedSite) => site.stop?.()
         if (usedOverlay) {
-          const { overlay: startSfOverlay } = await import(pathToFileURL(join(ENGINE_ROOT, 'test', 'sf-overlay.mjs')).href)
-          ownedSite = await startSfOverlay(dist, engineDir, { extraHandler: studioModuleHandler(engineDir) })
+          const { overlay: startSfOverlay } = await orAbort(import(pathToFileURL(join(ENGINE_ROOT, 'test', 'sf-overlay.mjs')).href), stopped)
+          ownedSite = await orAbort<OwnedSite>(startSfOverlay(dist, engineDir, { extraHandler: studioModuleHandler(engineDir) }), stopped, stopSite)
           baseUrl = ownedSite!.url
           servedCommit = ownedSite!.commit
           servedFrom = `${engineDir} (overlay over ${dist})`
         } else {
-          const { plain } = await import(pathToFileURL(join(ENGINE_ROOT, 'player', 'serve.ts')).href)
-          ownedSite = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engineDir) })
+          const { plain } = await orAbort(import(pathToFileURL(join(ENGINE_ROOT, 'player', 'serve.ts')).href), stopped)
+          ownedSite = await orAbort<OwnedSite>(plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engineDir) }), stopped, stopSite)
           baseUrl = ownedSite!.url
           servedFrom = dist
         }
@@ -1658,7 +1725,8 @@ export class GameSessionHub {
       } else {
         if (worktreePath) {
           const absWt = resolve(worktreePath)
-          const wt = await this.ensureWorktreeServer(absWt, { extraArgs: realm === 'workbench' ? ['--workbench'] : [] })
+          // The hub keeps it for the next session in that worktree, so a spawn that is stopped leaves it to closeAll.
+          const wt = await orAbort(this.ensureWorktreeServer(absWt, { extraArgs: realm === 'workbench' ? ['--workbench'] : [] }), stopped)
           baseUrl = wt.url
           servedFrom = absWt
         } else {
@@ -1668,17 +1736,17 @@ export class GameSessionHub {
             const probe = await fetch(this.#defaultGameUrl, { signal: AbortSignal.timeout(1500) })
             reachable = probe.ok || probe.status === 404
           } catch { /* not running */ }
+          stopped.throwIfAborted()
           if (reachable) {
             baseUrl = this.#defaultGameUrl
             servedFrom = `defaultGameUrl:${this.#defaultGameUrl}`
           } else {
-            ownedServer = await startEngineServer({ engineDir: ENGINE_ROOT, port: 0, extraArgs: realm === 'workbench' ? ['--workbench'] : [] })
+            ownedServer = await orAbort(startEngineServer({ engineDir: ENGINE_ROOT, port: 0, extraArgs: realm === 'workbench' ? ['--workbench'] : [] }), stopped, (server) => server.close())
             baseUrl = ownedServer.url
             servedFrom = REPO_ROOT
           }
         }
       }
-      releaseTurn = await acquireGpuTurn({ mine: false })
 
       // An explicit url keeps its own path and query; `path` (which may carry a query) replaces them.
       const target = new URL(path ?? (url ? '' : staticSf ? '/sf/index.html' : '/city'), baseUrl)
@@ -1755,12 +1823,8 @@ export class GameSessionHub {
 
       let failRegistered: (reason: string) => void = () => {}
       const registered = new Promise<SessionRecord>((res, rej) => {
-        regTimer = setTimeout(() => rej(new Error(`Headless game did not connect to Studio Bridge within ${budgetMs} ms`)), budgetMs)
-        failRegistered = (reason) => {
-          if (regTimer) { clearTimeout(regTimer); regTimer = null }
-          rej(new Error(`Headless game ended before connecting to Studio Bridge (${reason})`))
-        }
-        record.readyResolvers.push(() => { clearTimeout(regTimer!); regTimer = null; res(record) })
+        failRegistered = (reason) => rej(new Error(`Headless game ended before connecting to Studio Bridge (${reason})`))
+        record.readyResolvers.push(() => res(record))
       })
       registered.catch(() => {})
 
@@ -1776,29 +1840,31 @@ export class GameSessionHub {
         }
       }
 
-      browser = launchChrome ? await launchChrome(CHROME) : await chromium.launch(CHROME)
+      stopped.throwIfAborted()
+      launching = launchChrome ? launchChrome(CHROME) : chromium.launch(CHROME)
+      const browser = await orAbort(launching, stopped)
       // Closed while Chrome was starting (a hard close, a caller's close): its turn is already given back, so no page opens.
       if (this.#sessions.get(sessionId) !== record) {
         throw new Error(`Headless game session "${sessionId}" was closed while Chrome was starting. Call game_session_spawn to start a new session.`)
       }
       record.headless.browser = browser
       browser.once?.('disconnected', () => onHeadlessDead('browser disconnected'))
-      const context = await browser.newContext({
+      const context = await orAbort(browser.newContext({
         viewport: { width: size[0], height: size[1] },
         deviceScaleFactor: preset.dpr,
         ...(preset.mobile || preset.touch ? { isMobile: preset.mobile, hasTouch: preset.touch, screen: { width: size[0], height: size[1] } } : {}),
-      })
+      }), stopped)
       record.headless.context = context
-      const page = await context.newPage()
+      const page = await orAbort(context.newPage(), stopped)
       record.headless.page = page
       page.once?.('crash', () => onHeadlessDead('page crashed'))
       page.once?.('close', () => onHeadlessDead('page closed'))
       // One CDP session for the page: the safe-area override is the session's (a second one leaves env() at 0,
       // test/sf-hud.mjs), and touch input goes through it too.
-      const cdp = await context.newCDPSession(page)
+      const cdp = await orAbort(context.newCDPSession(page), stopped)
       record.headless.cdp = cdp
       const { top, bottom, left, right } = preset.safeArea
-      if (top || bottom || left || right) await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: preset.safeArea })
+      if (top || bottom || left || right) await orAbort(cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: preset.safeArea }), stopped)
 
       const stamp = () => new Date().toISOString()
       page.on('pageerror', (e) => { diagnostics.counts.pageErrors++; pushRecent(diagnostics.pageErrors, { at: stamp(), message: String(e?.message ?? e).slice(0, 600) }) })
@@ -1819,35 +1885,33 @@ export class GameSessionHub {
         pushRecent(diagnostics.httpErrors, { at: stamp(), status: 0, method: r.method(), url: r.url().split('#')[0].slice(0, 400), failure })
       })
 
-      try {
-        await page.goto(target.toString(), { waitUntil: 'domcontentloaded', timeout: budgetMs })
-        if (staticSf) {
-          await page.waitForFunction(() => Boolean(globalThis.engine?.recorder), null, { timeout: budgetMs })
-          await page.evaluate(async ({ hash, prefix }) => {
-            history.replaceState(null, '', `${location.pathname}${location.search}#${hash}`)
-            const studio = await import(`${prefix}page/studio/index.ts`)
-            await studio.bootStudio({ engine: globalThis.engine, canvas: document.querySelector('body > canvas') ?? document.querySelector('canvas') })
-          }, { hash: bridgeHash.toString(), prefix: STUDIO_MODULE_PREFIX })
-        }
-        await registered
-      } finally {
-        if (regTimer) { clearTimeout(regTimer); regTimer = null }
+      await orAbort(page.goto(target.toString(), { waitUntil: 'domcontentloaded', timeout: bootLeftMs() }), stopped)
+      if (staticSf) {
+        await orAbort(page.waitForFunction(() => Boolean(globalThis.engine?.recorder), null, { timeout: bootLeftMs() }), stopped)
+        await orAbort(page.evaluate(async ({ hash, prefix }) => {
+          history.replaceState(null, '', `${location.pathname}${location.search}#${hash}`)
+          const studio = await import(`${prefix}page/studio/index.ts`)
+          await studio.bootStudio({ engine: globalThis.engine, canvas: document.querySelector('body > canvas') ?? document.querySelector('canvas') })
+        }, { hash: bridgeHash.toString(), prefix: STUDIO_MODULE_PREFIX }), stopped)
       }
+      await orAbort(registered, stopped)
+      clearTimeout(bootTimer)
 
       let settled: boolean | null = null
       let settleError: string | null = null
       if (waitSettled) {
         try {
-          await this.invoke({
+          await orAbort(this.invoke({
             sessionId,
             op: 'waitFor',
-            params: { settled: true, timeoutMs: Math.min(20_000, budgetMs) },
+            params: { settled: true, timeoutMs: Math.min(20_000, bootLeftMs()) },
             access: 'observe',
             agentId,
-            timeoutMs: Math.min(25_000, budgetMs),
-          })
+            timeoutMs: Math.min(25_000, bootLeftMs()),
+          }), stopped)
           settled = true
         } catch (err) {
+          stopped.throwIfAborted()
           settled = false
           settleError = err instanceof Error ? err.message : String(err)
         }
@@ -1864,22 +1928,29 @@ export class GameSessionHub {
         diagnostics: this.diagnosticsOf(record),
       }
     } catch (err) {
-      // Launch or context creation can fail before page.goto and its registration cleanup.
-      if (regTimer) clearTimeout(regTimer)
       const record = this.#sessions.get(sessionId)
       if (record?.headless) record.headless.turnState = 'closed'
       this.#sessions.delete(sessionId)
-      try {
-        if (record) await withTimeout(record.control.close(), 2000)
-        // Playwright's Browser has no `process()`, so this throws, is caught, and nothing is killed.
-        if (browser) await withTimeout(browser.close(), 5000, () => { try { (browser as Browser & { process(): import('node:child_process').ChildProcess | null }).process()?.kill('SIGKILL') } catch {} })
-        if (ownedServer) await withTimeout(ownedServer.close(), 3000)
-      } finally {
-        try { ownedSite?.stop?.() } catch { /* ignore */ }
-        safeReleaseTurn()
-        this.#stopIdleIfEmpty()
+      const cleanUp = async () => {
+        try {
+          if (record) await withTimeout(record.control.close(), 2000)
+          // A Chrome that is still starting is waited for: it may draw, so the turn goes back only once it is closed.
+          const browser = await launching?.catch(() => null)
+          // Playwright's Browser has no `process()`, so this throws, is caught, and nothing is killed.
+          if (browser) await withTimeout(browser.close(), 5000, () => { try { (browser as Browser & { process(): import('node:child_process').ChildProcess | null }).process()?.kill('SIGKILL') } catch {} })
+          if (ownedServer) await withTimeout(ownedServer.close(), 3000)
+        } finally {
+          try { ownedSite?.stop?.() } catch { /* ignore */ }
+          safeReleaseTurn()
+          this.#stopIdleIfEmpty()
+        }
       }
+      // A launch that outlasts this is still cleaned up after, but no longer holds the caller.
+      await withTimeout(cleanUp(), LAUNCH_SETTLE_MS)
       throw err
+    } finally {
+      clearTimeout(bootTimer)
+      signal?.removeEventListener('abort', cancel)
     }
   }
 
@@ -1956,18 +2027,21 @@ export class GameSessionHub {
     }))
   }
 
+  /** Builds the core of a worktree where it is missing or older than its sources, or when told to. True if it did. */
+  async #buildWorktreeCore(engineDir: string, rebuild = false) {
+    if (!serverOf(engineDir)) {
+      throw new Error(`Worktree does not contain engine/serve.ts: ${dirname(engineDir)}`)
+    }
+    if (!rebuild && !isCoreWasmStale(engineDir)) return false
+    await execAsync('node', ['core/build.ts'], { cwd: engineDir })
+    return true
+  }
+
   /** Ensures a worktree has a running `serve.ts` preview server on an ephemeral loopback port. */
   async ensureWorktreeServer(worktreePath: string, { rebuildCore = false, extraArgs = [] }: { extraArgs?: string[]; rebuildCore?: boolean } = {}) {
     const abs = resolve(worktreePath)
     const engineDir = join(abs, 'engine')
-    if (!serverOf(engineDir)) {
-      throw new Error(`Worktree does not contain engine/serve.ts: ${abs}`)
-    }
-    let coreBuilt = false
-    if (rebuildCore || isCoreWasmStale(engineDir)) {
-      await execAsync('node', ['core/build.ts'], { cwd: engineDir })
-      coreBuilt = true
-    }
+    const coreBuilt = await this.#buildWorktreeCore(engineDir, rebuildCore)
     const existing = this.#worktreeServers.get(abs)
     if (existing && existing.process.exitCode === null) return { ...existing, coreBuilt }
     const srv = await startEngineServer({ engineDir, port: 0, extraArgs })

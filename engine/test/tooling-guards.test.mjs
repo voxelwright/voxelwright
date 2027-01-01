@@ -24,7 +24,7 @@ import { found, moduleOf, plugger } from '../plugins.ts'
 import { openTo } from '../serve/open.ts'
 import { SF_REQUIRED_MODULES, walkSfModules } from '../sf/build.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
-import { GameSessionHub, STUDIO_MODULE_PREFIX, compositeShot, hasOwnLocalSfDist, inspectSfDist, isWorktreeOf, shouldUseSfOverlay, studioModuleHandler } from '../studio/game-hub.ts'
+import { DEFAULT_SPAWN_TURN_WAIT_MS, GameSessionHub, STUDIO_MODULE_PREFIX, askedSpawnTimeoutMs, compositeShot, hasOwnLocalSfDist, inspectSfDist, isWorktreeOf, shouldUseSfOverlay, studioModuleHandler } from '../studio/game-hub.ts'
 import { CORE_GAME_TOOLS, compactSessionSummary, compactSnapshotPayload, createMcpHandler, guardStdioJsonRpc, resolveToolTimeoutMs } from '../studio/mcp.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
@@ -1655,9 +1655,9 @@ async function startStdio(t, { file, to, header }, reply, nodeArgs = []) {
     let body = ''
     for await (const chunk of req) body += chunk
     const msg = JSON.parse(body)
-    asked.push([req.url, req.headers[header], msg.method])
+    asked.push([req.url, req.headers[header], msg.method, msg])
     if (msg.id === undefined) { res.writeHead(204).end(); return }
-    const result = await reply(msg)
+    const result = await reply(msg, req)
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }))
   })
   await new Promise((done) => bridge.listen(0, '127.0.0.1', done))
@@ -2019,7 +2019,7 @@ test('an SF build says its release, its date, and that it is older than the code
 })
 
 /** A hub whose browser, page and GPU turn are stand-ins. The page connects as Studio does, and `evaluate` answers its expressions. */
-function standInHub(t, { evaluate = async () => null, page: more, answer } = {}) {
+function standInHub(t, { evaluate = async () => null, page: more, answer, acquire = async () => () => {}, launch = async (browser) => browser, options } = {}) {
   const page = Object.assign(new EventEmitter(), {
     isClosed: () => false,
     goto: async (url) => { const session = new URLSearchParams(new URL(url).hash.slice(1)).get('session'); if (session) connect(session) },
@@ -2034,9 +2034,9 @@ function standInHub(t, { evaluate = async () => null, page: more, answer } = {})
   }
   const context = { newPage: async () => page, newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }
   const browser = Object.assign(new EventEmitter(), { isConnected: () => true, close: async () => {}, newContext: async () => context })
-  const hub = new GameSessionHub({ bridgeUrl: 'http://127.0.0.1:1', secret: 'sec', loadRuntime: async () => ({ CHROME: {}, acquireGpuTurn: async () => () => {}, launchChrome: async () => browser }) })
+  const hub = new GameSessionHub({ bridgeUrl: 'http://127.0.0.1:1', secret: 'sec', loadRuntime: async () => ({ CHROME: {}, acquireGpuTurn: acquire, launchChrome: () => launch(browser) }), ...options })
   t.after(() => hub.closeAll())
-  return Object.assign(createMcpHandler(hub), { hub })
+  return Object.assign(createMcpHandler(hub), { hub, browser, context })
 }
 
 test('game_session_spawn and game_session_list name the SF build served, and lay the code over a linked one (#3004)', async (t) => {
@@ -2306,4 +2306,252 @@ test('a compact snapshot takes what is missing, empty or malformed as it is (#30
   assert.deepEqual([mixed.anomalies, mixed.anomaliesCompacted], [[null, { id: 'a' }, 'text'], true])
   const eleven = compactSnapshotPayload({ nearbyVehicles: vehicles.slice(0, 11) })
   assert.deepEqual([eleven.nearbyVehicles.length, eleven.nearbyVehiclesTotal], [10, 11])
+})
+
+test('a compact answer says so whatever it leaves out, and only `true` is verbose (#3004)', () => {
+  for (const extra of [{ context: { speed: 3 } }, { screenshotFile: '/a.png' }, { where: null }]) {
+    const { anomalies, anomaliesCompacted } = compactSnapshotPayload({ anomalies: [{ id: 'a', ...extra }] })
+    assert.deepEqual([anomalies, anomaliesCompacted], [[{ id: 'a' }], true], Object.keys(extra).join())
+  }
+  assert.equal('anomaliesCompacted' in compactSnapshotPayload({ anomalies: [{ id: 'a', context: undefined }] }), false)
+  const whole = { anomalies: [{ id: 'a', detail: 1 }] }
+  for (const verbose of ['false', 'true', 1, {}, null, false, undefined]) assert.equal(compactSnapshotPayload(whole, { verbose }).anomaliesCompacted, true, String(verbose))
+  assert.deepEqual(compactSnapshotPayload(whole, { verbose: true }), whole)
+
+  const inherited = Object.create({ name: 'inherited' })
+  const odd = [inherited, { name: '  ' }, { name: '\n\t' }, ' ', { name: 'a' }, 'plain']
+  assert.deepEqual(compactSessionSummary({ extensionTools: odd }), { extensionTools: ['a', 'plain'] })
+})
+
+test('a composite shot whose time is up after the picture asks the page nothing more (#3004)', async (t) => {
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  const armed = t.mock.method(globalThis, 'setTimeout')
+  const shoot = (endsAt) => {
+    clock = 0
+    const picture = laidPicture()
+    const page = { evaluateHandle: async () => picture, viewportSize: () => null, screenshot: async () => { clock = endsAt; return Buffer.from('png') } }
+    return [picture, compositeShot(page, { timeoutMs: 1000 })]
+  }
+  for (const endsAt of [1000, 1500]) {
+    const [picture, shot] = shoot(endsAt)
+    await assert.rejects(shot, /timed out after 1000 ms/)
+    assert.deepEqual(picture.done, ['remove', 'dispose'], `ended at ${endsAt}`)
+  }
+  // With a little left it is asked, and for no more than that.
+  armed.mock.resetCalls()
+  const [picture, shot] = shoot(999.5)
+  assert.equal((await shot).canvasLaid, true)
+  assert.deepEqual(picture.done, ['look', 'remove', 'dispose'])
+  assert.ok(armed.mock.calls.every(({ arguments: [, ms] }) => ms >= 1))
+})
+
+const CITY = 'http://127.0.0.1:1/city'
+const HELD = 'waited 90 s for a turn on the GPU, and gave up: held by pid 41 (node street.mjs) since 10:00:00; pid 42 (node sf.mjs) since 10:01:00'
+const spawnCall = (id, args = {}) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'game_session_spawn', arguments: { url: CITY, waitSettled: false, ...args } } })
+const cancelOf = (requestId, more) => ({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, ...more } })
+/** Servers this process listens with. */
+const listening = () => process.getActiveResourcesInfo().filter((kind) => kind === 'TCPServerWrap').length
+/** A promise with its ends, and `asked`, which is there once somebody waits for it. */
+function gate() {
+  const { promise, resolve: open, reject: fail } = Promise.withResolvers()
+  const { promise: asked, resolve: ask } = Promise.withResolvers()
+  return { open, fail, asked, wait: (...args) => { ask(args); return promise } }
+}
+/** A GPU turn that counts how often it was given back. */
+const countedTurn = () => { const turn = () => { turn.back++ }; turn.back = 0; return turn }
+/** An SF session of a build that is only a page, so that the hub serves it itself. */
+function servedSf(t) {
+  const { engineDir, built } = linkedWorktree(scratch(t))
+  dated(built, Date.now())
+  return { realm: 'sf', worktreePath: dirname(engineDir), overlay: false }
+}
+
+test('a spawn waits for a GPU turn for a time it tells the kit, and then says who holds them, with nothing started (#3004)', async (t) => {
+  const asked = [], servers = listening()
+  let launched = 0
+  const mcp = standInHub(t, { acquire: async (options) => { asked.push(options); assert.equal(listening(), servers, 'a server was started before there was a turn'); throw Error(HELD) }, launch: async (browser) => { launched++; return browser } })
+  const sf = servedSf(t)
+  for (const options of [{ url: CITY }, sf]) {
+    await assert.rejects(mcp.hub.spawnHeadless(options), (error) => error.message.includes(HELD) && /node engine\/heavy\.ts status.*turnWaitMs/.test(error.message) && error.cause.message === HELD)
+  }
+  assert.deepEqual(asked.map(({ mine, waitMs, signal }) => [mine, waitMs, signal instanceof AbortSignal, signal.aborted]), [[false, 45_000, true, false], [false, 90_000, true, false]])
+  assert.deepEqual([launched, listening(), mcp.hub.listSessions()], [0, servers, []])
+  const { isError, content } = await mcp.callTool('game_session_spawn', { url: CITY })
+  assert.equal(isError, true)
+  assert.ok(content[0].text.includes('pid 42 (node sf.mjs)'), content[0].text)
+})
+
+test('a kit that knows no limit is left by the hub, and the turn it gives too late goes straight back (#3004)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const line = gate(), turn = countedTurn()
+  let launched = 0
+  const { hub } = standInHub(t, { acquire: line.wait, launch: async (browser) => { launched++; return browser } })
+  const spawned = hub.spawnHeadless({ url: CITY, turnWaitMs: 5000 })
+  let over = false
+  const refused = assert.rejects(spawned, /waited 5\.0 s for a GPU turn and gave up.*heavy\.ts status/).then(() => { over = true })
+  await line.asked
+  t.mock.timers.tick(5000)
+  await new Promise(setImmediate)
+  assert.equal(over, false, 'the kit, which can name the holders, has the first word')
+  t.mock.timers.tick(2000)
+  await refused
+  assert.equal(turn.back, 0)
+  line.open(turn)
+  await new Promise(setImmediate)
+  assert.deepEqual([turn.back, launched, hub.listSessions()], [1, 0, []])
+})
+
+test('the time for a spawn is one that is a time, and the wait for a turn leaves the page at least half of it (#3004)', async (t) => {
+  for (const none of [undefined, null, '', 0, -5, NaN, Infinity, 'soon']) assert.equal(askedSpawnTimeoutMs(none), null, String(none))
+  for (const [asked, given] of [[1, 1000], [5000.7, 5000], [600_000, 600_000], [9e9, 600_000]]) assert.equal(askedSpawnTimeoutMs(asked), given)
+  assert.equal(DEFAULT_SPAWN_TURN_WAIT_MS, 90_000)
+  const { properties } = CORE_GAME_TOOLS.find(({ name }) => name === 'game_session_spawn').inputSchema
+  for (const key of ['timeoutMs', 'turnWaitMs']) assert.deepEqual([properties[key].type, properties[key].minimum, properties[key].maximum], ['integer', 1000, 600_000], key)
+
+  const sf = servedSf(t)
+  /** What the kit and the page are given, when the turn comes after `waited` ms. */
+  const limits = async (args, waited = 0, options = {}) => {
+    let clock = 0, waitMs, pageMs
+    const { hub } = standInHub(t, {
+      options: { now: () => clock, ...options },
+      acquire: async (asked) => { waitMs = asked.waitMs; clock += waited; return () => {} },
+      page: { goto: async (url, { timeout }) => { pageMs = timeout; throw Error('far enough') } },
+    })
+    await assert.rejects(hub.spawnHeadless({ waitSettled: false, ...args }), /far enough/)
+    return [waitMs, pageMs]
+  }
+  for (const timeoutMs of [undefined, 0, -5, NaN, null, '']) {
+    assert.deepEqual(await limits({ url: CITY, timeoutMs }), [45_000, 45_000], String(timeoutMs))
+    assert.deepEqual(await limits({ ...sf, timeoutMs }), [90_000, 180_000], String(timeoutMs))
+  }
+  for (const turnWaitMs of [0, -5, NaN, null, '']) assert.deepEqual(await limits({ ...sf, turnWaitMs }), [90_000, 180_000], String(turnWaitMs))
+  assert.deepEqual(await limits({ ...sf }, 90_000), [90_000, 90_000])
+  assert.deepEqual(await limits({ url: CITY, timeoutMs: 60_000 }, 20_000), [60_000, 40_000])
+  assert.deepEqual(await limits({ url: CITY, timeoutMs: 60_000 }, 59_000), [60_000, 30_000], 'the page keeps half')
+  assert.deepEqual(await limits({ url: CITY, timeoutMs: 120_000 }, 0, { spawnTurnWaitMs: 7000 }), [7000, 120_000])
+  // A wait the caller chose is apart from the page's time.
+  for (const [turnWaitMs, waitMs] of [[1, 1000], [300_000, 300_000], [9e9, 600_000]]) assert.deepEqual(await limits({ url: CITY, timeoutMs: 30_000, turnWaitMs }, waitMs), [waitMs, 30_000])
+})
+
+test('a page that never gets anywhere ends the spawn at its limit, whichever step it hangs in (#3004)', async (t) => {
+  const never = () => new Promise(() => {})
+  for (const step of ['goto', 'newPage', 'register']) {
+    const turn = countedTurn()
+    const { hub, browser, context } = standInHub(t, { acquire: async () => turn, page: step === 'goto' ? { goto: never } : step === 'register' ? { goto: async () => {} } : {} })
+    if (step === 'newPage') context.newPage = never
+    const closed = t.mock.method(browser, 'close')
+    await assert.rejects(hub.spawnHeadless({ url: CITY, timeoutMs: 1000, waitSettled: false }), /did not connect to Studio Bridge within (1000|9\d\d) ms/, step)
+    assert.deepEqual([closed.mock.callCount(), turn.back, hub.listSessions()], [1, 1, []], step)
+  }
+})
+
+test('a spawn cancelled over MCP while it waits for a turn ends at once, and is not answered (#3004)', async (t) => {
+  const turn = countedTurn(), servers = listening(), sf = servedSf(t)
+  let line, launched = 0
+  const mcp = standInHub(t, { acquire: (options) => line.wait(options), launch: async (browser) => { launched++; return browser } })
+  // An older kit does not hear the signal and grants a turn all the same. This one does, and throws its reason.
+  for (const hears of [false, true]) {
+    line = gate()
+    const reply = mcp.handleJsonRpc(spawnCall(7, { ...sf, url: undefined }))
+    const [{ signal }] = await line.asked
+    if (hears) signal.addEventListener('abort', () => line.fail(signal.reason))
+    assert.equal(await mcp.handleJsonRpc(cancelOf(7, { reason: 'timed out after 180s' })), null)
+    assert.equal(signal.reason.message, 'Cancelled: timed out after 180s')
+    assert.equal(await reply, null)
+    line.open(turn)
+    await new Promise(setImmediate)
+    assert.deepEqual([turn.back, launched, listening(), mcp.hub.listSessions()], [1, 0, servers, []])
+  }
+})
+
+test('a spawn cancelled while Chrome starts closes that Chrome, its site and its turn (#3004)', async (t) => {
+  const servers = listening()
+  const turn = countedTurn(), chrome = gate(), order = []
+  const mcp = standInHub(t, { acquire: async () => () => { turn(); order.push('turn') }, launch: chrome.wait })
+  mcp.browser.close = async () => { order.push('browser') }
+  const opened = t.mock.method(mcp.browser, 'newContext')
+  const reply = mcp.handleJsonRpc(spawnCall('spawn', { ...servedSf(t), url: undefined }))
+  await chrome.asked
+  assert.equal(listening(), servers + 1)
+  await mcp.handleJsonRpc(cancelOf('spawn'))
+  await new Promise(setImmediate)
+  assert.deepEqual([mcp.hub.listSessions(), order], [[], []], 'a Chrome that is starting still has its turn')
+  chrome.open(mcp.browser)
+  assert.equal(await reply, null)
+  await new Promise(setImmediate)
+  assert.deepEqual([order, turn.back, opened.mock.callCount(), listening()], [['browser', 'turn'], 1, 0, servers])
+})
+
+test('a spawn cancelled while the page loads or settles is closed too (#3004)', async (t) => {
+  for (const step of ['goto', 'settle']) {
+    const turn = countedTurn(), load = gate()
+    const mcp = standInHub(t, { acquire: async () => turn, answer: load.wait, ...(step === 'goto' ? { page: { goto: load.wait } } : {}) })
+    const closed = t.mock.method(mcp.browser, 'close')
+    const reply = mcp.handleJsonRpc(spawnCall(1, { waitSettled: true }))
+    await load.asked
+    await mcp.handleJsonRpc(cancelOf(1))
+    assert.equal(await reply, null, step)
+    assert.deepEqual([closed.mock.callCount(), turn.back, mcp.hub.listSessions()], [1, 1, []], step)
+  }
+})
+
+test('a signal that has fired starts nothing, and one that has not is let go of (#3004)', async (t) => {
+  let asked = 0
+  const { hub } = standInHub(t, { acquire: async () => { asked++; return () => {} } })
+  await assert.rejects(hub.spawnHeadless({ url: CITY, signal: AbortSignal.abort(Error('too late')) }), /^Error: too late$/)
+  assert.equal(asked, 0)
+  const { signal } = new AbortController()
+  const added = t.mock.method(signal, 'addEventListener'), removed = t.mock.method(signal, 'removeEventListener')
+  await hub.spawnHeadless({ url: CITY, waitSettled: false, signal })
+  const heard = (mock) => mock.mock.calls.map(({ arguments: [type, fn] }) => [type, fn])
+  assert.equal(added.mock.callCount(), 1)
+  assert.deepEqual(heard(removed), heard(added))
+})
+
+test('a cancel stops the one request it names: by kind of id, and by agent on a shared bridge (#3004)', async () => {
+  const waiting = []
+  const mcp = createMcpHandler({ spawnHeadless: ({ signal }) => new Promise((done, fail) => { waiting.push({ signal, done }); signal.addEventListener('abort', () => fail(signal.reason)) }) })
+  const from = (client, message) => ({ ...message, params: { ...message.params, _meta: { 'voxelwright/client': client } } })
+  const replies = [spawnCall(1), spawnCall('1'), from('a', spawnCall(1)), from('b', spawnCall(1))].map((message) => mcp.handleJsonRpc(message))
+  const stopped = () => waiting.map(({ signal }) => signal.aborted)
+  for (const requestId of [undefined, null, 2]) assert.equal(await mcp.handleJsonRpc(cancelOf(requestId)), null)
+  assert.deepEqual(stopped(), [false, false, false, false])
+  await mcp.handleJsonRpc(cancelOf('1'))
+  assert.deepEqual(stopped(), [false, true, false, false])
+  assert.equal(waiting[1].signal.reason.message, 'Request cancelled by client')
+  await mcp.handleJsonRpc(from('b', cancelOf(1)))
+  assert.deepEqual(stopped(), [false, true, false, true])
+  for (const { done } of waiting) done({ sessionId: 's' })
+  const answers = await Promise.all(replies)
+  assert.deepEqual(answers.map((reply) => reply && [reply.id, reply.result.structuredContent.sessionId]), [[1, 's'], null, [1, 's'], null])
+  // Once answered, its id is free again.
+  await mcp.handleJsonRpc(cancelOf(1))
+  assert.equal(stopped()[0], false)
+})
+
+test('the stdio MCP server says whose request a cancel is for, and cancels a call it can wait for no longer (#3004)', async (t) => {
+  const spawning = gate()
+  const { child, asked } = await startStdio(t, STDIO_SERVERS.game, ({ id }, req) => {
+    if (id === 6) req.socket.destroy()
+    return spawning.wait()
+  })
+  const messages = () => asked.map(([, , , message]) => message)
+  const cancels = async (count) => {
+    for (;;) {
+      const sent = messages().filter(({ method }) => method === 'notifications/cancelled')
+      if (sent.length === count) return sent.at(-1)
+      await pause(10)
+    }
+  }
+  child.stdin.write(JSON.stringify(spawnCall(5)) + '\n')
+  await spawning.asked
+  child.stdin.write(JSON.stringify(cancelOf(5, { reason: 'timed out' })) + '\n')
+  const cancel = await cancels(1), client = cancel.params._meta['voxelwright/client']
+  assert.match(client, /^[0-9a-f-]{36}$/)
+  assert.deepEqual([cancel.params.requestId, cancel.params.reason, messages()[0].params._meta['voxelwright/client']], [5, 'timed out', client])
+  assert.equal(messages()[0].params.arguments.url, CITY)
+  child.stdin.write(JSON.stringify(spawnCall(6)) + '\n')
+  const { params } = await cancels(2)
+  assert.deepEqual([params.requestId, params._meta['voxelwright/client']], [6, client])
 })
