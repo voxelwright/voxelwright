@@ -3,8 +3,22 @@ import { appendDeckOccluder, rayObbHit, type DynamicOccluder } from './camera-oc
 import type { Deck, DecksNear } from './decks.ts'
 import type { StandsFn } from './eye.ts'
 
-/** How high up them is looked at, how far to either side of their middle, how far this side of them it ends, and how far apart it looks (cells). */
-const CHEST = 11, SIDE = 2, SHORT = 3, STRIDE = 0.85
+/** How high up them is looked at, how far to either side of their middle, and how far this side of them it ends (cells). */
+const CHEST = 11, SIDE = 2, SHORT = 3
+
+/** Whether anything stands in a cell that the line from `a` to `b` goes through: every one of them, from side to side (Amanatides and Woo). */
+function stopped(stands: StandsFn, a: readonly [number, number, number], b: readonly [number, number, number]): boolean {
+  let x = Math.floor(a[0]), y = Math.floor(a[1]), z = Math.floor(a[2])
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], sx = Math.sign(dx), sy = Math.sign(dy), sz = Math.sign(dz)
+  // How much of the line is behind at the next side each way, and how much there is from one side to the next.
+  const ex = Math.abs(1 / dx), ey = Math.abs(1 / dy), ez = Math.abs(1 / dz)
+  let tx = sx ? (sx > 0 ? x + 1 - a[0] : a[0] - x) * ex : Infinity, ty = sy ? (sy > 0 ? y + 1 - a[1] : a[1] - y) * ey : Infinity, tz = sz ? (sz > 0 ? z + 1 - a[2] : a[2] - z) * ez : Infinity
+  for (;;) {
+    if (stands(x, y, z)) return true
+    if (!(Math.min(tx, ty, tz) <= 1)) return false
+    if (tx <= ty && tx <= tz) { x += sx; tx += ex } else if (ty <= tz) { y += sy; ty += ey } else { z += sz; tz += ez }
+  }
+}
 
 /** Two of three looks at the chest have to be clear: something as slim as a lamp post is in the way of one. */
 export function plainSight(stands: StandsFn, cars: DecksNear): (eye: readonly [number, number, number], feet: readonly [number, number, number]) => boolean {
@@ -16,10 +30,8 @@ export function plainSight(stands: StandsFn, cars: DecksNear): (eye: readonly [n
     let count = 0, open = 0
     for (let i = 0; i < near; i++) count = appendDeckOccluder(decks[i]!, boxes, count)
     for (let side = -SIDE; side <= SIDE; side += SIDE) {
-      const wx = (dx - dz / flat * side) * part, wy = dy * part, wz = (dz + dx / flat * side) * part, long = Math.hypot(wx, wy, wz)
-      let hit = false
-      for (let d = 1; d < long && !hit; d += STRIDE) hit = stands(eye[0] + wx / long * d, eye[1] + wy / long * d, eye[2] + wz / long * d)
-      to[0] = eye[0] + wx; to[1] = eye[1] + wy; to[2] = eye[2] + wz
+      to[0] = eye[0] + (dx - dz / flat * side) * part; to[1] = eye[1] + dy * part; to[2] = eye[2] + (dz + dx / flat * side) * part
+      let hit = stopped(stands, eye, to)
       for (let i = 0; i < count && !hit; i++) hit = rayObbHit(eye, to, boxes[i]!, 0) >= 0
       if (!hit) open++
     }

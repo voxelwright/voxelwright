@@ -324,19 +324,22 @@ console.log('Close beside the runner')
   }
   const at = (metres, deg) => [metres * 10 * Math.sin(turn(deg)), 0, -metres * 10 * Math.cos(turn(deg))]
   /** A page with people about a runner: `set` stands them, `look` turns the view. `G` and `H` under the prompt are the page's own. */
-  const street = (close = true) => {
-    const input = createMockInput(), { mount } = createMockDom(), was = { G: 0, H: 0, F: 0 }, fallen = new Set(), undrawn = new Set(), things = { grip: false, car: false }
-    let nowMs = 50_000, folk = [], yaw = 0, aspect = 1280 / 720, pitch = PITCH, looks = 0, solid = () => false, cars = [], world = [], off = false, held = {}
+  const street = (close = true, more = {}) => {
+    const input = createMockInput(), { mount } = createMockDom(), was = { G: 0, H: 0, F: 0 }, fallen = new Set(), undrawn = new Set(), told = new Set(), things = { grip: false, car: false }
+    let nowMs = 50_000, folk = [], yaw = 0, aspect = 1280 / 720, pitch = PITCH, looks = 0, solid = () => false, hits = 0, cars = [], world = [], off = false, held = {}, me = [0, 0, 0]
     input.push({ name: 'moving', key: (code) => { const k = code.slice(3); if (!(k in was)) return false; was[k]++; return true } })
-    const sight = plainSight((x, y, z) => solid(x, y, z), (x, z, reach, out) => { cars.forEach((c, i) => { out[i] = c }); return cars.length })
+    const sight = plainSight((x, y, z) => { const stands = solid(x, y, z); if (stands) hits++; return stands }, (x, z, reach, out) => { cars.forEach((c, i) => { out[i] = c }); return cars.length })
     const social = createSocial({
-      mount, input, now: () => nowMs, pollMs: 0, observer: () => ({ at: [0, 0, 0], forward: eyeAt(yaw, aspect, pitch).forward, yaw: turn(yaw) }),
-      candidates: () => world, isAway: (who) => fallen.has(who.seed), disabled: () => off,
+      mount, input, now: () => nowMs, pollMs: 0, observer: () => ({ at: me, forward: eyeAt(yaw, aspect, pitch).forward, yaw: turn(yaw) }),
+      candidates: () => world, canTalk: () => true, isAway: (who) => fallen.has(who.seed), disabled: () => off,
       suppressKey: (code) => (code === 'KeyG' && things.grip) || (code === 'KeyF' && things.car),
-      ...(close ? { close: { eye: () => ({ ...eyeAt(yaw, aspect, pitch), ...held }), drawn: (who) => !undrawn.has(who.seed), clear: (eye, feet) => { looks++; return sight(eye, feet) } } } : {}),
+      ...more, ...(close ? { close: { eye: () => ({ ...eyeAt(yaw, aspect, pitch, me), ...held }), drawn: (who) => !undrawn.has(who.seed), standing: (who) => !told.has(who.seed), clear: (eye, feet) => { looks++; return sight(eye, feet) } } } : {}),
     })
     const self = {
-      social, fallen, undrawn, things,
+      social, fallen, undrawn, told, things,
+      /** The buttons on the prompt, by what they do. */
+      get buttons() { return mount.query((e) => e.className === 'vw-social-prompt').children.filter((b) => b.dataset.act && !b.hidden).map((b) => b.dataset.act).join() },
+      get hits() { return hits },
       step(ms = 16) { nowMs += ms; social.observeLocal(folk); social.frame(nowMs); return social.target?.candidate.seed ?? null },
       set(...list) { folk = list.map((p, i) => ({ yaw: 0, seed: i + 1, name: 'Resident', ...p })); return self },
       look(y, shape = aspect, p = PITCH) { yaw = y; aspect = shape; pitch = p; return self },
@@ -371,6 +374,8 @@ console.log('Close beside the runner')
     'not drawn, or still loading': [side, (s) => s.undrawn.add(1)],
     'behind the eye, where that is further on': [side, (s) => s.eye({ eye: [side[0], 16.5, side[2] - 20] })],
     'behind the body': [at(1, 150)],
+    'beside the body and a little behind it': [at(1, 91)],
+    'above or below the middle of the picture, at its edge': [side, (s) => s.eye({ tanHalf: 0.16 })],
     'left of the runner, out of the middle': [at(1, -75)],
     '1.6 m off': [at(1.6, 75)],
     '1.5 m up': [[side[0], 15, side[2]]],
@@ -386,7 +391,31 @@ console.log('Close beside the runner')
     const got = Array.isArray(p) ? one(p, tune) : (() => { const s = street().set(p); tune?.(s); return `${s.step() ?? 'nobody'}, G ${s.press('G')}` })()
     check(got === NONE, `never ${how}: G is the page's (${got})`)
   }
-  check(one(side, (s) => s.walls((x, y, z) => x === 4 && z === 20)) === '1, G greet local:1' && one(side, (s) => s.parked(car(60, 0))) === '1, G greet local:1', 'a lamp post between, or a car elsewhere, hides nobody')
+  {
+    // (A post in the middle look at them: it is hit, and the looks past it on both sides are not.)
+    const post = street().set({ at: side }).walls((x, y, z) => x === 7 && z === 21), trunk = street().set({ at: side }).walls((x, y, z) => x >= 6 && x <= 9 && z >= 20 && z <= 23)
+    const got = [post.step(), post.hits, post.press('G'), trunk.step(), trunk.hits > 1].join()
+    check(got === '1,1,greet local:1,,true', `a lamp post in the way of one look hides nobody, and a wide trunk there does (${got})`)
+    check(one(side, (s) => s.parked(car(60, 0))) === '1, G greet local:1', 'nor does a car elsewhere')
+  }
+  {
+    // One cell thick and slantwise: its cells meet at their edges, and a look at every so often went between them.
+    const slant = (x, y, z) => Math.floor(x) + Math.floor(z) === 10 && x >= 12
+    let seen = 0, open = 0
+    for (let n = 0; n < 200; n++) { const s = street().look(-55).set({ at: at(1.4 + n * 0.0002, 5) }).walls(slant); if (s.step() !== null) seen++; if (s.walls(() => false).step() !== null) open++ }
+    check(seen === 0 && open === 200, `a slantwise wall of one cell hides somebody from every one of 200 places (seen from ${seen}; without it ${open})`)
+    // Every cell of a line, by another way: whichever a point of it is in, at 4,000 points.
+    let missed = 0
+    for (let n = 0; n < 60; n++) {
+      const eye = [3.3 + n * 0.37, 16.5 - n * 0.11, 40.2 - n * 0.53], feet = [-9.1 + n * 0.29, 0, -4.7 + n * 0.17], asked = new Set(), flat = Math.hypot(feet[0] - eye[0], feet[2] - eye[2]), far = Math.hypot(flat, 11 - eye[1])
+      plainSight((x, y, z) => { asked.add(`${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`); return false }, () => 0)(eye, feet)
+      for (const side of [-2, 0, 2]) {
+        const way = [feet[0] - eye[0] - (feet[2] - eye[2]) / flat * side, 11 - eye[1], feet[2] - eye[2] + (feet[0] - eye[0]) / flat * side]
+        for (let i = 0; i <= 4000; i++) { const t = i / 4000 * (1 - 3 / far); if (!asked.has(way.map((w, a) => Math.floor(eye[a] + w * t)).join())) { missed++; break } }
+      }
+    }
+    check(missed === 0, `no cell on a look at them is passed over (${missed} of 180 looks)`)
+  }
   check(one(side, (s) => s.walls(wall(-9, -6))) === '1, G greet local:1', 'nor does a wall they stand against')
   check([street().set({ at: side }, { at: at(1.2, 95) }), street().set({ at: side }, { at: at(1.5, 180) })].every((s) => s.step() === null && s.press('G') === 'page'), 'of two people so near neither is taken')
   { const s = street().set({ at: side }, { at: at(1.2, 95), down: 1 }); check(s.step() === 1, 'somebody lying there is no second one') }
@@ -394,6 +423,9 @@ console.log('Close beside the runner')
     const ada = { id: 'town/ada', name: 'Ada', at: side, remote: true, seed: 5 }, s = street().remote(ada)
     const got = [s.step(), s.fallen.add(5) && s.step(600)]
     check(got.join() === '5,', `a resident of a shared world likewise, and not once down or riding (${got})`)
+    s.fallen.clear()
+    const fell = [s.step(), s.told.add(5) && s.step(), s.press('G')].join()
+    check(fell === '5,,page', `nor from the frame in which the world tells that they fell (${fell})`)
   }
   {
     const s = street().set({ at: side }, { at: at(4, 10) })
@@ -409,10 +441,20 @@ console.log('Close beside the runner')
     const near = [s.step(), s.press('F'), s.press('G')].join()
     check(near === '1,page,greet local:1', `beside a car to get into F is the car's (${near})`)
     s.things.car = false; s.step()
-    check(s.press('F') === 'page', 'F with no car is the page\'s too')
-    s.press('H')
-    s.things.car = true
-    check(s.press('F') === 'page', 'and beside a car it stays the car\'s once they could be defused')
+    const f = [s.press('F'), s.press('H'), s.step(), s.press('F'), s.buttons]
+    for (let i = 0; i < 3; i++) { s.press('G'); s.step() }
+    f.push(s.press('F'), s.buttons)
+    check(f.join() === 'page,antagonize local:1,1,page,greet,antagonize,page,greet,antagonize', `F is the page's before and after H, and the prompt offers G and H alone (${f})`)
+    const ada = { id: 'town/ada', name: 'Ada', at: side, remote: true, seed: 5 }
+    const w = street(true, { world: { base: '/world', me: 'me', name: () => 'me', fetch: async () => ({ ok: true, json: async () => ({ heat: 2, witnesses: [{ witnessId: 'town/ada' }] }) }) } }).remote(ada)
+    w.step(); await w.social.pollCity()
+    const told = [w.social.status.heat, w.social.target.isWitness, w.buttons].join()
+    check(told === '2,false,greet,antagonize', `somebody beside the runner whom the city names as a witness is offered no F (${told})`)
+    const beside = [w.step(), w.social.target.isWitness, w.press('F'), w.buttons].join(), ahead = [w.look(75).step(), w.social.target.isWitness, w.buttons].join()
+    check(beside === '5,false,page,greet,antagonize' && ahead === '5,true,greet,antagonize,intercept', `nor is a witness beside the runner intercepted, and ahead they are (${beside}; ${ahead})`)
+    s.press('H'); s.look(75).step()
+    check(s.buttons.startsWith('greet,antagonize,defuse') && s.press('F') === 'defuse local:1', `turned to face them F is for them as ever (${s.buttons})`)
+    s.look(0)
     s.off(true)
     const shut = [s.step(), s.press('G')].join()
     check(shut === ',page', `driving, typing or with the map open there is nobody (${shut})`)
@@ -430,8 +472,12 @@ console.log('Close beside the runner')
     check(left === ',,page', `half a second after the last of them has gone G orders a car (${left})`)
     s.step(600); s.set({ at: [0, 0, -61] }, { at: side }); s.step()
     s.set({ at: [0, 0, -61] }, { at: at(1.9, 75) })
-    const late = [s.step(), s.press('G'), s.press('G')].join()
-    check(late === ',greet local:2,page', `one who had the prompt beside the runner has the late greeting as anyone has: one press (${late})`)
+    const late = [s.step(), s.press('G')].join()
+    check(late === ',page', `one who had the prompt beside the runner has no late greeting: G is the page's as soon as the prompt has gone (${late})`)
+    // Out of the cone and beside the runner, then gone from there too: the cone's late greeting, once, as with no such rule.
+    const pass = (close, press) => { const p = street(close).set({ at: at(1, 34) }); p.step(); p.set({ at: at(1, 75) }); const then = [p.step(100) ?? 'nobody']; if (press) then.push(p.press('G')); p.set({ at: at(3, 75) }); p.step(100); return [...then, p.press('G'), p.press('G')].join() }
+    const through = [pass(true, false), pass(false, false), pass(true, true), pass(false, true)]
+    check(through.join('; ') === '1,greet local:1,page; nobody,greet local:1,page; 1,greet local:1,page,page; nobody,greet local:1,page,page', `whom the cone has lost beside the runner is greeted late once, as without this rule (${through.join('; ')})`)
   }
   // The border between the two rules, and the outer one.
   {
@@ -440,23 +486,29 @@ console.log('Close beside the runner')
     for (let deg = 0; deg <= 90; deg += 0.25) { const now = s.set({ at: at(1, deg) }).step(); if (now === null) gaps++; if (deg && now !== was) changes++; was = now }
     for (let deg = 90; deg >= 0; deg -= 0.25) if (s.set({ at: at(1, deg) }).step() === null) gaps++
     check(gaps === 0 && changes === 0, `going round from ahead to beside and back they keep the prompt (${gaps} frames without, ${changes} changes)`)
-    /** How often the prompt comes or goes for somebody who sways about a place. */
-    const sways = (deg, metres, by, far) => { let flips = 0, then; for (let i = 0; i < 240; i++) { const w = Math.sin(i / 3), now = s.set({ at: at(metres + far * w, deg + by * w) }).step(); if (i > 20 && now !== then) flips++; then = now } return flips }
-    const flips = { 'the cone\'s edge': sways(35, 1, 3, 0), 'the edge of reach': sways(75, 1.5, 0, 0.2), 'behind': sways(100, 1, 7, 0), 'the side of the middle': sways(66, 1.5, 4, 0) }
+    /** How often the prompt comes or goes for somebody who sways about a place, and whether they ever have it. */
+    const sways = (deg, metres, by, far, up = 0, rise = 0, tune) => { const s = street(); tune?.(s); let flips = 0, held = 0, then; for (let i = 0; i < 240; i++) { const w = Math.sin(i / 3), [x, , z] = at(metres + far * w, deg + by * w), now = s.set({ at: [x, up + rise * w, z] }).step(); if (now !== null) held++; if (i > 20 && now !== then) flips++; then = now } return held ? flips : NaN }
+    /** Where between `a` (they have it) and `b` (they have not) somebody new no longer gets the prompt. */
+    const edge = (a, b, got) => { for (let i = 0; i < 30; i++) { const m = (a + b) / 2; if (got(m)) a = m; else b = m } return (a + b) / 2 }
+    const left = edge(-37, -60, (deg) => street().set({ at: at(0.8, deg) }).step() !== null), low = edge(0.55, 0.02, (tanHalf) => street().set({ at: side }).eye({ tanHalf }).step() !== null), tall = (s) => s.eye({ tanHalf: low })
+    const flips = { 'the cone\'s edge': sways(35, 1, 3, 0), 'the edge of reach': sways(75, 1.5, 0, 0.2), 'behind': sways(87, 1, 2.9, 0), 'the side of the middle': sways(left, 0.8, 2, 0), 'up a step': sways(75, 1, 0, 0, 10, 0.1), 'down one': sways(75, 1, 0, 0, -10, 1.9), 'the top of the picture': sways(75, 1, 0, 0, 0, 0.1, tall) }
     check(Object.values(flips).every((n) => n === 0), `swaying at an edge nobody\'s prompt flickers (${Object.entries(flips).map(([k, n]) => `${k} ${n}`).join(', ')})`)
-    const t = street()
-    let other = 0
-    for (let i = 0, then; i < 240; i++) { const now = t.set({ at: side }, { at: at(2.1 + 0.08 * Math.sin(i / 3), 180) }).step(); if (i > 20 && now !== then) other++; then = now }
-    check(other === 0, `nor as another sways at the edge of being near (${other})`)
+    // Another who sways at the edge of being near: at 2.2 m, where they stand in the way of somebody new, and at 2.0 m, where of anybody.
+    const second = (metres, by) => { const t = street(), first = t.set({ at: side }).step(); let changes = 0, then = first; for (let i = 0; i < 240; i++) { const now = t.set({ at: side }, { at: at(metres + by * Math.sin(i / 3), 180) }).step(); if (now !== then) changes++; then = now } return `${first} ${changes} ${then ?? 'nobody'}` }
+    const by = [second(2.2, 0.15), second(2.1, 0.08), second(2, 0.15)]
+    check(by.join() === '1 0 1,1 0 1,1 1 nobody', `nor as another sways at the edge of being near: kept, kept, and gone once (${by})`)
   }
-  // What it costs: a look at what stands in the way, of one person, ten times a second at the most.
+  // What it costs: a look at what stands in the way, of one person, once a frame.
   {
     const s = street().set({ at: side })
     for (let i = 0; i < 60; i++) s.step(1000 / 60)
     const near = s.looks, far = street().set({ at: at(3, 75) }), two = street().set({ at: side }, { at: at(1, 95) }), hid = street().set({ at: side })
     hid.undrawn.add(1)
     for (let i = 0; i < 60; i++) { far.step(1000 / 60); two.step(1000 / 60); hid.step(1000 / 60) }
-    check(near <= 10 && far.looks + two.looks + hid.looks === 0, `a second beside somebody looks ${near} times, and none for one further off, two, or one not drawn`)
+    // (And asked anew in every frame: a wall that comes between them is known in that frame, and so is its going.)
+    const shut = [s.walls(wall(10, 12)).step(), s.press('G'), s.walls(() => false).step()].join()
+    check(shut === ',page,1', `behind a wall from one frame to the next, and out again (${shut})`)
+    check(near === 60 && far.looks + two.looks + hid.looks === 0, `a second beside somebody looks ${near} times, and none for one further off, two, or one not drawn`)
   }
   check(SOCIAL_CLOSE.range.out < 20 && SOCIAL_CLOSE.range.out < SOCIAL_CLOSE.alone.out, 'close is under 2 m, and nearer than anybody else may be')
   check(standsBy(() => 1)(0, 0, 0) && !standsBy(() => 0)(0, 0, 0), 'a cell that stands is in the way, and air is not')

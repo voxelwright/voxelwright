@@ -28,15 +28,15 @@ const LATE_RANGE_CELLS = 90
 export const SOCIAL_CLOSE = {
   /** How far from the body (cells), and how far off to the side of the picture's middle (the tangent: 12° and 15°). */
   range: { in: 15, out: 18 }, side: { in: 0.213, out: 0.268 },
-  /** How far round from the way the body looks (the cosine: 100° and 110°). Further round they are behind the body. */
-  round: { in: -0.174, out: -0.342 },
+  /** How far round from the way the body looks (the cosine: 85° and 90°). Further round they are behind the body. */
+  round: { in: 0.0872, out: 0 },
   /** Nobody else may be so near (cells): with two it could be either. */
   alone: { in: 22, out: 20 },
-  /** How much higher or lower they may stand (cells), and how high up them is looked for in the picture. */
-  rise: 10, chest: 11,
+  /** How much higher or lower they may stand (cells), and how far up or down the picture they may be (of half its height). */
+  rise: { in: 10, out: 12 }, high: { in: 0.9, out: 1 },
+  /** How high up them is looked for (cells). */
+  chest: 11,
 } as const
-/** How long what was seen of somebody in the way of the eye is kept (ms). */
-const SIGHT_KEPT_MS = 100
 /** Full forward view cone angle in degrees (±35° from forward). */
 export const SOCIAL_CONE_DEG = 70
 /** Maximum vertical height difference in cells (3.5 m) so roof/below-floor NPCs are excluded. */
@@ -95,9 +95,11 @@ export interface SocialEye {
 export interface SocialClose {
   /** The eye of the picture on the screen. */
   eye(): SocialEye
-  /** Whether the last picture drew them. */
+  /** Whether the last picture drew them, and where `at` says they are. */
   drawn(who: SocialCandidate): boolean
-  /** Whether nothing solid stands between the eye and them. Asked of one person, ten times a second at the most. */
+  /** Whether somebody of a shared world is on their feet as last told, before the fall is drawn. */
+  standing(who: SocialCandidate): boolean
+  /** Whether nothing solid stands between the eye and them. Asked of one person a frame at the most. */
   clear(eye: readonly [number, number, number], feet: readonly [number, number, number]): boolean
 }
 
@@ -660,7 +662,7 @@ export function closeInPicture(
   }
   if (!only) return null
   const edge = only.id === held ? 'out' : 'in', [x, y, z] = only.at
-  if (onlyOff > SOCIAL_CLOSE.range[edge] || Math.abs(y - observer.at[1]) > SOCIAL_CLOSE.rise) return null
+  if (onlyOff > SOCIAL_CLOSE.range[edge] || Math.abs(y - observer.at[1]) > SOCIAL_CLOSE.rise[edge]) return null
   const f = eye.forward, level = Math.hypot(f[0], f[2])
   if (level < 1e-4) return null
   const round = ((x - observer.at[0]) * f[0] + (z - observer.at[2]) * f[2]) / (level * onlyOff)
@@ -669,7 +671,7 @@ export function closeInPicture(
   const ahead = dx * f[0] + dy * f[1] + dz * f[2]
   const side = Math.abs(dx * eye.right[0] + dy * eye.right[1] + dz * eye.right[2])
   const high = Math.abs(dx * eye.up[0] + dy * eye.up[1] + dz * eye.up[2])
-  if (ahead <= 0 || side > ahead * SOCIAL_CLOSE.side[edge] || high > ahead * eye.tanHalf) return null
+  if (ahead <= 0 || side > ahead * SOCIAL_CLOSE.side[edge] || high > ahead * eye.tanHalf * SOCIAL_CLOSE.high[edge]) return null
   return {
     candidate: only,
     distanceCells: onlyOff,
@@ -1011,10 +1013,14 @@ export function createSocial(opts: SocialOptions): SocialController {
   }
   let witnessSet = new Set<string>()
   let target: SocialTarget | null = null
+  /** Whether `target` is somebody `beside` the runner: G and H are for them and nothing else is, and no greeting comes late to them (#2061). */
+  let aside = false
   /** Who the greeting was for when it last left the screen, and when. */
   let lost: { target: SocialTarget; at: number } | null = null
   /** The frame under way, and the last one in which the page told who is on the street: somebody not seen in that one is gone. */
   let frames = 0, toldIn = 0
+  /** Whom the page told of in that one, for `beside`. */
+  const told: (readonly Person[])[] = []
   let lastResult: SocialResult | null = null
   let barkVisibleUntil = 0
   let barkSpeaker = ''
@@ -1494,7 +1500,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         changed = setData(promptEl, 'witness', cur.isWitness ? 'true' : 'false') || changed
         if (whoEl) changed = setText(whoEl, cur.candidate.name) || changed
         const showDefuse = canDefuseActor(cur.candidate.id, nowSec)
-        const showSecondary = cur.isWitness || showDefuse
+        const showSecondary = !aside && (cur.isWitness || showDefuse)
         if (secondaryBtn && secondaryLabelEl) {
           changed = setHidden(secondaryBtn, !showSecondary) || changed
           if (showSecondary) {
@@ -1504,7 +1510,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         }
         if (talkBtn) {
           const canTalk = opts.canTalk ? opts.canTalk() : Boolean(opts.openTalk || opts.onEscalateToMind)
-          changed = setHidden(talkBtn, !(canTalk && isEscalatedActor(cur.candidate.id, nowSec))) || changed
+          changed = setHidden(talkBtn, !(canTalk && !aside && isEscalatedActor(cur.candidate.id, nowSec))) || changed
         }
       }
     }
@@ -1563,25 +1569,24 @@ export function createSocial(opts: SocialOptions): SocialController {
     return far > LATE_RANGE_CELLS || Math.abs(now.at[1] - me.at[1]) > SOCIAL_MAX_DY_CELLS ? null : { ...who, candidate: now, distanceCells: far, distanceM: Number((far / 10).toFixed(2)) }
   }
 
-  const counts = (who: SocialCandidate): boolean => (who.remote || onStreet(who.id) !== undefined) && !opts.isAway?.(who)
-  let sightOf = '', sightAt = -Infinity, inSight = false
-  /** Somebody close beside the runner whom the cone leaves out (#2061), when it has nobody: seen in the picture, and nothing else wants the key. */
-  const beside = (obs: SocialObserver, near: readonly SocialCandidate[], held: string | null, nowMs: number): SocialTarget | null => {
-    const close = opts.close
-    if (!close || !near.length) return null
-    const found = closeInPicture(obs, near, close.eye(), held, counts)
+  const counts = (who: SocialCandidate): boolean => (who.remote ? opts.close!.standing(who) : onStreet(who.id) !== undefined) && !opts.isAway?.(who)
+  /** Whether the page told of two people by this one's seed: which of them was drawn is not known. */
+  const twice = (who: SocialCandidate): boolean => {
+    let n = 0
+    for (const list of told) for (const p of list) if (p.seed === who.seed && ++n > 1) return true
+    return false
+  }
+  /** Somebody close beside the runner whom the cone leaves out (#2061), when it has nobody: seen in the picture, and nothing else wants the keys. */
+  const beside = (close: SocialClose, obs: SocialObserver, near: readonly SocialCandidate[], held: string | null, nowMs: number): SocialTarget | null => {
+    if (!near.length) return null
+    const eye = close.eye(), found = closeInPicture(obs, near, eye, held, counts)
     if (!found) return null
     const who = found.candidate
-    // (A greeting that has just gone, or goes in this frame, is still for whoever it was: nobody else comes up under that press, #3216.)
-    if (held !== null ? held !== who.id : lost && lost.target.candidate.id !== who.id && nowMs - lost.at < LATE_GREETING_MS) return null
+    // (G is still for whoever the cone has just lost: nobody else comes up under that press, #3216.)
+    if (lost && lost.target.candidate.id !== who.id && nowMs - lost.at < LATE_GREETING_MS) return null
     // (Nor where the prompt would name a key that is something else's now: a thing in the hand or in reach, or offered.)
-    if (opts.suppressKey?.(actions.codeOf('grab')) || opts.suppressKey?.(SOCIAL_KEYS.antagonize) || !close.drawn(who)) return null
-    if (sightOf !== who.id || !(nowMs - sightAt < SIGHT_KEPT_MS) || nowMs < sightAt) {
-      sightOf = who.id
-      sightAt = nowMs
-      inSight = close.clear(close.eye().eye, who.at)
-    }
-    return inSight ? { ...found, isWitness: witnessSet.has(who.id) } : null
+    if (opts.suppressKey?.(actions.codeOf('grab')) || opts.suppressKey?.(SOCIAL_KEYS.antagonize)) return null
+    return !(!who.remote && twice(who)) && close.drawn(who) && close.clear(eye.eye, who.at) ? found : null
   }
 
   // Push a non-solid mode on `input` so G/H/F only trigger when a target is actively locked, and G for a moment after.
@@ -1599,6 +1604,8 @@ export function createSocial(opts: SocialOptions): SocialController {
         return true
       }
       if (actions.matches('grab', code)) {
+        // (Somebody the cone has just lost and who is beside the runner now: this was the one press for them.)
+        lost = null
         void self.act('greet')
         return true
       }
@@ -1606,7 +1613,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         void self.act('antagonize')
         return true
       }
-      if (code === SOCIAL_KEYS.defuse) {
+      if (code === SOCIAL_KEYS.defuse && !aside) {
         const nowSec = clock() / 1000
         if (target.isWitness) {
           void self.act('intimidate')
@@ -1669,7 +1676,9 @@ export function createSocial(opts: SocialOptions): SocialController {
     observeLocal(list) {
       const nowMs = clock()
       const obs = opts.observer()
+      if (toldIn !== frames) told.length = 0
       toldIn = frames
+      if (opts.close && !destroyed) told.push(list)
       if (!isDisabled() && obs) {
         // Refresh nearby local pedestrians within 90 cells (9 m) for target-lock scanning.
         const distLabel = opts.district?.() ?? ''
@@ -1746,13 +1755,16 @@ export function createSocial(opts: SocialOptions): SocialController {
       }
       lastObsAt = obs ? [obs.at[0], obs.at[1], obs.at[2]] : null
       frames++
-      const had = target
+      const held = target?.candidate.id ?? null, had = aside ? null : target
       const near = obs ? collectCandidates(nowMs) : []
-      target = obs
-        ? selectSocialTarget(obs, near, { witnessIds: witnessSet }) ?? beside(obs, near, had?.candidate.id ?? null, nowMs)
-        : null
+      target = obs ? selectSocialTarget(obs, near, { witnessIds: witnessSet }) : null
       if (target) lost = null
       else if (had) lost = { target: had, at: nowMs }
+      aside = false
+      if (!target && obs && opts.close) {
+        target = beside(opts.close, obs, near, held, nowMs)
+        aside = target !== null
+      }
       renderDom(nowMs)
     },
 
@@ -1769,7 +1781,7 @@ export function createSocial(opts: SocialOptions): SocialController {
           const next = applyCitySnapshot(json, clock())
           // Re-evaluate target witness flag & render status pill immediately.
           if (target) {
-            target = { ...target, isWitness: witnessSet.has(target.candidate.id) }
+            target = { ...target, isWitness: !aside && witnessSet.has(target.candidate.id) }
           }
           renderDom(clock())
           return next

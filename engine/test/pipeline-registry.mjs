@@ -1036,11 +1036,11 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
     const crowd = [body(1, -50), body(2, -50), body(3, -50, { who: 'town/ada' }), body(4, -2), body(5, -400), body(6, -46, { own: true })]
     const eye = { eye: [0, 16, 0], eyeFine: [0, 16, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.55 }
     const draw = () => folk.prepare({ format, size: [1280, 720] }, eye, 0)
-    const drew = () => [folk.drewClose(1), folk.drewClose(2), folk.drewClose(3, 'town/ada'), folk.drewClose(3), folk.drewClose(4), folk.drewClose(5), folk.drewClose(6)]
+    const drew = () => [[1, -50], [2, -50], [3, -50, 'town/ada'], [3, -50], [4, -2], [5, -400], [6, -46], [1, -52.9], [1, -53.1]].map(([seed, z, who]) => folk.drewClose(seed, [0, 0, z], who))
     folk.characters = { beginFrame() {}, claim: (p) => (p.seed === 2 ? 'hidden' : 'figure'), endFrame() {}, prepare: () => false }
     folk.from = [() => crowd]; march.sun.s = [0, 1, 0]
     draw()
-    assert.deepEqual(drew(), [true, false, true, false, false, false, false], 'only who was drawn close to the eye is known as drawn')
+    assert.deepEqual(drew(), [true, false, true, false, false, false, false, true, false], 'only who was drawn close to the eye is known as drawn, and only there')
     crowd.length = 0
     draw()
     assert.ok(drew().every((d) => !d), 'and nobody once they are gone')

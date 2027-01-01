@@ -1116,7 +1116,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     remembering: localUi.remembering,
     carSummon: localUi.carSummon, garageChoice: localUi.garageChoice, summonCarNow: localUi.summonCarNow,
     carKinds: streetKept.carKinds, carKindOf: localUi.carKindOf, onLoan: localUi.onLoan, remadeOf: localUi.remadeOf, carWheels,
-    stageWorkbench, folk, avatar, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked,
+    stageWorkbench, folk, getFolk: () => gpuSvc.pipelines?.folk ?? null, avatar, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked,
     finishLoading: finishLoadingWithGate,
     awaitBootGate: honestBoot ? () => bootGateDone.then(() => undefined) : undefined,
     laid, jumpEye,

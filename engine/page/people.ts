@@ -39,6 +39,8 @@ import { drawGhosts, farFrom, GHOST_WGSL, type GhostDraw, ghostPhase, IN_HAND } 
 const NEAR_EYE = 14
 /** How near the eye those are whom `People.drewClose` knows of, cells: the eye's own way behind a runner, and a little beyond them. */
 const CLOSE_DRAWN = 90
+/** How far from where they are said to be they may be drawn and still be drawn there, cells. */
+const DRAWN_THERE = 3
 /** How near the eye a body's nearest part is, cells: a lying body's (`ragdollPose`) by its limbs, a standing one's by the line from its feet to its head. */
 function nearEye(p: Person, eye: readonly number[]): number {
   const limbs = p.ragdollPose?.limbs
@@ -1962,8 +1964,8 @@ export interface People {
    * under an open canopy), people with a character left undrawn (`hidden`, #1097), and the smoothed time it took.
    */
   readonly drawn: { people: number; boxes: number; figures: number; hidden: number; ms: number }
-  /** Whether the last frame drew somebody close to the eye (`CLOSE_DRAWN`): by `who` where they have one, else by seed. */
-  drewClose(seed: number, who?: string): boolean
+  /** Whether the last frame drew somebody at `at` (their feet) and close to the eye (`CLOSE_DRAWN`): by `who` where they have one, else by seed. */
+  drewClose(seed: number, at: readonly [number, number, number], who?: string): boolean
   /** Optional skinned character renderer (`characters.ts`) attached lazily when player/NPC avatars are used. */
   characters?: CharacterRenderer | null
   /** Optional ground sampler `(x, z, refY) -> feetY` (world cells) for per-foot skinned grounding (#1078). */
@@ -2544,7 +2546,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   }
   const drawn = { people: 0, boxes: 0, figures: 0, hidden: 0, ms: 0 }
   /** Who of those close to the eye the last frame drew, as `drewClose` is asked. */
-  const closeDrawn: (number | string)[] = []
+  const closeDrawn: { by: number | string; at: readonly [number, number, number] }[] = []
   let preparedBoxes = 0, preparedLies = 0, preparedNamed = 0, preparedLeft = 0
   let preparedSkinned = false
   let preparedPanes: GPUTextureView | null = null
@@ -2675,7 +2677,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     },
     from: [],
     drawn,
-    drewClose: (seed, who) => closeDrawn.includes(who ?? seed),
+    drewClose: (seed, at, who) => closeDrawn.some((d) => d.by === (who ?? seed) && Math.hypot(d.at[0] - at[0], d.at[1] - at[1], d.at[2] - at[2]) <= DRAWN_THERE),
     characters: null,
     footGround: null,
     get hasSkinned() { return preparedSkinned },
@@ -2772,7 +2774,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         if (shoes) p.shoeContacts = undefined
         if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = undefined
         if (placed === 'hidden') { drawn.hidden++; continue }
-        if (!p.own && off < CLOSE_DRAWN) closeDrawn.push(p.who ?? p.seed)
+        if (!p.own && off < CLOSE_DRAWN) closeDrawn.push({ by: p.who ?? p.seed, at })
         const claimedBySkinned = placed === 'skinned', carries = p.nearEye?.gear ?? true
         const boxBefore = n / EACH
         const lod = off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0
