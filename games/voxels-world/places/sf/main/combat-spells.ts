@@ -883,6 +883,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       handUp: [h[3], h[4], h[5]],
       handBack: [h[6], h[7], h[8]],
       yaw: f.yaw,
+      drawn: me.figure.handDrawn,
     }
   }
 

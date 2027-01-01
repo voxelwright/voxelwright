@@ -28,8 +28,10 @@ node test/player.mjs      # measures it in Chrome and WebKit; pictures in ~/.vil
   vehicle portraits to `dist/page/valet/`, preserving the paths the phone app uses to load each model and paint color.
 - **The host** (`serve.ts`) serves plain files as a static host would: the usual types (including character `.chr` packs, `.glb` models, `.vlod` vehicle LOD packs, `.hse` generated buildings, `.webmanifest`, `.pack`, `.mp3`, `.wav`, `.ogg`, and the landing's gzipped `.gz` binaries), an ETag, ten minutes'
   keeping, and none of the page server's headers (no COOP, COEP or CSP). Unless asked to serve plainly, it also sends
-  a file's `.br` copy to a browser that takes Brotli and keeps `releases/`, content-hashed asset bundles (`/assets/*`), `loading-*.webp` and hashed kit CSS a year (`immutable`), as the realm's host does. Tests
-  import its `plain()`.
+  a file's `.br` copy to a browser that takes Brotli and keeps `releases/`, content-hashed asset bundles (`/assets/*`), `loading-*.webp` and hashed kit CSS a year (`immutable`), as the realm's host does.
+  A file kept only as its `.br` copy, as in an assembled release (`dist-world`), is served at its own path too: as that
+  copy to a browser that takes Brotli, unpacked to any other (and when serving plainly). The copy is sent as stored,
+  so a broken one is a 500 only where the host has to unpack it. A path with a `..` in it is a 404. Tests import its `plain()`.
 
 ## A scene
 

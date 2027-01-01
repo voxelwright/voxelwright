@@ -47,7 +47,7 @@ import type { DrawnJoints } from '../../engine/page/character-renderer.ts'
 import { skinShoes, surface as shoeSurface } from './shoe-contacts.ts'
 import { TAKES } from './climb-clips.ts'
 import { climbOver } from './character-climb.ts'
-import { createWeaponHold, dropHold, holdWeapon, placeHeld, straighten, type WeaponHold } from './weapon-hold.ts'
+import { byStillHand, createWeaponHold, dropHold, holdWeapon, placeDrawn, placeHeld, straighten, swingArm, swingBlends, swingLeaves, type WeaponHold } from './weapon-hold.ts'
 import { RISES, type RiseTake } from './character-rise.ts'
 import {
   forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, qrot, quatFromMat, rotateNodeModelAxis, solveLeg, solveTwoBone,
@@ -1599,6 +1599,7 @@ export function snapshotPose(
   // A whole-body blend already starts from the lowered hips in outT.
   if (mask === null) inst.settleDrop = 0
   requestPoseInertialize(inst.inertializer, inst.outT, inst.outR, inst.outS, duration, mask, blendModel)
+  swingLeaves(inst)
 }
 
 const SNAP_MODEL_SCRATCH = new Float32Array(16)
@@ -3781,9 +3782,17 @@ function keepLandedSoles(inst: CharacterAnimInstance, p: Person, anchor: ArrayLi
   }
   if (landed.lift[0] < 0 && landed.lift[1] < 0) landed.y = NaN
   if (lifted) {
-    forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
+    // (Only the legs: the arms are drawn where `swingArm` laid them, which is not in `localR`.)
+    forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm, legNodes(inst.asset, rig.legL[0], rig.legR[0]))
     writeJointPalette(inst)
   }
+}
+const legs = new WeakMap<CharacterAsset, number[]>()
+/** The joints of both legs with all that hangs on them, each after the one it hangs on. */
+function legNodes(asset: CharacterAsset, left: number, right: number): number[] {
+  let all = legs.get(asset)
+  if (!all) { all = []; for (const n of asset.evalOrder) if (n === left || n === right || all.includes(asset.nodes[n].parent)) all.push(n); legs.set(asset, all) }
+  return all
 }
 
 /** Clearance above `cabin.floorY` (world cells) so seated shoes rest on the footwell carpet and stay clear of the underbody tray. */
@@ -3938,7 +3947,8 @@ export function stepCharacterRootOnly(
   inst.wasInCar = Boolean(p.inCar)
 
   // Rebuild world-space weapon hand attachment from the held worldMats + updated model matrix (zero bone resampling).
-  if (!placeHeld(inst, p, anchor)) updateRightHandAttachment(inst, p, anchor, inst.lastSidearmCarry, 1)
+  if (!placeHeld(inst, p, anchor)) byStillHand(inst, () => updateRightHandAttachment(inst, p, anchor, inst.lastSidearmCarry, 1))
+  placeDrawn(inst, p, anchor)
   updateChestAttachment(inst, p, anchor)
 
   return {
@@ -4389,6 +4399,7 @@ export function stepCharacterAnim(
     inst.snapElapsed = inst.snapDuration
     inst.modelBlendElapsed = inst.modelBlendDuration
   } else {
+    swingBlends(inst, dt, hasTargetVel && !ragOn ? inst.inertializer.targetVelR : null)
     if (inst.inertializer.pending) {
       if (ragOn) hasTargetVel = false
       commitPoseInertializer(
@@ -4513,6 +4524,7 @@ export function stepCharacterAnim(
   if (lodTier === 0 && !override?.clip && !ragOn && HELD_IN.has(inst.activeState)) holdWeapon(inst, p, anchor, dt, snapImmediate || teleported)
   else dropHold(inst.hold)
   const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt
+  swingArm(inst, dt, snapImmediate || teleported, poseDt)
   if (inst.hasOut && !snapImmediate && !teleported && poseDt > 1e-4) {
     recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))
   } else if (!inst.hasOut || snapImmediate || teleported) {
@@ -4550,6 +4562,7 @@ export function stepCharacterAnim(
   inst.prevAnchor[2] = anchor[2]
 
   placeHeld(inst, p, anchor)
+  placeDrawn(inst, p, anchor)
   updateChestAttachment(inst, p, anchor)
   ;(p as { at: Person['at'] }).at = pageAt
 
