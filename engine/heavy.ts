@@ -32,7 +32,9 @@
 //   node engine/heavy.ts cancel <id>
 //   node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 //
-// `status`, and `wait` while it waits, say why each waiting job has not begun, by the rules it is held back by.
+// `status`, and `wait` while it waits, say why each waiting job has not begun, by the rules it is held back by, and
+// which jobs behind it could start now if it were not in line (`blockedReadyBehind`). `submit` says on stderr when a
+// `--ram` is more than there is to give now, or far over its kind's guess with no run of its label to go by.
 // `wait` also says when a GPU job shared the card with others of the queue, as its timings may then be off, and what
 // builds and tests from outside the queue ran beside an `--exclusive` or `--alone` job, and what GPU memory processes
 // outside the queue held during a GPU job. The first GPU job never waits for GPU memory: `wait-vram` does, holding nothing.
@@ -564,7 +566,7 @@ function slotFor(t: Ticket, live: Ticket[], cfgOrOverlap: boolean | Partial<Conf
 
 const jobName = (t: Pick<Ticket, 'kind' | 'label'>) => `${t.kind}${t.label ? ` ${t.label}` : ''}`
 /** The first few of these jobs by name. */
-const jobNames = (list: Ticket[]) => `${list.slice(0, 4).map(jobName).join(', ')}${list.length > 4 ? ` and ${list.length - 4} more` : ''}`
+const jobNames = (list: Pick<Ticket, 'kind' | 'label'>[]) => `${list.slice(0, 4).map(jobName).join(', ')}${list.length > 4 ? ` and ${list.length - 4} more` : ''}`
 
 /**
  * What ticket `t`, waiting in `live`, waits for, in words: null exactly when its runner would start it (and for one that
@@ -635,6 +637,21 @@ function ramWait(t: Ticket, live: Ticket[], cfgOrOverlap: boolean | Partial<Conf
   }
   const before = starting.length ? ` and ${budget.availableForNewMb - left} MB for ${jobNames(starting)} ahead` : ''
   return `main memory (${left} MB budget after ${budget.reservedToComeMb} MB reserved${before}, needs ${ramNeed(t)} MB)`
+}
+
+/**
+ * The jobs behind `t` that `t` alone holds back: each could start now if `t`, which waits and cannot start, were not in
+ * line. In the order of the line. None for a job that runs, is ready or is not in the line, and none while a lane on
+ * flock goes first. `ctx.vram` is the card as the GPU jobs behind see it, so it is wanted for a CPU job `t` too.
+ */
+export function blockedReadyBehind(t: Ticket, live: Ticket[], cfgOrOverlap: boolean | Partial<Config>, ctx: WaitContext = {}): Ticket[] {
+  const at = live.findIndex((o) => o.id === t.id)
+  if (at < 0 || t.state === 'running' || live[at].state === 'running' || ctx.legacyWaits) return []
+  const { gpuFree = true, vram = null, ram = null, now = Date.now(), heldRam = readHeldRam(live) } = ctx
+  const may = (o: Ticket, line: Ticket[]) => mayStart(o, line, cfgOrOverlap, gpuFree, o.cls === 'gpu' ? vram : null, now, ram, heldRam)
+  if (may(t, live)) return []
+  const without = live.filter((o) => o.id !== t.id)
+  return live.slice(at + 1).filter((o) => o.state !== 'running' && !may(o, live) && may(o, without))
 }
 
 /** Legacy (`flock`) holders and waiters of heavy.lock other than the queue's own, from /proc/locks. */
@@ -961,12 +978,22 @@ async function exec(id: string) {
 async function waitFor(id: string, maxMs = Infinity) {
   const began = Date.now()
   let said = 0, card: { at: number; vram: Vram | null } | null = null
-  /** What job `t` of `live` waits for, in brackets, or nothing. The card's reading serves again for 5 s: nvidia-smi can take over a second, and `--max` is short. */
+  /** The card's reading serves again for 5 s: nvidia-smi can take over a second, and `--max` is short. */
+  const cardVram = () => {
+    if (!card || Date.now() - card.at >= 5000) { const vram = probeGpuVram(); card = { at: Date.now(), vram } }
+    return card.vram
+  }
+  /** What job `t` of `live` waits for, and which ready jobs it holds back, in brackets, or nothing. */
   const reason = (t: Ticket, live: Ticket[], cfg: Config) => {
     if (t.state === 'running') return ''
-    if (t.cls === 'gpu' && !(card && Date.now() - card.at < 5000)) { const vram = probeGpuVram(); card = { at: Date.now(), vram } }
-    const why = explainWait(t, live, cfg, { ...lookAround(t.cls, live, cfg, card?.vram ?? null), gpuTurns: gpuTurns() })
-    return why ? ` (${why})` : ''
+    // (A CPU job's runner does not look at the card: its reading is only for the GPU jobs behind it, if there are any.)
+    const gpuBehind = live.slice(live.findIndex((o) => o.id === t.id) + 1).some((o) => o.cls === 'gpu' && o.state !== 'running')
+    const vram = t.cls === 'gpu' || gpuBehind ? cardVram() : null
+    const seen = lookAround(t.cls, live, cfg, vram)
+    const why = explainWait(t, live, cfg, { ...seen, vram: t.cls === 'gpu' ? vram : null, gpuTurns: gpuTurns() })
+    if (!why) return ''
+    const blocked = blockedReadyBehind(t, live, cfg, seen)
+    return ` (${why}${blocked.length ? `; holding back ready: ${jobNames(blocked)}` : ''})`
   }
   for (;;) {
     const ended = readLog().findLast((e) => e.id === id)
@@ -1721,6 +1748,25 @@ export function submitVramAdvice(cls: JobClass, vramMb: number, headroomMb: numb
   return `heavy: note: only ${vram.freeMb} MB VRAM is free now${outside ? ` — ${outside}` : ''}; the first GPU job does not wait on VRAM: ${fix}`
 }
 
+/**
+ * What to say of a `--ram` as it is submitted, by the line before it came, or null: that it is more than main memory has
+ * to give while other jobs run, else that it is twice its kind's guess or more with no run to go by. `measured`: runs of
+ * its label were, so the second is not said. Advice only: no rule of the queue reads it.
+ */
+export function submitBudgetAdvice(kind: string, label: string, reservedMb: number, { exclusive = false, alone = false }: { exclusive?: boolean; alone?: boolean }, live: Ticket[], cfgOrOverlap: boolean | Partial<Config>, ram: Ram | null, now = Date.now(), heldRam?: HeldRam, measured = false): string | null {
+  if (!Object.hasOwn(KINDS, kind) || !Number.isFinite(reservedMb) || reservedMb <= 0) return null
+  const k = KINDS[kind], budget = ramBudget(live, cfgOrOverlap, ram, now, heldRam)
+  // (With none running the first job starts whatever it asks for.)
+  if (budget && reservedMb > budget.availableForNewMb && live.some((o) => o.state === 'running')) {
+    const then = alone ? 'this --alone job will wait on main memory and hold back later jobs until it runs'
+      : exclusive ? `this --exclusive job will wait on main memory and hold back later ${k.cls} jobs until it runs`
+        : 'this job will wait on main memory until running jobs finish or release RAM'
+    return `heavy: note: --ram ${reservedMb} MB exceeds current RAM budget (${budget.availableForNewMb} MB available; ${kind} default is ${k.ramMb} MB) — ${then}`
+  }
+  if (measured || reservedMb < 2 * k.ramMb) return null
+  return `heavy: note: --ram ${reservedMb} MB for ${kind}${label ? ` ${label}` : ''} has no prior label history and is ${(reservedMb / k.ramMb).toFixed(1)}x the ${kind} default (${k.ramMb} MB) — omit --ram to use the default and auto-size from runs`
+}
+
 const WAIT_VRAM_USAGE = 'node engine/heavy.ts wait-vram <mb> [--streak <n>] [--interval <sec>] [--max <sec>] [--json]'
 /** How many readings in a row may fail once one was had: nvidia-smi is slow to answer on a busy card. */
 const VRAM_MISSES = 3
@@ -1815,7 +1861,8 @@ function status({ last = 10, json = false }: { last?: number; json?: boolean } =
   const budget = ramBudget(live, cfg, ram, now, heldRam)
   const running = live.filter((t) => t.state === 'running').map((t) => ({ ...t, nowRamMb: heldRam.get(t.id) ?? null, ramToComeMb: ramToCome(t, now, heldRam) }))
   // (A CPU job's runner does not look at the card.)
-  const waiting = live.filter((t) => t.state !== 'running').map((t) => ({ ...t, waitReason: explainWait(t, live, cfg, { ...seen, vram: t.cls === 'gpu' ? vram : null, gpuTurns: turns }) }))
+  const waiting = live.filter((t) => t.state !== 'running').map((t) => ({ ...t, waitReason: explainWait(t, live, cfg, { ...seen, vram: t.cls === 'gpu' ? vram : null, gpuTurns: turns }),
+    blockingReady: blockedReadyBehind(t, live, cfg, seen).map((b) => ({ id: b.id, kind: b.kind, label: b.label, prio: b.prio })) }))
   if (json) { console.log(JSON.stringify({ ...cfg, maxTurns, vram, ram, ramBudget: budget, outsideQueue, outsideGpu, running, waiting, legacy, turns, last: done }, null, 2)); return }
   const where = (t: Ticket) => formatWhere(t.worktree, t.cwd)
   const name = (t: Pick<Ticket, 'kind' | 'label'> & Partial<Pick<Ticket, 'alone' | 'exclusive'>>) => `${jobName(t)}${t.alone ? ' [alone]' : t.exclusive ? ' [exclusive]' : ''}`
@@ -1828,9 +1875,10 @@ function status({ last = 10, json = false }: { last?: number; json?: boolean } =
   const doing = (t: Ticket) => (!t.started ? `first in line${t.turnTaken ? `, holding a GPU turn ${secs(now - t.turnTaken)}` : ''}, waiting ${secs(now - t.submitted)} so far for heavy.lock`
     : t.cls === 'gpu' && !t.turnAt ? `has heavy.lock, waiting for a GPU turn (${secs(now - t.submitted)} since it came)`
       : `waited ${secs((t.turnAt ?? t.started) - t.submitted)}, running ${secs(now - (t.turnAt ?? t.started))}`)
-  for (const t of running) out.push(`  ${t.id}  ${name(t)}  ${where(t)}  ${doing(t)}${ramNeed(t) > 0 ? `  ram ${t.nowRamMb ?? '?'}/${ramNeed(t)} MB` : ''}`)
+  const prio = (t: Ticket) => (t.prio ? `prio ${t.prio > 0 ? 'high' : 'low'}` : '')
+  for (const t of running) out.push(`  ${t.id}  ${name(t)}  ${where(t)}  ${doing(t)}${ramNeed(t) > 0 ? `  ram ${t.nowRamMb ?? '?'}/${ramNeed(t)} MB` : ''}${t.prio ? `  ${prio(t)}` : ''}`)
   out.push(`waiting (${waiting.length}):`)
-  waiting.forEach((t, i) => out.push(`  ${i + 1}. ${t.id}  ${name(t)}  ${where(t)}  waiting ${secs(now - t.submitted)}${t.vramMb ? ` vram ${t.vramMb} MB` : ''} ram ${ramNeed(t)} MB${t.prio ? ` prio ${t.prio > 0 ? 'high' : 'low'}` : ''} — ${t.waitReason ?? 'ready'}`))
+  waiting.forEach((t, i) => out.push(`  ${i + 1}. ${t.id}  ${name(t)}  ${where(t)}  waiting ${secs(now - t.submitted)}${t.vramMb ? ` vram ${t.vramMb} MB` : ''} ram ${ramNeed(t)} MB${t.prio ? ` ${prio(t)}` : ''} — ${t.waitReason ?? 'ready'}${t.blockingReady.length ? `; holding back ready: ${jobNames(t.blockingReady)}` : ''}`))
   const outside = formatOutsideQueue(outsideQueue)
   if (outside) out.push(outside)
   const onCard = formatOutsideGpu(outsideGpu)
@@ -1930,7 +1978,10 @@ async function main() {
   }
   // Looked at before it is submitted, as it may have begun to fill the card right after.
   const { cls, vramMb } = KINDS[kind]
-  const full = cls === 'gpu' ? submitVramAdvice(cls, opts.vram !== undefined ? Number(opts.vram) : vramMb, readConfig().vramHeadroomMb, liveTickets({ readOnly: true }), probeGpuVram()) : null
+  const cfg = readConfig(), liveBefore = liveTickets({ readOnly: true })
+  const full = cls === 'gpu' ? submitVramAdvice(cls, opts.vram !== undefined ? Number(opts.vram) : vramMb, cfg.vramHeadroomMb, liveBefore, probeGpuVram()) : null
+  const ramGiven = opts.ram !== undefined, label = opts.label ?? '', measured = ramGiven && ramBefore(kind, label) !== null
+  const ramBeforeSubmit = ramGiven ? probeRam() : null, heldBefore = ramGiven ? readHeldRam(liveBefore) : undefined
   const job = submit(kind, rest, {
     prio: opts.prio ?? 'normal', label: opts.label ?? '',
     vramMb: opts.vram !== undefined ? Number(opts.vram) : null, ramMb: opts.ram !== undefined ? Number(opts.ram) : null, exclusive: !!opts.exclusive, alone: !!opts.alone,
@@ -1938,8 +1989,12 @@ async function main() {
   })
   console.log(JSON.stringify(job))
   // On stderr: what is read from stdout is the job alone.
-  const pre = opts.ram !== undefined ? submitRamAdvice(kind, opts.label ?? '', Number(opts.ram), readLog()) : null
+  const pre = ramGiven ? submitRamAdvice(kind, opts.label ?? '', Number(opts.ram), readLog()) : null
   if (pre) console.error(`heavy: note: --ram ${pre.reservedMb} MB for ${kind} ${opts.label} is ${(pre.reservedMb / pre.peakMb).toFixed(1)}x its recent peak (${pre.peakMb} MB); omit --ram to auto-size or pass --ram ${pre.suggestedMb}`)
+  else if (ramGiven) {
+    const budgetNote = submitBudgetAdvice(kind, label, Number(opts.ram), { exclusive: !!opts.exclusive, alone: !!opts.alone }, liveBefore, cfg, ramBeforeSubmit, Date.now(), heldBefore, measured)
+    if (budgetNote) console.error(budgetNote)
+  }
   if (full) console.error(full)
   if (submitOnly) return 0
   return waitFor(job.id)

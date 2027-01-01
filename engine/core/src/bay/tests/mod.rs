@@ -4542,6 +4542,27 @@ fn hero_bridge_y_matches_golden_gate_deck_and_viaduct_clears_raw_lidar_mass() {
     clear();
 }
 
+/// A guide may be told with a height that is no roadway's. What comes of it is no slope, and never a leg's push.
+#[test]
+fn a_slope_that_is_no_number_is_level() {
+    use crate::landmark_shapes::{Frame, Guide, GuideKnot, LandmarkShapes, OVER_GUIDE};
+    clear();
+    begin();
+    landmarks(true);
+    let mut pack = landmarks::a_bridge(9004);
+    let shapes = pack.shapes.as_ref().unwrap().shapes().to_vec();
+    let guide = Guide { u0: -1.0, du: 1.0, knots: [5.0, 5.0, 1e38].map(|y| GuideKnot { y, ..GuideKnot::default() }).to_vec() };
+    pack.shapes = Some(LandmarkShapes::new(vec![guide], vec![Frame { height: OVER_GUIDE, follows: true, ..Frame::FOOT }], shapes).unwrap());
+    assert_eq!(landmarks::load(&pack.encode_lnd1()), 1);
+    assert_eq!(hero(9004, 5000, 5000, 40, 0), 1);
+    let cell = [4999, 89, 5005];
+    let (h, _, grade) = road::graded_on(kind_single(cell[0], cell[1], cell[2]), cell, 0.5, 0.5).expect("the deck");
+    STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
+    landmarks::drop_pack(9004);
+    clear();
+    assert!(h.is_finite() && grade == [0.0; 2], "{h} {grade:?}");
+}
+
 /// A bridge told by its shapes is cells a step high at a time (#2325). A wheel rolls on the roadway they stand for, here on a
 /// bridge turned 30 degrees: over its painted lines and its joints too, and by the top cell of each column only. Where that
 /// one is gone it falls into the hole, and nothing else is rounded off.
@@ -4566,6 +4587,8 @@ fn a_wheel_rolls_on_the_smooth_deck_of_a_bridge_told_by_its_shapes() {
         let (h, runoff) = road::profile_on(laid, [cx, y, cz], x - x.floor(), z - z.floor()).expect("the deck");
         assert!((h - truth(x, z)).abs() < 0.02, "at {x}, {z}: {h} is no {}", truth(x, z));
         assert!((-0.06..-0.03).contains(&runoff), "a grade of 3 in 100 sheds some water: {runoff}");
+        let (_, _, [gx, gz]) = road::graded_on(laid, [cx, y, cz], x - x.floor(), z - z.floor()).unwrap();
+        assert!((gx - (0.03 * c - 0.01 * s)).abs() < 1e-3 && (gz - (0.03 * s + 0.01 * c)).abs() < 1e-3, "it climbs {gx}, {gz} at {x}, {z}");
         met[match material(laid) { ASPHALT => 0, PLASTER => 1, CONCRETE => 2, other => panic!("a roadway of {other}") }] += 1;
         // (Within a millimetre of a tie the next one is as near.)
         if (truth(cx as f32 + 0.5, cz as f32 + 0.5) - (y + 1) as f32).abs() > 0.49 {
@@ -4578,6 +4601,10 @@ fn a_wheel_rolls_on_the_smooth_deck_of_a_bridge_told_by_its_shapes() {
     }
     assert!(met[0] > 3000 && met[1] > 50 && met[2] > 50, "{met:?} places on the blacktop, on paint and on joints");
     assert!(road::profile_on(kind(ASPHALT, OWN), [5000, 89, 5120], 0.5, 0.5).is_none(), "beside the deck");
+    // Its last half metre climbs as the rest does.
+    let y = (60..120).rev().find(|&y| kind_single(5385, y, 5222) != 0).expect("its end");
+    let (_, runoff, [gx, gz]) = road::graded_on(kind_single(5385, y, 5222), [5385, y, 5222], 0.5, 0.5).unwrap();
+    assert!(runoff == 0.0 && (gx - (0.03 * c - 0.01 * s)).abs() < 1e-3 && (gz - (0.03 * s + 0.01 * c)).abs() < 1e-3, "{gx}, {gz} at its end");
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
     landmarks::drop_pack(9004);
     clear();

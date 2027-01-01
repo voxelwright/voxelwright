@@ -1095,6 +1095,7 @@ export class PoliceSystem {
     this.bustTimer = 0
     this.outcomeTimer = 0
     this.fixerTimer = 0
+    this.seenVehicleKey = null // the next pursuit has not seen any car yet (#2061)
     this.vehicleSwappedUnseen = false
     this.layingLowIndoors = false
     this.pendingWitnesses.length = 0
