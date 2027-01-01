@@ -34,8 +34,8 @@ export interface SummonOptions {
   hud: Hud
   /** Current player anchor in 10 cm world cells (feet if on foot, else camera pose) and facing yaw (0 = North/-z). */
   origin(): { x: number; z: number; yaw: number }
-  /** Which way the player looks (0 = North/-z), if that is not how they stand (`origin`): what "behind you" is said from. */
-  look?(): number
+  /** The camera (cells) and the way it looks (0 = North/-z), which stands behind and beside the player: what "straight ahead" is said from. Without one, `origin`. */
+  eye?(): { x: number; z: number; yaw: number }
   /** Optional street life graph for instant road-aligned placement in SF pilot squares. */
   street(): Street | null
   /** Optional citywide OSM street ways lookup (bay.ts `names`) for all 155 squares of San Francisco. */
@@ -101,8 +101,15 @@ const FLAT = 1 / 5.5, FLATTER = 60
 
 /** How long the notice of a delivered car is up at most (ms): the car may be behind the player, and is a few metres' walk (#3216). */
 const TOLD_MS = 20_000
-/** The ways it may be from someone, a quarter turn each, clockwise from ahead, and how far past a quarter's edge a turn goes before the words change (radians). */
-const WAYS = ['ahead of you', 'on your right', 'behind you', 'on your left'] as const, EDGE = Math.PI / 18
+/** The ways it may be from the camera, a quarter turn each, clockwise from ahead, and how far past a quarter's edge a turn goes before the words change (radians). */
+const WAYS = ['ahead', 'on your right', 'behind you', 'on your left'] as const, EDGE = Math.PI / 18
+/**
+ * It is straight ahead once the middle of the picture comes within `in` of its own middle, until that is over `out` from it:
+ * shares of half its width as seen from there, and never less than `least` (radians), for a hand to find it far off. A
+ * fixed angle will not do: 12 degrees at 15 m takes in the next car of a row. About half its width is what stays clear of
+ * the cars beside it, in bays too, where a car near by shows its flank.
+ */
+const STRAIGHT = { in: 0.35, out: 0.55, least: { in: Math.PI / 90, out: Math.PI / 51 } }
 /** Further from where it was set down than this (cells), somebody has driven or pushed it off. */
 const DRIVEN_OFF = 80
 /** The furthest off a valet sets a car down, and some (cells): a place beyond it is not its own yet. */
@@ -141,19 +148,19 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   }
   let lastAt = -Infinity
   /** The notice of the car just delivered: where the car was set down, and which way it was last said to be. */
-  let delivery: { notice: Notice | null; car: Thing; from: readonly number[] | null; way: number } | null = null
+  let delivery: { notice: Notice | null; car: Thing; from: readonly number[] | null; way: number; straight: boolean } | null = null
 
   const dismissNotice = () => {
     delivery?.notice?.()
     delivery = null
   }
-  /** What the notice says now; `way` is kept until the player has turned well past its edge. Null once there is no such car to walk to. */
+  /** What the notice says now; `way` and `straight` are kept until the player has turned well past its edge. Null once there is no such car to walk to. */
   const deliveredWords = (d: NonNullable<typeof delivery>): string | null => {
     // (In a shared world a car whose body changes is a new thing with the same record.)
     const { ref } = d.car
     if (!d.car.alive && ref) d.car = opts.alive.things.find((t) => t.ref === ref && t.alive) ?? d.car
     if (!d.car.alive || d.car.state?.wrecked || opts.alive.company?.(d.car).some((p) => p.seat === 'driver')) return null
-    const o = opts.origin(), at = opts.alive.where(d.car)?.at ?? null
+    const o = opts.origin(), eye = opts.eye?.() ?? o, where = opts.alive.where(d.car), at = where?.at ?? null
     // (A shared world's car may be known before its place is.)
     if (at && !d.from && Math.hypot(at[0] - o.x, at[2] - o.z) < NEARBY) d.from = [...at]
     if (at && d.from && Math.hypot(at[0] - d.from[0], at[2] - d.from[2]) > DRIVEN_OFF) return null
@@ -161,12 +168,20 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     const press = `press ${pad ? '△ / Y' : actions.glyph('vehicle', 'keyboard')}`, name = (d.car.name || 'car').slice(0, 32)
     // The car F is for just now, by the prompt's own rule: beside another like it the notice goes on pointing to this one.
     if (opts.alive.near === d.car) return `This is your ${name}: ${touch ? 'tap the wheel' : press}`
-    if (at && d.from) {
-      const off = Math.atan2(at[0] - o.x, o.z - at[2]) - (opts.look?.() ?? o.yaw)
+    let way: string | undefined
+    if (at && where && d.from) {
+      const x = at[0] - eye.x, z = at[2] - eye.z, off = Math.atan2(x, -z) - eye.yaw
       const turned = (from: number) => Math.atan2(Math.sin(off - from), Math.cos(off - from))
       if (d.way < 0 || Math.abs(turned(d.way * Math.PI / 2)) > Math.PI / 4 + EDGE) d.way = (Math.round(turned(0) / (Math.PI / 2)) + 4) % 4
+      way = WAYS[d.way]
+      // Half its width as seen from there: its length across the line to it, and its breadth.
+      const { size, motor } = d.car, long = motor.front < 2 ? 0 : 2, away = Math.max(1, Math.hypot(x, z)), [fx, , fz] = where.front
+      const half = Math.atan((Math.abs(fx * z - fz * x) * size[long] + Math.abs(fx * x + fz * z) * size[2 - long]) / 2 / away / away)
+      const side = turned(0), edge = d.straight ? 'out' : 'in'
+      d.straight = d.way === 0 && Math.abs(side) < Math.max(STRAIGHT.least[edge], half * STRAIGHT[edge])
+      if (d.way === 0) way = d.straight ? 'straight ahead' : `ahead, to the ${side > 0 ? 'right' : 'left'}`
     }
-    return `Your ${name} is ${WAYS[d.way] ?? 'nearby'}: walk up to it${touch ? ', look at it and tap the wheel' : ` and ${press}`}`
+    return `Your ${name} is ${way ?? 'nearby'}: walk up to it${touch ? ', look at it and tap the wheel' : ` and ${press}`}`
   }
   const isTouch = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 
@@ -615,7 +630,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         active = result
         dismissNotice()
         report('delivered')
-        delivery = { notice: null, car: result, from: null, way: -1 }
+        delivery = { notice: null, car: result, from: null, way: -1, straight: false }
         const words = deliveredWords(delivery)
         if (words) delivery.notice = opts.hud.notice(words, TOLD_MS, undefined, { yields: true }) ?? null
         else delivery = null

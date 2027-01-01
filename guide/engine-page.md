@@ -404,7 +404,7 @@ SF posts street impulses before requesting the next physics step and pauses addi
 
 ## Summon a car
 
-Open the in-game phone (`↑` or touch phone button) → **Valet** → **Your vehicle** to pick from the launch fleet, preview a paint swatch, and press **Request vehicle** on foot to park it on a clear nearby street (`G` or touch car key repeats the current choice, replacing the previous summoned car). Its notice says which way the car is as you turn, and gives its line to any other notice (`notice(…, { yields: true })` in `hud.ts`). In shared worlds, the server owns parking and keeps each player to one active Valet car ([the valet](/multiplayer#cars-by-valet)).
+Open the in-game phone (`↑` or touch phone button) → **Valet** → **Your vehicle** to pick from the launch fleet, preview a paint swatch, and press **Request vehicle** on foot to park it on a clear nearby street (`G` or touch car key repeats the current choice, replacing the previous summoned car). Its notice says where the car is from the camera as you turn (`STRAIGHT` in `summon.ts`: *straight ahead* is by the car's own width in the picture, so it is never said with another car beside it in the middle), and gives its line to any other notice (`notice(…, { yields: true })` in `hud.ts`). In shared worlds, the server owns parking and keeps each player to one active Valet car ([the valet](/multiplayer#cars-by-valet)).
 
 ## Paint finishes
 

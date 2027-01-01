@@ -28,7 +28,7 @@ await check('four Valet calls park four cars within 10 s and report every outcom
   const events = [], notices = [], parked = [], things = []
   const alive = {
     things, riding: null,
-    where: t => t.at && { at: t.at },
+    where: t => t.at && { at: t.at, front: [1, 0, 0] },
     spawn(data) {
       const t = { ...data, alive: stage }
       things.push(t)
