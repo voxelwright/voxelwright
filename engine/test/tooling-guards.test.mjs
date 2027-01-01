@@ -23,6 +23,10 @@ import { PRESETS, captureArgs } from '../perf/ab-lib.mjs'
 import { LAPS, PLAY_GATE_FLAGS, PLAY_GATE_USAGE, buildFrameSeries, faultRecord, probeOwnerScreen, validatePlayGateArgs, writeFrameSeries } from './play-gate.mjs'
 import { SCREEN } from './lib/screen165.ts'
 
+// These tests, and those of runners.test.mjs which imports this file, say for themselves which slot of the heavy queue a
+// child is in. Run in a CPU slot, its class would reach their stubbed browser launches and kit.mjs would refuse them.
+delete process.env.VW_HEAVY_CLASS
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const read = (path) => readFileSync(join(ROOT, path), 'utf8')
 const node = (args, options = {}) => spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', timeout: 60_000, ...options })
@@ -668,6 +672,47 @@ test('play-gate refuses the #2855 command at once: each unknown flag named, no .
     assert.equal(missing.status, 2, String(missing.error ?? missing.stderr))
     assert.match(missing.stderr, new RegExp(`^play-gate: ${args[0]} requires a value`))
   }
+})
+
+test('play-gate refuses a CPU slot of the heavy queue before a folder, a server, a turn or Chrome (#3004)', (t) => {
+  const dir = scratch(t)
+  const inCpuSlot = (args) => node([PLAY_GATE, ...args], { cwd: dir, timeout: 2_000, env: { ...process.env, HOME: dir, VW_HEAVY_CLASS: 'cpu', CHROME_EXECUTABLE_PATH: join(dir, 'no-chrome'), ENGINE_SF_DIST: join(dir, 'no-dist') } })
+  for (const args of [[], ['--profile', 'owner'], ['--built', '--json', 'out.json']]) {
+    const run = inCpuSlot(args)
+    assert.equal(run.status, 2, String(run.error ?? run.stderr))
+    assert.match(run.stderr, /^play-gate: refusing Chrome launch inside a heavy\.ts cpu slot \(VW_HEAVY_CLASS=cpu\): .*heavy\.ts gpu/)
+    assert.equal(run.stderr.trim().split('\n').length, 1, run.stderr)
+  }
+  const help = inCpuSlot(['--help'])
+  assert.equal(help.status, 0, String(help.error ?? help.stderr))
+  assert.equal(help.stdout.trim(), PLAY_GATE_USAGE.trim())
+  const typo = inCpuSlot(['--out', 'x'])
+  assert.equal(typo.status, 2, String(typo.error ?? typo.stderr))
+  assert.match(typo.stderr, /^play-gate: unknown flag --out/)
+  assert.ok(!existsSync(join(dir, '.village', 'engine', 'turns')), 'no turn was asked for')
+  assert.deepEqual(readdirSync(dir), [])
+})
+
+test('kit.mjs launches the switches it judged, though the options give others when read again (#3004)', (t) => {
+  // Playwright's own launches are stubbed: nothing starts.
+  const run = node(['--input-type=module', '-e', `
+    import { launchChrome, launchChromeServer, loadPlaywright } from ${JSON.stringify(pathToFileURL(join(ROOT, 'engine/test/kit.mjs')).href)}
+    const { chromium } = await loadPlaywright()
+    const given = []
+    chromium.launch = chromium.launchServer = async (options) => {
+      given.push(options.args ?? null)
+      return { once() {}, newPage: async () => ({ goto: async () => {}, evaluate: async () => 1, close: async () => {} }) }
+    }
+    for (const launch of [launchChrome, launchChromeServer]) {
+      const args = ['--disable-gpu']
+      let reads = 0
+      const pending = launch({ get args() { return ++reads === 1 ? args : undefined } })
+      args.pop()
+      await pending
+    }
+    console.log(JSON.stringify(given))`], { env: { ...process.env, HOME: scratch(t), VW_HEAVY_CLASS: 'cpu', CHROME_EXECUTABLE_PATH: '/nonexistent/chrome' } })
+  assert.equal(run.status, 0, String(run.error ?? run.stderr))
+  assert.deepEqual(JSON.parse(run.stdout), [['--disable-gpu'], ['--disable-gpu']])
 })
 
 test('play-gate reads flags as kit.mjs does, and refuses what kit.mjs would pass over (#2883)', () => {

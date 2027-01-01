@@ -31,7 +31,7 @@ const device = {
   queue: {
     copyExternalImageToTexture() {}, writeTexture() {}, onSubmittedWorkDone: async () => {},
     writeBuffer({ label }, offset, data, start, size) {
-      if (['people-shadows', 'char-instances', 'char-curr-joints'].includes(label)) {
+      if (['people-shadows', 'char-instances', 'char-curr-joints', 'weapon hand frames'].includes(label)) {
         assert.equal(offset, 0)
         assert.ok(start + size <= data.length, label + ' upload fits its buffer')
         uploads.set(label, data.slice(start, start + size))

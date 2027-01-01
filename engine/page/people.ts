@@ -402,6 +402,8 @@ export interface Person {
   moveName?: string
   /** Live weapon equip/aim/fire/swap state (`combat-spells.ts`) for skinned combat animations and held-prop visibility. */
   weaponAnim?: PersonWeaponAnim
+  /** What is in their hand gives off light or has something hung from it (weapon-pose.ts `weaponWorks`), in the air too, where there is no `weaponAnim`. */
+  handWorks?: boolean
   /** What the player's own body is climbing or going over (traverse.ts, #2498): the clip, how far into it, and where each hand holds (world cells). `at` is then where its feet would be if it stood. */
   climbing?: { readonly take: TakeName; readonly t: number; readonly left: Hold | null; readonly right: Hold | null }
   /** Somebody else's vault, as a shared world tells it (`figure-told.ts`). */
@@ -2634,21 +2636,21 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         if (p.nearEye) { EYE_VIEW.eye = view.eye; EYE_VIEW.right = view.right; EYE_VIEW.up = view.up; EYE_VIEW.forward = view.forward; EYE_VIEW.tanHalf = tanY; EYE_VIEW.aspect = aspect }
         const placed = chars ? chars.claim(p, off, p.nearEye && EYE_VIEW) : 'figure'
         // (The voxel figure has no pose to ask: it is out of the way of any eye so near.)
-        if (p.nearEye && placed === 'figure' && (p.nearEye.hidden = p.nearEye.close)) { drawn.hidden++; continue }
+        if (p.nearEye && placed === 'figure') { p.nearEye.hidden = p.nearEye.close; p.nearEye.gear = !p.nearEye.close; p.nearEye.fade = p.nearEye.close ? 0 : 1; if (p.nearEye.hidden) { drawn.hidden++; continue } }
         if (shoes) p.shoeContacts = undefined
         if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = undefined
         if (placed === 'hidden') { drawn.hidden++; continue }
-        const claimedBySkinned = placed === 'skinned'
+        const claimedBySkinned = placed === 'skinned', carries = p.nearEye?.gear ?? true
         const boxBefore = n / EACH
         const lod = off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0
         if (!claimedBySkinned) {
           n = figure(p, packed, n, anchor, lod)
           drawn.figures++
-        } else {
+        } else if (carries) {
           n = drawHandCarry(p, packed, n, anchor)
           n = drawCanopy(p, packed, n, anchor, lod)
         }
-        if (p.weaponMesh) prepareWeapon(p, anchor)
+        if (p.weaponMesh && carries) prepareWeapon(p, anchor)
         const boxAfter = n / EACH
         if (boxAfter > boxBefore) {
           const personSlot = count < MAX_PEOPLE_TEMPORAL ? count : 0xffffffff

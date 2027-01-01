@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { standAsideDurationMs } from './kit.mjs'
+import { assertGpuSlot, CHROME, isSoftwareChrome, standAsideDurationMs } from './kit.mjs'
 
 const kit = new URL('./kit.mjs', import.meta.url).href
 const hubMod = new URL('../studio/game-hub.ts', import.meta.url).href
@@ -509,6 +509,86 @@ console.log(JSON.stringify({ out, ours: ours() }))`, { ENGINE_TURN_WAIT: '20' })
 check(late.out.includes('gave up') && late.ours === 0, `turn({ waitMs }) takes nothing once its limit is over, though a turn came free before its next look (${late.out.slice(0, 40)})`)
 check(!!bounded.timedOut && bounded.timedOut.includes(`pid ${bounded.holder}`) && bounded.tookMs < 4000, `turn({ waitMs }) gives up before ENGINE_TURN_WAIT and names the holders (${bounded.tookMs} ms)`)
 check(bounded.ended === 'closed' && bounded.endedMs < 400 && bounded.early === 'closed' && bounded.ours === 0, `turn({ signal }) ends the wait at once with its reason and takes nothing afterwards (${bounded.ended}, ${bounded.endedMs} ms, ${bounded.ours} held)`)
+
+// A CPU slot of the heavy queue opens no browser that draws on the GPU (#3004): what would open one refuses before a page server or a turn,
+// while every case above passes in such a slot. Were a refusal gone, nothing could start here: no `node` on the PATH for
+// the server, no Chrome at its path and no browsers of Playwright's.
+const slot = process.env.VW_HEAVY_CLASS
+const refusal = (cls) => {
+  if (cls === undefined) delete process.env.VW_HEAVY_CLASS
+  else process.env.VW_HEAVY_CLASS = cls
+  try { assertGpuSlot('a picture'); return null } catch (e) { return e.message } finally {
+    if (slot === undefined) delete process.env.VW_HEAVY_CLASS
+    else process.env.VW_HEAVY_CLASS = slot
+  }
+}
+const said = refusal('cpu')
+check(said === 'refusing a picture inside a heavy.ts cpu slot (VW_HEAVY_CLASS=cpu): submit via "node engine/heavy.ts gpu" (or pass --no-draw to all.mjs)', `assertGpuSlot refuses a CPU slot and says where to go (${said})`)
+check([undefined, '', 'gpu'].every((cls) => refusal(cls) === null), 'assertGpuSlot passes a GPU slot and a run outside the queue')
+for (const [call, what] of [
+  ['launchChrome()', 'Chrome launch'], ['launchChromeServer()', 'Chrome server launch'], ['browsers.chrome()', 'Chrome launch'],
+  ['browsers.webkit()', 'WebKit launch'], ['chrome()', 'Chrome launch'], ['start()', 'browser test'],
+]) {
+  const r = run(`const { browsers, chrome, launchChrome, launchChromeServer, start } = await import(${JSON.stringify(kit)})
+const { existsSync } = await import('node:fs')
+const t0 = Date.now()
+let why = null
+try { await ${call} } catch (e) { why = e.message }
+console.log(JSON.stringify({ why, ms: Date.now() - t0, touched: existsSync(process.env.HOME + '/.village'), places: places().length }))`,
+  { VW_HEAVY_CLASS: 'cpu', ENGINE_KIT: '', ENGINE_SHARED: '', PATH: '/nonexistent', CHROME_EXECUTABLE_PATH: '/nonexistent/chrome', PLAYWRIGHT_BROWSERS_PATH: '/nonexistent' })
+  check(r.why?.startsWith(`refusing ${what} inside a heavy.ts cpu slot`) && r.ms < 2000 && !r.touched && r.places === 0, `${call} refuses a CPU slot at once and takes no turn (${r.ms} ms, ${r.places} places: ${r.why})`)
+}
+// Chrome kept off the GPU is CPU work: a CPU slot launches it. Playwright's own launches are stubbed, so nothing starts.
+const soft = [['--disable-gpu'], [...CHROME.args, '--use-webgpu-adapter=swiftshader'], ['--disable-gpu', '--', 'https://example.invalid']]
+const hard = [undefined, {}, { args: '--disable-gpu' }, CHROME, { args: ['--disable-gpu-shader-disk-cache'] }, { args: ['--disable-gpu-vsync'] },
+  { args: ['--', '--disable-gpu'] }, { args: ['--', '--use-webgpu-adapter=swiftshader'] }, { args: ['--use-webgpu-adapter=swiftshader', '--use-webgpu-adapter=default'] }]
+check(soft.every((args) => isSoftwareChrome({ ...CHROME, args }) === true) && hard.every((options) => isSoftwareChrome(options) === false), 'isSoftwareChrome knows --disable-gpu and SwiftShader, and neither a switch that only begins like one, one after --, nor two adapters at odds')
+{
+  const r = run(`const { CHROME, launchChrome, launchChromeServer, loadPlaywright } = await import(${JSON.stringify(kit)})
+const { chromium } = await loadPlaywright()
+let launched = 0, given = null
+const stub = async (options) => { launched++; given = options.args; return { once() {}, newPage: async () => ({ goto: async () => {}, evaluate: async () => 1, close: async () => {} }) } }
+chromium.launch = chromium.launchServer = stub
+const tried = []
+for (const launch of [launchChrome, launchChromeServer]) for (const args of ${JSON.stringify([...soft.slice(0, 2), ['--disable-gpu-vsync']])}) {
+  const before = launched
+  let why = null
+  try { await launch({ ...CHROME, args }) } catch (e) { why = e.message }
+  tried.push({ why, launched: launched - before })
+}
+// The caller changes its options while Playwright loads: what was judged is what is launched.
+const changed = []
+for (const launch of [launchChrome, launchChromeServer]) for (const change of [(o) => o.args.pop(), (o) => { o.args = [] }]) {
+  const options = { ...CHROME, args: ['--disable-gpu'] }, pending = launch(options)
+  change(options)
+  await pending
+  changed.push(given)
+}
+console.log(JSON.stringify({ tried, changed, places: places().length }))`, { VW_HEAVY_CLASS: 'cpu', CHROME_EXECUTABLE_PATH: '/nonexistent/chrome' })
+  const went = (t) => t.why === null && t.launched === 1, refused = (t, what) => t.launched === 0 && t.why?.startsWith(`refusing ${what} inside`)
+  const [a, b, c, d, e, f] = r.tried
+  check([a, b, d, e].every(went) && r.places === 0, `a CPU slot launches software-only Chrome, and its server (${JSON.stringify([a, b, d, e])})`)
+  check(r.changed.length === 4 && r.changed.every((args) => args.length === 1 && args[0] === '--disable-gpu'), `options changed after the call do not reach Chrome or its server (${JSON.stringify(r.changed)})`)
+  check(refused(c, 'Chrome launch') && refused(f, 'Chrome server launch'), `a CPU slot refuses Chrome with only --disable-gpu-vsync (${c.why}; ${f.why})`)
+}
+// The page server's hold on this process's end goes when it is stopped.
+const ends = run(`const { serve } = await import(${JSON.stringify(kit)})
+const count = () => process.listenerCount('exit'), before = count(), during = [], after = []
+for (let i = 0; i < 2; i++) { const server = await serve(); during.push(count()); server.stop(); after.push(count()) }
+console.log(JSON.stringify({ before, during, after }))`)
+check(ends.during.every((n) => n === ends.before + 1) && ends.after.every((n) => n === ends.before), `serve() and stop() leave no exit listener behind (${ends.before}, then ${ends.during}, then ${ends.after})`)
+// A script that starts its own page server and then asks for a browser is refused too, and its server ends with it.
+{
+  const home = mkdtempSync(join(tmpdir(), 'engine-turns-'))
+  try {
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import { chrome, serve } from ${JSON.stringify(kit)}
+console.log((await serve()).url)
+await chrome()`], { env: { ...process.env, HOME: home, VW_HEAVY_CLASS: 'cpu', ENGINE_KIT: '', CHROME_EXECUTABLE_PATH: '/nonexistent/chrome' }, encoding: 'utf8', timeout: 20_000 })
+    const url = r.stdout.trim().split('\n').at(-1)
+    const answers = /^http/.test(url) && await fetch(url).then(() => true, () => false)
+    check(r.status === 1 && r.stderr.includes('refusing Chrome launch') && /^http/.test(url) && !answers, `a script refused after serve() ends, and its page server with it (ended ${r.status ?? r.signal}, server ${answers ? 'still answers' : 'gone'})`)
+  } finally { rmSync(home, { recursive: true, force: true }) }
+}
 
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('turns: ok')

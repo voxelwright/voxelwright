@@ -152,30 +152,49 @@ const IN = 0.15
 /** The eye's distance from the head at which they are gone as a whole, and from which they are solid (cells). With it at their head the picture has an arm or a back at 3 to 5
  *  cells for a few frames at a time, between two of the near edge's cuts: that is a flash and not somebody seen. */
 const GONE = 2, SOLID = 3.5
+/** What they wear and carry goes when less of them than the first is drawn, and is back when the second has been for so long in a row (seconds): longer for what went again
+ *  within `SOON` of being back. A body that breathes and turns by a wall goes from under the one to over the other and back several times a second. */
+const GEAR_GOES = 0.5, GEAR_BACK = 0.75, GEAR_AFTER = 0.5, GEAR_LATER = 1
+/** Whether what they wear or carry is at work: a beam, a lit blade, a cable, a shot just now, a weapon being drawn or changed, or a jetpack that burns. Then it is there as soon as
+ *  they are solid, as light out of an empty hand is worse. */
+const atWork = (p: Person): boolean => Boolean(p.handWorks || p.weaponAnim?.transition || p.jet !== undefined)
 /** How much of the player's own figure is drawn (the shader's `fade`): by how near the eye is to the head, and from a fifth to all when they have just been shown again. */
-export function ownFade(near: NearEye, now: number): number {
+function ownFade(near: NearEye, now: number): number {
   const k = Math.max(0, Math.min(1, (near.off - GONE) / (SOLID - GONE)))
   return k * k * (3 - 2 * k) * Math.min(1, 0.2 + 0.8 * (now - near.back) / IN)
 }
 /** How far from the eye the corner of the near plane is, and so the farthest place at which the picture can cut anything, with a little over (cells). */
 export const pictureCorner = ({ tanHalf, aspect }: EyeView): number => PLANE * Math.sqrt(1 + tanHalf * tanHalf * (1 + aspect * aspect)) + 0.05
 
-/** Settles whether `p` is hidden in this frame, and keeps when they came back. */
+/** Settles how much of `p` is drawn in this frame, and whether anything is: what is cut keeps its own times, and is not asked how near the head is. */
 export function stepNearEye(near: NearEye, inst: CharacterAnimInstance, p: Person, anchor: ArrayLike<number>, view: EyeView, now: number): boolean {
-  const was = near.hidden, hidden = settle(near, inst, p, anchor, view, now)
-  if (was && !hidden) near.back = now
-  return hidden
+  const was = near.cut, cut = settle(near, inst, p, anchor, view, now)
+  if (was && !cut) near.back = now
+  near.fade = cut ? 0 : ownFade(near, now)
+  gearUp(near, p, now)
+  return near.hidden = near.fade <= 0
+}
+/** Whether what `p` wears and carries is drawn. */
+function gearUp(near: NearEye, p: Person, now: number): void {
+  if (near.fade < GEAR_BACK) near.enough = NaN
+  else if (Number.isNaN(near.enough) || now < near.enough) near.enough = now
+  if (near.gear) {
+    if (near.fade >= GEAR_GOES) return
+    near.gear = false
+    near.gearWait = now >= near.geared && now - near.geared < SOON ? GEAR_LATER : GEAR_AFTER
+  // (Thirty frames of a sixtieth come to a hair less than half a second.)
+  } else if (now - near.enough >= near.gearWait - 1e-6 || near.fade > 0.9999 && atWork(p)) { near.gear = true; near.geared = now }
 }
 /** Hidden at once when something would be cut, and shown again once all has been well clear for a moment. */
 function settle(near: NearEye, inst: CharacterAnimInstance, p: Person, anchor: ArrayLike<number>, view: EyeView, now: number): boolean {
-  if (!near.close) { near.clear = NaN; return near.hidden = false }
-  if (!near.hidden) {
+  if (!near.close) { near.clear = NaN; return near.cut = false }
+  if (!near.cut) {
     near.clear = NaN
-    if (nearEdge(inst, p, anchor, view, false)) { near.hidden = true; near.wait = now >= near.shown && now - near.shown < SOON ? LATER : AFTER }
-    return near.hidden
+    if (nearEdge(inst, p, anchor, view, false)) { near.cut = true; near.wait = now >= near.shown && now - near.shown < SOON ? LATER : AFTER }
+    return near.cut
   }
   if (nearEdge(inst, p, anchor, view, true)) near.clear = NaN
   else if (Number.isNaN(near.clear) || now < near.clear) near.clear = now
-  else if (now - near.clear >= near.wait) { near.hidden = false; near.shown = now }
-  return near.hidden
+  else if (now - near.clear >= near.wait) { near.cut = false; near.shown = now }
+  return near.cut
 }

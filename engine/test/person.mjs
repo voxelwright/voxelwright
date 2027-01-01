@@ -195,21 +195,30 @@ try {
   await settled(walled)
   await walled.waitForTimeout(600)
   const open_ = await walled.evaluate(() => globalThis.engine.me.back)
-  // A ball of brick 2.8 m across, 1.4 m behind her head (she looks east; the eye behind is to her west).
-  const face = await walled.evaluate(() => { const e = globalThis.engine, f = e.me.feet.at; e.set([Math.round(f[0]) - 28, Math.round(f[1]) + 14, Math.round(f[2])], 14, 8); return Math.round(f[0]) - 28 + 14 })
+  // A wall of balls of brick 2.8 m across, 1.4 m behind her head (she looks east; the eye behind is to her west). Set into the ground and each other: loose ones fall apart in a
+  // fifth of a second, and the eye then goes where they were.
+  const { face, balls } = await walled.evaluate(() => {
+    const e = globalThis.engine, [x, y, z] = e.me.feet.at.map(Math.round), balls = [-42, -28, -14, 0, 14, 28, 42].flatMap((aside) => [4, 16, 28, 40].map((up) => [x - 28, y + up, z + aside]))
+    for (const at of balls) e.set(at, 14, 8)
+    return { face: x - 28 + 14, balls }
+  })
+  const stands = () => walled.evaluate((balls) => balls.filter(([x, y, z]) => [-8, 0, 8].every((a) => [-8, 0, 8].every((b) => (globalThis.engine.kind(x + 8, y + a, z + b) & 15) === 8))).length, balls)
+  await walled.waitForFunction((balls) => balls.every((at) => (globalThis.engine.kind(...at) & 15) === 8), balls, { timeout: 10_000 }).catch(() => {})
   // The eye comes in when the page has the ball: under load that took longer than a fixed wait.
   await walled.waitForFunction(() => globalThis.engine.me.back < 30, null, { timeout: 10_000 }).catch(() => {})
   await walled.waitForTimeout(300)
   const eyeNow = () => walled.evaluate(() => { const e = globalThis.engine, p = e.pose, at = [p.x * 10, p.y * 10, p.z * 10]; return { at, back: e.me.back, kind: e.kind ? 0 : 0, feet: e.me.feet.at, drawn: e.folk.from.flatMap((f) => f(e.view(), 0)).some((q) => q === e.me.figure && !q.nearEye?.hidden) } })
   const shut = await eyeNow()
   if (out) await walled.screenshot({ path: join(out, 'eye-wall.png') })
-  const off = Math.hypot(shut.at[0] - (face - 14), shut.at[1] - (shut.feet[1] + 14), shut.at[2] - shut.feet[2]) - 14
-  check(open_ > 30 && off > 1 && shut.back > 4 && shut.back < 25, `with a ball of brick ${((shut.feet[0] - face) / 10).toFixed(1)} m behind her the eye behind stays this side of it (${(shut.back / 10).toFixed(1)} m back, ${(off / 10).toFixed(2)} m off the brick; ${(open_ / 10).toFixed(1)} m back in the open)`)
-  // Backed right up to it, there is no room behind: the eye is in her head and her own figure is not in its way.
+  const off = Math.min(...balls.map((b) => Math.hypot(...shut.at.map((v, a) => v - b[a])))) - 14
+  check(open_ > 30 && off > 1 && shut.back > 4 && shut.back < 25, `with a wall of brick ${((shut.feet[0] - face) / 10).toFixed(1)} m behind her the eye behind stays this side of it (${(shut.back / 10).toFixed(1)} m back, ${(off / 10).toFixed(2)} m off the brick; ${(open_ / 10).toFixed(1)} m back in the open)`)
+  // Backed right up to it, there is no room behind: the eye is in her head and her own figure, of boxes here, is not in its way. (A body with a shape: kits/test/near-eye-page.ts.)
   await walled.evaluate(() => { globalThis.engine.pose.yaw = Math.PI / 2 })
   await walled.keyboard.down('KeyS'); await walled.waitForTimeout(1500); await walled.keyboard.up('KeyS')
   await walled.waitForTimeout(400)
   const against = await eyeNow()
+  const standing = await stands()
+  check(standing === balls.length, `the wall is still whole after that (${standing} of ${balls.length} balls)`)
   if (!(against.at[0] > face + 1 && against.back < 9 && !against.drawn)) console.log('  against:', JSON.stringify(against), 'face', face)
   check(against.at[0] > face + 1 && against.back < 9 && !against.drawn, `backed up against it (${((against.feet[0] - face) / 10).toFixed(1)} m off) the eye is at her head (${(against.back / 10).toFixed(1)} m back) and her own figure is not drawn in its way`)
   // Away from it, the eye goes back out.

@@ -70,7 +70,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { arg, CHROME, has, here, launchChrome, quiet, shotBuffer, turn, turnPeers } from './kit.mjs'
+import { arg, assertGpuSlot, CHROME, has, here, launchChrome, quiet, shotBuffer, turn, turnPeers } from './kit.mjs'
 import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, judgeScreen, onRefreshShare, provesNothing, sayHuskLoad, sayScreen, sayVerdict, voided } from './play-verdict.mjs'
 import { driveRoute, routeQuery, ROUTES, routeUnproven, setupRoute } from './play-route.mjs'
 import { mirrorPage } from './lib/mirror.ts'
@@ -489,6 +489,7 @@ async function main() {
   try {
     if (validatePlayGateArgs(process.argv.slice(2)).help) { console.log(PLAY_GATE_USAGE); return 0 }
   } catch (error) { console.error(error.message); return 2 }
+  try { assertGpuSlot('Chrome launch') } catch (error) { console.error(`play-gate: ${error.message}`); return 2 }
   const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'auto'), limit = Number(arg('limit', '0'))
   const destruction = has('destruction'), demolition = arg('demolition', '')
   const shots = demolition && demolition !== 'drive' ? demolitionShots(demolition) : null

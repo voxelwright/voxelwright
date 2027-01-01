@@ -421,6 +421,7 @@ const ALL_CHECKS = [
   ['noclip-command', 'node', ['../games/voxels-world/test/noclip-command.mjs'], false],
   ['person-camera', 'node', ['test/person-camera.mjs'], false],
   ['near-eye', 'node', ['../kits/test/near-eye.ts'], false],
+  ['near-eye-page', 'node', ['../kits/test/near-eye-page.ts'], true],
   ['person-camera-course', 'node', ['../kits/test/person-camera-course.ts'], false],
   ['recoil-feel', 'node', ['test/recoil-feel.mjs'], false],
   ['drive-pace', 'node', ['../kits/test/drive-pace.mjs'], false],
