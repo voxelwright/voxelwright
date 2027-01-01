@@ -507,11 +507,11 @@ export function person(o: {
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
   // `sheltered` is the flag street pedestrians carry (`ped-system.ts`); characters.ts keeps a sheltered body's clothes dry.
   const shown: Person & { sheltered?: boolean } = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true, handR: new Float64Array(12), chest: new Float64Array(12) }
-  const nearEye: NearEye = { close: false, hidden: false, fade: 1, gear: true, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: Infinity }, isDrawn = () => visible && !shown.nearEye?.hidden
+  const nearEye: NearEye = { close: false, hidden: false, fade: 1, gear: true, enough: NaN, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: Infinity }, isDrawn = () => visible && !shown.nearEye?.hidden
   /** Where the body was drawn when that was last asked, and how far it goes in a frame by no way of its own (cells). */
   const nearAt: [number, number, number] = [0, 0, 0], LEAPT = 100
   /** What kept them out of sight is over, and they do not come in from it where they are seen next. */
-  const forgetNear = () => { nearEye.hidden = nearEye.cut = false; nearEye.fade = 1; nearEye.gear = true; nearEye.clear = NaN; nearEye.shown = nearEye.back = -Infinity }
+  const forgetNear = () => { nearEye.hidden = nearEye.cut = false; nearEye.fade = 1; nearEye.gear = true; nearEye.enough = nearEye.clear = NaN; nearEye.shown = nearEye.back = -Infinity }
   /** Whether what they wear and carry is drawn. */
   const carries = () => isDrawn() && (shown.nearEye?.gear ?? true)
   const footMotion = { requested: 0, measured: 0, timeScale: 1, goal: [0, 0] as [number, number], quick: FOOTING }

@@ -7,7 +7,7 @@ import { player as cast } from './motion/cast.mjs'
 import { cutOpen } from './motion/cut-open.ts'
 
 const player = cast!, { city, check, failures, finish } = await start()
-interface Look { back: number; feet: number[]; hidden: boolean | null; fade: number | null; visible: boolean; hand: boolean; pose: number; anchor: number[]; view: { eye: number[]; right: number[]; up: number[]; forward: number[]; tanHalf: number; aspect: number }; instances: number[] | null; joints: number[] | null }
+interface Look { t: number; back: number; feet: number[]; hidden: boolean | null; fade: number | null; visible: boolean; hand: boolean; pose: number; anchor: number[]; view: { eye: number[]; right: number[]; up: number[]; forward: number[]; tanHalf: number; aspect: number }; instances: number[] | null; joints: number[] | null }
 try {
   const page = await city('fire=0&people=0', { dpr: 1 })
   await still(page)
@@ -35,7 +35,7 @@ try {
       const drew = prepare.call(this, to, view, ...rest), near = me.figure.nearEye
       sent = null
       if (kept.on) kept.frames.push({
-        back: me.back, feet: [...(me.feet?.at ?? [])], hidden: near?.hidden ?? null, fade: near?.fade ?? null, visible: me.visible, hand: !!me.handR, pose: e.pose.pitch, anchor: Array.from(view.eye as number[], (v) => Math.floor(v / 64) * 64),
+        t: rest[0] as number, back: me.back, feet: [...(me.feet?.at ?? [])], hidden: near?.hidden ?? null, fade: near?.fade ?? null, visible: me.visible, hand: !!me.handR, pose: e.pose.pitch, anchor: Array.from(view.eye as number[], (v) => Math.floor(v / 64) * 64),
         view: { eye: [...view.eye], right: [...view.right], up: [...view.up], forward: [...view.forward], tanHalf: view.tanHalf, aspect: to.size[0] / to.size[1] },
         instances: got['char-instances'] ? Array.from(got['char-instances']) : null, joints: got['char-curr-joints'] ? Array.from(got['char-curr-joints']) : null,
       })
@@ -70,8 +70,8 @@ try {
   check(standing === balls.length, `the wall is still whole after that (${standing} of ${balls.length} balls)`)
   const cut = cutOpen(player), close = looks.frames.filter((f) => f.back < 9), there = close.filter((f) => f.instances)
   const gashed = there.filter((f) => cut({ outModel: f.instances!.slice(-44), currJoints: Float32Array.from(f.joints!).subarray(new Uint32Array(Float32Array.from(f.instances!.slice(-44)).buffer)[32]! * 16) }, f.anchor, f.view))
-  let gear = true
-  const told = looks.frames.filter((f) => { const fade = f.instances?.at(-44 + 36) ?? 0; gear = fade >= (gear ? 0.5 : 0.75); return f.visible !== fade > 0 || f.hidden === fade > 0 || f.hand !== gear })
+  let gear = true, enough = NaN
+  const told = looks.frames.filter((f) => { const fade = f.instances?.at(-44 + 36) ?? 0; if (fade < 0.75) enough = NaN; else if (Number.isNaN(enough)) enough = f.t; gear = gear ? fade >= 0.5 : fade > 0.9999 || f.t - enough >= 0.2 - 1e-6; return f.visible !== fade > 0 || f.hidden === fade > 0 || f.hand !== gear })
   // (From the eye to the nearest of the brick, and never on the far side of it, however near her head the eye is.)
   const room = Math.min(...looks.frames.map(({ view: { eye } }) => Math.min(...balls.map((b) => Math.hypot(...eye.map((v, a) => v - b[a]!)) - 14)))), past = looks.frames.filter((f) => f.view.eye[0]! < face - 14)
   const fits = close.length > 200 && there.length > 20 && there.length < close.length && !gashed.length && !told.length && room > 0.5 && !past.length

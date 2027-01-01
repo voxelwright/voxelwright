@@ -152,8 +152,9 @@ const IN = 0.15
 /** The eye's distance from the head at which they are gone as a whole, and from which they are solid (cells). With it at their head the picture has an arm or a back at 3 to 5
  *  cells for a few frames at a time, between two of the near edge's cuts: that is a flash and not somebody seen. */
 const GONE = 2, SOLID = 3.5
-/** What they wear and carry goes when less of them than the first is drawn, and is back when the second is: apart, or it comes and goes with every breath about the one. */
-const GEAR_GOES = 0.5, GEAR_BACK = 0.75
+/** What they wear and carry goes when less of them than the first is drawn. It is back when the second has been for so long in a row (seconds), or all of them is: a body that
+ *  breathes and turns by a wall goes from under the one to over the other and back several times a second. */
+const GEAR_GOES = 0.5, GEAR_BACK = 0.75, GEAR_AFTER = 0.2 - 1e-6 // (Twelve frames of a sixtieth come to a hair less.)
 /** How much of the player's own figure is drawn (the shader's `fade`): by how near the eye is to the head, and from a fifth to all when they have just been shown again. */
 function ownFade(near: NearEye, now: number): number {
   const k = Math.max(0, Math.min(1, (near.off - GONE) / (SOLID - GONE)))
@@ -167,7 +168,9 @@ export function stepNearEye(near: NearEye, inst: CharacterAnimInstance, p: Perso
   const was = near.cut, cut = settle(near, inst, p, anchor, view, now)
   if (was && !cut) near.back = now
   near.fade = cut ? 0 : ownFade(near, now)
-  near.gear = near.fade >= (near.gear ? GEAR_GOES : GEAR_BACK)
+  if (near.fade < GEAR_BACK) near.enough = NaN
+  else if (Number.isNaN(near.enough) || now < near.enough) near.enough = now
+  near.gear = near.gear ? near.fade >= GEAR_GOES : near.fade > 0.9999 || now - near.enough >= GEAR_AFTER
   return near.hidden = near.fade <= 0
 }
 /** Hidden at once when something would be cut, and shown again once all has been well clear for a moment. */

@@ -100,13 +100,17 @@ for (const [tool, ads, way] of [[null, false, 'KeyD'] as const, ...armed.map(([t
   check(near > 90 && drawn === near, `${tool ? `standing, the ${tool} ${ads ? 'aimed' : 'lowered'}` : 'jogging'}, looked up at along a wall: drawn in ${drawn} of ${near} frames, the eye ${least.toFixed(2)} cells off`)
 }
 
-// What they wear and carry goes when less than half of them is drawn and is back when three quarters are, so that it does not come and go about the one or the other, and
+// What they wear and carry goes when less than half of them is drawn and is back when three quarters have been for 0.2 s, or all of them is, so that it does not come and go, and
 // whoever fires or hangs something on them is told so in the same frame. It is a ghost's by as much as its bearer is, and by nothing else. (Last: how often it may change.)
 const packs = createPack()
 const swings = (t: number) => 0.5 * Math.sin(1.5 * t), none = () => 0
-const drifts = (t: number) => -0.915 + 0.02 * Math.sin(5 * t)
+const sways = (about: number, by: number) => (t: number) => about + by * Math.sin(5 * t), drifts = sways(-0.915, 0.02)
 for (const [what, gap, hz, pitch, tool, ads, seconds, keys, yaw, ghost = 0, may = Infinity] of [
   ['the jetpack, the look drifting', 4, 30, -0.8, null, false, 6, () => [], drifts, 0, 0], ['the jetpack, the look drifting', 4, 60, -0.8, null, false, 6, () => [], drifts, 0, 0],
+  // (From under a half to over three quarters and back, by how the body swings: once back and there, or not at all. With no wait it was 8, 9, 9, 4, 9 and 9 times.)
+  ...[30, 60, 120].map((hz) => ['the jetpack, the look drifting farther round', 4, hz, -0.8, null, false, 6, () => [], sways(-0.926, 0.02), 0, hz === 30 ? 0 : 1]),
+  ['the launcher lowered, the look swinging', 4, 30, -0.9, 'rocket', false, 6, () => [], sways(-0.95, 0.25), 0, 2],
+  ['the jetpack, the look swinging', 4, 30, -1, null, false, 6, () => [], sways(1.16, 0.25), 0, 1], ['the launcher lowered, the look swinging by the other shoulder', 4, 30, -1, 'rocket', false, 6, () => [], sways(1.16, 0.25), 0, 1],
   ['the rifle aimed, backed away from', 32, 30, -0.65, 'ak47', true, 5, (t) => t >= 1 && t < 2.6 ? ['KeyS'] : [], none], ['the launcher lowered', 4, 60, -0.85, 'rocket', false, 4, () => [], none],
   ['the launcher lowered, looking about', 4, 60, -1.1, 'rocket', false, 4, () => [], swings], ['the jetpack, turning', 4, 30, -0.45, null, false, 8, () => [], (t) => t],
   ['a ghost with the launcher, looking about', 4, 60, -1.1, 'rocket', false, 6.5, () => [], swings, 1, 0], ['a ghost with the jetpack, turning', 4, 30, -0.45, null, false, 8, () => [], (t) => t, 1],
@@ -123,13 +127,15 @@ for (const [what, gap, hz, pitch, tool, ads, seconds, keys, yaw, ghost = 0, may 
       return packs.mounts
     }
   }
-  let most = 0, under = 0, alone = 0, without = 0, told = 0, other = 0, changes = 0, there = true, was: boolean | null = null
+  let most = 0, under = 0, alone = 0, without = 0, told = 0, other = 0, changes = 0, there = true, enough = NaN, was: boolean | null = null
   for (let i = 0; i < seconds * hz; i++) {
     const t = i / hz
     c.pose.pitch = pitch; c.pose.yaw = from + yaw(t)
     if (tool) gun(c, tool, ads, tracker, t, 1 / hz)
     const r = c.step(keys(t)), gear = page.uploads.get('weapon hand frames'), body = r.drawn?.outModel[36] ?? 0
-    there = body >= (there ? 0.5 : 0.75)
+    if (body < 0.75) enough = NaN
+    else if (Number.isNaN(enough)) enough = r.t
+    there = there ? body >= 0.5 : body > 0.9999 || r.t - enough >= 0.2 - 1e-6
     if (i % 10 === 0) await new Promise((resolve) => setImmediate(resolve))
     if (t < 0.5) continue
     if (was !== null && was !== Boolean(gear)) changes++
@@ -214,7 +220,7 @@ for (const way of ['a car entered', 'the first person', 'put 10.1 m ahead', 'put
 // A body whose corners were dropped before anybody took its boxes: nothing is known of it, so it is left out as soon as the eye is close.
 {
   const bare = { ...player!, nodes: [...player!.nodes], staticVertices: new Float32Array(0), skinWeights: new Uint16Array(0), skinJoints: new Uint16Array(0) } as NonNullable<typeof player>
-  const near = { close: true, hidden: false, fade: 1, gear: true, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: 5 }
+  const near = { close: true, hidden: false, fade: 1, gear: true, enough: NaN, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: 5 }
   check(stepNearEye(near, createAnimInstance(bare, crowdVariety(1, bare.name, true)), {} as Person, [0, 0, 0], viewOf({ x: 0, y: 0, z: 100, yaw: 0, pitch: 0 }), 1),
     'a body with nothing known of its shape is left out with the eye close')
 }
