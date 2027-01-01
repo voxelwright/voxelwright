@@ -194,12 +194,20 @@ pub fn graded_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<Gr
 }
 
 /// How steep the ground is at (x, z) where the finest survey does not say: near the edge of what has come of it, and on the
-/// coarse tile a player runs on while the fine one is late or has failed. From the heights that are held a metre to each
-/// side; where one is not, nothing is known.
+/// coarse tile a player runs on while the fine one is late or has failed.
 pub fn coarse_grade(x: i32, z: i32, fx: f32, fz: f32) -> Option<[f32; 2]> {
+    let [px, _, pz] = world_source::origin().local_to_pack(x, 0, z);
+    let known = STATE.with(|s| state_with_ref(&s.packs, |packs| {
+        fitted(nearest_knot(px, fx).0, nearest_knot(pz, fz).0).all(|[x, z]| knot(packs, x, z, false) != MISSING)
+    }));
+    if known { None } else { hill_grade(x, z) }
+}
+
+/// How steep the ground is at (x, z), whatever lies on it: from the heights that are held a metre to each side. Where one is
+/// not, nothing is known.
+pub fn hill_grade(x: i32, z: i32) -> Option<[f32; 2]> {
     let [x, _, z] = world_source::origin().local_to_pack(x, 0, z);
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
-        if fitted(nearest_knot(x, fx).0, nearest_knot(z, fz).0).all(|[x, z]| knot(packs, x, z, false) != MISSING) { return None; }
         let high = |x, z| pick(packs, x, z, 1).map(|p| p.ground_height(x, z));
         let by = |dx, dz| Some((high(x + dx, z + dz)? - high(x - dx, z - dz)?) / (2 * STEP) as f32);
         Some([by(STEP, 0)?, by(0, STEP)?])

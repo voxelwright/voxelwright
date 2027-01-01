@@ -29,7 +29,12 @@ fn put(bytes: &[u8]) {
 }
 
 /// A tile of the survey from (x0, z0), with a height every `step` cells: 10 in the finest, 20 in the next.
-fn tile(height: &impl Fn(f32, f32) -> i16, class: u8, [x0, z0]: [i32; 2], step: i32) {
+fn tile(height: &impl Fn(f32, f32) -> i16, class: u8, at: [i32; 2], step: i32) {
+    tile_of(height, |_| class, at, step);
+}
+
+/// The same, of a class for each x.
+fn tile_of(height: &impl Fn(f32, f32) -> i16, class: impl Fn(i32) -> u8, [x0, z0]: [i32; 2], step: i32) {
     let mut bytes = Vec::new();
     for w in [0x3159_4142i32, x0, z0, step * 100, step, 101, x0, z0, step / 2, 201, x0, z0, 0, 0, 0, 0] {
         bytes.extend(w.to_le_bytes());
@@ -40,7 +45,7 @@ fn tile(height: &impl Fn(f32, f32) -> i16, class: u8, [x0, z0]: [i32; 2], step: 
             bytes.extend(height(x, z).to_le_bytes());
         }
     }
-    bytes.resize(bytes.len() + 201 * 201, class);
+    bytes.extend((0..201 * 201).map(|i| class(x0 + i % 201 * (step / 2))));
     bytes.resize(bytes.len() + 201 * 201, 0); // no tint
     put(&bytes);
     assert!(crate::bay::load() > 0);
@@ -398,9 +403,11 @@ fn longest_in_air(run: &[(V, V, bool)], within: impl Fn(f32) -> bool) -> i32 {
     longest
 }
 
-/// A stair of the map is level treads and no road (#3167): on it a runner goes just as on the same treads where no survey is near.
+/// A stair of the map is no road (#3167). Up it a runner comes as far as on the same treads where no survey is near, each of which
+/// stops them a little: with the slope of the hill it would be 10 m further on 30 %. (Only while a tread has thrown them back for
+/// a moment do they go down it.) Down it they come as far too, and hardly leave the treads, as they do on those.
 #[test]
-fn a_stair_of_the_map_has_no_slope() {
+fn a_stair_of_the_map_has_the_slope_of_its_hill_only_on_the_way_down() {
     for percent in [-30, -22, -15, 15, 22, 30] {
         let height = |x: f32, _| (230.0 + percent as f32 * 0.1 * (x - 40.0)).round() as i16;
         let (tops, real) = {
@@ -417,9 +424,10 @@ fn a_stair_of_the_map_has_no_slope() {
             let (by, faster) = (sub(a.0, b.0), sub(a.1, b.1));
             dot(by, by).sqrt().max(dot(faster, faster).sqrt())
         }).fold(0.0, f32::max);
-        let (at, v, _) = real[849];
-        eprintln!("{percent}% stair of the map: at {:.2} {:.2} going {:.2} {:.2}, built at {:.2}; {apart:.4} apart at most", at[0], at[1], v[0], v[1], built[849].0[0]);
-        assert!(apart < 0.01, "{percent}%: {apart:.3} from the same treads without a survey");
+        let (far, air) = (real[849].0[0] - built[849].0[0], [&real, &built].map(|run| longest_in_air(run, |_| true)));
+        eprintln!("{percent}% stair of the map: {far:.2} cells further than on the built one, {apart:.4} apart at most, {air:?} steps in the air");
+        assert!(far.abs() < 4.0, "{percent}%: {far:.2} cells further");
+        assert!(air[0] <= 3 && (percent > 0 || air[1] > 3), "{percent}%: {air:?} steps in the air");
     }
 }
 
@@ -439,11 +447,11 @@ fn a_level_floor_over_a_bend_in_the_survey_has_no_slope() {
     }
 }
 
-/// Who runs down a street onto a stair of the map is not thrown over it: in the air for no longer than where a leg braked for
-/// every slope (10, 10 and 52 steps, before #3167), and at no moment far over the treads.
+/// Who runs down a street onto a stair of the map is not thrown over it: where a leg braked for every slope they were in the
+/// air for 10, 10 and 52 steps (before #3167), and where it did so on the treads alone for 24, 33 and 74.
 #[test]
 fn a_runner_goes_from_a_steep_road_down_onto_a_stair() {
-    for (road, flight, most, far) in [(-22, -22, 13, 5.0), (-30, -30, 13, 5.0), (-30, -50, 52, 6.5)] {
+    for (road, flight, most, far) in [(-22, -22, 3, 3.5), (-30, -30, 3, 3.5), (-30, -50, 6, 4.5)] {
         let (mut longest, mut highest) = (0, 0.0f32);
         for edge in [1000.0f32, 1003.0, 1005.0, 1008.0] {
             crate::bay::clear();
@@ -483,12 +491,56 @@ fn a_level_floor_over_the_top_of_a_stair_has_no_slope() {
     }
 }
 
-/// KNOWN LIMIT: the coarse tile knows of no stairs. Who runs down its slope when the fine tile lays treads under them, more than
-/// 4 m down the flight, leaves them for up to about a quarter of a second (10 steps before #3167). Near its top they do not.
+/// A level landing of a metre between two flights throws nobody over the second (11 steps before #3167, 33 with a slope that
+/// faded out from the top of a stair).
 #[test]
-fn a_stair_that_comes_late_under_a_runner_far_down_it_still_throws_them_off() {
+fn a_runner_goes_down_over_a_landing_between_two_flights() {
+    for (percent, landing) in [(30, 10), (30, 15), (22, 10), (22, 30)] {
+        crate::bay::clear();
+        let _street = Street;
+        let hill = |x: f32| 900.0 - percent as f32 * 0.01 * (x - 502.0 - (x - 562.0).clamp(0.0, landing as f32));
+        let height = |x: f32, _: f32| hill(x * 10.0).round() as i16;
+        tile_of(&height, |x| if x < 502 { 0 } else if (562..562 + landing).contains(&x) { 1 } else { 65 }, [0, 0], 10);
+        let run = sprint(&mut Bodies::new(), 212, hill(212.0) as i32, 980);
+        let air = longest_in_air(&run, |x| x > 490.0);
+        eprintln!("{percent}% over a landing of {landing}: {air} steps in the air");
+        assert!(air <= 3 && run[979].0[0] > 660.0, "{percent}%, a landing of {landing}: {air} steps, {:?}", run[979].0);
+    }
+}
+
+/// Who turns round on the first treads of a stair they ran up comes down it on their feet (16 and 29 steps before #3167, 40 and
+/// 53 on treads with no slope).
+#[test]
+fn a_runner_who_turns_round_on_a_stair_keeps_their_feet_on_it() {
+    for (percent, far) in [(25, 30.0), (30, 25.0)] {
+        crate::bay::clear();
+        let _street = Street;
+        let hill = |x: f32| 300.0 + percent as f32 * 0.01 * (x - 509.0);
+        let height = |x: f32, _: f32| hill(x * 10.0).round() as i16;
+        tile_of(&height, |x| if x < 479 { 0 } else if x < 509 { 1 } else { 65 }, [0, 0], 10);
+        let mut bodies = Bodies::new();
+        let id = person(&mut bodies, [219, hill(219.0) as i32 + 5, 500], 70.0);
+        let (mut back, mut air, mut longest) = (false, 0, 0);
+        for step in 0..1000 {
+            back |= spot(&bodies, id)[0] >= 509.0 + far;
+            bodies.walk(id, 0.0, if step < 180 { 0.0 } else if back { -1.0 } else { 1.0 }, 0.0, 0.0, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+            air = if step < 180 || the(&bodies, id).live.as_ref().unwrap().on > 0 { 0 } else { air + 1 };
+            longest = longest.max(air);
+        }
+        let x = spot(&bodies, id)[0];
+        eprintln!("round after {far} cells up {percent}%: {longest} steps in the air, back to {x:.0}");
+        assert!(back && x < 460.0 && longest <= 8, "{percent}%: {longest} steps, back to {x:.0}");
+    }
+}
+
+/// The coarse tile knows of no stairs. The fine one may lay its treads under who already runs down them, near the top or far
+/// down, and they stay on their feet (10 steps in the air before #3167).
+#[test]
+fn a_stair_that_comes_late_under_a_runner_keeps_them_on_their_feet() {
     let height = |x: f32, _: f32| (900.0 - 3.0 * (x - 100.0)).round() as i16;
-    for (from, least, most) in [(1003.0, 0, 12), (1080.0, 1, 35)] {
+    for from in [1003.0, 1030.0, 1080.0] {
         crate::bay::clear();
         let _street = Street;
         tile(&height, 0, [0, 0], 10);
@@ -504,7 +556,7 @@ fn a_stair_that_comes_late_under_a_runner_far_down_it_still_throws_them_off() {
         });
         let air = longest_in_air(&run, |x| x > 970.0);
         eprintln!("a stair that comes at {from}: {air} steps in the air");
-        assert!(!late && (least..=most).contains(&air), "at {from}: {air} steps");
+        assert!(!late && air <= 3, "at {from}: {air} steps");
         assert!(run[1099].0[0] > 1200.0, "they run on: {:?}", run[1099].0);
     }
 }

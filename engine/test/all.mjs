@@ -407,6 +407,7 @@ const ALL_CHECKS = [
   ['getting-out', 'node', ['../kits/test/getting-out.mjs'], false],
   ['person-pace', 'node', ['test/person-pace.mjs'], false],
   ['person-slope', 'node', ['test/person-slope.ts'], false],
+  ['stair-courses', 'node', ['test/stair-courses.ts'], false],
   ['run-round', 'node', ['test/run-round.mjs'], false],
   ['walk-stairs', 'node', ['--test', 'test/walk-stairs.mjs'], false],
   ['even-car', 'node', ['test/even-car.mjs'], false],
