@@ -191,20 +191,57 @@ const WADE_DRAG: f32 = 1.5;
 const OFF_HILL: i32 = 2;
 const LOOKS_ON: f32 = 20.0;
 
+/// How far down a stair of the map the slope of the hill before it fades out (cells).
+const FLIGHT_EASES: i32 = 40;
+/// What the survey's fit is asked about the ground as.
+const ROAD: u16 = crate::kinds::kind(crate::kinds::ASPHALT, crate::kinds::OWN);
+
+/// Who runs down a hill onto a stair of the map comes down as fast as the hill did, and a leg that braked for the first level
+/// tread would throw them far over the flight (#3167). So the slope of what lies before the stair, the way they come from
+/// (`v`), fades out over its first treads: the slope, and the share of it that is left here. Further down a stair there is none,
+/// nor on one that starts from level ground, or up it.
+fn hill_before_flight(x: i32, z: i32, v: V) -> Option<([f32; 2], f32)> {
+    let speed = v[0].hypot(v[2]);
+    if speed < 1.0 {
+        return None;
+    }
+    let back = |by: i32| [(x, v[0]), (z, v[2])].map(|(at, v)| at - (v / speed * by as f32).round() as i32);
+    let stair = |by: i32| {
+        let [x, z] = back(by);
+        crate::bay::road::treads(x, z)
+    };
+    let (mut on, mut off) = (0, FLIGHT_EASES);
+    if stair(off) {
+        return None;
+    }
+    while off - on > 1 {
+        let by = (on + off) / 2;
+        if stair(by) { on = by } else { off = by }
+    }
+    let [x, z] = back(off);
+    let (.., grade) = crate::bay::road::graded_on(ROAD, [x, StreamedPackSource.ground(x, z), z], 0.5, 0.5)?;
+    let left = 1.0 - off as f32 / FLIGHT_EASES as f32;
+    (v[0] * grade[0] + v[2] * grade[1] < 0.0).then_some((grade, left))
+}
+
 /// The slope of the hill that bare cells follow: boards on a road, what a blast left of one (#3167). No survey smooths them,
 /// yet under a runner they go down as the road does, and a leg that braked for a level floor at each of them would throw the
 /// body off. So where the hill has gone a cell and a half down or up, the way the leg goes (`v`), they have to lie as far off
-/// the survey as `cell` does. A level floor or a step does not, and has no slope. Nor has a stair of the map's own, or cells
-/// where the survey itself goes no further up or down.
+/// the survey as `cell` does. A level floor or a step does not, and has no slope. Nor have cells
+/// where the survey itself goes no further up or down, or a stair of the map's own past its first treads.
 fn hill_under(ground: &mut Ground, [x, y, z]: [i32; 3], fx: f32, fz: f32, v: V) -> Option<[f32; 2]> {
     let survey = |x, z| StreamedPackSource.ground(x, z);
     let top = survey(x, z);
     let off = y - top;
-    if off.abs() > OFF_HILL || crate::bay::road::treads(x, z) {
+    if off.abs() > OFF_HILL {
         return None;
     }
-    let road = crate::kinds::kind(crate::kinds::ASPHALT, crate::kinds::OWN);
-    let grade = crate::bay::road::graded_on(road, [x, top, z], fx, fz).map(|g| g.2).or_else(|| crate::bay::road::coarse_grade(x, z))?;
+    let (grade, left) = if crate::bay::road::treads(x, z) {
+        hill_before_flight(x, z, v)?
+    } else {
+        let grade = crate::bay::road::graded_on(ROAD, [x, top, z], fx, fz).map(|g| g.2);
+        (grade.or_else(|| crate::bay::road::coarse_grade(x, z, fx, fz))?, 1.0)
+    };
     let rises = v[0] * grade[0] + v[2] * grade[1];
     let far = 1.5 / rises.abs(); // (seconds)
     let on = [v[0] * far, v[2] * far];
@@ -218,7 +255,7 @@ fn hill_under(ground: &mut Ground, [x, y, z]: [i32; 3], fx: f32, fz: f32, v: V) 
         return None;
     }
     let y = there + off;
-    (ground.solid_no_alloc(x, y, z) && !ground.solid_no_alloc(x, y + 1, z)).then_some(grade)
+    (ground.solid_no_alloc(x, y, z) && !ground.solid_no_alloc(x, y + 1, z)).then(|| grade.map(|g| g * left))
 }
 
 /// How fast a figure swims that is told to go at this share of its sprint (cells/s).

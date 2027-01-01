@@ -28,15 +28,15 @@ fn put(bytes: &[u8]) {
     }
 }
 
-/// A tile of the survey from (x0, 0), with a height every `step` cells: 10 in the finest, 20 in the next.
-fn tile(height: &impl Fn(f32, f32) -> i16, class: u8, x0: i32, step: i32) {
+/// A tile of the survey from (x0, z0), with a height every `step` cells: 10 in the finest, 20 in the next.
+fn tile(height: &impl Fn(f32, f32) -> i16, class: u8, [x0, z0]: [i32; 2], step: i32) {
     let mut bytes = Vec::new();
-    for w in [0x3159_4142i32, x0, 0, step * 100, step, 101, x0, 0, step / 2, 201, x0, 0, 0, 0, 0, 0] {
+    for w in [0x3159_4142i32, x0, z0, step * 100, step, 101, x0, z0, step / 2, 201, x0, z0, 0, 0, 0, 0] {
         bytes.extend(w.to_le_bytes());
     }
     for (size, by) in [(101, step), (201, step / 2)] {
         for i in 0..size * size {
-            let [x, z] = [x0 + i % size * by, i / size * by].map(|v| v as f32 / 10.0);
+            let [x, z] = [x0 + i % size * by, z0 + i / size * by].map(|v| v as f32 / 10.0);
             bytes.extend(height(x, z).to_le_bytes());
         }
     }
@@ -50,7 +50,7 @@ fn tile(height: &impl Fn(f32, f32) -> i16, class: u8, x0: i32, step: i32) {
 fn surfaced(height: impl Fn(f32, f32) -> i16, lines: &[[i32; 5]], class: u8) -> Street {
     crate::bay::clear();
     let street = Street;
-    tile(&height, class, 0, 10);
+    tile(&height, class, [0, 0], 10);
     let mut bytes: Vec<u8> = Vec::new();
     for w in [0x4b52_414d, 0, lines.len() as i32]
         .iter()
@@ -370,8 +370,15 @@ fn a_level_floor_off_a_hill_has_no_slope() {
 
 /// Someone who stands at (x, 500) and then sprints along x: where their feet are and how fast they go, and whether anything is under them.
 fn sprint(bodies: &mut Bodies, x: i32, top: i32, steps: i32) -> Vec<(V, V, bool)> {
+    sprint_while(bodies, x, top, steps, |_, _| {})
+}
+
+/// The same, with what is to be done before each step, by where they are.
+fn sprint_while(bodies: &mut Bodies, x: i32, top: i32, steps: i32, mut first: impl FnMut(&mut Bodies, f32)) -> Vec<(V, V, bool)> {
     let id = person(bodies, [x, top + 5, 500], 70.0);
     (0..steps).map(|step| {
+        let at = spot(bodies, id)[0];
+        first(bodies, at);
         bodies.walk(id, 0.0, if step < 180 { 0.0 } else { 1.0 }, 0.0, 0.0, false);
         bodies.out.clear();
         bodies.advance(STEP);
@@ -432,6 +439,76 @@ fn a_level_floor_over_a_bend_in_the_survey_has_no_slope() {
     }
 }
 
+/// Who runs down a street onto a stair of the map is not thrown over it: in the air for no longer than where a leg braked for
+/// every slope (10, 10 and 52 steps, before #3167), and at no moment far over the treads.
+#[test]
+fn a_runner_goes_from_a_steep_road_down_onto_a_stair() {
+    for (road, flight, most, far) in [(-22, -22, 13, 5.0), (-30, -30, 13, 5.0), (-30, -50, 52, 6.5)] {
+        let (mut longest, mut highest) = (0, 0.0f32);
+        for edge in [1000.0f32, 1003.0, 1005.0, 1008.0] {
+            crate::bay::clear();
+            let _street = Street;
+            let hill = |x: f32| 900.0 + (x - edge) * 0.01 * if x < edge { road } else { flight } as f32;
+            let height = |x: f32, _: f32| hill(x * 10.0).round() as i16;
+            tile(&height, 0, [0, 0], 10);
+            tile(&height, 65, [1000, 0], 10);
+            let run = sprint(&mut Bodies::new(), 680, hill(680.0) as i32, 1250);
+            longest = longest.max(longest_in_air(&run, |x| x > edge - 10.0));
+            let over = |at: V| at[1] - hill(at[0]);
+            highest = run[180..].iter().map(|(at, ..)| over(*at) - over(run[179].0)).fold(highest, f32::max);
+            assert!(run[1249].0[0] > edge + 250.0, "{road}% to {flight}%: {:?}", run[1249].0);
+        }
+        eprintln!("{road}% road onto a {flight}% stair: {longest} steps in the air, up to {highest:.2} cells over");
+        assert!(longest <= most && highest < far, "{road}% to {flight}%: {longest} steps, {highest:.2} cells");
+    }
+}
+
+/// A level floor that somebody built over the top of that stair is a floor like any other there: the stair under it gives it no slope.
+#[test]
+fn a_level_floor_over_the_top_of_a_stair_has_no_slope() {
+    let height = |x: f32, _: f32| (900.0 - 3.0 * (x - 100.0)).round() as i16;
+    for up in [0, 1, 2] {
+        let [stair, road] = [65, 0].map(|class| {
+            crate::bay::clear();
+            let _street = Street;
+            tile(&height, 0, [0, 0], 10);
+            tile(&height, class, [1000, 0], 10);
+            let mut bodies = Bodies::new();
+            bodies.change_boxes((1000..1400).flat_map(|x| level(x, 901 + up)).collect());
+            sprint(&mut bodies, 800, height(80.0, 0.0) as i32, 850)
+        });
+        let apart = stair.iter().zip(&road).map(|(a, b)| sub(a.0, b.0)).map(|by| dot(by, by).sqrt()).fold(0.0, f32::max);
+        eprintln!("a floor {up} up over a stair: {apart:.4} cells from one over a road");
+        assert!(stair[849].0[0] > 1100.0 && apart < 0.01, "{up} up: {apart:.3}");
+    }
+}
+
+/// KNOWN LIMIT: the coarse tile knows of no stairs. Who runs down its slope when the fine tile lays treads under them, more than
+/// 4 m down the flight, leaves them for up to about a quarter of a second (10 steps before #3167). Near its top they do not.
+#[test]
+fn a_stair_that_comes_late_under_a_runner_far_down_it_still_throws_them_off() {
+    let height = |x: f32, _: f32| (900.0 - 3.0 * (x - 100.0)).round() as i16;
+    for (from, least, most) in [(1003.0, 0, 12), (1080.0, 1, 35)] {
+        crate::bay::clear();
+        let _street = Street;
+        tile(&height, 0, [0, 0], 10);
+        tile(&height, 1, [0, 0], 20);
+        let mut late = true;
+        let mut bodies = Bodies::new();
+        let run = sprint_while(&mut bodies, 700, height(70.0, 0.0) as i32, 1100, |bodies, x| {
+            if late && x >= from {
+                late = false;
+                tile(&height, 65, [1000, 0], 10);
+                bodies.ground.forget_columns(904, -96, 2096, 1096);
+            }
+        });
+        let air = longest_in_air(&run, |x| x > 970.0);
+        eprintln!("a stair that comes at {from}: {air} steps in the air");
+        assert!(!late && (least..=most).contains(&air), "at {from}: {air} steps");
+        assert!(run[1099].0[0] > 1200.0, "they run on: {:?}", run[1099].0);
+    }
+}
+
 /// Where the fine tile ahead has not come, the coarse one is the ground, and a runner keeps to it. Where there is none, they fall.
 #[test]
 fn a_runner_keeps_to_a_road_whose_fine_survey_is_late() {
@@ -440,9 +517,9 @@ fn a_runner_keeps_to_a_road_whose_fine_survey_is_late() {
         for coarse in [true, false] {
             crate::bay::clear();
             let _street = Street;
-            tile(&height, 0, 0, 10);
+            tile(&height, 0, [0, 0], 10);
             if coarse {
-                tile(&height, 0, 0, 20);
+                tile(&height, 0, [0, 0], 20);
             }
             let run = sprint(&mut Bodies::new(), 700, height(70.0, 0.0) as i32, 1000);
             let over = |at: V| at[1] - percent as f32 * 0.01 * at[0];
@@ -454,8 +531,63 @@ fn a_runner_keeps_to_a_road_whose_fine_survey_is_late() {
     }
 }
 
+/// The tile that is late may be the one across a corner: nobody steps on it, and the road beside it is made from its heights too.
+/// Along every one of its four sides' corners, and where a runner comes at it cornerwise. Without the coarse tile they fall.
+#[test]
+fn a_runner_keeps_to_a_road_beside_a_corner_whose_fine_survey_is_late() {
+    let mut wrong = vec![];
+    for percent in [-30, -15, 30] {
+        for late in [[0, 0], [1000, 0], [0, 1000], [1000, 1000]] {
+            // (Cornerwise it is the late one that they come to, out of the one across from it.)
+            for (way, coarse) in [("past", true), ("into", true), ("into", false)] {
+                crate::bay::clear();
+                let _street = Street;
+                let side = late.map(|v| if v == 0 { -1.0 } else { 1.0 });
+                let slope = percent as f32 * 0.01;
+                // (Along x to the side it is on, in the last cells before its own; or along both.)
+                let go = if way == "past" { [side[0], 0.0] } else { side.map(|v| v * std::f32::consts::FRAC_1_SQRT_2) };
+                let hill = |x: f32, z: f32| 600.0 + slope * ((x - 1000.0) * go[0] + (z - 1000.0) * go[1]);
+                let height = |x: f32, z: f32| hill(x * 10.0, z * 10.0).round() as i16;
+                for at in [[0, 0], [1000, 0], [0, 1000], [1000, 1000]] {
+                    if at != late {
+                        tile(&height, 0, at, 10);
+                    }
+                }
+                if coarse {
+                    tile(&height, 0, [0, 0], 20);
+                }
+                let from = [1000.0 - go[0] * 300.0, if way == "past" { 1000.0 - side[1] * 5.0 } else { 1000.0 - go[1] * 300.0 }];
+                let mut bodies = Bodies::new();
+                let id = person(&mut bodies, [from[0] as i32 - 2, hill(from[0], from[1]) as i32 + 5, from[1] as i32 - 1], 70.0);
+                let (mut stood, mut air, mut longest, mut off) = (0.0, 0, 0, 0.0f32);
+                for step in 0..1000 {
+                    bodies.walk(id, go[1].atan2(go[0]), if step < 180 { 0.0 } else { 1.0 }, 0.0, 0.0, false);
+                    bodies.out.clear();
+                    bodies.advance(STEP);
+                    let at = spot(&bodies, id);
+                    let over = at[1] - hill(at[0], at[2]);
+                    let along = (at[0] - 1000.0) * go[0] + (at[2] - 1000.0) * go[1];
+                    if step == 179 {
+                        stood = over;
+                    } else if step > 179 && (-40.0..250.0).contains(&along) {
+                        off = off.max((over - stood).abs());
+                        air = if the(&bodies, id).live.as_ref().unwrap().on > 0 { 0 } else { air + 1 };
+                        longest = longest.max(air);
+                    }
+                }
+                let ok = if coarse { longest == 0 && off < 1.0 } else { longest > 30 };
+                eprintln!("{percent}% {way} a late tile at {late:?}, coarse {coarse}: {longest} steps in the air, {off:.2} cells off");
+                if !ok {
+                    wrong.push(format!("{percent}% {way} {late:?}, coarse {coarse}: {longest} steps, {off:.2} cells"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// KNOWN LIMIT: cells somebody built on past the outermost tile, where no survey of any kind is, have no slope: who runs down
-/// them off a surveyed road of 30 % leaves the floor for a moment (4 steps before #3167). Nothing of the map lies there.
+/// them off a surveyed road of 30 % leaves the floor for a moment (4 steps before #3167).
 #[test]
 fn a_ramp_built_past_the_end_of_the_map_still_throws_a_runner_off() {
     let top = |x: i32| 231 - ((x - 1000) as f32 * 0.3).round() as i32;

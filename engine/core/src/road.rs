@@ -36,6 +36,20 @@ fn knot(packs: &[Pack], x: i32, z: i32, upper: bool) -> f32 {
         })
 }
 
+/// The knot nearest a point of column `v`, and how far past it the point is (knots). A column represents its centre, not the
+/// north-west corner.
+fn nearest_knot(v: i32, f: f32) -> (i32, f32) {
+    let base = (v + 5).div_euclid(STEP) * STEP;
+    let t = ((v - base) as f32 + f - 0.5) * 0.1;
+    let shift = (t + 0.5).floor();
+    (base + shift as i32 * STEP, t - shift)
+}
+
+/// The knots the fit round (cx, cz) is made from, row by row. Whoever asks whether it can be made asks for these (#3167).
+fn fitted(cx: i32, cz: i32) -> impl Iterator<Item = [i32; 2]> {
+    (-2..=2).flat_map(move |j| (-2..=2).map(move |i| [cx + i * STEP, cz + j * STEP]))
+}
+
 // The survey rounds elevations to 10 cm. A constant 5% hill therefore
 // alternates flat and 10% even with continuous interpolation. Filter that
 // two-sample ripple before fitting, preserving planes and leaving sharp
@@ -182,12 +196,10 @@ pub fn graded_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<Gr
 /// How steep the ground is at (x, z) where the finest survey does not say: near the edge of what has come of it, and on the
 /// coarse tile a player runs on while the fine one is late or has failed. From the heights that are held a metre to each
 /// side; where one is not, nothing is known.
-pub fn coarse_grade(x: i32, z: i32) -> Option<[f32; 2]> {
+pub fn coarse_grade(x: i32, z: i32, fx: f32, fz: f32) -> Option<[f32; 2]> {
     let [x, _, z] = world_source::origin().local_to_pack(x, 0, z);
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
-        let fine = |x, z| pick(packs, x, z, 1).is_some_and(|p| p.gstep == STEP);
-        let knows = [-2 * STEP, 2 * STEP].into_iter().all(|by| fine(x + by, z) && fine(x, z + by));
-        if knows && fine(x, z) { return None; }
+        if fitted(nearest_knot(x, fx).0, nearest_knot(z, fz).0).all(|[x, z]| knot(packs, x, z, false) != MISSING) { return None; }
         let high = |x, z| pick(packs, x, z, 1).map(|p| p.ground_height(x, z));
         let by = |dx, dz| Some((high(x + dx, z + dz)? - high(x - dx, z - dz)?) / (2 * STEP) as f32);
         Some([by(STEP, 0)?, by(0, STEP)?])
@@ -287,15 +299,8 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
                 return None;
             }
         }
-        // A column represents its centre, not the north-west corner.
-        let axis = |v: i32, f: f32| {
-            let base = (v + 5).div_euclid(STEP) * STEP;
-            let t = ((v - base) as f32 + f - 0.5) * 0.1;
-            let shift = (t + 0.5).floor();
-            (base + shift as i32 * STEP, weights(t - shift))
-        };
-        let (cx, wx) = axis(x, fx);
-        let (cz, wz) = axis(z, fz);
+        let ((cx, tx), (cz, tz)) = (nearest_knot(x, fx), nearest_knot(z, fz));
+        let (wx, wz) = (weights(tx), weights(tz));
         // One extra knot on each side filters the 3x3 fit. Interior
         // patches read five short runs directly out of the metre grid.
         let (x0, z0) = (cx - 2 * STEP, cz - 2 * STEP);
@@ -314,10 +319,8 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
                 }
             }
         } else {
-            for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
-                for (i, v) in row.iter_mut().enumerate() {
-                    *v = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP, upper);
-                }
+            for (v, [x, z]) in raw.iter_mut().zip(fitted(cx, cz)) {
+                *v = knot(packs, x, z, upper);
             }
         }
         if walk || ground {

@@ -956,14 +956,13 @@ export function person(o: {
     if (!off) rise = Math.max(-RISE_ON, Math.min(RISE_ON, rise))
     /** How far up or down, from straight over or under where it is by now: by the road, or by the cells. */
     const upTo = (road: number): number => road < 0 ? road : until([drew![0] + onBy[0], drew![1], drew![2] + onBy[2]], 1, Number.isNaN(road) ? rise : road)
-    const road = alongRoad(seconds)
-    onBy[1] = upTo(road)
+    onBy[1] = upTo(alongRoad(seconds))
     if (footPushOut && !flying() && (onBy[0] || onBy[2])) {
       const out = footPushOut(drew[0] + onBy[0], drew[1] + onBy[1] - com[1] - LEG, drew[2] + onBy[2], 3.5, pushed), long = out ? Math.hypot(out[0], out[2]) : 0
       if (out && long > 1e-4) {
         const x = out[0] / long, z = out[2] / long, back = Math.min(long, Math.max(0, -(onBy[0] * x + onBy[2] * z)))
         onBy[0] += x * back; onBy[2] += z * back
-        if (back) onBy[1] = upTo(Number.isNaN(road) ? road : alongRoad(seconds, true))
+        if (back) onBy[1] = upTo(alongRoad(seconds, true))
       }
     }
     drawnAt = [drew[0] + onBy[0], drew[1] + onBy[1], drew[2] + onBy[2]]

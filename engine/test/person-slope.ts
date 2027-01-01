@@ -151,6 +151,15 @@ if (import.meta.main) {
     const off = rows.map((r) => ((r.drawn[1]! - r.road) - (r.at[1]! - r.roadAt)) * 10)
     check(rows.length === 1 && Math.abs(off[0]!) < 0.5, `${way} ${percent} % at ${fps} Hz, put back by ${((rows[0]?.pushed ?? 0) * 10).toFixed(0)} cm: the feet are drawn ${off.map((v) => v.toFixed(2)).join(' ')} cm off where the body is over the road`)
   }
+  // So it is too where the road it was to come to was none: it stops before a kerb, which it had not been drawn on yet.
+  for (const way of ['down', 'up'] as const) for (const percent of [15, 30]) for (const fps of [30, 60]) {
+    const ask = { percent, fps, way, late: () => 2, pushAt: 1.8 }, at = run(ask).find((r) => r.pushed > 0)!, sign = way === 'down' ? -1 : 1
+    const edge = Math.round(at.drawn[2]! + sign * (at.pushed * 0.5 + 2)), z0 = sign < 0 ? edge - 2 : edge, road = Math.round(20 + edge * percent / 100)
+    const kerb: number[] = []; for (let x = 490; x < 510; x++) kerb.push(x, x + 1, road + 1, z0, 8 | (30 << 8), x, x + 1, road + 2, z0, 8 | (30 << 8), x, x + 1, road + 1, z0 + 1, 8 | (30 << 8), x, x + 1, road + 2, z0 + 1, 8 | (30 << 8))
+    const rows = run({ ...ask, lay: [1, kerb.length / 5, ...kerb] }).filter((r) => r.pushed > 0)
+    const off = rows.map((r) => ((r.drawn[1]! - r.road) - (r.at[1]! - r.roadAt)) * 10)
+    check(rows.length === 1 && Math.abs(off[0]!) < 0.5, `${way} ${percent} % at ${fps} Hz, put back before a kerb: the feet are drawn ${off.map((v) => v.toFixed(2)).join(' ')} cm off where the body is over the road`)
+  }
   if (arg('rows')) writeFileSync(arg('rows')!, JSON.stringify(kept))
   console.log(failures.length ? `person-slope: ${failures.length} failed` : 'person-slope: ok')
   process.exit(failures.length ? 1 : 0)
