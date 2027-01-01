@@ -211,6 +211,10 @@ const NEAR = 0.3
 const SEARCH = 0.1, SEARCH_LEAST = 0.05
 /** What is asked has changed when the speed asked for did by this much (cells a second), or its way by this (radians). */
 const CHANGED = 9
+/** A take turns a sprinting body back if it goes this fast where it comes in (cells a second) and comes round this far (radians) in this long (seconds).
+ * 50 is 5 m/s: sprint turns come in at about 7, jog turns at under 4. A jog turn is left out: it can put its shoe down within a frame or two, with the
+ * hips far lower than the jog had them, and a blend that short dropped them 14 cm in three frames (#2962). */
+const BACK_FROM = 50, BACK_BY = 1.6, BACK_IN = 0.6
 /** How much nearer another frame has to be than going on is. */
 const STAYS = 0.86, STAYS_BY = 0.8
 /** How much more where a planted shoe is counts than where a swinging one is. */
@@ -242,6 +246,8 @@ export interface Matched {
   offX: number; offZ: number
   /** Which part of which shoe carries (`Contact`). */
   contacts: number
+  /** From the last cut, how soon the take puts its next shoe down (seconds), if it turns a sprinting body back; else Infinity. */
+  lands: number
 }
 
 export interface Matcher {
@@ -261,10 +267,20 @@ export const POSE_SIZE = POSE
 export function createMatcher(index: MotionIndex): Matcher {
   const { set, features, scale, takeOf, open, goes } = index, D = SIZE
   const query = new Float32Array(D), minds = new Float32Array(D).fill(1), cost = { stay: 0, best: 0, name: '' }
-  const now: Matched = { take: 0, time: 0, rate: 1, cuts: 0, yaw: 0, offX: 0, offZ: 0, contacts: 0 }
+  const now: Matched = { take: 0, time: 0, rate: 1, cuts: 0, yaw: 0, offX: 0, offZ: 0, contacts: 0, lands: Infinity }
   // `aim`: the way the body faces as it comes round (it may be more than half a turn from the one asked for: it goes by that side).
   let since = Infinity, goalX = 0, goalZ = 0, goalYaw = 0, x = 0, z = 0, on = false, aim = 0, left = 0
   const frameNow = () => { const take = set.takes[now.take], f = Math.round(now.time * set.fps); return take.first + (take.loop ? f % take.count : Math.min(take.count - 1, f)) }
+
+  /** `lands`, for the frame that now plays. */
+  const landsIn = () => {
+    const f = frameNow(), take = set.takes[now.take], end = take.first + take.count, { contacts } = set
+    let round = 0
+    for (let g = f; g < Math.min(end, f + BACK_IN * set.fps); g++) round += goes[g * 3 + 2] / set.fps
+    if (Math.abs(round) < BACK_BY || Math.hypot(goes[f * 3], goes[f * 3 + 1]) < BACK_FROM) return Infinity
+    for (let g = f + 1; g < end; g++) for (const shoe of [3, 12]) if (contacts[g] & shoe && !(contacts[g - 1] & shoe)) return (g - f) / set.fps
+    return Infinity
+  }
 
   /** Where the body will be and face at each of `AHEAD`, as the drawn body sees it. */
   const foresee = (b: Bound, round: number) => {
@@ -379,7 +395,7 @@ export function createMatcher(index: MotionIndex): Matcher {
         if (Math.abs(left) > ABOUT && Math.abs(news) > 0.5) search(left - Math.sign(left) * Math.PI * 2)
         cost.stay = stay; cost.best = at < 0 ? stay : best
         if (at >= 0) {
-          now.take = takeOf[at]; now.time = (at - set.takes[now.take].first) / set.fps; now.cuts++
+          now.take = takeOf[at]; now.time = (at - set.takes[now.take].first) / set.fps; now.cuts++; now.lands = landsIn()
         } else if (ended) now.time = (take0.count - 1) / set.fps
         cost.name = set.takes[now.take].name
       }
