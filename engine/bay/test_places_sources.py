@@ -1,8 +1,11 @@
 """Unit tests for open-data storefront classification, facade snapping and plaza extraction (#93)."""
 
 import math
+import sys
 import unittest
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import places_sources as ps
 
 
@@ -77,6 +80,48 @@ class PlacesSourcesTests(unittest.TestCase):
         self.assertIsNone(ps.classify_osm({"name": "GoHealth Urgent Care", "amenity": "disused:clinic", "healthcare": "clinic"}))
         self.assertIsNone(ps.classify_osm({"name": "DaVita Dialysis", "amenity": "clinic", "healthcare": "dialysis"}))
         self.assertIsNone(ps.classify_osm({"name": "Spring Fertility", "amenity": "clinic", "healthcare": "clinic"}))
+
+    def test_classify_overture_filters_transit_stops_and_substring_traps(self):
+        # Transit stops previously matched "pub" inside "public_transportation" -> emitted as "bar" storefronts (#3236)
+        self.assertIsNone(ps.classify_overture("public_transportation", ["travel", "public_transportation"], "public_transportation", "MUNI Bus Stop - Castro & 24th"))
+        self.assertIsNone(ps.classify_overture("bus_station", ["travel", "public_transport"], "bus_station", "MUNI Bus Stop - 33rd & Geary"))
+        self.assertIsNone(ps.classify_overture("light_rail_station", ["travel", "public_transportation"], "light_rail_station", "MUNI Metro Stop - 9th & Irving"))
+        self.assertIsNone(ps.classify_overture("subway_station", ["travel", "transit_station"], "subway_station", "Chinatown-Rose Pak MUNI Metro Station"))
+        self.assertIsNone(ps.classify_overture("train_station", ["travel", "public_transport"], "train_station", "24th St Mission BART Station"))
+        self.assertIsNone(ps.classify_overture("transit_station", ["travel"], "transit_station", "Salesforce Transit Center"))
+        self.assertIsNone(ps.classify_overture("bar", ["eat_and_drink"], "bar", "SF MUNI - 44 O'Shaughnessy"))
+        self.assertIsNone(ps.classify_overture("bar", ["eat_and_drink"], "bar", "MUNI stop - Arguello & Geary - 33 OUTBOUND"))
+        self.assertIsNone(ps.classify_overture("bar", ["eat_and_drink"], "bar", "MUNI Bus Stop - Market & 3rd"))
+        self.assertIsNone(ps.classify_overture("bar", ["eat_and_drink"], "bar", "Church and Market Transit Stop"))
+        self.assertIsNone(ps.classify_overture("public_transportation", ["public_service"], "government", "San Francisco Municipal Transportation Agency"))
+        # Other bare-substring traps: "pub" in public_relations/publishing, "bar" in barber/barbecue/bart, "spa" in coworking_space
+        self.assertIsNone(ps.classify_overture("public_relations", ["services_and_business"], "public_relations", "Rivera Public Relations"))
+        self.assertIsNone(ps.classify_overture("publisher", ["services_and_business", "publishing"], "publisher", "No Starch Press"))
+        self.assertIsNone(ps.classify_overture("coworking_space", ["services_and_business"], "coworking_space", "Acme Workspace"))
+        self.assertIsNone(ps.classify_overture("blood_bank", ["health_care"], "blood_bank", "Bay Area Blood Bank"))
+        self.assertEqual(ps.classify_overture("barber_shop", ["beauty_and_spa"], "barber", "People's Barber and Shop"), "salon")
+        self.assertEqual(ps.classify_overture("barbecue_restaurant", ["eat_and_drink"], "barbecue", "Memphis Minnie's BBQ"), "restaurant")
+        # Real bars, pubs, spas, and transit-named shops must remain classified cleanly
+        self.assertEqual(ps.classify_overture("pub", ["eat_and_drink"], "bar", "The Irish Bank"), "bar")
+        self.assertEqual(ps.classify_overture("gastropub", ["eat_and_drink"], "bar", "Magnolia Brewpub"), "bar")
+        self.assertEqual(ps.classify_overture("bar", ["eat_and_drink"], "bar", "The Peaks"), "bar")
+        self.assertEqual(ps.classify_overture("bar", ["eat_and_drink"], "bar", "Bus Stop"), "bar")
+        self.assertEqual(ps.classify_overture("bar", ["eat_and_drink"], "bar", "Woods Polk Station"), "bar")
+        self.assertEqual(ps.classify_overture("day_spa", ["beauty_and_spa"], "spa", "Kabuki Springs & Spa"), "salon")
+        self.assertEqual(ps.classify_overture("grocery_store", ["shopping"], "grocery", "Gus's Community Market"), "grocery")
+        self.assertEqual(ps.classify_overture("chinese_restaurant", ["eat_and_drink"], "restaurant", "Wok Station"), "restaurant")
+        self.assertEqual(ps.classify_overture("cafe", ["eat_and_drink"], "cafe", "SFSU Station Cafe"), "coffee")
+        self.assertEqual(ps.classify_overture("pizza_restaurant", ["eat_and_drink"], "pizza", "Bus Stop Pizza"), "pizza")
+
+    def test_classify_osm_filters_transit_stops(self):
+        self.assertIsNone(ps.classify_osm({"name": "MUNI Bus Stop - Castro & 24th", "highway": "bus_stop", "public_transport": "platform"}))
+        self.assertIsNone(ps.classify_osm({"name": "MUNI Bus Stop - Market & 3rd", "public_transport": "stop_position"}))
+        self.assertIsNone(ps.classify_osm({"name": "MUNI Metro Stop - 9th & Irving", "railway": "tram_stop"}))
+        self.assertIsNone(ps.classify_osm({"name": "Bus Stop Books Transit", "highway": "bus_stop"}))
+        self.assertIsNone(ps.classify_osm({"name": "SF MUNI - 44 O'Shaughnessy", "amenity": "bar"}))
+        self.assertEqual(ps.classify_osm({"name": "Bus Stop Pizza", "amenity": "restaurant", "cuisine": "pizza"}), "pizza")
+        self.assertEqual(ps.classify_osm({"name": "Wok Station", "amenity": "restaurant"}), "restaurant")
+        self.assertEqual(ps.classify_osm({"name": "The Peaks", "amenity": "bar"}), "bar")
 
     def test_snap_poi_to_street_facing_facade(self):
         # 20 m x 10 m building from x=0..20, z=10..20; street runs east-west at z=0

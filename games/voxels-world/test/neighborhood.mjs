@@ -161,6 +161,54 @@ for (const keepId of ['noe-valley-town-square', 'alamo-square', 'ferry-plaza', '
   assert.ok(built.data.plazas.some((p) => p.id === keepId), `expected hero plaza "${keepId}" to remain present`)
 }
 
+// 4c. Transit-stop POI filter (#3236): MUNI/Metro/Transit stops leaked into places-raw.json.br must never compile
+// as fake storefronts, while legitimate transit-themed shops & neighborhood anchors stay intact.
+{
+  assert.ok(
+    (built.stats.skippedTransitShops ?? 0) >= 70,
+    `expected >= 70 transit-stop POIs filtered from committed raw catalog, got ${built.stats.skippedTransitShops}`,
+  )
+  const leakedTransit = built.data.shops.filter((s) => {
+    const full = `${s.n} ${s.fn ?? ''}`
+    return /\b(?:sf\s+)?muni\b/i.test(full)
+      || /\bsfmta\b/i.test(full)
+      || /\bsan francisco municipal transportation agency\b/i.test(full)
+      || /\b(?:muni|metro|transit)\s+stop\b/i.test(full)
+      || /\bsalesforce transit center\b/i.test(full)
+      || /\btransbay terminal\b/i.test(full)
+  })
+  assert.equal(
+    leakedTransit.length,
+    0,
+    `transit stops must not compile as storefronts, found: ${leakedTransit.slice(0, 10).map((s) => `${s.n} [${s.c}]`).join(', ')}`,
+  )
+  const castro24th = built.data.shops.filter((s) => Math.hypot(s.x - 49864.1, s.z - 71642.5) < 40)
+  assert.ok(
+    !castro24th.some((s) => /muni/i.test(`${s.n} ${s.fn ?? ''}`)),
+    '1300 Castro St must not have a MUNI Bus Stop storefront',
+  )
+  assert.ok(
+    castro24th.some((s) => s.n === 'Memento SF'),
+    'legitimate storefront "Memento SF" at 1305 Castro St must remain intact',
+  )
+  for (const keepName of [
+    "Gus's Community Market",
+    'Wok Station',
+    'SFSU Station Cafe',
+    'Bus Stop Pizza',
+    'Bus Stop Liquors',
+    'Woods Polk Station',
+    'Glen Park Station',
+    'The Peaks',
+    'Rickshaw Stop',
+  ]) {
+    assert.ok(
+      built.data.shops.some((s) => s.n === keepName || s.fn === keepName),
+      `legitimate shop "${keepName}" must not be falsely dropped by transit filter`,
+    )
+  }
+}
+
 // 5. Config-driven regeneration proof: editing brands.json updates BOTH places.json AND map.bin POIs!
 const tmp = mkdtempSync(join(tmpdir(), 'vw-brands-'))
 try {
