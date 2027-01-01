@@ -881,8 +881,9 @@ fn orSea(ro: vec3f, rd: vec3f, met: Hit, level0: u32) -> Hit {
 // also carries face and level above the low 16 bits of the cell.
 export function glassClassWgsl(stock: boolean): string {
   return /* wgsl */ `
+// Ignore bit 64 (quarter-cell FINE) so generated house SHOP_PANE sashes match DISPLAY_PANE (#3212).
 fn displayPane(kind: u32) -> bool {
-  return ${stock ? `(kind & 65535u) == ${DISPLAY_PANE}u` : 'false'};
+  return ${stock ? `(kind & 65471u) == ${DISPLAY_PANE}u` : 'false'};
 }
 fn glassStock(kind: u32) -> bool {
   ${stock ? `let ci = (kind >> 8u) & 255u;
