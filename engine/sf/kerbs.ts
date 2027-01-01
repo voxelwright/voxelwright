@@ -20,6 +20,7 @@
 // then each crossing as four int32 cell coordinates, each mouth as four
 // int32 quarter-cell coordinates. Rust settles both against the survey.
 // Optional 'SG01' gutter runs (see core/src/bay/walk_seams.rs).
+// Optional 'TP01' surveyed surface transit boarding islands (see core/src/bay/platforms.rs).
 // Optional 'SW01' followed by nVerts bytes. Each is the width in 10 cm
 // cells of the outgoing edge's sidewalk, zero when the match is unknown.
 //
@@ -35,6 +36,19 @@ import { blockWidth, widthAt } from './sidewalk-widths.ts'
 import type { CrossingColours, Ends, Line, PaintedCrossing, Point, StreetGraph } from './road-surface.ts'
 import type { Bytes } from './shapes.ts'
 import type { SidedRoad, WidthRecord } from './sidewalk-widths.ts'
+
+/** A surveyed surface transit boarding island, in 10 cm world cells (`sf/street-tags.json`). */
+export interface TransitPlatform {
+  id?: number
+  /** Vertical rise above street ground in 10 cm cells (2 = boarding island, 4 = ADA mini-high). */
+  rise: number
+  /** Closed polygon ring (without repeating the first point), oriented CCW in (x east, z south). */
+  poly: Point[]
+  /** Trackside boarding edges `[ax, az, bx, bz]` for the yellow safety tactile strip. */
+  boards: Ends[]
+  /** Traffic-side guardrail segments `[ax, az, bx, bz]` inset onto the platform slab. */
+  guards: Ends[]
+}
 
 /** A kerb as the core takes it: quarter-cells (2.5 cm), the pavement to the left of the way it runs. */
 export interface Kerb {
@@ -487,12 +501,65 @@ export function kerbsIn(dir: string, opts?: { eps?: number }) {
   return kerbsOf(readGraphs(dir), opts)
 }
 
+function platformsFor(graphs: readonly StreetGraph[]): TransitPlatform[] {
+  const tagsUrl = new URL('./street-tags.json', import.meta.url)
+  if (!existsSync(tagsUrl)) return []
+  const parsed = JSON.parse(readFileSync(tagsUrl, 'utf8')) as { platforms?: TransitPlatform[] }
+  const all = parsed.platforms ?? []
+  if (!all.length) return []
+  const boxes: [number, number, number, number][] = []
+  for (const g of graphs) {
+    const sq = typeof (g as { square?: unknown }).square === 'string' ? (g as { square: string }).square : null
+    if (!sq) continue
+    const [e, n] = sq.split('_').map(Number)
+    if (!Number.isFinite(e) || !Number.isFinite(n)) continue
+    const x0 = Math.round((e * 1000 - 500000) * 10) - 50
+    const z0 = Math.round((4250000 - (n + 1) * 1000) * 10) - 50
+    boxes.push([x0, z0, x0 + 10100, z0 + 10100])
+  }
+  if (!boxes.length) return []
+  return all.filter((p) =>
+    p.poly.length >= 3 &&
+    p.poly.some(([x, z]) => boxes.some(([x0, z0, x1, z1]) => x >= x0 && x <= x1 && z >= z0 && z <= z1)),
+  )
+}
+
+function encodePlatforms(platforms: readonly TransitPlatform[]): Buffer<ArrayBuffer> {
+  if (!platforms.length) return Buffer.alloc(0)
+  const valid = platforms.filter((p) =>
+    p.poly.length >= 3 && p.poly.length <= 64 &&
+    Number.isInteger(p.rise) && p.rise >= 1 && p.rise <= 12 &&
+    p.boards.length <= 4 && p.guards.length <= 4,
+  )
+  if (!valid.length) return Buffer.alloc(0)
+  let bytes = 8
+  for (const p of valid) {
+    bytes += 4 + p.poly.length * 8 + p.boards.length * 16 + p.guards.length * 16
+  }
+  const buf = Buffer.allocUnsafe(bytes)
+  let off = buf.write('TP01', 0)
+  off = buf.writeUInt32LE(valid.length, off)
+  for (const p of valid) {
+    buf[off++] = p.poly.length
+    buf[off++] = p.rise
+    buf[off++] = p.boards.length
+    buf[off++] = p.guards.length
+    for (const [x, z] of p.poly) {
+      off = buf.writeInt32LE(Math.round(x), off)
+      off = buf.writeInt32LE(Math.round(z), off)
+    }
+    for (const seg of p.boards) for (const c of seg) off = buf.writeInt32LE(Math.round(c), off)
+    for (const seg of p.guards) for (const c of seg) off = buf.writeInt32LE(Math.round(c), off)
+  }
+  return buf
+}
+
 // Use the painter's merged, fitted mouths. Sector workers receive only
 // MARK coverage, so the geometry cannot depend on the page's paint window.
-export function kerbsBytesIn(dir: string, terrain?: { release: string }) {
+export function kerbsBytesIn(dir: string, terrain?: { release: string }, platforms?: readonly TransitPlatform[]) {
   const graphs = readGraphs(dir)
   const colours: CrossingColours = JSON.parse(readFileSync(new URL('./crossing-colours.json', import.meta.url)) as Buffer & string) // crossing-colours.ts writes it
-  return kerbsBytes(kerbsOf(graphs), paintedCrossings(graphs, colours), terrain)
+  return kerbsBytes(kerbsOf(graphs), paintedCrossings(graphs, colours), terrain, platforms ?? platformsFor(graphs))
 }
 
 /** Pack oriented kerb polylines into compact binary bytes for bay.rs `kerbs`. `terrain` is the release whose tiles give the gutters their heights. */
@@ -500,6 +567,7 @@ export function kerbsBytes(
   polys: readonly (Pick<Kerb, 'closed' | 'pts'> & Partial<Kerb>)[],
   crossings: readonly Pick<PaintedCrossing, 'a' | 'b'>[] = [],
   terrain?: { release: string },
+  platforms: readonly TransitPlatform[] = [],
 ): Buffer<ArrayBuffer> {
   let nVerts = 0
   let totalBytes = 16
@@ -539,6 +607,7 @@ export function kerbsBytes(
   // With no kerbs it is false, whose length is undefined as well.
   const levels = (terrain && polys.length > 0 && kerbLevels(buf.subarray(0, off), terrain)) as Bytes | undefined
   const prefix = off
+  const tp = encodePlatforms(platforms)
   if (widths) {
     off += buf.write('SW01', off)
     for (const p of polys) {
@@ -548,7 +617,12 @@ export function kerbsBytes(
       off += row.length
     }
   }
-  return levels?.length ? Buffer.concat([buf.subarray(0, prefix), levels, buf.subarray(prefix)]) : buf
+  if (!levels?.length && !tp.length) return buf
+  const parts: Uint8Array[] = [buf.subarray(0, prefix)]
+  if (levels?.length) parts.push(levels)
+  if (tp.length) parts.push(tp)
+  if (widths) parts.push(buf.subarray(prefix, off))
+  return Buffer.concat(parts)
 }
 
 /** Short human summary of a kerbs.bin buffer. */

@@ -259,3 +259,30 @@ test('survey collars drop the whole exterior chord when its endpoint is on the s
   assert.equal(runs.length, 1)
   assert.deepEqual(runs[0].pts, [[39120, 400], [40000, 400], [41200, 620]])
 })
+
+test('TP01 transit platforms precede tail SW01 widths and street-tags.json covers Church & 24th stops', async () => {
+  const { readFileSync } = await import('node:fs')
+  const edge = { closed: false, pts: [[0, 0], [240, 0]], widths: new Uint8Array([24, 0]), mouths: [] }
+  const platform = {
+    id: 554619847,
+    rise: 2,
+    poly: [[504471, 716366], [504449, 716368], [504419, 716007], [504441, 716005]],
+    boards: [[504449, 716368, 504419, 716007]],
+    guards: [[504440, 716005, 504470, 716366]],
+  }
+  const bytes = kerbsBytes([edge], [], undefined, [platform])
+  const tp = bytes.indexOf('TP01')
+  assert.ok(tp > 0, 'TP01 header must be emitted when platforms are present')
+  assert.equal(bytes.readUInt32LE(tp + 4), 1)
+  const swAt = bytes.length - bytes.readInt32LE(12) - 4
+  assert.equal(bytes.toString('ascii', swAt, swAt + 4), 'SW01', 'SW01 must stay at tail for legacy strip readers')
+  assert.deepEqual([...bytes.subarray(swAt + 4)], [24, 0])
+
+  const tags = JSON.parse(readFileSync(new URL('../sf/street-tags.json', import.meta.url), 'utf8'))
+  assert.ok(Array.isArray(tags.platforms) && tags.platforms.length >= 250, 'city-wide surface transit platforms present')
+  for (const id of [554619837, 554619838, 554619841, 554619847]) {
+    const p = tags.platforms.find((row) => row.id === id)
+    assert.ok(p, `Church & 24th platform ${id} must be present in street-tags.json`)
+    assert.ok(p.poly.length >= 4 && p.boards.length >= 1 && p.guards.length >= 1)
+  }
+})

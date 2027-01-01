@@ -13,6 +13,7 @@ pub mod furniture;
 mod landings;
 mod lot_lines;
 mod park_walks;
+mod platforms;
 mod segments;
 use segments::Family;
 mod sidewalks;

@@ -8678,3 +8678,122 @@ fn ground_under_and_skipped_kerb_solid_cache_match_column() {
     landmarks::raise(&[]);
     reset();
 }
+
+#[test]
+fn transit_platforms_tp01_emit_raised_slab_safety_edge_guardrail_and_reject_malformed() {
+    reset();
+    // Build a flat ROAD tile spanning x=[0..320], z=[0..320], g=100, with one legacy baked
+    // Dogpatch concrete cylinder rod (r=18) and one orphan post (r=7) inside the platform footprint,
+    // plus an ordinary street lamp pole well outside the platform.
+    let (gw, tw) = (33i32, 64i32);
+    let mut b = Vec::new();
+    for w in [0x3159_4142i32, 0, 0, 320, 10, gw, 0, 0, 5, tw, 0, 0, 0, 0, 0, 0] {
+        b.extend(w.to_le_bytes());
+    }
+    for _ in 0..(gw * gw) {
+        b.extend(100i16.to_le_bytes());
+    }
+    for _ in 0..(tw * tw) {
+        b.extend(NONE.to_le_bytes());
+    }
+    b.extend(std::iter::repeat_n(ROAD, (tw * tw) as usize));
+    b.extend(std::iter::repeat_n(grey(9), (tw * tw) as usize));
+    // SFST trailer: 1 legacy cylinder slab rod inside platform + 1 legacy orphan post + 1 regular lamp outside.
+    b.extend(b"SFST");
+    b.extend(3u32.to_le_bytes());
+    for rod in [
+        [150, 102, 100, 150, 102, 200, 18, (CONCRETE as i32) | (7 << 8)],
+        [160, 103, 150, 160, 113, 150, 7, (STEEL as i32) | (10 << 8)],
+        [40, 100, 40, 40, 180, 40, 12, (STEEL as i32) | (9 << 8)],
+    ] {
+        for v in rod {
+            b.extend(v.to_le_bytes());
+        }
+    }
+    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), room(b.len()), b.len()) };
+    assert_eq!(load(), 1);
+
+    // Encode KERB (1 open kerb segment) + TP01 (1 standard boarding island at x=[140..162], z=[80..220],
+    // rise=2, west board edge at x=140, east guard rail at x=161) + SW01 (2 width bytes at tail).
+    let mut k = Vec::new();
+    for w in [0x4252_454bi32, 1, 1, 2] {
+        k.extend(w.to_le_bytes());
+    }
+    k.extend(2u32.to_le_bytes());
+    k.extend((20 * 4i32).to_le_bytes());
+    k.extend((20 * 4i32).to_le_bytes());
+    k.extend(0i16.to_le_bytes());
+    k.extend((200 * 4i16).to_le_bytes());
+    k.extend(b"TP01");
+    k.extend(1u32.to_le_bytes());
+    k.extend([4u8, 2u8, 1u8, 1u8]);
+    for [x, z] in [[140i32, 80], [162, 80], [162, 220], [140, 220]] {
+        k.extend(x.to_le_bytes());
+        k.extend(z.to_le_bytes());
+    }
+    for v in [140i32, 220, 140, 80] {
+        k.extend(v.to_le_bytes());
+    }
+    for v in [161i32, 80, 161, 220] {
+        k.extend(v.to_le_bytes());
+    }
+    k.extend(b"SW01");
+    k.extend([24u8, 0u8]);
+    unsafe { std::ptr::copy_nonoverlapping(k.as_ptr(), room(k.len()), k.len()) };
+    assert_eq!(kerbs(), 1, "KERB + TP01 + SW01 must load cleanly");
+
+    // Even when mesh street furniture hides drawn rods, platform deck and guardrails stay solid & visible.
+    furniture::set_drawn(false);
+
+    // 1. Interior deck at (150, 150): raised 20 cm concrete (g+1..=g+2), air above, footing on deck.
+    assert_eq!(kind_single(150, 101, 150), kind(CONCRETE, grey(6)));
+    assert_eq!(kind_single(150, 102, 150), kind(CONCRETE, grey(5)));
+    assert_eq!(kind_single(150, 103, 150), 0);
+    assert!(solid_single(150, 102, 150));
+    assert!(!solid_single(150, 103, 150));
+    assert_eq!(footing(150, 150), (103, true, 0));
+
+    // 2. Trackside boarding edge at (141, 150): Muni safety-yellow tactile cap at g+2, open air above.
+    assert_eq!(kind_single(141, 102, 150), kind(CONCRETE, colour(4, 3)));
+    assert_eq!(kind_single(141, 107, 150), 0);
+    assert_eq!(kind_single(141, 112, 150), 0);
+
+    // 3. Traffic-side steel guardrail at x=161:
+    //    - Post station z=100 (along=20 -> multiple of 20): solid steel from g+3 to g+12.
+    assert_eq!(kind_single(161, 103, 100), kind(STEEL, grey(10)));
+    assert_eq!(kind_single(161, 108, 100), kind(STEEL, grey(10)));
+    assert_eq!(kind_single(161, 112, 100), kind(STEEL, grey(10)));
+    assert_eq!(kind_single(161, 113, 100), 0);
+    //    - Mid-span z=110 (between posts): mid rail at g+7, top rail at g+12, open air at g+4 and g+9.
+    assert_eq!(kind_single(161, 104, 110), 0);
+    assert_eq!(kind_single(161, 107, 110), kind(STEEL, grey(10)));
+    assert_eq!(kind_single(161, 109, 110), 0);
+    assert_eq!(kind_single(161, 112, 110), kind(STEEL, grey(10)));
+    //    - Legacy orphan post at (160, 150) is suppressed (air at g+8, not legacy steel).
+    assert_eq!(kind_single(160, 108, 150), 0);
+
+    // 4. Car lane outside the island at (185, 150): completely clear asphalt road.
+    assert_eq!(kind_single(185, 101, 150), 0);
+    assert!(!solid_single(185, 101, 150));
+
+    // 5. Malformed TP01 payloads return -1 without panicking and leave existing platforms intact.
+    for bad_tp in [
+        b"TP01\x01\x00".as_slice(),                                          // truncated count
+        b"TP01\x01\x00\x00\x00\x02\x02\x00\x00".as_slice(),                  // nv < 3
+        b"TP01\x01\x00\x00\x00\x03\x00\x00\x00".as_slice(),                  // rise == 0
+        b"TP01\x01\x00\x00\x00\x03\x0d\x00\x00".as_slice(),                  // rise > 12
+    ] {
+        let mut bad = Vec::new();
+        for w in [0x4252_454bi32, 1, 0, 0] {
+            bad.extend(w.to_le_bytes());
+        }
+        bad.extend_from_slice(bad_tp);
+        unsafe { std::ptr::copy_nonoverlapping(bad.as_ptr(), room(bad.len()), bad.len()) };
+        assert_eq!(kerbs(), -1, "malformed TP01 must be rejected cleanly");
+    }
+    // Existing platform remains intact after rejected payloads.
+    assert_eq!(kind_single(150, 102, 150), kind(CONCRETE, grey(5)));
+
+    furniture::set_drawn(true);
+    reset();
+}
