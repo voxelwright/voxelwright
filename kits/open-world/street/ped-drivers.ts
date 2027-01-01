@@ -6,6 +6,7 @@ import {
   DRIVER_RECOVERY_SECONDS,
   DRIVER_RISE_SECONDS,
   DRIVER_STUMBLE_SECONDS,
+  behindDoors,
   driverFooting,
   driverLanding,
   seatTransfer,
@@ -115,7 +116,7 @@ export function createDriverPoses(o: StreetOptions, render: StreetModelsRender, 
       p.sfResident = true
       p.sfSpecialist = ed.sfSpecialist
       p.carEntry = undefined
-      p.inCar = undefined
+      p.inCar = p.inCabin = undefined
       p.cabinHeight = undefined
       p.cabinHalfW = undefined
       p.cabinFloorOffset = undefined
@@ -148,6 +149,7 @@ export function createDriverPoses(o: StreetOptions, render: StreetModelsRender, 
         p.cabinHeight = cab.cabinHeight
         p.cabinHalfW = cab.cabinHalfW
         p.cabinFloorOffset = cab.cabinFloorOffset
+        p.inCabin = behindDoors(cab.enclosed, seatBlend)
         p.carEntry = { phase: 'enter', t: DRIVER_RISE_SECONDS - tm, duration: DRIVER_RISE_SECONDS, seatBlend, grip: pull.grip, steps: footing }
       }
       if (ed.fall && reeling && sinceRelease >= -0.31) {

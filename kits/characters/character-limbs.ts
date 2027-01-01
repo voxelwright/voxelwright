@@ -23,8 +23,8 @@ function away(p: ArrayLike<number>, o: number, ends: ArrayLike<number>, a: numbe
   return Math.hypot(px - bx * t, py - by * t, pz - bz * t)
 }
 
-/** The rods of a pack, from its rest pose; null for a skeleton with a limb missing. */
-export function limbFormOf(asset: CharacterAsset): LimbForm | null {
+/** The rods of a pack, from its rest pose; null for a skeleton with a limb missing. `most` is how many vertices it may look at. */
+export function limbFormOf(asset: CharacterAsset, most = Infinity): LimbForm | null {
   const rig = limbRigFor(asset), { armL, armR, legL, legR } = rig
   if (!armL || !armR || !legL || !legR || rig.hips < 0 || rig.head < 0) return null
   const joints = [...asset.jointNodes], ibm = asset.inverseBindMatrices
@@ -65,7 +65,8 @@ export function limbFormOf(asset: CharacterAsset): LimbForm | null {
   })
   // Each rod is first as thick as most of what lies nearest to it, so that a coat's hem does not fatten an arm. What then
   // still sticks out widens the rod that needs it least. The lightest mesh says it as well as the full one, in a tenth of the time.
-  const some = new Set(asset.levels?.at(-1)?.indices ?? asset.indices)
+  const all = [...new Set(asset.levels?.at(-1)?.indices ?? asset.indices)], step = Math.max(1, Math.ceil(all.length / most))
+  const some = step === 1 ? all : all.filter((_, i) => i % step === 0)
   const near: number[][] = Array.from({ length: SELF_LIT_LIMBS }, () => []), radii = new Float32Array(SELF_LIT_LIMBS)
   const closest = (v: number): [rod: number, off: number] => {
     let off = Infinity, rod = 0
