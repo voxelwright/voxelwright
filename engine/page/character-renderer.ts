@@ -11,6 +11,12 @@ import type { Person } from './people.ts'
 import type { Takes } from './traverse.ts'
 import type { SfSpecialistSkin } from './sf-resident-roster.ts'
 
+/** What is asked of somebody the eye may be too near to (`Person.nearEye`): `close` while it is near enough to ask, and the answer: how much of them is drawn, and `hidden` for none of it. */
+export interface NearEye { close: boolean; hidden: boolean; fade: number; /** Whether what they wear and carry is drawn, which has no fade of its own, and since when enough of them has been for it to come back (seconds), NaN while it has not. */ gear: boolean; enough: number; /** When it last came back, and how long there must be enough of them for it to (seconds). */ geared: number; gearWait: number; /** Whether the near edge of the picture would cut them, or would have a moment ago. */ cut: boolean; /** Since when nothing has been near the eye's edge (seconds), NaN while something is. */ clear: number; /** When they were last shown again, and how long they must be clear to be (seconds). */ shown: number; wait: number; /** When they last came back into sight (seconds), and how far the eye is from their head (cells). */ back: number; off: number }
+/** The eye of a picture, for near-eye.ts. */
+export interface EyeView { eye: ArrayLike<number>; right: ArrayLike<number>; up: ArrayLike<number>; forward: ArrayLike<number>; tanHalf: number; /** How wide the picture is for its height. */ aspect: number }
+
+
 export interface CharacterClipOverride {
   /** Exact clip name or canonical key (`'idle'`, `'walk'`, `'run'`, `'sprint'`, `'jump'`, `'wave'`, `'drive'`, `'rifleAim'`, ...). */
   clip: string | null
@@ -107,8 +113,9 @@ export interface CharacterRenderer {
    * Places a `Person` for this frame (`distCells` = distance from camera eye). Someone with a character is drawn skinned
    * or, past the draw radius or the crowd budget, not at all: never as the voxel figure (#1097), under an open canopy
    * neither (#2405: people.ts `drawCanopy` hangs it over them). Only someone with no character is left to `figure()`.
+   * `from`: the eye of the picture, for one it may be too near to (`Person.nearEye`).
    */
-  claim(p: Person, distCells?: number): CharacterPlacement
+  claim(p: Person, distCells?: number, from?: EyeView): CharacterPlacement
   /** The body of `seed` as it was drawn in this frame or the last, or null if it was not: what a fall starts from (#1405). */
   drawnBody(seed: number): DrawnBody | null
   /** Where the hands, feet and head of `seed` (or the player) were drawn in this frame or the last, for the checks. */

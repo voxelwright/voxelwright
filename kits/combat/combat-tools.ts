@@ -1908,6 +1908,7 @@ export async function createCombatTools(
       saberSwingTime: SWING_TIME,
       saberRecoverTime: RECOVER_TIME,
       laserFiring: laserHeld,
+      trails: tool === 'saber' && lastBlade !== null || tool === 'grapple' && pending !== null,
       lastFireTool,
       lastFireAge: lastFireTool ? Math.max(0, tNow - lastFireAt) : Infinity,
       crouching: movement.crouching,

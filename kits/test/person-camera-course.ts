@@ -42,6 +42,15 @@ for (const [fps, most, carried] of [[30, 0.1, 0.35], [60, 0.05, 0.18], [120, 0.0
   const car = through(fps, { blocks: [[30, 0, 20, 60, 60, 80]], cars: driven }, jumps, 'wallClimb', 5)
   check(car.did && !car.undrawn && car.jerk < carried, `course: a climb on a car that drives past a wall at ${fps} Hz: ${said(car)} (under ${carried})`)
 }
+// A seat given up with the eye close by: back on their feet, and drawn (#3165: left out while the eye was near, they never came off it).
+{
+  const c = course({ fps: 60, blocks: [[-119, 0, -12, 119, 90, -8]] as never }), step = (n: number) => { let r = c.step(); for (let i = 1; i < n; i++) r = c.step(); return r }
+  step(60)
+  const at = [...c.me.figure.at] as [number, number, number], sat = c.me.sit([at[0] + 3, at[1], at[2]], c.pose.yaw)
+  step(60); c.me.emote(null)
+  const r = step(90), stands = r.p as unknown as { at: number[] }, off = Math.hypot(stands.at[0] - at[0], stands.at[2] - at[2])
+  check(sat && c.me.back < 9 && !r.hidden && off < 0.1, `course: up from a seat with the eye ${c.me.back.toFixed(1)} cells off: ${r.hidden ? 'not ' : ''}drawn, ${off.toFixed(2)} cells from where they stand`)
+}
 // Backing at a sprint along and into a wall that stands aslant, its end 1.2 and 2.5 m from the way gone. A first try at #3165 had the eye jump 1.4 m here, or
 // lose the runner. No more frames with nobody drawn or with something between the eye and the head than before that, and no longer way gone by the eye in a
 // frame (m, and 1 cm): what was measured then, not what is good. Near the end at 30 Hz nobody is drawn for 0.7 s.
