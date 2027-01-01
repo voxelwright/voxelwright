@@ -507,7 +507,9 @@ export function person(o: {
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
   // `sheltered` is the flag street pedestrians carry (`ped-system.ts`); characters.ts keeps a sheltered body's clothes dry.
   const shown: Person & { sheltered?: boolean } = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true, handR: new Float64Array(12), chest: new Float64Array(12) }
-  const nearEye: NearEye = { close: false, hidden: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: Infinity }, isDrawn = () => visible && !shown.nearEye?.hidden
+  const nearEye: NearEye = { close: false, hidden: false, fade: 1, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: Infinity }, isDrawn = () => visible && !shown.nearEye?.hidden
+  /** Where the body was when that was last asked, and how far it goes in a frame by no way of its own (cells). */
+  const nearAt: [number, number, number] = [0, 0, 0], LEAPT = 100
   const footMotion = { requested: 0, measured: 0, timeScale: 1, goal: [0, 0] as [number, number], quick: FOOTING }
   let pendingFootTime = 0, motorScale = 1
   // Whether rain reaches the body (#1666): an explicit overhead probe, so it holds with character GI off.
@@ -588,6 +590,7 @@ export function person(o: {
     shown.down = lying
     shown.ragdollPose = undefined
     shown.inCabin = undefined
+    const wasAsked = shown.nearEye !== undefined
     shown.nearEye = undefined
     if (on && tumble) {
       visible = true
@@ -640,6 +643,9 @@ export function person(o: {
     }
     // In the head nobody sees their own figure; scoped ADS hides it too (#1270). The figure itself stands by its own up.
     if (!on || !at || (view === 'head' && !intoHead) || scoped || tilted()) { visible = false; return [] }
+    // (Drawn by something else meanwhile, or not at all, or put somewhere else: what kept them out of sight then is over, and they do not come in from it here.)
+    if (!wasAsked || Math.hypot(at[0] - nearAt[0], at[1] - nearAt[1], at[2] - nearAt[2]) > LEAPT) { nearEye.hidden = nearEye.cut = false; nearEye.fade = 1; nearEye.clear = NaN; nearEye.shown = nearEye.back = -Infinity }
+    for (let a = 0; a < 3; a++) nearAt[a] = at[a]
     shown.nearEye = nearEye
     nearEye.close = backNow < NEAR
     nearEye.off = backNow

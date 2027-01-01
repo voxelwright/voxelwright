@@ -54,7 +54,7 @@ import { limbFormOf, writeLimbs, type LimbForm } from './character-limbs.ts'
 import { takesOf } from './character-takes.ts'
 import { sampleShoeContacts } from './shoe-contacts.ts'
 import { motionWear } from './motion-wear.ts'
-import { nearBoxesOf, ownFade, pictureCorner, stepNearEye } from './near-eye.ts'
+import { nearBoxesOf, pictureCorner, stepNearEye } from './near-eye.ts'
 import { releaseBuffer } from '../../engine/page/wasm.ts'
 import { getTextureCompressor } from '../../engine/page/tex-compress.ts'
 import { mipPicture, type MipPicture } from '../../engine/page/mip-pictures.ts'
@@ -2336,7 +2336,7 @@ export function createCharacterRenderer(
       instanceData[io + 35] = model.hasAo ? 1 : 0
       // Fully drawn inside the band, dithered out across it: the player is never faded.
       // (But with the eye at their head, and for a moment when they come back into sight.)
-      instanceData[io + 36] = p.own ? p.nearEye ? ownFade(p.nearEye, frameSeconds) : 1 : Math.max(0, Math.min(1, (drawRadius - distCells) / (FADE_BAND * drawRadius)))
+      instanceData[io + 36] = p.own ? p.nearEye && from ? p.nearEye.fade : 1 : Math.max(0, Math.min(1, (drawRadius - distCells) / (FADE_BAND * drawRadius)))
       // Preserve chosen player skins and recognisable work uniforms. Use
       // identity rather than draw order, including when crowd slots change.
       const vary = !p.own && !p.avatar && !p.sfSpecialist && !model.asset.name.startsWith('npc-s')
