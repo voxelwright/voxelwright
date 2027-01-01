@@ -677,7 +677,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   /** One maker of its own lists the tiles of whichever of these are on, away from the sectors' queues. */
   let tileWorker: Worker | null = null
   const hireTileWorker = () => {
-    if (tileWorker || typeof Worker !== 'function') return
+    // Phones reuse an existing `world` sector maker instead of spawning a 6th ~75–85 MiB Wasm core (#2641).
+    if (phone || tileWorker || typeof Worker !== 'function') return
     const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
     const tierQuery = tier ? `&tier=${tier}` : ''
     tileWorker = share(new Worker(new URL(`../../../../../engine/page/worker.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }), false)

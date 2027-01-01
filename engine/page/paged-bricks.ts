@@ -1,6 +1,6 @@
 // Only slot ownership and one transferable upload batch live on the page.
 // No WebAssembly.Instance or replica of the paged arena is held here.
-import { BAY, share } from './bay.ts'
+import { BAY, share, TIER, TIER_CODE } from './bay.ts'
 import type { CoreSubset } from './core-abi.d.ts'
 import type { Edit } from './edits.ts'
 import type { QualityTier } from './perf-mode.ts'
@@ -14,9 +14,9 @@ import { releaseBuffer } from './wasm.ts'
 import { Level, READY } from './world-slots.ts'
 
 const MiB = 1 << 20
-// Phone min used 38.4 MiB committed on the night drive, before prediction and mip scratch.
-// Phone med/high uses 80 MiB (2x headroom while saving 64 MiB combined GPU + pagedWasm vs 112 MiB, #2509).
-// Explicit pool requests still obey the 112 MiB constrained adapter ceiling.
+// Phone min/med share the compact [8,8,8] 8-level brickmap grid (38–44 MiB committed peak on live phone drives),
+// so 64 MiB leaves >35% headroom while saving 32 MiB combined GPU + pagedWasm vs 80 MiB (#2509, #2641).
+// Constrained high/ultra use 80 MiB; explicit pool requests still obey the 112 MiB constrained adapter ceiling.
 export const PHONE_MIN_POOL_MIB = 64
 export const PHONE_DEFAULT_POOL_MIB = 80
 const tierMiB = { min: 96, med: 192, high: 384, ultra: 768 }
@@ -27,7 +27,8 @@ export function pagedBudget(limits: Pick<GPUSupportedLimits, 'maxBufferSize' | '
   tier: QualityTier, constrained: boolean, requested?: number): number {
   if (limits.maxStorageBuffersPerShaderStage < 8) throw new Error('The SF renderer requires eight storage bindings')
   const cap = Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize, (constrained ? 112 : 1024) * MiB)
-  const wanted = requested ?? (constrained ? PHONE_DEFAULT_POOL_MIB : tierMiB[tier])
+  const constrainedDefault = tier === 'min' || tier === 'med' ? PHONE_MIN_POOL_MIB : PHONE_DEFAULT_POOL_MIB
+  const wanted = requested ?? (constrained ? constrainedDefault : tierMiB[tier])
   const mb = Math.floor(Math.min(wanted, cap / MiB))
   if (mb < 1 || !Number.isFinite(mb)) throw new Error('Insufficient paged storage')
   return mb
@@ -208,9 +209,11 @@ export class BrickPages {
     if (canCompute && mipSlots > 0) {
       this.cascadeMips = new GpuCascadeMips(options.device!, this.mipBase, mipSlots, { async: asyncCompute })
     }
-    this.opening = { words: this.mipBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, houseQuarters: options.houseQuarters, treeMesh: options.treeMesh, fittings: options.fittings, module: options.podium ? module : undefined }
+    const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
+    const tierQuery = tier ? `&tier=${tier}` : ''
+    this.opening = { words: this.mipBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, houseQuarters: options.houseQuarters, treeMesh: options.treeMesh, fittings: options.fittings, tier: TIER_CODE, module: options.podium ? module : undefined }
     this.held = levels.map(l => new Uint8Array(l.state.length))
-    const worker = new Worker(new URL(`./paged-worker.ts${options.podium ? '' : BAY}`, import.meta.url), { type: 'module' })
+    const worker = new Worker(new URL(`./paged-worker.ts${options.podium ? '' : `${BAY}${tierQuery}`}`, import.meta.url), { type: 'module' })
     this.worker = options.podium ? worker : share(worker, false, { url: null, module })
     const releaseResult = (r: Result) => {
       releaseBuffer(r.data?.buffer)

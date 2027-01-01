@@ -630,6 +630,7 @@ const ALL_CHECKS = [
   ['patrol-car', 'node', ['../kits/test/patrol-car.mjs'], false, here, { noCore: true }],
   ['husk-residency', 'node', ['test/husk-residency.mjs'], false],
   ['phone-memory-bloat', 'node', ['test/phone-memory-bloat.mjs'], false],
+  ['phone-refit-oom', 'node', ['../games/voxels-world/test/phone-refit-oom.ts'], false, here, { noCore: true }],
   ['zero-voxel-cars', 'node', ['../kits/test/zero-voxel-cars.mjs'], false],
   ['daylight-beams', 'node', ['--test', '../kits/test/daylight-beams.test.ts'], false, here, { noCore: true }],
   ['street-car-detail', 'node', ['../kits/test/street-car-detail.mjs'], false, here, { noCore: true }],

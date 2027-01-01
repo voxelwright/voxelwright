@@ -1147,6 +1147,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     renderGraph: overlayGraph,
     renderGraphStats: () => ({ ...overlayFrameStats }),
     carReflectionsStats: () => postFx.carReflectionsStats(),
+    releaseScreenTargets() {
+      sceneColorCopy.releaseTargets()
+      postFx.releaseScreenTargets()
+      hizPyramid.releaseTarget()
+      overlayGraph.releaseAll()
+    },
     destroy() {
       sceneColorCopy.destroy()
       postFx.destroy()

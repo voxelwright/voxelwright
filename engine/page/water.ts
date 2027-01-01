@@ -398,6 +398,8 @@ export interface Flowing {
   /** Makes the forest of bricks this water draws with while it holds any. Nothing is made until this is asked. */
   forest(): Promise<BrickForest>
   warm?(): Promise<void>
+  /** Releases the viewport-sized water depth texture before orientation refit or background trim (#2641). */
+  releaseScreenTargets?(): void
   destroy?(): void
 }
 
@@ -649,6 +651,9 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
       shadePass.setBindGroup(1, wGroup)
       shadePass.draw(4, count)
       shadePass.end()
+    },
+    releaseScreenTargets() {
+      waterDepthTex?.destroy(); waterDepthTex = null; waterDepthView = null; waterDepthSize = [0, 0]
     },
     destroy() {
       uniforms.destroy()

@@ -113,6 +113,8 @@ export interface CombatOpticsPass {
   whenReady(): Promise<void>
   apply(encoder: GPUCommandEncoder, src: GlowSource, input: CombatOpticsInput | null | undefined, exposureOverride?: number): GlowSource
   stats(): CombatOpticsStats
+  /** Releases screen-sized combat-optics output and transient graph textures before refit/hide while keeping pipelines warm (#2641). */
+  releaseTargets(): void
   destroy(): void
 }
 
@@ -1385,6 +1387,20 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
     whenReady: () => readyPromise,
     apply,
     stats: () => currentStats,
+    releaseTargets: () => {
+      if (dead) return
+      outTex?.destroy()
+      outTex = null
+      outView = null
+      outW = 0
+      outH = 0
+      cachedCompBg = null
+      cachedBxBg = null
+      cachedByBg = null
+      graph.pool.trim(0)
+      idleFrames = 0
+      currentStats = IDLE_STATS
+    },
     destroy: () => {
       if (dead) return
       dead = true
