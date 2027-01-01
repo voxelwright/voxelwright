@@ -666,11 +666,11 @@ const FLUSH_MS = 10_000
 export interface RpcWriter {
   (payload: unknown): void
   /**
-   * Waits until all that was written has left this process, which `process.exit` does not. False if some of it never can,
-   * the agent being gone, or did not in `ms`, which stderr is told.
+   * Waits until all that was written has left this process, which `process.exit` does not. False if stdout has failed or
+   * closed, or if some of it did not leave in `ms`, which stderr is told.
    */
   flush(ms?: number): Promise<boolean>
-  /** Settles when stdout fails, as it does when the agent is gone. What is written after that is dropped: nobody can get it. */
+  /** Settles when stdout fails or closes, as it does when the agent is gone. What is written after that is dropped: nobody can get it. */
   readonly closed: Promise<void>
 }
 
@@ -692,29 +692,36 @@ export function guardStdioJsonRpc(
   const fail = (error: NodeJS.ErrnoException) => {
     if (broken) return
     broken = true
-    // An agent that has gone is how most servers end. Anything else is worth a line.
-    if (error.code !== 'EPIPE') stderr.write(`JSON-RPC on stdout failed: ${error.message}\n`)
     close()
     settle()
+    // An agent that has gone is how most servers end. Anything else is worth a line.
+    if (error.code !== 'EPIPE') stderr.write(`JSON-RPC on stdout failed: ${error.message}\n`)
   }
   // Unheard, an error of either stream would end the process before it has cleaned up. One of stderr has nowhere to be told.
   stdout.on('error', fail)
+  // A stream destroyed without an error does not answer the write it was in the middle of.
+  stdout.once('close', () => fail(new Error('it was closed')))
   if (stderr !== stdout) stderr.on('error', () => {})
   const writeRpc: RpcWriter = Object.assign((payload: unknown) => {
     if (broken) return
     const line = JSON.stringify(payload) + '\n'
-    unwritten++
-    write(line, (error) => {
-      unwritten--
+    let answered = false
+    const written = (error?: Error | null) => {
+      if (!answered) unwritten--
+      answered = true
       if (error) fail(error)
       else settle()
-    })
+    }
+    unwritten++
+    // A stream may throw instead of answering, or after it.
+    try { write(line, written) } catch (error) { written(error instanceof Error ? error : new Error(String(error))) }
   }, {
     closed,
     async flush(ms = FLUSH_MS) {
       if (unwritten && !broken) {
         await new Promise<void>((resolve) => {
           const done = () => { clearTimeout(timer); waiting.delete(done); resolve() }
+          // Not unref'd: were this all that is left to wait for, the process would end here, before its server has cleaned up.
           const timer = setTimeout(() => {
             stderr.write(`JSON-RPC replies lost: nobody read them in ${ms} ms\n`)
             done()
@@ -740,13 +747,19 @@ export function guardStdioJsonRpc(
 export function serveStdioLines(writeRpc: RpcWriter, handleLine: (line: string) => Promise<void>, end: () => void) {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
   const inflight = new Set<Promise<void>>()
+  // Never rejects: an unhandled rejection would end the process without `end`.
+  const handle = async (line: string) => {
+    try { await handleLine(line) } catch (error) {
+      process.stderr.write(`a line of stdin was not handled: ${error instanceof Error ? error.message : String(error)}\n`)
+    }
+  }
   rl.on('line', (line) => {
-    const p = handleLine(line)
+    const p = handle(line)
     inflight.add(p)
-    void p.finally(() => inflight.delete(p))
+    void p.then(() => inflight.delete(p))
   })
   const finish = async () => {
-    await Promise.allSettled([...inflight])
+    await Promise.all(inflight)
     await writeRpc.flush()
     end()
   }

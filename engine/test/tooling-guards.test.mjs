@@ -1870,3 +1870,41 @@ test('flushing the stdio channel waits for every reply, and not for ever (#3004)
   assert.equal(slow.length, 3)
   assert.equal(err.take(), '')
 })
+
+test('a stdout that throws from write, or is closed, ends the stdio channel at once (#3004)', async () => {
+  const epipe = () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+  // The second answers its callback and then throws as well: that is one reply, not two.
+  for (const write of [() => { throw epipe() }, (_line, done) => { done(epipe()); throw epipe() }, (_line, done) => { done(); throw epipe() }]) {
+    const out = sink(), err = sink()
+    out.stream.write = write
+    const writeRpc = guardStdioJsonRpc(out.stream, err.stream, new Console(out.stream, err.stream))
+    writeRpc({ id: 1 })
+    await writeRpc.closed
+    assert.equal(await writeRpc.flush(50), false)
+    assert.equal(err.take(), '', 'it waited for a reader that cannot be there')
+  }
+
+  const out = new Writable({ write() {} }), err = sink()
+  const writeRpc = guardStdioJsonRpc(out, err.stream, new Console(out, err.stream))
+  writeRpc({ id: 1 })
+  const flush = writeRpc.flush(50)
+  out.destroy()
+  assert.equal(await flush, false)
+  assert.equal(err.take(), 'JSON-RPC on stdout failed: it was closed\n')
+  await writeRpc.closed
+})
+
+test('a line whose handler fails does not take the stdio server down before it has ended properly (#3004)', (t) => {
+  const { status, stdout, stderr } = node(['--input-type=module', '-e', `
+    const { guardStdioJsonRpc, serveStdioLines } = await import('./engine/studio/mcp.ts')
+    const writeRpc = guardStdioJsonRpc()
+    const handle = (line) => {
+      if (line === 'throws') throw Error('thrown')
+      return line === 'rejects' ? Promise.reject(Error('rejected')) : new Promise((done) => setTimeout(done, 100)).then(() => writeRpc({ line }))
+    }
+    serveStdioLines(writeRpc, handle, () => { writeRpc({ ended: true }); process.exit(0) })`],
+  { input: 'rejects\nthrows\nanswers\n', env: { ...process.env, HOME: scratch(t) } })
+  assert.equal(status, 0, stderr)
+  assert.equal(stdout, '{"line":"answers"}\n{"ended":true}\n')
+  assert.deepEqual(stderr.split('\n').filter(Boolean).sort(), ['a line of stdin was not handled: rejected', 'a line of stdin was not handled: thrown'])
+})
