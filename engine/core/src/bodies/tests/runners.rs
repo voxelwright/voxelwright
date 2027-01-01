@@ -522,3 +522,94 @@ fn who_rides_has_no_strength() {
     assert_eq!(lost(&mut ran, &pane), 0);
     assert_eq!(ran.bodies.smashed(id), 0);
 }
+
+/// Half a second from when they broke the wall.
+fn opened(walls: &[Run], mut more: impl FnMut(&mut Ran, usize)) -> Ran {
+    let mut ran = sprint(walls, STRONG, 0.0, SPRINT, 1);
+    while ran.bodies.smashed(ran.id) == 0 && ran.way.len() < 120 {
+        ran.on(0.0, 1);
+    }
+    for step in 0..60 {
+        ran.on(0.0, 1);
+        more(&mut ran, step);
+    }
+    ran
+}
+
+/// A camera 3.5 m behind and 0.6 m over them sees them: for half a second nothing longer than 3 cells is by them or before
+/// it, and after a fifth of a second nothing at all of what they broke.
+#[test]
+fn the_pieces_do_not_fly_along_with_the_runner() {
+    for (label, thick, stuff) in [("plaster", 2, PLASTER), ("wood", 3, WOOD), ("brick", 1, BRICK)] {
+        let (mut longest, mut near, mut before) = (0, Vec::new(), Vec::new());
+        let mut ran = opened(&wall(FIRST, thick, stuff), |ran, step| {
+            let me = the(&ran.bodies, ran.id);
+            for b in ran.bodies.list.iter().filter(|b| b.id != ran.id) {
+                let off = sub(b.pos, me.pos);
+                let far = dot(off, off).sqrt();
+                // How far it is from the line from the camera to their head.
+                let eye = [-35.0, 6.0, 0.0];
+                let along = (dot(off, eye) / dot(eye, eye)).clamp(0.0, 1.0);
+                let gap = sub(off, scale(eye, along));
+                let (by, hides) = (far < 8.0, dot(gap, gap).sqrt() < 4.0);
+                if by || hides {
+                    longest = longest.max(b.size.into_iter().max().unwrap());
+                }
+                if by && step >= 24 {
+                    near.push((step, b.id));
+                }
+                if hides && step >= 24 {
+                    before.push((step, b.id));
+                }
+            }
+        });
+        let pieces = ran.bodies.list.len() - 1;
+        ran.on(0.0, 120);
+        let left = ran.stand(&block(FIRST..FIRST + thick, 19, LINE - 2..LINE + 3, 0));
+        let lying = ran.bodies.list.iter().filter(|b| b.id != ran.id && (ran.bodies.origin.told(b.pos)[0] - FIRST as f32).abs() < 4.0).count();
+        eprintln!("{label}: {pieces} pieces, the longest by them {longest}, {} steps with one near, {} with one before the camera, {left} cells and {lying} pieces left in the hole", near.len(), before.len());
+        assert!(pieces > 0, "{label}: something flies");
+        assert!(longest <= 3, "{label}: a piece {longest} cells long");
+        assert!(near.is_empty() && before.is_empty(), "{label}: near them {near:?}, before the camera {before:?}");
+        assert_eq!((left, lying), (0, 0), "{label}: in the hole");
+    }
+}
+
+/// A wall that a runner never comes to never breaks: they stop, turn away or go back at any moment before it, at any frame rate.
+#[test]
+fn a_wall_nobody_reaches_never_breaks() {
+    let walls = wall(FIRST, 2, PLASTER);
+    let mut broke = Vec::new();
+    let (mut tried, mut spared) = (0, 0);
+    for fps in [30, 60, 120] {
+        for (label, heading, go) in [("stops", 0.0, 0.0), ("turns left", -std::f32::consts::FRAC_PI_2, 1.0), ("turns right", std::f32::consts::FRAC_PI_2, 1.0), ("goes back", std::f32::consts::PI, 1.0)] {
+            for quarter in 1..40 {
+                let away = quarter as f32 * 0.25;
+                let mut ran = sprint(&walls, STRONG, 0.0, SPRINT, 1);
+                let nose = |ran: &Ran| FIRST as f32 - ran.bodies.origin.told(the(&ran.bodies, ran.id).aabb().max)[0];
+                // To `away` in whole steps, and from there in frames: one more as they went, then what they changed their mind to.
+                while nose(&ran) > away {
+                    ran.on(0.0, 1);
+                }
+                let mut nearest = nose(&ran);
+                for frame in 0..fps {
+                    let (heading, go) = if frame == 0 { (0.0, 1.0) } else { (heading, go) };
+                    ran.bodies.walk(ran.id, heading, go, 0.0, 0.0, false);
+                    ran.bodies.out.clear();
+                    ran.bodies.advance(1.0 / fps as f32);
+                    nearest = nearest.min(nose(&ran));
+                }
+                let gone = lost(&mut ran, &walls);
+                tried += 1;
+                spared += usize::from(gone == 0);
+                // (A step's travel: that near they have met it.)
+                if gone > 0 && nearest > 0.7 {
+                    broke.push(format!("{fps} Hz, {label} {away} before it: {gone} cells, came to {nearest:.1}"));
+                }
+            }
+        }
+    }
+    eprintln!("{tried} runs, {spared} left it whole, {} broke a wall they never came to", broke.len());
+    assert!(spared > 0 && spared < tried);
+    assert!(broke.is_empty(), "{broke:#?}");
+}

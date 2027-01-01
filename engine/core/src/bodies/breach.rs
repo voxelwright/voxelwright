@@ -97,7 +97,12 @@ const UP: f32 = 45.0;
 const ASIDE: f32 = 40.0;
 const TOSS: f32 = (UP * UP + ASIDE * ASIDE) / 2.0;
 const HALF_CAR: f32 = 9.0;
-const HALF_RUNNER: f32 = 3.0;
+/// The same for what someone on foot breaks, which the camera behind them sees them through: pieces no longer than `CRUMB`
+/// cells, off to the sides. It takes no more than `TOSS`, which is what is paid for a kilogram of them.
+const CRUMB: i32 = 3;
+const RUNNER_UP: f32 = 30.0;
+const RUNNER_ASIDE: f32 = 52.0;
+const _: () = assert!((RUNNER_UP * RUNNER_UP + RUNNER_ASIDE * RUNNER_ASIDE) / 2.0 <= TOSS);
 /// How far round and over what was cut is looked at for what it held up (cells).
 const ROUND: i32 = 8;
 const OVER: i32 = 40;
@@ -509,21 +514,38 @@ impl Bodies {
             shares.sort_unstable_by(f32::total_cmp);
             shares.dedup();
             for weighs in shares {
-                let mut lumps: Map<[i32; 3], Vec<([i32; 3], Kind)>> = Map::default();
+                let mut lumps = Lumps::default();
+                let grid = if gap.runner { [CRUMB; 3] } else { [7, 6, 7] };
                 for &(c, kind, _) in gap.cells.iter().filter(|(_, kind, is_light)| material(*kind) != GLASS && share(*kind, *is_light) == weighs) {
-                    lumps.entry([c[0].div_euclid(7), c[1].div_euclid(6), c[2].div_euclid(7)]).or_default().push((c, kind));
+                    lumps.entry([0, 1, 2].map(|a| c[a].div_euclid(grid[a]))).or_default().push((c, kind));
                 }
                 let first = self.next;
-                self.lumps_from_map(lumps, Vec::new(), at, 0, most.saturating_sub((first - before) as usize));
+                let most = most.saturating_sub((first - before) as usize);
                 if gap.runner {
+                    // The rest of it is dust where it was.
+                    let (pieces, rest) = at_the_edges(lumps, &gap, most);
+                    self.lumps_from_map(pieces, Vec::new(), at, 0, most);
                     self.broken_out(first, gap.car);
+                    self.lumps_from_map(rest, Vec::new(), at, 0, 0);
+                } else {
+                    self.lumps_from_map(lumps, Vec::new(), at, 0, most);
                 }
                 for b in self.list.iter_mut().filter(|b| b.id >= first) {
                     b.inv_mass /= weighs;
                     b.inv_inertia = b.inv_inertia.map(|row| scale(row, 1.0 / weighs));
                     let off = sub(b.pos, gap.middle);
                     let across = (off[0] * gap.vel[2] - off[2] * gap.vel[0]) / speed;
-                    let aside = scale([gap.vel[2], 0.0, -gap.vel[0]], ASIDE * (across / if gap.runner { HALF_RUNNER } else { HALF_CAR }).clamp(-1.0, 1.0) / speed);
+                    if gap.runner {
+                        // Out of the hole at its far side, or it hung on the edge of that and fell in their way back; and off
+                        // to its own side at once, so that it does not fly along with them.
+                        let out = scale(gap.vel, 1.0 / speed);
+                        let far = gap.cells.iter().map(|(c, ..)| dot(sub(add(self.origin.corner(*c), [0.5; 3]), b.pos), out)).fold(0.0, f32::max);
+                        b.pos = add(b.pos, scale(out, far + 0.5 * CRUMB as f32 + 0.5));
+                        let aside = scale([gap.vel[2], 0.0, -gap.vel[0]], RUNNER_ASIDE * if across < 0.0 { -1.0 } else { 1.0 } / speed);
+                        b.vel = add(add(gap.vel, aside), [0.0, RUNNER_UP, 0.0]);
+                        continue;
+                    }
+                    let aside = scale([gap.vel[2], 0.0, -gap.vel[0]], ASIDE * (across / HALF_CAR).clamp(-1.0, 1.0) / speed);
                     b.vel = add(add(gap.vel, aside), [0.0, UP, 0.0]);
                 }
             }
@@ -544,7 +566,24 @@ impl Bodies {
     }
 }
 
+/// Cells by the piece they make.
+type Lumps = Map<[i32; 3], Vec<([i32; 3], Kind)>>;
+
 /// The lowest and the highest of some cells.
 fn bounds(cells: impl Iterator<Item = [i32; 3]>) -> ([i32; 3], [i32; 3]) {
     cells.fold(([i32::MAX; 3], [i32::MIN; 3]), |(lo, hi), c| ([0, 1, 2].map(|a| lo[a].min(c[a])), [0, 1, 2].map(|a| hi[a].max(c[a]))))
+}
+
+/// Of what someone on foot broke, the `most` pieces nearest the sides of the hole, from all over its height; and the rest.
+fn at_the_edges(lumps: Lumps, gap: &Breach, most: usize) -> (Lumps, Lumps) {
+    let across = |cells: &[([i32; 3], Kind)]| {
+        let c = cells[0].0;
+        ((c[0] - gap.cells[0].0[0]) as f32 * gap.vel[2] - (c[2] - gap.cells[0].0[2]) as f32 * gap.vel[0]) / dot(gap.vel, gap.vel).sqrt().max(1.0)
+    };
+    let (low, top) = lumps.values().map(|c| across(c)).fold((f32::MAX, f32::MIN), |(l, t), v| (l.min(v), t.max(v)));
+    let whole = |cells: &[([i32; 3], Kind)]| cells.len() >= CRUMB as usize;
+    let mut edge: Vec<[i32; 3]> = lumps.iter().filter(|(_, c)| whole(c) && (across(c) - low).min(top - across(c)) < 1.0).map(|(k, _)| *k).collect();
+    edge.sort_unstable_by_key(|k| (k[1], k[0], k[2]));
+    let chosen: Vec<[i32; 3]> = (0..most.min(edge.len())).map(|k| edge[(2 * k + 1) * edge.len() / (2 * most.min(edge.len()))]).collect();
+    lumps.into_iter().partition(|(key, _)| chosen.contains(key))
 }
