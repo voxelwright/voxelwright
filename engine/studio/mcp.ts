@@ -659,6 +659,21 @@ const STDOUT_CONSOLE_METHODS = [
   'log', 'info', 'debug', 'dir', 'dirxml', 'table', 'trace', 'time', 'timeEnd', 'timeLog', 'count', 'countReset', 'group', 'groupCollapsed', 'groupEnd',
 ] as const
 
+/** How long a server that ends waits for its agent to read the replies it was sent. */
+const FLUSH_MS = 10_000
+
+/** Writes one JSON-RPC message, a line of its own, to the stdout that `guardStdioJsonRpc` keeps for them. */
+export interface RpcWriter {
+  (payload: unknown): void
+  /**
+   * Waits until all that was written has left this process, which `process.exit` does not. False if stdout has failed or
+   * closed, or if some of it did not leave in `ms`, which stderr is told.
+   */
+  flush(ms?: number): Promise<boolean>
+  /** Settles when stdout fails or closes, as it does when the agent is gone. What is written after that is dropped: nobody can get it. */
+  readonly closed: Promise<void>
+}
+
 /**
  * Keeps stdout for JSON-RPC alone: one plain line there, such as kit.mjs saying that it waits for the GPU, ends the
  * agent's connection (#3004). Whatever else this process prints goes to stderr from here on. Returns the one way left to
@@ -668,15 +683,88 @@ export function guardStdioJsonRpc(
   stdout: NodeJS.WritableStream = process.stdout,
   stderr: NodeJS.WritableStream = process.stderr,
   consoleObj: Console = console,
-): (payload: unknown) => void {
+): RpcWriter {
   const write = stdout.write.bind(stdout)
-  const writeRpc = (payload: unknown) => { write(JSON.stringify(payload) + '\n') }
+  const { promise: closed, resolve: close } = Promise.withResolvers<void>()
+  const waiting = new Set<() => void>()
+  let unwritten = 0, broken = false
+  const settle = () => { if (broken || !unwritten) for (const done of waiting) done() }
+  const fail = (error: NodeJS.ErrnoException) => {
+    if (broken) return
+    broken = true
+    close()
+    settle()
+    // An agent that has gone is how most servers end. Anything else is worth a line.
+    if (error.code !== 'EPIPE') stderr.write(`JSON-RPC on stdout failed: ${error.message}\n`)
+  }
+  // Unheard, an error of either stream would end the process before it has cleaned up. One of stderr has nowhere to be told.
+  stdout.on('error', fail)
+  // A stream destroyed without an error does not answer the write it was in the middle of.
+  stdout.once('close', () => fail(new Error('it was closed')))
+  if (stderr !== stdout) stderr.on('error', () => {})
+  const writeRpc: RpcWriter = Object.assign((payload: unknown) => {
+    if (broken) return
+    const line = JSON.stringify(payload) + '\n'
+    let answered = false
+    const written = (error?: Error | null) => {
+      if (!answered) unwritten--
+      answered = true
+      if (error) fail(error)
+      else settle()
+    }
+    unwritten++
+    // A stream may throw instead of answering, or after it.
+    try { write(line, written) } catch (error) { written(error instanceof Error ? error : new Error(String(error))) }
+  }, {
+    closed,
+    async flush(ms = FLUSH_MS) {
+      if (unwritten && !broken) {
+        await new Promise<void>((resolve) => {
+          const done = () => { clearTimeout(timer); waiting.delete(done); resolve() }
+          // Not unref'd: were this all that is left to wait for, the process would end here, before its server has cleaned up.
+          const timer = setTimeout(() => {
+            stderr.write(`JSON-RPC replies lost: nobody read them in ${ms} ms\n`)
+            done()
+          }, ms)
+          waiting.add(done)
+        })
+      }
+      return !broken && !unwritten
+    },
+  })
   // One stream for both leaves nowhere to send the rest.
   if (stdout === stderr) return writeRpc
   stdout.write = stderr.write.bind(stderr)
   const quiet = new Console({ stdout: stderr, stderr })
   for (const method of STDOUT_CONSOLE_METHODS) consoleObj[method] = quiet[method]
   return writeRpc
+}
+
+/**
+ * Hands each line of stdin to `handleLine`. When stdin closes, or nobody can read the replies any more, it lets the requests
+ * in flight finish and their replies be read, and then calls `end`, which is to exit.
+ */
+export function serveStdioLines(writeRpc: RpcWriter, handleLine: (line: string) => Promise<void>, end: () => void) {
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+  const inflight = new Set<Promise<void>>()
+  // Never rejects: an unhandled rejection would end the process without `end`.
+  const handle = async (line: string) => {
+    try { await handleLine(line) } catch (error) {
+      process.stderr.write(`a line of stdin was not handled: ${error instanceof Error ? error.message : String(error)}\n`)
+    }
+  }
+  rl.on('line', (line) => {
+    const p = handle(line)
+    inflight.add(p)
+    void p.then(() => inflight.delete(p))
+  })
+  const finish = async () => {
+    await Promise.all(inflight)
+    await writeRpc.flush()
+    end()
+  }
+  rl.on('close', () => void finish())
+  void writeRpc.closed.then(() => rl.close())
 }
 
 /**
@@ -728,8 +816,6 @@ async function runStdio() {
     writeRpc({ jsonrpc: '2.0', id, error: { code, message } })
   }
 
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
-  const inflight = new Set<Promise<void>>()
   const handleLine = async (line: string) => {
     const trimmed = line.trim()
     if (!trimmed) return
@@ -812,11 +898,6 @@ async function runStdio() {
       }
     }
   }
-  rl.on('line', (line) => {
-    const p = handleLine(line)
-    inflight.add(p)
-    void p.finally(() => inflight.delete(p))
-  })
 
   // However the host ends this server (stdin closed, or a signal), the embedded bridge closes its headless Chrome
   // sessions, serve.ts children and GPU turns first, so nothing is left behind running under launchd.
@@ -829,7 +910,7 @@ async function runStdio() {
     })()
     return stopping
   }
-  rl.on('close', () => void Promise.allSettled([...inflight]).then(() => stop(0)))
+  serveStdioLines(writeRpc, handleLine, () => void stop(0))
   process.on('SIGINT', () => void stop(130))
   process.on('SIGTERM', () => void stop(143))
   process.on('SIGHUP', () => void stop(129))
