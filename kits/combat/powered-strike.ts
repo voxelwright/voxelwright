@@ -5,8 +5,12 @@ import type { CoreBrowserExports } from '../../engine/page/core-abi.d.ts'
 import { traceWorldRay, type Vec3 } from '../../engine/page/ray-hit.ts'
 
 type World = Pick<CoreBrowserExports, 'world_kind' | 'world_stops' | 'bodies_blast'>
-/** Upright runner, in cells, radians and solver forward cells/s. */
-export interface Striker { at: Vec3; yaw: number; speed: number }
+/**
+ * Upright runner, in cells, radians and solver forward cells/s. `smashed`: how
+ * many light things this body itself broke through in the step just taken, by
+ * the core's count. Left out, a sustained run never counts as spent.
+ */
+export interface Striker { at: Vec3; yaw: number; speed: number; smashed?: number }
 
 const CHARGE = 0.5 // simulation seconds held for full power from a standstill
 const SWING = 0.16 // seconds of contact opportunity after release
@@ -38,22 +42,7 @@ export function poweredStrike(world: World) {
   // A full charge held at a run carries the power with the body. It starts at
   // RUN and outlives a slowdown at a wall. Only release or a cancel ends it.
   let sustained = false
-  let facing: [number, number, number] | null = null // solid cell ahead on the last step
-  let broke = false // that cell was gone one step later
-
-  // Keep the exact voxel visited by the static ray. Reconstructing it
-  // from a face position can round to a neighbour at an edge.
-  function contact(x: number, y: number, z: number, forward: Vec3) {
-    const cell: [number, number, number] = [0, 0, 0]
-    const hit = traceWorldRay([x, y + HEIGHT, z], forward, REACH, {
-      worldKind(x, y, z) {
-        if (!world.world_stops(x, y, z)) return 0
-        cell[0] = x; cell[1] = y; cell[2] = z
-        return world.world_kind(x, y, z)
-      },
-    })
-    return { hit, cell }
-  }
+  let spent = false // the body itself went through something during it
   function step(dt: number, pressed: boolean, runner: Striker | null, cancel = false): StrikeResult | null {
     const wasDown = down
     down = pressed
@@ -65,28 +54,23 @@ export function poweredStrike(world: World) {
       return active ? { outcome: 'cancelled' } : null
     }
     if (held === null) {
-      if (pressed && !wasDown) { held = 0; facing = null; broke = false }
+      if (pressed && !wasDown) { held = 0; spent = false }
       return null
     }
-    const { yaw, speed } = runner
-    const forward: Vec3 = [Math.sin(yaw), 0, -Math.cos(yaw)]
     let [x, y, z] = runner.at
     const elapsed = swing ? swing.elapsed + dt : 0
     // Summed steps can fall just short of the deadline (e.g. 71 + 89 ms).
     const closing = elapsed + Number.EPSILON >= SWING
     if (!swing) {
       held += dt
-      if (facing && !world.world_stops(...facing)) broke = true
+      // The step just taken may have broken a wall even as the button came up.
+      if (sustained && runner.smashed) spent = true
       if (pressed) {
-        sustained ||= fullCharge(held) && speed >= RUN
-        if (sustained) {
-          const ahead = contact(x, y, z, forward)
-          facing = ahead.hit ? ahead.cell : null
-        }
+        sustained ||= fullCharge(held) && runner.speed >= RUN
         return null
       }
       sustained = false
-      if (broke) {
+      if (spent) {
         held = null
         return { outcome: 'through' }
       }
@@ -100,7 +84,18 @@ export function poweredStrike(world: World) {
       z = pz + (z - pz) * fraction
     }
 
-    const { hit, cell } = contact(x, y, z, forward)
+    const { yaw, speed } = runner
+    const forward = [Math.sin(yaw), 0, -Math.cos(yaw)]
+    // Keep the exact voxel visited by the static ray. Reconstructing it
+    // from a face position can round to a neighbour at an edge.
+    const cell: [number, number, number] = [0, 0, 0]
+    const hit = traceWorldRay([x, y + HEIGHT, z], forward, REACH, {
+      worldKind(x, y, z) {
+        if (!world.world_stops(x, y, z)) return 0
+        cell[0] = x; cell[1] = y; cell[2] = z
+        return world.world_kind(x, y, z)
+      },
+    })
     if (!hit && !closing) {
       swing = { elapsed, from: [x, y, z] }
       return null

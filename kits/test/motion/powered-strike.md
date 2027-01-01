@@ -24,9 +24,9 @@ The blast physically pushes the runner. The course plays ordinary locomotion wit
 
 ## Sustained run course (2969-sustained-01)
 
-One strike held past Ready at 55 cells/s or faster becomes a sustained run. `sustained()` says so after each step. It lasts until release or a cancel, even if a wall takes speed. The caller gives the core `SUSTAINED_MASS` (3000 kg, provisional) through `living_smash` while it is true and 0 otherwise. If the cell ahead broke during the sustained run, release returns `through` and fires no blast. The gesture can't tell who broke that cell.
+One strike held past Ready at 55 cells/s or faster becomes a sustained run. `sustained()` says so after each step. It lasts until release or a cancel, even if a wall takes speed. The caller gives the core `SUSTAINED_MASS` (3000 kg, provisional) through `living_smash` while it is true and 0 otherwise. Pass `smashed`, how many things the runner itself went through in the step just taken. If there were any during the sustained run, release returns `through` and fires no blast. Without that count, or when somebody else broke the wall, release strikes as ever.
 
-The solo SF tool behind `?poweredStrike=1` sends the same strength with each mover step while the run is sustained.
+The solo SF tool behind `?poweredStrike=1` sends the same strength with each mover step while the run is sustained. The count comes back with that step's answer from a core that exports `living_smashed`. The course falls back to the solver's own record of what gave way.
 
 ```sh
 node kits/test/motion/sustained-run.ts plaster-glass 60 off

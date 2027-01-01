@@ -421,13 +421,13 @@ test('a sustained run is told step by step and every exit takes it away', t => {
     feet: { value: feet }, aloft: { get: () => state.aloft }, on: { get: () => state.on },
     isDown: { get: () => state.isDown }, carEntryPose: { get: () => state.carEntryPose },
   })
-  let blocked = false, broken = false
+  let blocked = false
   const edits: unknown[] = []
   const tool = localStrike(controls, player, {
-    world_stops: (_x, _y, z) => Number(z === 0 && !broken), world_kind: () => MAT.PLASTER,
+    world_stops: (_x, _y, z) => Number(z === 0), world_kind: () => MAT.PLASTER,
   }, (...args) => edits.push(args), () => blocked)
   const live = { id: me.id, speed: 70, feet: 1, aloft: false }
-  const reply = () => tool.step(1 / 60, [live])
+  const reply = (smashed?: number) => tool.step(1 / 60, [live], smashed)
   assert.equal(tool.smash(), null, 'tool not held')
   tool.pick(true)
   assert.ok(controls.press)
@@ -474,10 +474,9 @@ test('a sustained run is told step by step and every exit takes it away', t => {
   assert.ok(tool.smash())
   // Through a wall: let go, and there is no second strike to see or to feel.
   feet.at = [0, 0, 6]
-  reply()
-  broken = true
+  reply(0)
   live.speed = 45
-  reply()
+  reply(1)
   press(false)
   reply()
   assert.equal(tool.wantsStep(), false)

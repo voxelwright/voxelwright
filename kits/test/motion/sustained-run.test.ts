@@ -9,38 +9,38 @@ import { LIMITS, missingRule, orders, rates, sustainedRun, verdict, type Options
 
 // --- the gesture alone ---
 
-// A wall at z=0 whose near face is at z=1. `open` takes it away.
+// A wall at z=0 whose near face is at z=1, and another behind it.
 function probe() {
-  const blasts: number[][] = [], wall = { open: false }
+  const blasts: number[][] = [], walls = new Set([0, -2])
   const step = poweredStrike({
-    world_stops: (_x, _y, z) => Number(z === 0 && !wall.open),
+    world_stops: (_x, _y, z) => Number(walls.has(z)),
     world_kind: () => MAT.PLASTER,
     bodies_blast(...args) { blasts.push(args); return 0 },
   })
-  const at = (z: number, speed: number): Striker => ({ at: [0, 0, z], yaw: 0, speed })
+  const at = (z: number, speed: number, smashed?: number): Striker => ({ at: [0, 0, z], yaw: 0, speed, smashed })
   const hold = (seconds: number, rate: number, runner: Striker) => {
     for (let i = 0; i < Math.round(seconds * rate); i++) assert.equal(step(1 / rate, true, runner), null)
   }
-  return { blasts, wall, step, at, hold }
+  return { blasts, walls, step, at, hold }
 }
 
 for (const rate of rates) {
   test(`a full charge at a run sustains until release (${rate} Hz)`, () => {
-    const { step, at, hold, wall, blasts } = probe()
+    const { step, at, hold, blasts } = probe()
     const frames = (s: number) => Math.round(s * rate)
     step(1 / rate, true, at(50, 70)) // the down sample adds no time
     for (let i = 1; i < frames(0.5); i++) { step(1 / rate, true, at(50, 70)); assert.equal(step.sustained(), false, 'still charging') }
     step(1 / rate, true, at(50, 70))
     assert.ok(step.sustained())
-    hold(0.3, rate, at(5, 12))
+    hold(0.3, rate, at(5, 12, 0))
     assert.ok(step.sustained(), 'a wall may take speed without ending it')
-    wall.open = true
-    hold(0.1, rate, at(4, 20))
+    hold(1 / rate, rate, at(4, 20, 1))
+    hold(0.1, rate, at(4, 60, 0))
+    // Whatever stands in front now, the power is spent.
     assert.deepEqual(step(1 / rate, false, at(3, 60)), { outcome: 'through' })
     assert.equal(step.sustained(), false)
-    wall.open = false
     for (let i = 0; i < frames(0.3); i++) assert.equal(step(1 / rate, false, at(3, 70)), null)
-    assert.deepEqual(blasts, [], 'the run spent the power')
+    assert.deepEqual(blasts, [])
     // A fresh press starts clean.
     step(1 / rate, true, at(3, 0))
     assert.equal(step(1 / rate, false, at(3, 0))?.outcome, 'hit')
@@ -48,28 +48,40 @@ for (const rate of rates) {
   })
 }
 
-test('a break seen only on the release step still spends the power', () => {
-  const { step, at, hold, wall, blasts } = probe()
-  hold(0.7, 60, at(5, 70))
-  wall.open = true
-  assert.equal(step(1 / 60, false, at(4, 60))?.outcome, 'through')
+test('a break told only with the release step still spends the power', () => {
+  const { step, at, hold, blasts } = probe()
+  hold(0.7, 60, at(5, 70, 0))
+  assert.equal(step(1 / 60, false, at(4, 60, 1))?.outcome, 'through')
   assert.deepEqual(blasts, [])
 })
 
-test('a sustained run that broke nothing releases as today', () => {
-  const { step, at, hold, blasts } = probe()
-  hold(0.7, 60, at(5, 70))
-  assert.ok(step.sustained())
-  const hit = step(1 / 60, false, at(5, 0))
+test('what someone else breaks, and a break before the run, leave the strike as it was', () => {
+  const { step, at, hold, walls, blasts } = probe()
+  hold(0.7, 60, at(5, 70, 0))
+  walls.delete(0)
+  const hit = step(1 / 60, false, at(5, 70, 0))
   assert.ok(hit?.outcome === 'hit' && hit.mode === 'charge')
-  assert.deepEqual(blasts, [[0, 11, 0, 5, -1, 0]])
-  // Nothing in reach: the swing stays open, then misses.
-  hold(0.7, 60, at(50, 70))
-  assert.equal(step(0.1, false, at(50, 70)), null)
-  assert.equal(step.sustained(), false, 'off while the swing is open')
-  assert.equal(step(0.1, false, at(50, 70)), null)
-  assert.equal(step(0.1, false, at(50, 70))?.outcome, 'miss')
-  assert.equal(blasts.length, 1)
+  assert.deepEqual(blasts, [[0, 11, -2, 5, -1, 0]])
+  hold(0.7, 60, at(5, 40, 1)) // a count while not sustained is not this run's
+  assert.equal(step(1 / 60, false, at(5, 40))?.outcome, 'hit')
+})
+
+test('a sustained run that broke nothing releases as before, told a count or not', () => {
+  for (const smashed of [0, undefined]) {
+    const { step, at, hold, blasts } = probe()
+    hold(0.7, 60, at(5, 70, smashed))
+    assert.ok(step.sustained())
+    const hit = step(1 / 60, false, at(5, 0, smashed))
+    assert.ok(hit?.outcome === 'hit' && hit.mode === 'charge')
+    assert.deepEqual(blasts, [[0, 11, 0, 5, -1, 0]])
+    // Nothing in reach: the swing stays open, then misses.
+    hold(0.7, 60, at(50, 70, smashed))
+    assert.equal(step(0.1, false, at(50, 70)), null)
+    assert.equal(step.sustained(), false, 'off while the swing is open')
+    assert.equal(step(0.1, false, at(50, 70)), null)
+    assert.equal(step(0.1, false, at(50, 70))?.outcome, 'miss')
+    assert.equal(blasts.length, 1)
+  }
 })
 
 test('only a run starts it, and every cancel ends it', () => {
@@ -124,7 +136,7 @@ for (const fps of rates) {
 // can do today. It fails for these reasons and no others, so each change below
 // shows its own reason.
 const taps: Options = { materials: ['glass', 'glass'], press: 'taps' }
-const TAPS = ['presses', 'strike-blast', 'switch-off', 'walls']
+const TAPS = ['not-by-runner', 'presses', 'strike-blast', 'switch-off', 'walls']
 
 for (const fps of rates) test(`two presses at ${fps} Hz fail only for how they were done`, () => {
   assert.deepEqual(verdict(sustainedRun({ ...taps, fps })), TAPS)
@@ -169,6 +181,7 @@ test('cancel and miss on a run leave everything standing', () => {
 
 test('the way back is a walk through both holes to the start', () => {
   const { back } = sustainedRun({ holes: 'body', after: 'back' })
+  assert.ok(back && back.height < 0.1, 'level')
   walkedBack(back)
 })
 function walkedBack(back: Run['back']) {
@@ -177,7 +190,7 @@ function walkedBack(back: Run['back']) {
   assert.deepEqual(back.holes, ['doorway', 'doorway'])
   assert.deepEqual(back.takes, [])
   assert.ok(back.topSpeed < 20, 'a walk')
-  assert.ok(back.sideways < LIMITS.sideways && back.height < LIMITS.height)
+  assert.ok(back.sideways < LIMITS.sideways && back.height <= LIMITS.rubble, `${back.height} cells up`)
   assert.equal(back.mass, 0)
 }
 
@@ -202,8 +215,24 @@ for (const fps of rates) {
     assert.ok(through.delay <= open.delay + 1 / fps + 1e-9)
     assert.ok(through.arrives <= Math.min(0.5, open.arrives + 2 / fps))
   })
-  test(`walk back through the holes the run made, at ${fps} Hz`, { skip }, () => {
-    walkedBack(sustainedRun({ fps, on: true, after: 'back' }).back)
+  for (const order of Object.keys(orders) as (keyof typeof orders)[]) {
+    test(`walk back through the holes the run made in ${order}, at ${fps} Hz`, { skip }, () => {
+      walkedBack(sustainedRun({ order, fps, on: true, after: 'back' }).back)
+    })
+  }
+  test(`through walls lower than the fist, letting go still fires nothing, at ${fps} Hz`, { skip }, () => {
+    const run = sustainedRun({ fps, on: true, tall: 9 })
+    assert.ok(run.walls.every(w => w.broken))
+    assert.deepEqual(run.events.map(e => e.outcome), ['through'])
+    assert.equal(run.column?.removed, 0)
+  })
+  test(`refused: doorways somebody else opened ahead of the runner, at ${fps} Hz`, { skip }, () => {
+    for (const on of [true, false]) {
+      const run = sustainedRun({ fps, on, opened: true })
+      // They broke nothing, so their strike was not spent and lands on the column.
+      assert.deepEqual(run.events.map(e => e.outcome), ['hit'])
+      assert.deepEqual(verdict(run), on ? ['column', 'not-by-runner'] : ['column', 'not-by-runner', 'switch-off'])
+    }
   })
   for (const press of ['between', 'cancel'] as const) {
     test(`${press === 'between' ? 'letting go' : 'cancel'} between the walls: the second stops the run, at ${fps} Hz`, { skip }, () => {

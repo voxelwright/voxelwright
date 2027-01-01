@@ -34,6 +34,9 @@ export const LIMITS = {
   sideways: 1.5, // cells off the straight line
   height: 1, // cells off the floor
   upward: 20, // cells/s. A jump leaves at 38.
+  // cells a walker's legs take by themselves (STEP_UP in engine/page/traverse.ts). On
+  // the way back rubble lies in the holes. More than this needs a move, refused apart.
+  rubble: 4,
   airborne: 0.1, // seconds without footing in a row
 }
 
@@ -49,6 +52,8 @@ export interface Options {
   // Controls. Each is one real change to the scene or the inputs.
   column?: 'missing' | 'broken'
   holes?: 'body' | 'all' // both walls were already open, or not there at all
+  tall?: number // height of the walls, such as 9: under the strike's ray at chest height
+  opened?: boolean // somebody else opens a doorway in each wall once it was seen intact
   low?: boolean // walls low enough to go over, with Space held at each
   /** Cells the floor lies lower from behind the first wall on, as a yard above a shop floor. */
   stepDown?: number
@@ -103,13 +108,13 @@ export function sustainedRun(o: Options = {}) {
     }
     const holes = (cells: Uint8Array) => cells.reduce((n, kind) => n + Number(!kind), 0)
     const before = freeze()
-    return { name, near, far, depth, half, height, before, freeze, look, holes, arrived: null as number | null, held: null as number | null }
+    return { name, near, far, depth, half, height, before, freeze, look, holes, arrived: null as number | null, opened: false }
   }
   let next = FIRST
   const sill = FIRST + THICK[materials[0]]
   if (o.stepDown) put([[-80, -o.stepDown, sill, 80, 0, 349]], 0)
   const walls = materials.map(m => {
-    const w = wall(m, next, THICK[m], HALF_WIDTH, o.low ? 10 : HEIGHT)
+    const w = wall(m, next, THICK[m], HALF_WIDTH, o.tall ?? (o.low ? 10 : HEIGHT))
     next = w.far + GAP
     return w
   })
@@ -120,6 +125,10 @@ export function sustainedRun(o: Options = {}) {
   const log: Frame[] = [], events: (StrikeResult & { t: number; travel: number })[] = []
   let travel = 0, lateral = 0, height = FLOOR, mass = 0, turned: number | null = null, kicked = false, blasted = false
   let home: number | null = null // frame index where the way back starts
+  /** Every time the solver says the runner went through something, and how far along that was. */
+  const broke: { t: number; travel: number }[] = []
+  const counted = (core as { living_smashed?: (id: number) => number }).living_smashed
+  let count = counted?.(id) ?? 0
   // The last frame of the hold, before letting go can strike anything.
   let atRelease: { travel: number; shortOf: number; speed: number; minSpeed: number; cellsLost: number[] } | null = null
   const between = () => travel > clear(walls[0]) + 20
@@ -149,6 +158,11 @@ export function sustainedRun(o: Options = {}) {
     assert.ok(feet)
     const told = read(new Uint32Array(core.memory.buffer, core.bodies_words(), core.bodies_said()))
     const live = told.live.find(l => l.id === id)
+    // Flag 4: what it met gave way, and it goes on (told.ts). The core's own count is what the game uses.
+    const gave = told.struck.filter(s => s.a === id && (s.flags & 4))
+    for (const s of gave) broke.push({ t, travel: sz - s.at[2] })
+    const now = counted?.(id) ?? count + gave.length, smashed = now - count
+    count = now
     // A standing walker can sleep and say nothing. It is not moving then.
     const speed = live?.speed ?? 0, grounded = live ? live.feet > 0 : !me.aloft
     const [x, y, z] = feet.at
@@ -167,11 +181,12 @@ export function sustainedRun(o: Options = {}) {
         cellsLost: walls.map(w => w.holes(w.freeze()) - w.holes(w.before)),
       }
     }
-    const result = strike(1 / fps, pressed, grounded ? { at: feet.at, yaw: feet.yaw, speed } : null, cancel)
+    const result = strike(1 / fps, pressed, grounded ? { at: feet.at, yaw: feet.yaw, speed, smashed } : null, cancel)
     if (result) events.push({ ...result, t, travel })
     mass = on && strike.sustained() ? SUSTAINED_MASS : 0
     smash?.(id, mass)
 
+    if (o.opened) for (const w of walls) if (w.arrived !== null && !w.opened) { w.opened = true; put([[-6, 0, w.near, 6, 20, w.far]], 0) }
     if (o.kick && !kicked && between()) { kicked = true; core.living_kick(id, ...o.kick) }
     if (o.blast && !blasted && t > 2.5) { blasted = true; core.bodies_blast(sx, FLOOR + 10, sz - FIRST - 1, 12, -1, 0) }
     const out = travel >= lastFar + HALF_BODY
@@ -211,6 +226,8 @@ export function sustainedRun(o: Options = {}) {
       sideways: Math.max(0, ...seen.map(f => Math.abs(f.lateral))), height: Math.max(0, ...seen.map(f => Math.abs(f.rise))),
       exit: to < 0 ? null : { t: frames[to].t, speed: frames[to].speed },
       removed: { own, elsewhere, deepest },
+      // Times the runner itself went through this wall, by the solver. It tells where the body was, just before the face.
+      broken: broke.filter(b => b.travel >= w.near - APPROACH && b.travel < w.far).length,
     }
   }
   const col = column && {
@@ -264,6 +281,7 @@ export function verdict(run: Run): string[] {
   for (const w of walls) {
     if (w.holesBefore || w.holesOnApproach) why.add('not-intact')
     if (!w.exit || w.crossing !== 'cleared') why.add('not-crossed')
+    if (!w.broken) why.add('not-by-runner')
   }
   if (!seen.length || seen.some(f => f.speed < LIMITS.speed)) why.add('stopped')
   if (log.some(f => f.take)) why.add('traversal')

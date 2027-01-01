@@ -28,7 +28,7 @@ const tick = async () => {
   self.onmessage({ data: { tick: 0.1, ...ask } })
   for (let i = 0; i < 400; i++) {
     const answer = posted.slice(before).find((m) => m.words && m.timing)
-    if (answer) { assert.equal(answer.failed, undefined); return { ms: answer.timing.ms, steps: answer.steps, horizon: answer.poseHorizon } }
+    if (answer) { assert.equal(answer.failed, undefined); return { ms: answer.timing.ms, steps: answer.steps, horizon: answer.poseHorizon, ...('smashed' in answer ? { smashed: answer.smashed } : {}) } }
     await new Promise((r) => setTimeout(r, 5))
   }
   assert.fail('no answer to a tick')
@@ -58,9 +58,18 @@ assert.equal((await settled(40)).steps, 12)
 // What a runner goes through thin things with (#2969) is told to the core for the one step it came with, and then taken
 // back: a page that stops saying it, for whatever reason, leaves nobody strong. A step without it asks the core nothing.
 const told = []
+delete core.living_smashed
 core.living_smash = (id, mass) => { told.push([id, mass]); return 1 }
 const advance = core.bodies_advance
 core.bodies_advance = (dt) => { told.push('step'); return advance(dt) }
-for (const smash of [undefined, { id: 7, mass: 3000 }, undefined]) { ask = { smash }; await tick() }
+for (const smash of [undefined, { id: 7, mass: 3000 }, undefined]) { ask = { smash }; assert.equal('smashed' in await tick(), false, 'this core counts nothing') }
 assert.deepEqual(told, ['step', [7, 3000], 'step', [7, 0], 'step'])
+// What they went through in that step alone is told back, from the core's running count, and only when it was asked for.
+let through = 5
+core.living_smashed = () => through
+core.bodies_advance = (dt) => { through += 2; return advance(dt) }
+ask = { smash: { id: 7, mass: 3000 } }
+assert.equal((await tick()).smashed, 2)
+ask = {}
+assert.equal('smashed' in await tick(), false)
 console.log('mover-pace: ok')

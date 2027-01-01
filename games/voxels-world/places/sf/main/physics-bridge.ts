@@ -1269,7 +1269,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         }
       }
       // With every body asleep the world clock still advances, with zero rigid substeps.
-      if (step) mover.localStrike?.step(answer.bodies ? stepDt : Math.min(tickWorldDt, answer.steppedSeconds ?? stepDt), told.live)
+      if (step) mover.localStrike?.step(answer.bodies ? stepDt : Math.min(tickWorldDt, answer.steppedSeconds ?? stepDt), told.live, answer.smashed)
     } finally {
       const end = performance.now()
       const elapsed = end - t0

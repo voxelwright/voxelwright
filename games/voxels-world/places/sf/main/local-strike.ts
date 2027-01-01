@@ -134,14 +134,15 @@ export function localStrike(
     wantsStep,
     /** What the next step alone is to be told of a sustained run. Asked as that step goes out, so an exit since the last reply counts. */
     smash: () => pressed && advance.sustained() && wantsStep() ? { id: owner, mass: SUSTAINED_MASS } : null,
-    step(dt: number, rows: readonly Live[]) {
+    /** `smashed`: what the walker itself went through in that step, told only with a step that was given the strength. */
+    step(dt: number, rows: readonly Live[], smashed?: number) {
       const live = rows.find(row => row.id === me.id)
       if (live) grounded = live.feet > 0 && !live.aloft ? live.id : 0
       if (!wantsStep()) return
       const feet = me.feet
       if (!feet || feet.frame || grounded !== owner) return cancel()
       if (dt === 0) return
-      const runner = { at: feet.at, yaw: feet.yaw, speed: live?.speed ?? 0 }
+      const runner = { at: feet.at, yaw: feet.yaw, speed: live?.speed ?? 0, smashed }
       // The first down sample arms without adding time. Replay it even
       // when the button already came up between two physics replies.
       if (pending && !pressed) advance(dt, true, runner)
