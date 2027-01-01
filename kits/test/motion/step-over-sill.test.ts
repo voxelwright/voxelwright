@@ -225,6 +225,38 @@ test('at a sprint only onto as much floor as they run on over', () => {
   }
 })
 
+test('not onto a floor with a slot in it that a foot would go down', () => {
+  // (Come down astride a slot as narrow as a cell, they sink into it, slide on with no key held and go off the end of the floor. The core does
+  // so to who runs along one as well: here they are only not sent onto it.)
+  for (const wide of [1, 2]) for (let x = -2; x + wide <= 2; x++) for (const keys of PACES) for (const head of [false, true]) {
+    const r = at(behind([-60, 0, BACK, x, 2, BACK + 148], [x + wide, 0, BACK, 60, 2, BACK + 148]), BACK, keys, { head, lets: true })
+    assert.deepEqual(r.did, [], `${wide} wide at ${x}, ${keys.join('+')}${head ? ', head view' : ''}: ends ${r.f.toFixed(0)} ahead, as low as ${r.low.toFixed(0)}`)
+  }
+})
+
+test('nor sunk into one beside a parked car, where three lanes are looked at and not five', () => {
+  // (The middle one is under the body. A slot to the side of that is not seen, and holds nobody.)
+  let over = 0
+  for (const wide of [1, 2]) for (let x = -3; x <= 2; x++) for (const keys of PACES) for (const head of [false, true]) {
+    const c = course({ blocks: behind([-60, 0, BACK, x, 2, BACK + 148], [x + wide, 0, BACK, 60, 2, BACK + 148]), floor: BACK, cars: () => [{ rows: FLATBED, at: [60, 0, 60], heading: 0, vel: 0 }] } as unknown as Parameters<typeof course>[0])
+    c.step([])
+    if (head) c.me.view = 'head'
+    let low = 9, went = false, down = false
+    for (let i = 0; i < 300; i++) { const s = c.step(went ? [] : keys); went ||= !!s.take; if (went && !s.take) { down = true; low = Math.min(low, s.at[1]) } }
+    if (down) over++
+    assert.ok(low > 1, `${wide} wide at ${x}, ${keys.join('+')}${head ? ', head view' : ''}: as low as ${low.toFixed(1)}`)
+  }
+  assert.ok(over > 0, 'some are gone over')
+})
+
+test('nor over any floor with slots in it, made of any pieces', () => {
+  // (At 90457 a look at three lanes missed the one they came down astride.)
+  for (const seed of [90457, ...Array.from({ length: 24 }, (_, i) => 90000 + i)]) {
+    const r = goOver(farFloor(seed, 32, true))
+    assert.ok(!r.fell || r.take === null, `seed ${seed}: ${r.take}, down at ${r.down?.map((v) => v.toFixed(1))}, as low as ${r.low.toFixed(1)}`)
+  }
+})
+
 test('any floor behind it, made of any pieces, is gone out onto or not, and never fallen off', () => {
   // (Seeds at which nobody goes over anything by the first look at it. 309 to 960 of them fell: a drop too high to be walked down, which is
   // flown off, and a cliff behind a slope down and a step up.)

@@ -721,27 +721,28 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
   const under = new Section()
   /** A sill as a recording would go over it, with the floor the body is put down on, or null where that is not floor under all of it, or not
    * for as far as it runs on. `pace`: the most it may be let go at after it. (A slow start says nothing of that: the recording has a pace of its
-   * own.) What was seen ahead serves, but where it is too narrow or has cars in it, which are no floor: they go. Then, if `near`, it is looked at. */
+   * own.) What was seen ahead serves, but where it is too narrow or has cars in it, which are no floor: they go. Then, if `near`, it is looked at:
+   * three lanes of it, for what five cost, the middle one under the body. A slot to the side of that is missed. */
   const overSill = (edge: Edge, take: Take, way: readonly [number, number], pace: number, near: boolean): Edge | null => {
     const [f, , r] = wayAt(take, take.land), [ix, iz] = edge.into, on = f + Math.max(0, edge.depth - take.depth), x = ix * on - iz * r, z = iz * on + ix * r
     const stands = FOOTING.back + FOOTING.ahead, runs = FOOTING.back + pace * pace / FOOTING.runs, pull = o.pull?.() ?? PULL
     // (Over a slope and a kerb it is down again after so many.)
     const falls = pace * FOOTING.slope, flies = pace * (falls + Math.sqrt(falls * falls + 2 * pull * FOOTING.uneven)) / pull
-    let s = section, end = STEPS, first = edge.ahead + Math.round(x * way[0] + z * way[1]) - FOOTING.back, middle = MIDDLE + Math.round(z * way[0] - x * way[1])
+    let s = section, every = 1, end = STEPS, first = edge.ahead + Math.round(x * way[0] + z * way[1]) - FOOTING.back, middle = MIDDLE + Math.round(z * way[0] - x * way[1])
     if (o.decks?.some || Math.abs(middle - MIDDLE) + FOOTING.side > MIDDLE) {
       if (!near || !under.lookNarrow(o.columns, [edge.at[0] + x - way[0] * FOOTING.back, section.floor, edge.at[2] + z - way[1] * FOOTING.back], way[0], way[1], FOOTING.looks, FOOTING.side)) return null
-      s = under; first = 0; middle = MIDDLE; end = FOOTING.looks
+      s = under; every = FOOTING.side; first = 0; middle = MIDDLE; end = FOOTING.looks
     }
     if (first + stands >= end) return null
     let low = Infinity, high = -Infinity
-    for (let step = 0; step <= stands; step++) for (let lane = middle - FOOTING.side; lane <= middle + FOOTING.side; lane += FOOTING.side) {
+    for (let step = 0; step <= stands; step++) for (let lane = middle - FOOTING.side; lane <= middle + FOOTING.side; lane += every) {
       const top = s.top(lane, first + step, edge.rise, -DOWN)
       if (Number.isNaN(top) || !s.clear(lane, first + step, top, top + STANDS)) return null
       low = Math.min(low, top); high = Math.max(high, top)
     }
     // (Nor further down than the legs would take them back up from.)
     if (high - low > FOOTING.uneven || high < -STEP_UP) return null
-    for (let lane = middle - FOOTING.side; lane <= middle + FOOTING.side; lane += FOOTING.side) {
+    for (let lane = middle - FOOTING.side; lane <= middle + FOOTING.side; lane += every) {
       // (Off a floor that falls it is in the air, where nothing slows it, for as long as that takes.)
       for (let step = stands + 1, was = high, least = high; step < runs + Math.min(flies, pace * Math.sqrt(2 * (high - least) / pull)) + 1; step++) {
         // (What is too high for the legs stops it.)
