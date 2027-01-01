@@ -58,6 +58,8 @@ top left. Positive deltas go right and down. Times are whole milliseconds from
 While the game locks the pointer, `turn` changes aim, `move` returns `invalid`,
 and a click fires at the current aim even if coordinates were supplied. The
 record omits unused coordinates. Screen coordinates work again after unlock.
+A free cursor stops at the edge of the screen, so a later click without
+coordinates still lands inside it.
 
 Keys are `KeyA`–`KeyZ`, `Digit0`–`Digit9`, `ArrowLeft`, `ArrowRight`, `ArrowUp`,
 `ArrowDown`, `ShiftLeft`, `ShiftRight`, `Space`, `Tab`, `Enter`, `Escape`, `Backspace`,
