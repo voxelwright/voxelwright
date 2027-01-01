@@ -31,7 +31,17 @@ node scripts/report-triage.ts ingest --target both --json
 
 ## Stage 2 — Visual & Telemetry Triage (No Code Edits Yet)
 
-Process at most **2–3 highest-priority actionable clusters per run** (urgent first, then `P0` > `P1` > owner/`dev` `P2` > external `P2` > `P3`), respecting `knz-omarchy` machine limits (2 CPU / 3 GPU slots). For each cluster:
+Process at most **2–3 highest-priority actionable clusters per run** (urgent first, then `P0` > `P1` > owner/`dev` `P2` > external `P2` > `P3`), respecting `knz-omarchy` machine limits (2 CPU / 3 GPU slots).
+
+**Machine Queueing (`engine/heavy.ts`), required for this run and every agent it dispatches:**
+
+- Run `node engine/heavy.ts status` before any heavy local build or test. It lists `running`, `waiting`, `outside queue` (unqueued builds and browsers) and `GPU turns`, plus `stale GPU turns` when there are any (`staleTurns` in `--json`).
+- **CPU:** wrap `cargo test`, `cargo clippy`, `npm --prefix engine run core`, `engine/sf/build.ts`, `engine/test/all.mjs --no-draw` and the native Perf Lab runs (`sim-lab`, `sim-gate`) as `node engine/heavy.ts cpu --label <slug> -- <cmd>`.
+- **GPU:** wrap every browser, WebGPU, Playwright, frame-capture or other Perf Lab capture run, and any `engine/test/all.mjs` run that draws, as `node engine/heavy.ts gpu --label <slug> -- <cmd>`. Exception: run `engine/perf/ab.mjs` bare, because it queues each capture itself and refuses to start inside `heavy.ts`. `voxelwright-game` MCP sessions cannot be wrapped and take a GPU turn of their own: `game_session_close` each one as soon as you are done.
+- Never bypass the queue with raw background `cargo`, `all.mjs` or Playwright loops, and never `sleep`-poll for a GPU turn: `heavy.ts` waits in line for you. If your shell times out first, use `submit cpu|gpu ...`, then repeat `wait <id> --max 540` while it exits `124`.
+- During an announced QA protected window, launch no GPU or heavy CPU jobs. Continue with reading, diagnosis and edits until it ends.
+
+For each cluster:
 
 1. Read its hardened dossier:
    ```sh
@@ -75,6 +85,7 @@ For each fixable cluster:
 2. Dispatch an isolated implementer via `delegate_task` (`isolation: "worktree"`, model per `lead-orchestration`: Gemini 4 Neon `high` or GPT-6.3 Astra `high`):
    - Pass ONLY the neutral issue number, verified engineering facts, screenshot paths, the v3 `*.trace-summary.json`, the brief's `## Recommended Perf Lab Commands` (if present), the reproduction command (`node engine/replay.ts <trace.json>` or `voxelwright-game` MCP), and proving commands.
    - Require: `node scripts/worktree-link.ts`, failing-before/passing-after regression test, Perf Lab before/after proof for `perf` fixes (`guide/perf-lab.md`), targeted + package checks, root `npm run check -- --ci --webgl`, branch `feature/<issue>-<slug>`, commit `[#<issue>] <change>`, PR with `## Release notes` and `Closes #<issue>`, and **no self-merge**.
+   - Put the Stage 2 **Machine Queueing** rule in the brief: heavy CPU commands through `node engine/heavy.ts cpu`, browser/GPU commands through `node engine/heavy.ts gpu`, nothing heavy outside the queue or during a QA window.
 3. Record the opened PR (and once the defect is independently reproduced/verified on `origin/main`, record the proving command and confirmed class):
    ```sh
    node scripts/report-triage.ts mark <cluster_id> --status pr_open --reproduced --repro-cmd "<proving command>" --confirm-class <crash|perf|softlock|gameplay|visual> --pr <pr-num> --pr-url <url> --branch <branch>
@@ -85,7 +96,7 @@ For each fixable cluster:
 For every **verified `P0`–`P2` defect PR** (`crash` / `perf` / `softlock` / `gameplay` / `visual`):
 
 1. Record the PR's exact 40-char head commit SHA (`HEAD_SHA=$(gh pr view <pr> --json headRefOid -q .headRefOid)`).
-2. Launch a **fresh, independent adversarial reviewer** via `delegate_task` using a **different provider/model** than the implementer (e.g., Claude Opus `high` if Neon implemented, or Gemini 4 Neon `high` if Opus/Astra implemented). Pass ONLY the issue, `HEAD_SHA` diff, check results, screenshot paths (including before/after rendered frames for `visual`/`spot` fixes), and `*.trace-summary.json` — never the implementer's reasoning.
+2. Launch a **fresh, independent adversarial reviewer** via `delegate_task` using a **different provider/model** than the implementer (e.g., Claude Opus `high` if Neon implemented, or Gemini 4 Neon `high` if Opus/Astra implemented). Pass ONLY the issue, `HEAD_SHA` diff, check results, screenshot paths (including before/after rendered frames for `visual`/`spot` fixes), `*.trace-summary.json`, and the Stage 2 **Machine Queueing** rule (any check the reviewer reruns goes through `node engine/heavy.ts cpu` or `gpu`, never during a QA window) — never the implementer's reasoning.
 3. Ask the adversarial reviewer to check root cause, failing-before/passing-after regression test, crash/leak/perf/ABI regressions, security/prompt-injection audit, and return exact verdict `APPROVE_AUTO_MERGE` or `HOLD_FOR_OWNER`. For **`perf` fixes**, require concrete Perf Lab before/after proof (paired `ab` verdict + the symptom-matched diagnostic output from `autopsy`, `mem`, `damage`, `readiness`, `sim-lab`, `sim-gate`, `frame`, or `isa` per `guide/perf-lab.md`) before approving. For **`visual` / `spot` fixes**, require full-size before/after rendered frame verification confirming the visual defect is fixed without regressing nearby scenes.
 4. **Live fail-closed auto-merge check (REQUIRED before any merge):**
    ```sh
