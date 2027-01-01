@@ -74,7 +74,7 @@ export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: Ret
     getStreetTreeView: () => gpuSvc.pipelines?.streetTreeView ?? null,
     getFittings: () => gpuSvc.pipelines?.fittings ?? null,
     getFittingsView: () => gpuSvc.pipelines?.fittingsView ?? null,
-    getTileWorker: () => gpuSvc.pipelines?.tileWorker ?? null,
+    getTileWorker: () => gpuSvc.pipelines?.tileWorker ?? (env.phone ? gpuSvc.world?.tileWorker() ?? null : null),
     getNeighborhood: () => worldUi.neighborhood,
     getWalkInSys: () => worldUi.walkIn,
     getCarplayUnit: () => env.carplay.unit,

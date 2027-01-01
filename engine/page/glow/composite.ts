@@ -662,6 +662,7 @@ export function releaseScreenTargets(gs: GlowState) {
   gs.kept = null
   gs.drivingOpticsPass?.releaseTargets?.()
   gs.atmosphereOpticsPass?.releaseTargets?.()
+  gs.combatOpticsPass?.releaseTargets?.()
   if (gs.lookState) {
     gs.lookState.tileMaxTex?.destroy(); gs.lookState.tileMaxTex = null; gs.lookState.tileMaxView = null
     gs.lookState.neighborMaxTex?.destroy(); gs.lookState.neighborMaxTex = null; gs.lookState.neighborMaxView = null
