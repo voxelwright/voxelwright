@@ -494,12 +494,13 @@ export function createWorldMap(s: MapShared) {
     if (!s.diveState) s.hideTimer = setTimeout(() => { if (!s.isOpen && !s.diveState) { s.wmRoot.hidden = true; releaseWm() } }, 200)
   }
 
-  const confirmEntryStart = () => {
+  const confirmEntryStart = (mouseClick = false) => {
     if (!s.entrySession || !s.entryTarget) return
     const session = s.entrySession
     const chosen = { ...s.entryTarget }
     const snap: MapCameraSnapshot = { cx: s.wmCam.cx, cz: s.wmCam.cz, yaw: s.wmCam.yaw, tilt: s.wmCam.tilt, span: s.wmCam.span, extrude: s.wmCam.extrude }
     teardownEntryDom()
+    if (mouseClick) void s.opts.input.requestLock?.()
     session.onStart(chosen, snap)
   }
 
@@ -517,9 +518,9 @@ export function createWorldMap(s: MapShared) {
     teardownEntryDom()
   }
 
-  const triggerFastTravel = () => {
+  const triggerFastTravel = (mouseClick = false) => {
     if (s.entrySession) {
-      confirmEntryStart()
+      confirmEntryStart(mouseClick)
       return
     }
     if (s.destMeta?.friend) { s.friends?.go(s.destMeta.friend); return }
@@ -745,7 +746,7 @@ export function createWorldMap(s: MapShared) {
   s.wmVisitBtn.addEventListener('keydown', (e) => {
     if (s.entrySession && e.repeat && e.key === 'Enter') e.preventDefault()
   })
-  s.wmVisitBtn.addEventListener('click', () => triggerFastTravel())
+  s.wmVisitBtn.addEventListener('click', (e) => triggerFastTravel(e.detail > 0))
   s.wmClearBtn.addEventListener('click', () => clearDestination())
   const closeWorldMap = () => { if (s.entrySession) cancelEntry(); else toggle(false) }
   s.wmCloseBtn.addEventListener('click', closeWorldMap)

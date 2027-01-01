@@ -59,11 +59,13 @@ export interface JobFile { path: string; equal: 'byte' | 'content' | 'pixels'; a
 interface Process { pid: number; start: string | null }
 /** What a job needs of a host: see `requirements`. */
 interface Requirements { node: string; webgpu: boolean; peakRamMb: number | null }
+/** Where a job's `ramMb` came from: `--ram`, what runs of its label took before, or its kind's guess. */
+export type RamSource = 'flag' | 'history' | 'default'
 /** A job that is waiting or runs, as its ticket file has it. Times are ms since 1970. What is optional comes as the job goes on, or is not in the ticket of an older heavy.ts. */
 export interface Ticket {
   id: string; kind: string; cls: JobClass; label: string
   /** Higher goes first (`PRIO`). */ prio: number
-  /** The memory it is taken to need, MB. */ vramMb?: number; ramMb?: number
+  /** The memory it is taken to need, MB. */ vramMb?: number; ramMb?: number; ramSource?: RamSource
   exclusive: boolean; alone: boolean
   host?: string; dataRoot?: string; requires?: Requirements
   /** The checkout it was submitted from, where it was, and its command. */ worktree: string; gitHead?: string | null; cwd: string; argv: string[]
@@ -79,7 +81,7 @@ export interface Ticket {
 }
 /** Older log lines predate the scheduling fields and checkout revision. */
 type NewEntry = ReturnType<typeof logJob>
-type Metadata = 'alone' | 'exclusive' | 'ramMb' | 'vramMb' | 'gitHead'
+type Metadata = 'alone' | 'exclusive' | 'ramMb' | 'vramMb' | 'gitHead' | 'ramSource'
 export type LogEntry = Omit<NewEntry, Metadata> & Partial<Pick<NewEntry, Metadata>>
 /** The queue's settings (config.json). */
 export type Config = typeof DEFAULT_CONFIG
@@ -390,7 +392,7 @@ const logJob = (t: Ticket, code: number | null, how: string) => {
   const entry = {
     id: t.id, kind: t.kind, cls: t.cls, label: t.label, prio: t.prio, host: t.host ?? LOCAL_HOST, dataRoot: t.dataRoot ?? DATA_ROOT, requires: t.requires ?? null,
     worktree: t.worktree, cwd: t.cwd, argv: t.argv, inputs: t.inputs ?? [], outputs: t.outputs ?? [],
-    alone: Boolean(t.alone), exclusive: Boolean(t.exclusive), ramMb: ramNeed(t), vramMb: t.vramMb ?? null, gitHead: t.gitHead ?? null,
+    alone: Boolean(t.alone), exclusive: Boolean(t.exclusive), ramMb: ramNeed(t), ramSource: t.ramSource ?? null, vramMb: t.vramMb ?? null, gitHead: t.gitHead ?? null,
     // Report the whole wait/run totals. The last start and preceding slices give exact occupancy.
     submitted: first.submitted, lockAsked: t.lockAsked ?? null, started: t.started ?? null, turnAt: t.turnAt ?? null, ended,
     ...(slices.length ? { slices } : {}),
@@ -635,9 +637,10 @@ function submit(kind: string, args: string[], { prio = 'normal', label = '', vra
   const cfg = readConfig()
   if (vramMb !== null && (!Number.isFinite(Number(vramMb)) || Number(vramMb) < 0)) throw new Error(`--vram must be a non-negative number of MB, not "${vramMb}"`)
   const resolvedVram = vramMb !== null ? Number(vramMb) : (k.vramMb ?? 0)
-  if (ramMb !== null && !(Number(ramMb) >= 0)) throw new Error(`--ram must be a non-negative number of MB, not "${ramMb}"`)
+  if (ramMb !== null && (!Number.isFinite(Number(ramMb)) || Number(ramMb) < 0)) throw new Error(`--ram must be a non-negative number of MB, not "${ramMb}"`)
+  const histRam = ramMb === null ? ramBefore(kind, label) : null
   const ticket: Ticket = {
-    id, kind, cls: k.cls, prio: PRIO[prio], label, vramMb: resolvedVram, ramMb: ramMb !== null ? Number(ramMb) : ramBefore(kind, label) ?? k.ramMb, exclusive: !!(exclusive || alone), alone: !!alone,
+    id, kind, cls: k.cls, prio: PRIO[prio], label, vramMb: resolvedVram, ramMb: ramMb !== null ? Number(ramMb) : histRam ?? k.ramMb, ramSource: ramMb !== null ? 'flag' : histRam !== null ? 'history' : 'default', exclusive: !!(exclusive || alone), alone: !!alone,
     host: LOCAL_HOST, dataRoot: DATA_ROOT, requires: requirements(kind, label, k.cls),
     worktree: WORKTREE, gitHead: checkoutHead(), cwd: resolve(cwd), argv, ...jobFiles(kind, args, { inputs, outputs, assetId }, cwd), submitted, state: 'waiting', attempts: 0,
   }
@@ -844,7 +847,7 @@ async function exec(id: string) {
   const dir = jobDir(id), tmp = join(dir, 'tmp')
   mkdirSync(tmp, { recursive: true })
   const lent = t.cls === 'gpu' && process.env.VW_HEAVY_TURN_LENT === '1' && !!process.env.ENGINE_TURN_LEASE_REF
-  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp, VW_WORKBENCH_STATE: join(dir, 'daemon.json'), VW_HEAVY_JOB: id }
+  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp, VW_WORKBENCH_STATE: join(dir, 'daemon.json'), VW_HEAVY_JOB: id, VW_HEAVY_CLASS: t.cls }
   delete env.VW_HEAVY_TURN_LENT
   if (t.kind === 'cpu' && !t.exclusive && basename(t.argv[0]) === 'node') env.VW_HEAVY_SCAN = id
   else delete env.VW_HEAVY_SCAN
@@ -921,6 +924,14 @@ async function waitFor(id: string, maxMs = Infinity) {
         const live = liveTickets({ readOnly: true }), { sameClass, sharedMs } = findJobOverlaps(ended, readLog(), live), extra = sameClass.length - 5
         const peers = sameClass.slice(0, 5).map((p) => `${p.label || p.id} (${secs(p.overlapMs)})`).join(', ')
         if (sameClass.length) console.log(`heavy: note: overlapped ${sameClass.length} GPU job(s) (${secs(sharedMs)} shared): ${peers}${extra > 0 ? `, +${extra} more` : ''}${ended.exclusive || ended.alone ? '' : ' (use --exclusive if timing-sensitive)'}`)
+      }
+      // (One that failed may have ended before it took what it needs.)
+      const ramNote = ended.how === 'ok' && ended.code === 0 ? ramOverReserveAdvice(ended.ramMb, ended.peakRamMb, ended.ramSource ?? null) : null
+      if (ramNote) {
+        const { reservedMb, peakMb, unusedMb, suggestedMb } = ramNote, flag = ramNote.ramSource === 'flag'
+        const fix = flag ? `${ended.label ? 'omit --ram to auto-size or ' : ''}pass --ram ${suggestedMb}`
+          : `${ended.label ? `future runs with --label ${ended.label} auto-size from recent peaks, or ` : ''}pass --ram ${suggestedMb}${ended.label ? '' : ' or a --label to auto-size'}`
+        console.log(`heavy: note: reserved ${reservedMb} MB RAM${flag ? ' (--ram)' : ''}, peaked at ${peakMb} MB (${unusedMb} MB unused; ${fix})`)
       }
       return ended.code ?? 1
     }
@@ -1017,6 +1028,20 @@ const jobKey = (job: LogEntry | Ticket) => job.id ?? job
 function eachJob(entries: LogEntry[], live: Ticket[]) {
   const logged = new Map(entries.map((e) => [jobKey(e), e]))
   return { entries: [...logged.values()], live: live.filter((t) => !logged.has(jobKey(t))) }
+}
+/** What to say of a job that took far less main memory than it reserved, or null: 2 GB or more unused, and half as much again as its peak. Advice only: no rule of the queue reads it. */
+export function ramOverReserveAdvice(reservedMb: number | null | undefined, peakMb: number | null | undefined, ramSource: RamSource | null = null) {
+  const positive = (mb: number | null | undefined): mb is number => typeof mb === 'number' && Number.isFinite(mb) && mb > 0
+  if (!positive(reservedMb) || !positive(peakMb) || reservedMb - peakMb < 2048 || reservedMb < peakMb * 1.5) return null
+  return { reservedMb, peakMb, unusedMb: reservedMb - peakMb, suggestedMb: Math.ceil((peakMb * 1.2) / 100) * 100, ramSource }
+}
+/** The same of a `--ram` as it is submitted, by the most that the last three good runs of its kind and label took. */
+export function submitRamAdvice(kind: string, label: string, explicitRamMb: number | null | undefined, entries: LogEntry[]) {
+  if (!label || !Number.isFinite(explicitRamMb) || (explicitRamMb ?? 0) <= 0) return null
+  const last3 = eachJob(entries, []).entries.flatMap((e) =>
+    e.kind === kind && e.label === label && e.code === 0 && e.how === 'ok' && e.peakRamMb != null && e.peakRamMb > 0 ? [e.peakRamMb] : []).slice(-3)
+  const recentPeakMb = Math.max(...last3), advice = ramOverReserveAdvice(explicitRamMb, recentPeakMb, 'flag')
+  return advice && { ...advice, recentPeakMb, samples: last3.length }
 }
 /** The jobs that ran beside another of these, by `jobKey`. One pass over their starts and ends: the whole history is thousands of jobs. */
 function sharedJobs(jobs: (LogEntry | Ticket)[], now: number) {
@@ -1121,13 +1146,17 @@ export function summarizeQueueStats(logged: LogEntry[], tickets: Ticket[], { now
   const shared = sharedJobs([...entries, ...live].filter(o => o.cls === 'gpu'), now)
   const sharedCount = done.filter(e => shared.has(jobKey(e))).length
 
-  const measured = done.flatMap(({ id, cls, label, ramMb, peakRamMb }) =>
+  const measured = done.flatMap(({ id, cls, label, ramMb, peakRamMb, ramSource }) =>
     ramMb != null && ramMb > 0 && peakRamMb != null && peakRamMb > 0
-      ? [{ id, cls, label, ramMb, peakRamMb, overReservedMb: ramMb - peakRamMb }] : [])
+      ? [{ id, cls, label, ramMb, peakRamMb, overReservedMb: ramMb - peakRamMb, ramSource: ramSource ?? null }] : [])
+  const overReserved = (jobs: typeof measured) => jobs.reduce((sum, e) => sum + Math.max(0, e.overReservedMb), 0)
   const ram = {
     measuredCount: measured.length,
     totalReservedMb: measured.reduce((sum, e) => sum + e.ramMb, 0),
     totalPeakMb: measured.reduce((sum, e) => sum + e.peakRamMb, 0),
+    overReservedTotalMb: overReserved(measured),
+    explicitFlagOverReservedMb: overReserved(measured.filter(e => e.ramSource === 'flag')),
+    missingRamSource: measured.filter(e => e.ramSource == null).length,
     topOverReserved: measured.filter(e => e.overReservedMb > 0).sort((a, b) => b.overReservedMb - a.overReservedMb).slice(0, 5),
   }
 
@@ -1135,8 +1164,8 @@ export function summarizeQueueStats(logged: LogEntry[], tickets: Ticket[], { now
     const { id, cls, label, alone, exclusive } = job
     const state = 'state' in job ? job.state : 'completed'
     const waitMs = 'waitMs' in job ? job.waitMs : state === 'waiting' ? now - job.submitted : null
-    const ranFrom = job.turnAt ?? job.started
-    const runMs = 'runMs' in job ? job.runMs : state === 'running' && ranFrom != null ? now - ranFrom : null
+    // With the slices before this one, as the log will have it.
+    const runMs = 'runMs' in job ? job.runMs : state === 'running' && (job.turnAt ?? job.started) != null ? unionMs(runSpans(job, now)) : null
     return { id, cls, label, state, alone: !!alone, exclusive: !!exclusive, waitMs, runMs, peakRamMb: job.peakRamMb ?? null, ramMb: job.ramMb ?? null }
   })
   const top = (key: 'waitMs' | 'runMs') => rows.filter(e => validMs(e[key])).sort((a, b) => Number(b[key]) - Number(a[key])).slice(0, 5)
@@ -1163,9 +1192,11 @@ function formatStats(report: ReturnType<typeof summarizeQueueStats>) {
   if (report.missingSchedulingFlags) out.push(`     ${report.missingSchedulingFlags} older records lack scheduling flags. [alone] and [exclusive] figures may be low.`)
   if (report.longestWaits.length) out.push('Longest waits')
   for (const e of report.longestWaits) out.push(`  ${secs(e.waitMs).padStart(9)}  ${e.cls} ${e.label || e.id}${e.alone ? ' [alone]' : e.exclusive ? ' [exclusive]' : ''}  (${e.state})`)
-  if (ram.measuredCount) out.push(`RAM across ${ram.measuredCount} measured jobs  ${ram.totalReservedMb} MB reserved, ${ram.totalPeakMb} MB summed peaks`)
+  if (report.longestRuns.length) out.push('Longest runs')
+  for (const e of report.longestRuns) out.push(`  ${secs(e.runMs).padStart(9)}  ${e.cls} ${e.label || e.id}${e.alone ? ' [alone]' : e.exclusive ? ' [exclusive]' : ''}  (${e.state}${e.peakRamMb != null && e.peakRamMb > 0 ? `, ${e.peakRamMb} MB peak` : ''})`)
+  if (ram.measuredCount) out.push(`RAM across ${ram.measuredCount} measured jobs  ${ram.totalReservedMb} MB reserved, ${ram.totalPeakMb} MB summed peaks${ram.explicitFlagOverReservedMb > 0 ? ` (${ram.explicitFlagOverReservedMb} MB over-reserved via --ram)` : ''}`)
   if (ram.topOverReserved.length) out.push('Most over-reserved RAM')
-  for (const e of ram.topOverReserved) out.push(`  ${e.overReservedMb} MB  ${e.cls} ${e.label || e.id}  (${e.ramMb} MB reserved, ${e.peakRamMb} MB peak)`)
+  for (const e of ram.topOverReserved) out.push(`  ${e.overReservedMb} MB  ${e.cls} ${e.label || e.id}  (${e.ramMb} MB reserved, ${e.peakRamMb} MB peak)${e.ramSource === 'flag' ? ' [--ram]' : e.ramSource === 'history' ? ' [history]' : e.ramSource === 'default' ? ' [default]' : ''}`)
   return out.join('\n')
 }
 
@@ -1334,6 +1365,9 @@ async function main() {
     inputs: opts.inputs ?? [], outputs: opts.outputs ?? [], assetId,
   })
   console.log(JSON.stringify(job))
+  // On stderr: what is read from stdout is the job alone.
+  const pre = opts.ram !== undefined ? submitRamAdvice(kind, opts.label ?? '', Number(opts.ram), readLog()) : null
+  if (pre) console.error(`heavy: note: --ram ${pre.reservedMb} MB for ${kind} ${opts.label} is ${(pre.reservedMb / pre.peakMb).toFixed(1)}x its recent peak (${pre.peakMb} MB); omit --ram to auto-size or pass --ram ${pre.suggestedMb}`)
   if (submitOnly) return 0
   return waitFor(job.id)
 }
