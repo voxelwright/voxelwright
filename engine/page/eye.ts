@@ -141,7 +141,7 @@ const ROUND = Math.PI / 32, UP = 0.14, TURNS = 64, ROWS = 23
 /** One way looked along costs up to 0.09 ms in the city, so what it said is kept: for so many cells of the head's moving (more
  *  for one that is far from mattering), for so many seconds (the world is edited), and so many at the most are looked along again in a frame. */
 const KEEP = 0.5, AGE = 0.3, AFRESH = 18
-/** And this many more, one at a time, while what decides is out of date and has the eye nearer than `GONE` (cells; `person.ts` draws someone on their feet down to 6), or is older than
+/** And this many more, one at a time, while what decides is out of date and has the eye nearer than `GONE` (cells; nearer, `near-eye.ts` says whether they are drawn), or is older than
  *  `OLDEST` (seconds). At a sprint every way is out of date in each frame and the nearest have all of `AFRESH`: one further round, past whose wall the
  *  head had gone by, was never looked along again and kept the eye in for as long as the sprint went on (#3165). */
 const OVER = 4, GONE = 9, OLDEST = 1

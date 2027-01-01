@@ -8,6 +8,7 @@ import { BODY, ON_FOOT, person } from '../../../engine/page/person.ts'
 import { read } from '../../../engine/page/told.ts'
 import { createAnimInstance, crowdVariety, drawnJointsOf, stepCharacterAnim } from '../../characters/character-anim.ts'
 import { takesOf } from '../../characters/character-takes.ts'
+import { stepNearEye } from '../../characters/near-eye.ts'
 
 globalThis.matchMedia ??= () => ({ matches: false })
 const wasm = new WebAssembly.Module(file('page/core.wasm'))
@@ -43,6 +44,12 @@ export const outline = (id) => { const spec = JSON.parse(new TextDecoder().decod
 export const onCar = (at, { at: [x, y, z], heading: h = 0 }) => {
   const dx = at[0] - x, dz = at[2] - z
   return [dx * Math.sin(h) + dz * Math.cos(h), at[1] - y, dx * Math.cos(h) - dz * Math.sin(h)]
+}
+
+/** The page's picture from an eye (`person.ts` `pose`, metres) as the renderer is told it: 70 degrees high, 16 to 9. */
+export const viewOf = ({ x, y, z, yaw, pitch }, aspect = 16 / 9, tanHalf = Math.tan(35 * Math.PI / 180)) => {
+  const s = Math.sin(yaw), c = Math.cos(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch)
+  return { eye: [x * 10, y * 10, z * 10], right: [c, 0, s], up: [-s * sp, cp, c * sp], forward: [s * cp, sp, -c * cp], tanHalf, aspect }
 }
 
 /**
@@ -160,8 +167,8 @@ export function course({ fps = 60, blocks = [], floor = 700, slope = null, befor
       p = { ...seen, at: [x, road(x, z) + (y - FLOOR), z], footGround: road }
     }
     beforePose?.(p)
-    const pose = stepCharacterAnim(inst, p, anchor, t)
-    return { t, p, hidden: !seen, pose, joints: drawnJointsOf(inst), inst, anchor, at: [p.at[0] - sx, p.at[1] - FLOOR, sz - p.at[2]], yaw: p.yaw, take: me.climbing, core }
+    const drawnPose = stepCharacterAnim(inst, p, anchor, t)
+    return { t, p, hidden: !seen || Boolean(p.nearEye && stepNearEye(p.nearEye, inst, p, anchor, viewOf(pose), t)), pose: drawnPose, joints: drawnJointsOf(inst), inst, anchor, at: [p.at[0] - sx, p.at[1] - FLOOR, sz - p.at[2]], yaw: p.yaw, take: me.climbing, core }
   }
   return { me, step, put, core, asset, inst, pose, heard }
 }

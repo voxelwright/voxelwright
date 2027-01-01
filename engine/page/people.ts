@@ -18,6 +18,7 @@ import { CARRIED, OWN, WORN, named, type Extra, type Look, type Part } from './w
 import { chance, residents, type Land, type Resident, type Shock } from './residents.ts'
 import { signPainter, type SignPainter } from './sign-paint.ts'
 import type { CharacterRenderer } from './character-renderer.ts'
+import type { EyeView, NearEye } from './character-renderer.ts'
 import type { SfSpecialistSkin } from './sf-resident-roster.ts'
 import {
   WEAPON_GLB_VERTEX_FLOATS,
@@ -384,6 +385,8 @@ export interface Person {
   handDrawn?: Float64Array
   /** World-space chest frame, filled as `handR` is: right, up, back, and where the upper spine is. What is worn on the back hangs from it (#2451). */
   chest?: Float64Array
+  /** The page's own figure: whether the eye is close enough behind its head for the picture's near edge to cut it, and whether it is left out for that (near-eye.ts, #3165). */
+  nearEye?: NearEye
   /** Whether a pack hangs from that chest: the arms are kept out of it then. */
   packed?: boolean
   /** Built-in combat prop attached to the same frame used for the muzzle and combat effects. */
@@ -1192,6 +1195,7 @@ const shadeInto = (c: V3, by: number, out: [number, number, number] = SHADE_TMP)
 }
 const ROLES_SCRATCH: Record<string, V3> = { coat: EYE, legs: EYE, skin: EYE, hair: EYE, shoes: EYE }
 const ANCHOR_SCRATCH: [number, number, number] = [0, 0, 0]
+const EYE_VIEW: EyeView = { eye: ANCHOR_SCRATCH, right: ANCHOR_SCRATCH, up: ANCHOR_SCRATCH, forward: ANCHOR_SCRATCH, tanHalf: 1, aspect: 1 }
 
 /**
  * Writes a person's boxes into `out` from float `at`, places taken from `anchor`. Returns the float after the last.
@@ -2625,7 +2629,10 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           shoes.left.radius = shoes.right.radius = 0
           if (!p.aloft || nearStep) p.shoeContacts = shoes
         }
-        const placed = chars ? chars.claim(p, off) : 'figure'
+        if (p.nearEye) { EYE_VIEW.eye = view.eye; EYE_VIEW.right = view.right; EYE_VIEW.up = view.up; EYE_VIEW.forward = view.forward; EYE_VIEW.tanHalf = tanY; EYE_VIEW.aspect = aspect }
+        const placed = chars ? chars.claim(p, off, p.nearEye && EYE_VIEW) : 'figure'
+        // (The voxel figure has no pose to ask: it is out of the way of any eye so near.)
+        if (p.nearEye && placed === 'figure' && (p.nearEye.hidden = p.nearEye.close)) { drawn.hidden++; continue }
         if (shoes) p.shoeContacts = undefined
         if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = undefined
         if (placed === 'hidden') { drawn.hidden++; continue }

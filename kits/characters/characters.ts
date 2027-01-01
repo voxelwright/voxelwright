@@ -53,6 +53,7 @@ import { limbFormOf, writeLimbs, type LimbForm } from './character-limbs.ts'
 import { takesOf } from './character-takes.ts'
 import { sampleShoeContacts } from './shoe-contacts.ts'
 import { motionWear } from './motion-wear.ts'
+import { stepNearEye } from './near-eye.ts'
 import { releaseBuffer } from '../../engine/page/wasm.ts'
 import { getTextureCompressor } from '../../engine/page/tex-compress.ts'
 import { mipPicture, type MipPicture } from '../../engine/page/mip-pictures.ts'
@@ -2223,7 +2224,7 @@ export function createCharacterRenderer(
       jointCursor = 0
       lastDrawnTris = 0
     },
-    claim(p, distCells = 0) {
+    claim(p, distCells = 0, from) {
       if (p.own) ownSeed = p.seed
       if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0 && !p.avatar) return 'figure'
       // Who has a character: they are drawn skinned or not at all, never as the voxel figure (#1097).
@@ -2320,6 +2321,8 @@ export function createCharacterRenderer(
         ? stepCharacterAnim(inst, p, anchorScratch, frameSeconds, activeOverride, lod)
         : stepCharacterRootOnly(inst, p, anchorScratch, frameSeconds)
       inst.seenFrame = frameNo
+      // (Posed first and then left out: what would be cut open is asked of this frame's own pose, near-eye.ts.)
+      if (p.nearEye && from && stepNearEye(p.nearEye, inst, p, anchorScratch, from, frameSeconds)) return 'hidden'
 
       const slot = queued.length
       const io = slot * INSTANCE_FLOATS

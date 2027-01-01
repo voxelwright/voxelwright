@@ -4,7 +4,11 @@
 // into a wall that stands aslant (#3165). `footEye` on its own is in `engine/test/person-camera.mjs`.
 //
 //   node kits/test/person-camera-course.ts
-import { course, outline } from './motion/course.mjs'
+import { course, outline, viewOf } from './motion/course.mjs'
+import { player, roster } from './motion/cast.mjs'
+import { cutOpen } from './motion/cut-open.ts'
+import { stepNearEye } from '../characters/near-eye.ts'
+import type { NearEye } from '../../engine/page/character-renderer.ts'
 
 const PI = Math.PI, failures: string[] = []
 const check = (ok: boolean, what: string) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -41,6 +45,59 @@ for (const [fps, most, carried] of [[30, 0.1, 0.35], [60, 0.05, 0.18], [120, 0.0
   check(leap.did && !leap.undrawn && leap.jerk < most, `course: a leap past a wall at ${fps} Hz: ${said(leap)} (under ${most})`)
   const car = through(fps, { blocks: [[30, 0, 20, 60, 60, 80]], cars: driven }, jumps, 'wallClimb', 5)
   check(car.did && !car.undrawn && car.jerk < carried, `course: a climb on a car that drives past a wall at ${fps} Hz: ${said(car)} (under ${carried})`)
+}
+// A wall close behind, looked from down to up (#3165): whoever is drawn with the eye within 9 cells of the head is not cut open by the picture's near edge, whatever they
+// do, and is drawn some of the time. Body 15 is the one modelled lying down.
+const aside = (t: number) => (Math.floor(t / 0.9) % 2 ? 'KeyD' : 'KeyA')
+const DOES: [string, number, number, (t: number) => string[], number?][] = [
+  ['standing', 4, 30, () => []], ['standing', 4, 60, () => []], ['turning', 5, 30, () => [], 1.2], ['running aside', 6, 30, (t) => [aside(t), 'ShiftLeft']],
+  ['jumping aside', 8, 30, (t) => [aside(t), ...(t % 0.9 < 0.1 ? ['Space'] : [])]], ['jumping aside', 8, 60, (t) => [aside(t), ...(t % 0.9 < 0.1 ? ['Space'] : [])]], ['crouched', 6, 30, () => ['KeyC']],
+]
+for (const body of [undefined, 'resident-08', 'resident-15']) for (const [what, gap, hz, keys, turns = 0] of DOES) {
+  const asset = (body ? roster.find((a) => a.name.startsWith(body)) : player)!, c = course({ fps: hz, floor: 400, asset, blocks: [[-119, 0, -gap - 4, 119, 90, -gap]] as never }), cut = cutOpen(asset)
+  let near = 0, drawn = 0, open = 0
+  for (let i = 0; i < 5 * hz; i++) {
+    const t = i / hz
+    c.pose.pitch = Math.max(-1.3, Math.min(1.3, -1.3 + 2.6 * (t - 0.5) / 4)); c.pose.yaw = turns * Math.sin(1.5 * t)
+    const r = c.step(keys(t))
+    if (t < 0.5 || c.me.back >= 9) continue
+    near++
+    if (r.hidden) continue
+    drawn++
+    if (cut(r.inst, r.anchor, viewOf(c.pose))) open++
+  }
+  check(near > 20 && drawn > 0 && !open, `course: ${body ?? 'the player'} ${what} by a wall ${gap} cells behind, ${hz} Hz: drawn in ${drawn} of ${near} frames with the eye close, cut open in ${open}`)
+}
+// The eye on its own way from the head at a distance of our own (cells), for eight seconds (#3165). Kept 8.5 off by a shop front after a run back, standing or crouched, they are drawn, and
+// at a hand's breadth they are not. And an eye that swings to and fro beside a wall, as the look drifts, does not have them come and go (by lines at 6 and 6.5 cells
+// they did, at every swing): out of sight, back once at the most, and out again.
+for (const hz of [30, 60]) for (const [what, keys, far, drawn] of [
+  ['8.5 cells off', [], () => 8.5, true], ['8.5 cells off, crouched', ['KeyC'], () => 8.5, true], ['1.5 cells off', [], () => 1.5, false],
+  ['from 5.96 to 6.71 cells off and back', [], (t) => 6.335 + 0.375 * Math.sin(4 * PI * t), true], ['from 3.1 to 6.7 cells off and back', [], (t) => 4.9 + 1.8 * Math.sin(2 * PI * t), null],
+] as [string, string[], (t: number) => number, boolean | null][]) {
+  const c = course({ fps: hz }), near: NearEye = { close: true, hidden: false, clear: NaN, shown: -Infinity, wait: 0 }
+  c.pose.pitch = -0.1
+  let out = 0, changes = 0, was = false, n = 0
+  for (let i = 0; i < 9 * hz; i++) {
+    const r = c.step(keys), head = [...c.me.figure.at], view = viewOf(c.pose), t = i / hz
+    if (t < 1) continue
+    head[1] += keys.length ? 11.3 : 16.5
+    const off = view.eye.map((v, a) => v - head[a]), k = far(t) / Math.hypot(...off)
+    const hidden = stepNearEye(near, r.inst, r.p!, r.anchor, { ...view, eye: off.map((v, a) => head[a] + v * k) }, t)
+    if (n++ && hidden !== was) changes++
+    was = hidden
+    if (hidden) out++
+  }
+  check(changes <= (drawn === null ? 3 : 0) && (drawn === null || out === (drawn ? 0 : n)), `course: standing with the eye ${what}, ${hz} Hz: undrawn in ${out} of ${n} frames, ${changes} changes`)
+}
+// A seat given up with the eye close by: back on their feet, and drawn (#3165: left out while the eye was near, they never came off it).
+{
+  const c = course({ fps: 60, blocks: [[-119, 0, -12, 119, 90, -8]] as never }), step = (n: number) => { let r = c.step(); for (let i = 1; i < n; i++) r = c.step(); return r }
+  step(60)
+  const at = [...c.me.figure.at] as [number, number, number], sat = c.me.sit([at[0] + 3, at[1], at[2]], c.pose.yaw)
+  step(60); c.me.emote(null)
+  const r = step(90), stands = r.p as unknown as { at: number[] }, off = Math.hypot(stands.at[0] - at[0], stands.at[2] - at[2])
+  check(sat && c.me.back < 9 && !r.hidden && off < 0.1, `course: up from a seat with the eye ${c.me.back.toFixed(1)} cells off: ${r.hidden ? 'not ' : ''}drawn, ${off.toFixed(2)} cells from where they stand`)
 }
 // Backing at a sprint along and into a wall that stands aslant, its end 1.2 and 2.5 m from the way gone. A first try at #3165 had the eye jump 1.4 m here, or
 // lose the runner. No more frames with nobody drawn or with something between the eye and the head than before that, and no longer way gone by the eye in a

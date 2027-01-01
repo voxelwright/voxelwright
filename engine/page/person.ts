@@ -15,6 +15,7 @@ import { createMoveSounds } from './move-sounds.ts'
 import { actions } from './actions.ts'
 import type { Extra } from './wear.ts'
 import type { WeaponMesh } from './weapon-mesh.ts'
+import type { NearEye } from './character-renderer.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { clearWay, eyeClear, footEye, standsBy } from './eye.ts'
@@ -143,10 +144,9 @@ export function behindAt(feet: readonly number[], yaw: number, pitch: number, st
   const back = near.back + STAND_OFF.back * standOff, over = near.over + STAND_OFF.over * standOff, aside = near.aside + STAND_OFF.aside * standOff
   return [feet[0] - look[0] * back + right[0] * aside, feet[1] + EYES + over - look[1] * back, feet[2] - look[2] * back + right[2] * aside]
 }
-/** How near its own head the eye behind comes before its figure is in its way and is not drawn (cells). On its feet it is drawn down to `CLOSE`, the nearest at
- *  which the picture's near edge cuts the first body open in no run, turn or jump, with no gun or pack (at 5 it does), and again from `AGAIN`, so that it does not come and go at one place (#3165).
- *  Crouched it leans 6 cells ahead and is cut open at 7. (`GONE` in eye.ts was the same 9. It is how the eye reads walls, and stays as it is.) */
-const NEAR = 9, CLOSE = 6, AGAIN = 6.5
+/** How near its own head the eye behind comes before the near edge of the picture may cut its figure open (cells): nearer, near-eye.ts asks that of the pose
+ *  it is drawn with, and leaves it out while it would (#3165). (`GONE` in eye.ts is the same 9. It is how the eye reads walls.) */
+const NEAR = 9
 
 /** A figure with no recordings to climb by. */
 const NO_TAKES: Takes = {}
@@ -452,8 +452,6 @@ export function person(o: {
   let flung: { vel: [number, number, number]; reel: number; ago: number } | null = null
   // The eye behind is kept out of what stands by `footEye`; how far back it is now (cells).
   let backNow = 0
-  /** Whether the eye is too near the figure for it to be drawn. */
-  let inWay = false
   const stands = standsBy(o.kind, o.clearWay), behindHead = footEye(stands)
   // Which way it faces (the core's heading: its front at cos, 0, sin), a jump still to ask, and its walk for the drawing.
   let heading = 0, sentHeading: number | null = null, sentGo = 0, sentSide = 0, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
@@ -498,6 +496,7 @@ export function person(o: {
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
   // `sheltered` is the flag street pedestrians carry (`ped-system.ts`); characters.ts keeps a sheltered body's clothes dry.
   const shown: Person & { sheltered?: boolean } = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true, handR: new Float64Array(12), chest: new Float64Array(12) }
+  const nearEye: NearEye = { close: false, hidden: false, clear: NaN, shown: -Infinity, wait: 0 }, isDrawn = () => visible && !shown.nearEye?.hidden
   const footMotion = { requested: 0, measured: 0, timeScale: 1, goal: [0, 0] as [number, number], quick: FOOTING }
   let pendingFootTime = 0, motorScale = 1
   // Whether rain reaches the body (#1666): an explicit overhead probe, so it holds with character GI off.
@@ -578,6 +577,7 @@ export function person(o: {
     shown.down = lying
     shown.ragdollPose = undefined
     shown.inCabin = undefined
+    shown.nearEye = undefined
     if (on && tumble) {
       visible = true
       const lies = 'limbs' in tumble ? tumble : undefined, gets = 'on' in tumble ? tumble : undefined
@@ -628,9 +628,9 @@ export function person(o: {
       return [shown]
     }
     // In the head nobody sees their own figure; scoped ADS hides it too (#1270). The figure itself stands by its own up.
-    const upright = !crouching && crouchBlend < 0.05 && !posed && !canopy && !jet.on && !swim.wet && !seat && lying < 0.05 && !(off && sinking > 60) && (!doing || doing.move === REST)
-    inWay = backNow < (!upright ? NEAR : inWay ? AGAIN : CLOSE)
-    if (!on || !at || (view === 'head' && !intoHead) || scoped || tilted() || inWay) { visible = false; return [] }
+    if (!on || !at || (view === 'head' && !intoHead) || scoped || tilted()) { visible = false; return [] }
+    shown.nearEye = nearEye
+    nearEye.close = backNow < NEAR
     visible = true
     const now = playClock.now() / 1000, d = turned(frame, [0, -(com[1] + LEG), 0])
     // In the air its limbs are the air's: hung from a canopy, or out to a fall of more than a jump's.
@@ -1125,11 +1125,11 @@ export function person(o: {
     set carry(c) { carry = c; if (c) emote(null) },
     get weapon() { return armed() },
     set weapon(w) { weapon = w },
-    get visible() { return visible },
+    get visible() { return isDrawn() },
     get packed() { return shown.packed === true },
     set packed(v) { shown.packed = v },
-    get chest() { return visible && shown.chest && shown.chest[3] ** 2 + shown.chest[4] ** 2 + shown.chest[5] ** 2 > 0.5 ? shown.chest : null },
-    get handR() { return visible && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
+    get chest() { return isDrawn() && shown.chest && shown.chest[3] ** 2 + shown.chest[4] ** 2 + shown.chest[5] ** 2 > 0.5 ? shown.chest : null },
+    get handR() { return isDrawn() && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
     get limbs() { return limbs },
     get emoting() { return emoting && { n: emoting.n, name: emoting.name, ...(limbs.move && !ruleMove() ? { over: limbs.move.n } : {}) } },
     emote,
