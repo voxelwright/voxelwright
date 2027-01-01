@@ -183,6 +183,18 @@ for (const [what, dts, most] of [['30 Hz', [1 / 30], null], ['17, 67, 17 and 50 
   if (most) noWorse(`backing from under an awning, ${what}`, { undrawn, behind: r.rows.filter((row) => row.wall > 0 || row.in).length, step: stepOf(r.rows.filter((row) => row.t > 0.3).map((row) => row.eye)) }, most)
   check(back > 50 && undrawn <= 32, `backing from under an awning, ${what}: the eye is ${back.toFixed(1)} cells back three seconds after it (54 is its place), ${undrawn} frames undrawn (32)`)
 }
+// Sprinting backwards and stopping where a shop front slants in beside the way back (#3165). That way was clear for 13 cells and more, but the front beside it
+// kept the eye 8.5 cells from the head, under the 9 somebody is drawn from, for as long as they stood there. The eye comes out to where they are drawn, once, and
+// stays; turning to the front after that brings it in again, and never through it.
+for (const [what, dts] of [['30 Hz', [1 / 30]], ['60 Hz', [1 / 60]], ['17, 67, 17 and 50 ms', [1 / 60, 1 / 15, 1 / 60, 1 / 20]]]) for (const turns of [0, 0.5]) {
+  const front = (x, y, z) => { const d = 1000 - x - 3.5 + 0.1 * (z - 1000); return d >= 0 && d < 3 && z > 940 && z < 1080 && y < F + 60 }
+  let late = 0
+  const backs = [], drawn = [], r = play({ grounded: true, dts, at: (t) => [1000, 1000 - 72 * Math.max(0, 0.8 - t)], yaw: (t) => PI - turns * Math.min(1, Math.max(0, t - 3)), pitch: () => -0.15, seconds: 5, kind: world(front), draw(me, figures) { backs.push(me.back); drawn.push(me.visible && figures.length === 1) } })
+  for (const [i, { t }] of r.rows.entries()) if (t > 2.2 && t < 3 && !drawn[i]) late++
+  const stood = backs.filter((_, i) => r.rows[i].t > 1.5 && r.rows[i].t < 3), pumps = stood.filter((b, i) => i && b < stood[i - 1] - 0.02).length
+  check(!late && !pumps, `stopping beside a slanting front, ${what}${turns ? ', then turning to it' : ''}: ${late} frames undrawn from 1.4 s after the stop, ${pumps} back in again, ${stood.at(-1).toFixed(1)} cells back`)
+  check(!r.rows.some((row) => row.wall > 0 || row.in), `stopping beside a slanting front, ${what}${turns ? ', then turning to it' : ''}: never through it`)
+}
 // A wall climb swings the body back 6 cells for about a tenth of a second and on again (#3096). The eye looked ahead along that, came in onto the
 // runner, and nobody was drawn. person.ts says when a climbing recording has the body, and then nothing is looked ahead along. `climb` is
 // `footEye` on its own, the head going where such a climb takes it and the eye behind it (yaw PI on the desk's camera).

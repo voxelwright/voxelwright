@@ -147,6 +147,10 @@ const KEEP = 0.5, AGE = 0.3, AFRESH = 18
 const OVER = 4, GONE = 9, OLDEST = 1
 /** How far (radians) something beside the way may be and still be taken as in it, and the seconds of turning or walking it is taken as in it ahead of. Twice the lag of `IN`, and a little. */
 const BESIDE = 0.12, LEAD = 0.45
+/** Standing with the view still there is nothing to be early for: what is beside the way by more than `BESIDE` less this (radians) then brings the eye no
+ *  nearer than `DRAWN` (cells, a little over `GONE`). It fades until the head goes at `STANDS` (cells a second) or the view turns at a radian a second.
+ *  Someone who stopped with a shop front slanting in 5 cells beside the way back, itself clear for 13, was out of sight for as long as they stood (#3165). */
+const LESS = 0.09, DRAWN = 10, STANDS = 10
 /** How fast the eye may come in for what it nears (cells a second), and the most and least that is for a radian of turning. */
 const COME = 42, STEEP = 45, SHALLOW = 22
 /** The furthest round and up it looks ahead of a turn (radians), the seconds it looks ahead along the way the head goes, and how far apart the places
@@ -208,7 +212,7 @@ export function footEye(stands: StandsFn): FootEye {
   let clock = 0, afresh = 0
   // Whether what `along` last gave is so out of date that it may not decide.
   let doubt = false
-  // The ways in doubt: how far the eye may be by each, its `i`, its `j` and its slack.
+  // The ways in doubt: how far the eye may be by each, its `i`, its `j`, its slack and that of someone who stands.
   const late: number[] = []
   /** How far the way `round`, `up` of the grid is clear from the head. `slack`: how far it is from mattering (cells).
    *  `beyond`: by the later of both halves and not looked along, or (`look`) looked along for the second. */
@@ -249,6 +253,7 @@ export function footEye(stands: StandsFn): FootEye {
   /** How far it may be (cells, `most` at the most) by the ways about its own; `unsure` says whether one in doubt decided. `beyond`: that one, and
    *  the next as long as there is one, is looked along again. */
   let unsure = false
+  const lets = (free: number, more: number, still: number): number => Math.max(free + more, Math.min(DRAWN, free + still))
   const about = (head: readonly number[], far: number, round: number, up: number, most: number, beyond: boolean): number => {
     unsure = false
     const steep = Math.max(SHALLOW, Math.min(STEEP, COME / Math.max(1e-3, Math.abs(turning)))) * Math.max(1, far / 50)
@@ -260,6 +265,7 @@ export function footEye(stands: StandsFn): FootEye {
     const under = up + Math.min(0, climb) - BESIDE, above = up + Math.max(0, climb) + BESIDE
     // (Its own row, the ones next to it, and those it is on its way up or down to.)
     const rows = 3 + Math.ceil(Math.abs(climb) / UP), to = climb < 0 ? -1 : 1
+    const less = LESS * Math.max(0, 1 - Math.hypot(goX, goZ) / STANDS) * Math.max(0, 1 - Math.abs(turning))
     for (let row = 0; row < rows; row++) {
       const j = own + (row < 2 ? row * to : row === 2 ? -to : (row - 1) * to)
       const high = j * UP, over = steep * Math.max(0, under - high, high - above), apart = j === own ? 1 : 2
@@ -271,10 +277,11 @@ export function footEye(stands: StandsFn): FootEye {
         if (!(side > 0 ? right : left)) continue
         const i = first + side * ((k + 1) >> 1) * apart, there = i * ROUND, more = over + steep * Math.max(0, lo - there, there - hi)
         if (more < most) {
-          const out = along(head, i, j, far, more, beyond) + more
+          const still = steep * (Math.max(0, under + less - high, high - above + less) + Math.max(0, lo + less - there, there - hi + less))
+          const out = lets(along(head, i, j, far, more, beyond), more, still)
           if (out >= most) continue
           // (Nor does one in doubt rule out the rest.)
-          if (beyond && doubt) late.push(out, i, j, more)
+          if (beyond && doubt) late.push(out, i, j, more, still)
           else { most = out; unsure = doubt }
         } else if (there > hi) right = false
         else if (there < lo) left = false
@@ -283,10 +290,10 @@ export function footEye(stands: StandsFn): FootEye {
     }
     for (let looks = 0; late.length; looks++) {
       let k = 0
-      for (let n = 4; n < late.length; n += 4) if (late[n] < late[k]) k = n
+      for (let n = 5; n < late.length; n += 5) if (late[n] < late[k]) k = n
       if (late[k] >= most) break
       if (looks === OVER) { most = late[k]; break }
-      most = Math.min(most, along(head, late[k + 1], late[k + 2], far, late[k + 3], true, true) + late[k + 3])
+      most = Math.min(most, lets(along(head, late[k + 1], late[k + 2], far, late[k + 3], true, true), late[k + 3], late[k + 4]))
       late[k] = Infinity
     }
     late.length = 0
