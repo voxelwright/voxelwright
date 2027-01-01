@@ -294,11 +294,18 @@ export function assertGpuSlot(what = 'browser launch') {
 }
 
 /**
+ * Whether these launch options keep Chrome off the GPU: no GPU at all, or WebGPU drawn by SwiftShader. Such a launch is
+ * CPU work, which a CPU slot may do. Whole switches only: `--disable-gpu-vsync` and its like still draw on the card.
+ */
+export const isSoftwareChrome = (options) => Array.isArray(options?.args) &&
+  (options.args.includes('--disable-gpu') || options.args.includes('--use-webgpu-adapter=swiftshader'))
+
+/**
  * Launches Chromium with a short private `TMPDIR` when the caller's `TMPDIR` would overflow `SingletonSocket` (#431),
  * and on Linux has it give its adapter once before any page asks (`warmAdapter`).
  */
 export async function launchChrome(options = CHROME) {
-  assertGpuSlot('Chrome launch')
+  if (!isSoftwareChrome(options)) assertGpuSlot('Chrome launch')
   const { chromium } = await loadPlaywright()
   const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
   try {
@@ -314,7 +321,7 @@ export async function launchChrome(options = CHROME) {
 
 /** Launches a Playwright Chromium server with a short private `TMPDIR` when needed (#431). */
 export async function launchChromeServer(options = CHROME) {
-  assertGpuSlot('Chrome server launch')
+  if (!isSoftwareChrome(options)) assertGpuSlot('Chrome server launch')
   const { chromium } = await loadPlaywright()
   const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
   try {
@@ -871,12 +878,14 @@ export async function chrome(opts) {
 export async function serve(reports = '/dev/null', more = []) {
   const server = spawn('node', ['serve.ts', '--port', '0', '--reports', reports, ...more], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
   // A script that fails after this (refused a browser, say) would leave the server running, holding the script's output open.
-  process.once('exit', () => server.kill())
+  const onExit = () => server.kill()
+  process.once('exit', onExit)
+  server.once('exit', () => process.off('exit', onExit))
   const port = await new Promise((resolve, reject) => {
     server.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) })
     server.on('exit', (code) => reject(new Error(`the server ended (${code})`)))
   })
-  return { url: `http://127.0.0.1:${port}`, stop: () => server.kill() }
+  return { url: `http://127.0.0.1:${port}`, stop: () => { process.off('exit', onExit); return server.kill() } }
 }
 
 /**
