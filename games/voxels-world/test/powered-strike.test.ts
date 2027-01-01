@@ -7,7 +7,7 @@ import type { MoverBridgeDeps } from '../places/sf/main/physics-bridge.ts'
 import { PlayerHealth } from '../../../kits/combat/player-health.ts'
 import { bindUseButton, input } from '../../../engine/page/input.ts'
 import { createAppHsm } from '../../../engine/runtime/app-hsm.ts'
-import { createToldScratch, read } from '../../../engine/page/told.ts'
+import { createToldScratch, LIVE, read, readInto } from '../../../engine/page/told.ts'
 import { homecoming } from '../../../engine/page/homecoming.ts'
 import { localStrike, POWERED_STRIKE, strikeEnabled, type StrikePort } from '../places/sf/main/local-strike.ts'
 import { SUSTAINED_MASS } from '../../../kits/combat/powered-strike.ts'
@@ -736,4 +736,66 @@ test('the SF bridge sends the strength with the step it is for, and nothing with
   assert.deepEqual(step().smash, smash)
   smash = null
   assert.equal('smash' in step(), false)
+})
+
+/** One walker's row as the core says it, on both feet. */
+const liveRow = (id: number, speed: number) => {
+  const words = new Uint32Array(14)
+  words.set([LIVE, 12, id, 0, 2])
+  new Float32Array(words.buffer)[3] = speed
+  return words
+}
+
+// The bridge hands the core's count of what the runner broke to the tool, with the step it came from. Without it the
+// release after a wall would fire the charged blast.
+test('the SF bridge hands the count of broken walls to the tool, and letting go then strikes nothing', async t => {
+  const { createMoverBridge } = await import('../places/sf/main/physics-bridge.ts')
+  const noop = () => {}, saved = globalThis.Worker
+  t.after(() => { globalThis.Worker = saved })
+  Object.assign(globalThis, { Worker: class extends EventTarget { postMessage() {} terminate() {} } })
+  const { controls } = controlsFor(t)
+  const { me, core } = course({ fps: 60 })
+  for (const counted of [true, false]) {
+    let ticking = false
+    const bridge = await createMoverBridge({
+      query: new URLSearchParams(), moverBudget: { tier: 0 }, getPodiumActive: () => false,
+      core, getInner: () => core, getMe: () => player, getResetInProgress: () => false,
+      getTelemetry: () => null, getRubble: () => null, createToldScratch, readInto, ball, shots: () => ({ heard: noop }),
+      world: { stats: { stale: 0, made: 0 } }, smoke: {}, water: { landings: [] }, march: { rain: 0 }, off: new Set(),
+      getRewind: () => null, getShadow: () => null, getThrown: () => [], getStreetLife: () => null,
+      getBodies: () => 1, setBodies: noop, getTicking: () => ticking, setTicking: (on: boolean) => { ticking = on },
+      getTickSentAt: () => 0, setTickSentAt: noop, getWorldPace: () => 1, getFlames: () => [],
+      getAlive: () => ({ riding: null, tune: { crashFeel: 0 }, heard: noop, things: [] }), getEars: () => null, getCleave: () => null,
+      getPillars: () => null, getLocalRagdolls: () => null,
+      folkClock: { now: () => 0 }, report: { notes: [] }, spent: { heard: 0 },
+    } as unknown as MoverBridgeDeps)
+    t.after(() => bridge.moverWorker?.terminate())
+    const player = Object.create(me, {
+      feet: { value: { at: [0, 0, 6], yaw: 0, speed: 0 } }, aloft: { value: false }, heard: { value: noop }, drawn: { value: noop },
+    })
+    const edits: unknown[] = []
+    const tool = localStrike(controls, player, {
+      world_stops: (_x, y, z) => Number(z === 0 || y < 0), world_kind: () => MAT.PLASTER,
+    }, (...args) => edits.push(args), () => false)
+    ;(bridge.mover as StrikePort).localStrike = tool
+    tool.pick(true)
+    assert.ok(controls.press)
+    // One step asked for and answered, as the worker answers it. The player's own row is a living one (LIVE).
+    const reply = (smashed?: number) => {
+      bridge.fallOn(1 / 60)
+      assert.ok(ticking, 'a step was asked for')
+      bridge.mover.onmessage?.(new MessageEvent('message', { data: {
+        words: liveRow(me.id, 70), step: true, steppedSeconds: 1 / 60, simDt: 1 / 60, steps: 2, ms: 1, bodies: 1, tried: 0,
+        released: false, burning: 0, flowing: false, age: 0, ...(smashed === undefined ? {} : { smashed }),
+      } }))
+    }
+    controls.press(true)
+    for (let i = 0; i < 33; i++) reply()
+    assert.ok(tool.smash(), 'sustained')
+    reply(counted ? 1 : undefined)
+    controls.press(false)
+    for (let i = 0; i < 12; i++) reply(counted ? 0 : undefined)
+    assert.equal(edits.length, counted ? 0 : 1, counted ? 'it broke a wall: no blast' : 'nothing counted: the charged blast')
+    tool.pick(false)
+  }
 })
