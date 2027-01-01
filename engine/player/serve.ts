@@ -25,6 +25,12 @@ const takesBrotli = (header: string): boolean => header.split(',').some((part) =
   const q = params.find((p) => p.startsWith('q='))
   return name === 'br' && (!q || Number(q.slice(2)) > 0)
 })
+/** What a request's target names: its path, and whether it climbs (a `..` in it, read before `URL` and `normalize` fold it away). Null where it cannot be read, as with a broken `%`. */
+const pathOf = (target: string): { path: string; climbs: boolean } | null => {
+  try {
+    return { path: decodeURIComponent(new URL(target, 'http://x').pathname), climbs: decodeURIComponent(target.split(/[?#]/)[0]).split(/[/\\]/).includes('..') }
+  } catch { return null }
+}
 /** How a host differs from a release's: see `plain`. */
 export interface PlainOptions {
   plainly?: boolean
@@ -49,29 +55,34 @@ export interface PlainHost { url: string; asked: Asked[]; stop: () => void }
  * place of the file where it says one. `extra(req, res)`, for the checks, answers what it says it has (true).
  *
  * A file there only as `<file>.br` (an assembled release, services/deploy/assemble.ts) is served at its own path all the
- * same: as that copy to a browser that takes it, and unpacked to any other and `plainly`. A copy that does not unpack is
- * a 500. The `.br` path itself is not served.
+ * same: as that copy to a browser that takes it, and unpacked to any other and `plainly`. The copy is sent as it is
+ * stored, never unpacked to look at it, as the realm's host does: a broken one goes out as a 200 to a browser that takes
+ * Brotli, and is a 500 only where this host has to unpack it. The `.br` path itself is not served.
+ *
+ * A path with a `..` in it, or that cannot be read, is a 404.
  */
 export async function plain(dir: string, host = '127.0.0.1', port = 0, { plainly = false, fail = null, extra = null }: PlainOptions = {}): Promise<PlainHost> {
-  const asked: Asked[] = []
+  const asked: Asked[] = [], root = resolve(dir), inside = root.endsWith(sep) ? root : root + sep
   const server = createServer((req, res) => {
     // A check's own pages and reports (test/sf-phone.mjs), answered before any file.
     if (extra?.(req, res)) return
     // (A request to a server always has an address.)
-    const path = decodeURIComponent(new URL(req.url!, 'http://x').pathname), rel = normalize(path).replace(/^[/\\]+/, ''), file = join(dir, rel)
-    const accept = String(req.headers['accept-encoding'] ?? '')
+    const accept = String(req.headers['accept-encoding'] ?? ''), asks = req.url!, target = pathOf(asks), path = target?.path ?? asks
+    const missing = () => { asked.push({ path, status: 404, at: Date.now(), accept }); res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('not found') }
+    if (!target) return missing()
+    const rel = normalize(path).replace(/^[/\\]+/, ''), file = join(dir, rel)
     const failed = fail?.(path)
     if (failed) { asked.push({ path, status: failed, at: Date.now(), accept }); res.writeHead(failed, { 'Content-Type': 'text/plain' }); return res.end('failed') }
-    const served = !rel.split(sep).includes('..') && extname(rel) in TYPES
+    const served = !target.climbs && resolve(file).startsWith(inside) && extname(rel) in TYPES
     const raw = served ? fileAt(file) : null, packed = served ? fileAt(`${file}.br`) : null, s = raw ?? packed
-    if (!s) { asked.push({ path, status: 404, at: Date.now(), accept }); res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('not found') }
+    if (!s) return missing()
     const etag = `"${s.size.toString(16)}-${Math.round(s.mtimeMs).toString(16)}"`
     const immutable = !plainly && (rel.split(sep).includes('releases') || rel.startsWith(`assets${sep}`) || /^kit[\\/]voxelmorphism-[0-9a-f]+\.css$/.test(rel) || /(?:^|[\\/])loading-[^\\/]+\.webp$/.test(rel))
     const keep = plainly ? 'max-age=600' : immutable ? 'public, max-age=31536000, immutable' : rel.endsWith('current.json') ? 'no-cache' : 'max-age=600'
     const squeezed = !plainly && takesBrotli(accept) ? packed : null
     const headers = { 'Content-Type': TYPES[extname(rel)], ETag: squeezed ? etag.replace(/"$/, '-br"') : etag, 'Last-Modified': s.mtime.toUTCString(), 'Cache-Control': keep, ...(plainly ? {} : { Vary: 'Accept-Encoding' }) }
     if (req.headers['if-none-match'] === headers.ETag) { asked.push({ path, status: 304, at: Date.now(), accept }); res.writeHead(304, headers); return res.end() }
-    // Kept only as its Brotli copy, and that is not what was asked for.
+    // Kept only as its Brotli copy, and that is not what was asked for. (Only here is a broken copy found out.)
     let unpacked: Buffer | null = null
     if (!raw && !squeezed) {
       try { unpacked = brotliDecompressSync(readFileSync(`${file}.br`)) } catch (error) {

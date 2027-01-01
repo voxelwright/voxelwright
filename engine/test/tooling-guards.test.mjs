@@ -833,7 +833,9 @@ async function packedHost(t, options) {
   put(dir, 'bay/broken.far.br', 'not brotli')
   put(dir, 'bay/odd.zzz.br', br[FAR])
   mkdirSync(join(dir, 'bay/folder.far.br'))
-  put(top, 'secret.json.br', brotliCompressSync(Buffer.from('{}')))
+  // The same names outside the folder and in it: a path that climbs and is folded back would find one of them.
+  for (const at of [top, dir]) { put(at, 'secret.json', '{}'); put(at, 'packed.json.br', brotliCompressSync(Buffer.from('{}'))) }
+  mkdirSync(join(dir, 'sub'))
   const site = await plain(dir, '127.0.0.1', 0, options)
   t.after(() => site.stop())
   return { site, raw, br, get: (path, accept, more = {}) => sentBy(site.url, `/${path}`, { ...(accept === undefined ? {} : { 'Accept-Encoding': accept }), ...more }) }
@@ -894,9 +896,9 @@ test('the static host serving plainly unpacks a file kept only as .br for everyo
   }
 })
 
-test('the static host still refuses a .br path, an unknown type, a folder and what is outside it (#3004)', async (t) => {
+test('the static host still refuses a .br path, an unknown type and a folder (#3004)', async (t) => {
   const { site, get } = await packedHost(t)
-  for (const path of [`${TILE}.br`, 'assets/both.js.br', 'bay/odd.zzz', 'bay/folder.far', 'bay/none.far', `${TILE}/`, '../secret.json', '%2e%2e%2fsecret.json', 'bay/..%2f..%2fsecret.json', 'bay/%00.far']) {
+  for (const path of [`${TILE}.br`, 'assets/both.js.br', 'bay/odd.zzz', 'bay/folder.far', 'bay/none.far', `${TILE}/`, 'bay/%00.far']) {
     for (const accept of ['br', 'identity']) {
       assert.equal((await get(path, accept)).status, 404, `${path} to ${accept}`)
       assert.equal(site.asked.at(-1).status, 404)
@@ -904,15 +906,44 @@ test('the static host still refuses a .br path, an unknown type, a folder and wh
   }
 })
 
-test('a .br copy that does not unpack is a 500, and the static host stays up (#3004)', async (t) => {
+test('the static host refuses a path that climbs, though the file it folds to is there (#3004)', async (t) => {
+  const { site, get } = await packedHost(t)
+  for (const name of ['secret.json', 'packed.json']) {
+    for (const accept of ['br', 'identity']) {
+      assert.equal((await get(name, accept)).status, 200, `${name} itself to ${accept}`)
+      for (const climb of ['../', '%2e%2e/', '%2E%2e%2f', '..%5c', 'sub/../', 'sub/../../', 'sub/%2e%2e/%2e%2e/', 'sub/..%2f..%2f']) {
+        assert.equal((await get(climb + name, accept)).status, 404, `${climb}${name} to ${accept}`)
+        assert.equal(site.asked.at(-1).status, 404)
+      }
+    }
+  }
+  assert.equal((await get('secret.json?from=../x', 'identity')).status, 200, 'a query may say anything')
+})
+
+test('a path that cannot be read is a 404, and the static host stays up (#3004)', async (t) => {
+  const { site, get } = await packedHost(t)
+  for (const path of ['%E0%A4%A', '%.json', 'sub/%zz/secret.json', '/']) {
+    assert.equal((await get(path, 'br')).status, 404, path)
+    assert.deepEqual([site.asked.at(-1).path, site.asked.at(-1).status], [`/${path}`, 404])
+  }
+  assert.equal((await get('secret.json', 'br')).status, 200)
+})
+
+test('a .br copy that does not unpack is a 500 where the static host unpacks it, and it stays up (#3004)', async (t) => {
   const { site, raw, get } = await packedHost(t)
   const told = t.mock.method(console, 'error', () => {})
   assert.equal((await get('bay/broken.far', 'identity')).status, 500)
   assert.equal(site.asked.at(-1).status, 500)
   assert.match(told.mock.calls[0].arguments[0], /bay\/broken\.far/)
+  assert.equal((await get('bay/broken.far', 'br;q=0')).status, 500)
+  // To a browser that takes Brotli the copy goes as stored, on purpose: it is never unpacked here, so never found broken.
+  const stored = await get('bay/broken.far', 'br')
+  assert.deepEqual([stored.status, stored.headers['content-encoding'], stored.body.toString()], [200, 'br', 'not brotli'])
   const next = await get(FAR, 'identity')
   assert.equal(next.status, 200)
   assert.ok(next.body.equals(raw[FAR]))
+  const plainly = await packedHost(t, { plainly: true })
+  assert.equal((await plainly.get('bay/broken.far', 'br')).status, 500)
 })
 
 test('the static host sends a file there both ways as it did: packed where taken, else the file (#3004)', async (t) => {
