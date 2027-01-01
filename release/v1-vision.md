@@ -42,6 +42,8 @@ Test free exploration alongside the Clay Street run (`#3038`). Give a newcomer o
 
 New features wait for one free session. In it a newcomer links driving, destruction, exploring on foot and powers in one uninterrupted stretch in the city, in any order and by their own choice, and then goes on to something more while free to quit. Until then, obstacles seen in existing play are fixed first and polish waits. The player gets no route, no task and no scripted retries, and what else they discover is kept. Whether a person enjoys it is for people to say, and is not read from an agent's run.
 
+One exception goes first: running through walls. One held action carries a powered runner through several light walls in a row, plaster included, without stopping, and something strong, such as a structural column, stops them. What the runner breaks stays broken, and the holes can be walked back through. It is proven on a test course first, then in a furnished, lived-in San Francisco building that opens onto the street, in an opt-in solo session. Nothing is scripted or cut in advance.
+
 Clay Street becomes a regression test once a player can reliably fire once, sprint in and back out through the same opening in wet and dry traffic, keep momentum and stay visible and in control. Keep the speed and frame-time checks. Defer remaining polish that leaves those outcomes intact and prioritize combinations that make players want another ten minutes.
 
 Play the smallest useful change on a real block. If it fails, keep the comparison and name the condition for trying again. Advance another playable goal while that dependency is blocked. Distinguish offline evidence, local play, merged code, deployment and owner review. Test ordinary and powered play as the city changes.
