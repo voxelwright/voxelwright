@@ -488,7 +488,7 @@ const ALL_CHECKS = [
   ['power-loadouts', 'node', ['--test', '../kits/test/motion/power-loadouts.test.ts'], false],
   ['window-entry', 'node', ['--test', '../kits/test/motion/window-entry.test.ts'], false],
   ['motion-lab', 'node', ['../kits/test/motion-lab.mjs'], false],
-  ['motion-carry', 'node', ['--test', '../kits/test/motion/carry.test.ts', '../kits/test/motion/pistol-hold.test.ts'], false],
+  ['motion-carry', 'node', ['--test', '../kits/test/motion/carry.test.ts', '../kits/test/motion/pistol-hold.test.ts', '../kits/test/motion/pistol-flash.test.ts'], false],
   ['shoe-contacts', 'node', ['../kits/test/shoe-contacts.ts'], false],
   ['character-graph', 'node', ['../kits/test/character-graph.mjs'], false, here, { noCore: true }],
   ['character-rise', 'node', ['../kits/test/character-rise.mjs'], false],

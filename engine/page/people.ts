@@ -378,7 +378,7 @@ export interface Person {
   cabinFloorOffset?: number
   /** World-space right-hand attachment frame (12 floats: right[0..2], up[3..5], back[6..8], handR origin[9..11]), populated by `figure()`. */
   handR?: Float64Array
-  /** The same where the hand is drawn somewhere else: a pistol that swings on the run (weapon-hold.ts). What is fired, and where from, goes by `handR`. */
+  /** The same where the hand is drawn somewhere else: a pistol that swings on the run (weapon-hold.ts). What is fired, and where from, goes by `handR`; flash and tracer are drawn from here. */
   handDrawn?: Float64Array
   /** World-space chest frame, filled as `handR` is: right, up, back, and where the upper spine is. What is worn on the back hangs from it (#2451). */
   chest?: Float64Array
