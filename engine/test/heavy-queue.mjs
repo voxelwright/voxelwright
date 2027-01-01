@@ -765,6 +765,51 @@ try {
     check(readdirSync(dirname(job.log)).every((f) => !f.startsWith('cancel.json')), `${label}: nothing is left of the requests`)
   }
 
+  // ── The first cancel counts before its runner has come to it, or when that is gone; and one that finds the job just over leaves nothing ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const tickets = join(home, '.village', 'heavy', 'tickets'), of = (id) => join(home, '.cache', 'vw-heavy', id, 'cancel.json'), file = join(home, 'held.txt')
+    const job = submit(env, ['cpu', '--label', 'held', ...marker(file, 'held', 60_000)])
+    await begun(file, 'held')
+    process.kill(job.runnerPid, 'SIGSTOP')
+    let a, b, noted
+    try {
+      a = heavy(env, ['cancel', job.id])
+      noted = existsSync(of(job.id)) && readFileSync(of(job.id), 'utf8')
+      b = heavy(env, ['cancel', job.id, '--reason', 'second'])
+    } finally { process.kill(job.runnerPid, 'SIGCONT') }
+    const [e] = await logged(home, 1), w = heavy(env, ['wait', job.id])
+    check(noted === '{}' && [a, b].every((r) => r.code === 0 && r.stdout === `heavy: ${job.id} cancelling (pid ${job.runnerPid})\n`), `a cancel without a reason is noted before the runner comes to it (${noted}, ${b.stdout.trim()})`)
+    check(e?.how === 'cancelled' && !('cancelReason' in e) && !/second/.test(w.stdout) && !existsSync(of(job.id)), `so a second one's reason is not logged (${e?.cancelReason})`)
+
+    const put = (id, pid) => {
+      mkdirSync(dirname(of(id)), { recursive: true })
+      writeFileSync(join(tickets, `${id}.json`), JSON.stringify({ id, kind: 'cpu', cls: 'cpu', label: id, prio: 0, exclusive: false, alone: false, worktree: home, cwd: home, argv: ['true'], submitted: Date.now() - 60_000, started: Date.now() - 50_000, state: 'running', runner: { pid, start: null } }))
+    }
+    for (const [id, was, want] of [['bare', {}, undefined], ['told', { reason: 'first' }, 'first']]) {
+      put(id, 2 ** 30)
+      writeFileSync(of(id), JSON.stringify(was))
+      const r = heavy(env, ['cancel', id, '--reason', 'second']), logs = log(home).find((o) => o.id === id)
+      check(r.code === 0 && r.stdout === `heavy: ${id} removed${want ? `: ${want}` : ''}\n` && logs?.how === 'cancelled' && logs.cancelReason === want && !existsSync(of(id)), `with its runner gone too the first cancel counts (${r.stdout.trim()}, ${logs?.cancelReason})`)
+    }
+
+    // The ticket goes right after the cancel is noted, or as the signal is sent: what does that is loaded before heavy.ts.
+    const sleeper = spawn('sleep', ['60'], { stdio: 'ignore' })
+    try {
+      for (const [id, race] of [
+        ['noted', "const link = fs.linkSync; fs.linkSync = (...a) => { link(...a); end() }; syncBuiltinESMExports()"],
+        ['signalled', "const kill = process.kill; process.kill = (pid, sig) => { if (sig !== 'SIGTERM') return kill.call(process, pid, sig); end(); throw Object.assign(new Error('gone'), { code: 'ESRCH' }) }"],
+      ]) {
+        put(id, sleeper.pid)
+        const hook = join(home, `${id}.mjs`), ticket = join(tickets, `${id}.json`)
+        writeFileSync(hook, `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'\nconst end = () => { fs.rmSync(${JSON.stringify(ticket)}, { force: true }); fs.appendFileSync(${JSON.stringify(join(home, '.village', 'heavy', 'log.jsonl'))}, ${JSON.stringify(`${JSON.stringify({ id, how: 'ok', code: 0 })}
+`)}) }\n${race}\n`)
+        const r = heavy({ ...env, NODE_OPTIONS: `--import=${hook}` }, ['cancel', id, '--reason', 'late'])
+        check(r.code === 1 && r.stdout === `heavy: no live job ${id} (already ended: ok, exit 0)\n` && !existsSync(of(id)), `a job that ends as it is ${id} is said to be over, with nothing left (${r.out.trim()})`)
+      }
+    } finally { sleeper.kill() }
+  }
+
   // ── A job cancelled as it began was not measured: its label's next run has its kind's guess, not the 8 MB of a first moment ──
   {
     const { home, env } = fresh(); homes.push(home)

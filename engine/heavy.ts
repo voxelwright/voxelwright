@@ -1940,22 +1940,26 @@ function cancel(id: string, reason?: string): number {
     return 1
   }
   const who = alive(t.runner) ? t.runner : alive(t.exec) ? t.exec : null
+  // Also with no reason, and before the signal: the first cancel counts, however late the runner comes to it.
+  let why: string | undefined
+  try { why = acceptReason(id, reason) } catch (e) { console.error(`heavy: could not note the cancel of ${id}, it goes on without a reason: ${e instanceof Error ? e.message : e}`) }
   if (!who) {
-    const ended = withPeaks(t), why = readCancelReason(id) ?? reason
+    const ended = withPeaks(t)
     rmSync(ticketFile(id), { force: true })
     logJob(ended, null, 'cancelled', why)
     clearEnded(id)
     console.log(`heavy: ${id} removed${because(why)}`)
     return 0
   }
-  // Before the signal: the runner reads it as it gets that. One given before is kept.
-  const accepted = reason ? acceptReason(id, reason) : readCancelReason(id)
+  // It ended just now: say what became of it. (Its runner reads cancel.json only while there is a ticket, so what was left for it can go.)
+  const over = () => { const code = cancel(id, reason); rmSync(cancelFile(id), { force: true }); return code }
+  if (!existsSync(ticketFile(id))) return over()
   try { process.kill(who.pid, 'SIGTERM') } catch (e) {
-    // It ended just now: say what became of it.
-    try { if ((e as NodeJS.ErrnoException).code === 'ESRCH') return cancel(id, reason) } finally { rmSync(cancelFile(id), { force: true }) }
+    if ((e as NodeJS.ErrnoException).code === 'ESRCH') return over()
     throw e
   }
-  console.log(`heavy: ${id} cancelling (pid ${who.pid})${because(accepted)}`)
+  if (!existsSync(ticketFile(id))) rmSync(cancelFile(id), { force: true })
+  console.log(`heavy: ${id} cancelling (pid ${who.pid})${because(why)}`)
   return 0
 }
 
