@@ -50,8 +50,8 @@ fn sells(name: Option<&str>, trade: HouseTrade) -> bool {
 #[test]
 fn shops_follow_their_own_doors() {
     let site = lot(Grocery);
-    // (Told again for the joinery, cloths, side shops and bricks of #2580, and for the heads of its walls in cells of 20 cm and up, #2840.) Explicit shops use the actual jamb centre for grade and furniture.
-    assert_eq!(deep_house_fingerprint(&make(&site)), 0xd241_461c_f534_66c2);
+    // (Told again for the joinery, cloths, side shops and bricks of #2580, wall heads of #2840, and interior finish/clearance of #3224.) Explicit shops use the actual jamb centre for grade and furniture.
+    assert_eq!(deep_house_fingerprint(&make(&site)), 0xc543_67dd_14b6_02c4);
     for streets in [1, 0b011, 0b101] {
         let mut site = site.clone();
         site.streets = streets;
@@ -991,7 +991,7 @@ fn fitted_return_leaves_unfurnished_corners_alone() {
     let mut lot = wide_lot();
     for side in [SideGround::Auto, SideGround::Shop] {
         lot.extras.side_ground = side as u8;
-        assert_eq!(deep_house_fingerprint(&make(&lot)), 0x8f5a_2acc_5d3e_9c56);
+        assert_eq!(deep_house_fingerprint(&make(&lot)), 0xdae7_6b2d_80b5_ca93);
     }
 }
 

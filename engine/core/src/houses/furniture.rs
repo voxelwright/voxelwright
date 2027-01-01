@@ -49,22 +49,44 @@ pub fn stood(b: &mut Builder, kind: Kind, a: [i16; 2], y: [i16; 2], o: [i16; 2])
     put(b, kind, a, y, [deep, o[1]]);
 }
 
+/// A throw-pillow fabric that contrasts with both the sofa upholstery and pale plaster walls
+/// (`colour(3, 0)` / `colour(3, 1)` read as square cutouts through the backrest from across a room, #3224).
+fn pillow_cloth(accent: Kind, fallback: Kind) -> Kind {
+    let ci = (accent >> 8) as u8;
+    if ci >= 16 && (ci - 16) % 10 <= 1 {
+        let hue = (ci - 16) / 10;
+        cloth(colour(hue, 3))
+    } else if ci == WHITE {
+        fallback
+    } else {
+        accent
+    }
+}
+
 pub fn sofa(b: &mut Builder, w: i16, of: [Kind; 3]) -> u16 {
     b.piece(format!("sofa {w} {of:?}"), |b| {
         let s = w / 2;
         put(b, of[0], [-s, s], [4, 12], [1, 33]);
-        put(b, of[0], [-s, s], [12, 32], [1, 9]);
+        put(b, of[0], [-s, s], [12, 31], [1, 9]);
         for x in [-s, s - 7] {
             put(b, of[0], [x, x + 7], [4, 23], [1, 34]);
         }
-        let n = (w - 14) / 22;
-        let each = (w - 14) / n.max(1);
-        b.put(Solid::new(of[0], [-s + 7, -s + 6 + each], [12, 16], [9, 34]).fine().seen(NEAREST).row(n, each, 0));
-        b.put(Solid::new(of[0], [-s + 7, -s + 6 + each], [16, 34], [8, 13]).fine().seen(NEAREST).row(n, each, 0));
-        // Two cushions and a throw over an arm.
-        detail(b, of[1], [-s + 9, -s + 21], [16, 26], [13, 18]);
-        detail(b, of[2], [s - 20, s - 9], [16, 25], [13, 17]);
-        detail(b, of[1], [s - 8, s + 1], [12, 24], [12, 24]);
+        let inner = (w - 14).max(16);
+        let n = (inner / 20).max(1);
+        let each = inner / n;
+        b.put(Solid::new(of[0], [-s + 7, -s + 6 + each], [12, 17], [9, 34]).fine().seen(NEAREST).row(n, each, 0));
+        b.put(Solid::new(of[0], [-s + 7, -s + 6 + each], [17, 34], [8, 13]).fine().seen(NEAREST).row(n, each, 0));
+        // Compact plump throw pillows tucked cleanly inside the armrests without breaking the arm silhouette (#3224).
+        let p1 = pillow_cloth(of[1], of[2]);
+        if w >= 48 {
+            for (x0, x1, kind) in [(-s + 8, -s + 17, p1), (s - 17, s - 8, of[2])] {
+                detail(b, kind, [x0, x1], [17, 25], [13, 16]);
+                detail(b, kind, [x0 + 1, x1 - 1], [18, 24], [16, 17]);
+            }
+        } else {
+            detail(b, p1, [-5, 5], [17, 24], [13, 16]);
+            detail(b, p1, [-4, 4], [18, 23], [16, 17]);
+        }
         for x in [-s + 2, s - 4] {
             for o in [3, 30] {
                 detail(b, wood(0), [x, x + 2], [0, 4], [o, o + 2]);
