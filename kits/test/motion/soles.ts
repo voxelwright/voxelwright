@@ -94,7 +94,7 @@ export function walk({ who = 'player-one', fps = 60, seconds, blocks = [], floor
       }
       return low
     }) as [number, number]
-    out.push({ t: now.t, aloft: !!now.p.aloft, at: now.at, soles, world, asks, model: m.slice(), joints: J.slice(), anchor: now.anchor })
+    out.push({ t: now.t, aloft: !!(now.p as Person | null)?.aloft, at: now.at, soles, world, asks, model: m.slice(), joints: J.slice(), anchor: now.anchor })
   }
   return out
 }

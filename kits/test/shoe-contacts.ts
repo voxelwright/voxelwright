@@ -431,10 +431,11 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
   march.direct = 0
   const rounds: number[] = []
   folk.footGround = (x, z, ref) => footGroundAt(core, x, z, ref)
-  const onLaid = street(fps, { asset: mesh, carry: true, observe({ p, t }) {
+  const laidOptions = { asset: mesh, carry: true, observe({ p, t }) {
     const { patches } = draw({ ...p, footGround: undefined }, t)
     if (t >= 2) rounds.push(patches.filter(q => q.ambient === 1 && q.reach === 0 && Math.abs(q.y - 513) < 0.2).length)
-  } })
+  } }
+  const onLaid = street(fps, laidOptions)
   for (let i = 0; i < 4 * fps; i++) onLaid(0)
   console.log('laid floor', { frames: rounds.length, both: rounds.filter(n => n === 2).length })
   if (!rounds.length || rounds.some(n => n !== 2)) failures.push('shoes on a laid floor')
