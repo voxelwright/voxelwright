@@ -1,0 +1,210 @@
+//! Someone who runs with the strength of a given mass breaks the furniture they run into whole, and it is gone from the
+//! picture with it (#2969). A café table's top is 5 cm of wood at the height where a 10 cm cell ends: it stood in no
+//! cell, so a runner broke a seat under it and the table went on being drawn, whole.
+use super::super::*;
+use super::road_tests::{Street, street};
+use super::tests::{person, run, spot, the};
+use crate::houses::{Site, build::furnished_room};
+use crate::scratch::Scratch;
+
+const STEP: f32 = 1.0 / 120.0;
+const FOOT: i32 = 21;
+const SPRINT: f32 = 70.0;
+const STRONG: f32 = 3000.0;
+/// Where the room's corner is, and the line of the run through it (quarter cells back from its front).
+const CORNER: [i32; 2] = [700, 700];
+const LINE: f32 = 160.0;
+
+/// What stands in the room: its name, its middle (quarter cells) and its turn.
+type Things<'a> = &'a [(&'a str, [f32; 3], u8)];
+
+struct Room {
+    _street: Street,
+    bodies: Bodies,
+    id: u32,
+    turn: f32,
+    /// The least speed along the run, and the kinds of the pieces that flew.
+    slowest: f32,
+    flew: Vec<Kind>,
+}
+
+/// The cells each of the room's pieces of furniture is drawn in, in the order they were told.
+fn pieces(things: Things, turn: f32) -> Vec<Vec<[i32; 3]>> {
+    let (s, c) = turn.sin_cos();
+    things.iter().map(|&(_, [a, y, o], _)| {
+        let (x, z) = (CORNER[0] as f32 + (a * c - o * s) / 4.0, CORNER[1] as f32 + (a * s + o * c) / 4.0);
+        let mut found = Vec::new();
+        let up = FOOT + (y / 4.0) as i32;
+        for (dx, dz) in (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| (dx, dz))) {
+            crate::bay::pieces_in(x as i32 + dx, z as i32 + dz, [up - 12, up + 12], &mut found);
+        }
+        assert!(found.len() <= 1, "one thing at each place: {found:?}");
+        found.first().map_or_else(Vec::new, |&p| crate::bay::piece_cells(p).into_iter().map(|c| c.0).collect())
+    }).collect()
+}
+
+/// How many of these cells anything is drawn in, as the page makes its sectors out of the world and the edits.
+fn drawn(edits: &[Edit], cells: &[[i32; 3]]) -> usize {
+    let side = crate::tree::SIDE as i32;
+    let mut sectors: Vec<[i32; 3]> = cells.iter().map(|c| c.map(|v| v.div_euclid(side))).collect();
+    sectors.sort_unstable();
+    sectors.dedup();
+    let mut s = Scratch::new();
+    s.finer = true;
+    sectors.into_iter().map(|at| {
+        crate::sector(&mut s, at[0], at[1], at[2], 0, edits, &mut Vec::new());
+        cells.iter().filter(|c| c.map(|v| v.div_euclid(side)) == at).filter(|c| {
+            let [x, y, z] = c.map(|v| v.rem_euclid(side) as usize);
+            s.cells[crate::tree::at(x, y, z)] != 0
+        }).count()
+    }).sum()
+}
+
+fn stand(bodies: &mut Bodies, cells: &[[i32; 3]]) -> usize {
+    cells.iter().filter(|c| bodies.ground.solid(c[0], c[1], c[2])).count()
+}
+
+/// Someone at a sprint along `LINE` from `a` 24 on, in a room turned by so much.
+fn sprint(things: Things, turn: f32, mass: f32, steps: usize) -> Room {
+    // (The room before it stood under the same number, and `clear` leaves it where it was.)
+    crate::bay::reset();
+    let street = street(0, &[]);
+    crate::bay::landmarks(true);
+    let site = Site::level(CORNER.map(|v| v * 10), (turn * 1e6) as i32, FOOT);
+    let uses = [crate::houses::ShopUse::Salon; 3];
+    for (id, [x, z], foot, turn) in crate::landmarks::raise_with_fitted(std::slice::from_ref(&site), Some((0, uses, furnished_room(things)))) {
+        assert_eq!(crate::bay::hero(id, x, z, foot, turn), 1);
+    }
+    let (s, c) = turn.sin_cos();
+    let mut bodies = Bodies::new();
+    let from = [CORNER[0] as f32 + (24.0 * c - LINE * s) / 4.0, CORNER[1] as f32 + (24.0 * s + LINE * c) / 4.0];
+    let id = person(&mut bodies, [from[0] as i32 - 1, FOOT + 1, from[1] as i32 - 1], SPRINT);
+    assert!(mass == 0.0 || bodies.smash(id, mass));
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    let body = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+    body.rouse();
+    body.vel = [turn.cos() * SPRINT, 0.0, turn.sin() * SPRINT];
+    let mut room = Room { _street: street, bodies, id, turn, slowest: f32::MAX, flew: Vec::new() };
+    for _ in 0..steps {
+        room.bodies.walk(id, turn, 1.0, 0.0, 0.0, false);
+        room.bodies.out.clear();
+        let next = room.bodies.next;
+        room.bodies.advance(STEP);
+        let vel = the(&room.bodies, id).vel;
+        room.slowest = room.slowest.min(vel[0] * c + vel[2] * s);
+        for b in room.bodies.list.iter().filter(|b| b.id >= next) {
+            room.flew.extend(b.cells.iter().copied().filter(|&k| k != 0));
+        }
+    }
+    room
+}
+
+impl Room {
+    /// How far along the line they are (quarter cells from the room's front).
+    fn along(&self) -> f32 {
+        let (at, (s, c)) = (spot(&self.bodies, self.id), self.turn.sin_cos());
+        ((at[0] - CORNER[0] as f32) * c + (at[2] - CORNER[1] as f32) * s) * 4.0
+    }
+    /// Of each thing: how many cells it is drawn in, and how many of those still stand and are still drawn.
+    fn left(&mut self, things: Things) -> Vec<[usize; 3]> {
+        let edits: Vec<Edit> = self.bodies.ground.edits.to_vec();
+        pieces(things, self.turn).iter().map(|cells| [cells.len(), stand(&mut self.bodies, cells), drawn(&edits, cells)]).collect()
+    }
+}
+
+const TURNS: [f32; 2] = [0.0, 0.31];
+
+#[test]
+fn a_table_in_the_way_goes_whole_and_the_one_behind_it_stays() {
+    for turn in TURNS {
+        let things: Things = &[("cafe table", [160.0, 0.0, LINE], 2), ("cafe table", [160.0, 0.0, LINE + 80.0], 2), ("cafe table", [420.0, 0.0, LINE], 2)];
+        let mut room = sprint(things, turn, STRONG, 80);
+        let left = room.left(things);
+        eprintln!("turned {turn}: {left:?}, slowest {:.1}, at {:.0}", room.slowest, room.along());
+        assert!(left[0][0] > 80, "a top, two seats and their legs: {left:?}");
+        assert_eq!(left[0][1..], [0, 0], "turned {turn}: nothing of it stands or is drawn");
+        for other in &left[1..] {
+            assert_eq!(other[2], other[0], "turned {turn}: those beside it and behind it are drawn whole");
+        }
+        assert!(room.along() > 190.0 && (SPRINT * 0.8..SPRINT - 0.2).contains(&room.slowest), "it slows them a little: {}", room.slowest);
+        let wood = room.flew.iter().filter(|&&k| material(k) == WOOD).count();
+        assert!(wood > 0 && wood * 2 > room.flew.len(), "what flies is of the wood it is drawn in: {wood} of {}", room.flew.len());
+    }
+}
+
+/// The top of a table reaches further than anything of it that stands.
+#[test]
+fn a_table_clipped_at_its_edge_goes_whole() {
+    for turn in TURNS {
+        for aside in [-15.0, 15.0] {
+            let things: Things = &[("cafe table", [160.0, 0.0, LINE + aside], 0)];
+            let mut room = sprint(things, turn, STRONG, 60);
+            let left = room.left(things);
+            assert_eq!(left[0][1..], [0, 0], "turned {turn}, {aside} aside: {left:?}");
+        }
+        let things: Things = &[("cafe table", [160.0, 0.0, LINE + 40.0], 0)];
+        let mut room = sprint(things, turn, STRONG, 60);
+        let left = room.left(things);
+        assert_eq!((left[0][2], room.bodies.ground.edits.len()), (left[0][0], 0), "turned {turn}: passed by, it is left alone");
+    }
+}
+
+#[test]
+fn a_chair_goes_and_a_lamp_over_their_head_stays() {
+    for turn in TURNS {
+        let things: Things = &[("chair", [160.0, 0.0, LINE], 2), ("lamp", [160.0, 112.0, LINE], 0), ("lamp", [240.0, 112.0, LINE], 0)];
+        let mut room = sprint(things, turn, STRONG, 60);
+        let left = room.left(things);
+        eprintln!("turned {turn}: {left:?}, slowest {:.1}", room.slowest);
+        assert_eq!(left[0][1..], [0, 0], "turned {turn}");
+        assert!(left[1][0] > 4 && left[1][2] == left[1][0] && left[2][2] == left[2][0], "turned {turn}: both lamps hang as they did: {left:?}");
+        assert!(room.slowest > SPRINT * 0.85, "a chair is light: {}", room.slowest);
+    }
+}
+
+#[test]
+fn a_counter_goes_whole_and_costs_more_than_a_table() {
+    for turn in TURNS {
+        let of = |name| {
+            let things: Things = &[(name, [160.0, 0.0, LINE], 2)];
+            let mut room = sprint(things, turn, STRONG, 90);
+            let left = room.left(things);
+            eprintln!("{name} turned {turn}: {left:?}, slowest {:.1}, at {:.0}", room.slowest, room.along());
+            assert_eq!(left[0][1..], [0, 0], "{name}, turned {turn}");
+            assert!(room.along() > 200.0, "{name}: they go on");
+            room.slowest
+        };
+        let (table, counter) = (of("cafe table"), of("counter"));
+        assert!(counter < table - 2.0 && counter > 30.0, "{table} past a table, {counter} past a counter");
+    }
+}
+
+#[test]
+fn a_wall_behind_a_table_opens_as_wide_as_the_body_and_no_wider() {
+    let walls = |bodies: &mut Bodies| -> usize {
+        (0..30).flat_map(|y| (660..800).map(move |z| (y, z))).filter(|&(y, z)| (746..752).any(|x| bodies.ground.solid(x, FOOT + y, z))).count()
+    };
+    let lost = |things: Things| {
+        let mut room = sprint(things, 0.0, STRONG, 100);
+        let whole = walls(&mut Bodies::new());
+        assert!(room.along() > 220.0, "through both: {}", room.along());
+        let left = room.left(&things[1..]);
+        assert!(left.iter().all(|l| l[1..] == [0, 0]), "{left:?}");
+        whole - walls(&mut room.bodies)
+    };
+    let alone = lost(&[("wall", [196.0, 0.0, LINE], 0)]);
+    let with = lost(&[("wall", [196.0, 0.0, LINE], 0), ("cafe table", [176.0, 0.0, LINE], 2)]);
+    eprintln!("the wall loses {alone} cells alone and {with} behind a table");
+    assert!(alone > 60 && with <= alone + alone / 5, "{alone} alone, {with} behind a table");
+}
+
+#[test]
+fn what_is_no_furniture_still_stops_them_and_who_has_no_strength_breaks_none() {
+    let safe: Things = &[("safe", [160.0, 0.0, LINE], 0)];
+    let room = sprint(safe, 0.0, STRONG, 60);
+    assert!(room.along() < 150.0 && room.bodies.ground.edits.is_empty(), "a block of steel: {}", room.along());
+    let things: Things = &[("cafe table", [160.0, 0.0, LINE], 2)];
+    let mut room = sprint(things, 0.0, 0.0, 60);
+    let left = room.left(things);
+    assert_eq!((left[0][2], room.bodies.ground.edits.len()), (left[0][0], 0));
+}

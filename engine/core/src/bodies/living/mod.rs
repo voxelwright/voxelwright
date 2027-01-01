@@ -2947,6 +2947,8 @@ mod handling_tests;
 mod road_tests;
 #[cfg(test)]
 mod house_tests;
+#[cfg(test)]
+mod furniture_tests;
 
 #[cfg(test)]
 mod rung2_tests;

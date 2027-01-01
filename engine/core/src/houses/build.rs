@@ -347,7 +347,7 @@ impl Builder {
         }
         self.part_raw_bounds.push((raw_lo, raw_hi));
         let (near, far) = self.sort_by_distance(first as usize);
-        self.house.parts.push(Part { first, count: self.house.solids.len() as u32 - first, near, far, flags, fine_bits, lo, hi });
+        self.house.parts.push(Part { first, count: self.house.solids.len() as u32 - first, near, far, flags, fine_bits, piece: false, lo, hi });
     }
 
     /// Puts what is seen from near by before what is seen from afar, each in the order it was told: how many come before the
@@ -376,6 +376,14 @@ impl Builder {
         self.light = true;
         let id = self.part(name, tell);
         self.light = false;
+        id
+    }
+
+    /// A `thing` that stands or hangs in a room by itself, with what lies on it: who breaks it breaks all of it (`House::piece_column`).
+    /// Not what is built in: a kitchen, a bath, a lift's doors, a front's joinery.
+    pub fn piece(&mut self, name: String, tell: impl FnOnce(&mut Self)) -> u16 {
+        let id = self.thing(name, tell);
+        self.house.parts[usize::from(id)].piece = true;
         id
     }
 
@@ -544,4 +552,29 @@ impl Builder {
         self.house.settle();
         self.house
     }
+}
+
+/// A room of nothing but what the tests of furniture ask for, its floor the house's foot: each by its name, where its middle
+/// stands (quarter cells) and how it is turned.
+#[cfg(test)]
+pub(crate) fn furnished_room(things: &[(&str, [f32; 3], u8)]) -> House {
+    use super::{furniture, goods};
+    use crate::kinds::*;
+    let mut b = Builder::default();
+    for &(name, [a, y, o], turn) in things {
+        let cloth = kind(PLASTER, colour(0, 8));
+        let part = match name {
+            "cafe table" => goods::cafe_table_set(&mut b, cloth),
+            "chair" => furniture::chair(&mut b, cloth),
+            "counter" => goods::counter(&mut b, 96, kind(WOOD, colour(1, 4)), cloth),
+            "lamp" => furniture::pendant(&mut b, 20, 12, cloth),
+            "kitchen" => furniture::kitchen(&mut b, 96, 1),
+            "wall" => b.part("wall".into(), |b| b.put(Solid::new(cloth, [-4, 4], [0, 120], [-160, 160]))),
+            "safe" => b.part("safe".into(), |b| b.put(Solid::new(kind(STEEL, grey(8)), [-20, 20], [0, 60], [-20, 20]))),
+            _ => unreachable!("{name}"),
+        };
+        b.stand(part, a, y, o, turn, false);
+    }
+    b.house.settle();
+    b.house
 }

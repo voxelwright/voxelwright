@@ -3717,6 +3717,68 @@ pub fn light_built(x: i32, y: i32, z: i32) -> Kind {
     heroes[..n as usize].iter().flatten().map(|(h, u, w)| landmarks::light_built(h.sort, (*u, *w), (y - h.at[1]) as f32 * 0.1 + 0.05)).find(|&k| k != 0).unwrap_or(0)
 }
 
+/// A piece of furniture in a whole building: which building, and which of its pieces.
+#[derive(Clone, Copy, Debug)]
+pub struct Piece {
+    house: u32,
+    piece: crate::houses::Piece,
+    /// A column of the pack that is in it.
+    column: [i32; 2],
+}
+
+impl PartialEq for Piece {
+    fn eq(&self, other: &Self) -> bool {
+        (self.house, self.piece) == (other.house, other.piece)
+    }
+}
+
+/// The piece of furniture a cell stands by.
+pub fn piece_at([x, y, z]: [i32; 3]) -> Option<Piece> {
+    let [x, y, z] = crate::world_source::origin().local_to_pack(x, y, z);
+    let (heroes, n) = heroes_at(x, z, 1);
+    heroes[..n as usize].iter().flatten().find_map(|(h, u, w)| {
+        landmarks::furnished(h.sort, |house| house.piece_at((*u, *w), (y - h.at[1]) as f32 * 0.1 + 0.05)).flatten().map(|piece| Piece { house: h.sort, piece, column: [x, z] })
+    })
+}
+
+/// The pieces of furniture that are drawn anywhere in a column from `y[0]` up to `y[1]`, also where they are thinner than a cell.
+pub fn pieces_in(x: i32, z: i32, y: [i32; 2], out: &mut Vec<Piece>) {
+    let [x, low, z] = crate::world_source::origin().local_to_pack(x, y[0], z);
+    let (heroes, n) = heroes_at(x, z, 1);
+    for (h, u, w) in heroes[..n as usize].iter().flatten() {
+        let mut some = Vec::new();
+        landmarks::furnished(h.sort, |house| house.pieces_in((*u, *w), h.along, [low - h.at[1], low - h.at[1] + y[1] - y[0]], &mut some));
+        out.extend(some.into_iter().map(|piece| Piece { house: h.sort, piece, column: [x, z] }).filter(|p| !out.contains(p)).collect::<Vec<_>>());
+    }
+}
+
+/// Every cell a piece of furniture is drawn in, in the world.
+pub fn piece_cells(piece: Piece) -> Vec<([i32; 3], crate::houses::PieceCell)> {
+    let [ox, oy, oz] = crate::world_source::origin().local_to_pack(0, 0, 0);
+    let (heroes, n) = heroes_at(piece.column[0], piece.column[1], 1);
+    let Some((h, ..)) = heroes[..n as usize].iter().flatten().find(|(h, ..)| h.sort == piece.house) else { return Vec::new() };
+    landmarks::furnished(h.sort, |house| {
+        let mut cells = Vec::new();
+        let Some([u0, w0, u1, w1]) = house.piece_plan(piece.piece) else { return cells };
+        let (mut low, mut high) = ([i32::MAX; 2], [i32::MIN; 2]);
+        for (u, w) in [(u0, w0), (u1, w0), (u0, w1), (u1, w1)] {
+            let corner = [h.at[0] as f32 + (u * h.along[0] - w * h.along[1]) * 10.0, h.at[2] as f32 + (u * h.along[1] + w * h.along[0]) * 10.0];
+            for a in 0..2 {
+                low[a] = low[a].min(corner[a].floor() as i32 - 1);
+                high[a] = high[a].max(corner[a].ceil() as i32 + 1);
+            }
+        }
+        let mut column = Vec::new();
+        for cz in low[1]..high[1] {
+            for cx in low[0]..high[0] {
+                house.piece_column(piece.piece, h.local(cx, cz, 0.5), h.along, &mut column);
+                cells.extend(column.drain(..).map(|c| ([cx - ox, c.up + h.at[1] - oy, cz - oz], c)));
+            }
+        }
+        cells
+    }).unwrap_or_default()
+}
+
 /// Whether a column is in what a whole building (`houses`) reaches over.
 pub(crate) fn in_house(x: i32, z: i32) -> bool {
     let [x, _, z] = crate::world_source::origin().local_to_pack(x, 0, z);

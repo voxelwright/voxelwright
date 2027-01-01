@@ -276,6 +276,8 @@ pub struct Part {
     flags: u8,
     /// Cell-size bits (0..5) where at least one `FINE` solid in this part is drawn, plus `PART_HAS_GLASS` (bit 5).
     fine_bits: u8,
+    /// Whether it is a piece of furniture (`Builder::piece`).
+    piece: bool,
     /// The box round all of it but what is ringed, in its own frame: most columns a slanted wall's box holds are not at it.
     lo: [i16; 3],
     hi: [i16; 3],
@@ -311,6 +313,28 @@ pub struct Place {
     flags: u8,
     /// Copy of `Part::fine_bits`.
     fine_bits: u8,
+}
+
+/// A piece of furniture in a house (`Builder::piece`): which of its places, and which of those that stand one over the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Piece {
+    place: u16,
+    floor: u16,
+}
+
+/// A 10 cm cell that something of a piece is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PieceCell {
+    /// Cells over the house's foot.
+    pub up: i32,
+    /// What most of the piece is there.
+    pub kind: Kind,
+    /// How much of the cell the piece fills.
+    pub share: f32,
+    /// Whether a body meets the cell, and meets it for the piece.
+    pub stands: bool,
+    /// Whether anything else of the house is drawn in it too.
+    pub shared: bool,
 }
 
 const EIGHTHS: [[f32; 2]; 8] = {
@@ -788,6 +812,105 @@ impl House {
             }
         });
         if made.1 & LIGHT_BUILT != 0 { made.0 } else { 0 }
+    }
+
+    /// The piece of furniture that a place is, at the height `y` (quarter cells), if it is one.
+    fn piece_of(&self, i: u16, y: f32) -> Option<Piece> {
+        let place = self.places.get(usize::from(i))?;
+        let part = self.parts.get(usize::from(place.part)).filter(|p| p.piece && place.flags & NEAREST != 0)?;
+        let over = y - place.at[1] as f32 / PLACED - f32::from(part.lo[1]);
+        let floor = if place.up > 1 { (over / f32::from(place.rise)).floor().clamp(0.0, f32::from(place.up) - 1.0) } else { 0.0 };
+        Some(Piece { place: i, floor: floor as u16 })
+    }
+
+    /// The place a 10 cm cell stands by, or none where it is air to a body: the last that has its middle, `mid` quarter cells up.
+    fn stands_by(&self, (a, o): (f32, f32), mid: f32) -> Option<u16> {
+        self.over(a, o).iter().copied().filter(|i| {
+            let mut has = false;
+            self.each(std::slice::from_ref(i), (a, o), [mid - 4.0, mid + 4.0], NEAREST, true, |_, _, lo, hi| has |= row(lo, mid, 4.0) <= 0 && row(hi, mid, 4.0) > 0);
+            has
+        }).last()
+    }
+
+    /// The piece of furniture a 10 cm cell stands by. `mid`: its middle over the foot, in metres.
+    pub fn piece_at(&self, (u, w): (f32, f32), mid: f32) -> Option<Piece> {
+        self.stands_by(self.at(u, w), mid * Q).and_then(|i| self.piece_of(i, mid * Q))
+    }
+
+    /// The pieces that anything is drawn of in a 10 cm column between two heights (cells over the foot): a table's top is
+    /// thinner than a cell, and may stand in none.
+    pub fn pieces_in(&self, (u, w): (f32, f32), axis: [f32; 2], y: [i32; 2], out: &mut Vec<Piece>) {
+        let y = y.map(|v| v as f32 * 4.0);
+        for (a, o) in self.quarter_columns((u, w), axis) {
+            for &i in self.over(a, o) {
+                if self.places.get(usize::from(i)).and_then(|p| self.parts.get(usize::from(p.part))).is_none_or(|p| !p.piece) {
+                    continue;
+                }
+                self.each(&[i], (a, o), y, NEAREST, false, |_, _, lo, hi| {
+                    let (lo, hi) = (lo.max(y[0]), hi.min(y[1]));
+                    if let Some(piece) = self.piece_of(i, (lo + hi) * 0.5).filter(|p| lo < hi && !out.contains(p)) {
+                        out.push(piece);
+                    }
+                });
+            }
+        }
+    }
+
+    /// The middles of the 4 x 4 columns of quarter cells in a 10 cm column, in the house's frame.
+    fn quarter_columns(&self, (u, w): (f32, f32), [c, n]: [f32; 2]) -> [(f32, f32); 16] {
+        let (a, o) = self.at(u, w);
+        std::array::from_fn(|i| {
+            let (x, z) = ((i % 4) as f32 - 1.5, (i / 4) as f32 - 1.5);
+            (a + x * c + z * n, o + z * c - x * n)
+        })
+    }
+
+    /// The box of a piece over the ground, low and high `u`, `w` in metres.
+    pub fn piece_plan(&self, piece: Piece) -> Option<[f32; 4]> {
+        let p = self.places.get(usize::from(piece.place))?;
+        let m = |v: i16, k: usize| f32::from(v) / Q + self.origin[k];
+        Some([m(p.lo[0], 0), m(p.lo[2], 1), m(p.hi[0], 0), m(p.hi[2], 1)])
+    }
+
+    /// What a piece has in a 10 cm column: every cell with a quarter cell of it, whether or not that is air to a body.
+    pub fn piece_column(&self, piece: Piece, (u, w): (f32, f32), axis: [f32; 2], out: &mut Vec<PieceCell>) {
+        let Some(place) = self.places.get(usize::from(piece.place)) else { return };
+        let Some(part) = self.parts.get(usize::from(place.part)) else { return };
+        let (a, o) = self.at(u, w);
+        if a < f32::from(place.lo[0]) - 4.0 || a > f32::from(place.hi[0]) + 4.0 || o < f32::from(place.lo[2]) - 4.0 || o > f32::from(place.hi[2]) + 4.0 {
+            return;
+        }
+        let foot = place.at[1] as f32 / PLACED + f32::from(piece.floor) * f32::from(place.rise);
+        let low = ((foot + f32::from(part.lo[1])) / 4.0).floor() as i32;
+        let n = (((foot + f32::from(part.hi[1])) / 4.0).ceil() as i32 - low).clamp(0, 256) as usize;
+        let y = [low as f32 * 4.0, (low as f32 + n as f32) * 4.0];
+        // The quarter rows that a solid takes, from the lowest of these cells up.
+        let rows = |lo: f32, hi: f32| {
+            let at = |v: f32| (v - y[0] - 0.5).ceil().clamp(0.0, n as f32 * 4.0) as usize;
+            at(lo)..at(hi)
+        };
+        let (mut made, mut others) = (vec![[0 as Kind; 64]; n], vec![false; n]);
+        for (k, (a, o)) in self.quarter_columns((u, w), axis).into_iter().enumerate() {
+            self.each(&[piece.place], (a, o), y, NEAREST, false, |kind, _, lo, hi| rows(lo, hi).for_each(|r| made[r / 4][k * 4 + r % 4] = kind));
+            for &i in self.over(a, o).iter().filter(|&&i| i != piece.place) {
+                self.each(&[i], (a, o), y, NEAREST, false, |_, _, lo, hi| rows(lo, hi).for_each(|r| others[r / 4] = true));
+            }
+        }
+        for (i, made) in made.iter().enumerate() {
+            // What most of it is: a seat of boards with a cloth on it is of boards.
+            let most = made.iter().filter(|&&k| k != 0).max_by_key(|&&k| (made.iter().filter(|&&other| other == k).count(), k));
+            let Some(&kind) = most else { continue };
+            let up = low + i as i32;
+            let stands = self.stands_by((a, o), up as f32 * 4.0 + 2.0) == Some(piece.place);
+            out.push(PieceCell { up, kind, share: made.iter().filter(|&&k| k != 0).count() as f32 / 64.0, stands, shared: others[i] });
+        }
+    }
+
+    /// The pieces of furniture it has: the middle of each one's box and how large it is, quarter cells of its own frame.
+    #[cfg(test)]
+    pub fn furniture(&self) -> Vec<([f32; 3], [i16; 3])> {
+        let whole = |p: &&Place| self.parts[usize::from(p.part)].piece;
+        self.places.iter().filter(whole).map(|p| ([0, 1, 2].map(|k| f32::from(p.lo[k] + p.hi[k]) * 0.5), [0, 1, 2].map(|k| p.hi[k] - p.lo[k]))).collect()
     }
 
     pub fn kind_at(&self, (u, w): (f32, f32), mid: f32, s: f32) -> Kind {

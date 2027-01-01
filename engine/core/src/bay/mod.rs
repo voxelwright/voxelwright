@@ -70,7 +70,7 @@ pub(crate) use query::{cached_air_above, in_house, BayRegion, ColumnQuery, extra
 pub use query::{
     building_at, building_bounds, column_built, footing, ground, kind_single, roof_footing, solid_column_3, solid_column_range,
     solid_single, span, street_probe,
-    surface4, top, under, yields_single, light_built,
+    surface4, top, under, yields_single, light_built, piece_at, piece_cells, pieces_in, Piece,
 };
 pub(crate) use state::{bump_public_gen, pack_gen, take_staged_room};
 

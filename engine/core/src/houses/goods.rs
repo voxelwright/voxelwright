@@ -60,7 +60,7 @@ fn stock(b: &mut Builder, a: [i16; 2], y: i16, o: [i16; 2], high: i16, seed: i32
 
 /// Shelves against a wall, `w` wide and `h` high.
 pub fn shelves(b: &mut Builder, w: i16, h: i16, frame: Kind, seed: i32) -> u16 {
-    b.thing(format!("shelves {w} {h} {frame} {seed}"), |b| {
+    b.piece(format!("shelves {w} {h} {frame} {seed}"), |b| {
         let s = w / 2;
         // (Its back is as deep as a shelf is empty behind the goods: what is not seen is one solid.)
         stood(b, frame, [-s, s], [0, h], [0, 6]);
@@ -81,7 +81,7 @@ pub fn shelves(b: &mut Builder, w: i16, h: i16, frame: Kind, seed: i32) -> u16 {
 
 /// A row of shelves to be walked round, its middle at o = 0.
 pub fn gondola(b: &mut Builder, w: i16, frame: Kind, seed: i32) -> u16 {
-    b.thing(format!("gondola {w} {frame} {seed}"), |b| {
+    b.piece(format!("gondola {w} {frame} {seed}"), |b| {
         let (s, h) = (w / 2, 58);
         put(b, frame, [-s, s], [0, h - 8], [-5, 5]);
         put(b, frame, [-s, s], [h - 8, h], [-1, 1]);
@@ -157,7 +157,7 @@ fn fruit(n: i32) -> ((Kind, i16), bool) {
 
 /// Crates of fruit on a stand, one step behind another, looking to high `o`: `w` wide, its foot board `h` high.
 pub fn produce(b: &mut Builder, w: i16, h: i16, steps: i16, seed: i32) -> u16 {
-    b.thing(format!("produce {w} {h} {steps} {seed}"), |b| {
+    b.piece(format!("produce {w} {h} {steps} {seed}"), |b| {
         let s = w / 2;
         let of = kind(WOOD, colour(1, 9));
         for j in 0..steps {
@@ -175,7 +175,7 @@ pub fn produce(b: &mut Builder, w: i16, h: i16, steps: i16, seed: i32) -> u16 {
 
 /// The counter with its till, sweets in front and a shelf of papers.
 pub fn counter(b: &mut Builder, w: i16, front: Kind, light: Kind) -> u16 {
-    b.thing(format!("counter {w} {front} {light}"), |b| {
+    b.piece(format!("counter {w} {front} {light}"), |b| {
         let s = w / 2;
         put(b, front, [-s, s], [0, 38], [4, 24]);
         put(b, kind(WOOD, colour(1, 5)), [-s - 2, s + 2], [38, 41], [0, 27]);
@@ -198,7 +198,7 @@ pub fn counter(b: &mut Builder, w: i16, front: Kind, light: Kind) -> u16 {
 
 /// Open cold cases, lit inside, along a wall. (No glass doors: a second pane behind a window's mirrors the sky.)
 pub fn cold_case(b: &mut Builder, doors: i16, seed: i32) -> u16 {
-    b.thing(format!("cold case {doors} {seed}"), |b| {
+    b.piece(format!("cold case {doors} {seed}"), |b| {
         let w = doors * 30;
         let s = w / 2;
         let steel = kind(STEEL, grey(11));
@@ -220,7 +220,7 @@ pub fn cold_case(b: &mut Builder, doors: i16, seed: i32) -> u16 {
 
 /// Cartons in a stack.
 pub fn cartons(b: &mut Builder, seed: i16) -> u16 {
-    b.thing(format!("cartons {seed}"), |b| {
+    b.piece(format!("cartons {seed}"), |b| {
         let card = [kind(WOOD, colour(2, 7)), kind(WOOD, colour(2, 8)), kind(WOOD, colour(3, 7))];
         for (i, (x, y, o, w, h)) in [(-18, 0, 2, 20, 16), (3, 0, 0, 17, 20), (-15, 16, 4, 18, 14), (4, 20, 1, 14, 12), (-12, 30, 5, 13, 10)].into_iter().enumerate() {
             if i as i16 >= 3 + seed % 3 {
@@ -234,7 +234,7 @@ pub fn cartons(b: &mut Builder, seed: i16) -> u16 {
 
 /// A washing machine, or a dryer two high.
 pub fn washer(b: &mut Builder, two: bool) -> u16 {
-    b.thing(format!("washer {two}"), |b| {
+    b.piece(format!("washer {two}"), |b| {
         let (white, steel, dark) = (kind(STEEL, grey(0)), kind(STEEL, grey(4)), kind(GLASS, grey(12)));
         for i in 0..1 + i16::from(two) {
             let y = i * 37;
@@ -249,7 +249,7 @@ pub fn washer(b: &mut Builder, two: bool) -> u16 {
 }
 
 pub fn bench(b: &mut Builder, w: i16) -> u16 {
-    b.thing(format!("bench {w}"), |b| {
+    b.piece(format!("bench {w}"), |b| {
         let s = w / 2;
         b.put(Solid::new(kind(WOOD, colour(2, 5)), [-s, s], [16, 18], [0, 4]).fine().seen(IN));
         put(b, kind(WOOD, colour(2, 5)), [-s, s], [16, 18], [5, 9]);
@@ -266,7 +266,7 @@ pub fn bench(b: &mut Builder, w: i16) -> u16 {
 
 /// A work bench with tools hung over it, and what a garage gathers.
 pub fn workbench(b: &mut Builder, w: i16) -> u16 {
-    b.thing(format!("workbench {w}"), |b| {
+    b.piece(format!("workbench {w}"), |b| {
         let s = w / 2;
         let (wood, steel) = (kind(WOOD, colour(2, 8)), kind(STEEL, grey(5)));
         put(b, wood, [-s, s], [32, 36], [0, 26]);
@@ -292,7 +292,7 @@ pub fn workbench(b: &mut Builder, w: i16) -> u16 {
 
 /// Tyres in a pile.
 pub fn tyres(b: &mut Builder) -> u16 {
-    b.thing("tyres".into(), |b| {
+    b.piece("tyres".into(), |b| {
         for i in 0..4 {
             b.put(Solid::new(kind(PLASTER, grey(13)), [-13, 13], [i * 9, i * 9 + 8], [i % 2, 26 + i % 2]).form(ROUND, 6, 0).fine().seen(IN));
         }
@@ -303,7 +303,7 @@ pub fn tyres(b: &mut Builder) -> u16 {
 /// Built via `Builder::thing` so every cell is `LIGHT_BUILT` and crashable by a vehicle.
 pub fn espresso_bar(b: &mut Builder, w: i16, front: Kind, light: Kind) -> u16 {
     let w = w.max(64);
-    b.thing(format!("espresso bar {w} {front} {light}"), |b| {
+    b.piece(format!("espresso bar {w} {front} {light}"), |b| {
         let s = w / 2;
         let wood_top = kind(WOOD, colour(1, 5));
         let chrome = kind(STEEL, grey(2));
@@ -342,7 +342,7 @@ pub fn espresso_bar(b: &mut Builder, w: i16, front: Kind, light: Kind) -> u16 {
 /// Compact café dining table with cups and two wooden café stools/chairs, centered at `(0, 0)` (`HouseTrade::Cafe`).
 /// Built via `Builder::thing` (`LIGHT_BUILT`) so vehicles smash cleanly through front-window seating.
 pub fn cafe_table_set(b: &mut Builder, seat_cloth: Kind) -> u16 {
-    b.thing(format!("cafe table set {seat_cloth}"), |b| {
+    b.piece(format!("cafe table set {seat_cloth}"), |b| {
         let iron = kind(STEEL, grey(12));
         let top = kind(WOOD, colour(2, 6));
         let cup = kind(PLASTER, WHITE);
@@ -372,7 +372,7 @@ pub fn cafe_table_set(b: &mut Builder, seat_cloth: Kind) -> u16 {
 /// Formal apartment/office lobby reception desk with brass inlay, ledger, and warm desk lamp (`HouseTrade::Lobby`).
 pub fn reception_desk(b: &mut Builder, w: i16, front: Kind, trim: Kind) -> u16 {
     let w = w.max(60);
-    b.thing(format!("reception desk {w} {front} {trim}"), |b| {
+    b.piece(format!("reception desk {w} {front} {trim}"), |b| {
         let s = w / 2;
         let marble = kind(CONCRETE, colour(3, 0));
         let brass = kind(STEEL, colour(3, 4));
@@ -411,7 +411,7 @@ pub fn elevator_doors(b: &mut Builder, trim: Kind, brass: Kind) -> u16 {
 /// A freestanding salon cabinet. The mirror has its own solid back even
 /// when the station stands inboard of a street window.
 pub fn styling_counter(b: &mut Builder) -> u16 {
-    b.thing("styling counter".into(), |b| {
+    b.piece("styling counter".into(), |b| {
         let timber = kind(WOOD, colour(2, 8));
         let brass = kind(STEEL, colour(3, 4));
         put(b, timber, [-24, 24], [0, 36], [0, 16]);
@@ -434,7 +434,7 @@ pub fn styling_counter(b: &mut Builder) -> u16 {
 /// A hydraulic chair looking back toward the counter at low o. The
 /// footrest projects from the seat toward the mirror, the back faces the aisle.
 pub fn styling_chair(b: &mut Builder, leather: Kind) -> u16 {
-    b.thing(format!("styling chair {leather}"), |b| {
+    b.piece(format!("styling chair {leather}"), |b| {
         let chrome = kind(STEEL, grey(4));
         b.put(Solid::new(chrome, [-13, 13], [0, 3], [-13, 13]).form(ROUND, 0, 0).fine().seen(IN));
         put(b, chrome, [-4, 4], [3, 18], [-4, 4]);
@@ -452,7 +452,7 @@ pub fn styling_chair(b: &mut Builder, leather: Kind) -> u16 {
 
 /// Two waiting seats and a check-in screen on the end cabinet, facing the room.
 pub fn salon_waiting(b: &mut Builder, leather: Kind) -> u16 {
-    b.thing(format!("salon waiting {leather}"), |b| {
+    b.piece(format!("salon waiting {leather}"), |b| {
         let wood = kind(WOOD, colour(2, 8));
         let steel = kind(STEEL, grey(12));
         put(b, wood, [-42, 14], [0, 14], [0, 23]);
@@ -471,7 +471,7 @@ pub fn salon_waiting(b: &mut Builder, leather: Kind) -> u16 {
 /// A face-out rail with one hanger every 27 q. Each neck joins a hanger
 /// on the crossbar. The sleeves, hems and air below remain distinct.
 pub fn clothes_rail(b: &mut Builder, outfits: i16) -> u16 {
-    b.thing(format!("clothes rail {outfits}"), |b| {
+    b.piece(format!("clothes rail {outfits}"), |b| {
         let half = ((outfits - 1) * 27 + 1) / 2 + 18;
         let iron = kind(STEEL, grey(11));
         // A 4 q bar can become diagonally disconnected on the rotated 10 cm
@@ -507,7 +507,7 @@ pub fn clothes_rail(b: &mut Builder, outfits: i16) -> u16 {
 
 /// A wrap desk with a register, folded fabric and a clear staff side.
 pub fn wrap_desk(b: &mut Builder) -> u16 {
-    b.thing("wrap desk".into(), |b| {
+    b.piece("wrap desk".into(), |b| {
         let oak = kind(WOOD, colour(2, 5));
         let black = kind(STEEL, grey(13));
         put(b, oak, [-34, 34], [0, 37], [2, 24]);
@@ -523,7 +523,7 @@ pub fn wrap_desk(b: &mut Builder) -> u16 {
 
 /// Folded towels or clothes in open cubbies in the staff room.
 pub fn linen_rack(b: &mut Builder, towels: bool) -> u16 {
-    b.thing(format!("linen {towels}"), |b| {
+    b.piece(format!("linen {towels}"), |b| {
         let timber = kind(WOOD, colour(2, 7));
         put(b, timber, [-36, 36], [0, 75], [0, 4]);
         for x in [-36, -2, 32] {
@@ -547,7 +547,7 @@ pub fn linen_rack(b: &mut Builder, towels: bool) -> u16 {
 /// A 90 cm worktop on base cupboards, with a stack from the rear linen rack.
 pub fn folding_counter(b: &mut Builder, usage: ShopUse, width: i16) -> u16 {
     let cloth = kind(PLASTER, match usage { ShopUse::Salon => WHITE, ShopUse::Boutique => colour(14, 3) });
-    b.thing(format!("folding counter {width} {cloth}"), |b| {
+    b.piece(format!("folding counter {width} {cloth}"), |b| {
         let s = width / 2;
         put(b, kind(WOOD, colour(2, 7)), [2 - s, s - 2], [0, 32], [0, 24]);
         put(b, kind(STEEL, grey(2)), [-s, s], [32, 36], [0, 26]);
