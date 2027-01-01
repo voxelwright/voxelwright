@@ -30,6 +30,7 @@ import { SURFACE_CLASSES } from '../page/material/surface-class.ts'
 import { STREET_TRIM, packPavement } from '../page/street-trim.ts'
 import { shopJoinery, RUN_FLOATS } from '../page/shop-joinery.ts'
 import { DISPLAY_PANE } from '../page/storefront-layout.ts'
+import { glassClassWgsl } from '../page/march-trace/core.ts'
 import { NIGHT_SURFACE_WGSL } from '../page/march-shade-wgsl.ts'
 import { surfaceWgsl } from '../page/march-shade/surface.ts'
 import { shadeCode } from '../page/march-shade.ts'
@@ -867,10 +868,19 @@ test('upright faces: wetted once, dry indoors and under roofs, and no reflection
 })
 
 test('awning cloth is never a polished mirror, in the shade pass or in the reflection passes', () => {
-  // The kinds the 62% mirror takes, out of the line itself.
-  const mirrors = (line) => new Function('kind', `
-    const glassStock = () => false, displayPane = (k) => (k & 65471) === ${DISPLAY_PANE}, stuff = kind & 15;
-    return ${line.replace(/\b(?:hit\.kind|packed)\b/g, 'kind').replace(/(\d)u\b/g, '$1').replaceAll('!=', '!==')}`)
+  const glassJs = uncommented(glassClassWgsl(true))
+    .replace(/fn (\w+)\((\w+): u32\) -> \w+ \{/g, 'function $1($2) {')
+    .replace(/(\d)u\b/g, '$1')
+    .replace(/\bselect\(([^,]+), ([^,]+), (.+)\); \}/g, '(($3) ? ($2) : ($1)); }')
+    .replace(/ (!=|==) /g, ' $1 ')
+  const { displayPane, glassStock } = new Function(`${glassJs}; return { displayPane, glassStock }`)()
+  // The kinds the 62% mirror takes, out of the line itself, using the real displayPane/glassStock WGSL.
+  const mirrors = (line) => {
+    const fn = new Function('kind', 'displayPane', 'glassStock', `
+      const stuff = kind & 15;
+      return ${line.replace(/\b(?:hit\.kind|packed)\b/g, 'kind').replace(/(\d)u\b/g, '$1').replaceAll('!=', '!==')}`)
+    return (kind) => fn(kind, displayPane, glassStock)
+  }
   const finishLines = [...pageSource('march-shade/finish.ts').matchAll(/let polished = ([^;]+);/g)].map((m) => m[1])
   const reflLines = [...pageSource('march-trace/refl.ts').matchAll(/let polished = ([^;]+);/g)].map((m) => m[1])
   assert.equal(finishLines.length, 1)

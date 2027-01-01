@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { DISPLAY_PANE } from '../page/storefront-layout.ts'
-import { glassClassWgsl } from '../page/march-trace/core.ts'
+import { glassClassWgsl, marchTraceCoreWgsl } from '../page/march-trace/core.ts'
 import { GLASS } from '../page/march/wgsl-lib.ts'
 
 let n = 0
@@ -64,17 +64,57 @@ ok('sashMirror keeps quarter-cell storefront glass below the visibility transmis
   const glassMirrorSrc = GLASS.match(/fn glassMirror\([^)]*\) -> f32 \{[\s\S]*?\n\}/)?.[0]
   const sashMirrorSrc = GLASS.match(/fn sashMirror\([^)]*\) -> f32 \{[\s\S]*?\n\}/)?.[0]
   assert.ok(glassMirrorSrc && sashMirrorSrc, 'wgsl-lib GLASS must define glassMirror and sashMirror')
-  // Evaluate glassMirror & sashMirror using looks.material[11].mirror = 0.85 (typical glass specular weight).
-  const evalSashMirror = (kind, cosTheta) => {
-    const facing = 1 - Math.max(0, Math.min(1, cosTheta))
-    const mirror = 0.85 * (0.08 + 0.92 * facing ** 5)
-    return displayPane(kind) ? Math.min(mirror, 0.12) : mirror
-  }
-  assert.match(sashMirrorSrc, /select\(mirror, min\(mirror, 0\.12\), displayPane\(kind\)\)/)
+  const toJs = (src) => src
+    .replace(/fn (\w+)\(([^)]*)\) -> \w+ \{/g, (_, name, params) =>
+      `function ${name}(${params.split(',').map((p) => p.trim().split(':')[0]).join(', ')}) {`)
+    .replace(/\bdot\(-rd, n\)/g, 'dotNegRdN(rd, n)')
+    .replace(/\blet\b/g, 'const')
+  const evalSashMirror = new Function(
+    'displayPane', 'looks', 'clamp', 'min', 'select', 'dotNegRdN',
+    `${toJs(glassMirrorSrc)}\n${toJs(sashMirrorSrc)}\nreturn sashMirror;`,
+  )(
+    displayPane,
+    { material: { 11: { mirror: 0.85 } } },
+    (x, lo, hi) => Math.min(Math.max(x, lo), hi),
+    Math.min,
+    (f, t, c) => (c ? t : f),
+    (rd, n) => -(rd[0] * n[0] + rd[1] * n[1] + rd[2] * n[2]),
+  )
   // At oblique street viewing angles (cosTheta = 0.15), ordinary glass exceeds vis.ts's 0.33 cutoff while storefront glass stays <= 0.12.
-  assert.ok(evalSashMirror(WINDOW | CUT, 0.15) > 0.33, 'ordinary glass turns reflective at grazing angles')
-  assert.ok(evalSashMirror(DISPLAY_PANE, 0.15) <= 0.12, 'whole-cell storefront glass stays transmissive at grazing angles')
-  assert.ok(evalSashMirror(DISPLAY_PANE | CUT, 0.15) <= 0.12, 'quarter-cell storefront glass stays transmissive at grazing angles (#3212)')
+  const grazingRd = [Math.sqrt(1 - 0.15 * 0.15), 0, -0.15]
+  const normal = [0, 0, 1]
+  assert.ok(evalSashMirror(WINDOW | CUT, grazingRd, normal) > 0.33, 'ordinary glass turns reflective at grazing angles')
+  assert.ok(evalSashMirror(DISPLAY_PANE, grazingRd, normal) <= 0.12, 'whole-cell storefront glass stays transmissive at grazing angles')
+  assert.ok(evalSashMirror(DISPLAY_PANE | CUT, grazingRd, normal) <= 0.12, 'quarter-cell storefront glass stays transmissive at grazing angles (#3212)')
+})
+
+ok('fine foliage bricks behind storefront glass bypass whole-cell foliage warp and never inherit a stale pane hitLeaf', () => {
+  const wgsl = marchTraceCoreWgsl(
+    { stride: 512, options: { grid: [8, 4, 8], fine: 0, bricks: true, fineSun: false, surveyedWalls: true } },
+    { TRIES: 16, HANDOVER: '', EDITED: () => '' },
+    true,
+    false,
+    true,
+    true,
+  )
+  const candMatch = wgsl.match(/let foliageCand = ([^;]+);/)
+  assert.ok(candMatch, 'march() must define foliageCand when wind foliage is enabled')
+  const evalCand = new Function('info', `
+    const L = 0, through = false, plain = false, g = { flags: 0 }, windU = { foliageParams: { x: 1.0, y: 750.0 } }, t = 50.0, width = 0.5;
+    return ${candMatch[1].replace(/0x([0-9a-fA-F]+)u\b/g, '0x$1').replace(/(\d)u\b/g, '$1').replaceAll('==', '===')};
+  `)
+  const PAGED = 0x40000000, HAS_FINE = 0x20000000, POLISHED = 128, LEAVES = 13
+  assert.equal(evalCand(PAGED | LEAVES), true, 'whole-cell outdoor foliage brick still uses wind foliage warp')
+  assert.equal(evalCand(PAGED | HAS_FINE | LEAVES), false, 'quarter-cell fine plant brick (HAS_FINE) must bypass whole-cell traceFoliageBrick so finerOn refines its leaves (#3212)')
+  assert.equal(evalCand(PAGED | POLISHED | LEAVES), false, 'cloth awning brick (LEAVES | POLISHED) must bypass wind foliage warp')
+
+  const marchStart = wgsl.indexOf('fn march(')
+  const loopStart = wgsl.indexOf('for (var i = 0u; i < most; i++)', marchStart)
+  assert.ok(marchStart >= 0 && loopStart > marchStart, 'found march() loop')
+  assert.match(wgsl.slice(marchStart, loopStart), /\bhitLeaf = 0u;/, 'march() must clear hitLeaf on entry so a glass leg never leaks hitLeaf into a subsequent leg (#3212)')
+  const fhBlock = wgsl.match(/if \(fh\.hit\) \{[\s\S]*?return hit;/)?.[0]
+  assert.ok(fhBlock, 'found traceFoliageBrick early-return block')
+  assert.match(fhBlock, /\bhitLeaf = /, 'traceFoliageBrick early return must update hitLeaf')
 })
 
 console.log(`shop-glass: ${n} passed`)
