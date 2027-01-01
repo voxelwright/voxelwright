@@ -22,7 +22,7 @@
 //     (`--input`/`--output`, and a bake's or a capture's own from its arguments), so it can be moved to another host.
 //
 //   node engine/heavy.ts submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>
-//   node engine/heavy.ts wait <id> [--max <seconds>]     # exit 124: still queued or running, wait again
+//   node engine/heavy.ts wait <id> [--max <seconds>] [--full]   # exit 124: still queued or running, wait again; --full: the whole output, not its last 40 lines
 //   node engine/heavy.ts <kind> [...] [--] <args...>      # submit and wait to the end
 //   node engine/heavy.ts status [--last <n>] [--json]
 //   node engine/heavy.ts stats [--since <dur>] [--json]   # queue history and live jobs (default 1h, e.g. 30m, 2.5h, 7d, all)
@@ -51,9 +51,9 @@
 // (sf/source-fair.ts) take that script's arguments; split, cpu, gpu and ml take a whole command.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { accessSync, appendFileSync, closeSync, constants, createReadStream, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 /** What a job runs on: jobs of one class share its slots. */
@@ -760,8 +760,34 @@ const readPart = (file: string, at: number, bytes: number) => {
   const fd = openSync(file, 'r')
   try { const buf = Buffer.alloc(bytes); return buf.subarray(0, readSync(fd, buf, 0, bytes, at)).toString('utf8') } finally { closeSync(fd) }
 }
-/** The end of a job's output (never the whole file: a bake prints its whole result, about 160 MB). */
-const tailOf = (file: string, bytes = 64 * 1024) => { const size = statSync(file).size; return readPart(file, Math.max(0, size - bytes), bytes) }
+const TAIL_LINES = 40, TAIL_BYTES = 64 * 1024
+/**
+ * The last 40 lines of a job's output, out of its last 64 KB (never the whole file: a bake prints its whole result,
+ * about 160 MB), under a line that says so where there was more. A newline at the end does not begin another line.
+ */
+function endOfLog(file: string) {
+  const size = statSync(file).size, text = readPart(file, Math.max(0, size - TAIL_BYTES), TAIL_BYTES)
+  const lines = text.split('\n'), atEnd = text.endsWith('\n') ? 1 : 0, count = lines.length - atEnd
+  if (size <= TAIL_BYTES && count <= TAIL_LINES) return text
+  // (Lines so long that 40 whole ones are not in what was read: the first is cut.)
+  const shown = count > TAIL_LINES ? `${TAIL_LINES} lines` : `${TAIL_BYTES / 1024} KB`
+  const all = size <= TAIL_BYTES ? `${TAIL_LINES} of ${count} lines` : `${shown} of ${size < 1024 * 1024 ? `${Math.round(size / 1024)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`} log`
+  return `[heavy: showing last ${all}; full output in ${file} or pass --full to heavy.ts wait]\n${lines.slice(-TAIL_LINES - atEnd).join('\n')}`
+}
+/** Prints a job's whole output, a part at a time. Of one that cannot be read it says so; a reader that has gone (`| head`) ends it. */
+async function printLog(file: string) {
+  let failed: NodeJS.ErrnoException | null | undefined
+  process.stdout.on('error', () => { /* `failed` has it */ })
+  try {
+    for await (const part of createReadStream(file)) {
+      failed = await new Promise<Error | null | undefined>((done) => { process.stdout.write(part, done) })
+      if (failed) break
+    }
+  } catch (e) {
+    console.log((e as NodeJS.ErrnoException).code === 'ENOENT' ? `[heavy: no output left at ${file}]` : `[heavy: could not read ${file}: ${e instanceof Error ? e.message : e}]`)
+  }
+  if (failed && failed.code !== 'EPIPE') throw new Error(`could not write out all of ${file}: ${failed.message}`)
+}
 const KEEP_LOG = 2 * 1024 * 1024
 /** Cuts a finished job's output to its first and last 2 MB, so the job folders stay small. */
 export function trimLog(file: string) {
@@ -1016,8 +1042,8 @@ async function exec(id: string) {
   process.exit(signalled ? 143 : code)
 }
 
-/** Waits for job `id` to end (its exit code) or for `maxMs` (STILL_GOING), saying where it is now and then. */
-async function waitFor(id: string, maxMs = Infinity) {
+/** Waits for job `id` to end (its exit code) or for `maxMs` (STILL_GOING), saying where it is now and then. Of its output it prints the end, or all of it (`full`). */
+async function waitFor(id: string, maxMs = Infinity, full = false) {
   const began = Date.now()
   let said = 0, card: { at: number; vram: Vram | null } | null = null
   /** The card's reading serves again for 5 s: nvidia-smi can take over a second, and `--max` is short. */
@@ -1042,7 +1068,8 @@ async function waitFor(id: string, maxMs = Infinity) {
     if (ended) {
       const log = join(jobDir(id), 'out.log')
       let tail = ''
-      try { tail = tailOf(log).split('\n').slice(-40).join('\n') } catch { /* pruned */ }
+      if (full) await printLog(log)
+      else try { tail = endOfLog(log) } catch { /* pruned */ }
       const why = sanitizeReason(ended.cancelReason)
       console.log(`${tail}\nheavy: ${id} ${ended.how} (exit ${ended.code}${why ? `; reason: ${why}` : ''}): waited ${secs(ended.waitMs)}, ran ${secs(ended.runMs)}; log ${log}`)
       if (ended.cls === 'gpu') {
@@ -1945,7 +1972,8 @@ function cancel(id: string, reason?: string): number {
     const find = () => readLog().findLast((e) => e.id === id)
     let ended = find()
     // A job loses its ticket just before it is logged. (Of one that never was there is no folder, and no wait.)
-    for (let i = 0; i < 40 && !ended && existsSync(jobDir(id)); i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); ended = find() }
+    // By the clock, as each look reads the whole log: 40 looks at a long one took 2.6 s.
+    for (let left, until = Date.now() + 2000; !ended && (left = until - Date.now()) > 0 && existsSync(jobDir(id));) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(50, left)); ended = find() }
     const why = sanitizeReason(ended?.cancelReason)
     console.log(`heavy: no live job ${id}${ended ? ` (already ended: ${ended.how}, exit ${ended.code ?? '-'}${why ? `; reason: ${why}` : ''})` : ''}`)
     return 1
@@ -2008,10 +2036,10 @@ const statusArgs = (argv: string[]) => {
   return { last, json: given.has('--json') }
 }
 const waitArgs = (argv: string[]) => {
-  const given = strictArgs(argv, { values: ['--max'], positional: '<id>' }), raw = given.get('--max')
+  const given = strictArgs(argv, { values: ['--max'], flags: ['--full'], positional: '<id>' }), raw = given.get('--max')
   const max = raw === undefined ? Infinity : /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw) ? Number(raw) : NaN
   if (raw !== undefined && !(Number.isFinite(max) && max > 0)) throw new Error(`--max is a number of seconds above 0, not "${raw}"`)
-  return { id: given.get('<id>')!, maxMs: max * 1000 } // (Without one it has thrown.)
+  return { id: given.get('<id>')!, maxMs: max * 1000, full: given.has('--full') } // (Without one it has thrown.)
 }
 const cancelArgs = (argv: string[]) => {
   const given = strictArgs(argv, { values: ['--reason'], positional: '<id>' }), reason = sanitizeReason(given.get('--reason'))
@@ -2022,10 +2050,10 @@ const cancelArgs = (argv: string[]) => {
 /** Parses `[--prio p] [--label l] [--vram mb] [--ram mb] [--exclusive] [--alone] [--max s] [--last n] [--json] [--help] [--] rest`. What comes after the first word that is none of these is `rest`, so a `--help` there is the job's own. */
 export function parseHeavyArgs(argv: string[]) {
   const opts: HeavyFlags = {}, rest: string[] = []
-  let i = 0
+  let i = 0, separated = false
   for (; i < argv.length; i++) {
     const a = argv[i]
-    if (a === '--') { i++; break }
+    if (a === '--') { i++; separated = true; break }
     const [name, given] = a.split(/=(.*)/s)
     if (name === '--prio' || name === '--label' || name === '--max' || name === '--last' || name === '--vram' || name === '--ram') { opts[name.slice(2) as 'prio' | 'label' | 'max' | 'last' | 'vram' | 'ram'] = given ?? argv[++i]; continue }
     if (name === '--input' || name === '--output') { (opts[`${name.slice(2)}s` as 'inputs' | 'outputs'] ??= []).push(given ?? argv[++i]); continue }
@@ -2036,7 +2064,24 @@ export function parseHeavyArgs(argv: string[]) {
     break
   }
   rest.push(...argv.slice(i))
-  return { opts, rest }
+  return { opts, rest, separated }
+}
+
+/** Whether a job submitted from here could run `name`: a path, a file in this folder, or a program on PATH. */
+function runnable(name: string) {
+  const isFile = (path: string) => { try { return statSync(path).isFile() } catch { return false } }
+  if (name.includes('/') || isFile(name)) return true
+  return (process.env.PATH ?? '/bin:/usr/bin').split(delimiter).some((dir) => {
+    const path = resolve(dir, name)
+    try { accessSync(path, constants.X_OK) } catch { return false }
+    return isFile(path)
+  })
+}
+/** What is wrong with `cpu my-label -- <cmd>`, a label without its --label that would be run as the command; or null. After a `--` of heavy.ts's own the command is as it was meant. */
+function strayLabel(kind: string, { rest, separated }: { rest: string[]; separated: boolean }): string | null {
+  const [name] = rest, wholeCommand = KINDS[kind].argv(rest)[0] === name
+  if (separated || !wholeCommand || rest.length < 3 || rest[1] !== '--' || runnable(name)) return null
+  return `heavy: "${name}" before "--" is not an executable${name.startsWith('-') ? `, nor an option of heavy.ts ${kind} (see its --help)` : ` — did you mean --label ${name} -- <cmd>?`}`
 }
 
 const JOB_FLAGS = '[--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>'
@@ -2056,9 +2101,10 @@ bake, capture and fair take their script's arguments; the others take a whole co
 const COMMANDS: Record<string, { usage: string[]; about: string; values?: string[] }> = {
   submit: { usage: [`node engine/heavy.ts submit <kind> ${JOB_FLAGS}`], about: `Puts a job in the queue, prints its id as JSON and returns at once.\n${JOB_HELP}` },
   wait: {
-    usage: ['node engine/heavy.ts wait <id> [--max <seconds>]'], values: ['--max'],
-    about: `Waits for a job to end, prints the end of its output and exits with its code.
-  --max <seconds>   give up waiting after that long and exit ${STILL_GOING}: it is still queued or running, so wait again (default: no limit)`,
+    usage: ['node engine/heavy.ts wait <id> [--max <seconds>] [--full]'], values: ['--max'],
+    about: `Waits for a job to end, prints the last ${TAIL_LINES} lines of its output and exits with its code.
+  --max <seconds>   give up waiting after that long and exit ${STILL_GOING}: it is still queued or running, so wait again (default: no limit)
+  --full            print all of its output, not the last ${TAIL_LINES} lines (of one over 8 MB only the first and last 2 MB are kept)`,
   },
   status: {
     usage: ['node engine/heavy.ts status [--last <n>] [--json]'], values: ['--last'],
@@ -2157,7 +2203,7 @@ async function main() {
   if (cmd === 'overlap') return overlap(argv)
   if (cmd === 'wait-vram') return waitVram(argv)
   if (cmd === 'status') return withArgs(cmd, () => statusArgs(argv), (how) => { status(how); return 0 })
-  if (cmd === 'wait') return withArgs(cmd, () => waitArgs(argv), ({ id, maxMs }) => waitFor(id, maxMs))
+  if (cmd === 'wait') return withArgs(cmd, () => waitArgs(argv), ({ id, maxMs, full }) => waitFor(id, maxMs, full))
   if (cmd === 'cancel') return withArgs(cmd, () => cancelArgs(argv), ({ id, reason }) => cancel(id, reason))
   if (cmd === 'config') {
     if (!argv.length) { console.log(JSON.stringify(readConfig())); return 0 }
@@ -2180,7 +2226,9 @@ async function main() {
   const submitOnly = cmd === 'submit'
   const kind = submitOnly ? argv[0] : cmd
   if (!KINDS[kind]) { console.log(`heavy: unknown command or kind "${kind}"\n${USAGE}`); return 2 }
-  const { opts, rest } = parseHeavyArgs(submitOnly ? argv.slice(1) : argv)
+  const parsed = parseHeavyArgs(submitOnly ? argv.slice(1) : argv), { opts, rest } = parsed
+  const stray = strayLabel(kind, parsed)
+  if (stray) { console.error(stray); return 2 }
   // A capture's asset, so its record names the bake's files it reads.
   let assetId: string | null = null
   if (kind === 'capture' && rest[0]) {
