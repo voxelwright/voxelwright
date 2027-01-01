@@ -16,6 +16,8 @@ import type { Person } from './people.ts'
 
 /** Maximum interaction distance in world cells (10 cm per cell => 60 cells = 6.0 m). */
 export const SOCIAL_RANGE_CELLS = 60
+/** How long after a greeting has left the screen its key is still meant for it (ms): a press lands 200 to 500 ms after what was seen, and under this key is a car by valet (#3216). */
+export const LATE_GREETING_MS = 500
 /** Full forward view cone angle in degrees (±35° from forward). */
 export const SOCIAL_CONE_DEG = 70
 /** Maximum vertical height difference in cells (3.5 m) so roof/below-floor NPCs are excluded. */
@@ -153,6 +155,8 @@ export interface SocialOptions {
   district?: () => string
   /** Whether free-text Talk / Mind input is available in this world. */
   canTalk?: () => boolean
+  /** Whether a local person is knocked down or dead: a greeting pressed just too late is not said to them (#3216). */
+  isDown?: (seed: number) => boolean
   /** Invoked when an exchange hits `escalateToMind: true` (e.g. 3rd Greet or high-tension confrontation). */
   onEscalateToMind?: (target: SocialTarget, result: SocialResult) => void
   /** Invoked when the player clicks the `[↵] Talk` nudge to open/focus the Talk input. */
@@ -924,6 +928,10 @@ export function createSocial(opts: SocialOptions): SocialController {
   }
   let witnessSet = new Set<string>()
   let target: SocialTarget | null = null
+  /** Who the greeting was for when it last left the screen, and when. */
+  let lost: { target: SocialTarget; at: number } | null = null
+  /** When the last two frames were: a local person seen since the one before the last is still about. */
+  let framedAt = -Infinity, framedBefore = -Infinity
   let lastResult: SocialResult | null = null
   let barkVisibleUntil = 0
   let barkSpeaker = ''
@@ -1456,12 +1464,28 @@ export function createSocial(opts: SocialOptions): SocialController {
     return merged
   }
 
-  // Push a non-solid mode on `input` so G/H/F only trigger when a target is actively locked.
+  /** The one just lost as they are now, or null if they are gone: no longer in the street, in a car, down or dead. */
+  const stillAbout = (who: SocialTarget): SocialTarget | null => {
+    const { id, remote } = who.candidate
+    const local = localCandidates.get(id)
+    const now = remote ? opts.candidates?.().find((c) => c?.id === id)
+      : local && local.seenAt >= framedBefore && !(local.candidate.seed !== undefined && opts.isDown?.(local.candidate.seed)) ? local.candidate : undefined
+    return now ? { ...who, candidate: now } : null
+  }
+
+  // Push a non-solid mode on `input` so G/H/F only trigger when a target is actively locked, and G for a moment after.
   const popInput = opts.input?.push({
     name: 'social',
     key(code, e) {
-      if (e?.repeat || isDisabled() || !target) return false
+      if (e?.repeat || isDisabled() || (!target && !lost)) return false
       if (opts.suppressKey?.(code)) return false
+      if (!target) {
+        if (!lost || !actions.matches('grab', code) || clock() - lost.at >= LATE_GREETING_MS) return false
+        const late = stillAbout(lost.target)
+        // (Said once: the next press is the page's own. With nobody left to greet the press is still not a car's.)
+        if (late) { lost = null; void self.act('greet', late) }
+        return true
+      }
       if (actions.matches('grab', code)) {
         void self.act('greet')
         return true
@@ -1538,7 +1562,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         const distLabel = opts.district?.() ?? ''
         for (let i = 0; i < list.length; i++) {
           const p = list[i]
-          if (p.inCar) continue
+          if (p.inCar) { localCandidates.delete(`local:${p.seed}`); continue }
           const dx = p.at[0] - obs.at[0]
           const dz = p.at[2] - obs.at[2]
           if (dx * dx + dz * dz > 90 * 90) continue
@@ -1588,6 +1612,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       if (isDisabled()) {
         localCandidates.clear()
         target = null
+        lost = null
         lastObsAt = null
         renderDom(nowMs)
         return
@@ -1598,14 +1623,20 @@ export function createSocial(opts: SocialOptions): SocialController {
         if (jump > 120) {
           localCandidates.clear()
           target = null
+          lost = null
           barkText = ''
           barkVisibleUntil = 0
         }
       }
       lastObsAt = obs ? [obs.at[0], obs.at[1], obs.at[2]] : null
+      framedBefore = framedAt
+      framedAt = nowMs
+      const had = target
       target = obs
         ? selectSocialTarget(obs, collectCandidates(nowMs), { witnessIds: witnessSet })
         : null
+      if (target) lost = null
+      else if (had) lost = { target: had, at: nowMs }
       renderDom(nowMs)
     },
 

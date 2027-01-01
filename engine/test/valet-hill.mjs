@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { serve } from './kit.mjs'
 import { createLab, loadCar, openCore, rotate } from './lib/drive-lab.ts'
+import { enterRank } from '../page/hud-enter.ts'
 import { setHuskStreet } from '../page/husk-car.ts'
 import { createCarSummon } from '../page/summon.ts'
 import { LIVING, LOG, STATE } from '../serve/protocol.ts'
@@ -98,7 +99,10 @@ async function told(yaw, more = {}) {
   let now = was.call(performance)
   performance.now = () => now
   const alive = {
-    things: [], riding: null,
+    things: [], riding: null, aboard: [],
+    company: () => alive.aboard,
+    // What F is for, by the prompt's own rule (page/hud-enter.ts).
+    get near() { return alive.things.find((t) => t.alive && enterRank([me.x, t.at[1], me.z], Math.sin(me.yaw), -Math.cos(me.yaw), { x: t.at[0], y: t.at[1], z: t.at[2], fx: 1, fz: 0, halfLong: size[0] / 2, halfWide: size[2] / 2 }) !== null) ?? null },
     where: (t) => ({ at: t.at, rot: [0, 0, 0, 1], front: [1, 0, 0] }),
     spawn: async (data) => { const s = data.spots?.[0], t = { ...data, id: 41, alive: true, at: s ? [s.x, s.y, s.z] : [...data.low] }; alive.things.push(t); return t },
     place: (t, at) => { t.at = [...at] }, vanish: (t) => { t.alive = false },
@@ -106,11 +110,11 @@ async function told(yaw, more = {}) {
   const valet = createCarSummon({
     land: core, alive, street: () => null, ways, loadFleetCar: async () => making,
     origin: () => ({ ...me }), look: () => me.yaw,
-    hud: { notice: (text, ms = 4000) => { const n = { text, until: now + ms }; shown.push(n); return () => { n.until = -1 } } }, ...more,
+    hud: { notice: (text, ms = 4000) => { const n = { text, until: now + ms, said: [text] }; shown.push(n); return Object.assign(() => { n.until = -1 }, { say: (next) => { if (next !== n.text) n.said.push(n.text = next) } }) } }, ...more,
   })
   const thing = await valet.summon({ model: car.id, color: 'Red' })
   return {
-    me, thing, alive, end: () => { performance.now = was },
+    me, thing, alive, valet, said: () => shown.at(-1).said.length, end: () => { performance.now = was },
     to: () => Math.atan2(thing.at[0] - me.x, -(thing.at[2] - me.z)),
     read(seconds = 0.5) { for (let i = 0; i < seconds * 60; i++) { now += 1000 / 60; valet.sync() } return shown.filter((n) => n.until > now).map((n) => n.text).join(' | ') },
   }
@@ -129,6 +133,49 @@ for (const [how, more] of [['alone', {}], ['in a shared world', { shared: true }
     check(own !== twin, `${how}: beside the one delivered it reads otherwise than beside another like it (${JSON.stringify(own)}, ${JSON.stringify(twin)})`)
     t.alive.riding = t.thing
     check(t.read() === '', `${how}: once they are in it nothing is said`)
+  } finally { t.end() }
+  /** One car brought and then something happening to it or to them: what is on screen after. */
+  const after = async (act, seconds = 0.5) => { const t = await told(0, more); try { await act(t); return t.read(seconds) } finally { t.end() } }
+  const ended = {
+    'it is destroyed': (t) => { t.thing.alive = false }, 'it is wrecked': (t) => { t.thing.state = { wrecked: true } },
+    'someone else has its wheel': (t) => { t.alive.aboard = [{ seat: 'driver', name: 'Bram' }] }, 'it is driven off': (t) => { t.thing.at[0] += 120 },
+    'it is sent away': (t) => t.valet.clear(),
+  }
+  const kept = []
+  for (const [what, act] of Object.entries(ended)) if (await after(act) !== '') kept.push(what)
+  check(kept.length === 0, `${how}: it ends when ${Object.keys(ended).join(', ')} (${kept.join(', ') || 'none'} left it up)`)
+  const walked = await told(0, more)
+  try {
+    walked.me.x += 400
+    const [at19, at21, at40] = [walked.read(19), walked.read(2), walked.read(19)]
+    check(at19 !== '' && at21 === '' && at40 === '', `${how}: walked away from, it is up for 19 s, gone at 21 s and does not come back`)
+  } finally { walked.end() }
+  const again = await told(0, more)
+  try {
+    again.read(1)
+    const second = await again.valet.summon({ model: car.id, color: 'Blue' })
+    check(!!second && second !== again.thing && again.read().split(' | ').length === 1, `${how}: sent for again, one notice, of the new car`)
+  } finally { again.end() }
+}
+{
+  // The words keep to a quarter until they have turned ten degrees past its edge, so they do not flicker there.
+  const t = await told(0)
+  try {
+    // (Out of reach of it, where the way is what it says.)
+    t.me.z += 40; t.me.yaw = t.to(); t.read()
+    const was = t.said()
+    for (let i = 0; i < 40; i++) { t.me.yaw = t.to() - (45 + (i % 2 ? 8 : -8)) * Math.PI / 180; t.read(1 / 60) }
+    const still = t.said() - was
+    t.me.yaw = t.to() - 57 * Math.PI / 180; t.read(1 / 60)
+    check(still === 0 && t.said() === was + 1, `looking to and fro over the edge of a quarter changes nothing (${still} times), and 12 degrees past it once`)
+    // What it names: the key, the wheel by touch, the button with a pad, and by touch too once a pad is used.
+    const keyed = t.read(), media = globalThis.matchMedia, page = globalThis.document
+    globalThis.matchMedia = () => ({ matches: true })
+    const touch = t.read()
+    globalThis.document = { documentElement: { dataset: { input: 'pad' } } }
+    const pad = t.read()
+    globalThis.matchMedia = media; globalThis.document = page
+    check(/press F$/.test(keyed) && /look at it and tap the wheel$/.test(touch) && /press △ \/ Y$/.test(pad), `it names the control in use (${[keyed, touch, pad].map((w) => w.split(': ')[1]).join('; ')})`)
   } finally { t.end() }
 }
 

@@ -60,8 +60,12 @@ export interface Hud {
    * Resolves to which (from 0), or -1 if it was put away with Escape. One question at a time: a second waits.
    */
   choose(text: string, options: readonly string[]): Promise<number>
-  /** A short notice that goes by itself. Returns a handle to clear it early. */
-  notice(text: string, ms?: number, iconUrl?: string): (() => void) | void
+  /**
+   * A short notice that goes by itself. Returns a handle to clear it early. One that `yields` is there only while no other
+   * is: any other notice takes its place at once, and it comes back after that for what is left of its own time, which
+   * runs on meanwhile. Its words can be changed while it is up (`say`).
+   */
+  notice(text: string, ms?: number, iconUrl?: string, how?: { yields?: boolean }): Notice | void
   /** The card of controls (while mounted): a title and pairs of key and what it does. Null takes it away. */
   card(card: { title: string; note?: string; rows: readonly (readonly [string, string])[] } | null): void
   /** A cue beside a place in the world, kept there as the eye moves until it is removed. `at` is asked every frame. With `tap` it can be touched or clicked, and does that: on a phone there is no E. */
@@ -71,6 +75,9 @@ export interface Hud {
   /** Once a frame: puts the cues where their places are now. Costs nothing with no cue. Optional `avoid` boxes (such as the player's body) keep world cues from overlapping them. */
   frame(project: Project, avoid?: readonly { left: number; top: number; right: number; bottom: number }[]): void
 }
+
+/** Clears a notice early; `say` changes its words where it stands (nothing once its time is over). */
+export interface Notice { (): void; say(text: string): void }
 
 export function hud(input: Input): Hud {
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, id: string) => { const e = document.createElement(tag); e.id = id; return e }
@@ -321,10 +328,13 @@ export function hud(input: Input): Hud {
     if (now !== over) { over = now; holdNotices(heldNow()) }
   }, { passive: true })
   document.addEventListener('visibilitychange', () => holdNotices(heldNow()))
-  const notice = (text: string, ms = 4000, iconUrl?: string) => {
+  /** The notice that gives way to any other (one at a time), and its own paragraph, in the page or not. */
+  let yielding: { at: HTMLElement; put(): void } | null = null
+  const notice = (text: string, ms = 4000, iconUrl?: string, how?: { yields?: boolean }): Notice => {
     // Bound active notice stack to 2 so a pair (e.g. a new rule's name plus its "could not do yet" note) both stay readable.
     const live = () => notices.querySelectorAll<HTMLElement>('p:not([data-exiting="1"])')
-    while (live().length >= 2) live()[0]?.remove()
+    yielding?.at.remove()
+    while (!how?.yields && live().length >= 2) live()[0]?.remove()
     const n = document.createElement('p')
     if (iconUrl) {
       const icon = new Image(20, 20)
@@ -333,16 +343,22 @@ export function hud(input: Input): Hud {
       icon.src = iconUrl
       n.append(icon)
     }
-    n.append(text)
+    const words = document.createTextNode(text)
+    n.append(words)
     // Under what a realm's rules show (page/hands.ts puts their cards where notices go): a notice over a card hid both (seen November 14).
     // And under what the page lays across the top of the picture (`data-hud-clear`, as an egg's player is on a phone
     // held wide, or the driving stunts panel while scoring): a notice over them hid both (#134, #304).
-    notices.style.top = ''
-    const noticeZoom = hudZoom(notices)
-    const cssTop = (parseFloat(getComputedStyle(notices).top) || 0) * noticeZoom
-    const need = noticeClearTop()
-    if (need > cssTop) notices.style.top = `${Math.ceil(need / noticeZoom)}px`
-    notices.append(n)
+    const put = () => {
+      notices.style.top = ''
+      const noticeZoom = hudZoom(notices)
+      const cssTop = (parseFloat(getComputedStyle(notices).top) || 0) * noticeZoom
+      const need = noticeClearTop()
+      if (need > cssTop) notices.style.top = `${Math.ceil(need / noticeZoom)}px`
+      notices.append(n)
+    }
+    const mine = how?.yields ? { at: n, put } : null
+    if (mine) yielding = mine
+    if (!mine || !live().length) put()
     let done = false, left = ms, since = 0, timer: ReturnType<typeof setTimeout> | undefined
     const run = {
       hold() { if (timer === undefined) return; clearTimeout(timer); timer = undefined; left -= performance.now() - since },
@@ -354,11 +370,13 @@ export function hud(input: Input): Hud {
       clearTimeout(timer)
       running.delete(run)
       popLayoutRemove(n, 150, instant)
+      if (mine && yielding === mine) yielding = null
+      if (!live().length) yielding?.put()
       if (!live().length && !lookCue.parentNode) notices.style.top = ''
     }
     running.add(run)
     if (!noticesHeld) run.go()
-    return () => clear(true)
+    return Object.assign(() => clear(true), { say: (next: string) => { if (!done && words.data !== next) words.data = next } })
   }
   const lookCue = document.createElement('div')
   lookCue.dataset.lookCue = ''

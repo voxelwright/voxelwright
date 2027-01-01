@@ -1300,6 +1300,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       const f = me.feet
       return f ? { x: f.at[0], z: f.at[2], yaw: f.yaw } : { x: pose.x * M, z: pose.z * M, yaw: pose.yaw }
     },
+    look: () => pose.yaw,
     street: () => getStreetLife(),
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
     loadFleetCar: fleetCarLoader(meshFleet, decodeKept),

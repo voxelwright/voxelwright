@@ -207,11 +207,14 @@ console.log('1. Target acquisition (6 m radius, 70° view cone, witness priority
 console.log('G as the greeting goes')
 {
   const input = createMockInput(), { mount } = createMockDom()
-  let nowMs = 10_000, ordered = 0
+  let nowMs = 10_000, ordered = 0, grip = false, picked = 0
+  const fallen = new Set()
   input.push({ name: 'moving', key: (code) => code === 'KeyG' && ++ordered > 0 })
-  const social = createSocial({ mount, input, observer: () => ({ at: [0, 0, 0], forward: [0, 0, -1], yaw: 0 }), now: () => nowMs, pollMs: 0 })
+  const social = createSocial({ mount, input, observer: () => ({ at: [0, 0, 0], forward: [0, 0, -1], yaw: 0 }), now: () => nowMs, pollMs: 0, isDown: (seed) => fallen.has(seed), suppressKey: (code) => code === 'KeyG' && grip })
+  const greeted = () => social.lastResult
   const walker = { at: [0, 0, -30], yaw: 0, seed: 77, name: 'Passer-by' }
-  const step = () => { nowMs += 1000 / 60; walker.at[2] -= 13 / 60; social.observeLocal([walker]); social.frame(nowMs) }
+  let about = true
+  const step = () => { nowMs += 1000 / 60; walker.at[2] -= 13 / 60; social.observeLocal(about ? [walker] : []); social.frame(nowMs) }
   /** Whether G orders a car, pressed this long after a walker going off at 1.3 m/s has lost the greeting. */
   const orders = (ms) => {
     walker.at[2] = -50; step()
@@ -227,6 +230,38 @@ console.log('G as the greeting goes')
   const late = [0, 100, 200, 300, 400, 500].filter(orders)
   check(late.length === 0, `nor does G within 500 ms of the greeting leaving (it did at ${late.join(', ') || 'none'} ms)`)
   check(orders(1500), 'G 1.5 s after it has gone orders one')
+  /** The greeting just gone, its walker still in the street; then `then`, and G this long after. */
+  const lose = () => { walker.at[2] = -50; walker.inCar = false; about = true; fallen.clear(); step(); while (social.promptVisible) step(); return nowMs }
+  const pressAt = (ms, then = () => {}) => {
+    const gone = lose(), was = { ordered, greeted: greeted() }
+    then()
+    for (; nowMs + 1000 / 60 <= gone + ms;) step()
+    nowMs = gone + ms
+    input.press('KeyG')
+    return `${ordered > was.ordered ? 'orders' : 'no car'}, ${greeted() !== was.greeted ? 'greets' : 'no greeting'}`
+  }
+  const edge = [pressAt(480), pressAt(520)]
+  check(edge[0] === 'no car, greets' && edge[1] === 'orders, no greeting', `480 ms after, G greets them; 520 ms after it orders (${edge.join('; ')})`)
+  {
+    pressAt(200)
+    const was = { ordered, greeted: greeted() }
+    input.press('KeyG')
+    check(ordered === was.ordered + 1 && greeted() === was.greeted, 'a second press right after that greeting orders a car')
+  }
+  const gone = { 'out of the street': () => { about = false }, 'in a car': () => { walker.inCar = true }, 'down or dead': () => { fallen.add(77) } }
+  for (const [how, then] of Object.entries(gone)) {
+    const now = pressAt(300, then), later = pressAt(520, then)
+    check(now === 'no car, no greeting' && later === 'orders, no greeting', `with them ${how}, G within 500 ms does nothing and after that orders (${now}; ${later})`)
+  }
+  // hands.ts takes G while something is held or in reach: page/hands.ts's own rule is under this one, over the valet.
+  const popHands = input.push({ name: 'offered', key: (code) => code === 'KeyG' && grip && ++picked > 0 })
+  const under = input.push({ name: 'over-hands', key: () => false })
+  grip = true
+  const held = pressAt(200)
+  check(picked === 1 && held === 'no car, no greeting', `reaching for something, G within 500 ms picks it up (${picked} picked up; ${held})`)
+  grip = false; under(); popHands()
+  const h = [lose(), input.press('KeyH')]
+  check(h[1] === false, 'H after the greeting has gone is left alone')
   social.destroy()
 }
 

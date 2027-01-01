@@ -161,6 +161,31 @@ try {
   await p.waitForTimeout(1000)
   const gone = await p.evaluate(() => document.querySelectorAll('#notices p').length)
   check(stayed === 1 && gone === 0, `a 0.6 s notice under the pointer is still there after 1 s (${stayed}), and goes once the pointer leaves (${gone})`)
+  // ── A notice that yields (#3216, the car by valet) is there only while no other is, and only for its own time ──
+  const shown = () => p.evaluate(() => [...document.querySelectorAll('#notices p:not([data-exiting="1"])')].map((n) => n.textContent).join(' | '))
+  const line = [], see = async (ms = 0) => { if (ms) await p.waitForTimeout(ms); line.push(await shown()) }
+  await p.evaluate(() => { window.__car = window.__over.notice('Your car is behind you', 2600, undefined, { yields: true }) })
+  await see()
+  await p.evaluate(() => window.__car.say('Your car is on your left'))
+  await see()
+  await p.evaluate(() => window.__over.notice('The police are after you', 600))
+  await see()
+  await p.evaluate(() => window.__car.say('Your car is ahead of you'))
+  await see()
+  await see(900)
+  check(line.join(' / ') === 'Your car is behind you / Your car is on your left / The police are after you / The police are after you / Your car is ahead of you', `another notice takes the place of one that yields, which comes back with its newest words (${line.join(' / ')})`)
+  line.length = 0
+  await p.evaluate(() => window.__over.notice('Mission failed', 2400))
+  await see(1900)
+  await see(900)
+  check(line.join(' / ') === 'Mission failed / ', `its time runs on meanwhile: over while another is up, it does not come back (${line.join(' / ')})`)
+  line.length = 0
+  await p.evaluate(() => { window.__over.notice('Mission failed', 500); window.__car = window.__over.notice('Your car is behind you', 3000, undefined, { yields: true }) })
+  await see()
+  await see(800)
+  await p.evaluate(() => window.__car())
+  await see(300)
+  check(line.join(' / ') === 'Mission failed / Your car is behind you / ', `come while another is up it waits for it, and cleared it is gone (${line.join(' / ')})`)
   await p.close()
 
   // ── By touch the open bar's keys, a picture's × and a question's answers are 44 px (#387) ──
