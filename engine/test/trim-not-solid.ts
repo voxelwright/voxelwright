@@ -60,15 +60,16 @@ function* each() {
   for (let y = BOX[1]; y < BOX[4]; y++) for (let z = BOX[2]; z < BOX[5]; z++) for (let x = BOX[0]; x < BOX[3]; x++) yield [x, y, z] as P
 }
 
-async function cores(resident: boolean) {
+/** `trim: false` has the near sectors made of whole cells only. */
+async function cores(resident: boolean, trim = true) {
   const physics = city(), store = city(), page = city()
   page.fine_cells(1)
   const run = new PagedRuntime(store, { levels: 1, words: 1 << 22, furniture: false, podium: false, fine: true, houseQuarters: 1 }, async () => true)
   /** The unbroken sectors as the sector workers make them, before a break or after it. */
   const load = async () => {
     const maker = city()
-    maker.fine_cells(1)
-    maker.house_quarters(1)
+    maker.fine_cells(Number(trim))
+    maker.house_quarters(Number(trim))
     assert.equal(maker.paged_open(1 << 22), 1)
     for (let y = BOX[1] >> 6; y <= (BOX[4] - 1) >> 6; y++) for (let z = BOX[2] >> 6; z <= (BOX[5] - 1) >> 6; z++) for (let x = BOX[0] >> 6; x <= (BOX[3] - 1) >> 6; x++) {
       const n = maker.paged_make_sector(x, y, z, 0, 0)
@@ -80,9 +81,11 @@ async function cores(resident: boolean) {
   }
   if (resident) await load()
   let intent = 0
-  const patches: { patch: Uint32Array; damage: Uint32Array }[] = [], log = { edits: 0, stamped: 0 }
+  const patches: { patch: Uint32Array; damage: Uint32Array }[] = [], log = { edits: 0, stamped: 0, ms: 0 }
   const send = async (command: object) => {
+    const from = performance.now()
     const r = await run.run({ commands: [{ ...command, intent: ++intent }], budget: 0 } as any)
+    log.ms = performance.now() - from
     assert.equal(r.remaining, 0)
     for (const a of r.reactions as any[]) {
       assert.equal(a.refused, undefined)
@@ -315,4 +318,30 @@ test('a piece a player makes of quarter cells is solid to the page, as before', 
   }
   await c.edit(ball(air[0] + 3, air[1], air[2], 1, 0))
   assert.ok(c.page.world_stops(...air))
+})
+
+// How long the world worker takes over one break near a house with trim, as so many times the same break of the same house
+// made of whole cells, where nothing is asked of the survey: two times of one run, so that a slow machine is slow in both.
+// THE GOAL IS NOT MET. `goal` is what the break cost before the page was told what is behind trim (#3126), and a tenth
+// more. `now` is what it has cost since. Against main that was 14 to 39% over up to radius 20 (1.5 to 4.6 ms), and
+// 33 ms over at radius 32, which is too slow to time here. `most` is no goal: it only keeps the cost from growing, with
+// room for noise. Bring it down with the cost.
+const COST = [
+  { radius: 6, goal: 7.1, now: 7.6, most: 10 },
+  { radius: 12, goal: 5.4, now: 6.2, most: 7.5 },
+  { radius: 20, goal: 2.9, now: 2.9, most: 3.5 },
+]
+test('a break near trim takes the world worker no longer than it did at #3141, which is over the goal', async t => {
+  for (const { radius, goal, now, most } of COST) {
+    // The quickest of each: whatever else the machine does only ever adds.
+    const best = [Infinity, Infinity]
+    for (let i = 0; i < 12; i++) for (const whole of [0, 1]) {
+      const c = await cores(true, !whole)
+      await c.edit(ball(160, 130, 202, radius, 0))
+      if (i > 1) best[whole] = Math.min(best[whole]!, c.log.ms)
+    }
+    const times = best[0]! / best[1]!
+    t.diagnostic(`radius ${radius}: ${times.toFixed(2)} times (${best[0]!.toFixed(2)} ms and ${best[1]!.toFixed(2)} ms); ${now} when written, at most ${most}, the goal ${goal}`)
+    assert.ok(times <= most, `radius ${radius}: a break near trim takes ${times.toFixed(2)} times one without, over ${most}`)
+  }
 })
