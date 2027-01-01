@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { FLOOR, RULED, START, course } from './course.mjs'
+import { farFloor, goOver } from './far-floors.ts'
 import { skinnedMiddle } from './skin.mjs'
 
 // A shop window broken down to its sill: from the shop floor the sill is 5 cells up, 2 thick, with the sidewalk
@@ -221,5 +222,54 @@ test('at a sprint only onto as much floor as they run on over', () => {
       was = s.take
       assert.ok(s.at[1] > -8, `${long} long, at ${fps} fps, ${yaw.toFixed(1)} off square: off its end`)
     }
+  }
+})
+
+test('any floor behind it, made of any pieces, is gone out onto or not, and never fallen off', () => {
+  // (Seeds at which nobody goes over anything by the first look at it. 309 to 960 of them fell: a drop too high to be walked down, which is
+  // flown off, and a cliff behind a slope down and a step up.)
+  const seeds = [
+  0, 2, 6, 8, 9, 11, 12, 13, 14, 15, 16, 24, 26, 29, 30, 31, 33, 34, 37, 38, 40, 41, 42, 43, 44, 45, 47, 49, 50, 51, 52, 53, 54, 56, 57, 58, 59, 60,
+  61, 62, 65, 68, 72, 73, 74, 76, 77, 81, 84, 86, 88, 89, 92, 93, 98, 99, 103, 104, 105, 106, 109, 111, 112, 113, 115, 116, 117, 118, 121, 123, 124,
+  125, 126, 127, 128, 130, 131, 136, 137, 139, 143, 147, 150, 152, 153, 156, 161, 162, 165, 168, 170, 171, 175, 176, 178, 180, 181, 183, 184, 185,
+  186, 189, 190, 192, 193, 205, 210, 241, 247, 255, 257, 259, 260, 273, 278, 303, 304, 307, 309, 322, 332, 355, 372, 394, 401, 406, 410, 413, 418,
+  422, 425, 436, 445, 450, 456, 464, 465, 478, 485, 501, 510, 524, 529, 548, 554, 561, 568, 575, 595, 612, 616, 628, 630, 659, 960,
+  ]
+  let over = 0
+  for (const seed of seeds) {
+    const r = goOver(farFloor(seed, 12))
+    assert.ok(!r.fell, `seed ${seed}: ${r.take}, down at ${r.down?.map((v) => v.toFixed(1))}, as low as ${r.low.toFixed(1)}`)
+    if (r.over) over++
+  }
+  assert.ok(over >= 50, `most floors that are long enough are gone out onto (${over})`)
+})
+
+test('not off the end of a floor behind a step up, nor down stairs steeper than a street', () => {
+  const ends: [string, number[][]][] = [9, 11, 13, 17, 19, 21].map((n) => [`a step up of 3 after ${n}, 2 deep`, [[-90, 0, BACK, 90, 3, BACK + n], [-90, 0, BACK + n, 90, 6, BACK + n + 2]]])
+  ends.push(...[12, 15].map((n): [string, number[][]] => [`1 in 3 up for ${n}`, Array.from({ length: n }, (_, i) => [-90, -2, BACK + i, 90, 3 + Math.floor(i / 3), BACK + 1 + i])]))
+  for (const each of [2, 3, 4]) for (const n of [9, 11, 17, 19]) ends.push([`${each} down a cell after ${n}`, [[-90, 0, BACK, 90, 2, BACK + n], ...Array.from({ length: Math.floor(36 / each) }, (_, i) => [-90, -36, BACK + n + i, 90, 2 - (i + 1) * each, BACK + n + i + 1])]])
+  for (const [what, far] of ends) for (const keys of PACES) for (const lets of [0, 1]) {
+    const r = goOver({ seed: 0, blocks: behind(...far), near: NEAR, yaw: 0, fps: 60, head: false, run: keys.length > 1, stick: 0, lets })
+    assert.ok(!r.fell, `${what}, ${keys.join('+')}: ${r.take}, as low as ${r.low.toFixed(1)}`)
+  }
+})
+
+test('not where there is no room to stand where they come down', () => {
+  // (Over the one side of them alone: nothing is in the way of going over, but for that.)
+  const floor = [-90, 0, BACK, 90, 2, 400]
+  for (const keys of PACES) {
+    assert.deepEqual(at(behind(floor, [2, 14, BACK + 6, 60, 30, 400]), 700, keys).did, [], keys.join('+'))
+    assert.equal(at(behind(floor, [5, 14, BACK + 6, 60, 30, 400]), 700, keys).did.length, 1, 'beside it there is')
+  }
+})
+
+/** As much of a car as the feet know: 10 high, 88 long, 24 wide. */
+const FLATBED = Float32Array.from(Array.from({ length: 10 }, () => [-44, 44, -12, 12]).flat())
+test('a car behind the sill is no floor: it may go', () => {
+  // (A flat one as long as the whole way they run on, its top as high as a sidewalk, over a drop.)
+  for (const keys of PACES) for (const car of [true, false]) {
+    const c = course({ blocks: behind(...(car ? [] : [[-90, 0, BACK, 90, 2, BACK + 300]])), floor: BACK, cars: () => [{ rows: FLATBED, at: [0, -8, car ? BACK + 44 : 900], heading: 0, vel: 0 }] } as unknown as Parameters<typeof course>[0]), did: string[] = []
+    for (let i = 0; i < 240; i++) { const s = c.step(keys); if (s.take && s.take !== did.at(-1)) did.push(s.take) }
+    assert.equal(did.length, car ? 0 : 1, `${keys.join('+')}, ${car ? 'a car' : 'floor'}: ${did}`)
   }
 })
