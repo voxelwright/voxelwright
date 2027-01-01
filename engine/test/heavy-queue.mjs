@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { explainWait, findJobOverlaps, findWindowOverlaps, formatOutsideQueue, mayStart, outsideNoiseNote, outsideQueueProcs, parseDurationMs, parseTimeMs, ramBudget, ramOverReserveAdvice, readLoad1m, readProcSnapshot, submitRamAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
+import { explainWait, findJobOverlaps, findWindowOverlaps, formatOutsideGpu, formatOutsideQueue, formatWhere, mayStart, outsideGpuNote, outsideGpuProcs, outsideNoiseNote, outsideQueueProcs, parseDurationMs, parseTimeMs, ramBudget, ramOverReserveAdvice, readLoad1m, readProcSnapshot, submitRamAdvice, submitVramAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.ts')
@@ -35,7 +35,7 @@ const heavy = (env, args, script = HEAVY) => {
 const submit = (env, args, script) => {
   const r = heavy(env, ['submit', ...args], script)
   if (r.code !== 0) throw new Error(`submit failed: ${r.out}`)
-  return JSON.parse(r.out.trim().split('\n').at(-1))
+  return JSON.parse(r.stdout.trim().split('\n').at(-1)) // (Advice is on stderr.)
 }
 const log = (home) => { try { return readFileSync(join(home, '.village', 'heavy', 'log.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } }
 /** Waits until `n` jobs are logged (or `ms` pass). */
@@ -1270,6 +1270,198 @@ try {
       const [e] = await logged(home, 1)
       check(isDeepStrictEqual(noise(e), { outsidePeakMb: 2356, outsidePeakCount: 9, outsideLabels: ['probe.ts', 'r8.mjs', 'r0.mjs', 'r1.mjs', 'r2.mjs', 'r3.mjs', 'r4.mjs', 'r5.mjs'], loadMax: 14.2 }), `the peaks are of all looks, and eight names the largest first (${JSON.stringify(noise(e))})`)
     }
+  }
+
+  // ── GPU memory held outside the queue (#3004): a film died at the start on a card another program had filled ──
+  {
+    const is = (got, want, what) => check(isDeepStrictEqual(got, want), `${what} (${JSON.stringify(got)})`)
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const ask = (env, body) => {
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import * as h from ${JSON.stringify(new URL('../heavy.ts', import.meta.url).href)}; console.log(JSON.stringify(${body}))`], { env, encoding: 'utf8', timeout: 60_000 })
+      return r.status === 0 ? JSON.parse(r.stdout) : r.stderr
+    }
+    // A card of its own: what it says is in two files, and each question it is asked in a third.
+    const bin = join(home, 'bin'), card = join(home, 'card.txt'), apps = join(home, 'apps.txt'), asked = join(home, 'asked.txt')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'nvidia-smi'), `#!/bin/sh\necho "$1" >> '${asked}'\ncase "$1" in --query-gpu=*) cat '${card}';; *) cat '${apps}';; esac\n`, { mode: 0o755 })
+    const env = { ...baseEnv, PATH: `${bin}:${process.env.PATH}` }, times = () => (existsSync(asked) ? readFileSync(asked, 'utf8').trim().split('\n').length : 0)
+    delete env.VW_HEAVY_VRAM_FREE_MB
+    writeFileSync(apps, '')
+    for (const [line, want] of [
+      ['600, 24564, 23964, 99', { freeMb: 600, totalMb: 24564, usedMb: 23964, utilPct: 99 }], ['600, 24564, 23964, 0', { freeMb: 600, totalMb: 24564, usedMb: 23964, utilPct: 0 }],
+      ...['[N/A]', '101', '-1', ''].map((u) => [`600, 24564, 23964, ${u}`, { freeMb: 600, totalMb: 24564, usedMb: 23964, utilPct: null }]),
+      ['600, 24564, 23964', { freeMb: 600, totalMb: 24564, usedMb: 23964, utilPct: null }], ['[N/A], 24564, 23964, 9', null],
+    ]) { writeFileSync(card, `${line}\n`); is(ask(env, 'h.probeGpuVram()'), want, `the card's "${line}"`) }
+    rmSync(asked)
+    is(ask(env, '[h.probeGpuVram(), h.probeGpuVram(), h.readGpuApps(), h.readGpuApps()].length') === 4 && times(), 2, 'each question is asked once in 1.5 s')
+    rmSync(asked)
+    is(ask(env, '[h.probeGpuVram(), h.probeGpuVram({ fresh: true }), h.readGpuApps(), h.readGpuApps({ fresh: true })].length') === 4 && times(), 4, 'and again when it must be fresh')
+    writeFileSync(apps, '7, 20000\n8, [N/A]\n[N/A], 5\n\nNo running processes found\n9, 300, 1\n 10 ,  447 \n0, 9\n')
+    is(ask(env, 'h.readGpuApps()'), [{ pid: 7, vramMb: 20000 }, { pid: 10, vramMb: 447 }], 'rows of apps without two numbers are left out')
+    is(ask({ ...env, PATH: home }, '[h.probeGpuVram(), h.readGpuApps(), h.outsideGpuProcs([])]'), [null, null, null], 'without nvidia-smi nothing is known')
+    rmSync(asked)
+    const said = { ...env, VW_HEAVY_VRAM_FREE_MB: '4000', VW_HEAVY_GPU_UTIL: '42' }
+    is(ask(said, '[h.probeGpuVram({ fresh: true }), h.readGpuApps({ fresh: true })]'), [{ freeMb: 4000, totalMb: 24564, usedMb: 20564, utilPct: 42 }, []], 'a test says what there is')
+    is(ask({ ...said, VW_HEAVY_VRAM_FREE_MB: 'x', VW_HEAVY_GPU_APPS: 'null' }, '[h.probeGpuVram(), h.readGpuApps()]'), [null, null], 'or that nothing is known')
+    is(ask({ ...said, VW_HEAVY_GPU_APPS: '[{"pid":5,"vramMb":900.4,"cmd":"CANARY"},{"pid":-1,"vramMb":1},{"pid":6},null]' }, 'h.readGpuApps()'), [{ pid: 5, vramMb: 900 }], 'with its rows checked')
+    is(times(), 0, 'and the real card is not asked')
+  }
+  {
+    const is = (got, want, what) => check(isDeepStrictEqual(got, want), `${what} (${JSON.stringify(got)})`)
+    const { home } = fresh(); homes.push(home)
+    const p = (pid, ppid, pgrp = pid, comm = 'app') => ({ pid, ppid, pgrp, comm }), app = (pid, vramMb = 1000) => ({ pid, vramMb })
+    const live = [{ id: 'synthetic-outside-gpu', state: 'running', runner: { pid: 100, start: null }, exec: { pid: 101, start: null }, jobPid: 102 }]
+    const procs = [p(100, 1), p(101, 100, 100), p(102, 101), p(103, 1, 102), p(104, 102), p(105, 104), p(200, 1), p(300, 1), p(301, 300)]
+    const pids = (list, more) => outsideGpuProcs(live, { apps: list.map((n) => app(n)), procs, selfPid: 300, procDir: home, ...more }).procs.map((q) => q.pid).join()
+    const everyone = [100, 101, 102, 103, 104, 105, 200, 300, 301]
+    is(pids(everyone), '200', 'what a job started is its own, by group or by parent, and so is who asks')
+    is(pids(everyone, { procs: procs.filter((q) => q.pid !== 102) }), '200', 'also when the record of the job itself could not be read')
+    is(pids([102, 999], { procs: [] }), '999', 'or none could')
+    // The workbench daemon of a job outlives its parent: only the job's state file names it. HOME is where that is.
+    const dir = join(home, '.cache', 'vw-heavy', 'daemonic')
+    mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'daemon.json'), JSON.stringify({ pid: 400, serverPid: 401 }))
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import { outsideGpuProcs } from ${JSON.stringify(new URL('../heavy.ts', import.meta.url).href)}
+      const procs = [400, 401, 402, 500].map((pid) => ({ pid, ppid: pid === 402 ? 400 : 1, pgrp: pid, comm: 'x' }))
+      console.log(outsideGpuProcs([{ id: 'daemonic' }], { procs, apps: procs.map(({ pid }) => ({ pid, vramMb: 900 })) }).procs.map((q) => q.pid).join())`], { env: { ...process.env, VW_DATA_ROOT: '', HOME: home }, encoding: 'utf8' })
+    is(r.stdout.trim(), '500', 'a job\'s daemon and what is under it are its own')
+
+    is(outsideGpuProcs([], { apps: null }), null, 'nothing known is not none')
+    is(outsideGpuProcs([], { apps: [] }), { totalMb: 0, count: 0, procs: [] }, 'and none is none')
+    is(outsideGpuProcs([], { apps: [app(9, 200), app(9, 100), app(8, 300), app(7, 255), app(6, 256)], procs: [p(9, 1), p(8, 1), p(7, 1), p(6, 1)], maxEntries: 2 }), { totalMb: 856, count: 3, procs: [{ pid: 8, vramMb: 300, label: 'app' }, { pid: 9, vramMb: 300, label: 'app' }] }, 'a process listed twice is added up, from 256 MB, the largest first and then by number')
+
+    // Someone's own programs: a name alone, and only of plain characters. There is no cmdline here to read, and a canary in its place.
+    const root = join(home, 'proc'), names = { 1: 'blender', 2: 'my secret app', 3: '/opt/CANARY', 4: 'KEY=CANARY', 5: 'x'.repeat(60), 6: '', 7: 'CANARY\nblender', 8: 'a.b_c-D9', 9: 'héllo' }
+    for (const [pid, comm] of Object.entries(names)) {
+      mkdirSync(join(root, pid), { recursive: true })
+      writeFileSync(join(root, pid, 'comm'), `${comm}\n`); writeFileSync(join(root, pid, 'stat'), `${pid} (${comm}) S 0 ${pid} ${pid} 0 -1`); writeFileSync(join(root, pid, 'cmdline'), '/home/me/CANARY\0--token\0CANARY\0')
+    }
+    const seen = outsideGpuProcs([], { apps: [...Object.keys(names), 10].map((n) => app(Number(n))), procDir: root, maxEntries: 99 })
+    is(seen.procs.map((q) => q.label), ['blender', ...Array(3).fill('process'), 'x'.repeat(40), 'process', 'process', 'a.b_c-D9', 'process', 'process'], 'a name with a space, a path or a secret is not shown, nor that of a process gone')
+    check(!JSON.stringify(seen).includes('CANARY'), 'and no part of a command line')
+
+    const sum = (...mb) => ({ totalMb: mb.reduce((a, b) => a + b, 0), count: mb.length, procs: mb.slice(0, 8).map((vramMb, i) => ({ pid: i + 1, vramMb, label: 'blender' })) })
+    is([formatOutsideGpu(null, 5), formatOutsideGpu(sum(511), 5)], [null, null], 'under 512 MB there is no line')
+    is(formatOutsideGpu(sum(20480), 99), 'outside GPU (1 process, 20.0 GB VRAM, 99% util): 20480 MB pid 1 blender', 'one process')
+    is(formatOutsideGpu(sum(512, 512), null), 'outside GPU (2 processes, 1.0 GB VRAM): 512 MB pid 1 blender, 512 MB pid 2 blender', 'with no load known there is none in it')
+    check(formatOutsideGpu(sum(...Array(10).fill(600))).endsWith('600 MB pid 5 blender, +5 more'), 'of ten, five and how many more')
+
+    const one = { outsideVramPeakMb: 20480, outsideGpuCount: 1, outsideGpuLabels: ['blender'] }
+    const note = (what) => `heavy: note: GPU work outside the queue ran during this job (peak ${what}) — it may have run short of VRAM, and timing may be noisy`
+    is(outsideGpuNote(one), note('20.0 GB VRAM, 1 proc: blender'), 'a job\'s note')
+    is(outsideGpuNote({ outsideVramPeakMb: 512, outsideGpuCount: 7, outsideGpuLabels: ['a', 'b', 'c d', 'd', 'e', 'f', 'g'] }), note('0.5 GB VRAM, 7 procs: a, b, process, d, e, +2 more'), 'of seven names five, each checked again')
+    is([511, NaN, Infinity, null, undefined].map((mb) => outsideGpuNote({ ...one, outsideVramPeakMb: mb })), Array(5).fill(null), 'and none for less, or an old line')
+
+    const vram = (freeMb) => ({ freeMb, totalMb: 24564, usedMb: 24564 - freeMb, utilPct: 99 }), advice = (...more) => submitVramAdvice('gpu', 5000, 2048, ...more)
+    is(advice([], vram(600), sum(20480)), 'heavy: note: only 600 MB VRAM is free now — outside GPU (1 process, 20.0 GB VRAM, 99% util): 20480 MB pid 1 blender; the first GPU job does not wait on VRAM: to wait for it, run node engine/heavy.ts wait-vram 7048 before submitting', 'a full card is told of')
+    is(advice([{ cls: 'gpu', state: 'waiting' }, { cls: 'cpu', state: 'running' }], vram(7047), null), 'heavy: note: only 7047 MB VRAM is free now; the first GPU job does not wait on VRAM: to wait for it, run node engine/heavy.ts wait-vram 7048 before submitting', 'also with no program to name')
+    is([advice([], vram(7048), null), advice([], null, null), advice([{ cls: 'gpu', state: 'running' }], vram(600), null), submitVramAdvice('cpu', 5000, 2048, [], vram(600), null), submitVramAdvice('gpu', NaN, 2048, [], vram(600), null)], Array(5).fill(null), 'not where it fits, is not known, a GPU job runs already, or for a CPU job')
+    check(/want 25048 MB, more than the card's 24564 MB$/.test(submitVramAdvice('gpu', 23000, 2048, [], vram(600), null)), 'and a wait that could never end is not advised')
+
+    is([formatWhere('/w/tree', '/w/tree'), formatWhere('/w/tree', '/w/tree/engine/sf'), formatWhere('/w/queue-checkout', '/home/me/.t3/worktrees/voxelwright/t3-aaa'), formatWhere('/w/tree', '/w/tree-2'), formatWhere('/w/tree', '/w')], ['tree', 'tree/engine/sf', 't3-aaa', 'tree-2', 'w'], 'where a job is from is short, whichever checkout\'s heavy.ts took it')
+  }
+  {
+    const is = (got, want, what) => check(isDeepStrictEqual(got, want), `${what} (${JSON.stringify(got)})`)
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const root = join(home, 'proc'), dir = join(home, '.village', 'heavy'), now = Date.now()
+    const put = (pid, ppid, comm) => { mkdirSync(join(root, String(pid)), { recursive: true }); writeFileSync(join(root, String(pid), 'stat'), `${pid} (${comm}) S ${ppid} ${pid} ${pid} 0 -1`); writeFileSync(join(root, String(pid), 'comm'), `${comm}\n`) }
+    put(5_000_001, 1, 'blender'); put(5_000_002, 1, 'CANARY app'); put(5_100_000, 1, 'peer'); put(5_100_001, 5_100_000, 'peer-page')
+    mkdirSync(join(dir, 'tickets'), { recursive: true })
+    const at = (worktree, cwd) => ({ worktree, cwd })
+    writeFileSync(join(dir, 'tickets', 'peer.json'), JSON.stringify({ id: 'peer', kind: 'gpu', cls: 'gpu', label: 'peer', prio: 0, vramMb: 0, ramMb: 0, exclusive: false, alone: false, ...at('/w/queue-checkout', '/home/me/.t3/t3-aaa'), argv: ['true'], submitted: now - 100_000, state: 'running', started: now - 90_000, runner: { pid: process.pid, start: null }, jobPid: 5_100_000 }))
+    const old = { kind: 'cpu', cls: 'cpu', ended: now, how: 'ok', code: 0, waitMs: 0, runMs: 1 }
+    writeFileSync(join(dir, 'log.jsonl'), [{ id: 'a', label: 'away', ...at('/w/queue-checkout', '/x/t3-bbb') }, { id: 'b', label: 'in', ...at('/w/tree', '/w/tree/engine') }, { id: 'c', label: 'legacy', worktree: '/w/old' }, { id: 'd', label: 'older' }].map((e) => `${JSON.stringify({ ...old, ...e })}\n`).join(''))
+    const apps = [5_000_001, 5_000_002, 5_100_000, 5_100_001].map((pid, i) => ({ pid, vramMb: 20_000 - i * 1000 }))
+    const env = { ...baseEnv, VW_HEAVY_PROC: root, VW_HEAVY_VRAM_FREE_MB: '600', VW_HEAVY_GPU_UTIL: '99', VW_HEAVY_GPU_APPS: JSON.stringify(apps) }
+    const text = heavy(env, ['status']), json = heavy(env, ['status', '--json']), lines = text.stdout.split('\n')
+    check(lines.includes('outside GPU (2 processes, 38.1 GB VRAM, 99% util): 20000 MB pid 5000001 blender, 19000 MB pid 5000002 process') && lines[0].includes('MB used (600 MB free), 99% util  RAM:'), `status names who outside the queue fills the card, and how busy it is (${lines.find((l) => l.startsWith('outside GPU'))})`)
+    is(JSON.parse(json.stdout).outsideGpu, { totalMb: 39_000, count: 2, procs: [{ pid: 5_000_001, vramMb: 20_000, label: 'blender' }, { pid: 5_000_002, vramMb: 19_000, label: 'process' }] }, 'and status --json')
+    check(!/CANARY/.test(text.out + json.out), 'neither with a name that is not plain')
+    check(lines.some((l) => l.includes('  gpu peer  t3-aaa  ')) && !text.stdout.includes('../'), 'a job from another checkout has that one\'s name')
+    is(['away', 'in', 'legacy', 'older'].map((n) => lines.find((l) => l.includes(`  cpu ${n}  `))?.split(`cpu ${n}  `)[1]), ['t3-bbb', 'tree', 'old', ''], 'and so have those of the log, old lines as they were')
+    const none = heavy({ ...env, VW_HEAVY_GPU_APPS: 'null', VW_HEAVY_GPU_UTIL: '' }, ['status', '--json']), quiet = heavy({ ...env, VW_HEAVY_GPU_APPS: '', VW_HEAVY_GPU_UTIL: '' }, ['status'])
+    check(JSON.parse(none.stdout).outsideGpu === null && !/outside GPU|% util/.test(quiet.stdout), 'with nothing known it is null, and with nobody there is no line')
+  }
+
+  // ── A GPU job's record says who else held the card. The card here is a script, so that it can change and be counted ──
+  {
+    const is = (got, want, what) => check(isDeepStrictEqual(got, want), `${what} (${JSON.stringify(got)})`)
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const root = join(home, 'proc'), bin = join(home, 'bin'), apps = join(home, 'apps.txt'), asked = join(home, 'asked.txt')
+    mkdirSync(bin); mkdirSync(root)
+    writeFileSync(join(bin, 'nvidia-smi'), `#!/bin/sh\necho "$1" >> '${asked}'\ncase "$1" in --query-gpu=*) echo '20000, 24564, 4564, 50';; *) cat '${apps}';; esac\n`, { mode: 0o755 })
+    const env = { ...baseEnv, VW_HEAVY_PROC: root, PATH: `${bin}:${process.env.PATH}` }
+    delete env.VW_HEAVY_VRAM_FREE_MB
+    const put = `(pid, ppid, comm) => { const fs = require('node:fs'), d = ${JSON.stringify(root)} + '/' + pid; fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(d + '/comm', comm + '\\n'); fs.writeFileSync(d + '/stat', pid + ' (' + comm + ') S ' + ppid + ' ' + pid + ' ' + pid + ' 0 -1') }`
+    spawnSync(process.execPath, ['-e', `const put = ${put}; put(5000001, 1, 'blender'); put(5000002, 1, 'CANARY key')`])
+    writeFileSync(apps, '5000001, 9000\n')
+    const fields = ['outsideVramPeakMb', 'outsideGpuCount', 'outsideGpuLabels'], gpuOf = (e) => Object.fromEntries(fields.filter((f) => f in (e ?? {})).map((f) => [f, e[f]]))
+    // The job has a page in a group of its own on the card, which is not outside. Two others come after the first look.
+    const body = `const put = ${put}; put(process.pid, process.ppid, 'node'); put(5000003, process.pid, 'page')
+      setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(apps)}, '5000002, 20000\\n5000003, 3000\\n' + process.pid + ', 2000\\n5000001, 480\\n'), 1000); setTimeout(() => {}, 4500)`
+    const { id } = submit(env, ['gpu', '--label', 'film', '--', process.execPath, '-e', body]), [e] = await logged(home, 1)
+    is(gpuOf(e), { outsideVramPeakMb: 20_480, outsideGpuCount: 2, outsideGpuLabels: ['process', 'blender'] }, 'the most is kept, without what the job itself holds')
+    const wait = heavy(env, ['wait', id]), text = heavy(env, ['overlap', id]), json = heavy(env, ['overlap', id, '--json'])
+    const note = 'note: GPU work outside the queue ran during this job (peak 20.0 GB VRAM, 2 procs: process, blender) — it may have run short of VRAM, and timing may be noisy'
+    check(wait.stdout.split('\n').includes(`heavy: ${note}`) && text.stdout.endsWith(`\n${note}\n`), `wait and overlap say so (${wait.stdout.trim().split('\n').at(-1)})`)
+    const got = JSON.parse(json.stdout)
+    is([got.outsideGpu, got.outsideGpuNote], [{ peakMb: 20_480, count: 2, labels: ['process', 'blender'] }, `heavy: ${note}`], 'and overlap --json')
+    check(![JSON.stringify(e), wait.out, text.out, json.out].some((s) => s.includes('CANARY key')), 'none with a name that is not plain')
+
+    writeFileSync(apps, '')
+    const quiet = submit(env, ['gpu', '--label', 'quiet', '--', process.execPath, '-e', '0']), second = (await logged(home, 2)).find((o) => o.id === quiet.id), plain = JSON.parse(heavy(env, ['overlap', quiet.id, '--json']).stdout)
+    is([second?.code, gpuOf(second), plain.outsideGpu, plain.outsideGpuNote], [0, {}, null, null], 'a job with the card to itself has nothing of it')
+    writeFileSync(apps, '5000001, 9000\n'); rmSync(asked)
+    const cpu = submit(env, ['cpu', '--label', 'cpu', '--', process.execPath, '-e', 'setTimeout(() => {}, 2500)']), third = (await logged(home, 3)).find((o) => o.id === cpu.id)
+    is([third?.code, gpuOf(third), existsSync(asked)], [0, {}, false], 'and for a CPU job the card is not asked once')
+  }
+
+  // ── wait-vram: waits for GPU memory outside the queue. Two agents wrote that loop by hand in a day ──
+  {
+    const is = (got, want, what) => check(isDeepStrictEqual(got, want), `${what} (${JSON.stringify(got)})`)
+    const { home, env } = fresh(); homes.push(home)
+    const run = (seq, args, more) => heavy({ ...env, VW_HEAVY_VRAM_SEQ: seq, ...more }, ['wait-vram', ...args])
+    const json = (r) => { const { waitedMs, ...rest } = JSON.parse(r.stdout); return [r.code, waitedMs >= 0, rest] }
+    const none = { totalMb: 0, count: 0, procs: [] }, card = (freeMb) => ({ freeMb, totalMb: 24564, usedMb: 24564 - freeMb, utilPct: null })
+    is(json(run('600,7000,7000,7000', ['6500', '--interval', '0.02', '--json'])), [0, true, { ok: true, timedOut: false, needMb: 6500, streak: 3, reached: 3, vram: card(7000), outsideGpu: none }], 'it is ready after three readings in a row')
+    // (The reading it ends on tells how many it took.)
+    is(json(run('7001,7002,600,7004,7005,7006,7007', ['6500', '--interval=0', '--streak=3', '--json']))[2].vram.freeMb, 7006, 'one below begins the count again')
+    is(json(run('6499,6500', ['6500', '--interval', '0', '--streak', '1', '--json']))[2].vram.freeMb, 6500, 'just enough is enough')
+    is(json(run('7000,x,7002,7003,7004', ['6500', '--interval', '0', '--json']))[2].vram.freeMb, 7004, 'a reading that fails begins it again too')
+    is(json(run('7000,x', ['6500', '--interval', '0', '--json'])), [2, true, { ok: false, timedOut: false, needMb: 6500, streak: 3, reached: 0, vram: null, outsideGpu: null }], 'and three that fail end it')
+    const apps = { VW_HEAVY_PROC: join(home, 'proc'), VW_HEAVY_GPU_APPS: '[{"pid":5000001,"vramMb":20480}]' }
+    const late = run('600', ['6500', '--interval', '60', '--max', '0.3', '--json'], apps)
+    is(json(late), [124, true, { ok: false, timedOut: true, needMb: 6500, streak: 3, reached: 0, vram: card(600), outsideGpu: { totalMb: 20480, count: 1, procs: [{ pid: 5_000_001, vramMb: 20480, label: 'process' }] } }], 'by --max it stops, however long the interval')
+    check(late.stderr === '' && late.stdout.trim().split('\n').length === 1, 'with --json that is all it prints')
+    const text = run('600', ['6500', '--interval', '0.02', '--max', '0.3'], apps), lines = text.stdout.trim().split('\n'), who = ' — outside GPU (1 process, 20.0 GB VRAM): 20480 MB pid 5000001 process'
+    check(text.code === 124 && lines.length === 2 && lines[0] === `heavy: waiting for 6500 MB VRAM: 600 MB free, 0/3 readings${who}` && lines[1].startsWith('heavy: still 600 MB VRAM free (needs 6500 MB, 0/3 readings) after ') && lines[1].endsWith(who), `in words it says who has the card, once in a while (${lines.join(' | ')})`)
+    const ready = run('7000', ['6500', '--interval', '0', '--streak', '1'])
+    check(ready.code === 0 && ready.stdout === 'heavy: 7000 MB VRAM free (needs 6500 MB, 1 reading) after 0 s\n', `and when it is ready (${ready.stdout.trim()})`)
+
+    const bad = [[], ['x'], ['0'], ['-5'], [''], ['1e3'], ['Infinity'], ['5', '6'], ['5', '--streak', '0'], ['5', '--streak', '1.5'], ['5', '--streak', '-1'], ['5', '--streak'], ['5', '--interval', '-1'], ['5', '--interval', 'NaN'], ['5', '--interval='], ['5', '--max', '0'], ['5', '--max', 'Infinity'], ['5', '--max', '-1'], ['5', '--max', '1', '--max', '2'], ['5', '--nope'], ['99999']]
+    const wrong = bad.filter((args) => { const r = run('7000', args); return r.code !== 2 || r.stdout !== '' || !r.stderr.startsWith('heavy wait-vram: ') })
+    is(wrong, [], `${bad.length} wrong ways to ask are refused with 2, more than the card has among them`)
+    const bare = { ...env, PATH: home }
+    delete bare.VW_HEAVY_VRAM_FREE_MB
+    const gone = heavy(bare, ['wait-vram', '5'])
+    check(gone.code === 2 && gone.stdout === '' && /nvidia-smi does not say/.test(gone.stderr), `and so it is without nvidia-smi (${gone.stderr.trim()})`)
+    is(readdirSync(join(home, '.village')), [], 'nothing of the queue is made or touched by any of it')
+  }
+
+  // ── A GPU job submitted to a full card starts all the same: submit says so, on stderr ──
+  {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const env = { ...baseEnv, VW_HEAVY_PROC: join(home, 'proc'), VW_HEAVY_VRAM_FREE_MB: '600', VW_HEAVY_GPU_UTIL: '99', VW_HEAVY_GPU_APPS: '[{"pid":5000001,"vramMb":20480}]' }, quick = ['--', process.execPath, '-e', '0']
+    const told = heavy(env, ['submit', 'gpu', '--vram', '5000', ...quick])
+    check(told.code === 0 && isDeepStrictEqual(Object.keys(JSON.parse(told.stdout)), ['id', 'runnerPid', 'position', 'log']), 'stdout is the job alone')
+    check(told.stderr === 'heavy: note: only 600 MB VRAM is free now — outside GPU (1 process, 20.0 GB VRAM, 99% util): 20480 MB pid 5000001 process; the first GPU job does not wait on VRAM: to wait for it, run node engine/heavy.ts wait-vram 7048 before submitting\n', `and the note on stderr (${told.stderr.trim()})`)
+    await logged(home, 1)
+    const own = heavy(env, ['submit', 'gpu', ...quick])
+    check(own.stderr.includes('wait-vram 3584 '), 'without --vram it is what the kind takes')
+    await logged(home, 2)
+    const quiet = [heavy(env, ['submit', 'cpu', ...quick]), heavy({ ...env, VW_HEAVY_VRAM_FREE_MB: '7048' }, ['submit', 'gpu', '--vram', '5000', ...quick])]
+    check(quiet.every((r) => r.code === 0 && r.stderr === '' && JSON.parse(r.stdout).id), 'nothing is said of a CPU job or where there is room')
+    const done = await logged(home, 4)
+    check(done.length === 4 && done.every((e) => e.code === 0), 'and all of them ran')
   }
 
   // ── ram.json as it is read: one reading for a decision and its numbers, and a null in it is not a missing one ──
