@@ -1877,6 +1877,13 @@ fn ignSmoke(px: vec2f, t: f32) -> f32 {
   return fract(52.9829189 * fract(dot(px + vec2f(jitter), vec2f(0.06711056, 0.00583715))));
 }
 
+// Smoke between the lens and the player is thinned, or a camera inside the plume sees them through a flat brown veil
+// (#3196). The chase eye is 43 to 50 cells from the player's chest: the smoke is thin to 30 cells and whole from 64, where
+// a blast seen from the street begins. A share always stays, so the room still looks smoky and no clear bubble shows.
+const LENS_THIN = 30.0;
+const LENS_WHOLE = 64.0;
+const LENS_LEFT = 0.15;
+
 fn evalSmokeVolume(in: VsOut) -> vec4f {
   let ndc = vec2f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
   let rd = normalize(
@@ -1935,7 +1942,8 @@ fn evalSmokeVolume(in: VsOut) -> vec4f {
     let temp = v.y;
     if (dens > 0.015 || temp > 0.25) {
       let softScene = smoothstep(0.0, 6.0, sceneRayT - t);
-      let sigma = (dens * 0.145 + max(temp - 0.3, 0.0) * 0.055) * softScene;
+      let lens = mix(LENS_LEFT, 1.0, smoothstep(LENS_THIN, LENS_WHOLE, t));
+      let sigma = (dens * 0.145 + max(temp - 0.3, 0.0) * 0.055) * softScene * lens;
       let sampleAlpha = 1.0 - exp(-sigma * stepLen);
 
       // Cheap directional self-shadow step toward the sun for billowing volume depth.
@@ -1954,7 +1962,7 @@ fn evalSmokeVolume(in: VsOut) -> vec4f {
         mix(vec3f(1.5, 0.26, 0.02), vec3f(4.2, 1.55, 0.14), smoothstep(0.0, 0.55, hot)),
         vec3f(7.2, 5.4, 2.5),
         smoothstep(0.55, 1.0, hot),
-      ) * (hot * hot) * softScene;
+      ) * (hot * hot) * softScene * lens;
 
       accRgb += trans * (litSmoke * sampleAlpha + fireRgb * (stepLen * 0.075));
       trans *= (1.0 - sampleAlpha);
