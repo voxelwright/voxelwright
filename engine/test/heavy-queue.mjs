@@ -384,16 +384,24 @@ try {
   {
     const { home, env } = fresh(); homes.push(home)
     const out = join(home, 'gpu.json')
-    const probe = `const fs=require('fs');const p=process.env.HOME+'/.village/engine/turns';const places=fs.existsSync(p)?fs.readdirSync(p):[];const holder=places.map(n=>Number(fs.readFileSync(p+'/'+n+'/pid','utf8')));fs.writeFileSync(${JSON.stringify(out)},JSON.stringify({turn:process.env.ENGINE_TURN,ref:process.env.ENGINE_TURN_LEASE_REF,tmp:process.env.TMPDIR,state:process.env.VW_WORKBENCH_STATE,places:places.length,holder,me:process.pid,ppid:process.ppid,tmpThere:fs.existsSync(process.env.TMPDIR)}))`
-    const job = submit(env, ['gpu', '--', process.execPath, '-e', probe])
+    const probe = `const fs=require('fs');const p=process.env.HOME+'/.village/engine/turns';const places=fs.existsSync(p)?fs.readdirSync(p):[];const holder=places.map(n=>Number(fs.readFileSync(p+'/'+n+'/pid','utf8')));fs.writeFileSync(${JSON.stringify(out)},JSON.stringify({cls:process.env.VW_HEAVY_CLASS,turn:process.env.ENGINE_TURN,ref:process.env.ENGINE_TURN_LEASE_REF,tmp:process.env.TMPDIR,state:process.env.VW_WORKBENCH_STATE,places:places.length,holder,me:process.pid,ppid:process.ppid,tmpThere:fs.existsSync(process.env.TMPDIR)}))`
+    const job = submit({ ...env, VW_HEAVY_CLASS: 'cpu' }, ['gpu', '--', process.execPath, '-e', probe])
     const [e] = await logged(home, 1)
     const seen = JSON.parse(readFileSync(out, 'utf8'))
     check(seen.turn === '1' && !!seen.ref && seen.places === 1 && seen.holder[0] === job.runnerPid, 'the job ran on one GPU turn, held by its runner for it (ENGINE_TURN lent)')
+    check(seen.cls === 'gpu', `a GPU job is told its class, whatever the submitting shell had (VW_HEAVY_CLASS=${seen.cls})`)
     check(Number.isFinite(e.turnAt) && e.turnAt >= e.started, 'the log says when the turn was had')
     check(seen.tmpThere && seen.tmp.startsWith(join(home, '.cache', 'vw-heavy')) && !existsSync(seen.tmp), `temp files under ~/.cache (${seen.tmp.slice(home.length)}), removed after`)
     check(seen.state === join(home, '.cache', 'vw-heavy', job.id, 'daemon.json'), 'a workbench state file of the job\'s own, so it reuses no daemon')
     const places = existsSync(join(home, '.village', 'engine', 'turns')) ? readdirSync(join(home, '.village', 'engine', 'turns')) : []
     check(places.length === 0, 'and the turn was given back')
+  }
+
+  // ── A CPU job is told it has no GPU, also when a GPU job submitted it (test/all.mjs refuses to draw there, #3004) ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const r = heavy({ ...env, VW_HEAVY_CLASS: 'gpu' }, ['cpu', '--', process.execPath, '-e', "console.log('class=' + process.env.VW_HEAVY_CLASS)"])
+    check(r.code === 0 && /^class=cpu$/m.test(r.out), `a CPU job is told its class, whatever the submitting shell had (exit ${r.code}, ${/class=\w+/.exec(r.out)?.[0]})`)
   }
 
   // ── Orphans: a daemon a job leaves (detached, as workbench.ts starts one) is stopped by its recorded number ──
