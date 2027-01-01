@@ -3,7 +3,7 @@
 // what SCTP would (`room` bytes nobody sees, then `bufferedAmount`) and deliver at the speed the test says. No network.
 //
 //   node --test --test-force-exit --experimental-test-module-mocks test/newest-pose.mjs
-// (Without --test, `--door ../other.mjs` runs another copy of the door, to see the first of these fail on an older one.)
+// (Without --test, `--door ../other.ts` runs another copy of the door, to see the first of these fail on an older one.)
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -120,7 +120,7 @@ class Peer extends EventTarget {
 mock.module('node-datachannel/polyfill', { namedExports: { RTCPeerConnection: Peer } })
 mock.module('node-datachannel', { namedExports: { setSctpSettings: (s) => { room = s.sendBufferSize ?? room } } })
 globalThis.WebSocket = class { static last; readyState = 1; constructor() { globalThis.WebSocket.last = this; setTimeout(() => this.onopen?.()) } send() {} close() { this.onclose?.() } }
-const { door } = await import(arg('door', '../door.mjs'))
+const { door } = await import(arg('door', '../door.ts'))
 
 /** A door with one page let in and its stream open: `says`, whether it is a page that says what it has got. */
 async function joined(t0, says) {

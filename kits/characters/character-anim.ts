@@ -44,6 +44,8 @@ import { applyRagdollPose, blendSimilarity, decomposeSimilarity, ragdollRigFor, 
 import type { DrawnBody } from '../../engine/page/ragdoll-bridge.ts'
 import type { Carried } from '../../engine/page/decks.ts'
 import type { DrawnJoints } from '../../engine/page/character-renderer.ts'
+import { skinShoes, surface as shoeSurface } from './shoe-contacts.ts'
+import { TAKES } from './climb-clips.ts'
 import { climbOver } from './character-climb.ts'
 import { createWeaponHold, dropHold, holdWeapon, placeHeld, straighten, type WeaponHold } from './weapon-hold.ts'
 import { RISES, type RiseTake } from './character-rise.ts'
@@ -356,6 +358,12 @@ export interface CharacterAnimInstance {
   wasInCar: boolean
   /** Getting up after a fall: how far the body was last moved onto what carries it, and when (seconds into the rise). */
   letDown: { since: number; dy: number }
+  /** Height of the heavy landing, whether the take is still playing, and each ankle's last uncorrected height and lift (-1 when free). */
+  landed: {
+    y: number; since: number; inTake: boolean; blending: boolean; ankle: Float64Array; lift: Float64Array
+    /** A sole sample resting on the lip and its world coordinates. */
+    contact: { at: number; x: number; z: number; off: boolean; dx: number; dz: number }[]
+  }
   /** Searches the motion set its figure wears, if it does (`motion-match.ts`), and whether that is what plays. */
   matcher: Matcher | null
   matched: boolean
@@ -393,6 +401,8 @@ interface HeldShoe {
   step: number; fromX: number; fromZ: number
   /** The step is a catch on the run (`CATCHES`): the leg could give no more. */
   quick: boolean
+  /** How high the step has it (world cells). */
+  up: number
 }
 
 /**
@@ -545,12 +555,16 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     basePlanRate: 1,
     wasInCar: false,
     letDown: { since: Infinity, dy: 0 },
+    landed: {
+      y: NaN, since: 0, inTake: false, blending: false, ankle: new Float64Array(2), lift: new Float64Array(2),
+      contact: [0, 1].map(() => ({ at: -1, x: 0, z: 0, off: false, dx: 0, dz: 0 })),
+    },
     matcher: null,
     matched: false,
     treads: 0, shoeUp: [0, 0],
     offX: 0,
     offZ: 0,
-    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false }],
+    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0 }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0 }],
     beforeShoes: new Float32Array(24),
     toesAt: new Float64Array(6),
     toesGo: new Float64Array(6),
@@ -2156,6 +2170,8 @@ function matchedPlan(inst: CharacterAnimInstance, p: Person, plan: GraphEvaluati
   let from: { pose: Float32Array; yaw: number } | undefined
   if (enters) {
     const yaw = inst.hasFacing ? inst.facing : p.yaw
+    // The matcher uses the same uncorrected pose as the toe velocities and blend history.
+    if (inst.hasOut && Number.isFinite(inst.landed.y)) forwardKinematics(asset, inst.outT, inst.outR, inst.outS, inst.worldMats)
     readPose(inst, yaw)
     from = { pose: POSE_NOW, yaw }
   }
@@ -2203,7 +2219,8 @@ function keepToes(inst: CharacterAnimInstance, anchor: readonly number[], dt: nu
     if (node < 0) return
     drawnAtNode(inst, node, anchor, TOE_AT)
     for (let a = 0; a < 3; a++) {
-      toesGo[k * 3 + a] = dt > 1e-4 ? (TOE_AT[a] - toesAt[k * 3 + a]) / dt : 0
+      // (A frame drawn twice at one moment says nothing of how fast the toe goes.)
+      if (dt > 1e-4) toesGo[k * 3 + a] = (TOE_AT[a] - toesAt[k * 3 + a]) / dt
       toesAt[k * 3 + a] = TOE_AT[a]
     }
   }
@@ -2220,9 +2237,9 @@ function standsStill(inst: CharacterAnimInstance, p: Person): boolean {
 }
 
 /** The last drawn leg already includes the step back under a stopped body. When the next take
- * continues that step, blend from the leg before the fit or holdShoes adds its lift and travel twice. */
-function resumeShuffle(inst: CharacterAnimInstance, p: Person): void {
-  if (!standsStill(inst, p)) return
+ * continues that step, blend from the leg before the fit or holdShoes adds its lift and travel twice. Returns which shoe, or -1. */
+function resumeShuffle(inst: CharacterAnimInstance, p: Person): number {
+  if (!standsStill(inst, p)) return -1
   const rig = limbRigFor(inst.asset), contacts = inst.matcher!.now.contacts
   for (const k of [0, 1] as const) {
     const shoe = inst.shoes[k], leg = k ? rig.legR : rig.legL
@@ -2230,13 +2247,32 @@ function resumeShuffle(inst: CharacterAnimInstance, p: Person): void {
     if (!shoe.step && !needsShuffle(shoe, inst.shoes[1 - k], SHUFFLES.off)) continue
     let from = k * 12
     for (const node of leg) for (let i = 0; i < 4; i++) inst.inertializer.srcR[node * 4 + i] = inst.beforeShoes[from++]
-    return // As in holdShoes, only one shoe steps at a time.
+    return k // As in holdShoes, only one shoe steps at a time.
   }
+  return -1
+}
+
+/** A toe slower than this is as good as down where the next take has it stand already (world cells a second). */
+const TOE_LANDS = 20
+
+/** One take has gone over to another: the blend sets out from the legs as they were drawn, held shoes and all, so what a shoe was
+ * held by is not added a second time. One that stood, and that the new take has standing too, stays where it was drawn: that take has the
+ * body turn and travel otherwise, and would take it along before it is held again (#2962). One it has in the air already goes with the
+ * blend: held for that one frame, the knee snapped straight and back. A shoe about to be picked up because the leg could give no more, or on
+ * its way, is still picked up, from where it was drawn: held again instead, it did the same. Wants the toe as it is now in TOE_AT. */
+function handOver(inst: CharacterAnimInstance, k: 0 | 1, carries: boolean): void {
+  const shoe = inst.shoes[k], { toesAt, toesGo } = inst, o = k * 3
+  const catches = carries && shoe.quick
+  const stood = carries && (catches || shoe.on && !shoe.step || Math.hypot(toesGo[o], toesGo[o + 1], toesGo[o + 2]) < TOE_LANDS)
+  shoe.on = stood; shoe.step = catches ? 1e-6 : 0; shoe.quick = catches; shoe.up = 0
+  shoe.x = toesAt[o]; shoe.z = toesAt[o + 2]
+  shoe.byX = shoe.fromX = stood ? shoe.x - TOE_AT[0] : 0; shoe.byZ = shoe.fromZ = stood ? shoe.z - TOE_AT[2] : 0
 }
 
 /** Holds each shoe the recording says carries the body where it came down, until it lifts again: whatever the drawn body is
- * let back by, a take played a little quick or slow, or two of them blended, does not show at the ground. */
-function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], contacts: number, dt: number): void {
+ * let back by, a take played a little quick or slow, or two of them blended, does not show at the ground. `changed`: this frame is the
+ * first of another take (`handOver`), but for the shoe `resumed` (`resumeShuffle`). */
+function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], contacts: number, dt: number, changed: boolean, resumed: number): void {
   const rig = limbRigFor(inst.asset), wm = inst.worldMats, scale = inst.variety.heightScale, c = Math.cos(inst.facing), s = Math.sin(inst.facing)
   const creeps = heldUp(inst) === 'creeps', by = creeps ? CREEPS : SHUFFLES
   const stands = creeps || standsStill(inst, p)
@@ -2247,6 +2283,7 @@ function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
     drawnAtNode(inst, toe, anchor, TOE_AT)
     let lift = 0
     const carries = !!(contacts & SHOE_CONTACT[k])
+    if (changed && k !== resumed) handOver(inst, k, carries)
     if (carries) {
       let to = k * 12
       for (const node of leg) for (let i = 0; i < 4; i++) inst.beforeShoes[to++] = inst.localR[node * 4 + i]
@@ -2257,11 +2294,11 @@ function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
       shoe.step = Math.min(1, shoe.step + dt / how.seconds)
       const left = 1 - smoothstep01(shoe.step)
       shoe.byX = shoe.fromX * left; shoe.byZ = shoe.fromZ * left
-      lift = how.lift * Math.sin(Math.PI * shoe.step)
+      lift = shoe.up = how.lift * Math.sin(Math.PI * shoe.step)
       shoe.x = TOE_AT[0] + shoe.byX; shoe.z = TOE_AT[2] + shoe.byZ
       if (shoe.step === 1) { shoe.step = 0; shoe.quick = false }
     } else if (carries) {
-      shoe.step = 0; shoe.quick = false
+      shoe.step = 0; shoe.quick = false; shoe.up = 0
       if (!shoe.on) { shoe.on = true; shoe.x = TOE_AT[0] + shoe.byX; shoe.z = TOE_AT[2] + shoe.byZ }
       shoe.byX = shoe.x - TOE_AT[0]; shoe.byZ = shoe.z - TOE_AT[2]
       const far = Math.hypot(shoe.byX, shoe.byZ)
@@ -2270,7 +2307,12 @@ function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
       if (far > HELD_MOST && !(stands && inst.shoes[1 - k].step)) {
         shoe.step = 1e-6; shoe.quick = true; shoe.fromX = shoe.byX; shoe.fromZ = shoe.byZ
       }
-    } else { shoe.on = false; shoe.step = 0; shoe.quick = false; const kept = Math.exp(-dt / LETS_GO); shoe.byX *= kept; shoe.byZ *= kept }
+    } else {
+      // (A step the take's own lift cuts short goes back to it as the rest does, or the shoe dropped out of it at once.)
+      const kept = Math.exp(-dt / LETS_GO)
+      shoe.on = false; shoe.step = 0; shoe.quick = false; shoe.byX *= kept; shoe.byZ *= kept
+      shoe.up = shoe.up * kept < 0.02 ? 0 : shoe.up * kept; lift = shoe.up
+    }
     if (Math.hypot(shoe.byX, shoe.byZ) < 0.02 && !lift) continue
     const f = leg[2] * 16 + 12, h = leg[0] * 16 + 12, x = (c * shoe.byX + s * shoe.byZ) / scale, z = (c * shoe.byZ - s * shoe.byX) / scale
     const toX = wm[f] - wm[h] + x, toZ = wm[f+2] - wm[h+2] + z, reach = reachOf(wm, leg, toX, toZ)
@@ -3099,14 +3141,15 @@ function nodeTransScaleFor(asset: CharacterAsset): Float32Array<ArrayBuffer> {
 
 /** What it stands on has gone on since it was last drawn (a car's roof): every place in the world that this body keeps, its
  * shoes', its last placement, goes with it, so that what is left between two frames is the body's own doing. */
-function goAlong(inst: CharacterAnimInstance, p: Person): void {
+function goAlong(inst: CharacterAnimInstance, p: Person): boolean {
   const to = p.carried, was = inst.carried
-  if (!to || !was) { inst.carried = to ? { ...to } : null; return }
+  if (!to || !was) { inst.carried = to ? { ...to } : null; return !!(to?.vx || to?.vz) }
   const turn = to.turn - was.turn, dy = to.y - was.y, c = Math.cos(turn), s = Math.sin(turn)
   // (Stepped onto something that goes, it goes by so much less over it. While that gathers speed it takes the body along.)
   const steps = !was.vx && !was.vz || !to.vx && !to.vz, dvx = steps ? was.vx - to.vx : 0, dvz = steps ? was.vz - to.vz : 0
   inst.velX += dvx; inst.velZ += dvz; inst.trailingX += dvx; inst.trailingZ += dvz
-  if (turn || dy || to.x !== was.x || to.z !== was.z) {
+  const moved = !!(turn || dy || to.x !== was.x || to.z !== was.z)
+  if (moved) {
     const x = (px: number, pz: number) => c * (px - was.x) - s * (pz - was.z) + to.x, z = (px: number, pz: number) => s * (px - was.x) + c * (pz - was.z) + to.z
     const placed = (m: Float32Array, from: [number, number, number]) => {
       const px = m[12] + from[0], pz = m[14] + from[2]
@@ -3120,6 +3163,11 @@ function goAlong(inst: CharacterAnimInstance, p: Person): void {
     for (const shoe of [...inst.turnShoes, ...inst.shoes]) { const sx = shoe.x; shoe.x = x(sx, shoe.z); shoe.z = z(sx, shoe.z) }
     for (const k of [0, 3]) { const sx = toesAt[k]; toesAt[k] = x(sx, toesAt[k + 2]); toesAt[k + 1] += dy; toesAt[k + 2] = z(sx, toesAt[k + 2]) }
     inst.lastGroundY += dy
+    if (dy && Number.isFinite(inst.landed.y)) {
+      inst.landed.y += dy
+      inst.landed.ankle[0] += dy
+      inst.landed.ankle[1] += dy
+    }
     if (turn) {
       const round = (v: Float64Array | [number, number, number], k: number) => { const a = v[k], b = v[k + 2]; v[k] = c * a - s * b; v[k + 2] = s * a + c * b }
       round(toesGo, 0); round(toesGo, 3); round(outGoes, 0); round(snapGoes, 0)
@@ -3135,6 +3183,8 @@ function goAlong(inst: CharacterAnimInstance, p: Person): void {
     inst.matcher?.carried(turn, { x: lastAt[0], z: lastAt[2], yaw: p.yaw })
   }
   Object.assign(was, to)
+  // The mover supplies cumulative carried coordinates even when standing on pavement.
+  return moved || !!(to.vx || to.vz)
 }
 
 /**
@@ -3616,6 +3666,113 @@ function fitFootFloor(inst: CharacterAnimInstance, p: Person, maxDrop: number): 
   return lifted
 }
 
+// Measure both sides of a crown separately and skip pairs across a riser. The recorded pavement
+// has 4.63% crossfall. At 4.65% the 1.05-cell margin can add at most 0.49 cm to a ground sample.
+const landingPatch = new Float64Array(9)
+function levelLanding(ground: NonNullable<Person['footGround']>, [x, y, z]: Person['at']): boolean {
+  let across = -Infinity, along = -Infinity
+  for (let i = 0; i < landingPatch.length; i++) {
+    const h = landingPatch[i] = shoeSurface(ground, x + i % 3 - 1, z + Math.floor(i / 3) - 1, y)
+    if (!Number.isFinite(h)) return false
+    const dx = i % 3 ? Math.abs(h - landingPatch[i-1]) : Infinity, dz = i >= 3 ? Math.abs(h - landingPatch[i-3]) : Infinity
+    if (dx < ROAD_OFF) across = Math.max(across, dx)
+    if (dz < ROAD_OFF) along = Math.max(along, dz)
+  }
+  return Math.hypot(across, along) <= 0.0465
+}
+
+/** A heavy landing uses the ground under the drawn shoe, from heel to tip, even across a kerb. World cells. */
+function keepLandedSoles(inst: CharacterAnimInstance, p: Person, anchor: ArrayLike<number>, dt: number, ground: Person['footGround']): void {
+  const { landed, worldMats: wm, model: m } = inst
+  const heavy = p.climbing?.take === 'landHeavy' && p.climbing.t >= (TAKES.landHeavy?.down ?? 0)
+  if (heavy && !landed.inTake) {
+    landed.y = ground && levelLanding(ground, p.at) ? p.at[1] : NaN
+    landed.lift.fill(0)
+    landed.ankle.fill(NaN)
+    for (const contact of landed.contact) contact.dx = contact.dz = 0
+  }
+  landed.inTake = heavy
+  if (!Number.isFinite(landed.y)) return
+  const rig = limbRigFor(inst.asset)
+  if (!rig.legL || !rig.legR) return
+  landed.since = heavy ? 0 : landed.since + dt
+  landed.blending = heavy || landed.blending && inst.inertializer.active
+  // A shuffle need never lift either foot clear of a kerb. Ease out when the next move starts, too.
+  const moving = p.footMotion ? p.footMotion.requested > 0 :
+    (p.walking ?? 0) > 0.12 || (p.pace ?? 0) > 1 || Math.hypot(inst.velX, inst.velZ) > 2
+  const stands = ground && !p.aloft && !p.struck && (p.down ?? 0) <= 0.05 &&
+    (heavy || !p.climbing && !p.crouching && !p.move && !p.moveName && (!moving || landed.blending))
+  const scale = Math.hypot(m[4], m[5], m[6]), y = anchor[1] + m[13]
+  const middle = stands ? shoeSurface(ground, p.at[0], p.at[2], landed.y) : NaN
+  // The landing can roll a foot a cell sideways. Narrow that margin as the body settles over 0.4 s.
+  const roll = landed.blending ? 1 : Math.max(0, 1 - landed.since / 0.4)
+  const rim = 0.05 + roll
+  const { points, count } = skinShoes(cacheSupportSkin(inst.asset), inst.currJoints, 0, m, anchor)
+  let lifted = false
+  for (let k = 0; k < 2; k++) {
+    if (landed.lift[k] < 0) continue
+    const leg = k ? rig.legR : rig.legL, f = leg[2] * 16
+    const ax = anchor[0] + m[12] + m[0]*wm[f+12] + m[8]*wm[f+14]
+    const az = anchor[2] + m[14] + m[2]*wm[f+12] + m[10]*wm[f+14]
+    const contact = landed.contact[k], shoe = inst.shoes[k]
+    const settled = !roll && !shoe.step
+    if (!settled || !stands) { contact.at = -1; contact.off = false }
+    let sole = Infinity, floor = -Infinity, at = -1, px = 0, pz = 0, lower = false
+    for (let i = 0; i < count; i += 4) if (points[i] === 3+k) sole = Math.min(sole, points[i+2])
+    // Keep the point of contact on the lip through idle sway. A step or a slide releases it.
+    let dx = 0, dz = 0
+    if (contact.at >= 0) {
+      dx = contact.x - points[contact.at+1]; dz = contact.z - points[contact.at+3]
+      if (Math.hypot(dx, dz) > 0.15) { contact.at = -1; dx = dz = 0 }
+    }
+    if (stands && !contact.off && Math.abs(middle - landed.y) <= ROAD_OFF) for (let i = 0; i < count; i += 4) {
+      if (points[i] !== 3+k || points[i+2] > sole + 1) continue
+      const x = points[i+1] + dx, z = points[i+3] + dz, pad = rim / Math.max(0.3, Math.hypot(x - ax, z - az))
+      const sx = x + (x - ax) * pad, sz = z + (z - az) * pad
+      let h = shoeSurface(ground, sx, sz, landed.y)
+      // Only a real step has a destination. holdShoes winds the planted offset back to zero.
+      if (shoe.step && h < middle - ROAD_OFF) h = shoeSurface(ground, sx - shoe.byX, sz - shoe.byZ, landed.y)
+      if (h < middle - ROAD_OFF) lower = true
+      if (Math.abs(h - middle) <= ROAD_OFF && (at < 0 || points[i+2] < points[at+2])) {
+        at = i; px = sx; pz = sz; floor = h
+      }
+    }
+    const need = floor - (contact.at >= 0 && at >= 0 ? points[at+2] : sole)
+    if (settled && lower && contact.at < 0) {
+      contact.off = at < 0
+      contact.at = at; contact.x = px; contact.z = pz
+      if (at >= 0) { dx = px - points[at+1]; dz = pz - points[at+3] }
+    }
+    const ankle = y + m[1]*wm[f+12] + m[5]*wm[f+13] + m[9]*wm[f+14]
+    const step = Number.isFinite(landed.ankle[k]) ? ankle - landed.ankle[k] : 0, pace = dt * 8
+    landed.ankle[k] = ankle
+    // Cancel the ankle's own travel into or away from the ground. Ease any additional correction at 80 cm/s.
+    const lift = Math.max(0, landed.lift[k] - Math.max(0, step) - pace,
+      Math.min(need, landed.lift[k] + Math.max(0, -step) + pace))
+    landed.lift[k] = lift
+    // Apply the same speed limit sideways when a point on the lip takes hold or lets go.
+    const weight = Math.min(1, lift / 0.5)
+    const ux = dx * weight - contact.dx, uz = dz * weight - contact.dz
+    const distance = Math.hypot(ux, uz), part = distance > pace ? pace / distance : 1
+    contact.dx += ux * part; contact.dz += uz * part
+    if (lift < 1e-4 && Math.hypot(contact.dx, contact.dz) < 1e-4) {
+      const up = sole - (Number.isFinite(floor) ? floor : landed.y)
+      if (!stands || (!landed.blending && up > 0.55)) landed.lift[k] = -1
+      continue
+    }
+    quatFromMat(wm, f, FOOT_Q, 0)
+    const x = (m[0]*contact.dx + m[2]*contact.dz) / (scale * scale)
+    const z = (m[8]*contact.dx + m[10]*contact.dz) / (scale * scale)
+    fitLeg(inst, leg, wm[f+12] + x, wm[f+13] + lift / scale, wm[f+14] + z, 1, FOOT_Q)
+    lifted = true
+  }
+  if (landed.lift[0] < 0 && landed.lift[1] < 0) landed.y = NaN
+  if (lifted) {
+    forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
+    writeJointPalette(inst)
+  }
+}
+
 /** Clearance above `cabin.floorY` (world cells) so seated shoes rest on the footwell carpet and stay clear of the underbody tray. */
 const CABIN_FLOOR_MARGIN = 0.45
 /** Natural pedal/footrest dorsiflexion angle (rad, toes up above ankle). */
@@ -3747,6 +3904,7 @@ export function stepCharacterRootOnly(
   const targetYaw = p.ragdollPose?.yaw ?? p.yaw
   goAlong(inst, p)
   const teleported = advanceRootMotion(inst, p, dt)
+  if (teleported) inst.landed.y = NaN
   advanceIdleFidget(inst, p, dt, teleported, null)
 
   advanceFacing(inst, p, targetYaw, dt, teleported)
@@ -3811,7 +3969,7 @@ export function stepCharacterAnim(
   // Out of a car they turn from the way they were last drawn in it.
   if (inst.framed && !p.frame && inst.hasOut) inst.facing = Math.atan2(-inst.outModel[8], inst.outModel[10])
   inst.framed = !!p.frame
-  goAlong(inst, p)
+  const onMovingDeck = goAlong(inst, p)
   const teleported = advanceRootMotion(inst, p, dt)
 
   // Armed, the body faces the aim and may move any way: the legs go the way it moves (backwards past 105 degrees).
@@ -3847,6 +4005,7 @@ export function stepCharacterAnim(
   // Pass `inst.loco` even while a clip override is active so knockdown recovery clears stale history cleanly.
   const plan = carried(inst, p, chooseClipPlanForPerson(asset, p, override, inst.loco), dt, Boolean(override?.clip))
   const wasMatched = inst.matched
+  let changedTake = false, resumed = -1
   const matched = matchedPlan(inst, p, plan, override, lodTier, teleported, dt)
   // What is drawn stands where the recording's own steps have it, a little off the page's body: all from here on goes by that.
   const pageAt = p.at
@@ -3902,7 +4061,7 @@ export function stepCharacterAnim(
     } else if (decision.mode === 'inertialize') {
       const stop = freeMotion && want.clip === asset.clipAliases.idle && isGaitClip(asset, inst.activeClip)
       snapshotPose(inst, stop ? 2 * decision.duration : decision.duration, null, decision.blendModel)
-      if (matched && wasMatched) resumeShuffle(inst, p)
+      if (matched && wasMatched) { changedTake = !snapImmediate && !teleported; resumed = resumeShuffle(inst, p) }
       // (At a run on both sides of it: what they leave goes on as it went, or the body is dragged back to where it left it.)
       if (climbs && !override?.clip) for (let k = 0; k < 3; k++) inst.snapGoes[k] = inst.outGoes[k]
       if (stop) inst.inertializer.followThrough = asset.upperBodyMask
@@ -4264,7 +4423,7 @@ export function stepCharacterAnim(
     inst.turnToe = -1
     inst.pivotAge = Infinity
     inst.pivotDrop = 0
-    holdShoes(inst, p, anchor, inst.matcher!.now.contacts, dt)
+    holdShoes(inst, p, anchor, inst.matcher!.now.contacts, dt, changedTake, resumed)
   } else if (freeStep && (level || p.footGround) && lodTier === 0 && !p.crouching && !p.aloft && !p.frame && !p.struck &&
       (inst.pivotAge < Infinity || inst.pivotDrop > 0.001)) {
     turnStep(inst, p, anchor, dt * (motion.timeScale ?? 1))
@@ -4355,6 +4514,15 @@ export function stepCharacterAnim(
 
   if (asset.jointNodes.length > 0) {
     writeJointPalette(inst)
+    // Fit the visible pose last so the lift never feeds back into a clip blend or the next step.
+    if (teleported || snapImmediate) {
+      inst.landed.y = NaN
+      inst.landed.inTake = false
+    } else {
+      // Stop asking for support on a deck, in a car or out of the walking pose. Fade any lift with the pose.
+      const onFoot = !onMovingDeck && !p.inCar && !p.carEntry && !ragOn && !p.frame && !override?.clip && lodTier < 2
+      keepLandedSoles(inst, p, anchor, poseDt, onFoot ? p.footGround : undefined)
+    }
   } else {
     mulMat4Into(asset.rootNorm, 0, asset.bindMeshMatrix, 0, inst.currJoints, 0)
   }
