@@ -869,7 +869,7 @@ export function createPostOverlayFx(
           v4SmokeDrawScratch.sunDir = march.sun.s
           v4SmokeDrawScratch.day = march.day
           v4SmokeDrawScratch.withReactive = useReact
-          v4SmokeDrawScratch.runner = smokeRunner(ph, v.eye, frameInput.drawPeople ? deps.getFolk() : null)
+          v4SmokeDrawScratch.runner = smokeRunner(ph, v.eye, frameInput.drawPeople && !deps.getShot?.() ? deps.getFolk() : null)
           overlayGraph.addPass({
             name: 'post-gpu-smoke',
             kind: 'render',

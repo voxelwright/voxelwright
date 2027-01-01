@@ -14,7 +14,8 @@ export interface SmokeRunnerHooks {
 
 /**
  * Cells from the eye to the player's chest, or 0 where this frame is not seen from behind a player on foot: another
- * camera has it, or their body is not in it. `people`: who draws the people of this frame, null in one that draws none.
+ * camera has it, or their body is not in it. `people`: who draws the people of this frame, null in one that
+ * draws none or that a `CameraShot` has.
  */
 export function smokeRunner(hooks: SmokeRunnerHooks | null, eye: readonly number[], people: Pick<People, 'hideOwn'> | null): number {
   const me = hooks?.me

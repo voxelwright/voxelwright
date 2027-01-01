@@ -159,7 +159,7 @@ console.log('wire fog and native TSR')
     record(pass, volume) { events.push(volume === fog ? 'fogged' : 'inline') },
   }
   const alive = { inside: false }, hooks = { alive }
-  let plume = null, folk = null
+  let plume = null, folk = null, shot = null
   const off = new Set(['contact', 'hiz'])
   let pieces = null
   const renderer = createOverlayRenderer({
@@ -171,7 +171,7 @@ console.log('wire fog and native TSR')
     getCarWheels: none, getFalling: () => pieces, getShade: none, getRoadTracks: none, getFolk: () => folk, getDebris: none,
     getSmoke: none, getCombat: none, getStaff: none, getPodiumRefl: none, getSkyLut: none, getNeighborhood: none,
     getWalkInSys: none, getRacing: none, getShaderProbeGpu: none, getEagerAll: none, getSeenFirst: none,
-    getCarplayUnit: none, getPlayHooks: () => hooks, getGpuSmokeGrid: () => plume,
+    getCarplayUnit: none, getPlayHooks: () => hooks, getShot: () => shot, getGpuSmokeGrid: () => plume,
     march: {
       day: 1, rain: 0, cloud: 0, sun: { s: [0, 1, 0] }, moon: { light: 0 },
       surfaceAuxView: {}, vis0View: {}, vis1View: {}, velocityView: 'velocity', localLights: { feedFroxel() {} },
@@ -439,6 +439,7 @@ console.log('wire fog and native TSR')
   not('getting into a car', () => { me.carEntryPose = {} }, () => { me.carEntryPose = null })
   not('of free flight, or with the eye too near the body to draw it', () => { me.visible = false }, () => { me.visible = true })
   not('a film camera has', () => { film.lens = { p: [10, 1, 0], yaw: 0, pitch: 0, fov: 50 } }, () => { film.lens = null })
+  not('a garage or the intro has the camera', () => { shot = {} }, () => { shot = null })
   not('with people off', () => { frame.drawPeople = false }, () => { frame.drawPeople = true })
   not('with their own body hidden', () => { folk.hideOwn = true }, () => { folk.hideOwn = false })
   // Nothing is kept over the frames that draw no plume: the next blast is told what is so then.
