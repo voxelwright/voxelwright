@@ -174,38 +174,134 @@ test('a brick told of again for what broke behind its trim is drawn as it was', 
   assert.equal(lost, 0, 'trim is drawn as another thing')
 })
 
-/** A cell of trim, and what the survey has under it. */
+/** A cell of trim (bricks near: an unloaded one answers with its survey until it is written), and what the survey has under it. */
 function trimCell(c: { store: Core; physics: Core }, want: (under: number) => boolean) {
   for (const p of each()) if (p[1] > GROUND + 4 && c.store.paged_kind(...p) & FINE && want(c.physics.world_kind(...p))) return p
   return assert.fail('no such trim in the test window')
 }
 const piece = ([x, y, z]: P) => fineRows(Int32Array.of(x * 4, x * 4 + 2, y * 4, z * 4, 10), [x, y, z, x + 1, y + 1, z + 1])
 
-test('a pane broken under trim that stays drawn is air to the page, and comes back only with its group', async () => {
+const one = ([x, y, z]: P, kind: number) => rows(Int32Array.of(x, x + 1, y, z, kind), [x, y, z, x + 1, y + 1, z + 1])
+const round = ([x, y, z]: P) => [x - 16, y - 16, z - 16, x + 16, y + 16, z + 16]
+/** Another cell of the same brick, and a write that changes it: the whole brick is told of for it. */
+function beside(c: { store: Core }, at: P) {
+  const corner = at.map(v => v & ~3) as P
+  if (corner.every((v, a) => v === at[a])) corner[0]++
+  return one(corner, c.store.paged_kind(...corner) ? 0 : 7)
+}
+
+/** A pane under trim, and two blasts that break it and leave its trim drawn: `near` changes the picture of its brick, `far` no cell of it. */
+let found: Promise<{ at: P; drawn: number; near: Edit; far: Edit }> | undefined
+const pane = () => found ??= (async () => {
   const c = await cores(true)
   // One cell of glass goes further than wood from the same blast.
-  const at = trimCell(c, k => (k & 15) === GLASS), drawn = c.store.paged_kind(...at)
-  const from = [1, 2, 3, 4, 5, 6, 7, 8].map(d => [at[0], at[1], at[2] - d] as P)
-  let hit: P | undefined
-  for (const q of from) {
-    const s = city(), probe = await cores(true)
-    s.bodies_blast(...q, 3, -1, 0)
-    await probe.edit(ball(...q, 3, 0))
-    if (!s.world_kind(...at) && probe.store.paged_kind(...at) === drawn) { hit = q; break }
+  const at = trimCell(c, k => (k & 15) === GLASS), brick = at.map(v => v & ~3) as P
+  const cells = (s: Core) => Array.from({ length: 64 }, (_, i) => s.paged_kind(brick[0] + i % 4, brick[1] + (i >> 4), brick[2] + (i >> 2 & 3)))
+  const was = cells(c.store), drawn = c.store.paged_kind(...at)
+  let near: Edit | undefined, far: Edit | undefined
+  for (let d = 1; d < 12 && !far; d++) {
+    const hit: P = [at[0], at[1], at[2] - d], s = city(), probe = await cores(true), e = ball(...hit, 3, 0)
+    s.bodies_blast(...hit, 3, -1, 0)
+    await probe.edit(e)
+    if (s.world_kind(...at) || probe.store.paged_kind(...at) !== drawn) continue
+    if (cells(probe.store).some((k, i) => k !== was[i])) near = e
+    else far = e
   }
-  assert.ok(hit, 'no blast breaks the pane and leaves its trim')
-  assert.ok(c.page.world_stops(...at))
-  await c.edit(ball(...hit, 3, 0), 7)
-  assert.equal(c.store.paged_kind(...at), drawn)
-  await c.retire(7, [at[0] - 16, at[1] - 16, at[2] - 16, at[0] + 16, at[1] + 16, at[2] + 16])
-  assert.ok(c.page.world_stops(...at), 'the pane did not come back')
-  await c.edit(ball(...hit, 3, 0))
-  assert.equal(c.store.paged_kind(...at), drawn, 'the picture changed')
-  assert.equal(c.page.world_kind(...at), 0)
-  // And a later write beside it does not bring it back.
-  await c.edit(rows(Int32Array.of(1, 1, at[0], at[0] + 1, at[1] + 1, at[2], 0), [at[0], at[1] + 1, at[2], at[0] + 1, at[1] + 2, at[2] + 1]))
-  assert.equal(c.page.world_kind(...at), 0)
-})
+  assert.ok(near && far, 'no blast breaks the pane and leaves its trim')
+  return { at, drawn, near, far }
+})()
+
+for (const resident of [false, true]) {
+  const where = resident ? 'near' : 'unloaded'
+  test(`a pane broken under trim that stays drawn is air to the page, and comes back only with its group (${where})`, async () => {
+    const { at, drawn, near } = await pane(), c = await cores(resident)
+    assert.ok(c.page.world_stops(...at))
+    await c.edit(near, 7)
+    assert.equal(c.store.paged_kind(...at), drawn)
+    assert.equal(c.page.world_kind(...at), 0, 'the pane stands before its group is gone')
+    await c.retire(7, round(at))
+    assert.ok(c.page.world_stops(...at), 'the pane did not come back')
+    await c.edit(near)
+    assert.equal(c.store.paged_kind(...at), drawn, 'the picture changed')
+    assert.equal(c.page.world_kind(...at), 0)
+    // And a later write beside it does not bring it back.
+    const sent = c.patches.length
+    await c.edit(beside(c, at))
+    assert.ok(c.patches.length > sent, 'the later write changed nothing')
+    assert.equal(c.page.world_kind(...at), 0)
+  })
+
+  test(`a pane that a group broke and then a lasting blast stays broken without the group (${where})`, async () => {
+    const { at, drawn, near, far } = await pane()
+    for (const last of [far, near]) {
+      const c = await cores(resident)
+      await c.edit(near, 7)
+      await c.edit(last)
+      assert.equal(c.page.world_kind(...at), 0)
+      await c.retire(7, round(at))
+      assert.equal(c.page.world_kind(...at), 0, 'the pane came back with the group')
+      assert.equal(c.store.paged_kind(...at), drawn, 'the picture changed')
+      await c.edit(beside(c, at))
+      assert.equal(c.page.world_kind(...at), 0, 'the pane came back with a later write')
+    }
+  })
+
+  test(`a pane breaks in a brick that a group covers, beside it or over it (${where})`, async () => {
+    const { at, far } = await pane()
+    for (const over of [false, true]) {
+      const c = await cores(resident)
+      await c.edit(over ? one(at, 7) : beside(c, at), 7)
+      assert.ok(c.page.world_stops(...at))
+      await c.edit(far)
+      if (!over) assert.equal(c.page.world_kind(...at), 0, 'the page was not told')
+      await c.retire(7, round(at))
+      assert.ok(c.store.paged_kind(...at) & FINE)
+      assert.equal(c.page.world_kind(...at), 0, 'the pane came back with the group')
+    }
+  })
+
+  test(`a pane that only a group broke comes back where nothing else of its brick changed (${where})`, async () => {
+    const { at, far } = await pane()
+    for (const write of [false, true]) {
+      const c = await cores(resident), was = c.page.world_kind(...at)
+      await c.edit(far, 7)
+      assert.equal(c.page.world_kind(...at), 0)
+      if (write) await c.edit(beside(c, at))
+      assert.equal(c.page.world_kind(...at), 0)
+      await c.retire(7, round(at))
+      assert.equal(c.page.world_kind(...at), was, 'the pane is gone with the group')
+    }
+  })
+
+  test(`a finer edit that changes nothing leaves trim as it was (${where})`, async () => {
+    const c = await cores(resident), probe = await cores(true), at = trimCell(probe, k => k === 0)
+    const cut = (i: number) => fineRows(Int32Array.of(at[0] * 4 + i % 4, at[0] * 4 + i % 4 + 1, at[1] * 4 + (i >> 4), at[2] * 4 + (i >> 2 & 3), 0), [...at, at[0] + 1, at[1] + 1, at[2] + 1] as any)
+    let empty = -1
+    for (let i = 0; i < 64 && empty < 0; i++) {
+      const sent = probe.patches.length
+      await probe.edit(cut(i))
+      if (probe.patches.length === sent) empty = i
+    }
+    assert.ok(empty >= 0, 'no empty quarter in the trim')
+    await c.edit(cut(empty))
+    assert.equal(c.patches.length, 0, 'the cut changed something')
+    await c.edit(beside(c, at))
+    assert.ok(c.patches.length > 0)
+    assert.ok(!c.page.world_stops(...at), 'trim nobody touched stops a body')
+  })
+
+  test(`a group's piece of quarter cells on trim goes with the group (${where})`, async () => {
+    const c = await cores(resident), at = trimCell(await cores(true), k => k === 0)
+    await c.edit(beside(c, at))
+    assert.ok(!c.page.world_stops(...at))
+    await c.edit(piece(at), 7)
+    assert.ok(c.page.world_stops(...at))
+    await c.retire(7, round(at))
+    assert.ok(!c.page.world_stops(...at), 'the trim is a piece without its group')
+    await c.edit(piece(at))
+    assert.ok(c.page.world_stops(...at))
+  })
+}
 
 test('a piece a player makes of quarter cells is solid to the page, as before', async () => {
   const c = await cores(true)

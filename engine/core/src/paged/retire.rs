@@ -4,7 +4,7 @@
 use super::{
     Dirty, Error, FastMap, Key, Store,
     codec::*,
-    mutation::{Image, Layer, Retention},
+    mutation::{Image, Layer, Retention, TrimWrite},
     surface,
 };
 use crate::{Edit, Scratch};
@@ -158,6 +158,7 @@ impl Image {
         if self.fine.is_empty() && other.fine.is_empty() {
             return;
         }
+        self.behind.replace(mask, other.behind);
         self.fine.retain(|(i, ..)| mask & (1 << i) == 0);
         self.fine.extend(other.fine.iter().filter(|(i, ..)| mask & (1 << i) != 0).cloned());
         self.fine.sort_unstable_by_key(|v| v.0);
@@ -169,7 +170,7 @@ impl Removable {
     // blast over temporary air or a single FINE subcell cannot be handled by
     // simply revoking ownership of the whole visible cell. Batch the saved
     // bricks by depth and defer all replacements until publication succeeds.
-    pub fn underlay(&self, key: Key, dirty: &Dirty, s: &mut Scratch, edits: &[Edit], writes: &mut Writes) -> Result<FastMap<usize, u64>, Error> {
+    pub fn underlay(&self, key: Key, dirty: &Dirty, s: &mut Scratch, edits: &[Edit], trim: &mut TrimWrite, writes: &mut Writes) -> Result<FastMap<usize, u64>, Error> {
         let mut changed = FastMap::default();
         if self.saved.is_empty() {
             return Ok(changed);
@@ -187,13 +188,16 @@ impl Removable {
             if s.refused != 0 {
                 return Err(Error::Refused);
             }
+            trim.ask(key, s, touched.iter().map(|&(id, stack)| (id, &stack[depth].before)));
             for &(id, stack) in &touched {
                 let saved = &stack[depth];
                 let mut after = Image::read(s, id);
                 let diff = saved.before.difference(&after);
                 after.preserve_untouched(&saved.before, diff);
+                let broke = trim.carry(key, id, &saved.before, &mut after, diff);
                 let mask = saved.mask & diff;
-                if mask != 0 {
+                // What broke behind trim is not drawn, but it is permanent: the brick is kept and told of for it.
+                if mask | saved.mask & broke != 0 {
                     writes.hidden.push(((key, id), depth, after));
                     *changed.entry(id).or_default() |= mask;
                 }
@@ -202,15 +206,6 @@ impl Removable {
             touched.retain(|(_, stack)| stack.len() > depth);
         }
         Ok(changed)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.saved.is_empty()
-    }
-
-    /// The images temporary writes hide in a brick.
-    pub fn covered(&self, address: Address) -> impl Iterator<Item = &Image> {
-        self.saved.get(&address).into_iter().flatten().map(|s| &s.before)
     }
 
     #[inline]
@@ -300,8 +295,7 @@ impl Store {
                 changes.push((address, next, release));
             }
         }
-        self.publish(intent, patches, group, packet)?;
-        self.trims.retain(|_, t| t.retire(group));
+        self.publish(intent, patches, packet)?;
         self.removable.groups.remove(&group);
         for (address @ (key, id), next, release) in changes {
             if next.is_empty() {

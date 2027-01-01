@@ -1506,8 +1506,10 @@ fn a_cell_of_trim_answers_as_physics_does_and_keeps_its_fine_cells() {
     let trim = confirmed::TRIM;
     for bad in [
         vec![trim],
+        vec![trim, 0],
         vec![trim, 1],
         vec![trim, 1, 0, 1, 0],
+        vec![trim, 1, 0, 1, 0, 1 << 16],
         vec![trim, 1, 0, 0, 0],
         vec![trim, 1, 1, 1, 0, 0],
         vec![trim, 1, 0, 1 << 3, 0, 0],

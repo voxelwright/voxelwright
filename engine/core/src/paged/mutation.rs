@@ -42,6 +42,7 @@ pub(super) struct Image {
     pub attrs: Option<[u32; 64]>,
     // Keep nested blocks packed. A street has many identical 4³ grades.
     pub fine: Fine,
+    pub behind: Behind,
 }
 
 // A permanent empty near brick is a tombstone: an old sector arriving
@@ -55,54 +56,93 @@ pub(super) struct SavedBlocks {
 }
 
 /// What the drawn cells of one brick do not tell of its marked (FINE) cells. The survey's own are trim: physics
-/// has no finer cells, so a body finds what the unedited coarse survey has there (#3126).
-#[derive(Clone, Default, PartialEq)]
-pub(super) struct Trim {
+/// has no finer cells, so a body finds what the unedited coarse survey has there (#3126). It is a part of the image,
+/// so that a cover keeps it, a later blast reaches it there, and a retirement puts it back with the cells.
+/// Neither mask has a bit of a cell that is not marked.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Behind {
     /// Cells a finer edit wrote: not the survey's trim any more.
     placed: u64,
-    /// Cells whose coarse survey cell a blast took while the trim stayed drawn, by the group that did it.
-    broken: Vec<(u32, u64)>,
+    /// Cells whose coarse survey cell a blast took while the trim stayed drawn.
+    broken: u64,
 }
 
-impl Trim {
-    fn broken(&self, retired: Option<u32>) -> u64 {
-        self.broken.iter().filter(|(group, _)| Some(*group) != retired).fold(0, |m, (_, b)| m | b)
-    }
-
-    /// Forgets what a group broke. False where nothing is left to remember.
-    pub(super) fn retire(&mut self, group: u32) -> bool {
-        self.broken.retain(|(g, _)| *g != group);
-        self.placed != 0 || !self.broken.is_empty()
+impl Behind {
+    pub(super) fn replace(&mut self, mask: u64, other: Self) {
+        self.placed = self.placed & !mask | other.placed & mask;
+        self.broken = self.broken & !mask | other.broken & mask;
     }
 }
 
-pub(super) type Trims = FastMap<(Key, usize), Trim>;
+/// The unedited coarse survey behind the trim of one write, as physics has it. Each cell is asked for once.
+#[derive(Default)]
+struct Survey(FastMap<(Key, usize), (u64, [Kind; 64])>);
 
-/// The unedited coarse survey, as physics has it. `None` where no survey is loaded, so that no cell is its trim.
-fn body_kind([x, y, z]: [i32; 3]) -> Option<Kind> {
-    if crate::podium::on() {
-        return Some(crate::podium::kind_single(x, y, z));
+impl Survey {
+    /// Asks for the marked cells of each brick, column by column: one cell of a building's column costs near as much
+    /// as a run of them. Without a survey nothing is known, and no cell is its trim.
+    fn ask(&mut self, key: Key, bricks: impl Iterator<Item = (usize, u64)>) {
+        // The cells to ask for of each column of the sector, a bit for each height.
+        let mut columns: Option<Box<[u64; 4096]>> = None;
+        for (id, mask) in bricks {
+            if mask == 0 {
+                continue;
+            }
+            let mask = mask & !self.brick(key, id).map_or(0, |k| k.0);
+            let columns = columns.get_or_insert_with(|| Box::new([0; 4096]));
+            let [x, y, z] = brick_xyz(id).map(|v| v * 4);
+            for bit in bits(mask) {
+                let [a, b, c] = xyz(bit);
+                columns[(z + c) * 64 + x + a] |= 1 << (y + b);
+            }
+        }
+        let Some(columns) = columns else { return };
+        let mut keep = |column: usize, heights: u64, kind: &mut dyn FnMut(i32) -> Kind| {
+            let (x, z) = (column % 64, column / 64);
+            for y in (0..16).filter(|y| heights >> (4 * y) & 15 != 0) {
+                let brick = self.0.entry((key, brick_id([x >> 2, y, z >> 2]))).or_insert((0, [0; 64]));
+                for b in bits(heights >> (4 * y) & 15) {
+                    let bit = lane([x & 3, b, z & 3]);
+                    brick.0 |= 1 << bit;
+                    brick.1[bit] = kind((key.y << 6) + (y * 4 + b) as i32);
+                }
+            }
+        };
+        let asked = columns.iter().copied().enumerate().filter(|(_, heights)| *heights != 0);
+        let at = |column: usize| ((key.x << 6) + (column % 64) as i32, (key.z << 6) + (column / 64) as i32);
+        if crate::podium::on() {
+            for (column, heights) in asked {
+                let (x, z) = at(column);
+                keep(column, heights, &mut |y| crate::podium::kind_single(x, y, z));
+            }
+        } else if crate::bay::on() {
+            let ((x0, z0), (x1, z1)) = (at(0), at(4095));
+            crate::bay::with_region(x0, z0, x1, z1, |region| {
+                for (column, heights) in asked {
+                    let (x, z) = at(column);
+                    region.eval_column(x, z, |q| {
+                        let low = (key.y << 6) + heights.trailing_zeros() as i32;
+                        q.only(low, (key.y << 6) + 63 - heights.leading_zeros() as i32);
+                        keep(column, heights, &mut |y| q.kind(y));
+                    });
+                }
+            });
+        }
     }
-    crate::bay::on().then(|| crate::bay::kind_single(x, y, z))
-}
 
-fn world_cell(key: Key, id: usize, bit: usize) -> [i32; 3] {
-    let (brick, cell) = (brick_xyz(id), xyz(bit));
-    let sector = [key.x, key.y, key.z];
-    std::array::from_fn(|a| (sector[a] << 6) + (brick[a] * 4 + cell[a]) as i32)
+    fn brick(&self, key: Key, id: usize) -> Option<&(u64, [Kind; 64])> {
+        self.0.get(&(key, id))
+    }
 }
 
 /// What one write does to the trim it leaves drawn.
-struct TrimWrite<'a> {
-    group: u32,
-    edits: &'a [Edit],
+pub(super) struct TrimWrite {
     blasts: Vec<crate::scratch::BlastBounds>,
-    fine: bool,
-    now: Trims,
+    survey: Survey,
 }
 
-impl<'a> TrimWrite<'a> {
-    fn new(group: u32, edits: &'a [Edit]) -> Self {
+impl TrimWrite {
+    fn new(edits: &[Edit]) -> Self {
         let blasts = edits
             .iter()
             .filter_map(|e| match e {
@@ -112,59 +152,57 @@ impl<'a> TrimWrite<'a> {
                 _ => None,
             })
             .collect();
-        Self { group, edits, blasts, fine: edits.iter().any(|e| matches!(e, Edit::Fine(..))), now: Trims::default() }
+        Self { blasts, survey: Survey::default() }
     }
 
-    /// Reads one image the write left, drawn or under a cover. True if a body now finds another thing in it.
-    fn note(&mut self, trims: &Trims, key: Key, id: usize, after: &Image) -> bool {
-        if after.fine.is_empty() || (self.blasts.is_empty() && !self.fine) {
-            return false;
+    fn near(&self, key: Key, id: usize, bit: usize) -> impl Iterator<Item = (&crate::scratch::BlastBounds, [i64; 3], i64)> {
+        let (brick, cell) = (brick_xyz(id), xyz(bit));
+        let sector = [key.x, key.y, key.z];
+        let at: [i64; 3] = std::array::from_fn(|a| i64::from(sector[a]) * 64 + (brick[a] * 4 + cell[a]) as i64);
+        self.blasts.iter().filter_map(move |b| {
+            let d2: i64 = (0..3).map(|a| (at[a] - b.centre[a]).pow(2)).sum();
+            (d2 <= b.max_reach2).then_some((b, at, d2))
+        })
+    }
+
+    /// Reads the survey behind the trim the write left in reach of its blasts.
+    pub(super) fn ask<'i>(&mut self, key: Key, s: &Scratch, before: impl Iterator<Item = (usize, &'i Image)>) {
+        if self.blasts.is_empty() {
+            return;
         }
-        let at = (key, id);
-        let held = self.now.get(&at).or_else(|| trims.get(&at));
-        let (placed, broken) = held.map_or((0, 0), |t| (t.placed, t.broken(None)));
-        let (mut wrote, mut broke) = (0u64, 0u64);
-        for &(bit, ..) in &after.fine {
-            let cell = world_cell(key, id, bit);
-            if self.fine && placed & (1 << bit) == 0 && self.edits.iter().any(|e| fine_writes(e, cell)) {
-                wrote |= 1 << bit;
-            }
-            if (placed | wrote | broken) & (1 << bit) != 0 {
-                continue;
-            }
-            let [x, y, z] = cell.map(i64::from);
-            let hit = |b: &crate::scratch::BlastBounds, k: Kind| {
-                let d2 = (x - b.centre[0]).pow(2) + (y - b.centre[1]).pow(2) + (z - b.centre[2]).pow(2);
-                d2 <= b.max_reach2 && b.hits(x, y, z, d2, k)
-            };
-            if !self.blasts.is_empty()
-                && let Some(k) = body_kind(cell).filter(|&k| k != 0)
-                && self.blasts.iter().any(|b| hit(b, k))
-            {
-                broke |= 1 << bit;
+        let mut survey = std::mem::take(&mut self.survey);
+        survey.ask(key, before.map(|(id, old)| {
+            let whole = old.marked() & !(old.behind.placed | old.behind.broken);
+            let near = bits(whole).any(|bit| s.cells[index(id, bit)] & FINE != 0 && self.near(key, id, bit).next().is_some());
+            // All of the brick: where one of its cells breaks, the page is told of the others.
+            (id, if near { bits(whole).filter(|&bit| s.cells[index(id, bit)] & FINE != 0).fold(0, |m, bit| m | 1 << bit) } else { 0 })
+        }));
+        self.survey = survey;
+    }
+
+    /// Carries what a body finds from the image before the write to the one after. `drawn` is what differs in the
+    /// picture: a marked cell there is the finer edit's, for no other write leaves one. Returns the cells that are
+    /// drawn as before and now answer a body otherwise.
+    pub(super) fn carry(&self, key: Key, id: usize, old: &Image, after: &mut Image, drawn: u64) -> u64 {
+        let marked = after.marked();
+        if marked == 0 {
+            return 0;
+        }
+        let placed = marked & (old.behind.placed | drawn);
+        let mut broken = marked & !placed & old.behind.broken;
+        if let Some((known, kinds)) = self.survey.brick(key, id) {
+            for bit in bits(marked & known & !(placed | broken)).filter(|&bit| kinds[bit] != 0) {
+                if self.near(key, id, bit).any(|(b, [x, y, z], d2)| b.hits(x, y, z, d2, kinds[bit])) {
+                    broken |= 1 << bit;
+                }
             }
         }
-        if wrote | broke == 0 {
-            return false;
-        }
-        let trim = self.now.entry(at).or_insert_with(|| trims.get(&at).cloned().unwrap_or_default());
-        trim.placed |= wrote;
-        if broke != 0 {
-            match trim.broken.iter_mut().find(|(g, _)| *g == self.group) {
-                Some((_, mask)) => *mask |= broke,
-                None => trim.broken.push((self.group, broke)),
-            }
-        }
-        broke != 0
+        after.behind = Behind { placed, broken };
+        broken & !old.behind.broken
     }
 }
 
-fn fine_writes(e: &Edit, [x, y, z]: [i32; 3]) -> bool {
-    let Edit::Fine(runs, shift) = e else { return false };
-    runs.iter().any(|r| r.x0 < r.x1 && r.y >> shift == y && r.z >> shift == z && r.x0 >> shift <= x && (r.x1 - 1) >> shift >= x)
-}
-
-static AIR: Image = Image { retention: Retention::Permanent, cells: [0; 64], attrs: None, fine: Vec::new() };
+static AIR: Image = Image { retention: Retention::Permanent, cells: [0; 64], attrs: None, fine: Vec::new(), behind: Behind { placed: 0, broken: 0 } };
 
 impl SavedBlocks {
     fn cleared(&self, id: usize) -> bool {
@@ -363,11 +401,15 @@ pub(super) fn read_cold_brick(
 
 impl Image {
     pub fn coarse(cells: [Kind; 64]) -> Self {
-        Self { retention: Retention::Permanent, cells, attrs: None, fine: Vec::new() }
+        Self { retention: Retention::Permanent, cells, attrs: None, fine: Vec::new(), behind: Behind::default() }
     }
 
     pub(super) fn coarse_with_attrs(cells: [Kind; 64], attrs: Option<[u32; 64]>) -> Self {
-        Self { retention: Retention::Permanent, cells, attrs, fine: Vec::new() }
+        Self { retention: Retention::Permanent, cells, attrs, fine: Vec::new(), behind: Behind::default() }
+    }
+
+    fn marked(&self) -> u64 {
+        self.fine.iter().fold(0, |m, (bit, ..)| m | 1 << bit)
     }
 
     pub(super) fn attr_at(&self, bit: usize) -> u32 {
@@ -418,7 +460,7 @@ impl Image {
             }
             k
         });
-        Self { retention: Retention::Permanent, cells, attrs: None, fine }
+        Self { retention: Retention::Permanent, cells, attrs: None, fine, behind: Behind::default() }
     }
 
     pub(super) fn read(s: &Scratch, id: usize) -> Self {
@@ -835,7 +877,7 @@ impl Store {
         let mut patches = Layer::default();
         let mut damage = FastMap::<Key, Vec<u64>>::default();
         let mut undo = super::retire::Writes::default();
-        let mut trim = TrimWrite::new(group, &edits);
+        let mut trim = TrimWrite::new(&edits);
         let mut cold_l1 = FastMap::<(Key, usize), [Kind; 64]>::default();
         let mut cold_l1_attrs = FastMap::<(Key, usize), [u32; 64]>::default();
         // Group vertically stacked sectors together so cold fills share bay's per-(sx, sz) column cache (#2443).
@@ -843,7 +885,7 @@ impl Store {
         ordered_keys.sort_unstable_by_key(|(k, _)| (k.x, k.z, k.y));
         for (key, dirty) in ordered_keys {
             let hidden = if group == 0 {
-                match self.removable.underlay(key, &dirty, s, &edits, &mut undo) {
+                match self.removable.underlay(key, &dirty, s, &edits, &mut trim, &mut undo) {
                     Ok(masks) => masks,
                     Err(Error::Refused) => return self.refuse(packet),
                     Err(e) => return Err(e),
@@ -851,14 +893,6 @@ impl Store {
             } else {
                 FastMap::default()
             };
-            if !self.removable.is_empty() {
-                // Trim under a temporary cover comes back with it gone.
-                for id in dirty.ids() {
-                    for before in self.removable.covered((key, id)) {
-                        trim.note(&self.trims, key, id, before);
-                    }
-                }
-            }
             let parent = if clear_parents { self.overlay.sectors.get(&key.parent()) } else { None };
             let needs_parent = |id: usize, dirty: &Dirty| {
                 // Visit in increasing id order. The low x,z,y bits select
@@ -876,7 +910,6 @@ impl Store {
                 let filter_to = self.filter_to;
                 let overlay = &self.overlay;
                 let removable = &mut self.removable;
-                let trims = &self.trims;
                 let saved = overlay.sectors.get(&key);
                 // Phase 1: build only the exact dirty brick columns not already in `overlay` (#2443).
                 let mut dirty_xz = [0u64; 4];
@@ -908,21 +941,23 @@ impl Store {
                     if s.refused != 0 {
                         return true;
                     }
+                    trim.ask(key, s, prior.iter().map(|(id, old)| (*id, old)));
                     if group != 0 {
                         removable.with_written_masks(key, &edits, |written_masks| {
                             for (id, old) in prior {
                                 let mut after = Image::read_plain(s, id);
-                                trim.note(trims, key, id, &after);
                                 let cell_diff = old.difference(&after);
                                 after.preserve_untouched(&old, cell_diff);
                                 let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
+                                // The same picture, but a body no longer stops there: the page is told all the same.
+                                let broke = trim.carry(key, id, &old, &mut after, cell_diff);
                                 let previous = saved.and_then(|b| b.get(&id));
                                 if previous.is_none_or(|b| b.retention == Retention::Temporary) {
                                     after.retention = Retention::Temporary;
                                 }
                                 let written = written_masks.map_or(0, |m| m[id]);
-                                removable.cover(group, (key, id), old, changed, written, &mut undo);
-                                if changed != 0 {
+                                removable.cover(group, (key, id), old, changed | broke, written, &mut undo);
+                                if changed | broke != 0 {
                                     sector_dirty.add(id);
                                     patches.entry(key).or_default().insert(id, after);
                                 }
@@ -935,8 +970,8 @@ impl Store {
                             after.preserve_untouched(&old, cell_diff);
                             let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
                             // The same picture, but a body no longer stops there: the page is told all the same.
-                            let broke = trim.note(trims, key, id, &after);
-                            if changed != 0 || broke || needs_parent(id, &sector_dirty) {
+                            let broke = trim.carry(key, id, &old, &mut after, cell_diff);
+                            if changed | broke != 0 || hidden.contains_key(&id) || needs_parent(id, &sector_dirty) {
                                 damage.entry(key).or_default().push(changed);
                                 sector_dirty.add(id);
                                 patches.entry(key).or_default().insert(id, after);
@@ -1056,7 +1091,12 @@ impl Store {
                             continue;
                         }
                     }
-                    let image = r.sector.image(&self.arena, id);
+                    let mut image = r.sector.image(&self.arena, id);
+                    if !image.fine.is_empty()
+                        && let Some(held) = self.overlay.sectors.get(&key).and_then(|m| m.get(&id))
+                    {
+                        image.behind = held.behind;
+                    }
                     if blast.is_some() && image.cells == [0; 64] && !hidden.contains_key(&id) {
                         continue;
                     }
@@ -1077,6 +1117,7 @@ impl Store {
                     if let Some(prev) = saved.and_then(|m| m.get(&id)) {
                         let mut img = Image::read_plain(s, id);
                         img.attrs = prev.attrs;
+                        img.behind = prev.behind;
                         (id, img)
                     } else {
                         (id, Image::read(s, id))
@@ -1098,22 +1139,24 @@ impl Store {
             if s.refused != 0 {
                 return self.refuse(packet);
             }
+            trim.ask(key, s, prior.iter().map(|(id, old)| (*id, old)));
             let mut sector_dirty = Dirty::default();
             if group != 0 {
                 self.removable.with_written_masks(key, &edits, |written_masks| {
                     for (id, old) in prior {
                         let mut after = Image::read_plain(s, id);
-                        trim.note(&self.trims, key, id, &after);
                         let cell_diff = old.difference(&after);
                         after.preserve_untouched(&old, cell_diff);
                         let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
+                        // The same picture, but a body no longer stops there: the page is told all the same.
+                        let broke = trim.carry(key, id, &old, &mut after, cell_diff);
                         let previous = self.overlay.sectors.get(&key).and_then(|b| b.get(&id));
                         if previous.is_none_or(|b| b.retention == Retention::Temporary) {
                             after.retention = Retention::Temporary;
                         }
                         let written = written_masks.map_or(0, |m| m[id]);
-                        self.removable.cover(group, (key, id), old, changed, written, &mut undo);
-                        if changed != 0 {
+                        self.removable.cover(group, (key, id), old, changed | broke, written, &mut undo);
+                        if changed | broke != 0 {
                             sector_dirty.add(id);
                             patches.entry(key).or_default().insert(id, after);
                         }
@@ -1125,8 +1168,9 @@ impl Store {
                     let cell_diff = old.difference(&after);
                     after.preserve_untouched(&old, cell_diff);
                     let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
-                    let broke = trim.note(&self.trims, key, id, &after);
-                    if changed != 0 || broke || needs_parent(id, &sector_dirty) {
+                    // The same picture, but a body no longer stops there: the page is told all the same.
+                    let broke = trim.carry(key, id, &old, &mut after, cell_diff);
+                    if changed | broke != 0 || hidden.contains_key(&id) || needs_parent(id, &sector_dirty) {
                         // dirty.ids() and the patch map both enumerate ascending
                         // brick ids. A removable layer is support, not damage.
                         damage.entry(key).or_default().push(changed);
@@ -1164,11 +1208,7 @@ impl Store {
                 }
             }
         }
-        let trims = trim.now;
-        self.publish_with_prefiltered(intent, patches, damage, packet, &cold_l1, cold_l1_attrs, |t, at| {
-            trims.get(at).or_else(|| t.get(at)).map_or((0, 0), |t| (t.placed, t.broken(None)))
-        })?;
-        self.trims.extend(trims);
+        self.publish_with_prefiltered(intent, patches, damage, packet, &cold_l1, cold_l1_attrs, trim.survey)?;
         self.removable.commit(undo);
         Ok(())
     }
@@ -1177,11 +1217,9 @@ impl Store {
         &mut self,
         intent: u32,
         patches: Layer,
-        retired: u32,
         packet: &mut Vec<u32>,
     ) -> Result<(), Error> {
-        let trim = |t: &Trims, at: &(Key, usize)| t.get(at).map_or((0, 0), |t| (t.placed, t.broken(Some(retired))));
-        self.publish_with_prefiltered(intent, patches, FastMap::default(), packet, &FastMap::default(), FastMap::default(), trim)
+        self.publish_with_prefiltered(intent, patches, FastMap::default(), packet, &FastMap::default(), FastMap::default(), Survey::default())
     }
 
     fn publish_with_prefiltered(
@@ -1192,8 +1230,7 @@ impl Store {
         packet: &mut Vec<u32>,
         pre_filtered: &FastMap<(Key, usize), [Kind; 64]>,
         pre_filtered_attrs: FastMap<(Key, usize), [u32; 64]>,
-        // The cells of a brick that are placed, and those broken under their trim.
-        trim: impl Fn(&Trims, &(Key, usize)) -> (u64, u64),
+        mut survey: Survey,
     ) -> Result<(), Error> {
         let mut cold = Vec::new();
         let mut cold_damage = Vec::new();
@@ -1216,18 +1253,16 @@ impl Store {
             // BMD2 stays unchanged. The page's fitted panels also need
             // one 64-bit damage mask per record, in the same order.
             let changed = damage.get(key);
+            survey.ask(*key, images.iter().filter(|(_, i)| i.retention != Retention::Restore).map(|(&id, i)| (id, i.marked() & !(i.behind.placed | i.behind.broken))));
             for (i, (&id, image)) in images.iter().enumerate() {
                 image.encode(id, records)?;
                 if image.retention == Retention::Restore {
                     release.push((masks.len() / 2) as u32);
                 } else if !image.fine.is_empty() {
-                    let (placed, broken) = trim(&self.trims, &(*key, id));
-                    let (mut mask, mut kinds) = (0u64, Vec::new());
-                    for &(bit, ..) in image.fine.iter().filter(|(bit, ..)| placed & (1 << bit) == 0) {
-                        let Some(k) = body_kind(world_cell(*key, id, bit)) else { break };
-                        mask |= 1 << bit;
-                        kinds.push(if broken & (1 << bit) != 0 { 0 } else { k });
-                    }
+                    let (known, found) = survey.brick(*key, id).copied().unwrap_or((0, [0; 64]));
+                    let broken = image.behind.broken;
+                    let mask = image.marked() & !image.behind.placed & (known | broken);
+                    let kinds: Vec<Kind> = bits(mask).map(|bit| if broken & (1 << bit) != 0 { 0 } else { found[bit] }).collect();
                     if mask != 0 {
                         bodies.push(((masks.len() / 2) as u32, mask, kinds));
                     }

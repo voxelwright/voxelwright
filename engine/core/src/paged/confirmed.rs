@@ -188,13 +188,18 @@ impl Confirmed {
         let mut trims = Vec::new();
         if let [TRIM, count, rest @ ..] = damage {
             damage = rest;
+            if *count == 0 {
+                return Err(Error::Invalid);
+            }
             for _ in 0..*count {
                 let d = take(&mut damage, 3).ok_or(Error::Invalid)?;
                 let (index, marked) = (d[0] as usize, mask(&d[1..]));
                 let words = take(&mut damage, (marked.count_ones() as usize).div_ceil(2)).ok_or(Error::Invalid)?;
                 let (.., Some((cells, _)), _) = incoming.get(index).ok_or(Error::Invalid)? else { return Err(Error::Invalid) };
                 let bodies: Vec<_> = bits(marked).enumerate().map(|(n, bit)| (bit, (words[n / 2] >> (16 * (n & 1))) as Kind)).collect();
+                let padded = bodies.len() % 2 == 1 && words.last().is_some_and(|w| w >> 16 != 0);
                 if bodies.is_empty()
+                    || padded
                     || trims.last().is_some_and(|(last, _)| *last >= index)
                     || bodies.iter().any(|&(bit, k)| k & FINE != 0 || cells.get(bit) & FINE == 0)
                 {
