@@ -82,9 +82,11 @@ export interface Asks {
 const STEPS = 72, LANES = 9, MIDDLE = 4, DOWN = 44, ROWS = 96
 /** What the legs step up by themselves, and what a standing body needs over its feet. */
 const STEP_UP = 4, STANDS = 18
-/** How far over its feet a body's box begins: under that it is on a leg. */
-const LEG = 6
-/** The steepest roof a body pulls itself up onto by its lip: how many cells it rises in one (56 degrees). */
+/** The box of one who stands (person.ts `BODY`, which does not turn): from its middle to its sides along x and along z, and the cells
+ *  over its feet that it is in. Under those its leg holds it clear. */
+const BOX = { x: 2, z: 1.5, from: 3, to: STANDS } as const
+/** The steepest roof a body pulls itself up onto by its lip: how many cells it rises in one (about 56 degrees: by where
+ *  its cells fall, one a little steeper may still do). */
 const STEEP = 1.5
 /** How far behind the body the look for something overhead begins: it may stand well under it. */
 const BACK = 16
@@ -170,9 +172,20 @@ export class Section {
   }
 }
 
+/** Whether the whole box of one who stands with their feet at `x`, `y`, `z` is in no cell. */
+function boxClear(columns: Columns, x: number, y: number, z: number): boolean {
+  const x0 = Math.floor(x - BOX.x), z0 = Math.floor(z - BOX.z), wide = Math.ceil(x + BOX.x) - x0, deep = Math.ceil(z + BOX.z) - z0
+  const found = columns(x0 + 0.5, Math.round(y) + BOX.from, z0 + deep / 2, 1, 0, wide, deep, 1)
+  if (!found) return false
+  const rows = (1 << (BOX.to - BOX.from)) - 1
+  for (let i = 0; i < wide * deep; i++) if (found[i * 3] & rows) return false
+  return true
+}
+
 /** How much higher than its lip a body stands that has pulled itself up over it by `take`, or NaN where it cannot stand there. A flat
  *  top is told by what is two, three and five cells in. One that rises from its lip, as a pitched roof does, is followed in from cell to
- *  cell to past where the recording ends: none too steep, none blocked, and room over them all for who stands there. */
+ *  cell to past where the recording ends: none too steep and none blocked. On either, where the recording ends the whole
+ *  body has to have room, and not its middle alone: no beam over it, nor a chimney at its side. */
 function standsPast(columns: Columns, s: Section, lane: number, step: number, h: number, take: Take | undefined): number {
   const flat = s.clear(lane, step + 2, h + 3, h + STANDS) && s.clear(lane, step + 5, h + 3, h + STANDS) && !Number.isNaN(s.top(lane, step + 3, h + 3, h - 4))
   if (!take) return flat ? 0 : NaN
@@ -189,13 +202,12 @@ function standsPast(columns: Columns, s: Section, lane: number, step: number, h:
   const under = columns(at[0] + s.dx * end[0] - s.dz * end[2], low, at[2] + s.dz * end[0] + s.dx * end[2], s.dx, s.dz, 1, 1, 1)
   let up = NaN
   if (under) for (let n = near + 3 + 8; n >= 4; n--) if (under[n >> 5] >>> (n & 31) & 1) { up = n + 1 - 8; break }
-  if (flat) return up > 0 && up <= 3 ? up : 0
-  if (!(up <= near + 3)) return NaN
-  for (let i = 1; i <= far; i++) for (const aside of [0, -2, 2]) {
-    const top = tops[i] ?? h
-    if (!s.clear(lane + aside, step + i, aside ? Math.max(top, h + up) + LEG : top, h + up + STANDS)) return NaN
+  if (flat) up = up > 0 && up <= 3 ? up : 0
+  else {
+    if (!(up <= near + 3)) return NaN
+    up = Math.max(0, up)
   }
-  return Math.max(0, up)
+  return boxClear(columns, at[0] + s.dx * end[0] - s.dz * end[2], at[1] + up, at[2] + s.dz * end[0] + s.dx * end[2]) ? up : NaN
 }
 
 /** The outer lip of the top an edge is on, where that comes down to it as a roof does and falls away under it: the eave of a pitched
@@ -206,8 +218,9 @@ function lipOf(s: Section, edge: { step: number; h: number }): { step: number; h
     const top = s.top(MIDDLE, step, lip.h, lip.h - 4)
     if (Number.isNaN(top)) { if (s.solid(MIDDLE, step, lip.h)) return edge; break }
     if (lip.h - top > Math.ceil(STEEP) || !s.clear(MIDDLE, step, top, top + 4)) return edge
-    // (Over the body itself already: it takes hold as near to the lip as it can reach.)
-    if (step > 0) lip = { step, h: top }
+    // (Over the body itself already: its lip is behind it, and not for it to go back to.)
+    if (step === 0) return edge
+    lip = { step, h: top }
   }
   return lip.h >= 10 ? lip : edge
 }
