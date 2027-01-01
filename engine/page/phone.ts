@@ -1591,7 +1591,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   visualViewport?.addEventListener('resize', onResize)
   visualViewport?.addEventListener('scroll', onResize)
 
-  /** Whether the picture held the pointer as the phone opened: put away by a key, it is asked for again (#383). */
+  /** Whether the picture held the pointer as the phone opened. Backspace asks for it again (#383); any other way out leaves it free, and the look cue says so (#3216). */
   let heldPointer = false
   const openPhone = (appId?: string, byPlayer = true) => {
     if (!opts.engaged() || opts.blocked()) return
@@ -1650,7 +1650,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     }
   }
 
-  const closePhone = (distance?: number) => {
+  const closePhone = (distance?: number, retake = false) => {
     if (!isOpen) return
     leavePhoneModal?.()
     leavePhoneModal = null
@@ -1677,6 +1677,8 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     focusBefore = null
     play('tap')
     opts.onOpenChange?.(false, opts.driving())
+    if (heldPointer) opts.input.mouseLeft?.(retake)
+    heldPointer = false
   }
 
   const toggle = (appId?: string) => {
@@ -1848,9 +1850,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
         play('tap')
         goHome()
       } else {
-        const relock = heldPointer
-        closePhone()
-        if (relock) void getActiveAppHsm().requestPointerLock()
+        closePhone(undefined, true)
       }
       return true
     }

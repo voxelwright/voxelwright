@@ -192,6 +192,11 @@ export interface Input {
   readonly locked: boolean
   /** Requests pointer lock on the canvas for mouse play (no-op on touch/gamepad or in menus/modals). Never throws. */
   requestLock?(): Promise<boolean>
+  /**
+   * What took the held mouse from the player was put away. The look cue is due until they look again; with `retake` the
+   * mouse is asked for first, and the cue is due only if the browser refuses.
+   */
+  mouseLeft?(retake?: boolean): void
   /** True when the mouse is unlocked in ordinary play on a mouse device and the player needs a look cue. */
   readonly lookCueNeeded?: boolean
   /** Hears `lookCueNeeded` change. Returns what stops it. */
@@ -782,7 +787,9 @@ export function input(
   canvas.addEventListener('contextmenu', (e) => { if (isInActivePlay(e.target)) e.preventDefault() })
   // Pointer lock & Escape coordination live in AppHsm (#1493): zero exitPointerLock monkey-patching or wall-clock debounces.
   let hasLooked = false
-  let escReleased = false
+  /** The mouse was let go in play and not taken back: by Esc, or for the phone (`mouseLeft`). Due until they look again. */
+  let relookDue = false
+  let retaking = false
   let lookCueNeeded = false
   const lookCueHearers = new Set<(needed: boolean) => void>()
   const LOOK_BLOCKED_CLASSES = [
@@ -821,8 +828,8 @@ export function input(
     return true
   }
   const syncLookCue = () => {
-    if (hasLooked && !escReleased && !lookCueNeeded) return
-    const next = (!hasLooked || escReleased) && canShowLookCue(true)
+    if (hasLooked && !relookDue && !lookCueNeeded) return
+    const next = (!hasLooked || relookDue) && canShowLookCue(true)
     if (next === lookCueNeeded) return
     lookCueNeeded = next
     for (const h of lookCueHearers) h(next)
@@ -833,7 +840,15 @@ export function input(
     lockFailures++
     release()
     releaseAim()
+    if (retaking) relookDue = true
+    retaking = false
     syncLookCue()
+  }
+  const mouseLeft = (retake = false) => {
+    // (The release may still be on its way, so the picture can hold the mouse yet: the cue then waits for it.)
+    if (!retake) { relookDue = true; syncLookCue(); return }
+    retaking = true
+    void hsm.requestPointerLock(canvas).then((ok) => { if (!ok && retaking) onPointerLockError() })
   }
   const requestLock = async (): Promise<boolean> => {
     if (!isMouseDevice()) return false
@@ -847,13 +862,14 @@ export function input(
     if (nowLocked) {
       lockFailures = 0
       dragLook = null
-      escReleased = false
+      relookDue = false
+      retaking = false
     } else {
       pressTaken = false
       release()
       releaseAim()
       if (!programmatic && !document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus())) {
-        escReleased = true
+        relookDue = true
       }
     }
     syncLookCue()
@@ -907,9 +923,9 @@ export function input(
   const mouseOpts: { zoomSensitivity: number; zoomFovDeg: number | null; baseFovDeg: number } = { zoomSensitivity: mousePrefs.zoomSensitivity, zoomFovDeg: activeZoomFov, baseFovDeg: activeBaseFov }
   const applyMouseDelta = (dx: number, dy: number) => {
     if (dx === 0 && dy === 0) return
-    if ((!hasLooked || escReleased) && canShowLookCue(false)) {
+    if ((!hasLooked || relookDue) && canShowLookCue(false)) {
       hasLooked = true
-      escReleased = false
+      relookDue = false
       syncLookCue()
     }
     mouseOpts.zoomSensitivity = mousePrefs.zoomSensitivity
@@ -1040,6 +1056,7 @@ export function input(
     get top() { return top()?.name ?? '' },
     get locked() { return document.pointerLockElement === canvas },
     requestLock,
+    mouseLeft,
     get lookCueNeeded() { return lookCueNeeded },
     onLookCue(hear) { lookCueHearers.add(hear); return () => { lookCueHearers.delete(hear) } },
     always(code, act) {
