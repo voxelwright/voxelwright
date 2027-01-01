@@ -594,7 +594,7 @@ Use `--shared --paired tidy` for busy-machine A/B diffs and `--stall-budget 8` t
 | `giHalfRate` | Halves GI Z-slice voxelization rate (1/16 instead of 1/8) while keeping cascade cadence. |
 | `giFarLean` | Quadruples medium/coarse GI Z-slice intervals (1/32 or 1/64), caps gather rays at 4 and à-trous at 2. |
 | `sunTilesHalfShare` | Halves moving-frame sun-map tile GPU time share. |
-| `lightsBudget` | Caps clustered lights to 48 (20 on `min`/`fastShade`), 64/cluster, and 8 in fog, ranked by forward-weighted `lightImportance` in four stable `orderByBands` bands. |
+| `lightsBudget` | Caps clustered lights to 48 (20 on `min`/`fastShade`), 64/cluster, and 8 in fog, ranked by smooth forward-weighted `lightImportance` in four stable `orderByBands` bands with smooth cutoff fade (`lights.ts`), outer-reach street-lamp fade (`lampRadius`), and lower whole-house off-floor room/hall priorities (`landmark-lamps.ts`) so indoor rooms never starve street lamps. |
 | `restirOff` | Disables ReSTIR-DI so shading loops capped clustered lights directly (auto-skipped in daylight when `<= 40` lights are lit). |
 | `giOff` | Disables voxel GI, falling back to Med ambient (restored only after 240-frame dwell). |
 | `gtaoOff` | Skips GTAO compute passes and binds the `1.0` fallback AO texture with zero pipeline switch. |

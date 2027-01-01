@@ -309,7 +309,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
       const known = FURNITURE_ON && furniture.known
       const lamps = known ? furniture.lamps(v.eye[0], v.eye[2], lampRadius) : streetLamps(v.eye[0], v.eye[2], lampRadius)
       const mesh = known && !!furnitureView() && !off.has('furniture') && !podiumActive
-      march.localLights.addStreetLamps(lamps, undefined, nightWeight(march.day), mesh)
+      march.localLights.addStreetLamps(lamps, undefined, nightWeight(march.day), mesh, lampRadius)
     }
     if (BAY_ON && !podiumActive) signLight.lights(march.localLights)
     if (BAY_ON && !podiumActive) shopLight.lights(march.localLights)

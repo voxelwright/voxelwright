@@ -135,17 +135,26 @@ export function giStride(asked: number | undefined, cascade: number, b: LightBud
  * (near the line of the look, in front) for more, so a capped budget keeps what lights the racer's way.
  * `vx, vy, vz` is eye to light (cells), `dist` its length, `range` the light's reach, `fx, fy, fz` the unit forward.
  */
+const smooth01 = (x: number): number => {
+  const t = x <= 0 ? 0 : x >= 1 ? 1 : x
+  return t * t * (3 - 2 * t)
+}
+
 export function lightImportance(score: number, vx: number, vy: number, vz: number, dist: number, range: number, fx: number, fy: number, fz: number): number {
   if (!(score > 0)) return 0
   const d = Math.max(dist, 1)
   const ahead = vx * fx + vy * fy + vz * fz
   // How far off the look the light's reach lies, as a cosine: a light whose sphere crosses the view axis counts fully.
+  // Smooth Hermite ramps avoid discontinuous rank jumps and lamp pop-in when turning or walking past a street (#3272).
   const off = ahead / d + Math.min(1, range / d)
-  const onScreen = off >= 0.55 ? 1 : off >= 0.2 ? 0.55 : 0.25
+  const onScreen = 0.25 + 0.75 * smooth01((off + 0.1) / 0.7)
   // Over the road ahead: in front, and within about a carriageway and a pavement (25 m) of the line of the look.
   const sx = vx - fx * ahead, sy = vy - fy * ahead, sz = vz - fz * ahead
   const side = Math.sqrt(sx * sx + sy * sy + sz * sz)
-  const road = ahead > 0 && side < 250 + range * 0.5 ? 1.5 : 1
+  const corridor = 250 + range * 0.5
+  const roadAhead = smooth01((ahead + 40) / 140)
+  const roadSide = 1 - smooth01((side - corridor * 0.7) / (corridor * 0.6))
+  const road = 1 + 0.5 * roadAhead * roadSide
   return score * onScreen * road
 }
 

@@ -99,7 +99,8 @@ function emitLamps(
       const r = power * (COOL[0] + (COSY[0] - COOL[0]) * warm)
       const g = power * (COOL[1] + (COSY[1] - COOL[1]) * warm)
       const b = power * (COOL[2] + (COSY[2] - COOL[2]) * warm)
-      sink.addSpot(buf[i], buf[i + 1], buf[i + 2], 0, -1, 0, r, g, b, HALL_RANGE, HALL_HALF, -2, -1, 0, 1, 0.5, 60, LIGHT_EXTRA, true)
+      // Hall lamps sit between storefront glass (18) and neon signs (42), strictly below street lamps (65) (#3272).
+      sink.addSpot(buf[i], buf[i + 1], buf[i + 2], 0, -1, 0, r, g, b, HALL_RANGE, HALL_HALF, -2, -1, 0, 1, 0.5, 24, LIGHT_EXTRA, true)
       continue
     }
     if (tag >= 2) {
@@ -123,8 +124,10 @@ function emitLamps(
       const g = power * (COOL[1] + (COSY[1] + (AMBER[1] - COSY[1]) * street - COOL[1]) * warm)
       const b = power * (COOL[2] + (COSY[2] + (AMBER[2] - COSY[2]) * street - COOL[2]) * warm)
       // (A lamp all round, told as a spot because only those can say that a wall stops them: through it a room lit the
-      // tops of the mouldings outside, in dashes.)
-      sink.addSpot(buf[i], buf[i + 1], buf[i + 2], 0, -1, 0, r, g, b, ROOM_RANGE, ROOM_HALF, -2, -1, 0, 1, 0.5, 40, LIGHT_EXTRA, true)
+      // tops of the mouldings outside, in dashes. Keep upstairs/off-floor rooms at low priority (6) so dense residential
+      // blocks never starve street lamps (65) under tight lightsBudget caps, while rooms on the eye's own floor hold 28, #3272.)
+      const priority = 6 + 22 * level * near
+      sink.addSpot(buf[i], buf[i + 1], buf[i + 2], 0, -1, 0, r, g, b, ROOM_RANGE, ROOM_HALF, -2, -1, 0, 1, 0.5, priority, LIGHT_EXTRA, true)
       continue
     }
     let power = night
