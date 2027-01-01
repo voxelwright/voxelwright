@@ -58,7 +58,8 @@ const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {},
     turnBy = [yaw(t) - pose.yaw, pitch(t) - pose.pitch]
     set(me, t)
     me.frame(dt)
-    draw?.(me, from.flatMap((submit) => submit({}, t)))
+    // (With the eye within 9 cells the renderer decides by the pose, and kits/test/person-camera-course.ts checks that. Here nobody is drawn then, which is the stricter for the eye.)
+    draw?.(me, from.flatMap((submit) => submit({}, t)).filter((p) => !p.nearEye || !(p.nearEye.hidden = p.nearEye.close)))
     asked = dt
     const eye = [pose.x * 10, pose.y * 10, pose.z * 10], f = me.figure.at, head = [f[0], f[1] + EYES, f[2]]
     const off = eye.map((v, a) => v - head[a]), far = Math.hypot(...off)

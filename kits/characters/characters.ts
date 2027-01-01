@@ -47,12 +47,14 @@ import { followerRig, poseFollowers, type FollowerRig } from '../../engine/page/
 import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, canBorrow, clipAsks, donorsChanged, handsInSkin, MIRRORED_CLIPS, stepLoans, type ClipAsks } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from '../../engine/page/bay.ts'
+import { CHAR_NEAR_FADE_END, CHAR_NEAR_FADE_START, OWN_NEAR_FADE } from '../../engine/page/husk-materials.ts'
 import { eyeCentres, skinLut } from '../../engine/page/character-lighting.ts'
 import { mulMat4Into } from './character-ik.ts'
 import { limbFormOf, writeLimbs, type LimbForm } from './character-limbs.ts'
 import { takesOf } from './character-takes.ts'
 import { sampleShoeContacts } from './shoe-contacts.ts'
 import { motionWear } from './motion-wear.ts'
+import { nearBoxesOf, pictureCorner, stepNearEye } from './near-eye.ts'
 import { releaseBuffer } from '../../engine/page/wasm.ts'
 import { getTextureCompressor } from '../../engine/page/tex-compress.ts'
 import { mipPicture, type MipPicture } from '../../engine/page/mip-pictures.ts'
@@ -1637,6 +1639,7 @@ export function createCharacterRenderer(
     // Warm `handsInSkin` cache (keyed on `asset.nodes`) before dropping `staticVertices`/`skinJoints`/`skinWeights`.
     handsInSkin(asset)
     cacheSupportSkin(asset)
+    nearBoxesOf(asset)
     const keepBufs = new Set<ArrayBufferLike>([
       asset.inverseBindMatrices.buffer,
       asset.rootNorm.buffer,
@@ -2223,7 +2226,7 @@ export function createCharacterRenderer(
       jointCursor = 0
       lastDrawnTris = 0
     },
-    claim(p, distCells = 0) {
+    claim(p, distCells = 0, from) {
       if (p.own) ownSeed = p.seed
       if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0 && !p.avatar) return 'figure'
       // Who has a character: they are drawn skinned or not at all, never as the voxel figure (#1097).
@@ -2320,6 +2323,8 @@ export function createCharacterRenderer(
         ? stepCharacterAnim(inst, p, anchorScratch, frameSeconds, activeOverride, lod)
         : stepCharacterRootOnly(inst, p, anchorScratch, frameSeconds)
       inst.seenFrame = frameNo
+      // (Posed first and then left out: what would be cut open is asked of this frame's own pose, near-eye.ts.)
+      if (p.nearEye && from && stepNearEye(p.nearEye, inst, p, anchorScratch, from, frameSeconds)) return 'hidden'
 
       const slot = queued.length
       const io = slot * INSTANCE_FLOATS
@@ -2330,7 +2335,8 @@ export function createCharacterRenderer(
       instanceData[io + 34] = (p.ragdollPose?.feetPos[1] ?? p.at[1]) - anchorScratch[1]
       instanceData[io + 35] = model.hasAo ? 1 : 0
       // Fully drawn inside the band, dithered out across it: the player is never faded.
-      instanceData[io + 36] = p.own ? 1 : Math.max(0, Math.min(1, (drawRadius - distCells) / (FADE_BAND * drawRadius)))
+      // (But with the eye at their head, and for a moment when they come back into sight.)
+      instanceData[io + 36] = p.own ? p.nearEye && from ? p.nearEye.fade : 1 : Math.max(0, Math.min(1, (drawRadius - distCells) / (FADE_BAND * drawRadius)))
       // Preserve chosen player skins and recognisable work uniforms. Use
       // identity rather than draw order, including when crowd slots change.
       const vary = !p.own && !p.avatar && !p.sfSpecialist && !model.asset.name.startsWith('npc-s')
@@ -2340,6 +2346,9 @@ export function createCharacterRenderer(
       const sheltered = (p as Person & { sheltered?: boolean }).sheltered
       instanceData[io + 39] = p.umbrella || p.inCar || sheltered ? 0 : 1
       instanceData[io + 40] = p.ghost ?? 0
+      const corner = p.nearEye && from ? pictureCorner(from) : 0
+      instanceData[io + 41] = corner || CHAR_NEAR_FADE_END
+      instanceData[io + 42] = corner ? corner + OWN_NEAR_FADE : CHAR_NEAR_FADE_START
       if (!p.own && distCells > farthestDrawing) farthestDrawing = distCells
 
       if (p.own && p.carEntry?.brace && !clipOverride) {

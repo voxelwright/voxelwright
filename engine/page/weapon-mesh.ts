@@ -80,6 +80,38 @@ export function syncWeaponMuzzle(mesh: WeaponMesh, parsedMuzzle: V3 | null): voi
   mesh.muzzle[2] = parsedMuzzle[2]
 }
 
+/** What a loaded weapon fills, by its url (`handR`-local cells): a middle and three half sizes for each of `SLICES` lengths along it. Near-eye.ts asks it. */
+export const weaponBoxes = new Map<string, Float32Array>()
+const SLICES = 6
+/** Takes the boxes of a parsed weapon. An edge is cut where it goes from one length into the next: a barrel has corners at its ends only. */
+export function learnWeaponBoxes(url: string, { primitives }: Pick<WeaponGlbAsset, 'primitives'>): void {
+  const F = WEAPON_GLB_VERTEX_FLOATS
+  let low = Infinity, high = -Infinity
+  for (const { vertices } of primitives) for (let i = 1; i < vertices.length; i += F) { low = Math.min(low, vertices[i]); high = Math.max(high, vertices[i]) }
+  if (!(high > low)) return
+  const least = new Float32Array(SLICES * 3).fill(Infinity), most = new Float32Array(SLICES * 3).fill(-Infinity), long = (high - low) / SLICES
+  for (const { vertices: V, indices } of primitives) for (let t = 0; t < indices.length; t++) {
+    const a = indices[t] * F, b = indices[t % 3 === 2 ? t - 2 : t + 1] * F, from = V[a + 1], by = V[b + 1] - from
+    for (let s = 0; s < SLICES; s++) {
+      const y0 = low + long * s, y1 = y0 + long
+      if (Math.max(from, from + by) < y0 || Math.min(from, from + by) > y1) continue
+      const u0 = by ? (y0 - from) / by : 0, u1 = by ? (y1 - from) / by : 1
+      for (const u of [Math.max(0, Math.min(u0, u1)), Math.min(1, Math.max(u0, u1))]) for (let k = 0; k < 3; k++) {
+        const x = V[a + k] + (V[b + k] - V[a + k]) * u, o = s * 3 + k
+        if (x < least[o]) least[o] = x
+        if (x > most[o]) most[o] = x
+      }
+    }
+  }
+  const out = new Float32Array(SLICES * 6)
+  for (let s = 0; s < SLICES; s++) for (let k = 0; k < 3; k++) {
+    const a = least[s * 3 + k], b = most[s * 3 + k]
+    out[s * 6 + k] = a <= b ? (a + b) / 2 : 0
+    out[s * 6 + 3 + k] = a <= b ? (b - a) / 2 : -1
+  }
+  weaponBoxes.set(url, out)
+}
+
 export interface WeaponMount {
   weaponMesh: WeaponMesh
   handR: Float64Array

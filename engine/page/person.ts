@@ -15,6 +15,7 @@ import { createMoveSounds } from './move-sounds.ts'
 import { actions } from './actions.ts'
 import type { Extra } from './wear.ts'
 import type { WeaponMesh } from './weapon-mesh.ts'
+import type { NearEye } from './character-renderer.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { clearWay, eyeClear, footEye, standsBy } from './eye.ts'
@@ -149,7 +150,8 @@ export function behindAt(feet: readonly number[], yaw: number, pitch: number, st
   const back = near.back + STAND_OFF.back * standOff, over = near.over + STAND_OFF.over * standOff, aside = near.aside + STAND_OFF.aside * standOff
   return [feet[0] - look[0] * back + right[0] * aside, feet[1] + EYES + over - look[1] * back, feet[2] - look[2] * back + right[2] * aside]
 }
-/** How near its own head the eye behind comes before its figure is in its way and is not drawn (cells). */
+/** How near its own head the eye behind comes before the near edge of the picture may cut its figure open (cells): nearer, near-eye.ts asks that of the pose
+ *  it is drawn with, and leaves it out while it would (#3165). (`GONE` in eye.ts is the same 9. It is how the eye reads walls.) */
 const NEAR = 9
 
 /** A figure with no recordings to climb by. */
@@ -276,14 +278,14 @@ export interface Me {
   /** What its right hand carries (#246, held.ts): boxes on the hand, over whatever a rule's look carries. Undefined for an empty hand. */
   carry: Extra[] | undefined
   /** Equipped combat weapon visual state (weapon-pose.ts): mesh on handR, optional upper-body move, aim-facing strafe, and skinned weapon animation state. */
-  weapon: { model?: WeaponMesh; move?: Doing; strafe?: boolean; shoulder?: boolean; /** Aiming down it, held: the eye comes in over the shoulder. */ ads?: boolean; anim?: PersonWeaponAnim } | null
+  weapon: { model?: WeaponMesh; move?: Doing; strafe?: boolean; shoulder?: boolean; /** Aiming down it, held: the eye comes in over the shoulder. */ ads?: boolean; anim?: PersonWeaponAnim; /** It gives off light, or something hangs from it (weapon-pose.ts `weaponWorks`). */ works?: boolean } | null
   /** Whether the player's own character figure was drawn in third-person on the last prepare. */
   readonly visible: boolean
   /** The figure's chest as it was last drawn (right, up, back, the upper spine: world cells), or null when it is not. */
   readonly chest: Float64Array | null
   /** Whether something as big as the jetpack is worn on the back: whoever hangs it there says so, and the arms swing clear of it. */
   packed: boolean
-  /** World-space right-hand attachment frame (12 floats: right, up, back, handR origin) from the last figure build, or null when not visible. */
+  /** World-space right-hand attachment frame (12 floats: right, up, back, handR origin) from the last figure build, or null when nothing in it is drawn. */
   readonly handR: Float64Array | null
   /** The figure as it is drawn (people.ts), whether or not it is in view. */
   readonly figure: Person
@@ -505,6 +507,13 @@ export function person(o: {
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
   // `sheltered` is the flag street pedestrians carry (`ped-system.ts`); characters.ts keeps a sheltered body's clothes dry.
   const shown: Person & { sheltered?: boolean } = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true, handR: new Float64Array(12), chest: new Float64Array(12) }
+  const nearEye: NearEye = { close: false, hidden: false, fade: 1, gear: true, enough: NaN, geared: -Infinity, gearWait: 0, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: Infinity }, isDrawn = () => visible && !shown.nearEye?.hidden
+  /** Where the body was drawn when that was last asked, and how far it goes in a frame by no way of its own (cells). */
+  const nearAt: [number, number, number] = [0, 0, 0], LEAPT = 100
+  /** What kept them out of sight is over, and they do not come in from it where they are seen next. */
+  const forgetNear = () => { nearEye.hidden = nearEye.cut = false; nearEye.fade = 1; nearEye.gear = true; nearEye.enough = nearEye.clear = NaN; nearEye.shown = nearEye.back = nearEye.geared = -Infinity }
+  /** Whether what they wear and carry is drawn. */
+  const carries = () => isDrawn() && (shown.nearEye?.gear ?? true)
   const footMotion = { requested: 0, measured: 0, timeScale: 1, goal: [0, 0] as [number, number], quick: FOOTING }
   let pendingFootTime = 0, motorScale = 1
   // Whether rain reaches the body (#1666): an explicit overhead probe, so it holds with character GI off.
@@ -585,6 +594,8 @@ export function person(o: {
     shown.down = lying
     shown.ragdollPose = undefined
     shown.inCabin = undefined
+    const wasAsked = shown.nearEye !== undefined
+    shown.nearEye = undefined
     if (on && tumble) {
       visible = true
       const lies = 'limbs' in tumble ? tumble : undefined, gets = 'on' in tumble ? tumble : undefined
@@ -635,7 +646,10 @@ export function person(o: {
       return [shown]
     }
     // In the head nobody sees their own figure; scoped ADS hides it too (#1270). The figure itself stands by its own up.
-    if (!on || !at || (view === 'head' && !intoHead) || scoped || tilted() || backNow < NEAR) { visible = false; return [] }
+    if (!on || !at || (view === 'head' && !intoHead) || scoped || tilted()) { visible = false; return [] }
+    shown.nearEye = nearEye
+    nearEye.close = backNow < NEAR
+    nearEye.off = backNow
     visible = true
     const now = playClock.now() / 1000, d = turned(frame, [0, -(com[1] + LEG), 0])
     // In the air its limbs are the air's: hung from a canopy, or out to a fall of more than a jump's.
@@ -682,7 +696,7 @@ export function person(o: {
     }
     // The canopy is drawn by people.ts (`drawCanopy`): it fills from folded to whole over its first half second.
     // (Where the last frame put it, with the eye: an answer that came since is the next frame's.)
-    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: drawnHeading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, jet: jet.on ? jet.cruising : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, glance: glanceOut, lookPitch: lookPitchOut, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off && !posed, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting || posed ? undefined : armed()?.model, climbing: posed ? { take: posed.take, t: posed.t, left: posed.left, right: posed.right } : undefined, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined, cabinFloorOffset: undefined })
+    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: drawnHeading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, jet: jet.on ? jet.cruising : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, glance: glanceOut, lookPitch: lookPitchOut, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off && !posed, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, handWorks: armed()?.works, weaponMesh: carry || phoneReading || emoting || posed ? undefined : armed()?.model, climbing: posed ? { take: posed.take, t: posed.t, left: posed.left, right: posed.right } : undefined, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined, cabinFloorOffset: undefined })
     shown.footMotion = off || posed || air || crouching || ruleActive || phoneReading || armed()?.strafe ? undefined : footMotion
     shown.moveInput = hasMoveInput
     // By jetpack it lies along its way, turned about its middle and not its feet. (A moment after it is put out too: it comes upright.)
@@ -692,6 +706,9 @@ export function person(o: {
       shown.at = [feetAt[0] - mid[0], feetAt[1] + JET_MIDDLE - mid[1], feetAt[2] - mid[2]]
     }
     onSeat(now)
+    // (Drawn by something else since, or not at all, or put somewhere else. A boost with frames skipped may go as far, and then they are only solid at once.)
+    if (!wasAsked || Math.hypot(shown.at[0] - nearAt[0], shown.at[1] - nearAt[1], shown.at[2] - nearAt[2]) > LEAPT) forgetNear()
+    for (let a = 0; a < 3; a++) nearAt[a] = shown.at[a]
     shown.sheltered = shelteredAt(shown.at)
     return [shown]
   })
@@ -1084,6 +1101,7 @@ export function person(o: {
     leave?.()
     leave = null
     if (!on) {
+      forgetNear()
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
@@ -1166,11 +1184,12 @@ export function person(o: {
     set carry(c) { carry = c; if (c) emote(null) },
     get weapon() { return armed() },
     set weapon(w) { weapon = w },
-    get visible() { return visible },
+    get visible() { return isDrawn() },
     get packed() { return shown.packed === true },
     set packed(v) { shown.packed = v },
-    get chest() { return visible && shown.chest && shown.chest[3] ** 2 + shown.chest[4] ** 2 + shown.chest[5] ** 2 > 0.5 ? shown.chest : null },
-    get handR() { return visible && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
+    get chest() { return carries() && shown.chest && shown.chest[3] ** 2 + shown.chest[4] ** 2 + shown.chest[5] ** 2 > 0.5 ? shown.chest : null },
+    // (Solid, and the gun not back yet: a shot is from the hand all the same, and not from the eye. Once it is fired the gun is there in the next frame, near-eye.ts.)
+    get handR() { return (carries() || isDrawn() && (shown.nearEye?.fade ?? 1) > 0.9999) && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
     get limbs() { return limbs },
     get emoting() { return emoting && { n: emoting.n, name: emoting.name, ...(limbs.move && !ruleMove() ? { over: limbs.move.n } : {}) } },
     emote,
