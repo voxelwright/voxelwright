@@ -237,8 +237,8 @@ export interface PhoneOS {
 const OPENED_PREF = 'vw.openedPhone.v1'
 /** How long the line that names it stands each time the player is back on foot with nothing open (s). */
 export const PHONE_HINT_S = 20
-/** On <html>: in a vehicle, or with something else open. */
-const HINT_AWAY = ':is(.riding, .first, .map-open, .drawer, .choosing, .phone-open, .mack-scene, [data-vx-modal-open="1"], [data-vx-studio-active="1"], [data-hud="quiet"].away, :has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidden]), dialog[open]))'
+/** On <html>: in a vehicle, behind the loading cover, or with something else open. */
+const HINT_AWAY = ':is(.riding, .first, .map-open, .drawer, .choosing, .phone-open, .mack-scene, [data-vx-modal-open="1"], [data-vx-studio-active="1"], [data-hud="quiet"].away, :has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidden]), dialog[open], #loading:not(.done)))'
 
 const STYLE = /* css */ `
 /* The line that names the phone's key (hud-enter.ts) goes the moment something opens, before the phone's next tick. */

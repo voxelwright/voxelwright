@@ -137,6 +137,11 @@ try {
   await p.line(30)
   await p.page.evaluate(() => window.__skip(5000))
   check(!!(await p.line()), 'and after a menu that paused play')
+  // Play runs behind the loading cover for a while: in the city that took sixteen of the twenty seconds.
+  await p.page.evaluate(() => { const cover = document.createElement('div'); cover.id = 'loading'; document.body.append(cover) })
+  const covered = await p.line(30)
+  await p.page.evaluate(() => document.getElementById('loading')!.classList.add('done'))
+  check(!covered && !!(await p.line(15)), 'the time behind the loading cover is not counted')
   await p.page.evaluate(() => { window.__t.phone.openPhone('messages', false); window.__t.phone.closePhone() })
   check(!!(await p.line()), 'the story opening the phone by itself teaches nobody the key: still said')
   await p.ctx.close()
