@@ -283,4 +283,9 @@ test('a flash and the player throw what they did, and tail lamps are untouched',
   // The same car as the player's and as the street's: only the head beams differ.
   assert.deepEqual(tails(one(false, FOG, undefined, null, 1)).map((l) => l.rgb), tails(one(true, FOG, undefined, null, 1)).map((l) => l.rgb))
   assert.ok(tails(one(false, FOG, undefined, null, 1)).length >= 2)
+  // At rest the rear lamps throw 0.85 between them, kept low so that braking stands out (#2124).
+  for (const player of [true, false]) {
+    const rest = tails(one(player, NIGHT)).reduce((sum, l) => sum + l.red, 0)
+    assert.ok(near(rest, 0.85), `resting tail lamps ${rest}`)
+  }
 })
