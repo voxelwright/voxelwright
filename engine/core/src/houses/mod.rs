@@ -889,9 +889,31 @@ impl House {
             let at = |v: f32| (v - y[0] - 0.5).ceil().clamp(0.0, n as f32 * 4.0) as usize;
             at(lo)..at(hi)
         };
-        let (mut made, mut others) = (vec![[0 as Kind; 64]; n], vec![false; n]);
-        for (k, (a, o)) in self.quarter_columns((u, w), axis).into_iter().enumerate() {
-            self.each(&[piece.place], (a, o), y, NEAREST, false, |kind, _, lo, hi| rows(lo, hi).for_each(|r| made[r / 4][k * 4 + r % 4] = kind));
+        let columns = self.quarter_columns((u, w), axis);
+        let (mut made, mut any) = (vec![[0 as Kind; 64]; n], false);
+        for (k, &(a, o)) in columns.iter().enumerate() {
+            self.each(&[piece.place], (a, o), y, NEAREST, false, |kind, _, lo, hi| rows(lo, hi).for_each(|r| {
+                made[r / 4][k * 4 + r % 4] = kind;
+                any = true;
+            }));
+        }
+        // (Most columns round a piece have nothing of it, and what else is in them is not asked.)
+        if !any {
+            return;
+        }
+        // The place each of these cells stands by (`stands_by`), and whether anything else is drawn in it.
+        let (mut by, mut others) = (vec![None; n], vec![false; n]);
+        for &i in self.over(a, o) {
+            self.each(&[i], (a, o), y, NEAREST, true, |_, _, lo, hi| {
+                for (r, by) in by.iter_mut().enumerate() {
+                    let mid = y[0] + r as f32 * 4.0 + 2.0;
+                    if row(lo, mid, 4.0) <= 0 && row(hi, mid, 4.0) > 0 {
+                        *by = Some(i);
+                    }
+                }
+            });
+        }
+        for (a, o) in columns {
             for &i in self.over(a, o).iter().filter(|&&i| i != piece.place) {
                 self.each(&[i], (a, o), y, NEAREST, false, |_, _, lo, hi| rows(lo, hi).for_each(|r| others[r / 4] = true));
             }
@@ -900,9 +922,7 @@ impl House {
             // What most of it is: a seat of boards with a cloth on it is of boards.
             let most = made.iter().filter(|&&k| k != 0).max_by_key(|&&k| (made.iter().filter(|&&other| other == k).count(), k));
             let Some(&kind) = most else { continue };
-            let up = low + i as i32;
-            let stands = self.stands_by((a, o), up as f32 * 4.0 + 2.0) == Some(piece.place);
-            out.push(PieceCell { up, kind, share: made.iter().filter(|&&k| k != 0).count() as f32 / 64.0, stands, shared: others[i] });
+            out.push(PieceCell { up: low + i as i32, kind, share: made.iter().filter(|&&k| k != 0).count() as f32 / 64.0, stands: by[i] == Some(piece.place), shared: others[i] });
         }
     }
 

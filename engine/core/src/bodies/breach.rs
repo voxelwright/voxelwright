@@ -128,6 +128,8 @@ pub(super) struct Breach {
     drawn: Vec<([i32; 3], Kind)>,
     /// Whether all of it is furniture.
     furniture: bool,
+    /// The pieces of furniture in it.
+    pieces: Vec<crate::bay::Piece>,
     /// What they take (the solver's units) and what they weigh.
     energy: f32,
     weight: f32,
@@ -145,7 +147,7 @@ impl Breach {
     /// A tree's stem that a car has broken, met at `middle` (`trunk.rs`): it has paid for it.
     pub(super) fn of_a_tree(car: u32, cells: Vec<([i32; 3], Kind)>, middle: V, face: Kind, vel: V) -> Breach {
         let cells = cells.into_iter().map(|(at, kind)| (at, kind, false)).collect();
-        Breach { car, boat: false, runner: false, cells, drawn: Vec::new(), furniture: false, energy: 0.0, weight: 0.0, middle, face, vel, tree: true }
+        Breach { car, boat: false, runner: false, cells, drawn: Vec::new(), furniture: false, pieces: Vec::new(), energy: 0.0, weight: 0.0, middle, face, vel, tree: true }
     }
 }
 
@@ -261,6 +263,7 @@ impl Bodies {
         if breaks {
             if strength.is_some() {
                 self.breaks_once(id);
+                self.spends(id, &gap.pieces);
             }
             gap.vel = scale(out, after);
             gaps.push(gap);
@@ -289,6 +292,7 @@ impl Bodies {
                 crate::bay::pieces_in(cx, cz, [sole, top.ceil() as i32], &mut found);
             }
         }
+        self.unspent(self.list[who].id, &mut found);
         (found, wide)
     }
 
@@ -298,32 +302,47 @@ impl Bodies {
     fn take_pieces(&mut self, who: usize, dir: V, at: Option<[i32; 3]>, found: &mut Breach) {
         let (pieces, wide) = self.furniture(who, dir, at);
         let pos = self.origin.told(self.list[who].pos);
-        for (c, cell) in pieces.into_iter().flat_map(crate::bay::piece_cells) {
-            let there = self.ground.kind(c[0], c[1], c[2]);
-            // A cell that only some of it is in weighs so much less.
-            let share = if cell.stands && there != 0 && self.light_built(false, c) && !charged(there) {
-                found.cells.push((c, cell.kind, true));
-                1.0
-            } else if !cell.stands && !cell.shared && there == 0 {
-                found.drawn.push((c, cell.kind));
-                cell.share
+        for piece in pieces {
+            let (had, drawn, energy, weighed) = (found.cells.len(), found.drawn.len(), found.energy, found.weight);
+            #[cfg(test)]
+            LAID_OUT.with(|n| n.set(n.get() + 1));
+            for (c, cell) in crate::bay::piece_cells(piece) {
+                if cell.shared && !cell.stands {
+                    continue;
+                }
+                let there = self.ground.kind(c[0], c[1], c[2]);
+                // A cell that only some of it is in weighs so much less.
+                let share = if cell.stands && there != 0 && self.light_built(false, c) && !charged(there) {
+                    found.cells.push((c, cell.kind, true));
+                    1.0
+                } else if !cell.stands && there == 0 {
+                    found.drawn.push((c, cell.kind));
+                    cell.share
+                } else {
+                    continue;
+                };
+                let gives = light(material(cell.kind));
+                let weight = share * gives.weighs * crate::kinds::weighs(material(cell.kind));
+                let aside = (c[2] as f32 + 0.5 - pos[2]) * dir[0] - (c[0] as f32 + 0.5 - pos[0]) * dir[2];
+                let takes = if aside.abs() <= wide + 0.5 { share * gives.takes * JOULE } else { 0.0 };
+                found.energy += takes + weight * TOSS;
+                found.weight += weight;
+            }
+            if found.cells.len() > had {
+                found.pieces.push(piece);
             } else {
-                continue;
-            };
-            let gives = light(material(cell.kind));
-            let weight = share * gives.weighs * crate::kinds::weighs(material(cell.kind));
-            let aside = (c[2] as f32 + 0.5 - pos[2]) * dir[0] - (c[0] as f32 + 0.5 - pos[0]) * dir[2];
-            let takes = if aside.abs() <= wide + 0.5 { share * gives.takes * JOULE } else { 0.0 };
-            found.energy += takes + weight * TOSS;
-            found.weight += weight;
+                // What is left of one that was broken before is no piece, and costs nothing again.
+                found.drawn.truncate(drawn);
+                (found.energy, found.weight) = (energy, weighed);
+                self.spends(self.list[who].id, &[piece]);
+            }
         }
     }
 
     /// The furniture that someone on foot runs into without touching it, if that is all there is to break.
     fn brushed(&mut self, who: usize, n: V) -> Option<Breach> {
-        let mut found = Breach { car: self.list[who].id, boat: false, runner: true, cells: Vec::new(), drawn: Vec::new(), furniture: true, energy: 0.0, weight: 0.0, middle: [0.0; 3], face: 0, vel: [0.0; 3], tree: false };
+        let mut found = Breach { car: self.list[who].id, boat: false, runner: true, cells: Vec::new(), drawn: Vec::new(), furniture: true, pieces: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face: 0, vel: [0.0; 3], tree: false };
         self.take_pieces(who, scale(n, -1.0), None, &mut found);
-        // (What is left of one that was broken before is no piece.)
         let &(at, face, _) = found.cells.first()?;
         found.face = face;
         self.middle_of(&mut found, at);
@@ -499,7 +518,7 @@ impl Bodies {
             face = next;
         }
         let face = self.ground.kind(face[0], face[1], face[2]);
-        let mut found = Breach { car: self.list[car].id, boat, runner, cells: Vec::new(), drawn: Vec::new(), furniture: false, energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3], tree: false };
+        let mut found = Breach { car: self.list[car].id, boat, runner, cells: Vec::new(), drawn: Vec::new(), furniture: false, pieces: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3], tree: false };
         for across in u0..u1 {
             // What was cut in the row over this one: under the car's floor only the foot of that goes, and no kerb.
             let mut over: Vec<[i32; 2]> = Vec::new();
@@ -681,6 +700,12 @@ impl Bodies {
             self.release_box_below_tagged([(lo[0] + hi[0]) / 2, hi[1] + 1, (lo[2] + hi[2]) / 2], 0, size, below, left, 0);
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a piece of furniture was laid out, which is most of what one costs.
+    pub(super) static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Cells by the piece they make.

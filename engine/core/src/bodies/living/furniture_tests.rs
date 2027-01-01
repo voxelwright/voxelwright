@@ -188,6 +188,20 @@ fn a_counter_goes_whole_and_costs_more_than_a_table() {
     }
 }
 
+/// Laying out a long counter took over 4 ms in Wasm, in every step that somebody was in the middle of where it had been.
+#[test]
+fn a_piece_is_laid_out_when_it_breaks_and_not_in_every_step_they_are_in_it() {
+    for name in ["cafe table", "counter"] {
+        let things: Things = &[(name, [160.0, 0.0, LINE], 2)];
+        let laid = || crate::bodies::breach::LAID_OUT.with(|n| n.get());
+        let before = laid();
+        let mut room = sprint(things, 0.0, STRONG, 90);
+        assert_eq!(room.left(things)[0][1..], [0, 0], "{name} goes whole");
+        // (Once more if the step that broke it met a part of it that they were not yet in.)
+        assert!((1..=2).contains(&(laid() - before)), "{name}: laid out {} times", laid() - before);
+    }
+}
+
 #[test]
 fn a_wall_behind_a_table_opens_as_wide_as_the_body_and_no_wider() {
     let walls = |bodies: &mut Bodies| -> usize {

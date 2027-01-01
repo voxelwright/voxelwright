@@ -21,6 +21,8 @@ struct Strong {
     mass: f32,
     /// How many times they broke through something.
     broke: u32,
+    /// The furniture they are in the middle of that has nothing left to break: it is not laid out again in every step.
+    spent: Vec<crate::bay::Piece>,
 }
 
 /// A piece, who broke it out, and how many steps ago.
@@ -70,7 +72,7 @@ impl Bodies {
             // (Who is gone is forgotten here: an id is given once, so nobody is taken for them till then.)
             let list = &self.list;
             self.strength.given.retain(|s| list.iter().any(|b| b.id == s.id && b.live.is_some()));
-            self.strength.given.push(Strong { id, mass, broke: 0 });
+            self.strength.given.push(Strong { id, mass, broke: 0, spent: Vec::new() });
         }
         true
     }
@@ -106,6 +108,21 @@ impl Bodies {
     pub(in crate::bodies) fn breaks_once(&mut self, id: u32) {
         if let Some(one) = self.strength.given.iter_mut().find(|s| s.id == id) {
             one.broke = one.broke.saturating_add(1);
+        }
+    }
+
+    /// Nothing is left of this furniture, for as long as they are in it.
+    pub(in crate::bodies) fn spends(&mut self, id: u32, pieces: &[crate::bay::Piece]) {
+        if let Some(one) = self.strength.given.iter_mut().find(|s| s.id == id) {
+            one.spent.extend_from_slice(pieces);
+        }
+    }
+
+    /// Takes out of the furniture that someone is in what has nothing left to break, and forgets what they are out of.
+    pub(in crate::bodies) fn unspent(&mut self, id: u32, found: &mut Vec<crate::bay::Piece>) {
+        if let Some(one) = self.strength.given.iter_mut().find(|s| s.id == id) {
+            one.spent.retain(|p| found.contains(p));
+            found.retain(|p| !one.spent.contains(p));
         }
     }
 
