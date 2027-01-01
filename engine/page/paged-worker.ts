@@ -56,8 +56,12 @@ self.addEventListener('message', async (event: MessageEvent<Turn>) => {
       }
       coreRef = core
       warmedBucket = ''
+      // A phone can still be waiting for the page's first tile attempt
+      // (12 s) when 8 s expire. Allow its backoff and next attempt too.
+      // PagedRuntime keeps replying and installing seeds in the meantime.
+      const surveyMs = DEVICE === 'phone' ? 30_000 : 8000
       world = new PagedRuntime(core, turn.open, async b => podium ||
-        need(core, b[0] - 64, b[2] - 64, b[3] + 64, b[5] + 64, 1, 8000))
+        need(core, b[0] - 64, b[2] - 64, b[3] + 64, b[5] + 64, 1, surveyMs))
     }
     if (!world) throw new Error('Paged world has not opened')
     const result = await world.run(turn)
@@ -91,6 +95,8 @@ self.addEventListener('message', async (event: MessageEvent<Turn>) => {
       }
     }
   } catch (err) {
-    self.postMessage({ error: String((err as Error).stack ?? err) })
+    // WebKit stacks can begin with the location and omit the error itself.
+    const stack = err instanceof Error ? err.stack : undefined
+    self.postMessage({ error: stack?.includes(String(err)) ? stack : [String(err), stack].filter(Boolean).join('\n') })
   }
 })

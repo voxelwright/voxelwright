@@ -371,6 +371,16 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     const pending = renderer.stats()
     check(pending.playerAvatar === 'player-one' && pending.loadedModels.length === 2,
       'a stalled donor download allows the base avatar and the next phone resident to load')
+    // Clip loans slice their work by elapsed CPU time. Count slots here,
+    // independent of how many 0.6 ms slices this host takes to bake one.
+    const { mock } = await import('node:test')
+    const { BORROWED_CLIPS } = await import('../../../kits/characters/character-borrow.ts')
+    const lend = () => {
+      const clock = mock.method(performance, 'now', () => 0)
+      try {
+        for (let f = 0; f < BORROWED_CLIPS.length; f++) renderer.beginFrame([0, 0, 0], (20 + f) / 60)
+      } finally { clock.mock.restore() }
+    }
     const residentHasDoor = () => renderer.stats().loadedModels.find(m => m.id === 'resident-05-dog-walker')?.clipAliases.carEnter !== undefined
     for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], f / 60)
     assert.equal(residentHasDoor(), false)
@@ -380,7 +390,7 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     const info = () => renderer.stats().loadedModels.find(m => m.id === 'player-one')
     check(baseInfo.clipAliases.carEnter === undefined && info()?.clipAliases.carEnter !== undefined,
       'the late take reaches the already equipped rig')
-    for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], (20 + f) / 60)
+    lend()
     check(residentHasDoor(), 'a resident who tried before the supplement arrived borrows the new take')
     renderer.unload()
     const incomplete = await drop()
@@ -392,7 +402,7 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     assert.equal(residentHasDoor(), false)
     await renderer.loadBuffer('player-one', shipped())
     assert.ok(incomplete.signal.aborted)
-    for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], (20+f) / 60)
+    lend()
     check(residentHasDoor(), 'a complete replacement donor gives an existing resident the missing door take')
     const foreign = parseCharacterPack(legacy.slice(0))
     const nodes = foreign.nodes.map((node, i) => i === foreign.bones.hips ? { ...node, name: 'UnmatchedPelvis' } : node)
@@ -464,6 +474,75 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     await nextTurn()
     check(current.signal.aborted && renderer.stats().loadedModels.length === 0 && !renderer.stats().lastError,
       'unloading during a supplemental request leaves no ghost avatar or error')
+
+    // #3252: the controller's first load, not just the renderer's donor cache, must recover.
+    const { createAvatarController } = await import('../../../kits/characters/avatar-ctrl.ts')
+    const boot = (query = '') => {
+      const folk = {}
+      const avatar = createAvatarController({
+        device, march, folk, canvas: new EventTarget(), me: {}, hud: { notice() {} },
+        query: new URLSearchParams(query), defaultPlayerAvatar: 'player-one',
+        afterNearPaint: Promise.resolve(), getCharPbrLod: () => 'med', resetTaa() {},
+      })
+      return { avatar, folk }
+    }
+    const own = { own: true, seed: 1, at: [0, 0, 0], yaw: 0 }
+    const stalled = new AbortController()
+    let reading
+    try {
+      AbortSignal.timeout = () => stalled.signal
+      globalThis.fetch = async (_, init) => ({
+        ok: true,
+        arrayBuffer: () => new Promise((_, reject) => {
+          reading = init?.signal
+          reading?.addEventListener('abort', () => reject(reading.reason), { once: true })
+        }),
+      })
+      const stuck = renderer.load('player-one')
+      await nextTurn()
+      assert.ok(reading, 'a stalled pack body must not own the only phone slot forever')
+      globalThis.fetch = serve
+      const queued = renderer.load('resident-03-marina-runner')
+      stalled.abort()
+      await assert.rejects(stuck, { name: 'AbortError' })
+      await queued
+      renderer.unload()
+    } finally { AbortSignal.timeout = timeout }
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      let attempts = 0
+      globalThis.fetch = async url => url.endsWith('/player-one.chr') && ++attempts === 1
+        ? { ok: false, status: 503 } : serve(url)
+      const { avatar, folk } = boot()
+      await nextTurn()
+      assert.equal(attempts, 1)
+      mock.timers.tick(2000)
+      await nextTurn()
+      assert.equal(avatar.status().playerAvatar, 'player-one', 'a transient first load failure left the voxel figure equipped')
+      assert.equal(folk.hideOwn, false)
+      assert.equal(folk.characters.claim(own), 'skinned')
+      folk.characters.destroy()
+
+      globalThis.fetch = async url => url.endsWith('/player-one.chr') ? { ok: false, status: 503 } : serve(url)
+      const backup = boot()
+      await nextTurn()
+      mock.timers.tick(2000)
+      await nextTurn()
+      assert.equal(backup.avatar.status().playerAvatar, 'style-c')
+      assert.equal(backup.folk.characters.claim(own), 'skinned')
+      backup.folk.characters.destroy()
+
+      const changed = boot()
+      await nextTurn()
+      await changed.avatar.use('resident-03-marina-runner')
+      mock.timers.tick(30_000)
+      await nextTurn()
+      assert.equal(changed.avatar.status().playerAvatar, 'resident-03-marina-runner')
+      changed.folk.characters.destroy()
+      const off = boot('avatar=0')
+      await nextTurn()
+      check(!off.folk.hideOwn && !off.folk.characters, 'explicit avatar opt-out still permits the voxel figure')
+    } finally { mock.timers.reset() }
   } finally {
     globalThis.createImageBitmap = prevCreateBitmap
     globalThis.fetch = prevFetch
@@ -595,6 +674,10 @@ console.log('\n4. worker.ts world_budget(2, 4, 0, 0) & world.ts phone worker URL
     check(world.maxWorkerWasmBytes === (24 << 20),
       `World phone maxWorkerWasmBytes tightened to 24 MiB (got ${world.maxWorkerWasmBytes / MB} MiB)`)
     world.close?.()
+    const { BrickPages } = await import('../../../engine/page/paged-bricks.ts')
+    const pages = new BrickPages(null, 1 << 20, [], { podium: false, furniture: false, fine: false })
+    pages.close()
+    assert.equal(new URL(spawnedUrls.at(-1)).searchParams.get('tier'), 'phone', 'paged worker needs the phone survey budget')
     // The worker is told the tier the page resolved, not the one the hardware suggests (`?tier=tablet`, a saved choice).
     setBudgetTier('tablet')
     try {

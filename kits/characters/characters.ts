@@ -2045,7 +2045,10 @@ export function createCharacterRenderer(
           const cached = models.get(id)
           if (cached) return modelInfo(cached)
         }
-        const res = await fetch(fetchUrl, force ? { cache: 'no-store' } : undefined)
+        // The phone has one slot for all bodies. Bound the fetch through
+        // arrayBuffer() so a stalled response cannot keep the slot forever.
+        const signal = DEVICE === 'phone' ? AbortSignal.timeout(60_000) : undefined
+        const res = await fetch(fetchUrl, { signal, cache: force ? 'no-store' : 'default' })
         if (!res.ok) throw new Error(`character fetch failed (${res.status}): ${url}`)
         const buf = await res.arrayBuffer()
         const asset = parseCharacterAuto(buf, { name: id, source: url })

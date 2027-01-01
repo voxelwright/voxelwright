@@ -89,7 +89,7 @@ export class PagedRuntime {
   // An arena-full retry reuses the prepared image, even across worker turns.
   private preparedTiming?: { turnStart: number; surveyStart: number; prepareStart: number; preparedAt: number }
   // The head op's survey. It keeps loading between turns, so a slow tile
-  // (`need` waits up to 8 s) no longer holds the seeds or the reply.
+  // (`need` waits up to 30 s on a phone) no longer holds the seeds or the reply.
   private survey?: { cmd: Command; state: 'pending' | 'ready' | 'missing'; settled: Promise<void> }
   /** A turn that has spent this long (ms) stops starting further ops or coarse seeds so arriving blasts post quickly (#2855). */
   static turnMs = 3.5

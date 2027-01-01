@@ -88,6 +88,9 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
         renderer = r
         curFolk.characters = r
         return r
+      }).catch((error: unknown) => {
+        if (gen === rebindGen) rendererPromise = null
+        throw error
       })
     }
     return rendererPromise
@@ -322,10 +325,24 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     void deps.afterNearPaint.then(async () => {
       // A resumed ID can arrive before the first paint or during the default
       // skin download. Warm the model without equipping it over that choice.
-      if (!useDefault) return
-      const r = await ensureRenderer()
-      await r.load(slug)
-      if (useDefault) await ctrl.use(slug)
+      // A failed first fetch used to leave the voxel figure on even when the
+      // crowd subsequently loaded the same pack as a clip donor (#3252).
+      // Retry once, then use a shipped rig without changing the saved choice.
+      const backup = slug === SF_PLAYER_SKIN ? 'style-c' : SF_PLAYER_SKIN
+      for (const [attempt, body] of [slug, slug, backup].entries()) {
+        if (!useDefault) return
+        if (attempt === 1) await new Promise<void>(done => setTimeout(done, 1000))
+        if (!useDefault) return
+        try {
+          const r = await ensureRenderer()
+          await r.load(body)
+          if (useDefault) await ctrl.use(body)
+          return
+        } catch (e) {
+          if (!useDefault || body === backup) throw e
+          console.warn(`player character "${body}" load attempt ${attempt + 1} failed:`, e instanceof Error ? e.message : String(e))
+        }
+      }
     }).catch((e: unknown) => {
       console.warn(`player character "${slug}" failed to load:`, e instanceof Error ? e.message : String(e))
     }).finally(() => { clearTimeout(shown); folk.hideOwn = false })
