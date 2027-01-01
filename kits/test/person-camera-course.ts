@@ -1,7 +1,7 @@
 // The eye behind someone climbing or leaping, through the real `person()` on the course (the built core, the recordings as they are), so that it
 // is `person.ts` that says what is a climb (#3096): one on foot, where nothing is looked ahead along; not a leap, and not one a car carries, where
-// the head goes on at a run or at the car's speed and looking ahead is what keeps the eye from jumping past a wall. `footEye` on its own is in
-// `engine/test/person-camera.mjs`.
+// the head goes on at a run or at the car's speed and looking ahead is what keeps the eye from jumping past a wall. And behind someone who backs
+// into a wall that stands aslant (#3165). `footEye` on its own is in `engine/test/person-camera.mjs`.
 //
 //   node kits/test/person-camera-course.ts
 import { course, outline } from './motion/course.mjs'
@@ -41,6 +41,25 @@ for (const [fps, most, carried] of [[30, 0.1, 0.35], [60, 0.05, 0.18], [120, 0.0
   check(leap.did && !leap.undrawn && leap.jerk < most, `course: a leap past a wall at ${fps} Hz: ${said(leap)} (under ${most})`)
   const car = through(fps, { blocks: [[30, 0, 20, 60, 60, 80]], cars: driven }, jumps, 'wallClimb', 5)
   check(car.did && !car.undrawn && car.jerk < carried, `course: a climb on a car that drives past a wall at ${fps} Hz: ${said(car)} (under ${carried})`)
+}
+// Backing at a sprint along and into a wall that stands aslant, its end 1.2 and 2.5 m from the way gone. A first try at #3165 had the eye jump 1.4 m here, or
+// lose the runner. No more frames with nobody drawn or with something between the eye and the head than before that, and no longer way gone by the eye in a
+// frame (m, and 1 cm): what was measured then, not what is good. Near the end at 30 Hz nobody is drawn for 0.7 s.
+for (const [hz, end, most] of [[30, 12, [21, 0, 0.334]], [30, 25, [0, 0, 0.301]], [60, 12, [0, 0, 0.145]]] as [number, number, number[]][]) {
+  const blocks = Array.from({ length: 55 - end }, (_, i) => [end + i, 0, -47 - end - i, end + i + 1, 60, -44 - end - i]), c = course({ fps: hz })
+  c.put(blocks)
+  c.pose.yaw = -PI / 4; c.pose.pitch = -0.1
+  let undrawn = 0, behind = 0, step = 0, t = 0, was: number[] | null = null
+  for (let i = 0; i < 2 * hz; i++) {
+    const r = c.step(t < 0.3 ? [] : ['KeyS', 'KeyA', 'ShiftLeft']), eye = [c.pose.x * 10, c.pose.y * 10, c.pose.z * 10], head = [...c.me.figure.at]
+    t = r.t; head[1] += 16.5
+    if (r.hidden) undrawn++
+    if (Array.from({ length: 201 }, (_, k) => head.map((v, a) => Math.floor(v + (eye[a] - v) * k / 200))).some(([x, y, z]) => c.core.world_kind(x, y, z) & 15)) behind++
+    // (Not the first frame, which puts the eye there.)
+    if (was && i > 1) step = Math.max(step, Math.hypot(...eye.map((v, a) => v - was![a])) / 10)
+    was = eye
+  }
+  check(undrawn <= most[0] && behind <= most[1] && step <= most[2] + 0.01, `course: backing into a wall aslant, its end ${end / 10} m off, ${hz} Hz, no worse than it was: ${undrawn} frames undrawn (${most[0]}), ${behind} behind something (${most[1]}), ${step.toFixed(3)} m in a frame (${most[2]})`)
 }
 
 console.log(failures.length ? `person-camera-course: ${failures.length} failed` : 'person-camera-course: ok')
