@@ -69,6 +69,7 @@ function bodyAt(path: readonly Row[], t: number): [number, number, number] {
 
 const player = known!, course = anyCourse as unknown as (of: { asset: typeof player, fps?: number, floor?: number, blocks?: number[][], beforePose?: (p: Person) => void }) => {
   step(keys: string[], stick?: [number, number]): { p: Person, inst: ReturnType<typeof createAnimInstance>, at: number[] }
+  put(blocks: number[][], kind?: number): void
 }
 const set = parseMotionSet(file('sf/characters/player.mot'))
 const failures: string[] = [], followed = new Set<string>()
@@ -451,14 +452,14 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
       check(put.longest < IN && put.rise < 130 / fps, who(`a block put under the ${x < 0 ? 'left' : 'right'} shoe`, put))
     }
     for (const speed of [3, 12, 30]) {
-      const deck = sunk(asset, fps, 4, { height: (_x, _a, t) => Math.max(0, Math.min(2, (t - 2) * speed)) }, still, 1, (p, i) => { (p.at as number[])[1] = FLOOR + Math.max(0, Math.min(2, (i / fps - 2) * speed)) })
+      const deck = sunk(asset, fps, 4, { height: (_x, _a, t) => Math.max(0, Math.min(2, (t - 2) * speed)) }, still, 1, (p, i) => { (p.at as unknown as number[])[1] = FLOOR + Math.max(0, Math.min(2, (i / fps - 2) * speed)) })
       check(deck.longest === 0, who(`a deck that comes up at ${speed / 10} m/s`, deck))
       if (speed > 12) continue // (Faster than a shoe comes up with it.)
       const side = sunk(asset, fps, 4, { height: (at, _a, t) => at >= 0 ? Math.max(0, Math.min(1, (t - 2) * speed)) : 0 }, still, 1)
       check(side.longest < IN, who(`ground that comes up under one shoe at ${speed / 10} m/s`, side))
     }
     // Set down elsewhere, 30 cells to the right, with the right shoe on a kerb.
-    const moved = sunk(asset, fps, 3, { height: at => at >= 31 ? 1 : 0, blocks: [[31, 0, -40, 60, 1, 40]] }, still, 1.999, (p, i) => { if (i >= 2 * fps) (p.at as number[])[0] = START[0]! + 30 })
+    const moved = sunk(asset, fps, 3, { height: at => at >= 31 ? 1 : 0, blocks: [[31, 0, -40, 60, 1, 40]] }, still, 1.999, (p, i) => { if (i >= 2 * fps) (p.at as unknown as number[])[0] = START[0]! + 30 })
     check(moved.longest < IN && moved.rise < 7, who('set down with a shoe on a kerb', moved))
   }
 }
