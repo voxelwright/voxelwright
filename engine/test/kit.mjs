@@ -295,21 +295,29 @@ export function assertGpuSlot(what = 'browser launch') {
 
 /**
  * Whether these launch options keep Chrome off the GPU: no GPU at all, or WebGPU drawn by SwiftShader. Such a launch is
- * CPU work, which a CPU slot may do. Whole switches only: `--disable-gpu-vsync` and its like still draw on the card.
+ * CPU work, which a CPU slot may do. Whole switches only: `--disable-gpu-vsync` and its like still draw on the card. What
+ * follows `--` is no switch to Chrome, and SwiftShader beside another adapter is not surely SwiftShader.
  */
-export const isSoftwareChrome = (options) => Array.isArray(options?.args) &&
-  (options.args.includes('--disable-gpu') || options.args.includes('--use-webgpu-adapter=swiftshader'))
+export const isSoftwareChrome = (options) => {
+  if (!Array.isArray(options?.args)) return false
+  const end = options.args.indexOf('--'), switches = end < 0 ? options.args : options.args.slice(0, end)
+  const adapters = switches.filter((a) => String(a).startsWith('--use-webgpu-adapter='))
+  return switches.includes('--disable-gpu') || (adapters.length > 0 && adapters.every((a) => a === '--use-webgpu-adapter=swiftshader'))
+}
+/** A caller's launch options as they are now: what is judged is what is launched, though the caller changes its own meanwhile. */
+const launchOptions = (options) => ({ ...options, ...(Array.isArray(options?.args) ? { args: [...options.args] } : {}) })
 
 /**
  * Launches Chromium with a short private `TMPDIR` when the caller's `TMPDIR` would overflow `SingletonSocket` (#431),
  * and on Linux has it give its adapter once before any page asks (`warmAdapter`).
  */
 export async function launchChrome(options = CHROME) {
-  if (!isSoftwareChrome(options)) assertGpuSlot('Chrome launch')
+  const snapshot = launchOptions(options)
+  if (!isSoftwareChrome(snapshot)) assertGpuSlot('Chrome launch')
   const { chromium } = await loadPlaywright()
-  const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
+  const { dir, env, cleanup } = chromeLaunchEnv(snapshot.env ?? process.env)
   try {
-    const browser = await chromium.launch(dir || IGPU ? { ...options, env } : options)
+    const browser = await chromium.launch(dir || IGPU ? { ...snapshot, env } : snapshot)
     if (dir) browser.once('disconnected', cleanup)
     if (process.platform === 'linux') await warmAdapter(browser)
     return browser
@@ -321,11 +329,12 @@ export async function launchChrome(options = CHROME) {
 
 /** Launches a Playwright Chromium server with a short private `TMPDIR` when needed (#431). */
 export async function launchChromeServer(options = CHROME) {
-  if (!isSoftwareChrome(options)) assertGpuSlot('Chrome server launch')
+  const snapshot = launchOptions(options)
+  if (!isSoftwareChrome(snapshot)) assertGpuSlot('Chrome server launch')
   const { chromium } = await loadPlaywright()
-  const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
+  const { dir, env, cleanup } = chromeLaunchEnv(snapshot.env ?? process.env)
   try {
-    const server = await chromium.launchServer(dir || IGPU ? { ...options, env } : options)
+    const server = await chromium.launchServer(dir || IGPU ? { ...snapshot, env } : snapshot)
     if (dir) server.once('close', cleanup)
     return server
   } catch (err) {

@@ -539,26 +539,36 @@ console.log(JSON.stringify({ why, ms: Date.now() - t0, touched: existsSync(proce
   check(r.why?.startsWith(`refusing ${what} inside a heavy.ts cpu slot`) && r.ms < 2000 && !r.touched && r.places === 0, `${call} refuses a CPU slot at once and takes no turn (${r.ms} ms, ${r.places} places: ${r.why})`)
 }
 // Chrome kept off the GPU is CPU work: a CPU slot launches it. Playwright's own launches are stubbed, so nothing starts.
-const soft = [['--disable-gpu'], [...CHROME.args, '--use-webgpu-adapter=swiftshader']]
-const hard = [undefined, {}, { args: '--disable-gpu' }, CHROME, { args: ['--disable-gpu-shader-disk-cache'] }, { args: ['--disable-gpu-vsync'] }]
-check(soft.every((args) => isSoftwareChrome({ ...CHROME, args }) === true) && hard.every((options) => isSoftwareChrome(options) === false), 'isSoftwareChrome knows --disable-gpu and SwiftShader, and no switch that only begins like one')
+const soft = [['--disable-gpu'], [...CHROME.args, '--use-webgpu-adapter=swiftshader'], ['--disable-gpu', '--', 'https://example.invalid']]
+const hard = [undefined, {}, { args: '--disable-gpu' }, CHROME, { args: ['--disable-gpu-shader-disk-cache'] }, { args: ['--disable-gpu-vsync'] },
+  { args: ['--', '--disable-gpu'] }, { args: ['--', '--use-webgpu-adapter=swiftshader'] }, { args: ['--use-webgpu-adapter=swiftshader', '--use-webgpu-adapter=default'] }]
+check(soft.every((args) => isSoftwareChrome({ ...CHROME, args }) === true) && hard.every((options) => isSoftwareChrome(options) === false), 'isSoftwareChrome knows --disable-gpu and SwiftShader, and neither a switch that only begins like one, one after --, nor two adapters at odds')
 {
   const r = run(`const { CHROME, launchChrome, launchChromeServer, loadPlaywright } = await import(${JSON.stringify(kit)})
 const { chromium } = await loadPlaywright()
-let launched = 0
-const stub = async () => { launched++; return { once() {}, newPage: async () => ({ goto: async () => {}, evaluate: async () => 1, close: async () => {} }) } }
+let launched = 0, given = null
+const stub = async (options) => { launched++; given = options.args; return { once() {}, newPage: async () => ({ goto: async () => {}, evaluate: async () => 1, close: async () => {} }) } }
 chromium.launch = chromium.launchServer = stub
 const tried = []
-for (const launch of [launchChrome, launchChromeServer]) for (const args of ${JSON.stringify([...soft, ['--disable-gpu-vsync']])}) {
+for (const launch of [launchChrome, launchChromeServer]) for (const args of ${JSON.stringify([...soft.slice(0, 2), ['--disable-gpu-vsync']])}) {
   const before = launched
   let why = null
   try { await launch({ ...CHROME, args }) } catch (e) { why = e.message }
   tried.push({ why, launched: launched - before })
 }
-console.log(JSON.stringify({ tried, places: places().length }))`, { VW_HEAVY_CLASS: 'cpu', CHROME_EXECUTABLE_PATH: '/nonexistent/chrome' })
+// The caller changes its options while Playwright loads: what was judged is what is launched.
+const changed = []
+for (const launch of [launchChrome, launchChromeServer]) for (const change of [(o) => o.args.pop(), (o) => { o.args = [] }]) {
+  const options = { ...CHROME, args: ['--disable-gpu'] }, pending = launch(options)
+  change(options)
+  await pending
+  changed.push(given)
+}
+console.log(JSON.stringify({ tried, changed, places: places().length }))`, { VW_HEAVY_CLASS: 'cpu', CHROME_EXECUTABLE_PATH: '/nonexistent/chrome' })
   const went = (t) => t.why === null && t.launched === 1, refused = (t, what) => t.launched === 0 && t.why?.startsWith(`refusing ${what} inside`)
   const [a, b, c, d, e, f] = r.tried
   check([a, b, d, e].every(went) && r.places === 0, `a CPU slot launches software-only Chrome, and its server (${JSON.stringify([a, b, d, e])})`)
+  check(r.changed.length === 4 && r.changed.every((args) => args.length === 1 && args[0] === '--disable-gpu'), `options changed after the call do not reach Chrome or its server (${JSON.stringify(r.changed)})`)
   check(refused(c, 'Chrome launch') && refused(f, 'Chrome server launch'), `a CPU slot refuses Chrome with only --disable-gpu-vsync (${c.why}; ${f.why})`)
 }
 // The page server's hold on this process's end goes when it is stopped.
