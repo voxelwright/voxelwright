@@ -82,6 +82,8 @@ export interface Asks {
 const STEPS = 72, LANES = 9, MIDDLE = 4, DOWN = 44, ROWS = 96
 /** What the legs step up by themselves, and what a standing body needs over its feet. */
 const STEP_UP = 4, STANDS = 18
+/** The steepest roof a body pulls itself up onto by its lip: how many cells it rises in one (56 degrees). */
+const STEEP = 1.5
 /** How far behind the body the look for something overhead begins: it may stand well under it. */
 const BACK = 16
 /** The heights of what each move goes over or onto (over the feet). */
@@ -161,6 +163,33 @@ export class Section {
   place(step: number, aside: number, h: number): Vec3 {
     return [this.x + this.dx * step - this.dz * aside, this.floor + h, this.z + this.dz * step + this.dx * aside]
   }
+}
+
+/** How much higher than its lip a body stands that has pulled itself up over it, or NaN where it cannot: the top is followed in as it
+ *  rises, so the eave of a pitched roof is got up on as a flat one is, and one steeper than `STEEP` is not. */
+function standsPast(s: Section, lane: number, step: number, h: number): number {
+  let level = h
+  for (let i = 1; i <= 5; i++) {
+    const top = s.top(lane, step + i, level + 3, level - 4)
+    if (!Number.isNaN(top)) level = top
+    else if (i === 3) return NaN
+    if ((i === 2 || i === 5) && (level - h > Math.max(3, i * STEEP) || !s.clear(lane, step + i, level + 3, level + STANDS))) return NaN
+  }
+  return Math.max(0, level - h)
+}
+
+/** The outer lip of the top an edge is on, where it falls away under it: the eave of a pitched roof, for a cell up its slope. The edge
+ *  itself where that is its lip already, where the top comes down to the body, or where its lip is too low to hang from. */
+function lipOf(s: Section, edge: { step: number; h: number }): { step: number; h: number } {
+  let lip = edge
+  for (let step = edge.step - 1; step >= 0; step--) {
+    const top = s.top(MIDDLE, step, lip.h, lip.h - 4)
+    if (Number.isNaN(top)) { if (s.solid(MIDDLE, step, lip.h)) return edge; break }
+    if (!s.clear(MIDDLE, step, top, top + 4)) return edge
+    // (Over the body itself already: it takes hold as near to the lip as it can reach.)
+    if (step > 0) lip = { step, h: top }
+  }
+  return lip.h >= 10 ? lip : edge
 }
 
 /** Something in the way: its near top edge, and what is past it. */
@@ -516,7 +545,7 @@ function onWall(columns: Columns, takes: Takes, face: Vec3, into0: [number, numb
       let through = false
       for (let up = 0; up < h - 1; up++) if (section.solid(lane, Math.min(i, 12) - 5, up)) through = true
       if (through) continue
-      const stands = section.clear(lane, i + 2, h + 3, h + STANDS) && section.clear(lane, i + 5, h + 3, h + STANDS) && !Number.isNaN(section.top(lane, i + 3, h + 3, h - 4))
+      const stands = !Number.isNaN(standsPast(section, lane, i, h))
       const found = { step: i, h, aside, stands }
       // (Nor is there a hold where the body has no room to hang from it, or to get there.)
       const to = placeOf(section.place(i, aside, h)), from = placeOf(hands)
@@ -557,9 +586,10 @@ function onWall(columns: Columns, takes: Takes, face: Vec3, into0: [number, numb
         const floor = section.floor + section.top(MIDDLE, 8, -17, -30)
         if (!going && hands[1] - HANGS.under <= floor + 0.3) { const [x, , z] = placeOf(hands); return { speed: [0, 0, 0], grounded: true, yaw: yawOf(into), feet: [x, floor, z] } }
         const best = going ? holdsOver(asks.pressed ? HOP.leap : HOP.most) : null
-        const over: Holds | null = held ? { step: 12, h: 0, aside: 0, stands: section.clear(MIDDLE, 14, 3, STANDS) && section.clear(MIDDLE, 17, 3, STANDS) && !Number.isNaN(section.top(MIDDLE, 15, 3, -4)) } : null
+        const rises = held ? standsPast(section, MIDDLE, 12, 0) : NaN
+        const over: Holds | null = held ? { step: 12, h: 0, aside: 0, stands: !Number.isNaN(rises) } : null
         if (going && over?.stands && takes.ledgeClimb) {
-          const edge: Edge = { ahead: 12, rise: 0, depth: 12, beyond: NaN, room: STANDS, up: 0, at: [...hands], into }
+          const edge: Edge = { ahead: 12, rise: 0, depth: 12, beyond: NaN, room: STANDS, up: rises, at: [...hands], into }
           const move = begin(edge, 'ledgeClimb')
           const again = move && begin(edge, 'ledgeClimb')
           if (move && again && fits(section, again, { ...asks, feet: placeOf(hands) })) { onto = move; return move.step(dt, asks) }
@@ -778,19 +808,23 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     if (!above.look(columns, [asks.feet[0] - way[0] * BACK, asks.feet[1], asks.feet[2] - way[1] * BACK], way[0], way[1])) return undefined
     // From the head up: how far off the first thing at each height stands.
     const faceAt = (h: number) => { for (let i = 0; i < STEPS; i++) if (above.solid(MIDDLE, i, h)) return i; return Infinity }
-    let foot = 0
+    let foot = 0, eave = 0
     const wall = faceAt(12)
-    for (let h = STANDS; h < REACH.climb && !foot; h++) if (faceAt(h) < wall - 3) foot = h
-    if (!foot) return undefined
+    for (let h = STANDS; h < REACH.climb && !foot; h++) { const at = faceAt(h); if (at < wall - 3) foot = h; if (!eave && at < wall && at <= BACK + 8) eave = h }
+    if (!foot && !eave) return undefined
     // A shelf with nothing over it, a balcony or an awning: its lip is caught, and up onto it where there is room.
-    const lip = faceAt(foot)
-    let top = foot + 1
+    // (An eave stands out less than a bay does, and is a lip all the same.)
+    const lip = faceAt(foot || eave)
+    let top = (foot || eave) + 1
     while (top <= REACH.climb + 1 && above.solid(MIDDLE, lip, top)) top++
-    if (top <= REACH.climb + 1 && [0, 1, 2].every((i) => above.solid(MIDDLE, lip + i, top - 1) && above.clear(MIDDLE, lip + i, top, top + 4)) && above.clear(MIDDLE, Math.max(0, lip - 5), 2, top + 4)) {
+    // (The top may rise from its lip, as a pitched roof's does.)
+    let level = top
+    if (top <= REACH.climb + 1 && [0, 1, 2].every((i) => { level = above.top(MIDDLE, lip + i, level + (i ? 3 : 0), level - 1); return !Number.isNaN(level) && above.clear(MIDDLE, lip + i, level, level + 4) }) && above.clear(MIDDLE, Math.max(0, lip - 5), STEP_UP + 1, top + 4)) {
       if (lip > BACK + 8) { waits = lip - BACK < Math.max(12, Math.hypot(asks.speed[0], asks.speed[2]) * 0.65); return null }
       const into = square(above, lip, top - 1)
       if (into && into[0] * way[0] + into[1] * way[1] >= 0.6) return climb(above.place(lip, 0, top), into, true)
     }
+    if (!foot) return undefined
     // (Its foot may have a sill round it: the hands go to the face over that.)
     const h = clamp(foot + 3, 25, REACH.climb), face = faceAt(h)
     // Something else than this wall's own: a wire, a branch, an awning with nothing over it.
@@ -827,7 +861,10 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const edge: Edge = { ahead: best.step, rise: best.h, depth: 12, beyond: NaN, room: STANDS, up: 0, at, into }
     const picked = stands && best.h < 17 ? pick(best.h < 10 ? ['mantleRun', 'mantleHigh'] : ['mantleHigh', 'wallClimb']) : null
     if (picked && fits(section, overEdge(picked[0], picked[1], edge, asks), asks)) { doing = picked[0]; return about(at, (asks) => overEdge(picked[0], picked[1], edge, asks)) }
-    return best.h >= 10 ? climb(at, into, true) : null
+    if (best.h < 10) return null
+    // (Up a pitched roof every cell is an edge. What is hung from is its lip, where the body is clear of the eave and not under it.)
+    const lip = lipOf(section, best), face = lip === best ? into : square(section, lip.step, lip.h - 1)
+    return face && face[0] * way[0] + face[1] * way[1] >= 0.5 ? climb(section.place(lip.step, 0, lip.h), face, true) : null
   }
   return {
     get doing() { return move ? doing : null },

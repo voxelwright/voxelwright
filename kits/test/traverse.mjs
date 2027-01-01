@@ -406,6 +406,104 @@ for (const own of [false, true]) {
   assert.ok(leap < 1.6, 'and is not thrown there')
 }
 
+// The eave of a pitched roof (#3094): every cell up its slope is an edge too, and the hands were put on one behind the lip, with the
+// body under the eave. They grabbed and fell, or went up the whole slope hand over hand. In a street, by the page's own mover.
+{
+  /** A house whose eave begins `lip` ahead: its wall `out` behind that, and a roof `thick` thick whose lip is `top` up and which rises `rise` a cell. */
+  const house = ({ lip, top, out = 3, rise = 0.9, foot = 0, thick = 3, deep = 30 }) => [
+    [-60, foot, lip + out, 60, top - 2, lip + deep],
+    ...Array.from({ length: deep }, (_, i) => [-60, top - thick + Math.floor(i * rise), lip + i, 60, top + Math.floor(i * rise), lip + i + 1]),
+  ]
+  // (A row's figure is one thing, told anew each frame: what it says is kept as it is said.)
+  const note = (s) => { s.off = s.p?.aloft ?? true; s.hands = [s.p?.climbing?.left, s.p?.climbing?.right].filter((h) => h?.weight > 0.5).map((h) => [...h.at]); return s }
+  /** How far from the lip the hands that hang from the eave are, at the most (-1: they never did). */
+  const offLip = (r, lip, top) => Math.max(-1, ...r.rows.filter((s) => s.take === 'ledgeHang').flatMap((s) => (s.hands ?? []).map((at) => Math.max(Math.abs(s.anchor[2] - at[2] - lip - 1), Math.abs(at[1] - s.anchor[1] - top)))))
+  const onRoof = (r, lip, top) => r.rows.some((s) => !s.take && s.off === false && s.at[1] > top - 1 && s.at[2] > lip)
+
+  // Off one roof at a run, down under the eave of the next, and Space for a tenth of a second about when the feet touch: on a floor
+  // that is flat there, or that falls to the wall as the lower roof in the street does.
+  const LOW = -28, lip = 150, wrong = []
+  let hung = 0, tried = 0
+  for (const { down, thick, high, rise } of [{ down: 0, thick: 2, high: 21, rise: 0.7 }, { down: 0, thick: 1, high: 24, rise: 0.9 }, { down: 0.35, thick: 2, high: 24, rise: 0.7 }, { down: 0.35, thick: 1, high: 24, rise: 0.9 }]) {
+    const at = (z) => LOW - Math.floor(Math.max(0, z - 120) * down), foot = at(lip), top = foot + high
+    const blocks = [[-60, LOW - 3, 100, 60, LOW, 120], ...Array.from({ length: 34 }, (_, i) => [-60, at(120 + i) - 3, 120 + i, 60, at(120 + i), 121 + i]), ...house({ lip, top, foot: foot - 5, rise, thick })]
+    const fall = (press, seconds = 5) => run({ seconds, floor: 100, blocks, keys: (s) => { const i = Math.round(note(s).t * 60); return s.at[1] > top - 1 && s.at[2] > lip ? [] : [...FAST, ...(i >= press && i < press + 6 ? ['Space'] : [])] } })
+    const none = fall(1e9), contact = none.rows.findIndex((s) => s.at[2] > 102 && s.off === false && s.at[1] < LOW + 4)
+    assert.ok(contact > 0 && !none.did.some((d) => /^(ledge|wall|mantle)/.test(d)) && none.end.at[1] < LOW + 1, `Space not touched, it falls and stays down: ${none.did}`)
+    for (let press = -4; press <= 12; press += 2) {
+      const r = fall(contact + press), off = offLip(r, lip, top)
+      tried++
+      if (off >= 0) hung++
+      const why = [!onRoof(r, lip, top) && 'is not up', r.did.includes('wallUp') && 'crawls', off > 2 && `holds ${off.toFixed(1)} cells off the lip`, within(r.rows, blocks) && 'goes through it', smooth(r.rows) > 2.4 && 'is thrown'].filter(Boolean)
+      if (why.length) wrong.push(`${high} up, ${thick} thick, floor falls ${down}, ${Math.round(press / 60 * 1000)} ms: ${why.join(', ')} (${r.did})`)
+    }
+  }
+  console.log(`  Space about when the feet touch under an eave, ${tried} times: ${tried - wrong.length} up on the roof, ${hung} by way of its lip`)
+  assert.deepEqual(wrong, [], 'what is taken hold of is held, by its lip, and they get up')
+  assert.ok(hung >= 5, `and they do hang from it (${hung})`)
+
+  // From its feet under an eave, which stands out by less than a bay does: run up to it, and stood at the wall under it.
+  const stuck = []
+  for (const out of [1, 2, 3]) for (const rise of [0, 0.5, 0.9, 1.3]) for (const top of [24, 27, 30]) for (const wall of [90, 2]) {
+    const lip = wall - out, blocks = house({ lip, top, out, rise }), r = run({ seconds: 6, blocks, keys: (s) => (note(s).at[1] > top - 1 && !s.take ? [] : ['KeyW', 'Space']) })
+    if (!onRoof(r, lip, top) || r.end.at[1] < top - 1 || within(r.rows, blocks) || smooth(r.rows) > 2.4 || r.did.includes('wallUp')) stuck.push(`${top} up, ${out} out, rising ${rise}, ${wall} off: ${r.did} to ${r.end.at.map((v) => v.toFixed(0))}`)
+  }
+  console.log(`  under an eave, of 72 kinds: up on ${72 - stuck.length}`)
+  assert.deepEqual(stuck, [], 'up over every one, and never through it')
+}
+
+// What the hands take hold of from the air, and what they leave. Here there is no core: `solid(ahead, up)` says what stands there, `up` over the feet.
+{
+  const AIR = 300
+  const catches = (solid, { off = true, space = () => true, crouch = () => false, wish = [0, -1], seconds = 3 } = {}) => {
+    const columns = (x, y0, z, dx, dz, steps, lanes, gap) => {
+      const out = new Uint32Array(steps * lanes * 3)
+      for (let lane = 0; lane < lanes; lane++) for (let i = 0; i < steps; i++) {
+        const ahead = Math.floor(-(z + dz * i + dx * (lane - (lanes - 1) / 2) * gap))
+        for (let n = 0; n < 96; n++) if (solid(ahead, y0 + n - AIR)) out[(lane * steps + i) * 3 + (n >> 5)] |= 1 << (n & 31)
+      }
+      return out
+    }
+    const t = createTraverse({ columns, takes: () => RULED, jump: () => 38 }), takes = [], hands = []
+    let at = [0, AIR, 0], speed = [0, -20, off ? -10 : 0], yaw = 0, end = null
+    for (let i = 0; i < seconds * 60 && !end; i++) {
+      const said = t.step(1 / 60, { feet: at, speed, yaw, wish, jump: space(i), pressed: space(i) && !space(i - 1), crouch: crouch(i), off, top: 70 })
+      // (Till it takes hold of something it stays where it is: what is asked is what is in reach from there.)
+      if (!said) continue
+      if (said.feet) at = [...said.feet]
+      if (isEnd(said)) { end = said; break }
+      if (takes.at(-1) !== said.take) takes.push(said.take)
+      if (said.take === 'ledgeHang' && said.left?.weight > 0.5) hands.push([-said.left.at[2], said.left.at[1] - AIR])
+      yaw = said.yaw; speed = said.speed
+    }
+    return { takes, hands, up: at[1] - AIR, ahead: -at[2], grounded: end?.grounded ?? null }
+  }
+  /** A roof `thick` thick from its lip on, over a wall `out` behind that. */
+  const eave = (top, { lip = 5, out = 4, rise = 0.9, thick = 3, over = Infinity } = {}) => (ahead, up) => {
+    const i = ahead - lip, level = top + Math.floor(i * rise)
+    return (i >= out && up < top - thick) || (i >= 0 && up < level && up >= level - thick) || (i >= 0 && up >= level + over)
+  }
+  const shelf = (top) => (ahead, up) => ahead >= 9 || (ahead >= 5 && up < top && up >= top - 2)
+  for (const rise of [0, 0.5, 0.9, 1.4]) {
+    const c = catches(eave(21, { rise }))
+    assert.ok(c.takes[0] === 'ledgeHang' && c.hands.length && c.hands.every(([ahead, up]) => Math.abs(ahead - 6) <= 1.5 && Math.abs(up - 21) < 0.5), `a roof that rises ${rise} a cell is held by its lip: ${JSON.stringify(c)}`)
+    assert.ok(c.takes.includes('ledgeClimb') && !c.takes.includes('wallUp') && c.grounded && c.up >= 21, `and they get up on it, and stand: ${JSON.stringify({ ...c, hands: 0 })}`)
+  }
+  const steep = catches(eave(21, { rise: 2.6 }))
+  assert.ok(steep.takes[0] === 'ledgeHang' && !steep.takes.includes('ledgeClimb') && steep.grounded !== true, `nobody is lifted onto a roof too steep to stand on: ${JSON.stringify({ ...steep, hands: 0 })}`)
+  const low = catches(eave(21, { over: 12 }))
+  assert.ok(!low.takes.includes('ledgeClimb') && low.grounded !== true, `nor where there is no room over it: ${JSON.stringify({ ...low, hands: 0 })}`)
+  assert.deepEqual(catches(eave(21), { space: () => false }).takes, [], 'nothing is caught without Space')
+  for (const top of [25, 27, 32]) assert.deepEqual(catches(eave(top, { rise: 0 })).takes, [], `nor a lip ${top} cells over the feet`)
+  assert.deepEqual(catches(eave(21, { lip: 12 })).takes, [], 'nor one too far off')
+  assert.deepEqual(catches(eave(21), { wish: [0, 1] }).takes, [], 'nor one behind their back')
+  const dropped = catches(eave(21, { rise: 2.6 }), { crouch: (i) => i > 30 })
+  assert.ok(dropped.takes[0] === 'ledgeHang' && dropped.grounded === false && dropped.up < 3, 'let go of on purpose, it is let go')
+  const balcony = catches(shelf(21), { seconds: 0.5 })
+  assert.ok(balcony.takes[0] === 'ledgeHang' && balcony.hands.every(([ahead, up]) => Math.abs(ahead - 6) <= 1.5 && Math.abs(up - 21) < 0.5), 'a flat shelf is held where it was')
+  console.log('  from the air: a pitched roof by its lip, and up; not a steep one, nor one with no room, nor one out of reach')
+}
+
 // Out of the sea (#2372) a height is counted from the waterline, and not from a swimmer's feet, which are 1.4 m under it. Here there
 // is no core: a sea at `WATER`, and `solid(ahead, up)` for what stands in it, `up` over the water.
 {
