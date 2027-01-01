@@ -88,6 +88,31 @@ pub extern "C" fn living_breaks(id: u32, on: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).breaks(id, on != 0) as u32)
 }
 
+/// Gives a walking figure the strength of `mass` kilograms when it runs into something thin (#2969): it goes through what a
+/// car of that mass would, and pays for it in speed. 0 (the default) is none. Only that cost is taken from `mass`: its
+/// weight, jump and pushes stay. It counts only while the figure runs on its own legs (none who swims, flies, clings to a
+/// wall, lies limp or rides), and `living_place` takes it away. Returns 1 if it is a walking figure. A mass that is no number, below 0 or over 100,000
+/// changes nothing and returns 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_smash(id: u32, mass: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).smash(id, mass) as u32)
+}
+
+/// How many times a walking figure has itself broken through something with the strength `living_smash` gave it, since it was
+/// made: counted where the break is accepted, and kept while that strength is changed or taken away. 0 for anyone else.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_smashed(id: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).smashed(id))
+}
+
+/// The longest stretch without a foot on anything that reached into the last `bodies_advance`, in solver steps (120 a
+/// second), with what of it came before. Counted for a walking figure from when `living_smash` first gave it strength,
+/// whether it has any now or not. 0 for anyone else.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_footless(id: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).footless(id))
+}
+
 /// Lets what moves pass a living thing by (#2447): 1, no other body meets it and no shot, blast, blade or fire reaches it
 /// (someone's ghost: only what rolls goes through it); 2, the same until it stands in nothing; 0, no more. Returns 1 if it is there.
 #[unsafe(no_mangle)]

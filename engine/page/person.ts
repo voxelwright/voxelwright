@@ -36,7 +36,7 @@ import { createSwim, SEA, type Swim } from './swim.ts'
 import { AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
 import { heldPushes } from '../rules/shoves.ts'
 import { createStepRound } from './step-round.ts'
-import { createTraverse, isEnd, type Asks, type Columns, type Posed, type TakeName, type Takes } from './traverse.ts'
+import { createTraverse, UNASKED_FROM, isEnd, type Asks, type Columns, type Posed, type TakeName, type Takes } from './traverse.ts'
 
 function groundSpeed(previous: number, measured: number, dt: number): number {
   const next = previous + (measured - previous) * (1 - Math.exp(-dt * 45))
@@ -60,6 +60,10 @@ const FOOTING = 1.5 * 98
 const STRIDE = 3, ROUND_HIGH = [3.5, 7, 12] as const
 /** A push of this much or more (cells a second) makes the core's walker reel (`Bodies::kick`): speed handed back is told in lesser ones. */
 const REELS = 15, REELING = 0.35
+/** A powered run keeps to its own line from the speed it starts at (RUN in kits/combat/powered-strike.ts) until something has all but stopped them (cells
+ *  a second): until they are slower than whoever steps up onto things unasked (traverse.ts), or what stops them would be vaulted as it does. From then
+ *  on they are helped round and over things as ever, till they run again. */
+const OWN_LINE = { from: 55, until: UNASKED_FROM } as const
 /** How far down a fall looks for ground (cells): over the tallest tower there is. Nothing at all that far down is land not yet known. */
 const DEEPEST = 6000
 /** How far a kerb's rise is drawn on (cells): the leg is a spring, and is soon done with it. */
@@ -236,6 +240,8 @@ export interface Me {
   limbs: Limbs
   /** Whether the body has no foot on anything: in the air, falling or under a canopy. */
   readonly aloft: boolean
+  /** How often it has jumped or been hit so far: what tells a lost footing that was done to it from a step down (#2969). */
+  readonly thrown: number
   /** The jetpack it flies by (jetpack.ts, #2451). Lit with `ignite`, put out with `cut`. */
   readonly jet: Omit<Jetpack, 'ignite' | 'cut' | 'step' | 'felt'>
   /** Lights the jetpack: from the ground or in the air, out of a canopy too. False where the body cannot (down, tumbling, on a wall, still stalled). */
@@ -312,6 +318,9 @@ export interface Me {
   standAt(feet: readonly [number, number, number]): void
   /** Turns the way the keys ask for (a unit direction on the ground) round something in front, such as an open car door. */
   wayRound: ((at: readonly number[], dir: readonly [number, number]) => readonly [number, number]) | null
+  /** Whether the player holds a powered run now (local-strike.ts). At a run their line is then their own: they are led round nothing, and no move
+   *  starts that was not asked for. The core decides what gives way and what stops them. Null is as if they never did. */
+  powered: (() => boolean) | null
   /** The recordings the figure it has can climb by (#2498, traverse.ts): none, and Space only jumps. */
   takes: () => Takes
   /** How often a shoe of the drawn figure has come down: a footstep is heard as one does. NaN where nothing says, and steps are by the way gone. */
@@ -468,7 +477,7 @@ export function person(o: {
   let heading = 0, sentHeading: number | null = null, sentGo = 0, sentSide = 0, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
   let crouching = false, crouchBlend = 0, weaponSpeed: number | null = null
   let downUntil = 0, lying = 0, wasDown = false, out = false
-  let gettingUpAt = -1, struckAt = -1, struckForce = 0, struckSeq = 0, hasMoveInput = false
+  let gettingUpAt = -1, struckAt = -1, struckForce = 0, struckSeq = 0, jumped = 0, hasMoveInput = false
   const struckWay: [number, number, number] = [0, 0, -1]
   // Climbing and going over things (#2498): while `held` the way it goes is traverse.ts's, and the core's body is put after it.
   let treads = () => NaN, trod = NaN, voice: 'man' | null = null
@@ -501,7 +510,7 @@ export function person(o: {
   let waiting = false, owed = 0, since = 0, awake = true, leave: (() => void) | null = null
   let spawnRetryMs = 2500
   let footPushOut: Me['footPushOut'] = null
-  let wayRound: Me['wayRound'] = null
+  let wayRound: Me['wayRound'] = null, powered: Me['powered'] = null, ownLine = false
   const footPushScratch: [number, number, number] = [0, 0, 0]
   let lastFootPushKickAt = 0, hasPrevFoot = false, prevFootX = 0, prevFootZ = 0, estFootVx = 0, estFootVz = 0
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
@@ -1020,7 +1029,7 @@ export function person(o: {
   /** What the player asks of the hands and feet, for traverse.ts. */
   const asksOf = (wish: Asks['wish'], jumps: boolean, isPressed: boolean): Asks => ({
     feet: posed ? posed.feet : shownFeet ?? feet()!.at, speed: posed ? posed.speed : carried ? carried.vel : feltAt, yaw: (Number.isNaN(pivotTarget) ? heading : pivotTarget) + Math.PI / 2, wish,
-    jump: jumps, pressed: isPressed, crouch: crouching || actions.held(o.input, 'crouch') || o.input.held('ControlLeft'), off: off || launch !== null, top: paceArmed(), ...(swim.wet ? { water: SEA } : {}),
+    jump: jumps, pressed: isPressed, crouch: crouching || actions.held(o.input, 'crouch') || o.input.held('ControlLeft'), off: off || launch !== null, top: paceArmed(), ownLine, ...(swim.wet ? { water: SEA } : {}),
   })
   /** Where a body asked for, and not heard of yet, will have its head (cells). */
   const headAsked: [number, number, number] = [0, 0, 0]
@@ -1150,6 +1159,7 @@ export function person(o: {
     get weaponSpeed() { return weaponSpeed },
     set weaponSpeed(v) { weaponSpeed = typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null },
     get aloft() { return on && off },
+    get thrown() { return jumped + struckSeq },
     jet,
     ignite,
     cut() { putOut() },
@@ -1288,6 +1298,8 @@ export function person(o: {
       o.send({ place: { id, at: to, rot: [0, -Math.sin(heading / 2), 0, Math.cos(heading / 2)] } })
       o.wake()
     },
+    get powered() { return powered },
+    set powered(fn) { powered = fn },
     get wayRound() { return wayRound },
     set wayRound(fn) { wayRound = fn },
     get takes() { return takes },
@@ -1516,10 +1528,11 @@ export function person(o: {
         // Round something small in the way at a run (not by one who jumps: that is to go over it), and round a door left open behind them, whichever way they face.
         const ways: [number, number] = [Math.cos(looks + Math.atan2(side, go)), Math.sin(looks + Math.atan2(side, go))]
         const leaps = pressed > -Infinity || actions.held(o.input, 'jump')
-        const past = at && long > 0.01 && !leaps && !off && !canopy && !aloft && can.fly === 0 && !swim.wet && !posed && !tilted() ? stepRound(at, ways, Math.min(1, long) * can.pace, dt * scale, (feltAt[0] - rode[0]) * ways[0] + (feltAt[2] - rode[2]) * ways[1]) : ways
-        const way = wayRound && at && long > 0.01 ? wayRound(at, past) : past, wants = Math.atan2(way[1], way[0])
-        // Running, it comes round to a new way as fast as its feet can push it there; turned back on itself it stops and goes.
         const fast = Math.hypot(feltAt[0] - rode[0], feltAt[2] - rode[2])
+        ownLine = !!powered?.() && fast >= (ownLine ? OWN_LINE.until : OWN_LINE.from)
+        const past = at && long > 0.01 && !ownLine && !leaps && !off && !canopy && !aloft && can.fly === 0 && !swim.wet && !posed && !tilted() ? stepRound(at, ways, Math.min(1, long) * can.pace, dt * scale, (feltAt[0] - rode[0]) * ways[0] + (feltAt[2] - rode[2]) * ways[1]) : ways
+        const way = wayRound && at && long > 0.01 && !ownLine ? wayRound(at, past) : past, wants = Math.atan2(way[1], way[0])
+        // Running, it comes round to a new way as fast as its feet can push it there; turned back on itself it stops and goes.
         spotCooldown = Math.max(0, spotCooldown - dt * scale)
         // (Carried round a bend it turns with what carries it.)
         if (deck && long <= 0.01) heading += deck.turning * dt * scale
@@ -1633,12 +1646,13 @@ export function person(o: {
         requested.onLaunch?.()
         // (Put elsewhere in there, it does not jump.)
         ask.jump = launch !== null
+        if (ask.jump) jumped++
       } else if (pressed > -Infinity && !climbs?.waits) {
         // Not for climbing: a canopy where there is room for one, else a jump, from the floor or a moment past its edge.
         if (open()) pressed = -Infinity
         else if (!off || ownTime - pressed > JUMP_KEPT) { jump = !off && !launch; pressed = -Infinity }
-        else if (!launch && playClock.now() / 1000 - airborne < COYOTE && feltAt[1] < 5 && !swim.wet) { shove([0, jumpSpeedOf(can) - feltAt[1], 0]); airborne = 0; pressed = -Infinity }
-        if (jump && ask) ask.jump = true
+        else if (!launch && playClock.now() / 1000 - airborne < COYOTE && feltAt[1] < 5 && !swim.wet) { shove([0, jumpSpeedOf(can) - feltAt[1], 0]); airborne = 0; pressed = -Infinity; jumped++ }
+        if (jump && ask) { ask.jump = true; jumped++ }
       }
       let pushedOut = false
       const curFeet = at ? feet() : null

@@ -159,6 +159,8 @@ export interface ToolsApiDeps {
   readonly getPaused: () => boolean
   readonly setPaused: (on: boolean) => void
   readonly isMenuPaused: () => boolean
+  /** Dead, under arrest, being put somewhere or on a trip (`outOfHand` in local-strike.ts). */
+  readonly outOfHand: () => boolean
   readonly getGpuMs: () => number
   readonly getTotalGpuMs: () => number
   readonly getGpuPassMs: () => GpuPassBreakdown
@@ -580,7 +582,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     { name: 'Drill', use: dig },
   ]
   const powered = strikeEnabled(query, LOCAL?.id, PUBLIC_RELEASE, !!far || !!joined) && core.world_stops
-    ? localStrike(controls, me, core, strike, () => getResetInProgress() || getPaused() || isMenuPaused() ||
+    ? localStrike(controls, me, core, strike, () => getResetInProgress() || getPaused() || isMenuPaused() || deps.outOfHand() ||
       deps.getPodiumActive() || !!alive.riding || staff.held || blockIfShielded(), () => mover.rise?.())
     : null
   if (powered) {

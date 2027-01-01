@@ -159,8 +159,8 @@ export interface Mode {
   wheel?(deltaY: number): boolean | void
   /** The picture's button going down with the pointer held (#226: the Cleave draws while it is held). True if this mode took it: the click that ends the press is then this mode's, and no `use`. */
   pointerDown?(): boolean | void
-  /** That button coming up again, wherever the pointer is by then. True if this mode took it. */
-  pointerUp?(): boolean | void
+  /** That button coming up again, wherever the pointer is by then. True if this mode took it. `covered`: nobody let go of it, a solid mode is about to lie over this one (#2969). */
+  pointerUp?(covered?: boolean): boolean | void
   /** The second button (a right click) with the pointer held. True if this mode took it. */
   rightClick?(): boolean | void
   /** Held secondary (RMB/L2). Touch keeps rightClick as a single tap. */
@@ -549,10 +549,10 @@ export function input(
    * a laser held as the wheel or the Make bar opened burned on, its release stopped by the solid mode on top). */
   let pressedBy: Mode | null = null
   /** The press that is down ends: its owner hears it come up (once), if it is still in the stack. */
-  const release = () => {
+  const release = (covered = false) => {
     const owner = pressedBy
     pressedBy = null
-    return !!owner && stack.includes(owner) && owner.pointerUp?.() === true
+    return !!owner && stack.includes(owner) && owner.pointerUp?.(covered) === true
   }
   const press = (isDown: boolean) => {
     if (!isDown) return release()
@@ -1031,7 +1031,7 @@ export function input(
     pulse(kind: RumbleImpact, intensity?: number) { pad.pulse(kind, intensity) },
     push(mode) {
       // A press held under a solid mode ends as it is covered: its owner would not hear what comes next (#383).
-      if (mode.solid) { release(); releaseAim() }
+      if (mode.solid) { release(true); releaseAim() }
       // A terminal mode (e.g. fatal GPU loss) stays at the top so deferred imports cannot steal keys from it.
       const termAt = mode.terminal ? -1 : stack.findIndex((m) => m.terminal)
       if (termAt >= 0) stack.splice(termAt, 0, mode)

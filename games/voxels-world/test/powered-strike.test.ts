@@ -7,10 +7,12 @@ import type { MoverBridgeDeps } from '../places/sf/main/physics-bridge.ts'
 import { PlayerHealth } from '../../../kits/combat/player-health.ts'
 import { bindUseButton, input } from '../../../engine/page/input.ts'
 import { createAppHsm } from '../../../engine/runtime/app-hsm.ts'
-import { createToldScratch, read } from '../../../engine/page/told.ts'
+import { createToldScratch, LIVE, read, readInto } from '../../../engine/page/told.ts'
 import { homecoming } from '../../../engine/page/homecoming.ts'
-import { localStrike, POWERED_STRIKE, strikeEnabled } from '../places/sf/main/local-strike.ts'
+import { localStrike, outOfHand, POWERED_STRIKE, strikeEnabled, type StrikePort } from '../places/sf/main/local-strike.ts'
+import { SUSTAINED_MASS } from '../../../kits/combat/powered-strike.ts'
 import { MAT } from '../../../engine/page/ray-hit.ts'
+import { BUST_SECONDS, OUTCOME_HOLD_SECONDS, PoliceSystem } from '../src/police.ts'
 import { course, START } from '../../../kits/test/motion/course.mjs'
 
 test('only an explicit local solo SF opt-in offers the extra tool', () => {
@@ -348,6 +350,9 @@ test('one HUD strip updates in place and leaves ordinary notices alone on a tool
   }
   Object.assign(document, { createElement: () => strip })
   const frame = strikeHud(notices as unknown as HTMLElement, tool)
+  // Opted in, its casing is drawn in the world's picture (hw-ui/dom.ts), which is shown later than the page: the words went and it stayed, empty.
+  assert.equal(strip.dataset.vxSurface, 'hardware')
+  assert.equal('vxGpuReady' in strip.dataset, false, 'casing and words are one element, and go together')
   t.mock.timers.enable({ apis: ['setTimeout'] })
   assert.ok(controls.press)
   frame(16)
@@ -416,7 +421,7 @@ test('SF uses the matching live speed and current feet, cancellation survives re
   for (const stop of ['switch', 'air', 'blocked', 'reset', 'blur', 'gamepaddisconnected', 'wheel']) {
     controls.press(true)
     for (let i = 0; i < 6; i++) reply(0.1)
-    assert.equal(tool.feedback(16)?.headline, 'Ready', stop)
+    assert.equal(tool.feedback(16)?.detail, 'Running', stop)
     if (stop === 'switch') { tool.pick(false); tool.pick(true); assert.ok(controls.held('KeyW') && controls.held('ShiftLeft')) }
     if (stop === 'air') { live.feet = 0; reply(); live.feet = 1 }
     if (stop === 'blocked') {
@@ -549,3 +554,387 @@ for (const path of ['immediate', 'paged', 'paged timeout']) for (const radius of
     assert.equal(blasts[0].spark, false)
   })
 }
+
+// What goes out with each mover step. Everything that ends a sustained run must
+// end it here at once, before the mover has answered again.
+test('a sustained run is told step by step and every exit takes it away', t => {
+  const { controls, events } = controlsFor(t)
+  const { me } = course({ fps: 60 })
+  const feet = { at: [0, 0, 60], yaw: 0, speed: 70 }
+  const state = { aloft: false, thrown: 0, on: true, isDown: false, carEntryPose: null as unknown }
+  const player = Object.create(me, {
+    feet: { value: feet }, aloft: { get: () => state.aloft }, thrown: { get: () => state.thrown }, on: { get: () => state.on },
+    isDown: { get: () => state.isDown }, carEntryPose: { get: () => state.carEntryPose },
+  })
+  let blocked = false
+  const edits: unknown[] = []
+  const tool = localStrike(controls, player, {
+    world_stops: (_x, y, z) => Number(z === 0 || y < 0), world_kind: () => MAT.PLASTER,
+  }, (...args) => edits.push(args), () => blocked)
+  const live = { id: me.id, speed: 70, feet: 1, aloft: false }
+  const air = (on: boolean) => { state.aloft = on; live.feet = on ? 0 : 1 }
+  const reply = (smashed?: number) => tool.step(1 / 60, [live], smashed)
+  assert.equal(tool.smash(), null, 'tool not held')
+  tool.pick(true)
+  assert.ok(controls.press)
+  const press = controls.press
+  const run = () => {
+    press(true)
+    reply()
+    for (let i = 0; i < 29; i++) { reply(); assert.equal(tool.smash(), null, 'still charging') }
+    reply(); reply()
+    assert.deepEqual(tool.smash(), { id: me.id, mass: SUSTAINED_MASS })
+  }
+  // Each exit, then how the world is put right again.
+  const exits: [string, () => void, () => void][] = [
+    ['release', () => press(false), () => {}],
+    ['cancel, as for death and time stopped', () => tool.cancel(), () => {}],
+    ['reset, as for vanish, fast travel and a lost mover', () => tool.reset(), () => {}],
+    ['tool change', () => tool.pick(false), () => tool.pick(true)],
+    ['too long without footing', () => { air(true); for (let i = 0; i < 10; i++) reply() }, () => air(false)],
+    ['a jump or a blow, before it shows', () => { state.thrown++ }, () => {}],
+    ['a jump or a blow in the air', () => { air(true); reply(); state.thrown++ }, () => air(false)],
+    ['flying', () => { air(true); live.aloft = true; reply() }, () => { air(false); live.aloft = false }],
+    ['down', () => { state.isDown = true }, () => { state.isDown = false }],
+    ['into a car', () => { state.carEntryPose = {} }, () => { state.carEntryPose = null }],
+    ['no longer a walker', () => { state.on = false }, () => { state.on = true }],
+    ['pause, a menu or riding', () => { blocked = true }, () => { blocked = false }],
+    ['blur', () => events.dispatchEvent(new Event('blur')), () => {}],
+  ]
+  for (const [name, leave, back] of exits) {
+    run()
+    leave()
+    assert.equal(tool.smash(), null, name)
+    back()
+    assert.equal(tool.smash(), null, `${name}, over`)
+    reply()
+    assert.equal(tool.smash(), null, `${name}, needs a fresh press`)
+    press(false)
+    for (let i = 0; i < 12; i++) reply()
+  }
+  assert.deepEqual(edits, [])
+  // A step down: nothing is sent in the air, and the same hold goes on after it.
+  run()
+  air(true)
+  assert.equal(tool.smash(), null, 'known before the strike is told')
+  for (let i = 0; i < 6; i++) { reply(); assert.equal(tool.smash(), null) }
+  air(false)
+  reply()
+  assert.ok(tool.smash())
+  press(false)
+  for (let i = 0; i < 12; i++) reply()
+  // Below a run a full charge is the standing one.
+  live.speed = 40
+  press(true)
+  for (let i = 0; i < 40; i++) { reply(); assert.equal(tool.smash(), null) }
+  live.speed = 70
+  reply()
+  assert.ok(tool.smash())
+  // Through a wall: let go, and there is no second strike to see or to feel.
+  feet.at = [0, 0, 6]
+  reply(0)
+  live.speed = 45
+  reply(1)
+  press(false)
+  reply()
+  assert.equal(tool.wantsStep(), false)
+  assert.equal(tool.feedback(16), null)
+  assert.deepEqual(edits, [])
+})
+
+// A runner beside a wall, whose hands and place may be taken by the game. `outOfHand` is the one the page uses, with the
+// real police and the real health behind it.
+function takenRunner(t: TestContext) {
+  const { controls } = controlsFor(t)
+  const { me } = course({ fps: 60 })
+  const body = { aloft: false, isDown: false, carEntryPose: null as unknown, phone: false, climbing: false }
+  const feet = { at: [0, 0, 5], yaw: 0, speed: 70 }
+  const player = Object.create(me, {
+    feet: { value: feet }, aloft: { get: () => body.aloft }, isDown: { get: () => body.isDown },
+    carEntryPose: { get: () => body.carEntryPose },
+    doings: { get: () => ({ ...me.doings, phone: body.phone, vaulting: body.climbing }) },
+  })
+  let police: PoliceSystem | null = null
+  const health = new PlayerHealth(() => {}, () => police?.phase === 'busted')
+  police = new PoliceSystem({
+    groundAt: () => 0, hasLos: () => true, spawnCruiser: () => ({ id: 1, x: 80, y: 0, z: 0, heading: 0 }),
+    whereCruiser: (_id, out) => { out.set([80, 0, 0, 0, 0]); return true }, guideCruiser() {}, setCruiserSiren() {}, removeCruiser() {},
+  }, health, 1337)
+  const game = { recovering: false, visiting: 0, page: false }
+  const gone = outOfHand({ health: () => health.health, police: () => police, recovering: () => game.recovering, visiting: () => game.visiting })
+  const edits: unknown[] = []
+  const tool = localStrike(controls, player, {
+    world_stops: (_x, y, z) => Number(z === 0 || y < 0), world_kind: () => MAT.PLASTER,
+  }, (...args) => edits.push(args), () => game.page || gone())
+  tool.pick(true)
+  assert.ok(controls.press)
+  const reply = (times = 1) => { for (let i = 0; i < times; i++) tool.step(1 / 60, [{ id: me.id, speed: feet.speed, feet: 1, aloft: false }], 0) }
+  return { controls, press: controls.press, tool, reply, edits, feet, body, game, health, police }
+}
+
+test('an arrest ends the hold at once, and no strike begins till it is over', t => {
+  const { press, tool, reply, edits, police, feet } = takenRunner(t)
+  const suspect = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, driving: false, vehicleKey: null, indoors: false }
+  const world = () => { police.step(1 / 60, suspect); reply() }
+  press(true)
+  reply(40)
+  assert.ok(tool.smash())
+  police.setWantedLevel(1, [0, 0, 0])
+  feet.speed = 0
+  for (let i = 0; i < 60 * (BUST_SECONDS + 20) && police.phase !== 'busted'; i++) {
+    assert.ok(tool.smash(), 'chased and cornered, they still hold it')
+    world()
+  }
+  assert.equal(police.phase, 'busted')
+  assert.equal(tool.smash(), null, 'the step after the arrest is told of no strength')
+  assert.equal(tool.feedback(16), null)
+  // They may still run under the banner. Neither the old hold nor a new press is worth anything.
+  feet.speed = 70
+  press(false)
+  world()
+  for (let i = 1; i < 60 * (OUTCOME_HOLD_SECONDS - 0.2); i++) {
+    if (i % 50 === 1) press(true)
+    if (i % 50 === 45) press(false)
+    world()
+    assert.equal(police.phase, 'busted')
+    assert.equal(tool.smash(), null)
+    assert.equal(tool.wantsStep(), false)
+  }
+  press(true)
+  for (let i = 0; i < 60; i++) world()
+  assert.equal(police.phase, 'clear')
+  assert.equal(tool.smash(), null, 'a button held through it needs a fresh press')
+  press(false)
+  reply(12)
+  assert.deepEqual(edits, [])
+  press(true)
+  reply(40)
+  assert.ok(tool.smash(), 'and then it is theirs again')
+})
+
+// A garage is pushed and popped within one turn of the page. The press under it came up by being covered, which is no
+// letting go: it fired the blast of a full charge in the next step.
+for (const sustained of [true, false]) test(`a scene that comes and goes within one turn fires nothing, ${sustained ? 'from a held run' : 'from a charge'}`, t => {
+  const { controls, press, tool, reply, edits } = takenRunner(t)
+  press(true)
+  reply(sustained ? 40 : 20)
+  assert.equal(!!tool.smash(), sustained)
+  controls.push({ name: 'garage', solid: true, text: true, still: true, neutralMovement: true })()
+  assert.equal(tool.smash(), null)
+  reply(12)
+  press(false)
+  reply(12)
+  assert.deepEqual(edits, [])
+  press(true)
+  reply(40)
+  assert.ok(tool.smash(), 'a fresh press works')
+  press(false)
+  reply(12)
+  assert.equal(edits.length, 1, 'and letting that go strikes')
+})
+
+// Everything in the game that takes the controls or the body from the player, by how it does so (the table in
+// powered-strike.md). `take` may lie over the strike's mode, neutralise movement, or only be known to the page.
+test('whatever takes the player away ends the hold, fires nothing, and lets no strike begin', t => {
+  const { controls, press, tool, reply, edits, body, game, health, police } = takenRunner(t)
+  const mode = (name: string, more: object) => () => controls.push({ name, ...more })
+  const set = <T extends object, K extends keyof T>(on: T, key: K, value: T[K]) => () => { const was = on[key]; on[key] = value; return () => { on[key] = was } }
+  const states: [string, () => () => void][] = [
+    ['dead', () => { assert.ok(health.damage({ kind: 'police', amount: 1000 }, { x: 0, z: 0 })); return () => health.restore() }],
+    ['under arrest', () => {
+      police.setWantedLevel(1, [0, 0, 0])
+      assert.ok(police.surrender({ x: 0, z: 0 }))
+      return () => police.reset()
+    }],
+    ['being put somewhere after it', set(game, 'recovering', true)],
+    ['on a trip', set(game, 'visiting', 1)],
+    ['knocked down', set(body, 'isDown', true)],
+    ['being put in a car', set(body, 'carEntryPose', {})],
+    ['climbing', set(body, 'climbing', true)],
+    ['reading a phone', set(body, 'phone', true)],
+    ['a reset, a pause, a menu or the podium', set(game, 'page', true)],
+    ['a scene of the way in, a garage or a store', mode('intro-cut', { solid: true, still: true, neutralMovement: true })],
+    ['lying knocked out', mode('knocked-out', { neutralMovement: true })],
+    ['driving', mode('mounted', { solid: true })],
+    ['the map or the tool wheel', mode('choosing', { solid: true, every: true })],
+  ]
+  for (const [name, take] of states) {
+    press(true)
+    reply(40)
+    assert.ok(tool.smash(), `${name}: held before it`)
+    const back = take()
+    assert.equal(tool.smash(), null, name)
+    press(false)
+    reply(12)
+    press(true)
+    reply(40)
+    assert.equal(tool.smash(), null, `${name}: no new strike`)
+    press(false)
+    reply(12)
+    back()
+    reply(12)
+    assert.deepEqual(edits, [], name)
+  }
+})
+
+test('the page counts a jump and a hard blow, and not a nudge', () => {
+  const { me, step } = course({ fps: 60 }), other = course({ fps: 60 }).me
+  for (let i = 0; i < 30; i++) step([])
+  const counts = (act: () => void, who = me) => { const before = who.thrown; act(); return who.thrown - before }
+  assert.equal(counts(() => me.push([10, 0, 0])), 0, 'a nudge')
+  assert.equal(counts(() => me.push([30, 0, 0])), 1, 'a blow')
+  for (let i = 0; i < 60; i++) step([])
+  assert.equal(counts(() => other.flinch([1, 0, 0]), other), 1, 'struck where they stand')
+  assert.equal(counts(() => { for (let i = 0; i < 60; i++) step(i < 30 ? ['Space'] : []) }), 1, 'one jump, however long Space is held')
+})
+
+// The strip must not ask for what letting go would not do.
+const states: [string, { speed: number; z: number; then?: 'wall' | 'step'; counts?: boolean }, string, string | null, number][] = [
+  // state, scene, strip while held, strip after letting go, blasts
+  ['charged standing', { speed: 0, z: 6 }, 'Ready Release', 'Strike Contact', 1],
+  ['charged below the speed of a run', { speed: 54, z: 6 }, 'Ready Release', 'Strike Contact', 1],
+  ['sustained, a wall in reach', { speed: 70, z: 6 }, 'Strike Running', 'Strike Contact', 1],
+  ['sustained, nothing in reach', { speed: 70, z: 60 }, 'Strike Running', 'Strike Missed', 0],
+  ['sustained, through a wall', { speed: 70, z: 6, then: 'wall', counts: true }, 'Strike Running', null, 0],
+  ['the same on a core that does not count', { speed: 70, z: 6, then: 'wall' }, 'Strike Running', 'Strike Contact', 1],
+  ['sustained, on a step down', { speed: 70, z: 6, then: 'step' }, 'Strike Running', null, 0],
+]
+for (const [name, scene, held, after, blasts] of states) test(`the strip and letting go agree: ${name}`, t => {
+  const { controls } = controlsFor(t)
+  const { me } = course({ fps: 60 })
+  let aloft = false
+  const player = Object.create(me, { feet: { value: { at: [0, 0, scene.z], yaw: 0, speed: 0 } }, aloft: { get: () => aloft } })
+  const edits: unknown[] = []
+  const tool = localStrike(controls, player, {
+    world_stops: (_x, y, z) => Number(z === 0 || y < 0), world_kind: () => MAT.PLASTER,
+  }, (...args) => edits.push(args), () => false)
+  const live = { id: me.id, speed: scene.speed, feet: 1, aloft: false }
+  const strip = () => { const view = tool.feedback(16); return view && `${view.headline} ${view.detail}` }
+  const reply = (smashed?: number) => tool.step(1 / 60, [live], smashed)
+  tool.pick(true)
+  assert.ok(controls.press)
+  controls.press(true)
+  for (let i = 0; i < 31; i++) reply()
+  assert.equal(strip(), held)
+  const view = tool.feedback(16)
+  if (scene.then === 'wall') for (const speed of [50, 12, 30, 70]) {
+    live.speed = speed
+    reply(scene.counts ? Number(speed === 50) : undefined)
+    assert.equal(tool.feedback(16), view, 'the same words, not set again, while a wall slows them')
+  }
+  if (scene.then === 'step') {
+    aloft = true
+    live.feet = 0
+    reply()
+    assert.equal(tool.feedback(16), view)
+  }
+  controls.press(false)
+  assert.equal(strip(), held === 'Ready Release' ? 'Strike Released' : held, 'till the mover answers')
+  aloft = false
+  live.feet = 1
+  const seen = new Set<string | null>()
+  for (let i = 0; i < 11; i++) { reply(scene.counts ? 0 : undefined); seen.add(strip()) }
+  assert.equal(strip(), after)
+  if (after === null) assert.deepEqual([...seen], [null], 'no second strike to see')
+  assert.equal(edits.length, blasts)
+})
+
+test('the SF bridge sends the strength with the step it is for, and nothing without the tool', async t => {
+  const { createMoverBridge } = await import('../places/sf/main/physics-bridge.ts')
+  const asks: Ask[] = [], noop = () => {}
+  const saved = globalThis.Worker
+  t.after(() => { globalThis.Worker = saved })
+  Object.assign(globalThis, { Worker: class extends EventTarget { postMessage(ask: Ask) { asks.push(ask) } terminate() {} } })
+  const { me, core } = course({ fps: 60 })
+  let ticking = false
+  const bridge = await createMoverBridge({
+    query: new URLSearchParams(), moverBudget: { tier: 0 }, getPodiumActive: () => false,
+    core, getInner: () => core, getMe: () => me, getResetInProgress: () => false,
+    getTelemetry: () => null, getRubble: () => null, createToldScratch, ball, shots: noop,
+    world: { stats: { stale: 0 } }, smoke: {}, water: { landings: [] }, march: { rain: 0 }, off: new Set(),
+    getRewind: () => null, getShadow: () => null, getThrown: () => [], getStreetLife: () => null,
+    getBodies: () => 1, setBodies: noop, getTicking: () => ticking, setTicking: (on: boolean) => { ticking = on },
+    getTickSentAt: () => 0, setTickSentAt: noop, getAlive: () => ({}), getWorldPace: () => 1, getFlames: () => [],
+    folkClock: { now: () => 0 },
+  } as unknown as MoverBridgeDeps)
+  t.after(() => bridge.moverWorker?.terminate())
+  const step = () => {
+    asks.length = 0
+    ticking = false
+    bridge.fallOn(1 / 60)
+    const sent = asks.filter(a => a.tick !== undefined)
+    assert.equal(sent.length, 1)
+    return sent[0]
+  }
+  assert.equal('smash' in step(), false, 'an ordinary session has no such word')
+  let smash: { id: number; mass: number } | null = null
+  const port = bridge.mover as StrikePort
+  port.localStrike = { wantsStep: () => true, step: noop, reset: noop, cancel: noop, smash: () => smash }
+  assert.equal('smash' in step(), false)
+  smash = { id: me.id, mass: SUSTAINED_MASS }
+  assert.deepEqual(step().smash, smash)
+  smash = null
+  assert.equal('smash' in step(), false)
+})
+
+/** One walker's row as the core says it, on both feet. */
+const liveRow = (id: number, speed: number) => {
+  const words = new Uint32Array(14)
+  words.set([LIVE, 12, id, 0, 2])
+  new Float32Array(words.buffer)[3] = speed
+  return words
+}
+
+// The bridge hands the core's count of what the runner broke to the tool, with the step it came from. Without it the
+// release after a wall would fire the charged blast.
+test('the SF bridge hands the count of broken walls to the tool, and letting go then strikes nothing', async t => {
+  const { createMoverBridge } = await import('../places/sf/main/physics-bridge.ts')
+  const noop = () => {}, saved = globalThis.Worker
+  t.after(() => { globalThis.Worker = saved })
+  Object.assign(globalThis, { Worker: class extends EventTarget { postMessage() {} terminate() {} } })
+  const { controls } = controlsFor(t)
+  const { me, core } = course({ fps: 60 })
+  for (const counted of [true, false]) {
+    let ticking = false
+    const bridge = await createMoverBridge({
+      query: new URLSearchParams(), moverBudget: { tier: 0 }, getPodiumActive: () => false,
+      core, getInner: () => core, getMe: () => player, getResetInProgress: () => false,
+      getTelemetry: () => null, getRubble: () => null, createToldScratch, readInto, ball, shots: () => ({ heard: noop }),
+      world: { stats: { stale: 0, made: 0 } }, smoke: {}, water: { landings: [] }, march: { rain: 0 }, off: new Set(),
+      getRewind: () => null, getShadow: () => null, getThrown: () => [], getStreetLife: () => null,
+      getBodies: () => 1, setBodies: noop, getTicking: () => ticking, setTicking: (on: boolean) => { ticking = on },
+      getTickSentAt: () => 0, setTickSentAt: noop, getWorldPace: () => 1, getFlames: () => [],
+      getAlive: () => ({ riding: null, tune: { crashFeel: 0 }, heard: noop, things: [] }), getEars: () => null, getCleave: () => null,
+      getPillars: () => null, getLocalRagdolls: () => null,
+      folkClock: { now: () => 0 }, report: { notes: [] }, spent: { heard: 0 },
+    } as unknown as MoverBridgeDeps)
+    t.after(() => bridge.moverWorker?.terminate())
+    const player = Object.create(me, {
+      feet: { value: { at: [0, 0, 6], yaw: 0, speed: 0 } }, aloft: { value: false }, heard: { value: noop }, drawn: { value: noop },
+    })
+    const edits: unknown[] = []
+    const tool = localStrike(controls, player, {
+      world_stops: (_x, y, z) => Number(z === 0 || y < 0), world_kind: () => MAT.PLASTER,
+    }, (...args) => edits.push(args), () => false)
+    ;(bridge.mover as StrikePort).localStrike = tool
+    tool.pick(true)
+    assert.ok(controls.press)
+    // One step asked for and answered, as the worker answers it. The player's own row is a living one (LIVE).
+    const reply = (smashed?: number) => {
+      bridge.fallOn(1 / 60)
+      assert.ok(ticking, 'a step was asked for')
+      bridge.mover.onmessage?.(new MessageEvent('message', { data: {
+        words: liveRow(me.id, 70), step: true, steppedSeconds: 1 / 60, simDt: 1 / 60, steps: 2, ms: 1, bodies: 1, tried: 0,
+        released: false, burning: 0, flowing: false, age: 0, ...(smashed === undefined ? {} : { smashed }),
+      } }))
+    }
+    controls.press(true)
+    for (let i = 0; i < 33; i++) reply()
+    assert.ok(tool.smash(), 'sustained')
+    reply(counted ? 1 : undefined)
+    controls.press(false)
+    for (let i = 0; i < 12; i++) reply(counted ? 0 : undefined)
+    assert.equal(edits.length, counted ? 0 : 1, counted ? 'it broke a wall: no blast' : 'nothing counted: the charged blast')
+    tool.pick(false)
+  }
+})

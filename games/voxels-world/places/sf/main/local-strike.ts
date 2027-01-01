@@ -7,7 +7,7 @@ import type { Core } from '../../../../../engine/page/main/types.ts'
 import { passiveMode } from '../../../../../engine/page/passive.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
 import type { Told } from '../../../../../engine/page/told.ts'
-import { poweredStrike } from '../../../../../kits/combat/powered-strike.ts'
+import { poweredStrike, SUSTAINED_MASS } from '../../../../../kits/combat/powered-strike.ts'
 
 // Only this tool can tag a hit. The tag stays on the page, off both worker ports.
 export const POWERED_STRIKE = Symbol('Powered Strike')
@@ -15,7 +15,7 @@ export type Strike = (at: readonly [number, number, number], radius?: number, sp
 
 type Live = Pick<Told['live'][number], 'id' | 'feet' | 'speed' | 'aloft'>
 export interface StrikePort {
-  localStrike?: Pick<ReturnType<typeof localStrike>, 'wantsStep' | 'step' | 'reset' | 'cancel'>
+  localStrike?: Pick<ReturnType<typeof localStrike>, 'wantsStep' | 'step' | 'smash' | 'reset' | 'cancel'>
   /** Ends the pose an arrival left the player in (homecoming.ts), if they are still in it and have no phone open. */
   rise?: () => void
 }
@@ -24,16 +24,31 @@ export function strikeEnabled(query: URLSearchParams, realm: string | undefined,
   return realm === 'sf' && !released && !shared && query.get('poweredStrike') === '1'
 }
 
+/**
+ * Whether the player is out of their own hands: dead, under arrest, being put somewhere by the game, or on a trip. None of
+ * them covers the strike's mode or lays the body down by itself. Asked before every step, so each ends a hold at once and
+ * none can begin till it is over. A getter for each, so that leaving one out is a type error.
+ */
+export const outOfHand = (is: {
+  readonly health: () => number
+  readonly police: () => { readonly phase: string } | null | undefined
+  readonly recovering: () => boolean
+  readonly visiting: () => number
+}) => () => is.health() <= 0 || is.police()?.phase === 'busted' || is.recovering() || is.visiting() > 0
+
 const banner = (headline: string, detail: string, progress?: number) =>
   eventBannerView({ tone: 'mission', headline, detail, progress }, 0)
 const ready = banner('Ready', 'Release', 1), released = banner('Strike', 'Released')
+// Letting go of a sustained run may strike, or only end it (after a wall, or off a step). So it asks for nothing.
+const running = banner('Strike', 'Running')
 
 // One live strip in the existing desktop/phone notice stack. Keep it out
 // of the timed notice queue so a long hold can't expire or evict a notice.
 export function strikeHud(notices: HTMLElement, tool: ReturnType<typeof localStrike>) {
   const strip = document.createElement('div')
   strip.className = 'vx-event-banner vx-machined sm'
-  Object.assign(strip.dataset, { panel: 'powered-strike', slot: EVENT_BANNER_SLOT, vxSurface: 'hardware', vxGpuReady: '', vxGlass: '', vxDepth: '3' })
+  // (Its casing is the page's own, without `vxGpuReady`: drawn in the world's picture it stayed there empty some frames after the words had gone.)
+  Object.assign(strip.dataset, { panel: 'powered-strike', slot: EVENT_BANNER_SLOT, vxSurface: 'hardware', vxGlass: '', vxDepth: '3' })
   strip.style.cssText = 'width: 160px; max-width: 100%; padding-inline: 10px; font-variant-numeric: tabular-nums'
   strip.innerHTML = '<span class="vx-event-banner-title"></span><span class="vx-event-banner-detail" style="color:var(--vx-hw-ink)"></span>'
   const detail = strip.querySelector('.vx-event-banner-detail')!
@@ -68,7 +83,7 @@ export function localStrike(
     bodies_blast(x, y, z, radius) { strike([x, y, z], radius, false, POWERED_STRIKE); return 0 },
   })
   let leave: (() => void) | null = null
-  let grounded = 0, owner = 0, pressed = false, pending = false
+  let grounded = 0, owner = 0, pressed = false, pending = false, thrown = 0
   let result: { id: number; view: EventBannerView; leftMs: number; shown: boolean } | null = null
   const cancel = () => {
     result = null
@@ -78,7 +93,7 @@ export function localStrike(
   }
   const allowed = (phone = false) => {
     if (!leave || !controls.live(mode.name) || controls.movementBlocked || !me.on || !me.id || me.isDown ||
-      me.aloft || me.jet.on || me.canopy || me.swim.wet || me.carEntryPose || me.carry || me.emoting) return false
+      me.aloft && !advance.carried() || me.jet.on || me.canopy || me.swim.wet || me.carEntryPose || me.carry || me.emoting) return false
     const d = me.doings
     return !d.out && !d.down && !d.rising && !d.vaulting && (phone || !d.phone) && !passiveMode()?.passive && !blocked()
   }
@@ -89,19 +104,23 @@ export function localStrike(
     pointerDown() {
       // Whoever has just arrived is found reading their phone till they set off. To strike is to set off.
       if (!owner && me.doings.phone && allowed(true)) rise?.()
-      if (!owner && allowed()) { result = null; owner = me.id; pending = pressed = true }
+      if (!owner && allowed()) { result = null; owner = me.id; thrown = me.thrown; pending = pressed = true }
       return true
     },
-    pointerUp() {
+    pointerUp(covered) {
       pressed = false
-      // Input releases the old owner just BEFORE pushing a solid mode.
-      queueMicrotask(() => { if (owner && !controls.live(mode.name)) cancel() })
+      // (Not let go of. What covers it may be gone again before the next step, and that one would strike.)
+      if (covered) cancel()
       return true
     },
     use: () => true,
   }
+  // (A short loss of footing may keep a sustained run, but not once they jumped or were hit.)
+  const lost = () => owner !== me.id || !allowed() || advance.carried() && me.thrown !== thrown
+  // (Through a step down too, while no strength is sent: a vault begun in it would end the hold.)
+  me.powered = () => !!owner && pressed && advance.carried()
   const wantsStep = () => {
-    if (owner && (owner !== me.id || !allowed())) cancel()
+    if (owner && lost()) cancel()
     return !!owner
   }
   return {
@@ -115,7 +134,9 @@ export function localStrike(
         if (result.leftMs <= 0 || result.id !== me.id || !allowed()) result = null
         return result?.view ?? null
       }
-      if (!owner || owner !== me.id || !allowed()) return null
+      if (!owner || lost()) return null
+      // Steady from the first step of it until the answer that ends it says what letting go did.
+      if (advance.carried()) return running
       if (!pressed) return released
       const charge = advance.charge() ?? 0
       if (charge === 1) return ready
@@ -137,14 +158,19 @@ export function localStrike(
     cancel,
     reset() { grounded = 0; cancel() },
     wantsStep,
-    step(dt: number, rows: readonly Live[]) {
+    /** What the next step alone is to be told of a sustained run. Asked as that step goes out, so an exit since the last reply counts. */
+    smash: () => pressed && advance.sustained() && wantsStep() && !me.aloft ? { id: owner, mass: SUSTAINED_MASS } : null,
+    /** `smashed`: what the walker itself went through in that step, told only with a step that was given the strength. `footless`: `Answer.footless`. */
+    step(dt: number, rows: readonly Live[], smashed?: number, footless?: number) {
       const live = rows.find(row => row.id === me.id)
       if (live) grounded = live.feet > 0 && !live.aloft ? live.id : 0
       if (!wantsStep()) return
       const feet = me.feet
-      if (!feet || feet.frame || grounded !== owner) return cancel()
+      // Only a walker told without footing, not one who flies or is not told of, may be on a step down.
+      const aloft = grounded !== owner
+      if (!feet || feet.frame || aloft && (!advance.carried() || !live || live.aloft)) return cancel()
       if (dt === 0) return
-      const runner = { at: feet.at, yaw: feet.yaw, speed: live?.speed ?? 0 }
+      const runner = { at: feet.at, yaw: feet.yaw, speed: live?.speed ?? 0, smashed, aloft, footless }
       // The first down sample arms without adding time. Replay it even
       // when the button already came up between two physics replies.
       if (pending && !pressed) advance(dt, true, runner)
@@ -152,7 +178,8 @@ export function localStrike(
       const event = advance(dt, pressed, runner)
       if (!event) return
       cancel()
-      if (event.outcome !== 'cancelled') {
+      // (A run that went through has shown it. It is no second strike.)
+      if (event.outcome !== 'cancelled' && event.outcome !== 'through') {
         const missed = event.outcome === 'miss'
         result = { id: me.id, view: banner('Strike', missed ? 'Missed' : 'Contact'), leftMs: missed ? 900 : 450, shown: false }
       }

@@ -50,6 +50,7 @@ import { wireTier2BootGate } from './tier2-boot-gate.ts'
 import { bootTier2HuskStreet, isHuskBootCovered } from './tier2-husk-residency.ts'
 import { loadTier2DeferredModules, rebindTier2Gpu, wireTier2RacingAndShell, wireTier2Recovery, type RetainedFolkProviders } from './tier2-recovery.ts'
 import { createToolsAndApi } from './tools-api.ts'
+import { outOfHand } from './local-strike.ts'
 import { jetpackFound, liftOf } from '../jetpack-kept.ts'
 import { bindNoclipCommand } from '../noclip.ts'
 import { jetpackFeature } from '../features/jetpack.ts'
@@ -837,6 +838,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getLampPhaseOverride: () => localLights.lampPhaseOverride, setLampPhaseOverride: (m) => localLights.setLampPhases(m),
     getPaused: () => frameLoop.paused, setPaused: (on) => { frameLoop.paused = on },
     isMenuPaused: () => frameLoop.isMenuPaused(),
+    outOfHand: outOfHand({ health: () => playerHealth.health, police: () => playFeat?.police, recovering: recoveryBusy, visiting: () => mapNav.visiting }),
     getGpuMs: () => frameLoop.gpuMs, getTotalGpuMs: () => frameLoop.totalGpuMs, getGpuPassMs: () => frameLoop.gpuPassMs, getFrameCost: () => frameLoop.frameCost, getDrawnFrames: () => frameLoop.drawnFrames, getDrawnAt: () => frameLoop.drawnAt, getWindowMs: () => frameLoop.windowMs, getCpuMs: () => frameLoop.cpuMs, getFrameMs: () => frameLoop.frameMs,
     getTaaEnabled: () => graphics.taaEnabled, getTaaSharpness: () => graphics.taaSharpness,
     getTaaPass: () => pipelines.taaPass, getTaaMs: () => frameLoop.taaMs,

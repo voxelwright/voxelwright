@@ -586,6 +586,7 @@ impl Bodies {
             ploughed.clear();
         }
         timer.mark(0);
+        let among_pieces = self.among_pieces();
         for (at, &(p, q)) in pairs.iter().enumerate() {
             if tried_pair[at] {
                 continue;
@@ -611,6 +612,10 @@ impl Bodies {
             if (b.lump && b.skin_parent != 0 && (b.skin_parent == a.id || b.skin_parent == a.skin_parent))
                 || (a.lump && a.skin_parent != 0 && (a.skin_parent == b.id || a.skin_parent == b.skin_parent))
             {
+                continue;
+            }
+            // What someone on foot has just broken out of a wall is not in their way (#2969).
+            if among_pieces && self.own_piece(a.id, b.id) {
                 continue;
             }
             // Someone getting out of a car goes through that car until they are out of it (`let_through`).

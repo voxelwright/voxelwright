@@ -15,11 +15,13 @@ use super::*;
 pub mod boat;
 pub(in crate::bodies) mod decks;
 pub mod flyer;
+mod strength;
 pub mod surface;
 pub mod vehicle;
 pub mod walker;
 
 pub use flyer::FlyerState;
+pub(in crate::bodies) use strength::Strength;
 pub(in crate::bodies) use surface::{ray, ray_unpredicted};
 pub use surface::SurfaceClass;
 pub use vehicle::{VehicleState, panel_local_box};
@@ -2020,6 +2022,7 @@ impl Bodies {
             foot.surf_cell = [i32::MIN; 3];
         }
         self.clear(id);
+        self.weakens(id);
         true
     }
 
@@ -2215,7 +2218,8 @@ impl Bodies {
             Archetype::WallClinger(wc) => wc.walker,
             Archetype::Vehicle(_) | Archetype::Flyer(_) | Archetype::Boat(_) => return false,
         };
-        if base.is_some() || cling {
+        let clings = base.is_some() || cling;
+        if clings {
             live.archetype = Archetype::WallClinger(WallClingerState {
                 walker: cur_walker,
                 base,
@@ -2229,6 +2233,9 @@ impl Bodies {
             live.archetype = Archetype::Walker(cur_walker);
         }
         b.rouse();
+        if clings {
+            self.weakens(id);
+        }
         true
     }
 
@@ -2944,6 +2951,8 @@ mod handling_tests;
 mod road_tests;
 #[cfg(test)]
 mod house_tests;
+#[cfg(test)]
+mod furniture_tests;
 
 #[cfg(test)]
 mod rung2_tests;

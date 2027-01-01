@@ -1269,7 +1269,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         }
       }
       // With every body asleep the world clock still advances, with zero rigid substeps.
-      if (step) mover.localStrike?.step(answer.bodies ? stepDt : Math.min(tickWorldDt, answer.steppedSeconds ?? stepDt), told.live)
+      if (step) mover.localStrike?.step(answer.bodies ? stepDt : Math.min(tickWorldDt, answer.steppedSeconds ?? stepDt), told.live, answer.smashed, answer.footless)
     } finally {
       const end = performance.now()
       const elapsed = end - t0
@@ -1333,7 +1333,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       setTicking(true); setTickSentAt(tickPostedAt); tickAt = frameAt - owed * 1000; tickWorldDt = take * getWorldPace()
       getMe().asked(owed)
       carsTold = { age: moverAge, words: cars ?? NO_WORDS }
-      mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}), ...(cars ? { cars } : {}) } satisfies Ask)
+      const smash = mover.localStrike?.smash()
+      mover.postMessage({ tick: tickWorldDt, ...(smash ? { smash } : {}), ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}), ...(cars ? { cars } : {}) } satisfies Ask)
       hangOwed = 0
     }
     if (!far && (silent(moverWorker) > moverPatience || (getTicking() && getTickSentAt() > 0 && performance.now() - getTickSentAt() > moverPatience))) {

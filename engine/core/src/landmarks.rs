@@ -2668,6 +2668,11 @@ pub fn light_built(id: u32, at: (f32, f32), up: f32) -> Kind {
     with_house(id, |h| h.light_built(at, up)).unwrap_or(0)
 }
 
+/// Asks a whole building for its furniture (`House::piece_at` and on).
+pub(crate) fn furnished<R>(id: u32, ask: impl FnOnce(&crate::houses::House) -> R) -> Option<R> {
+    if id < HOUSES { None } else { with_house(id, ask) }
+}
+
 /// `House::grids` of a whole building, each with the paint of the house's boards (`House::boards`).
 /// Releases the `REGISTRY` borrow before invoking `tell` so callbacks may call `landmarks::*`.
 pub fn house_grids(id: u32, mut tell: impl FnMut(crate::houses::Lattice, u8)) {

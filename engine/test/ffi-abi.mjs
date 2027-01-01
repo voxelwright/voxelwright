@@ -89,7 +89,7 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
     'world_landmark_load', 'world_landmark_drop', 'world_landmark_count',
     'world_tunnel_load', 'world_tunnel_count', 'world_rules_load',
     'fine_faces', 'fine_faces_smooth', 'fine_coarser',
-    'living_spawn', 'living_drive', 'living_puncture_tire', 'living_puncture_tire_at', 'nav_find_path', 'acoustics_probe_room',
+    'living_spawn', 'living_drive', 'living_smash', 'living_smashed', 'living_footless', 'living_puncture_tire', 'living_puncture_tire_at', 'nav_find_path', 'acoustics_probe_room',
     'bodies_step_stats', 'bodies_sector_builds',
     'bodies_anomalies_enable', 'bodies_anomalies_count', 'bodies_anomalies_dropped', 'bodies_anomalies_ptr', 'bodies_anomalies_clear',
     'fittings', 'fittings_drawn', 'fittings_told', 'fittings_text', 'fittings_text_len',

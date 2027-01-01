@@ -508,7 +508,14 @@ impl RunIndex {
 // Walk-in shells change collision like any other edit, but they are expected
 // architecture. They do not invalidate the trim above the shop.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EditRole { Ordinary, Transient, WalkIn { stocked: bool }, DisplayCut }
+enum EditRole {
+    Ordinary,
+    Transient,
+    WalkIn { stocked: bool },
+    DisplayCut,
+    /// It gives the world back the cells it was made with (`mend_rows`): nobody's construction.
+    GivenBack,
+}
 
 fn display_glass(kind: Kind) -> bool {
     material(kind) == GLASS && kind & crate::kinds::POLISHED != 0 && (16..=248).contains(&(kind >> 8))
@@ -2101,6 +2108,8 @@ pub struct Bodies {
     next_breakaway_id: u32,
     /// Recent dynamic-vs-static domino crush carving intents (#1778).
     pub(crate) domino_crushes: Vec<DominoCrushIntent>,
+    /// Who on foot goes through thin walls, and the pieces they are among (#2969).
+    strength: living::Strength,
     #[cfg(test)]
     test_shift: Option<(i32, i32)>,
 }
@@ -2445,6 +2454,7 @@ impl Bodies {
             breakaway_supports: Vec::new(),
             next_breakaway_id: 1,
             domino_crushes: Vec::new(),
+            strength: living::Strength::default(),
             #[cfg(test)]
             test_shift: None,
         }

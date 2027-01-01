@@ -86,6 +86,10 @@ impl BlastPatch {
     }
 }
 
+/// Who changed a cell (`changed_by`).
+pub(super) const BUILT: u8 = 1;
+pub(super) const GIVEN: u8 = 2;
+
 impl Ground {
     /// Conservative overlay invalidation. A fitted front must yield to the
     /// actual edited cells, even for a hole between its mounting points.
@@ -97,6 +101,80 @@ impl Ground {
     /// Keep the broad conservative test for other street panels.
     pub(crate) fn trim_edited(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
         self.edits_touch(lo, hi, true)
+    }
+
+    /// Who last changed each cell from `lo` up to `hi`, by x, then z, then y: 0 nobody, `BUILT` someone, `GIVEN` the solver or
+    /// the world putting itself back. Nothing if nobody changed any. What the paged world has confirmed it tells of no one:
+    /// that is someone's too, as anything is that cannot be told from what was built. Cuts are left out: they put nothing there.
+    pub(crate) fn changed_by(&self, lo: [i32; 3], hi: [i32; 3]) -> Option<Vec<u8>> {
+        let size: [usize; 3] = std::array::from_fn(|a| (hi[a] - lo[a]).max(0) as usize);
+        let mut who = Vec::new();
+        let mut mark = |from: [i32; 3], to: [i32; 3], by: u8| {
+            let (from, to): ([i32; 3], [i32; 3]) = (std::array::from_fn(|a| from[a].max(lo[a]) - lo[a]), std::array::from_fn(|a| to[a].min(hi[a]) - lo[a]));
+            if (0..3).any(|a| from[a] >= to[a]) {
+                return;
+            }
+            who.resize(size[0] * size[1] * size[2], 0);
+            for y in from[1]..to[1] {
+                for z in from[2]..to[2] {
+                    let row = (y as usize * size[2] + z as usize) * size[0];
+                    who[row + from[0] as usize..row + to[0] as usize].fill(by);
+                }
+            }
+        };
+        if self.confirmed.touches(lo, hi.map(|v| v - 1), true) {
+            // (Eight cells a side at a time: most of them nobody touched.)
+            let blocks = |a: usize| (lo[a]..hi[a]).step_by(8).map(move |from| (from, (from + 8).min(hi[a])));
+            for ((y0, y1), (z0, z1), (x0, x1)) in blocks(1).flat_map(|y| blocks(2).flat_map(move |z| blocks(0).map(move |x| (y, z, x)))) {
+                if !self.confirmed.touches([x0, y0, z0], [x1 - 1, y1 - 1, z1 - 1], true) {
+                    continue;
+                }
+                for (y, z, x) in (y0..y1).flat_map(|y| (z0..z1).flat_map(move |z| (x0..x1).map(move |x| (y, z, x)))) {
+                    if self.confirmed.touches([x, y, z], [x, y, z], true) {
+                        mark([x, y, z], [x + 1, y + 1, z + 1], BUILT);
+                    }
+                }
+            }
+        }
+        let s = SIDE as i32;
+        let mut near: Vec<u32> = Vec::new();
+        for x in lo[0].div_euclid(s)..=(hi[0] - 1).div_euclid(s) {
+            for z in lo[2].div_euclid(s)..=(hi[2] - 1).div_euclid(s) {
+                near.extend(self.col_edits.get(&[x, z]).into_iter().flatten().filter(|&&i| {
+                    let (a, b) = self.boxes[i as usize];
+                    (0..3).all(|k| a[k] < hi[k] && b[k] > lo[k])
+                }));
+            }
+        }
+        near.sort_unstable();
+        near.dedup();
+        for i in near {
+            let by = if self.edit_roles[i as usize] == EditRole::Ordinary { BUILT } else { GIVEN };
+            match &self.edits[i as usize] {
+                Edit::Runs(rows) | Edit::Rows(rows) => rows.iter().filter(|r| r.kind != 0).for_each(|r| mark([r.x0, r.y, r.z], [r.x1, r.y + 1, r.z + 1], by)),
+                Edit::Boxes(boxes) => boxes.iter().filter(|b| b.kind != 0).for_each(|b| mark([b.x0, b.y0, b.z0], [b.x1, b.y1, b.z1], by)),
+                Edit::Fine(rows, shift) => {
+                    let n = (*shift).min(31);
+                    // (One with no length would be rounded out to the cell it lies in.)
+                    rows.iter().filter(|r| r.kind != 0 && r.x0 < r.x1).for_each(|r| mark([r.x0 >> n, r.y >> n, r.z >> n], [((r.x1 - 1) >> n) + 1, (r.y >> n) + 1, (r.z >> n) + 1], by));
+                }
+                // (A blast leaves nothing of what it takes.)
+                Edit::Ball { kind: 0, .. } => {}
+                Edit::Ball { centre, radius, .. } => {
+                    let r = i64::from(*radius);
+                    for y in (centre[1] - radius).max(lo[1])..(centre[1] + radius + 1).min(hi[1]) {
+                        for z in (centre[2] - radius).max(lo[2])..(centre[2] + radius + 1).min(hi[2]) {
+                            let left = r * r - i64::from(y - centre[1]).pow(2) - i64::from(z - centre[2]).pow(2);
+                            if left >= 0 {
+                                let w = left.isqrt() as i32;
+                                mark([centre[0] - w, y, z], [centre[0] + w + 1, y + 1, z + 1], by);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (!who.is_empty()).then_some(who)
     }
 
     fn edits_touch(&self, lo: [i32; 3], hi: [i32; 3], trim: bool) -> bool {
@@ -849,6 +927,14 @@ impl Ground {
             })
     }
 
+    /// Whether any cell of a box may have been put there, or made again, since.
+    pub(super) fn filled_since(&self, generation: u64, low: [i32; 3], high: [i32; 3]) -> bool {
+        generation < self.dropped_mutation_gen
+            || self.recent_mutations.iter().rev().take_while(|m| m.0 > generation).any(|&(_, fills, lo, hi)| {
+                fills && (0..3).all(|axis| lo[axis] < high[axis] && hi[axis] > low[axis])
+            })
+    }
+
     /// Drops mutation log entries with `gen <= min_gen` once no active `SupportJob` needs them.
     pub(crate) fn prune_mutations_before(&mut self, min_gen: u64) {
         while let Some(&(mgen, _, _, _)) = self.recent_mutations.front() {
@@ -1124,6 +1210,13 @@ impl Ground {
         fill_of(&mut self.scratch, key[0], key[1], key[2], 0, others.map(|&i| &edits[i as usize]));
         region.take_cells(Some(&self.scratch.cells), 0, key[0], key[1], key[2]);
         region.leave_fittings(key);
+    }
+
+    /// An edit of rows that `mend_rows` told.
+    pub(crate) fn push_given_back(&mut self, edit: Edit, after: Option<usize>) {
+        let at = self.edit_insert_at(after);
+        self.push(edit, false, after);
+        self.edit_roles[at] = EditRole::GivenBack;
     }
 
     pub(crate) fn push_transient(&mut self, edit: Edit, after: Option<usize>, group: u32) {

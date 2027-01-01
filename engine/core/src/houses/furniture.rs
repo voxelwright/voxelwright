@@ -50,7 +50,7 @@ pub fn stood(b: &mut Builder, kind: Kind, a: [i16; 2], y: [i16; 2], o: [i16; 2])
 }
 
 pub fn sofa(b: &mut Builder, w: i16, of: [Kind; 3]) -> u16 {
-    b.thing(format!("sofa {w} {of:?}"), |b| {
+    b.piece(format!("sofa {w} {of:?}"), |b| {
         let s = w / 2;
         put(b, of[0], [-s, s], [4, 12], [1, 33]);
         put(b, of[0], [-s, s], [12, 32], [1, 9]);
@@ -75,7 +75,7 @@ pub fn sofa(b: &mut Builder, w: i16, of: [Kind; 3]) -> u16 {
 
 /// A low table with what is left on it.
 pub fn low_table(b: &mut Builder, w: i16, of: [Kind; 3]) -> u16 {
-    b.thing(format!("low table {w} {of:?}"), |b| {
+    b.piece(format!("low table {w} {of:?}"), |b| {
         let s = w / 2;
         put(b, wood(1), [-s, s], [13, 15], [0, 24]);
         put(b, wood(1), [-s + 2, s - 2], [4, 5], [2, 22]);
@@ -134,7 +134,7 @@ fn books(b: &mut Builder, a: [i16; 2], y: i16, o: [i16; 2], seed: i16) {
 }
 
 pub fn bookcase(b: &mut Builder, w: i16, h: i16, seed: i16) -> u16 {
-    b.thing(format!("bookcase {w} {h} {seed}"), |b| {
+    b.piece(format!("bookcase {w} {h} {seed}"), |b| {
         let (s, of) = (w / 2, wood(seed as u8));
         stood(b, of, [-s, s], [0, h], [0, 11]);
         let shelves = (h - 6) / 14;
@@ -155,7 +155,7 @@ fn bulb(b: &Builder) -> Kind {
 }
 
 pub fn floor_lamp(b: &mut Builder) -> u16 {
-    b.thing(format!("floor lamp {}", b.out), |b| {
+    b.piece(format!("floor lamp {}", b.out), |b| {
         let brass = kind(STEEL, colour(3, 5));
         b.put(Solid::new(brass, [-5, 5], [0, 1], [3, 13]).form(ROUND, 0, 0).fine().seen(IN));
         put(b, brass, [0, 1], [1, 56], [8, 9]);
@@ -164,7 +164,7 @@ pub fn floor_lamp(b: &mut Builder) -> u16 {
 }
 
 pub fn chair(b: &mut Builder, of: Kind) -> u16 {
-    b.thing(format!("chair {of}"), |b| {
+    b.piece(format!("chair {of}"), |b| {
         let w = wood(0);
         put(b, w, [-8, 8], [16, 18], [0, 16]);
         detail(b, of, [-7, 7], [18, 19], [2, 16]);
@@ -179,7 +179,7 @@ pub fn chair(b: &mut Builder, of: Kind) -> u16 {
 
 /// A table `w` by `d` laid for a meal, its middle at (0, 0).
 pub fn table(b: &mut Builder, w: i16, d: i16, of: [Kind; 3]) -> u16 {
-    b.thing(format!("table {w} {d} {of:?}"), |b| {
+    b.piece(format!("table {w} {d} {of:?}"), |b| {
         let (s, t) = (w / 2, d / 2);
         put(b, wood(0), [-s, s], [28, 30], [-t, t]);
         for x in [-s + 1, s - 4] {
@@ -200,7 +200,7 @@ pub fn table(b: &mut Builder, w: i16, d: i16, of: [Kind; 3]) -> u16 {
 
 /// A bed, its head at the wall.
 pub fn bed(b: &mut Builder, w: i16, of: [Kind; 3]) -> u16 {
-    b.thing(format!("bed {w} {of:?}"), |b| {
+    b.piece(format!("bed {w} {of:?}"), |b| {
         let s = w / 2;
         put(b, wood(0), [-s - 1, s + 1], [0, 40], [0, 3]);
         put(b, wood(0), [-s, s], [4, 8], [3, 84]);
@@ -217,7 +217,7 @@ pub fn bed(b: &mut Builder, w: i16, of: [Kind; 3]) -> u16 {
 
 /// A small chest by the bed with a lamp on it.
 pub fn nightstand(b: &mut Builder) -> u16 {
-    b.thing(format!("nightstand {}", b.out), |b| {
+    b.piece(format!("nightstand {}", b.out), |b| {
         put(b, wood(0), [-8, 8], [2, 20], [0, 14]);
         detail(b, 0, [-6, 6], [12, 13], [13, 14]);
         detail(b, kind(STEEL, colour(3, 5)), [-1, 1], [15, 16], [14, 15]);
@@ -227,7 +227,7 @@ pub fn nightstand(b: &mut Builder) -> u16 {
 }
 
 pub fn wardrobe(b: &mut Builder, w: i16, tone: u8) -> u16 {
-    b.thing(format!("wardrobe {w} {tone}"), |b| {
+    b.piece(format!("wardrobe {w} {tone}"), |b| {
         let (s, of) = (w / 2, wood(tone));
         stood(b, of, [-s, s], [0, 84], [0, 24]);
         detail(b, of, [-s - 1, s + 1], [82, 86], [4, 26]);
@@ -244,7 +244,7 @@ pub fn wardrobe(b: &mut Builder, w: i16, tone: u8) -> u16 {
 }
 
 pub fn desk(b: &mut Builder) -> u16 {
-    b.thing("desk".into(), |b| {
+    b.piece("desk".into(), |b| {
         let of = wood(1);
         put(b, of, [-26, 26], [28, 30], [0, 26]);
         put(b, of, [-26, -10], [3, 28], [1, 25]);
@@ -346,7 +346,7 @@ pub fn bathroom(b: &mut Builder, tiles: Kind) -> u16 {
 
 /// A picture in its frame, hung with its middle at the height of the eyes.
 pub fn picture(b: &mut Builder, w: i16, h: i16, n: u8) -> u16 {
-    b.thing(format!("picture {w} {h} {n}"), |b| {
+    b.piece(format!("picture {w} {h} {n}"), |b| {
         let (s, y) = (w / 2, 62 - h / 2);
         let [sky, land, thing] = [
             [colour(13, 1), colour(8, 9), colour(0, 5)],
@@ -363,7 +363,7 @@ pub fn picture(b: &mut Builder, w: i16, h: i16, n: u8) -> u16 {
 
 /// A lamp hung from the ceiling at y = 0.
 pub fn pendant(b: &mut Builder, drop: i16, w: i16, shade: Kind) -> u16 {
-    b.thing(format!("pendant {drop} {w} {shade} {}", b.out), |b| {
+    b.piece(format!("pendant {drop} {w} {shade} {}", b.out), |b| {
         let s = w / 2;
         detail(b, kind(STEEL, grey(13)), [0, 1], [-drop, 0], [0, 1]);
         b.put(Solid::new(shade, [-s, s], [-drop - s, -drop], [-s, s]).form(ROUND, 0, 30).fine().seen(IN));
@@ -373,7 +373,7 @@ pub fn pendant(b: &mut Builder, drop: i16, w: i16, shade: Kind) -> u16 {
 
 /// A leafy plant in a pot, `r` to each side and `h` high: a cloud of small leaves, no two of its branches alike.
 pub fn plant(b: &mut Builder, r: i16, h: i16, seed: i32) -> u16 {
-    b.thing(format!("plant {r} {h} {seed}"), |b| {
+    b.piece(format!("plant {r} {h} {seed}"), |b| {
         let pot = (r * 2 / 3).max(3);
         let of = [kind(BRICK, colour(1, 5)), kind(PLASTER, grey(1)), kind(PLASTER, colour(13, 9))][(seed & 3).min(2) as usize];
         let rise = (h / 4).max(5);
@@ -397,7 +397,7 @@ pub fn plant(b: &mut Builder, r: i16, h: i16, seed: i32) -> u16 {
 
 /// A mirror over a small table by the door.
 pub fn hall_table(b: &mut Builder) -> u16 {
-    b.thing("hall table".into(), |b| {
+    b.piece("hall table".into(), |b| {
         put(b, wood(0), [-14, 14], [28, 30], [0, 10]);
         for x in [-13, 11] {
             put(b, wood(0), [x, x + 2], [0, 28], [6, 8]);
