@@ -31,9 +31,10 @@ import zipfile
 from collections import defaultdict
 from pathlib import Path
 
-import mapbox_vector_tile
-from pmtiles.reader import Reader
-from pyproj import Transformer
+try:
+    from pyproj import Transformer
+except ModuleNotFoundError:  # Allow unit tests to run under system python3 without bake venv wheels
+    Transformer = None
 
 ROOT = Path(__file__).resolve().parents[2]
 BAY_DIR = Path(__file__).resolve().parent
@@ -44,7 +45,7 @@ DEFAULT_GRAPHS = Path.home() / ".village" / "engine" / "bay" / "sf-450-city" / "
 DEFAULT_CACHE = Path.home() / ".village" / "engine" / "bay" / "places-cache"
 
 OVERTURE_RELEASE = "2026-11-18.0"
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 OVERTURE_PLACES_URL = f"https://tiles.overturemaps.org/{OVERTURE_RELEASE}/places.pmtiles"
 DATASF_PARKS_URL = "https://data.sfgov.org/resource/gtr9-ntp6.json?$limit=1000"
 OVERPASS_MIRRORS = [
@@ -55,8 +56,63 @@ OVERPASS_MIRRORS = [
 USER_AGENT = "Voxelwright/1.0 (https://voxels.world)"
 
 # UTM Zone 10N -> Voxelwright 10n4250 world metres: x = E - 500_000, z = 4_250_000 - N
-TO_UTM = Transformer.from_crs("EPSG:4326", "EPSG:32610", always_xy=True)
-FROM_UTM = Transformer.from_crs("EPSG:32610", "EPSG:4326", always_xy=True)
+class _FallbackUtm10N:
+    """Pure-Python WGS84 <-> UTM Zone 10N fallback matching engine/sf/places.ts when pyproj is absent."""
+
+    _A = 6378137.0
+    _F = 1.0 / 298.257223563
+    _K0 = 0.9996
+    _LON0 = math.radians(-123.0)
+
+    def __init__(self, inverse: bool = False):
+        self.inverse = inverse
+
+    def transform(self, x: float, y: float) -> tuple[float, float]:
+        n = self._F / (2.0 - self._F)
+        A = (self._A / (1.0 + n)) * (1.0 + n**2 / 4.0 + n**4 / 64.0)
+        if not self.inverse:
+            lon, lat = x, y
+            phi = math.radians(lat)
+            lam = math.radians(lon) - self._LON0
+            e = (2.0 * math.sqrt(n)) / (1.0 + n)
+            t = math.sinh(math.atanh(math.sin(phi)) - e * math.atanh(e * math.sin(phi)))
+            xi = math.atan(t / math.cos(lam))
+            eta = math.atanh(math.sin(lam) / math.sqrt(1.0 + t * t))
+            alpha = (
+                n / 2.0 - (2.0 * n**2) / 3.0 + (5.0 * n**3) / 16.0,
+                (13.0 * n**2) / 48.0 - (3.0 * n**3) / 5.0,
+                (61.0 * n**3) / 240.0,
+            )
+            east, north = eta, xi
+            for j, c in enumerate(alpha, start=1):
+                east += c * math.cos(2 * j * xi) * math.sinh(2 * j * eta)
+                north += c * math.sin(2 * j * xi) * math.cosh(2 * j * eta)
+            return (500_000.0 + self._K0 * A * east, self._K0 * A * north)
+        easting, northing = x, y
+        xi = northing / (self._K0 * A)
+        eta = (easting - 500_000.0) / (self._K0 * A)
+        beta = (
+            n / 2.0 - (2.0 * n**2) / 3.0 + (37.0 * n**3) / 96.0,
+            (n**2) / 48.0 + (n**3) / 15.0,
+            (17.0 * n**3) / 480.0,
+        )
+        xi_p, eta_p = xi, eta
+        for j, b in enumerate(beta, start=1):
+            xi_p -= b * math.sin(2 * j * xi) * math.cosh(2 * j * eta)
+            eta_p -= b * math.cos(2 * j * xi) * math.sinh(2 * j * eta)
+        chi = math.asin(math.sin(xi_p) / math.cosh(eta_p))
+        delta = (
+            2.0 * n - (2.0 * n**2) / 3.0 - 2.0 * n**3,
+            (7.0 * n**2) / 3.0 - (8.0 * n**3) / 5.0,
+            (56.0 * n**3) / 15.0,
+        )
+        phi = chi + sum(d * math.sin(2 * j * chi) for j, d in enumerate(delta, start=1))
+        lam = self._LON0 + math.atan(math.sinh(eta_p) / math.cos(xi_p))
+        return (math.degrees(lam), math.degrees(phi))
+
+
+TO_UTM = Transformer.from_crs("EPSG:4326", "EPSG:32610", always_xy=True) if Transformer else _FallbackUtm10N(inverse=False)
+FROM_UTM = Transformer.from_crs("EPSG:32610", "EPSG:4326", always_xy=True) if Transformer else _FallbackUtm10N(inverse=True)
 
 
 def lonlat_to_world_m(lon: float, lat: float) -> tuple[float, float]:
@@ -154,90 +210,208 @@ DOCTOR_TITLE_RE = re.compile(
     re.I,
 )
 
-# Overture primary/hierarchy keywords -> Voxelwright neighborhood category (None = skip non-storefront)
+# Overture primary/hierarchy keywords -> Voxelwright neighborhood category (None = skip non-storefront).
+# Matched on whole taxonomy words or underscore-delimited phrases (never bare substrings like "pub" in "public_transportation").
 SKIP_TAXONOMY_TOKENS = {
-    "dental", "dentist", "doctor", "physician", "medical", "clinic", "hospital", "chiropractor",
-    "optometrist", "therapist", "psycholog", "counsel", "acupunct", "real_estate", "lawyer",
-    "attorney", "legal", "accountant", "tax_service", "insurance", "consulting", "software",
-    "marketing", "advertising", "recruiting", "staffing", "notary", "architect", "engineering",
-    "contractor", "plumber", "electrician", "roofing", "hvac", "cleaning_service", "moving_service",
-    "food_delivery_service", "catering", "atm", "parking", "bus_stop", "ev_charging", "church",
-    "religious", "school", "preschool", "daycare", "government", "courthouse", "police", "fire_station",
-    "apartment", "condominium", "residential", "storage", "warehouse", "wholesale", "funeral",
-    "veterinar", "animal_hospital", "post_office_box",
+    "dental", "dentist", "dentistry", "doctor", "physician", "medical", "clinic", "hospital",
+    "chiropractor", "chiropractic", "optometrist", "optometry", "therapist",
+    "psychologist", "psychology", "counselor", "counseling", "counselling",
+    "acupuncture", "acupuncturist", "real_estate", "realtor", "lawyer", "attorney", "legal",
+    "accountant", "accounting", "tax_service", "tax_law", "tax_preparation", "insurance",
+    "consulting", "software", "marketing", "advertising", "recruiting", "staffing", "notary",
+    "architect", "architecture", "engineering", "engineer", "contractor", "plumber", "plumbing",
+    "electrician", "roofing", "hvac", "cleaning_service", "moving_service",
+    "food_delivery_service", "catering", "atm", "parking", "ev_charging", "charging_station",
+    "church", "religious", "school", "preschool", "daycare", "government", "courthouse",
+    "police", "fire_station", "apartment", "condominium", "residential", "storage", "warehouse",
+    "wholesale", "wholesaler", "wholesalers", "funeral", "veterinarian", "veterinary", "animal_hospital", "post_office_box",
+    # Public transit stops, stations, terminals, agencies, and non-storefront public/PR/publishing offices (#3236)
+    "public_transport", "public_transportation", "transit_station", "transit_stop",
+    "transit_agency", "transit_hub", "bus_station", "bus_stop", "bus_terminal", "bus_line",
+    "bus_charter", "bus_service", "charter_bus", "light_rail", "light_rail_station",
+    "metro_station", "subway", "subway_station", "train_station", "railway_station",
+    "rail_station", "commuter_rail", "cable_car_station", "tram_stop", "streetcar",
+    "ferry_terminal", "shuttle_service", "transportation_service", "municipal_transportation",
+    "airport", "heliport", "taxi_stand",
+    "public_relations", "public_affairs", "publisher", "publishing", "public_service",
+    "public_utility", "public_safety", "public_library", "public_toilet", "public_restroom",
+    "restroom", "public_plaza", "public_park", "public_building", "monument",
+    "coworking_space", "event_space", "parking_space", "blood_bank",
 }
+
+# Real shops whose names mention transit words (e.g. "Bus Stop Pizza", "Wok Station", "SFSU Station Cafe").
+# Intentionally omits "market" because San Francisco bus stops include "Market St" (e.g. "MUNI Bus Stop - Market & 3rd").
+RETAIL_SHOP_EXEMPT_RE = re.compile(
+    r"\b(?:pizza|pizzeria|liquors?|deli|cafe|café|coffee|restaurant|bakery|flowers?|"
+    r"salon|spa|barber(?:s|shop)?|dispensary|tours?|souvenirs?|clothiers?|antiques?|floors?|ebikes?|"
+    r"party shop|t-mobile|valero|chevron|post office|chorus|museum|training|wireless|"
+    r"milk tea|bank|lounge|tavern|grill|kitchen|bistro|pub|taproom|brewery|saloon|bar)\b",
+    re.I,
+)
+TRANSIT_AGENCY_RE = re.compile(
+    r"\b(?:sf\s+)?muni\b|\bsfmta\b|\bsan francisco municipal transportation agency\b|"
+    r"\b(?:golden gate transit|samtrans|ac transit|greyhound(?:\s+bus|\s+tickets)?|"
+    r"transbay\s+terminal|salesforce\s+transit\s+center|charter\s+bus\s+rental|"
+    r"(?:mv|intelligent)\s+transportation|gogo\s+charters?)\b",
+    re.I,
+)
+TRANSIT_STOP_STATION_RE = re.compile(
+    r"\b(?:bus|metro|transit|light\s+rail|rail|train|subway|streetcar|trolley|tram|"
+    r"cable\s+car|bart|caltrain)\s+(?:stop|station|terminal|center|centre|hub|platform|shelter|shuttle)\b",
+    re.I,
+)
+TRANSIT_SHUTTLE_STOP_RE = re.compile(
+    r"\b(?:(?:google|tech|commuter|employer)\s+shuttle|big\s+bus)\b.*\bstop\b",
+    re.I,
+)
+PIZZA_NAME_RE = re.compile(r"\bpizz(?:a|eria)", re.I)
+BURGER_NAME_RE = re.compile(r"burger(?:s)?\b|\bhamburgers?\b", re.I)
+BOOKS_NAME_RE = re.compile(r"\bbook(?:s|store|shop|smith|seller)\b", re.I)
+INDUSTRIAL_PLANT_RE = re.compile(
+    r"\b(?:concrete|power|water|sewage|treatment|wastewater|manufacturing|assembly|"
+    r"chemical|asphalt|steel|recycling|packing|bottling|processing|nuclear|solar|"
+    r"steam|heating|cooling|industrial|construction)\b",
+    re.I,
+)
+
+
+def is_transit_stop_poi(name: str, brand: str = "") -> bool:
+    """True when a POI name/brand identifies a public transit stop, station, terminal, or agency rather than a storefront."""
+    clean_name = (name or "").strip()
+    clean_brand = (brand or "").strip()
+    if not clean_name:
+        return False
+    if RETAIL_SHOP_EXEMPT_RE.search(clean_name):
+        return False
+    combined = f"{clean_name} {clean_brand}".strip()
+    if TRANSIT_AGENCY_RE.search(combined):
+        return True
+    # Preserve bare "Bus Stop" (e.g. the real sports bar at 1901 Union St) unless taxonomy explicitly marks a transit stop.
+    if norm_name(clean_name) != "bus stop" and TRANSIT_STOP_STATION_RE.search(combined):
+        return True
+    if TRANSIT_SHUTTLE_STOP_RE.search(clean_name):
+        return True
+    return False
+
+
+def _taxonomy_tokens(primary: str, hierarchy: list[str], basic: str) -> tuple[set[str], set[str]]:
+    slugs = {s.lower().strip() for s in (primary, basic, *hierarchy) if s and s.strip()}
+    words: set[str] = set()
+    for slug in slugs:
+        for w in re.split(r"[^a-z0-9]+", slug):
+            if w:
+                words.add(w)
+    return slugs, words
+
+
+def _has_taxonomy(slugs: set[str], words: set[str], patterns: tuple[str, ...] | set[str]) -> bool:
+    for pat in patterns:
+        if "_" in pat:
+            rx = rf"(?:^|_){re.escape(pat)}(?:$|_)"
+            if any(re.search(rx, s) for s in slugs):
+                return True
+        elif pat in words:
+            return True
+    return False
+
+
+def _has_name_token(nl: str, patterns: tuple[str, ...]) -> bool:
+    for pat in patterns:
+        if re.search(rf"(?<![a-z0-9]){re.escape(pat)}(?![a-z0-9])", nl):
+            return True
+    return False
 
 
 def classify_overture(primary: str, hierarchy: list[str], basic: str, name: str, conf: float = 1.0) -> str | None:
-    primary_l = (primary or "").lower()
-    basic_l = (basic or "").lower()
-    joined = " ".join([primary_l, basic_l, *(h.lower() for h in hierarchy)])
+    primary_l = (primary or "").lower().strip()
+    basic_l = (basic or "").lower().strip()
+    slugs, words = _taxonomy_tokens(primary_l, hierarchy, basic_l)
     nl = (name or "").lower()
-    is_health = any(
-        tok in joined
-        for tok in ("health_care", "urgent_care", "walk_in_clinic", "outpatient", "hospital", "emergency_or_urgent", "clinic", "medical")
+    if is_transit_stop_poi(name):
+        return None
+    is_health = _has_taxonomy(
+        slugs,
+        words,
+        ("health_care", "urgent_care", "walk_in_clinic", "outpatient", "hospital", "emergency_or_urgent", "clinic", "medical"),
     )
     not_non_urgent_med = (
-        not any(tok in joined for tok in ("veterinar", "animal_hospital", "dental", "dentist", "ambulance"))
-        and not any(tok in nl for tok in URGENT_CARE_EXCLUDE_NAME_TOKENS)
+        not _has_taxonomy(slugs, words, ("veterinarian", "veterinary", "animal_hospital", "dental", "dentist", "dentistry", "ambulance", "blood_bank"))
+        and not _has_name_token(nl, URGENT_CARE_EXCLUDE_NAME_TOKENS)
         and not DOCTOR_TITLE_RE.search(nl)
     )
     if is_health and not_non_urgent_med:
         if primary_l in URGENT_CARE_OVERTURE_PRIMARIES or basic_l in URGENT_CARE_OVERTURE_PRIMARIES:
             return "urgent_care"
-        if any(tok in nl for tok in URGENT_CARE_NAME_TOKENS) and (primary_l != "hospital" or conf >= 0.75):
+        if _has_name_token(nl, URGENT_CARE_NAME_TOKENS) and (primary_l != "hospital" or conf >= 0.75):
             return "urgent_care"
-    if any(tok in joined for tok in SKIP_TAXONOMY_TOKENS):
+    if _has_taxonomy(slugs, words, SKIP_TAXONOMY_TOKENS):
         return None
-    if "pizza" in joined or "pizzeria" in nl or "pizza" in nl:
+    if _has_taxonomy(slugs, words, ("pizza", "pizzeria")) or PIZZA_NAME_RE.search(nl):
         return "pizza"
-    if "burger" in joined or "hamburger" in nl or "burger" in nl:
+    if _has_taxonomy(slugs, words, ("burger", "burgers", "hamburger")) or BURGER_NAME_RE.search(nl):
         return "burger"
-    if any(k in joined for k in ("ice_cream", "gelato", "frozen_yogurt", "dessert", "smoothie", "juice_bar", "bubble_tea", "boba")) or any(k in nl for k in ("ice cream", "creamery", "gelato", "boba", "banan")):
+    if _has_taxonomy(slugs, words, ("ice_cream", "gelato", "frozen_yogurt", "dessert", "desserts", "smoothie", "juice_bar", "bubble_tea", "boba")) or _has_name_token(nl, ("ice cream", "creamery", "gelato", "boba", "banan", "banán")):
         return "ice_cream"
-    if any(k in joined for k in ("coffee", "cafe", "tea_room", "espresso", "roaster")) or any(k in nl for k in ("coffee", "cafe", "café", "espresso", "roasters")):
+    if _has_taxonomy(slugs, words, ("coffee", "cafe", "tea_room", "espresso", "roaster", "roasters", "roastery")) or _has_name_token(nl, ("coffee", "cafe", "café", "espresso", "roaster", "roasters")):
         return "coffee"
-    if any(k in joined for k in ("bakery", "bagel", "donut", "doughnut", "patisserie", "pastry")) or any(k in nl for k in ("bakery", "bagel", "boulangerie", "donut", "pastry", "tartine")):
+    if _has_taxonomy(slugs, words, ("bakery", "bakeries", "bagel", "bagels", "donut", "donuts", "doughnut", "doughnuts", "patisserie", "pastry")) or _has_name_token(nl, ("bakery", "bagel", "bagels", "boulangerie", "donut", "donuts", "pastry", "tartine")):
         return "bakery"
-    if any(k in joined for k in ("book_store", "bookstore", "comic_book", "newsstand")) or "books" in nl or "bookstore" in nl:
+    if _has_taxonomy(slugs, words, ("book_store", "bookstore", "comic_book", "newsstand")) or BOOKS_NAME_RE.search(nl):
         return "books"
-    if any(k in joined for k in ("florist", "flower", "plant_nursery", "garden_center", "plant_shop")) or any(k in nl for k in ("flower", "florist", "plant ", "plants", "nursery", "botanical")):
+    if (
+        _has_taxonomy(slugs, words, ("florist", "florists", "flower", "flowers", "plant_nursery", "garden_center", "plant_shop", "nursery_and_gardening_store"))
+        or _has_name_token(nl, ("flower", "flowers", "florist", "flowerland", "flowercraft", "nursery", "botanical", "houseplant", "houseplants", "plant shop", "plant store", "plant studio", "plant boutique"))
+        or (
+            _has_name_token(nl, ("plant", "plants"))
+            and not INDUSTRIAL_PLANT_RE.search(nl)
+            and _has_taxonomy(slugs, words, ("shopping", "retail", "garden", "home_and_garden", "florist", "nursery"))
+        )
+    ):
         return "florist"
-    if any(k in joined for k in ("supermarket", "hypermarket", "organic_grocery")):
+    if _has_taxonomy(slugs, words, ("supermarket", "supermarkets", "hypermarket", "organic_grocery")):
         return "supermarket"
-    if any(k in joined for k in ("farmers_market", "public_market")) or "farmers market" in nl or "farmer's market" in nl:
+    if _has_taxonomy(slugs, words, ("farmers_market", "public_market")) or _has_name_token(nl, ("farmers market", "farmer's market")):
         return "market"
-    if any(k in joined for k in ("grocery", "butcher", "cheese_shop", "seafood_market", "produce", "delicatessen", "health_food_store", "specialty_food", "wine_shop", "liquor_store")):
+    if _has_taxonomy(slugs, words, ("grocery", "groceries", "butcher", "cheese_shop", "seafood_market", "produce", "delicatessen", "deli", "health_food_store", "specialty_food", "specialty_foods", "wine_shop", "liquor_store")):
         return "grocery"
-    if any(k in joined for k in ("convenience_store", "bodega", "mini_mart")) or ("market" in nl and any(w in joined for w in ("shopping", "food", "retail"))):
+    if _has_taxonomy(slugs, words, ("convenience_store", "bodega", "bodegas", "mini_mart")) or (_has_name_token(nl, ("market",)) and _has_taxonomy(slugs, words, ("shopping", "food", "retail"))):
         return "corner_store"
-    if any(k in joined for k in ("bar", "pub", "tavern", "brewery", "cocktail", "wine_bar", "nightclub", "lounge", "beer_garden")):
+    if _has_taxonomy(slugs, words, ("bar", "bars", "pub", "pubs", "brewpub", "gastropub", "tavern", "brewery", "breweries", "cocktail", "cocktails", "wine_bar", "nightclub", "lounge", "beer_garden", "taproom", "saloon", "speakeasy", "cabaret")):
         return "bar"
-    if any(k in joined for k in ("restaurant", "diner", "bistro", "eatery", "sandwich", "taco", "sushi", "ramen", "noodle", "thai", "mexican", "italian", "chinese", "japanese", "indian", "vietnamese", "korean", "mediterranean", "french", "seafood", "steakhouse", "bbq", "fast_food", "food_court", "food_stand", "eat_and_drink")):
+    if _has_taxonomy(slugs, words, ("restaurant", "restaurants", "diner", "diners", "bistro", "bistros", "eatery", "eateries", "sandwich", "sandwiches", "taco", "tacos", "sushi", "ramen", "noodle", "noodles", "thai", "mexican", "italian", "chinese", "japanese", "indian", "vietnamese", "korean", "mediterranean", "french", "seafood", "steakhouse", "bbq", "barbecue", "fast_food", "food_court", "food_stand", "eat_and_drink")):
         return "restaurant"
-    if any(k in joined for k in ("pharmacy", "drugstore")):
+    if _has_taxonomy(slugs, words, ("pharmacy", "pharmacies", "drugstore")):
         return "pharmacy"
-    if any(k in joined for k in ("bank", "credit_union")) and "food_bank" not in joined:
+    if _has_taxonomy(slugs, words, ("bank", "credit_union")) and not _has_taxonomy(slugs, words, ("food_bank", "blood_bank")):
         return "bank"
-    if any(k in joined for k in ("hardware_store", "home_improvement", "paint_store")):
+    if _has_taxonomy(slugs, words, ("hardware_store", "home_improvement", "paint_store")):
         return "hardware"
-    if any(k in joined for k in ("cinema", "movie_theater", "performing_arts", "music_venue", "comedy_club", "art_gallery", "museum")):
+    if _has_taxonomy(slugs, words, ("cinema", "movie_theater", "performing_arts", "music_venue", "comedy_club", "art_gallery", "museum")):
         return "cinema"
-    if any(k in joined for k in ("gym", "fitness", "yoga", "pilates", "climbing")):
+    if _has_taxonomy(slugs, words, ("gym", "gymnastics", "fitness", "yoga", "pilates", "climbing")):
         return "fitness"
-    if any(k in joined for k in ("hair_salon", "barber", "beauty_salon", "nail_salon", "spa")):
+    if _has_taxonomy(slugs, words, ("hair_salon", "barber", "barbers", "barbershop", "beauty_salon", "nail_salon", "spa")):
         return "salon"
-    if any(k in joined for k in ("shipping", "courier", "dry_clean", "laundromat", "tailor", "shoe_repair", "print_shop", "telecommunications", "mobile_phone_store", "gas_station")):
+    if _has_taxonomy(slugs, words, ("shipping", "courier", "dry_clean", "dry_cleaner", "dry_cleaners", "dry_cleaning", "laundromat", "tailor", "shoe_repair", "print_shop", "telecommunications", "mobile_phone_store", "gas_station")):
         return "service"
-    if any(k in joined for k in (
-        "clothing", "apparel", "shoe_store", "boutique", "gift_shop", "toy_store", "jewelry",
+    if _has_taxonomy(slugs, words, (
+        "clothing", "apparel", "shoe_store", "boutique", "boutiques", "gift_shop", "toy_store", "jewelry",
         "record_store", "music_store", "bicycle_shop", "sporting_goods", "thrift", "vintage",
-        "antique", "home_goods", "furniture_store", "kitchenware", "stationery", "art_supply",
+        "antique", "antiques", "home_goods", "furniture_store", "kitchenware", "stationery", "art_supply",
         "pet_store", "cosmetics", "eyewear", "department_store", "electronics_store",
         "computer_store", "shopping", "specialty_store",
     )):
         return "boutique"
     return None
+
+
+OSM_FOOD_RETAIL_AMENITIES = {
+    "restaurant", "cafe", "fast_food", "ice_cream", "bar", "pub", "biergarten",
+    "nightclub", "pharmacy", "clinic", "bank", "cinema", "theatre", "arts_centre",
+    "marketplace", "fuel",
+}
+OSM_TRANSIT_AMENITIES = {"bus_station", "ferry_terminal", "taxi", "parking", "bicycle_parking", "toilets", "bench"}
+OSM_TRANSIT_RAILWAY = {"station", "halt", "stop", "tram_stop", "subway_entrance", "platform"}
 
 
 def classify_osm(tags: dict) -> str | None:
@@ -246,36 +420,48 @@ def classify_osm(tags: dict) -> str | None:
     spec = (tags.get("healthcare:speciality") or "").lower()
     sh = (tags.get("shop") or "").lower()
     cu = (tags.get("cuisine") or "").lower()
-    nl = (tags.get("name") or "").lower()
+    name = (tags.get("name") or "").strip()
+    nl = name.lower()
     br = (tags.get("brand") or tags.get("operator") or "").lower()
     if am.startswith("disused:") or hc.startswith("disused:"):
+        return None
+    if is_transit_stop_poi(name, br):
+        return None
+    is_osm_transit = (
+        bool(tags.get("public_transport"))
+        or (tags.get("highway") or "").lower() == "bus_stop"
+        or (tags.get("railway") or "").lower() in OSM_TRANSIT_RAILWAY
+        or am in OSM_TRANSIT_AMENITIES
+    )
+    if is_osm_transit and not sh and am not in OSM_FOOD_RETAIL_AMENITIES:
         return None
     if am == "clinic" or hc in ("clinic", "urgent_care"):
         spec_tokens = {s.strip() for s in re.split(r"[;,]", spec) if s.strip()}
         is_urgent_spec = "urgent" in spec_tokens and len(spec_tokens) <= 3
         combined = f"{nl} {br}"
         if (
-            not any(tok in nl for tok in URGENT_CARE_EXCLUDE_NAME_TOKENS)
+            not _has_name_token(nl, URGENT_CARE_EXCLUDE_NAME_TOKENS)
             and not DOCTOR_TITLE_RE.search(nl)
             and (
                 hc == "urgent_care"
                 or is_urgent_spec
-                or any(tok in combined for tok in URGENT_CARE_NAME_TOKENS)
-                or any(tok in combined for tok in URGENT_CARE_BRAND_TOKENS)
+                or _has_name_token(combined, URGENT_CARE_NAME_TOKENS)
+                or _has_name_token(combined, URGENT_CARE_BRAND_TOKENS)
             )
         ):
             return "urgent_care"
-    if "pizza" in cu or "pizza" in nl:
+    cu_tokens = {s.strip() for s in re.split(r"[;,_\s]+", cu) if s.strip()}
+    if "pizza" in cu_tokens or PIZZA_NAME_RE.search(nl):
         return "pizza"
-    if "burger" in cu or "burger" in nl or "hamburger" in nl:
+    if "burger" in cu_tokens or BURGER_NAME_RE.search(nl):
         return "burger"
-    if am == "ice_cream" or "ice_cream" in cu or "gelato" in cu or "bubble_tea" in cu:
+    if am == "ice_cream" or any(k in cu for k in ("ice_cream", "gelato", "bubble_tea")):
         return "ice_cream"
-    if am == "cafe" or sh in ("coffee", "tea") or "coffee" in cu:
+    if am == "cafe" or sh in ("coffee", "tea") or "coffee" in cu_tokens:
         return "coffee"
-    if sh in ("bakery", "pastry", "confectionery") or "bagel" in cu or "donut" in cu:
+    if sh in ("bakery", "pastry", "confectionery") or "bagel" in cu_tokens or "donut" in cu_tokens:
         return "bakery"
-    if sh in ("books", "comics", "stationery") or "books" in nl:
+    if sh in ("books", "comics", "stationery") or BOOKS_NAME_RE.search(nl):
         return "books"
     if sh in ("florist", "garden_centre", "plants"):
         return "florist"
@@ -352,6 +538,9 @@ def fetch_overture_places(bounds: tuple[float, float, float, float], cache_dir: 
     print(f"  fetching Overture Places ({OVERTURE_RELEASE}): {len(coords)} z14 tiles...", flush=True)
 
     # Warm PMTiles header + root directory once, then read leaf tiles concurrently.
+    import mapbox_vector_tile
+    from pmtiles.reader import Reader
+
     src = CachedHttpRange(OVERTURE_PLACES_URL)
     reader = Reader(src)
     _ = reader.header()

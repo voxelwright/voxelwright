@@ -12,7 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT_PLAZAS, DEFAULT_RAW, insideHero, loadHeroExclusions } from '../../../engine/sf/places.ts'
+import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT_PLAZAS, DEFAULT_RAW, insideHero, isTransitStopPoi, loadHeroExclusions } from '../../../engine/sf/places.ts'
 import { bladeAlong } from '../../../engine/page/sign-slots.ts'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
@@ -159,6 +159,83 @@ for (const pl of built.data.plazas) {
 }
 for (const keepId of ['noe-valley-town-square', 'alamo-square', 'ferry-plaza', 'embarcadero-plaza']) {
   assert.ok(built.data.plazas.some((p) => p.id === keepId), `expected hero plaza "${keepId}" to remain present`)
+}
+
+// 4c. Transit-stop POI filter (#3236): MUNI/Metro/Transit stops leaked into places-raw.json.br must never compile
+// as fake storefronts, while legitimate transit-themed shops & neighborhood anchors stay intact.
+{
+  assert.ok(
+    (built.stats.skippedTransitShops ?? 0) >= 70,
+    `expected >= 70 transit-stop POIs filtered from committed raw catalog, got ${built.stats.skippedTransitShops}`,
+  )
+  const leakedTransit = built.data.shops.filter((s) => {
+    const full = `${s.n} ${s.fn ?? ''}`
+    return /\b(?:sf\s+)?muni\b/i.test(full)
+      || /\bsfmta\b/i.test(full)
+      || /\bsan francisco municipal transportation agency\b/i.test(full)
+      || /\b(?:muni|metro|transit)\s+stop\b/i.test(full)
+      || /\bsalesforce transit center\b/i.test(full)
+      || /\btransbay terminal\b/i.test(full)
+  })
+  assert.equal(
+    leakedTransit.length,
+    0,
+    `transit stops must not compile as storefronts, found: ${leakedTransit.slice(0, 10).map((s) => `${s.n} [${s.c}]`).join(', ')}`,
+  )
+  for (const dropName of [
+    '37th & Balboa',
+    '9th and Judah',
+    "Bauer's Intelligent Transportation",
+    'Mv Transportation',
+    'GOGO Charters San Francisco',
+  ]) {
+    assert.ok(
+      !built.data.shops.some((s) => s.n === dropName || s.fn === dropName),
+      `transit/charter entry "${dropName}" must not compile as a storefront`,
+    )
+  }
+  const castro24th = built.data.shops.filter((s) => Math.hypot(s.x - 49864.1, s.z - 71642.5) < 40)
+  assert.ok(
+    !castro24th.some((s) => /muni/i.test(`${s.n} ${s.fn ?? ''}`)),
+    '1300 Castro St must not have a MUNI Bus Stop storefront',
+  )
+  assert.ok(
+    castro24th.some((s) => s.n === 'Memento SF'),
+    'legitimate storefront "Memento SF" at 1305 Castro St must remain intact',
+  )
+  for (const keepName of [
+    "Gus's Community Market",
+    'Wok Station',
+    'SFSU Station Cafe',
+    'Bus Stop Pizza',
+    'Bus Stop Liquors',
+    'Woods Polk Station',
+    'Glen Park Station',
+    'The Peaks',
+    'Rickshaw Stop',
+    '17th & Noe Market',
+  ]) {
+    assert.ok(
+      built.data.shops.some((s) => s.n === keepName || s.fn === keepName),
+      `legitimate shop "${keepName}" must not be falsely dropped by transit filter`,
+    )
+  }
+  // "21st & Irving" (Citibank at 2000 Irving St -> parodied to CITIVAULT) must survive the intersection-stop guard.
+  assert.equal(isTransitStopPoi({ n: '21st & Irving', b: 'Citibank', c: 'bank', a: '2000 Irving St' }), false)
+  assert.ok(
+    built.data.shops.some((s) => s.a === '2000 Irving St' && s.c === 'bank'),
+    'legitimate intersection-named bank "21st & Irving" (2000 Irving St) must survive transit filter',
+  )
+  // Bare "Bus Stop" bar at 1901 Union St must survive, while bare "Bus Stop" transit POI at 1162 Leavenworth St is dropped.
+  assert.ok(
+    built.data.shops.some((s) => s.n === 'Bus Stop' && /1901\s+union/i.test(s.a ?? '')),
+    'legitimate bar "Bus Stop" at 1901 Union St must survive transit filter',
+  )
+  assert.ok(
+    !built.data.shops.some((s) => s.n === 'Bus Stop' && /1162\s+leavenworth/i.test(s.a ?? '')),
+    'transit stop "Bus Stop" at 1162 Leavenworth St must be filtered out',
+  )
+  assert.equal(isTransitStopPoi({ n: 'The Bus Stop Barbershop', c: 'salon' }), false)
 }
 
 // 5. Config-driven regeneration proof: editing brands.json updates BOTH places.json AND map.bin POIs!
