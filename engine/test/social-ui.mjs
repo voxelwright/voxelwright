@@ -201,6 +201,35 @@ console.log('1. Target acquisition (6 m radius, 70° view cone, witness priority
   )
 }
 
+// ── G as the greeting goes (#3216) ───────────────────────────────────────────
+// The prompt leaves in the frame its walker steps out of reach, and a person's press lands 200 to 500 ms after what they
+// saw: the page's own G under this one (a car by valet) must not get it.
+console.log('G as the greeting goes')
+{
+  const input = createMockInput(), { mount } = createMockDom()
+  let nowMs = 10_000, ordered = 0
+  input.push({ name: 'moving', key: (code) => code === 'KeyG' && ++ordered > 0 })
+  const social = createSocial({ mount, input, observer: () => ({ at: [0, 0, 0], forward: [0, 0, -1], yaw: 0 }), now: () => nowMs, pollMs: 0 })
+  const walker = { at: [0, 0, -30], yaw: 0, seed: 77, name: 'Passer-by' }
+  const step = () => { nowMs += 1000 / 60; walker.at[2] -= 13 / 60; social.observeLocal([walker]); social.frame(nowMs) }
+  /** Whether G orders a car, pressed this long after a walker going off at 1.3 m/s has lost the greeting. */
+  const orders = (ms) => {
+    walker.at[2] = -50; step()
+    while (social.promptVisible) step()
+    for (const end = nowMs + ms; nowMs < end - 1;) step()
+    const was = ordered
+    input.press('KeyG')
+    return ordered > was
+  }
+  check(input.press('KeyG') && ordered === 1, 'G with nobody near orders a car')
+  step()
+  check(social.promptVisible && input.press('KeyG') && ordered === 1, 'G with the greeting up orders none')
+  const late = [0, 100, 200, 300, 400, 500].filter(orders)
+  check(late.length === 0, `nor does G within 500 ms of the greeting leaving (it did at ${late.join(', ') || 'none'} ms)`)
+  check(orders(1500), 'G 1.5 s after it has gone orders one')
+  social.destroy()
+}
+
 // ── 2. Auto-Hide HUD, Escalation, Speech Pills, Avoidance & Touch Buttons ───
 console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & body avoidance')
 {

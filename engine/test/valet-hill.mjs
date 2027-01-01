@@ -1,7 +1,7 @@
 // A car by valet in the middle of a steep block (#2496): it comes beside whoever asked, stands along the slope and stays
 // there. Four hills of a surveyed street (one tile of a release made here), the page's own search for a place
 // (page/summon.ts) and the real core: alone, as a page sets a car down, and in a shared world, by a real server on that
-// release. No page is drawn, no GPU.
+// release. And what the player is told of where it stands (#3216). No page is drawn, no GPU.
 //
 //   node test/valet-hill.mjs
 import { createHash } from 'node:crypto'
@@ -85,6 +85,51 @@ for (const hill of HILLS) for (const [how, more] of [['', {}], [', where no road
   const near = await alone(HILLS[2], TOP - 90), level = await alone(HILLS[2], 300)
   check(near && near.at[0] - X0 > TOP - 25 && near.away < 15, `9 m from the top of the block the flatter place there is taken before the slope (${near?.away.toFixed(1)} m off, ${near && ((near.at[0] - X0 - TOP) / 10).toFixed(1)} m past the edge)`)
   check(level && level.away < 15 && level.moved < 0.1 && Math.abs(level.ends[0] - level.ends[1]) < 0.3, `on the level street it stands level (${level?.away.toFixed(1)} m off, moved ${level?.moved.toFixed(2)} m)`)
+}
+
+// ── What the player is told of it (#3216) ──
+// The car lands a few metres off, where its mark on the small map lies under the player's own, and a street car of the
+// same model and paint may stand nearer. So the notice says which way it is from how the player looks now, and goes on
+// until they have got to it; and beside another car like it, it does not read as it does beside the one delivered.
+console.log('what the player is told')
+/** A car brought on the level street to someone looking along `yaw`; `read` is the notice on screen after a frame, as the player stands and looks then. */
+async function told(yaw, more = {}) {
+  const me = { x: X0 + 300, z: Z0 + HILLS[0].z + 45, yaw }, shown = [], was = performance.now
+  let now = was.call(performance)
+  performance.now = () => now
+  const alive = {
+    things: [], riding: null,
+    where: (t) => ({ at: t.at, rot: [0, 0, 0, 1], front: [1, 0, 0] }),
+    spawn: async (data) => { const s = data.spots?.[0], t = { ...data, id: 41, alive: true, at: s ? [s.x, s.y, s.z] : [...data.low] }; alive.things.push(t); return t },
+    place: (t, at) => { t.at = [...at] }, vanish: (t) => { t.alive = false },
+  }
+  const valet = createCarSummon({
+    land: core, alive, street: () => null, ways, loadFleetCar: async () => making,
+    origin: () => ({ ...me }), look: () => me.yaw,
+    hud: { notice: (text, ms = 4000) => { const n = { text, until: now + ms }; shown.push(n); return () => { n.until = -1 } } }, ...more,
+  })
+  const thing = await valet.summon({ model: car.id, color: 'Red' })
+  return {
+    me, thing, alive, end: () => { performance.now = was },
+    to: () => Math.atan2(thing.at[0] - me.x, -(thing.at[2] - me.z)),
+    read(seconds = 0.5) { for (let i = 0; i < seconds * 60; i++) { now += 1000 / 60; valet.sync() } return shown.filter((n) => n.until > now).map((n) => n.text).join(' | ') },
+  }
+}
+for (const [how, more] of [['alone', {}], ['in a shared world', { shared: true }]]) {
+  const t = await told(0, more)
+  try {
+    const way = t.to(), sides = [0, Math.PI / 2, Math.PI, -Math.PI / 2].map((off) => { t.me.yaw = way - off; return t.read() })
+    check(sides.every((s) => /\bF\b/.test(s)), `${how}: for the first seconds a notice names the key (${JSON.stringify(sides[0])})`)
+    check(new Set(sides).size === 4, `${how}: it reads otherwise with the car ahead, to the right, behind and to the left (${new Set(sides).size} of 4 differ)`)
+    t.me.yaw = way + Math.PI
+    check(t.read(6) !== '', `${how}: 8 s on, the car behind them and not yet reached, they are still told`)
+    // A metre from its side, looking at it; then as near a car just like it, 12 m further along the street.
+    const [x, , z] = t.thing.at, beside = (cx) => { Object.assign(t.me, { x: cx, z: z + size[2] / 2 + 10, yaw: 0 }); return t.read() }
+    const own = beside(x), twin = beside(x + 120)
+    check(own !== twin, `${how}: beside the one delivered it reads otherwise than beside another like it (${JSON.stringify(own)}, ${JSON.stringify(twin)})`)
+    t.alive.riding = t.thing
+    check(t.read() === '', `${how}: once they are in it nothing is said`)
+  } finally { t.end() }
 }
 
 // ── In a shared world ──
