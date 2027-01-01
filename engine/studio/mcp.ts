@@ -19,6 +19,7 @@ import { callMotion, motionTools } from './motion.ts'
 import { callPerf, perfTools } from './perf.ts'
 import { shaderTools, type shaderRequests } from './shader.ts'
 import type { createStudioBridge } from './bridge.ts'
+import { askedTimeoutMs, MAX_TOOL_TIMEOUT_MS, MIN_TOOL_TIMEOUT_MS } from './game-hub.ts'
 import type { CaptureDiff, CommandResult, GameParams, GameSessionHub, SpawnOptions } from './game-hub.ts'
 
 /** One tool as `tools/list` offers it. The agent's program reads the schema; a server here does not check a call against it. */
@@ -130,8 +131,6 @@ const bufferLimitSchema = {
   additionalProperties: false,
 }
 
-const MIN_TOOL_TIMEOUT_MS = 1_000
-const MAX_TOOL_TIMEOUT_MS = 300_000
 const timeoutSchema = (fallback: string) => ({
   type: 'integer', minimum: MIN_TOOL_TIMEOUT_MS, maximum: MAX_TOOL_TIMEOUT_MS,
   description: `How long to wait for the game's answer (default ${fallback}). Raise it on a loaded machine or after a teleport or graphics change.`,
@@ -139,15 +138,14 @@ const timeoutSchema = (fallback: string) => ({
 
 /** How long the hub waits for the page to answer a tool. What is no positive number counts as not given. */
 export function resolveToolTimeoutMs(name: string, params: Record<string, unknown>): number {
-  const asked = Number(params.timeoutMs ?? NaN)
-  if (!Number.isFinite(asked) || asked <= 0) {
+  const asked = askedTimeoutMs(params.timeoutMs)
+  if (asked === null) {
     if (name === 'game_act' && params.action === 'explore') return 95_000 // the page's own 90 s, and time to say so
     return name === 'game_snapshot' || name === 'game_frame' ? 60_000 : 25_000
   }
-  const clamped = Math.min(MAX_TOOL_TIMEOUT_MS, Math.max(MIN_TOOL_TIMEOUT_MS, asked))
-  if (name === 'game_snapshot' || name === 'game_frame' || name === 'game_eval') return clamped
+  if (name === 'game_snapshot' || name === 'game_frame' || name === 'game_eval') return asked
   // The page keeps this limit itself (`waitFor`, `act`), so its own answer must get here first.
-  return Math.max(25_000, clamped + 5_000)
+  return Math.max(25_000, asked + 5_000)
 }
 
 export const CORE_GAME_TOOLS: McpTool[] = [

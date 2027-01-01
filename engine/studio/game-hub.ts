@@ -71,6 +71,27 @@ export async function withTimeout(promise: unknown, ms: number, onTimeout?: () =
   }
 }
 
+/** The time a caller asked for, in ms, kept within 1 s and 5 min; null for what is no positive number, which counts as not asked. */
+export function askedTimeoutMs(value: unknown): number | null {
+  const asked = Number(value ?? NaN)
+  return Number.isFinite(asked) && asked > 0 ? Math.min(MAX_TOOL_TIMEOUT_MS, Math.max(MIN_TOOL_TIMEOUT_MS, Math.trunc(asked))) : null
+}
+export const MIN_TOOL_TIMEOUT_MS = 1_000
+export const MAX_TOOL_TIMEOUT_MS = 300_000
+
+/** `promise`, or `message` as an error after `ms` (null: no limit). `late` is given a value that still comes after that. */
+function orTimeout<T>(promise: Promise<T>, ms: number | null, message: string, late?: (value: T) => void): Promise<T> {
+  if (ms === null) return promise
+  return new Promise<T>((resolveValue, reject) => {
+    let over = false
+    const timer = setTimeout(() => { over = true; reject(new Error(message)) }, ms)
+    promise.then(
+      (value) => { clearTimeout(timer); if (over) late?.(value); else resolveValue(value) },
+      (error) => { clearTimeout(timer); reject(error) },
+    )
+  })
+}
+
 export interface SafeArea {
   top: number
   bottom: number
@@ -160,6 +181,11 @@ export function hasOwnLocalSfDist(engineDir: string) {
   return Boolean(entry && !entry.isSymbolicLink() && existsSync(join(dist, 'sf', 'index.html')))
 }
 
+/** Whether the checkout served (`worktreePath`, else this one) is another than `main`. The stdio server names its own checkout, which may be the main one. */
+export function isWorktreeOf(main: string | null, worktreePath?: string | null) {
+  return main === null ? Boolean(worktreePath) : resolve(worktreePath ?? REPO_ROOT) !== resolve(main)
+}
+
 /** Whether an SF session lays its checkout's live code over the build: as `overlay` says, else in a worktree that would serve another checkout's build. */
 export function shouldUseSfOverlay({ engineDir, distDir, overlay, inWorktree }: { engineDir: string; distDir?: string | null; overlay?: boolean; inWorktree: boolean }) {
   return overlay === true || (overlay !== false && !distDir && inWorktree && !hasOwnLocalSfDist(engineDir))
@@ -180,7 +206,7 @@ export async function inspectSfDist(distPath: string, repoDir?: string | null): 
   let distRelease: string | null = null
   try {
     const { release } = JSON.parse(readFileSync(pointer, 'utf8')) as { release?: unknown }
-    if (typeof release === 'string') distRelease = release.slice(0, 12) || null
+    if (typeof release === 'string') distRelease = release.trim().slice(0, 12) || null
   } catch { /* no pointer, or not JSON: the build has no name */ }
   let builtMs = NaN
   for (const file of [pointer, join(distPath, 'sf', 'index.html')]) {
@@ -193,7 +219,7 @@ export async function inspectSfDist(distPath: string, repoDir?: string | null): 
     try {
       const inputs = ['engine/sf', 'engine/page', 'engine/core', 'engine/kit']
       const latestMs = Number(await execAsync('git', ['log', '-1', '--format=%ct', '--', ...inputs], { cwd: repoDir, timeout: 5_000 })) * 1000
-      if (latestMs > builtMs) {
+      if (latestMs > 0 && latestMs > builtMs) { // git says nothing where no commit touched them
         distWarning = `Stale SF build: ${distPath} (release ${distRelease ?? 'unknown'}) was built ${distBuiltAt}, before the last commit to engine/sf, page, core or kit (${isoDay(latestMs)}). Its tiles, rules and far assets may be old or missing, and overlay does not replace them. Build a current one with \`node engine/sf/build.ts --fast --out /tmp/sf-qa\` and pass distDir: "/tmp/sf-qa".`
       }
     } catch { /* no git, or no history to compare with */ }
@@ -212,10 +238,20 @@ const pushRecent = <T>(list: T[], entry: T) => { list.push(entry); if (list.leng
 /**
  * Captures the page as a person sees it: the HTML HUD over the WebGPU frame. Headless Chrome can leave the swap chain
  * out of a screenshot, so (as test/kit.mjs `realmShot` does) an ordinary image of the canvas is laid over it in the
- * same stacking order for the shot. CSS-pixel scale keeps a 3x phone shot at its CSS size.
+ * same stacking order for the shot. CSS-pixel scale keeps a 3x phone shot at its CSS size. `timeoutMs` is for all of it;
+ * without one Playwright gives the screenshot its 30 s and the rest no limit.
  */
-export async function compositeShot(page: Page, { scale = 'css' }: { scale?: 'css' | 'device' } = {}) {
-  const frame = await page.evaluateHandle(async () => {
+export async function compositeShot(page: Page, { scale = 'css', timeoutMs }: { scale?: 'css' | 'device'; timeoutMs?: number } = {}) {
+  const deadline = timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0 ? performance.now() + timeoutMs : null
+  const expired = `Composite screenshot timed out after ${timeoutMs} ms`
+  /** What is left of the time, or null for no limit. */
+  const left = () => {
+    if (deadline === null) return null
+    const ms = Math.ceil(deadline - performance.now())
+    if (ms <= 0) throw new Error(expired)
+    return ms
+  }
+  const laying = page.evaluateHandle(async () => {
     const canvas = document.querySelector<HTMLCanvasElement>('body > canvas') ?? document.querySelector('canvas')
     if (!canvas) return null
     await new Promise((done) => requestAnimationFrame(done))
@@ -227,14 +263,22 @@ export async function compositeShot(page: Page, { scale = 'css' }: { scale?: 'cs
     canvas.after(picture)
     return picture
   })
+  const clear = async (handle: Awaited<typeof laying>) => {
+    await handle.evaluate((picture) => picture?.remove()).catch(() => {})
+    await handle.dispose().catch(() => {})
+  }
+  // A page that gets to it after the time is up still has its picture taken away.
+  const frame = await orTimeout(laying, left(), expired, (handle) => void clear(handle))
   try {
-    const png = await page.screenshot({ scale })
+    const timeout = left()
+    const png = await page.screenshot({ scale, ...(timeout === null ? {} : { timeout }) })
     const viewport = page.viewportSize()
-    const canvasLaid = await frame.evaluate((picture) => !!picture).catch(() => false)
+    const canvasLaid = await orTimeout(frame.evaluate((picture) => !!picture).catch(() => false), left(), expired)
     return { png, width: viewport?.width ?? null, height: viewport?.height ?? null, canvasLaid }
   } finally {
-    await frame.evaluate((picture) => picture?.remove()).catch(() => {})
-    await frame.dispose().catch(() => {})
+    // A page that has stopped answering must not hold the caller here: past the deadline the picture goes when it can.
+    const clearing = clear(frame)
+    await (deadline === null ? clearing : withTimeout(clearing, Math.max(1, Math.ceil(deadline - performance.now()))))
   }
 }
 
@@ -1370,12 +1414,9 @@ export class GameSessionHub {
           const wrapped = awaitPromise
             ? `(async () => { const engine = globalThis.engine; return await (${expr}); })()`
             : `(() => { const engine = globalThis.engine; return (${expr}); })()`
-          const running = record.headless.page.evaluate(wrapped)
           // Playwright sets no limit on evaluate. One the caller asked for is kept here; the page itself is not interrupted.
-          let timer: NodeJS.Timeout | undefined
-          const val = await (params.timeoutMs === undefined ? running : Promise.race([running, new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error(`Game command "eval" timed out after ${timeoutMs} ms`)), timeoutMs)
-          })]).finally(() => clearTimeout(timer)))
+          const limitMs = askedTimeoutMs(params.timeoutMs)
+          const val = await orTimeout(record.headless.page.evaluate(wrapped), limitMs, `Game command "eval" timed out after ${limitMs} ms`)
           const serialized = JSON.stringify(val ?? null)
           if (serialized && serialized.length > 64_000) return { value: serialized.slice(0, 64_000), truncated: true }
           return { value: val ?? null }
@@ -1386,8 +1427,15 @@ export class GameSessionHub {
           return this.#headlessTouch(record, params)
         }
         if (op === 'snapshot' && page && (params.includeImage || params.save) && !params.canvasOnly) {
+          // One limit for the page's answer and the picture together.
+          const deadline = performance.now() + timeoutMs
+          const expired = (cause?: unknown) => new Error(`Game command "snapshot" timed out after ${timeoutMs} ms`, { cause })
           const result = await this.#sendCommand(record, op, { ...params, includeImage: false, save: false }, timeoutMs)
-          const shot = await compositeShot(page)
+          const remainingMs = Math.ceil(deadline - performance.now())
+          if (remainingMs <= 0) throw expired()
+          const shot = await compositeShot(page, { timeoutMs: remainingMs }).catch((error) => {
+            throw performance.now() >= deadline ? expired(error) : error
+          })
           return {
             ...result,
             diagnostics: this.diagnosticsOf(record),
@@ -1583,7 +1631,7 @@ export class GameSessionHub {
         dist = await resolveSfDist(distDir, engineDir)
         distInfo = await inspectSfDist(dist, dirname(engineDir))
         const main = await mainCheckoutRoot()
-        const inWorktree = Boolean(worktreePath) || (main !== null && resolve(main) !== REPO_ROOT)
+        const inWorktree = isWorktreeOf(main, worktreePath)
         usedOverlay = shouldUseSfOverlay({ engineDir, distDir, overlay, inWorktree })
         if (usedOverlay) {
           const { overlay: startSfOverlay } = await import(pathToFileURL(join(ENGINE_ROOT, 'test', 'sf-overlay.mjs')).href)

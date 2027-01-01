@@ -24,7 +24,7 @@ import { found, moduleOf, plugger } from '../plugins.ts'
 import { openTo } from '../serve/open.ts'
 import { SF_REQUIRED_MODULES, walkSfModules } from '../sf/build.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
-import { GameSessionHub, STUDIO_MODULE_PREFIX, hasOwnLocalSfDist, inspectSfDist, shouldUseSfOverlay, studioModuleHandler } from '../studio/game-hub.ts'
+import { GameSessionHub, STUDIO_MODULE_PREFIX, compositeShot, hasOwnLocalSfDist, inspectSfDist, isWorktreeOf, shouldUseSfOverlay, studioModuleHandler } from '../studio/game-hub.ts'
 import { CORE_GAME_TOOLS, createMcpHandler, guardStdioJsonRpc, resolveToolTimeoutMs } from '../studio/mcp.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
@@ -1958,6 +1958,15 @@ test("a linked dist-sf is another checkout's build, so an SF session lays this o
   }
 })
 
+test('the main checkout is no worktree of itself, also when it is named (#3004)', () => {
+  const here = resolve(ROOT)
+  for (const [main, worktreePath, expected] of [
+    ['/main', '/main', false], ['/main/', '/main/../main', false], ['/main', '/worktree', true],
+    [here, undefined, false], [here, here, false], ['/main', undefined, true], ['/main', null, true],
+    [null, undefined, false], [null, '/worktree', true],
+  ]) assert.equal(isWorktreeOf(main, worktreePath), expected, `${main} ${worktreePath}`)
+})
+
 test('an SF build says its release, its date, and that it is older than the code (#3004)', async (t) => {
   const dir = scratch(t), repo = join(dir, 'repo'), built = dist(join(dir, 'build')), now = Date.now()
   mkdirSync(repo)
@@ -1984,12 +1993,19 @@ test('an SF build says its release, its date, and that it is older than the code
   for (const where of [undefined, null, dir, join(dir, 'nowhere')]) assert.equal((await inspectSfDist(built, where)).distWarning, null)
 
   // A build that does not say its release still has its date.
-  for (const pointer of ['{"release":', 'null', '{}', '{"release":""}', '{"release":7}']) {
+  for (const pointer of ['{"release":', 'null', '{}', '{"release":""}', '{"release":" \\n"}', '{"release":7}']) {
     dated(built, now - 30 * DAY_MS, pointer)
     const unnamed = await inspectSfDist(built, repo)
     assert.deepEqual([unnamed.distRelease, unnamed.distBuiltAt], [null, isoDay(now - 30 * DAY_MS)], pointer)
     assert.match(unnamed.distWarning, /release unknown/)
   }
+  dated(built, now, '{"release":" 0123456789abcdef\\n"}')
+  assert.equal((await inspectSfDist(built)).distRelease, release)
+  const untouched = join(dir, 'untouched')
+  mkdirSync(untouched)
+  commitAt(untouched, 'guide/a.md', now)
+  dated(built, -DAY_MS) // (Before 1970, so that "no commit", read as 0, would be later.)
+  assert.equal((await inspectSfDist(built, untouched)).distWarning, null)
   rmSync(join(built, 'sf', 'current.json'))
   dated(built, now - 20 * DAY_MS, null)
   assert.deepEqual(await inspectSfDist(built), { distRelease: null, distBuiltAt: isoDay(now - 20 * DAY_MS), distWarning: null })
@@ -1997,15 +2013,16 @@ test('an SF build says its release, its date, and that it is older than the code
 })
 
 /** A hub whose browser, page and GPU turn are stand-ins. The page connects as Studio does, and `evaluate` answers its expressions. */
-function standInHub(t, { evaluate = async () => null } = {}) {
+function standInHub(t, { evaluate = async () => null, page: more, answer } = {}) {
   const page = Object.assign(new EventEmitter(), {
     isClosed: () => false,
     goto: async (url) => { const session = new URLSearchParams(new URL(url).hash.slice(1)).get('session'); if (session) connect(session) },
     waitForFunction: async () => {},
     evaluate: async (what, arg) => (arg?.hash ? connect(new URLSearchParams(arg.hash).get('session')) : evaluate(what)),
+    ...more,
   })
   const connect = (sessionId) => {
-    const ws = Object.assign(new EventEmitter(), { open: true, sendJson() {}, close() { ws.open = false; ws.emit('close') } })
+    const ws = Object.assign(new EventEmitter(), { open: true, sendJson({ type, id }) { if (type === 'command') void answer?.().then((result) => ws.emit('message', JSON.stringify({ type: 'response', id, ok: true, result }))) }, close() { ws.open = false; ws.emit('close') } })
     hub.attachSocket(ws, { sessionId, kind: 'headless' })
     ws.emit('message', JSON.stringify({ type: 'register', sessionId, tools: [] }))
   }
@@ -2013,7 +2030,7 @@ function standInHub(t, { evaluate = async () => null } = {}) {
   const browser = Object.assign(new EventEmitter(), { isConnected: () => true, close: async () => {}, newContext: async () => context })
   const hub = new GameSessionHub({ bridgeUrl: 'http://127.0.0.1:1', secret: 'sec', loadRuntime: async () => ({ CHROME: {}, acquireGpuTurn: async () => () => {}, launchChrome: async () => browser }) })
   t.after(() => hub.closeAll())
-  return createMcpHandler(hub)
+  return Object.assign(createMcpHandler(hub), { hub })
 }
 
 test('game_session_spawn and game_session_list name the SF build served, and lay the code over a linked one (#3004)', async (t) => {
@@ -2069,4 +2086,96 @@ test('a slow snapshot, frame or eval is waited for, as long as the caller says (
   assert.equal((await headless.callTool('game_eval', { sessionId, expression: 'seven', timeoutMs: 1000 })).structuredContent.value, 7)
   const late = await headless.callTool('game_eval', { sessionId, expression: 'forever', timeoutMs: 1000 })
   assert.deepEqual([late.isError, late.content[0].text], [true, 'Game command "eval" timed out after 1000 ms'])
+})
+
+test('a headless eval is limited only by a time that is one, through the tool and the hub alike (#3004)', async (t) => {
+  const mcp = standInHub(t, { evaluate: (what) => (String(what).includes('forever') ? new Promise(() => {}) : Promise.resolve(7)) })
+  const { sessionId } = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })).structuredContent
+  const armed = t.mock.method(globalThis, 'setTimeout'), cleared = t.mock.method(globalThis, 'clearTimeout')
+  const limits = () => armed.mock.calls.map(({ arguments: [, ms] }) => ms)
+  const byTool = (expression, timeoutMs) => mcp.callTool('game_eval', { sessionId, expression, timeoutMs })
+  const byHub = (expression, timeoutMs) => mcp.hub.invoke({ sessionId, op: 'eval', access: 'act', params: { expression, timeoutMs } })
+
+  for (const timeoutMs of [undefined, null, '', 0, -5, NaN, Infinity, 'soon']) {
+    assert.equal((await byTool('7', timeoutMs)).structuredContent.value, 7)
+    assert.equal((await byHub('7', timeoutMs)).value, 7)
+    assert.deepEqual(limits(), [], `timeoutMs ${timeoutMs} set a limit`)
+  }
+  await byTool('7', 120_000)
+  assert.deepEqual(limits(), [120_000])
+  assert.ok(cleared.mock.calls.some(({ arguments: [timer] }) => timer === armed.mock.calls[0].result), 'the timer of an eval that answered is cleared')
+  // Less than the tool's least is that least, whoever asks.
+  armed.mock.resetCalls()
+  assert.equal((await byTool('forever', 50)).content[0].text, 'Game command "eval" timed out after 1000 ms')
+  await assert.rejects(byHub('forever', 50), /"eval" timed out after 1000 ms/)
+  assert.deepEqual(limits(), [1000, 1000])
+})
+
+const after = (ms, value) => new Promise((done) => setTimeout(done, ms, value))
+/** The picture laid over the canvas, as Playwright hands it over. `done` says what was asked of it. */
+function laidPicture(answer = async () => true) {
+  const done = []
+  return { done, evaluate: (what) => { done.push(String(what).includes('remove') ? 'remove' : 'look'); return answer(done.at(-1)) }, dispose: async () => { done.push('dispose') } }
+}
+
+test('a composite shot has one limit for all its steps, and Playwright is told what is left of it (#3004)', async () => {
+  const shots = []
+  const pageOf = (handle, screenshot = async () => Buffer.from('png')) => ({
+    evaluateHandle: () => handle(), viewportSize: () => ({ width: 4, height: 3 }), screenshot: (options) => { shots.push(options); return screenshot(options) },
+  })
+  const picture = laidPicture()
+  const shot = await compositeShot(pageOf(() => after(60, picture)), { timeoutMs: 120_000 })
+  assert.deepEqual([shot.width, shot.height, shot.canvasLaid, String(shot.png)], [4, 3, true, 'png'])
+  const { scale, timeout } = shots.pop()
+  assert.equal(scale, 'css')
+  assert.ok(timeout > 110_000 && timeout <= 119_945, `${timeout} ms is not what 60 ms leave of 120 s`)
+  assert.deepEqual(picture.done, ['look', 'remove', 'dispose'])
+  for (const timeoutMs of [undefined, 0, NaN]) {
+    await compositeShot(pageOf(async () => laidPicture()), { scale: 'device', timeoutMs })
+    assert.deepEqual(shots.pop(), { scale: 'device' })
+  }
+
+  // The page stalls before the picture: the caller is told in time, and the picture that comes later goes.
+  const unhandled = [], hear = (error) => unhandled.push(error)
+  process.on('unhandledRejection', hear)
+  try {
+    const late = laidPicture(async () => { throw Error('page closed') })
+    late.dispose = async () => { late.done.push('dispose'); throw Error('page closed') }
+    let arrive
+    await assert.rejects(compositeShot(pageOf(() => new Promise((done) => { arrive = done })), { timeoutMs: 40 }), /^Error: Composite screenshot timed out after 40 ms$/)
+    assert.deepEqual([shots, late.done], [[], []])
+    arrive(late)
+    await after(5)
+    assert.deepEqual(late.done, ['remove', 'dispose'])
+    let fail
+    await assert.rejects(compositeShot(pageOf(() => new Promise((_, no) => { fail = no })), { timeoutMs: 40 }), /timed out after 40 ms/)
+    fail(Error('page closed'))
+
+    // It stalls after the picture: neither the last look nor the tidying up holds the caller.
+    const stalled = laidPicture(() => new Promise(() => {}))
+    await assert.rejects(compositeShot(pageOf(async () => stalled), { timeoutMs: 40 }), /timed out after 40 ms/)
+    assert.deepEqual(stalled.done, ['look', 'remove'])
+    const failing = laidPicture(() => new Promise(() => {}))
+    await assert.rejects(compositeShot(pageOf(async () => failing, async () => { throw Error('no frame') }), { timeoutMs: 40 }), /no frame/)
+    await after(5)
+    assert.deepEqual(unhandled, [])
+  } finally { process.off('unhandledRejection', hear) }
+})
+
+test("a headless snapshot with a picture keeps to its timeoutMs, the page's answer and the picture together (#3004)", async (t) => {
+  const shots = []
+  let handle = async () => laidPicture()
+  const mcp = standInHub(t, { answer: () => after(60, { status: 'ok' }), page: { evaluateHandle: () => handle(), viewportSize: () => ({ width: 4, height: 3 }), screenshot: async (options) => { shots.push(options); return Buffer.from('png') } } })
+  const { sessionId } = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })).structuredContent
+  for (const [timeoutMs, whole] of [[undefined, 60_000], [120_000, 120_000]]) {
+    const { isError, structuredContent } = await mcp.callTool('game_snapshot', { sessionId, includeImage: true, timeoutMs })
+    assert.deepEqual([isError, structuredContent.imageKind, structuredContent.status], [undefined, 'composite', 'ok'])
+    const { timeout } = shots.pop()
+    assert.ok(timeout > whole - 10_000 && timeout <= whole - 55, `${timeout} ms is not what 60 ms leave of ${whole}`)
+  }
+  handle = () => new Promise(() => {})
+  const started = performance.now()
+  const late = await mcp.callTool('game_snapshot', { sessionId, includeImage: true, timeoutMs: 1000 })
+  assert.deepEqual([late.isError, late.content[0].text], [true, 'Game command "snapshot" timed out after 1000 ms'])
+  assert.ok(performance.now() - started < 5000)
 })
