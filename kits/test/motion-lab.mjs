@@ -7,7 +7,7 @@ import { createMcpHandler } from '../../engine/studio/mcp.ts'
 import { WEAPON_MESHES } from '../../engine/page/weapon-mesh.ts'
 import { WEAPONS } from '../combat/combat-tools.ts'
 import { file, player, roster } from './motion/cast.mjs'
-import { sampleClipPose } from '../characters/character-anim.ts'
+import { sampleClipPose, stepCharacterAnim, stepCharacterRootOnly } from '../characters/character-anim.ts'
 import { RUN_ENTER_PACE } from '../characters/character-graph.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
 import { wearMotion } from '../characters/motion-match.ts'
@@ -250,33 +250,48 @@ for (const event of ['kerb', 'aloft', 'missing']) {
 // Reverse a sprint on Clay's hill, on the level and the other way about. A take that comes in with its foot down used to
 // be blended in with that shoe 5 to 9 cm up for as long as it stood, and the next step was taken from there (#2962).
 // The frame at which the keys change picks the stride: the first is Clay's, the second floated on all three.
-for (const [name, asset] of [['player', fitted], [clerk, shopkeeper.asset]]) for (const fps of [60, 120]) {
-  const soles = shoeVertices(asset, limbRigFor(asset)), marks = [Contact.leftHeel | Contact.leftBall, Contact.rightHeel | Contact.rightBall]
-  let highest = 0, fastest = 0, farthest = 0, landings = 0
+const ON_ROAD = [Contact.leftHeel | Contact.leftBall, Contact.rightHeel | Contact.rightBall]
+const FITTED_SOLES = shoeVertices(fitted, limbRigFor(fitted))
+/** How high each drawn sole is over a road that rises by `slope` a cell (cm). */
+function solesUp(asset, soles, inst, slope = 0) {
+  const m = inst.model, road = (x, z) => (-slope * (m[14] + m[2] * x + m[10] * z) - m[13]) / m[5]
+  return soles.map(v => 10 * m[5] * lowest(asset, inst.currJoints, v, road).y)
+}
+for (const [name, asset] of [['player', fitted], [clerk, shopkeeper.asset]]) for (const fps of [30, 60, 120]) {
+  const soles = shoeVertices(asset, limbRigFor(asset))
+  let highest = 0, fastest = 0, rises = 0, deepest = 0, farthest = 0, landings = 0
   for (const after of [82, 66]) for (const slope of [-0.16, 0, 0.16]) {
-    const c = course({ asset, fps, slope }), go = after * fps / 60, up = [0, 0], from = [null, null]
+    const c = course({ asset, fps, slope }), go = after * fps / 60, up = [0, 0], from = [null, null], held = [false, false]
     let last
     for (let i = 0; i < go + 0.75 * fps; i++) {
       const { inst, p } = c.step(i < fps / 3 ? [] : i < go ? ['ShiftLeft', 'KeyW'] : ['ShiftLeft', 'KeyS'])
       if (i < go - 1) continue
-      const m = inst.model, road = (x, z) => (-slope * (m[14] + m[2] * x + m[10] * z) - m[13]) / m[5]
-      const heights = soles.map(v => lowest(asset, inst.currJoints, v, road).y * m[5])
+      const heights = solesUp(asset, soles, inst, slope)
       const at = `${name} at ${fps} Hz, slope ${slope}, reversed on frame ${after}, ${((i - go) / fps).toFixed(3)} s on`
       for (const k of [0, 1]) {
-        // (One that the leg could not hold on to is picked up and put down again on purpose.)
-        const carries = inst.matched && !p.aloft && inst.matcher.now.contacts & marks[k] && !inst.shoes[k].step
-        up[k] = carries && heights[k] > 0.3 ? up[k] + 1 : 0
+        deepest = Math.min(deepest, heights[k])
+        assert.ok(heights[k] > -1.5, `${at}, a sole is ${(-heights[k]).toFixed(1)} cm under the road`)
+        // (One that the leg could not hold on to is picked up and put down again on purpose: the sprint stop below has those.)
+        const carries = !!(inst.matched && !p.aloft && inst.matcher.now.contacts & ON_ROAD[k]) && !inst.shoes[k].step
+        // (At 30 Hz a shoe that is already dragged along behind its leg, on the hill, comes 5.1 and then 3.8 cm up for two
+        // frames, and is out of reach of the road for both of them. The rule has no room for two frames that long.)
+        up[k] = carries && heights[k] > 3 && !(fps === 30 && inst.shoes[k].short) ? up[k] + 1 : 0
         highest = Math.max(highest, up[k] * 60 / fps)
-        assert.ok(up[k] * 60 / fps < 3, `${at}, a shoe that carries the body is still ${(heights[k] * 10).toFixed(1)} cm up`)
+        assert.ok(up[k] * 60 / fps < 3, `${at}, a shoe that carries the body is still ${heights[k].toFixed(1)} cm up`)
+        const carried = held[k]
+        held[k] = carries
         if (!carries) { from[k] = null; continue }
         // The fastest of the 1,162 landings in the player's own recordings comes down at 3.2 m/s.
         if (last && inst.inertializer.active) {
-          const fall = (last[k] - heights[k]) * fps / 10
+          const fall = (last[k] - heights[k]) * fps / 100
           fastest = Math.max(fastest, fall)
           assert.ok(fall < 3.2, `${at}, a shoe comes down at ${fall.toFixed(1)} m/s`)
+          // And of as many that leave the road, the fastest goes up at 6.8 m/s.
+          if (carried) rises = Math.max(rises, -fall)
+          assert.ok(!carried || fall > -6.8, `${at}, a shoe that carries the body jumps up at ${(-fall).toFixed(1)} m/s`)
         }
         // Once down it stays there, as near as the street test asks of a planted shoe, till the body has run out of its reach.
-        if (heights[k] > 0.15 || inst.shoes[k].short) { from[k] = null; continue }
+        if (heights[k] > 1.5 || inst.shoes[k].short) { from[k] = null; continue }
         const toe = [inst.toesAt[k * 3], inst.toesAt[k * 3 + 2]]
         if (!from[k]) { from[k] = toe; landings++ }
         const slip = Math.hypot(toe[0] - from[k][0], toe[1] - from[k][1])
@@ -286,7 +301,99 @@ for (const [name, asset] of [['player', fitted], [clerk, shopkeeper.asset]]) for
       last = heights
     }
   }
-  console.log(`  ${name} reversing at ${fps} Hz: ${landings} landings, a carrying shoe over 3 cm for ${highest} frames of 1/60 s at most, down at ${fastest.toFixed(1)} m/s, slides ${(farthest * 10).toFixed(1)} cm`)
+  assert.ok(landings > 0, `${name} at ${fps} Hz put a shoe down`)
+  console.log(`  ${name} reversing at ${fps} Hz: ${landings} landings, a carrying shoe over 3 cm for ${highest} frames of 1/60 s at most, down at ${fastest.toFixed(1)} m/s, up at ${rises.toFixed(1)} m/s, ${(-deepest).toFixed(1)} cm under the road, slides ${(farthest * 10).toFixed(1)} cm`)
+}
+
+// A stopped sprint shuffles its feet together. A shoe on such a step keeps its lift through a change of take, and through
+// a weapon that comes up and goes again, which blends the arms alone (#2962).
+for (const fps of [60, 120]) for (const armed of [false, true]) {
+  const c = course({ asset: fitted, fps, slope: 0 })
+  let steps = 0, blended = 0, lowestShare = Infinity
+  for (let i = 0; i < 3.5 * fps; i++) {
+    const frame = Math.floor(i * 60 / fps)
+    c.me.weapon = armed && frame === 170 ? sidearm : null
+    c.me.weaponSpeed = armed && frame === 170 ? WEAPONS.sixSeven.maxMoveSpeed : undefined
+    const { inst } = c.step(frame < 120 ? ['KeyW', 'ShiftLeft'] : []), heights = solesUp(fitted, FITTED_SOLES, inst)
+    for (const k of [0, 1]) {
+      const { step, quick } = inst.shoes[k]
+      if (!(step > 0.15 && step < 0.85) || quick) continue
+      steps++
+      if (inst.inertializer.active) blended++
+      const share = heights[k] / (5 * Math.sin(Math.PI * step))
+      lowestShare = Math.min(lowestShare, share)
+      assert.ok(share > 0.9, `sprint stop at ${fps} Hz${armed ? ' with a weapon' : ''}, frame ${i}, a step of 5 cm is ${heights[k].toFixed(1)} cm up at ${step.toFixed(2)} of its way`)
+    }
+  }
+  assert.ok(blended > 0, 'a step during a blend')
+  console.log(`  sprint stop at ${fps} Hz${armed ? ' with a weapon' : ''}: ${steps} frames on a step, ${blended} of them in a blend, at least ${lowestShare.toFixed(2)} of its lift`)
+}
+
+// Coming down from a jump is not a change of take: the shoes land as they did.
+for (const fps of [30, 60, 120]) {
+  const c = course({ asset: fitted, fps, slope: 0 })
+  let entry = false, matched = true, cuts, frames = 0
+  for (let i = 0; i < 2.2 * fps; i++) {
+    const frame = i * 60 / fps
+    const { inst } = c.step(frame < 20 ? [] : frame >= 40 && frame < 46 ? ['KeyW', 'ShiftLeft', 'Space'] : ['KeyW', 'ShiftLeft'])
+    if (inst.matched && !matched) entry = true
+    else if (!inst.matched || inst.matcher.now.cuts !== cuts || !inst.inertializer.active) entry = false
+    matched = inst.matched
+    cuts = inst.matcher?.now.cuts
+    if (!entry) continue
+    frames++
+    assert.deepEqual([...inst.landing], [0, 0], `landing at ${fps} Hz, frame ${i}, a shoe is let down out of the jump`)
+  }
+  assert.ok(frames > 0, 'back to the motion set after a jump')
+}
+
+// A clip of its own holds the shoes 90 cm up. They come down from there, not from where they last stood on the road.
+for (const fps of [30, 60]) {
+  const c = course({ asset: fitted, fps, slope: 0 }), hood = fitted.clips.find(clip => clip.name === 'Hood Slide')
+  let shown
+  for (let i = 0; i < 0.7 * fps; i++) shown = c.step()
+  const { inst, p, anchor } = shown
+  let t = shown.t
+  for (let i = 0; i < 5; i++) stepCharacterAnim(inst, p, anchor, t += 1 / 60, { clip: hood.name, time: hood.duration / 2 })
+  const from = solesUp(fitted, FITTED_SOLES, inst)
+  assert.ok(Math.min(...from) > 50 && inst.soleUp.every(up => up === Infinity), 'not measured during the clip')
+  stepCharacterAnim(inst, p, anchor, t += 1 / fps, null)
+  const fall = Math.max(...solesUp(fitted, FITTED_SOLES, inst).map((up, k) => (from[k] - up) * fps / 100))
+  assert.ok(fall < 3.2, `after a hood slide at ${fps} Hz a shoe comes down at ${fall.toFixed(1)} m/s`)
+  // (A body far off holds its pose: the road goes by under it unmeasured.)
+  for (let i = 0; i < 0.5 * fps; i++) stepCharacterAnim(inst, p, anchor, t += 1 / fps, null)
+  assert.ok(inst.soleUp.every(up => up < 1), 'measured again on the road')
+  stepCharacterRootOnly(inst, p, anchor, t += 1 / fps)
+  assert.ok(inst.soleUp.every(up => up === Infinity), 'not measured in a held frame')
+}
+
+// One frame off the road, or without one, while a shoe is let down: it is eased out, not thrown up and let fall again.
+for (const [after, first] of [[66, 67], [82, 87]]) for (const slope of [-0.16, 0]) {
+  const reverse = (event, at) => {
+    let frame = 0
+    const heights = [], c = course({ asset: fitted, slope, beforePose(p) {
+      if (frame !== at) return
+      if (event === 'aloft') p.aloft = true
+      else p.footGround = undefined
+    } })
+    for (; frame < first + 8; frame++) {
+      const { inst } = c.step(frame < 20 ? [] : frame < after ? ['ShiftLeft', 'KeyW'] : ['ShiftLeft', 'KeyS'])
+      heights.push({ up: solesUp(fitted, FITTED_SOLES, inst, slope), on: ON_ROAD.map(mark => inst.matcher?.now.contacts & mark) })
+    }
+    return heights
+  }
+  const plain = reverse()
+  // (Without a road the feet are fitted to the level, on a hill too, and that throws them about whatever is let down.)
+  for (const event of slope ? ['aloft'] : ['aloft', 'missing']) for (let at = first; at < first + 4; at++) {
+    const shown = reverse(event, at)
+    for (let i = at; i < at + 3; i++) for (const k of [0, 1]) {
+      if (!shown[i].on[k] || !shown[i - 1].on[k]) continue
+      const by = shown[i].up[k] - shown[i - 1].up[k], label = `${event} on frame ${at} of a reversal on ${after}, slope ${slope}, frame ${i}`
+      const pop = by - Math.max(0, plain[i].up[k] - plain[i - 1].up[k])
+      assert.ok(pop <= 1.5, `${label}, a shoe that carries the body jumps up ${pop.toFixed(1)} cm`)
+      assert.ok(-by * 60 / 100 < 3.2, `${label}, and comes down at ${(-by * 60 / 100).toFixed(1)} m/s`)
+    }
+  }
 }
 
 // Full-body weapon actions still take priority when standing. Lowering the
