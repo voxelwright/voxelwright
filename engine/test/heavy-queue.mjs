@@ -4,12 +4,12 @@
 //   node test/heavy-queue.mjs
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { explainWait, findJobOverlaps, formatOutsideQueue, mayStart, outsideQueueProcs, parseDurationMs, ramBudget, ramOverReserveAdvice, submitRamAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
+import { explainWait, findJobOverlaps, formatOutsideQueue, mayStart, outsideQueueProcs, parseDurationMs, ramBudget, ramOverReserveAdvice, readProcSnapshot, submitRamAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.ts')
@@ -943,6 +943,52 @@ try {
     const { home, env } = fresh(); homes.push(home)
     const r = heavy(env, ['status', '--json']), got = JSON.parse(r.stdout).outsideQueue
     check(r.code === 0 && Number.isInteger(got?.totalMb) && Number.isInteger(got.count) && Array.isArray(got.procs) && got.procs.length === Math.min(8, got.count) && got.procs.every((p) => p.pid > 0 && p.rssMb >= 256 && p.label && typeof p.cmd === 'string'), 'status --json has it')
+  }
+
+  // ── An argument with a space in it is one argument: split, the end of an option's value was shown as the script (#3171) ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const root = join(home, 'proc'), cwd = join(home, 'voxelwright', 'engine'), SECRET = /CANARY|secret/i
+    mkdirSync(join(cwd, 'test'), { recursive: true })
+    const DEV = 'dev API_KEY=CANARY_VALUE', PRELOAD = 'data:text/javascript,void "CANARY_PRELOAD"'
+    const put = (pid, comm, argv, { ppid = 1, mb = 1024 } = {}) => {
+      const dir = join(root, String(pid))
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'stat'), `${pid} (${comm}) S ${ppid} ${pid} ${pid} 0 -1`)
+      writeFileSync(join(dir, 'status'), `Name:\t${comm}\nVmRSS:\t${mb * 1024} kB\n`)
+      writeFileSync(join(dir, 'cmdline'), argv.map((a) => `${a}\0`).join(''))
+      symlinkSync(cwd, join(dir, 'cwd'))
+    }
+    put(11, 'node-MainThread', ['node', '--conditions', DEV, 'test/all.mjs', '--only', 'CANARY'], { mb: 1400 })
+    put(12, 'node-MainThread', ['node', '--import', PRELOAD, 'engine/test/all.mjs', '--token', 'CANARY'], { mb: 1300 })
+    put(13, 'node-MainThread', ['node', '-e', 'run("CANARY a/b.ts")', 'CANARY'], { mb: 1200 })
+    put(14, 'node (x) y', ['/usr/bin/node', `--conditions=${DEV}`, '--expose-gc', '--', 'my tests/a b.ts', 'CANARY'], { mb: 1100 })
+    put(15, 'node-MainThread', ['CANARY job --token CANARY/x.ts'], { mb: 1000 })
+    put(16, 'node-MainThread', ['node', PRELOAD], { mb: 900 })
+    put(17, 'chrome', ['/opt/google/chrome/chrome --headless=new --proxy-server=CANARY https://x/?k=CANARY'], { mb: 800 })
+    put(18, 'cargo', ['cargo', '--config', 'env.KEY="CANARY test"', 'build'], { mb: 700 })
+    const want = ['11 all.mjs: node test/all.mjs', '12 all.mjs: node engine/test/all.mjs', '13 node -e: node -e', '14 a b.ts: /usr/bin/node my tests/a b.ts', '15 node: node', '16 node: node', '17 chrome: /opt/google/chrome/chrome --headless', '18 cargo build: cargo build']
+    const say = (q) => q.procs.map((p) => `${p.pid} ${p.label}: ${p.cmd}`)
+    const procs = readProcSnapshot(root), got = say(outsideQueueProcs([], { procs, selfPid: 999_999 }))
+    check(procs.length === 8 && isDeepStrictEqual(procs.find((p) => p.pid === 11)?.argv, ['node', '--conditions', DEV, 'test/all.mjs', '--only', 'CANARY']) && procs.find((p) => p.pid === 14)?.comm === 'node (x) y', 'arguments are read as they were given')
+    check(isDeepStrictEqual(got, want), `and no part of an option's value is taken for a script (${got.join('; ')})`)
+    const there = { ...env, VW_HEAVY_PROC: root }, text = heavy(there, ['status']), json = heavy(there, ['status', '--json'])
+    check(text.code === 0 && /^outside queue \(8 processes, 8\.2 GB\): 1400 MB pid 11 all\.mjs, 1300 MB pid 12 all\.mjs, .*, \+3 more$/m.test(text.out) && !SECRET.test(text.out), 'status says nothing of it')
+    check(json.code === 0 && isDeepStrictEqual(say(JSON.parse(json.stdout).outsideQueue), want) && !SECRET.test(json.out), 'nor does status --json')
+    check(isDeepStrictEqual(readProcSnapshot(join(home, 'none')), []), 'and a host without /proc has no processes')
+
+    if (existsSync('/proc/self/cmdline')) {
+      const script = join(cwd, 'test', 'all.mjs')
+      writeFileSync(script, 'console.log("up"); setInterval(() => {}, 1000)')
+      for (const given of [['--conditions', DEV], ['--import', PRELOAD]]) {
+        const child = spawn(process.execPath, [...given, 'test/all.mjs'], { cwd, env, stdio: ['ignore', 'pipe', 'inherit'] })
+        try {
+          await new Promise((done) => { child.stdout.once('data', done); child.once('exit', done) })
+          const p = outsideQueueProcs([], { selfPid: 999_999_999, minMb: 1, maxEntries: 10_000 }).procs.find((q) => q.pid === child.pid)
+          check(p?.label === 'all.mjs' && p.cmd === `${process.execPath} test/all.mjs`.slice(0, 160), `nor of a real process with ${given[0]} (${p?.cmd})`)
+        } finally { child.kill('SIGKILL') }
+      }
+    }
   }
 
   // ── ram.json as it is read: one reading for a decision and its numbers, and a null in it is not a missing one ──

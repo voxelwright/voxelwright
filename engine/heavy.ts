@@ -1246,29 +1246,30 @@ function overlap(args: string[]) {
   return 0
 }
 
-/** One process as /proc has it: its parent, its process group, its resident memory, its command line and the folder it runs in. */
-export interface ProcEntry { pid: number; ppid: number; pgrp: number; rssMb: number; comm: string; cmd: string; cwd?: string }
+/** One process as /proc has it: its parent, its process group, its resident memory, its command line and the folder it runs in. `argv` is the command line as it was given: `cmd` cannot tell a space in an argument from one between two. */
+export interface ProcEntry { pid: number; ppid: number; pgrp: number; rssMb: number; comm: string; cmd: string; argv?: string[]; cwd?: string }
 /** Builds, tests and dev runs that no job of the queue started. `totalMb` and `count` are of them all, `procs` the largest. `cmd` is only the program and what it runs: other arguments may hold a secret. */
 export interface OutsideQueueSummary { totalMb: number; count: number; procs: { pid: number; rssMb: number; label: string; cmd: string }[] }
 
 /** Every process there is, or none on a host without /proc. What goes meanwhile, or is not ours to read, is left out. */
-export function readProcSnapshot(): ProcEntry[] {
+export function readProcSnapshot(root = process.env.VW_HEAVY_PROC || '/proc'): ProcEntry[] {
   let names: string[]
-  try { names = readdirSync('/proc') } catch { return [] }
+  try { names = readdirSync(root) } catch { return [] }
   const found: ProcEntry[] = []
   for (const n of names) {
     if (!/^\d+$/.test(n)) continue
     try {
       // `pid (comm) state ppid pgrp ...`: a comm may hold spaces and parentheses, so it ends at the last one.
-      const stat = readFileSync(`/proc/${n}/stat`, 'utf8'), end = stat.lastIndexOf(')')
+      const stat = readFileSync(`${root}/${n}/stat`, 'utf8'), end = stat.lastIndexOf(')')
       const [, ppid, pgrp] = stat.slice(end + 2).split(' ').map(Number)
-      const kb = /^VmRSS:\s+(\d+)/m.exec(readFileSync(`/proc/${n}/status`, 'utf8'))?.[1]
+      const kb = /^VmRSS:\s+(\d+)/m.exec(readFileSync(`${root}/${n}/status`, 'utf8'))?.[1]
       // (A kernel thread has no VmRSS; statm counts 4 KB pages.)
-      const rssKb = kb !== undefined ? Number(kb) : Number(readFileSync(`/proc/${n}/statm`, 'utf8').split(' ')[1]) * 4
+      const rssKb = kb !== undefined ? Number(kb) : Number(readFileSync(`${root}/${n}/statm`, 'utf8').split(' ')[1]) * 4
+      const argv = readFileSync(`${root}/${n}/cmdline`, 'utf8').replace(/\0+$/, '').split('\0')
       found.push({
-        pid: Number(n), ppid, pgrp, rssMb: Math.round(rssKb / 1024), comm: stat.slice(stat.indexOf('(') + 1, end), cmd: commandOf(Number(n)),
+        pid: Number(n), ppid, pgrp, rssMb: Math.round(rssKb / 1024), comm: stat.slice(stat.indexOf('(') + 1, end), cmd: argv.join(' ').trim(), argv,
         // Read when asked for: that is of the few large ones.
-        get cwd() { try { return readlinkSync(`/proc/${n}/cwd`) } catch { return undefined } },
+        get cwd() { try { return readlinkSync(`${root}/${n}/cwd`) } catch { return undefined } },
       })
     } catch { /* gone meanwhile, or not ours */ }
   }
@@ -1289,7 +1290,9 @@ const AGENT_HOME = /\/\.(?:claude|codex|antigravity|vscode[^/]*)\/(?!worktrees\/
 const NODE_VALUE = new Set(`-r -C --require --import --loader --experimental-loader --conditions --env-file --env-file-if-exists --input-type --title --icu-data-dir --openssl-config --tls-cipher-list --tls-keylog
   --allow-fs-read --allow-fs-write --watch-path --watch-kill-signal --unhandled-rejections --disable-warning --redirect-warnings --diagnostic-dir --dns-result-order --max-http-header-size --inspect-port --localstorage-file
   --cpu-prof-dir --cpu-prof-name --cpu-prof-interval --heap-prof-dir --heap-prof-name --heap-prof-interval --heapsnapshot-signal --heapsnapshot-near-heap-limit --report-dir --report-directory --report-filename --report-signal
-  --trace-event-categories --trace-event-file-pattern --snapshot-blob --secure-heap --secure-heap-min --stack-trace-limit --v8-pool-size
+  --bench-isolation --bench-name-pattern --bench-reporter --bench-reporter-destination --bench-samples --bench-warmup --build-sea --build-snapshot-config --disable-proto --experimental-package-map --experimental-sea-config
+  --experimental-test-tag-filter --inspect-publish-uid --max-old-space-size-percentage --network-family-autoselection-attempt-timeout --process-timeout --trace-require-module --use-largepages --vfs-load
+  --test-coverage-branches --test-coverage-functions --test-coverage-lines --test-random-seed --test-rerun-failures --trace-event-categories --trace-event-file-pattern --snapshot-blob --secure-heap --secure-heap-min --stack-trace-limit --v8-pool-size
   --test-name-pattern --test-skip-pattern --test-reporter --test-reporter-destination --test-concurrency --test-timeout --test-shard --test-global-setup --test-isolation --test-coverage-include --test-coverage-exclude`.split(/\s+/))
 const CARGO_COMMANDS = new Set(['build', 'check', 'test', 'bench', 'run', 'clippy', 'doc', 'nextest', 'rustc', 'install', 'fmt'])
 
@@ -1298,7 +1301,8 @@ function nodeScript(words: string[]) {
   let option = ''
   for (let i = 1; i < words.length; i++) {
     const w = words[i], script = w === '--' ? words[i + 1] : w.startsWith('-') ? null : w
-    if (script !== null) return { script: script ?? '', next: words[w === '--' ? i + 2 : i + 1] ?? '', option }
+    // (A script given as a URL may hold code or a query.)
+    if (script !== null) return /^[a-z][\w+.-]+:/i.test(script ?? '') ? { script: '', next: '', option } : { script: script ?? '', next: words[w === '--' ? i + 2 : i + 1] ?? '', option }
     const inline = /^(?:-|-e|-p|-pe|--eval|--print|--run)(?:=|$)/.test(w)
     if (inline) return { script: '', next: '', option: w.split('=')[0] }
     if (w === '--test') option = w
@@ -1309,7 +1313,9 @@ function nodeScript(words: string[]) {
 
 /** A short name for a build, test or dev process of this repo and the command to show for it, or null for any other. What it is and whose is told by its program, its script and its folder, never by its other arguments. */
 function devProcess(p: ProcEntry, byPid: Map<number, ProcEntry>): { label: string; cmd: string } | null {
-  const wordsOf = (q: ProcEntry) => q.cmd.split(/\s+/), namesOf = (q: ProcEntry) => [basename(wordsOf(q)[0]), q.comm]
+  // A browser, or a process that gave itself a title, has one text for all its arguments: its words are good for the browser's flags alone.
+  const isTitle = (q: ProcEntry) => q.argv?.length === 1 && /\s/.test(q.argv[0])
+  const wordsOf = (q: ProcEntry) => (q.argv && !isTitle(q) ? q.argv : q.cmd.split(/\s+/)), namesOf = (q: ProcEntry) => [basename(wordsOf(q)[0]), q.comm]
   const words = wordsOf(p), names = namesOf(p), program = words[0]
   if (names.some((n) => DAEMON.test(n))) return null
   /** In one of our folders, or a path in one. A bare name is found on the PATH. */
@@ -1341,14 +1347,14 @@ function devProcess(p: ProcEntry, byPid: Map<number, ProcEntry>): { label: strin
   }
 
   if (!names.some((n) => /^node(?:-MainThread)?$/.test(n))) return null
-  const { script, next, option } = nodeScript(words), name = basename(script)
+  const { script, next, option } = nodeScript(isTitle(p) ? words.slice(0, 1) : words), name = basename(script)
   if (!ours(p, script.includes('/') ? script : '')) return null
   // heavy.ts itself, waiting for a job, is the queue.
   if (/^heavy\.(?:ts|mjs)$/.test(name) || DAEMON.test(name) || AGENT_HOME.test(script) || /^[\w-]*mcp[\w-]*$/.test(next)) return null
   // A package's own script (…/node_modules/@scope/agent/cli.js) has the name in its folders.
   const pack = script.lastIndexOf('node_modules/')
   if (pack >= 0 && DAEMON.test(script.slice(pack))) return null
-  return { label: name || (option ? `node ${option}` : 'node'), cmd: [program, option, script].filter(Boolean).join(' ') }
+  return { label: name || (option ? `node ${option}` : 'node'), cmd: [/^node(?:-MainThread)?$/.test(names[0]) ? program : 'node', option, script].filter(Boolean).join(' ') }
 }
 
 /**
@@ -1376,7 +1382,7 @@ export function outsideQueueProcs(live: Ticket[], { procs = readProcSnapshot(), 
   for (const p of procs) {
     if (p.rssMb < minMb || known(p)) continue
     const dev = devProcess(p, byPid)
-    if (dev) found.push({ pid: p.pid, rssMb: p.rssMb, label: dev.label, cmd: dev.cmd.slice(0, 160) })
+    if (dev) found.push({ pid: p.pid, rssMb: p.rssMb, label: dev.label.replace(/\s+/g, ' '), cmd: dev.cmd.replace(/\s+/g, ' ').slice(0, 160) })
   }
   found.sort((a, b) => b.rssMb - a.rssMb || a.pid - b.pid)
   return { totalMb: found.reduce((sum, p) => sum + p.rssMb, 0), count: found.length, procs: found.slice(0, maxEntries) }
