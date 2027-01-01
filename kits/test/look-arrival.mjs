@@ -21,6 +21,7 @@ const { thing: makeBorn } = await import('../../engine/page/fine.ts')
 const { createToldScratch } = await import('../../engine/page/told.ts')
 const { carveWheelWells } = await import('../../engine/page/wheel-carve.ts')
 const { kitPacer, kitsWanted, lookWork, makeLookKit } = await import('../../engine/page/look-kit.ts')
+const { fineCarLook } = await import('../../engine/test/fixtures/coupe-shell.ts')
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -57,10 +58,11 @@ function page() {
   return { sys, bodies, made, refits, shards }
 }
 
-// The page's own car: the sculpted coupe at 2.5 cm cells (630,000 of them), with a baked surface of corner words over
-// every seventh filled cell, as a look carries.
+// The page's own car wearing the frozen 2.5 cm coupe fixture (engine/test/fixtures/coupe-shell.ts, 630,000 cells: car()
+// itself has no fine look since #2239), with a baked surface of corner words over every seventh filled cell, as a look
+// carries.
 const template = car([0, 0, 0])
-const fine = template.fine[0], kinds = fine.cells, [w, , d] = fine.size
+const fine = fineCarLook(), kinds = fine.cells, [w, , d] = fine.size
 const corners = []
 for (let i = 0; i < kinds.length; i += 7) if (kinds[i]) { const x = i % w, r = (i - x) / w, z = r % d, y = (r - z) / d; corners.push((y * (d + 1) + z) * (w + 1) + x, i) }
 const surface = Uint32Array.from(corners)
