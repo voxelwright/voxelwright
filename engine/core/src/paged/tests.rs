@@ -1492,7 +1492,7 @@ fn a_confirmed_cell_loses_its_last_fine_cell_to_a_local_edit() {
 #[test]
 fn a_cell_of_trim_answers_as_physics_does_and_keeps_its_fine_cells() {
     let y = 8192;
-    let (glass, wood) = (0x0ffb, 0x220a);
+    let (glass, wood) = (0x0f0b, 0x220a);
     let key = Key { y: y >> 6, ..Key::default() };
     let mut s = crate::Scratch::new();
     s.finer = true;
