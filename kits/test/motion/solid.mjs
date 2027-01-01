@@ -7,6 +7,18 @@ import { followerRig, poseFollowers } from '../../../engine/page/character-follo
 import { CHR_STATIC_FLOATS } from '../../../engine/page/character-format.ts'
 
 const FAR = 1e9
+/** The most cells a grid may have, and the most samples its triangles may take: the largest body of the roster has 9.6 million cells and takes 1.3 million samples. */
+const MOST = 64_000_000
+
+/** The longest side of a triangle. */
+const longest = (a, b, c) => Math.max(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), Math.hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]), Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2]))
+/** Whether a triangle has any area to speak of, and is not a point or a line. */
+const spreads = (a, b, c, long) => {
+  const x = b[0] - a[0], y = b[1] - a[1], z = b[2] - a[2], u = c[0] - a[0], v = c[1] - a[1], w = c[2] - a[2]
+  return Math.hypot(y * w - z * v, z * u - x * w, x * v - y * u) > 1e-7 * long * long
+}
+/** How many pieces a side is cut in, so that no cell a triangle goes through is missed. */
+const cutsOf = (long, step) => Math.max(1, Math.ceil(long / (step * 0.7)))
 
 /** Exact squared distance (in grid steps) to the nearest cell where `on` holds, by lines along each axis in turn. */
 function distances(on, [nx, ny, nz]) {
@@ -36,26 +48,38 @@ function distances(on, [nx, ny, nz]) {
 /**
  * A solid from triangles: `at(i)` is a corner, `corners` how many (three to a triangle), `step` the grid in the mesh's own units.
  * `shut`: gaps up to twice this wide are closed (an open cuff). `mark(i)` is kept for the cells nearest to that corner.
+ * A triangle that is a point or a line is no surface and is passed over. What would take over `MOST` cells or samples is refused before any of it is made.
  */
 export function solidOf(at, corners, step, shut = 0) {
-  if (!(Number.isInteger(corners) && corners >= 3)) throw new Error(`solidOf: corners must be a whole number, 3 or more (${corners})`)
+  if (!(Number.isSafeInteger(corners) && corners >= 3 && corners % 3 === 0)) throw new Error(`solidOf: corners must be a whole number of triangles, three to each (${corners})`)
   if (!(Number.isFinite(step) && step > 0)) throw new Error(`solidOf: step must be a finite number above 0 (${step})`)
   if (!(Number.isFinite(shut) && shut >= 0)) throw new Error(`solidOf: shut must be a finite number, 0 or more (${shut})`)
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
-  for (let i = 0; i < corners; i++) {
+  const corner = (i) => {
     const p = at(i)
+    if (!(p?.length >= 3)) throw new Error(`solidOf: corner ${i} of ${corners} is missing`)
     if (!(Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]))) throw new Error(`solidOf: corner ${i} is not at a finite place (${p[0]}, ${p[1]}, ${p[2]})`)
     for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]) }
+    return [p[0], p[1], p[2]]
   }
+  let samples = 0, surface = false
+  for (let t = 0; t < corners; t += 3) {
+    const a = corner(t), b = corner(t + 1), c = corner(t + 2), long = longest(a, b, c), cuts = cutsOf(long, step)
+    samples += (cuts + 1) * (cuts + 2) / 2
+    if (!(samples <= MOST)) throw new Error(`solidOf: a step of ${step} is too fine for these triangles (over ${MOST} samples)`)
+    surface ||= spreads(a, b, c, long)
+  }
+  if (!surface) throw new Error('solidOf: no triangle has any area')
   const pad = 4 * step + 2 * shut
   for (let k = 0; k < 3; k++) { lo[k] -= pad; hi[k] += pad }
   const n = [0, 1, 2].map((k) => Math.ceil((hi[k] - lo[k]) / step) + 1), [nx, ny] = n, all = n[0] * n[1] * n[2]
+  if (!(n.every(Number.isSafeInteger) && all <= MOST)) throw new Error(`solidOf: a grid of ${n.join(' by ')} cells is too big (over ${MOST}): step ${step}, shut ${shut}`)
   const skin = new Uint8Array(all), near = new Int32Array(all).fill(-1)
   const cell = (p) => Math.round((p[0] - lo[0]) / step) + nx * (Math.round((p[1] - lo[1]) / step) + ny * Math.round((p[2] - lo[2]) / step))
   for (let t = 0; t + 2 < corners; t += 3) {
     const a = [...at(t)], b = [...at(t + 1)], c = [...at(t + 2)]
-    const long = Math.max(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), Math.hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]), Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2]))
-    const cuts = Math.max(1, Math.ceil(long / (step * 0.7)))
+    const long = longest(a, b, c), cuts = cutsOf(long, step)
+    if (!spreads(a, b, c, long)) continue
     for (let i = 0; i <= cuts; i++) for (let j = 0; j <= cuts - i; j++) {
       const u = i / cuts, v = j / cuts, w = 1 - u - v
       const o = cell([a[0] * w + b[0] * u + c[0] * v, a[1] * w + b[1] * u + c[1] * v, a[2] * w + b[2] * u + c[2] * v])
@@ -133,7 +157,11 @@ export function bodySolid(asset) {
   if (!(cells > 0 && Number.isFinite(cells))) throw new Error(`bodySolid: ${asset.name ?? 'a pack'} has no usable bounds.heightCells (${cells})`)
   // A body is longest head to foot, whichever way up its mesh lies at rest: one pack is Z-up, and its Y is front to back.
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
-  for (let v = 0; v < asset.vertexCount; v++) for (let k = 0; k < 3; k++) { const x = V[v * F + k]; if (Number.isFinite(x)) { lo[k] = Math.min(lo[k], x); hi[k] = Math.max(hi[k], x) } }
+  for (let v = 0; v < asset.vertexCount; v++) for (let k = 0; k < 3; k++) {
+    const x = V[v * F + k]
+    if (!Number.isFinite(x)) throw new Error(`bodySolid: ${asset.name ?? 'a pack'} has a vertex that is not at a finite place (${v}, ${'xyz'[k]} ${x})`)
+    lo[k] = Math.min(lo[k], x); hi[k] = Math.max(hi[k], x)
+  }
   const span = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
   if (!(span > 0 && Number.isFinite(span))) throw new Error(`bodySolid: ${asset.name ?? 'a pack'} has no size at rest (longest side ${span})`)
   const unit = span / cells // (the mesh's own units to a cell)
@@ -213,8 +241,9 @@ export function bodySolid(asset) {
 }
 const BACK = new Float64Array(12)
 
-if (import.meta.main) {
-  const { default: assert } = await import('node:assert/strict'), { test } = await import('node:test')
+/** What `node kits/test/motion/solid.mjs` runs. (No `await` out here: this file can be had by `require` too.) */
+async function ownTests() {
+  const [{ default: assert }, { test }, { spawnSync }, { fileURLToPath }] = await Promise.all([import('node:assert/strict'), import('node:test'), import('node:child_process'), import('node:url')])
 
   /** A box of a body, 0.1 by 0.2 by 1, its long side along `up`, on one joint: what `bodySolid` reads of a pack and no more. */
   function boxBody(up, { heightCells = 17.6, size = 1 } = {}) {
@@ -294,15 +323,59 @@ if (import.meta.main) {
     assert.ok(solidOf(at, 3, 0.1).deep(0.2, 0.2, 0) > -0.1)
     for (const step of [0, -0.1, NaN, Infinity, undefined]) assert.throws(() => solidOf(at, 3, step), /solidOf: step must be/, `step ${step}`)
     for (const shut of [-0.1, NaN, Infinity]) assert.throws(() => solidOf(at, 3, 0.1, shut), /solidOf: shut must be/, `shut ${shut}`)
-    for (const corners of [0, 2, -3, 3.5, NaN, Infinity]) assert.throws(() => solidOf(at, corners, 0.1), /solidOf: corners must be/, `corners ${corners}`)
+    for (const corners of [0, 2, 4, 5, -3, 3.5, 2 ** 54, 3 * 2 ** 53, NaN, Infinity]) assert.throws(() => solidOf(at, corners, 0.1), /solidOf: corners must be/, `corners ${corners}`)
     for (const bad of [NaN, Infinity, -Infinity]) for (const k of [0, 1, 2]) {
       assert.throws(() => solidOf((i) => i === 1 ? flat[1].map((x, c) => c === k ? bad : x) : flat[i], 3, 0.1), /solidOf: corner 1 is not at a finite place/, `${bad} on ${'xyz'[k]}`)
     }
     for (const heightCells of [0, -1, NaN, Infinity, undefined]) assert.throws(() => bodySolid({ ...boxBody(1), bounds: { heightCells } }), /bodySolid: box Y-up has no usable bounds\.heightCells/, `heightCells ${heightCells}`)
     assert.throws(() => bodySolid({ ...boxBody(1), bounds: undefined }), /no usable bounds\.heightCells/)
     assert.throws(() => bodySolid(boxBody(1, { size: 0 })), /bodySolid: box Y-up has no size at rest/)
-    const torn = boxBody(1)
-    torn.staticVertices[12] = NaN
-    assert.throws(() => bodySolid(torn), /solidOf: corner \d+ is not at a finite place/)
+    // (The ninth vertex is of no triangle.)
+    for (const lost of [1, 8]) {
+      const torn = boxBody(1)
+      torn.staticVertices = Float32Array.from({ length: 9 * 12 }, (_, i) => torn.staticVertices[i] ?? 0)
+      torn.vertexCount = 9
+      assert.ok(bodySolid(torn).unit > 0)
+      torn.staticVertices[lost * 12] = NaN
+      assert.throws(() => bodySolid(torn), new RegExp(`bodySolid: box Y-up has a vertex that is not at a finite place \\(${lost}, x NaN\\)`))
+    }
+    assert.throws(() => solidOf(at, 6, 0.1), /solidOf: corner 3 of 6 is missing/)
+    assert.throws(() => solidOf((i) => i < 3 ? flat[i] : [1, 2], 6, 0.1), /solidOf: corner 3 of 6 is missing/)
+    assert.throws(() => bodySolid({ ...boxBody(1), levels: [{ indexCount: 39 }] }), /solidOf: corner 36 is not at a finite place/)
+  })
+
+  test('a triangle that is a point or a line is no surface (#3004)', () => {
+    const flat = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], dot = [0.9, 0.9, 0], line = [[0.5, 0.9, 0], [0.7, 0.9, 0], [0.9, 0.9, 0]]
+    for (const none of [[dot, dot, dot], line]) {
+      assert.throws(() => solidOf((i) => none[i], 3, 0.1), /solidOf: no triangle has any area/)
+      const with_ = [...flat, ...none], alone = solidOf((i) => flat[i], 3, 0.1), both = solidOf((i) => with_[i], 6, 0.1)
+      assert.ok(both.deep(0.9, 0.9, 0) < 0, 'nothing is there')
+      assert.equal(both.litres, alone.litres)
+    }
+  })
+
+  test('a grid too big to make is refused before it is made (#3004)', async () => {
+    const { roster } = await import('./cast.mjs'), flat = [[0, 0, 0], [1, 0, 0], [0, 1, 0]], at = (i) => flat[i]
+    const commuter = roster.find((a) => a.name === 'resident-15-muni-commuter')
+    for (const [what, make, says] of [
+      ['a fine step', () => solidOf(at, 3, 0.0001), /too fine|too big/],
+      ['a finer one', () => solidOf(at, 3, 1e-300), /too fine/],
+      ['a wide gap', () => solidOf(at, 3, 0.1, 30), /too big/],
+      ['places far apart', () => solidOf((i) => flat[i].map((x) => x * 1e308), 3, 0.1), /too fine/],
+      ['triangles without end', () => solidOf((i) => flat[i % 3], 3 * 2 ** 50, 10), /too fine/],
+      ['a body too tall', () => bodySolid({ ...commuter, bounds: { ...commuter.bounds, heightCells: 88 } }), /too big/],
+    ]) {
+      const began = performance.now()
+      assert.throws(make, says, what)
+      const took = performance.now() - began
+      assert.ok(took < 5000, `${what} took ${took.toFixed(0)} ms to refuse`)
+    }
+  })
+
+  test('this file can be had by `require`, and runs no test then (#3004)', () => {
+    const { NODE_TEST_CONTEXT: _, ...env } = process.env
+    const ran = spawnSync(process.execPath, ['-e', 'console.log(Object.keys(require(process.argv[1])).sort().join())', fileURLToPath(import.meta.url)], { env, encoding: 'utf8', timeout: 30_000 })
+    assert.equal(ran.stdout.trim(), 'bodySolid,partOf,solidOf', ran.stderr)
   })
 }
+if (import.meta.main) ownTests().catch((e) => { console.error(e); process.exitCode = 1 })

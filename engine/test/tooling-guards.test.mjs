@@ -967,5 +967,5 @@ test('a body is made solid at its own size whichever way up it lies, and a solid
   const { NODE_TEST_CONTEXT: _, ...env } = process.env
   const ran = node(['--test-reporter=tap', 'kits/test/motion/solid.mjs'], { env })
   assert.equal(ran.status, 0, `${ran.error ?? ''}${ran.stdout}${ran.stderr}`)
-  assert.match(ran.stdout, /^# pass 3$/m)
+  assert.match(ran.stdout, /^# pass 6$/m)
 })
