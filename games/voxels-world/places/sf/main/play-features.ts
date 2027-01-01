@@ -59,6 +59,8 @@ import type { SocialCandidate, SocialController } from '../../../../../engine/pa
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import { carColors, type CarChoice, type CarSummon, type Remade } from '../../../../../engine/page/summon.ts'
+import { plainSight } from '../../../../../engine/page/plain-sight.ts'
+import { standsBy } from '../../../../../engine/page/eye.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
 import { fleetModels } from '../../../../../engine/page/valet-models.ts'
 import type { WalkInManager, WalkInPlacement } from '../../../../../engine/page/walkin-interiors.ts'
@@ -137,7 +139,7 @@ export interface PlayFeaturesDeps {
   readonly remadeOf: (kind: CarKind, paint: Respray | null) => Remade | null
   readonly carWheels: Wheels
   readonly stageWorkbench: boolean
-  readonly folk: Pick<People, 'from' | 'characters'>
+  readonly folk: Pick<People, 'from' | 'characters' | 'drewClose'>
   readonly avatar: import('../../../../../engine/page/avatar-api.ts').AvatarController
   readonly observeNpcFolk: (src: (v: View, s: number) => readonly Person[], outdoorOnly?: boolean) => (v: View, s: number) => readonly Person[]
   readonly lively: boolean
@@ -412,6 +414,11 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         if (!who.remote) return who.seed !== undefined && (limp.has(who.seed) || shotFolkSeeds.has(who.seed))
         const them = others?.everyone().find((p) => p.by === who.id)
         return !them || them.riding !== undefined || them.doing.down
+      },
+      close: {
+        eye: view,
+        drawn: (who) => who.remote ? folk.drewClose(who.seed ?? NaN, who.id) : who.seed !== undefined && folk.drewClose(who.seed),
+        clear: plainSight(standsBy((x, y, z) => core.world_kind(x, y, z)), (x, z, reach, out) => me.decks?.(x, z, reach, out) ?? 0),
       },
       district: () => document.getElementById('where')?.firstElementChild?.textContent?.trim() ?? '',
       onLaugh: (at) => deps.getEars()?.environment.laugh([at[0], at[1] + 15, at[2]]),

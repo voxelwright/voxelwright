@@ -1814,6 +1814,8 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
     const tier2Src = readFileSync(new URL('../places/sf/main/tier2.ts', import.meta.url), 'utf8')
     assert.match(playFeatSrc, /me\.carEntryPose\s*\|\|\s*deps\.isCarEntryActive\?\.\(\)/, 'play-features.ts disables social during carEntry')
     assert.match(tier2Src, /isCarEntryActive:\s*\(\)\s*=>\s*Boolean\(carEntry\?\.active\)/, 'tier2.ts wires carEntry.active into play-features')
+    // And somebody close beside the runner (#2061) is asked of the real eye, who was drawn, the cells and the cars.
+    assert.match(playFeatSrc, /close: \{\s*eye: view,\s*drawn: [^\n]*folk\.drewClose[^\n]*\n\s*clear: plainSight\(standsBy\([^\n]*core\.world_kind[^\n]*me\.decks/, 'play-features.ts gives social the eye, who was drawn, the cells and the cars')
     ok('social Greet/Antagonize prompt is suppressed throughout carEntry and restored on exit')
   }
 }
