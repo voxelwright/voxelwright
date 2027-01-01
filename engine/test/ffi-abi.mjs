@@ -121,6 +121,7 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
     failures++
     console.error(`FAIL --browser-wasm file not found: ${browserWasmCandidates[0]}`)
   } else if (browserWasmPath) {
+    const failuresBefore = failures
     const { instance: bInst } = await WebAssembly.instantiate(await readFile(browserWasmPath), {})
     const bCore = bInst.exports
     const bWasmFns = Object.entries(bCore).filter(([, v]) => typeof v === 'function').map(([k]) => k).sort()
@@ -135,6 +136,17 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
     }
     useFineCore(bCore)
     eq('useFineCore accepts compiled slim browser wasm', fineCoreStatus().mode, 'wasm')
+    if (failures > failuresBefore) {
+      console.error(`The slim browser wasm checked was ${browserWasmPath}`)
+      // Nobody named this file: an earlier --browser build left it, and building page/core.wasm does not renew it.
+      if (bArgIdx === -1) {
+        if (statSync(browserWasmPath).mtimeMs < statSync(here + 'page/core.wasm').mtimeMs) {
+          console.error('It is older than page/core.wasm, so it is likely left from before a rebase or an edit of core/.')
+        }
+        // --no-cache: a kept build is copied to --out and leaves target/ as it was. --out: the default is page/core.wasm.
+        console.error('Delete it, or build it again from the repository root: node engine/core/build.ts --release --browser --no-cache --out engine/core/target/browser/core.wasm')
+      }
+    }
   }
 }
 

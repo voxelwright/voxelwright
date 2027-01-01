@@ -19,6 +19,7 @@ const USAGE = `Usage: node scripts/worktree-link.ts [options]
 
 Symlinks the main checkout's engine/dist-sf (the built SF release) and read-only engine/home packages by lockfile hash.
 Copies a matching cached core.wasm and helpers from VW_CORE_CACHE (default ~/.village/engine/core-cache).
+Beside an existing core.wasm, which is never replaced, copies only the helpers that are missing.
 VW_NODE_MODULES_STORE defaults to ~/.cache/vw-node-modules. Old main-checkout package links migrate automatically.
 Never run npm ci in a linked worktree. Change the manifest and lockfile, then rerun this script.
 
@@ -247,7 +248,12 @@ export interface LinkedCore {
   message: string
   profile?: 'release' | 'fast-wasm'
   key?: string
+  /** Helpers that are missing and in no cached build. */
+  warning?: string
 }
+
+/** The small modules built beside core.wasm, by their name in a cached build. */
+const HELPERS = { brotli: 'brotli.wasm', sound: 'engine-sound.wasm' } as const
 
 /** A missing build is normal. Only the explicit core build may invoke Cargo. */
 export function linkCoreWasm({ dir = process.cwd(), check = false, unlink = false, cacheDir }: {
@@ -257,7 +263,18 @@ export function linkCoreWasm({ dir = process.cwd(), check = false, unlink = fals
   try {
     const { worktree } = locate(dir)
     const engine = join(worktree, 'engine'), page = join(engine, 'page'), target = join(page, 'core.wasm')
-    if (lstatSync(target, { throwIfNoEntry: false })) return { ok: true, state: 'own', message: 'left existing core.wasm untouched' }
+    if (lstatSync(target, { throwIfNoEntry: false })) {
+      const own: LinkedCore = { ok: true, state: 'own', message: 'left existing core.wasm untouched' }
+      const missing = unlink ? [] : (['brotli', 'sound'] as const).filter(name => !lstatSync(join(page, HELPERS[name]), { throwIfNoEntry: false }))
+      if (!missing.length) return own
+      const names = missing.map(name => HELPERS[name]).join(', ')
+      // Null too when engine/core has local changes: no kept build is of those sources.
+      const hit = findCachedCore(engine, { cacheDir })
+      if (!hit) return { ...own, warning: `missing ${names} beside core.wasm, and no cached build matches engine/core: npm --prefix engine run core builds them (and core.wasm again)` }
+      const key = hit.key.slice(0, 12), profile = hit.profile
+      if (!check) for (const name of missing) placeCoreFile(hit[name], join(page, HELPERS[name]))
+      return { ...own, profile, key, message: `${own.message}; ${check ? `missing ${names}, cached` : `copied missing ${names}`} (${profile} ${key})` }
+    }
     if (unlink) return skip('nothing to unlink for core.wasm')
     if (!existsSync(join(engine, 'core')) || !existsSync(join(page, 'core-meta.ts'))) return skip('missing sources for core.wasm')
     if (git(worktree, 'status', '--porcelain', '--', 'engine/core')) {
@@ -271,8 +288,8 @@ export function linkCoreWasm({ dir = process.cwd(), check = false, unlink = fals
     const key = hit.key.slice(0, 12), profile = hit.profile
     if (!check) {
       // Publish core last so an interrupted copy can be retried.
-      placeCoreFile(hit.brotli, join(page, 'brotli.wasm'))
-      placeCoreFile(hit.sound, join(page, 'engine-sound.wasm'))
+      placeCoreFile(hit.brotli, join(page, HELPERS.brotli))
+      placeCoreFile(hit.sound, join(page, HELPERS.sound))
       rmSync(join(page, 'core.symbols.json'), { force: true })
       placeCoreFile(hit.core, target)
     }
@@ -320,6 +337,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (m.warning) console.log(`warn  ${m.warning}`)
     }
     if (core) console.log(`${['copied', 'own', 'cached'].includes(core.state) ? 'ok' : 'skip'}  ${core.message}`)
+    if (core?.warning) console.log(`warn  ${core.warning}`)
   }
   process.exit(everyOk ? 0 : 1)
 }
