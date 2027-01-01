@@ -28,12 +28,14 @@
 //   node engine/heavy.ts stats [--since <dur>] [--json]   # queue history and live jobs (default 1h, e.g. 30m, 2.5h, 7d, all)
 //   node engine/heavy.ts overlap <id> [--json]            # which jobs ran beside it, and for how long
 //   node engine/heavy.ts overlap --from <time> [--to <time>] [--class gpu|cpu] [--json]   # which jobs ran in a window of wall-clock time (<time>: ISO-8601 with timezone, epoch ms, -10m, now; --to is now unless given)
+//   node engine/heavy.ts wait-vram <mb> [--streak <n>] [--interval <sec>] [--max <sec>] [--json]   # before submitting: until the card has that much free, outside the queue
 //   node engine/heavy.ts cancel <id>
 //   node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 //
 // `status`, and `wait` while it waits, say why each waiting job has not begun, by the rules it is held back by.
 // `wait` also says when a GPU job shared the card with others of the queue, as its timings may then be off, and what
-// builds and tests from outside the queue ran beside an `--exclusive` or `--alone` job.
+// builds and tests from outside the queue ran beside an `--exclusive` or `--alone` job, and what GPU memory processes
+// outside the queue held during a GPU job. The first GPU job never waits for GPU memory: `wait-vram` does, holding nothing.
 //
 // A job starts beside others only while the machine has the main memory for it: what `--ram` says, else the most it
 // took in its last three runs under the same label, else its kind's guess. Three browsers each with a city in them
@@ -48,7 +50,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 /** What a job runs on: jobs of one class share its slots. */
@@ -82,17 +84,21 @@ export interface Ticket {
   peakRssMb?: number; peakRamMb?: number
   /** Of an `--alone` or `--exclusive` job: the most that builds and tests outside the queue held and how many there were while it ran, their names (`OutsideQueueSummary`), and the highest 1-minute load. */
   outsidePeakMb?: number; outsidePeakCount?: number; outsideLabels?: string[]; loadMax?: number
+  /** Of a GPU job: the most GPU memory that processes outside the queue held while it ran, how many there were, and their names (`OutsideGpuSummary`). */
+  outsideVramPeakMb?: number; outsideGpuCount?: number; outsideGpuLabels?: string[]
 }
 /** What a job's record says of work outside the queue: see `outsideNoiseNote`. */
 export type OutsideNoise = Partial<Pick<Ticket, 'alone' | 'exclusive' | 'outsidePeakMb' | 'outsidePeakCount' | 'outsideLabels' | 'loadMax'>>
+/** What a GPU job's record says of GPU memory held outside the queue: see `outsideGpuNote`. */
+export type OutsideGpu = Pick<Ticket, 'outsideVramPeakMb' | 'outsideGpuCount' | 'outsideGpuLabels'>
 /** Older log lines predate the scheduling fields and checkout revision. */
 type NewEntry = ReturnType<typeof logJob>
-type Metadata = 'alone' | 'exclusive' | 'ramMb' | 'vramMb' | 'gitHead' | 'ramSource' | 'outsidePeakMb' | 'outsidePeakCount' | 'outsideLabels' | 'loadMax'
+type Metadata = 'alone' | 'exclusive' | 'ramMb' | 'vramMb' | 'gitHead' | 'ramSource' | 'outsidePeakMb' | 'outsidePeakCount' | 'outsideLabels' | 'loadMax' | keyof OutsideGpu
 export type LogEntry = Omit<NewEntry, Metadata> & Partial<Pick<NewEntry, Metadata>>
 /** The queue's settings (config.json). */
 export type Config = typeof DEFAULT_CONFIG
-/** GPU memory, and main memory, MB. */
-export interface Vram { freeMb: number; totalMb: number; usedMb: number }
+/** GPU memory, and main memory, MB. `utilPct` is how busy the whole card is, null where it does not say. */
+export interface Vram { freeMb: number; totalMb: number; usedMb: number; utilPct?: number | null }
 export interface Ram { freeMb: number }
 /** What main memory leaves for a job not begun, MB: see `ramBudget`. */
 export interface RamBudget { freeMb: number; headroomMb: number; reservedToComeMb: number; availableForNewMb: number }
@@ -339,20 +345,53 @@ const order = (a: Ticket, b: Ticket) => (b.prio - a.prio) || (a.submitted - b.su
 const sameLine = (a: Ticket, b: Ticket, overlap: boolean) => !overlap || a.cls === b.cls
 
 let cachedVram: { at: number; value: Vram | null } = { at: 0, value: null }
-/** Live GPU VRAM `{ freeMb, totalMb, usedMb }` from nvidia-smi (cached 1.5 s), or null if unavailable. */
-export function probeGpuVram(): Vram | null {
-  if (process.env.VW_HEAVY_VRAM_FREE_MB !== undefined && process.env.VW_HEAVY_VRAM_FREE_MB !== '') {
-    const freeMb = Number(process.env.VW_HEAVY_VRAM_FREE_MB)
+/** A whole percentage of the card's time, or null: it may be missing or `[N/A]`. */
+const utilOf = (raw: string | undefined) => { const u = raw?.trim() ? Number(raw) : NaN; return Number.isFinite(u) && u >= 0 && u <= 100 ? u : null }
+/** Live GPU VRAM `{ freeMb, totalMb, usedMb, utilPct }` from nvidia-smi (cached 1.5 s unless `fresh`), or null if unavailable. */
+export function probeGpuVram({ fresh = false }: { fresh?: boolean } = {}): Vram | null {
+  const said = process.env.VW_HEAVY_VRAM_FREE_MB
+  if (said) {
+    const freeMb = Number(said)
     const totalMb = Number(process.env.VW_HEAVY_VRAM_TOTAL_MB ?? Math.max(24564, freeMb))
-    if (Number.isFinite(freeMb) && Number.isFinite(totalMb)) return { freeMb, totalMb, usedMb: Math.max(0, totalMb - freeMb) }
+    // (A test's reading is never made up for by the real card.)
+    return Number.isFinite(freeMb) && Number.isFinite(totalMb) ? { freeMb, totalMb, usedMb: Math.max(0, totalMb - freeMb), utilPct: utilOf(process.env.VW_HEAVY_GPU_UTIL) } : null
   }
   const now = Date.now()
-  if (now - cachedVram.at < 1500) return cachedVram.value
-  const r = spawnSync('nvidia-smi', ['--query-gpu=memory.free,memory.total,memory.used', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 })
+  if (!fresh && now - cachedVram.at < 1500) return cachedVram.value
+  const r = spawnSync('nvidia-smi', ['--query-gpu=memory.free,memory.total,memory.used,utilization.gpu', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 })
   if (r.status !== 0 || !r.stdout) { cachedVram = { at: now, value: null }; return null }
-  const first = r.stdout.trim().split('\n')[0]?.split(',').map((s) => Number(s.trim()))
-  const value = first && first.length >= 3 && first.every(Number.isFinite) ? { freeMb: first[0], totalMb: first[1], usedMb: first[2] } : null
+  const fields = r.stdout.trim().split('\n')[0].split(','), first = fields.slice(0, 3).map((s) => Number(s.trim()))
+  const value = first.length === 3 && first.every(Number.isFinite) ? { freeMb: first[0], totalMb: first[1], usedMb: first[2], utilPct: utilOf(fields[3]) } : null
   cachedVram = { at: now, value }
+  return value
+}
+
+/** A process that holds GPU memory, MB, as nvidia-smi has it. One that only draws (a desktop) may not be listed. */
+export interface GpuApp { pid: number; vramMb: number }
+let cachedApps: { at: number; value: GpuApp[] | null } = { at: 0, value: null }
+/** The processes that hold GPU memory (cached 1.5 s unless `fresh`), or null if nvidia-smi does not say. Rows without a number are left out. */
+export function readGpuApps({ fresh = false }: { fresh?: boolean } = {}): GpuApp[] | null {
+  const said = process.env.VW_HEAVY_GPU_APPS
+  if (said) {
+    try {
+      const rows: unknown = JSON.parse(said)
+      if (!Array.isArray(rows)) return null
+      return rows.flatMap((row: Partial<GpuApp> | null) => {
+        const pid = Number(row?.pid), vramMb = Number(row?.vramMb)
+        return Number.isSafeInteger(pid) && pid > 0 && Number.isFinite(vramMb) && vramMb >= 0 ? [{ pid, vramMb: Math.round(vramMb) }] : []
+      })
+    } catch { return null }
+  }
+  if (process.env.VW_HEAVY_VRAM_FREE_MB || process.env.VW_HEAVY_VRAM_SEQ) return []
+  const now = Date.now()
+  if (!fresh && now - cachedApps.at < 1500) return cachedApps.value
+  const r = spawnSync('nvidia-smi', ['--query-compute-apps=pid,used_memory', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 })
+  const value = r.status !== 0 ? null : (r.stdout ?? '').split('\n').flatMap((line) => {
+    const m = /^\s*(\d+)\s*,\s*(\d+)\s*$/.exec(line)
+    const pid = Number(m?.[1]), vramMb = Number(m?.[2])
+    return Number.isSafeInteger(pid) && pid > 0 && Number.isFinite(vramMb) ? [{ pid, vramMb }] : []
+  })
+  cachedApps = { at: now, value }
   return value
 }
 
@@ -410,6 +449,7 @@ const logJob = (t: Ticket, code: number | null, how: string) => {
     positionAtSubmit: t.positionAtSubmit, attempts: t.attempts ?? 0, peakRssMb: t.peakRssMb ?? null, peakRamMb: t.peakRamMb ?? null, code, how,
     // (Those a job has not are not written.)
     outsidePeakMb: t.outsidePeakMb, outsidePeakCount: t.outsidePeakCount, outsideLabels: t.outsideLabels, loadMax: t.loadMax,
+    outsideVramPeakMb: t.outsideVramPeakMb, outsideGpuCount: t.outsideGpuCount, outsideGpuLabels: t.outsideGpuLabels,
   }
   mkdirSync(HEAVY_HOME, { recursive: true })
   appendFileSync(LOG, `${JSON.stringify(entry)}\n`)
@@ -881,6 +921,7 @@ async function exec(id: string) {
   updateTicket(id, { jobPid: job.pid })
   let peakRssMb = t.peakRssMb ?? 0, peakRamMb = t.peakRamMb ?? 0
   const outside = t.alone || t.exclusive ? watchOutside({ ...t, jobPid: job.pid }) : null
+  const outsideGpu = t.cls === 'gpu' ? watchOutsideGpu({ ...t, jobPid: job.pid }) : null
   const sampler = setInterval(() => {
     outside?.look()
     try {
@@ -889,17 +930,20 @@ async function exec(id: string) {
       peakRamMb = Math.max(peakRamMb, nowMb)
       writeJson(ramFile(id), { nowMb })
     } catch { /* no /proc */ }
+    // (Last: nvidia-smi can take a second, and ram.json is what other jobs wait by.)
+    outsideGpu?.look()
   }, 2000)
   let signalled: string | null = null
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { signalled = sig; try { process.kill(-job.pid! /* without a number it throws */, 'SIGTERM') } catch { /* gone */ } })
   // Once at the start, for a job over before the first tick; after the signals are handled, as it takes a moment.
   outside?.look()
+  outsideGpu?.look()
   const code = await new Promise<number>((done) => {
     job.once('error', (e) => { console.log(`heavy: could not start ${t.argv[0]}: ${e.message}`); done(127) })
     job.once('exit', (c, sig) => done(c ?? (sig === 'SIGKILL' ? 137 : sig === 'SIGINT' ? 130 : 143)))
   })
   clearInterval(sampler)
-  updateTicket(id, { peakRssMb, peakRamMb, ...outside?.found(), outputs: (readTicket(id)?.outputs ?? []).map(hashEntry) })
+  updateTicket(id, { peakRssMb, peakRamMb, ...outside?.found(), ...outsideGpu?.found(), outputs: (readTicket(id)?.outputs ?? []).map(hashEntry) })
   // Whatever the job left: its own process group, then any daemon its state file names (spawned detached, so in a
   // group of its own), each by its process number.
   await stopPid(job.pid, 2000)
@@ -939,6 +983,8 @@ async function waitFor(id: string, maxMs = Infinity) {
       }
       const noise = outsideNoiseNote(ended)
       if (noise) console.log(noise)
+      const gpuNote = outsideGpuNote(ended)
+      if (gpuNote) console.log(gpuNote)
       // (One that failed may have ended before it took what it needs.)
       const ramNote = ended.how === 'ok' && ended.code === 0 ? ramOverReserveAdvice(ended.ramMb, ended.peakRamMb, ended.ramSource ?? null) : null
       if (ramNote) {
@@ -1355,10 +1401,14 @@ function overlap(args: string[]) {
   const found = findJobOverlaps(job, entries, live, now)
   if (json) {
     const { outsidePeakMb: peakMb = 0, outsidePeakCount: peakCount = 0, outsideLabels: labels = [], loadMax = null } = job
-    console.log(JSON.stringify({ ...found, outsideNoise: peakMb > 0 || loadMax !== null ? { peakMb, peakCount, labels, loadMax } : null }, null, 2))
+    const { outsideVramPeakMb: vramMb = 0, outsideGpuCount: count = 0, outsideGpuLabels: names = [] } = job
+    console.log(JSON.stringify({
+      ...found, outsideNoise: peakMb > 0 || loadMax !== null ? { peakMb, peakCount, labels, loadMax } : null,
+      outsideGpu: vramMb > 0 ? { peakMb: vramMb, count, labels: names.map(gpuAppLabel) } : null, outsideGpuNote: outsideGpuNote(job),
+    }, null, 2))
     return 0
   }
-  const noise = outsideNoiseNote(job)
+  const notes = [outsideNoiseNote(job), outsideGpuNote(job)].flatMap((note) => (note ? [note.replace(/^heavy: /, '')] : []))
   const flags = (j: { alone: boolean; exclusive: boolean }) => (j.alone ? ' [alone]' : j.exclusive ? ' [exclusive]' : '')
   const cls = found.cls.toUpperCase(), other = found.cls === 'gpu' ? 'CPU' : 'GPU'
   const list = (peers: typeof found.sameClass) => (peers.length ? peers.map((p) => `  ${secs(p.overlapMs).padStart(9)}  ${p.label || p.kind || p.cls}${flags(p)}  ${p.id}  (${p.state})`) : ['  none'])
@@ -1366,7 +1416,7 @@ function overlap(args: string[]) {
     `${cls} job ${found.id}  ${found.label || found.kind || found.cls}${flags(found)}  (${found.state})`,
     `     ran ${secs(unionMs(runSpans(job, now)))}, ${secs(found.sharedMs)} of it beside other ${cls} jobs`,
     `Same-class overlaps (${cls})`, ...list(found.sameClass), `Other-class overlaps (${other})`, ...list(found.otherClass),
-    ...(noise ? [noise.replace(/^heavy: /, '')] : []),
+    ...notes,
   ].join('\n'))
   return 0
 }
@@ -1493,28 +1543,33 @@ function devProcess(p: ProcEntry, byPid: Map<number, ProcEntry>): { label: strin
   return { label: plain ? name : option ? `node ${option}` : 'node', cmd: [shown('node'), option, plain ? script : ''].filter(Boolean).join(' ') }
 }
 
+/** A process's place among the others. */
+type ProcLinks = Pick<ProcEntry, 'pid' | 'ppid' | 'pgrp'>
 /**
- * The memory that heavy work outside the queue holds, for `status` to name: nothing here decides what may start. A
- * job's processes are known by group and by parent (a browser leads a group of its own), and its workbench daemon,
- * which outlives its parent, by the job's state file.
+ * Tells whether a process is a job's of the queue, or `selfPid`'s. A job's processes are known by group and by parent (a
+ * browser leads a group of its own), and its workbench daemon, which outlives its parent, by the job's state file.
  */
-export function outsideQueueProcs(live: Ticket[], { procs = readProcSnapshot(), selfPid = process.pid, minMb = 256, maxEntries = 8 }: { procs?: ProcEntry[]; selfPid?: number; minMb?: number; maxEntries?: number } = {}): OutsideQueueSummary {
-  const byPid = new Map(procs.map((p) => [p.pid, p]))
+function ofQueue(live: Ticket[], byPid: Map<number, ProcLinks>, selfPid: number) {
   // Waiting jobs too: one may have begun since its ticket was read.
   const roots = new Set(live.flatMap((t) => [t.runner?.pid, t.exec?.pid, t.jobPid, ...jobDaemons(t.id)]).filter((n): n is number => !!n && n > 1))
   // A job leads its own group, which stays when it is gone itself.
   const groups = new Set(live.flatMap((t) => t.jobPid && t.jobPid > 1 ? [t.jobPid] : []))
   for (const pid of roots) { const g = byPid.get(pid)?.pgrp; if (g && g > 1) groups.add(g) }
   roots.add(selfPid)
-  const known = (p: ProcEntry) => {
+  return (p: ProcLinks) => {
     const seen = new Set<number>()
-    for (let q: ProcEntry | undefined = p; q && !seen.has(q.pid); q = byPid.get(q.ppid)) {
+    for (let q: ProcLinks | undefined = p; q && !seen.has(q.pid); q = byPid.get(q.ppid)) {
       // (Its parent by number too: the record of a job that is there may not have been read.)
       if (roots.has(q.pid) || roots.has(q.ppid) || groups.has(q.pgrp)) return true
       seen.add(q.pid)
     }
     return false
   }
+}
+
+/** The memory that heavy work outside the queue holds, for `status` to name: nothing here decides what may start. */
+export function outsideQueueProcs(live: Ticket[], { procs = readProcSnapshot(), selfPid = process.pid, minMb = 256, maxEntries = 8 }: { procs?: ProcEntry[]; selfPid?: number; minMb?: number; maxEntries?: number } = {}): OutsideQueueSummary {
+  const byPid = new Map(procs.map((p) => [p.pid, p])), known = ofQueue(live, byPid, selfPid)
   const found: OutsideQueueSummary['procs'] = []
   for (const p of procs) {
     if (p.rssMb < minMb || known(p)) continue
@@ -1530,6 +1585,49 @@ export function formatOutsideQueue({ totalMb, count, procs }: OutsideQueueSummar
   if (totalMb < 512) return null
   const shown = procs.slice(0, 5), more = count - shown.length
   return `outside queue (${count} ${count === 1 ? 'process' : 'processes'}, ${(totalMb / 1024).toFixed(1)} GB): ${shown.map((p) => `${p.rssMb} MB pid ${p.pid} ${p.label}`).join(', ')}${more > 0 ? `, +${more} more` : ''}`
+}
+
+/** GPU memory held by processes that no job of the queue started. `totalMb` and `count` are of them all, `procs` the largest. They are often someone's own programs, so the short name the kernel has for each is all that is ever read of one. */
+export interface OutsideGpuSummary { totalMb: number; count: number; procs: { pid: number; vramMb: number; label: string }[] }
+
+/** A process's short name if it is fit to show. One with a space, a path or anything else in it is not. */
+const gpuAppLabel = (comm: unknown) => (typeof comm === 'string' && /^[A-Za-z0-9._-]+$/.test(comm) ? comm.slice(0, 40) : 'process')
+
+/** The parent and group of every process, and nothing else of it: no command line is opened. */
+function readProcLinks(root: string): ProcLinks[] {
+  let names: string[]
+  try { names = readdirSync(root) } catch { return [] }
+  return names.flatMap((n) => {
+    if (!/^\d+$/.test(n)) return []
+    try {
+      const stat = readFileSync(`${root}/${n}/stat`, 'utf8'), [, ppid, pgrp] = stat.slice(stat.lastIndexOf(')') + 2).split(' ').map(Number)
+      return [{ pid: Number(n), ppid, pgrp }]
+    } catch { return [] /* gone meanwhile */ }
+  })
+}
+
+/** Who outside the queue holds GPU memory, or null where nvidia-smi does not say. Advice only: no rule of the queue reads it. */
+export function outsideGpuProcs(live: Ticket[], { apps = readGpuApps(), procs, procDir = process.env.VW_HEAVY_PROC || '/proc', selfPid = process.pid, minMb = 256, maxEntries = 8 }: {
+  apps?: GpuApp[] | null; procs?: (ProcLinks & { comm?: string })[]; procDir?: string; selfPid?: number; minMb?: number; maxEntries?: number
+} = {}): OutsideGpuSummary | null {
+  if (!apps) return null
+  // (One process is listed once for each card or context it has.)
+  const held = new Map<number, number>()
+  for (const { pid, vramMb } of apps) held.set(pid, (held.get(pid) ?? 0) + vramMb)
+  const large = [...held].filter(([, vramMb]) => vramMb >= minMb)
+  if (!large.length) return { totalMb: 0, count: 0, procs: [] }
+  const byPid = new Map((procs ?? readProcLinks(procDir)).map((p): [number, ProcLinks & { comm?: string }] => [p.pid, p])), known = ofQueue(live, byPid, selfPid)
+  const comm = (pid: number) => { try { return byPid.get(pid)?.comm ?? readFileSync(join(procDir, String(pid), 'comm'), 'utf8').replace(/\n$/, '') } catch { return null } }
+  const found = large.filter(([pid]) => !known(byPid.get(pid) ?? { pid, ppid: 0, pgrp: 0 })).map(([pid, vramMb]) => ({ pid, vramMb, label: gpuAppLabel(comm(pid)) }))
+  found.sort((a, b) => b.vramMb - a.vramMb || a.pid - b.pid)
+  return { totalMb: found.reduce((sum, p) => sum + p.vramMb, 0), count: found.length, procs: found.slice(0, maxEntries) }
+}
+
+/** The line for it, or null while it is too little to matter. How busy the card is says nothing of who keeps it so, and is not in it. */
+export function formatOutsideGpu(summary: OutsideGpuSummary | null): string | null {
+  if (!summary || summary.totalMb < 512) return null
+  const { totalMb, count, procs } = summary, shown = procs.slice(0, 5), more = count - shown.length
+  return `outside GPU (${count} ${count === 1 ? 'process' : 'processes'}, ${(totalMb / 1024).toFixed(1)} GB VRAM): ${shown.map((p) => `${p.vramMb} MB pid ${p.pid} ${p.label}`).join(', ')}${more > 0 ? `, +${more} more` : ''}`
 }
 
 /** The machine's load over the last minute, or null where it cannot be read. */
@@ -1580,19 +1678,149 @@ export function outsideNoiseNote({ alone, exclusive, outsidePeakMb, outsidePeakC
   return `heavy: note: unqueued Voxelwright work ran during this --${alone ? 'alone' : 'exclusive'} job (peak ${(outsidePeakMb / 1024).toFixed(1)} GB${count}${names}${finite(loadMax) ? `; max load ${loadMax}` : ''}) — timing may be noisy`
 }
 
+/** Keeps the most GPU memory that was seen held outside the queue at each `look`, while GPU job `t` runs. */
+function watchOutsideGpu(t: Ticket) {
+  const procDir = process.env.VW_HEAVY_PROC || '/proc', held = new Map<string, number>()
+  let outsideVramPeakMb = 0, outsideGpuCount = 0
+  return {
+    look() {
+      try {
+        // The processes before and after nvidia-smi: a job's own that began or ended meanwhile would have no parent, and be taken for one outside. The earlier record counts, as it has the parent that may be gone since.
+        const live = [...liveTickets({ readOnly: true }), t], before = readProcLinks(procDir), apps = readGpuApps({ fresh: true })
+        const procs = apps?.length ? [...readProcLinks(procDir), ...before] : before, there = new Set(procs.map((p) => p.pid))
+        // One that is in neither came and went meanwhile. Whose it was is not known, and it may be the job's: a program that stays is seen at the next look.
+        const seen = outsideGpuProcs(live, { apps: apps && apps.filter(({ pid }) => there.has(pid)), procs, procDir, maxEntries: Infinity })
+        if (!seen) return
+        outsideVramPeakMb = Math.max(outsideVramPeakMb, seen.totalMb)
+        outsideGpuCount = Math.max(outsideGpuCount, seen.count)
+        for (const { label, vramMb } of seen.procs) held.set(label, Math.max(held.get(label) ?? 0, vramMb))
+      } catch { /* advice only: the job goes on without it */ }
+    },
+    found(): OutsideGpu {
+      const outsideGpuLabels = [...held].sort(([a, aMb], [b, bMb]) => bMb - aMb || (a < b ? -1 : 1)).slice(0, 8).map(([label]) => label)
+      return outsideVramPeakMb > 0 ? { outsideVramPeakMb, outsideGpuCount, outsideGpuLabels } : {}
+    },
+  }
+}
+
+/** What to say of a GPU job that ran while processes outside the queue held 512 MB of GPU memory or more, or null. Not how busy the card was: the job itself keeps it so. */
+export function outsideGpuNote({ outsideVramPeakMb: peakMb, outsideGpuCount: procs, outsideGpuLabels }: OutsideGpu): string | null {
+  if (typeof peakMb !== 'number' || !Number.isFinite(peakMb) || peakMb < 512) return null
+  const labels = (outsideGpuLabels ?? []).map(gpuAppLabel), more = labels.length - 5
+  const count = Number.isFinite(procs) ? `, ${procs} ${procs === 1 ? 'proc' : 'procs'}` : ''
+  const names = labels.length ? `: ${labels.slice(0, 5).join(', ')}${more > 0 ? `, +${more} more` : ''}` : ''
+  return `heavy: note: GPU work outside the queue ran during this job (peak ${(peakMb / 1024).toFixed(1)} GB VRAM${count}${names}) — it may have run short of VRAM, and timing may be noisy`
+}
+
+/** What to say of a GPU job as it is submitted to a card too full for it, or null. Only when none of the queue runs: a later one does wait for GPU memory. */
+export function submitVramAdvice(cls: JobClass, vramMb: number, headroomMb: number, live: Ticket[], vram: Vram | null, outsideGpu?: OutsideGpuSummary | null): string | null {
+  const needMb = vramMb + headroomMb
+  if (cls !== 'gpu' || !vram || !(vram.freeMb < needMb) || live.some((t) => t.cls === 'gpu' && t.state === 'running')) return null
+  const outside = formatOutsideGpu(outsideGpu === undefined ? outsideGpuProcs(live) : outsideGpu)
+  const fix = needMb > vram.totalMb ? `it and the headroom want ${needMb} MB, more than the card's ${vram.totalMb} MB` : `to wait for it, run node engine/heavy.ts wait-vram ${needMb} before submitting`
+  return `heavy: note: only ${vram.freeMb} MB VRAM is free now${outside ? ` — ${outside}` : ''}; the first GPU job does not wait on VRAM: ${fix}`
+}
+
+const WAIT_VRAM_USAGE = 'node engine/heavy.ts wait-vram <mb> [--streak <n>] [--interval <sec>] [--max <sec>] [--json]'
+/** How many readings in a row may fail once one was had: nvidia-smi is slow to answer on a busy card. */
+const VRAM_MISSES = 3
+
+/** Waits until the card has `<mb>` free, `--streak` readings in a row. It is not in the queue and holds nothing of it, so nobody waits behind it. */
+async function waitVram(args: string[]) {
+  const given = new Map<string, string>()
+  let needMb: number, streak: number, intervalMs: number, maxMs: number
+  try {
+    for (let i = 0; i < args.length; i++) {
+      const [name, inline] = args[i].split(/=(.*)/s), takesValue = ['--streak', '--interval', '--max'].includes(name)
+      if (!takesValue && args[i] !== '--json' && args[i].startsWith('-')) throw new Error(`unexpected argument "${args[i]}"`)
+      const key = takesValue || args[i] === '--json' ? name : '<mb>'
+      if (given.has(key)) throw new Error(key === '<mb>' ? `unexpected argument "${args[i]}"` : `${key} given twice`)
+      given.set(key, takesValue ? inline ?? args[++i] ?? '' : args[i])
+    }
+    const number = (name: string, or: number, ok: (n: number) => boolean, want: string) => {
+      const raw = given.get(name)
+      if (raw === undefined) return or
+      const n = /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw) ? Number(raw) : NaN
+      if (!Number.isFinite(n) || !ok(n)) throw new Error(`${name} is ${want}, not "${raw}"`)
+      return n
+    }
+    if (!given.has('<mb>')) throw new Error('how much? No <mb> given')
+    needMb = number('<mb>', 0, (n) => n > 0, 'a number of MB above 0')
+    streak = number('--streak', 3, (n) => Number.isSafeInteger(n) && n > 0, 'a whole number above 0')
+    intervalMs = number('--interval', 5, () => true, 'a number of seconds, 0 or more') * 1000
+    maxMs = number('--max', Infinity, (n) => n > 0, 'a number of seconds above 0') * 1000
+  } catch (err) {
+    console.error(`heavy wait-vram: ${err instanceof Error ? err.message : err} (${WAIT_VRAM_USAGE})`)
+    return 2
+  }
+  const json = given.has('--json'), began = Date.now()
+  // A test's readings, one for each look, the last for all after it. One that is no number is a failed reading.
+  const sequence = process.env.VW_HEAVY_VRAM_SEQ?.split(',')
+  const read = (look: number): Vram | null => {
+    if (!sequence) return probeGpuVram({ fresh: true })
+    const freeMb = Number.parseInt(sequence[Math.min(look, sequence.length - 1)], 10), totalMb = Number(process.env.VW_HEAVY_VRAM_TOTAL_MB ?? 24564)
+    return Number.isFinite(freeMb) ? { freeMb, totalMb, usedMb: Math.max(0, totalMb - freeMb), utilPct: null } : null
+  }
+  const outsideNow = () => outsideGpuProcs(liveTickets({ readOnly: true }), { apps: readGpuApps({ fresh: true }) })
+  let reached = 0, misses = 0, said = -Infinity, vram: Vram | null = null
+  const end = (code: number, text: string) => {
+    const waitedMs = Date.now() - began, outsideGpu = vram ? outsideNow() : null, outside = code === STILL_GOING ? formatOutsideGpu(outsideGpu) : null
+    if (json) console.log(JSON.stringify({ ok: code === 0, timedOut: code === STILL_GOING, needMb, streak, reached, waitedMs, vram, outsideGpu }))
+    if (code === 2) console.error(`heavy wait-vram: ${text}`)
+    else if (!json) console.log(`heavy: ${text} after ${secs(waitedMs)}${outside ? ` — ${outside}` : ''}`)
+    return code
+  }
+  const late = () => Date.now() - began >= maxMs
+  const timeout = () => end(STILL_GOING, `${vram?.freeMb ?? '?'} MB VRAM free and not ready in time (needs ${needMb} MB, ${reached}/${streak} readings)`)
+  for (let look = 0; ; look++) {
+    if (look && late()) return timeout()
+    const seen = read(look)
+    if (seen) {
+      vram = seen
+      misses = 0
+      if (needMb > seen.totalMb) return end(2, `${needMb} MB is more than the card's ${seen.totalMb} MB`)
+      // (nvidia-smi can take a second: a reading that came too late does not count.)
+      if (late()) return timeout()
+      reached = seen.freeMb >= needMb ? reached + 1 : 0
+      if (reached >= streak) return end(0, `${seen.freeMb} MB VRAM free (needs ${needMb} MB, ${streak} ${streak === 1 ? 'reading' : 'readings in a row'})`)
+    } else {
+      reached = 0
+      misses++
+      if (!vram || misses >= VRAM_MISSES) { vram = null; return end(2, 'nvidia-smi does not say how much VRAM is free') }
+    }
+    if (late()) return timeout()
+    if (!json && Date.now() - said > 30_000) {
+      said = Date.now()
+      const outside = formatOutsideGpu(outsideNow())
+      console.log(`heavy: waiting for ${needMb} MB VRAM: ${vram.freeMb} MB free, ${reached}/${streak} readings${outside ? ` — ${outside}` : ''}`)
+    }
+    // (A longer timer than that would end at once.)
+    await sleep(Math.min(intervalMs, Math.max(0, maxMs - (Date.now() - began)), 2 ** 31 - 1))
+  }
+}
+
+/** Whether `cwd` is not in `worktree`: another checkout's heavy.ts was called from there. */
+const cwdOutside = (worktree: string, cwd: string) => { const rel = relative(worktree, cwd); return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel) }
+/** Where a job was submitted from, in short: the checkout and the folder in it, or the folder alone when it is in none of that checkout. */
+export function formatWhere(worktree: string, cwd: string) {
+  if (cwdOutside(worktree, cwd)) return basename(cwd)
+  const rel = relative(worktree, cwd)
+  return rel ? `${basename(worktree)}/${rel}` : basename(worktree)
+}
+
 function status({ last = 10, json = false }: { last?: number; json?: boolean } = {}) {
   const live = liveTickets(), cfg = readConfig(), seen = lookAround('gpu', live, cfg), { vram, ram, now, heldRam } = seen
   const legacy = legacyLock(), turns = gpuTurns(), done = readLog().slice(-last)
-  const maxTurns = Number(process.env.ENGINE_TURNS ?? 4), outsideQueue = outsideQueueProcs(live)
+  const maxTurns = Number(process.env.ENGINE_TURNS ?? 4), outsideQueue = outsideQueueProcs(live), outsideGpu = outsideGpuProcs(live)
   const budget = ramBudget(live, cfg, ram, now, heldRam)
   const running = live.filter((t) => t.state === 'running').map((t) => ({ ...t, nowRamMb: heldRam.get(t.id) ?? null, ramToComeMb: ramToCome(t, now, heldRam) }))
   // (A CPU job's runner does not look at the card.)
   const waiting = live.filter((t) => t.state !== 'running').map((t) => ({ ...t, waitReason: explainWait(t, live, cfg, { ...seen, vram: t.cls === 'gpu' ? vram : null, gpuTurns: turns }) }))
-  if (json) { console.log(JSON.stringify({ ...cfg, maxTurns, vram, ram, ramBudget: budget, outsideQueue, running, waiting, legacy, turns, last: done }, null, 2)); return }
-  const where = (t: Ticket) => (t.worktree === t.cwd ? basename(t.worktree) : `${basename(t.worktree)}/${relative(t.worktree, t.cwd)}`)
+  if (json) { console.log(JSON.stringify({ ...cfg, maxTurns, vram, ram, ramBudget: budget, outsideQueue, outsideGpu, running, waiting, legacy, turns, last: done }, null, 2)); return }
+  const where = (t: Ticket) => formatWhere(t.worktree, t.cwd)
   const name = (t: Pick<Ticket, 'kind' | 'label'> & Partial<Pick<Ticket, 'alone' | 'exclusive'>>) => `${jobName(t)}${t.alone ? ' [alone]' : t.exclusive ? ' [exclusive]' : ''}`
   const mode = cfg.overlap ? `up to ${cfg.gpuSlots} gpu + ${cfg.cpuSlots} cpu jobs (VRAM headroom ${cfg.vramHeadroomMb} MB)` : 'one heavy job at a time'
-  const vramLine = vram ? `  VRAM: ${vram.usedMb}/${vram.totalMb} MB used (${vram.freeMb} MB free)` : ''
+  const vramLine = vram ? `  VRAM: ${vram.usedMb}/${vram.totalMb} MB used (${vram.freeMb} MB free)${Number.isFinite(vram.utilPct) ? `, ${vram.utilPct}% util` : ''}` : ''
   const reserved = budget && budget.reservedToComeMb > 0 ? `, reserved ${budget.reservedToComeMb} MB -> ${budget.availableForNewMb} MB budget` : ''
   const ramLine = ram ? `  RAM: ${ram.freeMb} MB free (headroom ${cfg.ramHeadroomMb} MB${reserved})` : ''
   const out = [`heavy queue: ${mode}${vramLine}${ramLine}  (log ${LOG})`]
@@ -1605,13 +1833,15 @@ function status({ last = 10, json = false }: { last?: number; json?: boolean } =
   waiting.forEach((t, i) => out.push(`  ${i + 1}. ${t.id}  ${name(t)}  ${where(t)}  waiting ${secs(now - t.submitted)}${t.vramMb ? ` vram ${t.vramMb} MB` : ''} ram ${ramNeed(t)} MB${t.prio ? ` prio ${t.prio > 0 ? 'high' : 'low'}` : ''} — ${t.waitReason ?? 'ready'}`))
   const outside = formatOutsideQueue(outsideQueue)
   if (outside) out.push(outside)
+  const onCard = formatOutsideGpu(outsideGpu)
+  if (onCard) out.push(onCard)
   const others = (list: LockHolder[]) => list.filter((l) => !l.queue)
   out.push(`lanes still on flock (${LEGACY_LOCK}): ${others(legacy.held).map((l) => `holding pid ${l.pid} ${l.what.slice(0, 100)}`).join('; ') || 'none holding'}; ${others(legacy.waiting).length} waiting`)
   for (const l of others(legacy.waiting)) out.push(`    waiting pid ${l.pid} ${l.what.slice(0, 110)}`)
   out.push(`GPU turns (${turns.length}/${maxTurns}): ${turns.length ? '' : 'none held'}`)
   for (const h of turns) out.push(`  turn ${h.turn}: pid ${h.pid} since ${h.since ? secs(now - h.since) : '?'} ago: ${h.what.slice(0, 110)}`)
   out.push(`last ${done.length}:`)
-  for (const e of done) out.push(`  ${new Date(e.ended).toTimeString().slice(0, 8)}  ${e.how.padEnd(9)} exit ${String(e.code ?? '-').padEnd(3)} wait ${secs(e.waitMs).padEnd(8)} run ${secs(e.runMs).padEnd(8)} ${e.peakRamMb ?? e.peakRssMb ? `${((e.peakRamMb ?? e.peakRssMb)! / 1024).toFixed(1)} GB` : '-'}  ${name(e)}  ${basename(e.worktree ?? '')}`)
+  for (const e of done) out.push(`  ${new Date(e.ended).toTimeString().slice(0, 8)}  ${e.how.padEnd(9)} exit ${String(e.code ?? '-').padEnd(3)} wait ${secs(e.waitMs).padEnd(8)} run ${secs(e.runMs).padEnd(8)} ${e.peakRamMb ?? e.peakRssMb ? `${((e.peakRamMb ?? e.peakRssMb)! / 1024).toFixed(1)} GB` : '-'}  ${name(e)}  ${basename(e.cwd && e.worktree && cwdOutside(e.worktree, e.cwd) ? e.cwd : e.worktree ?? '')}`)
   console.log(out.join('\n'))
 }
 
@@ -1652,6 +1882,7 @@ const USAGE = `usage:
   node engine/heavy.ts stats [--since <dur>] [--json]   (default 1h, positive duration in s/m/h/d or all)
   node engine/heavy.ts overlap <id> [--json]   (jobs that ran beside it, and for how long)
   ${WINDOW_USAGE}   (jobs that ran in that time; <time>: ISO-8601 with timezone, epoch ms, -<duration> or now)
+  ${WAIT_VRAM_USAGE}   (before submitting: until that much GPU memory is free; takes no place in the queue; exit ${STILL_GOING}: not yet when --max was up)
   node engine/heavy.ts cancel <id>
   node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 kinds: ${Object.entries(KINDS).map(([k, v]) => `${k} (${v.cls}${v.vramMb ? `, ${v.vramMb} MB` : ''}, ram ${v.ramMb} MB)`).join(', ')}`
@@ -1663,6 +1894,7 @@ async function main() {
   if (!cmd || cmd === '--help' || cmd === 'help') { console.log(USAGE); return 0 }
   if (cmd === 'stats') return stats(argv)
   if (cmd === 'overlap') return overlap(argv)
+  if (cmd === 'wait-vram') return waitVram(argv)
   if (cmd === 'status') { const { opts } = parseHeavyArgs(argv); status({ last: Number(opts.last ?? 10), json: !!opts.json }); return 0 }
   if (cmd === 'wait') { const { opts, rest } = parseHeavyArgs(argv.slice(1)); return waitFor(argv[0] ?? rest[0], opts.max ? Number(opts.max) * 1000 : Infinity) }
   if (cmd === 'cancel') return cancel(argv[0])
@@ -1696,6 +1928,9 @@ async function main() {
       assetId = resolveWorkbenchSuite(rest[0], valueOf(rest, 'shots')).assetId
     } catch { /* a suite it cannot read: the folder alone */ }
   }
+  // Looked at before it is submitted, as it may have begun to fill the card right after.
+  const { cls, vramMb } = KINDS[kind]
+  const full = cls === 'gpu' ? submitVramAdvice(cls, opts.vram !== undefined ? Number(opts.vram) : vramMb, readConfig().vramHeadroomMb, liveTickets({ readOnly: true }), probeGpuVram()) : null
   const job = submit(kind, rest, {
     prio: opts.prio ?? 'normal', label: opts.label ?? '',
     vramMb: opts.vram !== undefined ? Number(opts.vram) : null, ramMb: opts.ram !== undefined ? Number(opts.ram) : null, exclusive: !!opts.exclusive, alone: !!opts.alone,
@@ -1705,6 +1940,7 @@ async function main() {
   // On stderr: what is read from stdout is the job alone.
   const pre = opts.ram !== undefined ? submitRamAdvice(kind, opts.label ?? '', Number(opts.ram), readLog()) : null
   if (pre) console.error(`heavy: note: --ram ${pre.reservedMb} MB for ${kind} ${opts.label} is ${(pre.reservedMb / pre.peakMb).toFixed(1)}x its recent peak (${pre.peakMb} MB); omit --ram to auto-size or pass --ram ${pre.suggestedMb}`)
+  if (full) console.error(full)
   if (submitOnly) return 0
   return waitFor(job.id)
 }
