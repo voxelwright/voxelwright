@@ -13,7 +13,7 @@ import { limbRigFor } from '../characters/character-ik.ts'
 import { wearMotion } from '../characters/motion-match.ts'
 import { motionWear } from '../characters/motion-wear.ts'
 import { Contact, parseMotionSet } from '../characters/motion-set.ts'
-import { course } from './motion/course.mjs'
+import { course, FLOOR } from './motion/course.mjs'
 import { lowest, shoeVertices, skinnedMiddle } from './motion/skin.mjs'
 import { street } from './motion/street.mjs'
 import { compare } from './motion/compare.mjs'
@@ -345,6 +345,35 @@ for (const fps of [30, 60, 120]) {
     assert.deepEqual([...inst.landing], [0, 0], `landing at ${fps} Hz, frame ${i}, a shoe is let down out of the jump`)
   }
   assert.ok(frames > 0, 'back to the motion set after a jump')
+}
+
+// Nor is getting up from a heavy landing, 4.2 m below a ledge. There a shoe was pressed down for the last frame of the
+// blend, 2.3 to 0.2 cm, and sprang up 3.4 cm in the next. It rises by 2.1 cm a
+// frame at most without that, so 2.5 cm is the limit at 60 Hz. No shoe is let down there at any rate.
+for (const fps of [60, 120]) {
+  const low = -42, c = course({ asset: fitted, fps, floor: 60, blocks: [[-60, low - 4, 60, 60, low, 600]], beforePose(p) {
+    // The page's sampler answers with the body's own height where there is no floor near it.
+    p.footGround = () => Math.abs(p.at[1] - FLOOR - low) < 4 ? FLOOR + low : p.at[1]
+  } })
+  let shown = { at: [0, 0, 0] }, off = false, last, highest = 0, frames = 0
+  for (let i = 0; i < 5 * fps && frames < 0.25 * fps; i++) {
+    off ||= shown.at[2] >= 61
+    const landed = shown.take
+    shown = c.step(off ? [] : ['KeyW'])
+    if (!frames && !(landed && !shown.take)) continue
+    frames++
+    const { inst } = shown, m = inst.model
+    const heights = FITTED_SOLES.map(v => 10 * m[5] * lowest(fitted, inst.currJoints, v, () => (low - m[13]) / m[5]).y)
+    for (const k of [0, 1]) {
+      const rise = last ? heights[k] - last[k] : 0, at = `${((frames - 1) / fps).toFixed(3)} s after a heavy landing at ${fps} Hz`
+      highest = Math.max(highest, rise)
+      assert.ok(fps > 60 || rise < 2.5, `${at} a shoe springs up ${rise.toFixed(1)} cm in a frame`)
+      assert.ok(!inst.landing[k], `${at} a shoe is let down`)
+    }
+    last = heights
+  }
+  assert.ok(frames >= 0.25 * fps && last.every(up => up > -1.5 && up < 10), 'stands on the lower floor')
+  console.log(`  after a heavy landing at ${fps} Hz a shoe rises ${highest.toFixed(1)} cm a frame at most`)
 }
 
 // A clip of its own holds the shoes 90 cm up. They come down from there, not from where they last stood on the road.
