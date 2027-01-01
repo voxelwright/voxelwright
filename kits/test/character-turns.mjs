@@ -482,30 +482,44 @@ console.log('character-turns: ok')
 // The sprint turn that brakes on one shoe and goes round on it has that shoe and then the other down in its recording, turning and skidding by 9 and
 // 25 cm at the ball of the foot, so neither was marked and nothing held them: from 4 m/s to a stand he slid on two moving shoes. They are planted now. Read from 200 to 700 ms after the keys turn, which is the braking
 // and the push off: how long no toe stands, of a turn begun by that take on either side, on average and at the worst.
+// The same for `turn-sprint-180-e`, whose two shoes were missed as well, and which was left half way for a place in another take where no shoe comes down for six frames.
+// So where one turn right round goes over to another, a shoe of the new one is down within a tenth of a second of its own time.
 {
-  const STANDS = 50, MEAN = 250, WORST = 350 // cm a second, ms
+  const STANDS = 50, ALLOWED = { b: { 30: [250, 350], 60: [250, 350] }, e: { 30: [290, 400], 60: [260, 350] } } // cm a second; ms on average and at the most
   const asset = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose), rig = limbRigFor(asset), { set } = asset.motion.index
   for (const fps of [30, 60]) {
-    const q = fps / 60, slid = []
-    let worst = 0, where = ''
+    const q = fps / 60, slid = { b: [], e: [] }, waits = []
     for (const [there, back] of [['KeyW', 'KeyS'], ['KeyA', 'KeyD'], ['KeyD', 'KeyA']]) for (let moment = 0; moment < 48; moment += 2) {
       const go = (70 + moment) * q, c = course({ asset, slope: 0, fps })
-      let was, turn = '', ms = 0
+      let was, turn = '', ms = 0, cuts = 0, from = ''
       for (let i = 0; i < go + 42 * q; i++) {
         const { inst, anchor } = c.step(i < 20 * q ? [] : ['ShiftLeft', i < go ? there : back]), m = inst.model, after = (i - go + 1) * 1000 / fps
         const toes = [rig.toeL, rig.toeR].map((n) => [0, 2].map((a) => 10 * (anchor[a] + m[12 + a] + [0, 1, 2].reduce((v, k) => v + m[4 * k + a] * inst.worldMats[n * 16 + 12 + k], 0))))
         if (i >= go && inst.matched) turn ||= set.takes[inst.matcher.now.take].name.match(/^turn-sprint-.*/)?.[0] ?? ''
+        const now = inst.matched ? inst.matcher.now : null, take = now && set.takes[now.take]
+        if (i >= go && now && now.cuts !== cuts && [from, take.name].every((name) => /^turn-.*-180-/.test(name))) {
+          const at = Math.round(now.time * set.fps)
+          let n = 0
+          while (at + n < take.count && !set.contacts[take.first + at + n]) n++
+          waits.push({ n, where: `${there} to ${back}, moment ${moment}, ${from} to ${take.name} at ${now.time.toFixed(2)} s` })
+        }
+        if (now) { cuts = now.cuts; from = take.name }
         if (after > 200 && after < 701 && toes.every((toe, k) => Math.hypot(toe[0] - was[k][0], toe[1] - was[k][1]) * fps > STANDS)) ms += 1000 / fps
         was = toes
       }
-      if (!/^turn-sprint-180-b-/.test(turn)) continue
-      slid.push(ms)
-      if (ms > worst) { worst = ms; where = `${there} to ${back}, moment ${moment}, ${turn}` }
+      slid[turn.match(/^turn-sprint-180-([be])-/)?.[1]]?.push({ ms, where: `${there} to ${back}, moment ${moment}, ${turn}` })
     }
-    const mean = slid.reduce((a, b) => a + b, 0) / slid.length
-    console.log(`${slid.length} sprints turned round on one shoe at ${fps} Hz: of the half second of braking and pushing off no toe stands for ${mean.toFixed(0)} ms on average, ${worst.toFixed(0)} at the most (${where})`)
-    assert.ok(slid.length >= 10, `only ${slid.length} sprints turned round by turn-sprint-180-b at ${fps} Hz`)
-    assert.ok(mean < MEAN && worst < WORST, `sprints turned round on one shoe at ${fps} Hz: no toe stands for ${mean.toFixed(0)} ms on average (${MEAN} allowed) and ${worst.toFixed(0)} at the most (${WORST} allowed): ${where}`)
+    const late = waits.reduce((a, b) => b.n > a.n ? b : a), waited = `${waits.length} changes from one turn right round to another at ${fps} Hz: a shoe of the new take is down ${late.n} of its frames later at the most (3 allowed; ${late.where})`
+    console.log(waited)
+    assert.ok(waits.length >= 20, `only ${waits.length} changes from one turn right round to another at ${fps} Hz`)
+    assert.ok(late.n <= 3, waited)
+    for (const [take, turns] of Object.entries(slid)) {
+      const mean = turns.reduce((a, b) => a + b.ms, 0) / turns.length, worst = turns.reduce((a, b) => b.ms > a.ms ? b : a), [most, longest] = ALLOWED[take][fps]
+      const says = `sprints turned round by turn-sprint-180-${take} at ${fps} Hz: of the half second of braking and pushing off no toe stands for ${mean.toFixed(0)} ms on average (${most} allowed), ${worst.ms.toFixed(0)} at the most (${longest} allowed; ${worst.where})`
+      console.log(`${turns.length} ${says}`)
+      assert.ok(turns.length >= 10, `only ${turns.length} sprints turned round by turn-sprint-180-${take} at ${fps} Hz`)
+      assert.ok(mean < most && worst.ms < longest, says)
+    }
   }
 }
 

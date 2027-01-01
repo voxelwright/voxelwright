@@ -172,6 +172,11 @@ export function* indexMotion(asset: CharacterAsset, set: MotionSet, clips: reado
       rootAt(set, take, i, from); rootAt(set, take, Math.min(take.count - 1, i + AHEAD[AHEAD.length - 1] * set.fps), to)
       if (Math.hypot(to[0] - from[0], to[1] - from[1]) < STANDS && Math.abs(wrap(to[2] - from[2])) < 0.05) open[take.first + i] = 0
     }
+    // (Nor, in a turn right round, where neither shoe stands for a while: a body that brakes and came in there glided on till one did, #2962.)
+    if (take.tags.includes('turn') && take.tags.includes('180')) for (let i = 0, n = 0; i < take.count; i = n + 1) {
+      for (n = i; n < take.count && !set.contacts[take.first + n];) n++
+      if (n - i >= GLIDES && n < take.count) open.fill(0, take.first + i, take.first + n - 1)
+    }
     for (let i = 0; i < take.count; i++) {
       const f = take.first + i, o = f * SIZE
       // How it moves is between the frames to each side (round again in a loop).
@@ -203,6 +208,8 @@ export function* indexMotion(asset: CharacterAsset, set: MotionSet, clips: reado
   return { set, features: raw, scale, takeOf, open, goes }
 }
 
+/** So many frames with no shoe down are no stride: the longest flight of a sprint is four. */
+const GLIDES = 6
 /** A take that gets no further than this in the second to come stands (cells). */
 const STANDS = 0.6
 /** How much of a full run (70 cells a second) a body standing still already counts as going, when ways are told apart. */
