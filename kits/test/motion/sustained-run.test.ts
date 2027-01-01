@@ -302,6 +302,15 @@ for (const fps of rates) {
       assert.deepEqual(verdict(run), on ? ['column', 'not-by-runner'] : ['column', 'not-by-runner', 'switch-off'])
     }
   })
+  test(`refused: the same doorways behind a pane of glass the runner does break, at ${fps} Hz`, { skip }, () => {
+    for (const order of ['plaster-glass', 'glass-plaster'] as const) {
+      const run = sustainedRun({ order, fps, on: true, opened: true, pane: true })
+      // They did go through something, twice, so the strike is spent and the column stands. Only the walls were not theirs.
+      assert.deepEqual(run.events.map(e => e.outcome), ['through'])
+      assert.deepEqual(verdict(run), ['not-by-runner'])
+      assert.deepEqual(run.walls.map(w => w.broken), [0, 0])
+    }
+  })
   for (const press of ['between', 'cancel'] as const) {
     test(`${press === 'between' ? 'letting go' : 'cancel'} between the walls: the second stops the run, at ${fps} Hz`, { skip }, () => {
       const run = sustainedRun({ fps, on: true, press }), [first, second] = run.walls
@@ -345,6 +354,16 @@ for (const fps of rates) {
     const run = sustainedRun({ fps, on: true, floor: { by: -3, from: 8 } })
     assert.equal(run.walls[1].exit, null)
     assert.equal(run.walls[1].broken, 0)
+  })
+  // The floor falls away 3 cells before the face, so they come to it just as the feet leave the edge. No strength without
+  // footing, at any rate: at 30 Hz the core gave it for the rest of the step that began on the floor.
+  const todo = fps === 30 ? 'waits for the core: no strength for a runner whose feet are off the ground' : false
+  test(`a drop 3 cells before the second wall: it stands, at ${fps} Hz`, { skip, todo }, () => {
+    const run = sustainedRun({ fps, on: true, floor: { by: -3, from: 3 } }), [first, second] = run.walls
+    assert.ok(first.broken, 'the hold was good until there')
+    assert.equal(second.exit, null)
+    assert.equal(second.broken + second.removed.own + second.removed.elsewhere, 0)
+    assert.ok(gap(run).length, 'they did leave the floor')
   })
   for (const [name, options] of Object.entries({
     'between the walls': { jump: 145 }, 'off the step': { jump: 124, floor: { by: -3, from: 'first' } },

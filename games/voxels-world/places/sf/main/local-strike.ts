@@ -24,6 +24,18 @@ export function strikeEnabled(query: URLSearchParams, realm: string | undefined,
   return realm === 'sf' && !released && !shared && query.get('poweredStrike') === '1'
 }
 
+/**
+ * Whether the player is out of their own hands: dead, under arrest, being put somewhere by the game, or on a trip. None of
+ * them covers the strike's mode or lays the body down by itself. Asked before every step, so each ends a hold at once and
+ * none can begin till it is over. A getter for each, so that leaving one out is a type error.
+ */
+export const outOfHand = (is: {
+  readonly health: () => number
+  readonly police: () => { readonly phase: string } | null | undefined
+  readonly recovering: () => boolean
+  readonly visiting: () => number
+}) => () => is.health() <= 0 || is.police()?.phase === 'busted' || is.recovering() || is.visiting() > 0
+
 const banner = (headline: string, detail: string, progress?: number) =>
   eventBannerView({ tone: 'mission', headline, detail, progress }, 0)
 const ready = banner('Ready', 'Release', 1), released = banner('Strike', 'Released')

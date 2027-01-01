@@ -9,9 +9,10 @@ import { bindUseButton, input } from '../../../engine/page/input.ts'
 import { createAppHsm } from '../../../engine/runtime/app-hsm.ts'
 import { createToldScratch, LIVE, read, readInto } from '../../../engine/page/told.ts'
 import { homecoming } from '../../../engine/page/homecoming.ts'
-import { localStrike, POWERED_STRIKE, strikeEnabled, type StrikePort } from '../places/sf/main/local-strike.ts'
+import { localStrike, outOfHand, POWERED_STRIKE, strikeEnabled, type StrikePort } from '../places/sf/main/local-strike.ts'
 import { SUSTAINED_MASS } from '../../../kits/combat/powered-strike.ts'
 import { MAT } from '../../../engine/page/ray-hit.ts'
+import { BUST_SECONDS, OUTCOME_HOLD_SECONDS, PoliceSystem } from '../src/police.ts'
 import { course, START } from '../../../kits/test/motion/course.mjs'
 
 test('only an explicit local solo SF opt-in offers the extra tool', () => {
@@ -639,6 +640,120 @@ test('a sustained run is told step by step and every exit takes it away', t => {
   assert.equal(tool.wantsStep(), false)
   assert.equal(tool.feedback(16), null)
   assert.deepEqual(edits, [])
+})
+
+// A runner beside a wall, whose hands and place may be taken by the game. `outOfHand` is the one the page uses, with the
+// real police and the real health behind it.
+function takenRunner(t: TestContext) {
+  const { controls } = controlsFor(t)
+  const { me } = course({ fps: 60 })
+  const body = { aloft: false, isDown: false, carEntryPose: null as unknown, phone: false, climbing: false }
+  const feet = { at: [0, 0, 5], yaw: 0, speed: 70 }
+  const player = Object.create(me, {
+    feet: { value: feet }, aloft: { get: () => body.aloft }, isDown: { get: () => body.isDown },
+    carEntryPose: { get: () => body.carEntryPose },
+    doings: { get: () => ({ ...me.doings, phone: body.phone, vaulting: body.climbing }) },
+  })
+  let police: PoliceSystem | null = null
+  const health = new PlayerHealth(() => {}, () => police?.phase === 'busted')
+  police = new PoliceSystem({
+    groundAt: () => 0, hasLos: () => true, spawnCruiser: () => ({ id: 1, x: 80, y: 0, z: 0, heading: 0 }),
+    whereCruiser: (_id, out) => { out.set([80, 0, 0, 0, 0]); return true }, guideCruiser() {}, setCruiserSiren() {}, removeCruiser() {},
+  }, health, 1337)
+  const game = { recovering: false, visiting: 0, page: false }
+  const gone = outOfHand({ health: () => health.health, police: () => police, recovering: () => game.recovering, visiting: () => game.visiting })
+  const edits: unknown[] = []
+  const tool = localStrike(controls, player, {
+    world_stops: (_x, y, z) => Number(z === 0 || y < 0), world_kind: () => MAT.PLASTER,
+  }, (...args) => edits.push(args), () => game.page || gone())
+  tool.pick(true)
+  assert.ok(controls.press)
+  const reply = (times = 1) => { for (let i = 0; i < times; i++) tool.step(1 / 60, [{ id: me.id, speed: feet.speed, feet: 1, aloft: false }], 0) }
+  return { controls, press: controls.press, tool, reply, edits, feet, body, game, health, police }
+}
+
+test('an arrest ends the hold at once, and no strike begins till it is over', t => {
+  const { press, tool, reply, edits, police, feet } = takenRunner(t)
+  const suspect = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, driving: false, vehicleKey: null, indoors: false }
+  const world = () => { police.step(1 / 60, suspect); reply() }
+  press(true)
+  reply(40)
+  assert.ok(tool.smash())
+  police.setWantedLevel(1, [0, 0, 0])
+  feet.speed = 0
+  for (let i = 0; i < 60 * (BUST_SECONDS + 20) && police.phase !== 'busted'; i++) {
+    assert.ok(tool.smash(), 'chased and cornered, they still hold it')
+    world()
+  }
+  assert.equal(police.phase, 'busted')
+  assert.equal(tool.smash(), null, 'the step after the arrest is told of no strength')
+  assert.equal(tool.feedback(16), null)
+  // They may still run under the banner. Neither the old hold nor a new press is worth anything.
+  feet.speed = 70
+  press(false)
+  world()
+  for (let i = 1; i < 60 * (OUTCOME_HOLD_SECONDS - 0.2); i++) {
+    if (i % 50 === 1) press(true)
+    if (i % 50 === 45) press(false)
+    world()
+    assert.equal(police.phase, 'busted')
+    assert.equal(tool.smash(), null)
+    assert.equal(tool.wantsStep(), false)
+  }
+  press(true)
+  for (let i = 0; i < 60; i++) world()
+  assert.equal(police.phase, 'clear')
+  assert.equal(tool.smash(), null, 'a button held through it needs a fresh press')
+  press(false)
+  reply(12)
+  assert.deepEqual(edits, [])
+  press(true)
+  reply(40)
+  assert.ok(tool.smash(), 'and then it is theirs again')
+})
+
+// Everything in the game that takes the controls or the body from the player, by how it does so (the table in
+// powered-strike.md). `take` may lie over the strike's mode, neutralise movement, or only be known to the page.
+test('whatever takes the player away ends the hold, fires nothing, and lets no strike begin', t => {
+  const { controls, press, tool, reply, edits, body, game, health, police } = takenRunner(t)
+  const mode = (name: string, more: object) => () => controls.push({ name, ...more })
+  const set = <T extends object, K extends keyof T>(on: T, key: K, value: T[K]) => () => { const was = on[key]; on[key] = value; return () => { on[key] = was } }
+  const states: [string, () => () => void][] = [
+    ['dead', () => { assert.ok(health.damage({ kind: 'police', amount: 1000 }, { x: 0, z: 0 })); return () => health.restore() }],
+    ['under arrest', () => {
+      police.setWantedLevel(1, [0, 0, 0])
+      assert.ok(police.surrender({ x: 0, z: 0 }))
+      return () => police.reset()
+    }],
+    ['being put somewhere after it', set(game, 'recovering', true)],
+    ['on a trip', set(game, 'visiting', 1)],
+    ['knocked down', set(body, 'isDown', true)],
+    ['being put in a car', set(body, 'carEntryPose', {})],
+    ['climbing', set(body, 'climbing', true)],
+    ['reading a phone', set(body, 'phone', true)],
+    ['a reset, a pause, a menu or the podium', set(game, 'page', true)],
+    ['a scene of the way in, a garage or a store', mode('intro-cut', { solid: true, still: true, neutralMovement: true })],
+    ['lying knocked out', mode('knocked-out', { neutralMovement: true })],
+    ['driving', mode('mounted', { solid: true })],
+    ['the map or the tool wheel', mode('choosing', { solid: true, every: true })],
+  ]
+  for (const [name, take] of states) {
+    press(true)
+    reply(40)
+    assert.ok(tool.smash(), `${name}: held before it`)
+    const back = take()
+    assert.equal(tool.smash(), null, name)
+    press(false)
+    reply(12)
+    press(true)
+    reply(40)
+    assert.equal(tool.smash(), null, `${name}: no new strike`)
+    press(false)
+    reply(12)
+    back()
+    reply(12)
+    assert.deepEqual(edits, [], name)
+  }
 })
 
 test('the page counts a jump and a hard blow, and not a nudge', () => {

@@ -36,13 +36,38 @@ node --test kits/test/motion/sustained-run.test.ts
 
 The order is `plaster-glass`, `glass-plaster`, `plaster-wood` or `wood-plaster`. Plaster is 2 cells deep, glass and wood 3, all 72 wide and 32 high, 70 cells apart, with a 24 × 24 steel column 70 cells further. `off` and `on` get the same keys and the same single press from 0.8 s to 5.5 s. `early` is one short press let go at the first wall. Add `steer` to turn 30 degrees behind the second wall, `back` to walk home through both holes, or `log` for every frame. With a core that lacks the rule `on` refuses to run, and its tests are skipped as `core without living_smash`.
 
-`verdict` lists every reason a run is not one sustained passage. Its limits are in `LIMITS`. The slowest allowed forward speed is a jog, 37 cells/s, measured from 8 cells before the first face until the back of the body clears the second wall.
+`verdict` lists every reason a run is not one sustained passage. A wall counts as broken by the runner only if cells in their way left it in the very step for which the solver counts a break. `opened` with `pane` is the case that shows why: somebody else opens each wall, and the runner breaks a pane of glass in front of it. Its limits are in `LIMITS`. The slowest allowed forward speed is a jog, 37 cells/s, measured from 8 cells before the first face until the back of the body clears the second wall.
 
 Baseline with core release `491c2b4e20be`, at 30, 60 and 120 Hz. With the switch off the front of the body stops at the first face within 0.05 cells, for plaster, glass and wood alike, and no wall loses a cell. One early release on this thin plaster removes 122 to 128 cells. The hole does not pass the body, but the controller takes its edge for a ledge and climbs over the wall (`wallClimb`), then stops at the second one.
 
-A step down does not end it. Up to 0.15 s without footing in one stretch keeps the hold, if the floor is no more than 4 cells below the feet and the body is not going up. No strength is given meanwhile. Each stretch has its own time, so a flight of steps can be run down. A bounce goes up and ends it. Letting go in the air strikes nothing, then or on landing. In the course a 3-cell step takes the footing for 0.10 to 0.12 s and 4 cells for 0.17 s or more, which ends it. Two or three cells up behind a wall keep the feet on the floor. A wall met before the footing is back stands.
+A step down does not end it. Up to 0.15 s without footing in one stretch keeps the hold, if the floor is no more than 4 cells below the feet and the body is not going up. No strength is given meanwhile: whoever has no foot on the ground breaks nothing, and the strength is back with the first step that begins on it. Each stretch has its own time, so a flight of steps can be run down. A bounce goes up and ends it. Letting go in the air strikes nothing, then or on landing. In the course a 3-cell step takes the footing for 0.10 to 0.12 s and 4 cells for 0.17 s or more, which ends it. Two or three cells up behind a wall keep the feet on the floor. A wall met before the footing is back stands.
 
 An answer that covers several steps says only how they ended, so all of its time counts as air. Two answers of 0.1 s that both end in the air end the run.
+
+### What ends a hold
+
+Each of these ends it with the next mover step at the latest, fires nothing, and lets no strike begin till it is over. After it a fresh press is needed.
+
+| State | How the tool knows | Where |
+| --- | --- | --- |
+| Dead, up to the hospital | health is 0, then recovery is at work | `outOfHand` |
+| Under arrest, up to the release | the police phase is `busted`, then recovery is at work | `outOfHand` |
+| Put somewhere by the game (stuck, out of the sea, hospital, station) | recovery is at work, its `recovery` mode, and the new place resets the tool | `outOfHand`, `recovery.ts`, `physics-bridge.ts` |
+| Fast travel and other trips | a trip is on, and the new place resets the tool | `outOfHand`, `physics-bridge.ts` |
+| Knocked down, getting up | `isDown`, `doings.down`, `doings.rising` | `allowed()` |
+| Knocked out among others | `isDown`, and its mode neutralises movement | `allowed()`, `knocked-out.ts` |
+| Getting into a car, being in one | `carEntryPose`, `riding`, the `mounted` mode | `allowed()`, `tools-api.ts` |
+| A phone in hand | `doings.phone` (one they only arrived with is put away by the press) | `allowed()` |
+| A scene of the way in, a garage, a store, the first view | a solid mode over the strike's | `allowed()` |
+| A chase or a walk inside the way in | nothing: the player has the controls, and the strike | |
+| Map, tool wheel, menus, typing, Studio, race menu | a solid mode over the strike's | `allowed()` |
+| Pause, a city reset, the podium | asked for by name | `tools-api.ts` |
+| Passive mode, the staff in hand, a shielded city | asked for by name | `allowed()`, `tools-api.ts` |
+| Time stopped or wound back | cancelled in each frame of it | `combat-spells.ts` |
+| A lost mover | resets the tool | `physics-bridge.ts` |
+| A climb, a jetpack, a canopy, water, carrying, an emote | asked for by name | `allowed()` |
+
+`allowed()` and `outOfHand` are in `local-strike.ts`.
 
 ## Local SF playtest
 
@@ -55,7 +80,7 @@ For local solo play, open `/sf/?poweredStrike=1` when serving `engine/dist-sf`, 
 
 In the local storefront check, an automated keyboard and mouse tap and a scripted hold each registered one hit on glass. Physical devices and passage through the storefront remain unverified.
 
-The SF adapter samples the current body's mover reply after movement. While a gesture is active it requests ticks even when all bodies sleep. Sleeping walkers omit `LIVE`, so only previously confirmed support for the same body carries over, with zero running speed. A tap between replies still reaches the next simulation step. Each contact tags its own non-igniting strike on the page. The tag stays with that impact even when the world worker replies late. The mover receives the same blast as before. The tool leaves locomotion and appearance alone.
+The SF adapter samples the current body's mover reply after movement. While a gesture is active it requests ticks even when all bodies sleep. Sleeping walkers omit `LIVE`, so only previously confirmed support for the same body carries over, with zero running speed. A tap between replies still reaches the next simulation step. Each contact tags its own non-igniting strike on the page. The tag stays with that impact even when the world worker replies late. The mover receives the same blast as before. The tool leaves appearance alone, and locomotion too but for a sustained run. While one is held from 55 cells/s on, the page does not steer the runner round what stands in the way and starts no vault or step-up by itself (`Me.powered`). The jump key still jumps or climbs, and ends the hold. From 22 cells/s down all of that is back.
 
 ### Check the strike readout
 
