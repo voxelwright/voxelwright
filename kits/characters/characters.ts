@@ -2258,9 +2258,18 @@ export function createCharacterRenderer(
       // A remote player's character (presence.ts sets `avatar`) or a resident's skin loads the first time it is wanted.
       const want = p.own || (id && (!p.avatar || id === p.avatar)) ? undefined : skinFor(p)
       if (want && want !== id && loading.size === 0 && !failedResidentLoads.has(want)) {
-        // (A player's own body is tried again in a while: a line that failed once must not leave them in the default one for good.)
+        // (A player's own body is tried again in a while: a line that failed once must not leave them in the default one for good.
+        // If every skin in the resident roster failed transiently with none loaded, retry the roster after the same cooldown (#3252).)
         const theirs = want === p.avatar
-        void load(want).catch(() => { failedResidentLoads.add(want); if (theirs) setTimeout(() => failedResidentLoads.delete(want), 30_000) })
+        void load(want).catch(() => {
+          failedResidentLoads.add(want)
+          const allRosterFailed = !theirs && residentRoster.length > 0 && residentRoster.every(slug => !models.has(slug) && failedResidentLoads.has(slug))
+          if (theirs || allRosterFailed) {
+            const retrySlugs = theirs ? [want] : [...residentRoster]
+            const t = setTimeout(() => { for (const s of retrySlugs) failedResidentLoads.delete(s) }, 30_000) as unknown as { unref?: () => void }
+            t.unref?.()
+          }
+        })
       }
       if (!id) {
         return decline('loading')

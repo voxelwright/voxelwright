@@ -59,7 +59,7 @@ self.addEventListener('message', async (event: MessageEvent<Turn>) => {
       // A phone can still be waiting for the page's first tile attempt
       // (12 s) when 8 s expire. Allow its backoff and next attempt too.
       // PagedRuntime keeps replying and installing seeds in the meantime.
-      const surveyMs = DEVICE === 'phone' ? 30_000 : 8000
+      const surveyMs = activeTier === 2 || DEVICE === 'phone' ? 30_000 : 8000
       world = new PagedRuntime(core, turn.open, async b => podium ||
         need(core, b[0] - 64, b[2] - 64, b[3] + 64, b[5] + 64, 1, surveyMs))
     }

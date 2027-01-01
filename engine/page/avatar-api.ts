@@ -69,8 +69,10 @@ export interface AvatarControllerDeps {
   readonly query: URLSearchParams
   readonly sfResidents?: boolean
   readonly defaultResidentSkins?: boolean
+  /** Never render legacy blocky voxel character figures for player or NPCs; defaults to true whenever rigged player or resident characters are enabled (#3252). */
+  readonly noVoxelFigures?: boolean
   readonly afterNearPaint: Promise<void>
-  /** The character the player wears unless the address says otherwise (#1059): equipped once the near world has painted. `?avatar=0` keeps the voxel figure. */
+  /** The character the player wears unless the address says otherwise (#1059): equipped once the near world has painted (or after a bounded fallback wait). */
   readonly defaultPlayerAvatar?: string
   /** Reads the active Track C character PBR LOD tier (`'low' | 'med' | 'high'`, #1600) so lazy boot & post-device-loss creation inherit it immediately. */
   readonly getCharPbrLod?: () => 'low' | 'med' | 'high'

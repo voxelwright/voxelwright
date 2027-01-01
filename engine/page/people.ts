@@ -1969,6 +1969,8 @@ export interface People {
   footGround?: ((x: number, z: number, refY?: number) => number) | null
   /** While the player's own character is still loading (#1059), their voxel figure is not drawn, so it never shows for a moment and swaps. */
   hideOwn?: boolean
+  /** When true, never fall back to legacy blocky voxel character figures for any person (player or NPC): anyone not claimed by a skinned character stays hidden until a rig claims them (#3252). */
+  noVoxelFigures?: boolean
   /** True when at least one skinned character was prepared for the current frame (for TSR aux normal/albedo pass). */
   readonly hasSkinned: boolean
   /** Records skinned character albedo-demodulation aux draws into `march.surfaceAuxView` when TSR is active. */
@@ -2728,7 +2730,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           const side = dx * rx + dy * ry + dz * rz
           const vert = dx * ux + dy * uy + dz * uz
           if (Math.abs(side) > depth * tanX + pad || Math.abs(vert) > depth * tanY + pad) {
-            if (shadowPeopleCount < MAX_SHADOW_PEOPLE && offSq < 1400 * 1400) {
+            if ((!self.noVoxelFigures || chars) && shadowPeopleCount < MAX_SHADOW_PEOPLE && offSq < 1400 * 1400) {
               const so = shadowPeopleCount++ * 6
               shadowPeople[so] = at[0]; shadowPeople[so + 1] = at[1]; shadowPeople[so + 2] = at[2]
               shadowPeople[so + 3] = curYaw; shadowPeople[so + 4] = p.down ?? 0; shadowPeople[so + 5] = p.umbrella ? 1 : 0
@@ -2763,11 +2765,14 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         }
         if (p.nearEye) { EYE_VIEW.eye = view.eye; EYE_VIEW.right = view.right; EYE_VIEW.up = view.up; EYE_VIEW.forward = view.forward; EYE_VIEW.tanHalf = tanY; EYE_VIEW.aspect = aspect }
         const placed = chars ? chars.claim(p, off, p.nearEye && EYE_VIEW) : 'figure'
-        // (The voxel figure has no pose to ask: it is out of the way of any eye so near.)
-        if (p.nearEye && placed === 'figure') { p.nearEye.hidden = p.nearEye.close; p.nearEye.gear = !p.nearEye.close; p.nearEye.fade = p.nearEye.close ? 0 : 1; if (p.nearEye.hidden) { drawn.hidden++; continue } }
         if (shoes) p.shoeContacts = undefined
         if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = undefined
-        if (placed === 'hidden') { drawn.hidden++; continue }
+        if (placed === 'hidden' || (placed === 'figure' && self.noVoxelFigures)) {
+          if (p.nearEye && placed === 'figure') { p.nearEye.hidden = true; p.nearEye.gear = false; p.nearEye.fade = 0 }
+          drawn.hidden++; continue
+        }
+        // (The voxel figure has no pose to ask: it is out of the way of any eye so near.)
+        if (p.nearEye && placed === 'figure') { p.nearEye.hidden = p.nearEye.close; p.nearEye.gear = !p.nearEye.close; p.nearEye.fade = p.nearEye.close ? 0 : 1; if (p.nearEye.hidden) { drawn.hidden++; continue } }
         const claimedBySkinned = placed === 'skinned', carries = p.nearEye?.gear ?? true
         const boxBefore = n / EACH
         const lod = off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0

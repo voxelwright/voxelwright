@@ -9,8 +9,15 @@ import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../../
 
 import type { AvatarController, AvatarControllerDeps, CharacterCatalog, CharacterCatalogEntry, JustAddZExportEntry } from '../../engine/page/avatar-api.ts'
 export type { AvatarController, AvatarControllerDeps, CharacterCatalog, CharacterCatalogEntry, JustAddZExportEntry }
-/** How long (ms) the player's voxel figure stays hidden while their default character loads, before it is shown anyway. */
-const HIDE_OWN_WHILE_LOADING_MS = 12_000
+/** Maximum time (ms) character loading waits on `afterNearPaint` before starting anyway so a stalled scene/maker recovery behind the loader never leaves player & NPCs unskinned (#3252). */
+const AFTER_NEAR_PAINT_FALLBACK_MS = 10_000
+
+/** Per-attempt timeout (ms) and retry backoff delays (ms) for `/characters/manifest.json` (#3252). */
+const MANIFEST_FETCH_TIMEOUT_MS = 15_000
+const MANIFEST_RETRY_DELAYS_MS = [0, 1_000, 3_000] as const
+
+/** Shipped rigged fallback roster if `/characters/manifest.json` fails repeatedly so NPCs stay skinned rather than invisible or voxel (#3252). */
+const FALLBACK_RESIDENT_ROSTER: readonly string[] = ['style-c', SF_PLAYER_SKIN]
 
 /** Raw `.glb` files larger than this threshold (bytes) are automatically optimized server-side in dev mode. */
 const SERVER_OPTIMIZE_THRESHOLD_BYTES = 18 * 1024 * 1024
@@ -292,6 +299,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       device = next.device
       march = next.march
       folk = next.folk
+      if (riggedOnly) folk.noVoxelFigures = true
       if (!savedPlayerAvatar && !savedNpcDefault && savedNpcOverrides.size === 0 && !savedRoster) return
       const r = await ensureRenderer()
       if (savedRoster) r.setResidentRoster(savedRoster.residents, savedRoster.specialists)
@@ -312,17 +320,36 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   // Query string auto-equip: `?avatar=<slug>` and optional `?npcAvatar=<slug>` (local slugs only!)
   const initialAvatar = safeQuerySlug(query, 'avatar')
   const avatarOff = ['0', 'false'].includes(query.get('avatar')?.trim() ?? '')
+  const wantsDefaultPlayer = Boolean(!initialAvatar && deps.defaultPlayerAvatar && !avatarOff)
+  const initialNpcAvatar = safeQuerySlug(query, 'npcAvatar')
+  const residentSkins = query.get('residentSkins')
+  const wantsResidents = Boolean(deps.sfResidents && (residentSkins === '1' || (deps.defaultResidentSkins && residentSkins !== '0')))
+  // Whenever rigged characters are enabled (or explicitly mandated by Voxelwright), never render legacy blocky voxel figures (#3252).
+  const riggedOnly = Boolean(deps.noVoxelFigures ?? (initialAvatar || wantsDefaultPlayer || initialNpcAvatar || wantsResidents))
+  if (riggedOnly) folk.noVoxelFigures = true
+  const readyToLoad: Promise<void> = (wantsDefaultPlayer || wantsResidents)
+    ? new Promise<void>((resolve) => {
+        let settled = false
+        const finish = () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve()
+        }
+        const timer = setTimeout(finish, AFTER_NEAR_PAINT_FALLBACK_MS)
+        ;(timer as unknown as { unref?: () => void }).unref?.()
+        void deps.afterNearPaint.then(finish, finish)
+      })
+    : deps.afterNearPaint
+
   if (initialAvatar) {
     void ctrl.use(initialAvatar).catch((e: unknown) => {
       console.warn(`avatar "${initialAvatar}" failed to load:`, e instanceof Error ? e.message : String(e))
     })
-  } else if (deps.defaultPlayerAvatar && !avatarOff) {
+  } else if (wantsDefaultPlayer) {
     onSkin(() => void wearPicked())
-    // The player's own character (#1059): their voxel figure is hidden while it loads, so it never shows and swaps.
-    const slug = deps.defaultPlayerAvatar
-    folk.hideOwn = true
-    const shown = setTimeout(() => { folk.hideOwn = false }, HIDE_OWN_WHILE_LOADING_MS)
-    void deps.afterNearPaint.then(async () => {
+    const slug = deps.defaultPlayerAvatar!
+    void readyToLoad.then(async () => {
       // A resumed ID can arrive before the first paint or during the default
       // skin download. Warm the model without equipping it over that choice.
       // A failed first fetch used to leave the voxel figure on even when the
@@ -345,25 +372,39 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       }
     }).catch((e: unknown) => {
       console.warn(`player character "${slug}" failed to load:`, e instanceof Error ? e.message : String(e))
-    }).finally(() => { clearTimeout(shown); folk.hideOwn = false })
+    })
   }
-  const initialNpcAvatar = safeQuerySlug(query, 'npcAvatar')
   if (initialNpcAvatar) {
     void ctrl.setNpcDefault(initialNpcAvatar).catch((e: unknown) => {
       console.warn(`npcAvatar "${initialNpcAvatar}" failed to load:`, e instanceof Error ? e.message : String(e))
     })
   }
-  const residentSkins = query.get('residentSkins')
-  if (deps.sfResidents && (residentSkins === '1' || (deps.defaultResidentSkins && residentSkins !== '0'))) {
-    void deps.afterNearPaint.then(async () => {
-      const response = await fetch('/characters/manifest.json')
-      if (!response.ok) throw new Error(`character manifest fetch failed (${response.status})`)
-      const { residents, specialists } = sfPackedRoster(await response.json())
-      const enabledResidents = residentSkins === '1' || sfResidentRosterComplete(residents) ? residents : []
-      if (enabledResidents.length > 0 || specialists.length > 0) {
-        savedRoster = { residents: enabledResidents, specialists }
-        ;(await ensureRenderer()).setResidentRoster(enabledResidents, specialists)
+  if (wantsResidents) {
+    void readyToLoad.then(async () => {
+      let lastErr: unknown = null
+      for (const delayMs of MANIFEST_RETRY_DELAYS_MS) {
+        if (delayMs > 0) await new Promise<void>((done) => setTimeout(done, delayMs))
+        try {
+          const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(MANIFEST_FETCH_TIMEOUT_MS)
+            : undefined
+          const response = await fetch('/characters/manifest.json', signal ? { signal } : undefined)
+          if (!response.ok) throw new Error(`character manifest fetch failed (${response.status})`)
+          const { residents, specialists } = sfPackedRoster(await response.json())
+          const enabledResidents = residentSkins === '1' || sfResidentRosterComplete(residents) ? residents : []
+          if (enabledResidents.length > 0 || specialists.length > 0) {
+            savedRoster = { residents: enabledResidents, specialists }
+            ;(await ensureRenderer()).setResidentRoster(enabledResidents, specialists)
+            return
+          }
+          lastErr = new Error('character manifest returned no usable SF resident skins')
+        } catch (e: unknown) {
+          lastErr = e
+        }
       }
+      console.warn('SF resident skins manifest failed; falling back to shipped rigged packs:', lastErr instanceof Error ? lastErr.message : String(lastErr))
+      savedRoster = { residents: FALLBACK_RESIDENT_ROSTER, specialists: [] }
+      ;(await ensureRenderer()).setResidentRoster(FALLBACK_RESIDENT_ROSTER, [])
     }).catch((e: unknown) => {
       console.warn('SF resident skins:', e instanceof Error ? e.message : String(e))
     })
