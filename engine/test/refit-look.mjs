@@ -46,7 +46,8 @@ await ok('a fine car look clipped as a crash clips it: the page\'s thread no lon
   // The body's own 10 cm cells, all there, a bit each: what goes is what the sphere cuts.
   const maskSize = size.map((n) => Math.ceil(n / per)), maskBits = new Uint32Array(Math.ceil(maskSize[0] * maskSize[1] * maskSize[2] / 32)).fill(0xffffffff)
   const clipped = clipFineSkin({ kinds: cells, size, per, maskBits, maskOffset: [0, 0, 0], maskSize, cutKind: CUT_SPHERE, cutParams: [5, 5, 5, 3], crop: false })
-  assert.ok(clipped.removedCount > 0, 'the clip removed cells')
+  // Exact, as the fixture is frozen: a mask of a byte a cell, not a bit, takes 121,671 and would pass for a clip.
+  assert.equal(clipped.removedCount, 590, 'the clip removed the cells in the sphere and no others')
   const time = (now) => { const { d } = deps({ now }), piece = { born: born(size) }, t0 = performance.now(); refitLook(piece, clipped.kinds, size, undefined, d); return performance.now() - t0 }
   time(true); time(false)
   const before = Math.min(time(true), time(true), time(true)), after = Math.max(time(false), time(false), time(false))
