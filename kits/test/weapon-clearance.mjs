@@ -8,15 +8,16 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { file, player } from './motion/cast.mjs'
+import { file, player, roster } from './motion/cast.mjs'
 import { course } from './motion/course.mjs'
 import { rotationDegrees, skinOf } from './motion/skin.mjs'
 import { bodySolid, solidOf } from './motion/solid.mjs'
 import { picture } from './motion/still.mjs'
 import { createAnimInstance, sampleClipPose } from '../characters/character-anim.ts'
 import { forwardKinematics, limbRigFor, solveTwoBone } from '../characters/character-ik.ts'
-import { wearMotion } from '../characters/motion-match.ts'
+import { motionOf, wearMotion } from '../characters/motion-match.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
+import { motionWear } from '../characters/motion-wear.ts'
 import { holdWeapon } from '../characters/weapon-hold.ts'
 import { learnEmotes } from '../../engine/page/emotes.ts'
 import { createWeaponAnimTracker, packWeaponFrame } from '../../engine/page/people.ts'
@@ -318,14 +319,14 @@ for (const r of rows) {
 }
 // #2962. Empty arms are fitted against the body too. Both are followed at display rate from the first frame of a reversal
 // on: skipping even one pose can hide an elbow that straightens and bends again as the hand passes the hip.
-// The fourth run has its snap on main in the left arm, 46 frames into S.
+// The fourth run had its snap in the left arm, 46 frames into S. So had the last: a pistol held low in the right hand leaves the left as free.
 /** How much of its length an empty arm may be put out to (`REACHES` in weapon-hold.ts). */
 const EXTENDS = 0.92
-if (!only && !gaits && !table) for (const [side, ahead, last] of [['KeyA', 75, 40], ['KeyA', 82, 40], ['KeyD', 75, 40], ['KeyD', 84, 48]]) {
+if (!only && !gaits && !table) for (const [side, ahead, last, gun = null] of [['KeyA', 75, 40], ['KeyA', 82, 40], ['KeyD', 75, 40], ['KeyD', 84, 48], ['KeyD', 84, 48, 'sixSeven']]) {
   const c = course({ asset, fps: 60, slope: 0 })
-  c.me.weapon = null
+  c.me.weapon = gun && { model: WEAPON_MESHES[gun], anim: { tool: gun, ads: false, fireAge: Infinity } }
   c.me.weaponSpeed = null
-  const arms = [['left', rig.armL], ['right', rig.armR]].map(([name, [shoulder, elbow, wrist]]) => ({
+  const arms = [['left', rig.armL], ...(gun ? [] : [['right', rig.armR]])].map(([name, [shoulder, elbow, wrist]]) => ({
     name, shoulder, elbow, wrist, was: null, hand: skinOf(asset, asset.jointNodes.indexOf(wrist)),
     parts: [`${name} hand`, `${name} forearm`].map(part => ({ part, vertices: body.lies.flatMap((p, v) => p === part ? [v] : []) })),
   }))
@@ -337,11 +338,11 @@ if (!only && !gaits && !table) for (const [side, ahead, last] of [['KeyA', 75, 4
   const cuts = c.inst.matcher.now.cuts
   for (let tick = 0; tick <= last; tick++, frame++) {
     const { inst, p, hidden, anchor } = c.step(['KeyS'])
-    assert.ok(!hidden && inst.matched && c.me.chest && !p.moveName && !p.weaponMesh && !p.weaponAnim && p.footMotion?.goal[1] > 0, `visible empty-hand reversal at frame ${frame}`)
+    assert.ok(!hidden && inst.matched && c.me.chest && !p.moveName && (gun ? inst.hold.on && p.weaponAnim.tool === gun : !p.weaponMesh && !p.weaponAnim) && p.footMotion?.goal[1] > 0, `visible empty-hand reversal at frame ${frame}`)
     const { take, time } = inst.matcher.now, m = inst.outModel, w = inst.worldMats
     const check = (what, value, limit, unit) => {
       checked++
-      if (!(value <= limit)) wrong.push(`empty ${side.at(-1)} → W (${ahead}) → S, frame ${frame}, ${inst.matcher.index.set.takes[take].name} at ${time.toFixed(4)} s: ${what} ${value.toFixed(2)} ${unit} (at most ${limit})`)
+      if (!(value <= limit)) wrong.push(`${gun ? `beside a low ${gun}` : 'empty'} ${side.at(-1)} → W (${ahead}) → S, frame ${frame}, ${inst.matcher.index.set.takes[take].name} at ${time.toFixed(4)} s: ${what} ${value.toFixed(2)} ${unit} (at most ${limit})`)
     }
     body.pose(inst.currJoints, m, anchor)
     for (const arm of arms) {
@@ -366,6 +367,74 @@ if (!only && !gaits && !table) for (const [side, ahead, last] of [['KeyA', 75, 4
     }
   }
   assert.ok(c.inst.matcher.now.cuts > cuts, 'the matcher changed motion during the reversal')
+}
+// The free hand beside a pistol when something happens late in a reversal: the gun goes up or down, fires, is taken, put away
+// or a reload is broken off. The arm is then fitted another way, and went there in a frame (#2962). `[wrist, elbow]` is the
+// furthest each went in a frame (cm, in the chest's axes) before the free arm had rules of its own, over the same frames.
+const ADDS = 3, LATE = [
+  ['player-one', 'fires', 60, 286 / 60, [40.4, 24.5]],
+  ['player-one', 'fires', 60, 4.8, [33.4, 29.3]],
+  ['resident-04-fidi-executive', 'aims', 120, 588 / 120, [49.4, 25.4]],
+  ['resident-04-fidi-executive', 'aims', 120, 4.5, [37.0, 15.0]],
+  ['resident-04-fidi-executive', 'fires', 60, 4.3, [21.9, 17.5]],
+  ['resident-04-fidi-executive', 'fires', 30, 3.9, [26.7, 20.6]],
+  ['resident-04-fidi-executive', 'lowers', 60, 4.2, [36.4, 18.5]],
+  ['resident-04-fidi-executive', 'lowers', 120, 4.2, [36.3, 22.0]],
+  ['resident-04-fidi-executive', 'breaks off a reload', 120, 4.6, [18.4, 13.6]],
+  ['resident-04-fidi-executive', 'reloads', 120, 4.8, [3.9, 5.1]],
+  ['resident-04-fidi-executive', 'draws', 120, 3.9, [25.0, 18.3]],
+  ['resident-04-fidi-executive', 'puts away', 120, 3.9, [22.3, 11.9]],
+  // Known: here it goes further than that in a frame. What it goes now is the most it may, so that it gets no worse unseen.
+  ['player-one', 'lowers', 120, 4.1, [7.7, 18.6], 'KeyD', [12.9]],
+  ['resident-04-fidi-executive', 'puts away', 120, 4.3, [9.4, 5.7], 'KeyD', [15.8, 11]],
+  ['resident-04-fidi-executive', 'puts away', 30, 3.9, [18.3, 10.4], 'KeyA', [22.7]],
+  ['resident-04-fidi-executive', 'draws', 30, 3.9, [17.8, 10], 'KeyA', [20.9]],
+  ['resident-04-fidi-executive', 'draws', 30, 4.6, [10.4, 7.3], 'KeyA', [17.9, 11.4]],
+]
+if (!only && !gaits && !table) {
+  const worn = new Map([[player.name, asset]])
+  for (const [name, what, fps, at, main, side = 'KeyD', known = []] of LATE) {
+    if (!worn.has(name)) {
+      const made = { asset: roster.find(a => a.name === name) }, wear = motionWear(async () => file('sf/characters/player.mot'))
+      wear.step(made, player)
+      await new Promise(done => setTimeout(done))
+      for (let i = 0; i < 1000 && !motionOf(made.asset); i++) wear.step(made, player)
+      assert.ok(motionOf(made.asset), `${name} wears the motion set ${wear.error ?? ''}`)
+      worn.set(name, made.asset)
+    }
+    const on = worn.get(name), [, elbow, wrist] = limbRigFor(on).armL, { chest } = on.bones, c = course({ asset: on, fps, slope: 0 }), track = createWeaponAnimTracker(), most = [0, 0]
+    c.me.weaponSpeed = null
+    let was = null
+    for (let i = 0; i < (at + 0.6) * fps; i++) {
+      const s = i / fps, t = s - at + 1e-6, tool = (what === 'draws' ? t < 0 : what === 'puts away' && t >= 0) ? null : 'sixSeven', ads = what === 'aims' ? t >= 0 : what === 'lowers' && t < 0 && t > -1
+      const reload = what === 'reloads' && t >= 0 ? t / 2.2 : what === 'breaks off a reload' && t < 0 && t >= -0.55 ? (t + 0.55) / 2.2 : undefined
+      if (!i) track.step({ tool, fireAge: Infinity, ads: false, dt: 0, hasSkinnedPlayer: true })
+      const { anim, holsterCarryTool, swapCarryTool } = track.step({ tool, fireAge: what === 'fires' && t >= 0 ? t : Infinity, ads, dt: 1 / fps, hasSkinnedPlayer: true, reload }), shown = holsterCarryTool ?? swapCarryTool ?? tool
+      c.me.weapon = shown && (tool || anim) ? { model: WEAPON_MESHES[shown], ads, shoulder: ads, anim: anim ?? undefined } : null
+      const { inst: { worldMats: w } } = c.step(s < 1.5 ? [] : s < 2.75 ? [side] : s < 4.15 ? ['KeyW'] : ['KeyS']), o = chest * 16, big = Math.hypot(w[o], w[o + 1], w[o + 2])
+      const now = [wrist, elbow].map(n => [0, 4, 8].map(a => [0, 1, 2].reduce((sum, k) => sum + (w[n * 16 + 12 + k] - w[o + 12 + k]) * w[o + a + k], 0) / big))
+      if (was && t >= 0) now.forEach((p, k) => { most[k] = Math.max(most[k], cm(Math.hypot(...sub(p, was[k])))) })
+      was = now
+    }
+    for (const [k, part] of ['wrist', 'elbow'].entries()) {
+      const limit = known[k] ?? main[k] + ADDS
+      checked++
+      if (!(most[k] <= limit)) wrong.push(`${name} ${what} beside a pistol at ${at.toFixed(2)} s in ${side.at(-1)} → W → S, ${fps} Hz: the left ${part} goes ${most[k].toFixed(1)} cm in a frame (at most ${limit.toFixed(1)}, ${main[k]} before)`)
+    }
+  }
+  // And its hand, on a body in a coat: that is thicker at the hip than what an arm is fitted against, and the hand went 2.79 cm into the thigh.
+  const on = worn.get('resident-04-fidi-executive'), coat = bodySolid(on), c = course({ asset: on, fps: 60, slope: 0 }), hand = coat.lies.flatMap((part, v) => part === 'left hand' || part === 'left forearm' ? [v] : [])
+  assert.ok(hand.length, 'the left arm has skin')
+  c.me.weapon = { model: WEAPON_MESHES.sixSeven, anim: { tool: 'sixSeven', ads: false, fireAge: Infinity } }
+  c.me.weaponSpeed = null
+  for (let i = 0; i < 297; i++) {
+    const { inst, anchor } = c.step(i < 90 ? [] : i < 165 ? ['KeyD'] : i < 249 ? ['KeyW'] : ['KeyS'])
+    if (i < 249) continue
+    coat.pose(inst.currJoints, inst.outModel, anchor)
+    const deep = cm(Math.max(...hand.map(v => coat.into(coat.drawn(v), isBody).deep)))
+    checked++
+    if (!(deep <= MOST['arm in body'])) wrong.push(`${on.name} beside a low sixSeven, D → W → S, frame ${i}: the left arm ${deep.toFixed(2)} cm in the body (at most ${MOST['arm in body']})`)
+  }
 }
 /** How far a wrist is from its shoulder, as a share of the arm's length. */
 function extent(w, { shoulder, elbow, wrist }) {
@@ -402,6 +471,14 @@ if (!only && !gaits && !table) {
     checked++
     if (!(off <= 0.01)) wrong.push(`with ${what}, a wrist in the ${where} is ${off.toFixed(2)} cm from where it was`)
   }
+  // The left hand is as free beside a pistol as with nothing held, but only while that is down.
+  const LEFT = [-3.8505, 11.6089, 1.4699], gun = (tool, more) => ({ weaponAnim: { tool, ads: false, fireAge: Infinity, fireSeq: 0, transition: null, ...more } }), leftOff = person => cm(Math.hypot(...sub(fitted(person, false, ...waist).wrist, LEFT)))
+  for (const [what, person] of Object.entries({ 'a pistol aimed': gun('sixSeven', { ads: true }), 'a pistol just fired': gun('sixSeven', { fireAge: 0.1 }), 'a pistol in a reload': gun('sixSeven', { reload: 0.5 }), 'a rifle': gun('ak47'), 'a pistol and a carried thing': { ...gun('sixSeven'), look: { carry: 'coffee' } } })) {
+    checked++
+    if (!(leftOff(person) <= 0.01)) wrong.push(`with ${what}, a left wrist in the waist is ${leftOff(person).toFixed(2)} cm from where it was`)
+  }
+  checked++
+  if (!(leftOff(gun('sixSeven')) > 1)) wrong.push('beside a low pistol, a left wrist in the waist goes where it does beside a raised one: the cases above show nothing')
   for (const [where, at] of [['waist', waist], ['hips', hips]]) {
     checked++
     if (!(cm(Math.hypot(...sub(fitted({}, true, ...at).wrist, MAIN[where]))) > 1)) wrong.push(`an empty wrist in the ${where} goes where a full one does: the cases above show nothing`)

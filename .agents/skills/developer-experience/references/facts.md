@@ -49,6 +49,7 @@ Checked against `main` at `f6c6b401`. The code wins over this page; when they di
 | `engine-core-clippy` | Runs `cargo clippy --locked --all-targets -- -D warnings` and `--no-default-features --lib -- -D warnings` with cached target artifacts (path-filtered on PRs, skipped when `engine-core-passed` matches) |
 | `shared-city` | Who can hurt whom in a shared city, without a page: `passive`, `shared-valet`, `valet-hill`, `player-hits`, `driver-hits`, `knocked-out`, `car-ways-in` and the others named there (path-filtered on PRs) |
 | `streets` | Driving crash/tyre feedback, traffic, walkers and shop goods in plain node: `drive-feedback`, the `traffic-*`, `street-*` and `ped-*` checks named there, `crowd-wiring`, `neighborhood`, `prop-breakage` and others (path-filtered on PRs) |
+| `characters` | How the player's body and the street's people move, in plain node: `character-street`, `weapon-clearance`, `character-turns` (path-filtered on PRs) |
 | `engine-types` | `node core/gen-abi.ts --check`, every TypeScript config (`scripts/typescript/check.ts`), `test/runners.test.mjs` and `test/shader-isa-parse.mjs` (the Intel shader-statistics reader, on real driver lines; its capture, `shader-isa`, needs an Intel GPU and is `ciSkip`) in `engine` |
 
 Besides these and the few of `landmark-baker`, no script of `engine/test/all.mjs` runs in CI, nor `npm run sf` or `npm run lobby`. `master.yml` runs `cargo fmt --check`, clippy with `-D warnings`

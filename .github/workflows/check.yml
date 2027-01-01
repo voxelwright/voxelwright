@@ -30,6 +30,7 @@ jobs:
       landmarks: ${{ steps.filter.outputs.landmarks }}
       together: ${{ steps.filter.outputs.together }}
       streets: ${{ steps.filter.outputs.streets }}
+      characters: ${{ steps.filter.outputs.characters }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,7 +42,7 @@ jobs:
           set -euo pipefail
           emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
           if [ "${{ github.event_name }}" != "pull_request" ] || ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            for k in deploy site docs_site core landmarks together streets; do emit "$k" true; done
+            for k in deploy site docs_site core landmarks together streets characters; do emit "$k" true; done
             exit 0
           fi
           CHANGED=$(git diff --name-only HEAD^1 HEAD)
@@ -56,6 +57,7 @@ jobs:
           emit landmarks "$(match '^(engine/core/(Cargo|src/(landmarks|landmark_shapes|kinds|arch|bay/boundary|bay/query|tree|paged))|engine/sf/(landmark-baker/|landmarks|heroes\.json$|bake-landmarks|far/)|engine/page/(far-own|far-faces|palette|span-fog|weather|march/span(-light)?)\.ts$|engine/test/(landmark-pack|far-own|span-deck|span-light|span-fog)\.mjs$|\.github/workflows/check\.yml$)')"
           emit together "$(match '^(engine/(core/|rules/|serve/|serve\.ts$|world\.ts$|door\.ts$|(mends|put-back|spared)\.ts$|cell-boxes\.ts$|page/(link|told|wire|frames|door|passive|summon|living/parked|act|fired|presence|person|person-track|body-track|car-told|car-entry|car-seat-actor)\.ts$|test/lib/drive-lab\.ts$|test/(all|kit|passive|shared-valet|valet-hill|shoves|honest-place|car-seats|blows-swap|world-fold|world-file|server-mends|fold-mends|blast-reach|wire-compat)\.mjs$|test/wire-compat\.json$|package(-lock)?\.json$)|games/voxels-world/(places/sf/main/(friends-hit|knocked-out|car-entry-runtime)\.ts$|test/(player-hits|driver-hits|knocked-out|car-ways-in)\.mjs$)|\.github/workflows/check\.yml$)')"
           emit streets "$(match '^(kits/|games/voxels-world/|engine/(core/|page/|rules/|runtime/|sf/((placed-things|build|houses|landmarks|tunnels|place-rules|boards)\.(mjs|ts)|boards\.json)$|test/(all|kit|placed-things)\.mjs$|test/lib/drive-lab\.ts$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
+          emit characters "$(match '^(kits/(characters|test)/|engine/(core/|sf/(characters|weapons)/|page/(character-[a-z]+|sf-resident-roster|people|person(-track)?|moves|emotes|play-clock|weapon-(mesh|pose)|living|told|edits|decks)\.ts$|runtime/sim-clock\.ts$|test/(all|kit)\.mjs$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
 
   # Required status check: always runs the active root static gates (plus docs-site when guide/ or check scripts change).
   check:
@@ -370,6 +372,29 @@ jobs:
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
       - run: node engine/core/build.ts --fast
       - run: npm --prefix engine run check -- --only drive-feedback,crowd-wiring,ped-stuck-sunk,ped-yield-car,combat-bone-panic,neighborhood,specialist-npcs,street-goods,street-slices,prop-breakage,planter-breakage,street-furniture,stunts-delivery-regressions,traffic-ai,traffic-impact,parked-kerb,traffic-drivers,drawn-cars,traffic-dead-end,traffic-turning,traffic-ahead,traffic-crossing,traffic-junctions,street-macro,street-soa,street-road-ask,street-car-detail,cable-overlap,placed-things,skin-clip,daylight-beams,zero-voxel-cars,light-budget,brake-lamps,pipeline-registry,reflected-people
+
+  # How the player's body and the street's people move, over the real mover in plain node: no page, no GPU, no city data.
+  # One of these was red on main after three merges and nothing had said so (#2962).
+  characters:
+    needs: changes
+    if: needs.changes.outputs.characters == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - run: npm --prefix engine ci --ignore-scripts
+      - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
+      # The runner builds the core itself, and with CI set it would be the release one: two minutes more for the same answers.
+      - run: npm --prefix engine run check -- --only character-street,weapon-clearance,character-turns
+        env:
+          CI: ''
 
   # TypeScript only: no install scripts and no Playwright browser download.
   engine-types:

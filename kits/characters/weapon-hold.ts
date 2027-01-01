@@ -276,7 +276,7 @@ function standShape(inst: CharacterAnimInstance, shape: Shape): void {
 const PACK = { wide: 2.55, from: 1.2, to: 3.6, low: -3.8, high: 2.2 }
 /** The chest's own axes and place while a pack is on it: right, up, back. */
 let pack: readonly V3[] | null = null
-/** An arm is kept out of the pack too; what lies on a shoulder only out of the head. `bare`: an arm with nothing in either hand and no pack (`emptyHanded`). */
+/** An arm is kept out of the pack too; what lies on a shoulder only out of the head. `bare`: an arm with nothing in its hand and no pack (`unladen`). */
 type Kept = 'arm' | 'bare' | 'held' | 'over'
 /** The way out that `deepIn` found, and how far out of a part's middle that was: 0 on its axis, 1 at its skin. */
 let outX = 0, outY = 0, outZ = 0, outAt = 1
@@ -353,7 +353,7 @@ const forearm = (E: Vec, W: Vec): [Vec, number, number][] => [[mix(E, W, 0.05), 
 /** From how near a part's axis (`outAt`) a bare arm goes to its own side instead of straight out, and where it does so altogether. */
 const INNER = [0.75, 0.35] as const
 /** How far a set of balls that move as one has to go to be clear of the body: `[place, radius, share]`, a share of the way for one that lags. `side`: an arm's own, 1 its right: it is never sent across the body. A bare arm needs one (`INNER`). */
-function pushed(shape: Shape, balls: readonly (readonly [Vec, number, number])[], what: Kept = 'arm', side = 0): V3 {
+function pushed(shape: Shape, balls: readonly (readonly [Vec, number, number])[], what: Kept = 'arm', side = 0, bare = false): V3 {
   let by: V3 = [0, 0, 0]
   for (let pass = 0; pass < 8; pass++) {
     let most = 0.01, next: V3 | null = null
@@ -363,7 +363,7 @@ function pushed(shape: Shape, balls: readonly (readonly [Vec, number, number])[]
       most = l
       let x = side ? side * Math.abs(outX) : outX, y = outY, z = outZ
       // Straight out turns right round as a hand goes past the middle of a thigh: for a frame it sent the wrist out of reach and the elbow straight (#2962).
-      const aside = side && what === 'bare' ? smooth((INNER[0] - outAt) / (INNER[0] - INNER[1])) : 0
+      const aside = side && bare ? smooth((INNER[0] - outAt) / (INNER[0] - INNER[1])) : 0
       if (aside > 0) { x += (side - x) * aside; y -= y * aside; z -= z * aside; const d = Math.sqrt(x * x + y * y + z * z); x /= d; y /= d; z /= d }
       next = [x * l, y * l, z * l]
     }
@@ -494,10 +494,14 @@ export interface WeaponHold {
   readonly hung: V3
   readonly hungWay: V3
   leaves: number
+  /** By which rules the left arm was last fitted; how its shoulder, elbow and wrist were turned when that changed, and how much of that is left. */
+  spared: Rules
+  readonly apart: Float64Array
+  eases: number
 }
 /** The most joints an aim bends: a back, a neck and a head. */
 const BENDS = 8
-export const createWeaponHold = (): WeaponHold => ({ taken: 0, raised: 0, freed: 0, frame: new Float64Array(12), on: false, way: [0, 0, -1], rests: [0, 0, 0], resting: false, elbows: [0, 0, 0], tip: 0, runs: 0, laid: 0, behind: 0, faced: null, bent: new Float32Array(8 * BENDS), bends: false, tool: null, reload: 0, tipped: 0, handed: 0, stowed: 0, drawn: false, hung: [0, 0, 0], hungWay: [0, 0, -1], leaves: 0 })
+export const createWeaponHold = (): WeaponHold => ({ taken: 0, raised: 0, freed: 0, frame: new Float64Array(12), on: false, way: [0, 0, -1], rests: [0, 0, 0], resting: false, elbows: [0, 0, 0], tip: 0, runs: 0, laid: 0, behind: 0, faced: null, bent: new Float32Array(8 * BENDS), bends: false, tool: null, reload: 0, tipped: 0, handed: 0, stowed: 0, drawn: false, hung: [0, 0, 0], hungWay: [0, 0, -1], leaves: 0, spared: FITTED, apart: new Float64Array(12), eases: 0 })
 
 /** What is in the hand, in the course of a draw or a change (`createWeaponAnimTracker`, `carryHand` in people.ts), and how far it should be put away. */
 function handled(wa: Person['weaponAnim']): { tool: string | null; stowed: number } {
@@ -531,10 +535,23 @@ function free(p: Person): boolean {
   return !p.inCar && !p.ragdollPose && !p.carEntry && !p.climbing && !p.carry && !p.struck && !p.gettingUp && !((p.down ?? 0) > 0.05) && !((p.canopy ?? 0) > 0)
 }
 
-/** Whether there is nothing in either hand, told of or drawn, and no pack on the back: no weapon or tool (one without a hold too), carried thing, umbrella or phone. Nor is a named move played: an emote means its hands where it has them. */
-function emptyHanded(p: Person): boolean {
-  return !p.moveName && !p.packed && !p.weaponMesh && !handled(p.weaponAnim).tool && !p.look?.carry && !p.carry && !p.umbrella && !p.reading && !p.filming
+/** Whether there is nothing on the back and, but for a weapon, in the hands: no carried thing, umbrella or phone. Nor is a named move played: an emote means its hands where it has them. */
+function unladen(p: Person): boolean {
+  return !p.moveName && !p.packed && !p.look?.carry && !p.carry && !p.umbrella && !p.reading && !p.filming
 }
+/** Whether there is no weapon or tool either, told of or drawn (one without a hold too). */
+function emptyHanded(p: Person): boolean {
+  return unladen(p) && !p.weaponMesh && !handled(p.weaponAnim).tool
+}
+/** What an arm is kept out of the body by: as one that has something to do, with nothing in either hand, or as the free one beside a gun in one fist. */
+type Rules = 0 | 1 | 2
+const FITTED = 0, BARE = 1, SPARE = 2
+/** Bodies whose forearm the free arm's rules put further into the coat than it was without (by 0.6 to 1 cm): beside a gun theirs is fitted as before. */
+const AS_BEFORE = new Set(['resident-10-chinatown-elder', 'resident-12-streetwear-sneakerhead', 'resident-13-pier39-tourist'])
+/** By which rules the left arm goes beside a gun in one fist that is down. */
+const besideGun = (inst: CharacterAnimInstance, p: Person): Rules => unladen(p) && !AS_BEFORE.has(inst.asset.name) ? SPARE : FITTED
+/** Whether a gun is held in one fist while it is lowered, and the other hand is free. */
+const inOneFist = (spec: Hold | undefined): boolean => !!spec?.low && !spec.butt
 
 const eachBent = (asset: CharacterAsset, see: (node: number, o: number) => void): void => {
   const rig = limbRigFor(asset)
@@ -553,7 +570,7 @@ export function straighten(inst: CharacterAnimInstance, p: Person, held: boolean
 /** Nothing is held, and nothing is left of how it was. */
 export function dropHold(hold: WeaponHold): void {
   hold.on = false; hold.resting = false; hold.tool = null
-  hold.taken = hold.raised = hold.freed = hold.tipped = hold.handed = hold.stowed = hold.leaves = 0
+  hold.taken = hold.raised = hold.freed = hold.tipped = hold.handed = hold.stowed = hold.leaves = hold.eases = 0; hold.spared = FITTED
 }
 
 const bone = (inst: CharacterAnimInstance, node: number): V3 => [inst.worldMats[node * 16 + 12], inst.worldMats[node * 16 + 13], inst.worldMats[node * 16 + 14]]
@@ -576,6 +593,7 @@ const AIMED = new Float64Array(12), Q0 = new Float64Array(4), Q1 = new Float64Ar
 export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], dt: number, snap: boolean): void {
   const { asset, hold, model: m, worldMats: wm, localT, localR, localS } = inst, rig = limbRigFor(asset), h = p.handR, wa = p.weaponAnim
   const [leftHand, rightHand] = handsOf(asset)
+  const held = hold.on
   hold.on = hold.bends = false
   if (!(p.own || p.avatar) || !free(p) || !rig.armL || !rig.armR || asset.bones.chest < 0) { dropHold(hold); return }
   hold.freed = snap ? 1 : Math.min(1, hold.freed + dt / FREES)
@@ -595,7 +613,15 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
   hold.tipped = toward(hold.tipped, reloads ? during(hold.reload, TIPS) : 0, dt / (reloads ? 0.1 : BREAKS))
   hold.handed = toward(hold.handed, reloads ? during(hold.reload, [HAND[0], HAND[1], HAND[8], HAND[9]]) : 0, dt / (reloads ? 0.1 : BREAKS))
   hold.taken = snap ? +holds : Math.max(0, Math.min(1, hold.taken + (holds ? dt : -dt) / TAKES))
-  if (!spec || !h || !rightHand || !leftHand || hold.taken <= 0) { const { freed } = hold, bare = emptyHanded(p); dropHold(hold); hold.freed = freed; clearArm(inst, shape, false, kept, bare); clearArm(inst, shape, true, kept, bare); return }
+  if (!spec || !h || !rightHand || !leftHand || hold.taken <= 0) {
+    const { freed, eases, spared: was } = hold, bare = emptyHanded(p), lowered = inOneFist(spec) && !p.move?.aim && !(wa && (wa.ads || wa.fireAge < 0.75 || wa.reload !== undefined))
+    const spared = lowered ? besideGun(inst, p) : bare ? BARE : FITTED, fist = held && inOneFist(spec) || was === SPARE || eases > 0
+    dropHold(hold); hold.freed = freed; hold.eases = eases; hold.spared = was
+    clearArm(inst, shape, false, kept, spared)
+    freeArm(inst, rig.armL, spared, fist && !snap ? dt : Infinity)
+    clearArm(inst, shape, true, kept, bare ? BARE : FITTED)
+    return
+  }
   const taken = smooth(hold.taken), fired = holds && !reloads && wa!.fireAge >= 0 && wa!.fireAge < 0.75, up = holds && !reloads && !wa!.transition && (wa!.ads || !!p.move?.aim || fired)
   hold.raised = snap ? +up : Math.max(0, Math.min(1, hold.raised + (up ? dt / (fired && wa!.fireAge < 0.2 ? SNAPS : RAISES) : -dt / (spec.butt ? LONG_LOWERS : LOWERS))))
   const raised = smooth(hold.raised), ease = snap || taken < 1 ? 1 : 1 - Math.exp(-dt * 16)
@@ -798,8 +824,11 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     shut(inst, leftHand, fingers, weight)
   }
   forwardKinematics(asset, localT, localR, localS, wm)
-  if (handed > 0) clearArm(inst, shape, false, kept * Math.max(1 - smooth((handed - 0.6) / 0.4), awayBy))
-  else if (weight < 1) clearArm(inst, shape, false, kept)
+  // Beside a gun in one fist that is down this arm is as free as an empty one, and while it is drawn or put away too.
+  const spare = inOneFist(spec) && !up && !reloads && raised <= 0 && handed <= 0 ? besideGun(inst, p) : FITTED
+  if (handed > 0) clearArm(inst, shape, false, kept * Math.max(1 - smooth((handed - 0.6) / 0.4), awayBy), spare)
+  else if (weight < 1) clearArm(inst, shape, false, kept, spare)
+  freeArm(inst, rig.armL, spare, inOneFist(spec) && !snap ? dt : Infinity)
 
   // What is drawn: from the clip's frame to this one as the hands take hold.
   const f = hold.frame, all = blendAxes(clip, axes, taken), here = mix(clipAt, at, taken)
@@ -844,16 +873,42 @@ function blendAxes(a: readonly Vec[], b: readonly Vec[], t: number): V3[] {
   return [[1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)], [2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)], [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]]
 }
 
+/** How long the free arm takes from one set of `Rules` to another (seconds). */
+const EASES = 0.3
+/**
+ * The left arm goes over from one set of rules to another from where it was last drawn: the two can be a forearm apart, and a shot takes the hand to the gun in three frames. `dt` of Infinity: at once.
+ */
+function freeArm(inst: CharacterAnimInstance, arm: readonly number[], spared: Rules, dt: number): void {
+  const { asset, hold, outR, worldMats: wm, localT, localR, localS } = inst, { apart } = hold
+  const changes = hold.spared !== spared && inst.hasOut && dt < Infinity
+  hold.spared = spared
+  if (changes) { hold.eases = 1; arm.forEach((n, i) => { for (let k = 0; k < 4; k++) apart[i * 4 + k] = outR[n * 4 + k] }) }
+  hold.eases = Math.max(0, hold.eases - dt / EASES)
+  if (hold.eases <= 0) return
+  const left = smooth(hold.eases)
+  arm.forEach((n, i) => {
+    let same = 0, l = 0
+    for (let k = 0; k < 4; k++) same += localR[n * 4 + k] * apart[i * 4 + k]
+    for (let k = 0; k < 4; k++) { Q0[k] = localR[n * 4 + k] * (1 - left) + apart[i * 4 + k] * (same < 0 ? -left : left); l += Q0[k] ** 2 }
+    l = Math.sqrt(l) || 1
+    for (let k = 0; k < 4; k++) localR[n * 4 + k] = Q0[k] / l
+  })
+  forwardKinematics(asset, localT, localR, localS, wm)
+}
+
 /** How much of its length an arm is put out to at most to get clear, unless the clip has it straighter: past that it swings about the shoulder. */
 const REACHES = 0.92
-/** Keeps an arm that swings with the gait out of the trunk and the thighs: the wrist goes out by as much as it is in. `bare`: with nothing in either hand nor on the back (`INNER`, `REACHES`). */
-function clearArm(inst: CharacterAnimInstance, shape: Shape, right: boolean, weight: number, bare = false): void {
+/** How much further out of the body the free hand beside a gun in one fist is kept: a coat or a wide leg is thicker in places than the tubes it is fitted against (cells). */
+const HAND_ROOM = 0.15
+/** Keeps an arm that swings with the gait out of the trunk and the thighs: the wrist goes out by as much as it is in. `rules`: an arm with nothing in its hand goes by its own (`INNER`, `REACHES`, `HAND_ROOM`). */
+function clearArm(inst: CharacterAnimInstance, shape: Shape, right: boolean, weight: number, rules: Rules = FITTED): void {
   const { asset, worldMats: wm, localT, localR, localS } = inst, rig = limbRigFor(asset), arm = right ? rig.armR : rig.armL, hand = handsOf(asset)[right ? 1 : 0]
   if (!arm || !hand) return
+  const bare = rules !== FITTED, room = rules === SPARE ? HAND_ROOM : 0
   let reach = Infinity
   for (let pass = 0; pass < (weight < 1 ? 1 : 3); pass++) {
     const S = bone(inst, arm[0]), E = bone(inst, arm[1]), W = bone(inst, arm[2]), K = add(W, axisOf(inst, arm[2], hand.along), 0.9)
-    const by = pushed(shape, [...forearm(E, W), [K, 0.36, 1], [bone(inst, hand.fingers[2]), 0.3, 1], [add(K, axisOf(inst, hand.fingers[1], [0, 1, 0]), 0.9), 0.24, 1], [bone(inst, hand.thumb[hand.thumb.length - 1]), 0.3, 1]], bare ? 'bare' : 'arm', right ? 1 : -1)
+    const by = pushed(shape, [...forearm(E, W), [K, 0.36 + room, 1], [bone(inst, hand.fingers[2]), 0.3 + room, 1], [add(K, axisOf(inst, hand.fingers[1], [0, 1, 0]), 0.9), 0.24 + room, 1], [bone(inst, hand.thumb[hand.thumb.length - 1]), 0.3, 1]], bare ? 'bare' : 'arm', right ? 1 : -1, bare)
     if (len(by) < 0.01) return
     const pole = add(sub(E, S), by, 0.6 * weight)
     if (bare && !pass) reach = Math.max(len(sub(W, S)), REACHES * (len(sub(E, S)) + len(sub(W, E))))
