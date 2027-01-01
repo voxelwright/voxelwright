@@ -771,6 +771,156 @@ test('60 Hz • put elsewhere before a late answer to its launch, a body does no
   }
 })
 
+/** Stands a body, launches it (not with `jump` 0), lets `before` frames pass and puts it on the floor four cells away with an
+ * answer still out, then hears that answer `heardFirst` or not before `next`. Returns how high it rises after that. */
+function placedRise({ fps, before, late, heardFirst, launch = true, next, stall = 0 }: { fps: number; before: number; late: number; heardFirst: boolean; launch?: boolean; next?: 'Space' | 'push'; stall?: number }) {
+  const pad = workerPad({ fps, poses: true }), { me } = pad
+  for (let i = 0; i < fps; i++) pad.frame()
+  const [x, y, z] = me.feet!.at
+  if (launch) me.requestGroundJump(60)
+  for (let i = 0; i < before; i++) { pad.late = i === before - late ? 1000 : 0; pad.frame() }
+  if (heardFirst) pad.answer()
+  me.standAt([x + 4, y, z])
+  if (next === 'push') me.push([0, 30, 0])
+  if (!heardFirst) pad.answer()
+  let apex = 0
+  for (let i = 0; i < fps * 2; i++) {
+    pad.late = i === 0 ? stall : 0
+    pad.frame(i === 0 && next === 'Space' ? ['Space'] : [])
+    apex = Math.max(apex, me.feet!.at[1] - y)
+  }
+  if (launch) assert.ok(Math.abs(me.feet!.at[0] - x - 4) < 0.5, `it stands where it was put, not ${me.feet!.at[0] - x} from there`)
+  return apex
+}
+
+test('a body put elsewhere on its way up has none of its speed there, whenever the last answer comes', () => {
+  // The answer is one frame old and the next is late, or the page has walked the body on for some frames itself.
+  for (const [fps, before, late, stall] of [[240, 13, 1, 34], [240, 13, 1, 0], [60, 3, 3, 12], [60, 8, 8, 0], [60, 8, 8, 12], [30, 5, 5, 0], [144, 24, 20, 0]] as const) for (const heardFirst of [false, true]) {
+    const apex = placedRise({ fps, before, late, heardFirst, stall })
+    assert.ok(apex < 0.5, `${fps} Hz, put there after ${before} frames, the answer ${late} old and ${heardFirst ? 'before' : 'after'} it: rose ${apex}`)
+  }
+})
+
+test('240 Hz • a runner pushed aside and put elsewhere on the way up stays where it was put', () => {
+  // The push is in the step before the one that is out, in that one, or after it. Its answer comes before, after or long after.
+  for (const poses of [false, true]) for (const push of [11, 12, 13]) for (const heard of ['before', 'after', 'late']) for (const stall of [0, 48]) {
+    const pad = workerPad({ fps: 240, poses }), { me } = pad
+    for (let i = 0; i < 240; i++) pad.frame(['KeyW'])
+    me.requestGroundJump(60)
+    for (let i = 0; i < 14; i++) {
+      if (i === push) me.push([12, 0, 0])
+      pad.late = i >= 12 ? 44 : 0
+      pad.frame(['KeyW'])
+    }
+    if (heard === 'before') pad.answer()
+    const [x, , z] = me.feet!.at
+    me.standAt([x + 4, FLOOR, z])
+    if (heard === 'after') pad.answer()
+    for (let i = 0; i < 300; i++) { pad.late = i ? 0 : stall; pad.frame() }
+    const at = me.feet!.at, off = Math.hypot(at[0] - x - 4, at[2] - z)
+    assert.ok(off < 0.3 && Math.abs(at[1] - FLOOR) < 0.5, `poses ${poses}, push ${push}, answer ${heard}, next ${stall} late: ${off} away, ${at[1] - FLOOR} up`)
+  }
+})
+
+test('60 Hz • put on the floor as the page walks it up, with its late answer still to come, a body stays there', () => {
+  for (const when of [3, 8]) {
+    const { me, pad, action, frame } = rig(60, { poses: true })
+    for (let i = 0; i < 60; i++) frame(i >= 6)
+    const [x, y, z] = me.feet!.at
+    let apex = 0
+    for (let i = 0; i < 180; i++) {
+      pad.late = i ? 0 : 12
+      if (i === when) me.standAt([x + 4, y, z])
+      if (i) frame(); else assert.equal(action.step(false, 1 / 60, () => pad.frame()), 60)
+      if (i >= 14) apex = Math.max(apex, me.feet!.at[1] - y)
+    }
+    assert.ok(apex < 0.5, `put there after ${when} frames: rose ${apex}`)
+  }
+})
+
+test('60 Hz • in the pose of a car entry, put elsewhere before or after its late answer, a body has no speed after it', () => {
+  for (const when of [3, 8]) for (const heardFirst of [false, true]) {
+    const pad = workerPad({ fps: 60, poses: true }), { me } = pad
+    for (let i = 0; i < 60; i++) pad.frame()
+    const [x, y, z] = me.feet!.at, to: [number, number, number] = [x + 4, y, z]
+    pad.late = 12
+    me.requestGroundJump(60)
+    for (let i = 0; i < when; i++) pad.frame()
+    me.carEntryPose = { at: to, yaw: 0 } as unknown as Me['carEntryPose']
+    if (heardFirst) pad.answer()
+    me.standAt(to)
+    if (!heardFirst) pad.answer()
+    pad.late = 0
+    pad.physics(undefined, 2)
+    me.carEntryPose = null
+    let apex = 0
+    for (let i = 0; i < 120; i++) { pad.frame(); apex = Math.max(apex, me.feet!.at[1] - y) }
+    assert.ok(apex < 0.5, `after ${when} frames, answer ${heardFirst ? 'before' : 'after'}: rose ${apex}`)
+  }
+})
+
+test('straight after it is put elsewhere a body jumps as high as ever, and a push is not lost', () => {
+  for (const [fps, before, late] of [[240, 13, 1], [60, 3, 3], [60, 8, 8]] as const) for (const heardFirst of [false, true]) {
+    const at = `${fps} Hz, after ${before} frames, answer ${heardFirst ? 'before' : 'after'}`
+    for (const launch of [false, true]) {
+      const jump = placedRise({ fps, before, late, heardFirst, launch, next: 'Space' })
+      assert.ok(jump > 6.5 && jump < 8, `${at}, ${launch ? 'launched' : 'standing'} before: jumped ${jump}`)
+    }
+    for (const stall of [0, fps / 5]) {
+      const pushed = placedRise({ fps, before, late, heardFirst, next: 'push', stall }), still = placedRise({ fps, before, late, heardFirst, launch: false, next: 'push', stall })
+      assert.ok(still > 2 && Math.abs(pushed - still) < 1, `${at}, ${stall} late: pushed ${pushed}, from a stand ${still}`)
+    }
+  }
+})
+
+/** The page makes the jump itself during a stall, and the core has the body back for one step: on the floor still, by its word. */
+function givenBack(press: boolean) {
+  const pad = workerPad({ fps: 240, poses: true }), { me } = pad
+  for (let i = 0; i < 120; i++) pad.frame(['KeyW'])
+  const floor = me.feet!.at[1]
+  pad.late = 1000
+  for (let i = 0; i < 29; i++) pad.frame(['KeyW'])
+  me.requestGroundJump(60)
+  pad.frame(['KeyW'])
+  assert.ok(me.aloft)
+  pad.answer()
+  if (press) pad.press('Space')
+  pad.late = 0
+  assert.equal(pad.physics(undefined, 1), 1)
+  assert.ok(!me.aloft)
+  return { me, rise: (late: number) => {
+    let apex = 0
+    for (let i = 0; i < 312; i++) { pad.late = i ? 0 : late; pad.frame(['KeyW']); apex = Math.max(apex, me.feet!.at[1] - floor) }
+    return apex
+  } }
+}
+
+test('240 Hz • Space pressed as the core gets a launched body back does not add to the launch', () => {
+  const apex = givenBack(true).rise(0)
+  assert.ok(apex > 55 && apex < 61, `rose ${apex}`)
+})
+
+test('240 Hz • an interruption leaves a launch the page has made itself alone', () => {
+  const { me, rise } = givenBack(false)
+  me.out = true; me.out = false
+  const apex = rise(34)
+  assert.ok(apex > 55 && apex < 61, `rose ${apex}`)
+})
+
+test('240 Hz • put elsewhere in a stall, a body is not drawn on along its old way up', () => {
+  const { me, pad } = rig(240, { poses: true })
+  for (let i = 0; i < 180; i++) pad.frame()
+  const [x, y, z] = me.feet!.at
+  me.requestGroundJump(60)
+  for (let i = 0; i < 13; i++) { pad.late = i === 12 ? 44 : 0; pad.frame() }
+  const from = me.feet!.at[1]
+  me.standAt([x + 4, y, z])
+  let extra = 0
+  pad.late = 0
+  for (let i = 13; i < 56; i++) { pad.frame(); extra = Math.max(extra, me.feet!.at[1] - from) }
+  assert.ok(extra < 0.5, `rose ${extra} more`)
+})
+
 test('whatever ended a launch, the next ordinary jump is no higher than an ordinary one', () => {
   const ends: [string, (me: Me) => void][] = [...interruptions, ['nothing else', () => {}], ['place', me => { const [x, y, z] = me.feet!.at; me.standAt([x + 4, y, z]) }], ['new body', me => { me.walk(false); me.walk(true) }]]
   const told: string[] = []

@@ -438,6 +438,8 @@ export function person(o: {
   // body is drawn on by, the page walks it itself against the world as it knows it (`walkOn`), and when the core answers it is put
   // where it has got to (`place`). It is the core's again at the first step asked after that which is answered in time.
   let stepOut = false, outSince = 0, outFrames = 0, put: [number, number, number] | null = null
+  /** It was put elsewhere (`standAt`) out of a launch and no step has been asked since: what is still told of it is of where it was. */
+  let placed = false
   let carried: { vel: [number, number, number]; grounded: boolean; reel: number } | null = null
   // What the core has been told of and no step has answered for: pushes and a jump sent since the last step was asked, and those
   // the step that is out has in it. They go with the body when the page takes it over, for `place` wipes them from the core's.
@@ -836,7 +838,7 @@ export function person(o: {
     return false
   }
   const drawn = (pos: readonly [number, number, number], took: number, horizon: number) => {
-    if (carried) return
+    if (carried || placed) return
     most = Math.min(AHEAD_MOST, horizon)
     if (!drew) {
       drawnAt = null; settling.fill(0); sure.fill(false)
@@ -1207,7 +1209,14 @@ export function person(o: {
       const to: [number, number, number] = [feet[0], feet[1] + com[1] + LEG, feet[2]]
       // (Its own legs hold it a little off the road: only a step away is worth putting it right.)
       if (Math.hypot(to[0] - at[0], to[2] - at[2]) < 0.3 && Math.abs(to[1] - at[1]) < 1.5) return
-      endLaunch()
+      // (Out of a launch it is there from now on, and still: of its way and speed before nothing is left, the page's own or the core's.)
+      if (launch) {
+        endLaunch()
+        at = [...to]; placed = true
+        carried = drew = flung = null
+        sent = unsaid(); inStep = unsaid()
+        going[0] = going[2] = 0; feltAt.fill(0)
+      }
       o.send({ place: { id, at: to, rot: [0, -Math.sin(heading / 2), 0, Math.cos(heading / 2)] } })
       o.wake()
     },
@@ -1243,7 +1252,7 @@ export function person(o: {
       const previousX = at?.[0] ?? 0, previousY = at?.[1] ?? 0, previousZ = at?.[2] ?? 0
       const hadPosition = at !== null
       if (answer.step) { drewTime = askedTime; saidSpeed = null; for (const l of told.live) if (l.id === id) saidSpeed = l.speed }
-      for (const m of told.moves) if (m.id === id) {
+      for (const m of told.moves) if (m.id === id && !placed) {
         if (answer.step) saidFront = turned(m.rot, [1, 0, 0])
         if (!at) at = [m.pos[0], m.pos[1], m.pos[2]]
         else { at[0] = m.pos[0]; at[1] = m.pos[1]; at[2] = m.pos[2] }
@@ -1326,7 +1335,7 @@ export function person(o: {
     drawn,
     asked(left) {
       askedTime = ownTime - left * motorScale
-      stepOut = true; outSince = ownTime; outFrames = 0
+      stepOut = true; outSince = ownTime; outFrames = 0; placed = false
       inStep = sent; sent = unsaid()
     },
     requestGroundJump(height, onLaunch) { request = height !== null && height > 0 && height < Infinity ? { height, onLaunch } : null },
