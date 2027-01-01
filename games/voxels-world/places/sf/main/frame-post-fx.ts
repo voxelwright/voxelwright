@@ -9,7 +9,7 @@ import type { ShardSunLighting, VoxelCollisionWorld } from '../../../../../engin
 import { SUN_AROUND, SUN_SIDE, SUN_TILE } from '../../../../../engine/page/sun.ts'
 import { SELF_LIT_FLOATS } from '../../../../../engine/page/character-renderer.ts'
 import { CONTACT_BODIES, createContactShadowPass } from '../../../../../engine/page/gtao.ts'
-import { CAR_REFL_CULL, createCarReflections, type CarReflBody, type CarReflectionsInput, type CarReflectionsStats } from '../../../../../engine/page/car-reflections.ts'
+import { CAR_REFL_CULL, CAR_REFL_PEOPLE, createCarReflections, type CarReflBody, type CarReflectionsInput, type CarReflectionsStats } from '../../../../../engine/page/car-reflections.ts'
 import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { isReducedMotion } from '../../../../../engine/page/hud-shell.ts'
 import { MIRRORS, type View } from '../../../../../engine/page/march.ts'
@@ -106,6 +106,7 @@ export function createPostOverlayFx(
     void carReflections.warm(deps.initialCarReflections)
   }
   const carReflBodiesScratch: CarReflBody[] = []
+  const carReflPeopleScratch = new Float32Array(CAR_REFL_PEOPLE * SELF_LIT_FLOATS)
   type MutableCarReflBody = {
     pos: readonly [number, number, number]
     rot: readonly [number, number, number, number]
@@ -382,7 +383,11 @@ export function createPostOverlayFx(
             pushExtra(p.pos, p.rot, p.born.com, p.born.size, c, p.lamps, Boolean(p.strobes))
           }
         }
-        if (carReflBodiesScratch.length > 0) {
+        // In a frame that draws no people the renderer still holds those of the last one that did.
+        const reflPeople = frameInput.drawPeople ? deps.getFolk()?.characters?.selfLit?.(v.eye, carReflPeopleScratch) ?? 0 : 0
+        if (carReflBodiesScratch.length > 0 || reflPeople > 0) {
+          carReflInputScratch.people = carReflPeopleScratch
+          carReflInputScratch.peopleCount = reflPeople
           carReflInputScratch.encoder = encoder
           carReflInputScratch.quality = carReflQuality
           carReflInputScratch.view = v

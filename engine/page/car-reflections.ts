@@ -1,4 +1,10 @@
-// Multi-tier wet-road, puddle, water, and storefront-glass reflections for player and traffic cars.
+// Multi-tier wet-road, puddle, water, and storefront-glass reflections for player and traffic cars, and for the people
+// beside them.
+//
+// People (#3140): the tiers that march the screen also take the nearest skinned people as upright boxes. The prep pass
+// marks the pixels that show each of them. A ray counts such a pixel only while it is inside that person's own box, so a
+// ray on its way to a car passes behind them instead of smearing their clothes along the car's direction. `low` has no
+// picture to read, so it draws no people.
 //
 // Scales cleanly across graphics presets (`off | low | med | high | ultra`) so integrated GPUs and phones keep
 // frame pacing while high-end desktops render full-resolution temporally stabilized reflections of every car:
@@ -20,6 +26,7 @@ import { WATER_FACE_WGSL } from './march-shade-wgsl.ts'
 import { VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace/common.ts'
 import { WET_POOL_WGSL } from './march-trace/sky.ts'
 import { NOISE } from './march/wgsl-lib.ts'
+import { SELF_LIT_FLOATS, SELF_LIT_LIMBS } from './character-renderer.ts'
 import type { View } from './march.ts'
 import type { CarReflectionQuality } from './perf-mode.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -31,8 +38,11 @@ export const CAR_REFL_ITEM_FLOATS = 24 // 6 x vec4f = 96 bytes
 export const CAR_REFL_ITEM_BYTES = CAR_REFL_ITEM_FLOATS * 4
 export const CAR_REFL_GRID_DIM = 8
 export const CAR_REFL_GRID_CELLS = CAR_REFL_GRID_DIM * CAR_REFL_GRID_DIM // 64
-/** Uniform struct size in bytes: 25 vec4s/mat4 rows (400 B) + 32 vec4u packed grid masks (512 B) = 912 bytes. */
-export const CAR_REFL_UNIFORM_BYTES = 912
+/** How many people are reflected, nearest first. */
+export const CAR_REFL_PEOPLE = 8
+const CAR_REFL_PEOPLE_AT = 228
+/** Uniform struct size in bytes: 25 vec4s/mat4 rows (400 B) + 32 vec4u packed grid masks (512 B) + two vec4f a person. */
+export const CAR_REFL_UNIFORM_BYTES = CAR_REFL_PEOPLE_AT * 4 + CAR_REFL_PEOPLE * 32
 export const CAR_REFL_UNIFORM_FLOATS = CAR_REFL_UNIFORM_BYTES / 4
 
 /**
@@ -281,6 +291,34 @@ export function packCarReflBodies(
   return { count, gridOriginX, gridOriginZ, invCellSize }
 }
 
+/** What a person wears outside the rods they are measured by, cells. */
+const PERSON_PAD = 0.8
+
+/**
+ * Writes the boxes around up to `CAR_REFL_PEOPLE` people at `at`, `shift` added: two vec4f each, low corner then high.
+ * `rods` is what `CharacterRenderer.selfLit` wrote. The first `w` says how many there are, which is also returned.
+ */
+export function packReflPeople(
+  rods: Float32Array | undefined, count: number, shift: readonly [number, number, number], out: Float32Array, at = 0,
+): number {
+  out.fill(0, at, at + CAR_REFL_PEOPLE * 8)
+  const n = rods ? Math.max(0, Math.min(CAR_REFL_PEOPLE, count, Math.floor(rods.length / SELF_LIT_FLOATS))) : 0
+  for (let i = 0; i < n; i++) {
+    for (let k = 0; k < 3; k++) {
+      let lo = Infinity, hi = -Infinity
+      for (let limb = 0; limb < SELF_LIT_LIMBS; limb++) {
+        const o = i * SELF_LIT_FLOATS + 4 + limb * 8, r = rods![o + 3]
+        lo = Math.min(lo, rods![o + k] - r, rods![o + 4 + k] - r)
+        hi = Math.max(hi, rods![o + k] + r, rods![o + 4 + k] + r)
+      }
+      out[at + i * 8 + k] = lo + shift[k] - PERSON_PAD
+      out[at + i * 8 + 4 + k] = hi + shift[k] + PERSON_PAD
+    }
+  }
+  out[at + 3] = n
+  return n
+}
+
 /** Shared WGSL structs and surface / OBB-proxy helpers for both compute and composite modules. */
 const CAR_REFL_SHARED_WGSL = /* wgsl */ `
 const CR_NEAR: f32 = ${NEAR.toFixed(1)};
@@ -327,6 +365,8 @@ struct CarReflParams {
   tuning: vec4f,
   // 25..56: 64 cells x vec2u packed two cells per vec4u (16-byte uniform array stride!)
   gridMasks: array<vec4u, 32>,
+  // 57..72: each person's box, low corner then high (anchor-relative); the first w is how many there are
+  people: array<vec4f, ${CAR_REFL_PEOPLE * 2}>,
 }
 
 struct CarReflItem {
@@ -623,6 +663,16 @@ ${CAR_REFL_SHARED_WGSL}
 @group(0) @binding(4) var prepColorOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var prepDepthMaskOut: texture_storage_2d<rgba16float, write>;
 
+// What the mask says of a pixel an overlay covers: 1, or 2 + i where it shows person i.
+fn crOverlayKind(rd: vec3f, sceneLin: f32) -> f32 {
+  let p = u.eyeTanHalf.xyz + rd * (sceneLin / max(dot(rd, u.forwardFrame.xyz), 1e-4));
+  var kind = 1.0;
+  for (var i = 0u; i < u32(u.people[0].w) && kind < 1.5; i++) {
+    if (all(p >= u.people[i * 2u].xyz) && all(p <= u.people[i * 2u + 1u].xyz)) { kind = 2.0 + f32(i); }
+  }
+  return kind;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_car_refl_prep(@builtin(global_invocation_id) gid: vec3u) {
   let outDim = textureDimensions(prepColorOut);
@@ -644,7 +694,8 @@ fn cs_car_refl_prep(@builtin(global_invocation_id) gid: vec3u) {
     let rd = crRayAt(vec2u(fpx));
     let worldLin = select(60000.0, min(max(v1.x * dot(rd, u.forwardFrame.xyz), CR_NEAR), 60000.0), v1.x >= 0.0);
     let worldZ = select(0.0, CR_NEAR / worldLin, v1.x >= 0.0);
-    let isOv = select(0.0, 1.0, sceneZ > worldZ * 1.0008 + 1e-6 && sceneLin < u.gridInfo.w + 200.0);
+    var isOv = 0.0;
+    if (sceneZ > worldZ * 1.0008 + 1e-6 && sceneLin < u.gridInfo.w + 200.0) { isOv = crOverlayKind(rd, sceneLin); }
     textureStore(prepColorOut, vec2i(gid.xy), vec4f(min(max(col, vec3f(0.0)), vec3f(60000.0)), 1.0));
     textureStore(prepDepthMaskOut, vec2i(gid.xy), vec4f(sceneLin, isOv, worldLin, 1.0));
     return;
@@ -656,6 +707,7 @@ fn cs_car_refl_prep(@builtin(global_invocation_id) gid: vec3u) {
   var ovCount = 0.0;
   var ovMinLin = 60000.0;
   var ovWorldLin = 60000.0;
+  var ovRd = vec3f(0.0, 0.0, 1.0);
   var allCol = vec3f(0.0);
   var allMinLin = 60000.0;
   var allWorldLin = 60000.0;
@@ -678,7 +730,7 @@ fn cs_car_refl_prep(@builtin(global_invocation_id) gid: vec3u) {
         let lumW = 1.0 + min(dot(c, vec3f(0.2126, 0.7152, 0.0722)), 6.0) * 0.25;
         ovCol += c * lumW;
         ovCount += lumW;
-        if (sLin < ovMinLin) { ovMinLin = sLin; ovWorldLin = wLin; }
+        if (sLin < ovMinLin) { ovMinLin = sLin; ovWorldLin = wLin; ovRd = rd; }
       }
     }
   }
@@ -688,7 +740,9 @@ fn cs_car_refl_prep(@builtin(global_invocation_id) gid: vec3u) {
   let outLin = select(allMinLin, ovMinLin, hasOv);
   let outWLin = select(allWorldLin, ovWorldLin, hasOv);
   textureStore(prepColorOut, vec2i(gid.xy), vec4f(min(outCol, vec3f(60000.0)), 1.0));
-  textureStore(prepDepthMaskOut, vec2i(gid.xy), vec4f(outLin, select(0.0, 1.0, hasOv), outWLin, 1.0));
+  var kind = 0.0;
+  if (hasOv) { kind = crOverlayKind(ovRd, ovMinLin); }
+  textureStore(prepDepthMaskOut, vec2i(gid.xy), vec4f(outLin, kind, outWLin, 1.0));
 }
 `
 
@@ -865,6 +919,54 @@ fn crPointNearCandidates(wp: vec3f, candMask: vec2u) -> bool {
   return false;
 }
 
+// A mask texel the march to a car may take for one: an overlay that is not a person.
+fn crCarTexel(kind: f32) -> bool { return kind > 0.5 && kind < 1.5; }
+
+// The nearest person's box on the ray: (enter, exit, which), with exit < enter where there is none.
+fn crPersonAhead(ro: vec3f, rd: vec3f, maxT: f32) -> vec3f {
+  let inv = vec3f(1.0) / select(rd, vec3f(1e-6), abs(rd) < vec3f(1e-6));
+  var best = vec3f(maxT, -1.0, 0.0);
+  for (var i = 0u; i < u32(u.people[0].w); i++) {
+    let a = (u.people[i * 2u].xyz - ro) * inv;
+    let b = (u.people[i * 2u + 1u].xyz - ro) * inv;
+    let lo = min(a, b);
+    let hi = max(a, b);
+    let t0 = max(max(max(lo.x, lo.y), lo.z), 0.05);
+    let t1 = min(min(hi.x, hi.y), hi.z);
+    if (t1 > t0 && t0 < best.x) { best = vec3f(t0, t1, f32(i)); }
+  }
+  return best;
+}
+
+// How far behind what the screen shows of a person they still are, cells: a leg's thickness. With more, a ray that passes
+// between the legs and then behind the coat would count as meeting the coat.
+const PERSON_THICK: f32 = 1.8;
+
+// Marches one person's box and returns (uv, t) where the ray meets what the screen shows of them, t < 0 where it does not.
+fn crMarchPerson(ro: vec3f, rd: vec3f, box: vec3f, ign: f32) -> vec3f {
+  let dim = vec2f(f32(u.srcDims.x), f32(u.srcDims.y));
+  let kind = 2.0 + box.z;
+  let dt = (box.y - box.x) / 12.0;
+  var hit = vec3f(0.0, 0.0, -1.0);
+  var lo = box.x;
+  var hi = box.y;
+  // Twelve steps to find them, then four halvings of the step that did.
+  for (var i = 0; i < 16; i++) {
+    let found = hit.z >= 0.0;
+    if (!found && i >= 12) { break; }
+    let t = select(box.x + (f32(i) + ign) * dt, 0.5 * (lo + hi), found);
+    let at = crProject(ro + rd * t);
+    var on = false;
+    if (at.z > CR_NEAR && all(at.xy >= vec2f(0.0)) && all(at.xy < vec2f(1.0))) {
+      let dm = textureLoad(trSrcDepthMask, vec2i(floor(at.xy * dim)), 0);
+      let behind = at.z - dm.r;
+      on = abs(dm.g - kind) < 0.5 && behind >= -0.5 && behind <= PERSON_THICK;
+    }
+    if (on) { hit = vec3f(at.xy, t); hi = t; } else { lo = t; }
+  }
+  return hit;
+}
+
 fn crIgn(px: vec2u, frame: f32) -> f32 {
   let p = vec2f(px) + vec2f(frame * 5.588238, frame * 5.588238);
   return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
@@ -893,7 +995,7 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     rd = crRayAt(fpx);
     surf = crEvalSurface(fpx, v0, v1, sceneZ, rd);
   }
-  if (!surf.valid || u.srcDims.z == 0u) {
+  if (!surf.valid || (u.srcDims.z == 0u && u.people[0].w < 0.5)) {
     textureStore(trOut, vec2i(gid.xy), vec4f(0.0));
     textureStore(trMetaOut, vec2i(gid.xy), vec4f(-1.0, 0.0, 0.9, 0.0));
     return;
@@ -920,8 +1022,16 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let ro = surf.pos + surf.normal * 0.25;
   let maxDist = u.gridInfo.w;
 
+  let ign = crIgn(gid.xy, u.forwardFrame.w);
+  var person = vec3f(0.0, 0.0, -1.0);
+  if (QUALITY_MODE > 1u) {
+    let box = crPersonAhead(ro, reflDir, maxDist);
+    // What the static reflection already found well in front of them hides them.
+    if (box.y > box.x && !(staticHitT > 0.0 && box.x > staticHitT + 12.0)) { person = crMarchPerson(ro, reflDir, box, ign); }
+  }
+
   let candMask = crCollectGridCandidates(ro.xz, reflDir.xz, maxDist);
-  if ((candMask.x | candMask.y) == 0u) {
+  if (person.z < 0.0 && (candMask.x | candMask.y) == 0u) {
     textureStore(trOut, vec2i(gid.xy), vec4f(0.0));
     textureStore(trMetaOut, vec2i(gid.xy), vec4f(-1.0, surf.mirror, surf.effRough, crSurfTag(v0, v1, surf.isGlass)));
     return;
@@ -961,7 +1071,9 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
-  if (!anyBox || (staticHitT > 25.0 && tSearchMin > staticHitT + 35.0)) {
+  // A person in front of every car box is the answer: the march to the cars behind them is not needed.
+  let personFirst = person.z >= 0.0 && person.z <= tSearchMin;
+  if (!personFirst && (!anyBox || (staticHitT > 25.0 && tSearchMin > staticHitT + 35.0))) {
     textureStore(trOut, vec2i(gid.xy), vec4f(0.0));
     textureStore(trMetaOut, vec2i(gid.xy), vec4f(-1.0, surf.mirror, surf.effRough, crSurfTag(v0, v1, surf.isGlass)));
     return;
@@ -986,10 +1098,9 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let srcDimF = vec2f(f32(u.srcDims.x), f32(u.srcDims.y));
   let srcMaxI = vec2i(i32(u.srcDims.x) - 1, i32(u.srcDims.y) - 1);
   let srcUvScale = u.jitterUvScale.zw;
-  let ign = crIgn(gid.xy, u.forwardFrame.w);
 
   var occludedByWall = false;
-  if (tSearchMin > 30.0) {
+  if (!personFirst && tSearchMin > 30.0) {
     for (var oi = 1; oi <= 4; oi++) {
       let ot = tSearchMin * (f32(oi) - 0.5 + (ign - 0.5) * 0.3) * 0.25;
       let oProj = crProject(ro + reflDir * ot);
@@ -1012,7 +1123,7 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
 
   let tLo = max(0.35, tSearchMin - 2.0);
   let tHi = min(tSearchMax + 2.5, maxDist);
-  let steps = u32(max(u.tuning.x, 8.0));
+  let steps = select(u32(max(u.tuning.x, 8.0)), 0u, personFirst);
   let binSteps = u32(max(u.tuning.y, 2.0));
   let dt = (tHi - tLo) / f32(steps);
   let carThick = clamp(bestCarRad * 1.45, 14.0, 42.0);
@@ -1034,10 +1145,10 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     let sCoord = clamp(vec2i(floor(proj.xy * srcDimF)), vec2i(0), srcMaxI);
     let dm = textureLoad(trSrcDepthMask, sCoord, 0);
     let surfLin = dm.r;
-    let isOv = dm.g > 0.5;
+    let isOv = crCarTexel(dm.g);
     let diff = proj.z - surfLin;
 
-    if (!isOv && diff > 2.2 && diff < 55.0) {
+    if (dm.g < 0.5 && diff > 2.2 && diff < 55.0) {
       break;
     }
     if (isOv && diff >= -1.2 && diff <= carThick) {
@@ -1053,7 +1164,7 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
           let mCoord = clamp(vec2i(floor(mProj.xy * srcDimF)), vec2i(0), srcMaxI);
           let mdm = textureLoad(trSrcDepthMask, mCoord, 0);
           let mDiff = mProj.z - mdm.r;
-          if (mdm.g > 0.5 && mDiff >= -1.2 && mDiff <= carThick) {
+          if (crCarTexel(mdm.g) && mDiff >= -1.2 && mDiff <= carThick) {
             bHi = midT;
             bUv = mProj.xy;
             bBestT = midT;
@@ -1067,7 +1178,7 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
       let hitCoord = clamp(vec2i(floor(bUv * srcDimF)), vec2i(0), srcMaxI);
       let hdm = textureLoad(trSrcDepthMask, hitCoord, 0);
       let hitPos = ro + reflDir * bBestT;
-      if (hdm.g > 0.5 && crPointNearCandidates(hitPos, candMask)) {
+      if (crCarTexel(hdm.g) && crPointNearCandidates(hitPos, candMask)) {
         ssrHit = true;
         ssrT = bBestT;
         ssrUv = bUv;
@@ -1077,6 +1188,11 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     prevT = t;
   }
 
+  // Whichever the ray meets first. Without a seen car its proxy says how far that is.
+  let carT = select(select(maxDist, proxy.t, proxy.hit), ssrT, ssrHit);
+  let isPerson = person.z >= 0.0 && person.z <= carT;
+  if (isPerson) { ssrHit = true; ssrT = person.z; ssrUv = person.xy; }
+
   if (ssrHit) {
     let coneSpread = surf.effRough * smoothstep(2.0, 55.0, ssrT);
     let mipLevel = clamp(coneSpread * 5.2 + max(surf.effRough - 0.055, 0.0) * 6.5, 0.0, u.tuning.z);
@@ -1085,7 +1201,7 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     let edgeDist = min(min(ssrUv.x, 1.0 - ssrUv.x), min(ssrUv.y, 1.0 - ssrUv.y));
     let edgeFade = smoothstep(0.0, 0.045, edgeDist);
     let distFade = 1.0 - smoothstep(maxDist * 0.78, maxDist, ssrT);
-    if (proxy.hit && edgeFade < 0.99) {
+    if (proxy.hit && !isPerson && edgeFade < 0.99) {
       outCol = mix(proxy.col, ssrCol, edgeFade);
       outConf = max(edgeFade, proxy.alpha * 0.85) * distFade;
     } else {
@@ -1444,6 +1560,9 @@ export interface CarReflectionsInput {
   readonly staticReflView: GPUTextureView | null
   readonly staticReflDims: readonly [number, number]
   readonly bodies: readonly CarReflBody[]
+  /** The people near by, nearest first, as `CharacterRenderer.selfLit` wrote them, and how many. */
+  readonly people?: Float32Array
+  readonly peopleCount?: number
   readonly rain: number
   readonly wetness: number
   readonly nightDark: number
@@ -2047,7 +2166,8 @@ export function createCarReflections(device: GPUDevice, sceneFormat: GPUTextureF
         setStats(false, input.quality, 0, 0, 0)
         return false
       }
-      if (input.bodies.length === 0) {
+      const people = cfg.useSsr && input.people ? Math.max(0, input.peopleCount ?? 0) : 0
+      if (input.bodies.length === 0 && people === 0) {
         histValid = false
         prevView = null
         setStats(false, input.quality, 0, 0, 0)
@@ -2089,7 +2209,7 @@ export function createCarReflections(device: GPUDevice, sceneFormat: GPUTextureF
         input.bodies, input.view.eye, anchorScratch, cfg.maxCars, cfg.maxDistCells,
         carItemsF32, gridMasksU32, sortIdxScratch, sortDistScratch,
       )
-      if (packed.count === 0) {
+      if (packed.count === 0 && people === 0) {
         histValid = false
         prevView = null
         setStats(false, input.quality, 0, traceW, traceH)
@@ -2157,9 +2277,10 @@ export function createCarReflections(device: GPUDevice, sceneFormat: GPUTextureF
       // tuning.w carries anchor-relative sea level (-ay, since SF sea = 0) for seawall cap exclusion.
       uF32[96] = cfg.ssrSteps; uF32[97] = cfg.binarySteps; uF32[98] = Math.max(0, srcAllocMips - 1); uF32[99] = -ay
       uU32.set(gridMasksU32, 100)
+      packReflPeople(input.people, people, eyeRelScratch, uF32, CAR_REFL_PEOPLE_AT)
 
       device.queue.writeBuffer(uBuf!, 0, uRaw)
-      device.queue.writeBuffer(carsBuf!, 0, carItemsF32.buffer, 0, packed.count * CAR_REFL_ITEM_BYTES)
+      if (packed.count > 0) device.queue.writeBuffer(carsBuf!, 0, carItemsF32.buffer, 0, packed.count * CAR_REFL_ITEM_BYTES)
 
       const enc = input.encoder
       const staticView = input.staticReflView ?? fallbackView!

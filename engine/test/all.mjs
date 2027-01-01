@@ -286,6 +286,7 @@ const ALL_CHECKS = [
   ['gpu-driven-culling', 'node', ['test/gpu-driven-culling.mjs'], true],
   ['visual-v1-core', 'node', ['test/visual-v1-core.mjs'], true, here, { noCore: true }],
   ['car-reflections', 'node', ['test/car-reflections.mjs'], true, here, { noCore: true }],
+  ['person-reflections', 'node', ['test/person-reflections.ts'], true, here, { noCore: true }],
   ['combat-v4-optics', 'node', ['../kits/test/combat-v4-optics.mjs'], true, here, { noCore: true }],
   ['driving-v4-shaders', 'node', ['test/driving-v4-shaders.mjs'], true, here, { noCore: true }],
   ['temporal-velocity', 'node', ['test/temporal-velocity.mjs'], true, here, { noCore: true }],
