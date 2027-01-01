@@ -244,6 +244,20 @@ test('any floor behind it, made of any pieces, is gone out onto or not, and neve
   assert.ok(over >= 50, `most floors that are long enough are gone out onto (${over})`)
 })
 
+test('nor off a flat floor, or one that rises a little, in a page of 20 frames a second', () => {
+  // (There they come to a stand up to 3 cells further on.)
+  for (const [seed, long] of [[4176, 12], [19844, 0]]) assert.ok(!goOver(farFloor(seed, long)).fell, `seed ${seed}`)
+})
+
+test('a known limit: carried sideways along a steep slope met at an angle, and off the side of it', () => {
+  // (Seed 7471, 1 of 21,000 floors. They land on a floor 3 up, run on into a slope of 2 up a cell that is turned by more than 45 degrees,
+  // slide 10 cells aside along it and go down whatever is there, here a pit 19 lower. Only what is ahead of them is looked at, 2 to each side.
+  // Mended, this fails: then it is a floor like any other, and belongs with the seeds above.)
+  const r = goOver(farFloor(7471, 12))
+  assert.equal(r.take, 'vaultStep')
+  assert.ok(Math.abs(r.down![1] - 3) < 0.5 && r.fell, `down at ${r.down![1]}, as low as ${r.low.toFixed(1)}`)
+})
+
 test('not off the end of a floor behind a step up, nor down stairs steeper than a street', () => {
   const ends: [string, number[][]][] = [9, 11, 13, 17, 19, 21].map((n) => [`a step up of 3 after ${n}, 2 deep`, [[-90, 0, BACK, 90, 3, BACK + n], [-90, 0, BACK + n, 90, 6, BACK + n + 2]]])
   ends.push(...[12, 15].map((n): [string, number[][]] => [`1 in 3 up for ${n}`, Array.from({ length: n }, (_, i) => [-90, -2, BACK + i, 90, 3 + Math.floor(i / 3), BACK + 1 + i])]))

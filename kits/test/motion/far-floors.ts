@@ -53,7 +53,7 @@ export function farFloor(seed: number, long = 0): FarFloor {
   return { seed, blocks, near, yaw, fps: of(20, 30, 60, 60, 144), head: r() < 0.5, run: r() < 0.6, stick: of(0, 0, 0, 0.6, 0.8), lets: of(0, 1, 1, r()) }
 }
 
-/** Goes at it. `fell`: it ends lower than a floor let down by a step and 1 in 3 for all it ran would have it. `over`: it is past the sill. */
+/** Goes at it. `low`: the lowest it is from where the move leaves it. (In one, still before the sill, a recording's own feet go 4 under the floor.) `fell`: it ends lower than a floor let down by a step and 1 in 3 for all it ran would have it. `over`: it is past the sill. */
 export function goOver(c: FarFloor): { take: string | null; down: number[] | null; low: number; fell: boolean; over: boolean } {
   const g = course({ blocks: c.blocks, floor: c.near, fps: c.fps } as Parameters<typeof course>[0]), keys = c.stick ? (c.run ? ['ShiftLeft'] : []) : c.run ? ['KeyW', 'ShiftLeft'] : ['KeyW']
   g.step([])
@@ -63,7 +63,7 @@ export function goOver(c: FarFloor): { take: string | null; down: number[] | nul
   for (let i = 0; i < 7 * c.fps; i++) {
     const go = !take || (landed < 0 && went < c.lets * seconds), s = g.step(go ? keys : [], go && c.stick ? [0, -c.stick] : [0, 0]), at = g.me.feet!.at, u = at[1] - 513
     if (s.take && !take) { take = s.take; seconds = c.lets < 1 ? g.me.takes!()[s.take as 'vaultStep']!.land : Infinity }
-    if (take && landed < 0) { went += 1 / c.fps; if (!s.take) { landed = i; down = [at[0] - START[0], u, START[1] - at[2]] } }
+    if (take && landed < 0) { went += 1 / c.fps; if (!s.take) { landed = i; down = [at[0] - START[0], u, START[1] - at[2]]; low = u } }
     low = Math.min(low, u)
     const gone = Math.hypot(at[0] - START[0] - x, START[1] - at[2] - f) * c.fps
     x = at[0] - START[0]; f = START[1] - at[2]; still = gone < 2 ? still + 1 / c.fps : 0

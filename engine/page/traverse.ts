@@ -98,7 +98,7 @@ const LIP = 2
  * half of what the legs step up, which is a kerb, or a street of 1 in 3 over that length. At a run it goes on for a while after the keys are let
  * go (`runs`: what it loses in going a cell, cells²/s² each), and so far ahead the floor may fall no more than `slope` and a kerb, nor
  * more than a kerb at once. `looks`: how far along that is looked at where it has to be looked at again. */
-const FOOTING = { back: 2, ahead: 4, side: 2, uneven: STEP_UP / 2, runs: 300, slope: 1 / 3, looks: 54 } as const
+const FOOTING = { back: 2, ahead: 4, side: 2, uneven: STEP_UP / 2, runs: 220, slope: 1 / 3, looks: 54 } as const
 /** Where the body hangs from its hands: how far its place is under them, and how far out from the face. */
 export const HANGS = { under: 20.5, out: 3.6 } as const
 /** How far up a hand finds the next hold: by itself, and when the player leaps for it. */
