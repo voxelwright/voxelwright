@@ -859,7 +859,8 @@ try {
 
   // ── What holds memory outside the queue (#3004): 14 GB of unqueued runs held jobs back and status did not say so ──
   {
-    const proc = (pid, rssMb, cmd, more) => ({ pid, ppid: 1, pgrp: pid, rssMb, comm: cmd.split(' ')[0].split('/').at(-1).slice(0, 15), cmd, ...more })
+    const REPO = '/home/me/.t3/worktrees/voxelwright/t3-1'
+    const proc = (pid, rssMb, cmd, more) => ({ pid, ppid: 1, pgrp: pid, rssMb, comm: cmd.split(' ')[0].split('/').at(-1).slice(0, 15), cmd, cwd: REPO, ...more })
     const node = (pid, rssMb, args, more) => proc(pid, rssMb, `node ${args}`, { comm: 'node-MainThread', ...more })
     const seen = (procs, live = [], more) => outsideQueueProcs(live, { procs, selfPid: 999_999, ...more })
     const pids = (...a) => seen(...a).procs.map((p) => p.pid).join()
@@ -885,14 +886,14 @@ try {
       '/opt/x/language_server_linux_x64 --dir voxelwright/engine/', '/opt/google/chrome/chrome --no-startup-window', '/opt/google/chrome/chrome --type=renderer', '/usr/lib/chromium/chromium', '/opt/microsoft/msedge/msedge',
       'Hyprland --watchdog-fd 4', 'quickshell -n -p /usr/share', '/usr/lib/electron/electron app', '/usr/lib/systemd/systemd --user', 'pipewire', '/usr/lib/xdg-desktop-portal', '/usr/lib/firefox/firefox', 'obsidian', 'slack', 'discord', 'python3 train.py',
       'node engine/studio/mcp.ts', 'node /home/me/.npm/_npx/9/node_modules/.bin/xcodebuildmcp mcp voxelwright', 'node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js --cwd /home/me/voxelwright', 'node /usr/lib/node_modules/@openai/codex/bin/codex.js scripts/x',
-      'node /home/me/voxelwright/node_modules/typescript/lib/tsserver.js', 'node /srv/other/app.js', 'node engine/heavy.ts cpu --label x -- node engine/test/all.mjs',
+      'node /home/me/voxelwright/node_modules/typescript/lib/tsserver.js', 'node engine/heavy.ts cpu --label x -- node engine/test/all.mjs',
     ]
     const flagged = daemons.filter((cmd, i) => seen([proc(500 + i, 3000, cmd)]).count)
     check(!flagged.length, `agents, editors, the desktop, its browser and the queue's own waiting are not it, at 3000 MB (${flagged.join('; ') || 'none'})`)
 
     const dev = [
       node(1, 385, '/home/me/.cache/vw-3038/motion3/replay.ts dry /tmp/claude-1000/n-dry-3.json 0 0.4'), node(2, 4700, '--expose-gc --import /tmp/claude-1000/s/scratchpad/hook.mjs /tmp/claude-1000/s/scratchpad/depth.ts'),
-      node(3, 673, '../kits/test/character-turns.mjs'), proc(4, 800, '/home/me/.cargo/bin/cargo +nightly --locked test --release'), proc(5, 1500, '/home/me/.rustup/toolchains/stable/bin/rustc --crate-name core'),
+      node(3, 673, '../kits/test/character-turns.mjs', { cwd: `${REPO}/engine` }), proc(4, 800, '/home/me/.cargo/bin/cargo +nightly --locked test --release'), proc(5, 1500, '/home/me/.rustup/toolchains/stable/bin/rustc --crate-name core'),
       proc(6, 900, `${PW} --headless`), proc(7, 1200, '/opt/google/chrome/chrome --headless=new'), proc(8, 1100, '/opt/google/chrome/chrome --type=renderer', { ppid: 9 }), proc(9, 20, '/opt/google/chrome/chrome --type=zygote', { ppid: 7 }),
       node(10, 256, '--test a.test.mjs'), node(11, 300, '-e import("./engine/a.ts")\nmore()'), node(12, 255, 'engine/test/small.mjs'), proc(13, 385, 'rust-lld -o x'),
     ]
@@ -900,9 +901,38 @@ try {
     const want = '2:depth.ts,5:rustc,7:chrome,8:chrome,6:chromium,4:cargo test,3:character-turns.mjs,1:replay.ts,13:rust-lld,11:node -e,10:a.test.mjs'
     check(all.procs.map((p) => `${p.pid}:${p.label}`).join() === want, `unqueued runs, builds and test browsers from 256 MB up are, the largest first, by a short name (${all.procs.map((p) => `${p.pid}:${p.label}`).join()})`)
     check(all.count === 11 && all.totalMb === 12_199 && all.procs.every((p) => !p.cmd.includes('\n')), `with their number and sum (${all.count}, ${all.totalMb} MB)`)
-    const capped = seen([...dev.slice(1), node(1, 385, `engine/replay.ts ${'x'.repeat(400)}`)])
+    const capped = seen([...dev.slice(1), node(1, 385, `engine/${'x'.repeat(400)}/replay.ts`)])
     check(capped.procs.length === 8 && capped.count === 11 && capped.totalMb === 12_199 && capped.procs.find((p) => p.pid === 1)?.cmd.length === 160, 'eight are listed of all that are counted, each command cut to 160 characters')
     check(isDeepStrictEqual(seen([]), { totalMb: 0, count: 0, procs: [] }), 'and none of none')
+
+    // Whose it is comes from its program, its script and its folder (#3171): engine/ is where npm runs the checks.
+    const named = (...procs) => seen(procs).procs.map((p) => p.label).join()
+    const ENGINE_DIR = { cwd: `${REPO}/engine` }
+    const fromEngine = named(node(1, 900, 'test/all.mjs --only types', ENGINE_DIR), node(2, 800, 'perf/cli.mjs', ENGINE_DIR), node(3, 700, 'serve.ts --studio', ENGINE_DIR), node(4, 600, '--env-file /x/.env --test', ENGINE_DIR))
+    check(fromEngine === 'all.mjs,cli.mjs,serve.ts,node --test', `scripts run from engine/ are ours (${fromEngine})`)
+    const byPath = named(node(1, 900, '/home/me/voxelwright/engine/a.ts', { cwd: '/' }), node(2, 800, '/home/me/.cache/vw-3038/b.ts', { cwd: undefined }), node(3, 700, '/tmp/claude-1000/-home-me-voxelwright/s/c.ts', { cwd: '/' }), node(4, 600, 'd.ts', { cwd: '/home/me/.cache/vw-3038' }))
+    check(byPath === 'a.ts,b.ts,c.ts,d.ts', `and so are those in our folders, run from anywhere (${byPath})`)
+    const other = [
+      node(1, 3000, '--test', { cwd: '/tmp/other-project' }), node(2, 3000, '/other-project/scripts/run.mjs', { cwd: '/other-project' }), node(3, 3000, '/opt/other-app/cli.js --repo voxelwright --token secret123', { cwd: '/opt/other-app' }),
+      node(4, 3000, 'engine/a.ts', { cwd: '/other-project' }), node(5, 3000, 'cli.js /home/me/voxelwright/engine/a.ts', { cwd: '/opt/other-app' }), node(6, 3000, '--import /home/me/voxelwright/hook.mjs /opt/other-app/cli.js', { cwd: '/' }), node(7, 3000, 'engine/a.ts', { cwd: undefined }),
+      node(8, 3000, '/home/me/.claude/plugins/x/server.js'), proc(9, 3000, '/opt/google/chrome/chrome file:///home/me/voxelwright/guide/playwright.html'),
+      proc(10, 3000, '/other-rust/target/release/deps/app-123', { cwd: '/other-rust' }), proc(11, 3000, '/usr/bin/cargo test', { cwd: '/other-rust' }), proc(12, 3000, '/usr/bin/rustc --crate-name voxelwright', { cwd: '/other-rust', ppid: 11 }), proc(13, 3000, '/other/node_modules/esbuild/bin/esbuild --service', { cwd: '/other' }),
+    ]
+    check(seen(other).count === 0, `work of other projects is not, whatever its arguments name (${pids(other) || 'none'})`)
+
+    const CRATE = { cwd: '/home/me/.cargo/registry/src/x', ppid: 1 }
+    const rust = named(
+      proc(1, 90, '/usr/bin/cargo test'), proc(2, 1200, '/home/me/out/target/release/deps/village_core-abc123', CRATE), proc(3, 1100, 'target/debug/deps/village_core-0123456789abcdef --nocapture', { cwd: `${REPO}/engine/core` }),
+      proc(4, 1000, '/usr/bin/rustc --crate-name serde', CRATE), proc(5, 950, '/usr/bin/ld -o x', { ...CRATE, ppid: 4 }), proc(6, 900, `${REPO}/engine/node_modules/@esbuild/linux-x64/bin/esbuild --service`, { cwd: '/' }),
+    )
+    check(rust === 'village_core-abc123,village_core,rustc,ld,esbuild', `the tests cargo built, all it builds in other folders, and esbuild (${rust})`)
+
+    const shownCmd = (args, more) => seen([node(1, 900, args, more)]).procs[0]?.cmd
+    const said = [
+      shownCmd('--expose-gc engine/a.ts --token secret123 --password=secret123 API_KEY=abc'), shownCmd('-e fetch("secret123")'), shownCmd('--eval=secret123 abc'), shownCmd('- secret123'), shownCmd('--title secret123 engine/a.ts'), shownCmd('--test -- a.test.mjs secret123'),
+      ...seen([proc(1, 900, '/usr/bin/cargo --config registry.token=secret123 test secret123'), proc(2, 800, '/opt/google/chrome/chrome --headless=new --proxy-server=secret123 https://x/?k=abc'), proc(3, 700, 'target/debug/deps/t-1 secret123')]).procs.map((p) => p.cmd),
+    ]
+    check(isDeepStrictEqual(said, ['node engine/a.ts', 'node -e', 'node --eval', 'node -', 'node engine/a.ts', 'node --test a.test.mjs', '/usr/bin/cargo test', '/opt/google/chrome/chrome --headless', 'target/debug/deps/t-1']), `a command is shown without its arguments, which may hold a secret (${said.join('; ')})`)
 
     const line = (...mbs) => formatOutsideQueue(seen(mbs.map((mb, i) => node(i + 1, mb, `engine/r${i + 1}.ts`))))
     check(line() === null && line(511) === null, 'status has no line for it below 512 MB')

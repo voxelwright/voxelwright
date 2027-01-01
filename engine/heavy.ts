@@ -44,7 +44,7 @@
 // (sf/source-fair.ts) take that script's arguments; split, cpu, gpu and ml take a whole command.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -1246,9 +1246,9 @@ function overlap(args: string[]) {
   return 0
 }
 
-/** One process as /proc has it: its parent, its process group, its resident memory and its command line. */
-export interface ProcEntry { pid: number; ppid: number; pgrp: number; rssMb: number; comm: string; cmd: string }
-/** Builds, tests and dev runs that no job of the queue started. `totalMb` and `count` are of them all, `procs` the largest. */
+/** One process as /proc has it: its parent, its process group, its resident memory, its command line and the folder it runs in. */
+export interface ProcEntry { pid: number; ppid: number; pgrp: number; rssMb: number; comm: string; cmd: string; cwd?: string }
+/** Builds, tests and dev runs that no job of the queue started. `totalMb` and `count` are of them all, `procs` the largest. `cmd` is only the program and what it runs: other arguments may hold a secret. */
 export interface OutsideQueueSummary { totalMb: number; count: number; procs: { pid: number; rssMb: number; label: string; cmd: string }[] }
 
 /** Every process there is, or none on a host without /proc. What goes meanwhile, or is not ours to read, is left out. */
@@ -1265,7 +1265,11 @@ export function readProcSnapshot(): ProcEntry[] {
       const kb = /^VmRSS:\s+(\d+)/m.exec(readFileSync(`/proc/${n}/status`, 'utf8'))?.[1]
       // (A kernel thread has no VmRSS; statm counts 4 KB pages.)
       const rssKb = kb !== undefined ? Number(kb) : Number(readFileSync(`/proc/${n}/statm`, 'utf8').split(' ')[1]) * 4
-      found.push({ pid: Number(n), ppid, pgrp, rssMb: Math.round(rssKb / 1024), comm: stat.slice(stat.indexOf('(') + 1, end), cmd: commandOf(Number(n)) })
+      found.push({
+        pid: Number(n), ppid, pgrp, rssMb: Math.round(rssKb / 1024), comm: stat.slice(stat.indexOf('(') + 1, end), cmd: commandOf(Number(n)),
+        // Read when asked for: that is of the few large ones.
+        get cwd() { try { return readlinkSync(`/proc/${n}/cwd`) } catch { return undefined } },
+      })
     } catch { /* gone meanwhile, or not ours */ }
   }
   return found
@@ -1275,51 +1279,76 @@ export function readProcSnapshot(): ProcEntry[] {
 const DAEMON = /t3code|claude|codex|antigravity|language[-_]?server|tsserver|mcp|electron|quickshell|hyprland|^systemd|pipewire|^xdg-|firefox|obsidian|slack|discord/i
 const BUILD_TOOL = /^(?:cargo|rustc|cc1|cc1plus|ld|lld|ld\.lld|rust-lld|wasm-opt|wasm-bindgen)$/
 const BROWSER = /^(?:chrome|chromium|msedge|headless_shell|chrome-headless(?:-shell|-)?)$/
-const TEST_BROWSER = /--headless|playwright|vw-heavy|vw-qa|vw-3038|voxelwright/
-const REPO_WORK = /voxelwright|\/vw-|\.cache\/vw|scratchpad\/|(?:^|[\s/])(?:engine|kits|games|scripts|services)\/|\s--test(?:\s|$)/
-/** Options of node whose value is the next word, so that it is not taken for the script. */
-const NODE_VALUE = new Set(['--import', '--require', '-r', '--loader', '--experimental-loader', '--conditions', '-C', '--test-name-pattern', '--test-reporter', '--test-reporter-destination'])
+/** A test or bench that cargo built. */
+const RUST_TEST = /(?:^|\/)target\/(?:[^/]+\/)+deps\/[^/]+$/
+/** This repo's checkouts, caches and agents' scratch folders. */
+const OURS = /(?:^|\/)(?:voxelwright[^/]*|\.cache\/vw-[^/]*|claude-\d+\/[^/]*voxelwright[^/]*)(?:\/|$)/
+/** An agent's or editor's own folder in a home, but for the checkouts it keeps there. */
+const AGENT_HOME = /\/\.(?:claude|codex|antigravity|vscode[^/]*)\/(?!worktrees\/)/
+/** Options of node whose value may be the next word, so that it is not taken for the script. */
+const NODE_VALUE = new Set(`-r -C --require --import --loader --experimental-loader --conditions --env-file --env-file-if-exists --input-type --title --icu-data-dir --openssl-config --tls-cipher-list --tls-keylog
+  --allow-fs-read --allow-fs-write --watch-path --watch-kill-signal --unhandled-rejections --disable-warning --redirect-warnings --diagnostic-dir --dns-result-order --max-http-header-size --inspect-port --localstorage-file
+  --cpu-prof-dir --cpu-prof-name --cpu-prof-interval --heap-prof-dir --heap-prof-name --heap-prof-interval --heapsnapshot-signal --heapsnapshot-near-heap-limit --report-dir --report-directory --report-filename --report-signal
+  --trace-event-categories --trace-event-file-pattern --snapshot-blob --secure-heap --secure-heap-min --stack-trace-limit --v8-pool-size
+  --test-name-pattern --test-skip-pattern --test-reporter --test-reporter-destination --test-concurrency --test-timeout --test-shard --test-global-setup --test-isolation --test-coverage-include --test-coverage-exclude`.split(/\s+/))
+const CARGO_COMMANDS = new Set(['build', 'check', 'test', 'bench', 'run', 'clippy', 'doc', 'nextest', 'rustc', 'install', 'fmt'])
 
-/** What node runs: its script and the word after it, or the option it runs without one (`-e`, `--test`). */
+/** What node runs: its script and the word after it, or the option it runs without one (`-e`, `--test`), never with that option's value. */
 function nodeScript(words: string[]) {
   let option = ''
   for (let i = 1; i < words.length; i++) {
-    const w = words[i]
-    if (!w.startsWith('-')) return { script: w, next: words[i + 1] ?? '', option }
-    if (/^(?:-e|-p|-pe|--eval|--print)$/.test(w)) return { script: '', next: '', option: w }
+    const w = words[i], script = w === '--' ? words[i + 1] : w.startsWith('-') ? null : w
+    if (script !== null) return { script: script ?? '', next: words[w === '--' ? i + 2 : i + 1] ?? '', option }
+    const inline = /^(?:-|-e|-p|-pe|--eval|--print|--run)(?:=|$)/.test(w)
+    if (inline) return { script: '', next: '', option: w.split('=')[0] }
     if (w === '--test') option = w
     if (NODE_VALUE.has(w)) i++
   }
   return { script: '', next: '', option }
 }
 
-/** A short name for a build, test or dev process of this repo, or null for any other. */
-function devLabel(p: ProcEntry, byPid: Map<number, ProcEntry>): string | null {
-  const words = p.cmd.split(/\s+/), names = [basename(words[0]), p.comm]
+/** A short name for a build, test or dev process of this repo and the command to show for it, or null for any other. What it is and whose is told by its program, its script and its folder, never by its other arguments. */
+function devProcess(p: ProcEntry, byPid: Map<number, ProcEntry>): { label: string; cmd: string } | null {
+  const wordsOf = (q: ProcEntry) => q.cmd.split(/\s+/), namesOf = (q: ProcEntry) => [basename(wordsOf(q)[0]), q.comm]
+  const words = wordsOf(p), names = namesOf(p), program = words[0]
   if (names.some((n) => DAEMON.test(n))) return null
-  const tool = names.find((n) => BUILD_TOOL.test(n))
-  if (tool) {
-    const sub = tool === 'cargo' ? words.slice(1).find((w) => !/^[-+]/.test(w)) : undefined
-    return sub ? `cargo ${sub}` : tool
-  }
-  const isBrowser = (q: ProcEntry) => BROWSER.test(basename(q.cmd.split(/\s+/)[0])) || BROWSER.test(q.comm)
-  if (isBrowser(p)) {
-    // The pages hold the memory, and only the browser over them is sure to have the flags.
+  /** In one of our folders, or a path in one. A bare name is found on the PATH. */
+  const ours = (q: ProcEntry, path: string) => OURS.test(q.cwd ?? '') || (path.includes('/') && OURS.test(resolve(q.cwd ?? '/', path)))
+  /** It, or the nearest process over it that `is` so. */
+  const over = (is: (q: ProcEntry) => boolean, through: (q: ProcEntry) => boolean = () => true) => {
     const seen = new Set<number>()
-    for (let q: ProcEntry | undefined = p; q && isBrowser(q) && !seen.has(q.pid); q = byPid.get(q.ppid)) {
-      if (TEST_BROWSER.test(q.cmd)) return /msedge/.test(words[0]) ? 'msedge' : /^\/opt\/google\//.test(words[0]) ? 'chrome' : 'chromium'
-      seen.add(q.pid)
-    }
+    for (let q: ProcEntry | undefined = p; q && through(q) && !seen.has(q.pid); q = byPid.get(q.ppid)) { if (is(q)) return q; seen.add(q.pid) }
     return null
   }
-  if (!names.some((n) => /^node(?:-MainThread)?$/.test(n)) || !REPO_WORK.test(p.cmd)) return null
+
+  const tool = names.find((n) => BUILD_TOOL.test(n)), rustTest = RUST_TEST.test(program)
+  if (tool || rustTest || names.includes('esbuild')) {
+    // A crate from the registry is built in the registry's folder, under our cargo.
+    if (!ours(p, program) && !over((q) => namesOf(q).includes('cargo') && ours(q, wordsOf(q)[0]))) return null
+    const sub = tool === 'cargo' ? words.slice(1).find((w) => CARGO_COMMANDS.has(w)) : undefined
+    return { label: sub ? `cargo ${sub}` : tool ?? (rustTest ? basename(program).replace(/-[0-9a-f]{16}$/, '') : 'esbuild'), cmd: sub ? `${program} ${sub}` : program }
+  }
+
+  const isBrowser = (q: ProcEntry) => namesOf(q).some((n) => BROWSER.test(n))
+  if (isBrowser(p)) {
+    const headless = (q: ProcEntry) => wordsOf(q).some((w) => /^--headless(?:=|$)/.test(w))
+    // (By the folder of its profile, not by a page it was opened on.)
+    const forTests = (q: ProcEntry) => headless(q) || /playwright/.test(wordsOf(q)[0]) || wordsOf(q).some((w) => /^--user-data-dir=.*(?:playwright|\/vw-|voxelwright)/.test(w))
+    // The pages hold the memory, and only the browser over them is sure to have the flags.
+    const top = over(forTests, isBrowser)
+    if (!top) return null
+    return { label: /msedge/.test(program) ? 'msedge' : /^\/opt\/google\//.test(program) ? 'chrome' : 'chromium', cmd: over(headless, isBrowser) ? `${program} --headless` : program }
+  }
+
+  if (!names.some((n) => /^node(?:-MainThread)?$/.test(n))) return null
   const { script, next, option } = nodeScript(words), name = basename(script)
+  if (!ours(p, script.includes('/') ? script : '')) return null
   // heavy.ts itself, waiting for a job, is the queue.
-  if (/^heavy\.(?:ts|mjs)$/.test(name) || DAEMON.test(name) || /^[\w-]*mcp[\w-]*$/.test(next)) return null
+  if (/^heavy\.(?:ts|mjs)$/.test(name) || DAEMON.test(name) || AGENT_HOME.test(script) || /^[\w-]*mcp[\w-]*$/.test(next)) return null
   // A package's own script (…/node_modules/@scope/agent/cli.js) has the name in its folders.
   const pack = script.lastIndexOf('node_modules/')
   if (pack >= 0 && DAEMON.test(script.slice(pack))) return null
-  return name || (option ? `node ${option}` : 'node')
+  return { label: name || (option ? `node ${option}` : 'node'), cmd: [program, option, script].filter(Boolean).join(' ') }
 }
 
 /**
@@ -1346,8 +1375,8 @@ export function outsideQueueProcs(live: Ticket[], { procs = readProcSnapshot(), 
   const found: OutsideQueueSummary['procs'] = []
   for (const p of procs) {
     if (p.rssMb < minMb || known(p)) continue
-    const label = devLabel(p, byPid)
-    if (label) found.push({ pid: p.pid, rssMb: p.rssMb, label, cmd: p.cmd.replace(/\s+/g, ' ').slice(0, 160) })
+    const dev = devProcess(p, byPid)
+    if (dev) found.push({ pid: p.pid, rssMb: p.rssMb, label: dev.label, cmd: dev.cmd.slice(0, 160) })
   }
   found.sort((a, b) => b.rssMb - a.rssMb || a.pid - b.pid)
   return { totalMb: found.reduce((sum, p) => sum + p.rssMb, 0), count: found.length, procs: found.slice(0, maxEntries) }
