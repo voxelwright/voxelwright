@@ -185,8 +185,8 @@ function boxClear(columns: Columns, x: number, y: number, z: number): boolean {
 /** How much higher than its lip a body stands that has pulled itself up over it by `take`, or NaN where it cannot stand there. A flat
  *  top is told by what is two, three and five cells in. One that rises from its lip, as a pitched roof does, is followed in from cell to
  *  cell to past where the recording ends: none too steep and none blocked. On either, where the recording ends the whole
- *  body has to have room, and not its middle alone: no beam over it, nor a chimney at its side. */
-function standsPast(columns: Columns, s: Section, lane: number, step: number, h: number, take: Take | undefined): number {
+ *  body has to have room, and not its middle alone: no beam over it, nor a chimney at its side. (`whole` false: not asked.) */
+function standsPast(columns: Columns, s: Section, lane: number, step: number, h: number, take: Take | undefined, whole = true): number {
   const flat = s.clear(lane, step + 2, h + 3, h + STANDS) && s.clear(lane, step + 5, h + 3, h + STANDS) && !Number.isNaN(s.top(lane, step + 3, h + 3, h - 4))
   if (!take) return flat ? 0 : NaN
   const end = wayAt(take, take.land), far = Math.ceil(end[0]) + 2, tops = [h]
@@ -207,7 +207,7 @@ function standsPast(columns: Columns, s: Section, lane: number, step: number, h:
     if (!(up <= near + 3)) return NaN
     up = Math.max(0, up)
   }
-  return boxClear(columns, at[0] + s.dx * end[0] - s.dz * end[2], at[1] + up, at[2] + s.dz * end[0] + s.dx * end[2]) ? up : NaN
+  return !whole || boxClear(columns, at[0] + s.dx * end[0] - s.dz * end[2], at[1] + up, at[2] + s.dz * end[0] + s.dx * end[2]) ? up : NaN
 }
 
 /** The outer lip of the top an edge is on, where that comes down to it as a roof does and falls away under it: the eave of a pitched
@@ -578,7 +578,8 @@ function onWall(columns: Columns, takes: Takes, face: Vec3, into0: [number, numb
       let through = false
       for (let up = 0; up < h - 1; up++) if (section.solid(lane, Math.min(i, 12) - 5, up)) through = true
       if (through) continue
-      const stands = !Number.isNaN(standsPast(columns, section, lane, i, h, takes.ledgeClimb))
+      // (The way on may go by one that only its middle has room on. Whether the whole body has is asked where it climbs.)
+      const stands = !Number.isNaN(standsPast(columns, section, lane, i, h, takes.ledgeClimb, false))
       const found = { step: i, h, aside, stands }
       // (Nor is there a hold where the body has no room to hang from it, or to get there.)
       const to = placeOf(section.place(i, aside, h)), from = placeOf(hands)
