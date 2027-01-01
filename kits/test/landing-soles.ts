@@ -5,7 +5,7 @@
 // a kerb goes up and down no faster than its own step has it.
 import assert from 'node:assert/strict'
 import type { Person } from '../../engine/page/people.ts'
-import { createAnimInstance, crowdVariety, sampleClipPose, stepCharacterAnim } from '../characters/character-anim.ts'
+import { createAnimInstance, crowdVariety, sampleClipPose, stepCharacterAnim, stepCharacterRootOnly } from '../characters/character-anim.ts'
 import { forwardKinematics, limbRigFor, mulMat4Into } from '../characters/character-ik.ts'
 import { takesOf } from '../characters/character-takes.ts'
 import { wearMotion } from '../characters/motion-match.ts'
@@ -150,7 +150,21 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
   assert.ok(heavy, `${figure.name} has the recording`)
   const shoes = shoeVertices(asset, limbRigFor(asset)), someone = course({ asset }).step([]).p
   for (const fps of [30, 60, 120]) {
-    for (const grade of fps === 60 ? [-25, -20, -10, 15, 25] : [-25]) onHill(asset, shoes, fps, grade)
+    for (const grade of fps === 60 ? [-25, -20, -10, 15, 25] : [-25]) {
+      dropped(asset, fps, (_x, along) => (along - 93) * grade / 100, `${grade}% grade`)
+    }
+    if (fps === 60) {
+      for (const grade of [-10, -20, -30, 20]) for (const edge of [2.4, 1.8, 1.2]) {
+        dropped(asset, fps, (x, along) => (along - 93) * grade / 100 - 0.33 - (x >= edge ? 1 : 0), `${grade}% grade, kerb at ${edge}`)
+      }
+      dropped(asset, fps, x => -0.2 * Math.abs(x), 'crown with a 20% fall to either side')
+      dropped(asset, fps, (x, along) => x < 0.8 ? 0 : -1 + 0.1 * (along - 93), 'grade on the far side of the kerb')
+      for (const grade of [4.7, 60]) dropped(asset, fps, x => grade * x / 100, `${grade}% crossfall`)
+      const inst = dropped(asset, fps, x => x >= 1 ? -1 : 0)
+      assert.ok(Number.isFinite(inst.landed.y), 'standing at the kerb after a heavy landing')
+      stepCharacterRootOnly(inst, { ...someone, at: [0, 0, 0] }, [0, 0, 0], inst.lastSeconds + 1 / fps)
+      check(Number.isNaN(inst.landed.y), `${asset.name}, teleport on a frame with no new pose releases landing support`)
+    }
     overEdge(asset, fps, 0)
     overEdge(asset, fps, 40)
     if (fps === 60) overEdge(asset, fps, 36)
@@ -231,6 +245,9 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
       ...still(t), person: t < 0.5 ? undefined : { footMotion: undefined, carEntry: { phase: 'open', t: t - 0.5, duration: 1 } },
     }), r => r.released && r.atDoor > 8, 1)
     if (fps === 60) {
+      for (const grade of [NaN, 0.1]) ran(`level only after touchdown (${grade})`, heavy.land, t => ({
+        ...still(t), person: { footGround: heavy.land + t < heavy.down! + 0.1 ? x => grade * x : footGround },
+      }), r => r.released && r.lift === 0)
       // A slow step in the idle take can take the shoe fully off the lip. It must come down to the road.
       ran('current take, slides off the lip', heavy.land, t => ({ at: bodyAt(LANDINGS[1]!.path, t) }))
       ran('changes detail level', played.ends, t => ({ ...still(t), lod: t >= 0.5 ? 2 : 0 }), r => r.released, 1)
@@ -273,19 +290,24 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
 
 // Four metres down, two seconds after the end of the heavy take. The height of the drawn
 // street is relative to the blocks, and the body comes to rest about 93 cells from the start.
-function dropped(asset: typeof player, fps: number, street: Tops): ReturnType<typeof createAnimInstance> {
+function dropped(asset: typeof player, fps: number, street: Tops, unchanged?: string): ReturnType<typeof createAnimInstance> {
   const c = course({ asset, fps, floor: 60, blocks: [[-60, -44, 60, 60, -40, 400]], beforePose: p => {
     p.footGround = (x, z) => {
       const along = START[1]! - z
       return along < 60 ? FLOOR : FLOOR - 40 + street(x - START[0]!, along)
     }
   } })
-  let z = 0, lastHeavy = -1
+  let z = 0, lastHeavy = -1, changed = 0
   for (let i = 0; i < 6 * fps; i++) {
     const { inst, at, p } = c.step(z < 62 ? ['KeyW'] : [])
     z = at[2]!
     if (p.climbing?.take === 'landHeavy') lastHeavy = i
-    if (lastHeavy >= 0 && i > lastHeavy + 2 * fps) return inst
+    // outR is the pose just before the landing fit. Check every frame, including the take and the blend.
+    if (unchanged && lastHeavy >= 0 && (Number.isFinite(inst.landed.y) || !inst.localR.every((v, j) => Object.is(v, inst.outR[j])))) changed++
+    if (lastHeavy >= 0 && i > lastHeavy + 2 * fps) {
+      if (unchanged) check(!changed, `${asset.name}, ${fps} Hz, ${unchanged}, ${changed} frames with landing support`)
+      return inst
+    }
   }
   assert.fail('expected two seconds of standing after a heavy landing')
 }
@@ -296,17 +318,6 @@ function uncorrected(inst: ReturnType<typeof createAnimInstance>): Float32Array 
   forwardKinematics(asset, inst.outT, inst.outR, inst.outS, raw)
   asset.jointNodes.forEach((node, j) => mulMat4Into(raw, node * 16, asset.inverseBindMatrices, j * 16, joints, j * 16))
   return joints
-}
-
-// The shoes already pitch to the street. Compare the full mesh before and after the landing correction.
-function onHill(asset: typeof player, shoes: readonly number[][], fps: number, percent: number): void {
-  const rise = (along: number): number => (along - 93) * percent / 100
-  const inst = dropped(asset, fps, (_x, along) => rise(along)), m = inst.model
-  const slope = (x: number, z: number): number => rise(-m[2]! * x - m[10]! * z - m[14]!) / m[5]!
-  const gaps = (pose: Float32Array): number[] => shoes.map(s => 10 * (m[13]! + 40 + m[5]! * lowest(asset, pose, s, slope).y))
-  const before = gaps(uncorrected(inst)), after = gaps(inst.currJoints)
-  check(after.every((v, k) => Math.abs(v) <= HOVER && Math.abs(v - before[k]!) <= 0.5),
-    `${asset.name}, ${fps} Hz, ${percent}% grade, soles ${cm(after)} cm above pavement, ${cm(before)} cm uncorrected`)
 }
 
 // A neighbour is a separate surface even if it, too, lies within half a cell of the block top.
