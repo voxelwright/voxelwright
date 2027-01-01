@@ -8,7 +8,7 @@ const FLIGHT = 0.2
 //      own gait leaves it, the legs keep their own sides, hips and knees stay near the gait's own heights, no foot snaps
 //      across, and the body is round as soon as it was.
 //   2. The same from a standstill, from an eighth of a turn to a half, and the same turns step round at any frame rate.
-//   3. Streets as they are: a surface with paint and ruts on it, a body that rides over the road as it runs downhill, and a
+//   3. Streets as they are: a surface with paint and ruts on it, a body that rides over the road as it brakes uphill, and a
 //      kerb, where a shoe turns only if it has room to, and stays on its own ground as the body steps up.
 //   4. Motion Lab's own reading of the turn, at three frame rates, and every frame of a turn drawn twice at one moment.
 //   5. The measure itself: shoes made to skate, along the road or a centimetre over it, are caught, and so are a body held
@@ -199,7 +199,7 @@ for (const rig of RIGS) for (const fps of [30, 120]) {
 }
 
 judge('a painted, rutted hill', about('style-c', 0.32, { slope: 0.08, relief: 0.06 }, 4), steady('style-c', 0.32, 0.08))
-for (const [what, road] of [['uphill', { slope: 0.12 }], ['downhill, riding over the road', { slope: -0.12, skip: 0.5 }], ['on a rutted road', { slope: 0.05, relief: 0.06 }], ['on a steep and badly rutted one', { slope: 0.12, relief: 0.12 }]]) {
+for (const [what, road] of [['uphill', { slope: 0.12 }], ['downhill', { slope: -0.12 }], ['uphill, riding over the road as it does when it brakes', { slope: 0.12, skip: 0.5 }], ['on a rutted road', { slope: 0.05, relief: 0.06 }], ['on a steep and badly rutted one', { slope: 0.12, relief: 0.12 }]]) {
   const { trace } = replay({ scenario: 'reverse', fps: 60, ...road, segments: [[0.5, 0], [1.6, 1], [0.8, 0]] })
   const strides = trace.frames.filter((f) => f.time > 0.3), sink = Math.max(...strides.flatMap((f) => f.shoes.map((s) => -s.heightCm)))
   const still = strides.filter((f) => f.time > 2.6), gap = Math.max(...still.map((f) => Math.max(...f.shoes.map((s) => s.heightCm))))
