@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { explainWait, findJobOverlaps, formatOutsideQueue, mayStart, outsideQueueProcs, parseDurationMs, ramBudget, ramOverReserveAdvice, readProcSnapshot, submitRamAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
+import { explainWait, findJobOverlaps, formatOutsideQueue, mayStart, outsideNoiseNote, outsideQueueProcs, parseDurationMs, ramBudget, ramOverReserveAdvice, readLoad1m, readProcSnapshot, submitRamAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.ts')
@@ -1006,6 +1006,97 @@ try {
           check(p?.label === path.split('/').at(-1) && p.cmd === `${process.execPath} ${path}`.slice(0, 160), `nor of a real process with ${given[0]} (${p?.cmd})`)
         } finally { child.kill('SIGKILL') }
       }
+    }
+  }
+
+  // ── What ran outside the queue beside a timed job (#3004): leads polled top and /proc/loadavg around each to know ──
+  {
+    const { home } = fresh(); homes.push(home)
+    const loads = [['14.23 9.10 4.00 3/1200 4242\n', 14.23], ['0.00 0.01 0.05 1/90 7\n', 0], [' 3.5\n', 3.5], ['', null], ['\n', null], ['busy 1.0 1.0\n', null], ['1.2x 1.0\n', null], ['-1.00 1.0\n', null], ['Infinity 1.0\n', null]]
+    const got = loads.map(([text]) => { writeFileSync(join(home, 'loadavg'), text); return readLoad1m(home) })
+    check(isDeepStrictEqual(got, loads.map(([, want]) => want)) && readLoad1m(join(home, 'none')) === null, `the load is the first number of loadavg, or null where it is missing or is none (${JSON.stringify(got)})`)
+
+    const is = (entry, want, what) => { const note = outsideNoiseNote(entry); check(note === want, `${what} (${note})`) }
+    const said = (flag, what) => `heavy: note: unqueued Voxelwright work ran during this --${flag} job (peak ${what}) — timing may be noisy`
+    const one = { alone: true, exclusive: false, outsidePeakMb: 380, outsidePeakCount: 1, outsideLabels: ['probe.ts'], loadMax: 14.2 }
+    is(one, said('alone', '0.4 GB, 1 proc: probe.ts; max load 14.2'), 'one process beside an --alone job')
+    is({ ...one, alone: false, exclusive: true }, said('exclusive', '0.4 GB, 1 proc: probe.ts; max load 14.2'), 'and beside an --exclusive one')
+    is({ ...one, outsidePeakMb: 6144, outsidePeakCount: 9, outsideLabels: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts', 'g.ts'], loadMax: 0 }, said('alone', '6.0 GB, 9 procs: a.ts, b.ts, c.ts, d.ts, e.ts, +2 more; max load 0'), 'of seven names, five and how many more')
+    is({ ...one, loadMax: undefined }, said('alone', '0.4 GB, 1 proc: probe.ts'), 'with no load read there is none in it')
+    is({ ...one, outsidePeakCount: 2, outsideLabels: [], loadMax: undefined }, said('alone', '0.4 GB, 2 procs'), 'nor names without any')
+    is({ ...one, outsidePeakMb: 256 }, said('alone', '0.3 GB, 1 proc: probe.ts; max load 14.2'), '256 MB is enough')
+    is({ ...one, outsidePeakMb: 255 }, null, 'and 255 MB is not')
+    is({ ...one, alone: false }, null, 'nothing is said of a job that did not ask to be by itself')
+    is({ id: 'old', alone: true, exclusive: false }, null, 'nor of a line from before this')
+    is({ id: 'older', cls: 'gpu' }, null, 'or from before the flags')
+  }
+  {
+    const SECRET = /CANARY|API_KEY/
+    /** A queue with a /proc of its own, and how to put a process of this repo in that. */
+    const rig = () => {
+      const { home, env } = fresh(); homes.push(home)
+      const root = join(home, 'proc'), cwd = join(home, 'voxelwright', 'engine')
+      mkdirSync(root); mkdirSync(cwd, { recursive: true })
+      writeFileSync(join(root, 'loadavg'), '14.23 9.10 4.00 3/1200 4242\n')
+      const put = `(pid, ppid, mb, argv) => {
+        const fs = require('node:fs'), dir = ${JSON.stringify(root)} + '/' + pid, tmp = dir + '.new'
+        fs.mkdirSync(tmp)
+        fs.writeFileSync(tmp + '/stat', pid + ' (node-MainThread) S ' + ppid + ' ' + pid + ' ' + pid + ' 0 -1')
+        fs.writeFileSync(tmp + '/status', 'VmRSS:\\t' + mb * 1024 + ' kB\\n')
+        fs.writeFileSync(tmp + '/cmdline', argv.map((a) => a + '\\0').join(''))
+        fs.symlinkSync(${JSON.stringify(cwd)}, tmp + '/cwd')
+        fs.renameSync(tmp, dir)
+      }`
+      return { home, root, env: { ...env, VW_HEAVY_PROC: root }, put }
+    }
+    // (Above any number Linux gives a process.)
+    const PROBE = 5_000_001, probe = (put) => spawnSync(process.execPath, ['-e', `(${put})(${PROBE}, 1, 380, ['node', '--conditions', 'dev API_KEY=CANARY_NOISE', 'perf/probe.ts', '--token', 'CANARY_NOISE'])`], { stdio: 'inherit' })
+    const quick = ['--', process.execPath, '-e', '0'], fields = ['outsidePeakMb', 'outsidePeakCount', 'outsideLabels', 'loadMax']
+    const noise = (e) => Object.fromEntries(fields.filter((f) => f in (e ?? {})).map((f) => [f, e[f]]))
+    const asked = (env, id) => ({ wait: heavy(env, ['wait', id]), text: heavy(env, ['overlap', id]), json: heavy(env, ['overlap', id, '--json']) })
+
+    {
+      const { home, env, put } = rig()
+      probe(put)
+      for (const flag of ['alone', 'exclusive']) {
+        const { id } = submit(env, ['cpu', `--${flag}`, '--label', flag, ...quick])
+        const e = (await logged(home, flag === 'alone' ? 1 : 2)).find((o) => o.id === id), { wait, text, json } = asked(env, id)
+        const note = `note: unqueued Voxelwright work ran during this --${flag} job (peak 0.4 GB, 1 proc: probe.ts; max load 14.2) — timing may be noisy`
+        check(isDeepStrictEqual(noise(e), { outsidePeakMb: 380, outsidePeakCount: 1, outsideLabels: ['probe.ts'], loadMax: 14.2 }), `a run beside an --${flag} job is in its log line, however short the job (${JSON.stringify(noise(e))})`)
+        check(wait.code === 0 && wait.stdout.split('\n').includes(`heavy: ${note}`), `wait says so (${wait.stdout.trim().split('\n').at(-1)})`)
+        check(text.code === 0 && text.stdout.endsWith(`\n${note}\n`), 'and overlap, as its last line')
+        check(isDeepStrictEqual(JSON.parse(json.stdout).outsideNoise, { peakMb: 380, peakCount: 1, labels: ['probe.ts'], loadMax: 14.2 }), 'and overlap --json')
+        check(![JSON.stringify(e), wait.out, text.out, json.out].some((s) => SECRET.test(s)), 'none of them with an argument of it, which may hold a secret')
+      }
+      const { id } = submit(env, ['cpu', '--label', 'plain', ...quick]), e = (await logged(home, 3)).find((o) => o.id === id), { wait, text, json } = asked(env, id)
+      check(e?.code === 0 && isDeepStrictEqual(noise(e), {}) && ![wait.out, text.out].some((s) => s.includes('unqueued')) && JSON.parse(json.stdout).outsideNoise === null, `a job that is neither is not looked at, nor told of it (${JSON.stringify(noise(e))})`)
+    }
+
+    // The job is a script of this repo with a child in a group of its own, and puts both in that /proc: the look 2 s in sees them.
+    {
+      const { home, env, root, put } = rig(), seen = join(home, 'seen.txt')
+      const body = `const put = ${put}; put(process.pid, process.ppid, 900, ['node', 'test/timed.mjs']); put(5000002, process.pid, 700, ['node', 'test/child.mjs'])
+        setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(seen)}, String(process.pid)), 3000)`
+      const { id } = submit(env, ['cpu', '--alone', '--label', 'self', '--', process.execPath, '-e', body])
+      const [e] = await logged(home, 1), { wait, text, json } = asked(env, id), pid = Number(readFileSync(seen, 'utf8'))
+      const unqueued = outsideQueueProcs([], { procs: readProcSnapshot(root), selfPid: 999_999_999 }).procs.map((p) => p.label).join()
+      check(pid > 0 && unqueued === 'timed.mjs,child.mjs', `a job that is a script of this repo would be taken for one outside the queue without its ticket (${unqueued})`)
+      check(e?.code === 0 && isDeepStrictEqual(noise(e), { loadMax: 14.2 }), `and is not with it, nor is its child: only the load is logged (${JSON.stringify(noise(e))})`)
+      check(wait.code === 0 && ![wait.out, text.out].some((s) => s.includes('unqueued')) && isDeepStrictEqual(JSON.parse(json.stdout).outsideNoise, { peakMb: 0, peakCount: 0, labels: [], loadMax: 14.2 }), 'so neither wait nor overlap has a note, and overlap --json has the load')
+    }
+
+    // The most of each is kept, whenever it was: here one goes, others come and the load falls.
+    {
+      const { home, env, root, put } = rig()
+      probe(put)
+      const body = `const put = ${put}, fs = require('node:fs')
+        fs.rmSync(${JSON.stringify(join(root, String(PROBE)))}, { recursive: true }); fs.writeFileSync(${JSON.stringify(join(root, 'loadavg'))}, '2.00 1.00 1.00 1/1 1')
+        for (let i = 0; i < 9; i++) put(5000010 + i, 1, i === 8 ? 300 : 257, ['node', 'test/r' + i + '.mjs'])
+        setTimeout(() => {}, 3000)`
+      // (Held until the first look is over: it is before the job is waited for, and node takes longer to start than that look.)
+      submit(env, ['cpu', '--alone', '--label', 'many', '--', process.execPath, '-e', `setTimeout(() => { ${body} }, 800)`])
+      const [e] = await logged(home, 1)
+      check(isDeepStrictEqual(noise(e), { outsidePeakMb: 2356, outsidePeakCount: 9, outsideLabels: ['probe.ts', 'r8.mjs', 'r0.mjs', 'r1.mjs', 'r2.mjs', 'r3.mjs', 'r4.mjs', 'r5.mjs'], loadMax: 14.2 }), `the peaks are of all looks, and eight names the largest first (${JSON.stringify(noise(e))})`)
     }
   }
 
