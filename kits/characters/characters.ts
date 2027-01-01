@@ -521,8 +521,8 @@ interface QueuedDraw {
   readonly pose: CharacterPoseResult
   /** How far they are from the eye, for the order ghosts are drawn in (cells). */
   readonly far: number
-  /** Inside an enclosed car, at any distance. Someone on an open one is not. */
-  readonly inCar: boolean
+  /** Inside an enclosed car with its doors shut, at any distance, or settling into its seat. Someone on an open one is not. */
+  readonly hidden: boolean
 }
 
 const NO_TAKES = {}
@@ -1420,7 +1420,7 @@ export function createCharacterRenderer(
 
   // Someone in a car is behind its doors, whose contacts are the car's.
   const answersForSun = (q: QueuedDraw): boolean => q.model.selfLit && q.far >= 0
-  const showsInPicture = (q: QueuedDraw): boolean => !q.inCar && instanceData[q.slot * INSTANCE_FLOATS + 40] >= 0
+  const showsInPicture = (q: QueuedDraw): boolean => !q.hidden
   const rodShift: [number, number, number] = [0, 0, 0]
   /** The rods of this frame's bodies that `wanted` names, nearest first, as `CharacterRenderer.selfLit` lays them out. */
   function rodsOf(eye: readonly number[], out: Float32Array, wanted: (q: QueuedDraw) => boolean): number {
@@ -2356,7 +2356,7 @@ export function createCharacterRenderer(
       }
       jointCursor += jCount
 
-      queued.push({ vertexBase: 0, model, slot, seed: p.seed, own: Boolean(p.own), lod, pose, far: distCells - (p.inCar ? IN_CAR : 0), inCar: Boolean(p.inCar) })
+      queued.push({ vertexBase: 0, model, slot, seed: p.seed, own: Boolean(p.own), lod, pose, far: distCells - (p.inCar ? IN_CAR : 0), hidden: Boolean(p.inCar || p.inCabin) })
       if (!p.own) npcQueuedCount++
       lastDrawnTris += meshAt(model, lod).triangleCount
       if (p.own) {

@@ -296,15 +296,19 @@ const PERSON_PAD = 0.8
 
 /**
  * Writes the box around all of up to `CAR_REFL_PEOPLE` people at `at`, then the box around each, `shift` added: two vec4f
- * a box, low corner then high. `rods` is what `CharacterRenderer.reflected` wrote. The first `w` says how many there are,
- * which is also returned.
+ * a box, low corner then high. `rods` is what `CharacterRenderer.reflected` wrote. Somebody whose rods are not all numbers
+ * is left out, or the box around all would be none. The first `w` says how many there are, which is also returned.
  */
 export function packReflPeople(
   rods: Float32Array | undefined, count: number, shift: readonly [number, number, number], out: Float32Array, at = 0,
 ): number {
   out.fill(0, at, at + (CAR_REFL_PEOPLE + 1) * 8)
-  const n = rods ? Math.max(0, Math.min(CAR_REFL_PEOPLE, count | 0, Math.floor(rods.length / SELF_LIT_FLOATS))) : 0
-  for (let i = 0; i < n; i++) {
+  const given = rods ? Math.max(0, Math.min(CAR_REFL_PEOPLE, count | 0, Math.floor(rods.length / SELF_LIT_FLOATS))) : 0
+  let n = 0
+  for (let i = 0; i < given; i++) {
+    let sum = 0
+    for (let o = i * SELF_LIT_FLOATS + 4; o < (i + 1) * SELF_LIT_FLOATS; o++) sum += rods![o]
+    if (!Number.isFinite(sum)) continue
     for (let k = 0; k < 3; k++) {
       let lo = Infinity, hi = -Infinity
       for (let limb = 0; limb < SELF_LIT_LIMBS; limb++) {
@@ -312,12 +316,13 @@ export function packReflPeople(
         lo = Math.min(lo, rods![o + k] - r, rods![o + 4 + k] - r)
         hi = Math.max(hi, rods![o + k] + r, rods![o + 4 + k] + r)
       }
-      const a = at + k, b = a + 4, own = (i + 1) * 8
+      const a = at + k, b = a + 4, own = (n + 1) * 8
       out[a + own] = lo + shift[k] - PERSON_PAD
       out[b + own] = hi + shift[k] + PERSON_PAD
-      out[a] = i ? Math.min(out[a], out[a + own]) : out[a + own]
-      out[b] = i ? Math.max(out[b], out[b + own]) : out[b + own]
+      out[a] = n ? Math.min(out[a], out[a + own]) : out[a + own]
+      out[b] = n ? Math.max(out[b], out[b + own]) : out[b + own]
     }
+    n++
   }
   out[at + 3] = n
   return n
@@ -982,8 +987,26 @@ fn crMarchPerson(ro: vec3f, rd: vec3f, span: vec2f, ign: f32) -> vec3f {
   return hit;
 }
 
+// Whether something of the world stands in a ray's way before t: a low wall with somebody behind it. As in the march to the
+// cars, the ray is behind what the screen shows there. The slack grows as the ground one pixel covers does.
+fn crWorldBefore(ro: vec3f, rd: vec3f, t: f32, ign: f32) -> bool {
+  let dim = vec2f(f32(u.srcDims.x), f32(u.srcDims.y));
+  let last = vec2i(u.srcDims.xy) - vec2i(1);
+  for (var i = 1; i < 24; i++) {
+    let s = t * (f32(i) + ign) / 24.0;
+    let at = crProject(ro + rd * s);
+    if (s > 1.0 && at.z > CR_NEAR && all(at.xy >= vec2f(0.0)) && all(at.xy < vec2f(1.0))) {
+      let dm = textureLoad(trSrcDepthMask, clamp(vec2i(floor(at.xy * dim)), vec2i(0), last), 0);
+      let behind = at.z - dm.r;
+      if (dm.g < 0.5 && behind > 0.25 + 1e-4 * at.z * at.z && behind < 55.0) { return true; }
+    }
+  }
+  return false;
+}
+
 // The first of the people the ray meets before maxT, as crMarchPerson says it. Most rays miss the box around all of them;
-// one that passes through somebody's box without meeting them goes on to whoever is behind.
+// one that passes through somebody's box without meeting them goes on to whoever is behind. Only a ray that met somebody
+// asks what stands before them.
 fn crMarchPeople(ro: vec3f, rd: vec3f, maxT: f32, ign: f32) -> vec3f {
   let inv = vec3f(1.0) / select(rd, vec3f(1e-6), abs(rd) < vec3f(1e-6));
   var best = vec3f(0.0, 0.0, -1.0);
@@ -997,6 +1020,7 @@ fn crMarchPeople(ro: vec3f, rd: vec3f, maxT: f32, ign: f32) -> vec3f {
         if (hit.z >= 0.0 && hit.z < most) { best = hit; most = hit.z; }
       }
     }
+    if (best.z >= 0.0 && crWorldBefore(ro, rd, best.z, ign)) { best.z = -1.0; }
   }
   return best;
 }
@@ -1059,8 +1083,8 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let ign = crIgn(gid.xy, u.forwardFrame.w);
   var person = vec3f(0.0, 0.0, -1.0);
   if (QUALITY_MODE > 1u && u.people[0].w > 0.5) {
-    // What the static reflection already found well in front of them hides them.
-    person = crMarchPeople(ro, reflDir, select(maxDist, min(maxDist, staticHitT + 12.0), staticHitT > 0.0), ign);
+    // What the static reflection already found in front of them hides them (a leg's width of slack: it reads one pixel in four).
+    person = crMarchPeople(ro, reflDir, select(maxDist, min(maxDist, staticHitT + 3.0), staticHitT > 0.0), ign);
   }
 
   var candMask = vec2u(0u);
