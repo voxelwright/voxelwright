@@ -52,25 +52,31 @@ interface Controls {
 export function controls({ keyboard, mouse }: Controls, signal: AbortSignal) {
   // Track the last browser input, never a world position or camera angle.
   let x = 0, y = 0
-  const inside = (n: number, size: number) => Math.min(size - 1, Math.max(0, n))
   const move = async (toX: number, toY: number) => {
     await mouse.move(toX, toY)
     x = toX
     y = toY
   }
-  const wait = (ms: number) => sleep(ms, undefined, { signal })
   // A real cursor stops at the edge of the screen. Locked, it has no place and may turn on without end.
   // Without this a long turn left it outside, and the next click without a place never reached the page.
+  const inside = (toX: number, toY: number) =>
+    [Math.min(viewport.width - 1, Math.max(0, toX)), Math.min(viewport.height - 1, Math.max(0, toY))] as const
+  const wait = (ms: number) => sleep(ms, undefined, { signal })
   return async (a: Exclude<Action, { type: 'quit' }>, locked = false) => {
     switch (a.type) {
       case 'wait': return wait(a.ms)
-      case 'turn': return locked ? move(x + a.dx, y + a.dy)
-        : move(inside(x + a.dx, viewport.width), inside(y + a.dy, viewport.height))
+      case 'turn': {
+        if (locked) return move(x + a.dx, y + a.dy)
+        // Left outside by turns made while locked, it starts from the edge.
+        const [fromX, fromY] = inside(x, y)
+        return move(...inside(fromX + a.dx, fromY + a.dy))
+      }
       case 'move': return move(a.x, a.y)
       case 'click': {
         if (a.x !== undefined && a.y !== undefined) await move(a.x, a.y)
-        else if (!locked && (x !== inside(x, viewport.width) || y !== inside(y, viewport.height))) {
-          await move(inside(x, viewport.width), inside(y, viewport.height))
+        else if (!locked) {
+          const [toX, toY] = inside(x, y)
+          if (toX !== x || toY !== y) await move(toX, toY)
         }
         const button = a.button ?? 'left'
         await mouse.down({ button })

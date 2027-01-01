@@ -68,18 +68,23 @@ test('a free cursor stops at the edge of the screen, and a click without a place
   await act(turn, true)
   await act(click, true)
   await act(click)
-  assert.deepEqual(events, ['1879,-340', 'down', 'up', '1279,0', 'down', 'up'])
+  assert.deepEqual(events.splice(0), ['1879,-340', 'down', 'up', '1279,0', 'down', 'up'])
+  // A turn made first starts from that edge, so none of it is lost.
+  await act(turn, true)
+  await act({ type: 'turn', dx: -100, dy: 50 })
+  assert.deepEqual(events, ['1879,-340', '1179,50'])
 })
 
 test('the driver tells the controls whether the page holds the mouse', async t => {
   const { session, input } = fixture(t)
   const open = session.open!, told: unknown[] = []
-  const lock = [false, true]
+  const lock = [false, true, true, false]
   session.open = async (...args) => ({ ...await open(...args), act: async (a, locked) => { told.push([a.type, locked]) }, locked: async () => lock.shift()! })
   const turn = { type: 'turn', dx: 600, dy: 0 }
-  input.end([turn, turn, wait, quit].map(line).join(''))
+  const click = { type: 'click', ms: 1 }
+  input.end([turn, turn, click, click, wait, quit].map(line).join(''))
   await play(session)
-  assert.deepEqual(told, [['turn', false], ['turn', true], ['wait', false]])
+  assert.deepEqual(told, [['turn', false], ['turn', true], ['click', true], ['click', false], ['wait', false]])
 })
 
 test('a partial chord failure still releases earlier keys', async () => {
