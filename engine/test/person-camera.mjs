@@ -174,6 +174,15 @@ for (const [what, most, o] of [
   const r = play({ yaw: () => PI, grounded: true, ...o, draw(me, figures) { if (!me.visible || figures.length !== 1) undrawn++ } })
   noWorse(what, { undrawn, behind: r.rows.filter((row) => row.wall > 0 || row.in).length, step: stepOf(r.rows.filter((row) => row.t > 0.3).map((row) => row.eye)) }, most)
 }
+// Sprinting backwards from under an awning 2.2 m up (#3165). The nearest ways had all the looks of every frame, so one further round was never looked along
+// again: long after the awning the eye was still kept in by what it had said. At 30 Hz it was 0.4 cells from the head, with nobody drawn (101 frames of 121), for as long as the
+// sprint went on. In the uneven frames it came out again, and a first try at #3165 kept it at 17 cells there: no worse than that was before, and out at the end.
+for (const [what, dts, most] of [['30 Hz', [1 / 30], null], ['17, 67, 17 and 50 ms', [1 / 60, 1 / 15, 1 / 60, 1 / 20], [16, 0, 0.816]]]) {
+  let undrawn = 0, back = 0
+  const r = play({ grounded: true, dts, at: (t) => [1000, 1132 - 70 * t], yaw: () => PI, pitch: () => -0.4, seconds: 4.05, kind: world(box(980, 1030, F + 22, F + 25, 1050, 1070)), held: (k) => k === 'KeyS' || k === 'ShiftLeft', draw(me, figures) { back = me.back; if (!me.visible || figures.length !== 1) undrawn++ } })
+  if (most) noWorse(`backing from under an awning, ${what}`, { undrawn, behind: r.rows.filter((row) => row.wall > 0 || row.in).length, step: stepOf(r.rows.filter((row) => row.t > 0.3).map((row) => row.eye)) }, most)
+  check(back > 50 && undrawn <= 32, `backing from under an awning, ${what}: the eye is ${back.toFixed(1)} cells back three seconds after it (54 is its place), ${undrawn} frames undrawn (32)`)
+}
 // A wall climb swings the body back 6 cells for about a tenth of a second and on again (#3096). The eye looked ahead along that, came in onto the
 // runner, and nobody was drawn. person.ts says when a climbing recording has the body, and then nothing is looked ahead along. `climb` is
 // `footEye` on its own, the head going where such a climb takes it and the eye behind it (yaw PI on the desk's camera).
