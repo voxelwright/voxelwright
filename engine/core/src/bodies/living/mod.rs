@@ -2218,7 +2218,8 @@ impl Bodies {
             Archetype::WallClinger(wc) => wc.walker,
             Archetype::Vehicle(_) | Archetype::Flyer(_) | Archetype::Boat(_) => return false,
         };
-        if base.is_some() || cling {
+        let clings = base.is_some() || cling;
+        if clings {
             live.archetype = Archetype::WallClinger(WallClingerState {
                 walker: cur_walker,
                 base,
@@ -2232,6 +2233,9 @@ impl Bodies {
             live.archetype = Archetype::Walker(cur_walker);
         }
         b.rouse();
+        if clings {
+            self.weakens(id);
+        }
         true
     }
 

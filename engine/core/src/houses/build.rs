@@ -570,6 +570,9 @@ pub(crate) fn furnished_room(things: &[(&str, [f32; 3], u8)]) -> House {
             "lamp" => furniture::pendant(&mut b, 20, 12, cloth),
             "plant" => furniture::plant(&mut b, 9, 44, 19),
             "wall" => b.part("wall".into(), |b| b.put(Solid::new(cloth, [-4, 4], [0, 120], [-160, 160]))),
+            "kitchen" => furniture::kitchen(&mut b, 120, 1),
+            "lift" => goods::elevator_doors(&mut b, kind(STEEL, grey(8)), kind(STEEL, grey(3))),
+            "lobby" => goods::elevator_doors(&mut b, kind(CONCRETE, colour(3, 0)), kind(STEEL, colour(3, 4))),
             "safe" => b.part("safe".into(), |b| b.put(Solid::new(kind(STEEL, grey(8)), [-20, 20], [0, 60], [-20, 20]))),
             _ => unreachable!("{name}"),
         };

@@ -277,3 +277,100 @@ fn cells_in_the_shape_of_furniture_stand_by_the_rule_for_walls() {
         assert!(room.along() < 170.0 && room.slowest < 5.0, "{what}: it stops them, at {} and {}", room.along(), room.slowest);
     }
 }
+
+/// Cells that somebody put there, of one kind, in the world's own.
+fn build(room: &mut Room, x: i32, high: i32, z: std::ops::Range<i32>, stuff: Kind) -> Vec<[i32; 3]> {
+    let runs: Vec<Run> = (FOOT..FOOT + high).flat_map(|y| z.clone().map(move |z| Run { x0: x, x1: x + 1, y, z, kind: stuff })).collect();
+    let cells = runs.iter().map(|r| [r.x0, r.y, r.z]).collect();
+    room.bodies.ground.push(Edit::Runs(runs), false, None);
+    cells
+}
+
+const OWN_STEEL: Kind = crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN);
+const TABLE: Things = &[("cafe table", [160.0, 0.0, LINE], 2)];
+
+/// A table goes with its own cells. A sheet or a post of steel that a player put through its foot lost seven: they were
+/// taken for the foot, which is of steel as well (the second review).
+#[test]
+fn what_somebody_built_into_a_table_stays() {
+    for (high, z) in [(30, 737..743), (7, 739..740), (12, 739..740), (30, 739..740)] {
+        for x in 734..746 {
+            let mut room = ready(TABLE, 0.0, STRONG);
+            let built = build(&mut room, x, high, z.clone(), OWN_STEEL);
+            room.go(110);
+            assert_eq!(stand(&mut room.bodies, &built), built.len(), "{high} high at x {x}");
+        }
+    }
+    // Of the very kind that the table has there: nothing tells it from a repair, and so it stays too.
+    let mut room = ready(TABLE, 0.0, STRONG);
+    let foot: Vec<[i32; 3]> = pieces(TABLE, 0.0).concat().into_iter().filter(|c| material(room.bodies.ground.kind(c[0], c[1], c[2])) == crate::kinds::STEEL).collect();
+    let mut runs: Vec<Run> = foot.iter().map(|&[x, y, z]| Run { x0: x, x1: x + 1, y, z, kind: room.bodies.ground.kind(x, y, z) }).collect();
+    runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
+    room.bodies.ground.push(Edit::Runs(runs), false, None);
+    room.go(110);
+    assert!(foot.len() > 5 && stand(&mut room.bodies, &foot) == foot.len(), "{} of {}", stand(&mut room.bodies, &foot), foot.len());
+}
+
+/// They broke a table a cell behind a sheet of steel that stopped them, and had spent the charge on it.
+#[test]
+fn nothing_is_broken_behind_what_holds() {
+    let near = { let _room = ready(TABLE, 0.0, STRONG); pieces(TABLE, 0.0).concat().iter().map(|c| c[0]).min().unwrap() };
+    for x in near - 5..=near {
+        let mut room = ready(TABLE, 0.0, STRONG);
+        let whole = room.left(TABLE)[0][1];
+        let built = build(&mut room, x, 30, 730..750, OWN_STEEL);
+        let on = built.iter().filter(|c| pieces(TABLE, 0.0).concat().contains(c)).count();
+        room.go(90);
+        assert_eq!(room.bodies.smashed(room.id), 0, "the sheet is at {x}, the table from {near}");
+        assert!(room.left(TABLE)[0][1] >= whole && stand(&mut room.bodies, &built) == built.len(), "{on} cells in one");
+    }
+}
+
+/// What comes back while they are still in it is broken again, whether the edit is taken out or the world mends it.
+#[test]
+fn a_counter_mended_round_a_runner_breaks_again() {
+    let things: Things = &[("counter", [160.0, 0.0, LINE], 2)];
+    for how in ["taken out", "given back", "the solver's"] {
+        let mut room = ready(things, 0.0, STRONG);
+        let whole = room.left(things)[0][1];
+        while room.bodies.smashed(room.id) == 0 && room.along() < 200.0 {
+            room.go(1);
+        }
+        assert_eq!(room.left(things)[0][1], 0, "{how}");
+        if how == "taken out" {
+            for i in 0..room.bodies.ground.edits.len() {
+                room.bodies.ground.clear_edit(i);
+            }
+        } else {
+            let mut rows = Vec::new();
+            room.bodies.ground.mend_rows([704, 0, 704], [768, 64, 768], &mut rows);
+            let back = Edit::Runs(rows.chunks(5).map(|r| Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: r[4] as Kind }).collect());
+            if how == "given back" { room.bodies.ground.push_given_back(back, None) } else { room.bodies.ground.push(back, true, None) }
+        }
+        assert_eq!(room.left(things)[0][1], whole, "{how}: it stands again");
+        room.go(60);
+        assert_eq!((room.left(things)[0][1], room.bodies.smashed(room.id)), (0, 2), "{how}: it goes a second time");
+        assert!(room.along() > 200.0, "{how}: and they go on, at {}", room.along());
+    }
+}
+
+/// Steel and concrete that are built in stand, with a wall behind them or none: lift doors lost 120 cells of 231 and a
+/// kitchen 166 of 584 where nothing backed them.
+#[test]
+fn steel_that_is_built_in_stands() {
+    for name in ["lift", "lobby", "kitchen"] {
+        for turned in [1, 2, 3] {
+            let mut room = ready(&[(name, [160.0, 0.0, LINE], turned)], 0.0, STRONG);
+            let mut hard = Vec::new();
+            for y in FOOT..FOOT + 26 {
+                for (x, z) in (725..756).flat_map(|x| (722..758).map(move |z| (x, z))) {
+                    if room.bodies.ground.solid(x, y, z) && [crate::kinds::STEEL, crate::kinds::CONCRETE].contains(&material(room.bodies.ground.kind(x, y, z))) {
+                        hard.push([x, y, z]);
+                    }
+                }
+            }
+            room.go(90);
+            assert!(hard.len() > 40 && stand(&mut room.bodies, &hard) == hard.len(), "{name} turned {turned}: {} of {}", stand(&mut room.bodies, &hard), hard.len());
+        }
+    }
+}

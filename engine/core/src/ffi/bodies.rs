@@ -197,6 +197,8 @@ pub(super) fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool, bac
                     b.ground.push_grouped_walk_in(e, after, group.unwrap_or(0));
                 } else if let Some(group) = group {
                     b.ground.push_transient(e, after, group);
+                } else if back {
+                    b.ground.push_given_back(e, after);
                 } else {
                     b.ground.push(e, false, after);
                 }

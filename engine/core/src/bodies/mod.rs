@@ -508,7 +508,14 @@ impl RunIndex {
 // Walk-in shells change collision like any other edit, but they are expected
 // architecture. They do not invalidate the trim above the shop.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EditRole { Ordinary, Transient, WalkIn { stocked: bool }, DisplayCut }
+enum EditRole {
+    Ordinary,
+    Transient,
+    WalkIn { stocked: bool },
+    DisplayCut,
+    /// It gives the world back the cells it was made with (`mend_rows`): nobody's construction.
+    GivenBack,
+}
 
 fn display_glass(kind: Kind) -> bool {
     material(kind) == GLASS && kind & crate::kinds::POLISHED != 0 && (16..=248).contains(&(kind >> 8))

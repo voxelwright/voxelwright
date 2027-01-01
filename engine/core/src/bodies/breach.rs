@@ -128,8 +128,8 @@ pub(super) struct Breach {
     drawn: Vec<([i32; 3], Kind)>,
     /// Whether all of it is furniture.
     furniture: bool,
-    /// The pieces of furniture in it.
-    pieces: Vec<crate::bay::Piece>,
+    /// The pieces of furniture in it, and where each of them stood.
+    pieces: Vec<(crate::bay::Piece, Vec<[i32; 3]>)>,
     /// What they take (the solver's units) and what they weigh.
     energy: f32,
     weight: f32,
@@ -141,6 +141,23 @@ pub(super) struct Breach {
     vel: V,
     /// Whether it is a tree's stem (`trunk.rs`), whose crown comes down.
     tree: bool,
+}
+
+/// Who changed the cells of a box of the world (`Ground::changed_by`).
+struct Changed {
+    lo: [i32; 3],
+    size: [i32; 3],
+    who: Option<Vec<u8>>,
+}
+
+impl Changed {
+    /// Of a cell in it.
+    fn by(&self, c: [i32; 3]) -> u8 {
+        let Some(who) = &self.who else { return 0 };
+        let [x, y, z] = [0, 1, 2].map(|a| c[a] - self.lo[a]);
+        debug_assert!((0..3).all(|a| (0..self.size[a]).contains(&[x, y, z][a])), "a cell out of what was asked for");
+        who[((y * self.size[2] + z) * self.size[0] + x) as usize]
+    }
 }
 
 impl Breach {
@@ -157,6 +174,7 @@ impl Bodies {
     pub(super) fn break_through(&mut self, h: f32) -> Vec<Breach> {
         self.feel_bows();
         self.age_pieces();
+        self.end_strength();
         // The hardest each vehicle meets the standing world in a level way, and no glance.
         let mut meets: Vec<(usize, V, V, f32, Option<V>)> = Vec::new();
         for t in &self.touches {
@@ -193,6 +211,12 @@ impl Bodies {
             }
             let Some(gap) = self.breach(i, at, n, h) else { continue };
             self.pay(i, p, n, gap, &mut gaps);
+        }
+        if !self.any_strong() {
+            if !gaps.is_empty() {
+                self.let_go(&gaps);
+            }
+            return gaps;
         }
         // What is drawn thinner than a cell touches nobody: a table's top is broken by who runs into it all the same.
         for i in 0..self.list.len() {
@@ -263,33 +287,85 @@ impl Bodies {
         if breaks {
             if strength.is_some() {
                 self.breaks_once(id);
-                self.spends(id, &gap.pieces);
+                for (piece, cells) in gap.pieces.drain(..) {
+                    self.spends(id, piece, cells);
+                }
             }
             gap.vel = scale(out, after);
             gaps.push(gap);
         }
     }
 
+    /// Who changed the cells from `lo` up to `hi`.
+    fn changed(&self, lo: [i32; 3], hi: [i32; 3]) -> Changed {
+        Changed { lo, size: [0, 1, 2].map(|a| hi[a] - lo[a]), who: self.ground.changed_by(lo, hi) }
+    }
+
+    /// Whether what stands in a cell is light built and the building's own to someone on foot: what anyone put there since
+    /// is not, be it of the same stuff. What the world put back is, if it is the very same.
+    fn own(&mut self, changed: &Changed, c: [i32; 3]) -> bool {
+        match changed.by(c) {
+            0 => self.light_built(false, c),
+            ground::GIVEN => crate::bay::light_built(c[0], c[1], c[2]) == self.ground.kind(c[0], c[1], c[2]) && self.light_built(false, c),
+            _ => false,
+        }
+    }
+
     /// The pieces of furniture that someone on foot runs into in this step (`bay::piece_at`), one of them perhaps met at
-    /// `at`: what of them is drawn where their body is, and a little ahead of it. Nothing over their head, and nothing they stand on.
+    /// `at`: what of them is drawn where their body is, and a little ahead of it. Nothing over their head, nothing they stand on,
+    /// and nothing behind what stands in front of them and is not broken with it (`with`).
     /// Answers how far to each side their body reaches, too.
-    fn furniture(&mut self, who: usize, dir: V, at: Option<[i32; 3]>) -> (Vec<crate::bay::Piece>, f32) {
+    fn furniture(&mut self, who: usize, dir: V, at: Option<[i32; 3]>, with: &[([i32; 3], Kind, bool)]) -> (Vec<crate::bay::Piece>, f32) {
         let sole = self.sole(who);
         let b = &self.list[who];
         let (lo, hi, pos) = (scale(b.com, -1.0), sub(b.size.map(|v| v as f32), b.com), self.origin.told(b.pos));
         let side = [-dir[2], 0.0, dir[0]];
-        let (mut wide, mut nose, mut top) = (0.0f32, 0.0f32, f32::MIN);
+        let (mut wide, mut nose, mut low, mut top) = (0.0f32, 0.0f32, f32::MAX, f32::MIN);
         for k in 0..8 {
             let r = turn(b.rot, [0, 1, 2].map(|a| if k >> a & 1 == 0 { lo[a] } else { hi[a] }));
-            (wide, nose, top) = (wide.max(dot(r, side).abs()), nose.max(dot(r, dir)), top.max(pos[1] + r[1]));
+            (wide, nose, low, top) = (wide.max(dot(r, side).abs()), nose.max(dot(r, dir)), low.min(pos[1] + r[1]), top.max(pos[1] + r[1]));
         }
-        let mut found: Vec<crate::bay::Piece> = at.and_then(crate::bay::piece_at).into_iter().collect();
+        let mut found: Vec<crate::bay::Piece> = Vec::new();
+        if let Some(c) = at
+            && let Some(piece) = crate::bay::piece_at(c)
+        {
+            let changed = self.changed(c, c.map(|v| v + 1));
+            if self.own(&changed, c) {
+                found.push(piece);
+            }
+        }
+        let met = found.len();
         let reach = (wide + nose).ceil() as i32 + 2;
         let (x, z) = (pos[0].floor() as i32, pos[2].floor() as i32);
+        let mut columns: Vec<(f32, f32, i32, i32)> = Vec::new();
         for (cx, cz) in (-reach..=reach).flat_map(|dx| (-reach..=reach).map(move |dz| (x + dx, z + dz))) {
             let r = [cx as f32 + 0.5 - pos[0], 0.0, cz as f32 + 0.5 - pos[2]];
-            if (0.0..nose + TOUCHING).contains(&dot(r, dir)) && dot(r, side).abs() <= wide + 0.5 {
-                crate::bay::pieces_in(cx, cz, [sole, top.ceil() as i32], &mut found);
+            let (ahead, aside) = (dot(r, dir), dot(r, side).abs());
+            if (0.0..nose + TOUCHING).contains(&ahead) && aside <= wide + 0.5 {
+                columns.push((ahead, aside, cx, cz));
+            }
+        }
+        let high = [sole, top.ceil() as i32];
+        for &(.., cx, cz) in &columns {
+            crate::bay::pieces_in(cx, cz, high, &mut found);
+        }
+        if found.len() > met {
+            // How far they get: to the first thing that stands at the height of their body (they step over the rest).
+            columns.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let low = low.floor() as i32;
+            let changed = self.changed([x - reach, low, z - reach], [x + reach + 1, high[1], z + reach + 1]);
+            let holds = columns.iter().find(|&&(_, aside, cx, cz)| {
+                aside < wide + 0.3
+                    && (low..high[1]).any(|y| {
+                        let c = [cx, y, cz];
+                        self.stands(c) && !with.iter().any(|w| w.0 == c) && !(crate::bay::piece_at(c).is_some() && self.own(&changed, c))
+                    })
+            });
+            if let Some(&(far, ..)) = holds {
+                found.truncate(met);
+                for &(.., cx, cz) in columns.iter().take_while(|c| c.0 < far - 0.5) {
+                    crate::bay::pieces_in(cx, cz, high, &mut found);
+                }
             }
         }
         self.unspent(self.list[who].id, &mut found);
@@ -298,21 +374,34 @@ impl Bodies {
 
     /// Adds the furniture that `who` runs into to what is broken, each piece whole: what stands of it, and what is drawn and
     /// stands in no cell, all of the stuff it is drawn in. What is in their way takes what it takes to break, and the
-    /// rest of it, which comes apart with that, to be moved. A cell that is a wall's as well is the wall's.
+    /// rest of it, which comes apart with that, to be moved. A cell that is a wall's as well is the wall's, and one that
+    /// someone built there is theirs.
     fn take_pieces(&mut self, who: usize, dir: V, at: Option<[i32; 3]>, found: &mut Breach) {
-        let (pieces, wide) = self.furniture(who, dir, at);
+        let (pieces, wide) = self.furniture(who, dir, at, &found.cells);
         let pos = self.origin.told(self.list[who].pos);
         for piece in pieces {
             let (had, drawn, energy, weighed) = (found.cells.len(), found.drawn.len(), found.energy, found.weight);
             #[cfg(test)]
             LAID_OUT.with(|n| n.set(n.get() + 1));
-            for (c, cell) in crate::bay::piece_cells(piece) {
+            let cells = crate::bay::piece_cells(piece);
+            if cells.is_empty() {
+                continue;
+            }
+            let (lo, hi) = bounds(cells.iter().map(|c| c.0));
+            let changed = self.changed(lo, hi.map(|v| v + 1));
+            // Where it stood: what of it goes now, and what is gone.
+            let mut stood: Vec<[i32; 3]> = Vec::new();
+            for (c, cell) in cells {
                 if cell.shared && !cell.stands {
                     continue;
                 }
                 let there = self.ground.kind(c[0], c[1], c[2]);
+                if cell.stands && there == 0 {
+                    stood.push(c);
+                }
                 // A cell that only some of it is in weighs so much less.
-                let share = if cell.stands && there != 0 && self.light_built(false, c) && !charged(there) {
+                let share = if cell.stands && there != 0 && self.own(&changed, c) && !charged(there) {
+                    stood.push(c);
                     found.cells.push((c, cell.kind, true));
                     1.0
                 } else if !cell.stands && there == 0 {
@@ -329,12 +418,12 @@ impl Bodies {
                 found.weight += weight;
             }
             if found.cells.len() > had {
-                found.pieces.push(piece);
+                found.pieces.push((piece, stood));
             } else {
                 // What is left of one that was broken before is no piece, and costs nothing again.
                 found.drawn.truncate(drawn);
                 (found.energy, found.weight) = (energy, weighed);
-                self.spends(self.list[who].id, &[piece]);
+                self.spends(self.list[who].id, piece, stood);
             }
         }
     }
@@ -454,19 +543,28 @@ impl Bodies {
         }
     }
 
+    /// Whether what stands in a cell gives way to someone on foot as light built things do. Steel, stone and concrete do so
+    /// only as part of a piece of furniture: in a counter, a lift or a front that is built in they stand.
+    fn gives_to_a_runner(&mut self, changed: &Changed, c: [i32; 3]) -> bool {
+        self.own(changed, c) && (!matches!(material(self.ground.kind(c[0], c[1], c[2])), crate::kinds::STEEL | crate::kinds::ROCK | crate::kinds::CONCRETE) || crate::bay::piece_at(c).is_some())
+    }
+
     /// What stands in this car's way round the cell it met, if all of it is thin and of what breaks. `n`: the way the face
     /// it met looks, level.
     fn breach(&mut self, car: usize, at: [i32; 3], n: V, h: f32) -> Option<Breach> {
         let b = &self.list[car];
         let live = b.live.as_ref()?;
         let boat = live.boat().is_some();
-        if thin_to(boat, material(self.ground.kind(at[0], at[1], at[2]))).is_none() && !self.light_built(boat, at) {
-            return None;
+        // (A boat has no hull of a car's kind: its cells fill their box.)
+        let runner = self.strength_of(car).is_some();
+        if thin_to(boat, material(self.ground.kind(at[0], at[1], at[2]))).is_none() {
+            let gives = if runner { let changed = self.changed(at, at.map(|v| v + 1)); self.gives_to_a_runner(&changed, at) } else { self.light_built(boat, at) };
+            if !gives {
+                return None;
+            }
         }
         let b = &self.list[car];
         let live = b.live.as_ref()?;
-        // (A boat has no hull of a car's kind: its cells fill their box.)
-        let runner = self.strength_of(car).is_some();
         // (Nor has someone on foot.)
         let (lo, hi) = if boat || runner { (scale(b.com, -1.0), sub(b.size.map(|v| v as f32), b.com)) } else { live.hull.as_deref()?.bounds() };
         let fast = crate::math::fast_hypot(b.vel[0], b.vel[2]);
@@ -518,6 +616,16 @@ impl Bodies {
             face = next;
         }
         let face = self.ground.kind(face[0], face[1], face[2]);
+        // (As far beyond that as a row is followed.)
+        let changed = runner.then(|| {
+            let (mut lo, mut hi) = ([0, under, 0], [0, roof, 0]);
+            (lo[a], hi[a], lo[u], hi[u]) = (a0 - FOOT - 2, a1 + FOOT + 2, u0, u1);
+            self.changed(lo, hi)
+        });
+        let is_light = |bodies: &mut Bodies, c: [i32; 3]| match &changed {
+            Some(changed) => bodies.gives_to_a_runner(changed, c),
+            None => bodies.light_built(boat, c),
+        };
         let mut found = Breach { car: self.list[car].id, boat, runner, cells: Vec::new(), drawn: Vec::new(), furniture: false, pieces: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3], tree: false };
         for across in u0..u1 {
             // What was cut in the row over this one: under the car's floor only the foot of that goes, and no kerb.
@@ -540,7 +648,7 @@ impl Bodies {
                     if y < floor && !held.iter().any(|h| (h[0]..h[1]).contains(&along)) || !self.stands(cell(along)) {
                         continue;
                     }
-                    if self.light_built(boat, cell(along)) {
+                    if is_light(self, cell(along)) {
                         let c = cell(along);
                         let kind = self.ground.kind(c[0], c[1], c[2]);
                         if charged(kind) {
@@ -555,10 +663,10 @@ impl Bodies {
                     // All of what stands here, one cell behind the other, as far as anything thin goes: it goes whole or not
                     // at all, and which way round it is built is the same.
                     let (mut from, mut to) = (along, along + 1);
-                    while along - from <= FOOT && self.stands(cell(from - 1)) && !self.light_built(boat, cell(from - 1)) {
+                    while along - from <= FOOT && self.stands(cell(from - 1)) && !is_light(self, cell(from - 1)) {
                         from -= 1;
                     }
-                    while to - along <= FOOT && self.stands(cell(to)) && !self.light_built(boat, cell(to)) {
+                    while to - along <= FOOT && self.stands(cell(to)) && !is_light(self, cell(to)) {
                         to += 1;
                     }
                     done = to;
@@ -712,7 +820,7 @@ thread_local! {
 type Lumps = Map<[i32; 3], Vec<([i32; 3], Kind)>>;
 
 /// The lowest and the highest of some cells.
-fn bounds(cells: impl Iterator<Item = [i32; 3]>) -> ([i32; 3], [i32; 3]) {
+pub(super) fn bounds(cells: impl Iterator<Item = [i32; 3]>) -> ([i32; 3], [i32; 3]) {
     cells.fold(([i32::MAX; 3], [i32::MIN; 3]), |(lo, hi), c| ([0, 1, 2].map(|a| lo[a].min(c[a])), [0, 1, 2].map(|a| hi[a].max(c[a]))))
 }
 

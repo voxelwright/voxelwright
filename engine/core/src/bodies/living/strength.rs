@@ -22,7 +22,14 @@ struct Strong {
     /// How many times they broke through something.
     broke: u32,
     /// The furniture they are in the middle of that has nothing left to break: it is not laid out again in every step.
-    spent: Vec<crate::bay::Piece>,
+    spent: Vec<Spent>,
+}
+
+/// A piece of furniture with nothing left to break, where it stood, and how much had been done to the world when it was so.
+struct Spent {
+    piece: crate::bay::Piece,
+    cells: Vec<[i32; 3]>,
+    since: u64,
 }
 
 /// A piece, who broke it out, and how many steps ago.
@@ -39,21 +46,21 @@ pub(in crate::bodies) struct Strength {
 }
 
 impl Live {
-    /// Whether it runs on its own legs: no ghost, nor one who swims, flies, walks on walls, lies limp, reels from a blow, is
-    /// told nothing or stands on what drives.
-    fn runs(&self) -> bool {
+    /// Whether it may have strength at all: one that goes on its own legs, and is no ghost, nor one who swims, flies, walks on
+    /// walls or lies limp.
+    fn may_be_strong(&self) -> bool {
         let Archetype::Walker(wk) = &self.archetype else { return false };
-        self.figure
-            && !self.ghost
+        self.figure && !self.ghost && self.upright > 0.0 && self.power > 0.0 && !self.feet.is_empty() && !self.aloft() && !wk.sea.swims()
+    }
+
+    /// Whether it runs so now: with a foot on something that does not drive, told to go, and not reeling from a blow.
+    fn runs(&self) -> bool {
+        self.may_be_strong()
+            && self.on > 0
+            && self.walker().is_some_and(|wk| wk.reel <= 0.0)
             && self.steer == 0.0
-            && self.upright > 0.0
-            && self.power > 0.0
-            && !self.feet.is_empty()
             && self.heard < HOLD
             && (self.go != 0.0 || self.side != 0.0)
-            && wk.reel <= 0.0
-            && !self.aloft()
-            && !wk.sea.swims()
             && !self.feet.iter().any(|f| f.deck.is_some_and(|d| dot(d.vel, d.vel) > RIDES * RIDES))
     }
 }
@@ -61,9 +68,13 @@ impl Live {
 impl Bodies {
     /// Gives a walking figure the strength of `mass` kilograms against what is thin: what breaking it costs is taken from
     /// that mass. 0: none. Its own weight and all its pushes stay as they are. False, and nothing changed, if it is no
-    /// walking figure or that is no such mass.
+    /// walking figure, that is no such mass, or they are in a state that takes it away (`may_be_strong`).
     pub fn smash(&mut self, id: u32, mass: f32) -> bool {
         if !(0.0..=MOST).contains(&mass) || !self.walks(id) {
+            return false;
+        }
+        if mass > 0.0 && !self.list.iter().any(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.may_be_strong())) {
+            self.weakens(id);
             return false;
         }
         if let Some(one) = self.strength.given.iter_mut().find(|s| s.id == id) {
@@ -97,7 +108,24 @@ impl Bodies {
         (mass > 0.0 && b.live.as_ref().is_some_and(|l| l.runs())).then_some(mass)
     }
 
-    /// It has strength no more: it was put somewhere else.
+    /// Whether anyone has any.
+    #[inline]
+    pub(in crate::bodies) fn any_strong(&self) -> bool {
+        self.strength.given.iter().any(|s| s.mass > 0.0)
+    }
+
+    /// Once a step: who is in a state that takes the strength away has none from then on, until they are given it again. To
+    /// have no foot on the ground for a moment is no such state.
+    pub(in crate::bodies) fn end_strength(&mut self) {
+        let list = &self.list;
+        for one in self.strength.given.iter_mut().filter(|s| s.mass > 0.0) {
+            if !list.iter().any(|b| b.id == one.id && b.live.as_ref().is_some_and(|l| l.may_be_strong())) {
+                one.mass = 0.0;
+            }
+        }
+    }
+
+    /// It has strength no more: it was put somewhere else, or up a wall.
     pub(super) fn weakens(&mut self, id: u32) {
         if let Some(one) = self.strength.given.iter_mut().find(|s| s.id == id) {
             one.mass = 0.0;
@@ -111,19 +139,31 @@ impl Bodies {
         }
     }
 
-    /// Nothing is left of this furniture, for as long as they are in it.
-    pub(in crate::bodies) fn spends(&mut self, id: u32, pieces: &[crate::bay::Piece]) {
+    /// Nothing is left of this furniture, for as long as they are in it and it does not come back. `cells`: where it stood.
+    pub(in crate::bodies) fn spends(&mut self, id: u32, piece: crate::bay::Piece, cells: Vec<[i32; 3]>) {
+        let since = self.ground.edit_gen;
         if let Some(one) = self.strength.given.iter_mut().find(|s| s.id == id) {
-            one.spent.extend_from_slice(pieces);
+            one.spent.push(Spent { piece, cells, since });
         }
     }
 
-    /// Takes out of the furniture that someone is in what has nothing left to break, and forgets what they are out of.
+    /// Takes out of the furniture that someone is in what has nothing left to break, and forgets what they are out of and
+    /// what stands again.
     pub(in crate::bodies) fn unspent(&mut self, id: u32, found: &mut Vec<crate::bay::Piece>) {
-        if let Some(one) = self.strength.given.iter_mut().find(|s| s.id == id) {
-            one.spent.retain(|p| found.contains(p));
-            found.retain(|p| !one.spent.contains(p));
-        }
+        let ground = &mut self.ground;
+        let Some(one) = self.strength.given.iter_mut().find(|s| s.id == id) else { return };
+        one.spent.retain_mut(|p| {
+            if !found.contains(&p.piece) {
+                return false;
+            }
+            let (lo, hi) = crate::bodies::breach::bounds(p.cells.iter().copied());
+            if !p.cells.is_empty() && ground.filled_since(p.since, lo, hi.map(|v| v + 1)) {
+                p.since = ground.edit_gen;
+                return !p.cells.iter().any(|c| ground.kind(c[0], c[1], c[2]) != 0);
+            }
+            true
+        });
+        found.retain(|p| !one.spent.iter().any(|s| s.piece == *p));
     }
 
     /// The bodies made from `first` on are pieces that `by` has broken out.

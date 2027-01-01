@@ -350,7 +350,8 @@ fn a_piece_meets_who_broke_it_out_once_it_has_had_its_time() {
     assert!(own > 0, "it went through them still");
 }
 
-/// A strip of boards no wider than the partition on it, with a gap on either side or none, is floor.
+/// A strip of boards no wider than the partition on it, with a gap on either side or none, is floor. (Where the gap is so wide
+/// that they have no foot on anything as they come to the partition, they have no strength there, and it stops them.)
 #[test]
 fn the_floor_under_a_partition_is_never_cut() {
     let storey = FLOOR + 30;
@@ -370,8 +371,12 @@ fn the_floor_under_a_partition_is_never_cut() {
         let from = spot(&bodies, id);
         let mut ran = Ran { bodies, id, from, way: Vec::new(), air: 0, jolt: 0.0 };
         ran.on(0.0, 130);
-        assert!(ran.end()[0] > FIRST as f32 + 20.0, "{seam} cells of gap: {:?}", ran.end());
+        assert_eq!(ran.end()[0] > FIRST as f32 + 20.0, seam < 2, "{seam} cells of gap: {:?}", ran.end());
         assert_eq!(lost(&mut ran, &plank), 0, "{seam} cells of gap: cells of the floor lost");
+        if seam >= 2 {
+            assert_eq!(lost(&mut ran, &partition), 0, "{seam} cells of gap: cells of the partition lost");
+            continue;
+        }
         let stub = row(FIRST..FIRST + 2, storey..storey + 19, LINE - 2..LINE + 3, 0);
         assert_eq!(ran.stand(&stub), 0, "{seam} cells of gap: and no stub of the partition is left on it");
     }
@@ -393,7 +398,8 @@ fn strength_is_for_who_runs_on_their_own_legs() {
         let at = [FIRST - 34, FLOOR + if swims { 20 } else { 3 }, LINE - 1];
         let mut id = person(&mut bodies, at, SPRINT);
         run(&mut bodies, 1.0, id, [0.0; 3]);
-        assert!(bodies.smash(id, STRONG));
+        // (Who swims is given none at all.)
+        assert_eq!(bodies.smash(id, STRONG), !swims, "{state}");
         let motor = |lift: f32, feet: bool| [vec![0.0, 1.5, 300.0, SPRINT, 0.0, 0.0, lift, 30.0, 8.0, 38.0, 2000.0], if feet { vec![2.0, 0.5, 1.5, 6.0, 0.0, 1.0] } else { vec![] }].concat();
         match state {
             "limp" => assert!(bodies.motor(id, &motor(0.0, false))),
@@ -612,4 +618,60 @@ fn a_wall_nobody_reaches_never_breaks() {
     eprintln!("{tried} runs, {spared} left it whole, {} broke a wall they never came to", broke.len());
     assert!(spared > 0 && spared < tried);
     assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// Strength is in the legs: off a ledge, with no foot on anything, they break nothing until they stand again. The page looks
+/// at their feet once a frame, and at 30 Hz they came through a pane in the air within one (the second review).
+#[test]
+fn nobody_breaks_anything_in_the_air() {
+    for drop in [3, 6] {
+        for far in 2..30 {
+            let mut bodies = Bodies::new();
+            level(&mut bodies);
+            let edge = FIRST + 4;
+            let floor: Vec<Run> = (FLOOR..FLOOR + drop).flat_map(|y| (LINE - 40..LINE + 40).map(move |z| Run { x0: FIRST - 60, x1: edge, y, z, kind: kind(CONCRETE, OWN) })).collect();
+            let pane = wall(edge + far, 1, GLASS);
+            bodies.ground.push(sorted(&[&floor, &pane]), false, None);
+            let id = person(&mut bodies, [FIRST - 34, FLOOR + drop + 3, LINE - 1], SPRINT);
+            assert!(bodies.smash(id, STRONG));
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            let from = spot(&bodies, id);
+            bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [SPRINT, 0.0, 0.0];
+            let mut ran = Ran { bodies, id, from, way: Vec::new(), air: 0, jolt: 0.0 };
+            for step in 0..140 {
+                let before = ran.bodies.smashed(id);
+                ran.on(0.0, 1);
+                let on = the(&ran.bodies, id).live.as_ref().unwrap().on;
+                assert!(ran.bodies.smashed(id) == before || on > 0, "{drop} down and {far} on, step {step}: broke with no foot on anything");
+            }
+        }
+    }
+}
+
+/// What takes the strength away ends it. Off the wall again, or out of a limp, they have none until they are given it anew.
+#[test]
+fn strength_that_was_taken_is_not_had_again() {
+    for state in ["cling", "cling, and told while there", "limp"] {
+        let walls = wall(FIRST, 1, GLASS);
+        let mut ran = sprint(&walls, STRONG, 0.0, SPRINT, 1);
+        let (id, bodies) = (ran.id, &mut ran.bodies);
+        if state == "limp" {
+            let legs = [0.0, 1.5, 300.0, SPRINT, 0.0, 0.0, 0.0, 30.0, 8.0, 38.0, 2000.0];
+            assert!(bodies.motor(id, &legs));
+            bodies.advance(STEP);
+            assert!(bodies.motor(id, &[&legs[..], &[2.0, 0.5, 1.5, 6.0, 0.0, 1.0]].concat()));
+        } else {
+            assert!(bodies.down(id, [1.0, 0.0, 0.0], true));
+            if state != "cling" {
+                assert!(!bodies.smash(id, STRONG), "none is given there");
+            }
+            assert!(bodies.down(id, [0.0, -1.0, 0.0], false));
+        }
+        let i = ran.bodies.list.iter().position(|b| b.id == id).unwrap();
+        ran.on(0.0, 1);
+        assert_eq!(ran.bodies.strength_of(i), None, "{state}");
+        assert!(ran.bodies.smash(id, STRONG));
+        ran.on(0.0, 1);
+        assert!(ran.bodies.strength_of(i).is_some() || state == "limp", "{state}: and given anew it is there");
+    }
 }
