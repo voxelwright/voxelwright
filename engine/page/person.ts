@@ -507,11 +507,11 @@ export function person(o: {
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
   // `sheltered` is the flag street pedestrians carry (`ped-system.ts`); characters.ts keeps a sheltered body's clothes dry.
   const shown: Person & { sheltered?: boolean } = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true, handR: new Float64Array(12), chest: new Float64Array(12) }
-  const nearEye: NearEye = { close: false, hidden: false, fade: 1, gear: true, enough: NaN, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: Infinity }, isDrawn = () => visible && !shown.nearEye?.hidden
+  const nearEye: NearEye = { close: false, hidden: false, fade: 1, gear: true, enough: NaN, geared: -Infinity, gearWait: 0, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: Infinity }, isDrawn = () => visible && !shown.nearEye?.hidden
   /** Where the body was drawn when that was last asked, and how far it goes in a frame by no way of its own (cells). */
   const nearAt: [number, number, number] = [0, 0, 0], LEAPT = 100
   /** What kept them out of sight is over, and they do not come in from it where they are seen next. */
-  const forgetNear = () => { nearEye.hidden = nearEye.cut = false; nearEye.fade = 1; nearEye.gear = true; nearEye.enough = nearEye.clear = NaN; nearEye.shown = nearEye.back = -Infinity }
+  const forgetNear = () => { nearEye.hidden = nearEye.cut = false; nearEye.fade = 1; nearEye.gear = true; nearEye.enough = nearEye.clear = NaN; nearEye.shown = nearEye.back = nearEye.geared = -Infinity }
   /** Whether what they wear and carry is drawn. */
   const carries = () => isDrawn() && (shown.nearEye?.gear ?? true)
   const footMotion = { requested: 0, measured: 0, timeScale: 1, goal: [0, 0] as [number, number], quick: FOOTING }
@@ -1188,7 +1188,8 @@ export function person(o: {
     get packed() { return shown.packed === true },
     set packed(v) { shown.packed = v },
     get chest() { return carries() && shown.chest && shown.chest[3] ** 2 + shown.chest[4] ** 2 + shown.chest[5] ** 2 > 0.5 ? shown.chest : null },
-    get handR() { return carries() && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
+    // (Solid, and the gun not back yet: a shot is from the hand all the same, and not from the eye. Once it is fired the gun is there in the next frame, near-eye.ts.)
+    get handR() { return (carries() || isDrawn() && (shown.nearEye?.fade ?? 1) > 0.9999) && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
     get limbs() { return limbs },
     get emoting() { return emoting && { n: emoting.n, name: emoting.name, ...(limbs.move && !ruleMove() ? { over: limbs.move.n } : {}) } },
     emote,

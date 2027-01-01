@@ -6,6 +6,7 @@
 import { course, viewOf } from './motion/course.mjs'
 import { player, roster } from './motion/cast.mjs'
 import { cutOpen } from './motion/cut-open.ts'
+import { gearRule } from './motion/gear-rule.ts'
 import * as page from './motion/renderer.ts'
 import { createPack } from '../../engine/page/jetpack-pack.ts'
 import { createWeaponAnimTracker } from '../../engine/page/people.ts'
@@ -77,9 +78,9 @@ for (const hz of [30, 60]) for (const [what, keys, far, drawn] of [
 
 // Looked up at from behind with a wall 9 or 10 cells off, and nothing of them near the eye: drawn in every frame, jogging along it, or standing with any gun in hand, aimed
 // or not. (By stray influences on a joint, and by one box round the whole of a launcher and its swing, they were not.)
-function gun(c: Course, tool: keyof typeof WEAPON_MESHES, ads: boolean, tracker: ReturnType<typeof createWeaponAnimTracker>, t: number, dt: number) {
+function gun(c: Course, tool: keyof typeof WEAPON_MESHES, ads: boolean, tracker: ReturnType<typeof createWeaponAnimTracker>, t: number, dt: number, fireAge = Infinity) {
   const from = (c.me.feet?.at ?? [0, 0, 0]) as V3, { yaw, pitch } = c.pose, way: V3 = [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)]
-  const { anim } = tracker.step({ tool, fireAge: Infinity, ads, dt, hasSkinnedPlayer: true } as never), target = from.map((v, k) => v + (k === 1 ? 15 : 0) + way[k] * 240) as V3
+  const { anim } = tracker.step({ tool, fireAge, ads, dt, hasSkinnedPlayer: true } as never), target = from.map((v, k) => v + (k === 1 ? 15 : 0) + way[k] * 240) as V3
   const action = { tool, now: t, saberIgnited: false, saberSwinging: false, saberSwingT: -1, saberSwingSide: 1, saberSwingTime: 0.2, saberRecoverTime: 0.2, laserFiring: false, lastFireTool: null, lastFireAge: Infinity }
   c.me.weapon = { ...weaponPose(action as never, from, c.me.feet?.yaw ?? 0, way, target, t, ads), model: WEAPON_MESHES[tool], shoulder: ads, ads, anim: anim ?? undefined } as never
 }
@@ -100,7 +101,7 @@ for (const [tool, ads, way] of [[null, false, 'KeyD'] as const, ...armed.map(([t
   check(near > 90 && drawn === near, `${tool ? `standing, the ${tool} ${ads ? 'aimed' : 'lowered'}` : 'jogging'}, looked up at along a wall: drawn in ${drawn} of ${near} frames, the eye ${least.toFixed(2)} cells off`)
 }
 
-// What they wear and carry goes when less than half of them is drawn and is back when three quarters have been for 0.2 s, or all of them is, so that it does not come and go, and
+// What they wear and carry goes when less than half of them is drawn and is back when three quarters have been for a while (gear-rule.ts), so that it does not come and go, and
 // whoever fires or hangs something on them is told so in the same frame. It is a ghost's by as much as its bearer is, and by nothing else. (Last: how often it may change.)
 const packs = createPack()
 const swings = (t: number) => 0.5 * Math.sin(1.5 * t), none = () => 0
@@ -110,7 +111,8 @@ for (const [what, gap, hz, pitch, tool, ads, seconds, keys, yaw, ghost = 0, may 
   // (From under a half to over three quarters and back, by how the body swings: once back and there, or not at all. With no wait it was 8, 9, 9, 4, 9 and 9 times.)
   ...[30, 60, 120].map((hz) => ['the jetpack, the look drifting farther round', 4, hz, -0.8, null, false, 6, () => [], sways(-0.926, 0.02), 0, hz === 30 ? 0 : 1]),
   ['the launcher lowered, the look swinging', 4, 30, -0.9, 'rocket', false, 6, () => [], sways(-0.95, 0.25), 0, 2],
-  ['the jetpack, the look swinging', 4, 30, -1, null, false, 6, () => [], sways(1.16, 0.25), 0, 1], ['the launcher lowered, the look swinging by the other shoulder', 4, 30, -1, 'rocket', false, 6, () => [], sways(1.16, 0.25), 0, 1],
+  // (The worst of 18,000 places by a wall with no more than 0.2 s to wait: 7 and 9 times.)
+  ['the jetpack, the look drifting a little farther', 4, 30, -0.8, null, false, 6, () => [], sways(-0.94, 0.02), 0, 3], ['the launcher lowered, the look swinging over the shoulder', 5, 30, -0.2, 'rocket', false, 6, () => [], sways(-1.14, 0.25), 0, 3],
   ['the rifle aimed, backed away from', 32, 30, -0.65, 'ak47', true, 5, (t) => t >= 1 && t < 2.6 ? ['KeyS'] : [], none], ['the launcher lowered', 4, 60, -0.85, 'rocket', false, 4, () => [], none],
   ['the launcher lowered, looking about', 4, 60, -1.1, 'rocket', false, 4, () => [], swings], ['the jetpack, turning', 4, 30, -0.45, null, false, 8, () => [], (t) => t],
   ['a ghost with the launcher, looking about', 4, 60, -1.1, 'rocket', false, 6.5, () => [], swings, 1, 0], ['a ghost with the jetpack, turning', 4, 30, -0.45, null, false, 8, () => [], (t) => t, 1],
@@ -127,25 +129,43 @@ for (const [what, gap, hz, pitch, tool, ads, seconds, keys, yaw, ghost = 0, may 
       return packs.mounts
     }
   }
-  let most = 0, under = 0, alone = 0, without = 0, told = 0, other = 0, changes = 0, there = true, enough = NaN, was: boolean | null = null
+  let most = 0, under = 0, alone = 0, without = 0, told = 0, other = 0, changes = 0, was: boolean | null = null
+  const rule = gearRule(), at: number[] = []
   for (let i = 0; i < seconds * hz; i++) {
     const t = i / hz
     c.pose.pitch = pitch; c.pose.yaw = from + yaw(t)
     if (tool) gun(c, tool, ads, tracker, t, 1 / hz)
     const r = c.step(keys(t)), gear = page.uploads.get('weapon hand frames'), body = r.drawn?.outModel[36] ?? 0
-    if (body < 0.75) enough = NaN
-    else if (Number.isNaN(enough)) enough = r.t
-    there = there ? body >= 0.5 : body > 0.9999 || r.t - enough >= 0.2 - 1e-6
+    const there = rule(body, r.t, Boolean(tool && c.me.figure.weaponAnim?.transition))
     if (i % 10 === 0) await new Promise((resolve) => setImmediate(resolve))
     if (t < 0.5) continue
-    if (was !== null && was !== Boolean(gear)) changes++
+    if (was !== null && was !== Boolean(gear)) { changes++; at.push(t) }
     was = Boolean(gear)
     if (there) { most++; if (!gear) without++ } else { under++; if (gear) alone++ }
-    if (c.me.visible !== body > 0 || Boolean(c.me.chest) !== there || Boolean(c.me.handR) !== there) told++
+    if (c.me.visible !== body > 0 || Boolean(c.me.chest) !== there || Boolean(c.me.handR) !== (there || body > 0.9999)) told++
     for (let k = 12; gear && k < gear.length; k += 16) if (Math.abs(gear[k]!) !== ghost) other++
   }
   page.folk.mounts = page.folk.ownGhost = undefined as never
-  check(under > 0 && !alone && !without && !told && !other && (may === 1 ? changes === 1 : changes <= may), `${what}, by a wall ${gap} cells behind, ${hz} Hz: of ${under} frames with too little of them drawn ${alone} with what they carry, of ${most} others ${without} without, ${changes} changes; told otherwise in ${told}, drawn as another ghost than they are ${other} times`)
+  const most2 = Math.max(0, ...at.map((from) => at.filter((t) => t >= from && t <= from + 1).length))
+  check(under > 0 && most2 <= 2 && !alone && !without && !told && !other && (may === 1 ? changes === 1 : changes <= may), `${what}, by a wall ${gap} cells behind, ${hz} Hz: of ${under} frames with too little of them drawn ${alone} with what they carry, of ${most} others ${without} without, ${changes} changes, ${most2} within a second; told otherwise in ${told}, drawn as another ghost than they are ${other} times`)
+}
+
+// Shot as soon as they are solid again, with the gun not back yet: the round is from the hand, and the gun is there in the next frame. Not shot, it is half a second later, and so it is aimed.
+for (const [what, ads, shoots] of [['the rifle, not fired', false, false], ['the rifle aimed, not fired', true, false], ['the rifle fired', false, true], ['the rifle aimed and fired', true, true]] as const) {
+  const hz = 60, c = course({ fps: hz, floor: 400, render: page, blocks: wall(4) } as never), tracker = createWeaponAnimTracker()
+  c.pose.pitch = -0.1
+  let solid = -1, hand = false, came = -1, under = 0
+  for (let i = 0; i < 4 * hz && came < 0; i++) {
+    const t = i / hz
+    gun(c, 'ak47', ads, tracker, t, 1 / hz, shoots && solid >= 0 ? (i - solid) / hz : Infinity)
+    const r = c.step(t >= 1.5 ? ['KeyW', 'ShiftLeft'] : []), body = r.drawn?.outModel[36] ?? 0, gear = Boolean(page.uploads.get('weapon hand frames'))
+    if (i % 10 === 0) await new Promise((resolve) => setImmediate(resolve))
+    if (t < 1) continue
+    if (body < 0.5) under++
+    if (solid < 0 && under && body > 0.9999) { solid = i; hand = Boolean(c.me.handR) && !gear }
+    if (solid >= 0 && gear) came = i - solid
+  }
+  check(hand && (shoots ? came === 1 : came > 20 && came <= 30), `hidden by a wall with ${what}: a shot is from the hand as soon as they are solid (${hand}), and the gun is there ${came} frames later at 60 Hz`)
 }
 
 // Out of sight by a wall, and then drawn by something else, as getting into a car is, or put somewhere else: out in the open again they are there, and do not come in from that wall.
@@ -164,9 +184,9 @@ for (const way of ['a car entered', 'the first person', 'put 10.1 m ahead', 'put
     for (let i = 0; i < 45; i++) c.step([])
     c.me.carEntryPose = null; c.me.view = 'behind'
   }
-  let least = Infinity, n = 0
-  for (let i = 0; i < 60; i++) { r = c.step(moved ? [] : ['KeyW']); if (c.me.back >= 9 && c.me.feet) { n++; least = Math.min(least, r.drawn?.outModel[36] ?? 0) } }
-  check(was && n > 30 && least === 1, `hidden by a wall (${was}), then ${way}, then in the open: drawn by at least ${least.toFixed(2)} in ${n} frames`)
+  let least = Infinity, n = 0, bare = 0
+  for (let i = 0; i < 60; i++) { r = c.step(moved ? [] : ['KeyW']); if (c.me.back >= 9 && c.me.feet) { n++; if (!c.me.chest || !c.me.figure.nearEye!.gear) bare++; least = Math.min(least, r.drawn?.outModel[36] ?? 0) } }
+  check(was && n > 30 && least === 1 && !bare, `hidden by a wall (${was}), then ${way}, then in the open: drawn by at least ${least.toFixed(2)} in ${n} frames, ${bare} of them without what they wear`)
 }
 {
   const c = course({ fps: 30, floor: 400, render: page, blocks: wall(3) } as never)
@@ -220,7 +240,7 @@ for (const way of ['a car entered', 'the first person', 'put 10.1 m ahead', 'put
 // A body whose corners were dropped before anybody took its boxes: nothing is known of it, so it is left out as soon as the eye is close.
 {
   const bare = { ...player!, nodes: [...player!.nodes], staticVertices: new Float32Array(0), skinWeights: new Uint16Array(0), skinJoints: new Uint16Array(0) } as NonNullable<typeof player>
-  const near = { close: true, hidden: false, fade: 1, gear: true, enough: NaN, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: 5 }
+  const near = { close: true, hidden: false, fade: 1, gear: true, enough: NaN, geared: -Infinity, gearWait: 0, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: 5 }
   check(stepNearEye(near, createAnimInstance(bare, crowdVariety(1, bare.name, true)), {} as Person, [0, 0, 0], viewOf({ x: 0, y: 0, z: 100, yaw: 0, pitch: 0 }), 1),
     'a body with nothing known of its shape is left out with the eye close')
 }
