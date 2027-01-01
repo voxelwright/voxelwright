@@ -648,7 +648,9 @@ fn storeMeta(px: vec2i, depth: f32, tag: u32, rangeY: vec2f, state: u32, sub: ve
     // strength of a reactive layer, which carries the background's motion.
     let bounds = select(vec2u(round(scene * 31.0)), vec2u(max(1u, u32(round(reactive * 31.0))), 0u), reactive > 0.0);
     let bits = u32(round(depth * 2047.0)) | (tag << 11u) | (state << 19u) | (bounds.x << 22u) | (bounds.y << 27u);
-    textureStore(metaOut, px, vec4u(bits, pack4x8unorm(sub / (1.0 + sub)), 0u, 0u));
+    // Below -1 the shoulder turns over and would pack black as the brightest code.
+    let y4 = max(sub, vec4f(0.0));
+    textureStore(metaOut, px, vec4u(bits, pack4x8unorm(y4 / (1.0 + y4)), 0u, 0u));
   }
 }
 
@@ -708,11 +710,12 @@ fn subWeights(d: vec2f) -> vec4f {
   return w * w;
 }
 
-// An 8-bit code is coarser than one still frame's step (2% of the gap), so on
-// its own a quadrant within 25 codes of new light never moves (#3121). histY is
-// what the same quartet averaged before it was rounded, kept in the colour
-// history. While both are exact copies, give the rounding back first, to the
-// quadrants this phase moves the same way. The output keeps the exact mean.
+// A still frame moves a quadrant 2% of the way to its sample. Up to 25 codes
+// away that is less than half a code and rounds to nothing, so on its own the
+// quadrant never reaches new light (#3121). histY is the luminance of the
+// colour history, which holds the quartet's mean from before it was rounded.
+// It is negative where that is not so. Give the rounding back before the
+// update, first to the quadrants this phase moves the same way.
 fn accumulateSub(prevUV: vec2f, renderPos: vec2f, taps: vec4f, prior: f32, histY: f32) -> vec4f {
   // Reproject before computing the four tap weights. Keeping those
   // vectors live across the cubic raises register pressure on integrated GPUs.
@@ -727,13 +730,18 @@ fn accumulateSub(prevUV: vec2f, renderPos: vec2f, taps: vec4f, prior: f32, histY
   let sum = a * lum.x + b * lum.y + c * lum.z + e * lum.w;
   let w = a + b + c + e;
   var old = code / max(1.0 - code, vec4f(1.0 / 255.0));
-  if (all(abs(2.0 * fract(prevUV * params.outputInfo.xy) - 1.0) < vec2f(0.002))) {
-    // Half a code in each quadrant is all that rounding can have taken.
-    let bound = dot(1.0 + old, 1.0 + old) / 2040.0;
-    let exact = histY / (max(1.0 - histY, 1e-4) * workExposure());
-    let lost = clamp(exact - dot(old, vec4f(0.25)), -bound, bound);
+  if (histY >= 0.0 && all(abs(2.0 * fract(prevUV * params.outputInfo.xy) - 1.0) < vec2f(0.002))) {
+    let lost = histY / (max(1.0 - histY, 1e-4) * workExposure()) - dot(old, vec4f(0.25));
+    // Rounding took at most half a code from each quadrant and never made one
+    // negative. What does not fit in the first ones goes to the others.
+    let halfCode = (1.0 + old) * (1.0 + old) / 510.0;
+    let room = select(halfCode, min(halfCode, old), lost < 0.0);
+    let give = min(abs(lost), dot(room, vec4f(0.25)));
     let share = max((sum - old * w) * sign(lost), vec4f(0.0)) + 0.001 * (old + 0.004);
-    old += lost * share / dot(share, vec4f(0.25));
+    let first = min(give * share / dot(share, vec4f(0.25)), room);
+    let left = room - first;
+    let rest = min(1.0, max(0.0, give - dot(first, vec4f(0.25))) / max(dot(left, vec4f(0.25)), 1e-9));
+    old = max(old + sign(lost) * (first + left * rest), vec4f(0.0));
   }
   return old + (sum - old * w) * min(0.95, 1.3 / max(prior, 1.0));
 }
@@ -1091,10 +1099,26 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     // while the quadrants still cover both sides. Treat the previous
     // grid as at least four samples to limit the influence of one phase.
     var subPrior = max(hist.a * params.timeInfo.z, select(0.0, 4.0, state == 3u && !s.effect));
-    if (!s.divergent && !s.effect && length(s.vel * outSize) < 0.12 && any(abs(params.jitterFlags.xy) > vec2f(1e-4)) && hist.a > 0.35) {
-      subPrior *= 6.5;
+    let still = !s.divergent && !s.effect && length(s.vel * outSize) < 0.12 && any(abs(params.jitterFlags.xy) > vec2f(1e-4)) && hist.a > 0.35;
+    if (still) { subPrior *= 6.5; }
+    // A gold line on green can have nearly constant blue. Scaling it by
+    // the recovered luminance makes it flash. Convert the fitted slopes
+    // to RGB, then undo the Karis shoulder to get dRGB/dY in scene space.
+    // Use the local mean where a channel barely responds to luminance.
+    var constant = vec3f(0.0);
+    var held = 0.0; // how much of the luminance those channels carry
+    if (max(cur.sigma.y, cur.sigma.z) > 0.002) {
+      let slope = colourFit(cur).corr * cur.sigma.yz / max(cur.sigma.x, 0.008);
+      let gradient = vec3f(1.0 + slope.x - slope.y, 1.0 + slope.y, 1.0 - slope.x - slope.y);
+      constant = 1.0 - smoothstep(vec3f(0.025), vec3f(0.095), abs(yCoCgToRgb(cur.mean) + (1.0 - cur.mean.x) * gradient));
+      held = ycocgLuma(constant * yCoCgToRgb(cur.mean));
     }
-    var gathered = accumulateSub(prevUV, renderPos, cur.taps, subPrior, histY);
+    // Such a channel is written over after the quartet is made, so there the
+    // colour does not hold the quartet's mean and a sign would go on changing
+    // for seconds after the camera stops. In motion nothing stalls. An orange
+    // lamp also has a flat blue, but too little of it to matter.
+    let exact = still && held < 0.05 * cur.mean.x;
+    var gathered = accumulateSub(prevUV, renderPos, cur.taps, subPrior, select(-1.0, histY, exact));
     // Bound the luminance on mixed layers and strong colour edges. On
     // a flat footprint keep the brief hold for a missed subpixel feature.
     let mixed = s.span > 0.004 || s.mixed || s.effect || max(cur.sigma.y, cur.sigma.z) > 0.04;
@@ -1125,14 +1149,7 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
       let moving = smoothstep(0.02, 0.18, length(s.vel * outSize));
       let trust = smoothstep(vec2f(0.7), vec2f(1.0), abs(chroma.corr)) * strength * moving;
       rgb = yCoCgToRgb(vec3f(ycc.x, mix(ycc.yz, fit * denom, trust)));
-      // A gold line on green can have nearly constant blue. Scaling it by
-      // the recovered luminance makes it flash. Convert the fitted slopes
-      // to RGB, then undo the Karis shoulder to get dRGB/dY in scene space.
-      // Use the local mean where a channel barely responds to luminance.
-      let gradient = vec3f(1.0 + slope.x - slope.y, 1.0 + slope.y, 1.0 - slope.x - slope.y);
       let mean = yCoCgToRgb(cur.mean);
-      let response = abs(mean + (1.0 - cur.mean.x) * gradient);
-      let constant = 1.0 - smoothstep(vec3f(0.025), vec3f(0.095), response);
       rgb = mix(rgb, workInv(mean), constant * strength);
     }
   }

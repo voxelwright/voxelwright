@@ -92,6 +92,10 @@ fn plate(p: vec2f) -> f32 {
   let ink = all(at < vec2i(5, 7)) && ((FONT[((cell.x + cell.y) % 4) * 7 + min(at.y, 6)] >> u32(max(0, 4 - at.x))) & 1u) == 1u;
   return select(1.6, 0.2, ink);
 }
+// Cyan letters on a white plate, equal in green and blue.
+fn cyanSign(p: vec2f) -> vec3f { return mix(vec3f(0.05, 0.8, 0.8), vec3f(0.8), step(1.0, plate(vec2f(212.0 + p.x, p.y)))); }
+// A sunlit metal edge 1.2 px wide on dark cloth.
+fn glint(p: vec2f) -> f32 { return select(0.012, u.gain, abs(fract((p.x + 0.22 * p.y) / 13.0) - 0.5) * 13.0 < 0.6); }
 @fragment fn planes(@builtin(position) pixel: vec4f) -> @location(0) vec4u {
   if (u.mode == 20.0) {
     // Even columns alternate between thin facets at different depths.
@@ -104,7 +108,7 @@ fn plate(p: vec2f) -> f32 {
     let face = select(1u, 3u, i32(pixel.x) % 2 == 0);
     return vec4u(vec3u(u32(u.gain)), (1u << 23u) | (face << 20u));
   }
-  if (u.mode == 21.0 || u.mode == 22.0) { return vec4u(vec3u(48u), (1u << 23u) | (1u << 20u)); }
+  if (u.mode >= 21.0) { return vec4u(vec3u(48u), (1u << 23u) | (1u << 20u)); }
   if (u.mode != 15.0) { return vec4u(0u); }
   let front = railing((pixel.xy + u.jitter) / u.size * OUTPUT + u.offset);
   return select(vec4u(48u, 48u, 48u, (1u << 23u) | (1u << 20u)),
@@ -138,7 +142,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     let d = abs(fract((p.y + 0.10 * p.x) / 9.0) - 0.5) * 9.0;
     let coverage = 1.0 - smoothstep(0.10, 0.70, d);
     col = mix(vec3f(0.015, 0.085, 0.030), vec3f(0.797, 0.422, 0.037),
-              vec3f(coverage, sqrt(coverage), coverage));
+              vec3f(coverage, sqrt(coverage), coverage)) * u.gain;
     vel = u.stepPx / OUTPUT;
   }
   if (u.mode == 13.0) {
@@ -210,9 +214,12 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     vel = select(road, u.stepPx, shoe) / OUTPUT;
   }
   if (u.mode == 22.0) {
-    col = vec3f(plate(uv * OUTPUT) * u.gain);
+    // The step holds the light's colour: 1 is an orange street lamp with next to no blue.
+    col = plate(uv * OUTPUT) * u.gain * mix(vec3f(1.0), vec3f(1.0, 0.55, 0.04), u.stepPx.x);
     vel = vec2f(0.0);
   }
+  if (u.mode == 23.0) { col = cyanSign(uv * OUTPUT + u.offset) * u.gain; vel = u.stepPx / OUTPUT; }
+  if (u.mode == 24.0) { col = vec3f(glint(uv * OUTPUT)); vel = vec2f(0.0); }
   var mask = 0.0;
   if (u.mode == 11.0) {
     // A reactive sprite crosses the sky without changing its depth or motion.
@@ -229,7 +236,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   // on the right. Only a matching vis1.w means that the march supplied depth.
   let fine = u.mode == 10.0 && pixel.x < 160.0;
   let depth = 1.0 / select(z, z * 4.0, fine);
-  return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine || u.mode == 14.0 || u.mode == 15.0 || u.mode == 16.0 || u.mode == 20.0 || u.mode == 22.0 || (u.mode == 21.0 && !shoe))), mask, depth);
+  return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine || u.mode == 14.0 || u.mode == 15.0 || u.mode == 16.0 || u.mode == 20.0 || u.mode >= 22.0 || (u.mode == 21.0 && !shoe))), mask, depth);
 }
 @fragment fn reference(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
   var sum = vec3f(0.0);
@@ -237,6 +244,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     for (var x = 0; x < 8; x++) {
       let p = floor(pixel.xy) + (vec2f(f32(x), f32(y)) + 0.5) / 8.0 + u.offset;
       let wall = (p - 0.5 * OUTPUT) * (u.z / 30.0) + 0.5 * OUTPUT;
+      if (u.mode == 22.0) { sum += vec3f(plate(p) * u.gain); continue; }
       sum += select(wires(select(p, wall, u.mode == 17.0)), railingColour(railing(p)), u.mode == 15.0);
     }
   }
@@ -275,7 +283,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
         pass.end()
       }
       scene(draw, targets)
-      const tagged = voxelHistory || mode === 15 || mode === 16 || mode === 20 || mode === 21 || mode === 22 || (mode === 14 && gain !== 1)
+      const tagged = voxelHistory || mode === 15 || mode === 16 || mode === 20 || mode >= 21 || (mode === 14 && gain !== 1)
       if (mode === 10 || tagged) scene(drawPlanes, [vis0])
       if (reference) scene(drawRef, [ref])
       if (exposure !== undefined) device.queue.writeBuffer(eye, 0, new Float32Array([exposure]))
@@ -588,11 +596,11 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
 
     // Headlights or a cloud change the light on a still street over half a second. Its stored detail must arrive at the
     // same picture as if the light had always been so (#3121), and lettering in constant light must not wander to get there.
-    const relit = async (from, to) => {
-      const frames = []
+    const relit = async (from, to, scale = 1, { mode = 22, step = [0, 0] } = {}) => {
+      const frames = [], width = Math.round(scale * W)
       for (let f = 0; f < 312; f++) {
         const gain = from + (to - from) * Math.min(1, Math.max(0, (f - 63) / 32))
-        const data = await render(taa, f, { mode: 22, gain, jitter: upscaleJitter(f, W, W), voxelHistory: 'steady', pixels: f >= 304 || (f >= 264 && f < 272) })
+        const data = await render(taa, f, { mode, step, offset: [0, 0], gain, scale, jitter: upscaleJitter(f, width, W), voxelHistory: 'steady', reference: f === 311, pixels: f >= 304 || (f >= 264 && f < 272) })
         if (data) frames.push(data)
       }
       return { early: frames.slice(0, 8), late: frames.slice(8) }
@@ -614,7 +622,125 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       await save(ramp.late[7], `relight-${name}`)
       await save(always.late[7], `relight-${name}-always`)
     }
+    // The 8x8 reference has no history to bias. A mean over the whole patch of grain leaves out what reconstruction does
+    // to single pixels, and shows a slow pull of the stored average towards black or white.
+    const bias = data => {
+      let out = 0, ref = 0, n = 0
+      for (let y = 12; y < H - 12; y++) for (let x = 12; x < 96; x++) { const i = y * W + x; out += data[i * 4 + 1]; ref += data[(i + W * H) * 4 + 1]; n++ }
+      return 255 * (Math.sqrt(out / n) - Math.sqrt(ref / n))
+    }
+    const levelBias = [bias(bright.late[7]), bias(dim.late[7])]
+    const small = { bright: await relit(0.25, 0.25, 0.67), rise: await relit(0.15, 0.25, 0.67), dim: await relit(0.15, 0.15, 0.67), fall: await relit(0.25, 0.15, 0.67) }
+    const upscaled = [['rise', 'bright'], ['fall', 'dim']].map(([a, b]) => ({ name: a, regions: [[12, 96], [120, 200], [224, 308]].map(([x0, x1]) =>
+      plate(x0, x1, i => small[a].late.reduce((t, d, k) => t + Math.abs(level(d, i) - level(small[b].late[k], i)), 0) / 8).mean) }))
+    // The same grain under an orange lamp that comes up, and the two signs of the next test in a changing light.
+    const after = async (from, to, options, x0, x1, channel = 1) => {
+      const a = await relit(from, to, 1, options), b = await relit(to, to, 1, options)
+      return plate(x0, x1, i => a.late.reduce((t, d, k) => t + 255 * Math.abs(Math.sqrt(d[i * 4 + channel]) - Math.sqrt(b.late[k][i * 4 + channel])), 0) / 8).mean
+    }
+    const lamp = [await after(0.15, 0.25, { step: [1, 0] }, 12, 96), await after(0.15, 0.25, { step: [1, 0] }, 120, 200)]
+    const signs = { gold: await after(0.6, 1, { mode: 19 }, 12, 100), cyan: await after(0.6, 1, { mode: 23 }, 12, 100, 0) }
+    // Two colours of a sign share a channel, which the resolve holds at its local mean. A sign must not go on changing
+    // after the camera has stopped. Compare whole cycles of the jitter 160 frames apart.
+    const drift = []
+    for (const [name, mode] of [['gold on green', 19], ['cyan on white', 23]]) {
+      const sums = [new Float64Array(W * H), new Float64Array(W * H)]
+      for (let f = 0; f < 208; f++) {
+        const at = f >= 200 ? 1 : f >= 40 && f < 48 ? 0 : -1
+        const data = await render(taa, f, { mode, step: [f <= 10 ? 3.375 : 0, 0], offset: [Math.min(10, f) * 3.375, 0], jitter: upscaleJitter(f, W, W),
+          voxelHistory: 'steady', pixels: at >= 0 })
+        if (data) for (let i = 0; i < W * H; i++) sums[at][i] += (mode === 19 ? level(data, i) : 255 * Math.sqrt(data[i * 4])) / 8
+      }
+      drift.push({ name, ...plate(12, 100, i => Math.abs(sums[1][i] - sums[0][i])) })
+    }
     const relightSeconds = (performance.now() - relightStart) / 1000
+
+    // Read the stored quartet itself. Bright metal beside dark cloth at a low exposure is where giving rounding back could
+    // take a quadrant below zero, which packs as the brightest code (#3121).
+    let accumulate = ''
+    const quartets = []
+    const watched = new Proxy(device, { get(d, k) {
+      if (k === 'createShaderModule') return desc => { if (desc.code.includes('fn cs_accumulate(')) accumulate = desc.code; return d.createShaderModule(desc) }
+      if (k === 'createTexture') return desc => {
+        if (!/^taa-meta-/.test(desc.label ?? '')) return d.createTexture(desc)
+        const t = d.createTexture({ ...desc, usage: desc.usage | GPUTextureUsage.COPY_SRC })
+        quartets.push(t)
+        return t
+      }
+      const v = Reflect.get(d, k, d)
+      return typeof v === 'function' ? v.bind(d) : v
+    } })
+    const codesOf = async texture => {
+      const enc = device.createCommandEncoder()
+      enc.copyTextureToBuffer({ texture }, { buffer: read, bytesPerRow: W * 8 }, size)
+      device.queue.submit([enc.finish()])
+      await read.mapAsync(GPUMapMode.READ, 0, W * H * 8)
+      const bytes = new Uint8Array(read.getMappedRange(0, W * H * 8).slice(0))
+      read.unmap()
+      let lo = 255, hi = 0
+      for (let y = 12; y < H - 12; y++) for (let x = 12; x < W - 12; x++) for (let q = 4; q < 8; q++) {
+        const c = bytes[(y * W + x) * 8 + q]
+        lo = Math.min(lo, c); hi = Math.max(hi, c)
+      }
+      return [lo, hi]
+    }
+    const seen = await createTaa(watched, size, { prepared: true, depthHistory: true })
+    const glints = []
+    for (const [gain, exposure] of [[36, 0.05], [36, 0.1], [9, 0.05], [3, 0.25], [0.9, 1]]) {
+      let lo = 255, hi = 0
+      for (let f = 0; f < 96; f++) {
+        const show = f >= 24
+        await render(seen, f, { mode: 24, gain, exposure, jitter: upscaleJitter(f, W, W), voxelHistory: 'steady', pixels: false })
+        if (show) for (const t of quartets.slice(-2)) { const [a, b] = await codesOf(t); lo = Math.min(lo, a); hi = Math.max(hi, b) }
+      }
+      glints.push({ gain, exposure, lo, hi, most: Math.round(255 * gain / (1 + gain)) })
+    }
+    seen.destroy()
+    // The shader's own function on one pixel, for each phase of the jitter. Whatever the colour history says, a quadrant may
+    // take back half a code and then move towards its samples. It can end neither below nor above both.
+    const probe = device.createShaderModule({ code: accumulate + `
+@group(1) @binding(0) var<storage, read_write> probe: array<vec4f, 3>;
+@compute @workgroup_size(1) fn probe_sub() {
+  probe[2] = accumulateSub(vec2f(0.5), vec2f(0.5), probe[0], probe[1].x, probe[1].y);
+}` })
+    const probePipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: probe, entryPoint: 'probe_sub' } })
+    const one = device.createTexture({ format: 'rg32uint', size: [1, 1], usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    const paramsBuf = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    const inout = device.createBuffer({ size: 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
+    const at = name => Number(new RegExp(`@group\\(0\\) @binding\\((\\d+)\\) var(?:<uniform>)? ${name}:`).exec(accumulate)[1])
+    const groups = [device.createBindGroup({ layout: probePipe.getBindGroupLayout(0), entries: [
+      { binding: at('params'), resource: { buffer: paramsBuf } }, { binding: at('metaIn'), resource: one.createView() }] }),
+    device.createBindGroup({ layout: probePipe.getBindGroupLayout(1), entries: [{ binding: 0, resource: { buffer: inout } }] })]
+    const quadrants = { cases: 0, below: 0, above: 0, worst: null }
+    for (const codes of [[59, 3, 3, 248], [0, 0, 1, 250], [248, 59, 3, 3], [33, 34, 33, 80]]) for (const exposure of [0.05, 0.1, 1]) {
+      for (const histY of [0.293, 0.02, 0.8]) for (const taps of [[0, 0, 0, 36], [36, 0, 0, 0], [0.25, 0.2, 0.2, 0.3]]) for (let f = 0; f < 8; f++) {
+        const params = new Float32Array(40)
+        params.set([1, 1, 1, 1, 14.8, 14.8, exposure, 0, 1, 1, 1, 1, 1, 1, 1, 1, ...upscaleJitter(f, W, W)])
+        device.queue.writeBuffer(paramsBuf, 0, params)
+        device.queue.writeTexture({ texture: one }, new Uint32Array([0, codes[0] | codes[1] << 8 | codes[2] << 16 | codes[3] << 24]), { bytesPerRow: 8 }, [1, 1])
+        device.queue.writeBuffer(inout, 0, new Float32Array([...taps.map(y => y * exposure / (1 + y * exposure)), 96, histY, 0, 0]))
+        const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
+        pass.setPipeline(probePipe)
+        groups.forEach((g, k) => pass.setBindGroup(k, g))
+        pass.dispatchWorkgroups(1)
+        pass.end()
+        enc.copyBufferToBuffer(inout, 32, read, 0, 16)
+        device.queue.submit([enc.finish()])
+        await read.mapAsync(GPUMapMode.READ, 0, 16)
+        const out = [...new Float32Array(read.getMappedRange(0, 16))]
+        read.unmap()
+        quadrants.cases++
+        out.forEach((v, q) => {
+          const old = codes[q] / (255 - codes[q]), half = (1 + old) ** 2 / 510
+          // 1% of a code for the 8-bit and Karis round trips.
+          const under = Math.max(0, Math.min(old - half, ...taps)) - v - half / 50, over = v - Math.max(old + half, ...taps) - half / 50
+          if (under > 0) quadrants.below++
+          if (over > 0) quadrants.above++
+          if (Math.max(under, over) > (quadrants.worst?.by ?? 0)) quadrants.worst = { by: Math.max(under, over), v, codes, exposure, histY, taps, phase: f, q }
+        })
+      }
+    }
+    for (const x of [one, paramsBuf, inout]) x.destroy()
 
     // Known input radiance and nontrivial exposure steps make accidental pre-exposure or
     // double tone mapping observable. Exposure alone must never drop the surface's confidence.
@@ -641,7 +767,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     read.destroy(); uniform.destroy(); eye.destroy()
     for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
     const error = await device.popErrorScope()
-    return { relight, relightSeconds, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+    return { relight, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
   }, Boolean(capture))
   if (capture) {
     mkdirSync(capture, { recursive: true })
@@ -715,7 +841,22 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     check(r.wander.mean <= 0.25 && r.wander.peak <= 3 && r.shimmer <= 0.8,
       `still lettering holds in the ${r.name === 'rise' ? 'brighter' : 'dimmer'} constant light, levels of 255: ${r.wander.mean.toFixed(2)} mean and ${r.wander.peak.toFixed(2)} peak after 40 frames, ${r.shimmer.toFixed(2)} across the jitter`)
   }
-  console.log(`slow light: 1,248 frames in ${report.relightSeconds.toFixed(1)} s`)
+  const [biasUp, biasDown] = report.levelBias
+  // Storage writes that truncate to half float pull it 0.6 of a level down. Where the hardware rounds to nearest by itself
+  // this cannot fail, so there it does not guard the shader's own rounding.
+  check(Math.abs(biasUp) < 0.25 && Math.abs(biasDown) < 0.25, `still grain keeps the mean level of 64 samples, off by ${biasUp.toFixed(2)} and ${biasDown.toFixed(2)} of 255`)
+  for (const d of report.drift) {
+    check(d.mean < 0.3 && d.peak < 3, `${d.name} sign stays put after the camera stops, 40 to 200 frames, levels of 255: ${d.mean.toFixed(3)} mean and ${d.peak.toFixed(2)} peak`)
+  }
+  for (const g of report.glints) {
+    check(g.lo >= 2 && g.hi <= g.most + 1, `stored quadrants of a thin edge of ${g.gain} at exposure ${g.exposure} stay within the scene, codes ${g.lo} to ${g.hi} for 3 to ${g.most}`)
+  }
+  const q = report.quadrants
+  check(q.below === 0 && q.above === 0, `a quadrant takes back at most half a code, ${q.cases} cases with ${q.below} quadrants too low and ${q.above} too high${q.worst ? `, worst ${JSON.stringify(q.worst)}` : ''}`)
+  check(report.lamp[0] <= 3 && report.lamp[1] <= 6, `detail follows an orange lamp coming up, levels of 255 from constant light: grain ${report.lamp[0].toFixed(2)}, stripes ${report.lamp[1].toFixed(2)}`)
+  console.log(`info slow rise on signs: gold on green ${report.signs.gold.toFixed(2)}, cyan on white ${report.signs.cyan.toFixed(2)} in red`)
+  for (const u of report.upscaled) console.log(`info slow ${u.name} at 0.67x: grain ${u.regions[0].toFixed(2)}, stripes ${u.regions[1].toFixed(2)}, lettering ${u.regions[2].toFixed(2)}`)
+  console.log(`slow light: 5,408 frames in ${report.relightSeconds.toFixed(1)} s`)
   check(report.exposureError < 0.003 && report.lastConfidence > 0.9, `exposure changes keep scene radiance and history, max error ${fmt(report.exposureError)}, confidence ${fmt(report.lastConfidence)}`)
   check(report.jitterOK, 'per-view jitter continues across scale changes, resets on cuts, and leaves photo phases in order')
   const d = report.drs
