@@ -874,7 +874,9 @@ try {
     ]
     const mine = node(200, 700, 'engine/test/mine.mjs')
     check(pids([...queued, mine], [job()]) === '200', 'a job\'s processes are not outside the queue, by group (its parent gone) or by parent (a browser in a group of its own)')
-    check(pids([...queued.filter((p) => p.pid !== 102), mine], [job()]) === '104,105,200', 'the group of a job is known when the job itself is gone, and a browser no longer under it is outside')
+    const unread = queued.filter((p) => p.pid !== 102)
+    check(pids([...unread, mine], [job()]) === '200', 'nor are its group, its child or its grandchild when the record of the job itself could not be read')
+    check(pids([...unread.map((p) => (p.pid === 104 ? { ...p, ppid: 1 } : p)), mine], [job()]) === '104,105,200', 'but when it is gone, a browser that went to another parent is outside')
     check(pids(queued, []) === '104,105,102,103', 'with no ticket they are, but for heavy.ts itself')
 
     const self = [node(300, 900, 'engine/a.ts'), node(301, 900, 'engine/b.ts', { ppid: 300 }), node(302, 900, 'engine/c.ts', { ppid: 301 })]
@@ -1027,6 +1029,11 @@ try {
     is({ ...one, outsidePeakMb: 256 }, said('alone', '0.3 GB, 1 proc: probe.ts; max load 14.2'), '256 MB is enough')
     is({ ...one, outsidePeakMb: 255 }, null, 'and 255 MB is not')
     is({ ...one, alone: false }, null, 'nothing is said of a job that did not ask to be by itself')
+    for (const bad of [NaN, Infinity, -Infinity, null]) {
+      is({ ...one, outsidePeakMb: bad }, null, `a peak of ${bad} is none`)
+      is({ ...one, loadMax: bad }, said('alone', '0.4 GB, 1 proc: probe.ts'), `a load of ${bad} is left out`)
+      is({ ...one, outsidePeakCount: bad }, said('alone', '0.4 GB: probe.ts; max load 14.2'), `and so is a count of ${bad}`)
+    }
     is({ id: 'old', alone: true, exclusive: false }, null, 'nor of a line from before this')
     is({ id: 'older', cls: 'gpu' }, null, 'or from before the flags')
   }
@@ -1050,7 +1057,8 @@ try {
       return { home, root, env: { ...env, VW_HEAVY_PROC: root }, put }
     }
     // (Above any number Linux gives a process.)
-    const PROBE = 5_000_001, probe = (put) => spawnSync(process.execPath, ['-e', `(${put})(${PROBE}, 1, 380, ['node', '--conditions', 'dev API_KEY=CANARY_NOISE', 'perf/probe.ts', '--token', 'CANARY_NOISE'])`], { stdio: 'inherit' })
+    const PROBE = 5_000_001, place = (put, ...proc) => spawnSync(process.execPath, ['-e', `(${put})(...${JSON.stringify(proc)})`], { stdio: 'inherit' })
+    const probe = (put) => place(put, PROBE, 1, 380, ['node', '--conditions', 'dev API_KEY=CANARY_NOISE', 'perf/probe.ts', '--token', 'CANARY_NOISE'])
     const quick = ['--', process.execPath, '-e', '0'], fields = ['outsidePeakMb', 'outsidePeakCount', 'outsideLabels', 'loadMax']
     const noise = (e) => Object.fromEntries(fields.filter((f) => f in (e ?? {})).map((f) => [f, e[f]]))
     const asked = (env, id) => ({ wait: heavy(env, ['wait', id]), text: heavy(env, ['overlap', id]), json: heavy(env, ['overlap', id, '--json']) })
@@ -1083,6 +1091,38 @@ try {
       check(pid > 0 && unqueued === 'timed.mjs,child.mjs', `a job that is a script of this repo would be taken for one outside the queue without its ticket (${unqueued})`)
       check(e?.code === 0 && isDeepStrictEqual(noise(e), { loadMax: 14.2 }), `and is not with it, nor is its child: only the load is logged (${JSON.stringify(noise(e))})`)
       check(wait.code === 0 && ![wait.out, text.out].some((s) => s.includes('unqueued')) && isDeepStrictEqual(JSON.parse(json.stdout).outsideNoise, { peakMb: 0, peakCount: 0, labels: [], loadMax: 14.2 }), 'so neither wait nor overlap has a note, and overlap --json has the load')
+    }
+
+    // The job's own record could not be read, and its child and grandchild lead groups of their own. One beside them has another parent.
+    {
+      const { home, env, put } = rig()
+      const body = `const put = ${put}; put(5000002, process.pid, 380, ['node', 'test/child.mjs']); put(5000003, 5000002, 340, ['node', 'test/grandchild.mjs']); put(5000004, 1, 300, ['node', 'test/orphan.mjs'])
+        setTimeout(() => {}, 3000)`
+      submit(env, ['cpu', '--alone', '--label', 'unread', '--', process.execPath, '-e', body])
+      const [e] = await logged(home, 1)
+      check(isDeepStrictEqual(noise(e), { outsidePeakMb: 300, outsidePeakCount: 1, outsideLabels: ['orphan.mjs'], loadMax: 14.2 }), `what is under a job whose record was not read is its own, and only the other is outside (${JSON.stringify(noise(e))})`)
+    }
+
+    // Another job of the queue runs beside an --exclusive one: its processes are not outside it either.
+    {
+      const { home, env, put } = rig(), tickets = join(home, '.village', 'heavy', 'tickets')
+      mkdirSync(tickets, { recursive: true })
+      writeFileSync(join(tickets, 'peer.json'), JSON.stringify({ id: 'peer', kind: 'gpu', cls: 'gpu', label: 'peer', prio: 0, vramMb: 0, ramMb: 0, exclusive: false, alone: false, worktree: home, cwd: home, argv: ['true'], submitted: Date.now() - 100_000, state: 'running', started: Date.now() - 90_000, runner: { pid: process.pid, start: null }, jobPid: 5_100_000 }))
+      place(put, 5_100_000, 1, 900, ['node', 'test/peer.mjs'])
+      place(put, 5_100_001, 5_100_000, 800, ['node', 'test/peer-child.mjs'])
+      place(put, 5_100_002, 5_100_001, 700, ['node', 'test/peer-grandchild.mjs'])
+      probe(put)
+      submit(env, ['cpu', '--exclusive', '--label', 'beside', ...quick])
+      const [e] = await logged(home, 1)
+      check(isDeepStrictEqual(noise(e), { outsidePeakMb: 380, outsidePeakCount: 1, outsideLabels: ['probe.ts'], loadMax: 14.2 }), `nor is what another job of the queue started, in groups of its own (${JSON.stringify(noise(e))})`)
+    }
+
+    // A file's name may be of any length.
+    {
+      const { home, env, put } = rig()
+      place(put, PROBE, 1, 380, ['node', `perf/${'x'.repeat(12_000)}.ts`])
+      const { id } = submit(env, ['cpu', '--alone', '--label', 'long', ...quick]), [e] = await logged(home, 1), { wait, json } = asked(env, id), short = `${'x'.repeat(79)}…`
+      check(isDeepStrictEqual(e?.outsideLabels, [short]) && wait.stdout.includes(`1 proc: ${short}; max`) && isDeepStrictEqual(JSON.parse(json.stdout).outsideNoise.labels, [short]), `a long name is cut to 80 characters (${e?.outsideLabels?.[0].length})`)
     }
 
     // The most of each is kept, whenever it was: here one goes, others come and the load falls.

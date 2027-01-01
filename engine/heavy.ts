@@ -1403,7 +1403,8 @@ export function outsideQueueProcs(live: Ticket[], { procs = readProcSnapshot(), 
   const known = (p: ProcEntry) => {
     const seen = new Set<number>()
     for (let q: ProcEntry | undefined = p; q && !seen.has(q.pid); q = byPid.get(q.ppid)) {
-      if (roots.has(q.pid) || groups.has(q.pgrp)) return true
+      // (Its parent by number too: the record of a job that is there may not have been read.)
+      if (roots.has(q.pid) || roots.has(q.ppid) || groups.has(q.pgrp)) return true
       seen.add(q.pid)
     }
     return false
@@ -1433,6 +1434,9 @@ export function readLoad1m(procDir = process.env.VW_HEAVY_PROC || '/proc'): numb
   } catch { return null }
 }
 
+/** The longest name of a process that is logged: a file's may be of any length. */
+const LABEL_MAX = 80
+
 /** Keeps the most that was seen of work outside the queue at each `look`, while job `t` runs. Goes on from what its earlier slices found. */
 function watchOutside(t: Ticket) {
   let { outsidePeakMb = 0, outsidePeakCount = 0, loadMax } = t
@@ -1447,7 +1451,10 @@ function watchOutside(t: Ticket) {
         const seen = outsideQueueProcs([...liveTickets({ readOnly: true }), t], { maxEntries: Infinity })
         outsidePeakMb = Math.max(outsidePeakMb, seen.totalMb)
         outsidePeakCount = Math.max(outsidePeakCount, seen.count)
-        for (const p of seen.procs) held.set(p.label, Math.max(held.get(p.label) ?? 0, p.rssMb))
+        for (const { label: full, rssMb } of seen.procs) {
+          const label = full.length > LABEL_MAX ? `${full.slice(0, LABEL_MAX - 1)}…` : full
+          held.set(label, Math.max(held.get(label) ?? 0, rssMb))
+        }
       } catch { /* advice only: the job goes on without it */ }
     },
     found(): OutsideNoise {
@@ -1458,11 +1465,13 @@ function watchOutside(t: Ticket) {
 }
 
 /** What to say of a timed job that builds or tests from outside the queue ran beside, or null: from 256 MB up, one process that `outsideQueueProcs` counts. Advice only: no rule of the queue reads it. */
-export function outsideNoiseNote({ alone, exclusive, outsidePeakMb = 0, outsidePeakCount = 0, outsideLabels = [], loadMax }: OutsideNoise): string | null {
-  if (!(alone || exclusive) || outsidePeakMb < 256) return null
-  const more = outsideLabels.length - 5
-  const names = outsideLabels.length ? `: ${outsideLabels.slice(0, 5).join(', ')}${more > 0 ? `, +${more} more` : ''}` : ''
-  return `heavy: note: unqueued Voxelwright work ran during this --${alone ? 'alone' : 'exclusive'} job (peak ${(outsidePeakMb / 1024).toFixed(1)} GB, ${outsidePeakCount} ${outsidePeakCount === 1 ? 'proc' : 'procs'}${names}${loadMax == null ? '' : `; max load ${loadMax}`}) — timing may be noisy`
+export function outsideNoiseNote({ alone, exclusive, outsidePeakMb, outsidePeakCount, outsideLabels, loadMax }: OutsideNoise): string | null {
+  const finite = (n: number | null | undefined): n is number => Number.isFinite(n)
+  if (!(alone || exclusive) || !finite(outsidePeakMb) || outsidePeakMb < 256) return null
+  const labels = outsideLabels ?? [], more = labels.length - 5
+  const count = finite(outsidePeakCount) ? `, ${outsidePeakCount} ${outsidePeakCount === 1 ? 'proc' : 'procs'}` : ''
+  const names = labels.length ? `: ${labels.slice(0, 5).join(', ')}${more > 0 ? `, +${more} more` : ''}` : ''
+  return `heavy: note: unqueued Voxelwright work ran during this --${alone ? 'alone' : 'exclusive'} job (peak ${(outsidePeakMb / 1024).toFixed(1)} GB${count}${names}${finite(loadMax) ? `; max load ${loadMax}` : ''}) — timing may be noisy`
 }
 
 function status({ last = 10, json = false }: { last?: number; json?: boolean } = {}) {
