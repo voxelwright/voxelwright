@@ -21,8 +21,9 @@ function slotsOf(r: () => number, rows: number): (row: number, off: number, asid
 }
 
 /** `long`: how much floor there is at the least before the first end of it. Under 9 cells with the sill in it is one wall to go over, as it was before.
- * `slots`: half of them flat, with slots 1 and 2 cells wide in them, along the way they go or square to the sill, and across. (Out of numbers of their own: without them a seed stays the floor it was.) */
-export function farFloor(seed: number, long = 0, slots = false): FarFloor {
+ * `also`: half of them flat but for what is asked for. Slots: 1 and 2 cells wide, along the way they go or square to the sill, and across. Dips: one
+ * of 1 to 4 cells with a lip behind it, and mostly nothing behind that. (Out of numbers of their own: without them a seed stays the floor it was.) */
+export function farFloor(seed: number, long = 0, also: '' | 'slots' | 'dips' = ''): FarFloor {
   const r = random(seed), of = <T>(...all: T[]): T => all[Math.floor(r() * all.length)], whole = (a: number, b: number) => a + Math.floor(r() * (b - a + 1))
   const near = whole(58, 78), yaw = r() < 0.3 ? 0 : (r() * 2 - 1) * Math.PI / 3, rise = of(5, 5, 5, 6, 7), pit = of(-16, -25, -35), lintel = rise + of(14, 16, 16, 20)
   // The floor behind it a cell at a time, square to where it goes: how high, and how far to each side.
@@ -41,10 +42,14 @@ export function farFloor(seed: number, long = 0, slots = false): FarFloor {
     if (kind === 'ledge' && r() < 0.5) level = pit
     if (level <= pit) break
   }
-  // (Half of those with slots are flat but for them: on a rough one hardly anybody is taken over, whatever slots it has.)
+  // (On a rough one hardly anybody is taken over, whatever else it has.)
   const own = random(seed ^ 0x5bd1e995)
-  if (slots && own() < 0.5) { const flat = rows[0][0] > pit ? Math.min(rows[0][0], 4) : 2; rows.length = 0; for (let i = 0; i < 46; i++) rows.push([flat, -99, 99]) }
-  const slotted = slots ? slotsOf(own, rows.length) : null
+  if (also && own() < 0.5) { const flat = rows[0][0] > pit ? Math.min(rows[0][0], 4) : 2; rows.length = 0; for (let i = 0; i < 46; i++) rows.push([flat, -99, 99]) }
+  const slotted = also === 'slots' ? slotsOf(own, rows.length) : null
+  if (also === 'dips') {
+    const of = <T>(...all: T[]): T => all[Math.floor(own() * all.length)], from = 6 + Math.floor(own() * 27), lip = from + of(1, 1, 2, 3, 4), ends = lip + of(1, 2, 2, 3, 6), deep = of(1, 2, 2, 3, 4), slant = of(0, 0, 1, 2), up = of(0, 1, 1, 2, 3), none = own() < 0.7
+    rows.forEach((row, i) => { if (i >= from) row[0] = Math.max(pit, i < lip ? row[0] - deep - slant * (i - from) : i < ends ? row[0] + up : none ? pit : row[0]) })
+  }
   // (Turned by up to 60 degrees, half of them: then no edge of it is square to the sill.)
   const hit = near * Math.tan(yaw), turned = r() < 0.5 ? 0 : Math.tan((r() * 2 - 1) * Math.PI / 3), blocks: number[][] = [], middle = Math.round(hit)
   const last = new Map<number, number[]>()

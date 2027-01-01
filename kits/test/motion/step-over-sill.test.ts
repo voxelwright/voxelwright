@@ -234,6 +234,49 @@ test('not onto a floor with a slot in it that a foot would go down', () => {
   }
 })
 
+test('not off a lip behind a dip, which is no wall to who runs over the dip', () => {
+  // (Ten cells on, a dip of 2 or 4 with a lip 3 or 1 over the floor behind it, 2 deep, and then nothing. From the bottom of the dip the lip is too
+  // high for the legs, and ended the look before the pit. A sprinter who lets go as they land goes over both.)
+  const dips: [string, (from: number) => number[][]][] = [
+    ['a dip of 1 cell, a lip at 5', (from) => [[-90, -2, from, 90, 0, from + 1], [-90, 0, from + 1, 90, 5, from + 3]]],
+    ['a dip of 2 cells, a lip at 3', (from) => [[-90, -3, from, 90, 0, from + 1], [-90, -3, from + 1, 90, -2, from + 2], [-90, -3, from + 2, 90, 3, from + 4]]],
+  ]
+  for (const [what, dip] of dips) for (const long of [10, 12, 14]) for (const keys of PACES) for (const head of [false, true]) {
+    const r = at(behind([-90, 0, BACK, 90, 2, BACK + long], ...dip(BACK + long)), BACK, keys, { head, lets: false })
+    assert.deepEqual(r.did, [], `${what}, ${long} on, ${keys.join('+')}${head ? ', head view' : ''}: as low as ${r.low.toFixed(0)}`)
+  }
+  // (And floors out of a seed that a dip or its lip decides, or that nobody went out onto before. 110402 fell.)
+  for (const seed of [110023, 110035, 110055, 110088, 110121, 110163, 110164, 110167, 110185, 110201, 110209, 110223, 110241, 110247, 110253, 110255, 110271, 110273, 110293, 110312, 110322, 110338, 110343, 110363, 110374, 110375, 110402]) {
+    const r = goOver(farFloor(seed, 0, 'dips'))
+    assert.ok(!r.fell, `seed ${seed}: ${r.take}, as low as ${r.low.toFixed(1)}`)
+  }
+})
+
+test('a flat floor that ends is long enough from 29 cells on, and not before', () => {
+  // (This holds the allowance for the run-on where it is, `FOOTING.runs`: 260 for 220 takes 25. None was found to fall with that: the 4 cells between are
+  // to spare for a page or a physics worker that is late. With 300 they fall, at 20 frames a second.)
+  for (const keys of PACES) for (const head of [false, true]) for (const [long, goes] of [[25, 0], [28, 0], [29, 1], [32, 1]]) {
+    assert.equal(at(behind([-90, 0, BACK, 90, 2, BACK + long]), BACK, keys, { head, lets: true }).did.length, goes, `${long} long, ${keys.join('+')}${head ? ', head view' : ''}`)
+  }
+})
+
+test('nor off a street down that ends, in the air for longer than level floor would carry them', () => {
+  // (Without what it adds for that, a sprint goes off the ends of these at 20 and at 60 frames a second.)
+  for (const [flat, long] of [[0, 30], [0, 36], [0, 40], [8, 38], [8, 42]]) for (const fps of [20, 60]) {
+    const street = Array.from({ length: Math.ceil((long - flat) / 3) }, (_, i) => [-90, -35, BACK + flat + i * 3, 90, (flat ? 1 : 2) - i, BACK + Math.min(long, flat + (i + 1) * 3)])
+    const c = course({ blocks: behind(...(flat ? [[-90, -35, BACK, 90, 2, BACK + flat]] : []), ...street), floor: BACK, fps } as Parameters<typeof course>[0])
+    c.step([])
+    c.me.view = 'head'
+    let was: string | null = null, down = false
+    for (let i = 0; i < 4 * fps; i++) {
+      const s = c.step(down ? [] : PACES[1])
+      down ||= !!was && !s.take
+      was = s.take
+      assert.ok(s.at[1] > -17, `${flat} flat, ${long} long, at ${fps} fps: off its end`)
+    }
+  }
+})
+
 test('nor sunk into one beside a parked car, where three lanes are looked at and not five', () => {
   // (The middle one is under the body. A slot to the side of that is not seen, and holds nobody.)
   let over = 0
@@ -252,7 +295,7 @@ test('nor sunk into one beside a parked car, where three lanes are looked at and
 test('nor over any floor with slots in it, made of any pieces', () => {
   // (At 90457 a look at three lanes missed the one they came down astride.)
   for (const seed of [90457, ...Array.from({ length: 24 }, (_, i) => 90000 + i)]) {
-    const r = goOver(farFloor(seed, 32, true))
+    const r = goOver(farFloor(seed, 32, 'slots'))
     assert.ok(!r.fell || r.take === null, `seed ${seed}: ${r.take}, down at ${r.down?.map((v) => v.toFixed(1))}, as low as ${r.low.toFixed(1)}`)
   }
 })
