@@ -2107,6 +2107,10 @@ function reachOf(wm: CharacterAnimInstance['worldMats'], leg: readonly number[],
 
 /** How long one take takes over from another, and from anything else (seconds). */
 const MATCH_BLEND = 0.24, MATCH_ENTERS = 0.3
+/** Turned back at a run, the body is the new take's by the time that puts its next shoe down: the lean and the foot out in front are what
+ * stop it (#2962). In less than this (seconds) it would be seen to jump. */
+const MATCH_BLEND_LEAST = 0.05
+const matchBlend = (inst: CharacterAnimInstance): number => Math.max(MATCH_BLEND_LEAST, Math.min(MATCH_BLEND, inst.matcher?.now.lands ?? MATCH_BLEND))
 /** How soon a body that is no longer matched is back over the page's own (a second), and how far a shoe on the ground is held
  * from where the recording has it (world cells). */
 const COMES_BACK = 8, HELD_MOST = 2.2
@@ -3888,7 +3892,7 @@ export function stepCharacterAnim(
       climbs,
       // (Standing in a weapon's own clip the chest is turned to the aim: it comes back from it as from any clip, not in the
       // two frames that end a walk. Every shot from the hip ended in a snap of 88 degrees.)
-      planDuration: lowers ? CLIP_BLEND_SECONDS : matched && !climbs ? wasMatched ? MATCH_BLEND : MATCH_ENTERS : match ? STEP_BLEND : plan.blendDuration,
+      planDuration: lowers ? CLIP_BLEND_SECONDS : matched && !climbs ? wasMatched ? matchBlend(inst) : MATCH_ENTERS : match ? STEP_BLEND : plan.blendDuration,
     })
 
     if (decision.mode === 'immediate') {

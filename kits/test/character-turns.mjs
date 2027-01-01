@@ -18,8 +18,12 @@ const FLIGHT = 0.2
 // its turns as they were recorded (character-moves.mjs), on a motor that brakes and picks up as a runner does. The graph's
 // step from shoe to shoe was made for a run that turned within a tenth of a second, so here it is held to it at a walk.
 import assert from 'node:assert/strict'
-import { stepCharacterAnim } from '../characters/character-anim.ts'
-import { limbRigFor } from '../characters/character-ik.ts'
+import { sampleClipPose, stepCharacterAnim } from '../characters/character-anim.ts'
+import { forwardKinematics, limbRigFor } from '../characters/character-ik.ts'
+import { wearMotion } from '../characters/motion-match.ts'
+import { parseMotionSet } from '../characters/motion-set.ts'
+import { file, player } from './motion/cast.mjs'
+import { course } from './motion/course.mjs'
 import { diagnose } from './motion/doctor.mjs'
 import { replay } from './motion/replay.mjs'
 
@@ -326,3 +330,56 @@ const posed = (change) => turn({ segments: [[0.5, 0], [1.2, 0.32], [0.6, 0.32, 3
 assert.throws(() => judge('(legs crossed)', [posed((rig, w) => { w[rig.legR[2] * 16 + 12] -= 5 })], walks), /legs crossed/, 'crossed legs pass')
 assert.throws(() => judge('(squatting)', [posed((rig, w) => { w[rig.legL[0] * 16 + 13] -= 1; w[rig.legR[0] * 16 + 13] -= 1 })], walks), /hips went/, 'a squat passes')
 console.log('character-turns: ok')
+
+// ── A run turned back on itself stops on the lean and the foot its take has (#2962) ──
+// The take's first step brakes: trunk thrown back, shoe well out in front. A blend that outlasts that step shows neither. Twelve moments of
+// the stride, by the page's own keys: each first step beside the same moment of the take alone. And what makes it quick must not make it jump:
+// over the three frames from the cut no bone of the legs or trunk turns, nor do the hips go, much further in a frame than the takes do by themselves.
+{
+  const LEAN = 5, REACH = 4, TURN = 32, HIPS = 8 // degrees, cm, degrees a frame, cm a frame
+  const set = parseMotionSet(file('sf/characters/player.mot')), asset = wearMotion(player, set, sampleClipPose), rig = limbRigFor(asset), nodes = asset.nodes.length
+  const t = new Float32Array(3 * nodes), r = new Float32Array(4 * nodes), s = new Float32Array(3 * nodes)
+  const bones = [rig.hips, ...rig.spine, ...rig.legL, ...rig.legR]
+  /** How far the trunk leans and each toe is ahead of the hips along -z, the way of the run. */
+  const stance = (wm, yaw) => {
+    const ahead = (n) => Math.sin(yaw) * wm[n * 16 + 12] - Math.cos(yaw) * wm[n * 16 + 14], up = (n) => wm[n * 16 + 13]
+    return { lean: Math.atan2(ahead(rig.neck) - ahead(rig.hips), up(rig.neck) - up(rig.hips)) * 180 / Math.PI, toes: [rig.toeL, rig.toeR].map((n) => 10 * (ahead(n) - ahead(rig.hips))) }
+  }
+  /** How far bone `n` turns from one frame to the next. */
+  const turned = (a, b, n) => {
+    const way = (m, c) => { const v = [0, 1, 2].map((k) => m[n * 16 + c * 4 + k]), l = Math.hypot(...v); return v.map((x) => x / l) }
+    let trace = 0
+    for (let c = 0; c < 3; c++) { const p = way(a, c), q = way(b, c); trace += p[0] * q[0] + p[1] * q[1] + p[2] * q[2] }
+    return Math.acos(Math.max(-1, Math.min(1, (trace - 1) / 2))) * 180 / Math.PI
+  }
+  const steps = [], most = { turn: 0, hips: 0 }
+  for (let moment = 0; moment < 12; moment++) {
+    const go = 70 + 4 * moment, c = course({ asset, slope: 0 })
+    let cut = -1, last, marks = 0, landed = false
+    for (let i = 0; i < go + 40; i++) {
+      const { inst } = c.step(i < 20 ? [] : ['ShiftLeft', i < go ? 'KeyW' : 'KeyS']), now = inst.matcher?.now
+      if (i >= go && cut < 0 && inst.matched && /180/.test(set.takes[now.take].name)) cut = i
+      if (cut >= 0 && i < cut + 3) {
+        for (const n of bones) most.turn = Math.max(most.turn, turned(last, inst.worldMats, n))
+        most.hips = Math.max(most.hips, 10 * Math.hypot(...[12, 13, 14].map((k) => inst.worldMats[rig.hips * 16 + k] - last[rig.hips * 16 + k])))
+      }
+      const side = cut >= 0 && i > cut && !landed ? [3, 12].findIndex((shoe) => now.contacts & shoe && !(marks & shoe)) : -1
+      if (side >= 0) {
+        landed = true
+        const take = set.takes[now.take], alone = new Float32Array(16 * nodes)
+        sampleClipPose(asset, asset.clips[asset.motion.first + now.take], now.time, t, r, s)
+        forwardKinematics(asset, t, r, s, alone)
+        const shown = stance(inst.worldMats, Math.atan2(-inst.model[8], inst.model[0])), own = stance(alone, -set.root[3 * (take.first + Math.round(now.time * set.fps)) + 2])
+        steps.push({ lean: shown.lean - own.lean, reach: own.toes[side] - shown.toes[side] })
+      }
+      marks = now?.contacts ?? 0
+      last = inst.worldMats.slice()
+    }
+  }
+  assert.equal(steps.length, 12, 'every reversal puts a shoe down')
+  const lean = median(steps.map((x) => x.lean)), reach = median(steps.map((x) => x.reach))
+  console.log(`turned back at a run: first step ${lean.toFixed(1)}° short of its take's lean back and ${reach.toFixed(1)} cm short of its reach; most in a frame ${most.turn.toFixed(0)}°, hips ${most.hips.toFixed(1)} cm`)
+  assert.ok(lean < LEAN, `turned back at a run the trunk is ${lean.toFixed(1)}° short of its take's lean at the first step (${LEAN} allowed)`)
+  assert.ok(reach < REACH, `turned back at a run the first shoe down is ${reach.toFixed(1)} cm short of where its take puts it (${REACH} allowed)`)
+  assert.ok(most.turn < TURN && most.hips < HIPS, `turned back at a run the body jumps: ${most.turn.toFixed(0)}° (${TURN}) and hips ${most.hips.toFixed(1)} cm (${HIPS}) in a frame`)
+}
