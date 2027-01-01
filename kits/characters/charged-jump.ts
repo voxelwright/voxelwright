@@ -1,61 +1,45 @@
-// Opt-in local action (#2970). Hold on foot, then send one ordinary jump
-// press on release. A quick tap keeps the motor untouched. Longer holds
-// raise the target to two storeys in under a second. The motor owns speed,
-// gravity and contact. No world edits or changes to shared rules.
+// Opt-in local action (#2970). A separate button releases one ground jump.
+// This only measures the hold and asks. The person owns the jump from there:
+// its height, its takeoff and what ends them. No changes to shared rules.
 import { AS_IT_IS, type Me } from '../../engine/page/person.ts'
 
 const TAP = 0.12, FULL = 0.8 // seconds of simulated input
 const HEIGHT = 60 // cells
 
-/** One per local person. Consume the raw jump input here. advance runs one
- * synchronous controller frame and returns its actual solver step count.
+/** One per local person. advance runs one synchronous controller frame with
+ * ordinary input unchanged.
  * Cancel before clearing input on blur, pause, reset or a change of owner. */
 export function createChargedJump(me: Me) {
-  let seconds = 0, blocked = false
-  let takingOff = false, pendingHeight: number | undefined
+  let seconds = 0, down = false, blocked = false
   function cancel() {
     seconds = 0
-    blocked = true // wait for button up even if control returns mid-hold
-    // A launch already sent to the solver still needs its takeoff guard.
+    blocked = down // a button still down waits for up, even if control returns mid-hold
   }
 
-  function step(held: boolean, dt: number, advance: (jump: boolean) => number) {
-    const y = me.feet?.at[1] ?? null
-    let press = false, height = pendingHeight
-    pendingHeight = undefined
+  /** Returns the target height in cells only on the frame a jump is accepted. */
+  function step(held: boolean, dt: number, advance: () => unknown) {
+    down = held
     // Match the page's 100 ms frame limit. Discard discontinuities.
-    if (blocked || takingOff || !me.on || y === null || me.aloft || me.isDown || me.out || me.climbing || me.carEntryPose ||
+    if (blocked || !me.on || !me.feet || me.aloft || me.isDown || me.out || me.climbing || me.carEntryPose ||
         me.jet.on || me.swim.wet || me.can.fly || me.can.cling || me.can.down || !(dt > 0 && dt <= 0.1)) {
       seconds = 0
       blocked = held
-    } else if (held) {
-      seconds = Math.min(FULL, seconds + dt)
-    } else if (seconds) {
-      press = true
-      takingOff = true
-      const base = me.can.jump ?? AS_IT_IS.jump
-      if (seconds > TAP && base > 0 && base < HEIGHT) {
-        const fraction = (seconds - TAP) / (FULL - TAP)
-        height = base + fraction * (HEIGHT - base)
-      }
-      seconds = 0
-    }
+    } else if (held) seconds = Math.min(FULL, seconds + dt)
 
-    // The walker latches the press but reads the motor only when it steps.
-    // Carry just the height across empty frames, never a second press.
-    const before = me.can
-    if (height !== undefined) me.can = { ...before, jump: height }
-    try {
-      if (advance(press) === 0) pendingHeight = height
-      else if (takingOff) {
-        // Suspension can still reach the floor during takeoff. A blocked
-        // jump may never leave it, so rearm once a real step stops rising.
-        const after = me.feet?.at[1]
-        takingOff = !me.aloft && y !== null && after !== undefined && after > y
-      }
-    } finally {
-      if (height !== undefined) me.can = before
+    let launched: number | undefined
+    if (!held && seconds > 0) {
+      const base = me.can.jump ?? AS_IT_IS.jump
+      const charge = Math.max(0, (seconds - TAP) / (FULL - TAP))
+      const height = base > 0 && base < HEIGHT ? base + charge * (HEIGHT - base) : base
+      seconds = 0
+      me.requestGroundJump(height, () => { launched = height })
     }
+    try {
+      advance()
+    } finally {
+      me.requestGroundJump(null) // for this frame only, even if none ran
+    }
+    return launched
   }
 
   return { step, cancel }
