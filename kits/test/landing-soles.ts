@@ -3,13 +3,14 @@
 //
 // The ground and the paths are numbers from two landings in the live game, in world cells of 10 cm.
 import assert from 'node:assert/strict'
+import type { Person } from '../../engine/page/people.ts'
 import { createAnimInstance, crowdVariety, sampleClipPose, stepCharacterAnim } from '../characters/character-anim.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
 import { takesOf } from '../characters/character-takes.ts'
 import { wearMotion } from '../characters/motion-match.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
-import { file, player, roster } from './motion/cast.mjs'
-import { course, FLOOR, START } from './motion/course.mjs'
+import { file, player as known, roster } from './motion/cast.mjs'
+import { course as anyCourse, FLOOR, START } from './motion/course.mjs'
 import { lowest, shoeVertices } from './motion/skin.mjs'
 
 /** The pavement about the landing (x, z from it): how far under the cell top it is there, and how it climbs. */
@@ -54,6 +55,10 @@ function bodyAt(path: readonly Row[], t: number): [number, number, number] {
   return [a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u, a[3] + (b[3] - a[3]) * u]
 }
 
+const player = known!, course = anyCourse as unknown as (of: { asset: typeof player, floor?: number, blocks?: number[][], beforePose?: (p: Person) => void }) => {
+  step(keys: string[], stick?: [number, number]): { p: Person, inst: ReturnType<typeof createAnimInstance> }
+}
+const blocks = [[-20, -3, -20, 1, 0, 200], [1, -3, -20, 20, -1, 200]]
 const set = parseMotionSet(file('sf/characters/player.mot'))
 const failures: string[] = [], followed = new Set<string>()
 let count = 0
@@ -68,7 +73,7 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
     for (let i = Math.ceil(-0.95 * fps); i <= 0.4 * fps; i++) {
       const t = i / fps, lands = t <= 1e-9
       const pose = stepCharacterAnim(inst, {
-        ...someone, at: bodyAt(landing.path, t), yaw: YAW, time: t + 10, aloft: false, walking: 0, running: false, footGround,
+        ...someone, at: bodyAt(landing.path, t), yaw: YAW, time: t + 10, aloft: false, walking: 0, running: 0, footGround,
         climbing: lands ? { take: 'landHeavy', t: landing.ends + t, left: null, right: null } : undefined,
         footMotion: lands ? undefined : { requested: 0, measured: 0, timeScale: 1, goal: [0, 0], quick: 150 },
       }, [0, 0, 0], t + 10)
@@ -95,8 +100,8 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
 }
 
 // A walk with the right shoe half over the edge of a kerb, where the ground at its ankle is now the one level and now the other.
-const edge = 1, worn = wearMotion(player, set, sampleClipPose), walker = course({ asset: worn, floor: -99, blocks: [[-20, -3, -20, edge, 0, 200], [edge, -3, -20, 20, -1, 200]], beforePose: (p: { footGround?: typeof footGround }) => {
-  p.footGround = x => FLOOR - UNDER - (x >= START[0]! + edge ? 1 : 0)
+const worn = wearMotion(player, set, sampleClipPose), walker = course({ asset: worn, floor: -99, blocks, beforePose: p => {
+  p.footGround = x => FLOOR - UNDER - (x >= START[0]! + 1 ? 1 : 0)
 } })
 let snap = 0
 const ankles = [NaN, NaN], { legL, legR } = limbRigFor(worn)
