@@ -35,7 +35,8 @@ const running = banner('Strike', 'Running')
 export function strikeHud(notices: HTMLElement, tool: ReturnType<typeof localStrike>) {
   const strip = document.createElement('div')
   strip.className = 'vx-event-banner vx-machined sm'
-  Object.assign(strip.dataset, { panel: 'powered-strike', slot: EVENT_BANNER_SLOT, vxSurface: 'hardware', vxGpuReady: '', vxGlass: '', vxDepth: '3' })
+  // (Its casing is the page's own, without `vxGpuReady`: drawn in the world's picture it stayed there empty some frames after the words had gone.)
+  Object.assign(strip.dataset, { panel: 'powered-strike', slot: EVENT_BANNER_SLOT, vxSurface: 'hardware', vxGlass: '', vxDepth: '3' })
   strip.style.cssText = 'width: 160px; max-width: 100%; padding-inline: 10px; font-variant-numeric: tabular-nums'
   strip.innerHTML = '<span class="vx-event-banner-title"></span><span class="vx-event-banner-detail" style="color:var(--vx-hw-ink)"></span>'
   const detail = strip.querySelector('.vx-event-banner-detail')!
@@ -104,6 +105,8 @@ export function localStrike(
   }
   // (A short loss of footing may keep a sustained run, but not once they jumped or were hit.)
   const lost = () => owner !== me.id || !allowed() || advance.carried() && me.thrown !== thrown
+  // (Through a step down too, while no strength is sent: a vault begun in it would end the hold.)
+  me.powered = () => !!owner && pressed && advance.carried()
   const wantsStep = () => {
     if (owner && lost()) cancel()
     return !!owner

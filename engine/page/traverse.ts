@@ -75,11 +75,15 @@ export interface Asks {
   readonly off: boolean
   /** The fastest the legs take it. */
   readonly top: number
+  /** At a powered run (person.ts `Me.powered`) nothing is stepped up onto or vaulted unless the jump is asked for. */
+  readonly ownLine?: boolean
   /** How high the sea stands, for a body that swims in it (swim.ts). Left out for any other. */
   readonly water?: number
 }
 
 const STEPS = 72, LANES = 9, MIDDLE = 4, DOWN = 44, ROWS = 96
+/** Faster than this (cells a second) a low thing ahead is stepped up onto or vaulted without being asked. */
+export const UNASKED_FROM = 22
 /** What the legs step up by themselves, and what a standing body needs over its feet. */
 const STEP_UP = 4, STANDS = 18
 /** How far behind the body the look for something overhead begins: it may stand well under it. */
@@ -701,7 +705,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const speed = Math.hypot(asks.speed[0], asks.speed[2]), way: readonly [number, number] = asks.wish ?? [Math.sin(asks.yaw), -Math.cos(asks.yaw)]
     // (Not asked for anything, only what a runner would step up onto matters: one narrow look says whether there is any.)
     if (!asks.jump) {
-      if (speed <= 22 || !asks.wish) return null
+      if (asks.ownLine || speed <= UNASKED_FROM || !asks.wish) return null
       const near = columns(asks.feet[0], Math.round(asks.feet[1]) + STEP_UP, asks.feet[2], way[0], way[1], 12, 1, 1)
       if (!near || !near.some((word, i) => i % 3 === 0 && (word & 0x1fff) !== 0)) return null
     }
@@ -721,7 +725,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     if (!edges.length || facing < 0.6) return null
     // A low thing is stepped up onto at a run without being asked. A car is not, but by one who is up on it.
     const [x, y, z] = edges[0].at, car = o.decks?.some ? o.decks.at(x, y - 1, z) : null
-    const wanted = asks.jump || (speed > 22 && !!asks.wish && edges[0].rise <= REACH.hop && facing > 0.8 && (!car || car === on))
+    const wanted = asks.jump || (speed > UNASKED_FROM && !!asks.wish && edges[0].rise <= REACH.hop && facing > 0.8 && (!car || car === on))
     if (!wanted) return null
     // (Where there is no room to go over it there may be to get up on it.)
     for (const edge of edges) for (const name of movesFor(edge, speed)) {
