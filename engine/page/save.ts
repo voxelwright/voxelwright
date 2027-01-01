@@ -159,6 +159,7 @@ export const PREFS = {
   'vw.keybinds.v1': 'actions.ts',
   'vw.cuesRetired.v1': 'play-hud.ts',
   'vw.enteredVehicle.v1': 'hud-enter.ts',
+  'vw.openedPhone.v1': 'phone.ts',
   'vw.uiAccess.v1': 'realm-ui.ts',
   'vw.mousePrefs.v1': 'input.ts',
   'vw.shooterPrefs.v1': 'hud-shell.ts',

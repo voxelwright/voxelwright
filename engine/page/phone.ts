@@ -8,7 +8,9 @@ import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
 import type { Sound } from './sound/sound.ts'
+import { offerPhone } from './hud-enter.ts'
 import { hudZoom } from './hud-shell.ts'
+import { save } from './save.ts'
 import { getActiveAppHsm, type KeyEventLike } from '../runtime/app-hsm.ts'
 
 export interface PhoneNotification {
@@ -218,7 +220,8 @@ export interface PhoneOS {
   readonly apps: readonly PhoneApp[]
   registerApp(app: PhoneApp): void
   unregisterApp(id: string): void
-  openPhone(appId?: string): void
+  /** `byPlayer` false: the story opened it, which teaches nobody its key (#2061). */
+  openPhone(appId?: string, byPlayer?: boolean): void
   closePhone(): void
   toggle(appId?: string): void
   openApp(appId: string): void
@@ -230,7 +233,16 @@ export interface PhoneOS {
   destroy(): void
 }
 
+/** Once the player has opened the phone, its key is not named again. */
+const OPENED_PREF = 'vw.openedPhone.v1'
+/** How long the line that names it stands each time the player is back on foot with nothing open (s). */
+export const PHONE_HINT_S = 20
+/** On <html>: in a vehicle, or with something else open. */
+const HINT_AWAY = ':is(.riding, .first, .map-open, .drawer, .choosing, .phone-open, .mack-scene, [data-vx-modal-open="1"], [data-vx-studio-active="1"], [data-hud="quiet"].away, :has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidden]), dialog[open]))'
+
 const STYLE = /* css */ `
+/* The line that names the phone's key (hud-enter.ts) goes the moment something opens, before the phone's next tick. */
+html${HINT_AWAY} .vw-enter-hint.to-phone { display: none !important; }
 /* ── Smartphone OS Trigger Button (slim HUD-safe corner slot, hidden in first view / menus) ── */
 [data-panel="phone-trigger"] {
   position: fixed;
@@ -1256,6 +1268,25 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     trigPanel.classList.toggle('has-unread', !trigBadge.hidden)
   }
 
+  // The key is named to a player on foot until the phone has been opened once (#2061): for PHONE_HINT_S, and again after
+  // the next ride, menu or map. With a message unread (or the focus on it) the phone's own key shows, and names it itself.
+  let opened = false, freeSince = 0, lastLook = -Infinity
+  try { opened = save.prefs.getItem(OPENED_PREF) === '1' } catch { /* asked as if new */ }
+  const syncHint = () => {
+    if (opened) return
+    const now = performance.now(), free = opts.engaged() && !opts.blocked() && !html.matches(HINT_AWAY)
+    // (A menu that pauses play stops these looks too: a gap in them is a return to the street.)
+    if (!free || now - lastLook > 1500) freeSince = now
+    lastLook = now
+    offerPhone(free && now - freeSince < PHONE_HINT_S * 1000 && !trigPanel.matches('.has-unread, :focus-within'))
+  }
+  const retireHint = () => {
+    if (opened) return
+    opened = true
+    offerPhone(false)
+    try { save.prefs.setItem(OPENED_PREF, '1') } catch { /* not kept: named again next visit */ }
+  }
+
   const renderHomeGrid = () => {
     gridEl.replaceChildren()
     badgeEls.clear()
@@ -1562,8 +1593,9 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
 
   /** Whether the picture held the pointer as the phone opened: put away by a key, it is asked for again (#383). */
   let heldPointer = false
-  const openPhone = (appId?: string) => {
+  const openPhone = (appId?: string, byPlayer = true) => {
     if (!opts.engaged() || opts.blocked()) return
+    if (byPlayer) retireHint()
     const wasOpen = isOpen
     if (!wasOpen) {
       heldPointer = !!document.pointerLockElement
@@ -1873,6 +1905,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       clockAcc = 0
       syncClock()
       syncBadges()
+      syncHint()
       syncStowKey()
       syncMapTile()
     }
@@ -1933,6 +1966,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     setStatusChip,
     frame,
     destroy() {
+      offerPhone(false)
       unsubPhoneActions()
       unbindPhoneKey?.()
       unbindPhoneKey = null

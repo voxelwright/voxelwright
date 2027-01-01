@@ -511,7 +511,7 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
         if (streetTime >= 3) message()
       }
     } else if (scene === 'message' && ping && !phone.open) {
-      phone.openPhone('messages')
+      phone.openPhone('messages', false)
       if (phone.activeAppId === 'messages' && phone.open) {
         ping = false
         playDeliverySfx(voice(), 'chat')
