@@ -236,6 +236,8 @@ export interface Me {
   limbs: Limbs
   /** Whether the body has no foot on anything: in the air, falling or under a canopy. */
   readonly aloft: boolean
+  /** How often it has jumped or been hit so far: what tells a lost footing that was done to it from a step down (#2969). */
+  readonly thrown: number
   /** The jetpack it flies by (jetpack.ts, #2451). Lit with `ignite`, put out with `cut`. */
   readonly jet: Omit<Jetpack, 'ignite' | 'cut' | 'step' | 'felt'>
   /** Lights the jetpack: from the ground or in the air, out of a canopy too. False where the body cannot (down, tumbling, on a wall, still stalled). */
@@ -468,7 +470,7 @@ export function person(o: {
   let heading = 0, sentHeading: number | null = null, sentGo = 0, sentSide = 0, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
   let crouching = false, crouchBlend = 0, weaponSpeed: number | null = null
   let downUntil = 0, lying = 0, wasDown = false, out = false
-  let gettingUpAt = -1, struckAt = -1, struckForce = 0, struckSeq = 0, hasMoveInput = false
+  let gettingUpAt = -1, struckAt = -1, struckForce = 0, struckSeq = 0, jumped = 0, hasMoveInput = false
   const struckWay: [number, number, number] = [0, 0, -1]
   // Climbing and going over things (#2498): while `held` the way it goes is traverse.ts's, and the core's body is put after it.
   let treads = () => NaN, trod = NaN, voice: 'man' | null = null
@@ -1150,6 +1152,7 @@ export function person(o: {
     get weaponSpeed() { return weaponSpeed },
     set weaponSpeed(v) { weaponSpeed = typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null },
     get aloft() { return on && off },
+    get thrown() { return jumped + struckSeq },
     jet,
     ignite,
     cut() { putOut() },
@@ -1633,12 +1636,13 @@ export function person(o: {
         requested.onLaunch?.()
         // (Put elsewhere in there, it does not jump.)
         ask.jump = launch !== null
+        if (ask.jump) jumped++
       } else if (pressed > -Infinity && !climbs?.waits) {
         // Not for climbing: a canopy where there is room for one, else a jump, from the floor or a moment past its edge.
         if (open()) pressed = -Infinity
         else if (!off || ownTime - pressed > JUMP_KEPT) { jump = !off && !launch; pressed = -Infinity }
-        else if (!launch && playClock.now() / 1000 - airborne < COYOTE && feltAt[1] < 5 && !swim.wet) { shove([0, jumpSpeedOf(can) - feltAt[1], 0]); airborne = 0; pressed = -Infinity }
-        if (jump && ask) ask.jump = true
+        else if (!launch && playClock.now() / 1000 - airborne < COYOTE && feltAt[1] < 5 && !swim.wet) { shove([0, jumpSpeedOf(can) - feltAt[1], 0]); airborne = 0; pressed = -Infinity; jumped++ }
+        if (jump && ask) { ask.jump = true; jumped++ }
       }
       let pushedOut = false
       const curFeet = at ? feet() : null

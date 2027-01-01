@@ -55,8 +55,9 @@ export interface Options {
   tall?: number // height of the walls, such as 9: under the strike's ray at chest height
   opened?: boolean // somebody else opens a doorway in each wall once it was seen intact
   low?: boolean // walls low enough to go over, with Space held at each
-  /** Cells the floor lies lower from behind the first wall on, as a yard above a shop floor. */
-  stepDown?: number
+  /** The floor is `by` cells higher (or lower, below 0) from there on: behind a wall, or so many cells before the second one's face. */
+  floor?: { by: number; from: 'first' | 'second' | number }
+  jump?: number // tap Space once this far along
   detour?: boolean // steer round the walls
   pause?: boolean // let go of the keys between the walls
   kick?: Vec3 // cells/s added to the runner between the walls
@@ -86,33 +87,36 @@ export function sustainedRun(o: Options = {}) {
   // As in powered-strike.ts, give the one-cell course floor a foundation.
   put([[-80, -130, -10, 80, 0, 350]], MATERIALS.indexOf('rock'))
 
+  const sill = FIRST + THICK[materials[0]], second = sill + GAP, { by, from } = o.floor ?? { by: 0, from: 'first' }
+  const stepAt = from === 'first' ? sill : from === 'second' ? second + THICK[materials[1]] : second - from
+
   function wall(name: string, near: number, depth: number, half: number, height: number) {
-    const far = near + depth
-    put([[-half, near > FIRST ? -(o.stepDown ?? 0) : 0, near, half, height, far]], MATERIALS.indexOf(name))
-    if (o.holes && name !== 'steel') put([o.holes === 'all' ? [-half, 0, near, half, height, far] : [-6, 0, near, 6, 20, far]], 0)
-    if (o.column === 'broken' && name === 'steel') put([[-6, 0, near, 6, 20, near + 6]], 0)
+    const far = near + depth, base = near >= stepAt ? by : 0
+    put([[-half, base, near, half, base + height, far]], MATERIALS.indexOf(name))
+    if (o.holes && name !== 'steel') put([o.holes === 'all' ? [-half, base, near, half, base + height, far] : [-6, base, near, 6, base + 20, far]], 0)
+    if (o.column === 'broken' && name === 'steel') put([[-6, base, near, 6, base + 20, near + 6]], 0)
     const freeze = () => {
       const cells = new Uint8Array(half * 2 * height * depth)
       let i = 0
-      for (let d = 1; d <= depth; d++) for (let y = FLOOR; y < FLOOR + height; y++) for (let x = sx - half; x < sx + half; x++) {
+      for (let d = 1; d <= depth; d++) for (let y = FLOOR + base; y < FLOOR + base + height; y++) for (let x = sx - half; x < sx + half; x++) {
         cells[i++] = core.world_kind(x, y, sz - near - d) & 15
       }
       return cells
     }
     // Outside the frozen box stands air (the floor is never asked for).
     const look = (cells: Uint8Array) => (x: number, y: number, z: number): Cell => {
-      const d = sz - near - z - 1, row = y - FLOOR, col = x - sx + half
+      const d = sz - near - z - 1, row = y - FLOOR - base, col = x - sx + half
       const inside = d >= 0 && d < depth && row >= 0 && row < height && col >= 0 && col < half * 2
       const material = inside ? cells[(d * height + row) * half * 2 + col] : 0
       return { material, solid: material > 0 }
     }
     const holes = (cells: Uint8Array) => cells.reduce((n, kind) => n + Number(!kind), 0)
     const before = freeze()
-    return { name, near, far, depth, half, height, before, freeze, look, holes, arrived: null as number | null, opened: false }
+    return { name, near, far, depth, half, height, base, before, freeze, look, holes, arrived: null as number | null, opened: false }
   }
   let next = FIRST
-  const sill = FIRST + THICK[materials[0]]
-  if (o.stepDown) put([[-80, -o.stepDown, sill, 80, 0, 349]], 0)
+  if (by > 0) put([[-80, 0, stepAt, 80, by, 349]], MATERIALS.indexOf('rock'))
+  if (by < 0) put([[-80, by, stepAt, 80, 0, 349]], 0)
   const walls = materials.map(m => {
     const w = wall(m, next, THICK[m], HALF_WIDTH, o.tall ?? (o.low ? 10 : HEIGHT))
     next = w.far + GAP
@@ -123,7 +127,7 @@ export function sustainedRun(o: Options = {}) {
   const clear = (w: { far: number }) => w.far + HALF_BODY
 
   const log: Frame[] = [], events: (StrikeResult & { t: number; travel: number })[] = []
-  let travel = 0, lateral = 0, height = FLOOR, mass = 0, turned: number | null = null, kicked = false, blasted = false
+  let travel = 0, lateral = 0, height = FLOOR, mass = 0, turned: number | null = null, kicked = false, blasted = false, jumped = false, thrown = me.thrown
   let home: number | null = null // frame index where the way back starts
   /** Every time the solver says the runner went through something, and how far along that was. */
   const broke: { t: number; travel: number }[] = []
@@ -142,6 +146,7 @@ export function sustainedRun(o: Options = {}) {
     if (o.pause && walls.length && travel > clear(walls[0]) + 8 && log.length && log.filter(f => !f.keys.length).length < fps * 0.8) keys = []
     if (o.low && walls.some(w => travel > w.near - 14 && travel < w.near)) keys = [...SPRINT, 'Space']
     if (o.blast && travel > FIRST - 20) keys = []
+    if (o.jump !== undefined && !jumped && travel >= o.jump) { jumped = true; keys = [...SPRINT, 'Space'] }
     return { keys, pressed, cancel: press === 'cancel' && between() }
   }
 
@@ -181,7 +186,10 @@ export function sustainedRun(o: Options = {}) {
         cellsLost: walls.map(w => w.holes(w.freeze()) - w.holes(w.before)),
       }
     }
-    const result = strike(1 / fps, pressed, grounded ? { at: feet.at, yaw: feet.yaw, speed, smashed } : null, cancel)
+    // As local-strike.ts has it: a jump, a blow or a move ends the hold, a plain loss of footing is the gesture's to judge.
+    if (pressed && !log.at(-2)?.pressed) thrown = me.thrown
+    const known = strike.carried() && me.thrown !== thrown || me.climbing || me.isDown || live?.aloft
+    const result = strike(1 / fps, pressed, known ? null : { at: feet.at, yaw: feet.yaw, speed, smashed, aloft: !grounded }, cancel)
     if (result) events.push({ ...result, t, travel })
     mass = on && strike.sustained() ? SUSTAINED_MASS : 0
     smash?.(id, mass)
@@ -211,7 +219,7 @@ export function sustainedRun(o: Options = {}) {
       const layer = Math.floor(i / (w.half * 2 * w.height)), row = Math.floor(i / (w.half * 2)) % w.height, col = i % (w.half * 2)
       deepest = Math.max(deepest, layer + 1)
       const beside = Math.abs(col - w.half + 0.5 - (at?.lateral ?? 0)) <= HALF_BODY + SKIN
-      if (at && beside && row + 0.5 <= at.rise + BODY[1] + SKIN) own++
+      if (at && beside && row + w.base + 0.5 <= at.rise + BODY[1] + SKIN) own++
       else elsewhere++
     })
     const minSpeed = Math.min(...seen.map(f => f.speed)), approachSpeed = seen[0]?.speed ?? null

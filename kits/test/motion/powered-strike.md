@@ -10,7 +10,7 @@ node --test kits/test/motion/powered-strike.test.ts games/voxels-world/test/powe
 
 The CLI prints one JSON record per run. Omit the rate for 30, 60 and 120 Hz. Omit both arguments for all seven cases.
 
-Import `poweredStrike` from `../../combat/powered-strike.ts` for one offline runner. After each movement step pass simulation seconds, button level and grounded feet with the solver's forward speed. Pass null on loss of footing or cancel explicitly. The first solid cell within 8 cells straight ahead at chest height receives one non-igniting Wasm blast. Hold for 0.5 s or run into the face at 55 cells/s for full power.
+Import `poweredStrike` from `../../combat/powered-strike.ts` for one offline runner. After each movement step pass simulation seconds, button level and grounded feet with the solver's forward speed. Pass null for a jump, a blow, a climb or any other known loss of footing, or cancel explicitly. Set `aloft` for a plain loss of footing: it cancels too, except for a moment in a sustained run. The first solid cell within 8 cells straight ahead at chest height receives one non-igniting Wasm blast. Hold for 0.5 s or run into the face at 55 cells/s for full power.
 
 Contact is checked on release and through 160 ms inclusive. When a step crosses the deadline, the final ray starts at the position interpolated between the last two foot positions at 160 ms. It uses the current facing and forward speed. The caller gets the result at the end of that step. For example, a wall that comes into reach at 145 ms gets a hit at both 30 and 60 Hz. A wall that comes into reach at 161 ms gets a miss. The tests cover straight approaches to static walls, with no continuous sweep through turns.
 
@@ -24,7 +24,7 @@ The blast physically pushes the runner. The course plays ordinary locomotion wit
 
 ## Sustained run course (2969-sustained-01)
 
-One strike held past Ready at 55 cells/s or faster becomes a sustained run. `sustained()` says so after each step. It lasts until release or a cancel, even if a wall takes speed. The caller gives the core `SUSTAINED_MASS` (3000 kg, provisional) through `living_smash` while it is true and 0 otherwise. Pass `smashed`, how many things the runner itself went through in the step just taken. If there were any during the sustained run, release returns `through` and fires no blast. Without that count, or when somebody else broke the wall, release strikes as ever.
+One strike held past Ready at 55 cells/s or faster becomes a sustained run. `sustained()` says so after each step. It lasts until release or a cancel, even if a wall takes speed. `carried()` stays true over a step down, where `sustained()` is false. The caller gives the core `SUSTAINED_MASS` (3000 kg, provisional) through `living_smash` while it is true and 0 otherwise. Pass `smashed`, how many things the runner itself went through in the step just taken. If there were any during the sustained run, release returns `through` and fires no blast. Without that count, or when somebody else broke the wall, release strikes as ever.
 
 The solo SF tool behind `?poweredStrike=1` sends the same strength with each mover step while the run is sustained. The count comes back with that step's answer from a core that exports `living_smashed`. The course falls back to the solver's own record of what gave way.
 
@@ -40,7 +40,9 @@ The order is `plaster-glass`, `glass-plaster`, `plaster-wood` or `wood-plaster`.
 
 Baseline with core release `491c2b4e20be`, at 30, 60 and 120 Hz. With the switch off the front of the body stops at the first face within 0.05 cells, for plaster, glass and wood alike, and no wall loses a cell. One early release on this thin plaster removes 122 to 128 cells. The hole does not pass the body, but the controller takes its edge for a ledge and climbs over the wall (`wallClimb`), then stops at the second one.
 
-Known limit: a floor 3 or more cells lower behind a wall takes the runner's footing for about 0.1 s. That cancels the hold, so the next wall stands. Seen in the SF tool and repeated by `stepDown` in the course, whose tests are marked todo.
+A step down does not end it. Up to 0.15 s without footing in one stretch keeps the hold, if the floor is no more than 4 cells below the feet and the body is not going up. No strength is given meanwhile. Each stretch has its own time, so a flight of steps can be run down. A bounce goes up and ends it. Letting go in the air strikes nothing, then or on landing. In the course a 3-cell step takes the footing for 0.10 to 0.12 s and 4 cells for 0.17 s or more, which ends it. Two or three cells up behind a wall keep the feet on the floor. A wall met before the footing is back stands.
+
+An answer that covers several steps says only how they ended, so all of its time counts as air. Two answers of 0.1 s that both end in the air end the run.
 
 ## Local SF playtest
 
@@ -49,7 +51,7 @@ For local solo play, open `/sf/?poweredStrike=1` when serving `engine/dist-sf`, 
 1. On foot, **hold Tab** until the wheel opens. Keep holding it while you turn to **More** and choose **Strike**. The equipped tool reads **Powered Strike**. With Experimental off, press **E** then **1**. With Experimental on, press **E** twice to pass **Experimental**, then **2**. Release Tab after the number. In either case, **Q** once from **Arsenal** goes straight to **More**. If you remapped the controls, use your Tool wheel (Tab), Interact (E) and Equip wand (Q) bindings. A quick tap of Tab toggles the holster.
 2. If the pointer is free, click the world once to capture it. Face the glass squarely within 8 cells (0.8 m). The ray starts 11 cells above the feet and follows the body. From a standstill, tap the left mouse button for a small strike (radius 1), or hold it for at least 0.5 seconds of simulation time and release for full power (radius 5). Contact still kicks up debris and can push you back. The strike itself costs no health and makes no fireball. Other explosions and collisions can still hurt you.
 3. For a shoulder strike, sprint with **Shift + W** and release as you approach the pane. At full speed try releasing about 1.5 m from the face. Stay on foot through contact. Compare against a column, then try releasing too early or switching tools mid-hold.
-4. On a pad, open the wheel with LB, change pages with the D-pad and hold and release RT or RB. On touch, choose the tool and hold and release Use or Shoot. Escape, blur, losing footing, opening the wheel or changing tools cancels. Start each attempt with a fresh press.
+4. On a pad, open the wheel with LB, change pages with the D-pad and hold and release RT or RB. On touch, choose the tool and hold and release Use or Shoot. Escape, blur, losing footing (but for a step down in a sustained run), opening the wheel or changing tools cancels. Start each attempt with a fresh press.
 
 In the local storefront check, an automated keyboard and mouse tap and a scripted hold each registered one hit on glass. Physical devices and passage through the storefront remain unverified.
 
@@ -57,7 +59,7 @@ The SF adapter samples the current body's mover reply after movement. While a ge
 
 ### Check the strike readout
 
-Hold the strike while facing open space. The notice strip shows **Charging** with a percentage and fill. The first down sample starts at zero. Only completed simulation steps advance it. At 0.5 seconds it shows **Ready · Release** until you let go.
+Hold the strike while facing open space. The notice strip shows **Charging** with a percentage and fill. The first down sample starts at zero. Only completed simulation steps advance it. At 0.5 seconds it shows **Ready · Release** until you let go. Once it has become a sustained run it shows **Strike · Running**, until the run ends.
 
 Release and watch for **Strike · Released** while the swing can still connect. **Strike · Missed** appears for 0.9 seconds only after the whole swing finds no contact. Try again close to glass. An immediate **Strike · Contact** can replace Released in the same frame. Contact confirms the ray met a surface, regardless of how many cells changed.
 

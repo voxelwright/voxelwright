@@ -25,6 +25,8 @@ export function strikeEnabled(query: URLSearchParams, realm: string | undefined,
 const banner = (headline: string, detail: string, progress?: number) =>
   eventBannerView({ tone: 'mission', headline, detail, progress }, 0)
 const ready = banner('Ready', 'Release', 1), released = banner('Strike', 'Released')
+// Letting go of a sustained run may strike, or only end it (after a wall, or off a step). So it asks for nothing.
+const running = banner('Strike', 'Running')
 
 // One live strip in the existing desktop/phone notice stack. Keep it out
 // of the timed notice queue so a long hold can't expire or evict a notice.
@@ -65,7 +67,7 @@ export function localStrike(
     bodies_blast(x, y, z, radius) { strike([x, y, z], radius, false, POWERED_STRIKE); return 0 },
   })
   let leave: (() => void) | null = null
-  let grounded = 0, owner = 0, pressed = false, pending = false
+  let grounded = 0, owner = 0, pressed = false, pending = false, thrown = 0
   let result: { id: number; view: EventBannerView; leftMs: number; shown: boolean } | null = null
   const cancel = () => {
     result = null
@@ -75,7 +77,7 @@ export function localStrike(
   }
   const allowed = () => {
     if (!leave || !controls.live(mode.name) || controls.movementBlocked || !me.on || !me.id || me.isDown ||
-      me.aloft || me.jet.on || me.canopy || me.swim.wet || me.carEntryPose || me.carry || me.emoting) return false
+      me.aloft && !advance.carried() || me.jet.on || me.canopy || me.swim.wet || me.carEntryPose || me.carry || me.emoting) return false
     const d = me.doings
     return !d.out && !d.down && !d.rising && !d.vaulting && !d.phone && !passiveMode()?.passive && !blocked()
   }
@@ -84,7 +86,7 @@ export function localStrike(
   const mode: Mode = {
     name: 'fighting', keepHeld: true, cancel,
     pointerDown() {
-      if (!owner && allowed()) { result = null; owner = me.id; pending = pressed = true }
+      if (!owner && allowed()) { result = null; owner = me.id; thrown = me.thrown; pending = pressed = true }
       return true
     },
     pointerUp() {
@@ -95,8 +97,10 @@ export function localStrike(
     },
     use: () => true,
   }
+  // (A short loss of footing may keep a sustained run, but not once they jumped or were hit.)
+  const lost = () => owner !== me.id || !allowed() || advance.carried() && me.thrown !== thrown
   const wantsStep = () => {
-    if (owner && (owner !== me.id || !allowed())) cancel()
+    if (owner && lost()) cancel()
     return !!owner
   }
   return {
@@ -110,7 +114,9 @@ export function localStrike(
         if (result.leftMs <= 0 || result.id !== me.id || !allowed()) result = null
         return result?.view ?? null
       }
-      if (!owner || owner !== me.id || !allowed()) return null
+      if (!owner || lost()) return null
+      // Steady from the first step of it until the answer that ends it says what letting go did.
+      if (advance.carried()) return running
       if (!pressed) return released
       const charge = advance.charge() ?? 0
       if (charge === 1) return ready
@@ -133,16 +139,18 @@ export function localStrike(
     reset() { grounded = 0; cancel() },
     wantsStep,
     /** What the next step alone is to be told of a sustained run. Asked as that step goes out, so an exit since the last reply counts. */
-    smash: () => pressed && advance.sustained() && wantsStep() ? { id: owner, mass: SUSTAINED_MASS } : null,
+    smash: () => pressed && advance.sustained() && wantsStep() && !me.aloft ? { id: owner, mass: SUSTAINED_MASS } : null,
     /** `smashed`: what the walker itself went through in that step, told only with a step that was given the strength. */
     step(dt: number, rows: readonly Live[], smashed?: number) {
       const live = rows.find(row => row.id === me.id)
       if (live) grounded = live.feet > 0 && !live.aloft ? live.id : 0
       if (!wantsStep()) return
       const feet = me.feet
-      if (!feet || feet.frame || grounded !== owner) return cancel()
+      // Only a walker told without footing, not one who flies or is not told of, may be on a step down.
+      const aloft = grounded !== owner
+      if (!feet || feet.frame || aloft && (!advance.carried() || !live || live.aloft)) return cancel()
       if (dt === 0) return
-      const runner = { at: feet.at, yaw: feet.yaw, speed: live?.speed ?? 0, smashed }
+      const runner = { at: feet.at, yaw: feet.yaw, speed: live?.speed ?? 0, smashed, aloft }
       // The first down sample arms without adding time. Replay it even
       // when the button already came up between two physics replies.
       if (pending && !pressed) advance(dt, true, runner)

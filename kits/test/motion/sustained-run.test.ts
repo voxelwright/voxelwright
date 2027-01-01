@@ -11,9 +11,9 @@ import { LIMITS, missingRule, orders, rates, sustainedRun, verdict, type Options
 
 // A wall at z=0 whose near face is at z=1, and another behind it.
 function probe() {
-  const blasts: number[][] = [], walls = new Set([0, -2])
+  const blasts: number[][] = [], walls = new Set([0, -2]), floor = { top: 0 }
   const step = poweredStrike({
-    world_stops: (_x, _y, z) => Number(walls.has(z)),
+    world_stops: (_x, y, z) => Number(walls.has(z) || y < floor.top),
     world_kind: () => MAT.PLASTER,
     bodies_blast(...args) { blasts.push(args); return 0 },
   })
@@ -21,7 +21,7 @@ function probe() {
   const hold = (seconds: number, rate: number, runner: Striker) => {
     for (let i = 0; i < Math.round(seconds * rate); i++) assert.equal(step(1 / rate, true, runner), null)
   }
-  return { blasts, walls, step, at, hold }
+  return { blasts, walls, floor, step, at, hold }
 }
 
 for (const rate of rates) {
@@ -100,6 +100,74 @@ test('only a run starts it, and every cancel ends it', () => {
     assert.equal(step.sustained(), false, 'needs a fresh press')
   }
   assert.deepEqual(blasts, [])
+})
+
+// Footing lost for nothing known. `dts` may be uneven, as when the mover answers for several steps at once.
+const falls = (z: number, y = 0): Striker => ({ at: [0, y, z], yaw: 0, speed: 70, smashed: 0, aloft: true })
+const gaps: [string, number[], boolean][] = [
+  ...rates.flatMap((rate): [string, number[], boolean][] => [
+    [`0.1 s at ${rate} Hz`, Array(Math.round(0.1 * rate)).fill(1 / rate), true],
+    [`0.2 s at ${rate} Hz`, Array(Math.round(0.2 * rate)).fill(1 / rate), false],
+  ]),
+  ['0.15 s exactly', Array(18).fill(1 / 120), true],
+  ['one step over', Array(19).fill(1 / 120), false],
+  ['0.1 s in one answer', [0.1], true],
+  ['0.15 s in uneven answers', [0.1, 0.05], true],
+  ['0.2 s in two answers', [0.1, 0.1], false],
+]
+for (const [name, dts, kept] of gaps) test(`without footing for ${name}: ${kept ? 'the run goes on' : 'it is over'}`, () => {
+  const { step, at, hold, blasts } = probe()
+  hold(0.7, 60, at(50, 70, 0))
+  const said = dts.map(dt => { const r = step(dt, true, falls(50)); assert.equal(step.sustained(), false, 'no strength in the air'); return r })
+  assert.deepEqual(said.filter(Boolean), kept ? [] : [{ outcome: 'cancelled' }])
+  assert.equal(step(1 / 60, true, at(50, 70)), null)
+  assert.equal(step.sustained(), kept, 'the first answer with footing')
+  assert.deepEqual(blasts, [])
+})
+
+test('each stretch has its own time, and only the way down counts as a step', () => {
+  const { step, at, hold, floor } = probe()
+  hold(0.7, 60, at(50, 70, 0))
+  for (let stair = 1; stair <= 5; stair++) {
+    for (let i = 0; i < 6; i++) assert.equal(step(1 / 60, true, falls(50, -3 * (stair - 1))), null)
+    floor.top = -3 * stair
+    assert.equal(step(1 / 60, true, { ...at(50, 70, 0), at: [0, floor.top, 50] }), null)
+    assert.ok(step.sustained(), `stair ${stair}`)
+  }
+  // A bounce leaves the floor upwards, whatever threw it.
+  assert.equal(step(1 / 60, true, falls(50, floor.top + 0.5)), null)
+  assert.equal(step(1 / 60, true, falls(50, floor.top + 1.5))?.outcome, 'cancelled')
+})
+
+test('off a roof, or for a known reason, it ends with the first answer', () => {
+  for (const why of ['roof', 'known'] as const) {
+    const { step, at, hold, floor } = probe()
+    hold(0.7, 60, at(50, 70, 0))
+    if (why === 'roof') floor.top = -5
+    assert.equal(step(1 / 120, true, why === 'roof' ? falls(50) : null)?.outcome, 'cancelled', why)
+  }
+})
+
+test('before the run is sustained any loss of footing cancels at once', () => {
+  for (const [held, speed] of [[0.1, 0], [0.1, 70], [0.7, 0], [0.7, 54]]) {
+    const { step, at, hold } = probe()
+    hold(held, 60, at(50, speed))
+    assert.equal(step(1 / 120, true, falls(50))?.outcome, 'cancelled', `${held} s at ${speed}`)
+  }
+})
+
+test('letting go without footing strikes nothing, then or on landing', () => {
+  for (const broke of [0, 1]) for (const told of ['in the air', 'on landing', 'leaving the floor'] as const) {
+    const { step, at, hold, blasts } = probe()
+    hold(0.7, 60, at(5, 70, 0))
+    hold(1 / 60, 60, at(5, 70, broke))
+    if (told !== 'leaving the floor') assert.equal(step(1 / 60, true, falls(5)), null)
+    // (A wall stands in reach all along.)
+    const end = step(1 / 60, false, told === 'on landing' ? at(5, 70, 0) : falls(5))
+    assert.equal(end?.outcome, broke ? 'through' : 'cancelled', told)
+    for (let i = 0; i < 20; i++) assert.equal(step(1 / 60, false, at(5, 70, 0)), null)
+    assert.deepEqual(blasts, [])
+  }
 })
 
 // --- today's baseline ---
@@ -245,15 +313,64 @@ for (const fps of rates) {
   }
 }
 
-// Seen live (2969-sustained-02): a 3-cell step down behind the first wall takes
-// the footing for some 90 ms, which cancels the hold, and the next wall stands.
+// Seen live (2969-sustained-02): a 3-cell step down behind the first wall takes the
+// footing for some 0.1 s. The verdict still calls that a launch and sees the strength
+// withheld there. Nothing else may be wrong with the run.
+const DOWN = ['launched', 'switch-off']
+const gap = (run: Run) => run.log.filter(f => f.t > 1 && !f.grounded)
 for (const fps of rates) {
-  test(`one hold over a 3-cell step down behind the first wall, at ${fps} Hz`, { skip, todo: 'any loss of footing cancels the hold' }, () => {
-    const run = sustainedRun({ fps, on: true, stepDown: 3 }), [first, second] = run.walls
-    assert.equal(first.crossing, 'cleared')
+  test(`one hold over a 3-cell step down behind the first wall, at ${fps} Hz`, { skip }, () => {
+    const run = sustainedRun({ fps, on: true, floor: { by: -3, from: 'first' } }), air = gap(run)
+    assert.deepEqual(verdict(run), DOWN)
     assert.deepEqual(run.events.map(e => e.outcome), ['through'])
-    assert.ok(second.exit)
+    assert.ok(air.length / fps >= 0.1 && air.length / fps <= 0.15)
+    // A frame's mass was set after the frame before it: none from the second frame in the air to the first back on the floor.
+    for (const f of air) assert.equal(run.log[f.frame].mass, 0, 'no strength without footing')
+    assert.equal(run.log[air.at(-1)!.frame + 1].mass, SUSTAINED_MASS, 'back with the first step on the floor')
   })
+  test(`a 4-cell step down ends it, at ${fps} Hz`, { skip }, () => {
+    const run = sustainedRun({ fps, on: true, floor: { by: -4, from: 'first' } }), [first, second] = run.walls
+    assert.equal(first.crossing, 'cleared')
+    assert.deepEqual(run.events.map(e => e.outcome), ['cancelled'])
+    assert.equal(second.broken + second.removed.own + second.removed.elsewhere, 0)
+  })
+  test(`footing back 2 cells before the second wall is in time, at ${fps} Hz`, { skip }, () => {
+    const run = sustainedRun({ fps, on: true, floor: { by: -3, from: 13 } }), [, second] = run.walls
+    const landed = run.log[gap(run).at(-1)!.frame]
+    const front = second.near - landed.travel - 1.5 // the body is 3 deep
+    assert.ok(front > 0 && front <= 4, `${front} cells before the face`)
+    assert.deepEqual(verdict(run), DOWN)
+  })
+  test(`still in the air at the second wall: it stands, at ${fps} Hz`, { skip }, () => {
+    const run = sustainedRun({ fps, on: true, floor: { by: -3, from: 8 } })
+    assert.equal(run.walls[1].exit, null)
+    assert.equal(run.walls[1].broken, 0)
+  })
+  for (const [name, options] of Object.entries({
+    'between the walls': { jump: 145 }, 'off the step': { jump: 124, floor: { by: -3, from: 'first' } },
+  } satisfies Record<string, Options>)) {
+    test(`a jump ${name} ends it at once, at ${fps} Hz`, { skip }, () => {
+      const run = sustainedRun({ fps, on: true, ...options }), [first, second] = run.walls
+      const space = run.log.find(f => f.keys.includes('Space'))
+      assert.equal(first.crossing, 'cleared')
+      assert.equal(second.broken, 0)
+      assert.deepEqual(run.events.map(e => e.outcome), ['cancelled'])
+      // (With a wall ahead the page keeps Space for the climb, and leaves the floor when that is due.)
+      const left = run.log.find(f => space && f.t > space.t && (!f.grounded || f.take))
+      assert.ok(space && left && run.events[0].t <= left.t + 1e-9, `${run.events[0].t} after ${left?.t}`)
+    })
+  }
+  // As a street lies above a yard, or a sidewalk above a shop floor.
+  for (const by of [2, 3]) for (const from of ['first', 'second'] as const) {
+    test(`a ${by}-cell step up right behind the ${from} wall, at ${fps} Hz`, { skip }, () => {
+      const run = sustainedRun({ fps, on: true, floor: { by, from } })
+      // (Higher than the floor it started from is what the verdict calls a launch. Behind the second wall it is past looking.)
+      assert.deepEqual(verdict(run), from === 'first' ? ['launched'] : [])
+      assert.deepEqual(run.events.map(e => e.outcome), ['through'])
+      assert.equal(gap(run).length, 0, 'the legs take it, feet on the floor')
+      assert.ok(Math.abs(run.log.at(-1)!.rise - by) < 0.5)
+    })
+  }
 }
 
 test('steering on open ground is the measure to match', () => {

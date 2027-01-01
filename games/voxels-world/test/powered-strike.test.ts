@@ -276,7 +276,7 @@ test('SF uses the matching live speed and current feet, cancellation survives re
   for (const stop of ['switch', 'air', 'blocked', 'reset', 'blur', 'gamepaddisconnected', 'wheel']) {
     controls.press(true)
     for (let i = 0; i < 6; i++) reply(0.1)
-    assert.equal(tool.feedback(16)?.headline, 'Ready', stop)
+    assert.equal(tool.feedback(16)?.detail, 'Running', stop)
     if (stop === 'switch') { tool.pick(false); tool.pick(true); assert.ok(controls.held('KeyW') && controls.held('ShiftLeft')) }
     if (stop === 'air') { live.feet = 0; reply(); live.feet = 1 }
     if (stop === 'blocked') {
@@ -416,17 +416,18 @@ test('a sustained run is told step by step and every exit takes it away', t => {
   const { controls, events } = controlsFor(t)
   const { me } = course({ fps: 60 })
   const feet = { at: [0, 0, 60], yaw: 0, speed: 70 }
-  const state = { aloft: false, on: true, isDown: false, carEntryPose: null as unknown }
+  const state = { aloft: false, thrown: 0, on: true, isDown: false, carEntryPose: null as unknown }
   const player = Object.create(me, {
-    feet: { value: feet }, aloft: { get: () => state.aloft }, on: { get: () => state.on },
+    feet: { value: feet }, aloft: { get: () => state.aloft }, thrown: { get: () => state.thrown }, on: { get: () => state.on },
     isDown: { get: () => state.isDown }, carEntryPose: { get: () => state.carEntryPose },
   })
   let blocked = false
   const edits: unknown[] = []
   const tool = localStrike(controls, player, {
-    world_stops: (_x, _y, z) => Number(z === 0), world_kind: () => MAT.PLASTER,
+    world_stops: (_x, y, z) => Number(z === 0 || y < 0), world_kind: () => MAT.PLASTER,
   }, (...args) => edits.push(args), () => blocked)
   const live = { id: me.id, speed: 70, feet: 1, aloft: false }
+  const air = (on: boolean) => { state.aloft = on; live.feet = on ? 0 : 1 }
   const reply = (smashed?: number) => tool.step(1 / 60, [live], smashed)
   assert.equal(tool.smash(), null, 'tool not held')
   tool.pick(true)
@@ -445,8 +446,10 @@ test('a sustained run is told step by step and every exit takes it away', t => {
     ['cancel, as for death and time stopped', () => tool.cancel(), () => {}],
     ['reset, as for vanish, fast travel and a lost mover', () => tool.reset(), () => {}],
     ['tool change', () => tool.pick(false), () => tool.pick(true)],
-    ['off the ground', () => { state.aloft = true }, () => { state.aloft = false }],
-    ['no feet in the answer', () => { live.feet = 0; reply() }, () => { live.feet = 1 }],
+    ['too long without footing', () => { air(true); for (let i = 0; i < 10; i++) reply() }, () => air(false)],
+    ['a jump or a blow, before it shows', () => { state.thrown++ }, () => {}],
+    ['a jump or a blow in the air', () => { air(true); reply(); state.thrown++ }, () => air(false)],
+    ['flying', () => { air(true); live.aloft = true; reply() }, () => { air(false); live.aloft = false }],
     ['down', () => { state.isDown = true }, () => { state.isDown = false }],
     ['into a car', () => { state.carEntryPose = {} }, () => { state.carEntryPose = null }],
     ['no longer a walker', () => { state.on = false }, () => { state.on = true }],
@@ -465,6 +468,16 @@ test('a sustained run is told step by step and every exit takes it away', t => {
     for (let i = 0; i < 12; i++) reply()
   }
   assert.deepEqual(edits, [])
+  // A step down: nothing is sent in the air, and the same hold goes on after it.
+  run()
+  air(true)
+  assert.equal(tool.smash(), null, 'known before the strike is told')
+  for (let i = 0; i < 6; i++) { reply(); assert.equal(tool.smash(), null) }
+  air(false)
+  reply()
+  assert.ok(tool.smash())
+  press(false)
+  for (let i = 0; i < 12; i++) reply()
   // Below a run a full charge is the standing one.
   live.speed = 40
   press(true)
@@ -482,6 +495,68 @@ test('a sustained run is told step by step and every exit takes it away', t => {
   assert.equal(tool.wantsStep(), false)
   assert.equal(tool.feedback(16), null)
   assert.deepEqual(edits, [])
+})
+
+test('the page counts a jump and a hard blow, and not a nudge', () => {
+  const { me, step } = course({ fps: 60 }), other = course({ fps: 60 }).me
+  for (let i = 0; i < 30; i++) step([])
+  const counts = (act: () => void, who = me) => { const before = who.thrown; act(); return who.thrown - before }
+  assert.equal(counts(() => me.push([10, 0, 0])), 0, 'a nudge')
+  assert.equal(counts(() => me.push([30, 0, 0])), 1, 'a blow')
+  for (let i = 0; i < 60; i++) step([])
+  assert.equal(counts(() => other.flinch([1, 0, 0]), other), 1, 'struck where they stand')
+  assert.equal(counts(() => { for (let i = 0; i < 60; i++) step(i < 30 ? ['Space'] : []) }), 1, 'one jump, however long Space is held')
+})
+
+// The strip must not ask for what letting go would not do.
+const states: [string, { speed: number; z: number; then?: 'wall' | 'step'; counts?: boolean }, string, string | null, number][] = [
+  // state, scene, strip while held, strip after letting go, blasts
+  ['charged standing', { speed: 0, z: 6 }, 'Ready Release', 'Strike Contact', 1],
+  ['charged below the speed of a run', { speed: 54, z: 6 }, 'Ready Release', 'Strike Contact', 1],
+  ['sustained, a wall in reach', { speed: 70, z: 6 }, 'Strike Running', 'Strike Contact', 1],
+  ['sustained, nothing in reach', { speed: 70, z: 60 }, 'Strike Running', 'Strike Missed', 0],
+  ['sustained, through a wall', { speed: 70, z: 6, then: 'wall', counts: true }, 'Strike Running', null, 0],
+  ['the same on a core that does not count', { speed: 70, z: 6, then: 'wall' }, 'Strike Running', 'Strike Contact', 1],
+  ['sustained, on a step down', { speed: 70, z: 6, then: 'step' }, 'Strike Running', null, 0],
+]
+for (const [name, scene, held, after, blasts] of states) test(`the strip and letting go agree: ${name}`, t => {
+  const { controls } = controlsFor(t)
+  const { me } = course({ fps: 60 })
+  let aloft = false
+  const player = Object.create(me, { feet: { value: { at: [0, 0, scene.z], yaw: 0, speed: 0 } }, aloft: { get: () => aloft } })
+  const edits: unknown[] = []
+  const tool = localStrike(controls, player, {
+    world_stops: (_x, y, z) => Number(z === 0 || y < 0), world_kind: () => MAT.PLASTER,
+  }, (...args) => edits.push(args), () => false)
+  const live = { id: me.id, speed: scene.speed, feet: 1, aloft: false }
+  const strip = () => { const view = tool.feedback(16); return view && `${view.headline} ${view.detail}` }
+  const reply = (smashed?: number) => tool.step(1 / 60, [live], smashed)
+  tool.pick(true)
+  assert.ok(controls.press)
+  controls.press(true)
+  for (let i = 0; i < 31; i++) reply()
+  assert.equal(strip(), held)
+  const view = tool.feedback(16)
+  if (scene.then === 'wall') for (const speed of [50, 12, 30, 70]) {
+    live.speed = speed
+    reply(scene.counts ? Number(speed === 50) : undefined)
+    assert.equal(tool.feedback(16), view, 'the same words, not set again, while a wall slows them')
+  }
+  if (scene.then === 'step') {
+    aloft = true
+    live.feet = 0
+    reply()
+    assert.equal(tool.feedback(16), view)
+  }
+  controls.press(false)
+  assert.equal(strip(), held === 'Ready Release' ? 'Strike Released' : held, 'till the mover answers')
+  aloft = false
+  live.feet = 1
+  const seen = new Set<string | null>()
+  for (let i = 0; i < 11; i++) { reply(scene.counts ? 0 : undefined); seen.add(strip()) }
+  assert.equal(strip(), after)
+  if (after === null) assert.deepEqual([...seen], [null], 'no second strike to see')
+  assert.equal(edits.length, blasts)
 })
 
 test('the SF bridge sends the strength with the step it is for, and nothing without the tool', async t => {
