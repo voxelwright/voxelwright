@@ -6,7 +6,9 @@
 //   - `contrast`: how much of the settled lettering's contrast is left (the slope of one on the other).
 // Walks: up to the person with the house behind; with the background going from house to paving; the person running with
 // the camera keeping up, and past a still camera; a new line while walking; a name alone, close by and fading in far off; and
-// everything still. All at native resolution and at the 67% upscale.
+// everything still; and right up to the person and stop there, where what the plate has just left must not keep its letters. All
+// at native resolution and at the 67% upscale.
+// Two people of one name, 6 m apart: each plate keeps its own past when they can be told apart, and has none when they cannot.
 // Around the plate, and through its dark ground, the picture must be the one without a plate, and the motion the plate writes
 // must be its own. A wall before the plate hides it or not by the plate's
 // own 28-cell allowance, counted in pixels.
@@ -200,8 +202,9 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
       const views = { colour: colour.createView(), velocity: velocity.createView(), depth: depth.createView(), vis0: vis0.createView(), vis1: vis1.createView() }
       const crowd = await makeCrowd(), taa = await createTaa(device, [W, H])
       const person = { at: HOME, yaw: 0, seed: 4242, walking: 0, stride: 0, name: 'Nico', says: '' }
-      crowd.from.push(() => [person])
-      let was: Cam | null = null, frame = 0, drew = false
+      let twin: object | null = null
+      crowd.from.push(() => twin ? [{ ...person, ...(twin as any).first }, { ...person, at: [person.at[0] + 60, person.at[1], person.at[2]], ...(twin as any).second }] : [person])
+      let was: Cam | null = null, frame = 0, drew = false, fresh = false
       const step = (m: Moment, wall: readonly number[] = WALLS.none) => {
         const first = was === null, before = was ?? m.cam
         const j = upscaleJitter(frame++, w, W), jitter = [(2 * j[0]) / w, (-2 * j[1]) / h]
@@ -227,10 +230,10 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
         taa.resolve(enc, {
           color: views.colour, depth: views.depth, velocity: views.velocity, vis0: views.vis0, vis1: views.vis1,
           renderSize: size, allocSize: size, outputSize: [W, H], jitter: j, view: m.cam, prevView: first ? null : before, prevAspect: aspect,
-          marchScale: 1, voxelHistory: 'steady', dt: 1 / 60, reset: first,
+          marchScale: 1, voxelHistory: 'steady', dt: 1 / 60, reset: first || fresh,
         })
         device.queue.submit([enc.finish()])
-        was = m.cam
+        was = m.cam; fresh = false
       }
       /** Every line's plate is painted and in the sheet before anything is measured. */
       const ready = async (m: Moment, lines: string[]) => {
@@ -246,10 +249,16 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
         w, h, step, ready,
         /** The next frame is a new beginning: no past picture, no past plate. */
         forget() { was = null; frame = 0; taa.reset() },
+        /** The next frame is the walk's next, but the temporal pass has seen none before it. */
+        anew() { fresh = true; taa.reset() },
         shown: () => readPicture(taa.texture, W, H),
         raw: () => readPicture(colour, w, h),
         /** Without a character they are the voxel figure, whose body is drawn too. */
         figure(on: boolean) { crowd.characters = on ? null : character },
+        /** Without a name, and with nothing said, there is no plate over them. */
+        nameless(on: boolean) { person.name = on ? '' : 'Nico' },
+        /** Another person 6 m to the right of them, the same but for what is given. */
+        pair(first: object, second: object) { twin = { first, second } },
         /** What was written as the plate's motion, pixels of the whole screen: just over its foot, and how many of its middle row say they have no past. */
         async motion(m: Moment) {
           const row = Math.ceil((w * 4) / 256) * 256, buffer = device.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), enc = device.createCommandEncoder()
@@ -259,10 +268,10 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
           const raw = new Uint16Array(buffer.getMappedRange()), f = foot(m), x = Math.floor(f[0] * w), y = Math.floor(f[1] * h) - 2
           const at = (x: number, y: number) => [table[raw[y * (row / 2) + x * 2]], table[raw[y * (row / 2) + x * 2 + 1]]]
           let unknown = 0
-          for (let d = -40; d < 40; d++) if (at(x + d, y)[0] >= 1.5) unknown++
+          for (let d = -24; d < 24; d++) if (at(x + d, y)[0] >= 1.5) unknown++
           const v = at(x, y)
           buffer.destroy()
-          return { v: [v[0] * W, v[1] * H], unknown: unknown / 80 }
+          return { v: [v[0] * W, v[1] * H], unknown: unknown / 48 }
         },
         destroy() { taa.destroy(); crowd.destroy?.(); for (const t of [colour, velocity, depth, vis0, vis1]) t.destroy() },
       }
@@ -282,14 +291,19 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
     }
     /**
      * How far the picture is from the one without a plate: the mean in the strip of the 2nd to the 5th pixel outside it, in the band
-     * of the 24 after those, and the mean and most of all beyond. (Its own soft edge is in the first.)
+     * of the 24 after those, and the mean and most of all beyond. (Its own soft edge is in the first.) Of several without one, how far it
+     * is outside all of them. With `where`, only the pixels in which that picture is not the first of them.
      */
-    const around = (p: Picture, bare: Picture, r: Rect) => {
+    const around = (p: Picture, bare: Picture[], r: Rect, where: Picture | null = null) => {
       let edge = 0, edgeN = 0, band = 0, bandN = 0, rest = 0, restN = 0, most = 0
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
         const out = Math.max(r[0] - x, x - r[2], r[1] - y, y - r[3])
         if (out <= 1) continue
-        const d = Math.abs(lum(p, y * W + x) - lum(bare, y * W + x))
+        const i = y * W + x, l = lum(p, i)
+        let lo = lum(bare[0], i), hi = lo
+        if (where && Math.abs(lum(where, i) - lo) < 0.004) { if (out > 29) restN++; continue }
+        for (let k = 1; k < bare.length; k++) { const q = lum(bare[k], i); lo = Math.min(lo, q); hi = Math.max(hi, q) }
+        const d = Math.max(0, lo - l, l - hi)
         if (out <= 5) { edge += d; edgeN++ } else if (out <= 29) { band += d; bandN++ } else { rest += d; restN++; most = Math.max(most, d) }
       }
       return { edge: edge / edgeN, band: band / bandN, rest: rest / restN, most }
@@ -330,7 +344,7 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
     const LINE = 'Straight through the stripes!', OTHER = 'Mind the kerb on the left.'
     const mix = (a: number, b: number, t: number) => a + (b - a) * t
     const from = (k: number): V3 => [-9 + k * 0.02, 0, -260 + k]
-    const WALKS: Record<string, { at: number[]; moment: (k: number) => Moment }> = {
+    const WALKS: Record<string, { at: number[]; moment: (k: number) => Moment; anew?: number[] }> = {
       // Level, so that the house is behind the plate the whole way.
       'up to them, the house behind': { at: [60, 130, 190], moment: (k) => ({ cam: camera([from(k)[0], 15, from(k)[2]], -0.02), at: HOME, says: LINE }) },
       // From level to well above: the plate goes from the house down over the crossing and the paving.
@@ -345,20 +359,28 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
       'only a name, far off': { at: [60, 130, 190], moment: (k) => ({ cam: camera([from(k)[0], 15, -880 + k], -0.02), at: HOME, says: '' }) },
       // The same name close by, its ground less than the words' own (0.62, not 0.88), over the house and then the paving.
       'only a name, close by': { at: [60, 130, 190], moment: (k) => ({ ...WALKS['from house to paving'].moment(k), says: '' }) },
+      // (`anew`: where the past of four more walks without a plate begins. What a plate has just left has no older past than that either,
+      // and at 67% a wall's edges differ by its age alone, by more than BEYOND.)
+      // On to a metre and a half from them at the same run, and there they stop: the plate has just gone up over the house.
+      'right up to them, and stop': { at: [246, 247, 249, 254, 278], anew: [150, 200, 225, 240], moment: (k) => ({ cam: camera([from(Math.min(k, 246))[0], 15, from(Math.min(k, 246))[2]], -0.02), at: HOME, says: LINE }) },
       'nobody moves': { at: [60], moment: () => ({ cam: camera([-7, 30, -110], -0.16), at: HOME, says: LINE }) },
     }
-    const walks: { scale: number; walk: string; frame: number; rect: Rect; like: number; contrast: number; edge: number; band: number; rest: number; most: number; through: number; ground: number; off: number; unknown: number }[] = []
+    const walks: { scale: number; walk: string; frame: number; rect: Rect; like: number; contrast: number; edge: number; band: number; rest: number; most: number; through: number; ground: number; off: number; unknown: number; ages: number | null; young: number[] }[] = []
     const figures: { scale: number; off: number; unknown: number; moved: number }[] = []
+    const pairs: { pair: string; scale: number; told: { v: number[]; unknown: number }[] }[] = []
+    const gone: { scale: number; frame: number; off: number }[] = []
     const SCALES = [1, 0.67]
     for (const scale of SCALES) {
-      const moving = await makeEye(scale, true), still = await makeEye(scale, true), bare = await makeEye(scale, false)
+      const moving = await makeEye(scale, true), still = await makeEye(scale, true), bare = await makeEye(scale, false), others = [await makeEye(scale, false), await makeEye(scale, false), await makeEye(scale, false), await makeEye(scale, false)]
       const start = WALKS['nobody moves'].moment(0)
       for (const eye of [moving, still]) await eye.ready(start, [LINE, OTHER, ''])
-      for (const [walk, { at, moment }] of Object.entries(WALKS)) {
+      for (const [walk, { at, moment, anew }] of Object.entries(WALKS)) {
         moving.forget(); bare.forget()
+        for (const eye of others) eye.forget()
         for (let k = 0; k <= at[at.length - 1]; k++) {
           const m = moment(k)
           moving.step(m); bare.step(m)
+          if (anew) for (const [i, eye] of others.entries()) { if (k === anew[i]) eye.anew(); eye.step(m) }
           if (!at.includes(k)) continue
           const seen = await moving.shown(), without = await bare.shown()
           const told = await moving.motion(m), now = foot(m), then = foot(moment(Math.max(0, k - 1)))
@@ -366,13 +388,15 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
           // The same view held still: 48 frames settle it.
           still.forget()
           for (let f = 0; f < 48; f++) still.step(m)
-          const settled = await still.shown()
+          const settled = await still.shown(), olds: Picture[] = []
+          if (anew) for (const eye of others) olds.push(await eye.shown())
           // Where the plate is: this frame as drawn, against the same frame without it.
           const drawn = differs(await moving.raw(), await bare.raw(), moving.w)
           const r = drawn.map((v, i) => i < 2 ? Math.floor(v / scale) : Math.ceil(v / scale)) as Rect
-          walks.push({ scale, walk, frame: k, rect: r, ...score(seen, settled, r), ...around(seen, without, r), ...through(seen, settled, without, r, (m.says ? 0.88 : 0.62) * Math.min(1, (900 - Math.hypot(...m.at.map((v, i) => v + (i === 1 ? 9 : 0) - m.cam.eye[i]))) / 200)), off, unknown: told.unknown })
+          walks.push({ scale, walk, frame: k, rect: r, ...score(seen, settled, r), ...around(seen, [without], r), ...through(seen, settled, without, r, (m.says ? 0.88 : 0.62) * Math.min(1, (900 - Math.hypot(...m.at.map((v, i) => v + (i === 1 ? 9 : 0) - m.cam.eye[i]))) / 200)), off, unknown: told.unknown, ages: anew ? around(seen, [without, ...olds], r).rest : null, young: olds.map((p) => around(p, [without], r, seen).rest) })
           await shoot(`${scale} ${walk} ${k}`, seen, r)
           if (k === at[at.length - 1]) await shoot(`${scale} ${walk} ${k} settled`, settled, r)
+          if (anew) await shoot(`${scale} ${walk} ${k} no plate`, without, r)
         }
       }
       // The same plate over the voxel figure, which has a body and a past of its own in the same pass.
@@ -381,7 +405,34 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
       for (let k = 0; k < 4; k++) moving.step(moment(k))
       const told = await moving.motion(moment(3)), now = foot(moment(3)), then = foot(moment(2)), moved = (then[0] - now[0]) * W
       figures.push({ scale, off: Math.hypot(told.v[0] - moved, told.v[1] - (then[1] - now[1]) * H), unknown: told.unknown, moved })
-      for (const eye of [moving, still, bare]) eye.destroy()
+      moving.figure(false)
+      // The plate goes, and the wall behind it is whole at once.
+      const shut = WALKS['nobody moves'].moment(0), none = { ...shut, says: '' }
+      moving.forget(); bare.forget()
+      for (let k = 0; k < 48; k++) { moving.step(shut); bare.step(shut) }
+      const at = differs(await moving.shown(), await bare.shown(), W)
+      moving.nameless(true)
+      for (let k = 1; k <= 4; k++) {
+        moving.step(none); bare.step(none)
+        const a = await moving.shown(), b = await bare.shown()
+        let sum = 0, n = 0
+        for (let y = at[1]; y <= at[3]; y++) for (let x = at[0]; x <= at[2]; x++) { sum += Math.abs(lum(a, y * W + x) - lum(b, y * W + x)); n++ }
+        gone.push({ scale, frame: k, off: sum / n })
+      }
+      moving.nameless(false)
+      // Two of one name (and so one seed), and nobody moves.
+      const m: Moment = { cam: camera([30, 15, -110], -0.02), at: HOME, says: LINE }, other: Moment = { ...m, at: [HOME[0] + 60, HOME[1], HOME[2]] }
+      for (const [pair, [first, second]] of Object.entries({
+        'two of one name, told apart': [{ who: 'a' }, { who: 'b' }],
+        'two of one name with other words, told apart': [{ who: 'a' }, { who: 'b', says: OTHER }],
+        'two of one name, not told apart': [{}, {}],
+        'two of one name with other words, not told apart': [{}, { says: OTHER }],
+      })) {
+        moving.pair(first, second); moving.forget()
+        for (let k = 0; k < 48; k++) moving.step(m)
+        pairs.push({ pair, scale, told: [await moving.motion(m), await moving.motion(other)] })
+      }
+      for (const eye of [moving, still, bare, ...others]) eye.destroy()
     }
 
     // ── A wall before the plate. The plate's foot is 110 cells ahead, and it counts as 28 nearer. ──
@@ -401,23 +452,30 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
       }
       eye.destroy(); bare.destroy()
     }
-    return { walks, figures, hidden, shots, errors: gpuErrors }
+    return { walks, figures, gone, pairs, hidden, shots, errors: gpuErrors }
   }, Boolean(pictures))
 
   for (const [name, png] of result.shots) writeFileSync(join(pictures!, `${name.replaceAll(/[ ,]+/g, '-')}.png`), Buffer.from(png, 'base64'))
   check(result.errors.length === 0, `the plate, the street and the temporal pass draw without a GPU error${result.errors.length ? `: ${result.errors[0]}` : ''}`)
-  if (pictures) writeFileSync(join(pictures, 'numbers.json'), JSON.stringify({ walks: result.walks, figures: result.figures, hidden: result.hidden }, null, 1))
+  if (pictures) writeFileSync(join(pictures, 'numbers.json'), JSON.stringify({ walks: result.walks, figures: result.figures, pairs: result.pairs, hidden: result.hidden }, null, 1))
   for (const w of result.walks) {
     const say = `${w.walk}, frame ${w.frame}, at ${w.scale}`
     const far = w.walk === 'only a name, far off', like = far ? FAR_LIKE : LIKE, contrast = far ? FAR_CONTRAST : CONTRAST
     check(w.like >= like && w.contrast >= contrast, `${say}: the lettering is the settled one's (like ${w.like.toFixed(3)}, at least ${like}; contrast ${w.contrast.toFixed(2)}, at least ${contrast})`)
-    check(w.edge <= EDGE && w.band <= ROUND && w.rest <= BEYOND, `${say}: round it the picture is the one without a plate (at its edge ${w.edge.toFixed(4)}, near ${w.band.toFixed(4)}, beyond ${w.rest.toFixed(5)}, most ${w.most.toFixed(3)})`)
+    const beyond = w.ages ?? w.rest, than = w.ages === null ? '' : ` from all of any age, ${w.rest.toFixed(5)} from the oldest, which the younger are themselves by ${w.young.map((v: number) => v.toFixed(5)).join(', ')}`
+    check(w.edge <= EDGE && w.band <= ROUND && beyond <= BEYOND, `${say}: round it the picture is the one without a plate (at its edge ${w.edge.toFixed(4)}, near ${w.band.toFixed(4)}, beyond ${beyond.toFixed(5)}${than}, most ${w.most.toFixed(3)})`)
     check(w.through <= THROUGH, `${say}: what lies behind shows through its dark ground as it is (${w.through.toFixed(4)} over ${w.ground} px)`)
     // Only words that were not there a picture ago have no past. Every plate without one would look sharp too, and shimmer.
     if (w.walk === 'a new line on the way' && w.frame === 130) check(w.unknown === 1, `${say}: new words say they have no past (${w.unknown} of them)`)
     else check(w.unknown === 0 && w.off < OFF, `${say}: the plate carries its own motion (${w.off.toFixed(3)} px off, ${w.unknown} without a past)`)
   }
   for (const f of result.figures) check(f.unknown === 0 && f.off < OFF && Math.abs(f.moved) > 1, `at ${f.scale}: so does the plate over a voxel figure (${f.off.toFixed(3)} px off of ${f.moved.toFixed(2)}, ${f.unknown} without a past)`)
+  for (const g of result.gone) check(g.off <= EDGE, `at ${g.scale}: ${g.frame} after the plate went, the picture there is the one without a plate (${g.off.toFixed(4)})`)
+  for (const p of result.pairs) for (const [k, t] of p.told.entries()) {
+    const say = `at ${p.scale}: ${p.pair}, the ${k ? 'right' : 'left'} one`
+    if (p.pair.includes('not told apart')) check(t.unknown === 1, `${say}: says it has no past, not the other's (${t.unknown} of it; ${t.v.map((v: number) => v.toFixed(2))} px)`)
+    else check(t.unknown === 0 && Math.hypot(...t.v) < OFF, `${say}: stands still (${t.v.map((v: number) => v.toFixed(2))} px, ${t.unknown} without a past)`)
+  }
   // (A faint pixel of the rim can round to the colour behind it, and that is another with a wall there: one in a hundred.)
   for (const scale of new Set(result.hidden.map((h: any) => h.scale))) {
     const px = Object.fromEntries(result.hidden.filter((h: any) => h.scale === scale).map((h: any) => [h.wall, h.pixels])), half = px['60 before, its left half']
