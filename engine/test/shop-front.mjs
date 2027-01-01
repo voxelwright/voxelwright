@@ -316,6 +316,7 @@ else {
   const module = await WebAssembly.compile(readFileSync(process.env.CORE ?? join(here, 'page/core.wasm')))
   const city = async (east = 208) => {
     const { exports: c } = await WebAssembly.instantiate(module)
+    // Not openCity (#3229): painted fronts are on the tiles' own buildings; the page's city has generated houses on these streets, and no painted front.
     c.bay_begin()
     for (let x = 205; x <= east; x++) for (let z = 262; z <= 267; z++) {
       const tile = readFileSync(join(root, 'releases', release, 'tiles/0', `${x}_${z}.bay`)), at = c.bay_room(tile.length)

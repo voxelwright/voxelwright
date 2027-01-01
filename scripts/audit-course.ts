@@ -558,15 +558,16 @@ export function readPack(buf: Buffer): BayPack {
 
 const CORE = join(ROOT, 'engine/page/core.wasm')
 /**
- * The cell world the page draws, from a release's level-0 tiles through this checkout's core (no GPU), or null when the
- * core is not built. `airUnder(x, z, lowM, topM)`: where a cell stands at `topM` (metres), the metres of air between
- * `lowM` and it in that column; 0 where nothing stands there or the column is solid.
+ * The cells of a release's own level-0 tiles, without the houses the page generates, through this checkout's core (no GPU),
+ * or null when the core is not built. `airUnder(x, z, lowM, topM)`: where a cell stands at `topM` (metres), the metres of
+ * air between `lowM` and it in that column; 0 where nothing stands there or the column is solid.
  */
 export function cellWorld(releaseDir: string | null): { airUnder(x: number, z: number, lowM: number, topM: number): number } | null {
   if (!releaseDir || !existsSync(CORE)) return null
   const api = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(CORE)), {}).exports as unknown as import('../engine/page/core-abi.d.ts').CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
   const manifest: ReleaseManifest = JSON.parse(readFileSync(join(releaseDir, 'manifest.json'), 'utf8'))
   const level = manifest.levels.find((l) => l.level === 0)!, size = level.size, loaded = new Set<string>()
+  // Not openCity (#3229): a staged release has no bay/ files, and what is judged is the tiles' own buildings, read where the course needs them.
   api.bay_begin()
   const load = (x: number, z: number) => {
     for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {

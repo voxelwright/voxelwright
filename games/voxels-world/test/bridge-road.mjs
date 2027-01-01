@@ -18,6 +18,7 @@ const give = (bytes, load) => {
   new Uint8Array(c.memory.buffer, room, bytes.length).set(bytes)
   assert.ok(load() >= 0)
 }
+// Not openCity (#3229): it has the finest tiles only, and the road is looked for in every size of cell, so each level's tiles are loaded here.
 c.bay_begin()
 give(read('bay/bridges.bin'), () => c.bay_bridges())
 give(read('bay/landmarks.bin'), () => c.world_landmark_load())
