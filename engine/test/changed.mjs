@@ -34,6 +34,7 @@ const EXTRA_GATES = [
   [/^kits\/(?:combat\/powered-strike\.ts|test\/motion\/(?:course\.mjs|powered-strike(?:\.test)?\.ts))$/, ['powered-strike']],
   [/^(?:engine\/page\/(?:lights|lights-cluster|march\/globals)\.ts|games\/voxels-world\/places\/sf\/main\/local-lights\.ts|kits\/open-world\/street\/(?:models-render|traffic-system)\.ts|kits\/vehicles\/living\/[^/]+\.ts)$/, ['daylight-beams', 'light-budget']],
   [/^games\/voxels-world\/places\/sf\/main\/(?:local-strike|physics-bridge)\.ts$/, ['powered-strike']],
+  [/^kits\/open-world\/street\/(?:brake-lamp|models-render)\.ts$/, ['brake-lamps']],
 ]
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
@@ -45,6 +46,7 @@ export const RULES = [
   [/^(?:kits\/test\/weapon-clearance\.mjs|engine\/page\/weapon-(?:pose|mesh|roster)\.ts|engine\/sf\/weapons\/)/, 'how a weapon is held: how deep it goes into its bearer, the palms on it, where it points (#2590)', ['weapon-clearance']],
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
   [/^(?:engine|kits|games\/voxels-world)\/test\/(unit\/[\w./-]+|[\w./-]+\/[\w.-]+\.test)\.mjs$/, 'nested test script', (m) => m[1]],
+  [/^kits\/test\/brake-lamps\.test\.ts$/, "a street car's brake lamps (#3137)", ['brake-lamps']],
   [/^games\/voxels-world\/test\/intro-sim\.mjs$/, "the opening's stand-in street", ['intro-chase', 'intro-pacing']],
   [/^games\/voxels-world\/test\/powered-strike\.test\.ts$/, 'SF powered strike integration', ['powered-strike']],
   [/^kits\/test\/daylight-beams\.test\.ts$/, "street cars' automatic beams under a bright sky (#3120)", ['daylight-beams']],
