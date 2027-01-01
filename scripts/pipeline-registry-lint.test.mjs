@@ -193,6 +193,25 @@ export const p = (d, desc) => mk(${args})`
   assert.deepEqual(flagged(src("d, desc, { warmPhase: 'boot' }")), [])
 })
 
+test('finds a registry function imported by an escaped name', () => {
+  const src = (args) => `import { createRender\\u0050ipelineAsync as mk } from './pipeline-registry.ts'
+mk(${args})
+const s = \`hello \${1}\``
+  assert.deepEqual(flagged(src('d, desc')), ['2 require-warm-phase'])
+  assert.deepEqual(flagged(src("d, desc, { warmPhase: 'boot' }")), [])
+})
+
+test('finds a raw pipeline call by an escaped name in a file with WGSL', () => {
+  const src = (call) => `const SRC = \`var<uniform> size: vec2f; \${BODY}\`
+${call}(desc)`
+  for (const call of [
+    'device.createRender\\u0050ipelineAsync',
+    'device.createRender\\u{50}ipelineAsync',
+    "device['createRender\\u0050ipelineAsync']",
+    "device['createRender\\x50ipelineAsync']",
+  ]) assert.deepEqual(flagged(src(call)), ['2 no-raw-pipeline-create'], call)
+})
+
 test('parses only files that can break a rule', t => {
   const root = mkdtempSync(join(tmpdir(), 'registry-skip-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))

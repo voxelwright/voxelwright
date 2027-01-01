@@ -43,6 +43,10 @@ const PIPELINE_FNS = new Set([
 export const VALID_WARM_PHASES = new Set(['boot', 'first5m', 'upgrade', 'idle', 'lazy', 'studio'])
 
 const PIPELINE_CALL_RE = /create(?:Render|Compute)Pipeline/
+// `createRender\u0050ipeline` is the same name to TypeScript, but not to PIPELINE_CALL_RE. A file with such an escape
+// is checked for calls too if it mentions the registry or WGSL.
+const ESCAPED_CHAR_RE = /\\[ux]/
+const REGISTRY_OR_WGSL_RE = /pipeline-registry|\/\*\s*wgsl\s*\*\/|@(?:vertex|fragment|compute|workgroup_size)|var<(?:uniform|storage)/i
 const WGSL_TAG_RE = /\/\*\s*wgsl\s*\*\//i
 const WGSL_TEMPLATE_RE = /@(?:vertex|fragment|compute|workgroup_size)\b|\bvar<(?:uniform>|storage)\b/
 const NONDET_EXPR_RE = /\b(?:Math\.random|Date\.now|performance\.now|crypto\b|URLSearchParams|innerWidth|innerHeight|devicePixelRatio)\b|\bnew\s+Date\b|\b(?:window|globalThis|self)\.location\b|\blocation\.search\b/
@@ -55,7 +59,7 @@ const STATIC_STRUCT_PROPS = new Set(['length', 'LIT_LETTERS', 'EDITS', 'LEVELS',
 
 /** Which rules a file can break, read from its text so that most files are never parsed. */
 interface SourceFacts {
-  /** It names a pipeline creation function, aliased imports included: rules 1 and 2. */
+  /** It names a pipeline creation function, or may name one with an escaped character: rules 1 and 2. */
   hasPipelineCall: boolean
   /** It has a template with a `${}` and something that marks WGSL: rule 3. */
   hasWgslCandidate: boolean
@@ -63,7 +67,9 @@ interface SourceFacts {
 
 /** What a file's text allows, or null when it can break no rule. */
 function sourceFacts(sourceText: string): SourceFacts | null {
-  const hasPipelineCall = PIPELINE_CALL_RE.test(sourceText)
+  const hasPipelineCall =
+    PIPELINE_CALL_RE.test(sourceText) ||
+    (ESCAPED_CHAR_RE.test(sourceText) && REGISTRY_OR_WGSL_RE.test(sourceText))
   // Rule 3 reads only templates with a `${}` that carry a /* wgsl */ tag or match WGSL_TEMPLATE_RE.
   const hasWgslCandidate =
     sourceText.includes('${') &&
