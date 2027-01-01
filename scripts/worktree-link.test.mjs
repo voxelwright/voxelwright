@@ -15,6 +15,7 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'worktree-link-'))
   const store = join(root, 'store')
   const env = { ...process.env, VW_NODE_MODULES_STORE: store, npm_config_offline: 'true', npm_config_cache: join(root, 'cache'), npm_config_loglevel: 'error' }
+  delete env.NPM_CONFIG_LOGLEVEL // npm reads either spelling, and a parent shell's would win.
   t.after(() => {
     execFileSync('chmod', ['-R', 'u+w', root])
     rmSync(root, { recursive: true })
@@ -273,4 +274,50 @@ test('compiler overrides, dirty sources and dangling core links prevent writes',
   symlinkSync('missing', join(page, 'core.wasm'))
   assert.equal(link().state, 'own')
   assert.equal(readlinkSync(join(page, 'core.wasm')), 'missing')
+})
+
+test('helpers missing beside an existing core.wasm are copied alone', t => {
+  const { page, files, seed, link, tree } = coreFixture(t)
+  seed('release')
+  for (const file of files) if (file !== 'brotli.wasm') writeFileSync(join(page, file), 'local' + file)
+  writeFileSync(join(page, 'core.symbols.json'), 'local symbols')
+  const contents = () => Object.fromEntries(readdirSync(page).sort().map(file => [file, readFileSync(join(page, file), 'utf8')]))
+  const before = contents()
+  const checked = link('--check')
+  assert.equal(checked.state, 'own')
+  assert.equal(checked.warning, undefined)
+  assert.equal(checked.message, `left existing core.wasm untouched; missing brotli.wasm, cached (release ${tree.slice(0, 12)})`)
+  assert.equal(link('--unlink').message, 'left existing core.wasm untouched')
+  assert.deepEqual(contents(), before)
+  const copied = link()
+  assert.equal(copied.state, 'own')
+  assert.equal(copied.message, `left existing core.wasm untouched; copied missing brotli.wasm (release ${tree.slice(0, 12)})`)
+  assert.deepEqual(contents(), { ...before, 'brotli.wasm': 'releasebrotli.wasm' })
+  assert.deepEqual(link(), { ok: true, state: 'own', message: 'left existing core.wasm untouched' })
+  rmSync(join(page, 'brotli.wasm'))
+  rmSync(join(page, 'engine-sound.wasm'))
+  assert.match(link().message, /copied missing brotli\.wasm, engine-sound\.wasm/)
+})
+
+test('helpers missing beside core.wasm and in no cached build are named in a warning', t => {
+  const { env, core, page, seed, link } = coreFixture(t)
+  writeFileSync(join(page, 'core.wasm'), 'local')
+  writeFileSync(join(page, 'engine-sound.wasm'), 'local')
+  const warned = (...args) => {
+    const result = link(...args)
+    assert.equal(result.state, 'own')
+    assert.equal(result.message, 'left existing core.wasm untouched')
+    assert.match(result.warning, /missing brotli\.wasm beside core\.wasm.*npm --prefix engine run core/)
+    assert.doesNotMatch(result.warning, /engine-sound/)
+    assert.deepEqual(readdirSync(page).sort(), ['core-meta.ts', 'core.wasm', 'engine-sound.wasm'])
+    assert.equal(readFileSync(join(page, 'core.wasm'), 'utf8'), 'local')
+  }
+  warned()
+  warned('--check')
+  seed('release')
+  writeFileSync(join(core, 'lib.rs'), 'changed')
+  warned()
+  const text = spawnSync(process.execPath, [cli, '--no-modules'], { cwd: join(page, '..'), env, encoding: 'utf8' })
+  assert.equal(text.status, 0, text.stderr)
+  assert.match(text.stdout, /^ok {2}left existing core\.wasm untouched\nwarn {2}missing brotli\.wasm/m)
 })

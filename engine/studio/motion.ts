@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const id = { type: 'string', pattern: '^[0-9a-f]{32}$' }
+// Some providers refuse a whole tool list over one array without `items` (test/tooling-guards.test.mjs).
+const sentences = { type: 'array', items: { type: 'string' } }
 const schema = (properties: Record<string, object>, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false })
 export const motionTools = [
   {
@@ -23,7 +25,8 @@ export const motionTools = [
     description: 'Inspect a saved motion_replay from source to skinned contact. Optional Just Add Z verdict is external evidence only.',
     inputSchema: schema({ run: id, motion_check: schema({ pack: { type: 'string' }, take: { type: 'string' },
       verdict: { type: 'string', enum: ['clean', 'fix'] }, picture: { type: 'string' },
-      problems: { type: 'array' }, notes: { type: 'array' }, look_at: { type: 'array' } }, ['pack', 'take', 'verdict']) }, ['run']),
+      problems: sentences, notes: sentences,
+      look_at: { type: 'array', items: { type: 'object', properties: { frame: { type: 'integer' }, why: { type: 'string' } } } } }, ['pack', 'take', 'verdict']) }, ['run']),
   },
   {
     name: 'motion_compare',

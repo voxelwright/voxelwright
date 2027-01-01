@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { Console } from 'node:console'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -24,8 +24,13 @@ import { found, moduleOf, plugger } from '../plugins.ts'
 import { openTo } from '../serve/open.ts'
 import { SF_REQUIRED_MODULES, walkSfModules } from '../sf/build.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
+import { AUDIO_MCP_TOOLS } from '../sound/workbench/mcp.ts'
 import { DEFAULT_SPAWN_TURN_WAIT_MS, GameSessionHub, STUDIO_MODULE_PREFIX, askedSpawnTimeoutMs, compositeShot, hasOwnLocalSfDist, inspectSfDist, isWorktreeOf, shouldUseSfOverlay, studioModuleHandler } from '../studio/game-hub.ts'
 import { CORE_GAME_TOOLS, compactSessionSummary, compactSnapshotPayload, createMcpHandler, guardStdioJsonRpc, resolveToolTimeoutMs } from '../studio/mcp.ts'
+import { motionTools } from '../studio/motion.ts'
+import { perfTools } from '../studio/perf.ts'
+import { shaderTools } from '../studio/shader.ts'
+import { makeAssetWorkbenchExtension } from '../page/studio/workbench-ext.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
@@ -2663,4 +2668,86 @@ test('a cancel that comes before its request is kept only for an agent that is n
   for (let id = 100; id < 165; id++) await mcp.handleJsonRpc(named(cancelOf(id)))
   assert.equal((await mcp.handleJsonRpc(named(spawnCall(100)))).id, 100, 'the oldest is forgotten')
   assert.equal(await mcp.handleJsonRpc(named(spawnCall(101))), null)
+})
+
+/** The paths of the arrays in a JSON Schema that do not say what they hold. */
+function bareArrays(schema, path) {
+  if (!schema || typeof schema !== 'object') return []
+  const { type, items, properties = {}, additionalProperties } = schema
+  const bare = [type].flat().includes('array') && (!items || typeof items !== 'object' || Array.isArray(items)) ? [path] : []
+  const under = [...Object.entries(properties).map(([name, child]) => [child, `${path}.${name}`]), [additionalProperties, `${path}.*`]]
+  for (const list of ['anyOf', 'oneOf', 'allOf']) for (const [i, child] of (schema[list] ?? []).entries()) under.push([child, `${path}.${list}[${i}]`])
+  for (const [i, child] of [items].flat().entries()) under.push([child, `${path}[${i}]`])
+  return [...bare, ...under.flatMap(([child, at]) => bareArrays(child, at))]
+}
+
+test('every array in an MCP tool\'s arguments says what it holds, or Gemini refuses the whole tool list (#3004)', () => {
+  const array = { type: 'array' }
+  assert.deepEqual(bareArrays({ properties: { a: array, b: { type: ['array', 'null'], items: null }, c: { anyOf: [{ type: 'string' }, { type: 'array', items: array }] }, d: { oneOf: [array], allOf: [{ properties: { e: array } }] } }, additionalProperties: array }, 't'),
+    ['t.a', 't.b', 't.c.anyOf[1][0]', 't.d.oneOf[0]', 't.d.allOf[0].e', 't.*'])
+  const offered = {
+    game: CORE_GAME_TOOLS, motion: motionTools, perf: perfTools, shader: shaderTools, audio: AUDIO_MCP_TOOLS,
+    workbench: makeAssetWorkbenchExtension().gameTools.map(({ name, schema }) => ({ name, inputSchema: schema })),
+  }
+  for (const [server, tools] of Object.entries(offered)) {
+    assert.ok(tools.length, server)
+    for (const { name, inputSchema } of tools) {
+      assert.equal(inputSchema?.type, 'object', `${server} ${name}`)
+      assert.deepEqual(bareArrays(inputSchema, name), [], `${server}: these arrays need items`)
+    }
+  }
+})
+
+/** A module of functions without arguments, each of which returns its number, and a memory that holds `text` from 0. */
+function numbersModule(functions, text) {
+  const leb = (n) => (n < 128 ? [n] : [(n & 127) | 128, ...leb(n >> 7)])
+  const counted = (items) => [...leb(items.length), ...items.flat()]
+  const bytes = (value) => counted([...Buffer.from(value)])
+  const section = (id, items) => { const body = counted(items); return [id, ...leb(body.length), ...body] }
+  const names = Object.keys(functions)
+  // i32.const is signed: a zero byte after the seven low bits keeps a number under 64 * 128 positive.
+  const constant = (n) => [0x41, (n & 127) | 128, n >> 7]
+  return new Uint8Array([...EMPTY,
+    ...section(1, [[0x60, 0, 1, 0x7f]]), ...section(3, names.map(() => [0])), ...section(5, [[0, 1]]),
+    ...section(7, [[...bytes('memory'), 2, 0], ...names.map((name, i) => [...bytes(name), 0, i])]),
+    ...section(10, names.map((name) => counted([0, ...constant(functions[name]), 0x0b]))),
+    ...section(11, [[0, ...constant(0), 0x0b, ...bytes(text)]])])
+}
+
+test('ffi-abi names the slim browser wasm it found by itself, and how to renew it, when that one fails (#3004)', (t) => {
+  // A checkout of links, with a core.wasm and a target/ of its own. The stand-in core fails other checks too.
+  const root = scratch(t), engine = join(root, 'engine')
+  const links = (from, to, own) => {
+    mkdirSync(to)
+    for (const name of readdirSync(join(ROOT, from))) if (!own.includes(name)) symlinkSync(join(ROOT, from, name), join(to, name))
+  }
+  links('engine', engine, ['page', 'core', 'test'])
+  links('engine/page', join(engine, 'page'), ['core.wasm'])
+  links('engine/core', join(engine, 'core'), ['target'])
+  mkdirSync(join(engine, 'test'))
+  copyFileSync(join(ROOT, 'engine/test/ffi-abi.mjs'), join(engine, 'test/ffi-abi.mjs'))
+  const table = '{"structs":{}}', core = join(engine, 'page/core.wasm')
+  writeFileSync(core, numbersModule({ abi_blast_rule: 0, abi_layout_json_ptr: 0, abi_layout_json_len: table.length }, table))
+  const slim = join(engine, 'core/target/browser/wasm32-unknown-unknown/fast-wasm/village_core.wasm')
+  mkdirSync(dirname(slim), { recursive: true })
+  writeFileSync(slim, EMPTY)
+  const coreTime = statSync(core).mtimeMs / 1000
+  const run = (age, ...args) => {
+    utimesSync(slim, coreTime - age, coreTime - age)
+    const { status, stderr } = node([join(engine, 'test/ffi-abi.mjs'), ...args])
+    assert.equal(status, 1, stderr)
+    assert.match(stderr, /FAIL CoreBrowserExports\.bodies_advance present in slim browser wasm/)
+    assert.ok(stderr.includes(`The slim browser wasm checked was ${slim}\n`), stderr)
+    return stderr
+  }
+  const older = /older than page\/core\.wasm/, rebuild = /node engine\/core\/build\.ts --release --browser --no-cache --out /
+  const stale = run(3600)
+  assert.match(stale, older)
+  assert.match(stale, rebuild)
+  const fresh = run(-3600)
+  assert.doesNotMatch(fresh, older)
+  assert.match(fresh, rebuild)
+  const named = run(3600, '--browser-wasm', slim)
+  assert.doesNotMatch(named, older)
+  assert.doesNotMatch(named, rebuild)
 })
