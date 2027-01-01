@@ -822,6 +822,19 @@ test('240 Hz • a runner pushed aside and put elsewhere on the way up stays whe
   }
 })
 
+for (const fps of [30, 60, 144, 240]) test(`${fps} Hz • put elsewhere as its launch is accepted, a body does not jump there`, () => {
+  for (const poses of [false, true]) {
+    const pad = workerPad({ fps, poses }), { me } = pad
+    for (let i = 0; i < fps; i++) pad.frame()
+    const [x, y, z] = me.feet!.at
+    let launches = 0, apex = 0
+    me.requestGroundJump(60, () => { launches++; me.standAt([x + 4, y, z]) })
+    for (let i = 0; i < fps * 2; i++) { pad.frame(); apex = Math.max(apex, me.feet!.at[1] - y) }
+    assert.equal(launches, 1)
+    assert.ok(apex < 0.5 && Math.abs(me.feet!.at[0] - x - 4) < 0.5, `poses ${poses}: rose ${apex}, ${me.feet!.at[0] - x} along`)
+  }
+})
+
 test('60 Hz • put on the floor as the page walks it up, with its late answer still to come, a body stays there', () => {
   for (const when of [3, 8]) {
     const { me, pad, action, frame } = rig(60, { poses: true })

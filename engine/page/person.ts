@@ -1562,8 +1562,9 @@ export function person(o: {
         emote(null)
         launch = { height: requested.height, moved: 0 }
         tellNew()
-        ask.jump = true
         requested.onLaunch?.()
+        // (Put elsewhere in there, it does not jump.)
+        ask.jump = launch !== null
       } else if (pressed > -Infinity && !climbs?.waits) {
         // Not for climbing: a canopy where there is room for one, else a jump, from the floor or a moment past its edge.
         if (open()) pressed = -Infinity
