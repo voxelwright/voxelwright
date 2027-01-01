@@ -200,6 +200,95 @@ fn running_follows_the_grade() {
     }
 }
 
+/// How far over the surveyed road somebody's foot starts (cells), and where they are.
+fn over_road(bodies: &Bodies, id: u32) -> (f32, V) {
+    let b = the(bodies, id);
+    let at = add(spot(bodies, id), sub(b.live.as_ref().unwrap().feet[0].at, b.com));
+    let cell = at.map(|v| v.floor() as i32);
+    let road = (-6..14)
+        .find_map(|d| {
+            crate::bay::road::profile([cell[0], cell[1] - d, cell[2]], at[0] - cell[0] as f32, at[2] - cell[2] as f32)
+        })
+        .expect("a road under them");
+    (at[1] - road.0, at)
+}
+
+/// The same for who stands still there.
+fn stood_over(x: f32, y: f32, z: f32) -> f32 {
+    let mut bodies = Bodies::new();
+    let id = person(&mut bodies, [x as i32 - 2, y as i32, z as i32 - 1], 70.0);
+    for _ in 0..240 {
+        bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(STEP);
+    }
+    over_road(&bodies, id).0
+}
+
+#[test]
+fn a_runner_keeps_the_height_they_stand_at_on_a_slope() {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let mut worst = 0.0f32;
+    for percent in [0, 5, 10, 15, 22, 30] {
+        let _street = ground(|x, _| (20.0 + x * percent as f32 * 0.1).round() as i16, &[]);
+        for (way, heading, from) in [("up", 0.0, 150), ("down", PI, 850), ("across", FRAC_PI_2, 500)] {
+            for (pace, top) in [("walk", 15.0), ("jog", 37.0), ("sprint", 70.0)] {
+                for hz in [30, 60, 120] {
+                    let mut bodies = Bodies::new();
+                    let z = if way == "across" { 150 } else { 500 };
+                    let id = person(&mut bodies, [from, 24 + from * percent / 100, z], 70.0);
+                    let (mut sum, mut n, mut low, mut high, mut rise) = (0.0, 0.0, f32::MAX, f32::MIN, 0.0);
+                    for frame in 0..hz * 4 {
+                        bodies.walk(id, heading, top / 70.0, 0.0, 0.0, false);
+                        bodies.out.clear();
+                        bodies.advance(1.0 / hz as f32);
+                        if frame >= hz * 5 / 2 {
+                            let over = over_road(&bodies, id).0;
+                            (sum, n, low, high) = (sum + over, n + 1.0, over.min(low), over.max(high));
+                            rise += the(&bodies, id).vel[1];
+                        }
+                    }
+                    let (_, at) = over_road(&bodies, id);
+                    let stood = stood_over(at[0], at[1], at[2]);
+                    let off = sum / n - stood;
+                    // What a leg damped against the world would be off by: `damp * v / spring`.
+                    let lag = -2.0 * super::DAMP * (super::SAG * 6.0 / G).sqrt() * rise / n;
+                    if hz == 60 {
+                        eprintln!("{percent}% {way} at a {pace}: off by {off:.3}, damped against the world {lag:.3}");
+                    }
+                    worst = worst.max((low - stood).abs()).max((high - stood).abs());
+                }
+            }
+        }
+    }
+    assert!(worst < 0.3, "up to {worst:.2} cells from where they stand");
+}
+
+/// Over the brow of a hill at a sprint, and into the foot of one: the legs follow the road and never leave it.
+#[test]
+fn a_sprint_over_a_brow_stays_on_the_road() {
+    for percent in [-22, 22] {
+        let _street = ground(|x, _| (200.0 + (x - 40.0).max(0.0) * percent as f32 * 0.1).round() as i16, &[]);
+        let mut bodies = Bodies::new();
+        let id = person(&mut bodies, [200, 204, 500], 70.0);
+        let (mut stood, mut worst) = (0.0, 0.0f32);
+        for step in 0..600 {
+            bodies.walk(id, 0.0, if step < 180 { 0.0 } else { 1.0 }, 0.0, 0.0, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+            let over = over_road(&bodies, id).0;
+            if step < 180 {
+                stood = over;
+                continue;
+            }
+            worst = worst.max((over - stood).abs());
+            assert!(the(&bodies, id).live.as_ref().unwrap().on > 0, "in the air {over:.2} cells over a grade of {percent}%");
+        }
+        eprintln!("onto {percent}% at a sprint, up to {worst:.2} cells from where they stand");
+        assert!(spot(&bodies, id)[0] > 430.0 && worst < 1.2);
+    }
+}
+
 #[test]
 fn braking_on_wet_paint_takes_longer() {
     let stop = |rain, lines: &[[i32; 5]]| {

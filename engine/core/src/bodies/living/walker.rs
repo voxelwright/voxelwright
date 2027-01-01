@@ -480,8 +480,8 @@ fn step_walker_inner(
             {
                 let q = sub(add(start, scale(down, far)), o.corner(cell));
                 (fx, fz) = (q[0], q[2]);
-                surface = crate::bay::road::profile_on(laid, cell, fx, fz);
-                if let Some((y, _)) = surface {
+                surface = crate::bay::road::graded_on(laid, cell, fx, fz);
+                if let Some((y, ..)) = surface {
                     far = ((start[1] - y) / -down[1]).max(0.0);
                 }
             }
@@ -528,7 +528,11 @@ fn step_walker_inner(
         let weight = mass * G * live.fall.max(0.05);
         let spring = weight / (n * SAG * foot.reach);
         let damp = 2.0 * DAMP * (spring * mass / n).sqrt();
-        let v_up = dot(sub(b.speed_at(r), under), up);
+        // What bounces is how fast it goes at the ground, not at the level: a slope comes up or falls away under whoever
+        // runs on it (#3167). Cells that no survey smooths are level, each of them, and steps.
+        let v = b.speed_at(r);
+        let rising = surface.map_or(0.0, |(_, _, [x, z])| v[0] * x + v[2] * z);
+        let v_up = dot(sub(v, under), up) - rising;
         let press = (spring * foot.pressed - damp * v_up).clamp(0.0, weight * 4.0 / n);
         if n_pushes < pushes.len() {
             pushes[n_pushes] = (r, scale(up, press * h));

@@ -147,23 +147,34 @@ pub const PAVING: Kind = kinds::kind(kinds::CONCRETE, kinds::grey(5));
 // the survey confirms both sides and the live tile still owns its top.
 pub const COPING: Kind = kinds::kind(kinds::CONCRETE, kinds::grey(7));
 
+/// The height of a surface, what water it sheds, and its slope along x and z.
+type Graded = (f32, f32, [f32; 2]);
+
 /// Keep the full kind. A sidewalk, a yard, a wall and loose concrete share
 /// a material. The live ray has to meet the original course at the right
 /// height. Feet and tyres use Place coordinates, the survey uses pack cells.
-pub fn profile_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+pub fn profile_on(laid: Kind, cell: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+    graded_on(laid, cell, fx, fz).map(|(h, runoff, _)| (h, runoff))
+}
+
+/// `profile_on`, and how steep the surface is there: cells up for each cell along x and along z. A kerb is a step on it
+/// and no slope. What is level to one in ten thousand is level, whatever its weights round to.
+pub fn graded_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<Graded> {
     if kinds::rubble(laid) || laid & (kinds::CHARGED | kinds::POLISHED) != 0 {
         return None;
     }
     let origin = world_source::origin();
     let cell = origin.local_to_pack(x, y, z);
-    let (h, runoff) = match kinds::material(laid) {
+    let (h, runoff, slope) = match kinds::material(laid) {
         kinds::ASPHALT => surveyed(cell, fx, fz, laid).or_else(|| on_deck(cell, fx, fz)),
         kinds::CONCRETE => on_deck(cell, fx, fz).or_else(|| surveyed(cell, fx, fz, laid)),
         kinds::EARTH | kinds::ROCK | kinds::SAND => surveyed(cell, fx, fz, laid),
         kinds::PLASTER => on_deck(cell, fx, fz),
         _ => None,
     }?;
-    Some((h - origin.origin_cells[1] as f32, runoff))
+    let level = slope[0].abs().max(slope[1].abs()) < 1e-3;
+    let grade = if level { [0.0; 2] } else { slope.map(|s| s * 0.1) };
+    Some((h - origin.origin_cells[1] as f32, runoff, grade))
 }
 
 /// How fast water runs off a grade, by its square (a cell a metre is 1).
@@ -174,7 +185,7 @@ fn runoff(grade2: f32) -> f32 {
 /// A bridge that is told by its shapes (`landmarks::deck_top_m`) has its cells a step high at a time and its roadway
 /// as smooth as it was built: the page draws that, and a wheel rolls on it. Only the top cell of a column stands for it,
 /// the one whose upper side is nearest its height at the column's middle: where that one is gone, the next is a hole's floor.
-fn on_deck([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+fn on_deck([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<Graded> {
     let (heroes, n) = super::query::heroes_at(x, z, 1);
     heroes.iter().take(n as usize).flatten().find_map(|(h, u, w)| {
         let [c, s] = h.along;
@@ -184,7 +195,7 @@ fn on_deck([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
         let (u, w) = (u + dx * c + dz * s, w + dz * c - dx * s);
         let here = top(u, w)?;
         let rise = top(u + 1.0, w).map_or(0.0, |ahead| ahead - here);
-        Some((here, runoff(rise * rise)))
+        Some((here, runoff(rise * rise), [rise * c, rise * s]))
     })
 }
 
@@ -220,7 +231,7 @@ fn limit_walk(raw: &[f32; 25], x: f32, z: f32, h: &mut f32, slope: &mut [f32; 2]
 }
 
 /// Differentiate the same continuous spline used for contact, including between metre knots.
-pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Option<(f32, f32)> {
+pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Option<Graded> {
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
         if p.gstep != STEP { return None; }
@@ -318,7 +329,7 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
         if ground && grade2 >= 26.0 {
             return None;
         }
-        (walk || (h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff(grade2)))
+        (walk || (h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff(grade2), slope))
     }))
 }
 
