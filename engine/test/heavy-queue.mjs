@@ -935,8 +935,10 @@ try {
       ['forty-one', `${numbered(41).join('\n')}\n`, `${numbered(41).slice(1).join('\n')}\n`, '40 of 41 lines'],
       ['long', `${numbered(120).join('\n')}\n`, `${numbered(120).slice(-40).join('\n')}\n`, '40 of 120 lines'],
       ['long-open', numbered(120).join('\n'), numbered(120).slice(-40).join('\n'), '40 of 120 lines'],
-      ['big', `${wide.join('\n')}\n`, `${wide.slice(-40).join('\n')}\n`, `40 lines of ${Math.round(Buffer.byteLength(`${wide.join('\n')}\n`) / 1024)} KB log`],
+      ['big', `${wide.join('\n')}\n`, `${wide.slice(-40).join('\n')}\n`, `40 lines of ${Math.ceil(Buffer.byteLength(`${wide.join('\n')}\n`) / 1024)} KB log`],
       ['one-line', `${'z'.repeat(3 << 20)}\n`, `${'z'.repeat(65_535)}\n`, '64 KB of 3.0 MB log'],
+      // The cut goes through a character of two, three or four bytes, of which one, two or three are left.
+      ...['é', '€', '🚗'].map((c, i) => [`split-${i + 2}`, `${c}${'a'.repeat(65_535 - i)}`, 'a'.repeat(65_535 - i), '64 KB of 65 KB log']),
     ]) {
       put(id, text)
       same(id, [], `[heavy: showing last ${shown}${hint(id)}${tail}${foot(id)}`, `wait says it shows the last ${shown}`)
@@ -948,10 +950,18 @@ try {
     same('pruned', ['--full'], `[heavy: no output left at ${of('pruned')}]\n${foot('pruned')}`, 'and wait --full says it is gone')
     const head = spawnSync('bash', ['-c', '"$0" "$1" wait one-line --full | head -c 5; echo " ${PIPESTATUS[0]}"', process.execPath, HEAVY], { env, encoding: 'utf8', timeout: 60_000 })
     check(head.stdout === 'zzzzz 3\n' && head.stderr === '', `a reader that stops early does not change the exit code (${head.stdout.trim()}${head.stderr.trim()})`)
-    if (existsSync('/dev/full')) {
-      const out = openSync('/dev/full', 'w'), r = spawnSync(process.execPath, [HEAVY, 'wait', 'long', '--full'], { env, encoding: 'utf8', stdio: ['ignore', out, 'pipe'], timeout: 60_000 })
+    if (existsSync('/dev/full')) for (const id of ['long', 'empty', 'pruned']) for (const args of [[id], [id, '--full']]) {
+      const out = openSync('/dev/full', 'w'), r = spawnSync(process.execPath, [HEAVY, 'wait', ...args], { env, encoding: 'utf8', stdio: ['ignore', out, 'pipe'], timeout: 60_000 })
       closeSync(out)
-      check(r.status === 1 && r.stderr.startsWith(`heavy: could not write out all of ${of('long')}: `), `a full disk is not a whole log (exit ${r.status}, ${r.stderr.trim()})`)
+      check(r.status === 1 && r.stderr.startsWith(`heavy: could not print all of the output of ${id} (exit 3): ENOSPC`) && r.stderr.endsWith(`; log ${of(id)}\n`), `wait ${args.join(' ')} on a full disk fails (exit ${r.status}, ${r.stderr.trim()})`)
+    }
+    // The log and its own line fit, and the disk is full at a note after them.
+    appendFileSync(join(dir, 'log.jsonl'), `${JSON.stringify({ id: 'noted', cls: 'cpu', kind: 'cpu', label: 'noted', submitted: t0, started: t0, ended: t0 + 1000, waitMs: 0, runMs: 1000, code: 0, how: 'ok', ramMb: 9000, peakRamMb: 100, ramSource: 'flag' })}\n`)
+    const noteHook = join(home, 'note-full.mjs')
+    for (const [code, want] of [['ENOSPC', 1], ['EPIPE', 0]]) {
+      writeFileSync(noteHook, `const write = process.stdout.write; process.stdout.write = function (part, ...a) { return String(part).startsWith('heavy: note: ') ? (a.at(-1)(Object.assign(new Error('${code}: as told'), { code: '${code}' })), false) : write.call(this, part, ...a) }\n`)
+      const r = heavy({ ...env, NODE_OPTIONS: `--import=${noteHook}` }, ['wait', 'noted'])
+      check(r.code === want && r.stdout.startsWith('\nheavy: noted ok (exit 0)') && (want ? r.stderr.startsWith('heavy: could not print all of the output of noted (exit 0): ENOSPC') : r.stderr === ''), `${code} at a note after the log exits ${want} (${r.code}, ${r.stderr.trim()})`)
     }
 
     const files = () => JSON.stringify([readdirSync(dir), readFileSync(join(dir, 'log.jsonl'), 'utf8')]), before = files(), help = heavy(env, ['help', 'wait']).stdout
@@ -984,10 +994,11 @@ try {
     writeFileSync(join(bin, 'my-tool'), echo, { mode: 0o755 })
     writeFileSync(join(bin, 'not-executable'), echo, { mode: 0o644 })
     writeFileSync(join(cwd, 'here-only'), echo, { mode: 0o755 })
+    writeFileSync(join(cwd, 'my-file'), echo, { mode: 0o644 })
     const hint = (name) => `heavy: "${name}" before "--" is not an executable — did you mean --label ${name} -- <cmd>?\n`
     for (const args of [
       ...['cpu', 'gpu', 'ml', 'split'].map((kind) => [kind, 'my-label', '--', 'echo', 'hi']), ['cpu', '--ram', '100', 'my-label', '--', 'echo', 'hi'],
-      ...['a-folder', 'bin-folder', 'not-executable'].map((name) => ['cpu', name, '--', 'echo', 'hi']),
+      ...['a-folder', 'bin-folder', 'not-executable', 'my-file', './my-file', './a-folder', bin, './nothing'].map((name) => ['cpu', name, '--', 'echo', 'hi']), ['cpu', 'my-label', '--'], ['cpu', './a-folder', '--'],
     ]) for (const way of [args, ['submit', ...args]]) {
       const r = at(way, { PATH }), name = args[args.indexOf('--') - 1]
       check(r.code === 2 && r.stdout === '' && r.stderr === hint(name), `${way.join(' ')} is refused with the hint (exit ${r.code}, ${r.stderr.trim()})`)
@@ -997,14 +1008,14 @@ try {
     check(!existsSync(dir) && !existsSync(join(home, '.cache', 'vw-heavy')), 'none of them made a ticket, a log or a job folder')
 
     for (const [args, says] of [
-      [['env', '--', 'echo', 'hi'], 'hi'], [['my-tool', '--', 'hi'], 'ran -- hi'], [['./here-only', '--', 'hi'], 'ran -- hi'], [['--label', 'my-label', '--', 'echo', 'hi'], 'hi'], [['echo', 'my-label', '--', 'hi'], 'my-label -- hi'],
+      [['env', '--', 'echo', 'hi'], 'hi'], [['my-tool', '--', 'hi'], 'ran -- hi'], [['./here-only', '--', 'hi'], 'ran -- hi'], [[join(cwd, 'here-only'), '--', 'hi'], 'ran -- hi'], [['my-tool', '--'], 'ran --'], [['--label', 'my-label', '--', 'echo', 'hi'], 'hi'], [['echo', 'my-label', '--', 'hi'], 'my-label -- hi'],
       [['--', 'my-tool', '--', 'hi'], 'ran -- hi'],
     ]) {
       const r = at(['cpu', ...args], { PATH })
       check(r.code === 0 && r.stdout.includes(`\n${says}\n`) && r.stderr === '', `cpu ${args.join(' ')} runs (exit ${r.code}, ${r.stderr.trim()})`)
     }
     const sent = at(['submit', 'cpu', 'env', '--', 'true'])
-    check(sent.code === 0 && (await logged(home, 7)).at(-1)?.code === 0, 'and submit takes such a command too')
+    check(sent.code === 0 && (await logged(home, 9)).at(-1)?.code === 0, 'and submit takes such a command too')
     // (A file here with no ./ is not what runs, and a command after heavy.ts's own -- is as it was written: the job says so itself.)
     for (const args of [['here-only', '--', 'hi'], ['--', 'my-label', '--', 'hi']]) { const r = at(['cpu', ...args]); check(r.code === 127 && r.stdout.includes('could not start'), `cpu ${args.join(' ')} is left to the job (exit ${r.code})`) }
   }
@@ -1016,16 +1027,21 @@ try {
     mkdirSync(dir, { recursive: true })
     for (const id of ['stale', 'late']) mkdirSync(join(home, '.cache', 'vw-heavy', id), { recursive: true })
     writeFileSync(file, Array.from({ length: 10_000 }, (_, i) => record(`job-${i}`)).join(''))
-    // Each read takes 100 ms more, and how many there were is said at the end, with the time from the first.
+    // Each read takes SLOW ms more (100), and when each began is said at the end, from the first.
     const hook = join(home, 'slow-read.mjs'), seen = join(home, 'reads.json')
     writeFileSync(hook, `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'
-      const read = fs.readFileSync; let reads = 0, from = 0
-      fs.readFileSync = (path, ...a) => { if (path !== ${JSON.stringify(file)}) return read(path, ...a); from ||= Date.now(); if (++reads === 4 && process.env.ENDS) fs.appendFileSync(path, process.env.ENDS); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); return read(path, ...a) }
-      process.on('exit', () => fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ reads, ms: Date.now() - from })))
+      const read = fs.readFileSync; let from = 0; const at = []
+      fs.readFileSync = (path, ...a) => { if (path !== ${JSON.stringify(file)}) return read(path, ...a); from ||= Date.now(); if (at.push(Date.now() - from) === 4 && process.env.ENDS) fs.appendFileSync(path, process.env.ENDS); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.SLOW ?? 100)); return read(path, ...a) }
+      process.on('exit', () => fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ at, reads: at.length, ms: Date.now() - from })))
       syncBuiltinESMExports()\n`)
     const ask = (id, more = {}) => { const r = heavy({ ...env, NODE_OPTIONS: `--import=${hook}`, ...more }, ['cancel', id]); return { ...r, ...JSON.parse(readFileSync(seen, 'utf8')) } }
     const stale = ask('stale')
     check(stale.code === 1 && stale.stdout === 'heavy: no live job stale\n' && stale.ms >= 1900 && stale.ms < 4000 && stale.reads > 1 && stale.reads <= 15, `a folder with no end to its job is given 2 s (${stale.ms} ms, ${stale.reads} looks)`)
+    // (The first look counts too: at 900 ms each there was a fourth, begun at 2.9 s.)
+    for (const slow of [900, 2100]) {
+      const r = ask('stale', { SLOW: String(slow) })
+      check(r.code === 1 && r.stdout === 'heavy: no live job stale\n' && r.at.every((ms) => ms < 2000) && (slow < 2000 ? r.reads >= 2 && r.reads <= 3 : r.reads === 1), `no look is begun after 2 s where each takes ${slow} ms (at ${r.at.join(', ')} ms, over at ${r.ms})`)
+    }
     const late = ask('late', { ENDS: record('late') })
     check(late.code === 1 && late.stdout === 'heavy: no live job late (already ended: ok, exit 0)\n' && late.reads === 4, `one logged meanwhile is found at once (${late.ms} ms, ${late.reads} looks)`)
     const never = ask('never')

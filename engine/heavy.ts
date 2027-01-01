@@ -755,38 +755,44 @@ function submit(kind: string, args: string[], { prio = 'normal', label = '', vra
   return { id, runnerPid: runner.pid, position: ticket.positionAtSubmit, log: join(jobDir(id), 'out.log') }
 }
 
-/** Up to `bytes` of `file` from `at`, as text. */
-const readPart = (file: string, at: number, bytes: number) => {
+/** Up to `bytes` of `file` from `at`. */
+const readBytes = (file: string, at: number, bytes: number) => {
   const fd = openSync(file, 'r')
-  try { const buf = Buffer.alloc(bytes); return buf.subarray(0, readSync(fd, buf, 0, bytes, at)).toString('utf8') } finally { closeSync(fd) }
+  try { const buf = Buffer.alloc(bytes); return buf.subarray(0, readSync(fd, buf, 0, bytes, at)) } finally { closeSync(fd) }
 }
+const readPart = (file: string, at: number, bytes: number) => readBytes(file, at, bytes).toString('utf8')
 const TAIL_LINES = 40, TAIL_BYTES = 64 * 1024
 /**
  * The last 40 lines of a job's output, out of its last 64 KB (never the whole file: a bake prints its whole result,
  * about 160 MB), under a line that says so where there was more. A newline at the end does not begin another line.
  */
 function endOfLog(file: string) {
-  const size = statSync(file).size, text = readPart(file, Math.max(0, size - TAIL_BYTES), TAIL_BYTES)
+  const size = statSync(file).size, bytes = readBytes(file, Math.max(0, size - TAIL_BYTES), TAIL_BYTES)
+  let from = 0
+  // (The rest of a character that the cut went through: up to three bytes.)
+  if (size > TAIL_BYTES) while (from < 3 && (bytes[from] & 0xc0) === 0x80) from++
+  const text = bytes.toString('utf8', from)
   const lines = text.split('\n'), atEnd = text.endsWith('\n') ? 1 : 0, count = lines.length - atEnd
   if (size <= TAIL_BYTES && count <= TAIL_LINES) return text
   // (Lines so long that 40 whole ones are not in what was read: the first is cut.)
   const shown = count > TAIL_LINES ? `${TAIL_LINES} lines` : `${TAIL_BYTES / 1024} KB`
-  const all = size <= TAIL_BYTES ? `${TAIL_LINES} of ${count} lines` : `${shown} of ${size < 1024 * 1024 ? `${Math.round(size / 1024)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`} log`
+  const all = size <= TAIL_BYTES ? `${TAIL_LINES} of ${count} lines` : `${shown} of ${size < 1024 * 1024 ? `${Math.ceil(size / 1024)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`} log`
   return `[heavy: showing last ${all}; full output in ${file} or pass --full to heavy.ts wait]\n${lines.slice(-TAIL_LINES - atEnd).join('\n')}`
 }
-/** Prints a job's whole output, a part at a time. Of one that cannot be read it says so; a reader that has gone (`| head`) ends it. */
+/** What the first write of `print` that failed said. */
+let printFailed: Error | null = null
+/** Writes to stdout as console.log does, but keeps what goes wrong (a full disk, a reader that has gone), and prints no more after it. */
+async function print(part: string | Uint8Array) {
+  if (!printFailed) printFailed = await new Promise<Error | null>((done) => { process.stdout.write(part, (e) => { done(e ?? null) }) })
+}
+const codeOf = (e: unknown) => (e instanceof Error && 'code' in e ? e.code : undefined)
+/** Prints a job's whole output, a part at a time. Of one that cannot be read it says so. */
 async function printLog(file: string) {
-  let failed: NodeJS.ErrnoException | null | undefined
-  process.stdout.on('error', () => { /* `failed` has it */ })
   try {
-    for await (const part of createReadStream(file)) {
-      failed = await new Promise<Error | null | undefined>((done) => { process.stdout.write(part, done) })
-      if (failed) break
-    }
+    for await (const part of createReadStream(file)) { await print(part); if (printFailed) return }
   } catch (e) {
-    console.log((e as NodeJS.ErrnoException).code === 'ENOENT' ? `[heavy: no output left at ${file}]` : `[heavy: could not read ${file}: ${e instanceof Error ? e.message : e}]`)
+    await print(codeOf(e) === 'ENOENT' ? `[heavy: no output left at ${file}]\n` : `[heavy: could not read ${file}: ${e instanceof Error ? e.message : e}]\n`)
   }
-  if (failed && failed.code !== 'EPIPE') throw new Error(`could not write out all of ${file}: ${failed.message}`)
 }
 const KEEP_LOG = 2 * 1024 * 1024
 /** Cuts a finished job's output to its first and last 2 MB, so the job folders stay small. */
@@ -1066,30 +1072,33 @@ async function waitFor(id: string, maxMs = Infinity, full = false) {
   for (;;) {
     const ended = readLog().findLast((e) => e.id === id)
     if (ended) {
+      process.stdout.on('error', () => { /* `print` keeps it */ })
       const log = join(jobDir(id), 'out.log')
       let tail = ''
       if (full) await printLog(log)
       else try { tail = endOfLog(log) } catch { /* pruned */ }
       const why = sanitizeReason(ended.cancelReason)
-      console.log(`${tail}\nheavy: ${id} ${ended.how} (exit ${ended.code}${why ? `; reason: ${why}` : ''}): waited ${secs(ended.waitMs)}, ran ${secs(ended.runMs)}; log ${log}`)
+      await print(`${tail}\nheavy: ${id} ${ended.how} (exit ${ended.code}${why ? `; reason: ${why}` : ''}): waited ${secs(ended.waitMs)}, ran ${secs(ended.runMs)}; log ${log}\n`)
       if (ended.cls === 'gpu') {
         // The tickets, then the log again: a job that ends loses its ticket before it is logged, and may do so meanwhile.
         const live = liveTickets({ readOnly: true }), { sameClass, sharedMs } = findJobOverlaps(ended, readLog(), live), extra = sameClass.length - 5
         const peers = sameClass.slice(0, 5).map((p) => `${p.label || p.id} (${secs(p.overlapMs)})`).join(', ')
-        if (sameClass.length) console.log(`heavy: note: overlapped ${sameClass.length} GPU job(s) (${secs(sharedMs)} shared): ${peers}${extra > 0 ? `, +${extra} more` : ''}${ended.exclusive || ended.alone ? '' : ' (use --exclusive if timing-sensitive)'}`)
+        if (sameClass.length) await print(`heavy: note: overlapped ${sameClass.length} GPU job(s) (${secs(sharedMs)} shared): ${peers}${extra > 0 ? `, +${extra} more` : ''}${ended.exclusive || ended.alone ? '' : ' (use --exclusive if timing-sensitive)'}\n`)
       }
       const noise = outsideNoiseNote(ended)
-      if (noise) console.log(noise)
+      if (noise) await print(`${noise}\n`)
       const gpuNote = outsideGpuNote(ended)
-      if (gpuNote) console.log(gpuNote)
+      if (gpuNote) await print(`${gpuNote}\n`)
       // (One that failed may have ended before it took what it needs.)
       const ramNote = ended.how === 'ok' && ended.code === 0 ? ramOverReserveAdvice(ended.ramMb, ended.peakRamMb, ended.ramSource ?? null) : null
       if (ramNote) {
         const { reservedMb, peakMb, unusedMb, suggestedMb } = ramNote, flag = ramNote.ramSource === 'flag'
         const fix = flag ? `${ended.label ? 'omit --ram to auto-size or ' : ''}pass --ram ${suggestedMb}`
           : `${ended.label ? `future runs with --label ${ended.label} auto-size from recent peaks, or ` : ''}pass --ram ${suggestedMb}${ended.label ? '' : ' or a --label to auto-size'}`
-        console.log(`heavy: note: reserved ${reservedMb} MB RAM${flag ? ' (--ram)' : ''}, peaked at ${peakMb} MB (${unusedMb} MB unused; ${fix})`)
+        await print(`heavy: note: reserved ${reservedMb} MB RAM${flag ? ' (--ram)' : ''}, peaked at ${peakMb} MB (${unusedMb} MB unused; ${fix})\n`)
       }
+      // (A reader that has gone, as in `| head`, had what it wanted.)
+      if (printFailed && codeOf(printFailed) !== 'EPIPE') throw new Error(`could not print all of the output of ${id} (exit ${ended.code}): ${printFailed.message}; log ${log}`)
       return ended.code ?? 1
     }
     // A job whose runner and job have both ended with no exit record is logged as lost here (never as done).
@@ -1969,11 +1978,16 @@ function status({ last = 10, json = false }: { last?: number; json?: boolean } =
 function cancel(id: string, reason?: string): number {
   const t = readTicket(id), because = (why: string | undefined) => (why ? `: ${why}` : '')
   if (!t) {
-    const find = () => readLog().findLast((e) => e.id === id)
+    const until = Date.now() + 2000, find = () => readLog().findLast((e) => e.id === id)
     let ended = find()
     // A job loses its ticket just before it is logged. (Of one that never was there is no folder, and no wait.)
-    // By the clock, as each look reads the whole log: 40 looks at a long one took 2.6 s.
-    for (let left, until = Date.now() + 2000; !ended && (left = until - Date.now()) > 0 && existsSync(jobDir(id));) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(50, left)); ended = find() }
+    // By the clock from before the first look, and none begun after it: each reads the whole log, which can take a second.
+    while (!ended && existsSync(jobDir(id))) {
+      const left = until - Date.now()
+      if (left > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(50, left))
+      if (Date.now() >= until) break
+      ended = find()
+    }
     const why = sanitizeReason(ended?.cancelReason)
     console.log(`heavy: no live job ${id}${ended ? ` (already ended: ${ended.how}, exit ${ended.code ?? '-'}${why ? `; reason: ${why}` : ''})` : ''}`)
     return 1
@@ -2067,20 +2081,15 @@ export function parseHeavyArgs(argv: string[]) {
   return { opts, rest, separated }
 }
 
-/** Whether a job submitted from here could run `name`: a path, a file in this folder, or a program on PATH. */
+/** Whether a job submitted from here could run `name`: an executable file by its path or in this folder, or a program on PATH. */
 function runnable(name: string) {
-  const isFile = (path: string) => { try { return statSync(path).isFile() } catch { return false } }
-  if (name.includes('/') || isFile(name)) return true
-  return (process.env.PATH ?? '/bin:/usr/bin').split(delimiter).some((dir) => {
-    const path = resolve(dir, name)
-    try { accessSync(path, constants.X_OK) } catch { return false }
-    return isFile(path)
-  })
+  const executable = (path: string) => { try { accessSync(path, constants.X_OK); return statSync(path).isFile() } catch { return false } }
+  return executable(resolve(name)) || (!name.includes('/') && (process.env.PATH ?? '/bin:/usr/bin').split(delimiter).some((dir) => executable(resolve(dir, name))))
 }
 /** What is wrong with `cpu my-label -- <cmd>`, a label without its --label that would be run as the command; or null. After a `--` of heavy.ts's own the command is as it was meant. */
 function strayLabel(kind: string, { rest, separated }: { rest: string[]; separated: boolean }): string | null {
   const [name] = rest, wholeCommand = KINDS[kind].argv(rest)[0] === name
-  if (separated || !wholeCommand || rest.length < 3 || rest[1] !== '--' || runnable(name)) return null
+  if (separated || !wholeCommand || rest[1] !== '--' || runnable(name)) return null
   return `heavy: "${name}" before "--" is not an executable${name.startsWith('-') ? `, nor an option of heavy.ts ${kind} (see its --help)` : ` — did you mean --label ${name} -- <cmd>?`}`
 }
 
