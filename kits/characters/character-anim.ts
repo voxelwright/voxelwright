@@ -359,7 +359,11 @@ export interface CharacterAnimInstance {
   /** Getting up after a fall: how far the body was last moved onto what carries it, and when (seconds into the rise). */
   letDown: { since: number; dy: number }
   /** Height of the heavy landing, whether the take is still playing, and each ankle's last uncorrected height and lift (-1 when free). */
-  landed: { y: number; inTake: boolean; blending: boolean; ankle: Float64Array; lift: Float64Array }
+  landed: {
+    y: number; since: number; inTake: boolean; blending: boolean; ankle: Float64Array; lift: Float64Array
+    /** A sole sample resting on the lip and its world coordinates. */
+    contact: { at: number; x: number; z: number; off: boolean; dx: number; dz: number }[]
+  }
   /** Searches the motion set its figure wears, if it does (`motion-match.ts`), and whether that is what plays. */
   matcher: Matcher | null
   matched: boolean
@@ -549,7 +553,10 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     basePlanRate: 1,
     wasInCar: false,
     letDown: { since: Infinity, dy: 0 },
-    landed: { y: NaN, inTake: false, blending: false, ankle: new Float64Array(2), lift: new Float64Array(2) },
+    landed: {
+      y: NaN, since: 0, inTake: false, blending: false, ankle: new Float64Array(2), lift: new Float64Array(2),
+      contact: [0, 1].map(() => ({ at: -1, x: 0, z: 0, off: false, dx: 0, dz: 0 })),
+    },
     matcher: null,
     matched: false,
     treads: 0, shoeUp: [0, 0],
@@ -3643,8 +3650,10 @@ function keepLandedSoles(inst: CharacterAnimInstance, p: Person, anchor: ArrayLi
     landed.y = p.at[1]
     landed.lift.fill(0)
     landed.ankle.fill(NaN)
+    for (const contact of landed.contact) contact.dx = contact.dz = 0
   }
   landed.inTake = heavy
+  landed.since = heavy ? 0 : landed.since + dt
   landed.blending = heavy || landed.blending && inst.inertializer.active
   // A shuffle need never lift either foot clear of a kerb. Ease out when the next move starts, too.
   const moving = p.footMotion ? p.footMotion.requested > 0 :
@@ -3653,6 +3662,10 @@ function keepLandedSoles(inst: CharacterAnimInstance, p: Person, anchor: ArrayLi
     (heavy || !p.climbing && !p.crouching && !p.move && !p.moveName && (!moving || landed.blending))
   const scale = Math.hypot(m[4], m[5], m[6]), y = anchor[1] + m[13]
   const cx = p.at[0], cz = p.at[2], middle = stands ? shoeSurface(ground, cx, cz, landed.y) : NaN
+  const continuous = stands && roadUnder(inst, p)
+  // The landing can roll a foot a cell sideways. Narrow that margin as the body settles over 0.4 s.
+  const roll = landed.blending ? 1 : Math.max(0, 1 - landed.since / 0.4)
+  const rim = continuous ? 0 : 0.05 + roll
   const { points, count } = skinShoes(cacheSupportSkin(inst.asset), inst.currJoints, 0, m, anchor)
   let lifted = false
   for (let k = 0; k < 2; k++) {
@@ -3660,44 +3673,75 @@ function keepLandedSoles(inst: CharacterAnimInstance, p: Person, anchor: ArrayLi
     const leg = k ? rig.legR : rig.legL, f = leg[2] * 16
     const ax = anchor[0] + m[12] + m[0]*wm[f+12] + m[8]*wm[f+14]
     const az = anchor[2] + m[14] + m[2]*wm[f+12] + m[10]*wm[f+14]
-    let sole = Infinity, floor = -Infinity
+    const contact = landed.contact[k], shoe = inst.shoes[k]
+    const settled = !roll && !shoe.step
+    if (!settled || continuous || !stands) { contact.at = -1; contact.off = false }
+    let sole = Infinity, floor = -Infinity, need = -Infinity, at = -1, px = 0, pz = 0, lower = false
     for (let i = 0; i < count; i += 4) if (points[i] === 3+k) sole = Math.min(sole, points[i+2])
-    // A foot can roll a cell across a lip in the blend. Afterwards only look ahead of a moving
-    // shoe, never behind it, so it can come down as soon as the last part of its sole clears the lip.
-    const rim = landed.blending ? 1.05 : 0.05
-    const vx = inst.toesGo[3*k], vz = inst.toesGo[3*k+2], speed = Math.hypot(vx, vz)
-    const lead = !landed.blending && speed > 0.5 ? Math.min(0.12, 0.5 / speed) : 0
-    if (stands) for (let i = 0; i < count; i += 4) {
+    // Keep the point of contact on the lip through idle sway. A step or a slide releases it.
+    let dx = 0, dz = 0
+    if (contact.at >= 0) {
+      dx = contact.x - points[contact.at+1]; dz = contact.z - points[contact.at+3]
+      if (Math.hypot(dx, dz) > 0.15) { contact.at = -1; dx = dz = 0 }
+    }
+    if (stands && !contact.off) for (let i = 0; i < count; i += 4) {
       if (points[i] !== 3+k || points[i+2] > sole + 1) continue
-      const x = points[i+1], z = points[i+3], dx = x - ax, dz = z - az, pad = rim / Math.max(0.3, Math.hypot(dx, dz))
-      let sx = x + dx * pad, sz = z + dz * pad, h = shoeSurface(ground, sx, sz, landed.y)
-      if (lead && h < landed.y - ROAD_OFF && h < middle - ROAD_OFF) {
-        sx += vx * lead
-        sz += vz * lead
+      const x = points[i+1] + dx, z = points[i+3] + dz, pad = rim / Math.max(0.3, Math.hypot(x - ax, z - az))
+      let sx = x + (x - ax) * pad, sz = z + (z - az) * pad, h = shoeSurface(ground, sx, sz, landed.y)
+      // Only a real step has a destination. holdShoes winds the planted offset back to zero.
+      if (!continuous && shoe.step && h < landed.y - ROAD_OFF && h < middle - ROAD_OFF) {
+        sx -= shoe.byX
+        sz -= shoe.byZ
         h = shoeSurface(ground, sx, sz, landed.y)
       }
-      if (Math.abs(h - landed.y) <= ROAD_OFF) floor = Math.max(floor, h)
-      else if (Math.abs(middle - landed.y) <= ROAD_OFF && Math.abs(h - middle) <= 2 * ROAD_RELIEF) {
+      if (Math.abs(h - landed.y) > ROAD_OFF || Math.abs(h - middle) > ROAD_OFF) {
+        if (!continuous && h < middle - ROAD_OFF) lower = true
+        if (!(Math.abs(middle - landed.y) <= ROAD_OFF && Math.abs(h - middle) <= 2 * ROAD_RELIEF)) continue
         // A continuous grade can run out of the half-cell band at the toe. Extend the slope measured
         // inside the band only where it still meets the surface within a millimetre. A step breaks it.
         const near = shoeSurface(ground, cx + (sx - cx) / 5, cz + (sz - cz) / 5, landed.y)
         const onGrade = middle + 5 * (near - middle)
-        if (Math.abs(near - landed.y) <= ROAD_OFF && Math.abs(h - onGrade) < 0.01) floor = Math.max(floor, onGrade)
+        if (!(Math.abs(near - landed.y) <= ROAD_OFF && Math.abs(h - onGrade) < 0.01)) continue
+      }
+      if (!Number.isFinite(h)) continue
+      floor = Math.max(floor, h)
+      if (h - points[i+2] > need) {
+        need = h - points[i+2]
+        at = i; px = sx; pz = sz
       }
     }
-    const need = floor - sole, ankle = y + m[1]*wm[f+12] + m[5]*wm[f+13] + m[9]*wm[f+14]
+    // Only while rolling onto a lip do we need to clear it with the whole sole.
+    // On a grade the ankle is already pitched. Compare each point to the road directly beneath it.
+    if (!continuous && (!settled || lower && contact.at < 0)) need = floor - sole
+    if (settled && lower && contact.at < 0) {
+      contact.off = at < 0
+      if (at >= 0) {
+        contact.at = at
+        contact.x = px; contact.z = pz
+        dx = px - points[at+1]; dz = pz - points[at+3]
+      }
+    }
+    const ankle = y + m[1]*wm[f+12] + m[5]*wm[f+13] + m[9]*wm[f+14]
     const step = Number.isFinite(landed.ankle[k]) ? ankle - landed.ankle[k] : 0, pace = dt * 8
     landed.ankle[k] = ankle
     // Cancel the ankle's own travel into or away from the ground. Ease any additional correction at 80 cm/s.
     const lift = Math.max(0, landed.lift[k] - Math.max(0, step) - pace,
       Math.min(need, landed.lift[k] + Math.max(0, -step) + pace))
     landed.lift[k] = lift
-    if (lift < 1e-4) {
-      if (!stands || (!landed.blending && sole - (Number.isFinite(floor) ? floor : landed.y) > 0.55)) landed.lift[k] = -1
+    // Apply the same speed limit sideways when a point on the lip takes hold or lets go.
+    const weight = Math.min(1, lift / 0.5)
+    const ux = dx * weight - contact.dx, uz = dz * weight - contact.dz
+    const distance = Math.hypot(ux, uz), part = distance > pace ? pace / distance : 1
+    contact.dx += ux * part; contact.dz += uz * part
+    if (lift < 1e-4 && Math.hypot(contact.dx, contact.dz) < 1e-4) {
+      const up = sole - (Number.isFinite(floor) ? floor : landed.y)
+      if (!stands || (!landed.blending && up > 0.55)) landed.lift[k] = -1
       continue
     }
     quatFromMat(wm, f, FOOT_Q, 0)
-    fitLeg(inst, leg, wm[f+12], wm[f+13] + lift / scale, wm[f+14], 1, FOOT_Q)
+    const x = (m[0]*contact.dx + m[2]*contact.dz) / (scale * scale)
+    const z = (m[8]*contact.dx + m[10]*contact.dz) / (scale * scale)
+    fitLeg(inst, leg, wm[f+12] + x, wm[f+13] + lift / scale, wm[f+14] + z, 1, FOOT_Q)
     lifted = true
   }
   if (landed.lift[0] < 0 && landed.lift[1] < 0) landed.y = NaN
