@@ -757,6 +757,20 @@ test('240 Hz • up at once after an interruption, Space does not add to the lau
   }
 })
 
+test('60 Hz • put elsewhere before a late answer to its launch, a body does not rise', () => {
+  for (const late of [8, 12]) for (const after of [0, 1, 2, 3]) {
+    const { me, pad, frame, rise } = rig(60), [x, y, z] = me.feet!.at
+    pad.late = late
+    me.requestGroundJump(60)
+    for (let i = 0; i <= after; i++) frame()
+    me.standAt([x + 4, y, z])
+    let apex = rise(late + 3)
+    pad.late = 0
+    apex = Math.max(apex, rise(60))
+    assert.ok(apex < 0.5, `${late} late, moved ${after} on: rose ${apex}`)
+  }
+})
+
 test('whatever ended a launch, the next ordinary jump is no higher than an ordinary one', () => {
   const ends: [string, (me: Me) => void][] = [...interruptions, ['nothing else', () => {}], ['place', me => { const [x, y, z] = me.feet!.at; me.standAt([x + 4, y, z]) }], ['new body', me => { me.walk(false); me.walk(true) }]]
   const told: string[] = []
