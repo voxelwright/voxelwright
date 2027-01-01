@@ -147,8 +147,27 @@ export function nearEdge(inst: CharacterAnimInstance, p: Person, anchor: ArrayLi
   return Boolean(p.packed && p.chest && hangs(p.chest, PACK, eye))
 }
 
-/** Settles whether `p` is hidden in this frame: at once when something would be cut, and shown again once all has been well clear for a moment. */
+/** How long they take to come in when they are shown again (seconds). */
+const IN = 0.15
+/** The eye's distance from the head at which they are gone as a whole, and from which they are solid (cells). With it at their head the picture has an arm or a back at 3 to 5
+ *  cells for a few frames at a time, between two of the near edge's cuts: that is a flash and not somebody seen. */
+const GONE = 2, SOLID = 3.5
+/** How much of the player's own figure is drawn (the shader's `fade`): by how near the eye is to the head, and from a fifth to all when they have just been shown again. */
+export function ownFade(near: NearEye, now: number): number {
+  const k = Math.max(0, Math.min(1, (near.off - GONE) / (SOLID - GONE)))
+  return k * k * (3 - 2 * k) * Math.min(1, 0.2 + 0.8 * (now - near.back) / IN)
+}
+/** How far from the eye the corner of the near plane is, and so the farthest place at which the picture can cut anything, with a little over (cells). */
+export const pictureCorner = ({ tanHalf, aspect }: EyeView): number => PLANE * Math.sqrt(1 + tanHalf * tanHalf * (1 + aspect * aspect)) + 0.05
+
+/** Settles whether `p` is hidden in this frame, and keeps when they came back. */
 export function stepNearEye(near: NearEye, inst: CharacterAnimInstance, p: Person, anchor: ArrayLike<number>, view: EyeView, now: number): boolean {
+  const was = near.hidden, hidden = settle(near, inst, p, anchor, view, now)
+  if (was && !hidden) near.back = now
+  return hidden
+}
+/** Hidden at once when something would be cut, and shown again once all has been well clear for a moment. */
+function settle(near: NearEye, inst: CharacterAnimInstance, p: Person, anchor: ArrayLike<number>, view: EyeView, now: number): boolean {
   if (!near.close) { near.clear = NaN; return near.hidden = false }
   if (!near.hidden) {
     near.clear = NaN

@@ -11,6 +11,7 @@ import { createWeaponAnimTracker } from '../../engine/page/people.ts'
 import { WEAPON_MESHES } from '../../engine/page/weapon-mesh.ts'
 import { weaponPose } from '../../engine/page/weapon-pose.ts'
 import { createAnimInstance, crowdVariety } from '../characters/character-anim.ts'
+import { CHAR_INST_WGSL, CHAR_WGSL } from '../characters/characters-wgsl.ts'
 import { stepNearEye } from '../characters/near-eye.ts'
 import type { Person } from '../../engine/page/people.ts'
 
@@ -56,6 +57,7 @@ for (const hz of [30, 60]) for (const [what, keys, far, drawn] of [
   const moved: typeof page.render = (p, view, t) => {
     const head = [p!.at[0], p!.at[1] + (keys.length ? 11.3 : 16.5), p!.at[2]], off = view.eye.map((v, a) => v - head[a]), k = far(t) / Math.hypot(...off)
     p!.nearEye!.close = true
+    p!.nearEye!.off = far(t)
     return page.render(p, { ...view, eye: off.map((v, a) => head[a] + v * k) as V3 }, t)
   }
   const c = course({ fps: hz, render: { render: moved, treads: page.treads } } as never)
@@ -96,10 +98,50 @@ for (const [tool, ads, way] of [[null, false, 'KeyD'] as const, ...armed.map(([t
   check(near > 90 && drawn === near, `${tool ? `standing, the ${tool} ${ads ? 'aimed' : 'lowered'}` : 'jogging'}, looked up at along a wall: drawn in ${drawn} of ${near} frames, the eye ${least.toFixed(2)} cells off`)
 }
 
+// How much of a pixel the character shader draws, by its own words: of the player while they may be drawn all of it, head and torso and arms, from a little farther out than
+// the corner of the near plane, and none of what that plane could cut. Of everybody else what it was: they fade from 8.5 cells to 2, as nothing hides them in time.
+{
+  const fields = [...CHAR_INST_WGSL.replace(/\/\/.*/g, '').matchAll(/(\w+): (mat4x4f|u32|f32)/g)], at: Record<string, number> = {}
+  let words = 0
+  for (const [, name, type] of fields) { at[name] = words; words += type === 'mat4x4f' ? 16 : 1 }
+  const line = CHAR_WGSL.match(/let shown = (.*);/)![1]!.replace(/instances\[in\.slot\]\.(\w+)/g, 'inst[at.$1]').replace('length(in.worldPos - u.eye)', 'd').replace('max(', 'Math.max(')
+  const shown = new Function('inst', 'd', 'at', 'cameraNearDitherFade', `return ${line}`) as (...of: unknown[]) => number
+  const smooth = (d: number, end: number, start: number) => { const k = Math.max(0, Math.min(1, (d - end) / (start - end))); return k * k * (3 - 2 * k) }
+  check(/return smoothstep\(fadeEnd, fadeStart, camDist\);/.test(CHAR_WGSL) && words === 44, `the shader's fade is the one read here, and a figure is ${words} numbers`)
+  const c = course({ fps: 60, render: page } as never), eye = (off: number, aspect = 16 / 9, away = 1) => {
+    const r = c.step([]), p = r.p as unknown as Person, view = viewOf(c.pose, aspect), head = [p.at[0], p.at[1] + 16.5, p.at[2]], from = view.eye.map((v, a) => v - head[a]), k = off / Math.hypot(...from)
+    p.nearEye!.close = off < 9; p.nearEye!.off = off
+    return page.render(p, { ...view, up: view.up as V3, right: view.right.map((v) => v * away) as V3, forward: view.forward.map((v) => v * away) as V3, eye: from.map((v, a) => head[a] + v * k) as V3 }, r.t, [aspect * 720, 720])?.outModel
+  }
+  const corner = (aspect: number) => Math.hypot(1, Math.tan(35 * PI / 180), Math.tan(35 * PI / 180) * aspect)
+  for (const aspect of [9 / 19.5, 16 / 9, 32 / 9]) {
+    let least = Infinity, cut = 0, n = 0
+    for (let i = 0; i < 60; i++) {
+      const inst = eye(4 + i % 46 / 10, aspect)
+      if (!inst || i < 15) continue
+      n++
+      for (let d = corner(aspect) + 0.81; d < 12; d += 0.1) least = Math.min(least, shown(inst, d, at, smooth))
+      for (let d = 1; d <= corner(aspect); d += 0.05) cut = Math.max(cut, shown(inst, d, at, smooth))
+    }
+    check(n > 20 && least === 1 && cut === 0, `the player with the eye 4 to 8.5 cells off, a picture ${aspect.toFixed(2)} wide for its height: solid from ${(corner(aspect) + 0.8).toFixed(1)} cells out (least ${least.toFixed(2)}), nothing of them where the near plane could cut (${cut.toFixed(2)})`)
+  }
+  // (Looked away from, as nothing of them is cut then, and they are not hidden.)
+  const near = [2.3, 2].map((off) => { for (let i = 0; i < 90; i++) eye(off, 16 / 9, -1); return eye(off, 16 / 9, -1)?.[at.fade!] ?? NaN })
+  check(near.every((v) => v < 0.15), `with the eye at 2.3 and 2 cells from their head they are as good as gone (${near.map((v) => v.toFixed(2)).join(', ')})`)
+  eye(1); let back: number[] = []
+  for (let i = 0; i < 60; i++) { const inst = eye(6); if (inst) back.push(inst[at.fade!]!) }
+  const whole = back.indexOf(1)
+  check(back[0]! < 0.3 && whole > 5 && whole < 12 && back.every((v, i) => !i || v >= back[i - 1]!), `back in sight they come in over ${whole} frames at 60 Hz, from ${back[0]?.toFixed(2)}`)
+  const other = page.render({ at: [700, 513, 4060], seed: 99, yaw: 0, avatar: player!.name }, { ...viewOf({ x: 70, y: 53, z: 410, yaw: 0, pitch: -0.1 }) } as never, 99)?.outModel
+  let off = 0
+  if (other) for (let d = 0.5; d < 12; d += 0.1) off = Math.max(off, Math.abs(shown(other, d, at, smooth) - smooth(d, 2, 8.5)))
+  check(Boolean(other) && off < 1e-6, `somebody else fades from 8.5 cells to 2 as before (off by ${off.toFixed(6)})`)
+}
+
 // A body whose corners were dropped before anybody took its boxes: nothing is known of it, so it is left out as soon as the eye is close.
 {
   const bare = { ...player!, nodes: [...player!.nodes], staticVertices: new Float32Array(0), skinWeights: new Uint16Array(0), skinJoints: new Uint16Array(0) } as NonNullable<typeof player>
-  const near = { close: true, hidden: false, clear: NaN, shown: -Infinity, wait: 0 }
+  const near = { close: true, hidden: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: 5 }
   check(stepNearEye(near, createAnimInstance(bare, crowdVariety(1, bare.name, true)), {} as Person, [0, 0, 0], viewOf({ x: 0, y: 0, z: 100, yaw: 0, pitch: 0 }), 1),
     'a body with nothing known of its shape is left out with the eye close')
 }

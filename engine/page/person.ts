@@ -507,7 +507,7 @@ export function person(o: {
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
   // `sheltered` is the flag street pedestrians carry (`ped-system.ts`); characters.ts keeps a sheltered body's clothes dry.
   const shown: Person & { sheltered?: boolean } = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true, handR: new Float64Array(12), chest: new Float64Array(12) }
-  const nearEye: NearEye = { close: false, hidden: false, clear: NaN, shown: -Infinity, wait: 0 }, isDrawn = () => visible && !shown.nearEye?.hidden
+  const nearEye: NearEye = { close: false, hidden: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: Infinity }, isDrawn = () => visible && !shown.nearEye?.hidden
   const footMotion = { requested: 0, measured: 0, timeScale: 1, goal: [0, 0] as [number, number], quick: FOOTING }
   let pendingFootTime = 0, motorScale = 1
   // Whether rain reaches the body (#1666): an explicit overhead probe, so it holds with character GI off.
@@ -642,6 +642,7 @@ export function person(o: {
     if (!on || !at || (view === 'head' && !intoHead) || scoped || tilted()) { visible = false; return [] }
     shown.nearEye = nearEye
     nearEye.close = backNow < NEAR
+    nearEye.off = backNow
     visible = true
     const now = playClock.now() / 1000, d = turned(frame, [0, -(com[1] + LEG), 0])
     // In the air its limbs are the air's: hung from a canopy, or out to a fall of more than a jump's.

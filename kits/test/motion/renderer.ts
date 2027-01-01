@@ -56,12 +56,12 @@ folk.from.push(() => actors)
 const target: Target = { size: [1280, 720], format: 'rgba8unorm', color: {} as GPUTextureView, depth: {} as GPUTextureView }
 let last = 0, ahead = 0
 /** One frame of the page's with nobody in it but `p`: what it uploads of them, or null for somebody it leaves out. For `course({ render })`, whose every run starts its clock anew: the page's only goes on. */
-export function render(p: Person | null, view: View, t: number) {
+export function render(p: Person | null, view: View, t: number, size: Target['size'] = [1280, 720]) {
   uploads.clear()
   actors = p ? [p] : []
   if (t + ahead < last) ahead = last - t + 1
   last = t + ahead
-  folk.prepare(target, view, last)
+  folk.prepare({ ...target, size }, view, last)
   actors = []
   const instances = uploads.get('char-instances'), palette = uploads.get('char-curr-joints')
   if (!instances || !palette || !instances.length) return null
