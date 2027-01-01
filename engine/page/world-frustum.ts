@@ -28,6 +28,7 @@ export interface WorldFrustumHost {
   readonly express: boolean
   readonly leadX: number
   readonly leadZ: number
+  readonly fineScale: number
   readonly farFrom: number
   readonly turnBurstActive: boolean
   readonly compactL0Enabled: boolean
@@ -41,6 +42,7 @@ export interface WorldFrustumHost {
   plan: boolean
   isNearL0Ring(levelIndex: number, sx: number, sz: number): boolean
   protectedColumn(level: number, sx: number, sz: number): boolean
+  inFarGuard(level: number, x0: number, z0: number, x1: number, z1: number): boolean
   inBoxXZ(level: Level, sx: number, sz: number, margin?: number): boolean
   noteTeleport(graceMs?: number): void
 }
@@ -336,7 +338,15 @@ export function replanOp(host: WorldFrustumHost, eye: readonly [number, number, 
       else if (viewBand) rank = 2.2 + 0.1 * far
       else if (l0SideFill) rank = (host.compactL0Enabled ? 5.5 : 4.4) + far * 0.15 + (inF ? 0 : 0.6)
       else {
-        rank = columnAskRank({ corridor, skirt, interior, inCone30, far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: host.farFrom, stale, forwardNear200m, nearL0Ring })
+        const f = host.fineScale
+        const inFarGuard = level.index >= host.farFrom && host.inFarGuard(
+          level.index,
+          Math.floor((sx * size) / f),
+          Math.floor((sz * size) / f),
+          Math.ceil(((sx + 1) * size) / f),
+          Math.ceil(((sz + 1) * size) / f),
+        )
+        rank = columnAskRank({ corridor, skirt, interior, inCone30, far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: host.farFrom, stale, forwardNear200m, nearL0Ring, inFarGuard })
         if (driving && level.index === 0) rank += 0.5
       }
       host.asks.push({ level: level.index, sx, sz, y0, y1, rank })

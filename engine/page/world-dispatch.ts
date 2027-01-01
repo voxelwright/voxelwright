@@ -47,6 +47,7 @@ export interface WorldDispatchHost {
   readonly pendingTakeCount: number
   readonly farCovered: ((x0: number, z0: number, x1: number, z1: number) => boolean) | null
   readonly unseen: ((x0: number, z0: number, x1: number, z1: number) => boolean) | null
+  inFarGuard(level: number, x0: number, z0: number, x1: number, z1: number): boolean
   fadeUntil: number
   uploadBytes: number
   frameUploadBytes: number
@@ -111,7 +112,8 @@ export function postColumnOp(host: WorldDispatchHost, w: Maker, ask: ColumnAsk, 
   const colX0 = Math.floor((ask.sx * size) / f), colX1 = Math.ceil(((ask.sx + 1) * size) / f)
   const colZ0 = Math.floor((ask.sz * size) / f), colZ1 = Math.ceil(((ask.sz + 1) * size) / f)
   const protectedColumn = host.reach[ask.level]?.has(column(ask.sx, ask.sz)) ?? false
-  if (!protectedColumn && ((ask.level >= host.farFrom && host.farCovered?.(colX0, colZ0, colX1, colZ1)) || host.unseen?.(colX0, colZ0, colX1, colZ1))) {
+  const farGuarded = ask.level >= host.farFrom && host.inFarGuard(ask.level, colX0, colZ0, colX1, colZ1)
+  if (!protectedColumn && ((ask.level >= host.farFrom && !farGuarded && host.farCovered?.(colX0, colZ0, colX1, colZ1)) || host.unseen?.(colX0, colZ0, colX1, colZ1))) {
     for (let sy = ask.y0; sy <= ask.y1; sy++) {
       const slot = level.slot(ask.sx, sy, ask.sz)
       if (!level.awaits(slot, id)) continue

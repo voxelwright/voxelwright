@@ -50,6 +50,47 @@ export interface ColumnAskRankInput {
   readonly corridor?: number
   readonly skirt?: boolean
   readonly interior?: boolean
+  /** True when a coarse column `>= farFrom` lies inside the near `farReachCells` fallback guard (#3200). */
+  readonly inFarGuard?: boolean
+}
+
+/**
+ * Guard radius (world cells) around the eye within which coarse levels `>= farFrom` stay populated
+ * rather than being skipped to empty air by `farCovered` (#3200): `farModel` does not draw inside
+ * `farReachCells`, so rays falling through `UNREADY` sectors in `farFrom - 1` (or below its vertical
+ * span at high altitude) would otherwise drop straight to the analytic sea plane (`orSea`).
+ */
+export function farGuardRadiusCells(farReachCells: number, farFrom: number, fineScale = 1): number {
+  if (!(farReachCells > 0)) return 0
+  return farReachCells + ((WORLD_SIDE << Math.max(0, farFrom - 1)) * 2) / fineScale
+}
+
+/**
+ * True when a coarse column `[colX0..colX1] × [colZ0..colZ1]` (world cells) at `levelIndex >= farFrom`
+ * must stay populated as an `UNREADY` / high-altitude coarsening fallback instead of being skipped to
+ * empty air by `farCovered` (#3200).
+ */
+export function inFarGuard(
+  levelIndex: number,
+  levelsLength: number,
+  farFrom: number,
+  farReachCells: number,
+  fineScale: number,
+  eye: readonly [number, number, number] | null,
+  colX0: number,
+  colZ0: number,
+  colX1: number,
+  colZ1: number,
+): boolean {
+  if (!(farReachCells > 0) || levelIndex < farFrom) return false
+  if (levelIndex === levelsLength - 1) return true
+  if (!eye) return false
+  const guard = farGuardRadiusCells(farReachCells, farFrom, fineScale)
+  const ex = eye[0] / fineScale
+  const ez = eye[2] / fineScale
+  const dx = ex < colX0 ? colX0 - ex : ex > colX1 ? ex - colX1 : 0
+  const dz = ez < colZ0 ? colZ0 - ez : ez > colZ1 ? ez - colZ1 : 0
+  return dx * dx + dz * dz <= guard * guard
 }
 
 export function columnAskRank(input: ColumnAskRankInput): number {
@@ -67,7 +108,7 @@ export function columnAskRank(input: ColumnAskRankInput): number {
     ? (input.levelIndex === 0 ? 0 : input.levelIndex === 1 ? 3.0 : 4.5)
     : 6.0
   const conePenalty = input.movingFast && !input.inDriveCone ? 6 : 0
-  return (input.interior ? 15 : 0) + Math.max(0, input.far + levelBias) + near200Penalty + conePenalty + (input.inFrustum ? 0 : 25) + (input.levelIndex >= input.farFrom ? 100 : 0)
+  return (input.interior ? 15 : 0) + Math.max(0, input.far + levelBias) + near200Penalty + conePenalty + (input.inFrustum ? 0 : 25) + (input.levelIndex >= input.farFrom && !input.inFarGuard ? 100 : 0)
 }
 
 /** A column's key in the maps of what to hold off and retry: a number, so a replan makes no string for each column. */

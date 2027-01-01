@@ -1236,6 +1236,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   // Show the place once its near boxes and skyline are ready. Coarser fallback cells have lower fetch priority.
   const farFromChanged = world.farFrom !== nearLevels.length
   world.farFrom = nearLevels.length
+  world.farReachCells = farModel.listing && farModel.reach > 0 ? farModel.reach * M : 0
   world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
   if (farFromChanged && !getPodiumActive()) {
     world.setFrustum(null, false)
