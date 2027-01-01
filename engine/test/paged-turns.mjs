@@ -10,7 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { ball, boxes, rows } from '../page/edits.ts'
 import { rubbleFloorOf } from '../page/paged-effects.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
-import { fold, promote } from '../page/paged-schedule.ts'
+import { fold, prioritizeRoad, promote } from '../page/paged-schedule.ts'
 import { columnKey } from '../page/world-types.ts'
 
 const MiB = 1 << 20
@@ -410,6 +410,55 @@ test('held uploads follow a new L0 road plan before an older peripheral ask', as
   assert.equal(changed.roots[7], 3)
   const last = await r.run({ commands: [], budget: 1 })
   assert.equal(last.roots[7], 2)
+})
+
+// A maker answer is still FLYING until the worker installs it. Thousands of
+// commands were waiting on the Potrero drive, with no pool or tile misses.
+for (const express of [true, false]) test(`Potrero road and fallback pass a held seed backlog ${express ? 'at speed' : 'after braking'} (#3191)`, async t => {
+  const core = open()
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const r = new PagedRuntime({ ...core, paged_install(...args) {
+    now += 0.5 // deterministic install cost, independent of CPU load
+    return core.paged_install(...args)
+  } }, { levels: 5, words: 4 * MiB, podium: true }, async () => true)
+  const eye = [521864, 700062], eyeY = 3
+  const sector = (level, x, y, z, ask) => ({
+    type: 'seed', level, ask, provisional: 0, data: Uint32Array.of(3),
+    x, y, z,
+  })
+  const backlog = []
+  for (let level = 0; level < 5; level++) {
+    const sx = eye[0] >> (6 + level), sy = eyeY >> level, sz = eye[1] >> (6 + level)
+    for (let x = -8; x < 8; x++) for (let z = -8; z < 8; z++) {
+      if (level < 3 && Math.abs(x) < 6 && Math.abs(z) < 6) continue
+      for (let y = -4; y < 4; y++) backlog.push(sector(level, sx + x, sy + y, sz + z, backlog.length + 10))
+    }
+  }
+  // One patch of road 9.2 m ahead and 2 m below the camera, at all three resolutions.
+  const front = [0, 1, 2].map(level => {
+    const shift = 6 + level
+    return sector(level, eye[0] >> shift, 175 >> shift, 699970 >> shift, level + 1)
+  })
+  const first = await r.run({ commands: [...backlog, ...front], budget: 0 })
+  assert.ok(first.remaining > 7200 && !first.blocked)
+  const road = express ? new Map([[columnKey(0, front[0].x, front[0].z), -4.8]]) : undefined
+  const published = new Set()
+  for (let frame = 0; frame < 2; frame++) {
+    const turn = await r.run({ commands: [], budget: 0, eye, eyeY, road })
+    assert.equal(turn.rejected.length, 0)
+    for (let k = 7; k < turn.roots.length; k += 9) published.add(turn.roots[k])
+  }
+  assert.deepEqual(front.filter(s => !published.has(s.ask)).map(s => s.level), [], 'levels still waiting behind peripheral seeds')
+})
+
+test('near seeds pass only independent work and stay behind drops and style switches', () => {
+  const far = seed(12), read = paint(1, 31, 0x5518), local = seed(0)
+  const release = drop(1), replacement = seed(1), change = { type: 'furniture' }, later = seed(3)
+  const first = seed(2, 20), second = seed(2, 21)
+  const queue = [far, read, local, release, replacement, first, second, change, later]
+  prioritizeRoad(queue, undefined, 8, [31, 31])
+  assert.deepEqual(queue, [first, second, far, read, local, release, replacement, change, later])
 })
 
 test('overlapping rubble, cut and later stamp stay ordered', async () => {

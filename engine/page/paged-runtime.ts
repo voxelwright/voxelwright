@@ -50,7 +50,7 @@ export interface Turn {
   budget: number
   road?: Map<number, number>
   eyeY?: number
-  /** Current camera/eye horizontal cell `(x, z)` so the paged worker pre-warms its Bay L0 tiles ahead of impacts (#2855). */
+  /** Horizontal eye position in cells for ranking held seeds and pre-warming Bay L0 tiles. */
   eye?: readonly [number, number]
   open?: { module?: WebAssembly.Module; levels: number; words: number; furniture: boolean; podium: boolean; fine: boolean; houseQuarters?: number; treeMesh?: boolean; fittings?: boolean; tier?: number }
 }
@@ -193,6 +193,7 @@ export class PagedRuntime {
       }
     }
     const started = performance.now()
+    const backlog = this.commands.length > 0
     for (const cmd of turn.commands) {
       if (cmd.type === 'edit' && cmd.request?.impact) cmd.arrivedMs = started
       this.commands.push(cmd)
@@ -210,7 +211,9 @@ export class PagedRuntime {
       }
       return freed
     }
-    if (!this.blocked && turn.road?.size) prioritizeRoad(this.commands, turn.road, turn.eyeY ?? 0)
+    if (!this.blocked && (turn.road?.size || (backlog && turn.eye))) {
+      prioritizeRoad(this.commands, turn.road, turn.eyeY ?? 0, backlog ? turn.eye : undefined)
+    }
     if (!this.blocked) promote(this.commands)
     this.blocked = false
     const heldBoxes: Edit['box'][] = []
