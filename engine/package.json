@@ -20,7 +20,7 @@
     "check": "node test/all.mjs",
     "perf": "node perf/cli.mjs",
     "pre-push:shaders": "node test/pre-push-shader-gate.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ../scripts/typescript/check.ts",
     "sf": "node test/sf-suite.mjs",
     "postcards": "node sf/loading-postcards.ts",
     "lobby": "node test/lobby-suite.mjs"
