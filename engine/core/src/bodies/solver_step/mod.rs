@@ -1,5 +1,6 @@
 use super::*;
 
+pub(super) mod aside;
 mod aux_systems;
 mod batches;
 mod gather;

@@ -275,6 +275,13 @@ impl Live {
     }
 }
 
+impl Live {
+    /// Whether it walks or runs: on its legs, told to go somewhere, and neither swims nor flies.
+    pub(in crate::bodies) fn strides(&self) -> bool {
+        self.going() && (self.go != 0.0 || self.side != 0.0) && self.sea().is_some_and(|sea| sea.stroke.is_none())
+    }
+}
+
 /// State unique to grounded walkers and hoppers (people, creatures, frogs), plus optional flight capability.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WalkerState {

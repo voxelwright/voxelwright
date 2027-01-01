@@ -107,6 +107,7 @@ mod drawn_cars;
 mod resting;
 mod blasts;
 mod frames;
+mod aside;
 mod counts;
 pub(crate) mod anomalies;
 mod captured;
