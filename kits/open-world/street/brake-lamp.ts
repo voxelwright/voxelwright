@@ -3,11 +3,15 @@
 // crosses 8 the lamp, and the light it casts on the road and the walls, switches. So the lamp follows what the car is doing,
 // not where its speed happens to be:
 //   - lit when it is standing (under STAND_ON) or slowing down (more than BRAKE_ON cells/s^2 lost, averaged over about 30 ms);
-//   - dark again once it rolls (over STAND_OFF) and is no longer slowing (under BRAKE_OFF);
-//   - between those points nothing changes, and after any change the lamp keeps its state for HOLD s, whatever the speed
-//     does. Only a car that stands still, or brakes hard (over HARD), lights at once: nobody should ever wait for that.
+//   - dark again once it rolls (over STAND_OFF) and is no longer slowing (under BRAKE_OFF), after HOLD s, or at once when it
+//     is clearly pulling away (PULL cells/s faster than the slowest it was while lit, and gathering speed);
+//   - a car that stands still, or brakes hard (over HARD), lights at once; one that brakes from rolling speed (over ROLLING)
+//     lights at once too, unless it was lit less than HOLD s ago. Otherwise a lamp lights only HOLD s after the last time, so
+//     a car that creeps lights it once in HOLD s at most, however its speed wobbles.
 // All of it runs on the simulation clock `t` it is asked with (slow motion slows the car and this alike), one state per car,
-// and a second read at the same `t` is the first one's answer.
+// and a second read at the same `t` is the first one's answer. Where the street steps its cars only in some frames
+// (between-steps.ts, over 72 frames a second and in slow motion), the speed is looked at only in the frames that stepped it:
+// in the others the answer of the last step stands, and the same car has the same lamps at any frame rate.
 import type { Car } from './types.ts'
 
 /** Cells a second under which a car is standing, and over which (after it has been lit) it is rolling again. 10 cells are a metre. */
@@ -19,18 +23,26 @@ export const BRAKE_OFF = 4
 /** Braking this hard lights the lamps without waiting out the hold. */
 export const HARD = 40
 /** A car that barely moves: lit without waiting out the hold. */
-const STILL = 0.5
-/** Seconds a lamp keeps its state after a change. */
+export const STILL = 0.5
+/** Seconds between one lighting of a lamp and the next (and before it goes dark, unless the car pulls away). */
 export const HOLD = 3
+/** A car is pulling away once it is this much faster than the slowest it was while lit, and gathers this much speed each second. */
+export const PULL = 8
+export const GATHER = 6
+/** Over this speed a car is rolling: its braking lights at once, if the lamp has not lit for HOLD s. */
+export const ROLLING = 14
 /** Seconds over which the braking is averaged (a filter on the speed lost between reads, so it is the same at any frame rate), and how long without a read before the car is taken as new. */
 export const SPAN = 0.03
-const STALE = 0.5
+export const STALE = 0.5
 
 interface BrakeState {
   on: boolean
-  /** When the lamp last changed, and when it was last read. */
-  changed: number
+  /** When the lamp last lit and last went dark, and when it was last read. */
+  lastOn: number
+  lastOff: number
   seen: number
+  /** The lowest speed since it lit. */
+  minV: number
   /** The speed at the last read, and the cells a second each second it has been losing, averaged over SPAN. */
   lastV: number
   slowing: number
@@ -40,28 +52,33 @@ const states = new WeakMap<Car, BrakeState>()
 
 /** True when `c`'s brake lamps are lit at simulation time `t` (seconds). */
 export function brakeLampOn(c: Car, t: number): boolean {
-  const v = c.v
+  // (A reversing car is as fast as one that drives. A speed or a time that is no number changes nothing, whatever it meets.)
+  const v = Math.abs(c.v)
   let s = states.get(c)
+  if (!(Number.isFinite(v) && Number.isFinite(t))) return s?.on ?? false
   if (!s) {
-    s = { on: v < STAND_OFF, changed: -Infinity, seen: t, lastV: v, slowing: 0 }
+    s = { on: v < STAND_OFF, lastOn: -Infinity, lastOff: -Infinity, seen: t, minV: v, lastV: v, slowing: 0 }
     states.set(c, s)
     return s.on
   }
-  if (t === s.seen) return s.on
+  if (t === s.seen || c.step?.between) return s.on
   if (t < s.seen || t - s.seen > STALE) {
     // Time went back, or nobody looked for a while: begin again from what it does now.
-    s.on = v < STAND_OFF; s.changed = -Infinity; s.lastV = v; s.slowing = 0; s.seen = t
+    s.on = v < STAND_OFF; s.lastOn = s.lastOff = -Infinity; s.minV = s.lastV = v; s.slowing = 0; s.seen = t
     return s.on
   }
   const dt = t - s.seen
   s.seen = t
   s.slowing += ((s.lastV - v) / dt - s.slowing) * (1 - Math.exp(-dt / SPAN))
   s.lastV = v
-  const free = t - s.changed >= HOLD
   if (s.on) {
-    if (free && v > STAND_OFF && s.slowing < BRAKE_OFF) { s.on = false; s.changed = t }
-  } else if ((free && (v < STAND_ON || s.slowing > BRAKE_ON)) || v < STILL || s.slowing > HARD) {
-    s.on = true; s.changed = t
+    if (v < s.minV) s.minV = v
+    if (v > STAND_OFF && s.slowing < BRAKE_OFF && (t - s.lastOn >= HOLD || (v - s.minV >= PULL && s.slowing < -GATHER))) { s.on = false; s.lastOff = t }
+  } else if (
+    v < STILL || s.slowing > HARD ||
+    (t - s.lastOn >= HOLD && ((t - s.lastOff >= HOLD && (v < STAND_ON || s.slowing > BRAKE_ON)) || (v > ROLLING && s.slowing > BRAKE_ON)))
+  ) {
+    s.on = true; s.lastOn = t; s.minV = v
   }
   return s.on
 }

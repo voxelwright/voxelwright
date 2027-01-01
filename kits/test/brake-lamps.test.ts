@@ -3,9 +3,11 @@
 // the line. This drives the real traffic code (`street.frame` on a real `core.wasm`) to see the speed, then holds the lamp's
 // rule to what a player should see, at 30, 60 and 165 frames a second and in slow motion. No GPU.
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { after } from 'node:test'
 import { runDrivewaySim } from './driveway.mjs'
+import { createTurns } from '../../engine/page/turns.ts'
 import { brakeLampOn } from '../open-world/street/brake-lamp.ts'
+import { createCarsBetween } from '../open-world/street/between-steps.ts'
 import { createModelsRender } from '../open-world/street/models-render.ts'
 import { VehicleTable } from '../open-world/street/vehicles.ts'
 
@@ -21,16 +23,32 @@ const SLOWS = [1, 0.25, 0.05]
 const START = 10
 
 interface Trace { t: number[]; v: number[]; lit: boolean[]; level: number[] }
-/** One car through `seconds` of simulation time; `speed(t)` is its speed at t seconds after the start. */
-function run(make: (v: number) => any, speed: (t: number) => number, seconds: number, hz: number, slow = 1): Trace {
+/**
+ * One car through `seconds` of simulation time; `speed(t)` is its speed at t seconds after the start. `stepped`: the speed is
+ * set only in the frames the street steps its cars in (engine/page/turns.ts and between-steps.ts, as `street.frame` does), and
+ * the car is moved on by between-steps.ts in the others, as over 72 frames a second and in slow motion.
+ */
+function run(make: (v: number) => any, speed: (t: number) => number, seconds: number, hz: number, slow = 1, stepped = false, reads = 1): Trace {
   const c = make(speed(0)), out: Trace = { t: [], v: [], lit: [], level: [] }, dt = slow / hz
+  const turns = createTurns(), between = createCarsBetween(() => {})
+  let since = 0
   for (let i = 0; i * dt <= seconds; i++) {
     const t = i * dt
-    c.v = speed(t)
-    const brake = models.carLampState(c, START + t).brake
+    if (stepped) {
+      turns.next(dt * 1000)
+      since += dt
+      if (turns.first || i === 0) { between.before([c]); c.v = speed(t); c.x += c.v * since; between.after([c], since); since = 0 } else between.goOn([c], since)
+    } else c.v = speed(t)
+    let brake = 0
+    for (let k = 0; k < reads; k++) brake = models.carLampState(c, START + t).brake
     out.t.push(t); out.v.push(c.v); out.lit.push(brake > 0); out.level.push(brake)
   }
   return out
+}
+/** A speed that goes straight between these (second, speed) points and stays at the last. */
+const knots = (points: readonly (readonly [number, number])[]) => (t: number) => {
+  for (let i = 1; i < points.length; i++) if (t < points[i][0]) return points[i - 1][1] + (points[i][1] - points[i - 1][1]) * (t - points[i - 1][0]) / (points[i][0] - points[i - 1][0])
+  return points[points.length - 1][1]
 }
 /** When the lamp changed, in seconds. */
 const changes = (r: Trace) => r.t.filter((_, i) => i > 0 && r.lit[i] !== r.lit[i - 1])
@@ -59,7 +77,7 @@ test('a car creeping at a steady or wobbling low speed changes its lamp at most 
   }
 })
 
-test('a car that brakes from street speed lights within 100 ms, even just after its lamp went dark', () => {
+test('a car that brakes from street speed lights within 100 ms', () => {
   for (const [kind, make, level] of KINDS) for (const hz of RATES) for (const slow of SLOWS) {
     for (const decel of [20, 30, 60, 90]) {
       // Braking starts 0.013 s after a frame, so no frame lands exactly on it.
@@ -69,10 +87,6 @@ test('a car that brakes from street speed lights within 100 ms, even just after 
       assert.ok(lit - at <= 0.1 + 1e-9, `${kind} at ${hz} Hz x${slow}, ${decel} cells/s2: lit ${((lit - at) * 1000).toFixed(0)} ms after the brake`)
       assert.equal(r.level[r.t.indexOf(lit)], level)
     }
-    // It stops, drives off, and brakes hard again two seconds later: the hold must not keep that lamp dark.
-    const go = (t: number) => (t < 5 ? 0 : t < 7.5 ? 18 * (t - 5) : t < 10.013 ? 45 : Math.max(0, 45 - 60 * (t - 10.013)))
-    const r = run(make, go, 16, hz, slow), dark = firstDark(r, 5)!, again = firstLit(r, dark)!
-    assert.ok(dark < 6 && again - 10.013 <= 0.1 + 1e-9, `${kind} at ${hz} Hz x${slow}: dark at ${dark.toFixed(2)}, lit again ${((again - 10.013) * 1000).toFixed(0)} ms after a hard brake`)
   }
 })
 
@@ -133,10 +147,36 @@ test('stuck and charging robotaxis, hazards and headlamps are as they were', () 
 test('a read that steps back in time or after a long pause begins again from the car itself', () => {
   const c = car(45)
   assert.equal(brakeLampOn(c, 50), false)
-  c.v = 0
-  assert.equal(brakeLampOn(c, 60), true, 'it was not looked at for 10 s')
+  c.v = 5
+  assert.equal(brakeLampOn(c, 60), true, 'it was not looked at for 10 s: 5 cells/s is a crawl, and not a slowing down from 45')
   c.v = 45
-  assert.equal(brakeLampOn(c, 20), false, 'simulation time went back')
+  assert.equal(brakeLampOn(c, 100), false)
+  c.v = 7
+  assert.equal(brakeLampOn(c, 50), false, 'simulation time went back: 7 cells/s is rolling, and not 200 cells/s^2 of braking')
+})
+
+test('a speed or a time that is no number changes nothing, and a car that reverses is as fast as one that drives', () => {
+  const c = car(45)
+  assert.equal(brakeLampOn(c, 50), false)
+  for (const [v, t] of [[NaN, 50.1], [45, NaN], [Infinity, 50.2], [45, Infinity], [-Infinity, -Infinity], [undefined, 50.3]] as const) {
+    c.v = v as number
+    assert.equal(brakeLampOn(c, t), false, `speed ${v}, time ${t}`)
+  }
+  for (let i = 1; i <= 120; i++) { c.v = 45; assert.equal(brakeLampOn(c, 50.4 + i / 60), false, 'and it goes on from what it knew') }
+  c.v = 0
+  assert.equal(brakeLampOn(c, 53), true)
+  assert.equal(brakeLampOn(car(NaN), NaN), false, 'a car never read and not a number')
+  const lit = car(0)
+  assert.equal(brakeLampOn(lit, 50), true)
+  lit.v = NaN
+  assert.equal(brakeLampOn(lit, 51), true, 'a lit one stays lit')
+  for (const hz of RATES) for (const [, make] of KINDS) {
+    const r = run(make, () => -20, 10, hz), l = run(make, () => 20, 10, hz)
+    assert.deepEqual(r.lit, l.lit, `${hz} Hz: a car that backs at 20 is as dark as one that drives at 20`)
+    assert.ok(r.lit.every((x) => !x))
+    const b = run(make, knots([[0, -45], [3.013, -45], [4.613, 0], [6, 0]]), 6, hz), f = run(make, knots([[0, 45], [3.013, 45], [4.613, 0], [6, 0]]), 6, hz)
+    assert.deepEqual(b.lit, f.lit, `${hz} Hz: and brakes alike`)
+  }
 })
 
 test('the rule takes nothing from the heap a frame', () => {
@@ -148,60 +188,242 @@ test('the rule takes nothing from the heap a frame', () => {
   assert.ok(grew < 8e6, `${grew} bytes over a million reads`)
 })
 
+/** Every way the street can give a car its speed: each frame, in turns at 165 Hz, in turns in slow motion. */
+const WAYS: readonly (readonly [string, number, number, boolean])[] = [
+  ['30 Hz', 30, 1, false], ['60 Hz', 60, 1, false], ['165 Hz', 165, 1, false],
+  ['165 Hz in turns', 165, 1, true], ['60 Hz in turns, a quarter speed', 60, 0.25, true], ['60 Hz in turns, 0.05 speed', 60, 0.05, true], ['30 Hz in turns, 0.05 speed', 30, 0.05, true],
+]
+/** The worst of each target, over everything that was measured: what the test says when it is done. */
+const worst: Record<string, Record<string, number>> = {}
+const note = (what: string, way: string, v: number) => { (worst[what] ??= {})[way] = Math.max(worst[what][way] ?? 0, Math.round(v)) }
+after(() => console.log('worst case of each target, ms:', JSON.stringify(worst, null, 1)))
+
+test('a stop, a pull away and a stop again: lit for the braking and the standing, dark within 0.5 s of pulling away', () => {
+  // Cruise at 40, brake at 25 cells/s2 to a stop, stand 2.4 s, gather 18 cells/s2 to 40, cruise, brake at 30 to a stop, stand, gather.
+  const go = knots([[0, 40], [3.013, 40], [4.613, 0], [7, 0], [9.222, 40], [11.013, 40], [12.346, 0], [14.6, 0], [16.822, 40], [20, 40]])
+  for (const [kind, make, level] of KINDS) for (const [way, hz, slow, stepped] of WAYS) {
+    const r = run(make, go, 20, hz, slow, stepped), at = `${kind} at ${way}`
+    const frame = slow / hz
+    for (const [brake, stop, away] of [[3.013, 4.613, 7], [11.013, 12.346, 14.6]]) {
+      const lit = firstLit(r, brake)!, dark = firstDark(r, away)!
+      note('braking: brake to lamp', way, (lit - brake) * 1000)
+      note('pulling away: first gather to dark', way, (dark - away) * 1000)
+      assert.ok(lit - brake <= 0.1 + 1e-9, `${at}: lit ${((lit - brake) * 1000).toFixed(0)} ms after the brake at ${brake}`)
+      assert.ok(r.lit.slice(r.t.findIndex((x) => x >= lit), r.t.findIndex((x) => x >= away)).every(Boolean), `${at}: lit from the brake to the pull away (${brake})`)
+      assert.ok(dark - away <= 0.55 + frame, `${at}: dark ${((dark - away) * 1000).toFixed(0)} ms after it pulled away at ${away}`)
+      assert.ok(r.lit.slice(r.t.findIndex((x) => x >= dark), r.t.findIndex((x) => x >= brake + 6.5)).every((x) => !x), `${at}: and dark while it drives`)
+      assert.equal(r.level[r.t.indexOf(lit)], level)
+      assert.ok(stop < away)
+    }
+    assert.ok(changes(r).length === 4, `${at}: changes at ${changes(r).map((x) => x.toFixed(2)).join(' ')}`)
+  }
+})
+
+test('a car that brakes again within 3 s of its lamp lighting waits for the 3 s, and hard braking and a stop never wait', () => {
+  // It brakes to a stop, stands a moment, pulls away (the lamp goes dark in 0.5 s), and brakes again 1.3 s after the first light.
+  for (const [kind, make] of KINDS) for (const [way, hz, slow, stepped] of WAYS) {
+    const at = `${kind} at ${way}`
+    const again = (decel: number) => knots([[0, 40], [2.013, 40], [3.613, 0], [3.9, 0], [4.9, 18], [5.3, 23], [6.013, 23], [6.013 + 23 / decel, 0], [12, 0]])
+    // A normal brake (25 cells/s2) from 23 cells/s at 6.013 is 4 s after the first light: it lights. But the first light was at 2.0.
+    const hard = run(make, knots([[0, 40], [2.013, 40], [2.7, 0], [2.9, 0], [4.3, 40], [4.813, 40], [4.813 + 40 / 80, 0], [9, 0]]), 9, hz, slow, stepped)
+    // Lit at 2.0, stands, pulls away at 2.9 (dark by 3.4), brakes at 80 cells/s2 at 4.813: 2.8 s after the light. HARD: at once.
+    const litAt = firstLit(hard, 4.813)!
+    assert.ok(litAt - 4.813 <= 0.1 + 1e-9, `${at}: hard braking 2.8 s after the last light lit ${((litAt - 4.813) * 1000).toFixed(0)} ms after`)
+    note('hard braking 2.8 s after a light: brake to lamp', way, (litAt - 4.813) * 1000)
+    assert.equal(again(25).length, 1)
+    // The same at a normal 25 cells/s2: it waits for the 3 s since the last light, and lights then.
+    const soft = run(make, knots([[0, 40], [2.013, 40], [2.7, 0], [2.9, 0], [4.3, 40], [4.813, 40], [4.813 + 40 / 25, 0], [9, 0]]), 9, hz, slow, stepped)
+    const wait = firstLit(soft, 4.813)!
+    assert.ok(wait >= 5 - 1e-9 - slow / hz && wait - 5 <= 0.1 + slow / hz, `${at}: a normal brake 2.8 s after the last light lit at ${wait.toFixed(2)}, 3 s after it`)
+    // A stop lights at once however near the last light: rolling at 12 and easing to a stop at 10 cells/s2 (under the braking that lights).
+    const ease = run(make, knots([[0, 40], [2.013, 40], [2.7, 0], [2.9, 0], [3.6, 12], [3.8, 12], [5, 0], [9, 0]]), 9, hz, slow, stepped)
+    const stopT = ease.t.find((x, i) => x > 3.8 && ease.v[i] < 0.5)!, lit = firstLit(ease, 3.8)!
+    note('a stop 1.7 s after a light: v<0.5 to lamp', way, (lit - stopT) * 1000)
+    assert.ok(lit - stopT <= 0.1 + slow / hz, `${at}: a stop 1.7 s after the last light lit ${((lit - stopT) * 1000).toFixed(0)} ms after it stood`)
+  }
+})
+
+test('between its two points the speed changes nothing, and nor does a gentle slowing down', () => {
+  for (const [kind, make] of KINDS) for (const [way, hz, slow, stepped] of WAYS) {
+    const at = `${kind} at ${way}`
+    // A gentle 8 cells/s2 from 60 to 4, then a crawl at 4 (between 2.5 and 6): it never lights.
+    const gentle = run(make, knots([[0, 60], [2, 60], [2 + 56 / 8, 4], [30, 4]]), 30, hz, slow, stepped)
+    assert.ok(gentle.lit.every((x) => !x), `${at}: slowing at 8 cells/s2 and crawling at 4 stays dark`)
+    // Braked hard down to 4 (lit), it crawls at 4 and stays lit; it goes dark only once it rolls on over 6.
+    const hard = run(make, knots([[0, 60], [2, 60], [2 + 56 / 40, 4], [30, 4]]), 30, hz, slow, stepped)
+    assert.ok(hard.lit.slice(hard.t.findIndex((x) => x >= 3.5)).every(Boolean), `${at}: braked hard to a crawl at 4 it stays lit`)
+    // Braked hard, then eased down at 8 cells/s2 (under the 12 it takes to light, over the 4 it takes to go dark): stays lit to the end.
+    const eased = run(make, knots([[0, 80], [2, 80], [2.5, 60], [2.5 + 40 / 8, 20], [20, 20]]), 12, hz, slow, stepped)
+    assert.ok(eased.lit.slice(eased.t.findIndex((x) => x >= 2.6), eased.t.findIndex((x) => x >= 7.4)).every(Boolean), `${at}: a lit lamp stays lit through an easing at 8 cells/s2`)
+    // A car at 4, told it is lit from a stop, stays lit until it rolls over 6: at 5.9 it is lit still.
+    const crawl = run(make, knots([[0, 0], [1, 0], [3, 5.9], [30, 5.9]]), 30, hz, slow, stepped)
+    assert.ok(crawl.lit.every(Boolean), `${at}: from a stop to a crawl at 5.9 it stays lit`)
+  }
+})
+
+test('a speed that is a little uneven from one frame to the next lights nothing', () => {
+  // ±0.15 cells/s each frame is 18 to 50 cells/s2 between two frames, and nothing in a tenth of a second.
+  for (const [kind, make] of KINDS) for (const [way, hz, slow, stepped] of WAYS) {
+    let i = 0
+    const r = run(make, () => 20 + (i++ % 2 ? 0.15 : -0.15), 12, hz, slow, stepped)
+    assert.ok(r.lit.every((x) => !x), `${kind} at ${way}: a jitter of 0.15 cells/s on a steady 20 lights nothing`)
+  }
+})
+
+test('the same car has the same lamp at any frame rate, in turns or not, and in slow motion', () => {
+  const go = knots([[0, 40], [3.013, 40], [4.613, 0], [7, 0], [9.222, 40], [11.013, 40], [12.346, 0], [14.6, 0], [16.822, 40], [20, 40]])
+  for (const [kind, make] of KINDS) {
+    const base = changes(run(make, go, 20, 60))
+    for (const [way, hz, slow, stepped] of WAYS) {
+      const list = changes(run(make, go, 20, hz, slow, stepped)), off = list.map((x, i) => Math.abs(x - base[i]))
+      note('the same car: a change off from plain 60 Hz', way, Math.max(...off) * 1000)
+      assert.equal(list.length, base.length, `${kind} at ${way}: ${list.map((x) => x.toFixed(2)).join(' ')} against ${base.map((x) => x.toFixed(2)).join(' ')}`)
+      assert.ok(Math.max(...off) <= 0.1 + 2 * slow / hz, `${kind} at ${way}: a change is ${(Math.max(...off) * 1000).toFixed(0)} ms off`)
+    }
+  }
+  // Braking at 11 cells/s2 (under what lights) never lights, and at 34 (over it, under HARD) always does, whatever the frames.
+  for (const [kind, make] of KINDS) for (const [way, hz, slow, stepped] of WAYS) {
+    assert.ok(run(make, knots([[0, 50], [2, 50], [2 + 40 / 11, 10], [12, 10]]), 12, hz, slow, stepped).lit.slice(0, 1).every((x) => !x))
+    const soft = run(make, knots([[0, 50], [2, 50], [2 + 30 / 11, 20], [12, 20]]), 12, hz, slow, stepped)
+    assert.ok(soft.lit.every((x) => !x), `${kind} at ${way}: 11 cells/s2 lights nothing`)
+    const firm = run(make, knots([[0, 50], [2, 50], [2 + 30 / 34, 20], [12, 20]]), 12, hz, slow, stepped)
+    assert.ok(firm.lit.slice(firm.t.findIndex((x) => x >= 2.3)).some(Boolean), `${kind} at ${way}: 34 cells/s2 lights`)
+    assert.equal(changes(firm).length, 2, `${kind} at ${way}: and goes dark again once it has rolled for 3 s: ${changes(firm).map((x) => x.toFixed(2)).join(' ')}`)
+  }
+})
+
+test('several reads in a frame are the first one, and a run of them is the run of one', () => {
+  const go = knots([[0, 40], [3.013, 40], [4.613, 0], [7, 0], [9.222, 40], [11.013, 40], [12.346, 0], [14.6, 0], [16.822, 40], [20, 40]])
+  for (const [kind, make] of KINDS) for (const [way, hz, slow, stepped] of WAYS) {
+    const one = run(make, go, 20, hz, slow, stepped, 1), three = run(make, go, 20, hz, slow, stepped, 3)
+    assert.deepEqual(three.level, one.level, `${kind} at ${way}`)
+  }
+})
+
 const runs = (n: number) => { const b: number[] = []; let v = n; do { let c = v & 127; v >>>= 7; if (v) c |= 128; b.push(c) } while (v); b.push(0); return Buffer.from(b).toString('base64') }
 const saloon = () => {
   const size = [47, 15, 19], cells = runs(47 * 15 * 19)
   return { name: 'grey car', kind: 'car', size, body: { palette: [0, 12], runs: cells }, motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] }, looks: [{ size, per: 1, low: [0, 0, 0], palette: [0, 12], runs: cells }], variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }], sculpted: { base: 'x' } }
 }
 
+interface Row { t: number; v: number; lens: number | undefined; emit: number; wait: string }
+type Scene = 'creep' | 'go' | 'sign'
 /**
- * A traffic car from the real street behind something that goes about 8 cells a second ahead of it in its lane: a person
- * who walks slowly, or a car that crawls, with the unevenness of a gait. What its speed and its brake lamp do over 20 s.
+ * The real street (`street.frame` on a real `core.wasm`) with a straight road and a leader that a car comes up behind: that
+ * goes at about `lead` cells a second with a gait (`creep`), that stands 6 s in 14 (`go`), or a stop sign at the end of the
+ * road with a road across it (`sign`). Every traffic car's real speed, the lamp its own mesh lens gets (`lamps[0]`, what `show`
+ * wrote for the draw) and the one `street.lights()` hands the light packer, at `hz` frames a second.
  */
-async function creepBehind(lead: number, gait: number) {
+async function streetRows(scene: Scene, hz: number, lead = 8, gait = 6): Promise<Map<number, Row[]>> {
   const cx = 700, cz = 4070
-  const roads: any[] = [[900, 11, 12, 1, 32, [900, 11], 0, cx - 1500, cz, cx + 1500, cz]]
+  const roads: any[] = scene === 'sign'
+    ? [[900, 11, 12, 1, 32, [901, 13], 1, cx - 1500, cz, cx + 400, cz], [901, 12, 13, 1, 32, [], 0, cx + 400, cz, cx + 3000, cz], [902, 20, 12, 1, 32, [901, 13], 1, cx + 400, cz + 700, cx + 400, cz], [903, 12, 21, 1, 32, [], 0, cx + 400, cz, cx + 400, cz + 700]]
+    : [[900, 11, 12, 1, 32, [900, 11], 0, cx - 1500, cz, cx + 1500, cz]]
   const random = Math.random
   let state = 7
   Math.random = () => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
-  const out = { t: [] as number[], v: [] as number[], lit: [] as boolean[], gap: [] as number[] }
+  const out = new Map<number, Row[]>()
   try {
     await runDrivewaySim({
       cx, cz, walks: [] as any[], roads: roads as any, models: { saloon: saloon() },
       makeCar: (fy: number) => ({ id: 42, alive: true, controls: 'drive', size: [42, 16, 20], motor: { front: 0 }, state: { speed: 0, go: 0 }, _where: { at: [cx - 9000, fy + 8, cz], front: [1, 0, 0], com: [21, 8, 10] } }),
       more: (core: any, fy: number) => ({ land: { ...core, ground_at: () => fy - 1, feet_at: () => fy, world_kind: (_x: number, y: number) => (y < fy ? 6 : 0), top_at: () => 6, crowd_step: (...a: any[]) => core.crowd_step(...a) } }),
     }, async ({ step, street, view, car: leader, fy }: any) => {
-      const dt = 1 / 60
+      const dt = 1 / hz
       for (let i = 0; i < 6; i++) { street.frame(dt, view); step(dt); await new Promise((r) => setTimeout(r, 5)) }
-      for (let i = 0; i < 300; i++) { street.frame(dt, view); step(dt) }
-      const mine = street.cars(cx, cz, 4000).filter((c: any) => c.kind === 'traffic').find((c: any) => c.v > 20)
-      assert.ok(mine, 'a traffic car is on the street')
-      const lamp = car(mine.v)
-      let at = mine.x + 200, t = 0
-      for (let i = 0; i < 20 * 60; i++) {
+      const emitted: number[][] = []
+      const sink = { addVehicle: (x: number, _y: number, z: number, ...r: number[]) => { emitted.push([x, z, r[13]]) }, addBeam() {}, add() {}, addSpot() {} }
+      let t = 0, at = 0, mine: any
+      if (scene === 'creep') {
+        for (let i = 0; i < 5 * hz; i++) { street.frame(dt, view); step(dt) }
+        const decks: any[] = []
+        street.decks(cx, cz, 3000, decks)
+        mine = decks.map((d) => d.of).find((c) => c.kind === 'traffic' && c.v > 20)
+        assert.ok(mine, 'a traffic car is on the street')
+        at = mine.x + 200
+      }
+      for (let i = 0, n = (scene === 'creep' ? 20 : 70) * hz; i < n; i++) {
         t += dt
-        const speed = Math.max(0, lead + gait * Math.sin(t * 2 * Math.PI * 1.8))
-        at += speed * dt
-        leader._where.at = [at, fy + 8, mine.z]; leader.state.speed = speed
+        if (scene === 'creep') {
+          const speed = Math.max(0, lead + gait * Math.sin(t * 2 * Math.PI * 1.8))
+          at += speed * dt
+          leader._where.at = [at, fy + 8, mine.z]; leader.state.speed = speed
+        } else if (scene === 'go') {
+          const phase = t % 14, speed = phase < 6 ? 0 : Math.min(40, 14 * (phase - 6))
+          leader._lead = (leader._lead ?? cx + 700) + speed * dt
+          leader._where.at = [leader._lead, fy + 8, cz + 16]; leader.state.speed = speed
+        }
         street.frame(dt, view); step(dt)
-        const c = street.cars(cx, cz, 4000).find((k: any) => k.id === mine.id)
-        out.t.push(t); out.v.push(c.v); out.gap.push(at - c.x)
-        lamp.v = c.v
-        out.lit.push(models.carLampState(lamp, 1000 + t).brake > 0)
+        const decks: any[] = []
+        street.decks(cx, cz, 3000, decks)
+        emitted.length = 0
+        street.lights(sink)
+        for (const d of decks) {
+          const c = d.of
+          if (c.kind !== 'traffic' || (scene === 'creep' && c !== mine)) continue
+          const emit = emitted.find((e) => e[0] === c.x && e[1] === c.z)?.[2] ?? 0
+          if (!out.has(c.id)) out.set(c.id, [])
+          out.get(c.id)!.push({ t, v: c.v, lens: c.shown === 'mesh' ? c.lamps?.[0] : undefined, emit, wait: c.wait ?? '' })
+        }
       }
     })
   } finally { Math.random = random }
   return out
 }
 
+/** Real traffic, frame by frame: what the lamp did while the car braked, stood and pulled away. */
+function judge(rows: Map<number, Row[]>, hz: number) {
+  const k = Math.max(1, Math.round(0.1 * hz)), out = { cars: 0, stops: 0, signs: 0, stood: 0, standDark: 0, gatherLit: 0, gatherRun: 0, brakeDark: 0, brakeRun: 0, brakeDarkLate: 0, mismatch: 0, read: 0 }
+  for (const list of rows.values()) {
+    out.cars++
+    if (list.some((r) => r.wait === 'stop sign')) out.signs++
+    if (list.some((r) => r.v < 1.6 && r.t > list[0].t + 1)) out.stops++
+    let lit = 0, dark = 0, lastLit = -Infinity
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i], on = (r.lens ?? 0) > 0
+      if (r.lens === undefined) { lit = dark = 0; continue }
+      out.read++
+      if (on !== r.emit > 0) out.mismatch++
+      if (on) lastLit = r.t
+      if (r.v < 1.6 && r.t > list[0].t + 0.5) { out.stood++; if (!on) out.standDark++ }
+      if (i < k) continue
+      const a = (r.v - list[i - k].v) / (r.t - list[i - k].t)
+      if (a > 6 && r.v < 60 && on) { lit += 1 / hz; out.gatherLit += 1 / hz; out.gatherRun = Math.max(out.gatherRun, lit) } else lit = 0
+      if (a < -20 && r.v > 5 && !on) {
+        dark += 1 / hz; out.brakeDark += 1 / hz; out.brakeRun = Math.max(out.brakeRun, dark)
+        // (Dark for a while with a lamp that was lit less than 3 s ago is the lamp that waits: that is not counted.)
+        if (dark > 0.15 && r.t - lastLit > 3.05) out.brakeDarkLate = Math.max(out.brakeDarkLate, dark)
+      } else dark = 0
+    }
+  }
+  return out
+}
+
 test('a real traffic car held up at about 8 cells a second: its speed crosses 8, and its lamp does not follow it', async () => {
   for (const [what, lead, gait] of [['steady at 8', 8, 0], ['a gait of 6 cells a second, 1.8 times a second, round 8', 8, 6], ['a gait round 7.95', 7.95, 6]] as const) {
-    const r = await creepBehind(lead, gait)
-    const from = r.t.findIndex((t) => t > 8) // Past its slowing down to the leader.
-    const v = r.v.slice(from), crossings = v.filter((x, i) => i > 0 && (x < 8) !== (v[i - 1] < 8)).length
-    const list = changes({ ...r, level: [] } as Trace).filter((t) => t > 8), trace = `speed ${Math.min(...v).toFixed(3)} to ${Math.max(...v).toFixed(3)}, ${crossings} crossings of 8, lamp changes at ${list.map((t) => t.toFixed(2)).join(' ')}`
+    const r = [...(await streetRows('creep', 60, lead, gait)).values()][0]
+    const from = r.findIndex((x) => x.t > 8) // Past its slowing down to the leader.
+    const v = r.slice(from).map((x) => x.v), crossings = v.filter((x, i) => i > 0 && (x < 8) !== (v[i - 1] < 8)).length
+    const list = r.filter((x, i) => i > from && (x.lens! > 0) !== (r[i - 1].lens! > 0)).map((x) => x.t)
+    const trace = `speed ${Math.min(...v).toFixed(3)} to ${Math.max(...v).toFixed(3)}, ${crossings} crossings of 8, lamp changes at ${list.map((x) => x.toFixed(2)).join(' ')}`
     if (gait > 0) assert.ok(crossings >= 20, `the car's speed crosses 8 over and over (${trace})`)
     assert.ok(Math.max(...v) - Math.min(...v) < 1, `and does not swing (${trace})`)
     assert.ok(gaps(list).every((g) => g >= 3 - 1e-9) && list.length <= 4, `${what}: ${trace}`)
+    assert.ok(r.every((x) => (x.lens! > 0) === (x.emit > 0)), 'the lens and the light the street gives the packer agree')
+  }
+})
+
+test('real traffic stopping at a sign and in a queue that moves: lit to stand and to brake, dark within 0.5 s of pulling away', async () => {
+  for (const [scene, hz] of [['sign', 60], ['sign', 165], ['sign', 30], ['go', 60], ['go', 165]] as const) {
+    const j = judge(await streetRows(scene, hz), hz), at = `${scene} at ${hz} Hz ${JSON.stringify(j, (_, x) => (typeof x === 'number' ? Math.round(x * 100) / 100 : x))}`
+    note(`real street, ${scene}: longest run lit while gathering speed`, `${hz} Hz`, j.gatherRun * 1000)
+    note(`real street, ${scene}: longest dark run braking over 20 with no lamp in 3 s`, `${hz} Hz`, j.brakeDarkLate * 1000)
+    assert.ok(j.stops >= 2 && j.read > 1000, `cars stop: ${at}`)
+    if (scene === 'sign') assert.ok(j.signs >= 3, `and at the sign: ${at}`)
+    assert.equal(j.mismatch, 0, `the lens and the packer agree: ${at}`)
+    assert.equal(j.standDark, 0, `every frame a car stands it is lit: ${at}`)
+    assert.ok(j.stood > 0.3 * hz, `cars stood: ${at}`)
+    assert.ok(j.gatherRun <= 0.6, `lit while it gathers speed for no more than 0.6 s: ${at}`)
+    assert.equal(j.brakeDarkLate, 0, `braking at over 20 cells/s2 is never dark for long unless a lamp lit less than 3 s before: ${at}`)
   }
 })
