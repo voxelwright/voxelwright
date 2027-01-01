@@ -8,6 +8,7 @@ import { PlayerHealth } from '../../../kits/combat/player-health.ts'
 import { bindUseButton, input } from '../../../engine/page/input.ts'
 import { createAppHsm } from '../../../engine/runtime/app-hsm.ts'
 import { createToldScratch, read } from '../../../engine/page/told.ts'
+import { homecoming } from '../../../engine/page/homecoming.ts'
 import { localStrike, POWERED_STRIKE, strikeEnabled } from '../places/sf/main/local-strike.ts'
 import { MAT } from '../../../engine/page/ray-hit.ts'
 import { course, START } from '../../../kits/test/motion/course.mjs'
@@ -89,6 +90,146 @@ test('SF tap between replies and charge after the real walker sleeps', t => {
   button.dispatchEvent(new Event('pointerup'))
   walk()
   assert.equal(edits.length, 3)
+})
+
+// An arrival by a shop or a bench, as local-ui.ts wires it: found reading their phone until they set off. The body, the
+// arrival and the core are the real ones, and nothing here ever walks.
+function arrivedAt(t: TestContext, kind: 'shop' | 'bench' | null = 'shop') {
+  const { controls } = controlsFor(t)
+  const { me, core, put, step } = course({ fps: 60 })
+  put([[-15, 0, 6, 15, 32, 10]], MAT.GLASS)
+  const at = { x: START[0], y: 513, z: START[1] }, watchers = new Set<() => void>(), phone = { open: false }
+  const home = homecoming({
+    place: null, car: null, realm: 'sf', inside: () => true, footing: () => at.y,
+    spots: () => kind ? [{ ...at, yaw: 0, kind, name: 'Spot' }] : [],
+    sit: on => { me.limbs = on ? { ...me.limbs, move: { n: 7110, name: 'sit' } } : { ...me.limbs, move: undefined } },
+    phone: on => { me.phoneReading = on },
+    moving: () => (me.feet?.speed ?? 0) > 3, watch: each => { watchers.add(each); return () => { watchers.delete(each) } },
+  } as Parameters<typeof homecoming>[0])
+  const edits: unknown[] = [], state = { blocked: false }
+  const tool = localStrike(controls, me, core, (...args) => edits.push(args), () => state.blocked,
+    () => { if (!phone.open) home.arrived.rise() })
+  const wait = (frames: number) => {
+    for (let i = 0; i < frames; i++) {
+      step([])
+      const { live } = read(new Uint32Array(core.memory.buffer, core.bodies_words(), core.bodies_said()))
+      tool.step(core.bodies_count() ? core.bodies_last_steps() / 120 : core.bodies_last_dt(), live)
+      for (const each of [...watchers]) each()
+    }
+  }
+  wait(150)
+  assert.equal(core.bodies_count(), 0, 'asleep where they were set down')
+  home.arrival.spot!({ at: [at.x, at.y, at.z], yaw: 0 }, { within: () => true, feet: () => at.y, kind: () => 0 })
+  home.arrival.landed!({ at: [at.x, at.y, at.z], yaw: 0 }, true)
+  tool.pick(true)
+  assert.ok(controls.press)
+  return { me, core, tool, wait, edits, phone, state, home, press: controls.press }
+}
+
+for (const kind of ['shop', 'bench', null] as const) {
+  test(`the first hold after an arrival ${kind ? `by a ${kind}` : 'in the street'} charges and strikes, without a step`, t => {
+    const { me, tool, wait, edits, press } = arrivedAt(t, kind)
+    assert.equal(me.phoneReading, kind !== null, 'as they are found')
+    wait(30)
+    press(true)
+    assert.equal(tool.feedback(16)?.headline, 'Charging')
+    assert.equal(me.phoneReading, false)
+    assert.equal(me.limbs.move, undefined, 'up from the seat')
+    wait(36)
+    assert.equal(tool.feedback(16)?.headline, 'Ready')
+    press(false)
+    wait(2)
+    assert.equal(tool.feedback(16)?.detail, 'Contact')
+    assert.equal(edits.length, 1)
+  })
+}
+
+test('a phone the player opened still refuses the strike', t => {
+  const { me, tool, wait, edits, phone, press } = arrivedAt(t)
+  phone.open = true
+  press(true)
+  wait(36)
+  press(false)
+  wait(12)
+  assert.equal(tool.feedback(16), null)
+  assert.ok(me.phoneReading)
+  assert.deepEqual(edits, [])
+})
+
+test('choosing the tool, or a press that may not strike, leaves an arrival as it was', t => {
+  const { me, tool, wait, edits, state, press } = arrivedAt(t, 'bench')
+  state.blocked = true // riding, a menu, paused
+  press(true)
+  wait(36)
+  press(false)
+  wait(12)
+  assert.ok(me.phoneReading && me.limbs.move)
+  assert.equal(tool.feedback(16), null)
+  assert.deepEqual(edits, [])
+})
+
+// Respawn, fast travel and a way out of a car put the body there and reset the tool (physics-bridge.ts). The
+// placed body wakes, so its own first answer says whether it stands.
+test('put somewhere, they can strike once it stands there, and not before', t => {
+  for (const high of [0, 30]) {
+    const { me, core, tool, wait, edits, press } = arrivedAt(t, null)
+    const put = () => { assert.equal(core.living_place(me.id, START[0], me.feet!.at[1] + 8 + high, START[1], 0, 0, 0, 1), 1); tool.reset() }
+    put()
+    if (!high) wait(1)
+    press(true)
+    wait(36)
+    assert.equal(tool.feedback(16)?.headline, high ? undefined : 'Ready', `${high} cells up`)
+    press(false)
+    wait(12)
+    assert.equal(edits.length, high ? 0 : 1)
+  }
+})
+
+test('without footing nobody strikes on arrival, and no answer about the body is no footing', t => {
+  const { controls } = controlsFor(t)
+  const { me } = course({ fps: 60 })
+  const state: Record<string, unknown> = {}
+  const player = new Proxy(me, { get: (o, k) => k in state ? state[k as string] : Reflect.get(o, k) })
+  const edits: unknown[] = []
+  let riding = false
+  const tool = localStrike(controls, player, { world_stops: () => 1, world_kind: () => MAT.GLASS },
+    (...args) => edits.push(args), () => riding, () => { me.phoneReading = false })
+  tool.pick(true)
+  assert.ok(controls.press)
+  const stands = { id: me.id, speed: 0, feet: 1, aloft: false }
+  const cases: [string, Record<string, unknown>, (typeof stands)[], boolean?][] = [
+    ['asleep, never heard of since it was put there', {}, []],
+    ['only others heard of', {}, [{ ...stands, id: me.id + 1 }]],
+    ['falling, or over a hole', {}, [{ ...stands, feet: 0 }]],
+    ['in the air by the page', { aloft: true }, [{ ...stands, feet: 0 }]],
+    ['flying', { aloft: true }, [{ ...stands, aloft: true }]],
+    ['under a canopy', { canopy: true }, [{ ...stands, aloft: true }]],
+    ['with the jetpack lit', { jet: { on: true } }, [stands]],
+    ['in the water', { swim: { wet: true } }, [stands]],
+    ['climbing or hanging', { doings: { ...me.doings, vaulting: true } }, [stands]],
+    ['getting out of a car', { carEntryPose: {} }, [stands]],
+    ['riding', {}, [stands], true],
+  ]
+  for (const [name, is, rows, rides = false] of cases) {
+    tool.reset()
+    Object.assign(state, is)
+    me.phoneReading = true
+    riding = rides
+    controls.press(true)
+    for (let i = 0; i < 40; i++) tool.step(1 / 60, rows)
+    assert.equal(tool.feedback(16), null, name)
+    controls.press(false)
+    for (let i = 0; i < 12; i++) tool.step(1 / 60, rows)
+    assert.deepEqual(edits, [], name)
+    for (const k of Object.keys(state)) delete state[k]
+  }
+  riding = false
+  tool.reset()
+  me.phoneReading = true
+  tool.step(1 / 60, [stands])
+  controls.press(true)
+  for (let i = 0; i < 40; i++) tool.step(1 / 60, [stands])
+  assert.equal(tool.feedback(16)?.headline, 'Ready', 'the same press with footing')
 })
 
 test('the strike readout follows held solver steps through the exact full-power threshold', t => {

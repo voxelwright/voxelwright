@@ -16,6 +16,8 @@ export type Strike = (at: readonly [number, number, number], radius?: number, sp
 type Live = Pick<Told['live'][number], 'id' | 'feet' | 'speed' | 'aloft'>
 export interface StrikePort {
   localStrike?: Pick<ReturnType<typeof localStrike>, 'wantsStep' | 'step' | 'reset' | 'cancel'>
+  /** Ends the pose an arrival left the player in (homecoming.ts), if they are still in it and have no phone open. */
+  rise?: () => void
 }
 
 export function strikeEnabled(query: URLSearchParams, realm: string | undefined, released: boolean, shared: boolean) {
@@ -58,6 +60,7 @@ export function localStrike(
   core: Pick<Core, 'world_kind' | 'world_stops'>,
   strike: Strike,
   blocked: () => boolean,
+  rise?: () => void,
 ) {
   const advance = poweredStrike({
     world_kind: (x, y, z) => core.world_kind(x, y, z),
@@ -73,17 +76,19 @@ export function localStrike(
     pending = pressed = false
     advance(0, false, null, true)
   }
-  const allowed = () => {
+  const allowed = (phone = false) => {
     if (!leave || !controls.live(mode.name) || controls.movementBlocked || !me.on || !me.id || me.isDown ||
       me.aloft || me.jet.on || me.canopy || me.swim.wet || me.carEntryPose || me.carry || me.emoting) return false
     const d = me.doings
-    return !d.out && !d.down && !d.rising && !d.vaulting && !d.phone && !passiveMode()?.passive && !blocked()
+    return !d.out && !d.down && !d.rising && !d.vaulting && (phone || !d.phone) && !passiveMode()?.passive && !blocked()
   }
   // Gamepad triggers route holds only to 'fighting'. An unmatched click
   // (including one begun with another tool) must never start a gesture.
   const mode: Mode = {
     name: 'fighting', keepHeld: true, cancel,
     pointerDown() {
+      // Whoever has just arrived is found reading their phone till they set off. To strike is to set off.
+      if (!owner && me.doings.phone && allowed(true)) rise?.()
       if (!owner && allowed()) { result = null; owner = me.id; pending = pressed = true }
       return true
     },

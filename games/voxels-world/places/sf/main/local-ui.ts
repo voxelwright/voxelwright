@@ -344,7 +344,7 @@ export interface LocalRealmUiDeps {
   readonly experimentalNames: ReadonlySet<string>
   readonly getCombatHitmarkers: () => boolean
   readonly setCombatHitmarkers: (v: boolean) => void
-  readonly mover: { postMessage(ask: Ask): void }
+  readonly mover: { postMessage(ask: Ask): void; rise?: () => void }
   readonly getMoverWorker: () => Worker | null
   readonly bumpMoverAge: () => void
   readonly setMoverPatience: (ms: number) => void
@@ -390,7 +390,7 @@ export interface LocalRealmUiDeps {
   readonly onRealmControlsReady?: (ui: RealmControls) => void
   readonly onPlayHudReady?: (hud: PlayHud) => void
   readonly onSyncRadioTriggersReady?: (fn: (st: RadioState) => void) => void
-  readonly getPhone?: () => { toggle(): void } | null
+  readonly getPhone?: () => { toggle(): void; readonly open: boolean } | null
   /** The emotes the loaded donor pack holds (#1968). */
   readonly getEmotes?: () => readonly Emote[]
   readonly ensurePlayFeatures?: () => Promise<void>
@@ -1077,9 +1077,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           stepHour: (delta) => realmUi.sky.glide((realmUi.sky.hour ?? getHour() ?? 12) + delta),
           openSettings: () => realmUi.fold(false),
           openPhone: () => {
-            const phone = deps.getPhone?.()
-            if (phone) phone.toggle()
-            else void deps.ensurePlayFeatures?.().then(() => deps.getPhone?.()?.toggle())
+            const toggle = () => deps.getPhone?.()?.toggle()
+            if (deps.getPhone?.()) toggle(); else void deps.ensurePlayFeatures?.().then(toggle)
           },
         },
       })
@@ -1453,6 +1452,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         over.notice(`Your ${name} is parked nearby`, 5000)
       },
     })
+    mover.rise = () => { if (!deps.getPhone?.()?.open) home.arrived.rise() }
     Object.assign(engineObj, { homecoming: home.arrived, carSummon, behind: () => loaderWaits(true) })
     deps.onArrivalGoal?.([Math.round(home.arrived.goal.x * M), 0, Math.round(home.arrived.goal.z * M)])
     remembering.hold('arrival', true)
