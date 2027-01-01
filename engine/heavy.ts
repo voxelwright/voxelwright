@@ -51,7 +51,7 @@
 // (sf/source-fair.ts) take that script's arguments; split, cpu, gpu and ml take a whole command.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -425,11 +425,18 @@ const readCancelReason = (id: string) => sanitizeReason(readJson<{ reason?: unkn
 /** Leaves `reason` for job `id`, unless it is being cancelled already: the first one counts, or that none was given. Gives the one that counts. */
 const acceptReason = (id: string, reason?: string) => {
   const file = cancelFile(id), tmp = `${file}.${process.pid}.new`
-  mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(tmp, JSON.stringify({ reason }))
-  // (A link is made whole and never over another file, where a rename would take its place.)
-  try { linkSync(tmp, file) } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e } finally { rmSync(tmp, { force: true }) }
+  if (existsSync(file)) return readCancelReason(id)
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(tmp, JSON.stringify({ reason }))
+    // (A link is made whole and never over another file, where a rename would take its place.)
+    linkSync(tmp, file)
+  } catch (e) { if (!existsSync(file)) throw e /* else another was first, whatever failed here */ } finally { rmSync(tmp, { force: true }) }
   return readCancelReason(id)
+}
+/** Takes the ticket of a job that nothing runs any more. Of all who try at once one alone has it (true), and logs the job. */
+const claimTicket = (id: string) => {
+  try { unlinkSync(ticketFile(id)); return true } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false; throw e }
 }
 /** Removes what a job that has ended leaves for its log line. */
 const clearEnded = (id: string) => { for (const file of [cancelFile(id), ramFile(id)]) rmSync(file, { force: true }) }
@@ -506,7 +513,7 @@ export function liveTickets({ readOnly = false } = {}) {
     if (young || alive(t.runner) || alive(t.exec)) { live.push(t); continue }
     if (readOnly) continue
     const ended = withPeaks(t)
-    rmSync(join(TICKETS, name), { force: true })
+    if (!claimTicket(basename(name, '.json'))) continue
     logJob(ended, null, 'lost: its runner and job ended without finishing it')
     clearEnded(t.id)
   }
@@ -1935,7 +1942,11 @@ function status({ last = 10, json = false }: { last?: number; json?: boolean } =
 function cancel(id: string, reason?: string): number {
   const t = readTicket(id), because = (why: string | undefined) => (why ? `: ${why}` : '')
   if (!t) {
-    const ended = readLog().findLast((e) => e.id === id), why = sanitizeReason(ended?.cancelReason)
+    const find = () => readLog().findLast((e) => e.id === id)
+    let ended = find()
+    // A job loses its ticket just before it is logged. (Of one that never was there is no folder, and no wait.)
+    for (let i = 0; i < 40 && !ended && existsSync(jobDir(id)); i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); ended = find() }
+    const why = sanitizeReason(ended?.cancelReason)
     console.log(`heavy: no live job ${id}${ended ? ` (already ended: ${ended.how}, exit ${ended.code ?? '-'}${why ? `; reason: ${why}` : ''})` : ''}`)
     return 1
   }
@@ -1943,16 +1954,16 @@ function cancel(id: string, reason?: string): number {
   // Also with no reason, and before the signal: the first cancel counts, however late the runner comes to it.
   let why: string | undefined
   try { why = acceptReason(id, reason) } catch (e) { console.error(`heavy: could not note the cancel of ${id}, it goes on without a reason: ${e instanceof Error ? e.message : e}`) }
+  // It ended just now: say what became of it. (cancel.json is read only while there is a ticket, so what was left there can go.)
+  const over = () => { const code = cancel(id, reason); rmSync(cancelFile(id), { force: true }); return code }
   if (!who) {
     const ended = withPeaks(t)
-    rmSync(ticketFile(id), { force: true })
+    if (!claimTicket(id)) return over()
     logJob(ended, null, 'cancelled', why)
     clearEnded(id)
     console.log(`heavy: ${id} removed${because(why)}`)
     return 0
   }
-  // It ended just now: say what became of it. (Its runner reads cancel.json only while there is a ticket, so what was left for it can go.)
-  const over = () => { const code = cancel(id, reason); rmSync(cancelFile(id), { force: true }); return code }
   if (!existsSync(ticketFile(id))) return over()
   try { process.kill(who.pid, 'SIGTERM') } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ESRCH') return over()

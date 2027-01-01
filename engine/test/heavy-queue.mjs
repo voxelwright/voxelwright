@@ -810,6 +810,65 @@ try {
     } finally { sleeper.kill() }
   }
 
+  // ── Of all who cancel a job whose runner is gone one logs it; and a reason given is kept where the next cannot write ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const tickets = join(home, '.village', 'heavy', 'tickets'), of = (id) => join(home, '.cache', 'vw-heavy', id, 'cancel.json'), records = (id) => log(home).filter((e) => e.id === id)
+    mkdirSync(tickets, { recursive: true })
+    const put = (id) => {
+      mkdirSync(dirname(of(id)), { recursive: true })
+      writeFileSync(join(tickets, `${id}.json`), JSON.stringify({ id, kind: 'cpu', cls: 'cpu', label: id, prio: 0, exclusive: false, alone: false, worktree: home, cwd: home, argv: ['true'], submitted: Date.now() - 60_000, started: Date.now() - 50_000, state: 'running', runner: { pid: 2 ** 30, start: null } }))
+    }
+    /** `env` with `code` run before heavy.ts. In it: `fs`, whose functions it may change, `other(args, more)`, which starts another heavy.ts, and `pause(ms)`. */
+    const hooked = (name, code) => {
+      const hook = join(home, `${name}.mjs`)
+      writeFileSync(hook, `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'; import { spawn, spawnSync } from 'node:child_process'
+        const { NODE_OPTIONS, ...env } = process.env
+        const other = (args, run = spawnSync, more = {}) => run(process.execPath, [${JSON.stringify(HEAVY)}, ...args], { env: { ...env, ...more }, stdio: 'ignore' })
+        const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+        /** Runs \`does\` once, before \`names\` of fs are called on a path that ends in \`end\`. */
+        const before = (names, end, does) => { let done = false; for (const name of names) { const was = fs[name]; fs[name] = (...a) => { if (!done && a.some((p) => String(p).endsWith(end))) { done = true; does() } return was(...a) } } }
+        ${code}
+        syncBuiltinESMExports()\n`)
+      return { ...env, NODE_OPTIONS: `--import=${hook}` }
+    }
+    const slowLog = hooked('slow-log', "before(['appendFileSync'], 'log.jsonl', () => pause(400))").NODE_OPTIONS
+    for (const [id, reason, want, code] of [
+      // Another cancels it from start to end before this one's reason is there, or before this one takes the ticket.
+      ['late-note', 'second', 'cancelled, exit -; reason: first', "before(['linkSync'], 'cancel.json', () => other(['cancel', 'late-note', '--reason', 'first']))"],
+      ['late-claim', 'first', 'cancelled, exit -; reason: first', "before(['unlinkSync', 'rmSync'], 'late-claim.json', () => other(['cancel', 'late-claim', '--reason', 'second']))"],
+      // Another has the ticket and is slow to log it.
+      ['slow', 'first', 'cancelled, exit -; reason: first', `before(['unlinkSync', 'rmSync'], 'slow.json', () => { other(['cancel', 'slow', '--reason', 'second'], spawn, { NODE_OPTIONS: ${JSON.stringify(slowLog)} }); while (fs.existsSync(${JSON.stringify(join(tickets, 'slow.json'))})) pause(5) })`],
+      // Or finds it lost.
+      ['found-lost', 'first', 'lost: its runner and job ended without finishing it, exit -', "before(['unlinkSync', 'rmSync'], 'found-lost.json', () => other(['status']))"],
+    ]) {
+      put(id)
+      const r = heavy(hooked(id, code), ['cancel', id, '--reason', reason])
+      await sleep(100)
+      check(records(id).length === 1 && r.code === 1 && r.stdout === `heavy: no live job ${id} (already ended: ${want})\n` && !existsSync(of(id)), `${id}: one record, and the other cancel says so (${records(id).map((e) => `${e.how.split(':')[0]} ${e.cancelReason}`).join()}; ${r.out.trim()})`)
+    }
+    const odd = []
+    for (let i = 0; i < 8; i++) {
+      const id = `race-${i}`
+      put(id)
+      const all = await Promise.all(['a', 'b', 'c', 'd'].map((why) => new Promise((done) => { let out = ''; const p = spawn(process.execPath, [HEAVY, 'cancel', id, '--reason', why], { env, stdio: ['ignore', 'pipe', 'inherit'] }); p.stdout.on('data', (d) => { out += d }); p.once('close', (code) => done({ code, out })) })))
+      const logs = records(id), why = logs[0]?.cancelReason
+      if (logs.length !== 1 || all.filter((r) => r.code === 0).length !== 1 || !all.every((r) => r.out.includes(`: ${why}`)) || existsSync(of(id))) odd.push({ logs: logs.map((e) => e.cancelReason), all })
+    }
+    check(!odd.length, `four cancels at once of a dead job log it once, with one reason, 8 times of 8 (${JSON.stringify(odd.slice(0, 2))})`)
+
+    // No room for the file that a reason is written to first: on the runner's side, and as another's reason comes.
+    const full = (does = '') => `const write = fs.writeFileSync; fs.writeFileSync = (file, ...a) => { if (!/cancel\\.json\\.\\d+\\.new$/.test(file)) return write(file, ...a); ${does}; throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }) }`
+    const file = join(home, 'full.txt'), job = submit(hooked('full', full()), ['cpu', '--label', 'full', ...marker(file, 'full', 60_000)])
+    await begun(file, 'full')
+    heavy(env, ['cancel', job.id, '--reason', 'first'])
+    for (let i = 0; i < 150 && !records(job.id).length; i++) await sleep(100)
+    check(records(job.id)[0]?.cancelReason === 'first' && readFileSync(job.log, 'utf8').includes('cancelled (SIGTERM): first\n'), `a runner with no room to write keeps the reason it was given (${records(job.id)[0]?.cancelReason})`)
+    put('no-room')
+    const r = heavy(hooked('no-room', full(`write(${JSON.stringify(of('no-room'))}, '{"reason":"first"}')`)), ['cancel', 'no-room', '--reason', 'second'])
+    check(r.code === 0 && r.out === 'heavy: no-room removed: first\n' && records('no-room')[0]?.cancelReason === 'first', `as does a cancel that could not write its own (${r.out.trim()})`)
+  }
+
   // ── A job cancelled as it began was not measured: its label's next run has its kind's guess, not the 8 MB of a first moment ──
   {
     const { home, env } = fresh(); homes.push(home)
