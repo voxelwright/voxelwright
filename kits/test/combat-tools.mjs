@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 import { start } from '../../engine/test/kit.mjs'
 import { MeleeWasm, createCombatTools, decodeMeleeEvents, eyeFrame, quatTurn } from '../combat/combat-tools.ts'
 import { figure, EACH } from '../../engine/page/people.ts'
-import { weaponPose } from '../../engine/page/weapon-pose.ts'
+import { weaponPose, weaponWorks } from '../../engine/page/weapon-pose.ts'
 import { WEAPON_MESHES } from '../../engine/page/weapon-mesh.ts'
 
 const bytes = readFileSync(new URL('../../engine/page/core.wasm', import.meta.url))
@@ -131,6 +131,7 @@ try {
     tools.update(1 / 60, eye, aim)
     tools.primary(eye, aim, true)
     check(tools.state().saber.ignited && audio.calls.saberIgnite?.length === 1, 'saber: a click ignites it (saberIgnite)')
+    check(weaponWorks(tools.action()), 'saber: lit, it is at work in the hand')
     let midDot = -1, sawSwing = false
     for (let f = 0; f < 60; f++) {
       tools.update(1 / 60, eye, aim)
@@ -255,8 +256,9 @@ try {
 
     tools.select('grapple')
     check(tools.grappleClick(eye, [0, 1, 0]) === 'missed', 'grapple: a click at the sky anchors nothing')
-    check(tools.grappleClick(eye, unit([0, -1, -0.2])) === 'anchored', 'grapple: first click anchors A')
+    check(tools.grappleClick(eye, unit([0, -1, -0.2])) === 'anchored' && tools.action().trails && weaponWorks(tools.action()), 'grapple: first click anchors A, and its cable hangs from the hand')
     check(tools.grappleClick(eye, unit([0, -1, 0.6])) === 'linked' && world.calls.jointsAddRope?.length === 1, 'grapple: second click links A to B (jointsAddRope)')
+    check(!tools.action().trails, 'grapple: linked, nothing hangs from the hand')
     tools.reel(1)
     tools.update(1 / 60, eye, level)
     check(world.calls.jointsSetWinch?.[0]?.join() === '7,30' && tools.state().grapple.winch === 30, 'grapple: reel winds the winch in (jointsSetWinch 7, 30)')

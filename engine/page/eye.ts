@@ -141,7 +141,7 @@ const ROUND = Math.PI / 32, UP = 0.14, TURNS = 64, ROWS = 23
 /** One way looked along costs up to 0.09 ms in the city, so what it said is kept: for so many cells of the head's moving (more
  *  for one that is far from mattering), for so many seconds (the world is edited), and so many at the most are looked along again in a frame. */
 const KEEP = 0.5, AGE = 0.3, AFRESH = 18
-/** And this many more, one at a time, while what decides is out of date and has the eye nearer than `GONE` (cells), where nobody is drawn, or is older than
+/** And this many more, one at a time, while what decides is out of date and has the eye nearer than `GONE` (cells; nearer, `near-eye.ts` says whether they are drawn), or is older than
  *  `OLDEST` (seconds). At a sprint every way is out of date in each frame and the nearest have all of `AFRESH`: one further round, past whose wall the
  *  head had gone by, was never looked along again and kept the eye in for as long as the sprint went on (#3165). */
 const OVER = 4, GONE = 9, OLDEST = 1
@@ -459,7 +459,7 @@ export function footEye(stands: StandsFn): FootEye {
         // (Harder only to stop where it is to be, or within 6 cells.)
         const step = short < on ? Math.max(STEP, (pace * dt) ** 2 / (BRAKE * Math.max(6, to - was))) : STEP
         if (Math.abs(short - on) > step) { short = on + step * Math.sign(short - on); vel = (short - was) / dt; push = 0 }
-        // Asked no nearer than where the runner is drawn, it does not coast over that line with what speed it has (#3165). (For a corner, that much further.)
+        // Asked no nearer than `GONE`, it does not coast over that line with what speed it has (#3165). (For a corner, that much further.)
         const line = far - GONE - 0.01
         if (was <= line && to <= line && short > line + more) { short = line + more; vel = push = 0; stops = true }
         if (hidden > HIDDEN) { short = Math.max(short, climbing ? Math.max(far - Math.min(sees, clear), kept ? far - Math.min(far, keptAt) : 0) : to); vel = push = pace = hidden = 0; put = true }

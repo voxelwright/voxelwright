@@ -66,6 +66,8 @@ export const HUSK_DEFAULT_REF_LUM = 0.35
  */
 export const CHAR_NEAR_FADE_END = 2.0
 export const CHAR_NEAR_FADE_START = 8.5
+/** The way over which the player's own figure fades, out from the corner of the picture's near plane: near-eye.ts hides it before it is cut, so farther out it is solid (#3165). */
+export const OWN_NEAR_FADE = 0.75
 export const VEHICLE_NEAR_FADE_END = 1.5
 export const VEHICLE_NEAR_FADE_START = 4.5
 

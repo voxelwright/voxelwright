@@ -284,14 +284,46 @@ export async function warmAdapter(browser, { tries = 20, pause = 100 } = {}) {
 }
 
 /**
+ * Refuses to open a browser in a CPU slot of the heavy queue (heavy.ts sets VW_HEAVY_CLASS): that slot counts no GPU
+ * memory and holds no GPU turn, so what draws there contends with the GPU jobs (#3004). What opens a browser here asks
+ * this first, before a page server or a turn. `turn` and `quiet` do not: test/turns.mjs runs them in CPU slots.
+ */
+export function assertGpuSlot(what = 'browser launch') {
+  if (process.env.VW_HEAVY_CLASS !== 'cpu') return
+  throw new Error(`refusing ${what} inside a heavy.ts cpu slot (VW_HEAVY_CLASS=cpu): submit via "node engine/heavy.ts gpu" (or pass --no-draw to all.mjs)`)
+}
+
+/**
+ * Whether these launch options keep Chrome off the GPU: no GPU at all, or WebGPU drawn by SwiftShader. Such a launch is
+ * CPU work, which a CPU slot may do. Whole switches only: `--disable-gpu-vsync` and its like still draw on the card. What
+ * follows `--` is no switch to Chrome, and SwiftShader beside another adapter is not surely SwiftShader.
+ */
+export const isSoftwareChrome = (options) => {
+  if (!Array.isArray(options?.args)) return false
+  const end = options.args.indexOf('--'), switches = end < 0 ? options.args : options.args.slice(0, end)
+  const adapters = switches.filter((a) => String(a).startsWith('--use-webgpu-adapter='))
+  return switches.includes('--disable-gpu') || (adapters.length > 0 && adapters.every((a) => a === '--use-webgpu-adapter=swiftshader'))
+}
+/** A caller's launch options as they are now: what is judged is what is launched, though the caller changes its own meanwhile. */
+const launchOptions = (options) => {
+  // Each option is read once, here: a getter may give something else the next time.
+  const snapshot = { ...options }
+  if (Array.isArray(snapshot.args)) snapshot.args = [...snapshot.args]
+  if (snapshot.env && typeof snapshot.env === 'object') snapshot.env = { ...snapshot.env }
+  return snapshot
+}
+
+/**
  * Launches Chromium with a short private `TMPDIR` when the caller's `TMPDIR` would overflow `SingletonSocket` (#431),
  * and on Linux has it give its adapter once before any page asks (`warmAdapter`).
  */
 export async function launchChrome(options = CHROME) {
+  const snapshot = launchOptions(options)
+  if (!isSoftwareChrome(snapshot)) assertGpuSlot('Chrome launch')
   const { chromium } = await loadPlaywright()
-  const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
+  const { dir, env, cleanup } = chromeLaunchEnv(snapshot.env ?? process.env)
   try {
-    const browser = await chromium.launch(dir || IGPU ? { ...options, env } : options)
+    const browser = await chromium.launch(dir || IGPU ? { ...snapshot, env } : snapshot)
     if (dir) browser.once('disconnected', cleanup)
     if (process.platform === 'linux') await warmAdapter(browser)
     return browser
@@ -303,10 +335,12 @@ export async function launchChrome(options = CHROME) {
 
 /** Launches a Playwright Chromium server with a short private `TMPDIR` when needed (#431). */
 export async function launchChromeServer(options = CHROME) {
+  const snapshot = launchOptions(options)
+  if (!isSoftwareChrome(snapshot)) assertGpuSlot('Chrome server launch')
   const { chromium } = await loadPlaywright()
-  const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
+  const { dir, env, cleanup } = chromeLaunchEnv(snapshot.env ?? process.env)
   try {
-    const server = await chromium.launchServer(dir || IGPU ? { ...options, env } : options)
+    const server = await chromium.launchServer(dir || IGPU ? { ...snapshot, env } : snapshot)
     if (dir) server.once('close', cleanup)
     return server
   } catch (err) {
@@ -318,7 +352,10 @@ export async function launchChromeServer(options = CHROME) {
 /** The browsers a check may draw with, by name. Take a turn first (`turn`, `quiet`). */
 export const browsers = {
   chrome: () => launchChrome(CHROME),
-  webkit: async () => (await loadPlaywright()).webkit.launch({ headless: CHROME.headless }),
+  webkit: async () => {
+    assertGpuSlot('WebKit launch')
+    return (await loadPlaywright()).webkit.launch({ headless: CHROME.headless })
+  },
 }
 
 // One GPU, and every thread's checks draw on it. Whatever opens a browser to draw takes a turn first: one of a few
@@ -842,6 +879,7 @@ export async function timed({ check, measure, passes, say, first, firstAlone = f
 }
 /** A browser to draw with: the one a run of all the checks shares, or one of its own. Either way after a turn. */
 export async function chrome(opts) {
+  assertGpuSlot('Chrome launch')
   await turn(opts)
   const shared = process.env.ENGINE_KIT ? JSON.parse(process.env.ENGINE_KIT) : null
   if (!shared) return launchChrome(CHROME)
@@ -854,11 +892,15 @@ export async function chrome(opts) {
 /** Starts the page server on a port of its own; reports it is sent are thrown away unless a file is named. */
 export async function serve(reports = '/dev/null', more = []) {
   const server = spawn('node', ['serve.ts', '--port', '0', '--reports', reports, ...more], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+  // A script that fails after this (refused a browser, say) would leave the server running, holding the script's output open.
+  const onExit = () => server.kill()
+  process.once('exit', onExit)
+  server.once('exit', () => process.off('exit', onExit))
   const port = await new Promise((resolve, reject) => {
     server.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) })
     server.on('exit', (code) => reject(new Error(`the server ended (${code})`)))
   })
-  return { url: `http://127.0.0.1:${port}`, stop: () => server.kill() }
+  return { url: `http://127.0.0.1:${port}`, stop: () => { process.off('exit', onExit); return server.kill() } }
 }
 
 /**
@@ -867,6 +909,7 @@ export async function serve(reports = '/dev/null', more = []) {
  * a word of its own, if nothing failed).
  */
 export async function start(opts) {
+  assertGpuSlot('browser test')
   // ENGINE_SHARED: the check is run in a shared world (world.ts), on a server of its own that keeps one in a file
   // of its own, and every page it opens is in that world. The checks that break things are run this way too
   // (test/shared.mjs): what holds for the worker in the page must hold for the world behind the server.

@@ -87,7 +87,10 @@ ${answers}
     } })
   `
   const cli = fileURLToPath(new URL('../../../../engine/test/play-gate.mjs', import.meta.url))
-  return spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(harness), cli, '--url', 'http://localhost/'], { encoding: 'utf8', timeout: 5000 })
+  // The browser is a fake one: a CPU slot of the heavy queue, which play-gate.mjs refuses, may run this (#3004).
+  const env = { ...process.env }
+  delete env.VW_HEAVY_CLASS
+  return spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(harness), cli, '--url', 'http://localhost/'], { env, encoding: 'utf8', timeout: 5000 })
 }
 
 test('chase setup crash exits 3 and closes the browser', () => {

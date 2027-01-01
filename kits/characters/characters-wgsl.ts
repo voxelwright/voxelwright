@@ -1,5 +1,5 @@
 // The skinned characters' WGSL: instancing, skinning compute, shadows, the GI probe and the lit surface (#1603: split from characters.ts).
-import { CAMERA_NEAR_DITHER_WGSL, CHAR_NEAR_FADE_END, CHAR_NEAR_FADE_START } from '../../engine/page/husk-materials.ts'
+import { CAMERA_NEAR_DITHER_WGSL } from '../../engine/page/husk-materials.ts'
 import { GHOST_WGSL } from '../../engine/page/ghost-look.ts'
 import { DYN_SHADOW_STRUCTS_WGSL, dynamicShadowBindings, DYNAMIC_SHADOW_WGSL } from '../../engine/page/march-shade-wgsl.ts'
 import { giSpecularBindings, GI_SPECULAR_WGSL } from '../../engine/page/gi.ts'
@@ -31,7 +31,9 @@ struct CharInst {
   fade: f32,
   turn: f32, wear: f32, exposure: f32,
   // How far they are gone into passive mode, 0 to 1: drawn see-through (ghost-look.ts)
-  ghost: f32, _g0: f32, _g1: f32, _g2: f32,
+  ghost: f32,
+  // How far from the eye a pixel is gone, and from where on it is whole (cells): a short way for the player's own figure, whom near-eye.ts hides in time
+  nearGone: f32, nearWhole: f32, _g2: f32,
 }
 `
 export const CHAR_COMMON_WGSL = /* wgsl */ `
@@ -341,7 +343,7 @@ fn characterRain(in: VertOut) -> f32 {
 
 /** Whether a pixel is left out because the figure is close to the eye, or at the edge of what is drawn. */
 fn fadedOut(in: VertOut) -> bool {
-  let shown = instances[in.slot].fade * cameraNearDitherFade(max(length(in.worldPos - u.eye), 0.001), ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
+  let shown = instances[in.slot].fade * cameraNearDitherFade(max(length(in.worldPos - u.eye), 0.001), instances[in.slot].nearGone, instances[in.slot].nearWhole);
   return shown < 1.0 && shown <= blueNoiseDither(in.pos.xy);
 }
 /** Whether a cut-out's pixel is left out. Hair's edge is a dither that moves with the camera's jitter, so TAA draws it as soft as it is. */
