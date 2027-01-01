@@ -359,7 +359,7 @@ export interface CharacterAnimInstance {
   /** Getting up after a fall: how far the body was last moved onto what carries it, and when (seconds into the rise). */
   letDown: { since: number; dy: number }
   /** Height of the heavy landing, whether the take is still playing, and each ankle's last uncorrected height and lift (-1 when free). */
-  landed: { y: number; inTake: boolean; ankle: Float64Array; lift: Float64Array }
+  landed: { y: number; inTake: boolean; blending: boolean; ankle: Float64Array; lift: Float64Array }
   /** Searches the motion set its figure wears, if it does (`motion-match.ts`), and whether that is what plays. */
   matcher: Matcher | null
   matched: boolean
@@ -549,7 +549,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     basePlanRate: 1,
     wasInCar: false,
     letDown: { since: Infinity, dy: 0 },
-    landed: { y: NaN, inTake: false, ankle: new Float64Array(2), lift: new Float64Array(2) },
+    landed: { y: NaN, inTake: false, blending: false, ankle: new Float64Array(2), lift: new Float64Array(2) },
     matcher: null,
     matched: false,
     treads: 0, shoeUp: [0, 0],
@@ -3637,7 +3637,10 @@ function keepLandedSoles(inst: CharacterAnimInstance, p: Person, anchor: ArrayLi
     landed.ankle.fill(NaN)
   }
   landed.inTake = heavy
-  const stands = ground && !p.aloft && !p.struck && (p.down ?? 0) <= 0.05 && (!p.climbing || heavy)
+  landed.blending = heavy || landed.blending && inst.inertializer.active
+  // A shuffle need never lift either foot clear of a kerb. Ease out when the next move starts, too.
+  const stands = ground && !p.aloft && !p.struck && (p.down ?? 0) <= 0.05 &&
+    (heavy || !p.climbing && !p.crouching && (!p.footMotion?.requested || landed.blending))
   const scale = m[5], y = anchor[1] + m[13]
   const { points, count } = skinShoes(cacheSupportSkin(inst.asset), inst.currJoints, 0, m, anchor)
   let lifted = false
@@ -3651,7 +3654,7 @@ function keepLandedSoles(inst: CharacterAnimInstance, p: Person, anchor: ArrayLi
     // Allow 5 mm for the gaps between skin samples. Look 0.12 s ahead, up to 5 cm, while a shoe rolls
     // across a lip. During the blend both feet can still come down. At rest use the shoe's own footprint.
     const speed = Math.hypot(inst.toesGo[3*k], inst.toesGo[3*k+2])
-    const rim = 0.05 + (heavy || inst.inertializer.active ? 0.5 : Math.min(0.5, speed * 0.12))
+    const rim = 0.05 + (landed.blending ? 0.5 : Math.min(0.5, speed * 0.12))
     if (stands) for (let i = 0; i < count; i += 4) {
       if (points[i] !== 3+k || points[i+2] > sole + 1) continue
       const x = points[i+1], z = points[i+3], dx = x - ax, dz = z - az, pad = rim / Math.max(0.3, Math.hypot(dx, dz))
@@ -3666,7 +3669,7 @@ function keepLandedSoles(inst: CharacterAnimInstance, p: Person, anchor: ArrayLi
       Math.min(need, landed.lift[k] + Math.max(0, -step) + pace))
     landed.lift[k] = lift
     if (lift < 1e-4) {
-      if (!stands || (!heavy && !inst.inertializer.active && need < -0.55)) landed.lift[k] = -1
+      if (!stands || (!landed.blending && need < -0.55)) landed.lift[k] = -1
       continue
     }
     quatFromMat(wm, f, FOOT_Q, 0)

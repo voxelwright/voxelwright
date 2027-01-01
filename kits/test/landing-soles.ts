@@ -207,8 +207,10 @@ function overEdge(asset: typeof player, fps: number, depth: 0 | 36 | 40): void {
   } })
   const rig = limbRigFor(asset), shoes = shoeVertices(asset, rig), foot = rig.legR![2] * 16 + 13
   let ahead = 0, heavy = false, lowestAfter = Infinity, trailing = NaN, last = 0, jumpStep = NaN
+  let after = Infinity
   for (let i = 0; i < (depth ? 6 : 2) * fps; i++) {
-    const { p, inst, at } = c.step(depth ? ahead < 62 ? ['KeyW'] : [] :
+    const leaves = depth === 40 && i > after + 2 * fps
+    const { p, inst, at } = leaves ? c.step([], [0, -0.35]) : c.step(depth ? ahead < 62 ? ['KeyW'] : [] :
       i === fps / 2 ? ['KeyW', 'ShiftLeft', 'Space'] : ['KeyW', 'ShiftLeft'])
     ahead = at[2]!
     const m = inst.model, y = 10 * (m[13]! + m[5]! * inst.worldMats[foot]!)
@@ -220,7 +222,11 @@ function overEdge(asset: typeof player, fps: number, depth: 0 | 36 | 40): void {
     if (p.climbing?.take === 'landHeavy') {
       heavy = true
       if (depth === 36 && i === 160) trailing = y + 10 * depth
+    } else if (leaves) {
+      // A low shuffle can stay within a few cm of the ground for the whole step.
+      if (i > after + 2.25 * fps) assert.deepEqual(inst.localR, inst.outR, 'the next walk has its own pose')
     } else if (heavy && depth === 40) {
+      after = Math.min(after, i)
       const under = (x: number, z: number): number => ground(m[0]! * x + m[8]! * z + m[12]!, -m[2]! * x - m[10]! * z - m[14]!) / m[5]!
       for (const shoe of shoes) lowestAfter = Math.min(lowestAfter, 10 * (m[13]! + m[5]! * lowest(asset, inst.currJoints, shoe, under).y))
     }
