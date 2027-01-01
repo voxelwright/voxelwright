@@ -462,8 +462,11 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
         if (playerCandidates.some((c) => c.nameOrUrl === nameOrUrl)) return
         playerCandidates.push({ nameOrUrl, opts, isDesired })
       }
+      if (savedPlayerAvatar) {
+        const savedIsDesired = !desiredTarget || desiredTarget.nameOrUrl === savedPlayerAvatar.nameOrUrl
+        pushCandidate(savedPlayerAvatar.nameOrUrl, savedPlayerAvatar.opts, savedIsDesired)
+      }
       if (desiredTarget) pushCandidate(desiredTarget.nameOrUrl, desiredTarget.opts, true)
-      if (savedPlayerAvatar) pushCandidate(savedPlayerAvatar.nameOrUrl, savedPlayerAvatar.opts, !desiredTarget)
       if (desiredTarget || savedPlayerAvatar) {
         const defaultBackup = desiredPlayer?.kind === 'default' && desiredPlayer.slug === SF_PLAYER_SKIN
           ? 'style-c'
@@ -476,32 +479,36 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       }
       const r = await ensureRenderer()
       if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
-      // Re-attach an animated player body first so the first restored frame stays visible whenever a worn/backup pack is cached (#3252).
+      // Restore resident roster immediately before any async player await so NPCs are never dropped (#3252).
+      if (savedRoster) r.setResidentRoster(savedRoster.residents, savedRoster.specialists)
+      // Re-attach the previously worn animated player body first so the first restored frame stays visible even if a new body pick is hanging (#3252).
       if (playerCandidates.length > 0 && myRetryGen === retryGen && !isDetached()) {
         for (const candidate of playerCandidates) {
-          if (gen !== rebindGen || myRetryGen !== retryGen || !isCurrentRenderer(r) || isDetached()) return
+          if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
+          if (myRetryGen !== retryGen) break
           const info = await r.load(candidate.nameOrUrl, candidate.opts)
             .then((loaded) => (gen !== rebindGen || myRetryGen !== retryGen || !isCurrentRenderer(r) || isDetached())
               ? null
               : equipOnRenderer(r, candidate.nameOrUrl, candidate.opts, myRetryGen, loaded.id))
             .catch(() => null)
-          if (gen !== rebindGen || myRetryGen !== retryGen || !isCurrentRenderer(r) || isDetached()) return
+          if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
+          if (myRetryGen !== retryGen) break
           if (info) {
             if (candidate.isDesired || isDesiredEquipped()) stopPlayerRetry()
             else schedulePlayerRetry()
             break
           }
         }
-        if (gen !== rebindGen || myRetryGen !== retryGen || !isCurrentRenderer(r) || isDetached()) return
-        if (!hasEquippedPlayer()) {
+        if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
+        if (myRetryGen === retryGen && !hasEquippedPlayer()) {
           if (!desiredPlayer && savedPlayerAvatar) {
             desiredPlayer = { kind: 'explicit', nameOrUrl: savedPlayerAvatar.nameOrUrl, opts: savedPlayerAvatar.opts }
           }
           schedulePlayerRetry()
         }
       }
-      if (savedRoster) r.setResidentRoster(savedRoster.residents, savedRoster.specialists)
       if (savedNpcDefault) await r.setNpcDefaultAvatar(savedNpcDefault).catch(() => {})
+      if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
       for (const [seed, nameOrUrl] of savedNpcOverrides) {
         if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
         try {

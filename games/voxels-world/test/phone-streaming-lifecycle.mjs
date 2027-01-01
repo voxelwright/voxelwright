@@ -1161,6 +1161,88 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
             } finally {
               setBudgetTier('phone')
             }
+
+            // R4-1: Successful rebindGpu() with a worn player MUST still restore resident roster, NPC default, and per-NPC overrides.
+            {
+              globalThis.fetch = serveWithManifest
+              const ped = { seed: 9101, sfResident: true, at: [10, 0, -40], yaw: 0 }
+              const vip = { seed: 9102, sfResident: true, at: [20, 0, -40], yaw: 0 }
+              const oldFolk = await makeFolk([own, ped, vip])
+              const r41 = boot('', { folk: oldFolk })
+              await flushAsync(14)
+              await r41.avatar.setNpcDefault('style-c')
+              await r41.avatar.setNpc(vip.seed, bodyA)
+              await flushAsync(10)
+              oldFolk.prepare(folkTarget, folkView, 440)
+              assert.equal(r41.avatar.status().playerAvatar, 'player-one')
+              const nextFolk = await makeFolk([own, ped, vip])
+              await r41.avatar.rebindGpu({ device, march: folkMarch, folk: nextFolk })
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                nextFolk.prepare(folkTarget, folkView, 445 + f * 0.1)
+              }
+              const stats = r41.avatar.status()
+              const playerClaim = nextFolk.characters?.claim(own) ?? 'hidden'
+              const pedClaim = nextFolk.characters?.claim(ped) ?? 'hidden'
+              const vipClaim = nextFolk.characters?.claim(vip) ?? 'hidden'
+              const vipSkin = nextFolk.characters?.avatarFor(vip)
+              nextFolk.destroy()
+              oldFolk.destroy()
+              check(
+                stats.playerAvatar === 'player-one' && playerClaim === 'skinned'
+                && stats.npcDefaultAvatar === 'style-c'
+                && vipSkin === bodyA
+                && pedClaim === 'skinned' && vipClaim === 'skinned',
+                `R4-1 rebindGpu with worn player preserves NPC roster, default, and overrides (player=${stats.playerAvatar}/${playerClaim}, npcDefault=${stats.npcDefaultAvatar}, vipSkin=${vipSkin}, ped=${pedClaim}, vip=${vipClaim})`,
+              )
+            }
+
+            // R4-2: Slow/hanging desired body during GPU recovery equips previously worn player-one immediately without blocking, then upgrades to B.
+            setBudgetTier('desktop')
+            try {
+              let hangB = true
+              const pendingB = []
+              globalThis.fetch = async (url, init) => {
+                const s = String(url)
+                if (s.endsWith(`/${bodyB}.chr`) && hangB) {
+                  return new Promise((resolve) => { pendingB.push(resolve) })
+                }
+                return serveWithManifest(url, init)
+              }
+              const oldFolk = await makeFolk([own])
+              const r42 = boot('', { folk: oldFolk })
+              await flushAsync(10)
+              assert.equal(r42.avatar.status().playerAvatar, 'player-one')
+              const hungUseB = r42.avatar.use(bodyB).catch(() => null)
+              await flushAsync(6)
+              assert.ok(pendingB.length >= 1, 'R4-2: use(B) should hang before rebindGpu')
+              const nextFolk = await makeFolk([own])
+              await r42.avatar.rebindGpu({ device, march: folkMarch, folk: nextFolk })
+              nextFolk.prepare(folkTarget, folkView, 470)
+              const firstFrameAvatar = r42.avatar.status().playerAvatar
+              const firstFrameClaim = nextFolk.characters?.claim(own) ?? 'hidden'
+              // Now B becomes reachable; next 30 s cooldown upgrades from player-one to desired B.
+              hangB = false
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                nextFolk.prepare(folkTarget, folkView, 501 + f * 0.1)
+              }
+              while (pendingB.length > 0) pendingB.shift()({ ok: false, status: 503 })
+              await hungUseB
+              await flushAsync(6)
+              const upgradedAvatar = r42.avatar.status().playerAvatar
+              const upgradedClaim = nextFolk.characters?.claim(own) ?? 'hidden'
+              nextFolk.destroy()
+              oldFolk.destroy()
+              check(
+                firstFrameAvatar === 'player-one' && firstFrameClaim === 'skinned'
+                && upgradedAvatar === bodyB && upgradedClaim === 'skinned',
+                `R4-2 rebindGpu during hanging use(B) equips worn player-one immediately then upgrades to B (first=${firstFrameAvatar}/${firstFrameClaim}, upgraded=${upgradedAvatar}/${upgradedClaim})`,
+              )
+            } finally {
+              setBudgetTier('phone')
+            }
           }
         } finally {
           setSkin(prevSkin)
