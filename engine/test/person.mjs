@@ -210,8 +210,8 @@ try {
   await walled.keyboard.down('KeyS'); await walled.waitForTimeout(1500); await walled.keyboard.up('KeyS')
   await walled.waitForTimeout(400)
   const against = await eyeNow()
-  if (!(against.at[0] > face + 1 && against.back < 9 && !against.drawn)) console.log('  against:', JSON.stringify(against), 'face', face)
-  check(against.at[0] > face + 1 && against.back < 9 && !against.drawn, `backed up against it (${((against.feet[0] - face) / 10).toFixed(1)} m off) the eye is at her head (${(against.back / 10).toFixed(1)} m back) and her own figure is not drawn in its way`)
+  if (!(against.at[0] > face + 1 && against.back < 6 && !against.drawn)) console.log('  against:', JSON.stringify(against), 'face', face)
+  check(against.at[0] > face + 1 && against.back < 6 && !against.drawn, `backed up against it (${((against.feet[0] - face) / 10).toFixed(1)} m off) the eye is at her head (${(against.back / 10).toFixed(1)} m back) and her own figure is not drawn in its way`)
   // Away from it, the eye goes back out.
   await walled.keyboard.down('ShiftLeft'); await walled.keyboard.down('KeyW'); await walled.waitForTimeout(1800); await walled.keyboard.up('KeyW'); await walled.keyboard.up('ShiftLeft')
   await walled.waitForTimeout(1200)

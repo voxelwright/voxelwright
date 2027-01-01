@@ -183,6 +183,22 @@ for (const [what, dts, most] of [['30 Hz', [1 / 30], null], ['17, 67, 17 and 50 
   if (most) noWorse(`backing from under an awning, ${what}`, { undrawn, behind: r.rows.filter((row) => row.wall > 0 || row.in).length, step: stepOf(r.rows.filter((row) => row.t > 0.3).map((row) => row.eye)) }, most)
   check(back > 50 && undrawn <= 32, `backing from under an awning, ${what}: the eye is ${back.toFixed(1)} cells back three seconds after it (54 is its place), ${undrawn} frames undrawn (32)`)
 }
+// Sprinting backwards and stopping where a shop front slants in beside the way back (#3165): the front keeps the eye 8.5 cells from the head for as long as they
+// stand there, and under 9 nobody was drawn. On their feet they are now, down to 6, and go out of sight once at the most, as they run up to it. Crouched they lean at the eye and are not.
+for (const [what, dts] of [['30 Hz', [1 / 30]], ['60 Hz', [1 / 60]], ['17, 67, 17 and 50 ms', [1 / 60, 1 / 15, 1 / 60, 1 / 20]]]) for (const crouched of [false, true]) {
+  const front = (x, y, z) => { const d = 1000 - x - 3.5 + 0.1 * (z - 1000); return d >= 0 && d < 3 && z > 940 && z < 1080 && y < F + 60 }
+  let now = 0, out = 0, stood = 0, changes = 0, was = true, back = 0, drawnNear = Infinity
+  play({ grounded: true, dts, at: (t) => [1000, 1000 - 72 * Math.max(0, 0.8 - t)], yaw: () => PI, pitch: () => -0.15, seconds: 5, kind: world(front), held: (k) => crouched && k === 'KeyC' && now > 1.5, set(_, t) { now = t }, draw(me, figures) {
+    const drawn = me.visible && figures.length === 1
+    if (me.visible !== (figures.length === 1)) changes = Infinity
+    if (drawn !== was) changes++
+    was = drawn; back = me.back
+    if (drawn) drawnNear = Math.min(drawnNear, me.back)
+    if (now > 2.5) { stood++; if (!drawn) out++ }
+  } })
+  if (crouched) check(back > 6 && back < 9 && out === stood, `crouched beside a slanting front, ${what}: the eye ${back.toFixed(1)} cells off, not drawn in ${out} frames of ${stood}`)
+  else check(back > 6 && back < 9 && drawnNear >= 6 && !out && changes <= 2, `standing beside a slanting front, ${what}: the eye ${back.toFixed(1)} cells off, ${out} frames of ${stood} undrawn, ${changes} changes`)
+}
 // A wall climb swings the body back 6 cells for about a tenth of a second and on again (#3096). The eye looked ahead along that, came in onto the
 // runner, and nobody was drawn. person.ts says when a climbing recording has the body, and then nothing is looked ahead along. `climb` is
 // `footEye` on its own, the head going where such a climb takes it and the eye behind it (yaw PI on the desk's camera).
@@ -264,7 +280,7 @@ for (const view of ['wall', 'head', 'scoped']) {
   const r = play({
     dts: [1 / 60], at: () => [0, 0], yaw: () => 0, seconds: 1, kind,
     set(me) { if (view === 'head') me.view = 'head'; if (view === 'scoped') me.scoped = true },
-    draw(me, figures) { hidden &&= !me.visible && !figures.length && (view === 'wall' ? me.back > 0 && me.back < 9 : me.back === 0) },
+    draw(me, figures) { hidden &&= !me.visible && !figures.length && (view === 'wall' ? me.back > 0 && me.back < 6 : me.back === 0) },
   })
   check(hidden && (view !== 'wall' || r.rows.every(({ eye }) => eye[2] + 1 < 7)), `${view}: the near eye deliberately hides the figure`)
 }

@@ -143,8 +143,10 @@ export function behindAt(feet: readonly number[], yaw: number, pitch: number, st
   const back = near.back + STAND_OFF.back * standOff, over = near.over + STAND_OFF.over * standOff, aside = near.aside + STAND_OFF.aside * standOff
   return [feet[0] - look[0] * back + right[0] * aside, feet[1] + EYES + over - look[1] * back, feet[2] - look[2] * back + right[2] * aside]
 }
-/** How near its own head the eye behind comes before its figure is in its way and is not drawn (cells). */
-const NEAR = 9
+/** How near its own head the eye behind comes before its figure is in its way and is not drawn (cells). On its feet it is drawn down to `CLOSE`, the nearest at
+ *  which the picture's near edge cuts the first body open in no run, turn or jump, with no gun or pack (at 5 it does), and again from `AGAIN`, so that it does not come and go at one place (#3165).
+ *  Crouched it leans 6 cells ahead and is cut open at 7. (`GONE` in eye.ts was the same 9. It is how the eye reads walls, and stays as it is.) */
+const NEAR = 9, CLOSE = 6, AGAIN = 6.5
 
 /** A figure with no recordings to climb by. */
 const NO_TAKES: Takes = {}
@@ -450,6 +452,8 @@ export function person(o: {
   let flung: { vel: [number, number, number]; reel: number; ago: number } | null = null
   // The eye behind is kept out of what stands by `footEye`; how far back it is now (cells).
   let backNow = 0
+  /** Whether the eye is too near the figure for it to be drawn. */
+  let inWay = false
   const stands = standsBy(o.kind, o.clearWay), behindHead = footEye(stands)
   // Which way it faces (the core's heading: its front at cos, 0, sin), a jump still to ask, and its walk for the drawing.
   let heading = 0, sentHeading: number | null = null, sentGo = 0, sentSide = 0, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
@@ -624,7 +628,9 @@ export function person(o: {
       return [shown]
     }
     // In the head nobody sees their own figure; scoped ADS hides it too (#1270). The figure itself stands by its own up.
-    if (!on || !at || (view === 'head' && !intoHead) || scoped || tilted() || backNow < NEAR) { visible = false; return [] }
+    const upright = !crouching && crouchBlend < 0.05 && !posed && !canopy && !jet.on && !swim.wet && !seat && lying < 0.05 && !(off && sinking > 60) && (!doing || doing.move === REST)
+    inWay = backNow < (!upright ? NEAR : inWay ? AGAIN : CLOSE)
+    if (!on || !at || (view === 'head' && !intoHead) || scoped || tilted() || inWay) { visible = false; return [] }
     visible = true
     const now = playClock.now() / 1000, d = turned(frame, [0, -(com[1] + LEG), 0])
     // In the air its limbs are the air's: hung from a canopy, or out to a fall of more than a jump's.
