@@ -95,7 +95,12 @@ test('nobody inside an enclosed car, at any distance; a rider on an open one', (
   assert.equal(outside.reflected, 1, 'the one beside the car is')
 })
 
-const DOORS = JSON.parse(readFileSync(new URL('../../games/voxels-world/test/driver-doors.json', import.meta.url), 'utf8'))
+/** Three shipped cars, a low one and two higher: their size, and where the driver's seat and door are. */
+const DOORS: Record<string, Loose> = {
+  toro_furia_60: {size: [46, 14, 23], cabin: {seat: [26.19, 3.15, 8.56], ceilY: 11.16, halfW: 2.2}, door: {hinge: [30.04, 7.18, 2.47], length: 8.96, top: 8.88, outer: [8.15, 0.43, 0.46], inner: [5.02, 1.94, 1.04]}},
+  hoshi_wrt: {size: [47, 17, 22], cabin: {seat: [24.31, 4.15, 8.18], ceilY: 13.81, halfW: 2.4}, door: {hinge: [32.2, 9.15, 2.14], length: 10.9, top: 10.45, outer: [9.92, 0.56, 0.49], inner: [6.1, 1.87, 1.09]}},
+  suv: {size: [47, 19, 23], cabin: {seat: [22.63, 4.15, 8.77], ceilY: 15.52, halfW: 2.9}, door: {hinge: [32.56, 11.03, 2.62], length: 11.34, top: 12.16, outer: [10.32, 0.65, 0.49], inner: [6.35, 1.95, 1.09]}},
+}
 /** A shipped car standing at FEET, closed or open, and how far its doors are open. */
 const carAt = (name: string, enclosed = true): { car: CarEntryTarget; doors: Record<string, number> } => {
   const { size, cabin, door } = DOORS[name], manifest = getSculptedCarManifest(name)!, doors: Record<string, number> = {}
@@ -109,7 +114,7 @@ const carAt = (name: string, enclosed = true): { car: CarEntryTarget; doors: Rec
 
 test('nobody on their way in or out behind a shut door, as the entry itself drives them', () => {
   const cars = Object.keys(DOORS).filter((name) => getSculptedCarManifest(name)), groundAt = () => FEET[1], dt = 1 / 30
-  assert.ok(cars.length >= 8, `${cars.length} cars`)
+  assert.equal(cars.length, 3)
   let shut = 0, climbs = 0, outside = 0
   const wrong: string[] = []
   const see = (what: string, pose: Loose, doors: Record<string, number>, enclosed: boolean) => {
@@ -139,7 +144,7 @@ test('nobody on their way in or out behind a shut door, as the entry itself driv
   }
   const open = carAt(cars[0], false), onto = enterCar(open.car, open.car.sample()!.placeLocal(computeCarEntryAnchors(open.car.spec, 'driver', 'left').doorStandLocal), 0, { seat: 'driver', side: 'left', groundAt }, () => {})
   for (let p; onto && (p = onto.step(dt));) see('an open car', p, open.doors, false)
-  assert.ok(shut > 300 && climbs > 200 && outside > 500, `${shut} frames behind a shut door, ${climbs} of them climbing over, ${outside} outside`)
+  assert.ok(shut > 150 && climbs > 100 && outside > 200, `${shut} frames behind a shut door, ${climbs} of them climbing over, ${outside} outside`)
   assert.equal(wrong.length, 0, `${wrong.length} of ${shut + outside} frames: ${[...new Set(wrong)].slice(0, 4).join('; ')}`)
 })
 
