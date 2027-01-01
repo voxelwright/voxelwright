@@ -45,8 +45,9 @@ test('flash and tracer leave the gun as it is drawn', async () => {
     const { lists } = await shot(tool, fps, keys, phase, true, 400), what = `${tool} at ${fps} Hz, ${keys.join('+')}, phase ${phase}`
     for (const [i, list] of lists.entries()) {
       if ((i + 1) / fps < 0.045) { const d = Math.min(...prims(list).map((q) => apart(q.a, list.muzzle))); assert.ok(d < 0.02, `${what}, frame ${i + 1}: the flash is ${(d * 10).toFixed(1)} cm off the muzzle`) }
+      if (i > 0) continue
       const trace = prims(list).find((q) => q.mode === 2)
-      if (i > 0 || !trace) continue
+      assert.ok(trace, `${what}: no tracer in the first frame`)
       const d = [0, 1, 2].map((k) => trace.b[k] - trace.a[k]), l = Math.hypot(...d), t = [0, 1, 2].reduce((s, k) => s + (list.muzzle[k] - trace.a[k]) * d[k] / l, 0), off = apart(list.muzzle, [0, 1, 2].map((k) => trace.a[k] + d[k] / l * t))
       assert.ok(t < 0.02 && off < 0.05, `${what}: the tracer passes the muzzle ${(off * 10).toFixed(1)} cm off`)
     }
