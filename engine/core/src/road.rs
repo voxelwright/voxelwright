@@ -214,6 +214,20 @@ pub fn hill_grade(x: i32, z: i32) -> Option<[f32; 2]> {
     }))
 }
 
+/// How steep the hill is `by` cells from the corner of column (x, z), whatever lies on it: as the fit under a road has it, or
+/// from the heights that are held (`hill_grade`) where the finest survey is not there for a fit.
+pub fn hill_from(x: i32, z: i32, by: [f32; 2]) -> Option<[f32; 2]> {
+    let [(x, fx), (z, fz)] = [(x, by[0]), (z, by[1])].map(|(v, by)| (v + by.floor() as i32, by - by.floor()));
+    let [px, _, pz] = world_source::origin().local_to_pack(x, 0, z);
+    let fine = STATE.with(|s| state_with_ref(&s.packs, |packs| {
+        let p = pick(packs, px, pz, 1).filter(|p| p.gstep == STEP)?;
+        let ((cx, tx), (cz, tz)) = (nearest_knot(px, fx), nearest_knot(pz, fz));
+        let raw = knots_round(packs, p, cx, cz, p.upper_side(px, pz) > 0);
+        fit(&raw, weights(tx), weights(tz), raw[12]).map(|(_, slope)| slope.map(|s| s * 0.1))
+    }));
+    fine.or_else(|| hill_grade(x, z))
+}
+
 /// Whether the map has a stair in the column at (x, z): level treads, whatever the survey's fit makes of them.
 pub fn treads(x: i32, z: i32) -> bool {
     let [x, _, z] = world_source::origin().local_to_pack(x, 0, z);
@@ -282,6 +296,58 @@ fn limit_walk(raw: &[f32; 25], x: f32, z: f32, h: &mut f32, slope: &mut [f32; 2]
     }
 }
 
+/// The heights the fit round (cx, cz) is made from, `MISSING` where none is held.
+#[inline]
+fn knots_round(packs: &[Pack], p: &Pack, cx: i32, cz: i32, upper: bool) -> [f32; 25] {
+    // One extra knot on each side filters the 3x3 fit. Interior
+    // patches read five short runs directly out of the metre grid.
+    let (x0, z0) = (cx - 2 * STEP, cz - 2 * STEP);
+    let mut raw = [0.0; 25];
+    if p.holds(x0, z0)
+        && p.holds(cx + 2 * STEP, cz + 2 * STEP)
+        && (x0 - p.gx0) % STEP == 0
+        && (z0 - p.gz0) % STEP == 0
+    {
+        let base = ((z0 - p.gz0) / STEP * p.gw + (x0 - p.gx0) / STEP) as usize;
+        for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
+            let start = base + j * p.gw as usize;
+            for (i, v) in row.iter_mut().enumerate() {
+                *v = p.course_sample(start + i, upper) + 1.0;
+            }
+        }
+    } else {
+        for (v, [x, z]) in raw.iter_mut().zip(fitted(cx, cz)) {
+            *v = knot(packs, x, z, upper);
+        }
+    }
+    raw
+}
+
+/// The height and the slope (cells for each knot) of the spline through `raw`, whose slope is taken from heights over `y`.
+#[inline]
+fn fit(raw: &[f32; 25], wx: [f32; 3], wz: [f32; 3], y: f32) -> Option<(f32, [f32; 2])> {
+    let mut h = 0.0;
+    let mut slope = [0.0; 2];
+    let derivative = |w: [f32; 3]| {
+        let t = w[2] - w[0];
+        [t - 0.5, -2.0 * t, t + 0.5]
+    };
+    let (dx, dz) = (derivative(wx), derivative(wz));
+    for (j, b) in wz.into_iter().enumerate() {
+        for (i, a) in wx.into_iter().enumerate() {
+            let y0 = filtered(raw, 6 + j * 5 + i, 5);
+            if y0 == MISSING {
+                return None;
+            }
+            h += a * b * y0;
+            let dy = y0 - y;
+            slope[0] += dx[i] * b * dy;
+            slope[1] += a * dz[j] * dy;
+        }
+    }
+    Some((h, slope))
+}
+
 /// Differentiate the same continuous spline used for contact, including between metre knots.
 pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Option<Graded> {
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
@@ -309,28 +375,7 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
         }
         let ((cx, tx), (cz, tz)) = (nearest_knot(x, fx), nearest_knot(z, fz));
         let (wx, wz) = (weights(tx), weights(tz));
-        // One extra knot on each side filters the 3x3 fit. Interior
-        // patches read five short runs directly out of the metre grid.
-        let (x0, z0) = (cx - 2 * STEP, cz - 2 * STEP);
-        let upper = side > 0;
-        let mut raw = [0.0; 25];
-        if p.holds(x0, z0)
-            && p.holds(cx + 2 * STEP, cz + 2 * STEP)
-            && (x0 - p.gx0) % STEP == 0
-            && (z0 - p.gz0) % STEP == 0
-        {
-            let base = ((z0 - p.gz0) / STEP * p.gw + (x0 - p.gx0) / STEP) as usize;
-            for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
-                let start = base + j * p.gw as usize;
-                for (i, v) in row.iter_mut().enumerate() {
-                    *v = p.course_sample(start + i, upper) + 1.0;
-                }
-            }
-        } else {
-            for (v, [x, z]) in raw.iter_mut().zip(fitted(cx, cz)) {
-                *v = knot(packs, x, z, upper);
-            }
-        }
+        let raw = knots_round(packs, p, cx, cz, side > 0);
         if walk || ground {
             // The fitted plane continues *under* a steep bank. A step,
             // apron or terrace may sit on uncut ground above it. Check
@@ -343,25 +388,7 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
                 return None;
             }
         }
-        let mut h = 0.0;
-        let mut slope = [0.0; 2];
-        let derivative = |w: [f32; 3]| {
-            let t = w[2] - w[0];
-            [t - 0.5, -2.0 * t, t + 0.5]
-        };
-        let (dx, dz) = (derivative(wx), derivative(wz));
-        for (j, b) in wz.into_iter().enumerate() {
-            for (i, a) in wx.into_iter().enumerate() {
-                let y0 = filtered(&raw, 6 + j * 5 + i, 5);
-                if y0 == MISSING {
-                    return None;
-                }
-                h += a * b * y0;
-                let dy = y0 - y as f32;
-                slope[0] += dx[i] * b * dy;
-                slope[1] += a * dz[j] * dy;
-            }
-        }
+        let (mut h, mut slope) = fit(&raw, wx, wz, y as f32)?;
         if walk || ground {
             limit_walk(&raw, wx[2] - wx[0], wz[2] - wz[0], &mut h, &mut slope);
             if walk {

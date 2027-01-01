@@ -379,12 +379,17 @@ fn sprint(bodies: &mut Bodies, x: i32, top: i32, steps: i32) -> Vec<(V, V, bool)
 }
 
 /// The same, with what is to be done before each step, by where they are.
-fn sprint_while(bodies: &mut Bodies, x: i32, top: i32, steps: i32, mut first: impl FnMut(&mut Bodies, f32)) -> Vec<(V, V, bool)> {
+fn sprint_while(bodies: &mut Bodies, x: i32, top: i32, steps: i32, first: impl FnMut(&mut Bodies, f32)) -> Vec<(V, V, bool)> {
+    run_at(bodies, x, top, steps, 1.0, first)
+}
+
+/// The same at `pace`, as a share of a sprint.
+fn run_at(bodies: &mut Bodies, x: i32, top: i32, steps: i32, pace: f32, mut first: impl FnMut(&mut Bodies, f32)) -> Vec<(V, V, bool)> {
     let id = person(bodies, [x, top + 5, 500], 70.0);
     (0..steps).map(|step| {
         let at = spot(bodies, id)[0];
         first(bodies, at);
-        bodies.walk(id, 0.0, if step < 180 { 0.0 } else { 1.0 }, 0.0, 0.0, false);
+        bodies.walk(id, 0.0, if step < 180 { 0.0 } else { pace }, 0.0, 0.0, false);
         bodies.out.clear();
         bodies.advance(STEP);
         let b = the(bodies, id);
@@ -489,6 +494,93 @@ fn a_level_floor_over_the_top_of_a_stair_has_no_slope() {
         eprintln!("a floor {up} up over a stair: {apart:.4} cells from one over a road");
         assert!(stair[849].0[0] > 1100.0 && apart < 0.01, "{up} up: {apart:.3}");
     }
+}
+
+/// Real tops of the city, as its map has them: the heights a metre apart along the way, and what lies there each half metre.
+/// Who ran up them went on upwards over the edge with all the speed of the climb: 89 steps in the air and 98 cm up over the paved
+/// ramp at the end of the stair at Miraloma Drive, 76 and 82 cm over the top of Andrew Street (#3167).
+#[test]
+fn a_runner_stays_down_over_the_top_of_a_climb() {
+    const MIRALOMA: [i16; 32] = [0, 0, 1, 1, 1, 2, 3, 3, 5, 7, 8, 12, 17, 21, 27, 33, 39, 44, 49, 54, 59, 64, 67, 74, 80, 79, 79, 79, 79, 79, 79, 79];
+    const ANDREW: [i16; 29] = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 14, 15, 16, 18, 20, 22, 24, 28, 35, 37, 37, 37, 36, 38, 39, 40, 41, 41];
+    let mut wrong = vec![];
+    for (name, heights, class) in [
+        ("Miraloma", &MIRALOMA[..], (|i| match i { 12..=16 | 46..=50 => 1, 17..=45 => 65, _ => 0 }) as fn(i32) -> u8),
+        ("Andrew", &ANDREW[..], |_| 0),
+    ] {
+        let height = |x: f32, _: f32| 200 + heights[((x - 30.0).round() as i32).clamp(0, heights.len() as i32 - 1) as usize];
+        for (pace, start) in [(1.0, 309), (1.0, 307), (1.0, 304), (37.0 / 70.0, 309)] {
+            crate::bay::clear();
+            let _street = Street;
+            tile_of(&height, |x| class((x - 300).div_euclid(5)), [0, 0], 10);
+            let mut bodies = Bodies::new();
+            let run = run_at(&mut bodies, start, 200, 1000, pace, |_, _| {});
+            let air = longest_in_air(&run[180..], |_| true);
+            let over = |at: V| at[1] - level_at(at[0], &height);
+            let high = run[180..].iter().map(|(at, ..)| over(*at) - over(run[179].0)).fold(f32::MIN, f32::max);
+            let far = run[999].0[0];
+            eprintln!("{name} at {pace:.2} from {start}: {air} steps in the air, up to {high:.2} cells over, to {far:.0}");
+            if air > 3 || high > 3.0 || far < 540.0 {
+                wrong.push(format!("{name} at {pace:.2} from {start}: {air} steps, {high:.2} cells, to {far:.0}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// How high the ground is at `x`, between the heights of `height` at each metre.
+fn level_at(x: f32, height: &impl Fn(f32, f32) -> i16) -> f32 {
+    let (at, part) = ((x * 0.1).floor(), (x * 0.1).fract());
+    f32::from(height(at, 0.0)) * (1.0 - part) + f32::from(height(at + 1.0, 0.0)) * part
+}
+
+/// On an even hill a leg follows all of the climb until its top is near, whatever whole cells make of it, and a steep bridge over
+/// level ground is a hill of its own, that the ground under it does not end.
+#[test]
+fn a_leg_gives_up_a_climb_only_at_its_top() {
+    for percent in [15, 22, 30] {
+        let up_to = |top: f32| {
+            let _street = ground(|x, _| (200.0 + percent as f32 * 0.1 * (x.min(top) - 20.0)).round() as i16, &[]);
+            sprint(&mut Bodies::new(), 200, 200, 1000)
+        };
+        let [run, endless] = [60.0, 100.0].map(up_to);
+        let before = run.iter().take_while(|(at, ..)| at[0] < 560.0).count();
+        let air = longest_in_air(&run[180..], |_| true);
+        let over = |at: V| at[1] - percent as f32 * 0.01 * at[0];
+        let low = run[180..before].iter().map(|(at, ..)| over(*at) - over(run[179].0)).fold(f32::MAX, f32::min);
+        eprintln!("{percent}% up to a level road: {low:.2} cells at the lowest before its top, {air} steps in the air");
+        assert!(run[..before].iter().zip(&endless).all(|(a, b)| a == b), "{percent}%: they slow down before its top is near");
+        assert!(low > -1.5 && air == 0 && run[999].0[0] > 640.0, "{percent}%: {low:.2} cells, {air} steps");
+    }
+    let _street = street(0, &[]);
+    crate::bay::landmarks(true);
+    assert_eq!(crate::landmarks::load(&crate::landmarks::a_bridge_at(9006, [1.0, 7.75, 14.5]).encode_lnd1()), 1);
+    assert_eq!(crate::bay::hero(9006, 500, 500, 20, 0), 1);
+    let run = sprint(&mut Bodies::new(), 200, 53, 900);
+    crate::landmarks::drop_pack(9006);
+    let over = |at: V| at[1] - 0.15 * at[0];
+    let off = run[180..].iter().filter(|(at, ..)| at[0] < 900.0).map(|(at, ..)| (over(*at) - over(run[179].0)).abs()).fold(0.0, f32::max);
+    eprintln!("up a bridge of 15% over level ground: up to {off:.2} cells from where they stand, to {:?}", run[899].0);
+    assert!(off < 1.0 && run[899].0[0] > 560.0, "{off:.2} cells, to {:?}", run[899].0);
+}
+
+/// Where the finest survey is whole it has the say, and nobody asks the heights beside it how steep a road is: at a bend or a wall
+/// they make a slope of what is none. Nor has a floor the slope of a hill that it lies more than two cells off.
+#[test]
+fn the_slope_of_a_hill_is_only_for_what_lies_on_it_and_where_its_survey_is_not_whole() {
+    let _street = ground(|x, _| (400.0 - 3.0 * (x - 40.0)).round() as i16, &[]);
+    for (x, known) in [(500, false), (700, false), (985, true)] {
+        assert_eq!(crate::bay::road::coarse_grade(x, 500, 0.5, 0.5).is_some(), known, "at {x}");
+    }
+    let run = |over: i32| {
+        let mut bodies = Bodies::new();
+        let tops: Vec<i32> = (150..900).map(|x| crate::bay::ground(x, 501) + 1 + over).collect();
+        bodies.change_boxes((150..).zip(&tops).map(|(x, top)| column(x, top - 3, *top, BOARDS)).collect());
+        longest_in_air(&sprint(&mut bodies, 200, tops[50], 850)[180..], |_| true)
+    };
+    let air = [1, 2, 3, 4].map(run);
+    eprintln!("boards 1 to 4 cells over a hill of 30%: {air:?} steps in the air");
+    assert!(air[..2].iter().all(|&n| n == 0) && air[2..].iter().all(|&n| n > 3), "{air:?}");
 }
 
 /// A level landing of a metre between two flights throws nobody over the second (11 steps before #3167, 33 with a slope that

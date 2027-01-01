@@ -191,6 +191,11 @@ const WADE_DRAG: f32 = 1.5;
 const OFF_HILL: i32 = 2;
 const LOOKS_ON: f32 = 20.0;
 
+/// How far ahead a leg that goes up a hill looks for its top (s): about as long as its damping takes to stop the climb. And how
+/// much steeper than the hill there it may still go: a survey in whole cells is that uneven on an even hill.
+const LEAD: f32 = 0.2;
+const SPARE: f32 = 0.05;
+
 /// The slope of the hill that bare cells follow: boards on a road, what a blast left of one (#3167). No survey smooths them,
 /// yet under a runner they go down as the road does, and a leg that braked for a level floor at each of them would throw the
 /// body off. So where the hill has gone a cell and a half down or up, the way the leg goes (`v`), they have to lie as far off
@@ -228,6 +233,21 @@ fn hill_under(ground: &mut Ground, [x, y, z]: [i32; 3], fx: f32, fz: f32, v: V) 
     }
     let y = there + off;
     (ground.solid_no_alloc(x, y, z) && !ground.solid_no_alloc(x, y + 1, z)).then_some(grade)
+}
+
+/// How much of a climb a leg follows, of `rises` (cells/s) under its foot: no more than the hill still has a tenth and a fifth of
+/// a second on, and `SPARE`. A leg cannot hold a body back, so one that came over the top with all the speed of the climb would
+/// go on upwards, off the ground (#3167). Going down, and on a deck that no hill is just under, it follows all of it.
+fn goes_on(rises: f32, [x, y, z]: [i32; 3], fx: f32, fz: f32, v: V) -> f32 {
+    if rises <= 0.0 || (StreamedPackSource.ground(x, z) - y).abs() > OFF_HILL {
+        return rises;
+    }
+    let spare = SPARE * v[0].hypot(v[2]);
+    [0.5, 1.0].into_iter().fold(rises, |least, part| {
+        let by = [v[0], v[2]].map(|v| v * LEAD * part);
+        let there = crate::bay::road::hill_from(x, z, [fx + by[0], fz + by[1]]);
+        there.map_or(least, |hill| least.min((v[0] * hill[0] + v[2] * hill[1]).max(0.0) + spare))
+    })
 }
 
 /// How fast a figure swims that is told to go at this share of its sprint (cells/s).
@@ -582,7 +602,7 @@ fn step_walker_inner(
             None if refine && deck.is_none() => hill_under(ground, hit_cell, fx, fz, v).unwrap_or_default(),
             None => [0.0; 2],
         };
-        let rising = v[0] * slope[0] + v[2] * slope[1];
+        let rising = goes_on(v[0] * slope[0] + v[2] * slope[1], hit_cell, fx, fz, v);
         let v_up = dot(sub(v, under), up) - rising;
         let press = (spring * foot.pressed - damp * v_up).clamp(0.0, weight * 4.0 / n);
         if n_pushes < pushes.len() {
