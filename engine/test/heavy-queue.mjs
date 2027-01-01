@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { explainWait, findJobOverlaps, formatOutsideQueue, mayStart, outsideNoiseNote, outsideQueueProcs, parseDurationMs, ramBudget, ramOverReserveAdvice, readLoad1m, readProcSnapshot, submitRamAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
+import { explainWait, findJobOverlaps, findWindowOverlaps, formatOutsideQueue, mayStart, outsideNoiseNote, outsideQueueProcs, parseDurationMs, parseTimeMs, ramBudget, ramOverReserveAdvice, readLoad1m, readProcSnapshot, submitRamAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.ts')
@@ -327,6 +327,138 @@ try {
     check(/\n {5}shared \d+ s\n/.test(heavy(now.env, ['stats']).out), 'with no GPU job completed the shared time stands without a count')
     const idle = fresh(); homes.push(idle.home)
     check(!heavy(idle.env, ['stats']).out.includes('shared'), 'with no GPU jobs there is no such line')
+  }
+
+  // ── What ran in a window of wall-clock time (#3004): the times of 11 saved films were matched with the log by a script of their own ──
+  {
+    const now = 1_798_777_300_000, utc = Date.UTC(2026, 11, 31, 18, 30, 15)
+    for (const [raw, want] of [
+      ['now', now], ['-5m', now - 300_000], ['-30s', now - 30_000], ['-1h', now - 3_600_000], ['-1.5h', now - 5_400_000],
+      ['1798777300000', now], ['1798777300000.25', now + 0.25], ['100000000000', 1e11],
+      ['2026-12-31T18:30:15Z', utc], ['2026-12-31T18:30:15z', utc], ['2026-12-31T18:30:15.250Z', utc + 250], ['2026-12-31T18:30Z', utc - 15_000],
+      ['2026-12-31T20:30:15+02:00', utc], ['2026-12-31T10:30:15-08:00', utc], ['2026-12-31T20:30:15+0200', utc], ['2028-02-29T00:00:00Z', Date.UTC(2028, 1, 29)],
+    ]) {
+      let got
+      try { got = parseTimeMs(raw, now) } catch (err) { got = err.message }
+      check(got === want, `the time ${raw} is ${want} (${got})`)
+    }
+    for (const raw of [
+      '', ' ', 'NOW', 'yesterday', 'NaN', 'Infinity', '-Infinity', '-all', 'all', '-0s', '-', '--5m', '-5', '-5w', '5m', '+5m', '0', '42', '1798777300', '99999999999', '1e12', '9e15', '9000000000000000',
+      '2026-12-31', '2026-12-31Z', '2026-12-31T18:30:15', '2026-12-31 18:30:15Z', '2026-12-31T18:30:15 Z', '2026-12-31T18:30:15+02', '2026-13-01T00:00:00Z', '2026-02-30T00:00:00Z', '2026-12-31T25:00:00Z', 'Thu, 31 Dec 2026 18:30:15 GMT',
+    ]) {
+      let said = ''
+      try { said = String(parseTimeMs(raw, now)) } catch (err) { said = err.message }
+      check(['ISO-8601 with timezone', 'epoch ms', '-<duration>', 'now'].every((w) => said.includes(w)), `"${raw}" is no time, and the message says what is (${said})`)
+    }
+    check(Math.abs(parseTimeMs('now') - Date.now()) < 5000, 'now is the clock unless given')
+
+    const job = (id, cls, started, ended, more) => ({ id, cls, kind: cls, label: `${id}-label`, submitted: 0, started, ended, code: 0, ...more })
+    const ticket = (id, state, started, more) => ({ id, cls: 'gpu', kind: 'gpu', label: id, state, submitted: 0, started, ...more })
+    const brief = (o) => [o.gpuBusyMs, o.gpuSharedMs, o.cpuBusyMs, o.jobs.map((j) => `${j.id}:${j.overlapMs}`).join()].join(' | ')
+    const is = (got, want, what) => check(got === want, `${what} (${got})`)
+    check(isDeepStrictEqual(findWindowOverlaps(100, 200, [job('a', 'gpu', 50, 150, { exclusive: true }), job('b', 'cpu', 190, 300, { alone: true }), job('far', 'gpu', 300, 400)], [], { now: 500 }), {
+      from: 100, to: 200, durationMs: 100, cls: null, gpuBusyMs: 50, gpuSharedMs: 0, cpuBusyMs: 10,
+      jobs: [
+        { id: 'a', cls: 'gpu', kind: 'gpu', label: 'a-label', state: 'completed', alone: false, exclusive: true, overlapMs: 50, spans: [[100, 150]] },
+        { id: 'b', cls: 'cpu', kind: 'cpu', label: 'b-label', state: 'completed', alone: true, exclusive: false, overlapMs: 10, spans: [[190, 200]] },
+      ],
+    }), 'jobs are cut to the window, with what is known of each')
+    is(brief(findWindowOverlaps(100, 200, [job('a', 'gpu', 0, 100), job('b', 'gpu', 200, 300)])), '0 | 0 | 0 | ', 'jobs that only touch the window are not in it')
+    is(brief(findWindowOverlaps(100, 200, [])), '0 | 0 | 0 | ', 'an empty queue has none')
+    is(brief(findWindowOverlaps(100, 200, [job('late', 'gpu', 0, 200, { turnAt: 150 }), job('never', 'gpu', null, 180)])), '50 | 0 | 0 | late:50', 'a GPU job runs from when it had its turn, and one that never began not at all')
+    const scan = job('scan', 'cpu', 80, 100, { slices: [{ started: 0, ended: 20 }, { started: 40, ended: 60 }] })
+    const sliced = findWindowOverlaps(10, 90, [scan, job('c', 'cpu', 55, 85)])
+    is(brief(sliced), '0 | 0 | 60 | scan:40,c:30', 'a job in slices ran in each of them, and CPU time under two jobs counts once')
+    is(JSON.stringify(sliced.jobs[0].spans), '[[10,20],[40,60],[80,90]]', 'its slices are cut one by one')
+    const both = findWindowOverlaps(100, 1000, [job('r', 'gpu', 170, 175)], [ticket('r', 'running', 170), ticket('on', 'running', 400), ticket('w', 'waiting', 100), ticket('new', 'running', null)], { now: 500 })
+    is(brief(both), '105 | 0 | 0 | on:100,r:5', 'a log line goes before a ticket of the same job, a running job counts up to now, one that waits not at all')
+    is(both.jobs.map((j) => j.state).join(), 'running,completed', 'and their states are told')
+    is(brief(findWindowOverlaps(0, 100, [job('x', 'gpu', 0, 50), job('x', 'gpu', 0, 60)])), '60 | 0 | 0 | x:60', 'of two log lines of a job the later counts')
+    is(brief(findWindowOverlaps(0, 100, [job('b', 'gpu', 10, 50), job('a', 'gpu', 50, 90)])), '80 | 0 | 0 | a:40,b:40', 'GPU jobs one after another share nothing, and equals go by id')
+    const three = [job('a', 'gpu', 0, 60), job('b', 'gpu', 20, 80), job('c', 'gpu', 40, 100), job('d', 'gpu', 100, 120), job('e', 'gpu', 100, 110), job('p', 'cpu', 0, 30)]
+    is(brief(findWindowOverlaps(0, 200, three)), '120 | 70 | 30 | a:60,b:60,c:60,p:30,d:20,e:10', 'time under three GPU jobs is shared once, and starts that meet an end are exact')
+    is(brief(findWindowOverlaps(50, 105, three)), '55 | 35 | 0 | c:50,b:30,a:10,d:5,e:5', 'the shared time is cut to the window too')
+    const skewed = job('skewed', 'gpu', 40, 100, { slices: [{ started: 0, ended: 60 }, { started: 30, ended: 50 }] }), alone = findWindowOverlaps(0, 200, [skewed])
+    is(`${brief(alone)} ${JSON.stringify(alone.jobs[0].spans)}`, '100 | 0 | 0 | skewed:100 [[0,100]]', 'a job whose slices overlap does not share the card with itself')
+    for (const [cls, ids] of [['gpu', 'a,b,c,d,e'], ['cpu', 'p']]) {
+      const o = findWindowOverlaps(0, 200, three, [], { cls })
+      check(o.cls === cls && o.jobs.map((j) => j.id).join() === ids && o.gpuBusyMs === 120 && o.gpuSharedMs === 70 && o.cpuBusyMs === 30, `class ${cls} picks the jobs listed, and the busy times stay those of all`)
+    }
+    for (const [from, to] of [[200, 100], [100, 100], [NaN, 100], [0, NaN], [-Infinity, 100], [0, Infinity]]) {
+      let threw = false
+      try { findWindowOverlaps(from, to, three) } catch { threw = true }
+      check(threw, `a window from ${from} to ${to} is refused`)
+    }
+    let seed = 30045, wrong = 0, shared = 0
+    const n = (max) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return Math.floor(seed / 2 ** 31 * max) }
+    for (let i = 0; i < 300; i++) {
+      // Against a count ms by ms, on times so short that many tie.
+      const jobs = Array.from({ length: 1 + n(10) }, (_, k) => { const at = n(40), cut = n(40); return job(`j${k}`, n(4) ? 'gpu' : 'cpu', at, at + n(15), n(3) ? {} : { slices: [{ started: cut, ended: cut + n(8) }] }) })
+      const from = n(25), to = from + 1 + n(25), want = { gpu: 0, shared: 0, cpu: 0 }
+      for (let t = from; t < to; t++) {
+        const on = jobs.filter((j) => [...(j.slices ?? []), j].some((s) => s.started <= t && t < s.ended)), gpus = on.filter((j) => j.cls === 'gpu').length
+        if (gpus) want.gpu++
+        if (gpus > 1) want.shared++
+        if (on.length > gpus) want.cpu++
+      }
+      const o = findWindowOverlaps(from, to, jobs)
+      if (o.gpuBusyMs !== want.gpu || o.gpuSharedMs !== want.shared || o.cpuBusyMs !== want.cpu) wrong++
+      shared += want.shared
+    }
+    check(wrong === 0 && shared > 200, `busy and shared times are those counted ms by ms, in 300 queues (${shared} ms shared, ${wrong} wrong)`)
+  }
+
+  // ── and overlap --from says it, from a queue written by hand, and changes nothing in it ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const dir = join(home, '.village', 'heavy'), logFile = join(dir, 'log.jsonl'), t0 = Math.floor(Date.now() / 1000) * 1000 - 1_000_000
+    const iso = (s) => new Date(t0 + s * 1000).toISOString(), ask = (...args) => heavy(env, ['overlap', ...args])
+    const none = ask('--from', '-5m')
+    check(none.code === 0 && /\n {5}GPU busy 0 s, shared 0 s {3}CPU busy 0 s\nOverlapping jobs\n {2}none\n$/.test(none.stdout) && !existsSync(dir), 'a window of a queue that never ran has none, and makes no queue')
+    mkdirSync(join(dir, 'tickets'), { recursive: true })
+    const job = (id, cls, from, to, more) => ({ id, cls, kind: cls, label: `${id}-label`, submitted: t0, started: t0 + from * 1000, ended: t0 + to * 1000, code: 0, how: 'ok', ...more })
+    writeFileSync(logFile, [
+      job('film', 'gpu', 0, 100), job('beam', 'gpu', 40, 70, { exclusive: true }), job('bake', 'cpu', 90, 110, { alone: true }), job('blip', 'gpu', 99.5, 99.75, { label: '' }), job('solo', 'gpu', 200, 230),
+    ].map((e) => `${JSON.stringify(e)}\n`).join(''))
+    const put = (id, more) => writeFileSync(join(dir, 'tickets', `${id}.json`), JSON.stringify({ id, kind: 'gpu', cls: 'gpu', label: id, prio: 0, submitted: t0, state: 'running', started: t0 + 900_000, runner: { pid: process.pid, start: null }, ...more }))
+    put('live'); put('queued', { state: 'waiting', started: null }); put('dead', { runner: { pid: 2 ** 30, start: null } })
+    const files = () => JSON.stringify([readFileSync(logFile, 'utf8'), readdirSync(dir).sort(), readdirSync(join(dir, 'tickets')).sort().map((f) => [f, readFileSync(join(dir, 'tickets', f), 'utf8')])])
+    const before = files()
+
+    const text = ask('--from', iso(50), '--to', iso(100))
+    check(text.code === 0 && text.stderr === '' && text.stdout === [
+      `Window  ${iso(50)} – ${iso(100)}  (50 s)`, '     GPU busy 50 s, shared 20 s   CPU busy 10 s', 'Overlapping jobs',
+      '       50 s  gpu film-label  film  (completed)', '       20 s  gpu beam-label [exclusive]  beam  (completed)', '       10 s  cpu bake-label [alone]  bake  (completed)', '     250 ms  gpu gpu  blip  (completed)', '',
+    ].join('\n'), `overlap --from --to says which jobs ran in that time (${JSON.stringify(text.out)})`)
+    const o = JSON.parse(ask('--from', iso(50), '--to', iso(100), '--json').stdout)
+    check(isDeepStrictEqual(Object.keys(o), ['from', 'to', 'durationMs', 'cls', 'gpuBusyMs', 'gpuSharedMs', 'cpuBusyMs', 'jobs']) && o.from === t0 + 50_000 && o.to === t0 + 100_000 && o.durationMs === 50_000 && o.cls === null && o.gpuBusyMs === 50_000 && o.gpuSharedMs === 20_250 && o.cpuBusyMs === 10_000
+      && isDeepStrictEqual(o.jobs[1], { id: 'beam', cls: 'gpu', kind: 'gpu', label: 'beam-label', state: 'completed', alone: false, exclusive: true, overlapMs: 20_000, spans: [[t0 + 50_000, t0 + 70_000]] }), `--json gives the same as data (${JSON.stringify(o)})`)
+    const same = ask('--json', `--to=${t0 + 100_000}`, `--from=${t0 + 50_000}`)
+    check(same.code === 0 && isDeepStrictEqual(JSON.parse(same.stdout), o), 'epoch ms and --flag=value, in any order, give the same')
+    for (const args of [['--class', 'gpu'], ['--class=gpu']]) {
+      const gpu = JSON.parse(ask('--from', iso(50), '--to', iso(100), ...args, '--json').stdout)
+      check(gpu.cls === 'gpu' && gpu.jobs.map((j) => j.id).join() === 'film,beam,blip' && gpu.cpuBusyMs === 10_000, `${args.join(' ')} lists GPU jobs alone`)
+    }
+    check(/\nOverlapping CPU jobs\n {7}10 s {2}cpu bake-label \[alone\] {2}bake {2}\(completed\)\n$/.test(ask('--from', iso(50), '--to', iso(100), '--class', 'cpu').stdout), 'and the text says which class it lists')
+    for (const args of [['--from', '-5m'], ['--from=-5m', '--to', 'now']]) {
+      const at = Date.now(), last = JSON.parse(ask(...args, '--json').stdout)
+      check(last.durationMs === 300_000 && last.to >= at && last.to <= Date.now() && last.jobs.map((j) => `${j.id} ${j.state}`).join() === 'live running' && last.jobs[0].spans[0][1] === last.to, `${args.join(' ')} is the five minutes up to now, with what still runs`)
+    }
+    const from = ['--from', iso(50)]
+    for (const [args, says] of [
+      [['film', ...from], 'not both'], [[...from, 'film'], 'not both'], [['film', '--class', 'gpu'], 'not both'], [['--to', iso(100)], '--from'], [['--class', 'gpu'], '--from'],
+      [['--from', iso(100), '--to', iso(50)], 'before --to'], [['--from', iso(50), '--to', iso(50)], 'before --to'], [['--from', 'now'], 'before --to'],
+      [[...from, '--class', 'tpu'], 'tpu'], [[...from, '--class', 'GPU'], 'GPU'], [[...from, '--jsn'], '--jsn'], [[...from, '--json=1'], '--json=1'], [[...from, '--since', '1h'], '--since'],
+      [[...from, '--from', '-5m'], 'twice'], [[...from, '--to', 'now', '--to=now'], 'twice'], [['--from'], 'needs a value'], [['--from='], 'needs a value'], [['--from', '--json'], 'needs a value'], [[...from, '--to'], 'needs a value'], [[...from, '--class'], 'needs a value'],
+      [['--from', '42'], 'epoch ms'], [['--from', '2026-12-31T18:30:15'], 'timezone'], [[...from, '--to', '-all'], '--to: '],
+    ]) {
+      const r = ask(...args)
+      check(r.code === 2 && r.stdout === '' && r.stderr.startsWith('heavy overlap: ') && r.stderr.split(' (node engine/heavy.ts')[0].includes(says) && r.stderr.endsWith('(node engine/heavy.ts overlap --from <time> [--to <time>] [--class gpu|cpu] [--json])\n'), `overlap ${args.join(' ')} exits 2 (${r.stderr.trim()})`)
+    }
+    const one = ask('beam'), oneJson = JSON.parse(ask('beam', '--json').stdout)
+    check(one.code === 0 && one.stdout.startsWith('GPU job beam  beam-label [exclusive]  (completed)\n     ran 30 s, 30 s of it beside other GPU jobs\n') && oneJson.sharedMs === 30_000 && !('from' in oneJson), 'overlap <id> still asks after one job')
+    check(heavy(env, ['help']).stdout.includes('overlap --from <time>'), 'and the usage names the window')
+    check(files() === before, 'none of them changed the queue')
   }
 
   // ── Order: first come first served, a high priority ahead of those waiting, never two at once (overlap off) ──
