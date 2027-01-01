@@ -409,3 +409,32 @@ console.log('character-turns: ok')
   assert.ok(turned >= 60, `only ${turned} of 72 jogs turned back by a recorded jog turn`)
   assert.ok(most < DROP, `turned back at a jog the hips move ${most.toFixed(1)} cm in a frame (${DROP} allowed): ${where}`)
 }
+
+// ── A shoe that stands stays put while one take goes over to another (#2962) ──
+// A sprint turned back ends in a jog's turn, often with a shoe just down. The jog's take turns the body otherwise, and what a shoe was held by was
+// added to a blend that had it already: in the one frame of the change the toe went 12 to 27 cm over the road, and stood again. Every second moment
+// of the stride, straight back and across the picture: toes that the jog's take has standing, and that were as good as down the frame before.
+{
+  const MOVES = 2, DOWN = 180 // cm in the frame of the change, cm a second before it
+  const asset = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose), rig = limbRigFor(asset), { set } = asset.motion.index
+  let most = 0, where = '', seen = 0
+  for (const [there, back] of [['KeyW', 'KeyS'], ['KeyA', 'KeyD']]) for (let moment = 0; moment < 48; moment += 2) {
+    const go = 70 + moment, c = course({ asset, slope: 0 }), toes = []
+    let was = null
+    for (let i = 0; i < go + 50; i++) {
+      const { inst, anchor } = c.step(i < 20 ? [] : ['ShiftLeft', i < go ? there : back]), m = inst.model, now = inst.matcher?.now
+      toes.push([rig.toeL, rig.toeR].map((n) => [0, 2].map((a) => 10 * (anchor[a] + m[12 + a] + [0, 1, 2].reduce((v, k) => v + m[4 * k + a] * inst.worldMats[n * 16 + 12 + k], 0)))))
+      const take = inst.matched ? set.takes[now.take].name : ''
+      if (i >= go && /^turn-sprint/.test(was) && /^turn-jog/.test(take)) for (const [k, shoe] of [3, 12].entries()) {
+        const went = (j) => Math.hypot(toes[j][k][0] - toes[j - 1][k][0], toes[j][k][1] - toes[j - 1][k][1])
+        if (!(now.contacts & shoe) || went(i - 1) * 60 > DOWN) continue
+        seen++
+        if (went(i) > most) { most = went(i); where = `${there} to ${back}, moment ${moment}, ${Math.round((i - go + 1) * 1000 / 60)} ms, ${k ? 'right' : 'left'} toe, ${was} to ${take}` }
+      }
+      was = take
+    }
+  }
+  console.log(`sprint turns going over to a jog's with a shoe down, ${seen}: the toe moves ${most.toFixed(1)} cm in that frame at the most${where && ` (${where})`}`)
+  assert.ok(seen >= 15, `only ${seen} sprint turns went over to a jog's with a shoe down`)
+  assert.ok(most < MOVES, `a shoe that stands moves ${most.toFixed(1)} cm in the frame of a change of take (${MOVES} allowed): ${where}`)
+}
