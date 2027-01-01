@@ -19,8 +19,8 @@ export function isFineBay1(b: TileBuffer | null): boolean {
   return dv.getUint32(0, true) === 0x31594142 && dv.getInt32(16, true) === 10 && dv.getInt32(32, true) === 5
 }
 
-/** How long a phone keeps the cook worker with nothing to cook: longer once it holds a city's buildings, which are 28 MB to hand over again. */
-const IDLE_MS = 1200, IDLE_WITH_BUILDINGS_MS = 20_000
+/** How long a phone keeps the cook worker with nothing to cook: enough to batch consecutive tile cooks without pinning an extra ~65 MiB generated-city core across drives (#2641). */
+const IDLE_MS = 1200, IDLE_WITH_BUILDINGS_MS = 5_000
 
 // ── Off-thread once-per-tile Bay pre-cooking (`BAY1` -> `BAYC`) ──
 export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, packs: StaticPacks, tally: Tally) {

@@ -1,25 +1,59 @@
 // Worker entry for ?brickmap=paged. The page sends at most one outstanding
 // turn. The Bay tile port stays live while an intent waits for its survey.
-import { DEVICE, need, open } from './bay.ts'
+import { DEVICE, need, open, releaseMakerTiles, setBudgetTier, TIER_CODE } from './bay.ts'
 import type { CoreBrowserExports } from './core-abi.d.ts'
 import { PagedRuntime, type Turn } from './paged-runtime.ts'
 
+const IDLE_TRIM_MS = 1500
 let world: PagedRuntime | undefined
 let coreRef: CoreBrowserExports | undefined
 let podiumMode = false
+let activeTier: number = TIER_CODE
 let warmedBucket = ''
 let warming = false
+let idleTrimTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearIdleTrim() {
+  if (idleTrimTimer !== null) {
+    clearTimeout(idleTrimTimer)
+    idleTrimTimer = null
+  }
+}
+
+function schedulePhoneTrim() {
+  if (activeTier !== 2 || podiumMode || !coreRef || !world) return
+  if (world.queue.surveying) return
+  clearIdleTrim()
+  idleTrimTimer = setTimeout(() => {
+    idleTrimTimer = null
+    if (activeTier !== 2 || podiumMode || !coreRef || !world || world.queue.surveying) return
+    releaseMakerTiles(coreRef)
+    try { coreRef.bay_trim_lean?.() } catch { /* ignore */ }
+  }, IDLE_TRIM_MS)
+}
 
 self.addEventListener('message', async (event: MessageEvent<Turn>) => {
   const turn = event.data
   if (turn.type !== 'paged') return
+  clearIdleTrim()
   try {
     if (turn.open) {
       const { podium, module } = turn.open
       podiumMode = podium
+      activeTier = typeof turn.open.tier === 'number' ? turn.open.tier : TIER_CODE
+      if (activeTier !== TIER_CODE) {
+        setBudgetTier(activeTier === 2 ? 'phone' : activeTier === 1 ? 'tablet' : 'desktop')
+      }
       // The standalone podium needs no SF survey, pack cache or tile port.
       const core = module ? new WebAssembly.Instance(module).exports as unknown as CoreBrowserExports
         : await open<CoreBrowserExports>(new URL('./core.wasm', import.meta.url).href)
+      // Enforce device tier caps inside the paged worker (reuse_packs, 8 MiB phone house cache,
+      // lean spare-pack cap, and initial scratch trim) so phone pagedWasm stays bounded (#2641).
+      core.world_budget?.(activeTier, 4, 0, 0)
+      core.bay_lean_recycle?.(activeTier === 2 ? 1 : 0)
+      if (activeTier === 2) {
+        try { core.bay_trim_lean?.() } catch { /* ignore */ }
+      }
       coreRef = core
       warmedBucket = ''
       world = new PagedRuntime(core, turn.open, async b => podium ||
@@ -38,11 +72,14 @@ self.addEventListener('message', async (event: MessageEvent<Turn>) => {
       for (const room of r.rooms) transfer.push(room.edit.words.buffer)
     }
     self.postMessage(result, { transfer })
+    if (activeTier === 2 && result.remaining === 0) {
+      schedulePhoneTrim()
+    }
     // On Desktop/Tablet (never Phone, where `keep[0] = 2`), pre-warm Bay L0 survey tiles within
     // 150 m of the camera asynchronously on non-impact turns (25.6 m stride -> >= 124 m ahead is
     // already resident before any rocket reaches it, avoiding 20-28 ms `bay_load` stalls inside
     // `surveyed()` during impacts, #2855).
-    if (!podiumMode && DEVICE !== 'phone' && coreRef && turn.eye && !warming && !result.reactions.some(r => r.impact)) {
+    if (!podiumMode && activeTier !== 2 && DEVICE !== 'phone' && coreRef && turn.eye && !warming && !result.reactions.some(r => r.impact)) {
       const [ex, ez] = turn.eye
       const bucket = `${Math.floor(ex / 256)},${Math.floor(ez / 256)}`
       if (bucket !== warmedBucket) {

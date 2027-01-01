@@ -100,6 +100,8 @@ export function wireGraphicsSettings(ctx: EngineContext<GameServices>, mountHwUi
         p.farModel.releaseScreenTargets()
         p.smoke?.releaseScreenTargets?.()
         gpuSvc.hwUi?.releaseScreenTargets?.()
+        p.water?.releaseScreenTargets?.()
+        gpuSvc.overlayRenderer?.releaseScreenTargets?.()
       },
       warmNewPasses: async (covered) => gpuSvc.pipelines?.rewarmPasses(covered),
       onTierChanged: (tier, spec) => {

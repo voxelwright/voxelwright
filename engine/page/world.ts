@@ -575,6 +575,15 @@ export class World {
       for (const id of w.askedAt.keys()) w.askedAt.set(id, now)
     }
   }
+  /** Picks the least-busy non-retiring sector maker for piggybacked tile queries (trees, fittings) on memory-constrained phones (#2641). */
+  tileWorker(): Worker | null {
+    let best: Maker | null = null
+    for (const w of this.workers) {
+      if (w.retiring) continue
+      if (!best || w.busy < best.busy) best = w
+    }
+    return best?.worker ?? this.workers[0]?.worker ?? null
+  }
   /** How long a maker may say nothing, not even to the page's pings (bay.ts `share`), before it is taken for gone, ms. */
   patience = 10_000
   /** First level past the far reach. Its cells and coarser ones stream after the near columns. */

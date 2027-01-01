@@ -4,12 +4,14 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { request } from 'node:http'
+import { createServer, request } from 'node:http'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { brotliCompressSync } from 'node:zlib'
+import ts from 'typescript'
 import { LANDMARK_STUB_STEP } from '../page/bay/landmark-demand.ts'
 import { BUILDING_INPUTS } from '../page/building-inputs.ts'
 import { coreBuildOf, readStamp, stampCore } from '../page/core-meta.ts'
@@ -19,6 +21,7 @@ import { found, moduleOf, plugger } from '../plugins.ts'
 import { openTo } from '../serve/open.ts'
 import { SF_REQUIRED_MODULES, walkSfModules } from '../sf/build.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
+import { STUDIO_MODULE_PREFIX, studioModuleHandler } from '../studio/game-hub.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
@@ -1379,4 +1382,176 @@ test('a script that loads city tiles without openCity says why, and none loads a
   const boards = source('games/voxels-world/places/sf/ad-boards/place')
   assert.match(boards, /\bcity\.world\(/)
   assert.doesNotMatch(boards, /\bbay_(kerbs|bridges|load)\b/, 'openCity has loaded the kerbs and the bridges already')
+})
+
+test('npm run typecheck in engine/ is the checker CI runs, not tsc on one config (#3004)', () => {
+  // `tsc --noEmit` judges the Node scripts a page module imports with the page's globals: 36 errors on a clean main.
+  const { typecheck } = JSON.parse(read('engine/package.json')).scripts
+  const [program, script, ...more] = typecheck.split(' ')
+  assert.deepEqual([program, more], ['node', []], `"typecheck" is "${typecheck}": it runs scripts/typescript/check.ts and nothing else, on every config`)
+  assert.equal(resolve(ROOT, 'engine', script), join(ROOT, 'scripts', 'typescript', 'check.ts'))
+  assert.ok(existsSync(resolve(ROOT, 'engine', script)))
+})
+
+const STUDIO_ENTRY = `${STUDIO_MODULE_PREFIX}page/studio/index.ts`
+/** Runs `use(get)` against a real host that answers as a static SF page's does for Studio, with the modules of `engineDir`. */
+async function studioHost(use, engineDir) {
+  const studio = studioModuleHandler(engineDir)
+  const server = createServer((req, res) => { if (!studio(req, res)) res.writeHead(421).end('not asked of Studio') })
+  await new Promise((done, reject) => server.once('error', reject).listen(0, '127.0.0.1', done))
+  try {
+    return await use((path) => sentBy(`http://127.0.0.1:${server.address().port}`, path))
+  } finally {
+    server.closeAllConnections()
+    await new Promise((done) => server.close(done))
+  }
+}
+/**
+ * What a browser fetches before it runs `entry`, by path, each as the host answered it. The imports are read from what
+ * was served, so they are the browser's: `import type` is gone from it, `{ type A, b }` still fetches its file, and so
+ * does `{ type A }`, of which Node's type stripping leaves `import { }`. An `import()` is not followed.
+ */
+async function staticStudioGraph(get, entry = STUDIO_ENTRY) {
+  const graph = new Map(), queue = [[entry, 'the page']]
+  for (const [path, from] of queue) {
+    if (graph.has(path)) continue
+    const answer = await get(path), code = answer.body.toString('utf8')
+    graph.set(path, { from, status: answer.status, type: answer.headers['content-type'], code })
+    if (answer.status !== 200) continue
+    for (const statement of ts.createSourceFile(path, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS).statements) {
+      if (!(ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) || !statement.moduleSpecifier) continue
+      const name = statement.moduleSpecifier.text
+      assert.match(name, /^\.{0,2}\//, `${path} imports "${name}", which a page without an import map cannot resolve`)
+      queue.push([new URL(name, `http://x${path}`).pathname, path])
+    }
+  }
+  return graph
+}
+/** The syntax errors of a module as plain JavaScript, types among them. */
+const jsErrors = (code) => ts.transpileModule(code, { fileName: 'served.js', reportDiagnostics: true, compilerOptions: { allowJs: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } })
+  .diagnostics.map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, '\n'))
+
+test('a static SF page is served every module Studio imports, as JavaScript (#3004)', async () => {
+  const graph = await studioHost((get) => staticStudioGraph(get))
+  // One 404 among them and import() of the entry fails: "Failed to fetch dynamically imported module", naming the entry.
+  const refused = [...graph].filter(([, { status }]) => status !== 200).map(([path, { from, status }]) => `${status} ${path}, imported by ${from}`)
+  assert.deepEqual(refused, [], 'studioModuleHandler (engine/studio/game-hub.ts) does not serve these: import them with import() where the page has them')
+  for (const [path, { type, code }] of graph) {
+    assert.ok(path.startsWith(STUDIO_MODULE_PREFIX), `${path} is outside ${STUDIO_MODULE_PREFIX}`)
+    assert.match(type, /^text\/javascript\b/, path)
+    assert.deepEqual(jsErrors(code), [], path)
+  }
+  for (const file of ['page/studio/ui.ts', 'page/studio/agent-bridge.ts', 'page/workbench-knobs.ts']) assert.ok(graph.has(STUDIO_MODULE_PREFIX + file), `the walk did not reach ${file}`)
+})
+
+test('the walk of Studio\'s modules follows what a browser fetches, and nothing else (#3004)', async (t) => {
+  const dir = scratch(t)
+  put(dir, 'page/studio/index.ts', `import './effect.ts'
+import type { T } from './only-types.ts'
+import { type A, b } from './mixed.ts'
+import { type C } from './kept.ts'
+export type { D } from './only-types.ts'
+export { e } from './export.ts'
+export * from './star.ts'
+import { gone } from '../outside.ts'
+// import './comment.ts'
+export const later = () => import('./later.ts'), text = "import './string.ts'"
+`)
+  for (const name of ['effect', 'mixed', 'kept', 'export', 'star', 'later', 'only-types', 'comment', 'string']) put(dir, `page/studio/${name}.ts`, 'export const b: number = 1, e = 2\n')
+  put(dir, 'page/outside.ts', 'export const gone = 1\n')
+  const graph = await studioHost((get) => staticStudioGraph(get), dir)
+  const short = (path) => path.slice(STUDIO_MODULE_PREFIX.length)
+  assert.deepEqual([...graph.keys()].map(short).sort(), ['page/outside.ts', ...['effect', 'export', 'index', 'kept', 'mixed', 'star'].map((name) => `page/studio/${name}.ts`)])
+  assert.deepEqual([...graph].filter(([, { status }]) => status !== 200).map(([path, { status }]) => [short(path), status]), [['page/outside.ts', 404]])
+  assert.deepEqual(jsErrors(graph.get(STUDIO_ENTRY).code), [])
+  assert.notDeepEqual(jsErrors('const a: number = 1'), [])
+  assert.notDeepEqual(jsErrors('export const = 1'), [])
+})
+
+test('the Studio host of a static SF page still refuses what is not a Studio module (#3004)', async (t) => {
+  await studioHost(async (get) => {
+    for (const [path, file] of [
+      ['page/shader-hotswap.ts', 'page/shader-hotswap.ts'],
+      ['page/march.ts', 'page/march.ts'],
+      ['page/studio/../../package.json', 'package.json'],
+      ['page/studio/..%2f..%2fpackage.json', 'package.json'],
+      ['page/studio/..%2fshader-hotswap.ts', 'page/shader-hotswap.ts'],
+      ['page/studio/..%2f..%2f..%2fscripts%2fdocs.ts', '../scripts/docs.ts'],
+      ['kit/src/core/audio/README.md', 'kit/src/core/audio/README.md'],
+    ]) {
+      assert.ok(existsSync(join(ROOT, 'engine', file)), `${file} is not there, so a 404 for it would say nothing`)
+      const { status, body } = await get(STUDIO_MODULE_PREFIX + path)
+      assert.deepEqual([status, body.toString()], [404, 'not a Studio module'], path)
+    }
+    assert.equal((await get(`${STUDIO_MODULE_PREFIX}page/studio/none.ts`)).status, 404)
+  })
+  const dir = scratch(t)
+  for (const name of ['data.json', 'page.html', 'module.ts']) put(dir, `page/studio/${name}`, '{}')
+  await studioHost(async (get) => {
+    assert.deepEqual(await Promise.all(['data.json', 'page.html', 'module.ts'].map(async (name) => (await get(`${STUDIO_MODULE_PREFIX}page/studio/${name}`)).status)), [404, 404, 200])
+  }, dir)
+})
+
+let studioBoots = 0
+/** Studio's own index.ts, booted from `at` with every module it imports stood in for: what it asked for and did. */
+async function bootedStudio(at, { search = '', hostname = '127.0.0.1', eventSource = true, hotswap } = {}) {
+  const asked = [], did = [], origin = `http://studio-${++studioBoots}.test`
+  const part = '({ dispose() {}, onControlChange() {}, control: null, sessionId: "s1" })'
+  const stand = {
+    'agent-bridge.ts': `export const createAgentBridge = () => ${part}`,
+    'bug-capture.ts': `export const createBugCapture = () => ${part}`,
+    'ext.ts': 'export class StudioExtensionRegistry {}',
+    'extensions.ts': 'export const registerBuiltInExtensions = () => {}',
+    'transport.ts': `export const createBridgeTransport = () => ${part}, createDirectT3Transport = createBridgeTransport`,
+    'ui.ts': `export const createStudioUI = () => ${part}`,
+    'shader-hotswap.ts': hotswap ?? `const did = globalThis.studioBootDid
+export const createLiveMarchHotSwapTarget = (march) => ({ march }), createShaderHotswapClient = ({ march }) => march
+export const connectDevShaderEvents = ({ client }) => { did.push('connect ' + client.march); return { close: () => did.push('close') } }`,
+  }
+  const hooks = registerHooks({
+    resolve: (name, context, next) => (name.startsWith(origin) || context.parentURL?.startsWith(origin) ? { url: new URL(name, context.parentURL).href, shortCircuit: true } : next(name, context)),
+    load(url, context, next) {
+      if (!url.startsWith(origin)) return next(url, context)
+      const { pathname } = new URL(url), name = pathname.split('/').at(-1)
+      asked.push(pathname)
+      if (name === 'index.ts') return { format: 'module-typescript', source: read('engine/page/studio/index.ts'), shortCircuit: true }
+      if (!(name in stand)) throw new Error(`no stand-in for ${pathname}`)
+      return { format: 'module', source: stand[name], shortCircuit: true }
+    },
+  })
+  const page = {
+    location: { search, hash: '', hostname, pathname: '/' }, EventSource: eventSource ? class {} : undefined, studioBootDid: did,
+    sessionStorage: { getItem: () => null, setItem() {} }, fetch: async () => ({ ok: false }),
+  }
+  const before = Object.keys(page).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
+  for (const [key, value] of Object.entries(page)) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
+  try {
+    const engine = { march: 'the march', hud: { notice() {} } }
+    const studio = await (await import(`${origin}${at}`)).bootStudio({ engine, canvas: {} })
+    assert.equal(engine.studio, studio, 'Studio did not boot')
+    const open = [...did]
+    studio.dispose()
+    return { hotswapAsked: asked.filter((path) => path.endsWith('/shader-hotswap.ts')), open, closed: did.slice(open.length) }
+  } finally {
+    hooks.deregister()
+    for (const [key, was] of before) { if (was) Object.defineProperty(globalThis, key, was); else delete globalThis[key] }
+  }
+}
+
+test('Studio loads the shader hot-swap on the dev server\'s own page, and nowhere else (#3004)', async () => {
+  const dev = '/page/studio/index.ts', none = { hotswapAsked: [], open: [], closed: [] }
+  assert.deepEqual(await bootedStudio(dev), { hotswapAsked: ['/page/shader-hotswap.ts'], open: ['connect the march'], closed: ['close'] })
+  assert.deepEqual(await bootedStudio(STUDIO_ENTRY), none, 'a static SF page has neither the module nor its events')
+  assert.deepEqual(await bootedStudio(STUDIO_ENTRY, { search: '?headless=1' }), none)
+  assert.deepEqual(await bootedStudio(dev, { search: '?headless=1' }), none)
+  assert.deepEqual(await bootedStudio(dev, { hostname: 'example.test' }), none)
+  assert.deepEqual(await bootedStudio(dev, { eventSource: false }), none)
+})
+
+test('Studio boots though the shader hot-swap does not load or connect (#3004)', async () => {
+  const without = { hotswapAsked: ['/page/shader-hotswap.ts'], open: [], closed: [] }
+  assert.deepEqual(await bootedStudio('/page/studio/index.ts', { hotswap: 'throw new Error("not served")' }), without)
+  assert.deepEqual(await bootedStudio('/page/studio/index.ts', {
+    hotswap: 'export const createLiveMarchHotSwapTarget = () => ({}), createShaderHotswapClient = () => ({}), connectDevShaderEvents = () => { throw new Error("no events") }',
+  }), without)
 })

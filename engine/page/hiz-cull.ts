@@ -935,10 +935,12 @@ export function createHiZPyramid(
       curMips = 0
       lastSrcW = 0
       lastSrcH = 0
+      version++
       snapshot.view = dummyView
       snapshot.width = 1
       snapshot.height = 1
       snapshot.maxMip = 0
+      snapshot.version = version
     },
     destroy() {
       if (dead) return

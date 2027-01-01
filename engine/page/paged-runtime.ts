@@ -52,7 +52,7 @@ export interface Turn {
   eyeY?: number
   /** Current camera/eye horizontal cell `(x, z)` so the paged worker pre-warms its Bay L0 tiles ahead of impacts (#2855). */
   eye?: readonly [number, number]
-  open?: { module?: WebAssembly.Module; levels: number; words: number; furniture: boolean; podium: boolean; fine: boolean; houseQuarters?: number; treeMesh?: boolean; fittings?: boolean }
+  open?: { module?: WebAssembly.Module; levels: number; words: number; furniture: boolean; podium: boolean; fine: boolean; houseQuarters?: number; treeMesh?: boolean; fittings?: boolean; tier?: number }
 }
 
 export interface Result {
