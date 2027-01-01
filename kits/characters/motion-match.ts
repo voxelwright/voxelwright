@@ -35,6 +35,8 @@ export interface MotionIndex {
   /** The take of each frame, and whether one may be entered there. */
   readonly takeOf: Uint16Array
   readonly open: Uint8Array
+  /** In a turn right round, where neither shoe stands for `GLIDES` frames or more: how many are left till one does. Elsewhere 0. */
+  readonly waits: Uint8Array
   /** How fast the root goes at each frame, along x and z of its own facing (cells a second) and how fast it turns (to the left). */
   readonly goes: Float32Array
 }
@@ -155,7 +157,7 @@ export type Sampler = (asset: CharacterAsset, clip: CharacterClip, time: number,
 export function* indexMotion(asset: CharacterAsset, set: MotionSet, clips: readonly CharacterClip[], pose: Sampler, size = 1): Generator<void, MotionIndex> {
   const n = set.frames, nodes = asset.nodes.length, rig = limbRigFor(asset)
   const t = new Float32Array(nodes * 3), r = new Float32Array(nodes * 4), s = new Float32Array(nodes * 3), wm = new Float32Array(nodes * 16)
-  const toes = new Float32Array(n * 6), raw = new Float32Array(n * SIZE), takeOf = new Uint16Array(n), open = new Uint8Array(n), goes = new Float32Array(n * 3)
+  const toes = new Float32Array(n * 6), raw = new Float32Array(n * SIZE), takeOf = new Uint16Array(n), open = new Uint8Array(n), waits = new Uint8Array(n), goes = new Float32Array(n * 3)
   const from = new Float64Array(3), to = new Float64Array(3), seen = new Float64Array(3)
   for (const [k, take] of set.takes.entries()) {
     yield
@@ -172,10 +174,9 @@ export function* indexMotion(asset: CharacterAsset, set: MotionSet, clips: reado
       rootAt(set, take, i, from); rootAt(set, take, Math.min(take.count - 1, i + AHEAD[AHEAD.length - 1] * set.fps), to)
       if (Math.hypot(to[0] - from[0], to[1] - from[1]) < STANDS && Math.abs(wrap(to[2] - from[2])) < 0.05) open[take.first + i] = 0
     }
-    // (Nor, in a turn right round, where neither shoe stands for a while: a body that brakes and came in there glided on till one did, #2962.)
     if (take.tags.includes('turn') && take.tags.includes('180')) for (let i = 0, n = 0; i < take.count; i = n + 1) {
       for (n = i; n < take.count && !set.contacts[take.first + n];) n++
-      if (n - i >= GLIDES && n < take.count) open.fill(0, take.first + i, take.first + n - 1)
+      if (n - i >= GLIDES && n < take.count) for (let k = i; k < n; k++) waits[take.first + k] = n - k
     }
     for (let i = 0; i < take.count; i++) {
       const f = take.first + i, o = f * SIZE
@@ -205,7 +206,7 @@ export function* indexMotion(asset: CharacterAsset, set: MotionSet, clips: reado
   }
   const scale = Float32Array.from(SCALES, (v) => 1 / v)
   for (let f = 0; f < n; f++) for (let d = 0; d < SIZE; d++) raw[f * SIZE + d] *= scale[d]
-  return { set, features: raw, scale, takeOf, open, goes }
+  return { set, features: raw, scale, takeOf, open, waits, goes }
 }
 
 /** So many frames with no shoe down are no stride: the longest flight of a sprint is four. */
@@ -272,7 +273,7 @@ export interface Matcher {
 export const POSE_SIZE = POSE
 
 export function createMatcher(index: MotionIndex): Matcher {
-  const { set, features, scale, takeOf, open, goes } = index, D = SIZE
+  const { set, features, scale, takeOf, open, waits, goes } = index, D = SIZE
   const query = new Float32Array(D), minds = new Float32Array(D).fill(1), cost = { stay: 0, best: 0, name: '' }
   const now: Matched = { take: 0, time: 0, rate: 1, cuts: 0, yaw: 0, offX: 0, offZ: 0, contacts: 0, lands: Infinity }
   // `aim`: the way the body faces as it comes round (it may be more than half a turn from the one asked for: it goes by that side).
@@ -387,12 +388,15 @@ export function createMatcher(index: MotionIndex): Matcher {
         if (from) for (let d = 0; d < POSE; d++) query[d] = from.pose[d] * scale[d]
         else for (let d = 0; d < POSE; d++) query[d] = features[f * D + d]
         let best = Infinity, at = -1, stay = Infinity
+        // (A sprinting body that is turning right round does not leave for where it would wait longer for a shoe than it does by staying: it left
+        // one turn just as its shoe came down, and glided on through another, #2962.)
+        const wait = !from && ['turn', 'sprint', '180'].every((tag) => take0.tags.includes(tag)) ? Math.max(1, waits[f]) : Infinity
         const search = (round: number) => {
           foresee(b, round)
           const own = from || ended ? Infinity : costOf(f, Infinity)
           let least = own === Infinity ? Infinity : own * STAYS - STAYS_BY, found = -1
           for (let g = 0; g < set.frames; g++) {
-            if (!open[g] || Math.abs(g - f) < SAME && takeOf[g] === now.take && !from && !ended) continue
+            if (!open[g] || waits[g] > wait || Math.abs(g - f) < SAME && takeOf[g] === now.take && !from && !ended) continue
             const v = costOf(g, least)
             if (v < least) { least = v; found = g }
           }

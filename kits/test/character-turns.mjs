@@ -483,7 +483,7 @@ console.log('character-turns: ok')
 // 25 cm at the ball of the foot, so neither was marked and nothing held them: from 4 m/s to a stand he slid on two moving shoes. They are planted now. Read from 200 to 700 ms after the keys turn, which is the braking
 // and the push off: how long no toe stands, of a turn begun by that take on either side, on average and at the worst.
 // The same for `turn-sprint-180-e`, whose two shoes were missed as well, and which was left half way for a place in another take where no shoe comes down for six frames.
-// So where one turn right round goes over to another, a shoe of the new one is down within a tenth of a second of its own time.
+// So where a sprint turn right round goes over to another, a shoe of the new one is down within a tenth of a second of its own time, or as soon as in the one it left.
 {
   const STANDS = 50, ALLOWED = { b: { 30: [250, 350], 60: [250, 350] }, e: { 30: [290, 400], 60: [260, 350] } } // cm a second; ms on average and at the most
   const asset = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose), rig = limbRigFor(asset), { set } = asset.motion.index
@@ -491,28 +491,32 @@ console.log('character-turns: ok')
     const q = fps / 60, slid = { b: [], e: [] }, waits = []
     for (const [there, back] of [['KeyW', 'KeyS'], ['KeyA', 'KeyD'], ['KeyD', 'KeyA']]) for (let moment = 0; moment < 48; moment += 2) {
       const go = (70 + moment) * q, c = course({ asset, slope: 0, fps })
-      let was, turn = '', ms = 0, cuts = 0, from = ''
+      let was, turn = '', ms = 0, cuts = 0, from = null, left = 0
       for (let i = 0; i < go + 42 * q; i++) {
         const { inst, anchor } = c.step(i < 20 * q ? [] : ['ShiftLeft', i < go ? there : back]), m = inst.model, after = (i - go + 1) * 1000 / fps
         const toes = [rig.toeL, rig.toeR].map((n) => [0, 2].map((a) => 10 * (anchor[a] + m[12 + a] + [0, 1, 2].reduce((v, k) => v + m[4 * k + a] * inst.worldMats[n * 16 + 12 + k], 0))))
         if (i >= go && inst.matched) turn ||= set.takes[inst.matcher.now.take].name.match(/^turn-sprint-.*/)?.[0] ?? ''
         const now = inst.matched ? inst.matcher.now : null, take = now && set.takes[now.take]
-        if (i >= go && now && now.cuts !== cuts && [from, take.name].every((name) => /^turn-.*-180-/.test(name))) {
-          const at = Math.round(now.time * set.fps)
+        const waitsAt = (take, time) => {
+          const at = take.first + Math.min(take.count - 1, Math.round(time * set.fps))
           let n = 0
-          while (at + n < take.count && !set.contacts[take.first + at + n]) n++
-          waits.push({ n, where: `${there} to ${back}, moment ${moment}, ${from} to ${take.name} at ${now.time.toFixed(2)} s` })
+          while (at + n < take.first + take.count && !set.contacts[at + n]) n++
+          return n
         }
-        if (now) { cuts = now.cuts; from = take.name }
+        if (i >= go && now && now.cuts !== cuts && from?.name.startsWith('turn-sprint-180') && /^turn-.*-180-/.test(take.name)) {
+          waits.push({ n: waitsAt(take, now.time), stays: waitsAt(from, left + 1 / fps), where: `${there} to ${back}, moment ${moment}, ${from.name} to ${take.name} at ${now.time.toFixed(2)} s` })
+        }
+        if (now) { cuts = now.cuts; from = take; left = now.time }
         if (after > 200 && after < 701 && toes.every((toe, k) => Math.hypot(toe[0] - was[k][0], toe[1] - was[k][1]) * fps > STANDS)) ms += 1000 / fps
         was = toes
       }
       slid[turn.match(/^turn-sprint-180-([be])-/)?.[1]]?.push({ ms, where: `${there} to ${back}, moment ${moment}, ${turn}` })
     }
-    const late = waits.reduce((a, b) => b.n > a.n ? b : a), waited = `${waits.length} changes from one turn right round to another at ${fps} Hz: a shoe of the new take is down ${late.n} of its frames later at the most (3 allowed; ${late.where})`
+    const over = ({ n, stays }) => n - Math.max(3, stays), late = waits.reduce((a, b) => over(b) > over(a) ? b : a)
+    const waited = `${waits.length} changes from a sprint turned right round to another turn at ${fps} Hz: at the worst a shoe of the new take is down ${late.n} of its frames later, ${late.stays} had it stayed (3 allowed, or as many; ${late.where})`
     console.log(waited)
-    assert.ok(waits.length >= 20, `only ${waits.length} changes from one turn right round to another at ${fps} Hz`)
-    assert.ok(late.n <= 3, waited)
+    assert.ok(waits.length >= 20, `only ${waits.length} changes from a sprint turned right round at ${fps} Hz`)
+    assert.ok(over(late) <= 0, waited)
     for (const [take, turns] of Object.entries(slid)) {
       const mean = turns.reduce((a, b) => a + b.ms, 0) / turns.length, worst = turns.reduce((a, b) => b.ms > a.ms ? b : a), [most, longest] = ALLOWED[take][fps]
       const says = `sprints turned round by turn-sprint-180-${take} at ${fps} Hz: of the half second of braking and pushing off no toe stands for ${mean.toFixed(0)} ms on average (${most} allowed), ${worst.ms.toFixed(0)} at the most (${longest} allowed; ${worst.where})`
@@ -521,6 +525,40 @@ console.log('character-turns: ok')
       assert.ok(mean < most && worst.ms < longest, says)
     }
   }
+}
+
+// ── A short sprint turned back comes round as soon as it did (#2962) ──
+// Kept out of the middle of a turn right round altogether, a body three eighths of a second into its sprint ran on through a turn of 135 degrees and was
+// within 15 degrees of its new way 160 ms later than before. And one that left its turn for a jog turn instead had a knee snap by 14 cm in a frame.
+{
+  const fps = 120, asset = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose), rig = limbRigFor(asset)
+  const wrap = (a) => a - Math.round(a / (2 * Math.PI)) * 2 * Math.PI
+  const press = (there, back, run) => {
+    const c = course({ asset, slope: 0, fps }), go = 40 + run
+    let ms = Infinity, side = 0, was, knee = 0, at = 0
+    for (let i = 0; i < go + 120; i++) {
+      const { inst, anchor, p } = c.step(i < 40 ? [] : ['ShiftLeft', i < go ? there : back]), m = inst.model, off = wrap(inst.facing - p.yaw), after = (i - go + 1) * 1000 / fps
+      // (From the body's own place, in cm.)
+      const knees = [rig.legL[1], rig.legR[1]].map((n) => [0, 1, 2].map((a) => 10 * (anchor[a] - p.at[a] + m[12 + a] + [0, 1, 2].reduce((v, k) => v + m[4 * k + a] * inst.worldMats[n * 16 + 12 + k], 0))))
+      if (i === go + 24) side = Math.sign(off)
+      if (i >= go && ms === Infinity && Math.abs(off) < 15 * Math.PI / 180) ms = after
+      if (i >= go) for (const k of [0, 1]) { const d = Math.hypot(...knees[k].map((v, a) => v - was[k][a])); if (d > knee) { knee = d; at = i - go } }
+      was = knees
+    }
+    return { ms, side, knee, at }
+  }
+  // The longest each took before the change, and 50 ms (three frames of sixty).
+  const sides = new Set()
+  for (const [there, back, most] of [['KeyW', 'KeyS', 640], ['KeyS', 'KeyW', 480], ['KeyD', 'KeyA', 575]]) for (const run of [45, 46, 47]) {
+    const { ms, side } = press(there, back, run), says = `${there} for ${run} frames at 120 Hz and then ${back}: within 15 degrees of the new way after ${ms.toFixed(0)} ms (${most} allowed)`
+    console.log(says)
+    sides.add(side)
+    assert.ok(ms < most, says)
+  }
+  assert.equal(sides.size, 2, 'the short sprints turned back all went round by one side')
+  const { knee, at } = press('KeyA', 'KeyD', 176), says = `a sprint of 176 frames turned back at 120 Hz: a knee moves ${knee.toFixed(1)} cm in a frame at the most, at frame ${at} (11 allowed)`
+  console.log(says)
+  assert.ok(knee < 11, says)
 }
 
 // ── A frame drawn twice at one moment leaves the turn as it was (#2962) ──
