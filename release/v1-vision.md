@@ -15,6 +15,8 @@ Voxels.World is one evolving sandbox. Explore San Francisco at `voxels.world` in
 
 ## Ways across the same block (`#2504`, `#2590`, `#2959`, `#3093`)
 
+**The first ten minutes.** A newcomer arrives in San Francisco with no assigned objective. Within ten minutes they have done something unexpected, discovered somewhere interesting and formed an idea for what to try next. A punch through a wall might reveal a shortcut to another street. A missed rooftop jump might turn into a last-second catch and a new way down. A drive through a storefront might end with the player leaving the car behind and using a power to carry on. All three can happen on the same block. Leave the choice to the player.
+
 **Ordinary free roam.** The first 30–60 seconds on **Clay St** (`?start=clay`, wet blue hour downhill toward the Pyramid, red Toro Furia at the kerb, normal traffic) must look and feel great. Run, jump, aim, shoot, take a car, crash through café tables and a real voxel storefront, get out and carry on. A glancing hit on a structural pier still feels heavy. Ordinary walking, jumping and driving stay useful alongside powers.
 
 **Make a route.** A wall between you and your destination is a choice. Fire through a door, sprint through the opening, follow a hallway you have never seen and break into a café where people are eating. Head out the front door and take the car outside. On a steep block the upper floor may lead straight to the next street. The surprise comes from how rooms, people, hills and traffic fit together.
@@ -35,6 +37,10 @@ Keep **Castro Street to Duboce Avenue** alongside the Clay Street run (`#3038`).
 Keep a repeatable start and input trace for the crossing, a save near the limit of reach and a genuine miss. Watch an uninterrupted run at game speed from the player's camera before reading measurements. Can a fresh viewer tell where the player is headed, what carries their weight and when they can steer again? Compare the same approach across builds, then take an alternate route and try an unfamiliar block. Count a second run chosen for fun separately from retries made because the player got stuck.
 
 ### How work advances
+
+Test free exploration alongside the Clay Street run (`#3038`). Give a newcomer ordinary controls and watch what they choose after the first surprise or setback. Record what drew them onward, where they got stuck and whether they chose to return. Separate retries caused by friction from voluntary repeats. A short or guided attempt leaves the rest of the experience untested.
+
+Clay Street becomes a regression test once a player can reliably fire once, sprint in and back out through the same opening in wet and dry traffic, keep momentum and stay visible and in control. Keep the speed and frame-time checks. Defer remaining polish that leaves those outcomes intact and prioritize combinations that make players want another ten minutes.
 
 Play the smallest useful change on a real block. If it fails, keep the comparison and name the condition for trying again. Advance another playable goal while that dependency is blocked. Distinguish offline evidence, local play, merged code, deployment and owner review. Test ordinary and powered play as the city changes.
 
