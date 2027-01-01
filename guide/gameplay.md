@@ -319,7 +319,7 @@ Until you have opened the phone once, a small line at the top left names its key
 
 ### North Beach pizza run
 
-Available anytime once signed up (or directly via **Phone → DoorSmash → North Beach → Start at Grant Ave**): pick up June's pizza and soup (seal the soup in Cargo), take the streets around Washington Square or smash the reusable striped-fence ramp shortcut, and deliver within 10 m on Columbus Ave for `$65` + tip (unlocking **Sea Glass** pearl in Valet for a hot intact delivery, **Fit shocks** upgrades, ghost replay via **Run again**, and bronze wheels for landing a 6 m square jump or 8 m Union St drift). Checked by `games/voxels-world/test/sf-north-beach.mjs`.
+Available anytime once signed up (or directly via **Phone → DoorSmash → North Beach → Start at Grant Ave**): pick up June's pizza and soup (seal the soup in Cargo), take the streets around Washington Square or smash the reusable striped-fence ramp shortcut, and deliver within 10 m on Columbus Ave for `$65` + tip (unlocking **Sea Glass** pearl in Valet for a hot intact delivery, **Fit shocks** upgrades, ghost replay via **Run again**, and bronze wheels for landing a 6 m square jump or 8 m Union St drift). Getting out calls the order off; whoever took it on foot is stood beside the car (`seatForPickup` in `main/play-features.ts`), and a pickup that falls through puts them back where they were. Checked by `games/voxels-world/test/north-beach.mjs` without a GPU and `games/voxels-world/test/sf-north-beach.mjs` in the city (`--foot` for getting out).
 
 ## Free-roam police, wanted levels, chases & shootouts
 
