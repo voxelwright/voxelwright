@@ -87,11 +87,17 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   let rebindGen = 0
   let retryGen = 0
   let retryTimer: ReturnType<typeof setTimeout> | null = null
-  let retryInFlight = false
+  let retryInFlight = -1
   let useDefault = true
   const isDetached = (): boolean => renderer !== null && folk.characters !== renderer
+  const isCurrentRenderer = (r: CharacterRenderer): boolean => renderer === r
   const hasEquippedPlayer = (): boolean => Boolean(renderer?.stats().playerAvatar)
   const isEquippedAs = (nameOrUrl: string): boolean => hasEquippedPlayer() && savedPlayerAvatar?.nameOrUrl === nameOrUrl
+  const isDesiredEquipped = (): boolean => {
+    if (!desiredPlayer || !hasEquippedPlayer()) return false
+    if (desiredPlayer.kind === 'default') return true
+    return savedPlayerAvatar?.nameOrUrl === desiredPlayer.nameOrUrl
+  }
 
   const stopPlayerRetry = (): void => {
     retryGen++
@@ -101,9 +107,24 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     }
   }
 
-  const equipOnRenderer = async (r: CharacterRenderer, nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo> => {
-    const info = await r.setPlayerAvatar(nameOrUrl, opts)
+  const cachedEquipTarget = (nameOrUrl: string, loadedId: string): string =>
+    /^[a-z0-9._-]{1,80}$/i.test(loadedId) && !loadedId.includes('..')
+      ? loadedId
+      : nameOrUrl.split('?')[0]
+
+  const equipOnRenderer = async (
+    r: CharacterRenderer,
+    nameOrUrl: string,
+    opts?: { force?: boolean },
+    expectedGen?: number,
+    loadedId?: string,
+  ): Promise<CharacterModelInfo> => {
+    const target = loadedId ? cachedEquipTarget(nameOrUrl, loadedId) : nameOrUrl
+    const info = await r.setPlayerAvatar(target, loadedId ? undefined : opts)
     if (!info) throw new Error(`could not equip character "${nameOrUrl}"`)
+    if (!isCurrentRenderer(r) || isDetached() || (expectedGen !== undefined && expectedGen !== retryGen)) {
+      throw new Error(`character equip "${nameOrUrl}" superseded`)
+    }
     savedPlayerAvatar = { nameOrUrl, opts }
     me.voice = MEN.has(slugFromName(nameOrUrl.split('/').at(-1)!)) ? 'man' : null
     resetTaa()
@@ -111,8 +132,8 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   }
 
   const runPlayerRetry = async (gen: number): Promise<void> => {
-    if (gen !== retryGen || isDetached() || !desiredPlayer || hasEquippedPlayer() || retryInFlight) return
-    retryInFlight = true
+    if (gen !== retryGen || isDetached() || !desiredPlayer || isDesiredEquipped() || retryInFlight === gen) return
+    retryInFlight = gen
     const target = desiredPlayer
     let lastErr: unknown = null
     try {
@@ -120,44 +141,46 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
         const slug = target.slug
         const backup = slug === SF_PLAYER_SKIN ? 'style-c' : SF_PLAYER_SKIN
         for (const body of [slug, backup]) {
-          if (gen !== retryGen || isDetached() || hasEquippedPlayer()) return
+          if (gen !== retryGen || isDetached() || isDesiredEquipped()) return
           try {
             const r = await ensureRenderer()
-            if (gen !== retryGen || isDetached() || hasEquippedPlayer()) return
-            await r.load(body)
-            if (gen !== retryGen || isDetached() || hasEquippedPlayer()) return
-            await equipOnRenderer(r, body)
+            if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
+            const loaded = await r.load(body)
+            if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
+            await equipOnRenderer(r, body, undefined, gen, loaded.id)
             if (gen === retryGen) stopPlayerRetry()
             return
           } catch (e: unknown) {
             lastErr = e
-            if (gen !== retryGen || isDetached() || hasEquippedPlayer()) return
+            if (gen !== retryGen || isDetached() || isDesiredEquipped()) return
           }
         }
         console.warn(`player character "${slug}" failed to load; retrying in ${RETRY_COOLDOWN_MS / 1000}s:`, lastErr instanceof Error ? lastErr.message : String(lastErr))
       } else {
         try {
           const r = await ensureRenderer()
-          if (gen !== retryGen || isDetached() || hasEquippedPlayer()) return
-          await equipOnRenderer(r, target.nameOrUrl, target.opts)
+          if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
+          const loaded = await r.load(target.nameOrUrl, target.opts)
+          if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
+          await equipOnRenderer(r, target.nameOrUrl, target.opts, gen, loaded.id)
           if (gen === retryGen) stopPlayerRetry()
           return
         } catch (e: unknown) {
           lastErr = e
-          if (gen !== retryGen || isDetached() || hasEquippedPlayer()) return
+          if (gen !== retryGen || isDetached() || isDesiredEquipped()) return
           console.warn(`player character "${target.nameOrUrl}" failed to load; retrying in ${RETRY_COOLDOWN_MS / 1000}s:`, lastErr instanceof Error ? lastErr.message : String(lastErr))
         }
       }
     } finally {
-      retryInFlight = false
-      if (gen === retryGen && !isDetached() && desiredPlayer && !hasEquippedPlayer()) {
+      if (retryInFlight === gen) retryInFlight = -1
+      if (gen === retryGen && !isDetached() && desiredPlayer && !isDesiredEquipped()) {
         schedulePlayerRetry()
       }
     }
   }
 
   const schedulePlayerRetry = (): void => {
-    if (isDetached() || !desiredPlayer || hasEquippedPlayer()) return
+    if (isDetached() || !desiredPlayer || isDesiredEquipped()) return
     if (retryTimer !== null) clearTimeout(retryTimer)
     const gen = retryGen
     const timer = setTimeout(() => {
@@ -210,8 +233,16 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     if (changing) return
     changing = true
     try {
-      for (let slug = mySkin(); !isEquippedAs(slug); slug = mySkin()) {
+      for (let slug = mySkin(); ; slug = mySkin()) {
         if (isDetached()) return
+        if (isEquippedAs(slug)) {
+          if (desiredPlayer?.kind !== 'explicit' || desiredPlayer.nameOrUrl !== slug) {
+            desiredPlayer = { kind: 'explicit', nameOrUrl: slug }
+            useDefault = false
+            stopPlayerRetry()
+          }
+          break
+        }
         try { await ctrl.use(slug) } catch (e: unknown) {
           if (slug !== mySkin()) continue
           console.warn(`player character "${slug}" failed to load:`, e instanceof Error ? e.message : String(e))
@@ -226,32 +257,20 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
 
   const ctrl: AvatarController = {
     async use(nameOrUrl, opts) {
-      const prevSaved = savedPlayerAvatar
-      const prevDesired = desiredPlayer
-      const hadEquipped = hasEquippedPlayer()
       desiredPlayer = { kind: 'explicit', nameOrUrl, opts }
       useDefault = false
       stopPlayerRetry()
       const myGen = retryGen
       try {
         const r = await ensureRenderer()
-        if (myGen !== retryGen || isDetached()) throw new Error(`character equip "${nameOrUrl}" superseded`)
-        const info = await r.setPlayerAvatar(nameOrUrl, opts)
-        if (!info || myGen !== retryGen || isDetached()) throw new Error(`could not equip character "${nameOrUrl}"`)
-        savedPlayerAvatar = { nameOrUrl, opts }
-        me.voice = MEN.has(slugFromName(nameOrUrl.split('/').at(-1)!)) ? 'man' : null
-        resetTaa()
-        return info
+        if (myGen !== retryGen || isDetached() || r !== renderer) throw new Error(`character equip "${nameOrUrl}" superseded`)
+        const loaded = await r.load(nameOrUrl, opts)
+        if (myGen !== retryGen || isDetached() || r !== renderer) throw new Error(`character equip "${nameOrUrl}" superseded`)
+        return await equipOnRenderer(r, nameOrUrl, opts, myGen, loaded.id)
       } catch (e) {
-        // Keep the previously worn body when one is already equipped; otherwise keep retrying the desired body on cooldown (#3252).
+        // Keep any currently worn animated body visible while retrying the desired body on cooldown (#3252).
         if (myGen === retryGen && !isDetached()) {
-          if (hadEquipped && hasEquippedPlayer()) {
-            savedPlayerAvatar = prevSaved
-            desiredPlayer = prevDesired
-          } else {
-            savedPlayerAvatar = { nameOrUrl, opts }
-            schedulePlayerRetry()
-          }
+          schedulePlayerRetry()
         }
         throw e
       }
@@ -433,33 +452,63 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       device = next.device
       march = next.march
       folk = next.folk
-      const wantsPlayer = savedPlayerAvatar ?? (desiredPlayer
-        ? (desiredPlayer.kind === 'default' ? { nameOrUrl: desiredPlayer.slug } : { nameOrUrl: desiredPlayer.nameOrUrl, opts: desiredPlayer.opts })
-        : null)
-      if (!savedPlayerAvatar && !savedNpcDefault && savedNpcOverrides.size === 0 && !savedRoster) {
-        if (desiredPlayer && myRetryGen === retryGen && !isDetached()) schedulePlayerRetry()
+      const desiredTarget = desiredPlayer
+        ? (desiredPlayer.kind === 'default'
+            ? { nameOrUrl: desiredPlayer.slug }
+            : { nameOrUrl: desiredPlayer.nameOrUrl, opts: desiredPlayer.opts })
+        : null
+      const playerCandidates: Array<{ nameOrUrl: string; opts?: { force?: boolean }; isDesired: boolean }> = []
+      const pushCandidate = (nameOrUrl: string, opts: { force?: boolean } | undefined, isDesired: boolean): void => {
+        if (playerCandidates.some((c) => c.nameOrUrl === nameOrUrl)) return
+        playerCandidates.push({ nameOrUrl, opts, isDesired })
+      }
+      if (desiredTarget) pushCandidate(desiredTarget.nameOrUrl, desiredTarget.opts, true)
+      if (savedPlayerAvatar) pushCandidate(savedPlayerAvatar.nameOrUrl, savedPlayerAvatar.opts, !desiredTarget)
+      if (desiredTarget || savedPlayerAvatar) {
+        const defaultBackup = desiredPlayer?.kind === 'default' && desiredPlayer.slug === SF_PLAYER_SKIN
+          ? 'style-c'
+          : SF_PLAYER_SKIN
+        pushCandidate(defaultBackup, undefined, desiredPlayer?.kind === 'default')
+        if (defaultBackup !== 'style-c') pushCandidate('style-c', undefined, desiredPlayer?.kind === 'default')
+      }
+      if (playerCandidates.length === 0 && !savedNpcDefault && savedNpcOverrides.size === 0 && !savedRoster) {
         return
       }
       const r = await ensureRenderer()
-      if (gen !== rebindGen) return
+      if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
+      // Re-attach an animated player body first so the first restored frame stays visible whenever a worn/backup pack is cached (#3252).
+      if (playerCandidates.length > 0 && myRetryGen === retryGen && !isDetached()) {
+        for (const candidate of playerCandidates) {
+          if (gen !== rebindGen || myRetryGen !== retryGen || !isCurrentRenderer(r) || isDetached()) return
+          const info = await r.load(candidate.nameOrUrl, candidate.opts)
+            .then((loaded) => (gen !== rebindGen || myRetryGen !== retryGen || !isCurrentRenderer(r) || isDetached())
+              ? null
+              : equipOnRenderer(r, candidate.nameOrUrl, candidate.opts, myRetryGen, loaded.id))
+            .catch(() => null)
+          if (gen !== rebindGen || myRetryGen !== retryGen || !isCurrentRenderer(r) || isDetached()) return
+          if (info) {
+            if (candidate.isDesired || isDesiredEquipped()) stopPlayerRetry()
+            else schedulePlayerRetry()
+            break
+          }
+        }
+        if (gen !== rebindGen || myRetryGen !== retryGen || !isCurrentRenderer(r) || isDetached()) return
+        if (!hasEquippedPlayer()) {
+          if (!desiredPlayer && savedPlayerAvatar) {
+            desiredPlayer = { kind: 'explicit', nameOrUrl: savedPlayerAvatar.nameOrUrl, opts: savedPlayerAvatar.opts }
+          }
+          schedulePlayerRetry()
+        }
+      }
       if (savedRoster) r.setResidentRoster(savedRoster.residents, savedRoster.specialists)
       if (savedNpcDefault) await r.setNpcDefaultAvatar(savedNpcDefault).catch(() => {})
       for (const [seed, nameOrUrl] of savedNpcOverrides) {
+        if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
         try {
           const info = await r.load(nameOrUrl)
+          if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
           r.setNpcAvatar(seed, info.id)
         } catch { /* ignore individual NPC reload failure */ }
-      }
-      if (wantsPlayer && myRetryGen === retryGen && !isDetached()) {
-        const info = await r.setPlayerAvatar(wantsPlayer.nameOrUrl, wantsPlayer.opts).catch(() => null)
-        if (gen !== rebindGen || myRetryGen !== retryGen || isDetached()) return
-        if (info) {
-          savedPlayerAvatar = wantsPlayer
-          stopPlayerRetry()
-        } else {
-          desiredPlayer ??= { kind: 'explicit', nameOrUrl: wantsPlayer.nameOrUrl, opts: wantsPlayer.opts }
-          schedulePlayerRetry()
-        }
       }
       resetTaa()
     },
@@ -514,10 +563,10 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
         if (myGen !== retryGen || !useDefault || isDetached() || hasEquippedPlayer()) return
         try {
           const r = await ensureRenderer()
-          if (myGen !== retryGen || !useDefault || isDetached() || hasEquippedPlayer()) return
-          await r.load(body)
-          if (myGen !== retryGen || !useDefault || isDetached() || hasEquippedPlayer()) return
-          await equipOnRenderer(r, body)
+          if (myGen !== retryGen || !useDefault || isDetached() || hasEquippedPlayer() || r !== renderer) return
+          const loaded = await r.load(body)
+          if (myGen !== retryGen || !useDefault || isDetached() || hasEquippedPlayer() || r !== renderer) return
+          await equipOnRenderer(r, body, undefined, myGen, loaded.id)
           if (myGen === retryGen) stopPlayerRetry()
           return
         } catch (e: unknown) {

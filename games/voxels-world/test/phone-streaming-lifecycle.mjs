@@ -887,6 +887,281 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
             check(clearAvatar === null && clearFetches === 0 && detachFetches === 0,
               `clear() and detach() stop player retries strictly (clearAvatar=${clearAvatar}, clearFetches=${clearFetches}, detachFetches=${detachFetches})`)
           }
+
+          // #3252 Round 3 regression gates: generation-keyed retryInFlight, non-blanking body swaps,
+          // cached animated fallback on first restored frame after rebindGpu(), and prevDesired race.
+          {
+            const bodyA = 'resident-03-marina-runner'
+            const bodyB = 'resident-05-dog-walker'
+
+            // R3-1: Desktop body change with hung older retry + late failure -> desired body B recovers.
+            setBudgetTier('desktop')
+            try {
+              let failA = true
+              let failB = true
+              let hangA = false
+              let releaseA = null
+              globalThis.fetch = async (url, init) => {
+                const s = String(url)
+                if (s.endsWith(`/${bodyA}.chr`)) {
+                  if (hangA) {
+                    hangA = false
+                    return new Promise((resolve) => { releaseA = resolve })
+                  }
+                  return failA ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                if (s.endsWith(`/${bodyB}.chr`)) {
+                  return failB ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                return serveWithManifest(url, init)
+              }
+              const realFolk = await makeFolk([own])
+              const r1 = boot('', { folk: realFolk, afterNearPaint: new Promise(() => {}) })
+              await r1.avatar.use(bodyA).catch(() => null)
+              hangA = true
+              mock.timers.tick(30_000)
+              await flushAsync(10)
+              assert.ok(releaseA, 'R3-1: retry A should be hung in flight')
+              await r1.avatar.use(bodyB).catch(() => null)
+              failB = false
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                realFolk.prepare(folkTarget, folkView, 200 + f * 0.1)
+              }
+              releaseA({ ok: false, status: 503 })
+              await flushAsync(10)
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 4; f++) {
+                await flushAsync(10)
+                realFolk.prepare(folkTarget, folkView, 231 + f * 0.1)
+              }
+              const after = r1.avatar.status().playerAvatar
+              const claim = realFolk.characters?.claim(own) ?? 'hidden'
+              check(after === bodyB && claim === 'skinned',
+                `R3-1 desktop hung retry A + late failure still recovers desired body B (after=${after}/${claim})`)
+              realFolk.destroy()
+            } finally {
+              setBudgetTier('phone')
+            }
+
+            // R3-2: Desktop body change with hung older retry + late success -> A never hijacks/cancels B; B recovers.
+            setBudgetTier('desktop')
+            try {
+              let failA = true
+              let failB = true
+              let hangA = false
+              let releaseA = null
+              globalThis.fetch = async (url, init) => {
+                const s = String(url)
+                if (s.endsWith(`/${bodyA}.chr`)) {
+                  if (hangA) {
+                    hangA = false
+                    return new Promise((resolve) => { releaseA = resolve })
+                  }
+                  return failA ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                if (s.endsWith(`/${bodyB}.chr`)) {
+                  return failB ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                return serveWithManifest(url, init)
+              }
+              const realFolk = await makeFolk([own])
+              const r2 = boot('', { folk: realFolk, afterNearPaint: new Promise(() => {}) })
+              await r2.avatar.use(bodyA).catch(() => null)
+              hangA = true
+              mock.timers.tick(30_000)
+              await flushAsync(10)
+              assert.ok(releaseA, 'R3-2: retry A should be hung in flight')
+              await r2.avatar.use(bodyB).catch(() => null)
+              // First 30 s tick for B fires while A is still hung and B is still offline -> must reschedule B.
+              mock.timers.tick(30_000)
+              await flushAsync(10)
+              // Now A settles with a late 200 success -> must NOT equip A or cancel B's retry.
+              releaseA(await serveWithManifest(`/characters/${bodyA}.chr`))
+              await flushAsync(10)
+              const afterLateA = r2.avatar.status().playerAvatar
+              // Network returns for B -> next 30 s cooldown equips desired B.
+              failB = false
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                realFolk.prepare(folkTarget, folkView, 260 + f * 0.1)
+              }
+              const after = r2.avatar.status().playerAvatar
+              const claim = realFolk.characters?.claim(own) ?? 'hidden'
+              check(afterLateA === null && after === bodyB && claim === 'skinned',
+                `R3-2 desktop hung retry A + late success does not hijack/cancel B (afterLateA=${afterLateA}, after=${after}/${claim})`)
+              realFolk.destroy()
+            } finally {
+              setBudgetTier('phone')
+            }
+
+            // R3-3: Phone graphics recovery (rebindGpu) with hung older retry -> recovers when online,
+            // and attaches cached animated backup immediately on the first restored frame.
+            {
+              // 3a: Total offline during rebindGpu while old retry A is hung -> recovers A once online.
+              let outage = true
+              let hangA = false
+              let releaseA = null
+              globalThis.fetch = async (url, init) => {
+                const s = String(url)
+                if (s.endsWith(`/${bodyA}.chr`) && hangA) {
+                  hangA = false
+                  return new Promise((resolve) => { releaseA = resolve })
+                }
+                return outage ? { ok: false, status: 503 } : serveWithManifest(url, init)
+              }
+              const oldFolk = await makeFolk([own])
+              const r3a = boot('', { folk: oldFolk, afterNearPaint: new Promise(() => {}) })
+              await r3a.avatar.use(bodyA).catch(() => null)
+              hangA = true
+              mock.timers.tick(30_000)
+              await flushAsync(10)
+              assert.ok(releaseA, 'R3-3a: retry A should be hung in flight on phone')
+              const nextFolk = await makeFolk([own])
+              await r3a.avatar.rebindGpu({ device, march: folkMarch, folk: nextFolk })
+              outage = false
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                nextFolk.prepare(folkTarget, folkView, 290 + f * 0.1)
+              }
+              releaseA({ ok: false, status: 503 })
+              await flushAsync(10)
+              const offlineRebindAfter = r3a.avatar.status().playerAvatar
+              const offlineRebindClaim = nextFolk.characters?.claim(own) ?? 'hidden'
+              nextFolk.destroy()
+              oldFolk.destroy()
+
+              // 3b: Cached animated backup (player-one) available during rebindGpu while desired body A is offline ->
+              // animated body visible immediately on the FIRST restored frame, then upgrades to A when network returns.
+              let failA = true
+              hangA = false
+              releaseA = null
+              globalThis.fetch = async (url, init) => {
+                const s = String(url)
+                if (s.endsWith(`/${bodyA}.chr`)) {
+                  if (hangA) {
+                    hangA = false
+                    return new Promise((resolve) => { releaseA = resolve })
+                  }
+                  return failA ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                return serveWithManifest(url, init)
+              }
+              const oldFolkB = await makeFolk([own])
+              const r3b = boot('', { folk: oldFolkB, afterNearPaint: new Promise(() => {}) })
+              await r3b.avatar.use(bodyA).catch(() => null)
+              hangA = true
+              mock.timers.tick(30_000)
+              await flushAsync(10)
+              assert.ok(releaseA, 'R3-3b: retry A should be hung in flight before rebindGpu')
+              const restoredFolk = await makeFolk([own])
+              await r3b.avatar.rebindGpu({ device, march: folkMarch, folk: restoredFolk })
+              restoredFolk.prepare(folkTarget, folkView, 320)
+              const firstFrameAvatar = r3b.avatar.status().playerAvatar
+              const firstFrameClaim = restoredFolk.characters?.claim(own) ?? 'hidden'
+              failA = false
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                restoredFolk.prepare(folkTarget, folkView, 351 + f * 0.1)
+              }
+              releaseA(await serveWithManifest(`/characters/${bodyA}.chr`))
+              await flushAsync(10)
+              const cachedRebindAfter = r3b.avatar.status().playerAvatar
+              const cachedRebindClaim = restoredFolk.characters?.claim(own) ?? 'hidden'
+              restoredFolk.destroy()
+              oldFolkB.destroy()
+
+              check(
+                offlineRebindAfter === bodyA && offlineRebindClaim === 'skinned'
+                && firstFrameAvatar === 'player-one' && firstFrameClaim === 'skinned'
+                && cachedRebindAfter === bodyA && cachedRebindClaim === 'skinned',
+                `R3-3 phone rebindGpu with hung retry recovers offline (${offlineRebindAfter}/${offlineRebindClaim}) and shows cached animated backup on first restored frame (${firstFrameAvatar}/${firstFrameClaim} -> ${cachedRebindAfter}/${cachedRebindClaim})`,
+              )
+            }
+
+            // R3-4: Switching bodies while worn / prevDesired race: player-one worn, use(A) hangs, use(B) fails,
+            // and GPU rebinds -> animated player stays visible & desired body B recovers (never abandoned A).
+            setBudgetTier('desktop')
+            try {
+              let failB = true
+              let failPlayerOne = false
+              let hangA = true
+              let releaseA = null
+              globalThis.fetch = async (url, init) => {
+                const s = String(url)
+                if (s.endsWith(`/${bodyA}.chr`)) {
+                  if (hangA) {
+                    hangA = false
+                    return new Promise((resolve) => { releaseA = resolve })
+                  }
+                  return serveWithManifest(url, init)
+                }
+                if (s.endsWith(`/${bodyB}.chr`)) {
+                  return failB ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                if (s.endsWith('/player-one.chr') || s.endsWith('/style-c.chr')) {
+                  return failPlayerOne ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                return serveWithManifest(url, init)
+              }
+              const realFolk = await makeFolk([own])
+              const r4 = boot('', { folk: realFolk })
+              await flushAsync(10)
+              assert.equal(r4.avatar.status().playerAvatar, 'player-one')
+              const hungUseA = r4.avatar.use(bodyA).catch(() => null)
+              await flushAsync(6)
+              assert.ok(releaseA, 'R3-4: use(A) should hang while player-one stays worn')
+              const duringHangA = r4.avatar.status().playerAvatar
+              await r4.avatar.use(bodyB).catch(() => null)
+              const afterFailedB = r4.avatar.status().playerAvatar
+              const claimAfterFailedB = realFolk.characters?.claim(own) ?? 'hidden'
+
+              // Rebind with player-one cached/available and B still offline -> player-one stays visible on first restored frame.
+              const nextFolk = await makeFolk([own])
+              await r4.avatar.rebindGpu({ device, march: folkMarch, folk: nextFolk })
+              nextFolk.prepare(folkTarget, folkView, 380)
+              const firstRestoredAvatar = r4.avatar.status().playerAvatar
+              const firstRestoredClaim = nextFolk.characters?.claim(own) ?? 'hidden'
+
+              // Settle abandoned hung use(A) with late success -> must NOT equip abandoned A.
+              releaseA(await serveWithManifest(`/characters/${bodyA}.chr`))
+              await hungUseA
+              await flushAsync(10)
+              const afterLateA = r4.avatar.status().playerAvatar
+
+              // Also verify totally offline rebindGpu still recovers desired B (not abandoned A).
+              failPlayerOne = true
+              const offlineFolk = await makeFolk([own])
+              await r4.avatar.rebindGpu({ device, march: folkMarch, folk: offlineFolk })
+              failB = false
+              failPlayerOne = false
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                offlineFolk.prepare(folkTarget, folkView, 411 + f * 0.1)
+              }
+              const recoveredAvatar = r4.avatar.status().playerAvatar
+              const recoveredClaim = offlineFolk.characters?.claim(own) ?? 'hidden'
+              offlineFolk.destroy()
+              nextFolk.destroy()
+              realFolk.destroy()
+
+              check(
+                duringHangA === 'player-one'
+                && afterFailedB === 'player-one' && claimAfterFailedB === 'skinned'
+                && firstRestoredAvatar === 'player-one' && firstRestoredClaim === 'skinned'
+                && afterLateA === 'player-one'
+                && recoveredAvatar === bodyB && recoveredClaim === 'skinned',
+                `R3-4 worn body swap + prevDesired race keeps animated player visible and recovers B, not abandoned A (hangA=${duringHangA}, failB=${afterFailedB}/${claimAfterFailedB}, restored=${firstRestoredAvatar}/${firstRestoredClaim}, lateA=${afterLateA}, recovered=${recoveredAvatar}/${recoveredClaim})`,
+              )
+            } finally {
+              setBudgetTier('phone')
+            }
+          }
         } finally {
           setSkin(prevSkin)
         }
