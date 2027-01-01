@@ -19,6 +19,7 @@ import { callMotion, motionTools } from './motion.ts'
 import { callPerf, perfTools } from './perf.ts'
 import { shaderTools, type shaderRequests } from './shader.ts'
 import type { createStudioBridge } from './bridge.ts'
+import { askedTimeoutMs, MAX_TOOL_TIMEOUT_MS, MIN_TOOL_TIMEOUT_MS } from './game-hub.ts'
 import type { CaptureDiff, CommandResult, GameParams, GameSessionHub, SpawnOptions } from './game-hub.ts'
 
 /** One tool as `tools/list` offers it. The agent's program reads the schema; a server here does not check a call against it. */
@@ -130,6 +131,23 @@ const bufferLimitSchema = {
   additionalProperties: false,
 }
 
+const timeoutSchema = (fallback: string) => ({
+  type: 'integer', minimum: MIN_TOOL_TIMEOUT_MS, maximum: MAX_TOOL_TIMEOUT_MS,
+  description: `How long to wait for the game's answer (default ${fallback}). Raise it on a loaded machine or after a teleport or graphics change.`,
+})
+
+/** How long the hub waits for the page to answer a tool. What is no positive number counts as not given. */
+export function resolveToolTimeoutMs(name: string, params: Record<string, unknown>): number {
+  const asked = askedTimeoutMs(params.timeoutMs)
+  if (asked === null) {
+    if (name === 'game_act' && params.action === 'explore') return 95_000 // the page's own 90 s, and time to say so
+    return name === 'game_snapshot' || name === 'game_frame' ? 60_000 : 25_000
+  }
+  if (name === 'game_snapshot' || name === 'game_frame' || name === 'game_eval') return asked
+  // The page keeps this limit itself (`waitFor`, `act`), so its own answer must get here first.
+  return Math.max(25_000, asked + 5_000)
+}
+
 export const CORE_GAME_TOOLS: McpTool[] = [
   ...localTools,
   {
@@ -148,7 +166,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
         path: { type: 'string', description: 'Page path (may include a query); default "/city", or "/sf/index.html" for realm "sf".' },
         realm: { type: 'string', description: '"city" (default), "workbench" (bare Asset Workbench stage without traffic/HUD), "sf" (an SF release build), or a server realm id passed as ?realm=<id>.' },
         distDir: { type: 'string', description: 'With realm "sf": the assembled release folder to serve (holds sf/index.html), e.g. engine/dist-sf or a sf/build.ts --fast --out folder.' },
-        overlay: { type: 'boolean', description: 'With realm "sf": serve static SF tiles overlaid with live TypeScript-stripped page modules and core.wasm from worktreePath.' },
+        overlay: { type: 'boolean', description: 'With realm "sf": serve static SF tiles overlaid with live TypeScript-stripped page modules and core.wasm from worktreePath. Default: true in a worktree without an SF build of its own (engine/dist-sf missing, or linked to another checkout\'s), unless distDir is given.' },
         device: { type: 'string', enum: ['desktop', 'iphone-portrait', 'iphone-landscape'], description: 'Screen preset: desktop 1280x720 @1x; iphone-portrait 390x844 @3x touch with 59/34 px top/bottom safe area; iphone-landscape 844x390 @3x touch with 59 px side and 21 px bottom safe area. Default desktop.' },
         at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: 'Starting position [x, y, z] in metres.' },
         look: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Starting camera [yaw, pitch] in degrees.' },
@@ -191,6 +209,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
         save: { type: 'boolean', description: 'Write PNG to disk and return screenshotPath (default false).' },
         canvasOnly: { type: 'boolean', description: 'Capture only the WebGPU canvas, without the HTML HUD (default false).' },
         radiusM: { type: 'number', description: 'Entity search radius in metres (default 80).' },
+        timeoutMs: timeoutSchema('60000'),
       },
       additionalProperties: false,
     },
@@ -205,6 +224,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
         mode: { type: 'string', enum: ['color', 'heat', 'farIds', 'beauty', 'role', 'material', 'atlas', 'normal', 'deform'], description: 'Capture mode (default "color").' },
         includeImage: { type: 'boolean' },
         save: { type: 'boolean' },
+        timeoutMs: timeoutSchema('60000'),
       },
       additionalProperties: false,
     },
@@ -418,6 +438,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
         sessionId: { type: 'string' },
         expression: { type: 'string' },
         awaitPromise: { type: 'boolean' },
+        timeoutMs: timeoutSchema('25000 in a live tab, none in a headless session'),
       },
       required: ['expression'],
       additionalProperties: false,
@@ -554,7 +575,7 @@ export function createMcpHandler(hub: GameSessionHub, { agentId = 'mcp', shaders
         params,
         access: route.access,
         agentId,
-        timeoutMs: Math.max(25_000, Number(params.timeoutMs ?? (name === 'game_act' && params.action === 'explore' ? 90_000 : 0)) + 5000),
+        timeoutMs: resolveToolTimeoutMs(name, params),
       })
 
       // Handle image/video binary persistence & multimodal image blocks cleanly.
