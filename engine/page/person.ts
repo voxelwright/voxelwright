@@ -634,7 +634,7 @@ export function person(o: {
     }
     // The canopy is drawn by people.ts (`drawCanopy`): it fills from folded to whole over its first half second.
     // (Where the last frame put it, with the eye: an answer that came since is the next frame's.)
-    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: drawnHeading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, jet: jet.on ? jet.cruising : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, glance: glanceOut, lookPitch: lookPitchOut, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off && !posed, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting || posed ? undefined : armed()?.model, climbing: posed ? { take: posed.take, t: posed.t, left: posed.left, right: posed.right } : undefined, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined, cabinFloorOffset: undefined })
+    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: drawnHeading + (climbs?.turned ?? 0) + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, jet: jet.on ? jet.cruising : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, glance: glanceOut, lookPitch: lookPitchOut, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off && !posed, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting || posed ? undefined : armed()?.model, climbing: posed ? { take: posed.take, t: posed.t, left: posed.left, right: posed.right } : undefined, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined, cabinFloorOffset: undefined })
     shown.footMotion = off || posed || air || crouching || ruleActive || phoneReading || armed()?.strafe ? undefined : footMotion
     shown.moveInput = hasMoveInput
     // By jetpack it lies along its way, turned about its middle and not its feet. (A moment after it is put out too: it comes upright.)
@@ -1479,13 +1479,16 @@ export function person(o: {
       // Over, up and across what stands in the way (#2498): while a move has the body it goes where that says.
       const isPressed = ownTime - pressed < (climbs?.waits ? 0.7 : JUMP_KEPT)
       const wasHeld = posed !== null
-      let climbing: ReturnType<NonNullable<typeof climbs>['step']> = null
+      let climbing: ReturnType<NonNullable<typeof climbs>['step']> = null, falls: Asks | null = null
       if (ask && at && climbs && !jet.on && !flying() && !canopy && !tilted() && !isDown && can.fly === 0 && !carEntryPose && !tumble && !carry) {
         const to = Number.isNaN(pivotTarget) ? course : pivotTarget
         const wish: Asks['wish'] = long > 0.01 ? [Math.cos(to), Math.sin(to)] : null
         const looked: Asks['wish'] = long > 0.01 && Number.isNaN(to) ? [Math.cos(looks + Math.atan2(side, go)), Math.sin(looks + Math.atan2(side, go))] : wish
-        climbing = climbs.step(dt * scale, asksOf(looked, isPressed || actions.held(o.input, 'jump'), pressed > -Infinity))
+        falls = asksOf(looked, isPressed || actions.held(o.input, 'jump'), pressed > -Infinity)
+        climbing = climbs.step(dt * scale, falls)
       } else if (posed) letGo()
+      // About to land heavily beside a wall it comes round to it in the air (#2962): drawn so, and nothing the core or the eye is told of.
+      if (climbs) { if (!legged()) climbs.straight(); else if (climbs.round(dt * scale, falls) && !off && !posed && long <= 0.01) heading += climbs.straight() }
       if (climbing && ask && at) {
         const on = isEnd(climbing) ? null : climbing
         if (on) { taken(on); course = NaN }
