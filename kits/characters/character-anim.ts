@@ -1435,6 +1435,24 @@ function roomToTurn(inst: CharacterAnimInstance, p: Person, y: number, x: number
   return true
 }
 
+/** How near the line from its ankle to its ball an edge can come before a shoe may slip off it (world cells). */
+const SHOE_BEARS = 0.25
+/** Whether no kerb or step runs under what a shoe bears on, from its ankle to its ball (a heel can hang over one): `over` is the ground at its ankle. A body lands on
+ * the cells, and the smooth road is up to half a cell under their tops, so a shoe can be that far off its ground with no
+ * step there. With an edge under it, it would be lifted in one frame and let go in the next, and so it would under a body
+ * that is still on its way up a step, which has the road over it. */
+function onOneLevel(inst: CharacterAnimInstance, p: Person, ankle: number, toe: number, over: number): boolean {
+  if (toe < 0) return false
+  const wm = inst.worldMats, size = inst.variety.heightScale, c = Math.cos(inst.facing), s = Math.sin(inst.facing)
+  const x = wm[ankle * 16 + 12] * size, z = wm[ankle * 16 + 14] * size, dx = wm[toe * 16 + 12] * size - x, dz = wm[toe * 16 + 14] * size - z
+  const wide = SHOE_BEARS / (Math.hypot(dx, dz) || 1)
+  for (const part of [-0.2, 0.4, 1]) for (const side of [-wide, wide]) {
+    const mx = x + part * dx - side * dz, mz = z + part * dz + side * dx
+    if (Math.abs(groundOver(inst, p, p.at[1], p.at[0] + mx * c - mz * s, p.at[2] + mx * s + mz * c) - over) * size > ROAD_OFF) return false
+  }
+  return true
+}
+
 /** Setting off from a standstill, and into a run (world cells a second, measured and asked for): the body has some 5 by the
  * first frame at 30 a second, and a walk has 14. */
 const PIVOT_RESTS = 8, PIVOT_RUNS = 30
@@ -3557,7 +3575,9 @@ function fitFootFloor(inst: CharacterAnimInstance, p: Person, maxDrop: number): 
     // over has room round it, and stays on its own ground as the body steps up or down from there.
     const climb = road[1] * wm[ankle * 16 + 12] + road[2] * wm[ankle * 16 + 14]
     const turnedOver = inst.pivotAge < Infinity && !Number.isNaN(inst.turnShoes[k].x)
-    const level = walks && (turnedOver || (along || Math.abs(road[0]) * scale < ROAD_RELIEF) && Math.abs(d - road[0] - climb) * scale < ROAD_OFF)
+    const off = along ? 0 : Math.abs(road[0]) * scale
+    const level = walks && (turnedOver || off < (road[0] < 0 ? ROAD_OFF : ROAD_RELIEF) && Math.abs(d - road[0] - climb) * scale < ROAD_OFF &&
+      (off < ROAD_RELIEF || onOneLevel(inst, p, ankle, k === 0 ? rig.toeL : rig.toeR, d)))
     if (!level) canSettle = false
     if (!level && (!inst.inertializer.active || !(d > 0.08))) continue
     const ankleBindY = k === 0 ? rig.ankleLY : rig.ankleRY
