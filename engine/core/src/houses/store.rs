@@ -124,6 +124,8 @@ pub(crate) struct RawHouses {
     pub(crate) keys_sorted: bool,
     /// Non-empty ONLY when `!keys_sorted`: record indices stably sorted by ascending `key`.
     pub(crate) key_order: Vec<u32>,
+    /// Strictly ascending `Site::key` values marked as single-tenant anchor commercial buildings (`ANC1`, #3232).
+    pub(crate) anchor_houses: Vec<u64>,
 }
 
 impl Default for RawHouses {
@@ -145,6 +147,7 @@ impl RawHouses {
             form_index: Vec::new(),
             keys_sorted: true,
             key_order: Vec::new(),
+            anchor_houses: Vec::new(),
         }
     }
 
@@ -211,6 +214,10 @@ impl RawHouses {
             order
         };
 
+        let mut anchor_houses: Vec<u64> = sites.iter().filter(|s| s.single_tenant).map(|s| s.key).collect();
+        anchor_houses.sort_unstable();
+        anchor_houses.dedup();
+
         Self {
             bytes,
             count: n,
@@ -222,6 +229,7 @@ impl RawHouses {
             form_index,
             keys_sorted,
             key_order,
+            anchor_houses,
         }
     }
 
@@ -379,7 +387,9 @@ impl RawHouses {
         let form = self
             .form_offset(idx)
             .and_then(|off| form::decode_at(self.hsv_section(), off).map(|(_, f)| f));
-        Site::decode_from_raw(rec, hsx_slice, self.hsx_stride, form)
+        let mut site = Site::decode_from_raw(rec, hsx_slice, self.hsx_stride, form)?;
+        site.single_tenant = self.anchor_houses.binary_search(&site.key).is_ok();
+        Some(site)
     }
 
     #[inline]

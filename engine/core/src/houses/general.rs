@@ -368,6 +368,8 @@ struct Let {
     o: i16,
     /// Which end of its side it is at, where that is a square corner with another street.
     at: Option<End>,
+    /// Whether this front hangs a fascia signboard and exports a `LetFront` tenancy slot (#3232).
+    named: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1001,8 +1003,10 @@ impl<'a> Plan<'a> {
                     let from = if i == 0 && e.turns[0] > 0.4 { post(b, near); x0.max(near + thick) } else { x0 };
                     let to = if i == fronts - 1 && e.turns[1] > 0.4 { post(b, e.long - far - thick); x1.min(e.long - far - thick) } else { x1 };
                     let (wide, mid) = ((to - from) as i16 & !1, ((from + to) * 0.5).round());
-                    if k == street && i != door && wide > 80 {
-                        self.let_front(b, e, ring, (i, fronts), [from, to], wide, [floor, over], WALK);
+                    let single = self.site.single_tenant;
+                    if k == street && (single || i != door) && wide > 80 {
+                        let named = !single || (is_front && i == door);
+                        self.let_front(b, e, ring, (i, fronts), [from, to], wide, [floor, over], WALK, named);
                     } else if wide > 40 {
                         self.hall(b, e, ring, i == door, [from, to], [floor, high], WALK);
                         let part = if i == door { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high, None) };
@@ -1020,8 +1024,10 @@ impl<'a> Plan<'a> {
                     }
                     continue;
                 }
-                if k == street && i != door && wide > 80 {
-                    self.let_front(b, e, ring, (i, fronts), [x0, x1], wide, [floor, over], 0);
+                let single = self.site.single_tenant;
+                if k == street && (single || i != door) && wide > 80 {
+                    let named = !single || (is_front && i == door);
+                    self.let_front(b, e, ring, (i, fronts), [x0, x1], wide, [floor, over], 0, named);
                     continue;
                 }
                 let way_in = i == door && k == street;
@@ -1142,11 +1148,11 @@ impl<'a> Plan<'a> {
 
     /// The `i`th of the `n` fronts of a side, let to a shop. One at a square corner waits for its neighbour round that.
     #[expect(clippy::too_many_arguments)]
-    fn let_front(&self, b: &mut Builder, e: &Edge, ring: i16, (i, n): (i16, i16), x: [f32; 2], wide: i16, y: [i16; 2], o: i16) {
+    fn let_front(&self, b: &mut Builder, e: &Edge, ring: i16, (i, n): (i16, i16), x: [f32; 2], wide: i16, y: [i16; 2], o: i16, named: bool) {
         let square = |turn: f32| turn > 0.994;
         let at = if n < 2 { None } else if i == 0 && square(e.turns[0]) { Some(End::First) } else if i == n - 1 && square(e.turns[1]) { Some(End::Last) } else { None };
         let number = |p: [f32; 2], i: i16| ((p[0] * 0.37 + p[1] * 0.73).abs() as usize % 61) * 13 + i as usize;
-        let mut front = Let { edge: *e, ring, unit: number(e.from, i), x, wide, y, o, at };
+        let mut front = Let { edge: *e, ring, unit: number(e.from, i), x, wide, y, o, at, named };
         if at.is_some() {
             front.unit = number(front.corner(), 12);
             return self.corners.borrow_mut().push(front);
@@ -1227,22 +1233,36 @@ impl<'a> Plan<'a> {
                 if d.shade && o == 0 && self.joined() && dress::clears(band[0], grade) {
                     dress::cloth(b, d.cloth, kind(STEEL, grey(11)), [-half, half], band[0], seed as u32);
                 }
-                if o == 0 {
-                    board = dress::board(b, &d, [-half, half], band, -2, fit.name(unit), seed as u32);
+                if o == 0 && l.named {
+                    board = if self.site.single_tenant {
+                        dress::board_anchor(b, &d, [-half, half], band, -2, "MARKET", seed as u32)
+                    } else {
+                        dress::board(b, &d, [-half, half], band, -2, fit.name(unit), seed as u32)
+                    };
                 }
             }
-            if o > 0 {
+            if o > 0 && l.named {
                 // Behind a walk its own front is hidden by the posts to whoever comes along the street: the name is on the
                 // beam between them.
-                board = dress::board(b, &d, [-half, half], [over + 2, over + 18], -o - 1, fit.name(unit), seed as u32);
+                board = if self.site.single_tenant {
+                    dress::board_anchor(b, &d, [-half, half], [over + 2, over + 18], -o - 1, "MARKET", seed as u32)
+                } else {
+                    dress::board(b, &d, [-half, half], [over + 2, over + 18], -o - 1, fit.name(unit), seed as u32)
+                };
             }
-            b.front([-half, half], [floor, over], 0, board);
+            if l.named {
+                b.front([-half, half], [floor, over], 0, board);
+            }
         });
         (at, floor)
     }
 
     /// How a shop is dressed, the roll its things are drawn by, and what it sells.
     fn tenant(&self, unit: usize) -> (Dress, i32, Fit) {
+        if self.site.single_tenant {
+            let seed = (crate::hash::hash(self.site.seed as i32, 0, 0x50F) & 0xFFFF) as i32;
+            return (Dress::anchor(self.site, self.d.body), seed, Fit::Grocer);
+        }
         let seed = (crate::hash::hash(self.site.seed as i32, unit as i32, 0x50F) & 0xFFFF) as i32;
         (Dress::of(self.site, unit, self.d.body, false), seed, Fit::of(self.site.house_trade(), self.site.choice(7000 + unit as u32)))
     }

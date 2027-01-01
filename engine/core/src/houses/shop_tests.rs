@@ -1159,3 +1159,69 @@ fn fitted_signs_stay_visible_below_the_first_slab() {
         }
     }
 }
+
+#[test]
+fn single_tenant_anchor_supermarket_stays_unified_without_fabricated_neighbor_signs() {
+    // Mirrors wide single-storey sloped supermarket frontage (e.g. 3950 24th St, w = 42.2 m, floors = 0).
+    let mut ground = level_ground(0);
+    ground[0] = [31, 1, 0, 2, 0, 4, 10, 72, 213];
+    let mut multi = data_site(
+        HouseStyle::StuccoApartment,
+        [4224, 2738],
+        0,
+        0b0001,
+        Cafe,
+        0,
+        0,
+        26,
+        0x1d,
+        3_617_026_827,
+        ground,
+    );
+    multi.key = 0xbd2b_feba_954d_b931;
+    let mut anchor = multi.clone();
+    anchor.single_tenant = true;
+
+    let h_multi = make(&multi);
+    let multi_signs: Vec<_> = h_multi.fittings.iter().filter(|f| f.sort == Sort::Fascia).collect();
+    assert!(
+        multi_signs.len() >= 2 && h_multi.fronts.len() >= 2,
+        "control multi-tenant wide frontage should still subdivide: signs={} fronts={}",
+        multi_signs.len(),
+        h_multi.fronts.len()
+    );
+
+    let h_anchor = make(&anchor);
+    let anchor_signs: Vec<_> = h_anchor.fittings.iter().filter(|f| f.sort == Sort::Fascia).collect();
+    let anchor_awnings = h_anchor.fittings.iter().filter(|f| f.sort == Sort::Awning).count();
+    assert_eq!(h_anchor.fronts.len(), 1, "single-tenant anchor supermarket must emit exactly one LetFront");
+    assert_eq!(anchor_signs.len(), 1, "single-tenant anchor supermarket must emit exactly one centered fascia sign");
+    assert_eq!(anchor_awnings, 0, "single-tenant anchor supermarket must not hang mismatched café awnings");
+    assert!(h_anchor.let_out, "anchor supermarket must remain let_out so tenantBoards writes the real brand name");
+    assert!(h_anchor.fronts[0].board.is_some(), "single LetFront must carry its centered board anchor");
+    assert_eq!(
+        anchor_signs[0].text.as_deref(),
+        Some("MARKET"),
+        "single-tenant anchor fallback board text should stay neutral until tenantBoards overrides it"
+    );
+
+    // Formed (`general::house`) wide single-tenant supermarket also stays unified with one front & one fascia board.
+    let mut formed = data_site(
+        HouseStyle::PostwarGrid,
+        [6000, 3200],
+        0,
+        0b0001,
+        Grocery,
+        0,
+        0,
+        30,
+        0,
+        42,
+        level_ground(0),
+    );
+    formed.single_tenant = true;
+    let h_formed = make(&formed);
+    let formed_signs = h_formed.fittings.iter().filter(|f| f.sort == Sort::Fascia).count();
+    assert_eq!(h_formed.fronts.len(), 1, "formed single-tenant supermarket must emit exactly one LetFront");
+    assert_eq!(formed_signs, 1, "formed single-tenant supermarket must emit exactly one fascia sign");
+}

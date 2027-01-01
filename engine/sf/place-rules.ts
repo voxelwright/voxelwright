@@ -313,6 +313,16 @@ export function noShops() {
   return readFileSync(new URL('no-shops.bin', import.meta.url))
 }
 
+/** Single-tenant anchor supermarket house keys (`ANC1`, #3232), written by `engine/bay/anchor_houses.py`. */
+export function anchorHouses() {
+  return readFileSync(new URL('anchor-houses.bin', import.meta.url))
+}
+
+/** Surveyed surface parking lot polygons (`PKL1`, #3232), written by `engine/bay/parking_lots.py`. */
+export function parkingLots() {
+  return readFileSync(new URL('parking-lots.bin', import.meta.url))
+}
+
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 /**
@@ -412,7 +422,11 @@ export function encodePlaceRules(rules: PlaceRules = SF_PLACE_RULES): Bytes {
  * cores from before the reviewed lots and the no-shop list can still read. */
 export function placeRulesBin(tiles?: SurveyedTiles | null): Bytes {
   if (!tiles) return encodePlaceRules()
-  return encodePlaceRules({ ...SF_PLACE_RULES, clearedLots: reviewedLots(tiles), noShops: noShops() })
+  return Buffer.concat([
+    encodePlaceRules({ ...SF_PLACE_RULES, clearedLots: reviewedLots(tiles), noShops: noShops() }),
+    anchorHouses(),
+    parkingLots(),
+  ])
 }
 
 /** Stages and loads SF's streamed `WRL1` rules into a Wasm core instance. */

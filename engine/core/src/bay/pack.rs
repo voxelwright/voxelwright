@@ -1253,6 +1253,7 @@ impl Pack {
         self.apply_cleared_lots(&rules.cleared_lots);
         self.apply_no_shops(rules);
         self.apply_building_traits(&rules.building_traits);
+        self.apply_parking_lots(&rules.parking_lots);
     }
 
     pub(super) fn fit_lots(&mut self, lots: &[Vec<crate::houses::record::LotLine>]) {
@@ -1336,6 +1337,83 @@ impl Pack {
         }
         data.truncate(kept);
         true
+    }
+
+    /// Renders surveyed surface parking lots (`PKL1`, #3232) cleanly as uniform paved lots without
+    /// grass/wildflower patches, low-canopy shrubs, or stray trunks inside the lot.
+    fn apply_parking_lots(&mut self, lots: &[crate::place_rules::ParkingLot]) {
+        if lots.is_empty() || self.tstep <= 0 || self.tstep > 20 || self.tw <= 0 || self.class.is_empty() {
+            return;
+        }
+        let max_x = self.tx0 + self.tw * self.tstep;
+        let max_z = self.tz0 + self.tw * self.tstep;
+        let overlapping: Vec<&crate::place_rules::ParkingLot> = lots
+            .iter()
+            .filter(|l| l.high[0] >= self.tx0 && l.low[0] <= max_x && l.high[1] >= self.tz0 && l.low[1] <= max_z)
+            .collect();
+        if overlapping.is_empty() {
+            return;
+        }
+        let tw = self.tw as usize;
+        let half = self.tstep / 2;
+        let lot_grey = repair::YARD_GREYS[1];
+        for lot in &overlapping {
+            let i0 = ((lot.low[0] - self.tx0) / self.tstep).clamp(0, self.tw - 1);
+            let i1 = ((lot.high[0] - self.tx0) / self.tstep).clamp(0, self.tw - 1);
+            let j0 = ((lot.low[1] - self.tz0) / self.tstep).clamp(0, self.tw - 1);
+            let j1 = ((lot.high[1] - self.tz0) / self.tstep).clamp(0, self.tw - 1);
+            for j in j0..=j1 {
+                let sz = self.tz0 + j * self.tstep + half;
+                let row = j as usize * tw;
+                for i in i0..=i1 {
+                    let sx = self.tx0 + i * self.tstep + half;
+                    if !lot.contains(sx, sz) {
+                        continue;
+                    }
+                    let k = row + i as usize;
+                    let c = self.class[k];
+                    if c & (BUILT | STEPS) != 0 {
+                        continue;
+                    }
+                    if matches!(c & 7, PAVEMENT | GRASS_HERE | YARD) {
+                        self.class[k] = YARD;
+                        self.tint[k] = lot_grey;
+                        if k < self.top.len() {
+                            self.top[k] = NONE;
+                        }
+                    }
+                }
+            }
+        }
+        if !self.trunks.is_empty() {
+            let mut dropped = false;
+            for tr in &mut self.trunks {
+                if tr[2] == i32::from(NONE) {
+                    continue;
+                }
+                if overlapping.iter().any(|l| l.contains(tr[0], tr[1])) {
+                    tr[2] = i32::from(NONE);
+                    dropped = true;
+                }
+            }
+            if dropped && !self.stems.is_empty() {
+                let PatchIndex { offsets, data } = &mut self.stems;
+                let mut read = 0;
+                let mut kept = 0;
+                for end in offsets {
+                    while read < *end as usize {
+                        let ti = data[read];
+                        if self.trunks[ti as usize][2] != i32::from(NONE) {
+                            data[kept] = ti;
+                            kept += 1;
+                        }
+                        read += 1;
+                    }
+                    *end = kept as u32;
+                }
+                data.truncate(kept);
+            }
+        }
     }
 
     /// Takes the shop fronts off buildings that no evidence supports (#2319), as the next bake will. Works after either

@@ -349,6 +349,110 @@ fn load_rules_parses_wrl1_hse1_arc1_trailers_in_any_order_and_rejects_corrupt() 
 }
 
 #[test]
+fn parking_lot_pkl1_paves_lot_clears_grass_shrubs_and_trunks_without_affecting_outside() {
+    reset();
+    let gw = 64i32;
+    let tw = 128i32;
+    let mut raw = Vec::new();
+    let header: [i32; 16] = [
+        0x3159_4142, 0, 0, 640,
+        10, gw, 0, 0,
+        5, tw, 0, 0,
+        0, 0, 2, 0,
+    ];
+    for w in header {
+        raw.extend_from_slice(&w.to_le_bytes());
+    }
+    // Flat ground at y = 100 cells.
+    for _ in 0..(gw * gw) {
+        raw.extend_from_slice(&100i16.to_le_bytes());
+    }
+    // Top heights: shrub inside lot (y=114), park shrub outside lot (y=114), else NONE.
+    let mut tops = vec![NONE; (tw * tw) as usize];
+    let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+    let mut tint = vec![grey(5); (tw * tw) as usize];
+    // Parking lot covers x in [100..300], z in [100..300] (samples i,j in 20..60).
+    for j in 20..60usize {
+        for i in 20..60usize {
+            let k = j * tw as usize + i;
+            if i < 30 {
+                cls[k] = GRASS_HERE | CANOPY;
+                tops[k] = 114;
+                tint[k] = colour(6, 5);
+            } else if i < 40 {
+                cls[k] = GRASS_HERE;
+                tint[k] = colour(6, 5);
+            } else if i < 50 {
+                cls[k] = PAVEMENT;
+                tint[k] = grey(5);
+            } else {
+                cls[k] = YARD;
+                tint[k] = grey(6);
+            }
+        }
+    }
+    // Realistic lidar tree crown inside the parking lot around (200, 200) -> (i=40, j=40).
+    for j in 37..=43usize {
+        for i in 37..=43usize {
+            let k = j * tw as usize + i;
+            cls[k] = GRASS_HERE | CANOPY;
+            tops[k] = 180;
+            tint[k] = colour(6, 5);
+        }
+    }
+    // Park patch + lidar tree crown outside the parking lot at x in [350..450], z in [100..200] (i in 70..90, j in 20..40).
+    for j in 20..40usize {
+        for i in 70..90usize {
+            let k = j * tw as usize + i;
+            cls[k] = GRASS_HERE | CANOPY;
+            tops[k] = 180;
+            tint[k] = colour(6, 5);
+        }
+    }
+    for &t in &tops {
+        raw.extend_from_slice(&t.to_le_bytes());
+    }
+    raw.extend_from_slice(&cls);
+    raw.extend_from_slice(&tint);
+    // Two trunks: #0 inside the parking lot (200, 200), #1 in the park outside (400, 150).
+    for tr in [[200i32, 200, 180, 2 | (25 << 8)], [400, 150, 180, 2 | (25 << 8)]] {
+        for w in tr {
+            raw.extend_from_slice(&w.to_le_bytes());
+        }
+    }
+
+    let lot = crate::place_rules::ParkingLot {
+        low: [100, 100],
+        high: [300, 300],
+        verts: vec![[100, 100], [300, 100], [300, 300], [100, 300]],
+    };
+    let mut rules_bytes = PlaceRules::default().encode_wrl1();
+    rules_bytes.extend_from_slice(&crate::place_rules::encode_pkl1(&[lot]));
+    STATE.with(|s| state_with_mut(&s.room, |r| *r = rules_bytes));
+    assert_eq!(load_rules(), 0);
+
+    let (pack, _) = pack::read_placed(&raw).expect("tile reads with PKL1");
+    // Every sample inside the parking lot must be uniform dark paved YARD with no grass, canopy, or shrub height.
+    for j in 21..59usize {
+        for i in 21..59usize {
+            let k = j * tw as usize + i;
+            assert_eq!(pack.class[k], YARD, "in-lot sample ({i},{j}) must be clean paved YARD without CANOPY/GRASS");
+            assert_eq!(pack.tint[k], repair::YARD_GREYS[1], "in-lot sample ({i},{j}) must use uniform lot grey");
+            assert_eq!(pack.top[k], NONE, "in-lot sample ({i},{j}) must clear shrub/canopy top");
+        }
+    }
+    // Trunk inside lot is suppressed; park/sidewalk grass, canopy, and trunk outside stay intact.
+    assert!(pack.trunks.iter().any(|t| t[0] == 200 && t[1] == 200 && t[2] == i32::from(NONE)), "in-lot trunk must be suppressed");
+    assert!(pack.trunks.iter().any(|t| t[0] == 400 && t[1] == 150 && t[2] != i32::from(NONE)), "outside tree trunk must remain intact");
+    let park_k = 30 * tw as usize + 80;
+    assert_eq!(pack.class[park_k], GRASS_HERE | CANOPY, "park outside lot must keep grass and canopy");
+    assert_eq!(pack.top[park_k], 180, "park canopy outside lot must stay intact");
+    let walk_k = 10 * tw as usize + 30;
+    assert_eq!(pack.class[walk_k], PAVEMENT, "sidewalk outside lot must stay PAVEMENT");
+    reset();
+}
+
+#[test]
 fn bayc_v3_roundtrips_building_traits_and_rejects_v2() {
     let spec = RawBuildingSpec {
         bx0: 200,

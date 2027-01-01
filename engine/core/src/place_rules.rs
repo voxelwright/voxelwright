@@ -11,12 +11,19 @@ pub const MAGIC_WRL1: u32 = 0x314C_5257;
 pub const WRL1_VERSION: u32 = 1;
 /// Wire magic `'ARC1'` (`0x3143_5241`) for trailing per-building compositional traits (#2580).
 pub const MAGIC_ARC1: u32 = 0x3143_5241;
+/// Wire magic `'ANC1'` (`0x3143_4E41`) for trailing single-tenant anchor house keys (#3232).
+pub const MAGIC_ANC1: u32 = 0x3143_4E41;
+/// Wire magic `'PKL1'` (`0x314C_4B50`) for trailing surface parking lot polygons (#3232).
+pub const MAGIC_PKL1: u32 = 0x314C_4B50;
 /// Byte size of one `BuildingTrait` record in an `ARC1` trailer.
 pub const BUILDING_TRAIT_BYTES: usize = 20;
 
 const MAX_ROOF_PAIRS: usize = 64;
 const MAX_WALL_OVERRIDES: usize = 4096;
 const MAX_BUILDING_TRAITS: usize = 524_288;
+const MAX_ANCHOR_HOUSES: usize = 65_536;
+const MAX_PARKING_LOTS: usize = 65_536;
+const MAX_PARKING_VERTS: usize = 64;
 
 /// Bay window projection form for compositional building traits (`ARC1`, #2580).
 #[repr(u8)]
@@ -289,6 +296,141 @@ pub fn decode_arc1_prefix(bytes: &[u8]) -> Option<(Vec<BuildingTrait>, &[u8])> {
     Some((out, rest))
 }
 
+/// Encodes strictly ascending single-tenant anchor house keys into a little-endian `ANC1` section (#3232).
+pub fn encode_anc1(keys: &[u64]) -> Vec<u8> {
+    let n = keys.len().min(MAX_ANCHOR_HOUSES);
+    let mut out = Vec::with_capacity(8 + n * 8);
+    out.extend_from_slice(&MAGIC_ANC1.to_le_bytes());
+    out.extend_from_slice(&(n as u32).to_le_bytes());
+    for &k in &keys[..n] {
+        out.extend_from_slice(&k.to_le_bytes());
+    }
+    out
+}
+
+/// Decodes one `ANC1` section at the start of `bytes` and returns the remaining slice.
+/// Rejects truncated buffers, excessive counts, and unsorted or duplicate keys.
+pub fn decode_anc1_prefix(bytes: &[u8]) -> Option<(Vec<u64>, &[u8])> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let magic = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?);
+    if magic != MAGIC_ANC1 {
+        return None;
+    }
+    let n = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    if n > MAX_ANCHOR_HOUSES {
+        return None;
+    }
+    let end = 8usize.checked_add(n.checked_mul(8)?)?;
+    let body = bytes.get(8..end)?;
+    let rest = bytes.get(end..)?;
+    let mut out = Vec::with_capacity(n);
+    for c in body.as_chunks::<8>().0 {
+        let k = u64::from_le_bytes(*c);
+        if out.last().is_some_and(|&prev| prev >= k) {
+            return None;
+        }
+        out.push(k);
+    }
+    Some((out, rest))
+}
+
+/// A surveyed surface parking lot polygon in 10 cm world cells (`PKL1`, #3232).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParkingLot {
+    pub low: [i32; 2],
+    pub high: [i32; 2],
+    pub verts: Vec<[i32; 2]>,
+}
+
+impl ParkingLot {
+    /// True when world-cell point `(x, z)` lies strictly inside this parking lot polygon.
+    #[inline]
+    pub fn contains(&self, x: i32, z: i32) -> bool {
+        if x < self.low[0] || x > self.high[0] || z < self.low[1] || z > self.high[1] || self.verts.len() < 3 {
+            return false;
+        }
+        let px = x as f64 + 0.5;
+        let pz = z as f64 + 0.5;
+        let mut inside = false;
+        let mut prev = self.verts[self.verts.len() - 1];
+        for &cur in &self.verts {
+            let (ax, az) = (prev[0] as f64, prev[1] as f64);
+            let (bx, bz) = (cur[0] as f64, cur[1] as f64);
+            if (az > pz) != (bz > pz) && px < ax + (pz - az) * (bx - ax) / (bz - az) {
+                inside = !inside;
+            }
+            prev = cur;
+        }
+        inside
+    }
+}
+
+/// Encodes surface parking lot polygons into a little-endian `PKL1` section (#3232).
+pub fn encode_pkl1(lots: &[ParkingLot]) -> Vec<u8> {
+    let n = lots.len().min(MAX_PARKING_LOTS);
+    let mut out = Vec::with_capacity(8 + n * 32);
+    out.extend_from_slice(&MAGIC_PKL1.to_le_bytes());
+    out.extend_from_slice(&(n as u32).to_le_bytes());
+    for lot in &lots[..n] {
+        let nv = lot.verts.len().min(MAX_PARKING_VERTS) as u16;
+        out.extend_from_slice(&lot.low[0].to_le_bytes());
+        out.extend_from_slice(&lot.low[1].to_le_bytes());
+        out.extend_from_slice(&lot.high[0].to_le_bytes());
+        out.extend_from_slice(&lot.high[1].to_le_bytes());
+        out.extend_from_slice(&nv.to_le_bytes());
+        for v in &lot.verts[..usize::from(nv)] {
+            let dx = (v[0] - lot.low[0]).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            let dz = (v[1] - lot.low[1]).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            out.extend_from_slice(&dx.to_le_bytes());
+            out.extend_from_slice(&dz.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// Decodes one `PKL1` section at the start of `bytes` and returns the remaining slice.
+/// Rejects truncated buffers, invalid bounds, and out-of-range vertex counts.
+pub fn decode_pkl1_prefix(bytes: &[u8]) -> Option<(Vec<ParkingLot>, &[u8])> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let magic = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?);
+    if magic != MAGIC_PKL1 {
+        return None;
+    }
+    let n = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    if n > MAX_PARKING_LOTS {
+        return None;
+    }
+    let mut off = 8usize;
+    let mut out = Vec::with_capacity(n.min(4096));
+    for _ in 0..n {
+        let head = bytes.get(off..off.checked_add(18)?)?;
+        off += 18;
+        let lo_x = i32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+        let lo_z = i32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+        let hi_x = i32::from_le_bytes([head[8], head[9], head[10], head[11]]);
+        let hi_z = i32::from_le_bytes([head[12], head[13], head[14], head[15]]);
+        let nv = usize::from(u16::from_le_bytes([head[16], head[17]]));
+        if hi_x < lo_x || hi_z < lo_z || !(3..=MAX_PARKING_VERTS).contains(&nv) {
+            return None;
+        }
+        let vbytes = nv.checked_mul(4)?;
+        let raw_v = bytes.get(off..off.checked_add(vbytes)?)?;
+        off += vbytes;
+        let mut verts = Vec::with_capacity(nv);
+        for c in raw_v.as_chunks::<4>().0 {
+            let dx = i32::from(i16::from_le_bytes([c[0], c[1]]));
+            let dz = i32::from(i16::from_le_bytes([c[2], c[3]]));
+            verts.push([lo_x.checked_add(dx)?, lo_z.checked_add(dz)?]);
+        }
+        out.push(ParkingLot { low: [lo_x, lo_z], high: [hi_x, hi_z], verts });
+    }
+    Some((out, bytes.get(off..)?))
+}
+
 /// A surveyed building the release bakes with shop fronts that no evidence supports (#2319).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoShop {
@@ -366,6 +508,10 @@ pub struct PlaceRules {
     /// Per-building compositional facade overrides loaded from an optional `ARC1` trailer,
     /// sorted strictly ascending by `key = houses::record::key(low, high)` (#2580).
     pub building_traits: Vec<BuildingTrait>,
+    /// Strictly ascending `houses::record::key` values of single-tenant anchor supermarkets (`ANC1`, #3232).
+    pub anchor_houses: Vec<u64>,
+    /// Surveyed surface parking lot polygons (`PKL1`, #3232).
+    pub parking_lots: Vec<ParkingLot>,
 }
 
 impl Default for PlaceRules {
@@ -424,6 +570,8 @@ impl Default for PlaceRules {
             cleared_lots: Vec::new(),
             no_shops: Vec::new(),
             building_traits: Vec::new(),
+            anchor_houses: Vec::new(),
+            parking_lots: Vec::new(),
         }
     }
 }
@@ -513,6 +661,14 @@ impl PlaceRules {
         }
         for n in &mut self.no_shops {
             n.low = [n.low[0].saturating_sub(origin_x), n.low[1].saturating_sub(origin_z)];
+        }
+        for lot in &mut self.parking_lots {
+            lot.low = [lot.low[0].saturating_sub(origin_x), lot.low[1].saturating_sub(origin_z)];
+            lot.high = [lot.high[0].saturating_sub(origin_x), lot.high[1].saturating_sub(origin_z)];
+            for v in &mut lot.verts {
+                v[0] = v[0].saturating_sub(origin_x);
+                v[1] = v[1].saturating_sub(origin_z);
+            }
         }
         for ov in &mut self.wall_overrides {
             ov.min_x = ov.min_x.saturating_sub(origin_x);
@@ -707,6 +863,8 @@ impl PlaceRules {
             cleared_lots,
             no_shops,
             building_traits: Vec::new(),
+            anchor_houses: Vec::new(),
+            parking_lots: Vec::new(),
             roof_pairs,
             loud_hue_mask,
             off_plate_mask,
@@ -907,5 +1065,39 @@ mod tests {
         let (prop_dec, prop_rest) = decode_arc1_prefix(&prop_wire).expect("property ARC1 decodes");
         assert_eq!(prop_dec, prop);
         assert!(prop_rest.is_empty());
+    }
+
+    #[test]
+    fn anc1_and_pkl1_roundtrip_validation_and_origin_shift() {
+        let keys = vec![0x100u64, 0xbd2b_feba_954d_b931, 0xffff_0000_0000_0001];
+        let mut anc_wire = encode_anc1(&keys);
+        anc_wire.extend_from_slice(b"TAIL");
+        let (dec_keys, rest) = decode_anc1_prefix(&anc_wire).expect("ANC1 decodes");
+        assert_eq!(dec_keys, keys);
+        assert_eq!(rest, b"TAIL");
+        assert!(decode_anc1_prefix(&encode_anc1(&[keys[1], keys[0]])).is_none(), "unsorted ANC1 rejected");
+        assert!(decode_anc1_prefix(&encode_anc1(&[keys[0], keys[0]])).is_none(), "duplicate ANC1 rejected");
+        assert!(decode_anc1_prefix(&anc_wire[..10]).is_none(), "truncated ANC1 rejected");
+
+        let lot = ParkingLot {
+            low: [1000, 2000],
+            high: [1400, 2300],
+            verts: vec![[1000, 2000], [1400, 2000], [1400, 2300], [1000, 2300]],
+        };
+        assert!(lot.contains(1200, 2150));
+        assert!(!lot.contains(990, 2150));
+        assert!(!lot.contains(1200, 2350));
+
+        let mut pkl_wire = encode_pkl1(std::slice::from_ref(&lot));
+        pkl_wire.extend_from_slice(b"REST");
+        let (dec_lots, pkl_rest) = decode_pkl1_prefix(&pkl_wire).expect("PKL1 decodes");
+        assert_eq!(dec_lots, vec![lot.clone()]);
+        assert_eq!(pkl_rest, b"REST");
+        assert!(decode_pkl1_prefix(&pkl_wire[..20]).is_none(), "truncated PKL1 rejected");
+
+        let mut rules = PlaceRules { parking_lots: dec_lots, anchor_houses: dec_keys, ..PlaceRules::default() };
+        rules.apply_origin(500, 0, 1000);
+        assert!(rules.parking_lots[0].contains(700, 1150));
+        assert!(!rules.parking_lots[0].contains(1200, 2150));
     }
 }

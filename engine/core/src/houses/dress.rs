@@ -76,6 +76,22 @@ impl Dress {
         }
     }
 
+    /// Unified architectural dress for a single-tenant anchor commercial building (`ANC1`, #3232):
+    /// uses the restrained dark enamel/metal palette across the entire frontage with no café striped awnings.
+    pub fn anchor(site: &Site, body: Kind) -> Self {
+        let first = (site.choice(700) * NEW.len() as f32) as usize;
+        let hue = |c: u8| if c < 16 { None } else { Some((c - 16) / 10) };
+        let wall = common::material_colour(body);
+        let [wood, light, letters, cloth, _] = (0..NEW.len()).map(|i| NEW[(first + i) % NEW.len()])
+            .find(|s| s[0] != wall && (hue(s[0]) != hue(wall) || hue(wall).is_none())).unwrap_or(NEW[0]);
+        let paint = |c| kind(WOOD, c);
+        Self {
+            wood: paint(wood), light: paint(light), letters: paint(letters),
+            cloth: [kind(PLASTER, cloth), kind(PLASTER, cloth)],
+            shade: false,
+        }
+    }
+
     /// The house's paint with this shop's own joinery in it.
     pub fn paint(&self, p: &Paint) -> Paint {
         Paint { base: self.wood, trim: self.light, shade: self.light, shop: self.wood, shop_light: self.light, sash: self.wood, door: self.wood, gold: self.letters, cloth: self.cloth, ..*p }
@@ -113,13 +129,22 @@ pub(super) fn joinery(b: &mut Builder, d: &Dress, [x0, x1]: [i16; 2], foot: i16,
 
 /// The name in the middle of a band, and where a tenant's would go (`Front::board`).
 pub(super) fn board(b: &mut Builder, d: &Dress, [x0, x1]: [i16; 2], [y0, y1]: [i16; 2], out: i16, name: &str, seed: u32) -> Option<[i16; 3]> {
+    board_capped(b, d, [x0, x1], [y0, y1], out, name, seed, 176)
+}
+
+/// Wider anchor fascia signboard for single-tenant commercial frontages (`ANC1`, #3232).
+pub(super) fn board_anchor(b: &mut Builder, d: &Dress, [x0, x1]: [i16; 2], [y0, y1]: [i16; 2], out: i16, name: &str, seed: u32) -> Option<[i16; 3]> {
+    board_capped(b, d, [x0, x1], [y0, y1], out, name, seed, 240)
+}
+
+fn board_capped(b: &mut Builder, d: &Dress, [x0, x1]: [i16; 2], [y0, y1]: [i16; 2], out: i16, name: &str, seed: u32, max_wide: i16) -> Option<[i16; 3]> {
     let high = if y1 - y0 >= 21 { 16 } else { 12 };
     let room = (x1 - x0 - 16) / 4 * 4;
     if room < 36 {
         return None;
     }
     // As wide as the band lets it be, up to two and a half times its letters': whoever takes the shop has a name of its own.
-    let wide = (board_width(name, high) * 5 / 2 / 4 * 4).clamp(board_width(name, high).min(room), room).min(176);
+    let wide = (board_width(name, high) * 5 / 2 / 4 * 4).clamp(board_width(name, high).min(room), room).min(max_wide);
     let at = [(x0 + x1) / 2, (y0 + y1 + high) / 2, out];
     name_board(b, at, [wide, high], [d.wood, d.letters, d.light], name, [false, true], seed);
     Some(at)
