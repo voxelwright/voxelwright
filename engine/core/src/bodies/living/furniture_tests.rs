@@ -356,6 +356,22 @@ fn nothing_is_broken_behind_what_holds() {
     }
 }
 
+/// A quarter-cell run with nothing in it (it ends where it begins) marked the cell it lay in as built.
+#[test]
+fn an_empty_run_of_an_edit_has_changed_no_cell() {
+    let mut room = ready(TABLE, 0.0, STRONG);
+    let (lo, hi) = ([730, FOOT + 1, 738], [738, FOOT + 3, 742]);
+    assert_eq!(room.bodies.ground.changed_by(lo, hi), None);
+    for x1 in [2930, 2929] {
+        let run = Run { x0: 2930, x1, y: (FOOT + 2) << 2, z: 740 << 2, kind: OWN_STEEL };
+        room.bodies.ground.push(Edit::Fine(vec![run], 2), true, None);
+        assert_eq!(room.bodies.ground.changed_by(lo, hi), None, "quarter cells 2930 to {x1}");
+    }
+    let run = Run { x0: 2930, x1: 2931, y: (FOOT + 2) << 2, z: 740 << 2, kind: OWN_STEEL };
+    room.bodies.ground.push(Edit::Fine(vec![run], 2), true, None);
+    assert_eq!(room.bodies.ground.changed_by(lo, hi).map(|who| who.iter().filter(|&&by| by != 0).count()), Some(1), "one that is not empty has");
+}
+
 /// What comes back while they are still in it is broken again, whether the edit is taken out or the world mends it.
 #[test]
 fn a_counter_mended_round_a_runner_breaks_again() {

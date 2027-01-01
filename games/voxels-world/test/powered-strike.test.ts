@@ -712,6 +712,27 @@ test('an arrest ends the hold at once, and no strike begins till it is over', t 
   assert.ok(tool.smash(), 'and then it is theirs again')
 })
 
+// A garage is pushed and popped within one turn of the page. The press under it came up by being covered, which is no
+// letting go: it fired the blast of a full charge in the next step.
+for (const sustained of [true, false]) test(`a scene that comes and goes within one turn fires nothing, ${sustained ? 'from a held run' : 'from a charge'}`, t => {
+  const { controls, press, tool, reply, edits } = takenRunner(t)
+  press(true)
+  reply(sustained ? 40 : 20)
+  assert.equal(!!tool.smash(), sustained)
+  controls.push({ name: 'garage', solid: true, text: true, still: true, neutralMovement: true })()
+  assert.equal(tool.smash(), null)
+  reply(12)
+  press(false)
+  reply(12)
+  assert.deepEqual(edits, [])
+  press(true)
+  reply(40)
+  assert.ok(tool.smash(), 'a fresh press works')
+  press(false)
+  reply(12)
+  assert.equal(edits.length, 1, 'and letting that go strikes')
+})
+
 // Everything in the game that takes the controls or the body from the player, by how it does so (the table in
 // powered-strike.md). `take` may lie over the strike's mode, neutralise movement, or only be known to the page.
 test('whatever takes the player away ends the hold, fires nothing, and lets no strike begin', t => {

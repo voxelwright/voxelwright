@@ -107,10 +107,10 @@ export function localStrike(
       if (!owner && allowed()) { result = null; owner = me.id; thrown = me.thrown; pending = pressed = true }
       return true
     },
-    pointerUp() {
+    pointerUp(covered) {
       pressed = false
-      // Input releases the old owner just BEFORE pushing a solid mode.
-      queueMicrotask(() => { if (owner && !controls.live(mode.name)) cancel() })
+      // (Not let go of. What covers it may be gone again before the next step, and that one would strike.)
+      if (covered) cancel()
       return true
     },
     use: () => true,

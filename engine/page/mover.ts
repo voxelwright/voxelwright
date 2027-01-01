@@ -653,7 +653,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       lappedAt = now
       lappedSupport = supportMs
     }
-    if (action.kind === 'forget') { clearDisplayChecks(); rubbleStampInflightId = 0; branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); wreckers.clear(); tireTracked.clear(); rotorcraftIds.clear(); core.world_forget(); applyPagedConfig(core); return }
+    if (action.kind === 'forget') { clearDisplayChecks(); rubbleStampInflightId = 0; branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); wreckers.clear(); tireTracked.clear(); rotorcraftIds.clear(); strong = 0; core.world_forget(); applyPagedConfig(core); return }
     if (ask.drive) {
       core.living_drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.roll ? 1 : 0, ask.drive.jump ? 1 : 0)
       // Every drive says whether boost is held (a drive without it means off, as in world.ts); rain wetness is owned

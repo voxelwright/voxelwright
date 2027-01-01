@@ -155,7 +155,8 @@ impl Ground {
                 Edit::Boxes(boxes) => boxes.iter().filter(|b| b.kind != 0).for_each(|b| mark([b.x0, b.y0, b.z0], [b.x1, b.y1, b.z1], by)),
                 Edit::Fine(rows, shift) => {
                     let n = (*shift).min(31);
-                    rows.iter().filter(|r| r.kind != 0).for_each(|r| mark([r.x0 >> n, r.y >> n, r.z >> n], [((r.x1 - 1) >> n) + 1, (r.y >> n) + 1, (r.z >> n) + 1], by));
+                    // (One with no length would be rounded out to the cell it lies in.)
+                    rows.iter().filter(|r| r.kind != 0 && r.x0 < r.x1).for_each(|r| mark([r.x0 >> n, r.y >> n, r.z >> n], [((r.x1 - 1) >> n) + 1, (r.y >> n) + 1, (r.z >> n) + 1], by));
                 }
                 // (A blast leaves nothing of what it takes.)
                 Edit::Ball { kind: 0, .. } => {}

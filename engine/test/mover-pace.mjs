@@ -79,4 +79,8 @@ const asked = []
 core.living_footless = (id) => { asked.push(id); return 9 }
 assert.equal((await tick()).footless, 9 / 120)
 assert.deepEqual(asked, [7])
+// The world reset takes their body with it: nobody is asked about from then on, until someone is given strength again.
+self.onmessage({ data: { forget: true } })
+assert.equal('footless' in await tick(), false, 'nobody is known to be strong after a reset')
+assert.deepEqual(asked, [7])
 console.log('mover-pace: ok')
