@@ -645,6 +645,135 @@ try {
     check(w2.code !== 0 && /cancelled/.test(w2.out), 'and wait reports it')
   }
 
+  // ── cancel --reason is told to all who ask after the job, a job already over says how it ended, and a cancelled one keeps its peaks (#3004: a 28 min job's worker took the cancel for its own time limit) ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const dir = join(home, '.village', 'heavy'), of = (id, file) => join(home, '.cache', 'vw-heavy', id, file), entry = (id) => log(home).find((e) => e.id === id)
+    const until = async (ok, ms = 20_000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await sleep(25); return ok() }
+    const read = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null } }
+    const stay = (...flags) => submit(env, ['cpu', ...flags, '--', process.execPath, '-e', 'setTimeout(()=>{},60000)'])
+    const both = (e) => e?.peakRamMb > 0 && e.peakRssMb > 0
+    const told = (id, reason, short = reason) => {
+      const e = entry(id), wait = heavy(env, ['wait', id]), text = heavy(env, ['status']).stdout.split('\n').find((l) => l.includes(`  reason: ${short}`)), json = JSON.parse(heavy(env, ['status', '--json']).stdout).last.find((o) => o.id === id)
+      check(e?.cancelReason === reason && json?.cancelReason === reason && !!text?.endsWith(`  reason: ${short}`), `the log and status have why ${e?.label} was cancelled (${text?.trim()})`)
+      check(wait.code !== 0 && wait.stdout.includes(`\nheavy: ${id} ${e?.how} (exit ${e?.code}; reason: ${reason}): waited `) && readFileSync(of(id, 'out.log'), 'utf8').includes(`heavy: ${id} cancelled (SIGTERM): ${reason}\n`), `and so do wait and its output (exit ${wait.code})`)
+      check(!existsSync(of(id, 'cancel.json')), 'and nothing is left of the request')
+    }
+
+    // One that runs, alone so that the next waits; then that one. Cancelled long before the first 2 s are over.
+    const ran = stay('--alone', '--label', 'ran')
+    await until(() => existsSync(of(ran.id, 'ram.json')))
+    const first = read(of(ran.id, 'ram.json'))
+    check(both(first) && first.nowMb > 0, `ram.json has the peaks from the start (${JSON.stringify(first)})`)
+    const waited = stay('--label', 'waited')
+    const long = `\u001b[31mred\u001b[0m  two\r\nlines\tand\u0007 ${'x'.repeat(200)}`, cut = `red two lines and ${'x'.repeat(141)}…`
+    const c1 = heavy(env, ['cancel', waited.id, '--reason', long])
+    check(cut.length === 160 && c1.code === 0 && c1.stdout === `heavy: ${waited.id} cancelling (pid ${waited.runnerPid}): ${cut}\n`, `cancel says the reason in one line of 160 characters (${c1.stdout.trim()})`)
+    await logged(home, 1)
+    check(entry(waited.id)?.how === 'cancelled (SIGTERM) while waiting', 'a waiting job is cancelled with a reason')
+    told(waited.id, cut, `${cut.slice(0, 59)}…`)
+    const c2 = heavy(env, ['cancel', '--reason=motion lead: wrong take', ran.id])
+    check(c2.code === 0 && c2.stdout === `heavy: ${ran.id} cancelling (pid ${ran.runnerPid}): motion lead: wrong take\n`, 'the reason may come before the id')
+    await logged(home, 2)
+    check(entry(ran.id)?.how === 'cancelled' && both(entry(ran.id)), `a running job cancelled at once keeps its peaks (${entry(ran.id)?.peakRamMb} and ${entry(ran.id)?.peakRssMb} MB)`)
+    told(ran.id, 'motion lead: wrong take')
+
+    // One that ended by itself as it was being cancelled, before the first 2 s: no reason, and no peak that its label's next run would be held to.
+    const file = join(home, 'own.txt'), own = submit(env, ['cpu', '--label', 'own', ...marker(file, 'own', 700)])
+    await begun(file, 'own')
+    writeFileSync(of(own.id, 'cancel.json'), JSON.stringify({ reason: 'too late' }))
+    await logged(home, 3)
+    await until(() => !existsSync(of(own.id, 'cancel.json')))
+    const ok = entry(own.id)
+    check(ok?.how === 'ok' && !('cancelReason' in ok) && !existsSync(of(own.id, 'cancel.json')), 'a job that ended by itself has no reason, and the request is removed')
+    check(ok?.peakRamMb === 0 && ok.peakRssMb === 0, `nor does it pass its first moment off as what it takes (${ok?.peakRamMb} MB)`)
+
+    // (A log line may hold anything: it is cleaned as it is read.)
+    appendFileSync(join(dir, 'log.jsonl'), `${JSON.stringify({ ...ok, id: 'odd', how: 'cancelled', code: 143, cancelReason: 'a\n\u001b[2Jb' })}\n`)
+    const gone = (id) => heavy(env, ['cancel', id, '--reason', 'again'])
+    for (const [id, says] of [[own.id, ' (already ended: ok, exit 0)'], [ran.id, ` (already ended: cancelled, exit ${entry(ran.id)?.code}; reason: motion lead: wrong take)`], [waited.id, ` (already ended: cancelled (SIGTERM) while waiting, exit -; reason: ${cut})`], ['odd', ' (already ended: cancelled, exit 143; reason: a b)'], ['unknown', '']]) {
+      const r = gone(id)
+      check(r.code === 1 && r.stdout === `heavy: no live job ${id}${says}\n` && !existsSync(of(id, 'cancel.json')), `a job that is over is not cancelled, and how it ended is said (${r.stdout.trim()})`)
+    }
+
+    // Arguments that are none, with a live job to lose; --help after --reason is the reason.
+    const kept = stay('--label', 'kept')
+    await until(() => existsSync(of(kept.id, 'ram.json')))
+    for (const [args, says] of [
+      [[], 'No <id> given'], [['--reason', 'why'], 'No <id> given'], [[''], 'No <id> given'], [[kept.id, '--bogus'], 'unexpected argument "--bogus"'], [[kept.id, 'more'], 'unexpected argument "more"'],
+      [[kept.id, '--reason'], '--reason needs a value'], [[kept.id, '--reason', ''], '--reason is empty'], [[kept.id, '--reason='], '--reason is empty'], [[kept.id, '--reason', ' \n\u001b[0m '], '--reason is empty'],
+      [[kept.id, '--reason', 'a', '--reason=b'], '--reason given twice'],
+    ]) {
+      const r = heavy(env, ['cancel', ...args])
+      check(r.code === 2 && r.stdout === '' && r.stderr.startsWith('heavy cancel: ') && r.stderr.includes(says) && r.stderr.includes('cancel <id> [--reason <text>]'), `cancel ${JSON.stringify(args.slice(0, 4))} is refused (${r.stderr.trim()})`)
+    }
+    for (const args of [['--help'], [kept.id, '--help'], [kept.id, '--reason', 'x', '-h']]) {
+      const r = heavy(env, ['cancel', ...args])
+      check(r.code === 0 && r.stdout.startsWith('usage: node engine/heavy.ts cancel <id> [--reason <text>]\n'), `cancel ${args.slice(-1)} gives the help`)
+    }
+    await sleep(300)
+    check(log(home).length === 4 && !existsSync(of(kept.id, 'cancel.json')) && existsSync(join(dir, 'tickets', `${kept.id}.json`)), 'and the job goes on')
+
+    // flock ends before the job's own process has written the peaks: that one is stopped, so it never does.
+    await until(() => read(join(dir, 'tickets', `${kept.id}.json`))?.jobPid)
+    const { exec, jobPid } = read(join(dir, 'tickets', `${kept.id}.json`)), flock = Number(/^PPid:\s+(\d+)/m.exec(readFileSync(`/proc/${exec.pid}/status`, 'utf8'))[1])
+    process.kill(exec.pid, 'SIGSTOP')
+    try {
+      writeFileSync(of(kept.id, 'ram.json'), JSON.stringify({ nowMb: 5, peakRamMb: 4321, peakRssMb: 1234 }))
+      const c3 = heavy(env, ['cancel', kept.id, '--reason', '--help'])
+      check(c3.code === 0 && c3.stdout.endsWith(': --help\n'), `a --help after --reason is the reason (${c3.stdout.trim()})`)
+      await until(() => readFileSync(of(kept.id, 'out.log'), 'utf8').includes('cancelled (SIGTERM)'))
+      process.kill(flock, 'SIGKILL')
+      await logged(home, 5)
+      const e = entry(kept.id)
+      check(e?.how === 'cancelled' && e.cancelReason === '--help' && e.peakRamMb === 4321 && e.peakRssMb === 1234, `a cancelled job whose process did not get to write its peaks has those of ram.json (${e?.peakRamMb} and ${e?.peakRssMb} MB)`)
+    } finally { for (const pid of [exec.pid, -jobPid]) try { process.kill(pid, 'SIGKILL') } catch { /* gone */ } }
+
+    // Tickets whose runner and job are both gone.
+    const dead = (id, more) => {
+      mkdirSync(of(id, ''), { recursive: true })
+      writeFileSync(of(id, 'ram.json'), JSON.stringify({ nowMb: 5, peakRamMb: 700, peakRssMb: 300 }))
+      writeFileSync(join(dir, 'tickets', `${id}.json`), JSON.stringify({ id, kind: 'cpu', cls: 'cpu', label: id, prio: 0, exclusive: false, alone: false, worktree: home, cwd: home, argv: ['true'], submitted: Date.now() - 60_000, started: Date.now() - 50_000, state: 'running', runner: { pid: 2 ** 30, start: null }, ...more }))
+    }
+    dead('removed')
+    const c4 = heavy(env, ['cancel', 'removed', '--reason', 'runner died'])
+    check(c4.code === 0 && c4.stdout === 'heavy: removed removed: runner died\n' && entry('removed')?.cancelReason === 'runner died', `a job with no runner is removed with the reason (${c4.stdout.trim()})`)
+    dead('lost')
+    dead('partly', { peakRamMb: 900 })
+    writeFileSync(of('lost', 'cancel.json'), JSON.stringify({ reason: 'x' }))
+    heavy(env, ['status'])
+    const peaks = ['removed', 'lost', 'partly'].map((id) => `${entry(id)?.how.split(':')[0]} ${entry(id)?.peakRamMb} ${entry(id)?.peakRssMb}`).join()
+    check(peaks === 'cancelled 700 300,lost 700 300,lost 900 300', `and it, or one that is lost, keeps the peaks it was seen to have (${peaks})`)
+    check(['removed', 'lost', 'partly'].every((id) => !existsSync(of(id, 'ram.json')) && !existsSync(of(id, 'cancel.json'))), 'with nothing left in its folder')
+  }
+
+  // ── status --last and wait --max take numbers alone (#3004: `status --last --help` listed every job there was, as did --last 0) ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const dir = join(home, '.village', 'heavy'), t0 = Date.now() - 1_000_000
+    mkdirSync(join(dir, 'tickets'), { recursive: true })
+    writeFileSync(join(dir, 'log.jsonl'), ['a', 'b', 'c'].map((id) => `${JSON.stringify({ id, cls: 'cpu', kind: 'cpu', label: id, submitted: t0, started: t0, ended: t0 + 1000, waitMs: 0, runMs: 1000, code: 0, how: 'ok' })}\n`).join(''))
+    for (const [args, n] of [[['--last', '0'], 0], [['--last=0'], 0], [['--last', '2'], 2], [['--last', '99'], 3], [[], 3]]) {
+      const text = heavy(env, ['status', ...args]), json = heavy(env, ['status', ...args, '--json']), [head, ...lines] = text.stdout.slice(text.stdout.indexOf('\nlast ') + 1).trimEnd().split('\n')
+      check(text.code === 0 && json.code === 0 && head === `last ${n}:` && lines.length === n && JSON.parse(json.stdout).last.length === n, `status ${args.join(' ')} lists ${n} (${head} ${lines.length})`)
+    }
+    writeFileSync(join(dir, 'tickets', 'live.json'), JSON.stringify({ id: 'live', kind: 'cpu', cls: 'cpu', label: 'live', prio: 0, exclusive: false, alone: false, worktree: home, cwd: home, argv: ['true'], submitted: Date.now(), started: Date.now(), state: 'running', runner: { pid: process.pid, start: null } }))
+    for (const args of [['--max', '0.1', 'live'], ['--max=.1', 'live'], ['live', '--max', '0.1'], ['live', '--max=0.1']]) {
+      const r = heavy(env, ['wait', ...args])
+      check(r.code === 124 && r.stdout.includes('heavy: live still running'), `wait ${args.join(' ')} hands back with 124 (${r.code})`)
+    }
+    const last = '--last is a whole number', max = '--max is a number of seconds above 0'
+    for (const [cmd, args, says] of [
+      ...['--help', 'abc', '-1', '1.5', 'Infinity', '1e309', '99999999999999999999', '', '--json'].map((n) => ['status', ['--last', n], last]), ['status', ['--last='], last], ['status', ['--last'], '--last needs a value'],
+      ['status', ['--last', '1', '--last=2'], '--last given twice'], ['status', ['--bogus'], 'unexpected argument "--bogus"'], ['status', ['extra'], 'unexpected argument "extra"'],
+      ...['--help', 'abc', '0', '-5', 'Infinity', '1e309', ''].map((n) => ['wait', ['live', '--max', n], max]), ['wait', ['live', '--max'], '--max needs a value'], ['wait', ['live', '--max', '1', '--max', '2'], '--max given twice'],
+      ['wait', [], 'No <id> given'], ['wait', ['--max', '1'], 'No <id> given'], ['wait', ['live', '--bogus'], 'unexpected argument "--bogus"'], ['wait', ['live', 'other'], 'unexpected argument "other"'],
+    ]) {
+      const r = heavy(env, [cmd, ...args])
+      check(r.code === 2 && r.stdout === '' && r.stderr.startsWith(`heavy ${cmd}: `) && r.stderr.includes(says) && r.stderr.includes(`(node engine/heavy.ts ${cmd} `), `${cmd} ${args.join(' ')} is refused (${r.stderr.trim()})`)
+    }
+  }
+
   // ── No GPU turn to be had: the job gives the lock back to others and tries again ──
   {
     const { home, env } = fresh(); homes.push(home)
@@ -1592,7 +1721,7 @@ try {
     const list = waiting(env), none = waiting({ ...env, VW_HEAVY_RAM_FREE_MB: '6000' })
     check(isDeepStrictEqual(list, [['puffs', [{ id: 'retest', kind: 'gpu', label: 'retest', prio: -1 }]], ['retest', []]]), `status --json lists them (${JSON.stringify(list)})`)
     check(isDeepStrictEqual(none, [['puffs', []], ['retest', []]]), `and an empty list where nobody could start (${JSON.stringify(none)})`)
-    const w = heavy(env, ['wait', 'puffs', '--max', '0'])
+    const w = heavy(env, ['wait', 'puffs', '--max', '0.001'])
     check(w.code === 124 && w.out.includes('heavy: puffs still waiting (running gpu jobs to finish ([exclusive]): gpu gpu-normal; holding back ready: gpu retest); wait again'), `wait says it as it hands back (${w.out.trim()})`)
 
     // A waiting CPU job looks at the card only for the GPU jobs behind it. The card here is a script, to count that.
@@ -1605,7 +1734,7 @@ try {
     delete real.VW_HEAVY_VRAM_FREE_MB
     const look = (mb) => {
       rmSync(asked, { force: true }); writeFileSync(freeMb, String(mb))
-      const r = heavy(real, ['wait', 'timed', '--max', '0'])
+      const r = heavy(real, ['wait', 'timed', '--max', '0.001'])
       return { times: existsSync(asked) ? readFileSync(asked, 'utf8').trim().split('\n').length : 0, held: /holding back ready: ([^)]*)\)/.exec(r.out)?.[1] ?? null, ok: r.code === 124 && r.out.includes('running jobs to finish ([alone])') }
     }
     const alone = look(20_000)
