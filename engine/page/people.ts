@@ -1011,6 +1011,8 @@ const SLOT = [512, 128], SLOTS = BUDGET.peopleSignSlots
 const BOARD = 16
 /** What a plate left is taken this many pixels wider on a side it has left by more than `LEFT`: as far as the temporal pass reads round a place. */
 const LEFT_REACH = 1.5, LEFT = 2
+/** And how much further it goes, at most, for a wall close behind the plate: an eighth of the screen. At a run, a metre and a half from a person, it is about half of that. */
+const LEFT_NEAR = 0.25
 
 /** A plate in its slot of the sheet, and how wide and tall it is there (centred at the slot's foot). */
 export interface PlateSlot { readonly slot: number; readonly wide: number; readonly tall: number }
@@ -2474,8 +2476,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     board[o + 12] = across - half; board[o + 13] = foot
     board[o + 14] = across + half; board[o + 15] = foot + tall / h - was.tall / h0
   }
-  /** Corners on the screen, left, foot, right and top (-1 to 1): what a plate left, and where it is now. */
-  const leftBox = new Float64Array(4), nowBox = new Float64Array(4)
+  /** Corners on the screen, left, foot, right and top (-1 to 1): what a plate left, that by a wall just behind it, and where it is now. */
+  const leftBox = new Float64Array(4), nearBox = new Float64Array(4), nowBox = new Float64Array(4)
   /** Widens `box` to a plate's four corners as `view` sees them, its foot (x, y, z) from the eye and facing as `by` does. */
   const boxPlate = (box: Float64Array, x: number, y: number, z: number, wide: number, tall: number, by: View, view: View, aspect: number) => {
     const { right: r, up: u, forward: f } = view
@@ -2492,25 +2494,24 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
    * What the plate `was` has left since the last picture, written at `o`: the temporal pass has its letters there as the past of
    * the wall behind, and no depth tells them apart. A wall as near as the plate has moved on the screen as the plate would have,
    * standing still; one far off only as its direction did: the rectangle round both holds all between. False when that is no more than where the plate is `now`.
-   * The eye counts as having gone at most half the way to the plate: one that shoots past a person in a picture would else have the
-   * rectangle fill the screen, and everything on it lose its past.
+   * The near wall widens it by no more than `LEFT_NEAR` a side: an eye that shoots past a person in a picture would else have it fill the
+   * screen, and everything there lose its past.
    */
   const leave = (was: PlateDrawn, now: PlateDrawn | null, o: number, view: View, aspect: number, from: View, size: readonly number[]) => {
-    const [x, y, z] = was.foot, e0 = from.eye, gone = Math.hypot(view.eye[0] - e0[0], view.eye[1] - e0[1], view.eye[2] - e0[2])
-    const part = Math.min(1, 0.5 * Math.hypot(x - e0[0], y - e0[1], z - e0[2]) / Math.max(gone, 1e-9))
-    const ex = e0[0] + (view.eye[0] - e0[0]) * part, ey = e0[1] + (view.eye[1] - e0[1]) * part, ez = e0[2] + (view.eye[2] - e0[2]) * part
-    leftBox[0] = leftBox[1] = Infinity; leftBox[2] = leftBox[3] = -Infinity
-    boxPlate(leftBox, x - ex, y - ey, z - ez, was.wide, was.tall, from, view, aspect)
+    const [x, y, z] = was.foot, e = view.eye, e0 = from.eye
+    leftBox[0] = leftBox[1] = nearBox[0] = nearBox[1] = Infinity; leftBox[2] = leftBox[3] = nearBox[2] = nearBox[3] = -Infinity
     boxPlate(leftBox, x - e0[0], y - e0[1], z - e0[2], was.wide, was.tall, from, view, aspect)
+    boxPlate(nearBox, x - e[0], y - e[1], z - e[2], was.wide, was.tall, from, view, aspect)
+    for (let k = 0; k < 4; k++) leftBox[k] = k < 2 ? Math.max(Math.min(leftBox[k], nearBox[k]), leftBox[k] - LEFT_NEAR) : Math.min(Math.max(leftBox[k], nearBox[k]), leftBox[k] + LEFT_NEAR)
     nowBox[0] = nowBox[1] = Infinity; nowBox[2] = nowBox[3] = -Infinity
-    if (now) boxPlate(nowBox, now.foot[0] - view.eye[0], now.foot[1] - view.eye[1], now.foot[2] - view.eye[2], now.wide, now.tall, view, view, aspect)
+    if (now) boxPlate(nowBox, now.foot[0] - e[0], now.foot[1] - e[1], now.foot[2] - e[2], now.wide, now.tall, view, view, aspect)
     let any = false
     for (let k = 0; k < 4; k++) {
       const px = 2 / size[k & 1], out = k < 2 ? nowBox[k] - leftBox[k] : leftBox[k] - nowBox[k]
       if (out > LEFT * px) { any = true; leftBox[k] += (k < 2 ? -1 : 1) * LEFT_REACH * px }
     }
     if (!any || leftBox[0] > 1 || leftBox[1] > 1 || leftBox[2] < -1 || leftBox[3] < -1) return false
-    const ahead = (x - ex) * view.forward[0] + (y - ey) * view.forward[1] + (z - ez) * view.forward[2]
+    const ahead = (x - e[0]) * view.forward[0] + (y - e[1]) * view.forward[1] + (z - e[2]) * view.forward[2]
     const wide = leftBox[2] - leftBox[0], tall = leftBox[3] - leftBox[1], there = nowBox[2] > nowBox[0]
     board.fill(0, o, o + BOARD)
     board[o] = leftBox[0]; board[o + 1] = leftBox[1]; board[o + 4] = leftBox[2]; board[o + 5] = leftBox[3]
