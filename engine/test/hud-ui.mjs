@@ -211,16 +211,19 @@ try {
   check(both.every((b) => b.most === 1 && b.back), `it comes once the other has left the picture, never over it (${both.map((b) => `${b.most} at most at once, ${b.back ? 'back' : 'not back'}`).join('; ')})`)
   await p.close()
   // ── What is said of a car by valet fits the two lines it gets beside a phone message on a narrow window (#3216) ──
-  const narrow = await open({ viewport: { width: 1024, height: 720 } })
-  const lines = ['straight ahead', 'ahead, to the left', 'ahead, to the right', 'on your right', 'on your left', 'behind you', 'nearby', null].flatMap((way) => Object.values(fleetModels).flatMap((name) => ['press F', 'press △ / Y'].map((how) => deliveredSaid(name, way, how))))
-  const cut = await narrow.evaluate((lines) => {
-    const toast = document.createElement('div'); toast.dataset.panel = 'phone-toast'; toast.className = 'show'; document.body.append(toast)
-    const wide = getComputedStyle(document.getElementById('notices')).maxWidth, over = []
-    for (const words of lines) { const clear = window.__over.notice(words, 5000), n = document.querySelector('#notices p'); if (n.scrollHeight > n.clientHeight + 1) over.push(`${words} (${n.scrollHeight} px of ${n.clientHeight})`); clear() }
-    return { wide, over }
-  }, lines)
-  check(cut.wide === '244px' && cut.over.length === 0, `every line of it, of ${lines.length}, shows its key at 1024 px beside a phone message (${cut.wide} wide; ${cut.over.length} cut${cut.over[0] ? `: ${cut.over.slice(0, 3).join('; ')}` : ''})`)
-  await narrow.close()
+  for (const [by, screen, keys] of [['', {}, ['press F', 'press △ / Y']], [' by touch', { hasTouch: true, isMobile: true }, ['tap the wheel']]]) {
+    const narrow = await open({ viewport: { width: 1024, height: 720 }, ...screen })
+    const lines = ['straight ahead', 'ahead, to the left', 'ahead, to the right', 'on your right', 'on your left', 'behind you', 'nearby', null].flatMap((way) => Object.values(fleetModels).flatMap((name) => keys.map((how) => deliveredSaid(name, way, how))))
+    const cut = await narrow.evaluate((lines) => {
+      const toast = document.createElement('div'); toast.dataset.panel = 'phone-toast'; toast.className = 'show'; document.body.append(toast)
+      const wide = getComputedStyle(document.getElementById('notices')).maxWidth, over = []
+      let drawn = 0
+      for (const words of lines) { const clear = window.__over.notice(words, 5000), n = document.querySelector('#notices p'); if (n.textContent === words && n.clientHeight) drawn++; if (n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1) over.push(`${words} (${n.scrollHeight} px of ${n.clientHeight})`); clear() }
+      return { wide, over, drawn, coarse: matchMedia('(pointer: coarse)').matches }
+    }, lines)
+    check(cut.drawn === lines.length && cut.coarse === !!by && (by || cut.wide === '244px') && cut.over.length === 0, `every line of it, of ${lines.length}, is whole at 1024 px beside a phone message${by} (${cut.wide} wide; ${cut.drawn} drawn, ${cut.over.length} cut${cut.over[0] ? `: ${cut.over.slice(0, 3).join('; ')}` : ''})`)
+    await narrow.close()
+  }
 
   // ── By touch the open bar's keys, a picture's × and a question's answers are 44 px (#387) ──
   const phone = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })

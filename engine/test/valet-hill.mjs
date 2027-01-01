@@ -127,17 +127,17 @@ for (const [how, more] of [['alone', {}], ['in a shared world', { shared: true }
   const t = await told(0, more)
   try {
     const way = t.to(), sides = [0, Math.PI / 2, Math.PI, -Math.PI / 2].map((off) => { t.me.yaw = way - off; return t.read() })
-    check(sides.every((s) => /\bF\b/.test(s)), `${how}: for the first seconds a notice names the key (${JSON.stringify(sides[0])})`)
+    check(sides.every((s) => /^(Your|This is your) Marconi 3\b/.test(s)), `${how}: for the first seconds a notice tells of it (${JSON.stringify(sides[0])})`)
     Object.assign(t.me, { z: t.thing.at[2] + 120, x: t.thing.at[0] })
     const exact = [0, 20, -20, 90, 180, -90].map((d) => { t.me.yaw = t.to() - d * Math.PI / 180; return t.read() })
-    check(exact.join('|') === ['straight ahead', 'ahead, to the right', 'ahead, to the left', 'on your right', 'behind you', 'on your left'].map((w) => `Your Marconi 3 is ${w}: press F`).join('|'), `${how}: it says where the car is from the way they look (${exact.join(' | ')})`)
+    check(exact.join('|') === ['straight ahead', 'ahead, to the right', 'ahead, to the left', 'on your right', 'behind you', 'on your left'].map((w) => `Your Marconi 3 is ${w}`).join('|'), `${how}: it says where the car is from the way they look (${exact.join(' | ')})`)
     t.me.yaw = way + Math.PI
     check(t.read(6) !== '', `${how}: 8 s on, the car behind them and not yet reached, they are still told`)
     // A metre from its side, looking at it; then as near a car just like it, 12 m further along the street.
     const [x, , z] = t.thing.at, beside = (cx) => { Object.assign(t.me, { x: cx, z: z + size[2] / 2 + 10, yaw: 0 }); return t.read() }
     await t.twin(x + 120, z)
     const own = beside(x), twin = beside(x + 120), hers = t.alive.near !== t.thing && !!t.alive.near
-    check(hers && own === 'This is your Marconi 3: press F' && twin === 'Your Marconi 3 is on your left: press F', `${how}: beside the one delivered it says so, and beside another like it, with F for that one, where theirs is (${JSON.stringify(own)}, ${JSON.stringify(twin)})`)
+    check(hers && own === 'This is your Marconi 3: press F' && twin === 'Your Marconi 3 is on your left', `${how}: beside the one delivered it says so, and beside another like it, with F for that one, where theirs is (${JSON.stringify(own)}, ${JSON.stringify(twin)})`)
     t.alive.riding = t.thing
     check(t.read() === '', `${how}: once they are in it nothing is said`)
   } finally { t.end() }
@@ -165,12 +165,12 @@ for (const [how, more] of [['alone', {}], ['in a shared world', { shared: true }
     const own = between.read(1 / 60)
     between.me.yaw = Math.PI
     const then = between.read(1 / 60)
-    check(own === 'This is your Marconi 3: press F' && between.alive.near === other && then === 'Your Marconi 3 is behind you: press F', `${how}: between two alike, turned from theirs to the other, it stops saying it is theirs in that frame (${JSON.stringify(then)})`)
+    check(own === 'This is your Marconi 3: press F' && between.alive.near === other && then === 'Your Marconi 3 is behind you', `${how}: between two alike, turned from theirs to the other, it stops saying it is theirs in that frame (${JSON.stringify(then)})`)
     // A body swapped for another has no place for a moment: the last one's is not said for it.
     between.me.z += 100; between.read(1 / 60); between.thing.lost = true
     const nowhere = between.read(1 / 60)
     between.thing.lost = false; between.me.yaw = 0
-    check(nowhere === 'Your Marconi 3 is nearby: press F' && between.read(1 / 60) === 'Your Marconi 3 is straight ahead: press F', `${how}: with no place known for it, it is nearby and no way is said (${JSON.stringify(nowhere)})`)
+    check(nowhere === 'Your Marconi 3 is nearby' && between.read(1 / 60) === 'Your Marconi 3 is straight ahead', `${how}: with no place known for it, it is nearby and no way is said (${JSON.stringify(nowhere)})`)
     between.read(21)
     const asked = between.alive.asked
     between.read(10)
@@ -199,15 +199,33 @@ for (const [how, more] of [['alone', {}], ['in a shared world', { shared: true }
     const still = t.said() - was
     t.me.yaw = t.to() - 57 * Math.PI / 180; t.read(1 / 60)
     check(still === 0 && t.said() === was + 1, `looking to and fro over the edge of a quarter changes nothing (${still} times), and 12 degrees past it once`)
-    // What it names: the key, the wheel by touch, the button with a pad, and by touch too once a pad is used.
-    const keyed = t.read(), media = globalThis.matchMedia, page = globalThis.document
-    globalThis.matchMedia = () => ({ matches: true })
-    const touch = t.read()
-    globalThis.document = { documentElement: { dataset: { input: 'pad' } } }
-    const pad = t.read()
-    globalThis.matchMedia = media; globalThis.document = page
-    check(/press F$/.test(keyed) && /: look at it and tap the wheel$/.test(touch) && /press △ \/ Y$/.test(pad), `it names the control in use (${[keyed, touch, pad].map((w) => w.split(': ')[1]).join('; ')})`)
   } finally { t.end() }
+}
+// Only beside the car delivered is a key named: F, the pad's button and the wheel get into the car they are offered for, and
+// with that another one, "press F" in this line put the player in the wrong car (#3216).
+for (const [how, more] of [['alone', {}], ['in a shared world', { shared: true }]]) {
+  const t = await told(0, more), media = globalThis.matchMedia, page = globalThis.document
+  try {
+    const [x, , z] = t.thing.at, KEY = /press|tap|wheel|look at|△|\bF\b|:/
+    const twin = await t.twin(x + 120, z), other = await t.twin(x - 120, z)
+    other.name = 'Pious'
+    const INPUTS = { 'the keyboard': [false, '', 'press F'], 'a pad': [false, 'pad', 'press △ / Y'], 'a pad on a touch screen': [true, 'pad', 'press △ / Y'], touch: [true, 'touch', 'tap the wheel'] }
+    const wrong = [], own = []
+    for (const [input, [coarse, last, key]] of Object.entries(INPUTS)) {
+      globalThis.matchMedia = () => ({ matches: coarse }); globalThis.document = { documentElement: { dataset: { input: last } } }
+      for (const [what, near, cx, dz] of [['a twin', twin, x + 120, 10], ['another car', other, x - 120, 10], ['none', null, x, 100]]) for (const yaw of [0, 0.4, -0.4]) {
+        Object.assign(t.me, { x: cx, z: z + size[2] / 2 + dz, yaw })
+        const words = t.read(1 / 60)
+        if (t.alive.near !== near) wrong.push(`${what} is not what F is for`)
+        if (!words.startsWith('Your Marconi 3 is ') || KEY.test(words)) wrong.push(`${input}, F for ${what}: ${JSON.stringify(words)}`)
+      }
+      Object.assign(t.me, { x, z: z + size[2] / 2 + 10, yaw: 0 })
+      const words = t.read(1 / 60)
+      own.push(words)
+      if (t.alive.near !== t.thing || words !== `This is your Marconi 3: ${key}`) wrong.push(`${input}, F for it: ${JSON.stringify(words)}`)
+    }
+    check(wrong.length === 0, `${how}: with F for a twin, another car or none no key is named, and for the one delivered it is (${wrong[0] ? `${wrong.length} wrong, ${wrong[0]}` : own.map((w) => w.split(': ')[1]).join('; ')})`)
+  } finally { globalThis.matchMedia = media; globalThis.document = page; t.end() }
 }
 // Several cars like it in view at once, as on a street of San Francisco (#3216): turning slowly across them all, `straight
 // ahead` is said of the one delivered only, by where it is in the picture and not by where it is from the feet.
@@ -238,9 +256,9 @@ console.log('among others like it')
         const before = t.said()
         for (const sign of [1, -1]) for (let d = -44; d <= 44; d += 0.25) {
           t.me.yaw = sign * d * Math.PI / 180
-          const words = t.read(1 / 60), o = off(t.thing), straight = / is straight ahead:/.test(words)
+          const words = t.read(1 / 60), o = off(t.thing), straight = / is straight ahead$/.test(words)
           if (/This is your/.test(words)) continue
-          for (const w of ['straight ahead', 'ahead, to the left', 'ahead, to the right', 'on your left', 'on your right']) if (words.includes(` is ${w}:`)) seen.add(w)
+          for (const w of ['straight ahead', 'ahead, to the left', 'ahead, to the right', 'on your left', 'on your right']) if (words.endsWith(` is ${w}`)) seen.add(w)
           const tell = (why) => wrong.push(`${lens}, car ${mine + 1}, looking ${(sign * d).toFixed(2)}°: ${why}`)
           if (straight && !on(t.thing)) tell('straight ahead, and it is not in the middle')
           if (straight && cars.some((c) => c !== t.thing && Math.abs(off(c)) < Math.abs(o))) tell('straight ahead, and another is nearer the middle')

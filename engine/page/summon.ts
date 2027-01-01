@@ -115,11 +115,11 @@ const DRIVEN_OFF = 80
 /** The furthest off a valet sets a car down, and some (cells): a place beyond it is not its own yet. */
 const NEARBY = 1000
 
-/** A longer name than this is left out of the way to the car: the line has two rows of some 24 letters beside a phone message on a narrow window, and its key stands last. */
-const SHORT_NAME = 10
-/** What the notice says: the way to the car, or with none that it is this one, and how to get in. */
-export const deliveredSaid = (name: string, way: string | null, how: string) =>
-  way ? `Your ${name.length > SHORT_NAME ? 'car' : name} is ${way}: ${how}` : `This is your ${name}: ${how}`
+/**
+ * What the notice says: the way to the car, or with none that it is this one, and how to get in. The way names no key:
+ * F is for whatever car is in reach, and while this line is up that is another one or none (#3216).
+ */
+export const deliveredSaid = (name: string, way: string | null, how: string) => way ? `Your ${name} is ${way}` : `This is your ${name}: ${how}`
 /** A key that orders a car, pressed: held down it repeats, and after a greeting those repeats come here (#3216). */
 export const summonKey = (order: () => void) => (e?: { repeat?: boolean }) => { if (!e?.repeat) order() }
 
@@ -173,10 +173,10 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     // (A shared world's car may be known before its place is.)
     if (at && !d.from && Math.hypot(at[0] - o.x, at[2] - o.z) < NEARBY) d.from = [...at]
     if (at && d.from && Math.hypot(at[0] - d.from[0], at[2] - d.from[2]) > DRIVEN_OFF) return null
-    const pad = typeof document !== 'undefined' && document.documentElement.dataset?.input === 'pad', touch = !pad && isTouch()
-    const press = `press ${pad ? '△ / Y' : actions.glyph('vehicle', 'keyboard')}`, name = (d.car.name || 'car').slice(0, 32)
+    const pad = typeof document !== 'undefined' && document.documentElement.dataset?.input === 'pad'
+    const how = !pad && isTouch() ? 'tap the wheel' : `press ${pad ? '△ / Y' : actions.glyph('vehicle', 'keyboard')}`, name = (d.car.name || 'car').slice(0, 32)
     // The car F is for just now, by the prompt's own rule: beside another like it the notice goes on pointing to this one.
-    if (opts.alive.near === d.car) return deliveredSaid(name, null, touch ? 'tap the wheel' : press)
+    if (opts.alive.near === d.car) return deliveredSaid(name, null, how)
     let way = 'nearby'
     if (!at) { d.way = -1; d.straight = false }
     if (at && where && d.from) {
@@ -191,7 +191,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       d.straight = d.way === 0 && Math.abs(side) < Math.max(STRAIGHT.least[edge], half * STRAIGHT[edge])
       if (d.way === 0) way = d.straight ? 'straight ahead' : `ahead, to the ${side > 0 ? 'right' : 'left'}`
     }
-    return deliveredSaid(name, way, touch ? 'look at it and tap the wheel' : press)
+    return deliveredSaid(name, way, how)
   }
   const isTouch = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 
