@@ -33,6 +33,7 @@ const stub = (label: string): any => new Proxy(function () {}, {
 })
 
 const { beamUnderSky, createLocalLights } = await import('../../engine/page/lights.ts')
+const { FULL_LIGHT_BUDGET, lightBudgetFor, setLightBudget } = await import('../../engine/page/light-budget.ts')
 const { dullness, lampsLit, skyLight } = await import('../../engine/page/march/globals.ts')
 const { sunOf } = await import('../../engine/page/main/atmosphere.ts')
 const { createModelsRender } = await import('../open-world/street/models-render.ts')
@@ -134,11 +135,13 @@ test('the clustered list, which the march and ReSTIR read, takes the same beam a
 const share = (sky: Sky, o: Parameters<typeof street>[2] = {}) => beams(street([9], sky, o).uniform)[0].red / FULL
 
 test('a darker sky never leaves a weaker beam: fog, rain, cloud, night', () => {
-  const noon = [['fog 1', FOG], ['rain 0.5', under(1, 0.5, 0, 0)], ['rain 0.7', under(1, 0.7, 0, 0)], ['rain 1', under(1, 1, 0, 0)], ['cloud 1', under(1, 0, 0, 1)]] as const
+  // What is left of the sun's light in each (march/globals.ts `colours`), so what the beam has to compete with.
+  const noon = [['fog 1', FOG, 0.84], ['rain 0.5', under(1, 0.5, 0, 0), 0.6], ['rain 0.7', under(1, 0.7, 0, 0), 0.44], ['rain 1', under(1, 1, 0, 0), 0.2], ['cloud 1', under(1, 0, 0, 1), 0.2]] as const
   let was = 0.05
-  for (const [what, sky] of noon) {
+  for (const [what, sky, sun] of noon) {
     const now = share(sky)
     assert.ok(now >= was - 1e-6, `${what}: ${now.toFixed(3)} after ${was.toFixed(3)}`)
+    assert.ok(near(now, 1 / (1 + 19 * sun)), `${what}: ${now.toFixed(3)} with ${sun} of the sun left`)
     was = now
   }
   // Above this the saved street views lose the jacket's stripe: its red less blue falls under 80.
@@ -149,6 +152,8 @@ test('a darker sky never leaves a weaker beam: fog, rain, cloud, night', () => {
 test('the game hands each frame\'s sky to the lights', () => {
   const code = readFileSync(new URL('../../games/voxels-world/places/sf/main/local-lights.ts', import.meta.url), 'utf8')
   assert.match(code, /localLights\.beginFrame\([^)]*march\.roofed, march\.skyLight\)/)
+  const march = readFileSync(new URL('../../engine/page/march.ts', import.meta.url), 'utf8')
+  assert.match(march, /get skyLight\(\) \{ return skyLight\(st\.day, dullness\(st\)\) \}/)
 })
 
 test('through dusk and dawn the beam comes and goes without a step', () => {
@@ -196,18 +201,37 @@ test('the roof that counts is the car\'s, not the viewer\'s', () => {
   }
 })
 
-test('a washed-out beam takes no slot from a brake light', () => {
-  // More cars than Low has lights for, all braking.
-  const kept = (sky: Sky) => {
-    lights.beginFrame(view, 0, 0, 0, 'low', sky.dark, 0, 0, sky.sky)
-    for (let i = 0; i < 12; i++) lights.addVehicle(i % 2 ? 40 : -40, 0, 70 + i * 20, 0, 0, 1, 1, 0, 0, 0, 1, 0, 22, 9, 15, 1, 1, 0, 0, 0, false)
+/** Clustered records of a low beam, known by its warm white. */
+const clusteredBeams = (words: number[]) => {
+  let n = 0
+  for (let i = 0; i < words.length; i += 16) {
+    const w = words.slice(i, i + 16)
+    if (w.some((v, k) => v > 1 && Math.abs(w[k + 1] / v - 0.93) < 1e-3 && Math.abs(w[k + 2] / v - 0.82) < 1e-3)) n++
+  }
+  return n
+}
+
+test('a washed-out beam takes no slot from a brake light: one light a pair, twin lamps, and the clustered list on a lean budget', () => {
+  // More braking cars than there are lights for. High's are all within 24 m, where each lamp has its own light.
+  const kept = (sky: Sky, quality: 'low' | 'high') => {
+    const twin = quality === 'high'
+    lights.beginFrame(view, 0, 0, 0, quality, sky.dark, 0, 0, sky.sky)
+    for (let i = 0; i < (twin ? 30 : 12); i++) lights.addVehicle(i % 2 ? 40 : -40, 0, 70 + i * (twin ? 5 : 20), 0, 0, 1, 1, 0, 0, 0, 1, 0, 22, 9, 15, 1, 1, 0, 0, 0, false)
     lights.finishFrame()
     const all = packed()
-    return { heads: beams(all).length, tails: tails(all).length }
+    lights.dispatchCluster(encoder, view, 1.7)
+    const staged = [...uploads.get('lights-cluster-lights')!.subarray(0, 16 * lights.clusterCount)], beamed = clusteredBeams(staged)
+    return { heads: beams(all).length, tails: tails(all).length, clusteredHeads: beamed, clusteredTails: lights.clusterCount - beamed }
   }
-  const night = kept(NIGHT), fog = kept(FOG)
-  assert.ok(night.heads > 0 && night.tails < 12, `by night both compete: ${JSON.stringify(night)}`)
-  assert.ok(fog.tails > night.tails && fog.heads < night.heads, `in daylight fog the brakes come first: ${JSON.stringify(fog)}`)
+  setLightBudget(lightBudgetFor({ restirOff: false, giOff: false, giFarLean: false, lightsBudget: true } as any))
+  try {
+    for (const quality of ['low', 'high'] as const) {
+      const night = kept(NIGHT, quality), fog = kept(FOG, quality), both = `${quality}: ${JSON.stringify({ night, fog })}`
+      assert.ok(night.heads > 0 && night.tails > 0, both)
+      assert.ok(fog.tails > night.tails && fog.heads < night.heads, both)
+      if (quality === 'high') assert.ok(night.clusteredHeads > 0 && fog.clusteredTails > night.clusteredTails && fog.clusteredHeads < night.clusteredHeads, both)
+    }
+  } finally { setLightBudget(FULL_LIGHT_BUDGET) }
 })
 
 test('a street car with a broken or lone lamp gives way like the rest, and keeps its pattern', () => {
