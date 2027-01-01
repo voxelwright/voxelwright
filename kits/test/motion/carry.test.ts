@@ -77,11 +77,12 @@ test('an arm held still in a good run is found, and only that', () => {
   assert.deepEqual(diagnoseCarry(arm).map((f) => [f.symptom, f.joint]), [['still arm', 'rightArm']])
 })
 
-// The fault the check was made for is still in the game. Once the lowered arm swings again this fails: then expect no finding.
-test('known fault: the lowered pistol holds the gun arm still, and the free arm is well', () => {
+// The fault the check was made for (#2962): the lowered pistol's wrist was pinned beside the hip, and the legs ran without it.
+test('the arm with a lowered pistol swings on the run, less than the free one', () => {
   for (const keys of [JOG, SPRINT, BEND]) {
-    const samples = play(keys, 'pistol')
-    assert.deepEqual(diagnoseCarry(samples).map((f) => [f.symptom, f.joint]), [['still arm', 'rightArm']])
-    assert.ok(Math.min(...ran(samples).map((r) => armShare(r, 0))) > 2 * LEAST_ARM)
+    const samples = play(keys, 'pistol'), least = (side: 0 | 1) => Math.min(...ran(samples).map((r) => armShare(r, side)))
+    assert.deepEqual(diagnoseCarry(samples), [])
+    assert.ok(least(1) > 1.5 * LEAST_ARM, `the gun arm has ${least(1).toFixed(3)} of the legs' path`)
+    assert.ok(least(0) > least(1), 'the free arm swings further')
   }
 })
