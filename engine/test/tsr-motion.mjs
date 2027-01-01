@@ -679,6 +679,14 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
         specks: picks.map((_, k) => [specks(k, 12, 96), specks(k, 120, 200), specks(k, 224, 308)]) })
       await save(shots[0][2], `sudden-${name.replaceAll(' ', '-')}`)
     }
+    // Bright constant light, every frame for eight cycles of the jitter. Lettering finer than a sample can look like new
+    // light in a single phase of a cycle, and then one pixel flashes while the mean over the plate stays calm.
+    const swing = { lo: new Float32Array(W * H).fill(1e9), hi: new Float32Array(W * H).fill(-1e9) }
+    for (let f = 0; f < 192; f++) {
+      const data = await render(taa, f, { mode: 22, step: [0, 0], offset: [0, 0], gain: 0.8, scale: 1, jitter: upscaleJitter(f, W, W), voxelHistory: 'steady', reference: false, pixels: f >= 128 })
+      if (data) for (let i = 0; i < W * H; i++) { const v = level(data, i); swing.lo[i] = Math.min(swing.lo[i], v); swing.hi[i] = Math.max(swing.hi[i], v) }
+    }
+    const flash = [[12, 96], [120, 200], [224, 308]].map(([x0, x1]) => plate(x0, x1, i => swing.hi[i] - swing.lo[i]).peak)
     const relightSeconds = (performance.now() - relightStart) / 1000
 
     // Read the stored quartet itself. Bright metal beside dark cloth at a low exposure is where giving rounding back could
@@ -811,7 +819,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     read.destroy(); uniform.destroy(); eye.destroy()
     for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
     const error = await device.popErrorScope()
-    return { relight, sudden, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, returned, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+    return { relight, sudden, flash, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, returned, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
   }, Boolean(capture))
   if (capture) {
     mkdirSync(capture, { recursive: true })
@@ -892,6 +900,11 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     console.log(`info a ${u.name}, the same share on stripes and lettering: ${u.specks.map((v, k) => `${v[1].toFixed(1)}% and ${v[2].toFixed(1)}% at ${[8, 16, 32, 64][k]}`).join(', ')}`)
     check(Math.max(...u.held) <= 3, `grain, stripes and lettering hold in constant light of ${u.high}, peak change over 32 frames ${u.held.map(v => v.toFixed(2)).join(', ')} levels of 255`)
   }
+  // Ten levels is the same visible step as for a speck above.
+  check(Math.max(...report.flash) <= 10, `no pixel flashes in bright constant light, peak swing over 64 frames on grain, stripes, lettering: ${report.flash.map(v => v.toFixed(1)).join(', ')} levels of 255`)
+  // Detail of high contrast is slow to follow new light. One pixel in ten a second after is the most it may still be off.
+  const left = report.sudden.find(u => u.name === 'shadow that leaves').specks[3]
+  check(Math.max(left[1], left[2]) <= 10, `a shadow that leaves is gone from stripes and lettering after 64 frames, pixels 10 levels of 255 from constant light: ${left[1].toFixed(1)}%, ${left[2].toFixed(1)}%`)
   const [biasUp, biasDown] = report.levelBias
   // Storage writes that truncate to half float pull it 0.6 of a level down. Where the hardware rounds to nearest by itself
   // this cannot fail, so there it does not guard the shader's own rounding.

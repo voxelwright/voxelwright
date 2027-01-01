@@ -810,8 +810,9 @@ var<private> subGain: f32 = 1.0;
 // Did the light on this still surface just change (#3143)? Every sample of the neighbourhood then moves by one gain, on
 // a mixed edge too, so compare the mean of the 3x3 samples of this frame with the mean of the history over the same
 // 3x3 places. Following the jitter keeps one sample's luck out of it. Detail finer than a sample still moves the mean,
-// but only where the samples or the history differ among themselves. Against the history a change of several frames
-// adds up, where validateHistory sees one small step at a time.
+// but only where the samples or the history differ among themselves. In lettering finer than a sample one phase of the
+// jitter can be off by half, each time it comes round, so strong contrast keeps the detector out. Against the history a
+// change of several frames adds up, where validateHistory sees one small step at a time.
 // x: how sure, 0..1. y: the gain of scene luminance to give the history, 1 unless the change is large.
 fn lightChange(cur: Footprint, renderPos: vec2f, vel: vec2f) -> vec2f {
   let outSize = params.outputInfo.xy;
@@ -831,8 +832,12 @@ fn lightChange(cur: Footprint, renderPos: vec2f, vel: vec2f) -> vec2f {
   }
   let was = clamp(0.25 * sum, 1e-4, 0.9999);
   let now = clamp(cur.mean.x, 1e-4, 0.9999);
+  // On the test plates road and grain stay under 0.28 and 99% of a crosswalk under 0.43. Lettering in constant light
+  // was taken for new light from 0.72.
+  let contrast = max(cur.sigma.x / now, (hi - lo) / was);
+  let calm = 1.0 - smoothstep(0.35, 0.5, contrast);
   let change = abs(now - was) / max(now, was) - 0.45 * max(cur.sigma.x, hi - lo) / now;
-  return vec2f(smoothstep(0.10, 0.15, change), mix(1.0, now * (1.0 - was) / (was * (1.0 - now)), smoothstep(0.16, 0.24, change)));
+  return vec2f(calm * smoothstep(0.10, 0.15, change), mix(1.0, now * (1.0 - was) / (was * (1.0 - now)), calm * smoothstep(0.16, 0.24, change)));
 }
 
 struct Validation {

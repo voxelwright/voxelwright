@@ -82,6 +82,8 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   A still view damps both the colour step and the quartet step, and that holds old light after a sudden change.
   `lightChange` (#3143) finds such a change from the mean over 3×3 samples, scales the history to the new light and
   lowers its stored confidence, which is what both dampings wait for. Do not remove a damping instead: steady detail shimmers.
+  Strong local contrast switches it off: a false detection returns in the same jitter phase every cycle and flashes one
+  pixel. Measure the swing of each pixel over consecutive frames, since a mean hides it.
   Where luminance predicts chroma in a 3×3 footprint, reconstruct hue from the same recovered detail.
   A luminance-only gain can leave a yellow cast in the grey gap between two painted lines. At rest preserve
   the aligned colour. Check individual channels too. On a thin gold line, blue can be nearly constant while
