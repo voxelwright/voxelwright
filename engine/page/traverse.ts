@@ -239,9 +239,10 @@ function edgesAt(s: Section, step: number, ground: number, least: number = STEP_
     const beyond = blocked ? NaN : s.top(MIDDLE, Math.min(STEPS - 1, past + 3), level + 2, -DOWN)
     const into = square(s, at, h - 1)
     if (!into) continue
-    edges.push({ ahead: at, rise: h, depth, beyond, room, up: Math.max(0, ...levels.slice(2, 6).map((v) => v - h)), at: s.place(at, 0, h), into })
+    const edge: Edge = { ahead: at, rise: h, depth, beyond, room, up: Math.max(0, ...levels.slice(2, 6).map((v) => v - h)), at: s.place(at, 0, h), into }
+    edges.push(edge)
     // Tried after that: over it to the floor behind, where there is no room to stand up on it, as under a window's lintel (#2969).
-    if (thin && depth > VAULT_DEEP && h <= REACH.vault && thin.beyond < h) edges.push({ ahead: at, rise: h, ...thin, room, up: 0, at: s.place(at, 0, h), into })
+    if (thin && depth > VAULT_DEEP && h <= REACH.vault && thin.beyond < h) edges.push({ ...edge, ...thin })
     h += 4
   }
   return edges
