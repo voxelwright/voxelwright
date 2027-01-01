@@ -209,6 +209,10 @@ ${call}(desc)`
     'device.createRender\\u{50}ipelineAsync',
     "device['createRender\\u0050ipelineAsync']",
     "device['createRender\\x50ipelineAsync']",
+    "device['createRender\\120ipelineAsync']", // octal
+    "device['createRender\\PipelineAsync']", // a backslash that changes nothing
+    "device['createRender\\\nPipelineAsync']", // a string continued on the next line
+    "device['createRender\\\r\nPipelineAsync']",
   ]) assert.deepEqual(flagged(src(call)), ['2 no-raw-pipeline-create'], call)
 })
 

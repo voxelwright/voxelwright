@@ -43,9 +43,9 @@ const PIPELINE_FNS = new Set([
 export const VALID_WARM_PHASES = new Set(['boot', 'first5m', 'upgrade', 'idle', 'lazy', 'studio'])
 
 const PIPELINE_CALL_RE = /create(?:Render|Compute)Pipeline/
-// `createRender\u0050ipeline` is the same name to TypeScript, but not to PIPELINE_CALL_RE. A file with such an escape
-// is checked for calls too if it mentions the registry or WGSL.
-const ESCAPED_CHAR_RE = /\\[ux]/
+// A backslash can hide a name from PIPELINE_CALL_RE: `createRender\u0050ipeline` is the same name to TypeScript, and so
+// is 'createRender\Pipeline' or one split over two lines. A file with a backslash and a `${}` is checked for calls too
+// if it mentions the registry or WGSL.
 const REGISTRY_OR_WGSL_RE = /pipeline-registry|\/\*\s*wgsl\s*\*\/|@(?:vertex|fragment|compute|workgroup_size)|var<(?:uniform|storage)/i
 const WGSL_TAG_RE = /\/\*\s*wgsl\s*\*\//i
 const WGSL_TEMPLATE_RE = /@(?:vertex|fragment|compute|workgroup_size)\b|\bvar<(?:uniform>|storage)\b/
@@ -59,7 +59,7 @@ const STATIC_STRUCT_PROPS = new Set(['length', 'LIT_LETTERS', 'EDITS', 'LEVELS',
 
 /** Which rules a file can break, read from its text so that most files are never parsed. */
 interface SourceFacts {
-  /** It names a pipeline creation function, or may name one with an escaped character: rules 1 and 2. */
+  /** It names a pipeline creation function, or may hide one behind a backslash: rules 1 and 2. */
   hasPipelineCall: boolean
   /** It has a template with a `${}` and something that marks WGSL: rule 3. */
   hasWgslCandidate: boolean
@@ -67,12 +67,13 @@ interface SourceFacts {
 
 /** What a file's text allows, or null when it can break no rule. */
 function sourceFacts(sourceText: string): SourceFacts | null {
+  const hasInterpolation = sourceText.includes('${')
   const hasPipelineCall =
     PIPELINE_CALL_RE.test(sourceText) ||
-    (ESCAPED_CHAR_RE.test(sourceText) && REGISTRY_OR_WGSL_RE.test(sourceText))
+    (hasInterpolation && sourceText.includes('\\') && REGISTRY_OR_WGSL_RE.test(sourceText))
   // Rule 3 reads only templates with a `${}` that carry a /* wgsl */ tag or match WGSL_TEMPLATE_RE.
   const hasWgslCandidate =
-    sourceText.includes('${') &&
+    hasInterpolation &&
     sourceText.includes('`') &&
     (WGSL_TAG_RE.test(sourceText) || WGSL_TEMPLATE_RE.test(sourceText))
   return hasPipelineCall || hasWgslCandidate ? { hasPipelineCall, hasWgslCandidate } : null
