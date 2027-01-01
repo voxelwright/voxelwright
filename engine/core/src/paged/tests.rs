@@ -1488,6 +1488,64 @@ fn a_confirmed_cell_loses_its_last_fine_cell_to_a_local_edit() {
     assert_eq!(eye.get(1, y, 0), Some(0x2208));
 }
 
+/// Trim answers with what physics has there, and what it is drawn as is kept for the edits that cut it (#3126).
+#[test]
+fn a_cell_of_trim_answers_as_physics_does_and_keeps_its_fine_cells() {
+    let y = 8192;
+    let (glass, wood) = (0x0f0b, 0x220a);
+    let key = Key { y: y >> 6, ..Key::default() };
+    let mut s = crate::Scratch::new();
+    s.finer = true;
+    s.start(key.x, key.y, key.z, 0);
+    // A strip of wood in each of three cells, and a whole cell of it.
+    let strip = |x: i32| Run { x0: x * 4, x1: x * 4 + 4, y: y * 4, z: 0, kind: wood };
+    crate::apply_l0(&mut s, &Edit::Fine((0..3).map(strip).collect(), 2));
+    crate::apply_l0(&mut s, &Edit::Rows(vec![Run { x0: 3, x1: 4, y, z: 0, kind: wood }]));
+    let packet = told(key, &s);
+    let side = |words: &[u32]| [&[0, 0], words].concat();
+    let trim = confirmed::TRIM;
+    for bad in [
+        vec![trim],
+        vec![trim, 0],
+        vec![trim, 1],
+        vec![trim, 1, 0, 1, 0],
+        vec![trim, 1, 0, 1, 0, 1 << 16],
+        vec![trim, 1, 0, 0, 0],
+        vec![trim, 1, 1, 1, 0, 0],
+        vec![trim, 1, 0, 1 << 3, 0, 0],
+        vec![trim, 1, 0, 1, 0, FINE.into()],
+        vec![trim, 1, 0, 1, 0, 0, 0],
+        vec![trim, 2, 0, 1, 0, 0, 0, 2, 0, 0],
+    ] {
+        assert_eq!(Confirmed::default().accept(&packet, &side(&bad)), Err(Error::Invalid), "{bad:?}");
+    }
+    let told = |eye: &mut Confirmed| {
+        // Air behind the first, glass behind the second. The third is a piece somebody made.
+        eye.accept(&packet, &side(&[trim, 1, 0, 0b11, 0, u32::from(glass) << 16])).unwrap();
+        assert_eq!([0, 1, 2, 3].map(|x| eye.get(x, y, 0)), [0, glass, wood | FINE, wood].map(Some));
+    };
+    let cut = |x0: i32, x1: i32| Edit::Fine(vec![Run { x0, x1, y: y * 4, z: 0, kind: 0 }], 2);
+    let mut eye = Confirmed::default();
+    told(&mut eye);
+    // A cut in the third leaves the trim as it was. One in the first makes it a piece of its own, and then takes it.
+    local(&mut eye, &cut(8, 9));
+    assert_eq!([0, 1, 2].map(|x| eye.get(x, y, 0)), [0, glass, wood | FINE].map(Some));
+    local(&mut eye, &cut(0, 1));
+    assert_eq!([0, 1].map(|x| eye.get(x, y, 0)), [wood | FINE, glass].map(Some));
+    local(&mut eye, &cut(1, 4));
+    assert_eq!(eye.get(0, y, 0), Some(0));
+    // A whole cell written over trim is that cell, and no finer edit beside it brings the trim back.
+    local(&mut eye, &Edit::Rows(vec![Run { x0: 1, x1: 2, y, z: 0, kind: 0 }]));
+    local(&mut eye, &cut(9, 10));
+    assert_eq!(eye.get(1, y, 0), Some(0));
+    // A blast takes the pane by its own material.
+    let mut eye = Confirmed::default();
+    told(&mut eye);
+    local(&mut eye, &Edit::Ball { centre: [1, y + 5, 0], radius: 2, kind: 0 });
+    assert_eq!(eye.get(1, y, 0), Some(0));
+    assert_eq!(eye.get(3, y, 0), Some(wood));
+}
+
 #[test]
 fn confirmed_cells_refuse_the_fine_edits_their_sector_refuses() {
     use crate::scratch::FINE_BLOCKS;

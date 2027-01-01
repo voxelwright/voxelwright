@@ -455,5 +455,14 @@ await ok('#1880: thin haze, daytime coastal fog, and a few clouds light no stree
   for (let i = 1; i <= 1000; i++) { const v = lampsLit(1, 0, i / 1000, 0); assert.ok(v >= was && v - was < 0.004, `a step of ${v - was} at fog ${i / 1000}`); was = v }
 })
 
+// The share itself is kits/test/daylight-beams.test.ts's; a kit's test may not read the game.
+await ok('the game hands each frame\'s sky to the lights, which street cars\' automatic beams give way to (#3120)', async () => {
+  const { readFileSync } = await import('node:fs')
+  const code = readFileSync(new URL('../places/sf/main/local-lights.ts', import.meta.url), 'utf8')
+  assert.match(code, /localLights\.beginFrame\([^)]*march\.roofed, march\.skyLight\)/)
+  const march = readFileSync(new URL('../../../engine/page/march.ts', import.meta.url), 'utf8')
+  assert.match(march, /get skyLight\(\) \{ return skyLight\(st\.day, dullness\(st\)\) \}/)
+})
+
 if (failed.length) { console.log(`light-budget: ${failed.length} of ${n} checks failed`); process.exit(1) }
 console.log(`light-budget: ${n} checks passed`)

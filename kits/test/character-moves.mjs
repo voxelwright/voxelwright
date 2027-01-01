@@ -3,13 +3,14 @@
 // for a day while every check of the body's way passed.
 //   node kits/test/character-moves.mjs          (needs the built core)
 import assert from 'node:assert/strict'
-import { file, player } from './motion/cast.mjs'
+import { file, player, roster } from './motion/cast.mjs'
 import { START, FLOOR, course, onCar } from './motion/course.mjs'
 import { sampleClipPose } from '../characters/character-anim.ts'
-import { limbRigFor } from '../characters/character-ik.ts'
+import { forwardKinematics, limbRigFor } from '../characters/character-ik.ts'
 import { takesOf } from '../characters/character-takes.ts'
 import { wearMotion } from '../characters/motion-match.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
+import { lowest, shoeVertices } from './motion/skin.mjs'
 
 const asset = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose)
 // (One is measured each time it is asked, as in play.)
@@ -74,6 +75,57 @@ ok('a landing says whether it goes on in a roll', landing(rolled).some((h) => h.
 for (const [what, rows] of Object.entries({ slide: slid, 'slide held': held, roll: rolled, 'heavy landing': heavy })) {
   const from = rows.findIndex((r) => ['slide', 'dropRoll', 'landHeavy'].includes(r.take)) - 2, steps = rows.slice(from + 1).map((r, i) => Math.abs(r.y - rows[from + i].y)), most = Math.max(...steps)
   ok(`${what}: the hips never jump`, most < 2.6, `${most.toFixed(2)} cells in a frame at ${rows[from + 1 + steps.indexOf(most)].t.toFixed(2)} s`)
+}
+// A heavy landing gets up once (#2962). Its recording comes up, goes down again to where it was and only then stands, and it
+// was left at the bottom of that: up, down, and then up at twice the pace of anything in the recording.
+{
+  const set = parseMotionSet(file('sf/characters/player.mot')), LOW = 40
+  /** How deep a shoe went into the ground (cm) at each frame rate when a landing was left at 1.3 s over a blend of 0.16 s, by how
+   * long after it the body jumps. A jump ends the fitting of the shoes to the ground, so a longer blend leaves them deeper:
+   * one of 0.3 s had them 14 cm in where this has 4. */
+  const DEEPEST = { 30: { 0: 7.7, 0.05: 0.7, 0.1: 0.6 }, 60: { 0: 13.7, 0.05: 4.1, 0.1: 0.4 }, 120: { 0: 14.5, 0.05: 5, 0.1: 0.8 } }
+  const deepest = {}
+  for (const figure of [player, roster.find((a) => a.name === 'style-c')]) {
+    const worn = wearMotion(figure, set, sampleClipPose), n = worn.nodes.length, hipsAt = worn.bones.hips * 16 + 13, shoes = shoeVertices(worn, limbRigFor(worn))
+    for (let i = 0; i < 24; i++) takesOf(worn)
+    const clip = worn.clips[worn.clipAliases.landHeavy], T = new Float32Array(n * 3), R = new Float32Array(n * 4), S = new Float32Array(n * 3), M = new Float32Array(n * 16)
+    const recorded = (t) => { sampleClipPose(worn, clip, Math.min(t, clip.duration), T, R, S); forwardKinematics(worn, T, R, S, M); return M[hipsAt] }
+    /** Walks off an edge and gives every frame from the landing on. `keys(t)`: what is held `t` seconds after the move, which ends at `end`. */
+    const land = (fps, seconds, keys) => {
+      let landed = false, end = -1, last = { at: [0, 0, 0] }
+      const c = course({ asset: worn, fps, floor: 60, blocks: [[-60, -LOW - 4, 60, 60, -LOW, 400]], beforePose: (p) => { p.footGround = (x, z, y) => landed ? FLOOR - LOW : y } }), rows = []
+      for (let i = 0; i < 9 * fps && (end < 0 || rows.length - end < seconds * fps); i++) {
+        last = c.step(end >= 0 ? keys((rows.length - end) / fps) : landed ? last.p.climbing?.t < 1 ? [] : keys(-1) : last.at[2] < 62 ? ['KeyW'] : [])
+        landed ||= last.take === 'landHeavy'
+        if (landed && end < 0 && !last.take) end = rows.length
+        if (landed) rows.push({ hips: last.joints.hips[1] - FLOOR + LOW, sole: end < 0 ? 0 : Math.min(...shoes.map((s) => lowest(worn, last.inst.currJoints, s).y)) * last.inst.model[5] + last.inst.model[13] + LOW })
+      }
+      return { rows, end }
+    }
+    for (const fps of [30, 60, 120]) {
+      // The quickest the recording itself comes up in one frame of this length, wherever in it that frame falls.
+      let quickest = 0
+      for (let t = 0; t + 1 / fps <= clip.duration; t += 1 / 240) quickest = Math.max(quickest, recorded(t + 1 / fps) - recorded(t))
+      for (const [what, keys] of [['standing', []], ['into a run', ['KeyW']]]) {
+        const up = land(fps, 1.2, () => keys).rows.map((r) => r.hips), from = Math.round(0.4 * fps)
+        const tall = up.findIndex((y, i) => i > from && y > worn.bounds.standHipYCells * 0.9)
+        let least = Infinity, most = 0, sinks = 0, rise = 0
+        for (let i = from; i <= tall; i++) {
+          least = Math.min(least, up[i]); rise = Math.max(rise, up[i] - up[i - 1])
+          if (up[i] > least + 0.5) most = Math.max(most, up[i])
+          if (most) sinks = Math.max(sinks, most - up[i])
+        }
+        ok(`${figure.name}, a heavy landing ${what}, ${fps} Hz: up once, no quicker than recorded`, tall > from && sinks < 0.2 && rise <= quickest,
+          `down again ${(sinks * 10).toFixed(1)} cm, at most ${(rise * 10).toFixed(1)} cm a frame, recorded ${(quickest * 10).toFixed(1)}`)
+      }
+      for (const at of [0, 0.05, 0.1]) for (const keys of [[], ['KeyW']]) {
+        const { rows, end } = land(fps, at + 0.25, (t) => t >= at && t < at + 0.1 ? [...keys, 'Space'] : keys)
+        const low = Math.max(0, -10 * Math.min(...rows.slice(end).map((r) => r.sole))), key = `${fps} Hz, a jump ${at} s after a heavy landing`
+        ;(deepest[key] ??= { fps, at, low: 0 }).low = Math.max(deepest[key].low, low)
+      }
+    }
+  }
+  for (const [what, { fps, at, low }] of Object.entries(deepest)) ok(`${what}: the shoes are no deeper in the ground than they were`, low <= DEEPEST[fps][at] + 0.05, `${low.toFixed(1)} cm, was ${DEEPEST[fps][at]}`)
 }
 // What is heard is what is seen: a shoe or a palm as it comes down.
 const heard = (rows, kind) => rows.heard.filter((e) => e.kind === kind).map((e) => +e.t.toFixed(2))

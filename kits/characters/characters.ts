@@ -500,6 +500,7 @@ interface GpuCharacterModel {
   readonly levels: readonly MeshLevel[]
   /** The pack says what each vertex is made of (#2498), so its surfaces answer for the sun themselves (`selfLit`): the body as rods. */
   readonly limbs: LimbForm | null
+  readonly selfLit: boolean
   /** How the pack's extra finger joints follow the shared rig's (#2498). */
   readonly followers: FollowerRig | null
   /** Baked ambient occlusion (x, 255 if absent) and material masks, `unorm8x4` per vertex. */
@@ -520,6 +521,8 @@ interface QueuedDraw {
   readonly pose: CharacterPoseResult
   /** How far they are from the eye, for the order ghosts are drawn in (cells). */
   readonly far: number
+  /** Inside an enclosed car with its doors shut, at any distance, or settling into its seat. Someone on an open one is not. */
+  readonly hidden: boolean
 }
 
 const NO_TAKES = {}
@@ -1415,6 +1418,37 @@ export function createCharacterRenderer(
     return p
   }
 
+  // Someone in a car is behind its doors, whose contacts are the car's.
+  const answersForSun = (q: QueuedDraw): boolean => q.model.selfLit && q.far >= 0
+  const showsInPicture = (q: QueuedDraw): boolean => !q.hidden
+  const rodShift: [number, number, number] = [0, 0, 0]
+  /** The rods of this frame's bodies that `wanted` names, nearest first, as `CharacterRenderer.selfLit` lays them out. */
+  function rodsOf(eye: readonly number[], out: Float32Array, wanted: (q: QueuedDraw) => boolean): number {
+    const room = Math.floor(out.length / SELF_LIT_FLOATS), shift = rodShift
+    for (let k = 0; k < 3; k++) shift[k] = anchorScratch[k] - eye[k]
+    let n = 0
+    for (const q of queued) {
+      const form = q.model.limbs
+      if (!form || q.lod >= 2 || !wanted(q)) continue
+      const inst = animInstances.get(q.seed)
+      if (!inst || inst.asset.nodes !== q.model.asset.nodes) continue
+      const io = q.slot * INSTANCE_FLOATS
+      const d = Math.hypot(instanceData[io + 12] + shift[0], instanceData[io + 13] + shift[1], instanceData[io + 14] + shift[2])
+      // Kept nearest first: whoever is further than all of a full list is left out.
+      let at = n
+      while (at > 0) {
+        const o = (at - 1) * SELF_LIT_FLOATS
+        if (Math.hypot(out[o], out[o + 1], out[o + 2]) <= d) break
+        if (at < room) out.copyWithin(o + SELF_LIT_FLOATS, o, o + SELF_LIT_FLOATS)
+        at--
+      }
+      if (at >= room) continue
+      writeLimbs(form, inst.worldMats, instanceData, io, shift, out, at * SELF_LIT_FLOATS)
+      if (n < room) n++
+    }
+    return n
+  }
+
   /**
    * Whether a ghost can be blended this frame: its pipelines are made when the first one is near, off the page's thread,
    * and until then it is drawn by the pattern (ghost-look.ts).
@@ -1649,7 +1683,8 @@ export function createCharacterRenderer(
     // A phone's nearest body is the pack's second level: 25,000 triangles of the new player's 90,000 (#2498).
     if (Number.isFinite(texCap)) asset = lighterMesh(asset)
     const hasAo = Boolean(asset.ao)
-    const limbs = asset.materialIds ? limbFormOf(asset) : null
+    // Without materials of its own a pack needs its rods only for the box around it: a part of its vertices says that.
+    const limbs = limbFormOf(asset, asset.materialIds ? Infinity : 1200)
 
     // Interleave skin joints (u16x4) + skin weights (unorm16x4) into one 16-byte/vert GPU buffer
     const skinInterleaved = new Uint16Array(asset.vertexCount * 8)
@@ -1835,6 +1870,7 @@ export function createCharacterRenderer(
       lodTriangleCount: slimAsset.triangleCount,
       levels,
       limbs,
+      selfLit: Boolean(asset.materialIds),
       followers,
       aoBuf,
       textures,
@@ -2320,7 +2356,7 @@ export function createCharacterRenderer(
       }
       jointCursor += jCount
 
-      queued.push({ vertexBase: 0, model, slot, seed: p.seed, own: Boolean(p.own), lod, pose, far: distCells - (p.inCar ? IN_CAR : 0) })
+      queued.push({ vertexBase: 0, model, slot, seed: p.seed, own: Boolean(p.own), lod, pose, far: distCells - (p.inCar ? IN_CAR : 0), hidden: Boolean(p.inCar || p.inCabin) })
       if (!p.own) npcQueuedCount++
       lastDrawnTris += meshAt(model, lod).triangleCount
       if (p.own) {
@@ -2588,32 +2624,8 @@ export function createCharacterRenderer(
         }
       }
     },
-    selfLit(eye, out) {
-      const room = Math.floor(out.length / SELF_LIT_FLOATS)
-      const shift = [anchorScratch[0] - eye[0], anchorScratch[1] - eye[1], anchorScratch[2] - eye[2]]
-      let n = 0
-      for (let i = 0; i < queued.length; i++) {
-        const q = queued[i], form = q.model.limbs
-        // Someone in a car is behind its doors, whose contacts are the car's.
-        if (!form || q.lod >= 2 || q.far < 0) continue
-        const inst = animInstances.get(q.seed)
-        if (!inst || inst.asset.nodes !== q.model.asset.nodes) continue
-        const io = q.slot * INSTANCE_FLOATS
-        const d = Math.hypot(instanceData[io + 12] + shift[0], instanceData[io + 13] + shift[1], instanceData[io + 14] + shift[2])
-        // Kept nearest first: whoever is further than all of a full list is left out.
-        let at = n
-        while (at > 0) {
-          const o = (at - 1) * SELF_LIT_FLOATS
-          if (Math.hypot(out[o], out[o + 1], out[o + 2]) <= d) break
-          if (at < room) out.copyWithin(o + SELF_LIT_FLOATS, o, o + SELF_LIT_FLOATS)
-          at--
-        }
-        if (at >= room) continue
-        writeLimbs(form, inst.worldMats, instanceData, io, shift, out, at * SELF_LIT_FLOATS)
-        if (n < room) n++
-      }
-      return n
-    },
+    selfLit: (eye, out) => rodsOf(eye, out, answersForSun),
+    reflected: (eye, out) => rodsOf(eye, out, showsInPicture),
     setDynamicShadowLive(live) {
       if (!gpu || !queued.length) return
       // With `?charShadows=0` the map holds each skinned person's box, which would shadow the body inside it.
