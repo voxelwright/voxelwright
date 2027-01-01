@@ -406,7 +406,7 @@ fn wallEnds(q: vec3f, k: u32, past: bool, above: bool, cellDm: f32, level: u32) 
   let anchor = vec2f(g.fog.w, g.fogTint.a) / ROAD_UNIT;
   let here = vec3f(at.x + corner.x - anchor.x, y + g.sea / ROAD_UNIT, at.y + corner.y - anchor.y) * ROAD_UNIT;
   let c = vec3i(floor((here - lv.boxMin) * lv.scale));
-  return any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize)) || kindExactAt(c, level) == 0u;
+  return kindExactAt(c, level) == 0u;
 }
 // The head of a wall is a thin box: from its outer plane \`thick\` in, from the deck to the top. So is a machine on a roof. In cells
 // of 20 cm and up a turned one is a row of teeth, so its cells only say that it is there: \`at\` is how far on from the hit the look
@@ -502,7 +502,7 @@ fn headHit(rd: vec3f, p: vec3f, cell: vec3i, level: u32, kind: u32, face: u32, f
     for (var i = 0; i < 3 && !live; i++) {
       let at = vec3f(q.x + into.x, q.y, q.z + into.y) + vec3f(axis.x, 0.0, axis.y) * f32(select(1 - 2 * (i & 1), 0, i == 0));
       let there = vec3i(floor(vec3f(at.x + f32(corner.x), at.y, at.z + f32(corner.y)) / c)) - lv.cells;
-      if (all(there >= vec3i(0)) && all(there < vec3i(lv.boxSize)) && kindExactAt(there, level) != 0u) {
+      if (kindExactAt(there, level) != 0u) {
         live = true;
         res.cell = there + lv.cells;
       }
@@ -512,10 +512,8 @@ fn headHit(rd: vec3f, p: vec3f, cell: vec3i, level: u32, kind: u32, face: u32, f
   if (res.at > 1e8 && res.down < 1e8 && (under || (res.on > 0.0 && res.by == 3u && abs(res.on - res.down) < 0.1 * c))) {
     let q = p + rd * res.down;
     let there = vec3i(floor(vec3f(q.x + aside.x + f32(corner.x), q.y - 0.5 * c, q.z + aside.y + f32(corner.y)) / c)) - lv.cells;
-    if (all(there >= vec3i(0)) && all(there < vec3i(lv.boxSize))) {
-      let live = kindExactAt(there, level);
-      if ((live & 80u) == 0u && (live & 15u) >= 7u) { res.floor = live; res.cell = there + lv.cells; }
-    }
+    let live = kindExactAt(there, level);
+    if ((live & 80u) == 0u && (live & 15u) >= 7u) { res.floor = live; res.cell = there + lv.cells; }
   }
   return res;
 }
@@ -695,11 +693,10 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
           let yCapBase = ceil((pTop - 0.05) / cellDm) * cellDm;
           let yCap = select(yCapBase, yCapBase + cellDm, p.y >= yCapBase);
           let domStep = select(vec3i(0, 0, select(-1, 1, n.y < 0.0)), vec3i(select(-1, 1, n.x < 0.0), 0, 0), abs(n.x) >= abs(n.y));
-          let boxI = vec3i(lv.boxSize);
           let onLedge = under || (onTop && p.y < pTop - 0.55 * cellDm);
           // (Not the roof of a lower wing against the wall, nor a balcony's floor: those go on outward.)
           let beyond = cell - lv.cells - 2 * domStep;
-          if (onLedge && (any(beyond < vec3i(0)) || any(beyond >= boxI) || kindExactAt(beyond, level) != 0u)) { return res; }
+          if (onLedge && kindExactAt(beyond, level) != 0u) { return res; }
           if (!onTop && !wallCrowned(pSlope) && rd.y < -0.01 && qY > yCap && p.y < yCap) {
             // Recessed vertical notch whose ray crossed above the flat parapet line: clamp to the horizontal roof cap.
             let shiftTop = (yCap - p.y) / rd.y;
@@ -707,16 +704,14 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
               let qTop = g.eye + rd * (t + shiftTop * ROAD_UNIT)
                 - vec3f(n.x * 0.35 * cellDm * ROAD_UNIT, 0.5 * cellDm * ROAD_UNIT, n.y * 0.35 * cellDm * ROAD_UNIT);
               var cTop = vec3i(floor((qTop - lv.boxMin) * lv.scale));
-              if (all(cTop >= vec3i(0)) && all(cTop < boxI)) {
-                var live = kindExactAt(cTop, level);
-                if (live == 0u) {
-                  cTop += domStep;
-                  if (all(cTop >= vec3i(0)) && all(cTop < boxI)) { live = kindExactAt(cTop, level); }
-                }
-                let liveStuff = live & 15u;
-                if (live != 0u && (live & 80u) == 0u && ((liveStuff >= 7u && liveStuff <= 12u) || liveStuff == 14u || liveStuff == 15u)) {
-                  res = FarWallRes(t + shiftTop * ROAD_UNIT, 0.0, cTop + lv.cells, live, 3u, 0.0, face);
-                }
+              var live = kindExactAt(cTop, level);
+              if (live == 0u) {
+                cTop += domStep;
+                live = kindExactAt(cTop, level);
+              }
+              let liveStuff = live & 15u;
+              if (live != 0u && (live & 80u) == 0u && ((liveStuff >= 7u && liveStuff <= 12u) || liveStuff == 14u || liveStuff == 15u)) {
+                res = FarWallRes(t + shiftTop * ROAD_UNIT, 0.0, cTop + lv.cells, live, 3u, 0.0, face);
               }
             }
           } else {
@@ -739,20 +734,16 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             let yNudge = select(0.0, -0.25 * cellDm * ROAD_UNIT, onTop && !onLedge);
             let qPlane = g.eye + rd * (t + shiftWall * ROAD_UNIT) + vec3f(pullXZ.x * ROAD_UNIT, yNudge, pullXZ.y * ROAD_UNIT);
             var cLocal = vec3i(floor((qPlane - lv.boxMin) * lv.scale));
-            // (At the end of the box the wall's own cell may be over it: then it is of what was met.)
-            let outside = any(cLocal < vec3i(0)) || any(cLocal >= boxI);
-            if (outside) { cLocal = cell - lv.cells; }
             {
               // cLocal holds qPlane: its middle is within 0.707 of a cell of the wall's plane. Where it is air, each step along
               // the dominant axis goes at least as far in, and the first cell met is the wall's own or a window's behind it
               // (three steps reach glass a cell deep at any bearing). A flat roof's edge is one step from its plane.
-              var live = select(kindExactAt(cLocal, level), kind, outside);
+              var live = kindExactAt(cLocal, level);
               var inward = 0.0;
               for (var step = select(3, 1, onTop && !onLedge); step > 0 && live == 0u; step--) {
                 // (Among uprights straight in, by half a cell: a step along the axis is one sideways too, into the pier beside it.)
                 inward += 0.5 * cellDm * ROAD_UNIT;
                 cLocal = select(cLocal + domStep, vec3i(floor((qPlane - vec3f(n.x, 0.0, n.y) * inward - lv.boxMin) * lv.scale)), barred);
-                if (any(cLocal < vec3i(0)) || any(cLocal >= boxI)) { break; }
                 live = kindExactAt(cLocal, level);
               }
               if (lined != 0u && level >= 3u && live != 0u) {
@@ -760,10 +751,8 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
                 if ((live & 0xff0fu) == ((kinds & 15u) | (((kinds >> 4u) & 255u) << 8u))) {
                   let beside = vec3f(tang.x, 0.0, tang.y) * nextBay * ROAD_UNIT * select(1.0, -1.0, uSeen > 0.0);
                   let c = vec3i(floor((qPlane + beside - vec3f(n.x, 0.0, n.y) * inward - lv.boxMin) * lv.scale));
-                  if (all(c >= vec3i(0)) && all(c < boxI)) {
-                    let other = kindExactAt(c, level);
-                    if ((other & 15u) == 11u) { live = other; cLocal = c; }
-                  }
+                  let other = kindExactAt(c, level);
+                  if ((other & 15u) == 11u) { live = other; cLocal = c; }
                 }
               }
               let liveStuff = live & 15u;
