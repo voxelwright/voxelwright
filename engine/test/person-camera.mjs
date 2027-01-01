@@ -250,18 +250,19 @@ for (const [what, most, unseen, run] of [
 // runner and the next ledge were hidden for a quarter of a second, and then the eye was put in front of the edge in one frame. Now it looks along the fall. Someone
 // sprints the way `turn` says (70 cells a second), goes up from `from` onto the edge of the roof, leaves it at z = 1000, comes against the wall of the next one after `gap`
 // and falls `deep` as the core has it.
-const offRoof = ({ hz, kind, gap, deep = 30, turn = 0, from = 50, up = 0, seconds = 2.8 }) => {
-  const LEFT = 1.2, lands = LEFT + Math.sqrt(2 * deep / 98), gone = (t) => Math.min(gap, 70 * (t - LEFT))
-  const at = (t) => [1000 + gone(t) * Math.sin(turn), 1000 - gone(t) * Math.cos(turn), t < LEFT ? from + (60 - from) * smooth(LEFT - 0.4, LEFT - 0.1, t) : Math.max(60 - deep, 60 - 49 * (t - LEFT) ** 2)]
+const offRoof = ({ hz, kind, gap, deep = 30, turn = 0, looks = () => turn, stop = gap, aside = () => 0, from = 50, up = 0, seconds = 2.8 }) => {
+  const LEFT = 1.2, lands = LEFT + Math.sqrt(2 * deep / 98), gone = (t) => Math.min(stop, 70 * (t - LEFT))
+  const at = (t) => [1000 + gone(t) * Math.sin(turn) + aside(t - LEFT), 1000 - gone(t) * Math.cos(turn), t < LEFT ? from + (60 - from) * smooth(LEFT - 0.4, LEFT - 0.1, t) : Math.max(60 - deep, 60 - 49 * (t - LEFT) ** 2)]
   const solid = (x, y, z) => kind(Math.floor(x), Math.floor(y), Math.floor(z)) !== 0
   const meets = (a, b, stop) => { const d = b.map((v, i) => v - a[i]), l = Math.hypot(...d); for (let s = 0.5; s < l - stop; s += 0.25) if (solid(...a.map((v, i) => v + d[i] * s / l))) return true; return false }
   let missing = 0
-  const r = play({ dts: [1 / hz], at, yaw: () => turn, pitch: () => up, seconds, kind, grounded: (t) => t < LEFT || t >= lands, draw(me, figures) { if (!me.visible || figures.length !== 1) missing++ } })
+  const r = play({ dts: [1 / hz], at, yaw: looks, pitch: () => up, seconds, kind, grounded: (t) => t < LEFT || t >= lands, draw(me, figures) { if (!me.visible || figures.length !== 1) missing++ } })
   const rows = r.rows.filter((row) => row.t > 1), step = Math.max(...rows.slice(1).map((row, i) => Math.hypot(...row.eye.map((v, a) => v - rows[i].eye[a]))))
   // (The edge of the next roof, which is what is jumped for: in the picture, 70 degrees high, and nothing before it.)
   const lip = [1000, F + 64.5, 995.5 - gap]
   const seen = ({ eye, pitch }) => { const d = lip.map((v, a) => v - eye[a]), up = Math.atan2(d[1], Math.hypot(d[0], d[2])) - pitch; return Math.abs(up) < 0.61 && !meets(eye, lip, 2) }
-  return { ...r, rows, step, missing, lost: rows.filter((row) => meets(row.eye, row.head, 1.5) && meets(row.eye, row.head.map((v, a) => v - (a === 1 ? 7 : 0)), 1.5)).length, ledge: rows.filter((row) => row.t < lands && !seen(row)).length }
+  const through = rows.slice(1).filter((row, i) => meets(rows[i].eye, row.eye, 0)).length
+  return { ...r, rows, step, missing, through, lost: rows.filter((row) => meets(row.eye, row.head, 1.5) && meets(row.eye, row.head.map((v, a) => v - (a === 1 ? 7 : 0)), 1.5)).length, ledge: rows.filter((row) => row.t < lands && !seen(row)).length }
 }
 const ROOF = [box(900, 1100, F, F + 50, 1000, 1200), box(900, 1100, F, F + 60, 1000, 1004)]
 for (const gap of [20, 28, 36]) for (const [hz, most] of [[30, 6], [60, 4], [120, 3]]) {
@@ -273,6 +274,20 @@ for (const gap of [20, 28, 36]) for (const [hz, most] of [[30, 6], [60, 4], [120
 for (const gap of [12, 16]) for (const hz of [30, 60, 120]) {
   const r = offRoof({ hz, gap, kind: world(...ROOF, box(900, 1100, F, F + 64, 800, 996 - gap), box(900, 1100, F, F + 30, 960, 1000)) })
   check(!r.lost && !r.missing && r.step < 5 && !r.inside, `off a roof into a gap of ${gap / 10} m, ${hz} Hz: behind the roof ${r.lost} frames, undrawn ${r.missing}, most in a frame ${r.step.toFixed(1)} cells (under 5), nearest ${r.near.toFixed(1)}`)
+}
+// What coming in for a fall must not cost. It stops where it was to come to, also as they land: with the speed it had it went on to the head, and nobody was drawn for a second.
+for (const hz of [30, 60, 120]) {
+  const r = offRoof({ hz, gap: 11, stop: 8, deep: 24, from: 60, seconds: 4, kind: world(box(900, 1100, F, F + 60, 1000, 1200), box(900, 1100, F, F + 66, 700, 989), box(900, 1100, F, F + 36, 980, 1000)) })
+  check(r.near > 5 && !r.inside, `landed in a gap of 1.1 m, ${hz} Hz: nearest ${r.near.toFixed(1)}`)
+}
+// A wall a cell thick that stands aslant beside the gap, and the view turned in the fall: a little, and it is no post to go through; far round, and it goes to this side of it, not to the head.
+const ASLANT = world(box(900, 1100, F, F + 60, 1000, 1200), box(900, 1100, F, F + 66, 600, 956), ...Array.from({ length: 42 }, (_, j) => box(1006 + j, 1007 + j, F, F + 90, 996 + j, 999 + j)))
+const turnsTo = (to, most = to) => (t) => Math.sign(to) * Math.min(Math.abs(most), Math.abs(to) * Math.min(1, Math.max(0, t - 1.65) * 3.5))
+for (const hz of [30, 60, 120]) {
+  const fall = { hz, gap: 44, stop: 41, deep: 60, from: 60, kind: ASLANT }
+  const little = offRoof({ ...fall, looks: turnsTo(-1.85, -0.16) }), far = offRoof({ ...fall, looks: turnsTo(-2.1), aside: (t) => -40 * Math.max(0, t - 0.5) ** 2 })
+  check(!little.through && !little.inside, `a little round in a fall, beside a wall aslant, ${hz} Hz: through it in ${little.through} frames, most in a frame ${little.step.toFixed(1)} cells`)
+  check(!far.through && !far.inside && far.step < 18, `far round in a fall, beside a wall aslant, ${hz} Hz: through it in ${far.through} frames, most in a frame ${far.step.toFixed(1)} cells (under 18)`)
 }
 // Where nothing would come between, a fall changes nothing: off a flat roof onto one 1.4 m lower, along the edge and off it, and running downhill, which is no fall though the body
 // goes down and its feet leave the ground for a moment (`hops`). The numbers are what was measured before the eye looked along a fall: the nearest, the mean and the most in a frame (cells).
