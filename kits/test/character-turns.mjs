@@ -487,6 +487,30 @@ console.log('character-turns: ok')
 {
   const STANDS = 50, ALLOWED = { b: { 30: [250, 350], 60: [250, 350] }, e: { 30: [290, 400], 60: [260, 350] } } // cm a second; ms on average and at the most
   const asset = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose), rig = limbRigFor(asset), { set } = asset.motion.index
+  // How many frames of `take` go by from `time` in it until a shoe of it is down.
+  const waitsAt = (take, time) => {
+    const at = take.first + Math.min(take.count - 1, Math.round(time * set.fps))
+    let n = 0
+    while (at + n < take.first + take.count && !set.contacts[at + n]) n++
+    return n
+  }
+  // The wait in the take gone to, and in the one left at `left` had it played on through this frame: at the rate it is played at, which is not always 1.
+  const change = (from, left, { take, time, rate }, fps) => ({ n: waitsAt(set.takes[take], time), stays: waitsAt(from, left + rate / fps) })
+  const over = ({ n, stays }) => n - Math.max(3, stays)
+  // A change that has to be refused, by one frame: read at a rate of 1, the turn it leaves seemed to have its shoe no sooner down than the one it goes to.
+  {
+    const fps = 30, go = (70 + 14) / 2, c = course({ asset, slope: 0, fps }), to = set.takes.findIndex(({ name }) => name === 'turn-sprint-180-c-left')
+    let from = null, left = 0, forced = null
+    for (let i = 0; i < go + 21 && !forced; i++) {
+      const { now } = c.step(i < 10 ? [] : ['ShiftLeft', i < go ? 'KeyW' : 'KeyS']).inst.matcher
+      if (i >= go && from?.name === 'turn-sprint-180-d-left' && Math.round((left + now.rate / fps) * set.fps) === 17) forced = { ...change(from, left, { take: to, time: 21 / set.fps, rate: now.rate }, fps), rate: now.rate }
+      from = set.takes[now.take]; left = now.time
+    }
+    assert.ok(forced, 'KeyW to KeyS, moment 14 at 30 Hz: no longer comes to frame 17 of turn-sprint-180-d-left')
+    console.log(`a change forced from turn-sprint-180-d-left at 17 to turn-sprint-180-c-left at 21, played at ${forced.rate.toFixed(2)}: a shoe is down ${forced.n} frames later, ${forced.stays} had it stayed`)
+    assert.deepEqual([forced.n, forced.stays], [5, 4], 'the forced change is not read as it is')
+    assert.ok(over(forced) > 0, 'a change to a longer wait for a shoe is let through')
+  }
   for (const fps of [30, 60]) {
     const q = fps / 60, slid = { b: [], e: [] }, waits = []
     for (const [there, back] of [['KeyW', 'KeyS'], ['KeyA', 'KeyD'], ['KeyD', 'KeyA']]) for (let moment = 0; moment < 48; moment += 2) {
@@ -497,14 +521,8 @@ console.log('character-turns: ok')
         const toes = [rig.toeL, rig.toeR].map((n) => [0, 2].map((a) => 10 * (anchor[a] + m[12 + a] + [0, 1, 2].reduce((v, k) => v + m[4 * k + a] * inst.worldMats[n * 16 + 12 + k], 0))))
         if (i >= go && inst.matched) turn ||= set.takes[inst.matcher.now.take].name.match(/^turn-sprint-.*/)?.[0] ?? ''
         const now = inst.matched ? inst.matcher.now : null, take = now && set.takes[now.take]
-        const waitsAt = (take, time) => {
-          const at = take.first + Math.min(take.count - 1, Math.round(time * set.fps))
-          let n = 0
-          while (at + n < take.first + take.count && !set.contacts[at + n]) n++
-          return n
-        }
         if (i >= go && now && now.cuts !== cuts && from?.name.startsWith('turn-sprint-180') && /^turn-.*-180-/.test(take.name)) {
-          waits.push({ n: waitsAt(take, now.time), stays: waitsAt(from, left + 1 / fps), where: `${there} to ${back}, moment ${moment}, ${from.name} to ${take.name} at ${now.time.toFixed(2)} s` })
+          waits.push({ ...change(from, left, now, fps), where: `${there} to ${back}, moment ${moment}, ${from.name} to ${take.name} at ${now.time.toFixed(2)} s` })
         }
         if (now) { cuts = now.cuts; from = take; left = now.time }
         if (after > 200 && after < 701 && toes.every((toe, k) => Math.hypot(toe[0] - was[k][0], toe[1] - was[k][1]) * fps > STANDS)) ms += 1000 / fps
@@ -512,7 +530,7 @@ console.log('character-turns: ok')
       }
       slid[turn.match(/^turn-sprint-180-([be])-/)?.[1]]?.push({ ms, where: `${there} to ${back}, moment ${moment}, ${turn}` })
     }
-    const over = ({ n, stays }) => n - Math.max(3, stays), late = waits.reduce((a, b) => over(b) > over(a) ? b : a)
+    const late = waits.reduce((a, b) => over(b) > over(a) ? b : a)
     const waited = `${waits.length} changes from a sprint turned right round to another turn at ${fps} Hz: at the worst a shoe of the new take is down ${late.n} of its frames later, ${late.stays} had it stayed (3 allowed, or as many; ${late.where})`
     console.log(waited)
     assert.ok(waits.length >= 20, `only ${waits.length} changes from a sprint turned right round at ${fps} Hz`)
