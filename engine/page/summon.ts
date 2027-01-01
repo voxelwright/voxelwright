@@ -78,7 +78,7 @@ export interface CarSummon {
   adopt(thing: Thing): void
   /** Loads and caches the default selection's car on an idle tick. */
   prewarm(): void
-  /** Each frame: the delivery notice says which way the car is now, and goes once it is got into, taken or lost. */
+  /** Each frame, once it is known which car F is for and where the camera is: the delivery notice says which way the car is now, and goes once it is got into, taken or lost. Nothing is asked with no such notice. */
   sync(): void
   clear(): void
   readonly car: Thing | null
@@ -114,6 +114,14 @@ const STRAIGHT = { in: 0.35, out: 0.55, least: { in: Math.PI / 90, out: Math.PI 
 const DRIVEN_OFF = 80
 /** The furthest off a valet sets a car down, and some (cells): a place beyond it is not its own yet. */
 const NEARBY = 1000
+
+/** A longer name than this is left out of the way to the car: the line has two rows of some 24 letters beside a phone message on a narrow window, and its key stands last. */
+const SHORT_NAME = 10
+/** What the notice says: the way to the car, or with none that it is this one, and how to get in. */
+export const deliveredSaid = (name: string, way: string | null, how: string) =>
+  way ? `Your ${name.length > SHORT_NAME ? 'car' : name} is ${way}: ${how}` : `This is your ${name}: ${how}`
+/** A key that orders a car, pressed: held down it repeats, and after a greeting those repeats come here (#3216). */
+export const summonKey = (order: () => void) => (e?: { repeat?: boolean }) => { if (!e?.repeat) order() }
 
 export const defaultCar: CarChoice = { model: 'saloon', color: 'Red' }
 
@@ -151,8 +159,9 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   let delivery: { notice: Notice | null; car: Thing; from: readonly number[] | null; way: number; straight: boolean } | null = null
 
   const dismissNotice = () => {
-    delivery?.notice?.()
+    const d = delivery
     delivery = null
+    d?.notice?.()
   }
   /** What the notice says now; `way` and `straight` are kept until the player has turned well past its edge. Null once there is no such car to walk to. */
   const deliveredWords = (d: NonNullable<typeof delivery>): string | null => {
@@ -167,13 +176,14 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     const pad = typeof document !== 'undefined' && document.documentElement.dataset?.input === 'pad', touch = !pad && isTouch()
     const press = `press ${pad ? '△ / Y' : actions.glyph('vehicle', 'keyboard')}`, name = (d.car.name || 'car').slice(0, 32)
     // The car F is for just now, by the prompt's own rule: beside another like it the notice goes on pointing to this one.
-    if (opts.alive.near === d.car) return `This is your ${name}: ${touch ? 'tap the wheel' : press}`
-    let way: string | undefined
+    if (opts.alive.near === d.car) return deliveredSaid(name, null, touch ? 'tap the wheel' : press)
+    let way = 'nearby'
+    if (!at) { d.way = -1; d.straight = false }
     if (at && where && d.from) {
       const x = at[0] - eye.x, z = at[2] - eye.z, off = Math.atan2(x, -z) - eye.yaw
       const turned = (from: number) => Math.atan2(Math.sin(off - from), Math.cos(off - from))
       if (d.way < 0 || Math.abs(turned(d.way * Math.PI / 2)) > Math.PI / 4 + EDGE) d.way = (Math.round(turned(0) / (Math.PI / 2)) + 4) % 4
-      way = WAYS[d.way]
+      way = WAYS[d.way]!
       // Half its width as seen from there: its length across the line to it, and its breadth.
       const { size, motor } = d.car, long = motor.front < 2 ? 0 : 2, away = Math.max(1, Math.hypot(x, z)), [fx, , fz] = where.front
       const half = Math.atan((Math.abs(fx * z - fz * x) * size[long] + Math.abs(fx * x + fz * z) * size[2 - long]) / 2 / away / away)
@@ -181,7 +191,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       d.straight = d.way === 0 && Math.abs(side) < Math.max(STRAIGHT.least[edge], half * STRAIGHT[edge])
       if (d.way === 0) way = d.straight ? 'straight ahead' : `ahead, to the ${side > 0 ? 'right' : 'left'}`
     }
-    return `Your ${name} is ${way ?? 'nearby'}: walk up to it${touch ? ', look at it and tap the wheel' : ` and ${press}`}`
+    return deliveredSaid(name, way, touch ? 'look at it and tap the wheel' : press)
   }
   const isTouch = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 
@@ -630,10 +640,13 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         active = result
         dismissNotice()
         report('delivered')
-        delivery = { notice: null, car: result, from: null, way: -1, straight: false }
-        const words = deliveredWords(delivery)
-        if (words) delivery.notice = opts.hud.notice(words, TOLD_MS, undefined, { yields: true }) ?? null
-        else delivery = null
+        const told: NonNullable<typeof delivery> = { notice: null, car: result, from: null, way: -1, straight: false }
+        const words = deliveredWords(told)
+        if (words) {
+          delivery = told
+          // (Ended late, it is not the next one's end.)
+          told.notice = opts.hud.notice(words, TOLD_MS, undefined, { yields: true, ended: () => { if (delivery === told) delivery = null } }) ?? null
+        }
         return result
       } finally {
         clearTimeout(timer)

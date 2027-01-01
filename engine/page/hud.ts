@@ -62,10 +62,11 @@ export interface Hud {
   choose(text: string, options: readonly string[]): Promise<number>
   /**
    * A short notice that goes by itself. Returns a handle to clear it early. One that `yields` is there only while no other
-   * is: any other notice takes its place at once, and it comes back after that for what is left of its own time, which
-   * runs on meanwhile. Its words can be changed while it is up (`say`).
+   * is: any other notice takes its place at once, and it comes back once that has left the picture, for what is left of
+   * its own time, which nothing holds. Its words can be changed while it is up (`say`). `ended` is called once when it is
+   * over, by its time or cleared.
    */
-  notice(text: string, ms?: number, iconUrl?: string, how?: { yields?: boolean }): Notice | void
+  notice(text: string, ms?: number, iconUrl?: string, how?: { yields?: boolean; ended?(): void }): Notice | void
   /** The card of controls (while mounted): a title and pairs of key and what it does. Null takes it away. */
   card(card: { title: string; note?: string; rows: readonly (readonly [string, string])[] } | null): void
   /** A cue beside a place in the world, kept there as the eye moves until it is removed. `at` is asked every frame. With `tap` it can be touched or clicked, and does that: on a phone there is no E. */
@@ -329,10 +330,13 @@ export function hud(input: Input): Hud {
   }, { passive: true })
   document.addEventListener('visibilitychange', () => holdNotices(heldNow()))
   /** The notice that gives way to any other (one at a time), and its own paragraph, in the page or not. */
-  let yielding: { at: HTMLElement; put(): void } | null = null
-  const notice = (text: string, ms = 4000, iconUrl?: string, how?: { yields?: boolean }): Notice => {
+  let yielding: { at: HTMLElement; until: number; put(): void } | null = null
+  const live = () => notices.querySelectorAll<HTMLElement>('p:not([data-exiting="1"])')
+  const fading = () => notices.querySelector('p[data-exiting="1"]')
+  /** Shows it again with no other left: one that fades still lies where it would stand, and is waited for. */
+  const giveBack = () => { if (yielding && performance.now() < yielding.until && !live().length && !fading()) yielding.put() }
+  const notice = (text: string, ms = 4000, iconUrl?: string, how?: { yields?: boolean; ended?(): void }): Notice => {
     // Bound active notice stack to 2 so a pair (e.g. a new rule's name plus its "could not do yet" note) both stay readable.
-    const live = () => notices.querySelectorAll<HTMLElement>('p:not([data-exiting="1"])')
     yielding?.at.remove()
     while (!how?.yields && live().length >= 2) live()[0]?.remove()
     const n = document.createElement('p')
@@ -356,9 +360,8 @@ export function hud(input: Input): Hud {
       if (need > cssTop) notices.style.top = `${Math.ceil(need / noticeZoom)}px`
       notices.append(n)
     }
-    const mine = how?.yields ? { at: n, put } : null
-    if (mine) yielding = mine
-    if (!mine || !live().length) put()
+    const mine = how?.yields ? { at: n, until: performance.now() + ms, put } : null
+    if (mine) { yielding = mine; giveBack() } else put()
     let done = false, left = ms, since = 0, timer: ReturnType<typeof setTimeout> | undefined
     const run = {
       hold() { if (timer === undefined) return; clearTimeout(timer); timer = undefined; left -= performance.now() - since },
@@ -371,11 +374,12 @@ export function hud(input: Input): Hud {
       running.delete(run)
       popLayoutRemove(n, 150, instant)
       if (mine && yielding === mine) yielding = null
-      if (!live().length) yielding?.put()
+      if (fading()) setTimeout(giveBack, 160); else giveBack()
       if (!live().length && !lookCue.parentNode) notices.style.top = ''
+      how?.ended?.()
     }
-    running.add(run)
-    if (!noticesHeld) run.go()
+    if (mine) timer = setTimeout(clear, ms)
+    else { running.add(run); if (!noticesHeld) run.go() }
     return Object.assign(() => clear(true), { say: (next: string) => { if (!done && words.data !== next) words.data = next } })
   }
   const lookCue = document.createElement('div')

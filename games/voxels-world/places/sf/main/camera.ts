@@ -118,7 +118,7 @@ export interface CameraAndEntryController {
   readonly garagesWanted: boolean
   readonly arrivalAsked: boolean
   readonly first: First | null
-  readonly own: { use: () => boolean | void; actionKey?: (code: string, e?: KeyboardEvent) => boolean; readonly keys: Map<string, () => void> }
+  readonly own: { use: () => boolean | void; actionKey?: (code: string, e?: KeyboardEvent) => boolean; readonly keys: Map<string, (e?: KeyboardEvent) => void> }
   handleRadioKey(code: string, e?: KeyboardEvent): boolean
   ahead: readonly [number, number, number] | null
   shot: CameraShot | null
@@ -266,14 +266,14 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     if (actions.matches('radioPrevTrack', code) && ears?.radio.state.active) { void ears.radio.prevTrack(); return true }
     return false
   }
-  const own: { use: () => boolean | void; actionKey?: (code: string, e?: KeyboardEvent) => boolean; readonly keys: Map<string, () => void> } = { use: (): boolean | void => {}, keys: new Map<string, () => void>() }
+  const own: { use: () => boolean | void; actionKey?: (code: string, e?: KeyboardEvent) => boolean; readonly keys: Map<string, (e?: KeyboardEvent) => void> } = { use: (): boolean | void => {}, keys: new Map() }
   controls.push({
     name: 'moving',
     use: () => own.use(),
     key: (code, e) => {
       if (handleRadioKey(code, e)) return true
       const act = own.keys.get(code)
-      if (act) { act(); return true }
+      if (act) { act(e); return true }
       return !!own.actionKey?.(code, e)
     },
     wheel: (deltaY) => {

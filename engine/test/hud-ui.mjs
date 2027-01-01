@@ -7,6 +7,8 @@
 //   - by touch, the open bar's keys and a question's answers are 44 px.
 //
 //   node test/hud-ui.mjs
+import { fleetModels } from '../page/valet-models.ts'
+import { deliveredSaid } from '../page/summon.ts'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
@@ -186,7 +188,39 @@ try {
   await p.evaluate(() => window.__car())
   await see(300)
   check(line.join(' / ') === 'Mission failed / Your car is behind you / ', `come while another is up it waits for it, and cleared it is gone (${line.join(' / ')})`)
+  line.length = 0
+  // (Its time is its own: a pointer resting on another notice, or a page put away, holds that one and not this.)
+  await p.evaluate(() => { window.__ended = 0; window.__over.notice('Mission failed', 900); window.__over.notice('Your car is behind you', 1000, undefined, { yields: true, ended: () => window.__ended++ }) })
+  const at = await p.evaluate(() => { const r = document.querySelector('#notices p').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })
+  await p.mouse.move(...at)
+  await see(1500)
+  const told = await p.evaluate(() => window.__ended)
+  await p.mouse.move(5, 700)
+  await see(1100)
+  check(line.join(' / ') === 'Mission failed / ' && told === 1, `held under the pointer, another notice does not hold the time of the one it covers (${line.join(' / ')}), whose owner is told when that is over (${told} times)`)
+  // (Come before the other goes, and come while it fades.)
+  const meets = (wait) => p.evaluate(async (wait) => {
+    window.__over.notice('Mission failed', 300)
+    for (const end = performance.now() + 2000; wait && performance.now() < end && !document.querySelector('#notices p[data-exiting]');) await new Promise(requestAnimationFrame)
+    const clear = window.__over.notice('Your car is behind you', 3000, undefined, { yields: true })
+    let most = 0, back = false
+    for (const end = performance.now() + 1000; performance.now() < end;) { const all = [...document.querySelectorAll('#notices p')]; most = Math.max(most, all.length); back ||= all.some((n) => n.textContent.startsWith('Your car')); await new Promise(requestAnimationFrame) }
+    clear(); return { most, back }
+  }, wait)
+  const both = [await meets(false), await meets(true)]
+  check(both.every((b) => b.most === 1 && b.back), `it comes once the other has left the picture, never over it (${both.map((b) => `${b.most} at most at once, ${b.back ? 'back' : 'not back'}`).join('; ')})`)
   await p.close()
+  // ── What is said of a car by valet fits the two lines it gets beside a phone message on a narrow window (#3216) ──
+  const narrow = await open({ viewport: { width: 1024, height: 720 } })
+  const lines = ['straight ahead', 'ahead, to the left', 'ahead, to the right', 'on your right', 'on your left', 'behind you', 'nearby', null].flatMap((way) => Object.values(fleetModels).flatMap((name) => ['press F', 'press △ / Y'].map((how) => deliveredSaid(name, way, how))))
+  const cut = await narrow.evaluate((lines) => {
+    const toast = document.createElement('div'); toast.dataset.panel = 'phone-toast'; toast.className = 'show'; document.body.append(toast)
+    const wide = getComputedStyle(document.getElementById('notices')).maxWidth, over = []
+    for (const words of lines) { const clear = window.__over.notice(words, 5000), n = document.querySelector('#notices p'); if (n.scrollHeight > n.clientHeight + 1) over.push(`${words} (${n.scrollHeight} px of ${n.clientHeight})`); clear() }
+    return { wide, over }
+  }, lines)
+  check(cut.wide === '244px' && cut.over.length === 0, `every line of it, of ${lines.length}, shows its key at 1024 px beside a phone message (${cut.wide} wide; ${cut.over.length} cut${cut.over[0] ? `: ${cut.over.slice(0, 3).join('; ')}` : ''})`)
+  await narrow.close()
 
   // ── By touch the open bar's keys, a picture's × and a question's answers are 44 px (#387) ──
   const phone = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })

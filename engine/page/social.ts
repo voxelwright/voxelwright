@@ -18,6 +18,8 @@ import type { Person } from './people.ts'
 export const SOCIAL_RANGE_CELLS = 60
 /** How long after a greeting has left the screen its key is still meant for it (ms): a press lands 200 to 500 ms after what was seen, and under this key is a car by valet (#3216). */
 export const LATE_GREETING_MS = 500
+/** How far off they may be by then (cells): out of reach at 6 m, and as far again as the two walk or run apart in that time. */
+const LATE_RANGE_CELLS = 90
 /** Full forward view cone angle in degrees (±35° from forward). */
 export const SOCIAL_CONE_DEG = 70
 /** Maximum vertical height difference in cells (3.5 m) so roof/below-floor NPCs are excluded. */
@@ -155,8 +157,8 @@ export interface SocialOptions {
   district?: () => string
   /** Whether free-text Talk / Mind input is available in this world. */
   canTalk?: () => boolean
-  /** Whether a local person is knocked down or dead: a greeting pressed just too late is not said to them (#3216). */
-  isDown?: (seed: number) => boolean
+  /** Whether somebody is knocked down, dead or riding: a greeting pressed just too late is not said to them (#3216). */
+  isAway?: (who: SocialCandidate) => boolean
   /** Invoked when an exchange hits `escalateToMind: true` (e.g. 3rd Greet or high-tension confrontation). */
   onEscalateToMind?: (target: SocialTarget, result: SocialResult) => void
   /** Invoked when the player clicks the `[↵] Talk` nudge to open/focus the Talk input. */
@@ -912,7 +914,7 @@ export function createSocial(opts: SocialOptions): SocialController {
   const barks = createLocalBarks()
 
   // Local pedestrian observation cache (populated during folk.draw via observeLocal).
-  const localCandidates = new Map<string, { candidate: SocialCandidate; seenAt: number }>()
+  const localCandidates = new Map<string, { candidate: SocialCandidate; seenAt: number; down: boolean }>()
   const localSpeech = new Map<number, { text: string; until: number }>()
   // Tracks actors that were recently antagonized (remote or local) so `[F] Defuse` appears cleanly.
   const antagonized = new Map<string, number>()
@@ -1464,13 +1466,14 @@ export function createSocial(opts: SocialOptions): SocialController {
     return merged
   }
 
-  /** The one just lost as they are now, or null if they are gone: no longer in the street, in a car, down or dead. */
+  /** The one just lost as they are now, or null if they are not to be greeted: gone, far off, on another floor, in a car, down or dead. */
   const stillAbout = (who: SocialTarget): SocialTarget | null => {
     const { id, remote } = who.candidate
-    const local = localCandidates.get(id)
-    const now = remote ? opts.candidates?.().find((c) => c?.id === id)
-      : local && local.seenAt >= framedBefore && !(local.candidate.seed !== undefined && opts.isDown?.(local.candidate.seed)) ? local.candidate : undefined
-    return now ? { ...who, candidate: now } : null
+    const local = localCandidates.get(id), me = opts.observer()
+    const now = remote ? opts.candidates?.().find((c) => c?.id === id) : local && local.seenAt >= framedBefore && !local.down ? local.candidate : undefined
+    if (!now || !me || opts.isAway?.(now)) return null
+    const far = Math.hypot(now.at[0] - me.at[0], now.at[2] - me.at[2])
+    return far > LATE_RANGE_CELLS || Math.abs(now.at[1] - me.at[1]) > SOCIAL_MAX_DY_CELLS ? null : { ...who, candidate: now, distanceCells: far, distanceM: Number((far / 10).toFixed(2)) }
   }
 
   // Push a non-solid mode on `input` so G/H/F only trigger when a target is actively locked, and G for a moment after.
@@ -1571,6 +1574,8 @@ export function createSocial(opts: SocialOptions): SocialController {
           const id = `local:${p.seed}`
           localCandidates.set(id, {
             seenAt: nowMs,
+            // (Up to 0.3 they are sitting up, people.ts.)
+            down: (p.down ?? 0) > 0.3,
             candidate: {
               id,
               name: p.name?.trim() || 'Resident',

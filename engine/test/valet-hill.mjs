@@ -5,14 +5,14 @@
 //
 //   node test/valet-hill.mjs
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { serve } from './kit.mjs'
 import { createLab, loadCar, openCore, rotate } from './lib/drive-lab.ts'
 import { enterRank } from '../page/hud-enter.ts'
 import { setHuskStreet } from '../page/husk-car.ts'
-import { createCarSummon } from '../page/summon.ts'
+import { createCarSummon, summonKey } from '../page/summon.ts'
 import { LIVING, LOG, STATE } from '../serve/protocol.ts'
 
 const failures = []
@@ -102,22 +102,25 @@ async function told(yaw, more = {}) {
     things: [], riding: null, aboard: [],
     company: () => alive.aboard,
     // What F is for, by the prompt's own rule (page/hud-enter.ts).
-    get near() { return alive.things.find((t) => t.alive && enterRank([me.x, t.at[1], me.z], Math.sin(me.yaw), -Math.cos(me.yaw), { x: t.at[0], y: t.at[1], z: t.at[2], fx: 1, fz: 0, halfLong: size[0] / 2, halfWide: size[2] / 2 }) !== null) ?? null },
-    where: (t) => ({ at: t.at, rot: [0, 0, 0, 1], front: [1, 0, 0] }),
-    spawn: async (data) => { const s = data.spots?.[0], t = { ...data, id: 41, alive: true, at: s ? [s.x, s.y, s.z] : [...data.low] }; alive.things.push(t); return t },
+    get near() { let best = null, least = Infinity; for (const t of alive.things) { const rank = t.alive ? enterRank([me.x, t.at[1], me.z], Math.sin(me.yaw), -Math.cos(me.yaw), { x: t.at[0], y: t.at[1], z: t.at[2], fx: 1, fz: 0, halfLong: size[0] / 2, halfWide: size[2] / 2 }) : null; if (rank !== null && rank < least) { least = rank; best = t } } return best },
+    asked: 0,
+    where: (t) => { alive.asked++; return t.lost ? null : { at: t.at, rot: [0, 0, 0, 1], front: [1, 0, 0] } },
+    spawn: async (data) => { const s = data.spots?.[0], t = { ...data, id: 41 + alive.things.length, alive: true, at: s ? [s.x, s.y, s.z] : [...data.low] }; alive.things.push(t); return t },
     place: (t, at) => { t.at = [...at] }, vanish: (t) => { t.alive = false },
   }
   const valet = createCarSummon({
     land: core, alive, street: () => null, ways, loadFleetCar: async () => making,
     // The camera as the game has it: `back` of the player and `aside` of them, to the right (cells).
     origin: () => ({ ...me }), eye: () => ({ x: me.x - Math.sin(me.yaw) * me.back + Math.cos(me.yaw) * me.aside, z: me.z + Math.cos(me.yaw) * me.back + Math.sin(me.yaw) * me.aside, yaw: me.yaw }),
-    hud: { notice: (text, ms = 4000) => { const n = { text, until: now + ms, said: [text] }; shown.push(n); return Object.assign(() => { n.until = -1 }, { say: (next) => { if (next !== n.text) n.said.push(n.text = next) } }) } }, ...more,
+    hud: { notice: (text, ms = 4000, icon, how) => { const n = { text, until: now + ms, said: [text], end: () => { if (n.over) return; n.over = true; n.until = -1; how?.ended?.() } }; shown.push(n); return Object.assign(n.end, { say: (next) => { if (next !== n.text) n.said.push(n.text = next) } }) } }, ...more,
   })
   const thing = await valet.summon({ model: car.id, color: 'Red' })
   return {
     me, thing, alive, valet, said: () => shown.at(-1).said.length, end: () => { performance.now = was },
+    /** Another car of the same model and paint, made as any car is. */
+    twin: async (x, z) => { const t = await alive.spawn({ ...making, low: [0, 0, 0] }); t.at = [x, thing.at[1], z]; return t }, shown,
     to: () => Math.atan2(thing.at[0] - me.x, -(thing.at[2] - me.z)),
-    read(seconds = 0.5) { for (let i = 0; i < seconds * 60; i++) { now += 1000 / 60; valet.sync() } return shown.filter((n) => n.until > now).map((n) => n.text).join(' | ') },
+    read(seconds = 0.5) { for (let i = 0; i < seconds * 60; i++) { now += 1000 / 60; for (const n of shown) if (n.until <= now) n.end(); valet.sync() } return shown.filter((n) => n.until > now).map((n) => n.text).join(' | ') },
   }
 }
 for (const [how, more] of [['alone', {}], ['in a shared world', { shared: true }]]) {
@@ -125,13 +128,16 @@ for (const [how, more] of [['alone', {}], ['in a shared world', { shared: true }
   try {
     const way = t.to(), sides = [0, Math.PI / 2, Math.PI, -Math.PI / 2].map((off) => { t.me.yaw = way - off; return t.read() })
     check(sides.every((s) => /\bF\b/.test(s)), `${how}: for the first seconds a notice names the key (${JSON.stringify(sides[0])})`)
-    check(new Set(sides).size === 4, `${how}: it reads otherwise with the car ahead, to the right, behind and to the left (${new Set(sides).size} of 4 differ)`)
+    Object.assign(t.me, { z: t.thing.at[2] + 120, x: t.thing.at[0] })
+    const exact = [0, 20, -20, 90, 180, -90].map((d) => { t.me.yaw = t.to() - d * Math.PI / 180; return t.read() })
+    check(exact.join('|') === ['straight ahead', 'ahead, to the right', 'ahead, to the left', 'on your right', 'behind you', 'on your left'].map((w) => `Your Marconi 3 is ${w}: press F`).join('|'), `${how}: it says where the car is from the way they look (${exact.join(' | ')})`)
     t.me.yaw = way + Math.PI
     check(t.read(6) !== '', `${how}: 8 s on, the car behind them and not yet reached, they are still told`)
     // A metre from its side, looking at it; then as near a car just like it, 12 m further along the street.
     const [x, , z] = t.thing.at, beside = (cx) => { Object.assign(t.me, { x: cx, z: z + size[2] / 2 + 10, yaw: 0 }); return t.read() }
-    const own = beside(x), twin = beside(x + 120)
-    check(own !== twin, `${how}: beside the one delivered it reads otherwise than beside another like it (${JSON.stringify(own)}, ${JSON.stringify(twin)})`)
+    await t.twin(x + 120, z)
+    const own = beside(x), twin = beside(x + 120), hers = t.alive.near !== t.thing && !!t.alive.near
+    check(hers && own === 'This is your Marconi 3: press F' && twin === 'Your Marconi 3 is on your left: press F', `${how}: beside the one delivered it says so, and beside another like it, with F for that one, where theirs is (${JSON.stringify(own)}, ${JSON.stringify(twin)})`)
     t.alive.riding = t.thing
     check(t.read() === '', `${how}: once they are in it nothing is said`)
   } finally { t.end() }
@@ -151,11 +157,35 @@ for (const [how, more] of [['alone', {}], ['in a shared world', { shared: true }
     const [at19, at21, at40] = [walked.read(19), walked.read(2), walked.read(19)]
     check(at19 !== '' && at21 === '' && at40 === '', `${how}: walked away from, it is up for 19 s, gone at 21 s and does not come back`)
   } finally { walked.end() }
+  const between = await told(0, more)
+  try {
+    // Between the two, a metre from each: F goes over to the other in the frame they turn to it, and so does the notice.
+    const [x, , z] = between.thing.at, other = await between.twin(x, z + size[2] + 20)
+    Object.assign(between.me, { x, z: z + size[2] / 2 + 10, yaw: 0 })
+    const own = between.read(1 / 60)
+    between.me.yaw = Math.PI
+    const then = between.read(1 / 60)
+    check(own === 'This is your Marconi 3: press F' && between.alive.near === other && then === 'Your Marconi 3 is behind you: press F', `${how}: between two alike, turned from theirs to the other, it stops saying it is theirs in that frame (${JSON.stringify(then)})`)
+    // A body swapped for another has no place for a moment: the last one's is not said for it.
+    between.me.z += 100; between.read(1 / 60); between.thing.lost = true
+    const nowhere = between.read(1 / 60)
+    between.thing.lost = false; between.me.yaw = 0
+    check(nowhere === 'Your Marconi 3 is nearby: press F' && between.read(1 / 60) === 'Your Marconi 3 is straight ahead: press F', `${how}: with no place known for it, it is nearby and no way is said (${JSON.stringify(nowhere)})`)
+    between.read(21)
+    const asked = between.alive.asked
+    between.read(10)
+    check(between.alive.asked === asked, `${how}: once its time is over nothing is asked of the car any more (${between.alive.asked - asked} times in 600 frames)`)
+  } finally { between.end() }
   const again = await told(0, more)
   try {
     again.read(1)
     const second = await again.valet.summon({ model: car.id, color: 'Blue' })
     check(!!second && second !== again.thing && again.read().split(' | ').length === 1, `${how}: sent for again, one notice, of the new car`)
+    // (The first one's end, come late, is not the second's.)
+    again.shown[0].over = false; again.shown[0].end()
+    again.me.z += 100
+    const were = again.read(1 / 60); again.me.yaw += Math.PI
+    check(again.read(1 / 60) !== were, `${how}: the end of an old notice leaves the new one at work`)
   } finally { again.end() }
 }
 {
@@ -176,7 +206,7 @@ for (const [how, more] of [['alone', {}], ['in a shared world', { shared: true }
     globalThis.document = { documentElement: { dataset: { input: 'pad' } } }
     const pad = t.read()
     globalThis.matchMedia = media; globalThis.document = page
-    check(/press F$/.test(keyed) && /look at it and tap the wheel$/.test(touch) && /press △ \/ Y$/.test(pad), `it names the control in use (${[keyed, touch, pad].map((w) => w.split(': ')[1]).join('; ')})`)
+    check(/press F$/.test(keyed) && /: look at it and tap the wheel$/.test(touch) && /press △ \/ Y$/.test(pad), `it names the control in use (${[keyed, touch, pad].map((w) => w.split(': ')[1]).join('; ')})`)
   } finally { t.end() }
 }
 // Several cars like it in view at once, as on a street of San Francisco (#3216): turning slowly across them all, `straight
@@ -241,6 +271,22 @@ console.log('among others like it')
     } finally { t.end() }
   }
   check(edges >= 16 && flips === 0, `a shake of half a degree at the ${edges} edges met changes nothing (${flips} times)`)
+}
+
+// ── The page's own wiring of it, where a wrong order or a dropped event shows in no function alone ──
+console.log('in the page')
+{
+  const main = join(import.meta.dirname, '../../games/voxels-world/places/sf/main'), [loop, ui, camera] = ['frame-loop.ts', 'local-ui.ts', 'camera.ts'].map((f) => readFileSync(join(main, f), 'utf8'))
+  const chosen = loop.indexOf('alive.frame(dt)'), spells = loop.indexOf('ph?.stepSpells(dt)'), told = loop.indexOf('ph?.sayDelivered?.()')
+  check(told > spells && spells > chosen && chosen > 0 && !/watchers\.add\([^\n]*carSummon\.sync/.test(ui), 'the notice is brought up to date after the frame has chosen the car F is for, and moved the camera')
+  check(/eye: \(\) => \{ const v = view\(\)/.test(ui), 'the way is from the view the picture is drawn with, a film\'s camera too')
+  // G held: its greeting goes and the keyboard repeats it into the modes below.
+  let ordered = 0
+  const key = summonKey(() => { ordered++ })
+  key({ repeat: true }); key({ repeat: true })
+  const held = ordered
+  key({ repeat: false }); key()
+  check(held === 0 && ordered === 2 && /const onSummonKey = summonKey\(/.test(ui) && /if \(act\) \{ act\(e\)/.test(camera), `held down, the key orders nothing, and pressed it does (${held} by repeats, ${ordered} by 2 presses)`)
 }
 
 // ── In a shared world ──

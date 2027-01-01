@@ -700,6 +700,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         steerParts.end('governor')
         // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
         ph?.stepSpells(dt)
+        ph?.sayDelivered?.()
         steerParts.end('spells')
       } else {
         controls.turn()
