@@ -349,6 +349,9 @@ test('one HUD strip updates in place and leaves ordinary notices alone on a tool
   }
   Object.assign(document, { createElement: () => strip })
   const frame = strikeHud(notices as unknown as HTMLElement, tool)
+  // Opted in, its casing is drawn in the world's picture (hw-ui/dom.ts), which is shown later than the page: the words went and it stayed, empty.
+  assert.equal(strip.dataset.vxSurface, 'hardware')
+  assert.equal('vxGpuReady' in strip.dataset, false, 'casing and words are one element, and go together')
   t.mock.timers.enable({ apis: ['setTimeout'] })
   assert.ok(controls.press)
   frame(16)

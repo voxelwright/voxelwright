@@ -34,6 +34,7 @@ const EXTRA_GATES = [
   [/^kits\/(?:combat\/powered-strike\.ts|test\/motion\/(?:course\.mjs|(?:powered-strike|sustained-run)(?:\.test)?\.ts))$/, ['powered-strike']],
   [/^(?:engine\/page\/(?:lights|lights-cluster|march\/globals)\.ts|games\/voxels-world\/places\/sf\/main\/local-lights\.ts|kits\/open-world\/street\/(?:models-render|traffic-system)\.ts|kits\/vehicles\/living\/[^/]+\.ts)$/, ['daylight-beams', 'light-budget']],
   [/^games\/voxels-world\/places\/sf\/main\/(?:local-strike|physics-bridge)\.ts$/, ['powered-strike']],
+  [/^engine\/page\/step-round\.ts$/, ['powered-strike']],
   [/^kits\/open-world\/street\/(?:brake-lamp|models-render)\.ts$/, ['brake-lamps']],
 ]
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
@@ -48,7 +49,7 @@ export const RULES = [
   [/^(?:engine|kits|games\/voxels-world)\/test\/(unit\/[\w./-]+|[\w./-]+\/[\w.-]+\.test)\.mjs$/, 'nested test script', (m) => m[1]],
   [/^kits\/test\/brake-lamps\.test\.ts$/, "a street car's brake lamps (#3137)", ['brake-lamps']],
   [/^games\/voxels-world\/test\/intro-sim\.mjs$/, "the opening's stand-in street", ['intro-chase', 'intro-pacing']],
-  [/^games\/voxels-world\/test\/powered-strike\.test\.ts$/, 'SF powered strike integration', ['powered-strike']],
+  [/^games\/voxels-world\/test\/powered-(?:strike|line)\.test\.ts$/, 'SF powered strike integration', ['powered-strike']],
   [/^kits\/test\/daylight-beams\.test\.ts$/, "street cars' automatic beams under a bright sky (#3120)", ['daylight-beams']],
   [/^games\/voxels-world\/test\/lib\/garage-city\.mjs$/, "the buildings the driving checks cut a garage and the showroom out of (#2580)", ['core', 'types', 'house-rooms', 'garages', 'heist', 'walkin-offframe', 'ffi-abi']],
   [/^(?:kits|games\/voxels-world)\/test\/([a-z0-9.-]+)\.mjs$/, 'gameplay integration check', (m) => m[1]],
