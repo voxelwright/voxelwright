@@ -8,9 +8,9 @@ import { registerBuiltInExtensions } from './extensions.ts'
 import { createBridgeTransport, createDirectT3Transport } from './transport.ts'
 import type { StudioCtx, StudioEngineHandle, StudioExtension, T3Transport } from './types.ts'
 import { createStudioUI, type StudioUIHandle } from './ui.ts'
-import { connectDevShaderEvents, createLiveMarchHotSwapTarget, createShaderHotswapClient } from '../shader-hotswap.ts'
 
 const CONN_STORAGE_KEY = 'voxelwright.studio.bridge.v1'
+const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1']
 
 interface SavedBridgeParams {
   bridgeUrl: string
@@ -66,6 +66,22 @@ export interface StudioRuntimeHandle {
   dispose(): void
 }
 
+/**
+ * The dev server's shader hot-swap client (`engine/serve.ts`), or null where there is none to talk to.
+ *
+ * `../shader-hotswap.ts` must stay a dynamic import. A static SF page takes this file from `/__vw-studio/`, where
+ * `studioModuleHandler` (engine/studio/game-hub.ts) serves `page/studio/`, `kit/src/` and `page/workbench-knobs.ts`
+ * and answers 404 for the rest: one static import from outside those and Studio does not load there at all. It has no
+ * `/__dev/shader-events` either, so a page booted from it does not ask for the module.
+ */
+async function loadShaderHotswap(headless: boolean): Promise<typeof import('../shader-hotswap.ts') | null> {
+  if (headless || !LOOPBACK_HOSTS.includes(location.hostname) || typeof EventSource !== 'function') return null
+  try {
+    if (new URL(import.meta.url).pathname.startsWith('/__vw-studio/')) return null
+    return await import('../shader-hotswap.ts')
+  } catch { return null /* dev shader hot-swap unavailable */ }
+}
+
 export async function bootStudio(opts: {
   engine: StudioEngineHandle
   canvas: HTMLCanvasElement
@@ -74,7 +90,7 @@ export async function bootStudio(opts: {
   const qp = new URLSearchParams(location.search)
   const headless = qp.get('headless') === '1'
   let { bridgeUrl, secret, sessionId } = readAndCleanBridgeParams()
-  if ((!bridgeUrl || !secret) && !headless && ['127.0.0.1', 'localhost', '::1'].includes(location.hostname)) {
+  if ((!bridgeUrl || !secret) && !headless && LOOPBACK_HOSTS.includes(location.hostname)) {
     try {
       const boot = await fetch('/studio/bootstrap').then((r) => (r.ok ? r.json() : null)) as { active?: boolean; url?: string; secret?: string } | null
       if (boot?.active && boot.url && boot.secret) {
@@ -83,6 +99,10 @@ export async function bootStudio(opts: {
       }
     } catch { /* direct T3 mode fallback */ }
   }
+
+  // Awaited before anything is opened: from here to the returned handle nothing waits, so `dispose()` always finds the
+  // event stream it has to close.
+  const shaderHotswap = await loadShaderHotswap(headless)
 
   const transport: T3Transport = bridgeUrl && secret
     ? createBridgeTransport(bridgeUrl, secret)
@@ -154,12 +174,14 @@ export async function bootStudio(opts: {
   }
 
   let devShaderEvents: { readonly close: () => void } | null = null
-  if (!headless && ['127.0.0.1', 'localhost', '::1'].includes(location.hostname) && typeof EventSource === 'function') {
-    const hotswapClient = createShaderHotswapClient({
-      march: createLiveMarchHotSwapTarget(engine.march),
-      onNotice: (text, ms) => engine.hud.notice(text, ms),
-    })
-    devShaderEvents = connectDevShaderEvents({ client: hotswapClient })
+  if (shaderHotswap) {
+    try {
+      const hotswapClient = shaderHotswap.createShaderHotswapClient({
+        march: shaderHotswap.createLiveMarchHotSwapTarget(engine.march),
+        onNotice: (text, ms) => engine.hud.notice(text, ms),
+      })
+      devShaderEvents = shaderHotswap.connectDevShaderEvents({ client: hotswapClient })
+    } catch { /* dev shader hot-swap unavailable */ }
   }
 
   const handle: StudioRuntimeHandle = {
