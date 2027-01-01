@@ -1626,12 +1626,13 @@ test('the guard of stdout does not go round in circles where stderr is the same 
   assert.equal(both.take(), 'said\nstray\n{"id":1}\n')
 })
 
-test('importing the MCP server leaves stdout and the console as they were (#3004)', (t) => {
+for (const [file, handler] of [['engine/studio/mcp.ts', 'createMcpHandler'], ['engine/sound/workbench/mcp.ts', 'createAudioMcpHandler']]) test(`importing ${file} leaves stdout and the console as they were (#3004)`, (t) => {
   const home = scratch(t)
   const { status, stdout, stderr } = node(['--input-type=module', '-e', `
     const { write } = process.stdout, methods = { ...console }
-    const { createMcpHandler } = await import('./engine/studio/mcp.ts')
-    if (typeof createMcpHandler !== 'function') throw Error('no handler')
+    const { ${handler} } = await import('./${file}')
+    if (typeof ${handler} !== 'function') throw Error('no handler')
+    if (process.stdout.listenerCount('error') || process.stderr.listenerCount('error')) throw Error('the streams are listened to')
     if (process.stdout.write !== write || Object.hasOwn(process.stdout, 'write')) throw Error('stdout.write changed')
     for (const [name, method] of Object.entries(methods)) if (console[name] !== method) throw Error('console.' + name + ' changed')
     console.log('still stdout')`], { env: { ...process.env, HOME: home } })
@@ -1639,32 +1640,50 @@ test('importing the MCP server leaves stdout and the console as they were (#3004
   assert.equal(stdout, 'still stdout\n')
 })
 
-/** The stdio server as an agent starts it, in front of a bridge that is not one: its replies, its stderr and how it ended. */
-async function stdioServer(t, messages, nodeArgs = []) {
-  const secret = 'not-a-real-secret', asked = []
+/** The two stdio servers, each with how it is told which server to ask and what header it sends the secret in. */
+const STDIO_SERVERS = {
+  game: { file: 'engine/studio/mcp.ts', to: '--bridge', header: 'x-studio-secret' },
+  audio: { file: 'engine/sound/workbench/mcp.ts', to: '--url', header: 'x-workbench-secret' },
+}
+const SECRET = 'not-a-real-secret'
+
+/** A stdio server as an agent starts it, in front of a server that is not one: `reply` gives the result of a message. */
+async function startStdio(t, { file, to, header }, reply, nodeArgs = []) {
+  const asked = []
   const bridge = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
     const msg = JSON.parse(body)
-    asked.push([req.url, req.headers['x-studio-secret'], msg.method])
+    asked.push([req.url, req.headers[header], msg.method])
     if (msg.id === undefined) { res.writeHead(204).end(); return }
-    const result = { initialize: { protocolVersion: '2025-03-26' }, 'tools/list': { tools: [{ name: 'game_status' }] } }[msg.method]
-      ?? { content: [{ type: 'text', text: `called ${msg.params.name}` }] }
+    const result = await reply(msg)
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }))
   })
   await new Promise((done) => bridge.listen(0, '127.0.0.1', done))
   t.after(() => { bridge.closeAllConnections(); bridge.close() })
   const url = `http://127.0.0.1:${bridge.address().port}`
-  const child = spawn(process.execPath, [...nodeArgs, 'engine/studio/mcp.ts', '--bridge', url, '--secret', secret], {
+  const child = spawn(process.execPath, [...nodeArgs, file, to, url, '--secret', SECRET], {
     cwd: ROOT, env: { ...process.env, HOME: scratch(t) }, timeout: 30_000, killSignal: 'SIGKILL',
   })
   t.after(() => child.kill('SIGKILL'))
-  let stdout = '', stderr = ''
+  const said = { stderr: '' }
+  child.stderr.setEncoding('utf8').on('data', (text) => { said.stderr += text })
+  const exited = new Promise((done, fail) => child.on('error', fail).on('exit', (code, signal) => done({ code, signal })))
+  const closed = new Promise((done) => child.on('close', done))
+  return { child, asked, said, exited, closed }
+}
+
+/** What a stdio server answers to `messages` with stdin closed right after them: its replies, its stderr and how it ended. */
+async function stdioServer(t, messages, nodeArgs = [], server = STDIO_SERVERS.game) {
+  const { child, asked, said, exited, closed } = await startStdio(t, server, (msg) => ({
+    initialize: { protocolVersion: '2025-03-26' }, 'tools/list': { tools: [{ name: 'game_status' }] },
+  }[msg.method] ?? { content: [{ type: 'text', text: `called ${msg.params.name}` }] }), nodeArgs)
+  let stdout = ''
   child.stdout.setEncoding('utf8').on('data', (text) => { stdout += text })
-  child.stderr.setEncoding('utf8').on('data', (text) => { stderr += text })
-  const ended = new Promise((done, fail) => child.on('error', fail).on('close', (code, signal) => done({ code, signal })))
   child.stdin.end(messages.map((message) => (typeof message === 'string' ? message : JSON.stringify(message)) + '\n').join(''))
-  const end = await ended
+  const end = await exited
+  await closed
+  const { stderr } = said
   assert.deepEqual(end, { code: 0, signal: null }, `closing stdin did not end the server: ${stderr}`)
   const replies = stdout.split('\n').filter(Boolean).map((line) => {
     let reply
@@ -1672,7 +1691,7 @@ async function stdioServer(t, messages, nodeArgs = []) {
     assert.equal(reply.jsonrpc, '2.0', line)
     return reply
   })
-  assert.ok(asked.every(([path, sent]) => path === '/mcp' && sent === secret))
+  assert.ok(asked.every(([path, sent]) => path === '/mcp' && sent === SECRET))
   return { replies: new Map(replies.map((reply) => [reply.id, reply])), count: replies.length, asked: asked.map(([, , method]) => method).sort(), stderr }
 }
 
@@ -1702,8 +1721,8 @@ test('the stdio MCP server answers in JSON-RPC and ends when stdin closes (#3004
   assert.equal(run.stderr, '')
 })
 
-test('a helper that prints while the stdio MCP server handles a call does not break the connection (#3004)', async (t) => {
-  // The server asks its bridge with fetch, so this prints in the middle of each request, as kit.mjs does in a spawn.
+/** The server asks its bridge with fetch, so this prints in the middle of each request, as kit.mjs does in a spawn. */
+function noisyFetch(t) {
   const noise = join(scratch(t), 'noise.mjs')
   writeFileSync(noise, `const { fetch } = globalThis
 globalThis.fetch = (...args) => {
@@ -1711,10 +1730,143 @@ globalThis.fetch = (...args) => {
   process.stdout.write('stray-stdout\\n')
   return fetch(...args)
 }`)
-  const run = await stdioServer(t, AGENT_SAYS, ['--import', pathToFileURL(noise).href])
+  return ['--import', pathToFileURL(noise).href]
+}
+function printedByFetch({ stderr }, times) {
+  const lines = stderr.split('\n').filter(Boolean)
+  assert.equal(lines.filter((line) => line === GPU_WAIT).length, times)
+  assert.equal(lines.filter((line) => line === 'stray-stdout').length, times)
+  assert.equal(lines.length, 2 * times, stderr)
+}
+
+test('a helper that prints while the stdio MCP server handles a call does not break the connection (#3004)', async (t) => {
+  const run = await stdioServer(t, AGENT_SAYS, noisyFetch(t))
   answered(run)
-  const lines = run.stderr.split('\n').filter(Boolean)
-  assert.equal(lines.filter((line) => line === GPU_WAIT).length, 4)
-  assert.equal(lines.filter((line) => line === 'stray-stdout').length, 4)
-  assert.equal(lines.length, 8, run.stderr)
+  printedByFetch(run, 4)
+})
+
+test('the audio stdio MCP server keeps stdout for JSON-RPC too, and answers what it was asked before stdin closed (#3004)', async (t) => {
+  const messages = AGENT_SAYS.filter((message) => message.id === undefined || message.id < 4).filter((message) => typeof message !== 'string')
+  for (const noisy of [false, true]) {
+    const run = await stdioServer(t, messages, noisy ? noisyFetch(t) : [], STDIO_SERVERS.audio)
+    assert.deepEqual([...run.replies.keys()].sort(), [1, 2, 3])
+    assert.equal(run.count, 3)
+    assert.equal(run.replies.get(3).result.content[0].text, 'called game_status')
+    assert.deepEqual(run.asked, ['initialize', 'notifications/initialized', 'tools/call', 'tools/list'])
+    printedByFetch(run, noisy ? 4 : 0)
+  }
+})
+
+const pause = (ms) => new Promise((done) => setTimeout(done, ms))
+const CALL = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'large', arguments: {} } }) + '\n'
+/** Far more than a pipe holds, so the rest waits in the server until someone reads. */
+const LARGE = 'x'.repeat(4 << 20)
+
+for (const [name, server] of Object.entries(STDIO_SERVERS)) {
+  test(`the ${name} stdio MCP server delivers the whole of a large reply to a slow reader after stdin closed (#3004)`, async (t) => {
+    let replied
+    const asked = new Promise((done) => { replied = done })
+    const { child, said, exited, closed } = await startStdio(t, server, () => { replied(); return { text: LARGE } })
+    child.stdin.write(CALL)
+    await asked
+    child.stdin.end()
+    // Nobody reads for a while. A server that does not wait for its reader is gone by then.
+    await Promise.race([exited, pause(1500)])
+    let stdout = ''
+    child.stdout.setEncoding('utf8').on('data', (text) => { stdout += text })
+    assert.deepEqual(await exited, { code: 0, signal: null }, said.stderr)
+    await closed
+    assert.equal(stdout.length, JSON.stringify({ jsonrpc: '2.0', id: 1, result: { text: LARGE } }).length + 1, 'the reply was cut off')
+    assert.ok(stdout.endsWith('}\n'))
+    assert.ok(JSON.parse(stdout).result.text === LARGE)
+    assert.equal(said.stderr, '')
+  })
+
+  test(`the ${name} stdio MCP server waits for a request in flight when stdin closes (#3004)`, async (t) => {
+    let ask, answer
+    const asked = new Promise((done) => { ask = done }), answers = new Promise((done) => { answer = done })
+    const { child, said, exited, closed } = await startStdio(t, server, () => { ask(); return answers })
+    let stdout = ''
+    child.stdout.setEncoding('utf8').on('data', (text) => { stdout += text })
+    child.stdin.write(CALL)
+    await asked
+    child.stdin.end()
+    assert.equal(await Promise.race([exited, pause(500)]), undefined, 'it ended with a request in flight')
+    answer({ late: true })
+    assert.deepEqual(await exited, { code: 0, signal: null }, said.stderr)
+    await closed
+    assert.deepEqual(JSON.parse(stdout), { jsonrpc: '2.0', id: 1, result: { late: true } })
+    assert.equal(said.stderr, '')
+  })
+
+  for (const stdin of ['open', 'closed']) test(`the ${name} stdio MCP server ends quietly when nobody can read its reply, stdin ${stdin} (#3004)`, async (t) => {
+    let ask, answer
+    const asked = new Promise((done) => { ask = done }), answers = new Promise((done) => { answer = done })
+    const { child, said, exited, closed } = await startStdio(t, server, () => { ask(); return answers })
+    child.stdin.write(CALL)
+    await asked
+    if (stdin === 'closed') child.stdin.end()
+    child.stdout.destroy()
+    answer({ text: 'nobody reads this' })
+    assert.deepEqual(await exited, { code: 0, signal: null }, said.stderr)
+    await closed
+    assert.equal(said.stderr, '')
+  })
+
+  test(`the ${name} stdio MCP server ends quietly when its reader leaves in the middle of a large reply (#3004)`, async (t) => {
+    let replied
+    const asked = new Promise((done) => { replied = done })
+    const { child, said, exited, closed } = await startStdio(t, server, () => { replied(); return { text: LARGE } })
+    child.stdin.write(CALL)
+    await asked
+    child.stdin.end()
+    assert.equal(await Promise.race([exited, pause(1500)]), undefined, 'it did not wait for its reader')
+    child.stdout.destroy()
+    assert.deepEqual(await exited, { code: 0, signal: null }, said.stderr)
+    await closed
+    // It says so when it gives up on a reader that is still there, so nothing here means that it did not wait that out.
+    assert.equal(said.stderr, '')
+  })
+}
+
+test('a signal ends the game stdio MCP server while it still waits for a slow reader (#3004)', async (t) => {
+  let replied
+  const asked = new Promise((done) => { replied = done })
+  const { child, said, exited } = await startStdio(t, STDIO_SERVERS.game, () => { replied(); return { text: LARGE } })
+  child.stdin.write(CALL)
+  await asked
+  child.stdin.end()
+  assert.equal(await Promise.race([exited, pause(500)]), undefined, 'it did not wait for its reader')
+  child.kill('SIGTERM')
+  assert.deepEqual(await exited, { code: 143, signal: null })
+  assert.equal(said.stderr, '', 'it waited the reader out first')
+})
+
+test('flushing the stdio channel waits for every reply, and not for ever (#3004)', async () => {
+  const slow = [], err = sink()
+  const out = new Writable({ write(chunk, _encoding, done) { slow.push([chunk.toString(), done]) } })
+  const writeRpc = guardStdioJsonRpc(out, err.stream, new Console(out, err.stream))
+  assert.equal(await writeRpc.flush(), true, 'nothing was written')
+  writeRpc({ id: 1 })
+  writeRpc({ id: 2 })
+  assert.equal(await writeRpc.flush(20), false, 'a reader that does not read was waited for')
+  assert.equal(err.take(), 'JSON-RPC replies lost: nobody read them in 20 ms\n')
+  let flushed = false
+  const flush = writeRpc.flush(20_000).then((all) => { flushed = true; return all })
+  slow[0][1]()
+  await pause(5)
+  assert.equal(flushed, false, 'the second reply was not waited for')
+  slow[1][1]()
+  assert.equal(await flush, true)
+  assert.deepEqual(slow.map(([text]) => text), ['{"id":1}\n', '{"id":2}\n'])
+
+  writeRpc({ id: 3 })
+  const cut = writeRpc.flush(20_000)
+  slow[2][1](Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))
+  assert.equal(await cut, false, 'a reply that nobody got counts as delivered')
+  await writeRpc.closed
+  writeRpc({ id: 4 })
+  assert.equal(await writeRpc.flush(20_000), false)
+  assert.equal(slow.length, 3)
+  assert.equal(err.take(), '')
 })

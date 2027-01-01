@@ -15,7 +15,6 @@
 //      or runs directly in-process when the web app isn't open.
 
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { AudioLibraryService, DEFAULT_RUNTIME_PATH, type AddTrackOptions, type StationPatch, type TakeResult } from './library.ts'
 import type { JsonRpcMessage, JsonRpcReply, McpTool, McpToolResult, RunningServer } from '../../studio/mcp.ts'
@@ -541,6 +540,9 @@ export function discoverRunningWorkbench(runtimePath = DEFAULT_RUNTIME_PATH): Ru
 }
 
 async function runStdio() {
+  // Loaded here, so that the workbench's web server, which imports this file, does not load the game's tools.
+  const { guardStdioJsonRpc, serveStdioLines } = await import('../../studio/mcp.ts')
+  const writeRpc = guardStdioJsonRpc()
   const args = process.argv.slice(2)
   const flag = (name: string) => {
     const i = args.indexOf(`--${name}`)
@@ -559,8 +561,7 @@ async function runStdio() {
     getServerUrl: () => discoverRunningWorkbench()?.url ?? null,
   })
 
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
-  rl.on('line', async (line) => {
+  const handleLine = async (line: string) => {
     const trimmed = line.trim()
     if (!trimmed) return
     // Taken for a message here. `handleJsonRpc` refuses another JSON value.
@@ -593,7 +594,7 @@ async function runStdio() {
           if (res.status === 204) return
           if (res.ok) {
             const body = (await res.text()).trim()
-            if (body) process.stdout.write(JSON.stringify(JSON.parse(body)) + '\n')
+            if (body) writeRpc(JSON.parse(body))
             return
           }
         } catch {
@@ -602,23 +603,19 @@ async function runStdio() {
       }
 
       const reply = await localHandler.handleJsonRpc(msg)
-      if (reply !== null) {
-        process.stdout.write(JSON.stringify(reply) + '\n')
-      }
+      if (reply !== null) writeRpc(reply)
     } catch (err) {
       if (msg?.id !== undefined) {
-        process.stdout.write(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: msg.id,
-            error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
-          }) + '\n',
-        )
+        writeRpc({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
+        })
       }
     }
-  })
+  }
 
-  rl.on('close', () => process.exit(0))
+  serveStdioLines(writeRpc, handleLine, () => process.exit(0))
 }
 
 function isDirectMain() {
