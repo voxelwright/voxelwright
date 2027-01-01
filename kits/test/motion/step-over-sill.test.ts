@@ -87,3 +87,69 @@ test('a lintel too low to go under still stops them', () => {
     assert.ok(r.end.f < NEAR + THICK)
   }
 })
+
+/** Goes at whatever stands there for four seconds, Space held only near it. `downs`: where each move over it left the body, and on what. */
+function at(blocks: number[][], floor: number, keys: string[]) {
+  const c = course({ blocks, floor } as Parameters<typeof course>[0]), did: string[] = [], downs: { f: number; u: number }[] = []
+  let was: string | null = null, f = 0, low = 0
+  for (let i = 0; i < 240; i++) {
+    const s = c.step(f > NEAR - 20 && f < NEAR + 6 ? keys : keys.filter((k) => k !== 'Space'))
+    f = s.at[2]; low = Math.min(low, s.at[1])
+    if (s.take && s.take !== did.at(-1)) did.push(s.take)
+    if (was && !s.take) downs.push({ f, u: s.at[1] })
+    was = s.take
+  }
+  return { did, downs, f, low }
+}
+const PACES = [['KeyW'], ['KeyW', 'ShiftLeft']]
+const wall = (y: number, to = NEAR + WALL) => [-60, y, NEAR, 60, 70, to]
+
+// Nobody is taken over an edge with no floor behind it that they did not ask to go over: these stopped them, and still do.
+for (const [what, blocks, floor] of [
+  ...[5, 6, 7].flatMap((rise) => [
+    ['under a canopy of 14', [wall(rise + 14, NEAR + 10)]], ['under a canopy of 16', [wall(rise + 16, NEAR + 10)]],
+    ['between door jambs', [[-60, rise + 12, NEAR - 1, -1, rise + 20, NEAR + 5], [2, rise + 12, NEAR - 1, 60, rise + 20, NEAR + 5]]],
+  ].map(([where, over]) => [`a storey behind a ledge of ${rise} whose outer edge is 2 lower, ${where}`, [[-60, 0, NEAR, 60, rise, NEAR + 8], [-60, 0, NEAR + 8, 60, rise - 2, NEAR + 10], [-60, -36, NEAR + 10, 60, -35, 300], ...over as number[][]], NEAR + 10])),
+  ...[-15, -25, -40].map((pit) => [`a pit at ${pit} behind a lip`, [[-60, 0, NEAR, 60, 5, NEAR + 8], [-60, 0, NEAR + 8, 60, 3, NEAR + 10], [-60, pit - 1, NEAR + 10, 60, pit, 300], wall(19, NEAR + 10)], NEAR + 10]),
+  ['a steep drop behind a parapet', [[-60, 0, NEAR, 60, 5, NEAR + 2], ...Array.from({ length: 12 }, (_, i) => [-60, -40, NEAR + 2 + i, 60, 2 - i * 3, NEAR + 3 + i]), wall(20)], NEAR + 2],
+  ['a ramp of 1 in 2', [...Array.from({ length: 12 }, (_, i) => [-60, -10, NEAR + i * 2, 60, 6 - i, NEAR + 2 + i * 2]), wall(21, NEAR + 4)], NEAR],
+  // (A floor at 12 in, and a dip before something as high as the edge itself: one block of 12, too deep to go over.)
+  ['a block 12 deep with a dip in it', [[-60, 0, NEAR, 60, 5, NEAR + 9], [-60, 0, NEAR + 9, 60, 3, NEAR + 10], [-60, 0, NEAR + 10, 60, 5, NEAR + 12], wall(21, NEAR + 9)], 700],
+] as [string, number[][], number][]) test(`not over ${what}`, () => {
+  // (A ledge of 7 at a sprint is a hip slide by the first look at it, and off the edge, sill or no sill.)
+  for (const keys of what.includes('ledge of 7') ? [PACES[0]] : PACES) {
+    const r = at(blocks, floor, keys)
+    assert.deepEqual(r.did, [], keys.join('+'))
+    assert.ok(r.f < NEAR + 2 && r.low > -2, `${keys.join('+')}: at ${r.f.toFixed(1)}, as low as ${r.low.toFixed(1)}`)
+  }
+})
+
+test('onto a far floor with an end to it only where they come down on it', () => {
+  let over = 0
+  for (const width of [8, 10, 12, 14, 16, 20, 24]) for (const lintel of [14, 16]) for (const keys of PACES) {
+    const r = at([[-60, 0, NEAR, 60, 5, NEAR + THICK], [-60, 0, NEAR + THICK, 60, 2, NEAR + THICK + width], wall(5 + lintel)], NEAR + THICK, keys), what = `${width} wide, lintel ${lintel}, ${keys.join('+')}: ${r.did}`
+    if (!r.did.length) { assert.ok(r.f < NEAR + 2, what); continue }
+    over++
+    const down = r.downs[0]
+    assert.ok(down.f < NEAR + THICK + width && Math.abs(down.u - 2) < 1, `${what}, down at ${down.f.toFixed(1)}, ${down.u.toFixed(1)} up`)
+  }
+  assert.ok(over >= 10, `wide enough, they do go over (${over})`)
+})
+
+test('room over the sill is counted with what a raised far floor lifts them by', () => {
+  for (const over of [11, 12]) for (const keys of PACES) {
+    const blocks = [[-60, 0, NEAR, 60, 5, NEAR + THICK], [-60, 0, NEAR + THICK, 60, 2, 400], wall(5 + over)]
+    assert.deepEqual(at(blocks, 700, keys).did, [], `${over}, ${keys.join('+')}`)
+    const space = at(blocks, 700, [...keys, 'Space'])
+    assert.equal(space.did[0], 'ledgeHang', `${over}, ${keys.join('+')} and Space: up by the lintel, as from any wall, and no vault begun (${space.did})`)
+  }
+})
+
+test('a sill with trim on it that comes down to the far floor in steps', () => {
+  // (As the page has the shop's: 6 up, a step at 4, and the sidewalk at 2.)
+  for (const keys of PACES) {
+    const r = at([[-60, 0, NEAR, 60, 6, NEAR + THICK], [-60, 0, NEAR + THICK, 60, 4, NEAR + WALL], [-60, 0, NEAR + WALL, 60, 2, 400], wall(20)], 700, keys)
+    assert.equal(r.did.length, 1)
+    assert.ok(r.f > NEAR + 20 && Math.abs(r.downs[0].u - 2) < 1, `${r.did}, ends at ${r.f.toFixed(1)}`)
+  }
+})
