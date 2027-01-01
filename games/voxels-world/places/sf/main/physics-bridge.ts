@@ -1333,7 +1333,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       setTicking(true); setTickSentAt(tickPostedAt); tickAt = frameAt - owed * 1000; tickWorldDt = take * getWorldPace()
       getMe().asked(owed)
       carsTold = { age: moverAge, words: cars ?? NO_WORDS }
-      mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}), ...(cars ? { cars } : {}) } satisfies Ask)
+      const smash = mover.localStrike?.smash()
+      mover.postMessage({ tick: tickWorldDt, ...(smash ? { smash } : {}), ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}), ...(cars ? { cars } : {}) } satisfies Ask)
       hangOwed = 0
     }
     if (!far && (silent(moverWorker) > moverPatience || (getTicking() && getTickSentAt() > 0 && performance.now() - getTickSentAt() > moverPatience))) {

@@ -136,7 +136,7 @@ type Core = DisplayCore & CoreSubset<
   | 'world_edit_transient' | 'world_page_retires_edits' | 'world_retire_edits'
   | 'world_podium' | 'world_set_focus' | 'world_memory_budget' | 'world_regrow'
   | 'world_budget' | 'bodies_keep_settle_region' | 'living_traits' | 'living_mass' | 'living_drive_aux'
-  | 'living_keep' | 'living_slides' | 'living_breaks' | 'living_refill' | 'living_wear' | 'living_puncture_tire' | 'living_damage_get' | 'living_damage_ptr' | 'bodies_hanging' | 'bodies_asleep_unsupported'
+  | 'living_keep' | 'living_slides' | 'living_breaks' | 'living_smash' | 'living_refill' | 'living_wear' | 'living_puncture_tire' | 'living_damage_get' | 'living_damage_ptr' | 'bodies_hanging' | 'bodies_asleep_unsupported'
   | 'bodies_asleep_unsupported_at' | 'bodies_asleep_unsupported_some'
   | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
   | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
@@ -884,7 +884,10 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
         // Only a desktop's core takes a tenth of a second whatever it costs: the others' caps are their own (`step_budget`).
         const bounded = coreBudget?.tier === 0 && action.value !== undefined && action.value > 0
         const from = performance.now()
+        if (ask.smash) core.living_smash?.(ask.smash.id, ask.smash.mass)
         n = advanceOrFlush(bounded ? Math.min(action.value, pace.most()) : action.value)
+        // (It never outlives the step it came with.)
+        if (ask.smash) core.living_smash?.(ask.smash.id, 0)
         if (bounded) pace.took(core.bodies_last_steps?.() ?? 0, performance.now() - from)
         break
       }

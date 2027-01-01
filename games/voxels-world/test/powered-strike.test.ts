@@ -8,7 +8,8 @@ import { PlayerHealth } from '../../../kits/combat/player-health.ts'
 import { bindUseButton, input } from '../../../engine/page/input.ts'
 import { createAppHsm } from '../../../engine/runtime/app-hsm.ts'
 import { createToldScratch, read } from '../../../engine/page/told.ts'
-import { localStrike, POWERED_STRIKE, strikeEnabled } from '../places/sf/main/local-strike.ts'
+import { localStrike, POWERED_STRIKE, strikeEnabled, type StrikePort } from '../places/sf/main/local-strike.ts'
+import { SUSTAINED_MASS } from '../../../kits/combat/powered-strike.ts'
 import { MAT } from '../../../engine/page/ray-hit.ts'
 import { course, START } from '../../../kits/test/motion/course.mjs'
 
@@ -408,3 +409,116 @@ for (const path of ['immediate', 'paged', 'paged timeout']) for (const radius of
     assert.equal(blasts[0].spark, false)
   })
 }
+
+// What goes out with each mover step. Everything that ends a sustained run must
+// end it here at once, before the mover has answered again.
+test('a sustained run is told step by step and every exit takes it away', t => {
+  const { controls, events } = controlsFor(t)
+  const { me } = course({ fps: 60 })
+  const feet = { at: [0, 0, 60], yaw: 0, speed: 70 }
+  const state = { aloft: false, on: true, isDown: false, carEntryPose: null as unknown }
+  const player = Object.create(me, {
+    feet: { value: feet }, aloft: { get: () => state.aloft }, on: { get: () => state.on },
+    isDown: { get: () => state.isDown }, carEntryPose: { get: () => state.carEntryPose },
+  })
+  let blocked = false, broken = false
+  const edits: unknown[] = []
+  const tool = localStrike(controls, player, {
+    world_stops: (_x, _y, z) => Number(z === 0 && !broken), world_kind: () => MAT.PLASTER,
+  }, (...args) => edits.push(args), () => blocked)
+  const live = { id: me.id, speed: 70, feet: 1, aloft: false }
+  const reply = () => tool.step(1 / 60, [live])
+  assert.equal(tool.smash(), null, 'tool not held')
+  tool.pick(true)
+  assert.ok(controls.press)
+  const press = controls.press
+  const run = () => {
+    press(true)
+    reply()
+    for (let i = 0; i < 29; i++) { reply(); assert.equal(tool.smash(), null, 'still charging') }
+    reply(); reply()
+    assert.deepEqual(tool.smash(), { id: me.id, mass: SUSTAINED_MASS })
+  }
+  // Each exit, then how the world is put right again.
+  const exits: [string, () => void, () => void][] = [
+    ['release', () => press(false), () => {}],
+    ['cancel, as for death and time stopped', () => tool.cancel(), () => {}],
+    ['reset, as for vanish, fast travel and a lost mover', () => tool.reset(), () => {}],
+    ['tool change', () => tool.pick(false), () => tool.pick(true)],
+    ['off the ground', () => { state.aloft = true }, () => { state.aloft = false }],
+    ['no feet in the answer', () => { live.feet = 0; reply() }, () => { live.feet = 1 }],
+    ['down', () => { state.isDown = true }, () => { state.isDown = false }],
+    ['into a car', () => { state.carEntryPose = {} }, () => { state.carEntryPose = null }],
+    ['no longer a walker', () => { state.on = false }, () => { state.on = true }],
+    ['pause, a menu or riding', () => { blocked = true }, () => { blocked = false }],
+    ['blur', () => events.dispatchEvent(new Event('blur')), () => {}],
+  ]
+  for (const [name, leave, back] of exits) {
+    run()
+    leave()
+    assert.equal(tool.smash(), null, name)
+    back()
+    assert.equal(tool.smash(), null, `${name}, over`)
+    reply()
+    assert.equal(tool.smash(), null, `${name}, needs a fresh press`)
+    press(false)
+    for (let i = 0; i < 12; i++) reply()
+  }
+  assert.deepEqual(edits, [])
+  // Below a run a full charge is the standing one.
+  live.speed = 40
+  press(true)
+  for (let i = 0; i < 40; i++) { reply(); assert.equal(tool.smash(), null) }
+  live.speed = 70
+  reply()
+  assert.ok(tool.smash())
+  // Through a wall: let go, and there is no second strike to see or to feel.
+  feet.at = [0, 0, 6]
+  reply()
+  broken = true
+  live.speed = 45
+  reply()
+  press(false)
+  reply()
+  assert.equal(tool.wantsStep(), false)
+  assert.equal(tool.feedback(16), null)
+  assert.deepEqual(edits, [])
+})
+
+test('the SF bridge sends the strength with the step it is for, and nothing without the tool', async t => {
+  const { createMoverBridge } = await import('../places/sf/main/physics-bridge.ts')
+  const asks: Ask[] = [], noop = () => {}
+  const saved = globalThis.Worker
+  t.after(() => { globalThis.Worker = saved })
+  Object.assign(globalThis, { Worker: class extends EventTarget { postMessage(ask: Ask) { asks.push(ask) } terminate() {} } })
+  const { me, core } = course({ fps: 60 })
+  let ticking = false
+  const bridge = await createMoverBridge({
+    query: new URLSearchParams(), moverBudget: { tier: 0 }, getPodiumActive: () => false,
+    core, getInner: () => core, getMe: () => me, getResetInProgress: () => false,
+    getTelemetry: () => null, getRubble: () => null, createToldScratch, ball, shots: noop,
+    world: { stats: { stale: 0 } }, smoke: {}, water: { landings: [] }, march: { rain: 0 }, off: new Set(),
+    getRewind: () => null, getShadow: () => null, getThrown: () => [], getStreetLife: () => null,
+    getBodies: () => 1, setBodies: noop, getTicking: () => ticking, setTicking: (on: boolean) => { ticking = on },
+    getTickSentAt: () => 0, setTickSentAt: noop, getAlive: () => ({}), getWorldPace: () => 1, getFlames: () => [],
+    folkClock: { now: () => 0 },
+  } as unknown as MoverBridgeDeps)
+  t.after(() => bridge.moverWorker?.terminate())
+  const step = () => {
+    asks.length = 0
+    ticking = false
+    bridge.fallOn(1 / 60)
+    const sent = asks.filter(a => a.tick !== undefined)
+    assert.equal(sent.length, 1)
+    return sent[0]
+  }
+  assert.equal('smash' in step(), false, 'an ordinary session has no such word')
+  let smash: { id: number; mass: number } | null = null
+  const port = bridge.mover as StrikePort
+  port.localStrike = { wantsStep: () => true, step: noop, reset: noop, cancel: noop, smash: () => smash }
+  assert.equal('smash' in step(), false)
+  smash = { id: me.id, mass: SUSTAINED_MASS }
+  assert.deepEqual(step().smash, smash)
+  smash = null
+  assert.equal('smash' in step(), false)
+})

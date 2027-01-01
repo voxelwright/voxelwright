@@ -31,7 +31,7 @@ const EXTRA_GATES = [
   [/^kits\/(?:characters\/charged-jump\.ts|test\/motion\/(?:course\.mjs|charged-jump(?:\.test)?\.ts))$/, ['charged-jump']],
   [/^engine\/(?:page\/.*\.(?:ts|mjs|js)|shader\/.*|perf\/shader-isa\.mjs)$|\.(?:wgsl|vxshader)$/, ['perf-shader-lint', 'perf-shader-audit']],
   [/^engine\/perf\/(?:sim-gate|sim-lab|causes)\.ts$/, ['perf-sim-gate']],
-  [/^kits\/(?:combat\/powered-strike\.ts|test\/motion\/(?:course\.mjs|powered-strike(?:\.test)?\.ts))$/, ['powered-strike']],
+  [/^kits\/(?:combat\/powered-strike\.ts|test\/motion\/(?:course\.mjs|(?:powered-strike|sustained-run)(?:\.test)?\.ts))$/, ['powered-strike']],
   [/^(?:engine\/page\/(?:lights|lights-cluster|march\/globals)\.ts|games\/voxels-world\/places\/sf\/main\/local-lights\.ts|kits\/open-world\/street\/(?:models-render|traffic-system)\.ts|kits\/vehicles\/living\/[^/]+\.ts)$/, ['daylight-beams', 'light-budget']],
   [/^games\/voxels-world\/places\/sf\/main\/(?:local-strike|physics-bridge)\.ts$/, ['powered-strike']],
   [/^kits\/open-world\/street\/(?:brake-lamp|models-render)\.ts$/, ['brake-lamps']],

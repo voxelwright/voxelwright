@@ -7,7 +7,7 @@ import type { Core } from '../../../../../engine/page/main/types.ts'
 import { passiveMode } from '../../../../../engine/page/passive.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
 import type { Told } from '../../../../../engine/page/told.ts'
-import { poweredStrike } from '../../../../../kits/combat/powered-strike.ts'
+import { poweredStrike, SUSTAINED_MASS } from '../../../../../kits/combat/powered-strike.ts'
 
 // Only this tool can tag a hit. The tag stays on the page, off both worker ports.
 export const POWERED_STRIKE = Symbol('Powered Strike')
@@ -15,7 +15,7 @@ export type Strike = (at: readonly [number, number, number], radius?: number, sp
 
 type Live = Pick<Told['live'][number], 'id' | 'feet' | 'speed' | 'aloft'>
 export interface StrikePort {
-  localStrike?: Pick<ReturnType<typeof localStrike>, 'wantsStep' | 'step' | 'reset' | 'cancel'>
+  localStrike?: Pick<ReturnType<typeof localStrike>, 'wantsStep' | 'step' | 'smash' | 'reset' | 'cancel'>
 }
 
 export function strikeEnabled(query: URLSearchParams, realm: string | undefined, released: boolean, shared: boolean) {
@@ -132,6 +132,8 @@ export function localStrike(
     cancel,
     reset() { grounded = 0; cancel() },
     wantsStep,
+    /** What the next step alone is to be told of a sustained run. Asked as that step goes out, so an exit since the last reply counts. */
+    smash: () => pressed && advance.sustained() && wantsStep() ? { id: owner, mass: SUSTAINED_MASS } : null,
     step(dt: number, rows: readonly Live[]) {
       const live = rows.find(row => row.id === me.id)
       if (live) grounded = live.feet > 0 && !live.aloft ? live.id : 0
@@ -147,7 +149,8 @@ export function localStrike(
       const event = advance(dt, pressed, runner)
       if (!event) return
       cancel()
-      if (event.outcome !== 'cancelled') {
+      // (A run that went through has shown it. It is no second strike.)
+      if (event.outcome !== 'cancelled' && event.outcome !== 'through') {
         const missed = event.outcome === 'miss'
         result = { id: me.id, view: banner('Strike', missed ? 'Missed' : 'Contact'), leftMs: missed ? 900 : 450, shown: false }
       }

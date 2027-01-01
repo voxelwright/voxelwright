@@ -22,9 +22,10 @@ WebAssembly.instantiateStreaming = async () => ({ instance: { exports: core } })
 const posted = []
 globalThis.self = { onmessage: null, addEventListener() {}, postMessage: (m) => posted.push(m), close() {} }
 await import('../page/mover.ts')
+let ask = {}
 const tick = async () => {
   const before = posted.length
-  self.onmessage({ data: { tick: 0.1 } })
+  self.onmessage({ data: { tick: 0.1, ...ask } })
   for (let i = 0; i < 400; i++) {
     const answer = posted.slice(before).find((m) => m.words && m.timing)
     if (answer) { assert.equal(answer.failed, undefined); return { ms: answer.timing.ms, steps: answer.steps, horizon: answer.poseHorizon } }
@@ -53,4 +54,13 @@ assert.equal((await settled(1)).steps, 12)
 // A phone's caps are its own.
 self.onmessage({ data: { budget: { tier: 2, keeps: 8, maxBodies: 48, maxFires: 100 } } })
 assert.equal((await settled(40)).steps, 12)
+
+// What a runner goes through thin things with (#2969) is told to the core for the one step it came with, and then taken
+// back: a page that stops saying it, for whatever reason, leaves nobody strong. A step without it asks the core nothing.
+const told = []
+core.living_smash = (id, mass) => { told.push([id, mass]); return 1 }
+const advance = core.bodies_advance
+core.bodies_advance = (dt) => { told.push('step'); return advance(dt) }
+for (const smash of [undefined, { id: 7, mass: 3000 }, undefined]) { ask = { smash }; await tick() }
+assert.deepEqual(told, ['step', [7, 3000], 'step', [7, 0], 'step'])
 console.log('mover-pace: ok')
