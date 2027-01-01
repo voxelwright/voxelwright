@@ -305,7 +305,13 @@ export const isSoftwareChrome = (options) => {
   return switches.includes('--disable-gpu') || (adapters.length > 0 && adapters.every((a) => a === '--use-webgpu-adapter=swiftshader'))
 }
 /** A caller's launch options as they are now: what is judged is what is launched, though the caller changes its own meanwhile. */
-const launchOptions = (options) => ({ ...options, ...(Array.isArray(options?.args) ? { args: [...options.args] } : {}) })
+const launchOptions = (options) => {
+  // Each option is read once, here: a getter may give something else the next time.
+  const snapshot = { ...options }
+  if (Array.isArray(snapshot.args)) snapshot.args = [...snapshot.args]
+  if (snapshot.env && typeof snapshot.env === 'object') snapshot.env = { ...snapshot.env }
+  return snapshot
+}
 
 /**
  * Launches Chromium with a short private `TMPDIR` when the caller's `TMPDIR` would overflow `SingletonSocket` (#431),

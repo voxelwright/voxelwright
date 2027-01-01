@@ -693,6 +693,28 @@ test('play-gate refuses a CPU slot of the heavy queue before a folder, a server,
   assert.deepEqual(readdirSync(dir), [])
 })
 
+test('kit.mjs launches the switches it judged, though the options give others when read again (#3004)', (t) => {
+  // Playwright's own launches are stubbed: nothing starts.
+  const run = node(['--input-type=module', '-e', `
+    import { launchChrome, launchChromeServer, loadPlaywright } from ${JSON.stringify(pathToFileURL(join(ROOT, 'engine/test/kit.mjs')).href)}
+    const { chromium } = await loadPlaywright()
+    const given = []
+    chromium.launch = chromium.launchServer = async (options) => {
+      given.push(options.args ?? null)
+      return { once() {}, newPage: async () => ({ goto: async () => {}, evaluate: async () => 1, close: async () => {} }) }
+    }
+    for (const launch of [launchChrome, launchChromeServer]) {
+      const args = ['--disable-gpu']
+      let reads = 0
+      const pending = launch({ get args() { return ++reads === 1 ? args : undefined } })
+      args.pop()
+      await pending
+    }
+    console.log(JSON.stringify(given))`], { env: { ...process.env, HOME: scratch(t), VW_HEAVY_CLASS: 'cpu', CHROME_EXECUTABLE_PATH: '/nonexistent/chrome' } })
+  assert.equal(run.status, 0, String(run.error ?? run.stderr))
+  assert.deepEqual(JSON.parse(run.stdout), [['--disable-gpu'], ['--disable-gpu']])
+})
+
 test('play-gate reads flags as kit.mjs does, and refuses what kit.mjs would pass over (#2883)', () => {
   const good = [
     [], ['--seconds', '30', '--json=out.json'], ['--hour', '-1'], ['--hour=-1'], ['--query', ''], ['--query='], ['--query=--a=1'],
