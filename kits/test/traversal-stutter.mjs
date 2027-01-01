@@ -9,6 +9,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -17,6 +18,19 @@ import { readSource } from '../../engine/test/lib/page-source.ts'
 
 const engineDir = fileURLToPath(new URL('../../engine', import.meta.url))
 const read = (rel) => readSource(join(engineDir, rel), 'utf8')
+// kits/ has no packages of its own: TypeScript comes from the engine's.
+const ts = createRequire(join(engineDir, 'package.json'))('typescript')
+
+/** Whether `source` sets `world.takeBudgetMs` from a `worldTakeBudgetMs()` call in the taken branch of an `if (seen.near > 0)`. */
+const budgetsTakesAfterNear = (source) => {
+  const file = ts.createSourceFile('frame-loop.ts', source, ts.ScriptTarget.Latest, true)
+  const some = (node, test) => test(node) || Boolean(ts.forEachChild(node, (child) => some(child, test)))
+  const compact = (node) => node.getText(file).replace(/\s+/g, '')
+  const callsBudget = (node) => ts.isCallExpression(node) && compact(node.expression) === 'worldTakeBudgetMs'
+  const setsBudget = (node) => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    && compact(node.left) === 'world.takeBudgetMs' && some(node.right, callsBudget)
+  return some(file, (node) => ts.isIfStatement(node) && compact(node.expression) === 'seen.near>0' && some(node.thenStatement, setsBudget))
+}
 
 const toHalf = (value) => {
   const f32 = new Float32Array(1)
@@ -590,15 +604,7 @@ test('World budgeted pendingTakes queues bursts, drains incrementally, and relea
   const prevWorker = globalThis.Worker
   const prevUsage = globalThis.GPUBufferUsage
   const prevPerf = globalThis.performance
-  const prevSetInterval = globalThis.setInterval
   const workers = []
-  const intervals = []
-  globalThis.setInterval = (...args) => {
-    const id = prevSetInterval(...args)
-    id?.unref?.()
-    intervals.push(id)
-    return id
-  }
   class FakeWorker {
     onmessage = null
     onerror = null
@@ -612,42 +618,49 @@ test('World budgeted pendingTakes queues bursts, drains incrementally, and relea
   }
   globalThis.Worker = FakeWorker
   globalThis.GPUBufferUsage = { STORAGE: 1, COPY_DST: 2, COPY_SRC: 4 }
-  const { end } = await import('../../engine/page/bay.ts')
   try {
     const { World } = await import('../../engine/page/world.ts')
     const mockDevice = {
       createBuffer: (d) => ({ label: d.label, size: d.size, destroy() {} }),
       queue: { writeBuffer() {} },
     }
-    const world = new World(mockDevice, { grid: [4, 4, 4], levels: 1, poolWords: 4096, workers: 1, merge: () => new Int32Array(0) })
+    const world = new World(mockDevice, { grid: [4, 4, 4], levels: 1, poolWords: 4096, workers: 3, merge: () => new Int32Array(0) })
     world.takeBudgetMs = 0.0001
     world.update([0, 0, 0])
-    const w = workers[0]
-    const makeAns = (id) => ({
-      id, level: 0, sx: id, sz: 0, y0: 0,
+    // Only a job its own worker has in flight is taken (settleJob), so every answer below is to an ask that was posted.
+    const asked = workers.flatMap((w) => w.posted.filter((m) => m.paged && Number.isInteger(m.id)).map((ask) => ({ w, ask })))
+    assert.ok(asked.length >= 6, `expected at least 6 column asks in flight, got ${asked.length}`)
+    const makeAns = ({ id, level, sx, sz, y0, y1 }) => ({
+      id, level, sx, sz, y0,
       words: new Uint32Array(16),
-      sizes: new Uint32Array([0, 0, 0, 0]),
+      sizes: new Uint32Array(y1 - y0 + 1),
       ms: 1, refused: 0, lacking: false,
     })
-    for (let i = 1; i <= 5; i++) w.onmessage({ data: makeAns(i) })
+    const unknown = makeAns({ ...asked[0].ask, id: Math.max(...asked.map(({ ask }) => ask.id)) + 1000 })
+    asked[0].w.onmessage({ data: unknown })
+    assert.equal(world.pendingTakeCount, 0, 'an answer nobody asked for must not queue')
+    assert.equal(unknown.words.buffer.byteLength, 0, 'an answer nobody asked for must have its ArrayBuffer released')
+    for (const { w, ask } of asked.slice(0, 5)) w.onmessage({ data: makeAns(ask) })
     assert.equal(world.pendingTakeCount, 5, 'answers must queue instead of running synchronously when takeBudgetMs > 0')
     // Always drains at least 1 answer per call so streaming cannot stall even under tight budget.
     const first = world.drainPendingTakes(0.00001)
     assert.ok(first >= 1 && first <= 5, `expected incremental drain >= 1, got ${first}`)
+    assert.equal(world.pendingTakeCount, 5 - first, 'what was not drained must stay queued')
     // Dropping pending answers empties the queue immediately (called on recore/setPodium/trade).
-    const qAns = makeAns(99)
+    const last = asked[5]
+    const qAns = makeAns(last.ask)
     const buf = qAns.words.buffer
-    w.onmessage({ data: qAns })
-    assert.ok(world.pendingTakeCount >= 1)
+    last.w.onmessage({ data: qAns })
+    assert.equal(world.pendingTakeCount, 6 - first)
+    assert.ok(buf.byteLength > 0, 'a queued answer keeps its ArrayBuffer')
     world.setPodium(true)
     assert.equal(world.pendingTakeCount, 0, 'setPodium() must clear queued pendingTakes')
     // On engines supporting ArrayBuffer.prototype.transfer/releaseBuffer, detached byteLength becomes 0.
     assert.equal(buf.byteLength, 0, 'dropPendingTakes() must release queued ArrayBuffers')
   } finally {
     await new Promise((r) => setTimeout(r, 0))
-    for (const w of workers) end(w)
-    for (const id of intervals) clearInterval(id)
-    globalThis.setInterval = prevSetInterval
+    // share() (bay/workers.ts) wraps terminate() to close its MessagePort and stop its ping. An open port keeps Node alive for ever.
+    for (const w of workers) w.terminate()
     globalThis.Worker = prevWorker
     globalThis.GPUBufferUsage = prevUsage
     globalThis.performance = prevPerf
@@ -698,9 +711,12 @@ test('gameplay stutter & latency guards stay wired across rendering, audio, stre
   const warmupSrc = read('../games/voxels-world/places/sf/main/pipeline-warmup.ts')
   assert.match(warmupSrc, /blit\.warmLook\(\)/, 'pipeline-warmup.ts must pre-warm glow look pipelines in secondary warmup')
   assert.match(frameLoopSrc, /world\.takeBudgetMs\s*=.*:\s*2(?:\.0)?\b/, 'frame-loop.ts must enable budgeted World column take() after seen.near once the loader dismisses')
-  assert.match(frameLoopSrc, /if\s*\(seen\.near > 0\)\s*world\.takeBudgetMs\s*=.*worldTakeBudgetMs\(/, 'frame-loop.ts must apply worldTakeBudgetMs() after seen.near during live play')
-  assert.match(frameBudgetSrc, /export function worldTakeBudgetMs[\s\S]*return 2\.0[\s\S]*return 2\.0 \+ 1\.25/, 'frame-budget.ts must keep post-boot column take budget bounded at 2.0..3.25 ms')
-  assert.match(frameLoopSrc, /gpuInFlight\s*=\s*clock\.busy/, 'frame-loop.ts must piggyback GPU backpressure on clock.busy instead of per-frame onSubmittedWorkDone')
+  assert.ok(budgetsTakesAfterNear(frameLoopSrc), 'frame-loop.ts must apply worldTakeBudgetMs() after seen.near during live play')
+  // games/voxels-world/test/graphics-setup.mjs runs the function for its values: kits/ may not import a game.
+  assert.match(frameBudgetSrc, /export function worldTakeBudgetMs[^}]*const base = phone \? 1\.0 : 2\.0\n\s*const extra = phone \? 0\.5 : 1\.25\n[^}]*return base\n[^}]*return base \+ extra \* speedShare \* backlogShare\n\}/, 'frame-budget.ts must keep post-boot column take budget bounded at 2.0..3.25 ms (1.0..1.5 ms on phones)')
+  // One queue fence a frame (#1878) holds the draw back while the GPU is behind. frame-worker-fixes.mjs runs the fence itself.
+  assert.match(frameLoopSrc, /^\s*const blocked = .*gpuFence\.blocked\(\)/m, 'frame-loop.ts must hold a draw back while the GPU queue fence is full')
+  assert.equal(frameLoopSrc.match(/^\s*gpuFence\.noteSubmitted\(\)/gm)?.length, 1, 'frame-loop.ts must fence the GPU queue once a frame')
   assert.match(frameSceneSrc, /giForceFullFrames,\s*2\)/, 'frame-scene.ts must keep post-edit giForceFullFrames <= 2')
   assert.match(frameOverlaysSrc, /600 \* 600/, 'frame-overlays.ts must gate envProbe cameraCut on large probe origin jump (> 60 m)')
   assert.match(read('page/input.ts'), /pointerrawupdate/, 'input.ts must listen to pointerrawupdate under pointer lock')
