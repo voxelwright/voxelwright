@@ -148,16 +148,59 @@ export function resolveToolTimeoutMs(name: string, params: Record<string, unknow
   return Math.max(25_000, asked + 5_000)
 }
 
+/**
+ * A session as the MCP tools answer with it: its extension tools by name alone. Their full schemas, which `tools/list`
+ * already gives, came to about 19 KB a session, and agents' programs cut an answer off at about 20 KB (#3004).
+ */
+export function compactSessionSummary<Session extends object>(session: Session): Omit<Session, 'extensionTools'> & { extensionTools?: unknown } {
+  const { extensionTools } = session as { extensionTools?: unknown }
+  if (!Array.isArray(extensionTools)) return { ...session }
+  const names = (extensionTools as unknown[]).map((tool) => (tool && typeof tool === 'object' ? (tool as { name?: unknown }).name : tool))
+  return { ...session, extensionTools: [...new Set(names.filter((name) => typeof name === 'string' && name !== ''))] }
+}
+
+/** What a compact snapshot keeps of an anomaly. `detail` and `where`, about 900 B together, are the flight recorder's to give. */
+const ANOMALY_FIELDS = ['id', 'kind', 'severity', 't', 'at', 'behindLoader', 'summary'] as const
+const COMPACT_VEHICLES = 10
+const ANOMALIES_NOTE = 'Omitted raw anomaly detail/where; call game_flight_recorder or game_snapshot({ verbose: true }) for full records.'
+
+/**
+ * A snapshot as `game_snapshot` answers with it: where its picture is comes first, so that an answer cut short still says it.
+ * Unless `verbose`, anomalies keep their short fields and only the nearest vehicles stay (the page sorts them by distance).
+ */
+export function compactSnapshotPayload(payload: Record<string, unknown>, { verbose = false }: { verbose?: boolean } = {}): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const key of ['screenshotPath', 'imageKind', 'imageSize']) if (payload[key] !== undefined) out[key] = payload[key]
+  Object.assign(out, payload)
+  if (verbose) return out
+  const { anomalies, nearbyVehicles } = payload
+  if (Array.isArray(anomalies)) {
+    let omitted = false
+    out.anomalies = (anomalies as unknown[]).map((anomaly) => {
+      if (!anomaly || typeof anomaly !== 'object' || Array.isArray(anomaly)) return anomaly
+      const full = anomaly as Record<string, unknown>
+      if (full.detail !== undefined || full.where !== undefined) omitted = true
+      return Object.fromEntries(ANOMALY_FIELDS.filter((key) => full[key] !== undefined).map((key) => [key, full[key]]))
+    })
+    if (omitted) Object.assign(out, { anomaliesCompacted: true, anomaliesNote: ANOMALIES_NOTE })
+  }
+  if (Array.isArray(nearbyVehicles) && nearbyVehicles.length > COMPACT_VEHICLES) {
+    out.nearbyVehicles = nearbyVehicles.slice(0, COMPACT_VEHICLES)
+    out.nearbyVehiclesTotal = nearbyVehicles.length
+  }
+  return out
+}
+
 export const CORE_GAME_TOOLS: McpTool[] = [
   ...localTools,
   {
     name: 'game_session_list',
-    description: 'List all connected Voxelwright game sessions (live user browser tabs and headless Chrome instances), showing owner/control lease, URL, realm, viewport, and dynamic extension tools.',
+    description: 'List all connected Voxelwright game sessions (live user browser tabs and headless Chrome instances), showing owner/control lease, URL, realm, viewport, and the names of its dynamic extension tools (extensionTools; their schemas are in tools/list).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'game_session_spawn',
-    description: 'Launch an isolated headless WebGPU Chrome session of Voxelwright (arbitrated via engine/test/kit.mjs GPU turns) owned exclusively by this agent. An idle session pauses rendering and releases its GPU turn after 90 s (VW_STUDIO_TURN_IDLE_MS), resuming automatically on the next tool call and reporting the pause/wait in sessionResumed. realm "city" (default) opens the page server\'s /city; realm "sf" serves an assembled SF release build (distDir, else engine/dist-sf, else the main checkout\'s) at /sf/index.html and boots Studio into it (SF opens in its first view: call game_act action "explore" to enter). device sizes the page as a desktop or an iPhone with its safe area. Optionally point at a git worktree, camera pose, time, and weather.',
+    description: 'Launch an isolated headless WebGPU Chrome session of Voxelwright (arbitrated via engine/test/kit.mjs GPU turns) owned exclusively by this agent. An idle session pauses rendering and releases its GPU turn after 90 s (VW_STUDIO_TURN_IDLE_MS), resuming automatically on the next tool call and reporting the pause/wait in sessionResumed. realm "city" (default) opens the page server\'s /city; realm "sf" serves an assembled SF release build (distDir, else engine/dist-sf, else the main checkout\'s) at /sf/index.html and boots Studio into it (SF opens in its first view: call game_act action "explore" to enter). device sizes the page as a desktop or an iPhone with its safe area. Optionally point at a git worktree, camera pose, time, and weather. extensionTools in the answer lists tool names; their schemas are in tools/list.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -200,7 +243,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
   },
   {
     name: 'game_snapshot',
-    description: 'Capture a semantic 3D snapshot of the game (like preview_snapshot, native to Voxelwright): camera pose, player/vehicle state, nearby entities/vehicles/things/signs with stable ref handles, HUD state, active recorder anomalies, GPU/console/HTTP diagnostics, and optional screenshot PNG (includeImage=true or save=true). On headless sessions the PNG is the full composite viewport (HTML HUD over the WebGPU canvas, as a person sees it); canvasOnly=true or a live tab gives the bare canvas (imageKind says which). Safe while human is playing.',
+    description: 'Capture a semantic 3D snapshot of the game (like preview_snapshot, native to Voxelwright): camera pose, player/vehicle state, nearby entities/vehicles/things/signs with stable ref handles, HUD state, active recorder anomalies, GPU/console/HTTP diagnostics, and optional screenshot PNG (includeImage=true or save=true). On headless sessions the PNG is the full composite viewport (HTML HUD over the WebGPU canvas, as a person sees it); canvasOnly=true or a live tab gives the bare canvas (imageKind says which). Anomalies come without their raw detail and only the 10 nearest vehicles are listed, unless verbose=true. Safe while human is playing.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -209,6 +252,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
         save: { type: 'boolean', description: 'Write PNG to disk and return screenshotPath (default false).' },
         canvasOnly: { type: 'boolean', description: 'Capture only the WebGPU canvas, without the HTML HUD (default false).' },
         radiusM: { type: 'number', description: 'Entity search radius in metres (default 80).' },
+        verbose: { type: 'boolean', description: 'Return anomalies with their full raw detail/where, and all nearbyVehicles (default false).' },
         timeoutMs: timeoutSchema('60000'),
       },
       additionalProperties: false,
@@ -500,11 +544,11 @@ export function createMcpHandler(hub: GameSessionHub, { agentId = 'mcp', shaders
         return jsonContent(await shaders.call(name, args, agentId))
       }
       if (name === 'game_session_list') {
-        return jsonContent({ sessions: hub.listSessions() })
+        return jsonContent({ sessions: hub.listSessions().map(compactSessionSummary) })
       }
       if (name === 'game_session_spawn') {
         const res = await hub.spawnHeadless({ ...args, agentId })
-        return jsonContent(res)
+        return jsonContent(compactSessionSummary(res))
       }
       if (name === 'game_session_close') {
         // Without an id the hub finds no session, and answers that.
@@ -569,6 +613,8 @@ export function createMcpHandler(hub: GameSessionHub, { agentId = 'mcp', shaders
       if (!route) return errorResult(`Unknown MCP tool: ${name}`)
 
       const { sessionId, ...params } = args ?? {}
+      const verbose = params.verbose === true
+      if (name === 'game_snapshot') delete params.verbose // this server's own: the page does not know it
       const raw = await hub.invoke({
         sessionId,
         op: route.op,
@@ -602,8 +648,9 @@ export function createMcpHandler(hub: GameSessionHub, { agentId = 'mcp', shaders
         delete payload.videoBase64
       }
 
-      content.unshift({ type: 'text', text: JSON.stringify(payload, null, 2) })
-      return { content, structuredContent: payload }
+      const answer = name === 'game_snapshot' ? compactSnapshotPayload(payload, { verbose }) : payload
+      content.unshift({ type: 'text', text: JSON.stringify(answer, null, 2) })
+      return { content, structuredContent: answer }
     } catch (err) {
       return errorResult(err)
     }
