@@ -51,7 +51,7 @@
 // (sf/source-fair.ts) take that script's arguments; split, cpu, gpu and ml take a whole command.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -407,9 +407,8 @@ export function probeRam(): Ram | null {
 }
 const ramFile = (id: string) => join(jobDir(id), 'ram.json')
 const ramHeld = (id: string) => readJson<{ nowMb?: number | null }>(ramFile(id))?.nowMb
-/** A job's ticket with the peaks it does not say filled in from its ram.json: exec writes them to the ticket only as it ends, and may be cut short or come after its runner. */
+/** A job's ticket with the most that it or its ram.json has as the peaks: exec writes them to the ticket only as it ends, and may be cut short or come after its runner. Those of a job in slices are then of the slices before. */
 const withPeaks = (t: Ticket): Ticket => {
-  if (t.peakRamMb != null && t.peakRssMb != null) return t
   const seen = readJson<Pick<Ticket, 'peakRamMb' | 'peakRssMb'>>(ramFile(t.id))
   const most = (...all: unknown[]) => { const known = all.filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0); return known.length ? Math.max(...known) : undefined }
   return { ...t, peakRamMb: most(t.peakRamMb, seen?.peakRamMb), peakRssMb: most(t.peakRssMb, seen?.peakRssMb) }
@@ -423,6 +422,15 @@ export const sanitizeReason = (raw: unknown, max = 160): string | undefined => {
 /** What `cancel --reason` leaves for the job's runner, which alone writes the ticket. */
 const cancelFile = (id: string) => join(jobDir(id), 'cancel.json')
 const readCancelReason = (id: string) => sanitizeReason(readJson<{ reason?: unknown }>(cancelFile(id))?.reason)
+/** Leaves `reason` for job `id`, unless it is being cancelled already: the first one counts, or that none was given. Gives the one that counts. */
+const acceptReason = (id: string, reason?: string) => {
+  const file = cancelFile(id), tmp = `${file}.${process.pid}.new`
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(tmp, JSON.stringify({ reason }))
+  // (A link is made whole and never over another file, where a rename would take its place.)
+  try { linkSync(tmp, file) } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e } finally { rmSync(tmp, { force: true }) }
+  return readCancelReason(id)
+}
 /** Removes what a job that has ended leaves for its log line. */
 const clearEnded = (id: string) => { for (const file of [cancelFile(id), ramFile(id)]) rmSync(file, { force: true }) }
 /** What every running job holds, read once, so that a decision and the numbers given for it are of the same reading. */
@@ -783,17 +791,18 @@ async function takeTurn(t: Ticket) {
 async function runner(id: string) {
   const t0 = updateTicket(id, { runner: me() })
   if (!t0) process.exit(1)
-  let child: ChildProcess | null = null, stopping = false
+  let child: ChildProcess | null = null, stopping = false, cancelReason: string | undefined
   const stop = (sig: string) => {
     if (stopping) return
     stopping = true
-    const reason = readCancelReason(id)
-    console.log(`heavy: ${id} cancelled (${sig})${reason ? `: ${reason}` : ''}`)
+    // Once: what is said here is what is logged, whoever cancels it again while it ends.
+    try { cancelReason = acceptReason(id) } catch { /* no room to write: it is stopped all the same */ }
+    console.log(`heavy: ${id} cancelled (${sig})${cancelReason ? `: ${cancelReason}` : ''}`)
     const exec = readTicket(id)?.exec
     if (alive(exec)) { try { process.kill(exec.pid, 'SIGTERM') } catch { /* gone */ } }
     // (One that could not be started has no number: that throws too.)
     else if (child) { try { process.kill(-child.pid!, 'SIGTERM') } catch { /* gone */ } }
-    if (!child) { const t = readTicket(id); rmSync(ticketFile(id), { force: true }); if (t) logJob(t, null, `cancelled (${sig}) while waiting`, reason); clearEnded(id); process.exit(130) }
+    if (!child) { const t = readTicket(id); rmSync(ticketFile(id), { force: true }); if (t) logJob(t, null, `cancelled (${sig}) while waiting`, cancelReason); clearEnded(id); process.exit(130) }
   }
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => stop(sig))
   let said = 0
@@ -848,7 +857,7 @@ async function runner(id: string) {
       }
       trimLog(join(jobDir(id), 'out.log'))
       rmSync(ticketFile(id), { force: true })
-      const entry = logJob(done, code, stopping ? 'cancelled' : code === 0 ? 'ok' : 'failed', stopping ? readCancelReason(id) : undefined)
+      const entry = logJob(done, code, stopping ? 'cancelled' : code === 0 ? 'ok' : 'failed', cancelReason)
       // (Also of a job that ended by itself as it was being cancelled.)
       clearEnded(id)
       console.log(`heavy: ${id} ended ${code}: waited ${secs(entry.waitMs)}, ran ${secs(entry.runMs)}`)
@@ -964,27 +973,21 @@ async function exec(id: string) {
   let peakRssMb = t.peakRssMb ?? 0, peakRamMb = t.peakRamMb ?? 0
   const outside = t.alone || t.exclusive ? watchOutside({ ...t, jobPid: job.pid }) : null
   const outsideGpu = t.cls === 'gpu' ? watchOutsideGpu({ ...t, jobPid: job.pid }) : null
-  /** ram.json has the peaks too, for the log of a job whose exec does not get to write them: see `withPeaks`. */
-  const sample = () => {
+  const sampler = setInterval(() => {
+    outside?.look()
     try {
       const pids = [job.pid, ...jobDaemons(id)], nowMb = treeRamMb(pids)
       peakRssMb = Math.max(peakRssMb, groupRssMb(pids))
       peakRamMb = Math.max(peakRamMb, nowMb)
+      // (The peaks too, for the log of a job whose exec does not get to write them: see `withPeaks`.)
       writeJson(ramFile(id), { nowMb, peakRamMb, peakRssMb })
     } catch { /* no /proc */ }
-  }
-  let ticked = false
-  const sampler = setInterval(() => {
-    outside?.look()
-    sample()
-    ticked = true
     // (Last: nvidia-smi can take a second, and ram.json is what other jobs wait by.)
     outsideGpu?.look()
   }, 2000)
   let signalled: string | null = null
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { signalled = sig; try { process.kill(-job.pid! /* without a number it throws */, 'SIGTERM') } catch { /* gone */ } })
   // Once at the start, for a job over before the first tick; after the signals are handled, as it takes a moment.
-  sample()
   outside?.look()
   outsideGpu?.look()
   const code = await new Promise<number>((done) => {
@@ -992,10 +995,7 @@ async function exec(id: string) {
     job.once('exit', (c, sig) => done(c ?? (sig === 'SIGKILL' ? 137 : sig === 'SIGINT' ? 130 : 143)))
   })
   clearInterval(sampler)
-  // A job that ended by itself before the first tick was seen only as it began: that is not what it takes, and its
-  // label's next run would be given no more (`ramBefore`). It says 0, which no history counts.
-  const peaks = ticked || signalled ? { peakRssMb, peakRamMb } : { peakRssMb: t.peakRssMb ?? 0, peakRamMb: t.peakRamMb ?? 0 }
-  updateTicket(id, { ...peaks, ...outside?.found(), ...outsideGpu?.found(), outputs: (readTicket(id)?.outputs ?? []).map(hashEntry) })
+  updateTicket(id, { peakRssMb, peakRamMb, ...outside?.found(), ...outsideGpu?.found(), outputs: (readTicket(id)?.outputs ?? []).map(hashEntry) })
   // Whatever the job left: its own process group, then any daemon its state file names (spawned detached, so in a
   // group of its own), each by its process number.
   await stopPid(job.pid, 2000)
@@ -1941,22 +1941,21 @@ function cancel(id: string, reason?: string): number {
   }
   const who = alive(t.runner) ? t.runner : alive(t.exec) ? t.exec : null
   if (!who) {
-    const ended = withPeaks(t), why = reason ?? readCancelReason(id)
+    const ended = withPeaks(t), why = readCancelReason(id) ?? reason
     rmSync(ticketFile(id), { force: true })
     logJob(ended, null, 'cancelled', why)
     clearEnded(id)
     console.log(`heavy: ${id} removed${because(why)}`)
     return 0
   }
-  // Before the signal: the runner reads it as it gets that.
-  if (reason) writeJson(cancelFile(id), { reason })
+  // Before the signal: the runner reads it as it gets that. One given before is kept.
+  const accepted = reason ? acceptReason(id, reason) : readCancelReason(id)
   try { process.kill(who.pid, 'SIGTERM') } catch (e) {
-    if (reason) rmSync(cancelFile(id), { force: true })
     // It ended just now: say what became of it.
-    if ((e as NodeJS.ErrnoException).code === 'ESRCH') return cancel(id, reason)
+    try { if ((e as NodeJS.ErrnoException).code === 'ESRCH') return cancel(id, reason) } finally { rmSync(cancelFile(id), { force: true }) }
     throw e
   }
-  console.log(`heavy: ${id} cancelling (pid ${who.pid})${because(reason)}`)
+  console.log(`heavy: ${id} cancelling (pid ${who.pid})${because(accepted)}`)
   return 0
 }
 
@@ -2076,7 +2075,7 @@ const COMMANDS: Record<string, { usage: string[]; about: string; values?: string
   cancel: {
     usage: ['node engine/heavy.ts cancel <id> [--reason <text>]'], values: ['--reason'],
     about: `Stops a running job, or takes a waiting one out of the queue. Exits with 1 if it is not there, and says how it ended if it has.
-  --reason <text>   why, in one line (cut at 160 characters): for the log, the job's output, and who waits for it`,
+  --reason <text>   why, in one line (cut at 160 characters): for the log, the job's output, and who waits for it. The first one given counts`,
   },
   config: {
     usage: ['node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]'],

@@ -660,11 +660,11 @@ try {
       check(!existsSync(of(id, 'cancel.json')), 'and nothing is left of the request')
     }
 
-    // One that runs, alone so that the next waits; then that one. Cancelled long before the first 2 s are over.
+    // One that runs, alone so that the next waits; then that one. Cancelled once its memory was looked at, after 2 s.
     const ran = stay('--alone', '--label', 'ran')
     await until(() => existsSync(of(ran.id, 'ram.json')))
     const first = read(of(ran.id, 'ram.json'))
-    check(both(first) && first.nowMb > 0, `ram.json has the peaks from the start (${JSON.stringify(first)})`)
+    check(both(first) && first.nowMb > 0, `ram.json has the peaks (${JSON.stringify(first)})`)
     const waited = stay('--label', 'waited')
     const long = `\u001b[31mred\u001b[0m  two\r\nlines\tand\u0007 ${'x'.repeat(200)}`, cut = `red two lines and ${'x'.repeat(141)}…`
     const c1 = heavy(env, ['cancel', waited.id, '--reason', long])
@@ -675,10 +675,10 @@ try {
     const c2 = heavy(env, ['cancel', '--reason=motion lead: wrong take', ran.id])
     check(c2.code === 0 && c2.stdout === `heavy: ${ran.id} cancelling (pid ${ran.runnerPid}): motion lead: wrong take\n`, 'the reason may come before the id')
     await logged(home, 2)
-    check(entry(ran.id)?.how === 'cancelled' && both(entry(ran.id)), `a running job cancelled at once keeps its peaks (${entry(ran.id)?.peakRamMb} and ${entry(ran.id)?.peakRssMb} MB)`)
+    check(entry(ran.id)?.how === 'cancelled' && both(entry(ran.id)), `a running job that is cancelled keeps its peaks (${entry(ran.id)?.peakRamMb} and ${entry(ran.id)?.peakRssMb} MB)`)
     told(ran.id, 'motion lead: wrong take')
 
-    // One that ended by itself as it was being cancelled, before the first 2 s: no reason, and no peak that its label's next run would be held to.
+    // One that ended by itself as it was being cancelled, before the first 2 s: no reason.
     const file = join(home, 'own.txt'), own = submit(env, ['cpu', '--label', 'own', ...marker(file, 'own', 700)])
     await begun(file, 'own')
     writeFileSync(of(own.id, 'cancel.json'), JSON.stringify({ reason: 'too late' }))
@@ -686,7 +686,6 @@ try {
     await until(() => !existsSync(of(own.id, 'cancel.json')))
     const ok = entry(own.id)
     check(ok?.how === 'ok' && !('cancelReason' in ok) && !existsSync(of(own.id, 'cancel.json')), 'a job that ended by itself has no reason, and the request is removed')
-    check(ok?.peakRamMb === 0 && ok.peakRssMb === 0, `nor does it pass its first moment off as what it takes (${ok?.peakRamMb} MB)`)
 
     // (A log line may hold anything: it is cleaned as it is read.)
     appendFileSync(join(dir, 'log.jsonl'), `${JSON.stringify({ ...ok, id: 'odd', how: 'cancelled', code: 143, cancelReason: 'a\n\u001b[2Jb' })}\n`)
@@ -738,6 +737,11 @@ try {
     dead('removed')
     const c4 = heavy(env, ['cancel', 'removed', '--reason', 'runner died'])
     check(c4.code === 0 && c4.stdout === 'heavy: removed removed: runner died\n' && entry('removed')?.cancelReason === 'runner died', `a job with no runner is removed with the reason (${c4.stdout.trim()})`)
+    // (A job in slices has the peaks of those before on its ticket.)
+    dead('sliced', { peakRamMb: 12, peakRssMb: 10 })
+    writeFileSync(of('sliced', 'ram.json'), JSON.stringify({ nowMb: 1000, peakRamMb: 4321, peakRssMb: 3456 }))
+    heavy(env, ['cancel', 'sliced'])
+    check(entry('sliced')?.peakRamMb === 4321 && entry('sliced').peakRssMb === 3456, `a later slice's higher peaks are kept (${entry('sliced')?.peakRamMb} and ${entry('sliced')?.peakRssMb} MB)`)
     dead('lost')
     dead('partly', { peakRamMb: 900 })
     writeFileSync(of('lost', 'cancel.json'), JSON.stringify({ reason: 'x' }))
@@ -745,6 +749,32 @@ try {
     const peaks = ['removed', 'lost', 'partly'].map((id) => `${entry(id)?.how.split(':')[0]} ${entry(id)?.peakRamMb} ${entry(id)?.peakRssMb}`).join()
     check(peaks === 'cancelled 700 300,lost 700 300,lost 900 300', `and it, or one that is lost, keeps the peaks it was seen to have (${peaks})`)
     check(['removed', 'lost', 'partly'].every((id) => !existsSync(of(id, 'ram.json')) && !existsSync(of(id, 'cancel.json'))), 'with nothing left in its folder')
+  }
+
+  // ── Cancelled twice while it ends, a job has one reason everywhere: the first, or none if the first gave none ──
+  for (const [label, first, second, want] of [['twice', ['--reason', 'first'], ['--reason', 'second'], 'first'], ['bare', [], ['--reason', 'second'], undefined], ['again', ['--reason', 'first'], [], 'first']]) {
+    const { home, env } = fresh(); homes.push(home)
+    const file = join(home, 'slow.txt'), job = submit(env, ['cpu', '--label', label, '--', process.execPath, '-e', `process.on('SIGTERM',()=>setTimeout(()=>process.exit(0),1400));setTimeout(()=>{},60000);require('fs').writeFileSync(${JSON.stringify(file)},'slow start')`])
+    await begun(file, 'slow')
+    const a = heavy(env, ['cancel', job.id, ...first])
+    await sleep(200)
+    const going = log(home).length === 0, b = heavy(env, ['cancel', job.id, ...second]), says = want ? `: ${want}\n` : ')\n'
+    const [e] = await logged(home, 1), out = readFileSync(job.log, 'utf8'), w = heavy(env, ['wait', job.id])
+    check(going && a.code === 0 && b.code === 0 && a.stdout.endsWith(says) && b.stdout.endsWith(says), `${label}: both cancels say the reason that counts (${a.stdout.trim()} | ${b.stdout.trim()})`)
+    check(e?.how === 'cancelled' && e.cancelReason === want && out.includes(`cancelled (SIGTERM)${want ? `: ${want}` : ''}\n`) && w.stdout.includes(`cancelled (exit ${e.code}${want ? `; reason: ${want}` : ''}): waited`) && !/second/.test(out + w.stdout), `${label}: its output, the log and wait agree (${e?.cancelReason})`)
+    check(readdirSync(dirname(job.log)).every((f) => !f.startsWith('cancel.json')), `${label}: nothing is left of the requests`)
+  }
+
+  // ── A job cancelled as it began was not measured: its label's next run has its kind's guess, not the 8 MB of a first moment ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const file = join(home, 'early.txt'), job = submit(env, ['cpu', '--label', 'early', ...marker(file, 'early', 60_000)])
+    await begun(file, 'early')
+    heavy(env, ['cancel', job.id])
+    const [e] = await logged(home, 1)
+    submit(env, ['cpu', '--label', 'early', '--', 'true'])
+    const next = (await logged(home, 2))[1]
+    check(e?.how === 'cancelled' && !e.peakRamMb && next?.ramMb === 3072 && next.ramSource === 'default', `a job cancelled at once does not size the next run (${e?.peakRamMb} MB, then ${next?.ramMb} MB by ${next?.ramSource})`)
   }
 
   // ── status --last and wait --max take numbers alone (#3004: `status --last --help` listed every job there was, as did --last 0) ──
