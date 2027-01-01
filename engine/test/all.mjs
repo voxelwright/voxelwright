@@ -229,6 +229,7 @@ const ALL_CHECKS = [
   ['far-jitter', 'node', ['test/far-jitter.mjs'], true, here, { noCore: true }],
   ['far-hiz-pyramid', 'node', ['--test', 'test/far-hiz-pyramid.mjs'], false, here, { noCore: true }],
   ['play-hud', 'node', ['--test', 'test/play-hud.mjs'], false, here, { noCore: true }],
+  ['look-on-arrival', 'node', ['--test', 'test/look-on-arrival.ts'], false, here, { noCore: true }],
   ['hud-style-reads', 'node', ['test/hud-style-reads.mjs'], false, here, { noCore: true }],
   ['w1-renderer-hardening', 'node', ['../games/voxels-world/test/w1-renderer-hardening.mjs'], false, here, { noCore: true }],
   ['minimap-glyphs', 'node', ['test/minimap-glyphs.mjs'], false, here, { noCore: true }],

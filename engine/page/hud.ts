@@ -354,11 +354,29 @@ export function hud(input: Input): Hud {
       clearTimeout(timer)
       running.delete(run)
       popLayoutRemove(n, 150, instant)
-      if (!live().length) notices.style.top = ''
+      if (!live().length && !lookCue.parentNode) notices.style.top = ''
     }
     running.add(run)
     if (!noticesHeld) run.go()
     return () => clear(true)
+  }
+  const lookCue = document.createElement('div')
+  lookCue.dataset.lookCue = ''
+  lookCue.textContent = 'Click to look around'
+  const syncLookCue = (needed: boolean) => {
+    if (needed) {
+      if (lookCue.parentNode !== notices) {
+        notices.style.top = ''
+        const noticeZoom = hudZoom(notices)
+        const cssTop = (parseFloat(getComputedStyle(notices).top) || 0) * noticeZoom
+        const need = noticeClearTop()
+        if (need > cssTop) notices.style.top = `${Math.ceil(need / noticeZoom)}px`
+        notices.append(lookCue)
+      }
+    } else if (lookCue.parentNode) {
+      lookCue.remove()
+      if (!notices.querySelector('p:not([data-exiting="1"])')) notices.style.top = ''
+    }
   }
   queueMicrotask(draw)
 
@@ -451,6 +469,10 @@ export function hud(input: Input): Hud {
   const invalidateHudCache = () => { cachedChromeAt = -1e9; cachedNoticeAt = -1e9 }
   if (typeof addEventListener === 'function') addEventListener('resize', invalidateHudCache, { passive: true })
   const panels = new Map<string, HTMLElement>()
+  if (input.onLookCue) {
+    input.onLookCue(syncLookCue)
+    syncLookCue(Boolean(input.lookCueNeeded))
+  }
   return {
     status(text) {
       // (Written every frame: into the line's own text node, as a replaced text node is a child list change and one
