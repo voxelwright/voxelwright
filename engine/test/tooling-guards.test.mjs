@@ -3,12 +3,15 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { brotliCompressSync } from 'node:zlib'
 import { coreBuildOf, readStamp, stampCore } from '../page/core-meta.ts'
 import { walkPlayerModules } from '../player/build.ts'
+import { plain } from '../player/serve.ts'
 import { found, moduleOf, plugger } from '../plugins.ts'
 import { openTo } from '../serve/open.ts'
 import { SF_REQUIRED_MODULES, walkSfModules } from '../sf/build.ts'
@@ -809,4 +812,121 @@ test('every engine/test/changed.mjs rule names a renamed file by the name it has
     return typed !== path && !existsSync(join(ROOT, path)) && existsSync(join(ROOT, typed))
   })
   assert.deepEqual(old, [], 'each is TypeScript now: a change to it runs none of the checks its rule names')
+})
+
+/** What a host answers, as sent: `fetch` unpacks Brotli and always asks for it. */
+const sentBy = (url, path, headers = {}) => new Promise((done, reject) => {
+  request(url, { path, headers, agent: false }, (res) => {
+    const parts = []
+    res.on('data', (part) => parts.push(part)).on('error', reject).on('end', () => done({ status: res.statusCode, headers: res.headers, body: Buffer.concat(parts) }))
+  }).on('error', reject).end()
+})
+const TILE = 'releases/r1/tiles/0/1_2.bay', FAR = 'bay/bridges.far'
+const YEAR = 'public, max-age=31536000, immutable', TEN_MINUTES = 'max-age=600'
+/** A host of an assembled release: two files there only as `.br`, one there both ways, and one whose copy is broken. */
+async function packedHost(t, options) {
+  const top = scratch(t), dir = join(top, 'dist-world')
+  const raw = { [TILE]: Buffer.from('tile '.repeat(400)), [FAR]: Buffer.from('bridge '.repeat(300)), 'assets/both.js': Buffer.from('export {}\n'.repeat(200)) }
+  const br = Object.fromEntries(Object.entries(raw).map(([path, body]) => [path, brotliCompressSync(body)]))
+  for (const [path, body] of Object.entries(br)) put(dir, `${path}.br`, body)
+  put(dir, 'assets/both.js', raw['assets/both.js'])
+  put(dir, 'bay/broken.far.br', 'not brotli')
+  put(dir, 'bay/odd.zzz.br', br[FAR])
+  mkdirSync(join(dir, 'bay/folder.far.br'))
+  put(top, 'secret.json.br', brotliCompressSync(Buffer.from('{}')))
+  const site = await plain(dir, '127.0.0.1', 0, options)
+  t.after(() => site.stop())
+  return { site, raw, br, get: (path, accept, more = {}) => sentBy(site.url, `/${path}`, { ...(accept === undefined ? {} : { 'Accept-Encoding': accept }), ...more }) }
+}
+
+test('the static host sends a file kept only as .br to a browser that takes Brotli (#3004)', async (t) => {
+  const { site, br, get } = await packedHost(t)
+  for (const [path, keep] of [[TILE, YEAR], [FAR, TEN_MINUTES]]) {
+    for (const accept of ['br', 'gzip, deflate, br;q=0.5']) {
+      const got = await get(path, accept)
+      assert.equal(got.status, 200, path)
+      assert.equal(got.headers['content-encoding'], 'br')
+      assert.equal(got.headers['content-type'], 'application/octet-stream')
+      assert.equal(got.headers['content-length'], String(br[path].length))
+      assert.equal(got.headers['cache-control'], keep)
+      assert.equal(got.headers.vary, 'Accept-Encoding')
+      assert.match(got.headers.etag, /-br"$/)
+      assert.ok(got.headers['last-modified'])
+      assert.ok(got.body.equals(br[path]), 'the copy byte for byte')
+      const { at, ...said } = site.asked.at(-1)
+      assert.deepEqual(said, { path: `/${path}`, status: 200, wire: br[path].length, encoding: 'br', accept }, 'no `bytes`: it was not unpacked')
+      const again = await get(path, accept, { 'If-None-Match': got.headers.etag })
+      assert.deepEqual([again.status, again.body.length, site.asked.at(-1).status], [304, 0, 304])
+    }
+  }
+})
+
+test('the static host unpacks a file kept only as .br for a client that does not take Brotli (#3004)', async (t) => {
+  const { site, raw, get } = await packedHost(t)
+  for (const path of [TILE, FAR]) {
+    const packed = (await get(path, 'br')).headers.etag
+    for (const accept of ['identity', 'br;q=0', 'gzip, br; q=0.0', undefined]) {
+      const got = await get(path, accept)
+      assert.equal(got.status, 200, `${path} to ${accept}`)
+      assert.equal(got.headers['content-encoding'], undefined)
+      assert.equal(got.headers['content-type'], 'application/octet-stream')
+      assert.equal(got.headers['content-length'], String(raw[path].length))
+      assert.equal(got.headers.vary, 'Accept-Encoding')
+      assert.equal(got.headers.etag, packed.replace('-br"', '"'), 'another ETag than the packed answer')
+      assert.ok(got.body.equals(raw[path]))
+      const { at, ...said } = site.asked.at(-1)
+      assert.deepEqual(said, { path: `/${path}`, status: 200, bytes: raw[path].length, wire: raw[path].length, encoding: 'identity', accept: accept ?? '' })
+      assert.equal((await get(path, accept, { 'If-None-Match': got.headers.etag })).status, 304)
+      assert.equal((await get(path, accept, { 'If-None-Match': packed })).status, 200)
+    }
+  }
+})
+
+test('the static host serving plainly unpacks a file kept only as .br for everyone (#3004)', async (t) => {
+  const { raw, get } = await packedHost(t, { plainly: true })
+  for (const path of [TILE, FAR]) {
+    const got = await get(path, 'br')
+    assert.equal(got.status, 200)
+    assert.equal(got.headers['content-encoding'], undefined)
+    assert.equal(got.headers['cache-control'], TEN_MINUTES)
+    assert.equal(got.headers.vary, undefined)
+    assert.ok(got.body.equals(raw[path]))
+  }
+})
+
+test('the static host still refuses a .br path, an unknown type, a folder and what is outside it (#3004)', async (t) => {
+  const { site, get } = await packedHost(t)
+  for (const path of [`${TILE}.br`, 'assets/both.js.br', 'bay/odd.zzz', 'bay/folder.far', 'bay/none.far', `${TILE}/`, '../secret.json', '%2e%2e%2fsecret.json', 'bay/..%2f..%2fsecret.json', 'bay/%00.far']) {
+    for (const accept of ['br', 'identity']) {
+      assert.equal((await get(path, accept)).status, 404, `${path} to ${accept}`)
+      assert.equal(site.asked.at(-1).status, 404)
+    }
+  }
+})
+
+test('a .br copy that does not unpack is a 500, and the static host stays up (#3004)', async (t) => {
+  const { site, raw, get } = await packedHost(t)
+  const told = t.mock.method(console, 'error', () => {})
+  assert.equal((await get('bay/broken.far', 'identity')).status, 500)
+  assert.equal(site.asked.at(-1).status, 500)
+  assert.match(told.mock.calls[0].arguments[0], /bay\/broken\.far/)
+  const next = await get(FAR, 'identity')
+  assert.equal(next.status, 200)
+  assert.ok(next.body.equals(raw[FAR]))
+})
+
+test('the static host sends a file there both ways as it did: packed where taken, else the file (#3004)', async (t) => {
+  const { site, raw, br, get } = await packedHost(t)
+  const path = 'assets/both.js'
+  const packed = await get(path, 'gzip, br')
+  assert.deepEqual([packed.status, packed.headers['content-encoding'], packed.headers['cache-control']], [200, 'br', YEAR])
+  assert.ok(packed.body.equals(br[path]))
+  assert.deepEqual([site.asked.at(-1).bytes, site.asked.at(-1).wire, site.asked.at(-1).encoding], [raw[path].length, br[path].length, 'br'])
+  for (const accept of ['identity', 'br;q=0']) {
+    const got = await get(path, accept)
+    assert.deepEqual([got.status, got.headers['content-encoding']], [200, undefined])
+    assert.ok(got.body.equals(raw[path]))
+    assert.deepEqual([site.asked.at(-1).bytes, site.asked.at(-1).wire, site.asked.at(-1).encoding], [raw[path].length, raw[path].length, 'identity'])
+    assert.equal(packed.headers.etag, got.headers.etag.replace(/"$/, '-br"'), 'the packed ETag is from the file')
+  }
 })
