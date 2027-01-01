@@ -507,6 +507,14 @@ for (const own of [false, true]) {
     const r = run({ seconds: 6, blocks, takes: true, keys: (_, c) => { c.pose.yaw = 0.4; const i = frame++; return i < 20 || i > 193 ? [] : ['KeyW', 'Space'] } })
     assert.ok(r.did.includes('ledgeClimb') && Math.abs(r.end.at[1] - 65) < 1, `from a roof's edge round onto the house beside it, and up: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
   }
+  // A wall in steps of 21, 27 and 46 with a beam before it from 31 to 37: the next hold is the beam's own top, and from there the wall's.
+  // The step at 27 is under the beam, where nobody can stand: taken for one that can be stood on, they hopped up into the beam's wall and fell.
+  {
+    let frame = 0
+    const r = run({ seconds: 6, takes: true, blocks: [[-60, 0, 13, 60, 21, 88], [-60, 0, 16, 60, 27, 88], [-60, 31, 19, 60, 37, 23], [-60, 0, 22, 60, 46, 88]],
+      keys: () => { const i = frame++; return i < 20 || i > 150 ? [] : ['KeyW', 'Space'] } })
+    assert.ok(Math.abs(r.end.at[1] - 46) < 1 && !r.end.take, `past a step under a beam, by the beam's top, up onto the wall: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
+  }
 
   // Where a pull up ends the walker can stand, by the clip that is shipped as by the ruler. `tops`: the top of each cell from the lip in.
   {
@@ -584,7 +592,8 @@ for (const own of [false, true]) {
   const flight = (ahead, up) => ahead >= 5 && up < 12 + 3 * Math.min(4, ahead - 5)
   const onFlight = catches(flight)
   assert.ok(onFlight.hands[0]?.[1] === 21 && onFlight.grounded && onFlight.up >= 21, `steps steeper than a roof are held where they were found: ${JSON.stringify(onFlight)}`)
-  // Which hold is next is told by the middle of its top: one with a beam over it, where nobody can stand, is still the way on to the roof.
+  // Where the whole body has room on none, the next hold is told by the middle of its top, as long as that is flat: here the one at 28,
+  // with the beam over where a body would stand, is the way on to the roof.
   // (Passed over for the beam's own top, they hopped into it and fell.)
   const byBeam = catches((ahead, up) => (ahead >= 5 && up < 21) || (ahead >= 7 && up < 28) || (ahead === 11 && up >= 34 && up < 37) || (ahead >= 13 && up < 43), { seconds: 8 })
   assert.ok(byBeam.grounded && byBeam.up >= 43 && byBeam.hands.some(([, up]) => up === 28), `by a ledge with a beam over it, up onto the roof: ${JSON.stringify({ ...byBeam, hands: [...new Set(byBeam.hands.map(([, up]) => up))] })}`)
