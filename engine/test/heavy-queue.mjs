@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { explainWait, findJobOverlaps, mayStart, parseDurationMs, ramBudget, summarizeQueueStats, treeRamMb } from '../heavy.ts'
+import { explainWait, findJobOverlaps, mayStart, parseDurationMs, ramBudget, ramOverReserveAdvice, submitRamAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.ts')
@@ -281,7 +281,7 @@ try {
       for (const until = Date.now() + 20_000; pipe === null && Date.now() < until && waiting.exitCode === null;) {
         try { pipe = openSync(ticket, constants.O_WRONLY | constants.O_NONBLOCK) } catch { await sleep(10) }
       }
-      rmSync(ticket)
+      rmSync(ticket, { force: true })
       appendFileSync(logFile, `${JSON.stringify(job('ending', 'gpu', 550, 650))}\n`)
       if (pipe !== null) closeSync(pipe)
       else waiting.kill()
@@ -894,6 +894,86 @@ try {
     await logged(home, 3)
     const s = spans(file)
     check(s.rig2.start >= s.rig.end && s.small.start < s.rig.end, 'the second big job waited for memory and a small one ran beside the first')
+  }
+
+  // ── Memory reserved and never taken (#3004): 9000 MB for jobs of 4.2–4.7 GB kept the card idle, and nothing told who asked ──
+  {
+    const is = (got, want, what) => check(isDeepStrictEqual(got, want), `${what} (${JSON.stringify(got)})`)
+    is(ramOverReserveAdvice(3047, 1000), null, '2047 MB unused is not worth a note')
+    is(ramOverReserveAdvice(3048, 1000), { reservedMb: 3048, peakMb: 1000, unusedMb: 2048, suggestedMb: 1200, ramSource: null }, '2048 MB is')
+    is(ramOverReserveAdvice(6228, 4180), null, 'but not where it is 1.49 times the peak')
+    is(ramOverReserveAdvice(6144, 4096)?.unusedMb, 2048, 'and at 1.5 times it is')
+    is(ramOverReserveAdvice(9000, 4390, 'flag'), { reservedMb: 9000, peakMb: 4390, unusedMb: 4610, suggestedMb: 5300, ramSource: 'flag' }, '9000 MB for a 4390 MB job is told 5300')
+    is(ramOverReserveAdvice(6000, 1555, 'history'), { reservedMb: 6000, peakMb: 1555, unusedMb: 4445, suggestedMb: 1900, ramSource: 'history' }, '6000 MB for a 1555 MB job is told 1900')
+    is([ramOverReserveAdvice(9900, 8947), ramOverReserveAdvice(9900, 7402)], [null, null], 'a real city run keeps its 9900 MB without a word')
+    const none = [null, undefined, 0, -1, NaN, Infinity]
+    check(none.every((n) => ramOverReserveAdvice(n, 1000) === null && ramOverReserveAdvice(9000, n) === null), 'nothing is said without both numbers')
+
+    const run = (id, peakRamMb, more) => ({ id, kind: 'gpu', label: 'page', code: 0, how: 'ok', peakRamMb, ...more })
+    const four = [run('a', 8000), run('b', 3000), run('c', 4200), run('d', 4000)]
+    is(submitRamAdvice('gpu', 'page', 9000, four), { reservedMb: 9000, peakMb: 4200, unusedMb: 4800, suggestedMb: 5100, ramSource: 'flag', recentPeakMb: 4200, samples: 3 }, 'a --ram is held against the most of the last three runs')
+    is(submitRamAdvice('gpu', 'page', 9000, four.slice(0, 3)), null, 'so one big run among them is enough to say nothing')
+    const bad = [run('e', 100, { code: 1, how: 'failed' }), run('f', 100, { code: null, how: 'cancelled' }), run('g', 100, { code: 1 }), run('h', 100, { how: 'lost' }), run('i', null), run('j', 0)]
+    is(submitRamAdvice('gpu', 'page', 9000, [...four, ...bad])?.recentPeakMb, 4200, 'failed, cancelled, lost and unmeasured runs do not count')
+    is(submitRamAdvice('gpu', 'page', 9000, bad), null, 'nor do they alone make a history')
+    is(submitRamAdvice('gpu', 'page', 9000, [run('a', 8000), run('b', 3000), run('c', 3000), run('c', 3000), run('c', 3000)]), null, 'a job logged three times is one of the three runs')
+    is([submitRamAdvice('gpu', '', 9000, four.map((e) => ({ ...e, label: '' }))), submitRamAdvice('cpu', 'page', 9000, four), submitRamAdvice('gpu', 'pag', 9000, four)], [null, null, null], 'no label, another kind or another label has no history')
+    check(none.every((n) => submitRamAdvice('gpu', 'page', n, four) === null), 'and no --ram, or none that is a number, gets no advice')
+  }
+  {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const env = { ...baseEnv, VW_DATA_ROOT: join(home, '.village') }, dir = join(home, '.village', 'heavy'), logFile = join(dir, 'log.jsonl'), t0 = Date.now() - 1_000_000
+    mkdirSync(dir, { recursive: true })
+    const past = (id, ramMb, peakRamMb, more) => ({ id, cls: 'cpu', kind: 'cpu', label: id, submitted: t0, started: t0, ended: t0 + 1000, waitMs: 0, runMs: 1000, code: 0, how: 'ok', ramMb, peakRamMb, ...more })
+    const write = (...jobs) => appendFileSync(logFile, jobs.map((e) => `${JSON.stringify(e)}\n`).join(''))
+    write(past('probe', 9000, 4200), past('tight', 9900, 8947))
+
+    const quick = ['--', process.execPath, '-e', '0'], told = heavy(env, ['submit', 'cpu', '--ram', '9000', '--label', 'probe', ...quick])
+    let job = null
+    try { job = JSON.parse(told.stdout) } catch { /* said below */ }
+    check(isDeepStrictEqual(Object.keys(job ?? {}), ['id', 'runnerPid', 'position', 'log']), `submit still prints its job alone on stdout (${told.stdout.trim()})`)
+    check(told.stderr === 'heavy: note: --ram 9000 MB for cpu probe is 2.1x its recent peak (4200 MB); omit --ram to auto-size or pass --ram 5100\n', `and the note on stderr (${told.stderr.trim()})`)
+    const quiet = [['--label', 'probe'], ['--label', 'new'], ['--ram', '9900', '--label', 'tight'], ['--ram', '9000', '--label', 'first']].map((flags) => heavy(env, ['submit', 'cpu', ...flags, ...quick]))
+    check(quiet.every((r) => r.code === 0 && r.stderr === '' && JSON.parse(r.stdout).id), 'without --ram, near the peak or with no history there is no note')
+    await logged(home, 7)
+    const source = (r) => { const e = log(home).find((o) => o.id === JSON.parse(r.stdout).id); return `${e?.ramSource} ${e?.ramMb}` }
+    const sources = [told, ...quiet].map(source).join()
+    check(sources === 'flag 9000,history 4200,default 3072,flag 9900,flag 9000', `the log says where each reservation came from (${sources})`)
+  }
+  {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const env = { ...baseEnv, VW_DATA_ROOT: join(home, '.village') }, dir = join(home, '.village', 'heavy'), t0 = Date.now() - 1_000_000
+    mkdirSync(dir, { recursive: true })
+    const past = (id, ramMb, peakRamMb, more) => ({ id, cls: 'cpu', kind: 'cpu', label: id, submitted: t0, started: t0, ended: t0 + 1000, waitMs: 0, runMs: 1000, code: 0, how: 'ok', ramMb, peakRamMb, ...more })
+    const write = (jobs) => writeFileSync(join(dir, 'log.jsonl'), jobs.map((e) => `${JSON.stringify(e)}\n`).join(''))
+    const legacy = past('legacy', 6000, 1555), tight = past('tight', 9900, 8947, { ramSource: 'flag' })
+    write([
+      past('flag', 9000, 4390, { ramSource: 'flag' }), past('bare', 9000, 4390, { ramSource: 'flag', label: '' }), past('history', 8000, 4000, { ramSource: 'history' }),
+      past('default', 3072, 700, { ramSource: 'default' }), past('guess', 3072, 700, { ramSource: 'default', label: '' }), legacy, tight, past('over', 1000, 1500, { ramSource: 'flag' }),
+      past('failed', 9000, 100, { ramSource: 'flag', code: 3, how: 'failed' }), past('odd', 9000, 100, { ramSource: 'flag', how: 'cancelled' }),
+    ])
+    const note = (id) => heavy(env, ['wait', id]).stdout.trim().split('\n').slice(1).join('\n')
+    for (const [id, want] of [
+      ['flag', '9000 MB RAM (--ram), peaked at 4390 MB (4610 MB unused; omit --ram to auto-size or pass --ram 5300)'],
+      ['bare', '9000 MB RAM (--ram), peaked at 4390 MB (4610 MB unused; pass --ram 5300)'],
+      ['history', '8000 MB RAM, peaked at 4000 MB (4000 MB unused; future runs with --label history auto-size from recent peaks, or pass --ram 4800)'],
+      ['default', '3072 MB RAM, peaked at 700 MB (2372 MB unused; future runs with --label default auto-size from recent peaks, or pass --ram 900)'],
+      ['guess', '3072 MB RAM, peaked at 700 MB (2372 MB unused; pass --ram 900 or a --label to auto-size)'],
+      ['legacy', '6000 MB RAM, peaked at 1555 MB (4445 MB unused; future runs with --label legacy auto-size from recent peaks, or pass --ram 1900)'],
+    ]) { const got = note(id); check(got === `heavy: note: reserved ${want}`, `wait says what ${id} reserved and did not take (${got})`) }
+    check(['tight', 'over', 'failed', 'odd'].every((id) => note(id) === ''), 'and nothing of a job near or over its reservation, or one that failed or was cancelled')
+
+    const stats = () => ({ json: JSON.parse(heavy(env, ['stats', '--json']).stdout).ram, text: heavy(env, ['stats']).stdout })
+    write([past('flag', 9000, 4390, { ramSource: 'flag' }), past('history', 8000, 4000, { ramSource: 'history' }), past('default', 3072, 700, { ramSource: 'default' }), legacy, past('over', 1000, 1500, { ramSource: 'flag' })])
+    const { json, text } = stats()
+    check(json.overReservedTotalMb === 15_427 && json.explicitFlagOverReservedMb === 4610 && json.missingRamSource === 1, `stats adds up what was not taken, and what of it was asked for by --ram (${json.overReservedTotalMb}, ${json.explicitFlagOverReservedMb}, ${json.missingRamSource} without a source)`)
+    check(json.topOverReserved.map((e) => `${e.id}:${e.ramSource}`).join() === 'flag:flag,legacy:null,history:history,default:default', 'with the source of each')
+    check(text.includes('27072 MB reserved, 12145 MB summed peaks (4610 MB over-reserved via --ram)\n'), 'and says so in its text')
+    const ends = ['flag', 'history', 'default', 'legacy'].map((id) => text.split('\n').find((l) => l.includes(` cpu ${id}  (`) && l.includes('peak)'))?.split('peak)')[1])
+    check(isDeepStrictEqual(ends, [' [--ram]', ' [history]', ' [default]', '']), `each line has its tag, and an old record none (${JSON.stringify(ends)})`)
+    write([legacy])
+    const old = stats()
+    check(old.json.explicitFlagOverReservedMb === 0 && old.json.missingRamSource === 1 && old.text.includes('6000 MB reserved, 1555 MB summed peaks\n') && old.text.trimEnd().endsWith('(6000 MB reserved, 1555 MB peak)'), 'the text for old logs is as it was')
   }
 
   // ── --exclusive is of its own class; --alone is of the whole queue, for what is timed (#2017: a build ran beside one) ──
