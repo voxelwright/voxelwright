@@ -38,11 +38,10 @@ test('a clock that is not a number or goes back moves nothing', () => {
   }
 })
 
-test('a number that is none does not stay', () => {
+test('a number that is none is gone in the next frame', () => {
   for (const key of ['swung', 'crook', 'clears', 'elbows'] as const) for (const bad of [NaN, Infinity]) {
     const a = armed('sixSeven'), { inst } = a.run(1.5, SPRINT)
     inst.hold[key].fill(bad)
-    a.step(SPRINT)
     sound(a.step(SPRINT), `${key} was ${bad}`)
   }
 })

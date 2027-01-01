@@ -744,6 +744,9 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     // (A stock goes over the forearm to the upper arm: swung with the arm it was in the sleeve, or stood out sideways clear of it. That gun is held still.)
     const swung = run && 'swings' in run ? run : null, swings = swung ? runs : 0
     const follows = snap || hold.taken < 1 || swings <= 0 ? 1 : 1 - Math.exp(-dt * FOLLOWS), follow = (o: V3, to: Vec): V3 => { for (let k = 0; k < 3; k++) { const v = o[k] + (to[k] - o[k]) * follows; o[k] = follows < 1 && Math.abs(v) < Infinity ? v : to[k] } return [o[0], o[1], o[2]] }
+    // (Both are read below before they are found anew: what is no number would go into the gun's way and from there into them again.)
+    if (!hold.clears.every(Number.isFinite)) hold.clears.fill(0)
+    if (!Number.isFinite(hold.elbows[1])) hold.elbows[1] = 0
     const hung = add(follow(hold.swung, sub(wrist, shoulder)), shoulder), bend = add(follow(hold.crook, sub(elbow, shoulder)), shoulder)
     // (One with a lowered carry is held on a bent arm: hanging straight down, a stock or slide cuts into the forearm. Of the swing a little is left at a walk, and most of it at a run.)
     const carried = low ? mix(add(shoulder, fromBody(run ? mix(low.from, run.from, runs) : low.from)), hung, SWINGS + ((swung?.swings ?? SWINGS) - SWINGS) * swings) : wrist
