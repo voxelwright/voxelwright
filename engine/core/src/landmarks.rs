@@ -2962,7 +2962,11 @@ pub fn faces_at() -> *const u32 {
 /// A bridge told by its shapes, for the tests: 90 m long and 20 m wide, its roadway 5 m over its foot in the middle, up 3 in
 /// 100 along it and 1 in 100 across, with a line painted down its middle and, every 8 m, a painted line and a joint across.
 #[cfg(test)]
-pub(crate) fn a_bridge(id: u32) -> LandmarkPack {
+pub(crate) fn a_bridge(id: u32) -> LandmarkPack { a_bridge_at(id, [3.65, 5.0, 6.35]) }
+
+/// The same with its roadway so high (m) at its one end, its middle and its other end.
+#[cfg(test)]
+pub(crate) fn a_bridge_at(id: u32, high: [f32; 3]) -> LandmarkPack {
     use crate::kinds::{ASPHALT, CONCRETE, OWN, PLASTER, WHITE, grey, kind};
     use crate::landmark_shapes::{BOX, Frame, Guide, GuideKnot, OVER_GUIDE, Shape, THIN, TOP};
     let across = |kind: Kind, at: [f32; 2], half: [f32; 2], count: u32| Shape {
@@ -2970,7 +2974,7 @@ pub(crate) fn a_bridge(id: u32) -> LandmarkPack {
         at: [at[0], -0.3, at[1]], p: [half[0], half[1], half[0], half[1], 0.3, 0.0, 0.0, 0.0],
     };
     let knots = |y: f32| GuideKnot { y, fall: 0.01, ..GuideKnot::default() };
-    let line = Guide { u0: -45.0, du: 45.0, knots: [3.65, 5.0, 6.35].map(knots).to_vec() };
+    let line = Guide { u0: -45.0, du: 45.0, knots: high.map(knots).to_vec() };
     let shapes = vec![
         across(kind(ASPHALT, OWN), [0.0, 0.0], [45.0, 10.0], 1),
         across(kind(PLASTER, WHITE), [0.0, 0.0], [45.0, 0.1], 1),
@@ -2982,7 +2986,7 @@ pub(crate) fn a_bridge(id: u32) -> LandmarkPack {
         owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None,
         decks: vec![DeckStrip {
             layer: 1, layer0_u_max: f32::NEG_INFINITY, u0: -45.0, du: 45.0,
-            knots: [3.65, 5.0, 6.35].map(|y_m| DeckKnot { center_w: 0.0, half_w: 10.0, y_m, slope_w: 0.01 }).to_vec(),
+            knots: high.map(|y_m| DeckKnot { center_w: 0.0, half_w: 10.0, y_m, slope_w: 0.01 }).to_vec(),
         }],
         shapes: LandmarkShapes::new(vec![line], vec![Frame { height: OVER_GUIDE, follows: true, ..Frame::FOOT }], shapes),
         house: None,

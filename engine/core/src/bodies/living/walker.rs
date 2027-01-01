@@ -3,6 +3,7 @@ use super::super::*;
 use super::flyer::{FlyerState, step_flight_lift, step_upright_attitude};
 use super::surface::{kick, qmul, ray, ray_hit, road_contact, surface_kind_at};
 use super::{Archetype, DAMP, FRONTS, HOLD, Live, MAX_FEET, SAG, WADE};
+use crate::world_source::{StreamedPackSource, VoxelWorldSource};
 
 /// Seconds a living figure's torso and head may remain inside solid `stops` voxels before
 /// emergency unstick relocates it out of the solid (#1705). Long enough for `way_back`/`way_deep`
@@ -185,6 +186,69 @@ const PLUNGE: f32 = 0.05;
 const WADE_LIFT: f32 = 0.7;
 /// What the water takes of a wader's speed (1/s), that deep.
 const WADE_DRAG: f32 = 1.5;
+/// How far off a survey's top bare cells may lie and still go down the hill with it (cells), and how far on a leg looks for
+/// whether they do. A hill too gentle to tell by then counts as level.
+const OFF_HILL: i32 = 2;
+const LOOKS_ON: f32 = 20.0;
+
+/// How far ahead a leg that goes up a hill looks for its top (s): about as long as its damping takes to stop the climb. And how
+/// much steeper than the hill there it may still go: a survey in whole cells is that uneven on an even hill.
+const LEAD: f32 = 0.2;
+const SPARE: f32 = 0.05;
+
+/// The slope of the hill that bare cells follow: boards on a road, what a blast left of one (#3167). No survey smooths them,
+/// yet under a runner they go down as the road does, and a leg that braked for a level floor at each of them would throw the
+/// body off. So where the hill has gone a cell and a half down or up, the way the leg goes (`v`), they have to lie as far off
+/// the survey as `cell` does. A level floor or a step does not, and has no slope. Nor have cells
+/// where the survey itself goes no further up or down. A stair of the map has the slope of the hill under it for who goes down
+/// it, or they would be thrown over its first treads. Up it there is none: each tread stops a runner, as it always has.
+fn hill_under(ground: &mut Ground, [x, y, z]: [i32; 3], fx: f32, fz: f32, v: V) -> Option<[f32; 2]> {
+    let survey = |x, z| StreamedPackSource.ground(x, z);
+    let top = survey(x, z);
+    let off = y - top;
+    if off.abs() > OFF_HILL {
+        return None;
+    }
+    let stair = crate::bay::road::treads(x, z);
+    let grade = if stair {
+        crate::bay::road::hill_grade(x, z)
+    } else {
+        let road = crate::kinds::kind(crate::kinds::ASPHALT, crate::kinds::OWN);
+        crate::bay::road::graded_on(road, [x, top, z], fx, fz).map(|g| g.2).or_else(|| crate::bay::road::coarse_grade(x, z, fx, fz))
+    }?;
+    let rises = v[0] * grade[0] + v[2] * grade[1];
+    if stair && rises > 0.0 {
+        return None;
+    }
+    let far = 1.5 / rises.abs(); // (seconds)
+    let on = [v[0] * far, v[2] * far];
+    let tells = on[0].hypot(on[1]) <= LOOKS_ON; // (Not of one who stands, or runs along the hill.)
+    if !tells {
+        return None;
+    }
+    let (x, z) = (x + on[0].round() as i32, z + on[1].round() as i32);
+    let there = survey(x, z);
+    if (there - top) as f32 * rises.signum() < 1.0 {
+        return None;
+    }
+    let y = there + off;
+    (ground.solid_no_alloc(x, y, z) && !ground.solid_no_alloc(x, y + 1, z)).then_some(grade)
+}
+
+/// How much of a climb a leg follows, of `rises` (cells/s) under its foot: no more than the hill still has a tenth and a fifth of
+/// a second on, and `SPARE`. A leg cannot hold a body back, so one that came over the top with all the speed of the climb would
+/// go on upwards, off the ground (#3167). Going down, and on a deck that no hill is just under, it follows all of it.
+fn goes_on(rises: f32, [x, y, z]: [i32; 3], fx: f32, fz: f32, v: V) -> f32 {
+    if rises <= 0.0 || (StreamedPackSource.ground(x, z) - y).abs() > OFF_HILL {
+        return rises;
+    }
+    let spare = SPARE * v[0].hypot(v[2]);
+    [0.5, 1.0].into_iter().fold(rises, |least, part| {
+        let by = [v[0], v[2]].map(|v| v * LEAD * part);
+        let there = crate::bay::road::hill_from(x, z, [fx + by[0], fz + by[1]]);
+        there.map_or(least, |hill| least.min((v[0] * hill[0] + v[2] * hill[1]).max(0.0) + spare))
+    })
+}
 
 /// How fast a figure swims that is told to go at this share of its sprint (cells/s).
 fn swim_pace(share: f32) -> f32 {
@@ -480,15 +544,17 @@ fn step_walker_inner(
                 foot.laid = (!foot.rubble).then_some(kind);
                 foot.sheltered = None;
             }
+            if refine {
+                let q = sub(add(start, scale(down, far)), o.corner(cell));
+                (fx, fz) = (q[0], q[2]);
+            }
             if refine
                 && let Some(laid) = foot.laid
                 && far > 0.0
                 && !ground.solid_no_alloc(cell[0], cell[1] + 1, cell[2])
             {
-                let q = sub(add(start, scale(down, far)), o.corner(cell));
-                (fx, fz) = (q[0], q[2]);
-                surface = crate::bay::road::profile_on(laid, cell, fx, fz);
-                if let Some((y, _)) = surface {
+                surface = crate::bay::road::graded_on(laid, cell, fx, fz);
+                if let Some((y, ..)) = surface {
                     far = ((start[1] - y) / -down[1]).max(0.0);
                 }
             }
@@ -535,7 +601,16 @@ fn step_walker_inner(
         let weight = mass * G * live.fall.max(0.05);
         let spring = weight / (n * SAG * foot.reach);
         let damp = 2.0 * DAMP * (spring * mass / n).sqrt();
-        let v_up = dot(sub(b.speed_at(r), under), up);
+        // What bounces is how fast it goes at the ground, not at the level: a slope comes up or falls away under whoever
+        // runs on it (#3167).
+        let v = b.speed_at(r);
+        let slope = match surface {
+            Some((_, _, grade)) => grade,
+            None if refine && deck.is_none() => hill_under(ground, hit_cell, fx, fz, v).unwrap_or_default(),
+            None => [0.0; 2],
+        };
+        let rising = goes_on(v[0] * slope[0] + v[2] * slope[1], hit_cell, fx, fz, v);
+        let v_up = dot(sub(v, under), up) - rising;
         let press = (spring * foot.pressed - damp * v_up).clamp(0.0, weight * 4.0 / n);
         if n_pushes < pushes.len() {
             pushes[n_pushes] = (r, scale(up, press * h));
