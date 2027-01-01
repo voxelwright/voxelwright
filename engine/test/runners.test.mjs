@@ -390,6 +390,13 @@ test('every engine/test/ script and kit or game test, including nested units, ha
   assert.deepEqual(stale, [], `stale or duplicate entries in OUTSIDE_RUNNERS: ${stale.join(', ')}`)
 })
 
+test('the ground under a shoe, and each file of its check, runs the sole check (#3138)', () => {
+  for (const file of ['engine/page/foot-ground.ts', 'kits/test/roof-soles.ts', 'kits/test/motion/soles.ts', 'kits/test/motion/course.mjs']) {
+    assert.ok(covering([file]).names.has('roof-soles'), file)
+  }
+  assert.ok(covering(['kits/test/motion/soles.ts']).names.has('shoe-contacts'))
+})
+
 test('both powered strike suites and the SF bridge select the combined check', () => {
   for (const file of [
     'kits/test/motion/powered-strike.test.ts',

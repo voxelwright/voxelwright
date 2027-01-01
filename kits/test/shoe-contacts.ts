@@ -415,8 +415,8 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
     if (shaded < minShaded) failures.push('lost shoe shade on stairs ' + grade)
   }
 
-  // A real laid floor above the map. The sampler echoes its reference here
-  // even though the motor stands on solid cells. Keep a body shadow only.
+  // A real laid floor above the map. The sampler finds its top (#3138), so the shoes are shaded as on a street.
+  // Where the core has no cells under the body the sampler echoes its reference: keep a body shadow only.
   const core = new WebAssembly.Instance(new WebAssembly.Module(file('page/core.wasm')), {}).exports as unknown as CoreFullExports
   const pad: number[] = []
   for (let z = 4040; z < 4080; z++) pad.push(680, 720, 512, z, 8)
@@ -426,10 +426,20 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
   core.world_edit(-1)
   assert.equal(core.world_under(700, 514, 4060, 4), 513)
   assert.ok(core.feet_at(700, 4060) < 509)
-  assert.equal(footGroundAt(core, 700, 4060, 513.25), 513.25)
+  assert.equal(footGroundAt(core, 700, 4060, 513.25), 513)
   march.day = 0.2
   march.direct = 0
+  const rounds: number[] = []
   folk.footGround = (x, z, ref) => footGroundAt(core, x, z, ref)
+  const laidOptions = { asset: mesh, carry: true, observe({ p, t }) {
+    const { patches } = draw({ ...p, footGround: undefined }, t)
+    if (t >= 2) rounds.push(patches.filter(q => q.ambient === 1 && q.reach === 0 && Math.abs(q.y - 513) < 0.2).length)
+  } }
+  const onLaid = street(fps, laidOptions)
+  for (let i = 0; i < 4 * fps; i++) onLaid(0)
+  console.log('laid floor', { frames: rounds.length, both: rounds.filter(n => n === 2).length })
+  if (!rounds.length || rounds.some(n => n !== 2)) failures.push('shoes on a laid floor')
+  folk.footGround = (x, z, ref) => ref === undefined || Math.abs(ref - core.feet_at(Math.floor(x), Math.floor(z))) <= 4 ? footGroundAt(core, x, z, ref) : ref
   let shaded = 0
   const standOptions = { asset: mesh, carry: true, observe({ p, t }) {
     const onFloor = { ...p, footGround: undefined }
