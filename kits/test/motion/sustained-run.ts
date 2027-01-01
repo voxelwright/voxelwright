@@ -142,7 +142,7 @@ export function sustainedRun(o: Options = {}) {
     return w.standing.some((kind, i) => kind && !now[i] && Math.abs(i % row - w.half + 0.5 - lateral) <= HALF_BODY + SKIN &&
       Math.floor(i / row) % w.height + w.base + 0.5 <= Math.max(0, w.base) + BODY[1] + SKIN)
   }
-  const counted = (core as { living_smashed?: (id: number) => number }).living_smashed
+  const { living_smashed: counted, living_footless: offFeet } = core as { living_smashed?: (id: number) => number; living_footless?: (id: number) => number }
   let count = counted?.(id) ?? 0
   // The last frame of the hold, before letting go can strike anything.
   let atRelease: { travel: number; shortOf: number; speed: number; minSpeed: number; cellsLost: number[] } | null = null
@@ -200,7 +200,7 @@ export function sustainedRun(o: Options = {}) {
     // As local-strike.ts has it: a jump, a blow or a move ends the hold, a plain loss of footing is the gesture's to judge.
     if (pressed && !log.at(-2)?.pressed) thrown = me.thrown
     const known = strike.carried() && me.thrown !== thrown || me.climbing || me.isDown || live?.aloft
-    const result = strike(1 / fps, pressed, known ? null : { at: feet.at, yaw: feet.yaw, speed, smashed, aloft: !grounded }, cancel)
+    const result = strike(1 / fps, pressed, known ? null : { at: feet.at, yaw: feet.yaw, speed, smashed, aloft: !grounded, footless: offFeet && offFeet(id) / 120 }, cancel)
     if (result) events.push({ ...result, t, travel })
     mass = on && strike.sustained() ? SUSTAINED_MASS : 0
     smash?.(id, mass)

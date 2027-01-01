@@ -9,9 +9,12 @@ type World = Pick<CoreBrowserExports, 'world_kind' | 'world_stops' | 'bodies_bla
  * Upright runner, in cells, radians and solver forward cells/s. `smashed`: how
  * many light things this body itself broke through in the step just taken, by
  * the core's count. Left out, a sustained run never counts as spent. `aloft`: no
- * foot on anything after it, and nothing known that took them off.
+ * foot on anything after it, and nothing known that took them off. `footless`:
+ * simulation seconds of the longest stretch without one that reached into that
+ * step, whole, by the core's count. Left out, whole steps are added up, which is
+ * right only for steps much shorter than a step down.
  */
-export interface Striker { at: Vec3; yaw: number; speed: number; smashed?: number; aloft?: boolean }
+export interface Striker { at: Vec3; yaw: number; speed: number; smashed?: number; aloft?: boolean; footless?: number }
 
 const CHARGE = 0.5 // simulation seconds held for full power from a standstill
 const SWING = 0.16 // seconds of contact opportunity after release
@@ -71,12 +74,14 @@ export function poweredStrike(world: World) {
       return active ? { outcome } : null
     }
     if (cancel || !runner || !(dt > 0 && dt <= 0.1)) return end()
+    // They are back on the floor, but were off it for too long between this answer and the last.
+    if (sustained && !runner.aloft && (runner.footless ?? 0) > GAP + 1e-9) return end()
     // The step just taken may have broken a wall even as the button came up.
     if (sustained && runner.smashed) spent = true
     // Let go without footing, by this answer or the last: no blow into the air, and none kept for the landing.
     if (!pressed && sustained && (air || runner.aloft)) return end(spent ? 'through' : 'cancelled')
     if (runner.aloft) {
-      air += dt
+      air = runner.footless || air + dt
       if (!sustained || air > GAP + 1e-9 || runner.at[1] > stood + RISE || !overStep(runner.at)) return end()
       held! += dt
       return null

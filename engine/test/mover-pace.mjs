@@ -28,7 +28,7 @@ const tick = async () => {
   self.onmessage({ data: { tick: 0.1, ...ask } })
   for (let i = 0; i < 400; i++) {
     const answer = posted.slice(before).find((m) => m.words && m.timing)
-    if (answer) { assert.equal(answer.failed, undefined); return { ms: answer.timing.ms, steps: answer.steps, horizon: answer.poseHorizon, ...('smashed' in answer ? { smashed: answer.smashed } : {}) } }
+    if (answer) { assert.equal(answer.failed, undefined); return { ms: answer.timing.ms, steps: answer.steps, horizon: answer.poseHorizon, ...('smashed' in answer ? { smashed: answer.smashed } : {}), ...('footless' in answer ? { footless: answer.footless } : {}) } }
     await new Promise((r) => setTimeout(r, 5))
   }
   assert.fail('no answer to a tick')
@@ -59,6 +59,7 @@ assert.equal((await settled(40)).steps, 12)
 // back: a page that stops saying it, for whatever reason, leaves nobody strong. A step without it asks the core nothing.
 const told = []
 delete core.living_smashed
+delete core.living_footless
 core.living_smash = (id, mass) => { told.push([id, mass]); return 1 }
 const advance = core.bodies_advance
 core.bodies_advance = (dt) => { told.push('step'); return advance(dt) }
@@ -72,4 +73,10 @@ ask = { smash: { id: 7, mass: 3000 } }
 assert.equal((await tick()).smashed, 2)
 ask = {}
 assert.equal('smashed' in await tick(), false)
+// How long they were without a foot on anything is told with every step from then on: in a step down they are given none.
+assert.equal('footless' in await tick(), false, 'this core does not count it')
+const asked = []
+core.living_footless = (id) => { asked.push(id); return 9 }
+assert.equal((await tick()).footless, 9 / 120)
+assert.deepEqual(asked, [7])
 console.log('mover-pace: ok')

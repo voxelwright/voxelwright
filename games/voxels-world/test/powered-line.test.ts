@@ -81,6 +81,83 @@ for (const fps of rates) for (const thing of Object.keys(things) as Thing[]) tes
   }
 })
 
+/**
+ * Out through a wall with a floor lower behind it, and on to a second one, on a page whose frames take as long on the clock
+ * as `frame` says. As in physics-bridge.ts: one answer a frame, of at most a tenth of a second of the world's time, and what
+ * is over is caught up later. `from` moves the start, so the edge comes at any moment of a step. `release`: the button
+ * comes up so far along, before the answer to the step under way is read or after it.
+ */
+const EDGE = 100, SECOND = EDGE + 70
+function outAndDown(by: number, frame: (ahead: number) => number, { from = 0, release = Infinity, late = false } = {}) {
+  const events = new EventTarget(), saved = { document: globalThis.document, addEventListener: globalThis.addEventListener }
+  Object.assign(globalThis, { document: Object.assign(new EventTarget(), { documentElement: { dataset: {} } }), addEventListener: events.addEventListener.bind(events) })
+  try {
+    const { me, core, put, step } = course({ fps: 60 }), edge = EDGE + from, second = SECOND + from
+    // As on a desktop in the streamed city: up to 12 steps in an answer, where the course alone takes 5.
+    core.world_budget(0, 512, 256, 400); core.bay_begin()
+    put([[-80, -60, -10, 80, 0, edge]], MATERIALS.indexOf('rock'))
+    put([[-80, -60, edge, 80, by, 400]], MATERIALS.indexOf('rock'))
+    put([[-80, by, edge, 80, 0, 400]], 0)
+    put([[-36, 0, edge - 2, 36, 32, edge]], MATERIALS.indexOf('plaster'))
+    put([[-36, by, second, 36, 32, second + 3]], MATERIALS.indexOf('glass'))
+    const controls = input(new EventTarget() as HTMLCanvasElement, { storage: null, hsm: createAppHsm({ host: null, attach: false }) })
+    const blasts: unknown[] = [], strike = localStrike(controls, me, core, (...args) => blasts.push(args), () => false)
+    strike.pick(true)
+    const answers: { aloft: boolean; held: boolean; ahead: number; clock: number }[] = []
+    let owed = 0, strong = false, pressed = false, ahead = 0, sentAfter = 0, brokenThen = NaN
+    const letGo = (now: boolean) => { if (now && pressed && ahead >= release) { controls.press!(false); pressed = false; brokenThen = core.living_smashed(me.id) } }
+    for (let i = 0; i < 400 && ahead < second + 20; i++) {
+      const clock = frame(ahead - from), take = Math.min(owed = Math.min(owed + clock, 0.5), 0.1)
+      owed -= take
+      if (i === 20) { controls.press!(true); pressed = true }
+      const smash = strike.smash(), had = core.living_smashed(me.id)
+      if (smash) { core.living_smash(smash.id, smash.mass); strong = true }
+      if (smash && !pressed && i > 20) sentAfter++
+      step(['KeyW', 'ShiftLeft'], [0, 0], take)
+      const { live } = read(new Uint32Array(core.memory.buffer, core.bodies_words(), core.bodies_said()))
+      if (smash) core.living_smash(smash.id, 0)
+      ahead = START[1] - me.feet!.at[2]
+      letGo(late)
+      const count = (core as { living_footless?: (id: number) => number }).living_footless
+      strike.step(core.bodies_last_steps() / 120, live, smash ? core.living_smashed(me.id) - had : undefined, strong && count ? count(me.id) / 120 : undefined)
+      letGo(!late)
+      answers.push({ aloft: live.find(l => l.id === me.id)?.feet === 0, held: strike.wantsStep(), ahead: ahead - from, clock })
+    }
+    const air = answers.filter(a => a.aloft && a.ahead > EDGE - 10 && a.ahead < SECOND - 10)
+    return { answers, air, held: answers.at(-1)!.held, through: ahead >= second + 20, rest: ahead - from, blasts, sentAfter, brokeAfter: core.living_smashed(me.id) - brokenThen }
+  } finally { Object.assign(globalThis, saved) }
+}
+const at60 = () => 1 / 60
+// As it was seen live: 230 ms a frame from the wall on, and 731 ms for the one in which they break it.
+const slow = (ahead: number) => ahead < EDGE - 20 ? 1 / 60 : ahead < EDGE - 4 ? 0.731 : ahead < SECOND - 20 ? 0.23 : 1 / 60
+// 60 Hz with one frame of 250 ms as they go over the edge.
+const hitch = () => { let had = false; return (ahead: number) => ahead > EDGE - 6 && !had ? (had = true, 0.25) : 1 / 60 }
+const clocks: [string, () => (ahead: number) => number][] = [['60 Hz', () => at60], ['30 Hz', () => () => 1 / 30], ['frames of 230 and 731 ms', () => slow], ['one hitch of 250 ms', hitch]]
+for (const [name, clock] of clocks) {
+  test(`a step 3 cells down keeps the hold, and one of 4 ends it, ${name}`, () => {
+    let doubled = 0
+    for (let from = 0; from < 8; from++) {
+      const down = outAndDown(-3, clock(), { from })
+      assert.ok(down.held && down.through, `3 down, from ${from}: at ${down.rest.toFixed(1)}, ${JSON.stringify(down.air)}`)
+      doubled += Number(down.air.length > 1 && down.air[0].clock > 0.2)
+      const more = outAndDown(-4, clock(), { from })
+      assert.ok(!more.held && !more.through, `4 down, from ${from}: at ${more.rest.toFixed(1)}`)
+      assert.deepEqual([...down.blasts, ...more.blasts], [])
+    }
+    if (clock() === slow) assert.ok(doubled, 'the step did lie over two answers at some point, as it did live')
+  })
+}
+
+test('a button let go in a long frame counts before anything is sent on the old answer', () => {
+  for (const late of [false, true]) for (const from of [0, 3, 6]) for (const before of [4, 10, 16]) {
+    const run = outAndDown(-3, ahead => ahead > SECOND - 30 ? 0.25 : 1 / 60, { from, release: SECOND + from - before, late })
+    assert.equal(run.sentAfter, 0)
+    assert.equal(run.held, false)
+    assert.deepEqual(run.blasts, [], 'they went through the first wall with it, so it is spent')
+    assert.equal(run.brokeAfter, 0, `let go ${before} before the second wall: nothing more breaks`)
+  }
+})
+
 test('once something has stopped them they are helped round it as ever', () => {
   for (const fps of rates) {
     // (A flat top this low stops them today. Should the core come to break it, they go straight on and this has to be another thing.)

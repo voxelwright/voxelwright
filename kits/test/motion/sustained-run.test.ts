@@ -125,6 +125,24 @@ for (const [name, dts, kept] of gaps) test(`without footing for ${name}: ${kept 
   assert.deepEqual(blasts, [])
 })
 
+// A slow page hears of a tenth of a second at a time, and only how it ended. The core says how long the feet were off.
+const told: [string, [seconds: number, aloft: boolean][], boolean][] = [
+  ['0.11 s over two answers of 0.1 s', [[0.02, true], [0.11, true], [0.11, false]], true],
+  ['0.11 s within one', [[0.11, false]], true],
+  ['0.14 s, landing in the third', [[0.03, true], [0.13, true], [0.14, false]], true],
+  ['0.16 s and still falling', [[0.06, true], [0.16, true]], false],
+  ['0.17 s, landed between two answers', [[0.1, true], [0.17, false]], false],
+]
+for (const [name, answers, kept] of told) test(`the core counts ${name}: ${kept ? 'the run goes on' : 'it is over'}`, () => {
+  const { step, at, hold, blasts } = probe()
+  hold(0.7, 60, at(50, 70, 0))
+  const said = answers.map(([footless, aloft]) => step(0.1, true, { ...at(50, 70, 0), aloft, footless }))
+  assert.deepEqual(said.filter(Boolean), kept ? [] : [{ outcome: 'cancelled' }])
+  assert.equal(step(1 / 60, true, { ...at(50, 70, 0), footless: 0 }), null)
+  assert.equal(step.sustained(), kept)
+  assert.deepEqual(blasts, [])
+})
+
 test('each stretch has its own time, and only the way down counts as a step', () => {
   const { step, at, hold, floor } = probe()
   hold(0.7, 60, at(50, 70, 0))
@@ -356,9 +374,8 @@ for (const fps of rates) {
     assert.equal(run.walls[1].broken, 0)
   })
   // The floor falls away 3 cells before the face, so they come to it just as the feet leave the edge. No strength without
-  // footing, at any rate: at 30 Hz the core gave it for the rest of the step that began on the floor.
-  const todo = fps === 30 ? 'waits for the core: no strength for a runner whose feet are off the ground' : false
-  test(`a drop 3 cells before the second wall: it stands, at ${fps} Hz`, { skip, todo }, () => {
+  // footing, at any rate: at 30 Hz they once had it for the rest of the step that began on the floor.
+  test(`a drop 3 cells before the second wall: it stands, at ${fps} Hz`, { skip }, () => {
     const run = sustainedRun({ fps, on: true, floor: { by: -3, from: 3 } }), [first, second] = run.walls
     assert.ok(first.broken, 'the hold was good until there')
     assert.equal(second.exit, null)

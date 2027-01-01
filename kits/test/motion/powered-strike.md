@@ -40,9 +40,11 @@ The order is `plaster-glass`, `glass-plaster`, `plaster-wood` or `wood-plaster`.
 
 Baseline with core release `491c2b4e20be`, at 30, 60 and 120 Hz. With the switch off the front of the body stops at the first face within 0.05 cells, for plaster, glass and wood alike, and no wall loses a cell. One early release on this thin plaster removes 122 to 128 cells. The hole does not pass the body, but the controller takes its edge for a ledge and climbs over the wall (`wallClimb`), then stops at the second one.
 
-A step down does not end it. Up to 0.15 s without footing in one stretch keeps the hold, if the floor is no more than 4 cells below the feet and the body is not going up. No strength is given meanwhile: whoever has no foot on the ground breaks nothing, and the strength is back with the first step that begins on it. Each stretch has its own time, so a flight of steps can be run down. A bounce goes up and ends it. Letting go in the air strikes nothing, then or on landing. In the course a 3-cell step takes the footing for 0.10 to 0.12 s and 4 cells for 0.17 s or more, which ends it. Two or three cells up behind a wall keep the feet on the floor. A wall met before the footing is back stands.
+A step down does not end it. Up to 0.15 s without footing in one stretch keeps the hold, if the floor is no more than 4 cells below the feet and the body is not going up. No strength is given meanwhile: whoever has no foot on the ground breaks nothing, and the strength is back with the first step that begins on it. Each stretch has its own time, so a flight of steps can be run down. A bounce goes up and ends it. Letting go in the air strikes nothing, then or on landing. In the course a 3-cell step takes the footing for 0.10 to 0.12 s and 4 cells for 0.17 s or more, which ends it. Two or three cells up behind a wall keep the feet on the floor. A wall met before the footing is back stands, so a gap 2 or 3 cells deep right in front of one stops the runner.
 
-An answer that covers several steps says only how they ended, so all of its time counts as air. Two answers of 0.1 s that both end in the air end the run.
+An answer that covers several steps says only how they ended. So pass `footless` too, the seconds of the stretch by the core's own count (`living_footless`, in solver steps of 1/120 s). Then a step down ends the same way at any frame rate: live, on a page at 2 to 8 frames a second, one of 0.1 s lay over two answers of 0.1 s and ended the run. Without `footless` whole answers are added up.
+
+A step that begins in the air is given no strength, even if it ends on the floor. On a page that slow a wall in the 7 cells after a landing can therefore stop a runner who would go through it at 60 Hz.
 
 ### What ends a hold
 

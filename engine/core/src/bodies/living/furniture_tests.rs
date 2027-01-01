@@ -317,10 +317,10 @@ fn time_without_footing_is_the_same_however_it_is_asked_for() {
     let hop = |call: usize, after: usize| {
         let mut room = ready(TABLE, 0.0, STRONG);
         let (mut each, mut last, mut most) = (Vec::new(), 0, 0);
-        for i in 0..(60 / call) {
+        for i in 0..(120 / call) {
             room.bodies.walk(room.id, 0.0, 1.0, 0.0, 0.0, false);
             if i * call == after {
-                room.bodies.list.iter_mut().find(|b| b.id == room.id).unwrap().vel[1] = 30.0;
+                room.bodies.list.iter_mut().find(|b| b.id == room.id).unwrap().pos[1] += 5.0;
             }
             room.bodies.out.clear();
             room.bodies.advance(call as f32 * STEP);
