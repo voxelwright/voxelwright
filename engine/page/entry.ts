@@ -165,6 +165,9 @@ html.arriving :is(#realm, #minimap, #first .corner) { opacity: 0 !important; poi
   box-sizing: border-box;
 }
 #entry-title.on { opacity: 1; transform: translate(-50%, 0); }
+html:has(#notices [data-look-cue]):is(:not(.plain), :has(#realm .time-stop-pill:not([hidden]), #hood-toast.on)) #entry-title {
+  top: max(14vh, calc(env(safe-area-inset-top) + 64px), calc(env(safe-area-inset-top) + 92px * var(--hud-scale, 1)));
+}
 html.phone-open #entry-title { visibility: hidden; }
 #entry-title .et-main {
   font: 800 clamp(22px, 3.6vw, 40px)/1.05 var(--vx-display, var(--vx-font, system-ui, sans-serif));
@@ -505,6 +508,47 @@ export function createEntry(o: EntryNeeds): EntryController {
     setTimeout(() => held.remove(), 460)
   }
 
+  let stopSwallow: (() => void) | null = null
+  const swallowPress = () => {
+    stopSwallow?.()
+    let endTimer: ReturnType<typeof setTimeout> | undefined
+    const stop = () => {
+      if (stopSwallow !== stop) return
+      stopSwallow = null
+      clearTimeout(endTimer)
+      removeEventListener('mousedown', block, true)
+      removeEventListener('mouseup', blockEnd, true)
+      removeEventListener('click', blockClick, true)
+      removeEventListener('pointerup', armEnd, true)
+      removeEventListener('pointercancel', stop, true)
+      removeEventListener('pointerdown', stop, true)
+      removeEventListener('blur', stop, true)
+    }
+    const armEnd = () => {
+      if (endTimer === undefined) endTimer = setTimeout(stop, 0)
+    }
+    const block = (ev: Event) => {
+      ev.preventDefault()
+      ev.stopImmediatePropagation()
+    }
+    const blockEnd = (ev: Event) => {
+      block(ev)
+      armEnd()
+    }
+    const blockClick = (ev: Event) => {
+      block(ev)
+      stop()
+    }
+    stopSwallow = stop
+    addEventListener('mousedown', block, true)
+    addEventListener('mouseup', blockEnd, true)
+    addEventListener('click', blockClick, true)
+    addEventListener('pointerup', armEnd, true)
+    addEventListener('pointercancel', stop, true)
+    addEventListener('pointerdown', stop, true)
+    addEventListener('blur', stop, true)
+  }
+
   const skipping = (since: number, allowMapKey: boolean, cut: (mouseClick: boolean) => void) => {
     const skip = (e: Event) => {
       // Never swallow taps/keys aimed at visible UI dialogs, Settings, or failure cards.
@@ -516,7 +560,10 @@ export function createEntry(o: EntryNeeds): EntryController {
       if (allowMapKey && key && key.code === 'KeyM' && !key.shiftKey) return
       key?.preventDefault()
       e.stopImmediatePropagation()
-      if (e.type === 'pointerdown') o.hush()
+      if (e.type === 'pointerdown') {
+        o.hush()
+        swallowPress()
+      }
       if (key?.repeat) return
       const mouseClick = e.type === 'pointerdown' && (e as PointerEvent).pointerType !== 'touch' && ((e as PointerEvent).button ?? 0) === 0
       if (performance.now() - since > 420) cut(mouseClick)
@@ -566,6 +613,7 @@ export function createEntry(o: EntryNeeds): EntryController {
         o.setFov(openFov())
         state = 'in'
       } else {
+        getActiveAppHsm().releasePointerLock('entry-cancel')
         o.setFov(o.home().fov)
         state = 'idle'
       }
@@ -840,7 +888,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       o.map?.setDive(null)
       setGoing(false)
       arriving(false)
-      if (o.first.engaged) { o.setFov(openFov()); state = 'in' } else { o.setFov(o.home().fov); state = 'idle' }
+      if (o.first.engaged) { o.setFov(openFov()); state = 'in' } else { getActiveAppHsm().releasePointerLock('entry-cancel'); o.setFov(o.home().fov); state = 'idle' }
       tellShown()
       a.abandoned?.()
       resolvePending?.()

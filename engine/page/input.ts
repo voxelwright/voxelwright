@@ -785,18 +785,25 @@ export function input(
   let escReleased = false
   let lookCueNeeded = false
   const lookCueHearers = new Set<(needed: boolean) => void>()
-  const isBlockedForLookCue = (): boolean => {
+  const LOOK_BLOCKED_CLASSES = [
+    'map-open', 'phone-open', 'mack-scene', 'garage-work',
+    'auto-store-open', 'workbench', 'quick-menu-open', 'choosing', 'drawer',
+  ] as const
+  const LOOK_TRANSITION_CLASSES = ['first', 'arriving', 'entry-going', 'scoped'] as const
+  const hasLookBlock = (includeTransition: boolean): boolean => {
     const html = typeof document !== 'undefined' ? document.documentElement : null
-    const cl = html?.classList
-    if (
-      (cl && (
-        cl.contains('first') || cl.contains('arriving') || cl.contains('entry-going') ||
-        cl.contains('map-open') || cl.contains('phone-open') || cl.contains('mack-scene') ||
-        cl.contains('garage-work') || cl.contains('auto-store-open') || cl.contains('workbench') ||
-        cl.contains('choosing') || cl.contains('drawer') || cl.contains('scoped')
-      )) ||
-      html?.dataset?.vxStudioActive === '1' || html?.dataset?.vxModalOpen === '1'
-    ) return true
+    if (!html) return false
+    if (html.dataset?.vxStudioActive === '1' || html.dataset?.vxModalOpen === '1') return true
+    const cl = html.classList
+    if (!cl) return false
+    for (let i = 0; i < LOOK_BLOCKED_CLASSES.length; i++) if (cl.contains(LOOK_BLOCKED_CLASSES[i])) return true
+    if (includeTransition) {
+      for (let i = 0; i < LOOK_TRANSITION_CLASSES.length; i++) if (cl.contains(LOOK_TRANSITION_CLASSES[i])) return true
+    }
+    return false
+  }
+  const isBlockedForLookCue = (): boolean => {
+    if (hasLookBlock(true)) return true
     if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
       for (const el of document.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden])')) {
         if (shown(el)) return true
@@ -804,8 +811,7 @@ export function input(
     }
     return false
   }
-  const isMouseDevice = (): boolean =>
-    !phone && (device === 'keys' || device === 'mouse') && !(typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches)
+  const isMouseDevice = (): boolean => !phone && (device === 'keys' || device === 'mouse')
   const canShowLookCue = (requireUnlocked = true): boolean => {
     if (!isMouseDevice()) return false
     if (requireUnlocked && document.pointerLockElement === canvas) return false
@@ -815,6 +821,7 @@ export function input(
     return true
   }
   const syncLookCue = () => {
+    if (hasLooked && !escReleased && !lookCueNeeded) return
     const next = (!hasLooked || escReleased) && canShowLookCue(true)
     if (next === lookCueNeeded) return
     lookCueNeeded = next
@@ -830,17 +837,7 @@ export function input(
   }
   const requestLock = async (): Promise<boolean> => {
     if (!isMouseDevice()) return false
-    const html = typeof document !== 'undefined' ? document.documentElement : null
-    const cl = html?.classList
-    if (hsm.topModal || top()?.text || overlayOpen()) return false
-    if (
-      (cl && (
-        cl.contains('map-open') || cl.contains('phone-open') ||
-        cl.contains('garage-work') || cl.contains('auto-store-open') ||
-        cl.contains('mack-scene') || cl.contains('workbench')
-      )) ||
-      html?.dataset?.vxStudioActive === '1' || html?.dataset?.vxModalOpen === '1'
-    ) return false
+    if (hsm.topModal || top()?.text || overlayOpen() || hasLookBlock(false)) return false
     const ok = await hsm.requestPointerLock(canvas)
     syncLookCue()
     return ok && document.pointerLockElement === canvas
@@ -910,7 +907,7 @@ export function input(
   const mouseOpts: { zoomSensitivity: number; zoomFovDeg: number | null; baseFovDeg: number } = { zoomSensitivity: mousePrefs.zoomSensitivity, zoomFovDeg: activeZoomFov, baseFovDeg: activeBaseFov }
   const applyMouseDelta = (dx: number, dy: number) => {
     if (dx === 0 && dy === 0) return
-    if (canShowLookCue(false)) {
+    if ((!hasLooked || escReleased) && canShowLookCue(false)) {
       hasLooked = true
       escReleased = false
       syncLookCue()
@@ -1043,7 +1040,7 @@ export function input(
     get top() { return top()?.name ?? '' },
     get locked() { return document.pointerLockElement === canvas },
     requestLock,
-    get lookCueNeeded() { syncLookCue(); return lookCueNeeded },
+    get lookCueNeeded() { return lookCueNeeded },
     onLookCue(hear) { lookCueHearers.add(hear); return () => { lookCueHearers.delete(hear) } },
     always(code, act) {
       let set = everywhere.get(code)

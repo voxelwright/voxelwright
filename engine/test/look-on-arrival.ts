@@ -2,6 +2,8 @@
 // (b) click during flight (granted & refused), Esc release, menus/modals, driving, touch, and gamepad.
 // Uses the real AppHsm, input.ts, hud.ts, and entry.ts paths with a stubbed pointer-lock API (no GPU/browser).
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
 import { createAppHsm, setActiveAppHsm, type AppHsmHost } from '../runtime/app-hsm.ts'
 import { input } from '../page/input.ts'
@@ -232,8 +234,39 @@ function createHarness(opts: { coarse?: boolean; lockMode?: 'grant' | 'refuse' |
   }
   const remDoc = (type: string, fn: (ev: unknown) => void) => { docListeners.get(type)?.delete(fn) }
   const emitWin = (type: string, ev: Record<string, unknown> = {}) => {
-    const event = { type, isTrusted: true, target: canvas, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {}, ...ev }
-    for (const fn of [...(winListeners.get(type) ?? [])]) fn(event)
+    let stopped = false
+    const event = {
+      type,
+      isTrusted: true,
+      target: canvas,
+      button: 0,
+      preventDefault() {},
+      stopPropagation() {},
+      stopImmediatePropagation() { stopped = true },
+      ...ev,
+    }
+    for (const fn of [...(winListeners.get(type) ?? [])]) {
+      fn(event)
+      if (stopped) return false
+    }
+    return true
+  }
+  const emitCanvasClickPress = (optsPress: { pointerType?: string; end?: 'normal' | 'blur' | 'cancel' } = {}) => {
+    const pointerType = optsPress.pointerType ?? 'mouse'
+    const end = optsPress.end ?? 'normal'
+    if (emitWin('pointerdown', { pointerType, button: 0 })) canvas.dispatch('pointerdown', { pointerType, button: 0 })
+    if (emitWin('mousedown', { button: 0 })) canvas.dispatch('mousedown', { button: 0 })
+    if (end === 'blur') {
+      emitWin('blur', {})
+      return
+    }
+    if (end === 'cancel') {
+      if (emitWin('pointercancel', { pointerType })) canvas.dispatch('pointercancel', { pointerType })
+      return
+    }
+    if (emitWin('pointerup', { pointerType, button: 0 })) canvas.dispatch('pointerup', { pointerType, button: 0 })
+    if (emitWin('mouseup', { button: 0 })) canvas.dispatch('mouseup', { button: 0 })
+    if (emitWin('click', { button: 0, detail: 1 })) canvas.dispatch('click', { button: 0, detail: 1 })
   }
   const emitDoc = (type: string, ev: Record<string, unknown> = {}) => {
     const event = { type, isTrusted: true, target: canvas, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {}, ...ev }
@@ -402,6 +435,7 @@ function createHarness(opts: { coarse?: boolean; lockMode?: 'grant' | 'refuse' |
     },
     emitWin,
     emitDoc,
+    emitCanvasClickPress,
     releaseByEsc() {
       pointerLockElement = null
       emitDoc('pointerlockchange')
@@ -694,11 +728,12 @@ test('touch, gamepad, menus, phone, garage, shop, intro, studio, and driving sta
       }
 
       // Suppressed views & modals
-      for (const cls of ['map-open', 'phone-open', 'mack-scene', 'garage-work', 'auto-store-open', 'workbench', 'choosing', 'drawer']) {
+      for (const cls of ['map-open', 'phone-open', 'mack-scene', 'garage-work', 'auto-store-open', 'workbench', 'quick-menu-open', 'choosing', 'drawer']) {
         h.docEl.classList.add(cls)
+        assert.equal(h.lookCueEl(), null, `cue element removed under html.${cls}`)
         assert.equal(controls.lookCueNeeded, false, `cue hidden under html.${cls}`)
-        assert.equal(h.lookCueEl(), null)
         h.docEl.classList.remove(cls)
+        assert.ok(h.lookCueEl(), `cue element restored after html.${cls}`)
       }
       const popPhone = h.hsm.pushModal({ id: 'phone', kind: 'overlay' })
       assert.equal(controls.lookCueNeeded, false, 'cue hidden while phone modal is open')
@@ -716,12 +751,207 @@ test('touch, gamepad, menus, phone, garage, shop, intro, studio, and driving sta
       pad.axes[2] = 0.8
       controls.poll?.(0.016)
       assert.equal(controls.device, 'pad')
+      assert.equal(h.lookCueEl(), null, 'cue element removed when player uses gamepad')
       assert.equal(controls.lookCueNeeded, false, 'cue hides when player uses gamepad')
-      assert.equal(h.lookCueEl(), null)
       assert.equal(await controls.requestLock?.(), false, 'gamepad never captures mouse')
     } finally {
       await new Promise((r) => setTimeout(r, 0))
       h.restore()
     }
   }
+})
+
+test('blocker 1: hurrying arrival, Play here dive, or fast travel with a real press never fires the weapon and leaves the next click working', async () => {
+  for (const endMode of ['normal', 'blur', 'cancel'] as const) {
+    const h = createHarness({ lockMode: 'grant' })
+    try {
+      const controls = input(h.canvas as unknown as HTMLCanvasElement, { phone: false })
+      let shots = 0
+      controls.push({ name: 'moving' })
+      controls.push({ name: 'fighting', pointerDown: () => { shots++; return true }, pointerUp: () => true, use: () => { shots++; return true } })
+      hud(controls)
+      const { entry, stepFrame } = makeArrivalEntry(h, controls)
+
+      const realNow = performance.now
+      let fakeNow = realNow.call(performance)
+      performance.now = () => fakeNow
+      try {
+        const arriveP = entry.arrive({
+          goal: { x: 52125, z: 66340, yaw: 2.35, name: 'North Beach', exact: true },
+          from: { cx: 52125, cz: 66340, yaw: 0.3, tilt: 0.8, span: 680 },
+          playable: () => true,
+        })
+        await new Promise((r) => setTimeout(r, 15))
+        fakeNow += 250
+        stepFrame()
+        fakeNow += 500
+        h.emitCanvasClickPress({ end: endMode })
+        await arriveP
+      } finally {
+        performance.now = realNow
+      }
+
+      assert.equal(controls.locked, true, `flight hurry (${endMode}) captured pointer`)
+      assert.equal(shots, 0, `flight hurry (${endMode}) must NOT fire weapon`)
+
+      await new Promise((r) => setTimeout(r, 5))
+      h.emitCanvasClickPress({ end: 'normal' })
+      assert.equal(shots, 1, `next click after flight hurry (${endMode}) must fire normally`)
+    } finally {
+      await new Promise((r) => setTimeout(r, 0))
+      h.restore()
+    }
+  }
+
+  // Play here followed by a hurry click during dive + fast travel hurry click
+  {
+    const h = createHarness({ lockMode: 'grant' })
+    try {
+      const controls = input(h.canvas as unknown as HTMLCanvasElement, { phone: false })
+      let shots = 0
+      controls.push({ name: 'moving' })
+      controls.push({ name: 'fighting', pointerDown: () => { shots++; return true }, pointerUp: () => true, use: () => { shots++; return true } })
+      hud(controls)
+      const { entry, stepFrame } = makeArrivalEntry(h, controls)
+
+      const realNow = performance.now
+      let fakeNow = realNow.call(performance)
+      performance.now = () => fakeNow
+      try {
+        void controls.requestLock?.()
+        const enterP = entry.enter(
+          { x: 52125, z: 66340, name: 'North Beach' },
+          { cx: 52125, cz: 66340, yaw: 0.3, tilt: 0.8, span: 680, extrude: 1 },
+        )
+        await new Promise((r) => setTimeout(r, 15))
+        fakeNow += 600
+        stepFrame()
+        h.emitCanvasClickPress({ end: 'normal' })
+        await enterP
+        assert.equal(shots, 0, 'Play here + hurry click must NOT fire weapon')
+        await new Promise((r) => setTimeout(r, 5))
+        h.emitCanvasClickPress({ end: 'normal' })
+        assert.equal(shots, 1, 'next click after Play here hurry fires normally')
+
+        // Fast travel during play followed by hurry click
+        const visitP = entry.visit(52200, 66400, 'Coit Tower', { cx: 52200, cz: 66400, yaw: 0.3, tilt: 0.8, span: 680, extrude: 1 })
+        await new Promise((r) => setTimeout(r, 15))
+        fakeNow += 250
+        stepFrame()
+        fakeNow += 500
+        h.emitCanvasClickPress({ end: 'normal' })
+        await visitP
+        assert.equal(shots, 1, 'fast travel hurry click must NOT fire weapon')
+        await new Promise((r) => setTimeout(r, 5))
+        h.emitCanvasClickPress({ end: 'normal' })
+        assert.equal(shots, 2, 'next click after fast travel hurry fires normally')
+      } finally {
+        performance.now = realNow
+      }
+    } finally {
+      await new Promise((r) => setTimeout(r, 0))
+      h.restore()
+    }
+  }
+})
+
+test('blocker 2: retired look cue runs zero DOM queries or matchMedia calls on mouse moves and mutations', async () => {
+  const h = createHarness({ lockMode: 'grant' })
+  try {
+    const controls = input(h.canvas as unknown as HTMLCanvasElement, { phone: false })
+    controls.push({ name: 'moving' })
+    hud(controls)
+    h.canvas.click()
+    await Promise.resolve()
+    h.emitWin('mousemove', { movementX: 10, movementY: 0 })
+    controls.turn()
+    assert.equal(h.lookCueEl(), null, 'cue retired after first look')
+
+    let qsaCalls = 0
+    let mmCalls = 0
+    const origQsa = document.querySelectorAll
+    const origMm = globalThis.matchMedia
+    document.querySelectorAll = ((sel: string) => { qsaCalls++; return origQsa.call(document, sel) }) as typeof document.querySelectorAll
+    globalThis.matchMedia = ((q: string) => { mmCalls++; return origMm(q) }) as typeof matchMedia
+    try {
+      for (let i = 0; i < 500; i++) h.emitWin('mousemove', { movementX: 3, movementY: 1 })
+      const [dx] = controls.turn()
+      assert.ok(dx > 0, 'mouse look still works')
+      h.docEl.classList.add('arrived')
+      h.docEl.classList.remove('arrived')
+      const pop = h.hsm.pushModal({ id: 'probe', kind: 'overlay', releasesPointerLock: false })
+      pop()
+      assert.equal(qsaCalls, 0, `expected 0 querySelectorAll calls after cue retirement, got ${qsaCalls}`)
+      assert.equal(mmCalls, 0, `expected 0 matchMedia calls after cue retirement, got ${mmCalls}`)
+    } finally {
+      document.querySelectorAll = origQsa
+      globalThis.matchMedia = origMm
+    }
+  } finally {
+    await new Promise((r) => setTimeout(r, 0))
+    h.restore()
+  }
+})
+
+test('blocker 3 & item 4: touch-first hybrid device with attached mouse keeps mouse look working, and cancelled Play here dive releases pointer lock', async () => {
+  // Hybrid device: primary pointer coarse, but TOUCH_ONLY (`phone`) is false because a mouse is attached
+  {
+    const h = createHarness({ coarse: true, lockMode: 'grant' })
+    try {
+      const controls = input(h.canvas as unknown as HTMLCanvasElement, { phone: false })
+      controls.push({ name: 'moving' })
+      hud(controls)
+      assert.ok(h.lookCueEl(), 'hybrid device with mouse shows cue until first look')
+      assert.equal(await controls.requestLock?.(), true, 'hybrid device with mouse captures pointer')
+      assert.equal(controls.locked, true)
+      assert.equal(h.lookCueEl(), null)
+
+      // Switching to touch hides cue and prevents capture
+      h.releaseByEsc()
+      assert.ok(h.lookCueEl(), 'Esc release re-shows cue on mouse')
+      h.emitWin('pointerdown', { pointerType: 'touch', button: 0 })
+      assert.equal(controls.device, 'touch')
+      assert.equal(h.lookCueEl(), null, 'touch input hides cue immediately on hybrid device')
+      assert.equal(await controls.requestLock?.(), false, 'touch input does not capture pointer')
+    } finally {
+      await new Promise((r) => setTimeout(r, 0))
+      h.restore()
+    }
+  }
+
+  // Cancelled Play here dive releases pointer lock when landing view is restored
+  {
+    const h = createHarness({ lockMode: 'grant' })
+    try {
+      const controls = input(h.canvas as unknown as HTMLCanvasElement, { phone: false })
+      controls.push({ name: 'moving' })
+      hud(controls)
+      const { entry } = makeArrivalEntry(h, controls)
+
+      assert.equal(await controls.requestLock?.(), true)
+      const enterP = entry.enter(
+        { x: 52125, z: 66340, name: 'North Beach' },
+        { cx: 52125, cz: 66340, yaw: 0.3, tilt: 0.8, span: 680, extrude: 1 },
+      )
+      await new Promise((r) => setTimeout(r, 15))
+      entry.cancelDive()
+      await enterP
+      assert.equal(entry.state, 'idle')
+      assert.equal(controls.locked, false, 'cancelled Play here dive must release pointer lock on landing view')
+    } finally {
+      await new Promise((r) => setTimeout(r, 0))
+      h.restore()
+    }
+  }
+})
+
+test('items 3, 5, 6, 9: CSS layout contract for coarse hybrid devices, time-stop pill, hood toast, and cue legibility', () => {
+  const root = join(import.meta.dirname, '..')
+  const indexHtml = readFileSync(join(root, 'page/index.html'), 'utf8')
+  const minimapCss = readFileSync(join(root, 'page/minimap/minimap.css'), 'utf8')
+  assert.doesNotMatch(indexHtml, /@media\s*\(pointer:\s*coarse\)\s*\{\s*#notices\s*\[data-look-cue\]/, 'no coarse-pointer hide rule on [data-look-cue]')
+  assert.match(indexHtml, /html:has\([^\n]*\.time-stop-pill:not\(\[hidden\]\)[^\n]*\)\s*#notices\s*\{/, '#notices moves down while time-stop-pill is shown')
+  assert.match(indexHtml, /html:has\([^\n]*#hood-toast\.on[^\n]*\)\s*#notices\s*\{/, '#notices moves down while #hood-toast.on is shown')
+  assert.doesNotMatch(minimapCss, /#notices\s*\[data-look-cue\][^}]*#hood-toast\s*\{\s*visibility:\s*hidden/, 'look cue must not permanently hide #hood-toast')
+  assert.match(indexHtml, /#notices\s*\[data-look-cue\][^}]*font:\s*700\s*13\.5px/, 'look cue uses larger 13.5px desktop legend')
 })
