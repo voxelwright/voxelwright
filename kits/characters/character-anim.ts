@@ -178,6 +178,10 @@ export function crowdVariety(seed: number, packId: string, player = false): Crow
 const NO_VARIETY: CrowdVariety = { heightScale: 1, phase: 0, idleRate: 1 }
 
 /** Per-character persistent animation state (one per visible player or NPC seed). */
+/** What `turnBack` keeps: how much the picture is still turned (radians), the way the body last faced from the eye's, whether
+ * the gun was up and whether it has just come down, and where the hand is drawn. */
+interface TurnBack { left: number; off: number; raised: boolean; lowered: boolean; readonly hand: Float64Array<ArrayBuffer> }
+
 export interface CharacterAnimInstance {
   /** The pack it plays. Swapped in place (same skeleton) when the pack is lent more clips (`character-borrow.ts`). */
   asset: CharacterAsset
@@ -313,6 +317,8 @@ export interface CharacterAnimInstance {
   pivotWay: number
   /** What is left of the turn to the aim that it began with (radians), or NaN when it is not aiming. */
   aimLeft: number
+  /** The turn from the aim back to the stride, which only the picture has (`turnBack`). */
+  back: TurnBack
   turnShoes: [TurnShoe, TurnShoe]
   /** The way the body faced when it was asked to set off, NaN while nobody asks it to go. */
   setOff: number
@@ -529,6 +535,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     pivotStep: 0,
     pivotWay: 0,
     aimLeft: NaN,
+    back: { left: 0, off: 0, raised: false, lowered: false, hand: new Float64Array(12) },
     turnShoes: [turnShoe(NaN, NaN), turnShoe(NaN, NaN)],
     setOff: NaN,
     grade: 0,
@@ -3083,6 +3090,44 @@ function leftToTurn(inst: CharacterAnimInstance, yaw: number): number {
   return Math.abs(error) > ABOUT && error * inst.pivotWay < 0 ? error + inst.pivotWay * 2 * Math.PI : error
 }
 
+/** Turns a frame of `handR`'s kind, or only its place, about an upright through `at`. */
+function turnFrame(h: Float64Array | Float32Array, out: Float64Array | Float32Array, c: number, s: number, at: readonly number[]): void {
+  for (let o = 0; o < 12; o += 3) {
+    const ox = o === 9 ? at[0] : 0, oz = o === 9 ? at[2] : 0, x = h[o] - ox, z = h[o + 2] - oz
+    out[o] = ox + x * c - z * s; out[o + 1] = h[o + 1]; out[o + 2] = oz + x * s + z * c
+  }
+}
+
+/**
+ * The gun comes down before the shot is old enough for the legs to have the body again, and the mover turns it to where it
+ * goes a frame later: a quarter turn from one picture to the next (#3183). The picture alone comes round to that over a few
+ * frames, last of all (the next frame writes `model` anew). The rest stays as it is: where the body faces, its pose, and
+ * `handR`, which rounds start from. A gun that comes up again is drawn at once where it is. What the eye turns in the
+ * meantime is no part of it.
+ */
+function turnBack(inst: CharacterAnimInstance, p: Person, anchor: readonly [number, number, number], dt: number, still: boolean): void {
+  const back = inst.back, raised = Boolean(p.weaponAnim?.ads), look = p.lookYaw
+  if (still || raised || look === undefined || p.inCar || p.carEntry || p.ragdollPose || p.frame || p.climbing || p.gettingUp?.on) {
+    back.left = 0
+    back.lowered = false
+  } else if (dt > 0) {
+    if (back.lowered && isAimingFacing(p)) back.left = wrapAngle(back.off - wrapAngle(inst.facing - look))
+    back.lowered = back.raised
+    back.left *= Math.exp(-dt * TURN_RATE)
+    if (Math.abs(back.left) < 0.004) back.left = 0
+  }
+  if (dt > 0 || still) { back.raised = raised; if (look !== undefined) back.off = wrapAngle(inst.facing - look) }
+  if (!back.left) return
+  const m = inst.model, c = Math.cos(back.left), s = Math.sin(back.left), at = [p.at[0], p.at[1], p.at[2]], x = at[0] - anchor[0], z = at[2] - anchor[2]
+  for (let o = 0; o < 16; o += 4) {
+    const ox = o === 12 ? x : 0, oz = o === 12 ? z : 0, mx = m[o] - ox, mz = m[o + 2] - oz
+    m[o] = ox + mx * c - mz * s; m[o + 2] = oz + mx * s + mz * c
+  }
+  const hand = p.handDrawn ?? p.handR
+  if (hand && hand.length >= 12) { turnFrame(hand, back.hand, c, s, at); p.handDrawn = back.hand }
+  if (p.chest && p.chest.length >= 12) turnFrame(p.chest, p.chest, c, s, at)
+}
+
 // Keep the model and the held pose on the same clock. Bound the first
 // frame of a reversal, then ease the last few degrees into the new heading.
 function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, dt: number, snap: boolean, recorded = NaN): void {
@@ -3962,6 +4007,7 @@ export function stepCharacterRootOnly(
   if (!placeHeld(inst, p, anchor)) byStillHand(inst, () => updateRightHandAttachment(inst, p, anchor, inst.lastSidearmCarry, 1))
   placeDrawn(inst, p, anchor)
   updateChestAttachment(inst, p, anchor)
+  turnBack(inst, p, anchor, dt, teleported)
 
   return {
     activeClipName: activeClipObj?.name ?? 'bind',
@@ -4577,6 +4623,7 @@ export function stepCharacterAnim(
   placeDrawn(inst, p, anchor)
   updateChestAttachment(inst, p, anchor)
   ;(p as { at: Person['at'] }).at = pageAt
+  turnBack(inst, p, anchor, dt, teleported || snapImmediate || ragOn)
 
   return {
     activeClipName: activeClipObj?.name ?? 'bind',

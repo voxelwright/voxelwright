@@ -386,6 +386,8 @@ export interface Person {
   handR?: Float64Array
   /** The same where the hand is drawn somewhere else: a pistol that swings on the run (weapon-hold.ts). What is fired, and where from, goes by `handR`; flash and tracer are drawn from here. */
   handDrawn?: Float64Array
+  /** Which way the eye looks (clockwise from north, as `yaw`): what of a turn of the body is the eye's own. Only for what is drawn. */
+  lookYaw?: number
   /** World-space chest frame, filled as `handR` is: right, up, back, and where the upper spine is. What is worn on the back hangs from it (#2451). */
   chest?: Float64Array
   /** The page's own figure: whether the eye is close enough behind its head for the picture's near edge to cut it, and whether it is left out for that (near-eye.ts, #3165). */
