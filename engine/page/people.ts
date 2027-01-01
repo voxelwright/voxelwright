@@ -972,7 +972,8 @@ const FAR = 100000.0;
   out.motion = mix(motion.xy, motion.zw, corner);
   return out;
 }
-// The velocity's own alpha is whether it is written: the plate's where there is a plate, and what lies behind elsewhere.
+// A pixel has one motion: the plate's where the plate is half or more of what is seen, or else what lies behind keeps its own (so
+// it does round the plate, and under one still fading in). The velocity's alpha says which.
 struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec4f }
 fn evalSign(in: Out) -> vec4f {
   let s = textureSampleLevel(sheet, smooth_, in.uv, 0.0);
@@ -985,8 +986,8 @@ fn evalSign(in: Out) -> vec4f {
   return evalSign(in);
 }
 @fragment fn fs_vel(in: Out) -> SignVelOut {
-  let covered = textureSampleLevel(sheet, smooth_, in.uv, 0.0).a >= 0.5;
-  return SignVelOut(evalSign(in), vec4f(in.motion, 0.0, select(0.0, 1.0, covered)));
+  let seen = evalSign(in);
+  return SignVelOut(seen, vec4f(in.motion, 0.0, select(0.0, 1.0, seen.a >= 0.5)));
 }
 `
 /** The sheet of letters: slots of 512 by 128, four across and eight down. */

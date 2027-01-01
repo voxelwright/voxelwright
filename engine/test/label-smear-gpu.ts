@@ -5,8 +5,10 @@
 //   - `like`: how well the two pictures of the plate agree (correlation of their brightness, 1 is the same lettering);
 //   - `contrast`: how much of the settled lettering's contrast is left (the slope of one on the other).
 // Walks: up to the person with the house behind; with the background going from house to paving; the person running with
-// the camera keeping up; a new line while walking; and everything still. All at native resolution and at the 67% upscale.
-// Around the plate the picture must be the one without a plate. A wall before the plate hides it or not by the plate's
+// the camera keeping up, and past a still camera; a new line while walking; a name alone, close by and fading in far off; and
+// everything still. All at native resolution and at the 67% upscale.
+// Around the plate, and through its dark ground, the picture must be the one without a plate, and the motion the plate writes
+// must be its own. A wall before the plate hides it or not by the plate's
 // own 28-cell allowance, counted in pixels.
 // A small scene: no city, no marcher, no person's body, no fog or glow after it.
 //
@@ -16,10 +18,15 @@ import { stripTypeScriptTypes } from 'node:module'
 import { join } from 'node:path'
 import { start } from './kit.mjs'
 
-/** The least a plate in motion may agree with the settled one, and keep of its contrast. */
-const LIKE = 0.9, CONTRAST = 0.8
-/** The most the picture round the plate may differ, on average, from the one without a plate (brightness, 0 to 1). */
-const ROUND = 0.004, EDGE = 0.03, THROUGH = 0.03
+// The limits stand between what was measured with and without the plate's own motion (RTX 4090, both resolutions, all moments):
+/** The least a plate in motion may agree with the settled one, and keep of its contrast: with 0.920 and 0.84 at the worst, without 0.758 and 0.71 at the best. */
+const LIKE = 0.85, CONTRAST = 0.78
+/** The same for a name still fading in far off, whose settled picture is not fading: with 0.834 and 0.63, and 0.705 and 0.53 when a faint plate takes the motion of what is seen through it. */
+const FAR_LIKE = 0.77, FAR_CONTRAST = 0.58
+/** The most the picture may differ from the one without a plate (mean brightness, 0 to 1): in a strip at the plate's edge (with 0.041, without 0.144), in the band round it (0.010, 0.023), beyond (0.00015, 0.00066), and through its ground (0.035, 0.058). */
+const EDGE = 0.055, ROUND = 0.014, BEYOND = 0.0003, THROUGH = 0.045
+/** How far the motion written may be from the plate's own, pixels (with 0.005, without up to 2.6). */
+const OFF = 0.03
 
 const arg = (name: string) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : null }
 const moduleFile = arg('module'), pictures = arg('pictures')
@@ -336,9 +343,11 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
       'a new line on the way': { at: [130, 131, 133], moment: (k) => ({ cam: camera([from(k)[0], 15, from(k)[2]], -0.02), at: HOME, says: k < 130 ? OTHER : LINE }) },
       // Only a name, from where it is half faded in to where it is whole.
       'only a name, far off': { at: [60, 130, 190], moment: (k) => ({ cam: camera([from(k)[0], 15, -880 + k], -0.02), at: HOME, says: '' }) },
+      // The same name close by, its ground less than the words' own (0.62, not 0.88), over the house and then the paving.
+      'only a name, close by': { at: [60, 130, 190], moment: (k) => ({ ...WALKS['from house to paving'].moment(k), says: '' }) },
       'nobody moves': { at: [60], moment: () => ({ cam: camera([-7, 30, -110], -0.16), at: HOME, says: LINE }) },
     }
-    const walks: { scale: number; walk: string; frame: number; like: number; contrast: number; edge: number; band: number; rest: number; most: number; through: number; ground: number; off: number; unknown: number }[] = []
+    const walks: { scale: number; walk: string; frame: number; rect: Rect; like: number; contrast: number; edge: number; band: number; rest: number; most: number; through: number; ground: number; off: number; unknown: number }[] = []
     const figures: { scale: number; off: number; unknown: number; moved: number }[] = []
     const SCALES = [1, 0.67]
     for (const scale of SCALES) {
@@ -361,7 +370,7 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
           // Where the plate is: this frame as drawn, against the same frame without it.
           const drawn = differs(await moving.raw(), await bare.raw(), moving.w)
           const r = drawn.map((v, i) => i < 2 ? Math.floor(v / scale) : Math.ceil(v / scale)) as Rect
-          walks.push({ scale, walk, frame: k, ...score(seen, settled, r), ...around(seen, without, r), ...through(seen, settled, without, r, (m.says ? 0.88 : 0.62) * Math.min(1, (900 - Math.hypot(...m.at.map((v, i) => v + (i === 1 ? 9 : 0) - m.cam.eye[i]))) / 200)), off, unknown: told.unknown })
+          walks.push({ scale, walk, frame: k, rect: r, ...score(seen, settled, r), ...around(seen, without, r), ...through(seen, settled, without, r, (m.says ? 0.88 : 0.62) * Math.min(1, (900 - Math.hypot(...m.at.map((v, i) => v + (i === 1 ? 9 : 0) - m.cam.eye[i]))) / 200)), off, unknown: told.unknown })
           await shoot(`${scale} ${walk} ${k}`, seen, r)
           if (k === at[at.length - 1]) await shoot(`${scale} ${walk} ${k} settled`, settled, r)
         }
@@ -400,14 +409,15 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
   if (pictures) writeFileSync(join(pictures, 'numbers.json'), JSON.stringify({ walks: result.walks, figures: result.figures, hidden: result.hidden }, null, 1))
   for (const w of result.walks) {
     const say = `${w.walk}, frame ${w.frame}, at ${w.scale}`
-    check(w.like >= LIKE && w.contrast >= CONTRAST, `${say}: the lettering is the settled one's (like ${w.like.toFixed(3)}, at least ${LIKE}; contrast ${w.contrast.toFixed(2)}, at least ${CONTRAST})`)
-    check(w.edge <= EDGE && w.band <= ROUND && w.rest <= ROUND / 10, `${say}: round it the picture is the one without a plate (at its edge ${w.edge.toFixed(4)}, near ${w.band.toFixed(4)}, beyond ${w.rest.toFixed(5)}, most ${w.most.toFixed(3)})`)
+    const far = w.walk === 'only a name, far off', like = far ? FAR_LIKE : LIKE, contrast = far ? FAR_CONTRAST : CONTRAST
+    check(w.like >= like && w.contrast >= contrast, `${say}: the lettering is the settled one's (like ${w.like.toFixed(3)}, at least ${like}; contrast ${w.contrast.toFixed(2)}, at least ${contrast})`)
+    check(w.edge <= EDGE && w.band <= ROUND && w.rest <= BEYOND, `${say}: round it the picture is the one without a plate (at its edge ${w.edge.toFixed(4)}, near ${w.band.toFixed(4)}, beyond ${w.rest.toFixed(5)}, most ${w.most.toFixed(3)})`)
     check(w.through <= THROUGH, `${say}: what lies behind shows through its dark ground as it is (${w.through.toFixed(4)} over ${w.ground} px)`)
     // Only words that were not there a picture ago have no past. Every plate without one would look sharp too, and shimmer.
     if (w.walk === 'a new line on the way' && w.frame === 130) check(w.unknown === 1, `${say}: new words say they have no past (${w.unknown} of them)`)
-    else check(w.unknown === 0 && w.off < 0.15, `${say}: the plate carries its own motion (${w.off.toFixed(3)} px off, ${w.unknown} without a past)`)
+    else check(w.unknown === 0 && w.off < OFF, `${say}: the plate carries its own motion (${w.off.toFixed(3)} px off, ${w.unknown} without a past)`)
   }
-  for (const f of result.figures) check(f.unknown === 0 && f.off < 0.15 && Math.abs(f.moved) > 1, `at ${f.scale}: so does the plate over a voxel figure (${f.off.toFixed(3)} px off of ${f.moved.toFixed(2)}, ${f.unknown} without a past)`)
+  for (const f of result.figures) check(f.unknown === 0 && f.off < OFF && Math.abs(f.moved) > 1, `at ${f.scale}: so does the plate over a voxel figure (${f.off.toFixed(3)} px off of ${f.moved.toFixed(2)}, ${f.unknown} without a past)`)
   // (A faint pixel of the rim can round to the colour behind it, and that is another with a wall there: one in a hundred.)
   for (const scale of new Set(result.hidden.map((h: any) => h.scale))) {
     const px = Object.fromEntries(result.hidden.filter((h: any) => h.scale === scale).map((h: any) => [h.wall, h.pixels])), half = px['60 before, its left half']
