@@ -122,32 +122,81 @@ for (const hz of [30, 60, 120]) {
   check(!missing && nearest > 32, `uphill at ${hz} Hz: ${missing} missing figures, nearest eye ${nearest.toFixed(2)} cells back`)
   smoothly(`uphill at ${hz} Hz`, r)
 }
-// A run off a ledge (the upper floor of the first box), down to the ground short of the wall across from it, then the body swung 6 cells back
-// towards the ledge for about a tenth of a second and on again, which is what the start of a wall climb does to it (#3096). The camera looks
-// ahead along the way the head goes: taking that short swing for a run at the ledge behind put the eye in the head, and nobody was drawn.
-for (const hz of [30, 60, 120]) {
-  const at = (t) => [1000, 1014 - 60 * Math.max(0, 1.2 - t) - 6 * smooth(1.35, 1.5, t) + 4 * smooth(1.6, 1.95, t), 40 * (1 - smooth(0.85, 1.2, t))]
-  let missing = 0, nearest = Infinity
-  const r = play({
-    dts: [1 / hz], at, yaw: () => PI, seconds: 2.5, kind: world(box(900, 1100, F, F + 40, 800, 990), box(900, 1100, F, F + 60, 1018, 1030)), grounded: true,
-    draw(me, figures) { if (!me.visible || figures.length !== 1) missing++; nearest = Math.min(nearest, me.back) },
-  })
-  check(!missing && nearest > 9 && r.inside === 0, `swung back from a wall towards a ledge at ${hz} Hz: ${missing} missing figures, nearest eye ${nearest.toFixed(2)} cells back, ${r.inside} frames in a wall`)
+/** Where a body is whose motor asks for `speed` (cells a second) from each time of `legs` on, gaining and losing at `by`. */
+const motor = (legs, by) => {
+  const h = 1 / 600, way = [0]
+  for (let i = 0, v = 0; i < 2400; i++) {
+    const aim = legs.findLast(([t]) => i * h >= t)?.[1] ?? 0
+    v += Math.max(-by * h, Math.min(by * h, aim - v))
+    way.push(way[i] + v * h)
+  }
+  return (t) => { const u = Math.max(0, Math.min(2399, t * 600)), i = Math.floor(u); return way[i] + (way[i + 1] - way[i]) * (u - i) }
 }
-// A wall built behind someone backing towards it hides them, and as the eye is about to be put on their side of it the body swings on towards
-// it as at the start of a climb (#3096). That cut goes no further in than the clear way back needs: what the eye would yet come in for, for
-// where the head seems to be going, it eases in for. Cut there at once, it was on the runner and nobody was drawn.
+const GO_BACK = motor([[0.3, 70], [1.3, -70]], 400), GO_OFF = motor([[0.5, 70]], 300)
+// A wall climb swings the body back 6 cells for about a tenth of a second and on again (#3096). The eye looked ahead along that, came in onto the
+// runner, and nobody was drawn. person.ts says when a climbing recording has the body, and then nothing is looked ahead along. `climb` is
+// `footEye` on its own, the head going where such a climb takes it and the eye behind it (yaw PI on the desk's camera).
+const BACK = [-6, 2 + 46 * Math.sin(0.1), -46 * Math.cos(0.1)]
+const climb = ({ dts, z, up = () => 0, kind, seconds, climbing, sight, from = 0.3 }) => {
+  const stands = standsBy(kind), eye = footEye(stands), far = Math.hypot(...BACK), rows = []
+  for (let i = 0, t = 0; t < seconds; i++) {
+    const dt = dts[i % dts.length]
+    t += dt
+    const head = [1000, FLOOR + EYES + up(t), z(t)], room = eye.room(head, BACK, dt, sight?.(t), climbing(t)), at = head.map((v, a) => v + BACK[a] * room)
+    at[0] -= BACK[2] / Math.hypot(BACK[0], BACK[2]) * eye.aside
+    at[2] += BACK[0] / Math.hypot(BACK[0], BACK[2]) * eye.aside
+    rows.push({ t, dt, head, eye: at, back: far * room, clear: far * clearWay(stands, head, BACK), in: stands(...at) })
+  }
+  let jerk = 0
+  for (let i = 2; i < rows.length; i++) {
+    const k = rows[i].dt / rows[i - 1].dt
+    if (rows[i].t > from) jerk = Math.max(jerk, Math.hypot(...[0, 1, 2].map((a) => rows[i].eye[a] - rows[i - 1].eye[a] - (rows[i - 1].eye[a] - rows[i - 2].eye[a]) * k)) / 10)
+  }
+  return { rows, jerk, missing: rows.filter((r) => r.back < 9).length, near: Math.min(...rows.map((r) => r.back)), past: Math.max(...rows.filter((r) => r.t > from).map((r) => r.back - r.clear)), inside: rows.filter((r) => r.in).length }
+}
+// Between the ledge it came off and the wall it goes up: from a stand, and after a run off the ledge and a stop of half a second or a second. `most` is just over
+// the worst jump of the eye (m). Not looking ahead, it starts in later than it would: at 30 Hz and on a long frame that is over `JERK`.
+const LEDGE = world(box(900, 1100, F, F + 40, 800, 990), box(900, 1100, F, F + 60, 1018, 1030))
+for (const [after, ran, pause] of [['from a stand', 0, 0], ['after a run off a ledge and half a second still', 60, 0.5], ['after a run off a ledge and a second still', 60, 1]]) for (const [name, dts, most] of [['30 Hz', [1 / 30], 0.21], ['60 Hz', [1 / 60], 0.1], ['120 Hz', [1 / 120], JERK], ['uneven frames', FRAMES.at(-1)[1], 0.41]]) {
+  const start = ran ? 1.2 + pause : 1, up = (t) => (ran ? 40 * (1 - smooth(0.85, 1.2, t)) : 0), z = (t) => 1014 - ran * Math.max(0, 1.2 - t) - 6 * smooth(start, start + 0.15, t) + 4 * smooth(start + 0.25, start + 0.6, t)
+  const r = climb({ dts, z, up, kind: LEDGE, seconds: start + 1.2, climbing: (t) => t >= start, from: start - 0.1 })
+  check(!r.missing && r.near > 9 && r.past < 3 && r.jerk < most && !r.inside, `climb ${after}, ${name}: ${r.missing} frames undrawn, nearest ${r.near.toFixed(1)} cells, ${r.past.toFixed(1)} past what is clear, jerk ${r.jerk.toFixed(3)} m, ${r.inside} in a wall`)
+}
+// A wall built behind someone backing towards it hides them for a quarter of a second, as the climb's swing begins. That cut goes no further in
+// than the clear way back needs: cut to where the eye would yet come in for, it was on the runner.
 for (const hz of [30, 60, 120]) {
-  const BUILT = 1.5, at = (t) => [1000, 1100 - 14.4 * Math.max(0, Math.min(t, 2.1) - 0.5) - 6 * smooth(1.65, 1.8, t) + 4 * smooth(1.9, 2.25, t)]
+  const BUILT = 1.5, z = (t) => 1100 - 14.4 * Math.max(0, Math.min(t, 2.1) - 0.5) - 6 * smooth(1.65, 1.8, t) + 4 * smooth(1.9, 2.25, t)
+  const slab = Math.floor(z(BUILT)) - 34
   let built = false
-  const slab = Math.floor(at(BUILT)[1]) - 34, kind = (x, y, z) => world(built ? box(900, 1100, F, F + 60, slab, slab + 3) : () => false)(x, y, z)
-  const r = play({ dts: [1 / hz], at, yaw: () => PI, seconds: 2.6, kind, grounded: true, set(me, t) { built = t >= BUILT } })
-  const stands = standsBy(kind)
-  // Each frame the eye came in by over half a metre, and how far the way it then lay along was clear (cells).
-  const cuts = r.rows.filter((row, i) => i && row.t > BUILT && r.rows[i - 1].far - row.far > 5)
-    .map(({ head, eye, far }) => ({ far, clear: 60 * clearWay(stands, head, eye.map((v, a) => (v - head[a]) * 60 / far)) }))
-  const said = cuts.map(({ far, clear }) => `to ${far.toFixed(1)} of ${clear.toFixed(1)} clear`).join(', ')
-  check(cuts.length > 0 && r.longest > 0.2 && cuts.every(({ far, clear }) => far > clear - 0.5) && r.inside === 0, `hidden ${r.longest.toFixed(2)} s, then swung towards a built wall at ${hz} Hz: cut ${said || 'none'}, ${r.inside} frames in a wall`)
+  const kind = (x, y, at) => world(built ? box(900, 1100, F, F + 60, slab, slab + 3) : () => false)(x, y, at)
+  const r = climb({ dts: [1 / hz], z, kind, seconds: 2.6, climbing: (t) => { built = t >= BUILT; return t >= 1.65 } })
+  const cuts = r.rows.filter((row, i) => i && row.t > BUILT && r.rows[i - 1].back - row.back > 5)
+  check(cuts.length === 1 && cuts.every((c) => Math.abs(c.back - c.clear) < 1) && !r.missing && !r.inside, `climbing, hidden by a wall built behind, ${hz} Hz: cut to ${cuts.map((c) => `${c.back.toFixed(1)} of ${c.clear.toFixed(1)} clear`).join(', ') || 'none'}, ${r.missing} frames undrawn`)
+}
+// And while nothing is climbing, the eye looks ahead at whatever speed the head has: a cap on that speed made each of these jump further. The
+// bounds are just over what it does (jerk in m, and frames with nobody drawn, indoors at full speed).
+for (const [what, most, unseen, run] of [
+  ['turning back into a doorway', 1.61, 0, { dts: [1 / 30], yaw: () => PI, pitch: () => -0.3, at: (t) => [1000, 1005 + GO_BACK(t)], kind: shop, seconds: 2.8 }],
+  ['turning back into a doorway', 0.23, 15, { dts: [1 / 60], yaw: () => PI, pitch: () => -0.3, at: (t) => [1000, 1005 + GO_BACK(t)], kind: shop, seconds: 2.8 }],
+  ['setting off from rest at a doorway', 0.39, 16, { dts: [1 / 60], yaw: () => PI, pitch: () => -0.3, at: (t) => [1000, 985 + GO_OFF(t)], kind: shop, seconds: 2.5 }],
+]) {
+  let undrawn = 0
+  const r = play({ ...run, grounded: true, draw(me, figures) { if (!me.visible || figures.length !== 1) undrawn++ } })
+  check(r.worst < most && undrawn <= unseen && r.most < 48 && !r.inside, `${what}, ${Math.round(1 / run.dts[0])} Hz: jerk ${r.worst.toFixed(3)} m (under ${most}), ${undrawn} undrawn, ${(r.near / 10).toFixed(2)} to ${(r.most / 10).toFixed(2)} m back, ${r.inside} in a wall`)
+}
+// Aiming, with a post across the aim and a wall built behind: the eye comes in past both, and what is aimed at stays in sight.
+{
+  let built = false, across = 0
+  const post = box(989, 996, F, F + 40, 988, 992), wall = box(900, 1100, F, F + 60, 980, 983)
+  const kind = (x, y, z) => world(post, built ? wall : () => false)(x, y, z)
+  const r = play({ dts: [1 / 60], at: () => [1000, 1000], yaw: () => PI, seconds: 2, kind, grounded: true, set(me, t) { built = t >= 1; me.weapon = { shoulder: true, ads: t >= 1.18 } } })
+  for (const { t, yaw, pitch, head, eye } of r.rows) {
+    if (t < 1.25) continue
+    const look = [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)]
+    const reach = look.reduce((n, v, a) => n + v * (head[a] - eye[a]), 0)
+    for (let d = 0; d < reach; d += 0.25) if (kind(...eye.map((v, a) => Math.floor(v + look[a] * d)))) { across++; break }
+  }
+  check(!across && !r.inside, `aiming past a post as a wall goes up behind: ${across} frames with it across the aim, ${r.inside} in a wall`)
 }
 for (const view of ['wall', 'head', 'scoped']) {
   const kind = view === 'wall' ? world((_x, _y, z) => z >= 7) : world()
