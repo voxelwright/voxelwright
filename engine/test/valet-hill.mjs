@@ -349,13 +349,13 @@ console.log('among others like it')
 // ── The page's own wiring of it, where a wrong order or a dropped event shows in no function alone ──
 console.log('in the page')
 {
-  const main = join(import.meta.dirname, '../../games/voxels-world/places/sf/main'), [loop, ui, camera] = ['frame-loop.ts', 'local-ui.ts', 'camera.ts'].map((f) => readFileSync(join(main, f), 'utf8'))
+  const main = join(import.meta.dirname, '../../games/voxels-world/places/sf/main'), [loop, ui, camera, tier2] = ['frame-loop.ts', 'local-ui.ts', 'camera.ts', 'tier2.ts'].map((f) => readFileSync(join(main, f), 'utf8'))
   const chosen = loop.indexOf('alive.frame(dt)'), spells = loop.indexOf('ph?.stepSpells(dt)'), told = loop.indexOf('ph?.sayDelivered?.()')
   check(told > spells && spells > chosen && chosen > 0 && !/watchers\.add\([^\n]*carSummon\.sync/.test(ui), 'the notice is brought up to date after the frame has chosen the car F is for, and moved the camera')
   // The page's own line for it, run on a film's view.
-  const line = /^ {4}eye: (.*),$/m.exec(ui)?.[1] ?? '', shot = { eye: [500, 40, -700], ...frameOf(1.1, -0.3, 30) }
+  const line = (/^ {4}eye: carEye,$/m.test(ui) && /^ {4}carEye: (.*),$/m.exec(tier2)?.[1]) || '', shot = { eye: [500, 40, -700], ...frameOf(1.1, -0.3, 30) }
   let got = null
-  try { got = new Function('view', 'lookOf', 'canvas', `return (${line})()`)(() => shot, lookOf, { width: 1600, height: 900 }) } catch { /* not that line */ }
+  try { got = new Function('camera', 'lookOf', 'canvas', `return (${line})()`)({ view: () => shot }, lookOf, { width: 1600, height: 900 }) } catch { /* not that line */ }
   const out = (right, upward) => got?.out(shot.eye.map((v, a) => v + 100 * (shot.forward[a] + shot.tanHalf * (right * 16 / 9 * shot.right[a] + upward * shot.up[a]))))
   const near = (a, b) => Math.abs(a - b) < 1e-6
   check(got?.x === 500 && got.z === -700 && near(got.yaw, 1.1) && near(out(0.5, 0), 0.5) && near(out(0.2, -1.5), 1.5) && got.out([500 - 100 * shot.forward[0], 40, -700 - 100 * shot.forward[2]]) === Infinity, `the way is from the view the picture is drawn with, a film's camera too (${JSON.stringify(got)})`)
