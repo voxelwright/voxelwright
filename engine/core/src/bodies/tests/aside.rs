@@ -1,6 +1,6 @@
 //! Who walks or runs pushes light loose pieces aside (#3175), and nothing else is met otherwise than without that.
 use super::super::contacts::ROAD;
-use super::super::living::tests::{car, level, person, spot, the};
+use super::super::living::tests::{car, level, person, records, spot, the};
 use super::super::solver_step::aside::OFF;
 use super::*;
 use crate::kinds::{STEEL, WOOD};
@@ -88,20 +88,105 @@ fn a_light_piece_wedged_before_a_runner_no_longer_stops_a_sprint() {
     assert!(without == run(false, 35).0, "a piece of 21 kg is met otherwise than without the rule");
 }
 
-/// At 5 m/s it strikes the body, and goes on doing so once the blow has slowed it. At 3 m/s it is pushed aside.
+/// What a sprinter is told of a 15 kg piece that comes at it, `off` cells from the middle of its way: each report whole.
+fn thrown(speed: f32, off: f32) -> [Vec<Vec<u32>>; 2] {
+    [true, false].map(|rule_off| {
+        OFF.set(rule_off);
+        let mut b = Bodies::new();
+        level(&mut b);
+        let id = sprinter(&mut b);
+        let it = piece(&mut b, id, 14, 8, [3, 3, 3], 25, [-speed, 6.0, 0.0]);
+        b.list.iter_mut().find(|p| p.id == it).unwrap().pos[2] += off;
+        let mut hits = Vec::new();
+        for _ in 0..20 {
+            walk(&mut b, id, 1, 1.0);
+            hits.extend(records(&b.out, STRUCK).into_iter().filter(|s| [s[0], s[1]] == [id, it] || [s[0], s[1]] == [it, id]));
+        }
+        OFF.set(false);
+        hits
+    })
+}
+
+/// A piece that flies at a sprinter strikes as ever, and with a corner too, two cells off the middle of their way: by how
+/// fast it flies, and not by the part of that which goes along the middle of its touches. At 3 m/s it is pushed aside.
 #[test]
-fn a_piece_that_comes_fast_strikes_as_ever() {
-    let thrown = |speed: f32| both(|b| {
-        let id = sprinter(b);
-        piece(b, id, 14, 8, [3, 3, 3], 25, [-speed, 0.0, 0.0]);
-        let (told, least) = walk(b, id, 20, 1.0);
-        assert!(least < 66.0, "nothing met it: {least}");
-        told
-    });
-    let [without, with] = thrown(50.0);
-    assert!(without == with, "a piece at 5 m/s is met otherwise than without the rule");
-    let [without, with] = thrown(30.0);
-    assert!(without != with, "a piece at 3 m/s is not pushed aside");
+fn a_piece_that_flies_at_a_runner_is_told_as_ever() {
+    for speed in [42.0, 50.0, 80.0, 120.0] {
+        for off in [0.0, 2.0] {
+            let [without, with] = thrown(speed, off);
+            assert!(!without.is_empty(), "nothing met it at {speed} cells/s, {off} cells off");
+            assert!(without.first() == with.first(), "at {speed} cells/s, {off} cells off, the blow is told otherwise than without the rule: {} and {} reports", without.len(), with.len());
+        }
+    }
+    let [without, with] = thrown(30.0, 0.0);
+    let hardest = |hits: &[Vec<u32>]| hits.iter().map(|s| f32::from_bits(s[5])).fold(0.0, f32::max);
+    assert!(hardest(&without) > 90.0 && hardest(&with) < 50.0, "a piece at 3 m/s is not pushed aside: {} and {} cells/s", hardest(&without), hardest(&with));
+}
+
+/// How deep a piece is in a body's box (cells), by the shortest way out.
+fn deep(b: &Bodies, id: u32, piece: u32) -> f32 {
+    let (body, Some(piece)) = (the(b, id), b.list.iter().find(|p| p.id == piece)) else { return 0.0 };
+    let back = [-body.rot[0], -body.rot[1], -body.rot[2], body.rot[3]];
+    let [x, y, z] = piece.size;
+    (0..x * y * z).map(|i| {
+        let cell = [i % x, i / x % y, i / x / y].map(|c| c as f32 + 0.5);
+        let at = add(piece.pos, turn(piece.rot, sub(cell, piece.com)));
+        let at = add(turn(back, sub(at, body.pos)), body.com);
+        (0..3).map(|k| at[k].min(body.size[k] as f32 - at[k]) + 0.5).fold(f32::MAX, f32::min)
+    }).fold(0.0, f32::max)
+}
+
+/// A walk, a jog and a sprint onto a plank of 15 kg on end, with a wall behind it that would stop who goes as well, and
+/// then a stop: how deep the plank was in them (cells), and how fast it went after the stop (cells/s). `off`: how far from
+/// the middle of their way it stands.
+fn pressed(go: f32, ahead: i32, off: f32) -> [[f32; 2]; 2] {
+    [true, false].map(|rule_off| {
+        OFF.set(rule_off);
+        let mut b = Bodies::new();
+        level(&mut b);
+        let id = person(&mut b, [760, ROAD + 4, WAY - 1], 70.0);
+        walk(&mut b, id, 30, 0.0);
+        walk(&mut b, id, 60, go);
+        let x = spot(&b, id)[0] as i32 + ahead + 2;
+        let wall = (ROAD..ROAD + 30).flat_map(|y| (WAY - 20..WAY + 20).map(move |z| Run { x0: x, x1: x + 3, y, z, kind: kind(STEEL, OWN) }));
+        b.ground.push(Edit::Runs(wall.collect()), false, None);
+        let plank = piece(&mut b, id, ahead, 0, [2, 7, 2], 25, [0.0; 3]);
+        b.list.iter_mut().find(|p| p.id == plank).unwrap().pos[2] += off;
+        let (mut deepest, mut fastest) = (0.0f32, 0.0f32);
+        for _ in 0..16 {
+            walk(&mut b, id, 1, go);
+            deepest = deepest.max(deep(&b, id, plank));
+        }
+        for _ in 0..60 {
+            walk(&mut b, id, 1, 0.0);
+            let Some(plank) = b.list.iter().find(|p| p.id == plank) else { break };
+            fastest = fastest.max(dot(plank.vel, plank.vel).sqrt());
+        }
+        OFF.set(false);
+        [deepest, fastest]
+    })
+}
+/// The paces, how far ahead the plank stands at each, and how far from the middle.
+fn presses() -> impl Iterator<Item = (f32, i32, f32)> {
+    [(0.2, 5), (0.53, 7), (1.0, 9)].into_iter().flat_map(|(go, ahead)| [-1.0, -0.5, 0.0, 0.5, 1.0, 1.5].map(|off| (go, ahead, off)))
+}
+
+/// It has nowhere to go, so it is no deeper in them than without the rule.
+#[test]
+fn a_plank_pressed_to_a_wall_stays_out_of_the_body() {
+    for (go, ahead, off) in presses() {
+        let [[without, _], [with, _]] = pressed(go, ahead, off);
+        assert!(with <= without + 0.05, "at {go} of a sprint, {off} cells off, the plank is {with} cells deep, without the rule {without}");
+    }
+}
+
+/// And it does not fly out of them when they stop.
+#[test]
+fn a_plank_pressed_to_a_wall_stays_put_when_the_walker_stops() {
+    for (go, ahead, off) in presses() {
+        let [[_, without], [_, with]] = pressed(go, ahead, off);
+        assert!(with <= without + 0.5, "after a stop from {go} of a sprint, {off} cells off, the plank leaves at {with} cells/s, without the rule at {without}");
+    }
 }
 
 #[test]
