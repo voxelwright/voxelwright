@@ -142,8 +142,9 @@ async function cpuTests() {
     }
     // Ahead of the sky's early way out, or the sky would keep its own colour.
     const fs = shade().split('@fragment fn fs(')[1]
-    const sky = fs.indexOf('if (CLASS == CLASS_SKY || (CLASS == CLASS_ALL && !hasPane && hit.t < 0.0))')
-    assert.ok(sky > 0 && fs.indexOf('if (CLASS_VIEW)') < sky)
+    const view = fs.indexOf('if (CLASS_VIEW)'), sky = fs.search(/if \(CLASS == CLASS_SKY \|\| .*!hasPane && hit\.t < 0\.0\)+ \{/)
+    assert.ok(view > 0 && sky > 0, `both are there: the picture at ${view}, the sky's way out at ${sky}`)
+    assert.ok(view < sky)
   })
 
   test('naga accepts the shade with the picture off and on', () => {

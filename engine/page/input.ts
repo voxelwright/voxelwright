@@ -190,6 +190,12 @@ export interface Input {
   readonly top: string
   /** Whether the picture holds the pointer. */
   readonly locked: boolean
+  /** Requests pointer lock on the canvas for mouse play (no-op on touch/gamepad or in menus/modals). Never throws. */
+  requestLock?(): Promise<boolean>
+  /** True when the mouse is unlocked in ordinary play on a mouse device and the player needs a look cue. */
+  readonly lookCueNeeded?: boolean
+  /** Hears `lookCueNeeded` change. Returns what stops it. */
+  onLookCue?(hear: (needed: boolean) => void): () => void
   /** A key that means the same in every mode but a text one (Enter opens the ask bar). It is asked before the modes. Returns what unbinds it again. */
   always(code: string, act: (e: KeyboardEvent) => boolean | void): () => void
   /** Does what a click with the pointer held does: for the checks and for buttons a lane adds. */
@@ -601,6 +607,7 @@ export function input(
     device = d
     document.documentElement.dataset.input = d
     for (const h of hearers) h(d)
+    syncLookCue()
   }
   document.documentElement.dataset.input = device
 
@@ -774,25 +781,90 @@ export function input(
   // Prevent Ctrl+Click (macOS) or right-click over the canvas from popping up the browser context menu mid-play.
   canvas.addEventListener('contextmenu', (e) => { if (isInActivePlay(e.target)) e.preventDefault() })
   // Pointer lock & Escape coordination live in AppHsm (#1493): zero exitPointerLock monkey-patching or wall-clock debounces.
+  let hasLooked = false
+  let escReleased = false
+  let lookCueNeeded = false
+  const lookCueHearers = new Set<(needed: boolean) => void>()
+  const LOOK_BLOCKED_CLASSES = [
+    'map-open', 'phone-open', 'mack-scene', 'garage-work',
+    'auto-store-open', 'workbench', 'quick-menu-open', 'choosing', 'drawer',
+  ] as const
+  const LOOK_TRANSITION_CLASSES = ['first', 'arriving', 'entry-going', 'scoped'] as const
+  const hasLookBlock = (includeTransition: boolean): boolean => {
+    const html = typeof document !== 'undefined' ? document.documentElement : null
+    if (!html) return false
+    if (html.dataset?.vxStudioActive === '1' || html.dataset?.vxModalOpen === '1') return true
+    const cl = html.classList
+    if (!cl) return false
+    for (let i = 0; i < LOOK_BLOCKED_CLASSES.length; i++) if (cl.contains(LOOK_BLOCKED_CLASSES[i])) return true
+    if (includeTransition) {
+      for (let i = 0; i < LOOK_TRANSITION_CLASSES.length; i++) if (cl.contains(LOOK_TRANSITION_CLASSES[i])) return true
+    }
+    return false
+  }
+  const isBlockedForLookCue = (): boolean => {
+    if (hasLookBlock(true)) return true
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      for (const el of document.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden])')) {
+        if (shown(el)) return true
+      }
+    }
+    return false
+  }
+  const isMouseDevice = (): boolean => !phone && (device === 'keys' || device === 'mouse')
+  const canShowLookCue = (requireUnlocked = true): boolean => {
+    if (!isMouseDevice()) return false
+    if (requireUnlocked && document.pointerLockElement === canvas) return false
+    if (!hsm.engaged || hsm.topModal || still() || top()?.text || overlayOpen()) return false
+    if (!live('moving') && !live('mounted')) return false
+    if (isBlockedForLookCue()) return false
+    return true
+  }
+  const syncLookCue = () => {
+    if (hasLooked && !escReleased && !lookCueNeeded) return
+    const next = (!hasLooked || escReleased) && canShowLookCue(true)
+    if (next === lookCueNeeded) return
+    lookCueNeeded = next
+    for (const h of lookCueHearers) h(next)
+  }
   const onPointerLockError = () => {
     pressTaken = false
     dragLook = null
     lockFailures++
     release()
     releaseAim()
+    syncLookCue()
   }
-  const requestLock = () => { void hsm.requestPointerLock(canvas) }
+  const requestLock = async (): Promise<boolean> => {
+    if (!isMouseDevice()) return false
+    if (hsm.topModal || top()?.text || overlayOpen() || hasLookBlock(false)) return false
+    const ok = await hsm.requestPointerLock(canvas)
+    syncLookCue()
+    return ok && document.pointerLockElement === canvas
+  }
   hsm.onPointerLockError(onPointerLockError)
-  hsm.onPointerLockChange((nowLocked) => {
+  hsm.onPointerLockChange((nowLocked, programmatic) => {
     if (nowLocked) {
       lockFailures = 0
       dragLook = null
+      escReleased = false
     } else {
       pressTaken = false
       release()
       releaseAim()
+      if (!programmatic && !document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus())) {
+        escReleased = true
+      }
     }
+    syncLookCue()
   })
+  hsm.subscribe(() => { syncLookCue() })
+  if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.documentElement) {
+    new MutationObserver(() => { syncLookCue() }).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-vx-studio-active', 'data-vx-modal-open'],
+    })
+  }
   hsm.onPointerUnlockCancel(cancel)
   // The BayOS phone is laid over the picture, not beside it (#1823): a click on the world seen past it is not the world's.
   // Not its press, not its click (the pointer lock is not taken back behind it, which would also send every later
@@ -828,13 +900,18 @@ export function input(
     if (underOverlay || phone || still()) return
     if (suppressClickAfterDrag) { suppressClickAfterDrag = false; return }
     if (document.pointerLockElement === canvas) { if (pressTaken) pressTaken = false; else use() }
-    else requestLock()
+    else void requestLock()
   })
   if (useButton) bindUseButton(useButton, { use, press })
   enableMultiTouchClicks(canvas)
   const mouseOpts: { zoomSensitivity: number; zoomFovDeg: number | null; baseFovDeg: number } = { zoomSensitivity: mousePrefs.zoomSensitivity, zoomFovDeg: activeZoomFov, baseFovDeg: activeBaseFov }
   const applyMouseDelta = (dx: number, dy: number) => {
     if (dx === 0 && dy === 0) return
+    if ((!hasLooked || escReleased) && canShowLookCue(false)) {
+      hasLooked = true
+      escReleased = false
+      syncLookCue()
+    }
     mouseOpts.zoomSensitivity = mousePrefs.zoomSensitivity
     mouseOpts.zoomFovDeg = activeZoomFov
     mouseOpts.baseFovDeg = activeBaseFov
@@ -946,6 +1023,7 @@ export function input(
       if (mode.neutralMovement) movementLocks++
       resetForMode(mode)
       if (mode.text) { hsm.releasePointerLock(`mode:${mode.name}`); pad.stopRumble() }
+      syncLookCue()
       return () => {
         const at = stack.indexOf(mode)
         if (at < 0) return
@@ -954,12 +1032,16 @@ export function input(
         if (mode.neutralMovement) movementLocks--
         if (pressedBy === mode) pressedBy = null
         resetForMode(mode)
+        syncLookCue()
       }
     },
     live,
     has: (name) => stack.some((m) => m.name === name),
     get top() { return top()?.name ?? '' },
     get locked() { return document.pointerLockElement === canvas },
+    requestLock,
+    get lookCueNeeded() { return lookCueNeeded },
+    onLookCue(hear) { lookCueHearers.add(hear); return () => { lookCueHearers.delete(hear) } },
     always(code, act) {
       let set = everywhere.get(code)
       if (!set) { set = new Set(); everywhere.set(code, set) }

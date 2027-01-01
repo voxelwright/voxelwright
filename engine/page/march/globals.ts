@@ -20,8 +20,16 @@ export function lampsLit(day: number, rain: number, fog: number, cloud: number):
   const weather = Math.max(0.7 * rain, 0.25 * cloud)
   const skyDark = weather * ease((weather - 0.1) / 0.15)
   const fogDark = 0.45 * ease((fog - 0.7) / 0.3)
-  return Math.max(1 - ease((day - 0.55) / 0.4), skyDark, fogDark)
+  return Math.max(1 - sunUp(day), skyDark, fogDark)
 }
+/** The hour's part of `lampsLit` and `skyLight`: 0 up to `day` 0.55, 1 from 0.95. */
+const sunUp = (day: number) => ease((day - 0.55) / 0.4)
+/**
+ * How bright the sky is, for what has to compete with it (#3120): 1 at a clear noon, 0.84 in the densest fog, 0.2 under full
+ * cloud or rain, 0 from dusk to dawn. It falls with `dull` (`dullness`) as the sun does in `colours`. `lampsLit` is no
+ * measure of this: it says when lamps come on, and gives fog at noon more than full cloud, which is far darker.
+ */
+export function skyLight(day: number, dull: number): number { return sunUp(day) * (1 - 0.8 * Math.min(1, dull)) }
 /** Haze a full night's rain adds (the units of `air.haze`). */
 const RAIN_NIGHT_HAZE = 3.6
 export function lightsNow(st: MarchState) { return lampsLit(st.day, st.rain, st.lightFog, st.cloud) }

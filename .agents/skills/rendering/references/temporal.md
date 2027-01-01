@@ -72,6 +72,13 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   resolution and frame-rate changes. Each optional `rg32uint` record packs log depth, plane tag, flicker state,
   luminance bounds and a 2×2 grid of subpixel luminances. Interpolate that grid with a bounded cubic and use
   tracked current samples to update each quadrant. Guard the inverse highlight curve against overshoot.
+  A still jittered view moves each quadrant 2% of the way per frame, less than half an 8-bit code for any gap under
+  25 codes. Colour history keeps the quartet's mean before rounding, so `accumulateSub` returns the lost part
+  before it updates, at most half a code to each quadrant and never below zero (#3121). The colour does not hold that
+  mean in motion, or where a channel that ignores luminance is set to its local mean (cyan on white, gold on green).
+  Those pixels get nothing back and can keep old brightness, as before #3121. At low contrast (sigma 0.008 to 0.025)
+  the colour only partly takes the quartet's detail, so the return also pulls the quartet a little towards it. Round that colour to the nearest half float in the shader: a storage write may
+  truncate, which pulls slow averages towards black. `tsr-motion` relights a still plate over 32 frames.
   Where luminance predicts chroma in a 3×3 footprint, reconstruct hue from the same recovered detail.
   A luminance-only gain can leave a yellow cast in the grey gap between two painted lines. At rest preserve
   the aligned colour. Check individual channels too. On a thin gold line, blue can be nearly constant while

@@ -1695,7 +1695,8 @@ export function person(o: {
         if (!inHead) eyeOffset[1] += overCars
         const far = Math.hypot(eyeOffset[0], eyeOffset[1], eyeOffset[2])
         // Not through a wall, and in for one without a jump (`footEye`).
-        const room = behindHead.room(head, eyeOffset, dt, aimsIn > 0.3 ? look : undefined)
+        const climbsFoot = posed !== null && !PASSING.has(posed.take) && posed.take !== 'leap' && !climbs?.rides // (a climb, not carried by a car)
+        const room = behindHead.room(head, eyeOffset, dt, aimsIn > 0.3 ? look : undefined, climbsFoot)
         backNow = inHead ? 0 : far * room
         // (And a step aside of what is slim, level and square to that way.)
         const round = inHead ? 0 : behindHead.aside / Math.max(1, Math.hypot(eyeOffset[0], eyeOffset[2]))

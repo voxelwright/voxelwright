@@ -165,8 +165,9 @@ const PUT = 20, SPUN = 1.2
 const SIGHT = 3, SIGHT_NEAREST = 5
 
 export interface FootEye {
-  /** How much of the way from `head` out by `off` the eye is this frame (0 to 1). `sight`: the way it looks, while someone takes aim along it. */
-  room(head: readonly number[], off: readonly number[], dt: number, sight?: readonly number[]): number
+  /** How much of the way from `head` out by `off` the eye is this frame (0 to 1). `sight`: the way it looks, while someone takes aim along it.
+   *  `climbing`: a climbing recording has the body, so where the head has been going says nothing about where it will be (#3096). */
+  room(head: readonly number[], off: readonly number[], dt: number, sight?: readonly number[], climbing?: boolean): number
   /** How far to the right of that way (cells, level) the eye is this frame: round a post it would have gone through. */
   readonly aside: number
   /** The next frame's eye is at its place at once: a cut, or a body set down elsewhere. */
@@ -362,7 +363,7 @@ export function footEye(stands: StandsFn): FootEye {
   return {
     get aside() { return beside[0] },
     cut() { held = false },
-    room(head, off, dt, sight) {
+    room(head, off, dt, sight, climbing) {
       const far = Math.hypot(off[0], off[1], off[2])
       // (Nor is there a way back to judge from a place that is no number.)
       if (!(far >= 1 && Number.isFinite(far + head[0] + head[1] + head[2]))) { held = false; beside.fill(0); besideX = besideZ = 0; return 1 }
@@ -386,7 +387,10 @@ export function footEye(stands: StandsFn): FootEye {
       } else if (dt > 1e-4) {
         const e = 1 - Math.exp(-dt * HEARS)
         turning += (turned / dt - turning) * e; rising += (rose / dt - rising) * e
-        goX += (movedX / dt - goX) * e; goZ += (movedZ / dt - goZ) * e
+        // A climb swings the body back and up for a tenth of a second at a time. Taken for a run, that had the eye look ahead along it and come
+        // in onto the runner, where nobody is drawn (#3096). So nothing is looked ahead along while climbing, and none of it is left after.
+        if (climbing) goX = goZ = 0
+        else { goX += (movedX / dt - goX) * e; goZ += (movedZ / dt - goZ) * e }
         const sees = sight ? inSight(head, off, far, sight) : far
         // (To the side once it is in: on the way there it would go through the thing.)
         if (sight && keeps) { kept = true; keptAt = sees } else if (Math.abs(beside[0]) < 1) kept = false
@@ -410,6 +414,7 @@ export function footEye(stands: StandsFn): FootEye {
         const on = short + pace * dt, was = short
         short = then[0]; vel = then[1]; push = then[2]
         // What it did not see coming (built there, or a flick of the view) stands between it and the head: it goes to this side of that.
+        // Climbing, no further than the way back and the aim need: what more it is to come in for, it eases in for (#3096).
         hidden = far - short > clear && !hides && behindIt(head, off, far, far - short) ? hidden + dt : 0
         // A corner it will brush by: it is out of the way of that by then, a little a frame.
         const more = hidden > 0 ? 0 : brush(head, off, far, dt)
@@ -417,7 +422,7 @@ export function footEye(stands: StandsFn): FootEye {
         // (Harder only to stop where it is to be, or within 6 cells.)
         const step = short < on ? Math.max(STEP, (pace * dt) ** 2 / (BRAKE * Math.max(6, to - was))) : STEP
         if (Math.abs(short - on) > step) { short = on + step * Math.sign(short - on); vel = (short - was) / dt; push = 0 }
-        if (hidden > HIDDEN) { short = Math.max(short, to); vel = push = pace = hidden = 0; put = true }
+        if (hidden > HIDDEN) { short = Math.max(short, climbing ? Math.max(far - Math.min(sees, clear), kept ? far - Math.min(far, keptAt) : 0) : to); vel = push = pace = hidden = 0; put = true }
       }
       if (short < 0 || short > far) { short = Math.max(0, Math.min(far, short)); vel = push = 0 }
       const was = short
