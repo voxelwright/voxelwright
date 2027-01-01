@@ -38,7 +38,7 @@ const resident = (where: [number, number, number], seed = 1, more: Partial<Body>
 
 type Wiring = Partial<Parameters<typeof closeSocial>[0]>
 /** A street page with nobody in the cone: `frame` draws them, then looks who is to be greeted, as frame-loop.ts does. */
-function street(first: Folk, wiring: Wiring = {}, more: { candidates?: () => [] } = {}) {
+function street(first: Folk, wiring: Wiring = {}, more: { candidates?: () => []; disabled?: () => boolean } = {}) {
   let nowMs = 50_000, folk = first, key: ((code: string) => boolean | void) | undefined
   const social = createSocial({
     input: { push: (mode) => { key = (code) => mode.key?.(code, undefined as never); return () => {} } }, now: () => nowMs, pollMs: 0, observer: () => ({ at: [0, 0, 0], forward: view.forward as [number, number, number], yaw: 0 }),
@@ -49,6 +49,8 @@ function street(first: Folk, wiring: Wiring = {}, more: { candidates?: () => [] 
     draws(next: Folk) { folk = next },
     frame(ms = 16) { nowMs += ms; folk.prepare({ format: 'rg11b10ufloat', size: [1280, 720] } as never, view, nowMs / 1000); social.frame(); return social.target?.candidate.id ?? null },
     greets() { return key?.('KeyG') === true },
+    /** What G and H do: to whom they speak, or that they are the page's own. */
+    keys() { return ['KeyG', 'KeyH'].map((k) => { const was = social.lastResult; return key?.(k) !== true ? 'page' : social.lastResult === was ? 'taken' : `${social.lastResult?.action} ${social.lastResult?.actorId}` }).join(', ') },
   }
 }
 
@@ -60,20 +62,33 @@ test('somebody 1.0 m off, 75° to the right and drawn there is greeted', async (
   assert.equal(page.social.lastResult?.actorId, 'local:1')
 })
 
-test('not where the street has them while they are drawn on their way back to it', async () => {
+test('by where they are drawn on their way back to their place, not by where the street has them', async () => {
   const folk = await drawing(), page = street(folk), back = createWalkBack(), place = resident([10, 0, -2])
   // As tier2.ts observes them: where the street has them is told, and where the walk back has them is drawn.
-  let lies: { feetPos: [number, number, number] } | null = { feetPos: [50, 0, -2] }, drawn: Body = place
+  let lies: { feetPos: [number, number, number] } | null = { feetPos: [9, 0, 40] }, drawn: Body = place
   folk.from = [(_view, s) => { page.social.observeLocal([place]); drawn = back.step(place, lies as never, s); return [drawn] }]
   page.frame(); lies = null
-  let apart = 0
+  let behind = 0, near = 0
   for (let i = 0; i < 60 * 30 && (i < 2 || drawn !== place); i++) {
-    const who = page.frame(), off = Math.hypot(drawn.at[0] - place.at[0], drawn.at[2] - place.at[2])
-    if (off > 3) { apart++; assert.equal(who, null, `drawn ${off.toFixed(1)} cells from there`) }
+    const who = page.frame(), z = drawn.at[2]
+    if (z > 0) { behind++; assert.equal(who, null, `drawn ${z.toFixed(2)} cells behind the runner`) }
+    if (z > 0 && z < 2) near++
+    if (z < -1) assert.equal(who, 'local:1', `drawn beside them at ${z.toFixed(2)}`)
+    if (who) assert.deepEqual(page.social.target!.candidate.at, drawn.at)
   }
-  assert.ok(apart > 60, `drawn elsewhere for ${apart} frames`)
+  assert.ok(behind > 60 && near > 3, `behind for ${behind} frames, ${near} of them by less than 2 cells`)
   assert.equal(drawn, place)
   assert.equal(page.frame(), 'local:1', 'and once they are back')
+})
+
+test('not while another is drawn beside them whom the street has elsewhere', async () => {
+  const folk = await drawing(), page = street(folk), a = resident([10, 0, -8]), b = resident([10, 0, 38], 2)
+  let drawnB: Body = resident([10, 0, -2], 2)
+  folk.from = [() => { page.social.observeLocal([a, b]); return [a, drawnB] }]
+  assert.equal(page.frame(), null)
+  assert.equal(page.keys(), 'page, page')
+  drawnB = b
+  assert.equal(page.frame(), 'local:1', 'and once that one is drawn at their own place')
 })
 
 test('not one of two people told of by one seed', async () => {
@@ -108,6 +123,20 @@ test('asked of the renderer there is, after a lost GPU as before it', async () =
   assert.equal(page.frame(), null, 'and not once that draws nobody')
 })
 
+test('a page that told of people while social was disabled takes nobody for two after it', async () => {
+  let off = false
+  const folk = await drawing(), page = street(folk, {}, { disabled: () => off }), list = [resident(at(1, 75))]
+  folk.from = [() => { page.social.observeLocal(list); return list }]
+  assert.equal(page.frame(), 'local:1')
+  off = true
+  for (let i = 0; i < 100; i++) assert.equal(page.frame(), null)
+  off = false
+  assert.equal(page.frame(), 'local:1', 'in the first frame after it')
+  // (Told, and then disabled before the frame looks.)
+  page.social.observeLocal(list); off = true; page.social.frame(); off = false
+  assert.equal(page.frame(), 'local:1')
+})
+
 test('not somebody of a shared world from the moment it is told that they are down', async () => {
   const { presence } = await import('../../../engine/page/presence.ts')
   for (const fall of [{ down: true }, { act: { f: IS.down } }, { act: { f: IS.down | IS.out } }]) {
@@ -118,17 +147,24 @@ test('not somebody of a shared world from the moment it is told that they are do
     globalThis.setInterval = (() => 0) as never
     try {
       const others = presence(far as never, folk, { line: {}, heard() {} } as never, () => ({ at: [0, 0, 0], yaw: 0 }), new Set()), spot = at(1, 75)
-      const page = street(folk, { others }, { candidates: () => [{ id: 'bram', name: 'Bram', at: others.where('bram') ?? spot, remote: true, seed: 7 }] as never })
-      const tell = (more = {}) => far.onhere({ by: 'bram', name: 'Bram', seat: false, yaw: 0, t: clock - 50, at: spot, ...more })
+      // (As person-shadow.ts offers them: the town's residents, by `rule/name`. Somebody at another page has a bare id and is never offered.)
+      const page = street(folk, { others }, { candidates: () => (others.where('town/bram') ? [{ id: 'town/bram', name: 'Bram', at: others.where('town/bram'), remote: true, seed: 7 }] : []) as never })
+      const tell = (more = {}) => far.onhere({ by: 'town/bram', name: 'Bram', seat: false, yaw: 0, was: 7, t: clock - 50, at: spot, ...more })
       let who: string | null = null
       for (let f = 0; f < 60; f++) { clock += 1000 / 60; if (f % 6 === 0) tell(); who = page.frame(1000 / 60) }
-      assert.equal(who, 'bram', 'on their feet they are greeted')
+      assert.equal(who, 'town/bram', 'on their feet they are greeted')
+      assert.equal(page.keys(), 'greet town/bram, antagonize town/bram')
       tell(fall)
       assert.equal(others.everyone()[0]!.doing.down, false, 'not drawn lying yet')
+      assert.equal(page.social.target?.candidate.id, 'town/bram', 'the prompt is still up')
+      assert.equal(page.keys(), 'page, page', `${JSON.stringify(fall)}, told between the frame and the key`)
       for (let f = 0; f < 30; f++) { clock += 1000 / 60; assert.equal(page.frame(1000 / 60), null, `${JSON.stringify(fall)}, frame ${f + 1}`) }
       tell(fall.act ? { act: { f: IS.rising } } : {})
       for (let f = 0; f < 90; f++) { clock += 1000 / 60; who = page.frame(1000 / 60) }
-      assert.equal(who, 'bram', 'up again')
+      assert.equal(who, 'town/bram', 'up again')
+      tell({ gone: true })
+      assert.equal(page.social.target?.candidate.id, 'town/bram')
+      assert.equal(page.keys(), 'page, page', 'gone between the frame and the key')
     } finally { performance.now = mono; globalThis.setInterval = every }
   }
 })

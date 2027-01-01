@@ -140,7 +140,7 @@ export interface PlayFeaturesDeps {
   readonly stageWorkbench: boolean
   readonly folk: Pick<People, 'from' | 'characters'>
   /** The same as it is now: a lost GPU's is replaced. */
-  readonly getFolk: () => Pick<People, 'drewClose'> | null
+  readonly getFolk: () => Pick<People, 'closeBy'> | null
   readonly avatar: import('../../../../../engine/page/avatar-api.ts').AvatarController
   readonly observeNpcFolk: (src: (v: View, s: number) => readonly Person[], outdoorOnly?: boolean) => (v: View, s: number) => readonly Person[]
   readonly lively: boolean

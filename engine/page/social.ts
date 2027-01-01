@@ -95,8 +95,8 @@ export interface SocialEye {
 export interface SocialClose {
   /** The eye of the picture on the screen. */
   eye(): SocialEye
-  /** Whether the last picture drew them, and where `at` says they are. */
-  drawn(who: SocialCandidate): boolean
+  /** Whom the last picture drew near the eye, and where: somebody of a shared world by `who`, one of the page's street by seed. */
+  drawn(): readonly { readonly seed: number; readonly who?: string; readonly at: readonly [number, number, number] }[]
   /** Whether somebody of a shared world is on their feet as last told, before the fall is drawn. */
   standing(who: SocialCandidate): boolean
   /** Whether nothing solid stands between the eye and them. Asked of one person a frame at the most. */
@@ -1129,10 +1129,10 @@ export function createSocial(opts: SocialOptions): SocialController {
     whoEl = doc.createElement('span')
     whoEl.className = 'vw-social-who'
 
-    const g = makeBtn(doc, 'greet', actions.glyph('grab', 'keyboard'), 'Greet', () => void self.act('greet'))
+    const g = makeBtn(doc, 'greet', actions.glyph('grab', 'keyboard'), 'Greet', () => { if (atPress()) void self.act('greet') })
     greetBtn = g.btn
     greetKbdEl = g.kbd
-    const h = makeBtn(doc, 'antagonize', 'H', 'Antagonize', () => void self.act('antagonize'))
+    const h = makeBtn(doc, 'antagonize', 'H', 'Antagonize', () => { if (atPress()) void self.act('antagonize') })
     antagonizeBtn = h.btn
     const f = makeBtn(doc, 'defuse', formatKeyCode(SOCIAL_KEYS.defuse), 'Defuse', () => {
       const cur = target
@@ -1578,24 +1578,34 @@ export function createSocial(opts: SocialOptions): SocialController {
   }
   /** Somebody close beside the runner whom the cone leaves out (#2061), when it has nobody: seen in the picture, and nothing else wants the keys. */
   const beside = (close: SocialClose, obs: SocialObserver, near: readonly SocialCandidate[], held: string | null, nowMs: number): SocialTarget | null => {
-    if (!near.length) return null
-    const eye = close.eye(), found = closeInPicture(obs, near, eye, held, counts)
+    // (Where they are drawn: the street may have them elsewhere, as while they walk back to their place.)
+    const here: SocialCandidate[] = []
+    for (const d of near.length ? close.drawn() : []) {
+      const id = d.who ?? `local:${d.seed}`, who = near.find((c) => c.id === id)
+      if (who) here.push({ ...who, at: d.at })
+    }
+    if (!here.length) return null
+    const eye = close.eye(), found = closeInPicture(obs, here, eye, held, counts)
     if (!found) return null
     const who = found.candidate
     // (G is still for whoever the cone has just lost: nobody else comes up under that press, #3216.)
     if (lost && lost.target.candidate.id !== who.id && nowMs - lost.at < LATE_GREETING_MS) return null
     // (Nor where the prompt would name a key that is something else's now: a thing in the hand or in reach, or offered.)
     if (opts.suppressKey?.(actions.codeOf('grab')) || opts.suppressKey?.(SOCIAL_KEYS.antagonize)) return null
-    return !(!who.remote && twice(who)) && close.drawn(who) && close.clear(eye.eye, who.at) ? found : null
+    return !(!who.remote && twice(who)) && close.clear(eye.eye, who.at) ? found : null
   }
+
+  /** Who has the prompt as a key goes down: nobody, if the one beside the runner has fallen, got into a car or gone since the frame. */
+  const atPress = (): SocialTarget | null => (aside && target && !counts(target.candidate) ? null : target)
 
   // Push a non-solid mode on `input` so G/H/F only trigger when a target is actively locked, and G for a moment after.
   const popInput = opts.input?.push({
     name: 'social',
     key(code, e) {
-      if (e?.repeat || isDisabled() || (!target && !lost)) return false
+      const cur = atPress()
+      if (e?.repeat || isDisabled() || (!cur && !lost)) return false
       if (opts.suppressKey?.(code)) return false
-      if (!target) {
+      if (!cur) {
         if (!lost || !actions.matches('grab', code) || clock() - lost.at >= LATE_GREETING_MS) return false
         const late = stillAbout(lost.target)
         // (One press, whoever is left to greet: the next is the page's own.)
@@ -1615,11 +1625,11 @@ export function createSocial(opts: SocialOptions): SocialController {
       }
       if (code === SOCIAL_KEYS.defuse && !aside) {
         const nowSec = clock() / 1000
-        if (target.isWitness) {
+        if (cur.isWitness) {
           void self.act('intimidate')
           return true
         }
-        if (canDefuseActor(target.candidate.id, nowSec)) {
+        if (canDefuseActor(cur.candidate.id, nowSec)) {
           void self.act('defuse')
           return true
         }
@@ -1678,8 +1688,8 @@ export function createSocial(opts: SocialOptions): SocialController {
       const obs = opts.observer()
       if (toldIn !== frames) told.length = 0
       toldIn = frames
-      if (opts.close && !destroyed) told.push(list)
       if (!isDisabled() && obs) {
+        if (opts.close && !destroyed) told.push(list)
         // Refresh nearby local pedestrians within 90 cells (9 m) for target-lock scanning.
         const distLabel = opts.district?.() ?? ''
         for (let i = 0; i < list.length; i++) {
@@ -1736,6 +1746,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       if (destroyed) return
       if (isDisabled()) {
         localCandidates.clear()
+        told.length = 0
         target = null
         lost = null
         lastObsAt = null

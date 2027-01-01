@@ -333,7 +333,7 @@ console.log('Close beside the runner')
       mount, input, now: () => nowMs, pollMs: 0, observer: () => ({ at: me, forward: eyeAt(yaw, aspect, pitch).forward, yaw: turn(yaw) }),
       candidates: () => world, canTalk: () => true, isAway: (who) => fallen.has(who.seed), disabled: () => off,
       suppressKey: (code) => (code === 'KeyG' && things.grip) || (code === 'KeyF' && things.car),
-      ...more, ...(close ? { close: { eye: () => ({ ...eyeAt(yaw, aspect, pitch, me), ...held }), drawn: (who) => !undrawn.has(who.seed), standing: (who) => !told.has(who.seed), clear: (eye, feet) => { looks++; return sight(eye, feet) } } } : {}),
+      ...more, ...(close ? { close: { eye: () => ({ ...eyeAt(yaw, aspect, pitch, me), ...held }), drawn: () => [...folk, ...world.map((w) => ({ seed: w.seed, who: w.id, at: w.at }))].filter((p) => !undrawn.has(p.seed)), standing: (who) => !told.has(who.seed), clear: (eye, feet) => { looks++; return sight(eye, feet) } } } : {}),
     })
     const self = {
       social, fallen, undrawn, told, things,
@@ -407,14 +407,29 @@ console.log('Close beside the runner')
     // Every cell of a line, by another way: whichever a point of it is in, at 4,000 points.
     let missed = 0
     for (let n = 0; n < 60; n++) {
-      const eye = [3.3 + n * 0.37, 16.5 - n * 0.11, 40.2 - n * 0.53], feet = [-9.1 + n * 0.29, 0, -4.7 + n * 0.17], asked = new Set(), flat = Math.hypot(feet[0] - eye[0], feet[2] - eye[2]), far = Math.hypot(flat, 11 - eye[1])
+      const eye = [3.3 + n * 0.37, 16.5 - n * 0.11, 40.2 - n * 0.53], feet = [-9.1 + n * 0.29, 0, -4.7 + n * 0.17], asked = new Set(), flat = Math.hypot(feet[0] - eye[0], feet[2] - eye[2])
       plainSight((x, y, z) => { asked.add(`${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`); return false }, () => 0)(eye, feet)
       for (const side of [-2, 0, 2]) {
         const way = [feet[0] - eye[0] - (feet[2] - eye[2]) / flat * side, 11 - eye[1], feet[2] - eye[2] + (feet[0] - eye[0]) / flat * side]
-        for (let i = 0; i <= 4000; i++) { const t = i / 4000 * (1 - 3 / far); if (!asked.has(way.map((w, a) => Math.floor(eye[a] + w * t)).join())) { missed++; break } }
+        for (let i = 0; i <= 4000; i++) { const t = i / 4000; if (!asked.has(way.map((w, a) => Math.floor(eye[a] + w * t)).join())) { missed++; break } }
       }
     }
     check(missed === 0, `no cell on a look at them is passed over (${missed} of 180 looks)`)
+    // And the one they stand in, where the way there is a round number that adding up sides does not always come to.
+    let short = 0
+    for (let n = 0; n < 5000; n++) {
+      const eye = [n * 0.1, 16.5 + (n % 7) * 0.1, 40 + (n % 13) * 0.1], feet = [Math.floor(n * 0.1) + n % 9, 0, -(n % 5)], asked = new Set()
+      plainSight((x, y, z) => { asked.add(`${x},${y},${z}`); return false }, () => 0)(eye, feet)
+      if (!asked.has([feet[0], 11, feet[2]].join())) short++
+    }
+    check(short === 0, `nor is the last (${short} of 5000)`)
+  }
+  {
+    // A wall right in front of them, and the same people with the wall behind them: a flat one, slantwise ones and a corner.
+    const front = one(side, (s) => s.walls((x, y, z) => x >= 4 && z === -1 && y >= 0 && y <= 40))
+    const behind = { flat: (x, y, z) => z <= -5, left: (x, y, z) => (x - side[0]) + (z - side[2]) * 2 < -5.5, right: (x, y, z) => (side[0] - x) + (z - side[2]) * 2 < -5.5, corner: (x, y, z) => z <= -5 || x >= 12, shoulder: (x, y, z) => x >= 11 }
+    const got = Object.entries(behind).map(([how, fn]) => `${how} ${one(side, (s) => s.walls(fn))}`)
+    check(front === NONE && got.every((g) => g.endsWith('1, G greet local:1')), `a wall right in front of them hides them (${front}), and one they stand against does not (${got.join('; ')})`)
   }
   check(one(side, (s) => s.walls(wall(-9, -6))) === '1, G greet local:1', 'nor does a wall they stand against')
   check([street().set({ at: side }, { at: at(1.2, 95) }), street().set({ at: side }, { at: at(1.5, 180) })].every((s) => s.step() === null && s.press('G') === 'page'), 'of two people so near neither is taken')
@@ -430,6 +445,12 @@ console.log('Close beside the runner')
   {
     const s = street().set({ at: side }, { at: at(4, 10) })
     check(s.step() === 2 && s.looks === 0, 'somebody in the cone comes first, however near the other is, and nothing is looked for')
+  }
+  {
+    // Away between the frame and the key: shot, or into a car. With a late greeting pending the press is used up, as it is without this rule.
+    const gone = (close, id) => { const s = street(close); if (id) s.remote({ id: 'town/ada', name: 'Ada', at: side, remote: true, seed: 1 }); else s.set({ at: side }); const who = s.step(); s.fallen.add(1); return `${who ?? 'nobody'} ${s.press('G')} ${s.press('H')} ${s.press('F')}` }
+    const late = (close) => { const s = street(close).set({ at: at(1, 34) }); s.step(); s.set({ at: side }); s.step(); s.fallen.add(1); const was = s.social.lastResult; return [s.press('G') === 'nothing' && s.social.lastResult === was, s.press('G')].join() }
+    check(gone(true) === '1 page page page' && gone(true, 1) === '1 page page page' && late(true) === 'true,page' && late(false) === 'true,page', `somebody who falls or gets into a car between the frame and the key gets nothing of it (${gone(true)}; ${gone(true, 1)}; late ${late(true)}, without this rule ${late(false)})`)
   }
   // The keys of everything else.
   {
