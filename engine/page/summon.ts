@@ -35,7 +35,7 @@ export interface SummonOptions {
   /** Current player anchor in 10 cm world cells (feet if on foot, else camera pose) and facing yaw (0 = North/-z). */
   origin(): { x: number; z: number; yaw: number }
   /** The camera (cells) and the way it looks (0 = North/-z), which stands behind and beside the player: what "straight ahead" is said from. Without one, `origin`. */
-  eye?(): { x: number; z: number; yaw: number }
+  eye?(): Look
   /** Optional street life graph for instant road-aligned placement in SF pilot squares. */
   street(): Street | null
   /** Optional citywide OSM street ways lookup (bay.ts `names`) for all 155 squares of San Francisco. */
@@ -105,11 +105,22 @@ const TOLD_MS = 20_000
 const WAYS = ['ahead', 'on your right', 'behind you', 'on your left'] as const, EDGE = Math.PI / 18
 /**
  * It is straight ahead once the middle of the picture comes within `in` of its own middle, until that is over `out` from it:
- * shares of half its width as seen from there, and never less than `least` (radians), for a hand to find it far off. A
- * fixed angle will not do: 12 degrees at 15 m takes in the next car of a row. About half its width is what stays clear of
- * the cars beside it, in bays too, where a car near by shows its flank.
+ * shares of half its breadth, the narrowest it is seen, so the middle stays nearer to it than to the next car of a row, in
+ * bays too. Far off that is too little for a hand to hold: with under `hold` (radians) between the two it is `ahead`, no
+ * more, and that within the angles of `far`.
  */
-const STRAIGHT = { in: 0.35, out: 0.55, least: { in: Math.PI / 90, out: Math.PI / 51 } }
+const STRAIGHT = { in: 0.5, out: 0.85, hold: Math.PI / 240, far: { in: Math.PI / 90, out: Math.PI / 51 } }
+
+/** Where the picture is drawn from: the eye (cells), which way it looks (0 = North/-z), and how far from the middle of the picture a place is, 1 at its edge, Infinity behind the eye. */
+export interface Look { x: number; z: number; yaw: number; out?(at: readonly number[]): number }
+/** The look of a view `aspect` times as wide as it is high. */
+export const lookOf = (v: { readonly eye: readonly number[]; readonly forward: readonly number[]; readonly right: readonly number[]; readonly up: readonly number[]; readonly tanHalf: number }, aspect: number): Look => ({
+  x: v.eye[0]!, z: v.eye[2]!, yaw: Math.atan2(v.forward[0]!, -v.forward[2]!),
+  out(at) {
+    const along = (way: readonly number[]) => way[0]! * (at[0]! - v.eye[0]!) + way[1]! * (at[1]! - v.eye[1]!) + way[2]! * (at[2]! - v.eye[2]!), deep = along(v.forward)
+    return deep <= 1 ? Infinity : Math.max(Math.abs(along(v.right)) / aspect, Math.abs(along(v.up))) / deep / v.tanHalf
+  },
+})
 /** Further from where it was set down than this (cells), somebody has driven or pushed it off. */
 const DRIVEN_OFF = 80
 /** The furthest off a valet sets a car down, and some (cells): a place beyond it is not its own yet. */
@@ -156,20 +167,20 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   }
   let lastAt = -Infinity
   /** The notice of the car just delivered: where the car was set down, and which way it was last said to be. */
-  let delivery: { notice: Notice | null; car: Thing; from: readonly number[] | null; way: number; straight: boolean } | null = null
+  let delivery: { notice: Notice | null; car: Thing; from: readonly number[] | null; way: number; middle: boolean; close: boolean; seen: boolean; behind: boolean } | null = null
 
   const dismissNotice = () => {
     const d = delivery
     delivery = null
     d?.notice?.()
   }
-  /** What the notice says now; `way` and `straight` are kept until the player has turned well past its edge. Null once there is no such car to walk to. */
+  /** What the notice says now; the rest is how it was last seen, for the words to change only some way past an edge. Null once there is no such car to walk to. */
   const deliveredWords = (d: NonNullable<typeof delivery>): string | null => {
     // (In a shared world a car whose body changes is a new thing with the same record.)
     const { ref } = d.car
     if (!d.car.alive && ref) d.car = opts.alive.things.find((t) => t.ref === ref && t.alive) ?? d.car
     if (!d.car.alive || d.car.state?.wrecked || opts.alive.company?.(d.car).some((p) => p.seat === 'driver')) return null
-    const o = opts.origin(), eye = opts.eye?.() ?? o, where = opts.alive.where(d.car), at = where?.at ?? null
+    const o = opts.origin(), eye: Look = opts.eye?.() ?? o, where = opts.alive.where(d.car), at = where?.at ?? null
     // (A shared world's car may be known before its place is.)
     if (at && !d.from && Math.hypot(at[0] - o.x, at[2] - o.z) < NEARBY) d.from = [...at]
     if (at && d.from && Math.hypot(at[0] - d.from[0], at[2] - d.from[2]) > DRIVEN_OFF) return null
@@ -178,18 +189,24 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     // The car F is for just now, by the prompt's own rule: beside another like it the notice goes on pointing to this one.
     if (opts.alive.near === d.car) return deliveredSaid(name, null, how)
     let way = 'nearby'
-    if (!at) { d.way = -1; d.straight = false }
+    if (!at) { d.way = -1; d.middle = false }
     if (at && where && d.from) {
-      const x = at[0] - eye.x, z = at[2] - eye.z, off = Math.atan2(x, -z) - eye.yaw
-      const turned = (from: number) => Math.atan2(Math.sin(off - from), Math.cos(off - from))
-      if (d.way < 0 || Math.abs(turned(d.way * Math.PI / 2)) > Math.PI / 4 + EDGE) d.way = (Math.round(turned(0) / (Math.PI / 2)) + 4) % 4
+      const off = (from: { x: number; z: number }) => Math.atan2(at[0] - from.x, from.z - at[2]) - eye.yaw
+      const turned = (of: number, from = 0) => Math.atan2(Math.sin(of - from), Math.cos(of - from))
+      // Behind the player it may still be before the camera, or under it: then the way is from the player.
+      const mine = turned(off(o))
+      d.behind = Math.abs(mine) > Math.PI / 2 - (d.behind ? EDGE : 0)
+      const side = d.behind ? mine : turned(off(eye))
+      if (d.way < 0 || Math.abs(turned(side, d.way * Math.PI / 2)) > Math.PI / 4 + EDGE) d.way = (Math.round(side / (Math.PI / 2)) + 4) % 4
       way = WAYS[d.way]!
-      // Half its width as seen from there: its length across the line to it, and its breadth.
-      const { size, motor } = d.car, long = motor.front < 2 ? 0 : 2, away = Math.max(1, Math.hypot(x, z)), [fx, , fz] = where.front
-      const half = Math.atan((Math.abs(fx * z - fz * x) * size[long] + Math.abs(fx * x + fz * z) * size[2 - long]) / 2 / away / away)
-      const side = turned(0), edge = d.straight ? 'out' : 'in'
-      d.straight = d.way === 0 && Math.abs(side) < Math.max(STRAIGHT.least[edge], half * STRAIGHT[edge])
-      if (d.way === 0) way = d.straight ? 'straight ahead' : `ahead, to the ${side > 0 ? 'right' : 'left'}`
+      const { size, motor } = d.car, half = Math.atan(size[motor.front < 2 ? 2 : 0] / 2 / Math.max(1, Math.hypot(at[0] - eye.x, at[2] - eye.z)))
+      // (A tenth more to begin than to go on, here and at the edge of the picture.)
+      d.close = half * (STRAIGHT.out - STRAIGHT.in) > STRAIGHT.hold * (d.close ? 1 : 1.1)
+      d.seen = (eye.out?.(at) ?? 0) < (d.seen ? 1 : 0.9)
+      const edge = d.middle ? 'out' : 'in'
+      d.middle = d.way === 0 && Math.abs(side) < (d.close ? half * STRAIGHT[edge] : STRAIGHT.far[edge])
+      if (d.way === 0 && !d.middle) way = `ahead, to the ${side > 0 ? 'right' : 'left'}`
+      else if (d.middle && d.close && d.seen) way = 'straight ahead'
     }
     return deliveredSaid(name, way, how)
   }
@@ -640,7 +657,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         active = result
         dismissNotice()
         report('delivered')
-        const told: NonNullable<typeof delivery> = { notice: null, car: result, from: null, way: -1, straight: false }
+        const told: NonNullable<typeof delivery> = { notice: null, car: result, from: null, way: -1, middle: false, close: false, seen: false, behind: false }
         const words = deliveredWords(told)
         if (words) {
           delivery = told

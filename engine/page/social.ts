@@ -914,7 +914,7 @@ export function createSocial(opts: SocialOptions): SocialController {
   const barks = createLocalBarks()
 
   // Local pedestrian observation cache (populated during folk.draw via observeLocal).
-  const localCandidates = new Map<string, { candidate: SocialCandidate; seenAt: number; down: boolean }>()
+  const localCandidates = new Map<string, { candidate: SocialCandidate; seenAt: number; frame: number; down: boolean }>()
   const localSpeech = new Map<number, { text: string; until: number }>()
   // Tracks actors that were recently antagonized (remote or local) so `[F] Defuse` appears cleanly.
   const antagonized = new Map<string, number>()
@@ -932,8 +932,8 @@ export function createSocial(opts: SocialOptions): SocialController {
   let target: SocialTarget | null = null
   /** Who the greeting was for when it last left the screen, and when. */
   let lost: { target: SocialTarget; at: number } | null = null
-  /** When the last two frames were: a local person seen since the one before the last is still about. */
-  let framedAt = -Infinity, framedBefore = -Infinity
+  /** The frame under way, and the last one in which the page told who is on the street: somebody not seen in that one is gone. */
+  let frames = 0, toldIn = 0
   let lastResult: SocialResult | null = null
   let barkVisibleUntil = 0
   let barkSpeaker = ''
@@ -1470,7 +1470,7 @@ export function createSocial(opts: SocialOptions): SocialController {
   const stillAbout = (who: SocialTarget): SocialTarget | null => {
     const { id, remote } = who.candidate
     const local = localCandidates.get(id), me = opts.observer()
-    const now = remote ? opts.candidates?.().find((c) => c?.id === id) : local && local.seenAt >= framedBefore && !local.down ? local.candidate : undefined
+    const now = remote ? opts.candidates?.().find((c) => c?.id === id) : local && local.frame === toldIn && frames - toldIn <= 1 && !local.down ? local.candidate : undefined
     if (!now || !me || opts.isAway?.(now)) return null
     const far = Math.hypot(now.at[0] - me.at[0], now.at[2] - me.at[2])
     return far > LATE_RANGE_CELLS || Math.abs(now.at[1] - me.at[1]) > SOCIAL_MAX_DY_CELLS ? null : { ...who, candidate: now, distanceCells: far, distanceM: Number((far / 10).toFixed(2)) }
@@ -1485,8 +1485,9 @@ export function createSocial(opts: SocialOptions): SocialController {
       if (!target) {
         if (!lost || !actions.matches('grab', code) || clock() - lost.at >= LATE_GREETING_MS) return false
         const late = stillAbout(lost.target)
-        // (Said once: the next press is the page's own. With nobody left to greet the press is still not a car's.)
-        if (late) { lost = null; void self.act('greet', late) }
+        // (One press, whoever is left to greet: the next is the page's own.)
+        lost = null
+        if (late) void self.act('greet', late)
         return true
       }
       if (actions.matches('grab', code)) {
@@ -1560,6 +1561,7 @@ export function createSocial(opts: SocialOptions): SocialController {
     observeLocal(list) {
       const nowMs = clock()
       const obs = opts.observer()
+      toldIn = frames
       if (!isDisabled() && obs) {
         // Refresh nearby local pedestrians within 90 cells (9 m) for target-lock scanning.
         const distLabel = opts.district?.() ?? ''
@@ -1568,12 +1570,13 @@ export function createSocial(opts: SocialOptions): SocialController {
           if (p.inCar) { localCandidates.delete(`local:${p.seed}`); continue }
           const dx = p.at[0] - obs.at[0]
           const dz = p.at[2] - obs.at[2]
-          if (dx * dx + dz * dz > 90 * 90) continue
+          if (dx * dx + dz * dz > 90 * 90) { localCandidates.delete(`local:${p.seed}`); continue }
           // Guard against observing the player's own figure at the exact observer origin.
           if (dx * dx + dz * dz < 4) continue
           const id = `local:${p.seed}`
           localCandidates.set(id, {
             seenAt: nowMs,
+            frame: frames,
             // (Up to 0.3 they are sitting up, people.ts.)
             down: (p.down ?? 0) > 0.3,
             candidate: {
@@ -1634,8 +1637,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         }
       }
       lastObsAt = obs ? [obs.at[0], obs.at[1], obs.at[2]] : null
-      framedBefore = framedAt
-      framedAt = nowMs
+      frames++
       const had = target
       target = obs
         ? selectSocialTarget(obs, collectCandidates(nowMs), { witnessIds: witnessSet })

@@ -107,6 +107,7 @@ import type {
   carColors as carColorsVal,
   carModels as carModelsVal,
   createCarSummon as createCarSummonFn,
+  lookOf as lookOfFn,
   summonKey as summonKeyFn,
   defaultCar as defaultCarVal,
 } from '../../../../../engine/page/summon.ts'
@@ -368,6 +369,7 @@ export interface LocalRealmUiDeps {
   readonly onTrips?: (make: () => Promise<EntryController | null>) => void
   // Tier 2 runtime dependencies (injected from main.ts after Tier 2 loads).
   readonly createCarSummon: typeof createCarSummonFn
+  readonly lookOf: typeof lookOfFn
   readonly summonKey: typeof summonKeyFn
   readonly carModels: typeof carModelsVal
   readonly carColors: typeof carColorsVal
@@ -468,7 +470,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     getStreetLife,
     getNeighborhood, decodeKept,
     askSmoother, prebakeLook, lookFaces, carKinds, onEntryCtrl, onTrips,
-    createCarSummon, summonKey, carModels, carColors, defaultCar, fleetModels, meshFleet,
+    createCarSummon, lookOf, summonKey, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
   } = deps
 
@@ -1302,7 +1304,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       const f = me.feet
       return f ? { x: f.at[0], z: f.at[2], yaw: f.yaw } : { x: pose.x * M, z: pose.z * M, yaw: pose.yaw }
     },
-    eye: () => { const v = view(); return { x: v.eye[0], z: v.eye[2], yaw: Math.atan2(v.forward[0], -v.forward[2]) } },
+    eye: () => lookOf(view(), canvas.width / Math.max(1, canvas.height)),
     street: () => getStreetLife(),
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
     loadFleetCar: fleetCarLoader(meshFleet, decodeKept),

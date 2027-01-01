@@ -12,7 +12,7 @@ import { serve } from './kit.mjs'
 import { createLab, loadCar, openCore, rotate } from './lib/drive-lab.ts'
 import { enterRank } from '../page/hud-enter.ts'
 import { setHuskStreet } from '../page/husk-car.ts'
-import { createCarSummon, summonKey } from '../page/summon.ts'
+import { createCarSummon, lookOf, summonKey } from '../page/summon.ts'
 import { LIVING, LOG, STATE } from '../serve/protocol.ts'
 
 const failures = []
@@ -93,9 +93,14 @@ for (const hill of HILLS) for (const [how, more] of [['', {}], [', where no road
 // same model and paint may stand nearer. So the notice says which way it is from how the player looks now, and goes on
 // until they have got to it; and beside another car like it, it does not read as it does beside the one delivered.
 console.log('what the player is told')
+/** The ways of a camera turned `yaw` and `pitch` (radians) with a lens of `fov` degrees from top to bottom, as the page's `View` has them. */
+const frameOf = (yaw, pitch, fov) => {
+  const [s, c, sp, cp] = [Math.sin(yaw), Math.cos(yaw), Math.sin(pitch), Math.cos(pitch)]
+  return { forward: [s * cp, sp, -c * cp], right: [c, 0, s], up: [-s * sp, cp, c * sp], tanHalf: Math.tan(fov * Math.PI / 360) }
+}
 /** A car brought on the level street to someone looking along `yaw`; `read` is the notice on screen after a frame, as the player stands and looks then. */
 async function told(yaw, more = {}) {
-  const me = { x: X0 + 300, z: Z0 + HILLS[0].z + 45, yaw, back: 0, aside: 0 }, shown = [], was = performance.now
+  const me = { x: X0 + 300, z: Z0 + HILLS[0].z + 45, yaw, back: 0, aside: 0, up: 17, pitch: 0, fov: 70, aspect: 16 / 9 }, shown = [], was = performance.now
   let now = was.call(performance)
   performance.now = () => now
   const alive = {
@@ -110,8 +115,8 @@ async function told(yaw, more = {}) {
   }
   const valet = createCarSummon({
     land: core, alive, street: () => null, ways, loadFleetCar: async () => making,
-    // The camera as the game has it: `back` of the player and `aside` of them, to the right (cells).
-    origin: () => ({ ...me }), eye: () => ({ x: me.x - Math.sin(me.yaw) * me.back + Math.cos(me.yaw) * me.aside, z: me.z + Math.cos(me.yaw) * me.back + Math.sin(me.yaw) * me.aside, yaw: me.yaw }),
+    // The camera as the game has it: `back` of the player, `aside` of them, to the right, and `up` from the street (cells).
+    origin: () => ({ ...me }), eye: () => lookOf({ eye: [me.x - Math.sin(me.yaw) * me.back + Math.cos(me.yaw) * me.aside, (alive.things[0]?.at[1] ?? 0) + me.up, me.z + Math.cos(me.yaw) * me.back + Math.sin(me.yaw) * me.aside], ...frameOf(me.yaw, me.pitch, me.fov) }, me.aspect),
     hud: { notice: (text, ms = 4000, icon, how) => { const n = { text, until: now + ms, said: [text], end: () => { if (n.over) return; n.over = true; n.until = -1; how?.ended?.() } }; shown.push(n); return Object.assign(n.end, { say: (next) => { if (next !== n.text) n.said.push(n.text = next) } }) } }, ...more,
   })
   const thing = await valet.summon({ model: car.id, color: 'Red' })
@@ -233,7 +238,9 @@ console.log('among others like it')
 {
   const ROWS = {
     'nose to tail along the kerb, 15.5 m off': { at: 155, gap: [60, 0] }, 'the same, 5 m off': { at: 50, gap: [60, 0] }, 'the same, 10 m off': { at: 100, gap: [60, 0] },
-    'side by side in bays, 15.5 m off': { at: 155, gap: [27, 0], end: true }, 'the same, 7 m off': { at: 70, gap: [27, 0], end: true },
+    'side by side in bays, 15.5 m off': { at: 155, gap: [27, 0], end: true }, 'the same, 7 m off': { at: 70, gap: [27, 0], end: true }, 'the same, 21 m off': { at: 210, gap: [27, 0], end: true },
+    // (Too far to hold the middle on one of them: `ahead`, of whichever it is.)
+    'the same, 30 m off': { at: 300, gap: [27, 0], end: true, far: true }, 'the same, 46 m off': { at: 460, gap: [27, 0], end: true, far: true },
   }
   const CAMERAS = { 'in first person': [0, 0], 'over the right shoulder': [35, 8], 'over the left shoulder': [35, -8] }
   for (const [how, row] of Object.entries(ROWS)) for (const count of [2, 3]) {
@@ -258,17 +265,17 @@ console.log('among others like it')
           t.me.yaw = sign * d * Math.PI / 180
           const words = t.read(1 / 60), o = off(t.thing), straight = / is straight ahead$/.test(words)
           if (/This is your/.test(words)) continue
-          for (const w of ['straight ahead', 'ahead, to the left', 'ahead, to the right', 'on your left', 'on your right']) if (words.endsWith(` is ${w}`)) seen.add(w)
+          for (const w of ['straight ahead', 'ahead', 'ahead, to the left', 'ahead, to the right', 'on your left', 'on your right']) if (words.endsWith(` is ${w}`)) seen.add(w)
           const tell = (why) => wrong.push(`${lens}, car ${mine + 1}, looking ${(sign * d).toFixed(2)}°: ${why}`)
           if (straight && !on(t.thing)) tell('straight ahead, and it is not in the middle')
           if (straight && cars.some((c) => c !== t.thing && Math.abs(off(c)) < Math.abs(o))) tell('straight ahead, and another is nearer the middle')
-          if (!straight && Math.abs(o) < 0.03) tell(`in the middle, and ${JSON.stringify(words)}`)
-          if (!straight && /left/.test(words) !== o < 0) tell(`the wrong side: ${JSON.stringify(words)}`)
+          if (!straight && Math.abs(o) < 0.02 && !(row.far && / is ahead$/.test(words))) tell(`in the middle, and ${JSON.stringify(words)}`)
+          if (!/ahead$/.test(words) && /left/.test(words) !== o < 0) tell(`the wrong side: ${JSON.stringify(words)}`)
         }
         most = Math.max(most, t.said() - before)
       } finally { t.end() }
     }
-    check(wrong.length === 0 && seen.has('straight ahead') && seen.has('ahead, to the left') && seen.has('ahead, to the right') && most <= 9, `${count} cars ${how}: turned across and back, its side is named rightly and only it is straight ahead, from every camera (${wrong.length} wrong${wrong[0] ? `, ${wrong[0]}` : ''}; the words change ${most} times at most)`)
+    check(wrong.length === 0 && seen.has(row.far ? 'ahead' : 'straight ahead') && !seen.has(row.far ? 'straight ahead' : 'ahead') && seen.has('ahead, to the left') && seen.has('ahead, to the right') && most <= 9, `${count} cars ${how}: turned across and back, its side is named rightly and only it is straight ahead, from every camera (${wrong.length} wrong${wrong[0] ? `, ${wrong[0]}` : ''}; the words change ${most} times at most)`)
   }
   // At each edge of "straight ahead", a hand that shakes by half a degree changes nothing.
   let flips = 0, edges = 0
@@ -288,6 +295,54 @@ console.log('among others like it')
       }
     } finally { t.end() }
   }
+  // Behind the player and before, under or beside the camera that stands behind them: which way it is from them, and
+  // `straight ahead` only of what is in the picture. Its twin is ahead, in the middle (#3216).
+  const VIEWS = { 'a phone upright': { aspect: 390 / 844, aside: 0 }, 'over the right shoulder': { aside: 8 }, 'over the left shoulder': { aside: -8 } }
+  const astray = []
+  let met = 0, shaken = 0
+  for (const [how, lens] of Object.entries(VIEWS)) for (const gone of [20, 45, 48, 52]) {
+    const t = await told(0)
+    try {
+      const [x, , z] = t.thing.at
+      Object.assign(t.me, { x, z: z - gone - size[2] / 2 * (gone < 30), back: 48, up: 29, pitch: -Math.PI / 12, ...lens })
+      await t.twin(x, t.me.z - 55)
+      for (const d of [0, 0.5, -0.5, 0.5, -0.5]) { t.me.yaw = d * Math.PI / 180; const words = t.read(1 / 60); if (!/ is behind you$/.test(words)) astray.push(`${how}, ${gone / 10} m behind: ${JSON.stringify(words)}`) }
+      // Once round on the spot: at each change of the words a hand that shakes changes nothing.
+      for (let d = 0, was = t.read(1 / 60); d < 360; d += 0.5) {
+        t.me.yaw = d * Math.PI / 180
+        const words = t.read(1 / 60)
+        if (words === was) continue
+        met++; const n = t.said()
+        for (let i = 0; i < 10; i++) { t.me.yaw = (d + (i % 2 ? 0.25 : -0.25)) * Math.PI / 180; t.read(1 / 60) }
+        shaken += t.said() - n; was = t.read(1 / 60)
+      }
+    } finally { t.end() }
+  }
+  for (const [how, lens] of Object.entries(VIEWS)) {
+    const t = await told(0)
+    try {
+      // Up at the sky: a car before them is ahead, and not in the picture.
+      Object.assign(t.me, { x: t.thing.at[0], z: t.thing.at[2], back: 48, up: 29, ...lens, aside: 0 })
+      Object.assign(t.me, { z: t.thing.at[2] + 100, yaw: 0, pitch: 1.2 }); t.read(1 / 60)
+      const up = t.read(1 / 60)
+      if (up !== 'Your Marconi 3 is ahead') astray.push(`${how}, looking up: ${JSON.stringify(up)}`)
+    } finally { t.end() }
+  }
+  // As in the pictures taken of the game: 15.5 m from the player, one like it 20.8 degrees to its left, each looked at in turn.
+  {
+    const t = await told(0), seen = []
+    try {
+      for (const lens of Object.values(VIEWS)) {
+        const [x, , z] = t.thing.at
+        Object.assign(t.me, { x, z: z + 155, yaw: 0, back: 48, up: 29, pitch: -Math.PI / 12, ...lens })
+        const eye = () => [t.me.x - Math.sin(t.me.yaw) * 48 + Math.cos(t.me.yaw) * t.me.aside, t.me.z + Math.cos(t.me.yaw) * 48 + Math.sin(t.me.yaw) * t.me.aside]
+        for (const d of [0, 20.8]) { for (let i = 0; i < 20; i++) { const [ex, ez] = eye(); t.me.yaw = Math.atan2(x - ex, ez - z) - d * Math.PI / 180 } seen.push(t.read(1 / 60)) }
+      }
+      if (seen.join() !== Array(3).fill('Your Marconi 3 is straight ahead,Your Marconi 3 is ahead, to the right').join()) astray.push(`as in the pictures: ${seen.join(' | ')}`)
+    } finally { t.end() }
+  }
+  check(astray.length === 0, `behind the player, before or under the camera, it is behind them, and out of the picture it is not straight ahead (${astray.length} wrong${astray[0] ? `, ${astray[0]}` : ''})`)
+  check(met >= 48 && shaken === 0, `and turning on the spot there, a shake of a quarter of a degree at the ${met} edges met changes nothing (${shaken} times)`)
   check(edges >= 16 && flips === 0, `a shake of half a degree at the ${edges} edges met changes nothing (${flips} times)`)
 }
 
@@ -297,7 +352,13 @@ console.log('in the page')
   const main = join(import.meta.dirname, '../../games/voxels-world/places/sf/main'), [loop, ui, camera] = ['frame-loop.ts', 'local-ui.ts', 'camera.ts'].map((f) => readFileSync(join(main, f), 'utf8'))
   const chosen = loop.indexOf('alive.frame(dt)'), spells = loop.indexOf('ph?.stepSpells(dt)'), told = loop.indexOf('ph?.sayDelivered?.()')
   check(told > spells && spells > chosen && chosen > 0 && !/watchers\.add\([^\n]*carSummon\.sync/.test(ui), 'the notice is brought up to date after the frame has chosen the car F is for, and moved the camera')
-  check(/eye: \(\) => \{ const v = view\(\)/.test(ui), 'the way is from the view the picture is drawn with, a film\'s camera too')
+  // The page's own line for it, run on a film's view.
+  const line = /^ {4}eye: (.*),$/m.exec(ui)?.[1] ?? '', shot = { eye: [500, 40, -700], ...frameOf(1.1, -0.3, 30) }
+  let got = null
+  try { got = new Function('view', 'lookOf', 'canvas', `return (${line})()`)(() => shot, lookOf, { width: 1600, height: 900 }) } catch { /* not that line */ }
+  const out = (right, upward) => got?.out(shot.eye.map((v, a) => v + 100 * (shot.forward[a] + shot.tanHalf * (right * 16 / 9 * shot.right[a] + upward * shot.up[a]))))
+  const near = (a, b) => Math.abs(a - b) < 1e-6
+  check(got?.x === 500 && got.z === -700 && near(got.yaw, 1.1) && near(out(0.5, 0), 0.5) && near(out(0.2, -1.5), 1.5) && got.out([500 - 100 * shot.forward[0], 40, -700 - 100 * shot.forward[2]]) === Infinity, `the way is from the view the picture is drawn with, a film's camera too (${JSON.stringify(got)})`)
   // G held: its greeting goes and the keyboard repeats it into the modes below.
   let ordered = 0
   const key = summonKey(() => { ordered++ })
