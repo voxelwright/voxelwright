@@ -28,6 +28,8 @@ const WALK: i16 = 104;
 const DOOR: i16 = 44;
 const DOOR_HIGH: i16 = 84;
 const WAY_IN: i16 = 92;
+/// Sidewalk surface rise over bare-earth `Corner::ground` (1 cell ground top + 1 cell `PAVEMENT` kerb = 20 cm = 8 q).
+const SIDEWALK: i16 = 8;
 /// The floor of a hall, and of the walk under a building.
 const PAVED: Kind = kind(CONCRETE, colour(2, 8));
 const HALL_PANE: Kind = PANE + (3 << 8);
@@ -393,7 +395,25 @@ impl<'a> Plan<'a> {
         // It is entered from its longest side on a street.
         let front = edges.iter().enumerate().max_by(|(_, p), (_, q)| (p.street, p.long).partial_cmp(&(q.street, q.long)).unwrap_or(std::cmp::Ordering::Equal));
         let (front, door) = front.map_or((0, 0.0), |(i, e)| (i, e.long * 0.5));
-        let floors = Floors::lay(form, &d, (edges[front].ground_at(door) / 4.0).round() as i16 * 4);
+        let mut floors = Floors::lay(form, &d, (edges[front].ground_at(door) / 4.0).round() as i16 * 4);
+        if d.ground == Ground::Shops {
+            let street_high = edges.iter()
+                .filter(|e| e.street && e.long >= 120.0)
+                .map(|e| e.ground[0].max(e.ground[1]))
+                .fold(f32::NEG_INFINITY, f32::max);
+            if street_high.is_finite() {
+                let roof = form.volumes.iter().filter(|v| v.usage == Use::Rooms).map(|v| v.top * 4).max().unwrap_or(0);
+                // Keep `f.at(1) - SLAB - 24` comfortably above the highest uphill street sidewalk so
+                // uphill side-street storefronts are never crushed below `WAY_IN` under a downhill front (#3104).
+                let min_first = (street_high.ceil() as i16).saturating_add(SIDEWALK + SLAB + 24 + WAY_IN + 16);
+                if floors.at(1) < min_first {
+                    let lifted = round4(f32::from(min_first.saturating_sub(d.street))).max(floors.ground);
+                    if roof.saturating_sub(lifted) >= d.street.min(140) {
+                        floors = Floors::lay(form, &d, lifted);
+                    }
+                }
+            }
+        }
         Self { site, d, floors, front, low, masses: Vec::new(), lines: Vec::new(), corners: RefCell::default() }
     }
 
@@ -685,7 +705,14 @@ impl<'a> Plan<'a> {
             // The first floor that is a storey like the rest: over the ground all along, or on the roof this wall begins at.
             let first = match wall.from {
                 Some(y) => (1..=m.deck).find(|&k| f.at(k) >= y - 8).unwrap_or(m.deck),
-                None => (1..m.deck).find(|&k| f.at(k) >= highest - 20).unwrap_or(m.deck),
+                None => {
+                    let clear = if e.street && d.ground == Ground::Shops {
+                        highest.saturating_add(SIDEWALK + 24)
+                    } else {
+                        highest - 20
+                    };
+                    (1..m.deck).find(|&k| f.at(k) >= clear).unwrap_or(m.deck)
+                }
             };
             let shown = if e.street { i16::MIN } else { e.blind as i16 };
             let open = (first..=m.deck).find(|&k| f.at(k) + f.storey / 2 > shown).unwrap_or(m.deck);
@@ -943,7 +970,8 @@ impl<'a> Plan<'a> {
         for i in 0..fronts {
             let [x0, x1] = [i, i + 1].map(|i| start + f32::from(i * n / fronts) * f32::from(bay));
             let (g0, g1) = (e.ground_at(x0), e.ground_at(x1));
-            let (low, high) = (g0.min(g1), g0.max(g1).ceil() as i16);
+            let curb = if e.street { f32::from(SIDEWALK) } else { 0.0 };
+            let (low, high) = (g0.min(g1) + curb, ((g0.max(g1) + curb) / 4.0).ceil() as i16 * 4);
             let mut k = 0;
             while f.at(k) > low as i16 + 80 {
                 k -= 1;
@@ -972,7 +1000,7 @@ impl<'a> Plan<'a> {
                     // Over a yard or a square: windows from the waist up, a bay each, and no way in.
                     let n = ((x1 - x0) / f32::from(bay)).round().max(1.0) as i16;
                     let (each, sill) = ((x1 - x0) / f32::from(n), 36);
-                    let part = shop_front(b, d, (each as i16 - post).max(30) & !1, high - sill, None);
+                    let part = shop_front(b, d, (each as i16 - post).max(30) & !1, high - sill, None, 0);
                     for j in 0..n {
                         b.stand(part, (x0 + each * (f32::from(j) + 0.5)).round(), f32::from(floor + sill), 0.0, 0, false);
                     }
@@ -1005,10 +1033,10 @@ impl<'a> Plan<'a> {
                         self.let_front(b, e, ring, (i, fronts), [from, to], wide, [floor, over], WALK);
                     } else if wide > 40 {
                         self.hall(b, e, ring, i == door, [from, to], [floor, high], WALK);
-                        let part = if i == door { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high, None) };
+                        let part = if i == door { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high, None, 0) };
                         if i == door && wide > 190 {
                             let side = ((wide - 150) / 2) & !1;
-                            let beside = shop_front(b, d, side, high, None);
+                            let beside = shop_front(b, d, side, high, None, 0);
                             for x in [mid - f32::from(75 + side / 2), mid + f32::from(75 + side / 2)] {
                                 b.stand(beside, x, f32::from(floor), f32::from(WALK), 0, false);
                             }
@@ -1026,7 +1054,7 @@ impl<'a> Plan<'a> {
                 }
                 let way_in = i == door && k == street;
                 self.hall(b, e, ring, way_in, [x0, x1], [floor, high], 0);
-                let part = if way_in { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high, None) };
+                let part = if way_in { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high, None, 0) };
                 b.stand(part, mid, f32::from(floor), 0.0, 0, false);
             }
         }
@@ -1193,7 +1221,7 @@ impl<'a> Plan<'a> {
         let (e, o, unit) = (&l.edge, l.o, l.unit);
         let (d, seed, fit) = self.tenant(unit);
         let own = if self.joined() { Design { metal: d.wood, trim: d.wood, ..self.d } } else { self.d };
-        let grade = e.ground_at(l.x[0]).max(e.ground_at(l.x[1])).ceil() as i16;
+        let grade = (e.ground_at(l.x[0]).max(e.ground_at(l.x[1])) + f32::from(SIDEWALK)).ceil() as i16;
         let (mid, half, [most, over]) = (l.mid(), l.wide / 2, l.y);
         // Its door is at the end that is higher up the street, or anywhere on a level one, and its floor at the door's. That
         // of a corner is at the corner, so that both its fronts are at the pavement there.
@@ -1203,16 +1231,22 @@ impl<'a> Plan<'a> {
         let door = match l.at {
             Some(End::First) => ends[0],
             Some(End::Last) => ends[2],
-            None if o == 0 && rise.abs() > 6.0 => ends[if rise > 0.0 { 2 } else { 0 }],
+            None if o == 0 && rise.abs() > 2.0 => ends[if rise > 0.0 { 2 } else { 0 }],
             // (A narrow one's is at an end, or it would have two half windows.)
             None => ends[if l.wide < 210 { seed as usize % 2 * 2 } else { seed as usize % 3 }],
         };
         let door = door_near(l.wide, door, doors);
-        let floor = if o == 0 { round4(e.ground_at(mid + f32::from(door)) + 1.0).min(most) } else { most };
+        let floor = if o == 0 {
+            let at_door = e.ground_at(mid + f32::from(door)) + f32::from(SIDEWALK) - 2.5;
+            round4(at_door).min(most)
+        } else {
+            most
+        };
+        let sill_rise = (grade - floor).max(0);
         let (high, mut at) = (over - floor, None);
         b.at(mid, 0.0, f32::from(o), 0, |b| {
             at = entered.map(|_| door);
-            let part = shop_front(b, &own, l.wide, high, at);
+            let part = shop_front(b, &own, l.wide, high, at, sill_rise);
             b.stand(part, 0.0, f32::from(floor), 0.0, 0, false);
             // Over the doors: on the rail under the upper lights, or on the beam where there are none.
             let rail = rail_of(high);
@@ -1593,12 +1627,14 @@ fn panes(w: i16) -> (i16, i16, i16) {
 }
 
 /// A front of glass on the pavement, its middle at 0. A shop's has a door in it that stands open.
-fn shop_front(b: &mut Builder, d: &Design, w: i16, h: i16, door: Option<i16>) -> u16 {
+/// `sill_rise` is how far the uphill sidewalk climbs above `floor` across this bay so the stall riser clears it (#3104).
+fn shop_front(b: &mut Builder, d: &Design, w: i16, h: i16, door: Option<i16>, sill_rise: i16) -> u16 {
     let d = *d;
-    b.part(format!("street front {w} {h} {} {} {door:?}", d.metal, d.trim), |b| {
-        let (s, bar) = (w / 2, rail_of(h));
+    let bar = rail_of(h);
+    let kick = (if h > 100 { 16 } else { 12 }).max(sill_rise + 12).min((bar - 14).max(12));
+    b.part(format!("street front {w} {h} {kick} {} {} {door:?}", d.metal, d.trim), |b| {
+        let s = w / 2;
         b.cut([-s, s], [0, h], [-1, THICK + 1]);
-        let kick = if h > 100 { 14 } else { 4 };
         b.put(Solid::new(d.trim, [-s, s], [0, kick], [2, THICK]).fine().seen(NEAR));
         b.put(Solid::new(d.metal, [-s, s], [kick, h], [5, 9]).fine().seen(NEAR));
         let (n, m, x) = panes(w);

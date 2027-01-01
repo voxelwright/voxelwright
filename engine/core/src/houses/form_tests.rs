@@ -850,3 +850,64 @@ fn the_first_upright_round_a_corner_is_whole_in_great_cells() {
     }
     assert!(told > 10, "{told} fronts looked at");
 }
+
+/// Regression for #3104 (Vermont St, sf/2101_2848): when a building's longest street front sits downhill
+/// and a sloped side street climbs much higher (2.8..3.6 m above foot), uphill storefront bays must still
+/// clear the local uphill sidewalk surface (bare-earth ground + 2-cell / 8 q pavement kerb top) with a
+/// full stall riser/kickplate and walkable doorway headroom instead of dipping into the sidewalk.
+#[test]
+fn sloped_side_street_storefronts_clear_uphill_sidewalk() {
+    let mut site = super::tests::corner();
+    site.style = HouseStyle::SteppedMasonry as u8;
+    site.trade = HouseTrade::Lobby as u8;
+    site.seed = 3_457_482_746;
+    let ring = Ring::new(vec![vec![
+        Corner { at: [4155, 1264], ground: 20, blind: 0, street: false },
+        Corner { at: [1, 1264], ground: 360, blind: 0, street: true },
+        Corner { at: [0, 124], ground: 282, blind: 0, street: false },
+        Corner { at: [574, 124], ground: 279, blind: 0, street: true },
+        Corner { at: [576, 0], ground: 206, blind: 0, street: true },
+        Corner { at: [4302, 0], ground: -1, blind: 0, street: true },
+        Corner { at: [4299, 891], ground: 37, blind: 0, street: true },
+        Corner { at: [4154, 891], ground: 40, blind: 0, street: true },
+    ]])
+    .expect("valid Vermont St outer ring");
+    site.form = Form::new(Look::default(), vec![ring], vec![Volume { ring: 0, usage: Use::Rooms, top: 243 }]).map(Into::into);
+    let h = make(&site);
+    let mut uphill_fronts = 0usize;
+    for (e, mid, o, f) in fronts_on(&site, &h) {
+        // Focus on the uphill Vermont St edge (ground 282..360 cm = 112.8..144 q).
+        if e.ground[0].max(e.ground[1]) < 120.0 {
+            continue;
+        }
+        uphill_fronts += 1;
+        let half = (f.glass.to[0] - f.glass.from[0]).hypot(f.glass.to[1] - f.glass.from[1]) * 0.5;
+        let bay_high = e.ground_at(mid - half).max(e.ground_at(mid + half));
+        // Walkable sidewalk surface sits 2 cells (8 q: bare-earth cell top + 1-cell pavement kerb) over DEM ground.
+        let sidewalk_high = bay_high + 8.0;
+        let floor = f.glass.y[0];
+        let over = f.glass.y[1];
+        assert!(
+            floor >= bay_high,
+            "storefront floor {floor} q dips below uphill grade (bay_high={bay_high} q, sidewalk={sidewalk_high} q)"
+        );
+        assert!(
+            over - floor >= 92.0,
+            "uphill storefront headroom {:.1} q < WAY_IN (92 q) at mid={mid:.1}",
+            over - floor
+        );
+        // Display window glass must stay cleanly above the uphill sidewalk across the entire bay (no glass buried in pavement).
+        for step in (-(half as i32) + 8..half as i32 - 8).step_by(8) {
+            let t = mid + step as f32;
+            let p = e.at(t);
+            let at = [0, 1].map(|k| (p[k] + e.inward[k] * (o + 7.0)) / Q + h.origin[k]);
+            let k_at_sw = h.kind_at((at[0], at[1]), (sidewalk_high + 4.0) / Q, 0.025);
+            assert!(
+                !is_window(k_at_sw),
+                "storefront glass dips into uphill sidewalk at t={t:.1} (y={:.1} q, sidewalk_high={sidewalk_high:.1} q)",
+                sidewalk_high + 4.0
+            );
+        }
+    }
+    assert!(uphill_fronts >= 4, "expected uphill Vermont St storefront bays, got {uphill_fronts}");
+}
