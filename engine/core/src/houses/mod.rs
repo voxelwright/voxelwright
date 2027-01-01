@@ -825,11 +825,11 @@ impl House {
 
     /// The place a 10 cm cell stands by, or none where it is air to a body: the last that has its middle, `mid` quarter cells up.
     fn stands_by(&self, (a, o): (f32, f32), mid: f32) -> Option<u16> {
-        self.over(a, o).iter().copied().filter(|i| {
+        self.over(a, o).iter().copied().rfind(|i| {
             let mut has = false;
             self.each(std::slice::from_ref(i), (a, o), [mid - 4.0, mid + 4.0], NEAREST, true, |_, _, lo, hi| has |= row(lo, mid, 4.0) <= 0 && row(hi, mid, 4.0) > 0);
             has
-        }).last()
+        })
     }
 
     /// The piece of furniture a 10 cm cell stands by. `mid`: its middle over the foot, in metres.
