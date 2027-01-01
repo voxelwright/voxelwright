@@ -4,53 +4,18 @@ import type { CoreFullExports } from '../../engine/page/core-abi.d.ts'
 import { rows } from '../../engine/page/edits.ts'
 import { footGroundAt } from '../../engine/page/foot-ground.ts'
 import type { Target } from '../../engine/probe/gpu.ts'
-import type { Marcher, View } from '../../engine/page/march.ts'
+import type { View } from '../../engine/page/march.ts'
 import { ON_FOOT } from '../../engine/page/person.ts'
-import { people, type Person, type ShoeContacts } from '../../engine/page/people.ts'
+import type { Person, ShoeContacts } from '../../engine/page/people.ts'
 import { cacheSupportSkin } from '../characters/character-anim.ts'
-import { createCharacterRenderer } from '../characters/characters.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
-import { parseMotionSet } from '../characters/motion-set.ts'
 import { sampleShoeContacts } from '../characters/shoe-contacts.ts'
 import { file, player, roster } from './motion/cast.mjs'
 import { course } from './motion/course.mjs'
+import { chars, folk, march, uploads, wear } from './motion/renderer.ts'
 import { street } from './motion/street.mjs'
 import { shoeVertices, skinnedMiddle } from './motion/skin.mjs'
 
-const motion = file('sf/characters/player.mot'), takes = parseMotionSet(motion).takes.length
-Object.assign(globalThis, {
-  GPUShaderStage: { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 },
-  GPUBufferUsage: { COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128 },
-  GPUTextureUsage: { COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 },
-  createImageBitmap: async () => ({ width: 1, height: 1, close() {} }),
-  fetch: async url => url === '/characters/player.mot' ? new Response(motion) : new Response(null, { status: 404 }),
-})
-const uploads = new Map<string, Float32Array>()
-const blank = () => ({})
-const device = {
-  features: new Set(), limits: { maxTextureDimension2D: 8192 },
-  createBuffer: d => ({ ...d, destroy() {}, getMappedRange: () => new ArrayBuffer(d.size), unmap() {} }),
-  createTexture: () => ({ createView: blank, destroy() {} }),
-  createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
-  createRenderPipelineAsync: async () => ({ getBindGroupLayout: blank }),
-  createComputePipelineAsync: async () => ({ getBindGroupLayout: blank }),
-  createBindGroupLayout: blank, createPipelineLayout: blank, createBindGroup: blank, createSampler: blank,
-  pushErrorScope() {}, popErrorScope: async () => null,
-  queue: {
-    copyExternalImageToTexture() {}, writeTexture() {}, onSubmittedWorkDone: async () => {},
-    writeBuffer({ label }, offset, data, start, size) {
-      if (['people-shadows', 'char-instances', 'char-curr-joints'].includes(label)) {
-        assert.equal(offset, 0)
-        assert.ok(start + size <= data.length, label + ' upload fits its buffer')
-        uploads.set(label, data.slice(start, start + size))
-      }
-    },
-  },
-} as unknown as GPUDevice
-const march = { day: 0.2, direct: 0, sun: { s: [0.6, 0.05, 0.8] }, panes: blank, localLights: {}, dynShadowSource: blank }
-const world = march as unknown as Marcher
-const folk = await people(device, 'rgba8unorm', world)
-const chars = folk.characters = createCharacterRenderer(device, world)
 let actors: Person[] = []
 folk.from.push(() => actors)
 const target: Target = { size: [1280, 720], format: 'rgba8unorm', color: {} as GPUTextureView, depth: {} as GPUTextureView }
@@ -100,11 +65,7 @@ const sample: ShoeContacts = {
 
 for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]) {
   assert.ok(mesh)
-  await chars.loadBuffer(mesh.name, file('sf/characters/' + mesh.name + '.chr'))
-  await chars.setPlayerAvatar(mesh.name)
-  chars.beginFrame([0, 0, 0], 0)
-  await new Promise(resolve => setImmediate(resolve))
-  for (let i = 0; i < 2 * takes + 2; i++) chars.beginFrame([0, 0, 0], 0)
+  await wear(mesh)
   // The dressed player has a separate indexed shoe material. On a single
   // material body use all vertices primarily weighted to a foot or toe.
   const shoe = mesh.primitives.find(p => mesh.materials[p.materialIndex].name === 'shoe')
@@ -461,9 +422,7 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
 const messenger = roster.find(a => a.name === 'resident-09-bike-messenger')
 assert.ok(messenger)
 assert.equal(messenger.jointNodes.length, 34)
-await chars.loadBuffer(messenger.name, file('sf/characters/' + messenger.name + '.chr'))
-await chars.setPlayerAvatar(messenger.name)
-for (let i = 0; i < 2 * takes + 2; i++) chars.beginFrame([0, 0, 0], 0)
+await wear(messenger)
 march.day = march.direct = 1
 // 37 cells/s × 16/60 s × 12.067% reproduces 1.19 cells of vertical lag.
 const lag = 16, heights: number[] = []

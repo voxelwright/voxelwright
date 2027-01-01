@@ -200,7 +200,7 @@ try {
   // The eye comes in when the page has the ball: under load that took longer than a fixed wait.
   await walled.waitForFunction(() => globalThis.engine.me.back < 30, null, { timeout: 10_000 }).catch(() => {})
   await walled.waitForTimeout(300)
-  const eyeNow = () => walled.evaluate(() => { const e = globalThis.engine, p = e.pose, at = [p.x * 10, p.y * 10, p.z * 10]; return { at, back: e.me.back, kind: e.kind ? 0 : 0, feet: e.me.feet.at, drawn: e.folk.from.flatMap((f) => f(e.view(), 0)).some((q) => q === e.me.figure) } })
+  const eyeNow = () => walled.evaluate(() => { const e = globalThis.engine, p = e.pose, at = [p.x * 10, p.y * 10, p.z * 10]; return { at, back: e.me.back, kind: e.kind ? 0 : 0, feet: e.me.feet.at, drawn: e.folk.from.flatMap((f) => f(e.view(), 0)).some((q) => q === e.me.figure && !q.nearEye?.hidden) } })
   const shut = await eyeNow()
   if (out) await walled.screenshot({ path: join(out, 'eye-wall.png') })
   const off = Math.hypot(shut.at[0] - (face - 14), shut.at[1] - (shut.feet[1] + 14), shut.at[2] - shut.feet[2]) - 14

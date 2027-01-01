@@ -3,12 +3,13 @@
 import { CHR_STATIC_FLOATS as F, type CharacterAsset } from '../../../engine/page/character-format.ts'
 import { followerRig, poseFollowers } from '../../../engine/page/character-followers.ts'
 import type { EyeView } from '../../../engine/page/character-renderer.ts'
-import type { CharacterAnimInstance } from '../../characters/character-anim.ts'
+/** What the renderer uploads of a body (motion/renderer.ts), or has of it before that. */
+type Posed = { currJoints: Float32Array; outModel: ArrayLike<number> }
 
 type Point = readonly [number, number, number]
 const PLANE = 1
 
-export function cutOpen(asset: CharacterAsset): (inst: CharacterAnimInstance, anchor: ArrayLike<number>, view: EyeView) => boolean {
+export function cutOpen(asset: CharacterAsset): (inst: Posed, anchor: ArrayLike<number>, view: EyeView) => boolean {
   const { staticVertices: V, skinWeights: W, skinJoints: K, indices, vertexCount } = asset, rig = followerRig(asset)
   const P = new Float32Array(vertexCount * 3), J = new Float32Array(asset.jointNodes.length * 16), corners = indices.length
   return (inst, anchor, { eye, right, up, forward, tanHalf, aspect }) => {

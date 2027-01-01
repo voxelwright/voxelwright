@@ -53,7 +53,7 @@ import { limbFormOf, writeLimbs, type LimbForm } from './character-limbs.ts'
 import { takesOf } from './character-takes.ts'
 import { sampleShoeContacts } from './shoe-contacts.ts'
 import { motionWear } from './motion-wear.ts'
-import { stepNearEye } from './near-eye.ts'
+import { nearBoxesOf, stepNearEye } from './near-eye.ts'
 import { releaseBuffer } from '../../engine/page/wasm.ts'
 import { getTextureCompressor } from '../../engine/page/tex-compress.ts'
 import { mipPicture, type MipPicture } from '../../engine/page/mip-pictures.ts'
@@ -1638,6 +1638,7 @@ export function createCharacterRenderer(
     // Warm `handsInSkin` cache (keyed on `asset.nodes`) before dropping `staticVertices`/`skinJoints`/`skinWeights`.
     handsInSkin(asset)
     cacheSupportSkin(asset)
+    nearBoxesOf(asset)
     const keepBufs = new Set<ArrayBufferLike>([
       asset.inverseBindMatrices.buffer,
       asset.rootNorm.buffer,

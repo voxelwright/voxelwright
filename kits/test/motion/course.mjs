@@ -62,9 +62,10 @@ export const viewOf = ({ x, y, z, yaw, pitch }, aspect = 16 / 9, tanHalf = Math.
  * middle of it on its road, `heading` clockwise from the way the body starts out, `vel` along z, `turning` radians a second.
  * `late`: frames drawn after the core has said which body is its own and before it has said where that is, as in a page
  * whose world is in a worker, with the keys held.
+ * `render`: the page's own renderer (`motion/renderer.ts`, worn with the same `asset`), which then draws the body: `hidden` is what it left out, and `drawn` what it uploaded.
  * Returns `step(keys, stick, dt)`: one frame with those keys held, `dt` seconds of it (1 / `fps`), and `put(blocks, kind)`: more blocks, or with a kind of 0 none there.
  */
-export function course({ fps = 60, blocks = [], floor = 700, slope = null, beforePose, own = false, asset = player, takes = true, world = null, late = 0, cars = null } = {}) {
+export function course({ fps = 60, blocks = [], floor = 700, slope = null, beforePose, own = false, asset = player, takes = true, world = null, late = 0, cars = null, render = null } = {}) {
   const dt = 1 / fps, core = world?.core ?? new WebAssembly.Instance(wasm, {}).exports, [sx, sz] = world?.at ?? START, yaw = world?.yaw ?? 0
   const FLOOR = world ? core.ground_at(sx, sz) : PAD
   const road = (x, z) => FLOOR + slope * (sz - z)
@@ -137,7 +138,7 @@ export function course({ fps = 60, blocks = [], floor = 700, slope = null, befor
   const inst = createAnimInstance(asset, crowdVariety(1, asset.name, true))
   let p = null
   // (As in a page: a step is told by the drawn shoe.)
-  me.treads = () => inst.matched ? inst.treads : NaN
+  me.treads = render ? render.treads : () => inst.matched ? inst.treads : NaN
   const drawn = (words) => { if (words.length) new Float32Array(core.memory.buffer, core.edits_room(words.length), words.length).set(words); core.bodies_drawn_cars(words.length) }
   const step = (held = [], push = [0, 0], dt = 1 / fps) => {
     for (const k of held) if (!keys.has(k)) { keys.add(k); pushed?.key?.(k) }
@@ -167,6 +168,10 @@ export function course({ fps = 60, blocks = [], floor = 700, slope = null, befor
       p = { ...seen, at: [x, road(x, z) + (y - FLOOR), z], footGround: road }
     }
     beforePose?.(p)
+    if (render) {
+      const drawn = render.render(seen ? p : null, viewOf(pose), t)
+      return { t, p, hidden: !drawn, drawn, anchor: drawn?.anchor ?? anchor, at: [p.at[0] - sx, p.at[1] - FLOOR, sz - p.at[2]], yaw: p.yaw, take: me.climbing, core }
+    }
     const drawnPose = stepCharacterAnim(inst, p, anchor, t)
     return { t, p, hidden: !seen || Boolean(p.nearEye && stepNearEye(p.nearEye, inst, p, anchor, viewOf(pose), t)), pose: drawnPose, joints: drawnJointsOf(inst), inst, anchor, at: [p.at[0] - sx, p.at[1] - FLOOR, sz - p.at[2]], yaw: p.yaw, take: me.climbing, core }
   }

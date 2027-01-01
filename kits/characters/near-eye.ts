@@ -5,99 +5,146 @@ import { CHR_STATIC_FLOATS, type CharacterAsset } from '../../engine/page/charac
 import type { EyeView, NearEye } from '../../engine/page/character-renderer.ts'
 import type { CharacterAnimInstance } from './character-anim.ts'
 import type { Person } from '../../engine/page/people.ts'
+import { weaponBoxes } from '../../engine/page/weapon-mesh.ts'
 
 /** The picture's near plane (cells). */
 const PLANE = 1
 /** How near that edge a part may come before they are hidden, how far all of them must be to be shown again (cells), and for how long (seconds):
  *  longer for one hidden again within `SOON` of being shown, as by an eye that swings to and fro beside a wall. */
-const HIDE = 0.25, SHOW = 0.9, AFTER = 0.2, LATER = 1, SOON = 2
-/** The jetpack on the chest's own axes (`Person.chest`), middle and half sizes (cells), its fins out: engine/sf/weapons/jetpack.glb. */
-const PACK = [0, -0.8, 0.85, 4.2, 3, 2.65]
+const HIDE = 0.1, SHOW = 0.9, AFTER = 0.2, LATER = 1, SOON = 2
+/** The jetpack on the chest's own axes (`Person.chest`), middles and half sizes (cells): its body, and its fins as far as they come out. engine/sf/weapons/jetpack.glb. */
+const PACK = Float32Array.of(0, -0.8, 0.85, 2.7, 3, 2.65, 0, -0.1, 3, 4.3, 1.8, 0.7)
+/** From this share of a corner's weight a joint has the corner in its box, as has the one that pulls at it most. */
+const SHARE = 0.3
 
-/** By joint: the middle and half the size of what mostly goes with it, in the joint's own axes; a size under 0 for none. */
-const boxes = new WeakMap<object, Float32Array>()
-function boxesOf(asset: CharacterAsset): Float32Array {
-  const known = boxes.get(asset.staticVertices)
+/** The ways a joint's corners are measured along, in its own axes: the three of its box, then between each two of them, as the corners of a box round a sleeve are empty. */
+const WAYS = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, -1, 0], [0, 1, 1], [0, 1, -1], [1, 0, 1], [1, 0, -1]] as const
+const OF = WAYS.length * 2
+/** By joint, `OF` numbers: by way the middle and then half the length of what goes with it; a half under 0 for a joint with nothing. By the skeleton, which outlives
+ *  the corners: the renderer drops those once they are uploaded, and asks for this before it does. */
+const boxes = new WeakMap<CharacterAsset['nodes'], Float32Array>()
+/** The boxes of a body, or null for one whose corners are gone and that nobody asked about in time. */
+export function nearBoxesOf(asset: CharacterAsset): Float32Array | null {
+  const known = boxes.get(asset.nodes)
   if (known) return known
-  const { staticVertices: V, skinWeights: W, skinJoints: K, inverseBindMatrices: B } = asset, joints = asset.jointNodes.length
-  const out = new Float32Array(joints * 6), low = new Float32Array(joints * 3).fill(Infinity), high = new Float32Array(joints * 3).fill(-Infinity)
-  for (let v = 0; v < asset.vertexCount; v++) {
-    const o = v * CHR_STATIC_FLOATS
-    // (What a second joint pulls at as hard as the first is in the boxes of both.)
-    for (let k = v * 4; k < v * 4 + 4; k++) {
-      if (W[k] < 0.3) continue
+  const { staticVertices: V, skinWeights: W, skinJoints: K, inverseBindMatrices: B } = asset, joints = asset.jointNodes.length, corners = V.length / CHR_STATIC_FLOATS
+  if (!corners || W.length < corners * 4) return null
+  const ways = WAYS.length, low = new Float32Array(joints * ways).fill(Infinity), high = new Float32Array(joints * ways).fill(-Infinity), at = [0, 0, 0]
+  for (let v = 0; v < corners; v++) {
+    const o = v * CHR_STATIC_FLOATS, f = v * 4, most = Math.max(W[f], W[f + 1], W[f + 2], W[f + 3]), least = Math.min(most, SHARE * (W[f] + W[f + 1] + W[f + 2] + W[f + 3]))
+    for (let k = f; k < f + 4; k++) {
+      if (!W[k] || W[k] < least) continue
       const j = K[k], b = j * 16
-      for (let r = 0; r < 3; r++) {
-        const x = B[b + r] * V[o] + B[b + 4 + r] * V[o + 1] + B[b + 8 + r] * V[o + 2] + B[b + 12 + r]
-        if (x < low[j * 3 + r]) low[j * 3 + r] = x
-        if (x > high[j * 3 + r]) high[j * 3 + r] = x
+      for (let r = 0; r < 3; r++) at[r] = B[b + r] * V[o] + B[b + 4 + r] * V[o + 1] + B[b + 8 + r] * V[o + 2] + B[b + 12 + r]
+      for (let n = 0; n < ways; n++) {
+        const [a, c, d] = WAYS[n], x = a * at[0] + c * at[1] + d * at[2], i = j * ways + n
+        if (x < low[i]) low[i] = x
+        if (x > high[i]) high[i] = x
       }
     }
   }
-  for (let j = 0; j < joints; j++) for (let r = 0; r < 3; r++) {
-    const a = low[j * 3 + r], b = high[j * 3 + r]
-    out[j * 6 + r] = a <= b ? (a + b) / 2 : 0
-    out[j * 6 + 3 + r] = a <= b ? (b - a) / 2 : -1
+  const out = new Float32Array(joints * OF)
+  let any = false
+  for (let i = 0; i < joints * ways; i++) {
+    const a = low[i], b = high[i], o = Math.floor(i / ways) * OF + i % ways
+    any ||= a <= b
+    out[o] = a <= b ? (a + b) / 2 : 0
+    out[o + ways] = a <= b ? (b - a) / 2 : -1
   }
-  boxes.set(asset.staticVertices, out)
+  if (!any) return null
+  boxes.set(asset.nodes, out)
   return out
 }
 
-// A box as the eye sees it: its middle, then its three half edges (right, up, ahead).
+// All of this runs in every frame with the eye close, and allocates nothing: what passes from one step to the next is in these.
+/** The eye's right, up and ahead, then half the width and height of the box before it, and half its depth, with the margin. */
+const E = new Float64Array(12)
+/** A box as the eye sees it: its middle, then its three half edges (right, up, ahead). */
 const S = new Float64Array(12)
-/** Whether the box in `S` is within `by` of the one before the eye, `wide` by `tall` by the near plane (half sizes): apart along none of the 15 ways two boxes can be. */
-function meets(wide: number, tall: number, by: number): boolean {
-  const hx = wide + by, hy = tall + by, hz = PLANE / 2 + by, x = S[0], y = S[1], z = S[2] - PLANE / 2
-  const apart = (a: number, b: number, c: number): boolean => Math.abs(a * x + b * y + c * z) > hx * Math.abs(a) + hy * Math.abs(b) + hz * Math.abs(c)
+/** A joint's own axes as the eye sees them, a cell of its own long. */
+const A = new Float64Array(9)
+/** A way in the world, or the way two boxes are tried along. */
+const Q = new Float64Array(3)
+
+/** `Q` into `to` at `o`, as the eye sees it. */
+function see(to: Float64Array, o: number): void {
+  for (let r = 0; r < 3; r++) to[o + r] = Q[0] * E[r * 3] + Q[1] * E[r * 3 + 1] + Q[2] * E[r * 3 + 2]
+}
+/** Whether the box in `S` and the one before the eye are apart along `Q`. */
+function apart(): boolean {
+  const a = Q[0], b = Q[1], c = Q[2]
+  return Math.abs(a * S[0] + b * S[1] + c * (S[2] - PLANE / 2)) > E[9] * Math.abs(a) + E[10] * Math.abs(b) + E[11] * Math.abs(c)
     + Math.abs(a * S[3] + b * S[4] + c * S[5]) + Math.abs(a * S[6] + b * S[7] + c * S[8]) + Math.abs(a * S[9] + b * S[10] + c * S[11]) + 1e-9
-  if (apart(1, 0, 0) || apart(0, 1, 0) || apart(0, 0, 1)) return false
+}
+/** Whether they meet: apart along none of the 15 ways two boxes can be. */
+function meets(): boolean {
+  for (let r = 0; r < 3; r++) { Q[0] = Q[1] = Q[2] = 0; Q[r] = 1; if (apart()) return false }
   for (let i = 3; i < 12; i += 3) {
-    const a = S[i], b = S[i + 1], c = S[i + 2], n = i === 9 ? 3 : i + 3
-    if (apart(0, c, -b) || apart(-c, 0, a) || apart(b, -a, 0)) return false
-    if (apart(b * S[n + 2] - c * S[n + 1], c * S[n] - a * S[n + 2], a * S[n + 1] - b * S[n])) return false
+    const n = i === 9 ? 3 : i + 3
+    Q[0] = S[i + 1] * S[n + 2] - S[i + 2] * S[n + 1]; Q[1] = S[i + 2] * S[n] - S[i] * S[n + 2]; Q[2] = S[i] * S[n + 1] - S[i + 1] * S[n]
+    if (apart()) return false
+    Q[0] = 0; Q[1] = S[i + 2]; Q[2] = -S[i + 1]
+    if (apart()) return false
+    Q[0] = -S[i + 2]; Q[1] = 0; Q[2] = S[i]
+    if (apart()) return false
+    Q[0] = S[i + 1]; Q[1] = -S[i]; Q[2] = 0
+    if (apart()) return false
   }
   return true
 }
-
-/** A gun on the hand's axes (`Person.handR`), middle and half sizes: from its muzzle to behind the grip, a shoulder gun's stock too. */
-const GUN = [0, 0, 0, 0.5, 0, 1.75]
-function gunBox(muzzle: readonly number[]): readonly number[] {
-  const back = muzzle[1] < -4 ? 6.3 : 3
-  GUN[1] = (muzzle[1] + back) / 2; GUN[4] = (back - muzzle[1]) / 2
-  return GUN
+/** Whether the joint whose numbers start at `b`, its axes in `A` and the middle of its box in `S`, is apart from the box before the eye along one of the ways between two axes. */
+function slants(box: Float32Array, b: number): boolean {
+  const long = A[0] * A[0] + A[1] * A[1] + A[2] * A[2], n = WAYS.length
+  for (let w = 3; w < n; w++) {
+    const way = WAYS[w], x = way[0], y = way[1], z = way[2], p = x * A[0] + y * A[3] + z * A[6], q = x * A[1] + y * A[4] + z * A[7], r = x * A[2] + y * A[5] + z * A[8]
+    // (From the middle of the box: what the way measures there, and what it measures of the box before the eye.)
+    const from = x * box[b] + y * box[b + 1] + z * box[b + 2] - box[b + w], off = (r * PLANE / 2 - p * S[0] - q * S[1] - r * S[2]) / long
+    if (Math.abs(from + off) > box[b + n + w] + (E[9] * Math.abs(p) + E[10] * Math.abs(q) + E[11] * Math.abs(r)) / long) return true
+  }
+  return false
+}
+/** Whether one of `q`'s boxes on the frame `f` (right, up, back, origin) meets the one before the eye. */
+function hangs(f: ArrayLike<number>, q: Float32Array, eye: ArrayLike<number>): boolean {
+  for (let b = 0; b < q.length; b += 6) {
+    if (q[b + 3] < 0) continue
+    for (let r = 0; r < 3; r++) Q[r] = f[9 + r] + f[r] * q[b] + f[3 + r] * q[b + 1] + f[6 + r] * q[b + 2] - eye[r]
+    see(S, 0)
+    for (let c = 0; c < 3; c++) {
+      for (let r = 0; r < 3; r++) Q[r] = f[c * 3 + r] * q[b + 3 + c]
+      see(S, 3 + c * 3)
+    }
+    if (meets()) return true
+  }
+  return false
 }
 
-/** Whether anything of `p` as it stands in `inst` is within `by` cells of the near edge of the picture from `view`. */
-export function nearEdge(inst: CharacterAnimInstance, p: Person, anchor: ArrayLike<number>, view: EyeView, by: number): boolean {
-  const box = boxesOf(inst.asset), { worldMats: w, model: m } = inst, { eye, right, up, forward } = view, nodes = inst.asset.jointNodes
-  const tall = PLANE * view.tanHalf, wide = tall * view.aspect, from = [anchor[0] - eye[0], anchor[1] - eye[1], anchor[2] - eye[2]]
-  const see = (o: number, x: number, y: number, z: number): void => {
-    S[o] = x * right[0] + y * right[1] + z * right[2]
-    S[o + 1] = x * up[0] + y * up[1] + z * up[2]
-    S[o + 2] = x * forward[0] + y * forward[1] + z * forward[2]
-  }
+/** Whether anything of `p` as it stands in `inst` is near the edge of the picture from `view`: by `HIDE`, or by `SHOW` (`wide`). True of a body with no boxes. */
+export function nearEdge(inst: CharacterAnimInstance, p: Person, anchor: ArrayLike<number>, view: EyeView, wide: boolean): boolean {
+  const box = nearBoxesOf(inst.asset)
+  if (!box) return true
+  const w = inst.worldMats, m = inst.model, nodes = inst.asset.jointNodes, by = wide ? SHOW : HIDE, eye = view.eye
+  for (let r = 0; r < 3; r++) { E[r] = view.right[r]; E[3 + r] = view.up[r]; E[6 + r] = view.forward[r] }
+  E[9] = PLANE * view.tanHalf * view.aspect + by; E[10] = PLANE * view.tanHalf + by; E[11] = PLANE / 2 + by
   for (let j = 0; j < nodes.length; j++) {
-    const b = j * 6, o = nodes[j] * 16
-    if (box[b + 3] < 0) continue
-    for (let c = -1; c < 3; c++) {
-      let x: number, y: number, z: number
-      if (c < 0) {
-        x = w[o] * box[b] + w[o + 4] * box[b + 1] + w[o + 8] * box[b + 2] + w[o + 12]
-        y = w[o + 1] * box[b] + w[o + 5] * box[b + 1] + w[o + 9] * box[b + 2] + w[o + 13]
-        z = w[o + 2] * box[b] + w[o + 6] * box[b + 1] + w[o + 10] * box[b + 2] + w[o + 14]
-      } else { const h = box[b + 3 + c]; x = w[o + c * 4] * h; y = w[o + c * 4 + 1] * h; z = w[o + c * 4 + 2] * h }
-      const at = c < 0 ? 1 : 0
-      see((c + 1) * 3, m[0] * x + m[4] * y + m[8] * z + at * (m[12] + from[0]), m[1] * x + m[5] * y + m[9] * z + at * (m[13] + from[1]), m[2] * x + m[6] * y + m[10] * z + at * (m[14] + from[2]))
+    const b = j * OF, o = nodes[j] * 16
+    if (box[b + WAYS.length] < 0) continue
+    const x = w[o] * box[b] + w[o + 4] * box[b + 1] + w[o + 8] * box[b + 2] + w[o + 12]
+    const y = w[o + 1] * box[b] + w[o + 5] * box[b + 1] + w[o + 9] * box[b + 2] + w[o + 13]
+    const z = w[o + 2] * box[b] + w[o + 6] * box[b + 1] + w[o + 10] * box[b + 2] + w[o + 14]
+    for (let r = 0; r < 3; r++) Q[r] = m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r] + anchor[r] - eye[r]
+    see(S, 0)
+    for (let c = 0; c < 3; c++) {
+      const h = box[b + WAYS.length + c], i = o + c * 4, k = c * 3
+      for (let r = 0; r < 3; r++) Q[r] = m[r] * w[i] + m[4 + r] * w[i + 1] + m[8 + r] * w[i + 2]
+      see(A, k)
+      for (let r = 0; r < 3; r++) S[3 + k + r] = A[k + r] * h
     }
-    if (meets(wide, tall, by)) return true
+    if (meets() && !slants(box, b)) return true
   }
-  const hung = (f: ArrayLike<number>, q: readonly number[]): boolean => {
-    see(0, f[9] + f[0] * q[0] + f[3] * q[1] + f[6] * q[2] - eye[0], f[10] + f[1] * q[0] + f[4] * q[1] + f[7] * q[2] - eye[1], f[11] + f[2] * q[0] + f[5] * q[1] + f[8] * q[2] - eye[2])
-    for (let c = 0; c < 3; c++) see(3 + c * 3, f[c * 3] * q[3 + c], f[c * 3 + 1] * q[3 + c], f[c * 3 + 2] * q[3 + c])
-    return meets(wide, tall, by)
-  }
-  const hand = p.handDrawn ?? p.handR
-  return Boolean(p.weaponMesh && hand && hung(hand, gunBox(p.weaponMesh.muzzle)) || p.packed && p.chest && hung(p.chest, PACK))
+  // (A gun whose model has not come has no boxes, and is not drawn.)
+  const hand = p.handDrawn ?? p.handR, url = p.weaponMesh?.glbUrl, gun = url ? weaponBoxes.get(url) : undefined
+  if (gun && hand && hangs(hand, gun, eye)) return true
+  return Boolean(p.packed && p.chest && hangs(p.chest, PACK, eye))
 }
 
 /** Settles whether `p` is hidden in this frame: at once when something would be cut, and shown again once all has been well clear for a moment. */
@@ -105,10 +152,10 @@ export function stepNearEye(near: NearEye, inst: CharacterAnimInstance, p: Perso
   if (!near.close) { near.clear = NaN; return near.hidden = false }
   if (!near.hidden) {
     near.clear = NaN
-    if (nearEdge(inst, p, anchor, view, HIDE)) { near.hidden = true; near.wait = now >= near.shown && now - near.shown < SOON ? LATER : AFTER }
+    if (nearEdge(inst, p, anchor, view, false)) { near.hidden = true; near.wait = now >= near.shown && now - near.shown < SOON ? LATER : AFTER }
     return near.hidden
   }
-  if (nearEdge(inst, p, anchor, view, SHOW)) near.clear = NaN
+  if (nearEdge(inst, p, anchor, view, true)) near.clear = NaN
   else if (Number.isNaN(near.clear) || now < near.clear) near.clear = now
   else if (now - near.clear >= near.wait) { near.hidden = false; near.shown = now }
   return near.hidden

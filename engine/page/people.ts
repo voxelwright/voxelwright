@@ -25,6 +25,7 @@ import {
   WEAPON_VERTEX_FLOATS,
   parseWeaponGlb,
   syncWeaponMuzzle,
+  learnWeaponBoxes,
   type WeaponMesh,
   type WeaponMount,
 } from './weapon-mesh.ts'
@@ -2081,6 +2082,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         stage = 'parse'
         const asset = parseWeaponGlb(buf)
         syncWeaponMuzzle(mesh, asset.muzzle)
+        learnWeaponBoxes(url, asset)
         stage = 'upload'
         const defaults = getWeaponMatDefaults()
         const maxTexDim = Math.max(256, device.limits?.maxTextureDimension2D ?? 8192)
