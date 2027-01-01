@@ -416,6 +416,22 @@ for (const own of [false, true]) {
   ]
   // (A row's figure is one thing, told anew each frame: what it says is kept as it is said.)
   const note = (s) => { s.off = s.p?.aloft ?? true; s.hands = [s.p?.climbing?.left, s.p?.climbing?.right].filter((h) => h?.weight > 0.5).map((h) => [...h.at]); return s }
+  /** Whether the chest was ever in a cell of the blocks, however thin they are (its middle: from 1.1 to 1.5 m over the feet). */
+  const inCells = (rows, blocks) => rows.find((r) => blocks.some(([x0, y0, z0, x1, y1, z1]) => r.at[0] > x0 && r.at[0] < x1 && r.at[2] > z0 + 0.05 && r.at[2] < z1 - 0.05 && r.at[1] + 14.5 > y0 && r.at[1] + 11.5 < y1))
+  /** The half second after a pull up, with no key held from its end: whether it was in the air, and how far it went up, down and back.
+   *  (Of the ruler's clip the first two frames: it is still going as it ends, and the body walks on.) */
+  const after = (r, frames = 30) => {
+    const last = r.rows.findLastIndex((s) => s.take === 'ledgeClimb'), rows = last < 0 ? [] : r.rows.slice(last + 1, last + 1 + frames), from = rows[0]?.at
+    return from ? { air: rows.filter((s) => s.off !== false).length, up: Math.max(...rows.map((s) => s.at[1] - from[1])), down: Math.max(...rows.map((s) => from[1] - s.at[1])), back: Math.max(...rows.map((s) => from[2] - s.at[2])), at: from, n: rows.length } : null
+  }
+  const tell = (a) => (a ? `let go at ${a.at[1].toFixed(1)}, then ${a.air} frames in the air, up ${a.up.toFixed(1)}, down ${a.down.toFixed(1)}, back ${a.back.toFixed(1)}` : 'no pull up')
+  const stands = (a) => !a || (a.n >= 2 && a.air === 0 && a.up <= 1 && a.down <= 1 && a.back <= 1)
+  /** W and Space after `idle` frames, until the pull up is over; then nothing. */
+  const fromUnder = (blocks, { seconds = 5, idle = 20, takes = true } = {}) => {
+    let was = null, done = false
+    return run({ seconds, blocks, takes, keys: (s) => { note(s); done ||= was === 'ledgeClimb' && !s.take; was = s.take; return done || s.t * 60 < idle ? [] : ['KeyW', 'Space'] } })
+  }
+
   /** How far from the lip the hands that hang from the eave are, at the most (-1: they never did). */
   const offLip = (r, lip, top) => Math.max(-1, ...r.rows.filter((s) => s.take === 'ledgeHang').flatMap((s) => (s.hands ?? []).map((at) => Math.max(Math.abs(s.anchor[2] - at[2] - lip - 1), Math.abs(at[1] - s.anchor[1] - top)))))
   const onRoof = (r, lip, top) => r.rows.some((s) => !s.take && s.off === false && s.at[1] > top - 1 && s.at[2] > lip)
@@ -434,7 +450,7 @@ for (const own of [false, true]) {
       const r = fall(contact + press), off = offLip(r, lip, top)
       tried++
       if (off >= 0) hung++
-      const why = [!onRoof(r, lip, top) && 'is not up', r.did.includes('wallUp') && 'crawls', off > 2 && `holds ${off.toFixed(1)} cells off the lip`, within(r.rows, blocks) && 'goes through it', smooth(r.rows) > 2.4 && 'is thrown'].filter(Boolean)
+      const why = [!onRoof(r, lip, top) && 'is not up', r.did.includes('wallUp') && 'crawls', off > 2 && `holds ${off.toFixed(1)} cells off the lip`, inCells(r.rows, blocks) && 'goes through it', smooth(r.rows) > 2.4 && 'is thrown'].filter(Boolean)
       if (why.length) wrong.push(`${high} up, ${thick} thick, floor falls ${down}, ${Math.round(press / 60 * 1000)} ms: ${why.join(', ')} (${r.did})`)
     }
   }
@@ -446,16 +462,57 @@ for (const own of [false, true]) {
   const stuck = []
   for (const out of [1, 2, 3]) for (const rise of [0, 0.5, 0.9, 1.3]) for (const top of [24, 27, 30]) for (const wall of [90, 2]) {
     const lip = wall - out, blocks = house({ lip, top, out, rise }), r = run({ seconds: 6, blocks, keys: (s) => (note(s).at[1] > top - 1 && !s.take ? [] : ['KeyW', 'Space']) })
-    if (!onRoof(r, lip, top) || r.end.at[1] < top - 1 || within(r.rows, blocks) || smooth(r.rows) > 2.4 || r.did.includes('wallUp')) stuck.push(`${top} up, ${out} out, rising ${rise}, ${wall} off: ${r.did} to ${r.end.at.map((v) => v.toFixed(0))}`)
+    if (!onRoof(r, lip, top) || r.end.at[1] < top - 1 || inCells(r.rows, blocks) || smooth(r.rows) > 2.4 || r.did.includes('wallUp')) stuck.push(`${top} up, ${out} out, rising ${rise}, ${wall} off: ${r.did} to ${r.end.at.map((v) => v.toFixed(0))}`)
   }
   console.log(`  under an eave, of 72 kinds: up on ${72 - stuck.length}`)
   assert.deepEqual(stuck, [], 'up over every one, and never through it')
+
+  // Stairs are no roof: each step is a wall down to the floor, and hung from a low one the legs are in it.
+  {
+    const steps = [14, 17, 20, 23, 26], blocks = [[-60, -29, 100, 60, -28, 400], ...steps.map((h, i) => [-60, -28, 152 + i, 60, h - 28, i === steps.length - 1 ? 400 : 153 + i])]
+    const r = run({ seconds: 5, floor: 100, blocks, takes: true, keys: (s) => (note(s).at[1] > -3 && s.at[2] > 152 && !s.take ? [] : [...FAST, ...(s.at[2] >= 147.6 ? ['Space'] : [])]) }), low = Math.min(...r.rows.map((s) => s.at[1]))
+    say('off a roof at steps 1.4 to 2.6 m high', r)
+    assert.ok(low > -28.6, `its feet stay over the floor: ${(-28 - low).toFixed(1)} cells under it`)
+    assert.ok(r.end.at[1] > -3 && !inCells(r.rows, blocks), `and it gets up: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
+  }
+
+  // A roof edge behind the player is not theirs to take: forward and Space is a jump forward.
+  for (const behind of [14, 8, 5]) for (const rise of [1, 0.5]) {
+    const r = run({ seconds: 1.5, blocks: Array.from({ length: 30 }, (_, i) => [-60, 21 + Math.floor(i * rise), i - behind, 60, 24 + Math.floor(i * rise), i - behind + 1]), takes: true, keys: (s) => (note(s).t * 60 < 20 ? [] : ['KeyW', 'Space']) })
+    assert.ok(!(rise === 1 && r.did.some((d) => /^(ledge|wall)/.test(d))) && Math.min(...r.rows.map((s) => s.at[2])) > -1, `a canopy that begins ${behind} cells behind, rising ${rise}: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
+  }
+
+  // Where a pull up ends the walker can stand, by the clip that is shipped as by the ruler. `tops`: the top of each cell from the lip in.
+  {
+    const roof = (tops, more = []) => [...tops.map((h, i) => [-60, h - 3, 2 + i, 60, h, 3 + i]), ...more], line = (rise, n = 30, shift = 0) => Array.from({ length: n }, (_, i) => 24 + Math.floor(i * rise + shift) - Math.floor(shift))
+    const ridge = (rise, n) => Array.from({ length: 24 }, (_, i) => 24 + Math.floor(Math.min(i, 2 * n - i) * rise))
+    const bad = []
+    let climbed = 0
+    for (const takes of [true, RULED]) for (const [name, blocks, up] of [
+      ...[0, 0.5, 0.9, 1, 1.4, 1.5].map((rise) => [`rising ${rise}`, roof(line(rise)), true]),
+      ...[0.25, 0.5, 0.75].map((shift) => [`rising 1.4, begun ${shift} up`, roof(line(1.4, 30, shift)), null]),
+      ...[4, 5, 6, 8].map((n) => [`rising 1 to a ridge ${n} cells in`, roof(ridge(1, n)), null]), ['rising 1.4 to a ridge 5 cells in', roof(ridge(1.4, 5)), null],
+      ['under a ceiling from 38 at the third cell', roof(line(1), [[-60, 38, 5, 60, 80, 40]]), false],
+      ['with a chimney at the fourth cell', roof(line(1), [[-60, 27, 6, 60, 55, 12]]), false],
+      ['of six cells, the last ones steep, then open air', roof([24, 24, 24, 26, 29, 31]), null],
+      ['rising 1.7', roof(line(1.7)), false], ['of a flat gutter, then rising 2.3', roof([24, 24, ...Array.from({ length: 28 }, (_, i) => 24 + Math.floor((i + 1) * 2.3))]), false],
+    ]) {
+      // (Off the top of the chimney itself, narrower than the ruler's clip is long, that one ends over its far edge.)
+      if (takes !== true && name.startsWith('with a chimney')) continue
+      const r = fromUnder(blocks, { takes }), a = after(r, takes === true ? 30 : 2), what = `${takes === true ? 'shipped' : 'ruled'} clip, a roof ${name}`
+      if (a) climbed++
+      console.log(`  ${what}: ${tell(a)}`)
+      if (!stands(a) || (up === true && !a) || (up === false && a && a.at[1] < 50) || inCells(r.rows, blocks)) bad.push(`${what}: ${tell(a)}${inCells(r.rows, blocks) ? ', through it' : ''} (${r.did})`)
+    }
+    assert.ok(climbed >= 12, `it does climb (${climbed})`)
+    assert.deepEqual(bad, [], 'it ends standing, and where it cannot it is not begun')
+  }
 }
 
 // What the hands take hold of from the air, and what they leave. Here there is no core: `solid(ahead, up)` says what stands there, `up` over the feet.
 {
   const AIR = 300
-  const catches = (solid, { off = true, space = () => true, crouch = () => false, wish = [0, -1], seconds = 3 } = {}) => {
+  const catches = (solid, { off = true, space = () => true, crouch = () => false, wish = [0, -1], wants = () => wish, seconds = 3 } = {}) => {
     const columns = (x, y0, z, dx, dz, steps, lanes, gap) => {
       const out = new Uint32Array(steps * lanes * 3)
       for (let lane = 0; lane < lanes; lane++) for (let i = 0; i < steps; i++) {
@@ -467,7 +524,7 @@ for (const own of [false, true]) {
     const t = createTraverse({ columns, takes: () => RULED, jump: () => 38 }), takes = [], hands = []
     let at = [0, AIR, 0], speed = [0, -20, off ? -10 : 0], yaw = 0, end = null
     for (let i = 0; i < seconds * 60 && !end; i++) {
-      const said = t.step(1 / 60, { feet: at, speed, yaw, wish, jump: space(i), pressed: space(i) && !space(i - 1), crouch: crouch(i), off, top: 70 })
+      const said = t.step(1 / 60, { feet: at, speed, yaw, wish: wants(i), jump: space(i), pressed: space(i) && !space(i - 1), crouch: crouch(i), off, top: 70 })
       // (Till it takes hold of something it stays where it is: what is asked is what is in reach from there.)
       if (!said) continue
       if (said.feet) at = [...said.feet]
@@ -497,7 +554,7 @@ for (const own of [false, true]) {
   for (const top of [25, 27, 32]) assert.deepEqual(catches(eave(top, { rise: 0 })).takes, [], `nor a lip ${top} cells over the feet`)
   assert.deepEqual(catches(eave(21, { lip: 12 })).takes, [], 'nor one too far off')
   assert.deepEqual(catches(eave(21), { wish: [0, 1] }).takes, [], 'nor one behind their back')
-  const dropped = catches(eave(21, { rise: 2.6 }), { crouch: (i) => i > 30 })
+  const dropped = catches(eave(21), { space: (i) => i < 14, wants: (i) => (i < 14 ? [0, -1] : null), crouch: (i) => i > 30 })
   assert.ok(dropped.takes[0] === 'ledgeHang' && dropped.grounded === false && dropped.up < 3, 'let go of on purpose, it is let go')
   const balcony = catches(shelf(21), { seconds: 0.5 })
   assert.ok(balcony.takes[0] === 'ledgeHang' && balcony.hands.every(([ahead, up]) => Math.abs(ahead - 6) <= 1.5 && Math.abs(up - 21) < 0.5), 'a flat shelf is held where it was')
