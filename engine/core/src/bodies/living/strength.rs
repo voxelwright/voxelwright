@@ -23,6 +23,10 @@ struct Strong {
     broke: u32,
     /// The furniture they are in the middle of that has nothing left to break: it is not laid out again in every step.
     spent: Vec<Spent>,
+    /// For how many steps in a row they have had no foot on anything, and the longest such stretch that reached into this
+    /// call of `advance`. Who asks sees only how a call ended, and one of a tenth of a second can hide or double a step down.
+    air: u32,
+    longest: u32,
 }
 
 /// A piece of furniture with nothing left to break, where it stood, and how much had been done to the world when it was so.
@@ -83,7 +87,7 @@ impl Bodies {
             // (Who is gone is forgotten here: an id is given once, so nobody is taken for them till then.)
             let list = &self.list;
             self.strength.given.retain(|s| list.iter().any(|b| b.id == s.id && b.live.is_some()));
-            self.strength.given.push(Strong { id, mass, broke: 0, spent: Vec::new() });
+            self.strength.given.push(Strong { id, mass, broke: 0, spent: Vec::new(), air: 0, longest: 0 });
         }
         true
     }
@@ -91,6 +95,29 @@ impl Bodies {
     /// How many times a walking figure has broken through something with its strength since it was made. 0 for all others.
     pub fn smashed(&self, id: u32) -> u32 {
         self.strength.given.iter().find(|s| s.id == id && self.walks(id)).map_or(0, |s| s.broke)
+    }
+
+    /// The longest stretch without a foot on anything (solver steps) that reached into the last `advance`, whole: with what
+    /// of it came before. Counted from when they were first given strength, and 0 for all others.
+    pub fn footless(&self, id: u32) -> u32 {
+        self.strength.given.iter().find(|s| s.id == id && self.walks(id)).map_or(0, |s| s.longest)
+    }
+
+    /// Before the steps of an `advance`: a stretch that goes on reaches into it.
+    pub(in crate::bodies) fn footing_told(&mut self) {
+        for one in &mut self.strength.given {
+            one.longest = one.air;
+        }
+    }
+
+    /// Once a step: who has a foot on something.
+    fn count_footing(&mut self) {
+        let list = &self.list;
+        for one in &mut self.strength.given {
+            let off = list.iter().any(|b| b.id == one.id && !b.asleep && b.live.as_ref().is_some_and(|l| l.on == 0));
+            one.air = if off { one.air.saturating_add(1) } else { 0 };
+            one.longest = one.longest.max(one.air);
+        }
     }
 
     fn walks(&self, id: u32) -> bool {
@@ -117,6 +144,7 @@ impl Bodies {
     /// Once a step: who is in a state that takes the strength away has none from then on, until they are given it again. To
     /// have no foot on the ground for a moment is no such state.
     pub(in crate::bodies) fn end_strength(&mut self) {
+        self.count_footing();
         let list = &self.list;
         for one in self.strength.given.iter_mut().filter(|s| s.mass > 0.0) {
             if !list.iter().any(|b| b.id == one.id && b.live.as_ref().is_some_and(|l| l.may_be_strong())) {

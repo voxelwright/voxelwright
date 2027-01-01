@@ -105,6 +105,14 @@ pub extern "C" fn living_smashed(id: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).smashed(id))
 }
 
+/// The longest stretch without a foot on anything that reached into the last `bodies_advance`, in solver steps (120 a
+/// second), with what of it came before. Counted for a walking figure from when `living_smash` first gave it strength,
+/// whether it has any now or not. 0 for anyone else.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_footless(id: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).footless(id))
+}
+
 /// Lets what moves pass a living thing by (#2447): 1, no other body meets it and no shot, blast, blade or fire reaches it
 /// (someone's ghost: only what rolls goes through it); 2, the same until it stands in nothing; 0, no more. Returns 1 if it is there.
 #[unsafe(no_mangle)]

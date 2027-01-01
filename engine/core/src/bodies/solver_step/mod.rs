@@ -122,6 +122,7 @@ impl Bodies {
             slices += 1;
         }
         self.steps = 0;
+        self.footing_told();
         self.tried = 0;
         self.paired = 0;
         if !self.ground.predicted.is_empty() {

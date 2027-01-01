@@ -311,6 +311,36 @@ fn what_somebody_built_into_a_table_stays() {
     assert!(foot.len() > 5 && stand(&mut room.bodies, &foot) == foot.len(), "{} of {}", stand(&mut room.bodies, &foot), foot.len());
 }
 
+/// A page that comes to ten frames a second sees only every twelfth step, and a short hop lay between two of them or over both.
+#[test]
+fn time_without_footing_is_the_same_however_it_is_asked_for() {
+    let hop = |call: usize, after: usize| {
+        let mut room = ready(TABLE, 0.0, STRONG);
+        let (mut each, mut last, mut most) = (Vec::new(), 0, 0);
+        for i in 0..(60 / call) {
+            room.bodies.walk(room.id, 0.0, 1.0, 0.0, 0.0, false);
+            if i * call == after {
+                room.bodies.list.iter_mut().find(|b| b.id == room.id).unwrap().vel[1] = 30.0;
+            }
+            room.bodies.out.clear();
+            room.bodies.advance(call as f32 * STEP);
+            last = room.bodies.footless(room.id);
+            most = most.max(last);
+            each.push(last);
+        }
+        (most, last, each)
+    };
+    let (most, last, each) = hop(1, 12);
+    assert!(most > 6 && last == 0, "{each:?}");
+    for call in [2, 4, 12] {
+        let (slow, last, each) = hop(call, 12);
+        assert!(slow.abs_diff(most) <= 1 && last == 0, "{most} at 120 Hz, {each:?} in calls of {call} steps");
+    }
+    // Nobody is counted who was never given any strength.
+    let room = ready(TABLE, 0.0, 0.0);
+    assert_eq!(room.bodies.footless(room.id), 0);
+}
+
 /// They broke a table a cell behind a sheet of steel that stopped them, and had spent the charge on it.
 #[test]
 fn nothing_is_broken_behind_what_holds() {
