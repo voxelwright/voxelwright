@@ -3093,10 +3093,12 @@ pub(super) struct HeroSlab {
     made: [Kind; 64],
     /// A bit for each cell whose air is a landmark's own.
     air: u64,
+    /// The heights that will be asked about, first and last: no others are worked out.
+    only: [i32; 2],
 }
 
 impl HeroSlab {
-    pub(super) const NONE: Self = Self { y0: i32::MIN, made: [0; 64], air: 0 };
+    pub(super) const NONE: Self = Self { y0: i32::MIN, made: [0; 64], air: 0, only: [i32::MIN, i32::MAX] };
 
     /// Has the cells round `y` at hand; `true` if they had to be worked out.
     #[inline]
@@ -3107,7 +3109,8 @@ impl HeroSlab {
         }
         self.y0 = y0;
         self.made.fill(0);
-        self.air = heroes_column(c, y0, 0, 0..64, layers, &mut self.made);
+        let [first, last] = self.only.map(|y| y.saturating_sub(y0));
+        self.air = heroes_column(c, y0, 0, first.clamp(0, 64) as usize..last.saturating_add(1).clamp(0, 64) as usize, layers, &mut self.made);
         true
     }
 
@@ -3132,6 +3135,11 @@ enum ColumnQueryInner<'a> {
 }
 
 impl ColumnQuery<'_, '_> {
+    /// Says that `kind` will be asked of no height but these. Not for `solid_with_slab`, which tells of all 64.
+    pub(crate) fn only(&mut self, first: i32, last: i32) {
+        self.heroes.only = [first, last].map(|y| y.saturating_add(self.oy));
+    }
+
     #[inline]
     pub(crate) fn kind(&mut self, y: i32) -> Kind {
         let py = y.saturating_add(self.oy);
