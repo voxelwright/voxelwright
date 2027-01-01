@@ -90,6 +90,11 @@ export function checkRoundToWall() {
   const low = fall({ deep: 27 }), short = fall({ deep: 27, walls: slanted(low.at, 27, 35, 1) })
   assert.equal(short.take, 'landHeavy')
   near(short.deg, -35, 4, 'a short fall')
+  // And one that only just does not: there is no such landing to turn for.
+  for (const deep of [24, 26]) {
+    const soft = fall({ deep, walls: slanted(low.at, deep, 35, 1) })
+    assert.deepEqual([soft.take, soft.deg], [null, 0], `a fall of ${deep} cells`)
+  }
   // Asked for a way again a quarter of a second from the ground it rolls, straight on, and eases back from where it had got to.
   const pressed = fall({ walls, down, keys: (left) => left < 0.25 ? W : [] }), turned = pressed.rows.slice(0, pressed.met).reduce((a, r) => Math.min(a, r.deg), 0)
   assert.equal(pressed.take, 'dropRoll')

@@ -956,7 +956,8 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
       while (solid(Math.round(gone), floor)) if (++floor > y + 1) return null
       // (The ground is felt a little before the feet are on it.)
       const fast = (to: number) => Math.sqrt(Math.max(0, vy * vy + 2 * pull * (y - to)))
-      return fast(floor) < HARD ? null : { at: [x + dx * gone, floor, z + dz * gone], left: (fast(floor + FELT) + vy) / pull }
+      // (And how hard is the speed of the frame before that: a cell sooner still.)
+      return fast(floor + FELT + 1) < HARD ? null : { at: [x + dx * gone, floor, z + dz * gone], left: (fast(floor + FELT) + vy) / pull }
     }
     return null
   }
