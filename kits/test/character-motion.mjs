@@ -115,7 +115,9 @@ check(() => {
 })
 
 // Running with a sidearm keeps the barrel forward and slightly outward/down (never pitched
-// steeply into the thigh or poking the grip out the back of the hand).
+// steeply into the thigh or poking the grip out the back of the hand). The barrel is the
+// one shots leave from, `handR`; the grip is the drawn one, which swings with the arm, and its
+// barrel with it: down along the thigh and up again, never in to the legs or back.
 check(() => {
   for (const tool of ['sixSeven', 'deagle', 'mac10']) {
     const inst = createAnimInstance(player)
@@ -128,11 +130,15 @@ check(() => {
       const right = norm(inst.model.subarray(0, 3)), back = norm(inst.model.subarray(8, 11))
       const fwd = [-back[0], -back[1], -back[2]]
       const barrel = [-h[3], -h[4], -h[5]], sightsUp = [-h[6], -h[7], -h[8]]
-      const grip = h.subarray(9)
-      assert.ok(dot(barrel, fwd) > 0.72, `${tool} running barrel points forward (got ${dot(barrel, fwd).toFixed(2)})`)
-      assert.ok(dot(barrel, right) > 0.05, `${tool} running barrel clears torso outward (got ${dot(barrel, right).toFixed(2)})`)
-      assert.ok(barrel[1] > -0.52 && barrel[1] < 0.25, `${tool} running barrel pitch stays natural (got y=${barrel[1].toFixed(2)})`)
-      assert.ok(sightsUp[1] > 0.75, `${tool} running sights stay upright (got y=${sightsUp[1].toFixed(2)})`)
+      const drawn = p.handDrawn ?? h, grip = drawn.subarray(9), swung = [-drawn[3], -drawn[4], -drawn[5]]
+      assert.ok(dot(barrel, fwd) > 0.72, `${tool} running barrel shots leave from points forward (got ${dot(barrel, fwd).toFixed(2)})`)
+      assert.ok(dot(barrel, right) > 0.05, `${tool} running barrel shots leave from clears torso outward (got ${dot(barrel, right).toFixed(2)})`)
+      assert.ok(barrel[1] > -0.52 && barrel[1] < 0.25, `${tool} running barrel shots leave from stays natural in pitch (got y=${barrel[1].toFixed(2)})`)
+      assert.ok(sightsUp[1] > 0.75, `${tool} running sights of it stay upright (got y=${sightsUp[1].toFixed(2)})`)
+      if (p.handDrawn) {
+        assert.ok(dot(swung, fwd) > 0.35 && swung[1] < 0 && swung[1] > -0.92, `${tool} swinging barrel points down and ahead (got ${dot(swung, fwd).toFixed(2)}, y=${swung[1].toFixed(2)})`)
+        assert.ok(dot(swung, right) > -0.05, `${tool} swinging barrel stays out of the legs (got ${dot(swung, right).toFixed(2)})`)
+      }
       assert.ok(Math.hypot(...sub(grip, world(inst, player.bones.rightHand))) < 1.35, `${tool} grip stays in the right palm`)
     }
   }

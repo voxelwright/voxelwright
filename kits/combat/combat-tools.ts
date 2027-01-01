@@ -878,6 +878,11 @@ export async function createCombatTools(
     h.handPos[1] + h.handRight[1] * local[0] + h.handUp[1] * local[1] + h.handBack[1] * local[2],
     h.handPos[2] + h.handRight[2] * local[0] + h.handUp[2] * local[1] + h.handBack[2] * local[2],
   ]
+  /** The muzzle of the gun as it is drawn: only for what is drawn at it. */
+  const drawnMuzzleOf = (from: Vec3, dir: Vec3, kind: ToolName, h: WeaponHolder): V3 => {
+    const d = h.drawn, [x, y, z] = WEAPON_MESHES[kind].muzzle
+    return d ? [d[9] + d[0] * x + d[3] * y + d[6] * z, d[10] + d[1] * x + d[4] * y + d[7] * z, d[11] + d[2] * x + d[5] * y + d[8] * z] : muzzleOf(from, dir, kind, h)
+  }
   const handFwd = (h: WeaponHolder): V3 => unit([-h.handUp[0], -h.handUp[1], -h.handUp[2]])
   /** Resolves the crosshair aim point along `(from, d)`, skipping any hit behind a third-person character: what it meets, or who is seen inside it. */
   const resolveAim = (from: Vec3, d: V3, maxDist: number, h: WeaponHolder | null, raycast = cb.raycast): { target: V3; hit: RayHit | null } => {
@@ -1718,7 +1723,7 @@ export async function createCombatTools(
       if (age < 0) continue
       // The hand is posed after the shot is worked out: from where it was before that, a shot off the run left the hip
       // while the gun in the picture was already up (#2590).
-      if (t.leaves) { if (h) t.a = muzzleOf(base, look, t.leaves, h); t.leaves = undefined }
+      if (t.leaves) { if (h) t.a = drawnMuzzleOf(base, look, t.leaves, h); t.leaves = undefined }
       const full = len(sub(t.b, t.a))
       if (full < 0.25) continue
       const dir = unit(sub(t.b, t.a))
@@ -1838,7 +1843,7 @@ export async function createCombatTools(
       const k = 1 - (now - f.born) / f.life
       if (f.on && f.dir) {
         // Burning gas out of the barrel: a ball at its end, a tongue ahead of it and three short ones about it.
-        const from = h ? muzzleOf(base, look, f.on, h) : f.at, r = f.radius * (reducedFlash ? 1 : FLASH_SIZE), hot = k * k
+        const from = h ? drawnMuzzleOf(base, look, f.on, h) : f.at, r = f.radius * (reducedFlash ? 1 : FLASH_SIZE), hot = k * k
         const { right, up } = eyeFrame(f.dir)
         sprite(add(from, mul(f.dir, r * 0.35)), r * (0.8 + 0.35 * (1 - k)), mul(f.color, 1.6 * hot), 0, 2 * hot, 1.8)
         prim(from, add(from, mul(f.dir, r * 3.2)), r * 0.42, r * 0.06, mul(f.color, 2.4 * hot), 0, 3 * hot, 1.3, 0.3)

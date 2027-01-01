@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { file, player } from './motion/cast.mjs'
+import { file, player, roster } from './motion/cast.mjs'
 import { course } from './motion/course.mjs'
 import { rotationDegrees, skinOf } from './motion/skin.mjs'
 import { bodySolid, solidOf } from './motion/solid.mjs'
@@ -16,13 +16,15 @@ import { picture } from './motion/still.mjs'
 import { createAnimInstance, sampleClipPose } from '../characters/character-anim.ts'
 import { forwardKinematics, limbRigFor, solveTwoBone } from '../characters/character-ik.ts'
 import { wearMotion } from '../characters/motion-match.ts'
+import { motionWear } from '../characters/motion-wear.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
-import { holdWeapon } from '../characters/weapon-hold.ts'
+import { holdWeapon, SWINGS_ON } from '../characters/weapon-hold.ts'
 import { learnEmotes } from '../../engine/page/emotes.ts'
 import { createWeaponAnimTracker, packWeaponFrame } from '../../engine/page/people.ts'
 import { playClock } from '../../engine/page/play-clock.ts'
 import { ACTIVE_WEAPONS, WEAPON_MESHES, parseWeaponGlb } from '../../engine/page/weapon-mesh.ts'
 import { weaponPose } from '../../engine/page/weapon-pose.ts'
+import { WEAPONS } from '../combat/combat-tools.ts'
 
 const arg = (name) => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1] ?? '' }
 const only = arg('--only')?.split(','), gaits = arg('--gaits')?.split(';'), pictures = arg('--pictures'), table = process.argv.includes('--table') || !!pictures, moments = arg('--at')?.split(',').map(Number)
@@ -156,7 +158,7 @@ function measure(tool, what) {
   const reloads = [], shots = []
   let was = null, busy = -Infinity, rose = -Infinity, lowered = -Infinity, reload = null
   play(tool, what, (s) => {
-    const w = thingOf(s.shown ?? tool), h = s.p.handR, inst = s.inst, chest = s.p.chest
+    const w = thingOf(s.shown ?? tool), h = s.p.handDrawn ?? s.p.handR, inst = s.inst, chest = s.p.chest
     // How far it turns and goes from one frame to the next, and the left hand, from the chest: every frame, or a snap falls between two that are looked at.
     const wm = inst.worldMats, m = inst.outModel, hand = [0, 1, 2].map((k) => m[k] * wm[LEFT * 16 + 12] + m[4 + k] * wm[LEFT * 16 + 13] + m[8 + k] * wm[LEFT * 16 + 14] + m[12 + k] + s.anchor[k])
     const turn = (n) => { const at = [0, 1, 2].map((c) => [0, 1, 2].map((k) => wm[n * 16 + c * 4 + k])); return at.map(norm) }, head = turn(HEAD), trunk = turn(CHEST), poised = [0, 1, 2].map((c) => trunk.map((a) => dot(a, head[c])))
@@ -316,6 +318,47 @@ for (const r of rows) {
   if (r['at a jump'] && r.what !== 'raise, lower') hold('at a jump', r['at a jump'].much, JUMP)
   if (!r['off aim']) { for (const [key, most] of Object.entries(POINTS)) hold(key, r[key].much, most); hold('at itself', cm(r['at itself']?.much ?? 0), 0) }
 }
+/**
+ * A pistol swings with the arm on the run (#2962), past a trunk that is not the same on every body, and is in it for a few
+ * frames of a stride: every body it swings on, every frame, at three frame rates, and off the ground with a pack and without.
+ * The courier is one it is held still on. `arms`: whether the arm is asked of too. (The courier's bag is skinned as its
+ * trunk, and its arm is 5 cm in that whatever it holds.)
+ */
+const CLEAR = [{ name: 'style-c', rates: [30, 60, 120], arms: true }, { name: 'player-one', rates: [30, 60], arms: true, only: /jump/ }, { name: 'npc-s03-doorsmash-rider', rates: [60], arms: false, only: /^(jog|sprint|reversal)$/ }]
+assert.ok([...SWINGS_ON].every((name) => CLEAR.some((b) => b.name === name)), 'every body a pistol swings on is measured')
+const leaps = (t) => t >= 1.5 && t < 1.62 ? [...sprint, 'Space'] : sprint
+const RUNNING = { jog: [3, () => jog], sprint: [3, () => sprint], reversal: [4.5, (t) => t < 0.5 ? [] : t < 1.5 ? jog : t < 2.5 ? ['KeyS'] : t < 3.5 ? sprint : ['KeyS', 'ShiftLeft']], 'jump with a pack': [3, leaps], 'jump without one': [3, leaps] }
+let swings = 0
+const coarse = {}
+const began = performance.now(), set = parseMotionSet(file('sf/characters/player.mot')), pistols = gaits || table ? [] : Object.keys(things).filter((w) => PISTOLS.has(w))
+for (const { name, rates, arms, only: some } of pistols.length ? CLEAR : []) {
+  // (A body of the street gets the recordings a few at a time, as in the page.)
+  const made = { asset: roster.find((a) => a.name === name) }, wear = motionWear(async () => file('sf/characters/player.mot'))
+  if (arms) made.asset = wearMotion(made.asset, set, sampleClipPose)
+  else { wear.step(made, player); await Promise.resolve(); for (let i = 0; i < 2 * set.takes.length + 2; i++) wear.step(made, player) }
+  const worn = made.asset, other = bodySolid(worn), [upper, , wrist] = limbRigFor(worn).armR, skin = other.lies.flatMap((p, v) => v % 5 === 0 && /^right (forearm|hand)/.test(p ?? '') ? [v] : [])
+  assert.ok(worn.motion && skin.length > 50, `${name} has the recordings and an arm`)
+  for (const tool of pistols) for (const fps of rates) for (const [what, [seconds, keys]] of Object.entries(RUNNING)) {
+    if (some && !some.test(what)) continue
+    const c = course({ asset: worn, fps }), worst = {}, note = (key, much, t) => { if (!(much <= (worst[key]?.much ?? 0))) worst[key] = { much, t } }
+    c.me.packed = arms && !/without/.test(what)
+    c.me.weapon = { model: WEAPON_MESHES[tool], anim: { tool, ads: false, fireAge: Infinity } }
+    c.me.weaponSpeed = WEAPONS[tool].maxMoveSpeed
+    for (let i = 0, was = null; i < seconds * fps; i++) {
+      const s = c.step(keys(i / fps)), t = i / fps, wm = s.inst.worldMats, hand = [12, 13, 14].map((k) => wm[wrist * 16 + k] - wm[upper * 16 + k])
+      if (t > 0.5 && was) note('the hand in a frame', Math.hypot(...sub(hand, was)), t)
+      was = hand
+      if (t < 0.5 || s.hidden) continue
+      other.pose(s.inst.currJoints, s.inst.outModel, s.anchor)
+      for (const p of (coarse[tool] ??= thing(tool, 0.15).points)) { const at = out(s.p.handDrawn ?? s.p.handR, p); note('body', other.into(at, isBody).deep, t); note('forearm', other.into(at, ownArm).deep, t) }
+      // (In the air only as long as it swings: coming down, style-c has 5.3 cm of the arm in the thigh with a gun held still too.)
+      if (arms && (!/jump/.test(what) || s.inst.hold.swings > 0)) for (const v of skin) note('arm in body', other.into(other.drawn(v), isBody).deep, t)
+    }
+    swings++
+    for (const key of ['body', 'forearm', ...(arms ? ['arm in body'] : []), 'the hand in a frame']) { const most = MOST[key] ?? STEPS['goes in a frame'], { much, t } = worst[key] ?? { much: 0, t: 0 }; checked++; if (!(cm(much) <= most)) wrong.push(`${name}, ${tool}, ${what} at ${fps} Hz: ${key} ${cm(much).toFixed(1)} (at most ${most}) at ${t.toFixed(2)} s`) }
+  }
+}
+if (swings) console.log(`a pistol on the run, every frame: ${swings} runs of ${CLEAR.length} bodies in ${((performance.now() - began) / 1000).toFixed(1)} s`)
 // #2962. Empty arms are fitted against the body too. Both are followed at display rate from the first frame of a reversal
 // on: skipping even one pose can hide an elbow that straightens and bends again as the hand passes the hip.
 // The fourth run has its snap on main in the left arm, 46 frames into S.
