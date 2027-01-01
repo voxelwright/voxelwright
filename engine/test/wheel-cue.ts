@@ -34,7 +34,7 @@ const HARNESS = `<!doctype html><html><head><meta charset="utf-8"><meta name="vi
   import { actions } from '/page/actions.ts'
   import { offerEnter, offerPhone } from '/page/hud-enter.ts'
   const controls = input(document.getElementById('c'), { phone: matchMedia('(pointer: coarse)').matches })
-  const watchers = new Set(), tools = ['Pistol', 'AK47', 'Golden Desert Eagle']
+  const watchers = new Set(), tools = ['6.7 Pistol', 'AK47', 'Powered Strike']
   const world = window.__world = { engaged: true, riding: false, tool: 0, pad: false }
   const device = Object.getOwnPropertyDescriptor(controls, 'device').get
   Object.defineProperty(controls, 'device', { configurable: true, get: () => world.pad ? 'pad' : device.call(controls) })
@@ -116,8 +116,13 @@ try {
     const other = await cue(page)
     check(other?.says === 'Hold G Tools', `bound to another key, it names that one (${other?.says})`)
     await shot(page, `cue-rebound-${width}`)
+    // (A tool without a picture showed its first letter in a box there, which beside this line read as a second key.)
+    const picture = () => page.evaluate(() => { const ic = document.querySelector<HTMLElement>('#realm .held .ic')!; return { drawn: !!ic.querySelector('svg.tool-ic')?.checkVisibility(), letter: ic.textContent } })
+    const pistol = await picture()
     await world(page, { tool: 2 })
-    const wide = await cue(page, 60)
+    const wide = await cue(page, 60), strike = await picture()
+    check(pistol.drawn && !pistol.letter && !strike.drawn && !strike.letter, `no letter stands beside the key, for a tool with a picture or without (${JSON.stringify({ pistol, strike })})`)
+    await shot(page, `cue-no-picture-${width}`)
     check(wide && Math.abs(wide.strip.left - wide.at.right - (s ? s.strip.left - s.at.right : 0)) < 1.5, `beside another tool's strip at once (${JSON.stringify(wide)})`)
     await ctx.close()
   }

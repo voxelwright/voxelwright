@@ -358,7 +358,7 @@ html:not(.first)[data-hud="wheel"].holstered #realm .held { display: none !impor
 #realm .held .name { max-inline-size: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--vx-hw-ink, #e2ebf0); }
 #realm .held .ic { display: grid; place-items: center; }
 #realm .held .ic .tool-ic { inline-size: 44px; block-size: 22px; fill: var(--vx-hw-ink, #eef2f5); opacity: 0.92; }
-#realm .held .ic .tool-glyph { inline-size: 18px; block-size: 18px; }
+#realm .held .ic:empty { display: none; }
 #realm .held:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
 /* The wheel's key, left of the strip until the wheel has been opened once (wheel-cue.ts): the look of the line that names
    the phone's (hud-enter.ts), as tall as the strip. */

@@ -92,8 +92,9 @@ export function playHud(o: HudOptions): PlayHud {
     if (t !== shownTool) {
       shownTool = t
       const label = t < 0 ? 'Holstered' : name(t), ic = toolSvg(label)
-      // (The pod: the tool's crisp voxel silhouette and its whole name; nothing at all while holstered, #1329.)
-      held.querySelector('.ic')!.innerHTML = toolIcon(label) || ic
+      // (The pod: the tool's crisp voxel silhouette and its whole name; nothing at all while holstered, #1329. A tool without
+      // a picture has its name alone: a boxed first letter there reads as a key to press, #2969.)
+      held.querySelector('.ic')!.innerHTML = toolIcon(label)
       held.querySelector('.name')!.textContent = label
       html.classList.toggle('holstered', t < 0)
       const wheelGlyph = o.input.device === 'pad' ? PAD.lb : actions.glyph('toolWheel', 'keyboard')
