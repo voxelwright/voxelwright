@@ -783,11 +783,15 @@ const twoFrames = () => ({
   openedPageMs: 1234.5678901, openedWallMs: 1767139200123.4567, windowMs: 33.333333333333336,
   gaps: [16.666666666666668, 6.0606060606], gapAt: [1251.2345678, 1257.2951738], ticks: [1251.30000001, 1257.40000002],
   frameGpu: [4.123456789, 0], queued: [2, -1], laps: Array.from({ length: LAPS.length * 2 }, (_, i) => i + 1 / 3), samples: [{ at: 1 }],
+  timelines: {
+    fromMs: 1234.5678901, toMs: 1267.9012234333333, laps: { steer: 1.0000000001, draw: 12.3456789 },
+    steerParts: {}, drawParts: { scene: 11.00000002 }, overlayParts: { hud: 5.1234567 },
+  },
 })
 
 test('the --frames-out series is what the page gathered, unrounded, and whole when parts are missing (#3004)', () => {
   const got = twoFrames(), { samples: _, ...kept } = got, series = buildFrameSeries(got)
-  assert.deepEqual(Object.keys(series), ['names', 'openedPageMs', 'openedWallMs', 'windowMs', 'gaps', 'gapAt', 'ticks', 'frameGpu', 'queued', 'laps'])
+  assert.deepEqual(Object.keys(series), ['names', 'openedPageMs', 'openedWallMs', 'windowMs', 'gaps', 'gapAt', 'ticks', 'frameGpu', 'queued', 'laps', 'timelines'])
   assert.deepEqual(series, { names: [...LAPS], ...kept })
   assert.deepEqual(JSON.parse(JSON.stringify(series)), series)
   assert.equal(series.laps.length, series.ticks.length * series.names.length)
@@ -798,9 +802,32 @@ test('the --frames-out series is what the page gathered, unrounded, and whole wh
   named.names.push('c')
   assert.deepEqual(names, ['a', 'b'])
 
-  const empty = { names: [...LAPS], openedPageMs: null, openedWallMs: null, windowMs: null, gaps: [], gapAt: [], ticks: [], frameGpu: [], queued: [], laps: [] }
+  const empty = { names: [...LAPS], openedPageMs: null, openedWallMs: null, windowMs: null, gaps: [], gapAt: [], ticks: [], frameGpu: [], queued: [], laps: [], timelines: null }
   for (const none of [undefined, null, {}]) assert.deepEqual(buildFrameSeries(none), empty)
   assert.deepEqual(buildFrameSeries({ openedPageMs: 0, gaps: [1.25], laps: null, ticks: 'x' }), { ...empty, openedPageMs: 0, gaps: [1.25] })
+})
+
+test('the --frames-out timelines are a clean copy, or null without both times (#3004)', () => {
+  const got = twoFrames(), { timelines } = buildFrameSeries(got)
+  assert.deepEqual(timelines, got.timelines)
+  got.timelines.laps.draw = 0
+  got.timelines.drawParts.taa = 1
+  assert.deepEqual(timelines, twoFrames().timelines, 'what the caller changes later is not in the copy')
+  timelines.overlayParts.hud = 0
+  assert.equal(got.timelines.overlayParts.hud, 5.1234567)
+
+  const build = (over) => buildFrameSeries({ timelines: { ...twoFrames().timelines, ...over } }).timelines
+  for (const none of [undefined, null, 'x', 7, [], {}]) assert.equal(buildFrameSeries({ timelines: none }).timelines, null)
+  for (const bad of [NaN, Infinity, -Infinity, null, '5', undefined]) {
+    assert.equal(build({ fromMs: bad }), null, `fromMs ${bad}`)
+    assert.equal(build({ toMs: bad }), null, `toMs ${bad}`)
+  }
+  const odd = JSON.parse('{"ok":1.5,"__proto__":{"polluted":1},"constructor":2,"text":"3","none":null,"deep":{"a":1}}')
+  const cleaned = build({ laps: { ...odd, nan: NaN, inf: Infinity }, steerParts: odd, drawParts: [1, 2], overlayParts: undefined })
+  assert.deepEqual([cleaned.laps, cleaned.steerParts, cleaned.drawParts, cleaned.overlayParts], [{ ok: 1.5 }, { ok: 1.5 }, {}, {}])
+  assert.equal(Object.getPrototypeOf(cleaned.steerParts), Object.prototype)
+  assert.equal({}.polluted, undefined)
+  assert.deepEqual(build({ laps: Object.create({ inherited: 1 }) }).laps, {})
 })
 
 test('--frames-out writes its file with the folders it needs, and nothing without a path (#3004)', (t) => {
@@ -818,7 +845,14 @@ test('--frames-out is written once the window has closed and is no reason to voi
   assert.ok(readAt > 0, "read as arg('frames-out', '')")
   // Named twice, where it is read and where it is written: so no page call, `provesNothing` or `voided` takes it.
   assert.equal([...gate.matchAll(/\bframesOut\b/g)].length, 2)
-  const order = ['G.on = true', 'G.on = false', 'await trace.stop()', 'const verdict = voided(', "const json = arg('json', '')", 'writeFrameSeries(framesOut, got, LAPS)', 'if (verdict.void) {'].map((text) => [text, main.indexOf(text)])
+  assert.ok(!/\bhas\(\s*['"]frames-out['"]/.test(gate), 'a value flag, never asked for as a switch')
+  // The timelines are read once, after the window has closed, and never by the callback that runs on every frame.
+  assert.equal([...gate.matchAll(/readTimelines/g)].length, 1)
+  const tickAt = gate.indexOf('const tick = (seen) => {'), tickEnd = gate.indexOf('\n    requestAnimationFrame(tick)\n', tickAt)
+  assert.ok(tickAt > 0 && tickEnd > tickAt, 'the per-frame callback is there')
+  assert.ok(!gate.slice(tickAt, tickEnd).includes('readTimelines'))
+  assert.match(main, /G\.on = false\n {4}const endedAt = performance\.now\(\)\n/)
+  const order = ['G.on = true', 'G.on = false', 'readTimelines?.(G.openedAt, endedAt)', 'windowMs: endedAt - G.openedAt', 'await trace.stop()', 'const verdict = voided(', "const json = arg('json', '')", 'writeFrameSeries(framesOut, got, LAPS)', 'if (verdict.void) {'].map((text) => [text, main.indexOf(text)])
   for (const [text, at] of order) assert.ok(at > 0, `${text} is not there`)
   assert.deepEqual(order.map(([, at]) => at), order.map(([, at]) => at).sort((a, b) => a - b), order.map(([text]) => text).join(' < '))
   assert.match(main, /^ {2}const framesKept = writeFrameSeries\(framesOut, got, LAPS\)$/m, 'whether or not --json is given')

@@ -413,10 +413,15 @@ node engine/test/play-gate.mjs ... --frames-out frames.json
 `--trace` slows the frames it explains. `--frames-out <file>` writes what every run already gathers, after the window closes, so it adds no work to the frames and does not void the run. It works with or without `--json`, and whenever the measurement finished, a failed or void verdict included. Nothing is rounded.
 
 - `gaps` is the time between drawn frames in ms, and `gapAt` is when each ended.
-- `ticks` is when each frame was read. `frameGpu` (GPU ms), `queued` (GPU work in flight, `-1` when unknown) and `laps` have one entry per tick. `laps` is flat: lap `names[i]` of tick `n` is `laps[n * names.length + i]`, in ms of the page thread. Laps and GPU times are the latest the page had at that tick, so they can belong to the frame before.
+- `ticks` is when each frame was read. `frameGpu` (GPU ms), `queued` (GPU work in flight, `-1` when unknown) and `laps` have one entry per tick. `laps` is flat: lap `names[i]` of tick `n` is `laps[n * names.length + i]`, in ms of the page thread. Laps and GPU times are the latest the page had at that tick, so they can belong to the frame before. These four stop after 40,000 ticks; `gaps` and `gapAt` do not.
+- `timelines` is what the recorder's frame timelines still held when the window closed, in ms by name: `laps` for the page thread, and `steerParts`, `drawParts` and `overlayParts` for what was inside a long lap. `fromMs` and `toMs` are the window on the page's clock. It is read once, after the window closes, with `engine.recorder.readTimelines(fromMs, toMs)`, and is `null` when the page has none.
 - `openedPageMs` and `openedWallMs` are the moment the window opened on the page's clock and on the wall clock, and `windowMs` is how long it stayed open. `gapAt` and `ticks` use the page's clock: add `openedWallMs - openedPageMs` for wall time.
 
 `gaps` and `ticks` can differ in length, so match them by time, not by index.
+
+`timelines` covers the end of the window, not all of it. Each timeline keeps its last 128 spans, and a frame has about a dozen laps, so `laps` holds roughly the last ten frames. Parts are kept only for a frame whose lap was long (`draw` over 10 ms, `overlay` over 5 ms, `steer` over 15 ms), so those maps can reach further back, or be empty.
+
+A page script that wants a breakdown per frame or per second can call `engine.recorder.readTimelines(fromMs, toMs)` itself instead of wrapping `engine.recorder.frame`. A read changes nothing, but it allocates. For a whole second of `laps`, read every few frames and add up spans that do not overlap, because one read a second finds only the newest frames.
 
 ## Across threads: `timeline`
 
