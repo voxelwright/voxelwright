@@ -384,7 +384,6 @@ export function createTrafficReactive(tc: TrafficShared) {
     const front = m.motor?.front ?? m.front
     const hadOccupant = car.occupant !== 'ejected' && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (source === 'traffic' || isDriven(car.lifecycle) || car.occupant === 'seated')
     const measured = cab ? { seat: cab.seat, enclosed: cab.enclosed, floorY: cab.seat[1], ceilY: cab.seat[1] + cab.cabinHeight, halfW: cab.cabinHalfW } : undefined
-    let tookWheel = false
     const ensureAwake = () => {
       const th = vehicleThingOf(car.lifecycle)
       if (isEvicted(car.lifecycle) || th?.alive || isWaking(car.lifecycle) || tc.pending.has(car)) return
@@ -394,7 +393,6 @@ export function createTrafficReactive(tc: TrafficShared) {
       tc.letGo(car)
       car.kind = 'parked'
       if (hadOccupant && car.occupant !== 'ejected' && !isDriven(car.lifecycle)) {
-        tookWheel = true
         const next: VehicleHoldableLifecycle = { kind: 'waking', inside: true, forDrive: true }
         tc.vehicles.transition(car, isEntryHeld(car.lifecycle) ? { kind: 'entry_hold', prev: next } : next)
         // Wake directly via pending so wake() handles the spawn cleanly
@@ -454,18 +452,12 @@ export function createTrafficReactive(tc: TrafficShared) {
         }
       },
       hasOccupant() {
-        return car.occupant !== 'ejected' && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (hadOccupant || isDriven(car.lifecycle) || car.occupant === 'seated')
+        return car.occupant !== 'ejected' && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (isDriven(car.lifecycle) || car.occupant === 'seated')
       },
       setHold(hold) {
+        // The door can finish closing after the player takes the wheel. Releasing
+        // the hold must preserve the result of ejection or mount (#3213).
         tc.wrapEntryHold(car, hold)
-        if (!hold && tookWheel) {
-          tookWheel = false
-          const th = vehicleThingOf(car.lifecycle)
-          if (isDriven(car.lifecycle) && th) {
-            tc.vehicles.transition(car, { kind: 'living_idle', thing: th })
-          }
-          tc.vehicles.setOccupant(car, car.occupant === 'ejected' ? 'ejected' : 'seated')
-        }
       },
       setDoorAngle(rad, door) {
         swingDoor(car, door, rad)
@@ -534,7 +526,11 @@ export function createTrafficReactive(tc: TrafficShared) {
     if (tc.cue && tc.cue !== best) dropCue()
     if (!best || tc.cue) return
     const car = best, source = bestSource
-    const sit = (thing: Thing) => tc.o.alive.mount(thing, { byPlayer: true })
+    const sit = (thing: Thing) => {
+      // Direct entry skips completeMount, including its handoff from the NPC.
+      tc.vehicles.setOccupant(car, 'none')
+      tc.o.alive.mount(thing, { byPlayer: true })
+    }
     const takeIt = () => {
       if (tc.o.onEnter && source !== 'none' && tc.o.onEnter(makeEntryTarget(car, source))) {
         dropCue()

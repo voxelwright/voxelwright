@@ -514,6 +514,9 @@ console.log('2. Integrated street(): active traffic vs robotaxi vs parked, hill+
         took && !civDriverAfterTake && !civSnapAfterTake && mountedThing !== null,
         `player takeover removes traffic car's NPC driver cleanly (took=${took}, driverGone=${!civDriverAfterTake}, mounted=${mountedThing !== null})`,
       )
+      mockAlive.mount(null)
+      check(!st.folk(lookView, simSec).some(p => p.seed === trafficDriverSeed(civCar.id) && p.inCar),
+        '#3213 direct takeover without an entry animation leaves the driver seat empty on exit')
     }
 
     // 2b. spawnRacer() followed by drive() (AI-driven living traffic car, e.g. intro police) keeps its seated driver.
