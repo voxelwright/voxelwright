@@ -16,6 +16,8 @@ Playbook for scheduled polling runs and owner-triggered urgent webhook runs that
 
 ## Stage 1 — Deterministic Ingest
 
+Before running `ingest`, ensure the checkout is synced to current `origin/main` (`git fetch origin main` — if behind and clean, fast-forward/checkout `origin/main` and run `node scripts/worktree-link.ts`) so scheduled runs never execute stale triage scripts or test against outdated code.
+
 Run one command to fetch new prod + dev reports (using a 15-minute cursor overlap so late commits and async Jev classifications are never missed or frozen), sync per-kind D1 blobs with bounded retries & 32 MiB gzip cap, reconcile merged PRs while preserving post-merge recurrences, and separate older Dec 7–10 hotspots into `stale_review`:
 
 ```sh
@@ -42,10 +44,12 @@ Process at most **2–3 highest-priority actionable clusters per run** (urgent f
      node scripts/report-triage.ts resolve <cluster_id> --release <fixing-sha>
      ```
    - Search open GitHub issues/PRs (`gh issue list`, `gh pr list`) for duplicates before creating a new issue.
-4. **Decide disposition:**
-   - **Auto-fix + Auto-merge candidate (`P0`–`P1` confirmed `crash`, `perf`, or `softlock` only):** Crashes (`device_lost`, `gpu_fault`, `worker_lost`, `runtime_error`, `nan_state`, critical/high `unclean_exit`), OOM/memory leaks, rendering/streaming perf regressions, or input/physics soft-locks. Note: `spot` and `feature` reports never qualify, and `urgent` affects ordering only.
-   - **Auto-fix -> PR for owner review (`P2` `gameplay` / `visual` reproducible bug):** Downgrade priority if needed (`mark <id> --priority P2`); never auto-merge.
-   - **Promote to issue only (`needs-owner`):** Feature requests, subjective visual/art/spot taste calls, ambiguous/unreproducible reports, or architectural changes. The label parks the cluster at `needs_owner`, so later `ingest` runs leave it out of `actionableClusters`, new reports included, until its issue is closed (a merged or closed PR does not settle it):
+4. **Decide disposition (fix-first for all `bug` and `spot` reports):**
+   - **Auto-fix + Auto-merge candidate (`P0`–`P1` confirmed `crash`, `perf`, or `softlock` only):** Crashes (`device_lost`, `gpu_fault`, `worker_lost`, `runtime_error`, `nan_state`, critical/high `unclean_exit`), OOM/memory leaks, rendering/streaming perf regressions, or input/physics soft-locks. Note: `spot` and `feature` reports never qualify for auto-merge, and `urgent` affects ordering only.
+   - **Auto-fix -> PR for owner review (DEFAULT for ALL `bug` and `spot` reports with an observable defect):** Every `bug` or `spot` report showing a real geometry, rendering, lighting, surface, parceling, physics, destruction, vehicle, traffic, streaming, or HUD/UX defect gets investigated in code/screenshots and **dispatched as a fix PR for owner review** (downgrade priority to `P2` if needed; never auto-merge).
+     - **Never** punt a `bug` or `spot` report to `needs-owner` as a "design/architectural call" or "subjective visual taste" when a concrete defect is visible in the screenshot, trace, or code.
+     - **Never** give up and park a bug as `needs-owner` solely because `engine/replay.ts` returned `reproduced=false` — linked `engine/dist-sf` may be older than the reported build (`release mismatch`). Inspect the screenshot, coordinates, trace summary, and source code, and reproduce/verify with targeted unit/WebGPU tests, `engine/serve.ts`, or `voxelwright-game` MCP instead.
+   - **Promote to issue only (`needs-owner`):** Strictly reserved for `feature` requests, irreversible product/policy decisions, or genuinely empty/ambiguous reports where neither the screenshot, trace, nor code shows any identifiable defect. The label parks the cluster at `needs_owner`, so later `ingest` runs leave it out of `actionableClusters`, new reports included, until its issue is closed (a merged or closed PR does not settle it):
      ```sh
      node scripts/report-triage.ts promote <cluster_id> --title "<neutral engineering title>" --summary "<verified engineering findings>" --labels "needs-owner"
      ```
@@ -89,4 +93,5 @@ For every **P0–P1 confirmed `crash` / `perf` / `softlock`** PR:
    gh pr merge <pr> --squash --delete-branch --match-head-commit "$HEAD_SHA"
    node scripts/report-triage.ts resolve <cluster_id> --release <merge-sha> --close-issue
    ```
-5. **Otherwise (`can-merge` exits non-zero, `HOLD_FOR_OWNER`, P2/P3, visual/UX, or failing checks):** Leave the PR open for owner review, post the reviewer summary on the PR, and keep state at `pr_open`.
+5. **On `HOLD_FOR_OWNER` with concrete blockers (up to 2 fix-and-re-review rounds):** If the adversarial reviewer holds a PR due to fixable code, test, regression, or missing-proof findings (e.g. a broken test, side-effect churn, or missing Perf Lab proof), send the implementer back to fix those findings on the PR branch, re-run CI, and launch a fresh adversarial re-review on the new `HEAD_SHA` (max 2 rounds).
+6. **Otherwise (still held after 2 rounds, genuine owner product/visual call, `can-merge` exits non-zero, P2/P3, visual/UX/gameplay/`spot`, or failing checks):** Leave the PR open for owner review, post the reviewer summary on the PR, and keep state at `pr_open`.

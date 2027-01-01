@@ -245,12 +245,14 @@ export interface Arrived {
   dropped: number
   landed: boolean
   pointed: boolean
+  /** Ends what they were found doing, as setting off does: up from the seat, the phone put away. Nothing once they have. */
+  rise(): void
 }
 
 /** The arrival for main.ts to hand entry.ts (`arrive`), and what it found (`arrived`). */
 export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
   const g = goal(n.place, n.car, n.realm, n.inside, n.start)
-  const arrived: Arrived = { goal: g, stand: null, spot: null, car: g.car && n.restore ? 'asked' : 'none', dropped: 0, landed: false, pointed: false }
+  const arrived: Arrived = { goal: g, stand: null, spot: null, car: g.car && n.restore ? 'asked' : 'none', dropped: 0, landed: false, pointed: false, rise: () => {} }
   /** A place of the game's choosing, not one of their own: said by its name. */
   const named = g.from === 'first' || g.from === 'start'
   // Once they are down and the car is there, whichever comes last.
@@ -296,14 +298,17 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
       // Up again as soon as they set off (not while the body settles); the neighbour who sits there may come back once
       // they have gone, and the squares and shops are built round wherever they go from then on.
       const now = n.now ?? (() => performance.now()), down = now()
-      const stop = n.watch(() => {
-        if (now() - down < SETTLE_MS || !n.moving()) return
+      let risen = false
+      const rise = arrived.rise = () => {
+        if (risen) return
+        risen = true
         stop()
         if (s) n.phone(false)
         if (s && s.kind !== 'shop') n.sit(false)
         if (s) n.claim?.(null)
         n.hold?.(null)
-      })
+      }
+      const stop = n.watch(() => { if (now() - down >= SETTLE_MS && n.moving()) rise() })
     },
     settled: () => n.settled?.() ?? true,
     // (The last car is made again behind the loader too: its cells are cut on this page's thread.)

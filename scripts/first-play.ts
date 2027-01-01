@@ -57,14 +57,27 @@ export function controls({ keyboard, mouse }: Controls, signal: AbortSignal) {
     x = toX
     y = toY
   }
+  // A real cursor stops at the edge of the screen. Locked, it has no place and may turn on without end.
+  // Without this a long turn left it outside, and the next click without a place never reached the page.
+  const inside = (toX: number, toY: number) =>
+    [Math.min(viewport.width - 1, Math.max(0, toX)), Math.min(viewport.height - 1, Math.max(0, toY))] as const
   const wait = (ms: number) => sleep(ms, undefined, { signal })
-  return async (a: Exclude<Action, { type: 'quit' }>) => {
+  return async (a: Exclude<Action, { type: 'quit' }>, locked = false) => {
     switch (a.type) {
       case 'wait': return wait(a.ms)
-      case 'turn': return move(x + a.dx, y + a.dy)
+      case 'turn': {
+        if (locked) return move(x + a.dx, y + a.dy)
+        // Left outside by turns made while locked, it starts from the edge.
+        const [fromX, fromY] = inside(x, y)
+        return move(...inside(fromX + a.dx, fromY + a.dy))
+      }
       case 'move': return move(a.x, a.y)
       case 'click': {
         if (a.x !== undefined && a.y !== undefined) await move(a.x, a.y)
+        else if (!locked) {
+          const [toX, toY] = inside(x, y)
+          if (toX !== x || toY !== y) await move(toX, toY)
+        }
         const button = a.button ?? 'left'
         await mouse.down({ button })
         try { await wait(a.ms ?? 80) } finally { await mouse.up({ button }) }
@@ -226,7 +239,9 @@ export async function play({ dist, out, input, emit, open = openScreen, stop = n
       let action = result.value
       // An absolute move under pointer lock becomes a potentially enormous look delta.
       // Click at the current aim and record the actual input, including after unlock.
-      if ((action?.type === 'move' || (action?.type === 'click' && action.x !== undefined)) && await screen.locked()) {
+      const mouse = action?.type === 'move' || action?.type === 'click' || action?.type === 'turn'
+      const locked = mouse && await screen.locked()
+      if (locked && (action?.type === 'move' || (action?.type === 'click' && action.x !== undefined))) {
         action = action.type === 'move' ? null : { type: 'click', button: action.button, ms: action.ms }
       }
       if (!action) { record({ invalid: true }); emit({ status: 'invalid' }); continue }
@@ -234,7 +249,7 @@ export async function play({ dist, out, input, emit, open = openScreen, stop = n
       record({ action })
       if (action.type === 'quit') { reason = 'quit'; break }
       phase = 'action'
-      await screen.act(action)
+      await screen.act(action, locked)
       await capture()
     }
   } catch (error) {

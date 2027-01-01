@@ -53,6 +53,40 @@ test('sends ordinary button presses, relative movement and chords with releases 
   assert.deepEqual(events, ['610,320', '640,310', '+right', '-right', '300,210', '+left', '-left', '+ShiftLeft', '+KeyW', '-KeyW', '-ShiftLeft'])
 })
 
+test('a free cursor stops at the edge of the screen, and a click without a place still lands on it', async () => {
+  const events: string[] = []
+  const act = controls({
+    keyboard: { async down() {}, async up() {} },
+    mouse: { async move(x, y) { events.push(`${x},${y}`) }, async down() { events.push('down') }, async up() { events.push('up') } },
+  }, new AbortController().signal)
+  const click = { type: 'click', ms: 1 } as const, turn = { type: 'turn', dx: 600, dy: -340 } as const
+  await act({ type: 'click', x: 1100, y: 200, ms: 1 })
+  await act(turn)
+  await act(click)
+  assert.deepEqual(events.splice(0), ['1100,200', 'down', 'up', '1279,0', 'down', 'up'])
+  // Locked it turns on past the edge. Let go of out there, the next click brings it back first.
+  await act(turn, true)
+  await act(click, true)
+  await act(click)
+  assert.deepEqual(events.splice(0), ['1879,-340', 'down', 'up', '1279,0', 'down', 'up'])
+  // A turn made first starts from that edge, so none of it is lost.
+  await act(turn, true)
+  await act({ type: 'turn', dx: -100, dy: 50 })
+  assert.deepEqual(events, ['1879,-340', '1179,50'])
+})
+
+test('the driver tells the controls whether the page holds the mouse', async t => {
+  const { session, input } = fixture(t)
+  const open = session.open!, told: unknown[] = []
+  const lock = [false, true, true, false]
+  session.open = async (...args) => ({ ...await open(...args), act: async (a, locked) => { told.push([a.type, locked]) }, locked: async () => lock.shift()! })
+  const turn = { type: 'turn', dx: 600, dy: 0 }
+  const click = { type: 'click', ms: 1 }
+  input.end([turn, turn, click, click, wait, quit].map(line).join(''))
+  await play(session)
+  assert.deepEqual(told, [['turn', false], ['turn', true], ['click', true], ['click', false], ['wait', false]])
+})
+
 test('a partial chord failure still releases earlier keys', async () => {
   const released: string[] = []
   const act = controls({
@@ -113,7 +147,7 @@ test('records the pinned build, ordered actions and full frame paths privately, 
 test('a locked click preserves the aim after long turns and logs only effective input', async t => {
   const { session, actions, input, read } = fixture(t)
   const open = session.open!
-  const lock = [false, true, true, false]
+  const lock = [false, true, true, true, true, true, true, false]
   session.open = async (...args) => ({ ...await open(...args), locked: async () => lock.shift()! })
   const click = { type: 'click', x: 640, y: 360, ms: 16, button: 'right' }
   const turn = { type: 'turn', dx: 600, dy: 0 }
