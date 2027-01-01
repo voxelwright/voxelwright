@@ -26,7 +26,7 @@ const DEEPEST = 1
 const HOVER = 1.5
 /** How far up or down a shoe can go in one frame of a walk or a turn beside a kerb (cm). Their own steps have up to 5.6, and a
  * shoe that is lifted out of the road and let go again has 8 to 11. */
-const SNAP = 6
+const SNAP = 6, PUT_UP = 3
 /** The same for a shoe that leaves a landing for another move, at 60 frames a second. A run has 6.3 of its own there. */
 const LETS_GO = 7
 /** Additional ankle travel allowed over the same uncorrected frame, cm/s (1.5 cm at 60 Hz). */
@@ -371,9 +371,10 @@ function overEdge(asset: typeof player, fps: number, depth: 0 | 36 | 40): void {
   }
   assert.equal(heavy, depth > 0)
   const who = `${asset.name}, ${fps} Hz`
-  // These frames are from the unmodified takes. Allow a centimetre on the fall, a millimetre on the ordinary jump.
+  // These frames are from the unmodified takes. (Was -0.93: the right shoe, which stood below the kerb before the jump, was still settling from being
+  // put up on it, 12 cm in one frame: `standsOn`.) Allow a centimetre on the fall, a millimetre on the ordinary jump.
   if (depth === 36) check(Math.abs(trailing - (asset.name === 'style-c' ? 24.52 : 25.40)) <= 1, `${who}, long drop, trailing ankle ${trailing.toFixed(2)} cm up`)
-  if (!depth && fps === 60) check(Math.abs(jumpStep - (asset.name === 'style-c' ? -0.83 : -0.93)) <= 0.1, `${who}, running jump, ankle step ${jumpStep.toFixed(2)} cm`)
+  if (!depth && fps === 60) check(Math.abs(jumpStep - (asset.name === 'style-c' ? -0.83 : -0.76)) <= 0.1, `${who}, running jump, ankle step ${jumpStep.toFixed(2)} cm`)
   if (depth === 40) check(Number.isFinite(lowestAfter) && lowestAfter >= -DEEPEST, `${who}, drop onto the block tops, lowest sole ${lowestAfter.toFixed(2)} cm`)
 }
 
@@ -389,16 +390,22 @@ function beside(name: string, asset: typeof player, fps: number, tops: Tops, key
     from = x; h = top
   }
   const ground = (x: number, z: number): number => FLOOR + tops(x - START[0]!, START[1]! - z)
-  const walker = course({ asset, fps, floor: -99, blocks: strips, beforePose: p => { p.footGround = ground } }), ankles = [NaN, NaN], { legL, legR } = limbRigFor(asset)
-  let snap = 0, when = 0
+  const walker = course({ asset, fps, floor: -99, blocks: strips, beforePose: p => { p.footGround = ground } }), ankles = [NaN, NaN], toes = [NaN, NaN], { legL, legR, toeL, toeR } = limbRigFor(asset)
+  let snap = 0, when = 0, put = 0, putWhen = 0, was = 0
   for (let i = 0; i < seconds * fps; i++) {
     const { inst } = walker.step(...keys(i / fps)), m = inst.model
     for (const [k, leg] of [legL!, legR!].entries()) {
       const y = 10 * (m[13]! + m[5]! * inst.worldMats[leg[2] * 16 + 13]!)
       if (Math.abs(y - ankles[k]!) > snap) { snap = Math.abs(y - ankles[k]!); when = i }
       ankles[k] = y
+      // A shoe its take has standing in both frames has nothing to go up for (#2962).
+      const t = 10 * (m[13]! + m[5]! * inst.worldMats[(k ? toeR : toeL) * 16 + 13]!), shoe = k ? 12 : 3
+      if (was & shoe && inst.matcher!.now.contacts & shoe && t - toes[k]! > put) { put = t - toes[k]!; putWhen = i }
+      toes[k] = t
     }
+    was = inst.matched ? inst.matcher!.now.contacts : 0
   }
+  check(put < PUT_UP, `${asset.name}, ${name}, ${fps} Hz: a shoe that stands is put up ${put.toFixed(1)} cm in a frame at most, in frame ${putWhen}`)
   check(snap < most, `${asset.name}, ${name}, ${fps} Hz: a shoe goes ${snap.toFixed(1)} cm up or down in a frame at most, in frame ${when}`)
 }
 const strolls = (): [string[], [number, number]] => [[], [0, -0.35]]

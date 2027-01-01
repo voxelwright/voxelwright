@@ -403,6 +403,8 @@ interface HeldShoe {
   quick: boolean
   /** How high the step has it (world cells). */
   up: number
+  /** The ground it stands on (world height), NaN while it does not (`standsOn`). */
+  floor: number
 }
 
 /**
@@ -564,7 +566,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     treads: 0, shoeUp: [0, 0],
     offX: 0,
     offZ: 0,
-    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0 }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0 }],
+    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0, floor: NaN }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0, floor: NaN }],
     beforeShoes: new Float32Array(24),
     toesAt: new Float64Array(6),
     toesGo: new Float64Array(6),
@@ -1694,6 +1696,16 @@ function sampleFootGround(
   return Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (best - py) / scale))
 }
 
+/** A shoe that stands is not put up on a step until it lifts: its take goes on under it and its heel comes round over it, and where either
+ * crossed a kerb the shoe went up on it in one frame without having moved (#2962). `d` is the ground asked for under the take's shoe over
+ * the body's own (model cells). A step up from what the shoe stands on, it is kept to that. */
+function standsOn(inst: CharacterAnimInstance, p: Person, k: 0 | 1, d: number, scale: number): number {
+  const shoe = inst.shoes[k], now = p.at[1] + d * scale
+  if (!inst.matched || p.aloft || !(inst.matcher!.now.contacts & SHOE_CONTACT[k])) { shoe.floor = NaN; return d }
+  if (!shoe.on || shoe.step || !(now - shoe.floor > ROAD_OFF)) { shoe.floor = now; return d }
+  return (shoe.floor - p.at[1]) / scale
+}
+
 /**
  * Model-space corrections laid over the clips (#1083, #1130, #1131, #1176, #1078), on `inst.localR`/`localT`:
  *  - legs turned toward the way an armed body moves, the chest kept on its aim (strafing, backing off);
@@ -1876,12 +1888,13 @@ function adjustPose(
       const py = p.at[1]
       const cosYaw = Math.cos(inst.facing), sinYaw = Math.sin(inst.facing)
       FOOT_ENDS.fill(NaN)
-      const dL = p.footGroundL !== undefined
+      const askL = p.footGroundL !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundL - py) / scale))
         : p.footGround ? sampleFootGround(wm, rig.legL[2], rig.toeL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround, 0, 0, FOOT_ENDS, 0) : 0
-      const dR = p.footGroundR !== undefined
+      const askR = p.footGroundR !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundR - py) / scale))
         : p.footGround ? sampleFootGround(wm, rig.legR[2], rig.toeR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround, 0, 0, FOOT_ENDS, 2) : 0
+      const dL = standsOn(inst, p, 0, askL, scale), dR = standsOn(inst, p, 1, askR, scale)
 
       const ankleLiftL = FOOT_AT[1] - rig.ankleLY
       const ankleLiftR = FOOT_AT[4] - rig.ankleRY

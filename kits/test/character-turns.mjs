@@ -479,11 +479,11 @@ console.log('character-turns: ok')
 }
 
 // ── A runner who brakes does it on a shoe (#2962) ──
-// The sprint turn that brakes on one shoe and goes round on it had that shoe down in its recording for 4 frames more than it was marked for, so
+// The sprint turn that brakes on one shoe and goes round on it had that shoe down in its recording for 4 frames more than it was marked for, and the other for 6 after it, so
 // nothing held it: from 4 m/s to a stand he slid on two moving shoes. Read from 200 to 700 ms after the keys turn, which is the braking
 // and the push off: how long no toe stands, of a turn begun by that take on either side, on average and at the worst.
 {
-  const STANDS = 50, MEAN = 290, WORST = 380 // cm a second, ms
+  const STANDS = 50, MEAN = 250, WORST = 350 // cm a second, ms
   const asset = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose), rig = limbRigFor(asset), { set } = asset.motion.index
   for (const fps of [30, 60]) {
     const q = fps / 60, slid = []
