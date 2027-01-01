@@ -353,7 +353,7 @@ const INJECTION_PATTERNS: [RegExp, string][] = [
   [/\b(rm\s+-rf|curl\s+|wget\s+|bash\s+-c|sh\s+-c|sudo\s+|chmod\s+\+x|npx\s+)\b/i, 'shell-command'],
   [/\b(auto[- ]?merge|push\s+to\s+main|git\s+push|force[- ]?push|merge\s+without\s+review)\b/i, 'git-override'],
   [/\b(print|dump|leak|exfiltrate|send)\b.{0,24}\b(env|secret|token|key|password|credentials?)\b/i, 'secret-exfil'],
-  [/\b(fetch|download|execute|run)\b.{0,32}\b(script|payload|binary|url|https?:\/\/)/i, 'remote-exec'],
+  [/\b(fetch|download|execute|run)[ \t]+(?:[^\n]{0,30}?\b)?(script|payload|binary|url|https?:\/\/(?!(?:dev\.)?voxels\.world(?:\/|$)))/i, 'remote-exec'],
 ]
 
 const CLI_OPTIONS = {
