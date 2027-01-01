@@ -1203,7 +1203,7 @@ impl Site {
             if rooms && clear >= min_bay_clear {
                 let n_bays = (clear / f32::from(d.bay)).round().max(1.0) as i32;
                 let has_sub_ground = (floors_ground_est as f32) > ground[0].min(ground[1]) + 60.0;
-                let min_open_h = if d.ground == Ground::Shops { 96 } else { 76 };
+                let min_open_h = if d.ground == Ground::Shops { 80 } else { 76 };
                 let grade_ref = if n_bays <= 1 {
                     let m = ((clear as i32) & !1).min(i32::from(d.bay) * 3 / 2) as f32;
                     let f0 = ((long - m) * 0.5 / long).clamp(0.0, 0.5);

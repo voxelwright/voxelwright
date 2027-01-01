@@ -367,6 +367,8 @@ struct Let {
     x: [f32; 2],
     wide: i16,
     y: [i16; 2],
+    /// Underside of the slab above this front, bounding fascia bands when low bays reclaim frieze room (#3104).
+    cap: i16,
     o: i16,
     /// Which end of its side it is at, where that is a square corner with another street.
     at: Option<End>,
@@ -395,25 +397,7 @@ impl<'a> Plan<'a> {
         // It is entered from its longest side on a street.
         let front = edges.iter().enumerate().max_by(|(_, p), (_, q)| (p.street, p.long).partial_cmp(&(q.street, q.long)).unwrap_or(std::cmp::Ordering::Equal));
         let (front, door) = front.map_or((0, 0.0), |(i, e)| (i, e.long * 0.5));
-        let mut floors = Floors::lay(form, &d, (edges[front].ground_at(door) / 4.0).round() as i16 * 4);
-        if d.ground == Ground::Shops {
-            let street_high = edges.iter()
-                .filter(|e| e.street && e.long >= 120.0)
-                .map(|e| e.ground[0].max(e.ground[1]))
-                .fold(f32::NEG_INFINITY, f32::max);
-            if street_high.is_finite() {
-                let roof = form.volumes.iter().filter(|v| v.usage == Use::Rooms).map(|v| v.top * 4).max().unwrap_or(0);
-                // Keep `f.at(1) - SLAB - 24` comfortably above the highest uphill street sidewalk so
-                // uphill side-street storefronts are never crushed below `WAY_IN` under a downhill front (#3104).
-                let min_first = (street_high.ceil() as i16).saturating_add(SIDEWALK + SLAB + 24 + WAY_IN + 16);
-                if floors.at(1) < min_first {
-                    let lifted = round4(f32::from(min_first.saturating_sub(d.street))).max(floors.ground);
-                    if roof.saturating_sub(lifted) >= d.street.min(140) {
-                        floors = Floors::lay(form, &d, lifted);
-                    }
-                }
-            }
-        }
+        let floors = Floors::lay(form, &d, (edges[front].ground_at(door) / 4.0).round() as i16 * 4);
         Self { site, d, floors, front, low, masses: Vec::new(), lines: Vec::new(), corners: RefCell::default() }
     }
 
@@ -706,12 +690,15 @@ impl<'a> Plan<'a> {
             let first = match wall.from {
                 Some(y) => (1..=m.deck).find(|&k| f.at(k) >= y - 8).unwrap_or(m.deck),
                 None => {
-                    let clear = if e.street && d.ground == Ground::Shops {
-                        highest.saturating_add(SIDEWALK + 24)
+                    if e.street && d.ground == Ground::Shops && highest > f.ground + 16 {
+                        // Advance `first` per uphill wall only when even reclaiming the frieze beam (`f.at(k) - SLAB - 4`)
+                        // leaves less than `DOOR_HIGH` over the uphill sidewalk (`highest + SIDEWALK`), so sloped side streets
+                        // keep their styled 2nd-floor windows whenever a full doorway fits beneath the belt course (#3104).
+                        let target = highest.saturating_add(SIDEWALK + DOOR_HIGH);
+                        (1..m.deck).find(|&k| f.at(k) - SLAB - 4 >= target).unwrap_or(m.deck)
                     } else {
-                        highest - 20
-                    };
-                    (1..m.deck).find(|&k| f.at(k) >= clear).unwrap_or(m.deck)
+                        (1..m.deck).find(|&k| f.at(k) >= highest - 20).unwrap_or(m.deck)
+                    }
                 }
             };
             let shown = if e.street { i16::MIN } else { e.blind as i16 };
@@ -971,7 +958,8 @@ impl<'a> Plan<'a> {
             let [x0, x1] = [i, i + 1].map(|i| start + f32::from(i * n / fronts) * f32::from(bay));
             let (g0, g1) = (e.ground_at(x0), e.ground_at(x1));
             let curb = if e.street { f32::from(SIDEWALK) } else { 0.0 };
-            let (low, high) = (g0.min(g1) + curb, ((g0.max(g1) + curb) / 4.0).ceil() as i16 * 4);
+            let low = g0.min(g1);
+            let high = if e.street { round4(g0.max(g1) + curb - 2.5) } else { g0.max(g1).ceil() as i16 };
             let mut k = 0;
             while f.at(k) > low as i16 + 80 {
                 k -= 1;
@@ -981,12 +969,25 @@ impl<'a> Plan<'a> {
             while let Some(k) = storeys.next() {
                 let under = |k: i16| f.at(k + 1) - SLAB - if k == 0 { 24 } else { 14 };
                 let (mut floor, mut over) = (f.at(k).max(high), under(k));
+                let mut top_k = k;
+                let mid = ((x0 + x1) * 0.5).round();
+                let walk = e.street && d.open_street && k == 0 && e.long > 480.0;
+                let way_in = e.street && i == door && k == street;
                 if e.street && k == street {
                     // What is on the street is entered from it: its floor is the pavement's, whatever the storey's own.
-                    floor = high;
+                    // A lobby entrance takes the pavement at its own door (`mid`) rather than the bay's uphill end (#3104).
+                    floor = if way_in && !walk { round4(e.ground_at(mid) + curb - 2.5) } else { high };
                     if over - floor < WAY_IN && k + 1 < first {
                         storeys.next();
-                        over = under(k + 1);
+                        top_k = k + 1;
+                        over = under(top_k);
+                    }
+                    // When no storey above can be merged into, reclaim decorative frieze room up to
+                    // `f.at(top_k + 1) - SLAB - 4` (clearing the 16 q belt course) so raising to sidewalk grade never
+                    // blanks low buildings and uphill bays on taller ground storeys keep full `WAY_IN` headroom (#3104).
+                    let want = if f.street >= 140 { WAY_IN } else { 64 };
+                    if over - floor < want {
+                        over = (floor + want).min(f.at(top_k + 1) - SLAB - 4).max(over);
                     }
                 }
                 let post = if d.base_storeys > 0 { 34 } else { 24 };
@@ -994,7 +995,7 @@ impl<'a> Plan<'a> {
                 if over - floor < 64 {
                     continue;
                 }
-                let mid = ((x0 + x1) * 0.5).round();
+                let cap = f.at(top_k + 1) - SLAB;
                 let high = over - floor;
                 if !e.street {
                     // Over a yard or a square: windows from the waist up, a bay each, and no way in.
@@ -1006,7 +1007,6 @@ impl<'a> Plan<'a> {
                     }
                     continue;
                 }
-                let walk = d.open_street && k == 0 && e.long > 480.0;
                 if walk {
                     // Between the posts it is open, and the glass is a walk's width in. Round an outer corner the walk goes on.
                     // (From afar the mass is solid up to its face, and that glass is within it: so the opening is told as glass.)
@@ -1030,7 +1030,7 @@ impl<'a> Plan<'a> {
                     let to = if i == fronts - 1 && e.turns[1] > 0.4 { post(b, e.long - far - thick); x1.min(e.long - far - thick) } else { x1 };
                     let (wide, mid) = ((to - from) as i16 & !1, ((from + to) * 0.5).round());
                     if k == street && i != door && wide > 80 {
-                        self.let_front(b, e, ring, (i, fronts), [from, to], wide, [floor, over], WALK);
+                        self.let_front(b, e, ring, (i, fronts), [from, to], wide, [floor, over, cap], WALK);
                     } else if wide > 40 {
                         self.hall(b, e, ring, i == door, [from, to], [floor, high], WALK);
                         let part = if i == door { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high, None, 0) };
@@ -1049,12 +1049,13 @@ impl<'a> Plan<'a> {
                     continue;
                 }
                 if k == street && i != door && wide > 80 {
-                    self.let_front(b, e, ring, (i, fronts), [x0, x1], wide, [floor, over], 0);
+                    self.let_front(b, e, ring, (i, fronts), [x0, x1], wide, [floor, over, cap], 0);
                     continue;
                 }
-                let way_in = i == door && k == street;
+                let grade = (g0.max(g1) + curb).ceil() as i16;
+                let sill_rise = if k == street && !way_in { (grade - floor).max(0) } else { 0 };
                 self.hall(b, e, ring, way_in, [x0, x1], [floor, high], 0);
-                let part = if way_in { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high, None, 0) };
+                let part = if way_in { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high, None, sill_rise) };
                 b.stand(part, mid, f32::from(floor), 0.0, 0, false);
             }
         }
@@ -1170,11 +1171,11 @@ impl<'a> Plan<'a> {
 
     /// The `i`th of the `n` fronts of a side, let to a shop. One at a square corner waits for its neighbour round that.
     #[expect(clippy::too_many_arguments)]
-    fn let_front(&self, b: &mut Builder, e: &Edge, ring: i16, (i, n): (i16, i16), x: [f32; 2], wide: i16, y: [i16; 2], o: i16) {
+    fn let_front(&self, b: &mut Builder, e: &Edge, ring: i16, (i, n): (i16, i16), x: [f32; 2], wide: i16, [floor, over, cap]: [i16; 3], o: i16) {
         let square = |turn: f32| turn > 0.994;
         let at = if n < 2 { None } else if i == 0 && square(e.turns[0]) { Some(End::First) } else if i == n - 1 && square(e.turns[1]) { Some(End::Last) } else { None };
         let number = |p: [f32; 2], i: i16| ((p[0] * 0.37 + p[1] * 0.73).abs() as usize % 61) * 13 + i as usize;
-        let mut front = Let { edge: *e, ring, unit: number(e.from, i), x, wide, y, o, at };
+        let mut front = Let { edge: *e, ring, unit: number(e.from, i), x, wide, y: [floor, over], cap, o, at };
         if at.is_some() {
             front.unit = number(front.corner(), 12);
             return self.corners.borrow_mut().push(front);
@@ -1250,7 +1251,7 @@ impl<'a> Plan<'a> {
             b.stand(part, 0.0, f32::from(floor), 0.0, 0, false);
             // Over the doors: on the rail under the upper lights, or on the beam where there are none.
             let rail = rail_of(high);
-            let cap = if rail < high { over } else { over + 24 };
+            let cap = if rail < high { over } else { (over + 24).min(l.cap) };
             let mut board = None;
             if let Some(band) = dress::band(floor + rail - 4, cap) {
                 b.put(Solid::new(d.wood, [-half, half], band, [-2, 9]).fine().seen(NEAR));
@@ -1631,7 +1632,13 @@ fn panes(w: i16) -> (i16, i16, i16) {
 fn shop_front(b: &mut Builder, d: &Design, w: i16, h: i16, door: Option<i16>, sill_rise: i16) -> u16 {
     let d = *d;
     let bar = rail_of(h);
-    let kick = (if h > 100 { 16 } else { 12 }).max(sill_rise + 12).min((bar - 14).max(12));
+    let kick = if sill_rise > 0 {
+        (if h > 100 { 16 } else { 12 }).max(sill_rise + 12).min((bar - 14).max(12))
+    } else if h > 100 {
+        14
+    } else {
+        4
+    };
     b.part(format!("street front {w} {h} {kick} {} {} {door:?}", d.metal, d.trim), |b| {
         let s = w / 2;
         b.cut([-s, s], [0, h], [-1, THICK + 1]);
