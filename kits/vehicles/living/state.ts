@@ -274,7 +274,7 @@ export interface LivingShared {
   updateDriveHud: ReturnType<typeof driveReadout>["update"]
   lastNote: string
   camToastTimer: ReturnType<typeof setTimeout> | undefined
-  clearEntryNotice: ReturnType<Hud["notice"]>
+  clearEntryNotice: (() => void) | void
   swallowClickUntil: number
   seat: HTMLButtonElement | null
   repairBtn: HTMLButtonElement | null

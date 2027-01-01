@@ -36,7 +36,7 @@ Every letter key the page listens for is registered in `engine/page/keys.ts` (`n
 | Jetpack (once found) | `B` toggle; `Space` / `C` up/down; `Shift` boost | Jetpack / Up / Down / Walk keys | D-pad down; `A`/`B`; `L3` boost |
 | Camera behind / first-person | `V` | - | `R3` |
 | Enter car (driver / passenger) | `F` within 2 m facing car (hold `F` for passenger in empty car) | Steering-wheel button | `Y` / Triangle |
-| Summon Valet vehicle | `G` (when not facing an NPC) | Phone → Valet | - |
+| Summon Valet vehicle | `G` (when not facing an NPC, nor within half a second of one) | Phone → Valet | - |
 | Social prompts (within 6 m) | `G` Greet, `H` Antagonize, `F` Defuse / Intercept witness | Contextual pill buttons | - |
 | Interact (doors, stores, eggs, prompts) | `E` | Tap cue | `Y` / Triangle (away from cars) |
 | **Tools & combat** | | | |
@@ -120,7 +120,7 @@ On-foot movement (`engine/page/person.ts`) uses planar 3D skinned characters ani
 - **Exiting (`car-entry-runtime.ts`):** At a stop, `F` opens the door and steps out (climbing across if blocked). Rolling up to ~30 km/h (`EXIT_STOP_SPEED`), `F` brakes to a stop before stepping out (press `F` again to bail immediately; holding `Shift + W` sprints right out of the door).
 - **High-speed bailout (`car-bailout.ts`, `Ragdoll::bailing`):** Above ~30 km/h, `F` dives out at the car's velocity (including sideways slide) into a physical ragdoll tumble/slide while the empty car pulls its handbrake. Holding a move key rises once slowed (1.2–1.6 s); clean slides cost 0 health, hard hits up to 35 HP, and the jump alone never kills.
 - **Passengers (shared worlds):** Ride in any open seat via `F` at that door; see [Riding together](/multiplayer#riding-together).
-- **Valet summoning (`engine/page/summon.ts`):** Press `G` on foot (or **Phone → Valet → Request vehicle**) to spawn your selected sculpted car (red Marconi 3 by default; owned Auto Store cars wear their bought paint) on clear street within 60 m (~5.5 m away when possible, aligned to hills up to 42%). Only one summoned car stands at a time.
+- **Valet summoning (`engine/page/summon.ts`):** Press `G` on foot (or **Phone → Valet → Request vehicle**) to spawn your selected sculpted car (red Marconi 3 by default; owned Auto Store cars wear their bought paint) on clear street within 60 m (~5.5 m away when possible, aligned to hills up to 42%). Only one summoned car stands at a time. For 20 seconds the notice says which way that very car is: *Your Marconi 3 is straight ahead* with it in the middle of the picture and up to some 25 m from the camera, only *ahead* there when it is further or out of the picture, and else *ahead, to the left*, *on your right* or *behind you*. Once `F` is for that car, it says that it is yours and which key gets you in. The key is named only then, since beside another car `F` is for that one. It ends when you get in, when the car is lost or driven off, or at a new one. Any other notice takes its line, and it comes back after that only within its 20 seconds.
 
 ### How a car drives
 
@@ -253,7 +253,7 @@ On phones, every button is a `>= 44 px` frosted octagonal lens kept inside safe-
 
 - **On foot:** Left half floating move stick; right half look + thumb arc (Shoot/Use, Jump/Chute, weapon wheel flick key, Aim/Reload when armed, steering wheel near cars); top-left `2:1` minimap + contextual health; top-right Radio, Phone, Settings rail.
 - **Driving (`engine/page/drive-touch.ts`, saved in `vw.drive-touch.v1`):** Compact tachometer docks beside the minimap; Settings → **Controls…** configures **Steer with** (`Arrows` default, `Wheel`, `Slide`, or `Tilt` via `deviceorientation`), **Gas** (`Pedals` default or `Auto`), handedness (`Right`/`Left`), **Key size** (`Small`/`Medium`/`Large`), **Key opacity** (`30%–100%`), and **Steering sensitivity** (`50%–200%`). Clusters act as continuous rockable pads and release cleanly on blur or overlay open.
-- **Contextual cues & social pills (`engine/page/social.ts`):** Interaction cues (`#cues`), Time Stop banner, flipped-car prompt (`Hold F to flip back` / **Flip back**, `engine/page/flip-back.ts`), and 6 m NPC social pills (`Greet`, `Antagonize`, `Defuse`/`Intercept`) stay clear of the character and HUD edges.
+- **Contextual cues & social pills (`engine/page/social.ts`):** Interaction cues (`#cues`), Time Stop banner, flipped-car prompt (`Hold F to flip back` / **Flip back**, `engine/page/flip-back.ts`), and 6 m NPC social pills (`Greet`, `Antagonize`, `Defuse`/`Intercept`) stay clear of the character and HUD edges. A `G` pressed within half a second of a greeting going still greets that person and orders no car; the next press orders one at once. Somebody gone by then, over 9 m off, on another floor, down or riding gets no greeting, and that one press does nothing.
 
 ### Settings console & bug reporting
 
