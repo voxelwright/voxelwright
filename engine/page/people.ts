@@ -18,7 +18,7 @@ import { CARRIED, OWN, WORN, named, type Extra, type Look, type Part } from './w
 import { chance, residents, type Land, type Resident, type Shock } from './residents.ts'
 import { signPainter, type SignPainter } from './sign-paint.ts'
 import type { CharacterRenderer } from './character-renderer.ts'
-import { CARRIES, type EyeView, type NearEye } from './character-renderer.ts'
+import type { EyeView, NearEye } from './character-renderer.ts'
 import type { SfSpecialistSkin } from './sf-resident-roster.ts'
 import {
   WEAPON_GLB_VERTEX_FLOATS,
@@ -2634,11 +2634,11 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         if (p.nearEye) { EYE_VIEW.eye = view.eye; EYE_VIEW.right = view.right; EYE_VIEW.up = view.up; EYE_VIEW.forward = view.forward; EYE_VIEW.tanHalf = tanY; EYE_VIEW.aspect = aspect }
         const placed = chars ? chars.claim(p, off, p.nearEye && EYE_VIEW) : 'figure'
         // (The voxel figure has no pose to ask: it is out of the way of any eye so near.)
-        if (p.nearEye && placed === 'figure') { p.nearEye.hidden = p.nearEye.close; p.nearEye.fade = p.nearEye.close ? 0 : 1; if (p.nearEye.hidden) { drawn.hidden++; continue } }
+        if (p.nearEye && placed === 'figure') { p.nearEye.hidden = p.nearEye.close; p.nearEye.gear = !p.nearEye.close; p.nearEye.fade = p.nearEye.close ? 0 : 1; if (p.nearEye.hidden) { drawn.hidden++; continue } }
         if (shoes) p.shoeContacts = undefined
         if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = undefined
         if (placed === 'hidden') { drawn.hidden++; continue }
-        const claimedBySkinned = placed === 'skinned', carries = (p.nearEye?.fade ?? 1) >= CARRIES
+        const claimedBySkinned = placed === 'skinned', carries = p.nearEye?.gear ?? true
         const boxBefore = n / EACH
         const lod = off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0
         if (!claimedBySkinned) {

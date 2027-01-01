@@ -100,17 +100,19 @@ for (const [tool, ads, way] of [[null, false, 'KeyD'] as const, ...armed.map(([t
   check(near > 90 && drawn === near, `${tool ? `standing, the ${tool} ${ads ? 'aimed' : 'lowered'}` : 'jogging'}, looked up at along a wall: drawn in ${drawn} of ${near} frames, the eye ${least.toFixed(2)} cells off`)
 }
 
-// What they wear and carry is drawn while half of them or more is, and else not, and whoever fires or hangs something on them is told so in the same frame. It is a
-// ghost's by as much as its bearer is, and by nothing else.
+// What they wear and carry goes when less than half of them is drawn and is back when three quarters are, so that it does not come and go about the one or the other, and
+// whoever fires or hangs something on them is told so in the same frame. It is a ghost's by as much as its bearer is, and by nothing else. (Last: how often it may change.)
 const packs = createPack()
 const swings = (t: number) => 0.5 * Math.sin(1.5 * t), none = () => 0
-for (const [what, gap, hz, pitch, tool, ads, seconds, keys, yaw, ghost = 0] of [
+const drifts = (t: number) => -0.915 + 0.02 * Math.sin(5 * t)
+for (const [what, gap, hz, pitch, tool, ads, seconds, keys, yaw, ghost = 0, may = Infinity] of [
+  ['the jetpack, the look drifting', 4, 30, -0.8, null, false, 6, () => [], drifts, 0, 0], ['the jetpack, the look drifting', 4, 60, -0.8, null, false, 6, () => [], drifts, 0, 0],
   ['the rifle aimed, backed away from', 32, 30, -0.65, 'ak47', true, 5, (t) => t >= 1 && t < 2.6 ? ['KeyS'] : [], none], ['the launcher lowered', 4, 60, -0.85, 'rocket', false, 4, () => [], none],
   ['the launcher lowered, looking about', 4, 60, -1.1, 'rocket', false, 4, () => [], swings], ['the jetpack, turning', 4, 30, -0.45, null, false, 8, () => [], (t) => t],
-  ['a ghost with the launcher, looking about', 4, 60, -1.1, 'rocket', false, 6.5, () => [], swings, 1], ['a ghost with the jetpack, turning', 4, 30, -0.45, null, false, 8, () => [], (t) => t, 1],
+  ['a ghost with the launcher, looking about', 4, 60, -1.1, 'rocket', false, 6.5, () => [], swings, 1, 0], ['a ghost with the jetpack, turning', 4, 30, -0.45, null, false, 8, () => [], (t) => t, 1],
   ['half a ghost with the jetpack, looking about', 4, 60, -1.1, null, false, 6.5, () => [], swings, 0.5],
-  ['the rifle, sprinted away with', 4, 60, -0.1, 'ak47', false, 4, (t) => t >= 1 ? ['KeyW', 'ShiftLeft'] : [], none], ['the launcher, sprinted away with', 4, 60, -0.1, 'rocket', false, 4, (t) => t >= 1 ? ['KeyW', 'ShiftLeft'] : [], none],
-] as [string, number, number, number, 'ak47' | 'rocket' | null, boolean, number, (t: number) => string[], (t: number) => number, number?][]) {
+  ['the rifle, sprinted away with', 4, 60, -0.1, 'ak47', false, 4, (t) => t >= 1 ? ['KeyW', 'ShiftLeft'] : [], none, 0, 1], ['the launcher, sprinted away with', 4, 60, -0.1, 'rocket', false, 4, (t) => t >= 1 ? ['KeyW', 'ShiftLeft'] : [], none, 0, 1],
+] as [string, number, number, number, 'ak47' | 'rocket' | null, boolean, number, (t: number) => string[], (t: number) => number, number?, number?][]) {
   const c = course({ fps: hz, floor: 400, render: page, blocks: wall(gap) } as never), tracker = createWeaponAnimTracker(), from = c.pose.yaw
   page.folk.ownGhost = () => ghost
   if (!tool) {
@@ -121,21 +123,23 @@ for (const [what, gap, hz, pitch, tool, ads, seconds, keys, yaw, ghost = 0] of [
       return packs.mounts
     }
   }
-  let most = 0, under = 0, alone = 0, without = 0, told = 0, other = 0, least = 1
+  let most = 0, under = 0, alone = 0, without = 0, told = 0, other = 0, changes = 0, there = true, was: boolean | null = null
   for (let i = 0; i < seconds * hz; i++) {
     const t = i / hz
     c.pose.pitch = pitch; c.pose.yaw = from + yaw(t)
     if (tool) gun(c, tool, ads, tracker, t, 1 / hz)
-    const r = c.step(keys(t)), gear = page.uploads.get('weapon hand frames'), body = r.drawn?.outModel[36] ?? 0, half = body >= 0.5
+    const r = c.step(keys(t)), gear = page.uploads.get('weapon hand frames'), body = r.drawn?.outModel[36] ?? 0
+    there = body >= (there ? 0.5 : 0.75)
     if (i % 10 === 0) await new Promise((resolve) => setImmediate(resolve))
     if (t < 0.5) continue
-    least = Math.min(least, body)
-    if (half) { most++; if (!gear) without++ } else { under++; if (gear) alone++ }
-    if (c.me.visible !== body > 0 || Boolean(c.me.chest) !== half || Boolean(c.me.handR) !== half) told++
+    if (was !== null && was !== Boolean(gear)) changes++
+    was = Boolean(gear)
+    if (there) { most++; if (!gear) without++ } else { under++; if (gear) alone++ }
+    if (c.me.visible !== body > 0 || Boolean(c.me.chest) !== there || Boolean(c.me.handR) !== there) told++
     for (let k = 12; gear && k < gear.length; k += 16) if (Math.abs(gear[k]!) !== ghost) other++
   }
   page.folk.mounts = page.folk.ownGhost = undefined as never
-  check(under > 0 && !alone && !without && !told && !other, `${what}, by a wall ${gap} cells behind, ${hz} Hz: of ${under} frames with less than half of them drawn ${alone} with what they carry, of ${most} others ${without} without; told otherwise in ${told}, drawn as another ghost than they are ${other} times`)
+  check(under > 0 && !alone && !without && !told && !other && (may === 1 ? changes === 1 : changes <= may), `${what}, by a wall ${gap} cells behind, ${hz} Hz: of ${under} frames with too little of them drawn ${alone} with what they carry, of ${most} others ${without} without, ${changes} changes; told otherwise in ${told}, drawn as another ghost than they are ${other} times`)
 }
 
 // Out of sight by a wall, and then drawn by something else, as getting into a car is, or put somewhere else: out in the open again they are there, and do not come in from that wall.
@@ -210,7 +214,7 @@ for (const way of ['a car entered', 'the first person', 'put 10.1 m ahead', 'put
 // A body whose corners were dropped before anybody took its boxes: nothing is known of it, so it is left out as soon as the eye is close.
 {
   const bare = { ...player!, nodes: [...player!.nodes], staticVertices: new Float32Array(0), skinWeights: new Uint16Array(0), skinJoints: new Uint16Array(0) } as NonNullable<typeof player>
-  const near = { close: true, hidden: false, fade: 1, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: 5 }
+  const near = { close: true, hidden: false, fade: 1, gear: true, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: 5 }
   check(stepNearEye(near, createAnimInstance(bare, crowdVariety(1, bare.name, true)), {} as Person, [0, 0, 0], viewOf({ x: 0, y: 0, z: 100, yaw: 0, pitch: 0 }), 1),
     'a body with nothing known of its shape is left out with the eye close')
 }

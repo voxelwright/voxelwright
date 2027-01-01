@@ -45,6 +45,7 @@ try {
     return all
   }, face - 14)
   // (The eye comes in once the page has the brick: what it is before that is no matter here.)
+  await page.waitForFunction((balls) => balls.every((at) => ((globalThis as any).engine.kind(...at) & 15) === 8), balls, { timeout: 10_000 })
   await page.waitForFunction(() => (globalThis as any).engine.me.back < 30, null, { timeout: 10_000 })
   await page.waitForTimeout(300)
   await page.evaluate(() => { (globalThis as any).__looks.on = true })
@@ -64,9 +65,13 @@ try {
     }
     turn()
   }), face)
+  // (Nothing is judged by a wall that has fallen: loose balls are gone in a fifth of a second, and the eye goes where they were.)
+  const standing = await page.evaluate((balls) => balls.filter(([x, y, z]) => [-8, 0, 8].every((a) => [-8, 0, 8].every((b) => ((globalThis as any).engine.kind(x! + 8, y! + a, z! + b) & 15) === 8))).length, balls)
+  check(standing === balls.length, `the wall is still whole after that (${standing} of ${balls.length} balls)`)
   const cut = cutOpen(player), close = looks.frames.filter((f) => f.back < 9), there = close.filter((f) => f.instances)
   const gashed = there.filter((f) => cut({ outModel: f.instances!.slice(-44), currJoints: Float32Array.from(f.joints!).subarray(new Uint32Array(Float32Array.from(f.instances!.slice(-44)).buffer)[32]! * 16) }, f.anchor, f.view))
-  const told = looks.frames.filter((f) => { const fade = f.instances?.at(-44 + 36) ?? 0; return f.visible !== fade > 0 || f.hidden === fade > 0 || f.hand !== fade >= 0.5 })
+  let gear = true
+  const told = looks.frames.filter((f) => { const fade = f.instances?.at(-44 + 36) ?? 0; gear = fade >= (gear ? 0.5 : 0.75); return f.visible !== fade > 0 || f.hidden === fade > 0 || f.hand !== gear })
   // (From the eye to the nearest of the brick, and never on the far side of it, however near her head the eye is.)
   const room = Math.min(...looks.frames.map(({ view: { eye } }) => Math.min(...balls.map((b) => Math.hypot(...eye.map((v, a) => v - b[a]!)) - 14)))), past = looks.frames.filter((f) => f.view.eye[0]! < face - 14)
   const fits = close.length > 200 && there.length > 20 && there.length < close.length && !gashed.length && !told.length && room > 0.5 && !past.length
