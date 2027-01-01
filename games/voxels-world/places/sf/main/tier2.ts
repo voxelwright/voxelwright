@@ -6,7 +6,7 @@ import type { PlayerHealth, PlayerDeath } from '../../../../../engine/page/damag
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
 import { behind, STALL_MS } from './behind-loader.ts'
 import { huskStreet, huskStreetModels, huskVariantFor, setHuskStreet } from '../../../../../engine/page/husk-car.ts'
-import type { AvatarController, AvatarControllerDeps } from '../../../../../engine/page/avatar-api.ts'
+import { defaultAvatarConfig, type AvatarController, type AvatarControllerDeps } from '../../../../../engine/page/avatar-api.ts'
 import { mySkin } from '../../../../../engine/page/player-look.ts'
 import { createWalkBack } from '../../../../../engine/page/ragdoll-bridge.ts'
 import { ON as BAY_ON, WORLD } from '../../../../../engine/page/bay.ts'
@@ -72,6 +72,7 @@ export interface Gameplay {
   living: import('./living-wiring.ts').LivingWiringDeps['living']
   loadStreet: import('./street-kept.ts').StreetKeptDeps['loadStreet']
   loadCombat: import('./combat-spells.ts').CombatSpellsDeps['loadCombat']
+  loadCharacters?: import('./realms-making.ts').PortalFlightDeps['loadCharacters']
   almanac: import('../../../../../engine/page/sky-api.ts').Almanac
 }
 
@@ -1084,6 +1085,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // What the player has left, for the checks and the console.
   compat.defineProp('hurt', { get: () => ({ health: playerHealth.health, out: knocked?.out ?? false, left: knocked?.left ?? 0 }), configurable: true, enumerable: true })
 
+  const getCharPbrLod = () => (graphics.activeFeatures.fastShade ? 'low' : graphics.activeSpec.charPbrLod)
+  const avatarDefaults = defaultAvatarConfig({ stageWorkbench, local: LOCAL, query, playerSkin: mySkin() })
   const avatar = avatarCtrl = createAvatarController({
     device,
     march,
@@ -1092,11 +1095,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     hud: over,
     canvas,
     query,
-    sfResidents: !stageWorkbench && Boolean(LOCAL?.street || WORLD?.release),
-    defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
+    ...avatarDefaults,
     afterNearPaint: Promise.race([pipelines.afterNearPaint, pipelines.loaderDone]),
-    defaultPlayerAvatar: stageWorkbench ? undefined : (LOCAL ? LOCAL.playerAvatar : WORLD?.release) ? mySkin() : undefined,
-    getCharPbrLod: () => (graphics.activeFeatures.fastShade ? 'low' : graphics.activeSpec.charPbrLod),
+    getCharPbrLod,
     resetTaa: () => gpuSvc.pipelines!.resetTaa(),
   })
 
@@ -1273,7 +1274,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // 17. Portal, realm wheel & scripted benchmark flight (`?fly=1`).
   await bootPortalAndFlight({
     gpu, device, query, canvas, far, realm, world, march, pose, began, eyeFine: camera.eyeFine,
-    people, townsfolk, core, folkClock, ownLook: atmos.ownLook, sunOf: atmos.sunOf, directOf, moonFor,
+    people, loadCharacters: gameplay.loadCharacters, getCharPbrLod, townsfolk, core, folkClock, ownLook: atmos.ownLook, sunOf: atmos.sunOf, directOf, moonFor,
     setPaused: (on) => { frameLoop.paused = on }, me, over, controls, beginRealm,
     getEnterRealm: () => realmsMaking.enterRealm, setEnterRealm: (fn) => { realmsMaking.enterRealm = fn },
     joined, getFlags, setPortalToggle: (fn) => { portalToggle = fn },

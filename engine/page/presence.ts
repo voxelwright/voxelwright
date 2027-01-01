@@ -62,7 +62,7 @@ export interface Here {
 /** Someone who is passive, or on the way there or back: what everyone who draws them, or shoots, has to know of it in every frame. */
 export interface Ghostly { readonly by: string; /** The thing they drive, by its record's id. */ readonly drives: string | undefined; readonly passive: boolean; readonly ghost: number }
 /** Whether this realm draws players by bodies of their own (player-look.ts): the city does, the game's own page and a view of its world alike. */
-const BODIES = !!(LOCAL?.playerAvatar || WORLD?.release)
+const BODIES = LOCAL ? Boolean(LOCAL.playerAvatar) : true
 
 /** Whether the world says someone is passive: 1 is on, 2 is about to end, and nothing else is anything. */
 const passiveOf = (who: Someone): boolean => who.passive === 1 || who.passive === 2

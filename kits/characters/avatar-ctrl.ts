@@ -5,19 +5,24 @@
 import type { CharacterClipOverride } from './character-anim.ts'
 import type { CharacterModelInfo, CharacterRenderer, CharacterRendererStats } from './characters.ts'
 import { mySkin, onSkin } from '../../engine/page/player-look.ts'
-import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../../engine/page/sf-resident-roster.ts'
+import { FALLBACK_RESIDENT_ROSTER, SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../../engine/page/sf-resident-roster.ts'
 
 import type { AvatarController, AvatarControllerDeps, CharacterCatalog, CharacterCatalogEntry, JustAddZExportEntry } from '../../engine/page/avatar-api.ts'
 export type { AvatarController, AvatarControllerDeps, CharacterCatalog, CharacterCatalogEntry, JustAddZExportEntry }
 /** Maximum time (ms) character loading waits on `afterNearPaint` before starting anyway so a stalled scene/maker recovery behind the loader never leaves player & NPCs unskinned (#3252). */
 const AFTER_NEAR_PAINT_FALLBACK_MS = 10_000
 
-/** Per-attempt timeout (ms) and retry backoff delays (ms) for `/characters/manifest.json` (#3252). */
+/** Per-attempt timeout (ms), fast retry backoff delays (ms), and recovery cooldown (ms) for character/manifest retries (#3252). */
 const MANIFEST_FETCH_TIMEOUT_MS = 15_000
 const MANIFEST_RETRY_DELAYS_MS = [0, 1_000, 3_000] as const
+const RETRY_COOLDOWN_MS = 30_000
 
-/** Shipped rigged fallback roster if `/characters/manifest.json` fails repeatedly so NPCs stay skinned rather than invisible or voxel (#3252). */
-const FALLBACK_RESIDENT_ROSTER: readonly string[] = ['style-c', SF_PLAYER_SKIN]
+function sleep(ms: number): Promise<void> {
+  return new Promise<void>((done) => {
+    const t = setTimeout(done, ms) as unknown as { unref?: () => void }
+    t.unref?.()
+  })
+}
 
 /** Raw `.glb` files larger than this threshold (bytes) are automatically optimized server-side in dev mode. */
 const SERVER_OPTIMIZE_THRESHOLD_BYTES = 18 * 1024 * 1024
@@ -76,6 +81,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   let savedRoster: { residents: readonly string[]; specialists: Parameters<CharacterRenderer['setResidentRoster']>[1] } | null = null
   let rebindGen = 0
   let useDefault = true
+  const isDetached = (): boolean => renderer !== null && folk.characters !== renderer
 
   const ensureRenderer = async (): Promise<CharacterRenderer> => {
     if (renderer) return renderer
@@ -349,21 +355,34 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       // skin download. Warm the model without equipping it over that choice.
       // A failed first fetch used to leave the voxel figure on even when the
       // crowd subsequently loaded the same pack as a clip donor (#3252).
-      // Retry once, then use a shipped rig without changing the saved choice.
+      // Retry once, then try a shipped backup rig; if a short outage fails all
+      // attempts, keep retrying on a bounded cooldown while default mode is active.
       const backup = slug === SF_PLAYER_SKIN ? 'style-c' : SF_PLAYER_SKIN
-      for (const [attempt, body] of [slug, slug, backup].entries()) {
-        if (!useDefault) return
-        if (attempt === 1) await new Promise<void>(done => setTimeout(done, 1000))
-        if (!useDefault) return
-        try {
-          const r = await ensureRenderer()
-          await r.load(body)
-          if (useDefault) await ctrl.use(body)
-          return
-        } catch (e) {
-          if (!useDefault || body === backup) throw e
-          console.warn(`player character "${body}" load attempt ${attempt + 1} failed:`, e instanceof Error ? e.message : String(e))
+      let round = 0
+      while (useDefault && !isDetached()) {
+        const bodies = round === 0 ? [slug, slug, backup] : [slug, backup]
+        let lastErr: unknown = null
+        for (const [attempt, body] of bodies.entries()) {
+          if (!useDefault || isDetached()) return
+          if (round === 0 && attempt === 1) await sleep(1_000)
+          if (!useDefault || isDetached()) return
+          try {
+            const r = await ensureRenderer()
+            if (!useDefault || isDetached()) return
+            await r.load(body)
+            if (useDefault && !isDetached()) await ctrl.use(body)
+            return
+          } catch (e) {
+            lastErr = e
+            if (!useDefault || isDetached()) return
+            if (body !== backup) {
+              console.warn(`player character "${body}" load attempt ${attempt + 1} failed:`, e instanceof Error ? e.message : String(e))
+            }
+          }
         }
+        console.warn(`player character "${slug}" failed to load; retrying in ${RETRY_COOLDOWN_MS / 1000}s:`, lastErr instanceof Error ? lastErr.message : String(lastErr))
+        round++
+        await sleep(RETRY_COOLDOWN_MS)
       }
     }).catch((e: unknown) => {
       console.warn(`player character "${slug}" failed to load:`, e instanceof Error ? e.message : String(e))
@@ -376,30 +395,51 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   }
   if (wantsResidents) {
     void readyToLoad.then(async () => {
+      const tryFetchManifest = async (): Promise<boolean> => {
+        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(MANIFEST_FETCH_TIMEOUT_MS)
+          : undefined
+        const response = await fetch('/characters/manifest.json', signal ? { signal } : undefined)
+        if (!response.ok) throw new Error(`character manifest fetch failed (${response.status})`)
+        const { residents, specialists } = sfPackedRoster(await response.json())
+        const enabledResidents = residentSkins === '1' || sfResidentRosterComplete(residents) ? residents : []
+        if (enabledResidents.length > 0 || specialists.length > 0) {
+          // If specialists are present but the resident list is incomplete, keep ordinary NPCs skinned via shipped fallback packs (#3252).
+          const rosterResidents = enabledResidents.length > 0 ? enabledResidents : FALLBACK_RESIDENT_ROSTER
+          if (isDetached()) return true
+          savedRoster = { residents: rosterResidents, specialists }
+          ;(await ensureRenderer()).setResidentRoster(rosterResidents, specialists)
+          return true
+        }
+        return false
+      }
+
       let lastErr: unknown = null
       for (const delayMs of MANIFEST_RETRY_DELAYS_MS) {
-        if (delayMs > 0) await new Promise<void>((done) => setTimeout(done, delayMs))
+        if (delayMs > 0) await sleep(delayMs)
+        if (isDetached()) return
         try {
-          const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-            ? AbortSignal.timeout(MANIFEST_FETCH_TIMEOUT_MS)
-            : undefined
-          const response = await fetch('/characters/manifest.json', signal ? { signal } : undefined)
-          if (!response.ok) throw new Error(`character manifest fetch failed (${response.status})`)
-          const { residents, specialists } = sfPackedRoster(await response.json())
-          const enabledResidents = residentSkins === '1' || sfResidentRosterComplete(residents) ? residents : []
-          if (enabledResidents.length > 0 || specialists.length > 0) {
-            savedRoster = { residents: enabledResidents, specialists }
-            ;(await ensureRenderer()).setResidentRoster(enabledResidents, specialists)
-            return
-          }
+          if (await tryFetchManifest()) return
           lastErr = new Error('character manifest returned no usable SF resident skins')
         } catch (e: unknown) {
           lastErr = e
         }
       }
+      if (isDetached()) return
       console.warn('SF resident skins manifest failed; falling back to shipped rigged packs:', lastErr instanceof Error ? lastErr.message : String(lastErr))
       savedRoster = { residents: FALLBACK_RESIDENT_ROSTER, specialists: [] }
       ;(await ensureRenderer()).setResidentRoster(FALLBACK_RESIDENT_ROSTER, [])
+
+      // Retry the full manifest on cooldown so the full resident roster loads once the network recovers (#3252).
+      while (!isDetached()) {
+        await sleep(RETRY_COOLDOWN_MS)
+        if (isDetached()) return
+        try {
+          if (await tryFetchManifest()) return
+        } catch {
+          // Keep shipped fallback roster active until the next cooldown retry.
+        }
+      }
     }).catch((e: unknown) => {
       console.warn('SF resident skins:', e instanceof Error ? e.message : String(e))
     })

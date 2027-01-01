@@ -111,23 +111,30 @@ try {
   await page.waitForTimeout(400)
   await still(page, { sun: true })
   await page.waitForTimeout(400)
-  // Without any rigged character renderer attached, unclaimed people stay hidden — never drawn as legacy voxel figures (#3252).
-  await page.evaluate(async () => {
-    await globalThis.engine.folk.warm?.()
+  // Non-SF `/city` worlds automatically equip rigged resident skins by default with 0 voxel boxes (#3252).
+  await page.waitForFunction(() => {
+    const st = globalThis.engine.avatar.status()
+    return globalThis.engine.folk.drawn.people > 20 && st.drawnInstances > 20 && (st.declined?.loading ?? 0) === 0
+  }, null, { timeout: 60_000 })
+  // Detaching the rigged character renderer proves unclaimed residents stay hidden — never falling back to legacy voxel figures.
+  const unclaimed = await page.evaluate(async () => {
+    const f = globalThis.engine.folk
+    const saved = f.characters
+    f.characters = null
     for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r))
+    const snap = { ...f.drawn }
+    f.characters = saved
+    for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r))
+    return snap
   })
-  const unclaimed = await page.evaluate(() => ({ ...globalThis.engine.folk.drawn }))
   check(unclaimed.people === 0 && unclaimed.boxes === 0 && unclaimed.hidden > 20,
     `unclaimed residents stay hidden with 0 voxel boxes (${unclaimed.people} people, ${unclaimed.boxes} boxes, ${unclaimed.hidden} hidden)`)
-  // Equip a shipped rigged character for the town's residents and verify they render cleanly within CPU budget.
-  await page.evaluate(() => globalThis.engine.avatar.setNpcDefault('resident-01-tech-founder'))
-  await page.waitForFunction(() => globalThis.engine.folk.drawn.people > 20 && globalThis.engine.avatar.status().drawnInstances > 20, null, { timeout: 60_000 })
-  // Let the EMA settle past the one-time shader compile / initial upload spike before measuring steady-state frame cost.
+  // Let the EMA settle past one-time shader compile, initial resident uploads, and background clip loans before measuring steady-state frame cost.
   await page.evaluate(async () => {
-    for (let i = 0; i < 150; i++) await new Promise((r) => requestAnimationFrame(r))
+    for (let i = 0; i < 240; i++) await new Promise((r) => requestAnimationFrame(r))
   })
   const drawn = await page.evaluate(() => ({ ...globalThis.engine.folk.drawn }))
-  check(drawn.people > 20 && drawn.boxes === 0, `the page draws the rigged residents round it (${drawn.people} people, ${drawn.boxes} boxes)`)
+  check(drawn.people > 20 && drawn.boxes === 0, `the page draws the rigged residents round it by default (${drawn.people} people, ${drawn.boxes} boxes)`)
   check(drawn.ms < BUDGET, `working them out costs this thread ${drawn.ms.toFixed(2)} ms a frame (the budget is ${BUDGET})`)
   // The same picture with them and without: they are in it.
   const differ = async () => {

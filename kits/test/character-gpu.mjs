@@ -192,17 +192,28 @@ try {
 
   await standOnStreet(page)
 
-  // 1. Zero-cost default before any avatar is loaded + unclaimed player draws 0 voxel boxes (Regression 4: no auto-vault)
+  // 1. Default `/city` loads the shipped rigged player avatar without `?avatar=`; clearing & unloading draws 0 voxel boxes (Regression 4: no auto-vault)
+  await page.waitForFunction(() => globalThis.engine.avatar.status().playerAvatar === 'player-one' && globalThis.engine.avatar.status().drawnInstances === 1, null, { timeout: 60_000 })
+  const cityInit = await page.evaluate(() => ({
+    playerAvatar: globalThis.engine.avatar.status().playerAvatar,
+    drawnPeople: globalThis.engine.folk.drawn.people,
+    drawnBoxes: globalThis.engine.folk.drawn.boxes,
+  }))
+  check(cityInit.playerAvatar === 'player-one' && cityInit.drawnPeople === 1 && cityInit.drawnBoxes === 0,
+    `default /city auto-equips rigged player avatar with 0 voxel boxes (${cityInit.playerAvatar}, ${cityInit.drawnPeople} people, ${cityInit.drawnBoxes} boxes)`)
+  await page.evaluate(() => {
+    globalThis.engine.avatar.clear()
+    globalThis.engine.avatar.unload()
+  })
+  await waitFrames(page, 6)
   const init = await page.evaluate(() => ({
-    charsNull: globalThis.engine.folk.characters === null,
     hasVault: !!globalThis.engine.me.takes().vaultStep,
     loaded: globalThis.engine.avatar.status().loadedModels.length,
     drawnPeople: globalThis.engine.folk.drawn.people,
     drawnBoxes: globalThis.engine.folk.drawn.boxes,
   }))
-  check(init.charsNull && init.loaded === 0, 'zero-cost default: no GPU character renderer allocated before use')
-  check(init.hasVault === false && init.drawnPeople === 0 && init.drawnBoxes === 0,
-    `unclaimed player draws 0 voxel boxes and has takes().vaultStep === false (${init.drawnPeople} people, ${init.drawnBoxes} boxes)`)
+  check(init.loaded === 0 && init.hasVault === false && init.drawnPeople === 0 && init.drawnBoxes === 0,
+    `unclaimed player draws 0 voxel boxes and has takes().vaultStep === false (${init.loaded} models, ${init.drawnPeople} people, ${init.drawnBoxes} boxes)`)
 
   const emptyShot = await shotBuffer(page)
 

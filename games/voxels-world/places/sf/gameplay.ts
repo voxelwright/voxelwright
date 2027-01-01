@@ -6,3 +6,4 @@ export * as almanac from './almanac.ts'
 
 export const loadStreet = () => import('../../../../kits/open-world/street/index.ts')
 export const loadCombat = () => import('../../../../kits/combat/combat-tools.ts')
+export const loadCharacters = () => import('../../../../kits/characters/characters.ts')

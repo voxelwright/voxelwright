@@ -675,6 +675,86 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
         const fallbackSkin = realFolk.characters?.avatarFor(npc)
         check(manifestTries >= 3 && realFolk.drawn.boxes === 0 && (fallbackSkin === 'style-c' || fallbackSkin === 'player-one') && realFolk.characters?.claim(npc) === 'skinned',
           `persistent manifest.json failure falls back to shipped rigged pack for NPCs (tries=${manifestTries}, skin=${fallbackSkin})`)
+
+        // Once the network recovers, the cooldown retry fetches the full manifest and upgrades NPCs off the 2-body fallback (#3252).
+        const triesBeforeRecover = manifestTries
+        globalThis.fetch = async (url, init) => {
+          if (String(url).endsWith('/characters/manifest.json')) {
+            manifestTries++
+            return { ok: true, status: 200, json: async () => manifestJson }
+          }
+          return serve(url, init)
+        }
+        mock.timers.tick(30_000)
+        for (let f = 0; f < 6; f++) {
+          await flushAsync(10)
+          realFolk.prepare(folkTarget, folkView, 41 + f * 0.1)
+        }
+        const upgradedSkin = realFolk.characters?.avatarFor(npc)
+        check(manifestTries > triesBeforeRecover && Boolean(upgradedSkin?.startsWith('resident-')) && realFolk.characters?.claim(npc) === 'skinned',
+          `manifest.json cooldown retry upgrades NPCs from fallback to full resident roster (tries=${triesBeforeRecover}->${manifestTries}, skin=${upgradedSkin})`)
+        realFolk.destroy()
+      }
+
+      // Short total network outage failing all 3 initial player attempts still recovers on cooldown when network returns (#3252).
+      {
+        let outage = true
+        let playerFetches = 0
+        globalThis.fetch = async (url, init) => {
+          if (String(url).endsWith('/player-one.chr') || String(url).endsWith('/style-c.chr')) playerFetches++
+          if (outage) return { ok: false, status: 503 }
+          return serveWithManifest(url, init)
+        }
+        const realFolk = await makeFolk([own])
+        const recovered = boot('', { folk: realFolk })
+        // Exhaust initial chosen attempt, 1 s retry, and backup attempt while network is down.
+        await flushAsync(10)
+        mock.timers.tick(1_500)
+        await flushAsync(10)
+        realFolk.prepare(folkTarget, folkView, 2)
+        const duringOutageAvatar = recovered.avatar.status().playerAvatar
+        const duringOutageClaim = realFolk.characters?.claim(own) ?? 'hidden'
+        // Restore network and advance past the 30 s cooldown.
+        outage = false
+        mock.timers.tick(30_000)
+        for (let f = 0; f < 6; f++) {
+          await flushAsync(10)
+          realFolk.prepare(folkTarget, folkView, 33 + f * 0.1)
+        }
+        const afterAvatar = recovered.avatar.status().playerAvatar
+        const afterClaim = realFolk.characters?.claim(own)
+        check(playerFetches >= 4 && duringOutageAvatar === null && duringOutageClaim === 'hidden' && afterAvatar === 'player-one' && afterClaim === 'skinned',
+          `short network outage recovers default player on cooldown (fetches=${playerFetches}, during=${duringOutageAvatar}/${duringOutageClaim}, after=${afterAvatar}/${afterClaim})`)
+        realFolk.destroy()
+      }
+
+      // Partial manifest with specialists populated and incomplete resident list still skins ordinary NPCs (#3252).
+      {
+        const specialistOnlyManifest = {
+          version: 1,
+          characters: [
+            { name: 'npc-s01-sfpd-patrol', file: 'npc-s01-sfpd-patrol.chr' },
+            { name: 'resident-01-tech-founder', file: 'resident-01-tech-founder.chr' },
+          ],
+        }
+        globalThis.fetch = async (url, init) => String(url).endsWith('/characters/manifest.json')
+          ? { ok: true, status: 200, json: async () => specialistOnlyManifest }
+          : serve(url, init)
+        const specialist = { seed: 43, sfSpecialist: 'npc-s01-sfpd-patrol', at: [15, 0, -40], yaw: 0 }
+        const realFolk = await makeFolk([own, npc, specialist])
+        boot('', {
+          folk: realFolk,
+          sfResidents: true,
+          defaultResidentSkins: true,
+        })
+        for (let f = 0; f < 8; f++) {
+          await flushAsync(10)
+          realFolk.prepare(folkTarget, folkView, 50 + f * 0.1)
+        }
+        const npcSkin = realFolk.characters?.avatarFor(npc)
+        const specSkin = realFolk.characters?.avatarFor(specialist)
+        check((npcSkin === 'style-c' || npcSkin === 'player-one') && specSkin === 'npc-s01-sfpd-patrol' && realFolk.characters?.claim(npc) === 'skinned' && realFolk.characters?.claim(specialist) === 'skinned',
+          `partial specialist manifest skins both specialists and ordinary NPCs (npc=${npcSkin}, specialist=${specSkin})`)
         realFolk.destroy()
       }
 
@@ -685,6 +765,24 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
       check(ignored.avatar.status().playerAvatar === 'player-one' && ignored.folk.characters?.claim(own) === 'skinned',
         '?avatar=0 does not disable rigged characters or fall back to a voxel figure')
       ignored.folk.characters?.destroy()
+
+      // Non-SF worlds (`/city`, generated towns where `WORLD.release === null`) still equip default player + residents (#3252).
+      {
+        const { defaultAvatarConfig } = await import('../../../engine/page/avatar-api.ts')
+        const cityDefault = defaultAvatarConfig({ stageWorkbench: false, local: null, query: new URLSearchParams(''), playerSkin: 'player-one' })
+        const cityNoPeople = defaultAvatarConfig({ stageWorkbench: false, local: null, query: new URLSearchParams('people=0'), playerSkin: 'player-one' })
+        const workbench = defaultAvatarConfig({ stageWorkbench: true, local: null, query: new URLSearchParams(''), playerSkin: 'player-one' })
+        const landing = defaultAvatarConfig({ stageWorkbench: false, local: {}, query: new URLSearchParams(''), playerSkin: 'player-one' })
+        const sfLocal = defaultAvatarConfig({ stageWorkbench: false, local: { street: {}, residentSkins: true, playerAvatar: 'player-one' }, query: new URLSearchParams(''), playerSkin: 'player-one' })
+        check(
+          cityDefault.sfResidents === true && cityDefault.defaultResidentSkins === true && cityDefault.defaultPlayerAvatar === 'player-one'
+          && cityNoPeople.sfResidents === false && cityNoPeople.defaultResidentSkins === false && cityNoPeople.defaultPlayerAvatar === 'player-one'
+          && workbench.sfResidents === false && workbench.defaultPlayerAvatar === undefined
+          && landing.sfResidents === false && landing.defaultPlayerAvatar === undefined
+          && sfLocal.sfResidents === true && sfLocal.defaultResidentSkins === true && sfLocal.defaultPlayerAvatar === 'player-one',
+          'defaultAvatarConfig enables skinned player + resident roster on /city (non-SF release) while keeping workbench & landing zero-cost',
+        )
+      }
     } finally { mock.timers.reset() }
   } finally {
     globalThis.createImageBitmap = prevCreateBitmap

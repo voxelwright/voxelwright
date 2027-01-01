@@ -13,6 +13,9 @@ export const SF_SPECIALIST_SKINS = {
 /** The San Francisco player's own packed character (#1059): equipped by default where the release ships it. */
 export const SF_PLAYER_SKIN = 'player-one'
 
+/** Shipped rigged fallback roster if `/characters/manifest.json` fails or a secondary pass (e.g. portal) needs lightweight skinned NPCs (#3252). */
+export const FALLBACK_RESIDENT_ROSTER: readonly string[] = ['style-c', SF_PLAYER_SKIN]
+
 export type SfSpecialistSkin = typeof SF_SPECIALIST_SKINS[keyof typeof SF_SPECIALIST_SKINS]
 
 /**
