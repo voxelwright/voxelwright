@@ -88,12 +88,16 @@ test('a lintel too low to go under still stops them', () => {
   }
 })
 
-/** Goes at whatever stands there for four seconds, Space held only near it. `downs`: where each move over it left the body, and on what. */
-function at(blocks: number[][], floor: number, keys: string[]) {
+/** Goes at whatever stands there for four seconds, Space held only near it, `yaw` off from square, and every key let go as a move begins
+ * if it is to. `downs`: where each move over it left the body, and on what. */
+function at(blocks: number[][], floor: number, keys: string[], { yaw = 0, head = false, lets = false } = {}) {
   const c = course({ blocks, floor } as Parameters<typeof course>[0]), did: string[] = [], downs: { f: number; u: number }[] = []
   let was: string | null = null, f = 0, low = 0
+  c.step([])
+  if (head) c.me.view = 'head'
+  c.pose.yaw = yaw
   for (let i = 0; i < 240; i++) {
-    const s = c.step(f > NEAR - 20 && f < NEAR + 6 ? keys : keys.filter((k) => k !== 'Space'))
+    const s = c.step(lets && did.length ? [] : f > NEAR - 20 && f < NEAR + 6 ? keys : keys.filter((k) => k !== 'Space'))
     f = s.at[2]; low = Math.min(low, s.at[1])
     if (s.take && s.take !== did.at(-1)) did.push(s.take)
     if (was && !s.take) downs.push({ f, u: s.at[1] })
@@ -151,5 +155,68 @@ test('a sill with trim on it that comes down to the far floor in steps', () => {
     const r = at([[-60, 0, NEAR, 60, 6, NEAR + THICK], [-60, 0, NEAR + THICK, 60, 4, NEAR + WALL], [-60, 0, NEAR + WALL, 60, 2, 400], wall(20)], 700, keys)
     assert.equal(r.did.length, 1)
     assert.ok(r.f > NEAR + 20 && Math.abs(r.downs[0].u - 2) < 1, `${r.did}, ends at ${r.f.toFixed(1)}`)
+  }
+})
+
+// Behind the sill, from its far side: what the body comes down on is floor under all of it, wherever that is. (A kong
+// has its feet 4 under the floor for a moment; off an end it is 35 down.)
+const SILL = [-400, 0, NEAR, 400, 5, NEAR + THICK], PIT = [-400, -36, NEAR + THICK, 400, -35, 400], BACK = NEAR + THICK
+const behind = (...far: number[][]) => [SILL, [-400, 21, NEAR, 400, 70, NEAR + WALL], PIT, ...far]
+
+test('at a slant onto a far floor that ends at an angle: never off it', () => {
+  // (Keys let go as the move begins: whatever happens after that is the move's doing.)
+  let over = 0
+  for (const yaw of [0, 0.25, -0.25, 0.55, -0.55]) for (const slope of [-1.5, -0.7, 0.7, 1.5]) for (const long of [12, 20]) for (const keys of PACES) {
+    // (A floor that ends within a wall's thickness the way they go is read as one with the sill, as it was before sills were.)
+    const ends = 1 - slope * Math.tan(yaw)
+    if (ends > 0 && long / ends < 11) continue
+    const hit = Math.round(NEAR * Math.tan(yaw)), far: number[][] = []
+    for (let x = hit - 45; x < hit + 45; x++) { const n = Math.min(60, Math.round(long + (x + 0.5 - hit) * slope)); if (n > 0) far.push([x, 0, BACK, x + 1, 2, BACK + n]) }
+    const r = at(behind(...far), BACK, keys, { yaw, head: long === 12, lets: true })
+    assert.ok(r.low > -8, `${yaw} off square, ${long} long, its end ${slope} in 1, ${keys.join('+')}: ${r.did}, as low as ${r.low.toFixed(1)}`)
+    if (r.did.length) over++
+  }
+  assert.ok(over >= 15, `where there is floor enough they do go over (${over})`)
+})
+
+test('not onto a beam narrower than the body', () => {
+  for (const [from, to] of [[0, 1], [-1, 0], [-1, 1], [-2, 1], [0, 2]]) for (const keys of PACES) for (const lets of [true, false]) {
+    const r = at(behind([from, 0, BACK, to, 2, BACK + 100]), BACK, keys, { lets })
+    assert.deepEqual(r.did, [], `${from} to ${to}, ${keys.join('+')}`)
+    assert.ok(r.low > -8)
+  }
+  for (const keys of PACES) assert.equal(at(behind([-4, 0, BACK, 4, 2, BACK + 100]), BACK, keys, { lets: true }).did.length, 1, 'onto one of 8 they go')
+})
+
+test('onto a step up where they come down: on top of it, not in it', () => {
+  for (const step of [2, 4, 6, 8]) for (const keys of PACES) for (const lets of [true, false]) {
+    const r = at(behind([-90, 0, BACK, 90, 2, BACK + step], [-90, 0, BACK + step, 90, 4, 400]), BACK, keys, { lets }), what = `${step} behind it, ${keys.join('+')}: ${r.did}`
+    assert.equal(r.did.length, 1, what)
+    const { f, u } = r.downs[0]
+    assert.ok(u > (f > BACK + step - 1 ? 4 : 2) - 0.5, `${what}, down at ${f.toFixed(1)}, ${u.toFixed(1)} up`)
+  }
+})
+
+test('out onto a street of 1 in 3, up or down it, and by a kerb', () => {
+  const street = (way: number) => Array.from({ length: 50 }, (_, i) => [-90, -40, BACK + i * 3, 90, 2 + way * i, BACK + i * 3 + 3])
+  const kerb = (after: number) => [[-90, -5, BACK, 90, 2, BACK + after], [-90, -5, BACK + after, 90, 0, 400]]
+  for (const [what, far] of [['down', street(-1)], ['up', street(1)], ...[2, 4, 6, 8, 12].map((n) => [`a kerb ${n} out`, kerb(n)])] as [string, number[][]][]) for (const keys of PACES) for (const head of [false, true]) {
+    const r = at(behind(...far), BACK, keys, { head })
+    assert.equal(r.did.length, 1, `${what}, ${keys.join('+')}: ${r.did}`)
+    assert.ok(r.f > NEAR + 20, `${what}, ${keys.join('+')}: ends at ${r.f.toFixed(1)}`)
+  }
+})
+
+test('at a sprint only onto as much floor as they run on over', () => {
+  // (Let go as they come down, a sprinter goes on for 12 more.)
+  for (const long of [10, 14, 17, 20]) {
+    const c = course({ blocks: behind([-90, 0, BACK, 90, 2, BACK + long]), floor: BACK } as Parameters<typeof course>[0])
+    let was: string | null = null, down = false
+    for (let i = 0; i < 240; i++) {
+      const s = c.step(down ? [] : PACES[1])
+      down ||= !!was && !s.take
+      was = s.take
+      assert.ok(s.at[1] > -8, `${long} long: off its end`)
+    }
   }
 })

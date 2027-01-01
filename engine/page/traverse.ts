@@ -92,11 +92,12 @@ export const REACH = { hop: 7.5, vault: 13, mantle: 20.5, climb: 32 } as const
 const SWIMMER = { least: -8, deep: 17, ahead: 14, near: 7, kick: 36 } as const
 /** The deepest thing gone over without a foot on it, and how much room its top needs over it. */
 const VAULT_DEEP = 9, TUCKED = 11
-/** How far a top has to fall under its near edge for what is behind to be a floor of its own, and how far that floor may not fall under its
- * own near edge: then it ends there, as a ramp's does every few cells. */
+/** How far a top has to fall under its near edge for what is behind to be told as a floor of its own. */
 const LIP = 2
-/** How far past where the body comes down its floor has to go on: half a body, and the foot that is ahead of it. */
-const FOOTING = 2
+/** The floor a body needs where it comes down over a sill: from so far behind its feet to so far ahead, as far to each side, and how uneven:
+ * half of what the legs step up, which is a kerb, or a street of 1 in 3 over that length. At a run it goes on for a while after the keys are let
+ * go (`runs`: what it loses in going a cell, cells²/s² each): so far ahead no step down may be more than the legs would take. */
+const FOOTING = { back: 2, ahead: 4, side: 2, uneven: STEP_UP / 2, runs: 300 } as const
 /** Where the body hangs from its hands: how far its place is under them, and how far out from the face. */
 export const HANGS = { under: 20.5, out: 3.6 } as const
 /** How far up a hand finds the next hold: by itself, and when the player leaps for it. */
@@ -183,8 +184,8 @@ export interface Edge {
   /** The edge itself in the world, and the way square into the face. */
   readonly at: Vec3
   readonly into: [number, number]
-  /** A low sill told as ending at the floor behind it (`sillOf`): how far past the near face that floor has been seen to go on. */
-  readonly floorTo?: number
+  /** A low sill told as ending where it falls off to a floor behind it: what floor that is, is looked at where the body would come down (`overSill`). */
+  readonly sill?: true
 }
 /** Where the floor falls away: how far ahead, and by how much (Infinity past what the look sees). */
 export interface Drop { readonly ahead: number; readonly fall: number }
@@ -222,20 +223,6 @@ export function readAhead(s: Section, reach = STEPS - 1): { edges: Edge[]; drop:
   return { edges: [], drop: null }
 }
 
-/** A top that falls off to a lower floor within a vault's depth, told as ending there: from `levels`, how high it is at each step past its near
- * edge. Only a floor in `levels` counts, so never one further down than a step (a pit, a storey), nor one that goes on falling (a ramp). */
-function sillOf(levels: readonly number[]): Pick<Edge, 'depth' | 'beyond' | 'floorTo'> | null {
-  const h = levels[0]
-  for (let depth = 1; depth <= VAULT_DEEP; depth++) {
-    if (!(levels[depth] <= h - LIP)) continue
-    let to = depth
-    while (levels[to] < h && levels[to] > levels[depth] - LIP) to++
-    // (As far in as `beyond` is always read.)
-    if (to > depth + 3) return { depth, beyond: levels[depth + 3], floorTo: to }
-  }
-  return null
-}
-
 /** Every top the face at `step` has within a climber's reach, from `least` over the ground, lowest first. */
 function edgesAt(s: Section, step: number, ground: number, least: number = STEP_UP): Edge[] {
   const edges: Edge[] = []
@@ -260,8 +247,9 @@ function edgesAt(s: Section, step: number, ground: number, least: number = STEP_
     const edge: Edge = { ahead: at, rise: h, depth, beyond, room, up: Math.max(0, ...levels.slice(2, 6).map((v) => v - h)), at: s.place(at, 0, h), into }
     edges.push(edge)
     // Tried after that: over it to the floor behind, where there is no room to stand up on it, as under a window's lintel (#2969).
-    const sill = depth > VAULT_DEEP && h <= REACH.vault ? sillOf(levels) : null
-    if (sill) edges.push({ ...edge, ...sill })
+    // (A dip narrower than a foot is no end of it.)
+    const sill = levels.findIndex((v, i) => v <= h - LIP && levels.slice(i, i + 4).every((w) => w < h))
+    if (depth > VAULT_DEEP && h <= REACH.hop && sill > 0 && sill <= VAULT_DEEP) edges.push({ ...edge, depth: sill, beyond: levels[sill], sill: true })
     h += 4
   }
   return edges
@@ -278,12 +266,6 @@ function comesDown(s: Section, edge: Edge, take: Take): boolean {
   const down = Math.ceil(edge.depth + Math.max(2, wayAt(take, take.land)[0] - take.depth)), floor = Number.isFinite(edge.beyond) ? edge.beyond : edge.rise - 5
   for (let a = -1; a <= 1; a++) for (let i = edge.depth + 1; i <= down + 2; i++) if (!s.clear(MIDDLE + a, Math.min(STEPS - 1, edge.ahead + i), i < down - 2 ? edge.rise + 1 : floor + 5, Math.max(edge.rise + TUCKED, floor + STANDS))) return false
   return true
-}
-
-/** Whether a body that goes over a sill (`sillOf`) comes down on the floor seen behind it, and not past it. The look is along `way`: at a slant to the face it has seen less far past it. */
-function footing(edge: Edge, take: Take, way: readonly [number, number]): boolean {
-  if (edge.floorTo === undefined) return true
-  return wayAt(take, take.land)[0] + Math.max(0, edge.depth - take.depth) + FOOTING <= edge.floorTo * (edge.into[0] * way[0] + edge.into[1] * way[1])
 }
 
 /** The recording's place at `t`: `f`, `u`, `r` from its edge. */
@@ -727,6 +709,24 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     if (!shutAt(asks.feet) && [0.25, 0.5, 0.75, 1].some((u) => shutAt(asks.feet.map((v, a) => v + (hangs[a] - v) * u) as Vec3))) return null
     return onWall(columns, o.takes(), edge, into, ledge, asks, (e, name) => begin(e, name, { ...asks, feet: [e.at[0] - into[0] * HANGS.out, e.at[1] - HANGS.under, e.at[2] - into[1] * HANGS.out], speed: [0, 0, 0], yaw: yawOf(e.into) }))
   })
+  const under = new Section()
+  /** A sill as a recording would go over it, with the floor the body is put down on, or null where that is not floor under all of it. Cars are none: they go. */
+  const overSill = (edge: Edge, take: Take, way: readonly [number, number], speed: number): Edge | null => {
+    const [f, , r] = wayAt(take, take.land), [ix, iz] = edge.into, on = f + Math.max(0, edge.depth - take.depth)
+    const x = edge.at[0] + ix * on - iz * r, z = edge.at[2] + iz * on + ix * r, stands = FOOTING.back + FOOTING.ahead
+    if (!under.look(o.columns, [x - way[0] * FOOTING.back, edge.at[1], z - way[1] * FOOTING.back], way[0], way[1])) return null
+    let low = Infinity, high = -Infinity
+    for (const aside of [-FOOTING.side, 0, FOOTING.side]) for (let step = 0, was = 0; step <= Math.max(stands, FOOTING.back + speed * speed / FOOTING.runs); step++) {
+      const lane = MIDDLE + aside, top = under.top(lane, step, 0, -DOWN)
+      // (Further on, what is too high to step up on stops it.)
+      if (step > stands && (under.solid(lane, step, 0) || top > was + STEP_UP)) break
+      if (Number.isNaN(top) || (step > stands ? top < was - STEP_UP : !under.clear(lane, step, top, top + STANDS))) return null
+      if (step <= stands) { low = Math.min(low, top); high = Math.max(high, top) }
+      was = top
+    }
+    // (Nor further down than the legs would take them back up from.)
+    return high - low <= FOOTING.uneven && edge.rise + high >= -STEP_UP ? { ...edge, beyond: edge.rise + high } : null
+  }
   /** What a body on its feet does about what is ahead, if it is near enough; `waits` where it soon will be. */
   const fromGround = (asks: Asks): Move | null => {
     const speed = Math.hypot(asks.speed[0], asks.speed[2]), way: readonly [number, number] = asks.wish ?? [Math.sin(asks.yaw), -Math.cos(asks.yaw)]
@@ -755,12 +755,12 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const wanted = asks.jump || (speed > 22 && !!asks.wish && edges[0].rise <= REACH.hop && facing > 0.8 && (!car || car === on))
     if (!wanted) return null
     // (Where there is no room to go over it there may be to get up on it.)
-    for (const edge of edges) for (const name of movesFor(edge, speed)) {
-      const take = o.takes()[name], lets = name.startsWith('vault') || name === 'hoodSlide'
-      if (!take) continue
+    for (const seen of edges) for (const name of movesFor(seen, speed)) {
+      const take = o.takes()[name], lets = name.startsWith('vault') || name === 'hoodSlide', edge = take && seen.sill ? overSill(seen, take, way, speed) : seen
+      if (!take || !edge) continue
       // (A floor behind a sill that is higher than the one they come from lifts them over it by as much, `overEdge`.)
-      const tucked = TUCKED + (edge.floorTo === undefined ? 0 : Math.max(0, edge.beyond))
-      if (lets ? !roomOver(section, edge, 1, tucked, edge.depth + 4) || !comesDown(section, edge, take) || !footing(edge, take, way) : !roomOver(section, edge, edge.up + 3, edge.up + STANDS, 4)) continue
+      const tucked = TUCKED + (edge.sill ? Math.max(0, edge.beyond) : 0)
+      if (lets ? !roomOver(section, edge, 1, tucked, edge.depth + 4) || !comesDown(section, edge, take) : !roomOver(section, edge, edge.up + 3, edge.up + STANDS, 4)) continue
       // (`f` of its first sample is how far off it sets out; slower, it needs less of a run.)
       const starts = -wayAt(take, 0)[0] * clamp(speed / 45, 0.35, 1)
       if (edge.ahead - 0.5 > Math.max(starts, 5)) { waits = edge.ahead < Math.max(soon, starts + 8); return null }
