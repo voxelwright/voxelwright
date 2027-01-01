@@ -25,7 +25,7 @@ import { openTo } from '../serve/open.ts'
 import { SF_REQUIRED_MODULES, walkSfModules } from '../sf/build.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
 import { GameSessionHub, STUDIO_MODULE_PREFIX, compositeShot, hasOwnLocalSfDist, inspectSfDist, isWorktreeOf, shouldUseSfOverlay, studioModuleHandler } from '../studio/game-hub.ts'
-import { CORE_GAME_TOOLS, createMcpHandler, guardStdioJsonRpc, resolveToolTimeoutMs } from '../studio/mcp.ts'
+import { CORE_GAME_TOOLS, compactSessionSummary, compactSnapshotPayload, createMcpHandler, guardStdioJsonRpc, resolveToolTimeoutMs } from '../studio/mcp.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
@@ -1967,6 +1967,12 @@ test('the main checkout is no worktree of itself, also when it is named (#3004)'
   ]) assert.equal(isWorktreeOf(main, worktreePath), expected, `${main} ${worktreePath}`)
 })
 
+test('a checkout named through a link is the checkout it leads to (#3004)', (t) => {
+  const dir = scratch(t), [main, other, toMain, toOther] = ['main', 'other', 'to-main', 'to-other'].map((name) => join(dir, name))
+  for (const [path, link] of [[main, toMain], [other, toOther]]) { mkdirSync(path); symlinkSync(path, link) }
+  for (const [a, b, expected] of [[main, toMain, false], [toMain, main, false], [main, toOther, true], [toMain, other, true], [main, join(dir, 'nowhere'), true]]) assert.equal(isWorktreeOf(a, b), expected, `${a} ${b}`)
+})
+
 test('an SF build says its release, its date, and that it is older than the code (#3004)', async (t) => {
   const dir = scratch(t), repo = join(dir, 'repo'), built = dist(join(dir, 'build')), now = Date.now()
   mkdirSync(repo)
@@ -2178,4 +2184,126 @@ test("a headless snapshot with a picture keeps to its timeoutMs, the page's answ
   const late = await mcp.callTool('game_snapshot', { sessionId, includeImage: true, timeoutMs: 1000 })
   assert.deepEqual([late.isError, late.content[0].text], [true, 'Game command "snapshot" timed out after 1000 ms'])
   assert.ok(performance.now() - started < 5000)
+})
+
+test('a snapshot whose time runs out between the answer and the picture says so, and starts no picture (#3004)', async (t) => {
+  let clock = 0, answerAt = 0, failAt = 0, pictures = 0
+  const mcp = standInHub(t, {
+    answer: async () => { clock = answerAt; return { status: 'ok' } },
+    page: { evaluateHandle: async () => { pictures++; clock = failAt; throw Error('no canvas') }, viewportSize: () => null },
+  })
+  const { sessionId } = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })).structuredContent
+  t.mock.method(performance, 'now', () => clock)
+  const unhandled = [], hear = (error) => unhandled.push(error.message)
+  process.on('unhandledRejection', hear)
+  t.after(() => process.off('unhandledRejection', hear))
+  const TIMED_OUT = 'Game command "snapshot" timed out after 1000 ms'
+  // [the page answers at, the picture fails at, what the caller is told, pictures started]
+  for (const [answered, failed, text, started] of [[1000, 0, TIMED_OUT, 0], [1000.4, 0, TIMED_OUT, 0], [10, 999.5, TIMED_OUT, 1], [10, 1000, TIMED_OUT, 1], [10, 500, 'no canvas', 1]]) {
+    [clock, answerAt, failAt, pictures] = [0, answered, failed, 0]
+    const { isError, content } = await mcp.callTool('game_snapshot', { sessionId, save: true, timeoutMs: 1000 })
+    assert.deepEqual([isError, content[0].text, pictures], [true, text, started], `answered at ${answered}, failed at ${failed}`)
+  }
+  await after(5)
+  assert.deepEqual(unhandled, [], 'a picture that fails as the time runs out has somebody to tell')
+})
+
+const pretty = (value) => JSON.stringify(value, null, 2)
+/** As many tools as Studio's extensions advertise, with schemas of about their size. */
+const extensionTools = () => Array.from({ length: 21 }, (_, i) => ({
+  name: `game_ext_bench_tool_${i}`, extensionId: 'bench', access: 'observe', description: `Tool ${i}. ${'What it does to the asset on the bench. '.repeat(6)}`,
+  schema: { type: 'object', properties: Object.fromEntries(['asset', 'part', 'value'].map((key) => [key, { type: 'string', description: `The ${key} to work on, by the name the bench gives it.` }])), required: ['asset'] },
+}))
+
+test('game_session_spawn and game_session_list name extension tools, and only tools/list has their schemas (#3004)', async (t) => {
+  const mcp = standInHub(t), tools = extensionTools(), names = tools.map(({ name }) => name)
+  const spawnHeadless = mcp.hub.spawnHeadless.bind(mcp.hub)
+  // The stand-in page registers no tools of its own.
+  mcp.hub.spawnHeadless = async (options) => {
+    const session = await spawnHeadless(options)
+    mcp.hub.getSession(session.sessionId).extensionTools = tools
+    return { ...session, extensionTools: tools }
+  }
+  const spawned = await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })
+  const listed = await mcp.callTool('game_session_list', {})
+  const [raw] = mcp.hub.listSessions()
+  assert.ok(pretty(raw).length > 20_000, `${pretty(raw).length} B is no longer the size that was cut off`)
+  for (const [{ content, structuredContent }, session] of [[spawned, spawned.structuredContent], [listed, listed.structuredContent.sessions[0]]]) {
+    assert.deepEqual(session.extensionTools, names)
+    assert.equal(session.sessionId, raw.sessionId)
+    assert.ok(content[0].text.length < 6000, `${content[0].text.length} B`)
+    assert.deepEqual(JSON.parse(content[0].text), JSON.parse(pretty(structuredContent)))
+  }
+  assert.deepEqual(raw.extensionTools, extensionTools(), 'the hub, and so /api/sessions, keeps the schemas')
+  assert.deepEqual(mcp.hub.listExtensionTools().map(({ schema }) => schema), tools.map(({ schema }) => schema))
+  const offered = (await mcp.handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools.filter(({ name }) => names.includes(name))
+  assert.equal(offered.length, 21)
+  for (const { inputSchema } of offered) assert.deepEqual(Object.keys(inputSchema.properties), ['sessionId', 'asset', 'part', 'value'])
+
+  const odd = { sessionId: 's', extensionTools: [null, 7, '', {}, { name: '' }, { name: 3 }, 'plain', { name: 'a' }, { name: 'a' }, 'plain'] }
+  assert.deepEqual(compactSessionSummary(odd), { sessionId: 's', extensionTools: ['plain', 'a'] })
+  assert.equal(odd.extensionTools.length, 10)
+  for (const session of [{ extensionTools: [] }, { extensionTools: null }, { sessionId: 's' }]) assert.deepEqual(compactSessionSummary(session), session)
+})
+
+const SHOT = '/captures/snapshot.png'
+/** A snapshot of a busy street, as the page and the hub answer with it. */
+const busySnapshot = () => ({
+  status: { realm: 'sf', fps: 60 },
+  nearbyVehicles: Array.from({ length: 24 }, (_, i) => ({ ref: `vehicle:${i}`, id: i, kind: 'car', name: `Car ${i}`, model: 'valor_duelist', at: [i, 0, i], kmh: 20, road: 'Clay St', distanceM: i })),
+  hudControls: Array.from({ length: 20 }, (_, i) => ({ ref: `hud:${i}`, label: `Button ${i}`, rect: [i, 0, 40, 40] })),
+  anomalies: Array.from({ length: 10 }, (_, i) => ({
+    id: `a${i}`, t: i, at: '2027-01-01T00:00:00Z', kind: 'frame-stall', behindLoader: false, severity: 'warn', summary: `Frame took ${i} ms`,
+    where: { tile: [1, 2], street: 'Clay St', latLon: [37.79, -122.4] },
+    detail: { phases: Array.from({ length: 30 }, (_, k) => ({ name: `phase ${k}`, ms: k })) },
+  })),
+  diagnostics: { pageErrors: 0 },
+  imageKind: 'composite', imageSize: [1280, 720], imageBase64: 'data:image/png;base64,AAAA', imageMimeType: 'image/png',
+})
+function snapshotServer() {
+  const raw = busySnapshot(), calls = []
+  const mcp = createMcpHandler({ findExtensionTool: () => null, invoke: async (call) => { calls.push(call); return raw }, saveCapture: async () => SHOT })
+  return { raw, calls, snapshot: (args) => mcp.callTool('game_snapshot', args) }
+}
+
+test('game_snapshot says where its picture is first, and leaves out what made agents lose it (#3004)', async () => {
+  const { raw, calls, snapshot } = snapshotServer()
+  const { content, structuredContent: payload } = await snapshot({ sessionId: 's', save: true, includeImage: false, radiusM: 50, verbose: false })
+  const { imageBase64, imageMimeType, ...whole } = busySnapshot()
+  assert.ok(pretty(whole).length > 35_000, `${pretty(whole).length} B is no longer the size that was cut off`)
+  assert.equal(content.length, 1)
+  assert.ok(content[0].text.length < 16_000, `${content[0].text.length} B`)
+  assert.deepEqual(Object.keys(payload).slice(0, 3), ['screenshotPath', 'imageKind', 'imageSize'])
+  assert.equal(content[0].text.split('\n')[1], `  "screenshotPath": "${SHOT}",`)
+  assert.deepEqual(payload.anomalies[3], { id: 'a3', kind: 'frame-stall', severity: 'warn', t: 3, at: '2027-01-01T00:00:00Z', behindLoader: false, summary: 'Frame took 3 ms' })
+  assert.deepEqual([payload.anomalies.length, payload.anomaliesCompacted], [10, true])
+  assert.match(payload.anomaliesNote, /game_flight_recorder.*verbose: true/)
+  assert.deepEqual([payload.nearbyVehicles, payload.nearbyVehiclesTotal], [whole.nearbyVehicles.slice(0, 10), 24])
+  for (const key of ['status', 'hudControls', 'diagnostics']) assert.deepEqual(payload[key], whole[key])
+  assert.deepEqual(raw, busySnapshot(), 'what the hub gave is left alone')
+  assert.deepEqual(calls[0].params, { save: true, includeImage: false, radiusM: 50 })
+})
+
+test('game_snapshot with verbose gives anomalies and vehicles whole, and keeps the flag from the page (#3004)', async () => {
+  const { raw, calls, snapshot } = snapshotServer()
+  const { content, structuredContent: payload } = await snapshot({ save: true, includeImage: true, verbose: true })
+  const { imageBase64, imageMimeType, ...whole } = busySnapshot()
+  assert.deepEqual(payload, { screenshotPath: SHOT, ...whole })
+  assert.equal(Object.keys(payload)[0], 'screenshotPath')
+  assert.deepEqual(content[1], { type: 'image', data: 'AAAA', mimeType: 'image/png' })
+  assert.deepEqual(raw, busySnapshot())
+  assert.deepEqual(calls[0].params, { save: true, includeImage: true })
+  const { type } = CORE_GAME_TOOLS.find(({ name }) => name === 'game_snapshot').inputSchema.properties.verbose
+  assert.equal(type, 'boolean')
+})
+
+test('a compact snapshot takes what is missing, empty or malformed as it is (#3004)', () => {
+  const vehicles = busySnapshot().nearbyVehicles
+  for (const same of [{}, { anomalies: [], nearbyVehicles: [] }, { anomalies: null, nearbyVehicles: 'none' }, { nearbyVehicles: vehicles.slice(0, 10) }, { anomalies: [null, 'text', 7, ['a']] }, { anomalies: [{ id: 'a', summary: 'short' }] }]) {
+    assert.deepEqual(compactSnapshotPayload(same), same)
+  }
+  const mixed = compactSnapshotPayload({ anomalies: [null, { id: 'a', severity: undefined, where: {} }, 'text'] })
+  assert.deepEqual([mixed.anomalies, mixed.anomaliesCompacted], [[null, { id: 'a' }, 'text'], true])
+  const eleven = compactSnapshotPayload({ nearbyVehicles: vehicles.slice(0, 11) })
+  assert.deepEqual([eleven.nearbyVehicles.length, eleven.nearbyVehiclesTotal], [10, 11])
 })

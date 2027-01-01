@@ -4,7 +4,7 @@
 // Also manages worktree preview servers and `core.wasm` / plugin hot-reload for 1-click "Verify Fix Here".
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { stripTypeScriptTypes } from 'node:module'
 import { homedir } from 'node:os'
@@ -181,9 +181,14 @@ export function hasOwnLocalSfDist(engineDir: string) {
   return Boolean(entry && !entry.isSymbolicLink() && existsSync(join(dist, 'sf', 'index.html')))
 }
 
-/** Whether the checkout served (`worktreePath`, else this one) is another than `main`. The stdio server names its own checkout, which may be the main one. */
+/** A path with its links followed, or as it is written where nothing is there. */
+const canonicalPath = (path: string) => {
+  try { return realpathSync(path) } catch { return resolve(path) }
+}
+
+/** Whether the checkout served (`worktreePath`, else this one) is another than `main`, by whatever path each is named. The stdio server names its own checkout, which may be the main one. */
 export function isWorktreeOf(main: string | null, worktreePath?: string | null) {
-  return main === null ? Boolean(worktreePath) : resolve(worktreePath ?? REPO_ROOT) !== resolve(main)
+  return main === null ? Boolean(worktreePath) : canonicalPath(worktreePath ?? REPO_ROOT) !== canonicalPath(main)
 }
 
 /** Whether an SF session lays its checkout's live code over the build: as `overlay` says, else in a worktree that would serve another checkout's build. */
@@ -251,6 +256,8 @@ export async function compositeShot(page: Page, { scale = 'css', timeoutMs }: { 
     if (ms <= 0) throw new Error(expired)
     return ms
   }
+  // Asked first: once the page is laying the picture, nothing may throw before `orTimeout` has hold of it.
+  const layingMs = left()
   const laying = page.evaluateHandle(async () => {
     const canvas = document.querySelector<HTMLCanvasElement>('body > canvas') ?? document.querySelector('canvas')
     if (!canvas) return null
@@ -268,7 +275,7 @@ export async function compositeShot(page: Page, { scale = 'css', timeoutMs }: { 
     await handle.dispose().catch(() => {})
   }
   // A page that gets to it after the time is up still has its picture taken away.
-  const frame = await orTimeout(laying, left(), expired, (handle) => void clear(handle))
+  const frame = await orTimeout(laying, layingMs, expired, (handle) => void clear(handle))
   try {
     const timeout = left()
     const png = await page.screenshot({ scale, ...(timeout === null ? {} : { timeout }) })
@@ -1434,7 +1441,8 @@ export class GameSessionHub {
           const remainingMs = Math.ceil(deadline - performance.now())
           if (remainingMs <= 0) throw expired()
           const shot = await compositeShot(page, { timeoutMs: remainingMs }).catch((error) => {
-            throw performance.now() >= deadline ? expired(error) : error
+            // A timer may end up to 1 ms early by this clock, and its error is still that the time is up.
+            throw performance.now() >= deadline - 1 ? expired(error) : error
           })
           return {
             ...result,
