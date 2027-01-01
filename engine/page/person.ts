@@ -357,20 +357,32 @@ export function person(o: {
   let onJet: Me['onJet'] = null, lift: Me['lift'] = 'free'
   const flying = () => (can.fly > 0 || canopy || jet.on) && aloft
   /** Which motor the body has: told again only when it is another. */
-  const motorNow = () => `${flying()}${canopy}${jet.on}`
-  // A jump asked for by `requestGroundJump`, and the one the body is making: how high, and how long it has moved since (seconds).
-  // The suspension still reaches the floor for a few steps. Until it lets go the motor keeps the height, nothing else takes the
-  // body (a vault would pull it back down) and Space is spent (the core would add its jump to this one).
-  let request: { height: number; onLaunch?: () => void } | null = null, takeoff: { height: number; moved: number } | null = null
-  /** What the body can do, with the height of the jump it is making. */
-  const able = (): Can => takeoff ? { ...can, jump: takeoff.height } : can
+  const motorNow = () => `${flying()}${canopy}${jet.on}${able().jump}`
+  // A jump asked for by `requestGroundJump`, and the one the body is making: how high, and how long it has moved since (seconds,
+  // 0 until a step or the page has made it). It lasts until the body stands or something stops it, whatever befalls the body
+  // meanwhile. The suspension still reaches the floor for a few steps: while it does nothing else takes the body (a vault would
+  // pull it back down) and Space is spent (the core would add its jump to this one).
+  let request: { height: number; onLaunch?: () => void } | null = null, launch: { height: number; moved: number } | null = null
+  /** What the body can do, with the height of the jump it is making till it is off the floor. */
+  const able = (): Can => launch && !(off && launch.moved) ? { ...can, jump: launch.height } : can
   // (Told the same motor again the core's suspension settles anew, and a tap would be a lower jump than Space.)
-  const takeOff = (to: typeof takeoff) => { const was = able().jump; takeoff = to; if (able().jump !== was) tellCan() }
-  /** Something else has the body now. A jump the core has been told of and has not stepped yet is one of ordinary height. */
-  const endTakeoff = () => {
-    if (flung?.ago === 0) flung.vel[1] -= jumpSpeedOf(able()) - jumpSpeedOf(can)
+  const tellNew = () => { if (motorNow() !== flyingMotor) tellCan() }
+  /** Something has happened to the body. A jump it has not made yet is one of ordinary height; one it has made goes on. */
+  const interrupt = () => {
     request = null
-    takeOff(null)
+    if (!launch || launch.moved) return
+    if (flung?.ago === 0) flung.vel[1] -= jumpSpeedOf(able()) - jumpSpeedOf(can)
+    launch.height = can.jump
+    tellNew()
+  }
+  /** The body stands, or is another's or elsewhere: nothing that was sent, seen or reckoned of the jump is left. */
+  const endLaunch = () => {
+    if (!launch) return
+    launch = null
+    sent.jump = inStep.jump = sure[1] = false
+    going[1] = 0
+    if (flung) flung.vel[1] = 98 * can.fall * flung.ago
+    tellNew()
   }
   const tellCan = () => { if (id) { flyingMotor = motorNow(); o.send({ motor: { id, numbers: numbers(motorOf(able(), flying(), canopy, jet.on)) }, ways: { id, fall: can.fall, climb: can.climb }, down: { id, way: can.down ?? [0, 0, 0], cling: can.cling } }) } }
   /** How high the feet were when they last stood on something, and the highest they have been since (cells). */
@@ -923,7 +935,7 @@ export function person(o: {
   }
   /** Lets go of whatever it climbs: struck, put down, or something else has the body. It falls from there. */
   /** What was on its way to the core and what it was drawn between are for a body that walks. */
-  const sayNothing = () => { emote(null); drew = null; drawnAt = null; flung = null; sent = unsaid(); inStep = unsaid(); settling.fill(0) }
+  const sayNothing = () => { endLaunch(); emote(null); drew = null; drawnAt = null; flung = null; sent = unsaid(); inStep = unsaid(); settling.fill(0) }
   /** A move has the body: it is where that says. */
   const taken = (by: Posed) => {
     if (!posed) sayNothing()
@@ -940,7 +952,7 @@ export function person(o: {
   /** What the player asks of the hands and feet, for traverse.ts. */
   const asksOf = (wish: Asks['wish'], jumps: boolean, isPressed: boolean): Asks => ({
     feet: posed ? posed.feet : shownFeet ?? feet()!.at, speed: posed ? posed.speed : carried ? carried.vel : feltAt, yaw: (Number.isNaN(pivotTarget) ? heading : pivotTarget) + Math.PI / 2, wish,
-    jump: jumps, pressed: isPressed, crouch: crouching || actions.held(o.input, 'crouch') || o.input.held('ControlLeft'), off: off || takeoff !== null, top: paceArmed(), ...(swim.wet ? { water: SEA } : {}),
+    jump: jumps, pressed: isPressed, crouch: crouching || actions.held(o.input, 'crouch') || o.input.held('ControlLeft'), off: off || launch !== null, top: paceArmed(), ...(swim.wet ? { water: SEA } : {}),
   })
   /** Where a body asked for, and not heard of yet, will have its head (cells). */
   const headAsked: [number, number, number] = [0, 0, 0]
@@ -984,7 +996,7 @@ export function person(o: {
     // (From the ground it lifts from the walk it was in; its fall is what it was falling at.)
     if (!jet.ignite([feltAt[0], off ? feltAt[1] : 0, feltAt[2]])) return false
     canopy = false; crouching = false; jump = false; endPivot(true)
-    endTakeoff()
+    interrupt()
     emote(null)
     tellCan()
     o.wake()
@@ -1007,7 +1019,8 @@ export function person(o: {
   let keepsHeld = false
   const walk = (to: boolean, streamingGround = false, from?: { readonly x: number; readonly y: number; readonly z: number }, keepHeld = false) => {
     if (to === on) return
-    endTakeoff()
+    request = null
+    endLaunch()
     emote(null)
     swim.leave('seat')
     on = to
@@ -1048,7 +1061,7 @@ export function person(o: {
       key: (code) => {
         if (jet.on && actions.matches('jump', code)) return true
         // (What it is for is known in the frame: over something, up it, off the ground, or a canopy.)
-        if (actions.matches('jump', code)) { if (!takeoff) pressed = ownTime; return true }
+        if (actions.matches('jump', code)) { if (off || !launch) pressed = ownTime; return true }
         if (actions.matches('cameraView', code)) { view = view === 'behind' ? 'head' : 'behind'; return true }
         return false
       },
@@ -1150,7 +1163,7 @@ export function person(o: {
     down(seconds) {
       if (seconds > 0) {
         letGo()
-        endTakeoff()
+        interrupt()
         downUntil = playClock.now() + seconds * 1000
         gettingUpAt = -1
       } else {
@@ -1159,7 +1172,7 @@ export function person(o: {
       }
     },
     get out() { return out },
-    set out(to) { if (to) endTakeoff(); out = to },
+    set out(to) { if (to) interrupt(); out = to },
     flinch(way) {
       const now = playClock.now() / 1000, long = Math.hypot(way[0], way[1], way[2])
       // (Held under fire they reel again, and are not shaken at every round.)
@@ -1171,7 +1184,7 @@ export function person(o: {
     get tumble() { return tumble },
     set tumble(p) {
       endPivot(true)
-      if (p) { putOut(); letGo(); endTakeoff(); swim.leave('carried'); if (!tumble) emote(null); comingFrom = null; cameBy.fill(0); intoHead = false }
+      if (p) { putOut(); letGo(); interrupt(); swim.leave('carried'); if (!tumble) emote(null); comingFrom = null; cameBy.fill(0); intoHead = false }
       else if (on && tumble) { comingFrom = [o.pose.x * M, o.pose.y * M, o.pose.z * M]; intoHead = view === 'head'; heading = tumble.yaw - Math.PI / 2; eyeY = NaN }
       tumble = p
     },
@@ -1183,7 +1196,7 @@ export function person(o: {
       if (p) { comingFrom = null; cameBy.fill(0); intoHead = false }
       else if (on && carEntryPose) { comingFrom = [o.pose.x * M, o.pose.y * M, o.pose.z * M]; intoHead = view === 'head'; eyeY = NaN }
       carEntryPose = p
-      if (p) { putOut(); letGo(); endTakeoff(); swim.leave('seat'); emote(null) }
+      if (p) { putOut(); letGo(); interrupt(); swim.leave('seat'); emote(null) }
       // Leaving the Seat camera resets the view to the car's forward
       // direction. Carry the visible exterior heading into the walker.
       if (on && p && !p.frame) heading = p.yaw - Math.PI / 2
@@ -1194,7 +1207,7 @@ export function person(o: {
       const to: [number, number, number] = [feet[0], feet[1] + com[1] + LEG, feet[2]]
       // (Its own legs hold it a little off the road: only a step away is worth putting it right.)
       if (Math.hypot(to[0] - at[0], to[2] - at[2]) < 0.3 && Math.abs(to[1] - at[1]) < 1.5) return
-      endTakeoff()
+      endLaunch()
       o.send({ place: { id, at: to, rot: [0, -Math.sin(heading / 2), 0, Math.cos(heading / 2)] } })
       o.wake()
     },
@@ -1302,9 +1315,12 @@ export function person(o: {
         }
         feetKnown = true
       }
-      // (Stopped, it rises at less than half of what it left with, over the whole answer. A step from before the jump says nothing
-      // of it, and where the page had walked the body to, nothing of how fast it rises.)
-      if (takeoff && took > 0 && !sent.jump && (off || (takeoff.moved += took) >= TAKEOFF_MOST || (!wasCarried && feltAt[1] < jumpSpeedOf(able()) / 2))) takeOff(null)
+      // (On the floor it is over once it rises at less than half of what it left with, over the whole answer. A step from before the
+      // jump says nothing of it, and where the page had walked the body to, nothing of how fast it rises.)
+      if (launch && took > 0 && !sent.jump) {
+        launch.moved += took
+        if (!off && (launch.moved >= TAKEOFF_MOST || (!wasCarried && feltAt[1] < jumpSpeedOf(able()) / 2))) endLaunch()
+      }
       if (motorNow() !== flyingMotor) { flyingMotor = motorNow(); o.send({ motor: { id, numbers: numbers(motorOf(able(), flying(), canopy, jet.on)) } }) }
     },
     drawn,
@@ -1362,7 +1378,7 @@ export function person(o: {
       // Its canopy goes under, and is of no more use to it.
       if (canopy && footY !== undefined && footY < SEA - 3) canopy = false
       // (Nor does the sea do anything to one that is dead already.)
-      if (o.dead?.()) { swim.leave('death'); endTakeoff() }
+      if (o.dead?.()) { swim.leave('death'); interrupt() }
       else if (at && !aloft && !jet.on && !canopy && !tumble && !carEntryPose && !tilted()) {
         const drowns = swim.step(dt * scale, { feet: posed ? posed.feet : feet()!.at, off, climbs: posed !== null })
         if (drowns) onDrown?.(drowns, feet()!.at)
@@ -1532,17 +1548,18 @@ export function person(o: {
         }
         ask = { id, heading, go: posed ? 0 : Math.min(1, long), side: 0, rise: 0, jump: false }
         pressed = -Infinity; jump = false
-      } else if (requested && ask && at && !o.own && !off && !takeoff && pressed === -Infinity && !isDown && lying <= 0.35 && !out && !o.dead?.() && !tilted() && !tumble && !carEntryPose && !canopy && can.fly === 0 && !swim.wet && !jet.on) {
+      } else if (requested && ask && at && !o.own && !off && !launch && pressed === -Infinity && !isDown && lying <= 0.35 && !out && !o.dead?.() && !tilted() && !tumble && !carEntryPose && !canopy && can.fly === 0 && !swim.wet && !jet.on) {
         // (Up from a seat or out of an emote, as Space has it.)
         emote(null)
-        takeOff({ height: requested.height, moved: 0 })
+        launch = { height: requested.height, moved: 0 }
+        tellNew()
         ask.jump = true
         requested.onLaunch?.()
       } else if (pressed > -Infinity && !climbs?.waits) {
         // Not for climbing: a canopy where there is room for one, else a jump, from the floor or a moment past its edge.
         if (open()) pressed = -Infinity
-        else if (!off || ownTime - pressed > JUMP_KEPT) { jump = !off; pressed = -Infinity }
-        else if (playClock.now() / 1000 - airborne < COYOTE && feltAt[1] < 5 && !swim.wet) { shove([0, jumpSpeedOf(can) - feltAt[1], 0]); airborne = 0; pressed = -Infinity }
+        else if (!off || ownTime - pressed > JUMP_KEPT) { jump = !off && !launch; pressed = -Infinity }
+        else if (!launch && playClock.now() / 1000 - airborne < COYOTE && feltAt[1] < 5 && !swim.wet) { shove([0, jumpSpeedOf(can) - feltAt[1], 0]); airborne = 0; pressed = -Infinity }
         if (jump && ask) ask.jump = true
       }
       let pushedOut = false
@@ -1610,8 +1627,11 @@ export function person(o: {
             const tells = put !== null && carried.grounded && ask.jump
             walkOn(dt * scale, ask)
             if (!tells) ask.jump = jump = false
-            // (After a late answer the core is given the body at the speed it has here: nothing is left to wait for.)
-            if (takeoff && stepOut && ownTime - outSince > AHEAD_MOST) takeOff(null)
+            // (The jump is the page's own unless the core has still to make it. After a late answer it is given the body as it is here.)
+            if (launch && (!(sent.jump || inStep.jump || ask.jump) || (stepOut && ownTime - outSince > AHEAD_MOST))) {
+              launch.moved += dt * scale
+              if (!off) endLaunch()
+            }
           }
         }
       }

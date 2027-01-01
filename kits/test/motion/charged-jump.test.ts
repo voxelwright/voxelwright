@@ -474,7 +474,7 @@ for (const [name, interrupt] of interruptions) {
       // The core already has the jump, as after ordinary Space: it makes an ordinary one.
       const rose = rise(480)
       assert.ok(rose < 8, `rose ${rose}`)
-      assert.equal(fired, again ? 1 : 0)
+      assert.equal(fired, 0)
     }
   })
 }
@@ -724,4 +724,72 @@ test('240 Hz • released while late answers turn quick again: one launch, and S
     for (let i = 0; i < (height > 8 ? 240 : 120); i++) { pad.frame(i === after ? ['KeyW', 'Space'] : ['KeyW']); apex = Math.max(apex, me.feet!.at[1] - from) }
     assert.ok(fired === 1 && apex > height * 0.8 && apex < height + 1, `${height} cells, ${late} late, phase ${phase}, Space ${after} on: rose ${apex}`)
   }
+})
+
+// What is left of a launch once it is over can only be seen in the next jump (or when the page has to take the body over).
+test('60 Hz • a launch stopped by a roof adds nothing to Space when the third answer is late', () => {
+  for (const poses of [false, true]) for (const late of [0, 8]) {
+    const { me, pad, action, frame } = rig(60, { poses }), roof = [[-60, 18, -60, 60, 20, 200]]
+    for (let i = 0; i < 60; i++) frame(i >= 10, ['KeyW'])
+    pad.put(roof, 8)
+    assert.equal(action.step(false, 8 / 120, () => me.frame(8 / 120)), 60)
+    assert.equal(pad.physics(undefined, 8), 8)
+    assert.ok(!me.aloft)
+    pad.put(roof, 0)
+    const from = me.feet!.at[1]
+    let apex = 0
+    for (let i = 0; i < 130; i++) { pad.late = i === 2 ? late : 0; pad.frame(i ? ['KeyW'] : ['KeyW', 'Space']); apex = Math.max(apex, me.feet!.at[1] - from) }
+    assert.ok(apex > (late ? 0 : 6.5) && apex < 8, `poses ${poses}, ${late} late: rose ${apex}`)
+  }
+})
+
+test('240 Hz • up at once after an interruption, Space does not add to the launch the solver has made', () => {
+  for (const [name, interrupt] of [...interruptions, ['nothing', () => {}]] as typeof interruptions) for (const after of [0, 1, 2, 3]) {
+    const { me, pad, frame, rise } = rig(240), from = me.feet!.at[1]
+    if (pad.frame() === 1) pad.frame()
+    me.requestGroundJump(60)
+    assert.equal(pad.frame(), 1, 'one solver step on release')
+    for (let i = 0; i < after; i++) frame()
+    interrupt(me)
+    const apex = me.feet!.at[1] - from + rise(320, ['Space'])
+    // (Under a jetpack for that moment it is put out again with the speed it had.)
+    assert.ok(apex < 61, `${name}, Space ${after} on: rose ${apex}`)
+  }
+})
+
+test('whatever ended a launch, the next ordinary jump is no higher than an ordinary one', () => {
+  const ends: [string, (me: Me) => void][] = [...interruptions, ['nothing else', () => {}], ['place', me => { const [x, y, z] = me.feet!.at; me.standAt([x + 4, y, z]) }], ['new body', me => { me.walk(false); me.walk(true) }]]
+  const told: string[] = []
+  let cases = 0
+  for (const fps of [30, 60, 240]) for (const poses of [false, true]) for (const roof of [0, 18, 24]) for (const [name, end] of ends) for (const count of [0, 1, 8]) {
+    // Answers prompt, or one of the first four after Space late, or all of them.
+    for (const [which, seconds] of [[-1, 0], [0, 0.13], [1, 0.13], [2, 0.13], [3, 0.2], [Infinity, 0.06]] as const) {
+      // One case in thirteen, which still meets every value of each: all of them take most of a minute.
+      if (cases++ % 13) continue
+      const rise = (launched: boolean) => {
+        const pad = workerPad({ fps, poses }), { me } = pad, walk = ['KeyW'], over = [[-60, roof, -60, 60, roof + 2, 200]]
+        for (let i = 0; i < fps / 3; i++) pad.frame(walk)
+        if (roof) pad.put(over, 8)
+        if (launched) me.requestGroundJump(60)
+        me.frame(1 / fps)
+        pad.physics(undefined, count)
+        end(me)
+        let waited = 0
+        do { pad.frame(walk); waited++ } while (waited < fps * 3 && (!me.feet || me.aloft || me.isDown || waited < fps * (roof ? 0.1 : 1.3)))
+        if (roof) pad.put(over, 0)
+        const from = me.feet!.at[1]
+        let apex = 0
+        for (let i = 0; i < fps; i++) {
+          pad.late = i === which || which === Infinity ? Math.round(seconds * fps) : 0
+          pad.frame(i ? walk : ['KeyW', 'Space'])
+          if (me.feet) apex = Math.max(apex, me.feet.at[1] - from)
+        }
+        return apex
+      }
+      // The same in every other way, with no launch before it. Where a step falls in the frame is worth about a cell.
+      const after = rise(true), ordinary = rise(false)
+      if (after > ordinary + 1.5 || (which < 0 && after < 6)) told.push(`${fps} Hz, poses ${poses}, roof ${roof}, ${name}, ${count} steps, answer ${which} late: rose ${after.toFixed(2)}, an ordinary one ${ordinary.toFixed(2)}`)
+    }
+  }
+  assert.deepEqual(told.slice(0, 20), [], `${told.length} of ${Math.ceil(cases / 13)}`)
 })

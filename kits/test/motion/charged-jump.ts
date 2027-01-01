@@ -86,8 +86,9 @@ type Page = Parameters<typeof person>[0]
  * time, answered `late` frames after it was asked. Bodies come and go as the
  * person asks. `physics` alone is an answer that comes before the next frame,
  * of the time since the last one or of so many solver steps.
+ * With `poses` the person also hears where it is to be drawn, as in a live page.
  * The play clock goes by the frames, not by how fast the test runs. */
-export function workerPad({ fps, blocks = [], ...page }: { fps: number; blocks?: number[][] } & Pick<Partial<Page>, 'own' | 'dead'>) {
+export function workerPad({ fps, blocks = [], poses = false, ...page }: { fps: number; blocks?: number[][]; poses?: boolean } & Pick<Partial<Page>, 'own' | 'dead'>) {
   const { core, put, me: { id: first } } = course({ fps, blocks: blocks as never[] })
   core.living_vanish(first)
   const keys = new Set<string>()
@@ -128,7 +129,12 @@ export function workerPad({ fps, blocks = [], ...page }: { fps: number; blocks?:
       const words = core.bodies_advance(count / 120), steps: number = core.bodies_last_steps()
       owed = 0
       const told = change(structuredClone(read(new Uint32Array(core.memory.buffer, core.bodies_words(), words))))
-      reply = () => me.heard({ step: true, steps, bodies: 1, ...(figure ? { figure, spawned: figure } : {}) } as Parameters<typeof me.heard>[0], told)
+      const ptr = core.bodies_draw_moves(), drawn = new Uint32Array(core.memory.buffer, ptr, 2 + new Uint32Array(core.memory.buffer, ptr, 2)[1]).slice()
+      const simDt: number = core.bodies_last_pose_dt(), horizon: number = core.bodies_pose_horizon()
+      reply = () => {
+        me.heard({ step: true, steps, bodies: 1, ...(poses ? { drawMoves: drawn, simDt, poseHorizon: horizon } : {}), ...(figure ? { figure, spawned: figure } : {}) } as Parameters<typeof me.heard>[0], told)
+        if (poses) for (const m of read(drawn).moves) if (m.id === me.id) me.drawn(m.pos, simDt, horizon)
+      }
       due = frames + pad.late
       if (!pad.late) { reply(); reply = null }
       return steps
