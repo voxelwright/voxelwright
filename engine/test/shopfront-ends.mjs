@@ -59,6 +59,7 @@ if (!existsSync(join(root, 'current.json'))) console.log('shopfront-ends: made s
 else {
   const { release } = JSON.parse(readFileSync(join(root, 'current.json')))
   const { exports: c } = await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(process.env.CORE ?? join(here, 'page/core.wasm'))))
+  // Not openCity (#3229): painted fronts are on the tiles' own buildings; the page's city has generated houses on these streets, and no painted front.
   c.bay_begin()
   for (let x = 205; x <= 208; x++) for (let z = 262; z <= 267; z++) {
     const tile = readFileSync(join(root, 'releases', release, 'tiles/0', `${x}_${z}.bay`)), at = c.bay_room(tile.length)

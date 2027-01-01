@@ -73,6 +73,7 @@ function run(scene, warm) {
     target: i === 49 ? cut(28, 77, 27) : cut(4 + 8 * (i % 7), 77, 4 + Math.floor(i / 7) * 8),
   })) : demolitionShots(scene)
   const { maxBodies, maxFires, moverKeeps } = BUDGETS.ultra
+  // Not openCity (#3229): a mover's core with the page's budget, and only what is shot at: the generated houses and the nine tiles round them.
   c.bay_begin()
   c.world_budget(0, moverKeeps, maxBodies, maxFires)
   c.bodies_keep_settle_region(1)

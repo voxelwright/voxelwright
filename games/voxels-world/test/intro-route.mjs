@@ -232,6 +232,7 @@ const wasm = process.env.INTRO_ROUTE_CORE ?? join(here, 'page', 'core.wasm')
 if (existsSync(wasm)) {
   const { place } = await import('../../../engine/page/bay.ts'), { bridgesBin } = await import('../../../engine/sf/bridges.ts'), { loadLandmarksInto } = await import('../../../engine/sf/landmarks.ts')
   const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(wasm)))).exports
+  // Not openCity (#3229): the decks come from this checkout's sources or INTRO_ROUTE_BRIDGES, so they are judged with no build, and tiles are dropped along 13 km.
   api.bay_begin()
   loadLandmarksInto(api)
   for (const h of JSON.parse(readFileSync(join(here, 'sf', 'heroes.json'), 'utf8'))) {

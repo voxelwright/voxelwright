@@ -1365,3 +1365,18 @@ test('whatever the page comes to give its cores, the city in node gives too (#30
   assert.deepEqual(named(cores[1]).filter((name) => name !== 'world_budget' && name !== 'bay_cook').sort(), surveys.toSorted())
   assert.deepEqual(cores[1].calls[0], ['world_budget', ...budget])
 })
+
+test('a script that loads city tiles without openCity says why, and none loads again what openCity gave (#3229)', () => {
+  const source = (stem) => read(['.ts', '.mjs'].map((ext) => stem + ext).find((path) => existsSync(join(ROOT, path))) ?? `${stem}.ts`)
+  // Those #3229 went through. Made-up tiles in other tests are no city, and are not asked.
+  for (const stem of [
+    ...['blast-mover', 'city-demolition', 'demolition-core', 'shop-front', 'shop-front-blast', 'shopfront-ends'].map((name) => `engine/test/${name}`),
+    ...['bridge-road', 'intro-route', 'intro-set-pieces'].map((name) => `games/voxels-world/test/${name}`), 'scripts/audit-course',
+  ]) {
+    const text = source(stem)
+    if (/\bbay_load\b/.test(text)) assert.match(text, /^ *\/\/ Not openCity \(#3229\): .{20,}\n *\w+\.bay_begin\(\)/m, `${stem} loads city tiles itself: use openCity (engine/test/lib/city.ts), or say over its bay_begin() why not`)
+  }
+  const boards = source('games/voxels-world/places/sf/ad-boards/place')
+  assert.match(boards, /\bcity\.world\(/)
+  assert.doesNotMatch(boards, /\bbay_(kerbs|bridges|load)\b/, 'openCity has loaded the kerbs and the bridges already')
+})
