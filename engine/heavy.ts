@@ -50,7 +50,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 /** What a job runs on: jobs of one class share its slots. */
@@ -378,7 +378,7 @@ export function readGpuApps({ fresh = false }: { fresh?: boolean } = {}): GpuApp
       if (!Array.isArray(rows)) return null
       return rows.flatMap((row: Partial<GpuApp> | null) => {
         const pid = Number(row?.pid), vramMb = Number(row?.vramMb)
-        return Number.isInteger(pid) && pid > 0 && Number.isFinite(vramMb) && vramMb >= 0 ? [{ pid, vramMb: Math.round(vramMb) }] : []
+        return Number.isSafeInteger(pid) && pid > 0 && Number.isFinite(vramMb) && vramMb >= 0 ? [{ pid, vramMb: Math.round(vramMb) }] : []
       })
     } catch { return null }
   }
@@ -388,7 +388,8 @@ export function readGpuApps({ fresh = false }: { fresh?: boolean } = {}): GpuApp
   const r = spawnSync('nvidia-smi', ['--query-compute-apps=pid,used_memory', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 })
   const value = r.status !== 0 ? null : (r.stdout ?? '').split('\n').flatMap((line) => {
     const m = /^\s*(\d+)\s*,\s*(\d+)\s*$/.exec(line)
-    return m && Number(m[1]) > 0 ? [{ pid: Number(m[1]), vramMb: Number(m[2]) }] : []
+    const pid = Number(m?.[1]), vramMb = Number(m?.[2])
+    return Number.isSafeInteger(pid) && pid > 0 && Number.isFinite(vramMb) ? [{ pid, vramMb }] : []
   })
   cachedApps = { at: now, value }
   return value
@@ -1622,11 +1623,11 @@ export function outsideGpuProcs(live: Ticket[], { apps = readGpuApps(), procs, p
   return { totalMb: found.reduce((sum, p) => sum + p.vramMb, 0), count: found.length, procs: found.slice(0, maxEntries) }
 }
 
-/** The line for it, or null while it is too little to matter. `utilPct` is of the whole card, jobs of the queue included. */
-export function formatOutsideGpu(summary: OutsideGpuSummary | null, utilPct?: number | null): string | null {
+/** The line for it, or null while it is too little to matter. How busy the card is says nothing of who keeps it so, and is not in it. */
+export function formatOutsideGpu(summary: OutsideGpuSummary | null): string | null {
   if (!summary || summary.totalMb < 512) return null
   const { totalMb, count, procs } = summary, shown = procs.slice(0, 5), more = count - shown.length
-  return `outside GPU (${count} ${count === 1 ? 'process' : 'processes'}, ${(totalMb / 1024).toFixed(1)} GB VRAM${Number.isFinite(utilPct) ? `, ${utilPct}% util` : ''}): ${shown.map((p) => `${p.vramMb} MB pid ${p.pid} ${p.label}`).join(', ')}${more > 0 ? `, +${more} more` : ''}`
+  return `outside GPU (${count} ${count === 1 ? 'process' : 'processes'}, ${(totalMb / 1024).toFixed(1)} GB VRAM): ${shown.map((p) => `${p.vramMb} MB pid ${p.pid} ${p.label}`).join(', ')}${more > 0 ? `, +${more} more` : ''}`
 }
 
 /** The machine's load over the last minute, or null where it cannot be read. */
@@ -1686,7 +1687,9 @@ function watchOutsideGpu(t: Ticket) {
       try {
         // The processes before and after nvidia-smi: a job's own that began or ended meanwhile would have no parent, and be taken for one outside. The earlier record counts, as it has the parent that may be gone since.
         const live = [...liveTickets({ readOnly: true }), t], before = readProcLinks(procDir), apps = readGpuApps({ fresh: true })
-        const seen = outsideGpuProcs(live, { apps, procs: apps?.length ? [...readProcLinks(procDir), ...before] : before, procDir, maxEntries: Infinity })
+        const procs = apps?.length ? [...readProcLinks(procDir), ...before] : before, there = new Set(procs.map((p) => p.pid))
+        // One that is in neither came and went meanwhile. Whose it was is not known, and it may be the job's: a program that stays is seen at the next look.
+        const seen = outsideGpuProcs(live, { apps: apps && apps.filter(({ pid }) => there.has(pid)), procs, procDir, maxEntries: Infinity })
         if (!seen) return
         outsideVramPeakMb = Math.max(outsideVramPeakMb, seen.totalMb)
         outsideGpuCount = Math.max(outsideGpuCount, seen.count)
@@ -1713,7 +1716,7 @@ export function outsideGpuNote({ outsideVramPeakMb: peakMb, outsideGpuCount: pro
 export function submitVramAdvice(cls: JobClass, vramMb: number, headroomMb: number, live: Ticket[], vram: Vram | null, outsideGpu?: OutsideGpuSummary | null): string | null {
   const needMb = vramMb + headroomMb
   if (cls !== 'gpu' || !vram || !(vram.freeMb < needMb) || live.some((t) => t.cls === 'gpu' && t.state === 'running')) return null
-  const outside = formatOutsideGpu(outsideGpu === undefined ? outsideGpuProcs(live) : outsideGpu, vram.utilPct)
+  const outside = formatOutsideGpu(outsideGpu === undefined ? outsideGpuProcs(live) : outsideGpu)
   const fix = needMb > vram.totalMb ? `it and the headroom want ${needMb} MB, more than the card's ${vram.totalMb} MB` : `to wait for it, run node engine/heavy.ts wait-vram ${needMb} before submitting`
   return `heavy: note: only ${vram.freeMb} MB VRAM is free now${outside ? ` — ${outside}` : ''}; the first GPU job does not wait on VRAM: ${fix}`
 }
@@ -1767,12 +1770,17 @@ async function waitVram(args: string[]) {
     else if (!json) console.log(`heavy: ${text} after ${secs(waitedMs)}${outside ? ` — ${outside}` : ''}`)
     return code
   }
+  const late = () => Date.now() - began >= maxMs
+  const timeout = () => end(STILL_GOING, `${vram?.freeMb ?? '?'} MB VRAM free and not ready in time (needs ${needMb} MB, ${reached}/${streak} readings)`)
   for (let look = 0; ; look++) {
+    if (look && late()) return timeout()
     const seen = read(look)
     if (seen) {
       vram = seen
       misses = 0
       if (needMb > seen.totalMb) return end(2, `${needMb} MB is more than the card's ${seen.totalMb} MB`)
+      // (nvidia-smi can take a second: a reading that came too late does not count.)
+      if (late()) return timeout()
       reached = seen.freeMb >= needMb ? reached + 1 : 0
       if (reached >= streak) return end(0, `${seen.freeMb} MB VRAM free (needs ${needMb} MB, ${streak} ${streak === 1 ? 'reading' : 'readings in a row'})`)
     } else {
@@ -1780,20 +1788,19 @@ async function waitVram(args: string[]) {
       misses++
       if (!vram || misses >= VRAM_MISSES) { vram = null; return end(2, 'nvidia-smi does not say how much VRAM is free') }
     }
-    const left = maxMs - (Date.now() - began)
-    if (left <= 0) return end(STILL_GOING, `still ${vram.freeMb} MB VRAM free (needs ${needMb} MB, ${reached}/${streak} readings)`)
+    if (late()) return timeout()
     if (!json && Date.now() - said > 30_000) {
       said = Date.now()
       const outside = formatOutsideGpu(outsideNow())
       console.log(`heavy: waiting for ${needMb} MB VRAM: ${vram.freeMb} MB free, ${reached}/${streak} readings${outside ? ` — ${outside}` : ''}`)
     }
     // (A longer timer than that would end at once.)
-    await sleep(Math.min(intervalMs, left, 2 ** 31 - 1))
+    await sleep(Math.min(intervalMs, Math.max(0, maxMs - (Date.now() - began)), 2 ** 31 - 1))
   }
 }
 
 /** Whether `cwd` is not in `worktree`: another checkout's heavy.ts was called from there. */
-const cwdOutside = (worktree: string, cwd: string) => { const rel = relative(worktree, cwd); return rel.startsWith('..') || isAbsolute(rel) }
+const cwdOutside = (worktree: string, cwd: string) => { const rel = relative(worktree, cwd); return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel) }
 /** Where a job was submitted from, in short: the checkout and the folder in it, or the folder alone when it is in none of that checkout. */
 export function formatWhere(worktree: string, cwd: string) {
   if (cwdOutside(worktree, cwd)) return basename(cwd)
@@ -1826,7 +1833,7 @@ function status({ last = 10, json = false }: { last?: number; json?: boolean } =
   waiting.forEach((t, i) => out.push(`  ${i + 1}. ${t.id}  ${name(t)}  ${where(t)}  waiting ${secs(now - t.submitted)}${t.vramMb ? ` vram ${t.vramMb} MB` : ''} ram ${ramNeed(t)} MB${t.prio ? ` prio ${t.prio > 0 ? 'high' : 'low'}` : ''} — ${t.waitReason ?? 'ready'}`))
   const outside = formatOutsideQueue(outsideQueue)
   if (outside) out.push(outside)
-  const onCard = formatOutsideGpu(outsideGpu, vram?.utilPct)
+  const onCard = formatOutsideGpu(outsideGpu)
   if (onCard) out.push(onCard)
   const others = (list: LockHolder[]) => list.filter((l) => !l.queue)
   out.push(`lanes still on flock (${LEGACY_LOCK}): ${others(legacy.held).map((l) => `holding pid ${l.pid} ${l.what.slice(0, 100)}`).join('; ') || 'none holding'}; ${others(legacy.waiting).length} waiting`)

@@ -1296,8 +1296,8 @@ try {
     is(ask(env, '[h.probeGpuVram(), h.probeGpuVram(), h.readGpuApps(), h.readGpuApps()].length') === 4 && times(), 2, 'each question is asked once in 1.5 s')
     rmSync(asked)
     is(ask(env, '[h.probeGpuVram(), h.probeGpuVram({ fresh: true }), h.readGpuApps(), h.readGpuApps({ fresh: true })].length') === 4 && times(), 4, 'and again when it must be fresh')
-    writeFileSync(apps, '7, 20000\n8, [N/A]\n[N/A], 5\n\nNo running processes found\n9, 300, 1\n 10 ,  447 \n0, 9\n')
-    is(ask(env, 'h.readGpuApps()'), [{ pid: 7, vramMb: 20000 }, { pid: 10, vramMb: 447 }], 'rows of apps without two numbers are left out')
+    writeFileSync(apps, `7, 20000\n8, [N/A]\n[N/A], 5\n\nNo running processes found\n9, 300, 1\n 10 ,  447 \n0, 9\n11, ${'9'.repeat(400)}\n${'9'.repeat(20)}, 600\n`)
+    is(ask(env, 'h.readGpuApps()'), [{ pid: 7, vramMb: 20000 }, { pid: 10, vramMb: 447 }], 'rows of apps without two numbers, or with one too large to be one, are left out')
     is(ask({ ...env, PATH: home }, '[h.probeGpuVram(), h.readGpuApps(), h.outsideGpuProcs([])]'), [null, null, null], 'without nvidia-smi nothing is known')
     rmSync(asked)
     const said = { ...env, VW_HEAVY_VRAM_FREE_MB: '4000', VW_HEAVY_GPU_UTIL: '42' }
@@ -1340,9 +1340,9 @@ try {
     check(!JSON.stringify(seen).includes('CANARY'), 'and no part of a command line')
 
     const sum = (...mb) => ({ totalMb: mb.reduce((a, b) => a + b, 0), count: mb.length, procs: mb.slice(0, 8).map((vramMb, i) => ({ pid: i + 1, vramMb, label: 'blender' })) })
-    is([formatOutsideGpu(null, 5), formatOutsideGpu(sum(511), 5)], [null, null], 'under 512 MB there is no line')
-    is(formatOutsideGpu(sum(20480), 99), 'outside GPU (1 process, 20.0 GB VRAM, 99% util): 20480 MB pid 1 blender', 'one process')
-    is(formatOutsideGpu(sum(512, 512), null), 'outside GPU (2 processes, 1.0 GB VRAM): 512 MB pid 1 blender, 512 MB pid 2 blender', 'with no load known there is none in it')
+    is([formatOutsideGpu(null), formatOutsideGpu(sum(511))], [null, null], 'under 512 MB there is no line')
+    is(formatOutsideGpu(sum(20480)), 'outside GPU (1 process, 20.0 GB VRAM): 20480 MB pid 1 blender', 'one process')
+    is(formatOutsideGpu(sum(512, 512)), 'outside GPU (2 processes, 1.0 GB VRAM): 512 MB pid 1 blender, 512 MB pid 2 blender', 'two')
     check(formatOutsideGpu(sum(...Array(10).fill(600))).endsWith('600 MB pid 5 blender, +5 more'), 'of ten, five and how many more')
 
     const one = { outsideVramPeakMb: 20480, outsideGpuCount: 1, outsideGpuLabels: ['blender'] }
@@ -1352,12 +1352,12 @@ try {
     is([511, NaN, Infinity, null, undefined].map((mb) => outsideGpuNote({ ...one, outsideVramPeakMb: mb })), Array(5).fill(null), 'and none for less, or an old line')
 
     const vram = (freeMb) => ({ freeMb, totalMb: 24564, usedMb: 24564 - freeMb, utilPct: 99 }), advice = (...more) => submitVramAdvice('gpu', 5000, 2048, ...more)
-    is(advice([], vram(600), sum(20480)), 'heavy: note: only 600 MB VRAM is free now — outside GPU (1 process, 20.0 GB VRAM, 99% util): 20480 MB pid 1 blender; the first GPU job does not wait on VRAM: to wait for it, run node engine/heavy.ts wait-vram 7048 before submitting', 'a full card is told of')
+    is(advice([], vram(600), sum(20480)), 'heavy: note: only 600 MB VRAM is free now — outside GPU (1 process, 20.0 GB VRAM): 20480 MB pid 1 blender; the first GPU job does not wait on VRAM: to wait for it, run node engine/heavy.ts wait-vram 7048 before submitting', 'a full card is told of')
     is(advice([{ cls: 'gpu', state: 'waiting' }, { cls: 'cpu', state: 'running' }], vram(7047), null), 'heavy: note: only 7047 MB VRAM is free now; the first GPU job does not wait on VRAM: to wait for it, run node engine/heavy.ts wait-vram 7048 before submitting', 'also with no program to name')
     is([advice([], vram(7048), null), advice([], null, null), advice([{ cls: 'gpu', state: 'running' }], vram(600), null), submitVramAdvice('cpu', 5000, 2048, [], vram(600), null), submitVramAdvice('gpu', NaN, 2048, [], vram(600), null)], Array(5).fill(null), 'not where it fits, is not known, a GPU job runs already, or for a CPU job')
     check(/want 25048 MB, more than the card's 24564 MB$/.test(submitVramAdvice('gpu', 23000, 2048, [], vram(600), null)), 'and a wait that could never end is not advised')
 
-    is([formatWhere('/w/tree', '/w/tree'), formatWhere('/w/tree', '/w/tree/engine/sf'), formatWhere('/w/queue-checkout', '/home/me/.t3/worktrees/voxelwright/t3-aaa'), formatWhere('/w/tree', '/w/tree-2'), formatWhere('/w/tree', '/w')], ['tree', 'tree/engine/sf', 't3-aaa', 'tree-2', 'w'], 'where a job is from is short, whichever checkout\'s heavy.ts took it')
+    is([formatWhere('/w/tree', '/w/tree'), formatWhere('/w/tree', '/w/tree/engine/sf'), formatWhere('/w/queue-checkout', '/home/me/.t3/worktrees/voxelwright/t3-aaa'), formatWhere('/w/tree', '/w/tree-2'), formatWhere('/w/tree', '/w'), formatWhere('/a/foo', '/a/foo/..cache/sub')], ['tree', 'tree/engine/sf', 't3-aaa', 'tree-2', 'w', 'foo/..cache/sub'], 'where a job is from is short, whichever checkout\'s heavy.ts took it')
   }
   {
     const is = (got, want, what) => check(isDeepStrictEqual(got, want), `${what} (${JSON.stringify(got)})`)
@@ -1373,7 +1373,7 @@ try {
     const apps = [5_000_001, 5_000_002, 5_100_000, 5_100_001].map((pid, i) => ({ pid, vramMb: 20_000 - i * 1000 }))
     const env = { ...baseEnv, VW_HEAVY_PROC: root, VW_HEAVY_VRAM_FREE_MB: '600', VW_HEAVY_GPU_UTIL: '99', VW_HEAVY_GPU_APPS: JSON.stringify(apps) }
     const text = heavy(env, ['status']), json = heavy(env, ['status', '--json']), lines = text.stdout.split('\n')
-    check(lines.includes('outside GPU (2 processes, 38.1 GB VRAM, 99% util): 20000 MB pid 5000001 blender, 19000 MB pid 5000002 process') && lines[0].includes('MB used (600 MB free), 99% util  RAM:'), `status names who outside the queue fills the card, and how busy it is (${lines.find((l) => l.startsWith('outside GPU'))})`)
+    check(lines.includes('outside GPU (2 processes, 38.1 GB VRAM): 20000 MB pid 5000001 blender, 19000 MB pid 5000002 process') && lines[0].includes('MB used (600 MB free), 99% util  RAM:') && text.stdout.split('% util').length === 2, `status names who outside the queue fills the card, and only of the whole card how busy it is (${lines.find((l) => l.startsWith('outside GPU'))})`)
     is(JSON.parse(json.stdout).outsideGpu, { totalMb: 39_000, count: 2, procs: [{ pid: 5_000_001, vramMb: 20_000, label: 'blender' }, { pid: 5_000_002, vramMb: 19_000, label: 'process' }] }, 'and status --json')
     check(!/CANARY/.test(text.out + json.out), 'neither with a name that is not plain')
     check(lines.some((l) => l.includes('  gpu peer  t3-aaa  ')) && !text.stdout.includes('../'), 'a job from another checkout has that one\'s name')
@@ -1410,8 +1410,14 @@ try {
     writeFileSync(apps, '')
     const quiet = submit(env, ['gpu', '--label', 'quiet', '--', process.execPath, '-e', '0']), second = (await logged(home, 2)).find((o) => o.id === quiet.id), plain = JSON.parse(heavy(env, ['overlap', quiet.id, '--json']).stdout)
     is([second?.code, gpuOf(second), plain.outsideGpu, plain.outsideGpuNote], [0, {}, null, null], 'a job with the card to itself has nothing of it')
+    // A page of the job that is there only while nvidia-smi answers: in /proc neither before nor after. Another program stays.
+    const brief = join(home, 'brief'), page = join(root, '5000009'), was = join(home, 'was.txt')
+    mkdirSync(brief)
+    writeFileSync(join(brief, 'nvidia-smi'), `#!/bin/sh\ncase "$1" in --query-gpu=*) echo '20000, 24564, 4564, 50';; *) mkdir '${page}'; echo '5000009 (page) S 1 5000009 5000009 0 -1' > '${page}/stat'; cat '${page}/stat' >> '${was}'; rm -r '${page}'; printf '5000009, 1024\\n5000001, 600\\n';; esac\n`, { mode: 0o755 })
+    const gone = submit({ ...env, PATH: `${brief}:${process.env.PATH}` }, ['gpu', '--label', 'brief', '--', process.execPath, '-e', '0']), passed = (await logged(home, 3)).find((o) => o.id === gone.id)
+    is([existsSync(was), gpuOf(passed)], [true, { outsideVramPeakMb: 600, outsideGpuCount: 1, outsideGpuLabels: ['blender'] }], 'a process that came and went between the looks at /proc is not said to be outside, and one that stays is')
     writeFileSync(apps, '5000001, 9000\n'); rmSync(asked)
-    const cpu = submit(env, ['cpu', '--label', 'cpu', '--', process.execPath, '-e', 'setTimeout(() => {}, 2500)']), third = (await logged(home, 3)).find((o) => o.id === cpu.id)
+    const cpu = submit(env, ['cpu', '--label', 'cpu', '--', process.execPath, '-e', 'setTimeout(() => {}, 2500)']), third = (await logged(home, 4)).find((o) => o.id === cpu.id)
     is([third?.code, gpuOf(third), existsSync(asked)], [0, {}, false], 'and for a CPU job the card is not asked once')
   }
 
@@ -1433,7 +1439,7 @@ try {
     is(json(late), [124, true, { ok: false, timedOut: true, needMb: 6500, streak: 3, reached: 0, vram: card(600), outsideGpu: { totalMb: 20480, count: 1, procs: [{ pid: 5_000_001, vramMb: 20480, label: 'process' }] } }], 'by --max it stops, however long the interval')
     check(late.stderr === '' && late.stdout.trim().split('\n').length === 1, 'with --json that is all it prints')
     const text = run('600', ['6500', '--interval', '0.02', '--max', '0.3'], apps), lines = text.stdout.trim().split('\n'), who = ' — outside GPU (1 process, 20.0 GB VRAM): 20480 MB pid 5000001 process'
-    check(text.code === 124 && lines.length === 2 && lines[0] === `heavy: waiting for 6500 MB VRAM: 600 MB free, 0/3 readings${who}` && lines[1].startsWith('heavy: still 600 MB VRAM free (needs 6500 MB, 0/3 readings) after ') && lines[1].endsWith(who), `in words it says who has the card, once in a while (${lines.join(' | ')})`)
+    check(text.code === 124 && lines.length === 2 && lines[0] === `heavy: waiting for 6500 MB VRAM: 600 MB free, 0/3 readings${who}` && lines[1].startsWith('heavy: 600 MB VRAM free and not ready in time (needs 6500 MB, 0/3 readings) after ') && lines[1].endsWith(who), `in words it says who has the card, once in a while (${lines.join(' | ')})`)
     const ready = run('7000', ['6500', '--interval', '0', '--streak', '1'])
     check(ready.code === 0 && ready.stdout === 'heavy: 7000 MB VRAM free (needs 6500 MB, 1 reading) after 0 s\n', `and when it is ready (${ready.stdout.trim()})`)
 
@@ -1444,6 +1450,12 @@ try {
     delete bare.VW_HEAVY_VRAM_FREE_MB
     const gone = heavy(bare, ['wait-vram', '5'])
     check(gone.code === 2 && gone.stdout === '' && /nvidia-smi does not say/.test(gone.stderr), `and so it is without nvidia-smi (${gone.stderr.trim()})`)
+    // A card slower to answer than there is time: what it says then is too late, however much is free.
+    const slow = join(home, 'slow')
+    mkdirSync(slow)
+    writeFileSync(join(slow, 'nvidia-smi'), `#!/bin/sh\ncase "$1" in --query-gpu=*) sleep 0.2; echo '1000, 24564, 23564, 0';; esac\n`, { mode: 0o755 })
+    const tardy = heavy({ ...bare, PATH: `${slow}:${process.env.PATH}` }, ['wait-vram', '512', '--streak', '1', '--max', '.02', '--json'])
+    is(json(tardy), [124, true, { ok: false, timedOut: true, needMb: 512, streak: 1, reached: 0, vram: { ...card(1000), utilPct: 0 }, outsideGpu: none }], 'a reading that came after --max does not make it ready')
     is(readdirSync(join(home, '.village')), [], 'nothing of the queue is made or touched by any of it')
   }
 
@@ -1453,7 +1465,7 @@ try {
     const env = { ...baseEnv, VW_HEAVY_PROC: join(home, 'proc'), VW_HEAVY_VRAM_FREE_MB: '600', VW_HEAVY_GPU_UTIL: '99', VW_HEAVY_GPU_APPS: '[{"pid":5000001,"vramMb":20480}]' }, quick = ['--', process.execPath, '-e', '0']
     const told = heavy(env, ['submit', 'gpu', '--vram', '5000', ...quick])
     check(told.code === 0 && isDeepStrictEqual(Object.keys(JSON.parse(told.stdout)), ['id', 'runnerPid', 'position', 'log']), 'stdout is the job alone')
-    check(told.stderr === 'heavy: note: only 600 MB VRAM is free now — outside GPU (1 process, 20.0 GB VRAM, 99% util): 20480 MB pid 5000001 process; the first GPU job does not wait on VRAM: to wait for it, run node engine/heavy.ts wait-vram 7048 before submitting\n', `and the note on stderr (${told.stderr.trim()})`)
+    check(told.stderr === 'heavy: note: only 600 MB VRAM is free now — outside GPU (1 process, 20.0 GB VRAM): 20480 MB pid 5000001 process; the first GPU job does not wait on VRAM: to wait for it, run node engine/heavy.ts wait-vram 7048 before submitting\n', `and the note on stderr (${told.stderr.trim()})`)
     await logged(home, 1)
     const own = heavy(env, ['submit', 'gpu', ...quick])
     check(own.stderr.includes('wait-vram 3584 '), 'without --vram it is what the kind takes')
