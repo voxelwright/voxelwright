@@ -1,21 +1,21 @@
 // A damaged look's faces are made off the page's thread (#704, page/refit-look.ts). A crash clips a car's fine skin in the
-// mover's answer, and each clipped look's square faces (fine.ts `thing`, 17 to 22 ms for the kept saloon's million cells)
+// mover's answer, and each clipped look's square faces (fine.ts `thing`, 17 to 22 ms for a saloon's million cells)
 // were made on the page's thread: one part of the race's `mover (living)` holds that G3 lane P4 named.
 //
 //   node engine/test/refit-look.mjs
 //
 // 1. With a smoother to ask, `refitLook` makes no square faces on this thread: the piece keeps its faces, gets the new
 //    cells, and is refitted when the smoother answers.
-// 2. The saloon's own fine look, clipped as a crash clips it: the old way's square faces cost this thread what the
-//    check says, and the new way's call costs it next to nothing.
+// 2. A car's fine look (the frozen 2.5 cm coupe, fixtures/coupe-shell.ts: the saloon has none since #2239), clipped as a
+//    crash clips it: the old way's square faces cost this thread what the check says, and the new way's call costs it
+//    next to nothing.
 // 4. A smoother that never answers (timed out, answered nothing, let go) leaves square faces made here.
 // 3. Faces already made for those cells are used at once; with no smoother, a size that changed, or `?refitnow=1`, the
 //    square faces are made here as before.
 import { strict as assert } from 'node:assert'
-import { readFileSync } from 'node:fs'
+import { fineCarLook } from './fixtures/coupe-shell.ts'
 const { refitLook } = await import('../page/refit-look.ts')
 const { thing } = await import('../page/fine.ts')
-const { unrun } = await import('../page/runs.ts')
 const { clipFineSkin, CUT_SPHERE } = await import('../page/skin-clip.ts')
 
 let n = 0
@@ -41,11 +41,13 @@ await ok('with a smoother, no square faces on this thread; the piece waits for t
   assert.equal(log.asked.length, 1); assert.deepEqual(log.asked[0].waiting, [piece])
 })
 
-await ok('the saloon clipped as a crash clips it: the page\'s thread no longer pays for its square faces', () => {
-  const j = JSON.parse(readFileSync(new URL('../page/valet/saloon.json', import.meta.url), 'utf8'))
-  const f = j.fine[0], size = f.size, kinds0 = unrun(f.runs, size[0] * size[1] * size[2], f.palette)
-  const clipped = clipFineSkin({ kinds: kinds0, size, per: f.per, maskBits: new Uint8Array(j.size[0] * j.size[1] * j.size[2]).fill(1), maskOffset: [0, 0, 0], maskSize: j.size, cutKind: CUT_SPHERE, cutParams: [5, 5, 5, 3], crop: false })
-  assert.ok(clipped.removedCount > 0, 'the clip removed cells')
+await ok('a fine car look clipped as a crash clips it: the page\'s thread no longer pays for its square faces', () => {
+  const { cells, size, per } = fineCarLook()
+  // The body's own 10 cm cells, all there, a bit each: what goes is what the sphere cuts.
+  const maskSize = size.map((n) => Math.ceil(n / per)), maskBits = new Uint32Array(Math.ceil(maskSize[0] * maskSize[1] * maskSize[2] / 32)).fill(0xffffffff)
+  const clipped = clipFineSkin({ kinds: cells, size, per, maskBits, maskOffset: [0, 0, 0], maskSize, cutKind: CUT_SPHERE, cutParams: [5, 5, 5, 3], crop: false })
+  // Exact, as the fixture is frozen: a mask of a byte a cell, not a bit, takes 121,671 and would pass for a clip.
+  assert.equal(clipped.removedCount, 590, 'the clip removed the cells in the sphere and no others')
   const time = (now) => { const { d } = deps({ now }), piece = { born: born(size) }, t0 = performance.now(); refitLook(piece, clipped.kinds, size, undefined, d); return performance.now() - t0 }
   time(true); time(false)
   const before = Math.min(time(true), time(true), time(true)), after = Math.max(time(false), time(false), time(false))

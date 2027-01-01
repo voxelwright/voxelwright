@@ -1380,3 +1380,12 @@ test('a script that loads city tiles without openCity says why, and none loads a
   assert.match(boards, /\bcity\.world\(/)
   assert.doesNotMatch(boards, /\bbay_(kerbs|bridges|load)\b/, 'openCity has loaded the kerbs and the bridges already')
 })
+
+test('npm run typecheck in engine/ is the checker CI runs, not tsc on one config (#3004)', () => {
+  // `tsc --noEmit` judges the Node scripts a page module imports with the page's globals: 36 errors on a clean main.
+  const { typecheck } = JSON.parse(read('engine/package.json')).scripts
+  const [program, script, ...more] = typecheck.split(' ')
+  assert.deepEqual([program, more], ['node', []], `"typecheck" is "${typecheck}": it runs scripts/typescript/check.ts and nothing else, on every config`)
+  assert.equal(resolve(ROOT, 'engine', script), join(ROOT, 'scripts', 'typescript', 'check.ts'))
+  assert.ok(existsSync(resolve(ROOT, 'engine', script)))
+})
