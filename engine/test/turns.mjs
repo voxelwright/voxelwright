@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { standAsideDurationMs } from './kit.mjs'
+import { assertGpuSlot, standAsideDurationMs } from './kit.mjs'
 
 const kit = new URL('./kit.mjs', import.meta.url).href
 const hubMod = new URL('../studio/game-hub.ts', import.meta.url).href
@@ -509,6 +509,47 @@ console.log(JSON.stringify({ out, ours: ours() }))`, { ENGINE_TURN_WAIT: '20' })
 check(late.out.includes('gave up') && late.ours === 0, `turn({ waitMs }) takes nothing once its limit is over, though a turn came free before its next look (${late.out.slice(0, 40)})`)
 check(!!bounded.timedOut && bounded.timedOut.includes(`pid ${bounded.holder}`) && bounded.tookMs < 4000, `turn({ waitMs }) gives up before ENGINE_TURN_WAIT and names the holders (${bounded.tookMs} ms)`)
 check(bounded.ended === 'closed' && bounded.endedMs < 400 && bounded.early === 'closed' && bounded.ours === 0, `turn({ signal }) ends the wait at once with its reason and takes nothing afterwards (${bounded.ended}, ${bounded.endedMs} ms, ${bounded.ours} held)`)
+
+// A CPU slot of the heavy queue opens no browser (#3004): what would open one refuses before a page server or a turn,
+// while every case above passes in such a slot. Were a refusal gone, nothing could start here: no `node` on the PATH for
+// the server, no Chrome at its path and no browsers of Playwright's.
+const slot = process.env.VW_HEAVY_CLASS
+const refusal = (cls) => {
+  if (cls === undefined) delete process.env.VW_HEAVY_CLASS
+  else process.env.VW_HEAVY_CLASS = cls
+  try { assertGpuSlot('a picture'); return null } catch (e) { return e.message } finally {
+    if (slot === undefined) delete process.env.VW_HEAVY_CLASS
+    else process.env.VW_HEAVY_CLASS = slot
+  }
+}
+const said = refusal('cpu')
+check(said === 'refusing a picture inside a heavy.ts cpu slot (VW_HEAVY_CLASS=cpu): submit via "node engine/heavy.ts gpu" (or pass --no-draw to all.mjs)', `assertGpuSlot refuses a CPU slot and says where to go (${said})`)
+check([undefined, '', 'gpu'].every((cls) => refusal(cls) === null), 'assertGpuSlot passes a GPU slot and a run outside the queue')
+for (const [call, what] of [
+  ['launchChrome()', 'Chrome launch'], ['launchChromeServer()', 'Chrome server launch'], ['browsers.chrome()', 'Chrome launch'],
+  ['browsers.webkit()', 'WebKit launch'], ['chrome()', 'Chrome launch'], ['start()', 'browser test'],
+]) {
+  const r = run(`const { browsers, chrome, launchChrome, launchChromeServer, start } = await import(${JSON.stringify(kit)})
+const { existsSync } = await import('node:fs')
+const t0 = Date.now()
+let why = null
+try { await ${call} } catch (e) { why = e.message }
+console.log(JSON.stringify({ why, ms: Date.now() - t0, touched: existsSync(process.env.HOME + '/.village'), places: places().length }))`,
+  { VW_HEAVY_CLASS: 'cpu', ENGINE_KIT: '', ENGINE_SHARED: '', PATH: '/nonexistent', CHROME_EXECUTABLE_PATH: '/nonexistent/chrome', PLAYWRIGHT_BROWSERS_PATH: '/nonexistent' })
+  check(r.why?.startsWith(`refusing ${what} inside a heavy.ts cpu slot`) && r.ms < 2000 && !r.touched && r.places === 0, `${call} refuses a CPU slot at once and takes no turn (${r.ms} ms, ${r.places} places: ${r.why})`)
+}
+// A script that starts its own page server and then asks for a browser is refused too, and its server ends with it.
+{
+  const home = mkdtempSync(join(tmpdir(), 'engine-turns-'))
+  try {
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import { chrome, serve } from ${JSON.stringify(kit)}
+console.log((await serve()).url)
+await chrome()`], { env: { ...process.env, HOME: home, VW_HEAVY_CLASS: 'cpu', ENGINE_KIT: '', CHROME_EXECUTABLE_PATH: '/nonexistent/chrome' }, encoding: 'utf8', timeout: 20_000 })
+    const url = r.stdout.trim().split('\n').at(-1)
+    const answers = /^http/.test(url) && await fetch(url).then(() => true, () => false)
+    check(r.status === 1 && r.stderr.includes('refusing Chrome launch') && /^http/.test(url) && !answers, `a script refused after serve() ends, and its page server with it (ended ${r.status ?? r.signal}, server ${answers ? 'still answers' : 'gone'})`)
+  } finally { rmSync(home, { recursive: true, force: true }) }
+}
 
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('turns: ok')
