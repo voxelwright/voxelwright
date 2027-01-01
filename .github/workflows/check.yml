@@ -57,7 +57,7 @@ jobs:
           emit landmarks "$(match '^(engine/core/(Cargo|src/(landmarks|landmark_shapes|kinds|arch|bay/boundary|bay/query|tree|paged))|engine/sf/(landmark-baker/|landmarks|heroes\.json$|bake-landmarks|far/)|engine/page/(far-own|far-faces|palette|span-fog|weather|march/span(-light)?)\.ts$|engine/test/(landmark-pack|far-own|span-deck|span-light|span-fog)\.mjs$|\.github/workflows/check\.yml$)')"
           emit together "$(match '^(engine/(core/|rules/|serve/|serve\.ts$|world\.ts$|door\.ts$|(mends|put-back|spared)\.ts$|cell-boxes\.ts$|page/(link|told|wire|frames|door|passive|summon|living/parked|act|fired|presence|person|person-track|body-track|car-told|car-entry|car-seat-actor)\.ts$|test/lib/drive-lab\.ts$|test/(all|kit|passive|shared-valet|valet-hill|shoves|honest-place|car-seats|blows-swap|world-fold|world-file|server-mends|fold-mends|blast-reach|wire-compat)\.mjs$|test/wire-compat\.json$|package(-lock)?\.json$)|games/voxels-world/(places/sf/main/(friends-hit|knocked-out|car-entry-runtime)\.ts$|test/(player-hits|driver-hits|knocked-out|car-ways-in)\.mjs$)|\.github/workflows/check\.yml$)')"
           emit streets "$(match '^(kits/|games/voxels-world/|engine/(core/|page/|rules/|runtime/|sf/((placed-things|build|houses|landmarks|tunnels|place-rules|boards)\.(mjs|ts)|boards\.json)$|test/(all|kit|placed-things)\.mjs$|test/lib/drive-lab\.ts$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
-          emit characters "$(match '^(kits/(characters|test)/|engine/(core/|sf/characters/|page/(character-[a-z]+|people|person(-track)?|moves|emotes|play-clock|weapon-(mesh|pose)|living|told|edits|decks)\.ts$|runtime/sim-clock\.ts$|test/(all|kit)\.mjs$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
+          emit characters "$(match '^(kits/(characters|test)/|engine/(core/|sf/(characters|weapons)/|page/(character-[a-z]+|sf-resident-roster|people|person(-track)?|moves|emotes|play-clock|weapon-(mesh|pose)|living|told|edits|decks)\.ts$|runtime/sim-clock\.ts$|test/(all|kit)\.mjs$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
 
   # Required status check: always runs the active root static gates (plus docs-site when guide/ or check scripts change).
   check:
@@ -391,8 +391,10 @@ jobs:
           cache-dependency-path: engine/package-lock.json
       - run: npm --prefix engine ci --ignore-scripts
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
-      - run: node engine/core/build.ts --fast
+      # The runner builds the core itself, and with CI set it would be the release one: two minutes more for the same answers.
       - run: npm --prefix engine run check -- --only character-street,weapon-clearance,character-turns
+        env:
+          CI: ''
 
   # TypeScript only: no install scripts and no Playwright browser download.
   engine-types:
