@@ -31,7 +31,7 @@ const MIST = 420, WASH = [15, 150] as const, DUSTS = 0.12, RINGS = 0.28
 const SPRAY = [0.74, 0.82, 0.88] as const, DUST = [0.42, 0.39, 0.35] as const
 
 export interface JetpackInit {
-  readonly me: Pick<Me, 'on' | 'jet' | 'chest' | 'figure' | 'packed' | 'feet' | 'lift' | 'carEntryPose' | 'emoting' | 'onJet'>
+  readonly me: Pick<Me, 'on' | 'jet' | 'chest' | 'packed' | 'feet' | 'lift' | 'carEntryPose' | 'emoting' | 'onJet'>
   readonly ears: () => { jet(flight: { throttle: number; boost: number; speed: number } | null): void; readonly environment: { jet(event: 'lit' | 'boost' | 'out'): void } } | null | undefined
   readonly smoke: Pick<Puffs, 'steam' | 'dust'>
   /** Drops and mist, drawn drawn-out along the way they fly (the wheels' spray in the rain is the same); absent on phones and low tiers. */
@@ -170,8 +170,7 @@ export const jetpackFeature: JetpackFeature = {
     if (!init || !pack) return []
     pack.step(owed, worn ? init.me.chest : null, init.me.jet)
     owed = 0
-    const fade = init.me.figure.nearEye?.fade
-    for (const part of pack.mounts) { part.ghost = ghost; part.fade = fade }
+    for (const part of pack.mounts) part.ghost = ghost
     const more = jetpackFeature.beside?.()
     if (!more?.length) return pack.mounts
     drawn.length = 0

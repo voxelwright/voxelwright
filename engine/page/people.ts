@@ -18,7 +18,7 @@ import { CARRIED, OWN, WORN, named, type Extra, type Look, type Part } from './w
 import { chance, residents, type Land, type Resident, type Shock } from './residents.ts'
 import { signPainter, type SignPainter } from './sign-paint.ts'
 import type { CharacterRenderer } from './character-renderer.ts'
-import type { EyeView, NearEye } from './character-renderer.ts'
+import { CARRIES, type EyeView, type NearEye } from './character-renderer.ts'
 import type { SfSpecialistSkin } from './sf-resident-roster.ts'
 import {
   WEAPON_GLB_VERTEX_FLOATS,
@@ -32,7 +32,7 @@ import {
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 import type { Carried } from './decks.ts'
 import type { Hold, TakeName } from './traverse.ts'
-import { carriedAmount, drawGhosts, farFrom, GHOST_WGSL, type GhostDraw, ghostPhase, IN_HAND } from './ghost-look.ts'
+import { drawGhosts, farFrom, GHOST_WGSL, type GhostDraw, ghostPhase, IN_HAND } from './ghost-look.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
 /** How near the eye someone else may come and still be drawn, cells: a body's nearest part closer than this is not. */
@@ -2189,15 +2189,15 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       device.queue.writeBuffer(prim.matBuf, 32, glowScratch)
     }
   }
-  const prepareWeapon = (p: Person | WeaponMount, anchor: V3, fade = 1) => {
+  const prepareWeapon = (p: Person | WeaponMount, anchor: V3) => {
     const mesh = p.weaponMesh
     if (!mesh || drawnWeapons.length >= weaponFrames.length / WEAPON_FRAME || !packWeaponFrame(p, weaponFrames, drawnWeapons.length * WEAPON_FRAME, anchor)) return
-    weaponFrames[drawnWeapons.length * WEAPON_FRAME + 12] = carriedAmount(p.ghost ?? 0, fade)
+    weaponFrames[drawnWeapons.length * WEAPON_FRAME + 12] = p.ghost ?? 0
     if (mesh.glbUrl) {
       ensureWeaponGlb(mesh)
       lightUp(mesh)
       // (Below 0 it is blended, after its holder: ghost-look.ts.)
-      if (weaponFrames[drawnWeapons.length * WEAPON_FRAME + 12] <= 1 && weaponsGlbBlend && weaponsGlbBlendVel && weaponGlbCache.get(mesh.glbUrl)?.state === 'ready') weaponFrames[drawnWeapons.length * WEAPON_FRAME + 12] *= -1
+      if (weaponsGlbBlend && weaponsGlbBlendVel && weaponGlbCache.get(mesh.glbUrl)?.state === 'ready') weaponFrames[drawnWeapons.length * WEAPON_FRAME + 12] *= -1
     } else if (mesh.vertices.byteLength > 0 && !weaponsVbo.has(mesh)) {
       const buffer = device.createBuffer({ label: 'weapon mesh', size: mesh.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(buffer, 0, mesh.vertices)
@@ -2634,22 +2634,21 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         if (p.nearEye) { EYE_VIEW.eye = view.eye; EYE_VIEW.right = view.right; EYE_VIEW.up = view.up; EYE_VIEW.forward = view.forward; EYE_VIEW.tanHalf = tanY; EYE_VIEW.aspect = aspect }
         const placed = chars ? chars.claim(p, off, p.nearEye && EYE_VIEW) : 'figure'
         // (The voxel figure has no pose to ask: it is out of the way of any eye so near.)
-        if (p.nearEye && placed === 'figure') { p.nearEye.fade = p.nearEye.close ? 0 : 1; if (p.nearEye.hidden = p.nearEye.close) { drawn.hidden++; continue } }
+        if (p.nearEye && placed === 'figure') { p.nearEye.hidden = p.nearEye.close; p.nearEye.fade = p.nearEye.close ? 0 : 1; if (p.nearEye.hidden) { drawn.hidden++; continue } }
         if (shoes) p.shoeContacts = undefined
         if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = undefined
         if (placed === 'hidden') { drawn.hidden++; continue }
-        const claimedBySkinned = placed === 'skinned'
+        const claimedBySkinned = placed === 'skinned', carries = (p.nearEye?.fade ?? 1) >= CARRIES
         const boxBefore = n / EACH
         const lod = off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0
         if (!claimedBySkinned) {
           n = figure(p, packed, n, anchor, lod)
           drawn.figures++
-        } else {
-          // (Its boxes have no fade: they go when half of the hand has.)
-          if ((p.nearEye?.fade ?? 1) >= 0.5) n = drawHandCarry(p, packed, n, anchor)
+        } else if (carries) {
+          n = drawHandCarry(p, packed, n, anchor)
           n = drawCanopy(p, packed, n, anchor, lod)
         }
-        if (p.weaponMesh) prepareWeapon(p, anchor, p.nearEye?.fade)
+        if (p.weaponMesh && carries) prepareWeapon(p, anchor)
         const boxAfter = n / EACH
         if (boxAfter > boxBefore) {
           const personSlot = count < MAX_PEOPLE_TEMPORAL ? count : 0xffffffff
@@ -2807,7 +2806,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         }
       }
       const mounts = self.mounts?.()
-      if (mounts) for (const mount of mounts) prepareWeapon(mount, anchor, mount.fade)
+      if (mounts) for (const mount of mounts) prepareWeapon(mount, anchor)
       for (const [k, rec] of prevPeople) {
         if (rec.seenTick !== personSeenTick) prevPeople.delete(k)
       }

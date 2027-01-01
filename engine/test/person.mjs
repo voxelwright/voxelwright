@@ -205,22 +205,14 @@ try {
   if (out) await walled.screenshot({ path: join(out, 'eye-wall.png') })
   const off = Math.hypot(shut.at[0] - (face - 14), shut.at[1] - (shut.feet[1] + 14), shut.at[2] - shut.feet[2]) - 14
   check(open_ > 30 && off > 1 && shut.back > 4 && shut.back < 25, `with a ball of brick ${((shut.feet[0] - face) / 10).toFixed(1)} m behind her the eye behind stays this side of it (${(shut.back / 10).toFixed(1)} m back, ${(off / 10).toFixed(2)} m off the brick; ${(open_ / 10).toFixed(1)} m back in the open)`)
-  // Backed right up to it, there is no room behind: the eye is close behind her head. Looked up and down from there, she is left out where she would be in its
-  // way, and is drawn only with the eye farther than where she is gone as a whole (near-eye.ts); and the page is told of it with what she carries.
-  await walled.evaluate(() => { globalThis.engine.pose.yaw = Math.PI / 2 })
+  // Backed right up to it, there is no room behind: the eye is in her head and her own figure, of boxes here, is not in its way. (A body with a shape: kits/test/near-eye-page.ts.
+  // More brick to each side, or she slides off round the one ball.)
+  await walled.evaluate((x) => { const e = globalThis.engine, f = e.me.feet.at; e.pose.yaw = Math.PI / 2; for (const z of [-28, -14, 14, 28]) e.set([x, Math.round(f[1]) + 14, Math.round(f[2]) + z], 14, 8) }, face - 14)
   await walled.keyboard.down('KeyS'); await walled.waitForTimeout(1500); await walled.keyboard.up('KeyS')
   await walled.waitForTimeout(400)
-  const against = []
-  for (const pitch of [0, 0.5, 1, 0, -0.4, -0.8, -1.2]) {
-    await walled.evaluate((to) => { globalThis.engine.pose.pitch = to }, pitch)
-    await walled.waitForTimeout(400)
-    against.push({ pitch, ...await eyeNow(), ...await walled.evaluate(() => { const { me } = globalThis.engine; return { visible: me.visible, fade: me.figure.nearEye?.fade, hand: !!me.handR } }) })
-  }
-  await walled.evaluate(() => { globalThis.engine.pose.pitch = 0 })
-  const close = against.filter((a) => a.back < 9), unseen = close.filter((a) => !a.drawn)
-  const fits = close.length > 3 && unseen.length > 0 && against.every((a) => a.at[0] > face + 1 || a.back < 1) && close.every((a) => a.drawn ? a.back > 2 && a.fade > 0 : !a.visible && !a.hand)
-  if (!fits) console.log('  against:', JSON.stringify(against), 'face', face)
-  check(fits, `backed up against it the eye is at her head (${Math.min(...against.map((a) => a.back / 10)).toFixed(1)} m back, in ${close.length} of ${against.length} looks) and her own figure is not drawn in its way (left out in ${unseen.length})`)
+  const against = await eyeNow()
+  if (!(against.at[0] > face + 1 && against.back < 9 && !against.drawn)) console.log('  against:', JSON.stringify(against), 'face', face)
+  check(against.at[0] > face + 1 && against.back < 9 && !against.drawn, `backed up against it (${((against.feet[0] - face) / 10).toFixed(1)} m off) the eye is at her head (${(against.back / 10).toFixed(1)} m back) and her own figure is not drawn in its way`)
   // Away from it, the eye goes back out.
   await walled.keyboard.down('ShiftLeft'); await walled.keyboard.down('KeyW'); await walled.waitForTimeout(1800); await walled.keyboard.up('KeyW'); await walled.keyboard.up('ShiftLeft')
   await walled.waitForTimeout(1200)

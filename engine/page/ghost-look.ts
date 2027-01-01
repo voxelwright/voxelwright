@@ -5,8 +5,7 @@
 // sculpted-car-runtime/pipelines.ts), after all that is solid. Until those are ready pixels are left out in a fine pattern that moves on every
 // frame for the temporal filter to even out; without one it stands still (phase 0).
 //
-// An instance's amount says which: above 0 it is the pattern's, below 0 the same amount blended. Above 1 it is no ghost's but
-// what somebody carries who fades as a whole (near-eye.ts): all of it evenly, from whole at 1 to none at 2.
+// An instance's amount says which: above 0 it is the pattern's, below 0 the same amount blended.
 
 /** How much of the middle of a ghost is drawn, near and at forty metres, and of its outline, seen edge-on. */
 const INSIDE = 0.5, FAR_INSIDE = 0.7, RIM = 0.8
@@ -18,8 +17,6 @@ export function towardGhost(now: number, passive: boolean, dt: number): number {
   const step = Math.max(0, dt) / GHOST_SECONDS
   return passive ? Math.min(1, now + step) : Math.max(0, now - step)
 }
-/** The amount for what is carried by somebody of whom `fade` is drawn. (A ghost's stays a ghost's until they are gone.) */
-export const carriedAmount = (ghost: number, fade: number): number => (fade < 1 && !(ghost > 0) ? 2 - Math.max(0, fade) : ghost)
 /** Which of the pattern's 64 places a frame has: none of them where nothing averages the frames. */
 export const ghostPhase = (frame: number, temporal: boolean): number => (temporal ? frame & 63 : 0)
 
@@ -48,6 +45,6 @@ fn ghostCover(amount: f32, normal: vec3f, seen: vec3f) -> f32 {
 fn ghostGone(pix: vec2f, amount: f32, normal: vec3f, seen: vec3f, phase: f32) -> bool {
   if (amount <= 0.0) { return false; }
   let p = floor(pix) + 5.588238 * phase;
-  return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))) >= select(ghostCover(amount, normal, seen), 2.0 - amount, amount > 1.0);
+  return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))) >= ghostCover(amount, normal, seen);
 }
 `

@@ -117,8 +117,6 @@ export interface WeaponMount {
   handR: Float64Array
   /** As `Person.ghost` (people.ts). */
   ghost?: number
-  /** How much of whoever carries it is drawn (`NearEye.fade`), where that is not all. */
-  fade?: number
 }
 
 /** Active 8-weapon roster with normalized `.glb` assets (`rifle` aliases `ak47`). */

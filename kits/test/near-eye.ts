@@ -100,53 +100,71 @@ for (const [tool, ads, way] of [[null, false, 'KeyD'] as const, ...armed.map(([t
   check(near > 90 && drawn === near, `${tool ? `standing, the ${tool} ${ads ? 'aimed' : 'lowered'}` : 'jogging'}, looked up at along a wall: drawn in ${drawn} of ${near} frames, the eye ${least.toFixed(2)} cells off`)
 }
 
-// What they carry is drawn by as much as they are: none of it when they are gone for how near the eye is to the head, though the picture would cut nothing of them, and no
-// more of it while they come and go. And whoever fires, or hangs something on them, is told so in the same frame.
+// What they wear and carry is drawn while half of them or more is, and else not, and whoever fires or hangs something on them is told so in the same frame. It is a
+// ghost's by as much as its bearer is, and by nothing else.
 const packs = createPack()
-for (const [what, gap, hz, pitch, tool, ads, seconds, keys, yaw] of [
-  ['the rifle aimed, backed away from', 32, 30, -0.65, 'ak47', true, 5, (t) => t >= 1 && t < 2.6 ? ['KeyS'] : [], () => 0], ['the launcher lowered', 4, 60, -0.85, 'rocket', false, 4, () => [], () => 0],
-  ['the jetpack, turning', 4, 30, -0.45, null, false, 8, () => [], (t) => t], ['the launcher lowered, looking down', 4, 60, -1.1, 'rocket', false, 4, () => [], (t) => 0.5 * Math.sin(1.5 * t)],
-] as [string, number, number, number, 'ak47' | 'rocket' | null, boolean, number, (t: number) => string[], (t: number) => number][]) {
+const swings = (t: number) => 0.5 * Math.sin(1.5 * t), none = () => 0
+for (const [what, gap, hz, pitch, tool, ads, seconds, keys, yaw, ghost = 0] of [
+  ['the rifle aimed, backed away from', 32, 30, -0.65, 'ak47', true, 5, (t) => t >= 1 && t < 2.6 ? ['KeyS'] : [], none], ['the launcher lowered', 4, 60, -0.85, 'rocket', false, 4, () => [], none],
+  ['the launcher lowered, looking about', 4, 60, -1.1, 'rocket', false, 4, () => [], swings], ['the jetpack, turning', 4, 30, -0.45, null, false, 8, () => [], (t) => t],
+  ['a ghost with the launcher, looking about', 4, 60, -1.1, 'rocket', false, 6.5, () => [], swings, 1], ['a ghost with the jetpack, turning', 4, 30, -0.45, null, false, 8, () => [], (t) => t, 1],
+  ['half a ghost with the jetpack, looking about', 4, 60, -1.1, null, false, 6.5, () => [], swings, 0.5],
+  ['the rifle, sprinted away with', 4, 60, -0.1, 'ak47', false, 4, (t) => t >= 1 ? ['KeyW', 'ShiftLeft'] : [], none], ['the launcher, sprinted away with', 4, 60, -0.1, 'rocket', false, 4, (t) => t >= 1 ? ['KeyW', 'ShiftLeft'] : [], none],
+] as [string, number, number, number, 'ak47' | 'rocket' | null, boolean, number, (t: number) => string[], (t: number) => number, number?][]) {
   const c = course({ fps: hz, floor: 400, render: page, blocks: wall(gap) } as never), tracker = createWeaponAnimTracker(), from = c.pose.yaw
+  page.folk.ownGhost = () => ghost
   if (!tool) {
     c.me.packed = true
     page.folk.mounts = () => {
       packs.step(1 / hz, c.me.chest, { on: false, cruising: 0, boosting: 0, throttle: 0, charge: 1, bank: 0, stalled: 0 } as never)
-      for (const part of packs.mounts) part.fade = c.me.figure.nearEye?.fade
+      for (const part of packs.mounts) part.ghost = ghost
       return packs.mounts
     }
   }
-  let gone = 0, alone = 0, told = 0, half = 0, off = 0, whole = 0
+  let most = 0, under = 0, alone = 0, without = 0, told = 0, other = 0, least = 1
   for (let i = 0; i < seconds * hz; i++) {
     const t = i / hz
     c.pose.pitch = pitch; c.pose.yaw = from + yaw(t)
     if (tool) gun(c, tool, ads, tracker, t, 1 / hz)
-    const r = c.step(keys(t)), gear = page.uploads.get('weapon hand frames'), body = r.drawn?.outModel[36] ?? 0
+    const r = c.step(keys(t)), gear = page.uploads.get('weapon hand frames'), body = r.drawn?.outModel[36] ?? 0, half = body >= 0.5
     if (i % 10 === 0) await new Promise((resolve) => setImmediate(resolve))
     if (t < 0.5) continue
-    const seen = gear ? gear[12]! > 1 ? 2 - gear[12]! : 1 : 0
-    if (body <= 0) { gone++; if (gear) alone++; if (c.me.visible || c.me.handR || c.me.chest) told++ }
-    else if (body < 1) { half++; off = Math.max(off, Math.abs(seen - body)) } else if (gear) whole++
+    least = Math.min(least, body)
+    if (half) { most++; if (!gear) without++ } else { under++; if (gear) alone++ }
+    if (c.me.visible !== body > 0 || Boolean(c.me.chest) !== half || Boolean(c.me.handR) !== half) told++
+    for (let k = 12; gear && k < gear.length; k += 16) if (Math.abs(gear[k]!) !== ghost) other++
   }
-  page.folk.mounts = undefined as never
-  check(gone > 0 && !alone && !told && off < 1e-5, `${what}, by a wall ${gap} cells behind, ${hz} Hz: gone in ${gone} frames, with something they carry still there in ${alone} and told as there in ${told}; ${half} frames half drawn, what they carry by ${off.toFixed(2)} otherwise (${whole} whole)`)
+  page.folk.mounts = page.folk.ownGhost = undefined as never
+  check(under > 0 && !alone && !without && !told && !other, `${what}, by a wall ${gap} cells behind, ${hz} Hz: of ${under} frames with less than half of them drawn ${alone} with what they carry, of ${most} others ${without} without; told otherwise in ${told}, drawn as another ghost than they are ${other} times`)
 }
 
 // Out of sight by a wall, and then drawn by something else, as getting into a car is, or put somewhere else: out in the open again they are there, and do not come in from that wall.
-for (const way of ['a car entered', 'the first person'] as const) {
-  const c = course({ fps: 30, floor: 400, render: page, blocks: wall(4) } as never)
-  c.pose.pitch = -0.3
-  let r = c.step([]), lost = false
-  for (let i = 0; i < 60; i++) { r = c.step([]); lost ||= r.hidden }
-  const was = r.hidden, feet = c.me.feet!.at, entry = { at: [...feet], yaw: c.me.feet!.yaw, walking: 0, running: 0, pace: 0, stride: 0, enclosed: false, seatBlend: 0 }
-  c.put(wall(4), 0)
-  if (way === 'a car entered') c.me.carEntryPose = entry as never
-  else c.me.view = 'head'
-  for (let i = 0; i < 45; i++) c.step([])
-  c.me.carEntryPose = null; c.me.view = 'behind'
+for (const way of ['a car entered', 'the first person', 'put 10.1 m ahead', 'put 25 m ahead'] as const) {
+  const moved = way.startsWith('put') ? parseFloat(way.slice(4)) * 10 : 0
+  const c = course({ fps: 30, floor: 400, render: page, blocks: wall(3) } as never)
+  c.pose.pitch = -0.1
+  let r = c.step([])
+  for (let i = 0; i < 60; i++) r = c.step([])
+  const was = r.hidden, { at: feet, yaw } = c.me.feet!
+  if (moved) c.me.standAt([feet[0]!, feet[1]!, feet[2]! - moved])
+  else {
+    c.put(wall(3), 0)
+    if (way === 'a car entered') c.me.carEntryPose = { at: [...feet], yaw, walking: 0, running: 0, pace: 0, stride: 0, enclosed: false, seatBlend: 0 } as never
+    else c.me.view = 'head'
+    for (let i = 0; i < 45; i++) c.step([])
+    c.me.carEntryPose = null; c.me.view = 'behind'
+  }
   let least = Infinity, n = 0
-  for (let i = 0; i < 60; i++) { r = c.step(['KeyW']); if (c.me.back >= 9) { n++; least = Math.min(least, r.drawn?.outModel[36] ?? 0) } }
-  check(was && n > 30 && least === 1, `hidden by a wall (${was}), then ${way}, then walking in the open: drawn by at least ${least.toFixed(2)} in ${n} frames`)
+  for (let i = 0; i < 60; i++) { r = c.step(moved ? [] : ['KeyW']); if (c.me.back >= 9 && c.me.feet) { n++; least = Math.min(least, r.drawn?.outModel[36] ?? 0) } }
+  check(was && n > 30 && least === 1, `hidden by a wall (${was}), then ${way}, then in the open: drawn by at least ${least.toFixed(2)} in ${n} frames`)
+}
+{
+  const c = course({ fps: 30, floor: 400, render: page, blocks: wall(3) } as never)
+  c.pose.pitch = -0.1
+  for (let i = 0; i < 60; i++) c.step([])
+  const near = c.me.figure.nearEye!, was = near.hidden && near.cut
+  c.me.walk(false)
+  check(was && !near.hidden && !near.cut && near.fade === 1 && Number.isNaN(near.clear), `hidden by a wall (${was}) and off their feet: nothing of it is kept for when they are on them again`)
 }
 
 // How much of a pixel the character shader draws, by its own words: of the player while they may be drawn all of it, head and torso and arms, from a little farther out than

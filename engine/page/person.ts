@@ -15,7 +15,7 @@ import { createMoveSounds } from './move-sounds.ts'
 import { actions } from './actions.ts'
 import type { Extra } from './wear.ts'
 import type { WeaponMesh } from './weapon-mesh.ts'
-import type { NearEye } from './character-renderer.ts'
+import { CARRIES, type NearEye } from './character-renderer.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { clearWay, eyeClear, footEye, standsBy } from './eye.ts'
@@ -285,7 +285,7 @@ export interface Me {
   readonly chest: Float64Array | null
   /** Whether something as big as the jetpack is worn on the back: whoever hangs it there says so, and the arms swing clear of it. */
   packed: boolean
-  /** World-space right-hand attachment frame (12 floats: right, up, back, handR origin) from the last figure build, or null when not visible. */
+  /** World-space right-hand attachment frame (12 floats: right, up, back, handR origin) from the last figure build, or null when nothing in it is drawn. */
   readonly handR: Float64Array | null
   /** The figure as it is drawn (people.ts), whether or not it is in view. */
   readonly figure: Person
@@ -508,8 +508,12 @@ export function person(o: {
   // `sheltered` is the flag street pedestrians carry (`ped-system.ts`); characters.ts keeps a sheltered body's clothes dry.
   const shown: Person & { sheltered?: boolean } = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true, handR: new Float64Array(12), chest: new Float64Array(12) }
   const nearEye: NearEye = { close: false, hidden: false, fade: 1, cut: false, clear: NaN, shown: -Infinity, wait: 0, back: -Infinity, off: Infinity }, isDrawn = () => visible && !shown.nearEye?.hidden
-  /** Where the body was when that was last asked, and how far it goes in a frame by no way of its own (cells). */
+  /** Where the body was drawn when that was last asked, and how far it goes in a frame by no way of its own (cells). */
   const nearAt: [number, number, number] = [0, 0, 0], LEAPT = 100
+  /** What kept them out of sight is over, and they do not come in from it where they are seen next. */
+  const forgetNear = () => { nearEye.hidden = nearEye.cut = false; nearEye.fade = 1; nearEye.clear = NaN; nearEye.shown = nearEye.back = -Infinity }
+  /** Whether what they wear and carry is drawn. */
+  const carries = () => isDrawn() && (shown.nearEye?.fade ?? 1) >= CARRIES
   const footMotion = { requested: 0, measured: 0, timeScale: 1, goal: [0, 0] as [number, number], quick: FOOTING }
   let pendingFootTime = 0, motorScale = 1
   // Whether rain reaches the body (#1666): an explicit overhead probe, so it holds with character GI off.
@@ -643,9 +647,6 @@ export function person(o: {
     }
     // In the head nobody sees their own figure; scoped ADS hides it too (#1270). The figure itself stands by its own up.
     if (!on || !at || (view === 'head' && !intoHead) || scoped || tilted()) { visible = false; return [] }
-    // (Drawn by something else meanwhile, or not at all, or put somewhere else: what kept them out of sight then is over, and they do not come in from it here.)
-    if (!wasAsked || Math.hypot(at[0] - nearAt[0], at[1] - nearAt[1], at[2] - nearAt[2]) > LEAPT) { nearEye.hidden = nearEye.cut = false; nearEye.fade = 1; nearEye.clear = NaN; nearEye.shown = nearEye.back = -Infinity }
-    for (let a = 0; a < 3; a++) nearAt[a] = at[a]
     shown.nearEye = nearEye
     nearEye.close = backNow < NEAR
     nearEye.off = backNow
@@ -705,6 +706,9 @@ export function person(o: {
       shown.at = [feetAt[0] - mid[0], feetAt[1] + JET_MIDDLE - mid[1], feetAt[2] - mid[2]]
     }
     onSeat(now)
+    // (Drawn by something else since, or not at all, or put somewhere else. A boost with frames skipped may go as far, and then they are only solid at once.)
+    if (!wasAsked || Math.hypot(shown.at[0] - nearAt[0], shown.at[1] - nearAt[1], shown.at[2] - nearAt[2]) > LEAPT) forgetNear()
+    for (let a = 0; a < 3; a++) nearAt[a] = shown.at[a]
     shown.sheltered = shelteredAt(shown.at)
     return [shown]
   })
@@ -1097,6 +1101,7 @@ export function person(o: {
     leave?.()
     leave = null
     if (!on) {
+      forgetNear()
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
@@ -1182,8 +1187,8 @@ export function person(o: {
     get visible() { return isDrawn() },
     get packed() { return shown.packed === true },
     set packed(v) { shown.packed = v },
-    get chest() { return isDrawn() && shown.chest && shown.chest[3] ** 2 + shown.chest[4] ** 2 + shown.chest[5] ** 2 > 0.5 ? shown.chest : null },
-    get handR() { return isDrawn() && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
+    get chest() { return carries() && shown.chest && shown.chest[3] ** 2 + shown.chest[4] ** 2 + shown.chest[5] ** 2 > 0.5 ? shown.chest : null },
+    get handR() { return carries() && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
     get limbs() { return limbs },
     get emoting() { return emoting && { n: emoting.n, name: emoting.name, ...(limbs.move && !ruleMove() ? { over: limbs.move.n } : {}) } },
     emote,
