@@ -948,7 +948,7 @@ try {
   // ── An argument with a space in it is one argument: split, the end of an option's value was shown as the script (#3171) ──
   {
     const { home, env } = fresh(); homes.push(home)
-    const root = join(home, 'proc'), cwd = join(home, 'voxelwright', 'engine'), SECRET = /CANARY|secret/i
+    const root = join(home, 'proc'), cwd = join(home, 'voxelwright', 'engine'), SECRET = /CANARY|secret|token=|API_KEY/i
     mkdirSync(join(cwd, 'test'), { recursive: true })
     const DEV = 'dev API_KEY=CANARY_VALUE', PRELOAD = 'data:text/javascript,void "CANARY_PRELOAD"'
     const put = (pid, comm, argv, { ppid = 1, mb = 1024 } = {}) => {
@@ -967,25 +967,43 @@ try {
     put(16, 'node-MainThread', ['node', PRELOAD], { mb: 900 })
     put(17, 'chrome', ['/opt/google/chrome/chrome --headless=new --proxy-server=CANARY https://x/?k=CANARY'], { mb: 800 })
     put(18, 'cargo', ['cargo', '--config', 'env.KEY="CANARY test"', 'build'], { mb: 700 })
-    const want = ['11 all.mjs: node test/all.mjs', '12 all.mjs: node engine/test/all.mjs', '13 node -e: node -e', '14 a b.ts: /usr/bin/node my tests/a b.ts', '15 node: node', '16 node: node', '17 chrome: /opt/google/chrome/chrome --headless', '18 cargo build: cargo build']
+    put(19, 'node-MainThread', ['node', '--entry-url', './test.mjs?token=CANARY_URL'], { mb: 690 })
+    put(20, 'node-MainThread', ['node', '--test_name_pattern', 'dev API_KEY=CANARY_FLAG', 'test.mjs'], { mb: 680 })
+    put(21, 'node-MainThread', ['node', '--entry_url', './test.mjs#CANARY_FRAG/b.mjs'], { mb: 670 })
+    put(22, 'node-MainThread', ['node', '--env_file', 'CANARY.mjs', '--experimental_loader', 'CANARY.mjs', '--expose_gc', 'test/my_test.ts'], { mb: 660 })
+    put(23, 'node-MainThread', ['node', '--not-known-yet', 'sk-CANARY'], { mb: 650 })
+    put(24, 'node-MainThread', ['node', '--not-known-yet', 'KEY=CANARY/a.mjs'], { mb: 640 })
+    put(25, 'node-MainThread', ['node', 'node_modules/.bin/tsx', 'CANARY'], { mb: 630 })
+    put(26, 'rustc', ['CANARY=1', 'x'], { mb: 620 })
+    put(27, 'node-MainThread', ['node', '--eval_CANARY', '--eval=CANARY'], { mb: 610 })
+    const want = ['11 all.mjs: node test/all.mjs', '12 all.mjs: node engine/test/all.mjs', '13 node -e: node -e', '14 node: /usr/bin/node', '15 node: node', '16 node: node', '17 chrome: /opt/google/chrome/chrome --headless', '18 cargo build: cargo build',
+      '19 test.mjs: node ./test.mjs', '20 test.mjs: node test.mjs', '21 test.mjs: node ./test.mjs', '22 my_test.ts: node test/my_test.ts', '23 node: node', '24 node: node', '25 tsx: node node_modules/.bin/tsx', '26 rustc: rustc', '27 node --eval: node --eval']
     const say = (q) => q.procs.map((p) => `${p.pid} ${p.label}: ${p.cmd}`)
-    const procs = readProcSnapshot(root), got = say(outsideQueueProcs([], { procs, selfPid: 999_999 }))
-    check(procs.length === 8 && isDeepStrictEqual(procs.find((p) => p.pid === 11)?.argv, ['node', '--conditions', DEV, 'test/all.mjs', '--only', 'CANARY']) && procs.find((p) => p.pid === 14)?.comm === 'node (x) y', 'arguments are read as they were given')
+    const procs = readProcSnapshot(root), got = say(outsideQueueProcs([], { procs, selfPid: 999_999, maxEntries: 99 }))
+    check(procs.length === 17 && isDeepStrictEqual(procs.find((p) => p.pid === 11)?.argv, ['node', '--conditions', DEV, 'test/all.mjs', '--only', 'CANARY']) && procs.find((p) => p.pid === 14)?.comm === 'node (x) y', 'arguments are read as they were given')
     check(isDeepStrictEqual(got, want), `and no part of an option's value is taken for a script (${got.join('; ')})`)
     const there = { ...env, VW_HEAVY_PROC: root }, text = heavy(there, ['status']), json = heavy(there, ['status', '--json'])
-    check(text.code === 0 && /^outside queue \(8 processes, 8\.2 GB\): 1400 MB pid 11 all\.mjs, 1300 MB pid 12 all\.mjs, .*, \+3 more$/m.test(text.out) && !SECRET.test(text.out), 'status says nothing of it')
-    check(json.code === 0 && isDeepStrictEqual(say(JSON.parse(json.stdout).outsideQueue), want) && !SECRET.test(json.out), 'nor does status --json')
+    check(text.code === 0 && /^outside queue \(17 processes, 13\.9 GB\): 1400 MB pid 11 all\.mjs, 1300 MB pid 12 all\.mjs, .*, \+12 more$/m.test(text.out) && !SECRET.test(text.out), 'status says nothing of it')
+    check(json.code === 0 && isDeepStrictEqual(say(JSON.parse(json.stdout).outsideQueue), want.slice(0, 8)) && !SECRET.test(json.out), 'nor does status --json')
+    // status names the largest few: the others alone, a few at a time.
+    for (const some of [[19, 20, 21, 22, 23], [24, 25, 26, 27]]) {
+      const few = join(home, `proc-${some[0]}`)
+      for (const pid of some) cpSync(join(root, String(pid)), join(few, String(pid)), { recursive: true })
+      const t = heavy({ ...env, VW_HEAVY_PROC: few }, ['status']), j = heavy({ ...env, VW_HEAVY_PROC: few }, ['status', '--json']), wanted = want.filter((w) => some.includes(Number(w.split(' ')[0])))
+      check(t.code === 0 && wanted.every((w) => t.out.includes(` MB pid ${w.split(': ')[0]}`)) && !SECRET.test(t.out) && isDeepStrictEqual(say(JSON.parse(j.stdout).outsideQueue), wanted) && !SECRET.test(j.out), `nor of a query, a fragment, a flag spelt with _ or one not known (${some.join()})`)
+    }
     check(isDeepStrictEqual(readProcSnapshot(join(home, 'none')), []), 'and a host without /proc has no processes')
 
     if (existsSync('/proc/self/cmdline')) {
       const script = join(cwd, 'test', 'all.mjs')
       writeFileSync(script, 'console.log("up"); setInterval(() => {}, 1000)')
-      for (const given of [['--conditions', DEV], ['--import', PRELOAD]]) {
-        const child = spawn(process.execPath, [...given, 'test/all.mjs'], { cwd, env, stdio: ['ignore', 'pipe', 'inherit'] })
+      writeFileSync(join(cwd, 'test.mjs'), readFileSync(script))
+      for (const [given, path] of [[['--conditions', DEV, 'test/all.mjs'], 'test/all.mjs'], [['--import', PRELOAD, 'test/all.mjs'], 'test/all.mjs'], [['--entry-url', './test.mjs?token=CANARY_URL'], './test.mjs'], [['--entry-url', './test.mjs#CANARY_FRAG'], './test.mjs'], [['--test_name_pattern', 'dev API_KEY=CANARY_FLAG', 'test.mjs'], 'test.mjs']]) {
+        const child = spawn(process.execPath, given, { cwd, env, stdio: ['ignore', 'pipe', 'inherit'] })
         try {
           await new Promise((done) => { child.stdout.once('data', done); child.once('exit', done) })
           const p = outsideQueueProcs([], { selfPid: 999_999_999, minMb: 1, maxEntries: 10_000 }).procs.find((q) => q.pid === child.pid)
-          check(p?.label === 'all.mjs' && p.cmd === `${process.execPath} test/all.mjs`.slice(0, 160), `nor of a real process with ${given[0]} (${p?.cmd})`)
+          check(p?.label === path.split('/').at(-1) && p.cmd === `${process.execPath} ${path}`.slice(0, 160), `nor of a real process with ${given[0]} (${p?.cmd})`)
         } finally { child.kill('SIGKILL') }
       }
     }

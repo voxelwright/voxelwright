@@ -1296,13 +1296,19 @@ const NODE_VALUE = new Set(`-r -C --require --import --loader --experimental-loa
   --test-name-pattern --test-skip-pattern --test-reporter --test-reporter-destination --test-concurrency --test-timeout --test-shard --test-global-setup --test-isolation --test-coverage-include --test-coverage-exclude`.split(/\s+/))
 const CARGO_COMMANDS = new Set(['build', 'check', 'test', 'bench', 'run', 'clippy', 'doc', 'nextest', 'rustc', 'install', 'fmt'])
 
+/** A path fit to show: one of plain characters alone. Whatever else an argument may be (a query, `KEY=value`, text) is not. */
+const PLAIN_PATH = /^[\w.\/@+~-]+$/
+/** A script fit to show: a file of code, or a package's own command, which has no extension. */
+const isPlainScript = (path: string) => PLAIN_PATH.test(path) && (/[^/]\.[cm]?[jt]sx?$/.test(path) || /(?:^|\/)node_modules\/(?:.*\/)?[^/]+$/.test(path))
+
 /** What node runs: its script and the word after it, or the option it runs without one (`-e`, `--test`), never with that option's value. */
 function nodeScript(words: string[]) {
   let option = ''
   for (let i = 1; i < words.length; i++) {
-    const w = words[i], script = w === '--' ? words[i + 1] : w.startsWith('-') ? null : w
-    // (A script given as a URL may hold code or a query.)
-    if (script !== null) return /^[a-z][\w+.-]+:/i.test(script ?? '') ? { script: '', next: '', option } : { script: script ?? '', next: words[w === '--' ? i + 2 : i + 1] ?? '', option }
+    // Node takes --test_name_pattern for --test-name-pattern.
+    const w = words[i].replace(/^--[^=]+/, (name) => name.replaceAll('_', '-')), script = w === '--' ? words[i + 1] : w.startsWith('-') ? null : words[i]
+    // A script given as a URL (--entry-url) may be code, or have a query or fragment after its path.
+    if (script !== null) return { script: /^[a-z][\w+.-]+:/i.test(script ?? '') ? '' : (script ?? '').split(/[?#]/)[0], next: words[w === '--' ? i + 2 : i + 1] ?? '', option }
     const inline = /^(?:-|-e|-p|-pe|--eval|--print|--run)(?:=|$)/.test(w)
     if (inline) return { script: '', next: '', option: w.split('=')[0] }
     if (w === '--test') option = w
@@ -1317,6 +1323,8 @@ function devProcess(p: ProcEntry, byPid: Map<number, ProcEntry>): { label: strin
   const isTitle = (q: ProcEntry) => q.argv?.length === 1 && /\s/.test(q.argv[0])
   const wordsOf = (q: ProcEntry) => (q.argv && !isTitle(q) ? q.argv : q.cmd.split(/\s+/)), namesOf = (q: ProcEntry) => [basename(wordsOf(q)[0]), q.comm]
   const words = wordsOf(p), names = namesOf(p), program = words[0]
+  /** The program as it was started, or `name` where that is a text of its own. */
+  const shown = (name: string) => (PLAIN_PATH.test(program) && (BUILD_TOOL.test(names[0]) || BROWSER.test(names[0]) || /^(?:node|esbuild)$/.test(names[0]) || RUST_TEST.test(program)) ? program : name)
   if (names.some((n) => DAEMON.test(n))) return null
   /** In one of our folders, or a path in one. A bare name is found on the PATH. */
   const ours = (q: ProcEntry, path: string) => OURS.test(q.cwd ?? '') || (path.includes('/') && OURS.test(resolve(q.cwd ?? '/', path)))
@@ -1332,7 +1340,8 @@ function devProcess(p: ProcEntry, byPid: Map<number, ProcEntry>): { label: strin
     // A crate from the registry is built in the registry's folder, under our cargo.
     if (!ours(p, program) && !over((q) => namesOf(q).includes('cargo') && ours(q, wordsOf(q)[0]))) return null
     const sub = tool === 'cargo' ? words.slice(1).find((w) => CARGO_COMMANDS.has(w)) : undefined
-    return { label: sub ? `cargo ${sub}` : tool ?? (rustTest ? basename(program).replace(/-[0-9a-f]{16}$/, '') : 'esbuild'), cmd: sub ? `${program} ${sub}` : program }
+    const name = tool ?? (!rustTest ? 'esbuild' : PLAIN_PATH.test(program) ? basename(program).replace(/-[0-9a-f]{16}$/, '') : 'rust test')
+    return { label: sub ? `cargo ${sub}` : name, cmd: sub ? `${shown(name)} ${sub}` : shown(name) }
   }
 
   const isBrowser = (q: ProcEntry) => namesOf(q).some((n) => BROWSER.test(n))
@@ -1343,7 +1352,8 @@ function devProcess(p: ProcEntry, byPid: Map<number, ProcEntry>): { label: strin
     // The pages hold the memory, and only the browser over them is sure to have the flags.
     const top = over(forTests, isBrowser)
     if (!top) return null
-    return { label: /msedge/.test(program) ? 'msedge' : /^\/opt\/google\//.test(program) ? 'chrome' : 'chromium', cmd: over(headless, isBrowser) ? `${program} --headless` : program }
+    const label = /msedge/.test(program) ? 'msedge' : /^\/opt\/google\//.test(program) ? 'chrome' : 'chromium'
+    return { label, cmd: `${shown(label)}${over(headless, isBrowser) ? ' --headless' : ''}` }
   }
 
   if (!names.some((n) => /^node(?:-MainThread)?$/.test(n))) return null
@@ -1354,7 +1364,8 @@ function devProcess(p: ProcEntry, byPid: Map<number, ProcEntry>): { label: strin
   // A package's own script (…/node_modules/@scope/agent/cli.js) has the name in its folders.
   const pack = script.lastIndexOf('node_modules/')
   if (pack >= 0 && DAEMON.test(script.slice(pack))) return null
-  return { label: name || (option ? `node ${option}` : 'node'), cmd: [/^node(?:-MainThread)?$/.test(names[0]) ? program : 'node', option, script].filter(Boolean).join(' ') }
+  const plain = isPlainScript(script)
+  return { label: plain ? name : option ? `node ${option}` : 'node', cmd: [shown('node'), option, plain ? script : ''].filter(Boolean).join(' ') }
 }
 
 /**
@@ -1382,7 +1393,7 @@ export function outsideQueueProcs(live: Ticket[], { procs = readProcSnapshot(), 
   for (const p of procs) {
     if (p.rssMb < minMb || known(p)) continue
     const dev = devProcess(p, byPid)
-    if (dev) found.push({ pid: p.pid, rssMb: p.rssMb, label: dev.label.replace(/\s+/g, ' '), cmd: dev.cmd.replace(/\s+/g, ' ').slice(0, 160) })
+    if (dev) found.push({ pid: p.pid, rssMb: p.rssMb, label: dev.label, cmd: dev.cmd.slice(0, 160) })
   }
   found.sort((a, b) => b.rssMb - a.rssMb || a.pid - b.pid)
   return { totalMb: found.reduce((sum, p) => sum + p.rssMb, 0), count: found.length, procs: found.slice(0, maxEntries) }
