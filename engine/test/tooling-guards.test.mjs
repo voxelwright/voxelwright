@@ -961,3 +961,11 @@ test('the static host sends a file there both ways as it did: packed where taken
     assert.equal(packed.headers.etag, got.headers.etag.replace(/"$/, '-br"'), 'the packed ETag is from the file')
   }
 })
+
+test('a body is made solid at its own size whichever way up it lies, and a solid of no size is refused (#3004)', () => {
+  // (Its tests are its own, run as a file: `engine/` imports nothing of `kits/`.)
+  const { NODE_TEST_CONTEXT: _, ...env } = process.env
+  const ran = node(['--test-reporter=tap', 'kits/test/motion/solid.mjs'], { env })
+  assert.equal(ran.status, 0, `${ran.error ?? ''}${ran.stdout}${ran.stderr}`)
+  assert.match(ran.stdout, /^# pass 3$/m)
+})
