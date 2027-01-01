@@ -64,6 +64,8 @@ export function offerInteraction(label: string, act: () => void) {
     show()
   }
 }
+/** On <html>: in a vehicle, behind the loading cover, or with something else open. */
+export const KEY_LINE_AWAY = ':is(.riding, .first, .map-open, .drawer, .choosing, .phone-open, .mack-scene, [data-vx-modal-open="1"], [data-vx-studio-active="1"], [data-hud="quiet"].away, :has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidden]), dialog[open], #loading:not(.done)))'
 /** Whether the line may name the phone's key (offerPhone). A vehicle or a thing at hand takes the line before it. */
 let phoneLine = false
 let key: HTMLButtonElement | null = null, hint: HTMLElement | null = null, watching = false, done = false
@@ -98,6 +100,9 @@ export function offerPhone(on: boolean) {
   phoneLine = on
   show()
 }
+
+/** Whether the line stands, for any of them: another one (play-hud/wheel-cue.ts) waits for it. */
+export const keyLineShown = () => Boolean(hint && !hint.hidden)
 
 /** Moves the key into the thumb cluster once there is one (play-hud.ts calls this: the cluster is built late). */
 export function placeEnterKey() {

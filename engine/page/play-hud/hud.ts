@@ -13,6 +13,7 @@ import { bodyProjection, hudPlacement, meets } from "./layout.ts"
 import { quickMenu } from "./quick-menu.ts"
 import { shooterHud } from "./shooter.ts"
 import { toolWheel } from "./tool-wheel.ts"
+import { wheelCue } from "./wheel-cue.ts"
 import { thumbStick, touchKeys } from "./touch.ts"
 import { HUDS, MOVES, toolSvg, type Box, type HudMode, type PlayHud } from "./weapons.ts"
 
@@ -76,7 +77,9 @@ export function playHud(o: HudOptions): PlayHud {
   const shooter = shooterHud(o, reducedMotion, { held, wpMagText, wpResText }, (text) => wheel.wheelAmmo(text))
   kit.adoptOne(toolkey)
   const touchControls = touchKeys(root, coarse)
+  const wheelKey = wheelCue(root, held)
   const wheel = toolWheel(o, mode, coarse, held, toolkey, () => {
+    wheelKey.opened()
     if (quick.open) quick.set(false)
     emotes.choose(false)
   })
@@ -89,8 +92,9 @@ export function playHud(o: HudOptions): PlayHud {
     if (t !== shownTool) {
       shownTool = t
       const label = t < 0 ? 'Holstered' : name(t), ic = toolSvg(label)
-      // (The pod: the tool's crisp voxel silhouette and its whole name; nothing at all while holstered, #1329.)
-      held.querySelector('.ic')!.innerHTML = toolIcon(label) || ic
+      // (The pod: the tool's crisp voxel silhouette and its whole name; nothing at all while holstered, #1329. A tool without
+      // a picture has its name alone: a boxed first letter there reads as a key to press, #2969.)
+      held.querySelector('.ic')!.innerHTML = toolIcon(label)
       held.querySelector('.name')!.textContent = label
       html.classList.toggle('holstered', t < 0)
       const wheelGlyph = o.input.device === 'pad' ? PAD.lb : actions.glyph('toolWheel', 'keyboard')
@@ -205,6 +209,7 @@ export function playHud(o: HudOptions): PlayHud {
     const prompts = cues.prompts(now, gap, touch, shooter.telemetry)
     const { pad, falling } = prompts
     syncBindings(t, pad)
+    wheelKey.frame(now, mode === 'wheel' && !touch && !o.vehicle?.() && !wheel.open && !quick.open && !emotes.open, t, pad)
     cues.layout(prompts,
       { now, gap, touch, blocked: wheel.open || quick.open, wantAimBody, tool: t },
       { safe, vw, vh, bounds, parts: all },
