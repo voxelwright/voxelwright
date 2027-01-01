@@ -141,6 +141,9 @@ const ROUND = Math.PI / 32, UP = 0.14, TURNS = 64, ROWS = 23
 /** One way looked along costs up to 0.09 ms in the city, so what it said is kept: for so many cells of the head's moving (more
  *  for one that is far from mattering), for so many seconds (the world is edited), and so many at the most are looked along again in a frame. */
 const KEEP = 0.5, AGE = 0.3, AFRESH = 18
+/** And so many more in a frame, for ways whose old answer would bring the eye in to `CLOSE` or nearer (cells). At a sprint and 30 frames a second every
+ *  way is out of date in each frame and the nearest had all of `AFRESH`: one further round went on saying that a wall the head had gone by was there (#3165). */
+const OVER = 20, CLOSE = 24
 /** How far (radians) something beside the way may be and still be taken as in it, and the seconds of turning or walking it is taken as in it ahead of. Twice the lag of `IN`, and a little. */
 const BESIDE = 0.12, LEAD = 0.45
 /** How fast the eye may come in for what it nears (cells a second), and the most and least that is for a radian of turning. */
@@ -150,6 +153,10 @@ const COME = 42, STEEP = 45, SHALLOW = 22
 const ROUND_MOST = 0.85, UP_MOST = 0.36, ON_MOST = 1, PACES = 2, NEAR = 20, FURTHEST = 48
 /** How fast the eye comes in, goes out again, and stops coming in for what has gone (1/s): three lags in a row, as the drive camera's. */
 const IN = 13, OUT = 4.4, STOP = 8, HEARS = 21
+/** Nearer behind the head than this (cells) the runner's hips are out of the picture, and nearer than 9 nobody is drawn. */
+const HIPS = 14
+/** How long before it is needed (seconds) the eye starts to come in for a wall behind it that somebody runs back at. */
+const EARLY = 0.15
 /** The most one frame takes it from where its last speed would have (cells): a long frame holds much of a move, and is seen as a step of it. And how
  *  gently it stops where it is to be: over the whole way there at 2, later and harder at more. */
 const STEP = 0.6, BRAKE = 3
@@ -201,23 +208,9 @@ export function footEye(stands: StandsFn): FootEye {
   // What each way of the grid last said (cells), how long that way was, and from where and when it was looked along.
   const said = new Float32Array(TURNS * ROWS), long = new Float32Array(TURNS * ROWS), seen = new Float64Array(TURNS * ROWS).fill(-Infinity), from = new Float64Array(TURNS * ROWS * 3)
   let clock = 0, afresh = 0
-  /** How far the way `round`, `up` of the grid is clear from the head. `slack`: how far it is from mattering (cells). */
-  const along = (head: readonly number[], i: number, j: number, far: number, slack: number): number => {
-    // (Looked along a little past the eye's place, so that one that stands off or comes back does not ask them all again.)
-    const reach = Math.ceil(far / 16) * 16
-    const n = (j + (ROWS >> 1)) * TURNS + (i & (TURNS - 1)), high = j * UP, flat = Math.cos(high)
-    const ux = Math.cos(i * ROUND) * flat, uy = Math.sin(high), uz = Math.sin(i * ROUND) * flat
-    const mx = head[0] - from[n * 3], my = head[1] - from[n * 3 + 1], mz = head[2] - from[n * 3 + 2]
-    // (One after another, not all in one frame.)
-    const age = clock - seen[n], old = age > 1 || long[n] < far
-    if (afresh < AFRESH && (old || age > AGE + (n % 7) * 0.03 || Math.hypot(mx, my, mz) > KEEP + slack / 12)) {
-      way[0] = ux * reach; way[1] = uy * reach; way[2] = uz * reach
-      said[n] = reach * clearPast(stands, head, way); long[n] = reach; seen[n] = clock
-      from[n * 3] = head[0]; from[n * 3 + 1] = head[1]; from[n * 3 + 2] = head[2]
-      afresh++
-      return Math.min(far, said[n])
-    }
-    if (age === Infinity || said[n] >= long[n] - 1e-3) return far
+  /** What the way `n` of the grid, along `u`, last said, for a head that has moved by `m` since. */
+  const toldOf = (n: number, mx: number, my: number, mz: number, ux: number, uy: number, uz: number, far: number): number => {
+    if (seen[n] === -Infinity || said[n] >= long[n] - 1e-3) return far
     const alongRay = mx * ux + my * uy + mz * uz
     const limit = Math.min(far, Math.max(0, said[n] - alongRay))
     // Sprinting uphill can leave a downward ray waiting for a refresh (#3055). After projecting the
@@ -226,6 +219,25 @@ export function footEye(stands: StandsFn): FootEye {
     const above = my - alongRay * uy
     if (uy >= 0 || above <= CLEAR) return limit
     return limit + (far - limit) * Math.min(1, (above - CLEAR) / CLEAR)
+  }
+  /** How far the way `round`, `up` of the grid is clear from the head. `slack`: how far it is from mattering (cells), and `most`: how far the eye may be by the others. */
+  const along = (head: readonly number[], i: number, j: number, far: number, slack: number, most: number): number => {
+    // (Looked along a little past the eye's place, so that one that stands off or comes back does not ask them all again.)
+    const reach = Math.ceil(far / 16) * 16
+    const n = (j + (ROWS >> 1)) * TURNS + (i & (TURNS - 1)), high = j * UP, flat = Math.cos(high)
+    const ux = Math.cos(i * ROUND) * flat, uy = Math.sin(high), uz = Math.sin(i * ROUND) * flat
+    const mx = head[0] - from[n * 3], my = head[1] - from[n * 3 + 1], mz = head[2] - from[n * 3 + 2]
+    // (One after another, not all in one frame.)
+    const age = clock - seen[n], old = age > 1 || long[n] < far
+    const stale = old || age > AGE + (n % 7) * 0.03 || Math.hypot(mx, my, mz) > KEEP + slack / 12
+    if (stale && (afresh < AFRESH || (afresh < AFRESH + OVER && toldOf(n, mx, my, mz, ux, uy, uz, far) + slack < Math.min(most, CLOSE)))) {
+      way[0] = ux * reach; way[1] = uy * reach; way[2] = uz * reach
+      said[n] = reach * clearPast(stands, head, way); long[n] = reach; seen[n] = clock
+      from[n * 3] = head[0]; from[n * 3 + 1] = head[1]; from[n * 3 + 2] = head[2]
+      afresh++
+      return Math.min(far, said[n])
+    }
+    return toldOf(n, mx, my, mz, ux, uy, uz, far)
   }
   /** The exact step of three equal lags towards `goal`, into `to3`: where it is then, its speed and its push. */
   const ease = (goal: number, w: number, dt: number, to3: number[]): void => {
@@ -257,16 +269,17 @@ export function footEye(stands: StandsFn): FootEye {
         const side = k % 2 ? 1 : -1
         if (!(side > 0 ? right : left)) continue
         const i = first + side * ((k + 1) >> 1) * apart, there = i * ROUND, more = over + steep * Math.max(0, lo - there, there - hi)
-        if (more < most) most = Math.min(most, along(head, i, j, far, more) + more)
+        if (more < most) most = Math.min(most, along(head, i, j, far, more, most) + more)
         else if (there > hi) right = false
         else if (there < lo) left = false
         else if (over >= most) break
       }
     }
-    // And from where the head will be, as far as it can go.
+    // And from where the head will be, as far as it can go. As it runs back at the eye it gets nearer by itself (`nears`): a wall behind the eye was
+    // counted twice, and the eye was on the runner before they were near it (#3165).
     const walks = Math.hypot(goX, goZ)
     if (walks > 2) {
-      const dirX = goX / walks, dirZ = goZ / walks, here = head[0] * dirX + head[2] * dirZ, reach = Math.min(FURTHEST, walks * ON_MOST + PACES)
+      const dirX = goX / walks, dirZ = goZ / walks, nears = Math.max(0, (dirX * off[0] + dirZ * off[2]) / far), here = head[0] * dirX + head[2] * dirZ, reach = Math.min(FURTHEST, walks * ON_MOST + PACES)
       way[0] = dirX * reach; way[1] = 0; way[2] = dirZ * reach
       const free = clearWay(stands, head, way) * reach
       // (Every other one of those further off will do.)
@@ -278,7 +291,7 @@ export function footEye(stands: StandsFn): FootEye {
         const more = COME * Math.max(0, gone / walks - LEAD)
         if (more >= most) break
         at[0] = head[0] + dirX * d; at[1] = head[1]; at[2] = head[2] + dirZ * d
-        most = Math.min(most, far * clearPast(stands, at, off) + more)
+        most = Math.min(most, far * clearPast(stands, at, off) + more + Math.max(0, d - walks * EARLY) * nears)
         gone = d
       }
     }
@@ -407,8 +420,8 @@ export function footEye(stands: StandsFn): FootEye {
         ease(to, to > short ? IN : OUT, dt, next)
         let then = next
         if (to <= short && vel > 0) {
-          // Coming in, and what it came in for has gone: it stops first.
-          ease(short, STOP, dt, stop)
+          // Coming in, and what it came in for has gone: it stops first, and short of the runner: it went on ten cells, past them (#3165).
+          ease(short, Math.max(STOP, vel / Math.max(0.5, far - short - HIPS)), dt, stop)
           if (stop[0] <= next[0]) then = stop
         }
         const on = short + pace * dt, was = short
