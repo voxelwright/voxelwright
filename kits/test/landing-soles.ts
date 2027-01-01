@@ -22,6 +22,8 @@ const KERBS = [2.25, 1.7], WALL = -3.75, SLANT = 0.44
 const YAW = -2.8254
 /** How far a sole can be in the pavement (cm). Under one nobody sees it, and without the fix it was 4 to 10. */
 const DEEPEST = 1
+/** A resting sole should be within 1.5 cm of the road. The idle take can lift a foot of its own accord. */
+const HOVER = 1.5
 /** How far up or down a shoe can go in one frame of a walk or a turn beside a kerb (cm). Their own steps have up to 5.6, and a
  * shoe that is lifted out of the road and let go again has 8 to 11. */
 const SNAP = 6
@@ -73,22 +75,25 @@ const failures: string[] = [], followed = new Set<string>()
 const check = (ok: boolean, says: string): void => { console.log('  ' + says); if (!ok) failures.push(says) }
 
 /** The body at a time after it leaves the recording, for as long as `ends` says it was in it. */
-interface Told { at: [number, number, number], yaw?: number, aloft?: boolean, speed?: number }
+interface Told { at: [number, number, number], yaw?: number, aloft?: boolean, speed?: number, person?: Partial<Person>, floor?: number, lod?: 0 | 1 | 2 }
 type Way = (t: number, lands: boolean) => Told
-interface Landed { next: string, at: number, deepest: number[], inClip: number[], last: number[], snap: number, extra: number }
+interface Landed { next: string, at: number, deepest: number[], inClip: number[], last: number[], snap: number, extra: number, hover: number, lift: number, atDoor: number, released: boolean }
 /** One heavy landing through the animator, a second before the body leaves the recording to two seconds after, through the return to idle. */
 function land(asset: typeof player, someone: Person, shoes: readonly number[][], ends: number, way: Way, fps: number, until: number): Landed {
   const inst = createAnimInstance(asset, crowdVariety(1, asset.name, true)), rig = limbRigFor(asset), legs = [rig.legL!, rig.legR!]
   const deepest = [Infinity, Infinity], inClip = [Infinity, Infinity], ankles = [NaN, NaN]
-  const raw = new Float32Array(inst.worldMats.length), previous = [NaN, NaN]
+  const raw = new Float32Array(inst.worldMats.length), previous = [NaN, NaN], added = [0, 0]
+  let hover = 0, lift = 0, atDoor = 0
   let at = 0, next = '', extra = 0, snap = 0, last = [NaN, NaN]
   for (let i = Math.ceil(-0.95 * fps); i <= until * fps; i++) {
     const t = i / fps, lands = t <= 1e-9, told = way(t, lands), speed = told.speed ?? 0
+    if (told.person?.carEntry?.t === 0) atDoor = Math.max(...added)
     const pose = stepCharacterAnim(inst, {
       ...someone, at: told.at, yaw: told.yaw ?? YAW, time: t + 10, aloft: told.aloft ?? false, own: true, walking: speed > 0 ? 1 : 0, running: speed > 20 ? 1 : 0, footGround,
       climbing: lands ? { take: 'landHeavy', t: ends + t, left: null, right: null } : undefined,
       footMotion: lands || told.aloft ? undefined : { requested: speed, measured: speed, timeScale: 1, goal: [0, 0], quick: 150 },
-    }, [0, 0, 0], t + 10)
+      ...told.person,
+    }, [0, 0, 0], t + 10, null, told.lod)
     const m = inst.model, size = m[5]!
     // The blend history is the pose before the final landing correction. Compare the same ankle on the same frame,
     // so a fast descent elsewhere in the take cannot conceal a snap while the foot is nearly still.
@@ -97,6 +102,8 @@ function land(asset: typeof player, someone: Person, shoes: readonly number[][],
       const before = 10 * (m[13]! + size * raw[leg[2] * 16 + 13]!)
       const y = 10 * (m[13]! + size * inst.worldMats[leg[2] * 16 + 13]!)
       assert.ok(Number.isFinite(y), 'the pose is a pose')
+      added[k] = y - before
+      lift = Math.max(lift, Math.abs(added[k]!))
       if (!lands) snap = Math.max(snap, Math.abs(y - ankles[k]!))
       if (Number.isFinite(previous[k])) extra = Math.max(extra, Math.abs(y - ankles[k]!) - Math.abs(before - previous[k]!))
       previous[k] = before
@@ -110,13 +117,14 @@ function land(asset: typeof player, someone: Person, shoes: readonly number[][],
     }
     // Contact is 0.32 s into Land Heavy. Check ankle travel throughout, and penetration from 0.2 s after contact.
     if (lands && ends + t < 0.52) continue
-    last = [0, 1].map(k => 10 * (lowest(asset, inst.currJoints, shoes[k]!, uneven).y * size + m[13]!))
+    last = [0, 1].map(k => 10 * (lowest(asset, inst.currJoints, shoes[k]!, told.floor === undefined ? uneven : undefined).y * size + m[13]! - (told.floor ?? 0)))
     for (const k of [0, 1] as const) {
       const over = last[k]!, lows = lands ? inClip : deepest
+      if (t >= 2 && added[k]! > 0.01) hover = Math.max(hover, over)
       if (over < lows[k]!) { lows[k] = over; if (!lands && over === Math.min(...deepest)) at = t }
     }
   }
-  return { next, at, deepest, inClip, last, snap, extra }
+  return { next, at, deepest, inClip, last, snap, extra, hover, lift, atDoor, released: !Number.isFinite(inst.landed?.y) }
 }
 const cm = (v: readonly number[]): string => v.map(q => q.toFixed(1)).join(' and ')
 
@@ -138,10 +146,11 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
     overEdge(asset, fps, 0)
     overEdge(asset, fps, 40)
     if (fps === 60) overEdge(asset, fps, 36)
-    const ran = (name: string, ends: number, way: Way, wants: (r: Landed) => boolean = r => Math.min(...r.deepest, ...r.inClip) >= -DEEPEST, until = 2): Landed => {
+    const rests = (r: Landed): boolean => Math.min(...r.deepest, ...r.inClip) >= -DEEPEST && r.hover <= HOVER
+    const ran = (name: string, ends: number, way: Way, wants: (r: Landed) => boolean = rests, until = 2): Landed => {
       const r = land(asset, someone, shoes, ends, way, fps, until)
       count++
-      check(wants(r) && r.extra <= EXTRA / fps, `${figure.name}, ${name}, ${fps} Hz: into ${r.next}, lowest soles ${cm(r.deepest)} cm, ${Math.round(r.at * 1000)} ms after, ${cm(r.inClip)} before, ${cm(r.last)} at the end, ${r.snap.toFixed(1)} in a frame, ${r.extra.toFixed(2)} cm extra`)
+      check(wants(r) && r.extra <= EXTRA / fps, `${figure.name}, ${name}, ${fps} Hz: into ${r.next}, lowest soles ${cm(r.deepest)} cm, ${Math.round(r.at * 1000)} ms after, ${cm(r.inClip)} before, ${cm(r.last)} at the end, ${r.snap.toFixed(1)} in a frame, ${r.extra.toFixed(2)} cm extra, ${r.hover.toFixed(2)} cm hover when supported`)
       return r
     }
     under = UNDER; past = -1
@@ -177,6 +186,37 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
       }))
     }
     under = UNDER
+    // Keep the original long take above and exercise the current cut (1.13 s) through the idle fidgets.
+    const still = (t: number): Told => ({ at: [0, t > 0 ? settles(t) : 0, 0], yaw: YAW - TURNED })
+    ran('current take, standing at the lip', heavy.land, still, rests, fps === 60 ? 10 : 2)
+    // At half a second one shoe is still held about 10 cm up. Opening the door must give that back gradually.
+    ran('opens a car door', played.ends, t => ({
+      ...still(t), person: t < 0.5 ? undefined : { footMotion: undefined, carEntry: { phase: 'open', t: t - 0.5, duration: 1 } },
+    }), r => r.released && r.atDoor > 8, 1)
+    if (fps === 60) {
+      // A slow step in the idle take can take the shoe fully off the lip. It must come down to the road.
+      ran('current take, slides off the lip', heavy.land, t => ({ at: bodyAt(LANDINGS[1]!.path, t) }))
+      ran('changes detail level', played.ends, t => ({ ...still(t), lod: t >= 0.5 ? 2 : 0 }), r => r.released, 1)
+      const echo = (_x: number, _z: number, y = 0): number => y
+      ran('lands on a car going downhill', heavy.land, t => {
+        const age = Math.max(0, heavy.land + t - heavy.down!), y = -15 * age, z = -40 * age
+        return { at: [0, y, z], floor: y, person: { carried: { x: 0, y, z, turn: 0, vx: 0, vz: -40 }, footGround: echo } }
+      }, r => r.lift < 0.01 && r.released, 0.3)
+      ran('wall echoes the height it was asked at', heavy.land, t => ({
+        at: [0, t > 0 ? settles(t) * 0.45 / UNDER : 0, 0], floor: -0.45,
+        person: { footGround: (x, _z, y = 0) => x < -1.5 ? y : -0.45 },
+      }), r => rests(r) && Math.max(...r.last) < HOVER)
+      for (const move of ['remote', 'aim', 'phone', 'Sit', 'wave']) ran(`leaves without footMotion: ${move}`, played.ends, t => {
+        const walks = t >= 0.5 && move !== 'Sit' && move !== 'wave'
+        return { at: [0, t > 0 ? settles(t) : 0, walks ? -20 * (t - 0.5) : 0], yaw: 0, floor: -UNDER, person: {
+          own: move !== 'remote', ...(move === 'remote' || t >= 0.5 ? { footMotion: undefined } : {}), walking: walks ? 1 : 0, pace: walks ? 20 : 0,
+          moveName: t >= 0.5 && !walks ? move : undefined, reading: walks && move === 'phone' ? 1 : 0,
+          weaponAnim: walks && move === 'aim' ? { tool: 'pistol', ads: true, fireAge: Infinity } : undefined,
+          footGround: (x, z) => x >= 1.8 && z < -6 ? 3 : -UNDER,
+        } }
+      }, r => r.released, 1.5)
+      for (const high of [1, 2, 3, 4]) for (const ahead of [false, true]) neighbour(asset, shoes, high, ahead)
+    }
     const sliding = LANDINGS[1]!
     const stopped = ran('slides to a stop across the edge', sliding.ends, t => ({
       at: bodyAt(sliding.path, t), yaw: YAW - TURNED,
@@ -192,6 +232,32 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
     ran('jumps', 0.9, t => ({ at: [0, t > 0 ? 45 * t - 49 * t * t : 0, 0], aloft: t > 0 }), r => Math.min(...r.last) > 20, 0.4)
     ran('turns round', 0.9, t => ({ at: [0, t > 0 ? settles(t) : 0, 0], yaw: YAW + Math.PI * Math.max(0, Math.min(1, t / 0.35)) }), even, 0.4)
   }
+}
+
+// A four-metre fall beside something higher. The mover stays on the pavement. Its neighbour is a
+// separate surface and must never pull a resting sole off the pavement.
+function neighbour(asset: typeof player, shoes: readonly number[][], high: number, ahead: boolean): void {
+  const edge = high <= 2 ? 1.5 : 2, top = FLOOR - 40
+  const c = course({ asset, fps: 60, floor: 60, blocks: [[-60, -44, 60, 60, -40, 400]], beforePose: p => {
+    p.footGround = (x, z) => {
+      const along = START[1]! - z
+      if (along < 60) return FLOOR
+      return top + ((ahead ? along >= 95 : x - START[0]! >= edge) ? high : -UNDER)
+    }
+  } })
+  let z = 0, lastHeavy = -1
+  for (let i = 0; i < 6 * 60; i++) {
+    const { inst, at, p } = c.step(z < 62 ? ['KeyW'] : [])
+    z = at[2]!
+    if (p.climbing?.take === 'landHeavy') lastHeavy = i
+    if (lastHeavy < 0 || i <= lastHeavy + 2 * 60) continue
+    const m = inst.model
+    const gaps = shoes.map(s => 10 * (m[13]! + 40 + UNDER + m[5]! * lowest(asset, inst.currJoints, s).y))
+    check(Math.max(...gaps) < HOVER && Math.min(...gaps) >= -DEEPEST,
+      `${asset.name}, step ${high * 10} cm high ${ahead ? 'ahead' : 'alongside'}, resting soles ${cm(gaps)} cm above pavement`)
+    return
+  }
+  assert.fail('expected two seconds of standing after a heavy landing')
 }
 
 // The actual mover and the real takes. A sprint and a jump must never arm landing support. On the long drop the
@@ -273,5 +339,5 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
   beside('a turn round beside a kerb', asset, 120, x => -UNDER - (x > 1 ? 1 : 0), turns, 2.5)
 }
 assert.ok(followed.has('motion:idle-breath') && followed.has('motion:stop-walk-b'), [...followed].join())
-assert.deepEqual(failures, [], `no sole goes more than ${DEEPEST} cm into the pavement in a landing, and no shoe snaps beside a kerb`)
+assert.deepEqual(failures, [], `landing support must respect penetration, hover and ankle travel limits and release on departure`)
 console.log(`landing-soles: ${count} landings keep both shoes on the pavement, and no shoe snaps beside a kerb`)

@@ -8,7 +8,7 @@ const MAX_GRADE = 0.45, RELIEF = 0.18
 
 // A missing deck or unloaded column can echo the reference height. At that
 // exact height check that the surface stays put when the reference moves.
-function surface(ground: Ground, x: number, z: number, ref: number): number {
+export function surface(ground: Ground, x: number, z: number, ref: number): number {
   const y = ground(x, z, ref)
   return y === ref && ground(x, z, ref + 0.25) === ref + 0.25 ? NaN : y
 }
