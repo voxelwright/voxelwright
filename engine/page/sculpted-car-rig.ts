@@ -58,7 +58,7 @@ const SCALAR_START = BONE_FLOATS * 2 // 896 floats (3584 bytes)
 
 /**
  * Frozen single-owner float32 layout matching WGSL `struct SculptedPose` (16-byte aligned).
- * Total record width: 940 floats (3760 bytes per car instance).
+ * Total record width: 944 floats (3776 bytes per car instance).
  */
 export const SCULPTED_POSE_LAYOUT = Object.freeze({
   BONE_FLOATS,
@@ -74,10 +74,11 @@ export const SCULPTED_POSE_LAYOUT = Object.freeze({
   TIRE_DAMAGE_OFFSET: SCALAR_START + 32,
   LOD_DITHER_OFFSET: SCALAR_START + 36,
   PLATE_OFFSET: SCALAR_START + 40,
-  TOTAL_WORDS: SCALAR_START + 44,
+  STROBE_OFFSET: SCALAR_START + 44,
+  TOTAL_WORDS: SCALAR_START + 48,
 })
 
-/** Per-car pose storage record width in 32-bit floats (`SCULPTED_POSE_LAYOUT.TOTAL_WORDS = 940`). */
+/** Per-car pose storage record width in 32-bit floats (`SCULPTED_POSE_LAYOUT.TOTAL_WORDS = 944`). */
 export const SCULPTED_POSE_WORDS = SCULPTED_POSE_LAYOUT.TOTAL_WORDS
 /** Per-model uniform parameters width in 32-bit floats: 7 x vec4f = 28 (112 bytes). */
 export const SCULPTED_MODEL_PARAMS_WORDS = 28
@@ -307,6 +308,30 @@ export function writeSculptedLodDither(
   out[at + 1] = mode
   out[at + 2] = Number.isFinite(phase) ? phase : 0
   out[at + 3] = tInt + cover
+}
+
+/**
+ * Writes live emergency strobe levels `(strobeRed, strobeBlue, 0, 0)` into `SCULPTED_POSE_LAYOUT.STROBE_OFFSET`.
+ * Clamps each channel to `[0, 1]` and forces `[0, 0, 0, 0]` when wrecked, off, or omitted.
+ */
+export function writeSculptedStrobe(
+  out: Float32Array,
+  offset: number,
+  strobe?: readonly [number, number] | null,
+  wrecked = false,
+): void {
+  const sp = offset + SCULPTED_POSE_LAYOUT.STROBE_OFFSET
+  if (wrecked || !strobe) {
+    out[sp] = 0
+    out[sp + 1] = 0
+    out[sp + 2] = 0
+    out[sp + 3] = 0
+    return
+  }
+  out[sp] = clamp01(strobe[0])
+  out[sp + 1] = clamp01(strobe[1])
+  out[sp + 2] = 0
+  out[sp + 3] = 0
 }
 
 /** Writes optional per-car repaint color & finish override into `PAINT_COLOR_OFFSET` / `PAINT_FINISH_OFFSET`. */
@@ -942,6 +967,7 @@ export function fillSculptedRig(
   writeSculptedLodDither(out, offset, 0, 0, 0, 0)
   // No plate until the caller asks the register for one (`vehicle-plates.ts`).
   out.fill(0, offset + L.PLATE_OFFSET, offset + L.PLATE_OFFSET + 4)
+  writeSculptedStrobe(out, offset, car.loosePart ? null : car.strobe, wrecked)
 }
 
 const DEAD_LAMPS: readonly [number, number, number, number] = Object.freeze([1, 1, 1, 1])
@@ -993,6 +1019,7 @@ export function fillDetachedPanelPose(
   writeSculptedDamageScalars(out, offset, damageScalarsScratch)
   writeSculptedLodDither(out, offset, 0, 0, 0, 0)
   out.fill(0, offset + L.PLATE_OFFSET, offset + L.PLATE_OFFSET + 4)
+  writeSculptedStrobe(out, offset, null, true)
   return true
 }
 

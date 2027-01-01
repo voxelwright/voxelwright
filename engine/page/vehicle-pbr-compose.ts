@@ -51,7 +51,7 @@ export const SCULPTED_BINDINGS = Object.freeze({
   SHADOW_CRASH_META_STORAGE: 5,
 })
 
-/** Shared frozen 28-bone `SculptedPose` struct (940 floats = 3760 bytes, 16-byte aligned). */
+/** Shared frozen 28-bone `SculptedPose` struct (944 floats = 3776 bytes, 16-byte aligned). */
 export const SCULPTED_POSE_WGSL = /* wgsl */ `
 const SCULPTED_BONE_COUNT_U: u32 = 28u;
 const SCULPTED_MAX_BONE_U: u32 = 27u;
@@ -70,6 +70,7 @@ struct SculptedPose {
   tireDamage: vec4f,
   lodDither: vec4f,
   plate: vec4f,
+  strobe: vec4f,
 }
 `
 
@@ -324,7 +325,7 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
     prevPoint = vehicleDamagePrevPosition(p, ids, car, bodyPose, pose, sculptedPose[car].tireDamage, point);
   }
   var st = uv;
-  if (ids.z >= 6u) {
+  if (ids.z >= 6u && ids.z <= 12u) {
     let gear = sculptedPose[car].dash.x;
     if (ids.z == 6u && sculptedPose[car].bulbs.w > 0.5) {
       point = vec3f(0.0);
@@ -820,6 +821,7 @@ fn sculptedRoleColor(in: SculptedV, glass: bool) -> vec4f {
   let isWheel = (in.ids.x >= 3u && in.ids.x < 11u) || (in.ids.x >= 16u && in.ids.x < 20u);
   let isLamp = !isCabin && (
     (in.ids.z >= 1u && in.ids.z <= 3u) ||
+    in.ids.z == 13u || in.ids.z == 14u ||
     (m.flags.w >= 2.0 && m.flags.w <= 5.0)
   );
   let isWindow = (glass || m.flags.w == 1.0) && !isLamp && m.flags.w != 6.0 && m.flags.w != 7.0;

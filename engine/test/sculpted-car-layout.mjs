@@ -35,6 +35,7 @@ import {
   writeSculptedDamageScalars,
   writeSculptedLodDither,
   writeSculptedPaintOverride,
+  writeSculptedStrobe,
 } from '../page/sculpted-car-rig.ts'
 import {
   createSculptedCarRuntime,
@@ -349,7 +350,7 @@ function assertPartRangesValid(decoded, label) {
   assert.equal(SCULPTED_MAX_INSTANCES, 256)
   assert.equal(SCULPTED_POSE_WORDS, SCULPTED_POSE_LAYOUT.TOTAL_WORDS)
   assert.equal(SCULPTED_POSE_LAYOUT.BONE_FLOATS, 28 * 16)
-  assert.equal(SCULPTED_POSE_LAYOUT.TOTAL_WORDS, 940)
+  assert.equal(SCULPTED_POSE_LAYOUT.TOTAL_WORDS, 944)
   assert.equal((SCULPTED_POSE_LAYOUT.TOTAL_WORDS * 4) % 16, 0, 'SculptedPose stride must be 16-byte aligned')
 
   for (const [label, wgsl] of [['COLOR', SCULPTED_CAR_COLOR_WGSL], ['SHADOW', SCULPTED_CAR_SHADOW_WGSL]]) {
@@ -369,6 +370,8 @@ function assertPartRangesValid(decoded, label) {
     assert.equal(f.get('lampDamage')?.floatOffset, SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET, `${label}: lampDamage offset`)
     assert.equal(f.get('tireDamage')?.floatOffset, SCULPTED_POSE_LAYOUT.TIRE_DAMAGE_OFFSET, `${label}: tireDamage offset`)
     assert.equal(f.get('lodDither')?.floatOffset, SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET, `${label}: lodDither offset`)
+    assert.equal(f.get('plate')?.floatOffset, SCULPTED_POSE_LAYOUT.PLATE_OFFSET, `${label}: plate offset`)
+    assert.equal(f.get('strobe')?.floatOffset, SCULPTED_POSE_LAYOUT.STROBE_OFFSET, `${label}: strobe offset`)
     assert.equal(pose.totalFloats, SCULPTED_POSE_LAYOUT.TOTAL_WORDS, `${label}: total float count`)
     assert.equal(pose.totalBytes, SCULPTED_POSE_LAYOUT.TOTAL_WORDS * 4, `${label}: total byte size`)
   }
@@ -386,6 +389,7 @@ function assertPartRangesValid(decoded, label) {
   writeSculptedPaintOverride(poseBuf, 0, { color: [0.1, 0.5, 0.9], weight: 0.8, finish: { roughness: 0.22, metallic: 0.7, clearcoat: 1.0, flake: 0.6, pearl: true } })
   writeSculptedDamageScalars(poseBuf, 0, { glassCrack: [0.2, 0.4, 0.6, 0.8], lampDamage: [1, 0, 0.5, 0.25], tireDamage: [0.1, 0.2, 0.9, 1.0] })
   writeSculptedLodDither(poseBuf, 0, 0.35, -1, 17, 2)
+  writeSculptedStrobe(poseBuf, 0, [0.9, 0.08], false)
   assert.ok(Math.abs(poseBuf[SCULPTED_POSE_LAYOUT.PAINT_COLOR_OFFSET + 2] - 0.9) < 1e-5)
   assert.ok(Math.abs(poseBuf[SCULPTED_POSE_LAYOUT.PAINT_COLOR_OFFSET + 3] - 0.8) < 1e-5)
   assert.ok(Math.abs(poseBuf[SCULPTED_POSE_LAYOUT.PAINT_FINISH_OFFSET + 3] - 3.6) < 1e-5)
@@ -396,6 +400,11 @@ function assertPartRangesValid(decoded, label) {
   assert.equal(poseBuf[SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET + 1], -1)
   assert.equal(poseBuf[SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET + 2], 17)
   assert.equal(poseBuf[SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET + 3], 2)
+  assert.ok(Math.abs(poseBuf[SCULPTED_POSE_LAYOUT.STROBE_OFFSET + 0] - 0.9) < 1e-5)
+  assert.ok(Math.abs(poseBuf[SCULPTED_POSE_LAYOUT.STROBE_OFFSET + 1] - 0.08) < 1e-5)
+  writeSculptedStrobe(poseBuf, 0, [1, 1], true)
+  assert.equal(poseBuf[SCULPTED_POSE_LAYOUT.STROBE_OFFSET + 0], 0)
+  assert.equal(poseBuf[SCULPTED_POSE_LAYOUT.STROBE_OFFSET + 1], 0)
   ok('SCULPTED_POSE_LAYOUT 28-bone ABI matches WGSL SculptedPose across COLOR & SHADOW')
 }
 
@@ -1080,6 +1089,34 @@ function assertPartRangesValid(decoded, label) {
     runtime.recordShadow(pass, 0, {})
     const dmgShadowIdx = drawCalls.reduce((s, d) => s + d.indexCount, 0)
     assert.ok(dmgShadowIdx < intactShadowIdx, 'shadow pass skips detached exterior partRanges cleanly')
+
+    // Runtime staging propagates live car.strobe into GPU pose buffer and zeroes wrecked/off cars (#3222).
+    {
+      let stagedPose = null
+      const origWrite = device.queue.writeBuffer
+      device.queue.writeBuffer = (buf, _to, data, from = 0, size) => {
+        if (buf.label === 'sculpted-poses-valor_duelist') {
+          stagedPose = new Float32Array(data.slice(from, from + size))
+        }
+      }
+      try {
+        const strobeCars = [
+          { car: { ...baseCar, key: 51, strobe: [1.0, 0.08] }, level: 0, d2: 10, px: 400, visible: true },
+          { car: { ...baseCar, key: 52, strobe: [0, 0] }, level: 0, d2: 15, px: 380, visible: true },
+          { car: { ...baseCar, key: 53, strobe: [1.0, 1.0], wrecked: true }, level: 0, d2: 20, px: 360, visible: true },
+        ]
+        runtime.resetFrame()
+        runtime.beginPrepare(streetInput, {})
+        runtime.prepareModel('valor_duelist', strobeCars, streetInput, [0, 0, 0])
+      } finally {
+        device.queue.writeBuffer = origWrite
+      }
+      assert.ok(stagedPose && stagedPose.length >= 3 * SCULPTED_POSE_WORDS, 'runtime uploaded 3 staged pose records')
+      const sp = SCULPTED_POSE_LAYOUT.STROBE_OFFSET
+      assert.ok(Math.abs(stagedPose[0 * SCULPTED_POSE_WORDS + sp] - 1.0) < 1e-5 && Math.abs(stagedPose[0 * SCULPTED_POSE_WORDS + sp + 1] - 0.08) < 1e-5, 'active patrol car uploads live [1.0, 0.08] strobe')
+      assert.deepEqual([stagedPose[1 * SCULPTED_POSE_WORDS + sp], stagedPose[1 * SCULPTED_POSE_WORDS + sp + 1]], [0, 0], 'strobes-off car uploads [0, 0]')
+      assert.deepEqual([stagedPose[2 * SCULPTED_POSE_WORDS + sp], stagedPose[2 * SCULPTED_POSE_WORDS + sp + 1]], [0, 0], 'wrecked patrol car uploads [0, 0]')
+    }
 
     // One car, one bonnet (#2590): in a frame that casts its shadow and cross-fades it between two levels, all three show the
     // sprung bonnet at one angle, and the angle moves on once a frame.

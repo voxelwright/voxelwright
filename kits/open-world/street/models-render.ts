@@ -1074,7 +1074,7 @@ export function createModelsRender(
   /** Whether a car's warning lamps are on: its body says once it has one (a driver, a crash and an escape switch them), and its siren before that. */
   const strobesOn = (c: Car): boolean => {
     const t = vehicleThingOf(c.lifecycle)
-    return t?.alive ? !!t.strobes : !!c.emergency && vehicles.hasFlag(c, VF_SIREN_ACTIVE)
+    return t?.alive ? Boolean(t.strobes && !t.durableDamage?.wrecked) : !!c.emergency && vehicles.hasFlag(c, VF_SIREN_ACTIVE)
   }
   /** The light bar of a marked car. The street throws its light too (`lights`), by the same word, clock and seed, whoever drives. */
   const strobeOf = (c: Car): { strobe?: readonly [number, number] } =>

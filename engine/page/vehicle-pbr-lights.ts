@@ -26,6 +26,12 @@ export const VEHICLE_PBR_LIGHTS_SPEC = Object.freeze({
   lampDayCeiling: 4.2,
   lampNightCeiling: 11.5,
   lampNightRainCeilingBoost: 0.15,
+  // Emergency strobe pulse shaping & HDR ceiling (roles 13u red / 14u blue)
+  strobeOffCut: 0.12,
+  strobeOnCut: 0.22,
+  strobeDayDrive: 1.45,
+  strobeNightDrive: 2.15,
+  strobeCeilScale: 0.85,
   cabinSwitchDayScale: 0.78,
   cabinSwitchNightScale: 1.42,
   cabinSwitchDayCeiling: 1.55,
@@ -247,7 +253,7 @@ fn vehiclePbrWeatherSurface(
   let cabin = m.flags.y > 0.5;
   let isWheel = (in.ids.x >= 3u && in.ids.x < 11u) || (in.ids.x >= 16u && in.ids.x < 20u);
   let isGlass = m.optics.y > 0.001;
-  let isLamp = (in.ids.z >= 1u && in.ids.z <= 3u) || (m.flags.w >= 2.0 && m.flags.w <= 5.0);
+  let isLamp = (in.ids.z >= 1u && in.ids.z <= 3u) || in.ids.z == 13u || in.ids.z == 14u || (m.flags.w >= 2.0 && m.flags.w <= 5.0);
   let isMirror = m.flags.w == 6.0;
   let isPlate = (in.ids.z == 12u) || (m.flags.w == 8.0);
   if (!cabin && !isWheel && !isGlass && !isLamp && !isMirror && !isPlate && grime > 0.001) {
@@ -390,8 +396,8 @@ fn vehiclePbrLampEmissive(
         em = vehiclePbrLampHdrShoulder(vec3f(0.92, 0.24, 0.06) * (0.14 + 0.38 * switchDrive), switchCeil);
       }
     }
-  } else if (in.ids.z >= 1u && in.ids.z <= 3u) {
-    // ── 2. Exterior Layered Headlight, DRL, Taillight & Side-Marker Optics ──────────
+  } else if ((in.ids.z >= 1u && in.ids.z <= 3u) || in.ids.z == 13u || in.ids.z == 14u) {
+    // ── 2. Exterior Layered Headlight, DRL, Taillight, Side-Marker & Emergency Strobe Optics ──
     let nRaw = in.n;
     let nWorld = nRaw * inverseSqrt(max(dot(nRaw, nRaw), 1e-8));
     let vRaw = u.eye.xyz - in.p;
@@ -479,13 +485,24 @@ fn vehiclePbrLampEmissive(
         tailRad = baseEm * genDrive * genScatter * envGain * lampGlowGain;
       }
       em = vehiclePbrLampHdrShoulder(tailRad * tailHealth, lampCeil);
-    } else {
+    } else if (in.ids.z == 3u) {
       // Side markers (role == 3u): front/rear corner damage aware with smooth blend across centerlines.
       let frontBlend = smoothstep(-2.0, 2.0, in.rest.x);
       let markerHealth = mix(mix(tailHealthL, tailHealthR, sideBlend), mix(headHealthL, headHealthR, sideBlend), frontBlend);
       let markerDrive = 0.30 + 0.58 * headOn + 0.22 * nightW;
       let markerRad = baseEm * markerDrive * (0.86 + 0.32 * fresnel + 0.18 * reflector) * envGain * lampGlowGain;
       em = vehiclePbrLampHdrShoulder(markerRad * markerHealth, lampCeil * 0.55);
+    } else {
+      // Emergency strobes (role == 13u red, 14u blue): live alternating pulse synchronized with
+      // vehicle flashers; off-half residual (<= 0.12), strobes-off & wrecked stay dark (0 emissive).
+      let strobe = sculptedPose[in.car].strobe;
+      let strobeRaw = select(strobe.y, strobe.x, in.ids.z == 13u);
+      let strobeAlive = select(1.0, 0.0, min(min(lampDamage.x, lampDamage.y), min(lampDamage.z, lampDamage.w)) >= 0.85);
+      let strobePulse = smoothstep(0.12, 0.22, strobeRaw) * clamp(strobeRaw, 0.0, 1.0) * strobeAlive;
+      let strobeDrive = strobePulse * mix(1.45, 2.15, nightW);
+      let strobeOptics = 0.85 + 0.30 * coreFocus + 0.25 * reflector + 0.28 * fresnel;
+      let strobeRad = baseEm * strobeDrive * strobeOptics * envGain * lampGlowGain;
+      em = vehiclePbrLampHdrShoulder(strobeRad, lampCeil * 0.85);
     }
   }
   return em;

@@ -76,7 +76,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           ...(t.ghost ? { ghost: t.ghost } : {}),
           ...(partMask !== undefined ? { partMask } : {}),
           // By the clock and seed that frame.ts throws its light with.
-          ...(id === MARKED_PATROL ? { strobe: t.strobes ? emergencyPulse('police', ls.lampClock, t.id) : [0, 0] as [number, number] } : {}),
+          ...(id === MARKED_PATROL ? { strobe: t.strobes && !t.durableDamage?.wrecked ? emergencyPulse('police', ls.lampClock, t.id) : [0, 0] as [number, number] } : {}),
           ...(shatteredGlass ? { shatteredGlass } : {}),
           ...(w0?.heroPlanes?.length ? { planes: w0.heroPlanes } : {}),
           ...(carved ? { carved: true } : {}),

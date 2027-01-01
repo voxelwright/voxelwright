@@ -24,15 +24,28 @@
 //   passes (Rainy Night + Bright Daylight) with real hardware `dpdx`/`dpdy` footprints across 20 cases
 //   (headlights, taillights, reverse, side markers, cluster display, switches, wet paint, and streaks).
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import {
+  decodeSculptedGlb,
+  decodeSculptedVlod,
+  SCULPTED_BONE_COUNT,
+  SCULPTED_MATERIAL_FLOATS,
+  SCULPTED_MATERIAL_LAYOUT,
+  SCULPTED_VERTEX_STRIDE,
+} from '../page/sculpted-car-decode.ts'
+import { CALIBER_HAWK_PATROL_MANIFEST, validateSculptedCarManifest } from '../page/sculpted-car-manifest.ts'
+import {
+  fillSculptedRig,
   SCULPTED_MODEL_PARAMS_WORDS,
   SCULPTED_POSE_LAYOUT,
   SCULPTED_POSE_WORDS,
   writeSculptedDamageScalars,
   writeSculptedModelParams,
 } from '../page/sculpted-car-rig.ts'
+import { deflateSync } from 'node:zlib'
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
 import { composeSculptedCarShaders } from '../page/vehicle-pbr-compose.ts'
 import { VEHICLE_PBR_LIGHTS_SPEC, VEHICLE_PBR_LIGHTS_WGSL } from '../page/vehicle-pbr-lights.ts'
@@ -346,6 +359,9 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
     ['lampFlickerStart/Full', healthBody, `smoothstep(${numLit(S.lampFlickerStart)}, ${numLit(S.lampFlickerFull)}, dmg)`],
     ['lampFlickerDepth', healthBody, `flickerBand * ${numLit(S.lampFlickerDepth)}`],
     ['lampDay/NightCeiling+rainBoost', lampEmBody, `mix(${numLit(S.lampDayCeiling)}, ${numLit(S.lampNightCeiling)}, nightW) * (1.0 + ${numLit(S.lampNightRainCeilingBoost)} * rain * nightW)`],
+    ['strobeOff/OnCut', lampEmBody, `smoothstep(${numLit(S.strobeOffCut)}, ${numLit(S.strobeOnCut)}, strobeRaw)`],
+    ['strobeDay/NightDrive', lampEmBody, `mix(${numLit(S.strobeDayDrive)}, ${numLit(S.strobeNightDrive)}, nightW)`],
+    ['strobeCeilScale', lampEmBody, `vehiclePbrLampHdrShoulder(strobeRad, lampCeil * ${numLit(S.strobeCeilScale)})`],
     ['cabinSwitchDay/NightScale', lampEmBody, `mix(${numLit(S.cabinSwitchDayScale)}, ${numLit(S.cabinSwitchNightScale)} * expCompCabin, switchDrive)`],
     ['cabinSwitchDay/NightCeiling', lampEmBody, `mix(${S.cabinSwitchDayCeiling.toFixed(2)}, ${S.cabinSwitchNightCeiling.toFixed(2)}, nightW)`],
     ['cabinDisplayDay/NightCeiling', lampEmBody, `mix(${S.cabinDisplayDayCeiling.toFixed(2)}, ${S.cabinDisplayNightCeiling.toFixed(2)}, nightW)`],
@@ -641,6 +657,222 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
   assert.ok(wetGlass.rough < basePaintSurf.rough, 'exterior glass roughness sharpens in rain')
 
   ok('constant-rate hash-periodic rain streaks (zero speed reversal/wrap pop), beading AA, cabin exclusion & wet monotonicity')
+}
+
+// ── 6b. Patrol emergency strobe roles, VLOD1 upgrade, rig packing & WGSL flash modulation (#3222) ─
+{
+  // 1. Manifest tags patrol red/blue signals with dedicated strobe roles (distinct from static side markers).
+  assert.deepEqual(validateSculptedCarManifest(CALIBER_HAWK_PATROL_MANIFEST), [])
+  const lampNodes = CALIBER_HAWK_PATROL_MANIFEST.materials.lampNodes ?? []
+  const roleForNode = (nodeName) => lampNodes.find((r) => new RegExp(r.pattern, r.flags ?? '').test(nodeName))?.role
+  assert.equal(roleForNode('Patrol.Signal.Red.Beacon · forward L.285'), 'strobe_red', 'roof red beacon uses strobe_red role')
+  assert.equal(roleForNode('Patrol.Signal.Blue.Beacon · forward R.261'), 'strobe_blue', 'roof blue beacon uses strobe_blue role')
+  assert.equal(roleForNode('Patrol.Signal.Red.Rear deck · flash bank L.310'), 'strobe_red', 'rear deck red bank uses strobe_red role')
+  assert.equal(roleForNode('Patrol.Signal.Blue.Rear deck · flash bank R.307'), 'strobe_blue', 'rear deck blue bank uses strobe_blue role')
+  assert.equal(roleForNode('Light_marker_LAMPS_FRONT.102'), undefined, 'civilian side markers are not hijacked by patrol strobe rules')
+
+  // 2. GLB decoder tags patrol red/blue nodes with distinct vertex roles (13 / 14) vs static side marker (3).
+  const pos = new Float32Array([0, 0, 0, 0.2, 0, 0, 0, 0.2, 0])
+  const nor = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1])
+  const idx = new Uint16Array([0, 1, 2])
+  const pad4 = (n) => (4 - (n & 3)) & 3
+  const chunks = []
+  const bvs = []
+  let bOff = 0
+  const addBv = (arr) => {
+    const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength)
+    const pad = pad4(bOff)
+    if (pad) { chunks.push(new Uint8Array(pad)); bOff += pad }
+    const i = bvs.length
+    bvs.push({ buffer: 0, byteOffset: bOff, byteLength: bytes.byteLength })
+    chunks.push(bytes)
+    bOff += bytes.byteLength
+    return i
+  }
+  const pBv = addBv(pos), nBv = addBv(nor), iBv = addBv(idx)
+  const bin = new Uint8Array(bOff)
+  for (let o = 0, k = 0; k < chunks.length; k++) { bin.set(chunks[k], o); o += chunks[k].length }
+  const gltf = {
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ name: 'PatrolStrobeTest', nodes: [0] }],
+    buffers: [{ byteLength: bin.byteLength }],
+    bufferViews: bvs,
+    accessors: [
+      { bufferView: pBv, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: nBv, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: iBv, componentType: 5123, count: 3, type: 'SCALAR' },
+    ],
+    materials: [
+      { name: 'Patrol | Ruby flasher', pbrMetallicRoughness: { baseColorFactor: [0.3, 0.01, 0.01, 1] }, emissiveFactor: [0.69, 0.004, 0.004] },
+      { name: 'Patrol | Cobalt flasher', pbrMetallicRoughness: { baseColorFactor: [0.01, 0.03, 0.35, 1] }, emissiveFactor: [0.007, 0.069, 0.833] },
+      { name: 'Exterior · Amber | prism / marker', pbrMetallicRoughness: { baseColorFactor: [0.4, 0.15, 0.01, 1] }, emissiveFactor: [0.294, 0.053, 0.002] },
+    ],
+    meshes: [
+      { primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 0 }] },
+      { primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 1 }] },
+      { primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 2 }] },
+    ],
+    nodes: [
+      { name: 'Exterior', children: [1, 2, 3, 4, 5] },
+      { name: 'Patrol.Signal.Red.Beacon · forward L.1', mesh: 0 },
+      { name: 'Patrol.Signal.Blue.Beacon · forward R.2', mesh: 1 },
+      { name: 'Patrol.Signal.Red.Rear deck · flash bank L.3', mesh: 0 },
+      { name: 'Patrol.Signal.Blue.Rear deck · flash bank R.4', mesh: 1 },
+      { name: 'Light_marker_LAMPS_FRONT.5', mesh: 2, extras: { lightRole: 'marker' } },
+    ],
+  }
+  const jBytes = new TextEncoder().encode(JSON.stringify(gltf))
+  const jPad = pad4(jBytes.length), bPad = pad4(bin.byteLength)
+  const jLen = jBytes.length + jPad, bLen = bin.byteLength + bPad
+  const glb = new ArrayBuffer(12 + 8 + jLen + 8 + bLen)
+  const gv = new DataView(glb), gu = new Uint8Array(glb)
+  gv.setUint32(0, 0x46546c67, true); gv.setUint32(4, 2, true); gv.setUint32(8, glb.byteLength, true)
+  gv.setUint32(12, jLen, true); gv.setUint32(16, 0x4e4f534a, true)
+  gu.set(jBytes, 20)
+  for (let i = 0; i < jPad; i++) gu[20 + jBytes.length + i] = 0x20
+  const bStart = 20 + jLen
+  gv.setUint32(bStart, bLen, true); gv.setUint32(bStart + 4, 0x004e4942, true)
+  gu.set(bin, bStart + 8)
+
+  const decoded = await decodeSculptedGlb(glb, { materials: CALIBER_HAWK_PATROL_MANIFEST.materials, strictRig: false })
+  const partRole = (prefix) => decoded.parts.find((p) => p.name.startsWith(prefix))?.role
+  assert.equal(partRole('Patrol.Signal.Red.Beacon'), 13, 'decoded roof red beacon vertex role == 13 (strobe_red)')
+  assert.equal(partRole('Patrol.Signal.Blue.Beacon'), 14, 'decoded roof blue beacon vertex role == 14 (strobe_blue)')
+  assert.equal(partRole('Patrol.Signal.Red.Rear deck'), 13, 'decoded rear-deck red bank vertex role == 13 (strobe_red)')
+  assert.equal(partRole('Patrol.Signal.Blue.Rear deck'), 14, 'decoded rear-deck blue bank vertex role == 14 (strobe_blue)')
+  assert.equal(partRole('Light_marker_LAMPS_FRONT'), 3, 'civilian side marker stays role == 3 (marker)')
+
+  // 3. Legacy VLOD1 container (pre-baked with role=3 on patrol signal variants) upgrades cleanly to 13/14 while preserving markers.
+  const vMats = new Float32Array(3 * SCULPTED_MATERIAL_FLOATS)
+  vMats.set([2.1, 0.013, 0.009], 0 * SCULPTED_MATERIAL_FLOATS + SCULPTED_MATERIAL_LAYOUT.EMISSION_OFFSET)
+  vMats.set([0.016, 0.12, 2.35], 1 * SCULPTED_MATERIAL_FLOATS + SCULPTED_MATERIAL_LAYOUT.EMISSION_OFFSET)
+  vMats.set([0.294, 0.053, 0.002], 2 * SCULPTED_MATERIAL_FLOATS + SCULPTED_MATERIAL_LAYOUT.EMISSION_OFFSET)
+  vMats[2 * SCULPTED_MATERIAL_FLOATS + SCULPTED_MATERIAL_LAYOUT.FLAGS_OFFSET + 3] = 4 // tail_moulded side marker
+  const tierGeo = new Uint8Array(3 * SCULPTED_VERTEX_STRIDE)
+  // v0 = red strobe (legacy role 3, mat 0), v1 = blue strobe (legacy role 3, mat 1), v2 = side marker (role 3, mat 2)
+  tierGeo[0 * SCULPTED_VERTEX_STRIDE + 41] = 0; tierGeo[0 * SCULPTED_VERTEX_STRIDE + 42] = 3
+  tierGeo[1 * SCULPTED_VERTEX_STRIDE + 41] = 1; tierGeo[1 * SCULPTED_VERTEX_STRIDE + 42] = 3
+  tierGeo[2 * SCULPTED_VERTEX_STRIDE + 41] = 2; tierGeo[2 * SCULPTED_VERTEX_STRIDE + 42] = 3
+  const tierIdx = new Uint32Array([0, 1, 2])
+  const matBytes = new Uint8Array(vMats.buffer)
+  const idxBytes = new Uint8Array(tierIdx.buffer)
+  const rawPayload = new Uint8Array(matBytes.byteLength + tierGeo.byteLength + idxBytes.byteLength)
+  rawPayload.set(matBytes, 0)
+  rawPayload.set(tierGeo, matBytes.byteLength)
+  rawPayload.set(idxBytes, matBytes.byteLength + tierGeo.byteLength)
+  const deflated = deflateSync(rawPayload)
+  const vlodHeader = {
+    format: 'VLOD1',
+    name: 'PatrolVlodTest',
+    materialCount: 3,
+    materialBytes: matBytes.byteLength,
+    pngBytes: 0,
+    geoDeflateOffset: 0,
+    geoDeflateBytes: deflated.byteLength,
+    geoRawBytes: rawPayload.byteLength,
+    rig: Array.from({ length: SCULPTED_BONE_COUNT }, (_, i) => ({ index: i, name: `Bone_${i}`, pivot: [0, 0, 0], axis: [0, 1, 0], openRadians: 0, present: i === 0 })),
+    materials: [
+      { name: 'Patrol | Ruby flasher', tex: [-1, -1, -1, -1, -1, -1], glass: false, nearestMeta: false, paint: false, cabin: false, opticalRole: 0 },
+      { name: 'Patrol | Cobalt flasher', tex: [-1, -1, -1, -1, -1, -1], glass: false, nearestMeta: false, paint: false, cabin: false, opticalRole: 0 },
+      { name: 'Exterior · Amber | prism / marker', tex: [-1, -1, -1, -1, -1, -1], glass: false, nearestMeta: false, paint: false, cabin: false, opticalRole: 4 },
+    ],
+    images: [],
+    tiers: [1, 2, 3, 4].map((level) => ({
+      level,
+      vertices: 3,
+      triangles: 1,
+      shadowCount: 3,
+      counts: { exterior: 1, interior: 0, wheels: 0, glass: 0 },
+      geoOffset: matBytes.byteLength,
+      geoBytes: tierGeo.byteLength,
+      idxOffset: matBytes.byteLength + tierGeo.byteLength,
+      idxBytes: idxBytes.byteLength,
+      batches: [{ glass: false, cabin: false, tex: [-1, -1, -1, -1, -1, -1], first: 0, count: 3, partRanges: [{ partId: 0, paneId: 0, first: 0, count: 3 }] }],
+    })),
+  }
+  const vhBytes = new TextEncoder().encode(JSON.stringify(vlodHeader))
+  const vlodBuf = new ArrayBuffer(20 + vhBytes.byteLength + deflated.byteLength)
+  const vv = new DataView(vlodBuf), vu = new Uint8Array(vlodBuf)
+  vv.setUint32(0, 0x444f4c56, true); vv.setUint32(4, 1, true); vv.setUint32(8, vlodBuf.byteLength, true)
+  vv.setUint32(12, vhBytes.byteLength, true); vv.setUint32(16, deflated.byteLength, true)
+  vu.set(vhBytes, 20); vu.set(deflated, 20 + vhBytes.byteLength)
+
+  const vlod = await decodeSculptedVlod(vlodBuf, { materials: CALIBER_HAWK_PATROL_MANIFEST.materials })
+  for (const tier of vlod.tiers) {
+    const tu = new Uint8Array(tier.geo)
+    assert.equal(tu[0 * SCULPTED_VERTEX_STRIDE + 42], 13, `VLOD L${tier.level} upgrades red patrol signal to role 13`)
+    assert.equal(tu[1 * SCULPTED_VERTEX_STRIDE + 42], 14, `VLOD L${tier.level} upgrades blue patrol signal to role 14`)
+    assert.equal(tu[2 * SCULPTED_VERTEX_STRIDE + 42], 3, `VLOD L${tier.level} leaves civilian side marker at role 3`)
+  }
+
+  // 4. Rig packing writes live alternating strobe levels into SCULPTED_POSE_LAYOUT.STROBE_OFFSET,
+  //    zeroing cleanly when strobes are off, omitted, wrecked, or on a loose detached part.
+  assert.ok(Number.isInteger(SCULPTED_POSE_LAYOUT.STROBE_OFFSET), 'SCULPTED_POSE_LAYOUT exposes STROBE_OFFSET')
+  const rig = Array.from({ length: SCULPTED_BONE_COUNT }, (_, i) => ({ index: i, name: `Bone_${i}`, pivot: [0, 0, 0], axis: [0, 1, 0], openRadians: 0, present: i === 0 }))
+  const basePose = {
+    key: 42,
+    pos: [0, 0, 0],
+    rot: [0, 0, 0, 1],
+    off: [24.5, 0, 10],
+    size: [49, 16, 20],
+    hide: [],
+    lamps: [0, 0, 1, 1],
+  }
+  const poseOut = new Float32Array(SCULPTED_POSE_WORDS)
+  const sp = SCULPTED_POSE_LAYOUT.STROBE_OFFSET
+  fillSculptedRig(poseOut, 0, { ...basePose, strobe: [1.0, 0.08] }, [0, 0, 0], rig, CALIBER_HAWK_PATROL_MANIFEST, undefined, 0)
+  assert.ok(Math.abs(poseOut[sp] - 1.0) < 1e-5 && Math.abs(poseOut[sp + 1] - 0.08) < 1e-5, 'active red phase packs [1.0, 0.08]')
+  fillSculptedRig(poseOut, 0, { ...basePose, strobe: [0.08, 1.0] }, [0, 0, 0], rig, CALIBER_HAWK_PATROL_MANIFEST, undefined, 0)
+  assert.ok(Math.abs(poseOut[sp] - 0.08) < 1e-5 && Math.abs(poseOut[sp + 1] - 1.0) < 1e-5, 'active blue phase packs [0.08, 1.0]')
+  fillSculptedRig(poseOut, 0, { ...basePose, strobe: [0, 0] }, [0, 0, 0], rig, CALIBER_HAWK_PATROL_MANIFEST, undefined, 0)
+  assert.deepEqual([poseOut[sp], poseOut[sp + 1]], [0, 0], 'strobes off packs [0, 0]')
+  fillSculptedRig(poseOut, 0, basePose, [0, 0, 0], rig, CALIBER_HAWK_PATROL_MANIFEST, undefined, 0)
+  assert.deepEqual([poseOut[sp], poseOut[sp + 1]], [0, 0], 'non-patrol / omitted strobe packs [0, 0]')
+  fillSculptedRig(poseOut, 0, { ...basePose, strobe: [1, 1], wrecked: true }, [0, 0, 0], rig, CALIBER_HAWK_PATROL_MANIFEST, undefined, 0)
+  assert.deepEqual([poseOut[sp], poseOut[sp + 1]], [0, 0], 'wrecked patrol car forces strobes dark [0, 0]')
+  fillSculptedRig(poseOut, 0, { ...basePose, strobe: [1, 1], loosePart: true }, [0, 0, 0], rig, CALIBER_HAWK_PATROL_MANIFEST, undefined, 0)
+  assert.deepEqual([poseOut[sp], poseOut[sp + 1]], [0, 0], 'detached loose part forces strobes dark [0, 0]')
+
+  // 5. WGSL patrol strobe modulation pins & dark-half zero-emission verification.
+  const lampEmBody = extractFnBody(VEHICLE_PBR_LIGHTS_WGSL, 'vehiclePbrLampEmissive')
+  assert.ok(lampEmBody.includes('sculptedPose[in.car].strobe'), 'vehiclePbrLampEmissive reads SculptedPose.strobe')
+  assert.ok(lampEmBody.includes('in.ids.z == 13u') && lampEmBody.includes('in.ids.z == 14u'), 'vehiclePbrLampEmissive handles red (13u) and blue (14u) strobe roles')
+  const strobePulseCpu = (raw) => smoothstep(VEHICLE_PBR_LIGHTS_SPEC.strobeOffCut, VEHICLE_PBR_LIGHTS_SPEC.strobeOnCut, raw) * clamp(raw, 0, 1)
+  assert.equal(strobePulseCpu(0.0), 0.0, 'strobes off emits exact 0')
+  assert.equal(strobePulseCpu(0.08), 0.0, 'inactive half (0.08 floor from emergencyPulse) drops to exact 0 (unlit lens)')
+  assert.ok(strobePulseCpu(0.25) > 0.2 && strobePulseCpu(0.25) < 0.3, 'double-pulse gap (0.25) dims cleanly between beats')
+  assert.equal(strobePulseCpu(1.0), 1.0, 'active peak (1.0) reaches full flash drive')
+
+  // 6. When the pinned release patrol package is staged locally, verify real L0 GLB + VLOD1 L1..L4 tagging end-to-end.
+  const pin = JSON.parse(readFileSync(new URL('../sf/pilot/current.json', import.meta.url), 'utf8'))
+  const carsDir = join(homedir(), '.village/engine/bay/450-city-paint/sf/releases', pin.release, 'cars')
+  const patrolJsonPath = join(carsDir, 'caliber_hawk_patrol.json')
+  if (existsSync(patrolJsonPath)) {
+    const patrolRec = JSON.parse(readFileSync(patrolJsonPath, 'utf8'))
+    const basePath = join(carsDir, patrolRec.sculpted.base.url)
+    if (existsSync(basePath)) {
+      const baseBytes = new Uint8Array(readFileSync(basePath)).buffer
+      const realVlod = await decodeSculptedVlod(baseBytes, {
+        expectedSha256: patrolRec.sculpted.base.sha256,
+        materials: CALIBER_HAWK_PATROL_MANIFEST.materials,
+      })
+      for (const tier of realVlod.tiers) {
+        const tu = new Uint8Array(tier.geo)
+        let redVerts = 0, blueVerts = 0, markerVerts = 0
+        for (let v = 0; v < tier.vertices; v++) {
+          const r = tu[v * SCULPTED_VERTEX_STRIDE + 42]
+          if (r === 13) redVerts++
+          else if (r === 14) blueVerts++
+          else if (r === 3) markerVerts++
+        }
+        assert.ok(redVerts > 0 && blueVerts > 0, `real patrol VLOD L${tier.level} has red (${redVerts}) and blue (${blueVerts}) strobe verts`)
+        assert.ok(markerVerts > 0, `real patrol VLOD L${tier.level} preserves civilian side markers (${markerVerts})`)
+      }
+    }
+  }
+
+  ok('patrol emergency strobe manifest/GLB/VLOD1 tagging, rig packing & alternating flash modulation (#3222)')
 }
 
 // ── 7. Optional real Dawn WebGPU execution of unmodified VEHICLE_PBR_LIGHTS_WGSL ─

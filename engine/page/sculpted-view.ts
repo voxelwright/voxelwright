@@ -60,6 +60,7 @@ export interface SculptedView extends SourceDisplayPass {
   setDisplay(on: boolean): void
   setDoors(left: number, right: number): boolean
   setLamps(head: number, brake: number, reverse?: number): void
+  setStrobes(red: number | null, blue?: number): void
   setPaint(paint: HuskPaintOverride | null): void
   setAnchor(xz: readonly [number, number] | null): void
   stats(): { draws: number; triangles: number; loaded: boolean; hiReady: boolean }
@@ -327,6 +328,7 @@ export function createSculptedView(
   let lampHead = 0
   let lampBrake = 0
   let lampReverse = 0
+  let strobeOverride: [number, number] | null = null
   let paintOverride: HuskPaintOverride | null = null
   let anchor: readonly [number, number] | null = null
   let prevOrigin: [number, number, number] | null = null
@@ -342,6 +344,7 @@ export function createSculptedView(
   const zeroPos: [number, number, number] = [0, 0, 0]
   const zeroRot: [number, number, number, number] = [0, 0, 0, 1]
   const lampTuple: [number, number, number, number] = [0, 0, 0, 1]
+  const strobeTuple: [number, number] = [0, 0]
 
   let active: {
     slot: number
@@ -587,6 +590,14 @@ export function createSculptedView(
     lampTuple[0] = lampBrake
     lampTuple[1] = lampReverse
     lampTuple[2] = lampHead
+    let carStrobe: readonly [number, number] | undefined
+    if (strobeOverride !== null) {
+      carStrobe = strobeOverride
+    } else if (input.lampPhases !== undefined && input.piece?.strobes !== false) {
+      strobeTuple[0] = (input.lampPhases & 0b0011) !== 0 ? 1 : 0
+      strobeTuple[1] = (input.lampPhases & 0b1100) !== 0 ? 1 : 0
+      carStrobe = strobeTuple
+    }
     const carPose: HuskCarPose = {
       key: -2161,
       pos: zeroPos,
@@ -594,6 +605,7 @@ export function createSculptedView(
       off: zeroOff,
       size: zeroSize,
       lamps: lampTuple,
+      ...(carStrobe ? { strobe: carStrobe } : {}),
       partMask: 0xffffffff,
       shatteredGlass: 0,
       doorFL,
@@ -689,6 +701,16 @@ export function createSculptedView(
       lampHead = Math.max(0, head)
       lampBrake = Math.max(0, brake)
       lampReverse = Math.max(0, reverse)
+    },
+    setStrobes(red: number | null, blue = 0) {
+      if (red === null) {
+        strobeOverride = null
+        return
+      }
+      strobeOverride = [
+        Number.isFinite(red) ? Math.max(0, Math.min(1, red)) : 0,
+        Number.isFinite(blue) ? Math.max(0, Math.min(1, blue)) : 0,
+      ]
     },
     setPaint(paint: HuskPaintOverride | null) {
       paintOverride = paint
