@@ -5,16 +5,16 @@
 //   - in thick even smoke they keep at least a third of their contrast (4% before), and at most three quarters: still in smoke;
 //   - the same smoke hides what is well past them;
 //   - smoke that starts 66 cells out, a blast seen from the street, is as strong as Beer-Lambert says, within 0.02;
-//   - a hot core between is dimmed too, and the reactive mask is that of the smoke drawn.
-// With the eye pushed in to 15 cells, the smoke past them is whole. With nobody to keep clear (first person, riding, free
-// flight) the smoke and the fire at the lens are whole.
+//   - a hot core between is dimmed too but still burns, and the reactive mask is that of the smoke drawn.
+// With the eye pushed in to 15 cells, the smoke past them is whole. With the eye 120 off, no more than the first 64 cells is
+// thinned. With nobody to keep clear (first person, riding, free flight) the smoke and the fire at the lens are whole.
 // A thin sheet of smoke moved out from the lens comes back to its full strength in small steps, straight ahead and off to
 // the side, and it does not matter how far off what stands behind it is: no edge, ring or bubble.
 //
 //   node engine/heavy.ts gpu -- node engine/test/smoke-lens-gpu.ts   (needs a GPU turn; about 5 s)
 import { start } from './kit.mjs'
 
-const THICK = 0.8, THIN = 0.25, PLAYER = 47, CLOSE = 15, WALL = 150, EYE_Z = 42, CELL = 8, N = 32
+const THICK = 0.8, THIN = 0.25, PLAYER = 47, CLOSE = 15, AWAY = 120, WALL = 150, EYE_Z = 42, CELL = 8, N = 32
 const STREET = 14 // the first smoke cell of the street view: its blend with the clear cell before it starts 66 cells from the eye
 const PAST = 9 // and of the smoke past a player 15 cells off: 26 from the eye
 const { url, page: open, check, finish } = await start()
@@ -37,7 +37,7 @@ try {
   const at = `${url}/smoke-lens-gpu.html`
   await page.route(at, (route: { fulfill(o: object): unknown }) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><title>smoke at the lens</title>' }))
   await page.goto(at)
-  const seen = await page.evaluate(async ({ THICK, THIN, PLAYER, CLOSE, WALL, EYE_Z, CELL, N, STREET, PAST }: Record<string, number>) => {
+  const seen = await page.evaluate(async ({ THICK, THIN, PLAYER, CLOSE, AWAY, WALL, EYE_Z, CELL, N, STREET, PAST }: Record<string, number>) => {
     const gpuUrl = '/probe/gpu.ts', smokeUrl = '/page/smoke-grid.ts'
     const [{ openGpu, shader, NEAR }, { GPU_SMOKE_RENDER_WGSL }] = await Promise.all([import(gpuUrl), import(smokeUrl)])
     const device: GPUDevice = (await openGpu()).device, SIDE = 64, PATCH = 16
@@ -109,13 +109,13 @@ try {
     const masked = await kept(thick, PLAYER, { ...foot, pipeline: react })
     const out = {
       clear: (await kept(volume(() => 0), PLAYER, foot)).mid, player: (await kept(thick, PLAYER, foot)).mid, masked: masked.mid, mask: masked.mask,
-      hidden: (await kept(thick, WALL, foot)).mid, street: (await kept(street, WALL, foot)).mid,
+      hidden: (await kept(thick, WALL, foot)).mid, street: (await kept(street, WALL, foot)).mid, away: (await kept(street, WALL, { runner: AWAY })).mid,
       close: (await kept(past, 90, { runner: CLOSE })).mid, nobody: (await kept(even, PLAYER, nobody)).mid,
       hotNobody: (await kept(hotNear, WALL, nobody)).light, hotFoot: (await kept(hotNear, WALL, foot)).light, hotFar: (await kept(hotFar, WALL, foot)).light,
       before: (await kept(one, PLAYER, at20)).mid, beforeWall: (await kept(one, WALL, at20)).mid, steps,
     }
     return { ...out, error: (await device.popErrorScope())?.message ?? null }
-  }, { THICK, THIN, PLAYER, CLOSE, WALL, EYE_Z, CELL, N, STREET, PAST })
+  }, { THICK, THIN, PLAYER, CLOSE, AWAY, WALL, EYE_Z, CELL, N, STREET, PAST })
   const f = (v: number) => v.toFixed(3)
   const whole = (got: number, want: number, what: string) => check(want > 0.06 && want < 0.3 && Math.abs(got - want) <= 0.02, `${what} (${f(got)} of the contrast behind it kept, ${f(want)} by Beer-Lambert)`)
   check(!seen.error, `the smoke draws without a validation error${seen.error ? `: ${seen.error}` : ''}`)
@@ -124,11 +124,13 @@ try {
   check(seen.player <= 0.75, `they are still in smoke, not in a clean room (${f(seen.player)}, at most 0.75)`)
   check(seen.hidden <= 0.05, `the same smoke hides a wall 15 m away (${f(seen.hidden)} left, at most 0.05)`)
   whole(seen.street, beerLambert(STREET, WALL), 'smoke from 66 cells out is whole')
+  whole(seen.away, beerLambert(STREET, WALL), 'and as whole with the player 12 m off')
   whole(seen.close, beerLambert(PAST, 90), 'with the eye 15 cells from the player, smoke past them is whole')
   whole(seen.nobody, beerLambert(0, PLAYER), 'with nobody to keep clear, smoke at the lens is whole')
   const fire = seen.hotNobody / seen.hotFar
   check(seen.hotFar > 1 && fire > 0.95 && fire < 1.05, `with nobody to keep clear, a hot core at the lens is as bright as one far off (${f(seen.hotNobody)} against ${f(seen.hotFar)})`)
   check(seen.hotFoot / seen.hotFar <= 0.5, `before a player it is at most half as bright (${f(seen.hotFoot)}): thinner smoke also hides less of its own fire`)
+  check(seen.hotFoot / seen.hotFar >= 0.25, `and still burns, at least a quarter as bright (${f(seen.hotFoot / seen.hotFar)})`)
   check(Math.abs(seen.masked - seen.player) <= 0.005, `with the reactive mask it is the same smoke (${f(seen.masked)} against ${f(seen.player)})`)
   check(Math.abs(seen.mask - Math.min(0.92, (1 - seen.masked) * 1.1)) <= 0.02, `and the mask is 1.1 times its cover (${f(seen.mask)} for ${f(1 - seen.masked)})`)
   for (const way of ['mid', 'side'] as const) {

@@ -159,7 +159,7 @@ console.log('wire fog and native TSR')
     record(pass, volume) { events.push(volume === fog ? 'fogged' : 'inline') },
   }
   const alive = { inside: false }, hooks = { alive }
-  let plume = null
+  let plume = null, folk = null
   const off = new Set(['contact', 'hiz'])
   let pieces = null
   const renderer = createOverlayRenderer({
@@ -168,7 +168,7 @@ console.log('wire fog and native TSR')
     getClock: none, getFroxelFogNeedsReset: () => false, setFroxelFogNeedsReset() {},
     shedding: (step) => step === 'fogHalfRate', getFroxelFog: () => volume, getCatenaryWires: () => wires,
     getTaaPass: () => ({ stats: () => ({ depthHistory: true }), reactiveTarget: () => 'reactive', setFrameReactive() {} }),
-    getCarWheels: none, getFalling: () => pieces, getShade: none, getRoadTracks: none, getFolk: none, getDebris: none,
+    getCarWheels: none, getFalling: () => pieces, getShade: none, getRoadTracks: none, getFolk: () => folk, getDebris: none,
     getSmoke: none, getCombat: none, getStaff: none, getPodiumRefl: none, getSkyLut: none, getNeighborhood: none,
     getWalkInSys: none, getRacing: none, getShaderProbeGpu: none, getEagerAll: none, getSeenFirst: none,
     getCarplayUnit: none, getPlayHooks: () => hooks, getGpuSmokeGrid: () => plume,
@@ -407,42 +407,62 @@ console.log('wire fog and native TSR')
     'voxel glass stays early without TAA, leaving wire depth read-only')
 
   // Whom the smoke plume is thinned for (#3196), as its own draw is told. Only Ultra draws it.
+  const { film } = await import('../places/sf/main/film.ts')
   frame.qualityTier = 'ultra'
+  frame.drawPeople = true
   alive.riding = null
-  const told = [], eye = frame.view.eye
-  const me = { view: 'behind', scoped: false, visible: true, figure: { at: [eye[0], eye[1] - 12, eye[2] - 47] } }
-  plume = { active: true, setEnabled() {}, step() {}, record(_, params) { told.push(params.runner) } }
-  const smoke = (frames = 1) => { const from = told.length; for (let i = 0; i < frames; i++) run(); return told.slice(from) }
-  const settled = (got, want) => got.length === 60 && Math.abs(got.at(-1) - want) < 0.05
-  const even = (got, from) => got.every((v, i) => Math.abs(v - (i ? got[i - 1] : from)) < 7)
+  folk = { hideOwn: false, hasSkinned: false, record() {}, ghosts() {} }
+  let told = [], active = true
+  plume = { get active() { return active }, setEnabled() {}, step() {}, record(_, params) { told.push(params.runner) } }
+  const eye = frame.view.eye, feet = [eye[0] + 18, eye[1] - 24, eye[2] - 36]
+  const me = { view: 'behind', scoped: false, visible: true, carEntryPose: null, chest: null, figure: { at: feet } }
+  const smoke = () => { told = []; run(); return told[0] }
+  const is = (want, what) => { const got = smoke(); check(Math.abs(got - want) < 0.001, `${what} (${got?.toFixed(2)} for ${want.toFixed(2)})`) }
   hooks.me = undefined
-  check(smoke().join() === '0', 'smoke with nobody in the world is told 0')
+  is(0, 'smoke with nobody in the world is told 0')
   hooks.me = me
-  check(settled(smoke(60), 47), 'on foot with the eye behind, smoke is told the cells from the eye to the chest')
-  me.figure.at[2] = eye[2] - 15
-  check(Math.abs(smoke()[0] - 15) < 0.05, 'an eye pushed in close is followed at once')
-  me.figure.at[2] = eye[2] - 47
+  // (18 to the side, 12 down and 36 ahead: each of the three counts.)
+  const far = Math.hypot(18, 12, 36)
+  is(far, 'on foot with the eye behind, smoke is told the cells from the eye to the chest, off to a side and lower')
+  me.chest = new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1, feet[0] + 2, feet[1] + 6, feet[2] - 5])
+  is(Math.hypot(20, 18, 41), 'to the chest as it is drawn, bent over, where there is one')
+  me.chest.set([feet[0] + 300, feet[1], feet[2]], 9)
+  is(far, 'not to one left where the body was')
+  me.chest = null
+  me.figure.at = [eye[0] + 9, eye[1] - 20, eye[2] - 12]
+  is(17, 'an eye pushed in close is followed at once')
+  me.figure.at = feet
+  const not = (what, set, unset) => { smoke(); set(); is(0, `0 in the first frame ${what}`); unset(); is(far, '  and the whole distance in the first one after') }
+  not('in first person', () => { me.view = 'head' }, () => { me.view = 'behind' })
+  not('through a scope', () => { me.scoped = true }, () => { me.scoped = false })
+  not('riding', () => { alive.riding = { id: 77 } }, () => { alive.riding = null })
+  not('getting into a car', () => { me.carEntryPose = {} }, () => { me.carEntryPose = null })
+  not('of free flight, or with the eye too near the body to draw it', () => { me.visible = false }, () => { me.visible = true })
+  not('a film camera has', () => { film.lens = { p: [10, 1, 0], yaw: 0, pitch: 0, fov: 50 } }, () => { film.lens = null })
+  not('with people off', () => { frame.drawPeople = false }, () => { frame.drawPeople = true })
+  not('with their own body hidden', () => { folk.hideOwn = true }, () => { folk.hideOwn = false })
+  // Nothing is kept over the frames that draw no plume: the next blast is told what is so then.
+  const quiet = () => { active = false; for (let i = 0; i < 600; i++) run(); active = true }
   smoke()
-  me.view = 'head'
-  check(smoke().join() === '0', 'first person is told 0 in its first frame')
-  me.view = 'behind'
-  smoke(60)
-  me.scoped = true
-  check(smoke().join() === '0', 'so is a scope')
-  me.scoped = false
-  smoke(60)
+  quiet()
   alive.riding = { id: 77 }
-  let out = smoke(60)
-  check(settled(out, 0) && out.at(-1) === 0 && even(out, 47), `riding goes to 0 and the picture does not jump on the way (first ${out[0].toFixed(1)})`)
+  is(0, 'ten seconds without a plume, then one seen from a car: 0')
+  for (let i = 0; i < 60; i++) run()
+  quiet()
   alive.riding = null
-  smoke(60)
-  me.visible = false
-  out = smoke(60)
-  check(out.at(-1) === 0 && even(out, 47), 'so does free flight, or a body too near the eye to be drawn')
-  me.visible = true
-  frame.cameraCut = true
-  check(Math.abs(smoke()[0] - 47) < 0.05, 'a cut of the camera takes the new distance at once')
-  frame.cameraCut = false
+  is(far, 'ten more, then one on foot: the whole distance')
+  // The real plume puts that number where its shader reads it (`viewSize.w`), and 0 for who leaves it out.
+  const { createGpuSmokeGrid } = await import('../../../engine/page/smoke-grid.ts')
+  Object.assign(GPUBufferUsage, { STORAGE: 128, COPY_SRC: 4 }); Object.assign(GPUTextureUsage, { COPY_SRC: 1 })
+  let sent = null
+  const grid = await createGpuSmokeGrid({
+    ...device, createBindGroup: () => ({}), createBuffer: (d) => ({ label: d.label, destroy() {} }),
+    queue: { ...device.queue, writeBuffer(to, _, data) { if (to.label === 'gpu-smoke-rend-u') sent = new Float32Array(data.slice(0)) } },
+  }, { colorFormat: 'rgba16float' })
+  grid.addBlastPlume(0, 0, -50, 20)
+  const upload = (more) => { sent = null; grid.record({ setPipeline() {}, setBindGroup() {}, draw() {} }, { view: { ...frame.view, up: [0, 1, 0] }, size: [640, 360], depthView: {}, time: 0, sunDir: [0, 1, 0], day: 1, ...more }); return sent && [sent[28], sent[29], sent[31]].join() }
+  const given = upload({ runner: 47 }), left = upload({})
+  check(given === '640,360,47' && left === '640,360,0', `the plume's own upload carries it beside the picture's size (${given}; ${left} where it is left out)`)
   plume = null
   renderer.destroy()
 }
