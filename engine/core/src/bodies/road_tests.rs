@@ -17,6 +17,11 @@ pub(super) fn street(metres_per_rise: usize, lines: &[[i32; 5]]) -> Street {
 
 /// All road, its top cell at `(x, z)` metres as high as `height` says.
 pub(super) fn ground(height: impl Fn(f32, f32) -> i16, lines: &[[i32; 5]]) -> Street {
+    surfaced(height, lines, 0)
+}
+
+/// The same, all of one class: 0 for a road, 1 for a pavement, which lies a kerb higher.
+fn surfaced(height: impl Fn(f32, f32) -> i16, lines: &[[i32; 5]], class: u8) -> Street {
     crate::bay::clear();
     let street = Street;
     let mut bytes = Vec::new();
@@ -46,7 +51,8 @@ pub(super) fn ground(height: impl Fn(f32, f32) -> i16, lines: &[[i32; 5]]) -> St
             bytes.extend(height(x, z).to_le_bytes());
         }
     }
-    bytes.resize(bytes.len() + 2 * 201 * 201, 0); // ROAD, no tint
+    bytes.resize(bytes.len() + 201 * 201, class);
+    bytes.resize(bytes.len() + 201 * 201, 0); // no tint
     let put = |bytes: &[u8]| {
         let ptr = crate::bay::room(bytes.len());
         // SAFETY: room reserves this many writable bytes in the thread-local input.
@@ -289,14 +295,31 @@ fn a_runner_keeps_their_height_on_a_road_that_climbs_both_ways() {
     }
 }
 
-/// Down a hill at a sprint to where its survey ends and bare cells go on: boards, rubble, what a blast left. The most steps on
-/// end that nothing was under them, and how far from where they stand they came (cells over the hill, or over `floor`).
-fn off_the_survey(percent: i32, cut: impl Fn(i32, i32) -> Vec<crate::scratch::BoxRun>, floor: Option<f32>) -> (i32, f32, f32) {
+/// One column of cells over the width a runner takes: `kind` from `y0` up to `y1`.
+fn column(x: i32, y0: i32, y1: i32, kind: u16) -> crate::scratch::BoxRun {
+    crate::scratch::BoxRun { x0: x, x1: x + 1, y0, y1, z0: 490, z1: 511, kind }
+}
+
+const BOARDS: u16 = kind(crate::kinds::WOOD, OWN);
+
+/// A level floor of boards whose upper side is at `top`, and room over it.
+fn level(x: i32, top: i32) -> Vec<crate::scratch::BoxRun> {
+    vec![column(x, top - 20, top, BOARDS), column(x, top, top + 70, 0)]
+}
+
+/// Down a hill at a sprint to `edge`, where its survey ends and what `cut` makes of each column goes on. The most steps on end
+/// that nothing was under them, and how far from where they stand they came (cells over the hill, or over `floor`).
+fn off_the_survey(percent: i32, class: u8, edge: i32, cut: impl Fn(i32, i32) -> Vec<crate::scratch::BoxRun>, floor: Option<i32>) -> (i32, f32, f32) {
     let hill = |x: f32| 231.0 + (x - 400.5) * percent as f32 * 0.01;
-    let _street = ground(|x, _| (230.0 + (x - 40.0) * percent as f32 * 0.1).round() as i16, &[]);
+    let _street = surfaced(|x, _| (230.0 + (x - 40.0) * percent as f32 * 0.1).round() as i16, &[], class);
     let mut bodies = Bodies::new();
-    let id = person(&mut bodies, [200, 235 - percent * 2, 500], 70.0);
-    bodies.change_boxes((400..610).flat_map(|x| cut(x, crate::bay::ground(x, 501))).collect());
+    let id = person(&mut bodies, [200, 236 - percent * 2, 500], 70.0);
+    let mut edits = vec![];
+    for x in edge..610 {
+        let y = crate::bay::ground(x, 501);
+        edits.extend(cut(x, y + (0..4).take_while(|up| bodies.ground.kind(x, y + up + 1, 501) != 0).count() as i32));
+    }
+    bodies.change_boxes(edits);
     let (mut stood, mut air, mut longest, mut low, mut high) = (0.0, 0, 0, f32::MAX, f32::MIN);
     for step in 0..830 {
         bodies.walk(id, 0.0, if step < 180 { 0.0 } else { 1.0 }, 0.0, 0.0, false);
@@ -305,43 +328,113 @@ fn off_the_survey(percent: i32, cut: impl Fn(i32, i32) -> Vec<crate::scratch::Bo
         let b = the(&bodies, id);
         let live = b.live.as_ref().unwrap();
         let at = add(spot(&bodies, id), sub(live.feet[0].at, b.com));
-        let over = at[1] - floor.filter(|_| at[0] >= 400.0).unwrap_or_else(|| hill(at[0]));
+        let over = at[1] - floor.filter(|_| at[0] >= edge as f32).map_or_else(|| hill(at[0]), |y| y as f32);
         if step < 180 {
             stood = over;
-        } else if at[0] > 380.0 && at[0] < 600.0 {
+        } else if at[0] > edge as f32 - 20.0 && at[0] < 600.0 {
             air = if live.on == 0 { air + 1 } else { 0 };
             (longest, low, high) = (longest.max(air), low.min(over - stood), high.max(over - stood));
         }
     }
-    eprintln!("{percent}%: off the ground for up to {longest} steps, from {low:.2} to {high:.2} cells over where they stand");
+    eprintln!("{percent}% from {edge}, class {class}: off the ground for up to {longest} steps, from {low:.2} to {high:.2} cells over where they stand");
     (longest, low, high)
 }
 
+/// Bare cells that go on down the hill carry a runner as its survey does (#3167): boards, rubble, a road with its top gone.
 #[test]
 fn a_runner_is_not_thrown_off_where_the_survey_ends() {
-    use crate::scratch::BoxRun;
-    let boards = |x: i32, y: i32| vec![BoxRun { x0: x, x1: x + 1, y0: y, y1: y + 1, z0: 490, z1: 511, kind: kind(crate::kinds::WOOD, OWN) }];
-    // No longer than before legs followed the survey: 8 steps and 5, where a whole slope of bare cells is a flight of steps.
-    for (percent, most) in [(-30, 8), (-22, 5), (-15, 5), (15, 0), (22, 0), (30, 0)] {
-        let (air, _, high) = off_the_survey(percent, boards, None);
-        assert!(air <= most && high < 3.0, "{air} steps in the air on {percent}%");
+    let rubble = kind(crate::kinds::CONCRETE, OWN) | crate::kinds::RUBBLE;
+    for edge in [400, 408, 416] {
+        for percent in [-30, -22, -15, 15, 22, 30] {
+            for (class, laid) in [(0, BOARDS), (0, rubble), (0, 0), (1, BOARDS)] {
+                let (air, ..) = off_the_survey(percent, class, edge, |x, y| vec![column(x, y, y + 1, laid)], None);
+                assert!(air == 0, "{air} steps in the air on {percent}% from {edge}, {laid} on class {class}");
+            }
+        }
+        // Boards with gaps of road between them.
+        let (air, _, high) = off_the_survey(-30, 0, edge, |x, y| if x / 6 % 2 == 0 { vec![column(x, y, y + 1, BOARDS)] } else { vec![] }, None);
+        assert!(air == 0 && high < 2.0);
     }
-    // Boards with gaps of road between them.
-    let (air, _, high) = off_the_survey(-30, |x, y| if x / 6 % 2 == 0 { boards(x, y) } else { vec![] }, None);
-    assert!(air == 0 && high < 2.0);
-    // A level floor at the foot of the hill is a floor at once.
-    let (air, low, high) = off_the_survey(
-        -30,
-        |x, y| vec![
-            BoxRun { x0: x, x1: x + 1, y0: y.min(200), y1: 231, z0: 490, z1: 511, kind: kind(crate::kinds::WOOD, OWN) },
-            BoxRun { x0: x, x1: x + 1, y0: 231, y1: 300, z0: 490, z1: 511, kind: 0 },
-        ],
-        Some(231.0),
-    );
-    assert!(air == 0 && low > -1.8 && high < 0.5);
     // And where there is nothing under them they fall.
-    let (air, low, _) = off_the_survey(-22, |x, y| vec![BoxRun { x0: x, x1: x + 1, y0: y - 90, y1: y + 1, z0: 490, z1: 511, kind: 0 }], None);
+    let (air, low, _) = off_the_survey(-22, 0, 400, |x, y| vec![column(x, y - 90, y + 1, 0)], None);
     assert!(air > 60 && low < -20.0, "{air} steps over a drop");
+}
+
+/// A level floor at the foot of a hill is a floor at once, and so is one a step of 20 cm lower.
+#[test]
+fn a_level_floor_off_a_hill_has_no_slope() {
+    let mut wrong = vec![];
+    for percent in [-5, -10, -15, -22, -30] {
+        for edge in [400i32, 408, 416] {
+            let top = 231 + ((edge - 400) * percent + 50).div_euclid(100);
+            for down in [0, 2] {
+                let (air, low, high) = off_the_survey(percent, 0, edge, |x, _| level(x, top - down), Some(top - down));
+                let deepest = if down == 0 { -1.8 } else { -1.0 };
+                if low < deepest || high > 0.75 + down as f32 || air > 3 * down / 2 {
+                    wrong.push(format!("{percent}% from {edge}, {down} down: {air} steps in the air, {low:.2} to {high:.2}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a leg ran on before says nothing of where it is now. Someone who ran down a hill and is then put elsewhere, taken
+/// back, stood on a wall or left to sleep goes on as anybody would who is there as they are and never saw the hill.
+#[test]
+fn a_leg_remembers_no_slope() {
+    let _street = ground(|x, _| (230.0 - 3.0 * (x - 40.0)).round() as i16, &[]);
+    let mut wrong = vec![];
+    for how in ["place", "rewind", "wall", "sleep"] {
+        let edge = if how == "sleep" { 400 } else { 480 };
+        let mut pair = [[200, 295, 500], [490, 236, 500]].map(|low| {
+            let mut bodies = Bodies::new();
+            let id = person(&mut bodies, low, 70.0);
+            // (Where they slept, steps go on down: on a level floor no slope would show.)
+            let top = |x: i32| if how == "sleep" { 231 - (x - 420).max(0) / 10 * 2 } else { 231 };
+            bodies.change_boxes((edge..760).flat_map(|x| level(x, top(x))).collect());
+            (bodies, id)
+        });
+        let go = |bodies: &mut Bodies, id, ahead| {
+            bodies.walk(id, 0.0, ahead, 0.0, 0.0, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+        };
+        let [(ran, id), (fresh, other)] = &mut pair;
+        for step in 0..if how == "sleep" { 1000 } else { 510 } {
+            go(ran, *id, if (180..540).contains(&step) { 1.0 } else { 0.0 });
+            go(fresh, *other, 0.0);
+        }
+        let there = [500.0, 243.1, 501.5];
+        match how {
+            "place" => assert!(ran.place(*id, there, [0.0, 0.0, 0.0, 1.0])),
+            "rewind" => assert!(ran.set_pose(*id, there, [0.0, 0.0, 0.0, 1.0], [70.0, 0.0, 0.0], [0.0; 3])),
+            "wall" => for (bodies, id) in [(&mut *ran, *id), (&mut *fresh, *other)] {
+                bodies.change_boxes(vec![crate::scratch::BoxRun { x0: 320, x1: 600, y0: 210, y1: 300, z0: 507, z1: 508, kind: BOARDS }]);
+                assert!(bodies.down(id, [0.0, 0.0, 1.0], true));
+            },
+            _ => {}
+        }
+        let b = the(ran, *id);
+        assert!(how != "sleep" || b.asleep);
+        let (at, rot, vel, spin) = (spot(ran, *id), b.rot, b.vel, b.spin);
+        let pressed = b.live.as_ref().unwrap().feet[0].pressed;
+        assert!(fresh.set_pose(*other, at, rot, vel, spin));
+        let twin = fresh.list.iter_mut().find(|b| b.id == *other).unwrap();
+        twin.live.as_mut().unwrap().feet[0].pressed = pressed;
+        let mut apart = 0.0f32;
+        for _ in 0..360 {
+            go(ran, *id, 1.0);
+            go(fresh, *other, 1.0);
+            let by = sub(spot(ran, *id), spot(fresh, *other));
+            apart = apart.max(dot(by, by).sqrt());
+        }
+        eprintln!("{how}: up to {apart:.3} cells from one who never ran there");
+        if apart > 0.1 {
+            wrong.push(format!("{how}: {apart:.2} cells off"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// Over the brow of a hill at a sprint, and into the foot of one: the legs follow the road and never leave it.
