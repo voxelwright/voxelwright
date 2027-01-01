@@ -7,14 +7,14 @@
 //   Anomaly kinds, severities, graphics presets, and tile IDs are validated against closed allowlists after
 //   prompt-injection scanning so raw attacker prose can NEVER reach dossier headers, public issues, or trace summaries.
 //   Auto-merge is ALWAYS locked off on ingest (even for owner reports) until explicit local reproduction & defect-class
-//   confirmation (`mark --reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>`), and `can-merge`
+//   confirmation (`mark --reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock|gameplay|visual>`), and `can-merge`
 //   verifies live GitHub PR state, 40-char head SHA, and green CI directly via `gh pr view`.
 //
 // Usage:
 //   node scripts/report-triage.ts ingest [--target both|prod|dev] [--since-date 2026-12-22] [--stale-before 2026-12-22] [--no-blobs] [--no-reconcile] [--json]
 //   node scripts/report-triage.ts brief <cluster_id> [--json]
 //   node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,area:perf"] [--status issue_opened|needs_owner|fixing] [--dry-run]
-//   node scripts/report-triage.ts mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]
+//   node scripts/report-triage.ts mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock|gameplay|visual>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]
 //   node scripts/report-triage.ts can-merge <cluster_id> --head-sha <40-hex> --reviewed-sha <40-hex> --reviewer-verdict <verdict> [--json]
 //   node scripts/report-triage.ts resolve <cluster_id> [--release SHA] [--status resolved|ignored] [--close-issue] [--comment "..."]
 //   node scripts/report-triage.ts stale-summary [--target both|prod|dev] [--stale-before 2026-12-22] [--resolve-stale --release SHA] [--json]
@@ -49,9 +49,9 @@ import type { PinReason } from '../engine/page/res-governor.ts'
 /** Which site a report was filed on, each with a database of its own. */
 export type Target = 'prod' | 'dev'
 export type Priority = 'P0' | 'P1' | 'P2' | 'P3'
-/** The defects whose fix may merge by itself, once one of them has been reproduced and named (`mark --confirm-class`). */
-export type AutoMergeDefect = 'crash' | 'perf' | 'softlock'
-export type DefectClass = AutoMergeDefect | 'feature' | 'visual' | 'gameplay' | 'other'
+/** The defects whose fix may merge by itself, once reproduced/verified and named (`mark --confirm-class`). */
+export type AutoMergeDefect = 'crash' | 'perf' | 'softlock' | 'gameplay' | 'visual'
+export type DefectClass = AutoMergeDefect | 'feature' | 'other'
 export type ClusterStatus = 'new' | 'triaging' | 'issue_opened' | 'fixing' | 'pr_open' | 'merged' | 'resolved' | 'ignored' | 'needs_owner' | 'stale_review'
 /** The page's anomaly kinds plus two event kinds read by triage. */
 export type TriageKind = AnomalyKind | 'device_lost' | 'beacon_dropped'
@@ -195,7 +195,7 @@ export const TARGET_DBS = Object.freeze({
 
 const VALID_PRIORITIES = new Set<Priority>(['P0', 'P1', 'P2', 'P3']) as ReadonlySet<Priority> as KnownWords<Priority>
 const PRIORITY_RANK = Object.freeze({ P0: 4, P1: 3, P2: 2, P3: 1 })
-const AUTO_MERGE_DEFECT_CLASSES = new Set<AutoMergeDefect>(['crash', 'perf', 'softlock']) as ReadonlySet<AutoMergeDefect> as KnownWords<AutoMergeDefect>
+const AUTO_MERGE_DEFECT_CLASSES = new Set<AutoMergeDefect>(['crash', 'perf', 'softlock', 'gameplay', 'visual']) as ReadonlySet<AutoMergeDefect> as KnownWords<AutoMergeDefect>
 const VALID_CLUSTER_STATUSES = new Set<ClusterStatus>([
   'new',
   'triaging',
@@ -582,7 +582,7 @@ function classifySingleReport(r: TriageReport): ReportClass {
     return { priority: 'P3', defectClass: 'feature', qualifying: false, signals }
   }
   if (r.bucket === 'spot_wrong' || r.category === 'spot') {
-    return { priority: 'P2', defectClass: 'visual', qualifying: false, signals }
+    return { priority: 'P2', defectClass: 'visual', qualifying: true, signals }
   }
 
   let hasCrash = false
@@ -645,7 +645,7 @@ function classifySingleReport(r: TriageReport): ReportClass {
   if (hasSoftlock) return { priority: 'P1', defectClass: 'softlock', qualifying: true, signals }
   if (hasPerf) return { priority: 'P1', defectClass: 'perf', qualifying: true, signals }
   if (r.bucket === 'bug_glitch' || r.category === 'bug' || r.category === 'vehicle' || r.category === 'stuck') {
-    return { priority: 'P2', defectClass: 'gameplay', qualifying: false, signals }
+    return { priority: 'P2', defectClass: 'gameplay', qualifying: true, signals }
   }
   return { priority: 'P3', defectClass: 'other', qualifying: false, signals }
 }
@@ -655,7 +655,8 @@ function classifySingleReport(r: TriageReport): ReportClass {
  * - `urgent` affects sort order ONLY.
  * - NO report (owner or anonymous) gets `autoMergeEligible: true` from raw ingest telemetry alone (N1).
  *   Auto-merge unlocks ONLY after explicit local reproduction & defect-class confirmation
- *   (`mark --reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>`), AND zero prompt-injection warnings.
+ *   (`mark --reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock|gameplay|visual>`), AND zero prompt-injection warnings.
+ * - `P3` (`feature` / `other`) never qualifies for auto-merge.
  * - A triage `priorityOverride` can only lower priority (never escalate).
  */
 export function classifyPriorityAndAutoMerge(
@@ -698,7 +699,7 @@ export function classifyPriorityAndAutoMerge(
   const effectiveClass = confirmedDefectClass && AUTO_MERGE_DEFECT_CLASSES.has(confirmedDefectClass)
     ? confirmedDefectClass
     : bestDefectClass
-  const priorityAllowsAutoMerge = bestPriority === 'P0' || bestPriority === 'P1'
+  const priorityAllowsAutoMerge = bestPriority === 'P0' || bestPriority === 'P1' || bestPriority === 'P2'
   const classAllowsAutoMerge = AUTO_MERGE_DEFECT_CLASSES.has(effectiveClass)
   const confirmed = Boolean(reproducedLocally && confirmedDefectClass && AUTO_MERGE_DEFECT_CLASSES.has(confirmedDefectClass))
 
@@ -914,6 +915,10 @@ export function clusterActiveReports(reports: TriageReport[], existingStateClust
   clusters.sort((a, b) => {
     if (a.urgent !== b.urgent) return a.urgent ? -1 : 1
     if (PRIORITY_RANK[b.priority] !== PRIORITY_RANK[a.priority]) return PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority]
+    // Owner reports (server-verified on prod, or Access-gated dev target) sort ahead of external reports of the same priority (#3264).
+    const aOwner = a.ownerVerified || a.targets.includes('dev')
+    const bOwner = b.ownerVerified || b.targets.includes('dev')
+    if (aOwner !== bOwner) return aOwner ? -1 : 1
     if (b.reportCount !== a.reportCount) return b.reportCount - a.reportCount
     return b.latestAt.localeCompare(a.latestAt)
   })
@@ -2247,7 +2252,7 @@ export function fetchPrVerification(prNumber: number, { exec = execFileSync }: R
 /**
  * Fail-closed gate verifying every condition required before auto-merging a cluster fix PR:
  * - Cluster must be `status === 'pr_open'` with a bound `prNumber`.
- * - Priority must be `P0` or `P1`, and explicitly confirmed defect class must be `crash` / `perf` / `softlock`.
+ * - Priority must be `P0`, `P1`, or `P2`, and explicitly confirmed defect class must be `crash` / `perf` / `softlock` / `gameplay` / `visual` (`P3` / `feature` / `other` never auto-merge).
  * - Explicit local reproduction (`reproducedLocally === true` + non-empty `reproCmd`) required for ALL clusters.
  * - Zero prompt-injection warnings.
  * - Live GitHub PR (`prInfo`) must be `OPEN`, non-draft, targeting `main`, with 40-char `headRefOid === headSha === reviewedSha`,
@@ -2258,7 +2263,7 @@ export function evaluateCanMerge(cluster: TrackedCluster | null, { headSha = '',
   if (!cluster) return { allowed: false, reasons: ['cluster-not-found'] }
   if (cluster.status !== 'pr_open') reasons.push(`status-must-be-pr_open(${cluster.status})`)
   if (!Number.isInteger(cluster.prNumber) || cluster.prNumber! <= 0) reasons.push('missing-bound-pr-number')
-  if (!['P0', 'P1'].includes(cluster.priority)) reasons.push(`priority-not-p0-p1(${cluster.priority})`)
+  if (!['P0', 'P1', 'P2'].includes(cluster.priority)) reasons.push(`priority-not-p0-p2(${cluster.priority})`)
   if (!AUTO_MERGE_DEFECT_CLASSES.has(cluster.confirmedDefectClass)) {
     reasons.push(`defect-class-unconfirmed(${cluster.confirmedDefectClass || 'none'})`)
   }
@@ -2660,7 +2665,7 @@ export function formatHardenedClusterBrief(cluster: ReportCluster) {
     `- **Priority / Class:** \`${cluster.priority}\` / \`${cluster.defectClass}\`${cluster.confirmedDefectClass ? ` (confirmed: \`${cluster.confirmedDefectClass}\`)` : ''}`,
     ...(flagParts.length ? [`- **Flags:** ${flagParts.join(' · ')}`] : []),
     ...(cluster.reproducedLocally ? [`- **Local repro:** \`${cluster.reproCmd || 'recorded'}\``] : []),
-    `- **Auto-merge:** \`${cluster.autoMergeEligible ? 'eligible (gated by live can-merge + APPROVE_AUTO_MERGE)' : cluster.needsReproForAutoMerge ? 'blocked until reproduced & confirmed (mark --reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>)' : 'not eligible (PR for owner review)'}\``,
+    `- **Auto-merge:** \`${cluster.autoMergeEligible ? 'eligible (gated by live can-merge + APPROVE_AUTO_MERGE)' : cluster.needsReproForAutoMerge ? 'blocked until reproduced & confirmed (mark --reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock|gameplay|visual>)' : 'not eligible (PR for owner review)'}\``,
     ...(cluster.telemetrySignals?.length ? [`- **Signals:** ${cluster.telemetrySignals.join(', ')}`] : []),
     `- **Scope:** ${cluster.targets.join(', ')} · ${cluster.reportCount} report(s) (${cluster.firstAt} -> ${cluster.latestAt})`,
     ...(cluster.hotspots?.length ? [`- **Hotspots:** ${cluster.hotspots.map((h) => `${h.target}:${h.city_id}/${h.grid_cell}`).join(', ')}`] : []),
@@ -3013,7 +3018,7 @@ function printUsage() {
     '  node scripts/report-triage.ts ingest [--target both|prod|dev] [--since-date 2026-12-22] [--stale-before 2026-12-22] [--no-blobs] [--no-reconcile] [--json]',
     '  node scripts/report-triage.ts brief <cluster_id> [--json]',
     '  node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,area:perf"] [--status issue_opened|needs_owner|fixing] [--dry-run]',
-    '  node scripts/report-triage.ts mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]',
+    '  node scripts/report-triage.ts mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock|gameplay|visual>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]',
     '  node scripts/report-triage.ts can-merge <cluster_id> --head-sha <40-hex> --reviewed-sha <40-hex> --reviewer-verdict <verdict> [--json]',
     '  node scripts/report-triage.ts resolve <cluster_id> [--release SHA] [--status resolved|ignored] [--close-issue] [--comment "..."]',
     '  node scripts/report-triage.ts stale-summary [--target both|prod|dev] [--stale-before 2026-12-22] [--resolve-stale --release SHA] [--json]',
@@ -3188,7 +3193,7 @@ async function main() {
         }
         const confirmClass = typeof flags['confirm-class'] === 'string' ? flags['confirm-class'].trim().toLowerCase() : ''
         if (!AUTO_MERGE_DEFECT_CLASSES.has(confirmClass)) {
-          throw new Error('--reproduced requires --confirm-class <crash|perf|softlock>')
+          throw new Error('--reproduced requires --confirm-class <crash|perf|softlock|gameplay|visual>')
         }
         cluster.reproducedLocally = true
         cluster.reproCmd = reproCmd

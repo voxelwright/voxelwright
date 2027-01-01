@@ -191,7 +191,7 @@ test('parseTriageArgs parses boolean and value flags strictly', () => {
   assert.equal(parsed.flags.json, true)
 })
 
-test('N1: owner cosmetic/spot/feature reports and passive session signals NEVER auto-qualify for auto-merge', () => {
+test('N1: passive session signals never escalate priority and NO report auto-qualifies without local reproduction', () => {
   const cases = [
     // Owner bug with 1 late compile
     makeRow({
@@ -238,10 +238,30 @@ test('N1: owner cosmetic/spot/feature reports and passive session signals NEVER 
 
   for (const rep of cases) {
     const res = classifyPriorityAndAutoMerge([rep])
-    assert.equal(res.autoMergeEligible, false, `${rep.id} must not be autoMergeEligible`)
-    assert.equal(res.needsReproForAutoMerge, false, `${rep.id} must not even be a crash/perf auto-merge candidate`)
-    assert.ok(['P2', 'P3'].includes(res.priority), `${rep.id} expected P2/P3, got ${res.priority}`)
+    assert.equal(res.autoMergeEligible, false, `${rep.id} must not be autoMergeEligible without reproduction`)
+    assert.ok(['P2', 'P3'].includes(res.priority), `${rep.id} expected P2/P3 (no passive escalation), got ${res.priority}`)
+    if (rep.category === 'feature') {
+      assert.equal(res.needsReproForAutoMerge, false, 'feature requests never qualify for auto-merge')
+    } else {
+      assert.equal(res.needsReproForAutoMerge, true, `${rep.id} bug/spot requires reproduction before auto-merge`)
+    }
   }
+
+  // Feature request stays autoMergeEligible=false even if marked reproduced
+  const featAfterConfirm = classifyPriorityAndAutoMerge([cases[5]], {
+    reproducedLocally: true,
+    confirmedDefectClass: 'visual',
+  })
+  assert.equal(featAfterConfirm.priority, 'P3')
+  assert.equal(featAfterConfirm.autoMergeEligible, false)
+
+  // Verified P2 visual/spot and gameplay bugs unlock autoMergeEligible once reproduced & confirmed (#3264)
+  const spotAfterConfirm = classifyPriorityAndAutoMerge([cases[4]], {
+    reproducedLocally: true,
+    confirmedDefectClass: 'visual',
+  })
+  assert.equal(spotAfterConfirm.priority, 'P2')
+  assert.equal(spotAfterConfirm.autoMergeEligible, true)
 
   // Even a real owner P0 crash stays autoMergeEligible=false until explicitly reproduced & confirmed
   const realOwnerCrash = makeRow({
@@ -341,8 +361,13 @@ test('N4: can-merge verifies live PR state, 40-char SHA match, green CI rollup, 
   assert.equal(evaluateCanMerge(baseCluster, { headSha: SHA_A, reviewedSha: SHA_A, reviewerVerdict: 'APPROVE_AUTO_MERGE', prInfo: { ...greenPr, statusCheckRollup: [{ name: 'check', status: 'IN_PROGRESS', conclusion: null }] } }).allowed, false)
   assert.equal(evaluateCanMerge({ ...baseCluster, reproCmd: '' }, { headSha: SHA_A, reviewedSha: SHA_A, reviewerVerdict: 'APPROVE_AUTO_MERGE', prInfo: greenPr }).allowed, false)
 
-  // All valid -> allowed
+  // All valid -> allowed (including verified P2 gameplay and visual bug fixes, #3264)
   assert.equal(evaluateCanMerge(baseCluster, { headSha: SHA_A, reviewedSha: SHA_A, reviewerVerdict: 'APPROVE_AUTO_MERGE', prInfo: greenPr }).allowed, true)
+  assert.equal(evaluateCanMerge({ ...baseCluster, priority: 'P2', confirmedDefectClass: 'gameplay' }, { headSha: SHA_A, reviewedSha: SHA_A, reviewerVerdict: 'APPROVE_AUTO_MERGE', prInfo: greenPr }).allowed, true)
+  assert.equal(evaluateCanMerge({ ...baseCluster, priority: 'P2', confirmedDefectClass: 'visual' }, { headSha: SHA_A, reviewedSha: SHA_A, reviewerVerdict: 'APPROVE_AUTO_MERGE', prInfo: greenPr }).allowed, true)
+  // P3 / feature requests remain denied
+  assert.equal(evaluateCanMerge({ ...baseCluster, priority: 'P3', confirmedDefectClass: 'visual' }, { headSha: SHA_A, reviewedSha: SHA_A, reviewerVerdict: 'APPROVE_AUTO_MERGE', prInfo: greenPr }).allowed, false)
+  assert.equal(evaluateCanMerge({ ...baseCluster, priority: 'P2', confirmedDefectClass: 'feature' }, { headSha: SHA_A, reviewedSha: SHA_A, reviewerVerdict: 'APPROVE_AUTO_MERGE', prInfo: greenPr }).allowed, false)
 
   // Priority downgrade override persists across clusterActiveReports
   const crash = makeRow({
@@ -1807,4 +1832,28 @@ test('detectPromptInjection ignores browser stack traces and own-origin fetch er
     }),
   }, 'dev')
   assert.deepEqual(parsed.injectionReasons, [])
+})
+
+test('clusterActiveReports prioritizes urgent, then P0/P1, then owner/dev P2 ahead of external P2 (#3264)', () => {
+  const extP2 = makeRow({ id: 'fb-ext-p2', grid_cell: '100_100', created_at: '2027-01-01T10:00:00.000Z' }, 'prod')
+  const extP2Dup = makeRow({ id: 'fb-ext-p2-2', grid_cell: '100_100', created_at: '2027-01-01T10:01:00.000Z' }, 'prod')
+  const ownerProdP2 = makeRow({
+    id: 'fb-own-prod-p2',
+    grid_cell: '101_101',
+    created_at: '2027-01-01T09:00:00.000Z',
+    context_json: JSON.stringify({ ownerVerified: true, anomalies: [] }),
+  }, 'prod')
+  const ownerDevP2 = makeRow({ id: 'fb-own-dev-p2', grid_cell: '102_102', created_at: '2027-01-01T09:30:00.000Z' }, 'dev')
+  const extP0 = makeRow({
+    id: 'fb-ext-p0',
+    grid_cell: '103_103',
+    created_at: '2027-01-01T08:00:00.000Z',
+    context_json: JSON.stringify({ anomalies: [{ kind: 'device_lost', severity: 'critical' }] }),
+  }, 'prod')
+
+  const { clusters } = clusterActiveReports([extP2, extP2Dup, ownerProdP2, ownerDevP2, extP0])
+  const ids = clusters.map((c) => c.sampleReportId)
+  assert.equal(ids[0], 'fb-ext-p0', 'external P0 crash still sorts ahead of P2')
+  assert.deepEqual(ids.slice(1, 3), ['fb-own-dev-p2', 'fb-own-prod-p2'], 'owner/dev P2 reports sort ahead of external P2 even with higher reportCount')
+  assert.equal(ids[3], 'fb-ext-p2-2', 'external P2 follows owner/dev P2')
 })
