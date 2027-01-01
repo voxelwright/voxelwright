@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { Console } from 'node:console'
 import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { registerHooks } from 'node:module'
@@ -23,8 +24,8 @@ import { found, moduleOf, plugger } from '../plugins.ts'
 import { openTo } from '../serve/open.ts'
 import { SF_REQUIRED_MODULES, walkSfModules } from '../sf/build.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
-import { STUDIO_MODULE_PREFIX, studioModuleHandler } from '../studio/game-hub.ts'
-import { guardStdioJsonRpc } from '../studio/mcp.ts'
+import { GameSessionHub, STUDIO_MODULE_PREFIX, compositeShot, hasOwnLocalSfDist, inspectSfDist, isWorktreeOf, shouldUseSfOverlay, studioModuleHandler } from '../studio/game-hub.ts'
+import { CORE_GAME_TOOLS, createMcpHandler, guardStdioJsonRpc, resolveToolTimeoutMs } from '../studio/mcp.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
@@ -1626,12 +1627,13 @@ test('the guard of stdout does not go round in circles where stderr is the same 
   assert.equal(both.take(), 'said\nstray\n{"id":1}\n')
 })
 
-test('importing the MCP server leaves stdout and the console as they were (#3004)', (t) => {
+for (const [file, handler] of [['engine/studio/mcp.ts', 'createMcpHandler'], ['engine/sound/workbench/mcp.ts', 'createAudioMcpHandler']]) test(`importing ${file} leaves stdout and the console as they were (#3004)`, (t) => {
   const home = scratch(t)
   const { status, stdout, stderr } = node(['--input-type=module', '-e', `
     const { write } = process.stdout, methods = { ...console }
-    const { createMcpHandler } = await import('./engine/studio/mcp.ts')
-    if (typeof createMcpHandler !== 'function') throw Error('no handler')
+    const { ${handler} } = await import('./${file}')
+    if (typeof ${handler} !== 'function') throw Error('no handler')
+    if (process.stdout.listenerCount('error') || process.stderr.listenerCount('error')) throw Error('the streams are listened to')
     if (process.stdout.write !== write || Object.hasOwn(process.stdout, 'write')) throw Error('stdout.write changed')
     for (const [name, method] of Object.entries(methods)) if (console[name] !== method) throw Error('console.' + name + ' changed')
     console.log('still stdout')`], { env: { ...process.env, HOME: home } })
@@ -1639,32 +1641,50 @@ test('importing the MCP server leaves stdout and the console as they were (#3004
   assert.equal(stdout, 'still stdout\n')
 })
 
-/** The stdio server as an agent starts it, in front of a bridge that is not one: its replies, its stderr and how it ended. */
-async function stdioServer(t, messages, nodeArgs = []) {
-  const secret = 'not-a-real-secret', asked = []
+/** The two stdio servers, each with how it is told which server to ask and what header it sends the secret in. */
+const STDIO_SERVERS = {
+  game: { file: 'engine/studio/mcp.ts', to: '--bridge', header: 'x-studio-secret' },
+  audio: { file: 'engine/sound/workbench/mcp.ts', to: '--url', header: 'x-workbench-secret' },
+}
+const SECRET = 'not-a-real-secret'
+
+/** A stdio server as an agent starts it, in front of a server that is not one: `reply` gives the result of a message. */
+async function startStdio(t, { file, to, header }, reply, nodeArgs = []) {
+  const asked = []
   const bridge = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
     const msg = JSON.parse(body)
-    asked.push([req.url, req.headers['x-studio-secret'], msg.method])
+    asked.push([req.url, req.headers[header], msg.method])
     if (msg.id === undefined) { res.writeHead(204).end(); return }
-    const result = { initialize: { protocolVersion: '2025-03-26' }, 'tools/list': { tools: [{ name: 'game_status' }] } }[msg.method]
-      ?? { content: [{ type: 'text', text: `called ${msg.params.name}` }] }
+    const result = await reply(msg)
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }))
   })
   await new Promise((done) => bridge.listen(0, '127.0.0.1', done))
   t.after(() => { bridge.closeAllConnections(); bridge.close() })
   const url = `http://127.0.0.1:${bridge.address().port}`
-  const child = spawn(process.execPath, [...nodeArgs, 'engine/studio/mcp.ts', '--bridge', url, '--secret', secret], {
+  const child = spawn(process.execPath, [...nodeArgs, file, to, url, '--secret', SECRET], {
     cwd: ROOT, env: { ...process.env, HOME: scratch(t) }, timeout: 30_000, killSignal: 'SIGKILL',
   })
   t.after(() => child.kill('SIGKILL'))
-  let stdout = '', stderr = ''
+  const said = { stderr: '' }
+  child.stderr.setEncoding('utf8').on('data', (text) => { said.stderr += text })
+  const exited = new Promise((done, fail) => child.on('error', fail).on('exit', (code, signal) => done({ code, signal })))
+  const closed = new Promise((done) => child.on('close', done))
+  return { child, asked, said, exited, closed }
+}
+
+/** What a stdio server answers to `messages` with stdin closed right after them: its replies, its stderr and how it ended. */
+async function stdioServer(t, messages, nodeArgs = [], server = STDIO_SERVERS.game) {
+  const { child, asked, said, exited, closed } = await startStdio(t, server, (msg) => ({
+    initialize: { protocolVersion: '2025-03-26' }, 'tools/list': { tools: [{ name: 'game_status' }] },
+  }[msg.method] ?? { content: [{ type: 'text', text: `called ${msg.params.name}` }] }), nodeArgs)
+  let stdout = ''
   child.stdout.setEncoding('utf8').on('data', (text) => { stdout += text })
-  child.stderr.setEncoding('utf8').on('data', (text) => { stderr += text })
-  const ended = new Promise((done, fail) => child.on('error', fail).on('close', (code, signal) => done({ code, signal })))
   child.stdin.end(messages.map((message) => (typeof message === 'string' ? message : JSON.stringify(message)) + '\n').join(''))
-  const end = await ended
+  const end = await exited
+  await closed
+  const { stderr } = said
   assert.deepEqual(end, { code: 0, signal: null }, `closing stdin did not end the server: ${stderr}`)
   const replies = stdout.split('\n').filter(Boolean).map((line) => {
     let reply
@@ -1672,7 +1692,7 @@ async function stdioServer(t, messages, nodeArgs = []) {
     assert.equal(reply.jsonrpc, '2.0', line)
     return reply
   })
-  assert.ok(asked.every(([path, sent]) => path === '/mcp' && sent === secret))
+  assert.ok(asked.every(([path, sent]) => path === '/mcp' && sent === SECRET))
   return { replies: new Map(replies.map((reply) => [reply.id, reply])), count: replies.length, asked: asked.map(([, , method]) => method).sort(), stderr }
 }
 
@@ -1702,8 +1722,8 @@ test('the stdio MCP server answers in JSON-RPC and ends when stdin closes (#3004
   assert.equal(run.stderr, '')
 })
 
-test('a helper that prints while the stdio MCP server handles a call does not break the connection (#3004)', async (t) => {
-  // The server asks its bridge with fetch, so this prints in the middle of each request, as kit.mjs does in a spawn.
+/** The server asks its bridge with fetch, so this prints in the middle of each request, as kit.mjs does in a spawn. */
+function noisyFetch(t) {
   const noise = join(scratch(t), 'noise.mjs')
   writeFileSync(noise, `const { fetch } = globalThis
 globalThis.fetch = (...args) => {
@@ -1711,10 +1731,451 @@ globalThis.fetch = (...args) => {
   process.stdout.write('stray-stdout\\n')
   return fetch(...args)
 }`)
-  const run = await stdioServer(t, AGENT_SAYS, ['--import', pathToFileURL(noise).href])
+  return ['--import', pathToFileURL(noise).href]
+}
+function printedByFetch({ stderr }, times) {
+  const lines = stderr.split('\n').filter(Boolean)
+  assert.equal(lines.filter((line) => line === GPU_WAIT).length, times)
+  assert.equal(lines.filter((line) => line === 'stray-stdout').length, times)
+  assert.equal(lines.length, 2 * times, stderr)
+}
+
+test('a helper that prints while the stdio MCP server handles a call does not break the connection (#3004)', async (t) => {
+  const run = await stdioServer(t, AGENT_SAYS, noisyFetch(t))
   answered(run)
-  const lines = run.stderr.split('\n').filter(Boolean)
-  assert.equal(lines.filter((line) => line === GPU_WAIT).length, 4)
-  assert.equal(lines.filter((line) => line === 'stray-stdout').length, 4)
-  assert.equal(lines.length, 8, run.stderr)
+  printedByFetch(run, 4)
+})
+
+test('the audio stdio MCP server keeps stdout for JSON-RPC too, and answers what it was asked before stdin closed (#3004)', async (t) => {
+  const messages = AGENT_SAYS.filter((message) => message.id === undefined || message.id < 4).filter((message) => typeof message !== 'string')
+  for (const noisy of [false, true]) {
+    const run = await stdioServer(t, messages, noisy ? noisyFetch(t) : [], STDIO_SERVERS.audio)
+    assert.deepEqual([...run.replies.keys()].sort(), [1, 2, 3])
+    assert.equal(run.count, 3)
+    assert.equal(run.replies.get(3).result.content[0].text, 'called game_status')
+    assert.deepEqual(run.asked, ['initialize', 'notifications/initialized', 'tools/call', 'tools/list'])
+    printedByFetch(run, noisy ? 4 : 0)
+  }
+})
+
+const pause = (ms) => new Promise((done) => setTimeout(done, ms))
+const CALL = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'large', arguments: {} } }) + '\n'
+/** Far more than a pipe holds, so the rest waits in the server until someone reads. */
+const LARGE = 'x'.repeat(4 << 20)
+
+for (const [name, server] of Object.entries(STDIO_SERVERS)) {
+  test(`the ${name} stdio MCP server delivers the whole of a large reply to a slow reader after stdin closed (#3004)`, async (t) => {
+    let replied
+    const asked = new Promise((done) => { replied = done })
+    const { child, said, exited, closed } = await startStdio(t, server, () => { replied(); return { text: LARGE } })
+    child.stdin.write(CALL)
+    await asked
+    child.stdin.end()
+    // Nobody reads for a while. A server that does not wait for its reader is gone by then.
+    await Promise.race([exited, pause(1500)])
+    let stdout = ''
+    child.stdout.setEncoding('utf8').on('data', (text) => { stdout += text })
+    assert.deepEqual(await exited, { code: 0, signal: null }, said.stderr)
+    await closed
+    assert.equal(stdout.length, JSON.stringify({ jsonrpc: '2.0', id: 1, result: { text: LARGE } }).length + 1, 'the reply was cut off')
+    assert.ok(stdout.endsWith('}\n'))
+    assert.ok(JSON.parse(stdout).result.text === LARGE)
+    assert.equal(said.stderr, '')
+  })
+
+  test(`the ${name} stdio MCP server waits for a request in flight when stdin closes (#3004)`, async (t) => {
+    let ask, answer
+    const asked = new Promise((done) => { ask = done }), answers = new Promise((done) => { answer = done })
+    const { child, said, exited, closed } = await startStdio(t, server, () => { ask(); return answers })
+    let stdout = ''
+    child.stdout.setEncoding('utf8').on('data', (text) => { stdout += text })
+    child.stdin.write(CALL)
+    await asked
+    child.stdin.end()
+    assert.equal(await Promise.race([exited, pause(500)]), undefined, 'it ended with a request in flight')
+    answer({ late: true })
+    assert.deepEqual(await exited, { code: 0, signal: null }, said.stderr)
+    await closed
+    assert.deepEqual(JSON.parse(stdout), { jsonrpc: '2.0', id: 1, result: { late: true } })
+    assert.equal(said.stderr, '')
+  })
+
+  for (const stdin of ['open', 'closed']) test(`the ${name} stdio MCP server ends quietly when nobody can read its reply, stdin ${stdin} (#3004)`, async (t) => {
+    let ask, answer
+    const asked = new Promise((done) => { ask = done }), answers = new Promise((done) => { answer = done })
+    const { child, said, exited, closed } = await startStdio(t, server, () => { ask(); return answers })
+    child.stdin.write(CALL)
+    await asked
+    if (stdin === 'closed') child.stdin.end()
+    child.stdout.destroy()
+    answer({ text: 'nobody reads this' })
+    assert.deepEqual(await exited, { code: 0, signal: null }, said.stderr)
+    await closed
+    assert.equal(said.stderr, '')
+  })
+
+  test(`the ${name} stdio MCP server ends quietly when its reader leaves in the middle of a large reply (#3004)`, async (t) => {
+    let replied
+    const asked = new Promise((done) => { replied = done })
+    const { child, said, exited, closed } = await startStdio(t, server, () => { replied(); return { text: LARGE } })
+    child.stdin.write(CALL)
+    await asked
+    child.stdin.end()
+    assert.equal(await Promise.race([exited, pause(1500)]), undefined, 'it did not wait for its reader')
+    child.stdout.destroy()
+    assert.deepEqual(await exited, { code: 0, signal: null }, said.stderr)
+    await closed
+    // It says so when it gives up on a reader that is still there, so nothing here means that it did not wait that out.
+    assert.equal(said.stderr, '')
+  })
+}
+
+test('a signal ends the game stdio MCP server while it still waits for a slow reader (#3004)', async (t) => {
+  let replied
+  const asked = new Promise((done) => { replied = done })
+  const { child, said, exited } = await startStdio(t, STDIO_SERVERS.game, () => { replied(); return { text: LARGE } })
+  child.stdin.write(CALL)
+  await asked
+  child.stdin.end()
+  assert.equal(await Promise.race([exited, pause(500)]), undefined, 'it did not wait for its reader')
+  child.kill('SIGTERM')
+  assert.deepEqual(await exited, { code: 143, signal: null })
+  assert.equal(said.stderr, '', 'it waited the reader out first')
+})
+
+test('flushing the stdio channel waits for every reply, and not for ever (#3004)', async () => {
+  const slow = [], err = sink()
+  const out = new Writable({ write(chunk, _encoding, done) { slow.push([chunk.toString(), done]) } })
+  const writeRpc = guardStdioJsonRpc(out, err.stream, new Console(out, err.stream))
+  assert.equal(await writeRpc.flush(), true, 'nothing was written')
+  writeRpc({ id: 1 })
+  writeRpc({ id: 2 })
+  assert.equal(await writeRpc.flush(20), false, 'a reader that does not read was waited for')
+  assert.equal(err.take(), 'JSON-RPC replies lost: nobody read them in 20 ms\n')
+  let flushed = false
+  const flush = writeRpc.flush(20_000).then((all) => { flushed = true; return all })
+  slow[0][1]()
+  await pause(5)
+  assert.equal(flushed, false, 'the second reply was not waited for')
+  slow[1][1]()
+  assert.equal(await flush, true)
+  assert.deepEqual(slow.map(([text]) => text), ['{"id":1}\n', '{"id":2}\n'])
+
+  writeRpc({ id: 3 })
+  const cut = writeRpc.flush(20_000)
+  slow[2][1](Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))
+  assert.equal(await cut, false, 'a reply that nobody got counts as delivered')
+  await writeRpc.closed
+  writeRpc({ id: 4 })
+  assert.equal(await writeRpc.flush(20_000), false)
+  assert.equal(slow.length, 3)
+  assert.equal(err.take(), '')
+})
+
+test('a stdout that throws from write, or is closed, ends the stdio channel at once (#3004)', async () => {
+  const epipe = () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+  // The second answers its callback and then throws as well: that is one reply, not two.
+  for (const write of [() => { throw epipe() }, (_line, done) => { done(epipe()); throw epipe() }, (_line, done) => { done(); throw epipe() }]) {
+    const out = sink(), err = sink()
+    out.stream.write = write
+    const writeRpc = guardStdioJsonRpc(out.stream, err.stream, new Console(out.stream, err.stream))
+    writeRpc({ id: 1 })
+    await writeRpc.closed
+    assert.equal(await writeRpc.flush(50), false)
+    assert.equal(err.take(), '', 'it waited for a reader that cannot be there')
+  }
+
+  const out = new Writable({ write() {} }), err = sink()
+  const writeRpc = guardStdioJsonRpc(out, err.stream, new Console(out, err.stream))
+  writeRpc({ id: 1 })
+  const flush = writeRpc.flush(50)
+  out.destroy()
+  assert.equal(await flush, false)
+  assert.equal(err.take(), 'JSON-RPC on stdout failed: it was closed\n')
+  await writeRpc.closed
+})
+
+test('a line whose handler fails does not take the stdio server down before it has ended properly (#3004)', (t) => {
+  const { status, stdout, stderr } = node(['--input-type=module', '-e', `
+    const { guardStdioJsonRpc, serveStdioLines } = await import('./engine/studio/mcp.ts')
+    const writeRpc = guardStdioJsonRpc()
+    const handle = (line) => {
+      if (line === 'throws') throw Error('thrown')
+      return line === 'rejects' ? Promise.reject(Error('rejected')) : new Promise((done) => setTimeout(done, 100)).then(() => writeRpc({ line }))
+    }
+    serveStdioLines(writeRpc, handle, () => { writeRpc({ ended: true }); process.exit(0) })`],
+  { input: 'rejects\nthrows\nanswers\n', env: { ...process.env, HOME: scratch(t) } })
+  assert.equal(status, 0, stderr)
+  assert.equal(stdout, '{"line":"answers"}\n{"ended":true}\n')
+  assert.deepEqual(stderr.split('\n').filter(Boolean).sort(), ['a line of stdin was not handled: rejected', 'a line of stdin was not handled: thrown'])
+})
+
+/** A worktree whose engine/dist-sf is a link to another checkout's build, as scripts/worktree-link.ts leaves it. */
+function linkedWorktree(dir) {
+  const engineDir = join(dir, 'worktree', 'engine'), built = dist(join(dir, 'main', 'engine', 'dist-sf'))
+  mkdirSync(engineDir, { recursive: true })
+  symlinkSync(built, join(engineDir, 'dist-sf'))
+  return { engineDir, built }
+}
+const DAY_MS = 86_400_000
+const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10)
+/** Names the build and dates the files that date it. */
+function dated(built, ms, pointer = JSON.stringify({ release: '0123456789abcdef0123' })) {
+  const files = [join(built, 'sf', 'index.html')]
+  if (pointer !== null) { files.push(join(built, 'sf', 'current.json')); writeFileSync(files[1], pointer) }
+  for (const file of files) utimesSync(file, new Date(ms), new Date(ms))
+}
+/** Commits one file in `repo`, dated `ms`. */
+function commitAt(repo, path, ms) {
+  mkdirSync(dirname(join(repo, path)), { recursive: true })
+  writeFileSync(join(repo, path), String(ms))
+  const date = new Date(ms).toISOString()
+  for (const args of [['init', '-q'], ['add', path], ['commit', '-qm', path]]) {
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } })
+    assert.equal(r.status, 0, r.stderr)
+  }
+}
+
+test("a linked dist-sf is another checkout's build, so an SF session lays this one's code over it (#3004)", (t) => {
+  const dir = scratch(t), { engineDir: linked } = linkedWorktree(dir)
+  const own = join(dir, 'own'), none = join(dir, 'none'), unfinished = join(dir, 'unfinished'), dangling = join(dir, 'dangling')
+  dist(join(own, 'dist-sf'))
+  for (const path of [none, join(unfinished, 'dist-sf'), dangling]) mkdirSync(path, { recursive: true })
+  symlinkSync(join(dir, 'nowhere'), join(dangling, 'dist-sf'))
+  assert.ok(existsSync(join(linked, 'dist-sf', 'sf', 'index.html')), 'the build is there through the link, which is what hid it')
+
+  for (const [engineDir, isOwn] of [[own, true], [linked, false], [none, false], [unfinished, false], [dangling, false]]) {
+    assert.equal(hasOwnLocalSfDist(engineDir), isOwn, engineDir)
+    const use = (options) => shouldUseSfOverlay({ engineDir, inWorktree: true, ...options })
+    assert.equal(use(), !isOwn, engineDir)
+    assert.equal(use({ distDir: null }), !isOwn, engineDir)
+    assert.equal(use({ inWorktree: false }), false, 'the main checkout serves what it has')
+    assert.equal(use({ distDir: '/a/build' }), false, 'a build asked for by name is served as it is')
+    for (const rest of [{}, { inWorktree: false }, { distDir: '/a/build' }]) {
+      assert.equal(use({ ...rest, overlay: true }), true)
+      assert.equal(use({ ...rest, overlay: false }), false)
+    }
+  }
+})
+
+test('the main checkout is no worktree of itself, also when it is named (#3004)', () => {
+  const here = resolve(ROOT)
+  for (const [main, worktreePath, expected] of [
+    ['/main', '/main', false], ['/main/', '/main/../main', false], ['/main', '/worktree', true],
+    [here, undefined, false], [here, here, false], ['/main', undefined, true], ['/main', null, true],
+    [null, undefined, false], [null, '/worktree', true],
+  ]) assert.equal(isWorktreeOf(main, worktreePath), expected, `${main} ${worktreePath}`)
+})
+
+test('an SF build says its release, its date, and that it is older than the code (#3004)', async (t) => {
+  const dir = scratch(t), repo = join(dir, 'repo'), built = dist(join(dir, 'build')), now = Date.now()
+  mkdirSync(repo)
+  commitAt(repo, 'engine/sf/build.ts', now - 10 * DAY_MS)
+  commitAt(repo, 'guide/a.md', now - DAY_MS)
+  const release = '0123456789ab'
+
+  // Newer than the last commit to what it is built from; the later one to the guide does not count.
+  dated(built, now - 5 * DAY_MS)
+  assert.deepEqual(await inspectSfDist(built, repo), { distRelease: release, distBuiltAt: isoDay(now - 5 * DAY_MS), distWarning: null })
+
+  dated(built, now - 30 * DAY_MS)
+  const stale = await inspectSfDist(built, repo)
+  assert.deepEqual([stale.distRelease, stale.distBuiltAt], [release, isoDay(now - 30 * DAY_MS)])
+  for (const part of [built, release, isoDay(now - 30 * DAY_MS), isoDay(now - 10 * DAY_MS), 'node engine/sf/build.ts --fast --out /tmp/sf-qa', 'distDir']) assert.ok(stale.distWarning.includes(part), `${part} is not in: ${stale.distWarning}`)
+  for (const input of ['engine/page/a.ts', 'engine/core/a.rs', 'engine/kit/a.ts']) {
+    const other = join(dir, input.replaceAll('/', '-'))
+    mkdirSync(other)
+    commitAt(other, input, now)
+    assert.ok((await inspectSfDist(built, other)).distWarning, input)
+  }
+
+  // Nothing to compare with is no warning, and no error.
+  for (const where of [undefined, null, dir, join(dir, 'nowhere')]) assert.equal((await inspectSfDist(built, where)).distWarning, null)
+
+  // A build that does not say its release still has its date.
+  for (const pointer of ['{"release":', 'null', '{}', '{"release":""}', '{"release":" \\n"}', '{"release":7}']) {
+    dated(built, now - 30 * DAY_MS, pointer)
+    const unnamed = await inspectSfDist(built, repo)
+    assert.deepEqual([unnamed.distRelease, unnamed.distBuiltAt], [null, isoDay(now - 30 * DAY_MS)], pointer)
+    assert.match(unnamed.distWarning, /release unknown/)
+  }
+  dated(built, now, '{"release":" 0123456789abcdef\\n"}')
+  assert.equal((await inspectSfDist(built)).distRelease, release)
+  const untouched = join(dir, 'untouched')
+  mkdirSync(untouched)
+  commitAt(untouched, 'guide/a.md', now)
+  dated(built, -DAY_MS) // (Before 1970, so that "no commit", read as 0, would be later.)
+  assert.equal((await inspectSfDist(built, untouched)).distWarning, null)
+  rmSync(join(built, 'sf', 'current.json'))
+  dated(built, now - 20 * DAY_MS, null)
+  assert.deepEqual(await inspectSfDist(built), { distRelease: null, distBuiltAt: isoDay(now - 20 * DAY_MS), distWarning: null })
+  assert.deepEqual(await inspectSfDist(join(dir, 'nowhere'), repo), { distRelease: null, distBuiltAt: null, distWarning: null })
+})
+
+/** A hub whose browser, page and GPU turn are stand-ins. The page connects as Studio does, and `evaluate` answers its expressions. */
+function standInHub(t, { evaluate = async () => null, page: more, answer } = {}) {
+  const page = Object.assign(new EventEmitter(), {
+    isClosed: () => false,
+    goto: async (url) => { const session = new URLSearchParams(new URL(url).hash.slice(1)).get('session'); if (session) connect(session) },
+    waitForFunction: async () => {},
+    evaluate: async (what, arg) => (arg?.hash ? connect(new URLSearchParams(arg.hash).get('session')) : evaluate(what)),
+    ...more,
+  })
+  const connect = (sessionId) => {
+    const ws = Object.assign(new EventEmitter(), { open: true, sendJson({ type, id }) { if (type === 'command') void answer?.().then((result) => ws.emit('message', JSON.stringify({ type: 'response', id, ok: true, result }))) }, close() { ws.open = false; ws.emit('close') } })
+    hub.attachSocket(ws, { sessionId, kind: 'headless' })
+    ws.emit('message', JSON.stringify({ type: 'register', sessionId, tools: [] }))
+  }
+  const context = { newPage: async () => page, newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }
+  const browser = Object.assign(new EventEmitter(), { isConnected: () => true, close: async () => {}, newContext: async () => context })
+  const hub = new GameSessionHub({ bridgeUrl: 'http://127.0.0.1:1', secret: 'sec', loadRuntime: async () => ({ CHROME: {}, acquireGpuTurn: async () => () => {}, launchChrome: async () => browser }) })
+  t.after(() => hub.closeAll())
+  return Object.assign(createMcpHandler(hub), { hub })
+}
+
+test('game_session_spawn and game_session_list name the SF build served, and lay the code over a linked one (#3004)', async (t) => {
+  const { engineDir, built } = linkedWorktree(scratch(t)), worktreePath = dirname(engineDir), now = Date.now()
+  dated(built, now - 30 * DAY_MS)
+  commitAt(worktreePath, 'engine/sf/build.ts', now - DAY_MS)
+  const mcp = standInHub(t)
+  const spawned = (await mcp.callTool('game_session_spawn', { realm: 'sf', worktreePath, overlay: false, waitSettled: false })).structuredContent
+  const { sessions: [listed] } = (await mcp.callTool('game_session_list', {})).structuredContent
+  for (const session of [spawned, listed]) {
+    assert.deepEqual([session.overlay, session.distRelease, session.distBuiltAt], [false, '0123456789ab', isoDay(now - 30 * DAY_MS)])
+    assert.match(session.distWarning, /^Stale SF build: /)
+  }
+  const other = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })).structuredContent
+  assert.deepEqual([other.distDir, other.distRelease, other.distBuiltAt, other.distWarning], [null, null, null, null])
+
+  // With `overlay` left out it is the overlay that starts, and that asks for this worktree's own core first.
+  const { isError, content } = await mcp.callTool('game_session_spawn', { realm: 'sf', worktreePath, waitSettled: false })
+  assert.equal(isError, true)
+  assert.ok(content[0].text.includes(`Missing ${join(engineDir, 'page', 'core.wasm')}`), content[0].text)
+})
+
+test('a slow snapshot, frame or eval is waited for, as long as the caller says (#3004)', async (t) => {
+  for (const name of ['game_snapshot', 'game_frame', 'game_eval']) {
+    const { properties, additionalProperties } = CORE_GAME_TOOLS.find((tool) => tool.name === name).inputSchema
+    const { type, minimum, maximum } = properties.timeoutMs
+    assert.deepEqual([type, minimum, maximum, additionalProperties], ['integer', 1000, 300_000, false], name)
+  }
+  const fallbacks = [['game_snapshot', {}, 60_000], ['game_frame', {}, 60_000], ['game_eval', {}, 25_000], ['game_status', {}, 25_000], ['game_wait_for', {}, 25_000], ['game_act', { action: 'jump' }, 25_000], ['game_act', { action: 'explore' }, 95_000]]
+  for (const [name, params, expected] of fallbacks) {
+    for (const timeoutMs of [undefined, null, NaN, Infinity, 0, -5, 'soon']) assert.equal(resolveToolTimeoutMs(name, { ...params, timeoutMs }), expected, `${name} ${timeoutMs}`)
+    assert.equal(resolveToolTimeoutMs(name, params), expected, name)
+  }
+  for (const name of ['game_snapshot', 'game_frame', 'game_eval']) {
+    for (const [asked, given] of [[5000, 5000], [120_000, 120_000], [1, 1000], [9e9, 300_000]]) assert.equal(resolveToolTimeoutMs(name, { timeoutMs: asked }), given, `${name} ${asked}`)
+  }
+  // The page ends these itself, and its answer needs time to arrive.
+  for (const [name, params] of [['game_wait_for', {}], ['game_act', { action: 'explore' }]]) {
+    for (const [asked, given] of [[500, 25_000], [20_000, 25_000], [60_000, 65_000], [9e9, 305_000]]) assert.equal(resolveToolTimeoutMs(name, { ...params, timeoutMs: asked }), given, `${name} ${asked}`)
+  }
+
+  // The hub is given that time, and the page still gets its own.
+  const calls = []
+  const mcp = createMcpHandler({ findExtensionTool: () => null, invoke: async (call) => { calls.push(call); return {} } })
+  await mcp.callTool('game_snapshot', {})
+  await mcp.callTool('game_frame', { timeoutMs: 90_000 })
+  await mcp.callTool('game_wait_for', { settled: true, timeoutMs: 40_000 })
+  assert.deepEqual(calls.map(({ op, timeoutMs, params }) => [op, timeoutMs, params.timeoutMs]), [['snapshot', 60_000, undefined], ['frame', 90_000, 90_000], ['waitFor', 45_000, 40_000]])
+
+  // A headless eval goes to Playwright, which has no limit of its own.
+  const headless = standInHub(t, { evaluate: (what) => (String(what).includes('forever') ? new Promise(() => {}) : Promise.resolve(7)) })
+  const { sessionId } = (await headless.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })).structuredContent
+  assert.equal((await headless.callTool('game_eval', { sessionId, expression: 'seven', timeoutMs: 1000 })).structuredContent.value, 7)
+  const late = await headless.callTool('game_eval', { sessionId, expression: 'forever', timeoutMs: 1000 })
+  assert.deepEqual([late.isError, late.content[0].text], [true, 'Game command "eval" timed out after 1000 ms'])
+})
+
+test('a headless eval is limited only by a time that is one, through the tool and the hub alike (#3004)', async (t) => {
+  const mcp = standInHub(t, { evaluate: (what) => (String(what).includes('forever') ? new Promise(() => {}) : Promise.resolve(7)) })
+  const { sessionId } = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })).structuredContent
+  const armed = t.mock.method(globalThis, 'setTimeout'), cleared = t.mock.method(globalThis, 'clearTimeout')
+  const limits = () => armed.mock.calls.map(({ arguments: [, ms] }) => ms)
+  const byTool = (expression, timeoutMs) => mcp.callTool('game_eval', { sessionId, expression, timeoutMs })
+  const byHub = (expression, timeoutMs) => mcp.hub.invoke({ sessionId, op: 'eval', access: 'act', params: { expression, timeoutMs } })
+
+  for (const timeoutMs of [undefined, null, '', 0, -5, NaN, Infinity, 'soon']) {
+    assert.equal((await byTool('7', timeoutMs)).structuredContent.value, 7)
+    assert.equal((await byHub('7', timeoutMs)).value, 7)
+    assert.deepEqual(limits(), [], `timeoutMs ${timeoutMs} set a limit`)
+  }
+  await byTool('7', 120_000)
+  assert.deepEqual(limits(), [120_000])
+  assert.ok(cleared.mock.calls.some(({ arguments: [timer] }) => timer === armed.mock.calls[0].result), 'the timer of an eval that answered is cleared')
+  // Less than the tool's least is that least, whoever asks.
+  armed.mock.resetCalls()
+  assert.equal((await byTool('forever', 50)).content[0].text, 'Game command "eval" timed out after 1000 ms')
+  await assert.rejects(byHub('forever', 50), /"eval" timed out after 1000 ms/)
+  assert.deepEqual(limits(), [1000, 1000])
+})
+
+const after = (ms, value) => new Promise((done) => setTimeout(done, ms, value))
+/** The picture laid over the canvas, as Playwright hands it over. `done` says what was asked of it. */
+function laidPicture(answer = async () => true) {
+  const done = []
+  return { done, evaluate: (what) => { done.push(String(what).includes('remove') ? 'remove' : 'look'); return answer(done.at(-1)) }, dispose: async () => { done.push('dispose') } }
+}
+
+test('a composite shot has one limit for all its steps, and Playwright is told what is left of it (#3004)', async () => {
+  const shots = []
+  const pageOf = (handle, screenshot = async () => Buffer.from('png')) => ({
+    evaluateHandle: () => handle(), viewportSize: () => ({ width: 4, height: 3 }), screenshot: (options) => { shots.push(options); return screenshot(options) },
+  })
+  const picture = laidPicture()
+  const shot = await compositeShot(pageOf(() => after(60, picture)), { timeoutMs: 120_000 })
+  assert.deepEqual([shot.width, shot.height, shot.canvasLaid, String(shot.png)], [4, 3, true, 'png'])
+  const { scale, timeout } = shots.pop()
+  assert.equal(scale, 'css')
+  assert.ok(timeout > 110_000 && timeout <= 119_945, `${timeout} ms is not what 60 ms leave of 120 s`)
+  assert.deepEqual(picture.done, ['look', 'remove', 'dispose'])
+  for (const timeoutMs of [undefined, 0, NaN]) {
+    await compositeShot(pageOf(async () => laidPicture()), { scale: 'device', timeoutMs })
+    assert.deepEqual(shots.pop(), { scale: 'device' })
+  }
+
+  // The page stalls before the picture: the caller is told in time, and the picture that comes later goes.
+  const unhandled = [], hear = (error) => unhandled.push(error)
+  process.on('unhandledRejection', hear)
+  try {
+    const late = laidPicture(async () => { throw Error('page closed') })
+    late.dispose = async () => { late.done.push('dispose'); throw Error('page closed') }
+    let arrive
+    await assert.rejects(compositeShot(pageOf(() => new Promise((done) => { arrive = done })), { timeoutMs: 40 }), /^Error: Composite screenshot timed out after 40 ms$/)
+    assert.deepEqual([shots, late.done], [[], []])
+    arrive(late)
+    await after(5)
+    assert.deepEqual(late.done, ['remove', 'dispose'])
+    let fail
+    await assert.rejects(compositeShot(pageOf(() => new Promise((_, no) => { fail = no })), { timeoutMs: 40 }), /timed out after 40 ms/)
+    fail(Error('page closed'))
+
+    // It stalls after the picture: neither the last look nor the tidying up holds the caller.
+    const stalled = laidPicture(() => new Promise(() => {}))
+    await assert.rejects(compositeShot(pageOf(async () => stalled), { timeoutMs: 40 }), /timed out after 40 ms/)
+    assert.deepEqual(stalled.done, ['look', 'remove'])
+    const failing = laidPicture(() => new Promise(() => {}))
+    await assert.rejects(compositeShot(pageOf(async () => failing, async () => { throw Error('no frame') }), { timeoutMs: 40 }), /no frame/)
+    await after(5)
+    assert.deepEqual(unhandled, [])
+  } finally { process.off('unhandledRejection', hear) }
+})
+
+test("a headless snapshot with a picture keeps to its timeoutMs, the page's answer and the picture together (#3004)", async (t) => {
+  const shots = []
+  let handle = async () => laidPicture()
+  const mcp = standInHub(t, { answer: () => after(60, { status: 'ok' }), page: { evaluateHandle: () => handle(), viewportSize: () => ({ width: 4, height: 3 }), screenshot: async (options) => { shots.push(options); return Buffer.from('png') } } })
+  const { sessionId } = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })).structuredContent
+  for (const [timeoutMs, whole] of [[undefined, 60_000], [120_000, 120_000]]) {
+    const { isError, structuredContent } = await mcp.callTool('game_snapshot', { sessionId, includeImage: true, timeoutMs })
+    assert.deepEqual([isError, structuredContent.imageKind, structuredContent.status], [undefined, 'composite', 'ok'])
+    const { timeout } = shots.pop()
+    assert.ok(timeout > whole - 10_000 && timeout <= whole - 55, `${timeout} ms is not what 60 ms leave of ${whole}`)
+  }
+  handle = () => new Promise(() => {})
+  const started = performance.now()
+  const late = await mcp.callTool('game_snapshot', { sessionId, includeImage: true, timeoutMs: 1000 })
+  assert.deepEqual([late.isError, late.content[0].text], [true, 'Game command "snapshot" timed out after 1000 ms'])
+  assert.ok(performance.now() - started < 5000)
 })

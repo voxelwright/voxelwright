@@ -19,6 +19,7 @@ import { callMotion, motionTools } from './motion.ts'
 import { callPerf, perfTools } from './perf.ts'
 import { shaderTools, type shaderRequests } from './shader.ts'
 import type { createStudioBridge } from './bridge.ts'
+import { askedTimeoutMs, MAX_TOOL_TIMEOUT_MS, MIN_TOOL_TIMEOUT_MS } from './game-hub.ts'
 import type { CaptureDiff, CommandResult, GameParams, GameSessionHub, SpawnOptions } from './game-hub.ts'
 
 /** One tool as `tools/list` offers it. The agent's program reads the schema; a server here does not check a call against it. */
@@ -130,6 +131,23 @@ const bufferLimitSchema = {
   additionalProperties: false,
 }
 
+const timeoutSchema = (fallback: string) => ({
+  type: 'integer', minimum: MIN_TOOL_TIMEOUT_MS, maximum: MAX_TOOL_TIMEOUT_MS,
+  description: `How long to wait for the game's answer (default ${fallback}). Raise it on a loaded machine or after a teleport or graphics change.`,
+})
+
+/** How long the hub waits for the page to answer a tool. What is no positive number counts as not given. */
+export function resolveToolTimeoutMs(name: string, params: Record<string, unknown>): number {
+  const asked = askedTimeoutMs(params.timeoutMs)
+  if (asked === null) {
+    if (name === 'game_act' && params.action === 'explore') return 95_000 // the page's own 90 s, and time to say so
+    return name === 'game_snapshot' || name === 'game_frame' ? 60_000 : 25_000
+  }
+  if (name === 'game_snapshot' || name === 'game_frame' || name === 'game_eval') return asked
+  // The page keeps this limit itself (`waitFor`, `act`), so its own answer must get here first.
+  return Math.max(25_000, asked + 5_000)
+}
+
 export const CORE_GAME_TOOLS: McpTool[] = [
   ...localTools,
   {
@@ -148,7 +166,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
         path: { type: 'string', description: 'Page path (may include a query); default "/city", or "/sf/index.html" for realm "sf".' },
         realm: { type: 'string', description: '"city" (default), "workbench" (bare Asset Workbench stage without traffic/HUD), "sf" (an SF release build), or a server realm id passed as ?realm=<id>.' },
         distDir: { type: 'string', description: 'With realm "sf": the assembled release folder to serve (holds sf/index.html), e.g. engine/dist-sf or a sf/build.ts --fast --out folder.' },
-        overlay: { type: 'boolean', description: 'With realm "sf": serve static SF tiles overlaid with live TypeScript-stripped page modules and core.wasm from worktreePath.' },
+        overlay: { type: 'boolean', description: 'With realm "sf": serve static SF tiles overlaid with live TypeScript-stripped page modules and core.wasm from worktreePath. Default: true in a worktree without an SF build of its own (engine/dist-sf missing, or linked to another checkout\'s), unless distDir is given.' },
         device: { type: 'string', enum: ['desktop', 'iphone-portrait', 'iphone-landscape'], description: 'Screen preset: desktop 1280x720 @1x; iphone-portrait 390x844 @3x touch with 59/34 px top/bottom safe area; iphone-landscape 844x390 @3x touch with 59 px side and 21 px bottom safe area. Default desktop.' },
         at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: 'Starting position [x, y, z] in metres.' },
         look: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Starting camera [yaw, pitch] in degrees.' },
@@ -191,6 +209,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
         save: { type: 'boolean', description: 'Write PNG to disk and return screenshotPath (default false).' },
         canvasOnly: { type: 'boolean', description: 'Capture only the WebGPU canvas, without the HTML HUD (default false).' },
         radiusM: { type: 'number', description: 'Entity search radius in metres (default 80).' },
+        timeoutMs: timeoutSchema('60000'),
       },
       additionalProperties: false,
     },
@@ -205,6 +224,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
         mode: { type: 'string', enum: ['color', 'heat', 'farIds', 'beauty', 'role', 'material', 'atlas', 'normal', 'deform'], description: 'Capture mode (default "color").' },
         includeImage: { type: 'boolean' },
         save: { type: 'boolean' },
+        timeoutMs: timeoutSchema('60000'),
       },
       additionalProperties: false,
     },
@@ -418,6 +438,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
         sessionId: { type: 'string' },
         expression: { type: 'string' },
         awaitPromise: { type: 'boolean' },
+        timeoutMs: timeoutSchema('25000 in a live tab, none in a headless session'),
       },
       required: ['expression'],
       additionalProperties: false,
@@ -554,7 +575,7 @@ export function createMcpHandler(hub: GameSessionHub, { agentId = 'mcp', shaders
         params,
         access: route.access,
         agentId,
-        timeoutMs: Math.max(25_000, Number(params.timeoutMs ?? (name === 'game_act' && params.action === 'explore' ? 90_000 : 0)) + 5000),
+        timeoutMs: resolveToolTimeoutMs(name, params),
       })
 
       // Handle image/video binary persistence & multimodal image blocks cleanly.
@@ -659,6 +680,21 @@ const STDOUT_CONSOLE_METHODS = [
   'log', 'info', 'debug', 'dir', 'dirxml', 'table', 'trace', 'time', 'timeEnd', 'timeLog', 'count', 'countReset', 'group', 'groupCollapsed', 'groupEnd',
 ] as const
 
+/** How long a server that ends waits for its agent to read the replies it was sent. */
+const FLUSH_MS = 10_000
+
+/** Writes one JSON-RPC message, a line of its own, to the stdout that `guardStdioJsonRpc` keeps for them. */
+export interface RpcWriter {
+  (payload: unknown): void
+  /**
+   * Waits until all that was written has left this process, which `process.exit` does not. False if stdout has failed or
+   * closed, or if some of it did not leave in `ms`, which stderr is told.
+   */
+  flush(ms?: number): Promise<boolean>
+  /** Settles when stdout fails or closes, as it does when the agent is gone. What is written after that is dropped: nobody can get it. */
+  readonly closed: Promise<void>
+}
+
 /**
  * Keeps stdout for JSON-RPC alone: one plain line there, such as kit.mjs saying that it waits for the GPU, ends the
  * agent's connection (#3004). Whatever else this process prints goes to stderr from here on. Returns the one way left to
@@ -668,15 +704,88 @@ export function guardStdioJsonRpc(
   stdout: NodeJS.WritableStream = process.stdout,
   stderr: NodeJS.WritableStream = process.stderr,
   consoleObj: Console = console,
-): (payload: unknown) => void {
+): RpcWriter {
   const write = stdout.write.bind(stdout)
-  const writeRpc = (payload: unknown) => { write(JSON.stringify(payload) + '\n') }
+  const { promise: closed, resolve: close } = Promise.withResolvers<void>()
+  const waiting = new Set<() => void>()
+  let unwritten = 0, broken = false
+  const settle = () => { if (broken || !unwritten) for (const done of waiting) done() }
+  const fail = (error: NodeJS.ErrnoException) => {
+    if (broken) return
+    broken = true
+    close()
+    settle()
+    // An agent that has gone is how most servers end. Anything else is worth a line.
+    if (error.code !== 'EPIPE') stderr.write(`JSON-RPC on stdout failed: ${error.message}\n`)
+  }
+  // Unheard, an error of either stream would end the process before it has cleaned up. One of stderr has nowhere to be told.
+  stdout.on('error', fail)
+  // A stream destroyed without an error does not answer the write it was in the middle of.
+  stdout.once('close', () => fail(new Error('it was closed')))
+  if (stderr !== stdout) stderr.on('error', () => {})
+  const writeRpc: RpcWriter = Object.assign((payload: unknown) => {
+    if (broken) return
+    const line = JSON.stringify(payload) + '\n'
+    let answered = false
+    const written = (error?: Error | null) => {
+      if (!answered) unwritten--
+      answered = true
+      if (error) fail(error)
+      else settle()
+    }
+    unwritten++
+    // A stream may throw instead of answering, or after it.
+    try { write(line, written) } catch (error) { written(error instanceof Error ? error : new Error(String(error))) }
+  }, {
+    closed,
+    async flush(ms = FLUSH_MS) {
+      if (unwritten && !broken) {
+        await new Promise<void>((resolve) => {
+          const done = () => { clearTimeout(timer); waiting.delete(done); resolve() }
+          // Not unref'd: were this all that is left to wait for, the process would end here, before its server has cleaned up.
+          const timer = setTimeout(() => {
+            stderr.write(`JSON-RPC replies lost: nobody read them in ${ms} ms\n`)
+            done()
+          }, ms)
+          waiting.add(done)
+        })
+      }
+      return !broken && !unwritten
+    },
+  })
   // One stream for both leaves nowhere to send the rest.
   if (stdout === stderr) return writeRpc
   stdout.write = stderr.write.bind(stderr)
   const quiet = new Console({ stdout: stderr, stderr })
   for (const method of STDOUT_CONSOLE_METHODS) consoleObj[method] = quiet[method]
   return writeRpc
+}
+
+/**
+ * Hands each line of stdin to `handleLine`. When stdin closes, or nobody can read the replies any more, it lets the requests
+ * in flight finish and their replies be read, and then calls `end`, which is to exit.
+ */
+export function serveStdioLines(writeRpc: RpcWriter, handleLine: (line: string) => Promise<void>, end: () => void) {
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+  const inflight = new Set<Promise<void>>()
+  // Never rejects: an unhandled rejection would end the process without `end`.
+  const handle = async (line: string) => {
+    try { await handleLine(line) } catch (error) {
+      process.stderr.write(`a line of stdin was not handled: ${error instanceof Error ? error.message : String(error)}\n`)
+    }
+  }
+  rl.on('line', (line) => {
+    const p = handle(line)
+    inflight.add(p)
+    void p.then(() => inflight.delete(p))
+  })
+  const finish = async () => {
+    await Promise.all(inflight)
+    await writeRpc.flush()
+    end()
+  }
+  rl.on('close', () => void finish())
+  void writeRpc.closed.then(() => rl.close())
 }
 
 /**
@@ -728,8 +837,6 @@ async function runStdio() {
     writeRpc({ jsonrpc: '2.0', id, error: { code, message } })
   }
 
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
-  const inflight = new Set<Promise<void>>()
   const handleLine = async (line: string) => {
     const trimmed = line.trim()
     if (!trimmed) return
@@ -812,11 +919,6 @@ async function runStdio() {
       }
     }
   }
-  rl.on('line', (line) => {
-    const p = handleLine(line)
-    inflight.add(p)
-    void p.finally(() => inflight.delete(p))
-  })
 
   // However the host ends this server (stdin closed, or a signal), the embedded bridge closes its headless Chrome
   // sessions, serve.ts children and GPU turns first, so nothing is left behind running under launchd.
@@ -829,7 +931,7 @@ async function runStdio() {
     })()
     return stopping
   }
-  rl.on('close', () => void Promise.allSettled([...inflight]).then(() => stop(0)))
+  serveStdioLines(writeRpc, handleLine, () => void stop(0))
   process.on('SIGINT', () => void stop(130))
   process.on('SIGTERM', () => void stop(143))
   process.on('SIGHUP', () => void stop(129))
