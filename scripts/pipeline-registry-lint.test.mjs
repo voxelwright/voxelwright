@@ -6,9 +6,13 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { lintSource, lintWorkspace } from './pipeline-registry-lint.ts'
 
-test('workspace passes pipeline-registry-lint in < 2500 ms of its own CPU time with 0 violations', () => {
-  // The bound is on this thread's CPU time, the least of three runs: local runs allow 2500 ms to survive multi-agent contention while still catching O(n^2) regressions, and CI allows 5000 ms.
-  const ceilingMs = process.env.CI === 'true' ? 5000 : 2500
+// CPU time of this thread, not wall time, and the least of three runs. A run takes about 0.4 s of it on a desktop.
+// Local runs allow 2500 ms for a workstation shared with other agents. CI allows 8000 ms: GitHub's runners share their
+// vCPUs, and one charged 5147 ms to an unrelated pull request (#3243) under the earlier 5000 ms limit. Both limits
+// are there to catch a linter whose cost starts to grow with the square of the source, not a slow machine.
+const ceilingMs = process.env.CI === 'true' ? 8000 : 2500
+
+test(`workspace passes pipeline-registry-lint within its CPU budget (${ceilingMs} ms here) with 0 violations`, () => {
   let res, ms = Infinity
   for (let run = 0; run < 3 && ms >= ceilingMs; run++) {
     const from = process.threadCpuUsage()
@@ -142,4 +146,159 @@ test('flags non-deterministic WGSL string interpolations (random, clock, URL, ru
     lintSource('engine/page/imp.ts', importedNonDetWgsl, { externalNonDetExports: extExports })[0]?.rule,
     'deterministic-wgsl',
   )
+})
+
+/** The rules a source breaks, as `line rule`, in the order they are reported. */
+const flagged = (src, opts) => lintSource('engine/page/x.ts', src, opts).map((v) => `${v.line} ${v.rule}`)
+
+test('names that are not reads of a value are not flagged inside an interpolation', () => {
+  const wgsl = (expr) => `const SEED = Math.random()
+const steps = options.steps ?? 768
+const f = (size: number) => /* wgsl */ \`@compute @workgroup_size(8) fn cs() { \${${expr}} }\``
+
+  for (const name of ['SEED', 'steps', 'size']) {
+    for (const quiet of [
+      `LIB.${name}`, // property access
+      `pick({ ${name}: 'a' })`, // object key
+      `LIST.map((${name}) => 'a').join('')`, // parameter declaration
+      `LIST.map((${name}) => wrap(${name})).join('')`, // shadowed by an arrow's parameter
+      `LIST.map((${name}) => OTHER.map((o) => wrap(o, ${name}))).join('')`, // shadowed one function further out
+    ]) assert.deepEqual(flagged(wgsl(quiet)), [], quiet)
+
+    for (const loud of [
+      name,
+      `wrap(${name})`,
+      `${name}.toString()`, // the object of a property access
+      `pick({ key: ${name} })`, // the value beside an object key
+      `pick({ ${name}: ${name} })`,
+      `LIST.map((o) => wrap(o, ${name})).join('')`,
+      `LIST.map((${name}) => wrap(${name})).join(wrap(${name}))`, // read again outside the arrow that shadows it
+    ]) assert.deepEqual(flagged(wgsl(loud)), ['3 deterministic-wgsl'], loud)
+  }
+})
+
+test('only const declarations are static analysis facts for warmPhase', () => {
+  const src = (kind) => `import { createRenderPipelineAsync } from './pipeline-registry.ts'
+${kind} meta = { warmPhase: 'boot' }
+createRenderPipelineAsync(d, desc, meta)`
+  assert.deepEqual(flagged(src('const')), [])
+  assert.deepEqual(flagged(src('let')), ['3 require-warm-phase'])
+})
+
+test('requires warmPhase on a registry function imported under another name', () => {
+  const src = (args) => `import { createRenderPipelineAsync as mk } from './pipeline-registry.ts'
+export const p = (d, desc) => mk(${args})`
+  assert.deepEqual(flagged(src('d, desc')), ['2 require-warm-phase'])
+  assert.deepEqual(flagged(src("d, desc, { shaderId: 'sky' }")), ['2 require-warm-phase'])
+  assert.deepEqual(flagged(src("d, desc, { warmPhase: 'boot' }")), [])
+})
+
+test('parses only files that can break a rule', t => {
+  const root = mkdtempSync(join(tmpdir(), 'registry-skip-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'engine/page'), { recursive: true })
+  const write = (name, src) => writeFileSync(join(root, 'engine/page', name), src)
+
+  write('stats.ts', `import { pipelineStats, type WarmPhase } from './pipeline-registry.ts'
+export const line = (phase: WarmPhase) => \`\${phase}: \${pipelineStats().length}\``)
+  write('fixed.ts', 'export const SRC = /* wgsl */ `@compute @workgroup_size(8) fn cs() {}`')
+  write('quoted.ts', "export const note = '/* wgsl */ ${Math.random()}'")
+  assert.deepEqual(lintWorkspace(root), { scannedFiles: 3, parsedFiles: 0, violations: [] })
+
+  // Each of these has just enough to break one rule.
+  write('tagged.ts', 'export const SRC = /* wgsl */ `let x = ${Math.random()};`')
+  write('upper.ts', 'export const SRC = /* WGSL */ `let x = ${Math.random()};`')
+  write('marked.ts', 'export const SRC = `@fragment fn fs() { let x = ${Math.random()}; }`')
+  write('storage.ts', 'export const SRC = `var<storage, read> a: array<u32>; const x = ${Math.random()};`')
+  write('raw.ts', 'device.createComputePipeline(desc)')
+  const { parsedFiles, violations } = lintWorkspace(root)
+  assert.equal(parsedFiles, 5)
+  assert.deepEqual(violations.map((v) => `${v.file.split('/').pop()} ${v.rule}`), [
+    'marked.ts deterministic-wgsl',
+    'raw.ts no-raw-pipeline-create',
+    'storage.ts deterministic-wgsl',
+    'tagged.ts deterministic-wgsl',
+    'upper.ts deterministic-wgsl',
+  ])
+})
+
+test('follows a run-to-run constant from the file that exports it', t => {
+  const root = mkdtempSync(join(tmpdir(), 'registry-export-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'engine/page'), { recursive: true })
+  writeFileSync(join(root, 'engine/page/seed.ts'), `// export const QUIET = Math.random()
+export const FIXED = 4
+
+  export const SEED = Math.random()
+export const DEBUG = new URLSearchParams(location.search).get('debug') === '1'
+`)
+  writeFileSync(join(root, 'engine/page/use.ts'), `import { QUIET, FIXED, SEED as s, DEBUG } from './seed.ts'
+export const SRC = [
+  /* wgsl */ \`let a = \${QUIET};\`,
+  /* wgsl */ \`let a = \${FIXED};\`,
+  /* wgsl */ \`let a = \${s};\`,
+  /* wgsl */ \`let a = \${DEBUG};\`,
+]`)
+  assert.deepEqual(lintWorkspace(root).violations.map((v) => [v.line, v.detail]), [
+    [5, 'Runtime/URL-derived constant "s" interpolated into WGSL'],
+  ])
+})
+
+test('comments in front of an initializer, a template or an interpolation are not read as code', () => {
+  assert.deepEqual(flagged(`const STEPS = /* was Math.random() */ 64
+const SIZE = // crypto, Date.now()
+  8
+const SRC = /* wgsl */ \`@compute @workgroup_size(\${SIZE}) fn cs() { for (var i = 0u; i < \${STEPS}u; i++) {} }\`
+const SRC2 = /* wgsl */ \`let n = \${/* not Math.random() */ STEPS}u;\``), [])
+
+  // The comment names WGSL, but the template is plain text.
+  assert.deepEqual(flagged("const label = /* @vertex */ `run ${Math.random()}`\nconst next = // @compute\n  `at ${Date.now()}`"), [])
+
+  // The same names outside the comment are still caught.
+  assert.deepEqual(flagged("const STEPS = /* fixed */ Math.random()\nconst SRC = /* wgsl */ `let n = ${/* fixed */ STEPS};`"), ['2 deterministic-wgsl'])
+})
+
+test('one file that breaks every rule reports each place, in source order', () => {
+  // Recorded from the linter before #3004 made it faster: the same lines, rules and words must come out.
+  const src = `import { createRenderPipelineAsync as mk, createComputePipelineAsync } from './pipeline-registry.ts'
+import { TRIES } from './march.ts'
+const SEED = Date.now()
+const FLAG = location.search === '?a'
+const maxSteps = options.maxSteps ?? 768
+const N = 4
+const boot = { warmPhase: 'boot' }
+export function make(device: GPUDevice, count: number, late: any) {
+  mk(device, desc)
+  mk(device, { code: /* wgsl */ \`let a = \${count}u; let b = \${N}u;\` }, { shaderId: 'a' })
+  createComputePipelineAsync(device, desc, { ...boot })
+  createComputePipelineAsync(device, desc, { warmPhase: late })
+  createComputePipelineAsync(device, desc, { warmPhase: late ? 'boot' : 'soon' })
+  device.createRenderPipeline(desc)
+  device['createComputePipelineAsync'](desc)
+  const inner = (size = 3) => \`@compute @workgroup_size(\${size}) fn cs() {
+    \${TRIES} \${SEED} \${maxSteps} \${FLAG ? 'a' : 'b'} \${FLAG}
+    \${[1].map((count) => count)} \${\`var<storage, read> n: array<u32, \${count}>;\`}
+    if (x < \${late.limit}) {} if (x < \${late.limit.toFixed(2)}) {} \${performance.now()}
+  }\`
+  return inner
+}`
+  const externalNonDetExports = new Map([['engine/page/march.ts', new Set(['TRIES'])]])
+  assert.deepEqual(lintSource('engine/page/x.ts', src, { externalNonDetExports }).map((v) => [v.line, v.rule, v.detail]), [
+    [9, 'require-warm-phase', 'mk(...) is missing its 3rd argument with warmPhase'],
+    [10, 'require-warm-phase', 'mk(...) metadata argument does not declare warmPhase'],
+    [10, 'deterministic-wgsl', 'Runtime numeric parameter "count" interpolated into WGSL ("${count}")'],
+    [12, 'require-warm-phase', 'createComputePipelineAsync(...) has non-literal or invalid warmPhase (dynamic)'],
+    [13, 'require-warm-phase', 'createComputePipelineAsync(...) has non-literal or invalid warmPhase (boot|soon)'],
+    [14, 'no-raw-pipeline-create', 'Raw device.createRenderPipeline(...) call outside engine/page/pipeline-registry.ts'],
+    [15, 'no-raw-pipeline-create', 'Raw device[\'createComputePipelineAsync\'](...) call outside engine/page/pipeline-registry.ts'],
+    [17, 'deterministic-wgsl', 'Runtime/URL-derived constant "TRIES" interpolated into WGSL'],
+    [17, 'deterministic-wgsl', 'Runtime/URL-derived constant "SEED" interpolated into WGSL'],
+    [17, 'deterministic-wgsl', 'Runtime-derived numeric constant "maxSteps" interpolated into WGSL ("${maxSteps}")'],
+    [17, 'deterministic-wgsl', 'Runtime/URL-derived constant "FLAG" interpolated into WGSL'],
+    [18, 'deterministic-wgsl', 'Runtime numeric parameter "count" interpolated into WGSL ("${`var<storage, read> n: array<u32, ${count}>;`}")'],
+    [19, 'deterministic-wgsl', 'Runtime property "${late.limit}" interpolated into numeric WGSL context'],
+    [19, 'deterministic-wgsl', 'Runtime property "${late.limit.toFixed(2)}" interpolated into numeric WGSL context'],
+    [19, 'deterministic-wgsl', 'Non-deterministic runtime expression "${performance.now()}" interpolated into WGSL'],
+    [18, 'deterministic-wgsl', 'Runtime numeric parameter "count" interpolated into WGSL ("${count}")'],
+  ])
 })

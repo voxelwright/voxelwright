@@ -21,6 +21,8 @@ const REGISTRY_REL = 'engine/page/pipeline-registry.ts'
 
 type Node = import('typescript').Node
 type Expression = import('typescript').Expression
+type CallExpression = import('typescript').CallExpression
+type TemplateExpression = import('typescript').TemplateExpression
 type Parameter = import('typescript').ParameterDeclaration
 /** The initializers of a file's consts, by name. */
 type Initializers = ReadonlyMap<string, Expression>
@@ -40,15 +42,9 @@ const PIPELINE_FNS = new Set([
 ])
 export const VALID_WARM_PHASES = new Set(['boot', 'first5m', 'upgrade', 'idle', 'lazy', 'studio'])
 
-const PREFILTER_RE = /create(?:Render|Compute)Pipeline|pipeline-registry|\/\*\s*wgsl\s*\*\/|@(?:vertex|fragment|compute|workgroup_size)|var<(?:uniform|storage)/
 const PIPELINE_CALL_RE = /create(?:Render|Compute)Pipeline/
-const INTERP_WGSL_RE = /\$\{/
-function needsAstParse(sourceText: string) {
-  if (PIPELINE_CALL_RE.test(sourceText)) return true
-  if (PREFILTER_RE.test(sourceText) && INTERP_WGSL_RE.test(sourceText)) return true
-  return false
-}
-const WGSL_TEMPLATE_RE = /\b(?:@vertex|@fragment|@compute|@workgroup_size|var<uniform>|var<storage)\b|@(?:vertex|fragment|compute|workgroup_size)\b/
+const WGSL_TAG_RE = /\/\*\s*wgsl\s*\*\//i
+const WGSL_TEMPLATE_RE = /@(?:vertex|fragment|compute|workgroup_size)\b|\bvar<(?:uniform>|storage)\b/
 const NONDET_EXPR_RE = /\b(?:Math\.random|Date\.now|performance\.now|crypto\b|URLSearchParams|innerWidth|innerHeight|devicePixelRatio)\b|\bnew\s+Date\b|\b(?:window|globalThis|self)\.location\b|\blocation\.search\b/
 const ALWAYS_NONDET_RE = /\b(?:Math\.random|Date\.now|performance\.now|crypto\b|innerWidth|innerHeight|devicePixelRatio)\b|\bnew\s+Date\b/
 const WGSL_SLOT_ATTR_RE = /@(?:group|binding|location|workgroup_size)\s*\([^)]*$/
@@ -56,6 +52,25 @@ const WGSL_ARRAY_LEN_RE = /\barray\s*<[^<>]*,\s*[^<>]*$/
 const WGSL_NUM_BEFORE_RE = /(?:(?:<=|>=|<|>|\+|-|\*|\/)\s*|\b(?:smoothstep|clamp|mix)\s*\([^)]*)$/
 const WGSL_NUM_AFTER_RE = /^(?:[uif]\b|\s*(?:<=|>=|<|>|\+|-|\*|\/))/
 const STATIC_STRUCT_PROPS = new Set(['length', 'LIT_LETTERS', 'EDITS', 'LEVELS', 'MAX_LIGHTS', 'MAX_LEVELS', 'SHADOW_CASCADES', 'SUN_SIDE', 'PANE_LIGHT', 'stride'])
+
+/** Which rules a file can break, read from its text so that most files are never parsed. */
+interface SourceFacts {
+  /** It names a pipeline creation function, aliased imports included: rules 1 and 2. */
+  hasPipelineCall: boolean
+  /** It has a template with a `${}` and something that marks WGSL: rule 3. */
+  hasWgslCandidate: boolean
+}
+
+/** What a file's text allows, or null when it can break no rule. */
+function sourceFacts(sourceText: string): SourceFacts | null {
+  const hasPipelineCall = PIPELINE_CALL_RE.test(sourceText)
+  // Rule 3 reads only templates with a `${}` that carry a /* wgsl */ tag or match WGSL_TEMPLATE_RE.
+  const hasWgslCandidate =
+    sourceText.includes('${') &&
+    sourceText.includes('`') &&
+    (WGSL_TAG_RE.test(sourceText) || WGSL_TEMPLATE_RE.test(sourceText))
+  return hasPipelineCall || hasWgslCandidate ? { hasPipelineCall, hasWgslCandidate } : null
+}
 
 function loadTypeScript(): typeof import('typescript') {
   const candidate = join(REPO_ROOT, 'engine', 'package.json')
@@ -255,9 +270,10 @@ function isRuntimeNumericInit(node: Expression, runtimeNames: ReadonlySet<string
 
 function collectExportedNonDetConsts(sourceText: string) {
   const out = new Set<string>()
-  if (!NONDET_EXPR_RE.test(sourceText) || !/\bexport\s+(?:const|let)\b/.test(sourceText)) return out
-  // Fast line scan for exported non-deterministic non-boolean constants (keeps workspace lint < 550 ms).
-  const re = /^\s*export\s+(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*([^\n;]+)/gm
+  // A line scan for exported non-deterministic non-boolean constants. It runs on every file, so it finds the
+  // exports first and tests only their values: NONDET_EXPR_RE over every whole file costs several times as much.
+  // The line-start test follows the word, so the scan looks for "export" instead of trying every line.
+  const re = /export(?<=^\s*export)\s+(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*([^\n;]+)/gm
   let m: RegExpExecArray | null
   while ((m = re.exec(sourceText)) !== null) {
     const [, name, rhs] = m
@@ -286,12 +302,19 @@ function resolveImportTarget(fromRelFile: string, specifier: string) {
  * @param {{ externalNonDetExports?: Map<string, Set<string>> }} [opts]
  */
 export function lintSource(relFile: string, sourceText: string, opts: { externalNonDetExports?: NonDetExports } = {}): Violation[] {
-  const violations: Violation[] = []
-  if (!needsAstParse(sourceText)) return violations
+  const facts = sourceFacts(sourceText)
+  return facts ? lintParsed(relFile, sourceText, facts, opts.externalNonDetExports ?? null) : []
+}
 
-  const sf = ts.createSourceFile(relFile, sourceText, ts.ScriptTarget.Latest, true, scriptKindFor(relFile))
-  const isRegistry = relFile === REGISTRY_REL
-  const externalNonDetExports = opts.externalNonDetExports ?? null
+/** Parses a file and checks it against the rules its facts allow. */
+function lintParsed(relFile: string, sourceText: string, facts: SourceFacts, externalNonDetExports: NonDetExports | null): Violation[] {
+  const violations: Violation[] = []
+  // No parent pointers: setting them costs a second walk of the whole tree, so the walks below pass the parent along.
+  const sf = ts.createSourceFile(relFile, sourceText, ts.ScriptTarget.Latest, false, scriptKindFor(relFile))
+  const checkCalls = facts.hasPipelineCall && relFile !== REGISTRY_REL
+  const checkWgsl = facts.hasWgslCandidate
+  // An initializer or interpolation can only match where the whole file does.
+  const fileHasNonDet = checkWgsl && NONDET_EXPR_RE.test(sourceText)
 
   // Collect imported names from pipeline-registry.ts and const initializers for static analysis.
   const registryImports = new Set<string>()
@@ -300,69 +323,85 @@ export function lintSource(relFile: string, sourceText: string, opts: { external
   const urlBoolConsts = new Set<string>()
   const staticNumericConsts = new Set<string>()
   const runtimeNumericConsts = new Set<string>()
-  const allVarDecls: import('typescript').VariableDeclaration[] = []
+  const allVarDecls: { name: string; initializer: Expression }[] = []
 
-  const collectDecls = (node: Node): void => {
-    if (ts.isImportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
-      const spec = node.moduleSpecifier.text
-      const bindings = node.importClause?.namedBindings
-      if (spec.endsWith('pipeline-registry.ts') || spec.endsWith('pipeline-registry')) {
-        if (bindings && ts.isNamedImports(bindings)) {
-          for (const el of bindings.elements) {
-            const orig = el.propertyName ? el.propertyName.text : el.name.text
-            if (PIPELINE_FNS.has(orig)) registryImports.add(el.name.text)
-          }
-        }
-      }
-      if (externalNonDetExports && bindings && ts.isNamedImports(bindings)) {
-        const target = resolveImportTarget(relFile, spec)
-        const exported = target
-          ? (externalNonDetExports.get(target) ?? externalNonDetExports.get(`${target}.ts`) ?? externalNonDetExports.get(`${target}.mjs`))
-          : null
-        if (exported && exported.size > 0) {
-          for (const el of bindings.elements) {
-            const orig = el.propertyName ? el.propertyName.text : el.name.text
-            if (exported.has(orig)) nonDetConsts.add(el.name.text)
-          }
-        }
-      }
-    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      allVarDecls.push(node)
-      const declList = node.parent
-      const isConst = ts.isVariableDeclarationList(declList) && Boolean(declList.flags & ts.NodeFlags.Const)
-      if (isConst) {
-        if (!constInits.has(node.name.text)) constInits.set(node.name.text, node.initializer)
-        const initText = node.initializer.getText(sf)
-        if (ALWAYS_NONDET_RE.test(initText)) {
-          nonDetConsts.add(node.name.text)
-        } else if (NONDET_EXPR_RE.test(initText)) {
-          const unwrapped = unwrapExpr(node.initializer)
-          const isBoolCheck =
-            ts.isBinaryExpression(unwrapped) &&
-            (unwrapped.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
-              unwrapped.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-              unwrapped.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
-              unwrapped.operatorToken.kind === ts.SyntaxKind.BarBarToken)
-          if (isBoolCheck) urlBoolConsts.add(node.name.text)
-          else nonDetConsts.add(node.name.text)
-        } else if (isStaticNumericExpr(node.initializer, staticNumericConsts)) {
-          staticNumericConsts.add(node.name.text)
-        }
+  // Calls and templates in source order, checked once every declaration in the file is known.
+  const candidates: ({ call: CallExpression } | { template: TemplateExpression; numericParams: ReadonlySet<string> })[] = []
+
+  const collectImport = (node: import('typescript').ImportDeclaration): void => {
+    const bindings = node.importClause?.namedBindings
+    if (!bindings || !ts.isNamedImports(bindings) || !ts.isStringLiteral(node.moduleSpecifier)) return
+    const spec = node.moduleSpecifier.text
+    if (checkCalls && (spec.endsWith('pipeline-registry.ts') || spec.endsWith('pipeline-registry'))) {
+      for (const el of bindings.elements) {
+        const orig = el.propertyName ? el.propertyName.text : el.name.text
+        if (PIPELINE_FNS.has(orig)) registryImports.add(el.name.text)
       }
     }
-    ts.forEachChild(node, collectDecls)
+    if (checkWgsl && externalNonDetExports) {
+      const target = resolveImportTarget(relFile, spec)
+      const exported = target
+        ? (externalNonDetExports.get(target) ?? externalNonDetExports.get(`${target}.ts`) ?? externalNonDetExports.get(`${target}.mjs`))
+        : null
+      if (!exported) return
+      for (const el of bindings.elements) {
+        const orig = el.propertyName ? el.propertyName.text : el.name.text
+        if (exported.has(orig)) nonDetConsts.add(el.name.text)
+      }
+    }
   }
-  collectDecls(sf)
+
+  const collectVariable = (name: string, initializer: Expression, parent: Node): void => {
+    const isConst = ts.isVariableDeclarationList(parent) && Boolean(parent.flags & ts.NodeFlags.Const)
+    // Only rule 2 reads constInits.
+    if (checkCalls && isConst && !constInits.has(name)) constInits.set(name, initializer)
+    if (!checkWgsl) return
+    allVarDecls.push({ name, initializer })
+    if (!isConst) return
+    // getText starts at the first token, so a comment in front of the initializer is not read as code.
+    const initText = fileHasNonDet ? initializer.getText(sf) : ''
+    if (fileHasNonDet && ALWAYS_NONDET_RE.test(initText)) {
+      nonDetConsts.add(name)
+    } else if (fileHasNonDet && NONDET_EXPR_RE.test(initText)) {
+      const unwrapped = unwrapExpr(initializer)
+      const isBoolCheck =
+        ts.isBinaryExpression(unwrapped) &&
+        (unwrapped.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+          unwrapped.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+          unwrapped.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+          unwrapped.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+      if (isBoolCheck) urlBoolConsts.add(name)
+      else nonDetConsts.add(name)
+    } else if (isStaticNumericExpr(initializer, staticNumericConsts)) {
+      staticNumericConsts.add(name)
+    }
+  }
+
+  const collect = (node: Node, parent: Node, numericParams: ReadonlySet<string>): void => {
+    let nextNumericParams = numericParams
+    if (ts.isImportDeclaration(node)) {
+      collectImport(node)
+    } else if (ts.isVariableDeclaration(node)) {
+      if (ts.isIdentifier(node.name) && node.initializer) collectVariable(node.name.text, node.initializer, parent)
+    } else if (ts.isCallExpression(node)) {
+      if (checkCalls) candidates.push({ call: node })
+    } else if (checkWgsl && ts.isTemplateExpression(node)) {
+      candidates.push({ template: node, numericParams })
+    } else if (checkWgsl && ts.isFunctionLike(node)) {
+      const added = node.parameters.filter(isNumericParam)
+      if (added.length > 0) nextNumericParams = new Set([...numericParams, ...added.map((p) => p.name.text)])
+    }
+    ts.forEachChild(node, (child) => collect(child, node, nextNumericParams))
+  }
+  collect(sf, sf, new Set())
 
   // Two-pass fixpoint to catch option/runtime-derived numeric consts (`const maxSteps = options.maxSteps ?? 768`).
   for (let pass = 0; pass < 2; pass++) {
-    for (const decl of allVarDecls) {
-      if (!ts.isIdentifier(decl.name) || !decl.initializer) continue
-      const name = decl.name.text
+    for (const { name, initializer } of allVarDecls) {
       if (nonDetConsts.has(name) || urlBoolConsts.has(name) || staticNumericConsts.has(name)) continue
-      if (isStaticNumericExpr(decl.initializer, staticNumericConsts)) {
+      if (isStaticNumericExpr(initializer, staticNumericConsts)) {
         staticNumericConsts.add(name)
-      } else if (isRuntimeNumericInit(decl.initializer, runtimeNumericConsts, staticNumericConsts)) {
+      } else if (isRuntimeNumericInit(initializer, runtimeNumericConsts, staticNumericConsts)) {
         runtimeNumericConsts.add(name)
       }
     }
@@ -379,205 +418,189 @@ export function lintSource(relFile: string, sourceText: string, opts: { external
     })
   }
 
-  const visit = (node: Node, numericParams = new Set<string>()): void => {
-    let nextNumericParams = numericParams
-    if (ts.isFunctionLike(node)) {
-      nextNumericParams = new Set(numericParams)
-      for (const param of node.parameters) {
-        if (isNumericParam(param)) {
-          nextNumericParams.add(param.name.text)
-        }
-      }
-    }
-
-    if (ts.isCallExpression(node)) {
-      // Dynamic import of pipeline-registry inside inline script (e.g. engine/shader/character/check.mjs).
-      if (
-        !isRegistry &&
-        ts.isPropertyAccessExpression(node.expression) &&
-        PIPELINE_FNS.has(node.expression.name.text)
-      ) {
+  // Rules 1 and 2: no raw pipeline creation, and a warmPhase on every registry call.
+  const checkCall = (node: CallExpression): void => {
+    // Dynamic import of pipeline-registry inside inline script (e.g. engine/shader/character/check.mjs).
+    if (
+      ts.isPropertyAccessExpression(node.expression) &&
+      PIPELINE_FNS.has(node.expression.name.text)
+    ) {
+      record(
+        node,
+        'no-raw-pipeline-create',
+        `Raw ${node.expression.getText(sf)}(...) call outside ${REGISTRY_REL}`,
+        `Import ${node.expression.name.text} from '${REGISTRY_REL}' and declare { warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' }.`,
+      )
+    } else if (
+      ts.isElementAccessExpression(node.expression) &&
+      node.expression.argumentExpression &&
+      ts.isStringLiteral(node.expression.argumentExpression) &&
+      PIPELINE_FNS.has(node.expression.argumentExpression.text)
+    ) {
+      record(
+        node,
+        'no-raw-pipeline-create',
+        `Raw ${node.expression.getText(sf)}(...) call outside ${REGISTRY_REL}`,
+        `Import ${node.expression.argumentExpression.text} from '${REGISTRY_REL}' and declare { warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' }.`,
+      )
+    } else if (
+      ts.isIdentifier(node.expression) &&
+      (registryImports.has(node.expression.text) || PIPELINE_FNS.has(node.expression.text))
+    ) {
+      const fnName = node.expression.text
+      if (node.arguments.length < 3) {
         record(
           node,
-          'no-raw-pipeline-create',
-          `Raw ${node.expression.getText(sf)}(...) call outside ${REGISTRY_REL}`,
-          `Import ${node.expression.name.text} from '${REGISTRY_REL}' and declare { warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' }.`,
+          'require-warm-phase',
+          `${fnName}(...) is missing its 3rd argument with warmPhase`,
+          `Pass { warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' } as the 3rd argument.`,
         )
-      } else if (
-        !isRegistry &&
-        ts.isElementAccessExpression(node.expression) &&
-        node.expression.argumentExpression &&
-        ts.isStringLiteral(node.expression.argumentExpression) &&
-        PIPELINE_FNS.has(node.expression.argumentExpression.text)
-      ) {
-        record(
-          node,
-          'no-raw-pipeline-create',
-          `Raw ${node.expression.getText(sf)}(...) call outside ${REGISTRY_REL}`,
-          `Import ${node.expression.argumentExpression.text} from '${REGISTRY_REL}' and declare { warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' }.`,
-        )
-      } else if (
-        !isRegistry &&
-        ts.isIdentifier(node.expression) &&
-        (registryImports.has(node.expression.text) || PIPELINE_FNS.has(node.expression.text))
-      ) {
-        const fnName = node.expression.text
-        if (node.arguments.length < 3) {
+      } else {
+        const { found, values } = extractWarmPhaseFromMetaArg(node.arguments[2], constInits)
+        if (!found) {
           record(
-            node,
+            node.arguments[2],
             'require-warm-phase',
-            `${fnName}(...) is missing its 3rd argument with warmPhase`,
-            `Pass { warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' } as the 3rd argument.`,
+            `${fnName}(...) metadata argument does not declare warmPhase`,
+            `Declare warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' on the 3rd argument.`,
           )
-        } else {
-          const { found, values } = extractWarmPhaseFromMetaArg(node.arguments[2], constInits)
-          if (!found) {
-            record(
-              node.arguments[2],
-              'require-warm-phase',
-              `${fnName}(...) metadata argument does not declare warmPhase`,
-              `Declare warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' on the 3rd argument.`,
-            )
-          } else if (!values || values.length === 0 || values.some((v) => !VALID_WARM_PHASES.has(v))) {
-            record(
-              node.arguments[2],
-              'require-warm-phase',
-              `${fnName}(...) has non-literal or invalid warmPhase (${values ? values.join('|') : 'dynamic'})`,
-              `Use one of the literal warmPhase values: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio'.`,
-            )
-          }
+        } else if (!values || values.length === 0 || values.some((v) => !VALID_WARM_PHASES.has(v))) {
+          record(
+            node.arguments[2],
+            'require-warm-phase',
+            `${fnName}(...) has non-literal or invalid warmPhase (${values ? values.join('|') : 'dynamic'})`,
+            `Use one of the literal warmPhase values: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio'.`,
+          )
         }
       }
     }
+  }
 
-    // Rule 3: Deterministic WGSL string check (no runtime-interpolated numbers / randomness / URL / clock).
-    if (ts.isTemplateExpression(node)) {
-      const start = node.getStart(sf)
-      const fullText = node.getText(sf)
-      const isWgsl = hasWgslCommentBefore(sourceText, start) || WGSL_TEMPLATE_RE.test(fullText)
-      if (isWgsl) {
-        let prevText = node.head.rawText ?? node.head.text
-        for (const span of node.templateSpans) {
-          const expr = span.expression
-          const exprText = expr.getText(sf)
-          const tailPrev = prevText.slice(-64)
-          const nextText = span.literal.rawText ?? span.literal.text
-          const inWgslSlotAttr = WGSL_SLOT_ATTR_RE.test(tailPrev)
-          const inWgslArrayLen = WGSL_ARRAY_LEN_RE.test(tailPrev)
-          const inNumericContext = !inWgslSlotAttr && !inWgslArrayLen && (WGSL_NUM_AFTER_RE.test(nextText) || WGSL_NUM_BEFORE_RE.test(tailPrev))
-          prevText = nextText
-          if (NONDET_EXPR_RE.test(exprText)) {
+  // Rule 3: Deterministic WGSL string check (no runtime-interpolated numbers / randomness / URL / clock).
+  const checkTemplate = (node: TemplateExpression, numericParams: ReadonlySet<string>): void => {
+    const start = node.getStart(sf)
+    if (!hasWgslCommentBefore(sourceText, start) && !WGSL_TEMPLATE_RE.test(sourceText.slice(start, node.end))) return
+    let prevText = node.head.rawText ?? node.head.text
+    for (const span of node.templateSpans) {
+      const expr = span.expression
+      const exprText = expr.getText(sf)
+      const tailPrev = prevText.slice(-64)
+      const nextText = span.literal.rawText ?? span.literal.text
+      const inWgslSlotAttr = WGSL_SLOT_ATTR_RE.test(tailPrev)
+      const inWgslArrayLen = WGSL_ARRAY_LEN_RE.test(tailPrev)
+      const inNumericContext = !inWgslSlotAttr && !inWgslArrayLen && (WGSL_NUM_AFTER_RE.test(nextText) || WGSL_NUM_BEFORE_RE.test(tailPrev))
+      prevText = nextText
+      if (fileHasNonDet && NONDET_EXPR_RE.test(exprText)) {
+        record(
+          expr,
+          'deterministic-wgsl',
+          `Non-deterministic runtime expression "\${${exprText}}" interpolated into WGSL`,
+          `Pass runtime values through WGSL override constants or uniform buffers instead of interpolating into WGSL strings (preserves Safari/WebKit Metal pipeline cache).`,
+        )
+        continue
+      }
+      // Static boolean ternary (`FLAG ? 'a' : 'b'` or `cond && FLAG ? 'a' : 'b'`) has at most 2 finite static strings.
+      const unwrappedExpr = unwrapExpr(expr)
+      const isStaticCond = (c: Expression): boolean => {
+        const u = unwrapExpr(c)
+        if (ts.isIdentifier(u)) return urlBoolConsts.has(u.text) || !nonDetConsts.has(u.text)
+        if (ts.isPrefixUnaryExpression(u)) return isStaticCond(u.operand)
+        if (ts.isBinaryExpression(u)) return isStaticCond(u.left) && isStaticCond(u.right)
+        if (ts.isPropertyAccessExpression(u)) return !nonDetConsts.has(u.expression.getText(sf))
+        return false
+      }
+      const isFiniteBoolTernary =
+        ts.isConditionalExpression(unwrappedExpr) &&
+        isStaticCond(unwrappedExpr.condition) &&
+        ts.isStringLiteralLike(unwrapExpr(unwrappedExpr.whenTrue)) &&
+        ts.isStringLiteralLike(unwrapExpr(unwrappedExpr.whenFalse))
+      if (isFiniteBoolTernary) continue
+
+      // Check property reads in numeric WGSL contexts (e.g. `${deps.THROUGH}`, `${opts.maxSteps}u`, `${cfg.val.toFixed(2)}`).
+      if (inNumericContext && !isStaticNumericExpr(unwrappedExpr, staticNumericConsts)) {
+        const propTarget = ts.isCallExpression(unwrappedExpr) && ts.isPropertyAccessExpression(unwrappedExpr.expression) && unwrappedExpr.expression.name.text === 'toFixed'
+          ? unwrapExpr(unwrappedExpr.expression.expression)
+          : unwrappedExpr
+        if (ts.isPropertyAccessExpression(propTarget) && !STATIC_STRUCT_PROPS.has(propTarget.name.text)) {
+          const rootName = ts.isIdentifier(propTarget.expression) ? propTarget.expression.text : ''
+          const isStaticConstObj = /^[A-Z0-9_]+$/.test(rootName) && !nonDetConsts.has(rootName)
+          if (!isStaticConstObj) {
             record(
               expr,
               'deterministic-wgsl',
-              `Non-deterministic runtime expression "\${${exprText}}" interpolated into WGSL`,
-              `Pass runtime values through WGSL override constants or uniform buffers instead of interpolating into WGSL strings (preserves Safari/WebKit Metal pipeline cache).`,
+              `Runtime property "\${${exprText}}" interpolated into numeric WGSL context`,
+              `Replace "\${${exprText}}" with a WGSL override constant or uniform buffer so Safari/WebKit's Metal pipeline cache stays deterministic.`,
             )
             continue
           }
-          // Static boolean ternary (`FLAG ? 'a' : 'b'` or `cond && FLAG ? 'a' : 'b'`) has at most 2 finite static strings.
-          const unwrappedExpr = unwrapExpr(expr)
-          const isStaticCond = (c: Expression): boolean => {
-            const u = unwrapExpr(c)
-            if (ts.isIdentifier(u)) return urlBoolConsts.has(u.text) || !nonDetConsts.has(u.text)
-            if (ts.isPrefixUnaryExpression(u)) return isStaticCond(u.operand)
-            if (ts.isBinaryExpression(u)) return isStaticCond(u.left) && isStaticCond(u.right)
-            if (ts.isPropertyAccessExpression(u)) return !nonDetConsts.has(u.expression.getText(sf))
-            return false
-          }
-          const isFiniteBoolTernary =
-            ts.isConditionalExpression(unwrappedExpr) &&
-            isStaticCond(unwrappedExpr.condition) &&
-            ts.isStringLiteralLike(unwrapExpr(unwrappedExpr.whenTrue)) &&
-            ts.isStringLiteralLike(unwrapExpr(unwrappedExpr.whenFalse))
-          if (isFiniteBoolTernary) continue
-
-          // Check property reads in numeric WGSL contexts (e.g. `${deps.THROUGH}`, `${opts.maxSteps}u`, `${cfg.val.toFixed(2)}`).
-          if (inNumericContext && !isStaticNumericExpr(unwrappedExpr, staticNumericConsts)) {
-            const propTarget = ts.isCallExpression(unwrappedExpr) && ts.isPropertyAccessExpression(unwrappedExpr.expression) && unwrappedExpr.expression.name.text === 'toFixed'
-              ? unwrapExpr(unwrappedExpr.expression.expression)
-              : unwrappedExpr
-            if (ts.isPropertyAccessExpression(propTarget) && !STATIC_STRUCT_PROPS.has(propTarget.name.text)) {
-              const rootName = ts.isIdentifier(propTarget.expression) ? propTarget.expression.text : ''
-              const isStaticConstObj = /^[A-Z0-9_]+$/.test(rootName) && !nonDetConsts.has(rootName)
-              if (!isStaticConstObj) {
-                record(
-                  expr,
-                  'deterministic-wgsl',
-                  `Runtime property "\${${exprText}}" interpolated into numeric WGSL context`,
-                  `Replace "\${${exprText}}" with a WGSL override constant or uniform buffer so Safari/WebKit's Metal pipeline cache stays deterministic.`,
-                )
-                continue
-              }
-            }
-          }
-
-          // Check identifiers referencing non-deterministic consts, option-derived runtime numbers, or numeric function parameters.
-          let flagged = false
-          const scanExpr = (sub: Node, shadowed = new Set<string>()): void => {
-            if (flagged) return
-            // Nested template expressions are checked with their own slot-attribute context by the outer visitor.
-            if (sub !== expr && ts.isTemplateExpression(sub)) return
-            let nextShadowed = shadowed
-            if (ts.isFunctionLike(sub)) {
-              nextShadowed = new Set(shadowed)
-              for (const p of sub.parameters) {
-                if (ts.isIdentifier(p.name)) nextShadowed.add(p.name.text)
-              }
-            }
-            if (ts.isIdentifier(sub)) {
-              const parent = sub.parent
-              // Ignore property names (e.g. `obj.prop`), parameter declarations, and shadowed local arrow params.
-              if (
-                (ts.isPropertyAccessExpression(parent) && parent.name === sub) ||
-                (ts.isPropertyAssignment(parent) && parent.name === sub) ||
-                ts.isParameter(parent) ||
-                nextShadowed.has(sub.text)
-              ) {
-                return
-              }
-              if (nonDetConsts.has(sub.text) || urlBoolConsts.has(sub.text)) {
-                flagged = true
-                record(
-                  expr,
-                  'deterministic-wgsl',
-                  `Runtime/URL-derived constant "${sub.text}" interpolated into WGSL`,
-                  `Replace "\${${exprText}}" with a WGSL override constant or uniform so the WGSL text stays byte-identical across runs.`,
-                )
-                return
-              }
-              if (!inWgslSlotAttr && !inWgslArrayLen && runtimeNumericConsts.has(sub.text)) {
-                flagged = true
-                record(
-                  expr,
-                  'deterministic-wgsl',
-                  `Runtime-derived numeric constant "${sub.text}" interpolated into WGSL ("\${${exprText}}")`,
-                  `Replace numeric WGSL interpolation with a WGSL override constant or uniform buffer so Safari/WebKit's Metal pipeline cache stays deterministic.`,
-                )
-                return
-              }
-              if (!inWgslSlotAttr && nextNumericParams.has(sub.text)) {
-                flagged = true
-                record(
-                  expr,
-                  'deterministic-wgsl',
-                  `Runtime numeric parameter "${sub.text}" interpolated into WGSL ("\${${exprText}}")`,
-                  `Replace numeric WGSL interpolation with a WGSL override constant or uniform buffer so Safari/WebKit's Metal pipeline cache stays deterministic.`,
-                )
-                return
-              }
-            }
-            ts.forEachChild(sub, (c) => scanExpr(c, nextShadowed))
-          }
-          scanExpr(expr)
         }
       }
-    }
 
-    ts.forEachChild(node, (child) => visit(child, nextNumericParams))
+      // Check identifiers referencing non-deterministic consts, option-derived runtime numbers, or numeric function parameters.
+      let flagged = false
+      const scanExpr = (sub: Node, parent: Node, shadowed: ReadonlySet<string>): void => {
+        if (flagged) return
+        // Nested template expressions are checked with their own slot-attribute context by the outer visitor.
+        if (sub !== expr && ts.isTemplateExpression(sub)) return
+        let nextShadowed = shadowed
+        if (ts.isFunctionLike(sub)) {
+          const names = new Set(shadowed)
+          for (const p of sub.parameters) {
+            if (ts.isIdentifier(p.name)) names.add(p.name.text)
+          }
+          nextShadowed = names
+        }
+        if (ts.isIdentifier(sub)) {
+          // Ignore property names (e.g. `obj.prop`), parameter declarations, and shadowed local arrow params.
+          if (
+            (ts.isPropertyAccessExpression(parent) && parent.name === sub) ||
+            (ts.isPropertyAssignment(parent) && parent.name === sub) ||
+            ts.isParameter(parent) ||
+            nextShadowed.has(sub.text)
+          ) {
+            return
+          }
+          if (nonDetConsts.has(sub.text) || urlBoolConsts.has(sub.text)) {
+            flagged = true
+            record(
+              expr,
+              'deterministic-wgsl',
+              `Runtime/URL-derived constant "${sub.text}" interpolated into WGSL`,
+              `Replace "\${${exprText}}" with a WGSL override constant or uniform so the WGSL text stays byte-identical across runs.`,
+            )
+            return
+          }
+          if (!inWgslSlotAttr && !inWgslArrayLen && runtimeNumericConsts.has(sub.text)) {
+            flagged = true
+            record(
+              expr,
+              'deterministic-wgsl',
+              `Runtime-derived numeric constant "${sub.text}" interpolated into WGSL ("\${${exprText}}")`,
+              `Replace numeric WGSL interpolation with a WGSL override constant or uniform buffer so Safari/WebKit's Metal pipeline cache stays deterministic.`,
+            )
+            return
+          }
+          if (!inWgslSlotAttr && numericParams.has(sub.text)) {
+            flagged = true
+            record(
+              expr,
+              'deterministic-wgsl',
+              `Runtime numeric parameter "${sub.text}" interpolated into WGSL ("\${${exprText}}")`,
+              `Replace numeric WGSL interpolation with a WGSL override constant or uniform buffer so Safari/WebKit's Metal pipeline cache stays deterministic.`,
+            )
+            return
+          }
+        }
+        ts.forEachChild(sub, (c) => scanExpr(c, sub, nextShadowed))
+      }
+      scanExpr(expr, span, new Set())
+    }
   }
 
-  visit(sf)
+  for (const c of candidates) {
+    if ('call' in c) checkCall(c.call)
+    else checkTemplate(c.template, c.numericParams)
+  }
   return violations
 }
 
@@ -592,24 +615,22 @@ export function lintWorkspace(rootDir = REPO_ROOT): { scannedFiles: number; pars
     ...walkSources(absRoot, 'games'),
   ].sort()
 
-  const fileTexts = new Map<string, string>()
+  const toParse: { relFile: string; sourceText: string; facts: SourceFacts }[] = []
   const externalNonDetExports = new Map<string, Set<string>>()
   for (const relFile of files) {
     const sourceText = readFileSync(join(absRoot, relFile), 'utf8')
     const exported = collectExportedNonDetConsts(sourceText)
     if (exported.size > 0) externalNonDetExports.set(relFile, exported)
-    if (needsAstParse(sourceText)) fileTexts.set(relFile, sourceText)
+    const facts = sourceFacts(sourceText)
+    if (facts) toParse.push({ relFile, sourceText, facts })
   }
 
   const violations: Violation[] = []
-  let parsedFiles = 0
-  for (const [relFile, sourceText] of fileTexts) {
-    parsedFiles++
-    const fileViolations = lintSource(relFile, sourceText, { externalNonDetExports })
-    for (const v of fileViolations) violations.push(v)
+  for (const { relFile, sourceText, facts } of toParse) {
+    for (const v of lintParsed(relFile, sourceText, facts, externalNonDetExports)) violations.push(v)
   }
 
-  return { scannedFiles: files.length, parsedFiles, violations }
+  return { scannedFiles: files.length, parsedFiles: toParse.length, violations }
 }
 
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : ''
