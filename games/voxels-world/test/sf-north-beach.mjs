@@ -1,5 +1,6 @@
 // The real phone, city, car, solver, delivery and save. No synthetic scores
 // or order events. Only this check supplies steering.
+// `--foot` instead takes the run on foot and gets out of the car: a minute, with its controls.
 import { strict as assert } from 'node:assert'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -37,6 +38,118 @@ const wait = (check, timeout = 100_000) => page.waitForFunction(check, null, { t
 const hit = async css => has('phone') ? page.locator(css).tap() : page.locator(css).click()
 const app = () => page.evaluate(() => engine.phone.openPhone('doorsmash'))
 const streets = has('streets')
+// Who is standing, where, and what the eye is over (metres), with the prompts on the screen.
+const person = () => page.evaluate(() => {
+  const e = globalThis.engine, f = e.me.feet, c = e.alive.things.find(t => t.id === globalThis.leftCar) , car = c && e.alive.where(c)?.at
+  const over = (x, y, z) => +(y - e.ground(x, z)).toFixed(2)
+  const { x, y, z } = e.pose
+  return { on: e.me.on, riding: !!e.alive.riding, feet: f && f.at.map(v => +(v / 10).toFixed(2)), feetUp: f && over(f.at[0] / 10, f.at[1] / 10, f.at[2] / 10),
+    eye: [x, y, z].map(v => +v.toFixed(2)), eyeUp: over(x, y, z), fromCar: f && car ? +Math.hypot(f.at[0] - car[0], f.at[2] - car[2]).toFixed(0) / 10 : null,
+    order: !!e.delivery.northBeach.active, walkCue: [...document.querySelectorAll('.words')].some(w => w.textContent === 'Walk' && w.checkVisibility({ opacityProperty: true, visibilityProperty: true })) }
+})
+const apart = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
+const begin = async () => {
+  await app()
+  await hit('.nb-start')
+  await wait(() => !engine.delivery.northBeach.pending && engine.delivery.northBeach.records.running, 45_000)
+  await page.evaluate(() => { globalThis.leftCar = engine.alive.riding.id })
+  await page.waitForTimeout(600)
+}
+const getOut = async () => {
+  await page.keyboard.press('KeyF', { delay: 200 })
+  await wait(() => !engine.alive.riding, 10_000)
+}
+const footing = (s, what) => {
+  assert.ok(s.on && !s.riding && s.feet, what + ': on their feet')
+  assert.ok(Math.abs(s.feetUp) < 0.6, what + ': standing on the street')
+  assert.ok(s.eyeUp > 0.5, what + ': the eye is over the street')
+  assert.ok(!s.walkCue, what + ': no offer to walk')
+}
+/** #2061: a run taken on foot ended with nobody there to get out, and the keys flew the view under the street. */
+async function onFoot() {
+  const standing = () => wait(() => engine.me.on && engine.me.feet, 20_000).catch(async e => { console.log('Not standing', await person(), await page.evaluate(() => [engine.me.id, engine.pose, engine.settling, engine.world?.stats, document.visibilityState])); throw e })
+  // The realm opens on its menu, which holds the world still.
+  const resume = page.getByRole('button', { name: 'Resume', exact: true })
+  await resume.click({ timeout: 10_000 }).catch(() => {})
+  // Columbus & Union, a few streets from the pickup.
+  await page.evaluate(([x, z]) => { engine.me.walk(false); Object.assign(engine.pose, { x, z, y: 60, yaw: 0, pitch: -0.1 }) }, line.at(-3))
+  await wait(() => engine.ground(engine.pose.x, engine.pose.z) > 0 && !engine.settling, 40_000)
+  await page.evaluate(() => { const p = engine.pose; p.y = engine.ground(p.x, p.z) + 2; engine.me.walk(true) })
+  await standing()
+  await page.waitForTimeout(1500)
+  const home = await person()
+  // Given up with the player already in the car: nothing can come between in play but a refusal, so it is asked for here.
+  const aborted = await page.evaluate(async () => {
+    const { alive, me, delivery: { northBeach: n } } = engine, { mount } = alive, { walk } = me
+    let seated = false, stood = 0
+    me.walk = (on, ...rest) => { if (on) stood++; return walk(on, ...rest) }
+    alive.mount = (thing, opts) => { mount(thing, opts); if (thing && !seated) { seated = true; queueMicrotask(() => n.stop()) } }
+    try { return { started: await n.start(), seated, stood, riding: !!alive.riding, held: engine.remembering.held.includes('pickup') } } finally { alive.mount = mount; me.walk = walk }
+  })
+  console.log('Aborted', aborted)
+  assert.deepEqual(aborted, { started: false, seated: true, stood: 1, riding: false, held: false })
+  await standing()
+  await page.waitForTimeout(1500)
+  const back = await person()
+  console.log('Back', home, back)
+  footing(back, 'after an aborted pickup')
+  assert.ok(apart(back.feet, home.feet) < 2, 'an aborted pickup leaves them where they were')
+
+  await begin()
+  await page.keyboard.down('KeyW')
+  await page.waitForTimeout(1500)
+  await page.keyboard.up('KeyW')
+  const cash = (await read()).cash
+  await getOut()
+  const at0 = await person()
+  console.log('F', at0)
+  await shot('foot-out')
+  // (Out of a rolling car they may go down first.)
+  await page.waitForTimeout(3500)
+  const out = await person()
+  console.log('F, settled', out)
+  await shot('foot-beside')
+  await page.keyboard.down('ShiftLeft')
+  await page.keyboard.down('KeyW')
+  await page.waitForTimeout(1000)
+  const one = await person()
+  console.log('Shift+W 1 s', one)
+  await page.waitForTimeout(2000)
+  const three = await person()
+  console.log('Shift+W 3 s', three)
+  await shot('foot-run')
+  await page.keyboard.up('KeyW')
+  await page.keyboard.up('ShiftLeft')
+  footing(out, 'out of the courier car')
+  assert.ok(out.fromCar < 4, 'beside the car')
+  assert.ok(!out.order && !(await read()).cargo.length, 'getting out calls the order off')
+  assert.equal((await read()).cash, cash)
+  footing(three, 'after the run')
+  assert.ok(apart(three.feet, out.feet) > 3, 'the next keys walk them')
+
+  // An ordinary parked car, and a run taken at its wheel.
+  await page.evaluate(() => { const a = engine.alive; a.mount(a.things.find(t => t.id === globalThis.leftCar)) })
+  await page.waitForTimeout(600)
+  await getOut()
+  await standing()
+  await page.waitForTimeout(1200)
+  footing(await person(), 'out of a parked car')
+  await page.evaluate(() => { const a = engine.alive; a.mount(a.things.find(t => t.id === globalThis.leftCar)) })
+  await begin()
+  await getOut()
+  await standing()
+  await page.waitForTimeout(1200)
+  footing(await person(), 'out of their own car on a run')
+
+  // The free camera keeps what it has: nobody was there to set down.
+  await page.evaluate(() => engine.me.walk(false))
+  await begin()
+  await getOut()
+  await page.waitForTimeout(1200)
+  const free = await person()
+  console.log('Free camera', free)
+  assert.ok(!free.on && !free.riding, 'from the free camera the exit sets nobody down')
+}
 const line = streets ? [[START.x, START.z], [52044,66154], [51961,66168], [51941,66171], [51935,66172], [51929,66172], [51922,66170.5], [51916,66166], [51906,66157], [51887,66141], [51853,66112], [51831,66093], [51813,66077], [51770,66039], [51759,66030], [51739,66013]] :
   [[START.x, START.z], [52045, 66154], [52030,66156], [52022,66156.6], [52017,66156.2], [52012,66155.5],
   ...[16,24,30,35,43,54,65,75,89,98].map(s => { const {x,z}=acrossSquare(s);return [x,z] }),
@@ -89,6 +202,11 @@ try {
     engine.street.raceTraffic({ line: pts, density: 0 })
     engine.street.holdLine(pts)
   }, line.flat().map(v => v * 10))
+  if (has('foot')) {
+    await onFoot()
+    assert.deepEqual(errors, [])
+    console.log('sf-north-beach on foot: passed')
+  } else {
   await app()
   await page.locator('.nb-start').waitFor()
   await page.waitForTimeout(320)
@@ -320,6 +438,7 @@ try {
   }
   assert.deepEqual(errors, [])
   console.log('sf-north-beach: passed')
+  }
 } catch (e) {
   await shot('failed').catch(()=>{})
   console.log('Failed',await read().catch(()=>null))
