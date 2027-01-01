@@ -20,7 +20,7 @@ const BODIES = ['core', 'types', 'ffi-abi', 'wasm-pillars-ffi', 'perf-tape', 'pe
   'sleep-watch', 'step-stats', 'mover-pace', 'frame-worker-fixes', 'worker-recovery', 'worker-resilience', 'mover-memory-soak', 'wasm-core-memory-soak', 'pool-and-reach-bounds', 'phase4c-gpu', 'dynamic-sbv-abi', 'dynamic-sbv-gpu', 'brickmap-phase4b', 'paged-turns', 'paged-watchdog', 'world-fold',
   'living', 'driven', 'drivable', 'drives', 'even-car', 'timed-cars', 'timed-people', 'drive-pace', 'drive-lab', 'drive-feedback', 'fleet-handling', 'riding', 'turns', 'valet-hill', 'water', 'rotorcraft-worker', 'wrecker-worker', 'flight',
   'deform', 'car-collision-entry', 'car-destruction', 'crash-stack', 'crash-burst', 'crash-cpu', 'crash-visible', 'rocket-first-hit', 'traffic-impact', 'vehicle-pedestrian', 'vehicle-damage-snapshot', 'vehicle-damage-panels', 'vehicle-damage-tires', 'sculpted-wreck', 'sculpted-car-damage-continuity', 'sculpted-car-living-continuity', 'racing-breakers', 'sf-pursuit-breakers', 'drawn-cars', 'street', 'street-soa',
-  'person', 'person-camera', 'foot-late', 'run-round', 'traverse', 'swim', 'shoves', 'ghost', 'passive', 'car-bailout', 'folk-rise', 'roll-people', 'crowd-wiring', 'ragdoll-live', 'combat-bone-panic', 'bullet-carve-decals', 'wire-compat', 'shared', 'host-env', 'host-timing']
+  'person', 'person-camera', 'person-camera-course', 'foot-late', 'run-round', 'traverse', 'swim', 'shoves', 'ghost', 'passive', 'car-bailout', 'folk-rise', 'roll-people', 'crowd-wiring', 'ragdoll-live', 'combat-bone-panic', 'bullet-carve-decals', 'wire-compat', 'shared', 'host-env', 'host-timing']
 // These gates also cover inputs with a narrower rule of their own, including WGSL embedded in page modules.
 const EXTRA_GATES = [
   [/^kits\/test\/motion\/breach-path(?:\.test)?\.ts$/, ['breach-path']],
@@ -34,6 +34,7 @@ const EXTRA_GATES = [
   [/^kits\/(?:combat\/powered-strike\.ts|test\/motion\/(?:course\.mjs|powered-strike(?:\.test)?\.ts))$/, ['powered-strike']],
   [/^(?:engine\/page\/(?:lights|lights-cluster|march\/globals)\.ts|games\/voxels-world\/places\/sf\/main\/local-lights\.ts|kits\/open-world\/street\/(?:models-render|traffic-system)\.ts|kits\/vehicles\/living\/[^/]+\.ts)$/, ['daylight-beams', 'light-budget']],
   [/^games\/voxels-world\/places\/sf\/main\/(?:local-strike|physics-bridge)\.ts$/, ['powered-strike']],
+  [/^kits\/open-world\/street\/(?:brake-lamp|models-render)\.ts$/, ['brake-lamps']],
 ]
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
@@ -45,6 +46,7 @@ export const RULES = [
   [/^(?:kits\/test\/weapon-clearance\.mjs|engine\/page\/weapon-(?:pose|mesh|roster)\.ts|engine\/sf\/weapons\/)/, 'how a weapon is held: how deep it goes into its bearer, the palms on it, where it points (#2590)', ['weapon-clearance']],
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
   [/^(?:engine|kits|games\/voxels-world)\/test\/(unit\/[\w./-]+|[\w./-]+\/[\w.-]+\.test)\.mjs$/, 'nested test script', (m) => m[1]],
+  [/^kits\/test\/brake-lamps\.test\.ts$/, "a street car's brake lamps (#3137)", ['brake-lamps']],
   [/^games\/voxels-world\/test\/intro-sim\.mjs$/, "the opening's stand-in street", ['intro-chase', 'intro-pacing']],
   [/^games\/voxels-world\/test\/powered-strike\.test\.ts$/, 'SF powered strike integration', ['powered-strike']],
   [/^kits\/test\/daylight-beams\.test\.ts$/, "street cars' automatic beams under a bright sky (#3120)", ['daylight-beams']],
@@ -281,17 +283,18 @@ export const RULES = [
   [/^engine\/page\/taa(-[a-z-]+)?\.ts$/, 'temporal reconstruction, camera motion, reactive surfaces and scale changes (#1844)', ['types', 'wgsl-dawn-check', 'shader-isa', 'tsr-motion', 'temporal-velocity', 'governor-upscaler-gpu', 'postfx-themes', 'sf-look']],
   [/^engine\/page\/offline(-ui)?\.ts$/, 'keeping a Place, a race corridor and release updates on the device (#1623)', ['types', 'stream-r5', 'stream-r3', 'settings-craft']],
   [/^engine\/(page\/build-skew\.ts|test\/build-skew\.mjs)$/, 'telling a player their build is no longer live when a lazy chunk will not load (#1732)', ['types', 'runners', 'build-skew']],
+  [/^engine\/page\/(input|hud|entry|minimap\/world-map)\.ts$|^engine\/test\/look-on-arrival\.ts$/, 'mouse look on arrival and pointer capture cue (#2061)', ['types', 'look-on-arrival', 'entry-explore', 'input-stack', 'hud-ui']],
   [/^engine\/page\/(emotes|moves|play-hud\/emote-wheel)\.ts$/, "the moves there are, the player's emotes and their wheel (#1968)", ['types', 'emotes', 'moves', 'character-motion', 'keys', 'ui-gates', ...REALM]],
   [/^engine\/page\/anomalies\.ts$/, "the names of the core's ring of causes (#2883)", ['types', 'ffi-abi', 'perf-damage-unit', 'perf-sim-lab-unit', 'perf-timeline-unit']],
   [/^engine\/page\/(mover|worker-messages|step-budget|step-stats)\.ts$/, 'the worker that moves what is loose, how much time a step of it takes and what it says it was slow at (#1924)', ['types', 'perf-timeline-unit', 'mover-pace', 'foot-late', 'city-demolition', 'step-stats', 'frame-worker-fixes', 'mover-memory-soak', 'worker-resilience', 'wrecker-worker', 'rotorcraft-worker', ...REALM]],
   [/^engine\/(page\/hw-ui\/wgsl\/(panel|bindings)\.ts|test\/(hud-glass\.mjs|lib\/glass-stage\.ts))$/, "the glass of the HUD in play on the hardware pass, and the live picture its checks and the wheel's stand on (#2437)", ['types', 'hud-glass', 'wheel-glass', 'hw-ui-gpu', 'hw-ui-budget', 'wgsl-dawn-check']],
   [/^engine\/(page\/(radial|hw-ui\/(wheel-shape|wgsl\/wheel))\.ts|test\/wheel-glass\.mjs)$/, "the radial wheel: its shape, its own SVG, and its glass on the hardware pass (#2414)", ['types', 'wheel-glass', 'weapon-wheel', 'onfoot-radial-craft', 'hw-ui-gpu', 'hw-ui-budget', 'emotes', 'ui-gates']],
   [/^(engine\/page\/swim\.ts|games\/voxels-world\/test\/swim\.mjs)$/, 'swimming, breath and climbing out of the sea (#2372)', ['types', 'swim', 'traverse', 'emotes', 'jetpack']],
-  [/^engine\/page\/traverse\.ts$/, 'going over, up and across what stands in the way on foot (#2498)', ['types', 'swim', 'traverse', 'traverse-streets', 'traversal-clips', 'person-camera', 'figure']],
-  [/^engine\/(page\/told\.ts|test\/even-car\.mjs)$/, 'the records the core tells the page of, and how evenly a car is drawn from them (#2590)', ['types', 'even-car', 'ffi-abi', 'wire-compat', 'foot-late', 'person-camera', 'shoves', 'timed-cars', 'frame-worker-fixes']],
+  [/^engine\/page\/traverse\.ts$/, 'going over, up and across what stands in the way on foot (#2498)', ['types', 'swim', 'traverse', 'traverse-streets', 'traversal-clips', 'person-camera', 'person-camera-course', 'figure']],
+  [/^engine\/(page\/told\.ts|test\/even-car\.mjs)$/, 'the records the core tells the page of, and how evenly a car is drawn from them (#2590)', ['types', 'even-car', 'ffi-abi', 'wire-compat', 'foot-late', 'person-camera', 'person-camera-course', 'shoves', 'timed-cars', 'frame-worker-fixes']],
   [/^(engine\/page\/ragdoll-(pedestrian|live)\.ts|games\/voxels-world\/(places\/sf\/main\/combat-knockback\.ts|test\/roll-people\.mjs)|kits\/test\/ragdoll-pedestrian\.mjs)$/, 'a thrown body among the people of a street (#2590)', ['types', 'ragdoll-pedestrian', 'roll-people', 'ragdoll-live', 'car-bailout', 'folk-rise', 'folk-off-car']],
   [/^engine\/(page\/step-round\.ts|test\/run-round\.mjs)$/, 'round something small in the way at a run (#2590)', ['types', 'run-round', 'person-pace', 'foot-late', 'traverse', 'cpu-steer-budget']],
-  [/^engine\/page\/(person|eye)\.ts$/, 'a person on foot, the eye behind them and what keeps every eye out of walls (#1924)', ['types', 'swim', 'emotes', 'shoves', 'person-pace', 'run-round', 'walk-stairs', 'traverse', 'jetpack', 'foot-late', 'person-camera', 'person', 'drive-cam', 'getting-out', 'car-entry', 'car-entry-pace', 'car-ways-in', 'cpu-steer-budget', 'riding', ...REALM]],
+  [/^engine\/page\/(person|eye)\.ts$/, 'a person on foot, the eye behind them and what keeps every eye out of walls (#1924)', ['types', 'swim', 'emotes', 'shoves', 'person-pace', 'run-round', 'walk-stairs', 'traverse', 'jetpack', 'foot-late', 'person-camera', 'person-camera-course', 'person', 'drive-cam', 'getting-out', 'car-entry', 'car-entry-pace', 'car-ways-in', 'cpu-steer-budget', 'riding', ...REALM]],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],
   // Parts of the core few things call (#2872). Each names `core` (every Rust test), the ABI, and the checks that call its
