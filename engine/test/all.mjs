@@ -272,6 +272,7 @@ const ALL_CHECKS = [
   ['paged-turns', 'node', ['--test', 'test/paged-turns.mjs'], false],
   ['paged-watchdog', 'node', ['--test', 'test/paged-watchdog.mjs'], false],
   ['building-damage', 'node', ['--test', 'test/building-damage.mjs'], false],
+  ['trim-not-solid', 'node', ['--test', 'test/trim-not-solid.ts'], false],
   ['house-rooms', 'node', ['--test', '../games/voxels-world/test/house-rooms.mjs'], false],
   ['brickmap-phase4b', 'node', ['--test', 'test/brickmap-phase4b.mjs'], false],
   ['brickmap-paged', 'node', ['test/brickmap-paged.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
