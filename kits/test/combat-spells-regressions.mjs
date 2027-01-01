@@ -1,5 +1,5 @@
 // Scenario regression checks for #412 (combat-tools, spells, eggs, build-tools),
-// #414 (racket/court premultiplied colour, rocket trail muzzle segment, rocket cadence),
+// #414 (smoke/dust/flesh premultiplied colour, rocket trail muzzle segment, rocket cadence),
 // and #397 (build-tools snapPlacement free-mode OBB extents & local-mode zero normal).
 //
 //   node kits/test/combat-spells-regressions.mjs
@@ -138,60 +138,50 @@ console.log('4. Rocket fire cooldown prevents rapid-click strobe barrage (#414 b
   tools.destroy()
 }
 
-console.log('5. Racket and court semi-transparent prim colours are premultiplied (#414 box 15)')
+console.log('5. Smoke, dust and flesh semi-transparent prim colours are premultiplied (#414 box 15)')
 {
-  // Minimal mock SportsWasm sufficient to initialize TennisCourtController and trigger a fading racket swing.
-  const mockSports = {
-    reset() {},
-    setOrigin() {},
-    setCourt() {},
-    clearRackets() {},
-    spawn() { return 1 },
-    remove() { return true },
-    step() {},
-    tick() { return 0 },
-    readBall() { return { id: 1, pos: [0, 14, -20], vel: [0, 10, -80], spin: [0, 0, 0], radius: 0.335, flags: 0 } },
-    readBallAtTick() { return null },
-    readImpacts() { return [] },
-    ballHit() { return true },
-    racketSwing() { return true },
-    replayBallHit() { return true },
-    replayBallStep() {},
-    replayRacketSwing() { return true },
-    rollback() { return 0 },
-    shiftBall() {},
-    snapBall() {},
-    writeSnapshot() { return new Uint8Array(0) },
-  }
-  const tools = await createCombatTools(null, 'rgba16float', {
-    sports: mockSports,
-    groundAt: () => 0,
-  })
-  tools.select('tennis')
-  assert.ok(tools.tennisSetup([0, 16, 100]))
-  // Trigger a serve which creates visualRacket (life=0.22 s); step 0.18 s (two 0.09 s steps) so fade ≈ 0.33.
-  tools.tennisClick([0, 16, 100], [0, 0, 1])
-  tools.update(0.09, [0, 16, 100], [0, 0, 1])
-  tools.update(0.09, [0, 16, 100], [0, 0, 1])
-  // Place camera behind the entire court looking +z so both the court and fading racket are in front of the eye.
-  const { data, count } = tools.drawList([0, 16, -50], [0, 0, 1])
-  let checkedFaded = 0
-  let checkedCourt = 0
-  for (let i = 0; i < count; i++) {
-    const o = i * PRIM_FLOATS
-    const r = data[o + 8], g = data[o + 9], b = data[o + 10], a = data[o + 11], core = data[o + 12]
-    if (a > 0 && a < 0.99 && core === 0) {
+  /** Checks every semi-transparent, coreless prim the tools draw now, and says how many there were. */
+  const premultiplied = (tools, what) => {
+    const { data, count } = tools.drawList(eye, fwd)
+    let checked = 0
+    for (let i = 0; i < count; i++) {
+      const o = i * PRIM_FLOATS
+      const r = data[o + 8], g = data[o + 9], b = data[o + 10], a = data[o + 11], core = data[o + 12]
+      if (!(a > 0 && a < 0.99 && core === 0)) continue
       // Premultiplied colour invariant: RGB channels must never exceed alpha (would render as additive ghost).
       assert.ok(
         r <= a + 1e-4 && g <= a + 1e-4 && b <= a + 1e-4,
-        `prim ${i} has non-premultiplied rgb=(${r.toFixed(3)},${g.toFixed(3)},${b.toFixed(3)}) > alpha=${a.toFixed(3)}`,
+        `${what} prim ${i} has non-premultiplied rgb=(${r.toFixed(3)},${g.toFixed(3)},${b.toFixed(3)}) > alpha=${a.toFixed(3)}`,
       )
-      if (a < 0.45) checkedFaded++
-      else checkedCourt++
+      checked++
     }
+    return checked
   }
-  ok(checkedFaded >= 10 && checkedCourt >= 6, `checked ${checkedFaded} fading racket prims and ${checkedCourt} semi-transparent court/net prims: all premultiplied`)
-  tools.destroy()
+
+  const launcher = await createCombatTools(null, 'rgba16float', { raycast: () => null })
+  launcher.select('rocket')
+  launcher.fireRocket(eye, fwd)
+  for (let i = 0; i < 60; i++) launcher.update(1 / 60, eye, fwd)
+  const smoke = premultiplied(launcher, 'rocket smoke')
+  launcher.destroy()
+  ok(smoke >= 40, `checked ${smoke} rocket smoke prims: all premultiplied`)
+
+  // A bullet's dust (off a wall) and flesh (off a person) fade out within 0.43 s: look at every frame of it, as a dark
+  // colour only exceeds its alpha late in the fade. 10 bits live at least 0.18 s, so 10 frames of them are certain.
+  for (const [what, npcSeed] of [['dust', undefined], ['flesh', 7]]) {
+    const rifle = await createCombatTools(null, 'rgba16float', {
+      raycast: () => ({ pos: [0, 20, -60], normal: [0, 0, 1], dist: 60, bodyId: 0, npcSeed }),
+    })
+    rifle.select('rifle')
+    rifle.fireRifle(eye, fwd)
+    let bits = 0
+    for (let i = 0; i < 27; i++) {
+      rifle.update(1 / 60, eye, fwd)
+      bits += premultiplied(rifle, `bullet ${what}`)
+    }
+    rifle.destroy()
+    ok(bits >= 100, `checked ${bits} bullet ${what} prims over the whole fade: all premultiplied`)
+  }
 }
 
 console.log('6. Build tools EditUndoStack.undo(sample) preserves cells changed since the edit (#412 item 5)')

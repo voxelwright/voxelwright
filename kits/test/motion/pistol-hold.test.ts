@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { stepCharacterAnim } from '../../characters/character-anim.ts'
+import { limbRigFor } from '../../characters/character-ik.ts'
 import { dropHold, holdWeapon, SWINGS_ON, type WeaponHold } from '../../characters/weapon-hold.ts'
 import { WEAPON_MESHES } from '../../../engine/page/weapon-mesh.ts'
 import type { Person } from '../../../engine/page/people.ts'
@@ -130,6 +131,28 @@ test('an arm whose swing is cut short goes on from where it was', () => {
 })
 
 // A hand at the thigh is lower than the cover in front of it: what is fired starts where a gun held still is.
+test('shoes that still come down from a heavy landing leave the arm that swings where it is', () => {
+  for (const tool of PISTOLS) for (const fps of [30, 60, 120]) {
+    const a = armed(tool, fps), palm = limbRigFor(fitted).armR![2] * 16 + 12
+    let s = a.run(1.5, SPRINT), lifted = 0
+    /** From the wrist to the gun, both as they are drawn, in cells. */
+    const apart = () => {
+      const { model: m, worldMats: wm } = s.inst, [x, y, z] = wm.subarray(palm, palm + 3), h = drawnHand(s.p)
+      return Math.hypot(...[0, 1, 2].map((k) => s.anchor[k] + m[12 + k] + m[k] * x + m[4 + k] * y + m[8 + k] * z - h[9 + k]))
+    }
+    const held = apart(), { landed } = s.inst
+    // (What `keepLandedSoles` leaves of a lift when the next run begins.)
+    landed.y = s.p.at[1]; landed.lift.fill(0.9); landed.ankle.fill(NaN)
+    for (let i = 0; i < fps / 4; i++) {
+      s = a.step(SPRINT)
+      if (landed.lift.some((l) => l > 1e-3)) lifted++
+      assert.ok(s.inst.hold.swinging, 'it swings')
+      assert.ok(Math.abs(apart() - held) < 0.05, `${tool} ${fps} Hz, frame ${i}: the gun is ${(apart() * 10).toFixed(1)} cm from the wrist, ${(held * 10).toFixed(1)} on the run`)
+    }
+    assert.ok(lifted > 0, `${tool} ${fps} Hz: a shoe was lifted`)
+  }
+})
+
 test('a level shot from a sprint clears a wall 80 cm high', async () => {
   let fired = 0, hit = 0
   for (const tool of PISTOLS) for (let phase = 0; phase < 42; phase++) {
