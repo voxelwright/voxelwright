@@ -239,13 +239,32 @@ test('a speed or a time that is no number changes nothing, and a car that revers
   }
 })
 
-test('the rule takes nothing from the heap a frame', () => {
-  const c = car(0)
-  for (let i = 0; i < 1e5; i++) { c.v = 20 + 20 * Math.sin(i * 0.01); brakeLampOn(c, START + i / 60) } // warm up
-  const before = process.memoryUsage().heapUsed
-  for (let i = 0; i < 1e6; i++) { c.v = 20 + 20 * Math.sin(i * 0.01); brakeLampOn(c, START + 2000 + i / 60) }
-  const grew = process.memoryUsage().heapUsed - before
-  assert.ok(grew < 8e6, `${grew} bytes over a million reads`)
+// The inputs are made beforehand: a number worked out for a call is 16 bytes of the caller's, and the street hands every car
+// of a frame the one time. The engine makes garbage of its own until it has optimised the loop, when it likes, so this waits
+// for the rounds to settle. A round is short, so that a rule that makes garbage cannot have it collected round after round.
+test('the rule takes nothing from the heap a frame', async () => {
+  const READS = 2e4, ROUNDS = 400, CALM = 8
+  const c = car(0), speeds: any[] = [''], times: any[] = [''], grew: number[] = []
+  for (let i = 1; i <= READS; i++) { speeds.push(20.01 + 20 * Math.sin(i * 0.01)); times.push(0.5 + START + i / 60) }
+  /** Bytes a read, over one round. */
+  const round = async () => {
+    const before = process.memoryUsage().heapUsed
+    for (let i = 1; i <= READS; i++) { c.v = speeds[i]; brakeLampOn(c, times[i]) }
+    const bytes = (process.memoryUsage().heapUsed - before) / READS
+    await new Promise((r) => setTimeout(r, 1))
+    return bytes
+  }
+  let calm = 0
+  while (calm < CALM && grew.length < ROUNDS) {
+    grew.push(await round())
+    calm = Math.abs(grew[grew.length - 1]) < 2 ? calm + 1 : 0
+  }
+  assert.equal(calm, CALM, `bytes a read in the last rounds: ${grew.slice(-10).map((x) => x.toFixed(1)).join(' ')}`)
+  // A list that keeps something of every read takes room only now and then, and a lot of it. In twice the reads it has to.
+  for (let i = 0, n = grew.length + 4; i < n; i++) {
+    const bytes = await round()
+    assert.ok(bytes < 64, `${(bytes * READS / 1e6).toFixed(1)} MB taken at once after ${((grew.length + i) * READS / 1e6).toFixed(1)} million reads: something is kept of each`)
+  }
 })
 
 /** Every way the street can give a car its speed: each frame, in turns at 165 Hz, in turns in slow motion. */
