@@ -531,9 +531,9 @@ function free(p: Person): boolean {
   return !p.inCar && !p.ragdollPose && !p.carEntry && !p.climbing && !p.carry && !p.struck && !p.gettingUp && !((p.down ?? 0) > 0.05) && !((p.canopy ?? 0) > 0)
 }
 
-/** Whether there is nothing in either hand, told of or drawn, and no pack on the back: no weapon or tool (one without a hold too), carried thing, umbrella or phone. */
+/** Whether there is nothing in either hand, told of or drawn, and no pack on the back: no weapon or tool (one without a hold too), carried thing, umbrella or phone. Nor is a named move played: an emote means its hands where it has them. */
 function emptyHanded(p: Person): boolean {
-  return !p.packed && !p.weaponMesh && !handled(p.weaponAnim).tool && !p.look?.carry && !p.carry && !p.umbrella && !p.reading && !p.filming
+  return !p.moveName && !p.packed && !p.weaponMesh && !handled(p.weaponAnim).tool && !p.look?.carry && !p.carry && !p.umbrella && !p.reading && !p.filming
 }
 
 const eachBent = (asset: CharacterAsset, see: (node: number, o: number) => void): void => {

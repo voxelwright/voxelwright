@@ -18,7 +18,9 @@ import { forwardKinematics, limbRigFor, solveTwoBone } from '../characters/chara
 import { wearMotion } from '../characters/motion-match.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
 import { holdWeapon } from '../characters/weapon-hold.ts'
+import { learnEmotes } from '../../engine/page/emotes.ts'
 import { createWeaponAnimTracker, packWeaponFrame } from '../../engine/page/people.ts'
+import { playClock } from '../../engine/page/play-clock.ts'
 import { ACTIVE_WEAPONS, WEAPON_MESHES, parseWeaponGlb } from '../../engine/page/weapon-mesh.ts'
 import { weaponPose } from '../../engine/page/weapon-pose.ts'
 
@@ -316,7 +318,7 @@ for (const r of rows) {
 }
 // #2962. Empty arms are fitted against the body too. Both are followed at display rate from the first frame of a reversal
 // on: skipping even one pose can hide an elbow that straightens and bends again as the hand passes the hip.
-// The third run has its snap on main in the left arm, 46 frames into S.
+// The fourth run has its snap on main in the left arm, 46 frames into S.
 /** How much of its length an empty arm may be put out to (`REACHES` in weapon-hold.ts). */
 const EXTENDS = 0.92
 if (!only && !gaits && !table) for (const [side, ahead, last] of [['KeyA', 75, 40], ['KeyA', 82, 40], ['KeyD', 75, 40], ['KeyD', 84, 48]]) {
@@ -335,7 +337,7 @@ if (!only && !gaits && !table) for (const [side, ahead, last] of [['KeyA', 75, 4
   const cuts = c.inst.matcher.now.cuts
   for (let tick = 0; tick <= last; tick++, frame++) {
     const { inst, p, hidden, anchor } = c.step(['KeyS'])
-    assert.ok(!hidden && inst.matched && c.me.chest && !p.weaponMesh && !p.weaponAnim && p.footMotion?.goal[1] > 0, `visible empty-hand reversal at frame ${frame}`)
+    assert.ok(!hidden && inst.matched && c.me.chest && !p.moveName && !p.weaponMesh && !p.weaponAnim && p.footMotion?.goal[1] > 0, `visible empty-hand reversal at frame ${frame}`)
     const { take, time } = inst.matcher.now, m = inst.outModel, w = inst.worldMats
     const check = (what, value, limit, unit) => {
       checked++
@@ -404,6 +406,40 @@ if (!only && !gaits && !table) {
     checked++
     if (!(cm(Math.hypot(...sub(fitted({}, true, ...at).wrist, MAIN[where]))) > 1)) wrong.push(`an empty wrist in the ${where} goes where a full one does: the cases above show nothing`)
   }
+}
+// An emote puts its hands where it means them, a face too: every one on the wheel is drawn as it was before there were rules
+// for empty arms. By frame: where the left and the right wrist are (the body's own cells), from the code of that time, at the
+// moments when those rules moved them most.
+if (!only && !gaits && !table) {
+  const MAIN = {
+    wave: { 29: [[-2.9436, 9.2216, -0.5839], [2.6497, 14.8532, -3.0545]] },
+    'hop for joy': { 155: [[-3.6037, 8.619, -0.8035], [2.4701, 8.6399, -1.0051]], 156: [[-3.6403, 8.6242, -0.7598], [2.7254, 8.6009, -1.1638]] },
+    'big wave': { 94: [[-2.9816, 8.066, 0.6512], [2.1847, 18.5978, -0.542]], 207: [[-3.1367, 8.8065, 0.268], [3.1974, 8.3123, 0.2266]] },
+    shrug: { 142: [[-3.7476, 8.6314, 0.9758], [3.8688, 8.7336, 0.5869]], 146: [[-3.7548, 8.6335, 0.934], [3.8649, 8.7356, 0.558]] },
+    facepalm: { 8: [[-3.4565, 8.5162, 0.7137], [3.1474, 8.6498, -0.2824]], 48: [[-3.6786, 8.5, 0.3635], [0.8668, 14.8384, -1.7719]] },
+    'point and laugh': { 82: [[-2.6028, 8.5381, -0.2793], [2.3279, 8.5982, -1.1604]], 196: [[-3.3931, 8.9394, 0.0333], [3.2612, 9.0557, -0.317]] },
+  }
+  assert.deepEqual(learnEmotes(asset.clips).map(e => e.name).sort(), Object.keys(MAIN).sort(), 'every emote of the wheel has its numbers here')
+  // (An emote's age goes by the clock on the wall: that is stopped, and each frame told how old it is.)
+  playClock.hold(true, performance.now())
+  for (const [name, frames] of Object.entries(MAIN)) {
+    let age = -1
+    const c = course({ asset, fps: 60, beforePose: p => { if (age >= 0) p.move.t = age / 60 } })
+    c.me.weapon = null
+    for (let i = 0; i < 60; i++) c.step()
+    assert.ok(c.me.emote(name), `${name} begins`)
+    for (const last = Math.max(...Object.keys(frames).map(Number)); age < last;) {
+      age++
+      const { inst, p, hidden } = c.step()
+      assert.ok(!hidden && p.moveName === name, `${name} is drawn at frame ${age}`)
+      for (const [side, at] of (frames[age] ?? []).entries()) {
+        const o = [rig.armL, rig.armR][side][2] * 16 + 12, off = cm(Math.hypot(...sub(inst.worldMats.slice(o, o + 3), at)))
+        checked++
+        if (!(off <= 0.01)) wrong.push(`${name}, frame ${age}: the ${side ? 'right' : 'left'} wrist is ${off.toFixed(2)} cm from where the emote has it`)
+      }
+    }
+  }
+  playClock.hold(false, performance.now())
 }
 for (const w of wrong) console.log('  FAIL  ' + w)
 console.log(`weapon-clearance: ${checked - wrong.length} of ${checked} measures within bounds, ${rows.length} runs of ${Object.keys(things).length} weapons`)
