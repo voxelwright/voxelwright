@@ -479,8 +479,8 @@ console.log('character-turns: ok')
 }
 
 // ── A runner who brakes does it on a shoe (#2962) ──
-// The sprint turn that brakes on one shoe and goes round on it had that shoe down in its recording for 4 frames more than it was marked for, and the other for 6 after it, so
-// nothing held it: from 4 m/s to a stand he slid on two moving shoes. Read from 200 to 700 ms after the keys turn, which is the braking
+// The sprint turn that brakes on one shoe and goes round on it has that shoe and then the other down in its recording, turning and skidding by 9 and
+// 25 cm at the ball of the foot, so neither was marked and nothing held them: from 4 m/s to a stand he slid on two moving shoes. They are planted now. Read from 200 to 700 ms after the keys turn, which is the braking
 // and the push off: how long no toe stands, of a turn begun by that take on either side, on average and at the worst.
 {
   const STANDS = 50, MEAN = 250, WORST = 350 // cm a second, ms

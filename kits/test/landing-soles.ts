@@ -417,6 +417,71 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
   if (figure === player) beside('a walk over a kerb at 15 degrees', asset, 60, (x, a) => -UNDER - (x > 0.25 - (6 - a) * Math.tan(Math.PI / 12) ? 1 : 0), strolls, 4, 4.5)
   beside('a turn round beside a kerb', asset, 120, x => -UNDER - (x > 1 ? 1 : 0), turns, 2.5)
 }
+
+// A shoe that is held off a kerb is not left in ground that is really there (#2962): a flight of 10 cm steps a walk stops on, a block put under
+// a shoe, a floor that comes up, and a body set down with a shoe on a kerb. `IN` is how long a sole may be over 2 cm in the ground. On stairs
+// shoes are in the ground for longer anyway, as the floor is not asked for under the toe tip (#3185): `STAIRS` is what they had in all (seconds, by frames
+// a second) before standing shoes were held off kerbs, and a frame more.
+const IN = 0.101, STAIRS: Record<number, number> = { 30: 1.47, 60: 2.54, 120: 0.66 }
+/** `height`: the ground over the floor the body starts on, `x` to its right and `a` ahead, at a time (cells). */
+interface Ground { blocks?: number[][]; height: (x: number, a: number, t: number) => number; each?: (c: ReturnType<typeof course>, i: number) => void }
+function sunk(asset: typeof player, fps: number, seconds: number, { blocks = [], height, each }: Ground, walks: [number, number], from: number, pose?: (p: Person, i: number) => void): { longest: number; deepest: number; rise: number } {
+  const rig = limbRigFor(asset), shoes = shoeVertices(asset, rig), runs = [0, 0], toes = [NaN, NaN], out = { longest: 0, deepest: 0, rise: 0 }
+  let i = 0
+  const c = course({ asset, fps, blocks, beforePose: p => { p.footGround = (x, z) => FLOOR + height(x - START[0]!, START[1]! - z, i / fps); pose?.(p, i) } })
+  for (; i < seconds * fps; i++) {
+    each?.(c, i)
+    const t = i / fps, { inst } = c.step([], t >= walks[0] - 1e-6 && t < walks[1] - 1e-6 ? [0, -0.35] : [0, 0]), m = inst.model
+    const under = (x: number, z: number): number => height(m[0]! * x + m[8]! * z + m[12]!, -m[2]! * x - m[10]! * z - m[14]!, t) / m[5]!
+    for (const k of [0, 1]) {
+      const y = 10 * (m[13]! + m[5]! * lowest(asset, inst.currJoints, shoes[k]!, under).y), toe = 10 * (m[13]! + m[5]! * inst.worldMats[(k ? rig.toeR : rig.toeL) * 16 + 13]!)
+      runs[k] = y < -2 ? runs[k]! + 1 / fps : 0
+      if (t > from) { out.longest = Math.max(out.longest, runs[k]!); out.deepest = Math.min(out.deepest, y); out.rise = Math.max(out.rise, toe - toes[k]!) }
+      toes[k] = toe
+    }
+  }
+  return out
+}
+for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
+  const asset = wearMotion(figure, set, sampleClipPose), still: [number, number] = [0, 0]
+  for (const fps of [30, 60, 120]) {
+    const who = (what: string, { longest, deepest, rise }: ReturnType<typeof sunk>): string => `${asset.name}, ${what}, ${fps} Hz: a sole is over 2 cm in the ground for ${(1000 * longest).toFixed(0)} ms at most, ${deepest.toFixed(1)} cm deep, and comes up ${rise.toFixed(1)} cm in a frame`
+    for (const x of [-2, 1]) {
+      const put = sunk(asset, fps, 4, { height: (at, a, t) => t >= 2 - 1e-6 && at >= x && at < x + 1 && a > 0 && a <= 1 ? 1 : 0, each: (c, i) => { if (i === 2 * fps) c.put([[x, 0, 0, x + 1, 1, 1]]) } }, still, 1)
+      check(put.longest < IN && put.rise < 130 / fps, who(`a block put under the ${x < 0 ? 'left' : 'right'} shoe`, put))
+    }
+    for (const speed of [3, 12, 30]) {
+      const deck = sunk(asset, fps, 4, { height: (_x, _a, t) => Math.max(0, Math.min(2, (t - 2) * speed)) }, still, 1, (p, i) => { (p.at as number[])[1] = FLOOR + Math.max(0, Math.min(2, (i / fps - 2) * speed)) })
+      check(deck.longest === 0, who(`a deck that comes up at ${speed / 10} m/s`, deck))
+      if (speed > 12) continue // (Faster than a shoe comes up with it.)
+      const side = sunk(asset, fps, 4, { height: (at, _a, t) => at >= 0 ? Math.max(0, Math.min(1, (t - 2) * speed)) : 0 }, still, 1)
+      check(side.longest < IN, who(`ground that comes up under one shoe at ${speed / 10} m/s`, side))
+    }
+    // Set down elsewhere, 30 cells to the right, with the right shoe on a kerb.
+    const moved = sunk(asset, fps, 3, { height: at => at >= 31 ? 1 : 0, blocks: [[31, 0, -40, 60, 1, 40]] }, still, 1.999, (p, i) => { if (i >= 2 * fps) (p.at as number[])[0] = START[0]! + 30 })
+    check(moved.longest < IN && moved.rise < 7, who('set down with a shoe on a kerb', moved))
+  }
+}
+{
+  const asset = wearMotion(player, set, sampleClipPose), steps = Array.from({ length: 26 }, (_, n) => [-40, 0, 18 + n * 6, 40, n + 1, n === 25 ? 340 : 24 + n * 6])
+  const height = (_x: number, a: number): number => Math.max(0, Math.min(26, Math.ceil((a - 18) / 6)))
+  for (const fps of [30, 60, 120]) {
+    const shoes = shoeVertices(asset, limbRigFor(asset))
+    let worst = 0, total = 0
+    for (let j = 0; j < 12; j++) {
+      const stop = 1 / 3 + 1.55 + 0.05 * j, c = course({ asset, fps, blocks: steps, beforePose: p => { p.footGround = (x, z) => FLOOR + height(x, START[1]! - z) } })
+      let run = [0, 0]
+      for (let i = 0; i < (stop + 0.6) * fps; i++) {
+        const t = i / fps, { inst } = c.step([], t > 0.33 && t < stop - 1e-6 ? [0, -0.35] : [0, 0]), m = inst.model
+        if (t < stop + 0.15) continue // (The shoe that was coming down as the stick was let go.)
+        const under = (x: number, z: number): number => height(0, -m[2]! * x - m[10]! * z - m[14]!) / m[5]!
+        run = run.map((v, k) => inst.shoes[k]!.on && !inst.shoes[k]!.step && 10 * (m[13]! + m[5]! * lowest(asset, inst.currJoints, shoes[k]!, under).y) < -2 ? v + 1 / fps : 0)
+        worst = Math.max(worst, ...run); for (const v of run) if (v) total += 1 / fps
+      }
+    }
+    check(total < STAIRS[fps]!, `a walk stopped on stairs at 12 moments, ${fps} Hz: a standing sole is over 2 cm in a step for ${(1000 * worst).toFixed(0)} ms at most, ${(1000 * total).toFixed(0)} ms in all, ${1000 * STAIRS[fps]!} allowed`)
+  }
+}
 assert.ok(followed.has('motion:idle-breath') && followed.has('motion:stop-walk-b'), [...followed].join())
 assert.deepEqual(failures, [], `landing support must respect penetration, hover and ankle travel limits and release on departure`)
 console.log(`landing-soles: ${count} landings keep both shoes on the pavement, and no shoe snaps beside a kerb`)

@@ -6,8 +6,8 @@
 // The raw takes (numpy archives of the generator, named by `raw`) are not in the repository. Each entry of sources.json
 // says how its take was made and what to cut from it: `rate` plays it faster or slower (one number, or points of the
 // source's speed and the rate there), `rest` stands that many frames first, `from` and `to` are frames after that, `loop` closes the cut on itself, `mirror` names the same take made for the other side.
-// `stands` names a shoe and the first and last frame of the cut it is on the road, where the generator does not say so and `plant` (fit.ts) cannot
-// tell: one the body turns on goes round under it, too fast to pass for still, and was lifted 3 cm and carried along.
+// `stands` names a shoe and the first and last frame of the cut it is to stand on the road, where neither the generator nor `plant` (fit.ts) has it
+// standing. It is a correction of the recording: a shoe that is down but turns or skids there was lifted 3 cm and carried along, and is planted instead.
 // The file's layout is described in kits/characters/motion-set.ts, which reads it.
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
