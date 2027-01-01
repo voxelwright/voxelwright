@@ -756,6 +756,43 @@ esac`)
   }
 })
 
+test('all.mjs refuses drawing checks in a CPU slot of the heavy queue, before the core or Chrome (#3004)', async () => {
+  // No browser to start: were the refusal gone, this fails at once and draws nothing.
+  const cpu = { VW_HEAVY_CLASS: 'cpu', CHROME_EXECUTABLE_PATH: '/nonexistent/chrome' }, took = []
+  const refused = async (args) => {
+    const began = performance.now()
+    const r = await runNode('test/all.mjs', args, cpu)
+    took.push(performance.now() - began)
+    assert.equal(r.status, 2, r.stdout + r.stderr)
+    assert.doesNotMatch(r.stdout, /^(core:|ok |FAILED)/m, 'nothing was built or run')
+    for (const fix of ['--no-draw', 'heavy.ts gpu']) assert.ok(r.stderr.includes(fix), r.stderr)
+    return r.stderr
+  }
+  assert.match(await refused(['--only', 'far-jitter']), /1 drawing check selected .*: far-jitter$/m)
+  assert.match(await refused(['--only', 'film-lens,far-jitter']), /1 drawing check selected .*: far-jitter$/m)
+
+  const listed = await runNode('test/all.mjs', ['--list', '--verbose'], cpu)
+  assert.equal(listed.status, 0, listed.stderr)
+  const draws = listed.stdout.trim().split('\n').map((row) => row.split('\t')).filter(([, mode]) => mode === 'gpu').map(([name]) => name)
+  assert.ok(draws.length > 8)
+  const all = await refused([])
+  assert.ok(all.includes(`: ${draws.slice(0, 8).join(', ')}, +${draws.length - 8} more\n`), all)
+  assert.ok(!all.includes(draws[8] + ','), all)
+  const eight = await refused(['--only', draws.slice(0, 8).join(',')])
+  assert.ok(eight.includes(`: ${draws.slice(0, 8).join(', ')}\n`), eight)
+  // The quickest of them: a busy machine can hold up any one.
+  assert.ok(Math.min(...took) < 2000, `refused in ${took.map(Math.round).join(', ')} ms`)
+
+  const list = await runNode('test/all.mjs', ['--only', 'far-jitter', '--list'], cpu)
+  assert.equal(list.status, 0, list.stderr)
+  assert.equal(list.stdout.trim(), 'all 1: far-jitter')
+  for (const args of [['--only', 'film-lens'], ['--only', 'film-lens', '--no-draw']]) {
+    const r = await runNode('test/all.mjs', args, cpu)
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.match(r.stdout, /^ok +film-lens/m)
+  }
+})
+
 test('all.mjs --changed --no-draw and --changed --ci report excluded checks', async () => {
   const r = await runNode('test/all.mjs', ['--changed', '--no-draw', '--list'], { ENGINE_CHANGED_FILES: 'engine/test/falls.mjs' })
   assert.equal(r.status, 0, r.stdout + r.stderr)

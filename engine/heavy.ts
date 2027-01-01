@@ -637,7 +637,7 @@ function submit(kind: string, args: string[], { prio = 'normal', label = '', vra
   const cfg = readConfig()
   if (vramMb !== null && (!Number.isFinite(Number(vramMb)) || Number(vramMb) < 0)) throw new Error(`--vram must be a non-negative number of MB, not "${vramMb}"`)
   const resolvedVram = vramMb !== null ? Number(vramMb) : (k.vramMb ?? 0)
-  if (ramMb !== null && !(Number(ramMb) >= 0)) throw new Error(`--ram must be a non-negative number of MB, not "${ramMb}"`)
+  if (ramMb !== null && (!Number.isFinite(Number(ramMb)) || Number(ramMb) < 0)) throw new Error(`--ram must be a non-negative number of MB, not "${ramMb}"`)
   const histRam = ramMb === null ? ramBefore(kind, label) : null
   const ticket: Ticket = {
     id, kind, cls: k.cls, prio: PRIO[prio], label, vramMb: resolvedVram, ramMb: ramMb !== null ? Number(ramMb) : histRam ?? k.ramMb, ramSource: ramMb !== null ? 'flag' : histRam !== null ? 'history' : 'default', exclusive: !!(exclusive || alone), alone: !!alone,
@@ -847,7 +847,7 @@ async function exec(id: string) {
   const dir = jobDir(id), tmp = join(dir, 'tmp')
   mkdirSync(tmp, { recursive: true })
   const lent = t.cls === 'gpu' && process.env.VW_HEAVY_TURN_LENT === '1' && !!process.env.ENGINE_TURN_LEASE_REF
-  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp, VW_WORKBENCH_STATE: join(dir, 'daemon.json'), VW_HEAVY_JOB: id }
+  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp, VW_WORKBENCH_STATE: join(dir, 'daemon.json'), VW_HEAVY_JOB: id, VW_HEAVY_CLASS: t.cls }
   delete env.VW_HEAVY_TURN_LENT
   if (t.kind === 'cpu' && !t.exclusive && basename(t.argv[0]) === 'node') env.VW_HEAVY_SCAN = id
   else delete env.VW_HEAVY_SCAN
@@ -1164,8 +1164,8 @@ export function summarizeQueueStats(logged: LogEntry[], tickets: Ticket[], { now
     const { id, cls, label, alone, exclusive } = job
     const state = 'state' in job ? job.state : 'completed'
     const waitMs = 'waitMs' in job ? job.waitMs : state === 'waiting' ? now - job.submitted : null
-    const ranFrom = job.turnAt ?? job.started
-    const runMs = 'runMs' in job ? job.runMs : state === 'running' && ranFrom != null ? now - ranFrom : null
+    // With the slices before this one, as the log will have it.
+    const runMs = 'runMs' in job ? job.runMs : state === 'running' && (job.turnAt ?? job.started) != null ? unionMs(runSpans(job, now)) : null
     return { id, cls, label, state, alone: !!alone, exclusive: !!exclusive, waitMs, runMs, peakRamMb: job.peakRamMb ?? null, ramMb: job.ramMb ?? null }
   })
   const top = (key: 'waitMs' | 'runMs') => rows.filter(e => validMs(e[key])).sort((a, b) => Number(b[key]) - Number(a[key])).slice(0, 5)
@@ -1192,6 +1192,8 @@ function formatStats(report: ReturnType<typeof summarizeQueueStats>) {
   if (report.missingSchedulingFlags) out.push(`     ${report.missingSchedulingFlags} older records lack scheduling flags. [alone] and [exclusive] figures may be low.`)
   if (report.longestWaits.length) out.push('Longest waits')
   for (const e of report.longestWaits) out.push(`  ${secs(e.waitMs).padStart(9)}  ${e.cls} ${e.label || e.id}${e.alone ? ' [alone]' : e.exclusive ? ' [exclusive]' : ''}  (${e.state})`)
+  if (report.longestRuns.length) out.push('Longest runs')
+  for (const e of report.longestRuns) out.push(`  ${secs(e.runMs).padStart(9)}  ${e.cls} ${e.label || e.id}${e.alone ? ' [alone]' : e.exclusive ? ' [exclusive]' : ''}  (${e.state}${e.peakRamMb != null && e.peakRamMb > 0 ? `, ${e.peakRamMb} MB peak` : ''})`)
   if (ram.measuredCount) out.push(`RAM across ${ram.measuredCount} measured jobs  ${ram.totalReservedMb} MB reserved, ${ram.totalPeakMb} MB summed peaks${ram.explicitFlagOverReservedMb > 0 ? ` (${ram.explicitFlagOverReservedMb} MB over-reserved via --ram)` : ''}`)
   if (ram.topOverReserved.length) out.push('Most over-reserved RAM')
   for (const e of ram.topOverReserved) out.push(`  ${e.overReservedMb} MB  ${e.cls} ${e.label || e.id}  (${e.ramMb} MB reserved, ${e.peakRamMb} MB peak)${e.ramSource === 'flag' ? ' [--ram]' : e.ramSource === 'history' ? ' [history]' : e.ramSource === 'default' ? ' [default]' : ''}`)
