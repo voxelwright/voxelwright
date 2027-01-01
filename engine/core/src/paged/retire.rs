@@ -204,6 +204,15 @@ impl Removable {
         Ok(changed)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.saved.is_empty()
+    }
+
+    /// The images temporary writes hide in a brick.
+    pub fn covered(&self, address: Address) -> impl Iterator<Item = &Image> {
+        self.saved.get(&address).into_iter().flatten().map(|s| &s.before)
+    }
+
     #[inline]
     pub fn has_sector(&self, key: Key) -> bool {
         self.sectors.get(&key).is_some_and(|&n| n > 0)
@@ -291,7 +300,8 @@ impl Store {
                 changes.push((address, next, release));
             }
         }
-        self.publish(intent, patches, FastMap::default(), packet)?;
+        self.publish(intent, patches, group, packet)?;
+        self.trims.retain(|_, t| t.retire(group));
         self.removable.groups.remove(&group);
         for (address @ (key, id), next, release) in changes {
             if next.is_empty() {

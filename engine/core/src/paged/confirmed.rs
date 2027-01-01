@@ -2,17 +2,23 @@
 //! No arena, seeds, history, LODs or GPU pointers on the page.
 //! Only the last confirmed Kind of touched L0 bricks overrides the survey.
 //! A marked cell keeps its packed fine cells, for the local edits that cut them.
+//! Every query here is of what stops a body, and physics has none of the survey's own fine cells (trim). So such a
+//! cell answers with what the worker says physics has there (#3126), and its drawn kind is kept aside.
 use super::{
     Error, FastMap, Kind, MAGIC, VERSION,
     codec::*,
     mutation::{self, Fine, Image},
     surface,
 };
-use crate::{Scratch, scratch::Run, tree};
+use crate::{Scratch, kinds::FINE, scratch::Run, tree};
 
 // Optional suffix after all damage masks: tag, count, sorted record indices.
 // Only the last temporary owner of an otherwise untouched brick can release it.
 pub(super) const RELEASE: u32 = u32::from_le_bytes(*b"REL1");
+
+// Optional suffix after those: tag, count, then for each record with trim its index, the mask of its trim cells and
+// what a body finds in each, two to a word.
+pub(super) const TRIM: u32 = u32::from_le_bytes(*b"TRM1");
 
 enum Cells {
     Same(Kind),
@@ -89,6 +95,27 @@ struct Projected {
     damage: u64,
     // A coarse edit leaves the block of a cell it unmarks: only a marked cell's is read.
     fine: Fine,
+    /// The survey's own marked cells, as they are drawn. `cells` has what a body finds there.
+    trim: Vec<(usize, Kind)>,
+}
+
+impl Projected {
+    fn new(cells: Cells, fine: Fine, damage: u64, bodies: &[(usize, Kind)]) -> Self {
+        if bodies.is_empty() {
+            return Self { cells, damage, fine, trim: Vec::new() };
+        }
+        let mut all = cells.all();
+        let trim = bodies.iter().map(|&(bit, body)| (bit, std::mem::replace(&mut all[bit], body))).collect();
+        Self { cells: Cells::of(all), damage, fine, trim }
+    }
+
+    fn drawn(&self) -> [Kind; 64] {
+        let mut all = self.cells.all();
+        for &(bit, k) in &self.trim {
+            all[bit] = k;
+        }
+        all
+    }
 }
 
 #[derive(Default)]
@@ -144,9 +171,9 @@ impl Confirmed {
         if !data.is_empty() {
             return Err(Error::Invalid);
         }
-        if !damage.is_empty() {
-            let [RELEASE, count, indices @ ..] = damage else { return Err(Error::Invalid) };
-            if indices.is_empty() || *count as usize != indices.len() || indices.windows(2).any(|pair| pair[0] >= pair[1]) {
+        if let [RELEASE, count, rest @ ..] = damage {
+            let (indices, rest) = rest.split_at_checked(*count as usize).ok_or(Error::Invalid)?;
+            if indices.is_empty() || indices.windows(2).any(|pair| pair[0] >= pair[1]) {
                 return Err(Error::Invalid);
             }
             for &index in indices {
@@ -156,8 +183,32 @@ impl Confirmed {
                 }
                 *cells = None;
             }
+            damage = rest;
         }
-        for (key, id, cells, mut damage) in incoming {
+        let mut trims = Vec::new();
+        if let [TRIM, count, rest @ ..] = damage {
+            damage = rest;
+            for _ in 0..*count {
+                let d = take(&mut damage, 3).ok_or(Error::Invalid)?;
+                let (index, marked) = (d[0] as usize, mask(&d[1..]));
+                let words = take(&mut damage, (marked.count_ones() as usize).div_ceil(2)).ok_or(Error::Invalid)?;
+                let (.., Some((cells, _)), _) = incoming.get(index).ok_or(Error::Invalid)? else { return Err(Error::Invalid) };
+                let bodies: Vec<_> = bits(marked).enumerate().map(|(n, bit)| (bit, (words[n / 2] >> (16 * (n & 1))) as Kind)).collect();
+                if bodies.is_empty()
+                    || trims.last().is_some_and(|(last, _)| *last >= index)
+                    || bodies.iter().any(|&(bit, k)| k & FINE != 0 || cells.get(bit) & FINE == 0)
+                {
+                    return Err(Error::Invalid);
+                }
+                trims.push((index, bodies));
+            }
+        }
+        if !damage.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let mut trims = trims.into_iter().peekable();
+        for (index, (key, id, cells, mut damage)) in incoming.into_iter().enumerate() {
+            let bodies = trims.next_if(|(i, _)| *i == index).map_or(Vec::new(), |(_, b)| b);
             let Some((cells, fine)) = cells else {
                 if let Some(bricks) = self.sectors.get_mut(&key) {
                     bricks.remove(&id);
@@ -171,7 +222,7 @@ impl Confirmed {
             if let Some(prior) = bricks.get(&id) {
                 damage |= prior.damage;
             }
-            bricks.insert(id, Projected { cells, damage, fine });
+            bricks.insert(id, Projected::new(cells, fine, damage, &bodies));
         }
         (self.revision, self.ack) = (h[2], h[3]);
         Ok(keys)
@@ -302,8 +353,15 @@ impl Confirmed {
                                         && cz_hi == bz * 4 + 4
                                     {
                                         proj.cells = Cells::Same(kind);
+                                        proj.trim.clear();
                                         continue;
                                     }
+                                    proj.trim.retain(|&(bit, _)| {
+                                        let [x, y, z] = xyz(bit);
+                                        !((cx_lo..cx_hi).contains(&(bx * 4 + x))
+                                            && (cy_lo..cy_hi).contains(&(by * 4 + y))
+                                            && (cz_lo..cz_hi).contains(&(bz * 4 + z)))
+                                    });
                                     for cy in cy_lo..cy_hi {
                                         for cz in cz_lo..cz_hi {
                                             for cx in cx_lo..cx_hi {
@@ -376,6 +434,14 @@ impl Confirmed {
                                     by0.saturating_sub(centre[1]),
                                     bz0.saturating_sub(centre[2]),
                                 ];
+                                // Drawn trim goes by its own material, what a body finds there by that one's, below.
+                                proj.trim.retain(|&(bit, k)| {
+                                    let p = xyz(bit).map(|v| v as i32);
+                                    if fill_k == 0 {
+                                        return !crate::scratch::blast_hits_i32(brick_origin, p, crate::kinds::material(k), rel, *radius, seed);
+                                    }
+                                    (0..3).map(|a| (i64::from(brick_origin[a]) + i64::from(p[a]) - i64::from(centre[a])).pow(2)).sum::<i64>() > r2
+                                });
                                 for bit in 0..64 {
                                     let [lx, ly, lz] = xyz(bit);
                                     if fill_k == 0 {
@@ -449,7 +515,7 @@ impl Confirmed {
             }
             fill(s, key);
             for (&id, brick) in bricks.iter() {
-                mutation::load(&brick.cells.all(), &brick.fine, s, id);
+                mutation::load(&brick.drawn(), &brick.fine, s, id);
             }
             if !s.sector_fine_runs(runs, shift) {
                 refused.push(key);
@@ -460,7 +526,12 @@ impl Confirmed {
                     let id = m * 64 + b;
                     let now = Image::read(s, id);
                     if let Some(brick) = bricks.get_mut(&id) {
-                        (brick.cells, brick.fine) = (Cells::of(now.cells), now.fine);
+                        // Trim the rows did not change is still trim. What they wrote is a piece of its own.
+                        let kept: Vec<_> = brick.trim.iter().filter(|(bit, k)| {
+                            let block = |fine: &Fine| fine.iter().position(|t| t.0 == *bit);
+                            now.cells[*bit] == *k && matches!((block(&brick.fine), block(&now.fine)), (Some(a), Some(b)) if brick.fine[a] == now.fine[b])
+                        }).map(|&(bit, _)| (bit, brick.cells.get(bit))).collect();
+                        *brick = Projected::new(Cells::of(now.cells), now.fine, brick.damage, &kept);
                     }
                 }
             }
