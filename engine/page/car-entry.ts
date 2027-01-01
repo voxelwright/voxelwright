@@ -437,6 +437,11 @@ const comeToRest = (t: number, speed: number): number => t * t * (3 - 2 * t) + M
 /** How much of the way forward to the seat is gone as they pass the opening. */
 const SEAT_FORWARD_FIRST = 0.24
 
+/** How far into the seat (`seatBlend`) somebody is when the door has shut on them, and how far out of it when it opens. */
+const SEATED_AT_DOOR = smoothstep(0.35, 0.94, CAR_ENTRY_CLOSE_DOOR_END)
+/** Whether the body of the car hides somebody on their way in or out: an enclosed one, once they are in the seat or climb between two. */
+export const behindDoors = (enclosed: boolean, seatBlend: number): boolean => enclosed && seatBlend >= SEATED_AT_DOOR
+
 /** Place a rider at the recorded point in the sit, shared by the player and departing drivers.
  * The outside foot stays planted until the inner leg lifts. Unwind the take's turn as Driving replaces it. */
 export function seatTransfer(

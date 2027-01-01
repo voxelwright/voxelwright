@@ -390,7 +390,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
       Object.assign(seated, drawnEntering(settling))
       return [seated]
     }
-    seated.carEntry = seated.moveName = seated.stride = seated.walking = seated.running = seated.pace = undefined
+    seated.inCabin = seated.carEntry = seated.moveName = seated.stride = seated.walking = seated.running = seated.pace = undefined
     const u = Math.max(0, Math.min(1, (seconds - settledAt) / HANDS_TO_WHEEL))
     seated.carry = r.steeringGrip ? { left: r.steeringGrip.left, right: r.steeringGrip.right, weight: u * u * (3 - 2 * u) } : undefined
     return [seated]
