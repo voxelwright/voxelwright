@@ -136,8 +136,8 @@ function fixture(transfer = false, signedUp = true) {
   let moved = { ...START }, deliveries = 0, cancelled = 0, pickups = 0, notice = '', sink
   let release, paused = false, blocked = '', active = true, broadcasts = 0, onAir = false
   const control = () => ({ dataset: {}, getAttribute: () => null, setAttribute() {}, querySelector: () => null })
-  const sub = control(), cargo = control(), title = control()
-  const strip = { ...control(), querySelector: s => s === '.vx-event-banner-title' ? title : control() }
+  const sub = control(), cargo = control(), title = control(), detail = control()
+  const strip = { ...control(), querySelector: s => s === '.vx-event-banner-title' ? title : detail }
   const panel = { ...control(), querySelector: s => s === '.nb-line' ? sub : strip, querySelectorAll: () => [cargo, control()], remove() {} }
   const alive = { riding: car, telemetry: { kmh: 0 }, asleep: () => false, where: () => ({ at: [moved.x * 10, 35, moved.z * 10], front: [0, 0, -1] }) }
   const engine = { setStreetStunts: s => { sink = s }, resetSession: () => sink?.settle(0) }
@@ -159,7 +159,7 @@ function fixture(transfer = false, signedUp = true) {
     deliver(orderId) { deliveries++; run.finish('perfect', { orderId, totalPay: 80, flags: [] }) },
   })
   return {
-    run, alive, sub, cargo, landings, title, strip, panel, pause() { paused = true }, resume() { release() },
+    run, alive, sub, cargo, landings, title, detail, strip, panel, pause() { paused = true }, resume() { release() },
     get state() { return { deliveries, cancelled, pickups, notice, broadcasts } },
     block(reason) { blocked = reason }, available(v) { active = v },
     radio() { onAir = true },
@@ -248,6 +248,11 @@ test('waiting out the welcome in the square preserves Nico’s tip and the optio
   f.run.frame(0.2)
   assert.ok(!f.panel.hidden && !f.strip.hidden && !f.title.hidden)
   assert.match(f.title.textContent ?? '', /Nico/)
+  const tip = f.detail.textContent
+  assert.match(tip, /Stockton & Union/, 'the corner the run-up starts from, as the map and the street signs spell it')
+  assert.match(tip, /\b6 m\b/)
+  assert.match(tip, /land clean/)
+  assert.match(tip, /bronze wheels/)
   f.run.frame(3)
   assert.ok(!f.panel.hidden && !f.strip.hidden && !f.title.hidden)
   assert.match(f.title.textContent, /Nico/)
