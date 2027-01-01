@@ -1463,6 +1463,7 @@ try {
     const asked = []
     const probe = { isAlive: (pid) => pid !== 6, startedAt: (pid) => ({ 7: now - 9_000_000, 8: now - 2000 })[pid] ?? null, command: (pid) => { asked.push(pid); return pid === 8 ? STRANGER : LIVE } }
     const sort = (entries) => classifyGpuTurns(entries, now, probe)
+    const old = (age, more) => entry('0', 7, { lease: null, pidMtimeMs: now - age, ...more })
     is(sort([entry('0', 7)]), { active: [{ turn: '0', pid: 7, since: now - 5000, what: LIVE }], stale: [] }, 'a live holder that renews its lease holds its turn')
     is(sort([entry('0', 6)]).stale, [{ turn: '0', pid: 6, since: now - 5000, what: 'node leased.mjs', renewed: now - 1000, leaseMs: 120_000, maxMs: 3_600_000, reason: 'dead' }], 'a dead one does not, and its lease names it')
     asked.length = 0
@@ -1470,22 +1471,26 @@ try {
     check(short(reused)[1] === '0 pid-reused' && reused.stale[0].what === 'node leased.mjs' && !asked.length, 'nor one whose number another process has since, whose command is not asked for')
     is(short(sort([entry('0', 8, { lease: lease(8, { since: now - 3000 }) })])), ['0', ''], 'a start within a second of the turn is the holder itself')
     is(short(sort([entry('0', 9)])), ['0', ''], 'a live process whose start cannot be read is never taken for another')
+    asked.length = 0
+    check(sort([entry('0', 9)]).active[0].what === 'node leased.mjs' && sort([old(5000, { pid: 9 })]).active[0].what === '?' && !asked.length, 'nor is it named by a command that may be a stranger\'s')
     is(short(sort([entry('0', 7, { lease: lease(7, { renewed: now - 120_001 }) }), entry('1', 7, { lease: lease(7, { renewed: now - 120_000 }) })])), ['1', '0 expired'], 'a lease ends when it was not renewed for longer than it says')
     is(short(sort([entry('0', 7, { lease: lease(7, { since: now - 130_000, renewed: undefined }) })])), ['', '0 expired'], 'one never renewed counts from its start')
     const long = sort([entry('0', 7, { lease: lease(7, { since: now - 60_001, maxMs: 60_000 }) }), entry('1', 7, { lease: lease(7, { since: now - 60_000, maxMs: 60_000 }) })])
-    check(isDeepStrictEqual(short(long), ['1', '0 max-hold']) && long.stale[0].what === LIVE, 'a turn ends past its longest hold however fresh its heartbeat, and a live holder is named by its command')
+    check(isDeepStrictEqual(short(long), ['1', '0 max-hold']) && long.stale[0].what === 'node leased.mjs', 'a turn ends past its longest hold however fresh its heartbeat, and its lease names it')
     is(short(sort([entry('0', 7, { lease: lease(7, { leaseMs: 0, maxMs: 'x', since: now - 3_500_000, renewed: now - 119_000 }) }), entry('1', 7, { lease: lease(7, { leaseMs: -1, renewed: now - 121_000 }) }), entry('2', 7, { lease: lease(7, { maxMs: 0, since: now - 3_600_001 }) })])), ['0', '1 expired,2 max-hold'], 'lengths that make no sense are the usual 120 s and an hour')
     for (const pid of [null, NaN, 0, -3, 1.5]) {
       const nobody = (age) => sort([entry('0', pid, { dirMtimeMs: now - age, pidMtimeMs: null, lease: null })])
       is([nobody(10_000), nobody(10_001)], [{ active: [{ turn: '0', pid: null, since: now - 10_000, what: '?' }], stale: [] }, { active: [], stale: [{ turn: '0', pid: null, since: now - 10_001, what: '?', renewed: null, leaseMs: null, maxMs: null, reason: 'abandoned' }] }], `a turn nobody claims (pid ${pid}) is held for 10 s and then abandoned`)
     }
-    const old = (age, more) => entry('0', 7, { lease: null, pidMtimeMs: now - age, ...more })
     is([old(3_600_000), old(3_600_001), old(5000, { pidMtimeMs: null })].map((e) => short(sort([e]))), [['0', ''], ['', '0 max-hold'], ['0', '']], 'a turn with a pid file alone is held for an hour at the most')
-    is(sort([old(3_600_001)]).stale[0], { turn: '0', pid: 7, since: now - 3_600_001, what: LIVE, renewed: null, leaseMs: null, maxMs: 3_600_000, reason: 'max-hold' }, 'and has no lease to tell of')
-    const other = { lease: lease(6, { since: now - 9_000_000, renewed: now - 9_000_000 }) }
-    is([old(5000, other), old(3_600_001, { lease: lease(6) })].map((e) => short(sort([e]))), [['0', ''], ['', '0 max-hold']], "another process's lease neither ends a turn nor keeps it")
-    check(sort([entry('0', 6, { lease: lease(7) })]).stale[0].what === '?', 'nor does it name its holder')
-    is(short(sort([entry('0', 7, { lease: lease(undefined, { renewed: now - 120_001 }) })])), ['', '0 expired'], 'a lease without a pid is that of the holder')
+    is(sort([old(3_600_001)]).stale[0], { turn: '0', pid: 7, since: now - 3_600_001, what: '?', renewed: null, leaseMs: null, maxMs: 3_600_000, reason: 'max-hold' }, 'and has no lease to tell of')
+    const others = (more) => entry('0', 7, { lease: lease(6, more) })
+    is([others({ since: now - 3_600_001 }), others({ since: now - 9_000_001 - 1000 }), others({ renewed: now - 9e6, leaseMs: 1, maxMs: 1 }), { ...others({}), pidMtimeMs: now - 9e6 }].map((e) => short(sort([e]))), [['', '0 max-hold'], ['', '0 pid-reused'], ['0', ''], ['0', '']], "another process's lease says when the turn began, and nothing of its heartbeat or length")
+    check(sort([others({ since: now - 9_000_001 - 1000 })]).stale[0].what === '?', 'nor does it name its holder')
+    const unsigned = (more) => entry('0', 7, { lease: lease(undefined, more) })
+    is([unsigned({ since: now, renewed: now - 130_000 }), unsigned({ since: now - 3_600_000, maxMs: 1 }), unsigned({ since: now - 3_600_001, maxMs: 1e9 })].map((e) => short(sort([e]))), [['0', ''], ['0', ''], ['', '0 max-hold']], 'a lease without a pid has no heartbeat to miss: its turn is held for an hour at the most')
+    const bad = { toString: 0 }, junk = { since: bad, renewed: bad, leaseMs: bad, maxMs: bad, what: bad }
+    is([6, 7].map((pid) => short(sort([entry('0', pid, { lease: lease(pid, junk) })]))), [['', '0 dead'], ['0', '']], 'a lease of things that are no numbers is as one that says nothing')
     is(short(sort(['10', '2', '0', '11', '1'].map((n) => entry(n, Number(n) > 9 ? 6 : 7)))), ['0,1,2', '10 dead,11 dead'], 'turns come in the order of their numbers')
 
     // And the real thing, over turns written by hand. Nothing in them may change.
@@ -1522,13 +1527,15 @@ try {
     for (const [what, turn, reason, more] of [
       ['a stopped heartbeat', { pid: mine, lease: lease(mine, { since: now, renewed: now - 130_000 }) }, 'expired'],
       ['too long a hold', { pid: mine, lease: lease(mine, { since: now - 2, renewed: now, maxMs: 1 }) }, 'max-hold'],
+      ['the start of a turn from before its holder was, in a lease of another', { pid: mine, lease: lease(gone, { since: now - 9_000_000 }) }, 'pid-reused'],
+      ['a dead holder with a lease of things that are no numbers', { pid: gone, lease: { pid: gone, leaseMs: { toString: 0 }, maxMs: { toString: 0 } } }, 'dead'],
       ['a number used again', { pid: mine, lease: lease(mine, { since: now - 9_000_000, renewed: now, maxMs: 1e9 }) }, 'pid-reused'],
       ['a folder nobody claimed', { age: 11_000 }, 'abandoned'],
       ['a pid file alone, past ENGINE_TURN_MAX', { pid: mine }, 'max-hold', { ENGINE_TURN_MAX: '0.001' }],
     ]) {
       const w = world({ 0: turn }, { ENGINE_TURNS: '1', ...more })
       check(isDeepStrictEqual(w.short, ['', `0 ${reason}`]) && w.free === 'true' && w.text.includes(` (${reason}, since `), `${what} frees the turn (${JSON.stringify(w.json.staleTurns)})`)
-      if (reason === 'pid-reused') check(w.json.staleTurns[0].what === 'node leased.mjs' && !w.json.staleTurns[0].what.includes('heavy-queue'), 'and the process that has the number now is not named for it')
+      check(!w.json.staleTurns[0].what.includes('heavy-queue') && !w.text.slice(w.text.indexOf('stale GPU turns')).split('\nlast ')[0].includes('heavy-queue'), 'and the process that has the number now is not named for it')
     }
     const plain = world({ 0: { pid: mine } }, { ENGINE_TURNS: '1' })
     check(isDeepStrictEqual(plain.short, ['0', '']) && plain.free === 'false', 'a pid file alone holds the turn before that')
@@ -1539,12 +1546,73 @@ try {
     const mixed = world({ 0: held, 1: held, 2: dead, 3: held })
     check(isDeepStrictEqual(mixed.short, ['0,1,3', '2 dead']) && mixed.free === 'true' && mixed.text.includes('\nGPU turns (3/4): \n'), `three live and one dead are 3 of 4 (${JSON.stringify(mixed.short)})`)
 
+    // kit.mjs is the one that takes a turn back: each case is put to both, in one process, and they must agree.
+    const sleeper = spawn('sleep', ['600'], { stdio: 'ignore' })
+    try {
+      const both = (more, cases) => new Promise((done) => {
+        const { home, env } = fresh(); homes.push(home)
+        const script = `
+          import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+          import { spawnSync } from 'node:child_process'
+          import { gpuTurnFree, readGpuTurns } from ${JSON.stringify(HEAVY)}
+          const { turn } = await import(${JSON.stringify(new URL('./kit.mjs', import.meta.url).href)})
+          const live = ${sleeper.pid}, place = process.env.HOME + '/.village/engine/turns/0', got = {}
+          const S = Date.parse(spawnSync('ps', ['-o', 'lstart=', '-p', String(live)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).stdout.trim())
+          for (const [name, text, pidAge] of ${JSON.stringify(cases)}) {
+            const now = Date.now(), put = (s) => s.replace(/LIVE|S([+-]\\d+)|NOW([+-]\\d+)/g, (m, s, n) => m === 'LIVE' ? live : s ? S + Number(s) : now + Number(n))
+            rmSync(place, { recursive: true, force: true }); mkdirSync(place, { recursive: true })
+            if (text) writeFileSync(place + '/lease', put(text))
+            writeFileSync(place + '/pid', String(live)); utimesSync(place + '/pid', new Date(now - pidAge), new Date(now - pidAge))
+            const reason = readGpuTurns().stale[0]?.reason ?? 'held', free = gpuTurnFree()
+            // (It clears a place away in one look and takes it in the next, for which this does not wait.)
+            let kit = false
+            try { (await turn({ mine: false, waitMs: 1 }))(); kit = true } catch (e) { if (!/turn/.test(e.message)) throw e; kit = !existsSync(place) }
+            got[name] = [reason, free, kit]
+          }
+          console.log('\\n' + JSON.stringify(got))`
+        const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env: { ...env, ENGINE_TURNS: '1', ENGINE_TURN_KILL_BROWSER: '0', ENGINE_TURN_LEASE: undefined, ENGINE_TURN_MAX: undefined, ...more }, stdio: ['ignore', 'pipe', 'inherit'] })
+        let out = ''
+        child.stdout.on('data', (d) => { out += d })
+        child.on('close', () => { let got = null; try { got = JSON.parse(out.trim().split('\n').at(-1)) } catch { /* said below */ } done({ got, out }) })
+      })
+      const json = (more) => `{"pid":LIVE,"since":NOW-1500,"renewed":NOW-1500,"leaseMs":120000,"maxMs":3600000${more ? `,${more}` : ''}}`
+      const usual = [
+        ['fresh', json(), 0, 'held'], ['stopped', json('"renewed":NOW-130000'), 0, 'expired'], ['too long', json('"maxMs":1000'), 0, 'max-hold'],
+        ['pid file alone', '', 1500, 'held'], ['not JSON', '{', 1500, 'held'], ['no object', '5', 1500, 'held'],
+        ["another's, old", '{"pid":1,"since":NOW-9000000}', 0, 'pid-reused'], ["another's, new", '{"pid":1,"since":NOW-1500,"renewed":NOW-130000,"leaseMs":1}', 9_000_000, 'held'],
+        ['unsigned', '{"since":NOW-1500,"renewed":NOW-130000,"leaseMs":120000}', 0, 'held'],
+        ['starts 1000 ms after', json('"since":S-1000'), 0, 'held'], ['starts 1001 ms after', json('"since":S-1001'), 0, 'pid-reused'],
+        ['endless lease', json('"renewed":NOW-130000,"leaseMs":1e999'), 0, 'held'], ['endless hold', json('"maxMs":1e999'), 0, 'held'],
+        ['start 1e999', json('"since":1e999'), 1500, 'held'], ['heartbeat 1e999', json('"renewed":1e999'), 0, 'held'], ['lengths null', json('"renewed":NOW-130000,"leaseMs":null,"maxMs":null'), 0, 'expired'],
+      ]
+      const limits = (lease, longLease, max) => [['lease 0, 1.5 s', json('"leaseMs":0'), 0, lease], ['lease -5, 130 s', json('"leaseMs":-5,"renewed":NOW-130000'), 0, longLease], ['hold 0', json('"maxMs":0'), 0, max], ['pid file alone', '', 1500, max]]
+      const runs = [[{}, usual], [{}, limits('held', 'expired', 'held')],
+        ...['0', '-1', ''].flatMap((v) => [[{ ENGINE_TURN_LEASE: v }, limits('expired', 'expired', 'held')], [{ ENGINE_TURN_MAX: v }, limits('held', 'expired', 'max-hold')]]),
+        ...['NaN', 'Infinity'].flatMap((v) => [[{ ENGINE_TURN_LEASE: v }, limits('held', 'held', 'held')], [{ ENGINE_TURN_MAX: v }, limits('held', 'expired', 'held')]])]
+      const answers = []
+      for (let i = 0; i < runs.length; i += 4) answers.push(...await Promise.all(runs.slice(i, i + 4).map(([more, cases]) => both(more, cases))))
+      runs.forEach(([more, cases], i) => {
+        const { got, out } = answers[i], wrong = cases.filter(([name, , , want]) => !isDeepStrictEqual(got?.[name], [want, want !== 'held', want !== 'held'])).map(([name, , , want]) => `${name}: ${want}, got ${got?.[name]}`)
+        check(!wrong.length, `heavy.ts and kit.mjs agree on ${cases.length} turns with ${JSON.stringify(more)}${wrong.length ? ` (${wrong.join('; ')}) ${got ? '' : out}` : ''}`)
+      })
+    } finally { sleeper.kill() }
+
     // A job that waits for a turn is told of those that hold one.
     const full = world({ 0: held, 1: dead }, { ENGINE_TURNS: '1' })
     mkdirSync(join(full.home, '.village', 'heavy', 'tickets'), { recursive: true })
     writeFileSync(join(full.home, '.village', 'heavy', 'tickets', 'shot.json'), JSON.stringify({ id: 'shot', kind: 'gpu', cls: 'gpu', label: 'shot', prio: 0, vramMb: 0, exclusive: false, alone: false, worktree: full.home, cwd: full.home, argv: ['true'], submitted: now, state: 'waiting', runner: { pid: mine, start: null } }))
     const why = JSON.parse(heavy(full.env, ['status', '--json']).stdout).waiting[0]?.waitReason ?? '', waited = heavy(full.env, ['wait', 'shot', '--max', '1']).out
     check([why, waited].every((s) => s.includes(`a free GPU turn (held by pid ${mine} `) && !s.includes(`pid ${gone} `) && !s.includes('scratch.mjs')), `status and wait blame the live holder alone (${why})`)
+
+    // One look at the turns for all that status says: here the folder is 10 s old by any second look.
+    const brief = world({ 0: { age: now - Date.now() - 60_000 } }, { ENGINE_TURNS: '1' }), looks = join(brief.home, 'looks')
+    cpSync(join(full.home, '.village', 'heavy', 'tickets'), join(brief.home, '.village', 'heavy', 'tickets'), { recursive: true })
+    const ageing = `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'
+      const read = fs.readdirSync, dir = ${JSON.stringify(join(brief.home, '.village', 'engine', 'turns'))}
+      fs.readdirSync = (p, ...more) => { if (p === dir) { fs.appendFileSync(${JSON.stringify(looks)}, 'x'); if (fs.readFileSync(${JSON.stringify(looks)}, 'utf8').length === 2) fs.utimesSync(dir + '/0', new Date(0), new Date(0)) } return read(p, ...more) }
+      syncBuiltinESMExports()`
+    const once = JSON.parse(heavy({ ...brief.env, NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(ageing)}` }, ['status', '--json']).stdout)
+    check(readFileSync(looks, 'utf8') === 'x' && isDeepStrictEqual(short({ active: once.turns, stale: once.staleTurns }), ['0', '']) && once.waiting[0]?.waitReason.includes('a free GPU turn (held by pid ? '), `status reads the turns once, so that they and the reason agree (${readFileSync(looks, 'utf8').length}, ${once.waiting[0]?.waitReason})`)
   }
 
   // ── What holds memory outside the queue (#3004): 14 GB of unqueued runs held jobs back and status did not say so ──
