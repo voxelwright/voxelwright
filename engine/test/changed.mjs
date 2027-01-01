@@ -32,7 +32,7 @@ const EXTRA_GATES = [
   [/^engine\/(?:page\/.*\.(?:ts|mjs|js)|shader\/.*|perf\/shader-isa\.mjs)$|\.(?:wgsl|vxshader)$/, ['perf-shader-lint', 'perf-shader-audit']],
   [/^engine\/perf\/(?:sim-gate|sim-lab|causes)\.ts$/, ['perf-sim-gate']],
   [/^kits\/(?:combat\/powered-strike\.ts|test\/motion\/(?:course\.mjs|powered-strike(?:\.test)?\.ts))$/, ['powered-strike']],
-  [/^(?:engine\/page\/(?:lights|lights-cluster|march\/globals)\.ts|games\/voxels-world\/places\/sf\/main\/local-lights\.ts|kits\/open-world\/street\/(?:models-render|traffic-system)\.ts|kits\/vehicles\/living\/[^/]+\.ts)$/, ['daylight-beams']],
+  [/^(?:engine\/page\/(?:lights|lights-cluster|march\/globals)\.ts|games\/voxels-world\/places\/sf\/main\/local-lights\.ts|kits\/open-world\/street\/(?:models-render|traffic-system)\.ts|kits\/vehicles\/living\/[^/]+\.ts)$/, ['daylight-beams', 'light-budget']],
   [/^games\/voxels-world\/places\/sf\/main\/(?:local-strike|physics-bridge)\.ts$/, ['powered-strike']],
 ]
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */

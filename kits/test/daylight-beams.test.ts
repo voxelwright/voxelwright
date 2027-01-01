@@ -149,13 +149,6 @@ test('a darker sky never leaves a weaker beam: fog, rain, cloud, night', () => {
   for (const sky of [DUSK, NIGHT, under(0, 1, 1, 1)]) assert.ok(near(share(sky), 1), 'the whole beam from dusk to dawn')
 })
 
-test('the game hands each frame\'s sky to the lights', () => {
-  const code = readFileSync(new URL('../../games/voxels-world/places/sf/main/local-lights.ts', import.meta.url), 'utf8')
-  assert.match(code, /localLights\.beginFrame\([^)]*march\.roofed, march\.skyLight\)/)
-  const march = readFileSync(new URL('../../engine/page/march.ts', import.meta.url), 'utf8')
-  assert.match(march, /get skyLight\(\) \{ return skyLight\(st\.day, dullness\(st\)\) \}/)
-})
-
 test('through dusk and dawn the beam comes and goes without a step', () => {
   for (const [what, rain, fog, cloud] of [['fog', 0, 1, 0], ['rain', 0.7, 0, 0], ['cloud', 0, 0, 1]] as const) {
     for (const [from, to] of [[17.5, 18.6], [6.6, 5.4]]) {
