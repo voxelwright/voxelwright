@@ -1032,6 +1032,14 @@ if (!checks.length) {
 }
 
 const nonDrawing = checks.filter((c) => !c[3]), drawing = checks.filter((c) => c[3])
+// A CPU slot of the heavy queue (heavy.ts) counts no GPU memory and holds no GPU turn: what draws there stalls until it
+// times out, and keeps the slot from everyone else meanwhile (#3004).
+if (process.env.VW_HEAVY_CLASS === 'cpu' && drawing.length) {
+  const names = drawing.slice(0, 8).map((c) => c[0]).join(', ') + (drawing.length > 8 ? `, +${drawing.length - 8} more` : '')
+  console.error(`FAILED: ${drawing.length} drawing check${drawing.length > 1 ? 's' : ''} selected in a CPU slot (heavy.ts cpu), which holds no GPU turn: ${names}`)
+  console.error('Pass --no-draw to run only the CPU checks, or run the drawing checks under: node engine/heavy.ts gpu -- <command>')
+  process.exit(2)
+}
 const needsCore = checks.some((c) => !c[5]?.noCore)
 if (needsCore) {
   if (canReuseReleaseCore(here)) {

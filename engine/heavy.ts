@@ -847,7 +847,7 @@ async function exec(id: string) {
   const dir = jobDir(id), tmp = join(dir, 'tmp')
   mkdirSync(tmp, { recursive: true })
   const lent = t.cls === 'gpu' && process.env.VW_HEAVY_TURN_LENT === '1' && !!process.env.ENGINE_TURN_LEASE_REF
-  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp, VW_WORKBENCH_STATE: join(dir, 'daemon.json'), VW_HEAVY_JOB: id }
+  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp, VW_WORKBENCH_STATE: join(dir, 'daemon.json'), VW_HEAVY_JOB: id, VW_HEAVY_CLASS: t.cls }
   delete env.VW_HEAVY_TURN_LENT
   if (t.kind === 'cpu' && !t.exclusive && basename(t.argv[0]) === 'node') env.VW_HEAVY_SCAN = id
   else delete env.VW_HEAVY_SCAN
