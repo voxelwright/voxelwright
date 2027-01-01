@@ -125,7 +125,7 @@ try {
   check(seen.hidden <= 0.05, `the same smoke hides a wall 15 m away (${f(seen.hidden)} left, at most 0.05)`)
   whole(seen.street, beerLambert(STREET, WALL), 'smoke from 66 cells out is whole')
   whole(seen.away, beerLambert(STREET, WALL), 'and as whole with the player 12 m off')
-  whole(seen.close, beerLambert(PAST, 90), 'with the eye 15 cells from the player, smoke past them is whole')
+  whole(seen.close, beerLambert(PAST, 90), 'with the eye 15 cells from the player, smoke from 26 cells out is whole (thinning ends at 1.36 times their distance, 20.4)')
   whole(seen.nobody, beerLambert(0, PLAYER), 'with nobody to keep clear, smoke at the lens is whole')
   const fire = seen.hotNobody / seen.hotFar
   check(seen.hotFar > 1 && fire > 0.95 && fire < 1.05, `with nobody to keep clear, a hot core at the lens is as bright as one far off (${f(seen.hotNobody)} against ${f(seen.hotFar)})`)

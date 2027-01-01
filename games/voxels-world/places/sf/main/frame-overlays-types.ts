@@ -209,7 +209,7 @@ export interface OverlayRendererDeps {
   readonly getRacing: () => RacingFeature | null
   readonly getPlayHooks: () => PlayHooks | null
   /** Who has the camera in place of the play camera (the intro, a garage), if anyone. */
-  readonly getShot?: () => CameraShot | null
+  readonly getShot: () => CameraShot | null
   readonly getShaderProbeGpu: () => ShaderProbeGpu | null
   readonly getTaaPass: () => TaaPass | null
   readonly getClock: () => OverlayTimestampClock | null

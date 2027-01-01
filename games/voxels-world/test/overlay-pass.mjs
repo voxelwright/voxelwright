@@ -414,7 +414,8 @@ console.log('wire fog and native TSR')
   folk = { hideOwn: false, hasSkinned: false, record() {}, ghosts() {} }
   let told = [], active = true
   plume = { get active() { return active }, setEnabled() {}, step() {}, record(_, params) { told.push(params.runner) } }
-  const eye = frame.view.eye, feet = [eye[0] + 18, eye[1] - 24, eye[2] - 36]
+  // (Not at the origin, where a distance that forgets the eye would read the same.)
+  const eye = frame.view.eye = [7, 5, -9], feet = [eye[0] + 18, eye[1] - 24, eye[2] - 36]
   const me = { view: 'behind', scoped: false, visible: true, carEntryPose: null, chest: null, figure: { at: feet } }
   const smoke = () => { told = []; run(); return told[0] }
   const is = (want, what) => { const got = smoke(); check(Math.abs(got - want) < 0.001, `${what} (${got?.toFixed(2)} for ${want.toFixed(2)})`) }
