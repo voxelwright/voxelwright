@@ -1,32 +1,18 @@
 // What a pistol that swings on the run keeps from frame to frame (#2962), how it comes up for a shot, and where that starts.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseMotionSet } from '../../characters/motion-set.ts'
-import { wearMotion } from '../../characters/motion-match.ts'
-import { sampleClipPose, stepCharacterAnim, type CharacterAnimInstance } from '../../characters/character-anim.ts'
+import { stepCharacterAnim } from '../../characters/character-anim.ts'
 import { dropHold, holdWeapon, SWINGS_ON, type WeaponHold } from '../../characters/weapon-hold.ts'
 import { WEAPON_MESHES } from '../../../engine/page/weapon-mesh.ts'
 import type { Person } from '../../../engine/page/people.ts'
 import { FACES } from '../../../engine/page/driver.ts'
-import { createCombatTools, WEAPONS } from '../../combat/combat-tools.ts'
-import { file, player, roster } from './cast.mjs'
-import { course } from './course.mjs'
+import { createCombatTools } from '../../combat/combat-tools.ts'
+import { roster } from './cast.mjs'
+import { armed, drawnHand, fitted, JOG, PISTOLS, SPRINT, worn, type Step } from './armed.ts'
 
-const fitted = wearMotion(player!, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose)
-const SPRINT = ['KeyW', 'ShiftLeft'], JOG = ['KeyW'], PISTOLS = ['sixSeven', 'deagle'] as const
-type Step = { inst: CharacterAnimInstance; p: Person; anchor: [number, number, number]; t: number }
-type Course = { me: { weapon: unknown; weaponSpeed: number; packed?: boolean }; step(keys: readonly string[]): Step }
-/** The player over a flat road with a pistol; `fires` shoots `age` seconds ago. */
-function armed(tool: (typeof PISTOLS)[number] | 'mac10', fps = 60, asset = fitted) {
-  const c = (course as unknown as (o: object) => Course)({ asset, fps })
-  const fires = (age: number) => { c.me.weapon = { model: WEAPON_MESHES[tool], anim: { tool, ads: false, fireAge: age } } }
-  fires(Infinity)
-  c.me.weaponSpeed = WEAPONS[tool].maxMoveSpeed
-  const run = (seconds: number, keys: readonly string[]) => { let s!: Step; for (let i = 0; i < Math.round(seconds * fps); i++) s = c.step(keys); return s }
-  return { me: c.me, run, fires, step: (keys: readonly string[]) => c.step(keys) }
-}
-const kept = (h: WeaponHold) => [h.taken, h.raised, h.runs, h.swings, ...h.barrel, ...h.swung, ...h.crook, ...h.clears, h.elbows[1]]
-const sound = (s: Step, what: string) => assert.ok([...kept(s.inst.hold), ...s.p.handR!, ...s.inst.worldMats].every(Number.isFinite), what)
+
+const kept = (h: WeaponHold) => [h.taken, h.raised, h.runs, h.swings, h.left, h.swungFit.tip, ...h.barrel, ...h.swung, ...h.crook, ...h.clears, h.elbows[1], ...h.swungFit.elbows]
+const sound = (s: Step, what: string) => assert.ok([...kept(s.inst.hold), ...s.p.handR!, ...drawnHand(s.p), ...s.inst.worldMats].every(Number.isFinite), what)
 
 test('a clock that is not a number or goes back moves nothing', () => {
   for (const dt of [NaN, -0.1, -Infinity, Infinity]) {
@@ -40,10 +26,16 @@ test('a clock that is not a number or goes back moves nothing', () => {
 })
 
 test('a number that is none is gone in the next frame', () => {
-  for (const key of ['swung', 'crook', 'clears', 'elbows'] as const) for (const bad of [NaN, Infinity]) {
-    const a = armed('sixSeven'), { inst } = a.run(1.5, SPRINT)
-    inst.hold[key].fill(bad)
-    sound(a.step(SPRINT), `${key} was ${bad}`)
+  for (const key of ['swung', 'crook', 'clears', 'elbows', 'drawnAt', 'drawnArms', 'beside', 'apart', 'out', 'clips', 'swings', 'left', 'settles', 'swungFit', 'stillFit'] as const) for (const bad of [NaN, Infinity]) for (const hit of [false, true]) {
+    const a = armed('sixSeven'), { inst } = a.run(1.5, SPRINT), { hold } = inst
+    if (typeof hold[key] === 'number') (hold as unknown as Record<string, number>)[key] = bad
+    else if (key === 'swungFit' || key === 'stillFit') { hold[key].tip = bad; hold[key].elbows.fill(bad); hold[key].hung.fill(bad); hold[key].hungWay.fill(bad) }
+    else (hold[key] as Float64Array).fill(bad)
+    // (Cut short in that frame, what is left of the swing is all that is drawn of it.)
+    if (hit) a.me.flinch([0, 0, 1])
+    const s = a.step(SPRINT), what = `${key} was ${bad}${hit ? ', and struck' : ''}`
+    if (hit) assert.ok([...s.p.handR!, ...drawnHand(s.p), ...s.inst.worldMats].every(Number.isFinite), what)
+    else sound(s, what)
   }
 })
 
@@ -52,7 +44,7 @@ test('a dropped hold keeps nothing of the run', () => {
   assert.ok(hold.swings === 1 && hold.swung.some(Boolean) && hold.crook.some(Boolean), 'it swung')
   hold.clears.fill(1)
   dropHold(hold)
-  assert.deepEqual([hold.swings, ...hold.swung, ...hold.crook, ...hold.clears], Array(10).fill(0))
+  assert.deepEqual([+hold.swinging, hold.swings, ...hold.swung, ...hold.crook, ...hold.clears], Array(11).fill(0))
   // Got out of a car standing still: no running carry.
   a.run(1, [])
   hold.swings = 1
@@ -60,8 +52,7 @@ test('a dropped hold keeps nothing of the run', () => {
   for (let i = 0; i < 20; i++) assert.equal(a.step([]).inst.hold.swings, 0)
 })
 
-/** Where the barrel points, from straight ahead of the body (degrees), and its turn since (`way`). */
-const drawnHand = (p: Person) => p.handDrawn ?? p.handR!
+/** Degrees between two ways; which way a barrel points, and a body. */
 const between = (a: readonly number[], b: readonly number[]) => Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))) * 180 / Math.PI
 const way = (h: Float64Array) => [-h[3], -h[4], -h[5]], ahead = (p: Person) => [Math.sin(p.yaw), 0, -Math.cos(p.yaw)]
 
@@ -77,6 +68,64 @@ test('a shot on the run brings a pistol up in a twentieth of a second, and not i
       was = now; off = between(now, ahead(p))
     }
     assert.ok(off < 1, `${what}: ${off.toFixed(1)} degrees off the aim`)
+  }
+})
+
+/** The same body, and a pistol does not swing on it: what is fired starts where it does there. */
+const still = (() => {
+  const twin = worn(), names = SWINGS_ON as Set<string>
+  names.delete(twin.name)
+  armed('sixSeven', 60, twin).step([])
+  names.add(twin.name)
+  return twin
+})()
+test('where a shot starts knows nothing of the swing, whatever cuts it short', () => {
+  // (A blow is timed by the clock of play, which is the computer's here.)
+  const own = performance.now
+  let clock = 0
+  performance.now = () => clock
+  try {
+    for (const tool of PISTOLS) for (const fps of [30, 60, 120]) for (const cut of ['nothing', 'flinch', 'push', 'stop', 'jump', 'shot', 'switch', 'reload', 'aim'] as const) for (const from of [1.5, 1.72]) {
+      const hands = [fitted, still].map((asset) => {
+        // (From the same time for both, or a blow's age differs in its last digit.)
+        clock = 1e5
+        const a = armed(tool, fps, asset), all: number[][] = [], at = Math.round(from * fps)
+        let drawn = 0
+        for (let i = 0; i < at + fps; i++) {
+          clock += 1000 / fps
+          const since = (i - at) / fps, cuts = i >= at
+          if (i === at && cut === 'flinch') a.me.flinch([0, 0, 1])
+          if (i === at && cut === 'push') a.me.push([0, 0, 70])
+          if (cuts && cut === 'shot') a.fires(since + 1 / fps)
+          if (cuts && cut === 'switch') a.me.weapon = { model: WEAPON_MESHES.ak47, anim: { tool: 'ak47', ads: false, fireAge: Infinity } }
+          if (cuts && cut === 'reload') a.me.weapon = { model: WEAPON_MESHES[tool], anim: { tool, ads: false, fireAge: Infinity, reload: Math.min(1, since) } }
+          if (cuts && cut === 'aim') a.me.weapon = { model: WEAPON_MESHES[tool], anim: { tool, ads: true, fireAge: Infinity } }
+          const s = a.step(cuts && cut === 'stop' ? [] : cuts && cut === 'jump' && since < 0.13 ? [...SPRINT, 'Space'] : SPRINT)
+          if (s.p.handDrawn) drawn++
+          all.push([...s.p.handR!])
+        }
+        assert.equal(drawn > 0, asset === fitted, 'it swings on the one and not on the other')
+        return all
+      })
+      const first = hands[0].findIndex((h, i) => h.some((v, k) => v !== hands[1][i][k]))
+      assert.equal(first, -1, `${tool} at ${fps} Hz, ${cut} at ${from} s: frame ${first}`)
+    }
+  } finally { performance.now = own }
+})
+
+test('an arm whose swing is cut short goes on from where it was', () => {
+  for (const fps of [30, 60, 120]) for (const cut of ['flinch', 'push', 'stop', 'jump', 'reload'] as const) for (let phase = 0; phase < 6; phase++) {
+    const a = armed('sixSeven', fps), at = Math.round((1.5 + phase * 0.09) * fps)
+    let was: number[] | null = null, most = 0
+    for (let i = 0; i < at + fps * 0.8; i++) {
+      if (i === at && cut === 'flinch') a.me.flinch([0, 0, 1])
+      if (i === at && cut === 'push') a.me.push([0, 0, 70])
+      if (i >= at && cut === 'reload') a.me.weapon = { model: WEAPON_MESHES.sixSeven, anim: { tool: 'sixSeven', ads: false, fireAge: Infinity, reload: Math.min(1, (i - at) / fps) } }
+      const { p } = a.step(i >= at && cut === 'stop' ? [] : i >= at && i < at + fps * 0.13 && cut === 'jump' ? [...SPRINT, 'Space'] : SPRINT), h = drawnHand(p), now = [0, 1, 2].map((k) => h[9 + k] - p.at[k])
+      if (was && i >= at) most = Math.max(most, 10 * Math.hypot(...now.map((v, k) => v - was![k])))
+      was = now
+    }
+    assert.ok(most < (fps === 30 ? 26 : 18), `${cut} at ${fps} Hz, phase ${phase}: the hand moves ${most.toFixed(1)} cm in a frame`)
   }
 })
 
