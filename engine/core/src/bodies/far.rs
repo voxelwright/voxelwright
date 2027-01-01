@@ -30,6 +30,29 @@ fn frame_reach(radius: i32) -> Option<i32> {
     (radius >= FAR_FROM).then(|| radius.saturating_mul(17) / 12)
 }
 
+/// The most cells of one piece of a broken frame: bigger ones lay across the opening and stopped who ran in (#3175).
+const SPLINTER: usize = 8;
+
+/// A broken frame's cells as pieces of joined cells, none over `SPLINTER`, in an order of their own.
+fn splinters(frame: impl IntoIterator<Item = ([i32; 3], Kind)>) -> Vec<Vec<([i32; 3], Kind)>> {
+    let mut left: std::collections::BTreeMap<[i32; 3], Kind> = frame.into_iter().collect();
+    let mut pieces = Vec::new();
+    while let Some(first) = left.pop_first() {
+        let mut piece = vec![first];
+        let mut i = 0;
+        while let Some(&([x, y, z], _)) = piece.get(i) {
+            for next in [[x + 1, y, z], [x - 1, y, z], [x, y + 1, z], [x, y - 1, z], [x, y, z + 1], [x, y, z - 1]] {
+                if piece.len() < SPLINTER && let Some(joined) = left.remove_entry(&next) {
+                    piece.push(joined);
+                }
+            }
+            i += 1;
+        }
+        pieces.push(piece);
+    }
+    pieces
+}
+
 impl Bodies {
     #[cfg(test)]
     pub(crate) fn has_found_far(&self) -> bool {
@@ -773,8 +796,9 @@ impl Bodies {
         if let Some(reach) = frame_reach {
             let frame = self.frame_round(&panes, at, reach);
             self.change(frame.iter().map(|&([x, y, z], _)| Run { x0: x, x1: x + 1, y, z, kind: 0 }).collect());
-            for (c, kind) in frame {
-                lumps.entry(lump_of(c)).or_default().push((c, kind));
+            // Pieces of its own beside the blast's: no blast has a lump this far out.
+            for (i, piece) in splinters(frame).into_iter().enumerate() {
+                lumps.insert([i32::MAX, i as i32, 0], piece);
             }
         }
         #[cfg(test)]

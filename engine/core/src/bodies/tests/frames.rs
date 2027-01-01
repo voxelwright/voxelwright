@@ -124,6 +124,26 @@ fn what_the_frame_was_is_thrown_with_the_rest() {
     assert_eq!(stands + lies + flies + dust, before, "{stands} stand, {lies} lie, {flies} fly, {dust} dust");
 }
 
+/// Pieces of 13 to 30 cells lay across the opening and stopped who ran in. The blast's own pieces are as ever: what is not
+/// of the frame flies in the same lumps, and none of the frame is joined to them.
+#[test]
+fn the_frame_flies_in_splinters_of_eight_cells() {
+    for radius in [12, 16] {
+        let frame: std::collections::BTreeSet<[i32; 3]> = taken_past_the_ball(&front(), radius).into_iter().map(|(c, _)| c).collect();
+        let mut b = world(front());
+        b.blast(AT, radius, None, false);
+        let (mut splinters, mut most) = (0, 0);
+        for body in &b.list {
+            let [sx, _, sz] = body.size;
+            let of_frame = body.cells.iter().enumerate().filter(|&(_, &k)| k != 0)
+                .filter(|&(i, _)| frame.contains(&[body.born[0] + (i % sx) as i32, body.born[1] + (i / sx / sz) as i32, body.born[2] + (i / sx % sz) as i32])).count();
+            assert!(of_frame == 0 || of_frame == body.count, "a piece of {} cells has {of_frame} of the frame", body.count);
+            if of_frame > 0 { (splinters, most) = (splinters + 1, most.max(of_frame)); } else { assert!(body.lump); }
+        }
+        assert!(splinters > 0 && most == 8, "a blast of {radius}: {splinters} splinters, the biggest of {most} cells");
+    }
+}
+
 /// The host tells the frame as an edit of its own: a guest has the same wall whether it put the blast in before that
 /// edit or after it, and so has whoever plays the edits again. The host's own slow path (a blast made before the host's last
 /// edit was heard of) takes the same frame.
