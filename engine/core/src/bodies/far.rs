@@ -1,5 +1,8 @@
 use super::*;
 
+/// How many pieces hung on a wide box's own faces are followed after it let something go (`adrift`).
+const HUNG_MOST: usize = 4;
+
 impl Found {
     fn start_slab(&mut self, edits_gen_at: u64) {
         self.edits_gen_at = edits_gen_at;
@@ -30,7 +33,7 @@ impl Bodies {
         self.schedule_far(Self::far_low(at), at, radius, false, false);
     }
 
-    fn far_low(at: [i32; 3]) -> [i32; 3] {
+    pub(super) fn far_low(at: [i32; 3]) -> [i32; 3] {
         let s = SIDE as i32;
         [
             (at[0] - WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s,
@@ -60,7 +63,18 @@ impl Bodies {
             + self.display_passes.iter().map(|p| p.impacts.len()).sum::<usize>()
     }
 
+    /// How many wide boxes wait at once.
+    pub(super) fn far_cap(&self) -> usize {
+        if self.tier == Tier::Phone { 2 } else { 16 }
+    }
+
     pub(super) fn schedule_far(&mut self, low: [i32; 3], at: [i32; 3], radius: i32, display_only: bool, wave: bool) {
+        self.schedule_far_from(low, at, radius, display_only, wave, low[1]);
+    }
+
+    /// As `schedule_far`, of what is loose from the height `from_y` up. A box that waits already is asked from the lower of
+    /// the two heights.
+    pub(super) fn schedule_far_from(&mut self, low: [i32; 3], at: [i32; 3], radius: i32, display_only: bool, wave: bool, from_y: i32) {
         let impact = (at, radius);
         if !display_only {
             if self.scars.len() >= DISPLAY_HIT_LIMIT { self.scars.remove(0); }
@@ -72,7 +86,15 @@ impl Bodies {
             f.low == low && f.display_only == display_only && (!display_only || f.impacts.contains(&impact))
         });
         let mut next = Far::new(low, if wave { 0.22 } else { FAR_AFTER }, display_only);
+        next.from_y = from_y.max(low[1]);
+        next.rest_at = (from_y > low[1]).then_some(at);
         if let Some(k) = existing {
+            next.from_y = next.from_y.min(self.far[k].from_y);
+            next.rest_at = next.rest_at.or(self.far[k].rest_at);
+            if self.far[k].found.is_none() && self.far[k].solved.is_none() {
+                self.far[k].from_y = next.from_y;
+                self.far[k].rest_at = next.rest_at;
+            }
             if wave && self.far[k].impacts.contains(&impact) && self.far[k].found.is_none() && self.far[k].solved.is_none() { return; }
             next.impacts = std::mem::take(&mut self.far[k].impacts);
         }
@@ -95,8 +117,7 @@ impl Bodies {
             self.ground.unpin_box_if(low, WIDE);
             self.far[k] = next;
         } else {
-            let far_cap = if self.tier == Tier::Phone { 2 } else { 16 };
-            if self.far.len() >= far_cap {
+            if self.far.len() >= self.far_cap() {
                 // Recovery never evicts a live collapse. For a new live
                 // check, give up a recovery slot first if one is available.
                 if display_only {
@@ -106,6 +127,9 @@ impl Bodies {
                 let k = self.far.iter().position(|f| f.display_only).unwrap_or(0);
                 let removed = self.far.remove(k);
                 self.ground.unpin_box_if(removed.low, WIDE);
+                if let Some(at) = removed.rest_at.filter(|_| !removed.display_only) {
+                    self.ask_later(at, removed.from_y);
+                }
                 self.defer_display(removed);
             }
             self.far.push(next);
@@ -446,7 +470,9 @@ impl Bodies {
                 }
             }
             let part = Region::new(lo, [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize]);
-            let mut found = Found { blocks, loose, part, keys: Vec::new(), next: 0, top, edits_gen_at: self.ground.edit_gen, asked_at: self.ground.edit_gen };
+            // A display pass only repeats what was let go, which its own later boxes do too.
+            let hung = if job.display_only { Vec::new() } else { support::hung(&blocks, &loose, HUNG_MOST) };
+            let mut found = Found { blocks, loose, hung, part, keys: Vec::new(), next: 0, top, edits_gen_at: self.ground.edit_gen, asked_at: self.ground.edit_gen };
             found.start_slab(self.ground.edit_gen);
             #[cfg(test)]
             if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: asked in {:.0} ms ({made} sectors made); loose from {lo:?} to {hi:?} (clamped={}), {} sectors to gather", t0.elapsed().as_secs_f32() * 1e3, hi[1] < top, found.keys.len()) }
@@ -542,7 +568,7 @@ impl Bodies {
         }
         // `found.part` is now fully reconciled against `self.ground` at the current `edit_gen`, so
         // `release_far_waves_with_kind` needs zero per-cell `ground.solid`/`ground.kind` probes (#544).
-        let (pieces, dust, waves) = support::release_far_waves_with_kind(
+        let (pieces, dust, mut waves) = support::release_far_waves_with_kind(
             &mut found.part,
             &found.blocks,
             &found.loose,
@@ -568,8 +594,13 @@ impl Bodies {
             self.prune_ground_mutations();
             return 0;
         }
+        // The slab was cut off at its top, and nothing in it reached so far: rubble lay lowest. The rest is asked about all the
+        // same. A phone, whose slabs are a few metres, left a whole crown over its own rubble.
+        if clamped_top && waves.is_empty() {
+            waves.extend(support::loose_over(&found.blocks, &found.loose, next_y));
+        }
         // Drop the multi-megabyte `part` and `blocks` before splitting & creating bodies.
-        let (low, size, asked_at) = (found.part.low, found.part.size, found.asked_at);
+        let (low, size, asked_at, hung) = (found.part.low, found.part.size, found.asked_at, std::mem::take(&mut found.hung));
         drop(found);
         // What stands in one piece across several houses is not one stiff thing.
         let mut pieces: Vec<support::Loose> = pieces.into_iter().flat_map(parts).collect();
@@ -591,7 +622,7 @@ impl Bodies {
             self.ask_far_again(k);
             return 0;
         }
-        self.far[k].solved = Some(Solved { pieces, dust, waves, low, size, reach, edits_gen_at: self.ground.edit_gen });
+        self.far[k].solved = Some(Solved { pieces, dust, waves, over: if clamped_top { next_y } else { i32::MIN }, hung, low, size, reach, edits_gen_at: self.ground.edit_gen });
         self.prune_ground_mutations();
         // Deciding what a tower comes down as and making it come down are each a slow step's work (#1924). Nothing
         // is pending for a display pass: it makes no bodies. Nor for one decided again after its first went stale.
@@ -613,6 +644,7 @@ impl Bodies {
         again.impacts = std::mem::take(&mut f.impacts);
         again.inherited = std::mem::take(&mut f.inherited);
         again.from_y = f.from_y;
+        again.rest_at = f.rest_at;
         again.at_once = true;
         again.restarts = f.restarts.saturating_add(1);
         *f = again;
@@ -637,6 +669,7 @@ impl Bodies {
         super::stats::tally(|t| t.far_cells = t.far_cells.max(super::stats::count(solved.size.iter().product())));
         self.finish_far(k);
         let (pieces, dust) = self.recheck_loose(solved.pieces, solved.dust, solved.edits_gen_at, solved.low, solved.size, false);
+        let let_go = !pieces.is_empty() || !dust.is_empty();
         let made = if display_only {
             self.recover_display_cuts(&pieces, &dust);
             0
@@ -648,7 +681,14 @@ impl Bodies {
         for w in solved.waves {
             let next_low = Self::far_low(w);
             if display_only && !self.ground.overlaps_display(next_low, WIDE) { continue; }
-            self.schedule_far(next_low, w, 32, display_only, true);
+            // Over a slab the next one starts at its top. From the lowest loose block up again it found what had come to
+            // rest there since, and on a phone it would go round on that for good under a crown nothing held.
+            self.schedule_far_from(next_low, w, 32, display_only, true, solved.over);
+        }
+        if let_go {
+            for at in solved.hung {
+                self.trace_hold(at);
+            }
         }
         made
     }
@@ -728,7 +768,12 @@ impl Bodies {
         // cold sectors. Skipping those sectors would make support depend on cache state.
         let in_shop = radius == 1 && self.ground.walk_in_fitting(at);
         let mut hit_materials = 0u16;
+        let skinned = crate::bay::quarter_landmark_near(lo, hi);
+        let mut broke: Vec<Run> = Vec::new();
         let emptied = |c: [i32; 3], kind: Kind, d2: i64| {
+            if skinned {
+                broke.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 });
+            }
             // Rubble holds nothing up.
             if !crate::kinds::rubble(kind) {
                 hit_materials |= 1u16 << material(kind);
@@ -754,6 +799,9 @@ impl Bodies {
         }
         #[cfg(test)]
         let t1 = std::time::Instant::now();
+        // Where it only just broke through a landmark, the skin of the far side is past its reach and has nothing behind it.
+        let skin = self.skin_of(&broke);
+        self.change(skin);
         if !caught_seeds.is_empty() {
             self.go_up(&caught_seeds);
         }

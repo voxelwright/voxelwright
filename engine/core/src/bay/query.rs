@@ -3785,6 +3785,26 @@ pub(crate) fn in_house(x: i32, z: i32) -> bool {
     heroes_at(x, z, 1).0.iter().flatten().any(|(h, ..)| h.sort >= crate::landmarks::HOUSES)
 }
 
+/// Whether a landmark (no whole building) is drawn in quarter cells anywhere in the box of cells from `low` to below `high`, or
+/// so near it that it may be. The solver has no quarter cells: what they show it may have as air.
+pub(crate) fn quarter_landmark_near(low: [i32; 3], high: [i32; 3]) -> bool {
+    if !STATE.with(|st| st.landmarks.get()) {
+        return false;
+    }
+    let origin = crate::world_source::origin();
+    let (low, high) = (origin.local_to_pack(low[0], low[1], low[2]), origin.local_to_pack(high[0], high[1], high[2]));
+    let (x, z) = (low[0].midpoint(high[0]), low[2].midpoint(high[2]));
+    let reach = (high[0] as f32 - low[0] as f32).hypot(high[2] as f32 - low[2] as f32) * 0.05;
+    let mut some = Vec::new();
+    with_hero_index(|all, idx| idx.any_in_box(all, low[0], low[2], high[0], high[2], |h| {
+        h.sort < landmarks::HOUSES && {
+            let rows = [low[1] as f32 - 1.0, high[1] as f32 + 1.0].map(|y| (y - h.at[1] as f32) * 0.1);
+            landmarks::quartered_within(h.sort, h.local(x, z, 0.0), h.along, reach, rows, 0.1, &mut some);
+            !some.is_empty()
+        }
+    }))
+}
+
 /// Whether what a survey from the air has standing at a column up to `roof` is a landmark's deck, high over the ground `g`
 /// there, or what stands on it. A pack with no outlines has it as a solid block from the ground up, and cells too coarse for
 /// landmarks showed that: a tan wall across the Golden Gate's arch, and its north tower as a slab (#2325).

@@ -34,6 +34,8 @@ impl Bodies {
         if runs.is_empty() {
             return;
         }
+        let skin = self.skin_of(&runs);
+        runs.extend(skin);
         if !runs.is_sorted_by_key(|r| (r.y, r.z, r.x0)) {
             runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
         }
@@ -1261,7 +1263,7 @@ impl Bodies {
 
     // TallFar clears whole slabs as transient debris, without producing display cuts.
     pub(crate) fn display_support_pending(&self) -> bool {
-        !self.display_locals.is_empty() || !self.support_jobs.is_empty() || !self.far.is_empty() || !self.display_passes.is_empty()
+        !self.display_locals.is_empty() || !self.support_jobs.is_empty() || !self.far.is_empty() || !self.followed.is_empty() || !self.display_passes.is_empty()
     }
 
     // The page only stores this token. Zero starts a fresh check. The

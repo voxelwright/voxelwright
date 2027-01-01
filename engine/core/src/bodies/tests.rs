@@ -110,6 +110,7 @@ mod counts;
 pub(crate) mod anomalies;
 mod captured;
 mod releases;
+mod sculpture;
 mod cleaving;
 mod burning;
 mod clocks;
