@@ -2254,16 +2254,19 @@ function resumeShuffle(inst: CharacterAnimInstance, p: Person): number {
 
 /** A toe slower than this is as good as down where the next take has it stand already (world cells a second). */
 const TOE_LANDS = 20
+
 /** One take has gone over to another: the blend sets out from the legs as they were drawn, held shoes and all, so what a shoe was
  * held by is not added a second time. One that stood, and that the new take has standing too, stays where it was drawn: that take has the
  * body turn and travel otherwise, and would take it along before it is held again (#2962). One it has in the air already goes with the
- * blend: held for that one frame, the knee snapped straight and back. Wants the toe as it is now in TOE_AT. */
+ * blend: held for that one frame, the knee snapped straight and back. A shoe about to be picked up because the leg could give no more, or on
+ * its way, is still picked up, from where it was drawn: held again instead, it did the same. Wants the toe as it is now in TOE_AT. */
 function handOver(inst: CharacterAnimInstance, k: 0 | 1, carries: boolean): void {
   const shoe = inst.shoes[k], { toesAt, toesGo } = inst, o = k * 3
-  const stood = carries && (shoe.on && !shoe.step || Math.hypot(toesGo[o], toesGo[o + 1], toesGo[o + 2]) < TOE_LANDS)
-  shoe.on = stood; shoe.step = 0; shoe.quick = false; shoe.up = 0
+  const catches = carries && shoe.quick
+  const stood = carries && (catches || shoe.on && !shoe.step || Math.hypot(toesGo[o], toesGo[o + 1], toesGo[o + 2]) < TOE_LANDS)
+  shoe.on = stood; shoe.step = catches ? 1e-6 : 0; shoe.quick = catches; shoe.up = 0
   shoe.x = toesAt[o]; shoe.z = toesAt[o + 2]
-  shoe.byX = stood ? shoe.x - TOE_AT[0] : 0; shoe.byZ = stood ? shoe.z - TOE_AT[2] : 0
+  shoe.byX = shoe.fromX = stood ? shoe.x - TOE_AT[0] : 0; shoe.byZ = shoe.fromZ = stood ? shoe.z - TOE_AT[2] : 0
 }
 
 /** Holds each shoe the recording says carries the body where it came down, until it lifts again: whatever the drawn body is

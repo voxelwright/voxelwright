@@ -441,18 +441,21 @@ console.log('character-turns: ok')
 
 // ── A shoe the next take has in the air is let go without a snap of the knee (#2962) ──
 // Held for the one frame of the change, a shoe already on its way up drew the leg out straight and let it back: 54, 24 and 58 degrees in three
-// frames. Read where a shoe has just been let go (three frames from the change or from the end of its contact): how much further the knee is
-// straightened than in the frames on both sides. MAIN is the worst of a sprint turned straight back before shoes were held through a change.
+// frames. At a jog the take can change twice in a row, with a shoe about to be picked up as the leg can give no more: held once more instead, in its
+// last frame on the ground, the knee went 49, 22 and 58. Read how much further a knee is straightened than in the frames on both sides, in that
+// last frame, where a push-off does some of it by itself, and in the three once the shoe is up (or the new take has it up). LAST and UP are the
+// worst of turns straight back before shoes were held through a change. (UP is a sprint's: a jog's was 34, from what a shoe was held by added twice.)
 {
-  const MAIN = { 30: 17.8, 60: 7.1 }, OVER = 2 // degrees
+  const LAST = { sprint: { 30: 25, 60: 19.6 }, jog: { 30: 23.4, 60: 14.7 } }, UP = { 30: 17.8, 60: 7.1 }, OVER = 2 // degrees
   const set = parseMotionSet(file('sf/characters/player.mot'))
-  for (const body of [player, roster.find((a) => a.name === 'style-c')]) for (const fps of [30, 60]) {
+  for (const body of [player, roster.find((a) => a.name === 'style-c')]) for (const gait of ['sprint', 'jog']) for (const fps of [30, 60]) {
     const asset = wearMotion(body, set, sampleClipPose), rig = limbRigFor(asset), q = fps / 60
-    let most = 0, where = '', seen = 0
+    const most = [0, 0], where = ['', '']
+    let seen = 0
     for (const [there, back] of [['KeyW', 'KeyS'], ['KeyA', 'KeyD']]) for (let moment = 0; moment < 48; moment += 2) {
       const go = (70 + moment) * q, c = course({ asset, slope: 0, fps }), drawn = []
       for (let i = 0; i < go + 66 * q; i++) {
-        const { inst } = c.step(i < 20 * q ? [] : ['ShiftLeft', i < go ? there : back]), w = inst.worldMats, now = inst.matcher?.now
+        const { inst } = c.step(i < 20 * q ? [] : [...(gait === 'sprint' ? ['ShiftLeft'] : []), i < go ? there : back]), w = inst.worldMats, now = inst.matcher?.now
         drawn.push({ cuts: now?.cuts, contacts: now?.contacts ?? 0, take: now && set.takes[now.take].name, knees: [rig.legL, rig.legR].map((leg) => {
           const [h, k, a] = leg.map((n) => w.slice(n * 16 + 12, n * 16 + 15)), long = (x, y) => Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2])
           const upper = long(h, k), lower = long(k, a)
@@ -462,15 +465,16 @@ console.log('character-turns: ok')
       for (const [k, shoe] of [3, 12].entries()) for (let i = Math.ceil(go), since = 3; i < drawn.length - 1; i++) {
         const [was, is, then] = [drawn[i - 1], drawn[i], drawn[i + 1]]
         since = is.contacts & shoe ? 3 : was.contacts & shoe || is.cuts !== was.cuts ? 0 : since + 1
-        if (since > 2) continue
+        const up = is.contacts & shoe ? 0 : 1
+        if (up ? since > 2 : then.contacts & shoe) continue
         seen++
         const snaps = Math.min(was.knees[k], then.knees[k]) - is.knees[k]
-        if (snaps > most) { most = snaps; where = `${there} to ${back}, moment ${moment}, frame ${i - Math.ceil(go)}, ${k ? 'right' : 'left'} knee ${[was, is, then].map((f) => f.knees[k].toFixed(0)).join(', ')}, ${was.take} to ${is.take}` }
+        if (snaps > most[up]) { most[up] = snaps; where[up] = `${there} to ${back}, moment ${moment}, frame ${i - Math.ceil(go)}, ${k ? 'right' : 'left'} knee ${[was, is, then].map((f) => f.knees[k].toFixed(0)).join(', ')}, ${was.take} to ${is.take}` }
       }
     }
-    console.log(`${asset.name} at ${fps} Hz, ${seen} frames of shoes let go in a sprint turn: a knee straightens and bends again by ${most.toFixed(1)} degrees at the most (${where})`)
+    console.log(`${asset.name}, ${gait} turns at ${fps} Hz, ${seen} frames of shoes let go: a knee straightens and bends again by ${most[0].toFixed(1)} degrees at the most in the last frame on the ground (${where[0]}) and ${most[1].toFixed(1)} once up (${where[1]})`)
     assert.ok(seen > 200, `only ${seen} frames of shoes let go`)
-    assert.ok(most < MAIN[fps] + OVER, `${asset.name} at ${fps} Hz: a knee snaps straight and back by ${most.toFixed(1)} degrees as its shoe is let go (${MAIN[fps] + OVER} allowed): ${where}`)
+    for (const [up, allowed] of [LAST[gait][fps] + OVER, UP[fps] + OVER].entries()) assert.ok(most[up] < allowed, `${asset.name}, ${gait} turns at ${fps} Hz: a knee snaps straight and back by ${most[up].toFixed(1)} degrees ${up ? 'once its shoe is up' : 'in the last frame of its shoe on the ground'} (${allowed} allowed): ${where[up]}`)
   }
 }
 
