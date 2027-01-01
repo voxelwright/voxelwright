@@ -169,8 +169,6 @@ struct Meeting {
     /// Two vehicles whose first touch was not by a round corner of each (`hull::corners`, #2504): until they are apart
     /// they meet as whole boxes.
     end_on: bool,
-    /// A light piece that who walks met with a wall behind it (`push_aside`): until the two are apart it is not pushed aside.
-    struck: bool,
 }
 /// The most steps one call takes: when the solver cannot keep up, things move slower, they do not pile up work.
 const STEPS: f32 = 3.0;

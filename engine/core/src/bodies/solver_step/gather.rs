@@ -773,8 +773,8 @@ impl Bodies {
             if !found.is_empty() {
                 let any_real = found.iter().any(|f| f.3 >= 0.0);
                 let end_on = met.map_or(!round, |m| m.end_on);
-                let struck = self.push_aside(i, j, met, found);
-                self.recent_contacts.insert(edge, Meeting { left: CONTACT_TTL, end_on, struck });
+                self.push_aside(i, j, met, found);
+                self.recent_contacts.insert(edge, Meeting { left: CONTACT_TTL, end_on });
                 // A lump on a body that does not live holds neither of the two up: each has touched something, for
                 // whether it is at rest (`apart`, and `footing` below), only by the world and by what is not such a
                 // pair. Lumps met none of these before #335. With every lump about a storey counted as its footing, a

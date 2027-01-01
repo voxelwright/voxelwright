@@ -1,9 +1,9 @@
 //! Who walks or runs pushes light loose pieces aside (#3175), and nothing else is met otherwise than without that.
 use super::super::contacts::ROAD;
-use super::super::living::tests::{car, level, person, records, spot, the};
+use super::super::living::tests::{car, level, person, records, spot, the, PERSON};
 use super::super::solver_step::aside::OFF;
 use super::*;
-use crate::kinds::{STEEL, WOOD};
+use crate::kinds::{GLASS, STEEL, WOOD};
 
 /// Who runs along +x, and the middle of their way.
 const WAY: i32 = 4056;
@@ -136,57 +136,143 @@ fn deep(b: &Bodies, id: u32, piece: u32) -> f32 {
     }).fold(0.0, f32::max)
 }
 
+/// A wall `thick` cells thick with its face at `x`, across the whole way.
+fn wall(b: &mut Bodies, x: i32, thick: i32, of: u8) {
+    let rows = (ROAD..ROAD + 30).flat_map(|y| (WAY - 20..WAY + 20).map(move |z| Run { x0: x, x1: x + thick, y, z, kind: kind(of, OWN) }));
+    b.ground.push(Edit::Runs(rows.collect()), false, None);
+}
+
+/// The paces (shares of a sprint), and how far ahead of them a thing is set down.
+const PACES: [(f32, i32); 3] = [(0.2, 5), (0.53, 7), (1.0, 9)];
+
 /// A walk, a jog and a sprint onto a plank of 15 kg on end, with a wall behind it that would stop who goes as well, and
-/// then a stop: how deep the plank was in them (cells), and how fast it went after the stop (cells/s). `off`: how far from
-/// the middle of their way it stands.
-fn pressed(go: f32, ahead: i32, off: f32) -> [[f32; 2]; 2] {
-    [true, false].map(|rule_off| {
-        OFF.set(rule_off);
-        let mut b = Bodies::new();
-        level(&mut b);
-        let id = person(&mut b, [760, ROAD + 4, WAY - 1], 70.0);
-        walk(&mut b, id, 30, 0.0);
-        walk(&mut b, id, 60, go);
-        let x = spot(&b, id)[0] as i32 + ahead + 2;
-        let wall = (ROAD..ROAD + 30).flat_map(|y| (WAY - 20..WAY + 20).map(move |z| Run { x0: x, x1: x + 3, y, z, kind: kind(STEEL, OWN) }));
-        b.ground.push(Edit::Runs(wall.collect()), false, None);
-        let plank = piece(&mut b, id, ahead, 0, [2, 7, 2], 25, [0.0; 3]);
-        b.list.iter_mut().find(|p| p.id == plank).unwrap().pos[2] += off;
-        let (mut deepest, mut fastest) = (0.0f32, 0.0f32);
-        for _ in 0..16 {
-            walk(&mut b, id, 1, go);
-            deepest = deepest.max(deep(&b, id, plank));
-        }
-        for _ in 0..60 {
-            walk(&mut b, id, 1, 0.0);
-            let Some(plank) = b.list.iter().find(|p| p.id == plank) else { break };
-            fastest = fastest.max(dot(plank.vel, plank.vel).sqrt());
-        }
-        OFF.set(false);
-        [deepest, fastest]
-    })
-}
-/// The paces, how far ahead the plank stands at each, and how far from the middle.
-fn presses() -> impl Iterator<Item = (f32, i32, f32)> {
-    [(0.2, 5), (0.53, 7), (1.0, 9)].into_iter().flat_map(|(go, ahead)| [-1.0, -0.5, 0.0, 0.5, 1.0, 1.5].map(|off| (go, ahead, off)))
+/// then a stop: how deep the plank was in them (cells), and how fast it moved after the stop (cells/s), by its place and not
+/// by its speed, which says nothing of a piece that is pushed out. `off`: how far from the middle of their way it stands.
+fn pressed(go: f32, ahead: i32, off: f32, frames: usize) -> [f32; 2] {
+    let mut b = Bodies::new();
+    level(&mut b);
+    let id = person(&mut b, [760, ROAD + 4, WAY - 1], 70.0);
+    walk(&mut b, id, 30, 0.0);
+    walk(&mut b, id, 60, go);
+    let x = spot(&b, id)[0] as i32 + ahead + 2;
+    wall(&mut b, x, 3, STEEL);
+    let plank = piece(&mut b, id, ahead, 0, [2, 7, 2], 25, [0.0; 3]);
+    b.list.iter_mut().find(|p| p.id == plank).unwrap().pos[2] += off;
+    let (mut deepest, mut fastest) = (0.0f32, 0.0f32);
+    for _ in 0..frames {
+        walk(&mut b, id, 1, go);
+        deepest = deepest.max(deep(&b, id, plank));
+    }
+    for _ in 0..60 {
+        let Some(from) = b.list.iter().find(|p| p.id == plank).map(|p| p.pos) else { break };
+        walk(&mut b, id, 1, 0.0);
+        let Some(to) = b.list.iter().find(|p| p.id == plank).map(|p| p.pos) else { break };
+        let moved = sub(to, from);
+        fastest = fastest.max(dot(moved, moved).sqrt() / DT);
+    }
+    [deepest, fastest]
 }
 
-/// It has nowhere to go, so it is no deeper in them than without the rule.
+/// An accepted tradeoff (#3175), and not how it ought to be: a light piece that is pressed to a wall has nowhere to go, and
+/// sinks into who presses it until the wall itself stops them, two cells for a plank two cells thick. When they stop, it is
+/// pushed out of them, and moves at up to 49 cells/s for a step or two (15 without the rule). A rule that met such a piece
+/// as ever kept it out, and also brought runners to a stop in the loose wood of a broken window, 1 m/s and less for a second
+/// and more, which was the worse of the two. This holds the depth and the speed where they were accepted, so that neither
+/// gets worse unnoticed.
 #[test]
-fn a_plank_pressed_to_a_wall_stays_out_of_the_body() {
-    for (go, ahead, off) in presses() {
-        let [[without, _], [with, _]] = pressed(go, ahead, off);
-        assert!(with <= without + 0.05, "at {go} of a sprint, {off} cells off, the plank is {with} cells deep, without the rule {without}");
+fn a_plank_pressed_to_a_wall_sinks_into_the_walker_no_deeper_than_accepted() {
+    let (mut deepest, mut fastest) = ([0.0f32; 3], [0.0f32; 3]);
+    for (i, (go, ahead)) in PACES.into_iter().enumerate() {
+        for off in [-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5] {
+            for frames in [12, 16, 24, 40] {
+                let [deep, fast] = pressed(go, ahead, off, frames);
+                (deepest[i], fastest[i]) = (deepest[i].max(deep), fastest[i].max(fast));
+            }
+        }
+    }
+    assert!(deepest.iter().all(|d| *d <= 2.05), "the plank was {deepest:?} cells deep, at a walk, a jog and a sprint");
+    assert!(fastest.iter().all(|v| *v <= 50.0), "after the stop the plank went {fastest:?} cells/s, at a walk, a jog and a sprint");
+}
+
+/// Who goes at a wall for two seconds, with a piece of so many cells in between or none: how far they got (cells before its
+/// face), the hardest blow they were told of against it, all they were told, and how many cells the wall lost.
+fn at_a_wall(off: bool, (go, ahead): (f32, i32), (thick, of): (i32, u8), cells: usize, aside: f32) -> (f32, f32, Vec<u32>, usize) {
+    OFF.set(off);
+    let mut b = Bodies::new();
+    level(&mut b);
+    let id = person(&mut b, [760, ROAD + 4, WAY - 1], 70.0);
+    walk(&mut b, id, 30, 0.0);
+    walk(&mut b, id, 60, go);
+    let x = spot(&b, id)[0] as i32 + ahead + 2;
+    wall(&mut b, x, thick, of);
+    if cells > 0 {
+        let it = piece(&mut b, id, ahead, 0, [2, 9, 2], cells, [0.0; 3]);
+        b.list.iter_mut().find(|p| p.id == it).unwrap().pos[2] += aside;
+    }
+    let (mut told, mut far, mut hardest) = (Vec::new(), f32::MIN, 0.0f32);
+    for _ in 0..120 {
+        told.extend(walk(&mut b, id, 1, go).0);
+        far = far.max(spot(&b, id)[0]);
+        hardest = records(&b.out, STRUCK).iter().filter(|s| [s[0], s[1]] == [id, 0]).map(|s| f32::from_bits(s[5])).fold(hardest, f32::max);
+    }
+    OFF.set(false);
+    let stands = (ROAD..ROAD + 30).flat_map(|y| (WAY - 20..WAY + 20).flat_map(move |z| (x..x + thick).map(move |x| (x, y, z))));
+    let lost = stands.filter(|&(x, y, z)| !b.ground.solid(x, y, z)).count();
+    (x as f32 - far, hardest, told, lost)
+}
+
+/// A wall, a thin one and a closed window stop who goes at them as they do with nothing in between, whatever light piece
+/// there is: they get no farther (2.5 cm for a moment, and never as near as a sprint at the bare wall brings them), the blow
+/// against the wall is told and is no weaker, and the wall stands as it stood. A piece of 21 kg in between is met bit for bit
+/// as without the rule.
+#[test]
+fn nobody_gets_through_a_wall_with_a_light_piece_in_between() {
+    for pace in PACES {
+        for of in [(3, STEEL), (1, BRICK), (1, GLASS)] {
+            let (alone, blow, _, lost) = at_a_wall(false, pace, of, 0, 0.0);
+            for cells in [18, 25] {
+                for aside in [-1.5, 0.0, 1.0] {
+                    let (far, struck, _, gone) = at_a_wall(false, pace, of, cells, aside);
+                    assert!(far >= (alone - 0.25).max(1.5) && gone <= lost, "{pace:?}, wall {of:?}, {cells} cells {aside} off: {far} cells before the wall, alone {alone}; it lost {gone} cells, alone {lost}");
+                    assert!(blow > 10.0 && struck >= blow * 0.9, "{pace:?}, wall {of:?}, {cells} cells {aside} off: the blow is told at {struck} cells/s, alone at {blow}");
+                }
+            }
+            assert!(at_a_wall(true, pace, of, 35, 0.0).2 == at_a_wall(false, pace, of, 35, 0.0).2, "{pace:?}, wall {of:?}: a piece of 21 kg is met otherwise than without the rule");
+        }
     }
 }
 
-/// And it does not fly out of them when they stop.
+/// A car, a ghost that is moved by who it stands for and a loose piece push a light piece as they do without the rule.
 #[test]
-fn a_plank_pressed_to_a_wall_stays_put_when_the_walker_stops() {
-    for (go, ahead, off) in presses() {
-        let [[_, without], [_, with]] = pressed(go, ahead, off);
-        assert!(with <= without + 0.5, "after a stop from {go} of a sprint, {off} cells off, the plank leaves at {with} cells/s, without the rule at {without}");
-    }
+fn only_who_walks_pushes_pieces_aside() {
+    let pushed = |b: &mut Bodies, id: u32, by: &str, mut step: Box<dyn FnMut(&mut Bodies, usize)>| {
+        let it = piece(b, id, if by == "car" { 26 } else { 12 }, 0, [3, 3, 3], 25, [0.0; 3]);
+        let (from, mut told) = (spot(b, it), Vec::new());
+        for i in 0..60 {
+            step(b, i);
+            b.out.clear();
+            b.advance(DT);
+            told.extend_from_slice(&b.out);
+            told.extend(b.list.iter().flat_map(|p| p.pos.iter().chain(&p.vel).map(|v| v.to_bits()).collect::<Vec<_>>()));
+        }
+        assert!(b.list.iter().all(|p| p.id != it) || spot(b, it)[0] > from[0] + 2.0, "the {by} never met the piece");
+        told
+    };
+    let same = |what: &str, [without, with]: [Vec<u32>; 2]| assert!(without == with, "{what}: the answers differ");
+    same("a car", both(|b| {
+        let id = car(b, [760, ROAD + 3, WAY - 9]);
+        pushed(b, id, "car", Box::new(move |b, _| { b.drive(id, 1.0, 0.0, 0.0, false, false); }))
+    }));
+    same("a ghost", both(|b| {
+        let id = b.ghost(PERSON, [760, ROAD, WAY - 2]);
+        let from = spot(b, id);
+        pushed(b, id, "ghost", Box::new(move |b, i| { b.place(id, add(from, [i as f32 * 0.5, 0.0, 0.0]), [0.0, 0.0, 0.0, 1.0]); }))
+    }));
+    same("a loose piece", both(|b| {
+        let id = person(b, [760, ROAD + 4, WAY - 1], 70.0);
+        let flung = piece(b, id, 20, 0, [4, 4, 4], 64, [90.0, 0.0, 0.0]);
+        pushed(b, flung, "loose piece", Box::new(|_, _| ()))
+    }));
 }
 
 #[test]
