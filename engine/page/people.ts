@@ -368,6 +368,8 @@ export interface Person {
   says?: string
   /** Seated inside an enclosed vehicle cabin: uses automotive leg/torso posture, removes protruding outdoor gear, and fits within `cabinHeight`/`cabinHalfW`. */
   inCar?: boolean
+  /** On their way into an enclosed car or out of it, and behind its shut door by now: for who is to be seen, not for how they move (`inCar` does that). */
+  inCabin?: boolean
   /** In a car and not at its wheel (#2447): their hands are in their lap. */
   passenger?: boolean
   /** Available interior cabin height from floorpan top to roof lining (10 cm cells) when `inCar` is true. */

@@ -241,7 +241,7 @@ export function createPedPoses(
       p.sfResident = true
       p.sfSpecialist = undefined
       p.carEntry = undefined
-      p.inCar = undefined
+      p.inCar = p.inCabin = undefined
       p.cabinHeight = undefined
       p.cabinHalfW = undefined
       p.cabinFloorOffset = undefined
