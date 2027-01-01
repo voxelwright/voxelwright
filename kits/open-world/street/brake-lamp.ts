@@ -7,7 +7,7 @@
 //     is clearly pulling away (PULL cells/s faster than the slowest it was while lit, and gathering speed);
 //   - a car that stands still, or brakes hard (over HARD), lights at once; one that brakes from rolling speed (over ROLLING)
 //     lights at once too, unless it was lit less than HOLD s ago. Otherwise a lamp lights only HOLD s after the last time, so
-//     a car that creeps lights it once in HOLD s at most, however its speed wobbles.
+//     a car that creeps without standing still lights it once in HOLD s at most, however its speed wobbles.
 // All of it runs on the simulation clock `t` it is asked with (slow motion slows the car and this alike), one state per car,
 // and a second read at the same `t` is the first one's answer. Where the street steps its cars only in some frames
 // (between-steps.ts, over 72 frames a second and in slow motion), the speed is looked at only in the frames that stepped it:
@@ -56,17 +56,16 @@ export function brakeLampOn(c: Car, t: number): boolean {
   const v = Math.abs(c.v)
   let s = states.get(c)
   if (!(Number.isFinite(v) && Number.isFinite(t))) return s?.on ?? false
-  if (!s) {
-    s = { on: v < STAND_OFF, lastOn: -Infinity, lastOff: -Infinity, seen: t, minV: v, lastV: v, slowing: 0 }
-    states.set(c, s)
-    return s.on
-  }
-  if (t === s.seen || c.step?.between) return s.on
-  if (t < s.seen || t - s.seen > STALE) {
-    // Time went back, or nobody looked for a while: begin again from what it does now.
+  const fresh = !s || t < s.seen || t - s.seen > STALE
+  // A frame that did not step the car says nothing new. A car not known yet is taken for what it does, and begins at its next step.
+  if (c.step?.between) return fresh ? v < STAND_OFF : s!.on
+  if (!s || fresh) {
+    // A new car, time that went back, or nobody looked for a while: begin from what it does now.
+    if (!s) states.set(c, s = { on: false, lastOn: 0, lastOff: 0, seen: t, minV: v, lastV: v, slowing: 0 })
     s.on = v < STAND_OFF; s.lastOn = s.lastOff = -Infinity; s.minV = s.lastV = v; s.slowing = 0; s.seen = t
     return s.on
   }
+  if (t === s.seen) return s.on
   const dt = t - s.seen
   s.seen = t
   s.slowing += ((s.lastV - v) / dt - s.slowing) * (1 - Math.exp(-dt / SPAN))

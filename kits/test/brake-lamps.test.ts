@@ -155,6 +155,66 @@ test('a read that steps back in time or after a long pause begins again from the
   assert.equal(brakeLampOn(c, 50), false, 'simulation time went back: 7 cells/s is rolling, and not 200 cells/s^2 of braking')
 })
 
+test('a second without a read is a new car, and four tenths of one is not', () => {
+  const c = car(45)
+  assert.equal(brakeLampOn(c, 50), false)
+  c.v = 20
+  assert.equal(brakeLampOn(c, 51), false, '25 cells/s lost in a second nobody looked is not braking')
+  c.v = 10
+  assert.equal(brakeLampOn(c, 51.4), true, '25 cells/s2 over 0.4 s is')
+  for (const [v, lit] of [[0, true], [4, true], [5.9, true], [6.1, false], [45, false]] as const) assert.equal(brakeLampOn(car(v), 50), lit, `a car first seen at ${v}`)
+})
+
+test('after time goes back a lamp lights as it did before: the old times do not hold it', () => {
+  const drive = (c: any, from: number, speed: (t: number) => number, seconds: number) => {
+    const lit: number[] = []
+    for (let i = 1; i <= seconds * 60; i++) { c.v = speed(i / 60); if (brakeLampOn(c, from + i / 60)) lit.push(i / 60) }
+    return lit
+  }
+  for (const [what, speed, by] of [
+    ['braking at 25 cells/s2 from 40', (t: number) => Math.max(20, 40 - 25 * Math.max(0, t - 1)), 1.1],
+    ['easing from 7 to a stand at 5 cells/s2', (t: number) => Math.max(1, 7 - 5 * Math.max(0, t - 1)), 2.1],
+  ] as const) {
+    const c = car(40)
+    brakeLampOn(c, 100)
+    // It lights, and goes dark again: both of its times are about 101 to 106.
+    const before = drive(c, 100, knots([[0, 40], [1, 40], [1.5, 20], [2, 20], [3, 40]]), 6)
+    assert.ok(before.length > 0 && before[before.length - 1] < 5.9, `${what}: lit and dark before`)
+    c.v = speed(0)
+    assert.equal(brakeLampOn(c, 50), false)
+    const lit = drive(c, 50, speed, 3)[0]
+    assert.ok(lit <= by + 0.02, `${what}: lit ${lit?.toFixed(2)} s after time went back`)
+  }
+})
+
+test('a frame that did not step the car is not an answer about a car nobody looked at, and starts none', () => {
+  const step = { between: false }
+  for (const [what, back] of [['nobody looked for 2 s', 12], ['time went back', 5]] as const) {
+    const c = car(0, { step })
+    step.between = false
+    assert.equal(brakeLampOn(c, 10), true)
+    c.v = 45; step.between = true
+    for (let i = 0; i < 15; i++) assert.equal(brakeLampOn(c, back + i / 1200), false, `${what}: it drives at 45 and its lamp is dark, frame ${i}`)
+    step.between = false
+    assert.equal(brakeLampOn(c, back + 0.02), false, `${what}: and at its next step`)
+    const d = car(45, { step })
+    assert.equal(brakeLampOn(d, 10), false)
+    d.v = 2; step.between = true
+    assert.equal(brakeLampOn(d, back), true, `${what}: it crawls at 2 and is lit`)
+  }
+  // First seen 1 ms before a step that covers 50 ms: a gentle 10 cells/s2 is not 500.
+  const c = car(45, { step })
+  step.between = true
+  assert.equal(brakeLampOn(c, 10), false)
+  step.between = false; c.v = 44.5
+  assert.equal(brakeLampOn(c, 10.001), false, 'a gentle slowing down lights nothing')
+  // And one that is read all along keeps its lamp between steps.
+  c.v = 0
+  assert.equal(brakeLampOn(c, 10.051), true)
+  step.between = true; c.v = 45
+  assert.equal(brakeLampOn(c, 10.06), true)
+})
+
 test('a speed or a time that is no number changes nothing, and a car that reverses is as fast as one that drives', () => {
   const c = car(45)
   assert.equal(brakeLampOn(c, 50), false)
@@ -223,14 +283,11 @@ test('a car that brakes again within 3 s of its lamp lighting waits for the 3 s,
   // It brakes to a stop, stands a moment, pulls away (the lamp goes dark in 0.5 s), and brakes again 1.3 s after the first light.
   for (const [kind, make] of KINDS) for (const [way, hz, slow, stepped] of WAYS) {
     const at = `${kind} at ${way}`
-    const again = (decel: number) => knots([[0, 40], [2.013, 40], [3.613, 0], [3.9, 0], [4.9, 18], [5.3, 23], [6.013, 23], [6.013 + 23 / decel, 0], [12, 0]])
-    // A normal brake (25 cells/s2) from 23 cells/s at 6.013 is 4 s after the first light: it lights. But the first light was at 2.0.
     const hard = run(make, knots([[0, 40], [2.013, 40], [2.7, 0], [2.9, 0], [4.3, 40], [4.813, 40], [4.813 + 40 / 80, 0], [9, 0]]), 9, hz, slow, stepped)
     // Lit at 2.0, stands, pulls away at 2.9 (dark by 3.4), brakes at 80 cells/s2 at 4.813: 2.8 s after the light. HARD: at once.
     const litAt = firstLit(hard, 4.813)!
     assert.ok(litAt - 4.813 <= 0.1 + 1e-9, `${at}: hard braking 2.8 s after the last light lit ${((litAt - 4.813) * 1000).toFixed(0)} ms after`)
     note('hard braking 2.8 s after a light: brake to lamp', way, (litAt - 4.813) * 1000)
-    assert.equal(again(25).length, 1)
     // The same at a normal 25 cells/s2: it waits for the 3 s since the last light, and lights then.
     const soft = run(make, knots([[0, 40], [2.013, 40], [2.7, 0], [2.9, 0], [4.3, 40], [4.813, 40], [4.813 + 40 / 25, 0], [9, 0]]), 9, hz, slow, stepped)
     const wait = firstLit(soft, 4.813)!
@@ -240,6 +297,23 @@ test('a car that brakes again within 3 s of its lamp lighting waits for the 3 s,
     const stopT = ease.t.find((x, i) => x > 3.8 && ease.v[i] < 0.5)!, lit = firstLit(ease, 3.8)!
     note('a stop 1.7 s after a light: v<0.5 to lamp', way, (lit - stopT) * 1000)
     assert.ok(lit - stopT <= 0.1 + slow / hz, `${at}: a stop 1.7 s after the last light lit ${((lit - stopT) * 1000).toFixed(0)} ms after it stood`)
+  }
+})
+
+test('within 3 s of lighting only a clear pull away puts the lamp out', () => {
+  for (const [kind, make] of KINDS) for (const [way, hz, slow, stepped] of WAYS) {
+    const at = `${kind} at ${way}`, frame = slow / hz
+    // Lit at 2.0 by braking at 80 cells/s2, it stands from 2.5. A cautious driver gathers 14.5 cells/s2 from 2.6: 8 cells/s by 3.15.
+    const away = run(make, knots([[0, 40], [2.013, 40], [2.513, 0], [2.6, 0], [5.36, 40], [9, 40]]), 9, hz, slow, stepped), dark = firstDark(away, 2.6)!
+    note('a cautious pull away 0.6 s after a light: first gather to dark', way, (dark - 2.6) * 1000)
+    assert.ok(dark - 2.6 <= 0.65 + frame, `${at}: dark ${((dark - 2.6) * 1000).toFixed(0)} ms after a cautious pull away`)
+    // It rolls up to 9 at 5 cells/s2 and coasts: that is creeping, and the lamp waits for the 3 s.
+    const roll = run(make, knots([[0, 40], [2.013, 40], [2.513, 0], [4.313, 9], [9, 9]]), 9, hz, slow, stepped), out = firstDark(roll, 2.5)!
+    assert.ok(out >= 5 && out <= 5.2 + frame, `${at}: a slow roll to 9 went dark at ${out.toFixed(2)}, 3 s after it lit`)
+    // It stopped once. Later it brakes from 40 to 20 and gathers 3 cells/s: 3 over the slowest of this braking, and not 23.
+    const rolling = run(make, knots([[0, 40], [2.013, 40], [2.513, 0], [2.7, 0], [4.7, 40], [8.013, 40], [8.813, 20], [9.113, 23], [14, 23]]), 14, hz, slow, stepped)
+    const lit = firstLit(rolling, 8.013)!, end = firstDark(rolling, lit)!
+    assert.ok(end - lit >= 3 - 1e-9 && end - lit <= 3.1 + frame, `${at}: a touch of the throttle after rolling braking put the lamp out ${(end - lit).toFixed(2)} s after it lit`)
   }
 })
 
@@ -283,7 +357,6 @@ test('the same car has the same lamp at any frame rate, in turns or not, and in 
   }
   // Braking at 11 cells/s2 (under what lights) never lights, and at 34 (over it, under HARD) always does, whatever the frames.
   for (const [kind, make] of KINDS) for (const [way, hz, slow, stepped] of WAYS) {
-    assert.ok(run(make, knots([[0, 50], [2, 50], [2 + 40 / 11, 10], [12, 10]]), 12, hz, slow, stepped).lit.slice(0, 1).every((x) => !x))
     const soft = run(make, knots([[0, 50], [2, 50], [2 + 30 / 11, 20], [12, 20]]), 12, hz, slow, stepped)
     assert.ok(soft.lit.every((x) => !x), `${kind} at ${way}: 11 cells/s2 lights nothing`)
     const firm = run(make, knots([[0, 50], [2, 50], [2 + 30 / 34, 20], [12, 20]]), 12, hz, slow, stepped)
