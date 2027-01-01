@@ -719,6 +719,7 @@ const ALL_CHECKS = [
   ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
   ['phone-budget-node', 'node', ['../kits/test/phone-budget-node.mjs'], false],
   ['phone-keyboard', 'node', ['test/phone-keyboard.mjs'], false, here, { browser: true }],
+  ['phone-hint', 'node', ['test/phone-hint.ts'], false, here, { browser: true }],
   ['phone-input-overlay', 'node', ['test/phone-input-overlay.mjs'], false, here, { browser: true }],
   ['page-zoom', 'node', ['test/page-zoom.mjs'], false, here, { browser: true }],
   ['tiers-streaming', 'node', ['test/tiers-streaming.mjs'], false],

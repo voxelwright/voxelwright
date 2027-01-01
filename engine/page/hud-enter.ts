@@ -1,6 +1,7 @@
 // Getting into a vehicle (#1277). One rule says when it may be offered, and one place shows the offer:
 // by touch a steering-wheel key in the thumb cluster at the bottom right, there only while it can be used; at a desk or
 // with a pad nothing but F or Triangle, and a small line at the top left until the player has done it once.
+// The same line names the phone's key until the phone has been opened once (#2061), when no vehicle has it.
 // No label floats over the car. living.ts offers the vehicles that are awake, street.ts the parked and stopped ones.
 import { actions } from './actions.ts'
 import { save } from './save.ts'
@@ -63,6 +64,8 @@ export function offerInteraction(label: string, act: () => void) {
     show()
   }
 }
+/** Whether the line may name the phone's key (offerPhone). A vehicle or a thing at hand takes the line before it. */
+let phoneLine = false
 let key: HTMLButtonElement | null = null, hint: HTMLElement | null = null, watching = false, done = false
 
 const WHEEL = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><circle cx="12" cy="12" r="2.4"/><path d="M2.9 11.2h6.7M14.4 11.2h6.7M12 14.4v6.7"/></svg>'
@@ -86,6 +89,13 @@ export const hasEntered = () => {
 export function offerEnter(by: 'beside' | 'take', offer: EnterOffer | null) {
   if (offer) offers.set(by, offer)
   else if (!offers.delete(by)) return
+  show()
+}
+
+/** Names the phone's key on the same line, to who plays with a mouse and keys (#2061). phone.ts says when. */
+export function offerPhone(on: boolean) {
+  if (phoneLine === on) return
+  phoneLine = on
   show()
 }
 
@@ -161,7 +171,8 @@ function show() {
     key.hidden = false
   } else if (key) key.hidden = true
   const showHint = hand ? input !== 'touch' && (!touch || !!input) : (!touch || pad) && (!!offer?.words || !hasEntered())
-  if (offer && showHint) {
+  const phone = phoneLine && !(offer && showHint) && !touch && !pad && input !== 'touch'
+  if (offer && showHint || phone) {
     if (!hint) {
       hint = document.createElement('p')
       hint.className = 'vw-enter-hint'
@@ -170,9 +181,10 @@ function show() {
     }
     const home = document.getElementById('over') ?? document.body
     if (hint.parentElement !== home) home.append(hint)
-    hint.firstElementChild!.textContent = hand ? actions.glyph('interact', pad ? 'pad' : 'keyboard')
+    hint.classList.toggle('to-phone', phone)
+    hint.firstElementChild!.textContent = phone ? actions.glyph('phone', 'keyboard') : hand ? actions.glyph('interact', pad ? 'pad' : 'keyboard')
       : pad ? '△ / Y' : actions.glyph('vehicle', 'keyboard')
-    hint.lastElementChild!.textContent = words
+    hint.lastElementChild!.textContent = phone ? actions.spec('phone').label : words
     hint.hidden = false
   } else if (hint) hint.hidden = true
 }
