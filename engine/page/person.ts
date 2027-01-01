@@ -65,9 +65,9 @@ const DEEPEST = 6000
 const RISE_ON = 0.5
 /** How far the road under a body may lie off one plane to be one road: a kerb or a stair is further (cells). */
 const ONE_ROAD = 0.25
-/** How much faster or slower than its road a body may sink and still be one that runs down it (cells/s). */
+/** How much faster or slower than its road a body may rise or sink and still be one that runs on it (cells/s). */
 const WITH_ROAD = 5
-/** What sinks no faster than this runs on the level (cells/s). */
+/** What rises or sinks no faster than this runs on the level (cells/s). */
 const LEVEL = 0.5
 
 /** How big someone's body is in cells (wide, tall, deep): a box 1.4 m tall on a leg that reaches 0.6 m down, 1.76 m in all. */
@@ -915,9 +915,9 @@ export function person(o: {
     let mean = 0, alongX = 0, alongZ = 0, bare = true
     for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
       const px = x + i - 1.5, pz = z + j - 1.5
-      let top = Math.floor(foot) + 3
+      let top = Math.floor(foot) + 5
       if (stands(px, top - 1, pz)) return NaN
-      for (const low = top - 6; !stands(px, top - 1, pz);) if (--top < low) return NaN
+      for (const low = top - 10; !stands(px, top - 1, pz);) if (--top < low) return NaN
       const high = tops[i * 4 + j] = o.roadTop(px, pz, top) - foot
       if (high + foot !== top) bare = false
       mean += high / 16; alongX += (i - 1.5) * high / 20; alongZ += (j - 1.5) * high / 20
@@ -927,18 +927,19 @@ export function person(o: {
     return mean + foot
   }
   /**
-   * How far down the road takes a body that runs down it, `seconds` on from where the core last said it is, or NaN where it
-   * does not. The road lies up to a cell lower than the tops of its cells, and those stop a body only now and then (#3167).
+   * How far up or down the road takes a body that runs on it, `seconds` on from where the core last said it is, or NaN where it
+   * does not. It lies up to a cell lower than the tops of its cells, which stop a body going down only now and then, and a
+   * late answer leaves more of it to go than `RISE_ON` (#3167).
    */
-  const downRoad = (seconds: number): number => {
-    if (!drew || off || !(going[1] < 0) || seconds <= 0) return NaN
+  const alongRoad = (seconds: number): number => {
+    if (!drew || off || !going[1] || seconds <= 0) return NaN
     const foot = drew[1] - com[1] - LEG
     if (roadOf !== drew) { roadOf = drew; roadWas = roadUnder(drew[0], foot, drew[2]) }
     // (On a car, or held up by anything else, it is not the road that it stands on.)
     if (!(Math.abs(roadWas - foot) < 1)) return NaN
     const by = roadUnder(drew[0] + onBy[0], foot, drew[2] + onBy[2]) - roadWas
     // (A road that is all but level is at the tops of its cells.)
-    return by / seconds < -LEVEL && Math.abs(by / seconds - going[1]) < WITH_ROAD ? by : NaN
+    return by * going[1] > 0 && Math.abs(by / seconds) > LEVEL && Math.abs(by / seconds - going[1]) < WITH_ROAD ? by : NaN
   }
   /** How far on from where the core last said the body is to be drawn this frame: never into what stands, nor into a car or a person. */
   const drawOn = (dt: number): readonly [number, number, number] => {
@@ -951,8 +952,8 @@ export function person(o: {
     for (const a of [0, 2, 1] as const) {
       let by = going[a] * seconds + settling[a]
       if (a === 1 && !off) by = Math.max(-RISE_ON, Math.min(RISE_ON, by))
-      const road = a === 1 ? downRoad(seconds) : NaN
-      onBy[a] = Number.isNaN(road) ? until([drew[0] + onBy[0], drew[1] + onBy[1], drew[2] + onBy[2]], a, by) : road
+      const road = a === 1 ? alongRoad(seconds) : NaN
+      onBy[a] = road < 0 ? road : until([drew[0] + onBy[0], drew[1] + onBy[1], drew[2] + onBy[2]], a, Number.isNaN(road) ? by : road)
     }
     if (footPushOut && !flying() && (onBy[0] || onBy[2])) {
       const out = footPushOut(drew[0] + onBy[0], drew[1] + onBy[1] - com[1] - LEG, drew[2] + onBy[2], 3.5, pushed), long = out ? Math.hypot(out[0], out[2]) : 0

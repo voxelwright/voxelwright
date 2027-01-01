@@ -1,4 +1,4 @@
-// Someone who runs down a street is drawn evenly over it (#3167). The body rides the surveyed road, which lies up to a cell
+// Someone who runs up or down a street is drawn evenly over it (#3167). The body rides the surveyed road, which lies up to a cell
 // lower than the cells that hold it, and the page drew it on between two answers of the solver only as far down as the tops
 // of those cells: in some frames and not in others. The real controller, core and road, with the solver's answers late.
 //
@@ -111,14 +111,14 @@ if (import.meta.main) {
   const failures: string[] = [], kept: object[] = []
   const check = (ok: boolean, what: string) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
   const now = (i: number) => i % 7 === 3 ? 2 : 1
-  for (const percent of [15, 22]) for (const fps of [30, 60, 120]) for (const [name, late] of [['on time', () => 1], ['a frame late', () => 2], ['a frame late now and then', now]] as const) {
-    const rows = run({ percent, fps, late }), drawn = changes(rows, (r) => r.drawn[1]! - r.road), body = itself(rows)
-    const behind = most(changes(rows, (r) => r.eye - r.road)), head = most(changes(run({ percent, fps, late, head: true }), (r) => r.eye - r.road))
-    kept.push({ percent, fps, name, p95: nearly(drawn), most: most(drawn), body, behind, head })
+  for (const way of ['down', 'up'] as const) for (const percent of [15, 22]) for (const fps of [30, 60, 120]) for (const [name, late] of [['on time', () => 1], ['a frame late', () => 2], ['a frame late now and then', now]] as const) {
+    const rows = run({ percent, fps, late, way }), drawn = changes(rows, (r) => r.drawn[1]! - r.road), body = itself(rows)
+    const behind = most(changes(rows, (r) => r.eye - r.road)), head = most(changes(run({ percent, fps, late, way, head: true }), (r) => r.eye - r.road))
+    kept.push({ way, percent, fps, name, p95: nearly(drawn), most: most(drawn), body, behind, head })
     // (A survey in whole cells is a road in waves, and at few frames a second the body itself rises and sinks a little on them.)
-    check(most(drawn) <= Math.max(0.3, body + 0.1), `down ${percent} % at ${fps} Hz, answers ${name}: the drawn feet change by ${nearly(drawn).toFixed(2)} (95 %), ${most(drawn).toFixed(2)} cm at most, the body by ${body.toFixed(2)}; the eye behind by ${behind.toFixed(2)}, in the head by ${head.toFixed(2)}`)
+    check(most(drawn) <= Math.max(0.3, body + 0.1), `${way} ${percent} % at ${fps} Hz, answers ${name}: the drawn feet change by ${nearly(drawn).toFixed(2)} (95 %), ${most(drawn).toFixed(2)} cm at most, the body by ${body.toFixed(2)}; the eye behind by ${behind.toFixed(2)}, in the head by ${head.toFixed(2)}`)
   }
-  // It is the road that is followed and nothing else: over bare cells, beside a kerb, down a stair, up a hill, on the level and
+  // It is the road that is followed and nothing else: over bare cells, beside a kerb, down a stair, on the level and
   // in the air all is drawn as by a page that knows of no road.
   const box = (x0: number, y0: number, y1: number, z0: number, z1: number) => { const rows: number[] = []; for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) rows.push(x0, 550, y, z, 8 | (30 << 8)); return rows }
   const laid = (boxes: number[][]) => { const rows = boxes.flat(); return [1, rows.length / 5, ...rows] }
@@ -127,10 +127,10 @@ if (import.meta.main) {
     ['a bare floor laid on the hill', { percent: 15, lay: laid([box(450, 120, 138, 740, 780)]) }, (r) => r.drawn[2]! > 742 && r.drawn[2]! < 778],
     ['a kerb beside the way down', { percent: 15, lay: laid(Array.from({ length: 180 }, (_, i) => box(501, 20 + hill(620 + i), 23 + hill(620 + i), 620 + i, 621 + i))) }, (r) => r.drawn[2]! < 798],
     ['a stair down the hill', { percent: 15, lay: laid(Array.from({ length: 20 }, (_, i) => box(450, 110, 139 - i, 772 - 8 * i, 780 - 8 * i))) }, (r) => r.drawn[2]! > 622 && r.drawn[2]! < 778],
-    ['the way up', { percent: 15, way: 'up' }, () => true],
     ['the level', { percent: 0 }, () => true],
     ['a jump on the level', { percent: 0, jumpAt: 1.5 }, () => true],
     ['the air over the hill', { percent: 15, jumpAt: 1.5 }, (r) => r.air],
+    ['the air on the way up', { percent: 15, way: 'up', jumpAt: 1.5 }, (r) => r.air],
   ]
   for (const [what, o, there] of same) for (const fps of [30, 60, 120]) {
     const a = run({ ...o, fps, late: now }), b = run({ ...o, fps, late: now, blind: true }), over = a.map((_, i) => i).filter((i) => there(a[i]!) && there(b[i]!))
