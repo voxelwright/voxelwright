@@ -22,7 +22,7 @@ import { sampleClipPose, stepCharacterAnim } from '../characters/character-anim.
 import { forwardKinematics, limbRigFor } from '../characters/character-ik.ts'
 import { wearMotion } from '../characters/motion-match.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
-import { file, player } from './motion/cast.mjs'
+import { file, player, roster } from './motion/cast.mjs'
 import { course } from './motion/course.mjs'
 import { diagnose } from './motion/doctor.mjs'
 import { replay } from './motion/replay.mjs'
@@ -437,4 +437,61 @@ console.log('character-turns: ok')
   console.log(`sprint turns going over to a jog's with a shoe down, ${seen}: the toe moves ${most.toFixed(1)} cm in that frame at the most${where && ` (${where})`}`)
   assert.ok(seen >= 15, `only ${seen} sprint turns went over to a jog's with a shoe down`)
   assert.ok(most < MOVES, `a shoe that stands moves ${most.toFixed(1)} cm in the frame of a change of take (${MOVES} allowed): ${where}`)
+}
+
+// ── A shoe the next take has in the air is let go without a snap of the knee (#2962) ──
+// Held for the one frame of the change, a shoe already on its way up drew the leg out straight and let it back: 54, 24 and 58 degrees in three
+// frames. Read where a shoe has just been let go (three frames from the change or from the end of its contact): how much further the knee is
+// straightened than in the frames on both sides. MAIN is the worst of a sprint turned straight back before shoes were held through a change.
+{
+  const MAIN = { 30: 17.8, 60: 7.1 }, OVER = 2 // degrees
+  const set = parseMotionSet(file('sf/characters/player.mot'))
+  for (const body of [player, roster.find((a) => a.name === 'style-c')]) for (const fps of [30, 60]) {
+    const asset = wearMotion(body, set, sampleClipPose), rig = limbRigFor(asset), q = fps / 60
+    let most = 0, where = '', seen = 0
+    for (const [there, back] of [['KeyW', 'KeyS'], ['KeyA', 'KeyD']]) for (let moment = 0; moment < 48; moment += 2) {
+      const go = (70 + moment) * q, c = course({ asset, slope: 0, fps }), drawn = []
+      for (let i = 0; i < go + 66 * q; i++) {
+        const { inst } = c.step(i < 20 * q ? [] : ['ShiftLeft', i < go ? there : back]), w = inst.worldMats, now = inst.matcher?.now
+        drawn.push({ cuts: now?.cuts, contacts: now?.contacts ?? 0, take: now && set.takes[now.take].name, knees: [rig.legL, rig.legR].map((leg) => {
+          const [h, k, a] = leg.map((n) => w.slice(n * 16 + 12, n * 16 + 15)), long = (x, y) => Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2])
+          const upper = long(h, k), lower = long(k, a)
+          return Math.acos(Math.max(-1, Math.min(1, (long(h, a) ** 2 - upper ** 2 - lower ** 2) / (2 * upper * lower)))) * 180 / Math.PI
+        }) })
+      }
+      for (const [k, shoe] of [3, 12].entries()) for (let i = Math.ceil(go), since = 3; i < drawn.length - 1; i++) {
+        const [was, is, then] = [drawn[i - 1], drawn[i], drawn[i + 1]]
+        since = is.contacts & shoe ? 3 : was.contacts & shoe || is.cuts !== was.cuts ? 0 : since + 1
+        if (since > 2) continue
+        seen++
+        const snaps = Math.min(was.knees[k], then.knees[k]) - is.knees[k]
+        if (snaps > most) { most = snaps; where = `${there} to ${back}, moment ${moment}, frame ${i - Math.ceil(go)}, ${k ? 'right' : 'left'} knee ${[was, is, then].map((f) => f.knees[k].toFixed(0)).join(', ')}, ${was.take} to ${is.take}` }
+      }
+    }
+    console.log(`${asset.name} at ${fps} Hz, ${seen} frames of shoes let go in a sprint turn: a knee straightens and bends again by ${most.toFixed(1)} degrees at the most (${where})`)
+    assert.ok(seen > 200, `only ${seen} frames of shoes let go`)
+    assert.ok(most < MAIN[fps] + OVER, `${asset.name} at ${fps} Hz: a knee snaps straight and back by ${most.toFixed(1)} degrees as its shoe is let go (${MAIN[fps] + OVER} allowed): ${where}`)
+  }
+}
+
+// ── A frame drawn twice at one moment leaves the turn as it was (#2962) ──
+// The second drawing took the toes to stand still, so a swinging one was held at the next change of take, 17 cm from where it goes.
+{
+  const asset = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose), rig = limbRigFor(asset)
+  let apart = 0, lost = 0, where = ''
+  for (const [there, back] of [['KeyW', 'KeyS'], ['KeyA', 'KeyD']]) for (let moment = 0; moment < 48; moment += 6) {
+    const once = course({ asset, slope: 0 }), twice = course({ asset, slope: 0 }), go = 70 + moment
+    for (let i = 0; i < go + 50; i++) {
+      const keys = i < 20 ? [] : ['ShiftLeft', i < go ? there : back], a = once.step(keys).inst, { inst: b, p, anchor, t } = twice.step(keys), goes = b.toesGo.slice()
+      stepCharacterAnim(b, p, anchor, t)
+      for (let k = 0; k < 6; k++) lost = Math.max(lost, Math.abs(goes[k] - b.toesGo[k]))
+      for (const n of [rig.toeL, rig.toeR]) {
+        const off = 10 * Math.hypot(...[12, 13, 14].map((k) => a.worldMats[n * 16 + k] - b.worldMats[n * 16 + k]))
+        if (off > apart) { apart = off; where = `${there} to ${back}, moment ${moment}, frame ${i - go}` }
+      }
+    }
+  }
+  console.log(`every frame of a sprint turn drawn twice: a toe is ${apart.toFixed(3)} cm from where it is drawn once at the most, and loses ${lost.toFixed(1)} cells a second`)
+  assert.ok(apart < 0.1, `drawn twice, a toe is ${apart.toFixed(1)} cm off: ${where}`)
+  assert.ok(lost < 1e-6, `drawn twice, a toe's speed changes by ${lost.toFixed(1)} cells a second`)
 }

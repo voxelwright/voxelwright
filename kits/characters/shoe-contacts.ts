@@ -8,7 +8,7 @@ const MAX_GRADE = 0.45, RELIEF = 0.18
 
 // A missing deck or unloaded column can echo the reference height. At that
 // exact height check that the surface stays put when the reference moves.
-function surface(ground: Ground, x: number, z: number, ref: number): number {
+export function surface(ground: Ground, x: number, z: number, ref: number): number {
   const y = ground(x, z, ref)
   return y === ref && ground(x, z, ref + 0.25) === ref + 0.25 ? NaN : y
 }
@@ -95,8 +95,9 @@ function continuousRoad(ground: Ground, ref: number, x: number, y: number, z: nu
   return true
 }
 
-export function sampleShoeContacts(out: ShoeContacts, samples: Float32Array, joints: Float32Array, base: number,
-  model: Float32Array, anchor: readonly number[], ground: Ground): void {
+const buffer = { points, count: 0 }
+/** World positions of the skinned shoe samples, packed as side, x, y, z. Reused on the next call. */
+export function skinShoes(samples: Float32Array, joints: Float32Array, base: number, model: Float32Array, anchor: ArrayLike<number>) {
   let count = 0
   for (let i = 0; i < samples.length && samples[i] >= 3; i += 12) {
     if (count === points.length) {
@@ -115,6 +116,14 @@ export function sampleShoeContacts(out: ShoeContacts, samples: Float32Array, joi
     points[count++] = samples[i]
     for (let k = 0; k < 3; k++) points[count++] = anchor[k] + model[12+k] + model[k]*x + model[4+k]*y + model[8+k]*z
   }
+  buffer.points = points
+  buffer.count = count
+  return buffer
+}
+
+export function sampleShoeContacts(out: ShoeContacts, samples: Float32Array, joints: Float32Array, base: number,
+  model: Float32Array, anchor: readonly number[], ground: Ground): void {
+  const { count } = skinShoes(samples, joints, base, model, anchor)
   if (!count) return
   out.known = true
   const ref = anchor[1] + model[13]
