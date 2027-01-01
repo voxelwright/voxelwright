@@ -403,9 +403,8 @@ interface HeldShoe {
   quick: boolean
   /** How high the step has it (world cells). */
   up: number
-  /** The ground it stands on (world height), NaN while it does not, the body's own height then, and how far the shoe is still under ground
-   * that came up below it (model cells) (`standsOn`). */
-  floor: number; bodyAt: number; under: number
+  /** The ground last asked for under it and the body's own height then (world), and how far it is still behind ground that stepped up (`risesWith`). */
+  floor: number; bodyAt: number; behind: number
 }
 
 /**
@@ -567,7 +566,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     treads: 0, shoeUp: [0, 0],
     offX: 0,
     offZ: 0,
-    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0, floor: NaN, bodyAt: NaN, under: 0 }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0, floor: NaN, bodyAt: NaN, under: 0 }],
+    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0, floor: NaN, bodyAt: NaN, behind: 0 }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0, floor: NaN, bodyAt: NaN, behind: 0 }],
     beforeShoes: new Float32Array(24),
     toesAt: new Float64Array(6),
     toesGo: new Float64Array(6),
@@ -1698,47 +1697,25 @@ function sampleFootGround(
   return Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (best - py) / scale))
 }
 
-/** How fast a shoe that stands comes up with a step that is suddenly under it (world cells a second): a cell in five frames of sixty. */
+/** How fast a shoe that stands goes up with ground that steps up under it (world cells a second): a cell in five frames of sixty. */
 const COMES_UP = 12
 /** The steepest road (rise over run) that counts as level there. A steeper one has no step in it, only its own climb from one shoe to the other. */
 const ROAD_LEVEL = 0.05
 
-/** The ground under a shoe held where it stands, over the body's own (model cells): under its ball and the toes ahead of it, and under its
- * heel by as much as that is not lifted over it. -Infinity where there is none. */
-function heldGround(inst: CharacterAnimInstance, p: Person, k: 0 | 1, scale: number): number {
-  const rig = limbRigFor(inst.asset), leg = k ? rig.legR : rig.legL, toe = k ? rig.toeR : rig.toeL, { x, z } = inst.shoes[k]
-  if (!leg || toe < 0 || !p.footGround) return -Infinity
-  const wm = inst.worldMats, a = leg[2] * 16 + 12, t = toe * 16 + 12, c = Math.cos(inst.facing), s = Math.sin(inst.facing)
-  // From the heel's joint to the ball of the foot, along the ground.
-  const mx = (wm[t] - wm[a]) * scale, mz = (wm[t + 2] - wm[a + 2]) * scale, dx = c * mx - s * mz, dz = s * mx + c * mz
-  const at = (part: number): number => {
-    const g = p.footGround!(x + part * dx, z + part * dz, p.at[1])
-    return Number.isFinite(g) && Math.abs(g - p.at[1]) <= FOOT_GROUND_IGNORE ? (g - p.at[1]) / scale : -Infinity
-  }
-  const up = Math.max(0, wm[a + 1] - (k ? rig.ankleRY : rig.ankleLY))
-  return Math.min(SLOPE_HIP_DROP_MAX, Math.max(at(0), at(TOES_AHEAD), at(-1) - up))
-}
-/** How far the toes go on past the ball, in lengths from heel to ball. */
-const TOES_AHEAD = 0.4
-
-/** A shoe that stands is not put up on a step that is not under it: its take goes on without it and its heel comes round in the air, and where
- * either crossed a kerb the shoe went up on it in one frame without having moved (#2962). `d` is the ground asked for under the take's shoe over
- * the body's own (model cells). A step up from what the shoe stands on, it counts only as far as it is under the shoe itself. Ground that does
- * come up under it, a stair it was set into or a block put there, takes it along over a few frames. */
-function standsOn(inst: CharacterAnimInstance, p: Person, k: 0 | 1, d: number, scale: number, dt: number, anew: boolean): number {
-  const shoe = inst.shoes[k], y = p.at[1], off = ROAD_OFF / scale
-  shoe.under = anew ? 0 : Math.max(0, shoe.under - COMES_UP / scale * dt)
-  if (anew || !inst.matched || p.aloft || !(inst.matcher!.now.contacts & SHOE_CONTACT[k])) { shoe.floor = NaN; return d - shoe.under }
-  let to = d
-  if (shoe.on && !Number.isNaN(shoe.floor)) {
-    const stood = (shoe.floor - y) / scale
-    if (!shoe.step && d - stood > off) to = Math.min(d, Math.max(stood, heldGround(inst, p, k, scale)))
+/** A shoe that stands goes up over a few frames, not in one, where the ground asked for under its take's shoe steps up (#2962): it did, by up to
+ * 12 cm, as the take or the heel crossed the edge of a kerb beside it. `d` is that ground over the body's own (model cells). Only how far the shoe
+ * is still behind it is kept, and that runs out: whatever the ground is, the shoe is on it within a twelfth of a second. */
+function risesWith(inst: CharacterAnimInstance, p: Person, k: 0 | 1, d: number, scale: number, dt: number, anew: boolean): number {
+  const shoe = inst.shoes[k], y = p.at[1], now = y + d * scale
+  if (anew || !inst.matched || p.aloft || !shoe.on || !(inst.matcher!.now.contacts & SHOE_CONTACT[k])) shoe.behind = 0
+  else {
     // (Not ground that lifts the body too, nor a body that steps down beside the shoe.)
-    const came = Math.min(to - stood, to - (shoe.floor - shoe.bodyAt) / scale)
-    if (Math.abs(came) > off) shoe.under = Math.max(0, Math.min(1 / scale, shoe.under + came))
+    const up = Math.min(now - shoe.floor, now - y - (shoe.floor - shoe.bodyAt))
+    shoe.behind = Math.max(0, shoe.behind - COMES_UP * dt)
+    if (Math.abs(up) > ROAD_OFF) shoe.behind = Math.max(0, Math.min(1, shoe.behind + up))
   }
-  shoe.floor = y + to * scale; shoe.bodyAt = y
-  return to - shoe.under
+  shoe.floor = now; shoe.bodyAt = y
+  return d - shoe.behind / scale
 }
 
 /**
@@ -1942,7 +1919,7 @@ function adjustPose(
       // height over the road, and lies along it.
       const along = !!p.footMotion && roadUnder(inst, p)
       const anew = snapImmediate || teleported || along && Math.hypot(road[3], road[4]) > ROAD_LEVEL
-      const dL = standsOn(inst, p, 0, askL, scale, dt, anew), dR = standsOn(inst, p, 1, askR, scale, dt, anew)
+      const dL = risesWith(inst, p, 0, askL, scale, dt, anew), dR = risesWith(inst, p, 1, askR, scale, dt, anew)
       const climb = (node: number): number => road[0] + road[1] * wm[node * 16 + 12] + road[2] * wm[node * 16 + 14]
       const atL = climb(rig.legL[2]), atR = climb(rig.legR[2])
       const overL = dL - Math.max(atL, rig.toeL < 0 ? atL : climb(rig.toeL)), overR = dR - Math.max(atR, rig.toeR < 0 ? atR : climb(rig.toeR))

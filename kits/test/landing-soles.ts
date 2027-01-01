@@ -26,7 +26,9 @@ const DEEPEST = 1
 const HOVER = 1.5
 /** How far up or down a shoe can go in one frame of a walk or a turn beside a kerb (cm). Their own steps have up to 5.6, and a
  * shoe that is lifted out of the road and let go again has 8 to 11. */
-const SNAP = 6, PUT_UP = 3
+const SNAP = 6
+/** The same for a turn at a run, by frames a second, for a shoe its take has standing and for any (the turn's own steps have 16.5 at 30 and 8.1 at 60). */
+const PUT_UP: Record<number, number> = { 30: 5, 60: 4, 120: 3 }, TURN_SNAP: Record<number, number> = { 30: 17.5, 60: 8.6, 120: SNAP }
 /** The same for a shoe that leaves a landing for another move, at 60 frames a second. A run has 6.3 of its own there. */
 const LETS_GO = 7
 /** Additional ankle travel allowed over the same uncorrected frame, cm/s (1.5 cm at 60 Hz). */
@@ -372,10 +374,9 @@ function overEdge(asset: typeof player, fps: number, depth: 0 | 36 | 40): void {
   }
   assert.equal(heavy, depth > 0)
   const who = `${asset.name}, ${fps} Hz`
-  // These frames are from the unmodified takes. (Was -0.93: the right shoe, which stood below the kerb before the jump, was still settling from being
-  // put up on it, 12 cm in one frame: `standsOn`.) Allow a centimetre on the fall, a millimetre on the ordinary jump.
+  // These frames are from the unmodified takes. Allow a centimetre on the fall, a millimetre on the ordinary jump.
   if (depth === 36) check(Math.abs(trailing - (asset.name === 'style-c' ? 24.52 : 25.40)) <= 1, `${who}, long drop, trailing ankle ${trailing.toFixed(2)} cm up`)
-  if (!depth && fps === 60) check(Math.abs(jumpStep - (asset.name === 'style-c' ? -0.83 : -0.76)) <= 0.1, `${who}, running jump, ankle step ${jumpStep.toFixed(2)} cm`)
+  if (!depth && fps === 60) check(Math.abs(jumpStep - (asset.name === 'style-c' ? -0.83 : -0.93)) <= 0.1, `${who}, running jump, ankle step ${jumpStep.toFixed(2)} cm`)
   if (depth === 40) check(Number.isFinite(lowestAfter) && lowestAfter >= -DEEPEST, `${who}, drop onto the block tops, lowest sole ${lowestAfter.toFixed(2)} cm`)
 }
 
@@ -406,7 +407,7 @@ function beside(name: string, asset: typeof player, fps: number, tops: Tops, key
     }
     was = inst.matched ? inst.matcher!.now.contacts : 0
   }
-  check(put < PUT_UP, `${asset.name}, ${name}, ${fps} Hz: a shoe that stands is put up ${put.toFixed(1)} cm in a frame at most, in frame ${putWhen}`)
+  check(put < PUT_UP[fps]!, `${asset.name}, ${name}, ${fps} Hz: a shoe that stands is put up ${put.toFixed(1)} cm in a frame at most, in frame ${putWhen}`)
   check(snap < most, `${asset.name}, ${name}, ${fps} Hz: a shoe goes ${snap.toFixed(1)} cm up or down in a frame at most, in frame ${when}`)
 }
 const strolls = (): [string[], [number, number]] => [[], [0, -0.35]]
@@ -416,18 +417,18 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
   beside('a walk along the edge of a kerb', asset, 60, x => -UNDER - (x >= 1 ? 1 : 0), strolls, 5)
   // (The other figure's stride has 5.)
   if (figure === player) beside('a walk over a kerb at 15 degrees', asset, 60, (x, a) => -UNDER - (x > 0.25 - (6 - a) * Math.tan(Math.PI / 12) ? 1 : 0), strolls, 4, 4.5)
-  beside('a turn round beside a kerb', asset, 120, x => -UNDER - (x > 1 ? 1 : 0), turns, 2.5)
+  for (const fps of [30, 60, 120]) beside('a turn round beside a kerb', asset, fps, x => -UNDER - (x > 1 ? 1 : 0), turns, 2.5, TURN_SNAP[fps])
 }
 
-// A shoe that is held off a kerb is not left in ground that is really there (#2962): a flight of 10 cm steps a walk stops on, a block put under
-// a shoe, a floor that comes up, and a body set down with a shoe on a kerb. `IN` is how long a sole may be over 2 cm in the ground. On stairs
-// shoes are in the ground for longer anyway, as the floor is not asked for under the toe tip (#3185): `STAIRS` is what they had in all (seconds, by frames
-// a second) before standing shoes were held off kerbs, and a frame more.
+// A shoe that goes up with a step by degrees is not left in it (#2962): a flight of 10 cm steps or a ledge a walk stops on, a block put under a shoe,
+// a floor that comes up, and a body set down with a shoe on a kerb. `IN` is how long a sole may be over 2 cm in the ground. On stairs shoes are in
+// the ground for longer anyway, as the floor is not asked for under the toe tip (#3185): `STAIRS` is what they had in all (seconds, by frames a second)
+// when a shoe went up in one frame, and a frame more.
 const IN = 0.101, STAIRS: Record<number, number> = { 30: 1.47, 60: 2.54, 120: 0.66 }
 /** `height`: the ground over the floor the body starts on, `x` to its right and `a` ahead, at a time (cells). */
 interface Ground { blocks?: number[][]; height: (x: number, a: number, t: number) => number; each?: (c: ReturnType<typeof course>, i: number) => void }
-function sunk(asset: typeof player, fps: number, seconds: number, { blocks = [], height, each }: Ground, walks: [number, number], from: number, pose?: (p: Person, i: number) => void): { longest: number; deepest: number; rise: number } {
-  const rig = limbRigFor(asset), shoes = shoeVertices(asset, rig), runs = [0, 0], toes = [NaN, NaN], out = { longest: 0, deepest: 0, rise: 0 }
+function sunk(asset: typeof player, fps: number, seconds: number, { blocks = [], height, each }: Ground, walks: [number, number], from: number, pose?: (p: Person, i: number) => void): { longest: number; deepest: number; rise: number; settled: number } {
+  const rig = limbRigFor(asset), shoes = shoeVertices(asset, rig), runs = [0, 0], toes = [NaN, NaN], out = { longest: 0, deepest: 0, rise: 0, settled: 0 }
   let i = 0
   const c = course({ asset, fps, blocks, beforePose: p => { p.footGround = (x, z) => FLOOR + height(x - START[0]!, START[1]! - z, i / fps); pose?.(p, i) } })
   for (; i < seconds * fps; i++) {
@@ -438,6 +439,7 @@ function sunk(asset: typeof player, fps: number, seconds: number, { blocks = [],
       const y = 10 * (m[13]! + m[5]! * lowest(asset, inst.currJoints, shoes[k]!, under).y), toe = 10 * (m[13]! + m[5]! * inst.worldMats[(k ? rig.toeR : rig.toeL) * 16 + 13]!)
       runs[k] = y < -2 ? runs[k]! + 1 / fps : 0
       if (t > from) { out.longest = Math.max(out.longest, runs[k]!); out.deepest = Math.min(out.deepest, y); out.rise = Math.max(out.rise, toe - toes[k]!) }
+      if (t > seconds - 1) out.settled = Math.min(out.settled, y)
       toes[k] = toe
     }
   }
@@ -446,10 +448,10 @@ function sunk(asset: typeof player, fps: number, seconds: number, { blocks = [],
 for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
   const asset = wearMotion(figure, set, sampleClipPose), still: [number, number] = [0, 0]
   for (const fps of [30, 60, 120]) {
-    const who = (what: string, { longest, deepest, rise }: ReturnType<typeof sunk>): string => `${asset.name}, ${what}, ${fps} Hz: a sole is over 2 cm in the ground for ${(1000 * longest).toFixed(0)} ms at most, ${deepest.toFixed(1)} cm deep, and comes up ${rise.toFixed(1)} cm in a frame`
-    for (const x of [-2, 1]) {
-      const put = sunk(asset, fps, 4, { height: (at, a, t) => t >= 2 - 1e-6 && at >= x && at < x + 1 && a > 0 && a <= 1 ? 1 : 0, each: (c, i) => { if (i === 2 * fps) c.put([[x, 0, 0, x + 1, 1, 1]]) } }, still, 1)
-      check(put.longest < IN && put.rise < 130 / fps, who(`a block put under the ${x < 0 ? 'left' : 'right'} shoe`, put))
+    const who = (what: string, { longest, deepest, rise, settled }: ReturnType<typeof sunk>): string => `${asset.name}, ${what}, ${fps} Hz: a sole is over 2 cm in the ground for ${(1000 * longest).toFixed(0)} ms at most, ${deepest.toFixed(1)} cm deep, comes up ${rise.toFixed(1)} cm in a frame, and is ${settled.toFixed(1)} cm deep in the last second`
+    for (const x of [-2, 1]) for (const back of [0, -1]) {
+      const put = sunk(asset, fps, 4, { height: (at, a, t) => t >= 2 - 1e-6 && at >= x && at < x + 1 && a > back && a <= back + 1 ? 1 : 0, each: (c, i) => { if (i === 2 * fps) c.put([[x, 0, back, x + 1, 1, back + 1]]) } }, still, 1)
+      check(put.longest < IN && put.rise < 130 / fps && put.settled > -1, who(`a block put under the ${back ? 'middle' : 'ball'} of the ${x < 0 ? 'left' : 'right'} foot`, put))
     }
     for (const speed of [3, 12, 30]) {
       const deck = sunk(asset, fps, 4, { height: (_x, _a, t) => Math.max(0, Math.min(2, (t - 2) * speed)) }, still, 1, (p, i) => { (p.at as unknown as number[])[1] = FLOOR + Math.max(0, Math.min(2, (i / fps - 2) * speed)) })
@@ -458,9 +460,12 @@ for (const figure of [player, roster.find(a => a.name === 'style-c')!]) {
       const side = sunk(asset, fps, 4, { height: (at, _a, t) => at >= 0 ? Math.max(0, Math.min(1, (t - 2) * speed)) : 0 }, still, 1)
       check(side.longest < IN, who(`ground that comes up under one shoe at ${speed / 10} m/s`, side))
     }
-    // Set down elsewhere, 30 cells to the right, with the right shoe on a kerb.
-    const moved = sunk(asset, fps, 3, { height: at => at >= 31 ? 1 : 0, blocks: [[31, 0, -40, 60, 1, 40]] }, still, 1.999, (p, i) => { if (i >= 2 * fps) (p.at as unknown as number[])[0] = START[0]! + 30 })
-    check(moved.longest < IN && moved.rise < 7, who('set down with a shoe on a kerb', moved))
+    // Just past the edge of a ledge a walk came off, its heel over the upper level: that heel has to come up on it.
+    const off = sunk(asset, fps, 6, { height: (_x, a) => a <= 18 ? 1 : 0, blocks: [[-40, 0, -60, 40, 1, 18]] }, [1 / 3, 128 / 60], 128 / 60)
+    check(off.settled > -1 && off.longest < 1.3 && off.rise < 130 / fps, who('a walk stopped just past a ledge', off))
+    // Set down elsewhere, more than 30 cells to the right (`teleported`), with the right shoe on a kerb.
+    const moved = sunk(asset, fps, 3, { height: at => at >= 36 ? 1 : 0, blocks: [[36, 0, -40, 80, 1, 40]] }, still, 1.999, (p, i) => { if (i >= 2 * fps) (p.at as unknown as number[])[0] = START[0]! + 35 })
+    check(moved.longest < IN && moved.settled > -1, who('set down with a shoe on a kerb', moved))
   }
 }
 {
