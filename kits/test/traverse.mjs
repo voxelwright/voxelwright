@@ -500,6 +500,14 @@ for (const own of [false, true]) {
     assert.ok(!r.did.includes('ledgeClimb'), `a canopy that begins ${behind} cells behind, with a wall ${wall} ahead: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
   }
 
+  // Round a corner onto another wall, they pull themselves up over that one: the move sets off from before it, not from before the first.
+  {
+    const blocks = [...Array.from({ length: 30 }, (_, i) => [-60, i >= 4 ? 0 : 21 + i, 2 + i, 60, 24 + i, 3 + i]), [3, 0, 2, 60, 65, 40]]
+    let frame = 0
+    const r = run({ seconds: 6, blocks, takes: true, keys: (_, c) => { c.pose.yaw = 0.4; const i = frame++; return i < 20 || i > 193 ? [] : ['KeyW', 'Space'] } })
+    assert.ok(r.did.includes('ledgeClimb') && Math.abs(r.end.at[1] - 65) < 1, `from a roof's edge round onto the house beside it, and up: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
+  }
+
   // Where a pull up ends the walker can stand, by the clip that is shipped as by the ruler. `tops`: the top of each cell from the lip in.
   {
     const roof = (tops, more = []) => [...tops.map((h, i) => [-60, h - 3, 2 + i, 60, h, 3 + i]), ...more], line = (rise, n = 30, shift = 0) => Array.from({ length: n }, (_, i) => 24 + Math.floor(i * rise + shift) - Math.floor(shift))

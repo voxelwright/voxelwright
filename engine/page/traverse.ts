@@ -758,7 +758,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     // (No room to hang there, or none on the way up to it.)
     const hangs: Vec3 = [edge[0] - into[0] * HANGS.out, edge[1] - HANGS.under, edge[2] - into[1] * HANGS.out]
     if (!shutAt(asks.feet) && [0.25, 0.5, 0.75, 1].some((u) => shutAt(asks.feet.map((v, a) => v + (hangs[a] - v) * u) as Vec3))) return null
-    return onWall(columns, o.takes(), edge, into, ledge, asks, (e, name) => begin(e, name, { ...asks, feet: [e.at[0] - into[0] * HANGS.out, e.at[1] - HANGS.under, e.at[2] - into[1] * HANGS.out], speed: [0, 0, 0], yaw: yawOf(e.into) }))
+    return onWall(columns, o.takes(), edge, into, ledge, asks, (e, name) => begin(e, name, { ...asks, feet: [e.at[0] - e.into[0] * HANGS.out, e.at[1] - HANGS.under, e.at[2] - e.into[1] * HANGS.out], speed: [0, 0, 0], yaw: yawOf(e.into) }))
   })
   /** What a body on its feet does about what is ahead, if it is near enough; `waits` where it soon will be. */
   const fromGround = (asks: Asks): Move | null => {
