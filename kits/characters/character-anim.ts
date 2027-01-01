@@ -403,6 +403,8 @@ interface HeldShoe {
   quick: boolean
   /** How high the step has it (world cells). */
   up: number
+  /** The ground last asked for under it and the body's own height then (world), and how far it is still behind ground that stepped up (`risesWith`). */
+  floor: number; bodyAt: number; behind: number
 }
 
 /**
@@ -564,7 +566,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     treads: 0, shoeUp: [0, 0],
     offX: 0,
     offZ: 0,
-    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0 }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0 }],
+    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0, floor: NaN, bodyAt: NaN, behind: 0 }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0, floor: NaN, bodyAt: NaN, behind: 0 }],
     beforeShoes: new Float32Array(24),
     toesAt: new Float64Array(6),
     toesGo: new Float64Array(6),
@@ -1695,6 +1697,27 @@ function sampleFootGround(
   return Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (best - py) / scale))
 }
 
+/** How fast a shoe that stands goes up with ground that steps up under it (world cells a second): a cell in five frames of sixty. */
+const COMES_UP = 12
+/** The steepest road (rise over run) that counts as level there. A steeper one has no step in it, only its own climb from one shoe to the other. */
+const ROAD_LEVEL = 0.05
+
+/** A shoe that stands goes up over a few frames, not in one, where the ground asked for under its take's shoe steps up (#2962): it did, by up to
+ * 12 cm, as the take or the heel crossed the edge of a kerb beside it. `d` is that ground over the body's own (model cells). Only how far the shoe
+ * is still behind it is kept, and that runs out: whatever the ground is, the shoe is on it within a twelfth of a second. */
+function risesWith(inst: CharacterAnimInstance, p: Person, k: 0 | 1, d: number, scale: number, dt: number, anew: boolean): number {
+  const shoe = inst.shoes[k], y = p.at[1], now = y + d * scale
+  if (anew || !inst.matched || p.aloft || !shoe.on || !(inst.matcher!.now.contacts & SHOE_CONTACT[k])) shoe.behind = 0
+  else {
+    // (Not ground that lifts the body too, nor a body that steps down beside the shoe.)
+    const up = Math.min(now - shoe.floor, now - y - (shoe.floor - shoe.bodyAt))
+    shoe.behind = Math.max(0, shoe.behind - COMES_UP * dt)
+    if (Math.abs(up) > ROAD_OFF) shoe.behind = Math.max(0, Math.min(1, shoe.behind + up))
+  }
+  shoe.floor = now; shoe.bodyAt = y
+  return d - shoe.behind / scale
+}
+
 /**
  * Model-space corrections laid over the clips (#1083, #1130, #1131, #1176, #1078), on `inst.localR`/`localT`:
  *  - legs turned toward the way an armed body moves, the chest kept on its aim (strafing, backing off);
@@ -1877,10 +1900,10 @@ function adjustPose(
       const py = p.at[1]
       const cosYaw = Math.cos(inst.facing), sinYaw = Math.sin(inst.facing)
       FOOT_ENDS.fill(NaN)
-      const dL = p.footGroundL !== undefined
+      const askL = p.footGroundL !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundL - py) / scale))
         : p.footGround ? sampleFootGround(wm, rig.legL[2], rig.toeL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround, 0, 0, FOOT_ENDS, 0) : 0
-      const dR = p.footGroundR !== undefined
+      const askR = p.footGroundR !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundR - py) / scale))
         : p.footGround ? sampleFootGround(wm, rig.legR[2], rig.toeR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround, 0, 0, FOOT_ENDS, 2) : 0
 
@@ -1895,6 +1918,8 @@ function adjustPose(
       // A swinging shoe's own height takes it over a kerb. A road that climbs is under it all the way: there it keeps that
       // height over the road, and lies along it.
       const along = !!p.footMotion && roadUnder(inst, p)
+      const anew = snapImmediate || teleported || along && Math.hypot(road[3], road[4]) > ROAD_LEVEL
+      const dL = risesWith(inst, p, 0, askL, scale, dt, anew), dR = risesWith(inst, p, 1, askR, scale, dt, anew)
       const climb = (node: number): number => road[0] + road[1] * wm[node * 16 + 12] + road[2] * wm[node * 16 + 14]
       const atL = climb(rig.legL[2]), atR = climb(rig.legR[2])
       const overL = dL - Math.max(atL, rig.toeL < 0 ? atL : climb(rig.toeL)), overR = dR - Math.max(atR, rig.toeR < 0 ? atR : climb(rig.toeR))
