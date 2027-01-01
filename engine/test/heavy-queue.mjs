@@ -106,6 +106,12 @@ try {
     check(s.longestRuns.map(e => e.id).join() === 'first,second,running,legacy,pair' && s.longestRuns[2].runMs === 20 && s.longestRuns[2].ramMb === 400, 'top five runs include running jobs and reservations')
     const sliced = summarizeQueueStats([], [{ id: 'sliced', cls: 'cpu', state: 'running', submitted: 25, started: 35, slices }, { ...paused, started: 35 }], { now: 50 })
     check(sliced.longestRuns.map(e => `${e.id} ${e.runMs}`).join() === 'sliced 23', `a running job in slices counts those before, as its log line will, and a paused one is not running (${JSON.stringify(sliced.longestRuns)})`)
+    const odd = (more) => summarizeQueueStats([], [{ id: 'odd', cls: 'gpu', state: 'running', submitted: 5, ...more }], { now: 50 }).longestRuns.map((e) => e.runMs)
+    for (const [what, more] of Object.entries({
+      'a start after now': { started: 51 }, 'a turn after now': { started: 20, turnAt: 51 }, 'a start after now, with slices': { started: 51, slices },
+      'a start of NaN': { started: NaN }, 'an endless start': { started: -Infinity }, 'a start that is text': { started: 'soon' }, 'a turn of NaN': { started: 20, turnAt: NaN }, 'no start': { started: null },
+    })) check(!odd(more).length, `a running job with ${what} has no run time, not one of 0 (${odd(more)})`)
+    check(isDeepStrictEqual([{ started: 50 }, { started: 20 }, { started: 20, turnAt: 30 }, { started: 50, slices }].map(odd), [[0], [30], [20], [8]]), 'one that began just now has run 0 ms, and others from their turn, with their slices')
     check(s.ram.measuredCount === 3 && s.ram.totalReservedMb === 1800 && s.ram.totalPeakMb === 1200 && s.ram.topOverReserved.map(e => e.overReservedMb).join() === '600,200', 'only positive measured pairs count and only excess reservations rank')
     const waits = [0, 9, 2, 7, 4, 3, 6, 5, 8, 1, -1, NaN, Infinity]
     const sample = summarizeQueueStats(waits.map((n, i) => job(String(i), 'cpu', 10, 20, 30, { waitMs: n, runMs: n, ramMb: i + 1, peakRamMb: 1 })), [], { now: 30 })
@@ -458,7 +464,60 @@ try {
     const one = ask('beam'), oneJson = JSON.parse(ask('beam', '--json').stdout)
     check(one.code === 0 && one.stdout.startsWith('GPU job beam  beam-label [exclusive]  (completed)\n     ran 30 s, 30 s of it beside other GPU jobs\n') && oneJson.sharedMs === 30_000 && !('from' in oneJson), 'overlap <id> still asks after one job')
     check(heavy(env, ['help']).stdout.includes('overlap --from <time>'), 'and the usage names the window')
+    // (Epoch ms may have a fraction.)
+    const sliver = ['--from', '1700000000000.25', '--to', '1700000000000.5'], thin = ask(...sliver), thinJson = JSON.parse(ask(...sliver, '--json').stdout)
+    check(thin.code === 0 && thin.stdout.split('\n')[0].endsWith('  (<1 ms)') && thin.stdout.includes('GPU busy 0 s, shared 0 s   CPU busy 0 s') && thinJson.durationMs === 0.25, `a window under 1 ms is not said to be 0 ms (${thin.stdout.split('\n')[0]}, ${thinJson.durationMs})`)
     check(files() === before, 'none of them changed the queue')
+  }
+
+  // ── --help of every command (#3004: `submit --help` was an unknown kind), which does nothing else; a job's own --help stays the job's ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    // No card to ask: a command that went on to look would fail or wait.
+    const dir = join(home, '.village', 'heavy'), ask = (...args) => heavy({ ...env, VW_HEAVY_VRAM_SEQ: '' }, args)
+    const usage = ask('help').stdout
+    check(usage.startsWith('usage:\n') && [[], ['-h'], ['--help'], ['help', '--help']].every((args) => { const r = ask(...args); return r.code === 0 && r.stdout === usage && r.stderr === '' }), 'help, -h, --help and no argument give the usage')
+    const own = { submit: '--label <text>', cpu: '--alone', gpu: '--ram <mb>', bake: '--prio', status: '--last <n>', stats: '--since <dur>', overlap: '--class gpu|cpu', 'wait-vram': '--streak <n>', wait: '--max <seconds>', cancel: 'cancel <id>', config: 'gpu-slots <n>' }
+    for (const [cmd, says] of Object.entries(own)) {
+      const all = [['help', cmd], [cmd, '--help'], [cmd, '-h']].map((args) => ask(...args)), [{ stdout }] = all
+      check(all.every((r) => r.code === 0 && r.stderr === '' && r.stdout === stdout) && stdout.startsWith(`usage: node engine/heavy.ts ${cmd} `) && stdout.includes(says) && stdout !== usage, `${cmd} --help, ${cmd} -h and help ${cmd} say how it is used (exit ${all.map((r) => r.code).join()})`)
+    }
+    for (const args of [
+      ['submit', 'cpu', '--help'], ['submit', 'cpu', '-h'], ['submit', 'gpu', '--prio', 'high', '--help'], ['submit', '--prio', 'high', '-h'], ['submit', 'cpu', '--help', '--', 'true'], ['cpu', '--label=x', '--alone', '-h', 'true'],
+      ['status', '--json', '--help'], ['status', '--last', '3', '-h'], ['stats', '--since', '2h', '--help'], ['overlap', 'some-id', '--help'], ['overlap', '--from', '-5m', '-h'], ['wait-vram', '9000', '--max', '5', '--help'],
+      ['wait', 'some-id', '--help'], ['wait', 'some-id', '--max', '5', '-h'], ['cancel', 'some-id', '--help'], ['config', 'overlap', 'off', '--help'], ['config', 'gpu-slots', '1', '-h'],
+    ]) {
+      const r = ask(...args)
+      check(r.code === 0 && r.stderr === '' && r.stdout === ask('help', args[0]).stdout, `${args.join(' ')} is only asked for help (exit ${r.code})`)
+    }
+    for (const topic of ['bogus', 'toString']) {
+      const r = ask('help', topic)
+      check(r.code === 2 && r.stdout === '' && r.stderr === `heavy help: unknown command or kind "${topic}"\n${usage}`, `help ${topic} exits 2 with the usage`)
+    }
+    check(!existsSync(dir), 'none of them made a queue, a job or a setting')
+    for (const [args, says] of [[['stats', '--since', '--help'], '--since expects'], [['overlap', '--from', '-h'], 'is not a time'], [['overlap', '--', '--help'], 'unexpected argument']]) {
+      const r = ask(...args)
+      check(r.code === 2 && r.stdout === '' && r.stderr.includes(says), `${args.join(' ')} is no call for help (${r.stderr.trim()})`)
+    }
+
+    const ticket = [
+      [['cpu', '--', 'echo', '--help'], ['echo', '--help'], ''], [['cpu', 'echo', '--help'], ['echo', '--help'], ''], [['cpu', '--', '-h'], ['-h'], ''],
+      [['cpu', '--label', '--help', '--', 'echo', 'ok'], ['echo', 'ok'], '--help'], [['cpu', '--label', '-h', 'echo', '-h'], ['echo', '-h'], '-h'],
+    ]
+    // (Kept in line by a job that never ends, so their tickets can be read.)
+    mkdirSync(join(dir, 'tickets'), { recursive: true })
+    writeFileSync(join(dir, 'tickets', 'first.json'), JSON.stringify({ id: 'first', kind: 'cpu', cls: 'cpu', label: 'first', prio: 1, exclusive: true, alone: true, worktree: home, cwd: home, argv: ['true'], submitted: Date.now() - 1000, started: Date.now(), turnAt: Date.now(), state: 'running', runner: { pid: process.pid, start: null } }))
+    for (const [args, argv, label] of ticket) {
+      const { id } = submit(env, args), t = JSON.parse(readFileSync(join(dir, 'tickets', `${id}.json`), 'utf8'))
+      check(isDeepStrictEqual(t.argv, argv) && t.label === label, `submit ${args.join(' ')} is a job (${JSON.stringify(t.argv)}, label "${t.label}")`)
+      heavy(env, ['cancel', id])
+    }
+    await logged(home, ticket.length)
+    rmSync(join(dir, 'tickets', 'first.json'))
+    for (const args of [['cpu', '--', 'echo', '-h'], ['cpu', 'printf', '%s\\n', '--help'], ['cpu', '--label', '--help', '--', 'echo', 'ok']]) {
+      const r = ask(...args), said = args.at(-1)
+      check(r.code === 0 && r.stdout.includes(`\n${said}\n`) && !r.stdout.includes('usage:') && log(home).at(-1).code === 0, `${args.join(' ')} runs the job (exit ${r.code})`)
+    }
   }
 
   // ── Order: first come first served, a high priority ahead of those waiting, never two at once (overlap off) ──
@@ -1501,13 +1560,13 @@ try {
     const short = 'heavy: note: --ram 11500 MB exceeds current RAM budget (7154 MB available; gpu default is 5120 MB) — '
     is(say(11_500), `${short}this job will wait on main memory until running jobs finish or release RAM`, 'more than there is to give is told of')
     is(say(11_500, { exclusive: true }), `${short}this --exclusive job will wait on main memory and hold back later gpu jobs until it runs`, 'and whom an --exclusive job will hold back')
-    is(say(11_500, { alone: true, exclusive: true }), `${short}this --alone job will wait on main memory and hold back later jobs until it runs`, 'and an --alone one')
+    is(say(11_500, { alone: true, exclusive: true }), `${short}this --alone job waits for running jobs to finish anyway and will hold back later jobs until it runs`, 'and that an --alone one waits for more than memory')
     is(say(11_500, {}, busy, 'gpu', 'new', true), `${short}this job will wait on main memory until running jobs finish or release RAM`, 'also of a label that was measured')
     is(say(7155)?.includes('exceeds'), true, 'one MB over the budget is over it')
     is(say(7154), null, 'all of the budget is not')
-    const large = (mb, times, name = 'gpu new') => `heavy: note: --ram ${mb} MB for ${name} has no prior label history and is ${times}x the gpu default (5120 MB) — omit --ram to use the default and auto-size from runs`
+    const large = (mb, times, name = 'gpu new', fix = 'and auto-size from runs') => `heavy: note: --ram ${mb} MB for ${name} has no prior label history and is ${times}x the gpu default (5120 MB) — omit --ram to use the default ${fix}`
     is(say(11_500, {}, []), large(11_500, '2.2'), 'with nothing running it starts, and is only told that it asks for a lot')
-    is(say(11_500, {}, [{ ...busy[0], state: 'waiting' }], 'gpu', ''), large(11_500, '2.2', 'gpu'), 'so too where jobs only wait, and without a label')
+    is(say(11_500, {}, [{ ...busy[0], state: 'waiting' }], 'gpu', ''), large(11_500, '2.2', 'gpu', '(add --label to auto-size from runs)'), 'so too where jobs only wait; without a label there are no runs to size it from')
     is(say(10_240, {}, []), large(10_240, '2.0'), 'twice the default is a lot')
     is(say(10_239, {}, []), null, 'less is not')
     is(say(11_500, {}, [], 'gpu', 'new', true), null, 'nor is anything once its label was measured')

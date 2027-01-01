@@ -31,6 +31,7 @@
 //   node engine/heavy.ts wait-vram <mb> [--streak <n>] [--interval <sec>] [--max <sec>] [--json]   # before submitting: until the card has that much free, outside the queue
 //   node engine/heavy.ts cancel <id>
 //   node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
+//   node engine/heavy.ts help [<command>|<kind>]          # also <command> --help or -h; one after the job's own command, or after --, is the job's
 //
 // `status`, and `wait` while it waits, say why each waiting job has not begun, by the rules it is held back by, and
 // which jobs behind it could start now if it were not in line (`blockedReadyBehind`). `submit` says on stderr when a
@@ -130,7 +131,7 @@ interface SubmitOptions {
 /** The queue's own flags as they were typed. */
 export interface HeavyFlags {
   prio?: string; label?: string; max?: string; last?: string; vram?: string; ram?: string
-  inputs?: string[]; outputs?: string[]; json?: boolean; exclusive?: boolean; alone?: boolean
+  inputs?: string[]; outputs?: string[]; json?: boolean; exclusive?: boolean; alone?: boolean; help?: boolean
 }
 
 const SELF = fileURLToPath(import.meta.url)
@@ -1313,8 +1314,9 @@ export function summarizeQueueStats(logged: LogEntry[], tickets: Ticket[], { now
     const { id, cls, label, alone, exclusive } = job
     const state = 'state' in job ? job.state : 'completed'
     const waitMs = 'waitMs' in job ? job.waitMs : state === 'waiting' ? now - job.submitted : null
-    // With the slices before this one, as the log will have it.
-    const runMs = 'runMs' in job ? job.runMs : state === 'running' && (job.turnAt ?? job.started) != null ? unionMs(runSpans(job, now)) : null
+    // With the slices before this one, as the log will have it. Not known where the clock puts its start after now.
+    const ranFrom = job.turnAt ?? job.started, begun = state === 'running' && ranFrom != null && Number.isFinite(ranFrom) && ranFrom <= now
+    const runMs = 'runMs' in job ? job.runMs : begun ? unionMs(runSpans(job, now)) : null
     return { id, cls, label, state, alone: !!alone, exclusive: !!exclusive, waitMs, runMs, peakRamMb: job.peakRamMb ?? null, ramMb: job.ramMb ?? null }
   })
   const top = (key: 'waitMs' | 'runMs') => rows.filter(e => validMs(e[key])).sort((a, b) => Number(b[key]) - Number(a[key])).slice(0, 5)
@@ -1402,7 +1404,7 @@ function overlapWindow(args: string[]) {
   const live = liveTickets({ readOnly: true }), entries = readLog()
   const found = findWindowOverlaps(from, to, entries, live, { cls, now })
   if (given.has('--json')) { console.log(JSON.stringify(found, null, 2)); return 0 }
-  const took = (ms: number) => (ms > 0 && ms < 1000 ? `${Math.round(ms)} ms` : secs(ms))
+  const took = (ms: number) => (ms > 0 && ms < 1 ? '<1 ms' : ms > 0 && ms < 1000 ? `${Math.round(ms)} ms` : secs(ms))
   console.log([
     `Window  ${new Date(from).toISOString()} – ${new Date(to).toISOString()}  (${took(found.durationMs)})`,
     `     GPU busy ${took(found.gpuBusyMs)}, shared ${took(found.gpuSharedMs)}   CPU busy ${took(found.cpuBusyMs)}`,
@@ -1758,13 +1760,13 @@ export function submitBudgetAdvice(kind: string, label: string, reservedMb: numb
   const k = KINDS[kind], budget = ramBudget(live, cfgOrOverlap, ram, now, heldRam)
   // (With none running the first job starts whatever it asks for.)
   if (budget && reservedMb > budget.availableForNewMb && live.some((o) => o.state === 'running')) {
-    const then = alone ? 'this --alone job will wait on main memory and hold back later jobs until it runs'
+    const then = alone ? 'this --alone job waits for running jobs to finish anyway and will hold back later jobs until it runs'
       : exclusive ? `this --exclusive job will wait on main memory and hold back later ${k.cls} jobs until it runs`
         : 'this job will wait on main memory until running jobs finish or release RAM'
     return `heavy: note: --ram ${reservedMb} MB exceeds current RAM budget (${budget.availableForNewMb} MB available; ${kind} default is ${k.ramMb} MB) — ${then}`
   }
   if (measured || reservedMb < 2 * k.ramMb) return null
-  return `heavy: note: --ram ${reservedMb} MB for ${kind}${label ? ` ${label}` : ''} has no prior label history and is ${(reservedMb / k.ramMb).toFixed(1)}x the ${kind} default (${k.ramMb} MB) — omit --ram to use the default and auto-size from runs`
+  return `heavy: note: --ram ${reservedMb} MB for ${kind}${label ? ` ${label}` : ''} has no prior label history and is ${(reservedMb / k.ramMb).toFixed(1)}x the ${kind} default (${k.ramMb} MB) — omit --ram to use the default ${label ? 'and auto-size from runs' : '(add --label to auto-size from runs)'}`
 }
 
 const WAIT_VRAM_USAGE = 'node engine/heavy.ts wait-vram <mb> [--streak <n>] [--interval <sec>] [--max <sec>] [--json]'
@@ -1903,7 +1905,7 @@ function cancel(id: string) {
   return 0
 }
 
-/** Parses `[--prio p] [--label l] [--vram mb] [--ram mb] [--exclusive] [--alone] [--max s] [--last n] [--json] [--] rest`. */
+/** Parses `[--prio p] [--label l] [--vram mb] [--ram mb] [--exclusive] [--alone] [--max s] [--last n] [--json] [--help] [--] rest`. What comes after the first word that is none of these is `rest`, so a `--help` there is the job's own. */
 export function parseHeavyArgs(argv: string[]) {
   const opts: HeavyFlags = {}, rest: string[] = []
   let i = 0
@@ -1916,30 +1918,123 @@ export function parseHeavyArgs(argv: string[]) {
     if (a === '--json') { opts.json = true; continue }
     if (a === '--exclusive') { opts.exclusive = true; continue }
     if (a === '--alone') { opts.alone = true; continue }
+    if (a === '-h' || a === '--help') { opts.help = true; continue }
     break
   }
   rest.push(...argv.slice(i))
   return { opts, rest }
 }
 
+const JOB_FLAGS = '[--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>'
+const KIND_LIST = Object.entries(KINDS).map(([k, v]) => `${k} (${v.cls}${v.vramMb ? `, ${v.vramMb} MB` : ''}, ram ${v.ramMb} MB)`).join(', ')
+const JOB_HELP = `  --prio high|normal|low   place in line (default normal)
+  --label <text>           name of the job; without --ram, its last runs under this label say how much main memory to keep for it
+  --vram <mb>              GPU memory to keep for it (default: its kind's)
+  --ram <mb>               main memory to keep for it (default: its label's last runs, else its kind's)
+  --exclusive              no other job of its class (gpu or cpu) beside it
+  --alone                  no other job of the queue beside it
+  --input, --output <path> a file it reads or writes, for its record (repeatable)
+  --                       the end of these options: all after it is the job's own, a --help too
+kinds: ${KIND_LIST}
+bake, capture and fair take their script's arguments; the others take a whole command.`
+
+/** Each command's help, and which of its options take a value: see `asksHelp`. */
+const COMMANDS: Record<string, { usage: string[]; about: string; values?: string[] }> = {
+  submit: { usage: [`node engine/heavy.ts submit <kind> ${JOB_FLAGS}`], about: `Puts a job in the queue, prints its id as JSON and returns at once.\n${JOB_HELP}` },
+  wait: {
+    usage: ['node engine/heavy.ts wait <id> [--max <seconds>]'], values: ['--max'],
+    about: `Waits for a job to end, prints the end of its output and exits with its code.
+  --max <seconds>   give up waiting after that long and exit ${STILL_GOING}: it is still queued or running, so wait again (default: no limit)`,
+  },
+  status: {
+    usage: ['node engine/heavy.ts status [--last <n>] [--json]'], values: ['--last'],
+    about: `What runs, what waits and why, who holds the GPU turns, and the last jobs that ended.
+  --last <n>   how many ended jobs to list (default 10)
+  --json       the same as data`,
+  },
+  stats: {
+    usage: ['node engine/heavy.ts stats [--since <dur>] [--json]'], values: ['--since'],
+    about: `Wait and run times, how busy the queue was, and the longest and most over-reserved jobs.
+  --since <dur>   how far back: a positive duration in s, m, h or d (30m, 2.5h, 7d), or all (default 1h)
+  --json          the same as data`,
+  },
+  overlap: {
+    usage: ['node engine/heavy.ts overlap <id> [--json]', WINDOW_USAGE], values: ['--from', '--to', '--class'],
+    about: `Which jobs ran beside one job, or in a window of time, and for how long.
+  --from, --to <time>   ISO-8601 with timezone, epoch ms, -<duration> (-10m) or now (--to is now unless given)
+  --class gpu|cpu       list the jobs of this class alone
+  --json                the same as data`,
+  },
+  'wait-vram': {
+    usage: [WAIT_VRAM_USAGE], values: ['--streak', '--interval', '--max'],
+    about: `Before submitting: waits until the card has <mb> MB free. Takes no place in the queue.
+  --streak <n>       readings in a row that must have it (default 3)
+  --interval <sec>   time between readings (default 5)
+  --max <sec>        give up after that long and exit ${STILL_GOING} (default: no limit)
+  --json             the outcome as data`,
+  },
+  cancel: { usage: ['node engine/heavy.ts cancel <id>'], about: 'Stops a running job, or takes a waiting one out of the queue.' },
+  config: {
+    usage: ['node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]'],
+    about: `Prints the queue's settings as JSON, or changes one for the whole machine.
+  overlap on|off       jobs side by side, or one at a time (off also sets both slots to 1)
+  gpu-slots <n>        most GPU jobs at once (1 or more)
+  cpu-slots <n>        most CPU jobs at once (1 or more)
+  vram-headroom <mb>   GPU memory to leave free
+  ram-headroom <mb>    main memory to leave free`,
+  },
+}
+
 const USAGE = `usage:
-  node engine/heavy.ts submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>
-  node engine/heavy.ts wait <id> [--max <seconds>]   (exit ${STILL_GOING}: still queued or running)
-  node engine/heavy.ts <kind> [--prio ...] [--label ...] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--] <args...>   (submit and wait)
-  node engine/heavy.ts status [--last <n>] [--json]
-  node engine/heavy.ts stats [--since <dur>] [--json]   (default 1h, positive duration in s/m/h/d or all)
-  node engine/heavy.ts overlap <id> [--json]   (jobs that ran beside it, and for how long)
+  ${COMMANDS.submit.usage[0]}
+  ${COMMANDS.wait.usage[0]}   (exit ${STILL_GOING}: still queued or running)
+  node engine/heavy.ts <kind> [the options of submit] [--] <args...>   (submit and wait)
+  ${COMMANDS.status.usage[0]}
+  ${COMMANDS.stats.usage[0]}   (default 1h, positive duration in s/m/h/d or all)
+  ${COMMANDS.overlap.usage[0]}   (jobs that ran beside it, and for how long)
   ${WINDOW_USAGE}   (jobs that ran in that time; <time>: ISO-8601 with timezone, epoch ms, -<duration> or now)
   ${WAIT_VRAM_USAGE}   (before submitting: until that much GPU memory is free; takes no place in the queue; exit ${STILL_GOING}: not yet when --max was up)
-  node engine/heavy.ts cancel <id>
-  node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
-kinds: ${Object.entries(KINDS).map(([k, v]) => `${k} (${v.cls}${v.vramMb ? `, ${v.vramMb} MB` : ''}, ram ${v.ramMb} MB)`).join(', ')}`
+  ${COMMANDS.cancel.usage[0]}
+  ${COMMANDS.config.usage[0]}
+  node engine/heavy.ts help [<command>|<kind>]   (or <command> --help)
+kinds: ${KIND_LIST}`
+
+/** The help of a command or a kind, or null where there is no such one. */
+function helpFor(topic: string): string | null {
+  if (Object.hasOwn(COMMANDS, topic)) return `usage: ${COMMANDS[topic].usage.join('\n       ')}\n${COMMANDS[topic].about}`
+  if (!Object.hasOwn(KINDS, topic)) return null
+  return `usage: node engine/heavy.ts ${topic} ${JOB_FLAGS}\n       node engine/heavy.ts submit ${topic} ...   (the same, without waiting for it)\nPuts a ${topic} job in the queue, waits for it to end and exits with its code.\n${JOB_HELP}`
+}
+
+/** What `cmd` is asked help on with a `--help` or `-h` of its own, or null: not one that is an option's value, or the job's. */
+function asksHelp(cmd: string, argv: string[]): string | null {
+  if (cmd === 'submit') {
+    if (parseHeavyArgs(argv).opts.help) return cmd
+    return Object.hasOwn(KINDS, argv[0] ?? '') && parseHeavyArgs(argv.slice(1)).opts.help ? cmd : null
+  }
+  if (Object.hasOwn(KINDS, cmd)) return parseHeavyArgs(argv).opts.help ? cmd : null
+  if (!Object.hasOwn(COMMANDS, cmd)) return null
+  for (let i = 0; i < argv.length && argv[i] !== '--'; i++) {
+    if (argv[i] === '-h' || argv[i] === '--help') return cmd
+    if (COMMANDS[cmd].values?.includes(argv[i])) i++
+  }
+  return null
+}
 
 async function main() {
   const [cmd, ...argv] = process.argv.slice(2)
   if (cmd === '_run') return runner(argv[0])
   if (cmd === '_exec') return exec(argv[0])
-  if (!cmd || cmd === '--help' || cmd === 'help') { console.log(USAGE); return 0 }
+  if (!cmd || cmd === '--help' || cmd === '-h') { console.log(USAGE); return 0 }
+  if (cmd === 'help') {
+    const topic = argv[0], text = !topic || ['help', '--help', '-h'].includes(topic) ? USAGE : helpFor(topic)
+    if (text === null) { console.error(`heavy help: unknown command or kind "${topic}"\n${USAGE}`); return 2 }
+    console.log(text)
+    return 0
+  }
+  // Before anything is read, waited for or changed.
+  const asked = asksHelp(cmd, argv)
+  if (asked) { console.log(helpFor(asked)); return 0 }
   if (cmd === 'stats') return stats(argv)
   if (cmd === 'overlap') return overlap(argv)
   if (cmd === 'wait-vram') return waitVram(argv)
