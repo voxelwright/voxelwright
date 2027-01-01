@@ -581,7 +581,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   ]
   const powered = strikeEnabled(query, LOCAL?.id, PUBLIC_RELEASE, !!far || !!joined) && core.world_stops
     ? localStrike(controls, me, core, strike, () => getResetInProgress() || getPaused() || isMenuPaused() ||
-      deps.getPodiumActive() || !!alive.riding || staff.held || blockIfShielded())
+      deps.getPodiumActive() || !!alive.riding || staff.held || blockIfShielded(), () => mover.rise?.())
     : null
   if (powered) {
     tools.push(powered.tool)

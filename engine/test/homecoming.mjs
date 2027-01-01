@@ -150,6 +150,18 @@ console.log('wiring')
   arrival.here()
   arrival.here()
   check(log.filter((l) => l === 'point out').length === 1 && arrived.pointed, 'once down, the car is pointed out as theirs, once')
+  // What they do where they stand may be setting off too (#2969): it ends the pose at once, and once.
+  {
+    const own = new Set(), seen = []
+    const { arrival: to, arrived: there } = homecoming({ ...needs, moving: () => true, now: () => 0, watch: (f) => { own.add(f); return () => own.delete(f) }, sit: (on) => seen.push(on ? 'sit' : 'stand'), phone: (on) => seen.push(on ? 'phone' : 'pocket') })
+    there.rise()
+    check(seen.length === 0, 'nothing to end before they are down')
+    to.spot({ at: [place.x, 50, place.z], yaw: 1.1 })
+    to.landed({ at: s.at, yaw: s.yaw }, true)
+    there.rise()
+    there.rise()
+    check(seen.join() === 'sit,phone,pocket,stand' && own.size === 0, `up and the phone put away when asked, without a step, and once (${seen.join()})`)
+  }
   // The seat is chosen once the shops round there are built, not from the first few of them (#2504).
   let built = false
   const held = [], early = homecoming({ ...needs, settled: () => built, hold: (at) => held.push(at) })
