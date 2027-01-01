@@ -1190,7 +1190,7 @@ function nightShadeSession(overrides = {}) {
   const shadePipelines = new PipelineVariants()
   const st = {
     device, shadePipelines, format: 'rg11b10ufloat', world: { options: {} },
-    day: 1, rain: 0, fog: 0, cloud: 0, screen: { up: 0 }, farMap: [0, 0, 0, 0],
+    day: 1, rain: 0, fog: 0, lightFog: 0, cloud: 0, screen: { up: 0 }, farMap: [0, 0, 0, 0],
     deferNonCritical: true, hasCompute: true, mirrorsEnabled: true, bootMirrorsOnly: true,
     get warmMirrors() { return this.mirrorsEnabled && this.secondaryWarmStarted && !this.deferMirrors },
     giOn: true, splitReflOn: true, gtaoWanted: true, clusterExpected: true, restirExpected: true,

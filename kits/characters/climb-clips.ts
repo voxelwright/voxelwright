@@ -27,7 +27,11 @@ export interface TakeMarks {
   readonly keepsLow?: boolean
 }
 /** When a body that landed or slid is up enough for its legs to have it again (seconds into the clip), where that is before its end. */
-const UP: Partial<Record<CanonicalClipKey, number>> = { dropRoll: 1.62, landHeavy: 1.3, slide: 1.7 }
+const UP: Partial<Record<CanonicalClipKey, number>> = {
+  dropRoll: 1.62, slide: 1.7,
+  // The recording comes up to here, goes down again to where it was, and only then stands up. It is left on its way up.
+  landHeavy: 1.13,
+}
 
 /** The takes that stay on the ground they start from. (A leap does not: the page has its flight.) */
 const KEEPS_LOW: ReadonlySet<CanonicalClipKey> = new Set(['dropRoll', 'landHeavy', 'slide'])

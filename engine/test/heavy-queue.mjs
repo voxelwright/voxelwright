@@ -104,6 +104,8 @@ try {
     check(isDeepStrictEqual(s.gpu.waitMs, { count: 3, median: 20, p90: 20, max: 20 }) && isDeepStrictEqual(s.gpu.runMs, { count: 3, median: 10, p90: 15, max: 15 }), 'whole-job timings include pre-window waits and exclude unstarted jobs')
     check(s.longestWaits[0].id === 'waiting' && s.longestWaits[0].waitMs === 70 && s.longestWaits[0].state === 'waiting' && s.longestWaits[1].alone === false, 'top waits include live demand and legacy flags default to false')
     check(s.longestRuns.map(e => e.id).join() === 'first,second,running,legacy,pair' && s.longestRuns[2].runMs === 20 && s.longestRuns[2].ramMb === 400, 'top five runs include running jobs and reservations')
+    const sliced = summarizeQueueStats([], [{ id: 'sliced', cls: 'cpu', state: 'running', submitted: 25, started: 35, slices }, { ...paused, started: 35 }], { now: 50 })
+    check(sliced.longestRuns.map(e => `${e.id} ${e.runMs}`).join() === 'sliced 23', `a running job in slices counts those before, as its log line will, and a paused one is not running (${JSON.stringify(sliced.longestRuns)})`)
     check(s.ram.measuredCount === 3 && s.ram.totalReservedMb === 1800 && s.ram.totalPeakMb === 1200 && s.ram.topOverReserved.map(e => e.overReservedMb).join() === '600,200', 'only positive measured pairs count and only excess reservations rank')
     const waits = [0, 9, 2, 7, 4, 3, 6, 5, 8, 1, -1, NaN, Infinity]
     const sample = summarizeQueueStats(waits.map((n, i) => job(String(i), 'cpu', 10, 20, 30, { waitMs: n, runMs: n, ramMb: i + 1, peakRamMb: 1 })), [], { now: 30 })
@@ -139,6 +141,30 @@ try {
       const result = heavy(env, ['stats', '--since', ...arg])
       check(result.code === 2 && /--since/.test(result.stderr), `invalid --since ${arg} exits 2 with a diagnostic on stderr`)
     }
+  }
+
+  // ── The longest runs are in the text too (#3004): a job that held a CPU slot for 26 minutes showed only in --json ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const dir = join(home, '.village', 'heavy'), now = Date.now(), MIN = 60_000
+    const empty = heavy(env, ['stats', '--since', 'all'])
+    check(empty.code === 0 && /^Heavy queue/.test(empty.out) && !/Longest/.test(empty.out), 'an empty queue has no Longest runs')
+    mkdirSync(join(dir, 'tickets'), { recursive: true })
+    const ran = (id, cls, minutes, more) => ({ id, cls, label: id, submitted: now - 50 * MIN, started: now - 50 * MIN, ended: now - (50 - minutes) * MIN, waitMs: 0, runMs: minutes * MIN, code: 0, ...more })
+    writeFileSync(join(dir, 'log.jsonl'), [
+      ran('short', 'cpu', 5, { peakRamMb: 0 }), ran('bench', 'gpu', 30, { alone: true, exclusive: true, peakRamMb: 4321 }), ran('nameless', 'cpu', 10, { label: '', exclusive: true, peakRamMb: null }),
+    ].map((e) => `${JSON.stringify(e)}\n`).join(''))
+    const ticket = (id, more) => writeFileSync(join(dir, 'tickets', `${id}.json`), JSON.stringify({ id, label: id, cls: 'cpu', state: 'running', submitted: now - 50 * MIN, runner: { pid: process.pid }, ...more }))
+    ticket('dev', { started: now - 20 * MIN })
+    ticket('scan', { started: now - 5 * MIN, exclusive: true, peakRamMb: 700, slices: [{ submitted: now - 50 * MIN, lockAsked: now - 50 * MIN, started: now - 50 * MIN, ended: now - 40 * MIN }] })
+    ticket('queued', { state: 'waiting' })
+    const text = heavy(env, ['stats', '--since', '1h']), lines = text.stdout.trimEnd().split('\n'), at = lines.indexOf('Longest runs')
+    // (Live runs go on while the command starts: to the minute is enough.)
+    const got = lines.slice(at + 1, at + 6).map((l) => l.replace(/^ +([\d.]+) min/, (_, n) => `${Math.floor(Number(n))} min`))
+    check(text.code === 0 && at > lines.indexOf('Longest waits') && isDeepStrictEqual(got, [
+      '30 min  gpu bench [alone]  (completed, 4321 MB peak)', '20 min  cpu dev  (running)', '15 min  cpu scan [exclusive]  (running, 700 MB peak)',
+      '10 min  cpu nameless [exclusive]  (completed)', '5 min  cpu short  (completed)',
+    ]), `stats lists the longest runs, done and still going, with flags and a measured peak (${JSON.stringify(got)})`)
   }
 
   // ── What ran beside a job (#3004): 27 of an hour's 46 GPU jobs shared the card, and nothing said so ──
@@ -358,16 +384,24 @@ try {
   {
     const { home, env } = fresh(); homes.push(home)
     const out = join(home, 'gpu.json')
-    const probe = `const fs=require('fs');const p=process.env.HOME+'/.village/engine/turns';const places=fs.existsSync(p)?fs.readdirSync(p):[];const holder=places.map(n=>Number(fs.readFileSync(p+'/'+n+'/pid','utf8')));fs.writeFileSync(${JSON.stringify(out)},JSON.stringify({turn:process.env.ENGINE_TURN,ref:process.env.ENGINE_TURN_LEASE_REF,tmp:process.env.TMPDIR,state:process.env.VW_WORKBENCH_STATE,places:places.length,holder,me:process.pid,ppid:process.ppid,tmpThere:fs.existsSync(process.env.TMPDIR)}))`
-    const job = submit(env, ['gpu', '--', process.execPath, '-e', probe])
+    const probe = `const fs=require('fs');const p=process.env.HOME+'/.village/engine/turns';const places=fs.existsSync(p)?fs.readdirSync(p):[];const holder=places.map(n=>Number(fs.readFileSync(p+'/'+n+'/pid','utf8')));fs.writeFileSync(${JSON.stringify(out)},JSON.stringify({cls:process.env.VW_HEAVY_CLASS,turn:process.env.ENGINE_TURN,ref:process.env.ENGINE_TURN_LEASE_REF,tmp:process.env.TMPDIR,state:process.env.VW_WORKBENCH_STATE,places:places.length,holder,me:process.pid,ppid:process.ppid,tmpThere:fs.existsSync(process.env.TMPDIR)}))`
+    const job = submit({ ...env, VW_HEAVY_CLASS: 'cpu' }, ['gpu', '--', process.execPath, '-e', probe])
     const [e] = await logged(home, 1)
     const seen = JSON.parse(readFileSync(out, 'utf8'))
     check(seen.turn === '1' && !!seen.ref && seen.places === 1 && seen.holder[0] === job.runnerPid, 'the job ran on one GPU turn, held by its runner for it (ENGINE_TURN lent)')
+    check(seen.cls === 'gpu', `a GPU job is told its class, whatever the submitting shell had (VW_HEAVY_CLASS=${seen.cls})`)
     check(Number.isFinite(e.turnAt) && e.turnAt >= e.started, 'the log says when the turn was had')
     check(seen.tmpThere && seen.tmp.startsWith(join(home, '.cache', 'vw-heavy')) && !existsSync(seen.tmp), `temp files under ~/.cache (${seen.tmp.slice(home.length)}), removed after`)
     check(seen.state === join(home, '.cache', 'vw-heavy', job.id, 'daemon.json'), 'a workbench state file of the job\'s own, so it reuses no daemon')
     const places = existsSync(join(home, '.village', 'engine', 'turns')) ? readdirSync(join(home, '.village', 'engine', 'turns')) : []
     check(places.length === 0, 'and the turn was given back')
+  }
+
+  // ── A CPU job is told it has no GPU, also when a GPU job submitted it (test/all.mjs refuses to draw there, #3004) ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const r = heavy({ ...env, VW_HEAVY_CLASS: 'gpu' }, ['cpu', '--', process.execPath, '-e', "console.log('class=' + process.env.VW_HEAVY_CLASS)"])
+    check(r.code === 0 && /^class=cpu$/m.test(r.out), `a CPU job is told its class, whatever the submitting shell had (exit ${r.code}, ${/class=\w+/.exec(r.out)?.[0]})`)
   }
 
   // ── Orphans: a daemon a job leaves (detached, as workbench.ts starts one) is stopped by its recorded number ──
@@ -936,6 +970,12 @@ try {
     const quiet = [['--label', 'probe'], ['--label', 'new'], ['--ram', '9900', '--label', 'tight'], ['--ram', '9000', '--label', 'first']].map((flags) => heavy(env, ['submit', 'cpu', ...flags, ...quick]))
     check(quiet.every((r) => r.code === 0 && r.stderr === '' && JSON.parse(r.stdout).id), 'without --ram, near the peak or with no history there is no note')
     await logged(home, 7)
+    // (A ticket may go just after its log line: only a new one counts.)
+    const files = () => [join(dir, 'tickets'), join(home, '.cache', 'vw-heavy')].flatMap((d) => readdirSync(d)), before = new Set(files())
+    for (const mb of ['Infinity', '-Infinity', 'NaN', '-1', 'abc']) {
+      const r = heavy(env, ['submit', 'cpu', `--ram=${mb}`, '--label', 'bad', ...quick])
+      check(r.code === 1 && r.stdout === '' && /^heavy: --ram must be a non-negative number of MB, not "[^"]+"\n$/.test(r.stderr) && files().every((f) => before.has(f)) && log(home).length === 7, `--ram ${mb} is refused and queues nothing (${r.stderr.trim()})`)
+    }
     const source = (r) => { const e = log(home).find((o) => o.id === JSON.parse(r.stdout).id); return `${e?.ramSource} ${e?.ramMb}` }
     const sources = [told, ...quiet].map(source).join()
     check(sources === 'flag 9000,history 4200,default 3072,flag 9900,flag 9000', `the log says where each reservation came from (${sources})`)
@@ -969,7 +1009,7 @@ try {
     check(json.overReservedTotalMb === 15_427 && json.explicitFlagOverReservedMb === 4610 && json.missingRamSource === 1, `stats adds up what was not taken, and what of it was asked for by --ram (${json.overReservedTotalMb}, ${json.explicitFlagOverReservedMb}, ${json.missingRamSource} without a source)`)
     check(json.topOverReserved.map((e) => `${e.id}:${e.ramSource}`).join() === 'flag:flag,legacy:null,history:history,default:default', 'with the source of each')
     check(text.includes('27072 MB reserved, 12145 MB summed peaks (4610 MB over-reserved via --ram)\n'), 'and says so in its text')
-    const ends = ['flag', 'history', 'default', 'legacy'].map((id) => text.split('\n').find((l) => l.includes(` cpu ${id}  (`) && l.includes('peak)'))?.split('peak)')[1])
+    const ends = ['flag', 'history', 'default', 'legacy'].map((id) => text.split('\n').find((l) => l.includes(` cpu ${id}  (`) && l.includes(' MB reserved, '))?.split('peak)')[1])
     check(isDeepStrictEqual(ends, [' [--ram]', ' [history]', ' [default]', '']), `each line has its tag, and an old record none (${JSON.stringify(ends)})`)
     write([legacy])
     const old = stats()
