@@ -312,6 +312,11 @@ impl SeaState {
         self.stroke = Some([level[0], up, level[2]]);
     }
 
+    /// Whether it swims.
+    pub(super) fn swims(&self) -> bool {
+        self.stroke.is_some()
+    }
+
     /// How much of the body that floats under water is in it (to 1), and the sea's hold on it at this speed.
     pub(in crate::bodies) fn force(&self, b: &Body, sea: f32, vel: V) -> (f32, V) {
         let wet = ((sea - b.pos[1] + b.com[1]) / (b.size[1] as f32 - HEAD)).clamp(0.0, 1.0);
@@ -352,8 +357,6 @@ pub struct WalkerState {
     pub(super) buried: f32,
     /// Last known clear, grounded world-cell `low` corner for fast embedded recovery (#1705).
     pub(super) last_safe: Option<[i32; 3]>,
-    /// The mass whose strength it runs into thin things with (kg, `breach.rs`); `0` for none (#2969).
-    pub(super) smash: f32,
     /// What the sea is to it (#2372).
     pub(in crate::bodies) sea: SeaState,
     /// Optional flight/hover propulsion (e.g. a walking figure whose motor also has `lift > 0`).

@@ -680,8 +680,6 @@ pub struct Body {
     pub orig_size: [usize; 3],
     /// Root skinned vehicle id (`0` for non-skinned bodies; parent vehicle id on carved/detached vehicle pieces, #584).
     pub skin_parent: u32,
-    /// Who broke it out of a wall on foot (`breach.rs`): it does not meet them. 0: no one.
-    pub(crate) broken_by: u32,
     /// What makes it a living thing (living.rs), if it is one: it is then never put down as cells for lying still.
     pub live: Option<Box<Live>>,
     /// Whether it sleeps: a living thing or persistent rigid body left alone is not stepped until something stirs it.
@@ -795,7 +793,7 @@ impl Body {
         let mut b = Body {
             prev_pose: None,
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, broken_by: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, bvh_proxy: crate::broadphase::NO_PROXY, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: None, timber: Vec::new(), sbv_region_handle: 0, sbv_pool_root: 0, sbv_lod: 0, sbv_dynamic: false, domino_cooldown: 0.0,
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, bvh_proxy: crate::broadphase::NO_PROXY, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: None, timber: Vec::new(), sbv_region_handle: 0, sbv_pool_root: 0, sbv_lod: 0, sbv_dynamic: false, domino_cooldown: 0.0,
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -2103,6 +2101,8 @@ pub struct Bodies {
     next_breakaway_id: u32,
     /// Recent dynamic-vs-static domino crush carving intents (#1778).
     pub(crate) domino_crushes: Vec<DominoCrushIntent>,
+    /// Who on foot goes through thin walls, and the pieces they are among (#2969).
+    strength: living::Strength,
     #[cfg(test)]
     test_shift: Option<(i32, i32)>,
 }
@@ -2447,6 +2447,7 @@ impl Bodies {
             breakaway_supports: Vec::new(),
             next_breakaway_id: 1,
             domino_crushes: Vec::new(),
+            strength: living::Strength::default(),
             #[cfg(test)]
             test_shift: None,
         }

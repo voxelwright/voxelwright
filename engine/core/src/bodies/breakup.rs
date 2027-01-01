@@ -474,7 +474,6 @@ impl Bodies {
             body.sbv_dynamic = frag_is_sbv;
             body.sbv_lod = if frag_is_sbv { whole.sbv_lod } else { 0 };
             body.passing = whole.passing || body.count < 40;
-            body.broken_by = whole.broken_by;
             body.lump = whole.lump || body.count < 80;
             body.limit_points(if body.count < 80 { LUMP_POINTS } else { 48 });
             if self.persist_debris || whole.persist_sleep {

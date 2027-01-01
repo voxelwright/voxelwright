@@ -999,7 +999,6 @@ fn finalize_carve(
                     orig_born: if effective_skin_parent != 0 { old_orig_born } else { new_born },
                     orig_size: if effective_skin_parent != 0 { old_orig_size } else { [sx, sy, sz] },
                     skin_parent: effective_skin_parent,
-                    broken_by: body.broken_by,
                     live: None,
                     asleep: false,
                     persist_sleep: false,

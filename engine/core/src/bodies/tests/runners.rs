@@ -61,6 +61,14 @@ impl Ran {
     fn stand(&mut self, runs: &[Run]) -> usize {
         runs.iter().flat_map(|r| (r.x0..r.x1).map(move |x| [x, r.y, r.z])).filter(|c| self.bodies.ground.solid(c[0], c[1], c[2])).count()
     }
+    /// Told to stand, for so many steps.
+    fn rest(&mut self, steps: usize) {
+        for _ in 0..steps {
+            self.bodies.walk(self.id, 0.0, 0.0, 0.0, 0.0, false);
+            self.bodies.out.clear();
+            self.bodies.advance(STEP);
+        }
+    }
     fn on(&mut self, heading: f32, steps: usize) {
         for _ in 0..steps {
             self.bodies.walk(self.id, heading, 1.0, 0.0, 0.0, false);
@@ -222,8 +230,7 @@ fn only_a_walking_figure_is_given_strength_and_only_a_sane_one() {
     assert!(!bodies.smash(ghost, STRONG) && !bodies.smash(crate_id, STRONG) && !bodies.smash(9999, STRONG), "no ghost or thing, and no one that is not there");
     let was = the(&bodies, id).inv_mass;
     assert!(bodies.smash(id, STRONG) && the(&bodies, id).inv_mass == was, "it weighs what it did");
-    assert_eq!(the(&bodies, id).live.as_ref().unwrap().smashes(), Some(STRONG));
-    assert!(bodies.smash(id, 0.0) && the(&bodies, id).live.as_ref().unwrap().smashes().is_none());
+    assert!(bodies.smash(id, 0.0) && bodies.smashed(id) == 0);
 }
 
 fn add_cells(at: [i32; 3], by: i32) -> [i32; 3] {
@@ -286,4 +293,232 @@ fn a_fence_on_a_gentle_hill_goes_too() {
         ran.on(0.0, 180);
         assert!(ran.end()[0] > FIRST as f32 + 20.0 && ran.air <= 2, "{percent}%: {:?}, {} steps in the air", ran.end(), ran.air);
     }
+}
+
+/// Cells of these that are gone.
+fn lost(ran: &mut Ran, runs: &[Run]) -> usize {
+    runs.iter().map(|r| (r.x1 - r.x0) as usize).sum::<usize>() - ran.stand(runs)
+}
+
+/// The same from `up` over the road.
+fn above(runs: Vec<Run>, up: i32) -> Vec<Run> {
+    runs.into_iter().filter(|r| r.y >= FLOOR + up).collect()
+}
+
+/// How often the runner and another body touched in the last step.
+fn meets(ran: &Ran) -> usize {
+    ran.bodies.touches.iter().filter(|t| t.b != NONE).count()
+}
+
+/// A slab of steel that stood on the pane comes down on who broke the pane: it is none of what they broke.
+#[test]
+fn what_came_loose_over_the_hole_falls_on_the_runner() {
+    let slab = above(block(FIRST + 4..FIRST + 8, 30, LINE - 2..LINE + 3, STEEL), 20);
+    let pane = block(FIRST..FIRST + 2, 20, LINE - 40..LINE + 40, GLASS);
+    let mut ran = sprint(&[pane, slab].concat(), STRONG, 0.0, SPRINT, 53);
+    assert_eq!(ran.bodies.list.len(), 2, "it came loose");
+    let met: usize = (0..75).map(|_| { ran.rest(1); meets(&ran) }).sum();
+    assert!(met > 0, "200 cells of steel went through the runner");
+}
+
+/// Their own pieces they run among, and not for good: one that comes down on them seconds later hits them.
+#[test]
+fn a_piece_meets_who_broke_it_out_once_it_has_had_its_time() {
+    let mut ran = sprint(&wall(FIRST, 3, WOOD), STRONG, 0.0, SPRINT, 1);
+    let mut own = 0;
+    while ran.bodies.list.len() == 1 && ran.way.len() < 120 {
+        ran.on(0.0, 1);
+    }
+    let piece = ran.bodies.list.iter().find(|b| b.id != ran.id).expect("a piece of the boards").id;
+    for _ in 0..60 {
+        ran.on(0.0, 1);
+        own += meets(&ran);
+    }
+    assert_eq!(own, 0, "nothing of it is in their way");
+    // Held up in the air for three seconds, or it would lie down and be gone; then let fall on them.
+    let id = ran.id;
+    for step in 0..480 {
+        let over = the(&ran.bodies, id).pos;
+        if step <= 360 {
+            let b = ran.bodies.list.iter_mut().find(|b| b.id == piece).expect("it is still there");
+            (b.pos, b.vel, b.spin, b.still) = (add(over, [0.0, if step < 360 { 60.0 } else { 20.0 }, 0.0]), [0.0; 3], [0.0; 3], 0.0);
+            b.rouse();
+        }
+        ran.rest(1);
+        own += meets(&ran);
+    }
+    assert!(own > 0, "it went through them still");
+}
+
+/// A strip of boards no wider than the partition on it, with a gap on either side or none, is floor.
+#[test]
+fn the_floor_under_a_partition_is_never_cut() {
+    let storey = FLOOR + 30;
+    let row = |x: std::ops::Range<i32>, y: std::ops::Range<i32>, z: std::ops::Range<i32>, stuff| y.flat_map(|y| z.clone().map(move |z| (y, z))).map(|(y, z)| Run { x0: x.start, x1: x.end, y, z, kind: kind(stuff, OWN) }).collect::<Vec<_>>();
+    for seam in 0..4 {
+        let slab = |x| row(x, storey - 2..storey, LINE - 11..LINE + 12, WOOD);
+        let plank = slab(FIRST..FIRST + 2);
+        let walls = [LINE - 14, LINE + 12].map(|z| row(FIRST - 60..FIRST + 100, FLOOR..storey + 24, z..z + 3, CONCRETE)).concat();
+        let scene = [slab(FIRST - 60..FIRST - seam), plank.clone(), slab(FIRST + 2 + seam..FIRST + 100), walls].concat();
+        let partition = row(FIRST..FIRST + 2, storey..storey + 24, LINE - 11..LINE + 12, PLASTER);
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        bodies.ground.push(sorted(&[&scene, &partition]), false, None);
+        let id = person(&mut bodies, [FIRST - 34, storey + 3, LINE - 1], SPRINT);
+        assert!(bodies.smash(id, STRONG));
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let from = spot(&bodies, id);
+        let mut ran = Ran { bodies, id, from, way: Vec::new(), air: 0, jolt: 0.0 };
+        ran.on(0.0, 130);
+        assert!(ran.end()[0] > FIRST as f32 + 20.0, "{seam} cells of gap: {:?}", ran.end());
+        assert_eq!(lost(&mut ran, &plank), 0, "{seam} cells of gap: cells of the floor lost");
+        let stub = row(FIRST..FIRST + 2, storey..storey + 19, LINE - 2..LINE + 3, 0);
+        assert_eq!(ran.stand(&stub), 0, "{seam} cells of gap: and no stub of the partition is left on it");
+    }
+}
+
+/// Who does not run on their own legs has no strength, and nobody keeps it who was put somewhere else.
+#[test]
+fn strength_is_for_who_runs_on_their_own_legs() {
+    let mut broke = Vec::new();
+    for state in ["runs", "swims", "limp", "placed", "clings", "flies", "respawned"] {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let swims = state == "swims";
+        if swims {
+            bodies.sea_level = Some(2430.0);
+        }
+        let pane = block(FIRST..FIRST + 1, 50, LINE - 40..LINE + 40, GLASS);
+        bodies.ground.push(sorted(&[&pane]), false, None);
+        let at = [FIRST - 34, FLOOR + if swims { 20 } else { 3 }, LINE - 1];
+        let mut id = person(&mut bodies, at, SPRINT);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        assert!(bodies.smash(id, STRONG));
+        let motor = |lift: f32, feet: bool| [vec![0.0, 1.5, 300.0, SPRINT, 0.0, 0.0, lift, 30.0, 8.0, 38.0, 2000.0], if feet { vec![2.0, 0.5, 1.5, 6.0, 0.0, 1.0] } else { vec![] }].concat();
+        match state {
+            "limp" => assert!(bodies.motor(id, &motor(0.0, false))),
+            "flies" => {
+                assert!(bodies.motor(id, &motor(60.0, true)));
+                bodies.walk(id, 0.0, 1.0, 0.0, 1.0, false);
+                bodies.advance(STEP);
+            }
+            "placed" => assert!(bodies.place(id, [FIRST as f32 - 32.0, FLOOR as f32 + 10.1, LINE as f32 + 0.5], [0.0, 0.0, 0.0, 1.0])),
+            "clings" => assert!(bodies.down(id, [0.0; 3], true)),
+            "respawned" => {
+                assert!(bodies.vanish(id));
+                id = person(&mut bodies, at, SPRINT);
+            }
+            _ => {}
+        }
+        if !swims {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.rouse();
+            b.vel = [SPRINT, 0.0, 0.0];
+        }
+        let mut ran = Ran { bodies, id, from: [0.0; 3], way: Vec::new(), air: 0, jolt: 0.0 };
+        ran.on(0.0, if swims { 230 } else { 90 });
+        let gone = lost(&mut ran, &pane);
+        eprintln!("{state}: {gone} cells lost, {:?}", ran.end());
+        if gone > 0 {
+            broke.push(state);
+        }
+    }
+    assert_eq!(broke, ["runs"]);
+}
+
+/// A tree stands, whatever is built against it: a fence of any height, or boards as high as the crown.
+#[test]
+fn a_tree_stands_with_a_fence_or_boards_against_it() {
+    let mut fell = Vec::new();
+    for high in [0, 6, 15, 18, 19, 20, 21, 22, 30, 45, 58] {
+        let stem = block(FIRST..FIRST + 3, 60, LINE - 1..LINE + 2, WOOD);
+        let crown = above(block(FIRST - 8..FIRST + 10, 75, LINE - 9..LINE + 10, LEAVES), 60);
+        let boards = [LINE - 30..LINE - 1, LINE + 2..LINE + 30].map(|z| block(FIRST..FIRST + 3, high, z, WOOD)).concat();
+        let mut ran = sprint(&[stem.clone(), boards, crown].concat(), STRONG, 0.0, SPRINT, 160);
+        let gone = lost(&mut ran, &stem);
+        if gone > 0 {
+            fell.push((high, gone));
+        }
+    }
+    assert_eq!(fell, [], "the fence's height and what the stem lost");
+    // And a bare post with a fence to it, as one without.
+    let post = block(FIRST..FIRST + 3, 60, LINE - 1..LINE + 2, WOOD);
+    let boards = [LINE - 30..LINE - 1, LINE + 2..LINE + 30].map(|z| block(FIRST..FIRST + 3, 20, z, WOOD)).concat();
+    let mut ran = sprint(&[post.clone(), boards].concat(), STRONG, 0.0, SPRINT, 160);
+    assert_eq!(lost(&mut ran, &post), 0, "the post");
+}
+
+/// A house's front of boards with a window over the door is no row of posts.
+#[test]
+fn a_front_of_boards_with_windows_opens() {
+    let front = block(FIRST..FIRST + 2, 60, LINE - 40..LINE + 40, WOOD);
+    let pane = |r: &Run| (FLOOR + 28..FLOOR + 42).contains(&r.y) && [LINE - 16..LINE - 4, LINE + 3..LINE + 15].iter().any(|z| z.contains(&r.z));
+    let front: Vec<Run> = front.into_iter().map(|r| if pane(&r) { Run { kind: kind(GLASS, OWN), ..r } } else { r }).collect();
+    let ran = sprint(&front, STRONG, 0.0, SPRINT, 180);
+    assert!(ran.end()[0] > FIRST as f32 + 20.0, "{:?}", ran.end());
+}
+
+/// Counted are their own breaks, and only those: no cell that somebody else took, and no wall that held.
+#[test]
+fn a_figure_is_told_how_often_it_broke_through() {
+    let mut ran = sprint(&two_walls(), STRONG, 0.0, SPRINT, 1);
+    let id = ran.id;
+    let other = person(&mut ran.bodies, [FIRST - 60, FLOOR + 3, LINE + 20], SPRINT);
+    assert!(ran.bodies.smash(other, STRONG));
+    let hole = block(FIRST..FIRST + 2, 3, LINE + 30..LINE + 32, 0).into_iter().map(|r| Run { kind: 0, ..r }).collect::<Vec<_>>();
+    ran.bodies.ground.push(sorted(&[&hole]), false, None);
+    assert_eq!(ran.bodies.smashed(id), 0, "somebody else's hole");
+    let mut told = vec![0];
+    for _ in 0..240 {
+        ran.on(0.0, 1);
+        let now = ran.bodies.smashed(id);
+        if told.last() != Some(&now) {
+            told.push(now);
+        }
+    }
+    assert_eq!(told, [0, 1, 2], "one for each wall");
+    assert_eq!(ran.bodies.smashed(other), 0, "and none for who stood by");
+    for mass in [0.0, 500.0, STRONG] {
+        assert!(ran.bodies.smash(id, mass));
+        assert_eq!(ran.bodies.smashed(id), 2, "{mass} kg");
+    }
+    assert!(ran.bodies.place(id, [FIRST as f32 - 32.0, FLOOR as f32 + 10.1, LINE as f32 + 0.5], [0.0, 0.0, 0.0, 1.0]));
+    assert_eq!(ran.bodies.smashed(id), 2, "put elsewhere");
+    assert!(ran.bodies.vanish(id));
+    assert_eq!(ran.bodies.smashed(id), 0, "gone");
+    let next = person(&mut ran.bodies, [FIRST - 34, FLOOR + 3, LINE - 1], SPRINT);
+    assert!(ran.bodies.smash(next, STRONG));
+    assert_eq!((ran.bodies.smashed(next), ran.bodies.smashed(9999)), (0, 0), "someone new, and no one");
+    for (label, walls) in [("steel", wall(FIRST, 1, STEEL)), ("thick plaster", wall(FIRST, 4, PLASTER))] {
+        let held = sprint(&walls, STRONG, 0.0, SPRINT, 120);
+        assert_eq!(held.bodies.smashed(held.id), 0, "{label} held");
+    }
+}
+
+/// On the roof of something that drives they are carried, however they run: a pane over its roof holds.
+#[test]
+fn who_rides_has_no_strength() {
+    let pane = above(block(FIRST..FIRST + 1, 40, LINE - 40..LINE + 40, GLASS), 6);
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    bodies.ground.push(sorted(&[&pane]), false, None);
+    let size = [40usize, 4, 16];
+    let cart = bodies.spawn(vec![kind(STEEL, OWN); size[0] * size[1] * size[2]], size, [FIRST - 70, FLOOR, LINE - 8], false);
+    let id = person(&mut bodies, [FIRST - 50, FLOOR + 7, LINE - 1], 20.0);
+    assert!(cart != 0 && bodies.smash(id, STRONG));
+    run(&mut bodies, 0.5, id, [0.0; 3]);
+    let from = spot(&bodies, id);
+    let mut ran = Ran { bodies, id, from, way: Vec::new(), air: 0, jolt: 0.0 };
+    let mut fast = 0.0f32;
+    for _ in 0..90 {
+        let b = ran.bodies.list.iter_mut().find(|b| b.id == cart).unwrap();
+        b.rouse();
+        b.vel = [60.0, 0.0, 0.0];
+        ran.on(0.0, 1);
+        fast = fast.max(the(&ran.bodies, id).vel[0]);
+    }
+    eprintln!("riding: {fast} at the most, {:?}", ran.end());
+    assert!(fast > 50.0 && ran.end()[0] > FIRST as f32 - 6.0, "they came to the pane with the cart: {fast}, {:?}", ran.end());
+    assert_eq!(lost(&mut ran, &pane), 0);
+    assert_eq!(ran.bodies.smashed(id), 0);
 }
