@@ -7,6 +7,8 @@
 //   - by touch, the open bar's keys and a question's answers are 44 px.
 //
 //   node test/hud-ui.mjs
+import { fleetModels } from '../page/valet-models.ts'
+import { deliveredSaid } from '../page/summon.ts'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
@@ -161,7 +163,67 @@ try {
   await p.waitForTimeout(1000)
   const gone = await p.evaluate(() => document.querySelectorAll('#notices p').length)
   check(stayed === 1 && gone === 0, `a 0.6 s notice under the pointer is still there after 1 s (${stayed}), and goes once the pointer leaves (${gone})`)
+  // ── A notice that yields (#3216, the car by valet) is there only while no other is, and only for its own time ──
+  const shown = () => p.evaluate(() => [...document.querySelectorAll('#notices p:not([data-exiting="1"])')].map((n) => n.textContent).join(' | '))
+  const line = [], see = async (ms = 0) => { if (ms) await p.waitForTimeout(ms); line.push(await shown()) }
+  await p.evaluate(() => { window.__car = window.__over.notice('Your car is behind you', 2600, undefined, { yields: true }) })
+  await see()
+  await p.evaluate(() => window.__car.say('Your car is on your left'))
+  await see()
+  await p.evaluate(() => window.__over.notice('The police are after you', 600))
+  await see()
+  await p.evaluate(() => window.__car.say('Your car is ahead of you'))
+  await see()
+  await see(900)
+  check(line.join(' / ') === 'Your car is behind you / Your car is on your left / The police are after you / The police are after you / Your car is ahead of you', `another notice takes the place of one that yields, which comes back with its newest words (${line.join(' / ')})`)
+  line.length = 0
+  await p.evaluate(() => window.__over.notice('Mission failed', 2400))
+  await see(1900)
+  await see(900)
+  check(line.join(' / ') === 'Mission failed / ', `its time runs on meanwhile: over while another is up, it does not come back (${line.join(' / ')})`)
+  line.length = 0
+  await p.evaluate(() => { window.__over.notice('Mission failed', 500); window.__car = window.__over.notice('Your car is behind you', 3000, undefined, { yields: true }) })
+  await see()
+  await see(800)
+  await p.evaluate(() => window.__car())
+  await see(300)
+  check(line.join(' / ') === 'Mission failed / Your car is behind you / ', `come while another is up it waits for it, and cleared it is gone (${line.join(' / ')})`)
+  line.length = 0
+  // (Its time is its own: a pointer resting on another notice, or a page put away, holds that one and not this.)
+  await p.evaluate(() => { window.__ended = 0; window.__over.notice('Mission failed', 900); window.__over.notice('Your car is behind you', 1000, undefined, { yields: true, ended: () => window.__ended++ }) })
+  const at = await p.evaluate(() => { const r = document.querySelector('#notices p').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })
+  await p.mouse.move(...at)
+  await see(1500)
+  const told = await p.evaluate(() => window.__ended)
+  await p.mouse.move(5, 700)
+  await see(1100)
+  check(line.join(' / ') === 'Mission failed / ' && told === 1, `held under the pointer, another notice does not hold the time of the one it covers (${line.join(' / ')}), whose owner is told when that is over (${told} times)`)
+  // (Come before the other goes, and come while it fades.)
+  const meets = (wait) => p.evaluate(async (wait) => {
+    window.__over.notice('Mission failed', 300)
+    for (const end = performance.now() + 2000; wait && performance.now() < end && !document.querySelector('#notices p[data-exiting]');) await new Promise(requestAnimationFrame)
+    const clear = window.__over.notice('Your car is behind you', 3000, undefined, { yields: true })
+    let most = 0, back = false
+    for (const end = performance.now() + 1000; performance.now() < end;) { const all = [...document.querySelectorAll('#notices p')]; most = Math.max(most, all.length); back ||= all.some((n) => n.textContent.startsWith('Your car')); await new Promise(requestAnimationFrame) }
+    clear(); return { most, back }
+  }, wait)
+  const both = [await meets(false), await meets(true)]
+  check(both.every((b) => b.most === 1 && b.back), `it comes once the other has left the picture, never over it (${both.map((b) => `${b.most} at most at once, ${b.back ? 'back' : 'not back'}`).join('; ')})`)
   await p.close()
+  // ── What is said of a car by valet fits the two lines it gets beside a phone message on a narrow window (#3216) ──
+  for (const [by, screen, keys] of [['', {}, ['press F', 'press △ / Y']], [' by touch', { hasTouch: true, isMobile: true }, ['tap the wheel']]]) {
+    const narrow = await open({ viewport: { width: 1024, height: 720 }, ...screen })
+    const lines = ['straight ahead', 'ahead, to the left', 'ahead, to the right', 'on your right', 'on your left', 'behind you', 'nearby', null].flatMap((way) => Object.values(fleetModels).flatMap((name) => keys.map((how) => deliveredSaid(name, way, how))))
+    const cut = await narrow.evaluate((lines) => {
+      const toast = document.createElement('div'); toast.dataset.panel = 'phone-toast'; toast.className = 'show'; document.body.append(toast)
+      const wide = getComputedStyle(document.getElementById('notices')).maxWidth, over = []
+      let drawn = 0
+      for (const words of lines) { const clear = window.__over.notice(words, 5000), n = document.querySelector('#notices p'); if (n.textContent === words && n.clientHeight) drawn++; if (n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1) over.push(`${words} (${n.scrollHeight} px of ${n.clientHeight})`); clear() }
+      return { wide, over, drawn, coarse: matchMedia('(pointer: coarse)').matches }
+    }, lines)
+    check(cut.drawn === lines.length && cut.coarse === !!by && (by || cut.wide === '244px') && cut.over.length === 0, `every line of it, of ${lines.length}, is whole at 1024 px beside a phone message${by} (${cut.wide} wide; ${cut.drawn} drawn, ${cut.over.length} cut${cut.over[0] ? `: ${cut.over.slice(0, 3).join('; ')}` : ''})`)
+    await narrow.close()
+  }
 
   // ── By touch the open bar's keys, a picture's × and a question's answers are 44 px (#387) ──
   const phone = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })

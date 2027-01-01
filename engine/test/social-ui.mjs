@@ -201,6 +201,108 @@ console.log('1. Target acquisition (6 m radius, 70° view cone, witness priority
   )
 }
 
+// ── G as the greeting goes (#3216) ───────────────────────────────────────────
+// The prompt leaves in the frame its walker steps out of reach, and a person's press lands 200 to 500 ms after what they
+// saw: the page's own G under this one (a car by valet) must not get it.
+console.log('G as the greeting goes')
+{
+  const input = createMockInput(), { mount } = createMockDom()
+  let nowMs = 10_000, ordered = 0, grip = false, picked = 0
+  const fallen = new Set(), me = [0, 0, 0]
+  input.push({ name: 'moving', key: (code) => code === 'KeyG' && ++ordered > 0 })
+  // hands.ts takes G while something is held or in reach. Registered before this, so under it: only suppressKey lets it through.
+  const popHands = input.push({ name: 'offered', key: (code) => code === 'KeyG' && grip && ++picked > 0 })
+  const social = createSocial({ mount, input, observer: () => ({ at: me, forward: [0, 0, -1], yaw: 0 }), now: () => nowMs, pollMs: 0, candidates: () => world, isAway: (who) => fallen.has(who.seed), suppressKey: (code) => code === 'KeyG' && grip })
+  const greeted = () => social.lastResult
+  const walker = { at: [0, 0, -30], yaw: 0, seed: 77, name: 'Passer-by' }
+  let about = true, world = []
+  // (Whole milliseconds, so that an edge is an edge.)
+  const step = () => { nowMs += 16; walker.at[2] -= 13 / 60; social.observeLocal(about ? [walker] : []); social.frame(nowMs) }
+  /** Whether G orders a car, pressed this long after a walker going off at 1.3 m/s has lost the greeting. */
+  const orders = (ms) => {
+    walker.at[2] = -50; step()
+    while (social.promptVisible) step()
+    for (const end = nowMs + ms; nowMs + 16 <= end;) step()
+    const was = ordered
+    input.press('KeyG')
+    return ordered > was
+  }
+  check(input.press('KeyG') && ordered === 1, 'G with nobody near orders a car')
+  step()
+  check(social.promptVisible && input.press('KeyG') && ordered === 1, 'G with the greeting up orders none')
+  const late = [0, 100, 200, 300, 400].filter(orders)
+  check(late.length === 0, `nor does G within 500 ms of the greeting leaving (it did at ${late.join(', ') || 'none'} ms)`)
+  check(orders(1500), 'G 1.5 s after it has gone orders one')
+  /** The greeting just gone, its walker still in the street; then `then`, and G this long after. */
+  const lose = () => { walker.at[2] = -50; walker.at[1] = 0; walker.inCar = false; walker.down = 0; about = true; fallen.clear(); me.fill(0); step(); while (social.promptVisible) step(); return nowMs }
+  const pressAt = (ms, then = () => {}) => {
+    const gone = lose(), was = { ordered, greeted: greeted() }
+    then()
+    for (; nowMs + 16 <= gone + ms;) step()
+    nowMs = gone + ms
+    input.press('KeyG')
+    return `${ordered > was.ordered ? 'orders' : 'no car'}, ${greeted() !== was.greeted ? 'greets' : 'no greeting'}`
+  }
+  const edge = [pressAt(480), pressAt(520)]
+  check(edge[0] === 'no car, greets' && edge[1] === 'orders, no greeting', `480 ms after, G greets them; 520 ms after it orders (${edge.join('; ')})`)
+  const exact = [pressAt(499), pressAt(500)]
+  check(exact[0] === 'no car, greets' && exact[1] === 'orders, no greeting', `499 ms after is the last it greets at, and at 500 ms it orders (${exact.join('; ')})`)
+  {
+    pressAt(200)
+    const was = { ordered, greeted: greeted() }
+    input.press('KeyG')
+    check(ordered === was.ordered + 1 && greeted() === was.greeted, 'a second press right after that greeting orders a car')
+  }
+  const gone = { 'out of the street': () => { about = false }, 'in a car': () => { walker.inCar = true }, 'down or dead': () => { fallen.add(77) }, 'lying down': () => { walker.down = 1 }, 'ten metres up': () => { walker.at[1] = 100 }, 'left 12 m behind': () => { me[2] = 70 } }
+  for (const [how, then] of Object.entries(gone)) {
+    const now = pressAt(200, then), was = ordered
+    input.press('KeyG')
+    const twice = ordered - was, later = pressAt(520, then)
+    check(now === 'no car, no greeting' && twice === 1 && later === 'orders, no greeting', `with them ${how}, G within 500 ms does nothing, a second one right after orders, and so does one after that time (${now}; ${twice} ordered; ${later})`)
+  }
+  grip = true
+  const held = pressAt(200)
+  check(picked === 1 && held === 'no car, no greeting', `reaching for something, G within 500 ms picks it up (${picked} picked up; ${held})`)
+  popHands()
+  // As the page has them the rule is over this one: the thing is taken there, and this is never asked.
+  const popOver = input.push({ name: 'offered', key: (code) => code === 'KeyG' && grip && ++picked > 0 })
+  const over = pressAt(200)
+  check(picked === 2 && over === 'no car, no greeting', `and with that rule over this one (${picked} picked up; ${over})`)
+  popOver(); grip = false
+  // Somebody of a shared world, known by what it says of them: as near as a step or two more, and no further.
+  {
+    about = false
+    const who = { id: 'town/ada', name: 'Ada', at: [0, 0, -50], remote: true, seed: 5 }
+    const far = (then) => { world = [who]; who.at = [0, 0, -50]; fallen.clear(); me.fill(0); walker.at[2] = -900; nowMs += 1000; social.observeLocal([]); social.frame(nowMs); who.at = [0, 0, -61]; social.frame(nowMs += 16); then(); const was = { ordered, greeted: greeted() }; input.press('KeyG'); return `${ordered > was.ordered ? 'orders' : 'no car'}, ${asked.length ? 'greets' : 'no greeting'}` }
+    const asked = [], act = social.act
+    social.act = (...a) => { asked.push(a); return Promise.resolve(null) }
+    const near = far(() => {}); asked.length = 0
+    const away = { '100 m off': () => { who.at = [0, 0, -1000] }, '10 m up': () => { who.at = [0, 100, -61] }, 'down or riding': () => { fallen.add(5) }, 'gone': () => { world = [] } }
+    const got = Object.entries(away).map(([how, then]) => { asked.length = 0; return [how, far(then)] })
+    social.act = act; world = []
+    check(near === 'no car, greets' && got.every(([, g]) => g === 'no car, no greeting'), `someone of a shared world just out of reach is greeted (${near}), and not ${got.map(([how, g]) => `${how} (${g})`).join(', ')}`)
+  }
+  // Gone from the street or out of range in the very last frame, in which the page looks and the prompt is drawn at one time.
+  for (const [order, tick] of Object.entries({ 'looked for first': (list) => { social.observeLocal(list); social.frame(nowMs) }, 'drawn first': (list) => { social.frame(nowMs); social.observeLocal(list) } })) {
+    const last = (list) => {
+      about = true; fallen.clear(); me.fill(0); Object.assign(walker, { inCar: false, down: 0 }); walker.at = [0, 0, -50]
+      nowMs += 1000; for (let i = 0; i < 3; i++) { nowMs += 16; tick([walker]) }
+      walker.at = [0, 0, -60.1]; for (let i = 0; i < 2; i++) { nowMs += 16; tick([walker]) }
+      const up = social.promptVisible
+      nowMs += 440; walker.at = [0, 0, -89.97]; tick([walker])
+      nowMs += 16; const then = list(); tick(then)
+      const was = { ordered, greeted: greeted() }
+      input.press('KeyG')
+      return `${up ? 'still up' : ordered > was.ordered ? 'orders' : 'no car'}, ${greeted() !== was.greeted ? 'greets' : 'no greeting'}`
+    }
+    const got = [last(() => [walker]), last(() => []), last(() => [{ ...walker, at: [0, 0, -91] }])]
+    check(got.join() === ['no car, greets', 'no car, no greeting', 'no car, no greeting'].join(), `${order}: 8.997 m off they are greeted, and not once gone or 9.1 m off in the next frame (${got.join('; ')})`)
+  }
+  const h = [lose(), input.press('KeyH')]
+  check(h[1] === false, 'H after the greeting has gone is left alone')
+  social.destroy()
+}
+
 // ── 2. Auto-Hide HUD, Escalation, Speech Pills, Avoidance & Touch Buttons ───
 console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & body avoidance')
 {

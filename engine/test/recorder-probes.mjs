@@ -8,7 +8,8 @@
 //   4. WebGPU deviceLost -> pagehide (stays unclean) -> deviceRecovered -> clean pagehide lifecycle.
 //   5. Diagnostics, summary, and anomaly parity across all extracted probes.
 //   6. Zero steady-state per-frame allocation regression (via young-bytes.mjs with positive control).
-//   7. The core's build stamp (core-meta.ts) and its `meta.coreBuild` in reports (#1924).
+//   7. readTimelines(): null, partial, clipped and repeated reads, and what clears it (#3004).
+//   8. The core's build stamp (core-meta.ts) and its `meta.coreBuild` in reports (#1924).
 //
 //   node --test engine/test/recorder-probes.mjs
 import assert from 'node:assert/strict'
@@ -26,6 +27,7 @@ import { createPedestrianProbe } from '../page/recorder/pedestrian-probe.ts'
 import { createRecoveryProbe } from '../page/recorder/recovery-probe.ts'
 import { createRuntimeProbe } from '../page/recorder/runtime-probe.ts'
 import { createVehicleProbe } from '../page/recorder/vehicle-probe.ts'
+import { FrameTimeline } from '../page/stall-blame.ts'
 import { COUNTING_FLAGS, control, youngCounter } from './young-bytes.mjs'
 
 // ── Allocation child subprocess (must run before node:test registers tests) ──
@@ -61,15 +63,32 @@ if (process.argv.includes('--alloc-child')) {
     locks: null,
     probeTargets: { console: null, window: null, document: null },
   })
+  // What the page's frame loop hands over: one object, kept for the session, with its real timelines.
+  const spans = (...names) => {
+    const line = new FrameTimeline()
+    line.begin(1040)
+    names.forEach((name, i) => line.end(name, 1040.5 + i))
+    return line
+  }
+  const rawPerf = {
+    rawCpuMs: 4.25,
+    laps: { steer: 1.5, fallOn: 0.25, street: 0.5, update: 0.5, spoil: 0, step: 0.25, tend: 0.25, draw: 1, present: 0.5 },
+    timeline: spans('steer', 'street', 'update', 'draw', 'present'),
+    // (No interval: timing-probe.ts boxes a fractional one, 16 bytes a frame, which is not what is counted here.)
+    queue: { startMs: 1040.5, endMs: 1044.25, depth: 1, gpuIntervalMs: null },
+    steerParts: spans('record', 'input'),
+    drawParts: spans('scene', 'taa'),
+    overlayParts: spans('hud', 'features'),
+  }
   // Establish initial 5 Hz / 10 Hz / periodic baselines at t = 1000
-  rec.frame(1 / 120, 8.3, 1000)
+  rec.frame(1 / 120, 8.3, 1000, rawPerf)
 
   // Warmup steady-state frames (between 10 Hz ticks: 1001..1080 ms window repeated via same monotonic timestamp)
   const runBatch = (n) => {
     for (let i = 0; i < n; i++) {
       // Steady-state frame between 10 Hz vehicle ticks: exercises timingProbe.sampleFrame, ride check, distance check,
       // and periodic cadence checks with zero allocations.
-      rec.frame(0.008, 8.3, 1050)
+      rec.frame(0.008, 8.3, 1050, rawPerf)
     }
   }
   runBatch(20_000)
@@ -86,8 +105,9 @@ if (process.argv.includes('--alloc-child')) {
     if (b1 >= 0 && b10 >= 0) { x1 = b1; x10 = b10; break }
   }
   const ctrl = control(400)
+  const held = rec.readTimelines(1040, 1050)
   rec.dispose()
-  console.log(JSON.stringify({ x1, x10, extraFrames: 18_000, control: ctrl, frames: rec.summary().frames }))
+  console.log(JSON.stringify({ x1, x10, extraFrames: 18_000, control: ctrl, frames: rec.summary().frames, held }))
   process.exit(0)
 }
 
@@ -699,6 +719,7 @@ test('steady-state recorder.frame() allocates 0 bytes per frame (with positive c
   assert.equal(child.status, 0, child.stderr || child.stdout)
   const m = JSON.parse(child.stdout.trim().split('\n').pop())
   assert.ok(m.control.bytes >= m.control.least, `positive control blind: ${m.control.bytes} < ${m.control.least}`)
+  assert.deepEqual(m.held.drawParts, { scene: 0.5, taa: 1 }, 'the counted frames carried real timelines')
   const delta = m.x10 - m.x1
   const perFrame = delta / m.extraFrames
   assert.ok(Number.isFinite(delta), `young-space counter reported NaN (x1=${m.x1}, x10=${m.x10})`)
@@ -706,6 +727,122 @@ test('steady-state recorder.frame() allocates 0 bytes per frame (with positive c
     perFrame < 1,
     `steady-state recorder.frame() allocated ${perFrame.toFixed(2)} B/frame (${delta} B over ${m.extraFrames} frames; control=${(m.control.bytes / 400).toFixed(1)} B/op)`,
   )
+})
+
+/** A timeline of spans that follow one another: `lineOf(100, ['steer', 104.25], ['draw', 110.5])`. */
+function lineOf(from, ...spans) {
+  const line = new FrameTimeline()
+  line.begin(from)
+  for (const [name, end] of spans) line.end(name, end)
+  return line
+}
+
+const sampleOf = () => ({
+  timeline: lineOf(100, ['steer', 104.25], ['draw', 110.5], ['steer', 112.625]),
+  steerParts: lineOf(100, ['input', 101.125], ['living', 104.25]),
+  drawParts: lineOf(104.25, ['scene', 108.0625], ['taa', 110.5]),
+  overlayParts: lineOf(110.5, ['hud', 111.03125]),
+})
+
+test('readTimelines reads the frame timelines unrounded, clipped, and as often as asked (#3004)', t => {
+  const rec = createRecorder(makeDeps().deps)
+  t.after(() => rec.dispose())
+  assert.equal(rec.readTimelines(0, 1000), null, 'no frame yet')
+  rec.frame(0.016, 16, 1000)
+  assert.equal(rec.readTimelines(0, 1000), null, 'a frame without a sample')
+  rec.frame(0.016, 16, 1016, { rawCpuMs: 3, laps: { draw: 3 } })
+  assert.equal(rec.readTimelines(0, 1000), null, 'a sample without timelines')
+
+  const sample = sampleOf()
+  rec.frame(0.016, 16, 1032, sample)
+  const whole = {
+    fromMs: 0, toMs: 1000,
+    laps: { steer: 6.375, draw: 6.25 },
+    steerParts: { input: 1.125, living: 3.125 },
+    drawParts: { scene: 3.8125, taa: 2.4375 },
+    overlayParts: { hud: 0.53125 },
+  }
+  const first = rec.readTimelines(0, 1000)
+  assert.deepEqual(first, whole)
+  assert.deepEqual(rec.readTimelines(102.5, 105.125), {
+    fromMs: 102.5, toMs: 105.125, laps: { steer: 1.75, draw: 0.875 }, steerParts: { living: 1.75 }, drawParts: { scene: 0.875 }, overlayParts: {},
+  }, 'spans that cross an edge are clipped')
+  assert.deepEqual(rec.readTimelines(500, 600), { fromMs: 500, toMs: 600, laps: {}, steerParts: {}, drawParts: {}, overlayParts: {} })
+
+  first.laps.draw = -1
+  delete first.drawParts.scene
+  assert.deepEqual(rec.readTimelines(0, 1000), whole, 'a caller changes only its own copy')
+  for (const key of Object.keys(sample)) assert.deepEqual(sample[key], sampleOf()[key], `${key} is as it was`)
+
+  rec.frame(0.016, 16, 1048)
+  assert.deepEqual(rec.readTimelines(0, 1000), whole, 'a frame without a sample keeps the last one')
+  sample.timeline.end('present', 115)
+  assert.equal(rec.readTimelines(0, 1000).laps.present, 2.375, 'the timelines are read as they are now')
+})
+
+test('readTimelines takes a sample with some timelines, an empty window and bad times (#3004)', t => {
+  const rec = createRecorder(makeDeps().deps)
+  t.after(() => rec.dispose())
+  const names = ['laps', 'steerParts', 'drawParts', 'overlayParts'], keys = ['timeline', ...names.slice(1)]
+  const none = Object.fromEntries(names.map((name) => [name, {}]))
+  keys.forEach((key, i) => {
+    rec.frame(0.016, 16, 1000 + i, { [key]: lineOf(10, ['only', 12.5]) })
+    assert.deepEqual(rec.readTimelines(0, 100), { fromMs: 0, toMs: 100, ...none, [names[i]]: { only: 2.5 } }, key)
+  })
+
+  let reads = 0
+  const odd = JSON.parse('{"ok":1.5,"__proto__":7,"constructor":8,"prototype":9,"text":"2"}')
+  rec.frame(0.016, 16, 1010, { timeline: { read: () => { reads++; return { ...odd, nan: NaN, inf: Infinity } } }, steerParts: {}, drawParts: { read: () => null } })
+  for (const [from, to] of [[50, 50], [60, 50]]) assert.deepEqual(rec.readTimelines(from, to), { fromMs: from, toMs: to, ...none })
+  for (const bad of [NaN, Infinity, -Infinity, undefined]) {
+    assert.equal(rec.readTimelines(bad, 100), null)
+    assert.equal(rec.readTimelines(0, bad), null)
+  }
+  assert.equal(reads, 0, 'an empty window and bad times read nothing')
+  const { laps, drawParts } = rec.readTimelines(0, 100)
+  assert.deepEqual(laps, { ok: 1.5 })
+  assert.equal(Object.getPrototypeOf(laps), Object.prototype)
+  assert.deepEqual(drawParts, {})
+  assert.equal(reads, 1)
+})
+
+test('readTimelines is null after clear() and dispose(), and while disabled frames bring nothing (#3004)', () => {
+  const rec = createRecorder(makeDeps().deps)
+  rec.enabled = false
+  rec.frame(0.016, 16, 1000, sampleOf())
+  rec.enabled = true
+  assert.equal(rec.readTimelines(0, 1000), null, 'a disabled recorder keeps no sample')
+  rec.frame(0.016, 16, 1016, sampleOf())
+  assert.equal(rec.readTimelines(0, 1000).laps.draw, 6.25)
+  rec.clear()
+  assert.equal(rec.readTimelines(0, 1000), null)
+  rec.frame(0.016, 16, 1032, sampleOf())
+  assert.equal(rec.readTimelines(0, 1000).laps.draw, 6.25)
+  rec.dispose()
+  assert.equal(rec.readTimelines(0, 1000), null)
+  rec.attach()
+  assert.equal(rec.readTimelines(0, 1000), null, 'attached again, with no frame yet')
+  rec.frame(0.016, 16, 1048, sampleOf())
+  assert.equal(rec.readTimelines(0, 1000).laps.draw, 6.25)
+  rec.dispose()
+})
+
+test('reading the timelines leaves a stall blamed as it was (#3004)', t => {
+  t.mock.method(performance, 'now', () => 0)
+  const stallOf = (read) => {
+    const rec = createRecorder(makeDeps().deps)
+    const sample = { timeline: lineOf(4810, ['steer', 4830], ['draw', 4990]), steerParts: lineOf(4810, ['living', 4830]), drawParts: lineOf(4830, ['scene', 4980]) }
+    rec.frame(0.016, 16, 4800, sample)
+    if (read) { rec.readTimelines(0, 5000); rec.readTimelines(4850, 4900) }
+    rec.frame(0.1, 200, 5000, sample)
+    if (read) assert.deepEqual(rec.readTimelines(4800, 5000).drawParts, { scene: 150 })
+    rec.dispose()
+    return rec.anomalies.find((a) => a.kind === 'frame_stall').detail
+  }
+  const detail = stallOf(true)
+  assert.deepEqual(detail, stallOf(false))
+  assert.equal(detail.culprit, 'frame draw')
+  assert.deepEqual([detail.laps.draw, detail.laps['draw.scene'], detail.laps['steer.living']], [160, 150, 20])
 })
 
 test('a pause inside a stalled frame preserves the active part and the uncapped interval (#1820)', t => {

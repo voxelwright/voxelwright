@@ -27,6 +27,7 @@ const unit = (v) => { const l = Math.hypot(...v); return v.map((c) => c / l) }
 export async function replay({ bodies, fires = 120_000, keeps = 128, theta = 0.8, log = false, until = END, fixed = 0, stop = Infinity, paced = true, made = false }) {
   const { exports: c } = await WebAssembly.instantiate(wasm)
   const view = (T, at, n) => new T(c.memory.buffer, at, n)
+  // Not openCity (#3229): a made-up tile, or the tiles' own solid buildings; the page's city has generated houses with rooms there, which is other work to time.
   c.bay_begin()
   c.world_budget(0, keeps, bodies, fires)
   c.bodies_keep_settle_region(1)

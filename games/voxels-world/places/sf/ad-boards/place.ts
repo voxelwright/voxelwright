@@ -47,16 +47,10 @@ const CLEAR = 45
 const TOWARD = { N: [0, -1], S: [0, 1], E: [0.7, -0.7], W: [-0.7, 0.7] } satisfies Record<string, Spot>
 
 const city = await openCity(dist)
-/** The city round a box, with its bridges and kerbs, and what a column of it holds. */
+/** The city round a box, as the page has it, and what a column of it holds. A build with no kerbs or bridges is refused. */
 async function open(box: Readonly<Box>): Promise<Land> {
   // The whole core is there: `world` names only what it calls itself.
-  const api = await city.world([], box) as Awaited<ReturnType<typeof city.world>> & CoreExports
-  for (const [file, call] of [['kerbs.bin', 'bay_kerbs'], ['bridges.bin', 'bay_bridges']] as const) {
-    const bytes = readFileSync(join(dist, 'bay', file)), room = api.bay_room(bytes.length)
-    new Uint8Array(api.memory.buffer, room, bytes.length).set(bytes)
-    if ((api[call] as (bytes: number) => number)(bytes.length) < 0) // (The core knows the length from `bay_room`, and takes none.)
-      throw Error(`${file}: this core does not read it`)
-  }
+  const api = await city.world([], box, { kerbs: true, bridges: true }) as Awaited<ReturnType<typeof city.world>> & CoreExports
   const deck = (x: number, z: number) => Math.max(api.bay_bridge_y(x, z, 1), api.bay_bridge_y(x, z, 2), api.bay_bridge_y(x, z, 3))
   return { ground: (x: number, z: number) => api.ground_at(x, z), feet: (x: number, z: number) => api.roof_at(x, z), top: (x: number, z: number) => api.top_at(x, z) & 15, deck }
 }

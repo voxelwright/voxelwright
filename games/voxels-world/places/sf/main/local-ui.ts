@@ -107,6 +107,7 @@ import type {
   carColors as carColorsVal,
   carModels as carModelsVal,
   createCarSummon as createCarSummonFn,
+  summonKey as summonKeyFn,
   defaultCar as defaultCarVal,
 } from '../../../../../engine/page/summon.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
@@ -180,7 +181,7 @@ export interface LocalRealmUiDeps {
   readonly joined: unknown
   readonly over: Hud
   readonly controls: Input
-  readonly own: { readonly keys: Map<string, () => void> }
+  readonly own: { readonly keys: Map<string, (e?: KeyboardEvent) => void> }
   readonly pwa: PwaController
   readonly pacing: PacingFeature
   readonly graphics: GraphicsApi
@@ -367,6 +368,8 @@ export interface LocalRealmUiDeps {
   readonly onTrips?: (make: () => Promise<EntryController | null>) => void
   // Tier 2 runtime dependencies (injected from main.ts after Tier 2 loads).
   readonly createCarSummon: typeof createCarSummonFn
+  readonly carEye: NonNullable<Parameters<typeof createCarSummonFn>[0]['eye']>
+  readonly summonKey: typeof summonKeyFn
   readonly carModels: typeof carModelsVal
   readonly carColors: typeof carColorsVal
   readonly defaultCar: typeof defaultCarVal
@@ -466,7 +469,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     getStreetLife,
     getNeighborhood, decodeKept,
     askSmoother, prebakeLook, lookFaces, carKinds, onEntryCtrl, onTrips,
-    createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
+    createCarSummon, carEye, summonKey, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
   } = deps
 
@@ -1300,6 +1303,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       const f = me.feet
       return f ? { x: f.at[0], z: f.at[2], yaw: f.yaw } : { x: pose.x * M, z: pose.z * M, yaw: pose.yaw }
     },
+    eye: carEye,
     street: () => getStreetLife(),
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
     loadFleetCar: fleetCarLoader(meshFleet, decodeKept),
@@ -1468,10 +1472,9 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     },
   }
   Object.assign(engineObj, { save, remembering, savedGame })
-  watchers.add(() => carSummon.sync())
-  const onSummonKey = () => {
+  const onSummonKey = summonKey(() => {
     if (!alive.riding && !(first && !first.engaged)) void summonCarNow()
-  }
+  })
   let boundSummonCode = actions.codeOf('grab')
   own.keys.set(boundSummonCode, onSummonKey)
 

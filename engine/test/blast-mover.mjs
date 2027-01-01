@@ -12,6 +12,7 @@ const sites = [[499336, 395, 678826], [499178, 393, 678671], [499112, 428, 67900
 
 async function replay(targets, radius) {
   const { exports: c } = await WebAssembly.instantiate(wasm)
+  // Not openCity (#3229): the bounds below are for the tiles' own solid buildings; the page's city has generated houses with rooms there.
   c.bay_begin()
   c.world_budget(0, 48, 180, 12000)
   for (let x = 199; x <= 201; x++) {

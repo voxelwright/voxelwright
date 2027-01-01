@@ -2,6 +2,7 @@
 // `runners` runs these (runners.test.mjs imports this file); by hand: node engine/test/tooling-guards.test.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,8 @@ import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { brotliCompressSync } from 'node:zlib'
+import { LANDMARK_STUB_STEP } from '../page/bay/landmark-demand.ts'
+import { BUILDING_INPUTS } from '../page/building-inputs.ts'
 import { coreBuildOf, readStamp, stampCore } from '../page/core-meta.ts'
 import { walkPlayerModules } from '../player/build.ts'
 import { plain } from '../player/serve.ts'
@@ -21,6 +24,8 @@ import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
 import { PRESETS, captureArgs } from '../perf/ab-lib.mjs'
 import { LAPS, PLAY_GATE_FLAGS, PLAY_GATE_USAGE, buildFrameSeries, faultRecord, probeOwnerScreen, validatePlayGateArgs, writeFrameSeries } from './play-gate.mjs'
+import { boundTo } from './lib/bound-city.ts'
+import { openCity } from './lib/city.ts'
 import { SCREEN } from './lib/screen165.ts'
 
 // These tests, and those of runners.test.mjs which imports this file, say for themselves which slot of the heavy queue a
@@ -783,11 +788,15 @@ const twoFrames = () => ({
   openedPageMs: 1234.5678901, openedWallMs: 1767139200123.4567, windowMs: 33.333333333333336,
   gaps: [16.666666666666668, 6.0606060606], gapAt: [1251.2345678, 1257.2951738], ticks: [1251.30000001, 1257.40000002],
   frameGpu: [4.123456789, 0], queued: [2, -1], laps: Array.from({ length: LAPS.length * 2 }, (_, i) => i + 1 / 3), samples: [{ at: 1 }],
+  timelines: {
+    fromMs: 1234.5678901, toMs: 1267.9012234333333, laps: { steer: 1.0000000001, draw: 12.3456789 },
+    steerParts: {}, drawParts: { scene: 11.00000002 }, overlayParts: { hud: 5.1234567 },
+  },
 })
 
 test('the --frames-out series is what the page gathered, unrounded, and whole when parts are missing (#3004)', () => {
   const got = twoFrames(), { samples: _, ...kept } = got, series = buildFrameSeries(got)
-  assert.deepEqual(Object.keys(series), ['names', 'openedPageMs', 'openedWallMs', 'windowMs', 'gaps', 'gapAt', 'ticks', 'frameGpu', 'queued', 'laps'])
+  assert.deepEqual(Object.keys(series), ['names', 'openedPageMs', 'openedWallMs', 'windowMs', 'gaps', 'gapAt', 'ticks', 'frameGpu', 'queued', 'laps', 'timelines'])
   assert.deepEqual(series, { names: [...LAPS], ...kept })
   assert.deepEqual(JSON.parse(JSON.stringify(series)), series)
   assert.equal(series.laps.length, series.ticks.length * series.names.length)
@@ -798,9 +807,32 @@ test('the --frames-out series is what the page gathered, unrounded, and whole wh
   named.names.push('c')
   assert.deepEqual(names, ['a', 'b'])
 
-  const empty = { names: [...LAPS], openedPageMs: null, openedWallMs: null, windowMs: null, gaps: [], gapAt: [], ticks: [], frameGpu: [], queued: [], laps: [] }
+  const empty = { names: [...LAPS], openedPageMs: null, openedWallMs: null, windowMs: null, gaps: [], gapAt: [], ticks: [], frameGpu: [], queued: [], laps: [], timelines: null }
   for (const none of [undefined, null, {}]) assert.deepEqual(buildFrameSeries(none), empty)
   assert.deepEqual(buildFrameSeries({ openedPageMs: 0, gaps: [1.25], laps: null, ticks: 'x' }), { ...empty, openedPageMs: 0, gaps: [1.25] })
+})
+
+test('the --frames-out timelines are a clean copy, or null without both times (#3004)', () => {
+  const got = twoFrames(), { timelines } = buildFrameSeries(got)
+  assert.deepEqual(timelines, got.timelines)
+  got.timelines.laps.draw = 0
+  got.timelines.drawParts.taa = 1
+  assert.deepEqual(timelines, twoFrames().timelines, 'what the caller changes later is not in the copy')
+  timelines.overlayParts.hud = 0
+  assert.equal(got.timelines.overlayParts.hud, 5.1234567)
+
+  const build = (over) => buildFrameSeries({ timelines: { ...twoFrames().timelines, ...over } }).timelines
+  for (const none of [undefined, null, 'x', 7, [], {}]) assert.equal(buildFrameSeries({ timelines: none }).timelines, null)
+  for (const bad of [NaN, Infinity, -Infinity, null, '5', undefined]) {
+    assert.equal(build({ fromMs: bad }), null, `fromMs ${bad}`)
+    assert.equal(build({ toMs: bad }), null, `toMs ${bad}`)
+  }
+  const odd = JSON.parse('{"ok":1.5,"__proto__":{"polluted":1},"constructor":2,"text":"3","none":null,"deep":{"a":1}}')
+  const cleaned = build({ laps: { ...odd, nan: NaN, inf: Infinity }, steerParts: odd, drawParts: [1, 2], overlayParts: undefined })
+  assert.deepEqual([cleaned.laps, cleaned.steerParts, cleaned.drawParts, cleaned.overlayParts], [{ ok: 1.5 }, { ok: 1.5 }, {}, {}])
+  assert.equal(Object.getPrototypeOf(cleaned.steerParts), Object.prototype)
+  assert.equal({}.polluted, undefined)
+  assert.deepEqual(build({ laps: Object.create({ inherited: 1 }) }).laps, {})
 })
 
 test('--frames-out writes its file with the folders it needs, and nothing without a path (#3004)', (t) => {
@@ -818,7 +850,14 @@ test('--frames-out is written once the window has closed and is no reason to voi
   assert.ok(readAt > 0, "read as arg('frames-out', '')")
   // Named twice, where it is read and where it is written: so no page call, `provesNothing` or `voided` takes it.
   assert.equal([...gate.matchAll(/\bframesOut\b/g)].length, 2)
-  const order = ['G.on = true', 'G.on = false', 'await trace.stop()', 'const verdict = voided(', "const json = arg('json', '')", 'writeFrameSeries(framesOut, got, LAPS)', 'if (verdict.void) {'].map((text) => [text, main.indexOf(text)])
+  assert.ok(!/\bhas\(\s*['"]frames-out['"]/.test(gate), 'a value flag, never asked for as a switch')
+  // The timelines are read once, after the window has closed, and never by the callback that runs on every frame.
+  assert.equal([...gate.matchAll(/readTimelines/g)].length, 1)
+  const tickAt = gate.indexOf('const tick = (seen) => {'), tickEnd = gate.indexOf('\n    requestAnimationFrame(tick)\n', tickAt)
+  assert.ok(tickAt > 0 && tickEnd > tickAt, 'the per-frame callback is there')
+  assert.ok(!gate.slice(tickAt, tickEnd).includes('readTimelines'))
+  assert.match(main, /G\.on = false\n {4}const endedAt = performance\.now\(\)\n/)
+  const order = ['G.on = true', 'G.on = false', 'readTimelines?.(G.openedAt, endedAt)', 'windowMs: endedAt - G.openedAt', 'await trace.stop()', 'const verdict = voided(', "const json = arg('json', '')", 'writeFrameSeries(framesOut, got, LAPS)', 'if (verdict.void) {'].map((text) => [text, main.indexOf(text)])
   for (const [text, at] of order) assert.ok(at > 0, `${text} is not there`)
   assert.deepEqual(order.map(([, at]) => at), order.map(([, at]) => at).sort((a, b) => a - b), order.map(([text]) => text).join(' < '))
   assert.match(main, /^ {2}const framesKept = writeFrameSeries\(framesOut, got, LAPS\)$/m, 'whether or not --json is given')
@@ -1013,4 +1052,331 @@ test('a body is made solid at its own size whichever way up it lies, and a solid
   const ran = node(['--test-reporter=tap', 'kits/test/motion/solid.mjs'], { env })
   assert.equal(ran.status, 0, `${ran.error ?? ''}${ran.stdout}${ran.stderr}`)
   assert.match(ran.stdout, /^# pass 6$/m)
+})
+
+// ── The city in node is the page's city (lib/city.ts, #3004) ──
+// It once had no kerbs, bridges, tunnels or road marks and raw tiles, and runs in it left the page's after a second. Here it
+// opens made-up cities with cores that only write down what they are given: no core.wasm.
+
+const CITY_BOX = [0, 0, 99, 99]
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const words = (...list) => Buffer.from(Uint32Array.from(list).buffer)
+/** A bundle of landmark packs as the build writes it, smallest first here: the page loads the largest first. */
+const LANDMARKS = ['small', 'the middle one', 'the largest of the three']
+const landmarkBundle = Buffer.concat([words(0x42444e4c, 1, LANDMARKS.length, 0), ...LANDMARKS.flatMap((pack) => [words(pack.length), Buffer.from(pack)])])
+const TOWER = { name: 'Tower', sort: 7, at: [37.789776, -122.396929], toward: [37.789092, -122.3961895], foot: 4.1 }
+const tileOf = (name) => `BAY1 tile ${name} `.padEnd(64, '.')
+const CITY_RULES = 'the rules', CITY_HOUSES = 'HSE1 the houses'
+
+/**
+ * Writes a built city into `dir`. `files` adds to its files or, with null, leaves one out; `packed` has every file as `.br` only;
+ * `bound` puts what it is bound to on its release's shelf too, and names it in the manifest.
+ */
+function builtCity(dir, { files = {}, pointer = {}, manifest = {}, packed = false, bound = false } = {}) {
+  const release = 'sf/releases/r1', rulesSha256 = sha256(CITY_RULES)
+  const beside = {
+    ...Object.fromEntries(BUILDING_INPUTS.map((name) => [name, `the ${name}`])),
+    'heroes.json': JSON.stringify([TOWER, { ...TOWER, sort: 8, only: 'night' }]), 'landmarks.bin': landmarkBundle,
+  }
+  const all = {
+    'sf/current.json': JSON.stringify({ manifest: 'releases/r1/manifest.json', rulesSha256, ...(bound ? { buildings: 1 } : {}), ...pointer }),
+    [`${release}/manifest.json`]: JSON.stringify({
+      levels: [{ level: 1, size: 400, tiles: {} }, { level: 0, size: 50, tiles: Object.fromEntries(['1_1', '0_1', '0_0', '2_0', '-1_0', '1_0'].map((name) => [name, { path: `tiles/${name}.bay` }])) }],
+      houses: { path: 'houses/city.hse', bytes: CITY_HOUSES.length, sha256: sha256(CITY_HOUSES) },
+      ...(bound ? { buildings: { version: 1, rulesSha256, coreSha256: sha256('page core'), ...boundTo(beside) } } : {}), ...manifest,
+    }),
+    [`${release}/houses/city.hse`]: CITY_HOUSES,
+    ...Object.fromEntries(['1_1', '0_1', '0_0', '2_0', '-1_0', '1_0'].map((name) => [`${release}/tiles/${name}.bay`, tileOf(name)])),
+    ...Object.fromEntries(Object.entries({ ...beside, [`rules-${rulesSha256}.bin`]: CITY_RULES }).flatMap(([name, bytes]) => [
+      [`bay/${name}`, bound ? `another city's ${name}` : bytes], ...(bound ? [[`${release}/bay/${name}`, bytes]] : []),
+    ])),
+    ...files,
+  }
+  for (const [path, bytes] of Object.entries(all)) {
+    if (bytes === null) continue
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, packed ? `${path}.br` : path), packed ? brotliCompressSync(Buffer.from(bytes)) : bytes)
+  }
+  return dir
+}
+
+/**
+ * A core that writes down every call, with the bytes that were in its room. Its memory grows each time it is asked for room, so
+ * a view made before that is a dead one. `refuses` names loaders that answer -1, `without` those it does not have.
+ */
+function notingCore({ memory = new WebAssembly.Memory({ initial: 1 }), refuses = [], without = [] } = {}) {
+  const calls = []
+  let room = null, cooked = 0
+  const spare = (bytes) => { const at = memory.buffer.byteLength; memory.grow(Math.ceil(bytes / 65536)); return at }
+  const ask = (bytes) => { room = [spare(bytes), bytes]; return room[0] | 0 }
+  const taken = () => { assert.ok(room, 'nothing was put in the room'); const text = Buffer.from(memory.buffer, ...room).toString('latin1'); room = null; return text }
+  const answer = (name) => (refuses.includes(name) ? -1 : 0)
+  const takes = (name) => (...args) => { calls.push([name, ...args, taken()]); return answer(name) }
+  const core = {
+    memory, calls,
+    bay_room: (bytes) => { if (bytes) return ask(bytes); calls.push(['bay_room', 0]); room = null; return 0 },
+    bay_marks_room: (bytes) => ask(bytes),
+    bay_cook: (strip) => {
+      const out = Buffer.from(`cooked ${strip}: ${taken()}`)
+      calls.push(['bay_cook', strip])
+      cooked = spare(out.length)
+      new Uint8Array(memory.buffer).set(out, cooked)
+      return refuses.includes('bay_cook') ? -1 : out.length
+    },
+    bay_cooked: () => cooked | 0,
+    world_solid: () => 0,
+  }
+  for (const name of ['bay_begin', 'bay_hero', 'bay_trim_lean', 'world_budget']) core[name] = (...args) => { calls.push([name, ...args]) }
+  for (const name of ['world_rules_load', 'world_tunnel_load', 'bay_kerbs', 'bay_bridges', 'world_landmark_load', 'world_landmark_load_min_step', 'bay_marks', 'bay_load']) core[name] = takes(name)
+  for (const name of without) delete core[name]
+  return core
+}
+/** Opens `dist` with such cores. `cores` is every one it made, in order: a world's, then what cooks for it. */
+async function noted(dist, made = {}) {
+  const cores = []
+  const city = await openCity(dist, { instantiate: async () => { const core = notingCore(made); cores.push(core); return core } })
+  return { city, cores }
+}
+const named = (core) => core.calls.map(([name]) => name)
+const loaded = (core) => core.calls.filter(([name]) => name === 'bay_load').map(([, text]) => text)
+
+/** The page's own order (page/bay/prepare.ts `prepareRegistered`), up to the tiles. */
+const prepared = (city, landmarks = LANDMARKS.toReversed().map((pack) => ['world_landmark_load', pack])) => {
+  const { sort, x, z, foot, turn } = city.placed(TOWER)
+  return [
+    ['bay_begin'], ['world_rules_load', CITY_RULES + CITY_HOUSES], ['world_tunnel_load', 'the tunnels.bin'], ['bay_kerbs', 'the kerbs.bin'], ['bay_bridges', 'the bridges.bin'],
+    ...landmarks, ['bay_hero', sort, x, z, foot, turn], ['bay_marks', 'the marks-squares.bin'], ['bay_marks', 'the marks.bin'], ['bay_room', 0], ['bay_trim_lean'],
+  ]
+}
+const TOUCHED = ['0_0', '0_1', '1_0', '1_1']
+const cookedTiles = (strip = 1) => TOUCHED.map((name) => ['bay_load', `cooked ${strip}: ${tileOf(name)}`])
+const COOKER = [['world_budget', 2, 4, 0, 0], ['world_rules_load', CITY_RULES + CITY_HOUSES], ['bay_bridges', 'the bridges.bin'], ['bay_kerbs', 'the kerbs.bin']]
+
+test('the city in node gives its core what the page gives, in its order, and cooks its tiles as the page does (#3004)', async (t) => {
+  const { city, cores } = await noted(builtCity(scratch(t)))
+  assert.deepEqual(city.heroes, [TOWER], 'no landmark of the night alone')
+  await city.world(city.heroes, CITY_BOX)
+  assert.equal(cores.length, 2)
+  assert.deepEqual(cores[0].calls, [...prepared(city), ...cookedTiles()])
+  assert.deepEqual(cores[1].calls, [...COOKER, ...TOUCHED.map(() => ['bay_cook', 1])])
+})
+
+test('the city in node loads landmarks as coarse as it is told, and refuses a step that is none (#3004)', async (t) => {
+  const { city, cores } = await noted(builtCity(scratch(t)))
+  await city.world(city.heroes, CITY_BOX, { landmarkMinStep: LANDMARK_STUB_STEP })
+  assert.deepEqual(cores[0].calls, [...prepared(city, LANDMARKS.toReversed().map((pack) => ['world_landmark_load_min_step', LANDMARK_STUB_STEP, pack])), ...cookedTiles()])
+  for (const landmarkMinStep of [0, -1, 1.5, NaN, Infinity]) await assert.rejects(city.world([], CITY_BOX, { landmarkMinStep }), /landmarkMinStep is a whole number from 1/)
+  const single = await noted(builtCity(scratch(t), { files: { 'bay/landmarks.bin': 'one pack, no bundle' } }))
+  await single.city.world([], CITY_BOX)
+  assert.deepEqual(single.cores[0].calls.filter(([name]) => name.startsWith('world_landmark')), [['world_landmark_load', 'one pack, no bundle']])
+})
+
+test('the city in node reads and writes a core above 2 GB, where an address comes back negative (#3004)', async (t) => {
+  // (The pages between are never touched, so they cost nothing.)
+  const memory = new WebAssembly.Memory({ initial: 32769 })
+  const { city, cores } = await noted(builtCity(scratch(t)), { memory })
+  assert.ok(cores.length === 0 && (memory.buffer.byteLength | 0) < 0)
+  await city.world(city.heroes, CITY_BOX)
+  assert.deepEqual(cores[0].calls, [...prepared(city), ...cookedTiles()])
+})
+
+test('the city in node keeps one cooker for each pair of surveys, and none for another city (#3004)', async (t) => {
+  const dir = builtCity(scratch(t)), { city, cores } = await noted(dir)
+  const cookersAfter = async (options) => { await city.world([], CITY_BOX, options); return cores.filter((core) => named(core).includes('world_budget')) }
+  assert.equal((await cookersAfter({ cook: false })).length, 0)
+  assert.deepEqual(loaded(cores[0]), TOUCHED.map(tileOf), 'raw, as they lie on disk')
+  assert.equal((await cookersAfter()).length, 1)
+  assert.equal((await cookersAfter({ marks: false, tunnels: false })).length, 1)
+  assert.equal((await cookersAfter({ stripWires: false })).length, 1)
+  assert.deepEqual(loaded(cores.at(-1)), cookedTiles(0).map(([, text]) => text))
+  assert.equal((await cookersAfter({ kerbs: false })).length, 2)
+  assert.equal((await cookersAfter({ bridges: false })).length, 3)
+  const cookers = await cookersAfter({ kerbs: false, bridges: false, tunnels: false })
+  assert.deepEqual(cookers.map((core) => named(core).filter((name) => name !== 'bay_cook')), [
+    ['world_budget', 'world_rules_load', 'bay_bridges', 'bay_kerbs'], ['world_budget', 'world_rules_load', 'bay_bridges'],
+    ['world_budget', 'world_rules_load', 'bay_kerbs'], ['world_budget', 'world_rules_load'],
+  ])
+  const last = named(cores.at(-2))
+  assert.ok(!['bay_kerbs', 'bay_bridges', 'world_tunnel_load'].some((name) => last.includes(name)), 'nor has the world what it was told to leave out')
+  assert.equal((await cookersAfter()).length, 4)
+  // Two worlds at once share the one that is being made.
+  const other = await noted(dir)
+  await Promise.all([other.city.world([], CITY_BOX), other.city.world([], CITY_BOX)])
+  assert.equal(other.cores.filter((core) => named(core).includes('world_budget')).length, 1, 'its own, not the first city\'s')
+})
+
+test('the city in node stops at a core that refuses or lacks what the page would give it (#3004)', async (t) => {
+  const dir = builtCity(scratch(t))
+  const fails = async (made, says, options) => assert.rejects((await noted(dir, made)).city.world([], CITY_BOX, options), says)
+  const loaders = { world_rules_load: /the rules/, world_tunnel_load: /tunnels\.bin/, bay_kerbs: /kerbs\.bin/, bay_bridges: /bridges\.bin/, bay_marks: /marks-squares\.bin/ }
+  for (const [name, says] of Object.entries(loaders)) {
+    await fails({ refuses: [name] }, says)
+    await fails({ without: [name] }, says)
+  }
+  await fails({ refuses: ['world_landmark_load'] }, /landmarks/)
+  await fails({ refuses: ['bay_load'] }, /^Error: 0_0: this core does not read it/)
+  await fails({ refuses: ['bay_cook'] }, /^Error: 0_0: this core does not cook it/)
+  // A core of before the whole graph takes the squares alone, as coverage.
+  await fails({ without: ['bay_marks_room'] }, /^Error: marks\.bin/)
+  const { city, cores } = await noted(dir, { without: ['bay_marks_room'] })
+  await city.world([], CITY_BOX, { marks: false })
+  assert.deepEqual(cores[0].calls.filter(([name]) => name === 'bay_marks'), [['bay_marks', 'the marks-squares.bin']])
+})
+
+test('the city in node opens a folder whose files are all packed, and says where there is none (#3004)', async (t) => {
+  const plainly = await noted(builtCity(scratch(t))), packed = await noted(builtCity(scratch(t), { packed: true }))
+  for (const { city } of [plainly, packed]) await city.world(city.heroes, CITY_BOX)
+  assert.deepEqual(packed.city.heroes, plainly.city.heroes)
+  assert.deepEqual(packed.cores.map((core) => core.calls), plainly.cores.map((core) => core.calls))
+  const said = t.mock.method(console, 'error', () => {})
+  t.mock.method(process, 'exit', (code) => { throw new Error(`exit ${code}`) })
+  await assert.rejects(openCity(scratch(t)), /^Error: exit 1$/)
+  assert.match(said.mock.calls[0].arguments[0], /^No built realm at /)
+})
+
+test('the city in node takes a bound release from its own shelf, whole or not at all (#3004)', async (t) => {
+  for (const packed of [false, true]) {
+    const { city, cores } = await noted(builtCity(scratch(t), { bound: true, packed }))
+    await city.world(city.heroes, CITY_BOX)
+    assert.deepEqual(cores[0].calls, [...prepared(city), ...cookedTiles()])
+    assert.deepEqual(cores[1].calls.slice(0, 4), COOKER)
+  }
+  const shelf = 'sf/releases/r1/bay', opened = async (files) => { const { city } = await noted(builtCity(scratch(t), { bound: true, files })); return city.world([], CITY_BOX) }
+  for (const name of [...BUILDING_INPUTS, `rules-${sha256(CITY_RULES)}.bin`]) {
+    const says = new RegExp(name.replaceAll('.', '\\.'))
+    await assert.rejects(opened({ [`${shelf}/${name}`]: null, [`bay/${name}`]: null }), says, `${name} is nowhere`)
+    await assert.rejects(opened({ [`${shelf}/${name}`]: null }), says, `${name} is another city's`)
+  }
+  // Where the shelf has none, or another, the one in `bay/` will do if it is the one named.
+  await opened({ [`${shelf}/kerbs.bin`]: null, 'bay/kerbs.bin': 'the kerbs.bin' })
+  await opened({ [`${shelf}/kerbs.bin`]: 'stale kerbs', 'bay/kerbs.bin': 'the kerbs.bin' })
+  await assert.rejects(opened({ [`${shelf}/kerbs.bin`]: 'stale kerbs' }), /kerbs\.bin is not the one/)
+  await assert.rejects(opened({ [`${shelf}/kerbs.bin`]: 'stale kerbs', 'bay/kerbs.bin': null }), /kerbs\.bin is not the one/)
+  const { city } = await noted(builtCity(scratch(t), { bound: true }), { refuses: ['bay_bridges'] })
+  await assert.rejects(city.world([], CITY_BOX), /bridges\.bin/)
+})
+
+test('the city in node refuses a release that is bound to some of its files and not to all (#3004)', async (t) => {
+  const opening = (change, made = { bound: true }) => {
+    const dir = builtCity(scratch(t), made), path = join(dir, 'sf/releases/r1/manifest.json'), manifest = JSON.parse(readFileSync(path, 'utf8'))
+    change(manifest)
+    writeFileSync(path, JSON.stringify(manifest))
+    return noted(dir)
+  }
+  await opening(() => {})
+  for (const name of BUILDING_INPUTS) await assert.rejects(opening(({ buildings }) => { delete buildings.inputs[name] }), /does not name its server core and every file/)
+  for (const name of ['serverCoreSha256', 'placesSha256']) await assert.rejects(opening(({ buildings }) => { delete buildings[name] }), /does not name its server core and every file/)
+  await assert.rejects(opening(({ buildings }) => { delete buildings.coreSha256 }), /before its core was pinned/)
+  await assert.rejects(opening(() => {}, { pointer: { buildings: 1 } }), /building rules do not match the release/, 'the pointer alone says so')
+  await assert.rejects(opening(() => {}, { bound: true, pointer: { buildings: undefined } }), /building rules do not match the release/, 'the manifest alone says so')
+  await assert.rejects(opening(() => {}, { bound: true, pointer: { rulesSha256: sha256('others') } }), /building rules do not match the release/)
+})
+
+test('the city in node tries again after a cooker that did not open (#3004)', async (t) => {
+  const cores = []
+  const city = await openCity(builtCity(scratch(t)), { instantiate: async () => { const core = notingCore({ refuses: cores.length === 1 ? ['bay_bridges'] : [] }); cores.push(core); return core } })
+  await assert.rejects(city.world([], CITY_BOX), /bridges\.bin, to cook with/)
+  await city.world([], CITY_BOX)
+  assert.equal(cores.length, 4)
+  assert.deepEqual(loaded(cores[2]), cookedTiles().map(([, text]) => text))
+  assert.deepEqual(cores[3].calls.slice(0, 4), COOKER)
+  await city.world([], CITY_BOX)
+  assert.equal(cores.length, 5, 'and keeps the one that did')
+})
+
+test('the city in node goes without a pack only where nothing says that it has one (#3004)', async (t) => {
+  const optional = { 'tunnels.bin': 'tunnels', 'kerbs.bin': 'kerbs', 'bridges.bin': 'bridges', 'marks.bin': 'marks', 'marks-squares.bin': null }
+  const none = Object.fromEntries(Object.keys(optional).map((name) => [`bay/${name}`, null]))
+  const old = await noted(builtCity(scratch(t), { files: none }))
+  await old.city.world([], CITY_BOX)
+  assert.deepEqual(named(old.cores[0]), ['bay_begin', 'world_rules_load', ...LANDMARKS.map(() => 'world_landmark_load'), 'bay_room', 'bay_trim_lean', ...TOUCHED.map(() => 'bay_load')])
+  assert.deepEqual(named(old.cores[1]).slice(0, 3), ['world_budget', 'world_rules_load', 'bay_cook'])
+  for (const [name, option] of Object.entries(optional)) {
+    const says = new RegExp(`bay/${name.replace('.', '\\.')} is missing`), listed = { offline: { objects: [{ path: `bay/${name}` }] } }
+    const { city } = await noted(builtCity(scratch(t), { files: none, pointer: listed }))
+    await assert.rejects(city.world([], CITY_BOX), says)
+    if (!option) continue
+    await city.world([], CITY_BOX, { [option]: false })
+    await assert.rejects(old.city.world([], CITY_BOX, { [option]: true }), says)
+  }
+  const bare = await noted(builtCity(scratch(t), { files: { 'bay/landmarks.bin': null } }))
+  await assert.rejects(bare.city.world([], CITY_BOX), /bay\/landmarks\.bin is missing/)
+  const holed = await noted(builtCity(scratch(t), { files: { 'sf/releases/r1/tiles/0_1.bay': null } }))
+  await assert.rejects(holed.city.world([], CITY_BOX), /0_1\.bay is missing/)
+  const { city, cores } = await noted(builtCity(scratch(t)))
+  await city.world([], CITY_BOX, { marks: false })
+  assert.deepEqual(cores[0].calls.filter(([name]) => name === 'bay_marks'), [['bay_marks', 'the marks-squares.bin']])
+})
+
+test('the city in node finds the rules its release names, or those it does not name, and its houses (#3004)', async (t) => {
+  const own = `bay/rules-${sha256(CITY_RULES)}.bin`, unnamed = { rulesSha256: undefined }
+  const rulesOf = async (made) => { const { city, cores } = await noted(builtCity(scratch(t), made)); await city.world([], CITY_BOX); return cores.map((core) => core.calls.find(([name]) => name === 'world_rules_load')?.[1]) }
+  assert.deepEqual(await rulesOf({ pointer: unnamed, files: { [own]: null, 'bay/rules.bin': 'plain rules' } }), Array(2).fill('plain rules' + CITY_HOUSES))
+  assert.deepEqual(await rulesOf({ pointer: { trial: 1 } }), [CITY_RULES, CITY_RULES], 'a trial has its houses in its rules')
+  assert.deepEqual(await rulesOf({ pointer: unnamed, files: { [own]: null }, manifest: { houses: undefined } }), [undefined, undefined])
+  await assert.rejects(rulesOf({ files: { [own]: null, 'bay/rules.bin': 'others' } }), /rules-[0-9a-f]{64}\.bin is missing/)
+  await assert.rejects(rulesOf({ pointer: unnamed, files: { [own]: null } }), /bay\/rules\.bin is missing/)
+  const houses = 'sf/releases/r1/houses/city.hse'
+  await assert.rejects(rulesOf({ files: { [houses]: null } }), /city\.hse is missing/)
+  await assert.rejects(rulesOf({ files: { [houses]: 'HSE1 els houses' } }), /city\.hse is not the houses/, 'as long, and others')
+  await assert.rejects(rulesOf({ files: { [houses]: `${CITY_HOUSES} and more` } }), /city\.hse is not the houses/)
+  const size = { path: 'houses/city.hse', bytes: CITY_HOUSES.length + 1, sha256: sha256(CITY_HOUSES) }
+  await assert.rejects(rulesOf({ manifest: { houses: size } }), /city\.hse is not the houses/, 'the right ones, of another length than said')
+  // Rules that end in those very houses are whole; with others behind them they get the release's own, as on the page.
+  const whole = CITY_RULES + CITY_HOUSES, others = `${CITY_RULES}HSE1 els houses`
+  assert.equal(CITY_HOUSES.length, 'HSE1 els houses'.length)
+  assert.deepEqual(await rulesOf({ files: { [own]: whole, [houses]: null } }), [whole, whole])
+  assert.deepEqual(await rulesOf({ files: { [own]: others } }), Array(2).fill(others + CITY_HOUSES))
+})
+
+test('the city in node refuses a box or a tile size that is none, and a box of any size ends (#3004)', async (t) => {
+  const { city, cores } = await noted(builtCity(scratch(t)))
+  for (const wrong of [NaN, Infinity, undefined]) await assert.rejects(city.world([], [0, 0, wrong, 99]), /a box of the city is four numbers/)
+  for (const levels of [[{ level: 0, size: 0, tiles: {} }], [{ level: 0, tiles: {} }], [{ level: 1, size: 50, tiles: {} }]]) {
+    await assert.rejects((await noted(builtCity(scratch(t), { manifest: { levels } }))).city.world([], CITY_BOX), /has no tile size/)
+  }
+  assert.equal(cores.length, 0)
+  await city.world([], [-1e300, -1e300, 1e300, 1e300], { cook: false })
+  assert.deepEqual(loaded(cores[0]), ['-1_0', '0_0', '0_1', '1_0', '1_1', '2_0'].map(tileOf))
+  // A tile that is cooked already goes in as it is, as on the page.
+  const ready = 'BAYC tile'.padEnd(64, '.'), cooked = await noted(builtCity(scratch(t), { files: { 'sf/releases/r1/tiles/0_0.bay': ready } }))
+  await cooked.city.world([], [0, 0, 1, 1])
+  assert.deepEqual([cooked.cores.length, loaded(cooked.cores[0])], [1, [ready]])
+})
+
+test('whatever the page comes to give its cores, the city in node gives too (#3004)', async (t) => {
+  const source = read('engine/test/lib/city.ts'), cook = read('engine/page/bay-cook.ts')
+  for (const name of BUILDING_INPUTS) assert.ok(source.includes(`'${name}'`), `lib/city.ts does not load ${name}, which page/building-inputs.ts says every core takes`)
+  assert.match(source, /\bstreamLandmarksInto\(/)
+  assert.match(source, /\binstallMarks\(/)
+  const surveys = [.../^export type CookSurveyName = (.+)$/m.exec(cook)[1].matchAll(/'(\w+)'/g)].map(([, name]) => name)
+  assert.ok(surveys.length >= 3, 'page/bay-cook.ts says what a cooker is given')
+  const budget = /world_budget\?\.\(([\d, ]+)\)/.exec(cook)[1].split(',').map(Number)
+
+  // And it does, not only says: every file reaches the world's core, and every survey the cooker.
+  const { city, cores } = await noted(builtCity(scratch(t)))
+  await city.world(city.heroes, CITY_BOX)
+  const given = cores[0].calls.map((call) => String(call.at(-1)))
+  for (const name of BUILDING_INPUTS) {
+    if (name === 'heroes.json') assert.ok(named(cores[0]).includes('bay_hero'))
+    else if (name === 'landmarks.bin') assert.ok(LANDMARKS.every((pack) => given.includes(pack)))
+    else assert.ok(given.includes(`the ${name}`), `no core was given ${name}`)
+  }
+  assert.deepEqual(named(cores[1]).filter((name) => name !== 'world_budget' && name !== 'bay_cook').sort(), surveys.toSorted())
+  assert.deepEqual(cores[1].calls[0], ['world_budget', ...budget])
+})
+
+test('a script that loads city tiles without openCity says why, and none loads again what openCity gave (#3229)', () => {
+  const source = (stem) => read(['.ts', '.mjs'].map((ext) => stem + ext).find((path) => existsSync(join(ROOT, path))) ?? `${stem}.ts`)
+  // Those #3229 went through. Made-up tiles in other tests are no city, and are not asked.
+  for (const stem of [
+    ...['blast-mover', 'city-demolition', 'demolition-core', 'shop-front', 'shop-front-blast', 'shopfront-ends'].map((name) => `engine/test/${name}`),
+    ...['bridge-road', 'intro-route', 'intro-set-pieces'].map((name) => `games/voxels-world/test/${name}`), 'scripts/audit-course',
+  ]) {
+    const text = source(stem)
+    if (/\bbay_load\b/.test(text)) assert.match(text, /^ *\/\/ Not openCity \(#3229\): .{20,}\n *\w+\.bay_begin\(\)/m, `${stem} loads city tiles itself: use openCity (engine/test/lib/city.ts), or say over its bay_begin() why not`)
+  }
+  const boards = source('games/voxels-world/places/sf/ad-boards/place')
+  assert.match(boards, /\bcity\.world\(/)
+  assert.doesNotMatch(boards, /\bbay_(kerbs|bridges|load)\b/, 'openCity has loaded the kerbs and the bridges already')
 })

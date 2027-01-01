@@ -478,6 +478,7 @@ const ALL_CHECKS = [
   ['shared', 'node', ['test/shared.mjs'], true],
   ['people', 'node', ['test/people.mjs'], true],
   ['people-night', 'node', ['test/people-night.mjs'], true],
+  ['label-smear-gpu', 'node', ['test/label-smear-gpu.ts'], true, here, { noCore: true }],
   ['character-skin', 'node', ['../kits/test/character-skin.mjs'], false, here, { noCore: true }],
   ['character-gi-probe', 'node', ['../kits/test/character-gi-probe.mjs'], false, here, { noCore: true }],
   ['character-donor', 'node', ['../kits/test/character-donor.mjs'], false, here, { noCore: true }],

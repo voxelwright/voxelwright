@@ -66,6 +66,8 @@ export interface PlayHooks {
   readonly moverAge?: () => number
   readonly carEntry?: { readonly active: boolean; frame(dt: number): boolean }
   readonly beforeStunts?: (dt: number, interrupted: boolean) => void
+  /** The notice of a car just delivered, once the frame has chosen the car F is for and moved the camera (summon.ts `sync`). */
+  readonly sayDelivered?: () => void
   readonly stuntHud: ReturnType<typeof import('../stunts.ts').stunts>
   readonly gathering: ReturnType<typeof import('../gather.ts').gather>
   readonly grip: ReturnType<typeof import('../hands.ts').hands>

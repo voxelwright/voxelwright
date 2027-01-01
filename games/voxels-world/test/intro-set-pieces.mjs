@@ -47,6 +47,7 @@ function model(name) {
 /** The city round the straight, in a fresh core: its solver and its cells. */
 async function city() {
   const { exports: c } = await WebAssembly.instantiate(wasm)
+  // Not openCity (#3229): the pinned release is staged as tiles alone, with none of the bay/ files a built realm has beside it.
   c.bay_begin()
   const held = new Set()
   for (const [s, t] of [[-20, 0], [60, 0], [167, -100], [200, 0], [340, 0], [430, 0]]) {

@@ -233,7 +233,7 @@ export interface ToolsApiDeps {
   readonly view: () => View
   readonly baseAimForward: () => readonly [number, number, number]
   readonly controls: Input
-  readonly own: { use: () => boolean | void; actionKey?: (code: string, e?: KeyboardEvent) => boolean; readonly keys: Map<string, () => void> }
+  readonly own: { use: () => boolean | void; actionKey?: (code: string, e?: KeyboardEvent) => boolean; readonly keys: Map<string, (e?: KeyboardEvent) => void> }
   readonly over: Hud
   readonly alive: Living
   readonly me: Me

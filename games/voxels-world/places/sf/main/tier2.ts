@@ -244,7 +244,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     { NAMED }, { restedRows, rowsOf, thing }, { lent, sharedLent }, { presence, seedOf }, { rehireDelay },
     { createToldScratch, extrapolatePose, read, readInto }, { hands }, { before: beforeEye, block, inHand: carried },
     { making }, { kept }, { signs }, { gather }, { things }, { asker, later },
-    { carColors, carModels, createCarSummon, defaultCar }, { fleetModels, meshFleet }, { footing },
+    { carColors, carModels, createCarSummon, defaultCar, lookOf, summonKey }, { fleetModels, meshFleet }, { footing },
     { refitLook }, { introPlant }, { coatOf, paintName }, { forgetPlace, introAddress, remember, replayIntro },
   ] = await loadTier2DeferredModules()
   if (gpuSvc.gpuGeneration !== bootGen) {
@@ -905,6 +905,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   sim.playHooks = { ...toolsApi.playHooks, carEntry,
     moverWorker: () => moverBridge.moverWorker,
     moverAge: () => moverBridge.moverAge,
+    sayDelivered: () => localUi?.carSummon.sync(),
     beforeStunts(dt, reset) {
       carEntry?.settle(dt)
       const interrupted = reset || !!cs.rewind && cs.rewind.state !== 'live'
@@ -1046,7 +1047,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     decodeKept: streetKept.decodeKept, askSmoother, prebakeLook, lookFaces, carKinds: streetKept.carKinds,
     onEntryCtrl: (ctrl) => { mapNav.entryCtrl = ctrl },
     onTrips: (make) => { mapNav.makeTrips = make },
-    createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
+    createCarSummon, summonKey, carModels, carColors, defaultCar, fleetModels, meshFleet,
+    carEye: () => lookOf(camera.view(), canvas.width / Math.max(1, canvas.height)),
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
     place: ctx.place,
     weatherAdapter: ctx.weather,

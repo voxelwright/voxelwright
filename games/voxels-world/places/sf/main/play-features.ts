@@ -98,7 +98,7 @@ export interface PlayFeaturesDeps {
   readonly over: Hud
   readonly controls: Input
   readonly far: Link | null
-  readonly others: { readonly name: string } | null
+  readonly others: Pick<ReturnType<typeof import('../../../../../engine/page/presence.ts').presence>, 'name' | 'everyone'> | null
   readonly me: Me
   readonly stunts: import('../../../../../engine/page/stunts.ts').StuntEngine
   readonly exitOnFoot: () => void
@@ -391,6 +391,11 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         grip.offered.some((o) => Boolean(o.code) && (actions.dynamicCodeOf(`offer:${o.rule}/${o.id}`) || o.code) === code),
       avoidBoxes: () => deps.getPlayedHud()?.parts() ?? null,
       weather: () => march.rain > 0.25 ? 'rain' : marine.strength > 0.35 ? 'fog' : march.day < 0.25 ? 'night' : 'clear',
+      isAway: (who) => {
+        if (!who.remote) return who.seed !== undefined && (limp.has(who.seed) || shotFolkSeeds.has(who.seed))
+        const them = others?.everyone().find((p) => p.by === who.id)
+        return !them || them.riding !== undefined || them.doing.down
+      },
       district: () => document.getElementById('where')?.firstElementChild?.textContent?.trim() ?? '',
       onLaugh: (at) => deps.getEars()?.environment.laugh([at[0], at[1] + 15, at[2]]),
       canTalk: () => Boolean(far && over.line.onsubmit),

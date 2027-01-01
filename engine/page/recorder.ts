@@ -73,7 +73,7 @@ import {
   createMemoryProbe,
   type MemoryProbe,
 } from './recorder/memory-probe.ts'
-import { noteWasmGrowth, observeLongTasks } from './stall-blame.ts'
+import { noteWasmGrowth, observeLongTasks, type FrameTimeline } from './stall-blame.ts'
 import {
   CRASH_EVENTS_MAX,
   CRASH_MAX_AGE_MS,
@@ -694,6 +694,16 @@ export interface RecorderDeps {
   autoAttach?: boolean
 }
 
+/** What the page's thread did from `fromMs` to `toMs` (`performance.now()` times), by name, in unrounded ms (`readTimelines`). */
+export interface RecorderTimelines {
+  readonly fromMs: number
+  readonly toMs: number
+  readonly laps: Record<string, number>
+  readonly steerParts: Record<string, number>
+  readonly drawParts: Record<string, number>
+  readonly overlayParts: Record<string, number>
+}
+
 export interface Recorder {
   readonly sessionId: string
   /** Base URL for telemetry endpoints (`''` for same-origin, `null` when disabled/offline). */
@@ -733,6 +743,12 @@ export interface Recorder {
   tag(name: string): void
   /** Called once per animation frame in main.ts. */
   frame(dt: number, gapMs: number, now: number, rawPerf?: TimingSample): void
+  /**
+   * Reads, without changing them, the frame timelines last given to `frame()`, clipped to `fromMs..toMs` (`performance.now()`
+   * times). Null when a time is not finite or no timeline was given; empty maps when `toMs <= fromMs`. Each timeline keeps
+   * its last 128 spans, so a long window holds only its newest frames, and the parts are kept only for long laps.
+   */
+  readTimelines(fromMs: number, toMs: number): RecorderTimelines | null
   /** Called immediately after `device.queue.submit()` inside main.ts's frame loop so canvas captures are never blank. */
   onPresented(canvas: HTMLCanvasElement): void
   /** Records a discrete gameplay/system event into the rolling log. */
@@ -795,6 +811,19 @@ export interface Recorder {
 function nearCarsOf(street: Street | null, eye: readonly number[]): { nearCars?: NearCarFact[] } {
   if (!street?.nearCars) return {}
   try { return { nearCars: street.nearCars(eye) } } catch { return {} }
+}
+
+const canRead = (timeline: FrameTimeline | undefined): timeline is FrameTimeline => typeof timeline?.read === 'function'
+
+/** One timeline's spans as a map of its own, `{}` when there is none. Only finite times under plain names are kept. */
+function readSpans(timeline: FrameTimeline | undefined, fromMs: number, toMs: number): Record<string, number> {
+  const out: Record<string, number> = {}
+  if (!canRead(timeline)) return out
+  for (const [name, ms] of Object.entries(timeline.read(fromMs, toMs) ?? {})) {
+    if (name === '__proto__' || name === 'constructor' || name === 'prototype') continue
+    if (Number.isFinite(ms)) out[name] = ms
+  }
+  return out
 }
 
 const KEYFRAME_MS = 200 // 5 Hz
@@ -866,6 +895,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const startedMs = performance.now()
 
   let enabled = true
+  /** The sample last given to `frame()`, held only so that `readTimelines` can read its timelines. */
+  let lastRawPerf: TimingSample | null = null
   let attached = false
   let bootRecoveryRan = false
   let releaseSha: string | null = null
@@ -1647,6 +1678,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const disposeAll = () => {
     attached = false
+    lastRawPerf = null
     releaseLongTasks?.()
     releaseLongTasks = null
     for (let i = probeList.length - 1; i >= 0; i--) {
@@ -1702,6 +1734,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
     frame(dt, gapMs, now, rawPerf) {
       if (!enabled) return
+      if (rawPerf !== undefined) lastRawPerf = rawPerf
       hotNum[3] += dt
       const p = deps.perf()
       if (deps.pageWasmBytes) {
@@ -2254,7 +2287,23 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
     },
 
+    readTimelines(fromMs, toMs) {
+      if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || !lastRawPerf) return null
+      const { timeline, steerParts, drawParts, overlayParts } = lastRawPerf
+      if (!canRead(timeline) && !canRead(steerParts) && !canRead(drawParts) && !canRead(overlayParts)) return null
+      if (toMs <= fromMs) return { fromMs, toMs, laps: {}, steerParts: {}, drawParts: {}, overlayParts: {} }
+      return {
+        fromMs,
+        toMs,
+        laps: readSpans(timeline, fromMs, toMs),
+        steerParts: readSpans(steerParts, fromMs, toMs),
+        drawParts: readSpans(drawParts, fromMs, toMs),
+        overlayParts: readSpans(overlayParts, fromMs, toMs),
+      }
+    },
+
     clear() {
+      lastRawPerf = null
       keyframes.length = 0
       events.length = 0
       edits.length = 0
