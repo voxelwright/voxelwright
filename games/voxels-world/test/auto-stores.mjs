@@ -492,7 +492,7 @@ function street(things = []) {
   const alive = {
     things, riding: null,
     where: (t) => t.at ? { at: t.at, front: [1, 0, 0] } : null,
-    spawn: async () => { const t = { alive: true, motor: { front: 0, feet: [] } }; things.push(t); return t },
+    spawn: async () => { const t = { alive: true, size: [45, 15, 20], motor: { front: 0, feet: [] } }; things.push(t); return t },
     place: (t, at) => { t.at = at; placed.push(at) },
     vanish: (t) => { t.alive = false; gone.push(t) },
   }
