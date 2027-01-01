@@ -16,6 +16,7 @@ import { EACH, figure } from '../page/people.ts'
 import { buildDeliveryVehicle } from '../page/delivery-vehicles.ts'
 import { KEPT } from '../rules/kept.ts'
 import { here } from './kit.mjs'
+import { fineCarLook } from './fixtures/coupe-shell.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -99,15 +100,18 @@ try {
 }
 
 // Add hand-written car, KEPT.car, and open vehicles (kart, delivery scooter).
+// car(), KEPT.car and KEPT.kart are coarse bodies now: their procedural looks were retired (#2239). The two cars wear the
+// frozen 2.5 cm coupe shell; the kart is fitted from its own 10 cm body, as the page does for a thing with no look.
 {
+  const fine = fineCarLook(), shell = { kinds: fine.cells, size: fine.size, per: fine.per, low: fine.low }
   const c = makeCar([0, 0, 0])
-  enclosedVehicles.push({ id: 'living:car', size: c.size, front: c.motor.front, seats: c.seats, eye: c.eye, parts: [{ kinds: c.fine[0].cells, size: c.fine[0].size, per: c.fine[0].per, low: c.fine[0].low }] })
+  enclosedVehicles.push({ id: 'living:car', size: c.size, front: c.motor.front, seats: c.seats, eye: c.eye, parts: [shell] })
   const kc = KEPT.car(0)
-  enclosedVehicles.push({ id: 'kept:car', size: kc.size, front: kc.motor.front, seats: kc.seats, eye: kc.eye, parts: [{ kinds: kc.fine[0].cells, size: kc.fine[0].size, per: kc.fine[0].per, low: kc.fine[0].low }] })
+  enclosedVehicles.push({ id: 'kept:car', size: kc.size, front: kc.motor.front, seats: kc.seats, eye: kc.eye, parts: [shell] })
   const dv = buildDeliveryVehicle('scooter', { lighting: 'stock', cargoRack: 0, pizzaWarmer: 0, liquidMount: 0, fragileShock: 0 })
   openVehicles.push({ id: 'delivery:scooter', size: dv.size, front: dv.motor.front, seats: dv.seats, eye: dv.eye, parts: [{ kinds: dv.fine[0].cells, size: dv.fine[0].size, per: dv.fine[0].per, low: dv.fine[0].low }] })
   const kk = KEPT.kart(2)
-  openVehicles.push({ id: 'kept:kart', size: kk.size, front: kk.motor.front, seats: kk.seats, eye: kk.eye, parts: [{ kinds: kk.fine[0].cells, size: kk.fine[0].size, per: kk.fine[0].per, low: kk.fine[0].low }] })
+  openVehicles.push({ id: 'kept:kart', size: kk.size, front: kk.motor.front, seats: kk.seats, eye: kk.eye, parts: [{ kinds: kk.cells, size: kk.size, per: 1, low: [0, 0, 0] }] })
 }
 
 // 20 diverse seeds covering every hairstyle (0..4, including knit cap), backpack, long coat, max tall/broad.
