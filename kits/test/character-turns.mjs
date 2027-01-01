@@ -331,7 +331,7 @@ assert.throws(() => judge('(legs crossed)', [posed((rig, w) => { w[rig.legR[2] *
 assert.throws(() => judge('(squatting)', [posed((rig, w) => { w[rig.legL[0] * 16 + 13] -= 1; w[rig.legR[0] * 16 + 13] -= 1 })], walks), /hips went/, 'a squat passes')
 console.log('character-turns: ok')
 
-// ── A run turned back on itself stops on the lean and the foot its take has (#2962) ──
+// ── A sprint turned back on itself stops on the lean and the foot its take has (#2962) ──
 // The take's first step brakes: trunk thrown back, shoe well out in front. A blend that outlasts that step shows neither. Twelve moments of
 // the stride, by the page's own keys: each first step beside the same moment of the take alone. And what makes it quick must not make it jump:
 // over the three frames from the cut no bone of the legs or trunk turns, nor do the hips go, much further in a frame than the takes do by themselves.
@@ -382,4 +382,30 @@ console.log('character-turns: ok')
   assert.ok(lean < LEAN, `turned back at a run the trunk is ${lean.toFixed(1)}° short of its take's lean at the first step (${LEAN} allowed)`)
   assert.ok(reach < REACH, `turned back at a run the first shoe down is ${reach.toFixed(1)} cm short of where its take puts it (${REACH} allowed)`)
   assert.ok(most.turn < TURN && most.hips < HIPS, `turned back at a run the body jumps: ${most.turn.toFixed(0)}° (${TURN}) and hips ${most.hips.toFixed(1)} cm (${HIPS}) in a frame`)
+}
+
+// ── A jog turned back does not drop at the hips (#2962) ──
+// A jog turn can put its shoe down a frame or two after it comes in, with the hips far lower than the jog had them. Given the sprint's quick blend they
+// fell 6 to 7 cm in a frame at some moments of the stride; over the blend every other turn has, 3.6 cm at the most. Hips over the figure's own root,
+// for the third of a second from the key, at every second frame of the stride: a few moments in a row are the bad ones.
+{
+  const DROP = 5 // cm a frame
+  const asset = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose), hips = limbRigFor(asset).hips * 16 + 13
+  let most = 0, where = '', turned = 0
+  for (const back of [['KeyS'], ['KeyS', 'KeyD'], ['KeyS', 'KeyA']]) for (let moment = 0; moment < 48; moment += 2) {
+    const go = 70 + moment, c = course({ asset, slope: 0 })
+    let last = NaN, seen = false
+    for (let i = 0; i < go + 20; i++) {
+      const { inst } = c.step(i < 20 ? [] : i < go ? ['KeyW'] : back), up = 10 * inst.model[5] * inst.worldMats[hips], take = asset.motion.index.set.takes[inst.matcher?.now.take ?? 0].name
+      if (i >= go) {
+        seen ||= inst.matched && /^turn-jog-1(80|35)/.test(take)
+        if (Math.abs(up - last) > most) { most = Math.abs(up - last); where = `${back.join('+')}, moment ${moment}, ${Math.round((i - go + 1) * 1000 / 60)} ms, ${take}` }
+      }
+      last = up
+    }
+    if (seen) turned++
+  }
+  console.log(`turned back at a jog, ${turned} of 72 by a recorded jog turn: hips move ${most.toFixed(1)} cm in a frame at the most (${where})`)
+  assert.ok(turned >= 60, `only ${turned} of 72 jogs turned back by a recorded jog turn`)
+  assert.ok(most < DROP, `turned back at a jog the hips move ${most.toFixed(1)} cm in a frame (${DROP} allowed): ${where}`)
 }

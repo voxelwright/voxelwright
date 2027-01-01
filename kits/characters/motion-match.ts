@@ -211,8 +211,10 @@ const NEAR = 0.3
 const SEARCH = 0.1, SEARCH_LEAST = 0.05
 /** What is asked has changed when the speed asked for did by this much (cells a second), or its way by this (radians). */
 const CHANGED = 9
-/** A take turns a running body back if it goes this fast where it comes in (cells a second) and comes round this far (radians) in this long (seconds). */
-const BACK_FROM = 25, BACK_BY = 1.6, BACK_IN = 0.6
+/** A take turns a sprinting body back if it goes this fast where it comes in (cells a second) and comes round this far (radians) in this long (seconds).
+ * 50 is 5 m/s: sprint turns come in at about 7, jog turns at under 4. A jog turn is left out: it can put its shoe down within a frame or two, with the
+ * hips far lower than the jog had them, and a blend that short dropped them 14 cm in three frames (#2962). */
+const BACK_FROM = 50, BACK_BY = 1.6, BACK_IN = 0.6
 /** How much nearer another frame has to be than going on is. */
 const STAYS = 0.86, STAYS_BY = 0.8
 /** How much more where a planted shoe is counts than where a swinging one is. */
@@ -244,7 +246,7 @@ export interface Matched {
   offX: number; offZ: number
   /** Which part of which shoe carries (`Contact`). */
   contacts: number
-  /** From the last cut, how soon the take puts its next shoe down (seconds), if it turns a running body back; else Infinity. */
+  /** From the last cut, how soon the take puts its next shoe down (seconds), if it turns a sprinting body back; else Infinity. */
   lands: number
 }
 

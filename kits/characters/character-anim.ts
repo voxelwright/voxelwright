@@ -2107,7 +2107,7 @@ function reachOf(wm: CharacterAnimInstance['worldMats'], leg: readonly number[],
 
 /** How long one take takes over from another, and from anything else (seconds). */
 const MATCH_BLEND = 0.24, MATCH_ENTERS = 0.3
-/** Turned back at a run, the body is the new take's by the time that puts its next shoe down: the lean and the foot out in front are what
+/** Turned back at a sprint, the body is the new take's by the time that puts its next shoe down: the lean and the foot out in front are what
  * stop it (#2962). In less than this (seconds) it would be seen to jump. */
 const MATCH_BLEND_LEAST = 0.05
 const matchBlend = (inst: CharacterAnimInstance): number => Math.max(MATCH_BLEND_LEAST, Math.min(MATCH_BLEND, inst.matcher?.now.lands ?? MATCH_BLEND))
