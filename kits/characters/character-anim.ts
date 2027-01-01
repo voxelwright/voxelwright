@@ -356,6 +356,8 @@ export interface CharacterAnimInstance {
   wasInCar: boolean
   /** Getting up after a fall: how far the body was last moved onto what carries it, and when (seconds into the rise). */
   letDown: { since: number; dy: number }
+  /** The last landing: how long ago (seconds, none at Infinity), and the ground each shoe came down on in it. */
+  landed: { since: number; shoes: [LandedShoe, LandedShoe] }
   /** Searches the motion set its figure wears, if it does (`motion-match.ts`), and whether that is what plays. */
   matcher: Matcher | null
   matched: boolean
@@ -545,6 +547,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     basePlanRate: 1,
     wasInCar: false,
     letDown: { since: Infinity, dy: 0 },
+    landed: { since: Infinity, shoes: [landedShoe(), landedShoe()] },
     matcher: null,
     matched: false,
     treads: 0, shoeUp: [0, 0],
@@ -1431,24 +1434,6 @@ function roomToTurn(inst: CharacterAnimInstance, p: Person, y: number, x: number
   for (let k = 0; k < 8; k++) {
     const dx = SHOE_REACH * Math.cos(k * Math.PI / 4), dz = SHOE_REACH * Math.sin(k * Math.PI / 4)
     if (Math.abs((groundOver(inst, p, y, x + dx, z + dz) - at) * size - road[3] * dx - road[4] * dz) > ROAD_OFF) return false
-  }
-  return true
-}
-
-/** How near the line from its ankle to its ball an edge can come before a shoe may slip off it (world cells). */
-const SHOE_BEARS = 0.25
-/** Whether no kerb or step runs under what a shoe bears on, from its ankle to its ball (a heel can hang over one): `over` is the ground at its ankle. A body lands on
- * the cells, and the smooth road is up to half a cell under their tops, so a shoe can be that far off its ground with no
- * step there. With an edge under it, it would be lifted in one frame and let go in the next, and so it would under a body
- * that is still on its way up a step, which has the road over it. */
-function onOneLevel(inst: CharacterAnimInstance, p: Person, ankle: number, toe: number, over: number): boolean {
-  if (toe < 0) return false
-  const wm = inst.worldMats, size = inst.variety.heightScale, c = Math.cos(inst.facing), s = Math.sin(inst.facing)
-  const x = wm[ankle * 16 + 12] * size, z = wm[ankle * 16 + 14] * size, dx = wm[toe * 16 + 12] * size - x, dz = wm[toe * 16 + 14] * size - z
-  const wide = SHOE_BEARS / (Math.hypot(dx, dz) || 1)
-  for (const part of [-0.2, 0.4, 1]) for (const side of [-wide, wide]) {
-    const mx = x + part * dx - side * dz, mz = z + part * dz + side * dx
-    if (Math.abs(groundOver(inst, p, p.at[1], p.at[0] + mx * c - mz * s, p.at[2] + mx * s + mz * c) - over) * size > ROAD_OFF) return false
   }
   return true
 }
@@ -3219,6 +3204,9 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
   inst.hasLastAt = true
   const wasAloft = teleported ? 0 : inst.loco.aloftFor
   inst.loco.aloftFor = !teleported && p.aloft ? wasAloft + dt : 0
+  if (p.climbing?.take === 'landHeavy' || p.own && !p.aloft && !p.climbing && wasAloft >= LANDING_MIN_ALOFT) inst.landed.since = 0
+  else inst.landed.since += dt
+  if (teleported || p.inCar || p.carEntry || p.ragdollPose) { inst.landed.since = Infinity; for (const shoe of inst.landed.shoes) shoe.on = false }
   if (teleported || p.inCar || p.carEntry || p.ragdollPose?.limbs?.length || p.crouching || (p.down ?? 0) > 0.05) {
     inst.loco.landingRem = 0
     inst.loco.landingDur = 0
@@ -3575,9 +3563,7 @@ function fitFootFloor(inst: CharacterAnimInstance, p: Person, maxDrop: number): 
     // over has room round it, and stays on its own ground as the body steps up or down from there.
     const climb = road[1] * wm[ankle * 16 + 12] + road[2] * wm[ankle * 16 + 14]
     const turnedOver = inst.pivotAge < Infinity && !Number.isNaN(inst.turnShoes[k].x)
-    const off = along ? 0 : Math.abs(road[0]) * scale
-    const level = walks && (turnedOver || off < (road[0] < 0 ? ROAD_OFF : ROAD_RELIEF) && Math.abs(d - road[0] - climb) * scale < ROAD_OFF &&
-      (off < ROAD_RELIEF || onOneLevel(inst, p, ankle, k === 0 ? rig.toeL : rig.toeR, d)))
+    const level = walks && (turnedOver || (along || Math.abs(road[0]) * scale < ROAD_RELIEF) && Math.abs(d - road[0] - climb) * scale < ROAD_OFF)
     if (!level) canSettle = false
     if (!level && (!inst.inertializer.active || !(d > 0.08))) continue
     const ankleBindY = k === 0 ? rig.ankleLY : rig.ankleRY
@@ -3630,6 +3616,82 @@ function fitFootFloor(inst: CharacterAnimInstance, p: Person, maxDrop: number): 
     }
   }
   return lifted
+}
+
+/** The ground a shoe came down on in a landing: a plane through a world spot, and how it climbs along the world's x and z.
+ * `ax`, `az`: where its ankle was. `weight`: how much of the way out of it the shoe is brought, 0 to 1. */
+interface LandedShoe { on: boolean; weight: number; x: number; y: number; z: number; gx: number; gz: number; ax: number; az: number }
+const landedShoe = (): LandedShoe => ({ on: false, weight: 0, x: 0, y: 0, z: 0, gx: 0, gz: 0, ax: 0, az: 0 })
+/** How long after a landing a shoe can still come down in it, and how long it takes to be held or let go (seconds). */
+const LANDS_FOR = 0.5, LANDED_EASE = 0.15
+/** How near its ground a shoe is down, how far over it it has lifted, how far into it it is not one that came down there, and
+ * how far it can slide and still be the same step (world cells). */
+const LANDED_NEAR = 0.45, LANDED_LIFTS = 0.55, LANDED_DEEP = 0.6, LANDED_SLIDES = 2.5
+/** The parts of a shoe that can bear it, from heel to tip (of the way from ankle to ball), and half its width (world cells). */
+const SHOE_PARTS = [-0.6, 0.2, 1, 1.7], SHOE_HALF = 0.4
+
+/** Keep the soles of a landing on the ground they came down on, till each shoe next lifts. The body lands on top of the cells
+ * and the smooth road lies up to half a cell over or under them, so nothing about the body's own height says where that is.
+ * A shoe with a part of it over the edge of a kerb stays as high as the part that is on it. It is only ever lifted, and the
+ * ground does not change under it, so it moves as evenly as the pose does. Ground that is not known makes no rule. */
+function keepLandedSoles(inst: CharacterAnimInstance, p: Person, anchor: ArrayLike<number>, dt: number): void {
+  const { since, shoes } = inst.landed, lands = since < LANDS_FOR
+  if (!lands && !shoes[0].on && !shoes[1].on) { shoes[0].weight = shoes[1].weight = 0; return }
+  const rig = limbRigFor(inst.asset), ground = p.footGround, m = inst.model, wm = inst.worldMats, up = m[5]
+  if (!ground || !rig.legL || !rig.legR || rig.toeL < 0 || rig.toeR < 0) { shoes[0].on = shoes[1].on = false; return }
+  const stands = !p.aloft && !p.struck && (p.down ?? 0) <= 0.05 && (!p.climbing || p.climbing.take === 'landHeavy')
+  const py = p.at[1], at = (x: number, z: number): number => { const g = ground(x, z, py); return Number.isFinite(g) && Math.abs(g - py) <= FOOT_GROUND_IGNORE ? g : NaN }
+  const spot = (node: number): [number, number] => {
+    const x = wm[node * 16 + 12], y = wm[node * 16 + 13], z = wm[node * 16 + 14]
+    return [anchor[0] + m[12] + m[0] * x + m[4] * y + m[8] * z, anchor[2] + m[14] + m[2] * x + m[6] * y + m[10] * z]
+  }
+  let lifted = false
+  for (const k of [0, 1] as const) {
+    const shoe = shoes[k], leg = k === 0 ? rig.legL : rig.legR
+    if (!shoe.on && !(lands && stands)) { shoe.weight = 0; continue }
+    const [ax, az] = spot(leg[2]), [tx, tz] = spot(k === 0 ? rig.toeL : rig.toeR), dx = tx - ax, dz = tz - az, long = Math.hypot(dx, dz)
+    // (A foot on end has no way it points: its width is across the body then.)
+    const sx = SHOE_HALF * (long > 0.3 ? -dz / long : m[0] / up), sz = SHOE_HALF * (long > 0.3 ? dx / long : m[2] / up)
+    const spots = SHOE_PARTS.flatMap((part) => [-1, 1].map((side) => [ax + part * dx + side * sx, az + part * dz + side * sz] as const))
+    /** How far the lowest of the sole is over the shoe's ground (world cells). */
+    const over = (): number => {
+      sampleSkinFloor(inst, true, (shoe.gx * m[0] + shoe.gz * m[2]) / up, (shoe.gx * m[8] + shoe.gz * m[10]) / up)
+      return anchor[1] + m[13] + up * low[3 + k] - shoe.y - shoe.gx * (anchor[0] + m[12] - shoe.x) - shoe.gz * (anchor[2] + m[14] - shoe.z)
+    }
+    let clear = NaN
+    if (!shoe.on) {
+      // The highest ground under it that the body can be standing on, else what its ankle is over. (Where there is none to be
+      // read the body's own height comes back.)
+      shoe.y = NaN
+      for (const [x, z] of spots) { const g = at(x, z); if (g !== py && Math.abs(g - py) <= ROAD_OFF && !(g <= shoe.y)) { shoe.x = x; shoe.y = g; shoe.z = z } }
+      if (Number.isNaN(shoe.y)) { const g = at(ax, az); if (g === py || Number.isNaN(g)) continue; shoe.x = ax; shoe.y = g; shoe.z = az }
+      // How it climbs, read away from any edge.
+      const climb = (x: number, z: number): number => {
+        const a = (at(shoe.x + x, shoe.z + z) - shoe.y) / 1.5, b = (shoe.y - at(shoe.x - x, shoe.z - z)) / 1.5
+        const way = !(Math.abs(a) >= Math.abs(b)) && !Number.isNaN(a) ? a : b
+        return Math.abs(way) <= ROAD_STEEPEST ? way : 0
+      }
+      shoe.gx = climb(1.5, 0); shoe.gz = climb(0, 1.5)
+      clear = over()
+      // One that was over it a frame ago is stopped there, however fast it comes. Else it is brought out a little at a time.
+      if (clear > LANDED_NEAR) { shoe.weight = 1; continue }
+      if (!(clear >= -LANDED_DEEP || shoe.weight === 1)) continue
+      shoe.on = true; shoe.ax = ax; shoe.az = az
+    } else clear = over()
+    if (!(clear <= LANDED_LIFTS)) { shoe.on = false; shoe.weight = 1; continue }
+    const held = stands && Math.hypot(ax - shoe.ax, az - shoe.az) <= LANDED_SLIDES &&
+      spots.some(([x, z]) => Math.abs(at(x, z) - shoe.y - shoe.gx * (x - shoe.x) - shoe.gz * (z - shoe.z)) <= ROAD_OFF)
+    // (Clear of its ground nothing shows of it, and it can take hold or let go at once.)
+    shoe.weight = clear >= 0 ? +held : Math.max(0, Math.min(1, shoe.weight + (held ? dt : -dt) / LANDED_EASE))
+    if (!held && shoe.weight === 0) { shoe.on = false; continue }
+    const lift = -clear * shoe.weight / up
+    if (!(lift > 1e-3)) continue
+    const ankle = leg[2] * 16
+    quatFromMat(wm, ankle, FOOT_Q, 0)
+    fitLeg(inst, leg, wm[ankle + 12], wm[ankle + 13] + lift, wm[ankle + 14], 1, FOOT_Q)
+    lifted = true
+  }
+  if (lifted) forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
 }
 
 /** Clearance above `cabin.floorY` (world cells) so seated shoes rest on the footwell carpet and stay clear of the underbody tray. */
@@ -4311,6 +4373,7 @@ export function stepCharacterAnim(
     }
     if (inst.settleDrop > 0) translateNodeModel(asset, wm, inst.localT, limbRigFor(asset).hips, 0, -inst.settleDrop, 0)
     if (lifted || inst.settleDrop > 0) forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+    if (lodTier < 2) keepLandedSoles(inst, p, anchor, dt)
     // Take weight on the first boot as it reaches the street. Do this
     // before solving the shared grip so the wrist stays with the player.
     if (p.carEntry?.phase === 'enter' && p.carEntry.steps) {
