@@ -27,11 +27,13 @@
 //   node engine/heavy.ts status [--last <n>] [--json]
 //   node engine/heavy.ts stats [--since <dur>] [--json]   # queue history and live jobs (default 1h, e.g. 30m, 2.5h, 7d, all)
 //   node engine/heavy.ts overlap <id> [--json]            # which jobs ran beside it, and for how long
+//   node engine/heavy.ts overlap --from <time> [--to <time>] [--class gpu|cpu] [--json]   # which jobs ran in a window of wall-clock time (<time>: ISO-8601 with timezone, epoch ms, -10m, now; --to is now unless given)
 //   node engine/heavy.ts cancel <id>
 //   node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 //
 // `status`, and `wait` while it waits, say why each waiting job has not begun, by the rules it is held back by.
-// `wait` also says when a GPU job shared the card with others of the queue, as its timings may then be off.
+// `wait` also says when a GPU job shared the card with others of the queue, as its timings may then be off, and what
+// builds and tests from outside the queue ran beside an `--exclusive` or `--alone` job.
 //
 // A job starts beside others only while the machine has the main memory for it: what `--ram` says, else the most it
 // took in its last three runs under the same label, else its kind's guess. Three browsers each with a city in them
@@ -78,10 +80,14 @@ export interface Ticket {
   /** When its runner took a GPU turn, asked for heavy.lock and had it, and when the job had its turn. */
   turnTaken?: number | null; lockAsked?: number; started?: number | null; turnAt?: number | null
   peakRssMb?: number; peakRamMb?: number
+  /** Of an `--alone` or `--exclusive` job: the most that builds and tests outside the queue held and how many there were while it ran, their names (`OutsideQueueSummary`), and the highest 1-minute load. */
+  outsidePeakMb?: number; outsidePeakCount?: number; outsideLabels?: string[]; loadMax?: number
 }
+/** What a job's record says of work outside the queue: see `outsideNoiseNote`. */
+export type OutsideNoise = Partial<Pick<Ticket, 'alone' | 'exclusive' | 'outsidePeakMb' | 'outsidePeakCount' | 'outsideLabels' | 'loadMax'>>
 /** Older log lines predate the scheduling fields and checkout revision. */
 type NewEntry = ReturnType<typeof logJob>
-type Metadata = 'alone' | 'exclusive' | 'ramMb' | 'vramMb' | 'gitHead' | 'ramSource'
+type Metadata = 'alone' | 'exclusive' | 'ramMb' | 'vramMb' | 'gitHead' | 'ramSource' | 'outsidePeakMb' | 'outsidePeakCount' | 'outsideLabels' | 'loadMax'
 export type LogEntry = Omit<NewEntry, Metadata> & Partial<Pick<NewEntry, Metadata>>
 /** The queue's settings (config.json). */
 export type Config = typeof DEFAULT_CONFIG
@@ -402,6 +408,8 @@ const logJob = (t: Ticket, code: number | null, how: string) => {
     waitMs: ranFrom || slices.length ? ended - first.submitted - ran : null,
     runMs: ranFrom || slices.length ? ran : null,
     positionAtSubmit: t.positionAtSubmit, attempts: t.attempts ?? 0, peakRssMb: t.peakRssMb ?? null, peakRamMb: t.peakRamMb ?? null, code, how,
+    // (Those a job has not are not written.)
+    outsidePeakMb: t.outsidePeakMb, outsidePeakCount: t.outsidePeakCount, outsideLabels: t.outsideLabels, loadMax: t.loadMax,
   }
   mkdirSync(HEAVY_HOME, { recursive: true })
   appendFileSync(LOG, `${JSON.stringify(entry)}\n`)
@@ -872,7 +880,9 @@ async function exec(id: string) {
   const job = spawn(t.argv[0], t.argv.slice(1), { cwd: t.cwd, env, detached: true, stdio: 'inherit' })
   updateTicket(id, { jobPid: job.pid })
   let peakRssMb = t.peakRssMb ?? 0, peakRamMb = t.peakRamMb ?? 0
+  const outside = t.alone || t.exclusive ? watchOutside({ ...t, jobPid: job.pid }) : null
   const sampler = setInterval(() => {
+    outside?.look()
     try {
       const pids = [job.pid, ...jobDaemons(id)], nowMb = treeRamMb(pids)
       peakRssMb = Math.max(peakRssMb, groupRssMb(pids))
@@ -882,12 +892,14 @@ async function exec(id: string) {
   }, 2000)
   let signalled: string | null = null
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { signalled = sig; try { process.kill(-job.pid! /* without a number it throws */, 'SIGTERM') } catch { /* gone */ } })
+  // Once at the start, for a job over before the first tick; after the signals are handled, as it takes a moment.
+  outside?.look()
   const code = await new Promise<number>((done) => {
     job.once('error', (e) => { console.log(`heavy: could not start ${t.argv[0]}: ${e.message}`); done(127) })
     job.once('exit', (c, sig) => done(c ?? (sig === 'SIGKILL' ? 137 : sig === 'SIGINT' ? 130 : 143)))
   })
   clearInterval(sampler)
-  updateTicket(id, { peakRssMb, peakRamMb, outputs: (readTicket(id)?.outputs ?? []).map(hashEntry) })
+  updateTicket(id, { peakRssMb, peakRamMb, ...outside?.found(), outputs: (readTicket(id)?.outputs ?? []).map(hashEntry) })
   // Whatever the job left: its own process group, then any daemon its state file names (spawned detached, so in a
   // group of its own), each by its process number.
   await stopPid(job.pid, 2000)
@@ -925,6 +937,8 @@ async function waitFor(id: string, maxMs = Infinity) {
         const peers = sameClass.slice(0, 5).map((p) => `${p.label || p.id} (${secs(p.overlapMs)})`).join(', ')
         if (sameClass.length) console.log(`heavy: note: overlapped ${sameClass.length} GPU job(s) (${secs(sharedMs)} shared): ${peers}${extra > 0 ? `, +${extra} more` : ''}${ended.exclusive || ended.alone ? '' : ' (use --exclusive if timing-sensitive)'}`)
       }
+      const noise = outsideNoiseNote(ended)
+      if (noise) console.log(noise)
       // (One that failed may have ended before it took what it needs.)
       const ramNote = ended.how === 'ok' && ended.code === 0 ? ramOverReserveAdvice(ended.ramMb, ended.peakRamMb, ended.ramSource ?? null) : null
       if (ramNote) {
@@ -986,6 +1000,34 @@ export function parseDurationMs(raw: string): number | null {
   const match = /^(\d+(?:\.\d+)?|\.\d+)([smhd])$/.exec(raw)
   const ms = match && Number(match[1]) * units[match[2]]
   if (!ms || !Number.isFinite(ms) || ms > 8.64e15) throw new Error('--since expects a positive duration in s/m/h/d (e.g. 30m, 2.5h) or all')
+  return ms
+}
+
+/**
+ * A point in time, ms since 1970: `now`, a time before it (`-10m`), epoch ms, or an ISO-8601 date and time with its
+ * timezone. One without a timezone is refused, as is a number too small for ms: a guess would move the window unseen.
+ */
+export function parseTimeMs(raw: string, now = Date.now()): number {
+  const refuse = () => new Error(`"${raw}" is not a time: use ISO-8601 with timezone (2026-12-31T18:00:00Z), epoch ms, -<duration> (-10m, -90s, -1h) or now`)
+  if (raw === 'now') return now
+  if (raw.startsWith('-')) {
+    let ago: number | null = null
+    try { ago = parseDurationMs(raw.slice(1)) } catch { /* said below, as its own message is about --since */ }
+    if (ago === null) throw refuse()
+    return now - ago
+  }
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const ms = Number(raw)
+    // (1e11 ms is in 1973, 1e11 s in the year 5138. 8.64e15 is the last time a Date can have.)
+    if (ms < 1e11 || ms > 8.64e15) throw refuse()
+    return ms
+  }
+  const iso = /^(\d{4}-\d\d-\d\d)(T\d\d:\d\d(?::\d\d(?:\.\d+)?)?)(?:[Zz]|([+-]\d\d):?(\d\d))$/.exec(raw)
+  if (!iso) throw refuse()
+  const [, date, time, hours, minutes] = iso
+  const ms = Date.parse(`${date}${time}${hours ? `${hours}:${minutes}` : 'Z'}`), day = Date.parse(`${date}T00:00:00Z`)
+  // (Date.parse takes February 30 for March 2.)
+  if (!Number.isFinite(ms) || !Number.isFinite(day) || !new Date(day).toISOString().startsWith(date)) throw refuse()
   return ms
 }
 
@@ -1074,6 +1116,40 @@ export function findJobOverlaps(target: LogEntry | Ticket, entries: LogEntry[], 
     return both.length ? [{ ...facts(o), overlapMs: unionMs(both) }] : []
   }).sort((a, b) => b.overlapMs - a.overlapMs || (a.id < b.id ? -1 : 1))
   return { ...facts(target), sharedMs: unionMs(shared), sameClass: peers.filter((p) => p.cls === target.cls), otherClass: peers.filter((p) => p.cls !== target.cls) }
+}
+
+/**
+ * Which jobs ran between two times (ms since 1970), longest first, and when within them. The busy and shared times are
+ * of every job there, also those that `cls` keeps out of `jobs`. `gpuSharedMs`: two or more GPU jobs ran at once.
+ */
+export function findWindowOverlaps(fromMs: number, toMs: number, entries: LogEntry[], live: Ticket[] = [], { cls, now = Date.now() }: { cls?: JobClass; now?: number } = {}) {
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) throw new Error(`a window must end after it starts (from ${fromMs} to ${toMs})`)
+  const window: Span[] = [[fromMs, toMs]], unique = eachJob(entries, live)
+  const jobs = [...unique.entries, ...unique.live].flatMap((job) => {
+    // Slices that overlap become one span, so that a job never shares the card with itself.
+    const spans: Span[] = []
+    for (const [from, to] of commonSpans(runSpans(job, now), window).sort((a, b) => a[0] - b[0])) {
+      const last = spans.at(-1)
+      if (last && from < last[1]) last[1] = Math.max(last[1], to)
+      else spans.push([from, to])
+    }
+    return spans.length ? [{
+      id: job.id, cls: job.cls, kind: job.kind, label: job.label, state: 'state' in job ? job.state : 'completed',
+      alone: Boolean(job.alone), exclusive: Boolean(job.exclusive), overlapMs: unionMs(spans), spans,
+    }] : []
+  }).sort((a, b) => b.overlapMs - a.overlapMs || (a.id < b.id ? -1 : 1))
+  const spansOf = (of: JobClass) => jobs.filter((j) => j.cls === of).flatMap((j) => j.spans)
+  const gpu = spansOf('gpu')
+  let gpuSharedMs = 0, running = 0, previous = fromMs
+  for (const { at, delta } of gpu.flatMap(([from, to]) => [{ at: from, delta: 1 }, { at: to, delta: -1 }]).sort((a, b) => a.at - b.at)) {
+    if (running >= 2) gpuSharedMs += at - previous
+    running += delta
+    previous = at
+  }
+  return {
+    from: fromMs, to: toMs, durationMs: toMs - fromMs, cls: cls ?? null,
+    gpuBusyMs: unionMs(gpu), gpuSharedMs, cpuBusyMs: unionMs(spansOf('cpu')), jobs: cls ? jobs.filter((j) => j.cls === cls) : jobs,
+  }
 }
 
 /** Count wall time between changes in queue occupancy. Busy means a queued job ran, regardless of hardware load. */
@@ -1221,8 +1297,51 @@ function stats(args: string[]) {
   return 0
 }
 
-/** What ran beside one job. Reads the queue and changes nothing in it. */
+const WINDOW_USAGE = 'node engine/heavy.ts overlap --from <time> [--to <time>] [--class gpu|cpu] [--json]'
+
+/** What ran in a window of wall-clock time. Reads the queue and changes nothing in it. */
+function overlapWindow(args: string[]) {
+  const now = Date.now(), given = new Map<string, string>()
+  let from: number, to: number, cls: JobClass | undefined
+  try {
+    for (let i = 0; i < args.length; i++) {
+      const [name, inline] = args[i].split(/=(.*)/s), takesValue = ['--from', '--to', '--class'].includes(name)
+      if (!takesValue && args[i] !== '--json') throw new Error(args[i].startsWith('-') ? `unexpected argument "${args[i]}"` : `a job (${args[i]}) or a window, not both`)
+      if (given.has(name)) throw new Error(`${name} given twice`)
+      // (A time may start with one dash: -10m.)
+      const value = takesValue ? inline ?? args[++i] : ''
+      if (takesValue && (!value || value.startsWith('--'))) throw new Error(`${name} needs a value`)
+      given.set(name, value)
+    }
+    const time = (name: string, raw: string) => { try { return parseTimeMs(raw, now) } catch (err) { throw new Error(`${name}: ${err instanceof Error ? err.message : err}`) } }
+    const start = given.get('--from'), asked = given.get('--class')
+    if (start === undefined) throw new Error('a window needs --from')
+    if (asked !== undefined && asked !== 'gpu' && asked !== 'cpu') throw new Error(`--class is gpu or cpu, not "${asked}"`)
+    cls = asked
+    from = time('--from', start)
+    to = time('--to', given.get('--to') ?? 'now')
+    if (from >= to) throw new Error(`--from (${new Date(from).toISOString()}) must be before --to (${new Date(to).toISOString()})`)
+  } catch (err) {
+    console.error(`heavy overlap: ${err instanceof Error ? err.message : err} (${WINDOW_USAGE})`)
+    return 2
+  }
+  // The tickets first: a job may finish between the reads.
+  const live = liveTickets({ readOnly: true }), entries = readLog()
+  const found = findWindowOverlaps(from, to, entries, live, { cls, now })
+  if (given.has('--json')) { console.log(JSON.stringify(found, null, 2)); return 0 }
+  const took = (ms: number) => (ms > 0 && ms < 1000 ? `${Math.round(ms)} ms` : secs(ms))
+  console.log([
+    `Window  ${new Date(from).toISOString()} – ${new Date(to).toISOString()}  (${took(found.durationMs)})`,
+    `     GPU busy ${took(found.gpuBusyMs)}, shared ${took(found.gpuSharedMs)}   CPU busy ${took(found.cpuBusyMs)}`,
+    `Overlapping ${cls ? `${cls.toUpperCase()} ` : ''}jobs`,
+    ...(found.jobs.length ? found.jobs.map((j) => `  ${took(j.overlapMs).padStart(9)}  ${j.cls} ${j.label || j.kind || j.cls}${j.alone ? ' [alone]' : j.exclusive ? ' [exclusive]' : ''}  ${j.id}  (${j.state})`) : ['  none']),
+  ].join('\n'))
+  return 0
+}
+
+/** What ran beside one job, or in a window of time (`overlapWindow`). Reads the queue and changes nothing in it. */
 function overlap(args: string[]) {
+  if (args.some((a) => /^--(?:from|to|class)(?:=|$)/.test(a))) return overlapWindow(args)
   const json = args.includes('--json'), [id, ...more] = args.filter((a) => a !== '--json')
   const unknown = [id, ...more].find((a) => a?.startsWith('-')) ?? more[0]
   if (!id || unknown !== undefined) {
@@ -1234,7 +1353,12 @@ function overlap(args: string[]) {
   const job = entries.findLast((e) => e.id === id) ?? live.find((t) => t.id === id)
   if (!job) { console.error(`heavy overlap: no job ${id} queued, running or logged`); return 1 }
   const found = findJobOverlaps(job, entries, live, now)
-  if (json) { console.log(JSON.stringify(found, null, 2)); return 0 }
+  if (json) {
+    const { outsidePeakMb: peakMb = 0, outsidePeakCount: peakCount = 0, outsideLabels: labels = [], loadMax = null } = job
+    console.log(JSON.stringify({ ...found, outsideNoise: peakMb > 0 || loadMax !== null ? { peakMb, peakCount, labels, loadMax } : null }, null, 2))
+    return 0
+  }
+  const noise = outsideNoiseNote(job)
   const flags = (j: { alone: boolean; exclusive: boolean }) => (j.alone ? ' [alone]' : j.exclusive ? ' [exclusive]' : '')
   const cls = found.cls.toUpperCase(), other = found.cls === 'gpu' ? 'CPU' : 'GPU'
   const list = (peers: typeof found.sameClass) => (peers.length ? peers.map((p) => `  ${secs(p.overlapMs).padStart(9)}  ${p.label || p.kind || p.cls}${flags(p)}  ${p.id}  (${p.state})`) : ['  none'])
@@ -1242,6 +1366,7 @@ function overlap(args: string[]) {
     `${cls} job ${found.id}  ${found.label || found.kind || found.cls}${flags(found)}  (${found.state})`,
     `     ran ${secs(unionMs(runSpans(job, now)))}, ${secs(found.sharedMs)} of it beside other ${cls} jobs`,
     `Same-class overlaps (${cls})`, ...list(found.sameClass), `Other-class overlaps (${other})`, ...list(found.otherClass),
+    ...(noise ? [noise.replace(/^heavy: /, '')] : []),
   ].join('\n'))
   return 0
 }
@@ -1384,7 +1509,8 @@ export function outsideQueueProcs(live: Ticket[], { procs = readProcSnapshot(), 
   const known = (p: ProcEntry) => {
     const seen = new Set<number>()
     for (let q: ProcEntry | undefined = p; q && !seen.has(q.pid); q = byPid.get(q.ppid)) {
-      if (roots.has(q.pid) || groups.has(q.pgrp)) return true
+      // (Its parent by number too: the record of a job that is there may not have been read.)
+      if (roots.has(q.pid) || roots.has(q.ppid) || groups.has(q.pgrp)) return true
       seen.add(q.pid)
     }
     return false
@@ -1404,6 +1530,54 @@ export function formatOutsideQueue({ totalMb, count, procs }: OutsideQueueSummar
   if (totalMb < 512) return null
   const shown = procs.slice(0, 5), more = count - shown.length
   return `outside queue (${count} ${count === 1 ? 'process' : 'processes'}, ${(totalMb / 1024).toFixed(1)} GB): ${shown.map((p) => `${p.rssMb} MB pid ${p.pid} ${p.label}`).join(', ')}${more > 0 ? `, +${more} more` : ''}`
+}
+
+/** The machine's load over the last minute, or null where it cannot be read. */
+export function readLoad1m(procDir = process.env.VW_HEAVY_PROC || '/proc'): number | null {
+  try {
+    const first = readFileSync(join(procDir, 'loadavg'), 'utf8').trim().split(/\s+/)[0], load = Number(first)
+    return first && Number.isFinite(load) && load >= 0 ? load : null
+  } catch { return null }
+}
+
+/** The longest name of a process that is logged: a file's may be of any length. */
+const LABEL_MAX = 80
+
+/** Keeps the most that was seen of work outside the queue at each `look`, while job `t` runs. Goes on from what its earlier slices found. */
+function watchOutside(t: Ticket) {
+  let { outsidePeakMb = 0, outsidePeakCount = 0, loadMax } = t
+  /** The most that one process of each name held. (Of an earlier slice only the names are known: they go last.) */
+  const held = new Map((t.outsideLabels ?? []).map((label) => [label, 0]))
+  return {
+    look() {
+      const load = readLoad1m()
+      if (load !== null) loadMax = Math.max(loadMax ?? 0, Math.round(load * 10) / 10)
+      try {
+        // The job by what is known here too, in case its ticket cannot be read. The tickets before the processes: one that begins meanwhile is under its runner.
+        const seen = outsideQueueProcs([...liveTickets({ readOnly: true }), t], { maxEntries: Infinity })
+        outsidePeakMb = Math.max(outsidePeakMb, seen.totalMb)
+        outsidePeakCount = Math.max(outsidePeakCount, seen.count)
+        for (const { label: full, rssMb } of seen.procs) {
+          const label = full.length > LABEL_MAX ? `${full.slice(0, LABEL_MAX - 1)}…` : full
+          held.set(label, Math.max(held.get(label) ?? 0, rssMb))
+        }
+      } catch { /* advice only: the job goes on without it */ }
+    },
+    found(): OutsideNoise {
+      const outsideLabels = [...held].sort(([a, aMb], [b, bMb]) => bMb - aMb || (a < b ? -1 : 1)).slice(0, 8).map(([label]) => label)
+      return { ...(outsidePeakMb > 0 ? { outsidePeakMb, outsidePeakCount, outsideLabels } : {}), ...(loadMax !== undefined ? { loadMax } : {}) }
+    },
+  }
+}
+
+/** What to say of a timed job that builds or tests from outside the queue ran beside, or null: from 256 MB up, one process that `outsideQueueProcs` counts. Advice only: no rule of the queue reads it. */
+export function outsideNoiseNote({ alone, exclusive, outsidePeakMb, outsidePeakCount, outsideLabels, loadMax }: OutsideNoise): string | null {
+  const finite = (n: number | null | undefined): n is number => Number.isFinite(n)
+  if (!(alone || exclusive) || !finite(outsidePeakMb) || outsidePeakMb < 256) return null
+  const labels = outsideLabels ?? [], more = labels.length - 5
+  const count = finite(outsidePeakCount) ? `, ${outsidePeakCount} ${outsidePeakCount === 1 ? 'proc' : 'procs'}` : ''
+  const names = labels.length ? `: ${labels.slice(0, 5).join(', ')}${more > 0 ? `, +${more} more` : ''}` : ''
+  return `heavy: note: unqueued Voxelwright work ran during this --${alone ? 'alone' : 'exclusive'} job (peak ${(outsidePeakMb / 1024).toFixed(1)} GB${count}${names}${finite(loadMax) ? `; max load ${loadMax}` : ''}) — timing may be noisy`
 }
 
 function status({ last = 10, json = false }: { last?: number; json?: boolean } = {}) {
@@ -1477,6 +1651,7 @@ const USAGE = `usage:
   node engine/heavy.ts status [--last <n>] [--json]
   node engine/heavy.ts stats [--since <dur>] [--json]   (default 1h, positive duration in s/m/h/d or all)
   node engine/heavy.ts overlap <id> [--json]   (jobs that ran beside it, and for how long)
+  ${WINDOW_USAGE}   (jobs that ran in that time; <time>: ISO-8601 with timezone, epoch ms, -<duration> or now)
   node engine/heavy.ts cancel <id>
   node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 kinds: ${Object.entries(KINDS).map(([k, v]) => `${k} (${v.cls}${v.vramMb ? `, ${v.vramMb} MB` : ''}, ram ${v.ramMb} MB)`).join(', ')}`

@@ -380,6 +380,8 @@ export interface Person {
   cabinFloorOffset?: number
   /** World-space right-hand attachment frame (12 floats: right[0..2], up[3..5], back[6..8], handR origin[9..11]), populated by `figure()`. */
   handR?: Float64Array
+  /** The same where the hand is drawn somewhere else: a pistol that swings on the run (weapon-hold.ts). What is fired, and where from, goes by `handR`; flash and tracer are drawn from here. */
+  handDrawn?: Float64Array
   /** World-space chest frame, filled as `handR` is: right, up, back, and where the upper spine is. What is worn on the back hangs from it (#2451). */
   chest?: Float64Array
   /** Whether a pack hangs from that chest: the arms are kept out of it then. */
@@ -1653,6 +1655,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     if (side > 0 && p.handR && p.handR.length >= 12) {
       for (let i = 0; i < 9; i++) p.handR[i] = FORE[i]
       for (let a = 0; a < 3; a++) p.handR[9 + a] = FORE[9 + a] + FORE[3 + a] * -3.5
+      p.handDrawn = undefined
     }
     if (fine) {
       // A hand: a palm that narrows to the fingers, and a thumb.
@@ -1829,7 +1832,7 @@ export function stabilizeWeaponHandFrame(p: Person, h: Float64Array): boolean {
 }
 
 /** The visible hand frame for a carried prop, including character draw and holster timing. */
-function carryHand(p: Pick<Person, 'inCar' | 'handR' | 'weaponAnim'>): Float64Array | null {
+function carryHand(p: Pick<Person, 'inCar' | 'handR' | 'handDrawn' | 'weaponAnim'>): Float64Array | null {
   if (p.inCar) return null
   const h = p.handR
   if (!h || h.length < 12 || !(h[0] * h[0] + h[1] * h[1] + h[2] * h[2] > 0.25)) return null
@@ -1839,11 +1842,11 @@ function carryHand(p: Pick<Person, 'inCar' | 'handR' | 'weaponAnim'>): Float64Ar
     if ((tr.kind === 'pistolDraw' || tr.kind === 'rifleDraw') && frac < 0.28) return null
     if ((tr.kind === 'pistolHolster' || tr.kind === 'rifleHolster') && frac >= 0.62) return null
   }
-  return h
+  return p.handDrawn ?? h
 }
 
-/** Packs the same hand frame used by gameplay into the mesh shader's instance layout. */
-export function packWeaponFrame(p: Pick<Person, 'weaponMesh' | 'handR' | 'inCar' | 'weaponAnim'>, out: Float32Array, at: number, anchor: V3): boolean {
+/** Packs the hand frame gameplay uses, or the one a swinging pistol is drawn in, into the mesh shader's instance layout. */
+export function packWeaponFrame(p: Pick<Person, 'weaponMesh' | 'handR' | 'handDrawn' | 'inCar' | 'weaponAnim'>, out: Float32Array, at: number, anchor: V3): boolean {
   if (!p.weaponMesh) return false
   const h = carryHand(p)
   if (!h) return false

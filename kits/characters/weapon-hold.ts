@@ -9,6 +9,7 @@
 import { CHR_STATIC_FLOATS, type CharacterAsset } from '../../engine/page/character-format.ts'
 import { stabilizeWeaponHandFrame, weaponAnimFamilyOf, type Person } from '../../engine/page/people.ts'
 import type { CharacterAnimInstance } from './character-anim.ts'
+import { commitPoseInertializer, computePoseVelocity, createPoseInertializer, stepPoseInertializer, type PoseInertializer } from './character-graph.ts'
 import { forwardKinematics, limbRigFor, quatFromMat, qaxis, qmul, rotateNodeModel, rotateNodeModelAxis, solveTwoBone } from './character-ik.ts'
 
 type V3 = [number, number, number]
@@ -42,6 +43,8 @@ const HILT: Hand = { along: [0, 0, 1], palm: [-1, 0, 0], fingers: [0.95, 1.3, 0.
 
 /** How a lowered gun is carried: which way it points, and where it is from the shoulder. */
 interface Carry { readonly way: Vec; readonly from: Vec }
+/** How a gun in one fist swings on the run: about where the wrist goes, how much of the clip's swing it keeps, how far under the forearm the barrel points (radians) and how far out. `still`: how it is carried where it does not swing (`SWINGS_ON`), and where what it fires starts. */
+interface Swung { readonly from: Vec; readonly swings: number; readonly dips: number; readonly out: number; readonly still: Carry }
 interface Hold {
   /** The middle of the handle in the fist, and how far the skin of the palm is from it. */
   readonly grip: Vec
@@ -54,7 +57,7 @@ interface Hold {
   /** The end that stands in the shoulder, or lies on it. One with none is held as far out as this says. */
   readonly butt?: Vec
   /** Which way it points when it is lowered, and where its butt is then, from the shoulder joint along the chest (right, up, ahead). Of one in a fist: where the wrist is, and with none the arm hangs and swings as the clip has it. */
-  readonly low?: Carry & { readonly runs?: Carry }
+  readonly low?: Carry & { readonly runs?: Carry | Swung }
   /** It lies on the shoulder and not in it, aimed and carried. */
   readonly over?: boolean
   /** Its far ends, which are kept out of the body: the muzzle and what is behind it first, then the bottom of the grip or the magazine, and the back. */
@@ -69,7 +72,7 @@ interface Hold {
   readonly mag?: { readonly at: Vec; readonly out: Vec; readonly hand: Hand; readonly way?: Vec }
 }
 /** A long gun lowered: down and across, clear of the knees; a longer one more across, for the other arm to get to its fore-end. One on the shoulder: ahead. */
-const LOW = { way: [-0.35, -0.6, -0.72], from: [-1, -0.4, 1.35] } as const, LONG = { way: [-0.46, -0.52, -0.76], from: [-1.1, -0.15, 1.4] } as const, OVER = { way: [0, 0.1, -0.995], from: [-0.35, 1.28, 0.6] } as const, HIP = { way: [0.03, -0.77, -0.47], from: [1.22, -2.55, 2.45], runs: { way: [0.25, -0.5, -0.82], from: [1.2, -1.75, 3.2] } } as const, SIDE = { way: [0.04, -0.85, -0.52], from: [1.15, -2.95, 2.25], runs: { way: [0.10, -0.49, -0.865], from: [1.5, -2.25, 2.85] } } as const
+const LOW = { way: [-0.35, -0.6, -0.72], from: [-1, -0.4, 1.35] } as const, LONG = { way: [-0.46, -0.52, -0.76], from: [-1.1, -0.15, 1.4] } as const, OVER = { way: [0, 0.1, -0.995], from: [-0.35, 1.28, 0.6] } as const, HIP = { way: [0.03, -0.77, -0.47], from: [1.22, -2.55, 2.45], runs: { way: [0.25, -0.5, -0.82], from: [1.2, -1.75, 3.2] } } as const, SIDE = { way: [0.04, -0.85, -0.52], from: [1.15, -2.95, 2.25], runs: { from: [1.35, -2.9, 1.1], swings: 0.7, dips: 0.1, out: 0.15, still: { way: [0.10, -0.49, -0.865], from: [1.5, -2.25, 2.85] } } } as const
 const AK: Hold = { grip: [0, 0.05, 0.12], thick: 0.16, right: BESIDE, fore: [[0, -2.55, -0.56], [0, -3.9, -0.6]], left: UNDER, butt: [0, 2.98, -0.45], low: LOW, ends: [[0, 2.95, -0.9], [0, 2.95, 0.05], [0, -2.3, 1.3], [0, 0.3, 0.6]], stock: [[0, 0.9, -0.45], [0, 2.9, -0.4], 0.25], mag: { at: [-0.15, -1.95, 0.75], out: [0, -0.3, 0.95], hand: BOX } }
 /** How much of the way a lowered gun goes round with the shoulders. */
 const TURNS = 0.8
@@ -87,8 +90,18 @@ const HOLDS: Readonly<Record<string, Hold>> = {
 
 /** Where a butt stands from the shoulder joint, along the chest (right, up, ahead): aimed. On the shoulder: a tube's underside. */
 const POCKET = { aimed: [-1.0, 0.3, 0.95] as Vec, over: [-0.35, 1.28, 0.6] as Vec }, LIFTS = 1, AHEAD = 0.5
-/** Which way the elbow goes of an arm that carries a lowered gun in one fist (right, up, ahead), and how much of the clip's swing is left in it. */
+/** Which way the elbow goes of an arm that carries a lowered gun in one fist (right, up, ahead), and how much of the clip's swing is left in it, standing and at a walk. */
 const BENT: Vec = [0.35, -0.4, -1], SWINGS = 0.15
+/** How steeply a gun in one fist points down at most on the run (radians), and how much of the forearm's turn across the body it takes. */
+const STEEPEST = 1.25, ACROSS = 0.3
+/** How fast a gun on the run follows where the clip has the arm (a second): a change of clip moves a wrist by 8 cm in a frame, and a gun in it has weight. */
+const FOLLOWS = 30
+/** How fast a swing goes when the feet leave the ground (seconds). */
+const LANDS = 0.15
+/** How much more room than it needs a hand gets that swings past the trunk (cells): a loose jacket stands out past what `shapeOf` has of it. */
+const PASSES = 0.75
+/** The bodies an armed arm swings on, by name: those it was measured on and is clear of. On each of the residents, and with a bag worn across, it went further into the trunk or the gun into the sleeve than held still, and no one measure of a body at rest tells them apart. weapon-clearance.mjs asks it of each of these. */
+export const SWINGS_ON: ReadonlySet<string> = new Set(['player-one', 'style-c'])
 /** Which way a hilt lies in a hand that hangs or swings, as near as the forearm lets it. */
 const HANGS: Vec = [0.12, 0.3, -0.95]
 /**
@@ -200,7 +213,7 @@ function shut(inst: CharacterAnimInstance, hand: HandRig, fingers: Vec, weight: 
 /** A part of the body at rest as rings of its skin round an axis: how far out it goes, by height and by the way round. */
 interface Tube { readonly joint: number; readonly from: V3; readonly axis: V3; readonly e1: V3; readonly e2: V3; readonly high: number; readonly step: number; readonly rings: Float32Array; readonly wide: number; readonly head: boolean }
 const AROUND = 20
-interface Shape { readonly tubes: readonly Tube[] }
+interface Shape { readonly tubes: readonly Tube[]; /** Whether a pistol swings with its arm (`SWINGS_ON`). */ readonly swings: boolean }
 const shapes = new WeakMap<CharacterAsset, Shape>()
 
 /** Undoes a joint's inverse bind: where the joint is in the mesh at rest. */
@@ -255,7 +268,7 @@ function shapeOf(asset: CharacterAsset): Shape {
     if (skull) tube(rig.head, skull, crown ?? [skull[0], skull[1] + 2.4 * cell, skull[2]], [rig.neck, rig.head])
     for (const leg of [rig.legL, rig.legR]) if (leg) { const hip = at(leg[0]), knee = at(leg[1]); const ankle = at(leg[2]); if (hip && knee) tube(leg[0], hip, knee, [leg[0], leg[1]]); if (knee && ankle) tube(leg[1], knee, mix(knee, ankle, 0.6), [leg[0], leg[1]]) }
   }
-  const shape = { tubes }
+  const shape = { tubes, swings: SWINGS_ON.has(asset.name) }
   shapes.set(asset, shape)
   return shape
 }
@@ -339,9 +352,16 @@ function elbowWay(shape: Shape, S: Vec, W: Vec, l1: number, l2: number, pole: Ve
     for (let step = 0.1; step > 0.02; step /= 2) for (const side of [-1, 1]) { const c = cost(best + side * step); if (c < least) { least = c; best += side * step; break } }
   }
   crowded = least
+  if (!(Math.abs(turned[k]) < Infinity)) turned[k] = best
   // (Out of the way twice as fast as back: at the first step of a sprint the elbow was late, and in the ribs.)
   turned[k] += (best - turned[k]) * (Math.abs(best) > Math.abs(turned[k]) ? 1 - (1 - ease) ** 2 : ease)
   return at(turned[k])
+}
+/** Where the elbow of an arm is that reaches from `S` to `W` and bends towards `pole`, turned from there by `turn` about the line between the two. */
+function elbowOf(S: Vec, W: Vec, pole: Vec, l1: number, l2: number, turn: number): V3 {
+  const u = unit(sub(W, S)), d = Math.min(len(sub(W, S)), l1 + l2 - 1e-3), cos = Math.max(-1, Math.min(1, (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d)))
+  const v = unit(add(pole, u, -dot(pole, u)))
+  return add(add(S, u, l1 * cos), add(add([0, 0, 0], v, Math.cos(turn)), cross(u, v), Math.sin(turn)), l1 * Math.sqrt(1 - cos * cos))
 }
 /** How far the last arm looked at has to be in something, at best (`elbowWay`). */
 let crowded = 0
@@ -470,6 +490,42 @@ export interface WeaponHold {
   tip: number
   /** From how it is carried at a walk (0) to how at a run (1). */
   runs: number
+  /** How far a pistol swings with the arm, 0 to 1: with none of it all is as it is for a gun held still. */
+  swings: number
+  /**
+   * A swing is laid over the pose, as the last thing in a frame (`swingArm`): all else in here, `frame`, `Person.handR` and the
+   * pose that the next frame blends out of are as they are for a gun held still. Whether this frame has one, and how much is left
+   * of the last that did (1 to 0).
+   */
+  swinging: boolean
+  left: number
+  /** How long an arm that has stopped swinging still has its own smoothing (seconds): it may swing again before that is where the still one's is. */
+  settles: number
+  /** Where it is drawn (`frame`), the turns of both arms there (`armsOf`), and those from the still ones to them. */
+  readonly drawnAt: Float64Array
+  readonly drawnArms: Float32Array<ArrayBuffer>
+  readonly apart: Float64Array
+  /**
+   * The same arms through a change of clip: blended out of where they were drawn, or each would pull the swing to the still gun for
+   * a moment. `blend`: of their joints alone, beside `inst.inertializer`; `out`: what it blends out of; `clips`: what it gives.
+   */
+  blend: PoseInertializer | null
+  readonly out: Float32Array<ArrayBuffer>
+  readonly clips: Float32Array<ArrayBuffer>
+  /** What their own smoothing goes on from, and that of the same gun held still, which the other hand goes to; `beside`: the right arm's turns there. */
+  readonly swungFit: Fit
+  readonly stillFit: Fit
+  readonly beside: Float32Array<ArrayBuffer>
+  /** The hand of the still arm in the model, which a pose between two full ones goes by. */
+  readonly stillHand: Float32Array
+  /** Where it is drawn in the world while that is somewhere else (`Person.handDrawn`). */
+  readonly shown: Float64Array
+  /** Which way a swinging one pointed when it was last found, for a pose that is drawn again. */
+  readonly barrel: V3
+  /** Where the clip has the wrist and the elbow from the shoulder, and how far the arm is out of the body, without their jumps from one frame to the next. */
+  readonly swung: V3
+  readonly crook: V3
+  readonly clears: V3
   /** Aimed through a scope: how far the head is laid over to it (radians), and how far behind it the eye is. */
   laid: number
   behind: number
@@ -495,9 +551,13 @@ export interface WeaponHold {
   readonly hungWay: V3
   leaves: number
 }
+/** What a gun in one fist goes on from in the next frame (`WeaponHold`). */
+interface Fit { tip: number; readonly elbows: [number, number, number]; readonly hung: V3; readonly hungWay: V3 }
+const fitOf = (): Fit => ({ tip: 0, elbows: [0, 0, 0], hung: [0, 0, 0], hungWay: [0, 0, -1] })
+function copyFit(a: Fit, b: Fit): void { b.tip = a.tip; for (let k = 0; k < 3; k++) { b.elbows[k] = a.elbows[k]; b.hung[k] = a.hung[k]; b.hungWay[k] = a.hungWay[k] } }
 /** The most joints an aim bends: a back, a neck and a head. */
 const BENDS = 8
-export const createWeaponHold = (): WeaponHold => ({ taken: 0, raised: 0, freed: 0, frame: new Float64Array(12), on: false, way: [0, 0, -1], rests: [0, 0, 0], resting: false, elbows: [0, 0, 0], tip: 0, runs: 0, laid: 0, behind: 0, faced: null, bent: new Float32Array(8 * BENDS), bends: false, tool: null, reload: 0, tipped: 0, handed: 0, stowed: 0, drawn: false, hung: [0, 0, 0], hungWay: [0, 0, -1], leaves: 0 })
+export const createWeaponHold = (): WeaponHold => ({ taken: 0, raised: 0, freed: 0, frame: new Float64Array(12), on: false, way: [0, 0, -1], rests: [0, 0, 0], resting: false, elbows: [0, 0, 0], tip: 0, runs: 0, swings: 0, swinging: false, left: 0, settles: 0, drawnAt: new Float64Array(12), drawnArms: new Float32Array(24), apart: new Float64Array(24), blend: null, out: new Float32Array(24), clips: new Float32Array(24), swungFit: fitOf(), stillFit: fitOf(), beside: new Float32Array(12), stillHand: new Float32Array(16), shown: new Float64Array(12), barrel: [0, 0, 0], swung: [0, 0, 0], crook: [0, 0, 0], clears: [0, 0, 0], laid: 0, behind: 0, faced: null, bent: new Float32Array(8 * BENDS), bends: false, tool: null, reload: 0, tipped: 0, handed: 0, stowed: 0, drawn: false, hung: [0, 0, 0], hungWay: [0, 0, -1], leaves: 0 })
 
 /** What is in the hand, in the course of a draw or a change (`createWeaponAnimTracker`, `carryHand` in people.ts), and how far it should be put away. */
 function handled(wa: Person['weaponAnim']): { tool: string | null; stowed: number } {
@@ -544,7 +604,9 @@ const eachBent = (asset: CharacterAsset, see: (node: number, o: number) => void)
 }
 /** Says that the arms are no longer fitted: what the back was bent by is put into the pose that is blended out of. */
 export function straighten(inst: CharacterAnimInstance, p: Person, held: boolean): void {
-  const { hold, asset, outR } = inst
+  const { hold, asset, outR } = inst, wa = p.weaponAnim
+  // (An arm that swings comes up, or goes to another weapon, from where the still one is: blended out of the swing, the clip had it low for a quarter of a second.)
+  if (hold.swinging && hold.raised <= 0 && !(hold.leaves > 0) && held && free(p) && wa && (wa.transition || wa.ads || p.move?.aim || wa.fireAge >= 0 && wa.fireAge < 0.75)) hold.out.set(hold.beside)
   if (!hold.bends || held && free(p) && p.weaponAnim) return
   hold.bends = false
   eachBent(asset, (node, o) => { for (let k = 0; k < 4; k++) outR[node * 4 + k] = hold.bent[o + 4 + k] })
@@ -552,21 +614,141 @@ export function straighten(inst: CharacterAnimInstance, p: Person, held: boolean
 
 /** Nothing is held, and nothing is left of how it was. */
 export function dropHold(hold: WeaponHold): void {
-  hold.on = false; hold.resting = false; hold.tool = null
-  hold.taken = hold.raised = hold.freed = hold.tipped = hold.handed = hold.stowed = hold.leaves = 0
+  hold.on = hold.swinging = hold.resting = false; hold.tool = null
+  hold.taken = hold.raised = hold.freed = hold.tipped = hold.handed = hold.stowed = hold.leaves = hold.swings = 0
+  hold.swung.fill(0); hold.crook.fill(0); hold.clears.fill(0); hold.barrel.fill(0)
 }
 
 const bone = (inst: CharacterAnimInstance, node: number): V3 => [inst.worldMats[node * 16 + 12], inst.worldMats[node * 16 + 13], inst.worldMats[node * 16 + 14]]
 const axis = (inst: CharacterAnimInstance, node: number, c: number, sign = 1): V3 => unit([0, 1, 2].map((k) => sign * inst.worldMats[node * 16 + c * 4 + k]) as V3)
 
+/** A frame in the model, put into the world. */
+function toWorld(inst: CharacterAnimInstance, f: Float64Array, anchor: readonly number[], to: Float64Array): void {
+  const m = inst.model, s = Math.hypot(m[0], m[1], m[2]) || 1
+  for (let c = 0; c < 4; c++) for (let k = 0; k < 3; k++) to[c * 3 + k] = (m[k] * f[c * 3] + m[4 + k] * f[c * 3 + 1] + m[8 + k] * f[c * 3 + 2]) / (c < 3 ? s : 1) + (c === 3 ? m[12 + k] + anchor[k] : 0)
+}
 /** The held frame in the world, for the frames between two poses and for the last word on a new one. */
 export function placeHeld(inst: CharacterAnimInstance, p: Person, anchor: readonly number[]): boolean {
-  const h = p.handR, { hold, model: m } = inst, f = hold.frame
+  const h = p.handR, { hold } = inst
   if (!hold.on || !h || h.length < 12) return false
-  const s = Math.hypot(m[0], m[1], m[2]) || 1
-  for (let c = 0; c < 4; c++) for (let k = 0; k < 3; k++) h[c * 3 + k] = (m[k] * f[c * 3] + m[4 + k] * f[c * 3 + 1] + m[8 + k] * f[c * 3 + 2]) / (c < 3 ? s : 1) + (c === 3 ? m[12 + k] + anchor[k] : 0)
+  toWorld(inst, hold.frame, anchor, h)
   return true
 }
+
+const NONE = new Float32Array(18), AIMS = new Float32Array(18)
+/** The joints of both arms, the right one first. */
+function armsOf(asset: CharacterAsset): readonly number[] | null {
+  const { armR, armL } = limbRigFor(asset)
+  return armR && armL ? [...armR, ...armL] : null
+}
+/** The turns of the arms' joints, one after the other. */
+function gather(from: Float32Array, arm: readonly number[], to: Float32Array): void { arm.forEach((node, i) => { for (let k = 0; k < 4; k++) to[i * 4 + k] = from[node * 4 + k] }) }
+/** With `inst.inertializer` asked for a blend (`snapshotPose`): a swinging arm has its own, out of where it was drawn. */
+export function swingLeaves(inst: CharacterAnimInstance): void {
+  const { hold, inertializer: body } = inst, b = hold.blend
+  if (!b || !hold.swinging || !body.pending) return
+  b.srcR.set(hold.out)
+  if (b.hasVelocity) b.srcVelR.set(b.lastVelR)
+  else b.srcVelR.fill(0)
+  b.duration = body.duration; b.elapsed = 0; b.pending = true
+}
+/** Blends a swinging arm as `inst.inertializer` is about to blend the body. `goes`: how fast the clip moves, where that is known. */
+export function swingBlends(inst: CharacterAnimInstance, dt: number, goes: Float32Array | null): void {
+  const { asset, hold, localR, inertializer: body } = inst, arm = armsOf(asset), b = hold.blend
+  if (!arm || !b || !hold.swinging) return
+  gather(localR, arm, hold.clips)
+  if (!body.pending && !body.active) b.pending = b.active = false
+  if (b.pending) {
+    if (goes) arm.forEach((node, i) => { for (let k = 0; k < 3; k++) AIMS[i * 3 + k] = goes[node * 3 + k] })
+    commitPoseInertializer(b, NONE, hold.clips, NONE, null, goes ? AIMS : null)
+  }
+  if (b.active) stepPoseInertializer(b, dt, NONE, hold.clips, NONE)
+  NONE.fill(0)
+}
+
+/** How long the arm takes back from a swing that something cut short: a blow, a fall, another weapon; and how long its own smoothing goes on after one that ran out (seconds). */
+const COMES_BACK = 0.2, SETTLES = 0.5
+const FROM = new Float64Array(4), TURN = new Float64Array(4), WAS = new Float32Array(24)
+/**
+ * Lays the swing of a gun over the pose that has just been found, or what is left of one that was cut short. Only what is drawn
+ * goes there, `inst.worldMats`: the turns in `inst.localR` stay those of the arm that holds the gun still.
+ */
+export function swingArm(inst: CharacterAnimInstance, dt: number, snap: boolean, poseDt: number): void {
+  const { asset, hold, worldMats: wm, localT, localR, localS, inertializer: body } = inst, arm = armsOf(asset)
+  if (arm && hold.swinging) {
+    const b = hold.blend ??= createPoseInertializer(arm.length)
+    if (hold.left < 1) {
+      // (Till now it was the body's.)
+      gather(inst.outR, arm, hold.out)
+      b.pending = false; b.active = body.active; b.elapsed = body.elapsed; b.duration = body.duration
+      arm.forEach((node, i) => { for (let k = 0; k < 3; k++) { b.offR[i * 3 + k] = body.offR[node * 3 + k]; b.velR[i * 3 + k] = body.velR[node * 3 + k] } })
+    }
+    if (inst.hasOut && !snap && poseDt > 1e-4) b.hasVelocity = computePoseVelocity(arm.length, NONE, hold.out, NONE, NONE, hold.drawnArms, NONE, poseDt, b.lastVelT, b.lastVelR, b.lastVelS)
+    else if (!inst.hasOut || snap) b.hasVelocity = false
+    hold.out.set(hold.drawnArms)
+  }
+  if (!(dt > 0 && dt < Infinity)) dt = 0
+  if (hold.swinging) hold.left = 1
+  else hold.left = snap || !(hold.left <= 1) || !hold.apart.every(Number.isFinite) ? 0 : Math.max(0, hold.left - dt / COMES_BACK)
+  if (!arm || hold.left <= 0) return
+  const part = smooth(hold.left)
+  arm.forEach((node, i) => {
+    const o = i * 4
+    for (let k = 0; k < 4; k++) { WAS[o + k] = localR[node * 4 + k]; FROM[k] = k < 3 ? -WAS[o + k] : WAS[o + k] }
+    if (hold.swinging) {
+      qmul(hold.drawnArms, o, FROM, 0, TURN, 0)
+      const same = TURN[3] < 0 ? -1 : 1
+      for (let k = 0; k < 4; k++) { hold.apart[o + k] = same * TURN[k]; localR[node * 4 + k] = hold.drawnArms[o + k] }
+    } else {
+      for (let k = 0; k < 4; k++) TURN[k] = hold.apart[o + k] * part + (k === 3 ? 1 - part : 0)
+      const l = Math.hypot(...TURN) || 1
+      for (let k = 0; k < 4; k++) TURN[k] /= l
+      qmul(TURN, 0, localR, node * 4, localR, node * 4)
+    }
+  })
+  if (!hold.swinging) hold.stillHand.set(wm.subarray(arm[2] * 16, arm[2] * 16 + 16))
+  forwardKinematics(asset, localT, localR, localS, wm, armNodes(asset, arm))
+  arm.forEach((node, i) => localR.set(WAS.subarray(i * 4, i * 4 + 4), node * 4))
+}
+const arms = new WeakMap<CharacterAsset, number[]>()
+/** The arms' joints with all that hangs on them, each after the one it hangs on. */
+function armNodes(asset: CharacterAsset, arm: readonly number[]): number[] {
+  let all = arms.get(asset)
+  if (!all) { all = []; for (const n of asset.evalOrder) if (arm.includes(n) || all.includes(asset.nodes[n].parent)) all.push(n); arms.set(asset, all) }
+  return all
+}
+/** Has `find` see the hand of the arm that holds the gun still, where a swing is laid over it. */
+export function byStillHand(inst: CharacterAnimInstance, find: () => void): void {
+  const { hold, worldMats: wm } = inst, arm = limbRigFor(inst.asset).armR
+  if (!arm || hold.left <= 0) return find()
+  const o = arm[2] * 16, drawn = wm.slice(o, o + 16)
+  wm.set(hold.stillHand, o)
+  find()
+  wm.set(drawn, o)
+}
+/** Says where a gun is drawn that is not drawn at `p.handR`, once that is found: in the hand as `swingArm` has it. */
+export function placeDrawn(inst: CharacterAnimInstance, p: Person, anchor: readonly number[]): void {
+  const h = p.handR, { hold, worldMats: wm } = inst, arm = limbRigFor(inst.asset).armR
+  p.handDrawn = undefined
+  if (!arm || !h || h.length < 12 || hold.left <= 0) return
+  if (hold.swinging) toWorld(inst, hold.drawnAt, anchor, hold.shown)
+  else {
+    // (It lies in the hand as the other does in the still one.)
+    const m = inst.model, s = Math.hypot(m[0], m[1], m[2]) || 1, o = arm[2] * 16, was = hold.stillHand
+    const unto = (v: ArrayLike<number>, a: number, c: number): number => m[c * 4] * v[a] + m[c * 4 + 1] * v[a + 1] + m[c * 4 + 2] * v[a + 2]
+    for (let c = 0; c < 4; c++) {
+      const v = c < 3 ? [0, 1, 2].map((k) => unto(h, c * 3, k) / s) : [0, 1, 2].map((k) => { const d = [h[9] - anchor[0] - m[12], h[10] - anchor[1] - m[13], h[11] - anchor[2] - m[14]]; return unto(d, 0, k) / (s * s) - was[12 + k] })
+      for (let k = 0; k < 3; k++) TO[c * 3 + k] = c < 3 ? 0 : wm[o + 12 + k]
+      for (let a = 0; a < 3; a++) {
+        const wl = Math.hypot(was[a * 4], was[a * 4 + 1], was[a * 4 + 2]) || 1, by = (was[a * 4] * v[0] + was[a * 4 + 1] * v[1] + was[a * 4 + 2] * v[2]) / (wl * wl)
+        for (let k = 0; k < 3; k++) TO[c * 3 + k] += wm[o + a * 4 + k] * by
+      }
+    }
+    toWorld(inst, TO, anchor, hold.shown)
+  }
+  p.handDrawn = hold.shown
+}
+const TO = new Float64Array(12)
 
 const AIMED = new Float64Array(12), Q0 = new Float64Array(4), Q1 = new Float64Array(4)
 /**
@@ -576,7 +758,13 @@ const AIMED = new Float64Array(12), Q0 = new Float64Array(4), Q1 = new Float64Ar
 export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], dt: number, snap: boolean): void {
   const { asset, hold, model: m, worldMats: wm, localT, localR, localS } = inst, rig = limbRigFor(asset), h = p.handR, wa = p.weaponAnim
   const [leftHand, rightHand] = handsOf(asset)
-  hold.on = hold.bends = false
+  const goesOn = hold.swinging && !snap
+  hold.on = hold.bends = hold.swinging = false
+  // (What is no number would stay so from frame to frame.)
+  if (!(hold.swings >= 0 && hold.swings <= 1)) hold.swings = 0
+  if (snap) hold.left = 0
+  // (A clock that is not a number, or goes back, moves nothing.)
+  if (!(dt > 0 && dt < Infinity)) dt = 0
   if (!(p.own || p.avatar) || !free(p) || !rig.armL || !rig.armR || asset.bones.chest < 0) { dropHold(hold); return }
   hold.freed = snap ? 1 : Math.min(1, hold.freed + dt / FREES)
   const kept = smooth(hold.freed)
@@ -633,7 +821,8 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     if (pack) pack = [axis(inst, asset.bones.chest, 0, -1), axis(inst, asset.bones.chest, 1), axis(inst, asset.bones.chest, 2, -1), bone(inst, asset.bones.chest)]
   }
 
-  const shoulder = bone(inst, rig.armR[0]), wrist = bone(inst, rig.armR[2]), elbow = bone(inst, rig.armR[1]), chest = asset.bones.chest
+  const shoulder = bone(inst, rig.armR[0]), chest = asset.bones.chest
+  let wrist = bone(inst, rig.armR[2]), elbow = bone(inst, rig.armR[1])
   const right = axis(inst, chest, 0, -1), high = axis(inst, chest, 1), ahead = axis(inst, chest, 2), fromBody = (v: Vec): V3 => [v[0], v[1], -v[2]], fromChest = (v: Vec): V3 => add(add(add([0, 0, 0], right, v[0]), high, v[1]), ahead, v[2])
   // (The way the chest is turned, but upright: a chest that folds over a landing took a gun held before it into the knees.)
   const facing = unit([right[2], 0, -right[0]]), fromStance = (v: Vec): V3 => [-facing[2] * v[0] + facing[0] * v[2], v[1], facing[0] * v[0] + facing[2] * v[2]]
@@ -649,14 +838,18 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     for (let k = 0; k < 3; k++) thrown[k] = off[k]! * by + hold.way[k] * Math.max(-ROOM, back)
   }
 
-  let axes: V3[], at: V3, hand = spec.right ?? FIST
+  /** Finds the arm of a gun that swings, when the still one is found. */
+  let swing: (() => void) | null = null
+  let axes!: V3[], at!: V3, hand = spec.right ?? FIST
   const pole: V3 = sub(elbow, shoulder)
   /** Where the wrist is for the fist to be shut round the handle, from the handle's middle. */
   const wristFrom = (a: readonly Vec[], g: Hand): V3 => { const f = way(a, g.along), n = way(a, g.palm); return add(add([0, 0, 0], unit(f), -0.72 * rightHand.long), unit(n), -(spec.thick + 0.16)) }
   // The other hand goes to the fore-end, or round the first on an aimed pistol; else it is its own.
   const { tipped, handed, stowed } = hold, reload = spec.over ? RELOADS.over : spec.butt ? RELOADS.long : spec.stock ? RELOADS.stocked : RELOADS.fist
   const both = spec.fore && spec.left ? taken * (spec.left === ROUND ? raised : 1) * (1 - smooth(stowed * 2)) : 0
-  const SL = bone(inst, rig.armL[0]), EL = bone(inst, rig.armL[1]), HL = bone(inst, rig.armL[2]), l1 = len(sub(EL, SL)), l2 = len(sub(HL, EL)), reachL = (l1 + l2) * REACH, reachR = (len(sub(elbow, shoulder)) + len(sub(wrist, elbow))) * REACH
+  const SL = bone(inst, rig.armL[0])
+  let EL = bone(inst, rig.armL[1]), HL = bone(inst, rig.armL[2]), l1 = len(sub(EL, SL)), l2 = len(sub(HL, EL)), reachL = (l1 + l2) * REACH
+  let reachR = (len(sub(elbow, shoulder)) + len(sub(wrist, elbow))) * REACH
   /** Where the other wrist is, `t` along the fore-end of a weapon at `o`. */
   const wristL = (t: number, o: Vec): V3 => { const g = spec.left!; return add(add(place(axes, o, mix(spec.fore![0], spec.fore![1], t)), unit(way(axes, g.along)), -0.62 * leftHand.long), unit(way(axes, g.palm)), -0.2) }
   /** The weapon's place, or as near to it as the arms reach; `only` the one that holds it. */
@@ -718,93 +911,179 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     pole[0] = 0.75 + 0.6 * Math.sin(Math.PI * tipped); pole[1] = -0.8 * (1 - stowed); pole[2] = 0.3 + 0.8 * stowed
   } else {
     // In one fist: where the clip has the wrist, turned about the shoulders as far as the aim goes up or down past what the back is bent for it.
-    const held = far > THROWN ? add(add(shoulder, hold.rests), thrown) : wrist, bent = spec.low ? 1 - raised : 0
+    const thrownTo = far > THROWN ? add(add(shoulder, hold.rests), thrown) : null
     const aimedAxes = pointing(hold.way)
     const quick = +(Math.hypot(inst.velX, inst.velZ) > RUNS)
     hold.runs = snap ? quick : toward(hold.runs, quick, dt / 0.3)
-    const runs = smooth(hold.runs), low = spec.low?.runs ? { way: mix(spec.low.way, spec.low.runs.way, runs), from: mix(spec.low.from, spec.low.runs.from, runs) } : spec.low
-    axes = blendAxes(low ? pointing(unit(low.way)) : clip, aimedAxes, raised)
-    const pitch = Math.asin(Math.max(-1, Math.min(1, hold.way[1]))) * raised - leant, mid = mix(shoulder, bone(inst, rig.armL[0]), 0.5), d = sub(held, mid), c = Math.cos(pitch), t = Math.sin(pitch)
-    let turned: V3 = add(mid, [d[0], d[1] * c - d[2] * t, d[2] * c + d[1] * t])
-    // (One with a lowered carry is held on a bent arm: hanging straight down, a stock or slide cuts into the forearm. A part of the swing is left.)
-    if (low && bent > 0) turned = mix(turned, mix(add(shoulder, fromBody(low.from)), wrist, SWINGS), bent)
-    if (hold.drawn) { turned = mix(add(shoulder, fromBody(DRAWN.from)), turned, raised); axes = blendAxes(pointing(unit(DRAWN.way)), axes, raised) }
-    if (hold.leaves > 0) { const w = smooth(hold.leaves) * (1 - raised); turned = mix(turned, add(shoulder, hold.hung), w); axes = blendAxes(axes, pointing(hold.hungWay), w) }
-    if (hold.leaves <= 0 || hold.leaves === 1) for (let k = 0; k < 3; k++) { hold.hung[k] = turned[k] - shoulder[k]; hold.hungWay[k] = -axes[1][k] }
-    if (stowed > 0) { turned = add(mix(turned, add(shoulder, fromBody(STOWED.from)), stowed), fromBody([0.4, 0, 0]), Math.sin(Math.PI * stowed)); axes = blendAxes(axes, pointing(unit(STOWED.way)), stowed) }
-    if (tipped > 0) { turned = add(mix(turned, add(shoulder, fromStance(reload.from)), tipped), fromBody([0.6, 0, 0.7]), Math.sin(Math.PI * tipped)); axes = blendAxes(axes, rolled(pointing(unit(reload.way)), reload.roll), tipped) }
-    // Over a bent knee the barrel comes up until it is clear of it, felt for all along the barrel and a little before it is
-    // there, and goes down again over a third of a second: with the knee gone by it fell from level to straight down in a frame.
-    const [tip0, tip1] = spec.ends, tips = [0, 0.25, 0.5, 0.75, 1].map((f) => mix(tip0, tip1, f))
-    const inKnee = (k: number): number => { const a = upBy(k), o = sub(turned, wristFrom(a, FIST)); return Math.max(...tips.map((q) => deepIn(shape, place(a, o, q), 0.5))) }
-    const level = axes, upBy = (k: number): V3[] => { const w = add([0, 0, 0], level[1], -1), low = Math.asin(Math.max(0, Math.min(1, -w[1]))), flat = Math.max(1e-6, Math.hypot(w[0], w[2])), c = Math.cos(low * (1 - k)) / flat; return low > 0 ? pointing([w[0] * c, -Math.sin(low * (1 - k)), w[2] * c]) : level }
-    let tip = 0
-    if (raised < 1 && tipped < 1 && inKnee(0) > 0.02) { tip = 0.1; while (tip < 1 && inKnee(tip) > 0.02) tip += 0.1; let a = tip - 0.1; for (let i = 0; i < 5; i++) { const m = (a + tip) / 2; if (inKnee(m) > 0.02) a = m; else tip = m } }
-    hold.tip = snap || raised >= 1 ? tip : Math.max(Math.min(tip, hold.tip + dt * 7), hold.tip - dt * 3)
-    if (hold.tip > 0) axes = blendAxes(upBy(Math.min(1, hold.tip)), aimedAxes, raised)
-    at = sub(turned, wristFrom(axes, FIST))
-    if (tipped > 0) { at = inReach(at); turned = add(at, wristFrom(axes, FIST)) }
-    // (The elbow goes along by half; off to a reload or the hip it is where the arm will bend.)
-    const e = mix(mix(add(elbow, sub(turned, wrist), 0.5), add(mix(shoulder, turned, 0.5), fromBody(unit(BENT)), 1.5), bent), add(mix(shoulder, turned, 0.5), unit(tipped > 0 ? OUT : stowed > 0 ? [0.45, 0, 0.9] : [0.3, 0, 1]), Math.sqrt(Math.max(0, reachR ** 2 - len(sub(turned, shoulder)) ** 2)) / 2), Math.max(stowed, tipped, hold.drawn ? 1 : hold.leaves))
-    const by = pushed(shape, [...forearm(e, turned), [add(turned, way(axes, FIST.along), 0.9), 0.32, 1], ...spec.ends.map((q) => [place(axes, at, q), 0.36, 1] as const)], 'arm', 1)
-    at = add(at, by)
-    for (let k = 0; k < 3; k++) pole[k] = mix(add(e, shoulder, -1), OUT, tipped)[k] + 0.6 * by[k]
+    const low = spec.low, fast = low?.runs, run: Carry | undefined = fast && 'swings' in fast ? fast.still : fast, runs = run ? smooth(hold.runs) : 0
+    // (A stock goes over the forearm to the upper arm: swung with the arm it was in the sleeve, or stood out sideways clear of it. That gun is held still.)
+    const swung = fast && 'swings' in fast && shape.swings ? fast : null
+    // It swings on the ground, at a run, once the hand has it: in the air, in a change of weapon and while it is up no swing begins, and one that there is goes.
+    const swinging = !!swung && quick > 0 && !p.aloft && holds && !wa!.transition && hold.taken >= 1 && (goesOn || hold.left <= 0)
+    hold.swings = snap ? +(swinging && !up) : !swinging ? Math.max(0, hold.swings - dt / (swung && p.aloft ? LANDS : 0.3)) : !up && hold.raised <= 0 ? Math.min(1, hold.swings + dt / 0.3) : hold.swings
+    if (!swung) hold.swings = 0
+    const swings = swung ? smooth(hold.swings) : 0
+    hold.settles = swings > 0 ? SETTLES : Math.max(0, hold.settles - dt)
+    const lays = swings > 0 || goesOn && hold.settles > 0
+    const follows = snap || hold.taken < 1 || swings <= 0 ? 1 : up ? 0 : 1 - Math.exp(-dt * FOLLOWS), follow = (o: V3, to: Vec): V3 => { for (let k = 0; k < 3; k++) { const v = o[k] + (to[k] - o[k]) * follows; o[k] = follows < 1 && Math.abs(v) < Infinity ? v : to[k] } return [o[0], o[1], o[2]] }
+    // (Both are read below before they are found anew: what is no number would go into the gun's way and from there into them again.)
+    if (!hold.clears.every(Number.isFinite)) hold.clears.fill(0)
+    for (const f of [hold.swungFit, hold.stillFit]) if (![f.tip, ...f.elbows, ...f.hung, ...f.hungWay].every(Number.isFinite)) copyFit(hold, f)
+    if (!(hold.settles >= 0)) hold.settles = 0
+    /** Where the swinging arm is in the clip, without its jumps. */
+    const soft = () => [add(follow(hold.swung, sub(wrist, shoulder)), shoulder), add(follow(hold.crook, sub(elbow, shoulder)), shoulder)] as const
+    if (!lays) soft()
+    /** Where the gun goes that swings by so much; `still`: one that does not. */
+    const fitted = (swings: number, fit: Fit, still: boolean): void => {
+      const [hung, bend] = still ? [wrist, elbow] : soft(), { hung: hangs, hungWay: hangsWay } = fit
+      // (One that swings has further to come up: by as much in each frame, or the middle one of a quick shot turned it by 36 degrees.)
+      const comes = raised + (hold.raised - raised) * swings, bent = low ? 1 - comes : 0
+      // (One with a lowered carry is held on a bent arm: hanging straight down, a stock or slide cuts into the forearm. Of the swing a little is left at a walk, and most of it at a run.)
+      const carried = low ? mix(add(shoulder, fromBody(swings > 0 ? add(mix(low.from, swung!.from, swings), sub(run!.from, low.from), runs - swings) : run ? mix(low.from, run.from, runs) : low.from)), hung, SWINGS + ((swung?.swings ?? SWINGS) - SWINGS) * swings) : wrist
+      // Which way the elbow goes then: back and out, or on the run where the clip has it, which has it swing too.
+      const crook = (W: Vec): V3 => mix(add(elbow, sub(W, wrist), 0.5), mix(add(bend, sub(W, hung), 0.5), add(mix(shoulder, W, 0.5), fromBody(unit(BENT)), 1.5), 1 - swings), bent)
+      let lowWay = low ? unit(swings > 0 ? add(low.way, sub(run!.way, low.way), runs - swings) : run ? mix(low.way, run.way, runs) : low.way) : null
+      // (Drawn again at the same time it points as it did, for the way is found from the arm of the frame before; and it comes up from where it was.)
+      const again = (dt === 0 || up) && !snap && len(hold.barrel) > 0
+      if (lowWay && swung && swings > 0 && again) lowWay = [hold.barrel[0], hold.barrel[1], hold.barrel[2]]
+      else if (lowWay && swung && swings > 0) {
+        // (On the run the gun goes round with the forearm, its barrel a little under that, or it stood level in a hand that swings. The forearm as it was last pushed out of the body and turned.)
+        const W = add(carried, hold.clears), f = unit(sub(W, elbowOf(shoulder, W, add(sub(add(bend, sub(carried, hung), 0.5), shoulder), hold.clears, 0.6), len(sub(elbow, shoulder)), len(sub(wrist, elbow)), fit.elbows[1])))
+        const down = Math.min(STEEPEST, Math.asin(Math.max(-1, Math.min(1, -f[1]))) + swung.dips), across = ACROSS * Math.atan2(f[0], Math.max(0.35, -f[2]))
+        lowWay = unit(mix(lowWay, unit([Math.sin(across) * Math.cos(down) + swung.out, -Math.sin(down), -Math.cos(across) * Math.cos(down)]), swings))
+        for (let k = 0; k < 3; k++) hold.barrel[k] = lowWay[k]
+      }
+      axes = blendAxes(lowWay ? pointing(lowWay) : clip, aimedAxes, comes)
+      const pitch = Math.asin(Math.max(-1, Math.min(1, hold.way[1]))) * raised - leant, mid = mix(shoulder, SL, 0.5), d = sub(thrownTo ?? wrist, mid), c = Math.cos(pitch), t = Math.sin(pitch)
+      let turned: V3 = add(mid, [d[0], d[1] * c - d[2] * t, d[2] * c + d[1] * t])
+      if (low && bent > 0) turned = mix(turned, carried, bent)
+      if (hold.drawn) { turned = mix(add(shoulder, fromBody(DRAWN.from)), turned, raised); axes = blendAxes(pointing(unit(DRAWN.way)), axes, raised) }
+      if (hold.leaves > 0) { const w = smooth(hold.leaves) * (1 - raised); turned = mix(turned, add(shoulder, hangs), w); axes = blendAxes(axes, pointing(hangsWay), w) }
+      if (hold.leaves <= 0 || hold.leaves === 1) for (let k = 0; k < 3; k++) { hangs[k] = turned[k] - shoulder[k]; hangsWay[k] = -axes[1][k] }
+      if (stowed > 0) { turned = add(mix(turned, add(shoulder, fromBody(STOWED.from)), stowed), fromBody([0.4, 0, 0]), Math.sin(Math.PI * stowed)); axes = blendAxes(axes, pointing(unit(STOWED.way)), stowed) }
+      if (tipped > 0) { turned = add(mix(turned, add(shoulder, fromStance(reload.from)), tipped), fromBody([0.6, 0, 0.7]), Math.sin(Math.PI * tipped)); axes = blendAxes(axes, rolled(pointing(unit(reload.way)), reload.roll), tipped) }
+      // Over a bent knee the barrel comes up until it is clear of it, felt for all along the barrel and a little before it is
+      // there, and goes down again over a third of a second: with the knee gone by it fell from level to straight down in a frame.
+      const [tip0, tip1] = spec.ends, tips = [0, 0.25, 0.5, 0.75, 1].map((f) => mix(tip0, tip1, f))
+      const inKnee = (k: number): number => { const a = upBy(k), o = sub(turned, wristFrom(a, FIST)); return Math.max(...tips.map((q) => deepIn(shape, place(a, o, q), 0.5))) }
+      const level = axes, upBy = (k: number): V3[] => { const w = add([0, 0, 0], level[1], -1), low = Math.asin(Math.max(0, Math.min(1, -w[1]))), flat = Math.max(1e-6, Math.hypot(w[0], w[2])), c = Math.cos(low * (1 - k)) / flat; return low > 0 ? pointing([w[0] * c, -Math.sin(low * (1 - k)), w[2] * c]) : level }
+      let tip = 0
+      if (raised < 1 && tipped < 1 && inKnee(0) > 0.02) { tip = 0.1; while (tip < 1 && inKnee(tip) > 0.02) tip += 0.1; let a = tip - 0.1; for (let i = 0; i < 5; i++) { const m = (a + tip) / 2; if (inKnee(m) > 0.02) a = m; else tip = m } }
+      const had = fit.tip, tipsUp = snap || raised >= 1 ? tip : Math.max(Math.min(tip, had + dt * 7), had - dt * 3)
+      fit.tip = tipsUp
+      if (tipsUp > 0) axes = blendAxes(upBy(Math.min(1, tipsUp)), aimedAxes, comes)
+      at = sub(turned, wristFrom(axes, FIST))
+      if (tipped > 0) { at = inReach(at); turned = add(at, wristFrom(axes, FIST)) }
+      // (The elbow goes along by half; off to a reload or the hip it is where the arm will bend.)
+      const e = mix(crook(turned), add(mix(shoulder, turned, 0.5), unit(tipped > 0 ? OUT : stowed > 0 ? [0.45, 0, 0.9] : [0.3, 0, 1]), Math.sqrt(Math.max(0, reachR ** 2 - len(sub(turned, shoulder)) ** 2)) / 2), Math.max(stowed, tipped, hold.drawn ? 1 : hold.leaves))
+      const fist = way(axes, FIST.along), passes = PASSES * swings * bent
+      const out = (o: Vec): V3 => pushed(shape, [...forearm(add(e, o, 0.5), add(turned, o)), ...(passes > 0 ? [[add(turned, o), 0.42 + passes, 1] as const] : []), [add(add(turned, o), fist, 0.9), 0.32 + passes, 1], ...spec.ends.map((q) => [place(axes, add(at, o), q), 0.36, 1] as const)], 'arm', 1)
+      let by = out([0, 0, 0])
+      // (It goes out of the way softly, and whatever is in the body even so goes out at once.)
+      if (swings > 0 && raised <= 0) { by = follow(hold.clears, by); if (dt > 0) by = add(by, out(by)) }
+      if (!still || !lays) for (let k = 0; k < 3; k++) hold.clears[k] = by[k]
+      at = add(at, by)
+      for (let k = 0; k < 3; k++) pole[k] = mix(add(e, shoulder, -1), OUT, tipped)[k] + 0.6 * by[k]
+    }
+    const arms = armsOf(asset)!
+    if (!goesOn) gather(localR, arms, hold.clips)
+    fitted(0, hold, true)
+    if (lays) swing = () => {
+      // The arms anew from where the clips have them, blended out of the swing, and the other hand to where the gun would be held
+      // still: they are the same once it is up, and on the way to a hand at the thigh it went through the jacket.
+      const own = new Float32Array(24), arm = rig.armR!
+      const put = (): void => arms.forEach((n, i) => localR.set(hold.clips.subarray(i * 4, i * 4 + 4), n * 4)), from = (): void => { for (let k = 0; k < 3; k++) pole[k] = elbow[k] - shoulder[k] }
+      hold.stillHand.set(wm.subarray(arm[2] * 16, arm[2] * 16 + 16))
+      gather(localR, arms, own)
+      put()
+      forwardKinematics(asset, localT, localR, localS, wm, armNodes(asset, arms))
+      wrist = bone(inst, arm[2]); elbow = bone(inst, arm[1]); reachR = (len(sub(elbow, shoulder)) + len(sub(wrist, elbow))) * REACH
+      EL = bone(inst, rig.armL![1]); HL = bone(inst, rig.armL![2]); l1 = len(sub(EL, SL)); l2 = len(sub(HL, EL)); reachL = (l1 + l2) * REACH
+      from()
+      fitted(0, hold.stillFit, true)
+      at = inReach(at, stowed > 0 || tipped > 0)
+      const besides = [axes, at] as const
+      toGrip(hold.stillFit, ease)
+      gather(localR, arm, hold.beside)
+      put(); from()
+      fitted(swings, hold.swungFit, false)
+      at = inReach(at, stowed > 0 || tipped > 0)
+      toGrip(hold.swungFit, quickly)
+      tell(hold.drawnAt)
+      if (handed <= 0) [axes, at] = besides
+      otherHand(hold.swungFit.elbows, false)
+      gather(localR, arms, hold.drawnArms)
+      hold.swinging = hold.drawnAt.every(Number.isFinite) && hold.drawnArms.every(Number.isFinite)
+      arms.forEach((n, i) => localR.set(own.subarray(i * 4, i * 4 + 4), n * 4))
+    }
   }
 
+  /** What is drawn: from the clip's frame to this one as the hands take hold. */
+  const tell = (f: Float64Array): void => {
+    const all = blendAxes(clip, axes, taken), here = mix(clipAt, at, taken)
+    for (let c = 0; c < 3; c++) for (let k = 0; k < 3; k++) f[c * 3 + k] = all[c][k]
+    f[9] = here[0]; f[10] = here[1]; f[11] = here[2]
+  }
   // The right arm to the grip.
+  const quickly = stowed > 0 || tipped > 0 ? 1 - (1 - ease) ** 3 : ease
+  const toGrip = (fit: Fit, ease: number): void => {
+    const w = add(place(axes, at, spec.grip), wristFrom(axes, hand))
+    turnOnto(rightHand.along, rightHand.palm, way(axes, hand.along), way(axes, hand.palm), WANT)
+    blendHand(inst, rig.armR![2], taken)
+    const bar: Bar | null = spec.stock ? [place(axes, at, spec.stock[0]), place(axes, at, spec.stock[1]), spec.stock[2]] : null
+    const e = elbowWay(shape, shoulder, w, len(sub(elbow, shoulder)), len(sub(wrist, elbow)), pole, bar, fit.elbows, 1, ease)
+    solveTwoBone(asset, wm, localR, rig.armR!, w[0], w[1], w[2], e[0], e[1], e[2], taken, WANT)
+  }
   at = inReach(at, stowed > 0 || tipped > 0)
-  const w1 = add(place(axes, at, spec.grip), wristFrom(axes, hand))
-  turnOnto(rightHand.along, rightHand.palm, way(axes, hand.along), way(axes, hand.palm), WANT)
-  blendHand(inst, rig.armR[2], taken)
-  const bar: Bar | null = spec.stock ? [place(axes, at, spec.stock[0]), place(axes, at, spec.stock[1]), spec.stock[2]] : null
-  const e = elbowWay(shape, shoulder, w1, len(sub(elbow, shoulder)), len(sub(wrist, elbow)), pole, bar, hold.elbows, 1, stowed > 0 || tipped > 0 ? 1 - (1 - ease) ** 3 : ease)
-  solveTwoBone(asset, wm, localR, rig.armR, w1[0], w1[1], w1[2], e[0], e[1], e[2], taken, WANT)
+  toGrip(hold, quickly)
   shut(inst, rightHand, hand.fingers, taken)
 
   // The left as far along the fore-end as the arm gets.
   const weight = both + (1 - both) * handed * taken
-  let awayBy = 0
-  if (weight > 0) {
-    let to: V3 = [0, 0, 0], turn: V3[] = [], fingers: Vec = [0, 0, 0], pole: Vec = LEFT_ELBOW
-    if (both > 0) {
-      const g = spec.left!
-      let t = 0
-      if (len(sub(wristL(1, at), SL)) <= reachL) t = 1
-      else if (len(sub(wristL(0, at), SL)) < reachL) { let a = 0, b = 1; for (let k = 0; k < 12; k++) { t = (a + b) / 2; if (len(sub(wristL(t, at), SL)) <= reachL) a = t; else b = t } t = a }
-      // (Where that puts the arm in the face or the chest, the hand comes back along it.)
-      let back = 0
-      for (let k = 0, least = Infinity; k <= 4; k++) { elbowWay(shape, SL, wristL(t * (1 - k / 4), at), l1, l2, LEFT_ELBOW, null, [0, 0, 0], 0, 1); if (crowded < least - 0.02) { least = crowded; back = k / 4 } if (least < 0.03) break }
-      hold.elbows[2] += (back - hold.elbows[2]) * ease
-      to = wristL(t * (1 - hold.elbows[2]), at); turn = handAxes(way(axes, g.along), way(axes, g.palm)); fingers = g.fingers
-    }
-    if (handed > 0) {
-      const r = reachesFor(hold.reload, spec.mag!, axes, at, bone(inst, rig.hips), leftHand), own = handAxes(axisOf(inst, rig.armL[2], leftHand.along), axisOf(inst, rig.armL[2], leftHand.palm))
-      // From where it is without one, in the clip or on the fore-end, round before the body and not through it.
-      awayBy = r.away
-      to = add(mix(mix(HL, to, both), r.to, handed), [-0.5, 0, -1.2], Math.sin(Math.PI * handed) * (1 - both))
-      turn = blendAxes(both > 0 ? blendAxes(own, turn, both) : own, r.turn, handed); fingers = mix(both > 0 ? fingers : r.fingers, r.fingers, handed * taken / weight)
-      pole = mix(mix(unit(sub(EL, SL)), LEFT_ELBOW, Math.max(both, handed)), [-0.9, -0.2, 0.9], r.away * handed)
-      for (let k = 0; k < 2; k++) {
-        const d = Math.min(len(sub(to, SL)), l1 + l2 - 1e-3), c = Math.max(-1, Math.min(1, (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d)))
-        const E = add(add(SL, unit(sub(to, SL)), l1 * c), elbowWay(shape, SL, to, l1, l2, pole, null, [0, 0, 0], 0, 1), l1 * Math.sqrt(1 - c * c))
-        to = add(to, pushed(shape, [...forearm(E, to), [add(to, turn[0], 0.9), 0.4, 1], [add(to, turn[0], 1.6), 0.32, 1]], 'arm', -1))
+  const otherHand = (elbows: [number, number, number], shuts: boolean): void => {
+    let awayBy = 0
+    if (weight > 0) {
+      let to: V3 = [0, 0, 0], turn: V3[] = [], fingers: Vec = [0, 0, 0], pole: Vec = LEFT_ELBOW
+      if (both > 0) {
+        const g = spec.left!
+        let t = 0
+        if (len(sub(wristL(1, at), SL)) <= reachL) t = 1
+        else if (len(sub(wristL(0, at), SL)) < reachL) { let a = 0, b = 1; for (let k = 0; k < 12; k++) { t = (a + b) / 2; if (len(sub(wristL(t, at), SL)) <= reachL) a = t; else b = t } t = a }
+        // (Where that puts the arm in the face or the chest, the hand comes back along it.)
+        let back = 0
+        for (let k = 0, least = Infinity; k <= 4; k++) { elbowWay(shape, SL, wristL(t * (1 - k / 4), at), l1, l2, LEFT_ELBOW, null, [0, 0, 0], 0, 1); if (crowded < least - 0.02) { least = crowded; back = k / 4 } if (least < 0.03) break }
+        elbows[2] += (back - elbows[2]) * ease
+        to = wristL(t * (1 - elbows[2]), at); turn = handAxes(way(axes, g.along), way(axes, g.palm)); fingers = g.fingers
       }
+      if (handed > 0) {
+        const r = reachesFor(hold.reload, spec.mag!, axes, at, bone(inst, rig.hips), leftHand), own = handAxes(axisOf(inst, rig.armL![2], leftHand.along), axisOf(inst, rig.armL![2], leftHand.palm))
+        // From where it is without one, in the clip or on the fore-end, round before the body and not through it.
+        awayBy = r.away
+        to = add(mix(mix(HL, to, both), r.to, handed), [-0.5, 0, -1.2], Math.sin(Math.PI * handed) * (1 - both))
+        turn = blendAxes(both > 0 ? blendAxes(own, turn, both) : own, r.turn, handed); fingers = mix(both > 0 ? fingers : r.fingers, r.fingers, handed * taken / weight)
+        pole = mix(mix(unit(sub(EL, SL)), LEFT_ELBOW, Math.max(both, handed)), [-0.9, -0.2, 0.9], r.away * handed)
+        for (let k = 0; k < 2; k++) {
+          const d = Math.min(len(sub(to, SL)), l1 + l2 - 1e-3), c = Math.max(-1, Math.min(1, (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d)))
+          const E = add(add(SL, unit(sub(to, SL)), l1 * c), elbowWay(shape, SL, to, l1, l2, pole, null, [0, 0, 0], 0, 1), l1 * Math.sqrt(1 - c * c))
+          to = add(to, pushed(shape, [...forearm(E, to), [add(to, turn[0], 0.9), 0.4, 1], [add(to, turn[0], 1.6), 0.32, 1]], 'arm', -1))
+        }
+      }
+      const whole = handed > 0 ? 1 : weight
+      const e = elbowWay(shape, SL, to, l1, l2, pole, null, elbows, 0, handed > 0 ? 1 - (1 - ease) ** 3 : ease)
+      turnOnto(leftHand.along, leftHand.palm, turn[0], turn[1], WANT)
+      blendHand(inst, rig.armL![2], whole)
+      solveTwoBone(asset, wm, localR, rig.armL!, to[0], to[1], to[2], e[0], e[1], e[2], whole, WANT)
+      if (shuts) shut(inst, leftHand, fingers, weight)
     }
-    const whole = handed > 0 ? 1 : weight
-    const e = elbowWay(shape, SL, to, l1, l2, pole, null, hold.elbows, 0, handed > 0 ? 1 - (1 - ease) ** 3 : ease)
-    turnOnto(leftHand.along, leftHand.palm, turn[0], turn[1], WANT)
-    blendHand(inst, rig.armL[2], whole)
-    solveTwoBone(asset, wm, localR, rig.armL, to[0], to[1], to[2], e[0], e[1], e[2], whole, WANT)
-    shut(inst, leftHand, fingers, weight)
+    forwardKinematics(asset, localT, localR, localS, wm)
+    if (handed > 0) clearArm(inst, shape, false, kept * Math.max(1 - smooth((handed - 0.6) / 0.4), awayBy))
+    else if (weight < 1) clearArm(inst, shape, false, kept)
   }
-  forwardKinematics(asset, localT, localR, localS, wm)
-  if (handed > 0) clearArm(inst, shape, false, kept * Math.max(1 - smooth((handed - 0.6) / 0.4), awayBy))
-  else if (weight < 1) clearArm(inst, shape, false, kept)
+  otherHand(hold.elbows, true)
 
-  // What is drawn: from the clip's frame to this one as the hands take hold.
-  const f = hold.frame, all = blendAxes(clip, axes, taken), here = mix(clipAt, at, taken)
-  for (let c = 0; c < 3; c++) for (let k = 0; k < 3; k++) f[c * 3 + k] = all[c][k]
-  f[9] = here[0]; f[10] = here[1]; f[11] = here[2]
+  tell(hold.frame)
+  if (swing) swing()
+  else { copyFit(hold, hold.swungFit); copyFit(hold, hold.stillFit) }
   hold.on = true
   // (What is drawn is posed by now: the turns go back to what the clips say.)
   if (hold.bends) eachBent(asset, (node, o) => { for (let k = 0; k < 4; k++) { hold.bent[o + 4 + k] = localR[node * 4 + k]; localR[node * 4 + k] = hold.bent[o + k] } })
