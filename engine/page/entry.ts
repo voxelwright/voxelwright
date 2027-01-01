@@ -505,7 +505,7 @@ export function createEntry(o: EntryNeeds): EntryController {
     setTimeout(() => held.remove(), 460)
   }
 
-  const skipping = (since: number, allowMapKey: boolean, cut: () => void) => {
+  const skipping = (since: number, allowMapKey: boolean, cut: (mouseClick: boolean) => void) => {
     const skip = (e: Event) => {
       // Never swallow taps/keys aimed at visible UI dialogs, Settings, or failure cards.
       // (Nor the loader's own buttons: Skip, Reload.)
@@ -518,7 +518,8 @@ export function createEntry(o: EntryNeeds): EntryController {
       e.stopImmediatePropagation()
       if (e.type === 'pointerdown') o.hush()
       if (key?.repeat) return
-      if (performance.now() - since > 420) cut()
+      const mouseClick = e.type === 'pointerdown' && (e as PointerEvent).pointerType !== 'touch' && ((e as PointerEvent).button ?? 0) === 0
+      if (performance.now() - since > 420) cut(mouseClick)
     }
     const types = ['keydown', 'pointerdown', 'wheel']
     for (const type of types) addEventListener(type, skip, true)
@@ -724,8 +725,9 @@ export function createEntry(o: EntryNeeds): EntryController {
         resolve()
       }
 
-      stops.push(skipping(times.went, !entering, () => {
+      stops.push(skipping(times.went, !entering, (mouseClick) => {
         cutRequested = true
+        if (mouseClick) void o.input.requestLock?.()
         if (streamDone && (spot ??= seek())) finish()
       }))
 
@@ -1032,7 +1034,7 @@ export function createEntry(o: EntryNeeds): EntryController {
         began = performance.now()
       }
       // (Not while the loader is held over the map: a tap there lands no one before what they need is in.)
-      stops.push(skipping(times.went, false, () => { if (hidden) return; cutRequested = true; if (standing()) { if (!swingFrom) down(); finish() } }))
+      stops.push(skipping(times.went, false, (mouseClick) => { if (hidden) return; cutRequested = true; if (mouseClick) void o.input.requestLock?.(); if (standing()) { if (!swingFrom) down(); finish() } }))
       o.shot({
         after() {
           if (cancelled) return
