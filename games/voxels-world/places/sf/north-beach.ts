@@ -375,7 +375,7 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
       if (!p.driving || world.busy() || !orders.available() || o.phone.open) return
       drove += dt
       if (local && (!near || welcomeTip) && cooldown <= 0 && atCurb <= 0) {
-        const tip = !history.jump ? 'Clear 6 m at the square and land clean for bronze wheels'
+        const tip = !history.jump ? 'From Stockton & Union, clear 6 m and land clean for bronze wheels'
           : !history.drift ? 'Try an 8 m slide on Union St and bank the combo'
           : 'I saw that landing. Can you beat your best?'
         if (banner.line('Nico · Courier', tip)) {
