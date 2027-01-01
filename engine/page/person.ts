@@ -24,7 +24,7 @@ import { getActiveSimClock } from '../runtime/sim-clock.ts'
 import { playClock } from './play-clock.ts'
 import type { Answer, Ask } from './mover.ts'
 import { BENDS, COMES_BACK, CORNERS, pullsUp, runningAt, setsOff, strideAt, type Doing, type People, type Person, type PersonWeaponAnim } from './people.ts'
-import type { CarEntryPose } from './car-entry.ts'
+import { behindDoors, type CarEntryPose } from './car-entry.ts'
 import type { RagdollRenderPose } from './ragdoll-bridge.ts'
 import { clipLengthOf, lengthOf, moveOf, type Move } from './moves.ts'
 import type { Limbs } from './link.ts'
@@ -538,6 +538,7 @@ export function person(o: {
     // Read while hidden too: a knockdown has to end first-person ADS, which is what hid it.
     shown.down = lying
     shown.ragdollPose = undefined
+    shown.inCabin = undefined
     if (on && tumble) {
       visible = true
       const lies = 'limbs' in tumble ? tumble : undefined, gets = 'on' in tumble ? tumble : undefined
@@ -579,6 +580,7 @@ export function person(o: {
         gettingUp: undefined,
         carEntry: carEntryPose.carEntry,
         inCar: false,
+        inCabin: behindDoors(carEntryPose.enclosed, carEntryPose.seatBlend),
         cabinHeight: carEntryPose.cabinHeight,
         cabinHalfW: carEntryPose.cabinHalfW,
         cabinFloorOffset: carEntryPose.cabinFloorOffset,
