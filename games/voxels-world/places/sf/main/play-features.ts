@@ -270,6 +270,23 @@ export function pickupCompletion(deps: Pick<PlayFeaturesDeps, 'getMoverWorker' |
 }
 
 /**
+ * Seats the player in the car brought for a pickup. Whoever was on foot gets out on foot (`exitOnFoot`): the body goes
+ * first, so the eye is back in its head, and the mount by itself would take them for a free camera (#2061).
+ * Returns the undo: the view, and the body if there was one, back where they were.
+ */
+export function seatForPickup({ me, alive, pose, exitOnFoot }: Pick<PlayFeaturesDeps, 'me' | 'alive' | 'pose' | 'exitOnFoot'>, car: Thing) {
+  const stood = me.on
+  me.walk(false)
+  const { x, y, z, yaw, pitch } = pose
+  alive.mount(car)
+  if (stood) exitOnFoot()
+  return () => {
+    Object.assign(pose, { x, y, z, yaw, pitch })
+    alive.mount(null, { keepEyePosition: true })
+  }
+}
+
+/**
  * Wires client-side social interaction, Smartphone OS, walk-in interiors,
  * garages, Auto Stores, DoorSmash delivery, police wanted system, `?delivery=1`, and `?intro=1`.
  */
@@ -542,15 +559,16 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
             const valid = () => live() && worker === deps.getMoverWorker() && tileOwner === deps.getInner() && original === alive.riding &&
               staged.alive && !staged.state?.wrecked && (!driving || (driving.alive && !driving.state?.wrecked))
             if (!valid()) { alive.vanish(staged); return null }
-            const onFoot = me.on
+            let unseat = () => {}
             deps.remembering.hold('pickup', true)
             const undo = () => {
               deps.remembering.hold('pickup', false)
               if (tileOwner !== deps.getInner() || !staged.alive) return
               if (alive.riding === staged) {
-                alive.mount(null, { suppressDismount: true })
-                if (original?.alive) alive.mount(original)
-                else if (onFoot) me.walk(true)
+                if (original?.alive) {
+                  alive.mount(null, { suppressDismount: true })
+                  alive.mount(original)
+                } else unseat()
               }
               alive.vanish(staged)
             }
@@ -565,8 +583,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
               if (!landing || !settled(staged.state, landing.at, alive.asleep(staged))) continue
               if (!driving) {
                 carKinds.set(staged, { from: 'summon', model, color, respray, rims })
-                me.walk(false)
-                alive.mount(staged)
+                unseat = seatForPickup(deps, staged)
                 // This is the already settled car. No second placement.
                 return { car: staged, shop: shopMeta, accept() {
                   signal.removeEventListener('abort', undo)

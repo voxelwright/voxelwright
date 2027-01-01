@@ -1,6 +1,6 @@
 // Free-roam North Beach rules. The city drive and phone are exercised by sf-north-beach.mjs.
 import { test } from 'node:test'
-import { pickupCompletion } from '../places/sf/main/play-features.ts'
+import { pickupCompletion, seatForPickup } from '../places/sf/main/play-features.ts'
 import assert from 'node:assert/strict'
 import { atCustomer, createNorthBeach, dinner, greeting, localHistory, mechanicLine, mergeHistory } from '../places/sf/north-beach.ts'
 import { createLab, loadCar, openCore, PAD_Y, WIDE_PAD } from '../../../engine/test/lib/drive-lab.ts'
@@ -659,4 +659,194 @@ test('only a clean bank earns wheels and one bulletin, a record needs a real sto
   assert.equal(localHistory(save.prefs).deliveries, 0)
   assert.equal(f.run.history.bronze, true)
   f.run.destroy()
+})
+
+/** The run over the game's own wiring, seat, body on foot and solver, on a flat street at the pickup. No page and no GPU. */
+async function street() {
+  const element = () => ({ firstChild: { data: '' }, hidden: false, textContent: '', dataset: {}, style: { setProperty() {}, removeProperty() {} },
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, append() {}, prepend() {}, replaceChildren() {}, remove() {}, setAttribute() {}, removeAttribute() {}, getAttribute: () => null,
+    addEventListener() {}, removeEventListener() {}, querySelector: element, querySelectorAll: () => Array.from({ length: 24 }, element), checkVisibility: () => true })
+  globalThis.document ??= { ...element(), documentElement: element(), head: element(), body: element(), createElement: element, getElementById: () => null, querySelector: () => null }
+  globalThis.window ??= globalThis
+  globalThis.innerWidth ??= 1280
+  globalThis.innerHeight ??= 720
+  globalThis.addEventListener ??= () => {}
+  globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  const [{ living }, { createLivingWiring }, { person }, { createToldScratch, read: readTold }] = await Promise.all([
+    import('../../../kits/vehicles/living/controller.ts'), import('../places/sf/main/living-wiring.ts'), import('../../../engine/page/person.ts'), import('../../../engine/page/told.ts')])
+  const x = 4000, z = 4000, dt = 1 / 60, east = START.x * 10 - x, south = START.z * 10 - z
+  const lab = createLab(openCore(), [[x - 1500, x + 1500, PAD_Y - 2, PAD_Y, z - 1500, z + 1500, 6]])
+  // (The pad is an edit, which the height of the land does not count.)
+  const core = { ...lab.core, ground_at: () => PAD_Y }
+  const words = (at, n) => new Uint32Array(core.memory.buffer, at, n).slice()
+  const floats = list => { const at = core.edits_room(list.length); new Float32Array(core.memory.buffer, at, list.length).set(list) }
+  const asks = [], modes = [], moving = new Map(), stick = [0, 0], held = new Set()
+  const pose = { x: x / 10 - 40, y: PAD_Y / 10 + 1.75, z: z / 10, yaw: 0, pitch: -0.1 }
+  const controls = { stick, thumb: null, stickSide: 'left', held: code => held.has(code), turn: () => [0, 0], live: () => true, always() {}, use() {}, hold() {},
+    push(mode) { modes.push(mode); return () => { const i = modes.indexOf(mode); if (i >= 0) modes.splice(i, 1) } } }
+  const hud = { panel: element, cue: () => ({ remove() {} }), card() {}, notice() {} }
+  const send = ask => asks.push(ask), wake = () => {}
+  let walks = 0
+  const me = person({ send, wake, own: true, kind: core.world_kind, pose, seed: 1, input: controls, hud, folk: { from: [], draw() {}, drop() {} } })
+  const { walk } = me
+  me.walk = (on, ...rest) => { if (on && !me.on) walks++; walk(on, ...rest) }
+  const look = size => ({ born: { low: [0, 0, 0], com: [0, 0, 0], size, faces: new Uint32Array(0) }, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} })
+  const { alive, exitOnFoot } = createLivingWiring({
+    query: new URLSearchParams(), core, getInner: () => core, mover: { postMessage: send }, moving, controls, pose, living, far: null, getMade: () => ({ on() {} }),
+    getMe: () => me, getStreetLife: () => null, getEars: () => null, getPillars: () => null, getPolice: () => null, getRacing: () => null, getGarages: () => null,
+    over: hud, march: { rain: 0, day: 1 }, roadTracks: { lift() {}, mark() {} }, tireRubber: { lift() {}, lay() {} }, racingMix: { crash() {} },
+    smoke: { tireSmoke() {}, exhaust() {}, engine() {}, glint() {}, crash() {} }, debris: { spark() {}, dust() {}, burst() {} }, hue: () => [0.5, 0.5, 0.5],
+    lookFaces: new WeakMap(), smoothing: new Map(), smoothen() {}, falling: { add: born => ({ ...look(born.size), born }), refit() {} },
+    thing: (_, size) => look(size).born, wake, setDriveLens() {}, setPlayerSiren() {}, isBeforeGarageDoor: () => false, worldPace: () => 1, stunts: () => ({}),
+  })
+  const making = loadCar('steiner')
+  /** The mover's part, for what is asked here. */
+  const work = ask => {
+    if (ask.spawn) {
+      const id = lab.spawn(making, ask.spawn.low), { pos, rot } = lab.get(id), { low, size } = ask.spawn, com = pos.map((v, i) => v - low[i])
+      moving.set(id, { pos: [...pos], rot: [...rot], cell: 1, born: { low: [...low], size, com, faces: new Uint32Array(0) }, destroy() {} })
+      const { told } = createToldScratch()
+      told.born.push({ id, cells: 100, low, size, com, faces: new Uint32Array(0) })
+      alive.heard({ spawned: id }, told)
+    }
+    if (ask.figure) {
+      const { low, size, motor } = ask.figure, n = core.living_figure(...low, ...size), told = readTold(words(core.bodies_words(), n)), figure = core.living_last()
+      assert.ok(figure, 'the solver made the body')
+      floats(motor)
+      core.living_motor(figure, motor.length)
+      me.heard({ figure, bodies: core.bodies_count() }, told)
+    }
+    if (ask.walk) core.living_walk(ask.walk.id, ask.walk.heading, ask.walk.go, ask.walk.side, ask.walk.rise, ask.walk.jump ? 1 : 0)
+    if (ask.motor) { floats(ask.motor.numbers); core.living_motor(ask.motor.id, ask.motor.numbers.length) }
+    if (ask.ways) core.living_ways(ask.ways.id, ask.ways.fall, ask.ways.climb)
+    if (ask.down) core.living_down(ask.down.id, ...ask.down.way, ask.down.cling ? 1 : 0)
+    if (ask.drive) lab.drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise)
+    if (ask.vanish !== undefined) { core.living_vanish(ask.vanish); moving.delete(ask.vanish) }
+  }
+  const settle = () => { while (asks.length) work(asks.shift()) }
+  const tick = (seconds = dt) => {
+    for (let i = 0; i < Math.round(seconds / dt); i++) {
+      // (The free camera's own flight, main/camera.ts: forward along the look.)
+      if (!alive.frame(dt) && !me.on) pose.z += stick[1] * dt * 60
+      me.frame(dt)
+      settle()
+      me.asked(0)
+      const told = lab.advance(), at = core.bodies_draw_moves()
+      for (const [id, piece] of moving) { const s = lab.get(id); piece.pos = [...s.pos]; piece.rot = [...s.rot] }
+      const answer = { step: true, steps: core.bodies_last_steps(), steppedSeconds: core.bodies_last_dt(), simDt: core.bodies_last_pose_dt(), poseHorizon: core.bodies_pose_horizon(), bodies: core.bodies_count(), drawMoves: words(at, 2 + words(at, 2)[1]) }
+      me.heard(answer, told)
+      alive.heard(answer, told)
+      settle()
+    }
+  }
+  const spawn = async at => {
+    const coming = alive.spawn({ ...making, low: [at - 20, PAD_Y + 1, z] })
+    settle()
+    const car = await coming
+    tick(1)
+    return car
+  }
+  const control = () => ({ dataset: {}, getAttribute: () => null, setAttribute() {}, querySelector: () => control() })
+  const panel = { ...control(), querySelectorAll: () => [control(), control()], remove() {} }
+  let customer = false, sink, cancelled = 0, delivered = 0, undo
+  const run = createNorthBeach({
+    // (The pad lies near the solver's origin. The run is told where it would be in the city.)
+    land, alive: Object.create(alive, { where: { value: (...of) => { const w = alive.where(...of); return w && { ...w, at: [w.at[0] + east, w.at[1], w.at[2] + south] } } } }),
+    phone: { closePhone() {} }, hud: { ...hud, panel: () => panel }, sound: () => null, map: () => null,
+    player: () => { const at = alive.rider?.at ?? me.feet?.at ?? [0, 0, 0]; return customer ? { ...FINISH, driving: true } : { x: (at[0] + east) / 10, z: (at[2] + south) / 10, driving: !!alive.riding } },
+  }, {
+    engine: { setStreetStunts: s => { sink = s }, resetSession: () => sink?.settle(0) }, busy: () => '', ready: () => false, radioVolume: () => 0, bulletin: () => '',
+    // What play-features' pickup does once its car stands at the kerb.
+    async prepare(_live, signal) {
+      if (alive.riding) return { car: alive.riding, shop: {} }
+      const car = await spawn(x)
+      undo = seatForPickup({ me, alive, pose, exitOnFoot }, car)
+      const abort = () => { undo(); alive.vanish(car) }
+      signal.addEventListener('abort', abort, { once: true })
+      return { car, shop: {}, accept: () => signal.removeEventListener('abort', abort) }
+    },
+  }, {
+    available: () => true, signedUp: () => true, changed() {}, arrived() {}, pickup: () => refuse ? null : { id: 'june' }, cancel() { cancelled++ },
+    deliver(orderId) { delivered++; run.finish('perfect', { orderId, totalPay: 80, flags: [] }) },
+  })
+  let refuse = false
+  const play = seconds => { for (let i = 0; i < Math.round(seconds / dt); i++) { tick(); run.beforeStunts(dt, false); run.frame(dt) } }
+  return {
+    run, me, alive, pose, stick, play, spawn, get walks() { return walks }, get cancelled() { return cancelled }, get delivered() { return delivered },
+    refuse() { refuse = true }, atCustomer(v) { customer = v },
+    /** F, and the time it takes to be out. */
+    getOut() { assert.equal(modes.at(-1).key('KeyF', {}), true); play(1); assert.equal(alive.riding, null) },
+    /** On their feet on the street, and how far from `to` (metres). */
+    standing(to, what) {
+      assert.ok(me.on && me.feet, what + ': on foot')
+      assert.ok(Math.abs(me.feet.at[1] - PAD_Y) < 1.5, `${what}: grounded, not ${me.feet.at[1] - PAD_Y} cells off`)
+      assert.ok(pose.y > PAD_Y / 10 + 0.5, what + ': the eye is over the street')
+      return Math.hypot(me.feet.at[0] - to[0], me.feet.at[2] - to[2]) / 10
+    },
+  }
+}
+
+test('a run taken on foot is left on foot, beside the car, and the next keys walk', async () => {
+  for (const ending of ['cancelled by getting out', 'delivered first']) {
+    const s = await street()
+    s.me.walk(true)
+    s.play(1)
+    assert.ok(await s.run.start())
+    const car = s.alive.riding
+    assert.ok(car && !s.me.on)
+    s.play(5)
+    if (ending === 'delivered first') {
+      s.atCustomer(true)
+      s.play(1)
+      s.atCustomer(false)
+      assert.equal(s.delivered, 1)
+    }
+    s.getOut()
+    assert.deepEqual([s.run.active, s.cancelled, s.walks], [false, ending === 'delivered first' ? 0 : 1, 2], ending)
+    assert.ok(s.standing(s.alive.where(car).at, ending) < 4, 'beside the car')
+    const from = [...s.me.feet.at]
+    s.stick[1] = -1
+    s.play(3)
+    assert.ok(s.standing(from, ending + ', walking') > 3, 'the keys move the feet')
+    s.run.destroy()
+  }
+})
+
+test('a pickup given up puts the player back on foot where they were, once, and the next car is an ordinary one', async () => {
+  const s = await street()
+  s.me.walk(true)
+  s.play(1)
+  const home = [...s.me.feet.at], { yaw } = s.pose
+  s.refuse()
+  assert.equal(await s.run.start(), false)
+  s.play(1)
+  assert.equal(s.alive.riding, null)
+  assert.ok(s.standing(home, 'given up') < 1)
+  assert.deepEqual([s.walks, s.pose.yaw], [2, yaw])
+  const car = await s.spawn(home[0] + 60)
+  s.alive.mount(car)
+  assert.ok(!s.me.on, 'nobody is left standing beside the car they are in')
+  s.play(0.5)
+  s.getOut()
+  assert.ok(s.standing(s.alive.where(car).at, 'a parked car') < 4)
+  s.run.destroy()
+})
+
+test('a run taken at the wheel or from the free camera ends as it did', async () => {
+  for (const before of ['wheel', 'camera']) {
+    const s = await street()
+    if (before === 'wheel') {
+      s.me.walk(true)
+      s.play(1)
+      s.alive.mount(await s.spawn(4000))
+    }
+    const { riding } = s.alive
+    assert.ok(await s.run.start())
+    if (riding) assert.equal(s.alive.riding, riding)
+    s.play(1)
+    s.getOut()
+    assert.equal(s.cancelled, 1)
+    assert.equal(s.me.on, before === 'wheel')
+    s.run.destroy()
+  }
 })
