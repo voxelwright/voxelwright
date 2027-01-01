@@ -56,7 +56,7 @@ let clock = 1
 const frame = (who: readonly { p: Person; far: number }[], room = 8) => {
   clock += 1 / 60
   people.beginFrame([Math.floor(FEET[0] / 64) * 64, 512, Math.floor(FEET[2] / 64) * 64], clock, view.tanHalf)
-  for (const { p, far } of who) assert.equal(people.claim(p, far), 'skinned', `${p.seed}: ${JSON.stringify(people.declined)}`)
+  for (const { p, far } of who) assert.equal(people.claim(p, far), 'skinned', `${p.seed} ${JSON.stringify(people.stats().declined)}`)
   people.prepare(target, view)
   const out = new Float32Array(room * SELF_LIT_FLOATS)
   return { reflected: people.reflected!(view.eye, out), rods: out, contact: people.selfLit!(view.eye, new Float32Array(room * SELF_LIT_FLOATS)) }
