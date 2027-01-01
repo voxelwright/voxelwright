@@ -711,24 +711,29 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     const groups = [device.createBindGroup({ layout: probePipe.getBindGroupLayout(0), entries: [
       { binding: at('params'), resource: { buffer: paramsBuf } }, { binding: at('metaIn'), resource: one.createView() }] }),
     device.createBindGroup({ layout: probePipe.getBindGroupLayout(1), entries: [{ binding: 0, resource: { buffer: inout } }] })]
+    const mean4 = list => list.reduce((a, b) => a + b, 0) / 4
     const quadrants = { cases: 0, below: 0, above: 0, worst: null }
+    const subPixel = async (codes, exposure, histY, taps, prior, f) => {
+      const params = new Float32Array(40)
+      params.set([1, 1, 1, 1, 14.8, 14.8, exposure, 0, 1, 1, 1, 1, 1, 1, 1, 1, ...upscaleJitter(f, W, W)])
+      device.queue.writeBuffer(paramsBuf, 0, params)
+      device.queue.writeTexture({ texture: one }, new Uint32Array([0, codes[0] | codes[1] << 8 | codes[2] << 16 | codes[3] << 24]), { bytesPerRow: 8 }, [1, 1])
+      device.queue.writeBuffer(inout, 0, new Float32Array([...taps.map(y => y * exposure / (1 + y * exposure)), prior, histY, 0, 0]))
+      const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
+      pass.setPipeline(probePipe)
+      groups.forEach((g, k) => pass.setBindGroup(k, g))
+      pass.dispatchWorkgroups(1)
+      pass.end()
+      enc.copyBufferToBuffer(inout, 32, read, 0, 16)
+      device.queue.submit([enc.finish()])
+      await read.mapAsync(GPUMapMode.READ, 0, 16)
+      const out = [...new Float32Array(read.getMappedRange(0, 16))]
+      read.unmap()
+      return out
+    }
     for (const codes of [[59, 3, 3, 248], [0, 0, 1, 250], [248, 59, 3, 3], [33, 34, 33, 80]]) for (const exposure of [0.05, 0.1, 1]) {
       for (const histY of [0.293, 0.02, 0.8]) for (const taps of [[0, 0, 0, 36], [36, 0, 0, 0], [0.25, 0.2, 0.2, 0.3]]) for (let f = 0; f < 8; f++) {
-        const params = new Float32Array(40)
-        params.set([1, 1, 1, 1, 14.8, 14.8, exposure, 0, 1, 1, 1, 1, 1, 1, 1, 1, ...upscaleJitter(f, W, W)])
-        device.queue.writeBuffer(paramsBuf, 0, params)
-        device.queue.writeTexture({ texture: one }, new Uint32Array([0, codes[0] | codes[1] << 8 | codes[2] << 16 | codes[3] << 24]), { bytesPerRow: 8 }, [1, 1])
-        device.queue.writeBuffer(inout, 0, new Float32Array([...taps.map(y => y * exposure / (1 + y * exposure)), 96, histY, 0, 0]))
-        const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
-        pass.setPipeline(probePipe)
-        groups.forEach((g, k) => pass.setBindGroup(k, g))
-        pass.dispatchWorkgroups(1)
-        pass.end()
-        enc.copyBufferToBuffer(inout, 32, read, 0, 16)
-        device.queue.submit([enc.finish()])
-        await read.mapAsync(GPUMapMode.READ, 0, 16)
-        const out = [...new Float32Array(read.getMappedRange(0, 16))]
-        read.unmap()
+        const out = await subPixel(codes, exposure, histY, taps, 96, f)
         quadrants.cases++
         out.forEach((v, q) => {
           const old = codes[q] / (255 - codes[q]), half = (1 + old) ** 2 / 510
@@ -738,6 +743,19 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
           if (over > 0) quadrants.above++
           if (Math.max(under, over) > (quadrants.worst?.by ?? 0)) quadrants.worst = { by: Math.max(under, over), v, codes, exposure, histY, taps, phase: f, q }
         })
+      }
+    }
+    // With a prior so strong that the samples move nothing, what is left is the rounding given back. Where the quartet has
+    // room for all of it, its mean is the colour history's again, also when the quadrants that go first cannot hold it.
+    const returned = { cases: 0, off: 0, worst: null }
+    for (const codes of [[59, 3, 3, 248], [248, 59, 3, 3], [33, 34, 33, 80], [120, 20, 90, 20]]) for (const exposure of [0.1, 1]) {
+      const old = codes.map(c => c / (255 - c)), before = mean4(old)
+      for (const part of [-0.8, -0.3, 0.3, 0.8]) for (const taps of [[0, 0, 0, 36], [36, 0, 0, 0], [0.25, 0.2, 0.2, 0.3]]) for (let f = 0; f < 8; f++) {
+        const room = mean4(old.map(o => part < 0 ? Math.min((1 + o) ** 2 / 510, o) : (1 + o) ** 2 / 510)), want = before + part * room
+        const got = mean4(await subPixel(codes, exposure, want * exposure / (1 + want * exposure), taps, 1e9, f)), off = Math.abs(got - want) / room
+        returned.cases++
+        if (off > 0.02) returned.off++
+        if (off > (returned.worst?.off ?? 0)) returned.worst = { off, got, want, codes, exposure, part, taps, phase: f }
       }
     }
     for (const x of [one, paramsBuf, inout]) x.destroy()
@@ -767,7 +785,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     read.destroy(); uniform.destroy(); eye.destroy()
     for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
     const error = await device.popErrorScope()
-    return { relight, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+    return { relight, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, returned, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
   }, Boolean(capture))
   if (capture) {
     mkdirSync(capture, { recursive: true })
@@ -853,6 +871,8 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   }
   const q = report.quadrants
   check(q.below === 0 && q.above === 0, `a quadrant takes back at most half a code, ${q.cases} cases with ${q.below} quadrants too low and ${q.above} too high${q.worst ? `, worst ${JSON.stringify(q.worst)}` : ''}`)
+  const back = report.returned
+  check(back.off === 0, `the rounding given back restores the mean of the colour history, ${back.cases} cases with ${back.off} off${back.worst ? `, worst ${(100 * back.worst.off).toFixed(2)}% of the room` : ''}`)
   check(report.lamp[0] <= 3 && report.lamp[1] <= 6, `detail follows an orange lamp coming up, levels of 255 from constant light: grain ${report.lamp[0].toFixed(2)}, stripes ${report.lamp[1].toFixed(2)}`)
   console.log(`info slow rise on signs: gold on green ${report.signs.gold.toFixed(2)}, cyan on white ${report.signs.cyan.toFixed(2)} in red`)
   for (const u of report.upscaled) console.log(`info slow ${u.name} at 0.67x: grain ${u.regions[0].toFixed(2)}, stripes ${u.regions[1].toFixed(2)}, lettering ${u.regions[2].toFixed(2)}`)
