@@ -55,7 +55,7 @@ export const onCar = (at, { at: [x, y, z], heading: h = 0 }) => {
  * middle of it on its road, `heading` clockwise from the way the body starts out, `vel` along z, `turning` radians a second.
  * `late`: frames drawn after the core has said which body is its own and before it has said where that is, as in a page
  * whose world is in a worker, with the keys held.
- * Returns `step(keys, stick)`: one frame with those keys held, and `put(blocks, kind)`: more blocks, or with a kind of 0 none there.
+ * Returns `step(keys, stick, took)`: one frame with those keys held (as long as any other, unless it `took` longer), and `put(blocks, kind)`: more blocks, or with a kind of 0 none there.
  */
 export function course({ fps = 60, blocks = [], floor = 700, slope = null, beforePose, own = false, asset = player, takes = true, world = null, late = 0, cars = null } = {}) {
   const dt = 1 / fps, core = world?.core ?? new WebAssembly.Instance(wasm, {}).exports, [sx, sz] = world?.at ?? START, yaw = world?.yaw ?? 0
@@ -132,11 +132,11 @@ export function course({ fps = 60, blocks = [], floor = 700, slope = null, befor
   // (As in a page: a step is told by the drawn shoe.)
   me.treads = () => inst.matched ? inst.treads : NaN
   const drawn = (words) => { if (words.length) new Float32Array(core.memory.buffer, core.edits_room(words.length), words.length).set(words); core.bodies_drawn_cars(words.length) }
-  const step = (held = [], push = [0, 0]) => {
+  const step = (held = [], push = [0, 0], took = dt) => {
     for (const k of held) if (!keys.has(k)) { keys.add(k); pushed?.key?.(k) }
     for (const k of [...keys]) if (!held.includes(k)) keys.delete(k)
     stick[0] = push[0]; stick[1] = push[1]
-    me.frame(dt)
+    me.frame(took)
     // (The page says when it asks its core for a step: till then the body is the page's own after a move.)
     if (!own) me.asked(0)
     tell()
@@ -146,12 +146,12 @@ export function course({ fps = 60, blocks = [], floor = 700, slope = null, befor
     for (const { walk, tick, cars: words } of ticks) {
       if (words) drawn(words)
       if (walk && walk.id === id) core.living_walk(id, walk.heading, walk.go, walk.side, walk.rise, walk.jump ? 1 : 0)
-      told = advance(own ? tick ?? dt : dt)
+      told = advance(own ? tick ?? took : took)
     }
-    if (!ticks.length) told = advance(dt)
+    if (!ticks.length) told = advance(took)
     ticks = []
     me.heard({ step: true, steps: core.bodies_last_steps(), bodies: 1 }, told)
-    t += dt
+    t += took
     // (Nobody is drawn while the eye is too near: the last one stands.)
     const seen = from[0](null, t)[0], anchor = [sx, FLOOR, sz]
     p = seen ?? p

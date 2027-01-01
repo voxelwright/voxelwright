@@ -10,6 +10,7 @@
 // Lengths are cells, times seconds. A move is told in its edge's own frame: `f` into the wall, `u` up from the edge's
 // top, `r` to the right. The body's place is where its feet would be if it stood (its hips less how high they stand).
 import { Ride, speedOf, type Deck, type Decks } from './decks.ts'
+import { SEA } from './swim.ts'
 
 export type Vec3 = [number, number, number]
 /** What the core says stands ahead: three words a column (`world_columns`), or null where it cannot say. */
@@ -117,6 +118,18 @@ const SLIDE = { from: 48, push: 8, most: 125, drag: 33, stops: 26, steers: 1.1 }
 /** How much quicker than recorded a body pulls itself up onto something, and how fast it sets off from there (cells a second); `run`: from
  * up a low thing that it took at a run. */
 const PULLS = { pushed: 1.45, idle: 1.2, off: 26, run: 50 }
+
+/** How hard the ground has to be met for a landing of its own (cells a second). */
+const HARD = 68
+/**
+ * Coming round to a wall in the air, before a heavy landing beside it (#2962): over how long, how long before the feet are down that is
+ * done (seconds), and by how much at most. `reach`, `wide`: how far ahead of its place and to each side the landing's own crouch gets;
+ * `low`, `high`: between which heights over the floor; `near`: how much of the wall says which way it runs, to each side; `off`: how far
+ * from that line a cell may be and still be the same wall (cells).
+ */
+const ROUND = { over: 0.4, holds: 0.1, most: 50 * Math.PI / 180, least: 3 * Math.PI / 180, reach: 8, wide: 3, low: 5, high: 17, near: 8, off: 2 } as const
+/** How far over the ground a falling body feels it (cells). */
+const FELT = 2
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 const smooth = (u: number) => { const x = clamp(u, 0, 1); return x * x * (3 - 2 * x) }
@@ -425,6 +438,54 @@ export function landing(s: Section, drop: Drop, speed: number, jump: number, pul
   return best
 }
 
+/**
+ * How far round a body that lands heavily at `at` has to be for its crouch to go along the wall there and not into it (radians, to the
+ * right), or 0: nothing in its reach, no one wall, or something else where it would turn to.
+ */
+export function roundTo(columns: Columns, at: Readonly<Vec3>, yaw: number): number {
+  const rows = (1 << (ROUND.high - ROUND.low)) - 1, fx = Math.sin(yaw), fz = -Math.cos(yaw)
+  /** The places the crouch is over, facing `a`, that something stands in: from the body's own. */
+  const meets = (a: number): [number, number][] => {
+    const ax = Math.sin(a), az = -Math.cos(a), steps = ROUND.reach + 1, lanes = ROUND.wide * 2 + 1, found = columns(at[0], at[1] + ROUND.low, at[2], ax, az, steps, lanes, 1), out: [number, number][] = []
+    if (found) for (let lane = 0; lane < lanes; lane++) for (let step = 0; step < steps; step++) if (found[(lane * steps + step) * 3] & rows) { const r = lane - ROUND.wide; out.push([ax * step - az * r, az * step + ax * r]) }
+    return out
+  }
+  let nearest = Infinity, cx = 0, cz = 0
+  for (const [px, pz] of meets(yaw)) { const d = px * px + pz * pz; if (d < nearest) { nearest = d; cx = px; cz = pz } }
+  if (nearest === Infinity) return 0
+  // The face about there: a line through the cells of it that are open to the body's side, leaving out what is no part of it.
+  const N = ROUND.near * 2 + 1, x0 = Math.floor(at[0] + cx) - ROUND.near + 0.5, z0 = Math.floor(at[2] + cz) - ROUND.near + 0.5
+  const found = columns(x0, at[1] + ROUND.low, z0 + ROUND.near, 1, 0, N, N, 1)
+  if (!found) return 0
+  const face: [number, number][] = [], solid = (i: number, k: number) => i >= 0 && k >= 0 && i < N && k < N && (found[(k * N + i) * 3] & rows) !== 0
+  for (let k = 0; k < N; k++) for (let i = 0; i < N; i++) {
+    const px = x0 + i - at[0], pz = z0 + k - at[2], bx = i - Math.sign(px), bz = k - Math.sign(pz)
+    // (What is next to it past the end of the look is not known to be open.)
+    if (solid(i, k) && ((bx >= 0 && bx < N && !solid(bx, k)) || (bz >= 0 && bz < N && !solid(i, bz)))) face.push([px, pz])
+  }
+  let mx = cx, mz = cz, wx = 0, wz = 0, used = face
+  for (let pass = 0; pass < 4; pass++) {
+    if (used.length < 6) return 0
+    mx = mz = 0
+    for (const [px, pz] of used) { mx += px; mz += pz }
+    mx /= used.length; mz /= used.length
+    let xx = 0, xz = 0, zz = 0
+    for (const [px, pz] of used) { xx += (px - mx) ** 2; xz += (px - mx) * (pz - mz); zz += (pz - mz) ** 2 }
+    const a = Math.atan2(2 * xz, xx - zz) / 2
+    wx = Math.cos(a); wz = Math.sin(a)
+    const kept = face.filter(([px, pz]) => Math.abs((pz - mz) * wx - (px - mx) * wz) <= ROUND.off)
+    if (kept.length === used.length) break
+    used = kept
+  }
+  // Along it the short way round.
+  if (wx * fx + wz * fz < 0) { wx = -wx; wz = -wz }
+  const by = clamp(Math.atan2(fx * wz - fz * wx, fx * wx + fz * wz), -ROUND.most, ROUND.most)
+  if (Math.abs(by) < ROUND.least) return 0
+  // Not where that would have it in something else, on the body's own side of this wall.
+  const side = Math.sign(mz * wx - mx * wz)
+  return meets(yaw + by).some(([px, pz]) => ((pz - mz) * wx - (px - mx) * wz) * side < -ROUND.off) ? 0 : by
+}
+
 /** The ground under a body that keeps to it: how high it is at a place (NaN where there is none), and whether something is in the way there. */
 interface Ground {
   floorAt(x: number, y: number, z: number): number
@@ -641,6 +702,16 @@ export interface Traverse {
   step(dt: number, asks: Asks): Posed | Ends | null
   /** Lets go of whatever it is doing: struck, or somebody else has the body. */
   drop(): void
+  /**
+   * A frame in the air: how far round from the way it faces the body is (radians, to the right). About to land heavily beside a wall it
+   * comes round to go along it, by the time its feet are down. It is only how the body is held: its way through the air is as it was. With
+   * nothing asked it comes back straight.
+   */
+  round(dt: number, asks: Asks | null): number
+  /** How far round it is now. */
+  readonly turned: number
+  /** How far round it was: from now on it is not. */
+  straight(): number
   /** Comes down from a height: a roll where it goes on, else down on its hands. False where there is no recording of it. */
   lands(asks: Asks, impact: number): boolean
 }
@@ -857,8 +928,66 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     if (picked && fits(section, overEdge(picked[0], picked[1], edge, asks), asks)) { doing = picked[0]; return about(at, (asks) => overEdge(picked[0], picked[1], edge, asks)) }
     return best.h >= 10 ? climb(at, into, true) : null
   }
+  // How far round the body is held in the air, how fast that changes, and how quickly it may (radians, a second, a second).
+  let turned = 0, spin = 0, pushes = 0
+  /** What was last found of a place it would land at, facing so: it is looked at once, not at every frame of the fall. */
+  let found: { at: Vec3; yaw: number; goal: number } | null = null
+  /** What a fall comes down as. */
+  const landsAs = (asks: Asks, pace: number): TakeName => asks.crouch && o.takes().slide && pace >= SLIDE.from * 0.7 ? 'slide' : asks.wish && pace > 18 ? 'dropRoll' : 'landHeavy'
+  /** Where and when a fall meets the ground, if that is soon and hard: along its own way, and straight down from where a wall stops it. */
+  const comesDownAt = (asks: Asks): { at: Vec3; left: number } | null => {
+    const [x, y, z] = asks.feet, [vx, vy, vz] = asks.speed, pull = o.pull?.() ?? PULL, soon = ROUND.over + ROUND.holds + 0.05
+    if (pull * soon - vy < HARD) return null
+    const pace = Math.hypot(vx, vz), dx = pace > 0.1 ? vx / pace : 1, dz = pace > 0.1 ? vz / pace : 0
+    const steps = Math.min(STEPS, Math.ceil(pace * soon) + 4), deep = Math.ceil(pull / 2 * soon * soon - vy * soon) + 2, top = Math.round(y) + CHEST.to
+    const looks: Uint32Array[] = []
+    for (let to = top; to > y - deep && looks.length < 3; to -= ROWS) { const found = columns(x, to - ROWS, z, dx, dz, steps, 1, 1); if (!found) return null; looks.push(found.slice(0, steps * 3)) }
+    const solid = (step: number, h: number): boolean => { const n = top - 1 - h, look = looks[Math.floor(n / ROWS)], row = ROWS - 1 - n % ROWS; return n >= 0 && !!look && (look[step * 3 + (row >> 5)] >>> (row & 31) & 1) === 1 }
+    let gone = 0, walled = false
+    for (let t = 0; t <= soon; t += 1 / 120) {
+      const h = y + vy * t - pull / 2 * t * t
+      if (!walled) {
+        const to = Math.min(steps - 4, pace * t)
+        for (let c: number = CHEST.from; c < CHEST.to && !walled; c++) walled = solid(Math.round(to) + 2, Math.round(h) + c)
+        if (!walled) gone = to
+      }
+      let floor = Math.floor(h)
+      if (!solid(Math.round(gone), floor)) continue
+      while (solid(Math.round(gone), floor)) if (++floor > y + 1) return null
+      // (The ground is felt a little before the feet are on it.)
+      const fast = (to: number) => Math.sqrt(Math.max(0, vy * vy + 2 * pull * (y - to)))
+      return fast(floor) < HARD ? null : { at: [x + dx * gone, floor, z + dz * gone], left: (fast(floor + FELT) + vy) / pull }
+    }
+    return null
+  }
   return {
     get doing() { return move ? doing : null },
+    round(dt, asks) {
+      // (Space is for an edge to take hold of.)
+      const falls = asks && !move && asks.off && !asks.jump && asks.water === undefined && o.takes().landHeavy && landsAs(asks, Math.hypot(asks.speed[0], asks.speed[2])) === 'landHeavy' ? comesDownAt(asks) : null
+      let goal = 0, left = Infinity
+      if (falls && falls.at[1] > SEA) {
+        const [x, y, z] = falls.at, { yaw } = asks!
+        if (!found || found.at[1] !== y || Math.hypot(found.at[0] - x, found.at[2] - z) > 0.7 || Math.abs(wrap(found.yaw - yaw)) > 0.02) found = { at: [x, y, z], yaw, goal: roundTo(columns, falls.at, yaw) }
+        left = falls.left - ROUND.holds
+        goal = found.goal
+      } else found = null
+      if (!goal && !turned && !spin) return 0
+      // (As quick as has the whole of it done in its time, and no quicker with less time left: it then comes less far round.)
+      if (goal) pushes = 4 * Math.max(Math.abs(goal), ROUND.most / 4) / ROUND.over ** 2
+      const n = Math.max(1, Math.ceil(dt * 240)), by = dt / n
+      for (let i = 0; i < n; i++) {
+        const to = goal - turned, rest = Math.max(0, left - i * by)
+        // (Slowed a little sooner than it has to be, so that it does not go past.)
+        const wants = Math.sign(to) * Math.min(Math.sqrt(1.7 * pushes * Math.abs(to)), pushes * rest)
+        spin += clamp(wants - spin, -pushes * by, pushes * by)
+        turned += spin * by
+        if (Math.abs(goal - turned) < 1e-3 && Math.abs(spin) < 2 * pushes * by) { turned = goal; spin = 0 }
+      }
+      return turned
+    },
+    get turned() { return turned },
+    straight() { const was = turned; turned = spin = 0; return was },
     get rides() { return move ? ride : null },
     get waits() { return waits },
     step(dt, now) {
@@ -886,16 +1015,18 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
       if (isEnd(out)) { if (!out.grounded && lasted < 0.5) balked = BALKS; if (!SMALL.has(doing ?? '')) rests = RESTS; move = null; ride = null; doing = null; airFor = 0 } else doing = out.take
       return said
     },
-    drop() { move = null; ride = null; doing = null; waits = false; last = null },
+    drop() { move = null; ride = null; doing = null; waits = false; last = null; turned = spin = 0 },
     lands(now, impact) {
       if (move) return false
       told = now; ride = null
       const asks = overGround(now)
       const takes = o.takes(), pace = Math.hypot(asks.speed[0], asks.speed[2])
-      const name: TakeName = asks.wish && pace > 18 ? 'dropRoll' : 'landHeavy', take = takes[name]
+      const name = landsAs(asks, pace), take = takes[name]
       // Down at a run with the crouch held it goes on in a slide.
-      if (asks.crouch && takes.slide && pace >= SLIDE.from * 0.7) { const slide = takes.slide; move = about(now.feet, (asks) => slides(slide, asks, ground)); doing = 'slide'; crouched = true; return true }
-      if (!take || impact < 68) return false
+      if (name === 'slide' && takes.slide) { const slide = takes.slide; move = about(now.feet, (asks) => slides(slide, asks, ground)); doing = 'slide'; crouched = true; return true }
+      if (!take || impact < HARD) return false
+      // (A heavy landing goes the way the body has come round to.)
+      if (name === 'landHeavy' && turned) { told = { ...now, yaw: now.yaw + turned }; turned = spin = 0 }
       move = about(now.feet, (asks) => along(name, take, asks, ground, 0.9)); doing = name
       return true
     },

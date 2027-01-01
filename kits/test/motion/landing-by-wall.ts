@@ -51,7 +51,10 @@ const along = (at: Readonly<Vec3>) => at[0] * WAY[0] + at[2] * WAY[1]
 /** `heavy`: the heavy landing as the player's own figure has it. */
 export function checkLandingByWall(heavy: Take) {
   const takes: Takes = { landHeavy: heavy }
-  for (const { stopped, wall, ...live } of LIVE) for (const fps of [30, 60, 120]) {
+  // (One the wall stopped later than the recording now has it up again is over before that.)
+  const stops = LIVE.filter((l) => l.stopped < heavy.land - 0.05)
+  assert.ok(stops.length, 'a wall stops one of them')
+  for (const { stopped, wall, ...live } of stops) for (const fps of [30, 60, 120]) {
     const what = `the landing let go at ${stopped} s, at ${fps} Hz`
     const open = land(takes, 'landHeavy', { ...live, fps }), shut = land(takes, 'landHeavy', { ...live, wall, fps })
     assert.equal(shut.clip, open.clip, `${what}: gets up to the end`)

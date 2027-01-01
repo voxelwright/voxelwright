@@ -11,6 +11,7 @@ import { checkBreachBystanders } from './motion/breach-bystanders.ts'
 import { compareDebris } from './motion/breach-debris.ts'
 import { player } from './motion/cast.mjs'
 import { checkLandingByWall } from './motion/landing-by-wall.ts'
+import { checkRoundToWall } from './motion/round-to-wall.ts'
 import { takesOf } from '../characters/character-takes.ts'
 
 const FAST = ['KeyW', 'ShiftLeft']
@@ -30,6 +31,8 @@ const smooth = (rows) => Math.max(...rows.slice(1).map((r, i) => Math.hypot(...r
 // A heavy landing at a wall goes on to its end where the wall stops it (#2962). (A figure's takes are measured one at a time.)
 for (let i = 0; i < 24; i++) takesOf(player)
 checkLandingByWall(takesOf(player).landHeavy)
+// And before one beside a wall the body comes round to it in the air.
+checkRoundToWall()
 
 const say = (what, r) => console.log(`  ${what}: ${r.did.join(', ') || 'nothing'} (${r.busy.toFixed(1)} s); ends at ${r.end.at.map((v) => (v / 10).toFixed(1)).join(', ')} m, up to ${(r.high / 10).toFixed(1)} m, ${(smooth(r.rows) / 10).toFixed(2)} m a frame at the most`)
 
