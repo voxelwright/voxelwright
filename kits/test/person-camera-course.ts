@@ -61,6 +61,27 @@ for (const [hz, end, most] of [[30, 12, [21, 0, 0.334]], [30, 25, [0, 0, 0.301]]
   }
   check(undrawn <= most[0] && behind <= most[1] && step <= most[2] + 0.01, `course: backing into a wall aslant, its end ${end / 10} m off, ${hz} Hz, no worse than it was: ${undrawn} frames undrawn (${most[0]}), ${behind} behind something (${most[1]}), ${step.toFixed(3)} m in a frame (${most[2]})`)
 }
+// Sprinting backwards, from under an awning or in the open, a quarter turn in 0.22 s at 2.7 s and off to the side along a wall 1.3 m away (#3165). The eye is asked
+// 9.9 cells from the head, and came in from 54 with so much speed that in uneven frames it coasted on over the 9 where nobody is drawn, for a second: in the
+// open before #3165 too, and under the awning once the eye came out from it again.
+const eased = (u: number) => { const k = Math.max(0, Math.min(1, u)); return k * k * k * (k * (k * 6 - 15) + 10) }
+for (const [when, dts] of [['17, 67, 17 and 50 ms', [1 / 60, 1 / 15, 1 / 60, 1 / 20]], ['30 Hz', [1 / 30]], ['60 Hz', [1 / 60]]] as [string, number[]][]) for (const awning of [true, false]) {
+  const c = course()
+  c.put([...(awning ? [[-20, 21, 44, 30, 24, 64]] : []), [-100, 0, 229, -13, 60, 324]])
+  c.pose.yaw = PI; c.pose.pitch = -0.4
+  let undrawn = 0, near = Infinity, inside = 0
+  for (let i = 0, t = 0; t < 5; i++) {
+    const dt = dts[i % dts.length]
+    c.pose.yaw = PI - PI / 2 * eased((t + dt - 2.7) / 0.22)
+    const r = c.step([t + dt > 2.81 ? 'KeyA' : 'KeyS', 'ShiftLeft'], [0, 0], dt)
+    t = r.t
+    if (t < 2.65) continue
+    if (r.hidden) undrawn++
+    near = Math.min(near, c.me.back)
+    if (c.core.world_kind(Math.floor(c.pose.x * 10), Math.floor(c.pose.y * 10), Math.floor(c.pose.z * 10)) & 15) inside++
+  }
+  check(!undrawn && near >= 9 && !inside, `course: backwards ${awning ? 'from under an awning' : 'in the open'}, a turn and along a wall, ${when}: ${undrawn} frames undrawn, nearest ${near.toFixed(1)} cells, ${inside} in a wall`)
+}
 
 console.log(failures.length ? `person-camera-course: ${failures.length} failed` : 'person-camera-course: ok')
 process.exit(failures.length ? 1 : 0)

@@ -414,7 +414,7 @@ export function footEye(stands: StandsFn): FootEye {
       if (held) short = Math.max(0, Math.min(far, short + (far - farWas) * Math.min(1, short / 8)))
       farWas = far
       const goesOn = held, before = short
-      let to = 0, put = !goesOn
+      let to = 0, put = !goesOn, stops = false
       if (!held) {
         turning = rising = goX = goZ = vel = push = pace = hidden = 0
         beside.fill(0); besideX = besideZ = 0; kept = false
@@ -459,6 +459,9 @@ export function footEye(stands: StandsFn): FootEye {
         // (Harder only to stop where it is to be, or within 6 cells.)
         const step = short < on ? Math.max(STEP, (pace * dt) ** 2 / (BRAKE * Math.max(6, to - was))) : STEP
         if (Math.abs(short - on) > step) { short = on + step * Math.sign(short - on); vel = (short - was) / dt; push = 0 }
+        // Asked no nearer than where the runner is drawn, it does not coast over that line with what speed it has (#3165). (For a corner, that much further.)
+        const line = far - GONE - 0.01
+        if (was <= line && to <= line && short > line + more) { short = line + more; vel = push = 0; stops = true }
         if (hidden > HIDDEN) { short = Math.max(short, climbing ? Math.max(far - Math.min(sees, clear), kept ? far - Math.min(far, keptAt) : 0) : to); vel = push = pace = hidden = 0; put = true }
       }
       if (short < 0 || short > far) { short = Math.max(0, Math.min(far, short)); vel = push = 0 }
@@ -470,7 +473,7 @@ export function footEye(stands: StandsFn): FootEye {
         comeOut(head, off, far)
       } else if (short !== was) { vel = Math.max(0, vel); push = 0 } // (On at the speed it had: stopped there, it started again in the next frame.)
       // (What took it out of something is not its own speed: kept, that took it on into the head.)
-      pace = put || dt <= 1e-4 ? 0 : (was - before + Math.min(STEP, short - was)) / dt
+      pace = put || stops || dt <= 1e-4 ? 0 : (was - before + Math.min(STEP, short - was)) / dt
       return 1 - short / far
     },
   }
