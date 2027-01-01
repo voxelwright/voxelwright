@@ -225,18 +225,24 @@ export function normalizeName(s: string) {
 const RETAIL_SHOP_EXEMPT_RE =
   /\b(?:pizza|pizzeria|liquors?|deli|cafe|café|coffee|restaurant|bakery|flowers?|salon|spa|barber|dispensary|tours?|souvenirs?|clothiers?|antiques?|floors?|ebikes?|party shop|t-mobile|valero|chevron|post office|chorus|museum|training|wireless|milk tea|bank|lounge|tavern|grill|kitchen|bistro|pub|taproom|brewery|saloon|bar)\b/i
 const TRANSIT_AGENCY_RE =
-  /\b(?:sf\s+)?muni\b|\bsfmta\b|\bsan francisco municipal transportation agency\b|\b(?:golden gate transit|samtrans|ac transit|greyhound(?:\s+bus|\s+tickets)?|transbay\s+terminal|salesforce\s+transit\s+center|charter\s+bus\s+rental)\b/i
+  /\b(?:sf\s+)?muni\b|\bsfmta\b|\bsan francisco municipal transportation agency\b|\b(?:golden gate transit|samtrans|ac transit|greyhound(?:\s+bus|\s+tickets)?|transbay\s+terminal|salesforce\s+transit\s+center|charter\s+bus\s+rental|(?:mv|intelligent)\s+transportation|gogo\s+charters?)\b/i
 const TRANSIT_STOP_STATION_RE =
   /\b(?:bus|metro|transit|light\s+rail|rail|train|subway|streetcar|trolley|tram|cable\s+car|bart|caltrain)\s+(?:stop|station|terminal|center|centre|hub|platform|shelter|shuttle)\b/i
 const TRANSIT_SHUTTLE_STOP_RE = /\b(?:(?:google|tech|commuter|employer)\s+shuttle|big\s+bus)\b.*\bstop\b/i
+const TRANSIT_OPERATOR_BAR_RE = /\b(?:transportation|charters?)\b/i
+const INTERSECTION_NAME_RE = /^(?:\d+(?:st|nd|rd|th)|[a-z]+)\s+(?:&|and)\s+[a-z][a-z0-9\s]*$/i
+const INTERSECTION_ADDR_RE = /@|\b(?:st|ave|blvd|dr|rd|way|pl|ct|ln|street|avenue|boulevard)\b\.?\s*(?:&|and)\s+/i
 
 /**
- * True when a raw catalog POI represents a public transit stop, station, terminal, or agency rather than a storefront (#3236).
+ * True when a raw catalog POI represents a public transit stop, station, terminal, or transit/charter operator
+ * rather than a storefront (#3236).
  * Guards compiled `bay/places.json` against historical raw extracts where `"pub"` matched `"public_transportation"`.
  */
-export function isTransitStopPoi(poi: Pick<Poi, 'n' | 'name' | 'b' | 'brand'>): boolean {
+export function isTransitStopPoi(poi: Pick<Poi, 'n' | 'name' | 'b' | 'brand' | 'c' | 'cat' | 'a' | 'addr'>): boolean {
   const name = String(poi.n ?? poi.name ?? '').trim()
   const brand = String(poi.b ?? poi.brand ?? '').trim()
+  const cat = String(poi.c ?? poi.cat ?? '').trim().toLowerCase()
+  const addr = String(poi.a ?? poi.addr ?? '').trim()
   if (!name) return false
   if (RETAIL_SHOP_EXEMPT_RE.test(name)) return false
   const combined = brand ? `${name} ${brand}` : name
@@ -244,6 +250,11 @@ export function isTransitStopPoi(poi: Pick<Poi, 'n' | 'name' | 'b' | 'brand'>): 
   // Keep bare "Bus Stop" (e.g. the real sports bar at 1901 Union St).
   if (normalizeName(name) !== 'bus stop' && TRANSIT_STOP_STATION_RE.test(combined)) return true
   if (TRANSIT_SHUTTLE_STOP_RE.test(name)) return true
+  if (cat === 'bar') {
+    if (TRANSIT_OPERATOR_BAR_RE.test(combined)) return true
+    // Unnamed transit stops leaked into "bar" under intersection titles (e.g. "37th & Balboa" @ "Balboa St @ 37th Ave").
+    if (INTERSECTION_NAME_RE.test(name) && INTERSECTION_ADDR_RE.test(addr)) return true
+  }
   return false
 }
 

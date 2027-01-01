@@ -12,7 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT_PLAZAS, DEFAULT_RAW, insideHero, loadHeroExclusions } from '../../../engine/sf/places.ts'
+import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT_PLAZAS, DEFAULT_RAW, insideHero, isTransitStopPoi, loadHeroExclusions } from '../../../engine/sf/places.ts'
 import { bladeAlong } from '../../../engine/page/sign-slots.ts'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
@@ -182,6 +182,18 @@ for (const keepId of ['noe-valley-town-square', 'alamo-square', 'ferry-plaza', '
     0,
     `transit stops must not compile as storefronts, found: ${leakedTransit.slice(0, 10).map((s) => `${s.n} [${s.c}]`).join(', ')}`,
   )
+  for (const dropName of [
+    '37th & Balboa',
+    '9th and Judah',
+    "Bauer's Intelligent Transportation",
+    'Mv Transportation',
+    'GOGO Charters San Francisco',
+  ]) {
+    assert.ok(
+      !built.data.shops.some((s) => s.n === dropName || s.fn === dropName),
+      `transit/charter entry "${dropName}" must not compile as a storefront`,
+    )
+  }
   const castro24th = built.data.shops.filter((s) => Math.hypot(s.x - 49864.1, s.z - 71642.5) < 40)
   assert.ok(
     !castro24th.some((s) => /muni/i.test(`${s.n} ${s.fn ?? ''}`)),
@@ -201,12 +213,19 @@ for (const keepId of ['noe-valley-town-square', 'alamo-square', 'ferry-plaza', '
     'Glen Park Station',
     'The Peaks',
     'Rickshaw Stop',
+    '17th & Noe Market',
   ]) {
     assert.ok(
       built.data.shops.some((s) => s.n === keepName || s.fn === keepName),
       `legitimate shop "${keepName}" must not be falsely dropped by transit filter`,
     )
   }
+  // "21st & Irving" (Citibank at 2000 Irving St -> parodied to CITIVAULT) must survive the intersection-stop guard.
+  assert.equal(isTransitStopPoi({ n: '21st & Irving', b: 'Citibank', c: 'bank', a: '2000 Irving St' }), false)
+  assert.ok(
+    built.data.shops.some((s) => s.a === '2000 Irving St' && s.c === 'bank'),
+    'legitimate intersection-named bank "21st & Irving" (2000 Irving St) must survive transit filter',
+  )
 }
 
 // 5. Config-driven regeneration proof: editing brands.json updates BOTH places.json AND map.bin POIs!

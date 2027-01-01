@@ -45,7 +45,7 @@ DEFAULT_GRAPHS = Path.home() / ".village" / "engine" / "bay" / "sf-450-city" / "
 DEFAULT_CACHE = Path.home() / ".village" / "engine" / "bay" / "places-cache"
 
 OVERTURE_RELEASE = "2026-11-18.0"
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 OVERTURE_PLACES_URL = f"https://tiles.overturemaps.org/{OVERTURE_RELEASE}/places.pmtiles"
 DATASF_PARKS_URL = "https://data.sfgov.org/resource/gtr9-ntp6.json?$limit=1000"
 OVERPASS_MIRRORS = [
@@ -224,7 +224,7 @@ SKIP_TAXONOMY_TOKENS = {
     "food_delivery_service", "catering", "atm", "parking", "ev_charging", "charging_station",
     "church", "religious", "school", "preschool", "daycare", "government", "courthouse",
     "police", "fire_station", "apartment", "condominium", "residential", "storage", "warehouse",
-    "wholesale", "funeral", "veterinarian", "veterinary", "animal_hospital", "post_office_box",
+    "wholesale", "wholesaler", "wholesalers", "funeral", "veterinarian", "veterinary", "animal_hospital", "post_office_box",
     # Public transit stops, stations, terminals, agencies, and non-storefront public/PR/publishing offices (#3236)
     "public_transport", "public_transportation", "transit_station", "transit_stop",
     "transit_agency", "transit_hub", "bus_station", "bus_stop", "bus_terminal", "bus_line",
@@ -251,7 +251,8 @@ RETAIL_SHOP_EXEMPT_RE = re.compile(
 TRANSIT_AGENCY_RE = re.compile(
     r"\b(?:sf\s+)?muni\b|\bsfmta\b|\bsan francisco municipal transportation agency\b|"
     r"\b(?:golden gate transit|samtrans|ac transit|greyhound(?:\s+bus|\s+tickets)?|"
-    r"transbay\s+terminal|salesforce\s+transit\s+center|charter\s+bus\s+rental)\b",
+    r"transbay\s+terminal|salesforce\s+transit\s+center|charter\s+bus\s+rental|"
+    r"(?:mv|intelligent)\s+transportation|gogo\s+charters?)\b",
     re.I,
 )
 TRANSIT_STOP_STATION_RE = re.compile(
@@ -261,6 +262,15 @@ TRANSIT_STOP_STATION_RE = re.compile(
 )
 TRANSIT_SHUTTLE_STOP_RE = re.compile(
     r"\b(?:(?:google|tech|commuter|employer)\s+shuttle|big\s+bus)\b.*\bstop\b",
+    re.I,
+)
+PIZZA_NAME_RE = re.compile(r"\bpizz(?:a|eria)", re.I)
+BURGER_NAME_RE = re.compile(r"burger(?:s)?\b|\bhamburgers?\b", re.I)
+BOOKS_NAME_RE = re.compile(r"\bbook(?:s|store|shop|smith|seller)\b", re.I)
+INDUSTRIAL_PLANT_RE = re.compile(
+    r"\b(?:concrete|power|water|sewage|treatment|wastewater|manufacturing|assembly|"
+    r"chemical|asphalt|steel|recycling|packing|bottling|processing|nuclear|solar|"
+    r"steam|heating|cooling|industrial|construction)\b",
     re.I,
 )
 
@@ -336,9 +346,9 @@ def classify_overture(primary: str, hierarchy: list[str], basic: str, name: str,
             return "urgent_care"
     if _has_taxonomy(slugs, words, SKIP_TAXONOMY_TOKENS):
         return None
-    if _has_taxonomy(slugs, words, ("pizza", "pizzeria")) or _has_name_token(nl, ("pizzeria", "pizza")):
+    if _has_taxonomy(slugs, words, ("pizza", "pizzeria")) or PIZZA_NAME_RE.search(nl):
         return "pizza"
-    if _has_taxonomy(slugs, words, ("burger", "burgers", "hamburger")) or _has_name_token(nl, ("hamburger", "burger", "burgers")):
+    if _has_taxonomy(slugs, words, ("burger", "burgers", "hamburger")) or BURGER_NAME_RE.search(nl):
         return "burger"
     if _has_taxonomy(slugs, words, ("ice_cream", "gelato", "frozen_yogurt", "dessert", "desserts", "smoothie", "juice_bar", "bubble_tea", "boba")) or _has_name_token(nl, ("ice cream", "creamery", "gelato", "boba", "banan", "banán")):
         return "ice_cream"
@@ -346,19 +356,27 @@ def classify_overture(primary: str, hierarchy: list[str], basic: str, name: str,
         return "coffee"
     if _has_taxonomy(slugs, words, ("bakery", "bakeries", "bagel", "bagels", "donut", "donuts", "doughnut", "doughnuts", "patisserie", "pastry")) or _has_name_token(nl, ("bakery", "bagel", "bagels", "boulangerie", "donut", "donuts", "pastry", "tartine")):
         return "bakery"
-    if _has_taxonomy(slugs, words, ("book_store", "bookstore", "comic_book", "newsstand")) or _has_name_token(nl, ("books", "bookstore", "bookshop")):
+    if _has_taxonomy(slugs, words, ("book_store", "bookstore", "comic_book", "newsstand")) or BOOKS_NAME_RE.search(nl):
         return "books"
-    if _has_taxonomy(slugs, words, ("florist", "florists", "flower", "flowers", "plant_nursery", "garden_center", "plant_shop")) or _has_name_token(nl, ("flower", "flowers", "florist", "plant", "plants", "nursery", "botanical")):
+    if (
+        _has_taxonomy(slugs, words, ("florist", "florists", "flower", "flowers", "plant_nursery", "garden_center", "plant_shop"))
+        or _has_name_token(nl, ("flower", "flowers", "florist", "nursery", "botanical", "houseplant", "houseplants", "plant shop", "plant store", "plant studio", "plant boutique"))
+        or (
+            _has_name_token(nl, ("plant", "plants"))
+            and not INDUSTRIAL_PLANT_RE.search(nl)
+            and _has_taxonomy(slugs, words, ("shopping", "retail", "garden", "home_and_garden", "florist", "nursery"))
+        )
+    ):
         return "florist"
     if _has_taxonomy(slugs, words, ("supermarket", "supermarkets", "hypermarket", "organic_grocery")):
         return "supermarket"
     if _has_taxonomy(slugs, words, ("farmers_market", "public_market")) or _has_name_token(nl, ("farmers market", "farmer's market")):
         return "market"
-    if _has_taxonomy(slugs, words, ("grocery", "groceries", "butcher", "cheese_shop", "seafood_market", "produce", "delicatessen", "deli", "health_food_store", "specialty_food", "wine_shop", "liquor_store")):
+    if _has_taxonomy(slugs, words, ("grocery", "groceries", "butcher", "cheese_shop", "seafood_market", "produce", "delicatessen", "deli", "health_food_store", "specialty_food", "specialty_foods", "wine_shop", "liquor_store")):
         return "grocery"
     if _has_taxonomy(slugs, words, ("convenience_store", "bodega", "bodegas", "mini_mart")) or (_has_name_token(nl, ("market",)) and _has_taxonomy(slugs, words, ("shopping", "food", "retail"))):
         return "corner_store"
-    if _has_taxonomy(slugs, words, ("bar", "bars", "pub", "pubs", "brewpub", "gastropub", "tavern", "brewery", "breweries", "cocktail", "cocktails", "wine_bar", "nightclub", "lounge", "beer_garden", "taproom", "saloon", "speakeasy")):
+    if _has_taxonomy(slugs, words, ("bar", "bars", "pub", "pubs", "brewpub", "gastropub", "tavern", "brewery", "breweries", "cocktail", "cocktails", "wine_bar", "nightclub", "lounge", "beer_garden", "taproom", "saloon", "speakeasy", "cabaret")):
         return "bar"
     if _has_taxonomy(slugs, words, ("restaurant", "restaurants", "diner", "diners", "bistro", "bistros", "eatery", "eateries", "sandwich", "sandwiches", "taco", "tacos", "sushi", "ramen", "noodle", "noodles", "thai", "mexican", "italian", "chinese", "japanese", "indian", "vietnamese", "korean", "mediterranean", "french", "seafood", "steakhouse", "bbq", "barbecue", "fast_food", "food_court", "food_stand", "eat_and_drink")):
         return "restaurant"
@@ -370,7 +388,7 @@ def classify_overture(primary: str, hierarchy: list[str], basic: str, name: str,
         return "hardware"
     if _has_taxonomy(slugs, words, ("cinema", "movie_theater", "performing_arts", "music_venue", "comedy_club", "art_gallery", "museum")):
         return "cinema"
-    if _has_taxonomy(slugs, words, ("gym", "fitness", "yoga", "pilates", "climbing")):
+    if _has_taxonomy(slugs, words, ("gym", "gymnastics", "fitness", "yoga", "pilates", "climbing")):
         return "fitness"
     if _has_taxonomy(slugs, words, ("hair_salon", "barber", "barbers", "barbershop", "beauty_salon", "nail_salon", "spa")):
         return "salon"
@@ -433,9 +451,9 @@ def classify_osm(tags: dict) -> str | None:
         ):
             return "urgent_care"
     cu_tokens = {s.strip() for s in re.split(r"[;,_\s]+", cu) if s.strip()}
-    if "pizza" in cu_tokens or _has_name_token(nl, ("pizza", "pizzeria")):
+    if "pizza" in cu_tokens or PIZZA_NAME_RE.search(nl):
         return "pizza"
-    if "burger" in cu_tokens or _has_name_token(nl, ("burger", "burgers", "hamburger")):
+    if "burger" in cu_tokens or BURGER_NAME_RE.search(nl):
         return "burger"
     if am == "ice_cream" or any(k in cu for k in ("ice_cream", "gelato", "bubble_tea")):
         return "ice_cream"
@@ -443,7 +461,7 @@ def classify_osm(tags: dict) -> str | None:
         return "coffee"
     if sh in ("bakery", "pastry", "confectionery") or "bagel" in cu_tokens or "donut" in cu_tokens:
         return "bakery"
-    if sh in ("books", "comics", "stationery") or _has_name_token(nl, ("books", "bookstore", "bookshop")):
+    if sh in ("books", "comics", "stationery") or BOOKS_NAME_RE.search(nl):
         return "books"
     if sh in ("florist", "garden_centre", "plants"):
         return "florist"
