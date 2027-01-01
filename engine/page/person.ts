@@ -1610,8 +1610,8 @@ export function person(o: {
             const tells = put !== null && carried.grounded && ask.jump
             walkOn(dt * scale, ask)
             if (!tells) ask.jump = jump = false
-            // (The body goes back to the core with the speed it has here: no answer is waited for.)
-            if (takeoff && (!put || (stepOut && ownTime - outSince > AHEAD_MOST))) takeOff(null)
+            // (After a late answer the core is given the body at the speed it has here: nothing is left to wait for.)
+            if (takeoff && stepOut && ownTime - outSince > AHEAD_MOST) takeOff(null)
           }
         }
       }

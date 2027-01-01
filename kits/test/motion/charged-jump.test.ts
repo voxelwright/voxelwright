@@ -191,6 +191,13 @@ test('knockdown and loss of footing discard held charge even when control return
   step(false)
 })
 
+test('a release that runs no frame is not kept for the next one', () => {
+  const { me, pad, action, frame } = rig(60), from = me.feet!.at[1]
+  for (let i = 0; i < 30; i++) frame(true)
+  assert.equal(action.step(false, 1 / 60, () => {}), undefined)
+  for (let i = 0; i < 30; i++) { pad.frame(); assert.ok(me.feet!.at[1] - from < 0.5) }
+})
+
 test('cancel waits for the button only when it is down', () => {
   for (const down of [false, true]) {
     const { frame, action, launches } = rig(60)
@@ -574,10 +581,16 @@ test('60 Hz • a low jump run up stairs holds nothing back for longer than a qu
   assert.equal(fired, 2)
 })
 
-test('a request is refused without a place, out, dead, tilted, getting up and in shared play', () => {
+test('a request is refused in the air, without a place, out, dead, tilted, down or getting up and in shared play', () => {
   let dead = false, fired = 0
   const { me, pad } = rig(60, { dead: () => dead })
   const request = () => { ask(me, () => { fired++ }); pad.frame() }
+  pad.frame(['Space'])
+  for (let i = 0; i < 12; i++) pad.frame()
+  assert.ok(me.aloft)
+  request()
+  for (let i = 0; i < 60; i++) pad.frame()
+  assert.ok(!me.aloft)
   me.out = true
   request()
   me.out = false
@@ -585,6 +598,7 @@ test('a request is refused without a place, out, dead, tilted, getting up and in
   request()
   dead = false
   me.down(10)
+  request()
   for (let i = 0; i < 30; i++) pad.frame()
   me.down(0)
   request()
@@ -699,15 +713,15 @@ for (const [fps, late, phases] of [[60, 2, [0]], [240, 4, [0]], [144, 12, [0, 3,
 }
 
 test('240 Hz • released while late answers turn quick again: one launch, and Space on the way up never adds to it', () => {
-  for (const late of [0, 1, 4]) for (let phase = 0; phase < 30; phase++) for (const [after, answered] of [[1, false], [3, false], [6, false], [3, true]] as const) {
+  for (const height of [7.4, 60]) for (const late of [0, 2, 4]) for (let phase = 0; phase < 30; phase++) for (const [after, answered] of [[1, false], [3, false], [6, false], [3, true], [6, true], [12, true]] as const) {
     const { me, pad } = rig(240), from = me.feet!.at[1]
     pad.late = 28
     for (let i = 0; i < 60 + phase; i++) pad.frame(['KeyW'])
     pad.late = late
     if (answered) pad.answer() // and no step is out on release
     let fired = 0, apex = 0
-    me.requestGroundJump(60, () => { fired++ })
-    for (let i = 0; i < 240; i++) { pad.frame(i === after ? ['KeyW', 'Space'] : ['KeyW']); apex = Math.max(apex, me.feet!.at[1] - from) }
-    assert.ok(fired === 1 && apex > 50 && apex < 61, `${late} late, phase ${phase}, Space ${after} on: rose ${apex}`)
+    me.requestGroundJump(height, () => { fired++ })
+    for (let i = 0; i < (height > 8 ? 240 : 120); i++) { pad.frame(i === after ? ['KeyW', 'Space'] : ['KeyW']); apex = Math.max(apex, me.feet!.at[1] - from) }
+    assert.ok(fired === 1 && apex > height * 0.8 && apex < height + 1, `${height} cells, ${late} late, phase ${phase}, Space ${after} on: rose ${apex}`)
   }
 })
