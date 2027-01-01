@@ -6,6 +6,9 @@
 //! cells and for setting them moving, nothing touches them any more, and it goes on. If not, or if what is there is
 //! thick, or of concrete, steel or stone, nothing is changed and it is the crash it always was.
 //!
+//! Someone who runs with the strength of a given mass (`smash`, #2969) goes through the same things by the same rule: that
+//! mass is what the cost is taken from, and nothing else of them is heavier. Who was given none is not asked.
+//!
 //! A motor boat (#2542) goes through boards, panes and the wooden piles of a pier the same way, and through no masonry.
 //!
 //! Every car of a step is asked of the same world, before any of it is changed. The world is opened after the solver
@@ -56,6 +59,8 @@ fn thin_to(boat: bool, material: u8) -> Option<Thin> {
 const JOULE: f32 = 100.0;
 /// The slowest a car breaks anything (cells a second: 7 km/h).
 const SLOWEST: f32 = 20.0;
+/// The slowest someone on foot does, between a walk and a jog (cells a second).
+const RUNS: f32 = 30.0;
 /// From here on a boat that has not the energy for a pile bumps it (cells a second): its whole blow is taken up by the
 /// pile, which stands. As a crash (from 15) it was emptied like a blast's hole at walking pace.
 const BUMPS: f32 = 10.0;
@@ -65,6 +70,8 @@ const FOOT: i32 = 3;
 const HEADROOM: i32 = 2;
 /// And beside it: the middles of the cells so far past its sides go too, or it would rub through a hole of its own size.
 const BESIDE: f32 = 1.0;
+/// The same beside someone on foot, who has to find the way back through it: a body 3 cells wide leaves 6.
+const BESIDE_RUNNER: f32 = 1.5;
 /// How much open room there has to be behind it (cells).
 const ROOM: f32 = 8.0;
 /// How far ahead of the car's nose is emptied (cells), and in steps of its travel: a fence met at a slant is not asked of
@@ -77,6 +84,8 @@ const FURTHEST: f32 = 20.0;
 /// Wood that stands so far over the car's roof (cells) is a trunk or a pole, which has rules of its own (`trunk.rs`, `knock.rs`). (Not for a boat:
 /// what stands in the water is a pile, as tall as it may be.)
 const TRUNK: i32 = 20;
+/// Wood that tall is a wall to someone on foot, who meets a house's front with no car's length to spare, if it is wider than this (cells).
+const WIDEST_POLE: i32 = 10;
 /// How far under the car's floor a fence's foot is cleared, so that no stub is left as a kerb (cells).
 const UNDER: i32 = 5;
 /// How fast its pieces go up, and aside at the car's edges (cells a second), so that they do not ride on the bumper
@@ -85,6 +94,7 @@ const UP: f32 = 45.0;
 const ASIDE: f32 = 40.0;
 const TOSS: f32 = (UP * UP + ASIDE * ASIDE) / 2.0;
 const HALF_CAR: f32 = 9.0;
+const HALF_RUNNER: f32 = 3.0;
 /// How far round and over what was cut is looked at for what it held up (cells).
 const ROUND: i32 = 8;
 const OVER: i32 = 40;
@@ -99,8 +109,9 @@ thread_local! {
 pub(super) struct Breach {
     /// The car's id: by the time it is opened, the list may have moved on.
     car: u32,
-    /// Whether that is a boat.
+    /// Whether that is a boat, and whether it is someone on foot.
     boat: bool,
+    runner: bool,
     /// The cells, and whether each is light built.
     cells: Vec<([i32; 3], Kind, bool)>,
     /// What they take (the solver's units) and what they weigh.
@@ -120,7 +131,7 @@ impl Breach {
     /// A tree's stem that a car has broken, met at `middle` (`trunk.rs`): it has paid for it.
     pub(super) fn of_a_tree(car: u32, cells: Vec<([i32; 3], Kind)>, middle: V, face: Kind, vel: V) -> Breach {
         let cells = cells.into_iter().map(|(at, kind)| (at, kind, false)).collect();
-        Breach { car, boat: false, cells, energy: 0.0, weight: 0.0, middle, face, vel, tree: true }
+        Breach { car, boat: false, runner: false, cells, energy: 0.0, weight: 0.0, middle, face, vel, tree: true }
     }
 }
 
@@ -137,8 +148,8 @@ impl Bodies {
             }
             let b = &self.list[t.a];
             let fast = crate::math::fast_hypot(b.vel[0], b.vel[2]);
-            let Some(live) = b.live.as_ref().filter(|l| l.breaks_through() || !l.ghost && l.boat().is_some()) else { continue };
-            let slowest = if live.boat().is_some() { BUMPS } else { SLOWEST };
+            let Some(live) = b.live.as_ref().filter(|l| l.breaks_through() || !l.ghost && l.boat().is_some() || l.smashes().is_some()) else { continue };
+            let slowest = if live.boat().is_some() { BUMPS } else if live.smashes().is_some() { RUNS } else { SLOWEST };
             if b.asleep || fast < slowest {
                 continue;
             }
@@ -158,7 +169,8 @@ impl Bodies {
         for (i, p, n, _, ahead) in meets {
             let Some(at) = self.touched(i, p, n, ahead) else { continue };
             // A tree has had its turn (`meet_trunks`).
-            if self.list[i].live.as_ref().is_some_and(|l| l.breaks_through()) && self.trunk(at).is_some() {
+            let strength = self.list[i].live.as_ref().and_then(|l| l.smashes());
+            if (strength.is_some() || self.list[i].live.as_ref().is_some_and(|l| l.breaks_through())) && self.trunk(at).is_some() {
                 continue;
             }
             let Some(mut gap) = self.breach(i, at, n, h) else { continue };
@@ -167,22 +179,29 @@ impl Bodies {
             let b = &self.list[i];
             let side = [out[2], 0.0, -out[0]];
             let arm = add(scale(out, dot(sub(p, b.pos), out)), scale(side, dot(sub(gap.middle, b.pos), side)));
+            // (Nor does it turn someone on foot, whose legs hold them up: they are pushed in their middle.)
+            let arm = if strength.is_some() { [0.0; 3] } else { arm };
             // (How fast it closes there, and not where it was met: pushed back by what another corner of a turning car
             // did, it came out with more than it went in with.)
             let closing = dot(b.speed_at(arm), out);
             let lever = cross(arm, out);
-            let heavy = 1.0 / (b.inv_mass + dot(lever, b.turn_resist(lever)));
+            let heavy = strength.unwrap_or_else(|| 1.0 / (b.inv_mass + dot(lever, b.turn_resist(lever))));
             let left = closing * closing - 2.0 * gap.energy / heavy;
-            let breaks = closing > SLOWEST && left > 0.0;
+            let breaks = closing > if strength.is_some() { RUNS } else { SLOWEST } && left > 0.0;
             if !breaks && (closing <= BUMPS || b.live.as_ref().is_none_or(|l| l.boat().is_none())) {
                 continue;
             }
             // What it broke goes on with it. A boat that only bumps is stopped there.
             let after = if breaks { left.sqrt() * heavy / (heavy + gap.weight) } else { 0.0 };
-            let push = heavy * (closing - after);
+            // (What someone on foot is pushed with is what slows their own weight so much.)
+            let push = if strength.is_some() { 1.0 / b.inv_mass } else { heavy } * (closing - after);
             let car = &mut self.list[i];
             car.vel = sub(car.vel, scale(out, push * car.inv_mass));
             car.spin = sub(car.spin, car.turn_resist(scale(lever, push)));
+            if let Some(live) = car.live.as_mut().filter(|_| strength.is_some()) {
+                // What they broke through is no blow to them (`jolt`).
+                live.was = sub(live.was, scale(out, push * car.inv_mass));
+            }
             let (id, on, took) = (car.id, add(car.pos, arm), push * car.inv_mass);
             let again = if self.feels(i, took, 0, n, on) { living::STRUCK_AGAIN[0] } else { 0 };
             self.struck.push(living::Struck {
@@ -193,7 +212,7 @@ impl Bodies {
                 speed: (closing * closing - after * after).max(0.0).sqrt(),
                 push,
                 kinds: [crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN), gap.face],
-                flags: 1 | if breaks { 4 } else { 0 } | again,
+                flags: 1 | if breaks { 4 } else { 0 } | if strength.is_some() { 8 } else { 0 } | again,
                 took: [took, 0.0],
                 way: n,
             });
@@ -257,6 +276,20 @@ impl Bodies {
         self.ground.stops(c[0], c[1], c[2]) && !rubble(self.ground.kind(c[0], c[1], c[2]))
     }
 
+    /// Whether the wood at a cell goes on along `u` further than any trunk or pole is wide: a house's front of boards.
+    fn boarded(&mut self, c: [i32; 3], u: usize) -> bool {
+        let wood = |k: i32, ground: &mut Ground| {
+            let mut c = c;
+            c[u] += k;
+            material(ground.kind(c[0], c[1], c[2])) == WOOD
+        };
+        let mut wide = 1;
+        for way in [-1, 1] {
+            wide += (1..=WIDEST_POLE).take_while(|&k| wood(k * way, &mut self.ground)).count() as i32;
+        }
+        wide > WIDEST_POLE
+    }
+
     /// Whether what stands in a cell is light built, and still what the building has there. No boat is asked.
     fn light_built(&mut self, boat: bool, c: [i32; 3]) -> bool {
         !boat && match crate::bay::light_built(c[0], c[1], c[2]) {
@@ -277,7 +310,9 @@ impl Bodies {
         let b = &self.list[car];
         let live = b.live.as_ref()?;
         // (A boat has no hull of a car's kind: its cells fill their box.)
-        let (lo, hi) = if boat { (scale(b.com, -1.0), sub(b.size.map(|v| v as f32), b.com)) } else { live.hull.as_deref()?.bounds() };
+        let runner = live.smashes().is_some();
+        // (Nor has someone on foot.)
+        let (lo, hi) = if boat || runner { (scale(b.com, -1.0), sub(b.size.map(|v| v as f32), b.com)) } else { live.hull.as_deref()?.bounds() };
         let fast = crate::math::fast_hypot(b.vel[0], b.vel[2]);
         let (dir, pos) = ([b.vel[0] / fast, 0.0, b.vel[2] / fast], self.origin.told(b.pos));
         let side = [-dir[2], 0.0, dir[0]];
@@ -292,7 +327,8 @@ impl Bodies {
                 high = [high[0].min(pos[1] + r[1]), high[1].max(pos[1] + r[1])];
             }
         }
-        let wide = [wide[0] - BESIDE, wide[1] + BESIDE];
+        let beside = if runner { BESIDE_RUNNER } else { BESIDE };
+        let wide = [wide[0] - beside, wide[1] + beside];
         // From where it was met: what the car has beside it or behind that is met when it is met.
         let met = dot([at[0] as f32 + 0.5 - pos[0], 0.0, at[2] as f32 + 0.5 - pos[2]], dir) - BEHIND;
         let empties = nose + AHEAD + (fast * h * STEPS_AHEAD).min(FURTHEST);
@@ -324,7 +360,7 @@ impl Bodies {
             face = next;
         }
         let face = self.ground.kind(face[0], face[1], face[2]);
-        let mut found = Breach { car: self.list[car].id, boat, cells: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3], tree: false };
+        let mut found = Breach { car: self.list[car].id, boat, runner, cells: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3], tree: false };
         for across in u0..u1 {
             // What was cut in the row over this one: under the car's floor only the foot of that goes, and no kerb.
             let mut over: Vec<[i32; 2]> = Vec::new();
@@ -382,7 +418,7 @@ impl Bodies {
                     if !gives || live {
                         return None;
                     }
-                    if !boat && y == roof - 1 && row.iter().any(|&(c, kind, _)| material(kind) == WOOD && (1..=TRUNK).all(|up| material(self.ground.kind(c[0], y + up, c[2])) == WOOD)) {
+                    if !boat && y == roof - 1 && row.iter().any(|&(c, kind, _)| material(kind) == WOOD && (1..=TRUNK).all(|up| material(self.ground.kind(c[0], y + up, c[2])) == WOOD) && !(runner && self.boarded(c, u))) {
                         return None;
                     }
                     if off(cell(from)).0.min(off(cell(to - 1)).0) < empties {
@@ -447,7 +483,7 @@ impl Bodies {
                     b.inv_inertia = b.inv_inertia.map(|row| scale(row, 1.0 / weighs));
                     let off = sub(b.pos, gap.middle);
                     let across = (off[0] * gap.vel[2] - off[2] * gap.vel[0]) / speed;
-                    let aside = scale([gap.vel[2], 0.0, -gap.vel[0]], ASIDE * (across / HALF_CAR).clamp(-1.0, 1.0) / speed);
+                    let aside = scale([gap.vel[2], 0.0, -gap.vel[0]], ASIDE * (across / if gap.runner { HALF_RUNNER } else { HALF_CAR }).clamp(-1.0, 1.0) / speed);
                     b.vel = add(add(gap.vel, aside), [0.0, UP, 0.0]);
                 }
             }
@@ -464,6 +500,12 @@ impl Bodies {
             let (wide, below) = ((hi[0] - lo[0]).max(hi[2] - lo[2]) + 1 + 2 * ROUND, hi[1] - lo[1] + 1 + ROUND);
             let size = [wide, (below + over).max(2 * below), wide].map(|s| s as usize);
             self.release_box_below_tagged([(lo[0] + hi[0]) / 2, hi[1] + 1, (lo[2] + hi[2]) / 2], 0, size, below, left, 0);
+            if gap.runner {
+                // They run among their own pieces, which weigh as much as they do.
+                for b in self.list.iter_mut().filter(|b| b.id >= before && b.lump) {
+                    b.broken_by = gap.car;
+                }
+            }
         }
     }
 }

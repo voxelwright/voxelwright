@@ -352,6 +352,8 @@ pub struct WalkerState {
     pub(super) buried: f32,
     /// Last known clear, grounded world-cell `low` corner for fast embedded recovery (#1705).
     pub(super) last_safe: Option<[i32; 3]>,
+    /// The mass whose strength it runs into thin things with (kg, `breach.rs`); `0` for none (#2969).
+    pub(super) smash: f32,
     /// What the sea is to it (#2372).
     pub(in crate::bodies) sea: SeaState,
     /// Optional flight/hover propulsion (e.g. a walking figure whose motor also has `lift > 0`).

@@ -47,6 +47,8 @@ const STOP: f32 = 0.05;
 const GRIPS: usize = 4;
 /// Maximum feet a living motor may hold (matches `Live::set`'s `.take(16)`), used for stack-allocated wheel scratch.
 pub(super) const MAX_FEET: usize = 16;
+/// The most strength a walking figure is given (kg): a loaded lorry's.
+const SMASH_MOST: f32 = 100_000.0;
 /// How long a ghost goes through the car its person got out of, apart from it or not: two seconds. Over a line's delay
 /// the world has the car behind where its driver stepped out of it, still coming at them (#2447).
 pub(in crate::bodies) const THROUGH_STEPS: u64 = 240;
@@ -693,6 +695,16 @@ impl Live {
     /// A rolling vehicle that goes through what is thin and gives (`breach.rs`).
     pub(in crate::bodies) fn breaks_through(&self) -> bool {
         !self.ghost && !self.figure && matches!(&self.archetype, Archetype::Vehicle(v) if v.breaks)
+    }
+
+    /// The mass (kg) that someone on foot goes through what is thin with (`breach.rs`, #2969), if they were given any. Not
+    /// while they fly, walk on walls, or reel from a blow.
+    #[inline]
+    pub(in crate::bodies) fn smashes(&self) -> Option<f32> {
+        match &self.archetype {
+            Archetype::Walker(wk) if wk.smash > 0.0 && wk.reel <= 0.0 && self.figure && !self.ghost && !self.aloft() => Some(wk.smash),
+            _ => None,
+        }
     }
 
     /// Whether it is being told to go somewhere.
@@ -1639,6 +1651,19 @@ impl Bodies {
     pub fn breaks(&mut self, id: u32, on: bool) -> bool {
         let Some(veh) = self.living(id).and_then(|b| b.live.as_mut()).and_then(|l| l.vehicle_mut()) else { return false };
         veh.breaks = on;
+        true
+    }
+
+    /// Gives a walking figure the strength of `mass` kilograms against what is thin (#2969): what breaking it costs is taken
+    /// from that mass. 0: none. Its own weight and all its pushes stay as they are. False, and nothing changed, if it is
+    /// no walking figure or that is no such mass.
+    pub fn smash(&mut self, id: u32, mass: f32) -> bool {
+        if !(0.0..=SMASH_MOST).contains(&mass) {
+            return false;
+        }
+        let Some(live) = self.living(id).and_then(|b| b.live.as_mut()).filter(|l| l.figure && !l.ghost) else { return false };
+        let Some(wk) = live.walker_mut() else { return false };
+        wk.smash = mass;
         true
     }
 

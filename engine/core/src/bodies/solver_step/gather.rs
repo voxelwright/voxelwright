@@ -613,6 +613,10 @@ impl Bodies {
             {
                 continue;
             }
+            // What someone broke out of a wall on foot is not in their own way (#2969).
+            if b.broken_by != 0 && b.broken_by == a.id || a.broken_by != 0 && a.broken_by == b.id {
+                continue;
+            }
             // Someone getting out of a car goes through that car until they are out of it (`let_through`).
             let through = |one: &Body, other: &Body| one.live.as_ref().is_some_and(|live| live.through != 0 && live.through == other.id);
             if through(a, b) || through(b, a) {

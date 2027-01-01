@@ -88,6 +88,15 @@ pub extern "C" fn living_breaks(id: u32, on: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).breaks(id, on != 0) as u32)
 }
 
+/// Gives a walking figure the strength of `mass` kilograms when it runs into something thin (#2969): it goes through what a
+/// car of that mass would, and pays for it in speed. 0 (the default) is none. Only that cost is taken from `mass`: its
+/// weight, jump and pushes stay. Returns 1 if it is a walking figure. A mass that is no number, below 0 or over 100,000
+/// changes nothing and returns 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_smash(id: u32, mass: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).smash(id, mass) as u32)
+}
+
 /// Lets what moves pass a living thing by (#2447): 1, no other body meets it and no shot, blast, blade or fire reaches it
 /// (someone's ghost: only what rolls goes through it); 2, the same until it stands in nothing; 0, no more. Returns 1 if it is there.
 #[unsafe(no_mangle)]
