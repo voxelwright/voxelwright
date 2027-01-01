@@ -36,6 +36,8 @@ import {
   MOST_HOLD_OFF,
   RETIRED_EDIT,
   columnKey,
+  farGuardRadiusCells,
+  inFarGuard,
   type AgainEntry,
   type ColumnAsk,
   type Maker,
@@ -510,6 +512,7 @@ export class World {
       retirePageGroup: (id, box, transient) => self.retirePageGroup(id, box, transient),
       isNearL0Ring: (levelIndex, sx, sz) => self.isNearL0Ring(levelIndex, sx, sz),
       protectedColumn: (level, sx, sz) => self.protectedColumn(level, sx, sz),
+      inFarGuard: (level, x0, z0, x1, z1) => self.inFarGuard(level, x0, z0, x1, z1),
       noteTeleport: (graceMs) => self.noteTeleport(graceMs),
       release: (level, slot) => self.release(level, slot),
       dropTree: (level, slot) => self.dropTree(level, slot),
@@ -588,6 +591,8 @@ export class World {
   patience = 10_000
   /** First level past the far reach. Its cells and coarser ones stream after the near columns. */
   farFrom = Infinity
+  /** Far-model handover radius in world cells (0 disables the near-eye coarse fallback guard, #3200). */
+  farReachCells = 0
   /** True when surveyed far-model ground owns `[x0..x1, z0..z1]` with no failed fetch or overflow edit, so coarse columns past `farFrom` with no edits need not stream redundant tiles until `refreshFar` falls back. */
   farCovered: ((x0: number, z0: number, x1: number, z1: number) => boolean) | null = null
   /**
@@ -1165,6 +1170,61 @@ export class World {
   get isTurnBurstActive(): boolean { return this.turnBurstActive }
 
   /** True for an L0 column within the immediate 360-deg safety ring around the eye (14 m at speed, 28 m otherwise, #1659, #1654). */
+  /** True when a coarse column `>= farFrom` must stay populated as an `UNREADY` / high-altitude fallback (#3200). */
+  private inFarGuard(level: number, x0: number, z0: number, x1: number, z1: number): boolean {
+    return inFarGuard(level, this.levels.length, this.farFrom, this.farReachCells, this.fineScale, this.lastEye, x0, z0, x1, z1)
+  }
+
+  /**
+   * Vacates previously `farCovered`-skipped (`provisional === 1`) coarse columns as the eye enters their guard
+   * radius so they immediately become `UNREADY` (falling through to coarser geometry instead of fake empty air `0`)
+   * and queue for baking before `farFrom - 1` shifts into them (#3200).
+   */
+  private wakeFarGuard(ex: number, ez: number): void {
+    if (!(this.farReachCells > 0) || !this.farCovered || this.farFrom >= this.levels.length) return
+    const f = this.fineScale
+    const guard = farGuardRadiusCells(this.farReachCells, this.farFrom, f)
+    const eyeX = ex / f, eyeZ = ez / f
+    const guardSq = guard * guard
+    for (let li = this.farFrom; li < this.levels.length; li++) {
+      const level = this.levels[li]
+      const g = level.grid, o = level.origin
+      if (Number.isNaN(o[0]) || Number.isNaN(o[1]) || Number.isNaN(o[2])) continue
+      const size = SIDE << li
+      const isCoarsest = li === this.levels.length - 1
+      const sx0 = isCoarsest ? o[0] : Math.max(o[0], Math.floor(((eyeX - guard) * f) / size))
+      const sx1 = isCoarsest ? o[0] + g[0] - 1 : Math.min(o[0] + g[0] - 1, Math.floor(((eyeX + guard) * f) / size))
+      const sz0 = isCoarsest ? o[2] : Math.max(o[2], Math.floor(((eyeZ - guard) * f) / size))
+      const sz1 = isCoarsest ? o[2] + g[2] - 1 : Math.min(o[2] + g[2] - 1, Math.floor(((eyeZ + guard) * f) / size))
+      let woke = false
+      for (let sz = sz0; sz <= sz1; sz++) {
+        const colZ0 = Math.floor((sz * size) / f), colZ1 = Math.ceil(((sz + 1) * size) / f)
+        const dz = eyeZ < colZ0 ? colZ0 - eyeZ : eyeZ > colZ1 ? eyeZ - colZ1 : 0
+        for (let sx = sx0; sx <= sx1; sx++) {
+          const colX0 = Math.floor((sx * size) / f), colX1 = Math.ceil(((sx + 1) * size) / f)
+          if (!isCoarsest) {
+            const dx = eyeX < colX0 ? colX0 - eyeX : eyeX > colX1 ? eyeX - colX1 : 0
+            if (dx * dx + dz * dz > guardSq) continue
+          }
+          if (this.unseen?.(colX0, colZ0, colX1, colZ1)) continue
+          for (let sy = o[1]; sy < o[1] + g[1]; sy++) {
+            const slot = level.slot(sx, sy, sz)
+            if ((level.state[slot] === READY || level.state[slot] === STALE) && level.provisional[slot] === 1) {
+              if (level.at[slot] >= 0) this.dropTree(level, slot)
+              level.vacate(slot)
+              woke = true
+            }
+          }
+        }
+      }
+      if (woke) {
+        level.dirty = true
+        level.statsDirty = true
+        this.plan = true
+      }
+    }
+  }
+
   private isNearL0Ring(levelIndex: number, sx: number, sz: number): boolean {
     if (levelIndex !== 0 || !this.lastEye) return false
     const cx = (sx + 0.5) * SIDE, cz = (sz + 0.5) * SIDE
@@ -1341,6 +1401,7 @@ export class World {
         level.key[k] = sx; level.key[k + 1] = sy; level.key[k + 2] = sz
       }
     }
+    this.wakeFarGuard(ex, ez)
     if (this.editsBytes > this.maxEditsBytes) this.pruneEdits()
     for (const w of this.workers) {
       this.maybeRecycle(w)
