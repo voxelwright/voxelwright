@@ -1814,6 +1814,10 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
     const tier2Src = readFileSync(new URL('../places/sf/main/tier2.ts', import.meta.url), 'utf8')
     assert.match(playFeatSrc, /me\.carEntryPose\s*\|\|\s*deps\.isCarEntryActive\?\.\(\)/, 'play-features.ts disables social during carEntry')
     assert.match(tier2Src, /isCarEntryActive:\s*\(\)\s*=>\s*Boolean\(carEntry\?\.active\)/, 'tier2.ts wires carEntry.active into play-features')
+    // And somebody close beside the runner (#2061) is asked of the real eye, the renderer there is now, the others, the cells and the cars (close-greeting.test.ts runs it).
+    assert.match(playFeatSrc, /close: closeSocial\(\{ view, getFolk: deps\.getFolk, others, kind: [^\n]*core\.world_kind[^\n]*cars: [^\n]*me\.decks/, 'play-features.ts gives social the eye, the renderer, the others, the cells and the cars')
+    assert.match(readFileSync(new URL('../places/sf/main/frame-scene.ts', import.meta.url), 'utf8'), /renderScenePass\(input[^{]*\{[^}]*\} = input\n[^\n]*\n\s*getFolk\(\)\?\.closeBy\?\.splice\(0\)/, 'a frame that draws no people leaves nobody close by from the one before')
+    assert.match(tier2Src, /getFolk: \(\) => gpuSvc\.pipelines\?\.folk \?\? null/, 'tier2.ts gives it the renderer as it is now')
     ok('social Greet/Antagonize prompt is suppressed throughout carEntry and restored on exit')
   }
 }

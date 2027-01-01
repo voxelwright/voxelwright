@@ -580,6 +580,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         encoder, to, v, flags, dt, now, worldRate,
         podiumActive, cameraCut, timed, timedPhase, timedBase, timedPace,
       } = input
+      // (A frame may draw no people, as from space: nobody is close by then.)
+      getFolk()?.closeBy?.splice(0)
       const taaPass = getTaaPass()
       const taaEnabled = getTaaEnabled()
       const upscaleMode = getUpscaleMode()

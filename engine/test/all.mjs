@@ -233,6 +233,7 @@ const ALL_CHECKS = [
   ['hud-style-reads', 'node', ['test/hud-style-reads.mjs'], false, here, { noCore: true }],
   ['w1-renderer-hardening', 'node', ['../games/voxels-world/test/w1-renderer-hardening.mjs'], false, here, { noCore: true }],
   ['minimap-glyphs', 'node', ['test/minimap-glyphs.mjs'], false, here, { noCore: true }],
+  ['close-greeting', 'node', ['--test', '../games/voxels-world/test/close-greeting.test.ts'], false, here, { noCore: true }],
   ['map-people', 'node', ['../games/voxels-world/test/map-people.mjs'], false, here, { noCore: true }],
   ['hud-mutations', 'node', ['test/hud-mutations.mjs'], false, here, { noCore: true }],
   ['driving-hud', 'node', ['test/driving-hud.mjs'], false, here, { noCore: true }],

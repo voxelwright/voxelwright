@@ -1028,6 +1028,24 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
   assert.equal(smoke.live, 0, 'puffs warmup leaves zero persistent smoke puffs')
   assert.equal(falling.count, 0, 'pieces warmup leaves zero persistent pieces')
   assert.equal(particles.active, false, 'gpu-particles warmup leaves system inactive')
+
+  // Whom the last frame drew close to the eye (#2061): not one whose character is left out (still loading, over the
+  // budget), one right against the eye, one far off or the page's own body, and nobody once they are gone.
+  {
+    const body = (seed, z, more = {}) => ({ at: [0, 0, z], yaw: 0, seed, ...more })
+    const crowd = [body(1, -50, { ragdollPose: { feetPos: [0, 0, -40], yaw: 0 } }), body(2, -50), body(3, -50, { who: 'town/ada' }), body(4, -2), body(5, -400), body(6, -46, { own: true })]
+    const eye = { eye: [0, 16, 0], eyeFine: [0, 16, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.55 }
+    const draw = () => folk.prepare({ format, size: [1280, 720] }, eye, 0)
+    const drew = () => folk.closeBy.map((d) => [d.seed, d.who, d.at[2]])
+    folk.characters = { beginFrame() {}, claim: (p) => (p.seed === 2 ? 'hidden' : p.ragdollPose ? 'skinned' : 'figure'), endFrame() {}, prepare: () => false }
+    folk.from = [() => crowd]; march.sun.s = [0, 1, 0]
+    draw()
+    assert.deepEqual(drew(), [[1, undefined, -40], [3, 'town/ada', -50]], 'only who was drawn close to the eye is known as drawn, and where they were drawn')
+    crowd.length = 0
+    draw()
+    assert.deepEqual(drew(), [], 'and nobody once they are gone')
+    folk.characters = null; folk.from = []
+  }
   assert.equal(particles.shards.active, false, 'debris-shards warmup leaves shards inactive')
   assert.equal(particles.dispatches, 0, 'gpu-particles warmup does not increment live dispatch counter')
   assert.equal(wires.count, 0, 'catenary-wires warmup leaves zero spans')

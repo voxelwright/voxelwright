@@ -9,6 +9,7 @@ import { hasSupportedIntroScript } from './boot.ts'
 import type { CompatHarness } from './compat-global.ts'
 import type { IntroServiceHandle } from './services.ts'
 import { behind } from './behind-loader.ts'
+import { closeSocial } from './close-social.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
 import { ON as BAY_ON, STREAM, ground, holds, underfoot, unpin } from '../../../../../engine/page/bay.ts'
 import { nameRoad } from '../bay.ts'
@@ -98,7 +99,7 @@ export interface PlayFeaturesDeps {
   readonly over: Hud
   readonly controls: Input
   readonly far: Link | null
-  readonly others: Pick<ReturnType<typeof import('../../../../../engine/page/presence.ts').presence>, 'name' | 'everyone'> | null
+  readonly others: Pick<ReturnType<typeof import('../../../../../engine/page/presence.ts').presence>, 'name' | 'everyone' | 'lies'> | null
   readonly me: Me
   readonly stunts: import('../../../../../engine/page/stunts.ts').StuntEngine
   readonly exitOnFoot: () => void
@@ -138,6 +139,8 @@ export interface PlayFeaturesDeps {
   readonly carWheels: Wheels
   readonly stageWorkbench: boolean
   readonly folk: Pick<People, 'from' | 'characters'>
+  /** The same as it is now: a lost GPU's is replaced. */
+  readonly getFolk: () => Pick<People, 'closeBy'> | null
   readonly avatar: import('../../../../../engine/page/avatar-api.ts').AvatarController
   readonly observeNpcFolk: (src: (v: View, s: number) => readonly Person[], outdoorOnly?: boolean) => (v: View, s: number) => readonly Person[]
   readonly lively: boolean
@@ -413,6 +416,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         const them = others?.everyone().find((p) => p.by === who.id)
         return !them || them.riding !== undefined || them.doing.down
       },
+      close: closeSocial({ view, getFolk: deps.getFolk, others, kind: (x, y, z) => core.world_kind(x, y, z), cars: (x, z, reach, out) => me.decks?.(x, z, reach, out) ?? 0 }),
       district: () => document.getElementById('where')?.firstElementChild?.textContent?.trim() ?? '',
       onLaugh: (at) => deps.getEars()?.environment.laugh([at[0], at[1] + 15, at[2]]),
       canTalk: () => Boolean(far && over.line.onsubmit),
