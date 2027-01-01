@@ -232,7 +232,10 @@ test('an interrupted courier placement rolls back exactly once and releases the 
 
 test('Nico calls out only to a player near enough to read it between the houses', () => {
   assert.equal(nicoSays(80, false), undefined, 'from 80 m his line was drawn half behind a corner')
-  assert.match(nicoSays(45, false), /stripes/)
+  const line = nicoSays(45, false)
+  assert.match(line, /fence/, 'he names what to drive through')
+  assert.match(line, /Stockton/, 'and where the run-up starts: a driver from Columbus arrives at its other end')
+  assert.doesNotMatch(line, /stripes/, 'the stripes in view from there are the crossing')
   assert.match(nicoSays(10, true), /again/)
 })
 
