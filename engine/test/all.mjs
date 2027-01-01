@@ -229,6 +229,7 @@ const ALL_CHECKS = [
   ['far-jitter', 'node', ['test/far-jitter.mjs'], true, here, { noCore: true }],
   ['far-hiz-pyramid', 'node', ['--test', 'test/far-hiz-pyramid.mjs'], false, here, { noCore: true }],
   ['play-hud', 'node', ['--test', 'test/play-hud.mjs'], false, here, { noCore: true }],
+  ['look-on-arrival', 'node', ['--test', 'test/look-on-arrival.ts'], false, here, { noCore: true }],
   ['hud-style-reads', 'node', ['test/hud-style-reads.mjs'], false, here, { noCore: true }],
   ['w1-renderer-hardening', 'node', ['../games/voxels-world/test/w1-renderer-hardening.mjs'], false, here, { noCore: true }],
   ['minimap-glyphs', 'node', ['test/minimap-glyphs.mjs'], false, here, { noCore: true }],
@@ -416,6 +417,7 @@ const ALL_CHECKS = [
   ['jetpack-find', 'node', ['../games/voxels-world/test/jetpack-find.mjs'], false],
   ['noclip-command', 'node', ['../games/voxels-world/test/noclip-command.mjs'], false],
   ['person-camera', 'node', ['test/person-camera.mjs'], false],
+  ['person-camera-course', 'node', ['../kits/test/person-camera-course.ts'], false],
   ['recoil-feel', 'node', ['test/recoil-feel.mjs'], false],
   ['drive-pace', 'node', ['../kits/test/drive-pace.mjs'], false],
   ['riding', 'node', ['../kits/test/riding.mjs'], false],
@@ -620,6 +622,7 @@ const ALL_CHECKS = [
   ['husk-residency', 'node', ['test/husk-residency.mjs'], false],
   ['phone-memory-bloat', 'node', ['test/phone-memory-bloat.mjs'], false],
   ['zero-voxel-cars', 'node', ['../kits/test/zero-voxel-cars.mjs'], false],
+  ['daylight-beams', 'node', ['--test', '../kits/test/daylight-beams.test.ts'], false, here, { noCore: true }],
   ['street-car-detail', 'node', ['../kits/test/street-car-detail.mjs'], false, here, { noCore: true }],
   ['husk-materials', 'node', ['test/husk-materials.mjs'], true],
   ['normal-oct', 'node', ['test/normal-oct.mjs'], true],
@@ -735,6 +738,7 @@ const ALL_CHECKS = [
   ['street-road-ask', 'node', ['../kits/test/street-road-ask.mjs'], false],
   ['street-soa', 'node', ['../kits/test/street-soa.mjs'], false, here, { noCore: true }],
   ['street-between-steps', 'node', ['../kits/test/street-between-steps.mjs']],
+  ['brake-lamps', 'node', ['--test', '../kits/test/brake-lamps.test.ts']],
   ['feedback-anomalies', 'node', ['../kits/test/feedback-anomalies.mjs'], false],
   ['network-opt', 'node', ['test/network-opt.mjs'], false],
   ['page-anomaly-clusters-node', 'node', ['../kits/test/page-anomaly-clusters.mjs', '--node-only'], false],
@@ -1028,6 +1032,14 @@ if (!checks.length) {
 }
 
 const nonDrawing = checks.filter((c) => !c[3]), drawing = checks.filter((c) => c[3])
+// A CPU slot of the heavy queue (heavy.ts) counts no GPU memory and holds no GPU turn: what draws there stalls until it
+// times out, and keeps the slot from everyone else meanwhile (#3004).
+if (process.env.VW_HEAVY_CLASS === 'cpu' && drawing.length) {
+  const names = drawing.slice(0, 8).map((c) => c[0]).join(', ') + (drawing.length > 8 ? `, +${drawing.length - 8} more` : '')
+  console.error(`FAILED: ${drawing.length} drawing check${drawing.length > 1 ? 's' : ''} selected in a CPU slot (heavy.ts cpu), which holds no GPU turn: ${names}`)
+  console.error('Pass --no-draw to run only the CPU checks, or run the drawing checks under: node engine/heavy.ts gpu -- <command>')
+  process.exit(2)
+}
 const needsCore = checks.some((c) => !c[5]?.noCore)
 if (needsCore) {
   if (canReuseReleaseCore(here)) {

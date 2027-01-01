@@ -550,7 +550,10 @@ console.log('\n5. lights.ts (per-corner lampMask & one-eyed headlight behavior):
   // For the same lamp mask a car never throws more light than it did before #1984. There the pair on each lamp (the
   // player's car on High) gave every lamp 0.76 of the single beam, the single beam was the mean of the two corners (or
   // 0.55 of the better one), and the one tail light was the mean of the two rear corners.
-  const HEAD = 6.4, TAIL = 1.15
+  // Shares of one lamp, so the lamps' own strengths are read and not written down here again: both were changed on purpose
+  // (the beam up in #2112 and #2121, the resting tail down in #2124). kits/test/daylight-beams.test.ts holds them.
+  const whole = readEmitted('low', undefined, false)
+  const HEAD = whole.find((l) => l.dx > 0).cr, TAIL = whole.find((l) => l.dx < 0).cr
   const headBefore = (twin, fl, fr) => {
     if (twin) return 0.76 * HEAD * (fl + fr)
     return (Math.abs(fl - fr) > 0.3 ? 0.55 * Math.max(fl, fr) : 0.5 * (fl + fr)) * HEAD
@@ -609,7 +612,8 @@ console.log('\n6. puffs.ts (3-stage engine steam -> oil smoke -> fire + charred 
     })
   const device = stub('device')
   const smoke = await puffs(device, 'rgba16float')
-  const view = { eye: [0, 20, -40], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, 1], tanHalf: 0.7 }
+  // Far enough back that the plume is drawn whole: nearer than 4.5 m it thins, so as not to cover the driver's view (#2504).
+  const view = { eye: [0, 20, -80], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, 1], tanHalf: 0.7 }
   const target = { size: [1280, 720], color: {}, depth: {} }
 
   const sampleStage = (level, out) => {
@@ -622,7 +626,7 @@ console.log('\n6. puffs.ts (3-stage engine steam -> oil smoke -> fire + charred 
     smoke.draw(stub('enc'), target, view)
     const emittedLights = []
     smoke.lights({
-      quality: 'high', dark: 1, eyeX: 0, eyeY: 20, eyeZ: -40, fwdX: 0, fwdY: 0, fwdZ: 1,
+      quality: 'high', dark: 1, eyeX: 0, eyeY: 20, eyeZ: -80, fwdX: 0, fwdY: 0, fwdZ: 1,
       addPoint: (...args) => emittedLights.push(args),
       addSpot: () => {},
       addVehicle: () => {},

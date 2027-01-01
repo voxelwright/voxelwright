@@ -16,6 +16,7 @@ import { STREET_WHEEL_ID } from '../../../engine/page/vehicle-surface.ts'
 import type { WheelVehicle } from '../../../engine/page/wheels.ts'
 import { computeShadeWheels, shadeSlopeFromQuat, type Shade, type ShadeWheel } from '../../../engine/page/under.ts'
 import type { NearCarFact } from '../../../engine/page/street-api.ts'
+import { brakeLampOn } from './brake-lamp.ts'
 import { ownsDetailedExterior } from './car-detail.ts'
 import { rollsOnCarWheels, type WheelProfile } from '../../../engine/page/wheel-carve.ts'
 import type { WorkerCarveSpec } from '../../../engine/page/streetfaces.ts'
@@ -912,12 +913,12 @@ export function createModelsRender(
       const rtStuck = vehicleRtStuckOf(c.lifecycle)
       const stuck = !!rtStuck
       const hazard = stuck && (((nowSec - rtStuck.at) * 2.2) % 1) < 0.65 ? 1.0 : 0.0
-      const brake = stuck ? 1.0 : depot?.phase === 'charging' ? 0.25 : c.v < 12 ? 0.85 : 0.0
+      const brake = stuck ? 1.0 : depot?.phase === 'charging' ? 0.25 : brakeLampOn(c, nowSec) ? 0.85 : 0.0
       return { head: level, brake, hazard }
     }
     const automatic = c.kind === 'traffic' || c.kind === 'tram' || c.kind === 'cable'
     const head = beamFlashing ? 1.8 : automatic ? level : 0
-    return { head, brake: c.kind === 'traffic' && c.v < 8 ? 0.65 : 0, hazard: 0 }
+    return { head, brake: c.kind === 'traffic' && brakeLampOn(c, nowSec) ? 0.65 : 0, hazard: 0 }
   }
 
   const hide = (c: Car) => {

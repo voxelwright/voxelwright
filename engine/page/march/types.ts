@@ -493,6 +493,8 @@ export interface Marcher {
   cloud: number
   /** Fraction of daylight dulled by rain, cloud or weather fog at the eye, 0 to 1. */
   readonly dull: number
+  /** How bright the sky is: 1 at a clear noon, less in fog, rain and cloud, 0 from dusk to dawn (globals.ts `skyLight`). */
+  readonly skyLight: number
   /** How far the sea's fog has come in (#450), 0 to 1. */
   fog: number
   /** Where the fog's front stands (finest cells east). */
