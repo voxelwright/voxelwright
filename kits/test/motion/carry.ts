@@ -7,8 +7,8 @@ import type { CharacterAsset } from '../../../engine/page/character-format.ts'
 type Point = readonly number[]
 /** Left, then right (cm, Y up). Any one frame of reference will do for all of them. */
 export interface CarryJoints { hips: readonly Point[]; shoulders: readonly Point[]; elbows: readonly Point[]; wrists: readonly Point[]; ankles: readonly Point[] }
-/** `speed`: over the ground (m/s). `aims`: the weapon is up on purpose, in the sights or firing, and its arms are meant to be still. */
-export interface CarrySample { time: number; speed: number; aims?: boolean; joints: CarryJoints }
+/** `speed`: over the ground (m/s). `heading`: which way the body faces in the world (radians), where that is not in the joints. `aims`: the weapon is up on purpose, in the sights or firing, and its arms are meant to be still. */
+export interface CarrySample { time: number; speed: number; heading?: number; aims?: boolean; joints: CarryJoints }
 
 /** The ten joints of a pose, from the model matrices of every node (cells). */
 export function carryJoints(asset: CharacterAsset, wm: ArrayLike<number>): CarryJoints {
@@ -33,6 +33,11 @@ export const RUNS = 2
  */
 export const LEAST_ARM = 0.17
 /**
+ * The least of it that is the wrist's own: with the elbow's in the same sum, a hand held beside the hip passed while its elbow
+ * moved. 0.103 in `arc-jog-tight-b-left`, the inner arm of a tight turn again.
+ */
+export const LEAST_WRIST = 0.1
+/**
  * The least of that path that is fore and aft, or the arm only flaps. Low, as the inner arm of a tight turn is carried out
  * and hardly goes: 0.088 in `arc-jog-tight`, 0.106 in `arc-jog-tight-b`, 0.159 in `arc-jog-wide`, then 0.22 and more.
  */
@@ -40,8 +45,9 @@ export const LEAST_SWING = 0.08
 /**
  * How far an arm may go with the leg of its own side: their correlation fore and aft over a window, -1 for an arm that runs
  * against it. Recorded runners stay under -0.15, but for a quarter turn at a sprint (`turn-sprint-90-c`: 0.02).
+ * It is asked of one that runs on: who turns further than `TURNS` in a window changes feet, and the arms catch up with that.
  */
-export const MOST_WITH = 0.1
+export const MOST_WITH = 0.1, TURNS = 60
 const DEGREES = 180 / Math.PI
 
 export interface CarryReading {
@@ -60,6 +66,8 @@ export interface CarryReading {
   /** How much of an arm's path, elbow and wrist, is fore and aft (cm), and how that goes with the ankle of its own side (-1 to 1). */
   swings: [number, number]
   withLeg: [number, number]
+  /** How far the body turns on its way in the window (degrees). */
+  turns: number
 }
 
 /** Every window of a run of poses. */
@@ -90,15 +98,15 @@ export function carryReadings(samples: readonly CarrySample[]): CarryReading[] {
       const both = (aa - a * a / n) * (ll - l * l / n)
       return both > 1e-9 ? (al - a * l / n) / Math.sqrt(both) : 0
     }
-    let aims = false, speed = Infinity
-    for (let i = start; i <= end; i++) { aims ||= !!samples[i].aims; speed = Math.min(speed, samples[i].speed) }
-    out.push({ frame: end, time: samples[end].time, aims, speed, legs: [moved(1), moved(10)], elbows: [moved(4), moved(13)], wrists: [moved(7), moved(16)], twist: range(0), swings: [swung(1), swung(10)], withLeg: [withLeg(1), withLeg(10)] })
+    let aims = false, speed = Infinity, heading = 0, least = 0, most = 0
+    for (let i = start; i <= end; i++) { aims ||= !!samples[i].aims; speed = Math.min(speed, samples[i].speed); if (i > start) { const by = (samples[i].heading ?? 0) - (samples[i - 1].heading ?? 0); heading += Math.atan2(Math.sin(by), Math.cos(by)); least = Math.min(least, heading); most = Math.max(most, heading) } }
+    out.push({ frame: end, time: samples[end].time, aims, speed, legs: [moved(1), moved(10)], elbows: [moved(4), moved(13)], wrists: [moved(7), moved(16)], twist: range(0), swings: [swung(1), swung(10)], withLeg: [withLeg(1), withLeg(10)], turns: (most - least) * DEGREES })
   }
   return out
 }
 
 export interface CarryFinding {
-  stage: 'graph'; symptom: 'still arm' | 'sideways arm' | 'arm with its own leg'; joint: 'leftArm' | 'rightArm'
+  stage: 'graph'; symptom: 'still arm' | 'still hand' | 'sideways arm' | 'arm with its own leg'; joint: 'leftArm' | 'rightArm'
   /** The first window past the limit, and the worst of all. */
   frame: number; time: number; value: number; worst: number; limit: number; unit: 'of the leg' | 'correlation'
   /** For how long windows were past it (seconds). */
@@ -107,20 +115,22 @@ export interface CarryFinding {
 
 /** How much of the legs' swing an arm has, and how much of that is fore and aft. */
 export const armShare = (r: CarryReading, side: 0 | 1): number => (r.elbows[side] + r.wrists[side]) / Math.max(...r.legs)
+export const wristShare = (r: CarryReading, side: 0 | 1): number => r.wrists[side] / Math.max(...r.legs)
 export const swingShare = (r: CarryReading, side: 0 | 1): number => r.swings[side] / Math.max(...r.legs)
 
-/** Where a running body carries an arm as no recorded runner does: still, only sideways, or along with the leg of its side. An aim is left out. */
+/** Where a running body carries an arm as no recorded runner does: still, with a still hand, only sideways, or along with the leg of its side. An aim is left out. */
 export function diagnoseCarry(samples: readonly CarrySample[]): CarryFinding[] {
   const found = new Map<string, CarryFinding>(), readings = carryReadings(samples)
   for (const [i, r] of readings.entries()) {
     if (r.aims || r.speed < RUNS) continue
     for (const side of [0, 1] as const) {
-      const share = armShare(r, side), swing = swingShare(r, side), along = r.withLeg[side], joint = side ? 'rightArm' : 'leftArm'
-      if (![share, swing, along].every(Number.isFinite)) throw new Error('Invalid measurement at frame ' + r.frame)
+      const share = armShare(r, side), hand = wristShare(r, side), swing = swingShare(r, side), along = r.withLeg[side], joint = side ? 'rightArm' : 'leftArm'
+      if (![share, hand, swing, along, r.turns].every(Number.isFinite)) throw new Error('Invalid measurement at frame ' + r.frame)
       // (One fault for a window: an arm that hangs still has no way it goes.)
       const fault = share < LEAST_ARM ? { symptom: 'still arm', value: share, limit: LEAST_ARM, unit: 'of the leg' } as const
+        : hand < LEAST_WRIST ? { symptom: 'still hand', value: hand, limit: LEAST_WRIST, unit: 'of the leg' } as const
         : swing < LEAST_SWING ? { symptom: 'sideways arm', value: swing, limit: LEAST_SWING, unit: 'of the leg' } as const
-        : along > MOST_WITH ? { symptom: 'arm with its own leg', value: along, limit: MOST_WITH, unit: 'correlation' } as const : null
+        : along > MOST_WITH && r.turns <= TURNS ? { symptom: 'arm with its own leg', value: along, limit: MOST_WITH, unit: 'correlation' } as const : null
       if (!fault) continue
       const seconds = i ? r.time - readings[i - 1].time : 0, key = joint + fault.symptom, before = found.get(key)
       if (before) { before.worst = fault.unit === 'correlation' ? Math.max(before.worst, fault.value) : Math.min(before.worst, fault.value); before.seconds += seconds }

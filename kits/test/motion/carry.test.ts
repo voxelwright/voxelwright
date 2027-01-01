@@ -8,7 +8,7 @@ import { forwardKinematics } from '../../characters/character-ik.ts'
 import { WEAPON_MESHES } from '../../../engine/page/weapon-mesh.ts'
 import type { Person } from '../../../engine/page/people.ts'
 import { WEAPONS } from '../../combat/combat-tools.ts'
-import { armShare, carryJoints, carryReadings, diagnoseCarry, LEAST_ARM, RUNS, type CarrySample } from './carry.ts'
+import { armShare, carryJoints, carryReadings, diagnoseCarry, LEAST_ARM, LEAST_WRIST, RUNS, wristShare, type CarrySample } from './carry.ts'
 import { file, player } from './cast.mjs'
 import { course } from './course.mjs'
 
@@ -34,17 +34,18 @@ function take(index: number): CarrySample[] {
 
 type Keys = readonly (readonly [seconds: number, keys: readonly string[]])[]
 const JOG: Keys = [[1, []], [3, ['KeyW']]], SPRINT: Keys = [[1, []], [3, ['KeyW', 'ShiftLeft']]], BEND: Keys = [[1.5, []], [1.25, ['KeyA']], [1.25, ['KeyW']]]
+const REVERSAL: Keys = [[0.5, []], [1.5, ['KeyW', 'ShiftLeft']], [2, ['KeyS', 'ShiftLeft']]], TURN: Keys = [[0.5, []], [1.5, ['KeyW', 'ShiftLeft']], [1.5, ['KeyA', 'ShiftLeft']]]
 type Course = { me: { weapon: unknown; weaponSpeed: number }; step(keys: readonly string[]): { inst: CharacterAnimInstance; p: Person } }
 /** The player over a flat road by these keys, in the game's own pose code. */
-function play(keys: Keys, carries: 'nothing' | 'pistol' | 'aimed pistol', fps = 60): CarrySample[] {
+function play(keys: Keys, carries: 'nothing' | 'pistol' | 'aimed pistol', fps = 60, tool: 'sixSeven' | 'deagle' = 'sixSeven'): CarrySample[] {
   const c = (course as unknown as (o: object) => Course)({ asset: fitted, fps }), aims = carries === 'aimed pistol', out: CarrySample[] = []
   if (carries !== 'nothing') {
-    c.me.weapon = { model: WEAPON_MESHES.sixSeven, anim: { tool: 'sixSeven', ads: aims, fireAge: Infinity } }
-    c.me.weaponSpeed = WEAPONS.sixSeven.maxMoveSpeed
+    c.me.weapon = { model: WEAPON_MESHES[tool], anim: { tool, ads: aims, fireAge: Infinity } }
+    c.me.weaponSpeed = WEAPONS[tool].maxMoveSpeed
   }
   for (const [seconds, held] of keys) for (let i = 0; i < Math.round(seconds * fps); i++) {
     const { inst, p } = c.step(held)
-    out.push({ time: out.length / fps, speed: p.footMotion!.measured / 10, aims, joints: carryJoints(fitted, inst.worldMats) })
+    out.push({ time: out.length / fps, speed: (p.footMotion?.measured ?? 0) / 10, heading: p.yaw, aims, joints: carryJoints(fitted, inst.worldMats) })
   }
   return out
 }
@@ -85,6 +86,11 @@ test('an arm held still in a good run is found, and only that', () => {
   still(withArm(good, (i) => [e, i % 40 ? w : [w[0], w[1] + 25, w[2]]]))
 })
 
+test('a hand held beside the hip of a moving elbow is found', () => {
+  const good = play(SPRINT, 'nothing'), { wrists, shoulders } = good[120].joints, w = off(wrists[1], shoulders[1])
+  assert.deepEqual(symptoms(withArm(good, (_, { joints: j }) => [off(j.elbows[1], j.shoulders[1]), w])), [['still hand', 'rightArm']])
+})
+
 test('an arm that swings the wrong way in a good run is found, and only that', () => {
   for (const keys of [JOG, SPRINT]) {
     const good = play(keys, 'nothing'), { elbows, wrists, shoulders } = good[120].joints, e = off(elbows[1], shoulders[1]), w = off(wrists[1], shoulders[1])
@@ -107,5 +113,10 @@ test('the arm with a lowered pistol swings on the run, less than the free one', 
     assert.deepEqual(diagnoseCarry(samples), [])
     assert.ok(least(1) > 1.5 * LEAST_ARM, `the gun arm has ${least(1).toFixed(3)} of the legs' path`)
     assert.ok(least(0) > least(1), 'the free arm swings further')
+  }
+  for (const tool of ['sixSeven', 'deagle'] as const) for (const fps of [30, 60, 120]) for (const keys of [REVERSAL, TURN]) {
+    const samples = play(keys, 'pistol', fps, tool), hand = Math.min(...ran(samples).map((r) => wristShare(r, 1)))
+    assert.deepEqual(diagnoseCarry(samples), [], `${tool} at ${fps} Hz`)
+    assert.ok(hand > 1.5 * LEAST_WRIST, `the gun hand has ${hand.toFixed(3)} of the legs' path in a turn`)
   }
 })

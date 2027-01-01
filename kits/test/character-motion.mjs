@@ -115,7 +115,8 @@ check(() => {
 })
 
 // Running with a sidearm keeps the barrel forward and slightly outward/down (never pitched
-// steeply into the thigh or poking the grip out the back of the hand).
+// steeply into the thigh or poking the grip out the back of the hand). The barrel is the
+// one shots leave from, `handR`; the grip is the drawn one, which swings with the arm.
 check(() => {
   for (const tool of ['sixSeven', 'deagle', 'mac10']) {
     const inst = createAnimInstance(player)
@@ -128,7 +129,7 @@ check(() => {
       const right = norm(inst.model.subarray(0, 3)), back = norm(inst.model.subarray(8, 11))
       const fwd = [-back[0], -back[1], -back[2]]
       const barrel = [-h[3], -h[4], -h[5]], sightsUp = [-h[6], -h[7], -h[8]]
-      const grip = h.subarray(9)
+      const grip = (p.handDrawn ?? h).subarray(9)
       assert.ok(dot(barrel, fwd) > 0.72, `${tool} running barrel points forward (got ${dot(barrel, fwd).toFixed(2)})`)
       assert.ok(dot(barrel, right) > 0.05, `${tool} running barrel clears torso outward (got ${dot(barrel, right).toFixed(2)})`)
       assert.ok(barrel[1] > -0.52 && barrel[1] < 0.25, `${tool} running barrel pitch stays natural (got y=${barrel[1].toFixed(2)})`)
