@@ -9,6 +9,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -17,6 +18,65 @@ import { readSource } from '../../engine/test/lib/page-source.ts'
 
 const engineDir = fileURLToPath(new URL('../../engine', import.meta.url))
 const read = (rel) => readSource(join(engineDir, rel), 'utf8')
+// kits/ has no packages of its own: TypeScript comes from the engine's.
+const ts = createRequire(join(engineDir, 'package.json'))('typescript')
+
+/** The syntax tree of a source, for guards that a comment or a moved line must not satisfy. `text` leaves comments and spaces out. */
+const syntax = (source) => {
+  const file = ts.createSourceFile('source.ts', source, ts.ScriptTarget.Latest, true)
+  const printer = ts.createPrinter({ removeComments: true })
+  const text = (node) => node ? printer.printNode(ts.EmitHint.Unspecified, node, file).replace(/\s+/g, '') : ''
+  const all = (test, node = file, found = []) => {
+    if (test(node)) found.push(node)
+    ts.forEachChild(node, (child) => { all(test, child, found) })
+    return found
+  }
+  const calls = (name, node) => all((n) => ts.isCallExpression(n) && text(n.expression) === name, node)
+  /** What `const name = ...` among these statements starts as. */
+  const constant = (statements, name) => statements.filter((n) => ts.isVariableStatement(n) && n.declarationList.flags & ts.NodeFlags.Const)
+    .flatMap((n) => [...n.declarationList.declarations]).find((d) => text(d.name) === name)?.initializer
+  return { text, all, calls, constant }
+}
+
+/** `seen.near > 0` turns the take budget on: the loader's cap while it is up, then `worldTakeBudgetMs()` for this device. */
+const checkTakeBudget = (source) => {
+  const { text, all, constant } = syntax(source)
+  const assigns = (n) => ts.isExpressionStatement(n) && ts.isBinaryExpression(n.expression)
+    && n.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && text(n.expression.left) === 'world.takeBudgetMs'
+  const blocks = all((n) => ts.isIfStatement(n) && text(n.expression) === 'seen.near>0' && ts.isBlock(n.thenStatement))
+    .map((n) => n.thenStatement).filter((block) => block.statements.some(assigns))
+  assert.equal(blocks.length, 1, 'frame-loop.ts must set world.takeBudgetMs in one if (seen.near > 0) block')
+  const [block] = blocks
+  assert.equal(text(constant(block.statements, 'isPhone')), "pacing.tier==='phone'", 'isPhone must be the pacing tier')
+  assert.equal(text(constant(block.parent.parent.statements, 'loaderUp')), 'isLoaderDismissed?!isLoaderDismissed():false', 'loaderUp must be true while the loader is not dismissed')
+  const sets = all(assigns, block)
+  assert.equal(sets.length, 1, 'world.takeBudgetMs must be set once in the block')
+  const budget = sets[0].expression.right
+  assert.ok(ts.isConditionalExpression(budget), 'world.takeBudgetMs must depend on the loader')
+  assert.equal(text(budget.condition), 'loaderUp', 'world.takeBudgetMs must take its first branch while the loader is up')
+  assert.equal(text(budget.whenTrue).replace(/^\((.*)\)$/, '$1'), 'isPhone?8:Infinity', 'the loader must keep its take cap')
+  assert.ok(ts.isCallExpression(budget.whenFalse) && text(budget.whenFalse.expression) === 'worldTakeBudgetMs', 'frame-loop.ts must apply worldTakeBudgetMs() after seen.near during live play')
+  assert.equal(text(budget.whenFalse.arguments[2]), 'isPhone', 'worldTakeBudgetMs() must be told whether this is a phone')
+}
+
+/** The GPU queue fence holds a draw back while it is full, and every drawn frame is fenced. */
+const checkGpuFence = (source) => {
+  const { text, calls, constant } = syntax(source)
+  const advances = calls('ticks.advance')
+  assert.equal(advances.length, 1, 'frame-loop.ts must advance its ticks once a frame')
+  assert.equal(text(advances[0].arguments[3]), 'blocked', 'ticks.advance() must be told when the GPU queue is full')
+  let scope = advances[0].parent
+  while (!ts.isBlock(scope)) scope = scope.parent
+  const blocked = constant(scope.statements, 'blocked')
+  const terms = (n) => n && ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ? [...terms(n.left), ...terms(n.right)] : [text(n)]
+  assert.deepEqual(terms(blocked).filter((term) => term !== '!bursting'), ['gpuFence.blocked()'], 'blocked must be what the GPU queue fence says, outside a burst')
+  const noted = calls('gpuFence.noteSubmitted')
+  assert.equal(noted.length, 1, 'frame-loop.ts must fence the GPU queue once a frame')
+  let body = noted[0].parent.parent
+  // The draw runs inside one try, which every frame enters.
+  if (ts.isTryStatement(body.parent) && body.parent.tryBlock === body) body = body.parent.parent
+  assert.ok(ts.isExpressionStatement(noted[0].parent) && ts.isBlock(body) && ts.isFunctionLike(body.parent), 'every drawn frame must be fenced, under no condition')
+}
 
 const toHalf = (value) => {
   const f32 = new Float32Array(1)
@@ -586,19 +646,11 @@ test('residents() reuses single paving_at per block and clearWay() pulls back cl
   assert.equal(clearWay((x) => x >= 1, [0, 10, 0], [20, 0, 0]), 0)
 })
 
-test('World budgeted pendingTakes queues bursts, drains incrementally, and releases buffers on drop', async () => {
+test('World budgeted pendingTakes queues bursts, drains incrementally, and releases buffers on drop', async (t) => {
   const prevWorker = globalThis.Worker
   const prevUsage = globalThis.GPUBufferUsage
   const prevPerf = globalThis.performance
-  const prevSetInterval = globalThis.setInterval
   const workers = []
-  const intervals = []
-  globalThis.setInterval = (...args) => {
-    const id = prevSetInterval(...args)
-    id?.unref?.()
-    intervals.push(id)
-    return id
-  }
   class FakeWorker {
     onmessage = null
     onerror = null
@@ -612,42 +664,54 @@ test('World budgeted pendingTakes queues bursts, drains incrementally, and relea
   }
   globalThis.Worker = FakeWorker
   globalThis.GPUBufferUsage = { STORAGE: 1, COPY_DST: 2, COPY_SRC: 4 }
-  const { end } = await import('../../engine/page/bay.ts')
   try {
     const { World } = await import('../../engine/page/world.ts')
     const mockDevice = {
       createBuffer: (d) => ({ label: d.label, size: d.size, destroy() {} }),
       queue: { writeBuffer() {} },
     }
-    const world = new World(mockDevice, { grid: [4, 4, 4], levels: 1, poolWords: 4096, workers: 1, merge: () => new Int32Array(0) })
+    const world = new World(mockDevice, { grid: [4, 4, 4], levels: 1, poolWords: 4096, workers: 3, merge: () => new Int32Array(0) })
     world.takeBudgetMs = 0.0001
     world.update([0, 0, 0])
-    const w = workers[0]
-    const makeAns = (id) => ({
-      id, level: 0, sx: id, sz: 0, y0: 0,
+    // Only a job its own worker has in flight is taken (settleJob), so every answer below is to an ask that was posted.
+    const asked = workers.flatMap((w) => w.posted.filter((m) => m.paged && Number.isInteger(m.id)).map((ask) => ({ w, ask })))
+    assert.ok(asked.length >= 6, `expected at least 6 column asks in flight, got ${asked.length}`)
+    const makeAns = ({ id, level, sx, sz, y0, y1 }) => ({
+      id, level, sx, sz, y0,
       words: new Uint32Array(16),
-      sizes: new Uint32Array([0, 0, 0, 0]),
+      sizes: new Uint32Array(y1 - y0 + 1),
       ms: 1, refused: 0, lacking: false,
     })
-    for (let i = 1; i <= 5; i++) w.onmessage({ data: makeAns(i) })
+    const unknown = makeAns({ ...asked[0].ask, id: Math.max(...asked.map(({ ask }) => ask.id)) + 1000 })
+    asked[0].w.onmessage({ data: unknown })
+    assert.equal(world.pendingTakeCount, 0, 'an answer nobody asked for must not queue')
+    assert.equal(unknown.words.buffer.byteLength, 0, 'an answer nobody asked for must have its ArrayBuffer released')
+    for (const { w, ask } of asked.slice(0, 5)) w.onmessage({ data: makeAns(ask) })
     assert.equal(world.pendingTakeCount, 5, 'answers must queue instead of running synchronously when takeBudgetMs > 0')
-    // Always drains at least 1 answer per call so streaming cannot stall even under tight budget.
-    const first = world.drainPendingTakes(0.00001)
-    assert.ok(first >= 1 && first <= 5, `expected incremental drain >= 1, got ${first}`)
+    // Always drains at least 1 answer per call so streaming cannot stall, and stops there once the budget is spent: on
+    // this clock every reading is 1 ms after the last.
+    let clock = performance.now()
+    const now = t.mock.method(performance, 'now', () => ++clock)
+    for (const left of [4, 3]) {
+      assert.equal(world.drainPendingTakes(0.00001), 1, 'a spent budget must stop the drain after one answer')
+      assert.equal(world.pendingTakeCount, left, 'what was not drained must stay queued')
+    }
+    now.mock.restore()
     // Dropping pending answers empties the queue immediately (called on recore/setPodium/trade).
-    const qAns = makeAns(99)
+    const last = asked[5]
+    const qAns = makeAns(last.ask)
     const buf = qAns.words.buffer
-    w.onmessage({ data: qAns })
-    assert.ok(world.pendingTakeCount >= 1)
+    last.w.onmessage({ data: qAns })
+    assert.equal(world.pendingTakeCount, 4)
+    assert.ok(buf.byteLength > 0, 'a queued answer keeps its ArrayBuffer')
     world.setPodium(true)
     assert.equal(world.pendingTakeCount, 0, 'setPodium() must clear queued pendingTakes')
     // On engines supporting ArrayBuffer.prototype.transfer/releaseBuffer, detached byteLength becomes 0.
     assert.equal(buf.byteLength, 0, 'dropPendingTakes() must release queued ArrayBuffers')
   } finally {
     await new Promise((r) => setTimeout(r, 0))
-    for (const w of workers) end(w)
-    for (const id of intervals) clearInterval(id)
-    globalThis.setInterval = prevSetInterval
+    // share() (bay/workers.ts) wraps terminate() to close its MessagePort and stop its ping. An open port keeps Node alive for ever.
+    for (const w of workers) w.terminate()
     globalThis.Worker = prevWorker
     globalThis.GPUBufferUsage = prevUsage
     globalThis.performance = prevPerf
@@ -698,9 +762,11 @@ test('gameplay stutter & latency guards stay wired across rendering, audio, stre
   const warmupSrc = read('../games/voxels-world/places/sf/main/pipeline-warmup.ts')
   assert.match(warmupSrc, /blit\.warmLook\(\)/, 'pipeline-warmup.ts must pre-warm glow look pipelines in secondary warmup')
   assert.match(frameLoopSrc, /world\.takeBudgetMs\s*=.*:\s*2(?:\.0)?\b/, 'frame-loop.ts must enable budgeted World column take() after seen.near once the loader dismisses')
-  assert.match(frameLoopSrc, /if\s*\(seen\.near > 0\)\s*world\.takeBudgetMs\s*=.*worldTakeBudgetMs\(/, 'frame-loop.ts must apply worldTakeBudgetMs() after seen.near during live play')
-  assert.match(frameBudgetSrc, /export function worldTakeBudgetMs[\s\S]*return 2\.0[\s\S]*return 2\.0 \+ 1\.25/, 'frame-budget.ts must keep post-boot column take budget bounded at 2.0..3.25 ms')
-  assert.match(frameLoopSrc, /gpuInFlight\s*=\s*clock\.busy/, 'frame-loop.ts must piggyback GPU backpressure on clock.busy instead of per-frame onSubmittedWorkDone')
+  checkTakeBudget(frameLoopSrc)
+  // games/voxels-world/test/graphics-setup.mjs runs the function for its values: kits/ may not import a game.
+  assert.match(frameBudgetSrc, /export function worldTakeBudgetMs[^}]*const base = phone \? 1\.0 : 2\.0\n\s*const extra = phone \? 0\.5 : 1\.25\n[^}]*return base\n[^}]*return base \+ extra \* speedShare \* backlogShare\n\}/, 'frame-budget.ts must keep post-boot column take budget bounded at 2.0..3.25 ms (1.0..1.5 ms on phones)')
+  // One queue fence a frame (#1878) holds the draw back while the GPU is behind. frame-worker-fixes.mjs runs the fence itself.
+  checkGpuFence(frameLoopSrc)
   assert.match(frameSceneSrc, /giForceFullFrames,\s*2\)/, 'frame-scene.ts must keep post-edit giForceFullFrames <= 2')
   assert.match(frameOverlaysSrc, /600 \* 600/, 'frame-overlays.ts must gate envProbe cameraCut on large probe origin jump (> 60 m)')
   assert.match(read('page/input.ts'), /pointerrawupdate/, 'input.ts must listen to pointerrawupdate under pointer lock')
