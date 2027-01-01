@@ -222,6 +222,55 @@ try {
       for (const pass of ['march-vis-near', 'march-vis-panes', 'march-vis-walls', 'march-vis-again']) without[pass] = (await against(pass)).off
       rows.push({ name: told ? name : `${name}, no far wall told`, told, ...all, without })
     }
+    // Streaming mid-flight regression (#3199/#3205/#3206/#3207): when ready sectors lie in reachOf(L) outside whole
+    // (including negative offsets from lv.cells or an empty whole box), cs_vis_near/cs_vis_walls and FAR_WALL_SURFACE
+    // must pack/unpack in reachOf(L) coordinates and never corrupt bit 31 (isL0) or produce air/t<=0 pitch-black hits.
+    const savedLevels = levels.map((lv) => ({ low: [...lv.whole.low], high: [...lv.whole.high], topOrigin: lv.topOrigin }))
+    const partialRows = []
+    for (const [tag, emptyFarWhole] of [['partial whole', false], ['empty far whole', true]]) {
+      for (let L = 0; L < LEVELS; L++) {
+        levels[L].topOrigin = [0, 0, 0]
+        levels[L].whole = emptyFarWhole && L > 0
+          ? { low: [2, 1, 2], high: [2, 1, 2] }
+          : { low: [2, 1, 2], high: [3, 3, 3] }
+      }
+      for (const [name, view, told] of [
+        ['window', VIEWS.window, true],
+        ['street', VIEWS.street, true],
+        ['towers', VIEWS.towers, true],
+        ['air', VIEWS.air, true],
+        ['towers', VIEWS.towers, false],
+      ]) {
+        m.farWallField(told ? field : field.slice(0, lists).fill(lists * SLOTS_A_BIN, 4))
+        const one = await draw(view, false)
+        await draw(away, true)
+        const parts = await draw(view, true)
+        const row4 = row >> 2
+        let off = 0, badAir = 0, badT = 0
+        const sample = []
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+          const at = y * row4 + x * 4
+          const a = one.cells[at + 3], b = parts.cells[at + 3]
+          const metB = ((b >>> 23) & 1) === 1
+          if (metB && (b & 15) === 0) badAir++
+          if (metB && parts.far[at] <= 0) badT++
+          const met = ((a >>> 23) & 1) === 1, pane = one.far[at + 1] >= 0
+          const dist = one.far[at], gone = Math.abs(dist - parts.far[at])
+          const same = a === b && (dist < 0 ? parts.far[at] < 0 : gone < 0.02 + dist * 0.001) && (!pane || Math.abs(one.far[at + 1] - parts.far[at + 1]) < 0.02)
+            && (!met || one.far[at + 2] === parts.far[at + 2])
+          if (!same) {
+            off++
+            if (sample.length < 4) sample.push(`${x},${y} ${a.toString(16)}/${b.toString(16)} ${dist.toFixed(1)}/${parts.far[at].toFixed(1)}`)
+          }
+        }
+        partialRows.push({ name: `${tag} · ${told ? name : `${name}, bare`}`, off, badAir, badT, sample })
+      }
+    }
+    for (let L = 0; L < LEVELS; L++) {
+      levels[L].whole = { low: savedLevels[L].low, high: savedLevels[L].high }
+      levels[L].topOrigin = savedLevels[L].topOrigin
+    }
+    m.farWallField(field)
     const broken = await control()
     const windowBroken = await draw(VIEWS.window, true, '', broken)
     const windowOne = await draw(VIEWS.window, false)
@@ -249,7 +298,7 @@ try {
     ]) {
       coastRows.push(await compareCoast(name, draw, view, away, W, H, row >> 2))
     }
-    return { rows, errors, labels, inOne, coastRows, missedRestarts }
+    return { rows, partialRows, errors, labels, inOne, coastRows, missedRestarts }
   }, { WALL_SIDE, WALL_SLOTS, WALL_PLANE, BIN: FAR_WALL_BIN, SIDE: FAR_WALL_SIDE, PLANE: FAR_WALL_PLANE, SLOTS_A_BIN: FAR_WALL_SLOTS })
   check(report.missedRestarts > 1000, `corrupt coarse pane restarts change ${report.missedRestarts} pixels`)
   for (const r of report.coastRows) {
@@ -269,6 +318,9 @@ try {
   check(by.window.panes > 50000 && by.towers.smooth > 20000 && by.air.smooth > 20000,
     `there is glass to look through (${by.window.panes} pixels) and far wall to lay smooth (${by.towers.smooth} and ${by.air.smooth})`)
   for (const r of report.rows) check(r.off <= 5, `${r.name}: ${r.off} of ${640 * 360} pixels differ (at most 5) ${r.sample.join(' | ')}`)
+  for (const r of report.partialRows) {
+    check(r.badAir === 0 && r.badT === 0 && r.off <= 5, `${r.name}: badAir=${r.badAir} badT=${r.badT} off=${r.off} ${r.sample.join(' | ')}`)
+  }
   // Any of them left out has to show, or this says nothing of it.
   check(total('march-vis-near') > 5000 && total('march-vis-panes') > 5000 && total('march-vis-walls') > 5000 && total('march-vis-again') > 5,
     `a pass left out shows: near ${total('march-vis-near')}, panes ${total('march-vis-panes')}, far walls ${total('march-vis-walls')}, rays past the end of one ${total('march-vis-again')} pixels off`)

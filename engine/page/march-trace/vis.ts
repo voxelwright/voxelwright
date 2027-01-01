@@ -445,7 +445,7 @@ fn paneEnd(rd: vec3f, hit: Hit, leave: f32) -> f32 {
   var out = leave;
   for (var j = 0; j < 3; j++) {
     let c = vec3i(floor(q0 + rd * (out * lv.scale)));
-    if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize)) || !windowGlass(kindAt(c, hit.level))) { break; }
+    if (!windowGlass(kindAt(c, hit.level))) { break; }
     let side = ((vec3f(c) + ahead) - q0) * k;
     out = max(min(side.x, min(side.y, side.z)), out) + 0.002 / lv.scale;
   }
@@ -572,6 +572,14 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
   if (length(outward) <= 3.3 || dot(outward, faceN.xz) <= 0.0) { return 0.0; }
   return packTurn(outward);
 }
+// Packs a world cell inside level's full toroidal reach (reachOf(level), including ready sectors outside whole, #1616/#3199)
+// into a non-negative 31-bit flat index so cs_vis_walls/cs_vis_near never wrap or corrupt bit 31 (isL0) during streaming.
+fn packReachCell(cell: vec3i, level: u32) -> u32 {
+  let r = reachOf(level);
+  let c = vec3u(cell - r.cells);
+  let size = vec3u(r.boxSize);
+  return c.x + size.x * (c.y + size.y * c.z);
+}
 ` : ''}fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face: u32, t: f32, foliageMeta: f32) {
   let stuff = kind & 15u;
   ${world.options.surveyedWalls ? `if (NEAR_LATER) {
@@ -594,16 +602,12 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
       if (isDeck || isNearL0 || (windowGlass(kind) && level <= 1u)) {
         nearAsk = 1u; nearCell = cell; nearLevel = level; nearKind = kind; nearFace = face; nearT = t;
       } else if (FAR_WALLS && (g.flags & 16u) == 0u && bridgeMayBe(cell, level, kind, face)) {
-        let c = vec3u(cell - g.level[level].cells);
-        let size = vec3u(g.level[level].boxSize);
-        let atIdx = c.x + size.x * (c.y + size.y * c.z);
+        let atIdx = packReachCell(cell, level);
         farAsk = vec2u(atIdx | select(0u, 0x80000000u, level == 0u), select(1u + (level - 1u) * 6u + (face - 1u), face, level == 0u));
       } else if (FAR_WALLS && level >= 1u && level <= 5u && (g.flags & 16u) == 0u
           && (kind & 80u) == 0u && face != 0u && !(face == 3u && rd.y >= -0.01) && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)
           && (farWallsTold() || (FAR_LATER && face != 3u && face != 4u && stuff != 10u && stuff != 14u))) {
-        let c = vec3u(cell - g.level[level].cells);
-        let size = vec3u(g.level[level].boxSize);
-        farAsk = vec2u(c.x + size.x * (c.y + size.y * c.z), 1u + (level - 1u) * 6u + (face - 1u));
+        farAsk = vec2u(packReachCell(cell, level), 1u + (level - 1u) * 6u + (face - 1u));
       } else if (windowGlass(kind) && face != 0u && face != 3u && face != 4u) {
         nearAsk = 1u; nearCell = cell; nearLevel = level; nearKind = kind; nearFace = face; nearT = t;
       } else {
@@ -678,9 +682,7 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
     if (FAR_WALLS && doStore && deck.y == 0.0 && hit.y == 0.0 && visY == -1.0 && (g.flags & 16u) == 0u
         && bridgeMayBe(cell, level, kind, face)) {
       if (FAR_LATER) {
-        let c = vec3u(cell - g.level[level].cells);
-        let size = vec3u(g.level[level].boxSize);
-        let atIdx = c.x + size.x * (c.y + size.y * c.z);
+        let atIdx = packReachCell(cell, level);
         farAsk = vec2u(atIdx | select(0u, 0x80000000u, level == 0u), select(1u + (level - 1u) * 6u + (face - 1u), face, level == 0u));
         doStore = false;
       } else {
@@ -704,9 +706,7 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
         && (kind & 80u) == 0u && face != 0u && !(face == 3u && rd.y >= -0.01) && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)
         && (farWallsTold() || (FAR_LATER && face != 3u && face != 4u && stuff != 10u && stuff != 14u))) {
       if (FAR_LATER) {
-        let c = vec3u(cell - g.level[level].cells);
-        let size = vec3u(g.level[level].boxSize);
-        farAsk = vec2u(c.x + size.x * (c.y + size.y * c.z), 1u + (level - 1u) * 6u + (face - 1u));
+        farAsk = vec2u(packReachCell(cell, level), 1u + (level - 1u) * 6u + (face - 1u));
         doStore = false;
       } else {
         let fw = farWallHit(rd, t, cell, level, kind, face);
@@ -1047,10 +1047,7 @@ ${world.options.surveyedWalls ? `
 fn nearPut(px: vec2u) {
   let at = atomicAdd(&nearRW.count, 1u);
   if (at * 4u + 3u >= arrayLength(&nearRW.list)) { return; }
-  let lv = g.level[nearLevel];
-  let c = vec3u(nearCell - lv.cells);
-  let size = vec3u(lv.boxSize);
-  let atIdx = c.x + size.x * (c.y + size.y * c.z);
+  let atIdx = packReachCell(nearCell, nearLevel);
   nearRW.list[at * 4u + 0u] = px.x | (px.y << 13u);
   nearRW.list[at * 4u + 1u] = bitcast<u32>(nearT);
   nearRW.list[at * 4u + 2u] = atIdx;
@@ -1088,13 +1085,15 @@ fn cs_vis_walls(@builtin(global_invocation_id) gid: vec3u) {
   let level = select(1u + code / 6u, 0u, isL0);
   let face = select(1u + code % 6u, code + 1u, isL0);
   let lv = g.level[level];
-  let size = vec3u(lv.boxSize);
-  let local = vec3i(vec3u(at % size.x, (at / size.x) % size.y, at / (size.x * size.y)));
-  let kind = kindExactAt(local, level);
+  let r = reachOf(level);
+  let size = vec3u(r.boxSize);
+  let rLocal = vec3i(vec3u(at % size.x, (at / size.x) % size.y, at / (size.x * size.y)));
+  let worldCell = rLocal + r.cells;
+  let kind = kindExactAt(worldCell - lv.cells, level);
   let rd = visRay(px);
   // (Where the ray meets the plane of the side it came in by.)
   let n = unpackFace(face);
-  let plane = lv.boxMin + (vec3f(local) + max(n, vec3f(0.0))) / lv.scale;
+  let plane = r.boxMin + (vec3f(rLocal) + max(n, vec3f(0.0))) / lv.scale;
   let t = dot((plane - g.eye) / rd, abs(n));
   let dest = vec2i(select(px, (px - tp.onlyRect.xy) >> vec2u(1u), coarse));
   work = 1u;
@@ -1103,7 +1102,7 @@ fn cs_vis_walls(@builtin(global_invocation_id) gid: vec3u) {
   // (Twice where it was to go on and the list of those that do is full.)
   for (var turn = 0u; turn < 2u; turn++) {
     farOver = 0.0;
-    storeOpaque(dest, rd, local + lv.cells, level, kind, face, t, 0.0);
+    storeOpaque(dest, rd, worldCell, level, kind, face, t, 0.0);
     if (farOver == 0.0) { break; }
     if (coarse) {
       // (Nothing of it is known yet: the flat stage leaves it and what is round it to the edge stage.)
@@ -1112,8 +1111,8 @@ fn cs_vis_walls(@builtin(global_invocation_id) gid: vec3u) {
       break;
     }
     // (On from the far side of the cell at least, and into the next by the side it is left by.)
-    let q0 = (g.eye - lv.boxMin) * lv.scale;
-    let out = ((vec3f(local) + max(sign(rd), vec3f(0.0))) - q0) / (rd * lv.scale);
+    let q0 = (g.eye - r.boxMin) * lv.scale;
+    let out = ((vec3f(rLocal) + max(sign(rd), vec3f(0.0))) - q0) / (rd * lv.scale);
     let left = min(out.x, min(out.y, out.z));
     let came = select(faceBits(out == vec3f(left)), faceBits(farBy != vec3f(0.0)), farOver > left);
     // The list is as long as an eighth of the picture: they are the edges of towers against the sky.
@@ -1135,15 +1134,15 @@ fn cs_vis_near(@builtin(global_invocation_id) gid: vec3u) {
   let level = (w3 >> 16u) & 15u;
   let face = (w3 >> 20u) & 7u;
   let coarse = nearRO.coarse != 0u;
-  let lv = g.level[level];
-  let size = vec3u(lv.boxSize);
-  let local = vec3i(vec3u(at % size.x, (at / size.x) % size.y, at / (size.x * size.y)));
+  let r = reachOf(level);
+  let size = vec3u(r.boxSize);
+  let rLocal = vec3i(vec3u(at % size.x, (at / size.x) % size.y, at / (size.x * size.y)));
   let rd = visRay(px);
   let dest = vec2i(select(px, (px - tp.onlyRect.xy) >> vec2u(1u), coarse));
   work = 1u;
   deckAsMet = coarse;
   farAsk = vec2u(0u);
-  storeOpaque(dest, rd, local + lv.cells, level, kind, face, t, 0.0);
+  storeOpaque(dest, rd, rLocal + r.cells, level, kind, face, t, 0.0);
   if (FAR_LATER && farAsk.y != 0u) { farPut(px, coarse); }
 }` : ''}
 
