@@ -13,10 +13,16 @@ const SWING = 0.16 // seconds of contact opportunity after release
 const RUN = 55 // cells/s into the surface, between jog (37) and sprint (70)
 const HEIGHT = 11, REACH = 8 // cells above the feet and forward from the body centre
 const CHIP = 1, BREACH = 5 // nominal radii in cells. Rust owns material response.
+/**
+ * kg of effective strength a sustained run hands the core to break the thin
+ * things ahead (`living_smash`). Provisional until the core rule is tuned.
+ */
+export const SUSTAINED_MASS = 3000
 const fullCharge = (held: number) => held + 1e-9 >= CHARGE
 
 export type StrikeResult =
   | { outcome: 'miss' | 'cancelled' }
+  | { outcome: 'through' } // the sustained run already spent the power, no blast
   | { outcome: 'hit'; mode: 'tap' | 'charge' | 'sprint'; cell: [number, number, number]; distance: number; radius: number }
 
 /**
@@ -29,6 +35,25 @@ export function poweredStrike(world: World) {
   let down = false
   let held: number | null = null
   let swing: { elapsed: number; from: Vec3 } | null = null
+  // A full charge held at a run carries the power with the body. It starts at
+  // RUN and outlives a slowdown at a wall. Only release or a cancel ends it.
+  let sustained = false
+  let facing: [number, number, number] | null = null // solid cell ahead on the last step
+  let broke = false // that cell was gone one step later
+
+  // Keep the exact voxel visited by the static ray. Reconstructing it
+  // from a face position can round to a neighbour at an edge.
+  function contact(x: number, y: number, z: number, forward: Vec3) {
+    const cell: [number, number, number] = [0, 0, 0]
+    const hit = traceWorldRay([x, y + HEIGHT, z], forward, REACH, {
+      worldKind(x, y, z) {
+        if (!world.world_stops(x, y, z)) return 0
+        cell[0] = x; cell[1] = y; cell[2] = z
+        return world.world_kind(x, y, z)
+      },
+    })
+    return { hit, cell }
+  }
   function step(dt: number, pressed: boolean, runner: Striker | null, cancel = false): StrikeResult | null {
     const wasDown = down
     down = pressed
@@ -36,19 +61,35 @@ export function poweredStrike(world: World) {
       const active = held !== null
       held = null
       swing = null
+      sustained = false
       return active ? { outcome: 'cancelled' } : null
     }
     if (held === null) {
-      if (pressed && !wasDown) held = 0
+      if (pressed && !wasDown) { held = 0; facing = null; broke = false }
       return null
     }
+    const { yaw, speed } = runner
+    const forward: Vec3 = [Math.sin(yaw), 0, -Math.cos(yaw)]
     let [x, y, z] = runner.at
     const elapsed = swing ? swing.elapsed + dt : 0
     // Summed steps can fall just short of the deadline (e.g. 71 + 89 ms).
     const closing = elapsed + Number.EPSILON >= SWING
     if (!swing) {
       held += dt
-      if (pressed) return null
+      if (facing && !world.world_stops(...facing)) broke = true
+      if (pressed) {
+        sustained ||= fullCharge(held) && speed >= RUN
+        if (sustained) {
+          const ahead = contact(x, y, z, forward)
+          facing = ahead.hit ? ahead.cell : null
+        }
+        return null
+      }
+      sustained = false
+      if (broke) {
+        held = null
+        return { outcome: 'through' }
+      }
     } else if (closing) {
       // Interpolate between the two measured positions at the deadline.
       // Keep the current facing so turning away can't fire behind us.
@@ -59,18 +100,7 @@ export function poweredStrike(world: World) {
       z = pz + (z - pz) * fraction
     }
 
-    const { yaw, speed } = runner
-    const forward = [Math.sin(yaw), 0, -Math.cos(yaw)]
-    // Keep the exact voxel visited by the static ray. Reconstructing it
-    // from a face position can round to a neighbour at an edge.
-    const cell: [number, number, number] = [0, 0, 0]
-    const hit = traceWorldRay([x, y + HEIGHT, z], forward, REACH, {
-      worldKind(x, y, z) {
-        if (!world.world_stops(x, y, z)) return 0
-        cell[0] = x; cell[1] = y; cell[2] = z
-        return world.world_kind(x, y, z)
-      },
-    })
+    const { hit, cell } = contact(x, y, z, forward)
     if (!hit && !closing) {
       swing = { elapsed, from: [x, y, z] }
       return null
@@ -90,5 +120,8 @@ export function poweredStrike(world: World) {
   // including the rounding tolerance for accumulated solver steps.
   return Object.assign(step, {
     charge: () => held === null || swing ? null : fullCharge(held) ? 1 : held / CHARGE,
+    // Whether the next movement step should break thin things ahead. The caller
+    // gives the core SUSTAINED_MASS while true and 0 otherwise.
+    sustained: () => sustained,
   })
 }
