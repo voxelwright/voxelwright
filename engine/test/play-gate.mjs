@@ -56,6 +56,7 @@
 //              browser's GPU process works through one at a time whatever the picture's size.
 //   --frames-out  the window frame by frame, unrounded: gaps, ticks, laps, queue depth, GPU ms and the clock anchors. Every
 //              run gathers these anyway and they are written after the window closes, so it costs no frame and voids nothing.
+//              `timelines` is the recorder's spans of the window's last frames, read once it has closed.
 //   --trace    why, not only whether: Chrome's samples of the page's thread laid over the run's frames
 //              (test/play-trace.mjs), so the late frames have the functions that held them by name and line, and
 //              `play.cpuprofile` is kept in the folder (DevTools opens it). The profiler costs frame time: a traced
@@ -108,7 +109,7 @@ export const PLAY_GATE_FLAGS = Object.freeze({
   seed: { value: 'n', type: NUMBER, help: 'the seed (1)' },
   wait: { value: 'seconds', type: NUMBER, help: 'how long to wait for the GPU to be free (600)' },
   json: { value: 'file', help: 'write the result here' },
-  'frames-out': { value: 'file', help: 'write per-frame gaps, ticks, CPU laps, queue depth, GPU ms and clock anchors (no trace overhead)' },
+  'frames-out': { value: 'file', help: 'write per-frame gaps, ticks, CPU laps, queue depth, GPU ms, clock anchors and closing timelines (no trace overhead)' },
   route: { value: Object.keys(ROUTES).join('|'), help: 'drive a named street instead of the chase' },
   hour: { value: '0-24', type: NUMBER, help: 'the time of day' },
   rain: { value: '0-1', type: NUMBER, help: 'the rain on a route (0)' },
@@ -198,7 +199,8 @@ export const LAPS = Object.freeze(['steer', 'fallOn', 'street', 'update', 'spoil
 /**
  * The window frame by frame, as the page handed it over and unrounded (`--frames-out`). Two series: `gaps` with `gapAt`,
  * and `ticks` with `frameGpu`, `queued` (-1: not known) and `laps`, which is flat with `names.length` values a tick. They
- * can differ in length, so join them by time (both on the page's clock) and not by index.
+ * can differ in length, so join them by time (both on the page's clock) and not by index. `timelines` is a copy of what the
+ * recorder's timelines still held when the window closed, null when the page had none to give.
  */
 export function buildFrameSeries(got, names = LAPS) {
   const list = (value) => Array.isArray(value) ? value : []
@@ -213,7 +215,24 @@ export function buildFrameSeries(got, names = LAPS) {
     frameGpu: list(got?.frameGpu),
     queued: list(got?.queued),
     laps: list(got?.laps),
+    timelines: copyTimelines(got?.timelines),
   }
+}
+
+/** The finite numbers an object holds under its own names, in a new object; `{}` for anything that is no such map. */
+function copySpans(map) {
+  const out = {}
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return out
+  for (const [name, ms] of Object.entries(map)) {
+    if (name !== '__proto__' && name !== 'constructor' && name !== 'prototype' && Number.isFinite(ms)) out[name] = ms
+  }
+  return out
+}
+
+function copyTimelines(from) {
+  if (!from || typeof from !== 'object' || !Number.isFinite(from.fromMs) || !Number.isFinite(from.toMs)) return null
+  const { fromMs, toMs, laps, steerParts, drawParts, overlayParts } = from
+  return { fromMs, toMs, laps: copySpans(laps), steerParts: copySpans(steerParts), drawParts: copySpans(drawParts), overlayParts: copySpans(overlayParts) }
 }
 
 /** Writes `buildFrameSeries` to a file, its folders made, and gives the resolved path; without a path, nothing and null. */
@@ -878,12 +897,14 @@ async function main() {
   const got = await page.evaluate(() => {
     const G = globalThis.__play, e = globalThis.engine
     G.on = false
+    const endedAt = performance.now()
     const pm = performance.memory, gl = e.gpuLedger?.() ?? null, cm = e.coreMem?.() ?? null, pr = e.pipelineRegistry?.() ?? null
     return {
       demolition: globalThis.__stopDemolition?.(),
       gpuPassMs: e.gpuPassMs ?? null,
       recorderStalls: (e.recorder?.anomalies ?? []).filter(a => a.kind === 'frame_stall' && Date.parse(a.at) >= performance.timeOrigin + G.openedAt).map(a => a.detail),
-      windowMs: performance.now() - G.openedAt, openedWallMs: performance.timeOrigin + G.openedAt, openedPageMs: G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.preChaseCalls.concat(G.slowCalls), husk: (() => { const st = e.huskStreet?.(); return e.huskLoad ? { preChaseAt: G.preChaseAt, coverDismissedAt: G.coverDismissedAt, load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), frameGpu: Array.from(G.frameGpu.subarray(0, G.n)), queued: Array.from(G.queued.subarray(0, G.n)), lock: { fps: e.perf?.lockedFps ?? null, refreshHz: e.perf?.refreshHz ?? null }, laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: e.recorder?.summary?.() ?? null, arrivals: (() => { const a = e.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: e.governor ?? null, tiered: (() => { const g = e.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = e.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(e.dynShadows?.active), dynamicShadowsMs: e.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = e.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null, effective: r.effective ?? null } })(), pipelines: pr ? { totalCompiled: pr.totalCompiled, warmupFrames: pr.warmupFrames, latePipelineCompiles: pr.latePipelineCompiles, playCompilesStarted: pr.playCompilesStarted ?? null, playCompilesPending: pr.playCompilesPending ?? null, playCompileLabels: pr.playCompileLabels ?? [], lateCompiles: (pr.lateCompiles ?? []).slice(0, 16).map((c) => ({ ...c, atS: typeof pr.loaderDismissedAtMs === 'number' ? Math.round((pr.loaderDismissedAtMs + c.elapsedSec * 1000 - G.openedAt) / 100) / 10 : null })) } : null, pageMem: { jsUsedMB: pm ? Math.round(pm.usedJSHeapSize / 1048576) : null, jsTotalMB: pm ? Math.round(pm.totalJSHeapSize / 1048576) : null, gpuLedgerMB: gl ? Math.round((gl.totalBytes ?? 0) / 1048576) : null, gpuPeakMB: gl ? Math.round((gl.peakBytes ?? 0) / 1048576) : null, coreWasmMB: cm ? Math.round((cm.wasmBytes ?? 0) / 1048576) : null, workersWasmMB: null, workerCount: null, tilesHeldMB: null },
+      timelines: e.recorder?.readTimelines?.(G.openedAt, endedAt) ?? null,
+      windowMs: endedAt - G.openedAt, openedWallMs: performance.timeOrigin + G.openedAt, openedPageMs: G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.preChaseCalls.concat(G.slowCalls), husk: (() => { const st = e.huskStreet?.(); return e.huskLoad ? { preChaseAt: G.preChaseAt, coverDismissedAt: G.coverDismissedAt, load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), frameGpu: Array.from(G.frameGpu.subarray(0, G.n)), queued: Array.from(G.queued.subarray(0, G.n)), lock: { fps: e.perf?.lockedFps ?? null, refreshHz: e.perf?.refreshHz ?? null }, laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: e.recorder?.summary?.() ?? null, arrivals: (() => { const a = e.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: e.governor ?? null, tiered: (() => { const g = e.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = e.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(e.dynShadows?.active), dynamicShadowsMs: e.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = e.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null, effective: r.effective ?? null } })(), pipelines: pr ? { totalCompiled: pr.totalCompiled, warmupFrames: pr.warmupFrames, latePipelineCompiles: pr.latePipelineCompiles, playCompilesStarted: pr.playCompilesStarted ?? null, playCompilesPending: pr.playCompilesPending ?? null, playCompileLabels: pr.playCompileLabels ?? [], lateCompiles: (pr.lateCompiles ?? []).slice(0, 16).map((c) => ({ ...c, atS: typeof pr.loaderDismissedAtMs === 'number' ? Math.round((pr.loaderDismissedAtMs + c.elapsedSec * 1000 - G.openedAt) / 100) / 10 : null })) } : null, pageMem: { jsUsedMB: pm ? Math.round(pm.usedJSHeapSize / 1048576) : null, jsTotalMB: pm ? Math.round(pm.totalJSHeapSize / 1048576) : null, gpuLedgerMB: gl ? Math.round((gl.totalBytes ?? 0) / 1048576) : null, gpuPeakMB: gl ? Math.round((gl.peakBytes ?? 0) / 1048576) : null, coreWasmMB: cm ? Math.round((cm.wasmBytes ?? 0) / 1048576) : null, workersWasmMB: null, workerCount: null, tilesHeldMB: null },
     }
   })
   // (The governor's feed is kept in a file of its own: 4096 rows.)
