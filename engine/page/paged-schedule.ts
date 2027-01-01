@@ -3,7 +3,7 @@
 import type { Edit } from './edits.ts'
 import { rubbleFloorOf, type Floor, type ReactionRequest } from './paged-effects.ts'
 import type { Command, Drop, Seed, Write } from './paged-runtime.ts'
-import { columnKey } from './world-types.ts'
+import { columnKey, WORLD_SIDE } from './world-types.ts'
 
 type Box = Edit['box']
 type Op = Exclude<Command, Seed | Drop | { type: 'furniture' | 'resetRooms' | 'rules' }>
@@ -248,25 +248,38 @@ export function fold(queue: Command[], at: number): Write[] {
 // Re-score held snapshots against the current view. Sort only road inputs,
 // preserving same-key submission order. Never pull a re-ask past its drop
 // or change a pending operation's pre-image.
-export function prioritizeRoad(queue: Command[], road: Map<number, number>, eyeY: number) {
-  const urgent: Seed[] = [], prior: Box[] = [], drops = new Set<string>()
-  const score = (s: Seed) => road.get(columnKey(0, s.x, s.z))! + (s.y === eyeY || s.y === eyeY - 1 ? -4 : 0)
+export function prioritizeRoad(queue: Command[], road: Map<number, number> | undefined, eyeY: number, eye?: readonly [number, number]) {
+  const urgent: { seed: Seed; band: number; rank: number }[] = [], prior: Box[] = [], drops = new Set<string>()
   let end = queue.length
   for (let i = 0; i < end; i++) {
     const cmd = queue[i]
     if (cmd.type === 'furniture' || cmd.type === 'rules') { end = i; break }
     if (cmd.type === 'drop') drops.add(sectorKey(cmd))
     if (cmd.type === 'edit' || cmd.type === 'rubbleStamp' || cmd.type === 'smoke') prior.push(footprint(cmd))
-    if (cmd.type !== 'seed' || cmd.level || !road.has(columnKey(0, cmd.x, cmd.z))) continue
+    if (cmd.type !== 'seed' || cmd.level > 2) continue
+    // The express plan ranks only L0 and disappears on braking. When a turn
+    // left seeds behind, keep the 32 m near road and its 100 m L1/L2 fallback
+    // ahead of peripheral work. Compare the same physical heights and distances
+    // across levels. The rest of an express column follows its ground.
+    const dy = (eyeY >> cmd.level) - cmd.y
+    const ground = dy === 0 || dy === 1
+    let rank = cmd.level === 0 ? road?.get(columnKey(0, cmd.x, cmd.z)) : undefined
+    if (rank === undefined) {
+      if (!eye || !ground || (!cmd.level && road?.size)) continue
+      const size = WORLD_SIDE << cmd.level
+      const dx = (cmd.x + 0.5) * size - eye[0], dz = (cmd.z + 0.5) * size - eye[1]
+      rank = dx * dx + dz * dz
+      if (rank > (cmd.level ? 1000 : 320) ** 2) continue
+    }
     if ((drops.size && drops.has(sectorKey(cmd))) || prior.some(b => touches(cmd, b))) continue
-    urgent.push(cmd)
+    urgent.push({ seed: cmd, band: !ground ? 2 : cmd.level ? 1 : 0, rank })
   }
   if (!urgent.length) return
   let next = urgent.length - 1, to = end
   for (let i = end - 1; i >= 0; i--) {
-    if (queue[i] === urgent[next]) next--
+    if (next >= 0 && queue[i] === urgent[next].seed) next--
     else queue[--to] = queue[i]
   }
-  urgent.sort((a, b) => score(a) - score(b))
-  for (let i = 0; i < urgent.length; i++) queue[i] = urgent[i]
+  urgent.sort((a, b) => a.band - b.band || a.rank - b.rank)
+  for (let i = 0; i < urgent.length; i++) queue[i] = urgent[i].seed
 }
