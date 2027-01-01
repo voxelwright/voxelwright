@@ -1546,6 +1546,33 @@ try {
     const mixed = world({ 0: held, 1: held, 2: dead, 3: held })
     check(isDeepStrictEqual(mixed.short, ['0,1,3', '2 dead']) && mixed.free === 'true' && mixed.text.includes('\nGPU turns (3/4): \n'), `three live and one dead are 3 of 4 (${JSON.stringify(mixed.short)})`)
 
+    // A start that is no count of ticks is no start, and the command under that number is then not read.
+    {
+      const { home, env } = fresh(); homes.push(home)
+      const probe = `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'
+        const read = fs.readFileSync, stat = '/proc/${mine}/stat', now = Date.now(), got = []
+        let ticks, commands = 0
+        fs.readFileSync = (p, ...more) => {
+          if (p === '/proc/${mine}/cmdline') commands++
+          const text = read(p, ...more)
+          if (p !== stat || ticks === null) return text
+          const at = text.lastIndexOf(') ') + 2, fields = text.slice(at).split(' ')
+          fields[19] = ticks
+          return text.slice(0, at) + fields.join(' ')
+        }
+        syncBuiltinESMExports()
+        const { classifyGpuTurns } = await import(${JSON.stringify(HEAVY)})
+        for (ticks of [null, '-1', '', '1.5', 'x']) {
+          commands = 0
+          const { active } = classifyGpuTurns([{ turn: '0', pid: ${mine}, pidMtimeMs: now, dirMtimeMs: now, lease: { pid: ${mine}, since: now, renewed: now, leaseMs: 120000, maxMs: 3600000, what: 'node leased.mjs' } }], now)
+          got.push([active.length, commands, active[0]?.what === 'node leased.mjs'])
+        }
+        console.log(JSON.stringify(got))`
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { env, encoding: 'utf8' })
+      const got = r.status === 0 ? JSON.parse(r.stdout) : r.stderr
+      is(got, [[1, 1, false], [1, 0, true], [1, 0, true], [1, 0, true], [1, 0, true]], 'a holder whose start reads as -1, nothing, 1.5 or x holds its turn, and its lease names it')
+    }
+
     // kit.mjs is the one that takes a turn back: each case is put to both, in one process, and they must agree.
     const sleeper = spawn('sleep', ['600'], { stdio: 'ignore' })
     try {
@@ -1558,6 +1585,8 @@ try {
           const { turn } = await import(${JSON.stringify(new URL('./kit.mjs', import.meta.url).href)})
           const live = ${sleeper.pid}, place = process.env.HOME + '/.village/engine/turns/0', got = {}
           const S = Date.parse(spawnSync('ps', ['-o', 'lstart=', '-p', String(live)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).stdout.trim())
+          // A turn of 1.5 s ago is the holder's own only if it was there by then, whatever part of a second it began in.
+          await new Promise((r) => setTimeout(r, Math.max(0, S + 3000 - Date.now())))
           for (const [name, text, pidAge] of ${JSON.stringify(cases)}) {
             const now = Date.now(), put = (s) => s.replace(/LIVE|S([+-]\\d+)|NOW([+-]\\d+)/g, (m, s, n) => m === 'LIVE' ? live : s ? S + Number(s) : now + Number(n))
             rmSync(place, { recursive: true, force: true }); mkdirSync(place, { recursive: true })

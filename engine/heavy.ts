@@ -1140,11 +1140,12 @@ const ticksPerSecond = () => {
 }
 /** When a process started, ms since 1970, or null where that cannot be read. In whole seconds, as the `ps -o lstart=` that kit.mjs asks has it. */
 function startedAtMs(pid: number): number | null {
-  const ticks = Number(procStart(pid) ?? NaN)
-  if (!Number.isFinite(ticks)) return null
+  const ticks = procStart(pid)
+  // (Empty or negative, it would still give a time near the boot, before any turn.)
+  if (!ticks || !/^\d+$/.test(ticks)) return null
   let boot = NaN
   try { boot = Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))?.[1]) } catch { /* not Linux */ }
-  const at = Math.floor(boot + ticks / ticksPerSecond()) * 1000
+  const at = Math.floor(boot + Number(ticks) / ticksPerSecond()) * 1000
   return Number.isFinite(at) && at > 0 ? at : null
 }
 /** A number as JSON gave it, or NaN, of which no comparison is true. Never converted: an object in its place could throw. */
