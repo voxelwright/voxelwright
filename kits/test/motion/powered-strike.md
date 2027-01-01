@@ -26,17 +26,21 @@ The blast physically pushes the runner. The course plays ordinary locomotion wit
 
 One strike held past Ready at 55 cells/s or faster becomes a sustained run. `sustained()` says so after each step. It lasts until release or a cancel, even if a wall takes speed. The caller gives the core `SUSTAINED_MASS` (3000 kg, provisional) through `living_smash` while it is true and 0 otherwise. If the cell ahead broke during the sustained run, release returns `through` and fires no blast. The gesture can't tell who broke that cell.
 
+The solo SF tool behind `?poweredStrike=1` sends the same strength with each mover step while the run is sustained.
+
 ```sh
 node kits/test/motion/sustained-run.ts plaster-glass 60 off
 node kits/test/motion/sustained-run.ts plaster-glass 60 on back
 node --test kits/test/motion/sustained-run.test.ts
 ```
 
-The order is `plaster-glass`, `glass-plaster`, `plaster-wood` or `wood-plaster`. Plaster is 2 cells deep, glass and wood 3, all 72 wide and 32 high, 70 cells apart, with a 24 × 24 steel column 70 cells further. `off` and `on` get the same keys and the same single press from 0.8 s to 5.5 s. `early` is one short press let go at the first wall. Add `steer` to turn 30 degrees behind the second wall, `back` to walk home through both holes, or `log` for every frame. `on` refuses to run, and its tests are skipped as `core without living_smash`, until the built core exports the rule.
+The order is `plaster-glass`, `glass-plaster`, `plaster-wood` or `wood-plaster`. Plaster is 2 cells deep, glass and wood 3, all 72 wide and 32 high, 70 cells apart, with a 24 × 24 steel column 70 cells further. `off` and `on` get the same keys and the same single press from 0.8 s to 5.5 s. `early` is one short press let go at the first wall. Add `steer` to turn 30 degrees behind the second wall, `back` to walk home through both holes, or `log` for every frame. With a core that lacks the rule `on` refuses to run, and its tests are skipped as `core without living_smash`.
 
 `verdict` lists every reason a run is not one sustained passage. Its limits are in `LIMITS`. The slowest allowed forward speed is a jog, 37 cells/s, measured from 8 cells before the first face until the back of the body clears the second wall.
 
 Baseline with core release `491c2b4e20be`, at 30, 60 and 120 Hz. With the switch off the front of the body stops at the first face within 0.05 cells, for plaster, glass and wood alike, and no wall loses a cell. One early release on this thin plaster removes 122 to 128 cells. The hole does not pass the body, but the controller takes its edge for a ledge and climbs over the wall (`wallClimb`), then stops at the second one.
+
+Known limit: a floor 3 or more cells lower behind a wall takes the runner's footing for about 0.1 s. That cancels the hold, so the next wall stands. Seen in the SF tool and repeated by `stepDown` in the course, whose tests are marked todo.
 
 ## Local SF playtest
 

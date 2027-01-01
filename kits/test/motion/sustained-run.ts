@@ -50,6 +50,8 @@ export interface Options {
   column?: 'missing' | 'broken'
   holes?: 'body' | 'all' // both walls were already open, or not there at all
   low?: boolean // walls low enough to go over, with Space held at each
+  /** Cells the floor lies lower from behind the first wall on, as a yard above a shop floor. */
+  stepDown?: number
   detour?: boolean // steer round the walls
   pause?: boolean // let go of the keys between the walls
   kick?: Vec3 // cells/s added to the runner between the walls
@@ -81,7 +83,7 @@ export function sustainedRun(o: Options = {}) {
 
   function wall(name: string, near: number, depth: number, half: number, height: number) {
     const far = near + depth
-    put([[-half, 0, near, half, height, far]], MATERIALS.indexOf(name))
+    put([[-half, near > FIRST ? -(o.stepDown ?? 0) : 0, near, half, height, far]], MATERIALS.indexOf(name))
     if (o.holes && name !== 'steel') put([o.holes === 'all' ? [-half, 0, near, half, height, far] : [-6, 0, near, 6, 20, far]], 0)
     if (o.column === 'broken' && name === 'steel') put([[-6, 0, near, 6, 20, near + 6]], 0)
     const freeze = () => {
@@ -104,6 +106,8 @@ export function sustainedRun(o: Options = {}) {
     return { name, near, far, depth, half, height, before, freeze, look, holes, arrived: null as number | null, held: null as number | null }
   }
   let next = FIRST
+  const sill = FIRST + THICK[materials[0]]
+  if (o.stepDown) put([[-80, -o.stepDown, sill, 80, 0, 349]], 0)
   const walls = materials.map(m => {
     const w = wall(m, next, THICK[m], HALF_WIDTH, o.low ? 10 : HEIGHT)
     next = w.far + GAP

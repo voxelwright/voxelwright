@@ -216,6 +216,17 @@ for (const fps of rates) {
   }
 }
 
+// Seen live (2969-sustained-02): a 3-cell step down behind the first wall takes
+// the footing for some 90 ms, which cancels the hold, and the next wall stands.
+for (const fps of rates) {
+  test(`one hold over a 3-cell step down behind the first wall, at ${fps} Hz`, { skip, todo: 'any loss of footing cancels the hold' }, () => {
+    const run = sustainedRun({ fps, on: true, stepDown: 3 }), [first, second] = run.walls
+    assert.equal(first.crossing, 'cleared')
+    assert.deepEqual(run.events.map(e => e.outcome), ['through'])
+    assert.ok(second.exit)
+  })
+}
+
 test('steering on open ground is the measure to match', () => {
   for (const fps of rates) {
     const { steer } = sustainedRun({ fps, holes: 'all', after: 'steer' })
