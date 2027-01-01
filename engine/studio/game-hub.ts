@@ -77,7 +77,8 @@ export async function withTimeout(promise: unknown, ms: number, onTimeout?: () =
 
 /** The time a caller asked for, in ms, kept within 1 s and 5 min; null for what is no positive number, which counts as not asked. */
 export function askedTimeoutMs(value: unknown, maxMs = MAX_TOOL_TIMEOUT_MS): number | null {
-  const asked = Number(value ?? NaN)
+  // A number may come as text, from the environment. `true` or a list would count as one too.
+  const asked = typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN
   return Number.isFinite(asked) && asked > 0 ? Math.min(maxMs, Math.max(MIN_TOOL_TIMEOUT_MS, Math.trunc(asked))) : null
 }
 /** The same for a spawn's `timeoutMs` and `turnWaitMs`, which may be up to 10 min. */
@@ -1618,7 +1619,7 @@ export class GameSessionHub {
    * - `device` sizes the page as a desktop or an iPhone held upright or on its side (DEVICE_PRESETS).
    * - `timeoutMs` (45 s; 180 s for a served SF build) is for the wait for a GPU turn and the page's start together. The
    *   wait takes at most `spawnTurnWaitMs` of it, and the page always gets at least half, so a wait that took nearly all
-   *   of a short `timeoutMs` still ends in a page: together they end within one and a half times `timeoutMs`. With
+   *   of a short `timeoutMs` still ends in a page: below 180 s the two may take up to one and a half times `timeoutMs`. With
    *   `turnWaitMs` given the two are apart: that long for the turn, then the whole of `timeoutMs` for the page.
    *   Checking the arguments and building a worktree's stale core come before either.
    * - `signal` stops it at any point. Nothing is served or started before there is a turn, and whatever was started is
@@ -1733,7 +1734,7 @@ export class GameSessionHub {
           // Reuse defaultGameUrl if reachable; otherwise spin up a private serve.ts from this checkout.
           let reachable = false
           try {
-            const probe = await fetch(this.#defaultGameUrl, { signal: AbortSignal.timeout(1500) })
+            const probe = await fetch(this.#defaultGameUrl, { signal: AbortSignal.any([AbortSignal.timeout(1500), stopped]) })
             reachable = probe.ok || probe.status === 404
           } catch { /* not running */ }
           stopped.throwIfAborted()
@@ -1917,6 +1918,8 @@ export class GameSessionHub {
         }
       }
 
+      // Stopped since the last step answered: past here nobody may be left to take the session.
+      stopped.throwIfAborted()
       record.headless.spawning = false
       record.lastUsedAt = this.#now()
 
@@ -1934,6 +1937,9 @@ export class GameSessionHub {
       const cleanUp = async () => {
         try {
           if (record) await withTimeout(record.control.close(), 2000)
+          // Ends the commands still waiting for the page, and their timers, which would keep the process up.
+          try { record?.ws?.close(1000, 'session closed') } catch { /* ignore */ }
+          await withTimeout(record?.headless?.cdp?.detach(), 2000)
           // A Chrome that is still starting is waited for: it may draw, so the turn goes back only once it is closed.
           const browser = await launching?.catch(() => null)
           // Playwright's Browser has no `process()`, so this throws, is caught, and nothing is killed.

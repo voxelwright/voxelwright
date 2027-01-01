@@ -1656,8 +1656,8 @@ async function startStdio(t, { file, to, header }, reply, nodeArgs = []) {
     for await (const chunk of req) body += chunk
     const msg = JSON.parse(body)
     asked.push([req.url, req.headers[header], msg.method, msg])
-    if (msg.id === undefined) { res.writeHead(204).end(); return }
-    const result = await reply(msg, req)
+    const result = msg.id === undefined ? await reply.notified?.(msg) ?? null : await reply(msg, req)
+    if (result === null) { res.writeHead(204).end(); return }
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }))
   })
   await new Promise((done) => bridge.listen(0, '127.0.0.1', done))
@@ -2404,7 +2404,8 @@ test('a kit that knows no limit is left by the hub, and the turn it gives too la
 
 test('the time for a spawn is one that is a time, and the wait for a turn leaves the page at least half of it (#3004)', async (t) => {
   for (const none of [undefined, null, '', 0, -5, NaN, Infinity, 'soon']) assert.equal(askedSpawnTimeoutMs(none), null, String(none))
-  for (const [asked, given] of [[1, 1000], [5000.7, 5000], [600_000, 600_000], [9e9, 600_000]]) assert.equal(askedSpawnTimeoutMs(asked), given)
+  for (const none of [true, false, [5000], {}, '  ']) assert.equal(askedSpawnTimeoutMs(none), null, JSON.stringify(none))
+  for (const [asked, given] of [[1, 1000], ['5000', 5000], [5000.7, 5000], [600_000, 600_000], [9e9, 600_000]]) assert.equal(askedSpawnTimeoutMs(asked), given)
   assert.equal(DEFAULT_SPAWN_TURN_WAIT_MS, 90_000)
   const { properties } = CORE_GAME_TOOLS.find(({ name }) => name === 'game_session_spawn').inputSchema
   for (const key of ['timeoutMs', 'turnWaitMs']) assert.deepEqual([properties[key].type, properties[key].minimum, properties[key].maximum], ['integer', 1000, 600_000], key)
@@ -2484,6 +2485,7 @@ test('a spawn cancelled while Chrome starts closes that Chrome, its site and its
 })
 
 test('a spawn cancelled while the page loads or settles is closed too (#3004)', async (t) => {
+  const timers = process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length
   for (const step of ['goto', 'settle']) {
     const turn = countedTurn(), load = gate()
     const mcp = standInHub(t, { acquire: async () => turn, answer: load.wait, ...(step === 'goto' ? { page: { goto: load.wait } } : {}) })
@@ -2493,7 +2495,45 @@ test('a spawn cancelled while the page loads or settles is closed too (#3004)', 
     await mcp.handleJsonRpc(cancelOf(1))
     assert.equal(await reply, null, step)
     assert.deepEqual([closed.mock.callCount(), turn.back, mcp.hub.listSessions()], [1, 1, []], step)
+    // The command that waited for the page is over too: its timer would keep the process up for 25 s.
+    assert.ok(process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length <= timers, step)
   }
+})
+
+test('a spawn cancelled as it finishes is either answered or closed, whichever moment the cancel finds (#3004)', async (t) => {
+  const outcomes = new Set()
+  for (let ticks = 0; ticks < 60; ticks++) {
+    const turn = countedTurn()
+    const mcp = standInHub(t, { acquire: async () => turn, answer: async () => {
+      void (async () => { for (let i = 0; i < ticks; i++) await null; await mcp.handleJsonRpc(cancelOf(1)) })()
+      return {}
+    } })
+    const reply = await mcp.handleJsonRpc(spawnCall(1, { waitSettled: true }))
+    outcomes.add(reply === null)
+    assert.deepEqual([mcp.hub.listSessions().length, turn.back], reply ? [1, 0] : [0, 1], `cancelled after ${ticks} ticks`)
+  }
+  assert.deepEqual([...outcomes], [true, false], 'the cancels came both before and after the answer')
+
+  // Called without JSON-RPC, by a hub that does not look at the signal itself.
+  const cancel = new AbortController(), closed = []
+  const { callTool } = createMcpHandler({ spawnHeadless: async () => { cancel.abort(Error('too late')); return { sessionId: 's' } }, closeSession: async (id) => { closed.push(id) } })
+  const { isError, content } = await callTool('game_session_spawn', {}, { signal: cancel.signal })
+  assert.deepEqual([isError, content[0].text, closed], [true, 'too late', ['s']])
+})
+
+test('a spawn cancelled while it looks for a page server does not wait for one that hangs (#3004)', async (t) => {
+  const asked = gate(), turn = countedTurn()
+  const silent = createServer(() => { asked.wait() })
+  await new Promise((done) => silent.listen(0, '127.0.0.1', done))
+  t.after(() => { silent.closeAllConnections(); silent.close() })
+  const { hub } = standInHub(t, { acquire: async () => turn, options: { defaultGameUrl: `http://127.0.0.1:${silent.address().port}` } })
+  const cancel = new AbortController(), refused = assert.rejects(hub.spawnHeadless({ signal: cancel.signal }), /^Error: enough$/)
+  await asked.asked
+  const began = performance.now()
+  cancel.abort(Error('enough'))
+  await refused
+  assert.ok(performance.now() - began < 1000)
+  assert.equal(turn.back, 1)
 })
 
 test('a signal that has fired starts nothing, and one that has not is let go of (#3004)', async (t) => {
@@ -2554,4 +2594,73 @@ test('the stdio MCP server says whose request a cancel is for, and cancels a cal
   child.stdin.write(JSON.stringify(spawnCall(6)) + '\n')
   const { params } = await cancels(2)
   assert.deepEqual([params.requestId, params._meta['voxelwright/client']], [6, client])
+})
+
+/** Reads the replies of a stdio server as they come. */
+function repliesOf(child) {
+  const replies = []
+  let rest = ''
+  child.stdout.setEncoding('utf8').on('data', (text) => {
+    const lines = (rest + text).split('\n')
+    rest = lines.pop()
+    replies.push(...lines.map((line) => JSON.parse(line)))
+  })
+  return replies
+}
+const sentLines = (...messages) => messages.map((message) => JSON.stringify(message) + '\n').join('')
+
+test('a cancel that overtakes its spawn on the way to the bridge still stops it (#3004)', async (t) => {
+  // Holds the spawn's own request back until the cancel has been answered, and says when it does.
+  const slow = join(scratch(t), 'slow.mjs')
+  writeFileSync(slow, `const { fetch } = globalThis, cancelled = Promise.withResolvers()
+globalThis.fetch = async (url, options) => {
+  const { method, params } = JSON.parse(options.body)
+  if (method === 'notifications/cancelled') { const res = await fetch(url, options); cancelled.resolve(); return res }
+  if (params?.name === 'game_session_spawn') { process.stderr.write('held'); await cancelled.promise }
+  return fetch(url, options)
+}`)
+  for (const when of ['together', 'once it is being sent']) {
+    let started = 0
+    const mcp = createMcpHandler({ spawnHeadless: async () => { started++; return { sessionId: 's' } }, closeSession: async () => {} })
+    const bridge = Object.assign(async (msg) => (await mcp.handleJsonRpc(msg))?.result ?? null, { notified: mcp.handleJsonRpc })
+    const { child, asked, exited } = await startStdio(t, STDIO_SERVERS.game, bridge, ['--import', pathToFileURL(slow).href])
+    const replies = repliesOf(child)
+    if (when === 'together') child.stdin.end(sentLines(spawnCall(1), cancelOf(1), { jsonrpc: '2.0', id: 2, method: 'ping' }))
+    else {
+      child.stdin.write(sentLines(spawnCall(1)))
+      await new Promise((done) => child.stderr.once('data', done))
+      child.stdin.end(sentLines(cancelOf(1), { jsonrpc: '2.0', id: 2, method: 'ping' }))
+    }
+    assert.deepEqual(await exited, { code: 0, signal: null }, when)
+    assert.deepEqual([started, replies], [0, [{ jsonrpc: '2.0', id: 2, result: {} }]], when)
+    assert.deepEqual(asked.map(([, , method]) => method).sort(), when === 'together' ? ['ping'] : ['notifications/cancelled', 'ping', 'tools/call'], when)
+  }
+})
+
+test('a session that a bridge spawned though its call was cancelled is closed by the stdio server (#3004)', async (t) => {
+  const spawning = gate()
+  const bridge = Object.assign(({ params }) => (params.name === 'game_session_spawn' ? spawning.wait() : {}), { notified: () => { spawning.open({ structuredContent: { sessionId: 'late' } }) } })
+  const { child, asked, exited } = await startStdio(t, STDIO_SERVERS.game, bridge)
+  const replies = repliesOf(child)
+  child.stdin.write(sentLines(spawnCall(1)))
+  await spawning.asked
+  child.stdin.end(sentLines(cancelOf(1)))
+  assert.deepEqual(await exited, { code: 0, signal: null })
+  assert.deepEqual(replies, [])
+  const { name, arguments: args } = asked.at(-1)[3].params
+  assert.deepEqual([asked.length, name, args], [3, 'game_session_close', { sessionId: 'late' }])
+})
+
+test('a cancel that comes before its request is kept only for an agent that is named, and not without end (#3004)', async () => {
+  let started = 0
+  const mcp = createMcpHandler({ spawnHeadless: async () => { started++; return { sessionId: 's' } } })
+  const named = (message) => ({ ...message, params: { ...message.params, _meta: { 'voxelwright/client': 'a' } } })
+  const cancelThenSpawn = async (id, by) => { await mcp.handleJsonRpc(by(cancelOf(id))); return mcp.handleJsonRpc(by(spawnCall(id))) }
+  assert.equal(await cancelThenSpawn(1, named), null)
+  assert.equal(started, 0)
+  assert.equal((await mcp.handleJsonRpc(named(spawnCall(1)))).id, 1, 'it is used once')
+  assert.equal((await cancelThenSpawn(1, (message) => message)).id, 1)
+  for (let id = 100; id < 165; id++) await mcp.handleJsonRpc(named(cancelOf(id)))
+  assert.equal((await mcp.handleJsonRpc(named(spawnCall(100)))).id, 100, 'the oldest is forgotten')
+  assert.equal(await mcp.handleJsonRpc(named(spawnCall(101))), null)
 })

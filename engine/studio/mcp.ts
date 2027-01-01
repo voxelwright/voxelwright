@@ -113,6 +113,8 @@ export const BRIDGE_STATE_PATH = join(homedir(), '.village', 'engine', 'studio',
  * a bridge that several share, an id alone would let one agent's cancel stop another's call.
  */
 const CLIENT_META = 'voxelwright/client'
+/** How many cancels that came before their request are remembered. Only a request a moment behind needs one. */
+const MAX_EARLY_CANCELS = 64
 
 const bufferFrameSchema = {
   type: 'object',
@@ -233,7 +235,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
         weather: { type: 'string', enum: ['clear', 'overcast', 'fog', 'rain'] },
         viewport: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Viewport [width, height] in CSS px, overriding the device preset size.' },
         waitSettled: { type: 'boolean', description: 'Wait for initial world sectors to settle (default true).' },
-        timeoutMs: { type: 'integer', minimum: MIN_TOOL_TIMEOUT_MS, maximum: MAX_SPAWN_TIMEOUT_MS, description: 'How long the GPU turn and the page may take together (default 45000; 180000 for realm "sf"); the page gets at least half of it. With turnWaitMs given, it is for the page alone.' },
+        timeoutMs: { type: 'integer', minimum: MIN_TOOL_TIMEOUT_MS, maximum: MAX_SPAWN_TIMEOUT_MS, description: 'How long the GPU turn and the page may take together (default 45000; 180000 for realm "sf"); the page gets at least half of it, so after a long wait for the turn a timeoutMs below 180000 may be exceeded by up to half. With turnWaitMs given, it is for the page alone.' },
         turnWaitMs: { type: 'integer', minimum: MIN_TOOL_TIMEOUT_MS, maximum: MAX_SPAWN_TIMEOUT_MS, description: 'How long to wait for a free GPU turn before failing fast with current holders (default min(90000, timeoutMs)).' },
       },
       additionalProperties: false,
@@ -555,8 +557,16 @@ export function createMcpHandler(hub: GameSessionHub, { agentId = 'mcp', shaders
 
   /** The requests being handled, by `requestKey`. */
   const inFlight = new Map<string, AbortController>()
+  /** The requests cancelled before they came. A stdio server posts each message on a connection of its own, and a cancel can overtake its request. */
+  const cancelledEarly = new Set<string>()
   /** The number 1 and the text "1" are two ids, and so is one id from two agents. */
   const requestKey = (id: unknown, client: unknown) => `${typeof client === 'string' ? client : ''}/${typeof id}:${String(id)}`
+
+  /** Closes the session of a spawn that was cancelled just as it finished: nobody will be told its id. */
+  const closeUnanswered = async (spawned: unknown) => {
+    if (!spawned || typeof spawned !== 'object' || !('sessionId' in spawned) || typeof spawned.sessionId !== 'string') return
+    await hub.closeSession(spawned.sessionId, { agentId }).catch(() => {})
+  }
 
   /** `signal` stops a spawn. Other tools are short, and run to their end. */
   async function callTool(name: string, args: GameToolArguments = {}, { signal }: { signal?: AbortSignal } = {}): Promise<McpToolResult> {
@@ -571,6 +581,10 @@ export function createMcpHandler(hub: GameSessionHub, { agentId = 'mcp', shaders
       }
       if (name === 'game_session_spawn') {
         const res = await hub.spawnHeadless({ ...args, agentId, signal })
+        if (signal?.aborted) {
+          await closeUnanswered(res)
+          throw signal.reason
+        }
         return jsonContent(compactSessionSummary(res))
       }
       if (name === 'game_session_close') {
@@ -687,18 +701,33 @@ export function createMcpHandler(hub: GameSessionHub, { agentId = 'mcp', shaders
     const client = params?._meta?.[CLIENT_META]
     if (method === 'notifications/cancelled' && params?.requestId !== undefined && params.requestId !== null) {
       const key = requestKey(params.requestId, client)
-      inFlight.get(key)?.abort(new Error(params.reason ? `Cancelled: ${params.reason}` : 'Request cancelled by client'))
-      inFlight.delete(key)
+      const request = inFlight.get(key)
+      if (request) {
+        request.abort(new Error(params.reason ? `Cancelled: ${params.reason}` : 'Request cancelled by client'))
+        inFlight.delete(key)
+      } else if (typeof client === 'string') { // an id without its agent may be another's, or used again
+        cancelledEarly.add(key)
+        for (const oldest of cancelledEarly) {
+          if (cancelledEarly.size <= MAX_EARLY_CANCELS) break
+          cancelledEarly.delete(oldest)
+        }
+      }
       return null
     }
     if (id === undefined || method?.startsWith('notifications/')) {
       return null
     }
     const key = requestKey(id, client), request = new AbortController()
+    if (cancelledEarly.delete(key)) return null
     inFlight.set(key, request)
     try {
       const reply = await answer(id, method, params, request.signal)
-      return request.signal.aborted ? null : reply // a cancelled request gets no reply
+      if (!request.signal.aborted) return reply
+      // A cancelled request gets no reply. Its cancel may have come after the last look `callTool` took.
+      if (params?.name === 'game_session_spawn' && 'result' in reply && reply.result && typeof reply.result === 'object' && 'structuredContent' in reply.result) {
+        await closeUnanswered(reply.result.structuredContent)
+      }
+      return null
     } finally {
       if (inFlight.get(key) === request) inFlight.delete(key)
     }
@@ -929,9 +958,15 @@ async function runStdio() {
     signal: AbortSignal.timeout(timeoutMs),
   })
 
+  /** A call of this server's own, not the agent's. */
+  const toolCall = (name: string, args: GameToolArguments) => ({ jsonrpc: '2.0', id: randomUUID(), method: 'tools/call', params: { name, arguments: args } })
+
   const writeRpcError = (id: unknown, code: number, message: string) => {
     writeRpc({ jsonrpc: '2.0', id, error: { code, message } })
   }
+
+  /** The agent's requests that are not answered yet, by id. `sent`: the bridge was asked. `cancelled`: the agent takes no answer any more. */
+  const requests = new Map<unknown, { sent: boolean; cancelled: boolean; isCall: boolean }>()
 
   const handleLine = async (line: string) => {
     const trimmed = line.trim()
@@ -943,6 +978,21 @@ async function runStdio() {
       writeRpcError(null, -32700, 'Parse error: malformed JSON')
       return
     }
+    if (msg?.method === 'notifications/cancelled') {
+      const cancelled = requests.get(msg.params?.requestId)
+      if (!cancelled || cancelled.cancelled) return
+      cancelled.cancelled = true
+      // One not sent yet never will be. The bridge runs only the tools it was called for.
+      if (!cancelled.sent || !cancelled.isCall) return
+    }
+    const request = msg?.id === undefined || msg.id === null ? null : { sent: false, cancelled: false, isCall: msg.method === 'tools/call' }
+    if (request) requests.set(msg.id, request)
+    try { await forward(msg, request) } finally { if (request && requests.get(msg.id) === request) requests.delete(msg.id) }
+  }
+
+  const forward = async (msg: JsonRpcMessage<GameToolArguments>, request: { sent: boolean; cancelled: boolean } | null) => {
+    const answer = (reply: unknown) => { if (!request?.cancelled) writeRpc(reply) }
+    const answerError = (message: string) => { if (msg?.id !== undefined) answer({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message } }) }
     // When game_session_spawn omits both worktreePath and url, default worktreePath to this MCP server's own
     // checkout so an agent in a worktree never verifies a different checkout on :5740 or a shared bridge (#377).
     let outbound = msg
@@ -972,45 +1022,47 @@ async function runStdio() {
       // They never ask the hub, so there is none (`null!`).
       if (msg?.method === 'tools/call' && localTools.some(t => t.name === msg.params?.name)) {
         const reply = await createMcpHandler(null!).handleJsonRpc(msg)
-        if (reply) writeRpc(reply)
+        if (reply) answer(reply)
         return
       }
-      asked = await resolveBridge()
+      const bridge = await resolveBridge()
+      if (request?.cancelled) return
+      if (request) request.sent = true
+      asked = bridge
       const res = await post(asked, outbound, 660_000) // an SF session may take minutes to come up
       if (res.status === 204) return
       const body = (await res.text()).trim()
       if (!res.ok) {
-        if (msg?.id !== undefined) {
-          let detail = body.slice(0, 300)
-          try {
-            // The bridge says `{ error: '...' }`, JSON-RPC says `{ error: { message } }`.
-            const parsed: { error?: { message?: string } | (string & { message?: undefined }) } | null = JSON.parse(body)
-            if (parsed?.error?.message) detail = parsed.error.message
-            else if (typeof parsed?.error === 'string') detail = parsed.error
-          } catch { /* plain text error */ }
-          writeRpcError(msg.id, -32603, `Studio bridge HTTP ${res.status}: ${detail || res.statusText}`)
-        }
+        let detail = body.slice(0, 300)
+        try {
+          // The bridge says `{ error: '...' }`, JSON-RPC says `{ error: { message } }`.
+          const parsed: { error?: { message?: string } | (string & { message?: undefined }) } | null = JSON.parse(body)
+          if (parsed?.error?.message) detail = parsed.error.message
+          else if (typeof parsed?.error === 'string') detail = parsed.error
+        } catch { /* plain text error */ }
+        answerError(`Studio bridge HTTP ${res.status}: ${detail || res.statusText}`)
         return
       }
       if (body) {
         try {
-          const reply: { result?: { tools?: McpTool[] } } = JSON.parse(body)
+          const reply: { result?: { tools?: McpTool[]; structuredContent?: { sessionId?: unknown } } } = JSON.parse(body)
           if (msg.method === 'tools/list' && Array.isArray(reply.result?.tools)) {
             reply.result.tools = [...reply.result.tools.filter((t) => !localTools.some(m => m.name === t.name)), ...localTools]
           }
-          writeRpc(reply)
-        } catch {
-          if (msg?.id !== undefined) {
-            writeRpcError(msg.id, -32603, `Studio bridge returned non-JSON body: ${body.slice(0, 200)}`)
+          // The spawn was done before its cancel got there, or the bridge is an older one that knows no cancel.
+          const sessionId = msg.params?.name === 'game_session_spawn' ? reply.result?.structuredContent?.sessionId : undefined
+          if (request?.cancelled && typeof sessionId === 'string') {
+            await post(bridge, toolCall('game_session_close', { sessionId }), 30_000).catch(() => {})
           }
+          answer(reply)
+        } catch {
+          answerError(`Studio bridge returned non-JSON body: ${body.slice(0, 200)}`)
         }
       }
     } catch (err) {
-      if (msg?.id !== undefined) {
-        writeRpcError(msg.id, -32603, err instanceof Error ? err.message : String(err))
-      }
+      answerError(err instanceof Error ? err.message : String(err))
       // The answer has nobody to go to now, so the bridge must not go on with a spawn. If it is the bridge that is gone, so is the spawn.
-      if (asked && msg?.method === 'tools/call') {
+      if (asked && msg?.method === 'tools/call' && msg.id !== undefined && msg.id !== null) {
         await post(asked, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: msg.id, reason: 'the stdio server stopped waiting', _meta: { [CLIENT_META]: client } } }, 5_000).catch(() => {})
       }
     }
