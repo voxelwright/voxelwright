@@ -570,7 +570,7 @@ test('(a) no input during flight shows persistent cue on arrival until first loo
     const [dx, dy] = controls.turn()
     assert.ok(dx > 0 && dy > 0, 'locked mouse move turns view')
 
-    // Programmatic unlock (e.g., opening and closing Map or Phone) must NOT bring the cue back.
+    // Programmatic unlock (e.g., opening and closing Map) must NOT bring the cue back. (The phone asks for it: phone-input-overlay.mjs, #3216.)
     const popMap = h.hsm.pushModal({ id: 'map', kind: 'overlay', releasesPointerLock: true })
     assert.equal(controls.locked, false)
     assert.equal(controls.lookCueNeeded, false, 'cue hidden while map is open')

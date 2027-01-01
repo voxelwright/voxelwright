@@ -29,7 +29,7 @@ Every letter key the page listens for is registered in `engine/page/keys.ts` (`n
 | --- | --- | --- | --- |
 | **On foot** | | | |
 | Move / sprint | `W A S D`; hold `Shift` to sprint | Left-half stick (push edge to sprint) | Left stick; `L3` sprint |
-| Look | Mouse (pointer lock, `m_yaw = 0.022°`; free orbit unarmed/lowered; clicking **Play here** or hurrying arrival captures the mouse when allowed, and unlocked desktop play shows a one-time **Click to look around** cue until the first look or after `Esc` release) | Right-half drag | Right stick |
+| Look | Mouse (pointer lock, `m_yaw = 0.022°`; free orbit unarmed/lowered; clicking **Play here** or hurrying arrival captures the mouse when allowed, and unlocked desktop play shows a **Click to look around** cue until the first look, and again until you next look after `Esc` lets the mouse go or the phone took it and did not take it back; that click only takes the mouse, it never fires) | Right-half drag | Right stick |
 | Crouch / slide | Hold `C` or `Left Ctrl` (at sprint = slide) | - | `B` / Circle |
 | Jump, vault, mantle, climb | `Space` (hold to climb; `S + Space` wall push-off) | Jump key | `A` / Cross |
 | Open canopy (drop `>= 3 m`) | `Space` | Jump / Chute key | `A` / Cross |
