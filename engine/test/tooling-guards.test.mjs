@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { Console } from 'node:console'
 import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { registerHooks } from 'node:module'
@@ -23,8 +24,8 @@ import { found, moduleOf, plugger } from '../plugins.ts'
 import { openTo } from '../serve/open.ts'
 import { SF_REQUIRED_MODULES, walkSfModules } from '../sf/build.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
-import { STUDIO_MODULE_PREFIX, studioModuleHandler } from '../studio/game-hub.ts'
-import { guardStdioJsonRpc } from '../studio/mcp.ts'
+import { GameSessionHub, STUDIO_MODULE_PREFIX, hasOwnLocalSfDist, inspectSfDist, shouldUseSfOverlay, studioModuleHandler } from '../studio/game-hub.ts'
+import { CORE_GAME_TOOLS, createMcpHandler, guardStdioJsonRpc, resolveToolTimeoutMs } from '../studio/mcp.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
@@ -1907,4 +1908,165 @@ test('a line whose handler fails does not take the stdio server down before it h
   assert.equal(status, 0, stderr)
   assert.equal(stdout, '{"line":"answers"}\n{"ended":true}\n')
   assert.deepEqual(stderr.split('\n').filter(Boolean).sort(), ['a line of stdin was not handled: rejected', 'a line of stdin was not handled: thrown'])
+})
+
+/** A worktree whose engine/dist-sf is a link to another checkout's build, as scripts/worktree-link.ts leaves it. */
+function linkedWorktree(dir) {
+  const engineDir = join(dir, 'worktree', 'engine'), built = dist(join(dir, 'main', 'engine', 'dist-sf'))
+  mkdirSync(engineDir, { recursive: true })
+  symlinkSync(built, join(engineDir, 'dist-sf'))
+  return { engineDir, built }
+}
+const DAY_MS = 86_400_000
+const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10)
+/** Names the build and dates the files that date it. */
+function dated(built, ms, pointer = JSON.stringify({ release: '0123456789abcdef0123' })) {
+  const files = [join(built, 'sf', 'index.html')]
+  if (pointer !== null) { files.push(join(built, 'sf', 'current.json')); writeFileSync(files[1], pointer) }
+  for (const file of files) utimesSync(file, new Date(ms), new Date(ms))
+}
+/** Commits one file in `repo`, dated `ms`. */
+function commitAt(repo, path, ms) {
+  mkdirSync(dirname(join(repo, path)), { recursive: true })
+  writeFileSync(join(repo, path), String(ms))
+  const date = new Date(ms).toISOString()
+  for (const args of [['init', '-q'], ['add', path], ['commit', '-qm', path]]) {
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } })
+    assert.equal(r.status, 0, r.stderr)
+  }
+}
+
+test("a linked dist-sf is another checkout's build, so an SF session lays this one's code over it (#3004)", (t) => {
+  const dir = scratch(t), { engineDir: linked } = linkedWorktree(dir)
+  const own = join(dir, 'own'), none = join(dir, 'none'), unfinished = join(dir, 'unfinished'), dangling = join(dir, 'dangling')
+  dist(join(own, 'dist-sf'))
+  for (const path of [none, join(unfinished, 'dist-sf'), dangling]) mkdirSync(path, { recursive: true })
+  symlinkSync(join(dir, 'nowhere'), join(dangling, 'dist-sf'))
+  assert.ok(existsSync(join(linked, 'dist-sf', 'sf', 'index.html')), 'the build is there through the link, which is what hid it')
+
+  for (const [engineDir, isOwn] of [[own, true], [linked, false], [none, false], [unfinished, false], [dangling, false]]) {
+    assert.equal(hasOwnLocalSfDist(engineDir), isOwn, engineDir)
+    const use = (options) => shouldUseSfOverlay({ engineDir, inWorktree: true, ...options })
+    assert.equal(use(), !isOwn, engineDir)
+    assert.equal(use({ distDir: null }), !isOwn, engineDir)
+    assert.equal(use({ inWorktree: false }), false, 'the main checkout serves what it has')
+    assert.equal(use({ distDir: '/a/build' }), false, 'a build asked for by name is served as it is')
+    for (const rest of [{}, { inWorktree: false }, { distDir: '/a/build' }]) {
+      assert.equal(use({ ...rest, overlay: true }), true)
+      assert.equal(use({ ...rest, overlay: false }), false)
+    }
+  }
+})
+
+test('an SF build says its release, its date, and that it is older than the code (#3004)', async (t) => {
+  const dir = scratch(t), repo = join(dir, 'repo'), built = dist(join(dir, 'build')), now = Date.now()
+  mkdirSync(repo)
+  commitAt(repo, 'engine/sf/build.ts', now - 10 * DAY_MS)
+  commitAt(repo, 'guide/a.md', now - DAY_MS)
+  const release = '0123456789ab'
+
+  // Newer than the last commit to what it is built from; the later one to the guide does not count.
+  dated(built, now - 5 * DAY_MS)
+  assert.deepEqual(await inspectSfDist(built, repo), { distRelease: release, distBuiltAt: isoDay(now - 5 * DAY_MS), distWarning: null })
+
+  dated(built, now - 30 * DAY_MS)
+  const stale = await inspectSfDist(built, repo)
+  assert.deepEqual([stale.distRelease, stale.distBuiltAt], [release, isoDay(now - 30 * DAY_MS)])
+  for (const part of [built, release, isoDay(now - 30 * DAY_MS), isoDay(now - 10 * DAY_MS), 'node engine/sf/build.ts --fast --out /tmp/sf-qa', 'distDir']) assert.ok(stale.distWarning.includes(part), `${part} is not in: ${stale.distWarning}`)
+  for (const input of ['engine/page/a.ts', 'engine/core/a.rs', 'engine/kit/a.ts']) {
+    const other = join(dir, input.replaceAll('/', '-'))
+    mkdirSync(other)
+    commitAt(other, input, now)
+    assert.ok((await inspectSfDist(built, other)).distWarning, input)
+  }
+
+  // Nothing to compare with is no warning, and no error.
+  for (const where of [undefined, null, dir, join(dir, 'nowhere')]) assert.equal((await inspectSfDist(built, where)).distWarning, null)
+
+  // A build that does not say its release still has its date.
+  for (const pointer of ['{"release":', 'null', '{}', '{"release":""}', '{"release":7}']) {
+    dated(built, now - 30 * DAY_MS, pointer)
+    const unnamed = await inspectSfDist(built, repo)
+    assert.deepEqual([unnamed.distRelease, unnamed.distBuiltAt], [null, isoDay(now - 30 * DAY_MS)], pointer)
+    assert.match(unnamed.distWarning, /release unknown/)
+  }
+  rmSync(join(built, 'sf', 'current.json'))
+  dated(built, now - 20 * DAY_MS, null)
+  assert.deepEqual(await inspectSfDist(built), { distRelease: null, distBuiltAt: isoDay(now - 20 * DAY_MS), distWarning: null })
+  assert.deepEqual(await inspectSfDist(join(dir, 'nowhere'), repo), { distRelease: null, distBuiltAt: null, distWarning: null })
+})
+
+/** A hub whose browser, page and GPU turn are stand-ins. The page connects as Studio does, and `evaluate` answers its expressions. */
+function standInHub(t, { evaluate = async () => null } = {}) {
+  const page = Object.assign(new EventEmitter(), {
+    isClosed: () => false,
+    goto: async (url) => { const session = new URLSearchParams(new URL(url).hash.slice(1)).get('session'); if (session) connect(session) },
+    waitForFunction: async () => {},
+    evaluate: async (what, arg) => (arg?.hash ? connect(new URLSearchParams(arg.hash).get('session')) : evaluate(what)),
+  })
+  const connect = (sessionId) => {
+    const ws = Object.assign(new EventEmitter(), { open: true, sendJson() {}, close() { ws.open = false; ws.emit('close') } })
+    hub.attachSocket(ws, { sessionId, kind: 'headless' })
+    ws.emit('message', JSON.stringify({ type: 'register', sessionId, tools: [] }))
+  }
+  const context = { newPage: async () => page, newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }
+  const browser = Object.assign(new EventEmitter(), { isConnected: () => true, close: async () => {}, newContext: async () => context })
+  const hub = new GameSessionHub({ bridgeUrl: 'http://127.0.0.1:1', secret: 'sec', loadRuntime: async () => ({ CHROME: {}, acquireGpuTurn: async () => () => {}, launchChrome: async () => browser }) })
+  t.after(() => hub.closeAll())
+  return createMcpHandler(hub)
+}
+
+test('game_session_spawn and game_session_list name the SF build served, and lay the code over a linked one (#3004)', async (t) => {
+  const { engineDir, built } = linkedWorktree(scratch(t)), worktreePath = dirname(engineDir), now = Date.now()
+  dated(built, now - 30 * DAY_MS)
+  commitAt(worktreePath, 'engine/sf/build.ts', now - DAY_MS)
+  const mcp = standInHub(t)
+  const spawned = (await mcp.callTool('game_session_spawn', { realm: 'sf', worktreePath, overlay: false, waitSettled: false })).structuredContent
+  const { sessions: [listed] } = (await mcp.callTool('game_session_list', {})).structuredContent
+  for (const session of [spawned, listed]) {
+    assert.deepEqual([session.overlay, session.distRelease, session.distBuiltAt], [false, '0123456789ab', isoDay(now - 30 * DAY_MS)])
+    assert.match(session.distWarning, /^Stale SF build: /)
+  }
+  const other = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })).structuredContent
+  assert.deepEqual([other.distDir, other.distRelease, other.distBuiltAt, other.distWarning], [null, null, null, null])
+
+  // With `overlay` left out it is the overlay that starts, and that asks for this worktree's own core first.
+  const { isError, content } = await mcp.callTool('game_session_spawn', { realm: 'sf', worktreePath, waitSettled: false })
+  assert.equal(isError, true)
+  assert.ok(content[0].text.includes(`Missing ${join(engineDir, 'page', 'core.wasm')}`), content[0].text)
+})
+
+test('a slow snapshot, frame or eval is waited for, as long as the caller says (#3004)', async (t) => {
+  for (const name of ['game_snapshot', 'game_frame', 'game_eval']) {
+    const { properties, additionalProperties } = CORE_GAME_TOOLS.find((tool) => tool.name === name).inputSchema
+    const { type, minimum, maximum } = properties.timeoutMs
+    assert.deepEqual([type, minimum, maximum, additionalProperties], ['integer', 1000, 300_000, false], name)
+  }
+  const fallbacks = [['game_snapshot', {}, 60_000], ['game_frame', {}, 60_000], ['game_eval', {}, 25_000], ['game_status', {}, 25_000], ['game_wait_for', {}, 25_000], ['game_act', { action: 'jump' }, 25_000], ['game_act', { action: 'explore' }, 95_000]]
+  for (const [name, params, expected] of fallbacks) {
+    for (const timeoutMs of [undefined, null, NaN, Infinity, 0, -5, 'soon']) assert.equal(resolveToolTimeoutMs(name, { ...params, timeoutMs }), expected, `${name} ${timeoutMs}`)
+    assert.equal(resolveToolTimeoutMs(name, params), expected, name)
+  }
+  for (const name of ['game_snapshot', 'game_frame', 'game_eval']) {
+    for (const [asked, given] of [[5000, 5000], [120_000, 120_000], [1, 1000], [9e9, 300_000]]) assert.equal(resolveToolTimeoutMs(name, { timeoutMs: asked }), given, `${name} ${asked}`)
+  }
+  // The page ends these itself, and its answer needs time to arrive.
+  for (const [name, params] of [['game_wait_for', {}], ['game_act', { action: 'explore' }]]) {
+    for (const [asked, given] of [[500, 25_000], [20_000, 25_000], [60_000, 65_000], [9e9, 305_000]]) assert.equal(resolveToolTimeoutMs(name, { ...params, timeoutMs: asked }), given, `${name} ${asked}`)
+  }
+
+  // The hub is given that time, and the page still gets its own.
+  const calls = []
+  const mcp = createMcpHandler({ findExtensionTool: () => null, invoke: async (call) => { calls.push(call); return {} } })
+  await mcp.callTool('game_snapshot', {})
+  await mcp.callTool('game_frame', { timeoutMs: 90_000 })
+  await mcp.callTool('game_wait_for', { settled: true, timeoutMs: 40_000 })
+  assert.deepEqual(calls.map(({ op, timeoutMs, params }) => [op, timeoutMs, params.timeoutMs]), [['snapshot', 60_000, undefined], ['frame', 90_000, 90_000], ['waitFor', 45_000, 40_000]])
+
+  // A headless eval goes to Playwright, which has no limit of its own.
+  const headless = standInHub(t, { evaluate: (what) => (String(what).includes('forever') ? new Promise(() => {}) : Promise.resolve(7)) })
+  const { sessionId } = (await headless.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })).structuredContent
+  assert.equal((await headless.callTool('game_eval', { sessionId, expression: 'seven', timeoutMs: 1000 })).structuredContent.value, 7)
+  const late = await headless.callTool('game_eval', { sessionId, expression: 'forever', timeoutMs: 1000 })
+  assert.deepEqual([late.isError, late.content[0].text], [true, 'Game command "eval" timed out after 1000 ms'])
 })

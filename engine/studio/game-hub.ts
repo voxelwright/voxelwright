@@ -4,7 +4,7 @@
 // Also manages worktree preview servers and `core.wasm` / plugin hot-reload for 1-click "Verify Fix Here".
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { stripTypeScriptTypes } from 'node:module'
 import { homedir } from 'node:os'
@@ -150,6 +150,57 @@ export async function resolveSfDist(distDir: string | null | undefined, engineDi
   return found
 }
 
+/**
+ * Whether a checkout has an SF build of its own. `scripts/worktree-link.ts` links `engine/dist-sf` to the main checkout's
+ * build, and a path through that link exists as if it were here: the link itself is what says whose build it is (#3004).
+ */
+export function hasOwnLocalSfDist(engineDir: string) {
+  const dist = join(engineDir, 'dist-sf')
+  const entry = lstatSync(dist, { throwIfNoEntry: false })
+  return Boolean(entry && !entry.isSymbolicLink() && existsSync(join(dist, 'sf', 'index.html')))
+}
+
+/** Whether an SF session lays its checkout's live code over the build: as `overlay` says, else in a worktree that would serve another checkout's build. */
+export function shouldUseSfOverlay({ engineDir, distDir, overlay, inWorktree }: { engineDir: string; distDir?: string | null; overlay?: boolean; inWorktree: boolean }) {
+  return overlay === true || (overlay !== false && !distDir && inWorktree && !hasOwnLocalSfDist(engineDir))
+}
+
+/** Which SF build a folder holds. `distWarning` says that `repoDir` changed what SF is built from after the build was made. */
+export interface SfDistInfo {
+  distRelease: string | null
+  distBuiltAt: string | null
+  distWarning: string | null
+}
+
+const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+
+/** Reads a build's release and date from its own files, and compares it with the last commit in `repoDir` to SF's inputs. Never throws. */
+export async function inspectSfDist(distPath: string, repoDir?: string | null): Promise<SfDistInfo> {
+  const pointer = join(distPath, 'sf', 'current.json')
+  let distRelease: string | null = null
+  try {
+    const { release } = JSON.parse(readFileSync(pointer, 'utf8')) as { release?: unknown }
+    if (typeof release === 'string') distRelease = release.slice(0, 12) || null
+  } catch { /* no pointer, or not JSON: the build has no name */ }
+  let builtMs = NaN
+  for (const file of [pointer, join(distPath, 'sf', 'index.html')]) {
+    try { builtMs = statSync(file).mtimeMs; break } catch { /* the next one dates it */ }
+  }
+  if (!Number.isFinite(builtMs)) return { distRelease, distBuiltAt: null, distWarning: null }
+  const distBuiltAt = isoDay(builtMs)
+  let distWarning: string | null = null
+  if (repoDir) {
+    try {
+      const inputs = ['engine/sf', 'engine/page', 'engine/core', 'engine/kit']
+      const latestMs = Number(await execAsync('git', ['log', '-1', '--format=%ct', '--', ...inputs], { cwd: repoDir, timeout: 5_000 })) * 1000
+      if (latestMs > builtMs) {
+        distWarning = `Stale SF build: ${distPath} (release ${distRelease ?? 'unknown'}) was built ${distBuiltAt}, before the last commit to engine/sf, page, core or kit (${isoDay(latestMs)}). Its tiles, rules and far assets may be old or missing, and overlay does not replace them. Build a current one with \`node engine/sf/build.ts --fast --out /tmp/sf-qa\` and pass distDir: "/tmp/sf-qa".`
+      }
+    } catch { /* no git, or no history to compare with */ }
+  }
+  return { distRelease, distBuiltAt, distWarning }
+}
+
 // Every serve.ts this process started, killed as the process ends however it ends (a signal handler that exits,
 // or the last await). Browsers Playwright launched are its own to kill on exit.
 const ownedChildren = new Set<import('node:child_process').ChildProcessByStdio<null, import('node:stream').Readable, import('node:stream').Readable>>()
@@ -247,7 +298,7 @@ async function loadHeadlessRuntime(): Promise<HeadlessRuntime> {
   }
 }
 
-const execAsync = (cmd: string, args: string[], opts: { cwd?: string } = {}) =>
+const execAsync = (cmd: string, args: string[], opts: { cwd?: string; timeout?: number } = {}) =>
   new Promise<string>((res, rej) => {
     execFile(cmd, args, { timeout: 120_000, maxBuffer: 4 << 20, ...opts }, (err, stdout, stderr) => {
       if (err) rej(new Error(String(stderr || err.message).slice(0, 400)))
@@ -417,6 +468,9 @@ export interface SessionMeta {
   dpr?: number
   safeArea?: SafeArea
   distDir?: string | null
+  distRelease?: string | null
+  distBuiltAt?: string | null
+  distWarning?: string | null
 }
 
 export interface PageError {
@@ -590,6 +644,10 @@ export interface SessionSummary {
   branch: string | null
   device: string | null
   distDir: string | null
+  /** Which SF build `distDir` is, and whether it is older than the checkout's code; null where no build is served. */
+  distRelease: string | null
+  distBuiltAt: string | null
+  distWarning: string | null
   turnPaused?: boolean
   control: StudioControlState
   extensionTools: AdvertisedGameTool[]
@@ -1091,6 +1149,9 @@ export class GameSessionHub {
       branch: s.meta.branch ?? null,
       device: s.meta.device ?? null,
       distDir: s.meta.distDir ?? null,
+      distRelease: s.meta.distRelease ?? null,
+      distBuiltAt: s.meta.distBuiltAt ?? null,
+      distWarning: s.meta.distWarning ?? null,
       ...(s.kind === 'headless' ? { turnPaused: s.headless?.turnState === 'paused' } : {}),
       control: s.control.status(),
       extensionTools: s.extensionTools,
@@ -1309,7 +1370,12 @@ export class GameSessionHub {
           const wrapped = awaitPromise
             ? `(async () => { const engine = globalThis.engine; return await (${expr}); })()`
             : `(() => { const engine = globalThis.engine; return (${expr}); })()`
-          const val = await record.headless.page.evaluate(wrapped)
+          const running = record.headless.page.evaluate(wrapped)
+          // Playwright sets no limit on evaluate. One the caller asked for is kept here; the page itself is not interrupted.
+          let timer: NodeJS.Timeout | undefined
+          const val = await (params.timeoutMs === undefined ? running : Promise.race([running, new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`Game command "eval" timed out after ${timeoutMs} ms`)), timeoutMs)
+          })]).finally(() => clearTimeout(timer)))
           const serialized = JSON.stringify(val ?? null)
           if (serialized && serialized.length > 64_000) return { value: serialized.slice(0, 64_000), truncated: true }
           return { value: val ?? null }
@@ -1509,15 +1575,16 @@ export class GameSessionHub {
       const engineDir = worktreePath ? join(resolve(worktreePath), 'engine') : ENGINE_ROOT
       let baseUrl = url
       let dist: string | null = null
+      let distInfo: SfDistInfo | null = null
       let servedFrom = ''
       let servedCommit: string | null | undefined = null
       let usedOverlay = false
       if (staticSf) {
         dist = await resolveSfDist(distDir, engineDir)
-        const hasLocalDist = existsSync(join(engineDir, 'dist-sf', 'sf', 'index.html'))
+        distInfo = await inspectSfDist(dist, dirname(engineDir))
         const main = await mainCheckoutRoot()
         const inWorktree = Boolean(worktreePath) || (main !== null && resolve(main) !== REPO_ROOT)
-        usedOverlay = overlay === true || (overlay !== false && !distDir && inWorktree && !hasLocalDist)
+        usedOverlay = shouldUseSfOverlay({ engineDir, distDir, overlay, inWorktree })
         if (usedOverlay) {
           const { overlay: startSfOverlay } = await import(pathToFileURL(join(ENGINE_ROOT, 'test', 'sf-overlay.mjs')).href)
           ownedSite = await startSfOverlay(dist, engineDir, { extraHandler: studioModuleHandler(engineDir) })
@@ -1599,6 +1666,7 @@ export class GameSessionHub {
           dpr: preset.dpr,
           safeArea: preset.safeArea,
           distDir: dist,
+          ...distInfo,
         },
         extensionTools: [],
         pending: new Map(),
