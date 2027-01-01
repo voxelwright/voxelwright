@@ -312,7 +312,7 @@ html[data-vx-solid="1"] #realm .float .gimbal-ring .gr-bevel { stroke: #c6dae6; 
 #realm[data-hud="wheel"] .tools { display: none; }
 /* The weapon pod (#1329, #1376): a razor-slim machined smoked-glass strip top right, as tall as the health strip
    (--hud-strip-h): "<mag> / ∞ · NAME" on one line and the tool's voxel silhouette after it. No key badge (the wheel's
-   key is said in its title and to a reader) and no accuracy word (the crosshair shows spread). Gone while holstered, so
+   key is said in its title, to a reader, and beside it until first used: wheel-cue.ts) and no accuracy word (the crosshair shows spread). Gone while holstered, so
    a peaceful walk shows only the minimap. It stands left of the Settings gear while the gear shows, and in the corner
    while play holds the pointer. */
 html[data-hud] { --wp-right: calc(var(--vx-hud-edge-right, 9px) + 38px); --wp-top: var(--vx-hud-edge-top, 9px); --hud-strip-h: 28px; }
@@ -360,6 +360,12 @@ html:not(.first)[data-hud="wheel"].holstered #realm .held { display: none !impor
 #realm .held .ic .tool-ic { inline-size: 44px; block-size: 22px; fill: var(--vx-hw-ink, #eef2f5); opacity: 0.92; }
 #realm .held .ic .tool-glyph { inline-size: 18px; block-size: 18px; }
 #realm .held:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
+/* The wheel's key, left of the strip until the wheel has been opened once (wheel-cue.ts): the look of the line that names
+   the phone's (hud-enter.ts), as tall as the strip. */
+#realm .wheel-cue { position: absolute; top: var(--wp-top); right: calc(var(--wp-right) + var(--held-w, 0px) + 8px); box-sizing: border-box; block-size: var(--hud-strip-h, 28px); margin: 0 var(--hud-inset, 0px) 0 0; display: flex; align-items: center; gap: 7px; padding: 0 10px; border-radius: 8px; background: rgb(12 16 24 / 0.78); color: #f1f4f8; font: 600 13px/1.2 system-ui, sans-serif; letter-spacing: 0; text-transform: none; white-space: nowrap; pointer-events: none; }
+#realm .wheel-cue kbd { min-inline-size: 22px; padding: 3px 6px; border-radius: 5px; background: #e9edf3; color: #10141c; font: 700 12px/1 system-ui, sans-serif; text-align: center; }
+#realm .wheel-cue :empty { display: none; }
+#realm .wheel-cue[hidden] { display: none; }
 /* On a desk the pod carries the magazine: the shooter's separate read-out is for touch and the other HUD styles. */
 @media (pointer: fine) { html[data-hud="wheel"] #realm [data-panel="ammo-vitals"] { display: none !important; } }
 #realm .toolkey { touch-action: none; }
