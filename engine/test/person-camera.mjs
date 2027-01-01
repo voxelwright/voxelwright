@@ -133,6 +133,56 @@ const motor = (legs, by) => {
   return (t) => { const u = Math.max(0, Math.min(2399, t * 600)), i = Math.floor(u); return way[i] + (way[i + 1] - way[i]) * (u - i) }
 }
 const GO_BACK = motor([[0.3, 70], [1.3, -70]], 400), GO_OFF = motor([[0.5, 70]], 300)
+// Sprint away and straight back at the eye, the view left alone (#3165). Through a hole the size of a doorway the way back was clear all along, and at 30 Hz
+// the eye was 4.6 cells from the head with nobody drawn for 0.57 s: it kept to what a way beside it had said of a wall long gone by.
+// `whole`: the feet are in the picture too, where there is room for that (32 cells). Through the hole at 30 Hz the eye still comes within 14 cells, and the
+// hips are below the picture for 9 frames (25 before).
+const inPicture = ({ eye, yaw, pitch, head }, high) => {
+  const cp = Math.cos(pitch), sp = Math.sin(pitch), c = Math.cos(yaw), s = Math.sin(yaw), tall = Math.tan(29 * PI / 180)
+  const d = [head[0] - eye[0], head[1] - EYES + high - eye[1], head[2] - eye[2]], on = (a) => a[0] * d[0] + a[1] * d[1] + a[2] * d[2], deep = on([s * cp, sp, -c * cp])
+  return deep > 1 && Math.abs(on([c, 0, s])) < deep * tall * 16 / 9 && Math.abs(on([-s * sp, cp, c * sp])) < deep * tall
+}
+const THERE_AND_BACK = motor([[1, 70], [2, -70], [3.1, 0]], 300)
+const HOLE = [box(900, 993, F, F + 60, 1040, 1043), box(1007, 1100, F, F + 60, 1040, 1043), box(993, 1007, F + 24, F + 60, 1040, 1043)]
+for (const [where, boxes, whole] of [['in the open', [], true], ['through a doorway-sized hole', HOLE, false]]) for (const hz of [30, 60, 120]) {
+  let undrawn = 0
+  const r = play({ dts: [1 / hz], at: (t) => [1000, 1000 + THERE_AND_BACK(t)], yaw: () => PI, seconds: 3.9, kind: world(...boxes), grounded: true, set(me) { me.weapon = { shoulder: true } }, draw(me, figures) { if (!me.visible || figures.length !== 1) undrawn++ } })
+  const out = (high) => r.rows.filter((row) => !inPicture(row, high)).length, head = out(18), hips = out(9), feet = out(0)
+  check(!undrawn && !head && hips <= (!whole && hz === 30 ? 9 : 0) && (!whole || !feet), `back at the eye ${where} at ${hz} Hz: ${undrawn} frames undrawn, out of the picture head ${head}, hips ${hips}, feet ${feet}, nearest ${r.near.toFixed(1)} cells`)
+  smoothly(`back at the eye ${where} at ${hz} Hz`, r)
+}
+// What a first try at #3165 made worse: it did not look ahead at a wall behind somebody who backs or runs at the eye, or stopped short of them. Nothing here
+// may get worse than it was before that: so many frames with nobody drawn, so many with something between the eye and the head, and the longest way the
+// eye goes in a frame (m, and 1 cm). They are what was measured then, not what is good.
+// (Backing into a wall aslant needs the core's own world: `kits/test/person-camera-course.ts`.)
+const noWorse = (what, { undrawn, behind, step }, most) => check(undrawn <= most[0] && behind <= most[1] && step <= most[2] + 0.01, `no worse than it was, ${what}: ${undrawn} frames undrawn (${most[0]}), ${behind} behind something (${most[1]}), ${step.toFixed(3)} m in a frame (${most[2]})`)
+const stepOf = (eyes) => Math.max(...eyes.slice(1).map((e, i) => Math.hypot(...e.map((v, a) => v - eyes[i][a])) / 10))
+const shutting = motor([[0.2, -45], [2.4, 0]], 300), gun = (me) => { me.weapon = { shoulder: true } }
+let shuts = 0
+for (const [what, most, o] of [
+  // Away and back through the hole from nearer to it, looking further down, in uneven frames: main draws them all along.
+  ['away and back through a hole, 16, 67, 16 and 50 ms', [0, 0, 0.946], { dts: [0.016, 0.067, 0.016, 0.05], at: (t) => [1000, 1020 + THERE_AND_BACK(t)], pitch: () => -0.3, seconds: 3.9, kind: world(...HOLE), set: gun }],
+  ['away and back through a hole, 25, 40, 35 and 30 ms', [0, 0, 0.551], { dts: [0.025, 0.04, 0.035, 0.03], at: (t) => [1000, 1020 + THERE_AND_BACK(t)], pitch: () => -0.3, seconds: 3.9, kind: world(...HOLE), set: gun }],
+  // A walk back past the end of a wall aslant: main draws them all along.
+  ['walking past a wall aslant, 60 Hz', [0, 0, 0.081], { dts: [1 / 60], at: (t) => [1000, 1100 - 14.4 * t], yaw: () => PI - 0.25, seconds: 8.75, kind: world((x, y, z) => x < 995 && z - x < 6 && z - x > 2) }],
+  // Backing at a gap that closes behind the eye, a wall past it: on main nothing comes between.
+  ...[[30, [0, 0, 0.158]], [60, [0, 0, 0.076]]].map(([hz, most]) => [`backing at a gap that closes, ${hz} Hz`, most, { dts: [1 / hz], at: (t) => [1000, 1105 + shutting(t)], seconds: 3.9, set: (me, t) => { shuts = t },
+    kind: world(box(930, 1070, F, F + 60, 970, 973), (x, y, z) => z >= 990 && z < 993 && x < 990 + Math.min(20, Math.floor(20 * Math.max(0, shuts - 2.3)))) }]),
+]) {
+  let undrawn = 0
+  shuts = 0
+  const r = play({ yaw: () => PI, grounded: true, ...o, draw(me, figures) { if (!me.visible || figures.length !== 1) undrawn++ } })
+  noWorse(what, { undrawn, behind: r.rows.filter((row) => row.wall > 0 || row.in).length, step: stepOf(r.rows.filter((row) => row.t > 0.3).map((row) => row.eye)) }, most)
+}
+// Sprinting backwards from under an awning 2.2 m up (#3165). The nearest ways had all the looks of every frame, so one further round was never looked along
+// again: long after the awning the eye was still kept in by what it had said. At 30 Hz it was 0.4 cells from the head, with nobody drawn (101 frames of 121), for as long as the
+// sprint went on. In the uneven frames it came out again, and a first try at #3165 kept it at 17 cells there: no worse than that was before, and out at the end.
+for (const [what, dts, most] of [['30 Hz', [1 / 30], null], ['17, 67, 17 and 50 ms', [1 / 60, 1 / 15, 1 / 60, 1 / 20], [16, 0, 0.816]]]) {
+  let undrawn = 0, back = 0
+  const r = play({ grounded: true, dts, at: (t) => [1000, 1132 - 70 * t], yaw: () => PI, pitch: () => -0.4, seconds: 4.05, kind: world(box(980, 1030, F + 22, F + 25, 1050, 1070)), held: (k) => k === 'KeyS' || k === 'ShiftLeft', draw(me, figures) { back = me.back; if (!me.visible || figures.length !== 1) undrawn++ } })
+  if (most) noWorse(`backing from under an awning, ${what}`, { undrawn, behind: r.rows.filter((row) => row.wall > 0 || row.in).length, step: stepOf(r.rows.filter((row) => row.t > 0.3).map((row) => row.eye)) }, most)
+  check(back > 50 && undrawn <= 32, `backing from under an awning, ${what}: the eye is ${back.toFixed(1)} cells back three seconds after it (54 is its place), ${undrawn} frames undrawn (32)`)
+}
 // A wall climb swings the body back 6 cells for about a tenth of a second and on again (#3096). The eye looked ahead along that, came in onto the
 // runner, and nobody was drawn. person.ts says when a climbing recording has the body, and then nothing is looked ahead along. `climb` is
 // `footEye` on its own, the head going where such a climb takes it and the eye behind it (yaw PI on the desk's camera).
