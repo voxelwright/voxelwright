@@ -268,6 +268,12 @@ for (const gap of [20, 28, 36]) for (const [hz, most] of [[30, 6], [60, 4], [120
   const r = offRoof({ hz, gap, kind: world(...ROOF, box(900, 1100, F, F + 64, 800, 996 - gap), box(900, 1100, F, F + 30, 960, 1000)) })
   check(!r.lost && !r.missing && !r.ledge && r.step < most && !r.inside, `off a roof, the next one ${gap / 10} m on, ${hz} Hz: behind the roof ${r.lost} frames, undrawn ${r.missing}, the next ledge out of sight ${r.ledge}, most in a frame ${r.step.toFixed(1)} cells (under ${most}), nearest ${r.near.toFixed(1)}`)
 }
+// Down a gap of 1.2 or 1.6 m the eye has to come right up, as the runner lands there. Not as near as that, it was behind the edge for 0.15 s and then jumped. (The next
+// ledge, straight above them, is out of sight for a moment all the same.)
+for (const gap of [12, 16]) for (const hz of [30, 60, 120]) {
+  const r = offRoof({ hz, gap, kind: world(...ROOF, box(900, 1100, F, F + 64, 800, 996 - gap), box(900, 1100, F, F + 30, 960, 1000)) })
+  check(!r.lost && !r.missing && r.step < 5 && !r.inside, `off a roof into a gap of ${gap / 10} m, ${hz} Hz: behind the roof ${r.lost} frames, undrawn ${r.missing}, most in a frame ${r.step.toFixed(1)} cells (under 5), nearest ${r.near.toFixed(1)}`)
+}
 // Where nothing would come between, a fall changes nothing: off a flat roof onto one 1.4 m lower, along the edge and off it, and running downhill, which is no fall though the body
 // goes down and its feet leave the ground for a moment (`hops`). The numbers are what was measured before the eye looked along a fall: the nearest, the mean and the most in a frame (cells).
 const asBefore = (what, r, was) => {

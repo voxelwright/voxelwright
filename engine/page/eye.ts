@@ -171,8 +171,8 @@ const SIGHT = 3, SIGHT_NEAREST = 5
 /** A fall: how far under the head the feet are and how far to each side the body goes (cells), and how fast it gains speed (cells/s2). */
 const FEET = 16, SIDE = 2, UP_ON = 4, GAINS = 98
 /** How finely and how far ahead a fall is looked along, and how long before something would hide the runner the eye has to be in front of it (seconds). Less time
- *  in the air than `HOP` is no fall: running downhill and down stairs, the feet leave the ground all the time. For a fall the eye comes no nearer than `LANDS` (cells). */
-const FALL_STEP = 0.05, FALL_MOST = 0.55, FALL_LEAD = 0.35, HOP = 0.5, LANDS = 20
+ *  in the air than `HOP` is no fall: running downhill and down stairs, the feet leave the ground all the time. For what is only on the way down the eye comes no nearer than `PASSES` (cells). */
+const FALL_STEP = 0.05, FALL_MOST = 0.55, FALL_LEAD = 0.35, HOP = 0.5, PASSES = 20
 
 export interface FootEye {
   /** How much of the way from `head` out by `off` the eye is this frame (0 to 1). `sight`: the way it looks, while someone takes aim along it.
@@ -322,9 +322,10 @@ export function footEye(stands: StandsFn): FootEye {
       while (down > y && !stands(x, down - 1 - FEET, z)) down--
       const lands = down > y
       if (lands) y = down
-      const more = COME * Math.max(0, t - FALL_LEAD)
-      for (let s = 1; y < head[1] && s < far + CLEAR && Math.max(LANDS, s - CLEAR) + more < least; s += STRIDE) {
-        if (stands(x + off[0] / far * s, y + off[1] / far * s, z + off[2] / far * s)) least = Math.max(LANDS, s - CLEAR) + more
+      // (Where it lands it stays, and there the eye has to come as near as that takes.)
+      const more = COME * Math.max(0, t - FALL_LEAD), nearest = lands ? GONE : PASSES
+      for (let s = 1; y < head[1] && s < far + CLEAR && Math.max(nearest, s - CLEAR) + more < least; s += STRIDE) {
+        if (stands(x + off[0] / far * s, y + off[1] / far * s, z + off[2] / far * s)) least = Math.max(nearest, s - CLEAR) + more
       }
       if (lands) return flown + t < HOP ? most : least
     }
