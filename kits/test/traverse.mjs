@@ -428,11 +428,18 @@ for (const own of [false, true]) {
     const last = r.rows.findLastIndex((s) => s.take === 'ledgeClimb'), rows = last < 0 ? [] : r.rows.slice(last + 1, last + 1 + frames), from = rows[0]?.at
     return from ? { air: rows.filter((s) => s.off !== false).length, up: Math.max(...rows.map((s) => s.at[1] - from[1])), down: Math.max(...rows.map((s) => from[1] - s.at[1])), back: Math.max(...rows.map((s) => from[2] - s.at[2])), at: from, n: rows.length } : null
   }
-  /** The cells of the blocks a standing walker's own box is in (`BODY`, 3.1 cells over its feet: what its leg holds it clear of), by
-   *  more than a fifth of a cell, which the next step pushes it out of. For how many of the frames after a pull up, and the first of them. */
+  /** How deep a walker's own box is in a block, by the shortest way out, or under 0: `BODY`, 2 cells ahead and behind and 1.5 to each side of
+   *  its middle, turned the way it faces, and from 3.1 cells over its feet (what its leg holds it clear of). */
+  const deepIn = ({ at: [x, y, z], yaw }, [x0, y0, z0, x1, y1, z1]) => {
+    const sin = Math.sin(yaw), cos = Math.cos(yaw), ahead = BODY[0] / 2, side = BODY[2] / 2, off = [(x0 + x1) / 2 - x, (z0 + z1) / 2 - z]
+    return Math.min(y + 3.1 + BODY[1] - y0, y1 - y - 3.1, ...[[1, 0], [0, 1], [sin, cos], [cos, -sin]].map(([a, b]) =>
+      ahead * Math.abs(a * sin + b * cos) + side * Math.abs(a * cos - b * sin) + (x1 - x0) / 2 * Math.abs(a) + (z1 - z0) / 2 * Math.abs(b) - Math.abs(off[0] * a + off[1] * b)))
+  }
+  /** Whether that box is in any of them by more than a fifth of a cell, which the next step pushes it out of: for how many of the frames after
+   *  a pull up, and the first of them. */
   const stuckIn = (r, blocks, frames = 30) => {
-    const last = r.rows.findLastIndex((s) => s.take === 'ledgeClimb'), rows = last < 0 ? [] : r.rows.slice(last + 1, last + 1 + frames), slack = 0.2
-    const hit = rows.filter(({ at: [x, y, z] }) => blocks.some(([x0, y0, z0, x1, y1, z1]) => x + 2 > x0 + slack && x - 2 < x1 - slack && z + 1.5 > z0 + slack && z - 1.5 < z1 - slack && y + 17.1 > y0 + slack && y + 3.1 < y1 - slack))
+    const last = r.rows.findLastIndex((s) => s.take === 'ledgeClimb'), rows = last < 0 ? [] : r.rows.slice(last + 1, last + 1 + frames)
+    const hit = rows.filter((s) => blocks.some((block) => deepIn(s, block) > 0.2))
     return hit.length ? `in something for ${hit.length} of ${rows.length} frames after, first at ${hit[0].at.map((v) => v.toFixed(1))}` : ''
   }
   const tell = (a) => (a ? `let go at ${a.at[1].toFixed(1)}, then ${a.air} frames in the air, up ${a.up.toFixed(1)}, down ${a.down.toFixed(1)}, back ${a.back.toFixed(1)}` : 'no pull up')
@@ -562,9 +569,8 @@ for (const own of [false, true]) {
     const loose = ends({ frames: 240, keys: between(20, 60), blocks: [...canopy, [-60, 0, 7, 60, 50, 40]] }), back = Math.min(...loose.rows.map((s) => s.at[2]))
     assert.ok(near(loose, 0) && back > -3.5, `under a canopy that is not joined to the wall, not back to its lip: ${told(loose)}, back to ${back.toFixed(1)}`)
     // And no lip is hung from where the body would be in something beside it.
-    const block = [1, -29, 150, 4, -10, 151], beside = ends({ floor: 100, frames: 240, keys: (i) => (i > 144 ? [] : [...FAST, ...(i === 144 ? ['Space'] : [])]), blocks: [[-60, -30, 100, 60, -29, 400], ...eave, block] })
-    const inIt = ([x, y, z]) => x + 2 > block[0] && x - 2 < block[3] && z + 1.5 > block[2] && z - 1.5 < block[5] && y + 3 < block[4]
-    assert.ok(beside.end.take === 'ledgeHang' && !inIt(beside.end.at), `beside a block they hang clear of it: ${told(beside)}`)
+    const block = [1, -29, 149, 4, -10, 150], beside = ends({ floor: 100, frames: 240, keys: (i) => (i > 144 ? [] : [...FAST, ...(i === 144 ? ['Space'] : [])]), blocks: [[-60, -30, 100, 60, -29, 400], ...eave, block] })
+    assert.ok(beside.end.take === 'ledgeHang' && deepIn(beside.end, block) <= 0, `beside a block they hang clear of it: ${told(beside)}`)
   }
 
   // Where a pull up ends the walker can stand, by the clip that is shipped as by the ruler. `tops`: the top of each cell from the lip in.
@@ -605,17 +611,17 @@ for (const own of [false, true]) {
 // What the hands take hold of from the air, and what they leave. Here there is no core: `solid(ahead, up)` says what stands there, `up` over the feet.
 {
   const AIR = 300
-  const catches = (solid, { off = true, space = () => true, crouch = () => false, wish = [0, -1], wants = () => wish, seconds = 3 } = {}) => {
+  const catches = (solid, { off = true, x0 = 0, moves = RULED, space = () => true, crouch = () => false, wish = [0, -1], wants = () => wish, seconds = 3 } = {}) => {
     const columns = (x, y0, z, dx, dz, steps, lanes, gap) => {
       const out = new Uint32Array(steps * lanes * 3)
       for (let lane = 0; lane < lanes; lane++) for (let i = 0; i < steps; i++) {
-        const ahead = Math.floor(-(z + dz * i + dx * (lane - (lanes - 1) / 2) * gap))
-        for (let n = 0; n < 96; n++) if (solid(ahead, y0 + n - AIR)) out[(lane * steps + i) * 3 + (n >> 5)] |= 1 << (n & 31)
+        const by = (lane - (lanes - 1) / 2) * gap, ahead = Math.floor(-(z + dz * i + dx * by)), aside = Math.floor(x + dx * i - dz * by)
+        for (let n = 0; n < 96; n++) if (solid(ahead, y0 + n - AIR, aside)) out[(lane * steps + i) * 3 + (n >> 5)] |= 1 << (n & 31)
       }
       return out
     }
-    const t = createTraverse({ columns, takes: () => RULED, jump: () => 38 }), takes = [], hands = []
-    let at = [0, AIR, 0], speed = [0, -20, off ? -10 : 0], yaw = 0, end = null
+    const t = createTraverse({ columns, takes: () => moves, jump: () => 38 }), takes = [], hands = []
+    let at = [x0, AIR, 0], speed = [0, -20, off ? -10 : 0], yaw = 0, end = null
     for (let i = 0; i < seconds * 60 && !end; i++) {
       const said = t.step(1 / 60, { feet: at, speed, yaw, wish: wants(i), jump: space(i), pressed: space(i) && !space(i - 1), crouch: crouch(i), off, top: 70 })
       // (Till it takes hold of something it stays where it is: what is asked is what is in reach from there.)
@@ -648,6 +654,21 @@ for (const own of [false, true]) {
   const byBeam = catches((ahead, up) => (ahead >= 5 && up < 21) || (ahead >= 7 && up < 28) || (ahead === 11 && up >= 34 && up < 37) || (ahead >= 13 && up < 43), { seconds: 8 })
   const byShelf = catches((ahead, up) => (ahead >= 5 && up < 21) || (ahead >= 7 && up < 28) || (ahead >= 14 && up < 35) || (ahead === 18 && up >= 41 && up < 44), { seconds: 8 })
   for (const r of [byBeam, byShelf]) assert.ok(r.grounded && r.up === 28, `onto the flat ledge: ${JSON.stringify({ ...r, hands: [...new Set(r.hands.map(([, up]) => up))] })}`)
+  // The body is longer ahead than it is wide, and turns to the wall. Hung from the lip its front is 3.2 cells ahead and stood up on the roof
+  // 12.4, and its sides are 1.5 off its middle. A thing it would reach into by less than half a cell there keeps it from the lip, or from
+  // the roof; one half a cell off its side keeps it from neither. (A box that does not turn told all four the other way.)
+  {
+    const roof = eave(21), onto = (c) => c.takes.join() === 'ledgeHang,ledgeClimb' && c.hands[0][1] === 21 && c.grounded && Math.abs(c.up - 25) < 0.5
+    const further = { ...RULED, ledgeClimb: { ...RULED.ledgeClimb, way: RULED.ledgeClimb.way.map((v, i) => (i % 3 ? v : v + 0.4)) } }
+    const told = (c) => JSON.stringify({ ...c, hands: c.hands[0] })
+    assert.ok(onto(catches(roof)) && onto(catches(roof, { x0: 0.5 })) && onto(catches(roof, { moves: further })), 'with nothing by it they hang from the lip, and get up')
+    const wall = catches((ahead, up) => roof(ahead, up) || (ahead === 3 && up >= 5 && up < 9)), beam = catches((ahead, up) => roof(ahead, up) || (ahead === 12 && up >= 35 && up < 38), { moves: further })
+    assert.ok(wall.hands.every(([, up]) => up !== 21), `nobody hangs from the lip with their front in a thing ahead: ${told(wall)}`)
+    assert.ok(!onto(beam) && !(beam.grounded && beam.up < 35 && beam.ahead > 9.7), `nor is pulled up with it in a beam: ${told(beam)}`)
+    const post = catches((ahead, up, aside) => roof(ahead, up) || (ahead === 1 && aside === 2 && up >= 5 && up < 12), { x0: 0.5 }), flue = catches((ahead, up, aside) => roof(ahead, up) || (ahead === 10 && aside === 2 && up >= 35 && up < 38), { x0: 0.5 })
+    assert.ok(onto(post), `beside a post their side is clear of they hang from the lip: ${told(post)}`)
+    assert.ok(onto(flue), `and beside a flue it is clear of they are pulled up: ${told(flue)}`)
+  }
   const steep = catches(eave(21, { rise: 2.6 }))
   assert.ok(steep.takes[0] === 'ledgeHang' && !steep.takes.includes('ledgeClimb') && steep.grounded !== true, `nobody is lifted onto a roof too steep to stand on: ${JSON.stringify({ ...steep, hands: 0 })}`)
   const low = catches(eave(21, { over: 12 }))

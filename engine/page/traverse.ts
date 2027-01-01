@@ -82,9 +82,9 @@ export interface Asks {
 const STEPS = 72, LANES = 9, MIDDLE = 4, DOWN = 44, ROWS = 96
 /** What the legs step up by themselves, and what a standing body needs over its feet. */
 const STEP_UP = 4, STANDS = 18
-/** The box of one who stands (person.ts `BODY`, which does not turn): from its middle to its sides along x and along z, and the cells
- *  over its feet that it is in. Under those its leg holds it clear. */
-const BOX = { x: 2, z: 1.5, from: 3, to: STANDS } as const
+/** The box of one who stands or hangs (person.ts `BODY`), which turns with the way they face: from its middle to its front and to its sides,
+ *  and the cells over its feet that it is in. Under those its leg holds it clear. */
+const BOX = { ahead: 2, side: 1.5, from: 3, to: STANDS } as const
 /** The steepest roof a body pulls itself up onto by its lip: how many cells it rises in one (about 56 degrees: by where
  *  its cells fall, one a little steeper may still do). */
 const STEEP = 1.5
@@ -169,13 +169,18 @@ export class Section {
   }
 }
 
-/** Whether the whole box of one who stands with their feet at `x`, `y`, `z` is in no cell. */
-function boxClear(columns: Columns, x: number, y: number, z: number): boolean {
-  const x0 = Math.floor(x - BOX.x), z0 = Math.floor(z - BOX.z), wide = Math.ceil(x + BOX.x) - x0, deep = Math.ceil(z + BOX.z) - z0
+/** Whether the whole box of one with their feet at `x`, `y`, `z`, who faces the unit way `dx`, `dz`, is in no cell. */
+function boxClear(columns: Columns, x: number, y: number, z: number, dx: number, dz: number): boolean {
+  const ax = Math.abs(dx), az = Math.abs(dz), far = BOX.ahead * ax + BOX.side * az, across = BOX.ahead * az + BOX.side * ax
+  const x0 = Math.floor(x - far), z0 = Math.floor(z - across), wide = Math.ceil(x + far) - x0, deep = Math.ceil(z + across) - z0
   const found = columns(x0 + 0.5, Math.round(y) + BOX.from, z0 + deep / 2, 1, 0, wide, deep, 1)
   if (!found) return false
-  const rows = (1 << (BOX.to - BOX.from)) - 1
-  for (let i = 0; i < wide * deep; i++) if (found[i * 3] & rows) return false
+  // (Turned off the grid, it leaves the corners of that free: a cell counts that it reaches into at all.)
+  const rows = (1 << (BOX.to - BOX.from)) - 1, half = (ax + az) / 2
+  for (let j = 0; j < deep; j++) for (let i = 0; i < wide; i++) {
+    const cx = x0 + i + 0.5 - x, cz = z0 + j + 0.5 - z
+    if (found[(j * wide + i) * 3] & rows && Math.abs(cx * dx + cz * dz) < BOX.ahead + half && Math.abs(cz * dx - cx * dz) < BOX.side + half) return false
+  }
   return true
 }
 
@@ -202,7 +207,7 @@ function standsPast(columns: Columns, s: Section, take: Take): number {
   if (flat) return up > 0 && up <= 3 ? up : 0
   if (!(up <= near + 3)) return NaN
   up = Math.max(0, up)
-  return boxClear(columns, x, at[1] + up, z) ? up : NaN
+  return boxClear(columns, x, at[1] + up, z, s.dx, s.dz) ? up : NaN
 }
 
 /** Whether the next top is higher than a roof's may be over any of those before it, each a cell from the last. (From cell to cell alone,
@@ -899,7 +904,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const lip = lipOf(section, best), face = lip === best ? into : square(section, lip.step, lip.h - 1)
     if (lip !== best && face && face[0] * way[0] + face[1] * way[1] >= 0.5) {
       const hands = section.place(lip.step, 0, lip.h), x = hands[0] - face[0] * HANGS.out, y = Math.round(hands[1] - HANGS.under), z = hands[2] - face[1] * HANGS.out, found = columns(x, y, z, 1, 0, 1, 1, 1)
-      if (found && (found[0] & ((1 << STANDS) - 1)) === 0 && boxClear(columns, x, y, z)) { const move = climb(hands, face, true); if (move) return move }
+      if (found && (found[0] & ((1 << STANDS) - 1)) === 0 && boxClear(columns, x, y, z, face[0], face[1])) { const move = climb(hands, face, true); if (move) return move }
     }
     return climb(at, into, true)
   }
