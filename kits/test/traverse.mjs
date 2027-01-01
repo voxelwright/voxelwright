@@ -588,6 +588,9 @@ for (const own of [false, true]) {
   // (Passed over for the beam's own top, they hopped into it and fell.)
   const byBeam = catches((ahead, up) => (ahead >= 5 && up < 21) || (ahead >= 7 && up < 28) || (ahead === 11 && up >= 34 && up < 37) || (ahead >= 13 && up < 43), { seconds: 8 })
   assert.ok(byBeam.grounded && byBeam.up >= 43 && byBeam.hands.some(([, up]) => up === 28), `by a ledge with a beam over it, up onto the roof: ${JSON.stringify({ ...byBeam, hands: [...new Set(byBeam.hands.map(([, up]) => up))] })}`)
+  // But not before one that the whole body has room on: a shelf to climb onto comes before the higher top behind it with a beam over it.
+  const byShelf = catches((ahead, up) => (ahead >= 5 && up < 21) || (ahead >= 7 && up < 28) || (ahead >= 14 && up < 35) || (ahead === 18 && up >= 41 && up < 44), { seconds: 8 })
+  assert.ok(byShelf.grounded && byShelf.up === 28, `onto the shelf there is room on: ${JSON.stringify({ ...byShelf, hands: [...new Set(byShelf.hands.map(([, up]) => up))] })}`)
   const steep = catches(eave(21, { rise: 2.6 }))
   assert.ok(steep.takes[0] === 'ledgeHang' && !steep.takes.includes('ledgeClimb') && steep.grounded !== true, `nobody is lifted onto a roof too steep to stand on: ${JSON.stringify({ ...steep, hands: 0 })}`)
   const low = catches(eave(21, { over: 12 }))

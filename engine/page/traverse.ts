@@ -570,7 +570,7 @@ function onWall(columns: Columns, takes: Takes, face: Vec3, into0: [number, numb
   const look = () => section.look(columns, [hands[0] - into[0] * 12, hands[1], hands[2] - into[1] * 12], into[0], into[1], -30)
   const faceAt = (h: number, lane = MIDDLE): number => { for (let i = 2; i < 24; i++) if (section.solid(lane, i, h)) return i; return NaN }
   const holdsOver = (most: number): Holds | null => {
-    let best: Holds | null = null
+    let best: Holds | null = null, ranks = 0
     for (let h = HOP.least; h <= most; h++) for (const aside of [0, -2, 2, -4, 4]) for (let i = 3; i < 23; i++) {
       const lane = MIDDLE + aside
       if (!section.solid(lane, i, h - 1) || section.solid(lane, i - 1, h - 1) || !section.clear(lane, i, h, h + 3) || !section.clear(lane, i - 1, h, h + 3)) continue
@@ -578,14 +578,15 @@ function onWall(columns: Columns, takes: Takes, face: Vec3, into0: [number, numb
       let through = false
       for (let up = 0; up < h - 1; up++) if (section.solid(lane, Math.min(i, 12) - 5, up)) through = true
       if (through) continue
-      // (The way on may go by one that only its middle has room on. Whether the whole body has is asked where it climbs.)
-      const stands = !Number.isNaN(standsPast(columns, section, lane, i, h, takes.ledgeClimb, false))
-      const found = { step: i, h, aside, stands }
+      const middle = !Number.isNaN(standsPast(columns, section, lane, i, h, takes.ledgeClimb, false))
+      const found = { step: i, h, aside, stands: middle && !Number.isNaN(standsPast(columns, section, lane, i, h, takes.ledgeClimb)) }
+      // (First a top the whole body has room on, then one that only its middle has: nobody climbs there, but the way on may go by it.)
+      const rank = found.stands ? 2 : middle ? 1 : 0
       // (Nor is there a hold where the body has no room to hang from it, or to get there.)
       const to = placeOf(section.place(i, aside, h)), from = placeOf(hands)
       if ([0.25, 0.5, 0.75, 1].some((u) => section.chestIn(from.map((v, a) => v + (to[a] - v) * u - (a === 1 ? 0 : into[a >> 1] * Math.sin(u * Math.PI) * Math.max(0, 12 - i) * 0.4)) as Vec3))) continue
       // The top of the wall is what they are after; short of it, the furthest a hand gets, straight up before aside.
-      if (!best || (stands && !best.stands) || (stands === best.stands && h - Math.abs(aside) > best.h - Math.abs(best.aside))) best = found
+      if (!best || rank > ranks || (rank === ranks && h - Math.abs(aside) > best.h - Math.abs(best.aside))) { best = found; ranks = rank }
       break
     }
     return best
