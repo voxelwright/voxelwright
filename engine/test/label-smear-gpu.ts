@@ -273,6 +273,18 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
           buffer.destroy()
           return { v: [v[0] * W, v[1] * H], unknown: unknown / 48 }
         },
+        /** How much of the whole screen was written as having no past. */
+        async lost() {
+          const row = Math.ceil((w * 4) / 256) * 256, buffer = device.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), enc = device.createCommandEncoder()
+          enc.copyTextureToBuffer({ texture: velocity }, { buffer, bytesPerRow: row }, [w, h])
+          device.queue.submit([enc.finish()])
+          await buffer.mapAsync(GPUMapMode.READ)
+          const raw = new Uint16Array(buffer.getMappedRange())
+          let n = 0
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (table[raw[y * (row / 2) + x * 2]] >= 1.5) n++
+          buffer.destroy()
+          return n / (w * h)
+        },
         destroy() { taa.destroy(); crowd.destroy?.(); for (const t of [colour, velocity, depth, vis0, vis1]) t.destroy() },
       }
     }
@@ -369,6 +381,7 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
     const figures: { scale: number; off: number; unknown: number; moved: number }[] = []
     const pairs: { pair: string; scale: number; told: { v: number[]; unknown: number }[] }[] = []
     const gone: { scale: number; frame: number; off: number }[] = []
+    const passed: { scale: number; plate: number; lost: number }[] = []
     const SCALES = [1, 0.67]
     for (const scale of SCALES) {
       const moving = await makeEye(scale, true), still = await makeEye(scale, true), bare = await makeEye(scale, false), others = [await makeEye(scale, false), await makeEye(scale, false), await makeEye(scale, false), await makeEye(scale, false)]
@@ -420,6 +433,13 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
         gone.push({ scale, frame: k, off: sum / n })
       }
       moving.nameless(false)
+      // The eye shoots past them in one picture, from a metre and a half before them: their plate goes, and the rest of the street keeps its past.
+      const before: Moment = { cam: camera([0, 20.27, -15], 0), at: HOME, says: LINE }, past: Moment = { ...before, cam: camera([0, 20.27, -1.2], 0) }
+      moving.forget(); bare.forget()
+      for (let k = 0; k < 8; k++) { moving.step(before); bare.step(before) }
+      const near = differs(await moving.raw(), await bare.raw(), moving.w)
+      moving.step(past); bare.step(past)
+      passed.push({ scale, plate: (near[2] - near[0] + 1) * (near[3] - near[1] + 1) / (moving.w * moving.h), lost: await moving.lost() - await bare.lost() })
       // Two of one name (and so one seed), and nobody moves.
       const m: Moment = { cam: camera([30, 15, -110], -0.02), at: HOME, says: LINE }, other: Moment = { ...m, at: [HOME[0] + 60, HOME[1], HOME[2]] }
       for (const [pair, [first, second]] of Object.entries({
@@ -452,7 +472,7 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
       }
       eye.destroy(); bare.destroy()
     }
-    return { walks, figures, gone, pairs, hidden, shots, errors: gpuErrors }
+    return { walks, figures, gone, passed, pairs, hidden, shots, errors: gpuErrors }
   }, Boolean(pictures))
 
   for (const [name, png] of result.shots) writeFileSync(join(pictures!, `${name.replaceAll(/[ ,]+/g, '-')}.png`), Buffer.from(png, 'base64'))
@@ -471,6 +491,8 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
   }
   for (const f of result.figures) check(f.unknown === 0 && f.off < OFF && Math.abs(f.moved) > 1, `at ${f.scale}: so does the plate over a voxel figure (${f.off.toFixed(3)} px off of ${f.moved.toFixed(2)}, ${f.unknown} without a past)`)
   for (const g of result.gone) check(g.off <= EDGE, `at ${g.scale}: ${g.frame} after the plate went, the picture there is the one without a plate (${g.off.toFixed(4)})`)
+  // (Half the way to it, the plate is twice as wide and as tall. Something is lost: what it has left is there.)
+  for (const p of result.passed) check(p.lost > p.plate / 2 && p.lost <= p.plate * 4.5, `at ${p.scale}: shooting past a person takes the past from no more than their plate's place (${(p.lost * 100).toFixed(1)}% of the screen, the plate ${(p.plate * 100).toFixed(1)}%)`)
   for (const p of result.pairs) for (const [k, t] of p.told.entries()) {
     const say = `at ${p.scale}: ${p.pair}, the ${k ? 'right' : 'left'} one`
     if (p.pair.includes('not told apart')) check(t.unknown === 1, `${say}: says it has no past, not the other's (${t.unknown} of it; ${t.v.map((v: number) => v.toFixed(2))} px)`)

@@ -2492,21 +2492,25 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
    * What the plate `was` has left since the last picture, written at `o`: the temporal pass has its letters there as the past of
    * the wall behind, and no depth tells them apart. A wall as near as the plate has moved on the screen as the plate would have,
    * standing still; one far off only as its direction did: the rectangle round both holds all between. False when that is no more than where the plate is `now`.
+   * The eye counts as having gone at most half the way to the plate: one that shoots past a person in a picture would else have the
+   * rectangle fill the screen, and everything on it lose its past.
    */
   const leave = (was: PlateDrawn, now: PlateDrawn | null, o: number, view: View, aspect: number, from: View, size: readonly number[]) => {
-    const [x, y, z] = was.foot, e = view.eye, e0 = from.eye
+    const [x, y, z] = was.foot, e0 = from.eye, gone = Math.hypot(view.eye[0] - e0[0], view.eye[1] - e0[1], view.eye[2] - e0[2])
+    const part = Math.min(1, 0.5 * Math.hypot(x - e0[0], y - e0[1], z - e0[2]) / Math.max(gone, 1e-9))
+    const ex = e0[0] + (view.eye[0] - e0[0]) * part, ey = e0[1] + (view.eye[1] - e0[1]) * part, ez = e0[2] + (view.eye[2] - e0[2]) * part
     leftBox[0] = leftBox[1] = Infinity; leftBox[2] = leftBox[3] = -Infinity
-    boxPlate(leftBox, x - e[0], y - e[1], z - e[2], was.wide, was.tall, from, view, aspect)
+    boxPlate(leftBox, x - ex, y - ey, z - ez, was.wide, was.tall, from, view, aspect)
     boxPlate(leftBox, x - e0[0], y - e0[1], z - e0[2], was.wide, was.tall, from, view, aspect)
     nowBox[0] = nowBox[1] = Infinity; nowBox[2] = nowBox[3] = -Infinity
-    if (now) boxPlate(nowBox, now.foot[0] - e[0], now.foot[1] - e[1], now.foot[2] - e[2], now.wide, now.tall, view, view, aspect)
+    if (now) boxPlate(nowBox, now.foot[0] - view.eye[0], now.foot[1] - view.eye[1], now.foot[2] - view.eye[2], now.wide, now.tall, view, view, aspect)
     let any = false
     for (let k = 0; k < 4; k++) {
       const px = 2 / size[k & 1], out = k < 2 ? nowBox[k] - leftBox[k] : leftBox[k] - nowBox[k]
       if (out > LEFT * px) { any = true; leftBox[k] += (k < 2 ? -1 : 1) * LEFT_REACH * px }
     }
     if (!any || leftBox[0] > 1 || leftBox[1] > 1 || leftBox[2] < -1 || leftBox[3] < -1) return false
-    const ahead = (x - e[0]) * view.forward[0] + (y - e[1]) * view.forward[1] + (z - e[2]) * view.forward[2]
+    const ahead = (x - ex) * view.forward[0] + (y - ey) * view.forward[1] + (z - ez) * view.forward[2]
     const wide = leftBox[2] - leftBox[0], tall = leftBox[3] - leftBox[1], there = nowBox[2] > nowBox[0]
     board.fill(0, o, o + BOARD)
     board[o] = leftBox[0]; board[o + 1] = leftBox[1]; board[o + 4] = leftBox[2]; board[o + 5] = leftBox[3]
