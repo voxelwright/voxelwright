@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { read as readTold } from '../../../engine/page/told.ts'
+import { SF_SPECIALIST_SKINS } from '../../../engine/page/sf-resident-roster.ts'
 import { actions } from '../../../engine/page/actions.ts'
 import {
   CAR_ENTRY_APPROACH_TIMEOUT_S,
@@ -975,25 +976,26 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
       await new Promise((r) => setTimeout(r, 5))
     }
 
-    // Spawn an occupied traffic saloon and stop it so we can enter it through the real street() take cue.
-    const spawnedCiv = st.spawnRacer({ at: [420, 100], heading: 0, road: '100/1/2', lane: 0, s: 320, model: 'saloon', speed: 0 })
-    assert.ok(spawnedCiv, 'spawned occupied traffic car')
+    // Spawn a police saloon and stop it so we can enter it through the real street() take cue.
+    const patrol = st.spawnRacer({ at: [420, 100], heading: 0, road: '100/1/2', lane: 0, s: 320, model: 'saloon', emergency: 'police', speed: 0 })
+    assert.ok(patrol, 'spawned occupied traffic car')
     st.frame(0.05, view)
-    const civSnap = st.snapshot(420, 100, 600).find((c) => c.id === spawnedCiv.id)
-    assert.ok(civSnap, 'traffic car visible in snapshot')
-    const driverSeed = trafficDriverSeed(civSnap.id)
+    const patrolSnap = st.snapshot(420, 100, 600).find((c) => c.id === patrol.id)
+    assert.ok(patrolSnap, 'traffic car visible in snapshot')
+    const driverSeed = trafficDriverSeed(patrolSnap.id)
     const beforeFolk = st.folk(view, simSec)
-    assert.ok(beforeFolk.some((p) => p.seed === driverSeed && p.inCar === true), 'occupied traffic car emits seated NPC driver before entry')
+    assert.ok(beforeFolk.some((p) => p.seed === driverSeed && p.inCar === true && p.sfSpecialist === SF_SPECIALIST_SKINS.patrol), 'officer seated before entry')
 
     // Stand beside the stopped traffic car looking at it and press F (vehicle).
-    feetPos = [civSnap.x, civSnap.y, civSnap.z + 16]
-    const lookView = { eye: [civSnap.x, civSnap.y + 15, civSnap.z + 16], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+    feetPos = [patrolSnap.x, patrolSnap.y, patrolSnap.z + 16]
+    const lookView = { eye: [patrolSnap.x, patrolSnap.y + 15, patrolSnap.z + 16], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
     st.frame(0.05, lookView)
     const takeHandler = inputHandlers.find((h) => h.name === 'take')
     assert.ok(takeHandler, 'street() offered enter cue beside stopped traffic car')
     assert.equal(takeHandler.key(actions.codeOf('vehicle')), true, 'pressing F starts physical car-entry sequence')
     assert.equal(streetCtrl.active, true, 'car-entry controller is now active')
 
+    const patrolTarget = streetCtrl.target
     let sawDriverStillSeatedInOpen = false
     let sawDriverEjectedOnStreet = false
     const donor = loadPack('style-c.chr')
@@ -1072,6 +1074,7 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     // Step a little further after mount to observe the ejected driver fleeing on foot with zero ghost inCar driver.
     for (let step = 0; step < 35; step++) {
       simSec += 0.04
+      streetCtrl.step({ dt: 0.04, groundAt: () => 40 })
       st.frame(0.04, lookView)
       const folkNow = st.folk(view, simSec)
       const npc = folkNow.find((p) => p.seed === driverSeed)
@@ -1102,8 +1105,16 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     ok(`#1405 the displaced driver rises through the doorway before fleeing (largest step ${(10 * largestStep).toFixed(1)} cm in 30 ms)`)
     ok('integrated street(): occupied traffic car plays open->pull->enter, ejects NPC driver onto street fleeing, leaves 0 ghost drivers')
 
+    // The riding player hides any seated NPC until dismount, even after the entry hold ends.
+    assert.equal(streetCtrl.settling, null)
+    const taken = mountedThing
+    mockAlive.mount(null)
+    assert.ok(!st.folk(lookView, simSec).some(p => p.seed === driverSeed && p.inCar), 'no seated driver returns on exit')
+    assert.equal(patrolTarget.hasOccupant(), false, 'the original entry target reflects the handoff')
+    assert.equal(st.entryTargetForThing(taken)?.hasOccupant(), false, 'getting back in needs no second ejection')
+    ok('#3213 the driver seat stays empty after the player gets out')
+
     // Also verify autonomous PayMo robotaxi skips pull and has zero drivers!
-    mountedThing = null
     const spawnedRt = st.spawnRacer({ at: [620, 100], heading: 0, road: '100/1/2', lane: 0, s: 520, model: 'paymo', speed: 0 })
     assert.ok(spawnedRt, 'robotaxi fixture spawned')
     {

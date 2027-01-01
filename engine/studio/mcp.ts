@@ -9,6 +9,7 @@
 //   2. Standalone stdio MCP process (`node engine/studio/mcp.ts [--bridge http://127.0.0.1:5764]`)
 //      configured in `.mcp.json` — proxies to a running Studio Bridge or boots an embedded GameSessionHub
 //      on demand so headless QA works even when no user game tab is open!
+import { Console } from 'node:console'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -653,6 +654,31 @@ function discoverRunningBridge(): RunningServer | null {
   }
 }
 
+/** The console methods that print to stdout, and `time`, whose labels `timeLog` and `timeEnd` look up on the same console. */
+const STDOUT_CONSOLE_METHODS = [
+  'log', 'info', 'debug', 'dir', 'dirxml', 'table', 'trace', 'time', 'timeEnd', 'timeLog', 'count', 'countReset', 'group', 'groupCollapsed', 'groupEnd',
+] as const
+
+/**
+ * Keeps stdout for JSON-RPC alone: one plain line there, such as kit.mjs saying that it waits for the GPU, ends the
+ * agent's connection (#3004). Whatever else this process prints goes to stderr from here on. Returns the one way left to
+ * write to stdout, a message a line. Call it once, and only in a process that is a stdio server: it changes the streams it is given.
+ */
+export function guardStdioJsonRpc(
+  stdout: NodeJS.WritableStream = process.stdout,
+  stderr: NodeJS.WritableStream = process.stderr,
+  consoleObj: Console = console,
+): (payload: unknown) => void {
+  const write = stdout.write.bind(stdout)
+  const writeRpc = (payload: unknown) => { write(JSON.stringify(payload) + '\n') }
+  // One stream for both leaves nowhere to send the rest.
+  if (stdout === stderr) return writeRpc
+  stdout.write = stderr.write.bind(stderr)
+  const quiet = new Console({ stdout: stderr, stderr })
+  for (const method of STDOUT_CONSOLE_METHODS) consoleObj[method] = quiet[method]
+  return writeRpc
+}
+
 /**
  * Standalone stdio MCP proxy/server entrypoint for `.mcp.json`:
  * - If a Studio Bridge is already running on localhost, forwards JSON-RPC to its `/mcp` endpoint
@@ -660,6 +686,7 @@ function discoverRunningBridge(): RunningServer | null {
  * - If no Bridge is running yet, starts a private embedded Bridge automatically so headless QA works zero-setup!
  */
 async function runStdio() {
+  const writeRpc = guardStdioJsonRpc()
   const args = process.argv.slice(2)
   const flag = (name: string) => { const i = args.indexOf(`--${name}`); return i < 0 ? undefined : args[i + 1] }
   let bridgeUrl = flag('bridge')
@@ -698,7 +725,7 @@ async function runStdio() {
   }
 
   const writeRpcError = (id: unknown, code: number, message: string) => {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }) + '\n')
+    writeRpc({ jsonrpc: '2.0', id, error: { code, message } })
   }
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
@@ -738,7 +765,7 @@ async function runStdio() {
       // They never ask the hub, so there is none (`null!`).
       if (msg?.method === 'tools/call' && localTools.some(t => t.name === msg.params?.name)) {
         const reply = await createMcpHandler(null!).handleJsonRpc(msg)
-        if (reply) process.stdout.write(JSON.stringify(reply) + '\n')
+        if (reply) writeRpc(reply)
         return
       }
       const target = await resolveBridge()
@@ -772,7 +799,7 @@ async function runStdio() {
           if (msg.method === 'tools/list' && Array.isArray(reply.result?.tools)) {
             reply.result.tools = [...reply.result.tools.filter((t) => !localTools.some(m => m.name === t.name)), ...localTools]
           }
-          process.stdout.write(JSON.stringify(reply) + '\n')
+          writeRpc(reply)
         } catch {
           if (msg?.id !== undefined) {
             writeRpcError(msg.id, -32603, `Studio bridge returned non-JSON body: ${body.slice(0, 200)}`)

@@ -1,13 +1,15 @@
 // The six ways a tool here let a caller fool themselves, each refused or said (#2872). No GPU, browser or core.wasm.
 // `runners` runs these (runners.test.mjs imports this file); by hand: node engine/test/tooling-guards.test.mjs
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { Console } from 'node:console'
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { Writable } from 'node:stream'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { brotliCompressSync } from 'node:zlib'
@@ -22,6 +24,7 @@ import { openTo } from '../serve/open.ts'
 import { SF_REQUIRED_MODULES, walkSfModules } from '../sf/build.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
 import { STUDIO_MODULE_PREFIX, studioModuleHandler } from '../studio/game-hub.ts'
+import { guardStdioJsonRpc } from '../studio/mcp.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
@@ -1554,4 +1557,164 @@ test('Studio boots though the shader hot-swap does not load or connect (#3004)',
   assert.deepEqual(await bootedStudio('/page/studio/index.ts', {
     hotswap: 'export const createLiveMarchHotSwapTarget = () => ({}), createShaderHotswapClient = () => ({}), connectDevShaderEvents = () => { throw new Error("no events") }',
   }), without)
+})
+
+const GPU_WAIT = '  waiting for a turn on the GPU: held by pid 1'
+/** A stream that keeps what it is sent. */
+const sink = () => {
+  const chunks = []
+  const stream = new Writable({ write(chunk, _encoding, done) { chunks.push(chunk); done() } })
+  return { stream, take: () => Buffer.concat(chunks.splice(0)).toString() }
+}
+
+test('the stdio MCP server keeps stdout for JSON-RPC, and what else is printed goes to stderr once (#3004)', async () => {
+  const out = sink(), err = sink()
+  const fake = new Console(out.stream, err.stream)
+  const writeRpc = guardStdioJsonRpc(out.stream, err.stream, fake)
+  const printed = (print, expected) => {
+    print()
+    const text = err.take()
+    if (expected instanceof RegExp) assert.match(text, expected)
+    else assert.equal(text, expected)
+    assert.equal(out.take(), '', `${print} reached stdout`)
+  }
+  printed(() => fake.log(GPU_WAIT), GPU_WAIT + '\n')
+  printed(() => fake.info('info %d', 1), 'info 1\n')
+  printed(() => fake.debug('debug'), 'debug\n')
+  printed(() => fake.dir({ a: 1 }), '{ a: 1 }\n')
+  printed(() => fake.dirxml('xml'), 'xml\n')
+  printed(() => fake.table([{ a: 1 }]), /^┌[^]*┘\n$/)
+  printed(() => fake.trace('here'), /^Trace: here\n/)
+  printed(() => fake.count('c'), 'c: 1\n')
+  printed(() => { fake.countReset('c'); fake.count('c') }, 'c: 1\n')
+  printed(() => { fake.time('t'); fake.timeLog('t') }, /^t: [^\n]+\n$/)
+  printed(() => fake.timeEnd('t'), /^t: [^\n]+\n$/)
+  printed(() => { fake.group('g'); fake.log('in'); fake.groupEnd(); fake.groupCollapsed('h'); fake.groupEnd(); fake.log('out') }, 'g\n  in\nh\nout\n')
+  printed(() => fake.error('error'), 'error\n')
+  // A console made later, or one that holds the stream itself, goes the same way.
+  printed(() => new Console(out.stream, err.stream).log('another console'), 'another console\n')
+
+  // studio/perf.ts swaps console.log for a while and puts it back.
+  const log = fake.log
+  fake.log = (...values) => log('swapped', ...values)
+  printed(() => fake.log('a'), 'swapped a\n')
+  fake.log = log
+  printed(() => fake.log('b'), 'b\n')
+
+  // stdout.write still is Writable.write: each form of it, its callback and its answer.
+  await new Promise((done) => { assert.equal(out.stream.write('stray\n', done), true) })
+  await new Promise((done) => { assert.equal(out.stream.write('7374726179', 'hex', done), true) })
+  assert.equal(out.stream.write(Buffer.from('\n')), true)
+  assert.equal(err.take(), 'stray\nstray\n')
+  const full = new Writable({ highWaterMark: 1, write(_chunk, _encoding, done) { setImmediate(done) } }), other = sink()
+  guardStdioJsonRpc(other.stream, full, new Console(other.stream, full))
+  assert.equal(other.stream.write('more than it holds'), false, 'a full stderr is not said')
+  assert.equal(out.take(), '')
+
+  writeRpc({ jsonrpc: '2.0', id: 1, result: { ok: true } })
+  writeRpc({ jsonrpc: '2.0', id: 2, result: { text: 'two\nlines' } })
+  assert.equal(out.take(), '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n{"jsonrpc":"2.0","id":2,"result":{"text":"two\\nlines"}}\n')
+  assert.equal(err.take(), '')
+})
+
+test('the guard of stdout does not go round in circles where stderr is the same stream (#3004)', () => {
+  const both = sink(), fake = new Console(both.stream, both.stream)
+  const writeRpc = guardStdioJsonRpc(both.stream, both.stream, fake)
+  fake.log('said')
+  both.stream.write('stray\n')
+  writeRpc({ id: 1 })
+  assert.equal(both.take(), 'said\nstray\n{"id":1}\n')
+})
+
+test('importing the MCP server leaves stdout and the console as they were (#3004)', (t) => {
+  const home = scratch(t)
+  const { status, stdout, stderr } = node(['--input-type=module', '-e', `
+    const { write } = process.stdout, methods = { ...console }
+    const { createMcpHandler } = await import('./engine/studio/mcp.ts')
+    if (typeof createMcpHandler !== 'function') throw Error('no handler')
+    if (process.stdout.write !== write || Object.hasOwn(process.stdout, 'write')) throw Error('stdout.write changed')
+    for (const [name, method] of Object.entries(methods)) if (console[name] !== method) throw Error('console.' + name + ' changed')
+    console.log('still stdout')`], { env: { ...process.env, HOME: home } })
+  assert.equal(status, 0, stderr)
+  assert.equal(stdout, 'still stdout\n')
+})
+
+/** The stdio server as an agent starts it, in front of a bridge that is not one: its replies, its stderr and how it ended. */
+async function stdioServer(t, messages, nodeArgs = []) {
+  const secret = 'not-a-real-secret', asked = []
+  const bridge = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const msg = JSON.parse(body)
+    asked.push([req.url, req.headers['x-studio-secret'], msg.method])
+    if (msg.id === undefined) { res.writeHead(204).end(); return }
+    const result = { initialize: { protocolVersion: '2025-03-26' }, 'tools/list': { tools: [{ name: 'game_status' }] } }[msg.method]
+      ?? { content: [{ type: 'text', text: `called ${msg.params.name}` }] }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }))
+  })
+  await new Promise((done) => bridge.listen(0, '127.0.0.1', done))
+  t.after(() => { bridge.closeAllConnections(); bridge.close() })
+  const url = `http://127.0.0.1:${bridge.address().port}`
+  const child = spawn(process.execPath, [...nodeArgs, 'engine/studio/mcp.ts', '--bridge', url, '--secret', secret], {
+    cwd: ROOT, env: { ...process.env, HOME: scratch(t) }, timeout: 30_000, killSignal: 'SIGKILL',
+  })
+  t.after(() => child.kill('SIGKILL'))
+  let stdout = '', stderr = ''
+  child.stdout.setEncoding('utf8').on('data', (text) => { stdout += text })
+  child.stderr.setEncoding('utf8').on('data', (text) => { stderr += text })
+  const ended = new Promise((done, fail) => child.on('error', fail).on('close', (code, signal) => done({ code, signal })))
+  child.stdin.end(messages.map((message) => (typeof message === 'string' ? message : JSON.stringify(message)) + '\n').join(''))
+  const end = await ended
+  assert.deepEqual(end, { code: 0, signal: null }, `closing stdin did not end the server: ${stderr}`)
+  const replies = stdout.split('\n').filter(Boolean).map((line) => {
+    let reply
+    try { reply = JSON.parse(line) } catch { assert.fail(`not JSON-RPC on stdout: ${line}`) }
+    assert.equal(reply.jsonrpc, '2.0', line)
+    return reply
+  })
+  assert.ok(asked.every(([path, sent]) => path === '/mcp' && sent === secret))
+  return { replies: new Map(replies.map((reply) => [reply.id, reply])), count: replies.length, asked: asked.map(([, , method]) => method).sort(), stderr }
+}
+
+const AGENT_SAYS = [
+  { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } },
+  { jsonrpc: '2.0', method: 'notifications/initialized' },
+  { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+  { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'game_status', arguments: {} } },
+  // A tool of the server's own, refused for its arguments before it starts anything.
+  { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'game_perf_isa', arguments: { nonsense: 1 } } },
+  '{ not json',
+]
+function answered({ replies, count, asked }) {
+  assert.equal(count, 5)
+  assert.equal(replies.get(1).result.protocolVersion, '2025-03-26')
+  const tools = replies.get(2).result.tools.map((tool) => tool.name)
+  assert.ok(tools.includes('game_status') && tools.includes('game_perf_isa'), tools.join())
+  assert.equal(replies.get(3).result.content[0].text, 'called game_status')
+  assert.ok(replies.get(4).result?.isError || replies.get(4).error, 'the bad call was not refused')
+  assert.equal(replies.get(null).error.code, -32700)
+  assert.deepEqual(asked, ['initialize', 'notifications/initialized', 'tools/call', 'tools/list'])
+}
+
+test('the stdio MCP server answers in JSON-RPC and ends when stdin closes (#3004)', async (t) => {
+  const run = await stdioServer(t, AGENT_SAYS)
+  answered(run)
+  assert.equal(run.stderr, '')
+})
+
+test('a helper that prints while the stdio MCP server handles a call does not break the connection (#3004)', async (t) => {
+  // The server asks its bridge with fetch, so this prints in the middle of each request, as kit.mjs does in a spawn.
+  const noise = join(scratch(t), 'noise.mjs')
+  writeFileSync(noise, `const { fetch } = globalThis
+globalThis.fetch = (...args) => {
+  console.log(${JSON.stringify(GPU_WAIT)})
+  process.stdout.write('stray-stdout\\n')
+  return fetch(...args)
+}`)
+  const run = await stdioServer(t, AGENT_SAYS, ['--import', pathToFileURL(noise).href])
+  answered(run)
+  const lines = run.stderr.split('\n').filter(Boolean)
+  assert.equal(lines.filter((line) => line === GPU_WAIT).length, 4)
+  assert.equal(lines.filter((line) => line === 'stray-stdout').length, 4)
+  assert.equal(lines.length, 8, run.stderr)
 })
