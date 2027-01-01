@@ -1379,6 +1379,8 @@ export interface GpuSmokeDrawParams {
   readonly sunDir: readonly [number, number, number]
   readonly day: number
   readonly withReactive?: boolean
+  /** Cells from the eye to the player on foot it stands behind: smoke before them is thinned. Left out or 0, none is (#3196). */
+  readonly runner?: number
 }
 
 export interface GpuSmokeStats {
@@ -1848,7 +1850,7 @@ struct SmokeRenderU {
   sunNear: vec4f,     // xyz: unit sunDir, w: nearPlane
   boxMin: vec4f,      // xyz: volume min corner rel anchor, w: invSpan (1 / 256)
   boxMax: vec4f,      // xyz: volume max corner rel anchor, w: cellSize (8)
-  viewSize: vec4f,    // xy: viewport size (to.size), z: stepCount, w: pad
+  viewSize: vec4f,    // xy: viewport size (to.size), z: stepCount, w: cells from the eye to the player to keep clear (0: no one)
   sunColor: vec4f,    // rgb: linear sun light, w: pad
   skyColor: vec4f,    // rgb: linear sky ambient, w: pad
 }
@@ -1877,11 +1879,14 @@ fn ignSmoke(px: vec2f, t: f32) -> f32 {
   return fract(52.9829189 * fract(dot(px + vec2f(jitter), vec2f(0.06711056, 0.00583715))));
 }
 
-// Smoke between the lens and the player is thinned, or a camera inside the plume sees them through a flat brown veil
-// (#3196). The chase eye is 43 to 50 cells from the player's chest: the smoke is thin to 30 cells and whole from 64, where
-// a blast seen from the street begins. A share always stays, so the room still looks smoky and no clear bubble shows.
-const LENS_THIN = 30.0;
-const LENS_WHOLE = 64.0;
+// Smoke between the lens and a player on foot is thinned, or a camera inside the plume sees them through a flat brown
+// veil (#3196). It goes by how far they are from the eye (viewSize.w, 0 for no one to keep clear: nothing is thinned), so
+// with the eye close behind them what lies beyond is whole. At the chase eye's 47 cells it is thin to 30 and whole from 64,
+// and never whole later than that: there a blast seen from the street begins. A share always stays, so the room still looks
+// smoky and no clear bubble shows.
+const LENS_BEYOND = 1.36; // whole from this many times the player's distance
+const LENS_WHOLE = 64.0;  // or from here, the nearer of the two
+const LENS_THIN = 0.47;   // thin up to this much of the way to where it is whole
 const LENS_LEFT = 0.15;
 
 fn evalSmokeVolume(in: VsOut) -> vec4f {
@@ -1931,6 +1936,8 @@ fn evalSmokeVolume(in: VsOut) -> vec4f {
   var accRgb = vec3f(0.0);
   var trans = 1.0;
   let invSpan = u.boxMin.w;
+  // (No sample is nearer than the near plane, one cell: past a ramp that ends at a thousandth of one, all are whole.)
+  let lensWhole = clamp(u.viewSize.w * LENS_BEYOND, 1e-3, LENS_WHOLE);
 
   for (var i = 0; i < 48; i++) {
     if (i >= steps || trans < 0.02) { break; }
@@ -1942,7 +1949,7 @@ fn evalSmokeVolume(in: VsOut) -> vec4f {
     let temp = v.y;
     if (dens > 0.015 || temp > 0.25) {
       let softScene = smoothstep(0.0, 6.0, sceneRayT - t);
-      let lens = mix(LENS_LEFT, 1.0, smoothstep(LENS_THIN, LENS_WHOLE, t));
+      let lens = mix(LENS_LEFT, 1.0, smoothstep(lensWhole * LENS_THIN, lensWhole, t));
       let sigma = (dens * 0.145 + max(temp - 0.3, 0.0) * 0.055) * softScene * lens;
       let sampleAlpha = 1.0 - exp(-sigma * stepLen);
 
@@ -2600,7 +2607,7 @@ export async function createGpuSmokeGrid(
       rendF32[28] = params.size[0]
       rendF32[29] = params.size[1]
       rendF32[30] = 32
-      rendF32[31] = 0
+      rendF32[31] = Math.max(0, params.runner ?? 0)
       rendF32[32] = 0.22 + 1.35 * day
       rendF32[33] = 0.20 + 1.25 * day
       rendF32[34] = 0.26 + 1.05 * day

@@ -158,7 +158,8 @@ console.log('wire fog and native TSR')
     prepare() { events.push('prepare'); return true },
     record(pass, volume) { events.push(volume === fog ? 'fogged' : 'inline') },
   }
-  const alive = { inside: false }
+  const alive = { inside: false }, hooks = { alive }
+  let plume = null
   const off = new Set(['contact', 'hiz'])
   let pieces = null
   const renderer = createOverlayRenderer({
@@ -170,7 +171,7 @@ console.log('wire fog and native TSR')
     getCarWheels: none, getFalling: () => pieces, getShade: none, getRoadTracks: none, getFolk: none, getDebris: none,
     getSmoke: none, getCombat: none, getStaff: none, getPodiumRefl: none, getSkyLut: none, getNeighborhood: none,
     getWalkInSys: none, getRacing: none, getShaderProbeGpu: none, getEagerAll: none, getSeenFirst: none,
-    getCarplayUnit: none, getPlayHooks: () => ({ alive }),
+    getCarplayUnit: none, getPlayHooks: () => hooks, getGpuSmokeGrid: () => plume,
     march: {
       day: 1, rain: 0, cloud: 0, sun: { s: [0, 1, 0] }, moon: { light: 0 },
       surfaceAuxView: {}, vis0View: {}, vis1View: {}, velocityView: 'velocity', localLights: { feedFroxel() {} },
@@ -404,6 +405,45 @@ console.log('wire fog and native TSR')
   check(events.join() === 'prepare,voxel,refresh,fog,fogged,plugins' && frame.encoder.passes.at(-1).colors.length === 1
     && frame.encoder.passes.at(-1).depth.readOnly && renderer.overlayPasses.passes === 2,
     'voxel glass stays early without TAA, leaving wire depth read-only')
+
+  // Whom the smoke plume is thinned for (#3196), as its own draw is told. Only Ultra draws it.
+  frame.qualityTier = 'ultra'
+  alive.riding = null
+  const told = [], eye = frame.view.eye
+  const me = { view: 'behind', scoped: false, visible: true, figure: { at: [eye[0], eye[1] - 12, eye[2] - 47] } }
+  plume = { active: true, setEnabled() {}, step() {}, record(_, params) { told.push(params.runner) } }
+  const smoke = (frames = 1) => { const from = told.length; for (let i = 0; i < frames; i++) run(); return told.slice(from) }
+  const settled = (got, want) => got.length === 60 && Math.abs(got.at(-1) - want) < 0.05
+  const even = (got, from) => got.every((v, i) => Math.abs(v - (i ? got[i - 1] : from)) < 7)
+  hooks.me = undefined
+  check(smoke().join() === '0', 'smoke with nobody in the world is told 0')
+  hooks.me = me
+  check(settled(smoke(60), 47), 'on foot with the eye behind, smoke is told the cells from the eye to the chest')
+  me.figure.at[2] = eye[2] - 15
+  check(Math.abs(smoke()[0] - 15) < 0.05, 'an eye pushed in close is followed at once')
+  me.figure.at[2] = eye[2] - 47
+  smoke()
+  me.view = 'head'
+  check(smoke().join() === '0', 'first person is told 0 in its first frame')
+  me.view = 'behind'
+  smoke(60)
+  me.scoped = true
+  check(smoke().join() === '0', 'so is a scope')
+  me.scoped = false
+  smoke(60)
+  alive.riding = { id: 77 }
+  let out = smoke(60)
+  check(settled(out, 0) && out.at(-1) === 0 && even(out, 47), `riding goes to 0 and the picture does not jump on the way (first ${out[0].toFixed(1)})`)
+  alive.riding = null
+  smoke(60)
+  me.visible = false
+  out = smoke(60)
+  check(out.at(-1) === 0 && even(out, 47), 'so does free flight, or a body too near the eye to be drawn')
+  me.visible = true
+  frame.cameraCut = true
+  check(Math.abs(smoke()[0] - 47) < 0.05, 'a cut of the camera takes the new distance at once')
+  frame.cameraCut = false
+  plume = null
   renderer.destroy()
 }
 
