@@ -1066,7 +1066,7 @@ const LANDMARKS = ['small', 'the middle one', 'the largest of the three']
 const landmarkBundle = Buffer.concat([words(0x42444e4c, 1, LANDMARKS.length, 0), ...LANDMARKS.flatMap((pack) => [words(pack.length), Buffer.from(pack)])])
 const TOWER = { name: 'Tower', sort: 7, at: [37.789776, -122.396929], toward: [37.789092, -122.3961895], foot: 4.1 }
 const tileOf = (name) => `BAY1 tile ${name} `.padEnd(64, '.')
-const CITY_RULES = 'the rules', CITY_HOUSES = '+ the houses'
+const CITY_RULES = 'the rules', CITY_HOUSES = 'HSE1 the houses'
 
 /**
  * Writes a built city into `dir`. `files` adds to its files or, with null, leaves one out; `packed` has every file as `.br` only;
@@ -1079,10 +1079,11 @@ function builtCity(dir, { files = {}, pointer = {}, manifest = {}, packed = fals
     'heroes.json': JSON.stringify([TOWER, { ...TOWER, sort: 8, only: 'night' }]), 'landmarks.bin': landmarkBundle,
   }
   const all = {
-    'sf/current.json': JSON.stringify({ manifest: 'releases/r1/manifest.json', rulesSha256, ...pointer }),
+    'sf/current.json': JSON.stringify({ manifest: 'releases/r1/manifest.json', rulesSha256, ...(bound ? { buildings: 1 } : {}), ...pointer }),
     [`${release}/manifest.json`]: JSON.stringify({
       levels: [{ level: 1, size: 400, tiles: {} }, { level: 0, size: 50, tiles: Object.fromEntries(['1_1', '0_1', '0_0', '2_0', '-1_0', '1_0'].map((name) => [name, { path: `tiles/${name}.bay` }])) }],
-      houses: { path: 'houses/city.hse' }, ...(bound ? { buildings: { version: 1, rulesSha256, ...boundTo(beside) } } : {}), ...manifest,
+      houses: { path: 'houses/city.hse', bytes: CITY_HOUSES.length, sha256: sha256(CITY_HOUSES) },
+      ...(bound ? { buildings: { version: 1, rulesSha256, coreSha256: sha256('page core'), ...boundTo(beside) } } : {}), ...manifest,
     }),
     [`${release}/houses/city.hse`]: CITY_HOUSES,
     ...Object.fromEntries(['1_1', '0_1', '0_0', '2_0', '-1_0', '1_0'].map((name) => [`${release}/tiles/${name}.bay`, tileOf(name)])),
@@ -1246,10 +1247,41 @@ test('the city in node takes a bound release from its own shelf, whole or not at
     await assert.rejects(opened({ [`${shelf}/${name}`]: null, [`bay/${name}`]: null }), says, `${name} is nowhere`)
     await assert.rejects(opened({ [`${shelf}/${name}`]: null }), says, `${name} is another city's`)
   }
-  // Off the shelf, the one in `bay/` will do where it is the one named.
+  // Where the shelf has none, or another, the one in `bay/` will do if it is the one named.
   await opened({ [`${shelf}/kerbs.bin`]: null, 'bay/kerbs.bin': 'the kerbs.bin' })
+  await opened({ [`${shelf}/kerbs.bin`]: 'stale kerbs', 'bay/kerbs.bin': 'the kerbs.bin' })
+  await assert.rejects(opened({ [`${shelf}/kerbs.bin`]: 'stale kerbs' }), /kerbs\.bin is not the one/)
+  await assert.rejects(opened({ [`${shelf}/kerbs.bin`]: 'stale kerbs', 'bay/kerbs.bin': null }), /kerbs\.bin is not the one/)
   const { city } = await noted(builtCity(scratch(t), { bound: true }), { refuses: ['bay_bridges'] })
   await assert.rejects(city.world([], CITY_BOX), /bridges\.bin/)
+})
+
+test('the city in node refuses a release that is bound to some of its files and not to all (#3004)', async (t) => {
+  const opening = (change, made = { bound: true }) => {
+    const dir = builtCity(scratch(t), made), path = join(dir, 'sf/releases/r1/manifest.json'), manifest = JSON.parse(readFileSync(path, 'utf8'))
+    change(manifest)
+    writeFileSync(path, JSON.stringify(manifest))
+    return noted(dir)
+  }
+  await opening(() => {})
+  for (const name of BUILDING_INPUTS) await assert.rejects(opening(({ buildings }) => { delete buildings.inputs[name] }), /does not name its server core and every file/)
+  for (const name of ['serverCoreSha256', 'placesSha256']) await assert.rejects(opening(({ buildings }) => { delete buildings[name] }), /does not name its server core and every file/)
+  await assert.rejects(opening(({ buildings }) => { delete buildings.coreSha256 }), /before its core was pinned/)
+  await assert.rejects(opening(() => {}, { pointer: { buildings: 1 } }), /building rules do not match the release/, 'the pointer alone says so')
+  await assert.rejects(opening(() => {}, { bound: true, pointer: { buildings: undefined } }), /building rules do not match the release/, 'the manifest alone says so')
+  await assert.rejects(opening(() => {}, { bound: true, pointer: { rulesSha256: sha256('others') } }), /building rules do not match the release/)
+})
+
+test('the city in node tries again after a cooker that did not open (#3004)', async (t) => {
+  const cores = []
+  const city = await openCity(builtCity(scratch(t)), { instantiate: async () => { const core = notingCore({ refuses: cores.length === 1 ? ['bay_bridges'] : [] }); cores.push(core); return core } })
+  await assert.rejects(city.world([], CITY_BOX), /bridges\.bin, to cook with/)
+  await city.world([], CITY_BOX)
+  assert.equal(cores.length, 4)
+  assert.deepEqual(loaded(cores[2]), cookedTiles().map(([, text]) => text))
+  assert.deepEqual(cores[3].calls.slice(0, 4), COOKER)
+  await city.world([], CITY_BOX)
+  assert.equal(cores.length, 5, 'and keeps the one that did')
 })
 
 test('the city in node goes without a pack only where nothing says that it has one (#3004)', async (t) => {
@@ -1284,7 +1316,17 @@ test('the city in node finds the rules its release names, or those it does not n
   assert.deepEqual(await rulesOf({ pointer: unnamed, files: { [own]: null }, manifest: { houses: undefined } }), [undefined, undefined])
   await assert.rejects(rulesOf({ files: { [own]: null, 'bay/rules.bin': 'others' } }), /rules-[0-9a-f]{64}\.bin is missing/)
   await assert.rejects(rulesOf({ pointer: unnamed, files: { [own]: null } }), /bay\/rules\.bin is missing/)
-  await assert.rejects(rulesOf({ files: { 'sf/releases/r1/houses/city.hse': null } }), /city\.hse is missing/)
+  const houses = 'sf/releases/r1/houses/city.hse'
+  await assert.rejects(rulesOf({ files: { [houses]: null } }), /city\.hse is missing/)
+  await assert.rejects(rulesOf({ files: { [houses]: 'HSE1 els houses' } }), /city\.hse is not the houses/, 'as long, and others')
+  await assert.rejects(rulesOf({ files: { [houses]: `${CITY_HOUSES} and more` } }), /city\.hse is not the houses/)
+  const size = { path: 'houses/city.hse', bytes: CITY_HOUSES.length + 1, sha256: sha256(CITY_HOUSES) }
+  await assert.rejects(rulesOf({ manifest: { houses: size } }), /city\.hse is not the houses/, 'the right ones, of another length than said')
+  // Rules that end in those very houses are whole; with others behind them they get the release's own, as on the page.
+  const whole = CITY_RULES + CITY_HOUSES, others = `${CITY_RULES}HSE1 els houses`
+  assert.equal(CITY_HOUSES.length, 'HSE1 els houses'.length)
+  assert.deepEqual(await rulesOf({ files: { [own]: whole, [houses]: null } }), [whole, whole])
+  assert.deepEqual(await rulesOf({ files: { [own]: others } }), Array(2).fill(others + CITY_HOUSES))
 })
 
 test('the city in node refuses a box or a tile size that is none, and a box of any size ends (#3004)', async (t) => {

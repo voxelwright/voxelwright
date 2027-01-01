@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
 import { place } from '../../page/bay.ts'
 import { streamLandmarksInto } from '../../page/bay/prepare.ts'
-import { isBoundFile, withHouses } from '../../page/building-inputs.ts'
+import { checkBuildings, housesIn, isBoundFile, withHouses } from '../../page/building-inputs.ts'
 import type { Buildings, Houses } from '../../page/building-inputs.ts'
 import type { Landmark, Level } from '../../page/bay/context.ts'
 import type { CoreSubset } from '../../page/core-abi.d.ts'
@@ -43,7 +43,7 @@ export interface CityWorldOptions {
 type CellPair = readonly [number, number]
 type PlacedLandmark = ReturnType<typeof placed>
 type PackLoader = 'bay_bridges' | 'bay_kerbs' | 'bay_load' | 'world_rules_load' | 'world_tunnel_load'
-interface ReleasePointer { manifest: string; rulesSha256?: string; trial?: number; offline?: { objects?: { path: string }[] } }
+interface ReleasePointer { manifest: string; rulesSha256?: string; buildings?: unknown; trial?: number; offline?: { objects?: { path: string }[] } }
 interface CityLevel extends Pick<Level, 'size'> { level: number; tiles: Record<string, { path: string }> }
 interface CityManifest { levels: CityLevel[]; houses?: Houses; buildings?: Partial<Buildings> }
 
@@ -71,6 +71,7 @@ function needDist(path: string): Buffer {
   return bytes
 }
 const jsonOf = (bytes: Buffer): unknown => JSON.parse(bytes.toString('utf8'))
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 /** Hands a core `bytes` and has it take them in. Asking for the room may grow its memory, so the view is made after. */
 function give(core: CityCore, bytes: Uint8Array, load: PackLoader, what: string) {
@@ -94,23 +95,31 @@ export async function openCity(dist: string, { coreWasm = join(ENGINE, 'page', '
   const release = join(at, 'sf', dirname(pointer.manifest))
   // Built manifests always include level zero.
   const manifest = jsonOf(needDist(join(release, 'manifest.json'))) as CityManifest, level0 = manifest.levels.find((l) => l.level === 0) as CityLevel
+  // (As page/bay/manifest.ts: a city is bound to all of its files by digest or to none, and the page opens nothing between.)
+  const bound = manifest.buildings !== undefined || pointer.buildings !== undefined ? checkBuildings(manifest.buildings, pointer) : null
   const shipped = new Set(pointer.offline?.objects?.map((o) => o.path))
 
   /**
-   * A file beside the release, or null. A city bound to its files has them on its own shelf, because a later build may have
-   * put its own in `bay/` (page/bay/packs.ts `theOne`): so one from there that is not the one named is refused as well.
+   * A file beside the release, or null. A city bound to its files takes the one its release names and no other, from its own
+   * shelf or else from `bay/`, where a later build may have put another city's (page/bay/packs.ts `theOne`).
    */
-  function beside(name: string, named = manifest.buildings?.inputs?.[name]): Buffer | null {
-    const bytes = (manifest.buildings && isBoundFile(name) ? readDist(join(release, 'bay', name)) : null) ?? readDist(join(at, 'bay', name))
-    if (bytes && named && createHash('sha256').update(bytes).digest('hex') !== named) throw Error(`${name} is not the one this city's release names`)
-    return bytes
+  function beside(name: string, named = bound?.inputs[name]): Buffer | null {
+    if (!bound || !named || !isBoundFile(name)) return readDist(join(at, 'bay', name))
+    let other = false
+    for (const dir of [release, at]) {
+      const bytes = readDist(join(dir, 'bay', name))
+      if (bytes && sha256(bytes) === named) return bytes
+      other ||= !!bytes
+    }
+    if (other) throw Error(`${name} is not the one this city's release names`)
+    return null
   }
   /** A pack every core of the page takes. One that is not there is skipped only where nothing says that it should be. */
   function pack(name: string, asked?: boolean): Buffer | null {
     if (asked === false) return null
     const bytes = beside(name)
     if (bytes) return bytes
-    const why = manifest.buildings ? 'this city is bound to it' : shipped.has(`bay/${name}`) ? 'its release lists it' : asked ? 'it was asked for' : null
+    const why = bound ? 'this city is bound to it' : shipped.has(`bay/${name}`) ? 'its release lists it' : asked ? 'it was asked for' : null
     if (why) throw Error(`bay/${name} is missing from ${at}, and ${why}`)
     return null
   }
@@ -122,9 +131,17 @@ export async function openCity(dist: string, { coreWasm = join(ENGINE, 'page', '
 
   // (Rules named and not there are never made good with others: the city would stand in other colours, or on other floors.)
   const generated = !!manifest.houses && !pointer.trial, rulesName = pointer.rulesSha256 ? `rules-${pointer.rulesSha256}.bin` : 'rules.bin'
-  let rules: Uint8Array | null = beside(rulesName, manifest.buildings && pointer.rulesSha256)
-  if (!rules && (pointer.rulesSha256 || manifest.buildings || generated)) throw Error(`bay/${rulesName} is missing from ${at}, and this city's buildings are made by it`)
-  if (rules && manifest.houses && generated) rules = withHouses(rules, needDist(join(release, manifest.houses.path)))
+  let rules: Uint8Array | null = beside(rulesName, bound?.rulesSha256)
+  if (!rules && (pointer.rulesSha256 || bound || generated)) throw Error(`bay/${rulesName} is missing from ${at}, and this city's buildings are made by it`)
+  if (rules && manifest.houses && generated) {
+    // (Rules that end in these very houses already are left as they are: page/bay/packs.ts `ownHouses`.)
+    const { path, bytes, sha256: named } = manifest.houses, held = housesIn(rules, manifest.houses)
+    if (!held || sha256(held) !== named) {
+      const houses = needDist(join(release, path))
+      if (houses.byteLength !== bytes || sha256(houses) !== named) throw Error(`${path} is not the houses this city's release names`)
+      rules = withHouses(rules, houses)
+    }
+  }
 
   let wasm: Promise<WebAssembly.Module> | null = null
   const newCore = instantiate ?? (async () => {
@@ -186,7 +203,12 @@ export async function openCity(dist: string, { coreWasm = join(ENGINE, 'page', '
         if (cook && bytes.length >= 64 && new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true) === BAY1) {
           const key = `${options.kerbs === false ? 0 : 1}:${options.bridges === false ? 0 : 1}`
           let cooker = cookers.get(key)
-          if (!cooker) cookers.set(key, cooker = openCooker(kerbs, bridges))
+          if (!cooker) {
+            const opening = cooker = openCooker(kerbs, bridges)
+            cookers.set(key, opening)
+            // One that did not open is not kept: the next world tries again.
+            opening.catch(() => { if (cookers.get(key) === opening) cookers.delete(key) })
+          }
           bytes = cookedBy(await cooker, bytes, stripWires, name)
         }
         give(api, bytes, 'bay_load', name)
