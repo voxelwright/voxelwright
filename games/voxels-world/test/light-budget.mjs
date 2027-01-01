@@ -464,5 +464,137 @@ await ok('the game hands each frame\'s sky to the lights, which street cars\' au
   assert.match(march, /get skyLight\(\) \{ return skyLight\(st\.day, dullness\(st\)\) \}/)
 })
 
+// ── Night streetlamp starvation & pop-in (#3272) ─────────────────────────────────────────────────────────────────
+await ok('#3272: indoor whole-house room and hall lamps never starve street lamps under lightsBudget', async () => {
+  const { createLandmarkLamps } = await import('../../../engine/page/landmark-lamps.ts')
+  const houseLamps = createLandmarkLamps()
+  // Dense Chinatown / Powell St night block: 240 upstairs apartment rooms + 16 ground-floor halls flanking the street.
+  const entries = []
+  for (let i = 0; i < 120; i++) {
+    const zM = 6 + (i % 30) * 2.2
+    const floorM = 6 + Math.floor(i / 30) * 3.2
+    entries.push([-14, floorM, zM, 3], [14, floorM, zM, 3])
+  }
+  for (let i = 0; i < 8; i++) entries.push([-14, 3.5, 10 + i * 7, 6.5], [14, 3.5, 10 + i * 7, 6.5])
+  houseLamps.read({ hero_lamp: (_, i, which) => entries[i]?.[which] ?? NaN }, [{ sort: 1, foot: [0, 0, 0], turn: 0 }])
+
+  setLightBudget(lightBudgetFor({ ...none, lightsBudget: true }))
+  const light = createLocalLights(device)
+  await light.initClustered()
+  const streetView = { eye: [0, 20, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6 }
+  light.beginFrame(streetView, 0, 0, 0, 'medium', 1, 0)
+  const posts = []
+  for (let i = 0; i < 20; i++) for (const x of [-90, 90]) posts.push(x, 80, 100 + i * 95)
+  light.addStreetLamps(posts, undefined, 1, false, 2200)
+  for (let i = 0; i < 10; i++) light.addVehicle(i % 2 ? 40 : -40, 0, 120 + i * 85, 0, 0, 1, 1, 0, 0, 0, 1, 0, 20, 9, 14, 1, 0, 0, 0, 0, false)
+  houseLamps.lights(light)
+  light.finishFrame()
+  writes.length = 0
+  light.dispatchCluster(encoder, streetView, 1.7)
+  const staged = new Float32Array(last(/^lights-cluster-lights$/).bytes)
+  let streetKept = 0, nearStreet = 0
+  for (let i = 0; i < light.clusterCount; i++) {
+    const x = staged[i * 16], z = staged[i * 16 + 2]
+    if (Math.abs(Math.abs(x) - 90) < 2) {
+      streetKept++
+      if (z <= 1000) nearStreet++
+    }
+  }
+  assert.ok(streetKept >= 18, `street lamps kept under lightsBudget with 256 indoor room/hall lamps: ${streetKept} (expected >= 18)`)
+  assert.ok(nearStreet >= 16, `near street lamps (<= 100 m) kept: ${nearStreet} of 20 (expected >= 16)`)
+})
+
+await ok('#3272: lightImportance varies smoothly across view angle and road corridor without step jumps', () => {
+  let maxSideJump = 0, prev = lightImportance(65, 0, 0, 600, 600, 215, 0, 0, 1)
+  for (let side = 5; side <= 650; side += 5) {
+    const cur = lightImportance(65, side, 0, 600, Math.hypot(side, 600), 215, 0, 0, 1)
+    maxSideJump = Math.max(maxSideJump, Math.abs(cur - prev) / Math.max(cur, prev, 1e-6))
+    prev = cur
+  }
+  assert.ok(maxSideJump < 0.08, `road-corridor importance jump ${(maxSideJump * 100).toFixed(1)}% in 5 cells (expected < 8%)`)
+
+  let maxAngJump = 0
+  prev = lightImportance(65, 0, 0, 800, 800, 215, 0, 0, 1)
+  for (let deg = 2; deg <= 180; deg += 2) {
+    const rad = (deg * Math.PI) / 180
+    const cur = lightImportance(65, Math.sin(rad) * 800, 0, Math.cos(rad) * 800, 800, 215, 0, 0, 1)
+    maxAngJump = Math.max(maxAngJump, Math.abs(cur - prev) / Math.max(cur, prev, 1e-6))
+    prev = cur
+  }
+  assert.ok(maxAngJump < 0.12, `angular importance jump ${(maxAngJump * 100).toFixed(1)}% in 2 deg (expected < 12%)`)
+})
+
+await ok('#3272: street lamps fade smoothly across both the clustered lightsBudget cutoff and outer lampRadius cutoff', async () => {
+  const { readFileSync } = await import('node:fs')
+  const localLightsCode = readFileSync(new URL('../places/sf/main/local-lights.ts', import.meta.url), 'utf8')
+  assert.match(localLightsCode, /addStreetLamps\(\s*lamps\s*,\s*undefined\s*,\s*nightWeight\(march\.day\)\s*,\s*mesh\s*,\s*lampRadius\s*\)/,
+    'local-lights.ts passes lampRadius to addStreetLamps for outer-reach fade')
+
+  setLightBudget(lightBudgetFor({ ...none, lightsBudget: true }))
+  const light = createLocalLights(device)
+  await light.initClustered()
+  const lamps = []
+  for (let i = 0; i < 40; i++) for (const x of [-90, 90]) lamps.push(x, 80, 100 + i * 95)
+
+  const sampleBudget = (eyeZ) => {
+    const v = { eye: [0, 50, eyeZ], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6 }
+    light.beginFrame(v, 0, 0, 0, 'medium', 1, 0)
+    light.addStreetLamps(lamps, undefined, 1, false, 4000)
+    light.finishFrame()
+    writes.length = 0
+    light.dispatchCluster(encoder, v, 1.7)
+    const staged = new Float32Array(last(/^lights-cluster-lights$/).bytes)
+    const map = new Map()
+    for (let i = 0; i < light.clusterCount; i++) {
+      const key = `${Math.round(staged[i * 16])},${Math.round(staged[i * 16 + 2])}`
+      map.set(key, staged[i * 16 + 4]) // colorType.r (HDR linear red)
+    }
+    return map
+  }
+  const fullRed = [...sampleBudget(0).values()].reduce((a, b) => Math.max(a, b), 0)
+  assert.ok(fullRed > 1, `expected bright street lamp red channel (got ${fullRed})`)
+  let maxBudgetJump = 0
+  let prevMap = sampleBudget(0)
+  for (let ez = 10; ez <= 400; ez += 10) {
+    const curMap = sampleBudget(ez)
+    const keys = new Set([...prevMap.keys(), ...curMap.keys()])
+    for (const key of keys) {
+      const r0 = prevMap.get(key) ?? 0
+      const r1 = curMap.get(key) ?? 0
+      maxBudgetJump = Math.max(maxBudgetJump, Math.abs(r1 - r0) / fullRed)
+    }
+    prevMap = curMap
+  }
+  assert.ok(maxBudgetJump < 0.25, `budget-cutoff pop: ${(maxBudgetJump * 100).toFixed(1)}% of full brightness in 1 m (expected < 25%)`)
+
+  // Outer lampRadius fade: lamp crossing 220 m (2200 cells) fades smoothly to 0 instead of snapping off.
+  setLightBudget(FULL_LIGHT_BUDGET)
+  let maxReachJump = 0, prevR = null
+  const reachFull = (() => {
+    const v = { eye: [0, 50, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6 }
+    light.beginFrame(v, 0, 0, 0, 'medium', 1, 0)
+    light.addStreetLamps([0, 80, 1200], undefined, 1, false, 2200)
+    light.finishFrame()
+    writes.length = 0
+    light.dispatchCluster(encoder, v, 1.7)
+    return new Float32Array(last(/^lights-cluster-lights$/).bytes)[4]
+  })()
+  for (let z = 1600; z <= 2240; z += 20) {
+    const v = { eye: [0, 50, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6 }
+    light.beginFrame(v, 0, 0, 0, 'medium', 1, 0)
+    light.addStreetLamps([0, 80, z], undefined, 1, false, 2200)
+    light.finishFrame()
+    writes.length = 0
+    let curR = 0
+    if (light.clusterCount > 0) {
+      light.dispatchCluster(encoder, v, 1.7)
+      curR = new Float32Array(last(/^lights-cluster-lights$/).bytes)[4]
+    }
+    if (prevR !== null) maxReachJump = Math.max(maxReachJump, Math.abs(curR - prevR) / reachFull)
+    prevR = curR
+  }
+  assert.ok(maxReachJump < 0.15, `outer lampRadius pop: ${(maxReachJump * 100).toFixed(1)}% of full brightness in 2 m (expected < 15%)`)
+})
+
 if (failed.length) { console.log(`light-budget: ${failed.length} of ${n} checks failed`); process.exit(1) }
 console.log(`light-budget: ${n} checks passed`)

@@ -911,6 +911,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     furniture.onForget = (tile) => w.forgetFurniture(tile)
     if (expectFar) {
       w.farFrom = w.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < earlyFarReach * M).length
+      w.farReachCells = earlyFarReach * M
     }
     w.leadAsks = query.get('nearlead') !== '0'
     w.centerBiasEnabled = query.get('nearlead') !== '0'
