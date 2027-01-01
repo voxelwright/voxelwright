@@ -31,7 +31,8 @@
 //   node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 //
 // `status`, and `wait` while it waits, say why each waiting job has not begun, by the rules it is held back by.
-// `wait` also says when a GPU job shared the card with others of the queue, as its timings may then be off.
+// `wait` also says when a GPU job shared the card with others of the queue, as its timings may then be off, and what
+// builds and tests from outside the queue ran beside an `--exclusive` or `--alone` job.
 //
 // A job starts beside others only while the machine has the main memory for it: what `--ram` says, else the most it
 // took in its last three runs under the same label, else its kind's guess. Three browsers each with a city in them
@@ -78,10 +79,14 @@ export interface Ticket {
   /** When its runner took a GPU turn, asked for heavy.lock and had it, and when the job had its turn. */
   turnTaken?: number | null; lockAsked?: number; started?: number | null; turnAt?: number | null
   peakRssMb?: number; peakRamMb?: number
+  /** Of an `--alone` or `--exclusive` job: the most that builds and tests outside the queue held and how many there were while it ran, their names (`OutsideQueueSummary`), and the highest 1-minute load. */
+  outsidePeakMb?: number; outsidePeakCount?: number; outsideLabels?: string[]; loadMax?: number
 }
+/** What a job's record says of work outside the queue: see `outsideNoiseNote`. */
+export type OutsideNoise = Partial<Pick<Ticket, 'alone' | 'exclusive' | 'outsidePeakMb' | 'outsidePeakCount' | 'outsideLabels' | 'loadMax'>>
 /** Older log lines predate the scheduling fields and checkout revision. */
 type NewEntry = ReturnType<typeof logJob>
-type Metadata = 'alone' | 'exclusive' | 'ramMb' | 'vramMb' | 'gitHead' | 'ramSource'
+type Metadata = 'alone' | 'exclusive' | 'ramMb' | 'vramMb' | 'gitHead' | 'ramSource' | 'outsidePeakMb' | 'outsidePeakCount' | 'outsideLabels' | 'loadMax'
 export type LogEntry = Omit<NewEntry, Metadata> & Partial<Pick<NewEntry, Metadata>>
 /** The queue's settings (config.json). */
 export type Config = typeof DEFAULT_CONFIG
@@ -402,6 +407,8 @@ const logJob = (t: Ticket, code: number | null, how: string) => {
     waitMs: ranFrom || slices.length ? ended - first.submitted - ran : null,
     runMs: ranFrom || slices.length ? ran : null,
     positionAtSubmit: t.positionAtSubmit, attempts: t.attempts ?? 0, peakRssMb: t.peakRssMb ?? null, peakRamMb: t.peakRamMb ?? null, code, how,
+    // (Those a job has not are not written.)
+    outsidePeakMb: t.outsidePeakMb, outsidePeakCount: t.outsidePeakCount, outsideLabels: t.outsideLabels, loadMax: t.loadMax,
   }
   mkdirSync(HEAVY_HOME, { recursive: true })
   appendFileSync(LOG, `${JSON.stringify(entry)}\n`)
@@ -872,7 +879,9 @@ async function exec(id: string) {
   const job = spawn(t.argv[0], t.argv.slice(1), { cwd: t.cwd, env, detached: true, stdio: 'inherit' })
   updateTicket(id, { jobPid: job.pid })
   let peakRssMb = t.peakRssMb ?? 0, peakRamMb = t.peakRamMb ?? 0
+  const outside = t.alone || t.exclusive ? watchOutside({ ...t, jobPid: job.pid }) : null
   const sampler = setInterval(() => {
+    outside?.look()
     try {
       const pids = [job.pid, ...jobDaemons(id)], nowMb = treeRamMb(pids)
       peakRssMb = Math.max(peakRssMb, groupRssMb(pids))
@@ -882,12 +891,14 @@ async function exec(id: string) {
   }, 2000)
   let signalled: string | null = null
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { signalled = sig; try { process.kill(-job.pid! /* without a number it throws */, 'SIGTERM') } catch { /* gone */ } })
+  // Once at the start, for a job over before the first tick; after the signals are handled, as it takes a moment.
+  outside?.look()
   const code = await new Promise<number>((done) => {
     job.once('error', (e) => { console.log(`heavy: could not start ${t.argv[0]}: ${e.message}`); done(127) })
     job.once('exit', (c, sig) => done(c ?? (sig === 'SIGKILL' ? 137 : sig === 'SIGINT' ? 130 : 143)))
   })
   clearInterval(sampler)
-  updateTicket(id, { peakRssMb, peakRamMb, outputs: (readTicket(id)?.outputs ?? []).map(hashEntry) })
+  updateTicket(id, { peakRssMb, peakRamMb, ...outside?.found(), outputs: (readTicket(id)?.outputs ?? []).map(hashEntry) })
   // Whatever the job left: its own process group, then any daemon its state file names (spawned detached, so in a
   // group of its own), each by its process number.
   await stopPid(job.pid, 2000)
@@ -925,6 +936,8 @@ async function waitFor(id: string, maxMs = Infinity) {
         const peers = sameClass.slice(0, 5).map((p) => `${p.label || p.id} (${secs(p.overlapMs)})`).join(', ')
         if (sameClass.length) console.log(`heavy: note: overlapped ${sameClass.length} GPU job(s) (${secs(sharedMs)} shared): ${peers}${extra > 0 ? `, +${extra} more` : ''}${ended.exclusive || ended.alone ? '' : ' (use --exclusive if timing-sensitive)'}`)
       }
+      const noise = outsideNoiseNote(ended)
+      if (noise) console.log(noise)
       // (One that failed may have ended before it took what it needs.)
       const ramNote = ended.how === 'ok' && ended.code === 0 ? ramOverReserveAdvice(ended.ramMb, ended.peakRamMb, ended.ramSource ?? null) : null
       if (ramNote) {
@@ -1234,7 +1247,12 @@ function overlap(args: string[]) {
   const job = entries.findLast((e) => e.id === id) ?? live.find((t) => t.id === id)
   if (!job) { console.error(`heavy overlap: no job ${id} queued, running or logged`); return 1 }
   const found = findJobOverlaps(job, entries, live, now)
-  if (json) { console.log(JSON.stringify(found, null, 2)); return 0 }
+  if (json) {
+    const { outsidePeakMb: peakMb = 0, outsidePeakCount: peakCount = 0, outsideLabels: labels = [], loadMax = null } = job
+    console.log(JSON.stringify({ ...found, outsideNoise: peakMb > 0 || loadMax !== null ? { peakMb, peakCount, labels, loadMax } : null }, null, 2))
+    return 0
+  }
+  const noise = outsideNoiseNote(job)
   const flags = (j: { alone: boolean; exclusive: boolean }) => (j.alone ? ' [alone]' : j.exclusive ? ' [exclusive]' : '')
   const cls = found.cls.toUpperCase(), other = found.cls === 'gpu' ? 'CPU' : 'GPU'
   const list = (peers: typeof found.sameClass) => (peers.length ? peers.map((p) => `  ${secs(p.overlapMs).padStart(9)}  ${p.label || p.kind || p.cls}${flags(p)}  ${p.id}  (${p.state})`) : ['  none'])
@@ -1242,6 +1260,7 @@ function overlap(args: string[]) {
     `${cls} job ${found.id}  ${found.label || found.kind || found.cls}${flags(found)}  (${found.state})`,
     `     ran ${secs(unionMs(runSpans(job, now)))}, ${secs(found.sharedMs)} of it beside other ${cls} jobs`,
     `Same-class overlaps (${cls})`, ...list(found.sameClass), `Other-class overlaps (${other})`, ...list(found.otherClass),
+    ...(noise ? [noise.replace(/^heavy: /, '')] : []),
   ].join('\n'))
   return 0
 }
@@ -1384,7 +1403,8 @@ export function outsideQueueProcs(live: Ticket[], { procs = readProcSnapshot(), 
   const known = (p: ProcEntry) => {
     const seen = new Set<number>()
     for (let q: ProcEntry | undefined = p; q && !seen.has(q.pid); q = byPid.get(q.ppid)) {
-      if (roots.has(q.pid) || groups.has(q.pgrp)) return true
+      // (Its parent by number too: the record of a job that is there may not have been read.)
+      if (roots.has(q.pid) || roots.has(q.ppid) || groups.has(q.pgrp)) return true
       seen.add(q.pid)
     }
     return false
@@ -1404,6 +1424,54 @@ export function formatOutsideQueue({ totalMb, count, procs }: OutsideQueueSummar
   if (totalMb < 512) return null
   const shown = procs.slice(0, 5), more = count - shown.length
   return `outside queue (${count} ${count === 1 ? 'process' : 'processes'}, ${(totalMb / 1024).toFixed(1)} GB): ${shown.map((p) => `${p.rssMb} MB pid ${p.pid} ${p.label}`).join(', ')}${more > 0 ? `, +${more} more` : ''}`
+}
+
+/** The machine's load over the last minute, or null where it cannot be read. */
+export function readLoad1m(procDir = process.env.VW_HEAVY_PROC || '/proc'): number | null {
+  try {
+    const first = readFileSync(join(procDir, 'loadavg'), 'utf8').trim().split(/\s+/)[0], load = Number(first)
+    return first && Number.isFinite(load) && load >= 0 ? load : null
+  } catch { return null }
+}
+
+/** The longest name of a process that is logged: a file's may be of any length. */
+const LABEL_MAX = 80
+
+/** Keeps the most that was seen of work outside the queue at each `look`, while job `t` runs. Goes on from what its earlier slices found. */
+function watchOutside(t: Ticket) {
+  let { outsidePeakMb = 0, outsidePeakCount = 0, loadMax } = t
+  /** The most that one process of each name held. (Of an earlier slice only the names are known: they go last.) */
+  const held = new Map((t.outsideLabels ?? []).map((label) => [label, 0]))
+  return {
+    look() {
+      const load = readLoad1m()
+      if (load !== null) loadMax = Math.max(loadMax ?? 0, Math.round(load * 10) / 10)
+      try {
+        // The job by what is known here too, in case its ticket cannot be read. The tickets before the processes: one that begins meanwhile is under its runner.
+        const seen = outsideQueueProcs([...liveTickets({ readOnly: true }), t], { maxEntries: Infinity })
+        outsidePeakMb = Math.max(outsidePeakMb, seen.totalMb)
+        outsidePeakCount = Math.max(outsidePeakCount, seen.count)
+        for (const { label: full, rssMb } of seen.procs) {
+          const label = full.length > LABEL_MAX ? `${full.slice(0, LABEL_MAX - 1)}…` : full
+          held.set(label, Math.max(held.get(label) ?? 0, rssMb))
+        }
+      } catch { /* advice only: the job goes on without it */ }
+    },
+    found(): OutsideNoise {
+      const outsideLabels = [...held].sort(([a, aMb], [b, bMb]) => bMb - aMb || (a < b ? -1 : 1)).slice(0, 8).map(([label]) => label)
+      return { ...(outsidePeakMb > 0 ? { outsidePeakMb, outsidePeakCount, outsideLabels } : {}), ...(loadMax !== undefined ? { loadMax } : {}) }
+    },
+  }
+}
+
+/** What to say of a timed job that builds or tests from outside the queue ran beside, or null: from 256 MB up, one process that `outsideQueueProcs` counts. Advice only: no rule of the queue reads it. */
+export function outsideNoiseNote({ alone, exclusive, outsidePeakMb, outsidePeakCount, outsideLabels, loadMax }: OutsideNoise): string | null {
+  const finite = (n: number | null | undefined): n is number => Number.isFinite(n)
+  if (!(alone || exclusive) || !finite(outsidePeakMb) || outsidePeakMb < 256) return null
+  const labels = outsideLabels ?? [], more = labels.length - 5
+  const count = finite(outsidePeakCount) ? `, ${outsidePeakCount} ${outsidePeakCount === 1 ? 'proc' : 'procs'}` : ''
+  const names = labels.length ? `: ${labels.slice(0, 5).join(', ')}${more > 0 ? `, +${more} more` : ''}` : ''
+  return `heavy: note: unqueued Voxelwright work ran during this --${alone ? 'alone' : 'exclusive'} job (peak ${(outsidePeakMb / 1024).toFixed(1)} GB${count}${names}${finite(loadMax) ? `; max load ${loadMax}` : ''}) — timing may be noisy`
 }
 
 function status({ last = 10, json = false }: { last?: number; json?: boolean } = {}) {
