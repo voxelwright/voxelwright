@@ -299,7 +299,6 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       device = next.device
       march = next.march
       folk = next.folk
-      if (riggedOnly) folk.noVoxelFigures = true
       if (!savedPlayerAvatar && !savedNpcDefault && savedNpcOverrides.size === 0 && !savedRoster) return
       const r = await ensureRenderer()
       if (savedRoster) r.setResidentRoster(savedRoster.residents, savedRoster.specialists)
@@ -319,14 +318,10 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
 
   // Query string auto-equip: `?avatar=<slug>` and optional `?npcAvatar=<slug>` (local slugs only!)
   const initialAvatar = safeQuerySlug(query, 'avatar')
-  const avatarOff = ['0', 'false'].includes(query.get('avatar')?.trim() ?? '')
-  const wantsDefaultPlayer = Boolean(!initialAvatar && deps.defaultPlayerAvatar && !avatarOff)
+  const wantsDefaultPlayer = Boolean(!initialAvatar && deps.defaultPlayerAvatar)
   const initialNpcAvatar = safeQuerySlug(query, 'npcAvatar')
   const residentSkins = query.get('residentSkins')
   const wantsResidents = Boolean(deps.sfResidents && (residentSkins === '1' || (deps.defaultResidentSkins && residentSkins !== '0')))
-  // Whenever rigged characters are enabled (or explicitly mandated by Voxelwright), never render legacy blocky voxel figures (#3252).
-  const riggedOnly = Boolean(deps.noVoxelFigures ?? (initialAvatar || wantsDefaultPlayer || initialNpcAvatar || wantsResidents))
-  if (riggedOnly) folk.noVoxelFigures = true
   const readyToLoad: Promise<void> = (wantsDefaultPlayer || wantsResidents)
     ? new Promise<void>((resolve) => {
         let settled = false

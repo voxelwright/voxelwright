@@ -14,7 +14,6 @@ import { street, trafficDriverCabin, trafficDriverSeed } from '../open-world/str
 import { NAMED } from '../../engine/page/moves.ts'
 import { actions } from '../../engine/page/actions.ts'
 import { chooseClipForPerson, writeCharacterModelMatrix } from '../characters/character-anim.ts'
-import { EACH, figure } from '../../engine/page/people.ts'
 import { SF_SPECIALIST_SKINS } from '../../engine/page/sf-resident-roster.ts'
 import { ROBOTAXI_SERVICES } from '../../engine/page/robotaxi-services.ts'
 import { detectPedestrianGlitches } from '../../engine/page/recorder.ts'
@@ -165,7 +164,6 @@ console.log('1. trafficDriverCabin places drivers inside driver-side cabin bound
   ]
 
   const mat = new Float32Array(16)
-  const figBuf = new Float32Array(EACH * 400)
   for (const m of models) {
     const cab = trafficDriverCabin(m)
     const front = m.motor?.front ?? m.front ?? 0
@@ -193,10 +191,9 @@ console.log('1. trafficDriverCabin places drivers inside driver-side cabin bound
       const dotFwd = charFwd[0] * carFwd[0] + charFwd[1] * carFwd[1] + charFwd[2] * carFwd[2]
       matOk = dotFwd > 0.999
     }
-    const figCount = cab ? figure({ at: cab.seat, yaw: cab.localYaw, frame: q, seed: 7, inCar: true, cabinHeight: cab.cabinHeight, cabinHalfW: cab.cabinHalfW, move: { move: NAMED.drive, t: 10 } }, figBuf, 0, [0, 0, 0], false) : 0
 
     check(
-      inside && leftSide && clipOk && matOk && figCount > 0 && cab.cabinHeight >= 8 && cab.cabinHalfW >= 2.2,
+      inside && leftSide && clipOk && matOk && cab.cabinHeight >= 8 && cab.cabinHalfW >= 2.2,
       `${m.id} (front=${front}): seat=${cab?.seat.map((n) => n.toFixed(1)).join(',')}, leftLat=${latOffset.toFixed(2)}, clip=${clipChoice ? MOCK_CHAR_ASSET.clips[clipChoice.clip].name : 'none'}, matAligned=${matOk}`,
     )
   }

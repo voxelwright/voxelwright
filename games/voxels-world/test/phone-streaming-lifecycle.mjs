@@ -505,18 +505,13 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
       : serve(url, init)
     const flushAsync = async (turns = 6) => { for (let i = 0; i < turns; i++) await nextTurn() }
 
-    // Direct people.ts noVoxelFigures invariant: never draw figure() for player or NPC when enabled,
-    // while preserving default figure() behavior for low-level unit tests without an avatar controller.
+    // Unconditional people.ts invariant: legacy voxel figure() is deleted, so unclaimed player and NPC always
+    // stay hidden with 0 people and 0 body boxes whenever characters is null or has not claimed them.
     {
       const directFolk = await makeFolk([own, npc])
-      directFolk.noVoxelFigures = true
       directFolk.prepare(folkTarget, folkView, 0)
-      check(directFolk.drawn.figures === 0 && directFolk.drawn.hidden === 2,
-        `people.ts with noVoxelFigures=true hides both player and NPC when characters is null (figures=${directFolk.drawn.figures}, hidden=${directFolk.drawn.hidden})`)
-      directFolk.noVoxelFigures = false
-      directFolk.prepare(folkTarget, folkView, 0.1)
-      check(directFolk.drawn.figures === 2,
-        `people.ts without noVoxelFigures still allows low-level unit tests to draw figure() (figures=${directFolk.drawn.figures})`)
+      check(directFolk.drawn.people === 0 && directFolk.drawn.boxes === 0 && directFolk.drawn.hidden === 2,
+        `people.ts hides unclaimed player and NPC with 0 voxel boxes when characters is null (people=${directFolk.drawn.people}, boxes=${directFolk.drawn.boxes}, hidden=${directFolk.drawn.hidden})`)
       directFolk.destroy()
     }
 
@@ -551,8 +546,7 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
       assert.equal(attempts, 1)
       mock.timers.tick(2000)
       await flushAsync()
-      assert.equal(avatar.status().playerAvatar, 'player-one', 'a transient first load failure left the voxel figure equipped')
-      assert.equal(folk.noVoxelFigures, true)
+      assert.equal(avatar.status().playerAvatar, 'player-one', 'a transient first load failure left the player unskinned')
       assert.equal(folk.characters.claim(own), 'skinned')
       folk.characters.destroy()
 
@@ -573,7 +567,7 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
       assert.equal(changed.avatar.status().playerAvatar, 'resident-03-marina-runner')
       changed.folk.characters.destroy()
 
-      // Stalled afterNearPaint (>12 s) + persistent total network failure: NEVER reveal voxel figures for player OR NPC.
+      // Stalled afterNearPaint (>12 s) + persistent total network failure: NEVER draw voxel boxes for player OR NPC.
       {
         globalThis.fetch = async () => ({ ok: false, status: 503 })
         const realFolk = await makeFolk([own, npc])
@@ -581,21 +575,23 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
           folk: realFolk,
           sfResidents: true,
           defaultResidentSkins: true,
-          noVoxelFigures: true,
           afterNearPaint: new Promise(() => {}),
         })
         await flushAsync()
         realFolk.prepare(folkTarget, folkView, 0)
-        const beforeFigures = realFolk.drawn.figures
+        const beforeBoxes = realFolk.drawn.boxes
         const beforeHidden = realFolk.drawn.hidden
         mock.timers.tick(30_000)
         await flushAsync()
         realFolk.prepare(folkTarget, folkView, 30)
-        check(beforeFigures === 0 && beforeHidden === 2 && realFolk.drawn.figures === 0 && realFolk.drawn.hidden === 2,
-          `stalled >12 s loader + failed fetches never fall back to voxel figures for player or NPC (before=${beforeFigures}/${beforeHidden}, after30s=${realFolk.drawn.figures}/${realFolk.drawn.hidden})`)
-        const nextFolk = {}
+        check(beforeBoxes === 0 && beforeHidden === 2 && realFolk.drawn.people === 0 && realFolk.drawn.boxes === 0 && realFolk.drawn.hidden === 2,
+          `stalled >12 s loader + failed fetches draw 0 voxel boxes for player or NPC (before=${beforeBoxes}/${beforeHidden}, after30s=${realFolk.drawn.boxes}/${realFolk.drawn.hidden})`)
+        const nextFolk = await makeFolk([own, npc])
         await totalFail.avatar.rebindGpu({ device, march, folk: nextFolk })
-        check(nextFolk.noVoxelFigures === true, 'rebindGpu preserves noVoxelFigures on the replacement People pass')
+        nextFolk.prepare(folkTarget, folkView, 31)
+        check(nextFolk.drawn.people === 0 && nextFolk.drawn.boxes === 0 && nextFolk.drawn.hidden === 2,
+          'rebindGpu replacement People pass also draws 0 voxel boxes while fetches fail')
+        nextFolk.destroy()
         realFolk.destroy()
       }
 
@@ -607,18 +603,17 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
           folk: realFolk,
           sfResidents: true,
           defaultResidentSkins: true,
-          noVoxelFigures: true,
           afterNearPaint: new Promise(() => {}),
         })
         await flushAsync()
         realFolk.prepare(folkTarget, folkView, 0)
-        assert.equal(realFolk.drawn.figures, 0, 'no voxel figure while waiting on stalled afterNearPaint')
+        assert.equal(realFolk.drawn.boxes, 0, 'no voxel boxes while waiting on stalled afterNearPaint')
         mock.timers.tick(11_000)
         for (let f = 0; f < 6; f++) {
           await flushAsync(10)
           realFolk.prepare(folkTarget, folkView, 11 + f * 0.1)
         }
-        check(stalledPaint.avatar.status().playerAvatar === 'player-one' && realFolk.drawn.figures === 0 && realFolk.characters?.claim(own) === 'skinned' && realFolk.characters?.claim(npc) === 'skinned',
+        check(stalledPaint.avatar.status().playerAvatar === 'player-one' && realFolk.drawn.boxes === 0 && realFolk.characters?.claim(own) === 'skinned' && realFolk.characters?.claim(npc) === 'skinned',
           'stalled afterNearPaint recovers and equips both player and NPC skinned rigs without voxel fallback')
         realFolk.destroy()
       }
@@ -637,11 +632,10 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
           folk: realFolk,
           sfResidents: true,
           defaultResidentSkins: true,
-          noVoxelFigures: true,
         })
         await flushAsync(10)
         realFolk.prepare(folkTarget, folkView, 0)
-        const midFigures = realFolk.drawn.figures
+        const midBoxes = realFolk.drawn.boxes
         assert.equal(manifestTries, 1)
         mock.timers.tick(2_000)
         for (let f = 0; f < 6; f++) {
@@ -649,7 +643,7 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
           realFolk.prepare(folkTarget, folkView, 2 + f * 0.1)
         }
         const npcSkin = realFolk.characters?.avatarFor(npc)
-        check(manifestTries === 2 && midFigures === 0 && realFolk.drawn.figures === 0 && Boolean(npcSkin?.startsWith('resident-')) && realFolk.characters?.claim(npc) === 'skinned',
+        check(manifestTries === 2 && midBoxes === 0 && realFolk.drawn.boxes === 0 && Boolean(npcSkin?.startsWith('resident-')) && realFolk.characters?.claim(npc) === 'skinned',
           `transient manifest.json failure retries and equips resident skin (tries=${manifestTries}, skin=${npcSkin})`)
         realFolk.destroy()
       }
@@ -669,7 +663,6 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
           folk: realFolk,
           sfResidents: true,
           defaultResidentSkins: true,
-          noVoxelFigures: true,
         })
         await flushAsync(10)
         mock.timers.tick(1_500)
@@ -680,15 +673,18 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
           realFolk.prepare(folkTarget, folkView, 10 + f * 0.1)
         }
         const fallbackSkin = realFolk.characters?.avatarFor(npc)
-        check(manifestTries >= 3 && realFolk.drawn.figures === 0 && (fallbackSkin === 'style-c' || fallbackSkin === 'player-one') && realFolk.characters?.claim(npc) === 'skinned',
+        check(manifestTries >= 3 && realFolk.drawn.boxes === 0 && (fallbackSkin === 'style-c' || fallbackSkin === 'player-one') && realFolk.characters?.claim(npc) === 'skinned',
           `persistent manifest.json failure falls back to shipped rigged pack for NPCs (tries=${manifestTries}, skin=${fallbackSkin})`)
         realFolk.destroy()
       }
 
+      // `?avatar=0` no longer falls back to a voxel figure: default rigged player avatar still loads.
       globalThis.fetch = serveWithManifest
-      const off = boot('avatar=0')
-      await flushAsync()
-      check(!off.folk.noVoxelFigures && !off.folk.hideOwn && !off.folk.characters, 'explicit avatar opt-out outside SF still permits the voxel figure')
+      const ignored = boot('avatar=0')
+      await flushAsync(10)
+      check(ignored.avatar.status().playerAvatar === 'player-one' && ignored.folk.characters?.claim(own) === 'skinned',
+        '?avatar=0 does not disable rigged characters or fall back to a voxel figure')
+      ignored.folk.characters?.destroy()
     } finally { mock.timers.reset() }
   } finally {
     globalThis.createImageBitmap = prevCreateBitmap

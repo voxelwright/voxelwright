@@ -18,6 +18,9 @@ interface PassTiming { before: number; after: number; delta: number; computePlus
 export async function checkCharacters(page: Page, url: string, check: (ok: boolean, what: string) => void) {
   check(CHARACTER_SURFACE === '\n' + characterSurfaceWgsl + '\n', 'published character layers match the offline compiler')
   await page.route('**/character-proof', (route) => route.fulfill({ contentType: 'text/html', body: '<title>Character light</title>' }))
+  // Keep background clip-borrowing donor fetches out of the isolated shader/texture-allocation check (the three test packs pass ?shipped=1).
+  await page.route('**/characters/*.chr', (route) =>
+    new URL(route.request().url()).searchParams.has('shipped') ? route.continue() : route.abort())
   await page.goto(url + '/character-proof')
   const base = process.env.CHARACTER_BASE
   if (base) {

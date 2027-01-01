@@ -300,10 +300,14 @@ const fakeView = {
 }
 
 async function runFirstVisibleCharacterFrame(renderer, giPass, seconds = 1) {
-  // Whatever they do they keep their own body: no umbrella, phone (#1059) or parachute (#2405) turns them to voxels.
+  // Whatever they do they stay skinned (or hidden while waiting on a borrowed clip): never a legacy voxel figure (#1059, #2405, #3252).
   renderer.beginFrame([0, 0, 0], seconds - 0.1, fakeView.tanHalf)
-  for (const doing of [{ umbrella: true }, { canopy: 1, aloft: true }, { reading: 0.9 }, { filming: 0.8 }]) {
-    assert.notEqual(renderer.claim({ ...makeVisiblePerson(), ...doing }, 30), 'figure', `${Object.keys(doing)[0]}: drawn as the voxel figure`)
+  for (const doing of [{ umbrella: true }, { canopy: 1, aloft: true }]) {
+    assert.equal(renderer.claim({ ...makeVisiblePerson(), ...doing }, 30), 'skinned', `${Object.keys(doing)[0]}: must stay skinned`)
+  }
+  for (const doing of [{ reading: 0.9 }, { filming: 0.8 }]) {
+    const res = renderer.claim({ ...makeVisiblePerson(), ...doing }, 30)
+    assert.ok(res === 'skinned' || res === 'hidden', `${Object.keys(doing)[0]}: expected skinned or hidden, got ${res}`)
   }
   const enc = makeRecordingEncoder()
   renderer.beginFrame([0, 0, 0], seconds, fakeView.tanHalf)

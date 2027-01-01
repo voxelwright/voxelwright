@@ -8,7 +8,8 @@
 import { readFileSync } from 'node:fs'
 import { start } from '../../engine/test/kit.mjs'
 import { MeleeWasm, createCombatTools, decodeMeleeEvents, eyeFrame, quatTurn } from '../combat/combat-tools.ts'
-import { figure, EACH } from '../../engine/page/people.ts'
+import { createAnimInstance, stepCharacterAnim } from '../characters/character-anim.ts'
+import { parseCharacterPack } from '../../engine/page/character-format.ts'
 import { weaponPose, weaponWorks } from '../../engine/page/weapon-pose.ts'
 import { WEAPON_MESHES } from '../../engine/page/weapon-mesh.ts'
 
@@ -287,7 +288,9 @@ try {
       }
       return null
     }
-    const scratch = new Float32Array(256 * EACH)
+    const styleCBytes = readFileSync(new URL('../../engine/sf/characters/style-c.chr', import.meta.url))
+    const animInst = createAnimInstance(parseCharacterPack(styleCBytes.buffer.slice(styleCBytes.byteOffset, styleCBytes.byteOffset + styleCBytes.byteLength)))
+    let animTime = 1
     const handR = new Float64Array(12)
     let activeHolder = null
     const tools = await createCombatTools(null, 'rgba16float', {
@@ -302,10 +305,14 @@ try {
       jointsAddRope: (...a) => { world.proxy.jointsAddRope(...a); return 1 },
     })
     const syncAndStep = (dt, aim = camDir, target = [100, 18.5, wallZ], heldFor = 0.5) => {
+      animTime += dt
       const act = tools.action(dt)
       const wp = weaponPose(act, feet, 0, aim, target, heldFor)
-      const p = { at: feet, yaw: 0, seed: 7, own: true, handR, weaponMesh: wp?.model, move: wp?.move }
-      figure(p, scratch, 0, [0, 0, 0], 0)
+      const p = {
+        at: feet, yaw: 0, seed: 7, own: true, handR, weaponMesh: wp?.model, move: wp?.move,
+        weaponAnim: act.tool ? { tool: act.tool, ads: true, fireAge: act.lastFireAge } : undefined,
+      }
+      stepCharacterAnim(animInst, p, [0, 0, 0], animTime)
       activeHolder = {
         feet,
         handPos: [handR[9], handR[10], handR[11]],

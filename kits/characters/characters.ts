@@ -2231,12 +2231,11 @@ export function createCharacterRenderer(
     },
     claim(p, distCells = 0, from) {
       if (p.own) ownSeed = p.seed
-      if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0 && !p.avatar) return 'figure'
-      // Who has a character: they are drawn skinned or not at all, never as the voxel figure (#1097).
-      // (By what they were given, not by what has loaded: someone whose every skin failed stays undrawn, not voxel.)
+      if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0 && !p.avatar) return 'hidden'
+      // Everyone renders skinned or stays hidden until a rigged character claims them (#1097/#3252).
       const wears = Boolean(p.own && !p.avatar ? playerAvatarId : p.avatar || npcMap.has(p.seed) || npcDefaultId || sfAvatar(p))
       const decline = (why: string): CharacterPlacement => {
-        if (!wears) return 'figure'
+        if (!wears) return 'hidden'
         declining[why] = (declining[why] ?? 0) + 1
         return 'hidden'
       }

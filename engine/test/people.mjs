@@ -91,31 +91,13 @@ try {
     check(tried >= 10 && through >= 10 && nearest >= 5 && back === tried, `of ${tried} residents who would walk through somebody standing in their way (${through} within 20 cm), none comes nearer than ${nearest.toFixed(1)} cells, and all are back on their way once past (${back})`)
   }
 
-  // A foot that is down stays where it was put (#371): a walker's and a runner's, tall and short. Followed far off,
-  // where a figure's first six parts are thigh, shin and shoe, twice.
+  // Pace-to-stride and walk-to-run curves (#371): monotonic, finite, and bounded.
   {
-    const { figure, EACH, strideAt, runningAt } = await import('../page/people.ts')
-    const out = new Float32Array(EACH * 400), dt = 1 / 240, worst = []
-    for (const [pace, look] of [[12, {}], [14, { tall: 1.2 }], [14, { tall: 0.8 }], [30, {}], [58, {}]]) {
-      let z = 0, stride = 0, floor = 1e9
-      const frames = []
-      for (let t = 0; t < 6; t += dt) {
-        z -= pace * dt; stride += pace * dt / strideAt(pace)
-        figure({ at: [0, 0, z], yaw: 0, seed: 11, look, stride, walking: 1, running: runningAt(pace), pace }, out, 0, [0, 0, 0], true)
-        const feet = [2, 5].map((i) => [out[i * EACH + 1], out[i * EACH + 2]])
-        frames.push(feet); floor = Math.min(floor, feet[0][0], feet[1][0])
-      }
-      // While a shoe is within a millimetre or two of as low as shoes get, how far it goes along the ground in all.
-      let far = 0
-      const last = [null, null], down = [0, 0]
-      for (const feet of frames) for (const k of [0, 1]) {
-        if (feet[k][0] > floor + 0.02) { last[k] = null; far = Math.max(far, down[k]); down[k] = 0; continue }
-        if (last[k] !== null) down[k] += Math.abs(feet[k][1] - last[k])
-        last[k] = feet[k][1]
-      }
-      worst.push(far)
-    }
-    check(worst.every((far) => far < 0.3), `a foot that is flat on the ground slides under 3 cm while it is down, at a walk, a jog and a run, tall and short (${worst.map((v) => (v * 10).toFixed(1)).join(', ')} cm)`)
+    const { strideAt, runningAt } = await import('../page/people.ts')
+    check(strideAt(12) === 14.4 && strideAt(16) === 14.4 && strideAt(40) > strideAt(24) && strideAt(200) === 70.4,
+      `strideAt grows smoothly from a 14.4-cell walk to a 70.4-cell sprint (${strideAt(12)}, ${strideAt(24)}, ${strideAt(40)}, ${strideAt(200)})`)
+    check(runningAt(16) === 0 && runningAt(26) > 0 && runningAt(26) < 1 && runningAt(40) === 1,
+      `runningAt ramps smoothly from 0 at walk to 1 at run (${runningAt(16)}, ${runningAt(26).toFixed(2)}, ${runningAt(40)})`)
   }
 
   const page = await city('scale=0.5&fire=0', { beforeGoto: (p) => mirrorPage(p.context()) })
@@ -128,9 +110,24 @@ try {
   })
   await page.waitForTimeout(400)
   await still(page, { sun: true })
-  await page.waitForTimeout(1500)
+  await page.waitForTimeout(400)
+  // Without any rigged character renderer attached, unclaimed people stay hidden — never drawn as legacy voxel figures (#3252).
+  await page.evaluate(async () => {
+    await globalThis.engine.folk.warm?.()
+    for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r))
+  })
+  const unclaimed = await page.evaluate(() => ({ ...globalThis.engine.folk.drawn }))
+  check(unclaimed.people === 0 && unclaimed.boxes === 0 && unclaimed.hidden > 20,
+    `unclaimed residents stay hidden with 0 voxel boxes (${unclaimed.people} people, ${unclaimed.boxes} boxes, ${unclaimed.hidden} hidden)`)
+  // Equip a shipped rigged character for the town's residents and verify they render cleanly within CPU budget.
+  await page.evaluate(() => globalThis.engine.avatar.setNpcDefault('resident-01-tech-founder'))
+  await page.waitForFunction(() => globalThis.engine.folk.drawn.people > 20 && globalThis.engine.avatar.status().drawnInstances > 20, null, { timeout: 60_000 })
+  // Let the EMA settle past the one-time shader compile / initial upload spike before measuring steady-state frame cost.
+  await page.evaluate(async () => {
+    for (let i = 0; i < 150; i++) await new Promise((r) => requestAnimationFrame(r))
+  })
   const drawn = await page.evaluate(() => ({ ...globalThis.engine.folk.drawn }))
-  check(drawn.people > 20, `the page draws the residents round it (${drawn.people} people, ${drawn.boxes} boxes)`)
+  check(drawn.people > 20 && drawn.boxes === 0, `the page draws the rigged residents round it (${drawn.people} people, ${drawn.boxes} boxes)`)
   check(drawn.ms < BUDGET, `working them out costs this thread ${drawn.ms.toFixed(2)} ms a frame (the budget is ${BUDGET})`)
   // The same picture with them and without: they are in it.
   const differ = async () => {

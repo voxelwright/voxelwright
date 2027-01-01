@@ -661,11 +661,9 @@ try {
           // and the camera can move while the GPU is preparing the next picture.
           const { folk } = globalThis.engine
           const sources = folk.from.splice(0)
-          // Test eye culling independently of skinned avatar availability.
+          // Test eye culling independently of skinned avatar availability using a minimal claiming stub.
           const characters = folk.characters
-          const noVoxelFigures = folk.noVoxelFigures
-          folk.characters = null
-          folk.noVoxelFigures = false
+          folk.characters = { beginFrame() {}, claim: () => 'skinned', prepare: () => false, record() {}, recordAux() {}, castsOwnShadows: true }
           const count = async (distances) => {
             const src = (v) => distances.map((d, i) => ({
               at: v.eye.map((x, j) => x + v.forward[j] * d - (j === 1 ? 12 : 0)),
@@ -680,7 +678,7 @@ try {
           try {
             const none = await count([]), far = await count([60]), both = await count([60, 8])
             return { none, far, both }
-          } finally { folk.characters = characters; folk.noVoxelFigures = noVoxelFigures; folk.from.unshift(...sources) }
+          } finally { folk.characters = characters; folk.from.unshift(...sources) }
         })
         check(near.far === near.none + 1 && near.both === near.far, `someone 0.8 m in front of the eye is not drawn, someone 6 m off is (${JSON.stringify(near)})`)
       }

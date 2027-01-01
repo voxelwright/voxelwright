@@ -173,6 +173,7 @@ try {
   const near = await page.evaluate(() => globalThis.engine.realms.step('twin', { x: 70, y: 17, z: 407, yaw: 0, pitch: -0.2 }))
   check(near.sectors < 400 && (await seen()).things.join() === 'twin-wall', `a step to a realm at the same place makes again only what the two worlds' edits reach (${near.sectors} sectors, ${near.whole.toFixed(0)} ms)`)
   // One hour for a realm: in a realm at three in the morning the page has few of the town's residents out, whatever hour it shows itself.
+  await page.evaluate(() => globalThis.engine.avatar.setNpcDefault('style-c'))
   await post('/realms', { by: 'check', id: 'small-hours', name: 'Three in the morning', look: { hour: 3 } })
   const street = { x: 70, y: 17, z: 412, yaw: 0, pitch: -0.2 }, drawn = async () => { await page.waitForTimeout(1500); return page.evaluate(() => globalThis.engine.folk.drawn.people) }
   await page.evaluate((to) => globalThis.engine.realms.step('home', to), street)

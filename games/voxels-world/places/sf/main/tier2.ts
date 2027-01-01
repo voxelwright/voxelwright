@@ -764,7 +764,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   bindCombatServices(true)
   folk.viewWeapon = () => combatSpells?.firstPersonWeapon ?? null
   folk.mounts = () => jetpackFeature.mounts(folk.ownGhost?.())
-  const retainedFolk: RetainedFolkProviders = { from: [], footGround: null, viewWeapon: undefined, mounts: undefined, ownGhost: undefined, noVoxelFigures: undefined }
+  const retainedFolk: RetainedFolkProviders = { from: [], footGround: null, viewWeapon: undefined, mounts: undefined, ownGhost: undefined }
   gpuSvc.addLifecycleHook({
     destroy() {
       const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
@@ -778,7 +778,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         retainedFolk.viewWeapon = curFolk.viewWeapon
         retainedFolk.mounts = curFolk.mounts
         retainedFolk.ownGhost = curFolk.ownGhost
-        retainedFolk.noVoxelFigures = curFolk.noVoxelFigures
       }
       safe(() => combatSpells?.combat?.destroy())
       safe(() => combatSpells?.rubble?.dispose())
@@ -1095,7 +1094,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     query,
     sfResidents: !stageWorkbench && Boolean(LOCAL?.street || WORLD?.release),
     defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
-    noVoxelFigures: !stageWorkbench && Boolean(LOCAL || WORLD?.release),
     afterNearPaint: Promise.race([pipelines.afterNearPaint, pipelines.loaderDone]),
     defaultPlayerAvatar: stageWorkbench ? undefined : (LOCAL ? LOCAL.playerAvatar : WORLD?.release) ? mySkin() : undefined,
     getCharPbrLod: () => (graphics.activeFeatures.fastShade ? 'low' : graphics.activeSpec.charPbrLod),

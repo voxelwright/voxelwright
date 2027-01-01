@@ -624,12 +624,12 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   assert.equal(s.anim?.fireSeq, 2)
   assert.equal(s.anim?.transition, null)
 
-  // Regression 5: voxel figure (hasSkinnedPlayer: false) drops weapon carry immediately on holster
-  const trVoxel = createWeaponAnimTracker()
-  trVoxel.step({ tool: 'ak47', fireAge: Infinity, ads: false, dt: 0.016, hasSkinnedPlayer: false })
-  const holVoxel = trVoxel.step({ tool: null, fireAge: Infinity, ads: false, dt: 0.016, hasSkinnedPlayer: false })
-  assert.equal(holVoxel.anim, null, 'voxel figure drops weapon immediately on switching to unarmed')
-  assert.equal(holVoxel.holsterCarryTool, null)
+  // Regression 5: without a skinned player (hasSkinnedPlayer: false), holster drops weapon carry immediately
+  const trUnclaimed = createWeaponAnimTracker()
+  trUnclaimed.step({ tool: 'ak47', fireAge: Infinity, ads: false, dt: 0.016, hasSkinnedPlayer: false })
+  const holUnclaimed = trUnclaimed.step({ tool: null, fireAge: Infinity, ads: false, dt: 0.016, hasSkinnedPlayer: false })
+  assert.equal(holUnclaimed.anim, null, 'unclaimed player drops weapon immediately on switching to unarmed')
+  assert.equal(holUnclaimed.holsterCarryTool, null)
 
   // Skinned player keeps outgoing weapon carry for first 62% of holster, then drops it
   const trSkin = createWeaponAnimTracker()

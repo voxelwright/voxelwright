@@ -1,21 +1,18 @@
-// People (#218). Everyone in the world, person, agent or resident, is one figure: boxes of cells
-// half the world's size (5 cm: a face and a hand need them), jointed at hip, knee, shoulder, elbow
-// and neck. A figure is never cells of the world, so the rays do not see it: all the figures in
-// sight are drawn in one call over the marched picture, tested against its depth, lit as the world
-// is lit (the sun through the sun's maps, the sky, the street lamps by the town's rule) and each
-// with its shadow laid on the ground under it. `figure` is the one place that says what a person
-// looks like and how one moves.
+// People (#218). Everyone in the world, person, agent or resident, is drawn by the skinned
+// character renderer (`characters.ts`); this pass owns their shared frame orchestration, ground
+// shadows, held weapons, canopies, rule carry props, dynamic shadow casters, and overhead
+// nameplates/speech boards. Unclaimed people stay hidden until a rigged model claims them.
 import type { ClimbHands } from './car-climb.ts'
 import type { CarSeat, CarSide } from './car-entry.ts'
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET, DEVICE } from './bay.ts'
-import { BONE, type RagdollRenderPose } from './ragdoll-bridge.ts'
+import type { RagdollRenderPose } from './ragdoll-bridge.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
-import { CHANNELS, play, type Channel, type Move } from './moves.ts'
-import { CARRIED, OWN, WORN, named, type Extra, type Look, type Part } from './wear.ts'
-import { chance, residents, type Land, type Resident, type Shock } from './residents.ts'
+import type { Move } from './moves.ts'
+import { CARRIED, named, type Extra, type Look } from './wear.ts'
+import { residents, type Land, type Resident, type Shock } from './residents.ts'
 import { signPainter, type SignPainter } from './sign-paint.ts'
 import type { CharacterRenderer } from './character-renderer.ts'
 import type { EyeView, NearEye } from './character-renderer.ts'
@@ -382,7 +379,7 @@ export interface Person {
   cabinHalfW?: number
   /** Signed height of the cabin floorpan relative to `at` along the vehicle's local up axis (10 cm cells) when `inCar` is true. Defaults to 0 (`at` on the floorpan). */
   cabinFloorOffset?: number
-  /** World-space right-hand attachment frame (12 floats: right[0..2], up[3..5], back[6..8], handR origin[9..11]), populated by `figure()`. */
+  /** World-space right-hand attachment frame (12 floats: right[0..2], up[3..5], back[6..8], handR origin[9..11]), populated by `character-anim.ts`. */
   handR?: Float64Array
   /** The same where the hand is drawn somewhere else: a pistol that swings on the run (weapon-hold.ts). What is fired, and where from, goes by `handR`; flash and tracer are drawn from here. */
   handDrawn?: Float64Array
@@ -394,7 +391,7 @@ export interface Person {
   packed?: boolean
   /** Built-in combat prop attached to the same frame used for the muzzle and combat effects. */
   weaponMesh?: WeaponMesh
-  /** Optional skinned character avatar id (`characters.ts`): draws the rigged mesh in place of procedural voxel boxes. */
+  /** Optional skinned character avatar id (`characters.ts`). */
   avatar?: string
   /** True while airborne / jumping (`person.ts` `off`), used by skinned character animation state selection. */
   aloft?: boolean
@@ -431,7 +428,7 @@ export interface Doing { move: Move; t: number; aim?: readonly [number, number, 
 /** Floats a box: where its middle is, a number of its own; half its size, how big its cells are; two of its three axes with the height of the feet and what it is made as; its colour. */
 export const EACH = 24
 export const PEOPLE_MAX_BOXES = 24_000
-/** Phone voxel-box cap (~300+ simultaneous voxel figures), saving ~2.55 MB GPU + ~2.55 MB JS heap (#2641). */
+/** Phone box cap for carried props and canopies, saving ~2.55 MB GPU + ~2.55 MB JS heap (#2641). */
 export const PHONE_PEOPLE_MAX_BOXES = 6_000
 const MOST = PEOPLE_MAX_BOXES
 const MAX_PEOPLE_TEMPORAL = 2048
@@ -1087,7 +1084,7 @@ type V3 = readonly [number, number, number]
 /** A joint's frame: its three axes in the world (right, up, back) and where it is. */
 type Frame = Float64Array
 
-/** Colours as light, not as a screen shows them (memoized to keep per-frame `figure()` allocation-free). */
+/** Colours as light, not as a screen shows them (memoized to keep per-frame prop packing allocation-free). */
 const TINT_CACHE = new Map<string, V3>()
 const tint = (hex: string): V3 => {
   const hit = TINT_CACHE.get(hex)
@@ -1100,14 +1097,6 @@ const tint = (hex: string): V3 => {
   if (TINT_CACHE.size < 256) TINT_CACHE.set(hex, out)
   return out
 }
-// The colours a figure's own number picks from are in wear.ts (OWN), where a rule can be told them.
-const COATS = OWN.coats.map(tint), LEGS = OWN.legs.map(tint), SKINS = OWN.skins.map(tint), HAIRS = OWN.hairs.map(tint), BRIGHT = OWN.bright.map(tint)
-const EYE: V3 = [0.012, 0.01, 0.01]
-const SHOES = OWN.shoes.map(tint)
-/** What shows under an open jacket or at a coat's neck, a belt and its buckle. */
-const UNDER = ['#d8d4c8', '#b9b2a2', '#8fa3b5', '#3b3f45', '#6b2f2c', '#2f4a44', '#c2bfb4'].map(tint), BELT: V3 = tint('#241a12'), BUCKLE: V3 = tint('#b8a468')
-
-const pick = <T>(from: readonly T[], seed: number, ask: number): T => from[Math.floor(chance(seed, ask) * from.length)]
 
 const child = (out: Frame, of: Frame, x: number, y: number, z: number): Frame => {
   const o0 = of[0], o1 = of[1], o2 = of[2]
@@ -1121,15 +1110,6 @@ const child = (out: Frame, of: Frame, x: number, y: number, z: number): Frame =>
   out[11] = of[11] + o2 * x + o5 * y + o8 * z
   return out
 }
-/** Turns a frame about its own right: a limb that hangs swings forward. */
-const pitch = (f: Frame, by: number) => {
-  if (by === 0) return
-  const c = Math.cos(by), s = Math.sin(by)
-  const y0 = f[3], z0 = f[6], y1 = f[4], z1 = f[7], y2 = f[5], z2 = f[8]
-  f[3] = y0 * c + z0 * s; f[6] = z0 * c - y0 * s
-  f[4] = y1 * c + z1 * s; f[7] = z1 * c - y1 * s
-  f[5] = y2 * c + z2 * s; f[8] = z2 * c - y2 * s
-}
 /** About its own up: to the right. */
 const turn = (f: Frame, by: number) => {
   if (by === 0) return
@@ -1139,17 +1119,8 @@ const turn = (f: Frame, by: number) => {
   f[1] = x1 * c + z1 * s; f[7] = z1 * c - x1 * s
   f[2] = x2 * c + z2 * s; f[8] = z2 * c - x2 * s
 }
-/** About its own back: leaning to the right. */
-const roll = (f: Frame, by: number) => {
-  if (by === 0) return
-  const c = Math.cos(by), s = Math.sin(by)
-  const x0 = f[0], y0 = f[3], x1 = f[1], y1 = f[4], x2 = f[2], y2 = f[5]
-  f[0] = x0 * c - y0 * s; f[3] = y0 * c + x0 * s
-  f[1] = x1 * c - y1 * s; f[4] = y1 * c + x1 * s
-  f[2] = x2 * c - y2 * s; f[5] = y2 * c + x2 * s
-}
 
-const T = new Float64Array(12), AX = new Float64Array(12), TOES = [0, 0], CAN = new Float64Array(12), GRIPS = [new Float64Array(3), new Float64Array(3)]
+const T = new Float64Array(12), CAN = new Float64Array(12), GRIPS = [new Float64Array(3), new Float64Array(3)]
 /** A frame whose up runs from one point (the world's cells) to another, its middle half way: for a line, a strap. */
 const along = (out: Frame, a: ArrayLike<number>, b: ArrayLike<number>): number => {
   const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], long = Math.hypot(dx, dy, dz) || 1
@@ -1179,25 +1150,13 @@ export const CHUTE = { across: 36, deep: 30, skirt: 30, high: 13, gores: 12 }
 const COURSES: readonly (readonly [number, number])[] = [[0, 0], [0.18, 0], [0.3, 1], [0.42, 0], [0.74, 1], [0.84, 0], [0.97, 1], [1, 0]]
 /** How wide the dome is at a height (0 skirt, 1 crown), of its widest: an ellipsoid's, but drawn in at the hem by its lines. */
 const swell = (t: number): number => t < 0.18 ? 0.86 + (Math.sqrt(1 - 0.18 * 0.18) - 0.86) * t / 0.18 : Math.sqrt(1 - t * t)
-const CHUTE_CLOTH = tint('#d9482b'), CHUTE_BAND = tint('#ece6d6'), CHUTE_SEAM = tint('#8f2a17'), CHUTE_LINE = tint('#e4ddcb'), CHUTE_WEB = tint('#2a2c30')
-const ROOT = new Float64Array(12), HIP = new Float64Array(12), LEG = new Float64Array(12), SHIN = new Float64Array(12), FOOT = new Float64Array(12)
-const CHEST = new Float64Array(12), HEAD = new Float64Array(12), ARM = new Float64Array(12), FORE = new Float64Array(12), HELD = new Float64Array(12)
+const CHUTE_CLOTH = tint('#d9482b'), CHUTE_BAND = tint('#ece6d6'), CHUTE_SEAM = tint('#8f2a17'), CHUTE_LINE = tint('#e4ddcb')
 /** How long a pair of steps is, in cells: the feet then stay where they are put. */
 export const STRIDE = 14.4
-/** The cells a figure is made of: a quarter of the world's (2.5 cm). */
+/** Fine prop box cell pitch: a quarter of the world's (2.5 cm). */
 const CELL = 0.25
-const THIGH = 4.5, CALF = 4, SOLE = 0.5
-/** How much of its thigh's swing each panel of a long coat's skirt takes: enough that the thigh never leaves it. */
-export const SKIRT_SWING = 0.92
 
-/** Where each joint is in a pose (moves.ts CHANNELS). */
-const J = Object.fromEntries(CHANNELS.map((c, i) => [c, i])) as Record<Channel, number>
-const POSE = new Float64Array(CHANNELS.length), POSE_WAS = new Float64Array(CHANNELS.length)
-/** How long one move takes to give way to the next (seconds): no joint jumps. */
-const GIVE = 0.16
 const smooth = (v: number) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c) }
-/** What `smooth` was given, from what it gave (0 to 1). */
-const unsmooth = (v: number) => 0.5 - Math.sin(Math.asin(1 - 2 * Math.max(0, Math.min(1, v))) / 3)
 /** How fast legs bring a body behind the eye up to a run with `far` still to go to the speed asked for, and to a lesser one or a stand
  * with `far` over (cells a second, a second): the last of it slower than the first, as a runner's own feet do in the recordings, but
  * quicker for a body the keys move. A jog is stopped in about 0.33 s and a sprint in about 0.56 s.
@@ -1210,530 +1169,12 @@ export const COMES_BACK = 124
 export const CORNERS = 215
 /** Above what speed it swings round like that, and up to how much of a turn (radians): more than that it plants a foot and comes back. */
 export const BENDS = { from: 18, most: 2.1 } as const
-/** How long a pair of steps is at a pace (cells a second): a walker's 14.4 cells, a runner's up to seven metres. Whoever moves a figure gives distance over this as `stride`. */
+/** How long a pair of steps is at a pace (cells a second): a walker's 14.4 cells, a runner's up to seven metres. Whoever moves a person gives distance over this as `stride`. */
 export const strideAt = (pace: number) => STRIDE + Math.max(0, Math.min(56, (pace - 16) * 0.5))
 /** How much of a run a pace is, 0 a walk to 1 a run. */
 export const runningAt = (pace: number) => smooth((pace - 18) / 16)
-const NO_EXTRAS: Extra[] = []
-const SIDES_2 = [-1, 1] as const
-const SHADE_TMP: [number, number, number] = [0, 0, 0]
-const FACE_SHADOW: [number, number, number] = [0, 0, 0]
-const FACE_BROW: [number, number, number] = [0, 0, 0]
-const PHONE_SCREEN_COL: V3 = [0.72, 0.94, 1.0]
-const PHONE_REC_COL: V3 = [1.0, 0.18, 0.10]
-const shadeInto = (c: V3, by: number, out: [number, number, number] = SHADE_TMP): V3 => {
-  out[0] = c[0] * by; out[1] = c[1] * by; out[2] = c[2] * by
-  return out
-}
-const ROLES_SCRATCH: Record<string, V3> = { coat: EYE, legs: EYE, skin: EYE, hair: EYE, shoes: EYE }
 const ANCHOR_SCRATCH: [number, number, number] = [0, 0, 0]
 const EYE_VIEW: EyeView = { eye: ANCHOR_SCRATCH, right: ANCHOR_SCRATCH, up: ANCHOR_SCRATCH, forward: ANCHOR_SCRATCH, tanHalf: 1, aspect: 1 }
-
-/**
- * Writes a person's boxes into `out` from float `at`, places taken from `anchor`. Returns the float after the last.
- * `far` leaves out what cannot be seen from where it is looked at: 1 what is lost across a room (the whites of the eyes), 2 what is lost across a street (a thumb, buttons, ears), 3 or true what is lost from far off (hands, a face, a neck).
- */
-export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far: boolean | number = false): number {
-  const level = far === true ? 3 : far === false ? 0 : far
-  const s = p.seed
-  // Build: how tall, how broad.
-  const inCar = p.inCar === true
-  const chosen = p.look
-  const sc = inCar ? Math.max(0.66, Math.min(1, ((p.cabinHeight ?? 10.2) - 0.65) / 11.45)) : 1
-  const tall = inCar ? 0.88 : (0.93 + 0.12 * chance(s, 1)) * (chosen?.tall ?? 1)
-  const rawBroad = (0.9 + 0.22 * chance(s, 2)) * (chosen?.broad ?? 1)
-  const broad = inCar ? Math.min(rawBroad, Math.max(0.76, (((p.cabinHalfW ?? 3.4) - 0.25) / sc - 1.32) / (2.05 * 1.05))) : rawBroad
-  const coat = chosen?.coat ? tint(chosen.coat) : pick(COATS, s, 3)
-  const skin = chosen?.skin ? tint(chosen.skin) : pick(SKINS, s, 5)
-  const hair = chosen?.hair ? tint(chosen.hair) : pick(HAIRS, s, 6)
-  const shoe = chosen?.shoes ? tint(chosen.shoes) : pick(SHOES, s, 7)
-  let legs = chosen?.legs ? tint(chosen.legs) : pick(LEGS, s, 4), hands = skin
-  const bright = pick(BRIGHT, s, 8)
-  let long = !inCar && chance(s, 9) < 0.45, hairstyle = Math.floor(chance(s, 10) * 5), scarf = chance(s, 11) < 0.3, bag = inCar ? 0 : Math.floor(chance(s, 12) * 4), plain = false, suit = false
-  const beard = chance(s, 43) < 0.16 && (hairstyle === 1 || hairstyle === 2)
-  // What is worn and carried by name is boxes on parts of the body, and now and then a change to the figure itself.
-  let extras = NO_EXTRAS
-  if (chosen) {
-    const put = (thing: { thing: { boxes: Extra[] }; own: string }) => { for (const b of thing.thing.boxes) (extras === NO_EXTRAS ? (extras = []) : extras).push(b.colour === 'own' ? { ...b, colour: thing.own } : b) }
-    if (chosen.wear) for (const sent of chosen.wear) {
-      const w = named(WORN, sent)
-      if (!w) continue
-      const set = w.thing.set
-      if (set?.long !== undefined) long = !inCar && set.long
-      if (set?.legs === 'coat') legs = coat
-      if (set?.hands === 'own') hands = tint(w.own)
-      if (set?.hair) hairstyle = set.hair === 'bald' ? -1 : set.hair === 'short' ? 1 : 3
-      if (set?.plain) { scarf = false; bag = 0; plain = true; if (hairstyle === 0) hairstyle = 1 }
-      if (set?.lapels) suit = true
-      if (!inCar) put(w)
-    }
-    if (!inCar) {
-      if (!p.weaponMesh && typeof chosen.carry === 'string') { const c = named(CARRIED, chosen.carry); if (c) put(c) } else if (!p.weaponMesh && Array.isArray(chosen.carry)) for (const b of chosen.carry) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
-      if (chosen.extra) for (const b of chosen.extra) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
-    }
-    if (extras !== NO_EXTRAS) {
-      ROLES_SCRATCH.coat = coat; ROLES_SCRATCH.legs = legs; ROLES_SCRATCH.skin = skin; ROLES_SCRATCH.hair = hair; ROLES_SCRATCH.shoes = shoe
-    }
-  }
-  // A hat of any kind goes over the hair, not through a knitted cap of the figure's own.
-  if (hairstyle === 0 && extras !== NO_EXTRAS) {
-    for (let ei = 0; ei < extras.length; ei++) { if (extras[ei].on === 'head' && extras[ei].at[1] > 2.4) { hairstyle = 1; break } }
-  }
-  const walking = p.walking ?? 0, running = walking * (p.running ?? 0), flinch = p.flinch ?? 0, down = p.down ?? 0, reading = p.reading ?? 0, filming = p.filming ?? 0, time = p.time ?? 0
-  const stride = (p.stride ?? 0) * Math.PI * 2
-  const rag = p.ragdollPose
-  const feet = rag?.feetPos[1] ?? p.at[1]
-  const ax = anchor[0], ay = anchor[1], az = anchor[2]
-  const feetRel = feet - ay
-  const seedHash = (s % 9973) / 9973
-  const halfSc = sc * 0.5
-  const outLen = out.length
-  let n = at
-  const place = (outFrame: Frame, of: Frame, x: number, y: number, z: number): Frame => child(outFrame, of, x * sc, y * sc, z * sc)
-  /**
-   * A shape in a part's frame: a box of cells, its cross-section rounded by `e` (2 an ellipse, 4 a soft square; 0 a
-   * plain box), narrowed to `top` or `low` of its width at that end, and rounded off over `capT` and `capB` of
-   * its length at each end. A limb is two of these that end round on the joint between them.
-   */
-  const shape = (f: Frame, x: number, y: number, z: number, w: number, h: number, d: number, colour: V3, made: number, e = 0, top = 1, low = 1, capT = 0, capB = 0) => {
-    if (n + EACH > outLen || (rag && f === HEAD && !rag.visibility.segments.head)) return
-    const sx = x * sc, sy = y * sc, sz = z * sc
-    const f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4], f5 = f[5]
-    out[n] = f[9] + f0 * sx + f3 * sy + f[6] * sz - ax
-    out[n + 1] = f[10] + f1 * sx + f4 * sy + f[7] * sz - ay
-    out[n + 2] = f[11] + f2 * sx + f5 * sy + f[8] * sz - az
-    out[n + 3] = seedHash
-    out[n + 4] = w * halfSc; out[n + 5] = h * halfSc; out[n + 6] = d * halfSc; out[n + 7] = CELL
-    out[n + 8] = f0; out[n + 9] = f1; out[n + 10] = f2; out[n + 11] = feetRel
-    out[n + 12] = f3; out[n + 13] = f4; out[n + 14] = f5; out[n + 15] = made
-    out[n + 16] = colour[0]; out[n + 17] = colour[1]; out[n + 18] = colour[2]; out[n + 19] = e
-    out[n + 20] = top; out[n + 21] = low; out[n + 22] = capT; out[n + 23] = capB
-    n += EACH
-  }
-  const box = (f: Frame, x: number, y: number, z: number, w: number, h: number, d: number, colour: V3, made: number) => shape(f, x, y, z, w, h, d, colour, made)
-  /** The boxes worn or carried on a part, drawn in that part's frame (a hand's from the hand, down the forearm). */
-  const wornOn = (part: Part, f: Frame, dy = 0, wider = 1) => { for (let ei = 0; ei < extras.length; ei++) { const b = extras[ei]; if (b.on === part) { const r = b.form; shape(f, b.at[0] * wider, b.at[1] + dy, b.at[2], b.size[0] * (b.size[0] > 2 ? wider : 1), b.size[1], b.size[2], ROLES_SCRATCH[b.colour] ?? tint(b.colour), b.shiny ? LEATHER : CLOTH, r?.[0], r?.[1], r?.[2], r?.[3], r?.[4]) } } }
-
-  // ── The pose: what each joint would be doing anyway, then whatever move is laid over it. ──
-  const P = POSE
-  P.fill(0)
-  // Going down and getting up is by way of sitting: from lying the chest comes up first, then the feet come under
-  // and the body stands. (Tipped over stiff on its heels it was a board.)
-  const sat = smooth((1 - down) / 0.5) * (1 - smooth((0.5 - down) / 0.5)), fold = sat
-  P[J.crouch] = flinch * 0.55 + sat * 0.75
-  P[J.lie] = smooth((down - 0.3) / 0.7)
-  // A walk, and a run. Each foot is put down ahead and stays where it is put while the body goes over it, then is
-  // lifted and brought forward; the leg's two angles are whatever reaches it. A walker has both feet down between
-  // steps, a runner neither, and the faster the run the longer it is in the air.
-  const pace = p.pace ?? (p.running ? 18 + 16 * unsmooth(p.running) : 16), pair = strideAt(pace)
-  const thigh = THIGH * tall, calf = CALF * tall, most = thigh + calf
-  const planted = Math.min(0.62 - 0.27 * running, 1.15 * most / pair), travel = planted * pair
-  // How high the hips ride: so that the leg is all but straight as the foot comes down, a little higher as the body
-  // passes over it.
-  const turns = (p.stride ?? 0) - 0.25, stood = thigh + calf * Math.cos(0.06)
-  // Which leg someone standing has their weight off (-1 to 1): it changes every ten seconds or so, each at their own time.
-  const shift = Math.max(-1, Math.min(1, 2.5 * Math.sin(time * 0.31 + s * 2.3) + 0.8 * Math.sin(time * 0.13 + s)))
-  // The foot comes down a little ahead of the hips and leaves the ground further behind them: the hips need drop
-  // only so far that the leg reaches the foot in front, and behind, the heel lifts for what the leg lacks.
-  const front = travel * 0.38, behind = travel - front
-  const lowest = Math.sqrt(Math.max(1, (most * 0.992) ** 2 - front * front))
-  const heel = Math.max(0, Math.min(stood, lowest) - Math.sqrt(Math.max(0, (most * 0.992) ** 2 - behind * behind))) + 0.15
-  for (const side of SIDES_2) {
-    let at = turns + (side < 0 ? 0 : 0.5)
-    at -= Math.floor(at)
-    let ahead: number, up: number, toe: number
-    if (at < planted) {
-      const on = at / planted, off = smooth((on - 0.6) / 0.4)
-      ahead = front - travel * on; up = heel * off
-      // It lands on the heel with the toes up, lies flat, and leaves from the toes.
-      toe = Math.asin(Math.min(0.9, up / 2.2)) - 0.22 * (1 - smooth(on / 0.18))
-    } else {
-      const back = (at - planted) / (1 - planted)
-      ahead = -behind + travel * (1 - Math.cos(back * Math.PI)) / 2
-      up = heel * (1 - back) ** 2 + (0.7 + 2.6 * running) * Math.sin(back * Math.PI) ** 1.5 * (1 + 0.6 * running * (1 - back))
-      toe = Math.asin(Math.min(0.9, heel / 2.2)) * (1 - smooth(back / 0.5)) + (0.5 * running) * Math.sin(back * Math.PI) - 0.22 * smooth((back - 0.6) / 0.4)
-    }
-    TOES[side < 0 ? 0 : 1] = toe * walking
-    // The hips are lowest as a foot comes down and all but as high as standing as the body passes over it: twice a
-    // pair of steps, the same for both legs. (Kept low all the way, the walk was on bent knees.)
-    const high = lowest + Math.max(0, stood * 0.985 - lowest) * (1 - 0.6 * running) * Math.sin(at * Math.PI * 2) ** 2
-    const down = stood + walking * (Math.min(high, stood) - up - stood), reach = Math.min(Math.hypot(ahead * walking, down), most - 0.01), fore = ahead * walking
-    const bend = Math.PI - Math.acos(Math.max(-1, Math.min(1, (thigh * thigh + calf * calf - reach * reach) / (2 * thigh * calf))))
-    P[side < 0 ? J.swingL : J.swingR] = Math.atan2(fore, down) + Math.acos(Math.max(-1, Math.min(1, (thigh * thigh + reach * reach - calf * calf) / (2 * thigh * reach))))
-    // Standing, the weight is on one leg and then the other: the knee of the leg it is off is eased, that foot a little ahead.
-    const eased = (1 - walking) * Math.max(0, side * shift)
-    P[side < 0 ? J.swingL : J.swingR] += eased * 0.16
-    P[side < 0 ? J.kneeL : J.kneeR] = bend + eased * 0.3
-    const arm = stride + (side < 0 ? Math.PI : 0)
-    P[side < 0 ? J.liftL : J.liftR] = walking * (0.4 + 0.55 * running) * Math.sin(arm) + flinch * 2.5
-    P[side < 0 ? J.bendL : J.bendR] = 0.12 + (1 - walking) * (0.14 + 0.1 * chance(s, side < 0 ? 46 : 47)) + walking * (0.22 + 0.2 * Math.max(0, Math.sin(arm))) + running * 1.3 + flinch * 1.9
-    P[side < 0 ? J.outL : J.outR] = flinch * 0.25
-  }
-  // Between a runner's steps both feet are off the ground.
-  const flight = planted < 0.5 ? Math.max(0, Math.sin(((((turns % 0.5) + 0.5) % 0.5) - planted) / (0.5 - planted) * Math.PI)) : 0
-  P[J.rise] = walking * flight * Math.min(2.2, 0.5 + pair * 0.03)
-  P[J.lean] = walking * 0.06 + running * 0.24 + flinch * 0.55 + fold * 1.25
-  P[J.twist] = walking * Math.sin(stride) * -0.1 * (1 + running * 1.4)
-  P[J.turn] = (p.glance ?? 0) + (1 - walking) * Math.sin(time * 0.23 + s * 1.7) * 0.25 * (1 - Math.max(reading, filming))
-  P[J.nod] = reading * 0.45 - filming * 0.06 + flinch * 0.4
-  // One arm holds an umbrella up, films ahead with a raised phone, or holds a phone down while reading.
-  if (p.umbrella) { P[J.liftR] = 0.25 + flinch * 1.5; P[J.bendR] = 1.75 }
-  // A hand that grips a thing picked up (held.ts) carries it up: the elbow bent, the forearm level, so the thing stands out of the fist where it is seen.
-  else if (extras !== NO_EXTRAS && extras.some((b) => b.on === 'gripR')) { P[J.liftR] = 0.12 + P[J.liftR] * 0.25; P[J.bendR] = 1.45 + running * 0.2 + flinch * 0.4 }
-  else if (filming > 0) {
-    // Arm extended cleanly forward toward the street incident (not folded back into the face!), left arm relaxed.
-    const sway = Math.sin(time * 1.7 + s * 3.1) * 0.04
-    P[J.liftR] = P[J.liftR] * (1 - filming) + filming * (1.08 + sway)
-    P[J.bendR] = P[J.bendR] * (1 - filming) + filming * 0.48
-    P[J.outR] = P[J.outR] * (1 - filming) + filming * 0.06
-    P[J.liftL] = P[J.liftL] * (1 - filming) + filming * 0.10
-    P[J.bendL] = P[J.bendL] * (1 - filming) + filming * 0.24
-    P[J.outL] = P[J.outL] * (1 - filming) + filming * 0.04
-  }
-  else if (reading > 0) { P[J.liftR] = P[J.liftR] * (1 - reading) + reading * 0.35; P[J.bendR] = P[J.bendR] * (1 - reading) + reading * 1.85 }
-  // Struck, the body goes the way the blow pushed it: the chest over that way at once, the head a moment behind it,
-  // the arms flung out, a knee giving; and upright again inside a second.
-  if (p.struck && p.struck.t >= 0 && p.struck.t < 1 && down < 0.5) {
-    const t = p.struck.t, hard = smooth(t / 0.07) * (1 - smooth((t - 0.22) / 0.7)), late = smooth((t - 0.05) / 0.1) * (1 - smooth((t - 0.3) / 0.6))
-    // The way, as the body has it: ahead of it, and to its right.
-    const ahead = p.struck.way[0] * Math.sin(p.yaw) - p.struck.way[2] * Math.cos(p.yaw), right = p.struck.way[0] * Math.cos(p.yaw) + p.struck.way[2] * Math.sin(p.yaw)
-    P[J.lean] += ahead * 0.55 * hard; P[J.tilt] += right * 0.42 * hard; P[J.twist] += right * 0.25 * hard
-    P[J.nod] += -ahead * 0.35 * (hard - late) + ahead * 0.3 * late
-    P[J.crouch] += 0.2 * hard
-    // The leg on the side it goes to takes a step that way to hold it up.
-    P[ahead < 0 ? J.swingR : J.swingL] += -ahead * 0.35 * hard
-    for (const side of SIDES_2) {
-      P[side < 0 ? J.liftL : J.liftR] += (0.3 - ahead * 0.3) * hard
-      P[side < 0 ? J.outL : J.outR] += (0.45 + side * right * 0.35) * hard
-      P[side < 0 ? J.bendL : J.bendR] += 0.6 * hard
-    }
-  }
-  let aim = p.move?.aim, going = false
-  if (p.move) {
-    const was = p.was, give = was ? smooth(p.move.t / GIVE) : 1
-    if (was && give < 1) {
-      // The move before gives way to this one: each joint goes from where that had it to where this has it.
-      POSE_WAS.set(P)
-      play(was.move, was.t, POSE_WAS)
-      going = play(p.move.move, p.move.t, P)
-      for (let c = 0; c < P.length; c++) P[c] = POSE_WAS[c] + (P[c] - POSE_WAS[c]) * give
-      aim ??= was.aim
-    } else going = play(p.move.move, p.move.t, P)
-  }
-  // A move that is aimed turns the body to what it is aimed at: the chest as far as a chest turns, the head the rest.
-  // (Whoever moves the body turns its feet when it stands; walking, it faces where it goes and this is all of it.)
-  if (aim && going) {
-    const dx = aim[0] - p.at[0], dz = aim[2] - p.at[2]
-    if (Math.hypot(dx, dz) > 3) {
-      let by = Math.atan2(dx, -dz) - p.yaw
-      by -= Math.round(by / (Math.PI * 2)) * Math.PI * 2
-      const w = smooth(p.move!.t / 0.2), chest = Math.max(-1, Math.min(1, by))
-      P[J.twist] += chest * w
-      P[J.turn] = Math.max(-0.9, Math.min(0.9, by - chest)) * w
-    }
-  }
-
-  // ── The body, built from the pose. ──
-  // The legs first: how far each foot is under the hip says how high the hip is, so a foot is always on the
-  // ground, the body rises and falls as it walks, and someone who sits is at the height of a seat.
-  // Inside an enclosed car (`inCar`), legs extend forward into the footwell with low hips so feet stay above the floorpan and head stays under the roof.
-  const crouch = P[J.crouch], sit = P[J.sit], lie = P[J.lie]
-  let lSwing: number, lKnee: number, lDrop: number
-  let rSwing: number, rKnee: number, rDrop: number
-  if (inCar) {
-    lSwing = rSwing = 1.74; lKnee = rKnee = 0.86
-    lDrop = rDrop = thigh * Math.cos(1.74) + calf * Math.cos(1.74 - 0.86) + SOLE + 0.12
-  } else {
-    lSwing = P[J.swingL] + crouch * 0.9; lKnee = P[J.kneeL] + crouch * 1.7
-    lSwing += (1.5 - lSwing) * sit; lKnee += (1.5 - lKnee) * sit
-    lDrop = thigh * Math.cos(lSwing) + calf * Math.cos(lSwing - lKnee) + SOLE
-    rSwing = P[J.swingR] + crouch * 0.9; rKnee = P[J.kneeR] + crouch * 1.7
-    rSwing += (1.5 - rSwing) * sit; rKnee += (1.5 - rKnee) * sit
-    rDrop = thigh * Math.cos(rSwing) + calf * Math.cos(rSwing - rKnee) + SOLE
-  }
-  const hipHigh = Math.max(lDrop, rDrop, inCar ? 2.15 : 1.2) + (inCar ? 0 : P[J.rise])
-  const cosYaw = Math.cos(p.yaw), sinYaw = Math.sin(p.yaw)
-  ROOT[0] = cosYaw; ROOT[1] = 0; ROOT[2] = sinYaw
-  ROOT[3] = 0; ROOT[4] = 1; ROOT[5] = 0
-  ROOT[6] = -sinYaw; ROOT[7] = 0; ROOT[8] = cosYaw
-  ROOT[9] = p.at[0]; ROOT[10] = p.at[1]; ROOT[11] = p.at[2]
-  // By its own up: the whole figure is turned about the feet, and all that hangs from the root turns with it.
-  if (p.frame && Math.abs(p.frame[3]) < 0.99999) { const [x, y, z, w] = p.frame; for (let a = 0; a < 9; a += 3) { const vx = ROOT[a], vy = ROOT[a + 1], vz = ROOT[a + 2], tx = 2 * (y * vz - z * vy), ty = 2 * (z * vx - x * vz), tz = 2 * (x * vy - y * vx); ROOT[a] = vx + w * tx + (y * tz - z * ty); ROOT[a + 1] = vy + w * ty + (z * tx - x * tz); ROOT[a + 2] = vz + w * tz + (x * ty - y * tx) } }
-  if (lie !== 0) {
-    // Onto the back (or the front), about the heels; lying, the body is on what it stands on.
-    const rise = Math.abs(lie) * 1.3
-    ROOT[9] += ROOT[3] * rise; ROOT[10] += ROOT[4] * rise; ROOT[11] += ROOT[5] * rise
-    pitch(ROOT, lie * Math.PI / 2)
-  }
-  const sway = inCar ? 0 : walking * Math.sin(stride) * 0.035 + (1 - walking) * (Math.sin(time * 0.6 + s) * 0.008 - shift * 0.035)
-  place(HIP, ROOT, 0, hipHigh, 0)
-  roll(HIP, sway)
-  if (rag) {
-    for (const cap of rag.stumpCaps) shape(cap.frame, 0, 0, 0, 2 * cap.radius, 0.5, 2 * cap.radius, skin, SKIN, 4)
-    if (!rag.visibility.segments.pelvis) return n
-    HIP.set(rag.limbs[BONE.Pelvis].frame)
-  }
-  // How much of it is drawn: all of it near, less across a street, the least from far off.
-  const close = level === 0, near = level <= 1, fine = level <= 2
-  const shade = shadeInto
-  // What the figure's own number says of its build and how it is dressed besides: broad in the shoulder or the hip,
-  // a jacket open over something, a jumper, or a shirt tucked in.
-  const wide = chance(s, 41), shoulders = 1.05 - 0.1 * wide, hips = 0.95 + 0.12 * wide
-  const waist = 0.8 + 0.16 * chance(s, 42) ** 2
-  const top = long ? 0 : suit ? 5 : plain ? 1 : 2 + Math.floor(chance(s, 40) * 3)
-  const under = pick(UNDER, s, 44)
-  for (let si = 0; si < 2; si++) {
-    const side = SIDES_2[si]
-    const legSwing = side < 0 ? lSwing : rSwing, legKnee = side < 0 ? lKnee : rKnee
-    place(LEG, HIP, side * 1.02 * broad * hips, 0, 0)
-    pitch(LEG, legSwing)
-    if (rag) {
-      const thigh = rag.limbs[side < 0 ? BONE.ThighL : BONE.ThighR]
-      if (!thigh.visible) continue
-      LEG.set(thigh.frame)
-    }
-    // A thigh ends round at the hip and at the knee, and a shin begins round there: bent, the knee is whole.
-    shape(LEG, 0, -THIGH * tall / 2 + 0.05, 0, 1.65, THIGH * tall + 1.1, 1.9, legs, CLOTH, 2.6, 1, 0.82, 0.2, 0.2)
-    place(SHIN, LEG, 0, -THIGH * tall, 0)
-    pitch(SHIN, -legKnee)
-    if (rag) {
-      const shin = rag.limbs[side < 0 ? BONE.ShinL : BONE.ShinR]
-      if (!shin.visible) continue
-      SHIN.set(shin.frame)
-    }
-    shape(SHIN, 0, -CALF * tall / 2 + 0.3, 0.08, 1.45, CALF * tall + 0.6, 1.55, legs, CLOTH, 2.6, 1, 0.8, 0.3, 0)
-    place(FOOT, SHIN, 0, -CALF * tall, 0)
-    // The foot lies level on the ground but as the walk has it: toes up as it lands, down as it leaves.
-    pitch(FOOT, legKnee - legSwing - TOES[si])
-    // A shoe is long the way the foot points: its shape is told along that (right, ahead, up).
-    if (rag) {
-      const foot = rag.limbs[side < 0 ? BONE.FootL : BONE.FootR]
-      if (!foot.visible) continue
-      FOOT.set(foot.frame)
-    }
-    AX[0] = FOOT[0]; AX[1] = FOOT[1]; AX[2] = FOOT[2]
-    AX[3] = -FOOT[6]; AX[4] = -FOOT[7]; AX[5] = -FOOT[8]
-    AX[6] = FOOT[3]; AX[7] = FOOT[4]; AX[8] = FOOT[5]
-    AX[9] = FOOT[9]; AX[10] = FOOT[10]; AX[11] = FOOT[11]
-    shape(AX, 0, 0.62, -0.08, 1.3, 2.8, 0.85, shoe, LEATHER, 3, 0.8, 0.95, 0.3, 0.12)
-    if (fine) box(FOOT, 0, -0.5, -0.62, 1.36, 0.14, 2.84, shade(shoe, 0.5), LEATHER)
-  }
-  // The trunk: hips, then the chest, narrower at the waist and round over the shoulders.
-  shape(HIP, 0, 0.45, 0, 3.55 * broad * hips, 2, 2, long ? coat : legs, CLOTH, 3.5, 0.94, 1, 0, 0.3)
-  place(CHEST, HIP, 0, 1.2, 0)
-  // (A frame turned about its right by a positive angle tips its top back: a hanging limb swings forward, a chest leans back.)
-  pitch(CHEST, inCar ? 0.20 : -P[J.lean])
-  roll(CHEST, -sway * 1.6 + P[J.tilt])
-  turn(CHEST, inCar ? 0 : P[J.twist])
-  if (rag) {
-    if (!rag.visibility.segments.chest) return n
-    CHEST.set(rag.limbs[BONE.Chest].frame)
-  }
-  const across = 3.8 * broad * shoulders
-  shape(CHEST, 0, 2.4, 0, across, 5, 2.25, coat, CLOTH, 4, 1, waist, 0.16, 0)
-  if (long) {
-    // A long coat hangs to the knee, its collar stands, its front is buttoned. Its skirt is two panels split at the
-    // front and the back, each hung from the hip joint on its side and swung most of the way with that thigh: the
-    // leg stays inside its panel through a stride, and the coat opens between them as the legs part. (#255: hung
-    // stiff from the hips as one box, the forward thigh came out through it mid-stride.)
-    const coatWide = 4.05 * broad * hips, skirtLong = 4.3 * (1 - sit * 0.6)
-    for (const side of SIDES_2) {
-      const pivot = side * 1.02 * broad * hips
-      child(T, HIP, pivot, 0, 0)
-      pitch(T, rag ? 0 : (side < 0 ? lSwing : rSwing) * SKIRT_SWING)
-      shape(T, side * coatWide / 4 - pivot, -1.9, 0.08, coatWide / 2 + 0.1, skirtLong, 2.9, coat, CLOTH, 6, 0.92, 1, 0, 0)
-      if (fine) box(T, side * 0.06 - pivot, -1.7, -1.38, 0.12, skirtLong * 0.84, 0.1, shade(coat, 0.55), CLOTH)
-    }
-    // A gore between the panels at the back, swung half way between the thighs and standing just proud of them: the
-    // skirt is one cloth from behind, with a vent up from its hem, not two tubes with a groove down between them.
-    // (Its top is a hair under the panels', where the hips cover it, so that world-art tells it from them.)
-    child(T, HIP, 0, 0, 0)
-    pitch(T, rag ? 0 : (lSwing + rSwing) / 2 * SKIRT_SWING)
-    shape(T, 0, -1.9 - skirtLong * 0.0025, 0.35, 2.4, skirtLong * 0.995, 2.4, coat, CLOTH, 6, 0.92, 1, 0, 0)
-    if (fine) box(T, 0, -1.9 - skirtLong * 0.3, 1.56, 0.1, skirtLong * 0.4, 0.06, shade(coat, 0.55), CLOTH)
-    if (fine) {
-      for (const lapel of SIDES_2) { place(T, CHEST, lapel * 0.62, 4.0, -1.24); roll(T, lapel * 0.42); box(T, 0, 0, 0, 0.7, 1.9, 0.14, shade(coat, 0.82), CLOTH) }
-      box(CHEST, 0, 4.55, -1.16, 0.75, 0.9, 0.1, under, CLOTH)
-      if (near) for (let k = 0; k < 3; k++) box(CHEST, 0.45, 2.7 - k * 1.05, -1.25, 0.25, 0.25, 0.1, shade(coat, 0.45), LEATHER)
-      box(HIP, 0, 1.15, 0, 3.6 * broad * waist + 0.25, 0.4, 2.5, shade(coat, 0.7), CLOTH)
-    }
-  } else if (top === 2) {
-    // A jacket open over what is under it, its hem below the belt.
-    shape(HIP, 0, 0.75, 0, 3.7 * broad * hips, 1.5, 2.25, coat, CLOTH, 4, 0.96, 1, 0, 0)
-    if (fine) {
-      box(CHEST, 0, 2.3, -1.16, 1.0, 4.7, 0.1, under, CLOTH)
-      box(HIP, 0, 0.75, -1.16, 1.0, 1.5, 0.1, under, CLOTH)
-      for (const lapel of SIDES_2) { place(T, CHEST, lapel * 0.78, 4.25, -1.24); roll(T, lapel * 0.3); box(T, 0, 0, 0, 0.6, 1.3, 0.12, shade(coat, 0.8), CLOTH) }
-    }
-  } else if (top === 5) {
-    // A suit's jacket: its hem over the hips, lapels down to the button, the shirt between them.
-    shape(HIP, 0, 0.75, 0, 3.7 * broad * hips, 1.5, 2.25, coat, CLOTH, 4, 0.96, 1, 0, 0)
-    if (fine) {
-      for (const lapel of SIDES_2) { place(T, CHEST, lapel * 0.66, 3.95, -1.2); roll(T, lapel * 0.36); box(T, 0, 0, 0, 0.55, 2.1, 0.14, shade(coat, 1.35), CLOTH) }
-      if (near) for (let k = 0; k < 2; k++) box(CHEST, 0, 2.3 - k * 0.9, -1.2, 0.25, 0.25, 0.1, shade(coat, 0.5), LEATHER)
-      box(HIP, 0, 0.5, -1.16, 0.1, 1, 0.1, shade(coat, 0.5), CLOTH)
-    }
-  } else if (top === 3) {
-    // A jumper: a band at the hem, another at the neck.
-    shape(HIP, 0, 0.95, 0, 3.65 * broad * hips, 1.1, 2.25, coat, CLOTH, 4, 1, 1, 0, 0)
-    if (fine) { box(HIP, 0, 0.55, 0, 3.7 * broad * hips, 0.4, 2.36, shade(coat, 0.78), CLOTH); shape(CHEST, 0, 4.95, 0, 1.7, 0.5, 1.7, shade(coat, 0.78), CLOTH, 2.2) }
-  } else if (top === 4 && fine) {
-    // A shirt tucked in: a belt and its buckle, a collar, buttons.
-    box(HIP, 0, 1.2, 0, 3.5 * broad * waist + 0.3, 0.4, 2.3, BELT, LEATHER)
-    if (near) box(HIP, 0, 1.2, -1.18, 0.5, 0.4, 0.1, BUCKLE, LEATHER)
-    for (const wing of SIDES_2) { place(T, CHEST, wing * 0.5, 4.75, -1.15); roll(T, wing * -0.5); box(T, 0, 0, 0, 0.8, 0.45, 0.14, shade(coat, 1.15), CLOTH) }
-    if (near) for (let k = 0; k < 4; k++) box(CHEST, 0, 3.9 - k * 0.95, -1.22, 0.2, 0.2, 0.08, shade(coat, 0.6), LEATHER)
-  }
-  if (scarf) {
-    shape(CHEST, 0, 5.1, -0.05, 2.55, 1.05, 2.6, bright, CLOTH, 3, 1, 1, 0.4, 0.4)
-    if (fine) box(CHEST, 0.6, 3.75, -1.3, 0.75, 2.4, 0.3, bright, CLOTH)
-  }
-  if (bag === 1) {
-    // A pack on the back, its straps over the shoulders.
-    shape(CHEST, 0, 2.6, 1.85, 2.75, 3.75, 1.5, pick(LEGS, s, 13), CLOTH, 4, 0.9, 1, 0.25, 0.1)
-    if (fine) {
-      box(CHEST, 0, 1.9, 2.62, 1.9, 1.5, 0.2, shade(pick(LEGS, s, 13), 0.7), CLOTH)
-      for (const strap of SIDES_2) { box(CHEST, strap * 1.15 * broad, 3.3, -1.24, 0.4, 3.2, 0.1, shade(pick(LEGS, s, 13), 0.7), CLOTH); box(CHEST, strap * 1.15 * broad, 4.98, 0.2, 0.4, 0.12, 2.9, shade(pick(LEGS, s, 13), 0.7), CLOTH) }
-    }
-  } else if (bag === 2 && fine) {
-    // A bag at the hip, its strap across the chest.
-    shape(HIP, 2.15 * broad * hips, 0.2, 0.1, 0.95, 2.5, 3, pick(BRIGHT, s, 14), LEATHER, 5, 1, 1, 0, 0.2)
-    box(HIP, 2.68 * broad * hips, 0.9, 0.1, 0.1, 1.1, 3.05, shade(pick(BRIGHT, s, 14), 0.7), LEATHER)
-    for (const face of SIDES_2) { place(T, CHEST, 0.15, 2.9, face * 1.24); roll(T, -0.62 * face); box(T, 0, 0, 0, 0.35, 5.9, 0.1, shade(pick(BRIGHT, s, 14), 0.6), LEATHER) }
-  }
-  // What is worn on the trunk is as broad as the trunk is (it was told for a body of the usual breadth).
-  if (p.chest && p.chest.length >= 12) {
-    for (let i = 0; i < 9; i++) p.chest[i] = CHEST[i]
-    for (let a = 0; a < 3; a++) p.chest[9 + a] = CHEST[9 + a] + CHEST[3 + a] * 3.3
-  }
-  if (extras !== NO_EXTRAS) { wornOn('hip', HIP, 0, Math.max(1, broad * hips)); wornOn('chest', CHEST, 0, Math.max(1, across / 3.7)) }
-  // The head: a neck, a skull narrower at the jaw, a face, ears, hair.
-  place(HEAD, CHEST, 0, 4.9, 0)
-  turn(HEAD, inCar ? Math.max(-0.4, Math.min(0.4, P[J.turn])) : P[J.turn])
-  pitch(HEAD, inCar ? -0.16 : -P[J.nod])
-  if (rag) HEAD.set(rag.limbs[BONE.Head].frame)
-  if (fine) shape(HEAD, 0, 0.3, 0.05, 1.15, 1.1, 1.2, skin, SKIN, 2)
-  shape(HEAD, 0, 1.75, -0.05, 1.75, 2.25, 2, skin, SKIN, 4, 1, 0.86, 0.3, 0)
-  if (fine) {
-    // Brows, eyes with their whites, a nose that stands out, a mouth: what makes it a face from across a street.
-    FACE_SHADOW[0] = skin[0] * 0.62; FACE_SHADOW[1] = skin[1] * 0.55; FACE_SHADOW[2] = skin[2] * 0.52
-    const shadow: V3 = FACE_SHADOW, brow = shade(hair, hairstyle < 0 ? 0.6 : 0.75, FACE_BROW)
-    for (const eye of SIDES_2) {
-      box(HEAD, eye * 0.42, 1.95, -1.08, 0.25, 0.25, 0.1, EYE, LEATHER)
-      if (near) box(HEAD, eye * 0.47, 2.2, -1.08, 0.6, 0.1, 0.12, brow, HAIR)
-      if (near) box(HEAD, eye * 0.93, 1.75, 0, 0.16, 0.6, 0.45, skin, SKIN)
-    }
-    box(HEAD, 0, 1.58, -1.17, 0.3, 0.7, 0.26, shade(skin, 0.9), SKIN)
-    box(HEAD, 0, 1.08, -1.04, 0.75, 0.12, 0.1, shadow, SKIN)
-    
-  }
-  if (beard && hairstyle !== 0 && fine) {
-    shape(HEAD, 0, 0.98, -0.2, 1.85, 0.95, 1.8, hair, HAIR, 3.2, 1, 0.82, 0, 0.3)
-    box(HEAD, 0, 1.25, -1.06, 0.95, 0.16, 0.1, hair, HAIR)
-  }
-  if (hairstyle === 0) {
-    // A knitted cap pulled down: a dome, and its band turned up (kept flush to the skull inside a car roof).
-    shape(HEAD, 0, inCar ? 2.62 : 2.75, 0, 2, inCar ? 0.72 : 1, 2.25, bright, CLOTH, 3, 1, 1, 0.8, 0)
-    if (fine) shape(HEAD, 0, 2.45, 0, 2.2, 0.45, 2.45, shade(bright, 0.8), CLOTH, 3.2)
-  } else if (hairstyle > 0) {
-    // Hair: a cap of it over the crown and down the back of the head, and what each cut adds.
-    shape(HEAD, 0, 2.7, 0.1, 2, 0.75, 2.25, hair, HAIR, 3, 1, 1, 0.65, 0)
-    shape(HEAD, 0, 1.75, 0.75, 2, 1.75, 1, hair, HAIR, 3.4, 1, 0.9, 0.2, 0.3)
-    if (fine) for (const lock of SIDES_2) box(HEAD, lock * 0.93, 2.15, 0.25, 0.2, 0.5, 1.1, hair, HAIR)
-    if (hairstyle === 2 && fine) { box(HEAD, 0.35, 2.5, -1.0, 1.2, 0.3, 0.25, hair, HAIR); for (const lock of SIDES_2) box(HEAD, lock * 0.94, 1.9, 0.3, 0.25, 1, 1.25, hair, HAIR) }
-    if (hairstyle === 3) {
-      // Long, to the shoulders, and down beside the face.
-      shape(HEAD, 0, 0.75, 0.9, 2.1, 2.7, 0.8, hair, HAIR, 3.4, 1, 0.85, 0.1, 0.35)
-      if (fine) for (const lock of SIDES_2) shape(HEAD, lock * 0.95, 1.45, 0.1, 0.4, 2.3, 1.3, hair, HAIR, 3, 1, 0.7, 0.1, 0.4)
-    } else if (hairstyle === 4) {
-      // Tied back: a knot behind the crown, a fringe.
-      shape(HEAD, 0, 2.35, 1.35, 1.05, 1.05, 1.05, hair, HAIR, 2, 1, 1, 0.5, 0.5)
-      if (fine) box(HEAD, 0.3, 2.5, -1.0, 1.3, 0.3, 0.25, hair, HAIR)
-    }
-  }
-  if (extras !== NO_EXTRAS) wornOn('head', HEAD)
-  // Arms: each lifts, goes out from the body and bends as the pose says; one that aims lies straight along the
-  // line from its shoulder to what is aimed at.
-  for (const side of SIDES_2) {
-    const holds = !inCar && side > 0 && (p.umbrella || reading > 0 || filming > 0)
-    const lap = inCar && p.passenger
-    let lift = lap ? 0.2 : inCar ? 0.62 : P[side < 0 ? J.liftL : J.liftR], bend = lap ? 0.95 : inCar ? 0.63 : P[side < 0 ? J.bendL : J.bendR], out = inCar ? -0.14 : P[side < 0 ? J.outL : J.outR], round = 0
-    const aims = inCar ? 0 : P[side < 0 ? J.aimL : J.aimR]
-    place(ARM, CHEST, side * (2.05 * broad * shoulders + 0.5), 4.4, 0)
-    if (aims > 0) {
-      // Which way the thing is from this shoulder, in the chest's own frame: to the right, up, ahead. With nothing to aim at, straight ahead.
-      let rightward = -side * 0.12, up = 0, ahead = 1
-      if (aim) { const dx = aim[0] - ARM[9], dy = aim[1] - ARM[10], dz = aim[2] - ARM[11]; rightward = dx * CHEST[0] + dy * CHEST[1] + dz * CHEST[2]; up = dx * CHEST[3] + dy * CHEST[4] + dz * CHEST[5]; ahead = -(dx * CHEST[6] + dy * CHEST[7] + dz * CHEST[8]) }
-      const safeAhead = Math.max(ahead, 0.35)
-      round = Math.max(-1.5, Math.min(1.5, Math.atan2(rightward, safeAhead))) * aims
-      lift += (Math.PI / 2 + Math.atan2(up, Math.hypot(rightward, Math.max(0, ahead))) - lift) * aims
-      bend += (0.05 - bend) * aims; out *= 1 - aims
-    }
-    turn(ARM, round)
-    roll(ARM, side * (0.06 + out))
-    pitch(ARM, lift)
-    if (rag) {
-      const arm = rag.limbs[side < 0 ? BONE.UpperArmL : BONE.UpperArmR]
-      if (!arm.visible) continue
-      ARM.set(arm.frame)
-    }
-    // An upper arm is round at the shoulder and the elbow, a forearm narrows to the wrist.
-    shape(ARM, 0, -1.75, 0, 1.32, 3.8, 1.5, coat, CLOTH, 2.6, 1, 0.88, 0.36, 0.18)
-    place(FORE, ARM, 0, -3.4, 0)
-    pitch(FORE, bend)
-    if (rag) {
-      const forearm = rag.limbs[side < 0 ? BONE.ForearmL : BONE.ForearmR]
-      if (!forearm.visible) continue
-      FORE.set(forearm.frame)
-    }
-    shape(FORE, 0, -1.3, 0, 1.24, 3.7, 1.34, coat, CLOTH, 2.6, 1, 0.8, 0.28, 0)
-    placed(FORE, 0, -3.55, -0.05, GRIPS[side < 0 ? 0 : 1])
-    if (side > 0 && p.handR && p.handR.length >= 12) {
-      for (let i = 0; i < 9; i++) p.handR[i] = FORE[i]
-      for (let a = 0; a < 3; a++) p.handR[9 + a] = FORE[9 + a] + FORE[3 + a] * -3.5
-      p.handDrawn = undefined
-    }
-    if (fine) {
-      // A hand: a palm that narrows to the fingers, and a thumb.
-      shape(FORE, 0, -3.6, -0.05, 0.55, 1.2, 0.95, hands, SKIN, 3, 1, 0.8, 0, 0.4)
-      if (near) box(FORE, -side * 0.05, -3.45, -0.6, 0.3, 0.55, 0.3, hands, SKIN)
-    }
-    if (extras !== NO_EXTRAS) wornOn(side > 0 ? 'handR' : 'handL', FORE, -3.5)
-    if (side > 0 && extras !== NO_EXTRAS) wornOn('gripR', FORE, -3.5)
-    if (holds && p.umbrella) {
-      // The shaft stands upright whatever the arm does, and the canopy is a shallow dome with its ribs' ends.
-      place(HELD, FORE, 0, -3.5, 0)
-      for (let a = 0; a < 3; a++) { HELD[a] = ROOT[a]; HELD[3 + a] = a === 1 ? 1 : 0; HELD[6 + a] = ROOT[6 + a] }
-      const dark = pick(COATS, s, 15), canopy = chance(s, 16) < 0.35 ? bright : dark
-      box(HELD, 0, 4.2, 0, 0.3, 10, 0.3, SHOES[0], LEATHER)
-      shape(HELD, 0, 9.1, 0, 11.5, 1.6, 11.5, canopy, CLOTH, 2, 0.35, 1, 0.5, 0)
-      box(HELD, 0, 10.1, 0, 0.3, 0.8, 0.3, SHOES[0], LEATHER)
-    } else if (holds && filming > 0 && fine) {
-      // Upright smartphone held out in front of the extended hand: dark chassis, emissive bright screen facing the filmer (+z), glowing red REC lens facing the street (-z).
-      place(HELD, FORE, 0, -3.55, 0)
-      for (let a = 0; a < 3; a++) { HELD[a] = ROOT[a]; HELD[3 + a] = a === 1 ? 1 : 0; HELD[6 + a] = ROOT[6 + a] }
-      pitch(HELD, -0.10)
-      box(HELD, 0, 0.72, -0.20, 0.96, 1.82, 0.22, SHOES[0], LEATHER)
-      box(HELD, 0, 0.74, -0.06, 0.78, 1.54, 0.08, PHONE_SCREEN_COL, SCREEN)
-      box(HELD, 0.22, 1.32, -0.34, 0.26, 0.26, 0.08, PHONE_REC_COL, SCREEN)
-    } else if (holds && fine) {
-      box(FORE, 0, -3.9, -0.5, 0.75, 1.5, 0.2, SHOES[0], LEATHER)
-    }
-  }
-  if ((p.canopy ?? 0) > 0 && !rag) {
-    // Its harness on the chest and the risers from the shoulders to the hands; over them the canopy itself.
-    box(CHEST, 0, 3.1, 1.75, 3.1, 4.2, 1.5, CHUTE_WEB, CLOTH)
-    box(CHEST, 0, 2.2, 0, across + 0.2, 0.4, 2.45, CHUTE_WEB, CLOTH)
-    for (const side of SIDES_2) {
-      const grip = GRIPS[side < 0 ? 0 : 1], shoulder = placed(CHEST, side * 1.25 * broad, 4.85, 0.35)
-      box(T, 0, 0, 0, 0.4, along(T, shoulder, grip), 0.16, CHUTE_WEB, CLOTH)
-    }
-    CAN.set(ROOT)
-    for (let a = 0; a < 3; a++) CAN[9 + a] = CHEST[9 + a] + ROOT[3 + a] * CHUTE.skirt
-    n = packCanopy(p.canopy!, out, n, anchor, seedHash, feetRel, fine)
-  }
-  return n
-}
 
 /**
  * Writes an open canopy, its skirt's middle at `CAN` and upright by it, its lines to the two hands in `GRIPS`: a line
@@ -1779,7 +1220,7 @@ function packCanopy(opened: number, out: Float32Array, at: number, anchor: V3, s
   return n
 }
 
-/** The canopy over someone drawn as their own character (#2405): the same one `figure()` hangs from, and nothing of a body. */
+/** The canopy over a skinned character (#2405). */
 export function drawCanopy(p: Person, out: Float32Array, at: number, anchor: V3, far: number = 0): number {
   if (!((p.canopy ?? 0) > 0) || p.ragdollPose) return at
   const c = Math.cos(p.yaw), s = Math.sin(p.yaw), held = p.risers
@@ -1957,20 +1398,15 @@ export interface People {
   draw(encoder: GPUCommandEncoder, to: Target, view: View, seconds: number, sharedPass?: GPURenderPassEncoder): void
   /** Queues nearby prepared people as OBB shadow casters into `DynamicShadows` (zero GC). Call after `prepare()`. */
   castShadows(shadows: DynamicShadows): number
-  /** How many people and boxes the last frame drew, and what working them out cost this thread (ms, smoothed). */
   /**
-   * Last frame: people drawn, their boxes, people drawn as the voxel figure (`figures`: only those with no character, or
-   * under an open canopy), people with a character left undrawn (`hidden`, #1097), and the smoothed time it took.
+   * Last frame: people drawn, their prop/canopy boxes, people left undrawn (`hidden`, #1097/#3252),
+   * and the smoothed time it took (ms).
    */
-  readonly drawn: { people: number; boxes: number; figures: number; hidden: number; ms: number }
-  /** Optional skinned character renderer (`characters.ts`) attached lazily when player/NPC avatars are used. */
+  readonly drawn: { people: number; boxes: number; hidden: number; ms: number }
+  /** Skinned character renderer (`characters.ts`) attached lazily when player/NPC avatars are used. */
   characters?: CharacterRenderer | null
   /** Optional ground sampler `(x, z, refY) -> feetY` (world cells) for per-foot skinned grounding (#1078). */
   footGround?: ((x: number, z: number, refY?: number) => number) | null
-  /** While the player's own character is still loading (#1059), their voxel figure is not drawn, so it never shows for a moment and swaps. */
-  hideOwn?: boolean
-  /** When true, never fall back to legacy blocky voxel character figures for any person (player or NPC): anyone not claimed by a skinned character stays hidden until a rig claims them (#3252). */
-  noVoxelFigures?: boolean
   /** True when at least one skinned character was prepared for the current frame (for TSR aux normal/albedo pass). */
   readonly hasSkinned: boolean
   /** Records skinned character albedo-demodulation aux draws into `march.surfaceAuxView` when TSR is active. */
@@ -2544,7 +1980,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     }
     return left
   }
-  const drawn = { people: 0, boxes: 0, figures: 0, hidden: 0, ms: 0 }
+  const drawn = { people: 0, boxes: 0, hidden: 0, ms: 0 }
   let preparedBoxes = 0, preparedLies = 0, preparedNamed = 0, preparedLeft = 0
   let preparedSkinned = false
   let preparedPanes: GPUTextureView | null = null
@@ -2692,7 +2128,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       preparedSkinned = false
       shadowPeopleCount = 0
       personSeenTick++
-      drawn.figures = 0; drawn.hidden = 0
+      drawn.hidden = 0
       ANCHOR_SCRATCH[0] = Math.floor(view.eye[0] / 64) * 64
       ANCHOR_SCRATCH[1] = Math.floor(view.eye[1] / 64) * 64
       ANCHOR_SCRATCH[2] = Math.floor(view.eye[2] / 64) * 64
@@ -2722,7 +2158,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         const offSq = dx * dx + dy * dy + dz * dz
         // Out of sight behind the eye, or too far to be a pixel.
         if (ahead < -30 || offSq > 4000 * 4000) continue
-        // Horizontal/vertical frustum cull so off-screen pedestrians skip full kinematic `figure()` & GPU box uploads
+        // Horizontal/vertical frustum cull so off-screen pedestrians skip full character evaluation & GPU uploads
         // while preserving `p.own`/`p.handR` (weapon anchor), open canopies, and dynamic shadow casters.
         if (!p.own && !p.handR && !(p.canopy && p.canopy > 0) && offSq > 60 * 60) {
           const depth = ahead > 0 ? ahead : 0
@@ -2730,7 +2166,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           const side = dx * rx + dy * ry + dz * rz
           const vert = dx * ux + dy * uy + dz * uz
           if (Math.abs(side) > depth * tanX + pad || Math.abs(vert) > depth * tanY + pad) {
-            if ((!self.noVoxelFigures || chars) && shadowPeopleCount < MAX_SHADOW_PEOPLE && offSq < 1400 * 1400) {
+            if (chars && shadowPeopleCount < MAX_SHADOW_PEOPLE && offSq < 1400 * 1400) {
               const so = shadowPeopleCount++ * 6
               shadowPeople[so] = at[0]; shadowPeople[so + 1] = at[1]; shadowPeople[so + 2] = at[2]
               shadowPeople[so + 3] = curYaw; shadowPeople[so + 4] = p.down ?? 0; shadowPeople[so + 5] = p.umbrella ? 1 : 0
@@ -2742,11 +2178,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         // Within arm's reach of the eye, someone else is not drawn (#255: a body lying against the eye filled a corner of
         // the picture and covered the thumb keys), as the page's own body is not: measured to the nearest part of them.
         if (!p.own && off < NEAR_EYE + 20 && nearEye(p, view.eye) < NEAR_EYE) continue
-        if (p.own && self.hideOwn) continue
-        // If a skinned character avatar claims this person, skip procedural voxel body boxes while keeping
-        // their right-hand props, ground shadow, dynamic sun shadow caster, and nameplate.
-        // Someone with a character the renderer leaves out this frame (range, crowd budget, still loading) is not drawn
-        // at all, shadow, name and all: never as the voxel figure (#1097).
+        // Every person renders exclusively as a skinned character (#3252). Anyone unclaimed or declined
+        // (range, crowd budget, still loading, or no character renderer) stays hidden — shadow, name, and all.
         const hadFootGround = p.footGround !== undefined
         if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = self.footGround
         // Ghosts do not cast into the dynamic map. Keep their existing exception.
@@ -2764,22 +2197,17 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           if (!p.aloft || nearStep) p.shoeContacts = shoes
         }
         if (p.nearEye) { EYE_VIEW.eye = view.eye; EYE_VIEW.right = view.right; EYE_VIEW.up = view.up; EYE_VIEW.forward = view.forward; EYE_VIEW.tanHalf = tanY; EYE_VIEW.aspect = aspect }
-        const placed = chars ? chars.claim(p, off, p.nearEye && EYE_VIEW) : 'figure'
+        const placed = chars ? chars.claim(p, off, p.nearEye && EYE_VIEW) : 'hidden'
         if (shoes) p.shoeContacts = undefined
         if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = undefined
-        if (placed === 'hidden' || (placed === 'figure' && self.noVoxelFigures)) {
-          if (p.nearEye && placed === 'figure') { p.nearEye.hidden = true; p.nearEye.gear = false; p.nearEye.fade = 0 }
+        if (placed !== 'skinned') {
+          if (p.nearEye && !p.nearEye.hidden) { p.nearEye.hidden = true; p.nearEye.gear = false; p.nearEye.fade = 0 }
           drawn.hidden++; continue
         }
-        // (The voxel figure has no pose to ask: it is out of the way of any eye so near.)
-        if (p.nearEye && placed === 'figure') { p.nearEye.hidden = p.nearEye.close; p.nearEye.gear = !p.nearEye.close; p.nearEye.fade = p.nearEye.close ? 0 : 1; if (p.nearEye.hidden) { drawn.hidden++; continue } }
-        const claimedBySkinned = placed === 'skinned', carries = p.nearEye?.gear ?? true
+        const carries = p.nearEye?.gear ?? true
         const boxBefore = n / EACH
         const lod = off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0
-        if (!claimedBySkinned) {
-          n = figure(p, packed, n, anchor, lod)
-          drawn.figures++
-        } else if (carries) {
+        if (carries) {
           n = drawHandCarry(p, packed, n, anchor)
           n = drawCanopy(p, packed, n, anchor, lod)
         }
@@ -2799,7 +2227,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             // A box keeps its own history while the person is drawn with the same box topology (no change of detail,
             // attachment mount, tool or carry) and has not jumped; otherwise it falls back to the root's motion, or to none.
             const boxCount = boxAfter - boxBefore
-            let boxSig = (2166136261 ^ (boxCount << 4) ^ (lod << 2) ^ (claimedBySkinned ? 2 : 0) ^ (isRagdoll ? 1 : 0)) >>> 0
+            let boxSig = (2166136261 ^ (boxCount << 4) ^ (lod << 2) ^ 2 ^ (isRagdoll ? 1 : 0)) >>> 0
             const mix = (v: number) => { boxSig = Math.imul(boxSig ^ (v | 0), 16777619) >>> 0 }
             const extraList = p.look?.extra
             if (extraList) {
@@ -2874,7 +2302,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             now.foot[0] = at[0] + ux * lift; now.foot[1] = at[1] + uy * lift; now.foot[2] = at[2] + uz * lift
           }
         }
-        const local = claimedBySkinned && shoes?.known ? shoes : null
+        const local = shoes?.known ? shoes : null
         const upperFloor = local?.offMap && local.grounded
         // A jump on stairs can pass the same ground probes at both ends.
         // Follow a descent from support, breaking the chain on ascent, lost
@@ -2932,8 +2360,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             shade[o+7] = p.ghost ?? 0
           }
         }
-        // A skinned body casts itself into the dynamic map (characters.ts, #1066); only voxel figures cast boxes.
-        if (shadowPeopleCount < MAX_SHADOW_PEOPLE && off < 1400 && !(claimedBySkinned && chars?.castsOwnShadows)) {
+        // A skinned body casts itself into the dynamic map (characters.ts, #1066); fall back to proxy boxes only when `?charShadows=0`.
+        if (shadowPeopleCount < MAX_SHADOW_PEOPLE && off < 1400 && !chars?.castsOwnShadows) {
           const so = shadowPeopleCount++ * 6
           shadowPeople[so] = at[0]
           shadowPeople[so + 1] = at[1]

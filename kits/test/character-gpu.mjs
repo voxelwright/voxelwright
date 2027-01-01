@@ -13,7 +13,7 @@ import { serve, shotBuffer, start, still } from '../../engine/test/kit.mjs'
 import { mirrorPage } from '../../engine/test/lib/mirror.ts'
 import { parseGlbCharacter, writeCharacterPack } from '../../engine/page/character-format.ts'
 
-/** Builds a self-contained rigged glTF 2.0 `.glb` with a chosen RGB albedo and clips (`Idle`, `Walk`, `Vault Low Cover`). */
+/** Builds a self-contained rigged glTF 2.0 `.glb` with a chosen RGB albedo and clips (`Idle`, `Walk`, `Vault Step`). */
 function buildSyntheticGlb({ color = [0.95, 0.15, 0.12, 1], withVault = true, corruptImage = false } = {}) {
   const s = 1.0
   const boxes = [
@@ -101,7 +101,7 @@ function buildSyntheticGlb({ color = [0.95, 0.15, 0.12, 1], withVault = true, co
     { name: 'Walk', samplers: [{ input: timeAcc, output: rotAcc, interpolation: 'LINEAR' }], channels: [{ sampler: 0, target: { node: 1, path: 'rotation' } }] },
   ]
   if (withVault) {
-    animations.push({ name: 'Vault Low Cover', samplers: [{ input: timeAcc, output: rotAcc, interpolation: 'LINEAR' }], channels: [{ sampler: 0, target: { node: 1, path: 'rotation' } }] })
+    animations.push({ name: 'Vault Step', samplers: [{ input: timeAcc, output: rotAcc, interpolation: 'LINEAR' }], channels: [{ sampler: 0, target: { node: 1, path: 'rotation' } }] })
   }
 
   const gltf = {
@@ -192,16 +192,19 @@ try {
 
   await standOnStreet(page)
 
-  // 1. Zero-cost default before any avatar is loaded + Regression 4 (no auto-vault on voxel figure)
+  // 1. Zero-cost default before any avatar is loaded + unclaimed player draws 0 voxel boxes (Regression 4: no auto-vault)
   const init = await page.evaluate(() => ({
     charsNull: globalThis.engine.folk.characters === null,
     hasVault: !!globalThis.engine.me.takes().vaultStep,
     loaded: globalThis.engine.avatar.status().loadedModels.length,
+    drawnPeople: globalThis.engine.folk.drawn.people,
+    drawnBoxes: globalThis.engine.folk.drawn.boxes,
   }))
   check(init.charsNull && init.loaded === 0, 'zero-cost default: no GPU character renderer allocated before use')
-  check(init.hasVault === false, 'voxel figure has takes().vaultStep === false (Regression 4)')
+  check(init.hasVault === false && init.drawnPeople === 0 && init.drawnBoxes === 0,
+    `unclaimed player draws 0 voxel boxes and has takes().vaultStep === false (${init.drawnPeople} people, ${init.drawnBoxes} boxes)`)
 
-  const voxelShot = await shotBuffer(page)
+  const emptyShot = await shotBuffer(page)
 
   // 2. Upload red synthetic CHR1 via real WebGPU pipeline and verify live draw + real RGB pixels changed
   const redChr = packSyntheticChr({ color: [0.95, 0.12, 0.10, 1], withVault: true })
@@ -213,10 +216,10 @@ try {
   await waitFrames(page, 6)
   const redStats = await page.evaluate(() => globalThis.engine.avatar.status())
   const redShot = await shotBuffer(page)
-  const vsVoxel = await countChangedPixels(page, voxelShot, redShot)
+  const vsEmpty = await countChangedPixels(page, emptyShot, redShot)
   check(redStats.drawnInstances === 1 && redStats.drawnTriangles === 24, `real WebGPU skinned draw ran (${redStats.drawnInstances} inst, ${redStats.drawnTriangles} tris)`)
-  check(vsVoxel.changed > 80, `skinned avatar visibly changed rendered RGB pixels vs voxel figure (${vsVoxel.changed} px)`)
-  check(redInfo.hasVault === true, 'takes().vaultStep flips true when equipped avatar includes Vault Low Cover')
+  check(vsEmpty.changed > 80, `skinned avatar visibly renders RGB pixels over empty street (${vsEmpty.changed} px)`)
+  check(redInfo.hasVault === true, 'takes().vaultStep flips true when equipped avatar includes Vault Step')
 
   // 3. Bug 2 regression: hot-swap the SAME slug ("test-hero") with a bright blue model without page reload
   const blueChr = packSyntheticChr({ color: [0.08, 0.25, 0.98, 1], withVault: false })
@@ -235,7 +238,7 @@ try {
     blueState.st.loadedModels.length === 1 && vsRed.changed > 80 && vsRed.avgDR < -20 && vsRed.avgDB > 20,
     `re-importing same slug replaces GPU model in place (${vsRed.changed} px shifted red->blue: dR=${vsRed.avgDR.toFixed(0)}, dB=${vsRed.avgDB.toFixed(0)}, ${blueState.st.loadedModels.length} model cached)`,
   )
-  check(blueState.hasVault === false, 'takes().vaultStep updates to false when replacement avatar lacks Vault Low Cover')
+  check(blueState.hasVault === false, 'takes().vaultStep updates to false when replacement avatar lacks Vault Step')
 
   // Finish a boot-time download after another character was explicitly equipped.
   // Use the real loader and GPU model so the check catches a stale renderer assignment.
@@ -295,14 +298,15 @@ try {
   }, corruptChr)
   check(corruptResult.rejected && corruptResult.scopeErr === null && corruptResult.drawn === 1, 'corrupt texture upload rejects cleanly without dangling WebGPU error scopes or breaking rendering')
 
-  // 6. Clearing avatar resets takes().vaultStep & stops skinned draws
+  // 6. Clearing avatar resets takes().vaultStep & stops skinned draws without drawing voxel boxes
   await page.evaluate(() => globalThis.engine.avatar.clear())
   await waitFrames(page, 4)
   const cleared = await page.evaluate(() => ({
     drawn: globalThis.engine.avatar.status().drawnInstances,
     hasVault: !!globalThis.engine.me.takes().vaultStep,
+    boxes: globalThis.engine.folk.drawn.boxes,
   }))
-  check(cleared.drawn === 0 && cleared.hasVault === false, 'avatar.clear() restores voxel figure cleanly')
+  check(cleared.drawn === 0 && cleared.hasVault === false && cleared.boxes === 0, 'avatar.clear() stops skinned draws with 0 voxel boxes')
 
   // #1405. Exercise the actual one-clip-per-frame lending queue on two shipped
   // rigs. A moving NPC must be able to change actions without losing the run.
@@ -404,8 +408,8 @@ try {
   })
   const spread = (xs) => { const m = xs.reduce((a, b) => a + b, 0) / xs.length; return Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / xs.length) }
   console.log(`  crowd: ${JSON.stringify(crowd.drawn)} ${JSON.stringify(crowd.st)} farthest placed ${crowd.far.toFixed(0)} cells`)
-  check(crowd.drawn.figures === 0 && crowd.drawn.people > 0,
-    `no one with a character is drawn as the voxel figure in a crowd of 185 out to ${(crowd.far / 10).toFixed(0)} m (${crowd.drawn.figures} figures, ${crowd.drawn.people} drawn, ${crowd.drawn.hidden} left out)`)
+  check(crowd.drawn.boxes === 0 && crowd.drawn.people > 0,
+    `no voxel body boxes are drawn in a crowd of 185 out to ${(crowd.far / 10).toFixed(0)} m (${crowd.drawn.boxes} boxes, ${crowd.drawn.people} drawn, ${crowd.drawn.hidden} left out)`)
   check(crowd.st.drawn >= 60 && crowd.st.drawn <= 96 && crowd.drawn.hidden > 0, `the renderer fills its budget and leaves the rest out (${crowd.st.drawn} skinned, ${crowd.drawn.hidden} not drawn)`)
   check(crowd.st.nearestOut < 0 || crowd.st.farthest < crowd.st.nearestOut,
     `the nearest are drawn first: farthest drawn ${(crowd.st.farthest / 10).toFixed(1)} m, nearest left out ${(crowd.st.nearestOut / 10).toFixed(1)} m`)
@@ -447,10 +451,10 @@ try {
     const before = chars.animOf(30500)?.seenFrame ?? -1
     for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
     const after = chars.animOf(30500)?.seenFrame ?? -1
-    return { figures: e.folk.drawn.figures, hidden: e.folk.drawn.hidden, radius: e.avatar.status().drawRadius, drawnOne: after > before && before >= 0 }
+    return { boxes: e.folk.drawn.boxes, hidden: e.folk.drawn.hidden, radius: e.avatar.status().drawRadius, drawnOne: after > before && before >= 0 }
   })
-  check(lost.figures === 0 && lost.hidden >= 90 && lost.drawnOne,
-    `90 people whose character failed are left undrawn (${lost.hidden}, ${lost.figures} figures) without hiding one who wears the default at 40 m (drawn: ${lost.drawnOne}, radius ${(lost.radius / 10).toFixed(0)} m)`)
+  check(lost.boxes === 0 && lost.hidden >= 90 && lost.drawnOne,
+    `90 people whose character failed are left undrawn (${lost.hidden}, ${lost.boxes} boxes) without hiding one who wears the default at 40 m (drawn: ${lost.drawnOne}, radius ${(lost.radius / 10).toFixed(0)} m)`)
   // The same skin loaded later (dropped in by hand, say) is worn by them after all.
   const recovered = await page.evaluate(async (bytes) => {
     const e = globalThis.engine, chars = e.folk.characters

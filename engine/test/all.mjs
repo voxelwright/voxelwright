@@ -642,7 +642,7 @@ const ALL_CHECKS = [
   ['ref-identity', 'node', ['test/ref-identity.mjs'], false],
   ['gates-geometry', 'node', ['test/gates-geometry.mjs'], false],
   ['gates-geometry-2', 'node', ['test/gates-geometry-2.mjs'], false],
-  ['seated-rider', 'node', ['test/seated-rider.mjs'], false],
+  ['seated-rider', 'node', ['../kits/test/seated-rider.ts'], false],
   ['drives', 'node', ['test/drives.mjs'], true],
   ['person', 'node', ['test/person.mjs'], true],
   ['powers', 'node', ['test/powers.mjs'], true],

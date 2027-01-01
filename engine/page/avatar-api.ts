@@ -35,11 +35,11 @@ export interface CharacterCatalog {
 export interface AvatarController {
   /** Loads and equips an animated character (by manifest slug or URL) on the local player. */
   use(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo>
-  /** Reverts the local player back to the procedural voxel figure. */
+  /** Clears the local player's equipped avatar. */
   clear(): void
   /** Loads a local `.chr` or `.glb` File (auto-optimizes oversized `.glb` via dev server when available) and equips it. */
   loadFile(file: File, opts?: { equip?: boolean; tris?: number; heightM?: number }): Promise<CharacterModelInfo>
-  /** Applies an animated character to all NPCs (`null` reverts NPCs to voxel figures). */
+  /** Applies an animated character to all NPCs (`null` clears the default). */
   setNpcDefault(nameOrUrl: string | null): Promise<CharacterModelInfo | null>
   /** Assigns a loaded character model to one NPC by `seed` (`null` clears). */
   setNpc(seed: number, nameOrUrl: string | null): Promise<void>
@@ -69,8 +69,6 @@ export interface AvatarControllerDeps {
   readonly query: URLSearchParams
   readonly sfResidents?: boolean
   readonly defaultResidentSkins?: boolean
-  /** Never render legacy blocky voxel character figures for player or NPCs; defaults to true whenever rigged player or resident characters are enabled (#3252). */
-  readonly noVoxelFigures?: boolean
   readonly afterNearPaint: Promise<void>
   /** The character the player wears unless the address says otherwise (#1059): equipped once the near world has painted (or after a bounded fallback wait). */
   readonly defaultPlayerAvatar?: string

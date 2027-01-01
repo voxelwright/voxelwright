@@ -29,6 +29,8 @@ const { city, check, finish } = await start()
 try {
   const page = await city('people=0&fire=0&sound=0&music=0&traffic=0&scale=1', { size: [1280, 720], dpr: 1, beforeGoto: (p) => mirrorPage(p.context()) })
   await still(page)
+  await page.evaluate(() => globalThis.engine.avatar.use('resident-01-tech-founder'))
+  await page.waitForFunction(() => globalThis.engine.avatar?.status().playerAvatar === 'resident-01-tech-founder', null, { timeout: 60_000 })
   await page.addStyleTag({ content: '#hud, #aim, #boom, #tools, #over, #where, #realm, #first, #drive-hud { display: none !important }' }).catch(() => {})
   // A street cell of the town where the nine lamps of a block (city.rs; march-shade.ts) add least: their pool on the
   // street, by the world's rule, a tenth of one under its lamp or less.
@@ -63,9 +65,12 @@ try {
   }, spot)
   await page.waitForFunction(() => { const f = globalThis.engine.me.feet; return f && f.speed < 1 }, null, { timeout: 20_000 })
   await still(page, { sun: true }).catch(() => {})
+  // Wait for the character GI ambient probe pipeline to finish compiling so both day and night measure the live GI path.
+  await page.waitForFunction(() => (globalThis.engine.avatar?.status().giProbed ?? 0) > 0, null, { timeout: 20_000 })
   await page.waitForTimeout(1500)
 
-  const shot = async (name) => { await page.waitForTimeout(600); const png = await shotBuffer(page); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
+  const waitFrames = (n) => page.evaluate(async (k) => { for (let i = 0; i < k; i++) await new Promise((r) => requestAnimationFrame(r)) }, n)
+  const shot = async (name) => { await waitFrames(15); const png = await shotBuffer(page); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
   const pair = async (name) => {
     const lit = await shot(name)
     await page.evaluate(() => globalThis.engine.off.add('people'))
@@ -88,8 +93,8 @@ try {
   check(!!box && box.right - box.left > 40, `the body's box in the picture: ${box ? [box.left, box.top, box.right, box.bottom].map(Math.round).join(', ') : 'none'}`)
   const day = await pair('day')
   await page.evaluate(() => { globalThis.engine.hour = 22 })
-  await page.waitForTimeout(2500)
   await still(page, { sun: true }).catch(() => {})
+  await waitFrames(60)
   const night = await pair('night')
 
   const m = await page.evaluate(async ([box, day, dayBare, night, nightBare]) => {
