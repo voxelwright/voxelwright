@@ -56,7 +56,7 @@ test('every fitted recording swings its arms', () => {
     if (ran(samples).length) running++
     assert.deepEqual(diagnoseCarry(samples), [], name)
   }
-  assert.ok(running > 40, `only ${running} takes run`)
+  assert.equal(running, 126)
 })
 
 test('empty hands and a steady aim pass in the game', () => {
@@ -67,14 +67,37 @@ test('empty hands and a steady aim pass in the game', () => {
   }
 })
 
+/** A good run with its right arm put where `arm` says: the elbow and the wrist from the shoulder (cm), by frame. */
+type Arm = (i: number, s: CarrySample) => readonly [elbow: readonly number[], wrist: readonly number[]]
+const withArm = (good: readonly CarrySample[], arm: Arm) => good.map((s, i) => {
+  const [e, w] = arm(i, s), at = (v: readonly number[]) => v.map((x, k) => x + s.joints.shoulders[1][k])
+  return { ...s, joints: { ...s.joints, elbows: [s.joints.elbows[0], at(e)], wrists: [s.joints.wrists[0], at(w)] } }
+})
+const off = (a: readonly number[], b: readonly number[]) => a.map((v, k) => v - b[k])
+const symptoms = (samples: readonly CarrySample[]) => diagnoseCarry(samples).map((f) => [f.symptom, f.joint])
+
 test('an arm held still in a good run is found, and only that', () => {
-  const good = play(SPRINT, 'nothing'), held = good[120].joints
-  // The right arm as it was at one moment, hung from the shoulder it has now.
-  const from = (p: readonly number[], o: readonly number[], to: readonly number[]) => p.map((v, k) => v - o[k] + to[k])
-  const arm = good.map((s) => ({ ...s, joints: { ...s.joints,
-    elbows: [s.joints.elbows[0], from(held.elbows[1], held.shoulders[1], s.joints.shoulders[1])],
-    wrists: [s.joints.wrists[0], from(held.wrists[1], held.shoulders[1], s.joints.shoulders[1])] } }))
-  assert.deepEqual(diagnoseCarry(arm).map((f) => [f.symptom, f.joint]), [['still arm', 'rightArm']])
+  const good = play(SPRINT, 'nothing'), { elbows, wrists, shoulders } = good[120].joints, e = off(elbows[1], shoulders[1]), w = off(wrists[1], shoulders[1])
+  // (Of an arm that hangs still, what is left is the turn of the shoulders, and that goes with its own leg.)
+  const still = (samples: readonly CarrySample[]) => { const found = symptoms(samples); assert.deepEqual(found[0], ['still arm', 'rightArm']); assert.ok(found.every(([, joint]) => joint === 'rightArm')) }
+  still(withArm(good, () => [e, w]))
+  // One frame that jumps 25 cm, every 0.67 s, is no swing.
+  still(withArm(good, (i) => [e, i % 40 ? w : [w[0], w[1] + 25, w[2]]]))
+})
+
+test('an arm that swings the wrong way in a good run is found, and only that', () => {
+  for (const keys of [JOG, SPRINT]) {
+    const good = play(keys, 'nothing'), { elbows, wrists, shoulders } = good[120].joints, e = off(elbows[1], shoulders[1]), w = off(wrists[1], shoulders[1])
+    // The left arm's swing, which goes with the right leg. (It runs along z: its mirror is over x.)
+    const over = ([x, y, z]: readonly number[]) => [-x, y, z]
+    assert.deepEqual(symptoms(withArm(good, (_, { joints: j }) => [over(off(j.elbows[0], j.shoulders[0])), over(off(j.wrists[0], j.shoulders[0]))])), [['arm with its own leg', 'rightArm']])
+    // 15 cm out and in, and no way ahead. (Turned with the body, or the turn of the shoulders is a swing.)
+    const flaps: Arm = (i, { joints: { hips: [hl, hr], shoulders: [sl, sr] } }) => {
+      const turn = ([ax, , az]: readonly number[], [bx, , bz]: readonly number[]) => Math.atan2(bz - az, bx - ax), yaw = (turn(hl, hr) + turn(sl, sr)) / 2, x = 15 * Math.sin(i / 60 * 2 * Math.PI * 1.4)
+      return [[(12 + x / 2) * Math.cos(yaw), -25, (12 + x / 2) * Math.sin(yaw)], [(20 + x) * Math.cos(yaw), -45, (20 + x) * Math.sin(yaw)]]
+    }
+    assert.deepEqual(symptoms(withArm(good, flaps)), [['sideways arm', 'rightArm']])
+  }
 })
 
 // The fault the check was made for (#2962): the lowered pistol's wrist was pinned beside the hip, and the legs ran without it.

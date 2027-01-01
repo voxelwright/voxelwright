@@ -8,17 +8,19 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { file, player } from './motion/cast.mjs'
+import { file, player, roster } from './motion/cast.mjs'
 import { course } from './motion/course.mjs'
 import { bodySolid, solidOf } from './motion/solid.mjs'
 import { picture } from './motion/still.mjs'
 import { sampleClipPose } from '../characters/character-anim.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
 import { wearMotion } from '../characters/motion-match.ts'
+import { motionWear } from '../characters/motion-wear.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
 import { createWeaponAnimTracker, packWeaponFrame } from '../../engine/page/people.ts'
 import { ACTIVE_WEAPONS, WEAPON_MESHES, parseWeaponGlb } from '../../engine/page/weapon-mesh.ts'
 import { weaponPose } from '../../engine/page/weapon-pose.ts'
+import { WEAPONS } from '../combat/combat-tools.ts'
 
 const arg = (name) => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1] ?? '' }
 const only = arg('--only')?.split(','), gaits = arg('--gaits')?.split(';'), pictures = arg('--pictures'), table = process.argv.includes('--table') || !!pictures, moments = arg('--at')?.split(',').map(Number)
@@ -312,6 +314,42 @@ for (const r of rows) {
   if (r['at a jump'] && r.what !== 'raise, lower') hold('at a jump', r['at a jump'].much, JUMP)
   if (!r['off aim']) { for (const [key, most] of Object.entries(POINTS)) hold(key, r[key].much, most); hold('at itself', cm(r['at itself']?.much ?? 0), 0) }
 }
+/**
+ * A pistol swings with the arm on the run (#2962), past a trunk that is not the same on every body, and is in it for a few
+ * frames of a stride: other bodies than the player's, every frame, at three frame rates. `arms`: whether the arm is asked of
+ * too. (The courier's bag is skinned as its trunk, and its arm is 5 cm in that whatever it holds.)
+ */
+const SWINGS = [{ name: 'style-c', rates: [30, 60, 120], arms: true }, { name: 'npc-s03-doorsmash-rider', rates: [60], arms: false }]
+const RUNNING = { jog: [3, () => jog], sprint: [3, () => sprint], reversal: [4.5, (t) => t < 0.5 ? [] : t < 1.5 ? jog : t < 2.5 ? ['KeyS'] : t < 3.5 ? sprint : ['KeyS', 'ShiftLeft']] }
+let swings = 0
+const coarse = {}
+const began = performance.now(), set = parseMotionSet(file('sf/characters/player.mot')), pistols = gaits || table ? [] : Object.keys(things).filter((w) => PISTOLS.has(w))
+for (const { name, rates, arms } of pistols.length ? SWINGS : []) {
+  // (A body of the street gets the recordings a few at a time, as in the page.)
+  const made = { asset: roster.find((a) => a.name === name) }, wear = motionWear(async () => file('sf/characters/player.mot'))
+  if (arms) made.asset = wearMotion(made.asset, set, sampleClipPose)
+  else { wear.step(made, player); await Promise.resolve(); for (let i = 0; i < 2 * set.takes.length + 2; i++) wear.step(made, player) }
+  const worn = made.asset, other = bodySolid(worn), [upper, , wrist] = limbRigFor(worn).armR, skin = other.lies.flatMap((p, v) => v % 5 === 0 && /^right (forearm|hand)/.test(p ?? '') ? [v] : [])
+  assert.ok(worn.motion && skin.length > 50, `${name} has the recordings and an arm`)
+  for (const tool of pistols) for (const fps of rates) for (const [what, [seconds, keys]] of Object.entries(RUNNING)) {
+    const c = course({ asset: worn, fps }), worst = {}, note = (key, much, t) => { if (!(much <= (worst[key]?.much ?? 0))) worst[key] = { much, t } }
+    c.me.packed = arms
+    c.me.weapon = { model: WEAPON_MESHES[tool], anim: { tool, ads: false, fireAge: Infinity } }
+    c.me.weaponSpeed = WEAPONS[tool].maxMoveSpeed
+    for (let i = 0, was = null; i < seconds * fps; i++) {
+      const s = c.step(keys(i / fps)), t = i / fps, wm = s.inst.worldMats, hand = [12, 13, 14].map((k) => wm[wrist * 16 + k] - wm[upper * 16 + k])
+      if (t > 0.5 && was) note('the hand in a frame', Math.hypot(...sub(hand, was)), t)
+      was = hand
+      if (t < 0.5 || s.hidden) continue
+      other.pose(s.inst.currJoints, s.inst.outModel, s.anchor)
+      for (const p of (coarse[tool] ??= thing(tool, 0.15).points)) { const at = out(s.p.handR, p); note('body', other.into(at, isBody).deep, t); note('forearm', other.into(at, ownArm).deep, t) }
+      if (arms) for (const v of skin) note('arm in body', other.into(other.drawn(v), isBody).deep, t)
+    }
+    swings++
+    for (const key of ['body', 'forearm', ...(arms ? ['arm in body'] : []), 'the hand in a frame']) { const most = MOST[key] ?? STEPS['goes in a frame'], { much, t } = worst[key] ?? { much: 0, t: 0 }; checked++; if (!(cm(much) <= most)) wrong.push(`${name}, ${tool}, ${what} at ${fps} Hz: ${key} ${cm(much).toFixed(1)} (at most ${most}) at ${t.toFixed(2)} s`) }
+  }
+}
+if (swings) console.log(`a pistol on the run, every frame: ${swings} runs of ${SWINGS.length} other bodies in ${((performance.now() - began) / 1000).toFixed(1)} s`)
 for (const w of wrong) console.log('  FAIL  ' + w)
 console.log(`weapon-clearance: ${checked - wrong.length} of ${checked} measures within bounds, ${rows.length} runs of ${Object.keys(things).length} weapons`)
 if (!table) assert.equal(wrong.length, 0, 'a weapon goes through its bearer, is off the hand, or points where it should not')
