@@ -172,7 +172,7 @@ const SIGHT = 3, SIGHT_NEAREST = 5
 /** A fall: how far under the head the feet are and how far to each side the body goes (cells), and how fast it gains speed (cells/s2). */
 const FEET = 16, SIDE = 2, UP_ON = 4, GAINS = 98
 /** A view that turns faster than this (radians/s) is not still. */
-const STILL = 0.3
+const STILL = 1.5
 /** How finely and how far ahead a fall is looked along, and how long before something would hide the runner the eye has to be in front of it (seconds). Less time
  *  in the air than `HOP` is no fall: running downhill and down stairs, the feet leave the ground all the time. For what is only on the way down the eye comes no nearer than `PASSES` (cells). */
 const FALL_STEP = 0.05, FALL_MOST = 0.55, FALL_LEAD = 0.35, HOP = 0.5, PASSES = 20
@@ -311,7 +311,7 @@ export function footEye(stands: StandsFn): FootEye {
   }
   /**
    * How far it may be (cells, `most` at the most) for nothing to come between it and somebody who falls, all the way down (#3096). Looking ahead along the
-   * ground only, the roof just left was met once it hid the runner, and the eye sank through it. By the line itself: what is only beside it is for `about`.
+   * ground only, the roof just left was met once it hid the runner, and the eye sank through it.
    */
   const fallen = (head: readonly number[], off: readonly number[], far: number, most: number, falls: number): number => {
     let [x, y, z] = head, least = most
@@ -327,10 +327,13 @@ export function footEye(stands: StandsFn): FootEye {
       if (lands) y = down
       // (Where it lands it stays, and there the eye has to come as near as that takes.)
       const more = COME * Math.max(0, t - FALL_LEAD), nearest = lands ? GONE : PASSES
-      for (let s = 1; y < head[1] && s < far + CLEAR && Math.max(nearest, s - CLEAR) + more < least; s += STRIDE) {
-        if (stands(x + off[0] / far * s, y + off[1] / far * s, z + off[2] / far * s)) least = Math.max(nearest, s - CLEAR) + more
+      if (y < head[1] && nearest + more < least) {
+        // (With the room the eye needs, as where it is now: by the line alone, a wall it came to at a glancing angle was seen 5 cells late, and the eye was pushed through its corner.)
+        at[0] = x; at[1] = y; at[2] = z
+        const free = clearWay(stands, at, off)
+        if (free < 1) least = Math.min(least, Math.max(nearest, far * free) + more)
       }
-      if (lands) return flown + t < HOP ? most : least
+      if (lands) return flown + t - FALL_STEP < HOP ? most : least // (Somewhere in that step: by its end, a hop downhill at 30 Hz came to 0.52 s.)
     }
     return least
   }

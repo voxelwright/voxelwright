@@ -9,7 +9,9 @@ globalThis.document ??= { documentElement: stub(), head: stub(), body: stub(), c
 globalThis.window ??= globalThis
 globalThis.innerWidth = 1280
 globalThis.innerHeight = 720
-globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+// (One for all, so that a check can ride as on a touch screen: `person.ts` asks once and keeps the answer.)
+const touch = { matches: false, addEventListener() {}, removeEventListener() {} }
+globalThis.matchMedia ??= () => touch
 const { clearWay, footEye, standsBy } = await import('../page/eye.ts')
 const { rows } = await import('../page/edits.ts')
 const { stepSpring } = await import('../page/spring.ts')
@@ -275,6 +277,21 @@ for (const gap of [12, 16]) for (const hz of [30, 60, 120]) {
   const r = offRoof({ hz, gap, kind: world(...ROOF, box(900, 1100, F, F + 64, 800, 996 - gap), box(900, 1100, F, F + 30, 960, 1000)) })
   check(!r.lost && !r.missing && r.step < 5 && !r.inside, `off a roof into a gap of ${gap / 10} m, ${hz} Hz: behind the roof ${r.lost} frames, undrawn ${r.missing}, most in a frame ${r.step.toFixed(1)} cells (under 5), nearest ${r.near.toFixed(1)}`)
 }
+// Turning slowly as they run off and then holding still, as one does to line up a grab: with the look-ahead held back until the turn was over, it came too late, and the roof hid them for longer than without it.
+for (const view of ['desktop', 'touch']) for (const hz of [30, 60, 120]) {
+  touch.matches = view === 'touch'
+  const r = offRoof({ hz, gap: 28, looks: (t) => 0.3225 * Math.min(0.617, Math.max(0, t - 1.2)), kind: world(...ROOF, box(900, 1100, F, F + 64, 800, 968), box(900, 1100, F, F + 30, 960, 1000)) })
+  touch.matches = false
+  check(!r.lost && !r.missing && !r.inside, `off a roof, turning slowly on the way, ${view} view, ${hz} Hz: behind the roof ${r.lost} frames, undrawn ${r.missing}, most in a frame ${r.step.toFixed(1)} cells, nearest ${r.near.toFixed(1)}`)
+}
+// Off at a slant, so that the wall under the roof is met at a glancing angle, the view turning until just before it is between: by the line of sight alone it was seen 5 cells late, and the eye was
+// pushed through its edge. (One case a rate. Begun later than in these, it still is: what is left of that is in #3209.)
+touch.matches = true
+for (const [hz, turn, rate, until, eave] of [[30, -1.2, 1.75, 0.65, 0], [60, -1.3, 1.75, 0.55, 0], [120, -1.1, 1, 0.65, 3]]) {
+  const r = offRoof({ hz, gap: 300, deep: 48, from: 60, turn, looks: (t) => turn - rate * Math.max(0, 1.2 + until - Math.max(t, 1.2)), kind: world(box(900, 1100, F, F + 60, 1000, 1200), box(900, 1100, F + 56, F + 60, 1000 - eave, 1000), box(600, 1400, F, F + 12, 600, 1000)) })
+  check(!r.through && !r.inside, `off a roof at a slant, turning at ${rate} rad a second until ${until} s in, ${hz} Hz: through the wall in ${r.through} frames, most in a frame ${r.step.toFixed(1)} cells`)
+}
+touch.matches = false
 // What coming in for a fall must not cost. It stops where it was to come to, also as they land: with the speed it had it went on to the head, and nobody was drawn for a second.
 for (const hz of [30, 60, 120]) {
   const r = offRoof({ hz, gap: 11, stop: 8, deep: 24, from: 60, seconds: 4, kind: world(box(900, 1100, F, F + 60, 1000, 1200), box(900, 1100, F, F + 66, 700, 989), box(900, 1100, F, F + 36, 980, 1000)) })
