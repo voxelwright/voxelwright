@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { explainWait, findJobOverlaps, mayStart, parseDurationMs, ramBudget, ramOverReserveAdvice, submitRamAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
+import { explainWait, findJobOverlaps, formatOutsideQueue, mayStart, outsideQueueProcs, parseDurationMs, ramBudget, ramOverReserveAdvice, submitRamAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.ts')
@@ -855,6 +855,64 @@ try {
     check(roomy.endsWith('— ready'), `with room for it, the job is ready (${roomy.trim()})`)
     const small = fresh(); homes.push(small.home)
     check(/RAM: 64000 MB free \(headroom 2048 MB\)/.test(heavy(small.env, ['status']).out), 'and with nothing reserved the head of status is as short as it was')
+  }
+
+  // ── What holds memory outside the queue (#3004): 14 GB of unqueued runs held jobs back and status did not say so ──
+  {
+    const proc = (pid, rssMb, cmd, more) => ({ pid, ppid: 1, pgrp: pid, rssMb, comm: cmd.split(' ')[0].split('/').at(-1).slice(0, 15), cmd, ...more })
+    const node = (pid, rssMb, args, more) => proc(pid, rssMb, `node ${args}`, { comm: 'node-MainThread', ...more })
+    const seen = (procs, live = [], more) => outsideQueueProcs(live, { procs, selfPid: 999_999, ...more })
+    const pids = (...a) => seen(...a).procs.map((p) => p.pid).join()
+    const PW = '/home/me/.cache/ms-playwright/chromium-1200/chrome-linux/chrome'
+    const job = (more) => ({ id: 'synthetic-outside-queue', state: 'running', runner: { pid: 100, start: null }, exec: { pid: 101, start: null }, jobPid: 102, ...more })
+
+    const queued = [
+      node(100, 300, 'engine/heavy.ts _run x'), node(101, 300, 'engine/heavy.ts _exec x', { ppid: 100, pgrp: 100 }),
+      node(102, 900, 'engine/test/all.mjs', { ppid: 101 }), node(103, 900, 'engine/test/a.mjs', { ppid: 1, pgrp: 102 }),
+      proc(104, 2000, `${PW} --headless`, { ppid: 102 }), proc(105, 2000, `${PW} --type=renderer`, { ppid: 104, pgrp: 104 }),
+    ]
+    const mine = node(200, 700, 'engine/test/mine.mjs')
+    check(pids([...queued, mine], [job()]) === '200', 'a job\'s processes are not outside the queue, by group (its parent gone) or by parent (a browser in a group of its own)')
+    check(pids([...queued.filter((p) => p.pid !== 102), mine], [job()]) === '104,105,200', 'the group of a job is known when the job itself is gone, and a browser no longer under it is outside')
+    check(pids(queued, []) === '104,105,102,103', 'with no ticket they are, but for heavy.ts itself')
+
+    const self = [node(300, 900, 'engine/a.ts'), node(301, 900, 'engine/b.ts', { ppid: 300 }), node(302, 900, 'engine/c.ts', { ppid: 301 })]
+    check(pids([...self, mine], [], { selfPid: 300 }) === '200', 'nor is who asks, or what is under it')
+    check(pids([node(400, 600, 'engine/a.ts', { ppid: 401 }), node(401, 500, 'engine/b.ts', { ppid: 400 }), proc(402, 900, '/opt/google/chrome/chrome', { ppid: 403 }), proc(403, 900, '/opt/google/chrome/chrome', { ppid: 402 })], [job()]) === '400,401', 'parents that go round in a circle end')
+
+    const daemons = [
+      '/tmp/.mount_T3/t3code --type=renderer --user-data-dir=/home/me/voxelwright', '/usr/lib/claude-code/claude --add-dir /home/me/voxelwright', '/usr/lib/openai-codex/bin/codex app-server', '/opt/antigravity/antigravity',
+      '/opt/x/language_server_linux_x64 --dir voxelwright/engine/', '/opt/google/chrome/chrome --no-startup-window', '/opt/google/chrome/chrome --type=renderer', '/usr/lib/chromium/chromium', '/opt/microsoft/msedge/msedge',
+      'Hyprland --watchdog-fd 4', 'quickshell -n -p /usr/share', '/usr/lib/electron/electron app', '/usr/lib/systemd/systemd --user', 'pipewire', '/usr/lib/xdg-desktop-portal', '/usr/lib/firefox/firefox', 'obsidian', 'slack', 'discord', 'python3 train.py',
+      'node engine/studio/mcp.ts', 'node /home/me/.npm/_npx/9/node_modules/.bin/xcodebuildmcp mcp voxelwright', 'node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js --cwd /home/me/voxelwright', 'node /usr/lib/node_modules/@openai/codex/bin/codex.js scripts/x',
+      'node /home/me/voxelwright/node_modules/typescript/lib/tsserver.js', 'node /srv/other/app.js', 'node engine/heavy.ts cpu --label x -- node engine/test/all.mjs',
+    ]
+    const flagged = daemons.filter((cmd, i) => seen([proc(500 + i, 3000, cmd)]).count)
+    check(!flagged.length, `agents, editors, the desktop, its browser and the queue's own waiting are not it, at 3000 MB (${flagged.join('; ') || 'none'})`)
+
+    const dev = [
+      node(1, 385, '/home/me/.cache/vw-3038/motion3/replay.ts dry /tmp/claude-1000/n-dry-3.json 0 0.4'), node(2, 4700, '--expose-gc --import /tmp/claude-1000/s/scratchpad/hook.mjs /tmp/claude-1000/s/scratchpad/depth.ts'),
+      node(3, 673, '../kits/test/character-turns.mjs'), proc(4, 800, '/home/me/.cargo/bin/cargo +nightly --locked test --release'), proc(5, 1500, '/home/me/.rustup/toolchains/stable/bin/rustc --crate-name core'),
+      proc(6, 900, `${PW} --headless`), proc(7, 1200, '/opt/google/chrome/chrome --headless=new'), proc(8, 1100, '/opt/google/chrome/chrome --type=renderer', { ppid: 9 }), proc(9, 20, '/opt/google/chrome/chrome --type=zygote', { ppid: 7 }),
+      node(10, 256, '--test a.test.mjs'), node(11, 300, '-e import("./engine/a.ts")\nmore()'), node(12, 255, 'engine/test/small.mjs'), proc(13, 385, 'rust-lld -o x'),
+    ]
+    const all = seen(dev, [], { maxEntries: 99 })
+    const want = '2:depth.ts,5:rustc,7:chrome,8:chrome,6:chromium,4:cargo test,3:character-turns.mjs,1:replay.ts,13:rust-lld,11:node -e,10:a.test.mjs'
+    check(all.procs.map((p) => `${p.pid}:${p.label}`).join() === want, `unqueued runs, builds and test browsers from 256 MB up are, the largest first, by a short name (${all.procs.map((p) => `${p.pid}:${p.label}`).join()})`)
+    check(all.count === 11 && all.totalMb === 12_199 && all.procs.every((p) => !p.cmd.includes('\n')), `with their number and sum (${all.count}, ${all.totalMb} MB)`)
+    const capped = seen([...dev.slice(1), node(1, 385, `engine/replay.ts ${'x'.repeat(400)}`)])
+    check(capped.procs.length === 8 && capped.count === 11 && capped.totalMb === 12_199 && capped.procs.find((p) => p.pid === 1)?.cmd.length === 160, 'eight are listed of all that are counted, each command cut to 160 characters')
+    check(isDeepStrictEqual(seen([]), { totalMb: 0, count: 0, procs: [] }), 'and none of none')
+
+    const line = (...mbs) => formatOutsideQueue(seen(mbs.map((mb, i) => node(i + 1, mb, `engine/r${i + 1}.ts`))))
+    check(line() === null && line(511) === null, 'status has no line for it below 512 MB')
+    check(line(512) === 'outside queue (1 process, 0.5 GB): 512 MB pid 1 r1.ts', `one process (${line(512)})`)
+    check(line(1000, 900, 800, 700, 600) === 'outside queue (5 processes, 3.9 GB): 1000 MB pid 1 r1.ts, 900 MB pid 2 r2.ts, 800 MB pid 3 r3.ts, 700 MB pid 4 r4.ts, 600 MB pid 5 r5.ts', 'five, all named')
+    check(line(...Array(10).fill(1024)).endsWith('1024 MB pid 5 r5.ts, +5 more') && line(...Array(10).fill(1024)).startsWith('outside queue (10 processes, 10.0 GB): '), 'of ten, five and how many more')
+
+    const { home, env } = fresh(); homes.push(home)
+    const r = heavy(env, ['status', '--json']), got = JSON.parse(r.stdout).outsideQueue
+    check(r.code === 0 && Number.isInteger(got?.totalMb) && Number.isInteger(got.count) && Array.isArray(got.procs) && got.procs.length === Math.min(8, got.count) && got.procs.every((p) => p.pid > 0 && p.rssMb >= 256 && p.label && typeof p.cmd === 'string'), 'status --json has it')
   }
 
   // ── ram.json as it is read: one reading for a decision and its numbers, and a null in it is not a missing one ──

@@ -1246,15 +1246,129 @@ function overlap(args: string[]) {
   return 0
 }
 
+/** One process as /proc has it: its parent, its process group, its resident memory and its command line. */
+export interface ProcEntry { pid: number; ppid: number; pgrp: number; rssMb: number; comm: string; cmd: string }
+/** Builds, tests and dev runs that no job of the queue started. `totalMb` and `count` are of them all, `procs` the largest. */
+export interface OutsideQueueSummary { totalMb: number; count: number; procs: { pid: number; rssMb: number; label: string; cmd: string }[] }
+
+/** Every process there is, or none on a host without /proc. What goes meanwhile, or is not ours to read, is left out. */
+export function readProcSnapshot(): ProcEntry[] {
+  let names: string[]
+  try { names = readdirSync('/proc') } catch { return [] }
+  const found: ProcEntry[] = []
+  for (const n of names) {
+    if (!/^\d+$/.test(n)) continue
+    try {
+      // `pid (comm) state ppid pgrp ...`: a comm may hold spaces and parentheses, so it ends at the last one.
+      const stat = readFileSync(`/proc/${n}/stat`, 'utf8'), end = stat.lastIndexOf(')')
+      const [, ppid, pgrp] = stat.slice(end + 2).split(' ').map(Number)
+      const kb = /^VmRSS:\s+(\d+)/m.exec(readFileSync(`/proc/${n}/status`, 'utf8'))?.[1]
+      // (A kernel thread has no VmRSS; statm counts 4 KB pages.)
+      const rssKb = kb !== undefined ? Number(kb) : Number(readFileSync(`/proc/${n}/statm`, 'utf8').split(' ')[1]) * 4
+      found.push({ pid: Number(n), ppid, pgrp, rssMb: Math.round(rssKb / 1024), comm: stat.slice(stat.indexOf('(') + 1, end), cmd: commandOf(Number(n)) })
+    } catch { /* gone meanwhile, or not ours */ }
+  }
+  return found
+}
+
+/** Agents, editors and the desktop, by the name of a program or script. Never by a whole command line: agents' scratch files are under /tmp/claude-<uid>/, so a test that reads one names an agent too. */
+const DAEMON = /t3code|claude|codex|antigravity|language[-_]?server|tsserver|mcp|electron|quickshell|hyprland|^systemd|pipewire|^xdg-|firefox|obsidian|slack|discord/i
+const BUILD_TOOL = /^(?:cargo|rustc|cc1|cc1plus|ld|lld|ld\.lld|rust-lld|wasm-opt|wasm-bindgen)$/
+const BROWSER = /^(?:chrome|chromium|msedge|headless_shell|chrome-headless(?:-shell|-)?)$/
+const TEST_BROWSER = /--headless|playwright|vw-heavy|vw-qa|vw-3038|voxelwright/
+const REPO_WORK = /voxelwright|\/vw-|\.cache\/vw|scratchpad\/|(?:^|[\s/])(?:engine|kits|games|scripts|services)\/|\s--test(?:\s|$)/
+/** Options of node whose value is the next word, so that it is not taken for the script. */
+const NODE_VALUE = new Set(['--import', '--require', '-r', '--loader', '--experimental-loader', '--conditions', '-C', '--test-name-pattern', '--test-reporter', '--test-reporter-destination'])
+
+/** What node runs: its script and the word after it, or the option it runs without one (`-e`, `--test`). */
+function nodeScript(words: string[]) {
+  let option = ''
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i]
+    if (!w.startsWith('-')) return { script: w, next: words[i + 1] ?? '', option }
+    if (/^(?:-e|-p|-pe|--eval|--print)$/.test(w)) return { script: '', next: '', option: w }
+    if (w === '--test') option = w
+    if (NODE_VALUE.has(w)) i++
+  }
+  return { script: '', next: '', option }
+}
+
+/** A short name for a build, test or dev process of this repo, or null for any other. */
+function devLabel(p: ProcEntry, byPid: Map<number, ProcEntry>): string | null {
+  const words = p.cmd.split(/\s+/), names = [basename(words[0]), p.comm]
+  if (names.some((n) => DAEMON.test(n))) return null
+  const tool = names.find((n) => BUILD_TOOL.test(n))
+  if (tool) {
+    const sub = tool === 'cargo' ? words.slice(1).find((w) => !/^[-+]/.test(w)) : undefined
+    return sub ? `cargo ${sub}` : tool
+  }
+  const isBrowser = (q: ProcEntry) => BROWSER.test(basename(q.cmd.split(/\s+/)[0])) || BROWSER.test(q.comm)
+  if (isBrowser(p)) {
+    // The pages hold the memory, and only the browser over them is sure to have the flags.
+    const seen = new Set<number>()
+    for (let q: ProcEntry | undefined = p; q && isBrowser(q) && !seen.has(q.pid); q = byPid.get(q.ppid)) {
+      if (TEST_BROWSER.test(q.cmd)) return /msedge/.test(words[0]) ? 'msedge' : /^\/opt\/google\//.test(words[0]) ? 'chrome' : 'chromium'
+      seen.add(q.pid)
+    }
+    return null
+  }
+  if (!names.some((n) => /^node(?:-MainThread)?$/.test(n)) || !REPO_WORK.test(p.cmd)) return null
+  const { script, next, option } = nodeScript(words), name = basename(script)
+  // heavy.ts itself, waiting for a job, is the queue.
+  if (/^heavy\.(?:ts|mjs)$/.test(name) || DAEMON.test(name) || /^[\w-]*mcp[\w-]*$/.test(next)) return null
+  // A package's own script (…/node_modules/@scope/agent/cli.js) has the name in its folders.
+  const pack = script.lastIndexOf('node_modules/')
+  if (pack >= 0 && DAEMON.test(script.slice(pack))) return null
+  return name || (option ? `node ${option}` : 'node')
+}
+
+/**
+ * The memory that heavy work outside the queue holds, for `status` to name: nothing here decides what may start. A
+ * job's processes are known by group and by parent (a browser leads a group of its own), and its workbench daemon,
+ * which outlives its parent, by the job's state file.
+ */
+export function outsideQueueProcs(live: Ticket[], { procs = readProcSnapshot(), selfPid = process.pid, minMb = 256, maxEntries = 8 }: { procs?: ProcEntry[]; selfPid?: number; minMb?: number; maxEntries?: number } = {}): OutsideQueueSummary {
+  const byPid = new Map(procs.map((p) => [p.pid, p]))
+  // Waiting jobs too: one may have begun since its ticket was read.
+  const roots = new Set(live.flatMap((t) => [t.runner?.pid, t.exec?.pid, t.jobPid, ...jobDaemons(t.id)]).filter((n): n is number => !!n && n > 1))
+  // A job leads its own group, which stays when it is gone itself.
+  const groups = new Set(live.flatMap((t) => t.jobPid && t.jobPid > 1 ? [t.jobPid] : []))
+  for (const pid of roots) { const g = byPid.get(pid)?.pgrp; if (g && g > 1) groups.add(g) }
+  roots.add(selfPid)
+  const known = (p: ProcEntry) => {
+    const seen = new Set<number>()
+    for (let q: ProcEntry | undefined = p; q && !seen.has(q.pid); q = byPid.get(q.ppid)) {
+      if (roots.has(q.pid) || groups.has(q.pgrp)) return true
+      seen.add(q.pid)
+    }
+    return false
+  }
+  const found: OutsideQueueSummary['procs'] = []
+  for (const p of procs) {
+    if (p.rssMb < minMb || known(p)) continue
+    const label = devLabel(p, byPid)
+    if (label) found.push({ pid: p.pid, rssMb: p.rssMb, label, cmd: p.cmd.replace(/\s+/g, ' ').slice(0, 160) })
+  }
+  found.sort((a, b) => b.rssMb - a.rssMb || a.pid - b.pid)
+  return { totalMb: found.reduce((sum, p) => sum + p.rssMb, 0), count: found.length, procs: found.slice(0, maxEntries) }
+}
+
+/** The line of `status` for it, or null while it is too little to hold a job back. */
+export function formatOutsideQueue({ totalMb, count, procs }: OutsideQueueSummary): string | null {
+  if (totalMb < 512) return null
+  const shown = procs.slice(0, 5), more = count - shown.length
+  return `outside queue (${count} ${count === 1 ? 'process' : 'processes'}, ${(totalMb / 1024).toFixed(1)} GB): ${shown.map((p) => `${p.rssMb} MB pid ${p.pid} ${p.label}`).join(', ')}${more > 0 ? `, +${more} more` : ''}`
+}
+
 function status({ last = 10, json = false }: { last?: number; json?: boolean } = {}) {
   const live = liveTickets(), cfg = readConfig(), seen = lookAround('gpu', live, cfg), { vram, ram, now, heldRam } = seen
   const legacy = legacyLock(), turns = gpuTurns(), done = readLog().slice(-last)
-  const maxTurns = Number(process.env.ENGINE_TURNS ?? 4)
+  const maxTurns = Number(process.env.ENGINE_TURNS ?? 4), outsideQueue = outsideQueueProcs(live)
   const budget = ramBudget(live, cfg, ram, now, heldRam)
   const running = live.filter((t) => t.state === 'running').map((t) => ({ ...t, nowRamMb: heldRam.get(t.id) ?? null, ramToComeMb: ramToCome(t, now, heldRam) }))
   // (A CPU job's runner does not look at the card.)
   const waiting = live.filter((t) => t.state !== 'running').map((t) => ({ ...t, waitReason: explainWait(t, live, cfg, { ...seen, vram: t.cls === 'gpu' ? vram : null, gpuTurns: turns }) }))
-  if (json) { console.log(JSON.stringify({ ...cfg, maxTurns, vram, ram, ramBudget: budget, running, waiting, legacy, turns, last: done }, null, 2)); return }
+  if (json) { console.log(JSON.stringify({ ...cfg, maxTurns, vram, ram, ramBudget: budget, outsideQueue, running, waiting, legacy, turns, last: done }, null, 2)); return }
   const where = (t: Ticket) => (t.worktree === t.cwd ? basename(t.worktree) : `${basename(t.worktree)}/${relative(t.worktree, t.cwd)}`)
   const name = (t: Pick<Ticket, 'kind' | 'label'> & Partial<Pick<Ticket, 'alone' | 'exclusive'>>) => `${jobName(t)}${t.alone ? ' [alone]' : t.exclusive ? ' [exclusive]' : ''}`
   const mode = cfg.overlap ? `up to ${cfg.gpuSlots} gpu + ${cfg.cpuSlots} cpu jobs (VRAM headroom ${cfg.vramHeadroomMb} MB)` : 'one heavy job at a time'
@@ -1269,6 +1383,8 @@ function status({ last = 10, json = false }: { last?: number; json?: boolean } =
   for (const t of running) out.push(`  ${t.id}  ${name(t)}  ${where(t)}  ${doing(t)}${ramNeed(t) > 0 ? `  ram ${t.nowRamMb ?? '?'}/${ramNeed(t)} MB` : ''}`)
   out.push(`waiting (${waiting.length}):`)
   waiting.forEach((t, i) => out.push(`  ${i + 1}. ${t.id}  ${name(t)}  ${where(t)}  waiting ${secs(now - t.submitted)}${t.vramMb ? ` vram ${t.vramMb} MB` : ''} ram ${ramNeed(t)} MB${t.prio ? ` prio ${t.prio > 0 ? 'high' : 'low'}` : ''} — ${t.waitReason ?? 'ready'}`))
+  const outside = formatOutsideQueue(outsideQueue)
+  if (outside) out.push(outside)
   const others = (list: LockHolder[]) => list.filter((l) => !l.queue)
   out.push(`lanes still on flock (${LEGACY_LOCK}): ${others(legacy.held).map((l) => `holding pid ${l.pid} ${l.what.slice(0, 100)}`).join('; ') || 'none holding'}; ${others(legacy.waiting).length} waiting`)
   for (const l of others(legacy.waiting)) out.push(`    waiting pid ${l.pid} ${l.what.slice(0, 110)}`)
