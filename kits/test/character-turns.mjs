@@ -478,6 +478,37 @@ console.log('character-turns: ok')
   }
 }
 
+// ── A runner who brakes does it on a shoe (#2962) ──
+// The sprint turn that brakes on one shoe and goes round on it had that shoe down in its recording for 4 frames more than it was marked for, so
+// nothing held it: from 4 m/s to a stand he slid on two moving shoes. Read from 200 to 700 ms after the keys turn, which is the braking
+// and the push off: how long no toe stands, of a turn begun by that take on either side, on average and at the worst.
+{
+  const STANDS = 50, MEAN = 290, WORST = 380 // cm a second, ms
+  const asset = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose), rig = limbRigFor(asset), { set } = asset.motion.index
+  for (const fps of [30, 60]) {
+    const q = fps / 60, slid = []
+    let worst = 0, where = ''
+    for (const [there, back] of [['KeyW', 'KeyS'], ['KeyA', 'KeyD'], ['KeyD', 'KeyA']]) for (let moment = 0; moment < 48; moment += 2) {
+      const go = (70 + moment) * q, c = course({ asset, slope: 0, fps })
+      let was, turn = '', ms = 0
+      for (let i = 0; i < go + 42 * q; i++) {
+        const { inst, anchor } = c.step(i < 20 * q ? [] : ['ShiftLeft', i < go ? there : back]), m = inst.model, after = (i - go + 1) * 1000 / fps
+        const toes = [rig.toeL, rig.toeR].map((n) => [0, 2].map((a) => 10 * (anchor[a] + m[12 + a] + [0, 1, 2].reduce((v, k) => v + m[4 * k + a] * inst.worldMats[n * 16 + 12 + k], 0))))
+        if (i >= go && inst.matched) turn ||= set.takes[inst.matcher.now.take].name.match(/^turn-sprint-.*/)?.[0] ?? ''
+        if (after > 200 && after < 701 && toes.every((toe, k) => Math.hypot(toe[0] - was[k][0], toe[1] - was[k][1]) * fps > STANDS)) ms += 1000 / fps
+        was = toes
+      }
+      if (!/^turn-sprint-180-b-/.test(turn)) continue
+      slid.push(ms)
+      if (ms > worst) { worst = ms; where = `${there} to ${back}, moment ${moment}, ${turn}` }
+    }
+    const mean = slid.reduce((a, b) => a + b, 0) / slid.length
+    console.log(`${slid.length} sprints turned round on one shoe at ${fps} Hz: of the half second of braking and pushing off no toe stands for ${mean.toFixed(0)} ms on average, ${worst.toFixed(0)} at the most (${where})`)
+    assert.ok(slid.length >= 10, `only ${slid.length} sprints turned round by turn-sprint-180-b at ${fps} Hz`)
+    assert.ok(mean < MEAN && worst < WORST, `sprints turned round on one shoe at ${fps} Hz: no toe stands for ${mean.toFixed(0)} ms on average (${MEAN} allowed) and ${worst.toFixed(0)} at the most (${WORST} allowed): ${where}`)
+  }
+}
+
 // ── A frame drawn twice at one moment leaves the turn as it was (#2962) ──
 // The second drawing took the toes to stand still, so a swinging one was held at the next change of take, 17 cm from where it goes.
 {

@@ -6,6 +6,8 @@
 // The raw takes (numpy archives of the generator, named by `raw`) are not in the repository. Each entry of sources.json
 // says how its take was made and what to cut from it: `rate` plays it faster or slower (one number, or points of the
 // source's speed and the rate there), `rest` stands that many frames first, `from` and `to` are frames after that, `loop` closes the cut on itself, `mirror` names the same take made for the other side.
+// `stands` names a shoe and the first and last frame of the cut it is on the road, where the generator does not say so and `plant` (fit.ts) cannot
+// tell: one the body turns on goes round under it, too fast to pass for still, and was lifted 3 cm and carried along.
 // The file's layout is described in kits/characters/motion-set.ts, which reads it.
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -30,6 +32,7 @@ export interface SourceTake {
   to: number
   loop?: boolean
   mirror?: string
+  stands?: ['left' | 'right', number, number][]
 }
 /** Frames that start at the origin, and for a loop where the root stands at the frame after the last. */
 interface HomeTake { frames: FittedFrame[]; next?: Vec }
@@ -71,9 +74,9 @@ export function makeTake(entry: SourceTake, folder: string, flip = false) {
   if (!existsSync(file)) throw new Error(`${entry.name}: no raw take at ${file}`)
   const hash = createHash('sha256').update(readFileSync(file)).digest('hex')
   if (hash !== entry.rawSha256) throw new Error(`${entry.name}: ${entry.raw}.npz is not the take sources.json describes (${hash})`)
-  let take = readTake(file)
+  let take = warp(readTake(file), entry.rate, entry.rest)
+  for (const [side, a, b] of entry.stands ?? []) for (let f = entry.from + a; f <= entry.from + b; f++) take[f] = { ...take[f], down: take[f].down.map((v, i) => i === (side === 'left' ? 1 : 3) ? 1 : v) }
   if (flip) take = mirror(take)
-  take = warp(take, entry.rate, entry.rest)
   if (entry.loop) { const l = fitLoop(take, entry.from, entry.to); return home(l.frames, l.next) }
   return home(fit(take).slice(entry.from, entry.to))
 }

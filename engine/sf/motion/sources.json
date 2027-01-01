@@ -3358,6 +3358,7 @@
    ],
    "from": 6,
    "to": 50,
+   "stands": [["right", 20, 24]],
    "prompt": "A person sprinting forward brakes, plants a foot, turns around and sprints back the other way.",
    "constraints": [
     {
