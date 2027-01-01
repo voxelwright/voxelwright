@@ -109,9 +109,9 @@ for (const [tool, ads, way] of [[null, false, 'KeyD'] as const, ...armed.map(([t
   const smooth = (d: number, end: number, start: number) => { const k = Math.max(0, Math.min(1, (d - end) / (start - end))); return k * k * (3 - 2 * k) }
   check(/return smoothstep\(fadeEnd, fadeStart, camDist\);/.test(CHAR_WGSL) && words === 44, `the shader's fade is the one read here, and a figure is ${words} numbers`)
   const c = course({ fps: 60, render: page } as never), eye = (off: number, aspect = 16 / 9, away = 1) => {
-    const r = c.step([]), p = r.p!, view = viewOf(c.pose, aspect), head = [p.at[0], p.at[1] + 16.5, p.at[2]], from = view.eye.map((v, a) => v - head[a]), k = off / Math.hypot(...from)
+    const r = c.step([]), p = r.p as unknown as Person, view = viewOf(c.pose, aspect), head = [p.at[0], p.at[1] + 16.5, p.at[2]], from = view.eye.map((v, a) => v - head[a]), k = off / Math.hypot(...from)
     p.nearEye!.close = off < 9; p.nearEye!.off = off
-    return page.render(p, { ...view, right: view.right.map((v) => v * away) as V3, forward: view.forward.map((v) => v * away) as V3, eye: from.map((v, a) => head[a] + v * k) as V3 }, r.t, [aspect * 720, 720])?.outModel
+    return page.render(p, { ...view, up: view.up as V3, right: view.right.map((v) => v * away) as V3, forward: view.forward.map((v) => v * away) as V3, eye: from.map((v, a) => head[a] + v * k) as V3 }, r.t, [aspect * 720, 720])?.outModel
   }
   const corner = (aspect: number) => Math.hypot(1, Math.tan(35 * PI / 180), Math.tan(35 * PI / 180) * aspect)
   for (const aspect of [9 / 19.5, 16 / 9, 32 / 9]) {
