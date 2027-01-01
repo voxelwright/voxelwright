@@ -111,7 +111,7 @@ export type HeldRam = Map<string, number | null | undefined>
 export interface WaitContext {
   gpuFree?: boolean; vram?: Vram | null; ram?: Ram | null; now?: number; heldRam?: HeldRam
   /** A lane on flock waits for heavy.lock, which running jobs share: none joins them. */ legacyWaits?: boolean
-  /** Who holds the GPU turns, to name them. */ gpuTurns?: { pid: number; what: string }[]
+  /** Who holds the GPU turns, to name them. */ gpuTurns?: { pid: number | null; what: string }[]
 }
 /** Who holds heavy.lock or waits for it. `queue`: a job of this queue. */
 interface LockHolder { pid: number; mode: 'shared' | 'exclusive'; what: string; queue: boolean }
@@ -119,7 +119,15 @@ interface LockHolder { pid: number; mode: 'shared' | 'exclusive'; what: string; 
 interface Turn { (): void; env?: NodeJS.ProcessEnv }
 interface TurnKit { turn: (how: { mine: boolean }) => Promise<Turn> }
 /** What is read of a turn's lease (kit.mjs writes it whole), of a workbench daemon's state file, and of a baked asset's record. */
-interface Lease { since: number; renewed?: number; leaseMs: number; what?: string }
+interface Lease { pid?: number; since: number; renewed?: number; leaseMs: number; maxMs?: number; what?: string }
+/** A GPU turn that is held. `pid` is null in the moment between the folder being made and its holder saying who it is. */
+export interface GpuTurn { turn: string; pid: number | null; since: number | null; what: string }
+/** Why kit.mjs would take a turn back from who has it. */
+export type StaleGpuTurnReason = 'dead' | 'pid-reused' | 'expired' | 'max-hold' | 'abandoned'
+/** A GPU turn still on disk that nobody holds any more: the next to ask for a turn takes it back. A time nobody gave is null. */
+export interface StaleGpuTurn extends GpuTurn { renewed: number | null; leaseMs: number | null; maxMs: number | null; reason: StaleGpuTurnReason }
+/** A turn's folder as it was read, before anything is made of it. A time is null where there is no such file. */
+export interface GpuTurnEntry { turn: string; pid: number | null; pidMtimeMs: number | null; dirMtimeMs: number | null; lease: Lease | null }
 interface Daemon { pid?: number; serverPid?: number }
 interface Sidecar { url?: string }
 interface AssetRecord { heroMesh?: Sidecar; heroLod1?: Sidecar; heroSurfaceMask?: Sidecar; heroSubMeshes?: ({ descriptor?: Sidecar } | null)[] }
@@ -621,13 +629,13 @@ export function explainWait(t: Ticket, live: Ticket[], cfgOrOverlap: boolean | P
 }
 
 /** Which rule of `slotFor` keeps `t` back (it does). */
-function slotWait(t: Ticket, live: Ticket[], cfgOrOverlap: boolean | Partial<Config>, gpuFree: boolean, vram: Vram | null, now: number, held: { pid: number; what: string }[]) {
+function slotWait(t: Ticket, live: Ticket[], cfgOrOverlap: boolean | Partial<Config>, gpuFree: boolean, vram: Vram | null, now: number, held: { pid: number | null; what: string }[]) {
   const cfg = normalizeConfig(cfgOrOverlap)
   const running = live.filter((o) => o.id !== t.id && o.state === 'running')
   const ahead = live.slice(0, Math.max(0, live.findIndex((o) => o.id === t.id))).filter((o) => o.state !== 'running')
   // (Those that wait for a GPU turn hold nobody up.)
   const first = ahead.filter((o) => o.cls !== 'gpu' || gpuFree)
-  const turn = `a free GPU turn (held by ${held.map((h) => `pid ${h.pid} ${h.what.slice(0, 80)}`).join('; ') || 'nobody known'})`
+  const turn = `a free GPU turn (held by ${held.map((h) => `pid ${h.pid ?? '?'} ${h.what.slice(0, 80)}`).join('; ') || 'nobody known'})`
   if (!cfg.overlap) {
     if (running.length) return `the running job (${jobNames(running)}; one at a time)`
     return t.cls === 'gpu' && !gpuFree ? turn : `ahead in the queue (${jobNames(first)}; one at a time)`
@@ -712,11 +720,13 @@ export function legacyLock(): { held: LockHolder[]; waiting: LockHolder[] } {
  * after it. The card is asked only for a GPU job, and not when its reading is given (`vram`).
  */
 function lookAround(cls: JobClass, live: Ticket[], cfg: Config, vram = cls === 'gpu' ? probeGpuVram() : null) {
+  // Read once: whether a turn is free and who holds them are of the same moment.
+  const { active: gpuTurns, stale: staleTurns } = readGpuTurns()
   return {
     vram, ram: probeRam(), heldRam: readHeldRam(live),
     // With concurrency on, queue jobs share the lock: one that would join them stands aside for a lane still on flock.
     legacyWaits: isConcurrent(cfg) && live.some((o) => o.state === 'running') && legacyLock().waiting.some((w) => !w.queue),
-    gpuFree: gpuTurnFree(), now: Date.now(),
+    gpuFree: gpuTurnFree(gpuTurns), gpuTurns, staleTurns, now: Date.now(),
   }
 }
 
@@ -904,7 +914,7 @@ async function runner(id: string) {
     }
     if (Date.now() - said > 60_000) {
       // (Null only for a job cancelled since its ticket was read: the next look ends this.)
-      const why = explainWait(t, live, cfg, { ...seen, gpuTurns: gpuTurns() })
+      const why = explainWait(t, live, cfg, seen)
       if (why) { said = Date.now(); console.log(`heavy: ${id} waiting for ${why}`) }
     }
     await sleep(500)
@@ -1064,7 +1074,7 @@ async function waitFor(id: string, maxMs = Infinity, full = false) {
     const gpuBehind = live.slice(live.findIndex((o) => o.id === t.id) + 1).some((o) => o.cls === 'gpu' && o.state !== 'running')
     const vram = t.cls === 'gpu' || gpuBehind ? cardVram() : null
     const seen = lookAround(t.cls, live, cfg, vram)
-    const why = explainWait(t, live, cfg, { ...seen, vram: t.cls === 'gpu' ? vram : null, gpuTurns: gpuTurns() })
+    const why = explainWait(t, live, cfg, { ...seen, vram: t.cls === 'gpu' ? vram : null })
     if (!why) return ''
     const blocked = blockedReadyBehind(t, live, cfg, seen)
     return ` (${why}${blocked.length ? `; holding back ready: ${jobNames(blocked)}` : ''})`
@@ -1122,27 +1132,85 @@ async function waitFor(id: string, maxMs = Infinity, full = false) {
   }
 }
 
-/** Who holds the machine's GPU turns (engine/test/kit.mjs places), read from disk. */
-function gpuTurns() {
-  let names: string[] = []
-  try { names = readdirSync(TURNS_DIR) } catch { return [] }
-  return names.filter((n) => /^\d+$/.test(n)).map((n) => {
-    const lease = readJson<Lease>(join(TURNS_DIR, n, 'lease'))
-    let pid = NaN
-    try { pid = Number(readFileSync(join(TURNS_DIR, n, 'pid'), 'utf8')) } catch { /* not said yet */ }
-    return { turn: n, pid, since: lease?.since ?? null, what: commandOf(pid) || lease?.what || '?' }
-  })
+/** Clock ticks in a second, as /proc counts a process's start. Asked once, and only where there is a /proc to read. */
+let clockTicks: number | null = null
+const ticksPerSecond = () => {
+  clockTicks ??= Number(spawnSync('getconf', ['CLK_TCK'], { encoding: 'utf8', timeout: 2000 }).stdout) || 100
+  return clockTicks
+}
+/** When a process started, ms since 1970, or null where that cannot be read. In whole seconds, as the `ps -o lstart=` that kit.mjs asks has it. */
+function startedAtMs(pid: number): number | null {
+  const ticks = procStart(pid)
+  // (Empty or negative, it would still give a time near the boot, before any turn.)
+  if (!ticks || !/^\d+$/.test(ticks)) return null
+  let boot = NaN
+  try { boot = Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))?.[1]) } catch { /* not Linux */ }
+  const at = Math.floor(boot + Number(ticks) / ticksPerSecond()) * 1000
+  return Number.isFinite(at) && at > 0 ? at : null
+}
+/** A number as JSON gave it, or NaN, of which no comparison is true. Never converted: an object in its place could throw. */
+const asNumber = (given: unknown) => (typeof given === 'number' ? given : NaN)
+const finiteOr = (given: unknown, otherwise = NaN) => (Number.isFinite(asNumber(given)) ? asNumber(given) : otherwise)
+/** For a record: what is no number there is null. */
+const orNull = (n: number) => (Number.isFinite(n) ? n : null)
+/** How long a turn's folder may be there before its holder says who it is (as kit.mjs has it). */
+const UNCLAIMED_MS = 10_000
+
+/**
+ * Which GPU turns are held, and which are only left on disk, by the rules kit.mjs takes one back by (`expiryOf` there:
+ * keep the two alike, also in what they make of a limit of 0 or NaN). Changes nothing: the processes are asked through
+ * `probe`. A holder is named by its command only while it holds the turn and is known to be who took it: else the
+ * number may be a stranger's by now, and its own lease names it.
+ */
+export function classifyGpuTurns(entries: GpuTurnEntry[], now = Date.now(), probe: {
+  isAlive?: (pid: number) => boolean; startedAt?: (pid: number) => number | null; command?: (pid: number) => string
+} = {}): { active: GpuTurn[]; stale: StaleGpuTurn[] } {
+  const { isAlive = pidAlive, startedAt = startedAtMs, command = commandOf } = probe
+  const defaultLeaseMs = Number(process.env.ENGINE_TURN_LEASE ?? 120) * 1000, defaultMaxMs = Number(process.env.ENGINE_TURN_MAX ?? 3600) * 1000
+  const active: GpuTurn[] = [], stale: StaleGpuTurn[] = []
+  for (const { turn, pid, pidMtimeMs, dirMtimeMs, lease } of [...entries].sort((a, b) => Number(a.turn) - Number(b.turn))) {
+    const noted = (l: Lease | null) => (typeof l?.what === 'string' && l.what) || '?'
+    if (pid === null || !Number.isInteger(pid) || pid <= 0) {
+      const made = finiteOr(dirMtimeMs), held = { turn, pid: null, since: orNull(made), what: noted(lease) }
+      if (now - made > UNCLAIMED_MS) stale.push({ ...held, renewed: null, leaseMs: null, maxMs: null, reason: 'abandoned' })
+      else active.push(held)
+      continue
+    }
+    // The start is the lease's whoever wrote it. Its heartbeat and lengths count only if it is of this very process.
+    const since = finiteOr(lease?.since, finiteOr(pidMtimeMs)), own = lease?.pid === pid ? lease : null
+    const renewed = own ? finiteOr(own.renewed, since) : NaN
+    const leaseMs = own ? (asNumber(own.leaseMs) > 0 ? own.leaseMs : defaultLeaseMs) : NaN
+    const maxMs = own?.maxMs !== undefined && asNumber(own.maxMs) > 0 ? own.maxMs : defaultMaxMs
+    const alive = isAlive(pid), started = alive ? startedAt(pid) : null
+    const reason: StaleGpuTurnReason | null = !alive ? 'dead'
+      : started !== null && started > since + 1000 ? 'pid-reused'
+        : now - renewed > leaseMs ? 'expired'
+          : now - since > maxMs ? 'max-hold' : null
+    if (reason) stale.push({ turn, pid, since: orNull(since), what: noted(own), renewed: orNull(renewed), leaseMs: orNull(leaseMs), maxMs: orNull(maxMs), reason })
+    else active.push({ turn, pid, since: orNull(since), what: (started !== null && Number.isFinite(since) && command(pid)) || noted(own) })
+  }
+  return { active, stale }
 }
 
-/** Whether a GPU turn is free, or held by a process gone or no longer renewing its lease (kit.mjs takes those back). */
-export function gpuTurnFree() {
-  const turns = Number(process.env.ENGINE_TURNS ?? 4)
-  const held = gpuTurns().filter((h) => {
-    if (!pidAlive(h.pid)) return false
-    const lease = readJson<Lease>(join(TURNS_DIR, h.turn, 'lease'))
-    return !lease || !(lease.leaseMs > 0) || Date.now() - (lease.renewed ?? lease.since) <= lease.leaseMs
-  })
-  return held.length < turns
+/** The machine's GPU turns (engine/test/kit.mjs places) as they are on disk. Only reads: taking a stale one back is kit.mjs's, which does it in one step. */
+export function readGpuTurns(dir = TURNS_DIR, now = Date.now()) {
+  let names: string[] = []
+  try { names = readdirSync(dir) } catch { return classifyGpuTurns([], now) }
+  const mtime = (path: string) => { try { return statSync(path).mtimeMs } catch { return null } }
+  return classifyGpuTurns(names.filter((n) => /^\d+$/.test(n)).flatMap((turn) => {
+    const place = join(dir, turn)
+    // The pid before the lease: kit.mjs writes them the other way round, so who sees the pid sees its lease.
+    let pid: number | null = null
+    try { pid = Number(readFileSync(join(place, 'pid'), 'utf8')) } catch { /* not said yet */ }
+    const entry = { turn, pid, pidMtimeMs: mtime(join(place, 'pid')), lease: readJson<Lease>(join(place, 'lease')), dirMtimeMs: mtime(place) }
+    // (Without a folder by now, it was given back as it was read.)
+    return entry.dirMtimeMs === null ? [] : [entry]
+  }), now)
+}
+
+/** Whether a GPU turn is free, or can be taken back from who no longer holds it. */
+export function gpuTurnFree(held: GpuTurn[] = readGpuTurns().active) {
+  return held.length < Number(process.env.ENGINE_TURNS ?? 4)
 }
 
 /** A lookback in milliseconds, or null for the entire queue history. */
@@ -1935,15 +2003,15 @@ export function formatWhere(worktree: string, cwd: string) {
 }
 
 function status({ last = 10, json = false }: { last?: number; json?: boolean } = {}) {
-  const live = liveTickets(), cfg = readConfig(), seen = lookAround('gpu', live, cfg), { vram, ram, now, heldRam } = seen
-  const legacy = legacyLock(), turns = gpuTurns(), done = last > 0 ? readLog().slice(-last) : []
+  const live = liveTickets(), cfg = readConfig(), seen = lookAround('gpu', live, cfg), { vram, ram, now, heldRam, gpuTurns: turns, staleTurns } = seen
+  const legacy = legacyLock(), done = last > 0 ? readLog().slice(-last) : []
   const maxTurns = Number(process.env.ENGINE_TURNS ?? 4), outsideQueue = outsideQueueProcs(live), outsideGpu = outsideGpuProcs(live)
   const budget = ramBudget(live, cfg, ram, now, heldRam)
   const running = live.filter((t) => t.state === 'running').map((t) => ({ ...t, nowRamMb: heldRam.get(t.id) ?? null, ramToComeMb: ramToCome(t, now, heldRam) }))
   // (A CPU job's runner does not look at the card.)
-  const waiting = live.filter((t) => t.state !== 'running').map((t) => ({ ...t, waitReason: explainWait(t, live, cfg, { ...seen, vram: t.cls === 'gpu' ? vram : null, gpuTurns: turns }),
+  const waiting = live.filter((t) => t.state !== 'running').map((t) => ({ ...t, waitReason: explainWait(t, live, cfg, { ...seen, vram: t.cls === 'gpu' ? vram : null }),
     blockingReady: blockedReadyBehind(t, live, cfg, seen).map((b) => ({ id: b.id, kind: b.kind, label: b.label, prio: b.prio })) }))
-  if (json) { console.log(JSON.stringify({ ...cfg, maxTurns, vram, ram, ramBudget: budget, outsideQueue, outsideGpu, running, waiting, legacy, turns, last: done }, null, 2)); return }
+  if (json) { console.log(JSON.stringify({ ...cfg, maxTurns, vram, ram, ramBudget: budget, outsideQueue, outsideGpu, running, waiting, legacy, turns, staleTurns, last: done }, null, 2)); return }
   const where = (t: Ticket) => formatWhere(t.worktree, t.cwd)
   const name = (t: Pick<Ticket, 'kind' | 'label'> & Partial<Pick<Ticket, 'alone' | 'exclusive'>>) => `${jobName(t)}${t.alone ? ' [alone]' : t.exclusive ? ' [exclusive]' : ''}`
   const mode = cfg.overlap ? `up to ${cfg.gpuSlots} gpu + ${cfg.cpuSlots} cpu jobs (VRAM headroom ${cfg.vramHeadroomMb} MB)` : 'one heavy job at a time'
@@ -1967,7 +2035,9 @@ function status({ last = 10, json = false }: { last?: number; json?: boolean } =
   out.push(`lanes still on flock (${LEGACY_LOCK}): ${others(legacy.held).map((l) => `holding pid ${l.pid} ${l.what.slice(0, 100)}`).join('; ') || 'none holding'}; ${others(legacy.waiting).length} waiting`)
   for (const l of others(legacy.waiting)) out.push(`    waiting pid ${l.pid} ${l.what.slice(0, 110)}`)
   out.push(`GPU turns (${turns.length}/${maxTurns}): ${turns.length ? '' : 'none held'}`)
-  for (const h of turns) out.push(`  turn ${h.turn}: pid ${h.pid} since ${h.since ? secs(now - h.since) : '?'} ago: ${h.what.slice(0, 110)}`)
+  for (const h of turns) out.push(`  turn ${h.turn}: pid ${h.pid ?? '?'} since ${h.since ? secs(now - h.since) : '?'} ago: ${h.what.slice(0, 110)}`)
+  if (staleTurns.length) out.push(`stale GPU turns (reclaimable, ${staleTurns.length}):`)
+  for (const h of staleTurns) out.push(`  turn ${h.turn}: pid ${h.pid ?? '?'} (${h.reason}, since ${h.since ? secs(now - h.since) : '?'} ago): ${h.what.slice(0, 110)}`)
   out.push(`last ${done.length}:`)
   const why = (e: LogEntry) => { const reason = sanitizeReason(e.cancelReason, 60); return reason ? `  reason: ${reason}` : '' }
   for (const e of done) out.push(`  ${new Date(e.ended).toTimeString().slice(0, 8)}  ${e.how.padEnd(9)} exit ${String(e.code ?? '-').padEnd(3)} wait ${secs(e.waitMs).padEnd(8)} run ${secs(e.runMs).padEnd(8)} ${e.peakRamMb ?? e.peakRssMb ? `${((e.peakRamMb ?? e.peakRssMb)! / 1024).toFixed(1)} GB` : '-'}  ${name(e)}  ${basename(e.cwd && e.worktree && cwdOutside(e.worktree, e.cwd) ? e.cwd : e.worktree ?? '')}${why(e)}`)
