@@ -130,7 +130,7 @@ for (const [what, blocks, floor] of [
 
 test('onto a far floor with an end to it only where they come down on it', () => {
   let over = 0
-  for (const width of [8, 10, 12, 14, 16, 20, 24]) for (const lintel of [14, 16]) for (const keys of PACES) {
+  for (const width of [8, 10, 12, 14, 16, 20, 24, 28, 34]) for (const lintel of [14, 16]) for (const keys of PACES) {
     const r = at([[-60, 0, NEAR, 60, 5, NEAR + THICK], [-60, 0, NEAR + THICK, 60, 2, NEAR + THICK + width], wall(5 + lintel)], NEAR + THICK, keys), what = `${width} wide, lintel ${lintel}, ${keys.join('+')}: ${r.did}`
     if (!r.did.length) { assert.ok(r.f < NEAR + 2, what); continue }
     over++
@@ -208,15 +208,18 @@ test('out onto a street of 1 in 3, up or down it, and by a kerb', () => {
 })
 
 test('at a sprint only onto as much floor as they run on over', () => {
-  // (Let go as they come down, a sprinter goes on for 12 more.)
-  for (const long of [10, 14, 17, 20]) {
-    const c = course({ blocks: behind([-90, 0, BACK, 90, 2, BACK + long]), floor: BACK } as Parameters<typeof course>[0])
+  // (Let go as they come down, a sprinter goes on for 12 more: also one slowed by the wall, who leaves it at the recording's pace.)
+  for (const long of [10, 13, 17, 20]) for (const yaw of [0, Math.PI / 6]) for (const fps of [30, 60]) for (const head of [false, true]) {
+    const c = course({ blocks: behind([-400, 0, BACK, 400, 2, BACK + long]), floor: BACK, fps } as Parameters<typeof course>[0])
+    c.step([])
+    if (head) c.me.view = 'head'
+    c.pose.yaw = yaw
     let was: string | null = null, down = false
-    for (let i = 0; i < 240; i++) {
+    for (let i = 0; i < 4 * fps; i++) {
       const s = c.step(down ? [] : PACES[1])
       down ||= !!was && !s.take
       was = s.take
-      assert.ok(s.at[1] > -8, `${long} long: off its end`)
+      assert.ok(s.at[1] > -8, `${long} long, at ${fps} fps, ${yaw.toFixed(1)} off square: off its end`)
     }
   }
 })

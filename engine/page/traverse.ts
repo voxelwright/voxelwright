@@ -710,13 +710,14 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     return onWall(columns, o.takes(), edge, into, ledge, asks, (e, name) => begin(e, name, { ...asks, feet: [e.at[0] - into[0] * HANGS.out, e.at[1] - HANGS.under, e.at[2] - into[1] * HANGS.out], speed: [0, 0, 0], yaw: yawOf(e.into) }))
   })
   const under = new Section()
-  /** A sill as a recording would go over it, with the floor the body is put down on, or null where that is not floor under all of it. Cars are none: they go. */
-  const overSill = (edge: Edge, take: Take, way: readonly [number, number], speed: number): Edge | null => {
+  /** A sill as a recording would go over it, with the floor the body is put down on, or null where that is not floor under all of it. Cars are none:
+   * they go. `pace`: the most it may be let go at after it. (A slow start says nothing of that: the recording has a pace of its own.) */
+  const overSill = (edge: Edge, take: Take, way: readonly [number, number], pace: number): Edge | null => {
     const [f, , r] = wayAt(take, take.land), [ix, iz] = edge.into, on = f + Math.max(0, edge.depth - take.depth)
     const x = edge.at[0] + ix * on - iz * r, z = edge.at[2] + iz * on + ix * r, stands = FOOTING.back + FOOTING.ahead
     if (!under.look(o.columns, [x - way[0] * FOOTING.back, edge.at[1], z - way[1] * FOOTING.back], way[0], way[1])) return null
     let low = Infinity, high = -Infinity
-    for (const aside of [-FOOTING.side, 0, FOOTING.side]) for (let step = 0, was = 0; step <= Math.max(stands, FOOTING.back + speed * speed / FOOTING.runs); step++) {
+    for (const aside of [-FOOTING.side, 0, FOOTING.side]) for (let step = 0, was = 0; step <= Math.max(stands, FOOTING.back + pace * pace / FOOTING.runs); step++) {
       const lane = MIDDLE + aside, top = under.top(lane, step, 0, -DOWN)
       // (Further on, what is too high to step up on stops it.)
       if (step > stands && (under.solid(lane, step, 0) || top > was + STEP_UP)) break
@@ -756,7 +757,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     if (!wanted) return null
     // (Where there is no room to go over it there may be to get up on it.)
     for (const seen of edges) for (const name of movesFor(seen, speed)) {
-      const take = o.takes()[name], lets = name.startsWith('vault') || name === 'hoodSlide', edge = take && seen.sill ? overSill(seen, take, way, speed) : seen
+      const take = o.takes()[name], lets = name.startsWith('vault') || name === 'hoodSlide', edge = take && seen.sill ? overSill(seen, take, way, asks.top) : seen
       if (!take || !edge) continue
       // (A floor behind a sill that is higher than the one they come from lifts them over it by as much, `overEdge`.)
       const tucked = TUCKED + (edge.sill ? Math.max(0, edge.beyond) : 0)
