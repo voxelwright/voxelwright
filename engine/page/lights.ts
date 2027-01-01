@@ -185,8 +185,8 @@ export interface LocalLightSink {
     covered?: number,
   ): void
   /** Emits nearby San Francisco street lamps `[x, y, z, ...]` extracted from `.bay` `SFST` trailers. */
-  /** `night` is `nightWeight(day)`: how far the lamps take the Style C night gain and tint. */
-  addStreetLamps(lamps: readonly number[], count?: number, night?: number, meshHeads?: boolean): void
+  /** `night` is `nightWeight(day)`: how far the lamps take the Style C night gain and tint; `reach` fades the outer query radius smoothly (#3272). */
+  addStreetLamps(lamps: readonly number[], count?: number, night?: number, meshHeads?: boolean, reach?: number): void
 }
 
 export interface LocalLights extends LocalLightSink {
@@ -706,6 +706,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     const budget = lightBudget().clusterLights
     let order = clCandIdx
     let take: number
+    let metric = clCandScore
     if (budget >= clustered.maxLights) {
       take = partitionTopK(clCandIdx, count, clCandScore, clustered.maxLights)
     } else {
@@ -716,21 +717,44 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const vx = clCandF32[o] - frameEyeX, vy = clCandF32[o + 1] - frameEyeY, vz = clCandF32[o + 2] - frameEyeZ
         clCandImp[i] = lightImportance(clCandScore[i], vx, vy, vz, Math.hypot(vx, vy, vz), clCandF32[o + 9], frameFwdX, frameFwdY, frameFwdZ)
       }
+      metric = clCandImp
       const kept = partitionTopK(clCandIdx, count, clCandImp, Math.max(1, budget))
       clCandKept.fill(0, 0, count)
       for (let i = 0; i < kept; i++) clCandKept[clCandIdx[i]] = 1
       take = orderByBands(clCandKept, clCandImp, count, clCandBand, clCandOrder)
       order = clCandOrder
     }
+    // Smoothly fade lights approaching the clustered budget cutoff (matching sign-light.ts & shop-light.ts)
+    // so street lamps entering or leaving the cap glide in/out instead of popping at full brightness (#3272).
+    let cutoff = 0
+    if (count > take) {
+      let best = 0
+      for (let i = 0; i < take; i++) {
+        const v = metric[order[i]]
+        if (v > best) best = v
+      }
+      for (let i = take; i < count; i++) {
+        const v = metric[clCandIdx[i]]
+        if (v > cutoff) cutoff = v
+      }
+      if (!(best > cutoff)) cutoff = 0
+    }
+    const fadeBand = cutoff > 0 ? Math.max(cutoff * 0.5, 1.0) : 0
     let staged = 0
     for (let i = 0; i < take; i++) {
       const ci = order[i]
       const o = ci * CLUSTER_CAND_STRIDE
       const dHalf = clCandF32[o + 10]
       const scale = dHalf > 1 ? dHalf * dHalf : 1
-      const r = clCandF32[o + 6] * scale
-      const g = clCandF32[o + 7] * scale
-      const b = clCandF32[o + 8] * scale
+      let fade = 1
+      if (cutoff > 0) {
+        const u = Math.min(1, Math.max(0, (metric[ci] - cutoff) / fadeBand))
+        fade = u * u * (3 - 2 * u)
+      }
+      const gain = scale * fade
+      const r = clCandF32[o + 6] * gain
+      const g = clCandF32[o + 7] * gain
+      const b = clCandF32[o + 8] * gain
       const cosOuter = clCandF32[o + 11]
       const kind = clCandKind[ci] as ClusterLightKind
       const shadowTag = clCandF32[o + 14] === 0 ? -1 : clCandF32[o + 14]
@@ -1286,13 +1310,18 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         }
       }
     },
-    addStreetLamps(lamps, count = lamps.length, nightW = 0, meshHeads = false) {
+    addStreetLamps(lamps, count = lamps.length, nightW = 0, meshHeads = false, reach) {
       if (frameDark <= 0.02 || count < 3) return
       const uniformReach = frameTier.streetReach
       const uniformReach2 = uniformReach * uniformReach
       const hasCluster = clustered !== null
-      const maxReach = hasCluster ? Math.max(uniformReach, CLUSTER_REACH) : uniformReach
+      const baseReach = hasCluster ? Math.max(uniformReach, CLUSTER_REACH) : uniformReach
+      const maxReach = reach !== undefined && Number.isFinite(reach) && reach > 0 ? Math.min(baseReach, reach) : baseReach
       const maxReach2 = maxReach * maxReach
+      const fadeStart = maxReach * 0.8
+      const fadeSpan = Math.max(1, maxReach - fadeStart)
+      const uniformFadeStart = uniformReach * 0.8
+      const uniformFadeSpan = Math.max(1, uniformReach - uniformFadeStart)
       // Style C (#1117): at full night the lamp pools carry the contrast, so they outshine the unlit walls; dusk keeps today's.
       // The colour warms to sodium amber on the same gate, so the pool reads warm under the indigo lift. The gate is the
       // daylight, not `frameDark`: the lamps are already fully on at dusk and in a downpour.
@@ -1329,20 +1358,40 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         }
         if (d2 > maxReach2) continue
         const dist = Math.sqrt(d2)
-        const inView = ahead > -40 ? 1.0 : 0.4
+        const tAhead = ahead >= -20 ? 1 : ahead <= -LAMP_BEHIND ? 0 : (ahead + LAMP_BEHIND) / (LAMP_BEHIND - 20)
+        const inView = 0.7 + 0.3 * tAhead * tAhead * (3 - 2 * tAhead)
         const score = (65 / (1 + dist * 0.008)) * inView
+        // Smooth outer-radius & behind-camera fade so street lamps glide in/out at `lampRadius` instead of popping (#3272).
+        let behindFade = 1
+        if (ahead < -60) {
+          const u = Math.max(0, (ahead + LAMP_BEHIND) / (LAMP_BEHIND - 60))
+          behindFade = u * u * (3 - 2 * u)
+        }
+        let outerFade = behindFade
+        if (dist > fadeStart) {
+          const u = Math.max(0, (maxReach - dist) / fadeSpan)
+          outerFade *= u * u * (3 - 2 * u)
+        }
+        if (outerFade <= 1e-4) continue
         if (d2 <= uniformReach2) {
-          pushUniform(
-            lx, ly - LAMP_DROP, lz,
-            0, -1, 0, cr, cg, cb,
-            215, 82, -0.05, 0.58, 0.0, 0, 1.0,
-            score, LIGHT_STREET,
-          )
+          let uFade = outerFade
+          if (dist > uniformFadeStart) {
+            const u = Math.max(0, (uniformReach - dist) / uniformFadeSpan)
+            uFade = Math.min(uFade, behindFade * u * u * (3 - 2 * u))
+          }
+          if (uFade > 1e-4) {
+            pushUniform(
+              lx, ly - LAMP_DROP, lz,
+              0, -1, 0, cr * uFade, cg * uFade, cb * uFade,
+              215, 82, -0.05, 0.58, 0.0, 0, 1.0,
+              score, LIGHT_STREET,
+            )
+          }
         }
         if (hasCluster) {
           pushCluster(
             lx, ly - LAMP_DROP, lz,
-            0, -1, 0, cr, cg, cb,
+            0, -1, 0, cr * outerFade, cg * outerFade, cb * outerFade,
             215, 82, -0.05, 0.58, 0.0, 0,
             score, LIGHT_STREET,
           )
