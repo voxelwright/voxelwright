@@ -301,7 +301,7 @@ impl Bodies {
         for (c, cell) in pieces.into_iter().flat_map(crate::bay::piece_cells) {
             let there = self.ground.kind(c[0], c[1], c[2]);
             // A cell that only some of it is in weighs so much less.
-            let share = if cell.stands && self.ground.stops(c[0], c[1], c[2]) && self.light_built(false, c) && !charged(there) {
+            let share = if cell.stands && there != 0 && self.light_built(false, c) && !charged(there) {
                 found.cells.push((c, cell.kind, true));
                 1.0
             } else if !cell.stands && !cell.shared && there == 0 {
@@ -594,7 +594,9 @@ impl Bodies {
     pub(super) fn open_breaches(&mut self, gaps: Vec<Breach>) {
         for mut gap in gaps {
             // (Two cars may have broken the same, or a crash emptied some of it since.)
-            gap.cells.retain(|&(c, ..)| self.ground.stops(c[0], c[1], c[2]));
+            // (A plant's leaves stop nobody, and go with the pot.)
+            let runner = gap.runner;
+            gap.cells.retain(|&(c, _, is_light)| self.ground.stops(c[0], c[1], c[2]) || runner && is_light && self.ground.kind(c[0], c[1], c[2]) != 0);
             if gap.cells.is_empty() {
                 continue;
             }

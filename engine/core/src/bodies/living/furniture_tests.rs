@@ -65,7 +65,7 @@ fn stand(bodies: &mut Bodies, cells: &[[i32; 3]]) -> usize {
 }
 
 /// Someone at a sprint along `LINE` from `a` 24 on, in a room turned by so much.
-fn sprint(things: Things, turn: f32, mass: f32, steps: usize) -> Room {
+fn ready(things: Things, turn: f32, mass: f32) -> Room {
     // (The room before it stood under the same number, and `clear` leaves it where it was.)
     crate::bay::reset();
     let street = street(0, &[]);
@@ -84,22 +84,31 @@ fn sprint(things: Things, turn: f32, mass: f32, steps: usize) -> Room {
     let body = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
     body.rouse();
     body.vel = [turn.cos() * SPRINT, 0.0, turn.sin() * SPRINT];
-    let mut room = Room { _street: street, bodies, id, turn, slowest: f32::MAX, flew: Vec::new() };
-    for _ in 0..steps {
-        room.bodies.walk(id, turn, 1.0, 0.0, 0.0, false);
-        room.bodies.out.clear();
-        let next = room.bodies.next;
-        room.bodies.advance(STEP);
-        let vel = the(&room.bodies, id).vel;
-        room.slowest = room.slowest.min(vel[0] * c + vel[2] * s);
-        for b in room.bodies.list.iter().filter(|b| b.id >= next) {
-            room.flew.extend(b.cells.iter().copied().filter(|&k| k != 0));
-        }
-    }
+    Room { _street: street, bodies, id, turn, slowest: f32::MAX, flew: Vec::new() }
+}
+
+/// The same, and told to go on for so many steps.
+fn sprint(things: Things, turn: f32, mass: f32, steps: usize) -> Room {
+    let mut room = ready(things, turn, mass);
+    room.go(steps);
     room
 }
 
 impl Room {
+    fn go(&mut self, steps: usize) {
+        let (s, c) = self.turn.sin_cos();
+        for _ in 0..steps {
+            self.bodies.walk(self.id, self.turn, 1.0, 0.0, 0.0, false);
+            self.bodies.out.clear();
+            let next = self.bodies.next;
+            self.bodies.advance(STEP);
+            let vel = the(&self.bodies, self.id).vel;
+            self.slowest = self.slowest.min(vel[0] * c + vel[2] * s);
+            for b in self.bodies.list.iter().filter(|b| b.id >= next) {
+                self.flew.extend(b.cells.iter().copied().filter(|&k| k != 0));
+            }
+        }
+    }
     /// How far along the line they are (quarter cells from the room's front).
     fn along(&self) -> f32 {
         let (at, (s, c)) = (spot(&self.bodies, self.id), self.turn.sin_cos());
@@ -199,6 +208,29 @@ fn a_wall_behind_a_table_opens_as_wide_as_the_body_and_no_wider() {
 }
 
 #[test]
+fn a_plant_goes_with_its_leaves() {
+    for turn in TURNS {
+        let things: Things = &[("plant", [160.0, 0.0, LINE], 0)];
+        let mut room = sprint(things, turn, STRONG, 60);
+        let left = room.left(things);
+        assert!(left[0][0] > 50 && left[0][1..] == [0, 0], "turned {turn}: {left:?}");
+        let cells = pieces(things, turn).concat();
+        assert_eq!(cells.iter().filter(|c| room.bodies.ground.kind(c[0], c[1], c[2]) != 0).count(), 0, "turned {turn}: no leaf is left in the air");
+    }
+}
+
+#[test]
+fn a_table_goes_and_what_holds_behind_it_stops_them() {
+    let things: Things = &[("cafe table", [160.0, 0.0, LINE], 2), ("safe", [196.0, 0.0, LINE], 0)];
+    let mut room = sprint(things, 0.0, STRONG, 90);
+    let left = room.left(&things[..1]);
+    assert_eq!(left[0][1..], [0, 0], "{left:?}");
+    assert!((150.0..180.0).contains(&room.along()), "at the block: {}", room.along());
+    let safe: usize = (745..753).map(|x| (21..36).filter(|&y| room.bodies.ground.solid(x, y, 740)).count()).sum();
+    assert_eq!(safe, 8 * 15, "the block is whole");
+}
+
+#[test]
 fn what_is_no_furniture_still_stops_them_and_who_has_no_strength_breaks_none() {
     let safe: Things = &[("safe", [160.0, 0.0, LINE], 0)];
     let room = sprint(safe, 0.0, STRONG, 60);
@@ -207,4 +239,27 @@ fn what_is_no_furniture_still_stops_them_and_who_has_no_strength_breaks_none() {
     let mut room = sprint(things, 0.0, 0.0, 60);
     let left = room.left(things);
     assert_eq!((left[0][2], room.bodies.ground.edits.len()), (left[0][0], 0));
+}
+
+/// The same shapes put down as cells, in no house: nothing says that they are furniture, so they go by the rule for walls
+/// (`thin`), which is how many cells stand one behind the other. A flat top, a seat and a counter are too deep for it.
+#[test]
+fn cells_in_the_shape_of_furniture_stand_by_the_rule_for_walls() {
+    use crate::kinds::{OWN, PLASTER};
+    type Blocks<'a> = &'a [(u8, [i32; 3], [i32; 3])];
+    let (x, z) = (CORNER[0] + 40, CORNER[1] + LINE as i32 / 4);
+    let shapes: [(&str, Blocks); 3] = [
+        ("a flat top one cell thick", &[(PLASTER, [0, 4, -5], [8, 5, 5]), (WOOD, [3, 0, -1], [5, 4, 1])]),
+        ("a wooden chair", &[(WOOD, [0, 4, -2], [5, 5, 3]), (WOOD, [4, 5, -2], [5, 10, 3]), (WOOD, [0, 0, -2], [1, 4, -1]), (WOOD, [0, 0, 2], [1, 4, 3]), (WOOD, [4, 0, -2], [5, 4, -1]), (WOOD, [4, 0, 2], [5, 4, 3])]),
+        ("a counter 10 high", &[(WOOD, [0, 0, -7], [6, 10, 7])]),
+    ];
+    for (what, blocks) in shapes {
+        let mut runs: Vec<Run> = blocks.iter().flat_map(|&(stuff, lo, hi)| (lo[1]..hi[1]).flat_map(move |y| (lo[2]..hi[2]).map(move |dz| Run { x0: x + lo[0], x1: x + hi[0], y: FOOT + y, z: z + dz, kind: crate::kinds::kind(stuff, OWN) }))).collect();
+        runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
+        let mut room = ready(&[], 0.0, STRONG);
+        room.bodies.ground.push(Edit::Runs(runs), false, None);
+        room.go(120);
+        assert_eq!(room.bodies.ground.edits.len(), 1, "{what}: nothing of it is broken");
+        assert!(room.along() < 170.0 && room.slowest < 5.0, "{what}: it stops them, at {} and {}", room.along(), room.slowest);
+    }
 }

@@ -568,7 +568,7 @@ pub(crate) fn furnished_room(things: &[(&str, [f32; 3], u8)]) -> House {
             "chair" => furniture::chair(&mut b, cloth),
             "counter" => goods::counter(&mut b, 96, kind(WOOD, colour(1, 4)), cloth),
             "lamp" => furniture::pendant(&mut b, 20, 12, cloth),
-            "kitchen" => furniture::kitchen(&mut b, 96, 1),
+            "plant" => furniture::plant(&mut b, 9, 44, 19),
             "wall" => b.part("wall".into(), |b| b.put(Solid::new(cloth, [-4, 4], [0, 120], [-160, 160]))),
             "safe" => b.part("safe".into(), |b| b.put(Solid::new(kind(STEEL, grey(8)), [-20, 20], [0, 60], [-20, 20]))),
             _ => unreachable!("{name}"),
