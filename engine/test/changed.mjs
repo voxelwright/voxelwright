@@ -52,6 +52,7 @@ export const RULES = [
   [/^kits\/test\/daylight-beams\.test\.ts$/, "street cars' automatic beams under a bright sky (#3120)", ['daylight-beams']],
   [/^games\/voxels-world\/test\/lib\/garage-city\.mjs$/, "the buildings the driving checks cut a garage and the showroom out of (#2580)", ['core', 'types', 'house-rooms', 'garages', 'heist', 'walkin-offframe', 'ffi-abi']],
   [/^(?:kits|games\/voxels-world)\/test\/([a-z0-9.-]+)\.mjs$/, 'gameplay integration check', (m) => m[1]],
+  [/^(?:engine\/page\/foot-ground\.ts|kits\/test\/(?:roof-soles|motion\/soles)\.ts)$/, 'the ground under a shoe (#3138)', ['types', 'roof-soles', 'shoe-contacts', 'character-motion', 'motion-lab']],
   [/^kits\/characters\//, 'skeletal animation and avatars', ['types', 'character-materials', 'character-skin', 'character-motion', 'weapon-clearance', 'character-street', 'character-turns', 'motion-lab', 'character-graph', 'character-dress', 'character-rise', 'character-fall', 'car-bailout', 'folk-rise', 'folk-off-car', 'car-entry-clips', 'car-entry', 'car-entry-pace', 'car-ways-in', 'character-gpu', 'character-shadow', 'character-look', 'people', 'phone-streaming-lifecycle', 'wgsl-dawn-check']],
   [/^engine\/(page\/living\/motor\.ts|test\/lib\/drive-lab\.ts)$/, 'how a car is told its motor and mass, and the lab that drives it (#2017)', ['types', 'drive-lab', 'fleet-handling', 'vehicle-damage-snapshot', 'riding', 'drive-feedback']],
   [/^engine\/page\/living\/tyres\.ts$/, 'what the tyres do, as the core tells it (#2017)', ['types', 'drive-feedback', 'drive-lab', 'riding', 'ffi-abi']],

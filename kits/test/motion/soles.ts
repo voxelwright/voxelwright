@@ -44,8 +44,8 @@ export interface Walk {
   sampler?: Sampler
   cars?: unknown
 }
-/** Heights in cm over `top` under each vertex: of the lowest vertex of each shoe. */
-export interface Frame { t: number; aloft: boolean; at: number[]; soles: [number, number]; asks: number; model: Float32Array; joints: Float32Array; anchor: number[] }
+/** Of each shoe, in cm: its lowest vertex over the `top` under it, and over the pad (`world`). `asks`: ground samples. */
+export interface Frame { t: number; aloft: boolean; at: number[]; soles: [number, number]; world: [number, number]; asks: number; model: Float32Array; joints: Float32Array; anchor: number[] }
 
 export function walk({ who = 'player-one', fps = 60, seconds, blocks = [], floor = 700, keys, top, map, sampler = footGroundAt, cars = null }: Walk): Frame[] {
   const asset = worn(who), rig = limbRigFor(asset), shoes = shoeVertices(asset, rig)
@@ -54,6 +54,7 @@ export function walk({ who = 'player-one', fps = 60, seconds, blocks = [], floor
   const c = course({
     asset, fps, floor, blocks, cars,
     beforePose(p: Person) {
+      if (!p) return
       // (As `people.ts` does: only who has no ground of their own, a car's roof say.)
       if (p.footGround !== undefined) return
       const core = ground ??= {
@@ -70,13 +71,14 @@ export function walk({ who = 'player-one', fps = 60, seconds, blocks = [], floor
     asks = 0
     const now = c.step(keys(i / fps, ahead)), J = now.inst.currJoints, m = now.inst.model
     ahead = now.at[2]
-    const soles = shoes.map((list: number[]) => {
+    const world: [number, number] = [Infinity, Infinity]
+    const soles = shoes.map((list: number[], k: number) => {
       let low = Infinity
       for (const v of list) {
         const x = V[v * S], y = V[v * S + 1], z = V[v * S + 2]
         let a = 0, b = 0, d = 0, sum = 0
-        for (let k = v * 4; k < v * 4 + 4; k++) {
-          const w = asset.skinWeights[k], j = asset.skinJoints[k] * 16
+        for (let n = v * 4; n < v * 4 + 4; n++) {
+          const w = asset.skinWeights[n], j = asset.skinJoints[n] * 16
           if (!w) continue
           sum += w
           a += w * (J[j] * x + J[j + 4] * y + J[j + 8] * z + J[j + 12])
@@ -87,11 +89,12 @@ export function walk({ who = 'player-one', fps = 60, seconds, blocks = [], floor
         const wx = m[0] * a + m[4] * b + m[8] * d + m[12] + now.anchor[0]
         const wy = m[1] * a + m[5] * b + m[9] * d + m[13] + now.anchor[1]
         const wz = m[2] * a + m[6] * b + m[10] * d + m[14] + now.anchor[2]
+        world[k] = Math.min(world[k], 10 * (wy - FLOOR))
         low = Math.min(low, 10 * (wy - FLOOR - top(wx - START[0], START[1] - wz)))
       }
       return low
     }) as [number, number]
-    out.push({ t: now.t, aloft: !!now.p.aloft, at: now.at, soles, asks, model: m.slice(), joints: J.slice(), anchor: now.anchor })
+    out.push({ t: now.t, aloft: !!now.p.aloft, at: now.at, soles, world, asks, model: m.slice(), joints: J.slice(), anchor: now.anchor })
   }
   return out
 }
