@@ -84,7 +84,8 @@ type Page = Parameters<typeof person>[0]
 
 /** The same pad with physics as the page's worker runs it: one step out at a
  * time, answered `late` frames after it was asked. Bodies come and go as the
- * person asks. `physics` alone is an answer that comes before the next frame.
+ * person asks. `physics` alone is an answer that comes before the next frame,
+ * of the time since the last one or of so many solver steps.
  * The play clock goes by the frames, not by how fast the test runs. */
 export function workerPad({ fps, blocks = [], ...page }: { fps: number; blocks?: number[][] } & Pick<Partial<Page>, 'own' | 'dead'>) {
   const { core, put, me: { id: first } } = course({ fps, blocks: blocks as never[] })
@@ -106,8 +107,11 @@ export function workerPad({ fps, blocks = [], ...page }: { fps: number; blocks?:
   }
   const pad = {
     me, put, late: 0,
+    press(code: string) { press?.(code) },
+    /** The answer to the step that is out, before another is asked. */
+    answer() { reply?.(); reply = null },
     /** Returns the solver steps run now. */
-    physics(change: (told: Told) => Told = told => told): number {
+    physics(change: (told: Told) => Told = told => told, count = Math.min(owed, 0.1) * 120): number {
       if (reply && frames >= due) { reply(); reply = null }
       if (reply) return 0
       me.asked(0)
@@ -121,7 +125,7 @@ export function workerPad({ fps, blocks = [], ...page }: { fps: number; blocks?:
         if (walk) core.living_walk(walk.id, walk.heading, walk.go, walk.side, walk.rise, walk.jump ? 1 : 0)
       }
       sent = []
-      const words = core.bodies_advance(Math.min(owed, 0.1)), steps: number = core.bodies_last_steps()
+      const words = core.bodies_advance(count / 120), steps: number = core.bodies_last_steps()
       owed = 0
       const told = change(structuredClone(read(new Uint32Array(core.memory.buffer, core.bodies_words(), words))))
       reply = () => me.heard({ step: true, steps, bodies: 1, ...(figure ? { figure, spawned: figure } : {}) } as Parameters<typeof me.heard>[0], told)

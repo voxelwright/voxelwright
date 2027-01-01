@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createChargedJump } from '../../characters/charged-jump.ts'
-import type { Me } from '../../../engine/page/person.ts'
+import { jumpSpeedOf, type Me } from '../../../engine/page/person.ts'
 import { course, FLOOR } from './course.mjs'
 import { jumpCourse, workerPad } from './charged-jump.ts'
 
@@ -189,6 +189,17 @@ test('knockdown and loss of footing discard held charge even when control return
   for (let i = 0; i < 120; i++) step(true)
   assert.ok(!me.aloft && !me.isDown)
   step(false)
+})
+
+test('cancel waits for the button only when it is down', () => {
+  for (const down of [false, true]) {
+    const { frame, action, launches } = rig(60)
+    if (down) frame(true)
+    action.cancel()
+    for (let i = 0; i < 30; i++) frame(true)
+    frame()
+    assert.equal(launches(), down ? 0 : 1)
+  }
 })
 
 // Zero-based input frames. The runner reaches automatic vault range at 90,
@@ -384,7 +395,6 @@ for (const [fps, extra] of [[60, 0], [240, 0], [240, 1]] as const) {
       me.walk(false)
       me.walk(true)
       stand()
-      frame() // the button is up
       if (next === 'charge') for (let i = 0; i < fps * 0.8; i++) frame(true)
       const rose = rise(fps * 2, next === 'Space' ? ['Space'] : [])
       assert.equal(launches(), next === 'Space' ? 1 : 2)
@@ -413,11 +423,38 @@ test('240 Hz • a request goes with its body even when no frame runs before the
   }
 })
 
+test('240 Hz • a new body on its feet before any frame has neither the request nor the takeoff of the last one', () => {
+  for (const left of ['request', 'request between', 'takeoff'] as const) {
+    const { me, pad } = rig(240)
+    let fired = 0
+    const request = () => ask(me, () => { fired++ })
+    if (left === 'takeoff') {
+      if (pad.frame() === 0) pad.frame()
+      request()
+      assert.equal(pad.frame(), 0, 'no solver step on release')
+      assert.equal(fired, 1)
+      fired = 0
+    } else if (left === 'request') request()
+    me.walk(false)
+    if (left === 'request between') request()
+    me.walk(true)
+    if (left === 'takeoff') pad.press('Space')
+    for (let i = 0; i < 12; i++) pad.physics(undefined, 12)
+    assert.ok(me.feet && !me.aloft)
+    const from = me.feet.at[1]
+    let apex = 0
+    for (let i = 0; i < 240; i++) { pad.frame(); apex = Math.max(apex, me.feet!.at[1] - from) }
+    assert.equal(fired, 0, left)
+    assert.ok(left === 'takeoff' ? apex > 7 && apex < 8 : apex < 0.5, `${left} rose ${apex}`)
+  }
+})
+
 const interruptions: [string, (me: Me) => void][] = [
   ['knockdown', me => { me.down(1); me.down(0) }],
   ['tumble', me => { me.tumble = { at: me.feet!.at, yaw: 0 } as unknown as Me['tumble']; me.tumble = null }],
   ['car entry', me => { me.carEntryPose = { at: me.feet!.at, yaw: 0 } as unknown as Me['carEntryPose']; me.carEntryPose = null }],
   ['jetpack', me => { assert.ok(me.ignite()); me.cut() }],
+  ['loss of consciousness', me => { me.out = true; me.out = false }],
 ]
 for (const [name, interrupt] of interruptions) {
   test(`240 Hz • a ${name} before the solver steps ends the takeoff and its height`, () => {
@@ -435,6 +472,49 @@ for (const [name, interrupt] of interruptions) {
   })
 }
 
+test('240 Hz • death before the solver steps ends the takeoff and its height', () => {
+  let dead = false
+  const { release, rise } = rig(240, { dead: () => dead })
+  if (release()) { for (let i = 0; i < 1200; i++) rise(1); assert.equal(release(1), 0, 'no solver step on release') }
+  dead = true
+  const rose = rise(480)
+  assert.ok(rose < 8, `rose ${rose}`)
+})
+
+test('240 Hz • put elsewhere before the solver steps the body stands there, and Space jumps', () => {
+  const { me, put, frame, release, rise } = rig(240)
+  if (release()) { for (let i = 0; i < 1200; i++) frame(); assert.equal(release(1), 0, 'no solver step on release') }
+  const [x, y, z] = me.feet!.at
+  put([[-40, 0, -20, 40, 2, 200]], 8)
+  me.standAt([x, y + 2, z])
+  frame()
+  frame()
+  const rose = rise(480, ['Space'])
+  assert.ok(rose > 7 && rose < 8, `rose ${rose}`)
+})
+
+test('240 Hz • knocked down before the solver steps, a stall throws the body no higher than after Space', () => {
+  const rises = ['Space', 'charge'].map(jump => {
+    const { me, pad, frame, release, rise } = rig(240)
+    const jumps = () => jump === 'charge' ? release() : frame(false, ['Space'])
+    if (jump === 'Space') for (let i = 0; i < 192; i++) frame()
+    if (jumps()) { for (let i = 0; i < 1200; i++) frame(); if (jump === 'Space') for (let i = 0; i < 193; i++) frame(); assert.equal(jump === 'charge' ? release(1) : frame(false, ['Space']), 0, 'no solver step on release') }
+    me.down(1)
+    pad.late = 600
+    return rise(120)
+  })
+  assert.ok(rises[1] > 1 && Math.abs(rises[1] - rises[0]) < 0.5, `rose ${rises}`)
+})
+
+test('60 Hz • knocked down once the solver has made the jump, a stall lets the body rise on', () => {
+  const { me, pad, release, rise } = rig(60), from = me.feet!.at[1]
+  assert.ok(release() > 0)
+  me.down(1)
+  pad.late = 600
+  rise(60)
+  assert.ok(me.feet!.at[1] - from > 40, `at ${me.feet!.at[1] - from}`)
+})
+
 test('60 Hz • Space during takeoff is spent, not kept for later', () => {
   const { put, frame, release, rise } = rig(60), roof = [[-60, 18, -60, 60, 20, 200]]
   put(roof, 8)
@@ -444,21 +524,54 @@ test('60 Hz • Space during takeoff is spent, not kept for later', () => {
   assert.ok(rise(60) < 1.5)
 })
 
-test('60 Hz • upstairs under a ceiling a stopped launch holds nothing back for longer than a quarter second', () => {
+test('60 Hz • a launch, a ceiling and the floor again in one answer leave nothing behind', () => {
+  for (const next of ['Space', 'request']) {
+    const { me, pad, put } = rig(60), roof = [[-60, 18, -60, 60, 20, 200]]
+    put(roof, 8)
+    let fired = 0
+    me.requestGroundJump(60, () => { fired++ })
+    me.frame(1 / 60)
+    pad.physics(undefined, 12)
+    assert.ok(fired === 1 && !me.aloft)
+    put(roof, 0)
+    const from = me.feet!.at[1]
+    if (next === 'request') ask(me, () => { fired++ })
+    let apex = 0
+    for (let i = 0; i < 60; i++) { pad.frame(i || next === 'request' ? [] : ['Space']); apex = Math.max(apex, me.feet!.at[1] - from) }
+    assert.equal(fired, next === 'request' ? 2 : 1)
+    assert.ok(apex > 6.5 && apex < 8, `${next} rose ${apex}`)
+  }
+})
+
+test('60 Hz • off the floor Space is its own again at once', () => {
+  const { me, pad, put } = rig(60)
+  ask(me, () => {})
+  for (let i = 0; i < 6; i++) pad.frame()
+  put([[-120, -1, -100, 120, 0, 700]], 0)
+  assert.ok(me.canOpenCanopy, 'off the floor')
+  pad.frame(['Space'])
+  assert.ok(me.canopy)
+})
+
+test('60 Hz • a low jump run up stairs holds nothing back for longer than a quarter second', () => {
   const blocks: number[][] = []
-  for (let s = 0; s < 40; s++) blocks.push([-40, 0, 15 + s * 4, 40, s + 1, 19 + s * 4], [-40, s + 18, 15 + s * 4, 40, s + 22, 19 + s * 4])
-  const { me, frame, launches } = rig(60, { blocks }), walk = ['KeyW']
-  for (let i = 0; i < 60; i++) frame(i >= 45, walk)
-  frame(false, walk)
-  assert.equal(launches(), 1)
+  for (let s = 0; s < 40; s++) blocks.push([-40, 0, 15 + s * 4, 40, s + 1, 19 + s * 4])
+  const { me, pad } = rig(60, { blocks }), walk = ['KeyW']
+  let fired = 0
+  const request = () => me.requestGroundJump(0.3, () => { fired++ })
+  for (let i = 0; i < 60; i++) pad.frame(walk)
+  request()
+  pad.frame(walk)
+  const rises: number[] = []
   for (let i = 0; i < 20; i++) {
     const y = me.feet!.at[1]
-    frame(false, walk)
-    assert.ok(!me.aloft && me.feet!.at[1] > y, 'neither leaves the stairs nor stops rising')
+    pad.frame(walk)
+    rises.push((me.feet!.at[1] - y) * 60)
   }
-  frame(true, walk)
-  frame(false, walk)
-  assert.equal(launches(), 2)
+  assert.ok(!me.aloft && Math.min(...rises) > jumpSpeedOf({ jump: 0.3 }) / 2, `neither leaves the stairs nor stops rising: ${rises}`)
+  request()
+  pad.frame(walk)
+  assert.equal(fired, 2)
 })
 
 test('a request is refused without a place, out, dead, tilted, getting up and in shared play', () => {
@@ -482,11 +595,17 @@ test('a request is refused without a place, out, dead, tilted, getting up and in
   request()
   me.walk(false)
   me.walk(true)
-  pad.physics(told => ({ ...told, moves: [] }))
+  // (Nothing told of it at all, it is not known to be off its feet either.)
+  pad.physics(told => ({ ...told, moves: [], live: [] }))
   assert.ok(me.id && !me.feet)
   request()
   assert.equal(fired, 0)
   for (let i = 0; i < 30; i++) pad.frame()
+  for (const height of [Infinity, NaN, 0, -5]) {
+    me.requestGroundJump(height, () => { fired++ })
+    pad.frame()
+    assert.equal(fired, 0, `${height} cells`)
+  }
   request()
   assert.equal(fired, 1, 'the same person standing')
 
@@ -525,7 +644,31 @@ test('60 Hz • while the page walks the body through a stall, landing ends the 
   assert.equal(fired, 2)
 })
 
-test('60 Hz • a quarter second up in a stall the takeoff is over, and Space opens a canopy as after any jump', () => {
+test('60 Hz • whoever has the body when it jumps, Space just before landing is kept as after an ordinary jump', () => {
+  // The roof leaves at once, so the same press then gives a whole second jump.
+  const roof = [[-60, 18, -60, 60, 20, 200]]
+  const run = (jump: 'Space' | 'request', phase: number) => {
+    const { me, pad, put } = rig(60), from = me.feet!.at[1], heights: number[] = []
+    put(roof, 8)
+    pad.late = 10
+    for (let i = 0; i < 30 + phase; i++) pad.frame(['KeyW'])
+    pad.late = 600
+    if (jump === 'request') ask(me, () => {})
+    for (let i = 0; i < 60; i++) {
+      if (i === 5) put(roof, 0)
+      pad.frame(i === 8 || (i === 0 && jump === 'Space') ? ['KeyW', 'Space'] : ['KeyW'])
+      heights.push(me.feet!.at[1] - from)
+    }
+    return heights
+  }
+  for (let phase = 0; phase < 11; phase++) {
+    const space = run('Space', phase)
+    assert.ok(Math.max(...space.slice(0, 9)) < 2 && Math.max(...space) > 6.5, `phase ${phase}: ${space}`)
+    assert.deepEqual(run('request', phase), space, `phase ${phase}`)
+  }
+})
+
+test('60 Hz • up in a stall the takeoff is over, and Space opens a canopy as after any jump', () => {
   const { me, pad, frame, release } = rig(60)
   pad.late = 600
   release()
@@ -554,3 +697,17 @@ for (const [fps, late, phases] of [[60, 2, [0]], [240, 4, [0]], [144, 12, [0, 3,
     }
   })
 }
+
+test('240 Hz • released while late answers turn quick again: one launch, and Space on the way up never adds to it', () => {
+  for (const late of [0, 1, 4]) for (let phase = 0; phase < 30; phase++) for (const [after, answered] of [[1, false], [3, false], [6, false], [3, true]] as const) {
+    const { me, pad } = rig(240), from = me.feet!.at[1]
+    pad.late = 28
+    for (let i = 0; i < 60 + phase; i++) pad.frame(['KeyW'])
+    pad.late = late
+    if (answered) pad.answer() // and no step is out on release
+    let fired = 0, apex = 0
+    me.requestGroundJump(60, () => { fired++ })
+    for (let i = 0; i < 240; i++) { pad.frame(i === after ? ['KeyW', 'Space'] : ['KeyW']); apex = Math.max(apex, me.feet!.at[1] - from) }
+    assert.ok(fired === 1 && apex > 50 && apex < 61, `${late} late, phase ${phase}, Space ${after} on: rose ${apex}`)
+  }
+})

@@ -10,14 +10,15 @@ const HEIGHT = 60 // cells
  * ordinary input unchanged.
  * Cancel before clearing input on blur, pause, reset or a change of owner. */
 export function createChargedJump(me: Me) {
-  let seconds = 0, blocked = false
+  let seconds = 0, down = false, blocked = false
   function cancel() {
     seconds = 0
-    blocked = true // wait for button up even if control returns mid-hold
+    blocked = down // a button still down waits for up, even if control returns mid-hold
   }
 
   /** Returns the target height in cells only on the frame a jump is accepted. */
   function step(held: boolean, dt: number, advance: () => unknown) {
+    down = held
     // Match the page's 100 ms frame limit. Discard discontinuities.
     if (blocked || !me.on || !me.feet || me.aloft || me.isDown || me.out || me.climbing || me.carEntryPose ||
         me.jet.on || me.swim.wet || me.can.fly || me.can.cling || me.can.down || !(dt > 0 && dt <= 0.1)) {
