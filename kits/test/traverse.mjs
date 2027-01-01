@@ -469,14 +469,16 @@ for (const own of [false, true]) {
   assert.deepEqual(wrong, [], 'what is taken hold of is held, by its lip, and they get up')
   assert.ok(hung >= 5, `and they do hang from it (${hung})`)
 
-  // From its feet under an eave, which stands out by less than a bay does: run up to it, and stood at the wall under it.
+  // From its feet under an eave, which stands out by less than a bay does: run up to it, and stood at the wall under it. Three of these a
+  // body on its feet does not catch: a flat one 3 cells out, stood under. (Catching those from the ground took a block overhead for an eave.)
   const stuck = []
   for (const out of [1, 2, 3]) for (const rise of [0, 0.5, 0.9, 1.3]) for (const top of [24, 27, 30]) for (const wall of [90, 2]) {
     const lip = wall - out, blocks = house({ lip, top, out, rise }), r = run({ seconds: 6, blocks, keys: (s) => (note(s).at[1] > top - 1 && !s.take ? [] : ['KeyW', 'Space']) })
+    if (out === 3 && rise === 0 && wall === 2) { if (r.did.length || r.high > 10) stuck.push(`${top} up, flat, stood under: ${r.did} to ${r.end.at.map((v) => v.toFixed(0))}`); continue }
     if (!onRoof(r, lip, top) || r.end.at[1] < top - 1 || inCells(r.rows, blocks) || smooth(r.rows) > 2.4 || r.did.includes('wallUp')) stuck.push(`${top} up, ${out} out, rising ${rise}, ${wall} off: ${r.did} to ${r.end.at.map((v) => v.toFixed(0))}`)
   }
-  console.log(`  under an eave, of 72 kinds: up on ${72 - stuck.length}`)
-  assert.deepEqual(stuck, [], 'up over every one, and never through it')
+  console.log(`  under an eave, of 72 kinds: as they should on ${72 - stuck.length}, which is up on all but 3`)
+  assert.deepEqual(stuck, [], 'up over every one but those, and never through it')
 
   // Stairs are no roof: each step is a wall down to the floor, and hung from a low one the legs are in it. (Those of 0.2 m fall away no
   // steeper than a roof: there only the floor under the feet says so.)
@@ -488,7 +490,8 @@ for (const own of [false, true]) {
     assert.ok(r.end.at[1] > -4 && !inCells(r.rows, blocks), `and it gets up: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
   }
 
-  // A roof edge behind the player is not theirs to take: forward and Space is a jump forward.
+  // A roof edge behind the player is not theirs to take: forward and Space is a jump forward. (This and the next hold what is caught from
+  // the ground to what it was before there were lips: `overhead`.)
   for (const behind of [14, 8, 5, 3, 2]) for (const rise of [1, 0.5]) {
     const r = run({ seconds: 1.5, blocks: Array.from({ length: 30 }, (_, i) => [-60, 21 + Math.floor(i * rise), i - behind, 60, 24 + Math.floor(i * rise), i - behind + 1]), takes: true, keys: (s) => (note(s).t * 60 < 20 ? [] : ['KeyW', 'Space']) })
     assert.ok(!(rise === 1 && r.did.some((d) => /^(ledge|wall)/.test(d))) && Math.min(...r.rows.map((s) => s.at[2])) > -1, `a canopy that begins ${behind} cells behind, rising ${rise}: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
@@ -500,13 +503,23 @@ for (const own of [false, true]) {
     assert.ok(!r.did.includes('ledgeClimb'), `a canopy that begins ${behind} cells behind, with a wall ${wall} ahead: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
   }
 
-  // Round a corner onto another wall, they pull themselves up over that one: the move sets off from before it, not from before the first.
+  // Along a house whose side slants away, they pull themselves up over the wall they have come to: the move sets off from before that one.
+  // Set off from before the first, it threw them 28 cm aside in one frame.
+  for (const side of ['KeyA', 'KeyD']) {
+    const blocks = [[-60, 0, 30, 60, 50, 90], ...Array.from({ length: 26 }, (_, i) => { const wide = 6 + Math.round(i / 1.5); return side === 'KeyD' ? [-60, 0, 4 + i, wide, 50, 5 + i] : [-wide, 0, 4 + i, 60, 50, 5 + i] })]
+    let frame = 0
+    const r = run({ seconds: 6, blocks, takes: true, keys: () => { const i = frame++; return i < 20 || i > 300 ? [] : i >= 60 && i < 130 ? [side] : ['KeyW', 'Space'] } })
+    const up = r.rows.findIndex((v) => v.take === 'ledgeClimb'), before = r.rows[up - 1], thrown = up > 0 ? Math.hypot(r.rows[up].at[0] - before.at[0], r.rows[up].at[2] - before.at[2]) : NaN
+    assert.ok(thrown < 1 && Math.abs(r.end.at[1] - 50) < 1, `up a side that slants away, by ${side}: ${thrown.toFixed(2)} cells aside as the pull up begins: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
+  }
+  // And round onto a house that stands beside a roof, where that is the way up.
   {
     const blocks = [...Array.from({ length: 30 }, (_, i) => [-60, i >= 4 ? 0 : 21 + i, 2 + i, 60, 24 + i, 3 + i]), [3, 0, 2, 60, 65, 40]]
     let frame = 0
     const r = run({ seconds: 6, blocks, takes: true, keys: (_, c) => { c.pose.yaw = 0.4; const i = frame++; return i < 20 || i > 193 ? [] : ['KeyW', 'Space'] } })
     assert.ok(r.did.includes('ledgeClimb') && Math.abs(r.end.at[1] - 65) < 1, `from a roof's edge round onto the house beside it, and up: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
   }
+  // (From here to the chimney: which hold is next is chosen as it was before there were lips, by a flat top first and the highest after that.)
   // A wall in steps of 21, 27 and 46 with a beam before it from 31 to 37: the next hold is the beam's own top, and from there the wall's.
   // The step at 27 is under the beam, where nobody can stand: taken for one that can be stood on, they hopped up into the beam's wall and fell.
   {
@@ -514,6 +527,19 @@ for (const own of [false, true]) {
     const r = run({ seconds: 6, takes: true, blocks: [[-60, 0, 13, 60, 21, 88], [-60, 0, 16, 60, 27, 88], [-60, 31, 19, 60, 37, 23], [-60, 0, 22, 60, 46, 88]],
       keys: () => { const i = frame++; return i < 20 || i > 150 ? [] : ['KeyW', 'Space'] } })
     assert.ok(Math.abs(r.end.at[1] - 46) < 1 && !r.end.take, `past a step under a beam, by the beam's top, up onto the wall: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
+  }
+  // A chimney before a pitched roof: the next hold is its top, and not the roof behind it, where the hop there ends in the chimney.
+  {
+    let frame = 0
+    const roof = Array.from({ length: 40 }, (_, i) => [-60, 21 + i, 4 + i, 60, 22 + i, 5 + i])
+    const r = run({ seconds: 8, takes: true, blocks: [[-60, 0, 9, 60, 21, 44], ...roof, [-1, 20, 5, 1, 34, 6]], keys: () => { const i = frame++; return i < 20 || i > 150 ? [] : ['KeyW', 'Space'] } })
+    assert.ok(Math.abs(r.end.at[1] - 30) < 1 && !r.end.take, `by the top of a chimney onto the roof behind it: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
+  }
+  // And what is caught from the ground: a block over their head before steps is no eave of theirs. They go up the steps.
+  {
+    let frame = 0
+    const r = run({ seconds: 8, takes: true, blocks: [...[18, 21, 24, 27, 30].map((h, i) => [-60, 0, 2 + i, 60, h, i === 4 ? 42 : 3 + i]), [-1, 20, -1, 3, 26, 2]], keys: () => { const i = frame++; return i < 20 || i > 150 ? [] : ['KeyW', 'Space'] } })
+    assert.ok(Math.abs(r.end.at[1] - 30) < 1 && !r.end.take, `under a block, up the steps behind it: ${r.did} to ${r.end.at.map((v) => v.toFixed(1))}`)
   }
 
   // Where a top is flat all this changes nothing, and what only looks like a roof is none. Each of these once ended lower, or in a fall.
@@ -526,13 +552,13 @@ for (const own of [false, true]) {
     const steps = ends({ floor: 100, frames: 480, keys: (i) => (i > 235 ? [] : [...FAST, ...(i >= 144 ? ['Space'] : [])]),
       blocks: [[-60, -30, 100, 60, -29, 400], ...[-4, -2, 0, 2].map((up, i) => [-60, -29, 152 + i, 60, up, 153 + i]), [-60, -29, 156, 60, 18, 400]] })
     assert.ok(near(steps, 18), `up steps of two onto the wall behind them: ${told(steps)}`)
-    // A flat ledge with a beam over it is not one to stop on.
+    // A flat ledge with a beam over it is not one to stop on: it is no roof that rises.
     const ledge = ends({ frames: 720, keys: between(20, 150), blocks: [[-60, 0, 3, 60, 19, 88], [-2, 28, 8, 1, 40, 88]] })
     assert.ok(near(ledge, 40), `past a flat ledge under a beam, up onto the beam: ${told(ledge)}`)
-    // Nor do they go aside for a lower top with more room.
+    // Nor do they go aside for a lower top with more room: the choice between two flat tops is the one there was.
     const aside = ends({ yaw: 0.38, frames: 720, keys: between(20, 150), blocks: [[-60, 0, 6, 60, 19, 88], [-60, 28, 12, 60, 33, 16], [-60, 0, 7, 60, 24, 88], [2, 23, 7, 8, 36, 12]] })
     assert.ok(near(aside, 36), `up onto the higher of two flat tops: ${told(aside)}`)
-    // A canopy that ends before the wall is not that wall's eave.
+    // A canopy that ends before the wall is not that wall's eave: from the ground it is left, as it was.
     const loose = ends({ frames: 240, keys: between(20, 60), blocks: [...canopy, [-60, 0, 7, 60, 50, 40]] }), back = Math.min(...loose.rows.map((s) => s.at[2]))
     assert.ok(near(loose, 0) && back > -3.5, `under a canopy that is not joined to the wall, not back to its lip: ${told(loose)}, back to ${back.toFixed(1)}`)
     // And no lip is hung from where the body would be in something beside it.
@@ -618,7 +644,7 @@ for (const own of [false, true]) {
   const onFlight = catches(flight)
   assert.ok(onFlight.hands[0]?.[1] === 21 && onFlight.grounded && onFlight.up >= 21, `steps steeper than a roof are held where they were found: ${JSON.stringify(onFlight)}`)
   // A flat ledge is told by the middle of its top, two, three and five cells in, and by no more: with a beam over it just between those, or
-  // a higher top behind it that has one, they pull themselves up onto the ledge at 28.
+  // a higher top behind it that has one, they pull themselves up onto the ledge at 28. (As before there were lips.)
   const byBeam = catches((ahead, up) => (ahead >= 5 && up < 21) || (ahead >= 7 && up < 28) || (ahead === 11 && up >= 34 && up < 37) || (ahead >= 13 && up < 43), { seconds: 8 })
   const byShelf = catches((ahead, up) => (ahead >= 5 && up < 21) || (ahead >= 7 && up < 28) || (ahead >= 14 && up < 35) || (ahead === 18 && up >= 41 && up < 44), { seconds: 8 })
   for (const r of [byBeam, byShelf]) assert.ok(r.grounded && r.up === 28, `onto the flat ledge: ${JSON.stringify({ ...r, hands: [...new Set(r.hands.map(([, up]) => up))] })}`)
