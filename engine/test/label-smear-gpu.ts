@@ -19,7 +19,7 @@ import { start } from './kit.mjs'
 /** The least a plate in motion may agree with the settled one, and keep of its contrast. */
 const LIKE = 0.9, CONTRAST = 0.8
 /** The most the picture round the plate may differ, on average, from the one without a plate (brightness, 0 to 1). */
-const ROUND = 0.004
+const ROUND = 0.004, EDGE = 0.03, THROUGH = 0.03
 
 const arg = (name: string) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : null }
 const moduleFile = arg('module'), pictures = arg('pictures')
@@ -147,9 +147,10 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
     const panes = device.createTexture({ size: [W, H], format: PANES_FORMAT, usage: use.TEXTURE_BINDING }).createView()
     let painted = 0
     const painter = { paint: signPainter().paint, plate: async (job: unknown) => { const made = await signPainter().plate(job); painted++; return made } }
+    const character = { beginFrame() {}, claim: () => 'skinned', prepare: () => false, record() {}, castsOwnShadows: true }
     const makeCrowd = async () => {
       const crowd = await people(device, HDR, march, { painter })
-      crowd.characters = { beginFrame() {}, claim: () => 'skinned', prepare: () => false, record() {}, castsOwnShadows: true }
+      crowd.characters = character
       return crowd
     }
 
@@ -179,6 +180,11 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
       return { eye: [HOME[0] + eye[0], HOME[1] + eye[1], HOME[2] + eye[2]], forward: [0, s, c], right: [1, 0, 0], up: [0, c, -s], tanHalf: TAN }
     }
     const WALLS = { none: [0, 0, 0, 0] } as const
+    /** Where the plate's foot is on the screen, 0 to 1 across and down: 19.5 cells over the person's feet. */
+    const foot = ({ cam, at }: Moment) => {
+      const d = at.map((v, k) => v + (k === 1 ? 19.5 : 0) - cam.eye[k]), dot = (a: V3) => d[0] * a[0] + d[1] * a[1] + d[2] * a[2], z = dot(cam.forward) * TAN * 2
+      return [0.5 + dot(cam.right) / (z * W / H), 0.5 - dot(cam.up) / z]
+    }
 
     /** One eye's pictures, frame after frame: what is drawn, and what the temporal pass makes of it. */
     const makeEye = async (scale: number, named: boolean) => {
@@ -235,6 +241,22 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
         forget() { was = null; frame = 0; taa.reset() },
         shown: () => readPicture(taa.texture, W, H),
         raw: () => readPicture(colour, w, h),
+        /** Without a character they are the voxel figure, whose body is drawn too. */
+        figure(on: boolean) { crowd.characters = on ? null : character },
+        /** What was written as the plate's motion, pixels of the whole screen: just over its foot, and how many of its middle row say they have no past. */
+        async motion(m: Moment) {
+          const row = Math.ceil((w * 4) / 256) * 256, buffer = device.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), enc = device.createCommandEncoder()
+          enc.copyTextureToBuffer({ texture: velocity }, { buffer, bytesPerRow: row }, [w, h])
+          device.queue.submit([enc.finish()])
+          await buffer.mapAsync(GPUMapMode.READ)
+          const raw = new Uint16Array(buffer.getMappedRange()), f = foot(m), x = Math.floor(f[0] * w), y = Math.floor(f[1] * h) - 2
+          const at = (x: number, y: number) => [table[raw[y * (row / 2) + x * 2]], table[raw[y * (row / 2) + x * 2 + 1]]]
+          let unknown = 0
+          for (let d = -40; d < 40; d++) if (at(x + d, y)[0] >= 1.5) unknown++
+          const v = at(x, y)
+          buffer.destroy()
+          return { v: [v[0] * W, v[1] * H], unknown: unknown / 80 }
+        },
         destroy() { taa.destroy(); crowd.destroy?.(); for (const t of [colour, velocity, depth, vis0, vis1]) t.destroy() },
       }
     }
@@ -251,16 +273,33 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
       const va = aa / n - (a / n) ** 2, vb = bb / n - (b / n) ** 2, c = ab / n - (a / n) * (b / n)
       return { like: c / Math.sqrt(Math.max(1e-9, va * vb)), contrast: c / Math.max(1e-9, vb) }
     }
-    /** How far the picture is from the one without a plate: the mean in a band of 24 pixels round it, and the mean and most of all beyond. */
+    /**
+     * How far the picture is from the one without a plate: the mean in the strip of the 2nd to the 5th pixel outside it, in the band
+     * of the 24 after those, and the mean and most of all beyond. (Its own soft edge is in the first.)
+     */
     const around = (p: Picture, bare: Picture, r: Rect) => {
-      let band = 0, bandN = 0, rest = 0, restN = 0, most = 0
+      let edge = 0, edgeN = 0, band = 0, bandN = 0, rest = 0, restN = 0, most = 0
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
         const out = Math.max(r[0] - x, x - r[2], r[1] - y, y - r[3])
-        if (out <= 3) continue
+        if (out <= 1) continue
         const d = Math.abs(lum(p, y * W + x) - lum(bare, y * W + x))
-        if (out <= 27) { band += d; bandN++ } else { rest += d; restN++; most = Math.max(most, d) }
+        if (out <= 5) { edge += d; edgeN++ } else if (out <= 29) { band += d; bandN++ } else { rest += d; restN++; most = Math.max(most, d) }
       }
-      return { band: band / bandN, rest: rest / restN, most }
+      return { edge: edge / edgeN, band: band / bandN, rest: rest / restN, most }
+    }
+    /**
+     * What lies behind, seen through the plate's dark ground: the mean difference from the picture without a plate, darkened as the
+     * plate darkens it (sign-paint.ts: 0.88 of a near black, 0.62 under a name alone; less as it fades in from 90 m to 70 m). Away from the letters, which are where the settled plate is not that.
+     */
+    const through = (p: Picture, settled: Picture, bare: Picture, r: Rect, cover: number) => {
+      const dark = (i: number) => { let l = 0; for (let c = 0; c < 3; c++) l += [0.2126, 0.7152, 0.0722][c] * (bare[i * 3 + c] ** 2.2 * (1 - cover) + 0.0043 * cover) ** (1 / 2.2); return l }
+      let sum = 0, n = 0
+      for (let y = r[1] + 4; y <= r[3] - 4; y++) for (let x = r[0] + 8; x <= r[2] - 8; x++) {
+        let letter = false
+        for (let v = -2; v <= 2 && !letter; v++) for (let u = -2; u <= 2 && !letter; u++) { const i = (y + v) * W + x + u; letter = lum(settled, i) - dark(i) > 0.15 }
+        if (!letter) { sum += Math.abs(lum(p, y * W + x) - dark(y * W + x)); n++ }
+      }
+      return { through: sum / Math.max(1, n), ground: n }
     }
     const shots: [string, string][] = []
     const shoot = async (name: string, p: Picture, r: Rect) => {
@@ -295,14 +334,17 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
       'they run past, the camera still': { at: [60, 130, 190], moment: (k) => ({ cam: camera([0, 34, -110], -0.2), at: [HOME[0] - 45 + k * 0.45, HOME[1], HOME[2]], says: LINE }) },
       // A new line at frame 130, looked at on that frame, the next and the fourth.
       'a new line on the way': { at: [130, 131, 133], moment: (k) => ({ cam: camera([from(k)[0], 15, from(k)[2]], -0.02), at: HOME, says: k < 130 ? OTHER : LINE }) },
+      // Only a name, from where it is half faded in to where it is whole.
+      'only a name, far off': { at: [60, 130, 190], moment: (k) => ({ cam: camera([from(k)[0], 15, -880 + k], -0.02), at: HOME, says: '' }) },
       'nobody moves': { at: [60], moment: () => ({ cam: camera([-7, 30, -110], -0.16), at: HOME, says: LINE }) },
     }
-    const walks: { scale: number; walk: string; frame: number; like: number; contrast: number; band: number; rest: number; most: number }[] = []
+    const walks: { scale: number; walk: string; frame: number; like: number; contrast: number; edge: number; band: number; rest: number; most: number; through: number; ground: number; off: number; unknown: number }[] = []
+    const figures: { scale: number; off: number; unknown: number; moved: number }[] = []
     const SCALES = [1, 0.67]
     for (const scale of SCALES) {
       const moving = await makeEye(scale, true), still = await makeEye(scale, true), bare = await makeEye(scale, false)
       const start = WALKS['nobody moves'].moment(0)
-      for (const eye of [moving, still]) await eye.ready(start, [LINE, OTHER])
+      for (const eye of [moving, still]) await eye.ready(start, [LINE, OTHER, ''])
       for (const [walk, { at, moment }] of Object.entries(WALKS)) {
         moving.forget(); bare.forget()
         for (let k = 0; k <= at[at.length - 1]; k++) {
@@ -310,6 +352,8 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
           moving.step(m); bare.step(m)
           if (!at.includes(k)) continue
           const seen = await moving.shown(), without = await bare.shown()
+          const told = await moving.motion(m), now = foot(m), then = foot(moment(Math.max(0, k - 1)))
+          const off = Math.hypot(told.v[0] - (then[0] - now[0]) * W, told.v[1] - (then[1] - now[1]) * H)
           // The same view held still: 48 frames settle it.
           still.forget()
           for (let f = 0; f < 48; f++) still.step(m)
@@ -317,11 +361,17 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
           // Where the plate is: this frame as drawn, against the same frame without it.
           const drawn = differs(await moving.raw(), await bare.raw(), moving.w)
           const r = drawn.map((v, i) => i < 2 ? Math.floor(v / scale) : Math.ceil(v / scale)) as Rect
-          walks.push({ scale, walk, frame: k, ...score(seen, settled, r), ...around(seen, without, r) })
+          walks.push({ scale, walk, frame: k, ...score(seen, settled, r), ...around(seen, without, r), ...through(seen, settled, without, r, (m.says ? 0.88 : 0.62) * Math.min(1, (900 - Math.hypot(...m.at.map((v, i) => v + (i === 1 ? 9 : 0) - m.cam.eye[i]))) / 200)), off, unknown: told.unknown })
           await shoot(`${scale} ${walk} ${k}`, seen, r)
           if (k === at[at.length - 1]) await shoot(`${scale} ${walk} ${k} settled`, settled, r)
         }
       }
+      // The same plate over the voxel figure, which has a body and a past of its own in the same pass.
+      moving.forget(); moving.figure(true)
+      const { moment } = WALKS['they run past, the camera still']
+      for (let k = 0; k < 4; k++) moving.step(moment(k))
+      const told = await moving.motion(moment(3)), now = foot(moment(3)), then = foot(moment(2)), moved = (then[0] - now[0]) * W
+      figures.push({ scale, off: Math.hypot(told.v[0] - moved, told.v[1] - (then[1] - now[1]) * H), unknown: told.unknown, moved })
       for (const eye of [moving, still, bare]) eye.destroy()
     }
 
@@ -342,16 +392,22 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
       }
       eye.destroy(); bare.destroy()
     }
-    return { walks, hidden, shots, errors: gpuErrors }
+    return { walks, figures, hidden, shots, errors: gpuErrors }
   }, Boolean(pictures))
 
   for (const [name, png] of result.shots) writeFileSync(join(pictures!, `${name.replaceAll(/[ ,]+/g, '-')}.png`), Buffer.from(png, 'base64'))
   check(result.errors.length === 0, `the plate, the street and the temporal pass draw without a GPU error${result.errors.length ? `: ${result.errors[0]}` : ''}`)
+  if (pictures) writeFileSync(join(pictures, 'numbers.json'), JSON.stringify({ walks: result.walks, figures: result.figures, hidden: result.hidden }, null, 1))
   for (const w of result.walks) {
     const say = `${w.walk}, frame ${w.frame}, at ${w.scale}`
     check(w.like >= LIKE && w.contrast >= CONTRAST, `${say}: the lettering is the settled one's (like ${w.like.toFixed(3)}, at least ${LIKE}; contrast ${w.contrast.toFixed(2)}, at least ${CONTRAST})`)
-    check(w.band <= ROUND && w.rest <= ROUND / 10, `${say}: round it the picture is the one without a plate (near ${w.band.toFixed(4)}, beyond ${w.rest.toFixed(5)}, most ${w.most.toFixed(3)})`)
+    check(w.edge <= EDGE && w.band <= ROUND && w.rest <= ROUND / 10, `${say}: round it the picture is the one without a plate (at its edge ${w.edge.toFixed(4)}, near ${w.band.toFixed(4)}, beyond ${w.rest.toFixed(5)}, most ${w.most.toFixed(3)})`)
+    check(w.through <= THROUGH, `${say}: what lies behind shows through its dark ground as it is (${w.through.toFixed(4)} over ${w.ground} px)`)
+    // Only words that were not there a picture ago have no past. Every plate without one would look sharp too, and shimmer.
+    if (w.walk === 'a new line on the way' && w.frame === 130) check(w.unknown === 1, `${say}: new words say they have no past (${w.unknown} of them)`)
+    else check(w.unknown === 0 && w.off < 0.15, `${say}: the plate carries its own motion (${w.off.toFixed(3)} px off, ${w.unknown} without a past)`)
   }
+  for (const f of result.figures) check(f.unknown === 0 && f.off < 0.15 && Math.abs(f.moved) > 1, `at ${f.scale}: so does the plate over a voxel figure (${f.off.toFixed(3)} px off of ${f.moved.toFixed(2)}, ${f.unknown} without a past)`)
   // (A faint pixel of the rim can round to the colour behind it, and that is another with a wall there: one in a hundred.)
   for (const scale of new Set(result.hidden.map((h: any) => h.scale))) {
     const px = Object.fromEntries(result.hidden.filter((h: any) => h.scale === scale).map((h: any) => [h.wall, h.pixels])), half = px['60 before, its left half']

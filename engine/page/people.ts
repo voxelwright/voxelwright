@@ -953,10 +953,10 @@ struct U {
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var sheet: texture_2d<f32>;
 @group(1) @binding(1) var smooth_: sampler;
-struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) show: f32 }
+struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) show: f32, @location(2) motion: vec2f }
 const NEAR = 1.0;
 const FAR = 100000.0;
-@vertex fn vs(@builtin(vertex_index) v: u32, @location(0) at: vec4f, @location(1) size: vec4f, @location(2) uv: vec4f) -> Out {
+@vertex fn vs(@builtin(vertex_index) v: u32, @location(0) at: vec4f, @location(1) size: vec4f, @location(2) uv: vec4f, @location(3) motion: vec4f) -> Out {
   let corner = array<vec2f, 6>(vec2f(0, 0), vec2f(1, 0), vec2f(1, 1), vec2f(0, 0), vec2f(1, 1), vec2f(0, 1))[v % 6u];
   // Its foot is over the head; it stands up from there, as wide and tall as it is told.
   let world = at.xyz - u.eye + u.right * ((corner.x - 0.5) * size.x) + u.up * (corner.y * size.y);
@@ -968,9 +968,12 @@ const FAR = 100000.0;
   out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = mix(uv.xy, uv.zw, vec2f(corner.x, 1.0 - corner.y));
   out.show = at.w;
+  // (The board faces the eye: across it nothing but the place on it counts, and that evenly.)
+  out.motion = mix(motion.xy, motion.zw, corner);
   return out;
 }
-struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+// The velocity's own alpha is whether it is written: the plate's where there is a plate, and what lies behind elsewhere.
+struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec4f }
 fn evalSign(in: Out) -> vec4f {
   let s = textureSampleLevel(sheet, smooth_, in.uv, 0.0);
   let a = s.a * in.show;
@@ -982,11 +985,14 @@ fn evalSign(in: Out) -> vec4f {
   return evalSign(in);
 }
 @fragment fn fs_vel(in: Out) -> SignVelOut {
-  return SignVelOut(evalSign(in), vec2f(0.0));
+  let covered = textureSampleLevel(sheet, smooth_, in.uv, 0.0).a >= 0.5;
+  return SignVelOut(evalSign(in), vec4f(in.motion, 0.0, select(0.0, 1.0, covered)));
 }
 `
 /** The sheet of letters: slots of 512 by 128, four across and eight down. */
 const SLOT = [512, 128], SLOTS = BUDGET.peopleSignSlots
+/** Floats a plate: its foot and how far it is faded in; its size; its place on the sheet; its motion since the last picture, as a velocity, at its lower left and its upper right corner. */
+const BOARD = 16
 
 /** A plate in its slot of the sheet, and how wide and tall it is there (centred at the slot's foot). */
 export interface PlateSlot { readonly slot: number; readonly wide: number; readonly tall: number }
@@ -2216,8 +2222,10 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const signBgl0 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
   const signBgl1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} }] })
   const signLayout = device.createPipelineLayout({ bindGroupLayouts: [signBgl0, signBgl1] })
-  const signBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 48, stepMode: 'instance', attributes: floats(3, 0) }]
+  const signBuffers: GPUVertexBufferLayout[] = [{ arrayStride: BOARD * 4, stepMode: 'instance', attributes: floats(4, 0) }]
   const signBlend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
+  // Motion is taken whole or not at all, never mixed with what lies behind.
+  const signMotion: GPUBlendState = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } }
   let bodies: GPURenderPipeline | null = null
   let bodiesVel: GPURenderPipeline | null = null
   let weapons: GPURenderPipeline | null = null
@@ -2298,7 +2306,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           createRenderPipelineAsync(device, {
             label: 'people signs-vel', layout: signLayout,
             vertex: signVertex,
-            fragment: { module: signs, entryPoint: 'fs_vel', targets: [{ format, blend: signBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+            fragment: { module: signs, entryPoint: 'fs_vel', targets: [{ format, blend: signBlend }, { format: VELOCITY_FORMAT, blend: signMotion }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }, { warmPhase: 'first5m' }),
@@ -2392,6 +2400,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   /** Each person's root last frame, and each of their boxes (middle and first two axes, absolute cells, 9 floats a box). */
   const prevPeople = new Map<number, { pos: [number, number, number]; yaw: number; seenTick: number; boxes: Float64Array; boxCount: number; boxSig: number }>()
   let personSeenTick = 0
+  /** Each plate as it was last drawn, by person and name: its foot (absolute cells), its size, and which picture it was. */
+  const prevPlates = new Map<string, { foot: [number, number, number]; wide: number; tall: number; plate: PlateSlot; tick: number }>()
   // Names and words: each is painted once into a slot of the sheet (`plateSheet`), and the slot longest unused is the
   // next to go. The sheet (8 MB on a desk) is made when the first plate comes (#708: a view with nobody in it, as
   // the landing's, never needs it); `signSheet` binds it, and a plate is drawn only once its picture is in its slot.
@@ -2403,8 +2413,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     return sheet
   }
   const signView = device.createBindGroup({ layout: signBgl0, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
-  const boards = device.createBuffer({ label: 'people-boards', size: SLOTS[0] * SLOTS[1] * 48, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const board = new Float32Array(SLOTS[0] * SLOTS[1] * 12)
+  const boards = device.createBuffer({ label: 'people-boards', size: SLOTS[0] * SLOTS[1] * BOARD * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const board = new Float32Array(SLOTS[0] * SLOTS[1] * BOARD)
   /** How many new plates are asked of the sign worker a frame. */
   const MAX_PLATE_ASKS_PER_FRAME = 4
   const plates = plateSheet({
@@ -2414,6 +2424,31 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: sheetOf(), origin: [(slot % SLOTS[0]) * SLOT[0], Math.floor(slot / SLOTS[0]) * SLOT[1]], premultipliedAlpha: true }, SLOT)
     },
   })
+  /**
+   * How the plate at `o` has moved on the screen since the last picture (`prevUV - curUV`), the camera's motion and its
+   * person's together: without it the temporal pass drags old letters along with the wall behind them (#3228). A plate
+   * that was not there, shows other words or has jumped has no past: (2, 2), as for a body.
+   */
+  const plateMotion = (who: string, plate: PlateSlot, o: number, x: number, y: number, z: number, view: View, aspect: number, temporal: OverlayTemporal) => {
+    const wide = board[o + 4], tall = board[o + 5], was = prevPlates.get(who), from = temporal.prevView
+    board[o + 12] = board[o + 13] = board[o + 14] = board[o + 15] = 2
+    if (from && was && was.plate === plate && (x - was.foot[0]) ** 2 + (y - was.foot[1]) ** 2 + (z - was.foot[2]) ** 2 <= 150 * 150) {
+      const ax = x - view.eye[0], ay = y - view.eye[1], az = z - view.eye[2]
+      const bx = was.foot[0] - from.eye[0], by = was.foot[1] - from.eye[1], bz = was.foot[2] - from.eye[2]
+      const { right: r, up: u, forward: f } = view, { right: pr, up: pu, forward: pf } = from
+      const ahead = ax * f[0] + ay * f[1] + az * f[2], ahead0 = bx * pf[0] + by * pf[1] + bz * pf[2]
+      if (Math.min(ahead, ahead0) > NEAR) {
+        // The picture's height and width, in cells, as far off as the plate is.
+        const h = 2 * ahead * view.tanHalf, h0 = 2 * ahead0 * from.tanHalf, w = h * aspect, w0 = h0 * temporal.prevAspect
+        const across = (bx * pr[0] + by * pr[1] + bz * pr[2]) / w0 - (ax * r[0] + ay * r[1] + az * r[2]) / w, half = (was.wide / w0 - wide / w) / 2
+        const foot = (ax * u[0] + ay * u[1] + az * u[2]) / h - (bx * pu[0] + by * pu[1] + bz * pu[2]) / h0
+        board[o + 12] = across - half; board[o + 13] = foot
+        board[o + 14] = across + half; board[o + 15] = foot + tall / h - was.tall / h0
+      }
+    }
+    if (was) { was.foot[0] = x; was.foot[1] = y; was.foot[2] = z; was.wide = wide; was.tall = tall; was.plate = plate; was.tick = personSeenTick }
+    else prevPlates.set(who, { foot: [x, y, z], wide, tall, plate, tick: personSeenTick })
+  }
   const drawn = { people: 0, boxes: 0, figures: 0, hidden: 0, ms: 0 }
   let preparedBoxes = 0, preparedLies = 0, preparedNamed = 0
   let preparedSkinned = false
@@ -2553,7 +2588,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       if (!self.from.length || !bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) {
         shadowPeopleCount = 0
         preparedSkinned = false
-        if (!self.from.length) prevPeople.clear()
+        if (!self.from.length) { prevPeople.clear(); prevPlates.clear() }
         if (self.from.length) void warm()
         return false
       }
@@ -2728,7 +2763,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           // Over the head, the size letters should be on the screen: no smaller than can be read, no bigger than a hand.
           const w = plates.want(p.seed, p.name ?? '', p.says ?? '', p.colour)
           if (w) {
-            const o = named++ * 12
+            const o = named++ * BOARD
             const high = to.size[1] / (2 * view.tanHalf * Math.max(ahead, 1)), tall = Math.max(to.size[1] * 0.034, Math.min(to.size[1] * 0.05, 2.4 * high)) * (w.tall / 44) / high
             const lift = (p.umbrella ? 29 : 19.5) * (1 - (p.down ?? 0) * 0.8), q = p.frame, ux = q ? 2 * (q[0] * q[1] - q[3] * q[2]) : 0, uy = q ? 1 - 2 * (q[0] * q[0] + q[2] * q[2]) : 1, uz = q ? 2 * (q[1] * q[2] + q[3] * q[0]) : 0
             board[o] = at[0] + ux * lift - anchor[0]; board[o + 1] = at[1] + uy * lift - anchor[1]; board[o + 2] = at[2] + uz * lift - anchor[2]
@@ -2736,6 +2771,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             board[o + 4] = tall * w.wide / w.tall; board[o + 5] = tall
             const sx = (w.slot % SLOTS[0]) * SLOT[0], sy = Math.floor(w.slot / SLOTS[0]) * SLOT[1], W = SLOT[0] * SLOTS[0], H = SLOT[1] * SLOTS[1]
             board[o + 8] = (sx + (SLOT[0] - w.wide) / 2) / W; board[o + 9] = (sy + SLOT[1] - w.tall) / H; board[o + 10] = (sx + (SLOT[0] + w.wide) / 2) / W; board[o + 11] = (sy + SLOT[1]) / H
+            if (preparedWriteVel) plateMotion(`${p.seed}\n${p.name ?? ''}`, w, o, at[0] + ux * lift, at[1] + uy * lift, at[2] + uz * lift, view, aspect, temporal!)
           }
         }
         const local = claimedBySkinned && shoes?.known ? shoes : null
@@ -2812,6 +2848,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       for (const [k, rec] of prevPeople) {
         if (rec.seenTick !== personSeenTick) prevPeople.delete(k)
       }
+      for (const [k, rec] of prevPlates) {
+        if (rec.tick !== personSeenTick) prevPlates.delete(k)
+      }
       preparedSkinned = Boolean(chars?.prepare(to as Parameters<CharacterRenderer['prepare']>[0], view, temporal))
       drawn.people = count; drawn.boxes = n / EACH
       if (!count && !preparedSkinned && !drawnWeapons.length) {
@@ -2827,7 +2866,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       if (boxCount && preparedWriteVel) device.queue.writeBuffer(boxPrevBuf, 0, boxPrevData, 0, boxCount * BOX_PREV_FLOATS)
       if (drawnWeapons.length) device.queue.writeBuffer(weaponInstanceBuffer, 0, weaponFrames, 0, drawnWeapons.length * WEAPON_FRAME)
       if (lies) device.queue.writeBuffer(lain, 0, shade, 0, lies * 8)
-      if (named) device.queue.writeBuffer(boards, 0, board, 0, named * 12)
+      if (named) device.queue.writeBuffer(boards, 0, board, 0, named * BOARD)
       const wrap = (v: number, by: number) => ((v % by) + by) % by
       // No lamp stands in open country: a block whose middle is more than 3.5 km from where the page starts (march.ts lit).
       const town = isTownEye(view.eye[0], view.eye[2])
