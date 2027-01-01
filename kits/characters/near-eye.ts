@@ -155,8 +155,9 @@ const GONE = 2, SOLID = 3.5
 /** What they wear and carry goes when less of them than the first is drawn, and is back when the second has been for so long in a row (seconds): longer for what went again
  *  within `SOON` of being back. A body that breathes and turns by a wall goes from under the one to over the other and back several times a second. */
 const GEAR_GOES = 0.5, GEAR_BACK = 0.75, GEAR_AFTER = 0.5, GEAR_LATER = 1
-/** Whether a weapon is at work in their hands: just fired, or being drawn or changed. Then it is there as soon as they are solid, as a flash out of an empty hand is worse. */
-const atWork = ({ weaponAnim: w }: Person): boolean => Boolean(w && (w.fireAge < 0.2 || w.transition))
+/** Whether what they wear or carry is at work: a beam, a lit blade, a cable, a shot just now, a weapon being drawn or changed, or a jetpack that burns. Then it is there as soon as
+ *  they are solid, as light out of an empty hand is worse. */
+const atWork = (p: Person): boolean => Boolean(p.handWorks || p.weaponAnim?.transition || p.jet !== undefined)
 /** How much of the player's own figure is drawn (the shader's `fade`): by how near the eye is to the head, and from a fifth to all when they have just been shown again. */
 function ownFade(near: NearEye, now: number): number {
   const k = Math.max(0, Math.min(1, (near.off - GONE) / (SOLID - GONE)))

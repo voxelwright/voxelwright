@@ -11,7 +11,7 @@ import * as page from './motion/renderer.ts'
 import { createPack } from '../../engine/page/jetpack-pack.ts'
 import { createWeaponAnimTracker } from '../../engine/page/people.ts'
 import { WEAPON_MESHES } from '../../engine/page/weapon-mesh.ts'
-import { weaponPose } from '../../engine/page/weapon-pose.ts'
+import { weaponPose, weaponWorks } from '../../engine/page/weapon-pose.ts'
 import { createAnimInstance, crowdVariety } from '../characters/character-anim.ts'
 import { CHAR_INST_WGSL, CHAR_WGSL } from '../characters/characters-wgsl.ts'
 import { stepNearEye } from '../characters/near-eye.ts'
@@ -78,11 +78,11 @@ for (const hz of [30, 60]) for (const [what, keys, far, drawn] of [
 
 // Looked up at from behind with a wall 9 or 10 cells off, and nothing of them near the eye: drawn in every frame, jogging along it, or standing with any gun in hand, aimed
 // or not. (By stray influences on a joint, and by one box round the whole of a launcher and its swing, they were not.)
-function gun(c: Course, tool: keyof typeof WEAPON_MESHES, ads: boolean, tracker: ReturnType<typeof createWeaponAnimTracker>, t: number, dt: number, fireAge = Infinity) {
+function gun(c: Course, tool: keyof typeof WEAPON_MESHES, ads: boolean, tracker: ReturnType<typeof createWeaponAnimTracker>, t: number, dt: number, fireAge = Infinity, lit = false) {
   const from = (c.me.feet?.at ?? [0, 0, 0]) as V3, { yaw, pitch } = c.pose, way: V3 = [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)]
   const { anim } = tracker.step({ tool, fireAge, ads, dt, hasSkinnedPlayer: true } as never), target = from.map((v, k) => v + (k === 1 ? 15 : 0) + way[k] * 240) as V3
-  const action = { tool, now: t, saberIgnited: false, saberSwinging: false, saberSwingT: -1, saberSwingSide: 1, saberSwingTime: 0.2, saberRecoverTime: 0.2, laserFiring: false, lastFireTool: null, lastFireAge: Infinity }
-  c.me.weapon = { ...weaponPose(action as never, from, c.me.feet?.yaw ?? 0, way, target, t, ads), model: WEAPON_MESHES[tool], shoulder: ads, ads, anim: anim ?? undefined } as never
+  const action = { tool, now: t, saberIgnited: lit && tool === 'saber', saberSwinging: false, saberSwingT: -1, saberSwingSide: 1, saberSwingTime: 0.2, saberRecoverTime: 0.2, laserFiring: lit && tool === 'laser', lastFireTool: tool, lastFireAge: fireAge }
+  c.me.weapon = { ...weaponPose(action as never, from, c.me.feet?.yaw ?? 0, way, target, t, ads), model: WEAPON_MESHES[tool], shoulder: ads, ads, anim: anim ?? undefined, works: weaponWorks(action as never) } as never
 }
 const armed = (['sixSeven', 'ak47', 'awp', 'rocket', 'laser'] as const).flatMap((tool) => [[tool, false], [tool, true]] as const)
 for (const [tool, ads, way] of [[null, false, 'KeyD'] as const, ...armed.map(([tool, ads]) => [tool, ads, ''] as const)]) {
@@ -166,6 +166,51 @@ for (const [what, ads, shoots] of [['the rifle, not fired', false, false], ['the
     if (solid >= 0 && gear) came = i - solid
   }
   check(hand && (shoots ? came === 1 : came > 20 && came <= 30), `hidden by a wall with ${what}: a shot is from the hand as soon as they are solid (${hand}), and the gun is there ${came} frames later at 60 Hz`)
+}
+
+// What gives off light is not seen without what it comes from: a beam held on, a lit blade, the flames of a jetpack. Run or flown away from the wall with, they are back as soon as the body is solid.
+// (Jumping too: in the air a body has no `weaponAnim`.)
+for (const [what, jumps] of [['laser', false], ['laser', true], ['saber', false], ['jetpack', false]] as const) for (const hz of [30, 60, 120]) {
+  const c = course({ fps: hz, floor: 400, render: page, blocks: wall(4) } as never), tracker = createWeaponAnimTracker(), jet = what === 'jetpack'
+  c.pose.pitch = -0.1
+  if (jet) {
+    c.me.lift = 'jet'; c.me.packed = true
+    page.folk.mounts = () => { packs.step(1 / hz, c.me.chest, c.me.jet); return packs.mounts }
+  }
+  let bare = 0, solid = 0, gone = 0
+  for (let i = 0; i < 3.5 * hz; i++) {
+    const t = i / hz
+    if (jet && i === Math.round(1.5 * hz)) c.me.fly()
+    if (!jet) gun(c, what, false, tracker, t, 1 / hz, Infinity, true)
+    const r = c.step(t >= 1.5 ? ['KeyW', 'ShiftLeft', ...(jumps && t < 1.6 ? ['Space'] : [])] : []), body = r.drawn?.outModel[36] ?? 0, gear = Boolean(page.uploads.get('weapon hand frames'))
+    if (i % 10 === 0) await new Promise((resolve) => setImmediate(resolve))
+    if (t < 1) continue
+    if (!gear) gone++
+    if (body > 0.9999 && (!jet || c.me.jet.on)) { solid++; if (!gear) bare++ }
+    // (The hand is what a beam and a blade are drawn from, and the chest is what the flames are.)
+    else if (!gear && (jet ? c.me.chest : c.me.handR)) bare++
+  }
+  page.folk.mounts = undefined as never
+  check(gone > 0 && solid > hz / 2 && !bare, `hidden by a wall with the ${what} ${jet ? 'lit' : 'on'} and then away from it${jumps ? ', jumping' : ''}, ${hz} Hz: solid in ${solid} frames, and its light there without it in ${bare}`)
+}
+// And swung to and fro by that wall with a beam or a blade on, they come and go no more often than the body itself, from less than half of it to all of it: on a small drift three times at the most.
+for (const tool of ['laser', 'saber'] as const) for (const [gap, pitch, about, by] of [[4, -0.8, -0.926, 0.02], [4, -0.8, -0.94, 0.02], [4, -0.9, -0.95, 0.25], [5, -0.2, -1.14, 0.25]] as const) for (const hz of [30, 60, 120]) {
+  const c = course({ fps: hz, floor: 400, render: page, blocks: wall(gap) } as never), tracker = createWeaponAnimTracker(), yaw = sways(about, by), at: number[] = []
+  let was: boolean | null = null, there = true, swings = 0
+  for (let i = 0; i < 6 * hz; i++) {
+    const t = i / hz
+    c.pose.pitch = pitch; c.pose.yaw = yaw(t)
+    gun(c, tool, false, tracker, t, 1 / hz, Infinity, true)
+    const body = c.step([]).drawn?.outModel[36] ?? 0, stood = there
+    there = there ? body >= 0.5 : body > 0.9999
+    if (t >= 0.5 && there !== stood) swings++
+    const gear = Boolean(page.uploads.get('weapon hand frames'))
+    if (i % 10 === 0) await new Promise((resolve) => setImmediate(resolve))
+    if (t >= 0.5 && was !== null && was !== gear) at.push(t)
+    was = gear
+  }
+  const most = Math.max(0, ...at.map((from) => at.filter((t) => t >= from && t <= from + 1).length))
+  check(by < 0.1 ? at.length <= 3 && most <= 2 : at.length <= swings + 1 && most <= 3, `the ${tool} on, by a wall ${gap} cells behind, the look swinging by ${by} about ${about}, ${hz} Hz: ${at.length} changes, ${most} within a second, and the body's own ${swings}`)
 }
 
 // Out of sight by a wall, and then drawn by something else, as getting into a car is, or put somewhere else: out in the open again they are there, and do not come in from that wall.

@@ -26,6 +26,8 @@ export interface WeaponAction {
   saberRecoverTime: number
   /** Thermal laser currently held on. */
   laserFiring: boolean
+  /** Something else is seen to come from the hand: a blade on its way in, or the cable of a grapple hung at one end. */
+  trails?: boolean
   /** Most recently fired/swung tool and elapsed seconds since it triggered (Infinity if never). */
   lastFireTool: WeaponToolName | null
   lastFireAge: number
@@ -65,6 +67,9 @@ function aimBasis(dir: Vec3): { fwd: V3; right: V3; up: V3 } {
   right = unit(right)
   return { fwd, right, up: cross(right, fwd) }
 }
+
+/** Whether what is in the hand gives off light, or something hangs from it: a beam, a lit blade, a cable, a shot just now. Seen with nothing in the hand, each of them floats (near-eye.ts). */
+export const weaponWorks = (a: WeaponAction): boolean => a.laserFiring || a.saberIgnited || Boolean(a.trails) || a.lastFireTool === a.tool && a.lastFireAge < 0.2
 
 /**
  * Computes the character's upper-body weapon pose (`Doing`) for a third-person figure.

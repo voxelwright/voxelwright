@@ -85,7 +85,7 @@ import type { GpuSmokeGrid } from '../../../../../engine/page/smoke-grid.ts'
 import type { GpuSdfSculpt } from '../../../../../engine/page/sdf-sculpt.ts'
 import { GOLDEN_RPG } from '../../../../../engine/page/weapon-roster.ts'
 import type { GOLDEN_ROCKET_MESH, WEAPON_MESHES as WeaponMeshes, WeaponMesh, WeaponMount } from '../../../../../engine/page/weapon-mesh.ts'
-import type { weaponPose as weaponPoseType } from '../../../../../engine/page/weapon-pose.ts'
+import type { weaponPose as weaponPoseType, weaponWorks as weaponWorksType } from '../../../../../engine/page/weapon-pose.ts'
 import { worldMarks } from '../../../../../engine/page/world-marks.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import type { Core, Went } from '../../../../../engine/page/main/types.ts'
@@ -891,6 +891,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   let weaponHeldFor = 0
   let firstPersonWeapon: WeaponMount | null = null
   let weaponPoseFn: typeof weaponPoseType | null = null
+  let weaponWorksFn: typeof weaponWorksType | null = null
   let weaponMeshes: typeof WeaponMeshes | null = null
   /** The golden launcher's mesh, and whether the launcher last in hand is the golden one (it stays so while it is put away). */
   let goldenMesh: typeof GOLDEN_ROCKET_MESH | null = null
@@ -990,7 +991,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (hasSkinned && tracked.swapCarryTool && weaponMeshes) {
       model = weaponMeshes[tracked.swapCarryTool as ToolName] ?? model
     }
-    me.weapon = { ...poseOut, model: finished(model) ?? model, shoulder: lastShooterTelemetry.active, ads: lastShooterTelemetry.ads, anim: tracked.anim ?? undefined }
+    me.weapon = { ...poseOut, model: finished(model) ?? model, shoulder: lastShooterTelemetry.active, ads: lastShooterTelemetry.ads, anim: tracked.anim ?? undefined, works: weaponWorksFn?.(act) }
   }
 
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
@@ -1035,8 +1036,9 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         made.light(s.sun, s.day)
       }))
 
-  const openCombatToolsPass = () => Promise.all([deps.loadCombat(), import('../../../../../engine/page/weapon-pose.ts'), import('../../../../../engine/page/weapon-mesh.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { WEAPON_MESHES, GOLDEN_ROCKET_MESH }]) => {
+  const openCombatToolsPass = () => Promise.all([deps.loadCombat(), import('../../../../../engine/page/weapon-pose.ts'), import('../../../../../engine/page/weapon-mesh.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose, weaponWorks }, { WEAPON_MESHES, GOLDEN_ROCKET_MESH }]) => {
     weaponPoseFn = weaponPose
+    weaponWorksFn = weaponWorks
     weaponMeshes = WEAPON_MESHES
     goldenMesh = GOLDEN_ROCKET_MESH
     return createCombatTools(device, gpu.sceneFormat, {

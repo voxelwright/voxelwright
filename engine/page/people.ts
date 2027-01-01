@@ -402,6 +402,8 @@ export interface Person {
   moveName?: string
   /** Live weapon equip/aim/fire/swap state (`combat-spells.ts`) for skinned combat animations and held-prop visibility. */
   weaponAnim?: PersonWeaponAnim
+  /** What is in their hand gives off light or has something hung from it (weapon-pose.ts `weaponWorks`), in the air too, where there is no `weaponAnim`. */
+  handWorks?: boolean
   /** What the player's own body is climbing or going over (traverse.ts, #2498): the clip, how far into it, and where each hand holds (world cells). `at` is then where its feet would be if it stood. */
   climbing?: { readonly take: TakeName; readonly t: number; readonly left: Hold | null; readonly right: Hold | null }
   /** Somebody else's vault, as a shared world tells it (`figure-told.ts`). */
