@@ -83,6 +83,8 @@ export interface WeaponHolder {
   handBack: Vec3
   /** Character facing yaw (radians, 0 north / -Z). */
   yaw: number
+  /** The hand as it is drawn in this frame (`Person.handDrawn`: 12 floats as `handR`), where that is not the one above. Flash and tracer leave its gun; the round does not. */
+  drawn?: ArrayLike<number> | null
 }
 
 /** What the rifle's vehicle probes found for one round, resolved once before damage and effects (#2266). */

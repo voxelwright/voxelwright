@@ -1347,16 +1347,17 @@ if (existsSync(shippedManifest)) {
         for (let i = 0; i < 180; i++) {
           const t = i / 60, v = crouch && t < 1.2 ? 0 : spd
           z -= v / 60
-          stepCharacterAnim(inst, {
+          const who = {
             at: [0, 0, z], yaw: 0, seed: 1, own: true,
             walking: v > 0 ? 1 : 0, running: run, pace: v, crouching: crouch,
             weaponAnim: { tool, ads: false, fireAge: Infinity },
             weaponMesh: WEAPON_MESHES[tool], handR,
-          }, [0, 0, 0], t)
+          }
+          stepCharacterAnim(inst, who, [0, 0, 0], t)
           if (i < 60 || i % 10 !== 0) continue
           body.pose(inst.currJoints, inst.outModel, [0, 0, 0])
           for (const p of pts) {
-            const o = body.into(out(handR, p), ownArm)
+            const o = body.into(out(who.handDrawn ?? handR, p), ownArm)
             if (o.part) {
               const cm = o.deep * 10
               if (cm > worstCm) worstCm = cm

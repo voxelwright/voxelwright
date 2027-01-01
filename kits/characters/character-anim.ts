@@ -47,7 +47,7 @@ import type { DrawnJoints } from '../../engine/page/character-renderer.ts'
 import { skinShoes, surface as shoeSurface } from './shoe-contacts.ts'
 import { TAKES } from './climb-clips.ts'
 import { climbOver } from './character-climb.ts'
-import { createWeaponHold, dropHold, holdWeapon, placeHeld, straighten, type WeaponHold } from './weapon-hold.ts'
+import { byStillHand, createWeaponHold, dropHold, holdWeapon, placeDrawn, placeHeld, straighten, swingArm, swingBlends, swingLeaves, type WeaponHold } from './weapon-hold.ts'
 import { RISES, type RiseTake } from './character-rise.ts'
 import {
   forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, qrot, quatFromMat, rotateNodeModelAxis, solveLeg, solveTwoBone,
@@ -403,6 +403,8 @@ interface HeldShoe {
   quick: boolean
   /** How high the step has it (world cells). */
   up: number
+  /** The ground last asked for under it and the body's own height then (world), and how far it is still behind ground that stepped up (`risesWith`). */
+  floor: number; bodyAt: number; behind: number
 }
 
 /**
@@ -564,7 +566,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     treads: 0, shoeUp: [0, 0],
     offX: 0,
     offZ: 0,
-    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0 }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0 }],
+    shoes: [{ on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0, floor: NaN, bodyAt: NaN, behind: 0 }, { on: false, x: 0, z: 0, byX: 0, byZ: 0, step: 0, fromX: 0, fromZ: 0, quick: false, up: 0, floor: NaN, bodyAt: NaN, behind: 0 }],
     beforeShoes: new Float32Array(24),
     toesAt: new Float64Array(6),
     toesGo: new Float64Array(6),
@@ -1597,6 +1599,7 @@ export function snapshotPose(
   // A whole-body blend already starts from the lowered hips in outT.
   if (mask === null) inst.settleDrop = 0
   requestPoseInertialize(inst.inertializer, inst.outT, inst.outR, inst.outS, duration, mask, blendModel)
+  swingLeaves(inst)
 }
 
 const SNAP_MODEL_SCRATCH = new Float32Array(16)
@@ -1692,6 +1695,27 @@ function sampleFootGround(
   probe(tx, tz, 1)
   if (!hits) return 0
   return Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (best - py) / scale))
+}
+
+/** How fast a shoe that stands goes up with ground that steps up under it (world cells a second): a cell in five frames of sixty. */
+const COMES_UP = 12
+/** The steepest road (rise over run) that counts as level there. A steeper one has no step in it, only its own climb from one shoe to the other. */
+const ROAD_LEVEL = 0.05
+
+/** A shoe that stands goes up over a few frames, not in one, where the ground asked for under its take's shoe steps up (#2962): it did, by up to
+ * 12 cm, as the take or the heel crossed the edge of a kerb beside it. `d` is that ground over the body's own (model cells). Only how far the shoe
+ * is still behind it is kept, and that runs out: whatever the ground is, the shoe is on it within a twelfth of a second. */
+function risesWith(inst: CharacterAnimInstance, p: Person, k: 0 | 1, d: number, scale: number, dt: number, anew: boolean): number {
+  const shoe = inst.shoes[k], y = p.at[1], now = y + d * scale
+  if (anew || !inst.matched || p.aloft || !shoe.on || !(inst.matcher!.now.contacts & SHOE_CONTACT[k])) shoe.behind = 0
+  else {
+    // (Not ground that lifts the body too, nor a body that steps down beside the shoe.)
+    const up = Math.min(now - shoe.floor, now - y - (shoe.floor - shoe.bodyAt))
+    shoe.behind = Math.max(0, shoe.behind - COMES_UP * dt)
+    if (Math.abs(up) > ROAD_OFF) shoe.behind = Math.max(0, Math.min(1, shoe.behind + up))
+  }
+  shoe.floor = now; shoe.bodyAt = y
+  return d - shoe.behind / scale
 }
 
 /**
@@ -1876,10 +1900,10 @@ function adjustPose(
       const py = p.at[1]
       const cosYaw = Math.cos(inst.facing), sinYaw = Math.sin(inst.facing)
       FOOT_ENDS.fill(NaN)
-      const dL = p.footGroundL !== undefined
+      const askL = p.footGroundL !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundL - py) / scale))
         : p.footGround ? sampleFootGround(wm, rig.legL[2], rig.toeL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround, 0, 0, FOOT_ENDS, 0) : 0
-      const dR = p.footGroundR !== undefined
+      const askR = p.footGroundR !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundR - py) / scale))
         : p.footGround ? sampleFootGround(wm, rig.legR[2], rig.toeR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround, 0, 0, FOOT_ENDS, 2) : 0
 
@@ -1894,6 +1918,8 @@ function adjustPose(
       // A swinging shoe's own height takes it over a kerb. A road that climbs is under it all the way: there it keeps that
       // height over the road, and lies along it.
       const along = !!p.footMotion && roadUnder(inst, p)
+      const anew = snapImmediate || teleported || along && Math.hypot(road[3], road[4]) > ROAD_LEVEL
+      const dL = risesWith(inst, p, 0, askL, scale, dt, anew), dR = risesWith(inst, p, 1, askR, scale, dt, anew)
       const climb = (node: number): number => road[0] + road[1] * wm[node * 16 + 12] + road[2] * wm[node * 16 + 14]
       const atL = climb(rig.legL[2]), atR = climb(rig.legR[2])
       const overL = dL - Math.max(atL, rig.toeL < 0 ? atL : climb(rig.toeL)), overR = dR - Math.max(atR, rig.toeR < 0 ? atR : climb(rig.toeR))
@@ -3768,9 +3794,17 @@ function keepLandedSoles(inst: CharacterAnimInstance, p: Person, anchor: ArrayLi
   }
   if (landed.lift[0] < 0 && landed.lift[1] < 0) landed.y = NaN
   if (lifted) {
-    forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
+    // (Only the legs: the arms are drawn where `swingArm` laid them, which is not in `localR`.)
+    forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm, legNodes(inst.asset, rig.legL[0], rig.legR[0]))
     writeJointPalette(inst)
   }
+}
+const legs = new WeakMap<CharacterAsset, number[]>()
+/** The joints of both legs with all that hangs on them, each after the one it hangs on. */
+function legNodes(asset: CharacterAsset, left: number, right: number): number[] {
+  let all = legs.get(asset)
+  if (!all) { all = []; for (const n of asset.evalOrder) if (n === left || n === right || all.includes(asset.nodes[n].parent)) all.push(n); legs.set(asset, all) }
+  return all
 }
 
 /** Clearance above `cabin.floorY` (world cells) so seated shoes rest on the footwell carpet and stay clear of the underbody tray. */
@@ -3925,7 +3959,8 @@ export function stepCharacterRootOnly(
   inst.wasInCar = Boolean(p.inCar)
 
   // Rebuild world-space weapon hand attachment from the held worldMats + updated model matrix (zero bone resampling).
-  if (!placeHeld(inst, p, anchor)) updateRightHandAttachment(inst, p, anchor, inst.lastSidearmCarry, 1)
+  if (!placeHeld(inst, p, anchor)) byStillHand(inst, () => updateRightHandAttachment(inst, p, anchor, inst.lastSidearmCarry, 1))
+  placeDrawn(inst, p, anchor)
   updateChestAttachment(inst, p, anchor)
 
   return {
@@ -4376,6 +4411,7 @@ export function stepCharacterAnim(
     inst.snapElapsed = inst.snapDuration
     inst.modelBlendElapsed = inst.modelBlendDuration
   } else {
+    swingBlends(inst, dt, hasTargetVel && !ragOn ? inst.inertializer.targetVelR : null)
     if (inst.inertializer.pending) {
       if (ragOn) hasTargetVel = false
       commitPoseInertializer(
@@ -4500,6 +4536,7 @@ export function stepCharacterAnim(
   if (lodTier === 0 && !override?.clip && !ragOn && HELD_IN.has(inst.activeState)) holdWeapon(inst, p, anchor, dt, snapImmediate || teleported)
   else dropHold(inst.hold)
   const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt
+  swingArm(inst, dt, snapImmediate || teleported, poseDt)
   if (inst.hasOut && !snapImmediate && !teleported && poseDt > 1e-4) {
     recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))
   } else if (!inst.hasOut || snapImmediate || teleported) {
@@ -4537,6 +4574,7 @@ export function stepCharacterAnim(
   inst.prevAnchor[2] = anchor[2]
 
   placeHeld(inst, p, anchor)
+  placeDrawn(inst, p, anchor)
   updateChestAttachment(inst, p, anchor)
   ;(p as { at: Person['at'] }).at = pageAt
 
