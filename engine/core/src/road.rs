@@ -36,6 +36,20 @@ fn knot(packs: &[Pack], x: i32, z: i32, upper: bool) -> f32 {
         })
 }
 
+/// The knot nearest a point of column `v`, and how far past it the point is (knots). A column represents its centre, not the
+/// north-west corner.
+fn nearest_knot(v: i32, f: f32) -> (i32, f32) {
+    let base = (v + 5).div_euclid(STEP) * STEP;
+    let t = ((v - base) as f32 + f - 0.5) * 0.1;
+    let shift = (t + 0.5).floor();
+    (base + shift as i32 * STEP, t - shift)
+}
+
+/// The knots the fit round (cx, cz) is made from, row by row. Whoever asks whether it can be made asks for these (#3167).
+fn fitted(cx: i32, cz: i32) -> impl Iterator<Item = [i32; 2]> {
+    (-2..=2).flat_map(move |j| (-2..=2).map(move |i| [cx + i * STEP, cz + j * STEP]))
+}
+
 // The survey rounds elevations to 10 cm. A constant 5% hill therefore
 // alternates flat and 10% even with continuous interpolation. Filter that
 // two-sample ripple before fitting, preserving planes and leaving sharp
@@ -147,23 +161,81 @@ pub const PAVING: Kind = kinds::kind(kinds::CONCRETE, kinds::grey(5));
 // the survey confirms both sides and the live tile still owns its top.
 pub const COPING: Kind = kinds::kind(kinds::CONCRETE, kinds::grey(7));
 
+/// The height of a surface, what water it sheds, and its slope along x and z.
+type Graded = (f32, f32, [f32; 2]);
+
 /// Keep the full kind. A sidewalk, a yard, a wall and loose concrete share
 /// a material. The live ray has to meet the original course at the right
 /// height. Feet and tyres use Place coordinates, the survey uses pack cells.
-pub fn profile_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+pub fn profile_on(laid: Kind, cell: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+    graded_on(laid, cell, fx, fz).map(|(h, runoff, _)| (h, runoff))
+}
+
+/// `profile_on`, and how steep the surface is there: cells up for each cell along x and along z. A kerb is a step on it
+/// and no slope, and so is one lowered to the road, though that one is a short ramp: its few centimetres are left out. What
+/// is level to one in ten thousand is level, whatever its weights round to, and so is what has no slope that makes sense.
+pub fn graded_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<Graded> {
     if kinds::rubble(laid) || laid & (kinds::CHARGED | kinds::POLISHED) != 0 {
         return None;
     }
     let origin = world_source::origin();
     let cell = origin.local_to_pack(x, y, z);
-    let (h, runoff) = match kinds::material(laid) {
+    let (h, runoff, slope) = match kinds::material(laid) {
         kinds::ASPHALT => surveyed(cell, fx, fz, laid).or_else(|| on_deck(cell, fx, fz)),
         kinds::CONCRETE => on_deck(cell, fx, fz).or_else(|| surveyed(cell, fx, fz, laid)),
         kinds::EARTH | kinds::ROCK | kinds::SAND => surveyed(cell, fx, fz, laid),
         kinds::PLASTER => on_deck(cell, fx, fz),
         _ => None,
     }?;
-    Some((h - origin.origin_cells[1] as f32, runoff))
+    let level = slope[0].abs().max(slope[1].abs()) < 1e-3;
+    let sane = slope.iter().all(|s| s.abs() < 1e3); // (Neither is NaN.)
+    let grade = if level || !sane { [0.0; 2] } else { slope.map(|s| s * 0.1) };
+    Some((h - origin.origin_cells[1] as f32, runoff, grade))
+}
+
+/// How steep the ground is at (x, z) where the finest survey does not say: near the edge of what has come of it, and on the
+/// coarse tile a player runs on while the fine one is late or has failed.
+pub fn coarse_grade(x: i32, z: i32, fx: f32, fz: f32) -> Option<[f32; 2]> {
+    let [px, _, pz] = world_source::origin().local_to_pack(x, 0, z);
+    let known = STATE.with(|s| state_with_ref(&s.packs, |packs| {
+        fitted(nearest_knot(px, fx).0, nearest_knot(pz, fz).0).all(|[x, z]| knot(packs, x, z, false) != MISSING)
+    }));
+    if known { None } else { hill_grade(x, z) }
+}
+
+/// How steep the ground is at (x, z), whatever lies on it: from the heights that are held a metre to each side. Where one is
+/// not, nothing is known.
+pub fn hill_grade(x: i32, z: i32) -> Option<[f32; 2]> {
+    let [x, _, z] = world_source::origin().local_to_pack(x, 0, z);
+    STATE.with(|s| state_with_ref(&s.packs, |packs| {
+        let high = |x, z| pick(packs, x, z, 1).map(|p| p.ground_height(x, z));
+        let by = |dx, dz| Some((high(x + dx, z + dz)? - high(x - dx, z - dz)?) / (2 * STEP) as f32);
+        Some([by(STEP, 0)?, by(0, STEP)?])
+    }))
+}
+
+/// How steep the hill is `by` cells from the corner of column (x, z), whatever lies on it: as the fit under a road has it, or
+/// from the heights that are held (`hill_grade`) where the finest survey is not there for a fit.
+pub fn hill_from(x: i32, z: i32, by: [f32; 2]) -> Option<[f32; 2]> {
+    let [(x, fx), (z, fz)] = [(x, by[0]), (z, by[1])].map(|(v, by)| (v + by.floor() as i32, by - by.floor()));
+    let [px, _, pz] = world_source::origin().local_to_pack(x, 0, z);
+    let fine = STATE.with(|s| state_with_ref(&s.packs, |packs| {
+        let p = pick(packs, px, pz, 1).filter(|p| p.gstep == STEP)?;
+        let ((cx, tx), (cz, tz)) = (nearest_knot(px, fx), nearest_knot(pz, fz));
+        let raw = knots_round(packs, p, cx, cz, p.upper_side(px, pz) > 0);
+        fit(&raw, weights(tx), weights(tz), raw[12]).map(|(_, slope)| slope.map(|s| s * 0.1))
+    }));
+    fine.or_else(|| hill_grade(x, z))
+}
+
+/// Whether the map has a stair in the column at (x, z): level treads, whatever the survey's fit makes of them.
+pub fn treads(x: i32, z: i32) -> bool {
+    let [x, _, z] = world_source::origin().local_to_pack(x, 0, z);
+    let marked = STATE.with(|s| state_with_ref(&s.packs, |packs| pick(packs, x, z, 1).is_some_and(|p| p.cell(x, z).is_some_and(|k| p.tread(k)))));
+    marked || {
+        let (heroes, n) = super::query::heroes_at(x, z, 1);
+        super::query::tread_ground(&heroes[..n as usize]).is_some()
+    }
 }
 
 /// How fast water runs off a grade, by its square (a cell a metre is 1).
@@ -174,7 +246,7 @@ fn runoff(grade2: f32) -> f32 {
 /// A bridge that is told by its shapes (`landmarks::deck_top_m`) has its cells a step high at a time and its roadway
 /// as smooth as it was built: the page draws that, and a wheel rolls on it. Only the top cell of a column stands for it,
 /// the one whose upper side is nearest its height at the column's middle: where that one is gone, the next is a hole's floor.
-fn on_deck([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+fn on_deck([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<Graded> {
     let (heroes, n) = super::query::heroes_at(x, z, 1);
     heroes.iter().take(n as usize).flatten().find_map(|(h, u, w)| {
         let [c, s] = h.along;
@@ -183,8 +255,13 @@ fn on_deck([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
         let (dx, dz) = ((fx - 0.5) * 0.1, (fz - 0.5) * 0.1);
         let (u, w) = (u + dx * c + dz * s, w + dz * c - dx * s);
         let here = top(u, w)?;
-        let rise = top(u + 1.0, w).map_or(0.0, |ahead| ahead - here);
-        Some((here, runoff(rise * rise)))
+        let ahead = top(u + 1.0, w).map(|ahead| ahead - here);
+        let rise = ahead.unwrap_or(0.0);
+        // By the metre, along it and across. At its end or its edge, off what is behind.
+        let along = ahead.or_else(|| top(u - 1.0, w).map(|behind| here - behind)).unwrap_or(0.0);
+        let side = |by: f32| top(u, w + by).map(|beside| (beside - here) / by);
+        let across = side(0.5).or_else(|| side(-0.5)).unwrap_or(0.0);
+        Some((here, runoff(rise * rise), [along * c - across * s, along * s + across * c]))
     })
 }
 
@@ -219,8 +296,60 @@ fn limit_walk(raw: &[f32; 25], x: f32, z: f32, h: &mut f32, slope: &mut [f32; 2]
     }
 }
 
+/// The heights the fit round (cx, cz) is made from, `MISSING` where none is held.
+#[inline]
+fn knots_round(packs: &[Pack], p: &Pack, cx: i32, cz: i32, upper: bool) -> [f32; 25] {
+    // One extra knot on each side filters the 3x3 fit. Interior
+    // patches read five short runs directly out of the metre grid.
+    let (x0, z0) = (cx - 2 * STEP, cz - 2 * STEP);
+    let mut raw = [0.0; 25];
+    if p.holds(x0, z0)
+        && p.holds(cx + 2 * STEP, cz + 2 * STEP)
+        && (x0 - p.gx0) % STEP == 0
+        && (z0 - p.gz0) % STEP == 0
+    {
+        let base = ((z0 - p.gz0) / STEP * p.gw + (x0 - p.gx0) / STEP) as usize;
+        for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
+            let start = base + j * p.gw as usize;
+            for (i, v) in row.iter_mut().enumerate() {
+                *v = p.course_sample(start + i, upper) + 1.0;
+            }
+        }
+    } else {
+        for (v, [x, z]) in raw.iter_mut().zip(fitted(cx, cz)) {
+            *v = knot(packs, x, z, upper);
+        }
+    }
+    raw
+}
+
+/// The height and the slope (cells for each knot) of the spline through `raw`, whose slope is taken from heights over `y`.
+#[inline]
+fn fit(raw: &[f32; 25], wx: [f32; 3], wz: [f32; 3], y: f32) -> Option<(f32, [f32; 2])> {
+    let mut h = 0.0;
+    let mut slope = [0.0; 2];
+    let derivative = |w: [f32; 3]| {
+        let t = w[2] - w[0];
+        [t - 0.5, -2.0 * t, t + 0.5]
+    };
+    let (dx, dz) = (derivative(wx), derivative(wz));
+    for (j, b) in wz.into_iter().enumerate() {
+        for (i, a) in wx.into_iter().enumerate() {
+            let y0 = filtered(raw, 6 + j * 5 + i, 5);
+            if y0 == MISSING {
+                return None;
+            }
+            h += a * b * y0;
+            let dy = y0 - y;
+            slope[0] += dx[i] * b * dy;
+            slope[1] += a * dz[j] * dy;
+        }
+    }
+    Some((h, slope))
+}
+
 /// Differentiate the same continuous spline used for contact, including between metre knots.
-pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Option<(f32, f32)> {
+pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Option<Graded> {
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
         if p.gstep != STEP { return None; }
@@ -244,39 +373,9 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
                 return None;
             }
         }
-        // A column represents its centre, not the north-west corner.
-        let axis = |v: i32, f: f32| {
-            let base = (v + 5).div_euclid(STEP) * STEP;
-            let t = ((v - base) as f32 + f - 0.5) * 0.1;
-            let shift = (t + 0.5).floor();
-            (base + shift as i32 * STEP, weights(t - shift))
-        };
-        let (cx, wx) = axis(x, fx);
-        let (cz, wz) = axis(z, fz);
-        // One extra knot on each side filters the 3x3 fit. Interior
-        // patches read five short runs directly out of the metre grid.
-        let (x0, z0) = (cx - 2 * STEP, cz - 2 * STEP);
-        let upper = side > 0;
-        let mut raw = [0.0; 25];
-        if p.holds(x0, z0)
-            && p.holds(cx + 2 * STEP, cz + 2 * STEP)
-            && (x0 - p.gx0) % STEP == 0
-            && (z0 - p.gz0) % STEP == 0
-        {
-            let base = ((z0 - p.gz0) / STEP * p.gw + (x0 - p.gx0) / STEP) as usize;
-            for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
-                let start = base + j * p.gw as usize;
-                for (i, v) in row.iter_mut().enumerate() {
-                    *v = p.course_sample(start + i, upper) + 1.0;
-                }
-            }
-        } else {
-            for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
-                for (i, v) in row.iter_mut().enumerate() {
-                    *v = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP, upper);
-                }
-            }
-        }
+        let ((cx, tx), (cz, tz)) = (nearest_knot(x, fx), nearest_knot(z, fz));
+        let (wx, wz) = (weights(tx), weights(tz));
+        let raw = knots_round(packs, p, cx, cz, side > 0);
         if walk || ground {
             // The fitted plane continues *under* a steep bank. A step,
             // apron or terrace may sit on uncut ground above it. Check
@@ -289,25 +388,7 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
                 return None;
             }
         }
-        let mut h = 0.0;
-        let mut slope = [0.0; 2];
-        let derivative = |w: [f32; 3]| {
-            let t = w[2] - w[0];
-            [t - 0.5, -2.0 * t, t + 0.5]
-        };
-        let (dx, dz) = (derivative(wx), derivative(wz));
-        for (j, b) in wz.into_iter().enumerate() {
-            for (i, a) in wx.into_iter().enumerate() {
-                let y0 = filtered(&raw, 6 + j * 5 + i, 5);
-                if y0 == MISSING {
-                    return None;
-                }
-                h += a * b * y0;
-                let dy = y0 - y as f32;
-                slope[0] += dx[i] * b * dy;
-                slope[1] += a * dz[j] * dy;
-            }
-        }
+        let (mut h, mut slope) = fit(&raw, wx, wz, y as f32)?;
         if walk || ground {
             limit_walk(&raw, wx[2] - wx[0], wz[2] - wz[0], &mut h, &mut slope);
             if walk {
@@ -318,7 +399,7 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
         if ground && grade2 >= 26.0 {
             return None;
         }
-        (walk || (h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff(grade2)))
+        (walk || (h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff(grade2), slope))
     }))
 }
 

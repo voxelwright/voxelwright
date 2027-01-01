@@ -47,7 +47,7 @@ export interface PersonShadowDeps {
   readonly far: Link | null
   readonly mover: { postMessage(ask: Ask): void }
   readonly mainBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
-  readonly core: Pick<Core, 'memory' | 'world_kind' | 'world_clear_way' | 'world_columns' | 'roof_at'>
+  readonly core: Pick<Core, 'memory' | 'world_kind' | 'world_clear_way' | 'world_columns' | 'world_road_top' | 'roof_at'>
   readonly getInner: () => object
   readonly world: Pick<World, 'done' | 'onCoreReverted'>
   readonly folk: People
@@ -261,6 +261,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
       const fn = core.world_clear_way
       return fn ? fn(hx, hy, hz, ox, oy, oz) : -1
     },
+    roadTop: (x, z, top) => core.world_road_top?.(x, z, top) ?? top,
     columns: (x, y0, z, dx, dz, steps, lanes, gap) => {
       const at = core.world_columns?.(x, y0, z, dx, dz, steps, lanes, gap)
       return at ? wasmView(Uint32Array, core.memory, at, steps * lanes * 3) : null
