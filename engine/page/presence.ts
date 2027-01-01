@@ -94,7 +94,7 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
     acts.hear(actTold(who.act) ?? undefined, Math.abs((who.t ?? NaN) - clock) < 86_400_000 ? who.t! : clock)
     if (o && isSkin(who.skin)) o.skin = who.skin
     if (o) { o.who = who; o.person.seed = seed; o.heard = performance.now() }
-    else others.set(who.by, { glance: 0, who, track, acts, person: { at: track.at, yaw: 0, seed }, skin: isSkin(who.skin) ? who.skin : SF_PLAYER_SKIN, now: { move: REST, t: 0 }, then: { move: REST, t: 0 }, struck: { t: 0, way: [0, 0, 0] }, stride: who.stride ?? 0, walking: 0, down: 0, flinch: 0, heard: performance.now(), says: '', until: 0, pace: 0, doing: null, before: null })
+    else others.set(who.by, { glance: 0, who, track, acts, person: { at: track.at, yaw: 0, seed, who: who.by }, skin: isSkin(who.skin) ? who.skin : SF_PLAYER_SKIN, now: { move: REST, t: 0 }, then: { move: REST, t: 0 }, struck: { t: 0, way: [0, 0, 0] }, stride: who.stride ?? 0, walking: 0, down: 0, flinch: 0, heard: performance.now(), says: '', until: 0, pace: 0, doing: null, before: null })
   }
   /** A body's move as it was last told: a new setting takes over from the one before; told of none, it comes to rest from whatever it was in. */
   const moved_ = (o: Other) => {
