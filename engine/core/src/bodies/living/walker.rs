@@ -194,24 +194,30 @@ const LOOKS_ON: f32 = 20.0;
 /// The slope of the hill that bare cells follow: boards on a road, what a blast left of one (#3167). No survey smooths them,
 /// yet under a runner they go down as the road does, and a leg that braked for a level floor at each of them would throw the
 /// body off. So where the hill has gone a cell and a half down or up, the way the leg goes (`v`), they have to lie as far off
-/// the survey as `cell` does. A level floor or a step does not, and has no slope.
+/// the survey as `cell` does. A level floor or a step does not, and has no slope. Nor has a stair of the map's own, or cells
+/// where the survey itself goes no further up or down.
 fn hill_under(ground: &mut Ground, [x, y, z]: [i32; 3], fx: f32, fz: f32, v: V) -> Option<[f32; 2]> {
     let survey = |x, z| StreamedPackSource.ground(x, z);
     let top = survey(x, z);
     let off = y - top;
-    if off.abs() > OFF_HILL {
+    if off.abs() > OFF_HILL || crate::bay::road::treads(x, z) {
         return None;
     }
     let road = crate::kinds::kind(crate::kinds::ASPHALT, crate::kinds::OWN);
-    let (.., grade) = crate::bay::road::graded_on(road, [x, top, z], fx, fz)?;
-    let far = 1.5 / (v[0] * grade[0] + v[2] * grade[1]).abs(); // (seconds)
+    let grade = crate::bay::road::graded_on(road, [x, top, z], fx, fz).map(|g| g.2).or_else(|| crate::bay::road::coarse_grade(x, z))?;
+    let rises = v[0] * grade[0] + v[2] * grade[1];
+    let far = 1.5 / rises.abs(); // (seconds)
     let on = [v[0] * far, v[2] * far];
     let tells = on[0].hypot(on[1]) <= LOOKS_ON; // (Not of one who stands, or runs along the hill.)
     if !tells {
         return None;
     }
     let (x, z) = (x + on[0].round() as i32, z + on[1].round() as i32);
-    let y = survey(x, z) + off;
+    let there = survey(x, z);
+    if (there - top) as f32 * rises.signum() < 1.0 {
+        return None;
+    }
+    let y = there + off;
     (ground.solid_no_alloc(x, y, z) && !ground.solid_no_alloc(x, y + 1, z)).then_some(grade)
 }
 

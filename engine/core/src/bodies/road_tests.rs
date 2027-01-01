@@ -20,49 +20,38 @@ pub(super) fn ground(height: impl Fn(f32, f32) -> i16, lines: &[[i32; 5]]) -> St
     surfaced(height, lines, 0)
 }
 
-/// The same, all of one class: 0 for a road, 1 for a pavement, which lies a kerb higher.
-fn surfaced(height: impl Fn(f32, f32) -> i16, lines: &[[i32; 5]], class: u8) -> Street {
-    crate::bay::clear();
-    let street = Street;
+fn put(bytes: &[u8]) {
+    let ptr = crate::bay::room(bytes.len());
+    // SAFETY: room reserves this many writable bytes in the thread-local input.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+    }
+}
+
+/// A tile of the survey from (x0, 0), with a height every `step` cells: 10 in the finest, 20 in the next.
+fn tile(height: &impl Fn(f32, f32) -> i16, class: u8, x0: i32, step: i32) {
     let mut bytes = Vec::new();
-    for w in [
-        0x3159_4142i32,
-        0,
-        0,
-        1000,
-        10,
-        101,
-        0,
-        0,
-        5,
-        201,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ] {
+    for w in [0x3159_4142i32, x0, 0, step * 100, step, 101, x0, 0, step / 2, 201, x0, 0, 0, 0, 0, 0] {
         bytes.extend(w.to_le_bytes());
     }
-    for (size, stride) in [(101, 1), (201, 2)] {
+    for (size, by) in [(101, step), (201, step / 2)] {
         for i in 0..size * size {
-            let [x, z] = [i % size, i / size].map(|v| v as f32 / stride as f32);
+            let [x, z] = [x0 + i % size * by, i / size * by].map(|v| v as f32 / 10.0);
             bytes.extend(height(x, z).to_le_bytes());
         }
     }
     bytes.resize(bytes.len() + 201 * 201, class);
     bytes.resize(bytes.len() + 201 * 201, 0); // no tint
-    let put = |bytes: &[u8]| {
-        let ptr = crate::bay::room(bytes.len());
-        // SAFETY: room reserves this many writable bytes in the thread-local input.
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-        }
-    };
     put(&bytes);
     assert!(crate::bay::load() > 0);
-    bytes.clear();
+}
+
+/// The same, all of one class: 0 for a road, 1 for a pavement, which lies a kerb higher, 65 for a stair of the map.
+fn surfaced(height: impl Fn(f32, f32) -> i16, lines: &[[i32; 5]], class: u8) -> Street {
+    crate::bay::clear();
+    let street = Street;
+    tile(&height, class, 0, 10);
+    let mut bytes: Vec<u8> = Vec::new();
     for w in [0x4b52_414d, 0, lines.len() as i32]
         .iter()
         .chain(lines.iter().flatten())
@@ -377,6 +366,108 @@ fn a_level_floor_off_a_hill_has_no_slope() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Someone who stands at (x, 500) and then sprints along x: where their feet are and how fast they go, and whether anything is under them.
+fn sprint(bodies: &mut Bodies, x: i32, top: i32, steps: i32) -> Vec<(V, V, bool)> {
+    let id = person(bodies, [x, top + 5, 500], 70.0);
+    (0..steps).map(|step| {
+        bodies.walk(id, 0.0, if step < 180 { 0.0 } else { 1.0 }, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(STEP);
+        let b = the(bodies, id);
+        let live = b.live.as_ref().unwrap();
+        (add(spot(bodies, id), sub(live.feet[0].at, b.com)), b.vel, live.on > 0)
+    }).collect()
+}
+
+/// The most steps on end with nothing under them, of those that `within` says.
+fn longest_in_air(run: &[(V, V, bool)], within: impl Fn(f32) -> bool) -> i32 {
+    let (mut air, mut longest) = (0, 0);
+    for (at, _, on) in run {
+        air = if *on || !within(at[0]) { 0 } else { air + 1 };
+        longest = longest.max(air);
+    }
+    longest
+}
+
+/// A stair of the map is level treads and no road (#3167): on it a runner goes just as on the same treads where no survey is near.
+#[test]
+fn a_stair_of_the_map_has_no_slope() {
+    for percent in [-30, -22, -15, 15, 22, 30] {
+        let height = |x: f32, _| (230.0 + percent as f32 * 0.1 * (x - 40.0)).round() as i16;
+        let (tops, real) = {
+            let _street = surfaced(height, &[], 65);
+            let mut bodies = Bodies::new();
+            let tops: Vec<i32> = (150..800).map(|x| bodies.ground.under(x, 400, 501, 400)).collect();
+            (tops, sprint(&mut bodies, 200, height(20.0, 0.0) as i32, 850))
+        };
+        let _street = ground(|_, _| 0, &[]);
+        let mut bodies = Bodies::new();
+        bodies.change_boxes((150..).zip(&tops).map(|(x, top)| column(x, top - 20, *top, BOARDS)).collect());
+        let built = sprint(&mut bodies, 200, height(20.0, 0.0) as i32, 850);
+        let apart = real.iter().zip(&built).map(|(a, b)| {
+            let (by, faster) = (sub(a.0, b.0), sub(a.1, b.1));
+            dot(by, by).sqrt().max(dot(faster, faster).sqrt())
+        }).fold(0.0, f32::max);
+        let (at, v, _) = real[849];
+        eprintln!("{percent}% stair of the map: at {:.2} {:.2} going {:.2} {:.2}, built at {:.2}; {apart:.4} apart at most", at[0], at[1], v[0], v[1], built[849].0[0]);
+        assert!(apart < 0.01, "{percent}%: {apart:.3} from the same treads without a survey");
+    }
+}
+
+/// A level floor stays level over a hill that ends under it, whether it lies on the survey or in a trench.
+#[test]
+fn a_level_floor_over_a_bend_in_the_survey_has_no_slope() {
+    for percent in [-30, -22, -15, 15, 22, 30] {
+        for top in [231, 229] {
+            let _street = ground(|x, _| (230.0 + percent as f32 * 0.1 * (x - 40.0).min(0.0)).round() as i16, &[]);
+            let mut bodies = Bodies::new();
+            bodies.change_boxes((120..800).flat_map(|x| level(x, top)).collect());
+            let run = sprint(&mut bodies, 200, top, 850);
+            let off = run[180..].iter().map(|(at, ..)| (at[1] - run[179].0[1]).abs()).fold(0.0, f32::max);
+            eprintln!("{percent}% that ends under a floor at {top}: up to {off:.3} cells from where they stand");
+            assert!(off < 0.05, "{percent}% under {top}: {off:.2}");
+        }
+    }
+}
+
+/// Where the fine tile ahead has not come, the coarse one is the ground, and a runner keeps to it. Where there is none, they fall.
+#[test]
+fn a_runner_keeps_to_a_road_whose_fine_survey_is_late() {
+    for percent in [-30, -22, -15, 15, 30] {
+        let height = |x: f32, _: f32| (600.0 + percent as f32 * 0.1 * (x - 100.0)).round() as i16;
+        for coarse in [true, false] {
+            crate::bay::clear();
+            let _street = Street;
+            tile(&height, 0, 0, 10);
+            if coarse {
+                tile(&height, 0, 0, 20);
+            }
+            let run = sprint(&mut Bodies::new(), 700, height(70.0, 0.0) as i32, 1000);
+            let over = |at: V| at[1] - percent as f32 * 0.01 * at[0];
+            let off = run.iter().filter(|(at, ..)| (960.0..1400.0).contains(&at[0])).map(|(at, ..)| (over(*at) - over(run[179].0)).abs()).fold(0.0, f32::max);
+            let air = longest_in_air(&run, |x| x > 960.0);
+            eprintln!("{percent}% past a fine tile, coarse {coarse}: {air} steps in the air, {off:.2} cells off");
+            assert!(if coarse { air == 0 && off < 0.5 } else { air > 200 }, "{percent}%, coarse {coarse}: {air} steps, {off:.2} cells");
+        }
+    }
+}
+
+/// KNOWN LIMIT: cells somebody built on past the outermost tile, where no survey of any kind is, have no slope: who runs down
+/// them off a surveyed road of 30 % leaves the floor for a moment (4 steps before #3167). Nothing of the map lies there.
+#[test]
+fn a_ramp_built_past_the_end_of_the_map_still_throws_a_runner_off() {
+    let top = |x: i32| 231 - ((x - 1000) as f32 * 0.3).round() as i32;
+    let _street = ground(|x, _| (230.0 - 3.0 * (x - 100.0)).round() as i16, &[]);
+    let mut bodies = Bodies::new();
+    bodies.change_boxes((1000..1300).map(|x| column(x, top(x) - 3, top(x), BOARDS)).collect());
+    let run = sprint(&mut bodies, 800, 290, 850);
+    let air = longest_in_air(&run, |x| x > 980.0 && x < 1155.0);
+    eprintln!("built on past the map: {air} steps in the air");
+    assert!((1..=33).contains(&air), "{air} steps");
+    let (at, ..) = run[849];
+    assert!(at[0] > 1100.0 && (at[1] - 3.6 - top(at[0] as i32) as f32).abs() < 3.0, "they come down and run on: {at:?}");
 }
 
 /// What a leg ran on before says nothing of where it is now. Someone who ran down a hill and is then put elsewhere, taken

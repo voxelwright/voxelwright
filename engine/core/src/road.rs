@@ -179,6 +179,31 @@ pub fn graded_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<Gr
     Some((h - origin.origin_cells[1] as f32, runoff, grade))
 }
 
+/// How steep the ground is at (x, z) where the finest survey does not say: near the edge of what has come of it, and on the
+/// coarse tile a player runs on while the fine one is late or has failed. From the heights that are held a metre to each
+/// side; where one is not, nothing is known.
+pub fn coarse_grade(x: i32, z: i32) -> Option<[f32; 2]> {
+    let [x, _, z] = world_source::origin().local_to_pack(x, 0, z);
+    STATE.with(|s| state_with_ref(&s.packs, |packs| {
+        let fine = |x, z| pick(packs, x, z, 1).is_some_and(|p| p.gstep == STEP);
+        let knows = [-2 * STEP, 2 * STEP].into_iter().all(|by| fine(x + by, z) && fine(x, z + by));
+        if knows && fine(x, z) { return None; }
+        let high = |x, z| pick(packs, x, z, 1).map(|p| p.ground_height(x, z));
+        let by = |dx, dz| Some((high(x + dx, z + dz)? - high(x - dx, z - dz)?) / (2 * STEP) as f32);
+        Some([by(STEP, 0)?, by(0, STEP)?])
+    }))
+}
+
+/// Whether the map has a stair in the column at (x, z): level treads, whatever the survey's fit makes of them.
+pub fn treads(x: i32, z: i32) -> bool {
+    let [x, _, z] = world_source::origin().local_to_pack(x, 0, z);
+    let marked = STATE.with(|s| state_with_ref(&s.packs, |packs| pick(packs, x, z, 1).is_some_and(|p| p.cell(x, z).is_some_and(|k| p.tread(k)))));
+    marked || {
+        let (heroes, n) = super::query::heroes_at(x, z, 1);
+        super::query::tread_ground(&heroes[..n as usize]).is_some()
+    }
+}
+
 /// How fast water runs off a grade, by its square (a cell a metre is 1).
 fn runoff(grade2: f32) -> f32 {
     -0.24 * grade2 / (0.36 + grade2)

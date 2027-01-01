@@ -42,10 +42,10 @@ const street = (percent: number): Core => {
   return core
 }
 
-interface Row { t: number; at: number[]; drawn: number[]; eye: number; /** The road's height under the drawn feet, and under the body where the core last had it. */ road: number; roadAt: number; air: boolean }
-interface Run { percent: number; fps: number; head?: boolean; seconds?: number; way?: 'down' | 'up'; /** How many frames the answer of frame `i` takes. */ late: (i: number) => number; lay?: number[]; jumpAt?: number; /** A page that is told of no road, as it was before. */ blind?: boolean }
+interface Row { t: number; at: number[]; drawn: number[]; eye: number; /** The road's height under the drawn feet, and under the body where the core last had it. */ road: number; roadAt: number; air: boolean; /** How far it was pushed back in this frame (cells). */ pushed: number }
+interface Run { percent: number; fps: number; head?: boolean; seconds?: number; way?: 'down' | 'up'; /** How many frames the answer of frame `i` takes. */ late: (i: number) => number; lay?: number[]; jumpAt?: number; /** A page that is told of no road, as it was before. */ blind?: boolean; /** When something stands in its way for one frame, just where the core last had it. */ pushAt?: number }
 
-export const run = ({ percent, fps, head = false, seconds = 3, way = 'down', lay, late, jumpAt = Infinity, blind = false }: Run): Row[] => {
+export const run = ({ percent, fps, head = false, seconds = 3, way = 'down', lay, late, jumpAt = Infinity, blind = false, pushAt = Infinity }: Run): Row[] => {
   const core = street(percent), dt = 1 / fps, X = 500, z = way === 'down' ? 850 : 300, floor = Math.round(20 + z * percent / 100) + 1
   if (lay) { const at = core.edits_room(lay.length); new Int32Array(core.memory.buffer, at, lay.length).set(lay); core.world_edit(-1) }
   const pose = { x: X / 10, y: floor / 10 + 2, z: z / 10, yaw: way === 'down' ? 0 : Math.PI, pitch: -0.1 }
@@ -61,6 +61,13 @@ export const run = ({ percent, fps, head = false, seconds = 3, way = 'down', lay
   }
   const me = person(o as unknown as Parameters<typeof person>[0])
   me.walk(true)
+  let pushed = 0
+  if (pushAt < Infinity) me.footPushOut = (_x, _y, c, _r, by) => {
+    const back = me.feet!.at[2] - c
+    if (now < pushAt || now >= pushAt + dt || Math.abs(back) < 1e-3) return null
+    by[0] = by[1] = 0; by[2] = back; pushed = Math.abs(back)
+    return by
+  }
   if (head) me.view = 'head'
   const words = (n: number) => new Uint32Array(core.memory.buffer, core.bodies_words(), n).slice()
   const motor = (id: number, list: readonly number[]) => { const at = core.edits_room(list.length); new Float32Array(core.memory.buffer, at, list.length).set(list); core.living_motor(id, list.length) }
@@ -84,6 +91,7 @@ export const run = ({ percent, fps, head = false, seconds = 3, way = 'down', lay
     while (queue.length && queue[0]!.due <= frame) work(queue.shift()!.ask)
     now += dt
     if (now >= jumpAt && !jumped) { jumped = true; press?.('Space') }
+    pushed = 0
     me.frame(dt)
     owed = Math.min(owed + dt, 0.2)
     if (!out && me.id) { const tick = Math.min(owed, 0.1); owed -= tick; out = true; me.asked(owed); queue.push({ ask: { tick } as any, due: frame + late(frame) }) }
@@ -91,7 +99,7 @@ export const run = ({ percent, fps, head = false, seconds = 3, way = 'down', lay
     if (!f) continue
     shows[0]!(null, 0)
     const drawn = [...me.figure.at], road = (p: readonly number[]) => core.world_road_top(p[0]!, p[2]!, core.world_under(Math.floor(p[0]!), Math.floor(p[1]!) + 3, Math.floor(p[2]!), 40))
-    rows.push({ t: now, at: [...f.at], drawn, eye: pose.y * 10, road: road(drawn), roadAt: road(f.at), air: me.figure.aloft === true })
+    rows.push({ t: now, at: [...f.at], drawn, eye: pose.y * 10, road: road(drawn), roadAt: road(f.at), air: me.figure.aloft === true, pushed })
   }
   return rows
 }
@@ -136,6 +144,12 @@ if (import.meta.main) {
     const a = run({ ...o, fps, late: now }), b = run({ ...o, fps, late: now, blind: true }), over = a.map((_, i) => i).filter((i) => there(a[i]!) && there(b[i]!))
     const other = over.filter((i) => a[i]!.drawn.some((v, k) => v !== b[i]!.drawn[k]))
     check(over.length > fps / 4 && !other.length, `${what} at ${fps} Hz: ${other.length} of ${over.length} frames are drawn otherwise than without a road`)
+  }
+  // Something in its way puts it back from where it was to be drawn: it is at the height of the road there, and not of the road it was to come to.
+  for (const way of ['down', 'up'] as const) for (const percent of [15, 30]) for (const fps of [30, 60]) {
+    const rows = run({ percent, fps, way, late: () => 2, pushAt: 1.8 }).filter((r) => r.pushed > 0)
+    const off = rows.map((r) => ((r.drawn[1]! - r.road) - (r.at[1]! - r.roadAt)) * 10)
+    check(rows.length === 1 && Math.abs(off[0]!) < 0.5, `${way} ${percent} % at ${fps} Hz, put back by ${((rows[0]?.pushed ?? 0) * 10).toFixed(0)} cm: the feet are drawn ${off.map((v) => v.toFixed(2)).join(' ')} cm off where the body is over the road`)
   }
   if (arg('rows')) writeFileSync(arg('rows')!, JSON.stringify(kept))
   console.log(failures.length ? `person-slope: ${failures.length} failed` : 'person-slope: ok')
