@@ -322,6 +322,133 @@ ok('Way 3 to clear: switching vehicles unseen shrinks recognition range and acce
   assert.equal(h.sys.phase, 'clear')
 })
 
+// #2061: a pursuit takes its memory of the car with it when it ends. STEP is a binary fraction, so a second pursuit
+// counts exactly the same steps as a first one.
+const STEP = 1 / 16
+const swaps = (events) => events.filter((e) => e.type === 'vehicle_swapped_unseen').length
+
+/** Somebody on the pavement reports the theft. `seenFor`: how long the police then see the player before losing them. */
+function stealCar(h, vehicleKey, seenFor = 0) {
+  Object.assign(h.player, { x: 0, z: 0, driving: true, speed: 150, indoors: false, vehicleKey })
+  h.setLos(seenFor > 0)
+  h.sys.losPhaseCursor = 0 // the same sight: the 5 Hz spread of sight checks over the units starts in the same place
+  h.sys.drainEvents()
+  h.sys.reportCrime({ kind: 'carjack', at: [0, 100, 0], policeWitness: false, civilianWitnesses: 1 })
+  const log = []
+  let steps = 0
+  let wantedAt = -1
+  for (; steps < 120 / STEP; steps++) {
+    h.stepSec(STEP, STEP)
+    if (wantedAt < 0 && h.sys.stars > 0) wantedAt = steps
+    if (wantedAt >= 0 && (steps - wantedAt) * STEP >= seenFor) h.setLos(false)
+    for (const e of h.sys.drainEvents()) log.push({ step: steps, ...e })
+    if (wantedAt >= 0 && h.sys.phase === 'clear') break
+  }
+  assert.equal(h.sys.phase, 'clear', 'the pursuit has to end')
+  return { log, seconds: (steps - wantedAt) * STEP }
+}
+
+/** One pursuit in which the police see the player in car A, ended by `end`, then a quiet spell. */
+function afterPursuit(end) {
+  const h = makeHarness({ los: true, spawnAtOffset: [700, 0] })
+  if (end) {
+    Object.assign(h.player, { driving: true, speed: 150, vehicleKey: 'car-A:red' })
+    h.sys.setWantedLevel(1, [0, 100, 0])
+    h.stepSec(1, STEP)
+    assert.equal(h.sys.phase, 'wanted')
+    assert.equal(h.sys.seen, true, 'the police saw car A')
+    end(h)
+    assert.equal(h.sys.phase, 'clear')
+  }
+  Object.assign(h.player, { driving: false, speed: 0, vehicleKey: null })
+  h.stepSec(60, STEP)
+  return h
+}
+
+const PURSUIT_ENDS = {
+  busted(h) {
+    h.sys.surrender(h.player)
+    assert.equal(h.sys.phase, 'busted')
+    h.stepSec(OUTCOME_HOLD_SECONDS + 0.5, STEP)
+  },
+  wasted(h) { h.sys.onPlayerDeath() },
+  escaped(h) { h.setLos(false); h.stepSec(EVADE_SECONDS[1] + COOLDOWN_SECONDS[1] + 1, STEP) },
+  fixer(h) { assert.equal(h.sys.callFixer().ok, true); h.stepSec(FIXER_DIAL_SECONDS + 0.5, STEP) },
+  respray(h) { assert.equal(h.sys.onGarageRespray(), true) },
+}
+
+for (const [reason, end] of Object.entries(PURSUIT_ENDS)) {
+  ok(`a theft after a pursuit that ended "${reason}" runs exactly like the first theft of the session (#2061)`, () => {
+    for (const seenFor of [0, 2]) {
+      const first = stealCar(afterPursuit(null), 'car-B:blue', seenFor)
+      const h = afterPursuit(end)
+      assert.ok(h.sys.drainEvents().some((e) => e.type === 'cleared' && e.reason === reason))
+      const again = stealCar(h, 'car-B:blue', seenFor)
+      const label = `${seenFor ? 'seen in the new car' : 'never seen in the new car'}: first ${first.seconds} s, again ${again.seconds} s`
+      assert.equal(swaps(first.log), 0, label)
+      assert.equal(swaps(again.log), 0, `no credit for a swap in this pursuit, ${label}`)
+      assert.equal(again.seconds, first.seconds, label)
+      assert.deepEqual(again.log, first.log, label)
+    }
+  })
+}
+
+ok('a pursuit that has only a witness report has no car to swap from until the police see one', () => {
+  const h = makeHarness({ los: false, spawnAtOffset: [700, 0] })
+  Object.assign(h.player, { driving: true, speed: 150, vehicleKey: 'car-A:red' })
+  h.sys.reportCrime({ kind: 'carjack', at: [0, 100, 0], policeWitness: false, civilianWitnesses: 1 })
+  h.stepSec(WITNESS_CALL_DELAY_S + 1, STEP)
+  assert.equal(h.sys.phase, 'evading')
+  h.player.vehicleKey = 'car-B:blue'
+  h.stepSec(1, STEP)
+  assert.equal(h.sys.vehicleSwappedUnseen, false, 'they never saw car A, so leaving it earns nothing')
+  // Once they have seen car B, leaving that one unseen counts.
+  h.setLos(true)
+  h.stepSec(1, STEP)
+  assert.equal(h.sys.phase, 'wanted')
+  h.setLos(false)
+  h.stepSec(0.5, STEP)
+  h.player.vehicleKey = 'car-C:green'
+  h.stepSec(0.5, STEP)
+  assert.equal(h.sys.vehicleSwappedUnseen, true)
+  assert.equal(swaps(h.sys.drainEvents()), 1)
+})
+
+ok('within one pursuit an unseen swap counts once, a seen swap never, and being seen again takes the credit back', () => {
+  const h = makeHarness({ los: true, spawnAtOffset: [500, 0] })
+  Object.assign(h.player, { driving: true, speed: 150, vehicleKey: 'car-A:red' })
+  h.sys.setWantedLevel(2, [0, 100, 0])
+  h.stepSec(1, STEP)
+  // In full view: the police simply follow the new car, also after they lose sight of it.
+  h.player.vehicleKey = 'car-B:blue'
+  h.stepSec(1, STEP)
+  h.setLos(false)
+  h.stepSec(1, STEP)
+  assert.equal(h.sys.phase, 'evading')
+  assert.equal(h.sys.vehicleSwappedUnseen, false)
+  assert.equal(swaps(h.sys.drainEvents()), 0, 'a swap in view is no swap')
+  // Out of view: on foot is not a swap yet, the next car is, once.
+  Object.assign(h.player, { driving: false, speed: 30, vehicleKey: null })
+  h.stepSec(0.5, STEP)
+  assert.equal(h.sys.vehicleSwappedUnseen, false)
+  Object.assign(h.player, { driving: true, speed: 150, vehicleKey: 'car-C:green' })
+  h.stepSec(2, STEP)
+  assert.equal(h.sys.vehicleSwappedUnseen, true)
+  h.player.vehicleKey = 'car-D:white'
+  h.stepSec(1, STEP)
+  assert.equal(swaps(h.sys.drainEvents()), 1, 'one credit, however many cars')
+  // Seen again in car D: the chase is on and the credit is gone; losing them in the same car earns nothing.
+  h.setLos(true)
+  h.stepSec(1, STEP)
+  assert.equal(h.sys.phase, 'wanted')
+  assert.equal(h.sys.vehicleSwappedUnseen, false)
+  h.setLos(false)
+  h.stepSec(1, STEP)
+  assert.equal(h.sys.phase, 'evading')
+  assert.equal(h.sys.vehicleSwappedUnseen, false)
+  assert.equal(swaps(h.sys.drainEvents()), 0)
+})
+
 ok('Way 4 to clear: Fixer phone call clears 1-4 stars, enforces cooldown, refuses at 5 stars', () => {
   const h = makeHarness({ los: true, spawnAtOffset: [500, 0] })
   h.sys.setWantedLevel(5, [0, 100, 0])
