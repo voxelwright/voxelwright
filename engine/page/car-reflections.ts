@@ -2,9 +2,9 @@
 // beside them.
 //
 // People (#3140): the tiers that march the screen also take the nearest skinned people as upright boxes. The prep pass
-// marks the pixels that show each of them. A ray counts such a pixel only while it is inside that person's own box, so a
-// ray on its way to a car passes behind them instead of smearing their clothes along the car's direction. `low` has no
-// picture to read, so it draws no people.
+// marks the pixels that show somebody. A ray counts such a pixel only while it is inside a person's box, so a ray on its
+// way to a car passes behind them instead of smearing their clothes along the car's direction. `low` has no picture to
+// read, so it draws no people, and on dry ground people alone do not wake the pass.
 //
 // Scales cleanly across graphics presets (`off | low | med | high | ultra`) so integrated GPUs and phones keep
 // frame pacing while high-end desktops render full-resolution temporally stabilized reflections of every car:
@@ -26,7 +26,7 @@ import { WATER_FACE_WGSL } from './march-shade-wgsl.ts'
 import { VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace/common.ts'
 import { WET_POOL_WGSL } from './march-trace/sky.ts'
 import { NOISE } from './march/wgsl-lib.ts'
-import { SELF_LIT_FLOATS, SELF_LIT_LIMBS } from './character-renderer.ts'
+import { SELF_LIT_FLOATS, SELF_LIT_LIMBS, type CharacterRenderer } from './character-renderer.ts'
 import type { View } from './march.ts'
 import type { CarReflectionQuality } from './perf-mode.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -41,8 +41,8 @@ export const CAR_REFL_GRID_CELLS = CAR_REFL_GRID_DIM * CAR_REFL_GRID_DIM // 64
 /** How many people are reflected, nearest first. */
 export const CAR_REFL_PEOPLE = 8
 const CAR_REFL_PEOPLE_AT = 228
-/** Uniform struct size in bytes: 25 vec4s/mat4 rows (400 B) + 32 vec4u packed grid masks (512 B) + two vec4f a person. */
-export const CAR_REFL_UNIFORM_BYTES = CAR_REFL_PEOPLE_AT * 4 + CAR_REFL_PEOPLE * 32
+/** Uniform struct size in bytes: 25 vec4s/mat4 rows (400 B) + 32 vec4u packed grid masks (512 B) + two vec4f a person, and two for all. */
+export const CAR_REFL_UNIFORM_BYTES = CAR_REFL_PEOPLE_AT * 4 + (CAR_REFL_PEOPLE + 1) * 32
 export const CAR_REFL_UNIFORM_FLOATS = CAR_REFL_UNIFORM_BYTES / 4
 
 /**
@@ -295,14 +295,15 @@ export function packCarReflBodies(
 const PERSON_PAD = 0.8
 
 /**
- * Writes the boxes around up to `CAR_REFL_PEOPLE` people at `at`, `shift` added: two vec4f each, low corner then high.
- * `rods` is what `CharacterRenderer.selfLit` wrote. The first `w` says how many there are, which is also returned.
+ * Writes the box around all of up to `CAR_REFL_PEOPLE` people at `at`, then the box around each, `shift` added: two vec4f
+ * a box, low corner then high. `rods` is what `CharacterRenderer.reflected` wrote. The first `w` says how many there are,
+ * which is also returned.
  */
 export function packReflPeople(
   rods: Float32Array | undefined, count: number, shift: readonly [number, number, number], out: Float32Array, at = 0,
 ): number {
-  out.fill(0, at, at + CAR_REFL_PEOPLE * 8)
-  const n = rods ? Math.max(0, Math.min(CAR_REFL_PEOPLE, count, Math.floor(rods.length / SELF_LIT_FLOATS))) : 0
+  out.fill(0, at, at + (CAR_REFL_PEOPLE + 1) * 8)
+  const n = rods ? Math.max(0, Math.min(CAR_REFL_PEOPLE, count | 0, Math.floor(rods.length / SELF_LIT_FLOATS))) : 0
   for (let i = 0; i < n; i++) {
     for (let k = 0; k < 3; k++) {
       let lo = Infinity, hi = -Infinity
@@ -311,12 +312,29 @@ export function packReflPeople(
         lo = Math.min(lo, rods![o + k] - r, rods![o + 4 + k] - r)
         hi = Math.max(hi, rods![o + k] + r, rods![o + 4 + k] + r)
       }
-      out[at + i * 8 + k] = lo + shift[k] - PERSON_PAD
-      out[at + i * 8 + 4 + k] = hi + shift[k] + PERSON_PAD
+      const a = at + k, b = a + 4, own = (i + 1) * 8
+      out[a + own] = lo + shift[k] - PERSON_PAD
+      out[b + own] = hi + shift[k] + PERSON_PAD
+      out[a] = i ? Math.min(out[a], out[a + own]) : out[a + own]
+      out[b] = i ? Math.max(out[b], out[b + own]) : out[b + own]
     }
   }
   out[at + 3] = n
   return n
+}
+
+/** Whether a frame has a use for people: `cars` is whether any car is near. On dry ground they only keep out of the cars' rays. */
+export function carReflTakesPeople(quality: CarReflectionQuality, wetness: number, cars: boolean): boolean {
+  const cfg = carReflTierConfig(quality)
+  return cfg.useSsr && (wetness > 0.01 || cars && (cfg.allowWater || cfg.allowGlass))
+}
+
+/** The people a frame reflects, written into `out` as rods; asks for none where the tier or the weather has no use for them. */
+export function carReflPeopleOf(
+  characters: Pick<CharacterRenderer, 'reflected'> | null | undefined, quality: CarReflectionQuality, wetness: number, cars: boolean,
+  eye: readonly number[], out: Float32Array,
+): number {
+  return carReflTakesPeople(quality, wetness, cars) ? characters?.reflected?.(eye, out) ?? 0 : 0
 }
 
 /** Shared WGSL structs and surface / OBB-proxy helpers for both compute and composite modules. */
@@ -365,8 +383,8 @@ struct CarReflParams {
   tuning: vec4f,
   // 25..56: 64 cells x vec2u packed two cells per vec4u (16-byte uniform array stride!)
   gridMasks: array<vec4u, 32>,
-  // 57..72: each person's box, low corner then high (anchor-relative); the first w is how many there are
-  people: array<vec4f, ${CAR_REFL_PEOPLE * 2}>,
+  // 57..74: the box around all people, then each person's, low corner then high (anchor-relative); the first w is how many
+  people: array<vec4f, ${(CAR_REFL_PEOPLE + 1) * 2}>,
 }
 
 struct CarReflItem {
@@ -663,12 +681,14 @@ ${CAR_REFL_SHARED_WGSL}
 @group(0) @binding(4) var prepColorOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var prepDepthMaskOut: texture_storage_2d<rgba16float, write>;
 
-// What the mask says of a pixel an overlay covers: 1, or 2 + i where it shows person i.
+// What the mask says of a pixel an overlay covers: 1, or 2 where it shows somebody.
 fn crOverlayKind(rd: vec3f, sceneLin: f32) -> f32 {
   let p = u.eyeTanHalf.xyz + rd * (sceneLin / max(dot(rd, u.forwardFrame.xyz), 1e-4));
   var kind = 1.0;
-  for (var i = 0u; i < u32(u.people[0].w) && kind < 1.5; i++) {
-    if (all(p >= u.people[i * 2u].xyz) && all(p <= u.people[i * 2u + 1u].xyz)) { kind = 2.0 + f32(i); }
+  if (u.people[0].w > 0.5 && all(p >= u.people[0].xyz) && all(p <= u.people[1].xyz)) {
+    for (var i = 1u; i <= u32(u.people[0].w) && kind < 1.5; i++) {
+      if (all(p >= u.people[i * 2u].xyz) && all(p <= u.people[i * 2u + 1u].xyz)) { kind = 2.0; }
+    }
   }
   return kind;
 }
@@ -922,49 +942,63 @@ fn crPointNearCandidates(wp: vec3f, candMask: vec2u) -> bool {
 // A mask texel the march to a car may take for one: an overlay that is not a person.
 fn crCarTexel(kind: f32) -> bool { return kind > 0.5 && kind < 1.5; }
 
-// The nearest person's box on the ray: (enter, exit, which), with exit < enter where there is none.
-fn crPersonAhead(ro: vec3f, rd: vec3f, maxT: f32) -> vec3f {
-  let inv = vec3f(1.0) / select(rd, vec3f(1e-6), abs(rd) < vec3f(1e-6));
-  var best = vec3f(maxT, -1.0, 0.0);
-  for (var i = 0u; i < u32(u.people[0].w); i++) {
-    let a = (u.people[i * 2u].xyz - ro) * inv;
-    let b = (u.people[i * 2u + 1u].xyz - ro) * inv;
-    let lo = min(a, b);
-    let hi = max(a, b);
-    let t0 = max(max(max(lo.x, lo.y), lo.z), 0.05);
-    let t1 = min(min(hi.x, hi.y), hi.z);
-    if (t1 > t0 && t0 < best.x) { best = vec3f(t0, t1, f32(i)); }
-  }
-  return best;
+// Where a ray is inside box i of u.people: (enter, exit), with exit <= enter where it misses it.
+fn crPersonSpan(ro: vec3f, inv: vec3f, i: u32) -> vec2f {
+  let a = (u.people[i * 2u].xyz - ro) * inv;
+  let b = (u.people[i * 2u + 1u].xyz - ro) * inv;
+  let lo = min(a, b);
+  let hi = max(a, b);
+  return vec2f(max(max(max(lo.x, lo.y), lo.z), 0.05), min(min(hi.x, hi.y), hi.z));
 }
 
 // How far behind what the screen shows of a person they still are, cells: a leg's thickness. With more, a ray that passes
 // between the legs and then behind the coat would count as meeting the coat.
 const PERSON_THICK: f32 = 1.8;
 
-// Marches one person's box and returns (uv, t) where the ray meets what the screen shows of them, t < 0 where it does not.
-fn crMarchPerson(ro: vec3f, rd: vec3f, box: vec3f, ign: f32) -> vec3f {
+// Marches one person's box and returns (uv, t) where the ray meets what the screen shows of somebody, t < 0 where it does not.
+fn crMarchPerson(ro: vec3f, rd: vec3f, span: vec2f, ign: f32) -> vec3f {
   let dim = vec2f(f32(u.srcDims.x), f32(u.srcDims.y));
-  let kind = 2.0 + box.z;
-  let dt = (box.y - box.x) / 12.0;
+  let last = vec2i(u.srcDims.xy) - vec2i(1);
+  let dt = (span.y - span.x) / 12.0;
   var hit = vec3f(0.0, 0.0, -1.0);
-  var lo = box.x;
-  var hi = box.y;
+  var lo = span.x;
+  var hi = span.y;
+  var halvings = 0;
   // Twelve steps to find them, then four halvings of the step that did.
   for (var i = 0; i < 16; i++) {
     let found = hit.z >= 0.0;
-    if (!found && i >= 12) { break; }
-    let t = select(box.x + (f32(i) + ign) * dt, 0.5 * (lo + hi), found);
+    if (select(i >= 12, halvings >= 4, found)) { break; }
+    if (found) { halvings++; }
+    let t = select(span.x + (f32(i) + ign) * dt, 0.5 * (lo + hi), found);
     let at = crProject(ro + rd * t);
     var on = false;
     if (at.z > CR_NEAR && all(at.xy >= vec2f(0.0)) && all(at.xy < vec2f(1.0))) {
-      let dm = textureLoad(trSrcDepthMask, vec2i(floor(at.xy * dim)), 0);
+      let dm = textureLoad(trSrcDepthMask, clamp(vec2i(floor(at.xy * dim)), vec2i(0), last), 0);
       let behind = at.z - dm.r;
-      on = abs(dm.g - kind) < 0.5 && behind >= -0.5 && behind <= PERSON_THICK;
+      on = dm.g > 1.5 && behind >= -0.5 && behind <= PERSON_THICK;
     }
     if (on) { hit = vec3f(at.xy, t); hi = t; } else { lo = t; }
   }
   return hit;
+}
+
+// The first of the people the ray meets before maxT, as crMarchPerson says it. Most rays miss the box around all of them;
+// one that passes through somebody's box without meeting them goes on to whoever is behind.
+fn crMarchPeople(ro: vec3f, rd: vec3f, maxT: f32, ign: f32) -> vec3f {
+  let inv = vec3f(1.0) / select(rd, vec3f(1e-6), abs(rd) < vec3f(1e-6));
+  var best = vec3f(0.0, 0.0, -1.0);
+  let around = crPersonSpan(ro, inv, 0u);
+  if (around.y > around.x && around.x < maxT) {
+    var most = maxT;
+    for (var i = 1u; i <= u32(u.people[0].w); i++) {
+      let span = crPersonSpan(ro, inv, i);
+      if (span.y > span.x && span.x < most) {
+        let hit = crMarchPerson(ro, rd, span, ign);
+        if (hit.z >= 0.0 && hit.z < most) { best = hit; most = hit.z; }
+      }
+    }
+  }
+  return best;
 }
 
 fn crIgn(px: vec2u, frame: f32) -> f32 {
@@ -1024,13 +1058,13 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
 
   let ign = crIgn(gid.xy, u.forwardFrame.w);
   var person = vec3f(0.0, 0.0, -1.0);
-  if (QUALITY_MODE > 1u) {
-    let box = crPersonAhead(ro, reflDir, maxDist);
+  if (QUALITY_MODE > 1u && u.people[0].w > 0.5) {
     // What the static reflection already found well in front of them hides them.
-    if (box.y > box.x && !(staticHitT > 0.0 && box.x > staticHitT + 12.0)) { person = crMarchPerson(ro, reflDir, box, ign); }
+    person = crMarchPeople(ro, reflDir, select(maxDist, min(maxDist, staticHitT + 12.0), staticHitT > 0.0), ign);
   }
 
-  let candMask = crCollectGridCandidates(ro.xz, reflDir.xz, maxDist);
+  var candMask = vec2u(0u);
+  if (u.srcDims.z > 0u) { candMask = crCollectGridCandidates(ro.xz, reflDir.xz, maxDist); }
   if (person.z < 0.0 && (candMask.x | candMask.y) == 0u) {
     textureStore(trOut, vec2i(gid.xy), vec4f(0.0));
     textureStore(trMetaOut, vec2i(gid.xy), vec4f(-1.0, surf.mirror, surf.effRough, crSurfTag(v0, v1, surf.isGlass)));
@@ -1123,7 +1157,7 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
 
   let tLo = max(0.35, tSearchMin - 2.0);
   let tHi = min(tSearchMax + 2.5, maxDist);
-  let steps = select(u32(max(u.tuning.x, 8.0)), 0u, personFirst);
+  let steps = u32(max(u.tuning.x, 8.0));
   let binSteps = u32(max(u.tuning.y, 2.0));
   let dt = (tHi - tLo) / f32(steps);
   let carThick = clamp(bestCarRad * 1.45, 14.0, 42.0);
@@ -1133,7 +1167,7 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   var ssrUv = vec2f(0.0);
   var prevT = tLo;
 
-  for (var si = 0u; si < 64u; si++) {
+  for (var si = 0u; si < 64u && !personFirst; si++) {
     if (si >= steps) { break; }
     let t = tLo + (f32(si) + ign) * dt;
     let wp = ro + reflDir * t;
@@ -1560,7 +1594,7 @@ export interface CarReflectionsInput {
   readonly staticReflView: GPUTextureView | null
   readonly staticReflDims: readonly [number, number]
   readonly bodies: readonly CarReflBody[]
-  /** The people near by, nearest first, as `CharacterRenderer.selfLit` wrote them, and how many. */
+  /** The people near by, nearest first, as `CharacterRenderer.reflected` wrote them, and how many (`carReflPeopleOf`). */
   readonly people?: Float32Array
   readonly peopleCount?: number
   readonly rain: number
@@ -2166,15 +2200,17 @@ export function createCarReflections(device: GPUDevice, sceneFormat: GPUTextureF
         setStats(false, input.quality, 0, 0, 0)
         return false
       }
-      const people = cfg.useSsr && input.people ? Math.max(0, input.peopleCount ?? 0) : 0
-      if (input.bodies.length === 0 && people === 0) {
+      // People alone are worth a frame only on wet ground.
+      const hasWet = input.wetness > 0.01
+      const people = input.people && carReflTakesPeople(input.quality, input.wetness, input.bodies.length > 0) ? Math.max(0, (input.peopleCount ?? 0) | 0) : 0
+      const alone = people > 0 && hasWet
+      if (input.bodies.length === 0 && !alone) {
         histValid = false
         prevView = null
         setStats(false, input.quality, 0, 0, 0)
         return false
       }
       // Skip completely on dry scenes when the tier only reflects on wet roads & puddles (0 ms dry overhead!).
-      const hasWet = input.wetness > 0.01
       if (!hasWet && !cfg.allowWater && !cfg.allowGlass) {
         histValid = false
         prevView = null
@@ -2209,7 +2245,7 @@ export function createCarReflections(device: GPUDevice, sceneFormat: GPUTextureF
         input.bodies, input.view.eye, anchorScratch, cfg.maxCars, cfg.maxDistCells,
         carItemsF32, gridMasksU32, sortIdxScratch, sortDistScratch,
       )
-      if (packed.count === 0 && people === 0) {
+      if (packed.count === 0 && !alone) {
         histValid = false
         prevView = null
         setStats(false, input.quality, 0, traceW, traceH)

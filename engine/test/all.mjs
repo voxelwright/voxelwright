@@ -568,6 +568,7 @@ const ALL_CHECKS = [
   ['shade-class-parity', 'node', ['test/shade-class-parity.mjs'], false, here, { noCore: true }],
   ['shade-class-parity-gpu', 'node', ['test/shade-class-parity.mjs', '--gpu'], true, here],
   ['shade-class-census', 'node', ['test/shade-class-census.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it decides whether tiled class shading is built and needs the built SF release' }],
+  ['reflected-people', 'node', ['--test', '../kits/test/reflected-people.ts'], false, here, { noCore: true }],
   ['car-reflections-opt', 'node', ['--test', 'test/car-reflections-opt.mjs'], false, here, { noCore: true }],
   ['half-depth-float', 'node', ['--test', 'test/half-depth-float.mjs'], false, here, { noCore: true }],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],

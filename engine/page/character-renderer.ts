@@ -137,6 +137,12 @@ export interface CharacterRenderer {
    * their flat triangles. Ask only in a frame that has prepared its people.
    */
   selfLit?(eye: readonly number[], out: Float32Array): number
+  /**
+   * Everyone whose own pixels are in this frame's picture, in the same form and order: whatever their pack says of its
+   * surfaces, up to the second level of detail. Left out are people inside an enclosed car (its body covers them) and
+   * ghosts that are blended (the depth behind them is not theirs). What car-reflections.ts reflects (#3140).
+   */
+  reflected?(eye: readonly number[], out: Float32Array): number
   /** Says whether this frame's dynamic sun shadow map was drawn (so the colour pass samples it, never a stale one). */
   setDynamicShadowLive(live: boolean): void
   /**

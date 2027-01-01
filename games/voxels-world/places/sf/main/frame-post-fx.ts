@@ -9,7 +9,7 @@ import type { ShardSunLighting, VoxelCollisionWorld } from '../../../../../engin
 import { SUN_AROUND, SUN_SIDE, SUN_TILE } from '../../../../../engine/page/sun.ts'
 import { SELF_LIT_FLOATS } from '../../../../../engine/page/character-renderer.ts'
 import { CONTACT_BODIES, createContactShadowPass } from '../../../../../engine/page/gtao.ts'
-import { CAR_REFL_CULL, CAR_REFL_PEOPLE, createCarReflections, type CarReflBody, type CarReflectionsInput, type CarReflectionsStats } from '../../../../../engine/page/car-reflections.ts'
+import { CAR_REFL_CULL, CAR_REFL_PEOPLE, carReflPeopleOf, createCarReflections, type CarReflBody, type CarReflectionsInput, type CarReflectionsStats } from '../../../../../engine/page/car-reflections.ts'
 import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { isReducedMotion } from '../../../../../engine/page/hud-shell.ts'
 import { MIRRORS, type View } from '../../../../../engine/page/march.ts'
@@ -384,7 +384,8 @@ export function createPostOverlayFx(
           }
         }
         // In a frame that draws no people the renderer still holds those of the last one that did.
-        const reflPeople = frameInput.drawPeople ? deps.getFolk()?.characters?.selfLit?.(v.eye, carReflPeopleScratch) ?? 0 : 0
+        const reflPeople = frameInput.drawPeople
+          ? carReflPeopleOf(deps.getFolk()?.characters, carReflQuality, march.wetness ?? march.rain, carReflBodiesScratch.length > 0, v.eye, carReflPeopleScratch) : 0
         if (carReflBodiesScratch.length > 0 || reflPeople > 0) {
           carReflInputScratch.people = carReflPeopleScratch
           carReflInputScratch.peopleCount = reflPeople
