@@ -797,7 +797,8 @@ try {
                           sashGap(pane,pane+256u,vec3i(1,0,1)), sashGap(pane,pane,vec3i(1,0,2)));
             let bottle = (109u << 8u) | 128u | 11u;
             let classified = vec4<bool>(windowGlass(bottle), windowGlass(bottle | (3u << 20u)),
-                                        windowGlass(pane) && !displayPane(pane), windowGlass(pane | 128u) && displayPane(pane | 128u));
+                                        windowGlass(pane) && !displayPane(pane),
+                                        windowGlass(pane | 128u) && displayPane(pane | 128u) && windowGlass(pane | 128u | 64u) && displayPane(pane | 128u | 64u));
             values[1] = select(vec4f(0), vec4f(1), classified);
             let res = vec2i(400,300);
             values[2] = select(vec4f(0), vec4f(1), vec4<bool>(onScreenPane(vec2i(-1,0), res),

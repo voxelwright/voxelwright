@@ -236,7 +236,7 @@ fn traceFoliageBrick(
       let bit = cc.x + 4u * cc.z + 16u * cc.y;
       if (has(leafLo, leafHi, bit)) {
         let kW = pagedKind(node, bit);
-        if ((kW & 15u) == 13u) {
+        if ((kW & ${VEIL_KIND_MASK}u) == ${VEIL_KIND}u) {
           let qW = q0w + rd * (tCur * lvScale);
           let clusterN = fastClusterNormalRaw(qW, face, rd);
           res.hit = true;
@@ -269,7 +269,7 @@ fn traceFoliageBrick(
         let bitR = ccR.x + 4u * ccR.z + 16u * ccR.y;
         if (has(leafLo, leafHi, bitR)) {
           let rawKind = pagedKind(node, bitR);
-          if ((rawKind & 15u) != 13u) {
+          if ((rawKind & ${VEIL_KIND_MASK}u) != ${VEIL_KIND}u) {
             res.hit = true;
             res.t = tCur;
             res.kind = rawKind;
@@ -411,7 +411,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
   var held = 0u;
   var entry = 0u; var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
   var midLo = 0u; var midHi = 0u; var midChild = 0u;
-  ${withWindFoliage ? 'hitFoliageMeta = 0.0; rayWindValid = false; warpAsk = false;' : ''}
+  ${veilLeaves && world.options.bricks ? 'hitLeaf = 0u;\n  ' : ''}${withWindFoliage ? 'hitFoliageMeta = 0.0; rayWindValid = false; warpAsk = false;' : ''}
   var lvScale = 1.0;
   var lvSectors = 0u;
   var q0 = vec3f(0.0);
@@ -678,7 +678,8 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         let m = meet(vec3f(lLoI), vec3f(lHiI), q0, k);
         let enter = max(m.near.x, max(m.near.y, m.near.z));
         let inBox = all(c >= lLoI) && all(c < lHiI);
-        ${withWindFoliage ? `let foliageCand = L == 0u && !through && !plain && (g.flags & 16u) == 0u && windU.foliageParams.x > 0.01 && t < windU.foliageParams.y && (info & 15u) == 13u && width <= 2.5;
+        ${withWindFoliage ? `// Exclude HAS_FINE (bit 29, e.g. quarter-cell potted plants) and POLISHED (bit 7, cloth awnings) from whole-cell wind foliage warp (#3212).
+        let foliageCand = L == 0u && !through && !plain && (g.flags & 16u) == 0u && windU.foliageParams.x > 0.01 && t < windU.foliageParams.y && (info & 0x2000008fu) == 13u && width <= 2.5;
         let foliageUnveiled = foliageCand${veilLeaves ? `
           // Under the veil the plain walk below takes a brick cell by cell, and steps over one that is all leaves.
           && !(t < f32(tp.veil.w) && veilBrick(kLeaf * 4 + reachOf(L).cells, L) != 0u)` : ''};
@@ -711,7 +712,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             }
             let fh = traceFoliageBrick(ro, rd, q0, k, ahead, toward, lvScale, bEnter, bExit, kLeaf, fLo, fHi, node, isUni, info & 0xffffu, enterF);
             if (fh.hit) {
-              hitFoliageMeta = fh.packed;
+              ${veilLeaves && world.options.bricks ? 'hitLeaf = select(node, 0u, isUni); hitLeafAt = vec4i(fh.cell >> vec3u(2u), i32(L));\n              ' : ''}hitFoliageMeta = fh.packed;
               hit.t = fh.t;
               hit.kind = fh.kind;
               hit.n = fh.n;
@@ -881,8 +882,9 @@ fn orSea(ro: vec3f, rd: vec3f, met: Hit, level0: u32) -> Hit {
 // also carries face and level above the low 16 bits of the cell.
 export function glassClassWgsl(stock: boolean): string {
   return /* wgsl */ `
+// Ignore bit 64 (quarter-cell FINE) so generated house SHOP_PANE sashes match DISPLAY_PANE (#3212).
 fn displayPane(kind: u32) -> bool {
-  return ${stock ? `(kind & 65535u) == ${DISPLAY_PANE}u` : 'false'};
+  return ${stock ? `(kind & 65471u) == ${DISPLAY_PANE}u` : 'false'};
 }
 fn glassStock(kind: u32) -> bool {
   ${stock ? `let ci = (kind >> 8u) & 255u;
