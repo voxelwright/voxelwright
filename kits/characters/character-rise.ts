@@ -146,7 +146,8 @@ export function riseBorne(place: RisePlace, ground: (x: number, y: number, z: nu
     const [x, y, z] = bears(k)
     let from = y + 0.5, top = ground(x, from, z)
     while (top > from && from < y + UPHILL) { from++; top = ground(x, from, z) }
-    return { from, top }
+    // (And no higher than it is: downhill of their feet a kerb beside them would be under where it was asked from.)
+    return { from: Math.min(from, top + 0.5), top }
   })
   return (u) => {
     const k = Math.round(Math.max(0, Math.min(1, u)) * LOOKS), [x, , z] = bears(k), { from, top } = began[k]!
