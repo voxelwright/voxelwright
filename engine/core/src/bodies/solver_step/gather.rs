@@ -227,11 +227,9 @@ impl Bodies {
                 let b = &mut self.list[i];
                 b.turned.clear();
                 b.turned.reserve(b.points.len());
-                let chunks = b.points.chunks_exact(4);
-                let rem = chunks.remainder();
-                for ch in chunks {
-                    let arr = [ch[0], ch[1], ch[2], ch[3]];
-                    let rot4 = crate::simd::quat_rotate_same4(rot, &arr);
+                let (chunks, rem) = b.points.as_chunks::<4>();
+                for arr in chunks {
+                    let rot4 = crate::simd::quat_rotate_same4(rot, arr);
                     b.turned.extend_from_slice(&rot4);
                 }
                 for &pt in rem {
@@ -697,12 +695,10 @@ impl Bodies {
                 let b_r2 = b.radius * b.radius;
                 let b_size = [b.size[0] as f32, b.size[1] as f32, b.size[2] as f32];
                 let dpos = sub(a.pos, b.pos);
-                let chunks = a.turned.chunks_exact(4);
-                let rem = chunks.remainder();
-                for ch in chunks {
-                    let arr = [ch[0], ch[1], ch[2], ch[3]];
+                let (chunks, rem) = a.turned.as_chunks::<4>();
+                for arr in chunks {
                     let (mut mask, rbs, qs) = crate::simd::narrowphase_box_filter_4(
-                        dpos, b_r2, r0, r1, r2, b.com, b_size, &arr,
+                        dpos, b_r2, r0, r1, r2, b.com, b_size, arr,
                     );
                     while mask != 0 {
                         let lane = mask.trailing_zeros() as usize;

@@ -453,7 +453,7 @@ fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
     }
     // (Where a front's lines are is told from the start of the field: 0 for none.)
     let first_lines = first_plane - scratch.lines.len() * LINES;
-    for (to, l) in out[first_lines..].chunks_exact_mut(LINES).zip(&scratch.lines) {
+    for (to, l) in out[first_lines..].as_chunks_mut::<LINES>().0.iter_mut().zip(&scratch.lines) {
         to.copy_from_slice(l);
     }
     let mut pw = first_plane;

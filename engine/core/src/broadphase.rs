@@ -1100,8 +1100,7 @@ impl DynamicBvh {
         let mut poverflow: Vec<(u32, u8)> = Vec::new();
 
         // 4-wide SIMD query packet pass: each BVH node AABB is tested against 4 active queries at once.
-        let chunks = queries.chunks_exact(4);
-        let rem = chunks.remainder();
+        let (chunks, rem) = queries.as_chunks::<4>();
         for q4 in chunks {
             let pkt = crate::simd::AabbPacket4::from_mins_maxs(
                 [q4[0].1.min, q4[1].1.min, q4[2].1.min, q4[3].1.min],
@@ -1228,8 +1227,7 @@ impl DynamicBvh {
         let root_node = self.hot[self.root as usize];
         let mut pstack = [(0u32, 0u8); 128];
         let mut poverflow: Vec<(u32, u8)> = Vec::new();
-        let chunks = self.leaves.chunks_exact(4);
-        let rem = chunks.remainder();
+        let (chunks, rem) = self.leaves.as_chunks::<4>();
         for l4 in chunks {
             let t0 = self.cold[l4[0] as usize].tight_aabb;
             let t1 = self.cold[l4[1] as usize].tight_aabb;
