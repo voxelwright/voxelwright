@@ -102,8 +102,34 @@ impl Undercut {
         self.let_go = true;
     }
 
+    /// What was followed through these cells stands, or is followed on in blocks. No more than `most` are kept.
+    fn stands(&mut self, seen: crate::hash::FastSet<[i32; 3]>, most: usize) {
+        if self.stood.len() + seen.len() > most {
+            self.stood = Default::default();
+        }
+        self.stood.extend(seen.into_iter().take(most));
+    }
+
     pub(super) fn waiting(&self) -> bool {
         self.let_go || !self.down.is_empty() || !self.waits.is_empty() || !self.seeds.is_empty() || self.climb.is_some()
+    }
+}
+
+fn block_of(c: &[i32; 3]) -> [i32; 3] {
+    c.map(|v| v >> 2)
+}
+
+/// One cell of each block, the highest first. Where that is more than `most`, those with nothing left in them go, and then the
+/// lowest: the street holds those.
+fn keep_highest(ground: &mut Ground, cells: &mut Vec<[i32; 3]>, most: usize) {
+    cells.sort_unstable_by_key(|c| (std::cmp::Reverse(c[1] >> 2), block_of(c)));
+    cells.dedup_by_key(|c| block_of(c));
+    if cells.len() > most {
+        cells.retain(|c| {
+            let [x, y, z] = c.map(|v| v & !3);
+            (0..64).any(|i| ground.kind_unpredicted_no_alloc(x + (i & 3), y + (i >> 4), z + (i >> 2 & 3)) != 0)
+        });
+        cells.truncate(most);
     }
 }
 
@@ -119,21 +145,9 @@ impl Bodies {
     pub(super) fn look_later(&mut self, cells: impl IntoIterator<Item = [i32; 3]>) {
         let most = most(self.tier).laid;
         let u = &mut self.fire.undercut;
-        let block = |c: &[i32; 3]| c.map(|v| v >> 2);
         for at in cells {
-            if u.laid.last().is_some_and(|l| block(l) == block(&at)) { continue; }
-            if u.laid.len() >= most {
-                u.laid.sort_unstable_by_key(|c| (std::cmp::Reverse(c[1] >> 2), block(c)));
-                u.laid.dedup_by_key(|c| block(c));
-                // What has come down again since is not waited for. Of the rest the highest are kept: the street holds the others.
-                if u.laid.len() > most / 2 {
-                    u.laid.retain(|c| {
-                        let [x, y, z] = c.map(|v| v & !3);
-                        (0..64).any(|i| self.ground.kind_unpredicted_no_alloc(x + (i & 3), y + (i >> 4), z + (i >> 2 & 3)) != 0)
-                    });
-                }
-                u.laid.truncate(most / 2);
-            }
+            if u.laid.last().is_some_and(|l| block_of(l) == block_of(&at)) { continue; }
+            if u.laid.len() >= most { keep_highest(&mut self.ground, &mut u.laid, most / 2); }
             u.laid.push(at);
         }
     }
@@ -141,6 +155,7 @@ impl Bodies {
     /// Follows what stood on what burnt out, as far as one call goes.
     pub(super) fn follow_burnt(&mut self, dt: f32) {
         if !self.fire.undercut.waiting() {
+            if self.far.is_empty() && !self.fire.undercut.laid.is_empty() { self.fire.undercut.laid = Vec::new(); }
             return;
         }
         let mut u = std::mem::take(&mut self.fire.undercut);
@@ -152,8 +167,11 @@ impl Bodies {
             // (What lands late can break what it lands on. Something else may never lie still, and is not waited for.)
             if u.quiet > LANDED || !self.list.iter().any(|b| b.live.is_none() && !b.asleep) {
                 u.down.append(&mut u.laid);
+                keep_highest(&mut self.ground, &mut u.down, most(self.tier).laid);
                 (u.let_go, u.quiet) = (false, 0.0);
             }
+        } else {
+            u.quiet = 0.0;
         }
         let mut left = if self.blocks_held() { 0 } else { A_CALL };
         while left > 0 {
@@ -187,6 +205,7 @@ impl Bodies {
                 }
                 continue;
             };
+            let through = most(self.tier).through;
             let mut stands = false;
             while let Some(at) = climb.next.pop() {
                 left = left.saturating_sub(1);
@@ -202,14 +221,18 @@ impl Bodies {
                     climb.seen.insert(to);
                     climb.next.push(to);
                 }
-                if stands || left == 0 { break; }
+                if stands || left == 0 || climb.seen.len() > through { break; }
             }
             if stands {
-                if u.stood.len() + climb.seen.len() > most(self.tier).through { u.stood = Default::default(); }
-                u.stood.extend(climb.seen);
-            } else if climb.seen.len() > most(self.tier).through {
-                if !self.trace_hold(climb.from) { u.again(climb.from); }
-                u.stood.extend(climb.seen);
+                u.stands(climb.seen, through);
+            } else if climb.seen.len() > through {
+                if self.trace_hold(climb.from) {
+                    u.stands(climb.seen, through);
+                } else {
+                    // (Not known to stand: it has to be followed when its turn comes. The rest of it here is not tried again now.)
+                    u.seeds.retain(|s| !climb.seen.contains(s));
+                    u.again(climb.from);
+                }
             } else if !climb.next.is_empty() {
                 u.climb = Some(climb);
             } else {
@@ -221,7 +244,9 @@ impl Bodies {
         }
         if !u.waiting() {
             // A phone is given all of it back.
-            u = Undercut { clock: 0.0, ..Undercut::default() };
+            // (But for what came to rest while a wide box is still asked about: that may let go of what it lies on.)
+            let laid = if self.far.is_empty() { Vec::new() } else { std::mem::take(&mut u.laid) };
+            u = Undercut { laid, ..Undercut::default() };
         }
         self.fire.undercut = u;
     }
@@ -259,5 +284,94 @@ impl Bodies {
         let at = [lo[0].midpoint(hi[0]), lo[1], lo[2].midpoint(hi[2])];
         self.release_box_below(at, 0, asked, 8, usize::MAX);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kinds::{OWN, kind};
+
+    const X: i32 = 700;
+    const Z: i32 = 4060;
+    const DT: f32 = 1.0 / 60.0;
+    const CLAY: Kind = kind(ROOFING, OWN);
+
+    fn built(tier: Tier, runs: Vec<Run>) -> Bodies {
+        let mut b = Bodies::new();
+        b.set_budget(tier, 64, 128, 12_000);
+        b.ground.push(Edit::Runs(runs), false, None);
+        b
+    }
+
+    /// A wall of sixty metres is followed down to the street in one call. All that was seen of it was kept as standing.
+    #[test]
+    fn what_is_known_to_stand_keeps_to_its_room_under_a_tall_wall() {
+        for tier in [Tier::Phone, Tier::Desktop] {
+            let ground = crate::city::ground(X, Z);
+            let top = ground + 620;
+            let wall = (ground..top).flat_map(|y| (0..6).map(move |z| Run { x0: X, x1: X + 60, y, z: Z + z, kind: CLAY })).collect();
+            let mut b = built(tier, wall);
+            let (room, mut known) = (most(tier).through, 0);
+            for x in (X..X + 60).step_by(8) { b.fire.undercut.burnt([x, top, Z], tier); }
+            for _ in 0..60 * 30 {
+                b.follow_burnt(DT);
+                let u = &b.fire.undercut;
+                known = known.max(u.stood.len());
+                assert!(u.stood.len() <= room, "{tier:?}: {} cells are known to stand, of {room}", u.stood.len());
+                // (One cell has 26 beside it.)
+                assert!(u.climb.as_ref().is_none_or(|c| c.seen.len() <= room + 26), "{tier:?}: one thing is followed through more than {room}");
+                if !u.waiting() { break; }
+            }
+            assert!(known > 0 && !b.fire.undercut.waiting(), "{tier:?}: it was all looked at");
+        }
+    }
+
+    /// What is too big to follow here waits while as many are followed as can be. It was noted as standing all the same, and was
+    /// passed over when its turn came.
+    #[test]
+    fn what_there_was_no_room_to_follow_is_asked_about_later() {
+        let tier = Tier::Phone;
+        let foot = crate::city::ground(X, Z) + 60;
+        let from = [X + 5, foot, Z + 5];
+        let block = (foot..foot + 30).flat_map(|y| (0..10).map(move |z| Run { x0: X, x1: X + 10, y, z: Z + z, kind: CLAY })).collect();
+        let mut b = built(tier, block);
+        let solid = |b: &mut Bodies| b.ground.kind_no_alloc(from[0], from[1], from[2]) != 0;
+        assert!(3000 > most(tier).through && solid(&mut b));
+        for k in 0..adrift::WAITS as i32 { assert!(b.trace_hold([X + 400 + k * 8, foot + 400, Z])); }
+        b.fire.undercut.burnt([from[0], foot - 1, from[2]], tier);
+        let was = b.ground.edit_gen;
+        for _ in 0..60 * 8 {
+            b.follow_burnt(DT);
+            assert!(b.fire.undercut.stood.is_empty(), "what is not followed is not known to stand");
+            assert!(b.fire.undercut.waiting(), "it is still to be asked about");
+        }
+        assert_eq!(b.followed.len(), adrift::WAITS);
+        b.followed.clear();
+        for _ in 0..60 * 4 { b.follow_burnt(DT); }
+        assert_eq!(b.ground.edit_gen, was, "nothing has changed in the world");
+        assert!(!b.followed.is_empty(), "its turn came");
+        for _ in 0..60 * 40 {
+            if b.busy() == 0 { break; }
+            b.out.clear();
+            b.advance(DT);
+        }
+        assert!(b.busy() == 0 && !solid(&mut b), "and it came down");
+    }
+
+    /// The last of a fire was looked at while a wide box was asked about: what had come to rest meanwhile was forgotten.
+    #[test]
+    fn what_came_to_rest_is_kept_while_a_wide_box_is_asked_about() {
+        let mut b = built(Tier::Desktop, Vec::new());
+        let at = [X, crate::city::ground(X, Z) + 200, Z];
+        b.schedule_far(Bodies::far_low(at), at, 32, false, false);
+        b.laid(&[Run { x0: at[0], x1: at[0] + 1, y: at[1], z: at[2], kind: CLAY }]);
+        b.fire.undercut.burnt(at, Tier::Desktop);
+        for _ in 0..60 * 4 { b.follow_burnt(DT); }
+        assert!(!b.fire.undercut.waiting() && b.far.len() == 1, "the fire is done with and the box is not");
+        assert_eq!(b.fire.undercut.laid, [at]);
+        b.far.clear();
+        b.follow_burnt(DT);
+        assert!(b.fire.undercut.laid.is_empty(), "with no box left it is given back");
     }
 }

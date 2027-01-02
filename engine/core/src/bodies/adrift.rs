@@ -7,7 +7,7 @@
 use super::*;
 
 /// How many pieces wait to be followed.
-const WAITS: usize = 32;
+pub(super) const WAITS: usize = 32;
 /// The most sectors one is followed through. What goes on further is taken to stand.
 const SECTORS: usize = 192;
 /// How many times one is followed again where the world changed under it.
