@@ -234,6 +234,8 @@ const ALL_CHECKS = [
   ['hud-style-reads', 'node', ['test/hud-style-reads.mjs'], false, here, { noCore: true }],
   ['w1-renderer-hardening', 'node', ['../games/voxels-world/test/w1-renderer-hardening.mjs'], false, here, { noCore: true }],
   ['minimap-glyphs', 'node', ['test/minimap-glyphs.mjs'], false, here, { noCore: true }],
+  ['map-names', 'node', ['--test', 'test/map-names.ts'], false, here, { noCore: true }],
+  ['clock-hour', 'node', ['--test', 'test/clock-hour.ts'], false, here, { noCore: true }],
   ['map-people', 'node', ['../games/voxels-world/test/map-people.mjs'], false, here, { noCore: true }],
   ['hud-mutations', 'node', ['test/hud-mutations.mjs'], false, here, { noCore: true }],
   ['driving-hud', 'node', ['test/driving-hud.mjs'], false, here, { noCore: true }],

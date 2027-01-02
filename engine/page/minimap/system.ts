@@ -301,8 +301,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     init: false,
   }
   const wmHeld = new Set<string>()
-  const projectedPlaces: MapShared["projectedPlaces"] = []
-  const projectedMarkers: MapShared["projectedMarkers"] = []
   const glyphs = glyphSprites()
 
   const s: MapShared = {
@@ -330,8 +328,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     activeRowIndex: -1, renderedClusters: [], hoveredCluster: null, recents: loadRecents(),
     destination: null, waypoints: [], multiRoute: null, onWaypointsReorder: null,
     route: null, progress: null, lastRerouteAt: 0, pinDropAt: -10,
-    wmCam, wmHeld, hoveredPlace: null, hoveredText: "", lastHoverAt: 0, lastWmVP: null,
-    projectedPlaces, projectedMarkers, cornerMarks: [], fullMarks: [], friends: null, northBtnPos: null, drag: null, pinch: null,
+    wmCam, wmHeld, hoveredPlace: null, hoveredText: "", lastHoverAt: 0,
+    drawn: [], cornerMarks: [], fullMarks: [], friends: null, drag: null, pinch: null,
     carPlayDocked: false, glyphs,
     nearestHood,
     isMobileLayout: () => false,
@@ -346,7 +344,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     frameRouteOrPoint: () => {}, setDestination: () => null, clearDestination: () => {},
     recomputeWaypoints: () => null, setWaypoints: () => null, reorderWaypoints: () => null,
     clearWaypoints: () => {}, centerOnPlayer: () => {}, setMode: () => {},
-    snapEntryCamera: () => {}, releaseWm: () => {}, cancelEntry: () => {},
+    snapEntryCamera: () => {}, releaseWm: () => {}, forgetPointed: () => {}, cancelEntry: () => {},
     closeEntry: () => {}, openForEntry: () => {}, toggle: () => {},
     closeWorldMap: () => {}, handleWorldMapKey: () => false,
     buildWmCamera: () => mmCamScratch,
@@ -487,7 +485,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const vp = gpu.render(wmGpu, w, h, state.cam)
     s.renderMs = s.renderMs * 0.85 + (performance.now() - t0) * 0.15
     if (vp) {
-      s.lastWmVP = vp
       s.drawDiveOverlay(vp, state)
     }
   }
@@ -591,7 +588,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       const vp = gpu.render(wmGpu, w, h, cam)
       s.renderMs = s.renderMs * 0.85 + (performance.now() - t0) * 0.15
       if (vp) {
-        s.lastWmVP = vp
         s.drawFullscreenOverlay(vp, cam, p.yaw)
       }
       s.updateSearchHereVisibility()
@@ -733,6 +729,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (state) {
       if (s.isOpen) {
         s.isOpen = false
+        s.forgetPointed()
         wmHeld.clear()
         wmRoot.classList.remove('open', 'kbd-open')
         wmRoot.removeAttribute('data-kbd')

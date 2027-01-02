@@ -23,10 +23,8 @@ export interface MapFriends {
   /** The one chosen on the full map, or null. */
   readonly picked: string | null
   pick(by: string | null, pan?: boolean): void
-  /** The mark under a point of the full map (CSS px), or null: `by` null is the player's own car. */
-  under(px: number, py: number): { by: string | null; name: string } | null
-  /** A tap there: true if it was on a mark. */
-  tap(px: number, py: number): boolean
+  /** A tap on someone's mark or name on the full map (pick.ts says whose): `by` null is the player's own car. */
+  tap(by: string | null): void
   route(by: string): boolean
   go(by: string): void
   /** What the route card says of someone the route goes to. */
@@ -155,22 +153,7 @@ export function createMapFriends(s: MapShared): MapFriends {
     goTo.go(by, { cx, cz, yaw, tilt, span, extrude })
   }
 
-  const under = (px: number, py: number) => {
-    let best: (typeof s.fullMarks)[number] | null = null, least = 24
-    for (const m of s.fullMarks) {
-      const [x0, y0, x1, y1] = m.box
-      const d = px >= x0 && px <= x1 && py >= y0 && py <= y1 ? 6 : Math.hypot(m.x - px, m.y - py)
-      if (d < least) { least = d; best = m }
-    }
-    return best
-  }
-  const tap = (px: number, py: number) => {
-    const m = s.entrySession ? null : under(px, py)
-    if (!m) return false
-    if (m.by === null) toCar()
-    else pick(m.by)
-    return true
-  }
+  const tap = (by: string | null) => { if (by === null) toCar(); else pick(by) }
 
   toBtn.addEventListener('click', (e) => { e.stopPropagation(); if (picked) route(picked) })
   goBtn.addEventListener('click', (e) => { e.stopPropagation(); if (picked) go(picked) })
@@ -204,7 +187,7 @@ export function createMapFriends(s: MapShared): MapFriends {
 
   return {
     get picked() { return picked },
-    pick, under, tap, route, go, sync,
+    pick, tap, route, go, sync,
     face: (by) => { const p = by ? find(by) : null; return p ? { colour: p.colour, icon: `<span class="wm-friend-dot" style="color:#101519">${p.riding ? CAR : ARROW}</span>`, sub: sub(p) } : null },
     frame(now, me) {
       follow(now, me)
