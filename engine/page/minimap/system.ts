@@ -82,7 +82,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     }
     return best
   }
-  const updateHead = (nowMs: number, px: number, pz: number, driving: boolean) => {
+  const updateHead = (nowMs: number, px: number, pz: number, driving: boolean, yaw: number) => {
     if (nowMs - headAt < 250) return
     headAt = nowMs
     if (nowMs - hoodAt > 2000) {
@@ -93,7 +93,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       hoodSeen = seen
     }
     const leg = s.multiRoute?.legs[0] ?? s.route
-    const turn = s.destination && leg && s.progress && !s.progress.arrived ? nextTurn(leg.points, leg.cum, s.progress.alongM) : null
+    const turn = s.destination && leg && s.progress && !s.progress.arrived ? nextTurn(leg.points, leg.cum, s.progress.alongM, undefined, undefined, undefined, driving ? yaw : undefined) : null
     const line = document.getElementById('where')?.firstElementChild?.textContent ?? ''
     // (The street and its cross street, `Columbus Ave · Vallejo St`, never a house number; the neighbourhood is the toast's.)
     const v = gpsHeaderView({ street: line, hood: crossStreet(line), driving, turn, unit: headUnit })
@@ -603,7 +603,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (docked !== lastMmDocked) { lastMmDocked = docked; invalidateMmLayout(); lastMmPx = NaN }
     const mmLayout = readMmLayout(docked, nowPerf)
     if (!mmLayout.visible) return
-    if (!docked) updateHead(nowPerf, p.x, p.z, p.driving)
+    if (!docked) updateHead(nowPerf, p.x, p.z, p.driving, p.yaw)
     const cssW = mmLayout.w
     const cssH = mmLayout.h
 

@@ -1118,6 +1118,69 @@ check('the next turn: north then east is a right, then a left, a U-turn, and non
   for (let i = 0; i <= 40; i++) { const a = (i / 40) * (20 * Math.PI / 180); pts.push(Math.sin(a) * 300, -Math.cos(a) * 300 + 300); c.push(i * (300 * (20 * Math.PI / 180)) / 40) }
   assert.equal(nextTurn(new Float32Array(pts), new Float32Array(c), 0), null)
 })
+// The North Beach run starts at START (52150, 66136.6) facing west down Union St, 1.7 m from Grant Ave's centre line: the route begins on
+// Grant and steps 2.1 m to Union's, and that short piece alone used to be the heading "before" the turn, so the header said Turn Right
+// 10 ft (#3303). Route from START to FINISH, computed on the real map (computeRoute on bay/map.bin, release 28814519bec3), x, z pairs.
+const START_ROUTE = Float32Array.from([52151.65, 66136.32, 52152.01, 66138.43, 52123.21, 66143.10, 52114.91, 66144.47, 52083.27, 66149.69, 52042.02, 66156.28, 52010.89, 66161.50, 51927.63, 66174.96, 51853.44, 66110.96, 51823.09, 66085.97, 51806.23, 66071.69, 51797.41, 66064.00, 51782.36, 66050.81, 51759.77, 66031.35, 51764.20, 66026.20])
+const START_YAW = Math.atan2(-1, -0.163)
+const cumOf = (pts) => { const c = [0]; for (let i = 1; i < pts.length / 2; i++) c.push(c[i - 1] + Math.hypot(pts[i * 2] - pts[i * 2 - 2], pts[i * 2 + 1] - pts[i * 2 - 1])); return Float32Array.from(c) }
+const START_CUM = cumOf(START_ROUTE)
+const turnOf = (pts, along, heading) => nextTurn(Float32Array.from(pts), cumOf(pts), along, undefined, undefined, undefined, heading)
+check('the next turn with the car\'s heading: the lead-in piece at the start is not a turn (#3303)', () => {
+  const t = nextTurn(START_ROUTE, START_CUM, 0, undefined, undefined, undefined, START_YAW)
+  assert.equal(t?.dir, 'right', 'the real turn on this route is Union St onto Columbus Ave')
+  assert.ok(t && Math.abs(t.inM - 229.5) < 0.2, `it is 230 m on, not 2 m: ${t?.inM}`)
+  assert.equal(gpsHeaderView({ street: 'Union St', hood: 'North Beach', driving: true, turn: t, unit: 'mph' }).kind, 'place', 'beyond 500 ft the header names the street')
+  for (const jitter of [-6, 0, 6]) assert.equal(nextTurn(START_ROUTE, START_CUM, 0, undefined, undefined, undefined, START_YAW + (jitter * Math.PI) / 180)?.dir, 'right')
+})
+check('the next turn with the car\'s heading: a real first turn near the start is still called', () => {
+  // On Grant Ave facing south, Union St 5 or 8 m ahead to the right (west); the mirror to the left; a little off straight.
+  for (const L of [5, 8]) for (const off of [0, -10, 10]) {
+    const yaw = Math.PI + (off * Math.PI) / 180
+    assert.deepEqual(turnOf([0, 0, 0, L, -80, L], 0, yaw), { dir: 'right', inM: L }, `right after ${L} m, heading off ${off}°`)
+    assert.deepEqual(turnOf([0, 0, 0, L, 80, L], 0, yaw), { dir: 'left', inM: L }, `left after ${L} m, heading off ${off}°`)
+  }
+})
+check('the next turn with the car\'s heading: ordinary turns, U-turns and the last turn are answered as without it', () => {
+  const routes = [
+    [0, 0, 0, -100, 100, -100], [0, 0, 0, -100, -100, -100], [0, 0, 0, -100, 0.5, 0], [0, 0, 0, -100, 0, -200],
+    [0, 0, 0, -100, 100, -100, 100, -112], [0, 0, 0, -60, -40, -60, -40, -160, 40, -160, 40, -172],
+  ]
+  for (const r of routes) for (let along = 0; along < 90; along += 7) {
+    const want = turnOf(r, along), got = turnOf(r, along, 0)
+    assert.deepEqual(got, want, `route ${r.join(',')} at ${along} m`)
+  }
+  assert.deepEqual(turnOf([0, 0, 0, -100, 100, -100, 100, -112], 120, 0), { dir: 'left', inM: 80 }, 'the last turn, 12 m before the destination')
+  assert.equal(nextTurn(Float32Array.from([0, 0, 0, -100, 100, -100]), Float32Array.from([0, 100, 200]), 150, undefined, undefined, undefined, 0), null, 'a turn behind is not next')
+  assert.equal(turnOf([0, 0, 0, -100, 100, -100], 0, Number.NaN)?.dir, 'right', 'no usable heading: the route alone')
+})
+check('the next turn with the car\'s heading: a car facing against the road near its first node is told to turn around', () => {
+  assert.equal(turnOf([0, 0, -3, -6, 0, -12, 0, -60], 0, Math.PI)?.dir, 'uturn')
+  // Farther than half of the fade from the start the road counts, whichever way they face: no turn is lost, and none made up on a straight road.
+  for (const off of [-0.3, -0.1, -0.05, 0, 0.05, 0.1, 0.3]) {
+    assert.deepEqual(turnOf([0, 0, 0, -15.5, 100, -15.5, 100, -115], 0, Math.PI + off), { dir: 'right', inM: 15.5 }, `a real turn 15.5 m on, facing away, ${off} off`)
+    assert.equal(turnOf([0, 0, 0, -15.5, 0, -100], 0, Math.PI + off), null, `a straight road, facing away, ${off} off`)
+    assert.equal(turnOf([0, 0, 0, -12, 0, -100], 0, Math.PI + off)?.dir, 'uturn', `nearer, they are told to turn around, ${off} off`)
+  }
+})
+check('the next turn with the car\'s heading: a recalculated first piece on the cross street is not a turn (#3303)', () => {
+  // Union St runs along -x (west), Grant Ave along z at x = 0. A route recomputed for a car a few metres to either side of Union's
+  // middle starts with a piece of Grant of length L, then Union; a later node at L2 (collinear) and a real right turn further on.
+  const west = -Math.PI / 2
+  for (const side of [-1, 1]) for (const L of [0.5, 1, 2, 3, 4, 5, 5.5, 7]) for (const L2 of [L + 0.5, 12, 30]) {
+    const z = side * L, pts = [0, 0, 0, z, -L2, z, -L2 - 40, z, -L2 - 100, z, -L2 - 100, z - 100]
+    const got = turnOf(pts, 0, west)
+    assert.equal(got?.dir, 'right', `side ${side}, stub ${L} m, next node ${L2}: the real turn`)
+    assert.ok(Math.abs(got.inM - (L + L2 + 100)) < 1e-3, `and it is the later one, not the stub: ${got.inM}`)
+  }
+})
+check('the next turn with the car\'s heading: the answer holds steady while a slow car drives the first 20 m', () => {
+  for (let along = 0; along <= 20; along += 0.25) for (const jitter of [-6, 0, 6]) {
+    const t = nextTurn(START_ROUTE, START_CUM, along, undefined, undefined, undefined, START_YAW + (jitter * Math.PI) / 180)
+    assert.equal(t?.dir, 'right', `along ${along} m, heading off ${jitter}°`)
+    assert.ok(Math.abs(t.inM + along - 229.48) < 0.1, `the same turn, shorter each step: ${t.inM} at ${along}`)
+  }
+})
 check('the header calls a turn under 500 ft while driving, else the street in general and its neighbourhood', () => {
   assert.ok(Math.abs(TURN_CALL_M - 152.4) < 1e-9)
   assert.deepEqual(gpsHeaderView({ street: 'x', hood: null, driving: true, turn: { dir: 'right', inM: 90 }, unit: 'mph' }), { kind: 'turn', dir: 'right', words: 'Turn Right', distance: '300 ft' })
