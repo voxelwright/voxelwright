@@ -81,12 +81,24 @@ export type CharacterPlacement = 'skinned' | 'hidden'
 export const SELF_LIT_LIMBS = 13
 export const SELF_LIT_FLOATS = 4 + SELF_LIT_LIMBS * 8
 
+/** Maximum resident GPU character models kept on phones before LRU eviction of idle skins (#544). */
+export const PHONE_MAX_CHAR_MODELS = 8
+
+/** Default pack fetch + body-read timeout (ms) on both phone and desktop so a hung fetch cannot stall `loading.size === 0` or the phone upload slot forever (#3252, #3286). */
+export const DEFAULT_CHAR_FETCH_TIMEOUT_MS = 60_000
+
 export interface CharacterLoadOptions {
   readonly force?: boolean
   /** Optional bounded timeout (ms) for this load (aborts fetch/body read and releases the phone load slot on expiry, #3286). */
   readonly timeoutMs?: number
   /** Optional external abort signal for cancelling a load cleanly. */
   readonly signal?: AbortSignal
+  /**
+   * Controls phone serialization via `withPhoneCharLoadSlot`:
+   * - `'full'` (default): holds the phone slot across fetch + decode + GPU upload.
+   * - `'decode-only'`: lets slow network fetches run without blocking backup/nearby downloads while still serializing CPU parse & GPU upload one pack at a time (#3286).
+   */
+  readonly slotMode?: 'full' | 'decode-only'
 }
 
 export interface CharacterRenderer {
@@ -94,6 +106,14 @@ export interface CharacterRenderer {
   avatarFor(p: Person): string | null
   /** Resolves the preferred avatar id this `Person` wants to wear even before it has finished loading (#3286). */
   preferredAvatarFor?(p: Person): string | null
+  /** Active clip donor slugs (`sfDonorSkins`) that `stepLoans` keeps pinned in GPU memory (#3286). */
+  donorSlugs?(): readonly string[]
+  /** Character ids currently downloading/decoding in-flight so preload budgeting never overshoots phone caps (#3286). */
+  inFlightIds?(): readonly string[]
+  /** True when `p` has a loaded skin AND all clips required right now so `claim(p)` can draw skinned without declining (#3286). */
+  canDrawNow?(p: Person): boolean
+  /** Synchronously bakes immediately-needed borrowed clips (`phoneRead`, `sit`, `drive`, `walk`) for nearby spawn pedestrians behind the loader (#3286). */
+  prepareInitialClips?(people: readonly Person[]): void
   /** Loads (or returns cached) a character model from a URL (`.chr` or `.glb`) or manifest name. Pass `{ force: true }` to bypass cache on re-import. */
   load(nameOrUrl: string, opts?: CharacterLoadOptions): Promise<CharacterModelInfo>
   /** Loads a character model directly from raw bytes (`.chr` or `.glb`), e.g. from drag-and-drop. */

@@ -858,6 +858,527 @@ try {
       setBudgetTier('phone')
     }
   }
+
+  // ── 10. Blocker #1: Slow-but-healthy 4 Mbps & 2.4 Mbps downloads must NOT be aborted at 15 s ──
+  console.log('\n10. Bandwidth-limited phone loads (4 Mbps & 2.4 Mbps) finish & equip player-one without 15 s abort loop')
+  {
+    const createBandwidthFetch = (mbps: number) => {
+      const bytesPerMs = (mbps * 1_000_000) / 8 / 1_000
+      type ActiveTransfer = { remaining: number; done: () => void; fail: (err: unknown) => void; cleanup: () => void }
+      const active = new Set<ActiveTransfer>()
+      let ticker: ReturnType<typeof setTimeout> | null = null
+      const STEP_MS = 250
+      const pump = () => {
+        ticker = null
+        if (active.size === 0) return
+        const share = (bytesPerMs * STEP_MS) / active.size
+        for (const t of [...active]) {
+          t.remaining -= share
+          if (t.remaining <= 0) {
+            active.delete(t)
+            t.cleanup()
+            t.done()
+          }
+        }
+        if (active.size > 0) {
+          ticker = setTimeout(pump, STEP_MS)
+        }
+      }
+      const startTicker = () => {
+        if (ticker === null && active.size > 0) ticker = setTimeout(pump, STEP_MS)
+      }
+      const bwFetch = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        const s = String(url)
+        if (s.endsWith('/characters/manifest.json')) {
+          return { ok: true, status: 200, json: async () => manifestJson } as unknown as Response
+        }
+        const slug = s.split('/').pop()!.replace(/\?.*$/, '')
+        const raw = readFileSync(join(charDir, slug))
+        const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)
+        const signal = init?.signal
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: () => new Promise<ArrayBuffer>((resolve, reject) => {
+            if (signal?.aborted) { reject(signal.reason); return }
+            const onAbort = () => {
+              active.delete(entry)
+              reject(signal?.reason ?? new DOMException('aborted', 'AbortError'))
+            }
+            const entry: ActiveTransfer = {
+              remaining: ab.byteLength,
+              done: () => resolve(ab),
+              fail: reject,
+              cleanup: () => signal?.removeEventListener('abort', onAbort),
+            }
+            signal?.addEventListener('abort', onAbort, { once: true })
+            active.add(entry)
+            startTicker()
+          }),
+        } as unknown as Response
+      }
+      return {
+        fetch: bwFetch,
+        clear: () => {
+          if (ticker !== null) { clearTimeout(ticker); ticker = null }
+          for (const t of active) t.cleanup()
+          active.clear()
+        },
+      }
+    }
+
+    const runBandwidthScenario = async (mbps: number) => {
+      setBudgetTier('phone')
+      const origTimeout = AbortSignal.timeout
+      const bw = createBandwidthFetch(mbps)
+      const { device } = createTrackingDevice()
+      const march = makeMockMarch(device)
+      const realFolk = await people(device, 'rgba8unorm', march)
+      realFolk.from.push(() => [ownPlayer])
+      let fakeNow = 0
+      const perfClock = mock.method(performance, 'now', () => fakeNow)
+      mock.timers.enable({ apis: ['setTimeout'] })
+      try {
+        // Route AbortSignal.timeout through mocked setTimeout so 60 s fetch timeout runs on the same virtual clock.
+        ;(AbortSignal as unknown as { timeout: (ms: number) => AbortSignal }).timeout = (ms: number) => {
+          const ac = new AbortController()
+          const t = setTimeout(() => ac.abort(new DOMException(`timed out after ${ms} ms`, 'TimeoutError')), ms)
+          ;(t as unknown as { unref?: () => void }).unref?.()
+          return ac.signal
+        }
+        globalThis.fetch = bw.fetch
+        const avatar = createAvatarController({
+          device,
+          march,
+          folk: realFolk,
+          me: makeMockMe(),
+          hud: makeMockHud(),
+          canvas: makeMockCanvas(),
+          query: new URLSearchParams(''),
+          sfResidents: false,
+          defaultResidentSkins: false,
+          defaultPlayerAvatar: 'player-one',
+          phone: true,
+          getCharPbrLod: () => 'med',
+          resetTaa() {},
+        })
+        const readyP = avatar.ensureInitialReady!()
+        let settledStatus: Awaited<typeof readyP> | null = null
+        void readyP.then((s) => { settledStatus = s })
+        // Advance virtual clock up to 150 s in 250 ms steps (zero real wall-time delay).
+        let equippedAtMs = -1
+        for (let step = 0; step < 600; step++) {
+          fakeNow += 250
+          mock.timers.tick(250)
+          await flushAsync(4)
+          if (equippedAtMs < 0 && avatar.status().playerAvatar === 'player-one') {
+            equippedAtMs = fakeNow
+          }
+          if (equippedAtMs >= 0 && settledStatus !== null) break
+        }
+        const finalAvatar = avatar.status().playerAvatar
+        realFolk.prepare(folkTarget, folkView, fakeNow / 1000)
+        const finalClaim = realFolk.characters?.claim(ownPlayer)
+        return { finalAvatar, finalClaim, equippedAtMs, settledStatus }
+      } finally {
+        bw.clear()
+        mock.timers.reset()
+        perfClock.mock.restore()
+        AbortSignal.timeout = origTimeout
+        realFolk.destroy?.()
+      }
+    }
+
+    const r4 = await runBandwidthScenario(4.0)
+    check(
+      r4.finalAvatar === 'player-one' && r4.finalClaim === 'skinned' && r4.equippedAtMs > 0 && r4.equippedAtMs < 60_000,
+      `4 Mbps phone link finishes & equips player-one (not stuck on style-c): avatar=${r4.finalAvatar}, claim=${r4.finalClaim}, at=${r4.equippedAtMs} ms`,
+    )
+
+    const r24 = await runBandwidthScenario(2.4)
+    check(
+      r24.finalAvatar === 'player-one' && r24.finalClaim === 'skinned' && r24.equippedAtMs > 0 && r24.equippedAtMs <= 150_000,
+      `2.4 Mbps phone link recovers & equips player-one (not null at 150 s): avatar=${r24.finalAvatar}, claim=${r24.finalClaim}, at=${r24.equippedAtMs} ms`,
+    )
+  }
+
+  // ── 11. Blocker #2: boot-gate treats playerReady=false as required failure; playerReady=true + nearbyReady=false stays optional ──
+  console.log('\n11. BootGate treats playerReady=false as required failure while keeping missing nearby/backup optional')
+  {
+    const baseGateDeps = (ensureCharactersReady: Parameters<typeof createBootGate>[0]['ensureCharactersReady']) => {
+      let requiredFailureCalled = false
+      const gate = createBootGate({
+        enabled: true,
+        pollMs: 5,
+        stageTimeoutMs: 5_000,
+        getSpawnCenterCells: () => [0, 17, 0],
+        checkWorldSectors: () => ({ ready: 4, total: 4, share: 1, done: true }),
+        isSurveyReady: () => true,
+        ensureMainTiles: async () => true,
+        ensureFurniture: async () => true,
+        ensureMoverCollision: async () => true,
+        awaitHuskWarm: async () => true,
+        ensureStreetReady: async () => true,
+        ensureCharactersReady,
+        awaitUiReady: async () => ({ realmUi: true, playHud: true }),
+        soundEnabled: false,
+        awaitAudioReady: async () => true,
+        warmBootAndFirst5mShaders: async () => {},
+        getShaderStatus: () => ({ ready: true, skipped: false, compiled: 1, total: 1, latePipelineCompiles: 0 }),
+        runHiddenWarmupFrames: async (n) => n,
+        waitGpuWorkDone: async () => {},
+        markPipelinesReadyFinal: () => {},
+        loader: { step() {}, stageProgress() {}, fail() {} },
+        onRequiredFailure: () => { requiredFailureCalled = true },
+      })
+      return { gate, wasRequiredFailureCalled: () => requiredFailureCalled }
+    }
+
+    // 11a: playerReady=false MUST fail the boot gate as required (never dismiss into invisible gameplay!)
+    let attemptNo = 0
+    const { gate: failGate, wasRequiredFailureCalled } = baseGateDeps(async () => {
+      attemptNo++
+      if (attemptNo === 1) {
+        return {
+          ready: false,
+          playerReady: false,
+          backupReady: false,
+          nearbyReady: false,
+          usedBackupForPlayer: false,
+          rosterFallback: true,
+          timedOut: true,
+          playerAvatar: null,
+          backupAvatar: null,
+          preloadedNearby: [],
+          failedSkins: ['player-one', 'style-c'],
+        }
+      }
+      return {
+        ready: true,
+        playerReady: true,
+        backupReady: true,
+        nearbyReady: true,
+        usedBackupForPlayer: false,
+        rosterFallback: false,
+        timedOut: false,
+        playerAvatar: 'player-one',
+        backupAvatar: 'style-c',
+        preloadedNearby: ['resident-01-tech-founder'],
+        failedSkins: [],
+      }
+    })
+    const failSnap = await failGate.run()
+    failGate.markDismissed()
+    const afterDismissSnap = failGate.snapshot()
+    check(
+      failSnap.stage === 'failed' && !failSnap.ready && failSnap.failed && !afterDismissSnap.dismissed
+        && wasRequiredFailureCalled() && failSnap.requiredFailed.length > 0
+        && failSnap.diagnostics.some((d) => d.severity === 'required' && d.subsystem.startsWith('characters')),
+      `playerReady=false surfaces as required BootGate failure and refuses dismissal (stage=${failSnap.stage}, requiredFailed=${JSON.stringify(failSnap.requiredFailed)})`,
+    )
+    const recoveredSnap = await failGate.retry({ onlyFailed: true })
+    check(
+      recoveredSnap.stage === 'ready' && recoveredSnap.ready && !recoveredSnap.failed && recoveredSnap.requiredFailed.length === 0,
+      `retry({ onlyFailed: true }) recovers from required characters-player failure (stage=${recoveredSnap.stage}, attempt=${recoveredSnap.attempt})`,
+    )
+
+    // 11b: playerReady=true with nearbyReady=false stays optional (degraded playable startup allowed)
+    const { gate: optGate, wasRequiredFailureCalled: optReqCalled } = baseGateDeps(async () => ({
+      ready: false,
+      playerReady: true,
+      backupReady: true,
+      nearbyReady: false,
+      usedBackupForPlayer: false,
+      rosterFallback: false,
+      timedOut: false,
+      playerAvatar: 'player-one',
+      backupAvatar: 'style-c',
+      preloadedNearby: [],
+      failedSkins: ['resident-01-tech-founder'],
+    }))
+    const optSnap = await optGate.run()
+    check(
+      optSnap.stage === 'ready' && optSnap.ready && !optSnap.failed && !optReqCalled()
+        && optSnap.requiredFailed.length === 0 && optSnap.degraded.includes('characters'),
+      `playerReady=true + nearbyReady=false remains optional degradation (stage=${optSnap.stage}, degraded=${JSON.stringify(optSnap.degraded)})`,
+    )
+  }
+
+  // ── 12. Blocker #3: Drawable nearbyReady (no clip-phone lie), <= 8 phone models at handoff, no nearby starvation ──
+  console.log('\n12. Drawable nearbyReady (phoneRead clip/donor), <= 8 phone handoff cap, and non-starved nearby skins')
+  {
+    // 12a: A nearby pedestrian holding a phone (p.reading=1) must NOT report nearbyReady=true if clip-phone blocks drawing,
+    // and when courier donor is available, prepareInitialClips bakes phoneRead so claim() returns 'skinned' on frame 1!
+    setBudgetTier('phone')
+    const phonePed = { seed: 303, sfResident: true, reading: 1, at: [15, 0, -60] as [number, number, number], yaw: 0 }
+    {
+      const { device } = createTrackingDevice()
+      const march = makeMockMarch(device)
+      const realFolk = await people(device, 'rgba8unorm', march)
+      realFolk.from.push(() => [ownPlayer, phonePed])
+      // Fail npc-s03-doorsmash-rider so phoneRead donor cannot load: ped is declined with clip-phone!
+      globalThis.fetch = async (url, init) => {
+        if (String(url).endsWith('/npc-s03-doorsmash-rider.chr')) return { ok: false, status: 503 } as unknown as Response
+        return serveLocal(url, init)
+      }
+      const avatar = createAvatarController({
+        device,
+        march,
+        folk: realFolk,
+        me: makeMockMe(),
+        hud: makeMockHud(),
+        canvas: makeMockCanvas(),
+        query: new URLSearchParams(''),
+        sfResidents: true,
+        defaultResidentSkins: true,
+        defaultPlayerAvatar: 'player-one',
+        phone: true,
+        getCharPbrLod: () => 'med',
+        resetTaa() {},
+      })
+      const status = await avatar.ensureInitialReady!({
+        timeoutMs: 10_000,
+        collectNearbyPeople: () => ({ people: [phonePed], eye: folkView.eye, forward: folkView.forward }),
+      })
+      realFolk.prepare(folkTarget, folkView, 0)
+      const claimBlocked = realFolk.characters?.claim(phonePed)
+      check(
+        claimBlocked === 'hidden' && !status.nearbyReady,
+        `nearby ped blocked by missing phoneRead donor reports nearbyReady=false (claim=${claimBlocked}, nearbyReady=${status.nearbyReady})`,
+      )
+      realFolk.destroy?.()
+    }
+    {
+      const { device } = createTrackingDevice()
+      const march = makeMockMarch(device)
+      const realFolk = await people(device, 'rgba8unorm', march)
+      realFolk.from.push(() => [ownPlayer, phonePed])
+      globalThis.fetch = serveLocal
+      const avatar = createAvatarController({
+        device,
+        march,
+        folk: realFolk,
+        me: makeMockMe(),
+        hud: makeMockHud(),
+        canvas: makeMockCanvas(),
+        query: new URLSearchParams(''),
+        sfResidents: true,
+        defaultResidentSkins: true,
+        defaultPlayerAvatar: 'player-one',
+        phone: true,
+        getCharPbrLod: () => 'med',
+        resetTaa() {},
+      })
+      const status = await avatar.ensureInitialReady!({
+        timeoutMs: 10_000,
+        collectNearbyPeople: () => ({ people: [phonePed], eye: folkView.eye, forward: folkView.forward }),
+      })
+      realFolk.prepare(folkTarget, folkView, 0)
+      const ownClaim = realFolk.characters?.claim(ownPlayer)
+      const phonePedClaim = realFolk.characters?.claim(phonePed)
+      const st = avatar.status()
+      check(
+        status.ready && status.nearbyReady && ownClaim === 'skinned' && phonePedClaim === 'skinned'
+          && !st.declined['clip-phone'] && st.loadedModels.length <= PHONE_MAX_CHAR_MODELS,
+        `phone-reading nearby ped preloads courier donor + phoneRead clip and draws on frame 1 (claim=${phonePedClaim}, models=${st.loadedModels.length}/${PHONE_MAX_CHAR_MODELS}, declined=${JSON.stringify(st.declined)})`,
+      )
+      realFolk.destroy?.()
+    }
+
+    // 12b: Crowded phone street with 12 distinct residents + 2 warmup frames stays STRICTLY <= PHONE_MAX_CHAR_MODELS (8) at handoff!
+    {
+      const { device } = createTrackingDevice()
+      const march = makeMockMarch(device)
+      const crowdedPeds = Array.from({ length: 12 }, (_, i) => ({
+        seed: 1000 + i * 73,
+        sfResident: true,
+        at: [(i - 6) * 12, 0, -50 - (i % 4) * 20] as [number, number, number],
+        yaw: 0,
+      }))
+      const realFolk = await people(device, 'rgba8unorm', march)
+      realFolk.from.push(() => [ownPlayer, ...crowdedPeds])
+      globalThis.fetch = serveLocal
+      const avatar = createAvatarController({
+        device,
+        march,
+        folk: realFolk,
+        me: makeMockMe(),
+        hud: makeMockHud(),
+        canvas: makeMockCanvas(),
+        query: new URLSearchParams(''),
+        sfResidents: true,
+        defaultResidentSkins: true,
+        defaultPlayerAvatar: 'player-one',
+        phone: true,
+        getCharPbrLod: () => 'med',
+        resetTaa() {},
+      })
+      const status = await avatar.ensureInitialReady!({
+        timeoutMs: 10_000,
+        collectNearbyPeople: () => ({ people: crowdedPeds, eye: folkView.eye, forward: folkView.forward }),
+      })
+      // Simulate 2 hidden warmup frames + first controllable frame (just like boot-gate Stage 3 -> handoff).
+      for (let f = 0; f < 3; f++) {
+        realFolk.prepare(folkTarget, folkView, f * 0.016)
+        await flushAsync(8)
+      }
+      const st = avatar.status()
+      check(
+        status.ready && st.loadedModels.length <= PHONE_MAX_CHAR_MODELS && st.drawnInstances >= 2,
+        `crowded phone street stays <= ${PHONE_MAX_CHAR_MODELS} models at handoff (${st.loadedModels.length}/${PHONE_MAX_CHAR_MODELS}, drawnInstances=${st.drawnInstances})`,
+      )
+      realFolk.destroy?.()
+    }
+
+    // 12c: A hung/slow optional backup (`style-c`) after `player-one` equips must NOT starve nearby pedestrian skins to 0!
+    {
+      const { device } = createTrackingDevice()
+      const march = makeMockMarch(device)
+      const peds = makeSpawnPeds().slice(0, 3)
+      const realFolk = await people(device, 'rgba8unorm', march)
+      realFolk.from.push(() => [ownPlayer, ...peds])
+      globalThis.fetch = async (url, init) => {
+        if (String(url).endsWith('/style-c.chr')) return abortableHang(init?.signal)
+        return serveLocal(url, init)
+      }
+      const avatar = createAvatarController({
+        device,
+        march,
+        folk: realFolk,
+        me: makeMockMe(),
+        hud: makeMockHud(),
+        canvas: makeMockCanvas(),
+        query: new URLSearchParams(''),
+        sfResidents: true,
+        defaultResidentSkins: true,
+        defaultPlayerAvatar: 'player-one',
+        phone: true,
+        preloadTimeouts: { totalMs: 400 },
+        getCharPbrLod: () => 'med',
+        resetTaa() {},
+      })
+      const status = await avatar.ensureInitialReady!({
+        timeoutMs: 400,
+        collectNearbyPeople: () => ({ people: peds, eye: folkView.eye, forward: folkView.forward }),
+      })
+      realFolk.prepare(folkTarget, folkView, 0)
+      const ownClaim = realFolk.characters?.claim(ownPlayer)
+      const drawnPeds = peds.filter((p) => realFolk.characters?.claim(p) === 'skinned').length
+      check(
+        status.playerReady && status.nearbyReady && !status.backupReady
+          && ownClaim === 'skinned' && drawnPeds >= 1 && status.preloadedNearby.length >= 1,
+        `slow/hung backup after player-one loads does NOT starve nearby peds (playerReady=${status.playerReady}, nearbyReady=${status.nearbyReady}, drawnPeds=${drawnPeds}, preloaded=${status.preloadedNearby.length})`,
+      )
+      realFolk.destroy?.()
+    }
+
+    // 12d: While player-one is hung in the background under its decoupled 60 s timeout, `claim()` MUST still stream newly appearing residents!
+    {
+      const { device } = createTrackingDevice()
+      const march = makeMockMarch(device)
+      const initialPed = { seed: 101, sfResident: true, at: [-15, 0, -60] as [number, number, number], yaw: 0 }
+      const latePed = { seed: 999, sfResident: true, at: [10, 0, -55] as [number, number, number], yaw: 0 }
+      let activePeople = [ownPlayer, initialPed]
+      const realFolk = await people(device, 'rgba8unorm', march)
+      realFolk.from.push(() => activePeople)
+      globalThis.fetch = async (url, init) => {
+        if (String(url).endsWith('/player-one.chr')) return abortableHang(init?.signal)
+        return serveLocal(url, init)
+      }
+      const avatar = createAvatarController({
+        device,
+        march,
+        folk: realFolk,
+        me: makeMockMe(),
+        hud: makeMockHud(),
+        canvas: makeMockCanvas(),
+        query: new URLSearchParams(''),
+        sfResidents: true,
+        defaultResidentSkins: true,
+        defaultPlayerAvatar: 'player-one',
+        phone: true,
+        preloadTimeouts: { playerGateWaitMs: 60, charFetchMs: 60_000, totalMs: 2_000 },
+        getCharPbrLod: () => 'med',
+        resetTaa() {},
+      })
+      const status = await avatar.ensureInitialReady!({
+        timeoutMs: 2_000,
+        collectNearbyPeople: () => ({ people: [initialPed], eye: folkView.eye, forward: folkView.forward }),
+      })
+      // Now a new pedestrian walks into view while player-one is STILL hung in the background!
+      activePeople = [ownPlayer, initialPed, latePed]
+      for (let f = 0; f < 4; f++) {
+        realFolk.prepare(folkTarget, folkView, f * 0.016)
+        await flushAsync(8)
+      }
+      const lateClaim = realFolk.characters?.claim(latePed)
+      const st = avatar.status()
+      check(
+        status.usedBackupForPlayer && status.playerAvatar === 'style-c'
+          && lateClaim === 'skinned' && st.loadedModels.length <= PHONE_MAX_CHAR_MODELS,
+        `hung background player-one does NOT block lazy claim() for newly arriving ped (lateClaim=${lateClaim}, models=${st.loadedModels.length}/${PHONE_MAX_CHAR_MODELS})`,
+      )
+      realFolk.destroy?.()
+    }
+
+    // 12e: Delayed phone fetches + live `claim()` ticking during boot MUST stay strictly <= PHONE_MAX_CHAR_MODELS (8)!
+    {
+      const { device } = createTrackingDevice()
+      const march = makeMockMarch(device)
+      const crowdedPeds = Array.from({ length: 12 }, (_, i) => ({
+        seed: 2000 + i * 97,
+        sfResident: true,
+        at: [(i - 6) * 10, 0, -45 - (i % 3) * 18] as [number, number, number],
+        yaw: 0,
+      }))
+      const realFolk = await people(device, 'rgba8unorm', march)
+      realFolk.from.push(() => [ownPlayer, ...crowdedPeds])
+      globalThis.fetch = async (url, init) => {
+        await new Promise((r) => setTimeout(r, 20))
+        return serveLocal(url, init)
+      }
+      const avatar = createAvatarController({
+        device,
+        march,
+        folk: realFolk,
+        me: makeMockMe(),
+        hud: makeMockHud(),
+        canvas: makeMockCanvas(),
+        query: new URLSearchParams(''),
+        sfResidents: true,
+        defaultResidentSkins: true,
+        defaultPlayerAvatar: 'player-one',
+        phone: true,
+        getCharPbrLod: () => 'med',
+        resetTaa() {},
+      })
+      let ticking = true
+      const tickLoop = (async () => {
+        let t = 0
+        while (ticking) {
+          realFolk.prepare(folkTarget, folkView, t)
+          t += 0.016
+          await new Promise((r) => setTimeout(r, 8))
+        }
+      })()
+      const status = await avatar.ensureInitialReady!({
+        timeoutMs: 10_000,
+        collectNearbyPeople: () => ({ people: crowdedPeds, eye: folkView.eye, forward: folkView.forward }),
+      })
+      ticking = false
+      await tickLoop
+      for (let f = 0; f < 3; f++) {
+        realFolk.prepare(folkTarget, folkView, 5 + f * 0.016)
+        await flushAsync(8)
+      }
+      const st = avatar.status()
+      check(
+        status.ready && st.loadedModels.length <= PHONE_MAX_CHAR_MODELS && st.drawnInstances >= 2,
+        `delayed phone boot + concurrent claim() stays <= ${PHONE_MAX_CHAR_MODELS} models (${st.loadedModels.length}/${PHONE_MAX_CHAR_MODELS}, drawnInstances=${st.drawnInstances})`,
+      )
+      realFolk.destroy?.()
+    }
+  }
 } finally {
   ;(globalThis as unknown as { createImageBitmap: unknown }).createImageBitmap = prevCreateBitmap
   globalThis.fetch = prevFetch

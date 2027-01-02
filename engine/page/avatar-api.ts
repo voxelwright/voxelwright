@@ -63,6 +63,9 @@ export interface InitialCharacterPreloadOptions {
 
 /** Optional timeout overrides for initial character preloading and retries (mainly for deterministic tests, #3286). */
 export interface AvatarPreloadTimeouts {
+  /** Bounded wait (ms) for the primary player skin before falling back to animated backup without aborting the in-flight download (#3286). */
+  readonly playerGateWaitMs?: number
+  /** Network abort timeout (ms) for `.chr` pack fetches (defaults to `DEFAULT_CHAR_FETCH_TIMEOUT_MS = 60_000`). */
   readonly charFetchMs?: number
   readonly manifestMs?: number
   readonly totalMs?: number

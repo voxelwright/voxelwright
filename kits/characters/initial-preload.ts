@@ -2,13 +2,23 @@
 // Selects the exact nearby pedestrian skins around the spawn view so the first controllable frame shows a rigged
 // animated player, visible rigged nearby pedestrians, and a pinned animated backup while the remaining resident roster
 // streams lazily within phone GPU/memory caps (`PHONE_MAX_CHAR_MODELS = 8`, `PHONE_MAX_CHAR_TEX = 512`).
+import type { CanonicalClipKey } from '../../engine/page/character-format.ts'
 import type { View } from '../../engine/page/march.ts'
+import { NAMED } from '../../engine/page/moves.ts'
 import type { Person } from '../../engine/page/people.ts'
 import { chance } from '../../engine/page/residents.ts'
 
-/** Per-pack fetch timeout (ms) during initial character preload on desktop and phone (#3286). */
-export const INITIAL_CHAR_FETCH_TIMEOUT_MS_DESKTOP = 12_000
-export const INITIAL_CHAR_FETCH_TIMEOUT_MS_PHONE = 15_000
+/**
+ * Bounded gate wait (ms) for the primary player skin before falling back to the animated backup (`style-c`)
+ * without aborting the in-flight primary download (#3286). Slow-but-healthy 2.4–4 Mbps links continue
+ * downloading under `DEFAULT_CHAR_FETCH_TIMEOUT_MS` (60 s) and upgrade automatically on arrival.
+ */
+export const INITIAL_PLAYER_GATE_WAIT_MS_DESKTOP = 12_000
+export const INITIAL_PLAYER_GATE_WAIT_MS_PHONE = 15_000
+
+/** Dedicated budget slice (ms) reserved for nearby spawn pedestrians so a slow optional backup never starves them (#3286). */
+export const INITIAL_NEARBY_RESERVE_MS_DESKTOP = 4_000
+export const INITIAL_NEARBY_RESERVE_MS_PHONE = 6_000
 
 /** Per-attempt timeout (ms) for `/characters/manifest.json` during initial preload (#3286). */
 export const INITIAL_MANIFEST_TIMEOUT_MS = 8_000
@@ -19,7 +29,7 @@ export const INITIAL_PRELOAD_TIMEOUT_MS_PHONE = 30_000
 
 /**
  * Maximum distinct nearby pedestrian skins preloaded before dismissing the loader (#3286).
- * Phone leaves headroom inside `PHONE_MAX_CHAR_MODELS = 8`: player (1) + pinned backup (1) + up to 4 nearby (4) = 6 <= 8.
+ * Phone leaves headroom inside `PHONE_MAX_CHAR_MODELS = 8`: player (1) + pinned backup (1) + donors + nearby <= 8.
  */
 export const INITIAL_NEARBY_PED_SKINS_DESKTOP = 8
 export const INITIAL_NEARBY_PED_SKINS_PHONE = 4
@@ -30,6 +40,58 @@ export const INITIAL_SEED_PED_SKINS_PHONE = 2
 
 /** Maximum distance (cells; 120 m) for a pedestrian to be considered nearby at initial spawn. */
 const INITIAL_NEARBY_MAX_DIST_CELLS = 1200
+
+export interface SelectNearbyPedestriansInput {
+  readonly people: readonly Person[]
+  readonly eye: readonly [number, number, number]
+  readonly forward?: readonly [number, number, number]
+}
+
+/**
+ * Returns non-player pedestrians within `INITIAL_NEARBY_MAX_DIST_CELLS` around `eye`,
+ * sorted front-of-camera first and then nearest to `eye` (#3286).
+ */
+export function selectNearbyPedestrians(input: SelectNearbyPedestriansInput): Person[] {
+  const [ex, ey, ez] = input.eye
+  const fwd = input.forward
+  const hasFwd = Boolean(fwd && Math.hypot(fwd[0], fwd[1], fwd[2]) > 1e-4)
+  const ranked: Array<{ readonly person: Person; readonly inFront: boolean; readonly dist: number }> = []
+  for (const p of input.people) {
+    if (p.own) continue
+    const dx = p.at[0] - ex
+    const dy = p.at[1] - ey
+    const dz = p.at[2] - ez
+    const dist = Math.hypot(dx, dy, dz)
+    if (!Number.isFinite(dist) || dist > INITIAL_NEARBY_MAX_DIST_CELLS) continue
+    let inFront = true
+    if (hasFwd && fwd && dist > 1e-3) {
+      const dot = (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) / dist
+      inFront = dot > -0.15
+    }
+    ranked.push({ person: p, inFront, dist })
+  }
+  ranked.sort((a, b) => {
+    if (a.inFront !== b.inFront) return a.inFront ? -1 : 1
+    return a.dist - b.dist
+  })
+  return ranked.map((r) => r.person)
+}
+
+/** Returns canonical donor clips actively needed by nearby pedestrians on frame 1 so `claim()` never declines them (#3286). */
+export function requiredDonorClipsForPeople(people: readonly Person[]): CanonicalClipKey[] {
+  const needed = new Set<CanonicalClipKey>()
+  for (const p of people) {
+    if (p.own) continue
+    if (p.inCar) needed.add('drive')
+    if (p.move?.move === NAMED.sit) needed.add('sit')
+    if ((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) needed.add('phoneRead')
+    if ((p.down ?? 0) > 0.35 && p.struck?.pronePhase === undefined) {
+      needed.add('getUpProne')
+      needed.add('fall')
+    }
+  }
+  return [...needed]
+}
 
 export interface SelectNearbyPedestrianSkinsInput {
   readonly people: readonly Person[]
@@ -50,9 +112,6 @@ export function selectNearbyPedestrianSkins(input: SelectNearbyPedestrianSkinsIn
   const maxSkins = Math.max(0, Math.floor(input.maxSkins))
   if (maxSkins === 0) return []
 
-  const [ex, ey, ez] = input.eye
-  const fwd = input.forward
-  const hasFwd = Boolean(fwd && Math.hypot(fwd[0], fwd[1], fwd[2]) > 1e-4)
   const fallbackSkin = (p: Person): string | null => {
     if (p.own) return null
     if (p.avatar) return p.avatar
@@ -61,36 +120,14 @@ export function selectNearbyPedestrianSkins(input: SelectNearbyPedestrianSkinsIn
     return input.residents[Math.floor(chance(p.seed, 1037) * input.residents.length)] ?? null
   }
 
-  const candidates: Array<{ readonly slug: string; readonly inFront: boolean; readonly dist: number }> = []
-  for (const p of input.people) {
-    if (p.own) continue
-    const dx = p.at[0] - ex
-    const dy = p.at[1] - ey
-    const dz = p.at[2] - ez
-    const dist = Math.hypot(dx, dy, dz)
-    if (!Number.isFinite(dist) || dist > INITIAL_NEARBY_MAX_DIST_CELLS) continue
-    const slug = input.resolveSkin ? input.resolveSkin(p) : fallbackSkin(p)
-    if (!slug) continue
-    let inFront = true
-    if (hasFwd && fwd && dist > 1e-3) {
-      const dot = (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) / dist
-      inFront = dot > -0.15
-    }
-    candidates.push({ slug, inFront, dist })
-  }
-
-  // Prioritize pedestrians in front of the spawn camera first, then nearest to the spawn eye.
-  candidates.sort((a, b) => {
-    if (a.inFront !== b.inFront) return a.inFront ? -1 : 1
-    return a.dist - b.dist
-  })
-
+  const ordered = selectNearbyPedestrians(input)
   const out: string[] = []
   const seen = new Set<string>()
-  for (const c of candidates) {
-    if (seen.has(c.slug)) continue
-    seen.add(c.slug)
-    out.push(c.slug)
+  for (const p of ordered) {
+    const slug = input.resolveSkin ? input.resolveSkin(p) : fallbackSkin(p)
+    if (!slug || seen.has(slug)) continue
+    seen.add(slug)
+    out.push(slug)
     if (out.length >= maxSkins) return out
   }
 

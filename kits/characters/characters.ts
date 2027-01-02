@@ -64,8 +64,6 @@ export { GI_PROBE_CONE_TAN, GI_PROBE_HEIGHT, GI_PROBE_FACES, CHAR_SHADOW_WGSL, C
 
 /** Maximum decoded character texture dimension on phones (512 px = 2.8 MB RGBA8+mips vs 11.2 MB at 1024 px, #544). */
 export const PHONE_MAX_CHAR_TEX = 512
-/** Maximum resident GPU character models kept on phones before LRU eviction of idle skins (#544). */
-export const PHONE_MAX_CHAR_MODELS = 8
 /** Uncompressed GPU buffer+texture budget (bytes) for cached phone character models, keeping total character VRAM <= 35 MB even with a pinned animated backup (#544, #3286). */
 const PHONE_MAX_CHAR_VRAM_BYTES = 32 * 1024 * 1024
 /** Frames a character model must be un-drawn before idle LRU eviction on phone (~1 s at 60 fps). */
@@ -74,8 +72,6 @@ const IDLE_EVICT_FRAMES = 60
 const EVICT_COOLDOWN_FRAMES = 300
 /** Frames a body someone at a page chose (`Person.avatar`) is kept after they were last in sight (~20 s): looking back at a friend finds them in it (#2447). */
 const CHOSEN_KEPT_FRAMES = 1200
-/** Default pack fetch + body-read timeout (ms) on both phone and desktop so a hung fetch cannot stall `loading.size === 0` or the phone upload slot forever (#3252, #3286). */
-export const DEFAULT_CHAR_FETCH_TIMEOUT_MS = 60_000
 
 /** Maximum concurrent skinned characters drawn in one frame (player + multiplayer + NPCs). */
 export const MAX_CHAR_INSTANCES = 96
@@ -533,7 +529,17 @@ interface QueuedDraw {
 }
 
 const NO_TAKES = {}
-import { SELF_LIT_FLOATS, type CharacterLoadOptions, type CharacterModelInfo, type CharacterRendererStats, type CharacterPlacement, type CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
+import {
+  DEFAULT_CHAR_FETCH_TIMEOUT_MS,
+  PHONE_MAX_CHAR_MODELS,
+  SELF_LIT_FLOATS,
+  type CharacterLoadOptions,
+  type CharacterModelInfo,
+  type CharacterRendererStats,
+  type CharacterPlacement,
+  type CharacterRenderer as Renderer,
+} from '../../engine/page/character-renderer.ts'
+export { DEFAULT_CHAR_FETCH_TIMEOUT_MS, PHONE_MAX_CHAR_MODELS }
 export type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement }
 export interface CharacterRenderer extends Renderer {
   animOf(seed: number): Readonly<CharacterAnimInstance> | undefined
@@ -1098,6 +1104,8 @@ export function createCharacterRenderer(
 ): CharacterRenderer {
   const models = new Map<string, GpuCharacterModel>()
   const loading = new Map<string, Promise<CharacterModelInfo>>()
+  /** Loads that hold the phone fetch slot (default `'full'` mode); `'decode-only'` background player fetches must not block `claim()` resident streaming (#3286). */
+  const blockingLoads = new Set<string>()
   const animInstances = new Map<number, CharacterAnimInstance>()
   const npcMap = new Map<number, string>()
   const npcClips = new Map<number, CharacterClipOverride>()
@@ -2094,36 +2102,73 @@ export function createCharacterRenderer(
       }
     }
     const fetchUrl = force && !/[?&]v=/.test(url) ? `${url}${url.includes('?') ? '&' : '?'}v=${Date.now()}` : url
+    const decodeOnly = opts?.slotMode === 'decode-only'
 
-    let job!: Promise<CharacterModelInfo>
-    job = withPhoneCharLoadSlot(async () => {
-      if (!force) {
-        const cached = models.get(id)
-        if (cached) return modelInfo(cached)
-      }
+    const makeFetchSignal = (): AbortSignal | undefined => {
       const fetchSignals: AbortSignal[] = [...waitSignals]
       if (!timeoutCtrl && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
         // Bound every pack fetch through arrayBuffer() on both phone and desktop so a stalled response
         // cannot hold the phone upload slot or permanently block `loading.size === 0` resident claims (#3252, #3286).
         fetchSignals.push(AbortSignal.timeout(DEFAULT_CHAR_FETCH_TIMEOUT_MS))
       }
-      const fetchSignal = fetchSignals.length === 0 ? undefined : fetchSignals.length === 1 ? fetchSignals[0] : AbortSignal.any(fetchSignals)
+      return fetchSignals.length === 0 ? undefined : fetchSignals.length === 1 ? fetchSignals[0] : AbortSignal.any(fetchSignals)
+    }
+
+    const fetchPackBuffer = async (fetchSignal: AbortSignal | undefined): Promise<ArrayBuffer> => {
       const res = await fetch(fetchUrl, { signal: fetchSignal, cache: force ? 'no-store' : 'default' })
       if (!res.ok) throw new Error(`character fetch failed (${res.status}): ${url}`)
-      const buf = await res.arrayBuffer()
+      return await res.arrayBuffer()
+    }
+
+    const parseAndUpload = async (buf: ArrayBuffer): Promise<CharacterModelInfo> => {
       const asset = parseCharacterAuto(buf, { name: id, source: url })
       const byteLength = buf.byteLength
       releaseBuffer(buf)
       const uploaded = await uploadAsset(id, asset, byteLength)
       failedDonors.delete(id)
       return uploaded
-    }, waitSignal).catch((e: unknown) => {
+    }
+
+    let job!: Promise<CharacterModelInfo>
+    const runLoad = async (): Promise<CharacterModelInfo> => {
+      if (decodeOnly) {
+        const fetchSignal = makeFetchSignal()
+        const buf = await fetchPackBuffer(fetchSignal)
+        const discard = () => releaseBuffer(buf)
+        fetchSignal?.addEventListener('abort', discard, { once: true })
+        try {
+          return await withPhoneCharLoadSlot(async () => {
+            if (!force) {
+              const cached = models.get(id)
+              if (cached) { discard(); return modelInfo(cached) }
+            }
+            return await parseAndUpload(buf)
+          }, fetchSignal)
+        } finally {
+          fetchSignal?.removeEventListener('abort', discard)
+          discard()
+        }
+      }
+      return await withPhoneCharLoadSlot(async () => {
+        if (!force) {
+          const cached = models.get(id)
+          if (cached) return modelInfo(cached)
+        }
+        const buf = await fetchPackBuffer(makeFetchSignal())
+        return await parseAndUpload(buf)
+      }, waitSignal)
+    }
+    if (!decodeOnly) blockingLoads.add(id)
+    job = runLoad().catch((e: unknown) => {
       if (donorSlugs().includes(id)) failedDonors.add(id)
       lastError = e instanceof Error ? e.message : String(e)
       throw e
     }).finally(() => {
       clearTimer()
-      if (loading.get(id) === job) loading.delete(id)
+      if (loading.get(id) === job) {
+        loading.delete(id)
+        blockingLoads.delete(id)
+      }
     })
     loading.set(id, job)
     return job
@@ -2181,6 +2226,13 @@ export function createCharacterRenderer(
   /** Whether the city's people are here with the player's default body among them (it lends them clips, so it is never let go). */
   const defaultBody = (): boolean => residentRoster.length > 0 && models.has(SF_PLAYER_SKIN)
 
+  function hasEvictableIdleModel(): boolean {
+    for (const m of models.values()) {
+      if (!isPinnedModel(m.id) && frameNo - m.lastUsedFrame >= IDLE_EVICT_FRAMES) return true
+    }
+    return false
+  }
+
   function skinFor(p: Person): string | undefined {
     // The body they chose, or the player's default while it is not to be had: never someone else's.
     if (p.avatar) {
@@ -2188,15 +2240,78 @@ export function createCharacterRenderer(
       if (defaultBody()) return SF_PLAYER_SKIN
     }
     const own = sfAvatar(p)
-    // (Where models are few, a street whose people would load one more than there is room for beside the bodies people
-    // chose goes in those that are here.)
-    const full = chosen.size > 0 && models.size >= maxModelsCap()
+    // Where models are capped (phones), count both resident models and in-flight loads against `maxModelsCap()`
+    // so concurrent boot/claim loads never overshoot `PHONE_MAX_CHAR_MODELS` (8) before idle eviction kicks in (#544, #3286).
+    const cap = maxModelsCap()
+    const atCap = Number.isFinite(cap) && (models.size + loading.size) >= cap
+    const full = atCap && (chosen.size > 0 || !hasEvictableIdleModel())
     if (own && usable(own) && (models.has(own) || !full)) return own
     if (!own && !p.avatar) return undefined
-    // A roster skin already loaded first, so they are drawn now; else the first that may still load.
-    for (const slug of residentRoster) if (models.has(slug)) return slug
+    // Pick deterministically among already-loaded resident skins so nearby pedestrians render immediately without exceeding cap (#3286).
+    const loadedResidents: string[] = []
+    for (const slug of residentRoster) if (models.has(slug)) loadedResidents.push(slug)
+    if (loadedResidents.length > 0) {
+      return loadedResidents[Math.floor(chance(p.seed, 1037) * loadedResidents.length)]
+    }
     for (const slug of residentRoster) if (!failedResidentLoads.has(slug)) return slug
     return undefined
+  }
+
+  function canDrawNow(p: Person): boolean {
+    const id = avatarFor(p)
+    if (!id) return false
+    const model = models.get(id)
+    if (!model) return false
+    if (p.ragdollPose?.limbs?.length && !ragdollRigFor(model.asset)) return false
+    if (!p.own) {
+      const clips = model.asset.clipAliases
+      if (p.inCar && clips.drive === undefined) return false
+      if (p.move?.move === NAMED.sit && clips.sit === undefined) return false
+      if (((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) && clips.phoneRead === undefined && canBorrow(model.asset, 'phoneRead')) return false
+      if ((p.down ?? 0) > 0.35 && p.struck?.pronePhase === undefined && clips.getUpProne === undefined && clips.fall === undefined) return false
+    }
+    return true
+  }
+
+  function prepareInitialClips(nearbyPeople: readonly Person[]): void {
+    const donorAssets: CharacterAsset[] = []
+    const seenDonors = new Set<string>()
+    for (const slug of donorSlugs()) {
+      const m = models.get(slug)
+      if (m && !seenDonors.has(slug)) { seenDonors.add(slug); donorAssets.push(m.asset) }
+    }
+    if (backupAvatarId && !seenDonors.has(backupAvatarId)) {
+      const bm = models.get(backupAvatarId)
+      if (bm) { seenDonors.add(backupAvatarId); donorAssets.push(bm.asset) }
+    }
+    if (donorAssets.length === 0) return
+    const neededByModel = new Map<GpuCharacterModel, Set<CanonicalClipKey>>()
+    for (const p of nearbyPeople) {
+      if (p.own) continue
+      const id = avatarFor(p)
+      if (!id) continue
+      const model = models.get(id)
+      if (!model) continue
+      const clips = model.asset.clipAliases
+      const addKey = (k: CanonicalClipKey) => {
+        if (clips[k] !== undefined || !canBorrow(model.asset, k)) return
+        let set = neededByModel.get(model)
+        if (!set) { set = new Set(); neededByModel.set(model, set) }
+        set.add(k)
+      }
+      if (p.inCar) addKey('drive')
+      if (p.move?.move === NAMED.sit) addKey('sit')
+      if ((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) addKey('phoneRead')
+      if ((p.down ?? 0) > 0.35 && p.struck?.pronePhase === undefined && clips.getUpProne === undefined && clips.fall === undefined) {
+        addKey('getUpProne')
+        addKey('fall')
+      }
+      if (!p.inCar && clips.walk === undefined) addKey('walk')
+    }
+    for (const [model, keys] of neededByModel) {
+      const ready = borrowClips(model.asset, donorAssets, [...keys])
+      if (ready !== model.asset) model.asset = ready
+    }
   }
 
   function avatarFor(p: Person): string | null {
@@ -2226,6 +2341,10 @@ export function createCharacterRenderer(
   return {
     avatarFor,
     preferredAvatarFor,
+    donorSlugs,
+    inFlightIds: () => [...loading.keys()],
+    canDrawNow,
+    prepareInitialClips,
     load,
     loadBuffer,
     async setPlayerAvatar(nameOrUrl, opts) {
@@ -2337,7 +2456,9 @@ export function createCharacterRenderer(
       const id = avatarFor(p)
       // A remote player's character (presence.ts sets `avatar`) or a resident's skin loads the first time it is wanted.
       const want = p.own || (id && (!p.avatar || id === p.avatar)) ? undefined : skinFor(p)
-      if (want && want !== id && loading.size === 0 && !failedResidentLoads.has(want)) {
+      const cap = maxModelsCap()
+      const hasRoom = !Number.isFinite(cap) || (models.size + loading.size) < cap || hasEvictableIdleModel()
+      if (want && want !== id && hasRoom && blockingLoads.size === 0 && !loading.has(want) && !failedResidentLoads.has(want)) {
         // (A player's own body is tried again in a while: a line that failed once must not leave them in the default one for good.
         // If every skin in the resident roster failed transiently with none loaded, retry the roster after the same cooldown (#3252).)
         const theirs = want === p.avatar

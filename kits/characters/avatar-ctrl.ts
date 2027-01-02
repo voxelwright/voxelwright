@@ -12,24 +12,34 @@ import type { CharacterModelInfo, CharacterRenderer, CharacterRendererStats } fr
 import { DEVICE } from '../../engine/page/bay.ts'
 import { mySkin, onSkin } from '../../engine/page/player-look.ts'
 import {
+  DEFAULT_CHAR_FETCH_TIMEOUT_MS,
+  PHONE_MAX_CHAR_MODELS,
+} from '../../engine/page/character-renderer.ts'
+import type { Person } from '../../engine/page/people.ts'
+import {
   backupAvatarFor,
   FALLBACK_RESIDENT_ROSTER,
   SF_BACKUP_PLAYER_SKIN,
   SF_PLAYER_SKIN,
+  SF_SPECIALIST_SKINS,
   sfPackedRoster,
   sfResidentRosterComplete,
 } from '../../engine/page/sf-resident-roster.ts'
 import {
-  INITIAL_CHAR_FETCH_TIMEOUT_MS_DESKTOP,
-  INITIAL_CHAR_FETCH_TIMEOUT_MS_PHONE,
   INITIAL_MANIFEST_TIMEOUT_MS,
   INITIAL_NEARBY_PED_SKINS_DESKTOP,
   INITIAL_NEARBY_PED_SKINS_PHONE,
+  INITIAL_NEARBY_RESERVE_MS_DESKTOP,
+  INITIAL_NEARBY_RESERVE_MS_PHONE,
+  INITIAL_PLAYER_GATE_WAIT_MS_DESKTOP,
+  INITIAL_PLAYER_GATE_WAIT_MS_PHONE,
   INITIAL_PRELOAD_TIMEOUT_MS_DESKTOP,
   INITIAL_PRELOAD_TIMEOUT_MS_PHONE,
   INITIAL_SEED_PED_SKINS_DESKTOP,
   INITIAL_SEED_PED_SKINS_PHONE,
+  requiredDonorClipsForPeople,
   selectNearbyPedestrianSkins,
+  selectNearbyPedestrians,
 } from './initial-preload.ts'
 
 import type {
@@ -115,8 +125,11 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   const { me, hud, canvas, query, resetTaa } = deps
   let { device, march, folk } = deps
   const isPhone = deps.phone ?? (DEVICE === 'phone')
-  const charFetchMs = deps.preloadTimeouts?.charFetchMs
-    ?? (isPhone ? INITIAL_CHAR_FETCH_TIMEOUT_MS_PHONE : INITIAL_CHAR_FETCH_TIMEOUT_MS_DESKTOP)
+  // Decouple network fetch abort timeout (`charFetchMs`, generous 60 s default so slow-but-healthy 2.4–4 Mbps links
+  // complete instead of aborting in a loop) from how long initial loading waits before equipping the smaller backup (#3286).
+  const charFetchMs = deps.preloadTimeouts?.charFetchMs ?? DEFAULT_CHAR_FETCH_TIMEOUT_MS
+  const playerGateWaitMs = deps.preloadTimeouts?.playerGateWaitMs
+    ?? Math.min(isPhone ? INITIAL_PLAYER_GATE_WAIT_MS_PHONE : INITIAL_PLAYER_GATE_WAIT_MS_DESKTOP, charFetchMs)
   const manifestTimeoutMs = deps.preloadTimeouts?.manifestMs ?? INITIAL_MANIFEST_TIMEOUT_MS
   const totalPreloadMs = deps.preloadTimeouts?.totalMs
     ?? (isPhone ? INITIAL_PRELOAD_TIMEOUT_MS_PHONE : INITIAL_PRELOAD_TIMEOUT_MS_DESKTOP)
@@ -231,7 +244,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
           try {
             const r = await ensureRenderer()
             if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
-            const loaded = await r.load(body, { timeoutMs: charFetchMs })
+            const loaded = await r.load(body, { timeoutMs: charFetchMs, slotMode: 'decode-only' })
             if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
             if (body === backup) {
               pinnedBackupSlug = loaded.id
@@ -255,7 +268,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
         try {
           const r = await ensureRenderer()
           if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
-          const loaded = await r.load(target.nameOrUrl, { ...target.opts, timeoutMs: charFetchMs })
+          const loaded = await r.load(target.nameOrUrl, { ...target.opts, timeoutMs: charFetchMs, slotMode: 'decode-only' })
           if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
           usedBackupForPlayer = false
           await equipOnRenderer(r, target.nameOrUrl, target.opts, gen, loaded.id)
@@ -699,6 +712,34 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   }
 
   // ── Phase 1: Immediate parallel character preload (decoupled from city `afterNearPaint`, #3286) ──
+  const waitWithDeadline = async <T>(work: Promise<T>, ms: number): Promise<{ readonly status: 'ok'; readonly value: T } | { readonly status: 'timeout' }> => {
+    if (ms <= 0) return { status: 'timeout' }
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      return await Promise.race([
+        work.then((value) => ({ status: 'ok' as const, value })),
+        new Promise<{ readonly status: 'timeout' }>((resolve) => {
+          timer = setTimeout(() => {
+            timer = null
+            resolve({ status: 'timeout' })
+          }, ms)
+          ;(timer as unknown as { unref?: () => void }).unref?.()
+        }),
+      ])
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+    }
+  }
+
+  let resolvePlayerEquipped!: () => void
+  const phase1PlayerEquippedPromise = wantsAnyPlayer
+    ? new Promise<void>((resolve) => { resolvePlayerEquipped = resolve })
+    : Promise.resolve()
+  const markPlayerEquippedSettled = () => { resolvePlayerEquipped?.() }
+
   const phase1PlayerPromise: Promise<void> = wantsAnyPlayer
     ? (async () => {
         const slug = primaryPlayerSlug!
@@ -717,106 +758,107 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
         const stillMine = (): boolean => myGen === retryGen && !isDetached() && (initialAvatar ? true : useDefault)
 
         const r = await ensureRenderer()
-        if (!stillMine() || !isCurrentRenderer(r)) return
+        if (!stillMine() || !isCurrentRenderer(r)) {
+          markPlayerEquippedSettled()
+          return
+        }
 
         // On desktop, start loading the animated backup in parallel with the primary player skin so both
-        // finish together behind the loader without adding sequential latency. On phone, serialize through
-        // `withPhoneCharLoadSlot` so peak decode memory stays within the 2048 MB iOS jetsam budget (#544, #3286).
-        const desktopBackupP: Promise<CharacterModelInfo | null> | null = !isPhone
-          ? r.load(backup, { timeoutMs: charFetchMs }).then((info) => {
-              if (isCurrentRenderer(r) && !isDetached()) {
-                pinnedBackupSlug = info.id
-                r.setBackupAvatar?.(info.id)
-              }
-              return info
-            }).catch((e: unknown) => {
-              initialFailedSkins.add(backup)
-              if (!isDetached()) {
-                console.warn(`backup character "${backup}" preload failed:`, e instanceof Error ? e.message : String(e))
-              }
-              return null
-            })
-          : null
+        // finish together behind the loader without adding sequential latency. On phone, `slotMode: 'decode-only'`
+        // lets a slow primary download keep running under the 60 s fetch timeout without blocking backup/nearby
+        // fetches, while still serializing CPU parse and GPU texture decode one pack at a time (#544, #3286).
+        const startBackupLoad = (): Promise<CharacterModelInfo | null> =>
+          r.load(backup, { timeoutMs: charFetchMs, slotMode: 'decode-only' }).then((info) => {
+            if (isCurrentRenderer(r) && !isDetached()) {
+              pinnedBackupSlug = info.id
+              r.setBackupAvatar?.(info.id)
+            }
+            return info
+          }).catch((e: unknown) => {
+            initialFailedSkins.add(backup)
+            if (!isDetached()) {
+              console.warn(`backup character "${backup}" preload failed:`, e instanceof Error ? e.message : String(e))
+            }
+            return null
+          })
 
-        const tryLoadPrimary = async (): Promise<CharacterModelInfo | null> => {
+        const desktopBackupP: Promise<CharacterModelInfo | null> | null = !isPhone ? startBackupLoad() : null
+
+        let primarySettled = false
+        let primaryFailed = false
+        // Start primary load with the generous 60 s `charFetchMs` timeout so slow-but-healthy 2.4–4 Mbps links
+        // finish and automatically upgrade the player even if the loader stopped waiting at `playerGateWaitMs` (#3286).
+        const primaryP: Promise<CharacterModelInfo | null> = (async () => {
           let lastErr: unknown = null
           const maxAttempts = initialAvatar ? 1 : 2
           for (let attempt = 0; attempt < maxAttempts; attempt++) {
-            if (!stillMine() || !isCurrentRenderer(r) || hasEquippedPlayer()) return null
+            if (!stillMine() || !isCurrentRenderer(r) || isDesiredEquipped()) return null
             if (attempt > 0) {
               await sleep(retryDelayMs)
-              if (!stillMine() || !isCurrentRenderer(r) || hasEquippedPlayer()) return null
+              if (!stillMine() || !isCurrentRenderer(r) || isDesiredEquipped()) return null
             }
             try {
-              const loaded = await r.load(slug, { timeoutMs: charFetchMs })
-              if (!stillMine() || !isCurrentRenderer(r) || hasEquippedPlayer()) return null
+              const loaded = await r.load(slug, { timeoutMs: charFetchMs, slotMode: 'decode-only' })
+              if (!stillMine() || !isCurrentRenderer(r) || isDesiredEquipped()) return null
               usedBackupForPlayer = false
               await equipOnRenderer(r, slug, undefined, myGen, loaded.id)
+              if (myGen === retryGen && isDesiredEquipped()) stopPlayerRetry()
               return loaded
             } catch (e: unknown) {
               lastErr = e
-              if (!stillMine() || !isCurrentRenderer(r) || hasEquippedPlayer()) return null
+              if (!stillMine() || !isCurrentRenderer(r) || isDesiredEquipped()) return null
               console.warn(`player character "${slug}" load attempt ${attempt + 1} failed:`, e instanceof Error ? e.message : String(e))
-              // Do not burn a second full timeout waiting on a stalled/hung fetch during initial load;
-              // fall back to the animated backup immediately and keep retrying in the background (#3286).
               if (isAbortOrTimeout(e)) break
             }
           }
-          if (lastErr) initialFailedSkins.add(slug)
+          primaryFailed = true
+          if (lastErr) {
+            initialFailedSkins.add(slug)
+            if (myGen === retryGen && !isDetached() && !isDesiredEquipped()) schedulePlayerRetry()
+          }
           return null
+        })().finally(() => { primarySettled = true })
+
+        // Wait up to `playerGateWaitMs` for the primary skin WITHOUT aborting it on timeout (#3286).
+        const racedPrimary = await waitWithDeadline(primaryP, playerGateWaitMs)
+        if (!stillMine() || !isCurrentRenderer(r)) {
+          markPlayerEquippedSettled()
+          return
         }
 
-        const primaryInfo = await tryLoadPrimary()
-        if (!stillMine() || !isCurrentRenderer(r)) return
-
-        if (primaryInfo) {
-          // Primary player is equipped; make sure the animated backup is also loaded & pinned for play recovery (#3286).
-          if (desktopBackupP) {
-            await desktopBackupP
-          } else {
-            const loadedBackup = await r.load(backup, { timeoutMs: charFetchMs }).catch((e: unknown) => {
-              initialFailedSkins.add(backup)
-              if (!isDetached()) {
-                console.warn(`backup character "${backup}" preload failed:`, e instanceof Error ? e.message : String(e))
-              }
-              return null
-            })
-            if (loadedBackup && isCurrentRenderer(r) && !isDetached()) {
-              pinnedBackupSlug = loadedBackup.id
-              r.setBackupAvatar?.(loadedBackup.id)
-            }
-          }
+        if (racedPrimary.status === 'ok' && racedPrimary.value) {
+          // Primary player is equipped; unblock nearby preload checks if needed and pin the animated backup.
+          markPlayerEquippedSettled()
+          if (desktopBackupP) await desktopBackupP
+          else await startBackupLoad()
           if (myGen === retryGen && isDesiredEquipped()) stopPlayerRetry()
           return
         }
 
-        // Primary player failed or timed out: equip the animated backup immediately so gameplay never starts invisible (#3286).
-        if (hasEquippedPlayer()) return
-        const backupInfo = desktopBackupP
-          ? await desktopBackupP
-          : await r.load(backup, { timeoutMs: charFetchMs }).catch((e: unknown) => {
-              initialFailedSkins.add(backup)
-              if (!isDetached()) {
-                console.warn(`backup character "${backup}" load failed:`, e instanceof Error ? e.message : String(e))
-              }
-              return null
-            })
-        if (!stillMine() || !isCurrentRenderer(r) || hasEquippedPlayer()) return
-        if (backupInfo) {
+        // Primary failed early OR is still downloading slowly in the background: load & equip the smaller
+        // animated backup (`style-c`) so the loader finishes promptly without discarding primary progress (#3286).
+        const backupP = desktopBackupP ?? startBackupLoad()
+        const backupInfo = await backupP
+        if (!stillMine() || !isCurrentRenderer(r)) {
+          markPlayerEquippedSettled()
+          return
+        }
+        if (backupInfo && !hasEquippedPlayer()) {
           pinnedBackupSlug = backupInfo.id
           r.setBackupAvatar?.(backupInfo.id)
           usedBackupForPlayer = true
           await equipOnRenderer(r, backup, undefined, myGen, backupInfo.id).catch(() => {})
-          // Keep retrying the desired primary skin in the background while staying visible in the animated backup (#3286).
-          if (myGen === retryGen && !isDetached() && !isDesiredEquipped()) schedulePlayerRetry()
-          return
-        }
-
-        if (myGen === retryGen && !isDetached() && !hasEquippedPlayer()) {
+          // If primary already failed (rather than still downloading in background), ensure cooldown retry is armed.
+          if (primarySettled && primaryFailed && myGen === retryGen && !isDetached() && !isDesiredEquipped()) {
+            schedulePlayerRetry()
+          }
+        } else if (!hasEquippedPlayer() && primarySettled && myGen === retryGen && !isDetached()) {
           console.warn(`player character "${slug}" and backup "${backup}" failed to load; retrying in ${retryCooldownMs / 1000}s`)
           schedulePlayerRetry()
         }
+        markPlayerEquippedSettled()
       })().catch((e: unknown) => {
+        markPlayerEquippedSettled()
         console.warn(`player character "${primaryPlayerSlug}" failed to load:`, e instanceof Error ? e.message : String(e))
       })
     : Promise.resolve()
@@ -889,7 +931,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     const remainingMs = (): number => Math.max(0, deadline - performance.now())
     let timedOut = false
 
-    const buildStatus = (targetNearby: readonly string[]): InitialPreloadStatus => {
+    const buildStatus = (targetNearby: readonly string[], nearbyPeople: readonly Person[]): InitialPreloadStatus => {
       const st = renderer ? renderer.stats() : EMPTY_STATS
       const loadedIds = new Set(st.loadedModels.map((m) => m.id))
       const playerAvatar = st.playerAvatar
@@ -899,8 +941,15 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       const preloadedNearby = targetNearby.length > 0
         ? targetNearby.filter((slug) => loadedIds.has(slug))
         : [...loadedIds].filter((id) => rosterSet.has(id))
+      // Base `nearbyReady` on pedestrians that can actually be drawn on frame 1 (skin AND required clip/donor ready,
+      // never falsely reporting ready when every loaded pedestrian is blocked by `clip-phone` / `clip-sit` / `clip-drive`, #3286).
       const nearbyReady = !wantsResidents
-        || Boolean(initialNpcAvatar ? loadedIds.has(initialNpcAvatar) : preloadedNearby.length > 0)
+        ? true
+        : initialNpcAvatar
+          ? loadedIds.has(initialNpcAvatar)
+          : nearbyPeople.length > 0 && renderer?.canDrawNow
+            ? nearbyPeople.some((p) => renderer!.canDrawNow!(p))
+            : preloadedNearby.length > 0
       return {
         ready: playerReady && backupReady && nearbyReady,
         playerReady,
@@ -917,11 +966,11 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     }
 
     if (!wantsAnyPlayer && !wantsResidents && !initialNpcAvatar) {
-      return buildStatus([])
+      return buildStatus([], [])
     }
 
-    const raceWithBudget = async <T>(work: Promise<T>): Promise<'done' | 'timeout'> => {
-      const rem = remainingMs()
+    const raceWithLimit = async <T>(work: Promise<T>, maxWaitMs: number): Promise<'done' | 'timeout'> => {
+      const rem = Math.min(remainingMs(), maxWaitMs)
       if (rem <= 0) return 'timeout'
       let timer: ReturnType<typeof setTimeout> | null = null
       try {
@@ -932,6 +981,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
               timer = null
               resolve('timeout')
             }, rem)
+            ;(timer as unknown as { unref?: () => void }).unref?.()
           }),
         ])
       } finally {
@@ -942,15 +992,28 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       }
     }
 
-    // 1. Wait for Phase 1 (player + pinned backup + manifest + optional npcAvatar) within overall preload budget.
-    const p1 = await raceWithBudget(Promise.all([phase1PlayerPromise, phase1NpcDefaultPromise, phase1ManifestPromise]))
-    if (p1 === 'timeout') {
-      timedOut = true
-      return buildStatus([])
-    }
-    if (isDetached()) return buildStatus([])
+    const raceWithBudget = <T>(work: Promise<T>): Promise<'done' | 'timeout'> => raceWithLimit(work, remainingMs())
 
-    // 1b. If called again via `bootGate.retry()` after an initial failure, actively re-attempt missing player/backup/manifest.
+    // 1. Wait for the player to be equipped (primary or backup) plus manifest & optional npcAvatar within overall budget.
+    const p1Equipped = await raceWithBudget(Promise.all([phase1PlayerEquippedPromise, phase1NpcDefaultPromise, phase1ManifestPromise]))
+    if (p1Equipped === 'timeout') {
+      timedOut = true
+      return buildStatus([], [])
+    }
+    if (isDetached()) return buildStatus([], [])
+
+    // Reserve a dedicated budget slice for nearby spawn pedestrians so a slow/hung optional backup never starves them (#3286).
+    const nearbyReserveMs = wantsResidents && !initialNpcAvatar
+      ? Math.min(isPhone ? INITIAL_NEARBY_RESERVE_MS_PHONE : INITIAL_NEARBY_RESERVE_MS_DESKTOP, Math.floor(budgetMs * 0.3))
+      : 0
+    const backupWaitBudget = Math.max(0, remainingMs() - nearbyReserveMs)
+    if (backupWaitBudget > 0) {
+      await raceWithLimit(phase1PlayerPromise, backupWaitBudget)
+    }
+    if (isDetached()) return buildStatus([], [])
+
+    // 1b. If called again via `bootGate.retry()` after an initial failure, actively re-attempt missing player/backup/manifest
+    // without passing a short abort timeout that would cancel a healthy slow download (#3286).
     if (wantsAnyPlayer && remainingMs() > 0 && !isDetached()) {
       const r = await ensureRenderer().catch(() => null)
       if (r && isCurrentRenderer(r) && !isDetached()) {
@@ -963,7 +1026,10 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
             : backupPlayerSlug ? [backupPlayerSlug] : []
           for (const cand of candidates) {
             if (remainingMs() <= 0 || isDetached() || hasEquippedPlayer() || myGen !== retryGen) break
-            const loaded = await r.load(cand, { ...(cand === wantName ? wantOpts : undefined), timeoutMs: Math.min(charFetchMs, remainingMs()) }).catch(() => null)
+            const loadP = r.load(cand, { ...(cand === wantName ? wantOpts : undefined), timeoutMs: charFetchMs, slotMode: 'decode-only' }).catch(() => null)
+            const outcome = await raceWithBudget(loadP)
+            if (outcome === 'timeout') { timedOut = true; break }
+            const loaded = await loadP
             if (!loaded || isDetached() || !isCurrentRenderer(r) || hasEquippedPlayer() || myGen !== retryGen) continue
             const isBackup = cand !== wantName
             if (isBackup) {
@@ -981,11 +1047,15 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
         }
         const loadedIds = new Set(r.stats().loadedModels.map((m) => m.id))
         const targetBackup = pinnedBackupSlug ?? backupPlayerSlug
-        if (targetBackup && !loadedIds.has(targetBackup) && remainingMs() > 0 && !isDetached()) {
-          const loadedBackup = await r.load(targetBackup, { timeoutMs: Math.min(charFetchMs, remainingMs()) }).catch(() => null)
-          if (loadedBackup && isCurrentRenderer(r) && !isDetached()) {
-            pinnedBackupSlug = loadedBackup.id
-            r.setBackupAvatar?.(loadedBackup.id)
+        const retryBackupBudget = Math.max(0, remainingMs() - nearbyReserveMs)
+        if (targetBackup && !loadedIds.has(targetBackup) && retryBackupBudget > 0 && !isDetached()) {
+          const backupLoadP = r.load(targetBackup, { timeoutMs: charFetchMs, slotMode: 'decode-only' }).catch(() => null)
+          if (await raceWithLimit(backupLoadP, retryBackupBudget) === 'done') {
+            const loadedBackup = await backupLoadP
+            if (loadedBackup && isCurrentRenderer(r) && !isDetached()) {
+              pinnedBackupSlug = loadedBackup.id
+              r.setBackupAvatar?.(loadedBackup.id)
+            }
           }
         }
       }
@@ -1008,22 +1078,29 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       }
     }
 
-    // 2. Preload skins for nearby pedestrians around the initial spawn view while streaming the remaining roster lazily.
+    // 2. Preload skins + immediately-needed clip donors for nearby pedestrians around the initial spawn view,
+    // staying strictly within `PHONE_MAX_CHAR_MODELS = 8` on phone while streaming the remaining roster lazily (#3286).
     let targetNearby: string[] = []
+    let nearbyPeople: Person[] = []
     if (wantsResidents && !initialNpcAvatar && remainingMs() > 0) {
       const r = await ensureRenderer().catch(() => null)
-      if (!r || isDetached()) return buildStatus([])
+      if (!r || isDetached()) return buildStatus([], [])
       if (!savedRoster) {
         savedRoster = { residents: FALLBACK_RESIDENT_ROSTER, specialists: [] }
         rosterFallback = true
         r.setResidentRoster(FALLBACK_RESIDENT_ROSTER, [])
       }
       const sample = opts?.collectNearbyPeople?.()
-      const maxSkins = opts?.maxNearbySkins
-        ?? (isPhone ? INITIAL_NEARBY_PED_SKINS_PHONE : INITIAL_NEARBY_PED_SKINS_DESKTOP)
-      const minSeedSkins = isPhone ? INITIAL_SEED_PED_SKINS_PHONE : INITIAL_SEED_PED_SKINS_DESKTOP
-      targetNearby = selectNearbyPedestrianSkins({
+      nearbyPeople = selectNearbyPedestrians({
         people: sample?.people ?? [],
+        eye: sample?.eye ?? [0, 0, 0],
+        forward: sample?.forward,
+      })
+      const maxSkins = opts?.maxNearbySkins
+        ?? (isPhone ? PHONE_MAX_CHAR_MODELS : INITIAL_NEARBY_PED_SKINS_DESKTOP)
+      const minSeedSkins = isPhone ? INITIAL_SEED_PED_SKINS_PHONE : INITIAL_SEED_PED_SKINS_DESKTOP
+      const candidateNearby = selectNearbyPedestrianSkins({
+        people: nearbyPeople,
         eye: sample?.eye ?? [0, 0, 0],
         forward: sample?.forward,
         residents: savedRoster.residents,
@@ -1033,21 +1110,68 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       })
 
       const alreadyLoaded = new Set(r.stats().loadedModels.map((m) => m.id))
-      const toPreload = targetNearby.filter((slug) => !alreadyLoaded.has(slug))
+      const neededClips = requiredDonorClipsForPeople(nearbyPeople)
+      const preloadCandidates: string[] = []
+      const pushCandidate = (slug: string | null | undefined) => {
+        if (!slug || preloadCandidates.includes(slug)) return
+        preloadCandidates.push(slug)
+      }
+      // Prioritize clip donors required by live nearby pedestrians on frame 1 (e.g. courier for `phoneRead`,
+      // `resident-01-tech-founder` for `sit`) so `claim()` never declines them with `clip-phone` / `clip-sit` (#3286).
+      if (neededClips.includes('phoneRead') && savedRoster.specialists?.includes(SF_SPECIALIST_SKINS.courier)) {
+        pushCandidate(SF_SPECIALIST_SKINS.courier)
+      }
+      if (neededClips.includes('sit') && savedRoster.residents.includes('resident-01-tech-founder')) {
+        pushCandidate('resident-01-tech-founder')
+      }
+      for (const slug of candidateNearby) pushCandidate(slug)
+
+      // Reserve slots for currently loaded models, in-flight loads, player + pinned backup, and pinned clip donors
+      // (`sfDonorSkins`) so phone handoff stays strictly <= `PHONE_MAX_CHAR_MODELS` (8) even under delayed network + `claim()` (#3286).
+      const projectedSlugs = (): Set<string> => {
+        const s = new Set<string>(r.stats().loadedModels.map((m) => m.id))
+        for (const id of r.inFlightIds?.() ?? []) s.add(id)
+        for (const donor of r.donorSlugs?.() ?? []) s.add(donor)
+        if (wantsAnyPlayer) {
+          if (primaryPlayerSlug) s.add(primaryPlayerSlug)
+          if (pinnedBackupSlug) s.add(pinnedBackupSlug)
+          else if (backupPlayerSlug) s.add(backupPlayerSlug)
+        }
+        return s
+      }
+      const reservedSlugs = projectedSlugs()
+      let extraPhoneSlotsUsed = 0
+      const phoneExtraCap = opts?.maxNearbySkins ?? INITIAL_NEARBY_PED_SKINS_PHONE
+      const toPreload: string[] = []
+      for (const slug of preloadCandidates) {
+        if (alreadyLoaded.has(slug)) {
+          if (candidateNearby.includes(slug) && !targetNearby.includes(slug)) targetNearby.push(slug)
+          continue
+        }
+        if (isPhone && !reservedSlugs.has(slug)) {
+          if (extraPhoneSlotsUsed >= phoneExtraCap || reservedSlugs.size + extraPhoneSlotsUsed >= PHONE_MAX_CHAR_MODELS) continue
+          extraPhoneSlotsUsed++
+        }
+        toPreload.push(slug)
+        if (candidateNearby.includes(slug) && !targetNearby.includes(slug)) targetNearby.push(slug)
+      }
 
       if (toPreload.length > 0 && remainingMs() > 0) {
         const loadOneNearby = async (slug: string): Promise<void> => {
-          const rem = remainingMs()
-          if (rem <= 0 || isDetached() || !isCurrentRenderer(r)) {
-            timedOut = rem <= 0
+          if (remainingMs() <= 0 || isDetached() || !isCurrentRenderer(r)) {
+            if (remainingMs() <= 0) timedOut = true
             return
           }
-          try {
-            await r.load(slug, { timeoutMs: Math.min(charFetchMs, rem) })
-          } catch (e: unknown) {
+          if (isPhone) {
+            const liveProjected = projectedSlugs()
+            if (!liveProjected.has(slug) && liveProjected.size >= PHONE_MAX_CHAR_MODELS) return
+          }
+          const loadP = r.load(slug, { timeoutMs: charFetchMs, slotMode: 'decode-only' }).catch((e: unknown) => {
             initialFailedSkins.add(slug)
             if (isAbortOrTimeout(e) && remainingMs() <= 0) timedOut = true
-          }
+          })
+          const outcome = await raceWithBudget(loadP)
+          if (outcome === 'timeout') timedOut = true
         }
         if (isPhone) {
           for (const slug of toPreload) {
@@ -1060,9 +1184,15 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
           if (nearbyOutcome === 'timeout') timedOut = true
         }
       }
+
+      // Synchronously bake immediately-needed borrowed clips (`phoneRead`, `sit`, `drive`, `walk`) onto preloaded
+      // nearby pedestrian rigs behind the loader so frame 1 renders them skinned with zero clip declines (#3286).
+      if (!isDetached() && isCurrentRenderer(r)) {
+        r.prepareInitialClips?.(nearbyPeople)
+      }
     }
 
-    return buildStatus(targetNearby)
+    return buildStatus(targetNearby, nearbyPeople)
   }
 
   // Frictionless drag-and-drop of `.chr` or `.glb` right onto the game window
