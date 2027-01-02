@@ -37,7 +37,7 @@ const PLAZA_RADIUS = 195 // m: town squares, pavilions, benches, market stalls &
 const PLAZA_KEEP_RADIUS = 215 // m: hysteresis exit radius for active plazas
 
 import { tenantBoards } from '../../../engine/page/fitting-wire.ts'
-import { type HouseCore, houseIdsNear, houseLotKey, type LetFront, letFrontsOf, onHouseLot, TENANT_REACH, tenancies } from '../../../engine/page/whole-houses.ts'
+import { type HouseCore, houseIdsNear, houseLotKey, isCornerWrap, type LetFront, letFrontsOf, onHouseLot, TENANT_REACH, tenancies } from '../../../engine/page/whole-houses.ts'
 import { type NeighborhoodLand, pavementAt, type PlacesPayload, type RawPlaza, type RawShop } from '../../../engine/page/places-data.ts'
 export type { RawShop, RawPlaza, PlazaConfig, PlacesPayload, NeighborhoodLand } from '../../../engine/page/places-data.ts'
 
@@ -468,10 +468,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
             fronts = letFrontsOf(houseCore, id)
             houseFrontsCache.set(id, fronts)
           }
-          for (let j = 0; j < fronts.length; j++) {
-            const f = fronts[j]
-            if (compFronts.has(f)) continue
-            if (Math.hypot(f.x - s.x, f.z - s.z) >= TENANT_REACH || f.nx * s.nx + f.nz * s.nz <= 0.7) continue
+          const addFront = (f: LetFront) => {
+            if (compFronts.has(f)) return
             compFronts.add(f)
             const fgx0 = Math.floor((f.x - TENANT_REACH) / GRID_CELL), fgx1 = Math.floor((f.x + TENANT_REACH) / GRID_CELL)
             const fgz0 = Math.floor((f.z - TENANT_REACH) / GRID_CELL), fgz1 = Math.floor((f.z + TENANT_REACH) / GRID_CELL)
@@ -486,6 +484,17 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
                 }
               }
             }
+            // Pull orthogonal wraparound fronts of the same corner unit into the component symmetrically so an
+            // untenanted side-street board carries the corner tenant's name regardless of which face is reached first.
+            for (let m = 0; m < fronts.length; m++) {
+              if (fronts[m] !== f && isCornerWrap(f, fronts[m])) addFront(fronts[m])
+            }
+          }
+          for (let j = 0; j < fronts.length; j++) {
+            const f = fronts[j]
+            if (compFronts.has(f)) continue
+            if (Math.hypot(f.x - s.x, f.z - s.z) >= TENANT_REACH || f.nx * s.nx + f.nz * s.nz <= 0.7) continue
+            addFront(f)
           }
         }
       }
@@ -496,9 +505,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const placed = solved.get(s)
       if (placed) lodgers.set(s, placed)
       else lodgers.delete(s)
-      if (placed?.board) {
+      if (placed?.board || placed?.wrapBoards?.length) {
         const chain = s.br ? styles[s.s] : undefined
-        tenantBoards.let(...placed.board, { name: s.n, ...(chain ? { bg: chain.bg, ink: chain.ink } : {}) })
+        const tenant = { name: s.n, ...(chain ? { bg: chain.bg, ink: chain.ink } : {}) }
+        if (placed.board) tenantBoards.let(...placed.board, tenant)
+        if (placed.wrapBoards) for (const b of placed.wrapBoards) tenantBoards.let(...b, tenant)
       }
     }
   }
