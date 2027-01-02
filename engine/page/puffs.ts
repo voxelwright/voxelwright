@@ -119,8 +119,8 @@ export function evalSoftDepthFade(deltaZ: number, fadeDist: number): number {
 const LENS_GONE = 12, LENS_WHOLE = 45
 
 /** A broken wall's dust is gone when the eye touches it, and whole from this many cells off: the eye runs through it, and it is to be seen from there. With
- * less cover than `FAINT` left of a thick one it is not drawn. */
-const BESIDE = 3, FAINT = 0.2
+ * less cover than `FAINT` left (or a fifth of its own, if that is less) it is not drawn. */
+const BESIDE = 4, FAINT = 0.14
 
 /** How much of a struck car's plume is left `gap` cells from the eye, 0 to 1 (#2504). */
 export function lensClear(gap: number): number {
@@ -142,6 +142,8 @@ export function besideRunner(right: number, up: number, deep: number, soleRight:
   return evalSoftDepthFade(off - 0.45, 0.33) ** 2
 }
 
+/** Added to the seed of a broken wall's puff, which the shader gives a body of its own: none of what it makes of a seed reads this bit. */
+export const WALL_DUST = 65536
 const MOST = 3072
 /** Maximum advected smoke-grid cells rendered per frame alongside particle puffs. */
 const GRID_PUFFS_MAX = 384
@@ -443,7 +445,10 @@ fn evalPuffFs(in: Out) -> PuffShade {
   if (frontZ >= sceneLinearZ) { discard; }
   let drift = vec2f(f32(seed & 15u), age * 2.4 + f32((seed >> 4u) & 15u));
   let billow = billowAt(in.uv, drift, seed);
-  let body = (1.0 - smoothstep(0.24, 0.88, r + (billow - 0.5) * 1.12)) * pow(max(1.0 - r, 0.0), 1.22);
+  // (A broken wall's small jets: fuller for their pixels and thinning over nearly all of the radius, so that many
+  // of them make one cloud and no rim of one shows in it.)
+  let body = select((1.0 - smoothstep(0.24, 0.88, r + (billow - 0.5) * 1.12)) * pow(max(1.0 - r, 0.0), 1.22),
+    (1.0 - smoothstep(0.0, 1.16, r + (billow - 0.5) * 1.28)) * (1.0 - smoothstep(0.66, 1.0, r)), in.more.y >= ${WALL_DUST}.0);
   if (body <= 0.004) { discard; }
   // Soft-particle C1-smooth depth fade proportional to puff radius eliminates hard wall/sidewalk billboard cuts
   // while capping back fadeDist so huge lingering clouds stay visible near walls (#1566).
@@ -649,13 +654,12 @@ export interface Puffs {
    */
   paint(at: readonly [number, number, number], vel: readonly [number, number, number], colour: readonly [number, number, number], cloud?: boolean): void
   /**
-   * One puff of a broken wall's dust, sent off at `vel` (cells a second) and slowed by the air within a fifth of a second
-   * (#2969). `size` is its first radius in cells, `grow` how much that gains a second, `life` its seconds (it thins from
-   * just past half of them) and `cover` how much it hides at its thickest: far over 1 it is whole to past half its radius, with
-   * an edge of lumps. `ahead` starts it so many seconds old, as a puff shows nothing at its very first. No wind: it is as
+   * One puff of a broken wall's dust, sent off at `vel` (cells a second) and slowed by the air, `drag` of its speed a second
+   * (4.5 if left out; #2969). It thins over nearly all of its radius, so that many small ones make one cloud. `size` is its first radius in cells, `grow` how much that gains a second, `life` its seconds (it thins from
+   * just past half of them) and `cover` how much it hides at its thickest: over 1 it gets a rim to see. `ahead` starts it so many seconds old, as a puff shows nothing at its very first. No wind: it is as
    * often inside a building.
    */
-  roll(at: readonly [number, number, number], vel: readonly [number, number, number], colour: readonly [number, number, number], size: number, grow: number, life: number, cover: number, ahead?: number): void
+  roll(at: readonly [number, number, number], vel: readonly [number, number, number], colour: readonly [number, number, number], size: number, grow: number, life: number, cover: number, ahead?: number, drag?: number): void
   /** Whom `roll` leaves seen: asked each frame for the soles of the runner the eye follows, or null for nobody. */
   keepSeen(soles: () => ArrayLike<number> | null): void
   /** Tire smoke, dirt dust or wet road spray kicked up behind a sliding wheel (intensity 0 to 1; optional 4th colour component scales opacity/size for translucent wet spray). */
@@ -1117,7 +1121,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     heat0[i] = heat[i] = o.heat; cool[i] = o.cool; rise[i] = o.rise; drag[i] = o.drag
     born[i] = billowsInst.clock - (o.ahead ?? 0)
     tone.set([o.colour[0], o.colour[1], o.colour[2], o.cover], i * 4)
-    seed[i] = Math.floor(Math.random() * 65536)
+    seed[i] = Math.floor(Math.random() * 65536) + (o.nearBy ? WALL_DUST : 0)
     late[i] = o.late ?? 0
     wind[i] = o.wind ?? 1
     rides[i] = o.fire ?? null
@@ -1462,9 +1466,9 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       if (cloud) puff(at, 1.5, rnd(1, 3), rnd(0, 2), { size: rnd(2, 3), grow: rnd(2.5, 4), life: rnd(0.55, 0.85), heat: 0, cool: 0, rise: 1, drag: 3, colour, cover: 0.24, wind: 0 })
       else puff(at, 0.3, 0, 0, { size: rnd(0.6, 1), grow: rnd(2.5, 4), life: rnd(0.28, 0.45), heat: 0, cool: 0, rise: 0.5, drag: 4, colour, cover: 0.42, wind: 0, drift: [vel[0] * 0.3, vel[1] * 0.3, vel[2] * 0.3] })
     },
-    roll(at, vel, colour, size, grow, life, cover, ahead = 0) {
+    roll(at, vel, colour, size, grow, life, cover, ahead = 0, drag = 4.5) {
       if (worldRate <= 0) return
-      puff(at, 0.5, 2, 0, { size: size * rnd(0.85, 1.15), grow, life, heat: 0, cool: 0, rise: 1, drag: 4.5, colour, cover, wind: 0, drift: vel, nearBy: true, ahead })
+      puff(at, 0.5, 2, 0, { size: size * rnd(0.85, 1.15), grow, life, heat: 0, cool: 0, rise: 1, drag, colour, cover, wind: 0, drift: vel, nearBy: true, ahead })
       // (To be drawn this very frame, though nothing else may be in the air.)
       if (ahead > 0) live = Math.max(live, 1)
     },
@@ -1829,7 +1833,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       for (let i = 0; i < MOST; i++) {
         if (life[i] <= 0 || jetCovered(i)) continue
         // (Next to nothing is left of it, by the eye or before the runner, and its pixels would be paid for all the same.)
-        if (offEngine[i] === 2 && coverSeen(i, view) < Math.min(FAINT, tone[i * 4 + 3] * 0.02)) continue
+        if (offEngine[i] === 2 && coverSeen(i, view) * (1 - evalSoftDepthFade(1 - life[i] / span[i] - 0.55, 0.45)) < Math.min(FAINT, tone[i * 4 + 3] * 0.2)) continue
         far[i] = (p[i * 3] - view.eye[0]) * view.forward[0] + (p[i * 3 + 1] - view.eye[1]) * view.forward[1] + (p[i * 3 + 2] - view.eye[2]) * view.forward[2]
         order[n++] = i
       }

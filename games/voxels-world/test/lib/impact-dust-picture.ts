@@ -2,6 +2,7 @@
 // its sun and sky at three in the afternoon) and the page's GT7 display curve, worked out here over a plain wall with a hole in it and a
 // dark room behind. What each pixel gets is the shader's own sum, so how pale dust is where no sun comes is not a guess. Checked beside
 // frames the GPU drew of the same scene. No browser and no GPU.
+import { WALL_DUST } from '../../../../engine/page/puffs.ts'
 import { BASE, type Break, type Drawn, type P3, type View } from './impact-dust.ts'
 
 const dot = (a: readonly number[], b: readonly number[]): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -60,6 +61,8 @@ export interface Picture {
   w: number; h: number
   /** L* of each pixel, how far its colour is from what it is without the dust (L*a*b*), how much of what is behind is hidden, and the colours shown, 0 to 255. */
   seen: Float32Array; moved: Float32Array; hid: Float32Array; rgb: Uint8Array
+  /** Of what hides a pixel, the part that the one puff does that does most of it: 1 where a puff stands by itself. */
+  alone: Float32Array
   /** Where each pixel's line meets the wall: to the side of the middle of the hole and over the floor. NaN with the eye past the wall. */
   side: Float32Array; up: Float32Array
 }
@@ -72,7 +75,7 @@ export function picture(puffs: readonly Drawn[], view: View, b: Break, w = 320):
     for (const face of [wall, wall + 2]) if (x > face) { const t = (x - face) / -SUN[0]; if (!open(y + SUN[1] * t, z + SUN[2] * t)) return 0 }
     return 1
   }
-  const out: Picture = { w, h, seen: new Float32Array(n), moved: new Float32Array(n), hid: new Float32Array(n), rgb: new Uint8Array(n * 3), side: new Float32Array(n).fill(NaN), up: new Float32Array(n).fill(NaN) }
+  const out: Picture = { w, h, seen: new Float32Array(n), moved: new Float32Array(n), hid: new Float32Array(n), alone: new Float32Array(n), rgb: new Uint8Array(n * 3), side: new Float32Array(n).fill(NaN), up: new Float32Array(n).fill(NaN) }
   const facing = Math.sqrt(1 - 2 * 0.36)
   const all = puffs.map((p) => {
     const q = p.at.map((v, i) => v - eye[i]), deep = dot(q, view.forward), base = p.colour.map((v) => v ** 2.2), pale = smooth(0.42, 0.82, (p.colour[0] + p.colour[1] + p.colour[2]) / 3)
@@ -96,13 +99,13 @@ export function picture(puffs: readonly Drawn[], view: View, b: Break, w = 320):
     onto((Math.sign(ray[2]) * 70 + hit[2] - eye[2]) / ray[2], () => SHADED)
     onto((wall + 104 - eye[0]) / ray[0], () => FAR)
     const light = [...c]
-    let clear = 1
+    let clear = 1, most = 0
     for (const p of all) {
       const u = (sx * p.deep - p.x) / p.r, v = (sy * p.deep - p.y) / p.r, r = Math.hypot(u, v)
       if (r >= 1) continue
       const z = Math.sqrt(1 - r * r), front = Math.min(p.r * z * 0.72, 75) * smooth(2.5, 8, p.r), behind = far - Math.max(1, p.deep - front)
       if (behind <= 0) continue
-      const lump = billow(u, v, p.drift[0], p.drift[1], p.seed), body = (1 - smooth(0.24, 0.88, r + (lump - 0.5) * 1.12)) * (1 - r) ** 1.22
+      const lump = billow(u, v, p.drift[0], p.drift[1], p.seed), body = p.seed >= WALL_DUST ? (1 - smooth(0, 1.16, r + (lump - 0.5) * 1.28)) * (1 - smooth(0.66, 1, r)) : (1 - smooth(0.24, 0.88, r + (lump - 0.5) * 1.12)) * (1 - r) ** 1.22
       if (body <= 0.004) continue
       const cover = clamp(p.cover * body * p.fade * smooth(0, 1, behind / (clamp(p.r * 1.4, 1.2, 18) + front)), 0, 1), over = Math.min(cover, 0.88)
       const relief = clamp((lump - billow(u + step[0], v + step[1], p.drift[0], p.drift[1], p.seed)) * 2.2, -0.45, 0.65), face = clamp((u * towards[0] + v * towards[1] + z * towards[2]) * 0.65 + 0.35 + relief * 0.55, 0, 1.25)
@@ -114,10 +117,11 @@ export function picture(puffs: readonly Drawn[], view: View, b: Break, w = 320):
         light[k] = light[k] * (1 - over) + Math.min(1.75, p.base[k] * (mix(sky, Math.max(sky * 1.45, HAZE[k]), p.pale * 0.65) * fold + SUNLIGHT[k] * (face * 0.85 + rim * 0.28) * sun)) * cover
       }
       clear *= 1 - over
+      most = Math.max(most, -Math.log(1 - over))
     }
     const was = shown(c), is = clear < 1 ? shown(light) : was
     const now = lab(is)
-    out.seen[o] = now[0]; out.moved[o] = clear < 1 ? Math.hypot(...lab(was).map((v, k) => v - now[k])) : 0; out.hid[o] = 1 - clear
+    out.seen[o] = now[0]; out.moved[o] = clear < 1 ? Math.hypot(...lab(was).map((v, k) => v - now[k])) : 0; out.hid[o] = 1 - clear; out.alone[o] = clear < 1 ? most / -Math.log(clear) : 0
     for (let k = 0; k < 3; k++) out.rgb[o * 3 + k] = Math.round(255 * (is[k] <= 0.0031308 ? is[k] * 12.92 : 1.055 * is[k] ** (1 / 2.4) - 0.055))
   }
   return out
@@ -129,15 +133,26 @@ export interface Burst {
   left: number; right: number; top: number
   /** L* between the tenth darkest and the tenth palest of those pixels. */
   form: number
+  /** Of the pixels round the hole that dust hides by more than a third, the share where one puff does over four fifths of it: a ball, and not a cloud. */
+  balls: number
+  /** Along the torn edge, both sides and the top, the longest stretch (cells) with no dust to see. */
+  bare: number
   /** How much is hidden of the runner's chest and head, of the gap as wide as they are that leads on past them, and of the whole picture. */
   runner: number; gap: number; all: number
 }
 /** How far (L*a*b*) a colour must move to count as dust to see at the size a player has it. */
 const PLAIN = 6
+/** The wall within 4 cells of the torn edge, in stretches of 2 cells: up the left side, over the top from left to right and down the right side. */
+const RIM = 25
+const rimAt = (s: number, up: number): number => {
+  if (up < 20) return Math.abs(s) > holeAt(up) && Math.abs(s) < holeAt(up) + 4 ? (s < 0 ? Math.floor(up / 2) : RIM - 1 - Math.floor(up / 2)) : -1
+  return up > 22 && up < 26 && Math.abs(s) < 5 ? 10 + Math.floor((s + 5) / 2) : -1
+}
 export function burst(p: Picture, view: View): Burst {
   const H = p.h / 2, px = (at: readonly number[]): [number, number] => { const q = at.map((v, i) => v - view.eye[i]), d = dot(q, view.forward) * view.tanHalf; return [p.w / 2 + (dot(q, view.right) / d) * H, H - (dot(q, view.up) / d) * H] }
   const [cx, feet] = px(view.runner), [, head] = px([view.runner[0], view.runner[1] + 19, view.runner[2]]), [, chest] = px([view.runner[0], view.runner[1] + 9, view.runner[2]]), wide = ((feet - head) / 19) * 2.5
-  const n = { left: [0, 0], right: [0, 0], top: [0, 0], runner: [0, 0], gap: [0, 0], all: [0, 0] }, dusty: number[] = []
+  const n = { left: [0, 0], right: [0, 0], top: [0, 0], runner: [0, 0], gap: [0, 0], all: [0, 0] }, dusty: number[] = [], rim = Array.from({ length: RIM }, () => [0, 0])
+  let thick = 0, lone = 0
   const put = (of: number[], v: number): void => { of[0] += v; of[1]++ }
   for (let o = 0; o < p.hid.length; o++) {
     const x = (o % p.w) + 0.5, y = Math.floor(o / p.w) + 0.5, s = p.side[o], up = p.up[o], across = Math.abs(x - cx)
@@ -150,8 +165,13 @@ export function burst(p: Picture, view: View): Burst {
     const moved = p.moved[o] >= PLAIN
     put(at, moved ? 1 : 0)
     if (moved) dusty.push(p.seen[o])
+    if (p.hid[o] > 1 / 3) { thick++; if (p.alone[o] > 0.8) lone++ }
+    const k = rimAt(s, up)
+    if (k >= 0) put(rim[k], moved ? 1 : 0)
   }
   const mean = ([sum, count]: number[], least = 1): number => (count >= least ? sum / count : NaN), few = p.hid.length / 100
   dusty.sort((a, b) => a - b)
-  return { left: mean(n.left, few), right: mean(n.right, few), top: mean(n.top, few), form: dusty.length ? dusty[Math.floor(dusty.length * 0.9)] - dusty[Math.floor(dusty.length * 0.1)] : 0, runner: mean(n.runner), gap: mean(n.gap), all: mean(n.all) }
+  let bare = 0, run = 0
+  for (const [sum, count] of rim) { run = count && sum < count / 4 ? run + 2 : 0; bare = Math.max(bare, run) }
+  return { left: mean(n.left, few), right: mean(n.right, few), top: mean(n.top, few), form: dusty.length ? dusty[Math.floor(dusty.length * 0.9)] - dusty[Math.floor(dusty.length * 0.1)] : 0, balls: thick ? lone / thick : 0, bare, runner: mean(n.runner), gap: mean(n.gap), all: mean(n.all) }
 }

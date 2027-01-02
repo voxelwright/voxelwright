@@ -151,7 +151,7 @@ export function emitSettledPieceEffects(
 }
 
 /** At most this many puffs and crumbs for all that powered runners broke in one answer of the mover (#2969). */
-export const IMPACT_PUFFS = 20, IMPACT_CRUMBS = 720
+export const IMPACT_PUFFS = 120, IMPACT_CRUMBS = 720
 /** How far over their soles the middle of someone on foot is, and how hard the heaviest wall on the line pushed back. */
 const MIDDLE = 10, HARDEST = 1800
 /** How far before the middle of a runner the thing they break is. */
@@ -159,8 +159,8 @@ const AHEAD = 3
 /** Pushed back less than this, it was a table and not a wall. */
 const SLIGHT = 250
 
-/** What someone on foot ran through: `out` the way they went, the hole from `near` to `far` along it and `half` to each side; its crumbs part at `mid`. */
-interface Hit { at: Struck['at']; out: V3; push: number; kind: number; near: number; far: number; half: number; mid: number }
+/** What someone on foot ran through: `out` the way they went, the hole from `near` to `far` along it, `half` to each side and `tall`; its crumbs part at `mid`. */
+interface Hit { at: Struck['at']; out: V3; push: number; kind: number; near: number; far: number; half: number; tall: number; mid: number }
 
 /** How far `p` is from where they met the wall: along their run, and to the side of it. */
 const offHit = (h: Hit, p: readonly number[]): [number, number] => {
@@ -175,7 +175,7 @@ function runnerHits(struck: readonly Struck[], dust: Told['dust']): { hits: Hit[
     const level = Math.hypot(s.way[0], s.way[2])
     // (1: living, 4: it broke, 8: on foot.)
     if (s.b !== 0 || (s.flags & 13) !== 13 || !(level > 0.5) || !(s.push > 0)) continue
-    hits.push({ at: s.at, out: [-s.way[0] / level, 0, -s.way[2] / level], push: s.push, kind: s.kindB, near: 1, far: 3, half: 3, mid: 0 })
+    hits.push({ at: s.at, out: [-s.way[0] / level, 0, -s.way[2] / level], push: s.push, kind: s.kindB, near: 1, far: 3, half: 3, tall: 17, mid: 0 })
   }
   hits.sort((a, b) => b.push - a.push)
   // (Of two breaks the nearer: what they meet stands `AHEAD` of the middle of them.)
@@ -193,6 +193,8 @@ function runnerHits(struck: readonly Struck[], dust: Told['dust']): { hits: Hit[
     if (!h) return
     const [along, side] = offHit(h, d.at)
     h.far = Math.max(h.far, Math.min(8, along))
+    // (A row is the middle of what went, and the edge over it breaks off a little higher.)
+    h.tall = Math.max(h.tall, Math.min(24, d.at[1] - h.at[1] + MIDDLE + 3.5))
     const e = ends.get(h)
     ends.set(h, e ? [Math.min(e[0], side), Math.max(e[1], side)] : [side, side])
     // (How wide it is at its foot: what is torn off over their head does not move the dust on the floor.)
@@ -202,67 +204,71 @@ function runnerHits(struck: readonly Struck[], dust: Told['dust']): { hits: Hit[
   return { hits, of }
 }
 
-/**
- * A pair of puffs, one to each side: how far to the side, on and up they start, how fast they go to the side, on and up, the
- * rest as `Puffs.roll` has it, and how pale the one to the left and to the right is: 0 the wall's shade, 1 as the wall is, over
- * that whiter.
- */
-type Pair = readonly [side: number, along: number, up: number, aside: number, on: number, rise: number, size: number, grow: number, life: number, cover: number, left: number, right: number]
+/** One puff to one side of a break: how far to the side, on and up it starts, how fast it goes to the side, on and up, the rest as `Puffs.roll` has it, and how pale it is: 0 the wall's shade, 1 as the wall is, over that whiter. */
+interface Jet { side: number; along: number; up: number; aside: number; on: number; rise: number; size: number; grow: number; life: number; cover: number; ahead: number; drag: number; pale: number }
+
+/** How many puffs follow one another along one jet, and how many jets a wall has to each side. */
+const LONG = 3, JETS = 20
+/** How much narrower a hole is at its top than at its foot. */
+const NARROWER = 2.8
+/** The share of the jets that go on into the room with the runner: one in so many. */
+const INWARD = 5
+
+/** Of a wall's place and a few numbers, one from 0 to 1 that is the same each time: a break makes the dust it makes, whatever else broke in the answer. */
+const chance = (h: Hit, n: number): number => { const x = Math.sin(n * 127.1 + Math.floor(h.at[0]) * 3.7 + Math.floor(h.at[2]) * 1.3) * 43758.5453; return x - Math.floor(x) }
 
 /**
- * The dust of one break, the pairs that matter most first: a thick cloud that bursts out of the whole rim of the hole towards
- * the eye, its sides, its foot and over its top, with darker lumps behind and outside the pale ones. The sun stands on all of
- * it alike and the wall behind is as pale as it is, so without those it has no form. Thick is `cover` far over 1: then a puff
- * is whole to well past half its radius and its edge is lumps, where at 1 only a wisp in its middle shows, for the same pixels.
- * The middle stays clear, as wide as the runner is, and their head and chest with it. A part goes on into the room, for the
- * eye to see as it comes through; from half a second on only a haze on the floor is left.
+ * The `n`th puff of one break to the side `s` (-1 or 1), or null when it has no more. Small soft jets burst out of the torn
+ * edge all round, sides, foot and top, and towards the eye: thrown hard and soon held by the air, so that the cloud is thickest
+ * at the edge and ends in a fringe. None has an outline of its own: `cover` stays under 1, and it is their lying over one
+ * another that makes one cloud of them. The places along the edge are spread by the golden ratio, so the first few jets lie all
+ * round it as well as all of them do, when several breaks share what there may be. Some go on into the room, for the eye to see
+ * as it comes through; from half a second on only a haze on the floor is left.
  */
-function impactPairs(h: Hit): Pair[] {
+function jetOf(h: Hit, n: number, s: number): Jet | null {
   const mat = h.kind & 15, wood = mat === 10, k = Math.sqrt(Math.min(1, h.push / HARDEST)) * (wood ? 0.85 : 1)
-  if (mat === 11) return []
-  if (h.push < SLIGHT) return [[h.half + 0.5, h.far, 5, 16, 8, 0, 1.3, 4, 0.42, 0.34, 0, 0]]
+  if (mat === 11) return null
+  if (h.push < SLIGHT) return n ? null : { side: h.half + 0.5, along: h.far, up: 5, aside: 16, on: 8, rise: 0, size: 1.3, grow: 4, life: 0.42, cover: 0.34, ahead: 0, drag: 4.5, pale: 0 }
+  // What hangs over the floor when the rest has gone.
+  if (!wood && n-- === 0) return { side: h.half + 5, along: h.far + 3, up: 2, aside: 40, on: 60, rise: 0, size: 5, grow: 6, life: 1.25, cover: 0.34, ahead: 0, drag: 4.5, pale: 0 }
+  const jet = Math.floor(n / LONG), part = n % LONG
+  if (jet >= (wood ? JETS / 4 : JETS)) return null
+  const any = (i: number) => chance(h, (jet * 16 + i) * 2 + (s > 0 ? 1 : 0)), own = (i: number) => chance(h, 2000 + (n * 8 + i) * 2 + (s > 0 ? 1 : 0))
   // (Where the torn sides stand: of a narrow hole only the middles of what went are told.)
-  const edge = Math.max(5.5, h.half), big = 0.7 + 0.3 * k
-  const pairs: Pair[] = [
-    // The rim of the hole: its sides as high as their chest, and its foot.
-    [edge + 1.1, h.near - 0.2, 13, 6 * k, -2 * k, 4, 5.3 * big, 2, 0.52, 11, 1.6, 1.3],
-    [edge + 0.5, h.near - 0.3, 4, 7 * k, -3 * k, 2, 5.3 * big, 3, 0.54, 11, 1.6, 1.6],
-    // On into the room, to both sides of the way.
-    [edge + 0.3, h.far + 2, 7, 22, 62, 2, 4.4 * big, 5, 0.5, 8, 1.6, 1.6],
-  ]
-  if (!wood) pairs.push(
-    // Over the top.
-    [2.6, h.near + 0.2, 23.6, 2 * k, -k, 2, 5 * big, 3, 0.4, 11, 0.4, 1.6],
-    // Outside the rim.
-    [edge + 3, h.near + 0.2, 8.5, 7 * k, -k, 3, 5.4 * big, 2, 0.34, 9, 0.4, 1.4],
-    [edge + 0.3, h.near + 0.2, 19.5, 5 * k, -k, 3, 5.3 * big, 2, 0.38, 11, 1.6, 0.4],
-    [edge + 1.4, h.far + 1, 14, 14, 50, 3, 4.2 * big, 5, 0.46, 8, 1.3, 1.3],
-    [edge + 0.4, h.near + 0.3, 23.2, 6 * k, -k, 4, 5.4 * big, 2, 0.34, 9, 0.5, 1.5],
-    [edge + 3, h.near + 0.2, 15, 7 * k, -k, 3, 5.4 * big, 2, 0.34, 9, 1.5, 0.4],
-    // What hangs over the floor when the rest has gone.
-    [h.half + 5, h.far + 3, 2, 40, 60, 0, 5, 6, 1.25, 0.34, 0, 0],
-  )
-  return pairs
+  const edge = Math.max(5.5, h.half), top = edge - NARROWER, round = ((jet - Math.floor(jet / INWARD)) * 0.618034 + (s > 0 ? 0.37 : 0.04)) % 1 * (h.tall + top)
+  const over = Math.max(0, round - h.tall), up = Math.min(h.tall, round), side = over ? top - over : edge - NARROWER * (up / h.tall) ** 2
+  // Out of the edge: to the side from the sides, up from the top, and between at the corner.
+  const lean = Math.min(1, Math.max(0, (up - h.tall + 7) / 7)) * (over ? 1 : 0.6) * 1.4 + (any(1) - 0.5) * 0.9, far = (part + 0.1 + 0.9 * own(0)) / LONG
+  if (jet % INWARD === INWARD - 1) return {
+    side: edge + 2.4 * own(1), along: h.far + 2 * own(5), up: 3 + 11 * any(2) + 4 * own(6), aside: 14 + 12 * any(3), on: 30 + 40 * far, rise: 2 + 4 * own(2),
+    size: 2.4 + 0.7 * own(3), grow: 3, life: 0.55 + 0.1 * own(4), cover: 0.8, ahead: 0.08, drag: 4.5, pale: 1.5,
+  }
+  const fast = (34 + 28 * any(4)) * (0.35 + 0.65 * k) * far
+  return {
+    side: side - 0.1 + 1.4 * own(1), along: h.near - 1.2 - 0.8 * own(5), up: up + 0.8 * own(2), aside: fast * Math.cos(lean), on: -fast * (0.08 + 0.25 * any(5)), rise: fast * Math.sin(lean) + 2,
+    size: (2.08 - 0.34 * far) * (0.8 + 0.4 * own(3)) * (0.9 + 0.1 * k), grow: 0.3, life: 0.44 - 0.18 * far + 0.12 * own(4), cover: (0.9 - 0.35 * far) * (wood ? 0.6 : 1), ahead: 0.08, drag: 9, pale: 2.8 - 2.2 * far - 0.6 * (1 - up / h.tall) + 0.4 * (own(6) - 0.5),
+  }
 }
 
-/** Rolls the dust of all of `hits`: a pair of each in turn, so that they share what there may be of it. */
+/** Rolls the dust of all of `hits`: a pair of each in turn, one to each side, so that they share what there may be of it. */
 function rollImpactDust(smoke: Puffs, hits: readonly Hit[], hue: (kind: number) => Float32Array): void {
-  const all = hits.map(impactPairs)
-  for (let n = 0, room = IMPACT_PUFFS; all.some((pairs) => n < pairs.length); n++) for (let i = 0; i < hits.length; i++) {
-    const pair = all[i][n], h = hits[i]
-    if (!pair) continue
-    if (room < 2) return
-    room -= 2
-    const [side, along, up, aside, on, rise, size, grow, life, cover, left, right] = pair, [ox, , oz] = h.out, c = hue(h.kind)
-    // (Pale: a little paler than the stuff itself, as where a piece comes to rest. Shade: mortar and lath, a good deal darker
-    // than the face, as in the sun dust of a pale wall's own colour is not seen before it.)
-    const shade: V3 = (h.kind & 15) === 10 ? [0.45 + 0.45 * c[0], 0.42 + 0.45 * c[1], 0.36 + 0.45 * c[2]]
-      : [0.27 + 0.3 * Math.sqrt(c[0]), 0.25 + 0.28 * Math.sqrt(c[1]), 0.22 + 0.26 * Math.sqrt(c[2])]
-    const colour = (pale: number) => shade.map((v, j) => Math.min(1, v + ([0.36, 0.35, 0.32][j] + 0.5 * c[j] ** 0.45 - v) * pale)) as V3
-    // (Not the same to both sides: a mirrored cloud looks made.)
-    const odd = cover > 1 ? Math.sin(n * 2.4 + 0.8) : 0
-    for (const s of [-1, 1]) smoke.roll([h.at[0] + ox * along - oz * side * s, h.at[1] - MIDDLE + up + 1.3 * odd * s, h.at[2] + oz * along + ox * side * s],
-      [ox * on - oz * aside * s, rise, oz * on + ox * aside * s], colour(s < 0 ? left : right), size * (1 - 0.12 * odd * s), grow, life, cover, cover > 1 ? 0.035 : 0)
+  for (let n = 0, room = IMPACT_PUFFS, more = true; more; n++) {
+    more = false
+    for (const h of hits) for (const s of [-1, 1]) {
+      const j = jetOf(h, n, s)
+      if (!j) break
+      if (s < 0 && room < 2) return
+      room--
+      more = true
+      const [ox, , oz] = h.out, c = hue(h.kind)
+      // (Pale: a little paler than the stuff itself, as where a piece comes to rest. Shade: mortar and lath, a good deal darker
+      // than the face, as in the sun dust of a pale wall's own colour is not seen before it.)
+      const shade: V3 = (h.kind & 15) === 10 ? [0.45 + 0.45 * c[0], 0.42 + 0.45 * c[1], 0.36 + 0.45 * c[2]]
+        : [0.27 + 0.3 * Math.sqrt(c[0]), 0.25 + 0.28 * Math.sqrt(c[1]), 0.22 + 0.26 * Math.sqrt(c[2])]
+      smoke.roll([h.at[0] + ox * j.along - oz * j.side * s, h.at[1] - MIDDLE + j.up, h.at[2] + oz * j.along + ox * j.side * s],
+        [ox * j.on - oz * j.aside * s, j.rise, oz * j.on + ox * j.aside * s],
+        shade.map((v, i) => Math.min(1, v + ([0.36, 0.35, 0.32][i] + 0.5 * c[i] ** 0.45 - v) * j.pale)) as V3, j.size, j.grow, j.life, j.cover, j.ahead, j.drag)
+    }
   }
 }
 

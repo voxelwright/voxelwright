@@ -2,7 +2,7 @@
 // Three breaks of the saved line: where the eye and the runner were (every 50 ms), and the cells that went, by the core's own lumps.
 // Places are in cells from `BASE`. Used by `impact-dust.test.ts`.
 import type { Crumbs } from '../../../../engine/page/crumbs.ts'
-import { puffs, type Puffs } from '../../../../engine/page/puffs.ts'
+import { puffs, WALL_DUST, type Puffs } from '../../../../engine/page/puffs.ts'
 import { emitToldDustEffects } from '../../places/sf/main/physics-mover-effects.ts'
 
 export type P3 = [number, number, number]
@@ -149,7 +149,7 @@ export function hides(p: Drawn, view: View, to: P3): number {
   const on = ray.map((v) => (v * deep) / far), r = Math.hypot(...sub(on, sub(p.at, view.eye))) / p.r
   if (r >= 1) return 0
   const front = Math.min(p.r * Math.sqrt(1 - r * r) * 0.72, 75) * smooth(2.5, 8, p.r), behind = far - Math.max(1, deep - front)
-  const body = (1 - smooth(0.24, 0.88, r)) * (1 - r) ** 1.22
+  const body = p.seed >= WALL_DUST ? (1 - smooth(0, 1.16, r)) * (1 - smooth(0.66, 1, r)) : (1 - smooth(0.24, 0.88, r)) * (1 - r) ** 1.22
   // (More than this no puff hides, by the shader.)
   return Math.min(0.88, thick(p) * body * smooth(0, Math.min(18, Math.max(1.2, p.r * 1.4)) + front, behind))
 }
