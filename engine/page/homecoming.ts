@@ -303,6 +303,8 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
       n.hold?.({ x: s.x / M, z: s.z / M })
       return { at: [s.x, s.y, s.z], yaw: s.yaw, pitch: first ? FIRST_SIGHT.up : undefined, name: s.name }
     },
+    // (No seat or shop near, or the shops were too slow to come: a first visit still faces the street and the Pyramid.)
+    look: (at) => g.from === 'first' ? { yaw: firstYaw(at[0], at[2]), pitch: FIRST_SIGHT.up } : null,
     abandoned() {
       if (arrived.landed) return
       if (arrived.spot) n.claim?.(null)

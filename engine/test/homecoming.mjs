@@ -186,6 +186,9 @@ console.log('wiring')
     // The name's plate ends 15 degrees over the middle of a 1280x720 picture (and lower than that is clear of it on every other).
     check(top - shown.got.pitch < 0.26 && shown.got.pitch < 0.2, `looking up far enough to have its top under the place's name (${((top - shown.got.pitch) * 57.3).toFixed(1)} degrees over the middle)`)
     check([back, byCar].every((v) => v.got.yaw === front.yaw && v.got.pitch === undefined), 'a player who comes back, to their place or their car, still faces the shop')
+    // The shops may take too long to come (entry.ts waits 4 s for them), and then there is no front to stand at.
+    const none = homecoming({ ...needs, place: null, car: null, spots: () => [] }), to = none.arrival.spot(stand) === null && none.arrival.look(stand.at)
+    check(to && Math.abs(to.yaw - Math.atan2(525_795 - stand.at[0], stand.at[2] - 667_428)) < 0.1 && to.pitch === shown.got.pitch && homecoming(needs).arrival.look(stand.at) === null, 'with no shop or seat to go to, a first visit still looks at the Pyramid, and whoever comes back as before')
     check(at({}, { ...front, kind: 'bench' }).got.yaw === front.yaw, 'and a seat is sat on its own way')
   }
   log.length = 0

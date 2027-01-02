@@ -81,6 +81,8 @@ export interface Arrival {
   around?(stand: { at: V3; yaw: number }): boolean
   /** As the camera comes down: what they are found doing near where they stand (a seat, a shop's front), or null. */
   spot?(stand: { at: V3; yaw: number }, ground: Ground): { at: V3; yaw: number; /** How far up they look (radians), where it is not the usual little way down. */ pitch?: number; /** The square's or the shop's name: the pin says it. */ name?: string } | null
+  /** Which way they look from where they stand when `spot` has nothing for them, or null: the way the place is faced. */
+  look?(at: V3): { yaw: number; pitch: number } | null
   /** The arrival was cancelled (the map opened, another trip began): give back whatever was reserved for a landing that has not happened. */
   abandoned?(): void
   /** The body is down (as the camera swings in to it): set what it is doing (sitting, looking at a phone). */
@@ -960,7 +962,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       const sp = a.spot?.({ at: st.at, yaw: st.yaw }, o.ground) ?? null
       spotted = !!sp
       placeName = sp?.name ?? null
-      stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: sp.pitch ?? DOWN } : st
+      stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: sp.pitch ?? DOWN } : { ...st, ...a.look?.(st.at) }
       a.ready?.({ at: stood.at, yaw: stood.yaw })
       return stood
     }
@@ -1030,9 +1032,7 @@ export function createEntry(o: EntryNeeds): EntryController {
           } else {
             const refreshed = findStreetSpot(g.x, g.z, g.yaw)
             if (refreshed) {
-              base.at = refreshed.at
-              base.yaw = refreshed.yaw
-              base.pitch = refreshed.pitch
+              Object.assign(base, refreshed, a.look?.(refreshed.at))
             }
           }
         }
