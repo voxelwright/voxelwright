@@ -1216,17 +1216,30 @@ impl Pack {
         p
     }
 
-    /// Vertical intervals cut by visible street furniture in one column. Sample
-    /// a narrow wire across the cell width so a diagonal remains connected.
+    /// Vertical intervals cut by visible street furniture and surveyed transit platforms in one column.
+    /// Sample a narrow wire across the cell width so a diagonal remains connected.
     pub(super) fn fixture_spans(&self, x: i32, z: i32, size: i32) -> Vec<FixtureSpan> {
         let mut spans = Vec::new();
-        if size > 8 || self.fixtures_near.is_empty() { return spans; }
-        let px = ((x-self.gx0)>>PATCH).clamp(0,self.pw-1);
-        let pz = ((z-self.gz0)>>PATCH).clamp(0,self.pw-1);
-        for &i in self.fixtures_near.get((pz * self.pw + px) as usize) {
-            let r = self.fixtures[i as usize];
-            if furniture::left_out(&r) { continue; }
-            spans.extend(rod_span(r, x, z, size));
+        if size > 8 { return spans; }
+        let mut suppress_legacy: Option<bool> = None;
+        if !self.fixtures_near.is_empty() {
+            let px = ((x-self.gx0)>>PATCH).clamp(0,self.pw-1);
+            let pz = ((z-self.gz0)>>PATCH).clamp(0,self.pw-1);
+            for &i in self.fixtures_near.get((pz * self.pw + px) as usize) {
+                let r = self.fixtures[i as usize];
+                if furniture::left_out(&r) { continue; }
+                if platforms::Platforms::is_legacy_platform_rod(&r) {
+                    let hide = *suppress_legacy.get_or_insert_with(|| {
+                        STATE.with(|st| state_with_ref(&st.kerbs, |k| k.platforms.covers_legacy(x, z)))
+                    });
+                    if hide { continue; }
+                }
+                spans.extend(rod_span(r, x, z, size));
+            }
+        }
+        if STATE.with(|st| state_with_ref(&st.kerbs, |k| k.platforms.near_sized(x, z, size))) {
+            let g = self.ground(x + size / 2, z + size / 2);
+            STATE.with(|st| state_with_ref(&st.kerbs, |k| k.platforms.spans(x, z, g, size, &mut spans)));
         }
         spans
     }
@@ -2614,6 +2627,9 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
 /// Pack-only open-air / solid fast check assuming `!in_tunnel && !in_bridge` and no obstructing hero at `(x, y, z)`.
 #[inline]
 fn fast_pack_air_check(packs: &[Pack], x: i32, y: i32, z: i32) -> (Option<bool>, Option<i32>) {
+    if STATE.with(|st| state_with_ref(&st.kerbs, |k| k.platforms.near(x, z))) {
+        return (None, None);
+    }
     let Some(p) = pick(packs, x, z, 1) else {
         return (Some(y <= BED), None);
     };
@@ -4569,6 +4585,9 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     } else if kerb == 0 && kerb_sdf.is_none() {
         kerb = over_ground(p.verge(x, z, class), ground_height, g).0;
     }
+    if let Some(rise) = STATE.with(|st| state_with_ref(&st.kerbs, |k| k.platforms.deck_rise(x, z))) {
+        return (g + 1 + rise, true);
+    }
     (g + 1 + kerb, matches!(material(ground), CONCRETE | ASPHALT))
 }
 
@@ -5115,6 +5134,9 @@ pub(crate) fn is_uniform_earth_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> bo
         if STATE.with(|st| st.tunnels.borrow().sector_near(x0, z0, x1 - 1, z1 - 1)) {
             return false;
         }
+        if STATE.with(|st| state_with_ref(&st.kerbs, |k| k.platforms.sector_near(x0, z0, x1 - 1, z1 - 1))) {
+            return false;
+        }
         if with_hero_index(|all, idx| idx.any_in_box(all, x0, z0, x1 - 1, z1 - 1, |_| true)) {
             return false;
         }
@@ -5160,6 +5182,9 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
         if let Some((t_lo, t_hi)) = STATE.with(|st| st.tunnels.borrow().span_y_range(x0, z0, x1, z1)) {
             lo = lo.min(t_lo);
             hi = hi.max(t_hi);
+        }
+        if STATE.with(|st| state_with_ref(&st.kerbs, |k| k.platforms.sector_near(x0, z0, x1 - 1, z1 - 1))) {
+            hi += 16;
         }
         (lo, hi)
     }));

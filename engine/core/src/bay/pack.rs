@@ -34,6 +34,7 @@ pub(super) struct Kerbs {
     pub(super) widths: Vec<u8>,
     pub(super) openings: landings::Openings,
     pub(super) seams: walk_seams::Seams,
+    pub(super) platforms: platforms::Platforms,
     /// Quarter-cell coordinates (`x * 4, z * 4`, 2.5 cm precision).
     pub(super) verts: Vec<[i32; 2]>,
     /// Per polyline: `(first_vert, len | (closed << 31))`.
@@ -464,6 +465,7 @@ pub fn kerbs() -> i32 {
     if verts.len() != n_verts { return -1; }
     let Some(openings) = landings::Openings::read(&bytes, &mut off) else { return -1 };
     let Some(seams) = walk_seams::Seams::read(&bytes, &mut off, n_verts) else { return -1 };
+    let Some(platforms) = platforms::Platforms::read(&bytes, &mut off) else { return -1 };
     let widths = match &bytes[off..] {
         [] => Vec::new(),
         [b'S', b'W', b'0', b'1', w @ ..] if w.len() == n_verts && w.iter().all(|&n| n <= 122) => w.to_vec(),
@@ -471,7 +473,7 @@ pub fn kerbs() -> i32 {
     };
     let survey = fit_cache::survey(&bytes);
     if n_polys == 0 {
-        install_kerbs(Kerbs { survey, openings, ..Kerbs::default() });
+        install_kerbs(Kerbs { survey, openings, platforms, ..Kerbs::default() });
         bump_gen();
         return 0;
     }
@@ -537,7 +539,7 @@ pub fn kerbs() -> i32 {
             }
         }
     }
-    install_kerbs(Kerbs { survey, widths, openings, seams, verts, polys, bx0: min_bx, bz0: min_bz, bw, bh, bucket_offsets, bucket_segs });
+    install_kerbs(Kerbs { survey, widths, openings, seams, platforms, verts, polys, bx0: min_bx, bz0: min_bz, bw, bh, bucket_offsets, bucket_segs });
     bump_gen();
     n_polys as i32
 }

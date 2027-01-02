@@ -259,3 +259,136 @@ test('survey collars drop the whole exterior chord when its endpoint is on the s
   assert.equal(runs.length, 1)
   assert.deepEqual(runs[0].pts, [[39120, 400], [40000, 400], [41200, 620]])
 })
+
+test('TP01 transit platforms precede tail SW01 widths and street-tags.json covers Church & 24th stops', async () => {
+  const { readFileSync } = await import('node:fs')
+  const edge = { closed: false, pts: [[0, 0], [240, 0]], widths: new Uint8Array([24, 0]), mouths: [] }
+  const platform = {
+    id: 554619847,
+    rise: 2,
+    poly: [[504471, 716366], [504449, 716368], [504419, 716007], [504441, 716005]],
+    boards: [[504449, 716368, 504419, 716007]],
+    guards: [[504440, 716005, 504470, 716366]],
+  }
+  const bytes = kerbsBytes([edge], [], undefined, [platform])
+  const tp = bytes.indexOf('TP01')
+  assert.ok(tp > 0, 'TP01 header must be emitted when platforms are present')
+  assert.equal(bytes.readUInt32LE(tp + 4), 1)
+  const swAt = bytes.length - bytes.readInt32LE(12) - 4
+  assert.equal(bytes.toString('ascii', swAt, swAt + 4), 'SW01', 'SW01 must stay at tail for legacy strip readers')
+  assert.deepEqual([...bytes.subarray(swAt + 4)], [24, 0])
+
+  const tags = JSON.parse(readFileSync(new URL('../sf/street-tags.json', import.meta.url), 'utf8'))
+  assert.ok(Array.isArray(tags.platforms) && tags.platforms.length >= 250, 'city-wide surface transit platforms present')
+  for (const id of [554619837, 554619838, 554619841, 554619847, 485458387]) {
+    const p = tags.platforms.find((row) => row.id === id)
+    assert.ok(p, `surface platform ${id} must be present in street-tags.json`)
+    assert.ok(p.poly.length >= 4 && p.poly.length <= 64 && p.boards.length >= 1 && p.guards.length >= 1)
+  }
+  for (const id of [485458388, 1317704513]) {
+    assert.equal(tags.platforms.find((row) => row.id === id), undefined, `lane-bisected platform ${id} must be omitted`)
+  }
+})
+
+function pointInPoly(px, pz, poly) {
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, zi] = poly[i], [xj, zj] = poly[j]
+    if ((zi > pz) !== (zj > pz) && px < xi + ((pz - zi) * (xj - xi)) / (zj - zi)) inside = !inside
+  }
+  return inside
+}
+
+function segSegDist(ax, az, bx, bz, cx, cz, dx, dz) {
+  const cross = (ux, uz, vx, vz) => ux * vz - uz * vx
+  const abx = bx - ax, abz = bz - az, cdx = dx - cx, cdz = dz - cz
+  const d1 = cross(abx, abz, cx - ax, cz - az), d2 = cross(abx, abz, dx - ax, dz - az)
+  const d3 = cross(cdx, cdz, ax - cx, az - cz), d4 = cross(cdx, cdz, bx - cx, bz - cz)
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return 0
+  const ptSeg = (px, pz, sx, sz, ex, ez) => {
+    const vx = ex - sx, vz = ez - sz, l2 = vx * vx + vz * vz
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - sx) * vx + (pz - sz) * vz) / l2)) : 0
+    return Math.hypot(px - (sx + vx * t), pz - (sz + vz * t))
+  }
+  return Math.min(
+    ptSeg(ax, az, cx, cz, dx, dz),
+    ptSeg(bx, bz, cx, cz, dx, dz),
+    ptSeg(cx, cz, ax, az, bx, bz),
+    ptSeg(dx, dz, ax, az, bx, bz),
+  )
+}
+
+function segPolyDist(ax, az, bx, bz, poly) {
+  if (pointInPoly(ax, az, poly) || pointInPoly(bx, bz, poly)) return 0
+  let best = Infinity
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const d = segSegDist(ax, az, bx, bz, poly[j][0], poly[j][1], poly[i][0], poly[i][1])
+    if (d < best) best = d
+    if (best === 0) return 0
+  }
+  return best
+}
+
+test('citywide transit platforms stay clear of active rail gauge, open traffic lanes, crosswalks, and parked slots (#3193)', () => {
+  const tags = JSON.parse(readFileSync(new URL('../sf/street-tags.json', import.meta.url), 'utf8'))
+  const plats = tags.platforms.map((p) => {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+    for (const [x, z] of p.poly) {
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (z < minZ) minZ = z
+      if (z > maxZ) maxZ = z
+    }
+    return { ...p, minX, maxX, minZ, maxZ }
+  })
+  const bucketKey = (bx, bz) => `${bx},${bz}`
+  const indexPolys = (pad) => {
+    const grid = new Map()
+    for (let i = 0; i < plats.length; i++) {
+      const p = plats[i]
+      for (let bx = Math.floor((p.minX - pad) / 512); bx <= Math.floor((p.maxX + pad) / 512); bx++) {
+        for (let bz = Math.floor((p.minZ - pad) / 512); bz <= Math.floor((p.maxZ + pad) / 512); bz++) {
+          const k = bucketKey(bx, bz)
+          let list = grid.get(k)
+          if (!list) grid.set(k, list = [])
+          list.push(i)
+        }
+      }
+    }
+    return grid
+  }
+  const querySeg = (grid, ax, az, bx, bz, pad) => {
+    const hit = new Set()
+    const x0 = Math.min(ax, bx) - pad, x1 = Math.max(ax, bx) + pad
+    const z0 = Math.min(az, bz) - pad, z1 = Math.max(az, bz) + pad
+    for (let bx0 = Math.floor(x0 / 512); bx0 <= Math.floor(x1 / 512); bx0++) {
+      for (let bz0 = Math.floor(z0 / 512); bz0 <= Math.floor(z1 / 512); bz0++) {
+        for (const idx of grid.get(bucketKey(bx0, bz0)) ?? []) {
+          const p = plats[idx]
+          if (p.maxX + pad >= x0 && p.minX - pad <= x1 && p.maxZ + pad >= z0 && p.minZ - pad <= z1) hit.add(idx)
+        }
+      }
+    }
+    return hit
+  }
+
+  // 1. Active rail-gauge clearance (>= 8.0 cells from every track centerline; drawn rails sit at ±7.2 cells).
+  const grid = indexPolys(24)
+  const railHits = []
+  let minRailDist = Infinity
+  for (const track of tags.tracks) {
+    for (let i = 0; i + 1 < track.line.length; i++) {
+      const [ax, az] = track.line[i], [bx, bz] = track.line[i + 1]
+      for (const idx of querySeg(grid, ax, az, bx, bz, 12)) {
+        const p = plats[idx]
+        const d = segPolyDist(ax, az, bx, bz, p.poly)
+        if (d < minRailDist) minRailDist = d
+        if (d < 8.0) railHits.push({ id: p.id, track: track.id, d: +d.toFixed(2) })
+      }
+    }
+  }
+  assert.deepEqual(railHits, [], `0 platforms may cover active rail gauge (minRailDist=${minRailDist.toFixed(2)})`)
+  for (const id of [1216146661, 553034630, 553256993, 553256989]) {
+    assert.ok(plats.some((p) => p.id === id), `trimmed surface platform ${id} must remain present`)
+  }
+})

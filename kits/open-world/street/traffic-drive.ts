@@ -52,6 +52,7 @@ import {
   crossingGap,
   offLine,
   stepDeepensOverlap,
+  isPlatformCell,
   trafficObstacleGap,
 } from './geometry.ts'
 import { type TrafficShared } from './traffic-state.ts'
@@ -637,7 +638,7 @@ export function createTrafficDrive(tc: TrafficShared) {
     const on = (b.x - c.x) * hx + (b.z - c.z) * hz, right = (b.z - c.z) * hx - (b.x - c.x) * hz
     return Math.abs(b.y - c.y) < 25 && on > -(c.model.long / 2 + 4) && on < c.model.long / 2 + BODY_ON && Math.abs(right - shift) < c.model.wide / 2 + ROUND_BODY_ROOM
   })
-  /** Whether a line beside a car's lane, `side` cells to its right, stays off the pavement for `dist` cells on. */
+  /** Whether a line beside a car's lane, `side` cells to its right, stays off the pavement and transit platforms for `dist` cells on. */
   const onRoadway = (c: Car, r: Road, dist: number, side: number): boolean => {
     const top = tc.o.land.top_at
     if (!top) return true
@@ -645,7 +646,8 @@ export function createTrafficDrive(tc: TrafficShared) {
     for (let d = 0; d <= dist; d += 12) {
       if (from + d > road.len && c.next && road !== c.next) { from -= road.len; road = c.next }
       lanePoint(road, Math.min(c.lane!, road.lanes - 1), Math.min(road.len, from + d), tc.Q)
-      if (top(Math.round(tc.Q.x - tc.Q.tz * side), Math.round(tc.Q.z + tc.Q.tx * side)) === PAVEMENT_TOP) return false
+      const sx = Math.round(tc.Q.x - tc.Q.tz * side), sz = Math.round(tc.Q.z + tc.Q.tx * side)
+      if (top(sx, sz) === PAVEMENT_TOP || isPlatformCell(tc.o.land, sx, sz)) return false
     }
     return true
   }

@@ -37,6 +37,7 @@ import {
   alignParkedSlot,
   along,
   inTrackEnvelope,
+  isPlatformCell,
   laneOffset,
   lifeLine,
   lifeSquareBox,
@@ -534,7 +535,7 @@ export function createWorldGraph(
           const end = Math.min(s.park.length, parkIdx + 1024)
           for (; parkIdx < end; parkIdx += 4) {
             const px = s.park[parkIdx], pz = s.park[parkIdx + 1], mapped = s.park[parkIdx + 3] === 1
-            if (o.noParking?.(px, pz)) continue
+            if (o.noParking?.(px, pz) || isPlatformCell(o.land, px, pz)) continue
             const aligned = alignParkedSlot(px, pz, s.park[parkIdx + 2] / 100, mapped, roadsAroundSlot(px, pz, 240), placeConfig.drivingSide)
             if (!aligned.keep) continue
             const slot: Slot = { x: px, z: pz, yaw: aligned.yaw, mapped, seed: mix(px, pz), key: slotKey(px, pz), square: name }
