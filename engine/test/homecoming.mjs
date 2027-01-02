@@ -175,6 +175,22 @@ console.log('wiring')
   check(log.slice(-2).join() === 'claim,unclaim', 'an arrival cancelled before landing gives the seat back')
   const first = homecoming({ ...needs, place: null, car: null })
   check(first.arrival.goal.name === 'North Beach' && first.arrival.goal.sub === 'San Francisco' && !first.arrival.goal.exact && first.arrived.car === 'none', 'a first visit: North Beach, San Francisco, the nearest place with a view')
+  // A first visit stands at the shop's front but looks at the street, not its wall (#3310); whoever comes back faces the shop.
+  {
+    const front = { x: 521_149, y: 40, z: 663_345, yaw: 0.7, kind: 'shop', name: 'Front' }, stand = { at: [521_250, 50, 663_400], yaw: SCENIC.yaw }
+    const at = (more, spot = front) => { const h = homecoming({ ...needs, place: null, car: null, spots: () => [spot], ...more }); return { got: h.arrival.spot(stand), kept: h.arrived.spot } }
+    const shown = at({}), back = at({ place: { ...place, x: 521_250, z: 663_400 } }), byCar = at({ car: { ...summonCar, pose: { ...summonCar.pose, x: 521_250, z: 663_400 } } })
+    check(shown.got.at.join() === `${front.x},50,${front.z}` && shown.got.name === 'Front' && shown.kept.kind === 'shop', `a first visit by a shop stands at its front (${shown.got.at})`)
+    const pyramid = Math.atan2(525_795 - front.x, front.z - 667_428), off = (v) => v.got.yaw - pyramid, top = Math.atan2(2_600 - 290, Math.hypot(525_795 - front.x, 667_428 - front.z))
+    check(Math.abs(shown.got.yaw - front.yaw) > 1 && Math.abs(off(shown)) < 0.1 && shown.kept.yaw === shown.got.yaw, `but does not face it: the Pyramid is straight ahead (${(off(shown) * 57.3).toFixed(1)} degrees off)`)
+    // The name's plate ends 15 degrees over the middle of a 1280x720 picture (and lower than that is clear of it on every other).
+    check(top - shown.got.pitch < 0.26 && shown.got.pitch < 0.2, `looking up far enough to have its top under the place's name (${((top - shown.got.pitch) * 57.3).toFixed(1)} degrees over the middle)`)
+    check([back, byCar].every((v) => v.got.yaw === front.yaw && v.got.pitch === undefined), 'a player who comes back, to their place or their car, still faces the shop')
+    // The shops may take too long to come (entry.ts waits 4 s for them), and then there is no front to stand at.
+    const none = homecoming({ ...needs, place: null, car: null, spots: () => [] }), to = none.arrival.spot(stand) === null && none.arrival.look(stand.at)
+    check(to && Math.abs(to.yaw - Math.atan2(525_795 - stand.at[0], stand.at[2] - 667_428)) < 0.1 && to.pitch === shown.got.pitch && homecoming(needs).arrival.look(stand.at) === null, 'with no shop or seat to go to, a first visit still looks at the Pyramid, and whoever comes back as before')
+    check(['bench', 'patio'].every((kind) => { const { got } = at({}, { ...front, kind }); return got.yaw === front.yaw && got.pitch === undefined }), 'and a seat is sat on its own way')
+  }
   log.length = 0
   const begun = homecoming({ ...needs, start: STARTS.clay })
   check(begun.arrival.goal.exact === true && begun.arrival.goal.yaw === STARTS.clay.yaw && begun.arrival.goal.pin === 'Chinatown' && begun.arrival.goal.sub === 'San Francisco', 'a start is stood on exactly, facing its own way, under its own name')

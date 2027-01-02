@@ -93,9 +93,9 @@ After loading completes, visits without `?at=`, `?ll=`, `?intro=1`, or a scenari
 
 - **Hidden readiness under `#loading` (`behind-loader.ts`):** The loader waits until ground, nearby sectors, street life, saved car, preset shaders, and subsystems are ready (bounded by stall detection, max 45 s) so players land smoothly at full frame rate rather than mid-stream.
 - **Landing spot:**
-  - Saved on-foot `place` (if clear), else saved `car` location, else **Columbus Ave in North Beach** facing the Transamerica Pyramid.
+  - Saved on-foot `place` (if clear), else saved `car` location, else **Columbus Ave in North Beach**.
   - **`?start=clay`:** Arrives on Clay St below Powell at 18:24 in the rain facing the Transamerica Pyramid with a red Toro Furia at the kerb (`?hour=`/`?rain=` override; leaves saved place and car untouched; defined in `STARTS` in `homecoming.ts`).
-- **Context & saved car:** If a plaza bench or café table is within 50 m (unblocked by parasols), you arrive seated checking your phone; within 30 m of a shopfront, standing at the door. Your last driven car spawns at a clear kerb ahead in its saved respray (`<= 4 km` away).
+- **Context & saved car:** If a plaza bench or café table is within 50 m (unblocked by parasols), you arrive seated checking your phone; within 30 m of a shopfront, standing at the door, facing it. A first visit stands at the same spot but looks down Columbus Ave, a little up, with the whole Transamerica Pyramid under the place's name (`FIRST_SIGHT` in `homecoming.ts`). Your last driven car spawns at a clear kerb ahead in its saved respray (`<= 4 km` away).
 - **Fast Travel:** Selecting **Fast Travel** on the full-screen map (`M`) runs the same multi-drop descent onto clear street beside the destination.
 - **Checks:** `node engine/test/homecoming.mjs`, `node games/voxels-world/test/behind-loader.mjs`, `node engine/test/arrival-ready.mjs`, and `node engine/test/sf-arrival.mjs`.
 

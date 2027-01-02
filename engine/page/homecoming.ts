@@ -23,8 +23,22 @@ export interface Cam { cx: number; cz: number; yaw: number; tilt: number; span: 
  */
 export const SCENIC: Cam & { name: string } = { cx: 52790, cz: 66980, yaw: 2.2, tilt: 0.9, span: 2600, name: 'Downtown' }
 
-/** Where someone with no place of their own lands: Columbus Ave in North Beach, facing the Transamerica Pyramid (entry.ts's default). */
+/**
+ * Where someone with no place of their own lands: Columbus Ave in North Beach. entry.ts's default too, and `yaw` is how
+ * a start from its map of places faces there; the arrival of a first visit faces by `firstYaw`.
+ */
 export const FIRST_PLACE = { x: 52125, z: 66340, yaw: 2.35, name: 'North Beach' } as const
+
+/**
+ * What a first visit looks at (#3310): the Transamerica Pyramid (metres, heroes.json's point) at the end of Columbus Ave.
+ * They face 3 degrees to the left of it (`past`, radians, to the right), down the street, and a little up (`up`), so that
+ * the whole of it stands under the place's name in the middle of the picture, whatever the picture's shape. Turned far
+ * enough to have it beside the name instead, the shop's awning (to the right) or its wall and the corner's tree (to the
+ * left) filled the picture; and straight at it, a phone's eye, which is higher, is under the awning.
+ */
+export const FIRST_SIGHT = { x: 52580, z: 66743, past: -0.05, up: 0.14 } as const
+/** The way a first visit faces from where they really stand (cells). */
+export const firstYaw = (x: number, z: number): number => Math.atan2(FIRST_SIGHT.x - x / M, z / M - FIRST_SIGHT.z) + FIRST_SIGHT.past
 
 /**
  * A start that is asked for by name (`?start=clay`, #2504): free roam from a place chosen for its street, with a car
@@ -137,7 +151,7 @@ export interface Spot {
   y: number
   z: number
   yaw: number
-  /** On a bench; at a café's table; at a shop's front, looking in. */
+  /** On a bench; at a café's table; at a shop's front, looking in (a first visit looks down the street instead). */
   kind: 'bench' | 'patio' | 'shop'
   /** The shop's or the square's name, where it has one. */
   name?: string
@@ -260,7 +274,8 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
   const point = () => { if (!here || arrived.car !== 'parked' || arrived.pointed) return; arrived.pointed = true; n.pointOut?.() }
   const arrival: Arrival = {
     // Standing (not seated), facing the way the map looks from the opening (downtown): the swing need not turn round to
-    // them. A start is chosen for what it looks at, so it is faced its own way.
+    // them. A start is chosen for what it looks at, so it is faced its own way. (This yaw also settles which clear place
+    // they stand at, and so which shop is nearest; `spot` has the last word on where they look.)
     goal: { x: g.x, z: g.z, yaw: g.from === 'start' ? g.yaw : SCENIC.yaw, name: g.name, sub: named ? 'San Francisco' : undefined, pin: named ? g.name : 'You', exact: g.from !== 'first' },
     from: SCENIC,
     ready(stand) {
@@ -277,13 +292,19 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
     },
     spot(stand) {
       // (At a start they stand where it was chosen, on their feet beside the car: no bench across the square.)
-      const s = n.spots && g.from !== 'start' ? pick({ x: stand.at[0], z: stand.at[2] }, n.spots(stand.at[0] / M, stand.at[2] / M, Math.max(SEAT_REACH, SHOP_REACH) / M + 5), n.footing) : null
+      const near = n.spots && g.from !== 'start' ? pick({ x: stand.at[0], z: stand.at[2] }, n.spots(stand.at[0] / M, stand.at[2] / M, Math.max(SEAT_REACH, SHOP_REACH) / M + 5), n.footing) : null
+      // A first visit stands at the same shop's front, but faces the street and the Pyramid, not the shop's wall (#3310).
+      // (A seat is sat on its own way.)
+      const first = g.from === 'first' && near?.kind === 'shop'
+      const s = near && first ? { ...near, yaw: firstYaw(near.x, near.z) } : near
       arrived.spot = s
       if (!s) return null
       n.claim?.(s)
       n.hold?.({ x: s.x / M, z: s.z / M })
-      return { at: [s.x, s.y, s.z], yaw: s.yaw, name: s.name }
+      return { at: [s.x, s.y, s.z], yaw: s.yaw, pitch: first ? FIRST_SIGHT.up : undefined, name: s.name }
     },
+    // (No seat or shop near, or the shops were too slow to come: a first visit still faces the street and the Pyramid.)
+    look: (at) => g.from === 'first' ? { yaw: firstYaw(at[0], at[2]), pitch: FIRST_SIGHT.up } : null,
     abandoned() {
       if (arrived.landed) return
       if (arrived.spot) n.claim?.(null)
