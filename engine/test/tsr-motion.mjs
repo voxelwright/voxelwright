@@ -1094,10 +1094,11 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     0.67: { 0.61: [5.23, 5.16, 15.91, 10.98], 2.97: [4.20, 4.18, 9.82, 7.91], 4.8: [5.84, 5.76, 13.93, 10.97], 7.74: [6.58, 6.68, 13.99, 12.56] },
     1: { 0.61: [5.99, 5.94, 12.43, 10.86], 2.97: [3.04, 2.99, 4.55, 5.24], 4.8: [4.40, 4.29, 8.59, 7.59], 7.74: [4.61, 4.59, 9.08, 8.29] },
   }
-  // The same with each line as light or dark as what it is beside.
+  // The same with each line as light or dark as what it is beside. 4.8 px a frame at 0.67x has the stripe by paint at 8.5 with
+  // no rule, at 10.7 if the rule does not ask for the old light to reach the pixel without a gap, and at 8.7 if it does.
   const unruledAlike = {
-    0.67: { 0.61: [NaN], 2.97: [NaN], 4.8: [NaN], 7.74: [NaN] },
-    1: { 0.61: [NaN], 2.97: [NaN], 4.8: [NaN], 7.74: [NaN] },
+    0.67: { 0.61: [7.33, 7.56, 22.78, 18.38], 2.97: [5.94, 6.32, 14.32, 14.56], 4.8: [8.45, 8.48, 19.88, 18.15], 7.74: [9.72, 9.81, 19.97, 19.98] },
+    1: { 0.61: [8.72, 8.69, 17.83, 16.00], 2.97: [4.21, 4.61, 6.99, 8.29], 4.8: [6.31, 6.38, 12.60, 11.45], 7.74: [6.74, 6.82, 13.28, 12.55] },
   }
   for (const r of report.lines) {
     const [paint, shadow, roof, window] = r.off.map(v => v.toFixed(2))
