@@ -585,6 +585,12 @@ fn the_pieces_do_not_fly_along_with_the_runner() {
 /// A wall that a runner never comes to never breaks: they stop, turn away or go back at any moment before it, at any frame rate.
 #[test]
 fn a_wall_nobody_reaches_never_breaks() {
+    for tears in [false, true] {
+        nobody_reaches(tears);
+    }
+}
+
+fn nobody_reaches(tears: bool) {
     let walls = wall(FIRST, 2, PLASTER);
     let mut broke = Vec::new();
     let (mut tried, mut spared) = (0, 0);
@@ -593,6 +599,7 @@ fn a_wall_nobody_reaches_never_breaks() {
             for quarter in 1..40 {
                 let away = quarter as f32 * 0.25;
                 let mut ran = sprint(&walls, STRONG, 0.0, SPRINT, 1);
+                assert!(ran.bodies.rupture(ran.id, tears));
                 let nose = |ran: &Ran| FIRST as f32 - ran.bodies.origin.told(the(&ran.bodies, ran.id).aabb().max)[0];
                 // To `away` in whole steps, and from there in frames: one more as they went, then what they changed their mind to.
                 while nose(&ran) > away {
@@ -616,7 +623,7 @@ fn a_wall_nobody_reaches_never_breaks() {
             }
         }
     }
-    eprintln!("{tried} runs, {spared} left it whole, {} broke a wall they never came to", broke.len());
+    eprintln!("tears {tears}: {tried} runs, {spared} left it whole, {} broke a wall they never came to", broke.len());
     assert!(spared > 0 && spared < tried);
     assert!(broke.is_empty(), "{broke:#?}");
 }
@@ -716,8 +723,6 @@ fn a_wall_tears_open_round_who_breaks_it() {
         plain.on(0.0, 60);
         torn.on(0.0, 60);
         let bits = |r: &Ran| r.way.iter().map(|(at, vel)| [*at, *vel].map(|v| v.map(f32::to_bits))).collect::<Vec<_>>();
-        for (k, (a, b)) in plain.way.iter().zip(&torn.way).enumerate() { if a != b { eprintln!("DBG step {k} of {}: {a:?} {b:?}", plain.way.len()); break; } }
-        eprintln!("DBG end {:?} {:?}", plain.way.last(), torn.way.last());
         assert!(bits(&plain) == bits(&torn), "{label}: they run as they would have, to the bit");
     }
 }
@@ -737,6 +742,17 @@ fn the_tear_ends_at_what_holds() {
         let past = gone(&mut ran, &plaster).iter().filter(|c| (c[2] - LINE).abs() > 9).count();
         assert_eq!(past, 0, "{label}: and so does what is behind it");
     }
+}
+
+/// A tree by the opening stands, and what is nailed to it.
+#[test]
+fn the_tear_spares_a_tree() {
+    let stem = block(FIRST..FIRST + 3, 60, LINE + 6..LINE + 9, WOOD);
+    let crown = above(block(FIRST - 8..FIRST + 10, 75, LINE - 2..LINE + 17, LEAVES), 60);
+    let boards = [LINE - 30..LINE + 6, LINE + 9..LINE + 30].map(|z| block(FIRST..FIRST + 3, 19, z, WOOD)).concat();
+    let mut ran = ruptured(&[stem.clone(), boards.clone(), crown].concat(), true, 120);
+    assert!(lost(&mut ran, &boards) > 0, "they came through the boards");
+    assert_eq!(lost(&mut ran, &stem), 0);
 }
 
 /// What a player put into a wall stays, even of the wall's own stuff.
@@ -763,9 +779,7 @@ fn after_the_tear_nothing_floats_and_the_way_back_is_open() {
     }
     assert!(ran.end()[0] > SECOND as f32 + 20.0, "{:?}", ran.end());
     assert!(ran.bodies.smash(ran.id, 0.0));
-    for k in 0..10 { eprintln!("DBG {k}: {:?}", slabs(&ran).iter().map(|b| (b.id, b.count, b.size, ran.bodies.origin.told(b.pos).map(|v| v.round()), b.vel.map(|v| v.round()))).collect::<Vec<_>>()); ran.rest(60); }
-    let lit: Vec<[i32;3]> = (FIRST-60..SECOND+80).flat_map(|x| (LINE-4..LINE+5).flat_map(move |z| (FLOOR..FLOOR+12).map(move |y| [x,y,z]))).filter(|c| ran.bodies.ground.kind(c[0],c[1],c[2])!=0).collect();
-    eprintln!("DBG in the lane {} {:?}", lit.len(), lit.iter().take(40).collect::<Vec<_>>());
+    ran.rest(600);
     // From the floor and the wall's ends on, what hangs together.
     let mut left: std::collections::HashSet<[i32; 3]> = walls.iter().flat_map(|r| (r.x0..r.x1).map(move |x| [x, r.y, r.z])).filter(|c| ran.bodies.ground.solid(c[0], c[1], c[2])).collect();
     let mut next: Vec<[i32; 3]> = left.iter().copied().filter(|c| c[1] == FLOOR).collect();

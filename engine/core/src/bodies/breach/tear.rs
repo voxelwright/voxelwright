@@ -12,8 +12,8 @@ use crate::hash::hash3;
 const PLATE: i32 = 6;
 const JITTER: f32 = 0.8;
 /// How near to the opening a plate's middle is for the plate to go (cells): from, and how much more. Beside it, and over it.
-const NEAR: [f32; 2] = [1.5, 4.5];
-const NEAR_OVER: [f32; 2] = [1.5, 6.0];
+const NEAR: [f32; 2] = [2.6, 3.0];
+const NEAR_OVER: [f32; 2] = [3.0, 3.8];
 /// No cell farther from the opening than this is torn out, beside it and over it.
 const MOST_ASIDE: i32 = 8;
 const MOST_OVER: i32 = 9;
@@ -123,7 +123,7 @@ impl Bodies {
                     }
                     // What is on its face and is drawn only goes with it. What hangs there or stands against it is furniture, and keeps its wall.
                     let faces = [at(first - 1, across, y), at(last, across, y)];
-                    let on = |bodies: &mut Bodies, c: [i32; 3]| opening.binary_search(&c).is_err() && (crate::bay::piece_at(c).is_some() || changed.by(c) == ground::BUILT && bodies.ground.kind(c[0], c[1], c[2]) != 0);
+                    let on = |bodies: &mut Bodies, c: [i32; 3]| opening.binary_search(&c).is_err() && (furnished(c) || changed.by(c) == ground::BUILT && bodies.ground.kind(c[0], c[1], c[2]) != 0);
                     if faces.into_iter().any(|c| on(self, c)) {
                         continue;
                     }
@@ -174,7 +174,7 @@ impl Bodies {
                 k += 1;
             }
             let cells: Vec<([i32; 3], Kind)> = island.iter().map(|&c| (c, self.ground.kind(c[0], c[1], c[2]))).collect();
-            if holds || !cells.iter().all(|&(c, kind)| changed.asked(c) && self.comes_out(&[(c, kind)], changed, u)) {
+            if holds || !cells.iter().all(|&(c, kind)| changed.asked(c) && self.comes_out(&[(c, kind)], changed, u) && !beside(c).any(|c| !gone.contains(&c) && furnished(c))) {
                 held.extend(island);
                 continue;
             }
@@ -245,7 +245,7 @@ impl Bodies {
                     let thick = cells.iter().map(|(c, _)| dot(sub(add(corner.corner(*c), [0.5; 3]), b.pos), out).abs()).fold(0.0, f32::max);
                     b.pos = add(b.pos, scale(out, 2.0 * thick + 2.0));
                     let overhead = born[1] + PLATE / 2 > top;
-                    let aside = if overhead { CLEARS } else { 14.0 + 12.0 * chance(5) };
+                    let aside = if overhead { CLEARS } else { 11.0 + 10.0 * chance(5) };
                     b.vel = add(add(scale(out, speed * (0.2 + 0.25 * chance(6))), scale(side, aside * to)), [0.0, if overhead { 4.0 } else { 8.0 + 12.0 * chance(7) }, 0.0]);
                     // It tips over the way they went, and turns a little.
                     b.spin = add(scale(side, 2.0 + 3.0 * chance(8)), [0.0, 2.0 * chance(9) - 1.0, 0.0]);
@@ -259,6 +259,13 @@ impl Bodies {
             }
         }
     }
+}
+
+/// Whether any furniture is drawn in a cell, be it thinner than that.
+fn furnished(c: [i32; 3]) -> bool {
+    let mut found = Vec::new();
+    crate::bay::pieces_in(c[0], c[2], [c[1], c[1] + 1], &mut found);
+    !found.is_empty()
 }
 
 /// Cells by what hangs together.
