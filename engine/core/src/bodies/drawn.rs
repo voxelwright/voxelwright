@@ -228,6 +228,7 @@ impl Bodies {
     /// The cars the page draws near a ragdoll or a body on foot, where they are now (`DRAWN_HEAD`): all of them, in place of those told
     /// before. Returns how many were taken, or none of them if the words are not such cars.
     pub fn set_drawn_cars(&mut self, words: &[f32]) -> Option<usize> {
+        self.drawn_alone.clear();
         self.drawn.tell(words)
     }
 }

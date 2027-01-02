@@ -830,13 +830,17 @@ impl Bodies {
             let left = CRASH_LUMPS.saturating_sub(spent);
             // (As far up as that may be, if anything stands on it.)
             let over = if topped { OVER } else { ROUND };
-            if torn.is_some() {
+            if let Some(loose) = torn.as_ref().map(|t| t.loose) {
                 // As far round it as round an opening, and no farther in front of the wall and behind it: a box as deep as a tear is
                 // wide let a table's top go that had hung there on its own. Under it only the floor is in the box, and stays: what
                 // is lowest in a box counts as held, and hangs on for good if it is no floor. A floor looked at from farther under
                 // and so far to all sides was found to carry less than it does.
-                let low = [lo[0] - ROUND, lo[1] - 1, lo[2] - ROUND];
-                let size = [hi[0] - lo[0] + 1 + 2 * ROUND, hi[1] - lo[1] + 2 + over, hi[2] - lo[2] + 1 + 2 * ROUND].map(|s| s as usize);
+                // (Farther only round what the tear left on nothing: an awning reaches out over the pavement.)
+                let (mut low, mut high) = ([lo[0] - ROUND, lo[1] - 1, lo[2] - ROUND], [hi[0] + ROUND, hi[1] + over, hi[2] + ROUND]);
+                if let Some((from, to)) = loose {
+                    (low, high) = ([0, 1, 2].map(|a| low[a].min(from[a] - 1)), [0, 1, 2].map(|a| high[a].max(to[a] + 1)));
+                }
+                let size = [0, 1, 2].map(|a| (high[a] - low[a] + 1) as usize);
                 self.release_within(low, size, ([(lo[0] + hi[0]) / 2, hi[1] + 1, (lo[2] + hi[2]) / 2], 0), left, 0);
                 continue;
             }

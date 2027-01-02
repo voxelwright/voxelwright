@@ -4902,9 +4902,28 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
 /// `None` outside every building: so that a Cleave cuts through the one building it was drawn across and stops at
 /// the party wall of the next (bodies.rs `cleave_targets`).
 pub fn building_at(x: i32, z: i32) -> Option<u64> {
-    let [a, b, c, d] = building_bounds(x, z)?;
+    Some(building_number(building_bounds(x, z)?))
+}
+
+fn building_number([a, b, c, d]: [i32; 4]) -> u64 {
     let h = |v: i32| v as u32 as u64;
-    Some(h(a) ^ h(b).rotate_left(16) ^ h(c).rotate_left(32) ^ h(d).rotate_left(48))
+    h(a) ^ h(b).rotate_left(16) ^ h(c).rotate_left(32) ^ h(d).rotate_left(48)
+}
+
+/// The building that what is over a column is made for, as `building_at` numbers it: the one it is in, or outside every outline the
+/// one whose sills, hoods and awnings reach out there. (A reconstruction's lot is asked last: nothing is made round it.)
+pub(crate) fn building_out_to(x: i32, z: i32) -> Option<u64> {
+    if let Some(inside) = building_at(x, z) {
+        return Some(inside);
+    }
+    let [x, _, z] = crate::world_source::origin().local_to_pack(x, 0, z);
+    let [a, b, c, d] = STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let p = pick(packs, x, z, 1)?;
+        let (bi, _) = p.outline_idx(x, z, false).or_else(|| p.outline_idx(x, z, true))?;
+        let b = &p.buildings[bi];
+        Some([b.low[0], b.low[1], b.high[0], b.high[1]])
+    }))?;
+    Some(building_number([a, b, c, d]))
 }
 
 /// The survey corners of the building a column is in, in pack cells. A reconstruction that replaces the building keeps
