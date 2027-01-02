@@ -1460,7 +1460,7 @@
     ],
     "engine/page/keys.ts": "lines:^Key[WEMB]: ",
     "kits/open-world/street/traffic-reactive.ts": "lines:offerEnter\\('take', \\{ verb",
-    "engine/page/hud-enter.ts": "lines:^export const ENTER_|^const LOOKING =|^return ahead\\(|^if \\(offer && touch\\)|textContent = pad \\?",
+    "engine/page/hud-enter.ts": "lines:^export const ENTER_|^const FACED =|^return gap > ENTER_REACH|^if \\(offer && touch\\)|textContent = pad \\?",
     "engine/page/connect.ts": "lines:Forget this key",
     "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\"",
     "engine/page/realm-ui/markup.ts": "lines:Your AI\u2026"

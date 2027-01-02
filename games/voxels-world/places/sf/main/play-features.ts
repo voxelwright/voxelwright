@@ -10,6 +10,7 @@ import type { CompatHarness } from './compat-global.ts'
 import type { IntroServiceHandle } from './services.ts'
 import { behind } from './behind-loader.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
+import { socialYields } from './social-keys.ts'
 import { ON as BAY_ON, STREAM, ground, holds, underfoot, unpin } from '../../../../../engine/page/bay.ts'
 import { nameRoad } from '../bay.ts'
 import type { CombatTools } from '../../../../../engine/page/combat-api.ts'
@@ -403,10 +404,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       },
       candidates: () => [...remoteActors.values()],
       disabled: () => Boolean((first && !first.engaged) || alive.riding || me.carEntryPose || deps.isCarEntryActive?.() || over.line.open || deps.getMapSys()?.open || deps.getPlayedHud()?.choosing),
-      suppressKey: (code) =>
-        (actions.matches('grab', code) && Boolean(grip.holding || grip.reach)) ||
-        (actions.matches('vehicle', code) && Boolean(alive.near)) ||
-        grip.offered.some((o) => Boolean(o.code) && (actions.dynamicCodeOf(`offer:${o.rule}/${o.id}`) || o.code) === code),
+      suppressKey: (code) => socialYields(code, grip),
       avoidBoxes: () => deps.getPlayedHud()?.parts() ?? null,
       weather: () => march.rain > 0.25 ? 'rain' : marine.strength > 0.35 ? 'fog' : march.day < 0.25 ? 'night' : 'clear',
       isAway: (who) => {

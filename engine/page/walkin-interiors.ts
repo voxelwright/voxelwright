@@ -4,6 +4,7 @@
 // and streams 5 cm sculpted furniture pieces, 3D interior signs, ceiling lights, and staff/shoppers as you approach!
 import type { Target } from '../probe/gpu.ts'
 import { actions } from './actions.ts'
+import { claimKey } from './hud-enter.ts'
 import { ShopStream } from './shop-stream.ts'
 import type { NeighborhoodLand } from './places-data.ts'
 import { DEVICE } from './bay.ts'
@@ -2110,7 +2111,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         lastAction = wantAct
         const pos = wantAt, act = wantAct
         activeCue = opts.hud.cue(wantText, () => pos, act)
-        cueKeys = opts.input.push({
+        const claim = claimKey(), pop = opts.input.push({
           name: 'walk-in',
           key: (code, e) => {
             if (!actions.matches('interact', code) || e.repeat || !currentInside || !lastAction) return false
@@ -2118,6 +2119,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
             return true
           },
         })
+        cueKeys = () => { pop(); claim() }
       }
     }
   }

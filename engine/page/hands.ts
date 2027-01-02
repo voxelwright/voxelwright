@@ -13,6 +13,7 @@
 // The word of an offer, and every word shown, is text a rule wrote (and a rule is text someone or their model wrote): it is shown as
 // text, never as markup.
 import { actions, formatKeyCode } from './actions.ts'
+import { claimKey } from './hud-enter.ts'
 import type { Hud } from './hud.ts'
 import { FREE } from './keys.ts'
 import type { Input } from './input.ts'
@@ -53,6 +54,8 @@ const REACH = 45
  */
 export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { from: readonly [number, number, number]; to: readonly [number, number, number] }, made: Things | null = null, ahead: () => Promise<{ cell: [number, number, number]; far: number } | null> = async () => null): Hands {
   let offered: Offered[] = []
+  /** Each offer's key is its own before a car's that the player does not face (#3331). */
+  let claims: (() => void)[] = []
   /** Holds that are down, by rule and id: a key's, or a finger's. */
   const down = new Map<string, { offer: Offered; key: boolean }>()
   const panel = over.panel('offers')
@@ -151,6 +154,8 @@ export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { fro
     // A hold whose offer is gone is let go of without a word: there is nobody to tell.
     for (const key of [...down.keys()]) if (!next.some((o) => name(o) === key)) down.delete(key)
     offered = next
+    for (const end of claims) end()
+    claims = next.filter((o) => o.code).map((o) => claimKey(() => boundCode(o)))
     syncingOffers = true
     try {
       actions.syncDynamic(

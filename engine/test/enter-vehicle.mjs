@@ -1,6 +1,6 @@
 // Getting into a vehicle (#1277, page/hud-enter.ts). The phone showed a pill, "Tap · drive the ...", floating over any car
-// within a few metres, whether or not it was looked at. Now: it is offered only within two metres of the body and
-// while looked at; by touch as a steering-wheel key at the bottom right (placed and tapped in hud-thumb-keys.mjs); at a
+// within a few metres. Now: it is offered only within two metres of the body, whichever way the player looks (#3331;
+// the key, the line and the walk along a row are played in games/voxels-world/test/get-in.test.ts); by touch as a steering-wheel key at the bottom right (placed and tapped in hud-thumb-keys.mjs); at a
 // desk or with a pad as F or Triangle, with a small line at the top left until the player has done it once; and
 // nothing floats over a car.
 //
@@ -9,7 +9,7 @@ import { chromium } from 'playwright'
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { arg, here, serve } from './kit.mjs'
-import { ENTER_REACH, enterRank } from '../page/hud-enter.ts'
+import { ENTER_REACH, enterBearing, enterRank } from '../page/hud-enter.ts'
 
 const shots = arg('shots', null)
 if (shots) mkdirSync(shots, { recursive: true })
@@ -25,8 +25,14 @@ check(at(0, 19, 0, -1) === 10, `1 m from the door, looking at it: yes (${at(0, 1
 check(at(0, 28, 0, -1) !== null, '1.9 m from the door, looking at it: yes')
 check(at(0, 31, 0, -1) === null, '2.2 m from the door: no')
 check(at(0, 54, 0, -1) === null, '4.5 m from the door (where the pill used to show): no')
-check(at(0, 19, 0, 1) === null, '1 m from the door, back turned: no')
-check(at(0, 19, 1, 0) === null, '1 m from the door, looking along it: no')
+check(at(0, 19, 1, 0) !== null, '1 m from the door, looking along it: yes')
+check(at(0, 19, 0, 1) !== null, '1 m from the door, back turned: yes')
+check(at(0, 19, 0, -1) < at(0, 19, 1, 0) && at(0, 19, 1, 0) < at(0, 19, 0, 1), 'one looked at comes before one at the side, and that before one behind')
+const where = (lx, lz) => enterBearing([0, 0, 19], lx, lz, car)
+check(where(0, -1) === 'ahead' && where(1, 0) === 'beside' && where(-1, 0) === 'beside' && where(0, 1) === 'behind', 'at the door it is ahead, at their side or behind them by where they look')
+const turn = (deg, was) => enterBearing([0, 0, 19], Math.sin(deg * Math.PI / 180), -Math.cos(deg * Math.PI / 180), car, was)
+check(turn(59) === 'ahead' && turn(63, 'ahead') === 'ahead' && turn(63, 'beside') === 'beside' && turn(67, 'ahead') === 'beside', 'nor does one that shakes where they come to face it')
+check(turn(121) === 'behind' && turn(118, 'behind') === 'behind' && turn(118, 'beside') === 'beside' && turn(114, 'behind') === 'beside', 'a hand that shakes where it comes to be behind them changes nothing')
 check(at(15, 19, -0.5, -0.87) !== null, 'by the front wing, looking back toward the door: yes')
 check(at(37, 0, -1, 0) === 15, '1.5 m ahead of the bumper, looking at it: yes')
 check(at(43, 0, -1, 0) === null, '2.1 m ahead of the bumper: no')

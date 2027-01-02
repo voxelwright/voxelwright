@@ -4,7 +4,7 @@ import type { View } from '../../../engine/page/march.ts'
 import type { Thing } from '../../../engine/page/living.ts'
 import type { CarEntryTarget, CarEntryTargetPose, DriverPull } from '../../../engine/page/car-entry.ts'
 import { DRIVER_RECOVERY_SECONDS, DRIVER_RISE_SECONDS, DRIVER_STUMBLE_SECONDS, driverSlide, stumbleDistance } from '../../../engine/page/car-entry.ts'
-import { enterRank, offerEnter } from '../../../engine/page/hud-enter.ts'
+import { answerBarred, barEnter, enterBearing, enterRank, entersBy, enterSide, enterStanding, footStopped, offerEnter, standEnter, TOO_FAST, type Bearing } from '../../../engine/page/hud-enter.ts'
 import { swingDoor, waysIn } from '../../../engine/page/car-doors.ts'
 import { bandOf, outOfBand } from '../../../engine/page/decks.ts'
 import { outlineOf } from './drawn-cars.ts'
@@ -491,40 +491,68 @@ export function createTrafficReactive(tc: TrafficShared) {
   }
 
   // ── Enter-vehicle offer prompt (spatially queried via allVehicleGrid) ──
-  const dropCue = () => { if (!tc.cue) return; tc.cue = null; tc.beside?.(); tc.beside = null; offerEnter('take', null) }
-  const gapTo = (c: Car, feet: readonly number[], look: readonly number[]) => {
+  const dropOffer = () => { if (!tc.cue) return; tc.cue = null; tc.beside?.(); tc.beside = null; offerEnter('take', null) }
+  // The key pressed beside a car that nobody can get into is answered with why (#3331), for as long as there is one.
+  let barred: Car | null = null, barredSide: Bearing = 'ahead', unbar: (() => void) | null = null
+  const bar = (c: Car | null, why = '', side: Bearing = 'ahead') => {
+    barred = c; barredSide = side
+    barEnter(c && why, side)
+    if (!c) { unbar?.(); unbar = null }
+    else unbar ??= tc.o.input.push({ name: 'no-way-in', under: true, key: (code, e) => !e?.repeat && actions.matches('vehicle', code) && answerBarred() })
+  }
+  const dropCue = () => { dropOffer(); bar(null) }
+  const outlined = (c: Car) => {
     tc.outline.x = c.x; tc.outline.y = c.y; tc.outline.z = c.z; tc.outline.fx = Math.cos(c.heading); tc.outline.fz = Math.sin(c.heading)
     tc.outline.halfLong = c.model.long / 2; tc.outline.halfWide = c.model.wide / 2
-    return enterRank(feet, look[0], look[2], tc.outline)
+    return tc.outline
   }
+  const gapTo = (c: Car, feet: readonly number[], look: readonly number[]) => enterRank(feet, look[0], look[2], outlined(c))
   const offer = (feet: readonly number[] | null, look: readonly number[]) => {
     const wheelOpen = typeof document !== 'undefined' && document.documentElement.classList.contains('choosing')
     if (tc.o.suppressEnter?.()) { dropCue(); return }
-    let best: Car | null = null, bestSource: 'none' | 'parked' | 'depot' | 'traffic' = 'none', far = Infinity
-    if (tc.hooks.isEnabled() && feet && !tc.o.alive.riding && !tc.o.alive.near && !wheelOpen) {
+    let best: Car | null = null, bestSource: 'none' | 'parked' | 'depot' | 'traffic' = 'none'
+    // (A living car is offered by kits/vehicles/living: of the two, the one they mean.)
+    let far = tc.o.alive.near ? enterStanding('beside') ?? -Infinity : Infinity
+    // Of those that cannot be taken, one they face before one they do not.
+    let no: Car | null = null, noWhy = '', noSide: Bearing = 'ahead', noFar = Infinity
+    if (tc.hooks.isEnabled() && feet && !tc.o.alive.riding && !wheelOpen) {
       tc.ensureAllVehicleGrid()
       const nSlots = tc.allVehicleGrid.queryRadius(feet[0], feet[2], 90, tc.vehSlotScratch)
       for (let k = 0; k < nSlots; k++) {
         const c = tc.vehicles.records[tc.vehSlotScratch[k]]
-        if (!c || !c.model.motor) continue
+        if (!c) continue
         const inner = unwrapLifecycle(c.lifecycle)
+        // One that drives past, and a bus, a trolleybus, a streetcar or a cable car, cannot be taken.
+        const why = inner.kind === 'evicted' || inner.kind === 'showcase' || vehicleThingOf(c.lifecycle) ? '' : !c.model.motor ? `The ${c.model.name} can’t be driven.` : inner.kind !== 'parked' && inner.kind !== 'waking' && Math.abs(c.v) >= 25 ? TOO_FAST : ''
+        if (why) {
+          const d = gapTo(c, feet, look)
+          if (d !== null) {
+            const side = enterBearing(feet, look[0], look[2], tc.outline, c === barred ? barredSide : undefined), rank = side === 'ahead' ? d : d + 1000
+            if (rank < noFar) { noFar = rank; no = c; noWhy = why; noSide = side }
+          }
+        }
+        if (!c.model.motor) continue
         if (inner.kind === 'parked') {
           if (vehicleThingOf(c.lifecycle)) continue
           const d = gapTo(c, feet, look)
           if (d !== null && d < far) { far = d; best = c; bestSource = 'parked' }
         } else if (inner.kind === 'depot') {
-          if (c.v >= 25) continue
+          if (Math.abs(c.v) >= 25) continue
           const d = gapTo(c, feet, look)
           if (d !== null && d < far) { far = d; best = c; bestSource = 'depot' }
         } else if (inner.kind === 'driving' || inner.kind === 'uturn' || inner.kind === 'robotaxi_stuck' || inner.kind === 'retiring') {
-          if (c.v >= 25) continue
+          if (Math.abs(c.v) >= 25) continue
           const d = gapTo(c, feet, look)
           if (d !== null && d < far) { far = d; best = c; bestSource = 'traffic' }
         }
       }
     }
-    if (tc.cue && tc.cue !== best) dropCue()
-    if (!best || tc.cue) return
+    bar(no, noWhy, noSide)
+    if (tc.cue && tc.cue !== best) dropOffer()
+    if (!best || !feet) return
+    const bearing = enterBearing(feet, look[0], look[2], outlined(best), tc.cue ? enterSide('take') : undefined)
+    const stopped = footStopped()
+    if (tc.cue) { standEnter('take', far, bearing, stopped); return }
     const car = best, source = bestSource
     const sit = (thing: Thing) => {
       // Direct entry skips completeMount, including its handoff from the NPC.
@@ -533,7 +561,7 @@ export function createTrafficReactive(tc: TrafficShared) {
     }
     const takeIt = () => {
       if (tc.o.onEnter && source !== 'none' && tc.o.onEnter(makeEntryTarget(car, source))) {
-        dropCue()
+        dropOffer()
         return
       }
       if (source === 'parked') {
@@ -543,7 +571,7 @@ export function createTrafficReactive(tc: TrafficShared) {
           const inner = unwrapLifecycle(car.lifecycle)
           if (inner.kind === 'waking') inner.then = sit
         } else tc.pending.set(car, { inside: true, then: sit })
-        dropCue()
+        dropOffer()
         return
       }
       const ti = tc.traffic.indexOf(car), di = tc.depotCars.indexOf(car)
@@ -553,11 +581,11 @@ export function createTrafficReactive(tc: TrafficShared) {
       tc.letGo(car)
       car.kind = 'parked'
       tc.pending.set(car, { inside: true, then: sit })
-      dropCue()
+      dropOffer()
     }
     tc.cue = car
-    offerEnter('take', { verb: source === 'parked' ? 'drive' : 'take', name: carName(car.model, car.paint), enter: takeIt })
-    tc.beside = tc.o.input.push({ name: 'take', keepHeld: true, key: (code, e) => { if (!actions.matches('vehicle', code)) return false; if (!e?.repeat) takeIt(); return true } })
+    offerEnter('take', { verb: source === 'parked' ? 'drive' : 'take', name: carName(car.model, car.paint), enter: takeIt }, { rank: far, bearing, stopped })
+    tc.beside = tc.o.input.push({ name: 'take', under: true, key: (code, e) => { if (!actions.matches('vehicle', code) || !entersBy('take')) return false; if (!e?.repeat) takeIt(); return true } })
   }
 
   // ── Reactive driving: crash waking, horn reactions & near-miss detection ──

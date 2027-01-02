@@ -6,6 +6,7 @@
 // What a record holds was written by someone's model: it is read through the check every time it changes, and a
 // record that does not pass makes no sound and offers nothing.
 import { actions } from '../actions.ts'
+import { claimKey } from '../hud-enter.ts'
 import { getActiveAppHsm } from '../../runtime/app-hsm.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
@@ -33,6 +34,7 @@ export function played(voice: Sound, made: Things, hud: Hud, input: Input) {
   button.type = 'button'
   button.style.cssText = 'border:0;border-radius:10px;padding:10px 16px;background:#e8ecf1;color:#10141a;font:600 14px -apple-system,system-ui,sans-serif;touch-action:manipulation'
   offer.append(button)
+  let claim: (() => void) | null = null
   let near: Thing | null = null, out: { thing: Thing; it: ReturnType<typeof playable>; pop: () => void; downs: Set<string> } | null = null
 
   const put = () => {
@@ -96,6 +98,7 @@ export function played(voice: Sound, made: Things, hud: Hud, input: Input) {
         if (far < least && of(t)?.surface) { least = far; best = t }
       }
       if (best !== near) {
+        claim?.(); claim = best && claimKey()
         near = best
         offer.style.display = near ? 'block' : 'none'
         // A name is text someone's model wrote: shown as text.

@@ -2,6 +2,7 @@
 // keys do. The seats and their names are engine/rules/car-seats.ts's, and who has which is the world's to say
 // (engine/rules/things.ts): here a seat is asked for first and sat in once the world says yes.
 import { actions } from "../../../engine/page/actions.ts"
+import { TOO_FAST } from "../../../engine/page/hud-enter.ts"
 import type { Rode, Seat } from "../../../engine/page/link.ts"
 import type { Thing } from "../../../engine/page/living/types.ts"
 import { seatsOf, sideOf } from "../../../engine/rules/car-seats.ts"
@@ -24,7 +25,7 @@ export const LAGS = 'The city is still catching up with where you are. Try again
 const REFUSED: Record<Exclude<Rode, 'ok'>, string> = {
   full: 'Someone has that seat.',
   far: LAGS,
-  fast: 'Too fast to get in. Wait for it to slow down.',
+  fast: TOO_FAST,
   gone: 'It is not there any more.',
   down: 'The world has stopped for a moment. Try again soon.',
   unheard: 'No answer from the world. Try again.',

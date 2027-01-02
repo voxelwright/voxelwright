@@ -4,6 +4,7 @@
 import { huskStreet } from './husk-car.ts'
 import { expectModel } from './husk-residency.ts'
 import { actions } from './actions.ts'
+import { enterBearing, type Bearing } from './hud-enter.ts'
 import { fleetModels, meshFleet } from './valet-models.ts'
 import type { Starter } from './driver.ts'
 import { headingOf, LEFT_NEAR } from './homecoming.ts'
@@ -167,7 +168,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   }
   let lastAt = -Infinity
   /** The notice of the car just delivered: where the car was set down, and which way it was last said to be. */
-  let delivery: { notice: Notice | null; car: Thing; from: readonly number[] | null; way: number; middle: boolean; close: boolean; seen: boolean; behind: boolean } | null = null
+  let delivery: { notice: Notice | null; car: Thing; from: readonly number[] | null; way: number; middle: boolean; close: boolean; seen: boolean; behind: boolean; side?: Bearing } | null = null
 
   const dismissNotice = () => {
     const d = delivery
@@ -187,7 +188,12 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     const pad = typeof document !== 'undefined' && document.documentElement.dataset?.input === 'pad'
     const how = !pad && isTouch() ? 'tap the wheel' : `press ${pad ? '△ / Y' : actions.glyph('vehicle', 'keyboard')}`, name = (d.car.name || 'car').slice(0, 32)
     // The car F is for just now, by the prompt's own rule: beside another like it the notice goes on pointing to this one.
-    if (opts.alive.near === d.car) return deliveredSaid(name, null, how)
+    // (F gets them into one right behind them too, and the way to it is still worth more than the key, #3331.)
+    if (opts.alive.near === d.car) {
+      const { size, motor } = d.car, alongX = motor.front < 2, mid = opts.alive.placeLocal?.(d.car, [size[0] / 2, size[1] / 2, size[2] / 2]) ?? at ?? [0, 0, 0]
+      d.side = where ? enterBearing([o.x, 0, o.z], Math.sin(eye.yaw), -Math.cos(eye.yaw), { x: mid[0], y: 0, z: mid[2], fx: where.front[0], fz: where.front[2], halfLong: size[alongX ? 0 : 2] / 2, halfWide: size[alongX ? 2 : 0] / 2 }, d.side) : 'ahead'
+      if (d.side !== 'behind') return deliveredSaid(name, null, how)
+    } else d.side = undefined
     let way = 'nearby'
     if (!at) { d.way = -1; d.middle = false }
     if (at && where && d.from) {

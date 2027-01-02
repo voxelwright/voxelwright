@@ -18,6 +18,7 @@
 // owner takes it off: one lane taking its mode off (the feet's, as a ride starts or B is pressed) must never take
 // another lane's with it, since that lane would go on thinking its mode is there and its keys would do nothing.
 
+import { padYields } from './hud-enter.ts'
 import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type GamepadRadioHooks, type PadNav, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
 import { getActiveAppHsm, type AppHsm, type KeyEventLike } from '../runtime/app-hsm.ts'
 import { save, type StorageLike } from './save.ts'
@@ -147,6 +148,8 @@ export interface Mode {
   readonly every?: boolean
   /** While this mode is live the picture does not take the pointer (a click on it is only a click) and no key means what it means everywhere (#450: a realm's first view, a still picture). Whatever a lane lays over it that is not solid leaves it so. */
   readonly still?: boolean
+  /** It comes and goes by itself, as a car does beside the player: it goes beneath a menu, a text, a wheel or whatever else is open, and by its coming or going no key and no turn of the head is lost (#3331). */
+  readonly under?: boolean
   /** Fatal mode (such as GPU loss): stays on top of the stack even if deferred modules push modes after it. */
   readonly terminal?: boolean
   /** A key going down (its `code`). True if this mode took it. */
@@ -519,6 +522,7 @@ export function input(
   let stickSide: 'left' | 'right' | null = 'left'
   let lastCtrlAt = -Infinity
   const resetForMode = (mode: Mode) => {
+    if (mode.under) return
     if (!(mode.keepHeld ?? !mode.solid)) { down.clear(); lastCtrlAt = -Infinity }
     right = 0; up = 0
   }
@@ -702,7 +706,7 @@ export function input(
     zoom,
     hasFirearm: () => hasFirearmFn?.() ?? false,
     isMounted: () => live('mounted'),
-    isNearVehicle: () => live('beside') || live('take'),
+    isNearVehicle: () => (live('beside') || live('take') || live('no-way-in')) && !padYields(),
     isText: () => !!top()?.text,
     nav,
     touched: () => used('pad'),
@@ -1049,7 +1053,7 @@ export function input(
       // A press held under a solid mode ends as it is covered: its owner would not hear what comes next (#383).
       if (mode.solid) { release(true); releaseAim() }
       // A terminal mode (e.g. fatal GPU loss) stays at the top so deferred imports cannot steal keys from it.
-      const termAt = mode.terminal ? -1 : stack.findIndex((m) => m.terminal)
+      const termAt = mode.terminal ? -1 : stack.findIndex((m) => m.terminal || (mode.under && (m.solid || m.text || m.every || m.still)))
       if (termAt >= 0) stack.splice(termAt, 0, mode)
       else stack.push(mode)
       if (mode.neutralMovement) movementLocks++
