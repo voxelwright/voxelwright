@@ -91,6 +91,8 @@ const BLOWS = 5
 const BREAK_QUIET = 0.22, BREAK_NEAR = 12
 /** Within how many cells a pane told as broken and a pane told as dust are the same one. */
 const PANE_NEAR = 16
+/** How hard at most the panes of a front someone ran through are heard, over the breaking of its frame. */
+const PANE_MOST = 0.6
 interface Pane { at: [number, number, number]; t: number }
 const within = (a: readonly [number, number, number], b: readonly [number, number, number], cells: number) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= cells
 /** What walls are made of: broken by someone on foot, these have weight. */
@@ -721,12 +723,18 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       for (const b of told.bursts) blast(b.at, b.radius)
       if (told.edits.length > 0 || told.bursts.length > 0) roomDirty = true
       const breaks = scene.breaksHeard?.() === true
-      let glassPlayed = 0, leavesPlayed = 0
+      // (Pushed level: what gives under someone who lands on it is no wall they ran through.)
+      const through = breaks ? told.struck.filter((s) => (s.flags & 13) === 13 && s.b === 0 && Math.hypot(s.way[0], s.way[2]) > 0.5) : []
+      let glassPlayed = 0, leavesPlayed = 0, panePlayed = false
       for (const d of told.dust) {
         if ((d.kind & 15) === 11 && d.amount >= 1 && glassPlayed < 3 && !(breaks && paneNear(paneBroke, d.at, now))) {
+          // The panes of a front someone runs through are one crash with its frame, told as many rows: heard once, and not over the heaviest wall.
+          const front = through.some((s) => within(s.at, d.at, PANE_NEAR))
+          if (front && panePlayed) continue
+          if (front) panePlayed = true
           glassPlayed++
           if (breaks) paneKept(paneDust, d.at, now)
-          voice.play(BREAK.glass, { at: d.at, force: Math.min(1, 0.42 + d.amount / 40), reach: 8 })
+          voice.play(BREAK.glass, { at: d.at, force: Math.min(front ? PANE_MOST : 1, 0.42 + d.amount / 40), reach: 8 })
         }
         // Something going through leaves (#1447): the solver tells it a few times a second, more for more of it in them.
         else if ((d.kind & 15) === 13 && leavesPlayed < 2) {
@@ -739,8 +747,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       for (const s of told.struck) {
         if ((s.flags & 3) === 0) continue
         const isPerson = (s.flags & 24) !== 0 || !!(scene.person?.(s.a) || (s.b !== 0 && scene.person?.(s.b)))
-        // (Pushed level: what gives under someone who lands on it is no wall they ran through.)
-        if (breaks && (s.flags & 13) === 13 && s.b === 0 && Math.hypot(s.way[0], s.way[2]) > 0.5) brokeThrough(s, now)
+        if (through.includes(s)) brokeThrough(s, now)
         const felt = !isPerson && scene.crashFelt?.() !== false, hard = felt ? heardOf(s) : s.speed
         if (hard < (isPerson ? 22 : 16)) continue
         const pair = Math.min(s.a, s.b) * 0x4000000 + Math.max(s.a, s.b)

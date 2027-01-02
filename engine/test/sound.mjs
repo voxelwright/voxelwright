@@ -154,7 +154,7 @@ console.log('What a powered runner breaks is heard as what it is made of (#2969)
     try {
       const voice = { context: { currentTime: 0 }, play(p, how) { out.push({ name: names.get(p), ...how }); return true }, set() {}, hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 2 }), listen() {}, flush() {}, hold: () => 0, release() {}, glide() {}, place: () => 0, forget() {}, hush() {}, running: true, told: null, spent: 0, out: null, ...more }
       const h = hearing(voice, { ground: () => 0, paving: () => 8, rain: () => 0, under: () => false, flames: () => new Float32Array(0), bodies: () => 0, hour: () => 12, making: () => false, kind: () => 0, person: (id) => id === 10, ...scene }, { music: false })
-      for (const [ms, s, dust] of rows) { t = ms; out = []; h.told({ ...empty, struck: s ? [s] : [], dust: dust ? [dust] : [] }, new Map()); all.push(out) }
+      for (const [ms, s, dust] of rows) { t = ms; out = []; h.told({ ...empty, struck: s ? [s] : [], dust: dust ? [dust].flat() : [] }, new Map()); all.push(out) }
       after?.(h)
     } finally { performance.now = clock; Math.random = chance }
     return all
@@ -236,11 +236,18 @@ console.log('What a powered runner breaks is heard as what it is made of (#2969)
   const alone = (kindB) => weight(heard([[0, blow(kindB, 46.5, 1785)]], on))[0]
   check(alone(MATERIALS.indexOf('brick')) && alone(MATERIALS.indexOf('concrete')) && !alone(GLASS) && !alone(WOOD) && !alone(STEEL), 'brick and concrete have it too; glass, wood and steel do not, however hard')
   check(own[0]?.size > own[2]?.size && own[2]?.size > own[3]?.size, 'and the harder it was, the bigger it sounds')
-  check(now.every((one, i) => today[i].every((p) => one.some((q) => JSON.stringify(q) === JSON.stringify(p)))), 'the thud of the body stays under it, as it was')
+  check(now.every((one, i) => today[i].every((p) => p.name === 'break glass' || one.some((q) => JSON.stringify(q) === JSON.stringify(p)))), 'the thud of the body stays under it, as it was')
   check(JSON.stringify(now[5]) === JSON.stringify(today[5]), 'the parked car they end on, which broke nothing, is heard as it was')
   check(broken(now)[4].filter((p) => p.name === 'break glass').length === 1, 'the shopfront’s glass is heard once, as its dust, over the wood')
   const count = (rows, name) => heard(rows, on).flat().filter((p) => p.name === name).length
   check(count([[0, blow(GLASS, 30, 400), pane]], 'break glass') === 1 && count([[0, null, pane], [16, blow(GLASS, 30, 400)]], 'break glass') === 1 && count([[0, blow(GLASS, 30, 400)], [16, null, pane]], 'break glass') === 1 && count([[0, blow(GLASS, 30, 400)]], 'break glass') === 1, 'a pane they ran through is heard once, whether its dust is told with it, before it, after it or not at all')
+  // A whole front torn open is told as a row for each of its plates (the saved cafe run has five of glass at once).
+  const front = (scene, more = []) => {
+    const panes = [18, 27, 18, 30, 6].map((amount, i) => ({ ...pane, at: [3 + i, 10 + i, -5], amount }))
+    return heard([[0, blow(WOOD, 30.1, 689), [...panes, ...more]]], scene).flat().filter((p) => p.name === 'break glass').map((p) => p.force)
+  }
+  check(front({}).length === 3 && Math.max(...front({})) === 1, 'the five panes of a torn front are three crashes of glass with it off, as ever')
+  check(front(on).length === 1 && front(on)[0] <= 0.6 && front(on, [{ ...pane, at: [205, 10, -5] }]).length === 2, `and one with it on, no louder than the frame it breaks with (${front(on).join(', ')}); a window going elsewhere is its own`)
   const far = { ...pane, at: [205, 10, -5] }, gone = blow(GLASS, 30, 400)
   check(count([[0, gone, far]], 'break glass') === 2 && count([[0, null, far], [16, gone]], 'break glass') === 2 && count([[0, gone], [16, null, far]], 'break glass') === 2, 'and a window breaking 20 m off at that moment is heard as well')
   const on2 = (a, b) => count([[0, blow(PLASTER, 40, 1000)], [b, blow(PLASTER, 40, 1000, { at: [5, 10, -5 - a] })]], 'break plaster')
@@ -257,7 +264,7 @@ console.log('What a powered runner breaks is heard as what it is made of (#2969)
   check(!heard([[0, blow(PLASTER, 40, 1000, { flags: 9 })], [500, blow(STEEL, 40, 1000, { b: 20, flags: 15 })], [1000, blow(PLASTER, 60, 9000, { flags: 5, a: 30 })]], on).some((one, i) => JSON.stringify(one) !== JSON.stringify(heard([[0, blow(PLASTER, 40, 1000, { flags: 9 })], [500, blow(STEEL, 40, 1000, { b: 20, flags: 15 })], [1000, blow(PLASTER, 60, 9000, { flags: 5, a: 30 })]])[i])), 'a wall that held, two that met and a car through a wall are heard as they were')
   // Recordings only, and fetched before the first wall: what is not loaded yet is quiet, never the synthesiser.
   const manifest = JSON.parse(readFileSync(new URL('../page/sound/ai/manifest.json', import.meta.url), 'utf8'))
-  const added = now.flatMap((one, i) => one.filter((q) => !today[i].some((p) => JSON.stringify(p) === JSON.stringify(q))))
+  const added = now.flatMap((one, i) => one.filter((q) => q.name !== 'break glass' && !today[i].some((p) => JSON.stringify(p) === JSON.stringify(q))))
   check(added.length >= 5 && added.every((p) => p.sampleOnly === true), `what it adds is recordings only (${added.length} sounds)`)
   const fetched = []
   const ai = { hasCue: () => true, warmup: (cues) => fetched.push(cues), setAmbience() {} }, frames = (h) => { h.frame([0, 0, 0], 0, 0.016); h.frame([0, 0, 0], 0, 0.016) }
