@@ -28,6 +28,10 @@ const PUSHES: f32 = 30.0;
 impl Bodies {
     /// Where the drawn cars are for the step to come, and which of them are not in the solver as well.
     pub(in crate::bodies) fn step_drawn(&mut self, dt: f32) {
+        if self.drawn.is_empty() {
+            // (Those of the step before are none of them.)
+            self.drawn_alone.clear();
+        }
         if self.drawn.is_empty() || !dt.is_finite() || dt <= 0.0 {
             return;
         }
@@ -55,8 +59,9 @@ impl Bodies {
         let drawn = !self.drawn.is_empty();
         let mut things = std::mem::take(&mut self.deck_things);
         things.clear();
-        // (Of what is loose, only what is heavier than they are: the rest is in their way, and is kicked out of it.)
-        things.extend(self.list.iter().enumerate().filter(|&(j, o)| j != i && o.count > 0 && o.inv_mass < weight && !o.ghostly() && !o.live.as_ref().is_some_and(|l| l.figure) && near(o)).map(|(j, _)| j));
+        // (Of what is loose, only what is heavier than they are: the rest is in their way, and is kicked out of it. Nor what they have just
+        // broken out of a wall: it flies by them, and a slab of it lifted them off their feet, #2969.)
+        things.extend(self.list.iter().enumerate().filter(|&(j, o)| j != i && o.count > 0 && o.inv_mass < weight && !o.ghostly() && !o.live.as_ref().is_some_and(|l| l.figure) && near(o) && !self.own_piece(b.id, o.id)).map(|(j, _)| j));
         if things.is_empty() && !drawn {
             self.deck_things = things;
             return;

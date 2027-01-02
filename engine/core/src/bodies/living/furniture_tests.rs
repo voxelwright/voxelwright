@@ -278,6 +278,54 @@ fn cells_in_the_shape_of_furniture_stand_by_the_rule_for_walls() {
     }
 }
 
+/// A wall that tears open round them keeps what stands against it beside the opening, and stays up behind that.
+#[test]
+fn a_tear_leaves_the_furniture_along_the_wall() {
+    for (aside, at) in [(-30.0, 190.0), (-30.0, 192.0), (30.0, 190.0), (30.0, 192.0)] {
+        let things: Things = &[("wall", [196.0, 0.0, LINE], 0), ("chair", [at, 0.0, LINE + aside], 2)];
+        let went = |tears: bool| {
+            let mut room = ready(things, 0.0, STRONG);
+            let chair = pieces(things, 0.0).swap_remove(1);
+            let behind: Vec<[i32; 3]> = chair.iter().map(|c| [c[0] + 1, c[1], c[2]]).filter(|c| !chair.contains(c) && room.bodies.ground.solid(c[0], c[1], c[2])).collect();
+            let wall: Vec<[i32; 3]> = (0..30).flat_map(|y| (700..780).flat_map(move |z| (746..752).map(move |x| [x, FOOT + y, z]))).filter(|c| room.bodies.ground.solid(c[0], c[1], c[2])).collect();
+            assert!(room.bodies.rupture(room.id, tears));
+            room.go(100);
+            assert!(room.along() > 220.0, "through the wall: {}", room.along());
+            let left = room.left(things)[1];
+            (left, behind.len(), stand(&mut room.bodies, &behind), wall.len() - stand(&mut room.bodies, &wall))
+        };
+        let (plain, torn) = (went(false), went(true));
+        eprintln!("{at} {aside}: {plain:?}, torn {torn:?}");
+        assert!(torn.3 > plain.3 + 60, "{aside}: the wall is torn: {plain:?} {torn:?}");
+        assert!(torn.0 == plain.0 && torn.0[2] > 20, "{aside}: the chair is as it was: {plain:?} {torn:?}");
+        assert!(torn.1 > 3 && torn.1 == torn.2, "{aside}: and the wall behind it stands: {torn:?}");
+    }
+}
+
+/// The wall next door, in one line with theirs and touching it, is another building's and stands.
+#[test]
+fn a_tear_ends_where_the_building_does() {
+    // (Theirs ends a little beside them.)
+    let things: Things = &[("wall", [196.0, 0.0, LINE - 136.0], 0)];
+    let mut room = ready(things, 0.0, STRONG);
+    let end = (700..800).rev().find(|&z| room.bodies.ground.solid(748, FOOT + 10, z)).expect("a wall") + 1;
+    let of = |bodies: &mut Bodies, z: std::ops::Range<i32>| (FOOT..FOOT + 30).flat_map(|y| z.clone().flat_map(move |z| (745..753).map(move |x| [x, y, z]))).filter(|c| bodies.ground.solid(c[0], c[1], c[2])).collect::<Vec<_>>();
+    let theirs = of(&mut room.bodies, end - 30..end);
+    assert!(crate::bay::house_at([748, FOOT + 10, end - 1]).is_some() && crate::bay::house_at([748, FOOT + 10, end]).is_none());
+    let next: Vec<Run> = (FOOT..FOOT + 30).flat_map(|y| (end..end + 30).map(move |z| Run { x0: 748, x1: 750, y, z, kind: crate::kinds::kind(crate::kinds::PLASTER, crate::kinds::OWN) })).collect();
+    room.bodies.ground.push(Edit::Runs(next), false, None);
+    room.bodies.ground.worlds_own = room.bodies.ground.edits.len();
+    let door = of(&mut room.bodies, end..end + 30);
+    assert!(room.bodies.rupture(room.id, true));
+    room.go(100);
+    let lost = theirs.len() - stand(&mut room.bodies, &theirs);
+    eprintln!("theirs ends at {end}, {lost} cells of it gone");
+    assert!(room.along() > 220.0 && lost > 200, "{} {lost}", room.along());
+    // (The opening itself is as wide as it always was.)
+    let aside: Vec<[i32; 3]> = door.into_iter().filter(|c| c[2] > 744).collect();
+    assert_eq!(stand(&mut room.bodies, &aside), aside.len(), "the next building's");
+}
+
 /// Cells that somebody put there, of one kind, in the world's own.
 fn build(room: &mut Room, x: i32, high: i32, z: std::ops::Range<i32>, stuff: Kind) -> Vec<[i32; 3]> {
     let runs: Vec<Run> = (FOOT..FOOT + high).flat_map(|y| z.clone().map(move |z| Run { x0: x, x1: x + 1, y, z, kind: stuff })).collect();

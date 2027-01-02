@@ -65,6 +65,11 @@ const advance = core.bodies_advance
 core.bodies_advance = (dt) => { told.push('step'); return advance(dt) }
 for (const smash of [undefined, { id: 7, mass: 3000 }, undefined]) { ask = { smash }; assert.equal('smashed' in await tick(), false, 'this core counts nothing') }
 assert.deepEqual(told, ['step', [7, 3000], 'step', [7, 0], 'step'])
+// Whether walls tear open round them is told after the strength, for that step too, and to a core that knows of it.
+told.length = 0
+core.living_rupture = (id, on) => { told.push(['tears', id, on]); return 1 }
+for (const rupture of [undefined, true]) { ask = { smash: { id: 7, mass: 3000, rupture } }; await tick() }
+assert.deepEqual(told, [[7, 3000], 'step', [7, 0], [7, 3000], ['tears', 7, 1], 'step', [7, 0]])
 // What they went through in that step alone is told back, from the core's running count, and only when it was asked for.
 let through = 5
 core.living_smashed = () => through

@@ -148,6 +148,8 @@ impl Ground {
         }
         near.sort_unstable();
         near.dedup();
+        #[cfg(test)]
+        near.retain(|&i| i as usize >= self.worlds_own);
         for i in near {
             let by = if self.edit_roles[i as usize] == EditRole::Ordinary { BUILT } else { GIVEN };
             match &self.edits[i as usize] {
@@ -232,6 +234,8 @@ impl Ground {
 
     pub fn new() -> Self {
         Ground {
+            #[cfg(test)]
+            worlds_own: 0,
             blast_patch: None,
             confirmed: Default::default(),
             predicted: Default::default(),

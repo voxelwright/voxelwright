@@ -76,6 +76,8 @@ export function localStrike(
   strike: Strike,
   blocked: () => boolean,
   rise?: () => void,
+  /** Whether the walls they run through tear open round them, and not only as wide as they are (`?rupture=1`). */
+  rupture = false,
 ) {
   const advance = poweredStrike({
     world_kind: (x, y, z) => core.world_kind(x, y, z),
@@ -159,7 +161,7 @@ export function localStrike(
     reset() { grounded = 0; cancel() },
     wantsStep,
     /** What the next step alone is to be told of a sustained run. Asked as that step goes out, so an exit since the last reply counts. */
-    smash: () => pressed && advance.sustained() && wantsStep() && !me.aloft ? { id: owner, mass: SUSTAINED_MASS } : null,
+    smash: () => pressed && advance.sustained() && wantsStep() && !me.aloft ? { id: owner, mass: SUSTAINED_MASS, ...(rupture ? { rupture } : {}) } : null,
     /** `smashed`: what the walker itself went through in that step, told only with a step that was given the strength. `footless`: `Answer.footless`. */
     step(dt: number, rows: readonly Live[], smashed?: number, footless?: number) {
       const live = rows.find(row => row.id === me.id)
