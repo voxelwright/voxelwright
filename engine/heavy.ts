@@ -82,6 +82,7 @@ export interface Ticket {
   submitted: number; state: 'waiting' | 'running'; attempts?: number
   /** How many of its line were before it when it came. */ positionAtSubmit?: number
   /** Its runner, the process inside the lock, and the job's own number. */ runner?: Process; exec?: Process | null; jobPid?: number
+  /** The `flock` its runner started, which waits for heavy.lock and then holds it: it outlives a runner that is killed. */ locker?: Process | null
   /** When its runner took a GPU turn, asked for heavy.lock and had it, and when the job had its turn. */
   turnTaken?: number | null; lockAsked?: number; started?: number | null; turnAt?: number | null
   peakRssMb?: number; peakRamMb?: number
@@ -162,6 +163,8 @@ const RETRY = 75
  * minutes while lanes on flock took the lock in turn).
  */
 const LOCK_WAIT_WITH_TURN = 1200
+/** How long a job's process waits for its runner to note its flock (ms): a runner that is stopped is not to keep heavy.lock from everyone. */
+const LOCKER_WAIT_MS = 5000
 /** Exit code of `wait` that stopped waiting while the job goes on. */
 export const STILL_GOING = 124
 const PRIO: Record<string, number> = { high: 1, normal: 0, low: -1 }
@@ -257,7 +260,10 @@ const pidAlive = (pid: number | undefined): pid is number => {
 /** A process's start time (clock ticks since boot, Linux), so a number reused by another process is not taken for it. (Here and below `pop` has something to give: what is split is at least one piece.) */
 const procStart = (pid: number) => { try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop()!.split(' ')[19] ?? null } catch { return null } }
 const alive = (who: Process | null | undefined): who is Process => !!who && pidAlive(who.pid) && (!who.start || procStart(who.pid) === who.start)
-const me = (): Process => ({ pid: process.pid, start: procStart(process.pid) })
+const procOf = (pid: number): Process => ({ pid, start: procStart(pid) })
+const me = () => procOf(process.pid)
+/** Whether `pid` leads a process group, so that `-pid` is that group and no other. (Never of 1: -1 is every process there is.) */
+const leadsGroup = (pid: number) => { if (!Number.isInteger(pid) || pid <= 1) return false; try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop()!.split(' ')[2] === String(pid) } catch { return false } }
 const commandOf = (pid: number) => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ').trim() } catch { return '' } }
 const secs = (ms: number | null | undefined) => (ms === undefined || ms === null || !Number.isFinite(ms) ? '-' : ms < 120_000 ? `${Math.round(ms / 1000)} s` : `${(ms / 60_000).toFixed(1)} min`)
 
@@ -448,6 +454,22 @@ const claimTicket = (id: string) => {
 }
 /** Removes what a job that has ended leaves for its log line. */
 const clearEnded = (id: string) => { for (const file of [cancelFile(id), ramFile(id)]) rmSync(file, { force: true }) }
+/** Stops the `flock` that a killed runner left waiting for heavy.lock. Only where its start time shows that the number is still its own. */
+const stopOrphanLocker = ({ locker }: Ticket) => {
+  if (!locker?.start || !Number.isInteger(locker.pid) || locker.pid <= 1 || !alive(locker)) return
+  try { process.kill(leadsGroup(locker.pid) ? -locker.pid : locker.pid, 'SIGTERM') } catch { /* gone */ }
+}
+/** Logs a job from inside the lock where its runner is gone and cannot. False if the runner lives, or another has taken the ticket. */
+const endWithoutRunner = (id: string, code: number | null, how: string, cancelReason?: string) => {
+  const t = readTicket(id)
+  if (!t || alive(t.runner)) return false
+  const ended = withPeaks(t)
+  if (!claimTicket(id)) return false
+  trimLog(join(jobDir(id), 'out.log'))
+  logJob(ended, code, how, cancelReason)
+  clearEnded(id)
+  return true
+}
 /** What every running job holds, read once, so that a decision and the numbers given for it are of the same reading. */
 const readHeldRam = (live: Ticket[]): HeldRam => new Map(live.filter((o) => o.state === 'running').map((o) => [o.id, ramHeld(o.id)]))
 const ramNeed = (t: Ticket) => t.ramMb ?? KINDS[t.kind]?.ramMb ?? 0
@@ -522,6 +544,7 @@ export function liveTickets({ readOnly = false } = {}) {
     if (readOnly) continue
     const ended = withPeaks(t)
     if (!claimTicket(basename(name, '.json'))) continue
+    stopOrphanLocker(t)
     logJob(ended, null, 'lost: its runner and job ended without finishing it')
     clearEnded(t.id)
   }
@@ -876,8 +899,10 @@ async function runner(id: string) {
       // A job for itself holds the lock for itself: who decided on an older look at the line, or runs a heavy.ts from
       // before `--alone`, still cannot start beside it.
       child = spawn('flock', [...wait, concurrent && !t.alone ? '-s' : '-x', LEGACY_LOCK, node, SELF, '_exec', id], {
-        cwd: t.cwd, detached: true, stdio: 'inherit', env: { ...process.env, ...(lent ? { ...lent.env, VW_HEAVY_TURN_LENT: '1' } : {}) },
+        cwd: t.cwd, detached: true, stdio: 'inherit', env: { ...process.env, ...(lent ? { ...lent.env, VW_HEAVY_TURN_LENT: '1' } : {}), VW_HEAVY_JOB: id, VW_HEAVY_CLASS: t.cls },
       })
+      // (At once, and the last the runner writes until flock ends: `exec` waits for it before it writes the ticket itself.)
+      if (child.pid) updateTicket(id, { locker: procOf(child.pid) })
       // (`child` is let go of only after this.)
       const code = await new Promise<number>((done) => {
         child!.once('error', (e) => { console.log(`heavy: could not start flock: ${e.message}`); done(127) })
@@ -885,7 +910,7 @@ async function runner(id: string) {
       })
       child = null
       lent?.()
-      if (lent) updateTicket(id, { turnTaken: null })
+      updateTicket(id, { locker: null, ...(lent ? { turnTaken: null } : {}) })
       if (code === RETRY && lent && !readTicket(id)?.started) console.log(`heavy: ${id} no heavy.lock in ${LOCK_WAIT_WITH_TURN} s; gave its GPU turn back`)
       if (code === RETRY && !stopping) {
         updateTicket(id, { state: 'waiting', exec: null, started: null })
@@ -923,8 +948,9 @@ async function runner(id: string) {
 
 /** Kills `pid` (and its group, when it leads one) with TERM, then KILL after `graceMs`; never another process. */
 async function stopPid(pid: number | undefined, graceMs = 4000) {
-  if (!pidAlive(pid)) return
-  const leads = (() => { try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop()!.split(' ')[2] === String(pid) } catch { return false } })()
+  // (A job's state file may name any number: 1 is never its own.)
+  if (!pidAlive(pid) || pid <= 1) return
+  const leads = leadsGroup(pid)
   const signal = (sig: string) => { try { process.kill(leads ? -pid : pid, sig) } catch { /* gone */ } }
   signal('SIGTERM')
   const until = Date.now() + graceMs
@@ -987,11 +1013,22 @@ export function jobDaemons(id: string) {
 
 /** Inside the lock: a GPU turn for a GPU job, the job itself, and everything it started stopped after. */
 async function exec(id: string) {
+  // The runner may have been killed while flock waited: its GPU turn is then anyone's, and nobody would end the job.
+  let own = readTicket(id)
+  // (A runner that names the job to flock also writes `locker`: two writes at once would lose one. An older one does neither.)
+  const until = Date.now() + LOCKER_WAIT_MS
+  while (own && !own.locker && process.env.VW_HEAVY_JOB === id && alive(own.runner) && Date.now() < until) { await sleep(10); own = readTicket(id) }
+  if (!own) process.exit(1)
+  if (!alive(own.runner)) {
+    console.log(`heavy: ${id} runner is gone; not starting job`)
+    endWithoutRunner(id, null, 'lost: its runner ended before the job started')
+    process.exit(1)
+  }
   const t0 = updateTicket(id, { exec: me(), started: Date.now(), turnAt: null })
   if (!t0) process.exit(1)
-  // What the job reads, as it is now (the bake it captures may have finished after it was submitted). The ticket is
-  // there, as it was a line above: only its runner and this process take it away.
-  const t = updateTicket(id, { inputs: (t0.inputs ?? []).map(hashEntry) })!
+  // What the job reads, as it is now (the bake it captures may have finished after it was submitted).
+  const t = updateTicket(id, { inputs: (t0.inputs ?? []).map(hashEntry) })
+  if (!t) process.exit(1)
   const dir = jobDir(id), tmp = join(dir, 'tmp')
   mkdirSync(tmp, { recursive: true })
   const lent = t.cls === 'gpu' && process.env.VW_HEAVY_TURN_LENT === '1' && !!process.env.ENGINE_TURN_LEASE_REF
@@ -1011,6 +1048,7 @@ async function exec(id: string) {
     const { turn }: TurnKit = await import(pathToFileURL(join(t.worktree, 'engine', 'test', 'kit.mjs')).href)
     try { back = await turn({ mine: false }) } catch (e) {
       console.log(`heavy: ${id} no GPU turn yet, giving the lock back: ${e instanceof Error ? e.message.split('\n')[0] : e}`)
+      endWithoutRunner(id, null, 'lost: its runner ended before the job started')
       process.exit(RETRY)
     }
     Object.assign(env, back.env)
@@ -1055,6 +1093,10 @@ async function exec(id: string) {
   back?.()
   rmSync(tmp, { recursive: true, force: true })
   for (const f of ['daemon.json', 'daemon.json.starting', 'ram.json']) rmSync(join(dir, f), { force: true })
+  // Its runner logs the job, unless that was killed meanwhile. (A scan that yielded is not over, and nobody is left to go on with it.)
+  const yielded = !signalled && code === YIELD_SCAN && t.kind === 'cpu' && !t.exclusive && existsSync(join(dir, 'yield.json'))
+  const [exit, how] = signalled ? [143, 'cancelled'] : yielded ? [null, 'lost: its runner ended before its scan was over'] : [code, code === 0 ? 'ok' : 'failed']
+  if (endWithoutRunner(id, exit, how, signalled ? readCancelReason(id) : undefined)) console.log(`heavy: ${id} ended ${exit ?? code}; its runner was gone, so it was logged without it`)
   process.exit(signalled ? 143 : code)
 }
 
@@ -2071,6 +2113,7 @@ function cancel(id: string, reason?: string): number {
   if (!who) {
     const ended = withPeaks(t)
     if (!claimTicket(id)) return over()
+    stopOrphanLocker(t)
     logJob(ended, null, 'cancelled', why)
     clearEnded(id)
     console.log(`heavy: ${id} removed${because(why)}`)
