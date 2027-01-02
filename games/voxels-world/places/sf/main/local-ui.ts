@@ -34,6 +34,7 @@ import { LOCAL, MASTER, RULES } from '../../../../../engine/page/local.ts'
 import { OfflinePlace, trickle } from '../../../../../engine/page/offline.ts'
 import { save, type CarKind } from '../../../../../engine/page/save.ts'
 import { SIDE, type World } from '../../../../../engine/page/world.ts'
+import { clockHour } from '../../../../../engine/page/weather.ts'
 import type { Heavens, Almanac } from '../../../../../engine/page/sky-api.ts'
 import type { footing as footingFn } from '../../../../../engine/page/arrival.ts'
 import type { AvbdRubble } from '../../../../../engine/page/avbd-rubble.ts'
@@ -1073,7 +1074,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             return Boolean(car.state?.needsRepair || (dmg && (dmg.impactCount > 0 || dmg.scuff > 0.05 || dmg.hoodDamage > 0.05 || dmg.glassCrack.some((c) => c > 0.05))))
           },
           toggleRain: () => realmUi.sky.set(realmUi.sky.weather === 'rain' ? 'clear' : 'rain'),
-          stepHour: (delta) => realmUi.sky.glide((realmUi.sky.hour ?? getHour() ?? 12) + delta),
+          stepHour: (delta) => realmUi.sky.glide(clockHour(realmUi.sky.hour ?? getHour()) + delta),
           openSettings: () => realmUi.fold(false),
           openPhone: () => {
             const toggle = () => deps.getPhone?.()?.toggle()

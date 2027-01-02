@@ -102,7 +102,7 @@ export function drawMarkers(
     const right: [number, number, number, number] = [x + r + 3, y - 8, x + r + 7 + tw, y + 8]
     const left: [number, number, number, number] = [x - r - 7 - tw, y - 8, x - r - 3, y + 8]
     const box = !hits(right, i) ? right : !hits(left, i) ? left : null
-    tell(k, box)
+    tell(k, box && [box[0], box[1] + 1, box[2], box[3] - 1])
     if (!box) return
     labels.push(box)
     const tx = box === right ? x + r + 5 : x - r - 5

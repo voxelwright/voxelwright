@@ -463,8 +463,17 @@ export function createWorldMap(s: MapShared) {
     clampTargetToMap()
   }
 
+  const forgetPointed = () => {
+    s.drawn = null
+    s.hoveredPlace = null
+    s.hoveredCluster = null
+    s.hoveredSearchPoiId = null
+    s.hoveredText = ''
+    s.wmHoverPill.hidden = true
+    s.wmStage.style.cursor = ''
+  }
+
   const releaseWm = () => {
-    s.drawn.length = 0
     s.gpu.release(s.wmGpu)
     s.wmOv.width = 0
     s.wmOv.height = 0
@@ -472,6 +481,7 @@ export function createWorldMap(s: MapShared) {
 
   const teardownEntryDom = () => {
     s.isOpen = false
+    forgetPointed()
     s.entrySession = null
     s.entryTarget = null
     s.entryOpener = null
@@ -489,7 +499,6 @@ export function createWorldMap(s: MapShared) {
     s.wmBarClose.setAttribute('aria-label', 'Close map')
     s.wmCenterBtn.title = 'Center on player'
     s.wmCenterBtn.setAttribute('aria-label', 'Center on player')
-    s.wmHoverPill.hidden = true
     s.leaveInput?.(); s.leaveInput = null
     s.updateHint()
     rebuildChips()
@@ -602,6 +611,7 @@ export function createWorldMap(s: MapShared) {
     s.wmRoot.classList.remove('dive')
     s.html.classList.remove('map-dive')
     s.wmRoot.style.removeProperty('opacity')
+    forgetPointed()
     s.entrySession = options
     s.entryTarget = { ...options.initial }
     s.entryOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -615,7 +625,6 @@ export function createWorldMap(s: MapShared) {
     s.wmHead.prepend(s.wmRouteCard)
     s.wmRoot.hidden = false
     s.wmLoading.hidden = !!s.map
-    s.wmHoverPill.hidden = true
     s.setCloseButtonContent('Back', 'Esc')
     s.wmCloseBtn.setAttribute('aria-label', 'Back to first view')
     s.wmBarClose.setAttribute('aria-label', 'Back to first view')
@@ -710,7 +719,7 @@ export function createWorldMap(s: MapShared) {
       s.wmHeld.clear()
       s.friends?.pick(null)
       s.wmSearchInput.blur()
-      s.wmHoverPill.hidden = true
+      forgetPointed()
       s.wmRoot.classList.remove('open', 'kbd-open')
       s.wmRoot.removeAttribute('data-kbd')
       s.wmRoot.style.removeProperty('--wm-vv-h')
@@ -847,7 +856,7 @@ export function createWorldMap(s: MapShared) {
   }
 
   const handleMapClick = (clientX: number, clientY: number, finger: boolean) => {
-    if (!s.map) return
+    if (!s.map || !s.drawn) return
     const r = s.wmStage.getBoundingClientRect()
     const px = clientX - r.left, py = clientY - r.top
     const hit = targetAt(s.drawn, px, py, finger)
@@ -957,7 +966,7 @@ export function createWorldMap(s: MapShared) {
     }
 
     // Hover feedback (throttled to ~20 Hz): what a click there would pick (pick.ts) is lit up and named in the hover pill.
-    if (e.pointerType === 'mouse' && s.map && performance.now() - s.lastHoverAt > 45) {
+    if (e.pointerType === 'mouse' && s.map && s.drawn && performance.now() - s.lastHoverAt > 45) {
       s.lastHoverAt = performance.now()
       const r = s.wmStage.getBoundingClientRect()
       const px = e.clientX - r.left, py = e.clientY - r.top
@@ -1033,7 +1042,7 @@ export function createWorldMap(s: MapShared) {
     stopColor, syncStopsPanel, rebuildQuickJumpSheet, syncSheetVisibility, setSheetState,
     syncRouteCard, selectEntrySpot, rebuildChips, clampTargetToMap, frameRouteOrPoint,
     setDestination, clearDestination, recomputeWaypoints, setWaypoints, reorderWaypoints,
-    clearWaypoints, centerOnPlayer, setMode, snapEntryCamera, releaseWm, cancelEntry,
+    clearWaypoints, centerOnPlayer, setMode, snapEntryCamera, releaseWm, forgetPointed, cancelEntry,
     closeEntry, openForEntry, toggle, closeWorldMap, handleWorldMapKey, buildWmCamera,
   }
 }

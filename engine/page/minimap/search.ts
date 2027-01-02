@@ -767,6 +767,7 @@ export function createMapSearch(s: MapShared) {
     s.searchResults = items
     s.searchTotal = total
     s.searchCommitted = true
+    s.forgetPointed()
     s.searchOpen = true
     s.activeRowIndex = -1
     s.wmRoot.classList.remove('search-tall')

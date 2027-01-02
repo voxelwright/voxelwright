@@ -26,3 +26,25 @@ test('the phone and the car\'s screen ask for it', () => {
     assert.match(/\n\s+hour: (.*)/.exec(all.slice(at))![1], /^\(\) => clockHour\(/)
   }
 })
+
+// The quick menu's "Time ±30m" started from 12:00, so with 13:30 on the clock half an hour on was 12:30.
+test('half an hour on from a clock with no hour set is 14:00', async () => {
+  const wanted: number[] = [], sky = { hour: null, weather: 'clear', shared: false, glide: (h: number) => { wanted.push(h) } }
+  // The city's own action, as it stands in the page that hands it to the menu.
+  const own = /stepHour: (\(delta\) => .*),\n/.exec(source('games/voxels-world/places/sf/main/local-ui.ts'))![1]
+  new Function('realmUi', 'getHour', 'clockHour', `return ${own}`)({ sky }, () => null, clockHour)(0.5)
+  // The menu's, where the page hands it none: the real menu, on a stand-in page.
+  const clicks = new Map<string, () => void>(), clock = { value: '' }
+  const part = (sel: string): any => sel === '.qm-clock' ? clock : new Proxy({ addEventListener: (_: string, f: () => void) => { clicks.set(sel, f) }, querySelectorAll: () => [], getAttribute: () => null } as Record<string, unknown>, { get: (o, k) => o[k as string] ?? (() => undefined), set: () => true })
+  const menu = { setAttribute() {}, append() {}, querySelector: part, querySelectorAll: () => [] }
+  const before = { document: Reflect.get(globalThis, 'document'), addEventListener: globalThis.addEventListener }
+  Object.assign(globalThis, { document: { createElement: () => menu, documentElement: part('html') }, addEventListener() {}, engine: { realmControls: { sky } } })
+  try {
+    const { quickMenu } = await import('../page/play-hud/quick-menu.ts')
+    quickMenu({ ui: { root: part('ui') }, engaged: () => true, input: { always: () => () => {}, push: () => () => {} } } as unknown as Parameters<typeof quickMenu>[0], { matches: false } as MediaQueryList, () => false)
+    clicks.get('.qm-hour-fwd')!()
+    clicks.get('.qm-hour-back')!()
+  } finally { Object.assign(globalThis, before, { engine: undefined }) }
+  assert.deepEqual(wanted, [14, 14, 13])
+  assert.equal(clock.value, '13:30', 'and its own clock says what it starts from')
+})

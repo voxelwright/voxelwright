@@ -164,8 +164,8 @@ export interface MapShared {
   hoveredPlace: MapPlace | null
   hoveredText: string
   lastHoverAt: number
-  /** What the full map drew in its last frame that can be picked, in the order drawn (pick.ts, #3160). */
-  drawn: DrawnTarget[]
+  /** What the full map drew in its last frame that can be picked, in the order drawn (pick.ts, #3160). Null until it has drawn one since it was opened or its contents changed: nobody can have aimed at anything yet. */
+  drawn: DrawnTarget[] | null
   /** The marks of the other players and of the player's own car, as each map last drew them (#2447). */
   cornerMarks: CornerMark[]
   fullMarks: FullMark[]
@@ -204,6 +204,8 @@ export interface MapShared {
   setMode: (mode: '2d' | '3d') => void
   snapEntryCamera: (target: EntryPickTarget) => void
   releaseWm: () => void
+  /** What was drawn and what was pointed at are of no more use: the map closes, opens for something else, or shows other things. */
+  forgetPointed: () => void
   cancelEntry: () => void
   closeEntry: () => void
   openForEntry: (options: EntryPickOptions) => void

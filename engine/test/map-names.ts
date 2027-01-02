@@ -6,11 +6,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { MapData, MapPlace } from '../page/nav-data.ts'
+import { FINGER_REACH, PIN_REACH, targetAt, type DrawnTarget, type MapHit, type PickBox } from '../page/minimap/pick.ts'
 import type { MapMarker, MapSystemOptions } from '../page/minimap/types.ts'
 
-const W = 1280, H = 720
+let W = 1280, H = 720
 type Box = [number, number, number, number]
-interface Drawn { names: Map<string, Box>; order: string[] }
+interface Drawn { names: Map<string, Box>; order: string[]; arcs: { x: number; y: number; r: number }[] }
 
 /** Answers anything asked of it: the GPU, which has no part in this. */
 const nothing: any = new Proxy(function () {}, {
@@ -18,7 +19,7 @@ const nothing: any = new Proxy(function () {}, {
   apply: () => nothing,
 })
 
-/** A canvas that keeps each name written on a plate of its own, and the plate. (A search result's has none: its letters are its box.) */
+/** A canvas that keeps each circle, each name written on a plate of its own, and the plate. (A search result's has none: its letters are its box.) */
 const paper = (out: Drawn) => {
   let at = [0, 0], plate: Box | null = null
   const kept: number[][] = []
@@ -26,10 +27,11 @@ const paper = (out: Drawn) => {
     save: () => { kept.push([...at]) }, restore: () => { at = kept.pop() ?? [0, 0] },
     translate: (x: number, y: number) => { at = [at[0] + x, at[1] + y] },
     setTransform: () => { at = [0, 0] },
-    clearRect: () => { out.names.clear(); out.order.length = 0 },
+    clearRect: () => { out.names.clear(); out.order.length = 0; out.arcs.length = 0 },
+    arc: (x: number, y: number, r: number) => { out.arcs.push({ x: at[0] + x, y: at[1] + y, r }) },
     measureText: (text: string) => ({ width: text.length * 6.5 }),
     roundRect: (x: number, y: number, w: number, h: number) => { plate = [at[0] + x, at[1] + y, at[0] + x + w, at[1] + y + h] },
-    fillText: (text: string, x: number, y: number) => { out.names.set(text, plate ?? [at[0] + x, at[1] + y - 6, at[0] + x + text.length * 6.5, at[1] + y + 6]); out.order.push(text); plate = null },
+    fillText: (text: string, x: number, y: number) => { const on = plate && at[0] + x >= plate[0] && at[0] + x <= plate[2]; out.names.set(text, on ? plate! : [at[0] + x, at[1] + y - 6, at[0] + x + text.length * 6.5, at[1] + y + 6]); out.order.push(text); plate = null },
     createRadialGradient: () => ({ addColorStop() {} }),
   } as Record<string, unknown>, { get: (o, k) => o[k as string] ?? (() => {}), set: () => true })
 }
@@ -43,7 +45,7 @@ class El {
   clientWidth = W; clientHeight = H; offsetParent = null; isConnected = true; style = { setProperty() {}, removeProperty() {} }
   classes = new Set<string>()
   classList = { add: (...c: string[]) => c.forEach((x) => this.classes.add(x)), remove: (...c: string[]) => c.forEach((x) => this.classes.delete(x)), toggle: (c: string, on = !this.classes.has(c)) => { if (on) this.classes.add(c); else this.classes.delete(c) }, contains: (c: string) => this.classes.has(c) }
-  drawn: Drawn = { names: new Map(), order: [] }
+  drawn: Drawn = { names: new Map(), order: [], arcs: [] }
   addEventListener(type: string, f: (e: any) => void) { this.on.set(type, [...this.on.get(type) ?? [], f]) }
   fire(type: string, e: object) { for (const f of this.on.get(type) ?? []) f({ stopPropagation() {}, preventDefault() {}, ...e }) }
   querySelector(sel: string): El { let e = this.found.get(sel); if (!e) this.found.set(sel, e = new El()); return e }
@@ -82,7 +84,7 @@ const GARAGE: MapMarker = { x: -180, z: -60, name: 'Pacific Auto Repair', colour
 const STORE: MapMarker = { x: 190, z: 150, name: 'Northside Auto Store', colour: '#5eead4', glyph: 'M0 0', kind: 'store' }
 
 interface At { x: number; y: number; id?: number; type?: 'mouse' | 'touch'; shift?: boolean }
-/** The full map, open over a town with these places. */
+/** The full map over a town with these places, not yet open. */
 const open = (places: MapPlace[], more: Partial<MapSystemOptions> = {}) => {
   made.length = 0
   const opts = {
@@ -101,15 +103,17 @@ const open = (places: MapPlace[], more: Partial<MapSystemOptions> = {}) => {
   /** The line under the map for a mouse there. */
   const hover = (x: number, y: number) => { ahead += 50; send('pointermove', { x, y }); settle(1); return pill.hidden ? '' : pill.textContent }
   /** What a press there picks: a name of the map's, or null for a free point. Leaves nothing chosen. */
-  const picks = (x: number, y: number, type: At['type'] = 'mouse') => {
+  const picks = (x: number, y: number, type: At['type'] = 'mouse', markers: MapMarker[] = [GARAGE, STORE]) => {
     map.clearDestination(); settle(1); press(x, y, type)
-    const d = map.destination, known = [...places, GARAGE, STORE].find((p) => p.name === d?.name && p.x === d.x && p.z === d.z)
+    const d = map.destination, known = [...places, ...markers].find((p) => p.name === d?.name && p.x === d.x && p.z === d.z)
     assert.ok(d, `a press at ${x.toFixed(0)}, ${y.toFixed(0)} chooses something`)
     map.clearDestination(); settle(1)
     return known?.name ?? null
   }
   const name = (n: string): Box => { const b = drawn.names.get(n); assert.ok(b, `the name "${n}" is drawn`); return [...b] as Box }
-  return { map, stage, drawn, settle, begin, send, press, hover, picks, name }
+  /** The search results with a ring of light round them: those pointed at. */
+  const lit = () => drawn.arcs.filter((a) => a.r === 19 || a.r === 20).map(({ x, y }) => ({ x, y }))
+  return { map, stage, drawn, settle, begin, send, press, hover, picks, name, lit }
 }
 const mid = (b: Box) => (b[1] + b[3]) / 2
 type Map_ = ReturnType<typeof open>
@@ -192,8 +196,10 @@ test('a garage and a store are the same by pin and by name, by hover and by pres
   }
 })
 
+const shop = (n: string, x: number, z: number) => ({ n, c: 'service', t: 'AUTO BODY', x, z, nx: 0, nz: 1, w: 8, sw: 4, h: 3, s: 0, p: 'b', bl: 0, a: '1 Mission St' })
+
 test('a search result is picked by its name', async () => {
-  const m = await shown([]), shop = (n: string, x: number, z: number) => ({ n, c: 'service', t: 'AUTO BODY', x, z, nx: 0, nz: 1, w: 8, sw: 4, h: 3, s: 0, p: 'b', bl: 0, a: '1 Mission St' })
+  const m = await shown([])
   m.map.setPlacesData({ version: 1, frame: 'town', styles: [], plazas: [], shops: [shop('Bayview Body Works', 60, -60), shop('Mission Collision', -90, 50)] } as unknown as Parameters<typeof m.map.setPlacesData>[0])
   m.map.search('Bayview Body Works'); m.settle()
   const b = m.name('Bayview Body Works')
@@ -204,8 +210,8 @@ test('a search result is picked by its name', async () => {
 test('a finger picks a name, with room round it; a drag, a pinch, a turn and a press taken back pick nothing', async () => {
   const m = await shown(PLACES), p = PLACES[0], b = m.name(p.name), x = b[2] - 4, y = mid(b), none = (what: string) => assert.equal(m.map.destination, null, what)
   assert.equal(m.picks(x, y, 'touch'), p.name)
-  assert.equal(m.picks(x, b[3] + 9, 'touch'), p.name, 'a little below it too')
-  assert.equal(m.picks(x, b[3] + 9), null, 'where a mouse is on empty map')
+  assert.equal(m.picks(x, b[3] + 5, 'touch'), p.name, 'a little below it too')
+  assert.equal(m.picks(x, b[3] + 5), null, 'where a mouse is on empty map')
   assert.equal(m.picks(x, b[3] + 20, 'touch'), null)
   for (const type of ['mouse', 'touch'] as const) {
     m.send('pointerdown', { x, y, type }); m.send('pointermove', { x: x + 12, y, type }); m.send('pointermove', { x, y, type }); m.send('pointerup', { x, y, type })
@@ -252,4 +258,153 @@ test('another player\'s name comes before a place\'s pin under it', async () => 
   assert.equal(m.hover((b[0] + b[2]) / 2, mid(b)), 'Ada · Click to route or go to them')
   m.press((b[0] + b[2]) / 2, mid(b))
   assert.equal(m.map.destination, null, 'it is their card that opens, not a route')
+})
+
+// ── What a second reading of #3160 found ──
+const at = (x: number, y: number, r: number): DrawnTarget['pin'] => ({ x, y, r, reach: PIN_REACH })
+const landmark = (name: string, pin: DrawnTarget['pin'], box: PickBox | null): DrawnTarget => ({ target: { kind: 'place', place: place(name, 0, 0) }, pin, name: box })
+const garage = (name: string, pin: DrawnTarget['pin'], box: PickBox | null): DrawnTarget => ({ target: { kind: 'marker', marker: { ...GARAGE, name } }, pin, name: box })
+const called = (hit: MapHit | null) => hit && (hit.target.kind === 'place' ? hit.target.place.name : hit.target.kind === 'marker' ? hit.target.marker.name : hit.target.kind)
+
+test('a near miss is the nearest edge\'s, a pin\'s or a name\'s alike; the kind only settles a tie', () => {
+  // A finger a tenth of a pixel beside one garage's badge, another's name a few pixels off.
+  const beside = [garage('Near', at(100, 100, 12), null), garage('Far', at(60, 124, 12), [75, 118, 160, 134])]
+  assert.equal(called(targetAt(beside, 100, 112.1, true)), 'Near')
+  assert.equal(called(targetAt(beside, 100, 117, true)), 'Far', 'and nearer the name, the name\'s')
+  // A click just beside a landmark's dot, a garage's badge 11 px off.
+  const dot = [garage('Garage', at(100, 100, 12), null), landmark('Hall', at(128, 100, 4.8), null)]
+  assert.equal(called(targetAt(dot, 123, 100)), 'Hall')
+  assert.equal(called(targetAt(dot, 113, 100)), 'Garage')
+  const even = [landmark('Hall', at(120, 100, 5), null), garage('Garage', at(90, 100, 5), null)]
+  for (const drawn of [even, [...even].reverse()]) assert.equal(called(targetAt(drawn, 105, 100)), 'Garage')
+})
+
+/** The same look again and again with the pointer held still: what it says, and where the names are. */
+const again = (m: Map_, x: number, y: number) => Array.from({ length: 5 }, () => [m.hover(x, y), m.lit(), ...m.drawn.names].flat().join(' '))
+
+test('pointing at the same spot by a park says the same each time', async () => {
+  const park = PLACES[2], m = await shown([park, place('South Hall', park.x, park.z + 35 * M)]), still = m.name(park.name), px = W / 2 + park.x / M, py = H / 2 + park.z / M
+  for (let dy = -36; dy <= 46; dy += 3.5) for (const dx of [-24, -11, 0, 11]) {
+    const [first, ...rest] = again(m, px + dx, py + dy)
+    for (const r of rest) assert.equal(r, first, `at ${dx}, ${dy}`)
+    assert.deepEqual(m.name(park.name), still, 'its name stays where it is')
+  }
+})
+
+const SHOPS = [shop('Alpha Auto Body', 0, 0), shop('Alpha Auto Repair', 8, 5), shop('Alpha Auto Works', -5, 6), shop('Alpha Tyre House', 90, 60)]
+/** A map with three results in one badge and one alone. */
+const found = async (places: MapPlace[] = []) => {
+  const m = await shown(places)
+  m.map.setPlacesData({ version: 1, frame: 'town', styles: [], plazas: [], shops: SHOPS } as unknown as Parameters<typeof m.map.setPlacesData>[0])
+  m.map.search('Alpha'); m.settle()
+  const pin = (r: number) => { const a = m.drawn.arcs.find((c) => c.r === r); assert.ok(a, `a pin of ${r} px is drawn`); return a }
+  return { m, badge: pin(13.5), alone: pin(11.5) }
+}
+
+test('pointing at the same spot by a search result or a badge of several lights the same each time, and no name moves', async () => {
+  const { m, badge, alone } = await found()
+  for (const [pin, name] of [[badge, 'Alpha Auto Body'], [alone, 'Alpha Tyre House']] as const) {
+    m.hover(4, H - 4)
+    const still = m.name(name)
+    for (let dx = -26; dx <= 40; dx += 3.2) for (const dy of [-14.5, -9, 0, 9]) {
+      const [first, ...rest] = again(m, pin.x + dx, pin.y + dy)
+      for (const r of rest) assert.equal(r, first, `at ${dx.toFixed(1)}, ${dy} from ${name}`)
+      assert.deepEqual(m.name(name), still, `${name} stays where it is, pointed at from ${dx.toFixed(1)}, ${dy}`)
+    }
+  }
+})
+
+test('a press on a search result or a badge of several does what the hover lit', async () => {
+  const seen = new Set<string>()
+  for (const which of ['badge', 'alone'] as const) for (const [dx, dy] of [[0, 0], [13, 0], [-20, 3], [25, -4], [60, 0], [0, 23], [0, 40]]) {
+    const all = await found(), { m } = all, pin = all[which], span = m.map.camera().span
+    m.hover(pin.x + dx, pin.y + dy)
+    const lit = m.lit()
+    m.press(pin.x + dx, pin.y + dy); m.settle()
+    const d = m.map.destination, tyre = SHOPS[3]
+    const did = d && d.x === tyre.x && d.z === tyre.z ? 'alone' : !d && m.map.camera().span < span * 0.9 ? 'badge' : d ? 'free' : 'nothing'
+    assert.equal(did, lit.length === 0 ? 'free' : Math.hypot(lit[0].x - all.badge.x, lit[0].y - all.badge.y) < 1 ? 'badge' : 'alone', `${dx}, ${dy} from the ${which}`)
+    seen.add(did)
+  }
+  assert.deepEqual([...seen].sort(), ['alone', 'badge', 'free'])
+})
+
+test('opened again at once, started over or searched, the map has nothing left of the view before', async () => {
+  const p = PLACES[0], spot = (m: Map_) => { const b = m.name(p.name); return [b[2] - 2, mid(b)] as const }
+  const m = await shown(PLACES), [x, y] = spot(m)
+  m.hover(x, y)
+  m.map.toggle(false); m.map.toggle(true)
+  m.press(x, y)
+  assert.equal(m.map.destination, null, 'a press before it has drawn a thing chooses nothing')
+  m.settle()
+  const [x2, y2] = spot(m)
+  assert.equal(m.picks(x2, y2), p.name, 'and after that it does again')
+  // What was pointed at goes too: over search results a place is drawn only while it is pointed at.
+  for (const between of [() => { m.map.toggle(false); m.map.toggle(true) }, () => {}]) {
+    m.map.toggle(false); m.map.toggle(true); m.settle()
+    m.hover(...spot(m))
+    between()
+    m.map.setPlacesData({ version: 1, frame: 'town', styles: [], plazas: [], shops: SHOPS } as unknown as Parameters<typeof m.map.setPlacesData>[0])
+    m.map.search('Alpha'); m.press(x2, y2)
+    assert.equal(m.map.destination, null, 'nor does a press before the results are drawn')
+    m.settle()
+    assert.ok(m.drawn.names.has('Alpha Tyre House') && !m.drawn.names.has(p.name), 'the place pointed at before is not among the results')
+    m.map.toggle(false); await new Promise((r) => setTimeout(r, 0))
+    Object.assign(m, await shown(PLACES))
+  }
+  // Picking where to start, and the map after that.
+  const n = await shown(PLACES), chosen: string[] = [], [nx, ny] = spot(n)
+  n.hover(nx, ny)
+  n.map.openForEntry({ initial: { x: 20, z: 60, name: 'The pier' }, onSelect: (t) => { chosen.push(t.name) }, onStart() {}, onCancel() {} })
+  n.press(nx, ny)
+  assert.deepEqual(chosen, [], 'nothing of the map before is picked to start from')
+  n.settle()
+  const q = PLACES.find((k) => n.drawn.names.has(k.name))!, b = n.name(q.name)
+  n.hover(b[2] - 2, mid(b))
+  n.map.toggle(false); n.map.toggle(true)
+  n.press(b[2] - 2, mid(b))
+  assert.equal(n.map.destination, null, 'nor the other way about')
+})
+
+test('a park\'s name keeps its own room: no other place\'s name is drawn into it', async () => {
+  const park = PLACES[2]
+  for (const dy of [-34, -28, -24, -18]) for (const dx of [-6, 30, 88]) {
+    const m = await shown([park, place('Upper Hall', park.x + dx * M, park.z + dy * M)]), a = m.name(park.name), b = m.drawn.names.get('Upper Hall')
+    assert.ok((!b || a[0] >= b[2] || b[0] >= a[2] || a[1] >= b[3] || b[1] >= a[3]), `${dx}, ${dy}: ${a} and ${b}`)
+  }
+})
+
+test('a crowded phone: each touch picks the nearest thing drawn, and most of the map is still free', async () => {
+  [W, H] = [390, 844]
+  try {
+    const m0 = 2 * 384 / H
+    // Three to a screen's width and a street apart down it: as close as downtown's are at this zoom.
+    const places = Array.from({ length: 15 }, (_, i) => place(`${['Mint', 'Plaza', 'Old Exchange', 'Customs', 'Garden'][i % 5]} ${i}`, (-140 + 104 * (i % 3) + 18 * (i % 2)) * m0, (-140 + 62 * Math.floor(i / 3) + 9 * (i % 3)) * m0, i % 4 === 1 ? 'park' : 'landmark'))
+    const shops: MapMarker[] = [GARAGE, STORE].map((g, i) => ({ ...g, x: (-70 + i * 96) * m0, z: (20 - i * 92) * m0 }))
+    const m = await shown(places, { markers: () => shops })
+    const things = [...places.map((p) => ({ p, r: p.kind === 'park' ? 10.3 : 4.8, up: p.kind === 'park' ? 11.5 : 0 })), ...shops.map((p) => ({ p, r: 12, up: 18 }))].map(({ p, r, up }) => {
+      const x = W / 2 + p.x / m0, y = H / 2 + p.z / m0 - up, arc = m.drawn.arcs.find((a) => Math.hypot(a.x - x, a.y - y) < 1.5 && Math.abs(a.r - r) < 1.1)
+      assert.ok(arc, `${p.name} is drawn at ${x.toFixed()}, ${y.toFixed()}`)
+      return { name: p.name!, pin: arc, r, box: m.drawn.names.get(p.name!) ?? null }
+    })
+    /** How far a point is from the edge of each thing as it was drawn, if near enough to count. */
+    const off = (x: number, y: number) => things.map(({ name, pin, r, box }) => {
+      const d = Math.hypot(x - pin.x, y - pin.y), n = box ? Math.hypot(Math.max(box[0] - x, 0, x - box[2]), Math.max(box[1] - y, 0, y - box[3])) : Infinity
+      return { name, d: Math.min(d < PIN_REACH ? Math.max(0, d - r) : Infinity, n <= FINGER_REACH ? n : Infinity) }
+    }).sort((a, b) => a.d - b.d)
+    let free = 0, near = 0, all = 0
+    for (let y = 240; y <= 600; y += 9) for (let x = 20; x <= 370; x += 9) {
+      m.hover(4, H - 4)
+      const got = m.picks(x, y, 'touch', shops), [first] = off(x, y)
+      all++
+      if (!got) free++
+      else if (first.d > 0) near++
+      if (first.d === Infinity) { assert.equal(got, null, `${x}, ${y} is empty map`); continue }
+      const mine = off(x, y).find((t) => t.name === got)
+      assert.ok(mine && mine.d <= first.d + 0.7, `${x}, ${y}: ${got} (${mine?.d.toFixed(1)} px off) was picked, ${first.name} is ${first.d.toFixed(1)} px off`)
+      const said = m.hover(x, y), clicked = m.picks(x, y, 'mouse', shops)
+      assert.equal(things.find((t) => said === `${t.name} · Click to route`)?.name ?? null, clicked, `a mouse's hover at ${x}, ${y} says what its press picks`)
+    }
+    assert.ok(near > 20 && free / all > 0.55, `${(free / all * 100).toFixed(0)}% of it is free`)
+  } finally { [W, H] = [1280, 720] }
 })

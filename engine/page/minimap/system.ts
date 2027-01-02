@@ -329,7 +329,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     destination: null, waypoints: [], multiRoute: null, onWaypointsReorder: null,
     route: null, progress: null, lastRerouteAt: 0, pinDropAt: -10,
     wmCam, wmHeld, hoveredPlace: null, hoveredText: "", lastHoverAt: 0,
-    drawn: [], cornerMarks: [], fullMarks: [], friends: null, drag: null, pinch: null,
+    drawn: null, cornerMarks: [], fullMarks: [], friends: null, drag: null, pinch: null,
     carPlayDocked: false, glyphs,
     nearestHood,
     isMobileLayout: () => false,
@@ -344,7 +344,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     frameRouteOrPoint: () => {}, setDestination: () => null, clearDestination: () => {},
     recomputeWaypoints: () => null, setWaypoints: () => null, reorderWaypoints: () => null,
     clearWaypoints: () => {}, centerOnPlayer: () => {}, setMode: () => {},
-    snapEntryCamera: () => {}, releaseWm: () => {}, cancelEntry: () => {},
+    snapEntryCamera: () => {}, releaseWm: () => {}, forgetPointed: () => {}, cancelEntry: () => {},
     closeEntry: () => {}, openForEntry: () => {}, toggle: () => {},
     closeWorldMap: () => {}, handleWorldMapKey: () => false,
     buildWmCamera: () => mmCamScratch,
@@ -729,6 +729,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (state) {
       if (s.isOpen) {
         s.isOpen = false
+        s.forgetPointed()
         wmHeld.clear()
         wmRoot.classList.remove('open', 'kbd-open')
         wmRoot.removeAttribute('data-kbd')
