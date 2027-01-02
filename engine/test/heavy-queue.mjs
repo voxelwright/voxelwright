@@ -1105,15 +1105,126 @@ try {
     check(size < 5 * 1024 * 1024 && w.code === 0 && /the end/.test(w.out), `a job's 24 MB of output is kept as ${(size / 1048576).toFixed(1)} MB, its end still shown`)
   }
 
-  // ── A job whose runner ends with no exit record is lost, never done ──
+  // ── A job whose runner and job end with no exit record is lost, never done ──
   {
     const { home, env } = fresh(); homes.push(home)
-    const job = submit(env, ['cpu', '--', process.execPath, '-e', 'setTimeout(() => {}, 1500)'])
-    await sleep(700)
-    process.kill(job.runnerPid, 'SIGKILL')
+    const file = join(home, 'lost.txt'), job = submit(env, ['cpu', ...marker(file, 'lost', 60_000)])
+    await begun(file, 'lost')
+    const { exec, jobPid } = JSON.parse(readFileSync(join(home, '.village', 'heavy', 'tickets', `${job.id}.json`), 'utf8'))
+    for (const pid of [job.runnerPid, exec.pid, -jobPid]) process.kill(pid, 'SIGKILL')
     const w = heavy(env, ['wait', job.id, '--max', '20'])
     const [e] = log(home)
-    check(e?.how?.startsWith('lost') && e.code === null && w.code !== 0 && w.code !== 124, `a job whose runner was killed is logged lost, and wait fails (${e?.how}, exit ${w.code})`)
+    check(e?.how?.startsWith('lost') && e.code === null && w.code !== 0 && w.code !== 124, `a job killed with its runner is logged lost, and wait fails (${e?.how}, exit ${w.code})`)
+  }
+
+  // ── A runner that is killed (out of memory) leaves no flock that starts its job later, with no runner and on a GPU turn that is anyone's (#3004) ──
+  {
+    const until = async (ok, ms = 20_000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await sleep(25); return ok() }
+    const ticketOf = (home, id) => join(home, '.village', 'heavy', 'tickets', `${id}.json`)
+    const read = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null } }
+    const records = (home, id) => log(home).filter((e) => e.id === id)
+    /** Everything in the queue's folder, as it is. */
+    const files = (home) => { const dir = join(home, '.village', 'heavy'); return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => { const at = join(f.parentPath, f.name); return `${at} ${statSync(at).mtimeMs} ${readFileSync(at, 'utf8')}` }).sort() }
+    /** A job that waits for heavy.lock, which another has, and whose runner is then killed. */
+    const orphan = async (cls) => {
+      const { home, env } = fresh(); homes.push(home)
+      const lock = join(home, '.village', 'heavy.lock'), ran = join(home, 'ran.txt')
+      writeFileSync(lock, '')
+      // (In a group of its own: what flock runs has the lock too.)
+      const holder = spawn('flock', [lock, 'sleep', '60'], { stdio: 'ignore', detached: true })
+      const release = () => { try { process.kill(-holder.pid, 'SIGKILL') } catch { /* gone */ } }
+      try {
+        await until(() => spawnSync('flock', ['-n', lock, 'true']).status === 1)
+        const job = submit(env, [cls, '--label', 'orphan', '--', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(ran)}, 'ran')`])
+        // (Asked of the system and not of the ticket, so that a heavy.ts that does not note it is tested too.)
+        let flock = 0
+        await until(() => (flock = Number(spawnSync('pgrep', ['-P', String(job.runnerPid), '-x', 'flock'], { encoding: 'utf8' }).stdout)) > 0)
+        await until(() => read(ticketOf(home, job.id))?.locker, 2000)
+        const ticket = read(ticketOf(home, job.id)), told = readFileSync(`/proc/${flock}/environ`, 'utf8').split('\0')
+        check(ticket?.lockAsked > 0 && !ticket.exec && flock > 0 && ticket.locker?.pid === flock && !!ticket.locker.start, `${cls}: the ticket of a job that waits for heavy.lock names its flock (${JSON.stringify(ticket?.locker)}, pid ${flock})`)
+        check(told.includes(`VW_HEAVY_JOB=${job.id}`) && told.includes(`VW_HEAVY_CLASS=${cls}`), `${cls}: and that flock names its job`)
+        process.kill(job.runnerPid, 'SIGKILL')
+        check(await until(() => !alive(job.runnerPid)) && alive(flock), `${cls}: it outlives its killed runner`)
+        return { home, env, job, flock, ran, release, held: () => alive(holder.pid) }
+      } catch (e) { release(); throw e }
+    }
+
+    // The lock comes free before anyone looks at the queue: only files are read until the end.
+    for (const cls of ['cpu', 'gpu']) {
+      const { home, job, flock, ran, release } = await orphan(cls)
+      release()
+      const gone = await until(() => !alive(flock), 15_000)
+      await sleep(300)
+      const found = records(home, job.id)
+      check(gone && !existsSync(ran), `${cls}: with its runner gone the job does not start as the lock comes free`)
+      check(!existsSync(ticketOf(home, job.id)) && found.length === 1 && found[0].how === 'lost: its runner ended before the job started' && found[0].code === null && found[0].started === null, `${cls}: and is logged lost once, its ticket gone (${found.map((e) => `${e.how}, exit ${e.code}`).join()})`)
+      check(readFileSync(job.log, 'utf8').includes(`heavy: ${job.id} runner is gone; not starting job\n`), `${cls}: its output says why`)
+    }
+
+    // Or someone does, while another still has the lock.
+    for (const [what, args, how] of [['cancel', (id) => ['cancel', id, '--reason', 'runner died'], 'cancelled'], ['a look at the queue', () => ['status'], 'lost: its runner and job ended without finishing it']]) {
+      const { home, env, job, flock, ran, release, held } = await orphan('cpu')
+      try {
+        const before = files(home)
+        const live = spawnSync(process.execPath, ['--input-type=module', '-e', `import { liveTickets } from ${JSON.stringify(HEAVY)}; console.log(liveTickets({ readOnly: true }).length)`], { env, encoding: 'utf8' })
+        await sleep(200)
+        check(live.stdout === '0\n' && isDeepStrictEqual(files(home), before) && alive(flock), `a read-only look passes over the dead job, and changes and stops nothing (${live.stdout.trim()} live)`)
+        const r = heavy(env, args(job.id)), gone = await until(() => !alive(flock), 5000), found = records(home, job.id)
+        check(r.code === 0 && gone && held(), `${what} stops the flock of a dead runner while another has the lock`)
+        check(found.length === 1 && found[0].how === how && !existsSync(ticketOf(home, job.id)) && !existsSync(ran), `${what} takes the job out, logged once (${found.map((e) => e.how).join()})`)
+      } finally { release() }
+    }
+
+    // The number is another process's by now, or may be: that one is left alone.
+    {
+      const { home, env } = fresh(); homes.push(home)
+      const other = spawn('sleep', ['60'], { stdio: 'ignore', detached: true })
+      try {
+        mkdirSync(dirname(ticketOf(home, 'x')), { recursive: true })
+        for (const [id, start, args] of [['reused', '1', ['cancel', 'reused']], ['unsure', null, ['cancel', 'unsure']], ['reused-lost', '1', ['status']]]) {
+          writeFileSync(ticketOf(home, id), JSON.stringify({ id, kind: 'cpu', cls: 'cpu', label: id, prio: 0, exclusive: false, alone: false, worktree: home, cwd: home, argv: ['true'], submitted: Date.now() - 60_000, state: 'running', runner: { pid: 2 ** 30, start: null }, locker: { pid: other.pid, start } }))
+          heavy(env, args)
+          await sleep(100)
+          check(records(home, id).length === 1 && other.exitCode === null && other.signalCode === null, `${id}: a process that is not known to be the job's flock is not stopped`)
+        }
+      } finally { other.kill('SIGKILL') }
+    }
+
+    // Killed while the job runs: the job goes on, and its own process logs how it ended.
+    for (const [label, ends, args, want] of [
+      ['ok', 'process.exit(0)', null, { how: 'ok', code: 0 }],
+      ['fails', 'process.exit(3)', null, { how: 'failed', code: 3 }],
+      ['cancelled', '', (id) => ['cancel', id, '--reason', 'enough'], { how: 'cancelled', code: 143, cancelReason: 'enough' }],
+      // (A scan that stepped aside: see `cpuScan`.)
+      ['yields', `require('fs').writeFileSync(require('path').join(process.env.TMPDIR, '..', 'yield.json'), '{}'); process.exit(76)`, null, { how: 'lost: its runner ended before its scan was over', code: null }],
+    ]) {
+      const { home, env } = fresh(); homes.push(home)
+      const go = join(home, 'go'), job = submit(env, ['cpu', '--label', label, '--', process.execPath, '-e', `setInterval(() => { if (require('fs').existsSync(${JSON.stringify(go)})) { ${ends} } }, 25)`])
+      await until(() => { const t = read(ticketOf(home, job.id)); return t?.exec && t.jobPid && alive(t.exec.pid) && alive(t.jobPid) })
+      const { exec } = read(ticketOf(home, job.id))
+      process.kill(job.runnerPid, 'SIGKILL')
+      await until(() => !alive(job.runnerPid))
+      if (args) heavy(env, args(job.id))
+      else writeFileSync(go, '')
+      await until(() => !alive(exec.pid))
+      const found = records(home, job.id), { how, code, cancelReason } = found[0] ?? {}
+      check(found.length === 1 && isDeepStrictEqual({ how, code, ...(cancelReason && { cancelReason }) }, want) && !existsSync(ticketOf(home, job.id)), `${label}: a job whose runner was killed as it ran is logged once, as it ended, its ticket gone (${found.map((e) => `${e.how}, exit ${e.code}`).join()})`)
+    }
+
+    // The runner is slow to note its flock, which has the lock at once: what the job's own process writes is not lost.
+    {
+      const { home, env } = fresh(); homes.push(home)
+      const hook = join(home, 'slow-note.mjs'), file = join(home, 'slow-note.txt')
+      writeFileSync(hook, `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'
+        const rename = fs.renameSync
+        fs.renameSync = (from, to) => { if (process.argv[2] === '_run' && JSON.parse(fs.readFileSync(from, 'utf8')).locker) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); rename(from, to) }
+        syncBuiltinESMExports()\n`)
+      const job = submit({ ...env, NODE_OPTIONS: `--import=${hook}` }, ['cpu', ...marker(file, 'noted', 1500)])
+      await begun(file, 'noted')
+      await sleep(1200)
+      const t = read(ticketOf(home, job.id)), [e] = await logged(home, 1)
+      check(t?.locker?.pid > 0 && t.exec?.pid > 0 && t.jobPid > 0 && t.started > 0 && e?.how === 'ok' && e.started === t.started, `runner and job do not overwrite each other's part of the ticket (${JSON.stringify({ locker: t?.locker?.pid, exec: t?.exec?.pid, jobPid: t?.jobPid })})`)
+    }
   }
 
   // ── The record: host, data root, requirements, inputs and outputs with sha256 and how they compare, times apart ──
