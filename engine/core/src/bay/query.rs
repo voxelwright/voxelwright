@@ -4879,16 +4879,13 @@ fn building_number([a, b, c, d]: [i32; 4]) -> u64 {
     h(a) ^ h(b).rotate_left(16) ^ h(c).rotate_left(32) ^ h(d).rotate_left(48)
 }
 
-/// The building that what is over a column is made for, as `building_at` numbers it: the one it is in, or outside every outline the
-/// one whose sills, hoods and awnings reach out there. (A reconstruction's lot is asked last: nothing is made round it.)
+/// The building whose sills, hoods and awnings reach out over a column that is in none, as `building_at` numbers it. (Nothing is
+/// made round a lot that a reconstruction stands on.)
 pub(crate) fn building_out_to(x: i32, z: i32) -> Option<u64> {
-    if let Some(inside) = building_at(x, z) {
-        return Some(inside);
-    }
     let [x, _, z] = crate::world_source::origin().local_to_pack(x, 0, z);
     let [a, b, c, d] = STATE.with(|st| state_with_ref(&st.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
-        let (bi, _) = p.outline_idx(x, z, false).or_else(|| p.outline_idx(x, z, true))?;
+        let (bi, _) = p.outline_idx(x, z, false)?;
         let b = &p.buildings[bi];
         Some([b.low[0], b.low[1], b.high[0], b.high[1]])
     }))?;

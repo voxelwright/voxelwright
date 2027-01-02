@@ -1058,9 +1058,9 @@ pub(super) fn building_of(x: i32, z: i32) -> Option<u64> {
     }
     if crate::bay::on() { crate::bay::building_at(x, z) } else { None }
 }
-/// The same, and outside every building the one whose sills, hoods and awnings reach out there (`bay::building_out_to`).
+/// Outside every building: the one whose sills, hoods and awnings reach out there.
 pub(super) fn building_out_to(x: i32, z: i32) -> Option<u64> {
-    building_of(x, z).or_else(|| if crate::bay::on() { crate::bay::building_out_to(x, z) } else { None })
+    if crate::bay::on() { crate::bay::building_out_to(x, z) } else { None }
 }
 #[cfg(test)]
 thread_local! { pub(super) static TEST_BUILDINGS: std::cell::RefCell<Vec<([i32; 4], u64)>> = const { std::cell::RefCell::new(Vec::new()) }; }
