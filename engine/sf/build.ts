@@ -3,6 +3,7 @@
 // its kept living things. Any host of plain files serves it: no page server, no world's process, no helper.
 //
 //   node sf/build.ts [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--br-only releases/,bay/] [--place reflink,link,copy] [--fast [--reuse <an earlier build>]] [--names]
+//   node sf/build.ts --help    every flag; one it does not have, or one without its value, exits 2 before anything is cleared (#3004)
 //
 // `--place` says how the release's files and their Brotli copies may reach the output, first choice first
 // (sf/release-files.ts, #2423): sharing blocks with ~/.village where the disk can, else hard-linked, else copied. Write
@@ -234,7 +235,73 @@ export function walkSfModules(engineRoot = root, options: WalkSfOptions = {}): S
   return { pageModules, modules, emitted, missing, outsideEngine, nodeImports }
 }
 
+const USAGE = `usage: node engine/sf/build.ts [--out <dir>] [--fast [--reuse <dir>]] [options]
+
+Builds the San Francisco realm as a static folder. It CLEARS its output folder first, unless --fresh-out is given.
+
+Output:
+  --out <dir>               where to build (default engine/dist-sf; a folder that is a symlink is refused)
+  --fresh-out               refuse an output folder that exists, instead of clearing it
+  --fast                    for local QA, never a release: links the release's files, compresses nothing; needs its own --out
+  --reuse <dir>             with --fast: link the release's files from this earlier build of the same release
+  --place <ways>            how release files reach the output, first choice first (default ${WAYS.join(',')})
+  --quality <n>             Brotli quality (default 11)
+  --br-only <prefixes>      write Brotli copies only under these folders, e.g. releases/,bay/
+  --no-packs                do not write the stream packs
+  --no-bundle               write each module by itself instead of bundling
+  --names                   keep function names in the bundle, to read a CPU profile
+
+Core:
+  --browser-core            ship the slim browser core (the default without --fast)
+  --full-core               ship engine/page/core.wasm as it is (the default with --fast)
+
+The city's release (default: the staged pin):
+  --staged <dir>            another staged sf folder
+  --from <dir>              make the release from this full_run.py output
+  --far <far.json>          the far model for a release made here
+  --far-folder <dir>        the far model for a release that has none
+  --graphs <dir>            the street graphs
+  --street-manifest <file>  a release manifest for street life and cars
+  --placed-things <module>  check what the place holds at a height of its own
+  --road-material <file>    a compiled roadFinish binding
+  --houses <file>           a trial's generated buildings, never shipped
+  --traits <file>           a trial's building traits, never shipped
+
+Cars:
+  --car <record.json>       the kept car's shelf record
+  --extra-car <record.json> with --fast: one more baked car (repeatable)
+  --sculpted-dir <dir>      sculpted car packages (repeatable)
+  --wheel <file>            a wheel pack (repeatable)
+  --wheels-dir <dir>        a folder of wheel packs (repeatable)
+
+  --help, -h                print this and build nothing`
+// (`--names` is read by bundle.ts.)
+const FLAGS = ['--fast', '--browser-core', '--full-core', '--fresh-out', '--no-bundle', '--no-packs', '--names']
+const VALUES = ['--out', '--from', '--far', '--staged', '--quality', '--place', '--reuse', '--road-material', '--placed-things', '--street-manifest', '--houses', '--traits', '--far-folder', '--graphs', '--car', '--br-only']
+const REPEATED = ['--extra-car', '--sculpted-dir', '--wheel', '--wheels-dir']
+/** What is wrong with the command line, or null. */
+const argProblem = (given: string[]): string | null => {
+  const seen = new Set<string>()
+  for (let i = 0; i < given.length; i++) {
+    const a = given[i]
+    if (FLAGS.includes(a)) continue
+    // (Gone, and refused by name in main. It took a file.)
+    if (a === '--buildings') { if (given[i + 1] && !given[i + 1].startsWith('-')) i++; continue }
+    if (!VALUES.includes(a) && !REPEATED.includes(a)) return a.startsWith('-') ? `unknown option "${a}"` : `unexpected argument "${a}"`
+    const value = given[++i]
+    if (!value || value.startsWith('-')) return `${a} needs a value${value ? `, not "${value}"` : ''}`
+    if (seen.has(a) && !REPEATED.includes(a)) return `${a} is given twice`
+    seen.add(a)
+  }
+  return null
+}
+
 async function main(): Promise<void> {
+// Before anything is read or cleared: an unknown flag used to start the build, which empties its output (#3004).
+const given = process.argv.slice(2)
+if (given.includes('--help') || given.includes('-h')) { console.log(USAGE); return }
+const problem = argProblem(given)
+if (problem) { console.error(`sf/build: ${problem} (see node engine/sf/build.ts --help)`); process.exit(2) }
 const arg = <F extends string | null | undefined = undefined>(name: string, fallback?: F): string | F => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback as F }
 // (A relative --out is taken from where the command is run, as --reuse and --from are.)
 const out = arg('out', null) ? resolve(arg('out')!) : join(root, 'dist-sf')

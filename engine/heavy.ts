@@ -41,7 +41,7 @@
 // outside the queue held during a GPU job. The first GPU job never waits for GPU memory: `wait-vram` does, holding nothing.
 //
 // A job starts beside others only while the machine has the main memory for it: what `--ram` says, else the most it
-// took in its last three runs under the same label, else its kind's guess. Three browsers each with a city in them
+// took in the last three runs of the same command (`ramCommandKey`) under the same label, else its kind's guess. Three browsers each with a city in them
 // starved each other on a 32 GB machine while the card stood at 30%, so lanes took the whole card with `--exclusive`.
 //
 // `--exclusive` keeps the job's own class (GPU or CPU) to itself, `--alone` the whole queue: for what is timed, or
@@ -66,7 +66,7 @@ export interface JobFile { path: string; equal: 'byte' | 'content' | 'pixels'; a
 interface Process { pid: number; start: string | null }
 /** What a job needs of a host: see `requirements`. */
 interface Requirements { node: string; webgpu: boolean; peakRamMb: number | null }
-/** Where a job's `ramMb` came from: `--ram`, what runs of its label took before, or its kind's guess. */
+/** Where a job's `ramMb` came from: `--ram`, what runs of its command and label took before, or its kind's guess. */
 export type RamSource = 'flag' | 'history' | 'default'
 /** A job that is waiting or runs, as its ticket file has it. Times are ms since 1970. What is optional comes as the job goes on, or is not in the ticket of an older heavy.ts. */
 export interface Ticket {
@@ -239,7 +239,7 @@ const VRAM_STARVE_MS = 120_000
 
 /**
  * What each kind runs (paths in this worktree, so a job runs the submitting checkout's code), on which class, and the
- * main memory it is taken to need until a run of its label has been measured (one page with the city in it: 5 GB).
+ * main memory it is taken to need until a run of its command and label has been measured (one page with the city in it: 5 GB).
  */
 export const KINDS: Record<string, Kind> = {
   bake: { cls: 'cpu', vramMb: 0, ramMb: 3072, argv: (args) => [...script('engine/sf/workbench.ts')(['bake', ...args]), '--offline'] },
@@ -488,11 +488,130 @@ export function ramBudget(live: Ticket[], cfgOrOverlap: boolean | Partial<Config
   const reservedToComeMb = live.filter((o) => o.state === 'running').reduce((s, o) => s + ramToCome(o, now, heldRam), 0)
   return { freeMb: ram.freeMb, headroomMb, reservedToComeMb, availableForNewMb: ram.freeMb - headroomMb - reservedToComeMb }
 }
-/** The most a job of this label took in its last three measured runs, or null. */
-const ramBefore = (kind: string, label: string) => {
-  const seen = label ? readLog().filter((e) => e.kind === kind && e.label === label && e.peakRamMb).slice(-3).map((e) => e.peakRamMb!) : [] // (those that say none were left out)
+/** Where the options that begin at `from` end: past each word that starts with `-`, the word after one of `valued` too, and a `--`; or at one that `stop` matches. */
+function pastOptions(argv: readonly string[], from: number, valued: ReadonlySet<string>, stop?: RegExp) {
+  let i = from
+  for (; i < argv.length && argv[i].startsWith('-') && !stop?.test(argv[i]); i++) {
+    if (argv[i] === '--') return i + 1
+    if (valued.has(argv[i])) i++
+  }
+  return i
+}
+/** Commands that only run another one, with their options whose value is the next word. */
+const WRAPPERS = new Map<string, ReadonlySet<string>>([
+  ['env', new Set(['-u', '--unset', '-C', '--chdir'])],
+  ['timeout', new Set(['-s', '--signal', '-k', '--kill-after'])],
+  ['nice', new Set(['-n', '--adjustment'])],
+  ['nohup', new Set()],
+])
+/** env's option that holds a command, or the beginning of one, in one word: its value, or none where that is the next word. */
+const ENV_SPLIT = /^(?:-[iv0]*S|--split-string(?:=|$))([^]*)$/
+/** Options of npm, pnpm and yarn that say which package is meant, each by one name. */
+const PACKAGE_OPTIONS = new Map([['--prefix', '--prefix'], ['-C', '--prefix'], ['--dir', '--prefix'], ['--cwd', '--prefix'], ['-w', '--workspace'], ['--workspace', '--workspace'], ['-F', '--filter'], ['--filter', '--filter']])
+const PACKAGE_VALUE = new Set(['--loglevel', '--cache', '--registry', '--userconfig'])
+const CARGO_VALUE = new Set(['--color', '--manifest-path', '--config', '-C', '-Z'])
+const PYTHON_VALUE = new Set(['-W', '-X', '--check-hash-based-pycs'])
+
+/** node's script, or the text it runs in place of one. Its options are read as `nodeScript` reads them, but text is kept: two of them are two jobs. */
+function nodeKey(argv: readonly string[]) {
+  let test = false
+  for (let i = 1; i < argv.length; i++) {
+    if (argv[i] === '--') return ['node', argv[i + 1]]
+    if (!argv[i].startsWith('-') || argv[i] === '-') return ['node', argv[i]]
+    const option = argv[i].replace(/^--[^=]+/, (name) => name.replaceAll('_', '-')), inline = /^(-e|-pe?|--eval|--print|--run)(?:=([^]*))?$/.exec(option)
+    if (inline) return ['node', inline[1] === '--run' ? '--run' : inline[1].includes('p') ? '-p' : '-e', inline[2] ?? argv[i + 1]]
+    if (option === '--test') test = true
+    if (NODE_VALUE.has(option) || option === '--max-old-space-size') i++
+  }
+  return ['node', test ? '--test' : undefined]
+}
+/** A package's script, and which package: `npm run check` is another job with another `--prefix`. npm takes its own options after the script too. */
+function packageKey(name: string, argv: readonly string[]) {
+  const where: string[] = [], words: string[] = []
+  const wanted = () => (/^run(?:-script)?$/.test(words[0] ?? '') ? 2 : 1)
+  for (let i = 1; i < argv.length && argv[i] !== '--' && (name === 'npm' || words.length < wanted()); i++) {
+    if (!argv[i].startsWith('-')) { if (words.length < wanted()) words.push(argv[i]); continue }
+    const eq = argv[i].indexOf('='), option = eq < 0 ? argv[i] : argv[i].slice(0, eq), which = name === 'pnpm' && option === '-w' ? undefined : PACKAGE_OPTIONS.get(option) // (pnpm's -w is its root, and has no value)
+    const value = eq >= 0 ? argv[i].slice(eq + 1) : which || PACKAGE_VALUE.has(option) ? argv[++i] : undefined
+    if (which && value) where.push(which, value)
+  }
+  return [name, ...where, ...words]
+}
+/** A shell's script, or its `-c` command: the first word after all its options (`-euo pipefail -c` has both an option's value and a `-c`). */
+function shellKey(name: string, argv: readonly string[]) {
+  let i = 1, command = false
+  for (; i < argv.length && /^[-+]./.test(argv[i]); i++) {
+    if (argv[i] === '--') { i++; break }
+    if (argv[i].startsWith('--')) { if (argv[i] === '--rcfile' || argv[i] === '--init-file') i++; continue }
+    if (argv[i].startsWith('-') && argv[i].includes('c')) command = true
+    i += argv[i].match(/[oO]/g)?.length ?? 0
+  }
+  return [name, command ? '-c' : undefined, argv[i]]
+}
+function pythonKey(name: string, argv: readonly string[]) {
+  for (let i = 1; i < argv.length; i++) {
+    const inline = /^-[bBdEhiIOPqsSuvVx]*([cm])([^]*)$/.exec(argv[i])
+    if (inline) return [name, `-${inline[1]}`, inline[2] || argv[i + 1]]
+    if (argv[i] === '--') return [name, argv[i + 1]]
+    if (!argv[i].startsWith('-') || argv[i] === '-') return [name, argv[i]]
+    if (PYTHON_VALUE.has(argv[i])) i++
+  }
+  return [name]
+}
+/**
+ * What tells one piece of work from another under one label (a ticket's number is given to all of its jobs, #3004): the
+ * program and its script, subcommand or inline text, without the options of that, so `sf-map.mjs --dist a` and
+ * `--dist b` are one. Null where there is no command.
+ */
+export function ramCommandKey(argv: readonly string[] | null | undefined): string | null {
+  // (A log line is taken as it was read: its words may be anything.)
+  if (!Array.isArray(argv) || !argv.every((w) => typeof w === 'string')) return null
+  let words: readonly string[] = argv
+  // (Each turn drops a wrapper or a -S, so it ends.)
+  for (let valued; (valued = WRAPPERS.get(basename(words[0] ?? ''))) !== undefined;) {
+    const wrapper = basename(words[0])
+    let i = pastOptions(words, 1, valued, wrapper === 'env' ? ENV_SPLIT : undefined)
+    const split = wrapper === 'env' ? ENV_SPLIT.exec(words[i] ?? '') : null
+    if (split) {
+      const text = split[1] || (words[i + 1] ?? '')
+      // (What env would unquote or expand is kept as it is.)
+      if (/["'\\$#]/.test(text)) return `env -S ${text}`
+      words = ['env', ...text.split(/\s+/).filter(Boolean), ...words.slice(split[1] ? i + 1 : i + 2)]
+      continue
+    }
+    if (wrapper === 'env') while (words[i]?.includes('=')) i++
+    words = words.slice(wrapper === 'timeout' ? i + 1 : i)
+  }
+  const name = basename(words[0] ?? '')
+  if (!name) return null
+  let key: (string | undefined)[]
+  if (name === 'node') key = nodeKey(words)
+  else if (/^(?:npm|pnpm|yarn)$/.test(name)) key = packageKey(name, words)
+  else if (name === 'cargo') key = [name, words[pastOptions(words, words[1]?.startsWith('+') ? 2 : 1, CARGO_VALUE)]]
+  else if (/^(?:bash|sh|zsh)$/.test(name)) key = shellKey(name, words)
+  else if (/^python[\d.]*$/.test(name)) key = pythonKey(name, words)
+  else key = [name, words.slice(1).find((w) => !w.startsWith('-'))]
+  return key.filter(Boolean).join(' ')
+}
+/**
+ * What the last three measured runs of this command under this kind and label took, MB. Runs of other commands say
+ * nothing of it. Lines without a command are asked only where no line has one; without `argv`, all runs of the label count.
+ * A command that has no key has no history, and a line of one is passed over.
+ */
+function recentPeaks(kind: string, label: string, entries: LogEntry[], argv: readonly string[] | null | undefined, goodOnly = false) {
+  if (!label) return []
+  const runs = eachJob(entries, []).entries.flatMap((e) => e.kind === kind && e.label === label && e.peakRamMb != null && e.peakRamMb > 0
+    ? [{ key: ramCommandKey(e.argv), bare: !e.argv?.length, good: e.code === 0 && e.how === 'ok', peakMb: e.peakRamMb }] : [])
+  const want = ramCommandKey(argv), keyed = runs.some((r) => r.key !== null)
+  const own = !argv?.length ? runs : want === null ? [] : runs.filter((r) => (keyed ? r.key === want : r.bare))
+  return own.filter((r) => r.good || !goodOnly).slice(-3).map((r) => r.peakMb)
+}
+/** The most this command took in its last three measured runs under this label, or null. */
+export function ramHistoryMb(kind: string, label: string, entries: LogEntry[], argv?: readonly string[] | null) {
+  const seen = recentPeaks(kind, label, entries, argv)
   return seen.length ? Math.max(...seen) : null
 }
+const ramBefore = (kind: string, label: string, argv: readonly string[]) => (label ? ramHistoryMb(kind, label, readLog(), argv) : null)
 
 /** Appends one finished job to the log, with its times, and why it was cancelled if that was said. */
 const logJob = (t: Ticket, code: number | null, how: string, cancelReason?: string) => {
@@ -773,7 +892,7 @@ function submit(kind: string, args: string[], { prio = 'normal', label = '', vra
   if (vramMb !== null && (!Number.isFinite(Number(vramMb)) || Number(vramMb) < 0)) throw new Error(`--vram must be a non-negative number of MB, not "${vramMb}"`)
   const resolvedVram = vramMb !== null ? Number(vramMb) : (k.vramMb ?? 0)
   if (ramMb !== null && (!Number.isFinite(Number(ramMb)) || Number(ramMb) < 0)) throw new Error(`--ram must be a non-negative number of MB, not "${ramMb}"`)
-  const histRam = ramMb === null ? ramBefore(kind, label) : null
+  const histRam = ramMb === null ? ramBefore(kind, label, argv) : null
   const ticket: Ticket = {
     id, kind, cls: k.cls, prio: PRIO[prio], label, vramMb: resolvedVram, ramMb: ramMb !== null ? Number(ramMb) : histRam ?? k.ramMb, ramSource: ramMb !== null ? 'flag' : histRam !== null ? 'history' : 'default', exclusive: !!(exclusive || alone), alone: !!alone,
     host: LOCAL_HOST, dataRoot: DATA_ROOT, requires: requirements(kind, label, k.cls),
@@ -1144,10 +1263,11 @@ async function waitFor(id: string, maxMs = Infinity, full = false) {
       // (One that failed may have ended before it took what it needs.)
       const ramNote = ended.how === 'ok' && ended.code === 0 ? ramOverReserveAdvice(ended.ramMb, ended.peakRamMb, ended.ramSource ?? null) : null
       if (ramNote) {
-        const { reservedMb, peakMb, unusedMb, suggestedMb } = ramNote, flag = ramNote.ramSource === 'flag'
-        const fix = flag ? `${ended.label ? 'omit --ram to auto-size or ' : ''}pass --ram ${suggestedMb}`
+        const { reservedMb, peakMb, unusedMb, suggestedMb } = ramNote, flag = ramNote.ramSource === 'flag', history = ramNote.ramSource === 'history'
+        const fix = history ? `${ended.label ? `from recent peaks of --label ${ended.label}; ` : ''}pass --ram ${suggestedMb} or use a distinct --label if the workload changed`
+          : flag ? `${ended.label ? 'omit --ram to auto-size or ' : ''}pass --ram ${suggestedMb}`
           : `${ended.label ? `future runs with --label ${ended.label} auto-size from recent peaks, or ` : ''}pass --ram ${suggestedMb}${ended.label ? '' : ' or a --label to auto-size'}`
-        await print(`heavy: note: reserved ${reservedMb} MB RAM${flag ? ' (--ram)' : ''}, peaked at ${peakMb} MB (${unusedMb} MB unused; ${fix})\n`)
+        await print(`heavy: note: reserved ${reservedMb} MB RAM${flag ? ' (--ram)' : history ? ' (history)' : ''}, peaked at ${peakMb} MB (${unusedMb} MB unused; ${fix})\n`)
       }
       // (A reader that has gone, as in `| head`, had what it wanted.)
       if (printFailed && codeOf(printFailed) !== 'EPIPE') throw new Error(`could not print all of the output of ${id} (exit ${ended.code}): ${printFailed.message}; log ${log}`)
@@ -1339,11 +1459,10 @@ export function ramOverReserveAdvice(reservedMb: number | null | undefined, peak
   if (!positive(reservedMb) || !positive(peakMb) || reservedMb - peakMb < 2048 || reservedMb < peakMb * 1.5) return null
   return { reservedMb, peakMb, unusedMb: reservedMb - peakMb, suggestedMb: Math.ceil((peakMb * 1.2) / 100) * 100, ramSource }
 }
-/** The same of a `--ram` as it is submitted, by the most that the last three good runs of its kind and label took. */
-export function submitRamAdvice(kind: string, label: string, explicitRamMb: number | null | undefined, entries: LogEntry[]) {
+/** The same of a `--ram` as it is submitted, by the most that the last three good runs of its command (`argv`, if given), kind and label took. */
+export function submitRamAdvice(kind: string, label: string, explicitRamMb: number | null | undefined, entries: LogEntry[], argv?: readonly string[] | null) {
   if (!label || !Number.isFinite(explicitRamMb) || (explicitRamMb ?? 0) <= 0) return null
-  const last3 = eachJob(entries, []).entries.flatMap((e) =>
-    e.kind === kind && e.label === label && e.code === 0 && e.how === 'ok' && e.peakRamMb != null && e.peakRamMb > 0 ? [e.peakRamMb] : []).slice(-3)
+  const last3 = recentPeaks(kind, label, entries, argv, true)
   const recentPeakMb = Math.max(...last3), advice = ramOverReserveAdvice(explicitRamMb, recentPeakMb, 'flag')
   return advice && { ...advice, recentPeakMb, samples: last3.length }
 }
@@ -2393,7 +2512,7 @@ async function main() {
   const { cls, vramMb } = KINDS[kind]
   const cfg = readConfig(), liveBefore = liveTickets({ readOnly: true })
   const full = cls === 'gpu' ? submitVramAdvice(cls, opts.vram !== undefined ? Number(opts.vram) : vramMb, cfg.vramHeadroomMb, liveBefore, probeGpuVram()) : null
-  const ramGiven = opts.ram !== undefined, label = opts.label ?? '', measured = ramGiven && ramBefore(kind, label) !== null
+  const ramGiven = opts.ram !== undefined, label = opts.label ?? '', cmdArgv = KINDS[kind].argv(rest), measured = ramGiven && ramBefore(kind, label, cmdArgv) !== null
   const ramBeforeSubmit = ramGiven ? probeRam() : null, heldBefore = ramGiven ? readHeldRam(liveBefore) : undefined
   const job = submit(kind, rest, {
     prio: opts.prio ?? 'normal', label: opts.label ?? '',
@@ -2402,7 +2521,7 @@ async function main() {
   })
   console.log(JSON.stringify(job))
   // On stderr: what is read from stdout is the job alone.
-  const pre = ramGiven ? submitRamAdvice(kind, opts.label ?? '', Number(opts.ram), readLog()) : null
+  const pre = ramGiven ? submitRamAdvice(kind, opts.label ?? '', Number(opts.ram), readLog(), cmdArgv) : null
   if (pre) console.error(`heavy: note: --ram ${pre.reservedMb} MB for ${kind} ${opts.label} is ${(pre.reservedMb / pre.peakMb).toFixed(1)}x its recent peak (${pre.peakMb} MB); omit --ram to auto-size or pass --ram ${pre.suggestedMb}`)
   else if (ramGiven) {
     const budgetNote = submitBudgetAdvice(kind, label, Number(opts.ram), { exclusive: !!opts.exclusive, alone: !!opts.alone }, liveBefore, cfg, ramBeforeSubmit, Date.now(), heldBefore, measured)

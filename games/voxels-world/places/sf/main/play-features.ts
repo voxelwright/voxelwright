@@ -40,6 +40,7 @@ import { introPlant } from '../intro/plant.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
+import { clockHour } from '../../../../../engine/page/weather.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { MapSystem, MapSystemOptions } from '../../../../../engine/page/minimap.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
@@ -421,7 +422,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     phoneOs = createPhone({
       hud: over,
       input: controls,
-      hour: () => deps.getHour() ?? 12,
+      hour: () => clockHour(deps.getHour()),
       engaged: () => first?.engaged ?? true,
       driving: () => Boolean(alive.riding && (alive.riding.controls ?? 'drive') === 'drive'),
       blocked: () => Boolean(document.documentElement.classList.contains('mack-scene') ||

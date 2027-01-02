@@ -78,11 +78,12 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
   const knockPerson = (p: Person, impulse: V3, hit: HitOrBlast, opts?: HitOptions) => {
     const seed = p.seed, existing = limp.get(seed), poseNow = getRagdolls().poseFor(seed)
     const out = existing?.ko || getRagdolls().isKnockedOut(seed)
-    // If a KO'd ragdoll sat unhit past `bodies/mod.rs::RAGDOLL_RETIRE` (30 s), drop its stale id so a follow-up shot respawns where it lies.
+    // If a KO'd ragdoll lay there for some 30 s, when the core lets it go (`RAGDOLL_RETIRE`), a follow-up shot makes a new one where it lies.
+    // (Taken out, and not only forgotten: what else struck it since had the core keep it, and the new one was made into it.)
     if (existing && existing.age >= 29) {
       // A new one is made on its feet. One too weak to fell it would leave them standing.
       if (out && poseNow && Math.hypot(...impulse) < RAGDOLL_KNOCKDOWN_IMPULSE) return
-      getRagdolls().forget(seed)
+      getRagdolls().release(seed)
     }
     const token = ++limpToken
     folkRise.stop(seed)

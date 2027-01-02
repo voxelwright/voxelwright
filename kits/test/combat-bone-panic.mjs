@@ -171,6 +171,26 @@ console.log('2. Directional bone impulses, HitReaction stagger, multi-shot downe
     sawHitReaction && maxPelvisJump < 1.5 && settledIds.includes(npcLimb),
     `rifle forearm shot triggers HitReaction stagger (maxJump=${maxPelvisJump.toFixed(2)} cells, no sky launch) and recovers to Locomotion`,
   )
+  // Their ragdoll stood on there unseen for half a minute after that, and the next one made for them was pushed aside by it.
+  const left = advanceAndReadPoses(core).length
+  const staggers = async () => {
+    const way = []
+    await ctrlStagger.onHitOrBlast(npcLimb, [bx, gy, bz], limbImpact.impulse, limbImpact.bone, callbacks, { enableReflexes: false })
+    for (let i = 0; i < 60; i++) {
+      ctrlStagger.ingestPoses(advanceAndReadPoses(core))
+      const p = ctrlStagger.poseFor(npcLimb)
+      if (p) way.push([...p.pelvisPos])
+    }
+    return way
+  }
+  const once = await staggers(), again = await staggers()
+  core.world_forget()
+  const alone = await staggers()
+  const apart = (a, b) => a.length !== b.length ? Infinity : Math.max(...a.map((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1], p[2] - b[i][2])))
+  check(
+    left === 0 && alone.length > 5 && apart(once, alone) < 0.01 && apart(again, alone) < 0.01,
+    `who has staggered leaves no body behind (${left}), and struck again there they stagger as if for the first time (${apart(once, alone).toFixed(2)} and ${apart(again, alone).toFixed(2)} cells apart)`,
+  )
 
   // 2b. Center-mass knockdown + follow-up shot hitting actual fallen bone capsules and pushing the lying body.
   core.world_forget()

@@ -3366,3 +3366,86 @@ test('the recording tools say that a headless session has to be mirrored, and an
   assert.match(tool('game_record_start').description, /mirror: true.*solid black/)
   assert.match(read('engine/studio/game-hub.ts'), /bootStudio\(\{[^\n]*canvas: document\.querySelector\('body > canvas:not\(\[data-hw-overlay="mirror"\]\)'\)/)
 })
+
+// Both builds ran when asked for help or given a flag they do not have, and the SF one empties its output first (#3004).
+// With no PATH but an empty folder, a build that starts anyway finds no rustc, cargo or git.
+const buildAsked = (t) => {
+  const dir = scratch(t), bin = join(dir, 'bin'), home = join(dir, 'home'), kept = join(dir, 'kept')
+  for (const made of [bin, home, kept]) mkdirSync(made)
+  writeFileSync(join(kept, 'sentinel'), 'kept')
+  const { CI: _ci, SF_BUILDINGS: _buildings, VW_CORE_SYMBOLS: _symbols, VW_REQUIRE_WASM_OPT: _opt, ...env } = process.env
+  const run = (script, args) => node([join(ROOT, script), ...args], { cwd: dir, env: { ...env, PATH: bin, HOME: home, VW_CORE_CACHE: join(dir, 'cache') } })
+  const untouched = (said) => {
+    assert.deepEqual(readdirSync(dir).sort(), ['bin', 'home', 'kept'], said)
+    assert.deepEqual([readdirSync(home), readdirSync(kept), readFileSync(join(kept, 'sentinel'), 'utf8')], [[], ['sentinel'], 'kept'], said)
+  }
+  return { dir, kept, run, untouched }
+}
+
+test('core/build.ts prints its help and refuses a wrong command line before it builds anything (#3004)', (t) => {
+  const { dir, run, untouched } = buildAsked(t), out = join(dir, 'core.wasm')
+  for (const args of [['--help'], ['-h'], ['--release', '--help', '--out', out], ['--bogus', '-h'], ['--out', '--help']]) {
+    const r = run('engine/core/build.ts', args), said = `${args.join(' ')}: ${r.stderr}`
+    assert.deepEqual([r.status, r.stderr], [0, ''], said)
+    for (const flag of ['--dev', '--fast', '--release', '--browser', '--symbols', '--out <path>', '--no-cache', '--help, -h', 'CI', 'VW_CORE_SYMBOLS', 'VW_CORE_CACHE', 'VW_REQUIRE_WASM_OPT']) assert.ok(r.stdout.includes(flag), `${flag} is not in the usage`)
+    untouched(said)
+  }
+  for (const [args, why] of [
+    [['--bogus', '--out', out], /unknown option "--bogus".*--help/], [['-x'], /unknown option "-x"/], [[`--out=${out}`], /unknown option "--out=/],
+    [['stray'], /unexpected argument "stray".*--help/], [['--out', out, 'stray'], /unexpected argument "stray"/],
+    [['--out'], /--out requires a file path.*--help/], [['--out', ''], /--out requires a file path/], [['--out', '--fast'], /--out requires a file path, not "--fast"/],
+    [['--out', out, '--out', out], /--out is given twice/], [['--dev', '--release', '--out', out], /at most one of --dev, --fast, --release \(got --dev, --release\)/],
+  ]) {
+    const r = run('engine/core/build.ts', args), said = `${args.join(' ')}: ${r.stderr}`
+    assert.deepEqual([r.status, r.stdout], [2, ''], said)
+    assert.match(r.stderr, why)
+    untouched(said)
+  }
+})
+
+test('sf/build.ts prints its help and refuses a wrong command line before it clears its output (#3004)', (t) => {
+  const { dir, kept, run, untouched } = buildAsked(t), sf = 'engine/sf/build.ts'
+  // (Without --out it is engine/dist-sf that is asked about, in a linked worktree a symlink.)
+  for (const args of [['--help'], ['-h'], ['--out', kept, '--help'], ['--bogus', '--out', kept, '-h'], ['--out', '--help']]) {
+    const r = run(sf, args), said = `${args.join(' ')}: ${r.stderr}`
+    assert.deepEqual([r.status, r.stderr], [0, ''], said)
+    for (const flag of ['--out <dir>', '--fast', '--fresh-out', '--reuse <dir>', '--help, -h']) assert.ok(r.stdout.includes(flag), `${flag} is not in the usage`)
+    untouched(said)
+  }
+  for (const [args, why] of [
+    [['--bogus', '--out', kept], /unknown option "--bogus".*--help/], [['-x', '--out', kept], /unknown option "-x"/],
+    [['stray', '--out', kept], /unexpected argument "stray".*--help/], [['--out', kept, '--fast', 'stray'], /unexpected argument "stray"/],
+    [['--out'], /--out needs a value.*--help/], [['--out', ''], /--out needs a value/], [['--out', '--fast'], /--out needs a value, not "--fast"/],
+    [['--quality', '--out', kept], /--quality needs a value, not "--out"/], [['--out', kept, '--placed-things'], /--placed-things needs a value/],
+    [['--out', kept, '--wheel'], /--wheel needs a value/], [['--out', kept, '--out', join(dir, 'other')], /--out is given twice/],
+  ]) {
+    const r = run(sf, args), said = `${args.join(' ')}: ${r.stderr}`
+    assert.deepEqual([r.status, r.stdout], [2, ''], said)
+    assert.match(r.stderr, why)
+    untouched(said)
+  }
+  // The old command keeps its own answer, with the file it took and without.
+  for (const args of [['--buildings', '--out', kept], ['--buildings', 'selection.json', '--out', kept]]) {
+    const r = run(sf, args)
+    assert.equal(r.status, 1, r.stderr)
+    assert.match(r.stderr, /--buildings and SF_BUILDINGS are gone/)
+    untouched(args.join(' '))
+  }
+})
+
+test('sf/build.ts knows every flag it and its bundler read, and its help names each (#3004)', (t) => {
+  const { kept, run } = buildAsked(t), code = read('engine/sf/build.ts'), sources = code + read('engine/sf/bundle.ts')
+  const asked = new Set([...sources.matchAll(/\barg\('([a-z-]+)'/g)].map(([, name]) => `--${name}`))
+  for (const [, flag] of sources.matchAll(/(?:argv\.(?:includes|indexOf)\(|\ba === )'(--[a-z-]+)'/g)) asked.add(flag)
+  asked.delete('--buildings')
+  assert.ok(asked.size >= 27, `only ${asked.size} flags were found in the source`)
+  const usage = run('engine/sf/build.ts', ['--help']).stdout
+  const all = [...asked]
+  for (const flag of all) assert.match(usage, new RegExp(`^  ${flag}\\b`, 'm'), `${flag} is not in the usage`)
+  // Each takes its place in a good command line: what stops this one is the old --buildings, which comes after the flags are read.
+  const values = all.filter((flag) => new RegExp(`^  ${flag} <`, 'm').test(usage) && !['--out', '--place', '--sculpted-dir', '--wheels-dir'].includes(flag))
+  const plainFlags = all.filter((flag) => !new RegExp(`^  ${flag} <`, 'm').test(usage))
+  const r = run('engine/sf/build.ts', ['--out', kept, '--place', 'copy', ...plainFlags, ...values.flatMap((flag) => [flag, 'x']), '--extra-car', 'y', '--wheel', 'y', '--buildings'])
+  assert.equal(r.status, 1, r.stderr)
+  assert.match(r.stderr, /are gone/)
+})

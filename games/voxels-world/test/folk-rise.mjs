@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { runDrivewaySim, yawQuat } from '../../../kits/test/driveway.mjs'
 import { read } from '../../../engine/page/told.ts'
 import { strikePedestrians } from '../../../engine/page/vehicle-pedestrian.ts'
-import { canBrace, createWasmRagdollCallbacks, RagdollLiveController, raycastFolkBones, resolveShotImpact } from '../../../engine/page/ragdoll-live.ts'
+import { createWasmRagdollCallbacks, RagdollLiveController, raycastFolkBones, resolveShotImpact } from '../../../engine/page/ragdoll-live.ts'
 import { BONE, RAGDOLL_MODE, poseToLimbTransforms } from '../../../engine/page/ragdoll-bridge.ts'
 import { RISES, roomToStand } from '../../../kits/characters/character-rise.ts'
 import { createAnimInstance, stepCharacterAnim } from '../../../kits/characters/character-anim.ts'
@@ -59,7 +59,7 @@ async function struck({ speed = V, drives = () => speed, parks = null, seconds =
   }, async ({ core, car, fy, step, view, alive, street }) => {
     streetNow = street
     if (!occupied) { alive.riding = null; alive.left = car }
-    const callbacks = { ...createWasmRagdollCallbacks(core), ragdollRemove: (id) => core.ragdoll_remove(id) }
+    const callbacks = createWasmRagdollCallbacks(core)
     const { knockByVehicle } = knocks(limp, rise, live, callbacks)
     const advance = () => {
       const words = core.bodies_advance(DT)
@@ -92,16 +92,13 @@ async function struck({ speed = V, drives = () => speed, parks = null, seconds =
       await Promise.resolve(); await Promise.resolve()
       advance()
       rise.step()
-      // A blast between two pictures knows them only as they were last drawn.
-      if (rise.rises(seed)) assert.ok(!canBrace(list.find((q) => q.seed === seed), live, limp), 'nor for one whose ragdoll has just let go')
       const were = new Map(list.map((q) => [q.seed, [...q.at]]))
       list = step(DT)
       for (let k = 0; k < asks; k++) list = step(0)
       for (const q of list) if (q.seed !== seed && were.has(q.seed) && q.walking > 0.5) others.push({ t: time - hit, pace: q.pace, goes: far(q.at, were.get(q.seed)) / DT, doing: q.activity, running: q.running })
       const p = list.find((q) => q.seed === seed), pose = live.poseFor(seed), up = rise.drawn(seed)
       assert.ok(p, 'the street keeps them while they are down')
-      if (up) assert.ok(!canBrace(gettingUp(p, up), live, limp), 'a blast makes no second body for somebody getting up')
-      else if (pose) assert.ok(canBrace(p, live, limp), 'and one who lies there braces')
+      if (up) assert.ok(!pose, 'whoever is getting up has no ragdoll any more, for a blast to have them cover themselves')
       if (Number.isNaN(hit)) continue
       const state = up ? 'up' : limp.has(seed) ? 'down' : 'walks'
       // Where their hips are on the ground, as far as one can tell: the ragdoll's, then the rise's place.
@@ -309,7 +306,8 @@ console.log('8. Who does not get up yet, or at all')
     // Knocked out for half a minute, with no body left in the world, and a blast too weak to fell anybody. The one made
     // for them stood there, was up again at once, and walked off.
     const made = [], out = new RagdollLiveController(), lies = new Map([[7, { age: 29.5, ko: true, token: 1, at: [0, 2, 0] }]])
-    const mover = { ragdollSpawn: () => (made.push(made.length + 1), made.length), ragdollHit: () => true, onSettled: (seed) => lies.delete(seed) }
+    const there = new Set()
+    const mover = { ragdollSpawn: () => (made.push(made.length + 1), there.add(made.length), made.length), ragdollHit: () => true, ragdollRemove: (id) => { there.delete(id) }, onSettled: (seed) => lies.delete(seed) }
     const bones = Array(13).fill([0.5, 0.5, -0.5, 0.5]), row = (id, mode) => ({ id, mode, pelvisPos: [0, 2, 0], missingLimbs: 0, bones })
     const { knock } = knocks(lies, { rises: () => false, stop() {} }, out, mover, null, new Map([[7, { seed: 7, at: [0, 0, 0], yaw: 0 }]]))
     const blast = async (power, mode) => { knock([20, 2, 0], 40, power); for (let k = 0; k < 8; k++) await Promise.resolve(); out.ingestPoses([row(made.length, mode)], DT) }
@@ -322,6 +320,7 @@ console.log('8. Who does not get up yet, or at all')
       if (power === 4) assert.equal(out.poseFor(7)?.mode, RAGDOLL_MODE.FullRagdoll, 'nor stands up in a weak one')
     }
     assert.equal(made.length, 2, 'a strong one throws them again')
+    assert.deepEqual([...there], [2], 'and not with the old one still lying in the new')
     ok('who is knocked out stays so, however long they have lain there')
   }
   {

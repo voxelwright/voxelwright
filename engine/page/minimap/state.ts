@@ -8,11 +8,12 @@ import type { SheetSnap } from "../world-map-ui.ts"
 import type { MapData, MapPlace } from "../nav-data.ts"
 import type { PlacesPayload } from "../places-data.ts"
 import type {
-  CornerMark, DestMeta, EntryPickOptions, FullMark, EntryPickTarget, MapDiveState, MapMarker, MapSystemOptions,
+  CornerMark, DestMeta, EntryPickOptions, FullMark, EntryPickTarget, MapDiveState, MapSystemOptions,
   MapWaypoint, StreetLabel,
 } from "./types.ts"
 import type { glyphSprites } from "./helpers.ts"
 import type { MapFriends } from "./friends.ts"
+import type { DrawnTarget } from "./pick.ts"
 
 export interface WmCamState {
   cx: number; cz: number; yaw: number; tilt: number; span: number; extrude: number
@@ -163,14 +164,12 @@ export interface MapShared {
   hoveredPlace: MapPlace | null
   hoveredText: string
   lastHoverAt: number
-  lastWmVP: Float32Array | null
-  projectedPlaces: { place: MapPlace; x: number; y: number }[]
+  /** What the full map drew in its last frame that can be picked, in the order drawn (pick.ts, #3160). Empty until it has drawn one since it was opened or shows other things. */
+  drawn: DrawnTarget[]
   /** The marks of the other players and of the player's own car, as each map last drew them (#2447). */
   cornerMarks: CornerMark[]
   fullMarks: FullMark[]
   friends: MapFriends | null
-  projectedMarkers: { marker: MapMarker; x: number; y: number }[]
-  northBtnPos: { x: number; y: number; r: number } | null
   drag: MapDragState | null
   pinch: MapPinchState | null
   carPlayDocked: boolean
@@ -205,6 +204,8 @@ export interface MapShared {
   setMode: (mode: '2d' | '3d') => void
   snapEntryCamera: (target: EntryPickTarget) => void
   releaseWm: () => void
+  /** What was drawn and what was pointed at are of no more use: the map closes, opens for something else, or shows other things. */
+  forgetPointed: () => void
   cancelEntry: () => void
   closeEntry: () => void
   openForEntry: (options: EntryPickOptions) => void

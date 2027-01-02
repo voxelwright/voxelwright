@@ -6,7 +6,6 @@ import {
   type RagdollPoseRecord, type RagdollRenderPose, type Vec3,
 } from './ragdoll-bridge.ts'
 import type { CombatSound } from './sound/combat.ts'
-import type { Person } from './people.ts'
 
 /** Linear impulse threshold (`kg * cells/s`) above which `ragdoll.rs::apply_hit` forces `FullRagdoll`. */
 export const RAGDOLL_KNOCKDOWN_IMPULSE = 450
@@ -495,12 +494,6 @@ function emptyReflexState(): RagdollReflexState {
   }
 }
 
-/** Whether somebody braces against a blast that misses them. Not whoever is getting up, from the moment their ragdoll is
- * taken out of the world: another would be made for them, and lie there once they stood. `limp` knows them before they are
- * drawn so, as a blast may come between two pictures. */
-export const canBrace = (p: Pick<Person, 'seed'> & { readonly [K in 'inCar' | 'gettingUp' | 'ragdollPose']?: unknown }, ragdolls: Pick<RagdollLiveController, 'poseFor'>, limp: { has(seed: number): boolean }): boolean =>
-  !p.inCar && !p.gettingUp && (Boolean(ragdolls.poseFor(p.seed)) || !p.ragdollPose && !limp.has(p.seed))
-
 export class RagdollLiveController {
   private byNpc = new Map<number, Actor>()
   private byRagdoll = new Map<number, Actor>()
@@ -678,20 +671,13 @@ export class RagdollLiveController {
     return true
   }
 
-  /** Triggers a PD blast-cover survival pose for an NPC near a detonation (#601). */
-  async onNearbyBlast(
-    npcId: number,
-    npcPos: Readonly<Vec3>,
-    blastPos: Readonly<Vec3>,
-    intensity: number,
-    mover: RagdollMoverCallbacks,
-    yaw?: number,
-  ): Promise<boolean> {
-    if (!Number.isFinite(intensity) || intensity <= 0) return false
-    const clamped = Math.min(1, Math.max(0.15, intensity))
-    const resolved = await this.ensureActor(npcId, npcPos, mover, undefined, yaw)
-    if (!resolved) return false
-    const { actor, id } = resolved
+  /** Somebody who is drawn as their ragdoll covers themselves near a detonation (#601). Nobody else gets a body for it
+   * (#1405): standing, it was never drawn, and the next blow met it where they had been when the blast went off, or, once
+   * the core had let it go, met nothing. */
+  async onNearbyBlast(npcId: number, blastPos: Readonly<Vec3>, intensity: number): Promise<boolean> {
+    const actor = this.byNpc.get(npcId)
+    if (!actor?.pose || !Number.isFinite(intensity) || intensity <= 0) return false
+    const clamped = Math.min(1, Math.max(0.15, intensity)), { mover, ragdollId: id } = actor
     const from: Vec3 = [blastPos[0], blastPos[1], blastPos[2]]
     const durationMs = Math.round((450 + 750 * clamped))
     actor.reflex.coverFrom = from
@@ -770,8 +756,9 @@ export class RagdollLiveController {
       }
       if (!actor.ko && record.mode === RAGDOLL_MODE.Locomotion && !record.missingLimbs) {
         this.setActiveReflex(actor, RAGDOLL_REFLEX.None)
-        this.byNpc.delete(actor.npcId)
-        this.byRagdoll.delete(record.id)
+        // They walk on, and their ragdoll does not stay: it stood there unseen for half a minute, in the way of a car and
+        // of the next one made for them (#1405).
+        this.release(actor.npcId)
         actor.mover.onSettled?.(actor.npcId, pose)
         continue
       }
@@ -877,7 +864,7 @@ export type RagdollWasmCore =
   Partial<Pick<
     CoreFullExports,
     | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
-    | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_active_reflex' | 'ragdoll_spawn_drawn' | 'edits_room' | 'memory'
+    | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_remove' | 'ragdoll_active_reflex' | 'ragdoll_spawn_drawn' | 'edits_room' | 'memory'
   >>
 
 function toReflexKind(code: number): RagdollReflexKind {
@@ -913,6 +900,7 @@ export function createWasmRagdollCallbacks(
     ragdollReleaseGrab: (id, hand) =>
       core.ragdoll_release_grab ? core.ragdoll_release_grab(id, hand) !== 0 : false,
     ragdollStandUp: (id) => (core.ragdoll_stand_up ? core.ragdoll_stand_up(id) !== 0 : false),
+    ragdollRemove: (id) => { core.ragdoll_remove?.(id) },
     ragdollActiveReflex: (id) => (core.ragdoll_active_reflex ? toReflexKind(core.ragdoll_active_reflex(id)) : RAGDOLL_REFLEX.None),
   }
 }
