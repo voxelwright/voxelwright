@@ -73,6 +73,8 @@ async function scene() {
   for (let i = 0, was = -1, same = 0; i < 900 && same < 20; i++) { await frames(1, 0.05); const now = debug().parked; same = now === was && now ? same + 1 : 0; was = now }
   /** They stand at a place, and so does the eye; `null`: not known to stand anywhere, as just after getting out. */
   const stand = (x: number, z: number) => { feet = [x, GROUND, z]; eye = [x, 60, z] }
+  /** The eye goes somewhere and nobody knows their feet: driving, fast travel, an arrest. */
+  const carried = (x: number, z: number) => { feet = null; eye = [x, 60, z] }
   const parked = () => st.snapshot(X0 + 1600, Z, 4000).filter((c) => c.kind === 'parked')
   const body = (t: Thing) => bodies.get(t)!
   /** Walks up to the parked car nearest a place, and waits for its body. */
@@ -99,7 +101,7 @@ async function scene() {
     await frames(gap)
     if (t.alive) { stand(body(t).at[0], body(t).at[2] + 18); await frames(30) }
   }
-  return { st, alive, things, vanished, carved, frames, stand, parked, body, walkUp, getIn, getOut }
+  return { st, alive, things, vanished, carved, frames, stand, carried, parked, body, walkUp, getIn, getOut }
 }
 
 test('in and out without driving, with no feet for some frames: the same car is where it was, and can be got into again', async () => {
@@ -184,6 +186,23 @@ test('a car left far behind is still put away', async () => {
 test('a parked car nobody got into still sleeps when they walk on, and keeps its place', async () => {
   const s = await scene(), { c, t } = await s.walkUp(X0 + 1600)
   s.stand(c.x - 400, c.z + 18); await s.frames(30)
+  assert.ok(!t.alive, 'its body is put away')
+  assert.ok(s.parked().some((p) => p.id === c.id && p.x === c.x && p.z === c.z), 'and it is drawn asleep where it stood')
+})
+
+test('a car left behind is put away by where the eye is, when nobody knows their feet', async () => {
+  const s = await scene(), { c, t } = await s.walkUp(X0 + 1600)
+  await s.getIn(t)
+  await s.getOut(t)
+  s.carried(c.x - DRIVEN * 0.9, c.z); await s.frames(30)
+  assert.ok(t.alive, 'not while it is near enough to be seen')
+  s.carried(c.x - DRAWN * 1.6, c.z); await s.frames(30)
+  assert.ok(!t.alive && s.vanished.includes(t))
+})
+
+test('a parked car nobody got into sleeps as soon as they have no feet, and keeps its place', async () => {
+  const s = await scene(), { c, t } = await s.walkUp(X0 + 1600)
+  s.carried(c.x, c.z + 18); await s.frames(5)
   assert.ok(!t.alive, 'its body is put away')
   assert.ok(s.parked().some((p) => p.id === c.id && p.x === c.x && p.z === c.z), 'and it is drawn asleep where it stood')
 })
