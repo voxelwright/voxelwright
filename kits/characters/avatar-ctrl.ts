@@ -768,13 +768,19 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
 
   let backupInFlight = false
   let backupStartedAt = 0
+  let primaryPhase: 'primary' | 'handoff' | 'backup' | 'done' = wantsAnyPlayer ? 'primary' : 'done'
+  let primaryRetrySleeping = false
+  let primaryAttemptStartedAt = 0
   let ensureCallCount = 0
 
   let resolvePlayerEquipped!: () => void
   const phase1PlayerEquippedPromise = wantsAnyPlayer
     ? new Promise<void>((resolve) => { resolvePlayerEquipped = resolve })
     : Promise.resolve()
-  const markPlayerEquippedSettled = () => { resolvePlayerEquipped?.() }
+  const markPlayerEquippedSettled = () => {
+    primaryPhase = 'done'
+    resolvePlayerEquipped?.()
+  }
 
   const phase1PlayerPromise: Promise<void> = wantsAnyPlayer
     ? (async () => {
@@ -832,9 +838,15 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
           for (let attempt = 0; attempt < maxAttempts; attempt++) {
             if (!stillMine() || !isCurrentRenderer(r) || isDesiredEquipped()) return null
             if (attempt > 0) {
-              await sleep(retryDelayMs)
+              primaryRetrySleeping = true
+              try {
+                await sleep(retryDelayMs)
+              } finally {
+                primaryRetrySleeping = false
+              }
               if (!stillMine() || !isCurrentRenderer(r) || isDesiredEquipped()) return null
             }
+            primaryAttemptStartedAt = performance.now()
             try {
               const loaded = await r.load(slug, { timeoutMs: charFetchMs, maxTotalMs: charFetchMaxTotalMs, slotMode: 'decode-only' })
               if (!stillMine() || !isCurrentRenderer(r) || isDesiredEquipped()) return null
@@ -859,12 +871,20 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
           return null
         })().finally(() => { primarySettled = true })
 
-        // Wait for primary player: stay patient up to `slowLinkMaxMs` while bytes are actively arriving,
-        // or immediately fall back to `style-c` at `playerGateWaitMs` if truly stalled with zero progress (#3286).
+        // Wait for primary player: stay patient up to `slowLinkMaxMs` while bytes are actively arriving
+        // (or while sleeping/connecting for a retry attempt), or fall back to `style-c` at `playerGateWaitMs`
+        // if truly stalled with zero progress (#3286).
+        const primaryHeaderGraceMs = Math.min(8_000, Math.max(50, Math.floor(playerGateWaitMs * 0.65)))
         const racedPrimary = await waitProgressAware(primaryP, {
           baseWaitMs: playerGateWaitMs,
           maxWaitMs: slowLinkMaxMs,
-          isActive: () => Boolean(stillMine() && isCurrentRenderer(r) && r.hasActiveProgress?.([slug], playerGateWaitMs)),
+          isActive: () => {
+            if (!stillMine() || !isCurrentRenderer(r)) return false
+            if (primaryRetrySleeping) return true
+            if (r.hasActiveProgress?.([slug], playerGateWaitMs)) return true
+            if (primaryAttemptStartedAt > 0 && performance.now() - primaryAttemptStartedAt < primaryHeaderGraceMs) return true
+            return false
+          },
         })
         if (!stillMine() || !isCurrentRenderer(r)) {
           markPlayerEquippedSettled()
@@ -879,9 +899,11 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
           return
         }
         primaryLeftGate = true
+        primaryPhase = 'handoff'
 
         // Primary failed early OR truly stalled with zero progress: load & equip the smaller animated backup (`style-c`)
         // so the loader finishes promptly without hanging (#3286).
+        primaryPhase = 'backup'
         const backupInfo = await startBackupLoad()
         if (!stillMine() || !isCurrentRenderer(r)) {
           markPlayerEquippedSettled()
@@ -1041,15 +1063,16 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     const raceWithBudget = <T>(work: Promise<T>): Promise<'done' | 'timeout'> => raceWithLimit(work, remainingMs())
 
     // 1. Wait for the player to be equipped (primary or backup) plus manifest & optional npcAvatar.
-    // On healthy slow links (1.6–4 Mbps), extend up to `effectiveSlowLinkMaxMs` while primary or backup
-    // is actively receiving bytes so the Retry card NEVER fires on a live download (#3286).
-    const playerProgressIds = [primaryPlayerSlug, backupPlayerSlug].filter((s): s is string => Boolean(s))
+    // Follow Phase 1's state directly instead of racing Phase 1's own stall/retry/handoff poll (#3286):
+    // Phase 1 bounds its own primary wait (`playerGateWaitMs` idle / `slowLinkMaxMs` total) and hands off cleanly to `style-c`.
     const backupHeaderGraceMs = Math.min(8_000, Math.max(50, Math.floor(playerGateWaitMs * 0.65)))
     const isPlayerActivelyDownloading = (): boolean => {
-      if (!wantsAnyPlayer || hasEquippedPlayer() || !renderer || isDetached()) return false
-      if (renderer.hasActiveProgress?.(playerProgressIds, playerGateWaitMs)) return true
-      // Brief grace window when primary just stalled mid-download and handed off to backup so backup can receive headers.
-      if (backupInFlight && backupStartedAt > 0 && performance.now() - backupStartedAt < backupHeaderGraceMs) return true
+      if (!wantsAnyPlayer || hasEquippedPlayer() || isDetached()) return false
+      if (primaryPhase === 'primary' || primaryPhase === 'handoff') return true
+      if (primaryPhase === 'backup') {
+        if (backupPlayerSlug && renderer?.hasActiveProgress?.([backupPlayerSlug], playerGateWaitMs)) return true
+        if (backupInFlight && backupStartedAt > 0 && performance.now() - backupStartedAt < backupHeaderGraceMs) return true
+      }
       return false
     }
     const p1Equipped = await waitProgressAware(

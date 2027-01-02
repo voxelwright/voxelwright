@@ -868,6 +868,8 @@ try {
         readonly stallSlugs?: ReadonlySet<string>
         readonly fail503Slugs?: ReadonlySet<string>
         readonly stallAfterBytes?: Readonly<Record<string, number>>
+        readonly resetOnceAtBytes?: Readonly<Record<string, number>>
+        readonly stepMs?: number
       },
     ) => {
       const bytesPerMs = (mbps * 1_000_000) / 8 / 1_000
@@ -882,14 +884,24 @@ try {
       const active = new Set<ActiveTransfer>()
       const abortedSlugs: string[] = []
       const startedSlugs: string[] = []
+      const resetDone = new Set<string>()
       let ticker: ReturnType<typeof setTimeout> | null = null
-      const STEP_MS = 250
+      const STEP_MS = opts?.stepMs ?? 250
       const pump = () => {
         ticker = null
         if (active.size === 0) return
         const share = Math.max(1, Math.floor((bytesPerMs * STEP_MS) / active.size))
         for (const t of [...active]) {
           if (t.closed) { active.delete(t); continue }
+          const resetAt = opts?.resetOnceAtBytes?.[t.slug]
+          if (resetAt !== undefined && !resetDone.has(t.slug) && t.offset >= resetAt) {
+            resetDone.add(t.slug)
+            t.closed = true
+            active.delete(t)
+            t.cleanup()
+            try { t.controller.error(new TypeError('connection reset')) } catch { /* already closed */ }
+            continue
+          }
           const freezeAt = opts?.stallAfterBytes?.[t.slug]
           if (freezeAt !== undefined && t.offset >= freezeAt) continue
           const capOffset = freezeAt !== undefined ? Math.min(t.bytes.byteLength, freezeAt) : t.bytes.byteLength
@@ -999,6 +1011,10 @@ try {
       readonly stallSlugs?: ReadonlySet<string>
       readonly fail503Slugs?: ReadonlySet<string>
       readonly stallAfterBytes?: Readonly<Record<string, number>>
+      readonly resetOnceAtBytes?: Readonly<Record<string, number>>
+      readonly stepMs?: number
+      readonly gatePollMs?: number
+      readonly clockStepMs?: number
     }) => {
       setBudgetTier(cfg.phone ? 'phone' : 'desktop')
       const origTimeout = AbortSignal.timeout
@@ -1006,6 +1022,8 @@ try {
         stallSlugs: cfg.stallSlugs,
         fail503Slugs: cfg.fail503Slugs,
         stallAfterBytes: cfg.stallAfterBytes,
+        resetOnceAtBytes: cfg.resetOnceAtBytes,
+        stepMs: cfg.stepMs,
       })
       const { device } = createTrackingDevice()
       const march = makeMockMarch(device)
@@ -1041,7 +1059,7 @@ try {
         })
         const gate = createBootGate({
           enabled: true,
-          pollMs: 250,
+          pollMs: cfg.gatePollMs ?? 250,
           stageTimeoutMs: cfg.phone ? 45_000 : 30_000,
           worldTimeoutMs: 90_000,
           getSpawnCenterCells: () => [0, 17, 0],
@@ -1073,11 +1091,12 @@ try {
         let snap: Awaited<typeof runP> | null = null
         let settledAtMs = -1
         void runP.then((s) => { snap = s; settledAtMs = fakeNow })
-        const maxSteps = Math.ceil((cfg.maxVirtualMs ?? 150_000) / 250)
+        const tickMs = cfg.clockStepMs ?? 250
+        const maxSteps = Math.ceil((cfg.maxVirtualMs ?? 150_000) / tickMs)
         for (let step = 0; step < maxSteps && snap === null; step++) {
-          fakeNow += 250
-          mock.timers.tick(250)
-          await flushAsync(6)
+          fakeNow += tickMs
+          mock.timers.tick(tickMs)
+          await flushAsync(tickMs < 100 ? 4 : 6)
         }
         const finalAvatar = avatar.status().playerAvatar
         realFolk.prepare(folkTarget, folkView, fakeNow / 1000)
@@ -1288,6 +1307,77 @@ try {
         && midStall.settledAtMs > 15_000 && midStall.settledAtMs <= 30_000,
       `10k mid-stream stall (1 MB then 0 bytes): inactivity timeout aborts player-one & equips style-c (stage=${midStall.snap?.stage}, avatar=${midStall.finalAvatar}, at=${midStall.settledAtMs} ms, aborts=${JSON.stringify(midStall.abortedSlugs)})`,
     )
+
+    // 10l: Mid-download stall AFTER base budget across poll offsets with 90 ms network chunks -> Phase 1 falls back to style-c with 0 false Retry cards!
+    {
+      const stallCases = [
+        { name: 'desktop-4mbps-5mb', mbps: 4.0, phone: false, bytes: 5 * MB },
+        { name: 'desktop-2.4mbps-4mb', mbps: 2.4, phone: false, bytes: 4 * MB },
+        { name: 'phone-2.4mbps-6mb', mbps: 2.4, phone: true, bytes: 6 * MB },
+      ] as const
+      const offsets = [0, 30, 70, 130, 210]
+      let failures = 0
+      const failNotes: string[] = []
+      for (const sc of stallCases) {
+        for (const offsetMs of offsets) {
+          const r = await runBootGateBandwidthScenario({
+            mbps: sc.mbps,
+            phone: sc.phone,
+            worldStageMs: offsetMs,
+            stallAfterBytes: { 'player-one': sc.bytes },
+            stepMs: 90,
+            gatePollMs: 40,
+            clockStepMs: 20,
+          })
+          const ok = Boolean(r.snap?.stage === 'ready' && r.snap.ready && !r.requiredFailureCalled)
+            && r.finalAvatar === 'style-c' && r.finalClaim === 'skinned'
+          if (!ok) {
+            failures++
+            failNotes.push(`${sc.name}@${offsetMs}ms:${r.snap?.stage}/${r.finalAvatar}@${r.settledAtMs}ms`)
+          }
+        }
+      }
+      check(
+        failures === 0,
+        `10l post-budget mid-download stalls (90 ms chunks across ${stallCases.length * offsets.length} offset runs) fall back to style-c with 0 false Retry cards (failures=${failures}${failNotes.length ? ' [' + failNotes.slice(0, 4).join(', ') + ']' : ''})`,
+      )
+    }
+
+    // 10m: One-time connection reset at 8 MB AFTER base budget across poll offsets -> Phase 1 retry equips player-one with 0 false Retry cards!
+    {
+      const resetCases = [
+        { name: 'desktop-2.4mbps-reset-90ms', mbps: 2.4, phone: false, stepMs: 90 },
+        { name: 'desktop-2.4mbps-reset-250ms', mbps: 2.4, phone: false, stepMs: 250 },
+        { name: 'phone-1.6mbps-reset-90ms', mbps: 1.6, phone: true, stepMs: 90 },
+      ] as const
+      const offsets = [0, 40, 110, 190]
+      let failures = 0
+      const failNotes: string[] = []
+      for (const sc of resetCases) {
+        for (const offsetMs of offsets) {
+          const r = await runBootGateBandwidthScenario({
+            mbps: sc.mbps,
+            phone: sc.phone,
+            worldStageMs: offsetMs,
+            resetOnceAtBytes: { 'player-one': 8 * MB },
+            stepMs: sc.stepMs,
+            gatePollMs: 40,
+            clockStepMs: 20,
+            maxVirtualMs: 140_000,
+          })
+          const ok = Boolean(r.snap?.stage === 'ready' && r.snap.ready && !r.requiredFailureCalled)
+            && r.finalAvatar === 'player-one' && r.finalClaim === 'skinned'
+          if (!ok) {
+            failures++
+            failNotes.push(`${sc.name}@${offsetMs}ms:${r.snap?.stage}/${r.finalAvatar}@${r.settledAtMs}ms`)
+          }
+        }
+      }
+      check(
+        failures === 0,
+        `10m post-budget one-time connection reset at 8 MB (across ${resetCases.length * offsets.length} offset runs) recovers player-one with 0 false Retry cards (failures=${failures}${failNotes.length ? ' [' + failNotes.slice(0, 4).join(', ') + ']' : ''})`,
+      )
+    }
   }
 
   // ── 11. Blocker #2: boot-gate treats playerReady=false as required failure; playerReady=true + nearbyReady=false stays optional ──
