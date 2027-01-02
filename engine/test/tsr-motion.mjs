@@ -1,22 +1,61 @@
 // Read the unsharpened HDR resolve and its confidence (#1844). Test changes in depth, lighting,
 // exposure, surface identity and reactive coverage, including a camera crossing a 64-cell anchor.
 // Pans, zooms and moving railings use a separate 8x8 integration of the scene at each output pixel.
-//   node engine/test/tsr-motion.mjs [--capture <directory>]
+//   node engine/test/tsr-motion.mjs [--capture <directory>] [--only shadows] [--switch <name>]
+// --only shadows runs the moving shadows of #3308 alone. --switch changes one rule of the resolve in this test's copy of
+// the shader, to see what that rule does to any case here. It is an experiment and never a fix.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { arg, start } from './kit.mjs'
+import { arg, has, parseOnly, start } from './kit.mjs'
+
+const only = parseOnly(['shadows'])
+// Each is [text in finishTsr or validateHistory of page/taa.ts, what stands there instead].
+const SWITCHES = {
+  // Hold the finer samples inside the light of the pixels round them on plain ground too, not only at edges of things.
+  bound: ['if (cur.sigma.x >= 0.008 && mixed) {', 'if (cur.sigma.x >= 0.008) {'],
+  // Trust the finer samples less where the colour history at the same place had to be clipped.
+  clipped: ['let clipped = clipTowardMu(lo, hi, cur.mean, histYcc);', 'let clipped = clipTowardMu(lo, hi, cur.mean, histYcc);\n    useDetail *= 1.0 - clipped.amount;'],
+  // Call it a change of light when one end of the local range has moved, not only when both have.
+  'one-end': ['min(shift, sharedEnd)', 'max(abs(delta.x) - margin.x, abs(delta.y) - margin.y)'],
+  // No rule but the whole of the finer samples. Specks that stay with this on come from the colour history instead.
+  'no-detail': ['useDetail = coverage * (1.0 - v.left)', 'useDetail = 0.0 * coverage * (1.0 - v.left)'],
+}
+const switchName = has('switch') ? arg('switch', '') : null
+if (switchName !== null && !Object.hasOwn(SWITCHES, switchName)) {
+  console.error(`--switch takes one of: ${Object.keys(SWITCHES).join(', ')}`)
+  process.exit(2)
+}
+if (switchName) console.log(`EXPERIMENT: the resolve runs with the switch "${switchName}", not as it ships`)
 
 const { url, page: open, check, failures, finish } = await start()
 const capture = arg('capture', null)
-try {
+run: try {
   const page = await open({ size: [640, 360], dpr: 1 })
   await page.route('**/tsr-motion', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>TSR motion</title>' }))
   await page.goto(`${url}/tsr-motion`)
-  const report = await page.evaluate(async capture => {
+  const report = await page.evaluate(async ({ capture, only, edit }) => {
     const { openGpu, shader, camera } = await import('/probe/gpu.ts')
-    const { createTaa, createUpscaleJitter, upscaleJitter, halton64Jitter, jitterPhaseCount } = await import('/page/taa.ts')
+    const { createTaa: shippedTaa, createUpscaleJitter, upscaleJitter, halton64Jitter, jitterPhaseCount } = await import('/page/taa.ts')
     const gpu = await openGpu()
     const { device } = gpu
+    // With --switch every resolve is made from a changed copy of the shader. Both ways through it hold the same text.
+    const createTaa = async (on, ...rest) => {
+      if (!edit) return shippedTaa(on, ...rest)
+      let changed = 0
+      const taa = await shippedTaa(new Proxy(on, { get(d, k) {
+        if (k === 'createShaderModule') return desc => {
+          if (!desc.code.includes('fn finishTsr(')) return d.createShaderModule(desc)
+          const parts = desc.code.split(edit[0])
+          if (parts.length !== 2) throw new Error(`--switch: ${parts.length - 1} matches, not one, in ${desc.label} for: ${edit[0]}`)
+          changed++
+          return d.createShaderModule({ ...desc, code: parts.join(edit[1]) })
+        }
+        const v = Reflect.get(d, k, d)
+        return typeof v === 'function' ? v.bind(d) : v
+      } }), ...rest)
+      if (changed !== 2) throw new Error(`--switch: changed ${changed} shaders, not the two that resolve`)
+      return taa
+    }
     device.pushErrorScope('validation')
     const W = 320, H = 160, size = [W, H]
     // Deliberately cross a wrap, then extend and shorten the cycle mid-sequence.
@@ -96,6 +135,24 @@ fn plate(p: vec2f) -> f32 {
 fn cyanSign(p: vec2f) -> vec3f { return mix(vec3f(0.05, 0.8, 0.8), vec3f(0.8), step(1.0, plate(vec2f(212.0 + p.x, p.y)))); }
 // A sunlit metal edge 1.2 px wide on dark cloth.
 fn glint(p: vec2f) -> f32 { return select(0.012, u.gain, abs(fract((p.x + 0.22 * p.y) / 13.0) - 0.5) * 13.0 < 0.6); }
+// A shadow on a sunlit road (#3308): how far a pixel is outside its edge, in pixels, negative inside. offset.y says whose:
+// 0 a runner's, its limbs swinging with offset.x in strides, 1 a car's, 2 nobody's, 3 all in shade.
+fn limb(p: vec2f, a: vec2f, b: vec2f, r: f32) -> f32 {
+  let along = clamp(dot(p - a, b - a) / dot(b - a, b - a), 0.0, 1.0);
+  return length(p - a - along * (b - a)) - r;
+}
+fn shadowEdge(p: vec2f) -> f32 {
+  if (u.offset.y > 2.5) { return -1000.0; }
+  if (u.offset.y > 1.5) { return 1000.0; }
+  if (u.offset.y > 0.5) {
+    let q = abs(p - vec2f(160.0, 58.0)) - vec2f(84.0, 26.0) + 12.0;
+    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - 12.0;
+  }
+  let swing = sin(6.2831853 * u.offset.x);
+  let body = min(limb(p, vec2f(140.0, 62.0), vec2f(205.0, 48.0), 12.0), limb(p, vec2f(190.0, 50.0), vec2f(168.0, 52.0 + 22.0 * swing), 5.5));
+  let legs = min(limb(p, vec2f(140.0, 64.0), vec2f(104.0 + 22.0 * swing, 90.0), 6.5), limb(p, vec2f(140.0, 64.0), vec2f(104.0 - 22.0 * swing, 90.0), 6.5));
+  return min(body, legs);
+}
 @fragment fn planes(@builtin(position) pixel: vec4f) -> @location(0) vec4u {
   if (u.mode == 20.0) {
     // Even columns alternate between thin facets at different depths.
@@ -220,6 +277,15 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   }
   if (u.mode == 23.0) { col = cyanSign(uv * OUTPUT + u.offset) * u.gain; vel = u.stepPx / OUTPUT; }
   if (u.mode == 24.0) { col = vec3f(glint(uv * OUTPUT)); vel = vec2f(0.0); }
+  if (u.mode == 25.0) {
+    // Only the light on the road changes: its depth, plane and motion are the road's own, and nothing covers it. In the
+    // game's pictures sunlit asphalt is about 130 of 255 with a grain of 8 either way, and 58 in the shade. That is 0.2
+    // of the light here. The shadow's edge is 2 px wide.
+    let p = uv * OUTPUT;
+    let grain = fract(sin(dot(floor((p + u.stepPx * u.gain) / 1.5), vec2f(12.9898, 78.233))) * 43758.5453);
+    col = vec3f(0.26 * (0.88 + 0.24 * grain) * mix(0.2, 1.0, smoothstep(-1.0, 1.0, shadowEdge(p))));
+    vel = u.stepPx / OUTPUT;
+  }
   var mask = 0.0;
   if (u.mode == 11.0) {
     // A reactive sprite crosses the sky without changing its depth or motion.
@@ -239,6 +305,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine || u.mode == 14.0 || u.mode == 15.0 || u.mode == 16.0 || u.mode == 20.0 || u.mode >= 22.0 || (u.mode == 21.0 && !shoe))), mask, depth);
 }
 @fragment fn reference(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
+  if (u.mode == 25.0) { return vec4f(shadowEdge(pixel.xy)); }
   var sum = vec3f(0.0);
   for (var y = 0; y < 8; y++) {
     for (var x = 0; x < 8; x++) {
@@ -305,6 +372,92 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       read.unmap()
       if (!data.every(Number.isFinite)) throw new Error('non-finite output')
       return data
+    }
+
+    const images = {}
+    const save = (data, name, offset = 0) => {
+      if (!capture) return
+      const canvas = new OffscreenCanvas(W, H), ctx = canvas.getContext('2d'), image = ctx.createImageData(W, H)
+      for (let i = 0; i < W * H * 4; i++) image.data[i] = i % 4 === 3 ? 255 : 255 * data[offset + i] ** (1 / 2.2)
+      ctx.putImageData(image, 0, 0)
+      return canvas.convertToBlob().then(async blob => { images[name] = new Uint8Array(await blob.arrayBuffer()).toBase64() })
+    }
+    const level = (data, i) => 255 * Math.sqrt(data[i * 4 + 1])
+
+    // A runner's and a car's shadow go over the road as the camera follows them: they stay where they are on the screen and
+    // the road goes by (#3308). The plate is a 320x160 piece of the 1280x720 picture, pixel for pixel. With a view 70
+    // degrees high (514 px to the unit) from h above the road and d away, v m/s at 60 fps is 514 * h * (v / 60) / d^2 px a frame:
+    // runner h 2, d 5, v 7: 4.80; car h 2.5, d 6, v 5: 2.97, and v 13: 7.74.
+    // The truth for a pixel is the same frame and motion with the light always what it is there now, as for #3121. A speck
+    // is over 10 levels of 255 (#3143) beyond what the grain round that pixel shows there.
+    const movingShadows = async () => {
+      const FRAMES = 28, FROM = 20, LEFT = 8, CLEAR = 4, STRIDE = 40, results = []
+      const RUNNER = 0, CAR = 1, SUN = 2, SHADE = 3
+      for (const [path, prepared] of [['prepared', true], ['full-resolution', false]]) {
+        const pass = await createTaa(device, size, { prepared, depthHistory: true })
+        for (const scale of [0.67, 1]) for (const [road, shapes] of [
+          [[0.6, -4.8], [['runner', RUNNER]]], [[0.3, -2.97], [['car', CAR]]], [[0.6, -7.74], [['car', CAR]]],
+          [[0, 0], [['runner', RUNNER], ['car', CAR]]], // the control: in the game a shadow that stands still is clean
+        ]) {
+          const still = !road[1]
+          const picture = (f, shape, more) => render(pass, f, { mode: 25, gain: f, step: road, offset: [still ? 0.15 : f / STRIDE, shape], delta: 0, scale,
+            jitter: upscaleJitter(f, Math.round(scale * W), W), voxelHistory: 'steady', ...more })
+          const film = async shape => {
+            const frames = []
+            for (let f = 0; f < FRAMES; f++) frames.push(await picture(f, shape, { reference: shape < SUN, pixels: f >= (shape < SUN ? FROM - LEFT : FROM) }))
+            return frames
+          }
+          const sun = await film(SUN), shade = await film(SHADE)
+          for (const [name, shape] of shapes) {
+            const frames = await film(shape)
+            const edge = (f, x, y) => x < 0 || y < 0 || x >= W || y >= H ? NaN : frames[f][(y * W + x + W * H) * 4]
+            // Was this piece of road on the other side of the edge in the last frames? Of a shadow that stands, take a strip.
+            const crossed = (f, x, y, lit) => {
+              if (still) return Math.abs(edge(f, x, y)) < 20
+              for (let k = 1; k <= LEFT; k++) {
+                const before = edge(f - k, x + Math.round(road[0] * k), y + Math.round(road[1] * k))
+                if (lit ? before < 0 : before > 0) return true
+              }
+              return false
+            }
+            const count = (data, f, total) => {
+              for (let y = 12; y < H - 12; y++) for (let x = 12; x < W - 12; x++) {
+                const d = edge(f, x, y), lit = d > 0
+                // The soft edge itself is left out, and what the resolve mixes across it.
+                if (Math.abs(d) < CLEAR || !crossed(f, x, y, lit)) continue
+                const truth = (lit ? sun : shade)[f], side = lit ? total.dark : total.light
+                let beyond = Infinity
+                for (let v = -1; v <= 1; v++) for (let h = -1; h <= 1; h++) {
+                  const off = level(data, y * W + x) - level(truth, (y + v) * W + x + h)
+                  beyond = Math.min(beyond, lit ? -off : off)
+                }
+                side.n++
+                if (beyond > 10) side.over++
+                side.worst = Math.max(side.worst, beyond)
+              }
+              return total
+            }
+            const none = () => ({ dark: { n: 0, over: 0, worst: 0 }, light: { n: 0, over: 0, worst: 0 } })
+            const total = none()
+            for (let f = FROM; f < FRAMES; f++) count(frames[f], f, total)
+            const last = FRAMES - 1, label = `shadow-${name}-${still ? 'still' : -road[1]}-${path}-${scale}`
+            await save(frames[last], label)
+            if (capture) await save(frames[last].map((v, i) => i >= W * H * 4 ? v : (frames[last][(i >> 2) * 4 + W * H * 4] > 0 ? sun : shade)[last][i]), `${label}-truth`)
+            // The last frame again with no history at all. No fix can ask for less than this leaves.
+            const fresh = count(await picture(0, shape, { gain: last, offset: [still ? 0.15 : last / STRIDE, shape], jitter: upscaleJitter(last, Math.round(scale * W), W) }), last, none())
+            results.push({ name, path, scale, speed: -road[1], ...total, fresh })
+          }
+        }
+        pass.destroy()
+      }
+      return results
+    }
+    const shadows = await movingShadows()
+    if (only) {
+      read.destroy(); uniform.destroy(); eye.destroy()
+      for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
+      const error = await device.popErrorScope()
+      return { shadows, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
     }
 
     const mean = (data, c = 3, x0 = 48, x1 = 136) => {
@@ -434,14 +587,6 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       taa.destroy()
     }
 
-    const images = {}
-    const save = (data, name, offset = 0) => {
-      if (!capture) return
-      const canvas = new OffscreenCanvas(W, H), ctx = canvas.getContext('2d'), image = ctx.createImageData(W, H)
-      for (let i = 0; i < W * H * 4; i++) image.data[i] = i % 4 === 3 ? 255 : 255 * data[offset + i] ** (1 / 2.2)
-      ctx.putImageData(image, 0, 0)
-      return canvas.convertToBlob().then(async blob => { images[name] = new Uint8Array(await blob.arrayBuffer()).toBase64() })
-    }
     const motion = []
     const residual = (p, j) => Math.sqrt(p[j]) - Math.sqrt(p[j + W * H * 4])
     const taa = await createTaa(device, size, { prepared: true, depthHistory: true })
@@ -605,7 +750,6 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       }
       return { early: frames.slice(0, 8), late: frames.slice(8) }
     }
-    const level = (data, i) => 255 * Math.sqrt(data[i * 4 + 1])
     const plate = (x0, x1, fn) => {
       let sum = 0, peak = 0, n = 0
       for (let y = 12; y < H - 12; y++) for (let x = x0; x < x1; x++) { const d = fn(y * W + x); sum += d; peak = Math.max(peak, d); n++ }
@@ -785,11 +929,23 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     read.destroy(); uniform.destroy(); eye.destroy()
     for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
     const error = await device.popErrorScope()
-    return { relight, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, returned, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
-  }, Boolean(capture))
+    return { shadows, relight, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, returned, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+  }, { capture: Boolean(capture), only: Boolean(only), edit: switchName && SWITCHES[switchName] })
   if (capture) {
     mkdirSync(capture, { recursive: true })
     for (const [name, image] of Object.entries(report.images)) writeFileSync(join(capture, name + '.png'), Buffer.from(image, 'base64'))
+  }
+  // A person sees a spot 10 levels off (#3143). One pixel in 1,000 of the road beside the edge is a few lone pixels in a
+  // frame, which pass for grain. None of them may stand out by more than twice what can just be seen.
+  for (const s of report.shadows) {
+    const say = ({ n, over, worst }) => `${(1000 * over / n).toFixed(1)} of 1,000 pixels, worst ${worst.toFixed(0)} levels`
+    const ok = [s.dark, s.light].every(({ n, over, worst }) => n > 0 && over / n <= 1e-3 && worst <= 20)
+    check(ok, `${s.path} ${s.name}'s shadow ${s.speed ? `with the road going by at ${s.speed} px a frame` : 'standing still'} at ${s.scale}x: dark specks on sunlit road ${say(s.dark)}; light specks in the shadow ${say(s.light)}`)
+    console.log(`       with no history: dark ${say(s.fresh.dark)}; light ${say(s.fresh.light)}`)
+  }
+  if (only) {
+    check(report.faults.length === 0, `no device errors ${report.faults.join(' ')}`)
+    break run
   }
   const fmt = x => x.toFixed(4)
   for (const r of report.controls) {
