@@ -17,9 +17,9 @@
 //        graphs (~/.village/engine/bay): local only.
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, resolve, relative } from 'node:path'
+import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { arg, has, here } from './kit.mjs'
+import { arg, has, here, sfDistTarget } from './kit.mjs'
 import { segSegDist, validateCorridorMarks } from '../sf/road-surface.ts'
 import { grid, STYLES } from '../page/marks.ts'
 import { FINISH_SIDE, ROAD_WORDS } from '../page/road-surface.ts'
@@ -28,16 +28,19 @@ import { numbers } from '../page/living.ts'
 import { BODY, ON_FOOT } from '../page/person.ts'
 import { read } from '../page/told.ts'
 
-const dist = resolve(here, arg('dist', 'dist-sf'))
-if (!has('no-build') && arg('parts', 'cars,marks,walks,shots').split(',').some((p) => p !== 'cars')) {
+const parts = arg('parts', 'cars,marks,walks,shots').split(',')
+// (The cars are read from the library: they need no build.)
+const willBuild = !has('no-build') && parts.some((p) => p !== 'cars')
+const { dist, temporary, cleanup: cleanupDist } = sfDistTarget('street', { explicit: arg('dist', null), noBuild: !willBuild })
+// Only with a folder to remove: a handler waits for the work in hand, where a signal without one ends it at once.
+if (temporary) for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { cleanupDist(); process.exit(1) })
+if (willBuild) {
   const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 
-const parts = arg('parts', 'cars,marks,walks,shots').split(',')
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
-const relativeDist = () => relative(here, dist)
 const run = (args, opts = {}) => spawnSync(process.execPath, args, { cwd: here, encoding: 'utf8', maxBuffer: 1 << 28, ...opts })
 
 /** A look's cells as runs (sf/cars.ts `runsOf`): how many of each palette entry. */
@@ -544,7 +547,7 @@ if (parts.includes('shots')) {
   const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'street-check'))
   rmSync(shots, { recursive: true, force: true })
   const places = arg('places', 'Powell,California,Filbert,School crossing,realm-Nob Hill,realm-Telegraph Hill,realm-Russian Hill,realm-Chinatown,realm-Embarcadero,Castro,Haight-Ashbury,Mission,Telegraph Hill')
-  const shot = run(['sf/street-shots.ts', '--out', shots, '--no-build', '--dist', relativeDist(), '--places', places], { stdio: 'inherit' })
+  const shot = run(['sf/street-shots.ts', '--out', shots, '--no-build', '--dist', dist, '--places', places], { stdio: 'inherit' })
   check(shot.status === 0, 'every view drawn')
   if (shot.status === 0) {
     const py = join(homedir(), '.village', 'engine', 'bay', 'venv', 'bin', 'python')

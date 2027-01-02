@@ -434,6 +434,8 @@ test('entry.ts arrive() fallback to runMapDive when map cannot load fires ready/
     await entry.arrive(arrival)
     assert.equal(arrived.landed, true, 'fallback runMapDive must fire arrival.landed (#1071)')
     assert.equal(entry.state, 'in', 'entry must reach state === in after throttled map fallback (#1071)')
+    const { FIRST_SIGHT, firstYaw } = await import('../page/homecoming.ts'), [x, , z] = arrived.stand.at
+    assert.ok(Math.abs(pose.yaw - firstYaw(x, z)) < 1e-6 && Math.abs(pose.pitch - FIRST_SIGHT.up) < 1e-6, `a first visit looks at the Pyramid even when the map never came (#3310) (facing ${pose.yaw}, ${pose.pitch})`)
     assert.equal(engaged, true)
   } finally {
     dom.restore()
@@ -621,6 +623,8 @@ test('entry.ts arrive() waits for underfoot fine tile before caching footing so 
     await arriveP
     assert.equal(arrived.landed, true)
     assert.equal(arrived.stand?.at[1], FINE_Y, `arrival must land on fine tile elevation (${FINE_Y}), never stale coarse (${COARSE_Y})`)
+    const { FIRST_SIGHT, firstYaw } = await import('../page/homecoming.ts'), [x, , z] = arrived.stand.at
+    assert.ok(Math.abs(pose.yaw - firstYaw(x, z)) < 1e-6 && Math.abs(pose.pitch - FIRST_SIGHT.up) < 1e-6, `with no shop's front near, a first visit still ends looking at the Pyramid (#3310) (facing ${pose.yaw}, ${pose.pitch})`)
   } finally {
     dom.restore()
   }

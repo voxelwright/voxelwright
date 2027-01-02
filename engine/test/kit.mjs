@@ -2,10 +2,10 @@
 // WebGPU. Run by itself a script starts its own; under `node test/all.mjs` they all share the
 // one server and the one browser that it started (ENGINE_KIT says where).
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 
 let playwrightMod = null
 /** Loads Playwright only when a browser is actually launched, so `--list` and pure-Node checks work without it. */
@@ -36,6 +36,27 @@ export const arg = (name, fallback) => {
   return fallback
 }
 export const has = (name) => process.argv.some((a, i) => i >= 2 && (a === `--${name}` || a.startsWith(`--${name}=`)))
+/**
+ * The SF build a check reads, and builds first unless `noBuild`: `--dist`, else `dist-sf`. In a linked worktree `dist-sf`
+ * is a link to the main checkout's build, which sf/build.ts refuses to write through (#2872), so a check that builds gets
+ * an empty folder of its own under `tmpBase`, removed by `cleanup()` or as the process exits. A signal without a handler
+ * ends the process with no exit event: the caller handles those. A link named by `--dist` is left for sf/build.ts to refuse.
+ */
+export function sfDistTarget(tag = 'sf', { base = here, explicit = arg('dist', null), noBuild = has('no-build'), tmpBase = tmpdir() } = {}) {
+  const kept = (dist) => ({ dist, temporary: false, cleanup: () => {} })
+  if (explicit !== null) return kept(resolve(base, explicit))
+  const defaultDist = resolve(base, 'dist-sf')
+  if (noBuild || !lstatSync(defaultDist, { throwIfNoEntry: false })?.isSymbolicLink()) return kept(defaultDist)
+  const safeTag = String(tag).toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'sf'
+  const dist = mkdtempSync(join(tmpBase, `vw-${safeTag}-dist-`))
+  console.log(`[${tag}] ${defaultDist} is a linked symlink; building isolated SF dist in ${dist}`)
+  const cleanup = () => {
+    process.off('exit', cleanup)
+    try { rmSync(dist, { recursive: true, force: true }) } catch { /* never in place of the check's own result */ }
+  }
+  process.once('exit', cleanup)
+  return { dist, temporary: true, cleanup }
+}
 /**
  * Parses and validates `--only a,b` / `--only=a,b` against `known` check names.
  * Returns null when `--only` was not passed, or the validated array of names.
@@ -970,7 +991,9 @@ export const still = (page, { sun = false, limit = 120_000 } = {}) => page.waitF
  */
 export async function film(page, seconds, act = async () => {}) {
   await page.evaluate(() => {
-    const canvas = document.querySelector('canvas'), stream = canvas.captureStream(60)
+    // Under `mirrorPage` the world's own canvas films black: its copy is what shows (as in play-gate.mjs).
+    const canvas = document.querySelector('body > canvas[data-hw-overlay="mirror"]') ?? document.querySelector('canvas')
+    const stream = canvas.captureStream(60)
     const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9', videoBitsPerSecond: 12_000_000 })
     const parts = [], gaps = []
     recorder.ondataavailable = (e) => parts.push(e.data)
@@ -1001,7 +1024,14 @@ export async function film(page, seconds, act = async () => {}) {
   return { webm: Buffer.from(webm, 'base64'), frames: gaps.length, p50: gaps[gaps.length >> 1], p95: gaps[Math.floor(gaps.length * 0.95)], worst: gaps.at(-1), long, seconds: at / 1000 }
 }
 
-/** Captures a PNG screenshot, compositing any presented WebGPU canvas beneath HTML HUD so headless Vulkan frames are non-blank. */
+/** The pages already told that their world is copied out black: once each is enough. */
+const warnedBlackWorld = new WeakSet()
+
+/**
+ * Captures a PNG screenshot, compositing any presented WebGPU canvas beneath HTML HUD so headless Vulkan frames are non-blank.
+ * A world that is copied out all black (no `mirrorPage` on an NVIDIA card) is an error with `requireCanvas`, else a warning
+ * once a page: a page not yet started or without its device is rightly black.
+ */
 export async function shotBuffer(page, { clip, requireCanvas = false, within = requireCanvas ? 60_000 : 5_000 } = {}) {
   // Headless Vulkan can omit the swap chain from a browser screenshot. Chrome paints
   // an ordinary image/2D copy from the same canvas in the right stacking order, including on mobile.
@@ -1010,9 +1040,11 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
   // Declare a harness hold around the capture so synchronous canvas.toDataURL and headless page.screenshot pauses
   // are never counted as player-facing frame_stall anomalies (#255).
   const holdId = await page.evaluate(() => globalThis.engine?.recorder?.beginHold?.('shotBuffer') ?? null).catch(() => null)
+  // (Once a page has been told, reading its pixels back again would say nothing new.)
+  const probeBlack = requireCanvas || !warnedBlackWorld.has(page)
   let frame = null
   try {
-    frame = await page.evaluateHandle(async ([requireCanvas, within]) => {
+    frame = await page.evaluateHandle(async ([requireCanvas, within, probeBlack]) => {
       const world = document.querySelector('body > canvas') ?? document.querySelector('canvas')
       if (!world || !world.width || !world.height) return null
       // Wait for an actually rendered frame (not a skipped rest rAF) and run in its microtask right after queue.submit().
@@ -1040,6 +1072,7 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
       }
       const pictures = []
       const clones = []
+      let worldBlack = false
       for (const canvas of document.querySelectorAll('canvas')) {
         if (!canvas.width || !canvas.height) continue
         // 2D overlays (.mm-ov, .wm-ov) and retained on-demand Voxelmorphism kit WebGPU canvases (.vx-canvas) are
@@ -1070,10 +1103,13 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
           copy = null
         }
         if (copy) {
-          if (requireCanvas && canvas === world) {
+          if (canvas === world && probeBlack && (requireCanvas || typeof OffscreenCanvas === 'function')) {
             const probe = new OffscreenCanvas(64, 36).getContext('2d')
-            probe.drawImage(copy, 0, 0, 64, 36)
-            if (!probe.getImageData(0, 0, 64, 36).data.some((v, i) => i % 4 !== 3 && v > 0)) throw Error('the world came out black: headless Chrome cannot read a WebGPU canvas on this GPU. Call mirrorPage (engine/test/lib/mirror.ts) before the first goto')
+            if (probe) {
+              probe.drawImage(copy, 0, 0, 64, 36)
+              worldBlack = !probe.getImageData(0, 0, 64, 36).data.some((v, i) => i % 4 !== 3 && v > 0)
+            }
+            if (worldBlack && requireCanvas) throw Error('the world came out black: headless Chrome cannot read a WebGPU canvas on this GPU. Call mirrorPage (engine/test/lib/mirror.ts) before the first goto')
           }
           clones.push({ canvas, box, style, node: copy })
           continue
@@ -1103,8 +1139,12 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
         canvas.after(picture)
         pictures.push({ picture, canvas, prevVis })
       }
-      return pictures
-    }, [requireCanvas, within])
+      return { pictures, worldBlack }
+    }, [requireCanvas, within, probeBlack])
+    if (!requireCanvas && probeBlack && await frame.evaluate((f) => Boolean(f?.worldBlack)).catch(() => false)) {
+      warnedBlackWorld.add(page)
+      console.warn('shotBuffer: the world came out black in this picture. If it was drawing, headless Chrome cannot read a WebGPU canvas on this GPU: call mirrorPage (engine/test/lib/mirror.ts) before the first goto. Pass { requireCanvas: true } to make this an error. (Said once a page.)')
+    }
     const png = await page.screenshot(clip ? { clip } : undefined)
     if (requireCanvas) {
       await page.evaluate(async (bytes) => {
@@ -1123,8 +1163,8 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
     return png
   } finally {
     if (frame) {
-      await frame.evaluate((pictures) => {
-        for (const item of pictures ?? []) {
+      await frame.evaluate((f) => {
+        for (const item of f?.pictures ?? []) {
           if (item.picture) {
             if (item.picture instanceof HTMLImageElement) item.picture.src = ''
             else if (item.picture instanceof HTMLCanvasElement) { item.picture.width = 0; item.picture.height = 0 }
