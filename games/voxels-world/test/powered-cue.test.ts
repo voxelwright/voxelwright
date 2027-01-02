@@ -1,74 +1,11 @@
-// #2969. What the figure and the eye are told of a powered run (`Person.barge`), with `?rupture=1` alone: what is ahead of them and what
-// they have broken. The real controller, core and strike tool, over walls across a street.
+// #2969. What is told of a powered run (`Person.barge`), only with `?rupture=1`: what is ahead of them and what they have broken. And that
+// nothing is drawn by it. The real controller, core and strike tool, over walls across a street.
 import assert from 'node:assert/strict'
-import test, { type TestContext } from 'node:test'
-import { createAppHsm } from '../../../engine/runtime/app-hsm.ts'
-import { input } from '../../../engine/page/input.ts'
-import type { Person } from '../../../engine/page/people.ts'
-import { read } from '../../../engine/page/told.ts'
-import { MATERIALS } from '../../../engine/rules/blows.ts'
-import { PlayerHealth } from '../../../kits/combat/player-health.ts'
-import { course, START } from '../../../kits/test/motion/course.mjs'
-import { localStrike, outOfHand, wayAhead } from '../places/sf/main/local-strike.ts'
-import { PoliceSystem } from '../src/police.ts'
+import test from 'node:test'
+import { wayAhead } from '../places/sf/main/local-strike.ts'
+import { SPRINT, street, type Seen } from './lib/powered-street.ts'
 
-type Barge = NonNullable<Person['barge']>
-type Wall = readonly [material: string, near: number, thick: number, top?: number]
-/** One frame as it is drawn: how far along the feet are, and what was told. */
-interface Seen { ahead: number; speed: number; aloft: boolean; smashed: number; barge: Barge | undefined }
-const SPRINT = ['KeyW', 'ShiftLeft']
 const near = (a: number, b: number, by: number, what: string) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a}, not ${b}`)
-
-/** A street with walls across it, and a runner who holds the strike from the 20th frame on. */
-function street(t: TestContext, walls: readonly Wall[], { rupture = true, clock = 1 / 60, floor = 700, down = -60, between = 0 } = {}) {
-  const events = new EventTarget(), saved = { document: globalThis.document, addEventListener: globalThis.addEventListener }
-  t.after(() => { Object.assign(globalThis, saved) })
-  Object.assign(globalThis, { document: Object.assign(new EventTarget(), { documentElement: { dataset: {} } }), addEventListener: events.addEventListener.bind(events) })
-  const { me, core, put, step, pose, inst } = course({ fps: 60 })
-  // (As on a desktop in the streamed city: up to 12 steps in an answer.)
-  core.world_budget(0, 512, 256, 400); core.bay_begin()
-  put([[-120, -60, -10, 120, 0, 700]], MATERIALS.indexOf('rock'))
-  if (floor < 700) put([[-120, down, floor, 120, 0, 700]], 0)
-  for (const [material, z, thick, top = 32] of walls) put([[-36, 0, z, 36, top, z + thick]], MATERIALS.indexOf(material))
-  // The picture's frame is as long as the clock says. A step of the world is of at most a tenth of a second, as the bridge asks for.
-  const frame = me.frame.bind(me)
-  me.frame = () => frame(clock)
-  const controls = input(new EventTarget() as HTMLCanvasElement, { storage: null, hsm: createAppHsm({ host: null, attach: false }) })
-  let police: PoliceSystem | null = null
-  const health = new PlayerHealth(() => {}, () => police?.phase === 'busted'), game = { visiting: 0, resetting: false }
-  police = new PoliceSystem({
-    groundAt: () => 0, hasLos: () => true, spawnCruiser: () => ({ id: 1, x: 80, y: 0, z: 0, heading: 0 }),
-    whereCruiser: (_id, out) => { out.set([80, 0, 0, 0, 0]); return true }, guideCruiser() {}, setCruiserSiren() {}, removeCruiser() {},
-  }, health, 1337)
-  const gone = outOfHand({ health: () => health.health, police: () => police, recovering: () => false, visiting: () => game.visiting })
-  const look = { calls: 0, most: 0 }
-  const tool = localStrike(controls, me, { world_kind: core.world_kind, world_stops: (x, y, z) => { look.calls++; return core.world_stops(x, y, z) } }, () => {}, () => game.resetting || gone(), undefined, rupture)
-  tool.pick(true)
-  const seen: Seen[] = []
-  let strong = false
-  const go = (keys = SPRINT): Seen => {
-    if (seen.length === 20) { assert.equal(look.calls, 0, 'nobody looks at the world while no run is on'); controls.press!(true) }
-    const looked = look.calls
-    const smash = tool.smash(), had = core.living_smashed(me.id)
-    if (smash) { core.living_smash(smash.id, smash.mass); if ('rupture' in smash) core.living_rupture(smash.id, 1); strong = true }
-    const p = step(keys, [0, 0], Math.min(clock, 0.1)).p as Person | null
-    const barge = me.barge
-    // (Frames the page draws while the world has nothing new to say.)
-    for (let i = 0; i < between; i++) { frame(clock); assert.equal(!!me.barge, !!barge, 'the same between two answers') }
-    look.most = Math.max(look.most, look.calls - looked)
-    assert.ok(p)
-    assert.equal(p.barge, barge, 'the figure is told what the eye is')
-    const { live } = read(new Uint32Array(core.memory.buffer, core.bodies_words(), core.bodies_said()))
-    if (smash) core.living_smash(smash.id, 0)
-    const smashed = smash ? core.living_smashed(me.id) - had : 0
-    tool.step(core.bodies_last_steps() / 120, live, smash ? smashed : undefined, strong ? core.living_footless(me.id) / 120 : undefined)
-    const now = { ahead: START[1] - p.at[2], speed: live.find(l => l.id === me.id)?.speed ?? 0, aloft: live.find(l => l.id === me.id)?.feet === 0, smashed, barge }
-    seen.push(now)
-    return now
-  }
-  const until = (done: (now: Seen) => boolean, keys = SPRINT) => { for (let i = 0; i < 900; i++) if (done(go(keys))) return; assert.fail(`never: ${JSON.stringify(seen.at(-1))}`) }
-  return { me, core, inst, tool, controls, pose, health, police, game, seen, go, until, look }
-}
 
 /** Every frame of an approach has both, and each is less than the last by the way gone. */
 function comesTo(frames: readonly Seen[], wall: number, broke: number) {
@@ -113,7 +50,6 @@ test('steel is ahead like anything else, and is never said to break', t => {
   const first = s.seen.length - 1
   s.until(n => n.barge?.reach == null)
   comesTo(s.seen.slice(first, -1), 130, 0)
-  assert.ok(s.inst.ram.up > 0.9, 'their shoulder is to it')
   for (let i = 0; i < 60; i++) {
     const { barge, speed } = s.go()
     assert.ok(barge, 'they hold on')
@@ -122,7 +58,6 @@ test('steel is ahead like anything else, and is never said to break', t => {
     near(barge.gap!, 2, 0.2, 'the front of the body is against it')
     assert.deepEqual([barge.broke, barge.since], [0, null])
   }
-  assert.equal(s.inst.ram.up, 0, 'and the figure stands, though they still hold')
 })
 
 test('what ends the run ends it at once, before the next frame and in it', t => {
@@ -204,6 +139,28 @@ test('without the switch nothing is ever told, and nothing looked at', t => {
     assert.equal(s.me.barging !== null, rupture)
     assert.equal(s.seen.some(n => n.barge), rupture)
     assert.equal(s.look.calls > 0, rupture)
+  }
+})
+
+test('the switch moves neither the runner, nor a bone of the figure, nor the eye', t => {
+  for (const clock of [1 / 120, 1 / 60, 1 / 30, 0.2]) for (const turn of [0, 0.35]) {
+    const runs = [true, false].map(rupture => {
+      // (A slow page has the strength only later.)
+      const on = clock > 0.1 ? 200 : 0
+      const s = street(t, [['plaster', 130 + on, 2], ['glass', 200 + on, 2], ['steel', 300 + on, 2]], { rupture, clock }), frames: number[][] = []
+      // (They turn behind the first wall, and stand at last.)
+      const second = 1 / Math.min(clock, 0.1)
+      let turned = false
+      for (let i = 0; i < 20 + 5.5 * second; i++) {
+        if (!turned && s.seen.some(n => n.smashed)) { s.pose.yaw += turn; turned = true }
+        const { ahead, speed } = s.go(i > 20 + 4.5 * second ? [] : SPRINT)
+        frames.push([ahead, speed, s.me.back, s.pose.x, s.pose.y, s.pose.z, s.pose.yaw, s.pose.pitch, s.pose.lens?.wide ?? 0, ...s.inst.worldMats])
+      }
+      return { frames, told: s.seen.filter(n => n.barge).length, broke: s.seen.filter(n => n.smashed).length }
+    })
+    const [on, off] = runs, other = on.frames.filter((f, i) => f.length !== off.frames[i].length || f.some((v, k) => !Object.is(v, off.frames[i][k]))).length
+    assert.ok(on.told > 5 && off.told === 0 && on.broke > 0 && on.broke === off.broke, `a run that breaks walls, told only with the switch (${JSON.stringify([on.told, off.told, on.broke, off.broke])})`)
+    assert.equal(other, 0, `frames that are drawn otherwise, of ${on.frames.length} at ${clock} s, turned ${turn}`)
   }
 })
 

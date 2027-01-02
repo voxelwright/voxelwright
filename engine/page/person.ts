@@ -321,7 +321,7 @@ export interface Me {
   /** Whether the player holds a powered run now (local-strike.ts). At a run their line is then their own: they are led round nothing, and no move
    *  starts that was not asked for. The core decides what gives way and what stops them. Null is as if they never did. */
   powered: (() => boolean) | null
-  /** What the figure and the eye are told of a powered run (`Person.barge`). Looked for once a frame. Undefined from the moment the run ends. */
+  /** What is told of a powered run (`Person.barge`). Looked for once a frame. Undefined from the moment the run ends. */
   readonly barge: Person['barge']
   /** Who knows of that (local-strike.ts, only with `?rupture=1`): whether the run goes on, and what is ahead of `feet` at `speed` (cells a second
    *  of the world), `dt` seconds of the world after the last look. Null, and nobody is told of any. */
@@ -1788,7 +1788,7 @@ export function person(o: {
         crouchBlend += ((crouching ? 1 : 0) - crouchBlend) * (1 - Math.exp(-dt * 14))
         if (!crouching && crouchBlend < 1e-3) crouchBlend = 0
         shown.at = f.at
-        // (Before the eye and the figure, which both read it: once a frame, for both.)
+        // (Once a frame, before the eye and the figure. Neither goes by it: they are as without it.)
         if (barging?.on()) barge = barging.look(dt * scale, f.at, carried ? carried.vel : feltAt, heading + Math.PI / 2)
         // The eye: in the head, or behind and above it, the height eased so that a kerb is not a jolt.
         // The eye's frame comes round to the body's over a fifth of a second: at once, the world snapped a quarter turn.

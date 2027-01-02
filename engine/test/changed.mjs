@@ -51,7 +51,7 @@ export const RULES = [
   [/^(?:engine|kits|games\/voxels-world)\/test\/(unit\/[\w./-]+|[\w./-]+\/[\w.-]+\.test)\.mjs$/, 'nested test script', (m) => m[1]],
   [/^kits\/test\/brake-lamps\.test\.ts$/, "a street car's brake lamps (#3137)", ['brake-lamps']],
   [/^games\/voxels-world\/test\/intro-sim\.mjs$/, "the opening's stand-in street", ['intro-chase', 'intro-pacing']],
-  [/^games\/voxels-world\/test\/(?:powered-(?:strike|line)|impact-sound-switch)\.test\.ts$/, 'SF powered strike integration', ['powered-strike']],
+  [/^games\/voxels-world\/test\/(?:(?:powered-(?:strike|line|cue)|impact-sound-switch)\.test|lib\/powered-street)\.ts$/, 'SF powered strike integration', ['powered-strike']],
   [/^games\/voxels-world\/test\/(?:impact-dust\.test|lib\/impact-dust)\.ts$/, 'dust of a powered run (#2969)', ['types', 'impact-dust']],
   [/^kits\/test\/daylight-beams\.test\.ts$/, "street cars' automatic beams under a bright sky (#3120)", ['daylight-beams']],
   [/^games\/voxels-world\/test\/lib\/garage-city\.mjs$/, "the buildings the driving checks cut a garage and the showroom out of (#2580)", ['core', 'types', 'house-rooms', 'garages', 'heist', 'walkin-offframe', 'ffi-abi']],
