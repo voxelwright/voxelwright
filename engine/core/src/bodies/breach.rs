@@ -16,6 +16,7 @@
 use super::*;
 
 mod tear;
+#[cfg(test)]
 pub(super) use tear::SLABS_IN_ALL;
 
 /// How a thin thing of some stuff gives way to a car.
