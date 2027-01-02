@@ -46,15 +46,68 @@ pub(super) struct Returns {
 // The mesh, wires and solid rods must stay together. If a permanent
 // obstruction pinches the passage on both sides, widen beside it. Read
 // the actual survey even in sector workers where rods are drawn separately.
-fn post_or_tree(p: &Pack, x: i32, z: i32) -> bool {
+// `inward` points from the road into the walk. One with 1.1 m and its own
+// half width still free behind it, and room to turn in, pinches nothing.
+fn post_or_tree(p: &Pack, x: i32, z: i32, inward: (f32, f32)) -> bool {
+    let pinches = |px: i32, pz: i32| {
+        (px - x).abs().max((pz - z).abs()) <= 4
+            && [-8., 0., 8.].into_iter().any(|s| {
+                let bx = px as f32 + 13. * inward.0 - s * inward.1;
+                let bz = pz as f32 + 13. * inward.1 + s * inward.0;
+                p.outline_idx(bx.round() as i32, bz.round() as i32, true)
+                    .is_some_and(|(_, q)| q.inside)
+            })
+    };
     let patch = p.patch_at(x, z);
     p.fixtures_near.get(patch).iter().any(|&a| {
         let [px, y, pz, tx, top, tz, ..] = p.fixtures[a as usize];
-        px == tx && pz == tz && top - y >= 6 && (px - x).abs().max((pz - z).abs()) <= 4
+        px == tx && pz == tz && top - y >= 6 && pinches(px, pz)
     }) || p.stems.get(patch).iter().any(|&a| {
         let [px, pz, ..] = p.trunks[a as usize];
-        (px - x).abs().max((pz - z).abs()) <= 4
+        pinches(px, pz)
     })
+}
+
+/// A stretch of a block face and how far its curb moves out, in cells. Nothing
+/// moves past one of 0: the lane beside it has to stay where it is.
+type Span = (f32, f32, f32);
+
+/// How far apart two obstructions on a measured face can be and still share
+/// one curb line. The city gives such a face a single width, so its curb is a
+/// line, and one that came back to the survey between two shops was a scallop.
+const SHARED: f32 = 150.;
+
+// Every height's own stretches, the highest first, each joined across the
+// lower ground between them. Together they close the gaps and the 20 cm
+// flicker of a wall on the boundary of two heights.
+fn share_line(spans: &[Span], joins: impl Fn(f32, f32) -> bool) -> Vec<Span> {
+    let mut lines = Vec::<Span>::new();
+    for by in (2..=8).rev().map(|n| n as f32 * 2.) {
+        let first = lines.len();
+        let mut shut = false;
+        for &(a, b, h) in spans {
+            if h < by {
+                shut |= h == 0.;
+                continue;
+            }
+            match lines[first..].last_mut() {
+                // A single sample in between is no narrowing of the lane.
+                Some((_, end, _)) if (a - *end <= 12. || !shut) && joins(*end, a) => *end = b,
+                _ => lines.push((a, b, by)),
+            }
+            shut = false;
+        }
+        // A higher line over the same stretch already covers this one.
+        let (above, own) = lines.split_at(first);
+        let own = own
+            .iter()
+            .filter(|(a, b, _)| !above.iter().any(|(c, d, _)| c <= a && b <= d))
+            .copied()
+            .collect::<Vec<_>>();
+        lines.truncate(first);
+        lines.extend(own);
+    }
+    lines
 }
 
 impl Returns {
@@ -202,102 +255,62 @@ impl Returns {
             // shoulders. The height of a bulge must never depend on a
             // deeper projection several houses down the block, which
             // an adjacent tile may not have. Merge identical plateaux.
-            let mut spans = Vec::<(f32, f32, f32)>::new();
+            let mut spans = Vec::<Span>::new();
             let mut start = 0.;
-            let mut finish = |end: f32, from: f32, spans: &mut Vec<(f32, f32, f32)>| {
-                for (a, b, by) in spans.drain(..) {
+            // A tile does not hold every building of the next one, so the two
+            // could differ over a line that comes near their seam. Leave a
+            // shoulder's length of it to each obstruction on its own.
+            let joins = |from: f32, to: f32| {
+                let inland = |v: i32, o: i32| (35..=side - 35).contains(&(v - o).rem_euclid(side));
+                to - from <= SHARED
+                    && (0..=((to - from) / 5.) as i32).all(|n| {
+                        let (x, z) = at(from + n as f32 * 5., 0.);
+                        inland(x, p.gx0) && inland(z, p.gz0)
+                    })
+            };
+            let mut finish = |end: f32, from: f32, spans: &mut Vec<Span>| {
+                // An unmeasured face has closed its own short gaps already.
+                let lines = if width == 0 {
+                    std::mem::take(spans)
+                } else {
+                    share_line(spans, joins)
+                };
+                spans.clear();
+                for (a, b, by) in lines {
                     let lo = (a - 35.).max(from);
                     let hi = (b + 35.).min(end);
-                    let run_len = hi - lo;
-                    if width == 0 {
-                        // Keep left and right taper blends local to each end on unmeasured
-                        // segments so a street boundary or tile-collar clip far down the block
-                        // cannot alter the opposite taper across a shared tile seam.
-                        let b_lo = 30_f32
-                            .min(a - lo - 2.)
-                            .max(1.6 * by)
-                            .min(run_len * 0.45);
-                        let b_hi = 30_f32
-                            .min(hi - b - 2.)
-                            .max(1.6 * by)
-                            .min(run_len * 0.45);
-                        let min_b = b_lo.min(b_hi);
-                        if min_b < by.max(5.) {
-                            continue;
-                        }
-                        if (b_lo - b_hi).abs() > 1e-3 && run_len >= 2.0 * b_lo.max(b_hi) + 2.0 {
-                            if b_lo > b_hi {
-                                let base_lo = lo + (b_lo - b_hi);
-                                result.runs.push(Return {
-                                    x: e.ax + base_lo * u,
-                                    z: e.az + base_lo * v,
-                                    u,
-                                    v,
-                                    len: hi - base_lo,
-                                    blend: b_hi,
-                                    shift: by,
-                                });
-                                result.runs.push(Return {
-                                    x: e.ax + lo * u,
-                                    z: e.az + lo * v,
-                                    u,
-                                    v,
-                                    len: 2.0 * b_lo + 2.0,
-                                    blend: b_lo,
-                                    shift: by,
-                                });
-                            } else {
-                                let base_hi = hi - (b_hi - b_lo);
-                                result.runs.push(Return {
-                                    x: e.ax + lo * u,
-                                    z: e.az + lo * v,
-                                    u,
-                                    v,
-                                    len: base_hi - lo,
-                                    blend: b_lo,
-                                    shift: by,
-                                });
-                                let sh_lo = hi - (2.0 * b_hi + 2.0);
-                                result.runs.push(Return {
-                                    x: e.ax + sh_lo * u,
-                                    z: e.az + sh_lo * v,
-                                    u,
-                                    v,
-                                    len: 2.0 * b_hi + 2.0,
-                                    blend: b_hi,
-                                    shift: by,
-                                });
-                            }
-                            continue;
-                        }
+                    let ease = |room: f32| {
+                        30_f32.min(room - 2.).max(1.6 * by).min((hi - lo) * 0.45)
+                    };
+                    let (left, right) = (ease(a - lo), ease(hi - b));
+                    let (long, short) = (left.max(right), left.min(right));
+                    if short < by.max(5.) {
+                        continue;
+                    }
+                    let mut run = |from: f32, to: f32, blend: f32| {
                         result.runs.push(Return {
-                            x: e.ax + lo * u,
-                            z: e.az + lo * v,
+                            x: e.ax + from * u,
+                            z: e.az + from * v,
                             u,
                             v,
-                            len: run_len,
-                            blend: min_b,
+                            len: to - from,
+                            blend,
                             shift: by,
                         });
-                        continue;
+                    };
+                    // The far end of a long line can lie in another tile. It
+                    // must not decide how this end comes back to the survey,
+                    // so the longer shoulder is a run of its own over the rest.
+                    let own = 2. * long + 2.;
+                    if long - short <= 1e-3 || hi - lo < own {
+                        run(lo, hi, short);
+                    } else if left > right {
+                        run(lo + left - right, hi, right);
+                        run(lo, lo + own, left);
+                    } else {
+                        run(lo, hi - (right - left), left);
+                        run(hi - own, hi, right);
                     }
-                    let blend = 30_f32
-                        .min(a - lo - 2.)
-                        .min(hi - b - 2.)
-                        .max(1.6 * by)
-                        .min(run_len * 0.45);
-                    if blend < by.max(5.) {
-                        continue;
-                    }
-                    result.runs.push(Return {
-                        x: e.ax + lo * u,
-                        z: e.az + lo * v,
-                        u,
-                        v,
-                        len: run_len,
-                        blend,
-                        shift: by,
-                    });
                 }
             };
             // On unmeasured wide faces (`width == 0`), collect contiguous clear stations and
@@ -479,6 +492,13 @@ impl Returns {
                     start = s + 3.;
                     continue;
                 }
+                let (bx, bz) = at(s, -4.);
+                if ![16., 26., 36., 46., 56.].into_iter().all(clear)
+                    || p.building_inside(bx, bz).is_some()
+                {
+                    spans.push((s, s, 0.));
+                    continue;
+                }
                 // A cabinet at the lip can leave a straight strip
                 // behind it, but no turning room around the corner of
                 // the next bay. Keep 1.1 m plus the cap outside it. The
@@ -492,20 +512,14 @@ impl Returns {
                         })
                 };
                 let needed = match p.outline_idx(wx, wz, true) {
-                    Some((_, q)) if q.far <= 6. && post_or_tree(p, tx, tz) && beside(25.) => 14.,
-                    Some((_, q)) if q.inside || q.far <= 3.5 => {
-                        (6.0 + if q.inside { q.far } else { -q.far }).ceil().clamp(4., 16.)
-                    }
-                    _ if post_or_tree(p, wx, wz) && beside(14.) => 9.,
+                    Some((_, q)) if q.far <= 6. && post_or_tree(p, tx, tz, (-v, u)) && beside(25.) => 14.,
+                    Some((_, q)) if q.inside || q.far <= 3.5 => (6.0
+                        + if q.inside { q.far } else { -q.far })
+                    .ceil()
+                    .clamp(4., 16.),
+                    _ if post_or_tree(p, wx, wz, (-v, u)) && beside(14.) => 9.,
                     _ => continue,
                 };
-                if ![16., 26., 36., 46., 56.].into_iter().all(clear) {
-                    continue;
-                }
-                let (bx, bz) = at(s, -4.);
-                if p.building_inside(bx, bz).is_some() {
-                    continue;
-                }
                 let by = (needed / 2.).ceil() * 2.;
                 if let Some((_, end, _)) = spans
                     .last_mut()
