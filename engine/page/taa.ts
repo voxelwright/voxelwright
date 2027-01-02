@@ -868,22 +868,31 @@ fn leftByMesh(p: vec2i, outMax: vec2i, tag: u32, still: bool) -> bool {
 }
 
 // Whether the light on this ground has just changed: a shadow's edge went over it (#3308). A shadow has no depth or tag to
-// tell it by, and from one pixel a wire missed by this frame's samples looks the same. But a wire is thin. Beside it the
-// last picture held the background too, while beyond a shadow's edge all of it was brighter, or darker, than all there is
-// here now. Look for that four samples away, past the edge's own blur.
+// tell it by, and from one pixel a crack missed by this frame's samples looks the same. So look to each side, on the same
+// plane only. Past the edge's own blur, four samples away, the last picture was all brighter, or all darker, than it is here.
+// That is so beside paint and beside a shadow that stands still, too. But only an edge that moved had that light nearer by as
+// well, two or three samples away, where it is gone now.
 const BESIDE = array<vec2f, 8>(vec2f(4.0, 0.0), vec2f(-4.0, 0.0), vec2f(0.0, 4.0), vec2f(0.0, -4.0),
   vec2f(2.83, 2.83), vec2f(-2.83, 2.83), vec2f(2.83, -2.83), vec2f(-2.83, -2.83));
-fn leftByLight(prevUV: vec2f, now: vec2f) -> bool {
+fn leftByLight(s: Surface, cur: Footprint, prevUV: vec2f, renderPos: vec2f) -> bool {
   let outMax = vec2i(params.outputInfo.xy) - 1;
   for (var i = 0u; i < 8u; i++) {
-    let uv = prevUV + BESIDE[i] * params.renderInfo.zw;
-    let bits = textureLoad(metaIn, clamp(vec2i(floor(uv * params.outputInfo.xy)), vec2i(0), outMax), 0).x;
+    let far = (prevUV + BESIDE[i] * params.renderInfo.zw) * params.outputInfo.xy;
+    let bits = textureLoad(metaIn, clamp(vec2i(floor(far)), vec2i(0), outMax), 0).x;
+    if (((bits >> 11u) & 255u) != s.tag || abs(f32(bits & 2047u) / 2047.0 - s.depth) > 0.012) { continue; }
     let y = vec2f(vec2u(bits >> 22u, bits >> 27u) & vec2u(31u)) / 31.0;
     let den = max(1.0 + y * (workExposure() - 1.0), vec2f(1e-5));
     let old = y * workExposure() / den;
     let margin = (0.55 / 31.0) * workExposure() / (den * den);
     // An inverted range is a reactive layer's strength, not light.
-    if (y.x <= y.y && (old.x - margin.x > now.y || old.y + margin.y < now.x)) { return true; }
+    if (y.x > y.y || (old.x - margin.x <= cur.hi.x && old.y + margin.y >= cur.lo.x)) { continue; }
+    for (var near = 0.45; near < 0.8; near += 0.25) {
+      let to = BESIDE[i] * near;
+      let lit = dot(loadSub(vec2i(floor((prevUV + to * params.renderInfo.zw) * params.outputInfo.xy))), vec4f(0.25));
+      let was = lit * workExposure() / max(1.0 + lit * (workExposure() - 1.0), 1e-5);
+      let now = ycocgLuma(loadKarisClamped(vec2i(floor(renderPos + to - params.jitterFlags.xy)), vec2i(params.renderInfo.xy) - 1));
+      if (was >= old.x - margin.x && was <= old.y + margin.y && abs(now - cur.mean.x) < 0.75 * abs(was - cur.mean.x)) { return true; }
+    }
   }
   return false;
 }
@@ -1089,9 +1098,10 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     let clipped = clipTowardMu(lo, hi, cur.mean, histYcc);
     // The finer samples are not bounded on plain ground, for a thin feature this frame missed. Where the history is further
     // off than the ground's grain and a shadow has passed, they hold its old light and would lie there as specks (#3308).
-    // A still view keeps them: there the light changes under them slowly, or all at once (v.shading).
-    if (DENSE_HISTORY && useDetail > 0.0 && motion >= 0.02 && abs(histYcc.x - cur.mean.x) > 0.012 + cur.sigma.x
-        && leftByLight(prevUV, vec2f(cur.lo.x, cur.hi.x))) { useDetail = 0.0; }
+    // Only in motion: under a still view a shadow that goes by still leaves them for a while (#3143).
+    let mixed = s.span > 0.004 || s.mixed || s.effect || max(cur.sigma.y, cur.sigma.z) > 0.04;
+    if (DENSE_HISTORY && useDetail > 0.0 && !mixed && motion >= 0.02 && abs(histYcc.x - cur.mean.x) > 0.012 + cur.sigma.x
+        && leftByLight(s, cur, prevUV, renderPos)) { useDetail = 0.0; }
     history = yCoCgToRgb(clipped.col);
     let spatial = mix(invalid, 0.75 * smoothstep(0.40, 0.85, v.reject), smoothstep(0.0, 0.05, motion));
     fresh = mix(fresh, cur.spatial, max(spatial * upscale, 0.70 * hold));

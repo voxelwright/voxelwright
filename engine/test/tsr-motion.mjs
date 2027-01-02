@@ -17,6 +17,8 @@ const SWITCHES = {
   clipped: ['let clipped = clipTowardMu(lo, hi, cur.mean, histYcc);', 'let clipped = clipTowardMu(lo, hi, cur.mean, histYcc);\n    useDetail *= 1.0 - clipped.amount;'],
   // Call it a change of light when one end of the local range has moved, not only when both have.
   'one-end': ['min(shift, sharedEnd)', 'max(abs(delta.x) - margin.x, abs(delta.y) - margin.y)'],
+  // The rule of #3308 off: what a shadow going by leaves without it.
+  'no-light': ['&& leftByLight(', '&& false && leftByLight('],
   // No rule but the whole of the finer samples. Specks that stay with this on come from the colour history instead.
   'no-detail': ['useDetail = coverage * (1.0 - v.left)', 'useDetail = 0.0 * coverage * (1.0 - v.left)'],
 }
@@ -137,10 +139,13 @@ fn cyanSign(p: vec2f) -> vec3f { return mix(vec3f(0.05, 0.8, 0.8), vec3f(0.8), s
 fn glint(p: vec2f) -> f32 { return select(0.012, u.gain, abs(fract((p.x + 0.22 * p.y) / 13.0) - 0.5) * 13.0 < 0.6); }
 // A shadow on a sunlit road (#3308): how far a pixel is outside its edge, in pixels, negative inside. offset.y says whose:
 // 0 a runner's, its limbs swinging with offset.x in strides, 1 a car's, 2 nobody's, 3 all in shade. 4 is nobody's on a road
-// with thin cracks and scratches in its right half.
+// with thin cracks and scratches in its right half. 5 has thin lines beside things that stand still on the ground (beside()).
 fn limb(p: vec2f, a: vec2f, b: vec2f, r: f32) -> f32 {
   let along = clamp(dot(p - a, b - a) / dot(b - a, b - a), 0.0, 1.0);
   return length(p - a - along * (b - a)) - r;
+}
+fn armEdge(p: vec2f) -> f32 {
+  return limb(p, vec2f(190.0, 50.0), vec2f(168.0, 52.0 + 22.0 * sin(6.2831853 * u.offset.x)), 5.5);
 }
 fn shadowEdge(p: vec2f) -> f32 {
   if (u.offset.y > 1.5) { return select(1000.0, -1000.0, u.offset.y == 3.0); }
@@ -149,14 +154,33 @@ fn shadowEdge(p: vec2f) -> f32 {
     return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - 12.0;
   }
   let swing = sin(6.2831853 * u.offset.x);
-  let body = min(limb(p, vec2f(140.0, 62.0), vec2f(205.0, 48.0), 12.0), limb(p, vec2f(190.0, 50.0), vec2f(168.0, 52.0 + 22.0 * swing), 5.5));
+  let body = min(limb(p, vec2f(140.0, 62.0), vec2f(205.0, 48.0), 12.0), armEdge(p));
   let legs = min(limb(p, vec2f(140.0, 64.0), vec2f(104.0 + 22.0 * swing, 90.0), 6.5), limb(p, vec2f(140.0, 64.0), vec2f(104.0 - 22.0 * swing, 90.0), 6.5));
   return min(body, legs);
+}
+// Four strips of things with a line of 1 to 1.2 px beside them, 3 px away: a crack by a painted stripe 5 px wide, a crack by
+// the edge of a shadow that stands on the ground, a wire over a roof against the sky, and a glazing bar by a window's frame.
+// Gives the light, 1 within 2 px of such a line, and 1 where there is only sky.
+fn beside(q: vec2f) -> vec3f {
+  let strip = floor(q.x / 80.0);
+  let y = fract((q.y + 0.13 * q.x) / 36.0) * 36.0;
+  let grain = 0.88 + 0.24 * fract(sin(dot(floor(q / 1.5), vec2f(12.9898, 78.233))) * 43758.5453);
+  var light = 0.26 * grain;
+  let thick = select(16.0, 5.0, strip == 0.0 || strip == 3.0);
+  let line = abs(y - thick - 3.5);
+  let solid = y < thick;
+  if (strip == 0.0) { light = select(light, 0.62 * grain, solid); }
+  if (strip == 1.0) { light *= select(1.0, 0.2, solid); }
+  if (strip == 2.0) { light = select(0.55, 0.12 * grain, solid); }
+  if (strip == 3.0) { light = select(0.05, 0.5, solid); }
+  if (line < select(0.5, 0.6, strip == 2.0)) { light = select(light * 0.4, 0.3, strip == 3.0); }
+  return vec3f(light, select(0.0, 1.0, line < 2.0), select(0.0, 1.0, strip == 2.0 && !solid));
 }
 // In the game's pictures sunlit asphalt is about 130 of 255 with a grain of 8 either way, and 58 in the shade. That is 0.2 of
 // the light here. The shadow's edge is 2 px wide.
 fn asphalt(p: vec2f) -> f32 {
   let q = p + u.stepPx * u.gain;
+  if (u.offset.y > 4.5) { return beside(q).x; }
   let grain = fract(sin(dot(floor(q / 1.5), vec2f(12.9898, 78.233))) * 43758.5453);
   var tone = 0.26 * (0.88 + 0.24 * grain);
   if (u.offset.y > 3.5 && p.x > 160.0) {
@@ -177,6 +201,7 @@ fn asphalt(p: vec2f) -> f32 {
     let face = select(1u, 3u, i32(pixel.x) % 2 == 0);
     return vec4u(vec3u(u32(u.gain)), (1u << 23u) | (face << 20u));
   }
+  if (u.mode == 25.0 && u.offset.y > 4.5 && beside((pixel.xy + u.jitter) / u.size * OUTPUT + u.stepPx * u.gain).z > 0.5) { return vec4u(0u); }
   if (u.mode >= 21.0) { return vec4u(vec3u(48u), (1u << 23u) | (1u << 20u)); }
   if (u.mode != 15.0) { return vec4u(0u); }
   let front = railing((pixel.xy + u.jitter) / u.size * OUTPUT + u.offset);
@@ -293,6 +318,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     // Only the light on the road changes: its depth, plane and motion are the road's own, and nothing covers it.
     col = vec3f(asphalt(uv * OUTPUT));
     vel = u.stepPx / OUTPUT;
+    if (u.offset.y > 4.5 && beside(uv * OUTPUT + u.stepPx * u.gain).z > 0.5) { z = 1e8; }
   }
   var mask = 0.0;
   if (u.mode == 11.0) {
@@ -313,7 +339,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine || u.mode == 14.0 || u.mode == 15.0 || u.mode == 16.0 || u.mode == 20.0 || u.mode >= 22.0 || (u.mode == 21.0 && !shoe))), mask, depth);
 }
 @fragment fn reference(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
-  if (u.mode == 25.0 && u.offset.y < 3.5) { return vec4f(shadowEdge(pixel.xy)); }
+  if (u.mode == 25.0 && u.offset.y < 3.5) { return vec4f(shadowEdge(pixel.xy), armEdge(pixel.xy), 0.0, 0.0); }
   var sum = vec3f(0.0);
   for (var y = 0; y < 8; y++) {
     for (var x = 0; x < 8; x++) {
@@ -325,7 +351,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       sum += select(wires(select(p, wall, u.mode == 17.0)), railingColour(railing(p)), u.mode == 15.0);
     }
   }
-  return vec4f(sum / 64.0, 1.0);
+  return vec4f(sum / 64.0, select(1.0, beside(pixel.xy + u.stepPx * u.gain).y, u.mode == 25.0 && u.offset.y > 4.5));
 }`)
     const layout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
     const bind = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: uniform } }] })
@@ -401,10 +427,29 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     // The truth for a pixel is the same frame and motion with the light always what it is there now, as for #3121. A speck
     // is over 10 levels of 255 (#3143) beyond what the grain round that pixel shows there.
     const movingShadows = async () => {
-      const FRAMES = 28, FROM = 20, LEFT = 8, CLEAR = 4, STRIDE = 40, results = [], detail = []
-      const RUNNER = 0, CAR = 1, SUN = 2, SHADE = 3, CRACKED = 4
+      const FRAMES = 28, FROM = 20, LEFT = 8, CLEAR = 4, STRIDE = 40, results = [], detail = [], lines = []
+      const RUNNER = 0, CAR = 1, SUN = 2, SHADE = 3, CRACKED = 4, BESIDE = 5
       for (const [path, prepared] of [['prepared', true], ['full-resolution', false]]) {
         const pass = await createTaa(device, size, { prepared, depthHistory: true })
+        // Nothing here changes its light, so a line beside something keeps what the finer samples give it.
+        for (const scale of [0.67, 1]) for (const speed of [0.61, 2.97, 4.8, 7.74]) {
+          const off = [0, 0, 0, 0], n = [0, 0, 0, 0], label = `beside-${speed}-${path}-${scale}`
+          let last
+          for (let f = 0; f < FRAMES; f++) {
+            const data = await render(pass, f, { mode: 25, gain: f, step: [0, -speed], offset: [0, BESIDE], delta: 0, scale,
+              jitter: upscaleJitter(f, Math.round(scale * W), W), voxelHistory: 'steady', reference: f >= FROM, pixels: f >= FROM })
+            if (!data) continue
+            last = data
+            for (let y = 12; y < H - 12; y++) for (let x = 12; x < W - 12; x++) {
+              const i = y * W + x, strip = Math.floor(x / 80)
+              if (x % 80 < 4 || x % 80 > 75 || data[(i + W * H) * 4 + 3] < 0.5) continue
+              off[strip] += (level(data, i) - level(data, i + W * H)) ** 2; n[strip]++
+            }
+          }
+          await save(last, label)
+          await save(last, `${label}-truth`, W * H * 4)
+          lines.push({ path, scale, speed, off: off.map((v, i) => Math.sqrt(v / n[i])) })
+        }
         for (const scale of [0.67, 1]) for (const [road, shapes] of [
           [[0.6, -4.8], [['runner', RUNNER]]], [[0.3, -2.97], [['car', CAR]]], [[0.6, -7.74], [['car', CAR]]],
           [[0, 0], [['runner', RUNNER], ['car', CAR]]], // the control: in the game a shadow that stands still is clean
@@ -448,6 +493,22 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
               }
               return false
             }
+            // The streak an arm leaves is wide and faint. It shows in the mean of 3x3 pixels, in which grain is small.
+            const arm = { n: 0, over: 0, faint: 0, worst: 0, mean: 0 }, armAt = (f, x, y) => x < 0 || y < 0 || x >= W || y >= H ? NaN : frames[f][(y * W + x + W * H) * 4 + 1]
+            const streak = (data, f) => {
+              for (let y = 12; y < H - 12; y++) for (let x = 12; x < W - 12; x++) {
+                if (!(edge(f, x, y) >= 3)) continue
+                let was = false
+                for (let k = 1; k <= LEFT; k++) was ||= armAt(f - k, x + Math.round(road[0] * k), y + Math.round(road[1] * k)) < 0
+                if (!was) continue
+                let dark = 0
+                for (let v = -1; v <= 1; v++) for (let h = -1; h <= 1; h++) dark += (level(sun[f], (y + v) * W + x + h) - level(data, (y + v) * W + x + h)) / 9
+                arm.n++; arm.mean += dark
+                if (dark > 10) arm.over++
+                if (dark > 5) arm.faint++
+                arm.worst = Math.max(arm.worst, dark)
+              }
+            }
             const count = (data, f, total) => {
               for (let y = 12; y < H - 12; y++) for (let x = 12; x < W - 12; x++) {
                 const d = edge(f, x, y), lit = d > 0
@@ -467,25 +528,25 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
             }
             const none = () => ({ dark: { n: 0, over: 0, worst: 0 }, light: { n: 0, over: 0, worst: 0 } })
             const total = none()
-            for (let f = FROM; f < FRAMES; f++) count(frames[f], f, total)
+            for (let f = FROM; f < FRAMES; f++) { count(frames[f], f, total); if (shape === RUNNER && !still) streak(frames[f], f) }
             const last = FRAMES - 1, label = `shadow-${name}-${still ? 'still' : -road[1]}-${path}-${scale}`
             await save(frames[last], label)
             if (capture) await save(frames[last].map((v, i) => i >= W * H * 4 ? v : (frames[last][(i >> 2) * 4 + W * H * 4] > 0 ? sun : shade)[last][i]), `${label}-truth`)
             // The last frame again with no history at all. No fix can ask for less than this leaves.
             const fresh = count(await picture(0, shape, { gain: last, offset: [still ? 0.15 : last / STRIDE, shape], jitter: upscaleJitter(last, Math.round(scale * W), W) }), last, none())
-            results.push({ name, path, scale, speed: -road[1], ...total, fresh })
+            results.push({ name, path, scale, speed: -road[1], ...total, fresh, arm })
           }
         }
         pass.destroy()
       }
-      return { shadows: results, roads: detail }
+      return { shadows: results, roads: detail, lines }
     }
-    const { shadows, roads } = await movingShadows()
+    const { shadows, roads, lines } = await movingShadows()
     if (only) {
       read.destroy(); uniform.destroy(); eye.destroy()
       for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
       const error = await device.popErrorScope()
-      return { shadows, roads, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+      return { shadows, roads, lines, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
     }
 
     const mean = (data, c = 3, x0 = 48, x1 = 136) => {
@@ -957,7 +1018,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     read.destroy(); uniform.destroy(); eye.destroy()
     for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
     const error = await device.popErrorScope()
-    return { shadows, roads, relight, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, returned, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+    return { shadows, roads, lines, relight, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, returned, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
   }, { capture: Boolean(capture), only: Boolean(only), edit: switchName && SWITCHES[switchName] })
   if (capture) {
     mkdirSync(capture, { recursive: true })
@@ -969,11 +1030,20 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     const say = ({ n, over, worst }) => `${(1000 * over / n).toFixed(1)} of 1,000 pixels, worst ${worst.toFixed(0)} levels`
     const ok = [s.dark, s.light].every(({ n, over, worst }) => n > 0 && over / n <= 1e-3 && worst <= 20)
     check(ok, `${s.path} ${s.name}'s shadow ${s.speed ? `with the road going by at ${s.speed} px a frame` : 'standing still'} at ${s.scale}x: dark specks on sunlit road ${say(s.dark)}; light specks in the shadow ${say(s.light)}`)
+    // The arm by itself, in means of 3x3 pixels: among the whole wake its narrow streak is too few pixels to count.
+    const { n, over, faint, worst, mean } = s.arm
+    if (n) check(over / n <= 2e-3 && faint / n <= 0.025, `${s.path} the streak behind the runner's arm at ${s.scale}x: ${(1000 * over / n).toFixed(1)} of 1,000 places over 10 levels dark and ${(1000 * faint / n).toFixed(1)} over 5, worst ${worst.toFixed(0)}, mean ${(mean / n).toFixed(1)}`)
     console.log(`       with no history: dark ${say(s.fresh.dark)}; light ${say(s.fresh.light)}`)
   }
   // Half of what can just be seen for the thin lines, a quarter for the grain. Without the finer samples the lines are 6 to 8 off.
   for (const r of report.roads) {
     check(r.grain <= 2.5 && r.cracks <= 5, `${r.path} road going by at ${r.speed} px a frame at ${r.scale}x keeps its detail, RMS levels of 255 from 64 samples: grain ${r.grain.toFixed(2)}, cracks and scratches ${r.cracks.toFixed(2)}`)
+  }
+  // The same lines keep what they have with no rule for a passing shadow at all, and up to half a level for noise. At 0.67x a
+  // rule that only looks for a contrast beside a pixel leaves 9 to 10 by paint and by a shadow, and 18 to 19 by a window.
+  for (const r of report.lines) {
+    const [paint, shadow, roof, window] = r.off.map(v => v.toFixed(2)), most = r.scale < 1 ? [7, 7, 17, 12] : [6.4, 6.4, 10.3, 10.6]
+    check(r.off.every((v, i) => v <= most[i]), `${r.path} at ${r.speed} px a frame at ${r.scale}x, a thin line beside something keeps its detail, RMS levels of 255 from 64 samples: crack by paint ${paint}, by a standing shadow ${shadow}, wire by a roof ${roof}, bar by a window frame ${window}`)
   }
   if (only) {
     check(report.faults.length === 0, `no device errors ${report.faults.join(' ')}`)
