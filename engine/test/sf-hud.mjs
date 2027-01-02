@@ -29,9 +29,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { arg, CHROME, has, here, launchChrome, quiet, realmShot, shotBuffer, IGPU } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, quiet, realmShot, sfDistTarget, shotBuffer, IGPU } from './kit.mjs'
 import { mirrorPage } from './lib/mirror.ts'
 import { plain } from '../player/serve.ts'
 import { watch } from './gpu-watch.mjs'
@@ -39,7 +39,8 @@ import { watch } from './gpu-watch.mjs'
 const ALPHA_JS = stripTypeScriptTypes(readFileSync(join(here, '..', 'services', 'deploy', 'alpha.ts'), 'utf8'))
 const ALPHA_SIGN = readFileSync(join(here, '..', 'services', 'deploy', 'alpha-sign.webp'))
 
-const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'hud-default'))
+const { dist, cleanup: cleanupDist } = sfDistTarget('sf-hud')
+const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'hud-default'))
 const modes = arg('modes', 'default,context,quiet').split(','), sizes = arg('sizes', 'wide,phone,side').split(',')
 // (`--ride-only`: only standing and riding, for a quick look at the keys of a thing ridden.)
 const rideOnly = has('ride-only')
@@ -47,15 +48,17 @@ const SAFES = { wide: { top: 0, bottom: 0, left: 0, right: 0 }, phone: { top: 59
 const NAMED = { wide: '1280x720', phone: '390x844', side: '844x390' }
 const failures = [], said = []
 const check = (ok, what, gate = true) => { console.log(`  ${ok ? 'ok  ' : gate ? 'FAIL' : 'was '} ${what}`); if (!ok && gate) failures.push(what); if (!ok && !gate) said.push(what) }
+let browser = null, site = null, back = null
+const release = () => { const give = back; back = null; give?.() }
+// (Before the build, whose folder a signal must remove too.)
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { release(); site?.stop(); try { browser?.process()?.kill('SIGKILL') } catch {}; cleanupDist(); process.exit(1) })
 if (!has('no-build')) {
   const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(join(shots, 'boxes'), { recursive: true })
-const site = await plain(dist, '127.0.0.1', 0)
-const back = await quiet()
-let browser = null, released = false
-const release = () => { if (!released) { released = true; back() } }
+site = await plain(dist, '127.0.0.1', 0)
+back = await quiet()
 const saveShots = has('shots')
 const closeBrowser = async (cooldown = true) => {
   const b = browser
@@ -69,7 +72,6 @@ const closeBrowser = async (cooldown = true) => {
   if (!closed) { try { b.process()?.kill('SIGKILL') } catch {} }
   if (cooldown) await new Promise((r) => setTimeout(r, 3000))
 }
-for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { release(); site.stop(); try { browser?.process()?.kill('SIGKILL') } catch {}; process.exit(1) })
 // (`--reduced`: the same where less motion is wanted, and the pictures named so.)
 const reduced = has('reduced'), less = reduced ? { reducedMotion: 'reduce' } : {}
 const SIZES = { wide: { viewport: { width: 1280, height: 720 }, ...less }, phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, ...less }, side: { viewport: { width: 844, height: 390 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, ...less } }
@@ -1657,6 +1659,7 @@ try {
   site.stop()
   release()
   await closeBrowser(false)
+  cleanupDist()
 }
 writeFileSync(join(shots, reduced ? 'results-less.json' : 'results.json'), JSON.stringify(results, null, 1))
 if (said.length) console.log(`\nmeasured and said, not failed (the Sky panel open, a menu):\n${said.map((f) => `  - ${f}`).join('\n')}`)
