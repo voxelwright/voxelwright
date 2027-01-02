@@ -143,6 +143,24 @@ try {
     await page.keyboard.up('KeyW')
   }
 
+  // ── 0. Tab under a mode that takes every key (an instrument, a recovery) moves nothing; in a dialog it is the browser's (#3322) ──
+  {
+    const focus = () => page.evaluate(() => (document.activeElement === document.body ? '' : document.activeElement?.id))
+    await page.evaluate(() => window.__solid(true))
+    for (const key of ['Tab', 'Shift+Tab']) { await page.keyboard.press(key); check(await focus() === '', `${key} taken by a mode leaves the focus alone (${await focus()})`) }
+    await page.evaluate(() => { const d = document.getElementById('dlg'); const b = document.createElement('button'); b.id = 'dlg-more'; d.append(b); d.showModal() })
+    const first = await focus()
+    await page.keyboard.press('Tab')
+    const next = await focus()
+    await page.keyboard.press('Shift+Tab')
+    check(first === 'dlg-key' && next === 'dlg-more' && await focus() === 'dlg-key', `under a dialog Tab goes on and Shift+Tab back (${first} → ${next} → ${await focus()})`)
+    await page.evaluate(() => { document.getElementById('dlg').close(); document.getElementById('dlg-more').remove(); document.activeElement?.blur(); window.__solid(false) })
+    // (The first may go round from the end of the page.)
+    for (let i = 0; i < 2 && !(await focus()); i++) await page.keyboard.press('Tab')
+    check(await focus() !== '', `a Tab no mode takes moves the focus as ever (${await focus()})`)
+    await page.evaluate(() => document.activeElement?.blur())
+  }
+
   // ── 1. Enter on a focused key presses the key, not the Make bar (#383) ──
   await page.focus('#key')
   let before = await log()

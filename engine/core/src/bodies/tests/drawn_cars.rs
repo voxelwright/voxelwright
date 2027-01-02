@@ -209,7 +209,8 @@ fn nobody_flies_through_the_next_car_along() {
             // It goes along z, and they along x into its side, 30 cells off, at hip height or a little over.
             let mut car = Drawn::new([2040.0, ROAD, 4075.0 - speed * 0.3 + k as f32 * 4.0 - 8.0], -std::f32::consts::FRAC_PI_2, speed);
             let id = bodies.ragdoll_spawn([2000.0, ROAD + 1.0, 4075.0], 0.0);
-            assert!(bodies.ragdoll_hit(id, BoneId::Chest.index() as u32, [1.0, 0.0, 0.0], 0.0));
+            // (Limp, as anybody is who was thrown that hard. Somebody who only staggers comes down on their feet before they are there.)
+            assert!(bodies.ragdoll_hit(id, BoneId::Chest.index() as u32, [500.0, 0.0, 0.0], 0.0));
             for b in &mut bodies.ragdolls.last_mut().unwrap().ragdoll.bones { b.vel = [110.0, 10.0, 0.0]; }
             let (mut inside, mut most, mut fastest, mut met) = (0, 0, 0.0f32, false);
             for _ in 0..90 {

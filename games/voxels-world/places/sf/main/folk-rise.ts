@@ -1,12 +1,13 @@
 // Getting up off the road (#1405). Whoever a car, a shot or a blast knocked down lies there as their ragdoll does, for a
 // car to run into again, until they have been still for a moment. Then, if they can stand, and where no car is or is
 // about to be, the ragdoll is let go and the recorded rise takes over from where they lie (`character-rise.ts`), as it
-// does for the player (`car-bailout.ts`). The street holds their way for them meanwhile (`StreetOptions.lying`).
+// does for the player (`car-bailout.ts`). The street holds their way for them meanwhile (`StreetOptions.lying`). If what they
+// lie or stand on goes as they do, they are a ragdoll again, and fall.
 import type { RagdollLiveController } from '../../../../../engine/page/ragdoll-live.ts'
 import type { Person } from '../../../../../engine/page/people.ts'
 import type { Tumble } from '../../../../../engine/page/person.ts'
 import { BONE, RAGDOLL_MODE, type RagdollRenderPose } from '../../../../../engine/page/ragdoll-bridge.ts'
-import { placeRise, riseAt, riseFrame, riseSeconds, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
+import { placeRise, riseAt, riseBorne, riseFrame, riseSeconds, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
 import type { LimpEntry } from './combat-spells.ts'
 
 type Vec = readonly [number, number, number]
@@ -31,6 +32,8 @@ const ROLLS_OFF = 2600, ROLLS_UP = 0.25, LIES_ON_CAR = 0.8
 const LEANS = 3
 /** Whoever only leans on it, or cannot get clear of it, gets up where they are after so many tries. */
 const ROLLS_MOST = 5
+/** Whoever fell as they got up is drawn getting up until the core has told how they fall, and no longer than this (seconds). */
+export const FALL_TOLD = 1
 /** Further than this (cells, about from their hips to their feet) they do not crawl as they get up. They roll there first. */
 const CRAWLS_MOST = 7
 
@@ -45,6 +48,8 @@ export interface FolkRiseDeps {
   readonly clear: (at: Vec, lying?: boolean) => boolean
   /** Whether a car stands there or will have rolled there within so many seconds (`Street.carAt`). */
   readonly carAt: (x: number, y: number, z: number, radius: number, seconds: number) => boolean
+  /** What they lay or stood on is gone as they got up: a ragdoll of them, limp, from how they are drawn. */
+  readonly falls?: (seed: number) => void
 }
 
 export interface FolkRise {
@@ -59,7 +64,7 @@ export interface FolkRise {
   stop(seed: number): void
 }
 
-interface Down { at: Vec; seen: number; since: number; rolls: number; rise: RisePlace | null; rose: number; last: RagdollRenderPose }
+interface Down { at: Vec; seen: number; since: number; rolls: number; rise: RisePlace | null; rose: number; last: RagdollRenderPose; borne?: (u: number) => boolean; fell?: number }
 
 /** Somebody of the street, or anyone else's, as they are drawn while they get up. */
 export function gettingUp(p: Person, tumble: Tumble): Person {
@@ -81,8 +86,19 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
     for (const seed of down.keys()) if (!deps.limp.has(seed)) down.delete(seed)
     for (const [seed, { ko }] of deps.limp) {
       const d = down.get(seed)
+      if (d?.fell !== undefined) {
+        if (dolls.poseFor(seed)) down.delete(seed)
+        // (The core never told of a fall: they stand, and nothing of it is left to come later.)
+        else if (t - d.fell > FALL_TOLD || t < d.fell) { down.delete(seed); deps.limp.delete(seed); dolls.release(seed) }
+        continue
+      }
       if (d?.rise) {
-        if (t - d.rose >= riseSeconds(d.rise) || t < d.rose) { down.delete(seed); deps.limp.delete(seed) }
+        const u = (t - d.rose) / riseSeconds(d.rise)
+        if (u >= 1 || u < 0) { down.delete(seed); deps.limp.delete(seed) }
+        else if (deps.falls && d.borne && !d.borne(u)) {
+          deps.falls(seed)
+          if (deps.limp.has(seed)) down.set(seed, { ...d, fell: t })
+        }
         continue
       }
       const pose = dolls.poseFor(seed)
@@ -124,7 +140,7 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
         roll(seed, d, [dx / off, dz / off])
         continue
       }
-      d.rise = place; d.rose = t
+      d.rise = place; d.rose = t; d.borne = riseBorne(place, deps.ground)
       dolls.release(seed)
     }
   }

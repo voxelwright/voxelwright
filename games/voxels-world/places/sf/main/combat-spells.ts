@@ -637,8 +637,9 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     limp, ragdolls: () => ragdolls, now: () => simClock.nowMs() / 1000, ground: groundUnder,
     clear: (at, lying) => roomToStand((x, y, z) => core.world_kind(x, y, z), at, lying),
     carAt: (x, y, z, radius, seconds) => getStreetLife()?.carAt(x, y, z, radius, seconds) ?? false,
+    falls: (seed) => { fall(seed) },
   })
-  const { sweepRagdolls, localRagdolls, knockByVehicle, knock, applyFolkShot, shootFolk } = createFolkKnockback({
+  const { sweepRagdolls, localRagdolls, knockByVehicle, knock, fall, applyFolkShot, shootFolk } = createFolkKnockback({
     deps, limp, folkRise, ragdolls: () => ragdolls, limbs, markShot, emitGunshotShock,
   })
 

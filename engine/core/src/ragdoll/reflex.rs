@@ -2,7 +2,7 @@
 
 use super::math::*;
 use super::skeleton::*;
-use super::sim::Ragdoll;
+use super::sim::{LETS_GO_AFTER, Ragdoll};
 
 /// Active survival reflex driven by PD muscle controllers on top of `RagdollMode` (#601).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +305,7 @@ impl Ragdoll {
             && matches!(self.mode, RagdollMode::Locomotion | RagdollMode::HitReaction)
             && !self.cannot_stand()
             && !self.is_grabbing()
+            && self.unborne <= LETS_GO_AFTER
         {
             let pel = self.bones[BoneId::Pelvis.index()];
             let up_dot = self.pelvis_up_dot();

@@ -241,6 +241,8 @@ export interface CharacterAnimInstance {
   /** Independent placement blend timer so car-exit/ragdoll model blends finish without resetting on locomotion changes (#1497). */
   modelBlendElapsed: number
   modelBlendDuration: number
+  /** Whether the ragdoll that has taken over is still told from the place they were drawn at, and not from its own. */
+  ragdollFromPlace: boolean
   /** `null`: the whole body (and its placement) blends from the snapshot; else only the masked nodes. */
   snapMask: Uint8Array | null
   /** Whether the ragdoll drove this body last frame. */
@@ -480,6 +482,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     snapDuration: 0,
     modelBlendElapsed: 0,
     modelBlendDuration: 0,
+    ragdollFromPlace: false,
     snapMask: null,
     ragdollOn: false,
     model: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
@@ -1605,12 +1608,19 @@ export function snapshotPose(
 
 const SNAP_MODEL_SCRATCH = new Float32Array(16)
 
+/** The placement a blend began from, gone on with for so long since (seconds), from this frame's `anchor`. */
+function placeLeft(inst: CharacterAnimInstance, anchor: ArrayLike<number>, since: number): Float32Array {
+  SNAP_MODEL_SCRATCH.set(inst.snapModel)
+  for (let k = 0; k < 3; k++) SNAP_MODEL_SCRATCH[12 + k] += inst.snapAnchor[k] + inst.snapGoes[k] * since - anchor[k]
+  return SNAP_MODEL_SCRATCH
+}
+
 /** Keeps the placement this frame is drawn with, and how it went since the last. Put down somewhere else, it went
- * nowhere. With time stopped it is as it was. */
-function keepPlacement(inst: CharacterAnimInstance, anchor: ArrayLike<number>, dt: number, teleported: boolean): void {
+ * nowhere. With time stopped it is as it was, and when the same body is only told from another place (`retold`). */
+function keepPlacement(inst: CharacterAnimInstance, anchor: ArrayLike<number>, dt: number, teleported: boolean, retold = false): void {
   for (let k = 0; k < 3; k++) {
     if (teleported || !inst.hasOut) inst.outGoes[k] = 0
-    else if (dt > 1e-3) inst.outGoes[k] = (inst.model[12 + k] + anchor[k] - inst.outModel[12 + k] - inst.outAnchor[k]) / dt
+    else if (dt > 1e-3 && !retold) inst.outGoes[k] = (inst.model[12 + k] + anchor[k] - inst.outModel[12 + k] - inst.outAnchor[k]) / dt
     inst.outAnchor[k] = anchor[k]
   }
   inst.outModel.set(inst.model)
@@ -4320,6 +4330,7 @@ export function stepCharacterAnim(
     // What they leave goes on as it went: the seat of a car at 100 km/h. Left where it was, it had them come out far behind the door.
     if (ragOn && !snapImmediate) { inst.snapGoes[0] = inst.outGoes[0]; inst.snapGoes[1] = inst.outGoes[1]; inst.snapGoes[2] = inst.outGoes[2] }
     inst.ragdollOn = ragOn
+    inst.ragdollFromPlace = ragOn && !snapImmediate && !inst.wasInCar && inst.hasOut
   }
 
   // Sample the incoming target pose one 60 Hz step ahead at the exact same clip-layer stage (before procedural
@@ -4406,6 +4417,12 @@ export function stepCharacterAnim(
 
   // Placement, then the ragdoll (which is relative to it), then the quintic inertializer over both (#1497).
   writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds, inst.variety.heightScale, inst.facing)
+  // A ragdoll begins in the pose that was drawn, but its place is found from its hips: for somebody who lies, or is half up, that is somewhere else and turned
+  // another way. Blended from the one place to the other they jerked aside by up to 16 cm in a frame, and back (#1405). So it is told from where they were drawn meanwhile.
+  // (Until every blend that began there is over. That their place changes then is no movement of theirs.)
+  const retold = inst.ragdollFromPlace && (snapImmediate || inst.modelBlendElapsed + dt >= inst.modelBlendDuration && !inst.inertializer.active && !inst.inertializer.pending)
+  if (retold) inst.ragdollFromPlace = false
+  if (inst.ragdollFromPlace) inst.model.set(placeLeft(inst, anchor, inst.modelBlendElapsed + dt))
   if (rag && rig) applyRagdollPose(asset, rig, rag, inst.model, anchor, inst.localT, inst.localR, inst.localS)
   // Set down somewhere else (the hospital, Unstuck), nothing is left to blend from: out of a car's seat they came
   // gliding from where it stands.
@@ -4440,11 +4457,10 @@ export function stepCharacterAnim(
     if (inst.modelBlendElapsed < inst.modelBlendDuration) {
       inst.modelBlendElapsed += dt
       const mu = Math.min(1, inst.modelBlendElapsed / Math.max(1e-4, inst.modelBlendDuration))
-      if (mu < 1) {
+      if (mu < 1 && !inst.ragdollFromPlace) {
         // Aiming, the body stands where it aims now: drop the remembered placement so the blend never turns it back.
         if (aiming) { inst.snapModel.set(inst.model); inst.snapAnchor[0] = anchor[0]; inst.snapAnchor[1] = anchor[1]; inst.snapAnchor[2] = anchor[2] }
-        SNAP_MODEL_SCRATCH.set(inst.snapModel)
-        for (let k = 0; k < 3; k++) SNAP_MODEL_SCRATCH[12 + k] += inst.snapAnchor[k] + inst.snapGoes[k] * inst.modelBlendElapsed - anchor[k]
+        placeLeft(inst, anchor, inst.modelBlendElapsed)
         // (What it was falling at ends at the ground it has come down on.)
         if (want.centred === 'along') SNAP_MODEL_SCRATCH[13] = Math.max(SNAP_MODEL_SCRATCH[13], inst.model[13])
         const w = mu * mu * (3 - 2 * mu)
@@ -4540,15 +4556,16 @@ export function stepCharacterAnim(
   else dropHold(inst.hold)
   const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt
   swingArm(inst, dt, snapImmediate || teleported, poseDt)
-  if (inst.hasOut && !snapImmediate && !teleported && poseDt > 1e-4) {
+  // (Told from another place than the frame before, the step between the two is no speed, and the one before is no longer theirs.)
+  if (inst.hasOut && !snapImmediate && !teleported && !retold && poseDt > 1e-4) {
     recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))
-  } else if (!inst.hasOut || snapImmediate || teleported) {
+  } else if (!inst.hasOut || snapImmediate || teleported || retold) {
     inst.inertializer.hasVelocity = false
   }
   inst.lastFullSeconds = seconds
   inst.wasInCar = Boolean(p.inCar)
   inst.outT.set(inst.localT); inst.outR.set(inst.localR); inst.outS.set(inst.localS)
-  keepPlacement(inst, anchor, dt, teleported)
+  keepPlacement(inst, anchor, dt, teleported, retold)
   inst.hasOut = true
   if (motionOf(asset)) keepToes(inst, anchor, teleported ? 0 : dt)
 

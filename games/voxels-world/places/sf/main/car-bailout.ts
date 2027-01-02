@@ -1,17 +1,18 @@
 // Jumping out of a car that is going too fast to stop for it (#1405). The door is thrown open, the core launches the
 // player from the car's own body at its own velocity (`Ragdoll::bailing`), and they tumble over the real ground. Once
-// they are slow the ragdoll is let go and the recorded rise takes over from where they lie (`character-rise.ts`).
+// they are slow the ragdoll is let go and the recorded rise takes over from where they lie (`character-rise.ts`). If the
+// ground goes from under them as they get up, they are a ragdoll again, and fall.
 // `car-entry-runtime.ts` draws them and holds the camera while it lasts.
 import { computeCarEntryAnchors, rotateQuat, doorOpenRad, CAR_ENTRY_MAX_TILT_COS, type CarEntryTarget } from '../../../../../engine/page/car-entry.ts'
 import type { Thing } from '../../../../../engine/page/living.ts'
 import type { PlayerDamage } from '../../../../../engine/page/damage-events.ts'
-import type { RagdollLiveController, RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
+import { RAGDOLL_KNOCKDOWN_IMPULSE, type RagdollLiveController, type RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
 import type { Tumble } from '../../../../../engine/page/person.ts'
-import { RAGDOLL_MODE, type RagdollRenderPose } from '../../../../../engine/page/ragdoll-bridge.ts'
+import { BONE, drawnWords, RAGDOLL_MODE, type DrawnBody, type RagdollRenderPose } from '../../../../../engine/page/ragdoll-bridge.ts'
 import type { Bail } from '../../../../../engine/page/worker-messages.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
-import { placeRise, riseAt, riseFrame, riseSeconds, RISES, RISE_WALKS, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
-import { ROOM } from './folk-rise.ts'
+import { placeRise, riseAt, riseBorne, riseFrame, riseSeconds, RISES, RISE_WALKS, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
+import { FALL_TOLD, ROOM } from './folk-rise.ts'
 
 type Vec = [number, number, number]
 
@@ -37,6 +38,9 @@ const ANSWER_SECONDS = 1
 const BLOW_SECONDS = 0.1
 /** Slower than this (cells a second), with their hips this near the ground (cells), a player who asks to move is let up at once. */
 const UP_SPEED = 18, LIES_LOW = 6
+/** Whoever fell as they got up gets up again by themselves once they have been slow for so long (seconds). The core says so of
+ * those it threw out of a car (`BAIL_STAND_UP_DELAY`), and nothing of these. */
+const LIES = 0.5
 /** The longest anyone is left to tumble (seconds), whatever became of the ragdoll: one that lost a limb, or that the core let go, never says it is done. */
 const TUMBLE_MOST = 8
 /** How far ahead a car that rolls is looked at for a place to get up in (seconds): until they can walk off from there. */
@@ -47,7 +51,7 @@ const WAITS_MOST = 12
 const AGAINST_DOOR = 1.5
 
 export interface CarBailoutDeps {
-  readonly ragdolls: () => Pick<RagdollLiveController, 'adopt' | 'expect' | 'forget' | 'poseFor'> | null
+  readonly ragdolls: () => Pick<RagdollLiveController, 'adopt' | 'expect' | 'forget' | 'onHitOrBlast' | 'poseFor' | 'release'> | null
   /** Asks the core to throw the player out: their ragdoll's id, or 0 where there is no room. Null where nobody can be (a shared world). */
   readonly throwOut: ((bail: Bail) => Promise<number>) | null
   readonly limbs: () => RagdollMoverCallbacks | null
@@ -59,6 +63,8 @@ export interface CarBailoutDeps {
   /** Whether a car stands there or will have rolled there within so many seconds (`Street.carAt`). */
   readonly carAt?: (x: number, y: number, z: number, radius: number, seconds: number) => boolean
   readonly hurt: (hit: PlayerDamage, at: { x: number; z: number }) => void
+  /** How the player was last drawn (`CharacterRenderer.drawnBody`): what they fall from if the ground goes as they get up. */
+  readonly drawnBody?: () => DrawnBody | null
 }
 
 export interface CarBailout {
@@ -84,6 +90,9 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
   let thing: Thing | null = null, target: CarEntryTarget | null = null
   let began = 0, stepped = 0, side: 1 | -1 = -1, asked = false, refused = false, id = 0, out = false, left = 0, run = 0
   let last: RagdollRenderPose | null = null, rise: RisePlace | null = null, rose = 0, stands = false
+  let borne: (u: number) => boolean = () => true
+  /** When the ground went from under them as they got up, and since when they have been slow after that. */
+  let fell = NaN, rests = NaN
   /** Slow and on the ground when they were last told of: at rest the core says no more about them. */
   let slow = false
   /** What the car was struck with while the core was asked to throw them out: theirs only if it does not. */
@@ -174,11 +183,22 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
     }, () => { if (mine === run) refuse() })
   }
 
+  /** What they lay or stood on is gone as they got up: a ragdoll again, limp, from how they are drawn. (Pushed down, the way
+   * they go anyway, by just enough for the core to have them limp at once.) */
+  const falls = (feet: Vec, yaw: number) => {
+    const limbs = deps.limbs(), dolls = deps.ragdolls(), body = deps.drawnBody?.()
+    if (!limbs || !dolls) return
+    fell = now()
+    void dolls.onHitOrBlast(PLAYER_RAGDOLL, feet, [0, -RAGDOLL_KNOCKDOWN_IMPULSE, 0], BONE.Pelvis, { ...limbs, onSettled: undefined },
+      { enableReflexes: false, suppressBlunt: true, vocal: false, yaw, drawn: body ? drawnWords(body, feet) : undefined }).catch(() => {})
+  }
+
   /** They stay in the seat, and what it was hit by meanwhile was theirs. */
   const refuse = () => { refused = true; deps.ragdolls()?.expect(null); const hit = crash; crash = null; hit?.() }
 
   /** The ragdoll is done with. Left in the world it lay there unseen for half a minute, for a car to hit. */
   const letGo = () => {
+    if (!Number.isNaN(fell)) { deps.ragdolls()?.release(PLAYER_RAGDOLL); fell = NaN }
     if (!id) return
     deps.ragdolls()?.forget(PLAYER_RAGDOLL)
     deps.limbs()?.ragdollRemove?.(id)
@@ -247,8 +267,13 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
         // (Where they end is told before they are let go, or they would walk off from a frame short of it.)
         if (stands) return null
         const seconds = riseSeconds(rise), up = wantsUp ? RISE_WALKS : 1, u = Math.min(up, (t - rose) / seconds)
-        stands = u >= up
-        return { on: rise.on, at: riseAt(rise, u), yaw: rise.yaw, frame: riseFrame(rise.frame, u), lie: rise.frame, t: Math.min(t - rose, seconds), duration: seconds }
+        if (Number.isNaN(fell) && !borne(u)) falls(riseAt(rise, u), rise.yaw)
+        // (Falling, they are drawn getting up until the core has told how. If it never does they fall as anybody on foot.)
+        if (!Number.isNaN(fell) && deps.ragdolls()?.poseFor(PLAYER_RAGDOLL)) { rise = null; left = t; trail.length = 0; slow = false; rests = NaN }
+        else {
+          stands = Number.isNaN(fell) ? u >= up : t - fell > FALL_TOLD
+          return { on: rise.on, at: riseAt(rise, u), yaw: rise.yaw, frame: riseFrame(rise.frame, u), lie: rise.frame, t: Math.min(t - rose, seconds), duration: seconds }
+        }
       }
       const pose = deps.ragdolls()?.poseFor(PLAYER_RAGDOLL) ?? null
       // (From the seat this is asked once, to know where the body is: their time out there has not begun.)
@@ -258,15 +283,17 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
         felt(pose, pose.toldAt ?? t)
         const was = trail[trail.length - 2], is = trail[trail.length - 1], [x, y, z] = pose.pelvisPos
         slow = Boolean(was) && Math.hypot(...is.at.map((v, k) => v - was.at[k])) < UP_SPEED * (is.t - was.t) && y - deps.ground(x, y + 4, z) < LIES_LOW
+        rests = !slow ? NaN : Number.isNaN(rests) ? t : rests
         last = pose
       }
       if (!last) return null
-      if (lies && !(wantsUp && slow && t - left > 0.5) && t - left <= TUMBLE_MOST) return last
+      const rested = !Number.isNaN(fell) && t - rests > LIES
+      if (lies && !(wantsUp && slow && t - left > 0.5) && !rested && t - left <= TUMBLE_MOST) return last
       const place = placeRise(last, deps.ground, clear)
       // There is a car wherever they could stand, or one will be there before they can walk off: they stay down and look again.
       if (t - left <= WAITS_MOST && deps.carAt?.(place.at[0], place.at[1], place.at[2], ROOM, riseSeconds(place) * RISE_WALKS)) return last
       // Up from here: the ragdoll's last pose, told once more from where the rise stands, so that nothing moves as one takes over from the other.
-      rise = place; rose = t; stands = false
+      rise = place; rose = t; stands = false; borne = riseBorne(place, deps.ground)
       letGo()
       return last = { ...last, feetPos: [...rise.from], yaw: rise.yaw, frame: rise.frame } as RagdollRenderPose
     },

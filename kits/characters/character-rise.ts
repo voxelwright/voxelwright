@@ -123,6 +123,41 @@ export function riseAt({ from, at }: RisePlace, u: number): [number, number, num
 export const riseSeconds = ({ on, from, at }: RisePlace): number =>
   Math.max(RISES[on].seconds, (1.5 * Math.hypot(at[0] - from[0], at[2] - from[2])) / (CRAWL_SPEED * RISE_WALKS))
 
+/** The ground under somebody who gets up may sink by this much before it holds them no longer (cells): a step down. */
+const SINKS = 1.5
+/** Their hips may lie this much higher than their feet will stand (cells), on a hillside. */
+const UPHILL = 8
+/** In so many places on their way up it is known what they began on. */
+const LOOKS = 16
+/** Round the one place that bears them, for a hole too small to fall into (cells). */
+const ROUND: readonly (readonly [number, number])[] = [[1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5]]
+
+/** Whether the ground still bears them so far into the rise (of the whole), asked from the moment it begins: under their hips
+ * until the body leaves the floor, and from then on under their feet. The take goes on by its clock whatever is under it, and
+ * with the floor gone they got up on nothing. */
+export function riseBorne(place: RisePlace, ground: (x: number, y: number, z: number) => number): (u: number) => boolean {
+  const { hips, lifts } = RISES[place.on], c = Math.cos(place.yaw), s = Math.sin(place.yaw)
+  const bears = (k: number): Vec => {
+    const [x, y, z] = riseAt(place, k / LOOKS)
+    return k / LOOKS < lifts ? [x + c * hips[0] - s * hips[1], y, z + s * hips[0] + c * hips[1]] : [x, y, z]
+  }
+  // (Looked down for from the first air over it: uphill that is higher than they lie, and a low ceiling may be just over them.)
+  const began = Array.from({ length: LOOKS + 1 }, (_, k) => {
+    const [x, y, z] = bears(k)
+    let from = y + 0.5, top = ground(x, from, z)
+    while (top > from && from < y + UPHILL) { from++; top = ground(x, from, z) }
+    return { from, top }
+  })
+  return (u) => {
+    const k = Math.round(Math.max(0, Math.min(1, u)) * LOOKS), [x, , z] = bears(k), { from, top } = began[k]!
+    // (A wall or a kerb beside them is told as ground just over where it was asked from, and nobody lies on that.)
+    return ground(x, from, z) >= top - SINKS || ROUND.some(([dx, dz]) => {
+      const beside = ground(x + dx, from, z + dz)
+      return beside <= from && Math.abs(beside - top) <= SINKS
+    })
+  }
+}
+
 /** The lie of the ground, stood up out of as the feet come under the body. */
 export function riseFrame(lie: RisePlace['frame'], u: number): [number, number, number, number] {
   const x = Math.max(0, Math.min(1, (u - 0.3) / 0.45)), k = 1 - x * x * (3 - 2 * x)

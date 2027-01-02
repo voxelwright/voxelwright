@@ -618,6 +618,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       throwOut: far ? null : (bail) => combatSpells?.throwOut(bail) ?? Promise.resolve(0),
       limbs: () => combatSpells?.limbs ?? null,
       middleOf: (thing) => alive.where(thing)?.at ?? null,
+      drawnBody: () => folk.characters?.drawnBody('own') ?? null,
       hurt: (hit, at) => { if (playerHealth.damage(hit, at)) combatSpells?.onPlayerDamage(at, 0.65) },
     },
   })
