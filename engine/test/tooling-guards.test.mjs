@@ -3205,11 +3205,12 @@ async function pageBridge(t, { canvas, flush }) {
   }
   const before = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
-  const bridge = agentBridge.createAgentBridge({ engine: {}, canvas, bridgeUrl: 'http://x', secret: 's', headless: true, registry: new StudioExtensionRegistry(), getCtx: () => ({}), onControlChange() {}, onAgentActivity() {} })
+  let bridge
   t.after(() => {
-    bridge.dispose()
+    bridge?.dispose()
     for (const [key, was] of before) { if (was) Object.defineProperty(globalThis, key, was); else delete globalThis[key] }
   })
+  bridge = agentBridge.createAgentBridge({ engine: {}, canvas, bridgeUrl: 'http://x', secret: 's', headless: true, registry: new StudioExtensionRegistry(), getCtx: () => ({}), onControlChange() {}, onAgentActivity() {} })
   let id = 0
   const send = (op, params = {}) => new Promise((done) => {
     replies.set(++id, done)
@@ -3224,15 +3225,24 @@ test('the page lays its mirror down before it records it, and the rolling clip f
   const waits = []
   const flush = async (ms) => { waits.push(ms); await nextTurn(); Object.assign(copy, { width: 64, height: 36 }); return true }
   const { bridge, send } = await pageBridge(t, { canvas, flush })
-  // Two at once: the second came in while the first waited for its frame, and only one may record.
+  // Two at once: the second comes in while the first waits for its frame, and is refused without a wait of its own.
   const starts = await Promise.all([send('recordStart', { fps: 30 }), send('recordStart')])
   assert.deepEqual(starts.map(({ ok }) => ok), [true, false])
   const { ok, recording, fps, source } = starts[0].result
   assert.deepEqual([ok, recording, fps, source], [true, true, 30, 'mirror'])
   assert.match(starts[1].error, /already active/)
-  assert.deepEqual([filmed, waits], [['mirror'], [2000, 2000]])
+  assert.deepEqual([filmed, waits], [['mirror'], [2000]])
   assert.equal(bridge.startRollingVideo(), true)
   assert.deepEqual(filmed, ['mirror', 'mirror'])
+
+  // Neither a stop nor a start that failed keeps the next one out.
+  assert.equal((await send('recordStop')).ok, true)
+  const film = copy.captureStream
+  copy.captureStream = () => { throw Error('no stream') }
+  assert.match((await send('recordStart')).error, /no stream/)
+  copy.captureStream = film
+  const again = await send('recordStart')
+  assert.deepEqual([again.ok, again.result?.source], [true, 'mirror'])
 })
 
 test('a page whose mirror gives no frame, or that has none, records its own canvas and says so (#3004)', async (t) => {
@@ -3270,6 +3280,14 @@ test('a session spawned with mirror: true is mirrored before its page loads, and
   assert.deepEqual([spawned.mirrored, listed.mirrored], [true, true])
   const started = (await mcp.callTool('game_record_start', { sessionId: spawned.sessionId })).structuredContent
   assert.deepEqual([started.ok, started.source, 'warning' in started], [true, 'mirror', false])
+
+  // Its mirror gave no frame in time: that is said, and not as if it had been spawned without one.
+  const dark = recordingHub(t, { source: 'canvas' })
+  const { sessionId } = (await dark.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false, mirror: true })).structuredContent
+  const fell = (await dark.callTool('game_record_start', { sessionId })).structuredContent
+  assert.deepEqual([fell.ok, fell.source], [true, 'canvas'])
+  assert.match(fell.warning, /no frame within 2 s.*solid black.*unpaused/)
+  assert.doesNotMatch(fell.warning, /without mirror/)
 
   // One that cannot be mirrored is refused before it takes a turn.
   const bare = recordingHub(t, { mirrorPage: false })
@@ -3321,17 +3339,17 @@ test('a composite shot brings a mirrored page\'s copy up to date and lays nothin
     })
     const run = (fn, ...args) => runInContext(`(${fn})`, context)(...args)
     const page = {
-      evaluateHandle: async (fn, arg) => { const value = await run(fn, arg); return { evaluate: async (fn) => run(fn, value), dispose: async () => {} } },
+      evaluateHandle: async (fn, arg) => { const value = await run(fn, arg); return { evaluate: async (fn) => run(fn, value), dispose: async () => { did.push('dispose') } } },
       viewportSize: () => null, screenshot: async () => { did.push(`shot over ${laid.length}`); return Buffer.from('png') },
     }
     const { canvasLaid } = await compositeShot(page, { timeoutMs })
     assert.deepEqual(laid, [])
     return [canvasLaid, did]
   }
-  const copy = mirrorCopy(), plainShot = ['toDataURL', 'shot over 1', 'remove']
-  assert.deepEqual(await shoot({ copy, flush: async () => true }), [true, ['flush 5000', 'shot over 0']])
+  const copy = mirrorCopy(), plainShot = ['toDataURL', 'shot over 1', 'remove', 'dispose']
+  assert.deepEqual(await shoot({ copy, flush: async () => true }), [true, ['flush 5000', 'shot over 0', 'dispose']])
   // A copy that no new frame came to is still the best picture there is.
-  assert.deepEqual(await shoot({ copy, flush: async () => false }), [true, ['flush 5000', 'shot over 0']])
+  assert.deepEqual(await shoot({ copy, flush: async () => false }), [true, ['flush 5000', 'shot over 0', 'dispose']])
   const [laid, [flushed]] = await shoot({ copy, flush: async () => { throw Error('device lost') }, timeoutMs: 4000 })
   assert.equal(laid, true)
   assert.ok(Number(flushed.split(' ')[1]) <= 2000, `${flushed} leaves no time for the picture`)

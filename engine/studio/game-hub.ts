@@ -543,6 +543,8 @@ function loadBufferCaptureFile(filePath: string, label: string): BufferCapture {
 
 /** Said with a recording of a headless session that has no mirror. It still starts: on another GPU the canvas films as it should. */
 const UNMIRRORED_RECORDING = 'Headless session was spawned without mirror: true; canvas.captureStream() captures solid-black WebM frames on headless NVIDIA Vulkan. Respawn with game_session_spawn({ ..., mirror: true }) for video recording (leave mirror false for perf/timing runs).'
+/** Said where a mirrored session had no mirror to record after all. */
+const MIRROR_GAVE_NO_FRAME = 'The mirror canvas of this session produced no frame within 2 s, so the recording fell back to the raw WebGPU canvas, which records solid black on headless NVIDIA Vulkan. Call game_record_stop, make sure the page is unpaused and rendering, then call game_record_start again and check for source "mirror".'
 
 export type SessionKind = 'live' | 'headless'
 
@@ -1517,7 +1519,10 @@ export class GameSessionHub {
         // A page that records must go on drawing until `recordStop`, however long the agent takes to ask.
         if (op === 'recordStart') {
           record.recording = true
-          if (record.kind === 'headless' && !record.meta.mirrored && result?.source !== 'mirror') return { ...result, warning: UNMIRRORED_RECORDING }
+          if (record.kind === 'headless') {
+            if (record.meta.mirrored && result?.source === 'canvas') return { ...result, warning: MIRROR_GAVE_NO_FRAME }
+            if (!record.meta.mirrored && result?.source !== 'mirror') return { ...result, warning: UNMIRRORED_RECORDING }
+          }
         }
         if (op === 'assert' && !record.diagnostics && result && typeof result === 'object') {
           const unsupported: string[] = []

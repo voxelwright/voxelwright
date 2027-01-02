@@ -49,10 +49,8 @@ export function pickRecordingCanvas(
   canvas: HTMLCanvasElement,
   root: ParentNode | null = typeof document !== 'undefined' ? document : null,
 ): { target: HTMLCanvasElement; source: 'mirror' | 'canvas' } {
-  const usable = (el: Element | null | undefined): el is HTMLCanvasElement => {
-    const copy = el as HTMLCanvasElement | null | undefined
-    return copy?.dataset?.hwOverlay === 'mirror' && typeof copy.captureStream === 'function' && copy.width > 0 && copy.height > 0
-  }
+  const usable = (el: Partial<HTMLCanvasElement> | null | undefined): el is HTMLCanvasElement =>
+    el?.dataset?.hwOverlay === 'mirror' && typeof el.captureStream === 'function' && (el.width ?? 0) > 0 && (el.height ?? 0) > 0
   const next = canvas.nextElementSibling
   if (usable(next)) return { target: next, source: 'mirror' }
   const laid = root?.querySelector?.('body > canvas[data-hw-overlay="mirror"]')
@@ -399,6 +397,8 @@ export function createAgentBridge(opts: {
 
   // Active explicit recording (`game_record_start` / `game_record_stop`)
   let activeRec: { recorder: MediaRecorder; chunks: Blob[]; startedAt: number } | null = null
+  /** A start is waiting for the mirror's frame: another is refused meanwhile. */
+  let recordStarting = false
   // Rolling 15-second video ring buffer for `F10` ("What Just Happened?")
   let rollingRec: MediaRecorder | null = null
   const rollingChunks: Array<{ at: number; blob: Blob }> = []
@@ -905,23 +905,25 @@ export function createAgentBridge(opts: {
       }
 
       case 'recordStart': {
-        if (activeRec) throw new Error('A recording is already active.')
-        const fps = Math.max(5, Math.min(60, Number(params.fps ?? 24)))
-        // A mirrored page that has just started, or rests, lays its copy down first: before that there is only the black canvas.
-        const flush = (globalThis as { __vwMirrorFlush?: MirrorFlush }).__vwMirrorFlush
-        if (typeof flush === 'function') {
-          await flush(2000).catch(() => false)
-          if (activeRec) throw new Error('A recording is already active.') // another start came in while this one waited
+        if (activeRec || recordStarting) throw new Error('A recording is already active.')
+        recordStarting = true
+        try {
+          const fps = Math.max(5, Math.min(60, Number(params.fps ?? 24)))
+          // A mirrored page that has just started, or rests, lays its copy down first: before that there is only the black canvas.
+          const flush: MirrorFlush | undefined = Reflect.get(globalThis, '__vwMirrorFlush')
+          if (typeof flush === 'function') await flush(2000).catch(() => false)
+          const { target, source } = pickRecordingCanvas(canvas)
+          const stream = target.captureStream(fps)
+          const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm'
+          const recorder = new MediaRecorder(stream, { mimeType: mime })
+          const chunks: Blob[] = []
+          recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data) }
+          recorder.start(500)
+          activeRec = { recorder, chunks, startedAt: Date.now() }
+          return { ok: true, recording: true, fps, mimeType: mime, source }
+        } finally {
+          recordStarting = false
         }
-        const { target, source } = pickRecordingCanvas(canvas)
-        const stream = target.captureStream(fps)
-        const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm'
-        const recorder = new MediaRecorder(stream, { mimeType: mime })
-        const chunks: Blob[] = []
-        recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data) }
-        recorder.start(500)
-        activeRec = { recorder, chunks, startedAt: Date.now() }
-        return { ok: true, recording: true, fps, mimeType: mime, source }
       }
 
       case 'recordStop': {
