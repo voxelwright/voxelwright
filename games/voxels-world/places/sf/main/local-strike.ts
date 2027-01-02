@@ -77,7 +77,7 @@ const AHEAD = 0.4
 const LEGS = 5, TOP = 16, SHOULDERS: readonly [number, number] = [11, 15]
 /** From the feet to the front of the body (cells), and how near that to a face is against it. */
 const FRONT = BODY[0] / 2, AGAINST = 0.5
-/** Slower than this (cells a second) their way is the one they face: pressed to a wall a body only trembles. */
+/** Slower than this (cells a second) they stand, and their way is the one they face: pressed to a wall a body only trembles. */
 const STILL = 5
 
 /**
@@ -93,7 +93,8 @@ export function wayAhead(stops: (x: number, y: number, z: number) => number, fee
   const far = FRONT + Math.max(AGAINST, pace * AHEAD), gap = face(far, ...SHOULDERS)
   // (Only what is lower or higher than the shoulders, and nearer.)
   const most = gap ?? far, low = face(most, LEGS, SHOULDERS[0] - 1), high = face(low ?? most, SHOULDERS[1] + 1, TOP), first = high ?? low ?? gap
-  return { gap, reach: first === null ? null : first <= FRONT + AGAINST ? 0 : (first - FRONT) / pace }
+  // (Who stands at a wall that holds has no time to it: the figure stands too, and does not go on throwing its weight.)
+  return { gap, reach: first === null || pace < STILL ? null : first <= FRONT + AGAINST ? 0 : (first - FRONT) / pace }
 }
 
 export function localStrike(

@@ -24,7 +24,7 @@ function street(t: TestContext, walls: readonly Wall[], { rupture = true, clock 
   const events = new EventTarget(), saved = { document: globalThis.document, addEventListener: globalThis.addEventListener }
   t.after(() => { Object.assign(globalThis, saved) })
   Object.assign(globalThis, { document: Object.assign(new EventTarget(), { documentElement: { dataset: {} } }), addEventListener: events.addEventListener.bind(events) })
-  const { me, core, put, step, pose } = course({ fps: 60 })
+  const { me, core, put, step, pose, inst } = course({ fps: 60 })
   // (As on a desktop in the streamed city: up to 12 steps in an answer.)
   core.world_budget(0, 512, 256, 400); core.bay_begin()
   put([[-120, -60, -10, 120, 0, 700]], MATERIALS.indexOf('rock'))
@@ -67,7 +67,7 @@ function street(t: TestContext, walls: readonly Wall[], { rupture = true, clock 
     return now
   }
   const until = (done: (now: Seen) => boolean, keys = SPRINT) => { for (let i = 0; i < 900; i++) if (done(go(keys))) return; assert.fail(`never: ${JSON.stringify(seen.at(-1))}`) }
-  return { me, core, tool, controls, pose, health, police, game, seen, go, until, look }
+  return { me, core, inst, tool, controls, pose, health, police, game, seen, go, until, look }
 }
 
 /** Every frame of an approach has both, and each is less than the last by the way gone. */
@@ -111,16 +111,18 @@ test('steel is ahead like anything else, and is never said to break', t => {
   const s = street(t, [['steel', 130, 2]])
   s.until(n => n.barge?.reach != null)
   const first = s.seen.length - 1
-  s.until(n => n.barge?.reach === 0)
-  comesTo(s.seen.slice(first), 130, 0)
+  s.until(n => n.barge?.reach == null)
+  comesTo(s.seen.slice(first, -1), 130, 0)
+  assert.ok(s.inst.ram.up > 0.9, 'their shoulder is to it')
   for (let i = 0; i < 60; i++) {
     const { barge, speed } = s.go()
     assert.ok(barge, 'they hold on')
     if (i > 5) assert.ok(speed < 5, 'and it stands')
-    assert.equal(barge.reach, 0)
+    assert.equal(barge.reach, null, 'who stands has no time to it')
     near(barge.gap!, 2, 0.2, 'the front of the body is against it')
     assert.deepEqual([barge.broke, barge.since], [0, null])
   }
+  assert.equal(s.inst.ram.up, 0, 'and the figure stands, though they still hold')
 })
 
 test('what ends the run ends it at once, before the next frame and in it', t => {
