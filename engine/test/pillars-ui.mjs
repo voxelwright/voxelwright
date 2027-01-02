@@ -17,8 +17,14 @@ test('snapshot links carry validated edits and rules and accept the original has
     rules: [{ kind: 'timedScore', interval: 2, points: 5 }] }
   const url = await snapshotUrl('https://world.example/play?sf#old', snapshot)
   assert.match(url, /^https:\/\/world\.example\/play\?sf#snap=v1\./)
-  assert.deepEqual(await parseSnapshotUrl(url), snapshot)
-  assert.deepEqual(await parseSnapshotUrl(new URL(url).hash.replace('#snap=', '#world=')), snapshot)
+  // A snapshot that names no building release comes back saying so (#2580).
+  const unbound = { ...snapshot, buildingRelease: null }
+  assert.deepEqual(await parseSnapshotUrl(url), unbound)
+  assert.deepEqual(await parseSnapshotUrl(new URL(url).hash.replace('#snap=', '#world=')), unbound)
+  const bound = { ...snapshot, buildingRelease: '0123456789abcdef'.repeat(4) }
+  const boundUrl = await snapshotUrl('https://world.example/play?sf#old', bound)
+  assert.match(boundUrl, /^https:\/\/world\.example\/play\?sf#snap=v2\./)
+  assert.deepEqual(await parseSnapshotUrl(boundUrl), bound)
   await assert.rejects(parseSnapshotUrl('#other=abc'))
   await assert.rejects(parseSnapshotUrl('#snap=v1.invalid'))
 })

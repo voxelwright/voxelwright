@@ -126,7 +126,10 @@ check('2 rows of 7 chips in a recessed tray, on the phone too, each in a socket 
   assert.match(bayCss, /#garage-card \.paint-bay \.paint-swatch:has\(> input:checked\) \{[^}]*var\(--paint-accent\)/)
 })
 check('inactive tabs and finish keys keep a dark milled groove on desktop and phone; only the active one is lit', () => {
-  assert.match(bayCss, /#garage-card \.paint-bay :is\(\.paint-family, \.finishes > label\) > \.led \{[^}]*block-size: 4px;[^}]*background: #08090b;[^}]*box-shadow: inset/)
+  // The groove is near-black with a little of the picked colour in it (#2305): enough to read as an LED that is off.
+  const groove = /#garage-card \.paint-bay :is\(\.paint-family, \.finishes > label\) > \.led \{[^}]*block-size: 4px;[^}]*background: color-mix\(in srgb, var\(--paint-accent\) (\d+)%, #07080a\);[^}]*box-shadow: inset/.exec(bayCss)
+  assert.ok(groove, 'no dark milled groove under the tabs and finish keys')
+  assert.ok(Number(groove[1]) <= 30, `an inactive groove is ${groove[1]}% of the picked colour: it looks lit`)
   assert.match(bayCss, /#garage-card \.paint-bay \.paint-family\[aria-pressed="true"\] > \.led,\s*#garage-card \.paint-bay \.finishes > label:has\(> input:checked\) > \.led \{[^}]*background: var\(--paint-accent\)/)
   for (const text of [css, bayCss]) assert.doesNotMatch(text, /\.led[^{}]*\{[^}]*display: none/, 'no size hides a groove')
 })
