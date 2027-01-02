@@ -1395,6 +1395,10 @@ impl Pack {
                     if !lot.contains(sx, sz) {
                         continue;
                     }
+                    // Preserve steep hillside banks (>19% grade) and motorway cut-slopes intact (#3232).
+                    if self.ground_slope_sq(sx, sz) > crate::place_rules::PARKING_MAX_SLOPE_SQ {
+                        continue;
+                    }
                     let k = row + i as usize;
                     let c = self.class[k];
                     if c & (BUILT | STEPS) != 0 || !matches!(c & 7, PAVEMENT | GRASS_HERE | YARD) {

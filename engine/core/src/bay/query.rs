@@ -700,18 +700,22 @@ impl Pack {
         !self.parking_lots.is_empty() && self.parking_lots.iter().any(|l| l.contains(x, z))
     }
 
-    /// What a yard is laid with. Surface parking lots (`PKL1`) render as dark weathered asphalt with crisp
-    /// aisle-aligned painted stall divider stripes; ordinary yards use settled concrete grey. A sample of
+    /// What a yard is laid with. Surface parking lots (`PKL1`) on drivable grades (<= 19%) render as dark
+    /// weathered asphalt with crisp aisle-aligned painted stall divider stripes (<= 16%); steep banks keep
+    /// hillside turf/rock/retaining walls, and ordinary yards use settled concrete grey. A sample of
     /// the coarsest tiles is 16 m of a town with no walls of its own (#2580).
     pub(super) fn yard_kind(&self, x: i32, z: i32, tint: u8, size: i32) -> Kind {
         if self.tstep < 160 {
             if !self.parking_lots.is_empty()
                 && let Some(lot) = self.parking_lots.iter().find(|l| l.contains(x, z))
             {
-                if lot.is_stall_stripe(x, z, size) {
-                    return kind(CONCRETE, grey(1));
+                let slope_sq = self.ground_slope_sq(x, z);
+                if slope_sq <= crate::place_rules::PARKING_MAX_SLOPE_SQ {
+                    if lot.is_stall_stripe(x, z, size, slope_sq) {
+                        return kind(CONCRETE, grey(1));
+                    }
+                    return kind(ASPHALT, MEASURED_ASPHALT);
                 }
-                return kind(ASPHALT, MEASURED_ASPHALT);
             }
             return kind(CONCRETE, self.yard_grey(x, z, tint));
         }
@@ -2415,7 +2419,7 @@ pub(super) fn heroes_from_slice(heroes: &[Hero], x: i32, z: i32, size: i32) -> (
 #[inline]
 pub(super) fn apply_steep_slope(p: &Pack, x: i32, z: i32, class: u8, kerb_sdf: Option<f32>, near_motorway: bool, ground: &mut Kind, kerb: &mut i32) {
     let slope_sq = p.ground_slope_sq(x, z);
-    if (class & 7) == YARD && p.in_parking_lot(x, z) {
+    if (class & 7) == YARD && p.in_parking_lot(x, z) && slope_sq <= crate::place_rules::PARKING_MAX_SLOPE_SQ {
         return;
     }
     if !near_motorway {
@@ -4613,7 +4617,14 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
         ROAD if class & 64 != 0 && !marked_place(x, z) => (kind(STEEL, grey(8)), 0),
         ROAD => (kind(ASPHALT, OWN), 0),
         PAVEMENT => (p.paving_kind(x, z, class), 1),
-        YARD => (if p.in_parking_lot(x, z) { kind(ASPHALT, MEASURED_ASPHALT) } else { kind(CONCRETE, OWN) }, 0),
+        YARD => (
+            if p.in_parking_lot(x, z) && p.ground_slope_sq(x, z) <= crate::place_rules::PARKING_MAX_SLOPE_SQ {
+                kind(ASPHALT, MEASURED_ASPHALT)
+            } else {
+                kind(CONCRETE, OWN)
+            },
+            0,
+        ),
         _ => (kind(EARTH, OWN), 0),
     };
     if hero_n == 0 {

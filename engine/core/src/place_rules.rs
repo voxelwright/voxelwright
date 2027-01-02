@@ -24,8 +24,15 @@ const MAX_BUILDING_TRAITS: usize = 524_288;
 const MAX_ANCHOR_HOUSES: usize = 65_536;
 const MAX_PARKING_LOTS: usize = 65_536;
 const MAX_PARKING_VERTS: usize = 64;
-const MAX_PARKING_HOLES: usize = 16;
+const MAX_PARKING_HOLES: usize = 32;
 const MAX_PARKING_AISLES: usize = 16;
+/// Maximum squared ground grade for paved surface parking lots (19% grade, `0.19^2 = 0.0361`).
+/// Matches the hillside turf threshold (`#868`) so steep banks and motorway retaining walls (`#228`)
+/// keep natural turf, rock, and retaining walls instead of becoming sloped asphalt.
+pub const PARKING_MAX_SLOPE_SQ: f32 = 0.0361;
+/// Maximum squared ground grade for painted parking stall stripes (16% grade, `0.16^2 = 0.0256`).
+/// Keeps painted stall lines off steeper driveway aprons and hillside transitions.
+pub const PARKING_STRIPE_MAX_SLOPE_SQ: f32 = 0.0256;
 
 /// Bay window projection form for compositional building traits (`ARC1`, #2580).
 #[repr(u8)]
@@ -416,10 +423,10 @@ impl ParkingLot {
 
     /// True when 10 cm / 20 cm paved parking lot cell `(x, z)` lies on a painted white parking
     /// stall divider or back bumper line aligned to the lot's real OSM `parking_aisle` geometry.
-    /// Keeps all drive aisles and aisle intersections unobstructed dark asphalt.
+    /// Keeps all drive aisles, aisle intersections, and slopes steeper than 16% unobstructed.
     #[inline]
-    pub fn is_stall_stripe(&self, x: i32, z: i32, size: i32) -> bool {
-        if size > 2 || self.aisles.is_empty() {
+    pub fn is_stall_stripe(&self, x: i32, z: i32, size: i32, slope_sq: f32) -> bool {
+        if size > 2 || slope_sq > PARKING_STRIPE_MAX_SLOPE_SQ || self.aisles.is_empty() {
             return false;
         }
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
@@ -1262,10 +1269,14 @@ mod tests {
         assert!(!lot.contains(1210, 2150), "interior planted island hole must be excluded");
         assert!(!lot.contains(990, 2150));
         assert!(!lot.contains(1200, 2350));
-        assert!(!lot.is_stall_stripe(1080, 2150, 1), "drive aisle centerline stays clean asphalt");
+        assert!(!lot.is_stall_stripe(1080, 2150, 1, 0.0), "drive aisle centerline stays clean asphalt");
         assert!(
-            (2030..2260).any(|z| lot.is_stall_stripe(1130, z, 1)),
-            "stall bay flanking aisle must paint periodic stall divider stripes"
+            (2030..2260).any(|z| lot.is_stall_stripe(1130, z, 1, 0.0)),
+            "stall bay flanking aisle must paint periodic stall divider stripes on flat grade"
+        );
+        assert!(
+            !(2030..2260).any(|z| lot.is_stall_stripe(1130, z, 1, 0.05)),
+            "steep bank (>16% grade) must never receive painted parking stall stripes"
         );
 
         let mut pkl_wire = encode_pkl1(std::slice::from_ref(&lot));
@@ -1281,7 +1292,7 @@ mod tests {
         assert!(!rules.parking_lots[0].contains(710, 1150), "origin shift preserves interior island hole");
         assert!(!rules.parking_lots[0].contains(1200, 2150));
         assert!(
-            (1030..1260).any(|z| rules.parking_lots[0].is_stall_stripe(630, z, 1)),
+            (1030..1260).any(|z| rules.parking_lots[0].is_stall_stripe(630, z, 1, 0.0)),
             "origin shift preserves aisle-aligned stall markings"
         );
     }

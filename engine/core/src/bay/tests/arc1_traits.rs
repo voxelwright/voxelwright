@@ -498,6 +498,127 @@ fn parking_lot_pkl1_paves_asphalt_with_stall_lines_while_preserving_trees_island
 }
 
 #[test]
+fn parking_lot_pkl1_respects_steep_banks_retaining_walls_and_stall_slope_limit() {
+    reset();
+    let gw = 64i32;
+    let tw = 128i32;
+    let mut raw = Vec::new();
+    let header: [i32; 16] = [
+        0x3159_4142, 0, 0, 640,
+        10, gw, 0, 0,
+        5, tw, 0, 0,
+        0, 0, 0, 0,
+    ];
+    for w in header {
+        raw.extend_from_slice(&w.to_le_bytes());
+    }
+    // Ground profile across x (grid column gx, 10-cell spacing):
+    // - gx in 0..28  (x in 0..280):   gentle 5% grade (flat/drivable parking stalls)
+    // - gx in 28..38 (x in 280..380): 35% hillside bank (must keep turf, zero asphalt/stripes)
+    // - gx in 38..46 (x in 380..460): 60% motorway cut-slope (must keep retaining wall under motorway)
+    // - gx in 46..64 (x in 460..640): 130% sheer cliff (must keep rock, zero asphalt/stripes)
+    let height_at_gx = |gx: i32| -> i16 {
+        let mut h = 100.0f32;
+        if gx <= 28 {
+            h += gx as f32 * 0.5; // 5% slope
+        } else if gx <= 38 {
+            h += 28.0 * 0.5 + (gx - 28) as f32 * 3.5; // 35% slope
+        } else if gx <= 46 {
+            h += 28.0 * 0.5 + 10.0 * 3.5 + (gx - 38) as f32 * 6.0; // 60% slope
+        } else {
+            h += 28.0 * 0.5 + 10.0 * 3.5 + 8.0 * 6.0 + (gx - 46) as f32 * 13.0; // 130% slope
+        }
+        h.round() as i16
+    };
+    for _gz in 0..gw {
+        for gx in 0..gw {
+            raw.extend_from_slice(&height_at_gx(gx).to_le_bytes());
+        }
+    }
+    let tops = vec![NONE; (tw * tw) as usize];
+    let mut cls = vec![GRASS_HERE; (tw * tw) as usize];
+    let mut tint = vec![colour(6, 5); (tw * tw) as usize];
+    // Mark a YARD band on the steep slopes too so we verify `apply_steep_slope` / `yard_kind` directly.
+    for j in 45..60usize {
+        for i in 20..110usize {
+            cls[j * tw as usize + i] = YARD;
+            tint[j * tw as usize + i] = grey(6);
+        }
+    }
+    for &t in &tops {
+        raw.extend_from_slice(&t.to_le_bytes());
+    }
+    raw.extend_from_slice(&cls);
+    raw.extend_from_slice(&tint);
+
+    // One PKL1 lot spanning the gentle parking pad AND the adjacent steep hillside/cut-slope/cliff.
+    let lot = crate::place_rules::ParkingLot {
+        low: [100, 100],
+        high: [560, 320],
+        verts: vec![[100, 100], [560, 100], [560, 320], [100, 320]],
+        holes: Vec::new(),
+        aisles: vec![([150, 110], [150, 310]), ([330, 110], [330, 310]), ([420, 110], [420, 310])],
+    };
+    let mut rules_bytes = PlaceRules::default().encode_wrl1();
+    rules_bytes.extend_from_slice(&crate::place_rules::encode_pkl1(&[lot]));
+    STATE.with(|s| state_with_mut(&s.room, |r| *r = rules_bytes));
+    assert_eq!(load_rules(), 0);
+
+    let (pack, _) = pack::read_placed(&raw).expect("sloped tile reads with PKL1");
+
+    // 1. Gentle parking grade (x=190, 5% slope): false grass clears to YARD, renders ASPHALT + stall stripes,
+    //    and survives motorway shoulder-concrete overwrite.
+    let gentle_k = 30 * tw as usize + 38; // x=190, z=150
+    assert_eq!(pack.class[gentle_k], YARD, "gentle parking grade must clear false flat grass to YARD");
+    let mut gentle_asphalt = 0usize;
+    let mut gentle_stripes = 0usize;
+    for z in 120..290 {
+        let k = pack.yard_kind(195, z, repair::YARD_GREYS[1], 1);
+        if k == kind(ASPHALT, MEASURED_ASPHALT) {
+            gentle_asphalt += 1;
+        } else if k == kind(CONCRETE, grey(1)) {
+            gentle_stripes += 1;
+        }
+    }
+    assert!(
+        gentle_asphalt > 120 && gentle_stripes >= 4,
+        "gentle parking grade must render asphalt ({gentle_asphalt}) + stall stripes ({gentle_stripes})"
+    );
+    let mut mw_flat = kind(ASPHALT, MEASURED_ASPHALT);
+    let mut mw_kerb = 0;
+    query::apply_steep_slope(&pack, 195, 250, YARD, None, true, &mut mw_flat, &mut mw_kerb);
+    assert_eq!(mw_flat, kind(ASPHALT, MEASURED_ASPHALT), "flat parking lot under motorway must keep ASPHALT");
+
+    // 2. 35% hillside bank (x=330): GRASS_HERE stays untouched (never paved), YARD gets zero stall stripes
+    //    and reclassifies to hillside turf GRASS (#868).
+    let bank_k = 30 * tw as usize + 66; // x=330, z=150
+    assert_eq!(pack.class[bank_k], GRASS_HERE, "35% hillside bank must keep natural GRASS_HERE");
+    for z in 120..290 {
+        let k = pack.yard_kind(365, z, repair::YARD_GREYS[1], 1);
+        assert_ne!(k, kind(CONCRETE, grey(1)), "35% hillside bank must never receive painted stall stripes at z={z}");
+        assert_ne!(k, kind(ASPHALT, MEASURED_ASPHALT), "35% hillside bank must never receive parking asphalt at z={z}");
+    }
+    let mut bank_ground = pack.yard_kind(330, 250, repair::YARD_GREYS[1], 1);
+    let mut bank_kerb = 0;
+    query::apply_steep_slope(&pack, 330, 250, YARD, None, false, &mut bank_ground, &mut bank_kerb);
+    assert_eq!(material(bank_ground), GRASS, "35% hillside bank must keep hillside turf (#868)");
+
+    // 3. 60% motorway cut-slope (x=420): keeps concrete retaining wall (#228) and gets zero stall stripes.
+    let mut wall_ground = pack.yard_kind(420, 250, repair::YARD_GREYS[1], 1);
+    let mut wall_kerb = 0;
+    query::apply_steep_slope(&pack, 420, 250, YARD, None, true, &mut wall_ground, &mut wall_kerb);
+    assert_eq!(wall_ground, kind(CONCRETE, grey(6)), "60% motorway cut-slope must keep concrete retaining wall (#228)");
+
+    // 4. 130% sheer cliff (x=510): keeps natural ROCK (#868) and gets zero stall stripes.
+    let mut cliff_ground = pack.yard_kind(510, 250, repair::YARD_GREYS[1], 1);
+    let mut cliff_kerb = 0;
+    query::apply_steep_slope(&pack, 510, 250, YARD, None, false, &mut cliff_ground, &mut cliff_kerb);
+    assert_eq!(cliff_ground, kind(ROCK, grey(9)), "130% sheer cliff must keep natural ROCK (#868)");
+
+    reset();
+}
+
+#[test]
 fn bayc_v3_roundtrips_building_traits_and_rejects_v2() {
     let spec = RawBuildingSpec {
         bx0: 200,

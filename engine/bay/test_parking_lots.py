@@ -5,11 +5,40 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 import anchor_houses
 import parking_lots
 import street_sources
+
+
+def _parse_pkl1_polygons(blob: bytes) -> list[Polygon]:
+    assert blob[:4] == b"PKL1"
+    count = struct.unpack_from("<I", blob, 4)[0]
+    off = 8
+    polys: list[Polygon] = []
+    for _ in range(count):
+        lx, lz, _hx, _hz, nv, nh, na = struct.unpack_from("<iiiiHBB", blob, off)
+        off += 20
+        ext = []
+        for _ in range(nv):
+            dx, dz = struct.unpack_from("<hh", blob, off)
+            off += 4
+            ext.append((lx + dx, lz + dz))
+        holes = []
+        for _ in range(nh):
+            hn = struct.unpack_from("<H", blob, off)[0]
+            off += 2
+            ring = []
+            for _ in range(hn):
+                dx, dz = struct.unpack_from("<hh", blob, off)
+                off += 4
+                ring.append((lx + dx, lz + dz))
+            holes.append(ring)
+        off += na * 8
+        polys.append(Polygon(ext, holes=holes))
+    assert off == len(blob)
+    return polys
 
 
 class TestSupermarketAndParkingLots(unittest.TestCase):
@@ -47,7 +76,7 @@ class TestSupermarketAndParkingLots(unittest.TestCase):
         houses[2]["trade"] = 2  # Lobby
 
         shops = [
-            {"n": "Whole Foods Market", "c": "supermarket", "b": "Whole Foods Market", "x": 120.0, "z": 100.5, "w": 14.0},
+            {"n": "Whole Moods Market", "c": "supermarket", "b": "Whole Moods", "x": 120.0, "z": 100.5, "w": 14.0},
             {"n": "Boss Supermarket", "c": "supermarket", "x": 310.0, "z": 100.5, "w": 14.0},
             {"n": "Neighbor Nail Salon", "c": "salon", "x": 330.0, "z": 100.5, "w": 6.0},
             {"n": "Tower Market", "c": "supermarket", "x": 520.0, "z": 100.5, "w": 14.0},
@@ -77,6 +106,52 @@ class TestSupermarketAndParkingLots(unittest.TestCase):
         expected_len = 8 + 20 + 4 * 4 + (2 + 4 * 4) + 1 * 8
         self.assertEqual(len(blob), expected_len)
 
+    def test_build_lot_fills_buffer_gaps_keeps_real_shrub_beds_and_rejects_cyan_cars(self):
+        # Synthetic square: west_cells = 0, north_cells = 0, 100 m x 100 m (200x200 NAIP pixels at 0.5 m, pad=0).
+        rgb = np.full((200, 200, 3), 120, dtype=np.uint8)
+        nir = np.full((200, 200), 115.0, dtype=np.float32)  # bare asphalt: NDVI ~ -0.02
+        gnd = np.full((100, 100), 10.0, dtype=np.float32)
+        top = np.full((400, 400), 10000, dtype=np.int32)  # 10.0 m = flat ground
+
+        # 1. Real planted shrub bed at x in [20..24 m], z in [20..23 m] (12 m^2, NDVI ~ 0.27, non-blue, height 2.0 m).
+        rgb[40:46, 40:48] = (85, 92, 98)
+        nir[40:46, 40:48] = 150.0
+        top[80:92, 80:96] = 12000
+
+        # 2. Bright cyan parked car at x in [35..37 m], z in [20..22 m] (4 m^2, high raw NDVI but B-G = +56, height 1.5 m).
+        rgb[40:44, 70:74] = (49, 155, 211)
+        nir[40:44, 70:74] = 164.0
+        top[80:88, 140:148] = 11500
+
+        aerial = parking_lots.SquareAerial(
+            west_cells=0.0,
+            north_cells=0.0,
+            pad=0,
+            rgb=rgb,
+            nir=nir,
+            gnd=gnd,
+            top=top,
+            frame={"west": 500000.0, "north": 4250000.0, "groundStep": 1.0, "step": 0.25},
+        )
+        parcel = Polygon([(50, 50), (500, 50), (500, 450), (50, 450)])
+        # Two parallel aisles 19 m apart -> 8 m buffers leave an accidental 3 m non-leafy buffer-gap hole!
+        aisle_a = LineString([(100, 100), (100, 400)]).buffer(80.0, cap_style="round")
+        aisle_b = LineString([(290, 100), (290, 400)]).buffer(80.0, cap_style="round")
+        aisle_top = LineString([(100, 100), (290, 100)]).buffer(80.0, cap_style="round")
+        aisle_bot = LineString([(100, 400), (290, 400)]).buffer(80.0, cap_style="round")
+        aisle_area = aisle_a.union(aisle_b).union(aisle_top).union(aisle_bot)
+        self.assertGreater(len(aisle_area.interiors), 0, "precondition: aisle buffer loop has an interior gap")
+
+        out = parking_lots.build_lot_with_verified_islands(parcel, aisle_area, None, None, aerial)
+        self.assertEqual(len(out), 1)
+        lot = out[0]
+        # Accidental non-leafy buffer gap at (195, 250) must be filled (inside paved lot).
+        self.assertTrue(lot.contains(Point(195, 250)), "non-leafy aisle-buffer gap must be filled")
+        # Real aerial shrub bed at (220, 215) must be preserved outside paved lot (as a hole).
+        self.assertFalse(lot.contains(Point(220, 215)), "real leaf-backed shrub bed must be cut out as a hole")
+        # Cyan parked car at (360, 210) must NOT be preserved as an island (stays paved so pack.rs clears it).
+        self.assertTrue(lot.contains(Point(360, 210)), "cyan parked car must not create a preserved shrub hole")
+
     def test_street_sources_extracts_surface_parking_not_garages(self):
         items = {
             ("way", 1): {"type": "way", "id": 1, "nodes": [10, 11, 12, 10], "tags": {"amenity": "parking", "parking": "surface"}},
@@ -86,33 +161,37 @@ class TestSupermarketAndParkingLots(unittest.TestCase):
         sem = street_sources.extract_semantics(items)
         self.assertEqual([p["id"] for p in sem["parking"]], [1])
 
-    def test_checked_in_sf_tables_cover_3950_24th_st_with_islands_and_aisles(self):
+    def test_checked_in_sf_tables_cover_3950_24th_st_preserve_real_beds_and_clear_car_artifact(self):
         sf = Path(__file__).resolve().parents[1] / "sf"
         anc = (sf / "anchor-houses.bin").read_bytes()
         self.assertEqual(anc[:4], b"ANC1")
         n = struct.unpack_from("<I", anc, 4)[0]
         keys = struct.unpack_from(f"<{n}Q", anc, 8)
         self.assertIn(0xbd2bfeba954db931, keys)
+
         pkl = (sf / "parking-lots.bin").read_bytes()
-        self.assertEqual(pkl[:4], b"PKL1")
-        m = struct.unpack_from("<I", pkl, 4)[0]
-        self.assertGreater(m, 500)
-        # Walk binary records and confirm preserved interior islands and aisle segments exist citywide.
-        off = 8
-        total_holes = 0
-        total_aisles = 0
-        for _ in range(m):
-            lx, lz, hx, hz, nv, nh, na = struct.unpack_from("<iiiiHBB", pkl, off)
-            off += 20 + nv * 4
-            total_holes += nh
-            total_aisles += na
-            for _ in range(nh):
-                hn = struct.unpack_from("<H", pkl, off)[0]
-                off += 2 + hn * 4
-            off += na * 8
-        self.assertEqual(off, len(pkl))
-        self.assertGreater(total_holes, 50, "citywide PKL1 must preserve interior planted islands")
-        self.assertGreater(total_aisles, m, "citywide PKL1 must carry aisle segments for stall markings")
+        polys = _parse_pkl1_polygons(pkl)
+        self.assertGreater(len(polys), 500)
+        total_holes = sum(len(p.interiors) for p in polys)
+        self.assertGreater(total_holes, 50, "citywide PKL1 must preserve real leaf-backed planted beds")
+
+        def covered_by_any(cx: int, cz: int) -> bool:
+            pt = Point(cx, cz)
+            return any(p.contains(pt) for p in polys)
+
+        # Site A (3950 24th St): open stalls & the parked cyan car artifact (50140.1, 71582.7) stay covered
+        # so runtime paves the stalls and clears the parked-car lidar blob.
+        self.assertTrue(covered_by_any(501380, 715800), "Site A open stalls must be covered by PKL1")
+        self.assertTrue(covered_by_any(501401, 715827), "Site A cyan parked-car artifact must be covered for clearing")
+
+        # Site B (bf8886d1): open asphalt stalls stay covered, while BOTH real planted shrub beds
+        # (52098, 73852 and 52095, 73843) are excluded as verified planted holes so they survive intact.
+        self.assertTrue(covered_by_any(520880, 738480), "Site B open asphalt stalls must be covered by PKL1")
+        self.assertFalse(covered_by_any(520978, 738522), "Site B real planted shrub bed 1 (52098, 73852) must survive")
+        self.assertFalse(covered_by_any(520952, 738429), "Site B real planted shrub bed 2 (52095, 73843) must survive")
+
+        # 34 m^2 citywide hedge (48126, 65937) must also survive outside paved PKL1 polygons.
+        self.assertFalse(covered_by_any(481260, 659370), "34 m^2 hedge at (48126, 65937) must survive")
 
 
 if __name__ == "__main__":
