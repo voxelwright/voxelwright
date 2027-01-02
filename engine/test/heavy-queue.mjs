@@ -9,7 +9,14 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { blockedReadyBehind, classifyGpuTurns, explainWait, findJobOverlaps, findWindowOverlaps, formatOutsideGpu, formatOutsideQueue, formatWhere, mayStart, outsideGpuNote, outsideGpuProcs, outsideNoiseNote, outsideQueueProcs, parseDurationMs, parseTimeMs, ramBudget, ramOverReserveAdvice, readLoad1m, readProcSnapshot, submitBudgetAdvice, submitRamAdvice, submitVramAdvice, summarizeQueueStats, treeRamMb } from '../heavy.ts'
+
+// What the shell or the heavy job this check runs in may have set for the queue, GPU turns or the workbench (#3004): none
+// of it reaches a case, whose own values are in `clean`, nor this process, where some cases call heavy.ts themselves. It
+// is dropped before heavy.ts is loaded, which reads VW_DATA_ROOT once, as it loads.
+const OUTER = /^(?:VW_DATA_ROOT$|VW_HEAVY_|VW_WORKBENCH_|ENGINE_TURN|ENGINE_QUIET|ENGINE_GPU$|ENGINE_IGPU_TURNS$)/
+const scrub = () => { for (const k of Object.keys(process.env)) if (OUTER.test(k)) delete process.env[k] }
+scrub()
+const { DATA_ROOT, blockedReadyBehind, classifyGpuTurns, explainWait, findJobOverlaps, findWindowOverlaps, formatOutsideGpu, formatOutsideQueue, formatWhere, mayStart, outsideGpuNote, outsideGpuProcs, outsideNoiseNote, outsideQueueProcs, parseDurationMs, parseTimeMs, ramBudget, ramOverReserveAdvice, readLoad1m, readProcSnapshot, submitBudgetAdvice, submitRamAdvice, submitVramAdvice, summarizeQueueStats, treeRamMb } = await import('../heavy.ts')
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.ts')
@@ -20,9 +27,6 @@ const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { r
 // Under ~/.cache like the queue's own temp files, never /tmp.
 const ROOT = join(homedir(), '.cache', 'vw-heavy-test')
 mkdirSync(ROOT, { recursive: true })
-// What the shell or the heavy job this check runs in may have set for the queue, GPU turns or the workbench (#3004): none
-// of it reaches a case, whose own values are in `clean`.
-const OUTER = /^(?:VW_DATA_ROOT$|VW_HEAVY_|VW_WORKBENCH_|ENGINE_TURN|ENGINE_QUIET|ENGINE_IGPU_TURNS$)/
 const clean = { ENGINE_TURNS: '2', VW_HEAVY_VRAM_FREE_MB: '20000', VW_HEAVY_RAM_FREE_MB: '64000' }
 const fresh = () => {
   const home = mkdtempSync(join(ROOT, 'home-'))
@@ -58,13 +62,17 @@ try {
   {
     // Every name heavy.ts reads, so one added there later is asked about here too, and those it or a job only passes on.
     const read = [...readFileSync(HEAVY, 'utf8').matchAll(/process\.env\.(\w+)/g)].map((m) => m[1]).filter((k) => k !== 'PATH')
-    const names = [...new Set([...read, 'VW_HEAVY_CLASS', 'VW_WORKBENCH_STATE', 'VW_WORKBENCH_START_MS', 'ENGINE_TURN', 'ENGINE_QUIET', 'ENGINE_QUIET_REF'])]
+    const names = [...new Set([...read, 'VW_HEAVY_CLASS', 'VW_WORKBENCH_STATE', 'VW_WORKBENCH_START_MS', 'ENGINE_TURN', 'ENGINE_QUIET', 'ENGINE_QUIET_REF', 'ENGINE_GPU', 'ENGINE_IGPU_TURNS'])]
+    const here = () => names.filter((k) => process.env[k] !== undefined), atStart = here()
+    check(!atStart.length && DATA_ROOT === join(homedir(), '.village'), `this process has no variable of an outer job, nor had one as heavy.ts loaded (${atStart.join() || 'none'}, ${DATA_ROOT})`)
     const before = names.map((k) => [k, process.env[k]])
     try {
       for (const k of names) process.env[k] = 'outer'
       const { home, env } = fresh(); homes.push(home)
       const leaked = names.filter((k) => env[k] !== clean[k])
       check(['VW_HEAVY_JOB', 'VW_HEAVY_TURN_LENT', 'ENGINE_TURN_MAX'].every((k) => read.includes(k)) && !leaked.length, `none of the ${names.length} variables of an outer job reach a case (${leaked.join() || 'none'})`)
+      scrub()
+      check(!here().length, `and all are dropped from this process (${here().join() || 'none'} left)`)
     } finally {
       for (const [k, v] of before) if (v === undefined) delete process.env[k]; else process.env[k] = v
     }

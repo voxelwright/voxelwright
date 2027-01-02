@@ -89,7 +89,7 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url))
 const engineRoot = resolve(here, '..')
-const tmp = mkdtempSync(join(tmpdir(), 'vw-wb-tooling-'))
+const tmp = mkdtempSync(resolve(tmpdir(), 'vw-wb-tooling-'))
 
 function encodeRuns(cells) {
   const kinds = [0]
@@ -494,7 +494,7 @@ try {
     try {
       delete process.env.VW_WORKBENCH_STATE
       assert.equal(parseWorkbenchArgs(['check']).statePath, DEFAULT_STATE, 'default --state resolves to worktree daemon.json')
-      const jobState = join(tmp, 'job', 'daemon.json'), givenState = join(tmp, 'given', 'daemon.json')
+      const jobState = resolve(tmp, 'job', 'daemon.json'), givenState = resolve(tmp, 'given', 'daemon.json')
       process.env.VW_WORKBENCH_STATE = jobState
       assert.equal(parseWorkbenchArgs(['check']).statePath, jobState, 'VW_WORKBENCH_STATE, as heavy.ts sets it, replaces the default')
       assert.equal(parseWorkbenchArgs(['check', '--state', givenState]).statePath, givenState, '--state wins over VW_WORKBENCH_STATE')
