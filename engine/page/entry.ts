@@ -578,10 +578,16 @@ export function createEntry(o: EntryNeeds): EntryController {
     readonly ready?: Arrival['ready']
     readonly landed?: Arrival['landed']
     readonly here?: Arrival['here']
+    readonly look?: Arrival['look']
   }
   const runMapDive = async (target: EntryTarget, fromMap?: MapCameraSnapshot, arrivalHooks?: DiveArrivalHooks | (() => void)): Promise<void> => {
     const hooks: DiveArrivalHooks | undefined = typeof arrivalHooks === 'function' ? { shown: arrivalHooks } : arrivalHooks
     const onShown = hooks?.shown
+    /** Where they will stand, as `footSeeker` finds it, and looking the way the arrival says. */
+    const standSeeker = (yaw: number) => {
+      const seek = footSeeker(target.x, target.z, yaw)
+      return () => { const found = seek(); return found && { ...found, ...hooks?.look?.(found.at) } }
+    }
     // The trip is asked for: a Cleave under way is over now, not when the eye lands (#332). The mover's world goes
     // to the place at once (`warmSpot`), and a strike stepped on during the trip cut where it no longer is.
     o.jumped()
@@ -650,7 +656,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       await Promise.race([streamP, timedOut])
       clearTimeout(waitTimer)
       if (cancelled) return
-      const seek = footSeeker(target.x, target.z, destYaw)
+      const seek = standSeeker(destYaw)
       let spot = seek()
       if (!spot) stage.textContent = `Bringing ${destName} in…`
       while (!spot) {
@@ -745,7 +751,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       let cutRequested = false
       let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
       let spot: Spot | null = null
-      const seek = footSeeker(target.x, target.z, destYaw)
+      const seek = standSeeker(destYaw)
       let titleShown = false
 
       const finish = () => {
@@ -918,6 +924,7 @@ export function createEntry(o: EntryNeeds): EntryController {
         ready: a.ready,
         landed: a.landed,
         here: a.here,
+        look: a.look,
       })
     }
 

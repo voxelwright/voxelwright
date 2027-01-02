@@ -189,7 +189,7 @@ console.log('wiring')
     // The shops may take too long to come (entry.ts waits 4 s for them), and then there is no front to stand at.
     const none = homecoming({ ...needs, place: null, car: null, spots: () => [] }), to = none.arrival.spot(stand) === null && none.arrival.look(stand.at)
     check(to && Math.abs(to.yaw - Math.atan2(525_795 - stand.at[0], stand.at[2] - 667_428)) < 0.1 && to.pitch === shown.got.pitch && homecoming(needs).arrival.look(stand.at) === null, 'with no shop or seat to go to, a first visit still looks at the Pyramid, and whoever comes back as before')
-    check(at({}, { ...front, kind: 'bench' }).got.yaw === front.yaw, 'and a seat is sat on its own way')
+    check(['bench', 'patio'].every((kind) => { const { got } = at({}, { ...front, kind }); return got.yaw === front.yaw && got.pitch === undefined }), 'and a seat is sat on its own way')
   }
   log.length = 0
   const begun = homecoming({ ...needs, start: STARTS.clay })

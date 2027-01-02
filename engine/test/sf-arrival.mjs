@@ -184,6 +184,13 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
     await page.waitForTimeout(every)
   }
   const ms = Date.now() - began
+  // (`landed` is told as the eye starts its swing in: the first picture is once that is over and the place's name has faded in.)
+  let picture = null
+  if (mirror) {
+    await page.waitForFunction(() => globalThis.engine.explore.state === 'in' && Number(getComputedStyle(document.getElementById('entry-title')).opacity) > 0.9, null, { timeout: 30_000, polling: 50 })
+    picture = await firstPicture(page)
+    await realmShot(page, join(shots, `${name}-name.png`))
+  }
   await page.waitForTimeout(1500)
   await page.screenshot({ path: join(shots, `${name}-landed.png`) })
   const got = await page.evaluate(() => {
@@ -210,7 +217,7 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
     const over = [r, g, b].map((v) => v * a + 255 * (1 - a)).map(lin), lum = 0.2126 * over[0] + 0.7152 * over[1] + 0.0722 * over[2]
     return { contrast: 1.05 / (lum + 0.05), plate: st.backgroundColor }
   })
-  return { page, ctx, got, ms, holdMs, held: [...held], states: [...states], errors, frames, hudShown, builtAtLanding, rise, through, title, console: console_ }
+  return { page, ctx, got, picture, ms, holdMs, held: [...held], states: [...states], errors, frames, hudShown, builtAtLanding, rise, through, title, console: console_ }
 }
 
 /**
@@ -249,8 +256,8 @@ const firstPicture = (page) => page.evaluate((sight) => {
   const hides = (p) => { const d = p.map((v, i) => v - eye[i]), far = Math.hypot(...d); for (let s = 1; s < Math.min(far, 400); s += 0.2) if (solid(...eye.map((v, i) => (v + d[i] * s / far) * M))) return true; return false }
   const plates = [...document.querySelectorAll('#entry-title, #minimap, #tools, #hud, #notices p, [data-panel]')]
     .filter((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })).map((el) => ({ id: el.id || el.dataset.panel || el.tagName, r: el.getBoundingClientRect() })).filter(({ r }) => r.width > 0 && r.height > 0 && r.width < W * 0.9)
-  const spire = [250, 220, 190, 160, 130].map((high) => {
-    const p = [sight.x, high, sight.z], [x, y] = pixel(p), half = focal * (260 - high) * 0.1 / Math.hypot(sight.x - eye[0], sight.z - eye[2])
+  const spire = [263, 250, 220, 190, 160, 130].map((high) => {
+    const p = [sight.x, high, sight.z], [x, y] = pixel(p), half = focal * (263.5 - high) * 0.1 / Math.hypot(sight.x - eye[0], sight.z - eye[2])
     const over = plates.filter(({ r }) => x + half > r.left && x - half < r.right && y > r.top && y < r.bottom).map(({ id }) => id)
     return { x: Math.round(x), y: Math.round(y), inside: x - half > 0 && x + half < W && y > 0 && y < H, hidden: hides(p), over }
   })
@@ -327,15 +334,14 @@ try {
     check(got.landed && got.goal.from === 'first' && got.car === 'none', `a first visit lands with no car (${got.goal.from}, ${got.car})`)
     folded(r, name)
     check(d <= 1000, `at North Beach (${(d / 10).toFixed(1)} m from Columbus Ave)`)
-    const v = await firstPicture(r.page), [tip] = v.spire, over = [...new Set(v.spire.flatMap((p) => p.over))]
+    const v = r.picture, [tip] = v.spire, over = [...new Set(v.spire.flatMap((p) => p.over))]
     // (Measured: 19 m at the edge, a shop's planter, and 14 degrees of open street; facing the shop it was 1.6 m and none.)
     check(v.near >= 15, `nothing solid within 15 m over the middle 40 degrees of the first picture (the nearest ${v.near.toFixed(1)} m, straight ahead ${v.ahead.toFixed(1)} m; feet ${v.feet.map(Math.round)}, facing ${v.yaw.toFixed(2)})`)
     check(v.street >= 10, `the street in it is open for 100 m over 10 degrees or more (${v.street})`)
     check(v.spire.every((p) => p.inside && !p.hidden), `the Pyramid's upper half is in it, and nothing of the city before it (its top at ${tip.x}, ${tip.y}${v.spire.some((p) => p.hidden) ? ', hidden' : ''})`)
     check(v.name && over.length === 0, `nor anything of the page's own, the place's name still up (${over.join(', ') || 'clear'}${v.name ? '' : ', but the name had gone'})`)
     check(r.through.frames > 30 && r.through.hit === 0, `the eye never passes through or grazes something solid on its way down (${r.through.hit} of ${r.through.frames} frames did${r.through.first ? `, first at ${r.through.first}` : ''})`)
-    // The first picture as it is, and once more with the name gone, for looking at.
-    await realmShot(r.page, join(shots, `${name}-name.png`))
+    // Once more with the name gone, for looking at (the first picture itself is saved as it is measured).
     await r.page.waitForFunction(() => !document.getElementById('entry-title').classList.contains('on'), null, { timeout: 10_000 })
     await r.page.waitForTimeout(3000)
     await realmShot(r.page, join(shots, `${name}-after.png`))
