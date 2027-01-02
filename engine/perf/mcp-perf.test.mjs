@@ -1,5 +1,5 @@
 // node engine/perf/mcp-perf.test.mjs [--unit] — offline fixtures, plus marchVis when Vulkan and naga are available.
-// --unit leaves out the live Vulkan test.
+// --unit, or a heavy.ts cpu slot, leaves out the live Vulkan test.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -353,7 +353,7 @@ test('invalid arguments return actionable MCP errors and leave the server usable
   assert.equal((await call('ab', { action: 'presets' })).presets.length, 10)
 })
 
-test('live ISA inspects marchVis, a material and WGSL files including a diff when supported', { skip: process.argv.includes('--unit') && '--unit' }, async t => {
+test('live ISA inspects marchVis, a material and WGSL files including a diff when supported', { skip: process.argv.includes('--unit') ? '--unit' : process.env.VW_HEAVY_CLASS === 'cpu' && 'VW_HEAVY_CLASS=cpu (run under heavy.ts gpu)' }, async t => {
   const { findNaga, listDevices } = await import('./shader-isa.mjs')
   try {
     findNaga()

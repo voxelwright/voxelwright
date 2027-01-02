@@ -45,7 +45,7 @@ import { cpus, homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, extname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { analyzeExecutableIr, formatIrAnalysis, stripWgslComments } from './sass-analyze.ts'
-import { ensureBinary } from './vk-shader-isa/build.mjs'
+import { binaryPathFor, ensureBinary } from './vk-shader-isa/build.mjs'
 
 export { ensureBinary }
 
@@ -266,6 +266,42 @@ function usageError(message) {
   err.exitCode = 2
   return err
 }
+
+// ── Which slot of the heavy queue may ask Vulkan ─────────────────────────────
+
+/** The ICD manifests of drivers that are not NVIDIA's: Intel's Mesa drivers, and the software ones. */
+const NON_NVIDIA_ICD = /^(?:intel(?:_hasvk)?|lvp|lavapipe|(?:vk_)?swiftshader)(?:[_.-][^/\\]+)?\.json$/
+
+/**
+ * Whether these variables keep the Vulkan loader off the NVIDIA driver: every manifest they name is a known other one.
+ * A folder may hold NVIDIA's too, so it does not count. As in the loader, VK_ICD_FILENAMES is read only without
+ * VK_DRIVER_FILES. What VK_ADD_DRIVER_FILES adds must be as safe.
+ */
+export function isNonNvidiaVulkanEnv(env = process.env) {
+  const entries = (list) => (list || '').split(delimiter).map((path) => path.trim()).filter(Boolean)
+  const safe = (path) => !/nvidia/i.test(path) && NON_NVIDIA_ICD.test(basename(path).toLowerCase())
+  const drivers = entries(env.VK_DRIVER_FILES || env.VK_ICD_FILENAMES)
+  return drivers.length > 0 && [...drivers, ...entries(env.VK_ADD_DRIVER_FILES)].every(safe)
+}
+
+/**
+ * Refuses to ask the NVIDIA driver from a CPU slot of the heavy queue (heavy.ts sets VW_HEAVY_CLASS): that slot counts
+ * no GPU work, so the compiles would run beside someone else's measurement. kit.mjs's assertGpuSlot does it for browsers.
+ */
+export function assertVulkanSlot(what = 'Vulkan shader compilation', opts = {}) {
+  const env = opts.env ?? process.env
+  if (env.VW_HEAVY_CLASS !== 'cpu' || isNonNvidiaVulkanEnv(env)) return
+  throw usageError(
+    `refusing ${what} inside a heavy.ts cpu slot (VW_HEAVY_CLASS=cpu): submit via "node engine/heavy.ts gpu -- ..." ` +
+    'or pin VK_DRIVER_FILES to a non-NVIDIA ICD (e.g. /usr/share/vulkan/icd.d/intel_icd.json) for offline Intel/software ISA',
+  )
+}
+
+/** Whether this is the native tool itself, and not a stand-in that a test passes. */
+const usesRealVkBinary = (binaryPath) => binaryPath == null || resolve(binaryPath) === resolve(binaryPathFor())
+
+/** The environment that was judged is the one the tool runs in. */
+const spawnEnv = (env) => (env ? { env } : {})
 
 const IDENT_RE = /^\w+$/
 const FORBIDDEN_OVERRIDE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -1056,9 +1092,10 @@ export function spirvStats(spirv) {
 }
 
 /** Lists Vulkan physical devices visible to `vk-shader-isa`. */
-export function listDevices({ binaryPath } = {}) {
+export function listDevices({ binaryPath, env } = {}) {
+  if (usesRealVkBinary(binaryPath)) assertVulkanSlot('vk-shader-isa --list-devices', { env })
   const bin = binaryPath ?? ensureBinary()
-  const res = spawnSync(bin, ['--list-devices'], { encoding: 'utf8', timeout: 15_000 })
+  const res = spawnSync(bin, ['--list-devices'], { encoding: 'utf8', timeout: 15_000, ...spawnEnv(env) })
   if (res.status !== 0) {
     const sig = res.signal ? ` (signal ${res.signal})` : ''
     throw new Error(`vk-shader-isa --list-devices failed (exit ${res.status}${sig}): ${(res.stderr || res.stdout || '').trim()}`)
@@ -1092,6 +1129,7 @@ export function inspectSpirv(spvPath, opts = {}) {
 }
 
 function* spirvSteps(spvPath, opts) {
+  if (usesRealVkBinary(opts.binaryPath)) assertVulkanSlot('Vulkan shader compilation', { env: opts.env })
   if (opts.validateSpirv) {
     const spirvVal = findSpirvVal()
     if (spirvVal) {
@@ -1113,7 +1151,7 @@ function* spirvSteps(spvPath, opts) {
   if (opts.dumpIr || opts.analyzeIr) args.push('--dump-ir')
 
   const t0 = performance.now()
-  const res = yield [bin, args, { encoding: 'utf8', timeout: opts.timeoutMs ?? 120_000, maxBuffer: 32 * 1024 * 1024 }]
+  const res = yield [bin, args, { encoding: 'utf8', timeout: opts.timeoutMs ?? 120_000, maxBuffer: 32 * 1024 * 1024, ...spawnEnv(opts.env) }]
   const vulkanMs = Number((performance.now() - t0).toFixed(1))
   if (res.error) {
     throw new Error(`Failed to execute vk-shader-isa at ${bin}: ${res.error.message}`)
@@ -1164,6 +1202,7 @@ function* wgslSteps(sourceOrPath, opts) {
 
   checkEntryPoint(wgsl, { ...opts, sourceLabel })
 
+  if (usesRealVkBinary(opts.binaryPath)) assertVulkanSlot('Vulkan shader compilation', { env: opts.env })
   // Before the native tool is built or a GPU is asked: a missing compiler is the caller's to fix.
   const found = resolveCompiler(opts.compiler, opts)
   const { compiler, compilerBin } = found
@@ -3390,6 +3429,7 @@ async function main() {
   if (opts.compiler !== undefined) {
     if (opts.spv || opts.listDevices) throw usageError('--compiler cannot be combined with --spv or --list-devices, which compile nothing')
     if (opts.compareCompilers) throw usageError('--compiler cannot be combined with --compare-compilers, which runs both')
+    if (!opts.dumpWgsl) assertVulkanSlot()
     resolveCompiler(opts.compiler)
   }
   if (opts.compareCompilers) {
