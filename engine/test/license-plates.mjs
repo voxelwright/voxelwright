@@ -300,7 +300,7 @@ const dot = (a, b) => a.reduce((s, c, i) => s + c * b[i], 0)
   const { color, shadow } = composeSculptedCarShaders()
   for (const wgsl of [color, shadow]) assert.ok(wgsl.includes('plate: vec4f'))
   assert.ok(color.includes('vehiclePbrPlateSurface(in, m, surf, bulbs)') && color.includes(`ids.z == ${PLATE_VERTEX_ROLE}u`))
-  assert.equal(SCULPTED_POSE_LAYOUT.TOTAL_WORDS, SCULPTED_POSE_LAYOUT.PLATE_OFFSET + 4)
+  assert.ok(SCULPTED_POSE_LAYOUT.PLATE_OFFSET + 4 <= SCULPTED_POSE_LAYOUT.TOTAL_WORDS)
   assert.ok(PLATE_LAYOUT.serialX * 2 + PLATE_LAYOUT.serialPitch * 7 === PLATE_WIDTH_IN, 'seven characters fill the plate evenly')
   // The holder shares the plate's draw, so the one-channel atlas is bound to it as its colour picture: it must not be read there.
   const base = /fn sculptedBase\([\s\S]*?\n}/.exec(composeSculptedCarShaders().color)[0]

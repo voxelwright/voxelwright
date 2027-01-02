@@ -61,6 +61,7 @@ export async function fetchAndDecodeVlod(
     options: {
       expectedSha256: asset.sha256,
       defaultDoorOpenDegrees: manifest.door.defaultOpenDegrees,
+      materials: manifest.materials,
       plates: manifest.plates,
     },
   })

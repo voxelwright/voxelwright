@@ -47,6 +47,8 @@ export interface SculptedCarAssetSpec {
   readonly sha256?: string | null
 }
 
+export type SculptedLampNodeRole = 'head' | 'tail' | 'marker' | 'strobe_red' | 'strobe_blue'
+
 export interface SculptedCarMaterialRules {
   /** Material-name patterns identifying exterior clearcoat/lacquer paint surfaces. */
   readonly paintPatterns?: readonly SculptedPatternRule[]
@@ -56,7 +58,7 @@ export interface SculptedCarMaterialRules {
   readonly opticalRoles?: readonly SculptedOpticalRoleRule[]
   /** Emitters may share a substrate with unlit hardware. Only matching nodes get the lamp variant. */
   readonly lampNodes?: readonly (SculptedPatternRule & {
-    readonly role: 'head' | 'tail' | 'marker'
+    readonly role: SculptedLampNodeRole
     readonly opticalRole?: Exclude<SculptedOpticalRole, 'none'>
     readonly emissiveRgb?: Vec3
   })[]
@@ -393,7 +395,7 @@ export function validateSculptedCarManifest(manifest: SculptedCarManifest): stri
   validatePatternRules(manifest.materials?.opticalRoles, 'materials.opticalRoles', errors)
   validatePatternRules(manifest.materials?.lampNodes, 'materials.lampNodes', errors)
   for (const [i, lamp] of (manifest.materials?.lampNodes ?? []).entries()) {
-    if (!['head', 'tail', 'marker'].includes(lamp?.role) ||
+    if (!['head', 'tail', 'marker', 'strobe_red', 'strobe_blue'].includes(lamp?.role) ||
       (lamp.opticalRole !== undefined && !SCULPTED_OPTICAL_ROLE_CODES[lamp.opticalRole]) ||
       (lamp.emissiveRgb !== undefined && !isFiniteV3(lamp.emissiveRgb))) {
       errors.push(`materials.lampNodes[${i}]: invalid lamp role or emission`)
@@ -1074,8 +1076,8 @@ export const CALIBER_HAWK_PATROL_MANIFEST: SculptedCarManifest = registerSculpte
     ...CALIBER_HAWK_MANIFEST.materials,
     paintPatterns: [],
     lampNodes: [
-      { pattern: '^Patrol[.]Signal[.]Red[.]', role: 'marker', emissiveRgb: [2.1, 0.013, 0.009] },
-      { pattern: '^Patrol[.]Signal[.]Blue[.]', role: 'marker', emissiveRgb: [0.016, 0.12, 2.35] },
+      { pattern: '^Patrol[.]Signal[.]Red[.]', role: 'strobe_red', emissiveRgb: [2.1, 0.013, 0.009] },
+      { pattern: '^Patrol[.]Signal[.]Blue[.]', role: 'strobe_blue', emissiveRgb: [0.016, 0.12, 2.35] },
     ],
   },
   plates: {

@@ -115,6 +115,15 @@ export const SCULPTED_PART_ID = Object.freeze({
   HUB_RR: 35,
 })
 
+/** Semantic lamp vertex role codes packed into vertex `ids.z` (byte 42). */
+export const SCULPTED_LAMP_ROLE = Object.freeze({
+  HEAD: 1,
+  TAIL: 2,
+  MARKER: 3,
+  STROBE_RED: 13,
+  STROBE_BLUE: 14,
+})
+
 /** Semantic glass pane IDs recorded on `batch.partRanges` for per-window crack/shatter skipping. */
 export const SCULPTED_PANE_ID = Object.freeze({
   NONE: 0,
@@ -443,6 +452,8 @@ export interface SculptedVlodDecodeOptions {
   readonly expectedSha256?: string | null
   /** Default door swing angle in degrees when a rig bone omits `openRadians`. */
   readonly defaultDoorOpenDegrees?: number
+  /** Optional vehicle-manifest material rules (used to upgrade legacy VLOD1 strobe signal roles). */
+  readonly materials?: SculptedCarMaterialRules
   /** License plate mounts to add to tiers L1..L3 (#2326). */
   readonly plates?: SculptedCarPlateSpec
 }
@@ -929,7 +940,13 @@ export async function decodeSculptedGlb(
     code: SCULPTED_OPTICAL_ROLE_CODES[r.role],
   }))
 
-  const lampRoles = { head: 1, tail: 2, marker: 3 }
+  const lampRoles = {
+    head: SCULPTED_LAMP_ROLE.HEAD,
+    tail: SCULPTED_LAMP_ROLE.TAIL,
+    marker: SCULPTED_LAMP_ROLE.MARKER,
+    strobe_red: SCULPTED_LAMP_ROLE.STROBE_RED,
+    strobe_blue: SCULPTED_LAMP_ROLE.STROBE_BLUE,
+  }
   const lampRules = (options.materials?.lampNodes ?? []).map((rule) => ({
     ...rule, role: lampRoles[rule.role], re: new RegExp(rule.pattern, rule.flags ?? ''), variants: new Map<number, number>(),
   }))
@@ -1220,9 +1237,11 @@ export async function decodeSculptedGlb(
     const lightRole = typeof extras?.lightRole === 'string' ? extras.lightRole : ''
     const role = typeof extras?.role === 'string' ? extras.role : ''
     const dispRole = typeof extras?.displayRole === 'string' ? extras.displayRole : ''
-    if (lightRole === 'head' || role === 'light_head' || name.startsWith('Light_head_')) return 1
-    if (lightRole === 'tail' || role === 'light_tail' || name.startsWith('Light_tail_')) return 2
-    if (lightRole === 'marker' || role === 'light_marker' || name.startsWith('Light_marker_')) return 3
+    if (lightRole === 'head' || role === 'light_head' || name.startsWith('Light_head_')) return SCULPTED_LAMP_ROLE.HEAD
+    if (lightRole === 'tail' || role === 'light_tail' || name.startsWith('Light_tail_')) return SCULPTED_LAMP_ROLE.TAIL
+    if (lightRole === 'marker' || role === 'light_marker' || name.startsWith('Light_marker_')) return SCULPTED_LAMP_ROLE.MARKER
+    if (lightRole === 'strobe_red' || role === 'light_strobe_red' || name.startsWith('Light_strobe_red_')) return SCULPTED_LAMP_ROLE.STROBE_RED
+    if (lightRole === 'strobe_blue' || role === 'light_strobe_blue' || name.startsWith('Light_strobe_blue_')) return SCULPTED_LAMP_ROLE.STROBE_BLUE
     if (role === 'rotor') return 4
     if (role === 'fixed' || role === 'print') return 5
     if (dispRole === 'zero') return 6
@@ -2620,6 +2639,33 @@ export async function decodeSculptedVlod(
     }
   })
 
+  // Legacy VLOD1 packs baked emergency signal variants with `role = 3` (marker) and manifest `emissiveRgb`.
+  // Upgrade matching vertices on decode to `STROBE_RED` (13) / `STROBE_BLUE` (14) without touching regular side markers.
+  const strobeRules = (options.materials?.lampNodes ?? []).filter(
+    (r): r is typeof r & { readonly role: 'strobe_red' | 'strobe_blue'; readonly emissiveRgb: Vec3 } =>
+      (r.role === 'strobe_red' || r.role === 'strobe_blue') && r.emissiveRgb !== undefined,
+  )
+  let strobeRoleByMat: Uint8Array | null = null
+  if (strobeRules.length > 0) {
+    const table = new Uint8Array(materialCount)
+    let matched = false
+    for (let mi = 0; mi < materialCount; mi++) {
+      if (materials[mi].opticalRole !== 0) continue
+      const emOff = mi * SCULPTED_MATERIAL_FLOATS + SCULPTED_MATERIAL_LAYOUT.EMISSION_OFFSET
+      const er = mats[emOff], eg = mats[emOff + 1], eb = mats[emOff + 2]
+      for (let ri = 0; ri < strobeRules.length; ri++) {
+        const rule = strobeRules[ri]
+        const [rr, rg, rb] = rule.emissiveRgb
+        if (Math.abs(er - rr) <= 1e-3 && Math.abs(eg - rg) <= 1e-3 && Math.abs(eb - rb) <= 1e-3) {
+          table[mi] = rule.role === 'strobe_red' ? SCULPTED_LAMP_ROLE.STROBE_RED : SCULPTED_LAMP_ROLE.STROBE_BLUE
+          matched = true
+          break
+        }
+      }
+    }
+    if (matched) strobeRoleByMat = table
+  }
+
   const seenLevels = new Set<number>()
   const tiers: SculptedVlodTierDecoded[] = []
   for (const t of header.tiers) {
@@ -2645,6 +2691,16 @@ export async function decodeSculptedVlod(
       `malformed VLOD1 tier L${level}`,
     )
     const geo = raw.buffer.slice(raw.byteOffset + geoOffset, raw.byteOffset + geoOffset + geoBytes)
+    if (strobeRoleByMat) {
+      const geoU8 = new Uint8Array(geo)
+      for (let v = 0; v < vertices; v++) {
+        const base = v * SCULPTED_VERTEX_STRIDE
+        if (geoU8[base + 42] !== SCULPTED_LAMP_ROLE.MARKER) continue
+        const matIdx = geoU8[base + 41]
+        const upgraded = matIdx < strobeRoleByMat.length ? strobeRoleByMat[matIdx] : 0
+        if (upgraded !== 0) geoU8[base + 42] = upgraded
+      }
+    }
     const idxBuf = raw.buffer.slice(raw.byteOffset + idxOffset, raw.byteOffset + idxOffset + idxBytes)
     const indices = new Uint32Array(idxBuf)
     const indexCount = triangles * 3

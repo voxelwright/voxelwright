@@ -39,6 +39,8 @@ export interface SourceDisplayInput {
   readonly floorY?: number
   /** Active shader debug view (`beauty`, `role`, ...); when `role`, `husk-view.ts` renders flat role colours. */
   readonly debug?: ShaderDebugView
+  /** Optional 4-bit patrol strobe phase mask (bits 0–1 red, 2–3 blue) for podium/workbench renders. */
+  readonly lampPhases?: number
 }
 export interface SourceDisplayPass {
   readonly active: boolean

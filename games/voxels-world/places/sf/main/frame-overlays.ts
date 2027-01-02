@@ -505,6 +505,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     temporal: undefined as OverlayTemporal | undefined,
     floorY: 0,
     debug: 'beauty' as SourceDisplayInput['debug'],
+    lampPhases: 0 as number | undefined,
   }
 
       const huskActive = huskStreet() as HuskStreet | null
@@ -614,6 +615,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         sourceDisplayInputScratch.temporal = temporal
         sourceDisplayInputScratch.floorY = march.tubeLights.stageCenter[1]
         sourceDisplayInputScratch.debug = (falling?.debugView ?? 'beauty') as SourceDisplayInput['debug']
+        sourceDisplayInputScratch.lampPhases = lampPhases
         return sourceDisplay.prepare(sourceDisplayInputScratch as SourceDisplayInput)
       }
 
