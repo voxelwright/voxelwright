@@ -23,7 +23,7 @@ async function left({ car = null, boxes = flat, at: [along, across] = [0, 0], up
   // The top of what was laid there: `ground_at` knows only the land under it.
   const ground = (x, _y, z) => { let y = PAD_Y + 8; while (y > PAD_Y - 90 && core.world_kind(Math.floor(x), y, Math.floor(z)) === 0) y--; return y + 1 }
   const carAt = (x, _y, z, r) => Boolean(car) && Math.abs(x - middle[0]) < car.size[0] / 2 + r && Math.abs(z - middle[2]) < car.size[2] / 2 + r
-  const callbacks = { ...createWasmRagdollCallbacks(core), ragdollRemove: (n) => core.ragdoll_remove(n) }
+  const callbacks = createWasmRagdollCallbacks(core)
   const live = new RagdollLiveController(), limp = new Map([[7, { age: 0, ko: false, token: 1, at: [0, 0, 0] }]])
   const nudge = live.nudge.bind(live)
   live.nudge = (seed, push) => { pushes.push([+(time - 100).toFixed(2), ...push.map(Math.round)]); nudge(seed, push) }
@@ -56,7 +56,7 @@ async function hung(k) {
   const boxes = [...flat, [X - 60, X, PAD_Y, PAD_Y + 60, Z - 60, Z + 60, ASPHALT]], { core, advance } = createLab(module, boxes)
   const ground = (x, y, z) => { let h = Math.floor(y); while (h > PAD_Y - 90 && core.world_kind(Math.floor(x), h, Math.floor(z)) === 0) h--; return h + 1 }
   const live = new RagdollLiveController(), limp = new Map([[7, { age: 0, ko: false, token: 1, at: [0, 0, 0] }]]), dir = Math.PI * k / 8
-  const callbacks = { ...createWasmRagdollCallbacks(core), ragdollRemove: (n) => core.ragdoll_remove(n) }
+  const callbacks = createWasmRagdollCallbacks(core)
   let time = 100, high = 0, held = 0
   const rise = createFolkRise({ limp, ragdolls: () => live, now: () => time, ground, clear: () => true, carAt: () => false })
   void live.onHitOrBlast(7, [X + 1 + (k % 4) * 0.5, PAD_Y + 62, Z], [Math.cos(dir) * 460, 0, Math.sin(dir) * 460], BONE.Pelvis, callbacks, { yaw: dir })
