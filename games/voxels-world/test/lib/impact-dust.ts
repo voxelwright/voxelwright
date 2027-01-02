@@ -139,6 +139,39 @@ export function routePlaces(b: Break, view: View): P3[] {
   return out
 }
 
+const linear = (v: number): number => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+const luma = (c: readonly number[]): number => c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
+const lightness = (y: number): number => (y > 0.008856 ? 116 * Math.cbrt(y) - 16 : 903.3 * y)
+/** A wall as the film shows it beside the hole, and how bright white dust before it is taken to be: in the sun as the wall is, in the room by the fill alone. */
+export const WALLS: Record<string, { seen: P3; light: number }> = {
+  'back wall': { seen: [0.918, 0.891, 0.815], light: 0.95 },
+  partition: { seen: [0.109, 0.105, 0.086], light: 0.3 },
+}
+/** How far the dust moves the lightness (CIE L*, 0 to 100, minus: darker) of the wall from the hole to a metre beside it and as high as the runner's chest: the mean. */
+export function stands(puffs: Drawn[], view: View, b: Break): number {
+  const { seen, light } = WALLS[b.name], bare = luma(seen.map(linear)), hole = b.answers[0].struck[0].at
+  let sum = 0, n = 0
+  for (const side of [-1, 1]) for (let s = 4; s <= 14; s++) for (let u = 0.5; u < 14; u++) {
+    let y = bare
+    for (const p of [...puffs].sort((a, q) => dot(sub(q.at, view.eye), view.forward) - dot(sub(a.at, view.eye), view.forward))) {
+      const a = hides(p, view, [b.depth + BASE[0], hole[1] - 10 + u, hole[2] + side * s])
+      y = y * (1 - a) + luma(p.colour.map((v) => v ** 2.2)) * light * a
+    }
+    sum += lightness(y) - lightness(bare); n++
+  }
+  return sum / n
+}
+/** Once the eye is through the hole: the share of the picture that dust hides by more than a tenth, over the floor and what stands 10 m off. */
+export function inView(puffs: Drawn[], view: View, floor: number): number {
+  let n = 0
+  for (let i = 0; i < 32; i++) for (let j = 0; j < 18; j++) {
+    const x = ((i + 0.5) / 16 - 1) * view.tanHalf * ASPECT, y = (1 - (j + 0.5) / 9) * view.tanHalf
+    const ray = view.forward.map((f, k) => f + view.right[k] * x + view.up[k] * y), far = ray[1] < 0 ? Math.min(100, (floor - view.eye[1]) / ray[1]) : 100
+    if (covered(puffs, view, [view.eye.map((e, k) => e + ray[k] * far) as P3]).mean > 0.1) n++
+  }
+  return n / (32 * 18)
+}
+
 const HUE: Record<number, number[]> = { 9: [0.78, 0.76, 0.7], 10: [0.2, 0.11, 0.06], 11: [0.7, 0.8, 0.85] }
 export const hue = (kind: number): Float32Array => Float32Array.from(HUE[kind & 15] ?? [0.5, 0.5, 0.5])
 /** Everything the effect is handed besides what was told. */

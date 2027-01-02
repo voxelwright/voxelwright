@@ -196,17 +196,17 @@ function runnerHits(struck: readonly Struck[], dust: Told['dust']): { hits: Hit[
 }
 
 /**
- * The dust of one break: it bursts from the sides of the hole and rolls away along the foot of the wall, on both faces, and
- * never in the hole or on the way ahead. It stays low, under the eye that follows them through the hole. Thick for a
- * third of a second, then a thin haze on the floor for one. Answers how many of `room` puffs are left.
+ * The dust of one break: it bursts from the sides of the hole and rolls away along the foot of the wall, and on the far
+ * side it goes on with them, never in the hole or on the way ahead. It stays low, under the eye that follows them through.
+ * Thick for a third of a second, then a thin haze on the floor for one. Answers how many of `room` puffs are left.
  */
 function rollImpactDust(smoke: Puffs, h: Hit, hue: (kind: number) => Float32Array, room: number): number {
   const mat = h.kind & 15, c = hue(h.kind), wood = mat === 10, floor = h.at[1] - MIDDLE
   if (mat === 11) return room
-  // (Greyer than the face: it is what was behind the paint, and dust of a pale wall's own colour is not seen before it.)
-  const colour: V3 = wood
-    ? [0.45 + 0.45 * c[0], 0.42 + 0.45 * c[1], 0.36 + 0.45 * c[2]]
-    : [0.35 + 0.38 * c[0] ** 0.5, 0.35 + 0.38 * c[1] ** 0.5, 0.35 + 0.38 * c[2] ** 0.5]
+  // (Mortar and lath, a good deal darker than the face: in the sun, dust of a pale wall's own colour is not seen before it.
+  // In a dark room it is still far paler than what it stands before.)
+  const r = Math.sqrt(c[0]), g = Math.sqrt(c[1]), b = Math.sqrt(c[2])
+  const colour: V3 = wood ? [0.45 + 0.45 * c[0], 0.42 + 0.45 * c[1], 0.36 + 0.45 * c[2]] : [0.27 + 0.3 * r, 0.25 + 0.28 * g, 0.22 + 0.26 * b]
   const k = Math.sqrt(Math.min(1, h.push / HARDEST)) * (wood ? 0.85 : 1)
   const one = (side: number, along: number, up: number, aside: number, on: number, size: number, grow: number, life: number, cover: number) => {
     if (room <= 0) return
@@ -218,17 +218,19 @@ function rollImpactDust(smoke: Puffs, h: Hit, hue: (kind: number) => Float32Arra
   const slight = h.push < SLIGHT
   for (const s of [-1, 1]) {
     if (slight) { one(s * (h.half + 0.5), h.far, 5, s * 16, 8, 1.3, 4, 0.42, 0.34); continue }
-    // Along the foot of the wall, thickest: on their side of it, then on the far side.
-    one(s * (h.half + 2), h.near - 1.5, 2.5, s * 50 * k, -14 * k, 3.5 + 1.5 * k, 16 * k, 0.6, 0.85)
-    one(s * (h.half + 2), h.far + 2, 2.5, s * 46 * k, 30 * k, 3.5 + 1.5 * k, 16 * k, 0.6, 0.8)
-    // Off the sides of the hole, as the ring of the blow.
-    one(s * (h.half + 1.5), h.near - 1.5, 9, s * 40 * k, -10 * k, 2.5 + 1.5 * k, 15 * k, 0.42, 0.75)
+    // On their side of the wall, which is all the eye sees at first: thickest along its foot, and off the sides of the hole as
+    // the ring of the blow. (A little before the wall: what touches it fades into it.)
+    one(s * (h.half + 2), h.near - 4, 3, s * 50 * k, -14 * k, 4 + 2.5 * k, 20 * k, 0.6, 1.3)
+    // On the far side it goes along with them, to both sides of the way, so that there is some before the eye when it
+    // comes through the hole a third of a second later.
+    one(s * (h.half + 3), h.far + 2, 4, s * 30, 105, 4.5, 15, 0.58, 0.95)
+    one(s * (h.half + 2), h.near - 4, 9, s * 40 * k, -10 * k, 3 + 2 * k, 18 * k, 0.42, 1.2)
     if (wood) continue
     // (High up it is gone before the eye comes by, a quarter of a second after them.)
-    one(s * (h.half + 0.5), h.near - 1.5, 14, s * 36 * k, -10 * k, 2.5 + k, 15 * k, 0.26, 0.75)
+    one(s * (h.half + 1), h.near - 3, 14, s * 36 * k, -10 * k, 2.5 + 1.5 * k, 15 * k, 0.26, 1.1)
+    one(s * (h.half + 3), h.far + 1, 9, s * 26, 115, 4, 14, 0.54, 0.75)
     // What hangs over the floor when the rest has gone.
-    one(s * (h.half + 5), h.near - 3, 2, s * 50 * k, -14 * k, 5, 6, 1.25, 0.34)
-    one(s * (h.half + 5), h.far + 4, 2, s * 50 * k, 44 * k, 5, 6, 1.25, 0.34)
+    one(s * (h.half + 5), h.far + 3, 2, s * 40, 60, 5, 6, 1.25, 0.34)
   }
   return room
 }

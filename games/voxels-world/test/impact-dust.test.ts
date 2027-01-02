@@ -6,7 +6,7 @@ import test from 'node:test'
 import { crumbs } from '../../../engine/page/crumbs.ts'
 import { puffs } from '../../../engine/page/puffs.ts'
 import { emitToldDustEffects } from '../places/sf/main/physics-mover-effects.ts'
-import { BASE, BREAKS, TORN, covered, device, drawn, play, routePlaces, runnerPlaces, seeded, struckRow, thick, viewAt, withNoBodies, type Answer, type DustRow, type P3, type StruckRow } from './lib/impact-dust.ts'
+import { BASE, BREAKS, TORN, covered, device, drawn, inView, play, routePlaces, runnerPlaces, seeded, stands, struckRow, thick, viewAt, withNoBodies, type Answer, type DustRow, type P3, type StruckRow } from './lib/impact-dust.ts'
 
 type Call = [name: string, ...args: any[]]
 /** What the effect asks of the debris and the smoke. */
@@ -139,6 +139,27 @@ test('it clears in time to steer, and never lies over the lens', async () => {
     // (Wood leaves no haze.)
     want(last > (b.name === 'shopfront' ? 0.45 : 1) && last < 1.35, `gone at ${last} s`)
     want(rolledLow < 5, `the haze is ${rolledLow} cells over the floor at a second`)
+  }
+  assert.deepEqual(failed, [])
+})
+
+/** At least this much darker than the sunlit wall, at least this much paler than the dark one, in L*. */
+const DARKER = 10, PALER = 6
+/** At least this share of the picture has dust in it a third of a second on, and by half a second at most half of that. */
+const STILL = 0.1
+test('it stands out from a pale wall in the sun and from a dark one, and some is still in view from inside the hole', async () => {
+  const failed: string[] = []
+  for (const b of BREAKS.slice(0, 2)) {
+    const off: Record<string, number[]> = { 0.05: [], 0.1: [], 0.2: [] }, left: Record<string, number[]> = { 0.35: [], 0.5: [], 1: [] }
+    for (let seed = 1; seed <= 8; seed++) await play(b, seed, true, 1.02, (t, now, view) => {
+      for (const at of Object.keys(off)) if (Math.abs(t - Math.round(+at * 60) / 60) < 1e-6) off[at].push(stands(now, view, b))
+      for (const at of Object.keys(left)) if (Math.abs(t - Math.round(+at * 60) / 60) < 1e-6) left[at].push(inView(now, view, b.answers[0].struck[0].at[1] - 10))
+    })
+    const sun = b.name === 'back wall', least = (v: number[]) => (sun ? Math.max(...v) : Math.min(...v))
+    console.log(`${b.name}: L* against the wall, the least of 8: ${Object.entries(off).map(([t, v]) => `${least(v).toFixed(1)} at ${t} s`).join(', ')}; of the picture: ${Object.entries(left).map(([t, v]) => `${(Math.min(...v) * 100).toFixed(0)} to ${(Math.max(...v) * 100).toFixed(0)}% at ${t} s`).join(', ')}`)
+    for (const at of ['0.1', '0.2']) if (sun ? least(off[at]) > -DARKER : least(off[at]) < PALER) failed.push(`${b.name}: L* ${least(off[at])} at ${at} s`)
+    if (Math.min(...left['0.35']) < STILL) failed.push(`${b.name}: ${Math.min(...left['0.35'])} of the picture at 0.35 s`)
+    if (Math.max(...left['0.5']) > Math.min(...left['0.35']) / 2) failed.push(`${b.name}: ${Math.max(...left['0.5'])} of the picture at 0.5 s`)
   }
   assert.deepEqual(failed, [])
 })
