@@ -7,7 +7,7 @@
 //   node test/res-governor.mjs --replay <file.feed.json>   a real machine's play (the play gate keeps the governor's
 //                                                          feed beside its --json) through this governor, said by the second
 import strict from 'node:assert/strict'
-import { createGovernor, GOVERNOR_DEFAULTS, QUALITY_STEPS } from '../../../engine/page/res-governor.ts'
+import { createGovernor, createGovernorFeed, GOVERNOR_DEFAULTS, GOVERNOR_FEED_FIELDS, QUALITY_STEPS } from '../../../engine/page/res-governor.ts'
 
 // `RES_GOVERNOR_COLLECT=1` runs every assertion and counts the ones that fail (to say how many an older governor
 // fails); else the first failure stops the run, as an assertion does.
@@ -17,6 +17,11 @@ const assert = process.env.RES_GOVERNOR_COLLECT === '1'
   : strict
 
 const RANGE = { min: 0.5, max: 1, quality: 0.67 }
+
+function replayFrame(g, at, r) {
+  if (r[at.sampleScale] > 0) g.sample(r[at.sampleScale], r[at.sampleScaledMs], r[at.sampleFixedMs], r[at.sampleFrameMs] > 0 ? r[at.sampleFrameMs] : undefined, r[at.sampleAge])
+  g.frame({ budgetMs: r[at.budgetMs], intervalMs: r[at.intervalMs], workCpuMs: r[at.workCpuMs], heldMs: r[at.heldMs], workMs: r[at.workMs], calm: r[at.calm] > 0, arriving: r[at.arriving] > 0, refreshMs: r[at.refreshMs], slowestMs: r[at.slowestMs], asked: r[at.asked] > 0 })
+}
 
 // `--replay <file.feed.json>`: what a real machine fed its governor (page/res-governor.ts `createGovernorFeed`, kept by
 // test/play-gate.mjs beside its --json), through this one. Open loop: the gaps are those the machine drew under the
@@ -31,8 +36,7 @@ if (process.argv.includes('--replay')) {
   const rows = [], first = { was: -1, now: -1 }
   let ms = 0, second = { frames: 0, late: 0 }
   feed.rows.forEach((r, i) => {
-    if (r[at.sampleScale] > 0) g.sample(r[at.sampleScale], r[at.sampleScaledMs], r[at.sampleFixedMs], r[at.sampleFrameMs] > 0 ? r[at.sampleFrameMs] : undefined)
-    g.frame({ budgetMs: r[at.budgetMs], intervalMs: r[at.intervalMs], workCpuMs: r[at.workCpuMs], heldMs: r[at.heldMs], workMs: r[at.workMs], calm: r[at.calm] > 0, arriving: r[at.arriving] > 0, refreshMs: r[at.refreshMs], slowestMs: r[at.slowestMs], asked: r[at.asked] > 0 })
+    replayFrame(g, at, r)
     if (first.was < 0 && r[at.lockMs] > 0) first.was = i
     if (first.now < 0 && g.lockMs > 0) first.now = i
     ms += r[at.intervalMs]; second.frames++; if (r[at.intervalMs] > r[at.budgetMs] * 1.25) second.late++
@@ -1144,6 +1148,96 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
   console.log(`res-governor move (fps the lock is fitted to at the next frame): ${said.join(' · ')}; a new rate on the same display asks afresh`)
 }
 
+// #2855. Two expensive draws can end before the governor even sees them. Charge the step only
+// for the drop across the switch. Feedback depends on the picture actually drawn at the origin.
+{
+  const detail = QUALITY_STEPS.indexOf('coarseDetail'), mask = 1 << detail
+  const range = { min: 0.7, quality: 0.7, max: 0.7, stepMask: mask }
+  const frame = { budgetMs: 12.14, intervalMs: 12.14, workCpuMs: 7, heldMs: 7, workMs: 7, refreshMs: 6.07, slowestMs: 30.35, asked: true }
+  const runDelayed = (delay, { start = 9.5, enabled = 9.5, pulse = 14.521, low = -1, spike = false, gap = 0,
+    legacy = false, alter, feed, stepMask = mask, reset, arriving = false, partial = false } = {}) => {
+    const g = createGovernor({ ...range, stepMask }), drawn = [], moves = []
+    for (let i = 0; i < 160; i++) {
+      const origin = i - delay, since = i - (9 + delay)
+      if (since === 1) reset?.(g)
+      if (origin >= 0 && !(origin >= 9 + delay && since <= gap)) {
+        const cost = drawn[origin]
+        const args = [0.7, 0.7 * cost, 0, cost, legacy ? undefined : delay]
+        if (since === 1 && partial) args.length = 3
+        alter?.(args, since)
+        g.sample(...args)
+        feed?.sample(...args)
+      }
+      const prior = g.shed
+      g.frame(arriving && since === 1 ? { ...frame, arriving: true } : frame)
+      feed?.frame(frame, g.scale, g.shed, g.lockMs)
+      if (g.shed !== prior) moves.push([i, g.shed])
+      assert.equal(g.scale, 0.7)
+      assert.equal(g.lockMs, 0)
+      const on = i < 8 ? start : i === low ? 9.5 : i < 10 ? pulse : enabled
+      drawn.push(g.shed && !(spike && since === 0) ? 9.5 : on)
+    }
+    return moves
+  }
+  for (const delay of [2, 3, 4, 5]) {
+    const first = 9 + delay, hold = [[first, detail + 1]]
+    const free = delay === 2 ? hold : [...hold, [63 + delay, 0]]
+    assert.deepEqual(runDelayed(delay), free, `pre-step recovery at delay ${delay}`)
+    assert.deepEqual(runDelayed(delay, { legacy: true }), hold)
+    // At delay two a lone cheap old draw and a free step give exactly the same readings.
+    // A 10.9 ms enabled tail also cannot fit the 10.319 ms aim despite the real fall from the pulse.
+    for (const control of [
+      { enabled: 14.521 }, { enabled: 12, pulse: 12 }, { enabled: 14.521, low: first - 1 },
+      { enabled: 14.521, low: 10 }, { enabled: 12.2 }, { enabled: 12.2, spike: true },
+      { enabled: 10.9 }, { enabled: 10.9, spike: true }, { enabled: 10.5 }, { enabled: 10.7 },
+      { start: 11.1, enabled: 14.521, low: first - 1 },
+    ]) assert.deepEqual(runDelayed(delay, control), hold, `costly trial at delay ${delay}: ${JSON.stringify(control)}`)
+    // With no new readings the measurement must not open a restore or delay another urgent shed.
+    assert.deepEqual(runDelayed(delay, { gap: 65 }), hold)
+    assert.deepEqual(runDelayed(delay, { enabled: 14.521, gap: 65 }), hold)
+    const lights = QUALITY_STEPS.indexOf('lightsBudget')
+    assert.deepEqual(runDelayed(delay, {
+      stepMask: mask | (1 << lights), enabled: 14.521, gap: 65,
+    }).slice(0, 2), [[first, lights + 1], [first + 8, detail + 1]])
+  }
+  const hold = [[13, detail + 1]]
+  assert.deepEqual(runDelayed(4, { gap: 8 }), [...hold, [72, 0]], 'resume learning after two fresh post-switch draws')
+  assert.deepEqual(runDelayed(4, { gap: Infinity }), hold, 'no new readings through stale fallback')
+  for (const age of [undefined, 0, -1, NaN, 1.5, 99]) {
+    assert.deepEqual(runDelayed(4, { alter(args, since) { if (since === 1) args[4] = age } }), hold, `age ${age}`)
+  }
+  for (const age of [5, 6]) { // duplicate first new origin, or old after new
+    assert.deepEqual(runDelayed(4, { alter(args, since) { if (since === 5) args[4] = age } }), hold)
+  }
+  assert.deepEqual(runDelayed(4, { alter(args, since) { if (since === 1) args[0] = 0.75 } }), hold)
+  for (const options of [
+    { partial: true }, { arriving: true }, { reset: g => g.resetCostOrigin() },
+    { reset(g) { g.setRange({ ...range, min: 0.8, max: 0.8 }); g.setRange(range) } },
+    { reset(g) { g.setRange({ ...range, stepMask: 0 }); g.setRange(range) } },
+    { reset(g) { g.setRole('guard'); g.setRole('drive') } },
+    { reset(g) { g.pin(0.7); g.unpin() } },
+  ]) assert.deepEqual(runDelayed(4, options), runDelayed(4, { ...options, legacy: true }))
+
+  // Replay through the same named fields as --replay, including a wrapped ring and a legacy file.
+  const feed = createGovernorFeed(160)
+  feed.frame(frame, 0.7, 0, 0)
+  runDelayed(4, { feed })
+  const rows = feed.rows()
+  assert.equal(rows.length, 160)
+  assert.equal(GOVERNOR_FEED_FIELDS[17], 'sampleAge')
+  const at = Object.fromEntries(GOVERNOR_FEED_FIELDS.map((name, i) => [name, i]))
+  const legacyAt = Object.fromEntries(GOVERNOR_FEED_FIELDS.slice(0, 17).map((name, i) => [name, i]))
+  const tagged = createGovernor(range), legacy = createGovernor(range)
+  for (const row of rows) {
+    replayFrame(tagged, at, row)
+    replayFrame(legacy, legacyAt, row.slice(0, 17))
+    assert.deepEqual([tagged.scale, tagged.shed, tagged.lockMs], row.slice(13, 16))
+  }
+  assert.equal(tagged.shed, 0)
+  assert.equal(legacy.shed, detail + 1)
+  console.log('res-governor delayed costs: 3 supported restores, ambiguous pair held, 0/44 costly trials, tagged and legacy replay')
+}
+
 // ── 15. Every pass stamped (page/gpu-frame-cost.ts), on stand-in GPU classes. ─────────────────────────────────────
 {
   const g = globalThis, had = { e: g.GPUCommandEncoder, u: g.GPUBufferUsage, m: g.GPUMapMode }
@@ -1164,6 +1258,97 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
       createBuffer: (d) => ({ ...d, mapAsync() { return Promise.resolve() }, getMappedRange() { const out = new BigUint64Array(d.size / 8); out.set((stamps.get(this.from) ?? []).slice(0, out.length)); return out.buffer }, unmap() {} }),
       createCommandEncoder: () => new g.GPUCommandEncoder(),
     }
+    // Use the actual clock callbacks with deferred maps. begin() sees the preceding decision,
+    // and the callback sees a later one. Only the post-steer serial belongs to these passes.
+    const { createGpuTimes } = await import('../places/sf/main/frame-gpu-times.ts')
+    const { readFileSync } = await import('node:fs')
+    const loop = readFileSync(new URL('../places/sf/main/frame-loop.ts', import.meta.url), 'utf8')
+    const steer = loop.indexOf('steer(budget, ticks.gap')
+    const capture = loop.indexOf('prepared.costOrigin = pacing.governor.turn')
+    assert.ok(steer > loop.indexOf('frameCost?.begin(') && capture > steer && capture < loop.indexOf('pacing.worked('))
+    assert.ok(loop.includes('frameCost?.resolve(encoder, getScale(), costOrigin)') && loop.includes('frameCost.resolve(readback, getScale(), costOrigin)'))
+    const seen = [], releases = [], faults = []
+    const feed = createGovernorFeed(3), governor = createGovernor(RANGE)
+    const sample = governor.sample
+    governor.sample = (...args) => { seen.push(args); sample(...args) }
+    const frame = { budgetMs: 12, intervalMs: 12, workCpuMs: 1 }
+    const advance = () => {
+      governor.frame(frame)
+      feed.frame(frame, governor.scale, governor.shed, governor.lockMs)
+      return feed.rows().at(-1)
+    }
+    const delayed = {
+      ...device,
+      createBuffer(d) {
+        const buf = device.createBuffer(d)
+        buf.mapAsync = () => new Promise(resolve => releases.push(words => { stamps.set(buf.from, words); resolve() }))
+        return buf
+      },
+    }
+    const deps = {
+      gpu: { adapter: { info: { vendor: 'nvidia' } }, faults, canTime: true }, device: delayed, pacing: { governor, feed },
+      clocked: true, query: new URLSearchParams(), report: { notes: [] }, isLost: () => false, getSceneRenderer: () => ({}), fixedGpuMs: () => 1,
+    }
+    const context = { deps, clock: { read: {} }, sunRoom: {}, onReadbackDone() {} }
+    const times = createGpuTimes(context), reader = times.frameCost
+    const words = new BigUint64Array(18)
+    words.set([100n, 1_000_100n])
+    times.sample.scale = 0.5
+    times.readbackOptions.onWords(words)
+    assert.equal(seen.length, 0, 'march clock seeds only the split when whole timing is active')
+    const draw = (ui, missed = false, offset = 0) => {
+      assert.ok(reader.begin(false))
+      advance()
+      const origin = governor.turn + offset
+      const encoder = delayed.createCommandEncoder()
+      encoder.beginComputePass()
+      if (missed) encoder.beginComputePass({ timestampWrites: {} })
+      if (ui) delayed.createCommandEncoder().beginRenderPass({})
+      reader.resolve(ui ? delayed.createCommandEncoder() : encoder, ui ? 0.5 : 0.75, origin)
+      reader.submitted()
+    }
+    const finish = async (index, ...ms) => {
+      releases.splice(index, 1)[0](ms.map(t => BigInt(t * 1e6)))
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    draw(false); draw(true); advance()
+    await finish(0, 1, 4)
+    assert.deepEqual(seen.at(-1), [0.75, 2.25, 0, 3, 3])
+    const row = advance()
+    assert.deepEqual(row.slice(9, 13), seen.at(-1).slice(0, 4))
+    assert.equal(row[17], 3)
+    await finish(0, 5, 7, 8, 11)
+    assert.deepEqual(seen.at(-1), [0.5, 1, 0, 5, 3])
+    assert.equal(advance()[17], 3)
+    assert.equal(advance()[17], 0, 'an empty row never repeats the previous age')
+    draw(false, true); await finish(0, 12, 15)
+    assert.equal(advance()[17], 0, 'a pass with its own stamps leaves the sum incomplete')
+    draw(true); await finish(0, 16, 17, 0, 0)
+    assert.equal(advance()[17], 0, 'missing pair')
+    draw(true); await finish(0, 18, 22, 19, 23)
+    assert.equal(advance()[17], 0, 'overlap')
+    draw(false, false, 1); await finish(0, 24, 26)
+    assert.equal(advance()[17], 0, 'future decision')
+    draw(false); draw(true)
+    await finish(1, 31, 32, 33, 34)
+    assert.equal(advance()[17], 1)
+    const count = seen.length
+    await finish(0, 27, 29)
+    assert.equal(seen.length, count, 'a reversed completion does not replace a newer sum')
+    draw(false)
+    deps.pacing.governor = { turn: governor.turn, sample: (...args) => seen.push(args) }
+    await finish(0, 35, 36)
+    assert.equal(seen.at(-1)[4], 0, 'a replacement governor has a different serial sequence')
+    reader.destroy()
+    deps.query.set('framecost', '0')
+    const partial = createGpuTimes(context)
+    partial.sample.scale = 0.5
+    partial.readbackOptions.onWords(words)
+    assert.deepEqual(seen.at(-1), [0.5, 1, 1])
+    assert.equal(advance()[17], 0)
+    assert.deepEqual(faults, [])
+    begun.length = 0
+
     const { createFrameCost, passesInOrder } = await import('../../../engine/page/gpu-frame-cost.ts')
     assert.ok(passesInOrder({ vendor: 'amd' }, '') && passesInOrder({ vendor: 'nvidia' }, '') && passesInOrder({ vendor: 'intel' }, ''), 'frame cost: the vendors known to draw passes in order')
     assert.ok(!passesInOrder({ vendor: 'apple' }, '') && !passesInOrder({ vendor: 'qualcomm' }, '') && !passesInOrder({ vendor: '' }, '') && !passesInOrder(undefined, ''), 'frame cost: a tile-based or unknown adapter is not timed pass by pass')

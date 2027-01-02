@@ -331,8 +331,8 @@ export interface FrameCost {
    * no buffer is free, opens its window. Returns whether the frame is stamped.
    */
   begin(skip: boolean): boolean
-  /** On the frame's last encoder, after its last pass, with the render scale it drew at: resolves the stamps and copies them for reading; closes the window. */
-  resolve(encoder: GPUCommandEncoder, scale: number): void
+  /** Resolve after the last pass, with the scale and governor decision used to draw this frame. */
+  resolve(encoder: GPUCommandEncoder, scale: number, origin?: number): void
   /** After the frame's submit: asks for the stamps (the answer comes in its own turn). */
   submitted(): void
   /** The frame just drawn, for the trace: the interval that ended at its start, the thread's own work and its wait to present, ms. */
@@ -355,18 +355,20 @@ interface Entry {
   n: number
   frame: number
   scale: number
+  origin: number
   opts: Parameters<typeof readMappedTimestampBuffer>[0] | null
 }
 
 /**
- * `onCost(scale, sumMs, spanMs)`: a frame's reading (its passes added up, and its first pass's start to its last one's end), with the render scale it was drawn at. `onOff(why)`: it turned
+ * `onCost(scale, sumMs, spanMs, origin)`: a frame's reading with the render scale it was drawn at.
+ * The decision serial is zero for unknown, incomplete or overlapping samples. `onOff(why)`: it turned
  * itself off (the governor then has no whole cost and steers as on a tile-based GPU).
  */
 export function createFrameCost(opts: {
   device: GPUDevice
   isLost: () => boolean
   faults: string[]
-  onCost: (scale: number, sumMs: number, spanMs: number) => void
+  onCost: (scale: number, sumMs: number, spanMs: number, origin: number) => void
   onOff: (why: string) => void
 }): FrameCost {
   const { device, isLost, faults, onCost, onOff } = opts
@@ -423,7 +425,8 @@ export function createFrameCost(opts: {
     read++
     if (frame - e.frame < TRACE) tSum[e.frame % TRACE] = sumMs
     // In order, passes cannot add up to more than the stretch they lie in (half a ms and 5% for the stamps' rounding).
-    if (sumMs > spanMs * 1.05 + 0.5 && ++overlapped >= 8 && overlapped * 4 > read) { turnOff('pass times overlap: this GPU does not draw passes in order'); return }
+    const overlap = sumMs > spanMs * 1.05 + 0.5
+    if (overlap && ++overlapped >= 8 && overlapped * 4 > read) { turnOff('pass times overlap: this GPU does not draw passes in order'); return }
     // Linear 0.2 EMA across every bucket (ms = 0 when a pass skipped this frame) so `sum(passSmoothMs) === smoothSumMs`
     // holds identically even for amortized/intermittent passes (sun tiles, sky LUT, GI cascades, env probe).
     if (firstReading) {
@@ -436,7 +439,7 @@ export function createFrameCost(opts: {
         passSmoothMs[k] += (ms - passSmoothMs[k]) * 0.2
       }
     }
-    if (on) onCost(e.scale, sumMs, spanMs)
+    if (on) onCost(e.scale, sumMs, spanMs, got === e.n && !overlap ? e.origin : 0)
   }
 
   let destroyed = false
@@ -447,7 +450,7 @@ export function createFrameCost(opts: {
       resolved: device.createBuffer({ label: 'frame-cost-resolved', size: PASSES * 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
       read: device.createBuffer({ label: 'frame-cost-read', size: PASSES * 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
       buckets: new Uint8Array(PASSES),
-      busy: false, n: 0, frame: 0, scale: 1, opts: null,
+      busy: false, n: 0, frame: 0, scale: 1, origin: 0, opts: null,
     }
     e.opts = { buffer: e.read, device, isLost: isLostOrDestroyed, faults, into: words, onDone: () => { e.busy = false }, onWords: () => take(e) }
     ring.push(e)
@@ -525,7 +528,7 @@ export function createFrameCost(opts: {
       busyFrames++
       return false
     },
-    resolve(encoder: GPUCommandEncoder, scale: number): void {
+    resolve(encoder: GPUCommandEncoder, scale: number, origin = 0): void {
       const e = open
       open = null
       sent = null
@@ -535,6 +538,7 @@ export function createFrameCost(opts: {
       if (overflow) { overflowFrames++; return }
       if (e.n === 0) return
       e.scale = scale
+      e.origin = offered === e.n ? origin : 0
       encoder.resolveQuerySet(e.set, 0, e.n * 2, e.resolved, 0)
       encoder.copyBufferToBuffer(e.resolved, 0, e.read, 0, e.n * 16)
       sent = e

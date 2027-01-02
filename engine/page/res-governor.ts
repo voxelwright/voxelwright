@@ -361,6 +361,10 @@ export interface GovernorFrame {
 
 export interface Governor {
   readonly role: GovernorRole
+  /** Serial of the last decision, including decisions that left the picture unchanged. */
+  readonly turn: number
+  /** A draw skipped steering. Do not compare step costs across this boundary. */
+  resetCostOrigin(): void
   /** The scale to draw this frame at. */
   readonly scale: number
   /** Quality steps shed (0 to `QUALITY_STEPS.length`): step `i` is shed while `shed > i`. */
@@ -413,8 +417,8 @@ export interface Governor {
   readonly pinnedReason: PinReason | null
   unpin(): void
   readonly pinned: boolean
-  /** A GPU clock reading of a frame drawn at `scale`; with `frameMs`, the frame's whole cost (see the header). Used on the next `frame`. */
-  sample(scale: number, scaledMs: number, fixedMs: number, frameMs?: number): void
+  /** A GPU clock reading for the next frame. For whole costs, sampleAge counts decisions from the draw to that frame (0 if unknown). */
+  sample(scale: number, scaledMs: number, fixedMs: number, frameMs?: number, sampleAge?: number): void
   /** Steps one frame; returns whether `scale` or `shed` changed. */
   frame(f: GovernorFrame): boolean
 }
@@ -427,10 +431,10 @@ export interface Governor {
  * alone), then the scale, steps shed and lock the governor left. One Float64Array, written in place. (Where more
  * than one reading comes between two frames, as a whole cost's can, the last is kept: a replay there is close, not exact.)
  */
-export const GOVERNOR_FEED_FIELDS = ['budgetMs', 'intervalMs', 'workCpuMs', 'heldMs', 'workMs', 'calm', 'arriving', 'refreshMs', 'slowestMs', 'sampleScale', 'sampleScaledMs', 'sampleFixedMs', 'sampleFrameMs', 'scale', 'shed', 'lockMs', 'asked'] as const
+export const GOVERNOR_FEED_FIELDS = ['budgetMs', 'intervalMs', 'workCpuMs', 'heldMs', 'workMs', 'calm', 'arriving', 'refreshMs', 'slowestMs', 'sampleScale', 'sampleScaledMs', 'sampleFixedMs', 'sampleFrameMs', 'scale', 'shed', 'lockMs', 'asked', 'sampleAge'] as const
 export interface GovernorFeed {
   /** A clock reading as the governor was given it. */
-  sample(at: number, scaledMs: number, fixedMs: number, frameMs?: number): void
+  sample(at: number, scaledMs: number, fixedMs: number, frameMs?: number, sampleAge?: number): void
   /** A frame as the governor was given it, after it answered. */
   frame(f: GovernorFrame, scale: number, shed: number, lockMs: number): void
   /** The rows kept, oldest first, as they were given (a replay is then the same governor frame for frame): built only when read. */
@@ -438,16 +442,19 @@ export interface GovernorFeed {
 }
 export function createGovernorFeed(frames = 4096): GovernorFeed {
   const W = GOVERNOR_FEED_FIELDS.length, ring = new Float64Array(frames * W)
-  let n = 0, sScale = 0, sScaled = 0, sFixed = 0, sFrame = 0
+  let n = 0, sScale = 0, sScaled = 0, sFixed = 0, sFrame = 0, sAge = 0
   return {
-    sample(at, scaledMs, fixedMs, frameMs = 0) { sScale = at; sScaled = scaledMs; sFixed = fixedMs; sFrame = frameMs },
+    sample(at, scaledMs, fixedMs, frameMs = 0, sampleAge = 0) {
+      sScale = at; sScaled = scaledMs; sFixed = fixedMs; sFrame = frameMs; sAge = frameMs > 0 ? sampleAge : 0
+    },
     frame(f, scale, shed, lockMs) {
       const at = (n++ % frames) * W
       ring[at] = f.budgetMs; ring[at + 1] = f.intervalMs; ring[at + 2] = f.workCpuMs; ring[at + 3] = f.heldMs ?? 0; ring[at + 4] = f.workMs ?? f.heldMs ?? 0
       ring[at + 5] = f.calm ? 1 : 0; ring[at + 6] = f.arriving ? 1 : 0; ring[at + 7] = f.refreshMs ?? 0; ring[at + 8] = f.slowestMs ?? 0
       ring[at + 9] = sScale; ring[at + 10] = sScaled; ring[at + 11] = sFixed; ring[at + 12] = sFrame
       ring[at + 13] = scale; ring[at + 14] = shed; ring[at + 15] = lockMs; ring[at + 16] = f.asked ? 1 : 0
-      sScale = 0
+      ring[at + 17] = sAge
+      sScale = 0; sAge = 0
     },
     rows() {
       const out: number[][] = [], count = Math.min(n, frames)
@@ -519,7 +526,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   // The GPU model: cost = fixed + k * scale^2.
   let k = 0, fixed = 0
   // A reading waiting for the next frame: the scale it was drawn at, the march's span, the clock's fixed passes (partial) and the frame's whole cost (whole).
-  let pending = false, pScale = 0, pScaled = 0, pFixed = 0, pFrame = 0, pWhole = false
+  let pending = false, pScale = 0, pScaled = 0, pFixed = 0, pFrame = 0, pWhole = false, pAge = 0
   // The newest reading as a model (k per scale squared, fixed) and its age in frames: the guard trusts it over the history.
   let newK = 0, newFixed = 0, newAge = 1e6
   let overRun = 0, outliers = 0, panic = false
@@ -584,6 +591,54 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   const aim = (budget: number) => budget * c.aimShare
   const want = (budget: number) => (k > 0 ? Math.sqrt(Math.max(0, aim(budget) - fixed) / k) : scale)
   const costAt = (s: number) => fixed + k * s * s
+
+  // #2855. A run is an uninterrupted picture at one scale and shed setting. Only a measured
+  // single step can compare two adjacent runs. priorRunStart is zero outside a trusted comparison.
+  // The model still takes every reading as before.
+  let turn = 0, runStart = 1, priorRunStart = 0, lastOrigin = 0, lastTagged = false
+  let oldReference = 0, oldFit = false, firstNew = 0, newReadings = 0, waitingForCosts = false
+  const resetCostOrigin = () => {
+    runStart = turn + 1
+    priorRunStart = 0
+    waitingForCosts = false
+  }
+  const observeCost = (budget: number) => {
+    const origin = turn - pAge
+    lastTagged = pWhole && pScaled > 0 && pScale === scale && Number.isSafeInteger(pAge) && pAge > 0 &&
+      pAge <= c.freshFrames && origin > lastOrigin && origin >= (priorRunStart || runStart)
+    if (!lastTagged) { priorRunStart = 0; return }
+    lastOrigin = origin
+    if (!priorRunStart) return
+    if (origin < runStart) {
+      // A lone low old reading may be noise. Require two consecutive fits to disregard
+      // the smoothing left by a pulse that had already ended before the switch.
+      const fits = pFrame <= aim(budget)
+      oldReference = fits && oldFit ? pFrame : Math.max(pFrame, costAt(scale))
+      oldFit = fits
+    } else if (++newReadings === 1) {
+      firstNew = pFrame
+    } else if (newReadings === 2 && origin - runStart > c.freshFrames) {
+      // The samples themselves can be recent even after a long gap at the switch.
+      priorRunStart = 0
+    }
+  }
+  const learnSaving = (idx: number) => {
+    const minSavingMs = 0.25
+    const after = costAt(beforeScale)
+    const saving = Math.max(minSavingMs, before - after)
+    // Keep a real immediate drop even if the model still lags. Reduce the estimate only
+    // when the old run already fell materially and the cost-relative penalty also falls.
+    if (priorRunStart && oldReference > 0 && before - oldReference >= minSavingMs) {
+      const corrected = Math.max(minSavingMs, oldReference - Math.min(after, firstNew))
+      if (corrected / oldReference < saving / before) {
+        savings[idx] = corrected
+        savedAtCost[idx] = oldReference
+        return
+      }
+    }
+    savings[idx] = saving
+    savedAtCost[idx] = before
+  }
   /** The frame the picture is fitted to: the mode's, or the longer one the floor gives. */
   const fitted = (f: GovernorFrame) => (paceMs > f.budgetMs ? paceMs : f.budgetMs)
   const refreshOf = (f: GovernorFrame) => (f.refreshMs !== undefined && f.refreshMs > 0 ? f.refreshMs : f.budgetMs)
@@ -659,6 +714,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   const take = (budget: number): void => {
     pending = false
     if (!(pScale > 0) || !(pScaled > 0)) return
+    if (clocked && pWhole !== whole) resetCostOrigin()
     clocked = true
     // A partial clock's model and a whole cost's are not the same quantity: the first reading of the other kind starts afresh.
     // (A lock is kept across it: its next visit asks the floor by the new kind.)
@@ -983,13 +1039,16 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       raiseRun = 0
     }
     const w = want(budget)
-    if (measureIn > 0 && --measureIn === 0) {
-      const idx = measuredStep >= 0 ? measuredStep : shed - 1
-      if (idx >= 0 && idx < ALL) {
-        savings[idx] = Math.max(0.25, before - costAt(beforeScale))
-        savedAtCost[idx] = before
+    // The normal countdown still releases urgent shedding. Only the write and restoration
+    // wait for two distinct draws of the new picture, or fall back if the tags fail.
+    if ((measureIn > 0 && --measureIn === 0) || waitingForCosts) {
+      waitingForCosts = priorRunStart > 0 && newReadings < 2
+      if (!waitingForCosts) {
+        const idx = measuredStep >= 0 ? measuredStep : shed - 1
+        if (idx >= 0 && idx < ALL) learnSaving(idx)
+        priorRunStart = 0
+        measuredStep = -1
       }
-      measuredStep = -1
     }
     const overAim = costAt(scale) > aim(budget) * (1 + c.dropBand)
     if (c.shedFirst) {
@@ -1039,7 +1098,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       // Restore shed passes in reverse order once resolution is at ceiling (or cannot fit even one more quantum step)
       // and GPU headroom covers the estimated cost of restoring the pass.
       const hasResolutionRoom = !seenFirst && scale < ceiling() - 1e-6 && w > scale + c.quantum * 0.5
-      if (hasShedSteps(shed) && measureIn === 0 && !wantsScaleRaise && !hasResolutionRoom && !overAim) {
+      if (hasShedSteps(shed) && measureIn === 0 && !waitingForCosts && !wantsScaleRaise && !hasResolutionRoom && !overAim) {
         const idx = activeShedIndex(shed)
         const curCost = costAt(scale)
         if (idx >= 0 && aim(budget) - curCost - estSaving(idx, curCost) >= 0) {
@@ -1082,7 +1141,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       }
     } else {
       overMinRun = 0
-      if (hasShedSteps(shed) && measureIn === 0) {
+      if (hasShedSteps(shed) && measureIn === 0 && !waitingForCosts) {
         const idx = activeShedIndex(shed)
         const lift = Math.min(ceiling(), floor() + c.restoreMargin)
         if (idx >= 0 && aim(budget) - costAt(lift) - savings[idx] >= 0) {
@@ -1369,6 +1428,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     }
     lastRefresh = refresh; lastBudget = f.budgetMs
     if (fast !== (f.asked === true && f.budgetMs <= FAST_FRAME_MS)) {
+      resetCostOrigin()
       // (The floor under a longer frame is the higher one: the picture is brought up to it at once.)
       fast = !fast
       scale = clamp(scale, floor(), ceiling())
@@ -1377,12 +1437,17 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     // says what the last one said for good. It is let go, and intervals steer until a reading comes. A lock is kept
     // (nothing says the floor got quicker): its visits ask the floor, on intervals until the readings are back.
     if (whole && role === 'drive' && !pending && !f.calm && (sinceRead += tk) > c.staleFrames) {
+      resetCostOrigin()
       if (visiting > 0) goBack()
       whole = false; clocked = false; k = 0; fixed = 0; overRun = 0; outliers = 0; panic = false; measureIn = 0; fitS = 0; recentN = 0; sinceRead = 0
       if (paceMs > 0) { refCost = 0; fitRun = 0; visitIn = Math.max(visitIn, c.visitHolds[0]) } else settle()
       late = 0; miss = 0; missRun = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = 0
     }
-    if (pending) take(fitted(f))
+    if (pending) {
+      const budget = fitted(f)
+      take(budget)
+      if (whole) observeCost(budget)
+    }
     const paced = role === 'drive' && !whole
     sinceChange += paced ? tk : 1
     sinceDrop += paced ? tk : 1
@@ -1399,6 +1464,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
 
   return {
     get role() { return role },
+    get turn() { return turn },
+    resetCostOrigin,
     get scale() { return scale },
     get shed() { return shed },
     get clocked() { return clocked },
@@ -1422,6 +1489,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     get pinned() { return pinnedReason !== null },
     get pinnedReason() { return pinnedReason },
     setRange(next: GovernorRange, fresh = false) {
+      resetCostOrigin()
       const lo = crispFloor(), hi = ceiling(), em = emergencyFloor()
       r = next
       // A new floor or ceiling (another tier, another upscaler) is another machine to the floor's verdict: it is asked afresh.
@@ -1441,6 +1509,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       if (next === wantRole && role !== 'off' && !startAtFloor) return
       wantRole = next
       if (pinnedReason) return
+      resetCostOrigin()
       role = next
       shed = 0; late = 0; miss = 0; missRun = 0; calmRun = 0; raiseRun = 0; overMinRun = 0; shedRun = 0; restoreRun = 0; measureIn = 0; measuredStep = -1
       emergencyActive = false; emergencyRunMs = 0; emergencyCalmMs = 0; emergencyRetryMs = c.emergencyProbeMs; sinceEmergencyExitMs = 1e9
@@ -1451,6 +1520,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     },
     pin(at: number, reason: PinReason = 'external') {
       if (!(Number.isFinite(at) && at > 0)) throw new RangeError('A pinned scale must be positive and finite')
+      resetCostOrigin()
       pinnedReason = reason
       role = 'off'
       shed = 0
@@ -1460,21 +1530,33 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     },
     unpin() {
       if (!pinnedReason) return
+      resetCostOrigin()
       pinnedReason = null
       role = wantRole
       scale = clamp(snap(scale), floor(), ceiling())
       sinceChange = 1e6
     },
-    sample(at: number, scaledMs: number, fixedMs: number, frameMs?: number) {
+    sample(at: number, scaledMs: number, fixedMs: number, frameMs?: number, sampleAge = 0) {
       if (!(Number.isFinite(at) && Number.isFinite(scaledMs) && Number.isFinite(fixedMs))) return
       pWhole = frameMs !== undefined && Number.isFinite(frameMs) && frameMs > 0
+      pAge = sampleAge
       // (The whole frame: the march's span cannot be more of it than all.)
       pending = true; pScale = at; pFrame = pWhole ? (frameMs as number) : 0
       pScaled = pWhole ? Math.min(scaledMs, pFrame) : scaledMs
       pFixed = pWhole ? pFrame - pScaled : Math.max(0, fixedMs)
     },
     frame(f: GovernorFrame): boolean {
+      ++turn
+      const wasScale = scale, wasShed = shed, wasVisiting = visiting > 0
       const changed = step(f)
+      if (f.arriving || role !== 'drive' || wasVisiting || visiting > 0) resetCostOrigin()
+      else if (scale !== wasScale || shed !== wasShed) {
+        const measuring = whole && scale === wasScale && shed > wasShed && measuredStep === shed - 1 && measureIn > 0
+        priorRunStart = measuring && lastTagged && lastOrigin >= runStart && turn - lastOrigin <= c.freshFrames ? runStart : 0
+        runStart = turn
+        waitingForCosts = false
+        oldReference = 0; oldFit = false; newReadings = 0
+      }
       if (lock() !== lockWas) { lockWas = lock(); lockChanges++ }
       return changed
     },
