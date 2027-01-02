@@ -1,9 +1,9 @@
 // Fullscreen BayOS World Map controller: routes, waypoints, entry picker, camera, and input.
 import { actions } from "../actions.ts"
-import { projectMapPoint, unprojectToGround, type MapCamera } from "../map-gpu.ts"
+import { unprojectToGround, type MapCamera } from "../map-gpu.ts"
 import { computeMultiStopRoute, computeRoute, describeSpot, formatDistance, snapTargetRoad, snapToRoad, trackRoute, type GpsRoute, type MultiStopRoute } from "../gps.ts"
 import { isWorstData, WORST_DATA } from "../hud-shell.ts"
-import { getCategory, iconSvg, type PinClusterItem } from "../map-search.ts"
+import { getCategory, iconSvg } from "../map-search.ts"
 import {
   buildQuickJumpRows, formatCompactDistance, formatRouteStatus, orderQuickJumpPlaces,
   resolveDestinationDetails, uiIconSvg, type SheetSnap,
@@ -11,6 +11,7 @@ import {
 import type { MapPlace } from "../nav-data.ts"
 import type { DestMeta, EntryPickOptions, EntryPickTarget, MapCameraSnapshot, MapMarker, MapWaypoint } from "./types.ts"
 import { clamp, wrapAngle } from "./helpers.ts"
+import { targetAt, type MapHit } from "./pick.ts"
 import type { MapShared } from "./state.ts"
 
 export function createWorldMap(s: MapShared) {
@@ -463,6 +464,7 @@ export function createWorldMap(s: MapShared) {
   }
 
   const releaseWm = () => {
+    s.drawn.length = 0
     s.gpu.release(s.wmGpu)
     s.wmOv.width = 0
     s.wmOv.height = 0
@@ -781,89 +783,81 @@ export function createWorldMap(s: MapShared) {
 
   const activePointers = new Map<number, { x: number; y: number }>()
 
-  const handleMapClick = (clientX: number, clientY: number) => {
+  /** A garage, store or billboard pressed on the map: the route goes to it at once. */
+  const routeToMarker = (marker: MapMarker) => {
+    const idx = s.getSearchIndex()
+    const matched = idx.pois.find((poi) => poi.name === marker.name && Math.hypot(poi.x - marker.x, poi.z - marker.z) < 40)
+    const store = marker.kind === 'store', board = marker.kind === 'board'
+    setDestination(marker.x, marker.z, marker.name, {
+      categoryId: store ? matched?.categoryId : board ? undefined : 'garages',
+      categoryLabel: store ? 'Auto Store' : board ? 'AI billboard' : 'Body Shop & Respray',
+      address: matched?.address ?? '',
+      neighborhood: matched?.neighborhood ?? idx.nearestNeighborhood(marker.x, marker.z),
+      isGarage: !store && !board,
+    })
+  }
+
+  /** What a press on a thing of the map does. */
+  const choose = ({ target, by }: MapHit) => {
+    switch (target.kind) {
+      case 'north': s.wmCam.tYaw = 0; return
+      case 'mark': s.friends?.tap(target.mark.by); return
+      case 'result': {
+        const cl = target.cluster
+        if (cl.kind === 'single') { s.selectSearchPoi(cl.lead.poi, false); return }
+        s.wmCam.tCx = cl.cx
+        s.wmCam.tCz = cl.cz
+        s.wmCam.tSpan = clamp(s.wmCam.span * 0.42, 130, 850)
+        s.wmCam.vx = 0; s.wmCam.vz = 0
+        clampTargetToMap()
+        return
+      }
+      case 'marker': routeToMarker(target.marker); return
+      case 'place': {
+        const { x, z, name, kind } = target.place
+        if (s.entrySession) selectEntrySpot({ x, z, name })
+        else setDestination(x, z, name, {
+          kind,
+          categoryId: kind === 'park' ? 'parks' : kind === 'hospital' ? 'hospitals' : 'landmarks',
+          neighborhood: s.nearestHood(x, z) ?? 'San Francisco',
+        })
+        return
+      }
+      // Its pin lets go of it; its name is the place already chosen, so there is nothing to change.
+      case 'chosen': if (by === 'pin') clearDestination()
+    }
+  }
+
+  /** What the line under the map says of a thing pointed at. */
+  const wordsFor = ({ target, by }: MapHit): string => {
+    switch (target.kind) {
+      case 'north': return ''
+      case 'mark': return target.mark.by === null ? 'Your car · Click to route' : `${target.mark.name} · Click to route or go to them`
+      case 'result': {
+        const { kind, count, lead: { poi } } = target.cluster
+        return kind === 'cluster' ? `${poi.name} +${count - 1} more · Click to zoom in` : `${poi.name} · ${poi.categoryLabel}`
+      }
+      case 'marker': return `${target.marker.name} · Click to route`
+      case 'place': return s.entrySession ? target.place.name : `${target.place.name} · Click to route`
+      case 'chosen': {
+        const name = (s.entrySession ? s.entryTarget : s.destination)?.name ?? ''
+        return by === 'pin' ? `${name} · Click to clear` : name
+      }
+    }
+  }
+
+  const handleMapClick = (clientX: number, clientY: number, finger: boolean) => {
     if (!s.map) return
     const r = s.wmStage.getBoundingClientRect()
     const px = clientX - r.left, py = clientY - r.top
-    // Click on rotated compass rose snaps North-up cleanly!
-    if (s.northBtnPos && Math.hypot(px - s.northBtnPos.x, py - s.northBtnPos.y) <= s.northBtnPos.r + 6) {
-      s.wmCam.tYaw = 0
-      return
+    const hit = targetAt(s.drawn, px, py, finger)
+    if (hit?.target.kind !== 'north') {
+      // If search panel is open without committed results (just browsing recents/suggested), tapping map stage collapses it cleanly.
+      if (s.searchOpen && !s.searchCommitted && s.wmSearchInput.value.trim() === '') s.closeSearch(false)
+      // A press anywhere but on another player lets go of the one chosen (#2447).
+      if (hit?.target.kind !== 'mark') s.friends?.pick(null)
     }
-    // If search panel is open without committed results (just browsing recents/suggested), tapping map stage collapses it cleanly.
-    if (s.searchOpen && !s.searchCommitted && s.wmSearchInput.value.trim() === '') {
-      s.closeSearch(false)
-    }
-    // Another player or the player's own car is over everything else on the map, so a tap there is theirs (#2447).
-    if (s.friends?.tap(px, py)) return
-    s.friends?.pick(null)
-    // Check if user clicked an active search result pin or cluster badge first!
-    if (s.renderedClusters.length > 0) {
-      let bestCl: PinClusterItem | null = null, bestD = 24
-      for (const cl of s.renderedClusters) {
-        const d = Math.hypot(cl.x - px, cl.y - py)
-        if (d < bestD) { bestD = d; bestCl = cl }
-      }
-      if (bestCl) {
-        if (bestCl.kind === 'cluster') {
-          s.wmCam.tCx = bestCl.cx
-          s.wmCam.tCz = bestCl.cz
-          s.wmCam.tSpan = clamp(s.wmCam.span * 0.42, 130, 850)
-          s.wmCam.vx = 0; s.wmCam.vz = 0
-          clampTargetToMap()
-        } else {
-          s.selectSearchPoi(bestCl.lead.poi, false)
-        }
-        return
-      }
-    }
-    // Check if user clicked near a rendered Garage / Store marker pin (24 px hit radius) for instant auto-routing!
-    if (!s.entrySession && s.projectedMarkers.length > 0) {
-      let pickedMarker: MapMarker | null = null, bestMd = 24
-      for (const pm of s.projectedMarkers) {
-        const d = Math.hypot(pm.x - px, pm.y - py)
-        if (d < bestMd) { bestMd = d; pickedMarker = pm.marker }
-      }
-      if (pickedMarker) {
-        const idx = s.getSearchIndex()
-        const matched = idx.pois.find((poi) => poi.name === pickedMarker!.name && Math.hypot(poi.x - pickedMarker!.x, poi.z - pickedMarker!.z) < 40)
-        const store = pickedMarker.kind === 'store', board = pickedMarker.kind === 'board'
-        setDestination(pickedMarker.x, pickedMarker.z, pickedMarker.name, {
-          categoryId: store ? matched?.categoryId : board ? undefined : 'garages',
-          categoryLabel: store ? 'Auto Store' : board ? 'AI billboard' : 'Body Shop & Respray',
-          address: matched?.address ?? '',
-          neighborhood: matched?.neighborhood ?? idx.nearestNeighborhood(pickedMarker.x, pickedMarker.z),
-          isGarage: !store && !board,
-        })
-        return
-      }
-    }
-    // Check if user clicked near a rendered landmark pin (24 px hit radius) for crisp landmark snapping!
-    let pickedPlace: MapPlace | null = null, bestD = 24
-    for (const pp of s.projectedPlaces) {
-      const d = Math.hypot(pp.x - px, pp.y - py)
-      if (d < bestD) { bestD = d; pickedPlace = pp.place }
-    }
-    if (pickedPlace) {
-      if (s.entrySession) {
-        selectEntrySpot({ x: pickedPlace.x, z: pickedPlace.z, name: pickedPlace.name })
-      } else {
-        setDestination(pickedPlace.x, pickedPlace.z, pickedPlace.name, {
-          kind: pickedPlace.kind,
-          categoryId: pickedPlace.kind === 'park' ? 'parks' : pickedPlace.kind === 'hospital' ? 'hospitals' : 'landmarks',
-          neighborhood: s.nearestHood(pickedPlace.x, pickedPlace.z) ?? 'San Francisco',
-        })
-      }
-      return
-    }
-    // If clicking right on the active destination pin (within 18 px), toggle-clear it cleanly (in-game GPS only).
-    if (!s.entrySession && s.destination && s.lastWmVP) {
-      const dp = projectMapPoint(s.lastWmVP, s.destination.x, 1, s.destination.z, r.width, r.height)
-      if (dp && Math.hypot(dp[0] - px, dp[1] - py) < 18) {
-        clearDestination()
-        return
-      }
-    }
+    if (hit) { choose(hit); return }
     const ground = unprojectToGround(buildWmCamera(), px, py, r.width, r.height)
     if (!ground) return
     const [wx, wz] = ground
@@ -962,55 +956,31 @@ export function createWorldMap(s: MapShared) {
       return
     }
 
-    // Hover feedback (throttled to ~20 Hz): highlight search pins/clusters or landmarks and show subtle hover pill.
+    // Hover feedback (throttled to ~20 Hz): what a click there would pick (pick.ts) is lit up and named in the hover pill.
     if (e.pointerType === 'mouse' && s.map && performance.now() - s.lastHoverAt > 45) {
       s.lastHoverAt = performance.now()
       const r = s.wmStage.getBoundingClientRect()
       const px = e.clientX - r.left, py = e.clientY - r.top
-      let hitCl: PinClusterItem | null = null, bestCl = 22
-      for (const cl of s.renderedClusters) {
-        const d = Math.hypot(cl.x - px, cl.y - py)
-        if (d < bestCl) { bestCl = d; hitCl = cl }
-      }
-      s.hoveredCluster = hitCl
-      const mark = s.friends?.under(px, py)
-      if (mark) {
-        s.hoveredPlace = null
-        s.hoveredSearchPoiId = null
+      const hit = targetAt(s.drawn, px, py), target = hit?.target
+      s.hoveredCluster = target?.kind === 'result' ? target.cluster : null
+      s.hoveredSearchPoiId = target?.kind === 'result' && target.cluster.kind === 'single' ? target.cluster.lead.poi.id : null
+      s.hoveredPlace = target?.kind === 'place' ? target.place : null
+      if (hit) {
         s.wmStage.style.cursor = 'pointer'
-        s.hoveredText = mark.by === null ? 'Your car · Click to route' : `${mark.name} · Click to route or go to them`
-      } else if (hitCl) {
-        s.hoveredPlace = null
-        s.hoveredSearchPoiId = hitCl.kind === 'single' ? hitCl.lead.poi.id : null
-        s.wmStage.style.cursor = 'pointer'
-        s.hoveredText = hitCl.kind === 'cluster'
-          ? `${hitCl.lead.poi.name} +${hitCl.count - 1} more · Click to zoom in`
-          : `${hitCl.lead.poi.name} · ${hitCl.lead.poi.categoryLabel}`
+        s.hoveredText = wordsFor(hit)
       } else {
-        s.hoveredSearchPoiId = null
-        let hit: MapPlace | null = null, best = 24
-        for (const pp of s.projectedPlaces) {
-          const d = Math.hypot(pp.x - px, pp.y - py)
-          if (d < best) { best = d; hit = pp.place }
-        }
-        s.hoveredPlace = hit
-        if (hit) {
-          s.wmStage.style.cursor = 'pointer'
-          s.hoveredText = s.entrySession ? hit.name : `${hit.name} · Click to route`
+        const g = unprojectToGround(buildWmCamera(), px, py, r.width, r.height)
+        if (g && g[0] >= s.map.x0 && g[0] <= s.map.x0 + s.map.spanX && g[1] >= s.map.z0 && g[1] <= s.map.z0 + s.map.spanZ) {
+          const snap = s.entrySession
+            ? snapToRoad(s.map, g[0], g[1], 90)
+            : (() => { const p = s.opts.player(); return snapTargetRoad(s.map, p.x, p.z, g[0], g[1], 90) })()
+          s.wmStage.style.cursor = snap || !s.entrySession ? 'pointer' : ''
+          s.hoveredText = snap?.street
+            ? (s.entrySession ? snap.street : `${snap.street} · Click to set waypoint`)
+            : (s.entrySession ? '' : describeSpot(s.map, g[0], g[1]))
         } else {
-          const g = unprojectToGround(buildWmCamera(), px, py, r.width, r.height)
-          if (g && g[0] >= s.map.x0 && g[0] <= s.map.x0 + s.map.spanX && g[1] >= s.map.z0 && g[1] <= s.map.z0 + s.map.spanZ) {
-            const snap = s.entrySession
-              ? snapToRoad(s.map, g[0], g[1], 90)
-              : (() => { const p = s.opts.player(); return snapTargetRoad(s.map, p.x, p.z, g[0], g[1], 90) })()
-            s.wmStage.style.cursor = snap || !s.entrySession ? 'pointer' : ''
-            s.hoveredText = snap?.street
-              ? (s.entrySession ? snap.street : `${snap.street} · Click to set waypoint`)
-              : (s.entrySession ? '' : describeSpot(s.map, g[0], g[1]))
-          } else {
-            s.wmStage.style.cursor = ''
-            s.hoveredText = ''
-          }
+          s.wmStage.style.cursor = ''
+          s.hoveredText = ''
         }
       }
       if (s.hoveredText && !s.searchOpen && !s.searchCommitted) {
@@ -1022,19 +992,21 @@ export function createWorldMap(s: MapShared) {
     }
   })
 
-  const endPointer = (e: PointerEvent) => {
+  const endPointer = (e: PointerEvent, lifted: boolean) => {
     activePointers.delete(e.pointerId)
     if (activePointers.size < 2) s.pinch = null
     if (s.drag && s.drag.id === e.pointerId) {
       const wasMoved = s.drag.moved, wasOrbit = s.drag.orbit
       s.drag = null
       s.wmStage.classList.remove('dragging')
-      if (!wasMoved && !wasOrbit && e.button === 0) handleMapClick(e.clientX, e.clientY)
+      // (A press the browser took back, for a gesture of its own, was no press.)
+      if (!lifted) return
+      if (!wasMoved && !wasOrbit && e.button === 0) handleMapClick(e.clientX, e.clientY, e.pointerType === 'touch')
       else if (!wasMoved && e.button === 2 && s.destination) clearDestination()
     }
   }
-  s.wmStage.addEventListener('pointerup', endPointer)
-  s.wmStage.addEventListener('pointercancel', endPointer)
+  s.wmStage.addEventListener('pointerup', (e) => endPointer(e, true))
+  s.wmStage.addEventListener('pointercancel', (e) => endPointer(e, false))
 
   s.wmStage.addEventListener('wheel', (e) => {
     e.preventDefault()

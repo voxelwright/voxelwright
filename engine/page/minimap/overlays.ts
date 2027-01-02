@@ -4,7 +4,9 @@ import { formatDistance } from "../gps.ts"
 import { generalStreet, isWorstData, WORST_DATA } from "../hud-shell.ts"
 import { clusterSearchPins, drawPinGlyph, getCategory, type PinClusterItem, type SearchResultItem } from "../map-search.ts"
 import { BAYOS_MAP_TOKENS, chevronsOnSegment, formatCompactDistance } from "../world-map-ui.ts"
+import type { MapPlace } from "../nav-data.ts"
 import type { MapDiveState, MapMarker } from "./types.ts"
+import { PIN_REACH, type PickBox } from "./pick.ts"
 import { clamp, drawMarkers, rayOnRoundedRect, wrapAngle } from "./helpers.ts"
 import { cornerSpot, drawAway, drawMyCar, drawPerson, mapName, markTurn, PASSIVE_MARK, placeNames, type Box, type Keep, type Named } from "./people.ts"
 import type { MapShared } from "./state.ts"
@@ -104,6 +106,7 @@ export function createMapOverlays(s: MapShared) {
       ctx.fillText(name, x0 + 7, (y0 + y1) / 2 + 0.5)
     }
     ctx.restore()
+    for (const mark of s.fullMarks) s.drawn.push({ target: { kind: 'mark', mark }, pin: { x: mark.x, y: mark.y, r: MARK_R, reach: PIN_REACH }, name: mark.box })
   }
 
   const drawMinimapOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number, speedGlow: number, driftGlow: number, cssWArg?: number, cssHArg?: number) => {
@@ -395,6 +398,7 @@ export function createMapOverlays(s: MapShared) {
     const ctx = s.wmCtx
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, cssW, cssH)
+    s.drawn.length = 0
 
     // Simple screen-space bounding-box occupancy list to keep labels 100% crisp and collision-free.
     // Pre-seed with floating UI chrome cards AND the active destination/entry pin tag so labels never collide with them!
@@ -436,8 +440,10 @@ export function createMapOverlays(s: MapShared) {
 
     // Pre-compute search clusters & reserve their pin + label occupancy BEFORE street labels so search pins always stay readable!
     s.renderedClusters = []
+    // (The clusters are made anew each frame, so the one pointed at is known by its first place.)
+    const pointedAt = (cl: PinClusterItem) => s.hoveredCluster?.kind === cl.kind && s.hoveredCluster.lead.poi.id === cl.lead.poi.id
     let searchDots: { x: number; y: number; color: string }[] = []
-    const searchLabelPlacements: { cl: PinClusterItem; label: string; sub: string; lx: number; ly: number; show: boolean }[] = []
+    const searchLabelPlacements: { cl: PinClusterItem; label: string; sub: string; lx: number; ly: number; box: PickBox; show: boolean }[] = []
     if (hasSearchPins) {
       const visProj: { item: SearchResultItem; x: number; y: number }[] = []
       const elev = cam.extrude > 0.3 ? 12 : 2
@@ -460,7 +466,7 @@ export function createMapOverlays(s: MapShared) {
       for (const cl of s.renderedClusters) {
         const poi = cl.lead.poi
         const isSel = cl.kind === 'single' && (poi.id === s.selectedSearchPoiId || s.destination?.name === poi.name)
-        const isHov = cl === s.hoveredCluster || (cl.kind === 'single' && poi.id === s.hoveredSearchPoiId)
+        const isHov = pointedAt(cl) || (cl.kind === 'single' && poi.id === s.hoveredSearchPoiId)
         const r = cl.kind === 'cluster' ? (isHov ? 15.5 : 14) : (isHov || isSel ? 14.5 : 12)
         const label = poi.name.length > 22 ? `${poi.name.slice(0, 21)}…` : poi.name
         const sub = cl.kind === 'cluster' ? `+${cl.count - 1} more` : ''
@@ -468,8 +474,9 @@ export function createMapOverlays(s: MapShared) {
         const lx = cl.x + r + 6
         const ly = sub ? cl.y - 5.5 : cl.y
         const boxH = sub ? 26 : 16
-        const show = isHov || isSel || fits(lx - 2, ly - 9, lx + tw + 4, ly - 9 + boxH)
-        searchLabelPlacements.push({ cl, label, sub, lx, ly, show })
+        const box: PickBox = [lx - 2, ly - 9, lx + tw + 4, ly - 9 + boxH]
+        const show = isSel || fits(...box) || isHov
+        searchLabelPlacements.push({ cl, label, sub, lx, ly, box, show })
       }
     }
 
@@ -611,7 +618,8 @@ export function createMapOverlays(s: MapShared) {
     ctx.restore()
 
     // 3. Featured landmark and park pins. Search results take priority while a filter is active.
-    s.projectedPlaces.length = 0
+    /** The landmark that is the chosen place: the tag over its pin is then its name. */
+    let chosenPlace: MapPlace | null = null
     ctx.save()
     ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'
     ctx.textAlign = 'left'
@@ -624,14 +632,17 @@ export function createMapOverlays(s: MapShared) {
       const isDest = activePin?.name === p.name
       const isHover = s.hoveredPlace === p
       if (hasSearchPins && !isDest && !isHover) continue
-      s.projectedPlaces.push({ place: p, x: pr[0], y: pr[1] })
+      if (isDest) chosenPlace = p
+      let pin = { x: pr[0], y: pr[1], r: isHover || isDest ? 6 : 4.8, reach: PIN_REACH }, name: PickBox | null = null
       const tw = ctx.measureText(p.name).width
       const pillW = tw + 22, pillH = 22
       const bx = pr[0] - 8, by = pr[1] - pillH * 0.5
-      const showLabel = isDest || isHover || fits(bx, by, bx + pillW, by + pillH)
+      // (Its room is taken whether it is pointed at or not, or a name it keeps hidden would come up over it, under the pointer.)
+      const showLabel = isDest || fits(bx, by, bx + pillW, by + pillH) || isHover
       // Signal Green (#2EE578) park pin badge or calm warm-bone landmark dot
       if (p.kind === 'park' && !isDest) {
         const prR = isHover ? 11 : 9.5
+        pin = { ...pin, y: pr[1] - prR - 2, r: prR + 0.8 }
         ctx.save()
         ctx.shadowColor = 'rgba(0, 0, 0, 0.45)'
         ctx.shadowBlur = 5
@@ -666,6 +677,7 @@ export function createMapOverlays(s: MapShared) {
         const lx = pr[0] + (p.kind === 'park' ? 14 : 9), ly = p.kind === 'park' ? pr[1] - 11 : pr[1]
         ctx.fillStyle = isHover ? 'rgba(22, 22, 26, 0.94)' : 'rgba(18, 18, 21, 0.86)'
         ctx.beginPath()
+        name = [lx - 4, ly - 10, lx + tw + 6, ly + 10]
         ctx.roundRect(lx - 4, ly - 10, tw + 10, 20, 6)
         ctx.fill()
         ctx.strokeStyle = isHover ? 'rgba(255, 85, 51, 0.55)' : 'rgba(244, 241, 234, 0.14)'
@@ -674,6 +686,7 @@ export function createMapOverlays(s: MapShared) {
         ctx.fillStyle = BAYOS_MAP_TOKENS.ink
         ctx.fillText(p.name, lx + 1, ly + 0.5)
       }
+      s.drawn.push({ target: { kind: 'place', place: p }, pin, name })
     }
     ctx.restore()
 
@@ -693,16 +706,16 @@ export function createMapOverlays(s: MapShared) {
 
       // Draw clusters & single category pins (selected/hovered drawn last on top)
       const ordered = [...searchLabelPlacements].sort((a, b) => {
-        const aTop = (a.cl === s.hoveredCluster || a.cl.lead.poi.id === s.selectedSearchPoiId || a.cl.lead.poi.id === s.hoveredSearchPoiId) ? 1 : 0
-        const bTop = (b.cl === s.hoveredCluster || b.cl.lead.poi.id === s.selectedSearchPoiId || b.cl.lead.poi.id === s.hoveredSearchPoiId) ? 1 : 0
+        const aTop = (pointedAt(a.cl) || a.cl.lead.poi.id === s.selectedSearchPoiId || a.cl.lead.poi.id === s.hoveredSearchPoiId) ? 1 : 0
+        const bTop = (pointedAt(b.cl) || b.cl.lead.poi.id === s.selectedSearchPoiId || b.cl.lead.poi.id === s.hoveredSearchPoiId) ? 1 : 0
         return aTop - bTop
       })
 
       ctx.lineJoin = 'round'
-      for (const { cl, label, sub, lx, ly, show } of ordered) {
+      for (const { cl, label, sub, lx, ly, box, show } of ordered) {
         const poi = cl.lead.poi
         const isSel = cl.kind === 'single' && (poi.id === s.selectedSearchPoiId || s.destination?.name === poi.name)
-        const isHov = cl === s.hoveredCluster || (cl.kind === 'single' && poi.id === s.hoveredSearchPoiId)
+        const isHov = pointedAt(cl) || (cl.kind === 'single' && poi.id === s.hoveredSearchPoiId)
         const r = cl.kind === 'cluster' ? (isHov ? 15 : 13.5) : (isHov || isSel ? 14 : 11.5)
 
         // Semantic BayOS halo & pin fill (Amber Garages, Signal Green Parks, Vermilion DoorSmash/selected)
@@ -720,6 +733,7 @@ export function createMapOverlays(s: MapShared) {
                 : '#1c1c21'
         const glyphInk = isParkPin && !isSel ? '#121215' : '#ffffff'
 
+        s.drawn.push({ target: { kind: 'result', cluster: cl }, pin: { x: cl.x, y: cl.y, r: r + 1, reach: PIN_REACH }, name: show ? box : null })
         if (isHov || isSel) {
           ctx.beginPath()
           ctx.arc(cl.x, cl.y, r + 5, 0, Math.PI * 2)
@@ -777,9 +791,8 @@ export function createMapOverlays(s: MapShared) {
       ctx.restore()
     }
 
-    s.projectedMarkers.length = 0
     const marked = s.entrySession ? null : s.opts.markers?.()
-    if (marked?.length) drawMarkers(ctx, marked, (x, z) => projectMapPoint(vp, x, 1.5, z, cssW, cssH), cssW, cssH, 11, false, true, s.projectedMarkers)
+    if (marked?.length) drawMarkers(ctx, marked, (x, z) => projectMapPoint(vp, x, 1.5, z, cssW, cssH), cssW, cssH, 11, false, true, s.drawn)
 
     // 4. Golden Gate Vermilion (#FF5533) player heading arrow with soft Vermilion halo (#1340)
     if (!s.entrySession) {
@@ -878,6 +891,12 @@ export function createMapOverlays(s: MapShared) {
         ctx.textBaseline = 'middle'
         ctx.fillText(tag, 0, -44.2)
         ctx.restore()
+        const top = dy + bounce - 56
+        s.drawn.push({
+          target: chosenPlace ? { kind: 'place', place: chosenPlace } : { kind: 'chosen' },
+          pin: chosenPlace || s.entrySession ? null : { x: dx, y: dy, r: 0, reach: 18 },
+          name: [dx - tw * 0.5, top, dx + tw * 0.5, top + 23],
+        })
       }
     }
 
@@ -909,7 +928,7 @@ export function createMapOverlays(s: MapShared) {
     // 6. Clickable North Compass Rose when map is rotated away from North
     if (Math.abs(wrapAngle(cam.yaw)) > 0.03) {
       const cx = cssW - 36, cy = 84, r = 17
-      s.northBtnPos = { x: cx, y: cy, r }
+      s.drawn.push({ target: { kind: 'north' }, pin: { x: cx, y: cy, r: r + 6, reach: 0 }, name: null })
       ctx.save()
       ctx.translate(cx, cy)
       ctx.beginPath()
@@ -935,8 +954,6 @@ export function createMapOverlays(s: MapShared) {
       ctx.fillStyle = 'rgba(237, 231, 220, 0.36)'
       ctx.fill()
       ctx.restore()
-    } else {
-      s.northBtnPos = null
     }
   }
 

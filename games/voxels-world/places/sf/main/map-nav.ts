@@ -28,6 +28,7 @@ import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { RadioState } from '../../../../../engine/page/sound/radio.ts'
 import { releaseBuffer } from '../../../../../engine/page/wasm.ts'
+import { clockHour } from '../../../../../engine/page/weather.ts'
 import { M, type Core } from '../../../../../engine/page/main/types.ts'
 
 /** Minimal FeatureRegistry surface needed to start CarPlay alongside the minimap. */
@@ -255,7 +256,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
       device, format: gpu.sceneFormat, living: alive,
       minimap: () => mapSys,
       radio: () => getEars()?.radio.state ?? null,
-      hour: () => getHour() ?? 12,
+      hour: () => clockHour(getHour()),
       district: () => document.getElementById('where')?.firstElementChild?.textContent?.trim() ?? '',
       cameraFeed: (id: string) => getPillars()?.cameraFeed(id) ?? null,
       enabled: () => alive.seatEnabled,
