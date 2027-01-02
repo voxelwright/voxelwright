@@ -15,8 +15,8 @@ export const ENTER_REACH = 20
 export const ENTER_DROP = 25
 /** Up to 60 degrees from straight ahead it is faced, and from 120 on it is behind them (cosines). */
 const FACED = 0.5, BEHIND = -0.5
-/** ... and it is behind them until it is under 115 again: a hand that shakes at the edge changes nothing. */
-const BEHIND_UNTIL = -0.42
+/** ... with five degrees more to leave either than to come to it: a hand that shakes at the edge changes nothing. */
+const FACED_UNTIL = 0.42, BEHIND_UNTIL = -0.42
 /** Slower than this somebody has come to a vehicle, and is not on their way past it (cells a second). A walk is 15. */
 const STOPPED = 12
 
@@ -55,20 +55,24 @@ export function enterRank(from: readonly number[], lookX: number, lookZ: number,
 /** Where a vehicle is from somebody who looks along `lookX`, `lookZ`; `was` is where it was last. */
 export function enterBearing(from: readonly number[], lookX: number, lookZ: number, car: Footprint, was?: Bearing): Bearing {
   measure(from, lookX, lookZ, car)
-  return faced <= (was === 'behind' ? BEHIND_UNTIL : BEHIND) ? 'behind' : faced >= FACED ? 'ahead' : 'beside'
+  return faced <= (was === 'behind' ? BEHIND_UNTIL : BEHIND) ? 'behind' : faced >= (was === 'ahead' ? FACED_UNTIL : FACED) ? 'ahead' : 'beside'
 }
 
-/** Whether somebody on foot has stopped or slowed down, from where they stand each frame. */
-export function footPace() {
-  let x = NaN, z = NaN, speed = 0
-  return (feet: readonly number[] | null, dt: number): boolean => {
-    if (!feet) { x = NaN; speed = 0; return true }
-    // (Carried somewhere in one frame, they are not running.)
-    if (dt > 0 && x === x) speed += (Math.min(100, Math.hypot(feet[0] - x, feet[2] - z) / dt) - speed) * (1 - Math.exp(-dt / 0.12))
-    if (dt > 0 || x !== x) { x = feet[0]; z = feet[2] }
-    return speed < STOPPED
+/** Faster than this from one frame to the next, and not the frame before, somebody was carried there (cells a second). */
+const CARRIED = 100
+let paceX = NaN, paceZ = NaN, pace = 0, leapt = false
+/** Each frame, by the clock the player walks by and not the world's, which can stand still: where somebody on foot is, or null. */
+export function stepFootPace(feet: readonly number[] | null, dt: number): void {
+  if (!feet) { paceX = NaN; pace = 0; leapt = false; return }
+  if (dt > 0 && paceX === paceX) {
+    const now = Math.hypot(feet[0] - paceX, feet[2] - paceZ) / dt, carried = now > CARRIED && !leapt
+    leapt = now > CARRIED
+    if (!carried) pace += (Math.min(CARRIED, now) - pace) * (1 - Math.exp(-dt / 0.12))
   }
+  if (dt > 0 || paceX !== paceX) { paceX = feet[0]; paceZ = feet[2] }
 }
+/** Whether they have stopped or slowed down. */
+export const footStopped = (): boolean => pace < STOPPED
 
 /** Said where a vehicle drives by, whoever refuses it. */
 export const TOO_FAST = 'Too fast to get in. Wait for it to slow down.'
@@ -89,8 +93,8 @@ type By = 'beside' | 'take'
 const KEPT = 'vw.enteredVehicle.v1'
 /** What is offered, how it stands, and whether it has been told of: once it has, it is told of for as long as it is the one. */
 const offers = new Map<By, { offer: EnterOffer; rank: number; bearing: Bearing; told: boolean }>()
-/** What else wants a key now: the thing at hand that answers the key for things, the person who answers the enter key. */
-const claims = new Map<symbol, 'interact' | 'vehicle'>()
+/** What else wants a key now, and which: the thing at hand that answers the key for things, the person who answers the enter key. */
+const claims = new Map<symbol, () => string>()
 /** Why the vehicle beside them cannot be got into, said after the key was pressed for it. */
 let refusal = '', refusalTimer: ReturnType<typeof setTimeout> | undefined
 /** How long that is said (ms). */
@@ -159,25 +163,45 @@ export const enterSide = (by: By): Bearing | undefined => offers.get(by)?.bearin
 export const enterStanding = (by: By): number | null => offers.get(by)?.rank ?? null
 /** Whether the player faces the vehicle the enter key is for. */
 export const enterFaced = (): boolean => { const by = first(); return !!by && offers.get(by)!.bearing === 'ahead' }
-const claimed = (key: 'interact' | 'vehicle') => { for (const k of claims.values()) if (k === key) return true; return false }
-/** Whether the enter key is for the vehicle `by` offers: it is the one meant, and nobody they face answers the same key. */
-export const entersBy = (by: By): boolean => first() === by && (enterFaced() || !claimed('vehicle'))
-/** Whether somebody they face answers the enter key, and no vehicle is faced. */
-export const enterClaimed = (): boolean => claimed('vehicle') && !enterFaced()
-/** On a pad one button is both keys. True when it is not for the vehicle: that is not faced, and something else answers the button. */
-export const padYields = (): boolean => claims.size > 0 && !enterFaced()
+const claimed = (key: 'interact' | 'vehicle') => { for (const code of claims.values()) { const c = code(); if (c && actions.matches(key, c)) return true } return false }
+/** The vehicle beside them that nobody can get into, and why. */
+let barred: { why: string; bearing: Bearing } | null = null
+/** Says so, each frame there is one; null when there is none. */
+export function barEnter(why: string | null, bearing: Bearing = 'ahead') { barred = why ? { why, bearing } : null }
+const onPad = () => typeof document !== 'undefined' && document.documentElement?.dataset?.input === 'pad'
+/**
+ * What the enter key is for now: a vehicle offered, the word that one cannot be got into, or nothing of this. The one
+ * they face comes before all. One they do not face gives way to who they face, where that one answers the same key
+ * (on a pad nobody does), and one behind them gives way to a word about one they face.
+ */
+export const enterUse = (): By | 'refused' | null => {
+  const by = first()
+  if (by && enterFaced()) return by
+  if (!onPad() && claimed('vehicle')) return null
+  return by && !(barred?.bearing === 'ahead' && offers.get(by)!.bearing === 'behind') ? by : barred ? 'refused' : null
+}
+/** Whether the enter key is for the vehicle `by` offers. */
+export const entersBy = (by: By): boolean => enterUse() === by
+/** The enter key pressed where it is for a vehicle nobody can get into: says why. False where it is for something else. */
+export function answerBarred(): boolean {
+  if (enterUse() !== 'refused') return false
+  refuseEnter(barred!.why)
+  return true
+}
+/** On a pad one button is both keys. True when it is the key for things: one is at hand, and no vehicle is faced. */
+export const padYields = (): boolean => claimed('interact') && !enterFaced()
 
-/** Something the player can use answers a key for as long as this is not called back: a vehicle they do not face gives way to it. */
-export function claimKey(key: 'interact' | 'vehicle'): () => void {
-  const claim = Symbol(key)
-  claims.set(claim, key)
+/** Something the player can use answers a key for as long as this is not called back: a vehicle they do not face gives way to it. `code` says which key, if it is not the one for things. */
+export function claimKey(code: () => string = () => actions.codeOf('interact')): () => void {
+  const claim = Symbol('claim')
+  claims.set(claim, code)
   show()
   return () => { if (claims.delete(claim)) show() }
 }
 
 const endRefusal = () => { clearTimeout(refusalTimer); refusal = '' }
 /** Says in the line's place why the vehicle beside them cannot be got into. Only for a press of the key. */
-export function refuseEnter(why: string) {
+function refuseEnter(why: string) {
   endRefusal()
   refusal = why
   refusalTimer = setTimeout(() => { refusal = ''; show() }, REFUSAL_MS)
@@ -213,7 +237,8 @@ export function enteredVehicle() {
 const toldOf = (): EnterOffer | null => {
   const by = first(), o = by && offers.get(by)
   if (!o || !o.told) return null
-  if (o.bearing !== 'ahead' && (interaction || claimed('vehicle') || (claims.size && document.documentElement?.dataset?.input === 'pad'))) return null
+  // (By touch who they face has a button of their own, and only the thing at hand wants this one's place.)
+  if (o.bearing !== 'ahead' && (interaction || (onPad() ? claimed('interact') : !matchMedia('(pointer: coarse)').matches && claimed('vehicle')))) return null
   return o.offer
 }
 const current = () => toldOf() ?? interaction

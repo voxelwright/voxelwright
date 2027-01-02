@@ -378,7 +378,7 @@ export function things(o: ThingsPage): Things {
       }
       if (near !== best) {
         cue?.remove(); cue = null
-        claim?.(); claim = best && claimKey('interact')
+        claim?.(); claim = best && claimKey()
         near = best
         if (best) {
           const id = best.id, at = best

@@ -31,6 +31,7 @@ check(at(0, 19, 0, -1) < at(0, 19, 1, 0) && at(0, 19, 1, 0) < at(0, 19, 0, 1), '
 const where = (lx, lz) => enterBearing([0, 0, 19], lx, lz, car)
 check(where(0, -1) === 'ahead' && where(1, 0) === 'beside' && where(-1, 0) === 'beside' && where(0, 1) === 'behind', 'at the door it is ahead, at their side or behind them by where they look')
 const turn = (deg, was) => enterBearing([0, 0, 19], Math.sin(deg * Math.PI / 180), -Math.cos(deg * Math.PI / 180), car, was)
+check(turn(59) === 'ahead' && turn(63, 'ahead') === 'ahead' && turn(63, 'beside') === 'beside' && turn(67, 'ahead') === 'beside', 'nor does one that shakes where they come to face it')
 check(turn(121) === 'behind' && turn(118, 'behind') === 'behind' && turn(118, 'beside') === 'beside' && turn(114, 'behind') === 'beside', 'a hand that shakes where it comes to be behind them changes nothing')
 check(at(15, 19, -0.5, -0.87) !== null, 'by the front wing, looking back toward the door: yes')
 check(at(37, 0, -1, 0) === 15, '1.5 m ahead of the bumper, looking at it: yes')

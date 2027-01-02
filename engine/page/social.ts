@@ -1360,13 +1360,14 @@ export function createSocial(opts: SocialOptions): SocialController {
     place(0, 0)
   }
 
-  let enterKey: (() => void) | null = null
+  let enterKey: (() => void) | null = null, answeredAt = -Infinity
   const renderDom = (nowMs: number): void => {
     const off = isDisabled()
     const nowSec = nowMs / 1000
-    // (F stops a witness or calms someone down: a car they do not face gives it up.)
-    const answers = !off && !!target && (target.isWitness || canDefuseActor(target.candidate.id, nowSec))
-    if (answers !== !!enterKey) { enterKey?.(); enterKey = answers ? claimKey('vehicle') : null }
+    // (F stops a witness or calms someone down: a car they do not face gives it up, and for a moment after, for a late press.)
+    if (target && (target.isWitness || canDefuseActor(target.candidate.id, nowSec))) answeredAt = nowMs
+    const answers = !off && nowMs - answeredAt < LATE_GREETING_MS
+    if (answers !== !!enterKey) { enterKey?.(); enterKey = answers ? claimKey(() => SOCIAL_KEYS.defuse) : null }
 
     // 1. Living-city Heat & Witness status pill (strictly hidden when calm or disabled)
     const hasHeat = status.heat > 0

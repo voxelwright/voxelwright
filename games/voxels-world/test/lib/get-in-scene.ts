@@ -2,6 +2,7 @@
 // what draws and what moves bodies is stood in for. Used by get-in.test.ts.
 import type { Making, Thing } from '../../../../engine/page/living.ts'
 import type { Input } from '../../../../engine/page/input.ts'
+import type { Link, Offer } from '../../../../engine/page/link.ts'
 import type { StreetOptions } from '../../../../engine/page/street-api.ts'
 
 type V3 = [number, number, number]
@@ -17,7 +18,7 @@ class El {
   constructor(tag: string) { this.tagName = tag.toUpperCase() }
   get textContent(): string { return this.own + this.children.map((c) => c.textContent).join('') }
   set textContent(t: string) { this.own = t; this.children = [] }
-  append(...all: El[]) { for (const c of all) { c.parentElement?.children.splice(c.parentElement.children.indexOf(c), 1); c.parentElement = this; this.children.push(c) } }
+  append(...all: (El | string)[]) { for (const c of all) { if (typeof c === 'string') { this.own += c; continue } c.parentElement?.children.splice(c.parentElement.children.indexOf(c), 1); c.parentElement = this; this.children.push(c) } }
   get firstElementChild() { return this.children[0] ?? null }
   get lastElementChild() { return this.children.at(-1) ?? null }
   /** The key's label is made from a string; only it is asked for. */
@@ -65,6 +66,7 @@ Object.assign(globalThis, {
 const { input } = await import('../../../../engine/page/input.ts')
 const { getActiveAppHsm } = await import('../../../../engine/runtime/app-hsm.ts')
 const { actions } = await import('../../../../engine/page/actions.ts')
+const { hands } = await import('../../../../engine/page/hands.ts')
 const { living } = await import('../../../../kits/vehicles/living/controller.ts')
 const { street } = await import('../../../../kits/open-world/street/index.ts')
 
@@ -91,6 +93,9 @@ export async function scene() {
   controls.push({ name: 'moving' })
   const panel = (): El => Object.assign(new El('div'), { querySelector: panel as never, querySelectorAll: (() => Array.from({ length: 12 }, panel)) as never, replaceChildren() {}, remove() {}, checkVisibility: () => true, removeAttribute() {}, firstChild: { data: '' } })
   const hud = { panel, cue: () => ({ remove() {} }), card() {}, notice() {} }, create = document.createElement
+  // What a realm's rules offer, and what of it was asked for. (As in the game, its keys are there before any car's.)
+  const asked: string[] = [], far = { me: 'me', act: (_rule: string, id: string) => { asked.push(id) }, ask: async () => null, onoffers: null as Link['onoffers'], onshown: null }
+  const realm = hands(far as unknown as Link, controls, hud as never, () => ({ from: [0, 0, 0], to: [0, 0, 0] }))
   document.createElement = panel as never
   const alive = living({
     body: () => feet, kind: (_x: number, y: number) => (y < GROUND ? 6 : 0), send() {}, wake() {}, piece: (id: number) => pieces.get(id), reported: () => undefined,
@@ -122,7 +127,8 @@ export async function scene() {
     onEnter: (target) => { entered.push(target.hasOccupant() ? 'traffic' : 'asleep'); return true },
   } as unknown as StreetOptions)
   const view = () => ({ eye: [feet[0], feet[1] + 17, feet[2]], forward: look, right: [-look[2], 0, look[0]], up: [0, 1, 0], tanHalf: 0.55 }) as unknown as Parameters<typeof st.frame>[1]
-  const frames = async (n: number, dt = 1 / 60) => { for (let i = 0; i < n; i++) { clock += dt; pose.x = feet[0] / 10; pose.z = feet[2] / 10; pose.yaw = Math.atan2(look[0], -look[2]); alive.frame(dt); st.frame(dt, view()); await new Promise(setImmediate) } }
+  // (`rate` is how fast the world's own time goes: the street is given that, and who plays walks by the real one.)
+  const frames = async (n: number, dt = 1 / 60, rate = 1) => { for (let i = 0; i < n; i++) { clock += dt * rate; pose.x = feet[0] / 10; pose.z = feet[2] / 10; pose.yaw = Math.atan2(look[0], -look[2]); alive.frame(dt); st.frame(dt * rate, view()); await new Promise(setImmediate) } }
   for (const late = performance.now() + 20_000; !(st.ready && (st.debug as { heldSquares: string[] }).heldSquares.length) && performance.now() < late;) { st.frame(0, view()); await new Promise((r) => setTimeout(r, 5)) }
   const parked = () => st.snapshot(X0 + 1600, Z, 4000).filter((c) => c.kind === 'parked')
   for (let i = 0, was = -1, same = 0; i < 900 && same < 20; i++) { await frames(1, 0.05); const now = parked().length; same = now === was && now ? same + 1 : 0; was = now }
@@ -133,7 +139,9 @@ export async function scene() {
   controls.poll!(1 / 60)
   byTouch(false)
   return {
-    st, alive, controls, entered, frames, parked,
+    st, alive, controls, entered, frames, parked, realm, asked,
+    /** The rules offer these, each on its key. */
+    offer(keys: Record<string, string>) { far.onoffers?.(Object.entries(keys).map(([id, key]): Offer => ({ rule: 'r', id, word: id, hold: false, aim: false, key, to: null }))) },
     get feet() { return feet },
     get look() { return look },
     /** From here on no car gets a body: those asked for are waited for, and the rest sleep on. */
@@ -149,11 +157,12 @@ export async function scene() {
     car: (id: number) => st.snapshot(feet[0], feet[2], 4000).find((c) => c.id === id),
     /** A key goes down and up again, as the browser says it. */
     tap(code = actions.codeOf('vehicle')) {
+      if (!coarse) html.dataset.input = 'keys'
       getActiveAppHsm().handleKeyDown({ code, key: code, target: body, repeat: false, cancelBubble: false, defaultPrevented: false, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} } as never)
       for (const fn of heard.get('keyup') ?? []) fn({ code })
     },
     /** The pad's Y goes down and up again. */
-    padY() { for (const pressed of [true, false]) { pad.buttons[3] = { pressed, value: pressed ? 1 : 0, touched: pressed }; controls.poll!(1 / 60) } },
+    padY() { controls.poll!(1 / 60); html.dataset.input = 'pad'; for (const pressed of [true, false]) { pad.buttons[3] = { pressed, value: pressed ? 1 : 0, touched: pressed }; controls.poll!(1 / 60) } },
   }
 }
 

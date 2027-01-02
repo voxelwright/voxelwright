@@ -64,7 +64,7 @@ export function createCues(
           const remove = touch
             ? offerInteraction(bestText.slice(interactGlyph.length).trim(), act)
             : opts.hud.cue(bestText, () => pos, act).remove
-          const claim = claimKey('interact')
+          const claim = claimKey()
           worldCue = { key: bestKey, remove: () => { remove(); claim() }, act }
           // Pushed now, so it is over the tools' mode: interact key does what the cue says and nothing under it.
           cueKeys = opts.input?.push({

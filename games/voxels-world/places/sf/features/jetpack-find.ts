@@ -150,7 +150,7 @@ function offer() {
   const above = placed([0, 1.15, 0.1])
   const label = touch ? offerInteraction('Take the jetpack', take) : o.hud.cue(`${glyph}  Take the jetpack`, () => above, take).remove
   const key = o.input.push({ name: 'jetpack-case', key: (code, e) => { if (!there || e.repeat || !actions.matches('interact', code)) return false; take(); return true } })
-  const claim = claimKey('interact')
+  const claim = claimKey()
   offered = () => { label(); key(); claim() }
 }
 

@@ -2,7 +2,7 @@
 import { tyreThrow } from './tyre-throw.ts'
 import { actions } from "../../../engine/page/actions.ts"
 import { getActiveSimClock } from "../../../engine/runtime/sim-clock.ts"
-import { enterBearing, enterRank, footPace, standEnter, type Bearing, type Footprint } from "../../../engine/page/hud-enter.ts"
+import { enterBearing, enterRank, footStopped, standEnter, stepFootPace, type Bearing, type Footprint } from "../../../engine/page/hud-enter.ts"
 import { damageOf } from "../../../engine/page/vehicle-damage.ts"
 import { AHEAD, clearWay, roomAfter } from "../../../engine/page/eye.ts"
 import { crashGridShown, ENGINE_FIRE, engineLevel } from "../../../engine/page/crash-field.ts"
@@ -90,7 +90,6 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
   const sculptedEngineAnchorScratch = createUnderstructureEffectAnchorsScratch()
   const sculptedPoseOffScratch: [number, number, number] = [0, 0, 0]
   let cockpitWindshieldActive = false
-  const onFoot = footPace()
   /** The thing last offered, and where it was. */
   let offered: typeof ls.near = null, offeredSide: Bearing = 'ahead'
   const steamLeft = createSteam()
@@ -293,7 +292,9 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         // The nearest thing to get into. On foot that is one within two metres of the body (#1277), whichever way they look
         // (#3331), the one faced before one a little nearer (#2359); with the free camera, which has no body to stand beside a thing, one within a few steps of the eye.
         const body = ls.o.body?.() ?? null
-        const lookX = Math.sin(ls.o.pose.yaw), lookZ = -Math.cos(ls.o.pose.yaw), stopped = onFoot(body, dt)
+        const lookX = Math.sin(ls.o.pose.yaw), lookZ = -Math.cos(ls.o.pose.yaw)
+        stepFootPace(body, dt)
+        const stopped = footStopped()
         ls.near = null
         let best = Infinity, bearing: Bearing = 'ahead'
         for (const thing of ls.things) {

@@ -2111,7 +2111,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         lastAction = wantAct
         const pos = wantAt, act = wantAct
         activeCue = opts.hud.cue(wantText, () => pos, act)
-        const claim = claimKey('interact'), pop = opts.input.push({
+        const claim = claimKey(), pop = opts.input.push({
           name: 'walk-in',
           key: (code, e) => {
             if (!actions.matches('interact', code) || e.repeat || !currentInside || !lastAction) return false

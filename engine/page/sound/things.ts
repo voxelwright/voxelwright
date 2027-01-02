@@ -98,7 +98,7 @@ export function played(voice: Sound, made: Things, hud: Hud, input: Input) {
         if (far < least && of(t)?.surface) { least = far; best = t }
       }
       if (best !== near) {
-        claim?.(); claim = best && claimKey('interact')
+        claim?.(); claim = best && claimKey()
         near = best
         offer.style.display = near ? 'block' : 'none'
         // A name is text someone's model wrote: shown as text.

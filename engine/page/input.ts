@@ -703,7 +703,7 @@ export function input(
     zoom,
     hasFirearm: () => hasFirearmFn?.() ?? false,
     isMounted: () => live('mounted'),
-    isNearVehicle: () => (live('beside') || live('take')) && !padYields(),
+    isNearVehicle: () => (live('beside') || live('take') || live('no-way-in')) && !padYields(),
     isText: () => !!top()?.text,
     nav,
     touched: () => used('pad'),

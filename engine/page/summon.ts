@@ -190,8 +190,8 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     // The car F is for just now, by the prompt's own rule: beside another like it the notice goes on pointing to this one.
     // (F gets them into one right behind them too, and the way to it is still worth more than the key, #3331.)
     if (opts.alive.near === d.car) {
-      const { size, motor } = d.car, alongX = motor.front < 2
-      d.side = where ? enterBearing([o.x, 0, o.z], Math.sin(eye.yaw), -Math.cos(eye.yaw), { x: where.at[0], y: 0, z: where.at[2], fx: where.front[0], fz: where.front[2], halfLong: size[alongX ? 0 : 2] / 2, halfWide: size[alongX ? 2 : 0] / 2 }, d.side) : 'ahead'
+      const { size, motor } = d.car, alongX = motor.front < 2, mid = opts.alive.placeLocal?.(d.car, [size[0] / 2, size[1] / 2, size[2] / 2]) ?? at ?? [0, 0, 0]
+      d.side = where ? enterBearing([o.x, 0, o.z], Math.sin(eye.yaw), -Math.cos(eye.yaw), { x: mid[0], y: 0, z: mid[2], fx: where.front[0], fz: where.front[2], halfLong: size[alongX ? 0 : 2] / 2, halfWide: size[alongX ? 2 : 0] / 2 }, d.side) : 'ahead'
       if (d.side !== 'behind') return deliveredSaid(name, null, how)
     } else d.side = undefined
     let way = 'nearby'
