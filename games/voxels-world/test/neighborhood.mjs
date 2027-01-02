@@ -112,6 +112,12 @@ assert.ok(
   nvShops.some((s) => s.br === 'whole-foods' && s.n === 'WHOLE MOODS'),
   'Whole Foods on 24th St must compile with configured GTA-style parody name',
 )
+const corner24th = nvShops.find((s) => s.n === 'Trad Bone Broth')
+assert.ok(corner24th, '3903 24th St corner storefront must exist in compiled Noe Valley storefronts')
+assert.ok(
+  corner24th.nz < -0.9 && Math.hypot(corner24th.x - 50230.5, corner24th.z - 71604.7) < 5,
+  `3903 24th St corner storefront must face 24th Street (got x=${corner24th.x}, z=${corner24th.z}, nx=${corner24th.nx}, nz=${corner24th.nz})`,
+)
 
 // 3b. Urgent care clinics across San Francisco, including Market & Buchanan (1998 Market St) (#135)
 const urgentCare = built.data.shops.filter((s) => s.c === 'urgent_care')

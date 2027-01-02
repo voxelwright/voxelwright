@@ -943,12 +943,90 @@ def nearest_road(x: float, z: float, roads, road_grid, cell: float, max_d: float
     return best
 
 
-def snap_poi_to_facade(x: float, z: float, bldgs, bldg_grid, roads, road_grid, cell: float):
+STREET_SUFFIX_RE = re.compile(
+    r"\b(?:street|st\.?|avenue|ave\.?|boulevard|blvd\.?|road|rd\.?|drive|dr\.?|way|lane|ln\.?|court|ct\.?|place|pl\.?|terrace|ter\.?|alley|al\.?|plaza|plz\.?|circle|cir\.?|highway|hwy\.?)\b",
+    re.I,
+)
+
+
+def norm_street_name(s: str) -> str:
+    s = STREET_SUFFIX_RE.sub("", (s or "").lower())
+    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
+def street_from_address(addr: str) -> str:
+    s = (addr or "").strip()
+    m = re.match(r"^\s*\d+[a-z0-9/-]*\s+(.+)$", s, re.I)
+    if not m:
+        return ""
+    cand = re.split(r"[,#]|\b(?:ste|suite|apt|unit|fl|floor|bldg)\b", m.group(1), maxsplit=1, flags=re.I)[0]
+    return norm_street_name(cand)
+
+
+def streets_match(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    return bool(re.search(rf"(?:^| ){re.escape(a)}(?:$| )", b) or re.search(rf"(?:^| ){re.escape(b)}(?:$| )", a))
+
+
+def facing_road(
+    x: float,
+    z: float,
+    nx: float,
+    nz: float,
+    roads,
+    road_grid,
+    cell: float,
+    max_d: float = 36.0,
+    want_street: str = "",
+):
+    """Finds the best nearby road segment that an exterior wall point `(x, z)` with normal `(nx, nz)` faces.
+
+    At intersections, a corner edge's single closest road centerline can belong to the perpendicular cross street
+    rather than the street the wall actually faces; scoring nearby facing roads avoids mis-attributing corner walls.
+    """
+    gx, gz = int(math.floor(x / cell)), int(math.floor(z / cell))
+    best = None
+    best_score = -1e9
+    seen = set()
+    for dx in (-1, 0, 1):
+        for dz in (-1, 0, 1):
+            for idx in road_grid.get((gx + dx, gz + dz), ()):
+                if idx in seen:
+                    continue
+                seen.add(idx)
+                ax, az, bx, bz, name, lanes = roads[idx]
+                cx, cz, d, _ = project_to_seg(x, z, ax, az, bx, bz)
+                if d >= max_d or d < 2.2:
+                    continue
+                vx, vz = cx - x, cz - z
+                vlen = math.hypot(vx, vz)
+                if vlen < 2.2:
+                    continue
+                facing = (nx * vx + nz * vz) / vlen
+                if facing < 0.35:
+                    continue
+                # Also reward roads whose centerline runs parallel to the wall (perpendicular to wall normal).
+                rlen = math.hypot(bx - ax, bz - az) or 1.0
+                parallel = 1.0 - abs(((bx - ax) * nx + (bz - az) * nz) / rlen)
+                st_norm = norm_street_name(name)
+                addr_bonus = 6.0 if (want_street and streets_match(want_street, st_norm)) else 0.0
+                score = facing * 18.0 + parallel * 8.0 - d * 1.15 + addr_bonus
+                if score > best_score:
+                    best_score = score
+                    best = (cx, cz, d, name, lanes, facing)
+    return best
+
+
+def snap_poi_to_facade(x: float, z: float, bldgs, bldg_grid, roads, road_grid, cell: float, addr: str = ""):
     """Snaps a POI (x, z) in world metres onto the street-facing wall edge of its building."""
     road = nearest_road(x, z, roads, road_grid, cell, max_d=40.0)
     if not road:
         return None
     rx, rz, road_d, street_name, lanes, _, _, _, _ = road
+    want_street = street_from_address(addr)
     # Find containing or closest building footprint within 16 m
     gx, gz = int(math.floor(x / cell)), int(math.floor(z / cell))
     cand_ids = set()
@@ -983,42 +1061,47 @@ def snap_poi_to_facade(x: float, z: float, bldgs, bldg_grid, roads, road_grid, c
     if not chosen:
         return None
 
-    # Pick the building exterior edge that best faces the nearest road!
+    # Precompute exterior edges with outward unit normals so bay-window segments (< 2.4 m each)
+    # can aggregate co-facing width along the same facade instead of discarding corner main-street faces (#3231).
     ring = chosen["ring"]
-    # For CCW ring in (x, z) right-handed (x east, z south -> area > 0 means CCW in standard (x, y) coords),
-    # outward normal of edge (ax, az)->(bx, bz) is (dz/L, -dx/L). Verify with centroid test!
-    best_edge = None
-    best_score = -1e9
+    edge_info = []
     for i in range(len(ring)):
         ax, az = ring[i]
         bx, bz = ring[(i + 1) % len(ring)]
         dx, dz = bx - ax, bz - az
         elen = math.hypot(dx, dz)
-        if elen < 2.4:
+        if elen < 0.5:
             continue
-        # Outward unit normal: test which side is outside polygon
         nx, nz = dz / elen, -dx / elen
         mx, mz = (ax + bx) * 0.5, (az + bz) * 0.5
         if point_in_poly(mx + nx * 0.35, mz + nz * 0.35, ring):
             nx, nz = -nx, -nz
+        edge_info.append((ax, az, bx, bz, dx, dz, elen, nx, nz, mx, mz))
+
+    best_edge = None
+    best_score = -1e9
+    for idx_e, (ax, az, bx, bz, dx, dz, elen, nx, nz, mx, mz) in enumerate(edge_info):
+        if elen < 1.4:
+            continue
+        face_w = elen
+        if face_w < 2.4:
+            for idx_o, (_, _, _, _, _, _, olen, onx, onz, omx, omz) in enumerate(edge_info):
+                if idx_o == idx_e:
+                    continue
+                if onx * nx + onz * nz > 0.92 and abs((omx - mx) * nx + (omz - mz) * nz) < 1.5:
+                    face_w += olen
+        if face_w < 2.4:
+            continue
         # Project POI onto this wall edge (keeping 0.8 m margin from wall corners where edge is long enough)
         cx, cz, d_poi, t = project_to_seg(x, z, ax, az, bx, bz)
         if elen > 3.2:
             margin_t = min(0.28, 1.2 / elen)
             t = max(margin_t, min(1.0 - margin_t, t))
             cx, cz = ax + dx * t, az + dz * t
-        # Nearest road point from this wall point
-        r_edge = nearest_road(cx, cz, roads, road_grid, cell, max_d=36.0)
+        r_edge = facing_road(cx, cz, nx, nz, roads, road_grid, cell, max_d=36.0, want_street=want_street)
         if not r_edge:
             continue
-        erx, erz, ed_road, estreet, elanes, _, _, _, _ = r_edge
-        vx, vz = erx - cx, erz - cz
-        vlen = math.hypot(vx, vz)
-        if vlen < 2.2:
-            continue  # wall overlapping road centerline — skip
-        facing = (nx * vx + nz * vz) / vlen
-        if facing < 0.35:
-            continue  # edge faces away from street
+        erx, erz, ed_road, estreet, elanes, facing = r_edge
         # Make sure the sidewalk point 1.4 m in front of wall isn't inside another building!
         fx, fz = cx + nx * 1.4, cz + nz * 1.4
         blocked = False
@@ -1032,11 +1115,15 @@ def snap_poi_to_facade(x: float, z: float, bldgs, bldg_grid, roads, road_grid, c
                 break
         if blocked:
             continue
-        # Score: strongly reward facing the street, proximity to street & POI, and generous storefront edge width
-        score = facing * 24.0 - ed_road * 1.15 - d_poi * 0.65 + min(elen, 12.0) * 0.45
+        est_norm = norm_street_name(estreet)
+        addr_bonus = 0.0
+        if want_street and est_norm:
+            addr_bonus = 22.0 if streets_match(want_street, est_norm) else -6.0
+        # Score: reward facing the street, matching the POI's street address, proximity to street & POI, and facade width
+        score = facing * 24.0 - ed_road * 1.15 - d_poi * 0.65 + min(face_w, 12.0) * 0.45 + addr_bonus
         if score > best_score:
             best_score = score
-            best_edge = (cx, cz, nx, nz, min(elen, 14.0), ed_road, chosen["h"], estreet or street_name, elanes)
+            best_edge = (cx, cz, nx, nz, min(face_w, 14.0), ed_road, chosen["h"], estreet or street_name, elanes)
 
     if not best_edge:
         return None
@@ -1162,7 +1249,7 @@ def fuse_storefronts(overture_raw: list[dict], osm_pois: list[dict], bldgs, bldg
     # 3. Snap to building facades and rank by neighborhood character importance
     snapped: list[dict] = []
     for m in merged:
-        snap = snap_poi_to_facade(m["raw_x"], m["raw_z"], bldgs, bldg_grid, roads, road_grid, cell)
+        snap = snap_poi_to_facade(m["raw_x"], m["raw_z"], bldgs, bldg_grid, roads, road_grid, cell, addr=m["addr"])
         if not snap:
             continue
         score = CATEGORY_PRIORITY.get(m["cat"], 40) + (18.0 if m["osm"] else 0.0) + (8.0 if m["outdoor"] else 0.0) + m["conf"] * 12.0
@@ -1482,6 +1569,74 @@ def sf_bounds_from_squares() -> tuple[float, float, float, float]:
     return (min(lons), min(lats), max(lons), max(lats))
 
 
+def read_brotli_json(path: Path) -> dict:
+    import subprocess
+
+    raw = subprocess.check_output(
+        ["node", "-e", "const z=require('zlib'),fs=require('fs');process.stdout.write(z.brotliDecompressSync(fs.readFileSync(process.argv[1])));", str(path)],
+    )
+    return json.loads(raw.decode("utf-8"))
+
+
+def resnap_mismatched_shops(shops: list[dict], bldgs, bldg_grid, roads, road_grid, cell: float) -> tuple[list[dict], int]:
+    """Re-snaps existing catalog shops whose street address disagrees with their snapped cross-street wall (#3231)."""
+    out = [dict(s) for s in shops]
+    slot_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for idx, s in enumerate(out):
+        slot_grid[(int(s["x"] // 10), int(s["z"] // 10))].append(idx)
+
+    moved = 0
+    for idx, s in enumerate(out):
+        want_st = street_from_address(s.get("a") or "")
+        cur_st = norm_street_name(s.get("st") or "")
+        if not want_st or not cur_st or streets_match(want_st, cur_st):
+            continue
+        snap = snap_poi_to_facade(s["x"], s["z"], bldgs, bldg_grid, roads, road_grid, cell, addr=s.get("a") or "")
+        if not snap:
+            continue
+        new_st = norm_street_name(snap.get("st") or "")
+        if not streets_match(want_st, new_st):
+            continue
+        if math.hypot(snap["x"] - s["x"], snap["z"] - s["z"]) > 18.0:
+            continue
+        if snap["w"] < 2.0 or snap["sw"] < 0.0:
+            continue
+        gx, gz = int(snap["x"] // 10), int(snap["z"] // 10)
+        clash = False
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                for other_idx in slot_grid.get((gx + dx, gz + dz), ()):
+                    if other_idx == idx:
+                        continue
+                    prev = out[other_idx]
+                    dist = math.hypot(prev["x"] - snap["x"], prev["z"] - snap["z"])
+                    same_face = (prev["nx"] * snap["nx"] + prev["nz"] * snap["nz"]) > 0.5
+                    if dist < (4.4 if same_face else 2.2):
+                        clash = True
+                        break
+                if clash:
+                    break
+        if clash:
+            continue
+        old_key = (int(s["x"] // 10), int(s["z"] // 10))
+        if idx in slot_grid[old_key]:
+            slot_grid[old_key].remove(idx)
+        s.update({
+            "x": snap["x"],
+            "z": snap["z"],
+            "nx": snap["nx"],
+            "nz": snap["nz"],
+            "w": snap["w"],
+            "sw": snap["sw"],
+            "st": snap["st"],
+        })
+        slot_grid[(gx, gz)].append(idx)
+        moved += 1
+
+    out.sort(key=lambda r: (r["x"], r["z"], r["n"]))
+    return out, moved
+
+
 def write_brotli_json(path: Path, payload: dict):
     import subprocess
 
@@ -1504,9 +1659,19 @@ def main():
     ap.add_argument("--graphs", type=Path, default=DEFAULT_GRAPHS)
     ap.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     ap.add_argument("--refresh", action="store_true", help="Re-fetch Overture and OSM source caches")
+    ap.add_argument("--resnap-mismatched", action="store_true", help="Re-snap address/street-mismatched shops in --out using local footprints & graphs")
     args = ap.parse_args()
 
     t0 = time.time()
+    if args.resnap_mismatched:
+        payload = read_brotli_json(args.out)
+        bldgs, bldg_grid, roads, road_grid, cell = load_local_geometry(args.inputs, args.graphs)
+        shops, moved = resnap_mismatched_shops(payload.get("shops") or [], bldgs, bldg_grid, roads, road_grid, cell)
+        payload["shops"] = shops
+        print(f"  resnapped {moved} address-mismatched storefronts (total {len(shops)})", flush=True)
+        write_brotli_json(args.out, payload)
+        print(f"Done in {time.time() - t0:.1f}s.", flush=True)
+        return
     bounds = sf_bounds_from_squares()
     print(f"SF lidar bounds: W={bounds[0]:.5f} S={bounds[1]:.5f} E={bounds[2]:.5f} N={bounds[3]:.5f}", flush=True)
 

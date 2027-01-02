@@ -1583,3 +1583,65 @@ fn all_city_hse_single_tenant_anchors_have_zero_sealed_rooms() {
     assert!(checked >= 35, "expected >= 35 anchor records in city.hse, got {checked}");
     assert!(plain_checked >= 20, "expected >= 20 plain-lot Grocery/Cafe anchors, got {plain_checked}");
 }
+
+#[test]
+fn sloped_corner_shop_keeps_side_street_storefront_and_band() {
+    // Mirrors a wide corner mixed-use block whose long front drops steeply downhill away from
+    // the level commercial cross-street (e.g. 24th St & Sanchez St, #3231): `z[0].floor` sits
+    // at the downhill stair end while the `LEFT` corner street sits ~1.1 m higher.
+    let front_drop = [228, 227, 192, 159, 133, 98, 63, 31, 3];
+    let left_level = [230, 230, 232, 233, 234, 235, 238, 240, 240];
+    let right_slope = [8, 50, 73, 91, 137, 209, 258, 283, 304];
+    let back_slope = [240, 230, 200, 170, 140, 110, 80, 40, 10];
+    let mut uphill_corner = data_site(
+        HouseStyle::StuccoApartment,
+        [2577, 838],
+        2,
+        0b011,
+        Cafe,
+        0,
+        57,
+        0x1d,
+        0,
+        1_979_401_168,
+        [front_drop, left_level, right_slope, back_slope],
+    );
+    uphill_corner.extras.side_ground = record::SideGround::Shop as u8;
+
+    // Also test the reverse slope: corner at the low end while `z[0].floor` climbs > 1.8 m uphill.
+    let front_rise = [10, 45, 85, 130, 175, 220, 260, 295, 320];
+    let left_low = [10; KNOTS];
+    let mut downhill_corner = data_site(
+        HouseStyle::StuccoApartment,
+        [2400, 900],
+        2,
+        0b011,
+        Grocery,
+        0,
+        66,
+        0x1d,
+        0,
+        2_580_3231,
+        [front_rise, left_low, [320; KNOTS], front_rise],
+    );
+    downhill_corner.extras.side_ground = record::SideGround::Shop as u8;
+
+    for (label, site) in [("uphill corner", &uphill_corner), ("downhill corner", &downhill_corner)] {
+        let h = make(site);
+        let side_fronts: Vec<_> = h.fronts.iter().filter(|f| f.glass.n[0] < -0.5).collect();
+        assert!(!side_fronts.is_empty(), "{label}: expected side-street shop LetFront on LEFT");
+        assert!(
+            side_fronts.iter().all(|f| f.board.is_some()),
+            "{label}: side-street shop LetFront must carry a fascia board slot"
+        );
+        let side_boards: Vec<_> = h.fittings.iter().filter(|f| f.sort == Sort::Fascia && f.turn == 6).collect();
+        assert!(!side_boards.is_empty(), "{label}: expected side-street Fascia signboard on LEFT");
+        let corner_y = common::round4(site.ground(record::LEFT, 100.0) + 1.0);
+        let has_shop_glass = (60..170).step_by(12).any(|o| {
+            (corner_y + 24..corner_y + 92)
+                .step_by(4)
+                .any(|y| h.kind_at(at(5, o), y as f32 / Q, 0.1) == fittings::SHOP_PANE)
+        });
+        assert!(has_shop_glass, "{label}: expected SHOP_PANE display glazing on LEFT corner wall");
+    }
+}

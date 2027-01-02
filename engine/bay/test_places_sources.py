@@ -198,6 +198,46 @@ class PlacesSourcesTests(unittest.TestCase):
         self.assertEqual(len(clinics), 1)
         self.assertEqual(clinics[0]["n"], "Carbon Health")
 
+    def test_snap_poi_prefers_addressed_bay_window_corner_facade(self):
+        # Corner building with bay-window segments (< 2.4 m each) along 24th Street (north wall, z~10)
+        # and a long smooth side wall (> 10 m) along Sanchez Street (east wall, x~10), matching 3901-3903 24th St (#3231).
+        ring = [
+            (1.0, 10.6), (1.7, 9.8), (3.7, 9.7), (4.5, 10.4),
+            (6.2, 10.2), (6.8, 9.3), (8.7, 9.3), (9.9, 10.5),
+            (10.2, 24.0), (1.0, 24.0),
+        ]
+        if ps.poly_signed_area(ring) < 0:
+            ring.reverse()
+        bldgs = [{"ring": ring, "bbox": (1.0, 9.3, 10.2, 24.0), "cx": 5.6, "cz": 16.6, "r": 7.5, "h": 9.7}]
+        bldg_grid = {(0, 0): [0]}
+        roads = [
+            (-10.0, 1.0, 30.0, 1.0, "24th Street", 2),
+            (20.0, -10.0, 20.0, 40.0, "Sanchez Street", 2),
+        ]
+        road_grid = {(0, 0): [0, 1], (-1, 0): [0], (0, -1): [1]}
+        snap = ps.snap_poi_to_facade(5.0, 11.5, bldgs, bldg_grid, roads, road_grid, 50.0, addr="3903 24th Street")
+        self.assertIsNotNone(snap)
+        self.assertEqual(snap["st"], "24th Street")
+        self.assertLess(snap["nz"], -0.9)
+        self.assertGreaterEqual(snap["w"], 2.4)
+
+    def test_snap_poi_prefers_addressed_street_over_longer_cross_street(self):
+        # Rectangular corner building (8 m on Judah St, 24 m on 46th Ave) where 46th Ave is closer/longer.
+        ring = [(0.0, 10.0), (8.0, 10.0), (8.0, 34.0), (0.0, 34.0)]
+        if ps.poly_signed_area(ring) < 0:
+            ring.reverse()
+        bldgs = [{"ring": ring, "bbox": (0.0, 10.0, 8.0, 34.0), "cx": 4.0, "cz": 22.0, "r": 12.0, "h": 9.0}]
+        bldg_grid = {(0, 0): [0]}
+        roads = [
+            (-10.0, 0.0, 30.0, 0.0, "Judah Street", 2),
+            (16.0, -10.0, 16.0, 50.0, "46th Avenue", 2),
+        ]
+        road_grid = {(0, 0): [0, 1], (-1, 0): [0], (0, -1): [1]}
+        snap = ps.snap_poi_to_facade(6.5, 13.0, bldgs, bldg_grid, roads, road_grid, 50.0, addr="4099 Judah Street")
+        self.assertIsNotNone(snap)
+        self.assertEqual(snap["st"], "Judah Street")
+        self.assertLess(snap["nz"], -0.9)
+
 
 if __name__ == "__main__":
     unittest.main()

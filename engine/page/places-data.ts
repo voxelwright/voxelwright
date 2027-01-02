@@ -25,6 +25,8 @@ export interface RawShop {
   fw?: number
   /** Its name goes on the board its building hangs there (`tenancies`), at this place in cells, and it hangs none itself. */
   board?: readonly [number, number, number]
+  /** Untenanted orthogonal wraparound board(s) of the same corner shop unit, which carry the corner tenant's name too (#3231). */
+  wrapBoards?: readonly (readonly [number, number, number])[]
   /** How far along its wall its blade hangs then, metres: at a post of its front, clear of the board. */
   ba?: number
 }
