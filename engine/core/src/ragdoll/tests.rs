@@ -1010,3 +1010,248 @@ use super::*;
             riser.pelvis_up_dot()
         );
     }
+
+    // ── Support (#1405): what may hold a body up ────────────────────────────
+
+    /// Somebody who has stood on the flat floor for two seconds, with their reflexes on as the page has them.
+    fn settled() -> Ragdoll {
+        let mut r = Ragdoll::standing([0.0; 3], 0.0);
+        r.enable_survival_reflexes();
+        for _ in 0..240 {
+            r.step(1.0 / 120.0, flat_floor);
+        }
+        r
+    }
+
+    /// What became of a body in two seconds of 120 Hz ticks, the first being 1.
+    #[derive(Debug, Default)]
+    struct Course {
+        /// How far the pelvis came down in the first half second (cells). Falling freely it is 11.6.
+        half: f32,
+        /// The first tick that began to catch its balance, and the first that ended a blow's reaction or a getting up on its
+        /// feet, with neither sole on a floor.
+        catches: Option<usize>,
+        recovers: Option<usize>,
+        /// Ticks spent catching its balance.
+        stumbles: usize,
+        mode: Option<RagdollMode>,
+        up: f32,
+    }
+
+    /// `hit`: a blow on the middle of a bone (kg cells/s). `floor`: whether the floor they stood on is still there.
+    fn course(mut r: Ragdoll, hit: Option<(BoneId, Vec3)>, floor: bool) -> Course {
+        if let Some((bone, impulse)) = hit {
+            let at = r.bones[bone.index()].pos;
+            assert!(r.apply_hit(bone, at, impulse, 0.0, false).applied);
+        }
+        let from = r.bones[BoneId::Pelvis.index()].pos[1];
+        let (mut c, mut mode, mut stumbled) = (Course::default(), r.mode, false);
+        for tick in 1..=240 {
+            r.step(1.0 / 120.0, |cell| floor && flat_floor(cell));
+            assert!(r.is_finite());
+            let stands = floor && [BoneId::FootL, BoneId::FootR].iter().any(|b| r.bones[b.index()].aabb().0[1] < 0.05);
+            let stumbles = r.active_reflex() == SurvivalReflex::StumbleRecovery;
+            if stumbles && !stumbled && !stands {
+                c.catches.get_or_insert(tick);
+            }
+            if r.mode == RagdollMode::Locomotion && mode != RagdollMode::Locomotion && !stands {
+                c.recovers.get_or_insert(tick);
+            }
+            (mode, stumbled) = (r.mode, stumbles);
+            c.stumbles += stumbles as usize;
+            if tick == 60 {
+                c.half = from - r.bones[BoneId::Pelvis.index()].pos[1];
+            }
+        }
+        (c.mode, c.up) = (Some(r.mode), r.pelvis_up_dot());
+        c
+    }
+
+    /// Shoves too weak to knock anybody down: to the side, and straight back.
+    const SHOVES: [(BoneId, Vec3); 5] = [
+        (BoneId::Chest, [300.0, 0.0, 0.0]),
+        (BoneId::Chest, [440.0, 0.0, 0.0]),
+        (BoneId::Chest, [0.0, 0.0, 375.0]),
+        (BoneId::Pelvis, [300.0, 0.0, 0.0]),
+        (BoneId::Pelvis, [440.0, 0.0, 0.0]),
+    ];
+
+    #[test]
+    fn a_standing_body_keeps_its_stance_on_a_floor() {
+        let r = settled();
+        let c = course(r.clone(), None, true);
+        assert!(r.missing_limbs == 0 && c.half.abs() < 0.02 && c.up > 0.999 && c.stumbles == 0, "{c:?}");
+        assert_eq!(c.mode, Some(RagdollMode::Locomotion));
+    }
+
+    #[test]
+    fn a_weak_shove_is_recovered_from_on_a_floor() {
+        for (bone, impulse) in SHOVES {
+            let c = course(settled(), Some((bone, impulse)), true);
+            assert!(c.catches.is_none() && c.recovers.is_none() && c.up > 0.95, "{bone:?} {impulse:?}: {c:?}");
+            assert_eq!(c.mode, Some(RagdollMode::Locomotion), "{bone:?} {impulse:?}");
+            assert_eq!(c.stumbles > 0, bone == BoneId::Pelvis, "only a blow on the hips makes them step: {bone:?} {impulse:?}: {c:?}");
+        }
+    }
+
+    #[test]
+    fn a_blow_of_450_knocks_down_and_one_just_under_does_not() {
+        for bone in [BoneId::Chest, BoneId::Pelvis] {
+            for (impulse, falls) in [(449.9, false), (450.0, true), (500.0, true)] {
+                let c = course(settled(), Some((bone, [impulse, 0.0, 0.0])), true);
+                assert_eq!(c.mode == Some(RagdollMode::FullRagdoll), falls, "{bone:?} {impulse}: {c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_limp_body_falls_when_its_floor_goes() {
+        let mut limp = settled();
+        limp.set_mode(RagdollMode::FullRagdoll);
+        let c = course(limp, None, false);
+        assert!(c.half > 11.0, "{c:?}");
+        for bone in [BoneId::Chest, BoneId::Pelvis] {
+            let c = course(settled(), Some((bone, [500.0, 0.0, 0.0])), false);
+            assert!(c.half > 11.0 && c.catches.is_none() && c.recovers.is_none(), "{bone:?}: {c:?}");
+        }
+    }
+
+    #[test]
+    fn a_standing_body_falls_when_its_floor_goes() {
+        let c = course(settled(), None, false);
+        assert!(c.half > 5.0, "half a second after the floor went the hips are {:.2} cells lower: {c:?}", c.half);
+    }
+
+    #[test]
+    fn a_shoved_body_falls_when_its_floor_goes() {
+        for (bone, impulse) in SHOVES {
+            let c = course(settled(), Some((bone, impulse)), false);
+            assert!(c.half > 5.0, "{bone:?} {impulse:?}: half a second after the floor went the hips are {:.2} cells lower: {c:?}", c.half);
+        }
+    }
+
+    #[test]
+    fn nobody_catches_their_balance_with_no_floor() {
+        for impulse in [300.0, 440.0] {
+            let c = course(settled(), Some((BoneId::Pelvis, [impulse, 0.0, 0.0])), false);
+            // (The floor goes in the very step they are struck in. They know of it a twentieth of a second later, as a foot is off
+            // the ground for about so long in any step over a kerb, and begin to catch themselves until then.)
+            assert!(c.stumbles <= 8, "{impulse}: caught their balance on nothing from tick {:?}, for {} ticks: {c:?}", c.catches, c.stumbles);
+        }
+    }
+
+    #[test]
+    fn nobody_recovers_from_a_blow_with_no_floor() {
+        for (bone, impulse) in SHOVES {
+            let c = course(settled(), Some((bone, impulse)), false);
+            assert!(c.recovers.is_none(), "{bone:?} {impulse:?}: on their feet again in the air at tick {:?}: {c:?}", c.recovers);
+        }
+    }
+
+    #[test]
+    fn nobody_gets_up_with_no_floor() {
+        let mut r = settled();
+        r.place_lying(0.0, GetUpOrientation::Supine);
+        r.begin_get_up();
+        let c = course(r, None, false);
+        assert!(c.recovers.is_none(), "stood up on nothing at tick {:?}: {c:?}", c.recovers);
+    }
+
+    /// Nor is it one to be struck in the middle of a stride, with both feet off the ground: they come down on it.
+    #[test]
+    fn who_is_struck_between_two_steps_comes_down_on_the_ground() {
+        for over in [0.2, 0.5, 1.0, 1.5] {
+            for legs in [None, Some(SHORT)] {
+                for (bone, impulse) in SHOVES {
+                    let mut d = Drawn { hips: [0.0, 20.0, 0.0], vel: [0.0, 0.0, -40.0], ..drawn(0.0, 0.0, &STRIDE) };
+                    let low = |r: &Ragdoll| [BoneId::FootL, BoneId::FootR].map(|b| r.bones[b.index()].aabb().0[1]).into_iter().fold(f32::INFINITY, f32::min);
+                    d.hips[1] += over - low(&Ragdoll::as_drawn_on([0.0; 3], 0.0, &d, legs.as_ref()));
+                    let mut r = Ragdoll::as_drawn_on([0.0; 3], 0.0, &d, legs.as_ref());
+                    r.enable_survival_reflexes();
+                    let at = r.bones[bone.index()].pos;
+                    r.apply_hit(bone, at, impulse, 0.0, false);
+                    let mut down = f32::INFINITY;
+                    for _ in 0..60 {
+                        r.step(1.0 / 120.0, flat_floor);
+                        down = down.min(low(&r));
+                        assert_ne!(r.mode, RagdollMode::FullRagdoll, "{over} over the ground, struck on the {bone:?} by {impulse:?}, they went limp");
+                    }
+                    assert!(down < 0.1, "{over} over the ground, struck on the {bone:?}, they were held {down:.2} over it");
+                }
+            }
+        }
+    }
+
+    /// Made too high over good ground they come down on it once, and stay. The hold still aimed at where they had been made: it
+    /// would have lifted them off again as their feet touched, let go, and had them tremble there.
+    #[test]
+    fn who_is_made_too_high_comes_down_once_and_stays_down() {
+        for over in [0.0, 0.5, 1.0, 1.9] {
+            for legs in [None, Some(SHORT)] {
+                let low = |r: &Ragdoll| [BoneId::FootL, BoneId::FootR].map(|b| r.bones[b.index()].aabb().0[1]).into_iter().fold(f32::INFINITY, f32::min);
+                let mut d = drawn(0.0, 0.0, &PoseChannels::default());
+                d.hips = [0.0, 20.0, 0.0];
+                d.hips[1] += over - low(&Ragdoll::as_drawn_on([0.0; 3], 0.0, &d, legs.as_ref()));
+                let mut r = Ragdoll::as_drawn_on([0.0; 3], 0.0, &d, legs.as_ref());
+                let (mut lost, mut held, mut hips) = (0, true, (f32::INFINITY, f32::NEG_INFINITY));
+                for step in 0..3 * 120 {
+                    r.step(1.0 / 120.0, flat_floor);
+                    assert_ne!(r.mode, RagdollMode::FullRagdoll, "made {over} over the ground they went limp");
+                    // (A second to come down and come to rest in, and two more: a stagger lasts half a second.)
+                    if step < 120 {
+                        continue;
+                    }
+                    let holds = r.unborne <= sim::LETS_GO_AFTER;
+                    lost += (held && !holds) as usize;
+                    held = holds;
+                    let y = r.bones[BoneId::Pelvis.index()].pos[1];
+                    hips = (hips.0.min(y), hips.1.max(y));
+                    assert!(low(&r) < 0.1, "made {over} over the ground, their feet are {:.2} over it after {:.1} s", low(&r), step as f32 / 120.0);
+                }
+                assert!(lost == 0 && hips.1 - hips.0 < 0.05, "made {over} over the ground, they lost it {lost} times and went up and down by {:.3}", hips.1 - hips.0);
+            }
+        }
+    }
+
+    /// Cells of a ground to stagger on.
+    type Ground = fn([i32; 3]) -> bool;
+
+    /// But a foot is off the ground for a moment in any stagger over a kerb, a slope or rubble, and that is no fall: as long as
+    /// one lasts they are held up, and nobody who was not knocked down goes limp.
+    #[test]
+    fn a_stagger_over_rough_ground_is_no_fall() {
+        let grounds: [(&str, Ground); 9] = [
+            ("flat", flat_floor),
+            ("a kerb of one cell", |c| c[1] < (c[0] >= 0) as i32),
+            ("a kerb of two", |c| c[1] < 2 * (c[0] >= 0) as i32),
+            ("a slope of 1 in 6", |c| c[1] < c[2].div_euclid(6)),
+            ("a slope of 1 in 3", |c| c[1] < c[2].div_euclid(3)),
+            ("a slope of 1 in 2, across", |c| c[1] < c[0].div_euclid(2)),
+            ("stairs", |c| c[1] < 2 * c[2].div_euclid(3)),
+            ("rubble", |c| c[1] < (c[0] * 73 + c[2] * 151 + c[0] * c[2] * 7).rem_euclid(5) / 2),
+            ("a hole under one foot", |c| c[1] < if (1..4).contains(&c[0]) && (-2..3).contains(&c[2]) { -3 } else { 0 }),
+        ];
+        const LONG: Legs = Legs { thigh: 5.0, shin: 4.6, ankle: 0.9, joint: [0.9, -0.4, 0.2], heel: 0.6, toe: 1.7 };
+        for (name, solid) in grounds {
+            for legs in [None, Some(SHORT), Some(LONG)] {
+                let mut longest = 0.0f32;
+                for (bone, impulse) in SHOVES.into_iter().chain([(BoneId::Chest, [0.0; 3]), (BoneId::Pelvis, [0.0, 0.0, 440.0]), (BoneId::Pelvis, [0.0, 200.0, -390.0]), (BoneId::ThighL, [440.0, 0.0, 0.0])]) {
+                    // Their feet are where the page has them, on the top under their middle.
+                    let top = (-20..20).rev().find(|&y| solid([0, y, 0])).unwrap() as f32 + 1.0;
+                    let hip = legs.map_or(8.95, |l: Legs| l.thigh + l.shin + l.ankle - l.joint[1]);
+                    let d = Drawn { hips: [0.0, top + hip, 0.0], ..drawn(0.0, 0.0, &PoseChannels::default()) };
+                    let mut r = Ragdoll::as_drawn_on([0.0, top, 0.0], 0.0, &d, legs.as_ref());
+                    r.enable_survival_reflexes();
+                    let at = r.bones[bone.index()].pos;
+                    r.apply_hit(bone, at, impulse, 0.0, false);
+                    // (By then the page has taken them back for the street: no reaction to a blow lasts longer than half a second.)
+                    for _ in 0..60 {
+                        r.step(1.0 / 120.0, solid);
+                        longest = longest.max(r.unborne);
+                        assert_ne!(r.mode, RagdollMode::FullRagdoll, "on {name}, struck on the {bone:?} by {impulse:?}, they fell with nothing knocking them down");
+                    }
+                }
+                println!("on {name}, {} legs: {:.0} ms at most with nothing under their feet", legs.map_or("everybody's", |l| if l.thigh < 4.0 { "short" } else { "long" }), 1000.0 * longest);
+            }
+        }
+    }

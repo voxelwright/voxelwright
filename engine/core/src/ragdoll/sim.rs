@@ -6,6 +6,15 @@ use super::solver::*;
 use super::sever::*;
 use super::reflex::*;
 
+/// How long nothing may bear somebody before the hold on their hips no longer carries them, and before they are falling and
+/// no longer on their way back to their feet (seconds). A foot of somebody who staggers over a kerb or a hole comes off the
+/// ground for less.
+pub(super) const LETS_GO_AFTER: f32 = 0.05;
+const FALLS_AFTER: f32 = 0.15;
+/// With ground this near under a foot (cells) they are not falling: struck in the middle of a stride, with both feet off it,
+/// or shoved into a hole one can step out of, they come down on it upright.
+const COMES_DOWN_ON: i32 = 3;
+
 /// survival reflexes, and two-tier dismemberment.
 #[derive(Debug, Clone)]
 pub struct Ragdoll {
@@ -42,6 +51,8 @@ pub struct Ragdoll {
     /// How deep in the ground each of their bones was left a substep ago (cells), if those legs were measured: endless before
     /// the first, which takes each as deep as it finds it (`put_out`).
     pub(super) deep: Option<[f32; BONE_COUNT]>,
+    /// How long nothing has borne them under either foot, or the shin where that is gone (seconds).
+    pub(super) unborne: f32,
 
     // Localized HitReaction recovery timers per bone.
     pub(super) hit_timer: [f32; BONE_COUNT],
@@ -515,6 +526,20 @@ impl Ragdoll {
         hits
     }
 
+    /// What they stand on: each foot, or the shin where the foot is gone.
+    fn soles(&self) -> [BoneId; 2] {
+        [(BoneId::FootL, BoneId::ShinL), (BoneId::FootR, BoneId::ShinR)].map(|(foot, shin)| if self.is_missing(foot) { shin } else { foot })
+    }
+
+    /// The top of the ground just under them, the higher of the two, if there is any (`COMES_DOWN_ON`).
+    fn ground_near<F: FnMut([i32; 3]) -> bool>(&self, solid: &mut F) -> Option<f32> {
+        self.soles().into_iter().filter(|b| !self.is_missing(*b)).filter_map(|b| {
+            let (lo, hi) = self.bones[b.index()].aabb();
+            let (lo, hi) = (lo.map(|v| v.floor() as i32), hi.map(|v| v.floor() as i32));
+            (0..=COMES_DOWN_ON).map(|down| lo[1] - down).find(|&y| (lo[2]..=hi[2]).any(|z| (lo[0]..=hi[0]).any(|x| solid([x, y, z]))))
+        }).max().map(|y| (y + 1) as f32)
+    }
+
     /// Updates state machine timers, per-bone gain blending, and procedural `GetUp` keyframes.
     fn update_mode_blending<F: FnMut([i32; 3]) -> bool>(&mut self, dt: f32, solid: &mut F) {
         match self.mode {
@@ -562,13 +587,12 @@ impl Ragdoll {
                     let px = self.bones[0].pos[0].floor() as i32;
                     let pz = self.bones[0].pos[2].floor() as i32;
                     let py = self.bones[0].pos[1].floor() as i32;
-                    let mut floor_y = (self.bones[0].pos[1] - 1.5).floor();
-                    for dy in 0..=16 {
-                        if solid([px, py - dy, pz]) {
-                            floor_y = (py - dy + 1) as f32;
-                            break;
-                        }
-                    }
+                    // (With none there is nothing to get up from: they fall on.)
+                    let Some(dy) = (0..=16).find(|dy| solid([px, py - dy, pz])) else {
+                        self.set_mode(RagdollMode::FullRagdoll);
+                        return;
+                    };
+                    let floor_y = (py - dy + 1) as f32;
                     self.getup_start_y = self.bones[0].pos[1];
                     self.getup_target_y = floor_y + self.standing_pelvis_height();
                     self.pelvis_anchor_pos[0] = self.bones[0].pos[0];
@@ -657,9 +681,26 @@ impl Ragdoll {
         F: FnMut([i32; 3]) -> bool,
         G: FnMut([i32; 3]) -> Option<Vec3>,
     {
+        let carried = self.unborne <= LETS_GO_AFTER;
+        let ground = if carried { None } else { self.ground_near(&mut solid) };
+        let falls = !carried && ground.is_none();
+        if falls && self.unborne > FALLS_AFTER && self.mode != RagdollMode::FullRagdoll {
+            self.set_mode(RagdollMode::FullRagdoll);
+        }
         self.update_mode_blending(h, &mut solid);
-        let (eff_target, eff_pelvis_pos, eff_pelvis_gain, eff_bone_gain) =
+        let (eff_target, mut eff_pelvis_pos, mut eff_pelvis_gain, eff_bone_gain) =
             self.evaluate_survival_reflexes(h, &mut solid, going);
+        // The hold on the hips stands for legs that push off something. With nothing under them it carries nobody, and it takes
+        // hold again no higher than their legs reach up to from where they come down. Over nothing it does not keep them upright
+        // either.
+        if !carried {
+            if falls {
+                eff_pelvis_gain = 0.0;
+            }
+            let reaches = ground.map_or(self.bones[BoneId::Pelvis.index()].pos[1], |y| y + self.standing_pelvis_height());
+            self.pelvis_anchor_pos[1] = self.pelvis_anchor_pos[1].min(reaches);
+            eff_pelvis_pos[1] = eff_pelvis_pos[1].min(reaches);
+        }
 
         let active_mass: f32 = BoneId::ALL
             .iter()
@@ -691,7 +732,7 @@ impl Ragdoll {
             let err_pos = v_sub(eff_pelvis_pos, v_add(pel.pos, v_scale(pel.vel, h)));
             let err_vel = v_sub(self.pelvis_anchor_vel, pel.vel);
             let mut f_rhs = v_add(v_scale(err_pos, kp_lin), v_scale(err_vel, kd_lin));
-            f_rhs[1] += active_mass * G * g;
+            f_rhs[1] = if carried { f_rhs[1] + active_mass * G * g } else { 0.0 };
             let j_lin = v_clamp_len(v_scale(f_rhs, h / denom), h * f_max);
             pel.vel = v_add(pel.vel, v_scale(j_lin, pel.inv_mass));
 
@@ -839,6 +880,11 @@ impl Ragdoll {
         for c in &contacts {
             solve_world_contact_vel(&mut self.bones[c.bone_idx], c, h, mu);
         }
+        // (Getting up by the clock lifts them off everything for a while. In the game it is only the sign that somebody who jumped
+        // out of a car lies still, and the page has them get up from there.)
+        let soles = self.soles().map(BoneId::index);
+        let borne = self.mode == RagdollMode::GetUp || contacts.iter().any(|c| c.bears() && soles.contains(&c.bone_idx));
+        self.unborne = if borne { 0.0 } else { self.unborne + h };
         for b in BoneId::ALL {
             let idx = b.index();
             if self.is_missing(b) {

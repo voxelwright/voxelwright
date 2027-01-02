@@ -158,7 +158,16 @@ pub(super) const LET_OUT: f32 = 8.0;
 /// somebody builds on them, and they are let out of that too.
 const BURIED_BY: f32 = 0.5;
 
+/// How much of what presses a standing foot down its friction holds, and so how steep a place one can stand on: 40 degrees.
+pub(super) const STANDING_GRIP: f32 = 0.85;
+
 impl WorldContact {
+    /// It pushed back, and one can stand on it: it is no steeper than a standing foot's friction holds on.
+    pub(super) fn bears(&self) -> bool {
+        let [x, y, z] = self.normal;
+        self.lambda_n > 0.0 && y > 0.0 && x * x + z * z <= (STANDING_GRIP * y).powi(2)
+    }
+
     /// The contact is with a surface that goes at `going` there: a car's, or (`None`) the world's, which stands. It takes
     /// the bone along, and puts it out no faster than it goes itself and `PUT_OUT` more. A car is moved by whole steps,
     /// so its cells land up to a cell deep in whoever it runs down: put out of that in one substep, they left at twice
