@@ -128,11 +128,17 @@ try {
     await ada.eval((e, by) => { e.map.toggle(true); e.map.clearDestination(); e.map.pickFriend(by) }, bram.by)
     await wait(500)
     await ada.page.locator('#world-map .wm-friend-act.go').click()
+    // (The trip's own code is fetched on the first one: until it has begun she stands where she was, the map closed, as if she had landed. entry.ts marks the page from its first moment to its last.)
+    const asked = Date.now()
+    check(await until(ada, () => document.documentElement.classList.contains('entry-going'), 30_000), `the trip to him begins (${((Date.now() - asked) / 1000).toFixed(1)} s after the press)`)
     const landed = await until(ada, (e) => !e.map.open && !document.documentElement.classList.contains('entry-going') && !!e.me.feet && !e.me.aloft, 60_000)
     await wait(1500)
-    const [a4, b4] = [await ada.feet(), await bram.feet()], ground = await ada.eval((e) => { const f = e.me.feet; return f && !e.me.aloft && Math.abs(f.at[1] - e.ground(f.at[0] / 10, f.at[2] / 10) * 10) })
+    /** How far someone's feet are over the street's own height (cells), or null off their feet. */
+    const over = (p) => p.eval((e) => { const f = e.me.feet; return f && !e.me.aloft ? f.at[1] - e.ground(f.at[0] / 10, f.at[2] / 10) * 10 : null })
+    const said = (h) => typeof h === 'number' ? (h / 10).toFixed(1) : '?'
+    const [a4, b4] = [await ada.feet(), await bram.feet()], [hers4, his4] = [await over(ada), await over(bram)]
     check(landed && a4 && metres(a4.at, b4.at) <= 15 && metres(a4.at, b4.at) > 1, `Ada is on her feet beside Bram (${a4 ? metres(a4.at, b4.at).toFixed(1) : '?'} m)`)
-    check(typeof ground === 'number' && ground < 25, `on solid ground (${typeof ground === 'number' ? (ground / 10).toFixed(1) : '?'} m from the street's own height)`)
+    check(typeof hers4 === 'number' && Math.abs(hers4) < 25, `on solid ground (${said(hers4)} m over the street's own height; Bram is ${said(his4)} m over it)`)
     await ada.lookAt('Bram'); await wait(500)
     await t.shots('map-beside')
     // The list of who is here has the same colours.
