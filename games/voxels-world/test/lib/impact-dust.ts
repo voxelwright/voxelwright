@@ -190,6 +190,8 @@ export function routePlaces(b: Break, view: View): P3[] {
 
 /** How much of the runner's chest and head is hidden. */
 export const overRunner = (puffs: Drawn[], view: View): number => covered(puffs, view, runnerPlaces(view).filter((p) => p[1] - view.runner[1] > 9)).mean
+/** How much of the runner's head is hidden in the player's picture, and the share of it that is by over a quarter. */
+export const overHead = (puffs: Drawn[], view: View): { mean: number; lost: number } => covered(puffs, view, runnerPlaces(view).filter((p) => p[1] - view.runner[1] > 14))
 /** Once the eye is through the hole: the share of the picture that dust hides by more than a tenth, over the floor and what stands 10 m off. */
 export function inView(puffs: Drawn[], view: View, floor: number): number {
   let n = 0
@@ -206,15 +208,15 @@ export const hue = (kind: number): Float32Array => Float32Array.from(HUE[kind & 
 /** Everything the effect is handed besides what was told. */
 export const withNoBodies = (): [Args[1], Args[2], Args[3]] => [{ chunks: () => [] } as never, new Map(), hue]
 
-/** Plays a break on the page's own puffs and calls `each` after every frame of a 60th of a second. */
-export async function play(b: Break, seed: number, on: boolean, until: number, each: (t: number, puffs: Drawn[], view: View) => void, debris: Args[4] = { dust() {}, burst() {}, spark() {} } as never): Promise<void> {
+/** Plays a break on the page's own puffs and calls `each` after every frame of a 60th of a second. In the page's order: the break is told between two frames, the clock goes on, and the puffs are drawn. `first`: how long the frame was that shows it first. */
+export async function play(b: Break, seed: number, on: boolean, until: number, each: (t: number, puffs: Drawn[], view: View) => void, first = 1 / 60, debris: Args[4] = { dust() {}, burst() {}, spark() {} } as never): Promise<void> {
   const smoke = await puffs(device, 'rgba16float')
   seeded(seed, () => {
     const left = [...b.answers]
     for (let f = 0; f <= until * 60; f++) {
       const t = f / 60
-      if (f) smoke.step(1 / 60)
       while (left.length && left[0].after <= t + 1e-3) { const a = left.shift()!; emitToldDustEffects(a.dust, ...withNoBodies(), debris, smoke, { dust: 0 } as never, a.struck, on) }
+      smoke.step(f ? 1 / 60 : first)
       const view = viewAt(b, t)
       each(t, drawn(smoke, view), view)
     }
