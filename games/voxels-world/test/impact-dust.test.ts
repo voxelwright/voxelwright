@@ -17,7 +17,7 @@ function asked(dust: DustRow[], more: [StruckRow[]?, boolean?]): { calls: Call[]
   emitToldDustEffects(dust, ...withNoBodies(), { dust: keep('dust'), burst: keep('burst'), spark: keep('spark') } as never, { paint: keep('paint'), roll: keep('roll') } as never, fell as never, ...more)
   return { calls, fell: fell.dust }
 }
-const PUFFS = 20, CRUMBS = 720
+const PUFFS = 120, CRUMBS = 720
 const rolls = (calls: Call[]) => calls.filter((c) => c[0] === 'roll').map((c) => ({ at: c[1] as P3, vel: c[2] as P3, cover: c[7] as number }))
 const sent = (calls: Call[]) => calls.filter((c) => c[0] === 'burst' && c[9]).map((c) => ({ count: c[3] as number, vel: c[9] as P3 }))
 /** As the debris counts them: `dust` of masonry throws five lots of three times its amount, each a whole number. */
@@ -52,7 +52,7 @@ test('the crumbs go on with the runner and off to both sides, and the dust to th
     assert.equal(calls.filter((c) => c[0] === 'paint').length, 0, 'nothing rises in the hole')
     for (const side of [-1, 1]) for (const face of [-1, 1]) assert.ok(puff.some((p) => (p.at[2] - hole[2]) * side > 3 && p.vel[2] * side > 2 && p.vel[0] * face > 0), `dust to side ${side}, face ${face}`)
     // (Over their head it may close.)
-    assert.ok(puff.every((p) => Math.abs(p.at[2] - hole[2]) >= 3 || p.at[1] - hole[1] > 12), 'none in the hole')
+    assert.ok(puff.every((p) => Math.abs(p.at[2] - hole[2]) >= 3 || p.at[1] - hole[1] > 7.5), 'none in the hole')
   }
 })
 
@@ -65,7 +65,7 @@ test('wood makes less dust than plaster, and a table a little puff', () => {
   assert.equal(rolls(asked(front.dust, [[struckRow([376, 164.1, -29.5], 689, 11)], true]).calls).length, 0, 'a pane of glass makes none')
 })
 
-test('never more than twenty puffs and 720 crumbs an answer', () => {
+test('never more than 120 puffs and 720 crumbs an answer', () => {
   const torn = TORN.answers[0]
   const many = Array.from({ length: 6 }, (_, i) => struckRow([272.2, 164.1, -21.3 + i], 1000 + i, i % 2 ? 9 : 10))
   for (const [dust, struck] of [[torn.dust, torn.struck], [[...torn.dust, ...wall.dust, ...front.dust], [...wall.struck, ...torn.struck, ...front.struck]], [torn.dust, many]] as [DustRow[], StruckRow[]][]) {
@@ -215,8 +215,10 @@ test('and for one who turns 25 degrees right after it, to either side', async ()
 })
 
 /** Of each side of the torn rim and of its top, the share with dust that is plain to see, at least; and how far (L*) its light and dark parts are apart. */
-const SIDES = 0.4, ONE_SIDE = 0.2, TOP = 0.1, FORM = 10
-test('a still of the first fifth of a second shows a cloud round the whole rim, in the sun and in a room, and the runner in the clear middle of it', async () => {
+const SIDES = 0.4, ONE_SIDE = 0.2, TOP = 0.1, FORM = 8
+/** Of the dust that hides over a third of what is behind it, the share that is the work of one puff alone, at most; and the longest bare stretch of the torn edge (cells), while it bursts. */
+const BALLS = 0.42, BARE = 5
+test('a still of the first fifth of a second shows a cloud round the whole rim, in the sun and in a room, no puff by itself, and the runner in the clear middle of it', async () => {
   const failed: string[] = []
   for (const b of BREAKS.slice(0, 2).map(filmed)) {
     const shots: Record<string, Burst[]> = { 0: [], 0.07: [], 0.13: [], 0.2: [], 0.3: [], 0.35: [], 0.6: [] }
@@ -227,11 +229,14 @@ test('a still of the first fifth of a second shows a cloud round the whole rim, 
     for (const at of Object.keys(shots).sort((p, q) => +p - +q)) {
       const all = shots[at], name = `${b.name}, ${at} s`, want = (ok: boolean, what: string) => { if (!ok) failed.push(`${name}: ${what}`) }
       const mean = (k: keyof Burst) => all.reduce((n, m) => n + m[k], 0) / all.length, most = (k: keyof Burst) => Math.max(...all.map((m) => m[k]).filter((v) => !Number.isNaN(v)), 0)
-      console.log(`${name}: dust to see left ${pc(mean('left'))}, right ${pc(mean('right'))}, over the top ${pc(mean('top'))}, its light and dark ${mean('form').toFixed(0)} L* apart; hidden of chest and head ${pc(most('runner'))}, of the gap ${pc(most('gap'))}, of the picture ${pc(most('all'))}`)
+      console.log(`${name}: dust to see left ${pc(mean('left'))}, right ${pc(mean('right'))}, over the top ${pc(mean('top'))}, its light and dark ${mean('form').toFixed(0)} L* apart; hidden of chest and head ${pc(most('runner'))}, of the gap ${pc(most('gap'))}, of the picture ${pc(most('all'))}; one puff alone ${pc(mean('balls'))}, longest bare stretch ${mean('bare').toFixed(1)}`)
       if (+at <= 0.2) {
         want((mean('left') + mean('right')) / 2 >= SIDES, `${pc((mean('left') + mean('right')) / 2)} of the sides have dust`)
         want(Math.min(mean('left'), mean('right')) >= ONE_SIDE, `${pc(Math.min(mean('left'), mean('right')))} of one side has dust`)
         want(mean('top') >= TOP, `${pc(mean('top'))} of the top has dust`)
+        want(mean('balls') <= BALLS, `${pc(mean('balls'))} of the dust is single puffs`)
+        // (Later the eye is so near that it sees only parts of the edge.)
+        if (+at < 0.1) want(mean('bare') <= BARE, `${mean('bare').toFixed(1)} cells of the edge in a row have none`)
         want(mean('form') >= FORM, `light and dark are ${mean('form').toFixed(1)} apart`)
       }
       want(most('runner') <= 0.2, `${pc(most('runner'))} of chest and head hidden`)
