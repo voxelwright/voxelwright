@@ -594,6 +594,7 @@ const ALL_CHECKS = [
   ['sculpt-prompts', 'node', ['--test', 'factory/sculpt/test_prompts.mjs'], false, here, { noCore: true }],
   ['husk-car', 'node', ['test/husk-car.mjs'], false, here, { noCore: true }],
   ['sculpted-car-decode', 'node', ['test/sculpted-car-decode.mjs'], false, here, { noCore: true }],
+  ['rear-panel-lamps', 'node', ['test/rear-panel-lamps.ts'], false, here, { noCore: true }],
   ['sliced-upload', 'node', ['test/sliced-upload.mjs'], false, here, { noCore: true }],
   ['car-read-ahead', 'node', ['test/car-read-ahead.mjs'], false, here, { noCore: true }],
   ['idle-worker', 'node', ['test/idle-worker.mjs'], false, here, { noCore: true }],

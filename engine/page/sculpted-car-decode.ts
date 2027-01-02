@@ -1115,6 +1115,7 @@ export async function decodeSculptedGlb(
     readonly paneId: number
     readonly revealBit: number
     readonly name: string
+    readonly partIndex: number
   }
   interface BatchGroup {
     readonly bucket: 0 | 1 | 2
@@ -1464,7 +1465,8 @@ export async function decodeSculptedGlb(
             : resolvedPartId
         const primPaneId = isUnderstructure || isFrit ? SCULPTED_PANE_ID.NONE : paneId
         const resolvedRole = isUnderstructure ? 0 : primRole
-        group.items.push({ prim, matIndex, worldMat, normalMat, bone: primBone, role: resolvedRole, partId: primPartId, paneId: primPaneId, revealBit, name })
+        const partIndex = parts.length
+        group.items.push({ prim, matIndex, worldMat, normalMat, bone: primBone, role: resolvedRole, partId: primPartId, paneId: primPaneId, revealBit, name, partIndex })
         nverts += posAcc.count
         nidx += idxAcc.count
         const tris = idxAcc.count / 3
@@ -1533,6 +1535,8 @@ export async function decodeSculptedGlb(
   let ii = 0
   let shadowCount = 0
   const displaySpec = options.display
+  const partVertStart = new Int32Array(parts.length)
+  const partVertEnd = new Int32Array(parts.length)
   const sortedGroups = Array.from(groups.values()).sort((a, b) => a.bucket - b.bucket)
 
   const batches: SculptedDecodedBatch[] = sortedGroups.map((group) => {
@@ -1559,7 +1563,7 @@ export async function decodeSculptedGlb(
     let curRangeFirst = ii
     let curUnderFirst = ii
 
-    for (const { prim, matIndex, worldMat, normalMat, bone, role, partId, paneId, revealBit, name } of group.items) {
+    for (const { prim, matIndex, worldMat, normalMat, bone, role, partId, paneId, revealBit, name, partIndex } of group.items) {
       if (partId !== curPartId || paneId !== curPaneId) {
         if (curPartId >= 0 && ii > curRangeFirst) {
           partRanges.push({ partId: curPartId, paneId: curPaneId, first: curRangeFirst, count: ii - curRangeFirst })
@@ -1617,6 +1621,7 @@ export async function decodeSculptedGlb(
       const n3 = normalMat[3], n4 = normalMat[4], n5 = normalMat[5]
       const n6 = normalMat[6], n7 = normalMat[7], n8 = normalMat[8]
 
+      partVertStart[partIndex] = vi
       for (let i = 0; i < vertCount; i++, vi++) {
         const byteOff = vi * SCULPTED_VERTEX_STRIDE
         const fOff = byteOff >> 2
@@ -1691,6 +1696,7 @@ export async function decodeSculptedGlb(
         u8[byteOff + 42] = vertRole
         u8[byteOff + 43] = partId
       }
+      partVertEnd[partIndex] = vi
     }
     if (curPartId >= 0 && ii > curRangeFirst) {
       partRanges.push({ partId: curPartId, paneId: curPaneId, first: curRangeFirst, count: ii - curRangeFirst })
@@ -1711,6 +1717,25 @@ export async function decodeSculptedGlb(
   })
 
   need(ii === nidx && vi === nverts, 'incomplete vertex/index packing')
+  if (!isUnderstructure && bindPanelMountedRearLamps(geo, indices, rig) > 0) {
+    for (let pi = 0; pi < parts.length; pi++) {
+      const part = parts[pi]
+      if (part.partId !== SCULPTED_PART_ID.LAMPS_REAR || part.bone !== SCULPTED_BONE.BODY) continue
+      const v0 = partVertStart[pi]
+      const v1 = partVertEnd[pi]
+      if (v1 <= v0) continue
+      const firstBone = u8[v0 * SCULPTED_VERTEX_STRIDE + 40]
+      if (firstBone === SCULPTED_BONE.BODY) continue
+      let uniform = true
+      for (let k = v0 + 1; k < v1; k++) {
+        if (u8[k * SCULPTED_VERTEX_STRIDE + 40] !== firstBone) {
+          uniform = false
+          break
+        }
+      }
+      if (uniform) parts[pi] = { ...part, bone: firstBone }
+    }
+  }
   const rows = Float32Array.from(records)
   const plated = options.plates && !isUnderstructure
     ? withPlates({ geo, indices, batches }, rows, materials, options.plates, tierKind === 'coarse' ? 1 : 2)
@@ -1755,6 +1780,390 @@ export async function decodeSculptedGlb(
       },
     } : {}),
   }
+}
+
+const REAR_LAMP_SHELL_CELL_M = 0.05
+const REAR_LAMP_CLUSTER_CELL_M = 0.06
+const REAR_LAMP_SEARCH_RADIUS_M = 0.12
+const REAR_LAMP_SEARCH_RADIUS_SQ = REAR_LAMP_SEARCH_RADIUS_M * REAR_LAMP_SEARCH_RADIUS_M
+const REAR_LAMP_PROPAGATE_RADIUS_M = 0.18
+const REAR_LAMP_PROPAGATE_RADIUS_SQ = REAR_LAMP_PROPAGATE_RADIUS_M * REAR_LAMP_PROPAGATE_RADIUS_M
+const REAR_LAMP_CELL_BIAS = 512
+const REAR_LAMP_CELL_MAX = 1023
+const REAR_LAMP_CELL_CAP = 6
+const REAR_LAMP_SAMPLE_LIMIT = 240
+const REAR_LAMP_TIE_EPS_M = 1e-4
+
+function packSpatialCell(cx: number, cy: number, cz: number): number {
+  const bx = cx + REAR_LAMP_CELL_BIAS
+  const by = cy + REAR_LAMP_CELL_BIAS
+  const bz = cz + REAR_LAMP_CELL_BIAS
+  if (bx < 0 || bx > REAR_LAMP_CELL_MAX || by < 0 || by > REAR_LAMP_CELL_MAX || bz < 0 || bz > REAR_LAMP_CELL_MAX) {
+    return -1
+  }
+  return bx + by * 1024 + bz * 1048576
+}
+
+function ufFind(parent: Int32Array, x: number): number {
+  let root = x
+  while (parent[root] !== root) root = parent[root]
+  let cur = x
+  while (parent[cur] !== root) {
+    const next = parent[cur]
+    parent[cur] = root
+    cur = next
+  }
+  return root
+}
+
+function ufUnion(parent: Int32Array, a: number, b: number): void {
+  const ra = ufFind(parent, a)
+  const rb = ufFind(parent, b)
+  if (ra !== rb) parent[rb] = ra
+}
+
+interface LampClusterBuild {
+  readonly vertCell: Int32Array
+  readonly parent: Int32Array
+  readonly groups: Map<number, number[]>
+}
+
+function clusterBodyRearLampVertices(
+  f32: Float32Array,
+  u8: Uint8Array,
+  nverts: number,
+  indices: Uint32Array,
+): LampClusterBuild | null {
+  const cellToId = new Map<number, number>()
+  const cellCoords: number[] = []
+  const vertCell = new Int32Array(nverts)
+  vertCell.fill(-1)
+  let lampVertCount = 0
+
+  for (let vi = 0; vi < nverts; vi++) {
+    const bo = vi * SCULPTED_VERTEX_STRIDE
+    if (u8[bo + 43] !== SCULPTED_PART_ID.LAMPS_REAR || u8[bo + 40] !== SCULPTED_BONE.BODY) continue
+    const fo = bo >> 2
+    const x = f32[fo], y = f32[fo + 1], z = f32[fo + 2]
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+    const cx = Math.floor(x / REAR_LAMP_CLUSTER_CELL_M)
+    const cy = Math.floor(y / REAR_LAMP_CLUSTER_CELL_M)
+    const cz = Math.floor(z / REAR_LAMP_CLUSTER_CELL_M)
+    const key = packSpatialCell(cx, cy, cz)
+    if (key < 0) continue
+    let cid = cellToId.get(key)
+    if (cid === undefined) {
+      cid = cellCoords.length / 3
+      cellToId.set(key, cid)
+      cellCoords.push(cx, cy, cz)
+    }
+    vertCell[vi] = cid
+    lampVertCount++
+  }
+  if (lampVertCount === 0) return null
+
+  const numCells = cellCoords.length / 3
+  const parent = new Int32Array(numCells)
+  for (let i = 0; i < numCells; i++) parent[i] = i
+
+  // Group multi-layer lamp stacks (housing + reflector + light pipe + lens) within 3x3x3 adjacent cells.
+  for (let cid = 0; cid < numCells; cid++) {
+    const cx = cellCoords[cid * 3]
+    const cy = cellCoords[cid * 3 + 1]
+    const cz = cellCoords[cid * 3 + 2]
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          if (dx === 0 && dy === 0 && dz === 0) continue
+          const nk = packSpatialCell(cx + dx, cy + dy, cz + dz)
+          if (nk < 0) continue
+          const nid = cellToId.get(nk)
+          if (nid !== undefined) ufUnion(parent, cid, nid)
+        }
+      }
+    }
+  }
+
+  // Guarantee triangle integrity: never split a single triangle across two different bones.
+  for (let i = 0; i + 2 < indices.length; i += 3) {
+    const c0 = vertCell[indices[i]]
+    const c1 = vertCell[indices[i + 1]]
+    const c2 = vertCell[indices[i + 2]]
+    if (c0 >= 0 && c1 >= 0 && c0 !== c1) ufUnion(parent, c0, c1)
+    if (c0 >= 0 && c2 >= 0 && c0 !== c2) ufUnion(parent, c0, c2)
+    if (c1 >= 0 && c2 >= 0 && c1 !== c2) ufUnion(parent, c1, c2)
+  }
+
+  const groups = new Map<number, number[]>()
+  for (let vi = 0; vi < nverts; vi++) {
+    const cid = vertCell[vi]
+    if (cid < 0) continue
+    const root = ufFind(parent, cid)
+    let list = groups.get(root)
+    if (!list) {
+      list = []
+      groups.set(root, list)
+    }
+    list.push(vi)
+  }
+  return { vertCell, parent, groups }
+}
+
+/**
+ * Vehicle-agnostic post-decode binding for rear lamp sub-assemblies (`SCULPTED_PART_ID.LAMPS_REAR`)
+ * physically embedded inside an articulated `PANEL_REAR_BUMPER` (bone 21) or `PANEL_TAILGATE` (bone 23).
+ * Groups `BODY`-bound rear-lamp geometry into cohesive spatial + triangle-connected assemblies and rebinds
+ * an assembly to its enclosing articulated panel bone when that panel strictly dominates nearest-shell
+ * adjacency (`>= 55%` of votes and `> 1.5x` `BODY` votes), while keeping `partId = LAMPS_REAR` intact
+ * for lamp optics and lens-cracking shaders. Returns the number of rebound vertices.
+ */
+export function bindPanelMountedRearLamps(
+  geo: ArrayBuffer,
+  indices: Uint32Array,
+  rig?: readonly SculptedRigBone[] | null,
+): number {
+  const hasRearBumperBone = rig ? Boolean(rig[SCULPTED_BONE.PANEL_REAR_BUMPER]?.present) : true
+  const hasTailgateBone = rig ? Boolean(rig[SCULPTED_BONE.PANEL_TAILGATE]?.present) : true
+  if (!hasRearBumperBone && !hasTailgateBone) return 0
+
+  const nverts = Math.floor(geo.byteLength / SCULPTED_VERTEX_STRIDE)
+  if (nverts <= 0) return 0
+  const f32 = new Float32Array(geo)
+  const u8 = new Uint8Array(geo)
+
+  // Fast pass: compute AABB of BODY-bound LAMPS_REAR and verify at least one rear panel vertex exists.
+  let lampCount = 0
+  let panelCount = 0
+  let minX = Infinity, minY = Infinity, minZ = Infinity
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
+  for (let vi = 0; vi < nverts; vi++) {
+    const bo = vi * SCULPTED_VERTEX_STRIDE
+    const bone = u8[bo + 40]
+    const partId = u8[bo + 43]
+    if (partId === SCULPTED_PART_ID.LAMPS_REAR && bone === SCULPTED_BONE.BODY) {
+      const fo = bo >> 2
+      const x = f32[fo], y = f32[fo + 1], z = f32[fo + 2]
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+      lampCount++
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+      if (z < minZ) minZ = z
+      if (z > maxZ) maxZ = z
+    } else if (
+      (hasRearBumperBone && bone === SCULPTED_BONE.PANEL_REAR_BUMPER) ||
+      (hasTailgateBone && (bone === SCULPTED_BONE.PANEL_TAILGATE || bone === SCULPTED_BONE.PANEL_AUX))
+    ) {
+      panelCount++
+    }
+  }
+  if (lampCount === 0 || panelCount === 0) return 0
+
+  minX -= REAR_LAMP_SEARCH_RADIUS_M
+  minY -= REAR_LAMP_SEARCH_RADIUS_M
+  minZ -= REAR_LAMP_SEARCH_RADIUS_M
+  maxX += REAR_LAMP_SEARCH_RADIUS_M
+  maxY += REAR_LAMP_SEARCH_RADIUS_M
+  maxZ += REAR_LAMP_SEARCH_RADIUS_M
+
+  // Index nearby shell vertices into 3 owner buckets: 0 = BODY, 1 = REAR_BUMPER, 2 = TAILGATE.
+  const shellBuckets: readonly [Map<number, number[]>, Map<number, number[]>, Map<number, number[]>] = [
+    new Map(),
+    new Map(),
+    new Map(),
+  ]
+  for (let vi = 0; vi < nverts; vi++) {
+    const bo = vi * SCULPTED_VERTEX_STRIDE
+    const bone = u8[bo + 40]
+    const partId = u8[bo + 43]
+    let owner = -1
+    if (bone === SCULPTED_BONE.BODY && partId === SCULPTED_PART_ID.BODY) owner = 0
+    else if (hasRearBumperBone && bone === SCULPTED_BONE.PANEL_REAR_BUMPER) owner = 1
+    else if (hasTailgateBone && (bone === SCULPTED_BONE.PANEL_TAILGATE || bone === SCULPTED_BONE.PANEL_AUX)) owner = 2
+    if (owner < 0) continue
+
+    const fo = bo >> 2
+    const x = f32[fo], y = f32[fo + 1], z = f32[fo + 2]
+    if (x < minX || x > maxX || y < minY || y > maxY || z < minZ || z > maxZ) continue
+    const key = packSpatialCell(
+      Math.floor(x / REAR_LAMP_SHELL_CELL_M),
+      Math.floor(y / REAR_LAMP_SHELL_CELL_M),
+      Math.floor(z / REAR_LAMP_SHELL_CELL_M),
+    )
+    if (key < 0) continue
+    const map = shellBuckets[owner]
+    let pts = map.get(key)
+    if (!pts) {
+      pts = []
+      map.set(key, pts)
+    }
+    if (pts.length < REAR_LAMP_CELL_CAP * 3) pts.push(x, y, z)
+  }
+  if (shellBuckets[1].size === 0 && shellBuckets[2].size === 0) return 0
+
+  const clustered = clusterBodyRearLampVertices(f32, u8, nverts, indices)
+  if (!clustered) return 0
+
+  const nearestDistSq = (owner: 0 | 1 | 2, x: number, y: number, z: number): number => {
+    const map = shellBuckets[owner]
+    if (map.size === 0) return Infinity
+    const cx = Math.floor(x / REAR_LAMP_SHELL_CELL_M)
+    const cy = Math.floor(y / REAR_LAMP_SHELL_CELL_M)
+    const cz = Math.floor(z / REAR_LAMP_SHELL_CELL_M)
+    let best = Infinity
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          const nk = packSpatialCell(cx + dx, cy + dy, cz + dz)
+          if (nk < 0) continue
+          const pts = map.get(nk)
+          if (!pts) continue
+          for (let p = 0; p < pts.length; p += 3) {
+            const rx = pts[p] - x
+            const ry = pts[p + 1] - y
+            const rz = pts[p + 2] - z
+            const d2 = rx * rx + ry * ry + rz * rz
+            if (d2 < best) best = d2
+          }
+        }
+      }
+    }
+    return best
+  }
+
+  let rebound = 0
+  for (const verts of clustered.groups.values()) {
+    let wBody = 0
+    let wBumper = 0
+    let wTailgate = 0
+    const step = Math.max(1, Math.floor(verts.length / REAR_LAMP_SAMPLE_LIMIT))
+    for (let i = 0; i < verts.length; i += step) {
+      const fo = (verts[i] * SCULPTED_VERTEX_STRIDE) >> 2
+      const x = f32[fo], y = f32[fo + 1], z = f32[fo + 2]
+      const d0 = nearestDistSq(0, x, y, z)
+      const d1 = nearestDistSq(1, x, y, z)
+      const d2 = nearestDistSq(2, x, y, z)
+      const bestSq = Math.min(d0, d1, d2)
+      if (bestSq > REAR_LAMP_SEARCH_RADIUS_SQ) continue
+      const r0 = Math.sqrt(d0)
+      const r1 = Math.sqrt(d1)
+      const r2 = Math.sqrt(d2)
+      // Tie-break strictly in favor of BODY so coinciding synthetic meshes never spuriously rebind.
+      if (r0 <= r1 + REAR_LAMP_TIE_EPS_M && r0 <= r2 + REAR_LAMP_TIE_EPS_M) {
+        wBody++
+      } else if (r1 <= r2) {
+        wBumper++
+      } else {
+        wTailgate++
+      }
+    }
+    const total = wBody + wBumper + wTailgate
+    if (total === 0) continue
+    const targetBone = wBumper >= wTailgate ? SCULPTED_BONE.PANEL_REAR_BUMPER : SCULPTED_BONE.PANEL_TAILGATE
+    const bestVotes = Math.max(wBumper, wTailgate)
+    if (bestVotes >= total * 0.55 && bestVotes > wBody * 1.5) {
+      for (let i = 0; i < verts.length; i++) {
+        u8[verts[i] * SCULPTED_VERTEX_STRIDE + 40] = targetBone
+      }
+      rebound += verts.length
+    }
+  }
+  return rebound
+}
+
+/**
+ * Propagates resolved rear-lamp panel bone bindings from a higher-detail VLOD tier (L1) onto
+ * decimated coarser tiers (L2..L4) so rear lamps keep 100% LOD-consistent bone ownership across
+ * every LOD transition even when coarse geometry drops detail.
+ */
+function propagateRearLampBonesFromTier(srcGeo: ArrayBuffer, dstGeo: ArrayBuffer, dstIndices: Uint32Array): number {
+  const dstVerts = Math.floor(dstGeo.byteLength / SCULPTED_VERTEX_STRIDE)
+  if (dstVerts <= 0) return 0
+  const dstF32 = new Float32Array(dstGeo)
+  const dstU8 = new Uint8Array(dstGeo)
+  const clustered = clusterBodyRearLampVertices(dstF32, dstU8, dstVerts, dstIndices)
+  if (!clustered) return 0
+
+  const srcVerts = Math.floor(srcGeo.byteLength / SCULPTED_VERTEX_STRIDE)
+  const srcF32 = new Float32Array(srcGeo)
+  const srcU8 = new Uint8Array(srcGeo)
+  const srcMap = new Map<number, number[]>()
+  for (let vi = 0; vi < srcVerts; vi++) {
+    const bo = vi * SCULPTED_VERTEX_STRIDE
+    if (srcU8[bo + 43] !== SCULPTED_PART_ID.LAMPS_REAR) continue
+    const bone = srcU8[bo + 40]
+    if (bone !== SCULPTED_BONE.BODY && bone !== SCULPTED_BONE.PANEL_REAR_BUMPER && bone !== SCULPTED_BONE.PANEL_TAILGATE) {
+      continue
+    }
+    const fo = bo >> 2
+    const x = srcF32[fo], y = srcF32[fo + 1], z = srcF32[fo + 2]
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+    const key = packSpatialCell(
+      Math.floor(x / REAR_LAMP_CLUSTER_CELL_M),
+      Math.floor(y / REAR_LAMP_CLUSTER_CELL_M),
+      Math.floor(z / REAR_LAMP_CLUSTER_CELL_M),
+    )
+    if (key < 0) continue
+    let pts = srcMap.get(key)
+    if (!pts) {
+      pts = []
+      srcMap.set(key, pts)
+    }
+    if (pts.length < REAR_LAMP_CELL_CAP * 4) pts.push(x, y, z, bone)
+  }
+  if (srcMap.size === 0) return 0
+
+  let rebound = 0
+  for (const verts of clustered.groups.values()) {
+    let wBody = 0
+    let wBumper = 0
+    let wTailgate = 0
+    const step = Math.max(1, Math.floor(verts.length / REAR_LAMP_SAMPLE_LIMIT))
+    for (let i = 0; i < verts.length; i += step) {
+      const fo = (verts[i] * SCULPTED_VERTEX_STRIDE) >> 2
+      const x = dstF32[fo], y = dstF32[fo + 1], z = dstF32[fo + 2]
+      const cx = Math.floor(x / REAR_LAMP_CLUSTER_CELL_M)
+      const cy = Math.floor(y / REAR_LAMP_CLUSTER_CELL_M)
+      const cz = Math.floor(z / REAR_LAMP_CLUSTER_CELL_M)
+      let bestSq = REAR_LAMP_PROPAGATE_RADIUS_SQ
+      let bestBone = -1
+      for (let dx = -3; dx <= 3; dx++) {
+        for (let dy = -3; dy <= 3; dy++) {
+          for (let dz = -3; dz <= 3; dz++) {
+            const nk = packSpatialCell(cx + dx, cy + dy, cz + dz)
+            if (nk < 0) continue
+            const pts = srcMap.get(nk)
+            if (!pts) continue
+            for (let p = 0; p < pts.length; p += 4) {
+              const rx = pts[p] - x
+              const ry = pts[p + 1] - y
+              const rz = pts[p + 2] - z
+              const d2 = rx * rx + ry * ry + rz * rz
+              if (d2 <= bestSq) {
+                bestSq = d2
+                bestBone = pts[p + 3]
+              }
+            }
+          }
+        }
+      }
+      if (bestBone === SCULPTED_BONE.PANEL_REAR_BUMPER) wBumper++
+      else if (bestBone === SCULPTED_BONE.PANEL_TAILGATE) wTailgate++
+      else if (bestBone === SCULPTED_BONE.BODY) wBody++
+    }
+    const total = wBody + wBumper + wTailgate
+    if (total === 0) continue
+    const targetBone = wBumper >= wTailgate ? SCULPTED_BONE.PANEL_REAR_BUMPER : SCULPTED_BONE.PANEL_TAILGATE
+    const bestVotes = Math.max(wBumper, wTailgate)
+    if (bestVotes >= total * 0.5 && bestVotes > wBody) {
+      for (let i = 0; i < verts.length; i++) {
+        dstU8[verts[i] * SCULPTED_VERTEX_STRIDE + 40] = targetBone
+      }
+      rebound += verts.length
+    }
+  }
+  return rebound
 }
 
 /** Adds the license plates of one tier: its rows go behind the material table, its triangles behind the index buffer. */
@@ -2063,6 +2472,14 @@ export async function decodeSculptedVlod(
     needVlod(seenLevels.has(req), `missing required tier L${req}`)
   }
   tiers.sort((a, b) => a.level - b.level)
+  if (rig[SCULPTED_BONE.PANEL_REAR_BUMPER]?.present || rig[SCULPTED_BONE.PANEL_TAILGATE]?.present) {
+    const baseRebound = bindPanelMountedRearLamps(tiers[0].geo, tiers[0].indices, rig)
+    if (baseRebound > 0) {
+      for (let ti = 1; ti < tiers.length; ti++) {
+        propagateRearLampBonesFromTier(tiers[0].geo, tiers[ti].geo, tiers[ti].indices)
+      }
+    }
+  }
   const table = options.plates ? appendPlateMaterials(mats, materials) : { mats, materials, first: 0 }
   needVlod(table.materials.length <= 256, 'the license plates do not fit in the uint8 material table')
   // Beside L0 in traffic a plate is legible; past L3 (450 m) it is under a pixel.
