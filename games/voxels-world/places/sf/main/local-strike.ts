@@ -16,7 +16,7 @@ export type Strike = (at: readonly [number, number, number], radius?: number, sp
 
 type Live = Pick<Told['live'][number], 'id' | 'feet' | 'speed' | 'aloft'>
 export interface StrikePort {
-  localStrike?: Pick<ReturnType<typeof localStrike>, 'wantsStep' | 'step' | 'smash' | 'reset' | 'cancel'> & { readonly rupture?: boolean }
+  localStrike?: Pick<ReturnType<typeof localStrike>, 'wantsStep' | 'step' | 'smash' | 'reset' | 'cancel'> & { readonly rupture?: boolean; soles?(): readonly number[] | null }
   /** Ends the pose an arrival left the player in (homecoming.ts), if they are still in it and have no phone open. */
   rise?: () => void
 }
@@ -165,6 +165,11 @@ export function localStrike(
   return {
     tool: { name: 'Powered Strike', use: () => null },
     rupture,
+    /** Where they stand in the world, for the dust to leave them seen. Null aboard something. */
+    soles() {
+      const feet = me.feet
+      return feet && !feet.frame ? feet.at : null
+    },
     feedback(gapMs: number) {
       // Only the brief result ages on HUD frames. Neither the hold nor
       // the contact window advances until the mover replies.

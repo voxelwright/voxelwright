@@ -9,7 +9,7 @@ import type { Emote } from '../emotes.ts'
 import type { Input } from '../input.ts'
 import { BAYS, radial, type Radial } from '../radial.ts'
 import { cue as kitCue } from '../../kit/src/core/sound.ts'
-import { EMOTE_SVG, FLICK, handleWheelKey, TAB_HOLD_MS } from './weapons.ts'
+import { EMOTE_SVG, FLICK, handleWheelKey, pageKeys, TAB_HOLD_MS } from './weapons.ts'
 
 /** How far the mouse goes from the middle while the picture holds it, radians of turn, and the share of it where nothing is marked. */
 const REACH = 0.12, DEAD = REACH * 0.36
@@ -102,19 +102,21 @@ export function emoteWheel(o: {
     o.opening()
     build(emotes)
     open = true; byHold = hold; since = performance.now(); at = -1; aim = [0, 0]; from = null; moved = false
-    pie!.mark(-1); pie!.dot(null); pie!.show(true)
+    pie!.mark(-1); pie!.keys(pageKeys(o.input.device)); pie!.dot(null); pie!.show(true)
     for (const el of [o.root, html]) el.classList.add('choosing')
     kitCue('detent')
     // The keys and the mouse are the wheel's while it is open, as they are the weapon wheel's.
     leave = o.input.push({
       name: 'choosing', solid: true, every: true,
       key: (code, e) => {
-        // (Its own key again, after a tap left it open, puts it away.)
-        if (actions.matches('emotes', code)) { e.preventDefault(); if (!e.repeat && !byHold) close(); return true }
+        const isPad = o.input.device === 'pad'
+        // (Its own key again, after a tap left it open, puts it away. A pad's d-pad is the arrows here, and never that key.)
+        if (actions.matches('emotes', code) && !(isPad && code.startsWith('Arrow'))) { e.preventDefault(); if (!e.repeat && !byHold) close(); return true }
         return handleWheelKey(code, e, {
-          byHold, isPad: o.input.device === 'pad', count: BAYS,
+          byHold, isPad, count: BAYS,
           hasSlot: (i) => bays[i].length > 0,
           ensureMarked: () => { if (at < 0) step(1) },
+          turns: at >= 0 && bays[at].length > 1,
           point, step, cycle, close,
         })
       },
@@ -220,6 +222,7 @@ export function emoteWheel(o: {
     frame(touch) {
       // (Knocked down, killed, walked off: the body would refuse the choice, so the wheel goes.)
       if (open && (!o.input.live('choosing') || !o.ready())) close()
+      if (open) pie!.keys(pageKeys(o.input.device))
       const hide = !touch || !o.emotes().length || (!open && !o.ready())
       if (panel.hidden !== hide) panel.hidden = hide
     },

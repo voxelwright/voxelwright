@@ -118,14 +118,32 @@ export function evalSoftDepthFade(deltaZ: number, fadeDist: number): number {
  * behind a driven car is 6 m back, so the plume over its bonnet stays whole while what blows past the lens goes. */
 const LENS_GONE = 12, LENS_WHOLE = 45
 
-/** A broken wall's dust is gone when the eye touches it, and whole from this many cells off: the eye runs through it, and it is to be seen from there. */
-const BESIDE = 8
+/** A broken wall's dust is gone when the eye touches it, and whole from this many cells off: the eye runs through it, and it is to be seen from there. With
+ * less cover than `FAINT` left (or a fifth of its own, if that is less) it is not drawn. */
+const BESIDE = 4, FAINT = 0.14
 
 /** How much of a struck car's plume is left `gap` cells from the eye, 0 to 1 (#2504). */
 export function lensClear(gap: number): number {
   return evalSoftDepthFade(gap - LENS_GONE, LENS_WHOLE - LENS_GONE)
 }
 
+/** The chest and head of someone on foot: from and to how far over their soles, and half as wide, in cells. */
+const CHEST = 9, HEAD = 20, SHOULDER = 2.8
+
+/**
+ * How much of a broken wall's puff is left, 0 to 1, so that it does not stand before the chest and head of the runner the eye
+ * follows: none when they are well inside its disc, all when they are past its rim. `right`, `up` and `deep` are the puff's
+ * middle as the eye has it, the next three the runner's soles; behind them it may stand as it likes.
+ */
+export function besideRunner(right: number, up: number, deep: number, soleRight: number, soleUp: number, soleDeep: number, size: number): number {
+  if (!(deep > 0) || !(soleDeep > 1) || deep >= soleDeep) return 1
+  const k = deep / soleDeep, middle = (CHEST + HEAD) / 2, half = (HEAD - CHEST) / 2
+  const off = Math.hypot(Math.max(0, Math.abs(right - soleRight * k) - SHOULDER * k), Math.max(0, Math.abs(up - (soleUp + middle) * k) - half * k)) / Math.max(size, 1e-3)
+  return evalSoftDepthFade(off - 0.45, 0.33) ** 2
+}
+
+/** Added to the seed of a broken wall's puff, which the shader gives a body of its own: none of what it makes of a seed reads this bit. */
+export const WALL_DUST = 65536
 const MOST = 3072
 /** Maximum advected smoke-grid cells rendered per frame alongside particle puffs. */
 const GRID_PUFFS_MAX = 384
@@ -427,7 +445,10 @@ fn evalPuffFs(in: Out) -> PuffShade {
   if (frontZ >= sceneLinearZ) { discard; }
   let drift = vec2f(f32(seed & 15u), age * 2.4 + f32((seed >> 4u) & 15u));
   let billow = billowAt(in.uv, drift, seed);
-  let body = (1.0 - smoothstep(0.24, 0.88, r + (billow - 0.5) * 1.12)) * pow(max(1.0 - r, 0.0), 1.22);
+  // (A broken wall's small jets: fuller for their pixels and thinning over nearly all of the radius, so that many
+  // of them make one cloud and no rim of one shows in it.)
+  let body = select((1.0 - smoothstep(0.24, 0.88, r + (billow - 0.5) * 1.12)) * pow(max(1.0 - r, 0.0), 1.22),
+    (1.0 - smoothstep(0.0, 1.16, r + (billow - 0.5) * 1.28)) * (1.0 - smoothstep(0.66, 1.0, r)), in.more.y >= ${WALL_DUST}.0);
   if (body <= 0.004) { discard; }
   // Soft-particle C1-smooth depth fade proportional to puff radius eliminates hard wall/sidewalk billboard cuts
   // while capping back fadeDist so huge lingering clouds stay visible near walls (#1566).
@@ -633,11 +654,14 @@ export interface Puffs {
    */
   paint(at: readonly [number, number, number], vel: readonly [number, number, number], colour: readonly [number, number, number], cloud?: boolean): void
   /**
-   * One puff of a broken wall's dust, sent off at `vel` (cells a second) and slowed by the air within a fifth of a second
-   * (#2969). `size` is its first radius in cells, `grow` how much that gains a second, `life` its seconds (it thins from
-   * just past half of them) and `cover` how much it hides at its thickest. No wind: it is as often inside a building.
+   * One puff of a broken wall's dust, sent off at `vel` (cells a second) and slowed by the air, `drag` of its speed a second
+   * (4.5 if left out; #2969). It thins over nearly all of its radius, so that many small ones make one cloud. `size` is its first radius in cells, `grow` how much that gains a second, `life` its seconds (it thins from
+   * just past half of them) and `cover` how much it hides at its thickest: over 1 it gets a rim to see. `ahead` starts it so many seconds old, as a puff shows nothing at its very first; so old it is in the first frame that shows it, however slow that frame was. No wind: it is as
+   * often inside a building.
    */
-  roll(at: readonly [number, number, number], vel: readonly [number, number, number], colour: readonly [number, number, number], size: number, grow: number, life: number, cover: number): void
+  roll(at: readonly [number, number, number], vel: readonly [number, number, number], colour: readonly [number, number, number], size: number, grow: number, life: number, cover: number, ahead?: number, drag?: number): void
+  /** Whom `roll` leaves seen: asked each frame for the soles of the runner the eye follows, or null for nobody. Set once; `clear` leaves it. */
+  keepSeen(soles: () => ArrayLike<number> | null): void
   /** Tire smoke, dirt dust or wet road spray kicked up behind a sliding wheel (intensity 0 to 1; optional 4th colour component scales opacity/size for translucent wet spray). */
   tireSmoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number] | readonly [number, number, number, number]): void
   /** Exhaust puff, backfire flame flash on upshift / overrun, or blue-white nitrous boost flame burst. */
@@ -954,6 +978,11 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   const tone = new Float32Array(MOST * 4), seed = new Float32Array(MOST), late = new Float32Array(MOST), wind = new Float32Array(MOST)
   // 1: off a struck engine, so it clears as it nears the eye (`lensClear`). 2: a broken wall's (`roll`), which does so only close by.
   const offEngine = new Uint8Array(MOST)
+  /** How much each puff covers as the eye sees it, worked out once a frame. */
+  const seen = new Float32Array(MOST)
+  /** The batch a broken wall's puff is of: the world tells of a break between two frames, and the clock goes on before the next is drawn. `undrawn`: no frame has shown the newest batch yet. */
+  const batchOf = new Uint32Array(MOST)
+  let batch = 1, undrawn = false
   // The engine fire a glowing puff rides, and where that fire was when the puff started.
   const rides = new Array<FireSeat | null>(MOST).fill(null), rodeFrom = new Float64Array(MOST * 3)
   const fires: FireSeat[] = []
@@ -1081,7 +1110,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   }
 
   /** One puff. `out` is how fast it leaves `at`, in a direction of its own. */
-  const puff = (at: readonly [number, number, number], spread: number, out: number, up: number, o: { size: number; grow: number; life: number; heat: number; cool: number; rise: number; drag: number; colour: readonly [number, number, number]; cover: number; /** How far through its life it has come before it shows at all. */ late?: number; /** How strongly world wind pushes this puff (default 1). */ wind?: number; /** Initial horizontal drift added to velocity. */ drift?: readonly [number, number, number]; /** The engine fire it goes with for as long as it glows. */ fire?: FireSeat; /** Off a struck engine: it clears as it nears the eye. */ offEngine?: boolean; /** Off a broken wall: it clears only close by the eye. */ nearBy?: boolean }) => {
+  const puff = (at: readonly [number, number, number], spread: number, out: number, up: number, o: { size: number; grow: number; life: number; heat: number; cool: number; rise: number; drag: number; colour: readonly [number, number, number]; cover: number; /** How far through its life it has come before it shows at all. */ late?: number; /** How strongly world wind pushes this puff (default 1). */ wind?: number; /** Initial horizontal drift added to velocity. */ drift?: readonly [number, number, number]; /** The engine fire it goes with for as long as it glows. */ fire?: FireSeat; /** Off a struck engine: it clears as it nears the eye. */ offEngine?: boolean; /** Off a broken wall: it clears only close by the eye. */ nearBy?: boolean; /** So many seconds old at its start, to show at once. */ ahead?: number }) => {
     // What lasts has places of its own: a street on fire makes hundreds of flames a second, and they would take the
     // place of the smoke and dust over it within seconds.
     const i = o.life > LASTS ? lasting++ % KEPT : KEPT + (next++ % (MOST - KEPT))
@@ -1093,24 +1122,40 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     v0[i * 3] = dx * out + (o.drift?.[0] ?? 0)
     v0[i * 3 + 1] = dy * out + up + (o.drift?.[1] ?? 0)
     v0[i * 3 + 2] = dz * out + (o.drift?.[2] ?? 0)
-    size0[i] = size[i] = o.size; grow[i] = o.grow; life[i] = span[i] = o.life
+    size0[i] = size[i] = o.size; grow[i] = o.grow; span[i] = o.life; life[i] = o.life - (o.ahead ?? 0)
     heat0[i] = heat[i] = o.heat; cool[i] = o.cool; rise[i] = o.rise; drag[i] = o.drag
-    born[i] = billowsInst.clock
+    born[i] = billowsInst.clock - (o.ahead ?? 0)
     tone.set([o.colour[0], o.colour[1], o.colour[2], o.cover], i * 4)
-    seed[i] = Math.floor(Math.random() * 65536)
+    seed[i] = Math.floor(Math.random() * 65536) + (o.nearBy ? WALL_DUST : 0)
     late[i] = o.late ?? 0
     wind[i] = o.wind ?? 1
     rides[i] = o.fire ?? null
     offEngine[i] = o.offEngine ? 1 : o.nearBy ? 2 : 0
+    if (o.nearBy) { batchOf[i] = batch; undrawn = true }
     if (o.fire) { rodeFrom[i * 3] = o.fire.x; rodeFrom[i * 3 + 1] = o.fire.y; rodeFrom[i * 3 + 2] = o.fire.z }
     dirty = true
   }
+  let runner: (() => ArrayLike<number> | null) | null = null
+  /** Whether the eye follows a runner this frame, and where their soles are as it has them: to the right, up and deep. */
+  let follows = false, soleRight = 0, soleUp = 0, soleDeep = 0
+  const findRunner = (view: View) => {
+    const at = runner?.() ?? null, { eye, right, up, forward } = view
+    follows = at !== null
+    if (!at) return
+    const x = at[0] - eye[0], y = at[1] - eye[1], z = at[2] - eye[2]
+    soleRight = right[0] * x + right[1] * y + right[2] * z
+    soleUp = up[0] * x + up[1] * y + up[2] * z
+    soleDeep = forward[0] * x + forward[1] * y + forward[2] * z
+  }
   /** Its cover as the eye sees it: the car's own plume is not drawn across the lens. */
-  const coverSeen = (i: number, eye: ArrayLike<number>): number => {
+  const coverSeen = (i: number, view: View): number => {
     const cover = tone[i * 4 + 3]
     if (!offEngine[i]) return cover
-    const gap = Math.hypot(p[i * 3] - eye[0], p[i * 3 + 1] - eye[1], p[i * 3 + 2] - eye[2])
-    return cover * (offEngine[i] === 2 ? evalSoftDepthFade(gap - size[i], BESIDE) : lensClear(gap - size[i] * 0.5))
+    const { eye, right, up, forward } = view, x = p[i * 3] - eye[0], y = p[i * 3 + 1] - eye[1], z = p[i * 3 + 2] - eye[2], gap = Math.hypot(x, y, z)
+    if (offEngine[i] !== 2) return cover * lensClear(gap - size[i] * 0.5)
+    const near = cover * evalSoftDepthFade(gap - size[i], BESIDE)
+    if (!follows || !(near > 0)) return near
+    return near * besideRunner(right[0] * x + right[1] * y + right[2] * z, up[0] * x + up[1] * y + up[2] * z, forward[0] * x + forward[1] * y + forward[2] * z, soleRight, soleUp, soleDeep, size[i])
   }
   const TWO_HUNDRED_PI = 200 * Math.PI
   const syncPuffs = (clock: number, tickAttached: boolean) => {
@@ -1435,10 +1480,13 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       if (cloud) puff(at, 1.5, rnd(1, 3), rnd(0, 2), { size: rnd(2, 3), grow: rnd(2.5, 4), life: rnd(0.55, 0.85), heat: 0, cool: 0, rise: 1, drag: 3, colour, cover: 0.24, wind: 0 })
       else puff(at, 0.3, 0, 0, { size: rnd(0.6, 1), grow: rnd(2.5, 4), life: rnd(0.28, 0.45), heat: 0, cool: 0, rise: 0.5, drag: 4, colour, cover: 0.42, wind: 0, drift: [vel[0] * 0.3, vel[1] * 0.3, vel[2] * 0.3] })
     },
-    roll(at, vel, colour, size, grow, life, cover) {
+    roll(at, vel, colour, size, grow, life, cover, ahead = 0, drag = 4.5) {
       if (worldRate <= 0) return
-      puff(at, 0.5, 2, 0, { size: size * rnd(0.85, 1.15), grow, life, heat: 0, cool: 0, rise: 1, drag: 4.5, colour, cover, wind: 0, drift: vel, nearBy: true })
+      puff(at, 0.5, 2, 0, { size: size * rnd(0.85, 1.15), grow, life, heat: 0, cool: 0, rise: 1, drag, colour, cover, wind: 0, drift: vel, nearBy: true, ahead })
+      // (To be drawn this very frame, though nothing else may be in the air.)
+      if (ahead > 0) live = Math.max(live, 1)
     },
+    keepSeen(soles) { runner = soles },
     tireSmoke(at, vel, intensity, colour = [0.84, 0.86, 0.9]) {
       if (worldRate <= 0) return
       const k = Math.max(0, Math.min(1, intensity))
@@ -1757,7 +1805,16 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       const h = Number.isFinite(dt) && dt > 0 ? dt : 0
       recenterEpoch++
       if (grid && solidSampler && h > 0) grid.step(h, 6, 0)
+      const was = billowsInst.clock
       billowsInst.step(h)
+      // A broken wall's dust is as old in the first frame that shows it as it was made, however long that frame took: after
+      // a slow one its short puffs would be seen only as they fade.
+      if (undrawn && h > 0) {
+        const on = billowsInst.clock - was
+        for (let i = 0; i < MOST; i++) if (offEngine[i] === 2 && batchOf[i] === batch) born[i] += on
+        undrawn = false
+        batch++
+      }
       if (h > 0) {
         for (let k = fires.length - 1; k >= 0; k--) {
           if (fires[k].fed === steps) continue
@@ -1795,8 +1852,13 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       const az = Math.floor(view.eye[2] / 64) * 64
       // The furthest first: each covers what is behind it.
       let n = 0
+      findRunner(view)
+      if (undrawn) { undrawn = false; batch++ }
       for (let i = 0; i < MOST; i++) {
         if (life[i] <= 0 || jetCovered(i)) continue
+        // (Next to nothing is left of it, by the eye or before the runner, and its pixels would be paid for all the same.)
+        const cover = seen[i] = coverSeen(i, view)
+        if (offEngine[i] === 2 && cover * (1 - evalSoftDepthFade(1 - life[i] / span[i] - 0.55, 0.45)) < Math.min(FAINT, tone[i * 4 + 3] * 0.2)) continue
         far[i] = (p[i * 3] - view.eye[0]) * view.forward[0] + (p[i * 3 + 1] - view.eye[1]) * view.forward[1] + (p[i * 3 + 2] - view.eye[2]) * view.forward[2]
         order[n++] = i
       }
@@ -1806,7 +1868,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         for (let k = 0; k < n; k++) {
           const i = order[k], o = k * EACH
           packed[o] = p[i * 3] - ax; packed[o + 1] = p[i * 3 + 1] - ay; packed[o + 2] = p[i * 3 + 2] - az; packed[o + 3] = size[i]
-          packed[o + 4] = tone[i * 4]; packed[o + 5] = tone[i * 4 + 1]; packed[o + 6] = tone[i * 4 + 2]; packed[o + 7] = coverSeen(i, view.eye)
+          packed[o + 4] = tone[i * 4]; packed[o + 5] = tone[i * 4 + 1]; packed[o + 6] = tone[i * 4 + 2]; packed[o + 7] = seen[i]
           packed[o + 8] = heat[i]; packed[o + 9] = seed[i]; packed[o + 10] = 1 - life[i] / span[i]; packed[o + 11] = late[i] === ATTACHED_JET ? 0 : late[i]
         }
         device.queue.writeBuffer(instances, 0, packed, 0, n * EACH)
@@ -1845,7 +1907,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           if (tag < MOST) {
             const i = tag
             packed[o] = p[i * 3] - ax; packed[o + 1] = p[i * 3 + 1] - ay; packed[o + 2] = p[i * 3 + 2] - az; packed[o + 3] = size[i]
-            packed[o + 4] = tone[i * 4]; packed[o + 5] = tone[i * 4 + 1]; packed[o + 6] = tone[i * 4 + 2]; packed[o + 7] = coverSeen(i, view.eye)
+            packed[o + 4] = tone[i * 4]; packed[o + 5] = tone[i * 4 + 1]; packed[o + 6] = tone[i * 4 + 2]; packed[o + 7] = seen[i]
             packed[o + 8] = heat[i]; packed[o + 9] = seed[i]; packed[o + 10] = 1 - life[i] / span[i]; packed[o + 11] = late[i] === ATTACHED_JET ? 0 : late[i]
           } else {
             const g = tag - MOST
