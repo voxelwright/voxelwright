@@ -6,6 +6,8 @@
 //   - each of its weapons is taken by one number, one hold of Tab and a flick, or by touch one flick of the tool key;
 //   - every picture and word is inside its own bay's glass, and the display's lines are inside it and clear of each other;
 //   - Experimental adds a second page, turned to and back from the hub, and the wheel opens on the first again;
+//   - on a desk the hub names what turns the page (#3317): the keys bound now, a pad's d-pad once a pad is used, nothing by
+//     touch or with one page; each one it names turns the page with the wheel held, latched, and a bay pointed at;
 //   - every LED is there at rest, and only the bay held and the bay marked are lit;
 //   - in all seven enclosures a lit bay's name stands 4.5:1 off the glow behind it.
 //
@@ -33,6 +35,7 @@ const HARNESS = `<!doctype html>
   import { input } from '/page/input.ts'
   import { realmControls } from '/page/realm-ui.ts'
   import { playHud } from '/page/play-hud.ts'
+  import { actions } from '/page/actions.ts'
   const controls = input(document.getElementById('c'), { phone: matchMedia('(pointer: coarse)').matches })
   const watchers = new Set(), tools = ${JSON.stringify(TOOLS)}
   let hour = 12, tool = 0
@@ -44,6 +47,14 @@ const HARNESS = `<!doctype html>
   const wand = { held: false }
   const hud = playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true, wand, experimental: false })
   window.__hud = hud
+  window.__bind = (id, code) => { const done = actions.rebind(id, code); if (!done.ok) throw new Error(done.reason) }
+  window.__unbind = () => actions.reset()
+  // A standard pad: \`__pad(15)\` presses and lets go of button 15.
+  const pad = { index: 0, connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }
+  window.__pad = (button) => {
+    if (!navigator.getGamepads?.()[0]) { navigator.getGamepads = () => [pad]; dispatchEvent(Object.assign(new Event('gamepadconnected'), { gamepad: pad })); controls.poll(0.016) }
+    for (const down of [true, false]) { pad.buttons[button] = { pressed: down, value: Number(down) }; controls.poll(0.016) }
+  }
   window.__tool = () => wand.held ? 'Wand' : tools[tool] ?? '${FISTS}'
   window.__take = (name) => { wand.held = false; tool = tools.indexOf(name) }
   window.__tick = () => { for (const fn of watchers) fn(16) }
@@ -74,17 +85,27 @@ const layout = (page) => page.evaluate(() => {
     if (name.scrollWidth > name.clientWidth + 1) out.push(`${slot.ariaLabel}: the name is cut short`)
   }
   const hole = wheel.querySelector('.hole')
+  const caps = [...wheel.querySelectorAll('.middle .hub-cap')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect())
   const lines = ['.word', '.ammo', '.hub-ic svg', '.cat', '.var .of'].map((sel) => [sel, wheel.querySelector(`.middle ${sel}`)]).filter(([, el]) => el?.checkVisibility() && (el.tagName === 'svg' || el.textContent)).map(([sel, el]) => {
     if (el.tagName === 'svg') return [sel, ink(el)]
     const range = document.createRange(); range.selectNodeContents(el); return [sel, range.getBoundingClientRect()]
-  })
+  }).sort((a, b) => a[1].top - b[1].top)
   for (const [k, [sel, r]] of lines.entries()) {
     if (!corners(r).every(([x, y]) => inside(hole, x, y))) out.push(`hub ${sel} leaves the display`)
     if (k && lines[k - 1][1].bottom > r.top + 1.5) out.push(`hub ${lines[k - 1][0]} lies on ${sel}`)
+    for (const c of caps) if (c.left < r.right && r.left < c.right && c.top < r.bottom - r.height * 0.15 && r.top + r.height * 0.15 < c.bottom) out.push(`a key lies on hub ${sel}`)
   }
+  for (const c of caps) if (!corners(c).every(([x, y]) => inside(hole, x, y))) out.push(`a key leaves the display (${corners(c).map(([x, y]) => inside(hole, x, y) ? 'in' : 'out').join(' ')}, ${Math.round(c.width)} px)`)
   return out
 })
 const state = (page) => page.evaluate(() => ({ open: window.__hud.choosing, tool: window.__tool() }))
+/** What the hub says turns the page, back and on: a key's legend, or the lit arm of a d-pad. */
+const keys = (page) => page.evaluate(() => [...document.querySelectorAll('#realm .wheel.had .hub-arrow')].flatMap((b) => {
+  const cap = b.querySelector('.hub-cap')
+  if (!cap?.checkVisibility()) return []
+  const arm = cap.querySelector('svg path:last-child')?.getBBox()
+  return [arm ? (arm.x < 8 ? 'pad left' : 'pad right') : cap.textContent]
+}))
 const names = (page) => page.evaluate(() => [...document.querySelectorAll('#realm .wheel.had .slot:not(.empty) .name')].map((e) => e.textContent))
 const lights = (page) => page.evaluate(() => { const w = document.querySelector('#realm .wheel.had'), at = (cls) => [...w.querySelectorAll('.led')].flatMap((e, i) => (e.classList.contains(cls) ? [i] : [])); return { all: w.querySelectorAll('.led').length, on: at('on'), mine: at('mine') } })
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
@@ -241,6 +262,52 @@ try {
     await page.waitForTimeout(40)
     check(same(await names(page), [...ARSENAL]), 'and back')
     await open(false)
+
+    // What the hub says turns the page (#3317).
+    if (screen.phone) {
+      await page.touchscreen.tap(...await centre(page, '#realm .toolkey')); await page.waitForTimeout(60)
+      check((await state(page)).open && same(await keys(page), []), `by touch the hub names no key (${await keys(page)})`)
+      await open(false)
+    } else {
+      const turned = async (press) => { const was = await names(page); await press(); await page.waitForTimeout(40); return !same(await names(page), was) }
+      const says = async (want, what) => { await page.waitForTimeout(40); const now = await keys(page), off = await layout(page); check(same(now, want) && off.length === 0, `${what}: ${now.join(' and ') || 'no key'}${off.length ? `: ${off.join('; ')}` : ''}`) }
+      const press = (code) => () => page.keyboard.press(code)
+      await page.mouse.move(screen.width / 2, screen.height / 2)
+      await page.keyboard.down('Tab')
+      await page.waitForFunction(() => window.__hud.choosing, null, { timeout: 5000 })
+      await says(['Q', 'E'], 'with the wheel held, the hub names the keys')
+      check(await turned(press('KeyE')) && await turned(press('KeyQ')), 'and both turn the page')
+      await page.mouse.move(screen.width / 2 + 1, screen.height / 2); await page.mouse.move(screen.width / 2 + 200, screen.height / 2, { steps: 4 })
+      check(same((await lights(page)).on, [2]) && await turned(press('KeyQ')) && await turned(press('KeyE')), 'and with a bay pointed at')
+      await page.keyboard.press('Escape'); await page.keyboard.up('Tab')
+
+      // (A number and an arrow mean something else on the wheel: bound to the page, they are the page's.)
+      for (const [back, on, legends] of [['KeyZ', 'KeyU', ['Z', 'U']], ['PageUp', 'PageDown', ['PgUp', 'PgDn']], ['Numpad4', 'ShiftRight', ['Num 4', 'R-Shift']], ['ArrowLeft', 'ArrowRight', ['←', '→']], ['Digit2', 'Digit3', ['2', '3']]]) {
+        await page.evaluate(([back, on]) => { window.__unbind(); window.__bind('wand', back); window.__bind('interact', on) }, [back, on])
+        await open(true)
+        await says(legends, `bound to ${back} and ${on}`)
+        if (back === 'PageUp') await shot('long-keys')
+        const went = await turned(press(on))
+        await says(legends, 'and on the experimental page')
+        check(went && await turned(press(back)) && (await state(page)).open, 'and those turn it')
+        if (back === 'KeyZ') check(!(await turned(press('KeyE'))) && !(await turned(press('KeyQ'))), 'and E and Q no longer do')
+        await open(false)
+      }
+      await page.evaluate(() => window.__unbind())
+
+      await page.evaluate(() => window.__pad(4)); await page.waitForTimeout(40)
+      await says(['pad left', 'pad right'], 'opened by a pad')
+      await shot('pad')
+      check(await turned(() => page.evaluate(() => window.__pad(15))) && await turned(() => page.evaluate(() => window.__pad(14))), 'and the d-pad turns the page')
+      await page.keyboard.press('ShiftLeft')
+      await says(['Q', 'E'], 'a key pressed with the wheel still open')
+      await page.evaluate(() => window.__pad(12))
+      await says(['pad left', 'pad right'], 'and the pad again')
+      await open(false); await page.keyboard.press('ShiftLeft')
+      await page.evaluate(() => window.__hud.setExperimental(false)); await open(true)
+      await says([], 'with one page')
+      await open(false); await page.evaluate(() => window.__hud.setExperimental(true))
+    }
     await page.evaluate(() => { window.__take('Lightsaber'); window.__hud.setExperimental(false) })
     check(ARSENAL.includes((await state(page)).tool), `switched off, nothing experimental stays in hand (${(await state(page)).tool})`)
     check(errors.length === 0, `no page errors${errors.length ? `: ${errors.join('; ')}` : ''}`)

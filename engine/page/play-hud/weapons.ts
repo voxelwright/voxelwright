@@ -4,7 +4,8 @@ import type { Offer } from "../link.ts"
 import { actions } from "../actions.ts"
 import { PEDAL_ICONS } from "../pedal-icons.ts"
 import { RADIO_WAVE } from "../radio-tuner.ts"
-import { toolIcon } from "../radial.ts"
+import { PAD, type Device } from "../input.ts"
+import { toolIcon, type HubKey } from "../radial.ts"
 import type { HudModeId, ShooterTelemetry, ZoomStage } from "../hud-shell.ts"
 
 /** The code a pad's LB sends (gamepad.ts): it opens the tool wheel, and again picks, with no key to hold. */
@@ -15,6 +16,16 @@ export const TAB_HOLD_MS = 180
 export const FLICK = 26
 /** Non-weapon tools that target screen center (`march.pick(view)`) and keep the center aiming dot visible (#1269). */
 export const AIMED_SPELL_TOOLS: ReadonlySet<string> = new Set(['Fireball', 'Torch'])
+
+/** A d-pad with one arm lit, the other three faint. */
+const dpad = (arm: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill-opacity=".32" d="M8.5 2h7v6.5H22v7h-6.5V22h-7v-6.5H2v-7h6.5z"/><path d="${arm}"/></svg>`
+const DPAD_BACK: HubKey = { name: PAD.left, icon: dpad('M2 8.5h6.5L12 12l-3.5 3.5H2z') }, DPAD_ON: HubKey = { name: PAD.right, icon: dpad('M22 8.5h-6.5L12 12l3.5 3.5H22z') }
+/** What turns a wheel's page back and on (`handleWheelKey` below), for its hub to show (#3317). By touch the hub itself is tapped: none. */
+export function pageKeys(device: Device | undefined): readonly [HubKey, HubKey] | null {
+  if (device === 'touch') return null
+  if (device === 'pad') return [DPAD_BACK, DPAD_ON]
+  return [{ name: actions.glyph('wand', 'keyboard') }, { name: actions.glyph('interact', 'keyboard') }]
+}
 
 /** Handles a keydown while the radial weapon wheel's `choosing` mode is on top of the input stack. */
 export function handleWheelKey(
@@ -29,6 +40,8 @@ export function handleWheelKey(
     readonly point: (slot: number) => void
     readonly step: (delta: number) => void
     readonly cycle: (delta: number) => void
+    /** Whether there is another page (or emote in the bay) to turn to: the hub shows its keys then. */
+    readonly turns: boolean
     readonly close: (pick?: boolean) => void
   },
 ): boolean {
@@ -40,17 +53,22 @@ export function handleWheelKey(
     return true
   }
   if (e.repeat) return true
+  // A pad's d-pad is the arrows here (input.ts `nav`): left and right turn the page (or go through an emote bay's
+  // emotes), up and down go round the bays.
+  if (ops.isPad && (code === 'ArrowRight' || code === 'ArrowLeft')) { ops.ensureMarked(); ops.cycle(code === 'ArrowRight' ? 1 : -1); return true }
+  if (ops.isPad && (code === 'ArrowDown' || code === 'ArrowUp')) { ops.step(code === 'ArrowDown' ? 1 : -1); return true }
+  // interact / wand turn the page, or go through an emote bay's emotes. They come before the numbers and the arrows, which
+  // a player may have bound them to: a key the hub shows does what it shows (#3317).
+  const by = actions.matches('interact', code) ? 1 : actions.matches('wand', code) ? -1 : 0
+  if (by && ops.turns) { ops.cycle(by); return true }
   // 1 to 8: the slot of that number (an empty one is no choice).
   const d = /^Digit([1-8])$/.exec(code)
   const pickSlot = d ? Number(d[1]) - 1 : -1
   if (pickSlot >= 0 && pickSlot < ops.count && ops.hasSlot(pickSlot)) { ops.point(pickSlot); ops.close(true); return true }
-  // A pad's d-pad is the arrows here (input.ts `nav`): left and right turn the page (or go through an emote bay's
-  // emotes), up and down go round the bays.
-  if (ops.isPad && (code === 'ArrowRight' || code === 'ArrowLeft')) { ops.ensureMarked(); ops.cycle(code === 'ArrowRight' ? 1 : -1); return true }
   if (code === 'ArrowRight' || code === 'ArrowDown') { ops.step(1); return true }
   if (code === 'ArrowLeft' || code === 'ArrowUp') { ops.step(-1); return true }
-  // interact / wand turn the page, or go through an emote bay's emotes.
-  if (actions.matches('interact', code) || actions.matches('wand', code)) { ops.cycle(actions.matches('interact', code) ? 1 : -1); return true }
+  // (With one page they go round the bays.)
+  if (by) { ops.cycle(by); return true }
   // A pad's LB again takes what is marked; nothing marked, the wheel goes as it was.
   if (code === TOOL_WHEEL) { ops.close(true); return true }
   if (actions.matches('jump', code)) { e.preventDefault(); return true }
