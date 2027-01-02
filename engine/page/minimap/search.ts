@@ -767,6 +767,7 @@ export function createMapSearch(s: MapShared) {
     s.searchResults = items
     s.searchTotal = total
     s.searchCommitted = true
+    s.forgetPointed()
     s.searchOpen = true
     s.activeRowIndex = -1
     s.wmRoot.classList.remove('search-tall')
@@ -823,10 +824,9 @@ export function createMapSearch(s: MapShared) {
       s.searchAnchor = null
       s.searchCamAnchor = null
       s.selectedSearchPoiId = null
-      s.hoveredSearchPoiId = null
       s.renderedClusters = []
-      s.hoveredCluster = null
       s.activeRowIndex = -1
+      s.forgetPointed()
     }
     syncSearchUi()
     if (restorePlayFocus) s.wmVisitBtn.focus({ preventScroll: true })
@@ -868,6 +868,7 @@ export function createMapSearch(s: MapShared) {
     s.searchResults = []
     s.searchTotal = 0
     s.renderedClusters = []
+    s.forgetPointed()
     s.searchOpen = true
     s.activeRowIndex = -1
     s.searchAnchor = getSearchAnchor(false)

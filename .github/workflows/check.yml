@@ -369,7 +369,7 @@ jobs:
       - run: npm --prefix engine ci --ignore-scripts
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
       - run: node engine/core/build.ts --fast
-      - run: npm --prefix engine run check -- --only drive-feedback,crowd-wiring,ped-stuck-sunk,ped-yield-car,combat-bone-panic,neighborhood,specialist-npcs,street-goods,street-slices,prop-breakage,planter-breakage,street-furniture,stunts-delivery-regressions,traffic-ai,traffic-impact,parked-kerb,traffic-drivers,drawn-cars,traffic-dead-end,traffic-turning,traffic-ahead,traffic-crossing,traffic-junctions,street-macro,street-soa,street-road-ask,street-car-detail,cable-overlap,placed-things,skin-clip,daylight-beams,zero-voxel-cars,light-budget,brake-lamps,pipeline-registry,reflected-people
+      - run: npm --prefix engine run check -- --only drive-feedback,crowd-wiring,ped-stuck-sunk,ped-yield-car,combat-bone-panic,neighborhood,specialist-npcs,street-goods,street-slices,prop-breakage,planter-breakage,street-furniture,stunts-delivery-regressions,traffic-ai,traffic-impact,parked-kerb,traffic-drivers,drawn-cars,traffic-dead-end,traffic-turning,traffic-ahead,traffic-crossing,traffic-junctions,street-macro,street-soa,street-road-ask,street-car-detail,parked-car-stays,cable-overlap,placed-things,skin-clip,daylight-beams,zero-voxel-cars,light-budget,brake-lamps,pipeline-registry,reflected-people
 
   # TypeScript only: no install scripts and no Playwright browser download.
   engine-types:
@@ -416,6 +416,8 @@ jobs:
       - run: node --test test/sf-overlay-modules.mjs
       # Where friends and the player's own car stand on the maps, and where someone may be set down beside a friend (#2447).
       - run: node ../games/voxels-world/test/map-people.mjs
+      # A place on the full map is picked by its name as by its pin, and the phone's clock agrees with Settings' (#3160).
+      - run: node --test test/map-names.ts test/clock-hour.ts
       # The character shader's structure (no entry point calls another: that broke every drawn person, #2447) and its packs.
       - run: node ../kits/test/character-skin.mjs
       # A check script no runner runs is a check nobody runs (#783, #801), and the static player / SF --no-bundle import-graph guards (#3004).

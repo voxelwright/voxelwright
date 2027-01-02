@@ -5,6 +5,7 @@ import type { Offer } from "../link.ts"
 import { getGlobalEngine, type HudOptions } from "./context.ts"
 import type { QuickMenuActions } from "./weapons.ts"
 import { passiveMode, passiveTag } from "../passive.ts"
+import { clockHour } from "../weather.ts"
 
 export const formatQuickHour = (h: number | null | undefined): string => {
   if (h === null || h === undefined || !Number.isFinite(h)) return '--:--'
@@ -222,7 +223,7 @@ export function quickMenu(
     const eng = getGlobalEngine()
     const sky = eng?.realmControls?.sky
     const raining = sky?.weather === 'rain', shared = sky?.shared === true
-    const clockText = formatQuickHour(sky?.hour)
+    const clockText = formatQuickHour(sky && clockHour(sky.hour))
     const bindPill = actions.glyph('quickMenu', dev)
     const summonGlyph = actions.glyph('grab', 'keyboard')
     const canSummon = quickActions.canSummonCar ? quickActions.canSummonCar() : true
@@ -354,7 +355,7 @@ export function quickMenu(
     if (quickActions.stepHour) quickActions.stepHour(delta)
     else {
       const sky = getGlobalEngine()?.realmControls?.sky
-      if (sky) sky.glide((sky.hour ?? 12) + delta)
+      if (sky) sky.glide(clockHour(sky.hour) + delta)
     }
     syncQuickWorld(true)
   }

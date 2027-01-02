@@ -70,7 +70,7 @@ function page(hash = '') {
   const march = new Proxy({ lookTheme: 'natural', motionBlur: 0, setLookTheme: t => { done.push(`look ${t}`); return t } },
     { get: (o, k) => k in o ? o[k] : /^set|^push/.test(String(k)) ? nothing : null })
   const loop = createPillarsLoop({
-    gpu: { device: {}, format: 'bgra8unorm' }, march, tempo, moving: new Map(), folkSeen: new Map(), limbs: {}, limp: new Set(),
+    gpu: { device: {}, format: 'bgra8unorm' }, march, tempo, moving: new Map(), folkSeen: new Map(), limbs: {},
     world: { done: () => edits, editsFromSnapshot: e => e, onPillarEvents: null },
     core: { world_kind: () => 0, ground_at: () => 0 }, hud: { notice: text => notices.push(text) },
     staff: { held: false, gun: null }, alive: { riding: null, inside: false, where: () => null },

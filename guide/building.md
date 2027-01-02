@@ -71,8 +71,17 @@ It looks in `~/.t3/worktrees/voxelwright` for worktrees of the checkout (set `VI
 
 - It has no modified files, and no untracked files apart from `node_modules`, `dist`, `target`, `.venv` and `__pycache__`.
 - Its HEAD is merged into origin/main, or its branch is gone on the remote, or it is on a pushed branch and nothing in it changed for 3 days.
-- Nothing in it changed in the last 2 hours.
+- Nothing in it changed in the last 2 hours. Its own `HEAD`, `index` and `logs/HEAD` in git count too, so a recent checkout or reset keeps it.
 - It is not under `feature-450-*`, not locked, and no running process has a file or working directory inside it.
+
+For the first 2 hours after a boot the script removes nothing and only checks the disk: files aged while the machine was off, and agents have not reopened their worktrees yet. Set `VILLAGE_BOOT_GRACE_S` to change that time (in seconds, default `7200`, `0` turns it off).
+
+Lock a worktree that should outlive its branch or sit idle for long:
+
+```sh
+git worktree lock --reason "lead thread" <path>     # never removed while locked
+git worktree unlock <path>                          # back to the rules above
+```
 
 If the script cannot check file times, it counts the worktree as changed and keeps it. A HEAD that no branch contains is kept as `refs/backup/wt-<name>` first. Below 60 GiB free it logs a disk alarm. Each removal and disk alarm is logged to `~/.village/hygiene.log`. `scripts/hygiene.test.mjs` tries it on a throwaway repository and runs in `npm run check` as `hygiene`.
 

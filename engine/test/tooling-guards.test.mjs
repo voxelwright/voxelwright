@@ -13,6 +13,7 @@ import { dirname, join, resolve } from 'node:path'
 import { Writable } from 'node:stream'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createContext, runInContext } from 'node:vm'
 import { brotliCompressSync } from 'node:zlib'
 import ts from 'typescript'
 import { LANDMARK_STUB_STEP } from '../page/bay/landmark-demand.ts'
@@ -33,11 +34,13 @@ import { shaderTools } from '../studio/shader.ts'
 import { paceExtension } from '../page/pace-probe.ts'
 import { createRaceTuner, raceTunerExtension } from '../page/race-tuner.ts'
 import { streamExtension } from '../page/stream-probe.ts'
+import * as agentBridge from '../page/studio/agent-bridge.ts'
 import { StudioExtensionRegistry } from '../page/studio/ext.ts'
 import { registerBuiltInExtensions } from '../page/studio/extensions.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
+import * as kit from './kit.mjs'
 import { PRESETS, captureArgs } from '../perf/ab-lib.mjs'
 import { LAPS, PLAY_GATE_FLAGS, PLAY_GATE_USAGE, buildFrameSeries, faultRecord, probeOwnerScreen, validatePlayGateArgs, writeFrameSeries } from './play-gate.mjs'
 import { boundTo } from './lib/bound-city.ts'
@@ -842,8 +845,8 @@ test('the flags play-gate accepts are the ones its code reads, each of its kind 
   const gate = calls('engine/test/play-gate.mjs')
   assert.ok(gate.length > 50, `${gate.length} calls`)
   assert.deepEqual(gate.filter((call) => !call.name), [], 'a flag read by a name this test cannot see')
-  // kit.mjs reads `only` for the check runners alone.
-  const kit = calls('engine/test/kit.mjs').filter((call) => call.name && call.name !== 'only')
+  // kit.mjs reads `only` for the check runners alone, and `dist` and `no-build` for the checks that build SF (`sfDistTarget`).
+  const kit = calls('engine/test/kit.mjs').filter((call) => call.name && !['only', 'dist', 'no-build'].includes(call.name))
   const valued = new Set([...gate, ...kit].filter((call) => call.how === 'arg').map((call) => call.name))
   const used = new Set([...gate, ...kit].map((call) => call.name))
   for (const [, name] of read('engine/test/play-gate.mjs').matchAll(/a\.startsWith\('--([\w-]+)='\)/g)) { valued.add(name); used.add(name) }
@@ -2969,4 +2972,480 @@ test('ffi-abi names the slim browser wasm it found by itself, and how to renew i
   const named = run(3600, '--browser-wasm', slim)
   assert.doesNotMatch(named, older)
   assert.doesNotMatch(named, rebuild)
+})
+
+/** An engine folder whose dist-sf is a link, as in a linked worktree, and an empty folder for temporary builds. */
+function linkedEngine(t) {
+  const root = scratch(t), base = join(root, 'engine'), tmpBase = join(root, 'tmp'), main = join(root, 'main-dist-sf')
+  for (const dir of [base, tmpBase, main]) mkdirSync(dir)
+  writeFileSync(join(main, 'kept'), 'the main checkout\'s build')
+  symlinkSync(main, join(base, 'dist-sf'))
+  return { root, base, tmpBase, main }
+}
+
+test('sfDistTarget builds SF beside a linked dist-sf, and leaves every other choice as it was (#3004)', (t) => {
+  const log = t.mock.method(console, 'log', () => {})
+  const { base, tmpBase, main, root } = linkedEngine(t)
+  const target = (options) => { const { dist, temporary } = kit.sfDistTarget('street', { base, tmpBase, explicit: null, noBuild: false, ...options }); return [dist, temporary] }
+  const real = join(root, 'real'), missing = join(root, 'missing')
+  mkdirSync(join(real, 'dist-sf'), { recursive: true })
+  mkdirSync(missing)
+  assert.deepEqual(target({ base: real }), [join(real, 'dist-sf'), false])
+  assert.deepEqual(target({ base: missing }), [join(missing, 'dist-sf'), false])
+  assert.deepEqual(target({ noBuild: true }), [join(base, 'dist-sf'), false])
+  assert.deepEqual(target({ explicit: 'custom-dist' }), [join(base, 'custom-dist'), false])
+  // (A link the caller names is sf/build.ts's to refuse.)
+  assert.deepEqual(target({ explicit: 'dist-sf' }), [join(base, 'dist-sf'), false])
+  assert.deepEqual(readdirSync(tmpBase), [])
+  assert.equal(log.mock.callCount(), 0)
+
+  const exits = process.listenerCount('exit')
+  const made = kit.sfDistTarget('../Odd Tag', { base, tmpBase, explicit: null, noBuild: false })
+  assert.equal(made.temporary, true)
+  assert.equal(dirname(made.dist), tmpBase)
+  assert.match(made.dist, /\/vw-oddtag-dist-\w+$/)
+  assert.ok(statSync(made.dist).isDirectory())
+  assert.equal(log.mock.callCount(), 1)
+  assert.ok(log.mock.calls[0].arguments[0].includes(made.dist))
+  writeFileSync(join(made.dist, 'built'), '')
+  made.cleanup()
+  made.cleanup()
+  assert.deepEqual(readdirSync(tmpBase), [])
+  assert.equal(process.listenerCount('exit'), exits)
+  const nameless = kit.sfDistTarget('//', { base, tmpBase, explicit: null, noBuild: false })
+  assert.match(nameless.dist, /\/vw-sf-dist-\w+$/)
+  nameless.cleanup()
+  assert.deepEqual(readdirSync(main), ['kept'])
+})
+
+test('a temporary SF build goes with its process, whichever way that exits (#3004)', (t) => {
+  const { base, tmpBase } = linkedEngine(t)
+  for (const [end, status] of [['', 0], ['process.exit(3)', 3], ['throw Error("broke")', 1]]) {
+    const run = node(['--input-type=module', '-e', `
+      import { existsSync } from 'node:fs'
+      import { sfDistTarget } from ${JSON.stringify(pathToFileURL(join(ROOT, 'engine/test/kit.mjs')).href)}
+      const { dist } = sfDistTarget('child', ${JSON.stringify({ base, tmpBase, explicit: null, noBuild: false })})
+      console.log('there', existsSync(dist))
+      ${end}`])
+    assert.equal(run.status, status, run.stderr)
+    assert.match(run.stdout, /there true/)
+    assert.deepEqual(readdirSync(tmpBase), [], end || 'ran out')
+  }
+})
+
+test('street and sf-hud build SF beside a linked dist-sf, and remove it after a failure or a signal (#3004)', async (t) => {
+  // A checkout of links with its own copies of the two checks and of kit.mjs. Its sf/build.ts stands in: it says where it
+  // was told to build, then fails or waits, so neither check gets as far as a browser.
+  const { root, base, tmpBase, main } = linkedEngine(t)
+  const own = { engine: ['sf', 'test', 'dist-sf'], 'engine/sf': ['build.ts'], 'engine/test': ['kit.mjs', 'street.mjs', 'sf-hud.mjs'] }
+  for (const [from, names] of Object.entries(own)) {
+    mkdirSync(join(root, from), { recursive: true })
+    for (const name of readdirSync(join(ROOT, from))) if (!names.includes(name)) symlinkSync(join(ROOT, from, name), join(root, from, name))
+  }
+  symlinkSync(join(ROOT, 'services'), join(root, 'services'))
+  for (const name of own['engine/test']) copyFileSync(join(ROOT, 'engine/test', name), join(base, 'test', name))
+  const told = join(root, 'told')
+  writeFileSync(join(base, 'sf/build.ts'), `import { writeFileSync } from 'node:fs'
+    const out = process.argv[process.argv.indexOf('--out') + 1]
+    writeFileSync(out + '/half-built', '')
+    writeFileSync(${JSON.stringify(told)}, out)
+    if (process.env.STAND_IN_WAITS) setTimeout(() => {}, 60_000)
+    else { console.error('the stand-in build fails'); process.exitCode = 1 }`)
+  const env = { ...process.env, HOME: join(root, 'home'), TMPDIR: tmpBase }
+  const gone = (name) => {
+    const out = readFileSync(told, 'utf8')
+    assert.equal(dirname(out), tmpBase, `${name} builds in a folder of its own`)
+    assert.ok(!existsSync(out), `${name} removes it`)
+    assert.deepEqual(readdirSync(main), ['kept'], `${name} leaves the main checkout's build alone`)
+    rmSync(told)
+  }
+  for (const name of ['street', 'sf-hud']) {
+    const script = join(base, 'test', `${name}.mjs`)
+    const failed = node([script], { env })
+    assert.equal(failed.status, 1, failed.stderr)
+    assert.match(failed.stderr, /the stand-in build fails/)
+    gone(name)
+    // As all.mjs and a terminal do it: the whole group is told.
+    const child = spawn(process.execPath, [script], { env: { ...env, STAND_IN_WAITS: '1' }, detached: true, stdio: 'ignore' })
+    t.after(() => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone, as it should be */ } })
+    const ended = new Promise((done) => child.once('exit', (code, signal) => done(code ?? signal)))
+    for (const until = Date.now() + 30_000; !(existsSync(told) && readFileSync(told, 'utf8'));) {
+      assert.ok(Date.now() < until && child.exitCode === null, `${name} started its build`)
+      await new Promise((done) => setTimeout(done, 20))
+    }
+    process.kill(-child.pid, 'SIGTERM')
+    assert.equal(await ended, 1)
+    gone(name)
+  }
+  // The cars need no build: none is made, nor a folder for one. (Without the library's cars here it may fail after that.)
+  const cars = node([join(base, 'test/street.mjs'), '--parts', 'cars'], { env })
+  assert.match(cars.stdout, /^cars: /m, cars.stderr)
+  assert.doesNotMatch(cars.stdout, /isolated SF dist/)
+  assert.ok(!existsSync(told))
+  // Its pictures are of the same build: street-shots.ts takes the folder whole, wherever it is.
+  assert.match(read('engine/test/street.mjs'), /'sf\/street-shots\.ts'[^\n]*'--dist', dist,/)
+  // The signals sf-hud gets once its browser is up, and its ordinary end, are past the stand-in.
+  const hud = read('engine/test/sf-hud.mjs')
+  assert.match(hud, /process\.on\(signal, [^\n]*cleanupDist\(\); process\.exit\(1\)/)
+  assert.match(hud, /\n\} finally \{\n(?: {2}[^\n]*\n)* {2}cleanupDist\(\)\n\}\n/)
+})
+
+/**
+ * A page for kit.mjs to photograph or film, without a browser. What it is given runs from its source in a context of its
+ * own, as in Chrome, over a document of stand-in canvases that hold one colour each.
+ */
+function standInPage({ world = [0, 0, 0], mirror = null, offscreen = true, offscreenPen = true } = {}) {
+  const canvas = (rgb, more) => {
+    const at = { width: 64, height: 36, rgb, style: {}, dataset: {}, after(node) { laid.push(node) }, remove() { laid.splice(laid.indexOf(at), 1) },
+      offsetLeft: 0, offsetTop: 0, offsetWidth: 64, offsetHeight: 36, matches: () => !!at.dataset.hwOverlay, captureStream: () => { filmed.push(at); return {} },
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 64, bottom: 36, width: 64, height: 36 }), getContext: () => pen(at), nextElementSibling: null, ...more }
+    return at
+  }
+  const pen = (at) => ({ drawImage(from) { copied.push(from); at.rgb = from.rgb }, getImageData: (x, y, w, h) => ({ data: Uint8ClampedArray.from({ length: w * h * 4 }, (_, i) => (i % 4 === 3 ? 255 : at.rgb[i % 4])) }) })
+  const laid = [], copied = [], filmed = [], probes = []
+  const main = canvas(world), copy = mirror && canvas(mirror, { dataset: { hwOverlay: 'mirror' } })
+  main.nextElementSibling = copy
+  const find = { 'body > canvas': main, canvas: main, 'body > canvas[data-hw-overlay="mirror"]': copy }
+  const context = createContext({
+    document: { querySelector: (selector) => { assert.ok(selector in find, selector); return find[selector] }, querySelectorAll: () => [main, copy].filter(Boolean), createElement: () => canvas([0, 0, 0]) },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', borderRadius: '0', zIndex: 'auto' }),
+    requestAnimationFrame: (done) => setImmediate(() => done(0)), queueMicrotask, setTimeout, clearTimeout, performance, Blob, btoa,
+    innerWidth: 64, innerHeight: 36, HTMLImageElement: class {}, HTMLCanvasElement: class {},
+    MediaRecorder: class { start() {} stop() { this.ondataavailable({ data: new Blob(['film']) }); this.onstop() } },
+    ...(offscreen ? { OffscreenCanvas: class { rgb = [0, 0, 0]; constructor() { probes.push(this) } getContext() { return offscreenPen ? pen(this) : null } } } : {}),
+  })
+  const evaluate = async (fn, ...args) => runInContext(`(${fn})`, context)(...args)
+  const page = {
+    evaluate, waitForTimeout: async () => {}, screenshot: async () => Buffer.from(`png ${laid.length}`),
+    evaluateHandle: async (fn, ...args) => { const value = await evaluate(fn, ...args); return { evaluate: (fn) => evaluate(fn, value), dispose: async () => {} } },
+  }
+  return { page, main, copy, laid, copied, filmed, probes }
+}
+
+test('shotBuffer says once a page that its world came out black, and refuses it only where a world is required (#3004)', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const warnings = () => { const said = warn.mock.calls.map((call) => call.arguments.join(' ')); warn.mock.resetCalls(); return said }
+  const black = standInPage()
+  await assert.rejects(kit.shotBuffer(black.page, { requireCanvas: true }), /the world came out black.*mirrorPage/)
+  assert.deepEqual(warnings(), [])
+
+  assert.equal(String(await kit.shotBuffer(black.page)), 'png 1')
+  const [said, ...more] = warnings()
+  assert.match(said, /the world came out black.*mirrorPage \(engine\/test\/lib\/mirror\.ts\).*requireCanvas: true/)
+  assert.deepEqual(more, [])
+  // Its copies are taken away again and the world shown, as before.
+  assert.deepEqual(black.laid, [])
+  assert.equal(black.main.style.visibility, '')
+  const probed = black.probes.length
+  assert.ok(probed > 0)
+  assert.equal(String(await kit.shotBuffer(black.page)), 'png 1')
+  assert.deepEqual(warnings(), [], 'said once a page')
+  assert.equal(black.probes.length, probed, 'a page already told is not read back again')
+  await assert.rejects(kit.shotBuffer(black.page, { requireCanvas: true }), /the world came out black/, 'nor let off where a world is required')
+  await kit.shotBuffer(standInPage().page)
+  assert.equal(warnings().length, 1, 'another page is told too')
+
+  const lit = standInPage({ world: [0, 0, 9] })
+  assert.equal(String(await kit.shotBuffer(lit.page)), 'png 1')
+  const mirrored = standInPage({ mirror: [90, 90, 90] })
+  assert.equal(String(await kit.shotBuffer(mirrored.page)), 'png 0')
+  assert.deepEqual(mirrored.copied, [], 'a mirrored world is not copied again')
+  // A document without OffscreenCanvas, or one that gives no 2D context, cannot be judged, and is no reason to fail.
+  const penless = standInPage({ offscreenPen: false })
+  assert.equal(String(await kit.shotBuffer(penless.page)), 'png 1')
+  assert.equal(penless.probes.length, 1)
+  assert.equal(String(await kit.shotBuffer(standInPage({ offscreen: false }).page)), 'png 1')
+  assert.deepEqual(warnings(), [])
+})
+
+test('film records the mirror of the world where there is one (#3004)', async () => {
+  for (const mirror of [[90, 90, 90], null]) {
+    const { page, main, copy, filmed } = standInPage({ mirror })
+    const { webm } = await kit.film(page, 0)
+    assert.equal(String(webm), 'film')
+    assert.equal(filmed.length, 1)
+    assert.ok(filmed[0] === (copy ?? main), mirror ? 'the mirror is filmed' : 'the world is filmed')
+  }
+})
+
+/** A canvas as `pickRecordingCanvas` reads it. */
+const filmable = (more) => ({ width: 64, height: 36, dataset: {}, nextElementSibling: null, captureStream: () => ({}), ...more })
+const mirrorCopy = (more) => filmable({ dataset: { hwOverlay: 'mirror' }, ...more })
+const MIRROR_SELECTOR = 'body > canvas[data-hw-overlay="mirror"]'
+
+test('a recording takes the mirror of the world where one is laid down and sized, else the world (#3004)', () => {
+  const pick = agentBridge.pickRecordingCanvas
+  const rootOf = (copy) => ({ querySelector: (selector) => { assert.equal(selector, MIRROR_SELECTOR); return copy } })
+  const beside = mirrorCopy(), elsewhere = mirrorCopy()
+  const is = (canvas, root, target, source) => { const got = pick(canvas, root); assert.ok(got.target === target); assert.equal(got.source, source) }
+
+  const world = filmable({ nextElementSibling: beside })
+  is(world, rootOf(elsewhere), beside, 'mirror')
+  is(world, null, beside, 'mirror')
+  for (const next of [null, filmable(), { dataset: {} }, {}]) {
+    const canvas = filmable({ nextElementSibling: next })
+    is(canvas, rootOf(elsewhere), elsewhere, 'mirror')
+    for (const root of [rootOf(null), null, undefined, {}]) is(canvas, root, canvas, 'canvas')
+  }
+  for (const unready of [{ width: 0, height: 0 }, { width: 0 }, { height: 0 }, { captureStream: undefined }]) {
+    const canvas = filmable({ nextElementSibling: mirrorCopy(unready) })
+    is(canvas, rootOf(mirrorCopy(unready)), canvas, 'canvas')
+    is(canvas, rootOf(elsewhere), elsewhere, 'mirror')
+  }
+})
+
+/** The page's own bridge in this process: `send(op)` is a command of the hub, and `filmed` the canvases captured. */
+async function pageBridge(t, { canvas, flush }) {
+  let socket
+  const replies = new Map(), globals = {
+    location: { search: '', pathname: '/city', origin: 'http://x', href: 'http://x/city' }, innerWidth: 64, innerHeight: 36, document: { title: '', querySelector: () => null },
+    addEventListener() {}, removeEventListener() {}, __vwMirrorFlush: flush,
+    MediaRecorder: class { static isTypeSupported = () => true; start() {} stop() { this.onstop?.() } },
+    WebSocket: class extends EventTarget { static OPEN = 1; readyState = 1; constructor() { super(); socket = this } close() {} send(raw) { const m = JSON.parse(raw); replies.get(m.id)?.(m) } },
+  }
+  const before = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
+  let bridge
+  t.after(() => {
+    bridge?.dispose()
+    for (const [key, was] of before) { if (was) Object.defineProperty(globalThis, key, was); else delete globalThis[key] }
+  })
+  bridge = agentBridge.createAgentBridge({ engine: {}, canvas, bridgeUrl: 'http://x', secret: 's', headless: true, registry: new StudioExtensionRegistry(), getCtx: () => ({}), onControlChange() {}, onAgentActivity() {} })
+  let id = 0
+  const send = (op, params = {}) => new Promise((done) => {
+    replies.set(++id, done)
+    socket.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify({ type: 'command', id, op, params }) }))
+  })
+  return { bridge, send }
+}
+
+test('the page lays its mirror down before it records it, and the rolling clip films the mirror too (#3004)', async (t) => {
+  const filmed = [], copy = mirrorCopy({ width: 0, height: 0, captureStream: () => { filmed.push('mirror'); return {} } })
+  const canvas = filmable({ nextElementSibling: copy, captureStream: () => { filmed.push('canvas'); return {} } })
+  const waits = []
+  const flush = async (ms) => { waits.push(ms); await nextTurn(); Object.assign(copy, { width: 64, height: 36 }); return true }
+  const { bridge, send } = await pageBridge(t, { canvas, flush })
+  // Two at once: the second comes in while the first waits for its frame, and is refused without a wait of its own.
+  const starts = await Promise.all([send('recordStart', { fps: 30 }), send('recordStart')])
+  assert.deepEqual(starts.map(({ ok }) => ok), [true, false])
+  const { ok, recording, fps, source } = starts[0].result
+  assert.deepEqual([ok, recording, fps, source], [true, true, 30, 'mirror'])
+  assert.match(starts[1].error, /already active/)
+  assert.deepEqual([filmed, waits], [['mirror'], [2000]])
+  assert.equal(bridge.startRollingVideo(), true)
+  assert.deepEqual(filmed, ['mirror', 'mirror'])
+
+  // Neither a stop nor a start that failed keeps the next one out.
+  assert.equal((await send('recordStop')).ok, true)
+  const film = copy.captureStream
+  copy.captureStream = () => { throw Error('no stream') }
+  assert.match((await send('recordStart')).error, /no stream/)
+  copy.captureStream = film
+  const again = await send('recordStart')
+  assert.deepEqual([again.ok, again.result?.source], [true, 'mirror'])
+})
+
+test('a page whose mirror gives no frame, or that has none, records its own canvas and says so (#3004)', async (t) => {
+  for (const flush of [async () => { throw Error('device lost') }, async () => false, undefined]) {
+    await t.test(String(flush), async (t) => {
+      const { send } = await pageBridge(t, { canvas: filmable(), flush })
+      const { ok, result } = await send('recordStart')
+      assert.deepEqual([ok, result.source], [true, 'canvas'])
+    })
+  }
+})
+
+const nextTurn = () => new Promise((done) => setImmediate(done))
+/** A hub whose page answers every command as a recording that started, with the order in which mirror and page came. */
+function recordingHub(t, { source, mirrorPage = true } = {}) {
+  const order = []
+  const loadRuntime = async () => ({
+    CHROME: {}, launchChrome: async () => mcp.browser, acquireGpuTurn: async () => { order.push('turn'); return () => {} },
+    ...(mirrorPage ? { mirrorPage: async (context) => { assert.ok(context === mcp.context); await nextTurn(); order.push('mirror') } } : {}),
+  })
+  const mcp = standInHub(t, { answer: async () => ({ ok: true, recording: true, ...(source ? { source } : {}) }), options: { loadRuntime } })
+  const { newPage } = mcp.context
+  mcp.context.newPage = async () => {
+    const page = await newPage(), { goto } = page
+    return Object.assign(page, { goto: async (url) => { order.push('goto'); return goto(url) } })
+  }
+  return Object.assign(mcp, { order })
+}
+
+test('a session spawned with mirror: true is mirrored before its page loads, and records without a warning (#3004)', async (t) => {
+  const mcp = recordingHub(t, { source: 'mirror' })
+  const spawned = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false, mirror: true })).structuredContent
+  assert.deepEqual(mcp.order, ['turn', 'mirror', 'goto'])
+  const { sessions: [listed] } = (await mcp.callTool('game_session_list', {})).structuredContent
+  assert.deepEqual([spawned.mirrored, listed.mirrored], [true, true])
+  const started = (await mcp.callTool('game_record_start', { sessionId: spawned.sessionId })).structuredContent
+  assert.deepEqual([started.ok, started.source, 'warning' in started], [true, 'mirror', false])
+
+  // Its mirror gave no frame in time: that is said, and not as if it had been spawned without one.
+  const dark = recordingHub(t, { source: 'canvas' })
+  const { sessionId } = (await dark.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false, mirror: true })).structuredContent
+  const fell = (await dark.callTool('game_record_start', { sessionId })).structuredContent
+  assert.deepEqual([fell.ok, fell.source], [true, 'canvas'])
+  assert.match(fell.warning, /no frame within 2 s.*solid black.*unpaused/)
+  assert.doesNotMatch(fell.warning, /without mirror/)
+
+  // One that cannot be mirrored is refused before it takes a turn.
+  const bare = recordingHub(t, { mirrorPage: false })
+  const refused = await bare.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false, mirror: true })
+  assert.equal(refused.isError, true)
+  assert.match(refused.content[0].text, /no mirrorPage/)
+  assert.deepEqual(bare.order, [])
+})
+
+test('a session is not mirrored unless asked, and its recording starts with a warning that says how (#3004)', async (t) => {
+  for (const mirror of [undefined, false]) {
+    const mcp = recordingHub(t, { source: 'canvas' })
+    const spawned = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false, mirror })).structuredContent
+    assert.deepEqual(mcp.order, ['turn', 'goto'])
+    const { sessions: [listed] } = (await mcp.callTool('game_session_list', {})).structuredContent
+    assert.deepEqual([spawned.mirrored, listed.mirrored], [false, false])
+    const started = (await mcp.callTool('game_record_start', { sessionId: spawned.sessionId })).structuredContent
+    assert.equal(started.ok, true)
+    assert.match(started.warning, /solid-black WebM.*mirror: true/)
+    assert.equal(mcp.hub.getSession(spawned.sessionId).recording, true)
+    assert.equal('warning' in (await mcp.callTool('game_record_stop', { sessionId: spawned.sessionId })).structuredContent, false)
+  }
+  // A page mirrored by other means says so itself.
+  const mcp = recordingHub(t, { source: 'mirror' })
+  const { sessionId } = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })).structuredContent
+  assert.equal('warning' in (await mcp.callTool('game_record_start', { sessionId })).structuredContent, false)
+})
+
+test('a live tab records without the headless warning, and is not listed as mirrored or not (#3004)', async (t) => {
+  const hub = new GameSessionHub({ bridgeUrl: 'http://127.0.0.1:1', secret: 'sec' })
+  t.after(() => hub.closeAll())
+  const ws = Object.assign(new EventEmitter(), { open: true, close() {}, sendJson({ type, id }) { if (type === 'command') queueMicrotask(() => ws.emit('message', JSON.stringify({ type: 'response', id, ok: true, result: { ok: true, recording: true, source: 'canvas' } }))) } })
+  hub.attachSocket(ws, { sessionId: 'tab', kind: 'live', agentId: 'mcp' })
+  const mcp = createMcpHandler(hub)
+  const started = (await mcp.callTool('game_record_start', { sessionId: 'tab' })).structuredContent
+  assert.deepEqual([started.ok, 'warning' in started], [true, false])
+  assert.equal('mirrored' in hub.listSessions()[0], false)
+})
+
+test('a composite shot brings a mirrored page\'s copy up to date and lays nothing over it (#3004)', async () => {
+  const shoot = async ({ copy = null, flush, timeoutMs } = {}) => {
+    const did = [], laid = []
+    const world = { toDataURL: () => { did.push('toDataURL'); return 'data:,' }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 64, height: 36 }), after: (node) => laid.push(node) }
+    const context = createContext({
+      document: { querySelector: (selector) => (selector === MIRROR_SELECTOR ? copy : selector === 'canvas' && copy ? assert.fail('the copy may be the first canvas') : world) },
+      requestAnimationFrame: (done) => setImmediate(done),
+      Image: class { style = {}; async decode() {} remove() { did.push('remove'); laid.splice(laid.indexOf(this), 1) } },
+      ...(flush ? { __vwMirrorFlush: (ms) => { did.push(`flush ${ms}`); return flush() } } : {}),
+    })
+    const run = (fn, ...args) => runInContext(`(${fn})`, context)(...args)
+    const page = {
+      evaluateHandle: async (fn, arg) => { const value = await run(fn, arg); return { evaluate: async (fn) => run(fn, value), dispose: async () => { did.push('dispose') } } },
+      viewportSize: () => null, screenshot: async () => { did.push(`shot over ${laid.length}`); return Buffer.from('png') },
+    }
+    const { canvasLaid } = await compositeShot(page, { timeoutMs })
+    assert.deepEqual(laid, [])
+    return [canvasLaid, did]
+  }
+  const copy = mirrorCopy(), plainShot = ['toDataURL', 'shot over 1', 'remove', 'dispose']
+  assert.deepEqual(await shoot({ copy, flush: async () => true }), [true, ['flush 5000', 'shot over 0', 'dispose']])
+  // A copy that no new frame came to is still the best picture there is.
+  assert.deepEqual(await shoot({ copy, flush: async () => false }), [true, ['flush 5000', 'shot over 0', 'dispose']])
+  const [laid, [flushed]] = await shoot({ copy, flush: async () => { throw Error('device lost') }, timeoutMs: 4000 })
+  assert.equal(laid, true)
+  assert.ok(Number(flushed.split(' ')[1]) <= 2000, `${flushed} leaves no time for the picture`)
+  // Without a copy that holds something, the canvas is laid over itself and taken away, as ever.
+  assert.deepEqual(await shoot(), [true, plainShot])
+  for (const none of [null, mirrorCopy({ width: 0, height: 0 })]) assert.deepEqual(await shoot({ copy: none, flush: async () => false }), [true, ['flush 5000', ...plainShot]])
+})
+
+test('the recording tools say that a headless session has to be mirrored, and an SF page never boots Studio on the copy (#3004)', () => {
+  const tool = (name) => CORE_GAME_TOOLS.find((tool) => tool.name === name)
+  const { type, description } = tool('game_session_spawn').inputSchema.properties.mirror
+  assert.equal(type, 'boolean')
+  assert.match(description, /default false.*perf/)
+  assert.match(tool('game_record_start').description, /mirror: true.*solid black/)
+  assert.match(read('engine/studio/game-hub.ts'), /bootStudio\(\{[^\n]*canvas: document\.querySelector\('body > canvas:not\(\[data-hw-overlay="mirror"\]\)'\)/)
+})
+
+// Both builds ran when asked for help or given a flag they do not have, and the SF one empties its output first (#3004).
+// With no PATH but an empty folder, a build that starts anyway finds no rustc, cargo or git.
+const buildAsked = (t) => {
+  const dir = scratch(t), bin = join(dir, 'bin'), home = join(dir, 'home'), kept = join(dir, 'kept')
+  for (const made of [bin, home, kept]) mkdirSync(made)
+  writeFileSync(join(kept, 'sentinel'), 'kept')
+  const { CI: _ci, SF_BUILDINGS: _buildings, VW_CORE_SYMBOLS: _symbols, VW_REQUIRE_WASM_OPT: _opt, ...env } = process.env
+  const run = (script, args) => node([join(ROOT, script), ...args], { cwd: dir, env: { ...env, PATH: bin, HOME: home, VW_CORE_CACHE: join(dir, 'cache') } })
+  const untouched = (said) => {
+    assert.deepEqual(readdirSync(dir).sort(), ['bin', 'home', 'kept'], said)
+    assert.deepEqual([readdirSync(home), readdirSync(kept), readFileSync(join(kept, 'sentinel'), 'utf8')], [[], ['sentinel'], 'kept'], said)
+  }
+  return { dir, kept, run, untouched }
+}
+
+test('core/build.ts prints its help and refuses a wrong command line before it builds anything (#3004)', (t) => {
+  const { dir, run, untouched } = buildAsked(t), out = join(dir, 'core.wasm')
+  for (const args of [['--help'], ['-h'], ['--release', '--help', '--out', out], ['--bogus', '-h'], ['--out', '--help']]) {
+    const r = run('engine/core/build.ts', args), said = `${args.join(' ')}: ${r.stderr}`
+    assert.deepEqual([r.status, r.stderr], [0, ''], said)
+    for (const flag of ['--dev', '--fast', '--release', '--browser', '--symbols', '--out <path>', '--no-cache', '--help, -h', 'CI', 'VW_CORE_SYMBOLS', 'VW_CORE_CACHE', 'VW_REQUIRE_WASM_OPT']) assert.ok(r.stdout.includes(flag), `${flag} is not in the usage`)
+    untouched(said)
+  }
+  for (const [args, why] of [
+    [['--bogus', '--out', out], /unknown option "--bogus".*--help/], [['-x'], /unknown option "-x"/], [[`--out=${out}`], /unknown option "--out=/],
+    [['stray'], /unexpected argument "stray".*--help/], [['--out', out, 'stray'], /unexpected argument "stray"/],
+    [['--out'], /--out requires a file path.*--help/], [['--out', ''], /--out requires a file path/], [['--out', '--fast'], /--out requires a file path, not "--fast"/],
+    [['--out', out, '--out', out], /--out is given twice/], [['--dev', '--release', '--out', out], /at most one of --dev, --fast, --release \(got --dev, --release\)/],
+  ]) {
+    const r = run('engine/core/build.ts', args), said = `${args.join(' ')}: ${r.stderr}`
+    assert.deepEqual([r.status, r.stdout], [2, ''], said)
+    assert.match(r.stderr, why)
+    untouched(said)
+  }
+})
+
+test('sf/build.ts prints its help and refuses a wrong command line before it clears its output (#3004)', (t) => {
+  const { dir, kept, run, untouched } = buildAsked(t), sf = 'engine/sf/build.ts'
+  // (Without --out it is engine/dist-sf that is asked about, in a linked worktree a symlink.)
+  for (const args of [['--help'], ['-h'], ['--out', kept, '--help'], ['--bogus', '--out', kept, '-h'], ['--out', '--help']]) {
+    const r = run(sf, args), said = `${args.join(' ')}: ${r.stderr}`
+    assert.deepEqual([r.status, r.stderr], [0, ''], said)
+    for (const flag of ['--out <dir>', '--fast', '--fresh-out', '--reuse <dir>', '--help, -h']) assert.ok(r.stdout.includes(flag), `${flag} is not in the usage`)
+    untouched(said)
+  }
+  for (const [args, why] of [
+    [['--bogus', '--out', kept], /unknown option "--bogus".*--help/], [['-x', '--out', kept], /unknown option "-x"/],
+    [['stray', '--out', kept], /unexpected argument "stray".*--help/], [['--out', kept, '--fast', 'stray'], /unexpected argument "stray"/],
+    [['--out'], /--out needs a value.*--help/], [['--out', ''], /--out needs a value/], [['--out', '--fast'], /--out needs a value, not "--fast"/],
+    [['--quality', '--out', kept], /--quality needs a value, not "--out"/], [['--out', kept, '--placed-things'], /--placed-things needs a value/],
+    [['--out', kept, '--wheel'], /--wheel needs a value/], [['--out', kept, '--out', join(dir, 'other')], /--out is given twice/],
+  ]) {
+    const r = run(sf, args), said = `${args.join(' ')}: ${r.stderr}`
+    assert.deepEqual([r.status, r.stdout], [2, ''], said)
+    assert.match(r.stderr, why)
+    untouched(said)
+  }
+  // The old command keeps its own answer, with the file it took and without.
+  for (const args of [['--buildings', '--out', kept], ['--buildings', 'selection.json', '--out', kept]]) {
+    const r = run(sf, args)
+    assert.equal(r.status, 1, r.stderr)
+    assert.match(r.stderr, /--buildings and SF_BUILDINGS are gone/)
+    untouched(args.join(' '))
+  }
+})
+
+test('sf/build.ts knows every flag it and its bundler read, and its help names each (#3004)', (t) => {
+  const { kept, run } = buildAsked(t), code = read('engine/sf/build.ts'), sources = code + read('engine/sf/bundle.ts')
+  const asked = new Set([...sources.matchAll(/\barg\('([a-z-]+)'/g)].map(([, name]) => `--${name}`))
+  for (const [, flag] of sources.matchAll(/(?:argv\.(?:includes|indexOf)\(|\ba === )'(--[a-z-]+)'/g)) asked.add(flag)
+  asked.delete('--buildings')
+  assert.ok(asked.size >= 27, `only ${asked.size} flags were found in the source`)
+  const usage = run('engine/sf/build.ts', ['--help']).stdout
+  const all = [...asked]
+  for (const flag of all) assert.match(usage, new RegExp(`^  ${flag}\\b`, 'm'), `${flag} is not in the usage`)
+  // Each takes its place in a good command line: what stops this one is the old --buildings, which comes after the flags are read.
+  const values = all.filter((flag) => new RegExp(`^  ${flag} <`, 'm').test(usage) && !['--out', '--place', '--sculpted-dir', '--wheels-dir'].includes(flag))
+  const plainFlags = all.filter((flag) => !new RegExp(`^  ${flag} <`, 'm').test(usage))
+  const r = run('engine/sf/build.ts', ['--out', kept, '--place', 'copy', ...plainFlags, ...values.flatMap((flag) => [flag, 'x']), '--extra-car', 'y', '--wheel', 'y', '--buildings'])
+  assert.equal(r.status, 1, r.stderr)
+  assert.match(r.stderr, /are gone/)
 })

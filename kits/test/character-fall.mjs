@@ -21,6 +21,7 @@ const packs = roster.map((a) => borrowClips(a, donors)).filter((a) => ragdollRig
 let passed = 0
 const ok = (what) => { passed++; console.log(`  ok  ${what}`) }
 const X = 720, Z = 4070, FLOOR = core.ground_at(X, Z) + 1
+const footGround = (x, z) => core.ground_at(Math.floor(x), Math.floor(z)) + 1
 const degrees = (r) => r * 180 / Math.PI
 /** The way a bone points, in its own frame: along the limb, forward for a foot and across for the hips. */
 const along = (b) => b === BONE.FootL || b === BONE.FootR ? [0, 0, -1] : b === BONE.Pelvis ? [1, 0, 0] : [0, 1, 0]
@@ -38,7 +39,7 @@ const drawnAs = (asset, person, frames, yaw = 0.7, aside = 0) => {
   for (let i = frames; i >= 0; i--) {
     t += DT
     const at = [X - go[0] * i * DT, FLOOR, Z - go[2] * i * DT]
-    stepCharacterAnim(inst, { seed: 11, own: false, walking: 0, running: 0, stride: 0, time: t, down: 0, yaw, ...person, at }, [X - 8, FLOOR, Z - 8], t)
+    stepCharacterAnim(inst, { seed: 11, own: false, walking: 0, running: 0, stride: 0, time: t, down: 0, yaw, footGround, ...person, at }, [X - 8, FLOOR, Z - 8], t)
   }
   return { body: drawnBodyOf(inst), go, yaw, inst, t }
 }
@@ -56,7 +57,7 @@ const step = (id, dt = DT) => {
 {
   const worst = {}
   for (const asset of packs) for (const [what, person] of Object.entries(DOING)) for (const frames of [60, 71, 83, 95]) {
-    const d = drawnAs(asset, person, frames), id = spawn(d), pose = step(id)
+    const d = drawnAs(asset, person, frames), id = spawn(d), pose = step(id, 0)
     assert.ok(pose, `${asset.name}, ${what}: the core made somebody`)
     const w = worst[what] ??= { turn: 0, foot: 0, hips: 0, spin: 0, who: '', whose: '', spins: '' }
     for (let b = 0; b < 13; b++) {
@@ -64,7 +65,7 @@ const step = (id, dt = DT) => {
       const name = `${asset.name}, ${Object.keys(BONE).find((k) => BONE[k] === b)}`
       if (b === BONE.FootL || b === BONE.FootR) { if (off > w.foot) { w.foot = off; w.whose = name } } else if (off > w.turn) { w.turn = off; w.who = name }
     }
-    const low = quatRotate(pose.bones[BONE.Pelvis], [0, -0.45, 0]), hips = pose.pelvisPos.map((v, k) => v + low[k] - d.go[k] * DT)
+    const low = quatRotate(pose.bones[BONE.Pelvis], [0, -0.45, 0]), hips = pose.pelvisPos.map((v, k) => v + low[k])
     w.hips = Math.max(w.hips, Math.hypot(...hips.map((v, k) => v - d.body.hips[k])))
     // (Nothing has struck them: a limb that turns fast now was thrown about by the start itself. A foot comes down on the road.)
     const next = step(id)
@@ -73,12 +74,13 @@ const step = (id, dt = DT) => {
   }
   for (const [what, w] of Object.entries(worst)) console.log(`      ${what}: a foot at most ${degrees(w.foot).toFixed(1)} degrees (${w.whose}); a limb then turns at ${w.spin.toFixed(1)} rad/s at most (${w.spins})`)
   for (const [what, w] of Object.entries(worst)) console.log(`      ${what}: a limb points at most ${degrees(w.turn).toFixed(1)} degrees from where it was drawn (${w.who}), the hips ${w.hips.toFixed(2)} cells`)
-  // Two things this body cannot do as it was drawn: its ankles only bend, and turn neither out nor far, and its legs are one
-  // length, so that whoever has shorter ones is lifted by the difference. The drawing eases both in (RAGDOLL_IN_SECONDS).
+  // One thing this body cannot do as it was drawn: its ankles only bend, and turn neither out nor far. The drawing eases that
+  // in (RAGDOLL_IN_SECONDS). Its legs are as long as the drawn ones (own-legs.ts), so the hips are where they were. On one
+  // length of leg for everybody they were lifted by up to 16 cm.
   for (const [what, w] of Object.entries(worst)) {
     assert.ok(degrees(w.turn) < 15, `${what}: ${w.who} jumps ${degrees(w.turn).toFixed(0)} degrees as the ragdoll takes over`)
     assert.ok(degrees(w.foot) < 55, `${what}: ${w.whose} jumps ${degrees(w.foot).toFixed(0)} degrees`)
-    assert.ok(w.hips < 1.7, `${what}: the hips jump ${w.hips.toFixed(2)} cells`)
+    assert.ok(w.hips < 0.05, `${what}: the hips jump ${w.hips.toFixed(2)} cells`)
     // (A shin is 4 cells long: it turns at that rate over a planted foot, by itself.)
     const own = (DOING[what].pace ?? 0) / 4
     assert.ok(w.spin < 5 + own, `${what}: ${w.spins} is thrown about at ${w.spin.toFixed(1)} rad/s by the start itself`)
@@ -103,6 +105,7 @@ const step = (id, dt = DT) => {
   // Struck at 50 km/h from every side, nobody's legs open into a split. The hips let a thigh go out straight sideways: in
   // 41 of 96 such falls the legs stood more than 100 degrees apart for over 0.3 s, in the air and on the road.
   const asset = packs.find((a) => a.name.startsWith('resident')), down = [0, -1, 0]
+  const HELD = 105
   let open = 0, whose = '', splits = 0, falls = 0, kick = 0
   for (const what of ['walking', 'running', 'standing']) for (const frames of [60, 72]) for (let way = 0; way < 8; way++) {
     const id = spawn(drawnAs(asset, DOING[what], frames)), a = way * Math.PI / 4
@@ -114,7 +117,7 @@ const step = (id, dt = DT) => {
       from ??= [...p.pelvisPos]; went = Math.hypot(p.pelvisPos[0] - from[0], p.pelvisPos[2] - from[2]); seen++
       const apart = degrees(between(quatRotate(p.bones[BONE.ThighL], down), quatRotate(p.bones[BONE.ThighR], down)))
       if (apart > open) { open = apart; whose = `${what}, pushed at ${way * 45} degrees` }
-      longest = Math.max(longest, wide = apart > 100 ? wide + DT : 0)
+      longest = Math.max(longest, wide = apart > HELD ? wide + DT : 0)
       // How far up in front of the body a leg comes with its knee straight.
       const [hx, hy, hz, hw] = p.bones[BONE.Pelvis]
       for (const [thigh, shin] of [[BONE.ThighL, BONE.ShinL], [BONE.ThighR, BONE.ShinR]]) {
@@ -127,8 +130,9 @@ const step = (id, dt = DT) => {
     falls++
     if (longest > 0.3) splits++
   }
-  console.log(`      legs at most ${open.toFixed(0)} degrees apart (${whose}); over 100 for more than 0.3 s in ${splits} of ${falls} falls`)
-  // (They are held at 100, and are a little past it only for the moment a blow lands.)
+  console.log(`      legs at most ${open.toFixed(0)} degrees apart (${whose}); over ${HELD} for more than 0.3 s in ${splits} of ${falls} falls`)
+  // (They are held at 100, and are a little past it: lying on them, by a degree or two in one fall of 200, and for the moment a
+  // blow lands by more.)
   assert.ok(open < 115 && splits === 0, `people are thrown into splits (${open.toFixed(0)} degrees, ${splits} of ${falls} falls)`)
   assert.ok(kick < 105, `a straight leg comes ${kick.toFixed(0)} degrees up in front of them`)
   ok(`nobody who is struck falls into a split, or kicks a straight leg more than ${kick.toFixed(0)} degrees up`)

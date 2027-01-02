@@ -22,6 +22,8 @@ const TAKES = { rain: 5, cloud: 6, fog: 12 }
 export const UNSET = 9
 /** The hour whose sun is nearest a realm's own light (the SF landing's photograph, realm.json `air.sun`): where a glide from or home to that light goes (eggs.ts, modes.ts), and what the clock says while it is shown. */
 export const OWN_HOUR = 13.45
+/** The hour a clock the player reads is at: with none set, `OWN_HOUR` to the quarter hour, as the slider in Settings has it. */
+export const clockHour = (hour: number | null | undefined): number => hour ?? Math.round(OWN_HOUR * 4) / 4
 /** How far west of the eye the fog's front starts, and how far east of it it ends up (finest cells): 6 km each way. */
 const REACH = 60_000
 

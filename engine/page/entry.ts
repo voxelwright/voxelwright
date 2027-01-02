@@ -18,7 +18,7 @@
 import type { Explore, Needs as ExploreNeeds } from './explore.ts'
 import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 import { LENS, footing, stand as findStand, type Ground } from './arrival.ts'
-import { bezier3, clearEye, DISSOLVE, drops, swoopBend, type Cam, type Drop } from './homecoming.ts'
+import { bezier3, clearEye, DISSOLVE, drops, FIRST_PLACE, swoopBend, type Cam, type Drop } from './homecoming.ts'
 import { EXPERIMENTAL_ENTRY } from './hud-shell.ts'
 import { behindAt } from './person.ts'
 import { cameraMatrices, type MapCamera } from './map-gpu.ts'
@@ -30,11 +30,8 @@ const EYES = 16.5
 const DOWN = -0.1
 /** Default iconic scenic landing spot: Columbus Ave in North Beach framing the Transamerica Pyramid & painted facades. */
 const DEFAULT_TARGET: Required<EntryTarget> & { subtitle: string } = {
-  x: 52125,
-  z: 66340,
-  name: 'North Beach',
+  ...FIRST_PLACE,
   subtitle: 'Columbus Ave · Transamerica Pyramid view',
-  yaw: 2.35,
 }
 type V3 = [number, number, number]
 
@@ -83,7 +80,9 @@ export interface Arrival {
   /** Before `spot` is asked, each frame until it says yes: builds what stands round here first, and says whether it is all there to choose from. */
   around?(stand: { at: V3; yaw: number }): boolean
   /** As the camera comes down: what they are found doing near where they stand (a seat, a shop's front), or null. */
-  spot?(stand: { at: V3; yaw: number }, ground: Ground): { at: V3; yaw: number; /** The square's or the shop's name: the pin says it. */ name?: string } | null
+  spot?(stand: { at: V3; yaw: number }, ground: Ground): { at: V3; yaw: number; /** How far up they look (radians), where it is not the usual little way down. */ pitch?: number; /** The square's or the shop's name: the pin says it. */ name?: string } | null
+  /** Which way they look from where they stand when `spot` has nothing for them, or null: the way the place is faced. */
+  look?(at: V3): { yaw: number; pitch: number } | null
   /** The arrival was cancelled (the map opened, another trip began): give back whatever was reserved for a landing that has not happened. */
   abandoned?(): void
   /** The body is down (as the camera swings in to it): set what it is doing (sitting, looking at a phone). */
@@ -579,10 +578,16 @@ export function createEntry(o: EntryNeeds): EntryController {
     readonly ready?: Arrival['ready']
     readonly landed?: Arrival['landed']
     readonly here?: Arrival['here']
+    readonly look?: Arrival['look']
   }
   const runMapDive = async (target: EntryTarget, fromMap?: MapCameraSnapshot, arrivalHooks?: DiveArrivalHooks | (() => void)): Promise<void> => {
     const hooks: DiveArrivalHooks | undefined = typeof arrivalHooks === 'function' ? { shown: arrivalHooks } : arrivalHooks
     const onShown = hooks?.shown
+    /** Where they will stand, as `footSeeker` finds it, and looking the way the arrival says. */
+    const standSeeker = (yaw: number) => {
+      const seek = footSeeker(target.x, target.z, yaw)
+      return () => { const found = seek(); return found && { ...found, ...hooks?.look?.(found.at) } }
+    }
     // The trip is asked for: a Cleave under way is over now, not when the eye lands (#332). The mover's world goes
     // to the place at once (`warmSpot`), and a strike stepped on during the trip cut where it no longer is.
     o.jumped()
@@ -651,7 +656,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       await Promise.race([streamP, timedOut])
       clearTimeout(waitTimer)
       if (cancelled) return
-      const seek = footSeeker(target.x, target.z, destYaw)
+      const seek = standSeeker(destYaw)
       let spot = seek()
       if (!spot) stage.textContent = `Bringing ${destName} in…`
       while (!spot) {
@@ -746,7 +751,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       let cutRequested = false
       let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
       let spot: Spot | null = null
-      const seek = footSeeker(target.x, target.z, destYaw)
+      const seek = standSeeker(destYaw)
       let titleShown = false
 
       const finish = () => {
@@ -919,6 +924,7 @@ export function createEntry(o: EntryNeeds): EntryController {
         ready: a.ready,
         landed: a.landed,
         here: a.here,
+        look: a.look,
       })
     }
 
@@ -963,7 +969,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       const sp = a.spot?.({ at: st.at, yaw: st.yaw }, o.ground) ?? null
       spotted = !!sp
       placeName = sp?.name ?? null
-      stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: DOWN } : st
+      stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: sp.pitch ?? DOWN } : { ...st, ...a.look?.(st.at) }
       a.ready?.({ at: stood.at, yaw: stood.yaw })
       return stood
     }
@@ -1033,9 +1039,7 @@ export function createEntry(o: EntryNeeds): EntryController {
           } else {
             const refreshed = findStreetSpot(g.x, g.z, g.yaw)
             if (refreshed) {
-              base.at = refreshed.at
-              base.yaw = refreshed.yaw
-              base.pitch = refreshed.pitch
+              Object.assign(base, refreshed, a.look?.(refreshed.at))
             }
           }
         }
