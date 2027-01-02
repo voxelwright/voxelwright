@@ -2684,7 +2684,7 @@ export function createCharacterRenderer(
       return 'skinned'
     },
     drawnBody(seed) {
-      const inst = animInstances.get(seed)
+      const inst = animInstances.get(seed === 'own' ? ownSeed : seed)
       return inst && inst.seenFrame >= frameNo - 1 ? drawnBodyOf(inst) : null
     },
     drawnJoints(seed) {

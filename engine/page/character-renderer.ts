@@ -163,7 +163,7 @@ export interface CharacterRenderer {
    */
   claim(p: Person, distCells?: number, from?: EyeView): CharacterPlacement
   /** The body of `seed` as it was drawn in this frame or the last, or null if it was not: what a fall starts from (#1405). */
-  drawnBody(seed: number): DrawnBody | null
+  drawnBody(seed: number | 'own'): DrawnBody | null
   /** Where the hands, feet and head of `seed` (or the player) were drawn in this frame or the last, for the checks. */
   drawnJoints(seed: number | 'own'): DrawnJoints | null
   /** Uploads instance & joint palettes for all claimed characters and prepares pipelines. */

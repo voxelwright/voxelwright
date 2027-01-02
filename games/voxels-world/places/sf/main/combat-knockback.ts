@@ -105,6 +105,15 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
     }, failed)
   }
 
+  /** What somebody lay or stood on as they got up is gone (folk-rise.ts): they fall from how they are drawn. Nobody struck
+   * them. The push is down, the way they go anyway, and just enough for the core to have them limp at once: any less and it
+   * would hold them up as somebody who staggers. */
+  const fall = (seed: number) => {
+    const p = folkSeen.get(seed)
+    if (p) knockPerson(p, [0, -RAGDOLL_KNOCKDOWN_IMPULSE, 0], BONE.Pelvis, { enableReflexes: false, suppressBlunt: true, vocal: false })
+    else limp.delete(seed)
+  }
+
   /** The police hear that one of theirs was struck, now limp. An officer who is down for good does not get up again. */
   const strikeOfficer = (seed: number, damage: number, fatal: boolean) => {
     const policeFeat = getPoliceFeat()
@@ -194,5 +203,5 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
   const sweep = createRagdollSweep(getRagdolls, folkSeen, limp, knockByVehicle, stumbleBy)
   const sweepRagdolls = (player: number) => { if (localRagdolls) sweep(player) }
 
-  return { sweepRagdolls, localRagdolls, knockByVehicle, knock, applyFolkShot, shootFolk }
+  return { sweepRagdolls, localRagdolls, knockByVehicle, knock, fall, applyFolkShot, shootFolk }
 }
