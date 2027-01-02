@@ -56,5 +56,5 @@ pub use sever::{
     pack_quat_smallest_three, unpack_pose, unpack_quat_smallest_three,
 };
 pub use reflex::{GrabAnchor, ReflexConfig, ReflexState, SurvivalReflex};
-pub use build::Drawn;
+pub use build::{Drawn, Legs};
 pub use sim::Ragdoll;

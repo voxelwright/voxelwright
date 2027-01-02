@@ -176,7 +176,8 @@ try {
 
     // Open World Map -> modal HUD suppression + BayOS surface isolation + desktop chrome
     await p.evaluate(() => window.__map.toggle(true))
-    await p.waitForTimeout(250)
+    // (The minimap fades out in 240 ms from the next frame on, minimap.css: looked at after 250 it was now and then at 0.001.)
+    await p.waitForTimeout(400)
     const open = await cardState(p)
     check(open.modalAttr === '1' && open.minimapOpacity === 0 && open.hudOpacity === 0,
       `opening World Map sets data-vx-modal-open="1" and suppresses #minimap & HUD (modal=${open.modalAttr}, mm=${open.minimapOpacity}, hud=${open.hudOpacity})`)

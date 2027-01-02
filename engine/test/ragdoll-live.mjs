@@ -76,13 +76,14 @@ assert.equal(contacts([0, 5, 0], [5, 5, 0], level, 0).size, 0, 'no simulation st
 console.log('PASS: vehicle sweeps, close passes, stacked roads, reverse and sideways impulses, parked and repositioned cars')
 
 const controller = new RagdollLiveController()
-const calls = [], cues = [], settled = []
+const calls = [], cues = [], settled = [], removed = []
 const npc = 123, feet = [100, 12, 300], impulse = [22, 4, -19]
 const mover = {
   async ragdollSpawn(pos) { calls.push(['spawn', pos]); return 17 },
   ragdollHit(...args) { calls.push(['hit', ...args]); return true },
   combatAudio: Object.fromEntries(['bluntHit', 'bladeStab', 'shockwaveBoom'].map(k => [k, opts => cues.push([k, opts])])),
   onSettled(id, pose) { settled.push([id, pose.feetPos]) },
+  ragdollRemove(id) { removed.push(id) },
 }
 const hit = target => controller.onHitOrBlast(npc, feet, impulse, target, mover)
 assert.deepEqual(await Promise.all([hit(BONE.ThighR), hit({ bone: BONE.ForearmL, cutEnergy: 7 }), hit({ radius: 8 })]), [true, true, true])
@@ -119,6 +120,7 @@ assert.deepEqual([...controller.detachedFor(npc).keys()], [BONE.UpperArmL])
 assert.ok(ingest(1 << BONE.UpperArmL, RAGDOLL_MODE.Locomotion))
 assert.equal(ingest(0, RAGDOLL_MODE.Locomotion), undefined)
 assert.equal(settled[0][0], npc)
+assert.deepEqual(removed, [17], 'who walks on leaves no body in the world')
 assert.equal(controller.detachedFor(npc), undefined)
 
 // Someone no longer drawn limp is forgotten: the mover lets their ragdoll go, and the next blow makes a new one.
@@ -144,8 +146,7 @@ controller.clear()
 const faced = []
 await controller.onHitOrBlast(npc, feet, impulse, BONE.Chest, { ...mover, ragdollSpawn: (at, yaw) => { faced.push(yaw); return 18 } }, { yaw: 2.1 })
 controller.clear()
-await controller.onNearbyBlast(npc, feet, [0, 0, 0], 1, { ...mover, ragdollSpawn: (at, yaw) => { faced.push(yaw); return 19 } }, -0.7)
-assert.deepEqual(faced, [2.1, -0.7])
+assert.deepEqual(faced, [2.1])
 controller.clear()
 console.log('PASS: 256 LIVE flag combinations, wheel instance counts, shared spawn, impact audio, 13 articulated bones, severed subtree, stump cap, recovery, forgetting and reset')
 

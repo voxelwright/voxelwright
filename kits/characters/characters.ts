@@ -44,6 +44,7 @@ import { learnClips } from '../../engine/page/moves.ts'
 import { chance } from '../../engine/page/residents.ts'
 import { SF_PLAYER_SKIN, sfDonorSkins, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../engine/page/sf-resident-roster.ts'
 import { followerRig, poseFollowers, type FollowerRig } from '../../engine/page/character-followers.ts'
+import { legsOf } from './character-legs.ts'
 import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, canBorrow, clipAsks, donorsChanged, handsInSkin, MIRRORED_CLIPS, stepLoans, type ClipAsks } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from '../../engine/page/bay.ts'
@@ -1669,6 +1670,7 @@ export function createCharacterRenderer(
     handsInSkin(asset)
     cacheSupportSkin(asset)
     nearBoxesOf(asset)
+    legsOf(asset, 1)
     const keepBufs = new Set<ArrayBufferLike>([
       asset.inverseBindMatrices.buffer,
       asset.rootNorm.buffer,

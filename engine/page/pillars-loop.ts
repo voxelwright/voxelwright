@@ -47,7 +47,6 @@ import type { Piece } from './pieces.ts'
 import { createPillarsUi, type PillarsState } from './pillars-ui.ts'
 import type { PortalJunction } from './portal.ts'
 import {
-  canBrace,
   createWasmRagdollCallbacks,
   type RagdollLiveController,
   type RagdollMoverCallbacks,
@@ -152,8 +151,7 @@ export interface PillarsLoopDeps {
   readonly water: Flowing
   readonly ragdolls: RagdollLiveController
   readonly limbs: RagdollMoverCallbacks
-  readonly limp: { has(seed: number): boolean }
-  readonly folkSeen: ReadonlyMap<number, { readonly seed: number; readonly at: readonly [number, number, number]; readonly yaw?: number; readonly inCar?: boolean; readonly gettingUp?: unknown; readonly ragdollPose?: unknown }>
+  readonly folkSeen: ReadonlyMap<number, { readonly seed: number; readonly at: readonly [number, number, number]; readonly inCar?: boolean }>
   readonly pose: { x: number; y: number; z: number; yaw: number; pitch: number }
   readonly tempo: { rate: number }
   readonly query: URLSearchParams
@@ -241,7 +239,7 @@ export interface PillarsLoop {
   }
   /** Called once per frame AFTER the main command encoder is submitted so `renderAuxView` never aliases uniforms (2B). */
   afterSubmit(nowMs: number, view: View, flags: number, seconds: number): void
-  /** A blast's fog wake, updraft, flash and people ducking (2C/3A/4A). What it leaves on the world is world-marks.ts. */
+  /** A blast's fog wake, updraft, flash, and who is already limp near it curling up (2C/3A/4A). What it leaves on the world is world-marks.ts. */
   onBlast(at: readonly [number, number, number], radius: number): void
   /** Restores `#snap=` or `#world=` from `location.hash` once initial world state is ready (6A). */
   restoreHashSnapshot(): Promise<boolean>
@@ -354,7 +352,7 @@ function skylinePlacementFromView(view: View): SkylineScreenPlacement {
 export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   const {
     gpu, world, march, core, hud, staff, alive, moving, smoke, debris, water,
-    ragdolls, limbs, limp, folkSeen, pose, tempo, query, phone, bayOn, far,
+    ragdolls, limbs, folkSeen, pose, tempo, query, phone, bayOn, far,
   } = deps
   const { device } = gpu
 
@@ -1571,18 +1569,18 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     // 3A: Dynamic emissive GI blast flash.
     if (blastFlashes.length >= MAX_BLAST_FLASHES) blastFlashes.shift()
     blastFlashes.push({ x: at[0], y: at[1], z: at[2], radius, age: 0, ttl: 0.65 })
-    // 4A: Nearby active ragdolls / outer shock-ring NPCs trigger PD blast-cover reflex.
+    // 4A: Whoever is limp in the outer shock ring covers themselves. Whoever is on their feet has no body to do it with.
     const innerR = radius * 3 + 20
     const outerR = radius * 7 + 80
     let braced = 0
     for (const p of folkSeen.values()) {
-      if (!canBrace(p, ragdolls, limp)) continue
+      if (p.inCar || !ragdolls.poseFor(p.seed)) continue
       if (braced >= 6) break
       const dist = Math.hypot(p.at[0] - at[0], p.at[1] + 9 - at[1], p.at[2] - at[2])
       if (dist <= innerR || dist > outerR) continue
       const intensity = Math.max(0.2, Math.min(1, 1 - (dist - innerR) / Math.max(1, outerR - innerR)))
       braced++
-      void ragdolls.onNearbyBlast(p.seed, p.at, at, intensity, limbs, p.yaw).catch(() => {})
+      void ragdolls.onNearbyBlast(p.seed, at, intensity).catch(() => {})
     }
   }
 

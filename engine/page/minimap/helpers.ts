@@ -3,6 +3,7 @@ import { projectMapPoint } from "../map-gpu.ts"
 import { generalStreet } from "../hud-shell.ts"
 import { BAYOS_MAP_TOKENS } from "../world-map-ui.ts"
 import type { MapData } from "../nav-data.ts"
+import { PIN_REACH, type DrawnTarget } from "./pick.ts"
 import type { MapMarker, StreetLabel } from "./types.ts"
 
 export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
@@ -23,7 +24,8 @@ export function drawMarkers(
   r: number,
   edge: boolean,
   named: boolean,
-  outHits?: { marker: MapMarker; x: number; y: number }[],
+  /** Each pin drawn on the map is added here, with its name where that is drawn too. */
+  drawn?: DrawnTarget[],
 ) {
   const seen: { m: MapMarker; x: number; y: number; off: boolean; d: number }[] = []
   let nearestOff: (typeof seen)[number] | null = null
@@ -45,7 +47,6 @@ export function drawMarkers(
     const by = named ? y - (r + 7) : y
     if (named && kept.some((k) => Math.hypot(k.x - x, k.y - by) < r * 2 + 2)) continue
     kept.push({ m, x, y: by, off })
-    if (outHits && !off) outHits.push({ marker: m, x, y: by })
   }
   // The pins first, then their names over them all, so no pin's stem or badge is drawn across a name.
   for (const { m, x, y, off } of kept) {
@@ -82,7 +83,8 @@ export function drawMarkers(
     ctx.fill(glyph)
     ctx.restore()
   }
-  if (!named) return
+  const tell = ({ m, x, y }: (typeof kept)[number], name: DrawnTarget['name']) => { drawn?.push({ target: { kind: 'marker', marker: m }, pin: { x, y, r: r + 1, reach: PIN_REACH }, name }) }
+  if (!named) { for (const k of kept) if (!k.off) tell(k, null); return }
   // A name goes to the right of its pin, or to its left where the right has no room on the canvas; never over
   // another name or another pin (its badge and stem), the nearer the middle named first.
   const pins = kept.map(({ x, y }): [number, number, number, number] => [x - r, y - r, x + r, y + r * 2 + 7])
@@ -93,12 +95,14 @@ export function drawMarkers(
   ctx.save()
   ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
   ctx.textBaseline = 'middle'
-  kept.forEach(({ m, x, y, off }, i) => {
+  kept.forEach((k, i) => {
+    const { m, x, y, off } = k
     if (off) return
     const tw = ctx.measureText(m.name).width
     const right: [number, number, number, number] = [x + r + 3, y - 8, x + r + 7 + tw, y + 8]
     const left: [number, number, number, number] = [x - r - 7 - tw, y - 8, x - r - 3, y + 8]
     const box = !hits(right, i) ? right : !hits(left, i) ? left : null
+    tell(k, box && [box[0], box[1] + 1, box[2], box[3] - 1])
     if (!box) return
     labels.push(box)
     const tx = box === right ? x + r + 5 : x - r - 5

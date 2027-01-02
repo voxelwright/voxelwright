@@ -294,15 +294,18 @@ pub extern "C" fn ragdoll_spawn(x: f32, y: f32, z: f32, yaw: f32) -> u32 {
 
 /// The words `ragdoll_spawn_drawn` is told: the hips' joint, how they go, then each bone's turn.
 const DRAWN_WORDS: usize = 6 + 4 * crate::ragdoll::BONE_COUNT;
+/// And the legs they were drawn on, if those were measured, in the order of `Legs`.
+const LEG_WORDS: usize = 8;
 
 /// As `ragdoll_spawn`, falling from the pose they were last drawn in (#1405): `count` f32 words in the edits room. They
-/// are `x, y, z` of the joint of the hips, `x, y, z` cells a second, then `x, y, z, w` of each bone in `BoneId` order.
+/// are `x, y, z` of the joint of the hips, `x, y, z` cells a second, then `x, y, z, w` of each bone in `BoneId` order, and
+/// then, or not, the eight of their own legs (`Legs`). Legs that are none leave them the ones everybody had.
 /// Words that are no pose make somebody standing. Returns their non-zero ID either way, or 0 for a place that is none.
 #[unsafe(no_mangle)]
 pub extern "C" fn ragdoll_spawn_drawn(x: f32, y: f32, z: f32, yaw: f32, count: usize) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
-        let mut words = [0.0f32; DRAWN_WORDS];
-        let told = count == DRAWN_WORDS && i.edits.len() >= count;
+        let mut words = [0.0f32; DRAWN_WORDS + LEG_WORDS];
+        let told = (count == DRAWN_WORDS || count == DRAWN_WORDS + LEG_WORDS) && i.edits.len() >= count;
         for (w, &e) in words.iter_mut().zip(i.edits.iter().take(count)) {
             *w = f32::from_bits(e as u32);
         }
@@ -312,12 +315,14 @@ pub extern "C" fn ragdoll_spawn_drawn(x: f32, y: f32, z: f32, yaw: f32, count: u
             return 0;
         }
         let turns: [crate::ragdoll::Quat; crate::ragdoll::BONE_COUNT] = std::array::from_fn(|b| std::array::from_fn(|k| words[6 + b * 4 + k]));
-        let whole = words.iter().all(|w| w.is_finite()) && turns.iter().all(|q| (q.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 0.01);
+        let whole = words[..DRAWN_WORDS].iter().all(|w| w.is_finite()) && turns.iter().all(|q| (q.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 0.01);
         if !told || !whole {
             return moving(i).ragdoll_spawn(feet, yaw);
         }
         let drawn = crate::ragdoll::Drawn { hips: [words[0], words[1], words[2]], vel: [words[3], words[4], words[5]], turns };
-        moving(i).ragdoll_spawn_drawn(feet, yaw, drawn)
+        let [thigh, shin, ankle, right, up, back, heel, toe] = words[DRAWN_WORDS..] else { return 0 };
+        let legs = crate::ragdoll::Legs { thigh, shin, ankle, joint: [right, up, back], heel, toe };
+        moving(i).ragdoll_spawn_drawn(feet, yaw, drawn, Some(&legs))
     })
 }
 
