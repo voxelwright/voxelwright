@@ -179,22 +179,49 @@ export function compactSessionSummary<Session extends object>(session: Session):
 /** What a compact snapshot keeps of an anomaly. `detail` and `where`, about 900 B together, are the flight recorder's to give. */
 const ANOMALY_FIELDS = ['id', 'kind', 'severity', 't', 'at', 'behindLoader', 'summary'] as const
 const ANOMALY_FIELD_SET: ReadonlySet<string> = new Set(ANOMALY_FIELDS)
-const COMPACT_VEHICLES = 10
-const ANOMALIES_NOTE = 'Omitted raw anomaly fields (detail, where and the like); call game_flight_recorder or game_snapshot({ verbose: true }) for full records.'
+const COMPACT_ANOMALIES = 5
+const COMPACT_VEHICLES = 6
+const COMPACT_RECENT_ERRORS = 3
+const ANOMALIES_NOTE = 'Only the newest anomalies, without raw fields (detail, where and the like); call game_flight_recorder or game_snapshot({ verbose: true }) for full records.'
+
+/** An address on this machine, whose origin every entry would repeat; the group is what differs. */
+const LOOPBACK_URL = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(\/.*)$/
+const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/** Diagnostics with their counts whole, and of each recent list the newest entries (the hub appends, so the last ones). */
+function compactDiagnostics(diagnostics: unknown): unknown {
+  if (!isRecord(diagnostics) || !isRecord(diagnostics.recent)) return diagnostics
+  const recent = { ...diagnostics.recent }
+  let compacted = false
+  for (const key of ['consoleErrors', 'pageErrors', 'httpErrors']) {
+    const list = recent[key]
+    if (!Array.isArray(list)) continue
+    if (list.length > COMPACT_RECENT_ERRORS) compacted = true
+    recent[key] = (list as unknown[]).slice(-COMPACT_RECENT_ERRORS).map((entry) => {
+      const path = isRecord(entry) && typeof entry.url === 'string' ? LOOPBACK_URL.exec(entry.url)?.[1] : undefined
+      if (path === undefined) return entry
+      compacted = true
+      return { ...(entry as Record<string, unknown>), url: path }
+    })
+  }
+  return compacted ? { ...diagnostics, recent, diagnosticsCompacted: true } : diagnostics
+}
 
 /**
  * A snapshot as `game_snapshot` answers with it: where its picture is comes first, so that an answer cut short still says it.
- * Unless `verbose`, anomalies keep their short fields and only the nearest vehicles stay (the page sorts them by distance).
+ * Unless `verbose`, only the newest anomalies (the page lists them oldest first) stay, with their short fields, and the
+ * nearest vehicles (the page sorts them by distance), and the newest recent errors.
  */
 export function compactSnapshotPayload(payload: Record<string, unknown>, { verbose }: { verbose?: unknown } = {}): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const key of ['screenshotPath', 'imageKind', 'imageSize']) if (payload[key] !== undefined) out[key] = payload[key]
   Object.assign(out, payload)
   if (verbose === true) return out
-  const { anomalies, nearbyVehicles } = payload
+  const { anomalies, nearbyVehicles, diagnostics } = payload
   if (Array.isArray(anomalies)) {
-    let omitted = false
-    out.anomalies = (anomalies as unknown[]).map((anomaly) => {
+    let omitted = anomalies.length > COMPACT_ANOMALIES
+    if (omitted) out.anomaliesTotal = anomalies.length
+    out.anomalies = (anomalies as unknown[]).slice(-COMPACT_ANOMALIES).map((anomaly) => {
       if (!anomaly || typeof anomaly !== 'object' || Array.isArray(anomaly)) return anomaly
       const full = anomaly as Record<string, unknown>
       if (Object.keys(full).some((key) => !ANOMALY_FIELD_SET.has(key) && full[key] !== undefined)) omitted = true
@@ -206,7 +233,17 @@ export function compactSnapshotPayload(payload: Record<string, unknown>, { verbo
     out.nearbyVehicles = nearbyVehicles.slice(0, COMPACT_VEHICLES)
     out.nearbyVehiclesTotal = nearbyVehicles.length
   }
+  if (diagnostics !== undefined) out.diagnostics = compactDiagnostics(diagnostics)
   return out
+}
+
+/** Above this many characters an answer goes out without indentation, a third of a busy snapshot. */
+const PRETTY_MAX = 6_000
+
+/** An answer as text: indented while it is small, and on one line once the whitespace could push it past the ~10 KB at which agents' programs move it to a file (#3004). */
+export function formatMcpText(value: unknown): string {
+  const pretty = JSON.stringify(value, null, 2)
+  return pretty.length > PRETTY_MAX ? JSON.stringify(value) : pretty
 }
 
 export const CORE_GAME_TOOLS: McpTool[] = [
@@ -262,7 +299,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
   },
   {
     name: 'game_snapshot',
-    description: 'Capture a semantic 3D snapshot of the game (like preview_snapshot, native to Voxelwright): camera pose, player/vehicle state, nearby entities/vehicles/things/signs with stable ref handles, HUD state, active recorder anomalies, GPU/console/HTTP diagnostics, and optional screenshot PNG (save=true or includeImage=true). For a full-size 1280x720 SF scene pass save=true, leave includeImage false (the default) and open the returned screenshotPath with Read: the PNG is 1-2 MB of base64, which overflows inline tool-output limits and takes the whole answer with it. On headless sessions the PNG is the full composite viewport (HTML HUD over the WebGPU canvas, as a person sees it); canvasOnly=true or a live tab gives the bare canvas (imageKind says which). Anomalies come without their raw detail and only the 10 nearest vehicles are listed, unless verbose=true. Safe while human is playing.',
+    description: 'Capture a semantic 3D snapshot of the game (like preview_snapshot, native to Voxelwright): camera pose, player/vehicle state, nearby entities/vehicles/things/signs with stable ref handles, HUD state, active recorder anomalies, GPU/console/HTTP diagnostics, and optional screenshot PNG (save=true or includeImage=true). For a full-size 1280x720 SF scene pass save=true, leave includeImage false (the default) and open the returned screenshotPath with Read: the PNG is 1-2 MB of base64, which overflows inline tool-output limits and takes the whole answer with it. On headless sessions the PNG is the full composite viewport (HTML HUD over the WebGPU canvas, as a person sees it); canvasOnly=true or a live tab gives the bare canvas (imageKind says which). To stay small the answer has only the 5 newest anomalies without their raw detail, the 6 nearest vehicles and the 3 newest entries of each diagnostics.recent list (local URLs as paths), unless verbose=true; totals are kept, and above 6 KB the JSON comes without indentation. Safe while human is playing.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -271,7 +308,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
         save: { type: 'boolean', description: 'Write the PNG to disk and return screenshotPath (default false). With includeImage false the answer stays small; open screenshotPath with Read.' },
         canvasOnly: { type: 'boolean', description: 'Capture only the WebGPU canvas, without the HTML HUD (default false).' },
         radiusM: { type: 'number', description: 'Entity search radius in metres (default 80).' },
-        verbose: { type: 'boolean', description: 'Return anomalies with their full raw detail/where, and all nearbyVehicles (default false).' },
+        verbose: { type: 'boolean', description: 'Return all anomalies with their full raw detail/where, all nearbyVehicles and all diagnostics.recent entries with full URLs (default false). Can overflow inline tool-output limits.' },
         timeoutMs: timeoutSchema('60000'),
       },
       additionalProperties: false,
@@ -686,7 +723,7 @@ export function createMcpHandler(hub: GameSessionHub, { agentId = 'mcp', shaders
       }
 
       const answer = name === 'game_snapshot' ? compactSnapshotPayload(payload, { verbose }) : payload
-      content.unshift({ type: 'text', text: JSON.stringify(answer, null, 2) })
+      content.unshift({ type: 'text', text: formatMcpText(answer) })
       return { content, structuredContent: answer }
     } catch (err) {
       return errorResult(err)
