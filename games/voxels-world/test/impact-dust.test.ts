@@ -6,7 +6,7 @@ import test from 'node:test'
 import { crumbs } from '../../../engine/page/crumbs.ts'
 import { puffs } from '../../../engine/page/puffs.ts'
 import { emitToldDustEffects } from '../places/sf/main/physics-mover-effects.ts'
-import { BASE, BREAKS, TORN, covered, device, drawn, inView, made, play, routePlaces, runnerPlaces, seeded, slanted, stands, steered, struckRow, thick, viewAt, withNoBodies, type Break, type DustRow, type P3, type StruckRow } from './lib/impact-dust.ts'
+import { BASE, BREAKS, TORN, covered, device, drawn, filmed, inHole, inView, made, overRunner, play, routePlaces, runnerPlaces, seeded, slanted, stands, steered, struckRow, thick, viewAt, withNoBodies, type Break, type DustRow, type P3, type StruckRow } from './lib/impact-dust.ts'
 
 type Call = [name: string, ...args: any[]]
 /** What the effect asks of the debris and the smoke. */
@@ -221,6 +221,30 @@ test('it stands out from a pale wall in the sun and from a dark one, and some is
     for (const at of ['0.1', '0.2']) if (sun ? least(off[at]) > -DARKER : least(off[at]) < PALER) failed.push(`${b.name}: L* ${least(off[at])} at ${at} s`)
     if (Math.min(...left['0.35']) < STILL) failed.push(`${b.name}: ${Math.min(...left['0.35'])} of the picture at 0.35 s`)
     if (Math.max(...left['0.5']) > Math.min(...left['0.35']) / 2) failed.push(`${b.name}: ${Math.max(...left['0.5'])} of the picture at 0.5 s`)
+  }
+  assert.deepEqual(failed, [])
+})
+
+/** How far the dust in the hole lifts the dark behind it (L*), at least: in the sun, and in a room; and how much of the middle of it, and of the runner's chest and head, it may hide. */
+const LIFT: Record<string, number> = { 'back wall': 30, partition: 10 }, MIDDLE = 0.2, OVER = 0.1
+test('in the hole it is pale before the dark room, low and along the torn sides, and not in the middle or over the runner', async () => {
+  const failed: string[] = []
+  for (const [b, from] of BREAKS.slice(0, 2).flatMap((b) => [[b, 'far'], [filmed(b), 'close']] as const)) {
+    const seen: Record<string, { low: number; edge: number; middle: number; over: number }> = {}
+    for (let seed = 1; seed <= 8; seed++) await play(b, seed, true, 0.61, (t, now, view) => {
+      for (const at of ['0.07', '0.13', '0.2', '0.3', '0.45', '0.6']) if (Math.abs(t - Math.round(+at * 60) / 60) < 1e-6) {
+        // (So near the hole a line through its middle leads off to the side: there the middle is the way ahead, as far as it is seen.)
+        const way = covered(now, view, routePlaces(b, view)).mean, is = view.eye[0] > b.depth + BASE[0] - 4 ? { low: NaN, edge: NaN, middle: way } : { ...inHole(now, view, b), ...(from === 'close' ? { middle: way } : {}) }, over = overRunner(now, view), was = seen[at] ?? { ...is, over }
+        seen[at] = { low: Math.min(was.low, is.low), edge: Math.min(was.edge, is.edge), middle: Math.max(was.middle, is.middle), over: Math.max(was.over, over) }
+      }
+    })
+    for (const [at, m] of Object.entries(seen)) {
+      const name = `${b.name}, the eye ${from}, ${at} s`
+      console.log(`${name}: ${Number.isNaN(m.low) ? '' : `L* +${m.low.toFixed(0)} low in the hole, ${Number.isNaN(m.edge) ? 'its sides out of the picture' : `+${m.edge.toFixed(0)} at its sides`}; `}hidden of the middle ${pc(m.middle)}, of the runner's chest and head ${pc(m.over)}`)
+      if (['0.07', '0.13', '0.2'].includes(at)) { if (!(m.low >= LIFT[b.name])) failed.push(`${name}: L* +${m.low} low in the hole`); if (m.edge < LIFT[b.name]) failed.push(`${name}: L* +${m.edge} at its sides`) }
+      if (m.middle > (at === '0.6' ? 0.05 : MIDDLE)) failed.push(`${name}: ${pc(m.middle)} of the middle hidden`)
+      if (m.over > OVER) failed.push(`${name}: ${pc(m.over)} of the runner's chest and head hidden`)
+    }
   }
   assert.deepEqual(failed, [])
 })

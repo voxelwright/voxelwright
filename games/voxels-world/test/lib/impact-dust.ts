@@ -11,8 +11,8 @@ export type DustRow = Args[0][number]
 export type StruckRow = NonNullable<Args[7]>[number]
 /** What one answer of the mover tells, `after` seconds from the first. */
 export interface Answer { after: number; dust: DustRow[]; struck: StruckRow[] }
-/** `views`: ms, eye, yaw, where the runner is drawn (their soles). `slant`: how far the wall is turned from square to the run; `turned`: they steer after it. */
-export interface Break { name: string; views: number[][]; answers: Answer[]; depth: number; slant?: number; turned?: boolean }
+/** `views`: ms, eye, yaw, where the runner is drawn (their soles). `slant`: how far the wall is turned from square to the run; `turned`: they steer after it. `hole`: how wide it is to each side of where they met it, if not 5. */
+export interface Break { name: string; views: number[][]; answers: Answer[]; depth: number; slant?: number; turned?: boolean; hole?: number }
 
 export const BASE: P3 = [509152, 0, 706884]
 const PITCH = -0.12, TAN_HALF = Math.tan((75 * Math.PI) / 360), ASPECT = 16 / 9
@@ -67,6 +67,17 @@ export function steered(b: Break, degrees: number): Break {
     return [v[0], x + ex, v[2], z + ez, v[4] + by, x, v[6], z]
   })
   return { ...b, name: `${b.name}, then ${degrees} degrees to the side`, turned: true, views }
+}
+
+/** The same break with the wall torn open, as it was filmed: the hole 12 cells wide, its rows told to its edges, and the eye 1.3 m behind the runner and a little to the right of them. */
+export function filmed(b: Break): Break {
+  const hz = b.answers[0].struck[0].at[2]
+  return {
+    ...b, hole: 6,
+    answers: b.answers.map((a) => ({ ...a, dust: a.dust.map((d) => ({ ...d, at: [d.at[0], d.at[1], hz + (d.at[2] - hz) * 1.6] as P3 })) })),
+    // (The eye 15.5 cells before the wall at the break and through it a third of a second later, the runner 12.5 before the eye.)
+    views: b.views.map(([ms, , , , yaw, , y, z]) => { const x = b.depth - 15.5 + ms * 0.045; return [ms, x, y + 22, z + 2.8, yaw, x + 12.5, y, z] }),
+  }
 }
 
 /** A WebGPU device that accepts everything and keeps what is written to its buffers. */
@@ -197,6 +208,37 @@ export function stands(puffs: Drawn[], view: View, b: Break): number {
   }
   return sum / n
 }
+/** What the film shows through a hole in each wall before the eye is in it. */
+const BEHIND: Record<string, P3> = { 'back wall': [0.085, 0.09, 0.09], partition: [0.25, 0.2, 0.17] }
+/**
+ * The dust in the opening as the eye sees it, until the eye is in it, and only what is in the picture. `low` and `edge`: how
+ * far it lifts the lightness (L*) of the dark room behind, in the lowest half metre that is seen of the hole to both sides of
+ * the runner, and along its torn sides up to their head: the mean of the brightest third of each, as dust is lumps and not a
+ * sheet, and of the two sides the less. `middle`: the most of the room it hides in the middle of the hole, from their chest up.
+ */
+export function inHole(puffs: Drawn[], view: View, b: Break): { low: number; edge: number; middle: number } {
+  const seen = BEHIND[b.name], half = b.hole ?? 5, { light } = WALLS[b.name], hole = b.answers[0].struck[0].at, wall = b.depth + BASE[0], bare = luma(seen.map(linear))
+  const far = [...puffs].sort((a, q) => dot(sub(q.at, view.eye), view.forward) - dot(sub(a.at, view.eye), view.forward))
+  const lift = (at: P3): number => { let y = bare; for (const p of far) { const a = hides(p, view, at); y = y * (1 - a) + luma(p.colour.map((v) => v ** 2.2)) * light * a } return lightness(y) - lightness(bare) }
+  // (Places in the plane of the wall, and for each the room 4 m behind it on the same line from the eye.)
+  const places = (from: number, to: number, low: number, high: number, side: number): { up: number; at: P3 }[] => {
+    const out: { up: number; at: P3 }[] = []
+    for (let s = from; s <= to; s += 0.5) for (let up = low; up <= high; up++) {
+      const at: P3 = [wall, hole[1] - 10 + up, hole[2] + s * side], ray = sub(at, view.eye), deep = dot(ray, view.forward), k = (wall + 40 - view.eye[0]) / (wall - view.eye[0])
+      if (Math.abs(dot(ray, view.up)) < deep * view.tanHalf && Math.abs(dot(ray, view.right)) < deep * view.tanHalf * ASPECT) out.push({ up, at: view.eye.map((e, i) => e + ray[i] * k) as P3 })
+    }
+    return out
+  }
+  const best = (of: { at: P3 }[]): number => { const all = of.map((p) => lift(p.at)).sort((a, q) => q - a), n = Math.ceil(all.length / 3); return all.slice(0, n).reduce((m, v) => m + v, 0) / n }
+  const sides = (one: (side: number) => number): number => Math.min(one(-1), one(1))
+  return {
+    low: sides((side) => { const all = places(2.5, half, 0, 18, side), floor = Math.min(...all.map((p) => p.up)); return best(all.filter((p) => p.up < floor + 5)) }),
+    edge: sides((side) => best(places(half - 1.5, half, 6, 14, side))),
+    middle: covered(puffs, view, places(-1.5, 1.5, 9, 18, 1).map((p) => p.at)).mean,
+  }
+}
+/** How much of the runner's chest and head is hidden. */
+export const overRunner = (puffs: Drawn[], view: View): number => covered(puffs, view, runnerPlaces(view).filter((p) => p[1] - view.runner[1] > 9)).mean
 /** Once the eye is through the hole: the share of the picture that dust hides by more than a tenth, over the floor and what stands 10 m off. */
 export function inView(puffs: Drawn[], view: View, floor: number): number {
   let n = 0
