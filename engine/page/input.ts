@@ -717,6 +717,16 @@ export function input(
   const ctrlActive = (): boolean =>
     down.has('ControlLeft') || down.has('ControlRight') || performance.now() - lastCtrlAt < CTRL_UNLOAD_GRACE_MS
 
+  /** A menu or a dialog is up over the page: Tab goes round its controls, whatever mode is on top. */
+  const modalUp = () => [...document.querySelectorAll('dialog[open], [aria-modal="true"]')].some(shown)
+  /**
+   * The game took this key, so the browser does nothing more with it. Left alone, Tab also moved the focus to the next
+   * control of the page: the Make line opens when it gets the focus, and the player came back from WASTED typing (#3322).
+   * The map takes every key too and is gone through by the browser's Tab, as any menu is, so there it stays the browser's.
+   */
+  const keepFromBrowser = (e: KeyboardEvent) => { if (e.code === 'Escape' || (e.code === 'Tab' && !modalUp())) e.preventDefault() }
+  /** Keys that were down while a mode took every key. Held on after it, each still counts as held, but is no new press. */
+  const spent = new Set<string>()
   hsm.setPlayKeyDispatcher((ev: KeyEventLike) => {
     const e = ev as unknown as KeyboardEvent
     if (written(e.target) || top()?.text) return false
@@ -741,16 +751,22 @@ export function input(
     }
     // (With ⌘ down a Mac sends no keyup for the letter: it is not held, or it would walk on for good. #383)
     if (!e.metaKey || !/^(Key|Digit)/.test(e.code)) down.add(e.code)
+    if (top()?.every) spent.add(e.code)
+    else if (!e.repeat) spent.delete(e.code)
+    else if (spent.has(e.code)) {
+      keepFromBrowser(e)
+      return true
+    }
     if (e.code === 'Escape' && cancel()) {
       e.preventDefault()
       return true
     }
     if (!top()?.every && !still() && !inDialog(e.target) && runAlways(e.code, e)) {
-      if (e.code === 'Escape') e.preventDefault()
+      keepFromBrowser(e)
       return true
     }
     if (each((m) => m.key?.(e.code, e))) {
-      if (e.code === 'Escape') e.preventDefault()
+      keepFromBrowser(e)
       return true
     }
     return false
@@ -762,14 +778,14 @@ export function input(
   addEventListener('focusin', (e) => { if (e.target !== pointed) pointed = null }, true)
   addEventListener('keyup', (e) => {
     if ((e.code === 'ControlLeft' || e.code === 'ControlRight') && down.has(e.code)) lastCtrlAt = performance.now()
-    down.delete(e.code)
+    down.delete(e.code); spent.delete(e.code)
     // ⌘ let go: any letter or digit pressed under it has had its keyup swallowed by the system.
     if (e.code === 'MetaLeft' || e.code === 'MetaRight') for (const c of down) if (/^(Key|Digit)/.test(c)) down.delete(c)
   })
   // A window that is left never hears the keys or touches come up.
   let dragLook: { startX: number; startY: number; x: number; y: number; moved: boolean } | null = null
   let lockFailures = 0
-  const clearAll = () => { down.clear(); lastCtrlAt = -Infinity; touch.move = null; touch.turn = null; dragLook = null; cancel() }
+  const clearAll = () => { down.clear(); spent.clear(); lastCtrlAt = -Infinity; touch.move = null; touch.turn = null; dragLook = null; cancel() }
   addEventListener('blur', clearAll)
   document.addEventListener('visibilitychange', () => { if (document.hidden) clearAll() })
   // In a non-fullscreen browser tab, browsers intercept Ctrl+W / Ctrl+Shift+W / Ctrl+F4 before JS `keydown` runs.

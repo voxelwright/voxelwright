@@ -1,7 +1,7 @@
 import { actions } from '../../../../../engine/page/actions.ts'
 import { ON as BAY_ON, STREAM, ground as bayGround, holds, unpin } from '../../../../../engine/page/bay.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
-import type { Input } from '../../../../../engine/page/input.ts'
+import { inDialog, pressable, written, type Input } from '../../../../../engine/page/input.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import type { LandingGroundAsk } from '../../../../../engine/page/mover.ts'
 import { snapToRoad } from '../../../../../engine/page/gps.ts'
@@ -82,6 +82,8 @@ const SPLASH_FOR = 0.6
 const WASTED_HOLD_MS = 2800
 /** The player stays held a moment after the move so the first frame there is already settled. */
 const SETTLE_MS = 130
+/** How long the line that says where the player is now stands. */
+const NOTICE_MS = 3200
 
 interface RecoveryOptions {
   core: Core
@@ -307,6 +309,9 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
       enter() {
         const move = job!
         put(prompt, true)
+        // A key of the HUD left with the focus would still be pressed by Enter, unseen behind the black screen (#3322).
+        const focused = document.activeElement
+        if (pressable(focused) && !written(focused) && !inDialog(focused)) (focused as HTMLElement).blur()
         move.releaseInput = controls.push({ name: 'recovery', solid: true, every: true, neutralMovement: true, key: () => true, use: () => true, move: () => true })
         scrim.classList.add('covered')
         step(move, async () => {
@@ -366,11 +371,15 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
       enter() {
         const move = job!
         step(move, async () => {
-          place(move)
+          const where = place(move)
+          // Behind the long black screen of an arrest or a death nobody can read it: it is said when the picture is back (#3323).
+          const later = isOutcome(move.reason)
+          if (!later) o.hud.notice(where, NOTICE_MS)
           await wait(move.reason === 'wasted' ? Math.max(SETTLE_MS, WASTED_HOLD_MS - (performance.now() - wastedAt)) : SETTLE_MS)
           if (job !== move) return
           settle()
           if (move.reason === 'wasted') hideBanner()
+          if (later) o.hud.notice(where, NOTICE_MS)
           if (isOutcome(move.reason)) o.onFacilityRecovered?.()
         })
       },
@@ -571,8 +580,8 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     return yaw === null ? null : { land, destination, keepCar, level, yaw }
   }
 
-  /** Put the player on the confirmed landing. */
-  const place = (move: Job) => {
+  /** Put the player on the confirmed landing. Returns the line that says where they are now. */
+  const place = (move: Job): string => {
     const { x, y, z } = move.confirmed!
     const { destination, keepCar } = move.choice!
     const { car, seated, reason } = move
@@ -600,9 +609,9 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     try { o.onRelocate() } catch (error) { console.warn('Player recovery hook failed:', error) }
     try { o.onMoved?.(recoveryMove(reason, at, [x, y, z], Boolean(moving))) } catch (error) { console.warn('Player recovery telemetry failed:', error) }
     sense.lastDry = { x, z }
-    o.hud.notice(destination ? (reason === 'busted' ? `Released at ${destination}.` : `Recovered at ${destination}.`)
-      : reason === 'shore' ? 'Back on dry ground.'
-      : isOutcome(reason) && mapGaveUp ? 'The city map did not load. Moved to clear ground.' : 'Moved to clear ground.', 3200)
+    if (destination) return reason === 'busted' ? `Released at ${destination}.` : `Recovered at ${destination}.`
+    if (reason === 'shore') return 'Back on dry ground.'
+    return isOutcome(reason) && mapGaveUp ? 'The city map did not load. Moved to clear ground.' : 'Moved to clear ground.'
   }
 
   const unstuck = () => {
