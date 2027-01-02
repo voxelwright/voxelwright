@@ -11,8 +11,8 @@ export type DustRow = Args[0][number]
 export type StruckRow = NonNullable<Args[7]>[number]
 /** What one answer of the mover tells, `after` seconds from the first. */
 export interface Answer { after: number; dust: DustRow[]; struck: StruckRow[] }
-/** `views`: ms, eye, yaw, where the runner is drawn (their soles). `slant`: how far the wall is turned from square to the run; `turned`: they steer after it. */
-export interface Break { name: string; views: number[][]; answers: Answer[]; depth: number; slant?: number; turned?: boolean }
+/** `views`: ms, eye, yaw, where the runner is drawn (their soles). `slant`: how far the wall is turned from square to the run; `turned`: they steer after it. `hole`: how wide it is to each side of where they met it, if not 5. */
+export interface Break { name: string; views: number[][]; answers: Answer[]; depth: number; slant?: number; turned?: boolean; hole?: number }
 
 export const BASE: P3 = [509152, 0, 706884]
 const PITCH = -0.12, TAN_HALF = Math.tan((75 * Math.PI) / 360), ASPECT = 16 / 9
@@ -69,6 +69,17 @@ export function steered(b: Break, degrees: number): Break {
   return { ...b, name: `${b.name}, then ${degrees} degrees to the side`, turned: true, views }
 }
 
+/** The same break with the wall torn open, as it was filmed: the hole 12 cells wide, its rows told to its edges, and the eye 1.3 m behind the runner and a little to the right of them. */
+export function filmed(b: Break): Break {
+  const hz = b.answers[0].struck[0].at[2]
+  return {
+    ...b, hole: 6,
+    answers: b.answers.map((a) => ({ ...a, dust: a.dust.map((d) => ({ ...d, at: [d.at[0], d.at[1], hz + (d.at[2] - hz) * 1.6] as P3 })) })),
+    // (The eye 15.5 cells before the wall at the break and through it a third of a second later, the runner 12.5 before the eye.)
+    views: b.views.map(([ms, , , , yaw, , y, z]) => { const x = b.depth - 15.5 + ms * 0.045; return [ms, x, y + 22, z + 2.8, yaw, x + 12.5, y, z] }),
+  }
+}
+
 /** A WebGPU device that accepts everything and keeps what is written to its buffers. */
 const writes: Float32Array[] = []
 const stub = (name = 'gpu'): any => new Proxy(function () {} as any, {
@@ -108,14 +119,15 @@ const dot = (a: readonly number[], b: readonly number[]): number => a[0] * b[0] 
 const sub = (a: readonly number[], b: readonly number[]): P3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 const smooth = (a: number, b: number, x: number): number => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
 
-/** A puff as the GPU is told it. */
-export interface Drawn { at: P3; r: number; colour: P3; cover: number; age: number }
-export function drawn(smoke: Puffs, view: View): Drawn[] {
+/** A puff as the GPU is told it. `drawn`: as the page draws it, leaving the runner seen, or not so. */
+export interface Drawn { at: P3; r: number; colour: P3; cover: number; age: number; seed: number }
+export function drawn(smoke: Puffs, view: View, leavesSeen = true): Drawn[] {
   writes.length = 0
   if (!smoke.live) return []
+  smoke.keepSeen(() => (leavesSeen ? view.runner : null))
   smoke.prepare(stub('encoder'), { depth: stub('depth'), size: [1280, 720], format: 'rgba16float' } as never, view as never)
   const w = writes[0], out: Drawn[] = [], anchor = view.eye.map((v) => Math.floor(v / 64) * 64)
-  for (let o = 0; o + 12 <= w.length; o += 12) out.push({ at: [w[o] + anchor[0], w[o + 1] + anchor[1], w[o + 2] + anchor[2]], r: w[o + 3], colour: [w[o + 4], w[o + 5], w[o + 6]], cover: w[o + 7], age: w[o + 10] })
+  for (let o = 0; o + 12 <= w.length; o += 12) out.push({ at: [w[o] + anchor[0], w[o + 1] + anchor[1], w[o + 2] + anchor[2]], r: w[o + 3], colour: [w[o + 4], w[o + 5], w[o + 6]], cover: w[o + 7], age: w[o + 10], seed: w[o + 9] })
   return out
 }
 /** What the debris makes of a throw, as the GPU is told it: from where, and how fast. */
@@ -138,7 +150,8 @@ export function hides(p: Drawn, view: View, to: P3): number {
   if (r >= 1) return 0
   const front = Math.min(p.r * Math.sqrt(1 - r * r) * 0.72, 75) * smooth(2.5, 8, p.r), behind = far - Math.max(1, deep - front)
   const body = (1 - smooth(0.24, 0.88, r)) * (1 - r) ** 1.22
-  return Math.min(1, thick(p) * body * smooth(0, Math.min(18, Math.max(1.2, p.r * 1.4)) + front, behind))
+  // (More than this no puff hides, by the shader.)
+  return Math.min(0.88, thick(p) * body * smooth(0, Math.min(18, Math.max(1.2, p.r * 1.4)) + front, behind))
 }
 /** How much of some places is hidden: the mean, and the share of them hidden by more than a quarter. */
 export function covered(puffs: Drawn[], view: View, places: P3[]): { mean: number; lost: number } {
@@ -175,28 +188,8 @@ export function routePlaces(b: Break, view: View): P3[] {
   return out
 }
 
-const linear = (v: number): number => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
-const luma = (c: readonly number[]): number => c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
-const lightness = (y: number): number => (y > 0.008856 ? 116 * Math.cbrt(y) - 16 : 903.3 * y)
-/** A wall as the film shows it beside the hole, and how bright white dust before it is taken to be: in the sun as the wall is, in the room by the fill alone. */
-export const WALLS: Record<string, { seen: P3; light: number }> = {
-  'back wall': { seen: [0.918, 0.891, 0.815], light: 0.95 },
-  partition: { seen: [0.109, 0.105, 0.086], light: 0.3 },
-}
-/** How far the dust moves the lightness (CIE L*, 0 to 100, minus: darker) of the wall from the hole to a metre beside it and as high as the runner's chest: the mean. */
-export function stands(puffs: Drawn[], view: View, b: Break): number {
-  const { seen, light } = WALLS[b.name], bare = luma(seen.map(linear)), hole = b.answers[0].struck[0].at
-  let sum = 0, n = 0
-  for (const side of [-1, 1]) for (let s = 4; s <= 14; s++) for (let u = 0.5; u < 14; u++) {
-    let y = bare
-    for (const p of [...puffs].sort((a, q) => dot(sub(q.at, view.eye), view.forward) - dot(sub(a.at, view.eye), view.forward))) {
-      const a = hides(p, view, [b.depth + BASE[0], hole[1] - 10 + u, hole[2] + side * s])
-      y = y * (1 - a) + luma(p.colour.map((v) => v ** 2.2)) * light * a
-    }
-    sum += lightness(y) - lightness(bare); n++
-  }
-  return sum / n
-}
+/** How much of the runner's chest and head is hidden. */
+export const overRunner = (puffs: Drawn[], view: View): number => covered(puffs, view, runnerPlaces(view).filter((p) => p[1] - view.runner[1] > 9)).mean
 /** Once the eye is through the hole: the share of the picture that dust hides by more than a tenth, over the floor and what stands 10 m off. */
 export function inView(puffs: Drawn[], view: View, floor: number): number {
   let n = 0

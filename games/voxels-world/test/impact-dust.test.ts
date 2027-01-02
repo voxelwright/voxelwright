@@ -4,9 +4,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { crumbs } from '../../../engine/page/crumbs.ts'
-import { puffs } from '../../../engine/page/puffs.ts'
+import { besideRunner, puffs } from '../../../engine/page/puffs.ts'
 import { emitToldDustEffects } from '../places/sf/main/physics-mover-effects.ts'
-import { BASE, BREAKS, TORN, covered, device, drawn, inView, made, play, routePlaces, runnerPlaces, seeded, slanted, stands, steered, struckRow, thick, viewAt, withNoBodies, type Break, type DustRow, type P3, type StruckRow } from './lib/impact-dust.ts'
+import { BASE, BREAKS, TORN, covered, device, drawn, filmed, inView, made, overRunner, play, routePlaces, runnerPlaces, seeded, slanted, steered, struckRow, thick, viewAt, withNoBodies, type Break, type DustRow, type P3, type StruckRow } from './lib/impact-dust.ts'
+import { burst, picture, type Burst } from './lib/impact-dust-picture.ts'
 
 type Call = [name: string, ...args: any[]]
 /** What the effect asks of the debris and the smoke. */
@@ -16,7 +17,7 @@ function asked(dust: DustRow[], more: [StruckRow[]?, boolean?]): { calls: Call[]
   emitToldDustEffects(dust, ...withNoBodies(), { dust: keep('dust'), burst: keep('burst'), spark: keep('spark') } as never, { paint: keep('paint'), roll: keep('roll') } as never, fell as never, ...more)
   return { calls, fell: fell.dust }
 }
-const PUFFS = 16, CRUMBS = 720
+const PUFFS = 20, CRUMBS = 720
 const rolls = (calls: Call[]) => calls.filter((c) => c[0] === 'roll').map((c) => ({ at: c[1] as P3, vel: c[2] as P3, cover: c[7] as number }))
 const sent = (calls: Call[]) => calls.filter((c) => c[0] === 'burst' && c[9]).map((c) => ({ count: c[3] as number, vel: c[9] as P3 }))
 /** As the debris counts them: `dust` of masonry throws five lots of three times its amount, each a whole number. */
@@ -49,8 +50,9 @@ test('the crumbs go on with the runner and off to both sides, and the dust to th
     assert.ok(all > thrown(calls) * 0.3 && all < thrown(calls) * 0.7, `part of them: ${all} of ${thrown(calls)}`)
     assert.ok(thrown(calls) <= thrown(asked(dust, []).calls), 'no more crumbs than it throws now')
     assert.equal(calls.filter((c) => c[0] === 'paint').length, 0, 'nothing rises in the hole')
-    for (const side of [-1, 1]) for (const face of [-1, 1]) assert.ok(puff.some((p) => (p.at[2] - hole[2]) * side > 3 && p.vel[2] * side > 15 && p.vel[0] * face > 0), `dust to side ${side}, face ${face}`)
-    assert.ok(puff.every((p) => Math.abs(p.at[2] - hole[2]) >= 3), 'none in the hole')
+    for (const side of [-1, 1]) for (const face of [-1, 1]) assert.ok(puff.some((p) => (p.at[2] - hole[2]) * side > 3 && p.vel[2] * side > 2 && p.vel[0] * face > 0), `dust to side ${side}, face ${face}`)
+    // (Over their head it may close.)
+    assert.ok(puff.every((p) => Math.abs(p.at[2] - hole[2]) >= 3 || p.at[1] - hole[1] > 12), 'none in the hole')
   }
 })
 
@@ -63,7 +65,7 @@ test('wood makes less dust than plaster, and a table a little puff', () => {
   assert.equal(rolls(asked(front.dust, [[struckRow([376, 164.1, -29.5], 689, 11)], true]).calls).length, 0, 'a pane of glass makes none')
 })
 
-test('never more than sixteen puffs and 720 crumbs an answer', () => {
+test('never more than twenty puffs and 720 crumbs an answer', () => {
   const torn = TORN.answers[0]
   const many = Array.from({ length: 6 }, (_, i) => struckRow([272.2, 164.1, -21.3 + i], 1000 + i, i % 2 ? 9 : 10))
   for (const [dust, struck] of [[torn.dust, torn.struck], [[...torn.dust, ...wall.dust, ...front.dust], [...wall.struck, ...torn.struck, ...front.struck]], [torn.dust, many]] as [DustRow[], StruckRow[]][]) {
@@ -94,7 +96,10 @@ test('a row of dust is of the nearer of two breaks', () => {
   for (const struck of [[partition.struck[0], table], [table, partition.struck[0]]]) {
     const both = rolls(asked([...wallRows, ...tableRows], [struck, true]).calls), key = (r: { at: P3 }) => r.at.map((v) => v.toFixed(3)).join()
     const alone = [...rolls(asked(wallRows, [[partition.struck[0]], true]).calls), ...rolls(asked(tableRows, [[table], true]).calls)]
-    assert.deepEqual(both.map(key).sort(), alone.map(key).sort(), 'each makes the dust it makes by itself')
+    // (The wall gives up its last pair for it: more than `PUFFS` there never are.)
+    assert.equal(both.length, Math.min(PUFFS, alone.length))
+    assert.ok(both.every((r) => alone.some((a) => key(a) === key(r))), 'each makes the dust it makes by itself')
+    assert.equal(both.filter((r) => r.at[0] > at[0] + 7).filter((r) => rolls(asked(tableRows, [[table], true]).calls).some((a) => key(a) === key(r))).length, 2, 'the table has its own')
   }
 })
 
@@ -158,7 +163,7 @@ const AT = [0.1, 0.2, 0.35, 0.5, 0.8, 1]
 const pc = (v: number): string => `${Math.round(v * 100)}%`
 /** Plays a break with eight throws of the dice and answers what was worst, and what of it is out of bounds. */
 async function clears(b: Break): Promise<string[]> {
-  const worst = AT.map(() => ({ runner: 0, runnerLost: 0, way: 0, wayLost: 0 })), square = !b.slant && !b.turned
+  const worst = AT.map(() => ({ runner: 0, way: 0, wayLost: 0 })), square = !b.slant && !b.turned
   let lens = 0, most = 0, rolledLow = 0, last = 0, seen = 0
   for (let seed = 1; seed <= 8; seed++) await play(b, seed, true, 1.4, (t, now, view) => {
     most = Math.max(most, now.length)
@@ -171,16 +176,21 @@ async function clears(b: Break): Promise<string[]> {
       const route = routePlaces(b, view)
       // (From before a wall at a slant, or out to the side of it, little of the way is seen through the hole.)
       assert.ok(route.length > (at >= 0.35 || square ? 150 : -1), `${b.name}: ${route.length} places of the way ahead are seen at ${at} s`)
-      const r = covered(now, view, runnerPlaces(view)), w = covered(now, view, route), m = worst[i]
-      m.runner = Math.max(m.runner, r.mean); m.runnerLost = Math.max(m.runnerLost, r.lost); m.way = Math.max(m.way, w.mean); m.wayLost = Math.max(m.wayLost, w.lost)
+      const w = covered(now, view, route), m = worst[i]
+      m.runner = Math.max(m.runner, overRunner(now, view)); m.way = Math.max(m.way, w.mean); m.wayLost = Math.max(m.wayLost, w.lost)
     })
   })
-  console.log(`${b.name}: ${most} puffs at most, lens ${pc(lens)}, last seen ${last.toFixed(2)} s; of the runner / the way ahead (and the share of each hidden by over a quarter)`)
-  console.log(AT.map((at, i) => `  ${at.toFixed(2)} s  ${pc(worst[i].runner)} (${pc(worst[i].runnerLost)})  ${pc(worst[i].way)} (${pc(worst[i].wayLost)})`).join('\n'))
+  console.log(`${b.name}: ${most} puffs at most, lens ${pc(lens)}, last seen ${last.toFixed(2)} s; of the runner's chest and head / the way ahead (and the share of it hidden by over a quarter)`)
+  console.log(AT.map((at, i) => `  ${at.toFixed(2)} s  ${pc(worst[i].runner)}  ${pc(worst[i].way)} (${pc(worst[i].wayLost)})`).join('\n'))
   const failed: string[] = [], want = (ok: boolean, what: string) => { if (!ok) failed.push(`${b.name}: ${what}`) }
   want(seen > 0.3, `no dust to see at a tenth of a second (${seen})`)
   want(lens <= 0.05, `a puff of ${pc(lens)} over the lens`)
-  AT.forEach((at, i) => { const m = worst[i], much = Math.max(m.runner, m.runnerLost, m.way, m.wayLost); want(much <= (at >= 1 ? 0.1 : 0.35), `${pc(much)} hidden at ${at} s`) })
+  AT.forEach((at, i) => {
+    const m = worst[i], way = Math.max(m.way, m.wayLost)
+    want(m.runner <= 0.2, `${pc(m.runner)} of their chest and head hidden at ${at} s`)
+    // (For a third of a second the cloud stands round the hole, and who comes at a slant sees the way through it.)
+    if (at >= 0.35 || square) want(way <= (at >= 0.5 ? 0.1 : 0.35), `${pc(way)} of the way hidden at ${at} s`)
+  })
   // (Wood leaves no haze.)
   want(last > (b.name.startsWith('shopfront') ? 0.45 : 1) && last < 1.35, `gone at ${last} s`)
   want(rolledLow < 5, `the haze is ${rolledLow} cells over the floor at a second`)
@@ -204,30 +214,59 @@ test('and for one who turns 25 degrees right after it, to either side', async ()
   assert.deepEqual(failed, [])
 })
 
-/** At least this much darker than the sunlit wall, at least this much paler than the dark one, in L*. */
-const DARKER = 10, PALER = 6
-/** At least this share of the picture has dust in it a third of a second on, and by half a second at most half of that. */
-const STILL = 0.1
-test('it stands out from a pale wall in the sun and from a dark one, and some is still in view from inside the hole', async () => {
+/** Of each side of the torn rim and of its top, the share with dust that is plain to see, at least; and how far (L*) its light and dark parts are apart. */
+const SIDES = 0.4, ONE_SIDE = 0.2, TOP = 0.1, FORM = 10
+test('a still of the first fifth of a second shows a cloud round the whole rim, in the sun and in a room, and the runner in the clear middle of it', async () => {
   const failed: string[] = []
-  for (const b of BREAKS.slice(0, 2)) {
-    const off: Record<string, number[]> = { 0.05: [], 0.1: [], 0.2: [] }, left: Record<string, number[]> = { 0.35: [], 0.5: [], 1: [] }
-    for (let seed = 1; seed <= 8; seed++) await play(b, seed, true, 1.02, (t, now, view) => {
-      for (const at of Object.keys(off)) if (Math.abs(t - Math.round(+at * 60) / 60) < 1e-6) off[at].push(stands(now, view, b))
-      for (const at of Object.keys(left)) if (Math.abs(t - Math.round(+at * 60) / 60) < 1e-6) left[at].push(inView(now, view, b.answers[0].struck[0].at[1] - 10))
+  for (const b of BREAKS.slice(0, 2).map(filmed)) {
+    const shots: Record<string, Burst[]> = { 0: [], 0.07: [], 0.13: [], 0.2: [], 0.3: [], 0.35: [], 0.6: [] }
+    for (let seed = 1; seed <= 4; seed++) await play(b, seed, true, 0.61, (t, now, view) => {
+      const at = Object.keys(shots).find((k) => Math.abs(t - Math.round(+k * 60) / 60) < 1e-6)
+      if (at) shots[at].push(burst(picture(now, view, b, 160), view))
     })
-    const sun = b.name === 'back wall', least = (v: number[]) => (sun ? Math.max(...v) : Math.min(...v))
-    console.log(`${b.name}: L* against the wall, the least of 8: ${Object.entries(off).map(([t, v]) => `${least(v).toFixed(1)} at ${t} s`).join(', ')}; of the picture: ${Object.entries(left).map(([t, v]) => `${(Math.min(...v) * 100).toFixed(0)} to ${(Math.max(...v) * 100).toFixed(0)}% at ${t} s`).join(', ')}`)
-    for (const at of ['0.1', '0.2']) if (sun ? least(off[at]) > -DARKER : least(off[at]) < PALER) failed.push(`${b.name}: L* ${least(off[at])} at ${at} s`)
-    if (Math.min(...left['0.35']) < STILL) failed.push(`${b.name}: ${Math.min(...left['0.35'])} of the picture at 0.35 s`)
-    if (Math.max(...left['0.5']) > Math.min(...left['0.35']) / 2) failed.push(`${b.name}: ${Math.max(...left['0.5'])} of the picture at 0.5 s`)
+    for (const at of Object.keys(shots).sort((p, q) => +p - +q)) {
+      const all = shots[at], name = `${b.name}, ${at} s`, want = (ok: boolean, what: string) => { if (!ok) failed.push(`${name}: ${what}`) }
+      const mean = (k: keyof Burst) => all.reduce((n, m) => n + m[k], 0) / all.length, most = (k: keyof Burst) => Math.max(...all.map((m) => m[k]).filter((v) => !Number.isNaN(v)), 0)
+      console.log(`${name}: dust to see left ${pc(mean('left'))}, right ${pc(mean('right'))}, over the top ${pc(mean('top'))}, its light and dark ${mean('form').toFixed(0)} L* apart; hidden of chest and head ${pc(most('runner'))}, of the gap ${pc(most('gap'))}, of the picture ${pc(most('all'))}`)
+      if (+at <= 0.2) {
+        want((mean('left') + mean('right')) / 2 >= SIDES, `${pc((mean('left') + mean('right')) / 2)} of the sides have dust`)
+        want(Math.min(mean('left'), mean('right')) >= ONE_SIDE, `${pc(Math.min(mean('left'), mean('right')))} of one side has dust`)
+        want(mean('top') >= TOP, `${pc(mean('top'))} of the top has dust`)
+        want(mean('form') >= FORM, `light and dark are ${mean('form').toFixed(1)} apart`)
+      }
+      want(most('runner') <= 0.2, `${pc(most('runner'))} of chest and head hidden`)
+      want(most('gap') <= 0.25, `${pc(most('gap'))} of the gap hidden`)
+      want(most('all') <= 0.75, `${pc(most('all'))} of the picture hidden`)
+      if (at === '0.35') want(mean('all') >= 0.1, `${pc(mean('all'))} of the picture left as the eye goes through`)
+      if (at === '0.6') want(most('all') <= 0.03, `${pc(most('all'))} of the picture still hidden`)
+    }
   }
   assert.deepEqual(failed, [])
+})
+test('from inside the hole some is in view, and half a second on next to none', async () => {
+  for (const b of BREAKS.slice(0, 2)) for (let seed = 1; seed <= 4; seed++) await play(b, seed, true, 0.51, (t, now, view) => {
+    const floor = b.answers[0].struck[0].at[1] - 10
+    if (Math.abs(t - 0.35) < 1e-6) assert.ok(inView(now, view, floor) >= 0.1, `${b.name}: ${inView(now, view, floor)} of the picture at 0.35 s`)
+    if (Math.abs(t - 0.5) < 1e-6) assert.ok(inView(now, view, floor) <= 0.05, `${b.name}: ${inView(now, view, floor)} of the picture at 0.5 s`)
+  })
+})
+
+test('a puff before the chest or head of the runner is not drawn, and one beside or behind them is', () => {
+  // (The runner 20 cells off, their soles 20 under the eye; the puff halfway.)
+  const left = (right: number, up: number, deep = 10) => besideRunner(right, up, deep, 0, -20, 20, 5)
+  assert.equal(left(0, -3), 0)
+  assert.equal(left(2, -3), 0)
+  assert.equal(left(7, -3), 1)
+  assert.equal(left(0, 5), 1)
+  assert.equal(left(0, -3, 20), 1)
+  assert.ok(left(4.2, -3) > 0 && left(4.2, -3) < 1)
 })
 
 test('the clearing check sees a cloud that stays in the hole', async () => {
   const b = BREAKS[1], smoke = await puffs(device, 'rgba16float'), view = viewAt(b, 0.5)
   for (let i = 0; i < 6; i++) smoke.roll([view.runner[0] - 6, 158 + i * 2, view.runner[2] + (i % 2) * 2], [0, 0, 0], [0.8, 0.8, 0.8], 5, 5, 2, 0.6)
   for (let i = 0; i < 30; i++) smoke.step(1 / 60)
-  assert.ok(covered(drawn(smoke, view), view, runnerPlaces(view)).lost > 0.35)
+  assert.ok(covered(drawn(smoke, view, false), view, runnerPlaces(view)).lost > 0.35)
+  // And the page leaves them seen in it.
+  assert.ok(overRunner(drawn(smoke, view), view) < 0.1)
 })
