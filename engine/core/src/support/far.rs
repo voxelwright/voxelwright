@@ -478,6 +478,88 @@ pub fn far_box(blocks: &Blocks, loose: &[bool]) -> Option<([i32; 3], [i32; 3])> 
     (lo[0] != i32::MAX).then_some((lo, hi))
 }
 
+fn middle(blocks: &Blocks, i: usize) -> [i32; 3] {
+    let (x, y, z) = blocks.region.place(i);
+    let by = blocks.by as i32;
+    let at = [x, y, z].map(|v| v as i32 * by + by / 2);
+    std::array::from_fn(|a| blocks.region.low[a] + at[a])
+}
+
+/// What a wide box could not tell of what stays in it (#3198). Its sides and its bottom are taken for ground, so what reaches
+/// one is held whatever is past it. Of what stays, each piece that hangs together with no earth inside the box and that lay
+/// against `loose` blocks until now, told by its lowest block against them: at most `most`, the biggest first.
+pub(crate) fn hung(blocks: &Blocks, loose: &[bool], most: usize) -> Vec<[i32; 3]> {
+    let r = &blocks.region;
+    let [nx, ny, nz] = r.size;
+    let layer = nx * nz;
+    // (From the last to the first: down is followed first, and what stands is mostly found to in a few blocks.)
+    let beside = |i: usize| {
+        let (x, y, z) = r.place(i);
+        [(y + 1 < ny).then(|| i + layer), (z + 1 < nz).then(|| i + nx), (x + 1 < nx).then(|| i + 1), (x > 0).then(|| i - 1), (z > 0).then(|| i - nx), (y > 0).then(|| i - layer)]
+            .into_iter().flatten()
+    };
+    // Bits, not bytes: this is where a phone holds the most of a wide box at once.
+    let has = |bits: &[u64], i: usize| bits[i / 64] & 1 << (i % 64) != 0;
+    let mut seen = vec![0u64; r.cells.len().div_ceil(64)];
+    // What was seen of pieces that have earth under them. Those are left there, so what comes to one of them has too.
+    let mut stands = seen.clone();
+    let mut stack: Vec<u32> = Vec::new();
+    let mut found: Vec<(u64, usize)> = Vec::new();
+    // Each starts at a block against what is loose: nearly all of a box of houses is never looked at.
+    for start in (0..loose.len()).filter(|&i| loose[i]).flat_map(beside) {
+        if has(&seen, start) || loose[start] || blocks.count[start] == 0 {
+            continue;
+        }
+        seen[start / 64] |= 1 << (start % 64);
+        stack.clear();
+        stack.push(start as u32);
+        let (mut cells, mut against, mut earth) = (0u64, start, false);
+        while let Some(i) = stack.pop().filter(|_| !earth) {
+            let i = i as usize;
+            cells += u64::from(blocks.count[i]);
+            for j in beside(i) {
+                if loose[j] {
+                    against = against.min(i);
+                } else if blocks.count[j] == 0 {
+                    // (Earth counts as nothing built.)
+                    earth |= is_ground(r.cells[j]);
+                } else if has(&stands, j) {
+                    earth = true;
+                } else if !has(&seen, j) {
+                    seen[j / 64] |= 1 << (j % 64);
+                    stack.push(j as u32);
+                }
+            }
+        }
+        if earth {
+            stands.copy_from_slice(&seen);
+        } else {
+            found.push((cells, against));
+        }
+    }
+    found.sort_unstable_by_key(|&(cells, at)| (std::cmp::Reverse(cells), at));
+    found.iter().take(most).map(|&(_, i)| middle(blocks, i)).collect()
+}
+
+/// The blocks that stay and lay against `loose` ones, the highest first: at most `most`.
+pub(crate) fn edge(blocks: &Blocks, loose: &[bool], most: usize) -> Vec<[i32; 3]> {
+    let [nx, ny, nz] = blocks.region.size;
+    let layer = nx * nz;
+    let stays = |i: usize| !loose[i] && blocks.count[i] > 0;
+    let on_edge = |i: usize| {
+        let (x, y, z) = blocks.region.place(i);
+        (y > 0 && loose[i - layer]) || (y + 1 < ny && loose[i + layer])
+            || (x > 0 && loose[i - 1]) || (x + 1 < nx && loose[i + 1])
+            || (z > 0 && loose[i - nx]) || (z + 1 < nz && loose[i + nx])
+    };
+    (0..loose.len()).rev().filter(|&i| stays(i) && on_edge(i)).take(most).map(|i| middle(blocks, i)).collect()
+}
+
+/// The middle of the lowest loose block that is over height `y`.
+pub(crate) fn loose_over(blocks: &Blocks, loose: &[bool], y: i32) -> Option<[i32; 3]> {
+    (0..loose.len()).filter(|&i| loose[i]).map(|i| middle(blocks, i)).find(|at| at[1] >= y)
+}
+
 /// Takes out of `part` (the world's cells in the box `far_box` gave) every built cell of a loose block, as pieces
 /// and dust (see `release`). Struck unheld tree crowns (`LEAVES` inside a loose, scar-reached coarse block) are
 /// also released/dusted so tall/wide severed trees never leave floating leaves behind (#930).

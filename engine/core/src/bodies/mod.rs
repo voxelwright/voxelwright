@@ -49,8 +49,10 @@ mod contacts;
 mod pileup;
 #[cfg(test)]
 mod sleeping;
+mod adrift;
 mod breach;
 mod breakup;
+mod burnt;
 mod cleave;
 mod domino;
 mod drawn;
@@ -60,6 +62,7 @@ mod ground;
 mod queries;
 mod release;
 mod settle;
+mod skin;
 mod solver_step;
 mod systems;
 mod timber;
@@ -71,6 +74,7 @@ pub use domino::{
     DominoCrushIntent, domino_crush_threshold,
 };
 use breakup::*;
+pub(crate) use burnt::Undercut;
 use cleave::*;
 use settle::*;
 use vehicle::*;
@@ -1944,6 +1948,8 @@ pub struct Bodies {
     /// Wide checks touching fitted rooms. Eviction can discard the scratch
     /// space, but not the location or impacts needed for the display cut.
     display_passes: Vec<DisplayPass>,
+    /// What only the faces of a wide box held, to be followed to the earth (`adrift`).
+    followed: Vec<adrift::Followed>,
     display_overflow: bool,
     /// Coarse 64 m skyscraper collapse boxes (`by = 8` blocks, with vertical overburden): see `tall_far_step`.
     tall_far: Vec<TallFar>,
@@ -2237,6 +2243,8 @@ struct Far {
     // until this scan finishes or leaves the queue.
     inherited: Vec<([i32; 3], i32)>,
     from_y: i32,
+    /// Where it was told of, if what is left for it is known to be loose: pushed out, it is asked about again (`ask_later`).
+    rest_at: Option<[i32; 3]>,
     low: [i32; 3],
     wait: f32,
     blocks: Option<support::Blocks>,
@@ -2262,6 +2270,7 @@ impl Far {
             impacts: Vec::new(),
             inherited: Vec::new(),
             from_y: low[1],
+            rest_at: None,
             low,
             wait,
             blocks: None,
@@ -2285,6 +2294,12 @@ struct Solved {
     dust: Vec<Run>,
     /// Where the boxes above it are asked about next.
     waves: Vec<[i32; 3]>,
+    /// The top of the slab, where it was only the lowest of what is loose: those boxes start there.
+    over: i32,
+    /// What only the box's own faces hold, next to what it lets go.
+    hung: Vec<[i32; 3]>,
+    /// What stays against that (`support::edge`).
+    edge: Vec<[i32; 3]>,
     low: [i32; 3],
     size: [usize; 3],
     /// The box round every cell it found loose.
@@ -2297,6 +2312,10 @@ struct Solved {
 struct Found {
     blocks: support::Blocks,
     loose: Vec<bool>,
+    /// Where what only the box's own faces hold lies against what is loose.
+    hung: Vec<[i32; 3]>,
+    /// What stays against that (`support::edge`).
+    edge: Vec<[i32; 3]>,
     part: Region,
     keys: Vec<[i32; 3]>,
     next: usize,
@@ -2371,6 +2390,7 @@ impl Bodies {
             water: crate::water::Water::default(),
             far: Vec::new(),
             display_passes: Vec::new(),
+            followed: Vec::new(),
             display_locals: std::collections::VecDeque::new(),
             display_overflow: false,
             tall_far: Vec::new(),
@@ -3093,6 +3113,7 @@ impl Bodies {
         if runs.is_empty() {
             return;
         }
+        self.laid(&runs);
         if is_sbv {
             self.rubble_stamp_pending.extend(runs.iter().copied());
         }
@@ -3279,6 +3300,7 @@ impl Bodies {
             + self.support_jobs.iter().map(|j| j.heap_bytes()).sum::<usize>();
         let far: usize = self.far.capacity() * std::mem::size_of::<Far>()
             + self.display_passes.capacity() * std::mem::size_of::<DisplayPass>()
+            + self.followed.iter().map(adrift::Followed::heap_bytes).sum::<usize>()
             + self.display_passes.iter().map(|p| p.impacts.capacity() * std::mem::size_of::<([i32; 3], i32)>()).sum::<usize>()
             + self
                 .far
@@ -3774,6 +3796,8 @@ impl Bodies {
             + self.fire.dynamic.len()
             + self.beams.warm()
             + self.far.len()
+            + self.followed.len()
+            + usize::from(self.fire.undercut.waiting())
             + self.tall_far.len()
             // (What an edit cut a post of, or gave back, is seen to by the next step: `tend_the_fallen`, #1450.)
             + self.cut_boxes.len()

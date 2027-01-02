@@ -18,6 +18,10 @@ export const SHIFT = '37,-23'
 // here counts as DEFAULT_WEIGHT.
 export const WEIGHTS: Record<string, number> = {
   'bodies::tests::cleaving::cleave_cuts_through_a_filled_building_on_a_tablet': 21.9,
+  'bodies::tests::sculpture::nor_does_it_on_a_phone': 19.2,
+  'bodies::tests::sculpture::nothing_of_a_monument_wider_than_the_support_box_hangs_once_its_legs_are_gone': 15,
+  'bodies::tests::sculpture::a_monument_that_lost_the_end_of_an_arm_stands': 10,
+  'bodies::tests::sculpture::nothing_hangs_where_a_monument_blown_to_bits_burns_on': 15,
   'bodies::tests::resting::a_masonry_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands': 19.8,
   'bodies::tests::resting::a_wood_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands': 16.2,
   'support::tests::one_charge_brings_down_nothing_it_did_not_reach': 10.5,

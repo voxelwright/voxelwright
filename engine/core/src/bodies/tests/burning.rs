@@ -87,6 +87,43 @@ fn a_burning_body_asleep_burns_on_and_is_counted() {
     assert!(flames > 1, "it burns on, asleep: {flames} cells alight at most");
 }
 
+/// What stood on a cell that burnt to nothing comes down, a speck and a block of it alike, and what still stands is left (#3198).
+#[test]
+fn what_stood_on_what_burnt_to_nothing_comes_down() {
+    for tier in [Tier::Desktop, Tier::Phone] {
+        let (ground, over) = (city::ground(X, Z), city::ground(X + 40, Z));
+        let clay = kind(crate::kinds::ROOFING, OWN);
+        let mut b = Bodies::new();
+        b.set_budget(tier, 64, 128, 12_000);
+        // A post with a block on it, and beside it a stub with three cells on that.
+        let foot = ground + 60;
+        let mut runs: Vec<Run> = (ground..foot + 8).map(|y| Run { x0: X, x1: X + 2, y, z: Z, kind: clay }).collect();
+        runs.extend((0..100).map(|i| Run { x0: X - 4, x1: X + 6, y: foot + 8 + i / 10, z: Z - 4 + i % 10, kind: clay }));
+        runs.extend((over..foot + 4).map(|y| Run { x0: X + 40, x1: X + 41, y, z: Z, kind: clay }));
+        runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
+        b.ground.push(Edit::Runs(runs), false, None);
+        let solid = |b: &mut Bodies, c: [i32; 3]| b.ground.kind_no_alloc(c[0], c[1], c[2]) != 0;
+        let (block, speck) = ([X, foot + 12, Z], [X + 40, foot + 3, Z]);
+        assert!(solid(&mut b, block) && solid(&mut b, speck));
+        let gone = [[X, foot, Z], [X + 1, foot, Z], [X + 40, foot, Z]];
+        b.change_burnout(gone.iter().map(|&[x, y, z]| Run { x0: x, x1: x + 1, y, z, kind: 0 }).collect());
+        for c in gone { b.fire.undercut.burnt(c, tier); }
+        assert!(b.busy() > 0, "there is something to ask about");
+        let mut fell = 0;
+        for _ in 0..60 * 20 {
+            if b.busy() == 0 { break; }
+            b.out.clear();
+            b.advance(1.0 / 60.0);
+            fell = fell.max(b.list.len());
+        }
+        assert_eq!(b.busy(), 0, "{tier:?}: it is done asking");
+        assert!(fell > 0, "{tier:?}: the block falls as a body");
+        assert!(!solid(&mut b, block) && !solid(&mut b, speck), "{tier:?}: neither hangs");
+        let gaps: Vec<i32> = (over + 1..foot).filter(|&y| !solid(&mut b, [X + 40, y, Z])).collect();
+        assert!(gaps.is_empty(), "{tier:?}: the stub from {over} to {foot} stands, but for {gaps:?}");
+    }
+}
+
 #[test]
 fn a_wall_a_beam_warmed_cools_while_nothing_else_moves() {
     // #334: `busy` left out what a beam heated, so once nothing moved it was never cooled, and a tap minutes later

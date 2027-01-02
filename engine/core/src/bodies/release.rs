@@ -31,6 +31,13 @@ impl Bodies {
 
     /// An edit of the solver's own: into its world, and told.
     pub(crate) fn change(&mut self, mut runs: Vec<Run>) {
+        let skin = self.skin_of(&runs);
+        runs.extend(skin);
+        self.change_only(runs);
+    }
+
+    /// As `change`, of these cells and no more: no skin of a landmark goes with them (`skin`).
+    pub(super) fn change_only(&mut self, mut runs: Vec<Run>) {
         if runs.is_empty() {
             return;
         }
@@ -700,7 +707,7 @@ impl Bodies {
     }
 
     /// Drops `Ground::recent_mutations` entries older than every started `SupportJob` and streaming `Far`
-    /// job (or up to `edit_gen` when none remain) so the bounded mutation log stays empty at rest (#259, #541).
+    /// job and piece being followed (or up to `edit_gen` when none remain) so the bounded mutation log stays empty at rest (#259, #541).
     pub(super) fn prune_ground_mutations(&mut self) {
         let support_min = self
             .support_jobs
@@ -718,12 +725,8 @@ impl Bodies {
                 _ => f.edit_gen,
             })
             .min();
-        let min_gen = match (support_min, far_min) {
-            (Some(a), Some(b)) => a.min(b),
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            (None, None) => self.ground.edit_gen,
-        };
+        let followed_min = self.followed.iter().filter_map(adrift::Followed::read_since).min();
+        let min_gen = [support_min, far_min, followed_min].into_iter().flatten().min().unwrap_or(self.ground.edit_gen);
         self.ground.prune_mutations_before(min_gen);
     }
 
@@ -1065,7 +1068,7 @@ impl Bodies {
         });
     }
 
-    fn support_job_size(&self, size: [usize; 3]) -> [usize; 3] {
+    pub(super) fn support_job_size(&self, size: [usize; 3]) -> [usize; 3] {
         // Phone tier: keep total SupportJob volume <= 64*96*64 (393_216 cells, <= ~4 MB in-flight #255, #544),
         // shrinking horizontal width to preserve tall narrow tree heights up to 36 m (#930).
         if self.tier == Tier::Phone {
@@ -1261,7 +1264,7 @@ impl Bodies {
 
     // TallFar clears whole slabs as transient debris, without producing display cuts.
     pub(crate) fn display_support_pending(&self) -> bool {
-        !self.display_locals.is_empty() || !self.support_jobs.is_empty() || !self.far.is_empty() || !self.display_passes.is_empty()
+        !self.display_locals.is_empty() || !self.support_jobs.is_empty() || !self.far.is_empty() || !self.followed.is_empty() || !self.display_passes.is_empty()
     }
 
     // The page only stores this token. Zero starts a fresh check. The
