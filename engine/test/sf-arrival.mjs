@@ -4,7 +4,10 @@
 //   - A returning player (a saved place at Washington Square, their last car, the garage's blue coupe) lands within
 //     reach of that place, sitting on one of the square's benches, the car made again and parked beside them; nothing
 //     is remembered while it plays; they stand up as they walk off; the map picker never opened.
-//   - A first visit (no save) lands at North Beach, with no car.
+//   - A first visit (no save) lands at North Beach, with no car, and its first picture is the street and the Pyramid,
+//     not a wall (#3310): from the eye where it really ends, on a desk and an upright phone, nothing stands near over
+//     the middle of the picture, the street is open far down, and the spire is in the picture, with nothing of the city
+//     or of the page's own (the place's name above all) over it.
 //   - A start asked for by name (`?start=clay`, #2504): on foot exactly where it was chosen, facing its way, its car on
 //     its own spot within a few steps, F drives it, and a save already there is left as it was.
 //   - The settings console never opens on the way down, not for one frame either (#2504: it was laid out and folded
@@ -21,9 +24,10 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, realmShot, turn } from './kit.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { plain } from '../player/serve.ts'
-import { SEAT_REACH, STARTS, SWOOP_CLEAR } from '../page/homecoming.ts'
+import { FIRST_SIGHT, SEAT_REACH, STARTS, SWOOP_CLEAR } from '../page/homecoming.ts'
 
 /**
  * Only the billboards module itself: `boards.js` (unbundled, `--code`) or its hashed chunk (`c-boards-<hash>.js`,
@@ -110,7 +114,7 @@ const FIRST = { x: 521_250, z: 663_400 }
 const saved = (records) => JSON.stringify({ v: 1, records: Object.fromEntries(Object.entries(records).map(([k, value]) => [k, { at: Date.now() - 3_600_000, value }])) })
 
 /** Opens the page with a save, watches the arrival, and saves a frame every `every` ms while it plays. */
-async function arrive(name, { records = null, viewport = { width: 1280, height: 720 }, reduced = false, every = 300, mobile = false, query = '' } = {}) {
+async function arrive(name, { records = null, viewport = { width: 1280, height: 720 }, reduced = false, every = 300, mobile = false, query = '', mirror = false } = {}) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, ...(mobile ? { isMobile: true, hasTouch: true } : {}), ...(reduced ? { reducedMotion: 'reduce' } : {}) })
   openContexts.add(ctx)
   // The eye's height on every frame while it comes down: it never goes back up (as it did when the body was set down, #711).
@@ -156,6 +160,7 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
     }
   })
   if (records) await ctx.addInitScript((blob) => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('voxelwright.save', blob); sessionStorage.setItem('seeded', '1') } }, saved(records))
+  if (mirror) await mirrorPage(ctx) // (else the saved pictures are empty on an NVIDIA card; it costs frames, so only where nothing is timed)
   const page = await ctx.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -207,6 +212,50 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
   })
   return { page, ctx, got, ms, holdMs, held: [...held], states: [...states], errors, frames, hudShown, builtAtLanding, rise, through, title, console: console_ }
 }
+
+/**
+ * What the first picture shows, read from the eye the page is drawn from, once down and with the place's name still up.
+ * `near`: the nearest thing (metres) over the middle of the picture, 20 degrees to either side, along the ground at the
+ * knee and the head. `street`: how many degrees of it in one piece are open for 100 m. `spire`: the Pyramid's upper
+ * half in the picture's pixels, whether the city's cells hide any of it, and which of the page's own things lie over it.
+ * A way ends where the core holds no ground (tiles not in), so what has not loaded is never said to be open. Cars,
+ * people and wires are not cells: pictures say whether those are in the way.
+ */
+const firstPicture = (page) => page.evaluate((sight) => {
+  const e = globalThis.engine, M = 10, solid = (x, y, z) => !!e.kind(Math.floor(x), Math.floor(y), Math.floor(z))
+  const f = e.me.feet.at, { yaw, pitch } = e.pose
+  const open = (way) => {
+    let y = f[1]
+    for (let d = 6; d < 2000; d += 2) {
+      const x = f[0] + Math.sin(way) * d, z = f[2] - Math.cos(way) * d
+      let top = null
+      for (let k = y + 3; k > y - 12 && top === null; k--) if (solid(x, k, z)) top = k + 1
+      if (top === null || top > y + 3) return d / M
+      y = top
+      for (let h = 4; h <= 18; h += 2) if (solid(x, y + h, z)) return d / M
+    }
+    return 200
+  }
+  const ways = []
+  for (let a = -20; a <= 20; a++) ways.push(open(yaw + a * Math.PI / 180))
+  let street = 0, run = 0
+  for (const w of ways) { run = w >= 100 ? run + 1 : 0; street = Math.max(street, run) }
+  const W = innerWidth, H = innerHeight, focal = H / 2 / Math.tan(e.fov * Math.PI / 360), eye = [e.pose.x, e.pose.y, e.pose.z]
+  const pixel = (p) => {
+    const dx = p[0] - eye[0], dy = p[1] - eye[1], dz = p[2] - eye[2], flat = dx * Math.sin(yaw) - dz * Math.cos(yaw)
+    const ahead = flat * Math.cos(pitch) + dy * Math.sin(pitch), up = dy * Math.cos(pitch) - flat * Math.sin(pitch), right = dx * Math.cos(yaw) + dz * Math.sin(yaw)
+    return ahead > 0 ? [W / 2 + focal * right / ahead, H / 2 - focal * up / ahead] : [-1, -1]
+  }
+  const hides = (p) => { const d = p.map((v, i) => v - eye[i]), far = Math.hypot(...d); for (let s = 1; s < Math.min(far, 400); s += 0.2) if (solid(...eye.map((v, i) => (v + d[i] * s / far) * M))) return true; return false }
+  const plates = [...document.querySelectorAll('#entry-title, #minimap, #tools, #hud, #notices p, [data-panel]')]
+    .filter((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })).map((el) => ({ id: el.id || el.dataset.panel || el.tagName, r: el.getBoundingClientRect() })).filter(({ r }) => r.width > 0 && r.height > 0 && r.width < W * 0.9)
+  const spire = [250, 220, 190, 160, 130].map((high) => {
+    const p = [sight.x, high, sight.z], [x, y] = pixel(p), half = focal * (260 - high) * 0.1 / Math.hypot(sight.x - eye[0], sight.z - eye[2])
+    const over = plates.filter(({ r }) => x + half > r.left && x - half < r.right && y > r.top && y < r.bottom).map(({ id }) => id)
+    return { x: Math.round(x), y: Math.round(y), inside: x - half > 0 && x + half < W && y > 0 && y < H, hidden: hides(p), over }
+  })
+  return { near: Math.min(...ways), ahead: ways[20], street, spire, name: document.getElementById('entry-title').classList.contains('on'), feet: f, yaw }
+}, { x: FIRST_SIGHT.x, z: FIRST_SIGHT.z })
 
 /** The console stayed folded from the page's start until after the landing. */
 const folded = (r, where) => check(r.console.watched && r.console.opened.length === 0, `${where}: the settings console never opens on the way down (${r.console.watched ? `${r.console.opened.length} openings${r.console.opened.length ? `, ${r.console.opened.join(', ')}` : ''}` : 'it was not found'})`)
@@ -270,14 +319,26 @@ try {
     await shut(r.ctx)
   }
 
-  if (runs('first')) {
-    console.log('\nfirst visit, desk: no save')
-    const r = await arrive('first', { every: 600 })
+  if (runs('first')) for (const [name, size] of Object.entries({ first: {}, 'first-phone': { viewport: { width: 390, height: 844 }, mobile: true } })) {
+    console.log(`\nfirst visit, ${name === 'first' ? 'desk' : 'phone upright (390x844)'}: no save`)
+    const r = await arrive(name, { every: 600, mirror: true, ...size })
     const { got } = r
     const d = got.feet ? Math.hypot(got.feet[0] - FIRST.x, got.feet[2] - FIRST.z) : Infinity
     check(got.landed && got.goal.from === 'first' && got.car === 'none', `a first visit lands with no car (${got.goal.from}, ${got.car})`)
-    folded(r, 'first')
+    folded(r, name)
     check(d <= 1000, `at North Beach (${(d / 10).toFixed(1)} m from Columbus Ave)`)
+    const v = await firstPicture(r.page), [tip] = v.spire, over = [...new Set(v.spire.flatMap((p) => p.over))]
+    // (Measured: 19 m at the edge, a shop's planter, and 14 degrees of open street; facing the shop it was 1.6 m and none.)
+    check(v.near >= 15, `nothing solid within 15 m over the middle 40 degrees of the first picture (the nearest ${v.near.toFixed(1)} m, straight ahead ${v.ahead.toFixed(1)} m; feet ${v.feet.map(Math.round)}, facing ${v.yaw.toFixed(2)})`)
+    check(v.street >= 10, `the street in it is open for 100 m over 10 degrees or more (${v.street})`)
+    check(v.spire.every((p) => p.inside && !p.hidden), `the Pyramid's upper half is in it, and nothing of the city before it (its top at ${tip.x}, ${tip.y}${v.spire.some((p) => p.hidden) ? ', hidden' : ''})`)
+    check(v.name && over.length === 0, `nor anything of the page's own, the place's name still up (${over.join(', ') || 'clear'}${v.name ? '' : ', but the name had gone'})`)
+    check(r.through.frames > 30 && r.through.hit === 0, `the eye never passes through or grazes something solid on its way down (${r.through.hit} of ${r.through.frames} frames did${r.through.first ? `, first at ${r.through.first}` : ''})`)
+    // The first picture as it is, and once more with the name gone, for looking at.
+    await realmShot(r.page, join(shots, `${name}-name.png`))
+    await r.page.waitForFunction(() => !document.getElementById('entry-title').classList.contains('on'), null, { timeout: 10_000 })
+    await r.page.waitForTimeout(3000)
+    await realmShot(r.page, join(shots, `${name}-after.png`))
     check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
     await shut(r.ctx)
   }

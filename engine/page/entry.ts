@@ -18,7 +18,7 @@
 import type { Explore, Needs as ExploreNeeds } from './explore.ts'
 import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 import { LENS, footing, stand as findStand, type Ground } from './arrival.ts'
-import { bezier3, clearEye, DISSOLVE, drops, swoopBend, type Cam, type Drop } from './homecoming.ts'
+import { bezier3, clearEye, DISSOLVE, drops, FIRST_PLACE, swoopBend, type Cam, type Drop } from './homecoming.ts'
 import { EXPERIMENTAL_ENTRY } from './hud-shell.ts'
 import { behindAt } from './person.ts'
 import { cameraMatrices, type MapCamera } from './map-gpu.ts'
@@ -30,11 +30,8 @@ const EYES = 16.5
 const DOWN = -0.1
 /** Default iconic scenic landing spot: Columbus Ave in North Beach framing the Transamerica Pyramid & painted facades. */
 const DEFAULT_TARGET: Required<EntryTarget> & { subtitle: string } = {
-  x: 52125,
-  z: 66340,
-  name: 'North Beach',
+  ...FIRST_PLACE,
   subtitle: 'Columbus Ave · Transamerica Pyramid view',
-  yaw: 2.35,
 }
 type V3 = [number, number, number]
 
@@ -83,7 +80,7 @@ export interface Arrival {
   /** Before `spot` is asked, each frame until it says yes: builds what stands round here first, and says whether it is all there to choose from. */
   around?(stand: { at: V3; yaw: number }): boolean
   /** As the camera comes down: what they are found doing near where they stand (a seat, a shop's front), or null. */
-  spot?(stand: { at: V3; yaw: number }, ground: Ground): { at: V3; yaw: number; /** The square's or the shop's name: the pin says it. */ name?: string } | null
+  spot?(stand: { at: V3; yaw: number }, ground: Ground): { at: V3; yaw: number; /** How far up they look (radians), where it is not the usual little way down. */ pitch?: number; /** The square's or the shop's name: the pin says it. */ name?: string } | null
   /** The arrival was cancelled (the map opened, another trip began): give back whatever was reserved for a landing that has not happened. */
   abandoned?(): void
   /** The body is down (as the camera swings in to it): set what it is doing (sitting, looking at a phone). */
@@ -963,7 +960,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       const sp = a.spot?.({ at: st.at, yaw: st.yaw }, o.ground) ?? null
       spotted = !!sp
       placeName = sp?.name ?? null
-      stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: DOWN } : st
+      stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: sp.pitch ?? DOWN } : st
       a.ready?.({ at: stood.at, yaw: stood.yaw })
       return stood
     }
