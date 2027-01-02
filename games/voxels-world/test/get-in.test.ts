@@ -55,7 +55,7 @@ test('at the door and looking along the street: the line names the key, and it g
 
 test('the same by pad and by touch', async () => {
   beside(row[4], SIDE + 4, EAST); await s.frames(20)
-  s.padY()
+  s.pad()
   assert.equal(s.entered.length, 1, 'Y')
   await away()
   byTouch(true)
@@ -101,11 +101,13 @@ test('a thing at hand keeps its key and its line from the car at their shoulder,
       used = 0; s.tap('KeyE')
       assert.equal(used, 1, `E, looking ${way}`)
       // By pad one button is both: the thing's.
-      used = 0; s.entered.length = 0; s.padY()
+      used = 0; s.entered.length = 0; s.pad()
       assert.deepEqual([used, s.entered.length], [1, 0], `Y, looking ${way}`)
     }
     beside(c, SIDE + 12, NORTH); await s.frames(20)
-    used = 0; s.padY()
+    used = 0; s.entered.length = 0; s.tap('KeyE')
+    assert.deepEqual([used, s.entered.length], [1, 0], 'E, facing the car')
+    used = 0; s.pad()
     assert.deepEqual([used, s.entered.length], [0, 1], 'Y, facing the car')
     cues.clearWorldCue(); await away()
     byTouch(true)
@@ -135,8 +137,8 @@ test('walking or running along a row of parked cars nothing comes and goes, and 
   for (const touch of [false, true]) for (const speed of [37, 15]) {
     await away(); byTouch(touch)
     let changes = 0, was = false, steps = 0
-    // (They come running, well off the row.)
-    for (let i = 20; i > 0; i--) { s.stand(row[2].x - 20 - i * speed / 60, row[2].z + 200, EAST); await s.frames(1) }
+    // (They come running, from out of reach.)
+    for (let off = 60; off > 0; off -= speed / 60) { s.stand(row[2].x - 20, row[2].z + SIDE + 8 + off, EAST); await s.frames(1) }
     for (let x = row[2].x - 20; x < row[9].x; x += speed / 60, steps++) {
       s.stand(x, row[2].z + SIDE + 8, EAST); await s.frames(1)
       const now = !!(touch ? shown().key : shown().line)
@@ -195,7 +197,7 @@ test('a person they face has no key on a pad, nor by touch the place of the whee
   const c = row[4], { them, acted, social } = witness()
   const meet = async () => { await away(); beside(c, SIDE + 6, EAST); them.at = [s.feet[0] + 15, s.feet[1], s.feet[2]]; await s.frames(20); social.frame(); s.entered.length = acted.length = 0 }
   try {
-    await meet(); s.padY()
+    await meet(); s.pad()
     assert.deepEqual([s.entered.join(), acted.join()], [PARKED, ''], 'Y')
     byTouch(true); await meet()
     assert.match(shown().key ?? '', /^Drive the /, 'the wheel')
@@ -211,17 +213,54 @@ test('a person they face has no key on a pad, nor by touch the place of the whee
   } finally { actions.reset('vehicle'); social.destroy() }
 })
 
-test('a witness who has just stepped away still has the key for half a second', async () => {
-  const c = row[4], { them, social, here } = witness()
+test('F a moment late still stops a witness who is about, once; one who is gone leaves it to the car', async () => {
+  const c = row[4], { them, acted, social, here } = witness()
+  const meet = async () => { beside(c, SIDE + 6, EAST); them.at = [s.feet[0] + 15, s.feet[1], s.feet[2]]; await s.frames(20); social.frame(); assert.equal(social.target?.isWitness, true); acted.length = 0 }
   try {
-    beside(c, SIDE + 6, EAST); them.at = [s.feet[0] + 15, s.feet[1], s.feet[2]]
-    await s.frames(20); social.frame()
+    await meet()
     here.length = 0; social.frame()
+    assert.deepEqual([press(), acted.join()], [PARKED, ''], 'gone')
+    here.push(them); await away(); await meet()
+    beside(c, SIDE + 6, WEST); await s.frames(1); social.frame()
     assert.equal(social.target, null)
-    assert.equal(press(), '', 'a moment late')
-    await new Promise((r) => setTimeout(r, 600)); social.frame()
-    assert.equal(press(), PARKED, 'and then it is the car’s')
+    assert.deepEqual([press(), acted.join()], ['', 'intimidate'], 'behind them now')
+    acted.length = 0
+    assert.deepEqual([press(), acted.join()], [PARKED, ''], 'and a second time')
+    // Stopped in time, and out of view then: that was it.
+    await away(); await meet(); press()
+    assert.equal(acted.join(), 'intimidate')
+    beside(c, SIDE + 6, WEST); await s.frames(1); social.frame(); acted.length = 0
+    assert.deepEqual([press(), acted.join()], [PARKED, ''], 'after they were stopped')
   } finally { social.destroy() }
+})
+
+test('whatever is open keeps the keys, the pad and the view as a bus or a car comes up beside them', async (t) => {
+  const hot: string[] = [], unbind = s.controls.always('KeyM', () => { hot.push('M'); return true })
+  const x = row[4].x, z = (red.z + row[4].z) / 2 - 8
+  try {
+    for (const open of [{ name: 'auto-store', solid: true }, { name: 'typing', solid: true, text: true }, { name: 'playing', solid: true, every: true }, { name: 'garage', solid: true, text: true, still: true }]) await t.test(open.name, async () => {
+      const all: unknown[] = []
+      await new Promise((r) => setTimeout(r, 2600))
+      for (const [what, speed, model] of [['nothing'], ['a bus', 0, 'bus'], ['a car driving past', 60, 'one'], ['a car that waits', 0, 'one']] as [string, number?, string?][]) {
+        await away(); s.stand(x, z, NORTH); await s.frames(5)
+        // (The parked car behind them is theirs to take: here only what comes up is looked at.)
+        const heard: string[] = [], close = s.controls.push({ ...open, key: (code) => { heard.push(code); return true } })
+        hot.length = s.entered.length = 0
+        s.controls.turn(); s.controls.turnBy!(0.25, 0)
+        const c = model === undefined ? null : s.traffic(speed ? x - 30 : x, speed!, model)!
+        await s.frames(5)
+        const top = s.controls.top, turned = s.controls.turn()[0]
+        for (const key of ['KeyF', 'KeyM', 'KeyE']) s.tap(key)
+        for (const button of [3, 12, 0]) s.pad(button)
+        if (c) assert.ok(Math.abs(s.car(c.id)!.x - x) < LONG / 2 + 20, `${what} is there`)
+        all.push({ top, turned, heard: heard.join(), hot: hot.join(), entered: s.entered.join(), word: [BUS, FAST].includes(shown().line ?? '') })
+        close()
+        if (c) s.st.remove(c.id)
+        await s.frames(2)
+        assert.deepEqual(all.at(-1), all[0], `${open.name} open, and ${what}`)
+      }
+    })
+  } finally { unbind() }
 })
 
 /** Between a bus and a parked car that is `mine` to get into. */
@@ -256,11 +295,11 @@ test('by pad Y says why too, unless something at hand answers it', async () => {
   const c = row[4]
   await withBus(c, async (x, z) => {
     s.stand(x, z - 8, NORTH); await s.frames(20)
-    s.padY()
+    s.pad()
     assert.deepEqual([s.entered.length, shown().line], [0, BUS])
     await away(); await new Promise((r) => setTimeout(r, 2600))
     s.stand(x, z - 8, NORTH); s.offer({ open: 'KeyE' }); s.asked.length = 0; await s.frames(20)
-    s.padY()
+    s.pad()
     assert.deepEqual([s.asked.join(), s.entered.length, shown().line], ['open', 0, null])
   })
 })
@@ -271,12 +310,12 @@ test('what a realm’s rules offer keeps its key from a car they do not face, an
     await away(); s.offer({ wave: 'KeyF', open: 'KeyE' })
     beside(c, SIDE + 6, way); await s.frames(20); s.asked.length = 0
     assert.equal(press(), '', `F, looking ${way}`)
-    s.entered.length = 0; s.padY()
+    s.entered.length = 0; s.pad()
     assert.deepEqual([s.asked.join(), s.entered.length], ['wave,open', 0], `F and then Y, looking ${way}`)
   }
   beside(c, SIDE + 6, NORTH); await s.frames(20); s.asked.length = 0
   assert.equal(press(), PARKED, 'a car they face comes first')
-  await s.frames(5); s.entered.length = 0; s.padY()
+  await s.frames(5); s.entered.length = 0; s.pad()
   assert.deepEqual([s.asked.join(), s.entered.length], ['', 1])
   await withBus(c, async (x, z) => {
     await away(); await new Promise((r) => setTimeout(r, 2600))
@@ -313,7 +352,7 @@ test('with the world’s time slowed down or stopped the line is as steady, and 
     for (const rate of [1, 0.15, 0]) {
       await away()
       const x0 = at[0] - 20, x1 = at[4]
-      for (let i = 0; i < 20; i++) { s.stand(x0 - (20 - i) * 37 / 60, red.z + 300, EAST); await s.frames(1, 1 / 60, rate) }
+      for (let off = 80; off > 0; off -= 37 / 60) { s.stand(x0 - off, z, EAST); await s.frames(1, 1 / 60, rate) }
       let changes = 0, was = false
       for (let x = x0; x < x1; x += 37 / 60) {
         s.stand(x, z, EAST); await s.frames(1, 1 / 60, rate)
@@ -327,6 +366,17 @@ test('with the world’s time slowed down or stopped the line is as steady, and 
     s.stand(at[2], z, EAST); await s.frames(1)
     assert.match(shown().line ?? '', /^F Take/, 'set down there')
   } finally { for (const id of queue) s.st.remove(id) }
+})
+
+test('after a ride, and after a run that ended in one, they stand still: the line is there at once', async () => {
+  const c = row[4], run = async () => { for (let off = 60; off > 4; off -= 37 / 60) { beside(c, SIDE + off, EAST); await s.frames(1) } }
+  await run()
+  assert.equal(shown().line, null, 'running up to it')
+  const car = s.alive.near!
+  assert.ok(car)
+  await s.ride(car, 10)
+  await s.frames(2)
+  assert.match(shown().line ?? '', /^F Drive/)
 })
 
 test('a parked car that has no body yet is got into just the same', async () => {

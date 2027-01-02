@@ -58,6 +58,7 @@ export function hasMenuMode(controls: Pick<Input, 'top' | 'has'>): boolean {
   return MENU_MODES.has(controls.top)
 }
 import { createFrameScratch } from './frame-scratch.ts'
+import { stepFootPace } from '../../../../../engine/page/hud-enter.ts'
 import { createGpuTimes } from './frame-gpu-times.ts'
 import { createStreamHint } from './frame-stream-hint.ts'
 import { governorBudgetMs, worldTakeBudgetMs } from './frame-budget.ts'
@@ -675,13 +676,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const resetInProgress = isResetInProgress()
       const shot = getShot()
       steerParts.end('input')
+      // (How fast they walk is told by alive.frame, and the street asks for it in a menu too.)
+      if (menuPaused) stepFootPace(null, 0)
       if (!menuPaused) {
         shot?.before?.()
         ph?.drawAhead(now)
         steerParts.end('ahead')
         // The first that takes the frame keeps it from the rest.
         let taken = resetInProgress
-        if (!taken) { taken = ph?.alive.frame(dt) ?? false; steerParts.end('living') }
+        if (!taken) { taken = ph?.alive.frame(dt) ?? false; steerParts.end('living') } else stepFootPace(null, 0)
         if (!taken) { taken = ph?.carEntry?.frame(dt) ?? false; steerParts.end('carEntry') }
         if (!taken) { taken = ph?.me.frame(dt) ?? false; steerParts.end('me') }
         if (!taken) { walk(dt); steerParts.end('walk') }

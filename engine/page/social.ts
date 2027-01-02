@@ -1360,13 +1360,19 @@ export function createSocial(opts: SocialOptions): SocialController {
     place(0, 0)
   }
 
-  let enterKey: (() => void) | null = null, answeredAt = -Infinity
+  let enterKey: (() => void) | null = null
+  /** The one F was last pressed for: a late press is not for them again. */
+  let dealt = ''
+  /** Whether F stops them or calms them down. */
+  const answersF = (who: SocialTarget, nowMs: number) => who.isWitness || canDefuseActor(who.candidate.id, nowMs / 1000)
+  /** Who a late F is still for: somebody it answered a moment ago, who is still about. */
+  const lateF = (nowMs: number): SocialTarget | null =>
+    !target && lost && nowMs - lost.at < LATE_GREETING_MS && lost.target.candidate.id !== dealt && answersF(lost.target, nowMs) ? stillAbout(lost.target) : null
   const renderDom = (nowMs: number): void => {
     const off = isDisabled()
     const nowSec = nowMs / 1000
     // (F stops a witness or calms someone down: a car they do not face gives it up, and for a moment after, for a late press.)
-    if (target && (target.isWitness || canDefuseActor(target.candidate.id, nowSec))) answeredAt = nowMs
-    const answers = !off && nowMs - answeredAt < LATE_GREETING_MS
+    const answers = !off && (target ? answersF(target, nowMs) : !!lateF(nowMs))
     if (answers !== !!enterKey) { enterKey?.(); enterKey = answers ? claimKey(() => SOCIAL_KEYS.defuse) : null }
 
     // 1. Living-city Heat & Witness status pill (strictly hidden when calm or disabled)
@@ -1489,6 +1495,8 @@ export function createSocial(opts: SocialOptions): SocialController {
       if (e?.repeat || isDisabled() || (!target && !lost)) return false
       if (opts.suppressKey?.(code)) return false
       if (!target) {
+        const stop = code === SOCIAL_KEYS.defuse ? lateF(clock()) : null
+        if (stop) { lost = null; void self.act(stop.isWitness ? 'intimidate' : 'defuse', stop); return true }
         if (!lost || !actions.matches('grab', code) || clock() - lost.at >= LATE_GREETING_MS) return false
         const late = stillAbout(lost.target)
         // (One press, whoever is left to greet: the next is the page's own.)
@@ -1686,6 +1694,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       const nowMs = clock()
       const nowSec = nowMs / 1000
       const c = locked.candidate
+      if (action === 'intimidate' || action === 'defuse') dealt = c.id
       const district = c.district || opts.district?.() || 'downtown'
       const weather = opts.weather?.() ?? 'clear'
       const seed = ++seedCounter

@@ -498,7 +498,7 @@ export function createTrafficReactive(tc: TrafficShared) {
     barred = c; barredSide = side
     barEnter(c && why, side)
     if (!c) { unbar?.(); unbar = null }
-    else unbar ??= tc.o.input.push({ name: 'no-way-in', keepHeld: true, key: (code, e) => !e?.repeat && actions.matches('vehicle', code) && answerBarred() })
+    else unbar ??= tc.o.input.push({ name: 'no-way-in', under: true, key: (code, e) => !e?.repeat && actions.matches('vehicle', code) && answerBarred() })
   }
   const dropCue = () => { dropOffer(); bar(null) }
   const outlined = (c: Car) => {
@@ -537,11 +537,11 @@ export function createTrafficReactive(tc: TrafficShared) {
           const d = gapTo(c, feet, look)
           if (d !== null && d < far) { far = d; best = c; bestSource = 'parked' }
         } else if (inner.kind === 'depot') {
-          if (c.v >= 25) continue
+          if (Math.abs(c.v) >= 25) continue
           const d = gapTo(c, feet, look)
           if (d !== null && d < far) { far = d; best = c; bestSource = 'depot' }
         } else if (inner.kind === 'driving' || inner.kind === 'uturn' || inner.kind === 'robotaxi_stuck' || inner.kind === 'retiring') {
-          if (c.v >= 25) continue
+          if (Math.abs(c.v) >= 25) continue
           const d = gapTo(c, feet, look)
           if (d !== null && d < far) { far = d; best = c; bestSource = 'traffic' }
         }
@@ -585,7 +585,7 @@ export function createTrafficReactive(tc: TrafficShared) {
     }
     tc.cue = car
     offerEnter('take', { verb: source === 'parked' ? 'drive' : 'take', name: carName(car.model, car.paint), enter: takeIt }, { rank: far, bearing, stopped })
-    tc.beside = tc.o.input.push({ name: 'take', keepHeld: true, key: (code, e) => { if (!actions.matches('vehicle', code) || !entersBy('take')) return false; if (!e?.repeat) takeIt(); return true } })
+    tc.beside = tc.o.input.push({ name: 'take', under: true, key: (code, e) => { if (!actions.matches('vehicle', code) || !entersBy('take')) return false; if (!e?.repeat) takeIt(); return true } })
   }
 
   // ── Reactive driving: crash waking, horn reactions & near-miss detection ──

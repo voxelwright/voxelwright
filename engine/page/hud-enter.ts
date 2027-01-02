@@ -61,13 +61,16 @@ export function enterBearing(from: readonly number[], lookX: number, lookZ: numb
 /** Faster than this from one frame to the next, and not the frame before, somebody was carried there (cells a second). */
 const CARRIED = 100
 let paceX = NaN, paceZ = NaN, pace = 0, leapt = false
-/** Each frame, by the clock the player walks by and not the world's, which can stand still: where somebody on foot is, or null. */
+/**
+ * Each frame, by the clock the player walks by and not the world's, which can stand still: where somebody on foot is, or
+ * null when they are not (in a car, in a fall, in a menu). Not on foot, or set down somewhere, they stand still.
+ */
 export function stepFootPace(feet: readonly number[] | null, dt: number): void {
   if (!feet) { paceX = NaN; pace = 0; leapt = false; return }
   if (dt > 0 && paceX === paceX) {
     const now = Math.hypot(feet[0] - paceX, feet[2] - paceZ) / dt, carried = now > CARRIED && !leapt
     leapt = now > CARRIED
-    if (!carried) pace += (Math.min(CARRIED, now) - pace) * (1 - Math.exp(-dt / 0.12))
+    pace = carried ? 0 : pace + (Math.min(CARRIED, now) - pace) * (1 - Math.exp(-dt / 0.12))
   }
   if (dt > 0 || paceX !== paceX) { paceX = feet[0]; paceZ = feet[2] }
 }

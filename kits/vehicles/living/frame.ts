@@ -283,7 +283,9 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           ls.fovLeft = Math.abs(ls.fovLeft) < 0.05 ? 0 : ls.fovLeft * Math.exp(-dt / 0.12)
           ls.o.lens?.(ls.fovLeft, 0, 0, 0)
         }
-        if (ls.o.suppressEnter?.()) {
+        const held = ls.o.suppressEnter?.(), body = ls.o.body?.() ?? null
+        stepFootPace(held ? null : body, dt)
+        if (held) {
           ls.near = null
           ls.company.onFoot(dt)
           ls.reach(null)
@@ -291,9 +293,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         }
         // The nearest thing to get into. On foot that is one within two metres of the body (#1277), whichever way they look
         // (#3331), the one faced before one a little nearer (#2359); with the free camera, which has no body to stand beside a thing, one within a few steps of the eye.
-        const body = ls.o.body?.() ?? null
         const lookX = Math.sin(ls.o.pose.yaw), lookZ = -Math.cos(ls.o.pose.yaw)
-        stepFootPace(body, dt)
         const stopped = footStopped()
         ls.near = null
         let best = Infinity, bearing: Bearing = 'ahead'
@@ -323,6 +323,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         return false
       }
       ls.reach(null)
+      stepFootPace(null, dt)
       const scheme = SCHEMES[ls.riding.controls ?? 'drive'], axes = { go: 0, turn: 0, rise: 0 }
       const isDrive = scheme.name === 'drive', passenger = ls.seatName !== 'driver'
       if (isDrive) ls.company.listen(ls.riding, dt)

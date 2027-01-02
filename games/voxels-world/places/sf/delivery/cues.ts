@@ -1,5 +1,5 @@
 import { actions } from '../../../../../engine/page/actions.ts'
-import { claimKey, enterFaced, offerInteraction } from '../../../../../engine/page/hud-enter.ts'
+import { claimKey, offerInteraction } from '../../../../../engine/page/hud-enter.ts'
 import type { HangoutSpot, DeliveryController } from './types.ts'
 import type { DeliveryPlayer, DeliverySession } from './session.ts'
 import { M } from './sidewalk.ts'
@@ -70,7 +70,7 @@ export function createCues(
           cueKeys = opts.input?.push({
             name: 'door',
             key: (code, e) => {
-              if (!actions.matches('interact', code) || e.repeat || !worldCue || opts.alive.riding || (opts.alive.near && enterFaced())) return false
+              if (!actions.matches('interact', code) || e.repeat || !worldCue || opts.alive.riding) return false
               worldCue.act()
               return true
             },
@@ -87,7 +87,6 @@ export function createCues(
     if (!actions.matches('interact', e.code) || e.repeat || opts.alive.riding || !worldCue) return
     const target = e.target as HTMLElement | null
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
-    if (opts.alive.near && enterFaced()) return // Never steal E from getting into a car they face
     worldCue.act()
   }
   const fallback = typeof window !== 'undefined' && !opts.input ? window : null

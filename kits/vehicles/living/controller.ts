@@ -498,7 +498,7 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
   }
   let reachedWords: string | null = null
   const reach = (thing: Thing | null, stand?: EnterStand) => {
-    if (thing && !ls.beside) ls.beside = o.input.push({ name: 'beside', keepHeld: true, key: (code, e) => { if (!actions.matches('vehicle', code) || !ls.near || ls.riding || !entersBy('beside')) return false; if (!e?.repeat) ls.company.press(ls.near); return true } })
+    if (thing && !ls.beside) ls.beside = o.input.push({ name: 'beside', under: true, key: (code, e) => { if (!actions.matches('vehicle', code) || !ls.near || ls.riding || !entersBy('beside')) return false; if (!e?.repeat) ls.company.press(ls.near); return true } })
     else if (!thing && ls.beside) { ls.beside(); ls.beside = null }
     // With someone at the wheel already the offer is a seat beside them, and says whose car it is.
     const words = thing && ls.company.words(thing)

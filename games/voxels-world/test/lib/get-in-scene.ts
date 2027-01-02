@@ -58,7 +58,7 @@ const listen = (map: Map<string, Listen[]>) => (what: string, fn: Listen) => { m
 Object.assign(globalThis, {
   Worker: class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} },
   Element: El, HTMLElement: El, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, HTMLSelectElement: class {}, MutationObserver: class { observe() {} disconnect() {} }, matchMedia: media,
-  addEventListener: listen(heard), removeEventListener() {},
+  addEventListener: listen(heard), removeEventListener() {}, innerWidth: 1280, innerHeight: 720,
   document: { documentElement: html, body, head: new El('head'), activeElement: body, hidden: false, pointerLockElement: null, createElement: (t: string) => new El(t), querySelector: () => null, querySelectorAll: () => [], getElementById: () => null, addEventListener() {}, removeEventListener() {}, hasFocus: () => true },
   fetch: async (url: unknown) => { const name = Object.keys(files).find((f) => String(url).endsWith(f)); return name ? new Response(JSON.stringify(files[name])) : new Response('{}', { status: 404 }) },
 })
@@ -144,6 +144,11 @@ export async function scene() {
     offer(keys: Record<string, string>) { far.onoffers?.(Object.entries(keys).map(([id, key]): Offer => ({ rule: 'r', id, word: id, hold: false, aim: false, key, to: null }))) },
     get feet() { return feet },
     get look() { return look },
+    /** They sit in it for `n` frames, and are then on their feet again. */
+    async ride(thing: Thing, n: number) {
+      document.createElement = panel as never
+      try { alive.mount(thing); await frames(n); if (alive.riding !== thing) throw Error('not in it') } finally { alive.mount(null); document.createElement = create }
+    },
     /** From here on no car gets a body: those asked for are waited for, and the rest sleep on. */
     noBodies() { asleep = true },
     /** They stand at a place (`up` over the road) and look along `way` (degrees: 0 east, along the street; 90 south). */
@@ -161,8 +166,8 @@ export async function scene() {
       getActiveAppHsm().handleKeyDown({ code, key: code, target: body, repeat: false, cancelBubble: false, defaultPrevented: false, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} } as never)
       for (const fn of heard.get('keyup') ?? []) fn({ code })
     },
-    /** The pad's Y goes down and up again. */
-    padY() { controls.poll!(1 / 60); html.dataset.input = 'pad'; for (const pressed of [true, false]) { pad.buttons[3] = { pressed, value: pressed ? 1 : 0, touched: pressed }; controls.poll!(1 / 60) } },
+    /** A button of the pad goes down and up again: Y, if not another. */
+    pad(button = 3) { controls.poll!(1 / 60); html.dataset.input = 'pad'; for (const pressed of [true, false]) { pad.buttons[button] = { pressed, value: pressed ? 1 : 0, touched: pressed }; controls.poll!(1 / 60) } },
   }
 }
 
