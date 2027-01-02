@@ -494,6 +494,7 @@ const ALL_CHECKS = [
   ['character-turns', 'node', ['../kits/test/character-turns.mjs'], false],
   ['power-loadouts', 'node', ['--test', '../kits/test/motion/power-loadouts.test.ts'], false],
   ['window-entry', 'node', ['--test', '../kits/test/motion/window-entry.test.ts'], false],
+  ['step-over-sill', 'node', ['--test', '../kits/test/motion/step-over-sill.test.ts'], false],
   ['motion-lab', 'node', ['../kits/test/motion-lab.mjs'], false],
   ['motion-carry', 'node', ['--test', '../kits/test/motion/carry.test.ts', '../kits/test/motion/pistol-hold.test.ts', '../kits/test/motion/pistol-flash.test.ts'], false],
   ['landing-soles', 'node', ['../kits/test/landing-soles.ts'], false],
