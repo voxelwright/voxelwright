@@ -268,7 +268,8 @@ const pushRecent = <T>(list: T[], entry: T) => { list.push(entry); if (list.leng
 /**
  * Captures the page as a person sees it: the HTML HUD over the WebGPU frame. Headless Chrome can leave the swap chain
  * out of a screenshot, so (as test/kit.mjs `realmShot` does) an ordinary image of the canvas is laid over it in the
- * same stacking order for the shot. CSS-pixel scale keeps a 3x phone shot at its CSS size. `timeoutMs` is for all of it;
+ * same stacking order for the shot. A page under `mirrorPage` already has such a copy, and its canvas reads back blank:
+ * there the copy is brought up to date and nothing is laid over it. CSS-pixel scale keeps a 3x phone shot at its CSS size. `timeoutMs` is for all of it;
  * without one Playwright gives the screenshot its 30 s and the rest no limit.
  */
 export async function compositeShot(page: Page, { scale = 'css', timeoutMs }: { scale?: 'css' | 'device'; timeoutMs?: number } = {}) {
@@ -283,8 +284,13 @@ export async function compositeShot(page: Page, { scale = 'css', timeoutMs }: { 
   }
   // Asked first: once the page is laying the picture, nothing may throw before `orTimeout` has hold of it.
   const layingMs = left()
-  const laying = page.evaluateHandle(async () => {
-    const canvas = document.querySelector<HTMLCanvasElement>('body > canvas') ?? document.querySelector('canvas')
+  const laying = page.evaluateHandle(async (flushMs) => {
+    if (typeof globalThis.__vwMirrorFlush === 'function') {
+      await globalThis.__vwMirrorFlush(flushMs).catch(() => false)
+      const copy = document.querySelector<HTMLCanvasElement>('body > canvas[data-hw-overlay="mirror"]')
+      if (copy && copy.width > 0 && copy.height > 0) return { mirrored: true } // (No element: there is nothing to take away.)
+    }
+    const canvas = document.querySelector<HTMLCanvasElement>('body > canvas:not([data-hw-overlay="mirror"])') ?? document.querySelector<HTMLCanvasElement>('body > canvas') ?? document.querySelector('canvas')
     if (!canvas) return null
     await new Promise((done) => requestAnimationFrame(done))
     const picture = new Image()
@@ -294,9 +300,10 @@ export async function compositeShot(page: Page, { scale = 'css', timeoutMs }: { 
     Object.assign(picture.style, { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, pointerEvents: 'none' })
     canvas.after(picture)
     return picture
-  })
+    // (Half of what is left at most, so that a page which draws no new frame still has time for its picture.)
+  }, Math.min(5000, Math.ceil((layingMs ?? Infinity) / 2)))
   const clear = async (handle: Awaited<typeof laying>) => {
-    await handle.evaluate((picture) => picture?.remove()).catch(() => {})
+    await handle.evaluate((picture) => { if (picture && 'remove' in picture) picture.remove() }).catch(() => {})
     await handle.dispose().catch(() => {})
   }
   // A page that gets to it after the time is up still has its picture taken away.
@@ -326,6 +333,8 @@ export interface HeadlessRuntime {
   acquireGpuTurn: AcquireTurn
   // A method, so that kit.mjs may name its options more narrowly.
   launchChrome?(options?: LaunchOptions): Promise<Browser>
+  /** engine/test/lib/mirror.ts. Only a session spawned with `mirror: true` needs it. */
+  mirrorPage?: (context: BrowserContext) => Promise<void>
 }
 
 let cachedHeadlessRuntime: HeadlessRuntime | null = null
@@ -338,6 +347,8 @@ let cachedHeadlessRuntime: HeadlessRuntime | null = null
  */
 async function loadHeadlessRuntime(): Promise<HeadlessRuntime> {
   if (cachedHeadlessRuntime) return cachedHeadlessRuntime
+  // (It imports nothing, so this checkout's own loads even where node_modules is missing.)
+  const { mirrorPage } = await import('../test/lib/mirror.ts')
   try {
     const [{ chromium }, kit] = await Promise.all([
       import('playwright'),
@@ -348,6 +359,7 @@ async function loadHeadlessRuntime(): Promise<HeadlessRuntime> {
       CHROME: kit.CHROME,
       acquireGpuTurn: kit.turn,
       launchChrome: kit.launchChrome ?? ((opts = kit.CHROME) => chromium.launch(opts)),
+      mirrorPage,
     }
     return cachedHeadlessRuntime
   } catch (localErr) {
@@ -370,6 +382,7 @@ async function loadHeadlessRuntime(): Promise<HeadlessRuntime> {
       CHROME: kit.CHROME,
       acquireGpuTurn: kit.turn,
       launchChrome: kit.launchChrome ?? ((opts = kit.CHROME) => chromium.launch(opts)),
+      mirrorPage,
     }
     return cachedHeadlessRuntime
   }
@@ -528,6 +541,11 @@ function loadBufferCaptureFile(filePath: string, label: string): BufferCapture {
   return capture
 }
 
+/** Said with a recording of a headless session that has no mirror. It still starts: on another GPU the canvas films as it should. */
+const UNMIRRORED_RECORDING = 'Headless session was spawned without mirror: true; canvas.captureStream() captures solid-black WebM frames on headless NVIDIA Vulkan. Respawn with game_session_spawn({ ..., mirror: true }) for video recording (leave mirror false for perf/timing runs).'
+/** Said where a mirrored session had no mirror to record after all. */
+const MIRROR_GAVE_NO_FRAME = 'The mirror canvas of this session produced no frame within 2 s, so the recording fell back to the raw WebGPU canvas, which records solid black on headless NVIDIA Vulkan. Call game_record_stop, make sure the page is unpaused and rendering, then call game_record_start again and check for source "mirror".'
+
 export type SessionKind = 'live' | 'headless'
 
 /** What is known of a session's page. A live tab says it when it registers; a spawned one is told it. */
@@ -548,6 +566,8 @@ export interface SessionMeta {
   distRelease?: string | null
   distBuiltAt?: string | null
   distWarning?: string | null
+  /** Whether the page was spawned with its WebGPU frames copied to a 2D canvas (`mirror: true`). */
+  mirrored?: boolean
 }
 
 export interface PageError {
@@ -726,6 +746,8 @@ export interface SessionSummary {
   distBuiltAt: string | null
   distWarning: string | null
   turnPaused?: boolean
+  /** Headless sessions only, as is `turnPaused`: spawned with `mirror: true`, so that it can be recorded. */
+  mirrored?: boolean
   control: StudioControlState
   extensionTools: AdvertisedGameTool[]
 }
@@ -768,6 +790,8 @@ export interface SpawnOptions {
   flags?: unknown
   viewport?: unknown
   waitSettled?: boolean
+  /** Copy every WebGPU frame to a 2D canvas, which headless Chrome can record on NVIDIA Vulkan. It costs each frame a readback. */
+  mirror?: boolean
   /** For the GPU turn and the page together, unless `turnWaitMs` is given: then for the page alone. See `spawnHeadless`. */
   timeoutMs?: number
   /** How long to wait for a free GPU turn. */
@@ -1234,7 +1258,7 @@ export class GameSessionHub {
       distRelease: s.meta.distRelease ?? null,
       distBuiltAt: s.meta.distBuiltAt ?? null,
       distWarning: s.meta.distWarning ?? null,
-      ...(s.kind === 'headless' ? { turnPaused: s.headless?.turnState === 'paused' } : {}),
+      ...(s.kind === 'headless' ? { turnPaused: s.headless?.turnState === 'paused', mirrored: Boolean(s.meta.mirrored) } : {}),
       control: s.control.status(),
       extensionTools: s.extensionTools,
     }
@@ -1493,7 +1517,13 @@ export class GameSessionHub {
           if (op === 'recordStop' && sent) record.recording = false
         }
         // A page that records must go on drawing until `recordStop`, however long the agent takes to ask.
-        if (op === 'recordStart') record.recording = true
+        if (op === 'recordStart') {
+          record.recording = true
+          if (record.kind === 'headless') {
+            if (record.meta.mirrored && result?.source === 'canvas') return { ...result, warning: MIRROR_GAVE_NO_FRAME }
+            if (!record.meta.mirrored && result?.source !== 'mirror') return { ...result, warning: UNMIRRORED_RECORDING }
+          }
+        }
         if (op === 'assert' && !record.diagnostics && result && typeof result === 'object') {
           const unsupported: string[] = []
           if (params.noPageErrors) unsupported.push('noPageErrors')
@@ -1617,6 +1647,8 @@ export class GameSessionHub {
    *   loads Studio itself). Any other realm is passed to the page as `?realm=<id>` (#264).
    * - `url` keeps its own path and query unless `path` is given; `path` may carry a query too.
    * - `device` sizes the page as a desktop or an iPhone held upright or on its side (DEVICE_PRESETS).
+   * - `mirror` (off) copies every WebGPU frame to a 2D canvas (engine/test/lib/mirror.ts), without which a recording is
+   *   black on headless NVIDIA Vulkan. The readback costs every frame, so it stays off where speed is measured.
    * - `timeoutMs` (45 s; 180 s for a served SF build) is for the wait for a GPU turn and the page's start together. The
    *   wait takes at most `spawnTurnWaitMs` of it, and the page always gets at least half, so a wait that took nearly all
    *   of a short `timeoutMs` still ends in a page: below 180 s the two may take up to one and a half times `timeoutMs`. With
@@ -1641,6 +1673,7 @@ export class GameSessionHub {
     flags,
     viewport,
     waitSettled = true,
+    mirror = false,
     timeoutMs,
     turnWaitMs,
     signal,
@@ -1675,7 +1708,8 @@ export class GameSessionHub {
     signal?.addEventListener('abort', cancel, { once: true })
 
     try {
-      const { chromium, CHROME, acquireGpuTurn, launchChrome } = await orAbort(this.#loadRuntime(), stopped)
+      const { chromium, CHROME, acquireGpuTurn, launchChrome, mirrorPage } = await orAbort(this.#loadRuntime(), stopped)
+      if (mirror && !mirrorPage) throw new Error('mirror: true was asked for, but this headless runtime has no mirrorPage (engine/test/lib/mirror.ts). Spawn without mirror, or load a runtime that has it.')
       const engineDir = worktreePath ? join(resolve(worktreePath), 'engine') : ENGINE_ROOT
       let baseUrl = url
       let dist: string | null = null
@@ -1792,6 +1826,7 @@ export class GameSessionHub {
           safeArea: preset.safeArea,
           distDir: dist,
           ...distInfo,
+          mirrored: Boolean(mirror),
         },
         extensionTools: [],
         pending: new Map(),
@@ -1856,6 +1891,8 @@ export class GameSessionHub {
         ...(preset.mobile || preset.touch ? { isMobile: preset.mobile, hasTouch: preset.touch, screen: { width: size[0], height: size[1] } } : {}),
       }), stopped)
       record.headless.context = context
+      // An init script: it has to be there before the page's first document.
+      if (mirror && mirrorPage) await orAbort(mirrorPage(context), stopped)
       const page = await orAbort(context.newPage(), stopped)
       record.headless.page = page
       page.once?.('crash', () => onHeadlessDead('page crashed'))
@@ -1892,7 +1929,7 @@ export class GameSessionHub {
         await orAbort(page.evaluate(async ({ hash, prefix }) => {
           history.replaceState(null, '', `${location.pathname}${location.search}#${hash}`)
           const studio = await import(`${prefix}page/studio/index.ts`)
-          await studio.bootStudio({ engine: globalThis.engine, canvas: document.querySelector('body > canvas') ?? document.querySelector('canvas') })
+          await studio.bootStudio({ engine: globalThis.engine, canvas: document.querySelector('body > canvas:not([data-hw-overlay="mirror"])') ?? document.querySelector('body > canvas') ?? document.querySelector('canvas') })
         }, { hash: bridgeHash.toString(), prefix: STUDIO_MODULE_PREFIX }), stopped)
       }
       await orAbort(registered, stopped)

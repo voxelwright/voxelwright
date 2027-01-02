@@ -272,6 +272,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
         weather: { type: 'string', enum: ['clear', 'overcast', 'fog', 'rain'] },
         viewport: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Viewport [width, height] in CSS px, overriding the device preset size.' },
         waitSettled: { type: 'boolean', description: 'Wait for initial world sectors to settle (default true).' },
+        mirror: { type: 'boolean', description: 'Install the WebGPU-to-2D frame mirror before page load so game_record_start captures real video frames on headless NVIDIA Vulkan (default false; adds per-frame readback overhead, so leave false for perf/timing sessions).' },
         timeoutMs: { type: 'integer', minimum: MIN_TOOL_TIMEOUT_MS, maximum: MAX_SPAWN_TIMEOUT_MS, description: 'How long the GPU turn and the page may take together (default 45000; 180000 for realm "sf"); the page gets at least half of it, so after a long wait for the turn a timeoutMs below 180000 may be exceeded by up to half. With turnWaitMs given, it is for the page alone.' },
         turnWaitMs: { type: 'integer', minimum: MIN_TOOL_TIMEOUT_MS, maximum: MAX_SPAWN_TIMEOUT_MS, description: 'How long to wait for a free GPU turn before failing fast with current holders (default min(90000, timeoutMs)).' },
       },
@@ -481,7 +482,7 @@ export const CORE_GAME_TOOLS: McpTool[] = [
   },
   {
     name: 'game_record_start',
-    description: 'Start recording a WebM video clip of the WebGPU canvas synchronized with flight-recorder telemetry.',
+    description: 'Start recording a WebM video clip of the WebGPU canvas synchronized with flight-recorder telemetry. A headless session on NVIDIA Vulkan must have been spawned with game_session_spawn({ ..., mirror: true }), or the WebM is solid black (leave mirror false for perf/timing runs); source in the answer says whether the "mirror" or the bare "canvas" is recorded.',
     inputSchema: {
       type: 'object',
       properties: {
