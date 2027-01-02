@@ -814,6 +814,115 @@ test('kit.mjs launches the switches it judged, though the options give others wh
   assert.deepEqual(JSON.parse(run.stdout), [['--disable-gpu'], ['--disable-gpu']])
 })
 
+/**
+ * Runs `body` in a node of its own, where `chrome`, `start`, `chromium` and CHROME are at hand, `started` lists the page
+ * servers kit.mjs spawns and `refusal(call)` gives what a call is refused with. HOME is a folder of its own, so no real
+ * turn is touched, and there is no Chrome to start: the one named does not exist.
+ */
+function kitChild(t, body, env = {}) {
+  const home = scratch(t)
+  const { ENGINE_TURN, ENGINE_TURN_LEASE_REF, ENGINE_KIT, ENGINE_SHARED, ENGINE_GPU, ...clean } = process.env
+  const run = node(['--input-type=module', '-e', `
+    import childProcess from 'node:child_process'
+    import { syncBuiltinESMExports } from 'node:module'
+    const spawn = childProcess.spawn, started = []
+    childProcess.spawn = (...given) => { const child = spawn(...given); if (given[1]?.includes?.('serve.ts')) started.push(child); return child }
+    syncBuiltinESMExports()
+    const { CHROME, chrome, loadPlaywright, start } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'engine/test/kit.mjs')).href)})
+    const { chromium } = await loadPlaywright()
+    const refusal = (call) => call().then(() => 'not refused', (error) => error.message)
+    const SOFT = { ...CHROME, args: ['--use-webgpu-adapter=swiftshader'] }
+    const said = {}
+    ${body}
+    console.log(JSON.stringify(said))`], { env: { ...clean, HOME: home, CHROME_EXECUTABLE_PATH: '/nonexistent/vw-no-chrome', ...env } })
+  // (It ends by itself, or not at all: a page server left running holds it open until the time is up.)
+  assert.equal(run.status, 0, String(run.error ?? run.stderr))
+  return { said: JSON.parse(run.stdout.trim().split('\n').at(-1)), turns: existsSync(join(home, '.village/engine/turns')) }
+}
+const SHARED_KIT = JSON.stringify({ ws: 'ws://127.0.0.1:1', url: 'http://127.0.0.1:1' })
+
+test('chrome and start refuse hardware launch options in a CPU slot before a server or a turn, and read them once (#3004)', (t) => {
+  const { said, turns } = kitChild(t, `
+    for (const [name, open] of Object.entries({ chrome, start })) {
+      let launches = 0, args = 0
+      said[name] = [
+        await refusal(() => open({ launch: CHROME })),
+        await refusal(() => open({ get launch() { return ++launches === 1 ? CHROME : SOFT } })),
+        await refusal(() => open({ launch: { ...CHROME, get args() { return ++args === 1 ? CHROME.args : SOFT.args } } })),
+      ]
+      said[name + 'Reads'] = [launches, args]
+    }
+    said.servers = started.length`, { VW_HEAVY_CLASS: 'cpu' })
+  for (const message of said.chrome) assert.match(message, /^refusing Chrome launch inside a heavy\.ts cpu slot/)
+  for (const message of said.start) assert.match(message, /^refusing browser test inside a heavy\.ts cpu slot/)
+  assert.deepEqual([said.chromeReads, said.startReads, said.servers, turns], [[1, 1], [1, 1], 0, false])
+})
+
+test('chrome and start launch a software Chrome as asked in a CPU slot, with no turn, and leave no server when it fails (#3004)', (t) => {
+  for (const shared of [false, true]) {
+    const { said, turns } = kitChild(t, `
+      for (const [name, open] of Object.entries({ chrome, start })) {
+        let launches = 0, args = 0
+        said[name] = await refusal(() => open({ get launch() {
+          return ++launches === 1 ? { ...SOFT, get args() { return ++args === 1 ? SOFT.args : CHROME.args } } : CHROME
+        } }))
+        said[name + 'Reads'] = [launches, args]
+      }
+      said.servers = started.length
+      said.ends = await Promise.all(started.map((child) => child.exitCode ?? child.signalCode ?? new Promise((done) => child.once('exit', (code, signal) => done(code ?? signal)))))
+      said.stopped = started.map((child) => child.killed)`,
+    { VW_HEAVY_CLASS: 'cpu', ...(shared ? { ENGINE_KIT: SHARED_KIT } : {}) })
+    for (const name of ['chrome', 'start']) {
+      assert.doesNotMatch(said[name], /cpu slot/)
+      assert.match(said[name], /\/nonexistent\/vw-no-chrome/, `${name} launches what it was given`)
+      assert.deepEqual(said[`${name}Reads`], [1, 1])
+    }
+    assert.equal(said.servers, shared ? 0 : 1)
+    assert.equal(said.ends.length, said.servers, 'the page server ended')
+    assert.ok(said.stopped.every(Boolean), 'because start stopped it')
+    assert.equal(turns, false, 'no turn was asked for')
+  }
+})
+
+test('chrome and start give their launch options to a browser of their own, and a hardware one takes a turn (#3004)', (t) => {
+  // Playwright's own launch and connect are stubbed: nothing starts.
+  const body = (options) => `
+    const given = []
+    let closed = 0
+    const browser = { once() {}, close: async () => { closed++ }, newPage: async () => ({ goto: async () => {}, evaluate: async () => 1, close: async () => {} }) }
+    chromium.launch = async (options) => { given.push(options.args); return browser }
+    chromium.connect = async () => { throw new Error('the shared browser was asked for') }
+    await chrome({ launch: ${options}, maxMs: 60_000 })
+    const kit = await start({ launch: ${options}, maxMs: 60_000 })
+    said.given = given
+    process.once('exit', () => { said.closed = closed; console.log(JSON.stringify(said)) })
+    await kit.finish('stub')`
+  const soft = kitChild(t, body('SOFT'), { VW_HEAVY_CLASS: 'cpu', ENGINE_KIT: SHARED_KIT })
+  assert.deepEqual(soft, { said: { given: Array(2).fill(['--use-webgpu-adapter=swiftshader']), closed: 1 }, turns: false })
+  const hard = kitChild(t, body("{ ...CHROME, args: ['--own-switch'] }"), { ENGINE_KIT: SHARED_KIT })
+  assert.deepEqual(hard, { said: { given: Array(2).fill(['--own-switch']), closed: 1 }, turns: true })
+})
+
+test('SF checks and shader-isa launch Chrome through kit.mjs, never Playwright itself (#3004)', () => {
+  const files = ['engine/test/shader-isa.mjs']
+  for (const dir of ['engine/test', 'games/voxels-world/test']) files.push(...readdirSync(join(ROOT, dir)).filter((name) => /^sf-.*\.(mjs|ts)$/.test(name)).map((name) => `${dir}/${name}`))
+  assert.ok(files.length > 40, `${files.length} files`)
+  // What `launchChrome` adds is what they lacked: the adapter asked for once on Linux, a short TMPDIR, and the refusal of a CPU slot.
+  assert.deepEqual(files.filter((file) => /\bchromium\s*\.\s*launch\w*\s*\(/.test(read(file))), [], 'use launchChrome from engine/test/kit.mjs')
+  for (const file of files) if (/\blaunchChrome\(/.test(read(file))) {
+    assert.match(read(file), /\blaunchChrome\b[^\n]*\bkit\.mjs'/, `${file} takes launchChrome from kit.mjs`)
+    const parsed = node(['--check', file])
+    assert.equal(parsed.status, 0, `${file}: ${parsed.stderr}`)
+  }
+  for (const name of ['sf-map', 'sf-entry', 'sf-explore']) {
+    const text = read(`engine/test/${name}.mjs`)
+    assert.ok(text.includes(`sfDistTarget('${name}')`), `${name} takes its build from sfDistTarget`)
+    assert.doesNotMatch(text, /join\(here, arg\('dist'/)
+  }
+  // Mesa's lines from the warm-up are not the first group's.
+  assert.match(read('engine/test/shader-isa.mjs'), /browser = await launch\(dir, log\)\n\s*writeFileSync\(log, ''\)/)
+})
+
 test('play-gate reads flags as kit.mjs does, and refuses what kit.mjs would pass over (#2883)', () => {
   const good = [
     [], ['--seconds', '30', '--json=out.json'], ['--hour', '-1'], ['--hour=-1'], ['--query', ''], ['--query='], ['--query=--a=1'],
@@ -3033,11 +3142,12 @@ test('a temporary SF build goes with its process, whichever way that exits (#300
   }
 })
 
-test('street and sf-hud build SF beside a linked dist-sf, and remove it after a failure or a signal (#3004)', async (t) => {
-  // A checkout of links with its own copies of the two checks and of kit.mjs. Its sf/build.ts stands in: it says where it
-  // was told to build, then fails or waits, so neither check gets as far as a browser.
+test('street, sf-hud, sf-map, sf-entry and sf-explore build SF beside a linked dist-sf, and remove it after a failure or a signal (#3004)', async (t) => {
+  // A checkout of links with its own copies of the checks and of kit.mjs. Its sf/build.ts stands in: it says where it
+  // was told to build, then fails or waits, so no check gets as far as a browser.
   const { root, base, tmpBase, main } = linkedEngine(t)
-  const own = { engine: ['sf', 'test', 'dist-sf'], 'engine/sf': ['build.ts'], 'engine/test': ['kit.mjs', 'street.mjs', 'sf-hud.mjs'] }
+  const checks = ['street', 'sf-hud', 'sf-map', 'sf-entry', 'sf-explore']
+  const own = { engine: ['sf', 'test', 'dist-sf'], 'engine/sf': ['build.ts'], 'engine/test': ['kit.mjs', ...checks.map((name) => `${name}.mjs`)] }
   for (const [from, names] of Object.entries(own)) {
     mkdirSync(join(root, from), { recursive: true })
     for (const name of readdirSync(join(ROOT, from))) if (!names.includes(name)) symlinkSync(join(ROOT, from, name), join(root, from, name))
@@ -3059,7 +3169,7 @@ test('street and sf-hud build SF beside a linked dist-sf, and remove it after a 
     assert.deepEqual(readdirSync(main), ['kept'], `${name} leaves the main checkout's build alone`)
     rmSync(told)
   }
-  for (const name of ['street', 'sf-hud']) {
+  for (const name of checks) {
     const script = join(base, 'test', `${name}.mjs`)
     const failed = node([script], { env })
     assert.equal(failed.status, 1, failed.stderr)
@@ -3084,7 +3194,12 @@ test('street and sf-hud build SF beside a linked dist-sf, and remove it after a 
   assert.ok(!existsSync(told))
   // Its pictures are of the same build: street-shots.ts takes the folder whole, wherever it is.
   assert.match(read('engine/test/street.mjs'), /'sf\/street-shots\.ts'[^\n]*'--dist', dist,/)
-  // The signals sf-hud gets once its browser is up, and its ordinary end, are past the stand-in.
+  // The signals they get once the browser is up, and their ordinary end, are past the stand-in.
+  for (const name of checks.slice(2)) {
+    const text = read(`engine/test/${name}.mjs`)
+    assert.match(text, /process\.on\(signal, [^\n]*cleanupDist\(\); process\.exit\(1\)/)
+    assert.match(text, /\n\} finally \{\n(?: {2}[^\n]*\n)* {2}cleanupDist\(\)\n\}\n/)
+  }
   const hud = read('engine/test/sf-hud.mjs')
   assert.match(hud, /process\.on\(signal, [^\n]*cleanupDist\(\); process\.exit\(1\)/)
   assert.match(hud, /\n\} finally \{\n(?: {2}[^\n]*\n)* {2}cleanupDist\(\)\n\}\n/)

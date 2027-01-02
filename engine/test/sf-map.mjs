@@ -8,27 +8,28 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, sfDistTarget, turn } from './kit.mjs'
 import { plain } from '../player/serve.ts'
 
-const dist = join(here, arg('dist', 'dist-sf'))
+const { dist, cleanup: cleanupDist } = sfDistTarget('sf-map')
 const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'map-check'))
 const failures = [], errors = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
+let back = () => {}
+// (Before the build, whose folder a signal must remove too.)
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); cleanupDist(); process.exit(1) })
 if (!has('no-build')) {
   const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
-const back = await turn()
-for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-let browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+back = await turn()
+let browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 const freshBrowser = async () => {
   await browser?.close()
-  browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+  browser = await launchChrome({ ...CHROME, headless: !has('headed') })
   return browser
 }
 
@@ -406,6 +407,7 @@ try {
   await browser.close()
   site.stop()
   back()
+  cleanupDist()
 }
 
 writeFileSync(join(shots, 'summary.json'), JSON.stringify({ failures, errors }, null, 2))

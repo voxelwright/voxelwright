@@ -22,8 +22,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'drive-touch'))
@@ -38,7 +37,7 @@ mkdirSync(shots, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-const browser = await chromium.launch(CHROME)
+const browser = await launchChrome(CHROME)
 // (On its side, and upright for the last pass.)
 const SIDE = { width: 844, height: 390, safe: { top: 0, bottom: 21, left: 59, right: 59 } }, UPRIGHT = { width: 390, height: 844, safe: { top: 59, bottom: 34, left: 0, right: 0 } }
 let SAFE = SIDE.safe, VW = SIDE.width, VH = SIDE.height

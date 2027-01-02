@@ -25,9 +25,7 @@ import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { loadPlaywright } from "../../../engine/test/kit.mjs"
-const { chromium } = await loadPlaywright()
-import { arg, CHROME, has, here, turn } from '../../../engine/test/kit.mjs'
+import { arg, CHROME, has, here, launchChrome, turn } from '../../../engine/test/kit.mjs'
 import { plain } from '../../../engine/player/serve.ts'
 import { heavens, sfHour } from '../places/sf/almanac.ts'
 
@@ -55,7 +53,7 @@ const site = await plain(dist, '127.0.0.1', 0, {
 })
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 const SIZES = {
   desk: { viewport: { width: 1440, height: 900 } },
   phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true },

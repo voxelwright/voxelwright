@@ -13,8 +13,7 @@ import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome } from './kit.mjs'
 import { plain } from '../player/serve.ts'
 
 const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'leaving'))
@@ -27,7 +26,7 @@ if (!has('no-build')) {
 mkdirSync(shots, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
 const at = `${site.url}/sf/index.html?boards=1`
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 try {
   for (const [w, h, name] of [[1280, 720, 'wide'], [390, 844, 'phone']]) {
     console.log(`${name} (${w} x ${h})`)
