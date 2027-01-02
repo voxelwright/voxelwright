@@ -2,7 +2,7 @@
 // resolves per-bone capsule hits along weapon rays, computes directional bone-scaled
 // impulses, and tracks downed / KO lifecycle states (#859).
 import {
-  BONE, BONE_COUNT, RAGDOLL_MODE, poseToLimbTransforms, type BoneId, type LimbTransform,
+  BONE, BONE_COUNT, RAGDOLL_MODE, legsIn, poseToLimbTransforms, type BoneId, type LegMeasures, type LimbTransform,
   type RagdollPoseRecord, type RagdollRenderPose, type Vec3,
 } from './ragdoll-bridge.ts'
 import type { CombatSound } from './sound/combat.ts'
@@ -110,6 +110,13 @@ const BONE_CAPSULES: readonly BoneCapsuleSpec[] = [
   { bone: BONE.ShinR, com: [1.02, 2.5, 0], length: 4.0, radius: 0.8, axis: 'up' },
   { bone: BONE.FootR, com: [1.02, 0.5, -0.55], length: 2.8, radius: 0.6, axis: 'fwd' },
 ]
+
+/** How long a segment of somebody's own leg is, as the core has it. None for what is no leg. */
+function ownLength(bone: BoneId, legs: LegMeasures): number | undefined {
+  if (bone === BONE.ThighL || bone === BONE.ThighR) return legs.thigh
+  if (bone === BONE.ShinL || bone === BONE.ShinR) return legs.shin
+  return bone === BONE.FootL || bone === BONE.FootR ? legs.soleBehind + legs.soleAhead + 1 : undefined
+}
 
 /** Vital or weight-bearing bone bits whose severing always incapacitates an NPC. */
 const LETHAL_SEVER_MASK =
@@ -221,7 +228,7 @@ export function raycastFolkBones<T extends ShootablePerson>(
     if (perpSq > broadR * broadR) continue
 
     if (isRag) {
-      const limbs = pose!.limbs
+      const limbs = pose!.limbs, legs = pose!.legs
       for (let i = 0; i < BONE_COUNT; i++) {
         const limb = limbs[i]
         if (!limb.visible) continue
@@ -235,7 +242,7 @@ export function raycastFolkBones<T extends ShootablePerson>(
         } else {
           ax = f[3]; ay = f[4]; az = f[5]
         }
-        const half = Math.max(0, 0.5 * (spec.length - 2 * spec.radius))
+        const half = Math.max(0, 0.5 * ((legs && ownLength(spec.bone, legs) || spec.length) - 2 * spec.radius))
         capA[0] = limb.com[0] - ax * half
         capA[1] = limb.com[1] - ay * half
         capA[2] = limb.com[2] - az * half
@@ -474,6 +481,8 @@ interface Actor {
   state: RagdollHealthState
   // POSE has no detached-body translations. Keep the joint frame at first observed separation.
   detached: Map<BoneId, LimbTransform>
+  /** The legs the core was told to make them on. */
+  readonly legs?: LegMeasures | undefined
 }
 
 function emptyReflexState(): RagdollReflexState {
@@ -575,6 +584,7 @@ export class RagdollLiveController {
         lastVocalAtMs: -Infinity,
         state: 'active',
         detached: new Map(),
+        legs: legsIn(drawn),
       }
       this.byNpc.set(npcId, actor)
       created = true
@@ -752,7 +762,7 @@ export class RagdollLiveController {
       actor.toldIn = this.answers
       // The upright spawn can precede the hit. A recovered intact non-KO person can resume their route.
       if (record.mode === RAGDOLL_MODE.Locomotion && !record.missingLimbs && !actor.ko && (!actor.pose || actor.pendingHits)) continue
-      const pose = poseToLimbTransforms(record)
+      const pose = poseToLimbTransforms(record, { legs: actor.legs })
       if (this.stepped > 0) pose.toldAt = this.stepped
       if ((record.missingLimbs & LETHAL_SEVER_MASK) !== 0) {
         actor.ko = true
@@ -867,7 +877,7 @@ export type RagdollWasmCore =
   Partial<Pick<
     CoreFullExports,
     | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
-    | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_active_reflex'
+    | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_active_reflex' | 'ragdoll_spawn_drawn' | 'edits_room' | 'memory'
   >>
 
 function toReflexKind(code: number): RagdollReflexKind {
@@ -887,7 +897,13 @@ export function createWasmRagdollCallbacks(
 ): RagdollMoverCallbacks {
   return {
     ...opts,
-    ragdollSpawn: (feet, yaw) => core.ragdoll_spawn(feet[0], feet[1], feet[2], yaw),
+    ragdollSpawn: (feet, yaw, drawn) => {
+      if (!drawn || !core.ragdoll_spawn_drawn || !core.edits_room || !core.memory) return core.ragdoll_spawn(feet[0], feet[1], feet[2], yaw)
+      // The room first, then the memory: making room may grow it.
+      const room = core.edits_room(drawn.length)
+      new Float32Array(core.memory.buffer, room, drawn.length).set(drawn)
+      return core.ragdoll_spawn_drawn(feet[0], feet[1], feet[2], yaw, drawn.length)
+    },
     ragdollHit: (id, bone, impulse, cutEnergy) => core.ragdoll_hit(id, bone, impulse[0], impulse[1], impulse[2], cutEnergy) !== 0,
     ragdollEnableReflexes: (id) => (core.ragdoll_enable_reflexes ? core.ragdoll_enable_reflexes(id) !== 0 : false),
     ragdollBlastCover: (id, blastPos, intensity) =>

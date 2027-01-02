@@ -37,6 +37,11 @@ pub struct Ragdoll {
     // Height & width scale factors matching people.ts `tall` and `broad`.
     pub(super) tall: f32,
     pub(super) broad: f32,
+    /// Their own legs, if they were measured.
+    pub(super) legs: Option<super::build::Legs>,
+    /// How deep in the ground each of their bones was left a substep ago (cells), if those legs were measured: endless before
+    /// the first, which takes each as deep as it finds it (`put_out`).
+    pub(super) deep: Option<[f32; BONE_COUNT]>,
 
     // Localized HitReaction recovery timers per bone.
     pub(super) hit_timer: [f32; BONE_COUNT],
@@ -752,7 +757,7 @@ impl Ragdoll {
                 collect_bone_voxel_contacts(b.index(), &self.bones[b.index()], &mut solid, going, &mut contacts);
             }
         }
-        settle_contacts(&mut contacts, &self.bones, &prev_pos, &prev_rot, going, h);
+        settle_contacts(&mut contacts, &self.bones, &prev_pos, &prev_rot, going, h, self.deep.as_mut());
 
         // 6. XPBD constraint iterations (alternating top-down / bottom-up sweeps for fast convergence).
         let self_collide = self.mode == RagdollMode::FullRagdoll;
