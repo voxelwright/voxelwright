@@ -163,6 +163,8 @@ const RETRY = 75
  * minutes while lanes on flock took the lock in turn).
  */
 const LOCK_WAIT_WITH_TURN = 1200
+/** How long a job's process waits for its runner to note its flock (ms): a runner that is stopped is not to keep heavy.lock from everyone. */
+const LOCKER_WAIT_MS = 5000
 /** Exit code of `wait` that stopped waiting while the job goes on. */
 export const STILL_GOING = 124
 const PRIO: Record<string, number> = { high: 1, normal: 0, low: -1 }
@@ -260,8 +262,8 @@ const procStart = (pid: number) => { try { return readFileSync(`/proc/${pid}/sta
 const alive = (who: Process | null | undefined): who is Process => !!who && pidAlive(who.pid) && (!who.start || procStart(who.pid) === who.start)
 const procOf = (pid: number): Process => ({ pid, start: procStart(pid) })
 const me = () => procOf(process.pid)
-/** Whether `pid` leads a process group, so that `-pid` is that group and no other. */
-const leadsGroup = (pid: number) => { try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop()!.split(' ')[2] === String(pid) } catch { return false } }
+/** Whether `pid` leads a process group, so that `-pid` is that group and no other. (Never of 1: -1 is every process there is.) */
+const leadsGroup = (pid: number) => { if (!Number.isInteger(pid) || pid <= 1) return false; try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop()!.split(' ')[2] === String(pid) } catch { return false } }
 const commandOf = (pid: number) => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ').trim() } catch { return '' } }
 const secs = (ms: number | null | undefined) => (ms === undefined || ms === null || !Number.isFinite(ms) ? '-' : ms < 120_000 ? `${Math.round(ms / 1000)} s` : `${(ms / 60_000).toFixed(1)} min`)
 
@@ -454,7 +456,7 @@ const claimTicket = (id: string) => {
 const clearEnded = (id: string) => { for (const file of [cancelFile(id), ramFile(id)]) rmSync(file, { force: true }) }
 /** Stops the `flock` that a killed runner left waiting for heavy.lock. Only where its start time shows that the number is still its own. */
 const stopOrphanLocker = ({ locker }: Ticket) => {
-  if (!locker?.start || !alive(locker)) return
+  if (!locker?.start || !Number.isInteger(locker.pid) || locker.pid <= 1 || !alive(locker)) return
   try { process.kill(leadsGroup(locker.pid) ? -locker.pid : locker.pid, 'SIGTERM') } catch { /* gone */ }
 }
 /** Logs a job from inside the lock where its runner is gone and cannot. False if the runner lives, or another has taken the ticket. */
@@ -946,7 +948,8 @@ async function runner(id: string) {
 
 /** Kills `pid` (and its group, when it leads one) with TERM, then KILL after `graceMs`; never another process. */
 async function stopPid(pid: number | undefined, graceMs = 4000) {
-  if (!pidAlive(pid)) return
+  // (A job's state file may name any number: 1 is never its own.)
+  if (!pidAlive(pid) || pid <= 1) return
   const leads = leadsGroup(pid)
   const signal = (sig: string) => { try { process.kill(leads ? -pid : pid, sig) } catch { /* gone */ } }
   signal('SIGTERM')
@@ -1013,7 +1016,8 @@ async function exec(id: string) {
   // The runner may have been killed while flock waited: its GPU turn is then anyone's, and nobody would end the job.
   let own = readTicket(id)
   // (A runner that names the job to flock also writes `locker`: two writes at once would lose one. An older one does neither.)
-  while (own && !own.locker && process.env.VW_HEAVY_JOB === id && alive(own.runner)) { await sleep(10); own = readTicket(id) }
+  const until = Date.now() + LOCKER_WAIT_MS
+  while (own && !own.locker && process.env.VW_HEAVY_JOB === id && alive(own.runner) && Date.now() < until) { await sleep(10); own = readTicket(id) }
   if (!own) process.exit(1)
   if (!alive(own.runner)) {
     console.log(`heavy: ${id} runner is gone; not starting job`)
@@ -1022,9 +1026,9 @@ async function exec(id: string) {
   }
   const t0 = updateTicket(id, { exec: me(), started: Date.now(), turnAt: null })
   if (!t0) process.exit(1)
-  // What the job reads, as it is now (the bake it captures may have finished after it was submitted). The ticket is
-  // there, as it was a line above: only its runner and this process take it away.
-  const t = updateTicket(id, { inputs: (t0.inputs ?? []).map(hashEntry) })!
+  // What the job reads, as it is now (the bake it captures may have finished after it was submitted).
+  const t = updateTicket(id, { inputs: (t0.inputs ?? []).map(hashEntry) })
+  if (!t) process.exit(1)
   const dir = jobDir(id), tmp = join(dir, 'tmp')
   mkdirSync(tmp, { recursive: true })
   const lent = t.cls === 'gpu' && process.env.VW_HEAVY_TURN_LENT === '1' && !!process.env.ENGINE_TURN_LEASE_REF
@@ -1090,7 +1094,7 @@ async function exec(id: string) {
   rmSync(tmp, { recursive: true, force: true })
   for (const f of ['daemon.json', 'daemon.json.starting', 'ram.json']) rmSync(join(dir, f), { force: true })
   // Its runner logs the job, unless that was killed meanwhile. (A scan that yielded is not over, and nobody is left to go on with it.)
-  const yielded = !signalled && code === YIELD_SCAN && existsSync(join(dir, 'yield.json'))
+  const yielded = !signalled && code === YIELD_SCAN && t.kind === 'cpu' && !t.exclusive && existsSync(join(dir, 'yield.json'))
   const [exit, how] = signalled ? [143, 'cancelled'] : yielded ? [null, 'lost: its runner ended before its scan was over'] : [code, code === 0 ? 'ok' : 'failed']
   if (endWithoutRunner(id, exit, how, signalled ? readCancelReason(id) : undefined)) console.log(`heavy: ${id} ended ${exit ?? code}; its runner was gone, so it was logged without it`)
   process.exit(signalled ? 143 : code)

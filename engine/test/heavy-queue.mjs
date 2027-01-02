@@ -1190,6 +1190,25 @@ try {
       } finally { other.kill('SIGKILL') }
     }
 
+    // Nor process 1, whose group by number would be every process of the user's: what would be sent to it is noted and goes nowhere.
+    {
+      const { home, env } = fresh(); homes.push(home)
+      const sent = join(home, 'sent.txt'), hook = join(home, 'kills.mjs'), start = readFileSync('/proc/1/stat', 'utf8').split(') ').pop().split(' ')[19]
+      writeFileSync(hook, `import fs from 'node:fs'
+        const kill = process.kill
+        process.kill = (pid, sig) => { if (sig === 0) return kill.call(process, pid, 0); fs.appendFileSync(${JSON.stringify(sent)}, pid + ' ' + sig + '\\n'); return Math.abs(pid) === 1 ? true : kill.call(process, pid, sig) }\n`)
+      const safe = { ...env, NODE_OPTIONS: `--import=${hook}` }, said = () => (existsSync(sent) ? readFileSync(sent, 'utf8') : '')
+      mkdirSync(dirname(ticketOf(home, 'x')), { recursive: true })
+      for (const [id, args] of [['one-cancelled', ['cancel', 'one-cancelled']], ['one-lost', ['status']]]) {
+        writeFileSync(ticketOf(home, id), JSON.stringify({ id, kind: 'cpu', cls: 'cpu', label: id, prio: 0, exclusive: false, alone: false, worktree: home, cwd: home, argv: ['true'], submitted: Date.now() - 60_000, state: 'running', runner: { pid: 2 ** 30, start: null }, locker: { pid: 1, start } }))
+        const r = heavy(safe, args)
+        check(r.code === 0 && said() === '' && records(home, id).length === 1 && !existsSync(ticketOf(home, id)), `${id}: a dead job whose flock is said to be process 1 is taken out, and no signal is sent (${JSON.stringify(said())})`)
+      }
+      const job = submit(safe, ['cpu', '--label', 'daemon-one', '--', process.execPath, '-e', `require('fs').writeFileSync(process.env.VW_WORKBENCH_STATE, '{"pid":1}')`])
+      await until(() => records(home, job.id).length)
+      check(records(home, job.id)[0]?.how === 'ok' && !/^-?1 /m.test(said()), `nor one where a job's state file says that its daemon is process 1 (${JSON.stringify(said())})`)
+    }
+
     // Killed while the job runs: the job goes on, and its own process logs how it ended.
     for (const [label, ends, args, want] of [
       ['ok', 'process.exit(0)', null, { how: 'ok', code: 0 }],
@@ -1219,11 +1238,26 @@ try {
         const rename = fs.renameSync
         fs.renameSync = (from, to) => { if (process.argv[2] === '_run' && JSON.parse(fs.readFileSync(from, 'utf8')).locker) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); rename(from, to) }
         syncBuiltinESMExports()\n`)
-      const job = submit({ ...env, NODE_OPTIONS: `--import=${hook}` }, ['cpu', ...marker(file, 'noted', 1500)])
+      const job = submit({ ...env, NODE_OPTIONS: `--import=${hook}` }, ['cpu', ...marker(file, 'noted', 3000)])
       await begun(file, 'noted')
       await sleep(1200)
       const t = read(ticketOf(home, job.id)), [e] = await logged(home, 1)
       check(t?.locker?.pid > 0 && t.exec?.pid > 0 && t.jobPid > 0 && t.started > 0 && e?.how === 'ok' && e.started === t.started, `runner and job do not overwrite each other's part of the ticket (${JSON.stringify({ locker: t?.locker?.pid, exec: t?.exec?.pid, jobPid: t?.jobPid })})`)
+    }
+
+    // The runner is stopped before it can note it: the job does not keep the lock waiting for that for ever.
+    {
+      const { home, env } = fresh(); homes.push(home)
+      const hook = join(home, 'stopped.mjs'), file = join(home, 'stopped.txt')
+      writeFileSync(hook, `import child from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module'
+        const spawn = child.spawn
+        child.spawn = (cmd, ...a) => { const p = spawn(cmd, ...a); if (cmd === 'flock') process.kill(process.pid, 'SIGSTOP'); return p }
+        syncBuiltinESMExports()\n`)
+      const job = submit({ ...env, NODE_OPTIONS: `--import=${hook}` }, ['cpu', ...marker(file, 'stopped', 3000)])
+      let t
+      try { await begun(file, 'stopped'); t = read(ticketOf(home, job.id)) } finally { process.kill(job.runnerPid, 'SIGCONT') }
+      const [e] = await logged(home, 1), waited = spans(file).stopped.start - t.lockAsked
+      check(!t.locker && waited >= 5000 && e?.how === 'ok' && e.started === t.started && records(home, job.id).length === 1, `a job whose runner is stopped starts after 5 s, and is logged once that goes on (${waited} ms, ${e?.how})`)
     }
   }
 
