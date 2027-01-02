@@ -15,6 +15,7 @@ import {
   executePillarCommand,
 } from '../page/contraptions.ts'
 import { BONE } from '../page/ragdoll-bridge.ts'
+import { read } from '../page/told.ts'
 import {
   RAGDOLL_REFLEX,
   RagdollLiveController,
@@ -364,11 +365,16 @@ console.log('5. Ragdoll survival reflex triggers (RagdollLiveController + core.w
   const controller = new RagdollLiveController({ enableSurvivalReflexes: true })
 
   const npcId = 42
-  const blastOk = await controller.onNearbyBlast(npcId, [bx, gy, bz], [bx + 15, gy + 4, bz], 0.85, callbacks)
+  const blast = () => controller.onNearbyBlast(npcId, [bx + 15, gy + 4, bz], 0.85)
+  check(!await blast() && controller.activeCount === 0, 'onNearbyBlast makes no ragdoll for somebody who has none')
+  await controller.onHitOrBlast(npcId, [bx, gy, bz], [120, 0, 0], BONE.Chest, callbacks)
+  const words = core.bodies_advance(1 / 60)
+  controller.ingestPoses(read(new Uint32Array(core.memory.buffer, core.bodies_words(), words)).poses, 1 / 60)
+  const blastOk = await blast()
   const liveAfterBlast = await controller.syncActiveReflex(npcId)
   check(
     blastOk && liveAfterBlast === RAGDOLL_REFLEX.BlastCover,
-    `onNearbyBlast enables reflexes and triggers BlastCover in core.wasm (reflex=${liveAfterBlast})`,
+    `onNearbyBlast triggers BlastCover in core.wasm for somebody struck (reflex=${liveAfterBlast})`,
   )
 
   // Query live ragdoll's left hand tip in world space and latch grab anchor there.

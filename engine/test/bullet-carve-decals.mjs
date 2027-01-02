@@ -2,7 +2,8 @@
 //   1. Real `core.wasm` dynamic-body bullet carving: shooting a woken vehicle/frame shatters its
 //      GLASS window & LAMP without carving adjacent STEEL, emits MAT_GLASS DUST + carved BORN,
 //      and chips dynamic WOOD props while kicking them with bounded velocity.
-//   2. `pillars-loop.ts`: a blast carves the fog and leaves the marks to world-marks.ts.
+//   2. `pillars-loop.ts`: a blast carves the fog and leaves the marks to world-marks.ts, and makes nobody near it a body
+//      that is not drawn (#1405).
 //   3. `world-marks.ts` (#2590): bullet, rocket, blast, laser and tyre marks (`DecalRingBuffer`), a laser's on the wall
 //      and never in mid-air, and the game's own files calling each one.
 //   5. Static voxel bullet chip emits material-scaled DUST (`amount >= 2`, preserving #861
@@ -15,6 +16,8 @@ import { DECAL_FACE_MASK_ALL, DecalRingBuffer } from '../page/decals.ts'
 import { rows } from '../page/edits.ts'
 import { createPillarsLoop } from '../page/pillars-loop.ts'
 import { createWorldMarks, moveWorldMarks, worldMarks } from '../page/world-marks.ts'
+import { BONE, POSE_TAG, RAGDOLL_MODE, packPoseWords } from '../page/ragdoll-bridge.ts'
+import { RagdollLiveController } from '../page/ragdoll-live.ts'
 import { read } from '../page/told.ts'
 
 const failures = []
@@ -187,6 +190,16 @@ console.log('3. pillars-loop.ts blast')
   }
   const fogWakes = []
   let resetHook = null
+  // Two people 10 m from where the blast will be: one on their feet, and one who lies there.
+  const bodies = [], covered = [], ragdolls = new RagdollLiveController()
+  const limbs = {
+    ragdollSpawn: (feet) => bodies.push(feet), ragdollHit: () => true, ragdollEnableReflexes: () => true,
+    ragdollBlastCover: (id) => { covered.push(id); return true },
+  }
+  const near = [{ seed: 1, at: [400, 0, 50], yaw: 0 }, { seed: 2, at: [300, 0, 150], yaw: 0 }]
+  await ragdolls.onHitOrBlast(2, near[1].at, [900, 0, 0], BONE.Chest, limbs)
+  const lies = packPoseWords({ id: 1, bones: Array(13).fill([0.5, 0.5, -0.5, 0.5]), pelvisPos: [300, 2, 150], missingLimbs: 0, mode: RAGDOLL_MODE.FullRagdoll })
+  ragdolls.ingestPoses(read(Uint32Array.of(POSE_TAG, lies.length, ...lies)).poses)
   const loop = createPillarsLoop({
     gpu: { device: {}, format: 'bgra8unorm' },
     world: { done: () => [], onPillarEvents: null },
@@ -228,9 +241,9 @@ console.log('3. pillars-loop.ts blast')
     smoke: { smokeGrid: null, glint() {}, dust() {} },
     debris: { spark() {}, burst() {} },
     water: { poolBounds: { active: false }, columns: 0 },
-    ragdolls: { onNearbyBlast: async () => false },
-    limbs: {},
-    folkSeen: new Map(),
+    ragdolls,
+    limbs,
+    folkSeen: new Map(near.map((p) => [p.seed, p])),
     pose: { x: 0, y: 20, z: 0, yaw: 0, pitch: 0 },
     tempo: { rate: 1 },
     query: new URLSearchParams(),
@@ -254,6 +267,9 @@ console.log('3. pillars-loop.ts blast')
   // A blast's wake is this module's; the soot under it is the marks' (below), stamped once and not by both.
   loop.onBlast([300, 10, 50], 14)
   check(fogWakes.length === 1 && added.length === 0, `onBlast carves the fog and stamps no mark of its own (wakes ${fogWakes.length}, marks ${added.length})`)
+  for (let k = 0; k < 8; k++) await Promise.resolve()
+  check(bodies.length === 1 && ragdolls.activeCount === 1, `a blast makes nobody on their feet a body that is never drawn (${bodies.length - 1} made)`)
+  check(covered.join() === '1', `and who lies near it covers themselves (${covered})`)
   assert.equal(typeof resetHook, 'function')
   resetHook()
   loop.dispose()

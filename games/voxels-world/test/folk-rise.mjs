@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { runDrivewaySim, yawQuat } from '../../../kits/test/driveway.mjs'
 import { read } from '../../../engine/page/told.ts'
 import { strikePedestrians } from '../../../engine/page/vehicle-pedestrian.ts'
-import { canBrace, createWasmRagdollCallbacks, RagdollLiveController, raycastFolkBones, resolveShotImpact } from '../../../engine/page/ragdoll-live.ts'
+import { createWasmRagdollCallbacks, RagdollLiveController, raycastFolkBones, resolveShotImpact } from '../../../engine/page/ragdoll-live.ts'
 import { BONE, RAGDOLL_MODE, poseToLimbTransforms } from '../../../engine/page/ragdoll-bridge.ts'
 import { RISES, roomToStand } from '../../../kits/characters/character-rise.ts'
 import { createAnimInstance, stepCharacterAnim } from '../../../kits/characters/character-anim.ts'
@@ -92,16 +92,13 @@ async function struck({ speed = V, drives = () => speed, parks = null, seconds =
       await Promise.resolve(); await Promise.resolve()
       advance()
       rise.step()
-      // A blast between two pictures knows them only as they were last drawn.
-      if (rise.rises(seed)) assert.ok(!canBrace(list.find((q) => q.seed === seed), live, limp), 'nor for one whose ragdoll has just let go')
       const were = new Map(list.map((q) => [q.seed, [...q.at]]))
       list = step(DT)
       for (let k = 0; k < asks; k++) list = step(0)
       for (const q of list) if (q.seed !== seed && were.has(q.seed) && q.walking > 0.5) others.push({ t: time - hit, pace: q.pace, goes: far(q.at, were.get(q.seed)) / DT, doing: q.activity, running: q.running })
       const p = list.find((q) => q.seed === seed), pose = live.poseFor(seed), up = rise.drawn(seed)
       assert.ok(p, 'the street keeps them while they are down')
-      if (up) assert.ok(!canBrace(gettingUp(p, up), live, limp), 'a blast makes no second body for somebody getting up')
-      else if (pose) assert.ok(canBrace(p, live, limp), 'and one who lies there braces')
+      if (up) assert.ok(!pose, 'whoever is getting up has no ragdoll any more, for a blast to have them cover themselves')
       if (Number.isNaN(hit)) continue
       const state = up ? 'up' : limp.has(seed) ? 'down' : 'walks'
       // Where their hips are on the ground, as far as one can tell: the ragdoll's, then the rise's place.
