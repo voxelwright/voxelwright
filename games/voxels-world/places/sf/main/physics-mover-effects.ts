@@ -152,18 +152,28 @@ export function emitSettledPieceEffects(
 
 /** At most this many puffs and crumbs for all that powered runners broke in one answer of the mover (#2969). */
 export const IMPACT_PUFFS = 120, IMPACT_CRUMBS = 720
+/**
+ * A wall may be told of more than once: again as the runner comes on through it, and its plaster and the boards behind it each
+ * by themselves. For so many seconds what one runner breaks within so many cells on, and to the side, of where a wall was told
+ * is that wall. (Shorter on than a passage is wide, so the next wall of one is its own; the sound has the same seconds and
+ * cells to the side, `BREAK_QUIET` and `BREAK_NEAR` in `engine/page/sound/world.ts`.) The same stuff of it makes no dust
+ * again, and all of it together at most `WALL_PUFFS`.
+ */
+const SAME_WALL = { seconds: 0.22, on: 6, aside: 12 }, WALL_PUFFS = 150
 /** How far over their soles the middle of someone on foot is, and how hard the heaviest wall on the line pushed back. */
 const MIDDLE = 10, HARDEST = 1800
+/** How far over their soles their head ends: no hole they ran through is lower, nor its dust across the middle of it. */
+const OVERHEAD = 20
 /** How far before the middle of a runner the thing they break is. */
 const AHEAD = 3
 /** Pushed back less than this, it was a table and not a wall. */
 const SLIGHT = 250
 
 /** What someone on foot ran through: `out` the way they went, the hole from `near` to `far` along it, `half` to each side and `tall`; its crumbs part at `mid`. */
-interface Hit { at: Struck['at']; out: V3; push: number; kind: number; near: number; far: number; half: number; tall: number; mid: number }
+interface Hit { who: number; at: Struck['at']; out: V3; push: number; kind: number; near: number; far: number; half: number; tall: number; mid: number }
 
 /** How far `p` is from where they met the wall: along their run, and to the side of it. */
-const offHit = (h: Hit, p: readonly number[]): [number, number] => {
+const offHit = (h: Pick<Hit, 'at' | 'out'>, p: readonly number[]): [number, number] => {
   const x = p[0] - h.at[0], z = p[2] - h.at[2]
   return [x * h.out[0] + z * h.out[2], x * -h.out[2] + z * h.out[0]]
 }
@@ -175,7 +185,7 @@ function runnerHits(struck: readonly Struck[], dust: Told['dust']): { hits: Hit[
     const level = Math.hypot(s.way[0], s.way[2])
     // (1: living, 4: it broke, 8: on foot.)
     if (s.b !== 0 || (s.flags & 13) !== 13 || !(level > 0.5) || !(s.push > 0)) continue
-    hits.push({ at: s.at, out: [-s.way[0] / level, 0, -s.way[2] / level], push: s.push, kind: s.kindB, near: 1, far: 3, half: 3, tall: 17, mid: 0 })
+    hits.push({ who: s.a, at: s.at, out: [-s.way[0] / level, 0, -s.way[2] / level], push: s.push, kind: s.kindB, near: 1, far: 3, half: 3, tall: OVERHEAD, mid: 0 })
   }
   hits.sort((a, b) => b.push - a.push)
   // (Of two breaks the nearer: what they meet stands `AHEAD` of the middle of them.)
@@ -250,15 +260,47 @@ function jetOf(h: Hit, n: number, s: number): Jet | null {
   }
 }
 
+/** A wall lately broken: by whom, where, when (on the smoke's clock), which stuff of it made its dust, and how many puffs. */
+interface Broken { who: number; at: Struck['at']; out: V3; t: number; stuff: number; puffs: number }
+/** Those of each pool of smoke, as long as they count. */
+const lately = new WeakMap<Puffs, Broken[]>()
+
+/** Of `hits` those that make dust, each with the wall it is of: not the same stuff of a wall that an answer before this one told of. */
+function newDust(smoke: Puffs, hits: readonly Hit[]): { h: Hit; wall: Broken }[] {
+  const now = smoke.clock, walls = (lately.get(smoke) ?? []).filter((w) => now >= w.t && now - w.t < SAME_WALL.seconds)
+  const told = walls.length, fresh: { h: Hit; wall: Broken }[] = []
+  // (What gives as easily as a table may stand before a wall of the same stuff, and does not take its dust away.)
+  const bit = (h: Hit) => 1 << ((h.kind & 15) + (h.push < SLIGHT ? 16 : 0))
+  for (const h of hits) {
+    const k = walls.findIndex((w, i) => {
+      if (i >= told || w.who !== h.who || Math.abs(h.at[1] - w.at[1]) > SAME_WALL.aside) return false
+      const [on, aside] = offHit(w, h.at)
+      return Math.abs(on) <= SAME_WALL.on && Math.abs(aside) <= SAME_WALL.aside
+    })
+    const wall = walls[k] ?? { who: h.who, at: [...h.at], out: h.out, t: now, stuff: 0, puffs: 0 }
+    if (k < 0) walls.push(wall)
+    else if (wall.stuff & (bit(h) | 1 << (h.kind & 15))) continue
+    fresh.push({ h, wall })
+  }
+  // (Two breaks of one answer are two, whatever they are of: they share what an answer may have.)
+  for (const { h, wall } of fresh) wall.stuff |= bit(h)
+  lately.set(smoke, walls)
+  return fresh
+}
+
 /** Rolls the dust of all of `hits`: a pair of each in turn, one to each side, so that they share what there may be of it. */
 function rollImpactDust(smoke: Puffs, hits: readonly Hit[], hue: (kind: number) => Float32Array): void {
+  if (!hits.length) return
+  const fresh = newDust(smoke, hits)
   for (let n = 0, room = IMPACT_PUFFS, more = true; more; n++) {
     more = false
-    for (const h of hits) for (const s of [-1, 1]) {
+    for (const { h, wall } of fresh) for (const s of [-1, 1]) {
       const j = jetOf(h, n, s)
       if (!j) break
       if (s < 0 && room < 2) return
+      if (s < 0 && wall.puffs > WALL_PUFFS - 2) break
       room--
+      wall.puffs++
       more = true
       const [ox, , oz] = h.out, c = hue(h.kind)
       // (Pale: a little paler than the stuff itself, as where a piece comes to rest. Shade: mortar and lath, a good deal darker
