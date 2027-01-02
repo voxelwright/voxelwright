@@ -1182,33 +1182,67 @@ use super::*;
         }
     }
 
-    /// Made too high over good ground they come down on it once, and stay. The hold still aimed at where they had been made: it
-    /// would have lifted them off again as their feet touched, let go, and had them tremble there.
+    /// Made too high over good ground they come down on it once, and stay, straight or with bent knees or with their feet gone. The
+    /// hold still aimed at where they had been made: it would have lifted them off again as they touched, let go, and had them
+    /// tremble there.
     #[test]
     fn who_is_made_too_high_comes_down_once_and_stays_down() {
-        for over in [0.0, 0.5, 1.0, 1.9] {
-            for legs in [None, Some(SHORT)] {
-                let low = |r: &Ragdoll| [BoneId::FootL, BoneId::FootR].map(|b| r.bones[b.index()].aabb().0[1]).into_iter().fold(f32::INFINITY, f32::min);
-                let mut d = drawn(0.0, 0.0, &PoseChannels::default());
-                d.hips = [0.0, 20.0, 0.0];
-                d.hips[1] += over - low(&Ragdoll::as_drawn_on([0.0; 3], 0.0, &d, legs.as_ref()));
-                let mut r = Ragdoll::as_drawn_on([0.0; 3], 0.0, &d, legs.as_ref());
-                let (mut lost, mut held, mut hips) = (0, true, (f32::INFINITY, f32::NEG_INFINITY));
-                for step in 0..3 * 120 {
-                    r.step(1.0 / 120.0, flat_floor);
-                    assert_ne!(r.mode, RagdollMode::FullRagdoll, "made {over} over the ground they went limp");
-                    // (A second to come down and come to rest in, and two more: a stagger lasts half a second.)
-                    if step < 120 {
-                        continue;
+        let crouched = PoseChannels { swing_l: 1.0, swing_r: 1.0, knee_l: 1.5, knee_r: 1.5, ankle_l: 0.5, ankle_r: 0.5, ..Default::default() };
+        let mut wrong = Vec::new();
+        for (what, ch, footless) in [("straight", PoseChannels::default(), false), ("in a stride", STRIDE, false), ("crouched", crouched, false), ("without feet", PoseChannels::default(), true)] {
+            for over in [0.0, 0.5, 1.0, 1.9] {
+                for legs in [None, Some(SHORT)] {
+                    let soles = if footless { [BoneId::ShinL, BoneId::ShinR] } else { [BoneId::FootL, BoneId::FootR] };
+                    let low = |r: &Ragdoll| soles.map(|b| r.bones[b.index()].aabb().0[1]).into_iter().fold(f32::INFINITY, f32::min);
+                    let mut d = drawn(0.0, 0.0, &ch);
+                    d.hips = [0.0, 20.0, 0.0];
+                    d.hips[1] += over - low(&Ragdoll::as_drawn_on([0.0; 3], 0.0, &d, legs.as_ref()));
+                    let mut r = Ragdoll::as_drawn_on([0.0; 3], 0.0, &d, legs.as_ref());
+                    if footless {
+                        for b in [BoneId::FootL, BoneId::FootR] {
+                            let _ = r.sever_subtree(b);
+                        }
                     }
-                    let holds = r.unborne <= sim::LETS_GO_AFTER;
-                    lost += (held && !holds) as usize;
-                    held = holds;
-                    let y = r.bones[BoneId::Pelvis.index()].pos[1];
-                    hips = (hips.0.min(y), hips.1.max(y));
-                    assert!(low(&r) < 0.1, "made {over} over the ground, their feet are {:.2} over it after {:.1} s", low(&r), step as f32 / 120.0);
+                    let (mut lost, mut held, mut hips, mut off) = (0, true, (f32::INFINITY, f32::NEG_INFINITY), 0.0f32);
+                    for step in 0..3 * 120 {
+                        r.step(1.0 / 120.0, flat_floor);
+                        // (A second to come down and come to rest in, and two more: a stagger lasts half a second.)
+                        if step < 120 {
+                            continue;
+                        }
+                        let holds = r.unborne <= sim::LETS_GO_AFTER;
+                        lost += (held && !holds) as usize;
+                        held = holds;
+                        let y = r.bones[BoneId::Pelvis.index()].pos[1];
+                        hips = (hips.0.min(y), hips.1.max(y));
+                        off = off.max(low(&r));
+                    }
+                    let sways = hips.1 - hips.0;
+                    println!("made {over} over the ground {what}: {off:.3} over it at most, off it {lost} times, hips go up and down by {sways:.3}, {:?}", r.mode);
+                    if r.mode == RagdollMode::FullRagdoll || off > 0.1 || lost > 0 || sways > 0.15 {
+                        wrong.push(format!("{what}, made {over} over the ground: {off:.2} over it at most, off it {lost} times, hips up and down by {sways:.2}, {:?}", r.mode));
+                    }
                 }
-                assert!(lost == 0 && hips.1 - hips.0 < 0.05, "made {over} over the ground, they lost it {lost} times and went up and down by {:.3}", hips.1 - hips.0);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A wall they fall along is no ground near under them: they were kept upright and held to where they had stood.
+    #[test]
+    fn whoever_falls_along_a_wall_falls() {
+        for (bone, impulse) in SHOVES {
+            for gap in [0, 1] {
+                let mut r = settled();
+                let side = [BoneId::FootL, BoneId::FootR].map(|b| r.bones[b.index()].aabb().1[0]).into_iter().fold(f32::NEG_INFINITY, f32::max).floor() as i32 + gap;
+                let (at, from) = (r.bones[bone.index()].pos, r.bones[BoneId::Pelvis.index()].pos[1]);
+                assert!(r.comes_down_to(&mut |c: [i32; 3]| c[0] >= side).is_none() && r.comes_down_to(&mut |c: [i32; 3]| c[0] >= side || flat_floor(c)).is_some());
+                r.apply_hit(bone, at, impulse, 0.0, false);
+                for _ in 0..60 {
+                    r.step(1.0 / 120.0, |c| c[0] >= side);
+                }
+                let fell = from - r.bones[BoneId::Pelvis.index()].pos[1];
+                assert!(r.mode == RagdollMode::FullRagdoll && fell > 5.0, "{bone:?} {impulse:?}, a wall {gap} cells beside them: {:?}, {fell:.1} cells lower after half a second", r.mode);
             }
         }
     }

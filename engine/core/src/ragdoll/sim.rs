@@ -531,13 +531,35 @@ impl Ragdoll {
         [(BoneId::FootL, BoneId::ShinL), (BoneId::FootR, BoneId::ShinR)].map(|(foot, shin)| if self.is_missing(foot) { shin } else { foot })
     }
 
-    /// The top of the ground just under them, the higher of the two, if there is any (`COMES_DOWN_ON`).
-    fn ground_near<F: FnMut([i32; 3]) -> bool>(&self, solid: &mut F) -> Option<f32> {
+    /// How high their hips are over what they stand on with `sole`, in the pose they hold.
+    fn hips_over(&self, sole: BoneId) -> f32 {
+        let leg = match sole {
+            BoneId::FootL | BoneId::ShinL => [BoneId::ThighL, BoneId::ShinL, BoneId::FootL],
+            _ => [BoneId::ThighR, BoneId::ShinR, BoneId::FootR],
+        };
+        let mut b = BoneState { pos: [0.0; 3], rot: self.target_pose[0], ..self.bones[sole.index()] };
+        for bone in leg {
+            let (j, turn) = (&self.joints[bone.index() - 1], self.target_pose[bone.index()]);
+            b.pos = v_add(b.pos, q_rotate(b.rot, j.parent_anchor));
+            b.rot = q_norm(q_mul(b.rot, turn));
+            b.pos = v_sub(b.pos, q_rotate(b.rot, j.child_anchor));
+            if bone == sole {
+                break;
+            }
+        }
+        -b.aabb().0[1]
+    }
+
+    /// The highest their hips may be for them to stand on the ground near under them, in the pose they hold: none if there is no
+    /// ground there (`COMES_DOWN_ON`). A wall beside them is none. Ground is a cell with nothing on it, and it may be a cell
+    /// higher than a foot pressed into it.
+    pub(super) fn comes_down_to<F: FnMut([i32; 3]) -> bool>(&self, solid: &mut F) -> Option<f32> {
         self.soles().into_iter().filter(|b| !self.is_missing(*b)).filter_map(|b| {
             let (lo, hi) = self.bones[b.index()].aabb();
             let (lo, hi) = (lo.map(|v| v.floor() as i32), hi.map(|v| v.floor() as i32));
-            (0..=COMES_DOWN_ON).map(|down| lo[1] - down).find(|&y| (lo[2]..=hi[2]).any(|z| (lo[0]..=hi[0]).any(|x| solid([x, y, z]))))
-        }).max().map(|y| (y + 1) as f32)
+            let mut top = |y| (lo[2]..=hi[2]).any(|z| (lo[0]..=hi[0]).any(|x| solid([x, y, z]) && !solid([x, y + 1, z])));
+            (-1..=COMES_DOWN_ON).map(|down| lo[1] - down).find(|&y| top(y)).map(|y| (y + 1) as f32 + self.hips_over(b))
+        }).reduce(f32::max)
     }
 
     /// Updates state machine timers, per-bone gain blending, and procedural `GetUp` keyframes.
@@ -682,8 +704,8 @@ impl Ragdoll {
         G: FnMut([i32; 3]) -> Option<Vec3>,
     {
         let carried = self.unborne <= LETS_GO_AFTER;
-        let ground = if carried { None } else { self.ground_near(&mut solid) };
-        let falls = !carried && ground.is_none();
+        let down_to = if carried { None } else { self.comes_down_to(&mut solid) };
+        let falls = !carried && down_to.is_none();
         if falls && self.unborne > FALLS_AFTER && self.mode != RagdollMode::FullRagdoll {
             self.set_mode(RagdollMode::FullRagdoll);
         }
@@ -691,13 +713,13 @@ impl Ragdoll {
         let (eff_target, mut eff_pelvis_pos, mut eff_pelvis_gain, eff_bone_gain) =
             self.evaluate_survival_reflexes(h, &mut solid, going);
         // The hold on the hips stands for legs that push off something. With nothing under them it carries nobody, and it takes
-        // hold again no higher than their legs reach up to from where they come down. Over nothing it does not keep them upright
-        // either.
+        // hold again no higher than they can stand there, with their knees bent as they are and on what is left of their legs: any
+        // higher and it would lift them off again. Over nothing it does not keep them upright either.
         if !carried {
             if falls {
                 eff_pelvis_gain = 0.0;
             }
-            let reaches = ground.map_or(self.bones[BoneId::Pelvis.index()].pos[1], |y| y + self.standing_pelvis_height());
+            let reaches = down_to.unwrap_or(self.bones[BoneId::Pelvis.index()].pos[1]);
             self.pelvis_anchor_pos[1] = self.pelvis_anchor_pos[1].min(reaches);
             eff_pelvis_pos[1] = eff_pelvis_pos[1].min(reaches);
         }

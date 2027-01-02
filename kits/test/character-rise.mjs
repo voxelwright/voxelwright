@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { createAnimInstance, RAGDOLL_OUT_SECONDS, stepCharacterAnim } from '../characters/character-anim.ts'
 import { borrowClips } from '../characters/character-borrow.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
-import { placeRise, riseAt, riseFrame, RISE_WALKS, RISES, roomToStand } from '../characters/character-rise.ts'
+import { placeRise, riseAt, riseBorne, riseFrame, RISE_WALKS, RISES, roomToStand } from '../characters/character-rise.ts'
 import { BONE, poseToLimbTransforms, quatMul, quatRotate } from '../../engine/page/ragdoll-bridge.ts'
 import { read } from '../../engine/page/told.ts'
 import { lowest, shoeVertices, skinOf } from './motion/skin.mjs'
@@ -262,4 +262,19 @@ ok('the takes begin where the fit says they do')
   assert.ok(gapPlace.at[0] >= 23, `narrow gap: expected crawl out to open ground (x >= 23), got x=${gapPlace.at[0].toFixed(2)}`)
   ok('beside a wall or window sill they crawl at least 3 cells clear before standing')
 }
+
+// What bears somebody as they get up: it is looked for from just over where they lie, so neither a low ceiling nor a hillside is taken for it or hides it.
+for (const [what, top, ceiling] of [['a floor', () => 0, NaN], ['a floor under a ceiling of 30 cm', () => 0, 3], ['a hillside of 1 in 1.5', (z) => Math.floor(z / 1.5), NaN]]) {
+  for (const on of ['prone', 'supine']) for (const yaw of [0, 1.3, Math.PI]) {
+    let dug = 0, open = false
+    const solid = (y, z) => y < top(z) - dug || y === ceiling && !open
+    const ground = (x, y, z) => { const from = Math.floor(y); for (let at = from; at > from - 40; at--) if (solid(at, Math.floor(z))) return at + 1; return -99 }
+    const at = [10, top(10), 10], borne = riseBorne({ on, at, from: at, yaw, frame: [0, 0, 0, 1] }, ground)
+    for (const [why, cells, gone, want] of [['as it was', 0, false, true], ['with the top cell of it gone', 1, false, true], ['with four cells of it gone', 4, false, false], ['with nothing over them any more', 0, true, true]]) {
+      dug = cells; open = gone
+      for (let u = 0; u <= 1; u += 0.05) assert.equal(borne(u), want, `${on} on ${what}, turned by ${yaw.toFixed(1)}, ${why}: ${u.toFixed(2)} into it`)
+    }
+  }
+}
+ok('what bears them as they get up is the ground they lie on, under a low ceiling and on a hillside too')
 console.log(`character-rise: ${passed} checks passed`)

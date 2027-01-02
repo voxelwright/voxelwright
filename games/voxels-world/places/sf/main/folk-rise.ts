@@ -87,7 +87,9 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
     for (const [seed, { ko }] of deps.limp) {
       const d = down.get(seed)
       if (d?.fell !== undefined) {
-        if (dolls.poseFor(seed) || !(t - d.fell < FALL_TOLD)) down.delete(seed)
+        if (dolls.poseFor(seed)) down.delete(seed)
+        // (The core never told of a fall: they stand, and nothing of it is left to come later.)
+        else if (t - d.fell > FALL_TOLD || t < d.fell) { down.delete(seed); deps.limp.delete(seed); dolls.release(seed) }
         continue
       }
       if (d?.rise) {

@@ -265,13 +265,13 @@ console.log('7. A car stands too near for their feet')
 }
 
 /** Somebody who lies as told, frame by frame, for `seconds`: what the controller does with them. */
-const lain = (hips, { seconds = 12, ko = false, ground = () => 0, carAt = () => false, during = () => {} } = {}) => {
+const lain = (hips, { seconds = 12, ko = false, ground = () => 0, carAt = () => false, during = () => {}, falls = undefined, told = () => true } = {}) => {
   let time = 0
   const did = [], limp = new Map([[7, { age: 0, ko, token: 1, at: [...hips] }]])
   const pose = () => poseToLimbTransforms({ id: 1, mode: RAGDOLL_MODE.FullRagdoll, pelvisPos: [...hips], missingLimbs: 0, bones: Array(13).fill([0.5, 0.5, -0.5, 0.5]) })
   const rise = createFolkRise({
-    limp, now: () => time, ground, clear: () => true, carAt,
-    ragdolls: () => ({ poseFor: pose, isKnockedOut: () => false, release: () => { did.push(['up', time]) }, nudge: (_seed, push) => { did.push([push, time]) } }),
+    limp, now: () => time, ground, clear: () => true, carAt, falls,
+    ragdolls: () => ({ poseFor: () => (told() ? pose() : undefined), isKnockedOut: () => false, release: () => { did.push(['up', time]) }, nudge: (_seed, push) => { did.push([push, time]) } }),
   })
   for (; time < seconds; time += DT) { during(time, hips); rise.step() }
   return { did, rise, limp, time: () => time }
@@ -336,6 +336,14 @@ console.log('8. Who does not get up yet, or at all')
     assert.equal(limpNow.size, 12)
     assert.equal(bodies.size, 12, 'nobody is left in the world whom nobody knows')
     ok('who makes room for another is gone from the world too')
+  }
+  {
+    // The ground goes as they get up, and the core never tells of the fall. They stood there for 24 s, and nobody else could fall in their place.
+    let gone = false, falls = 0
+    const never = lain([0, 2, 0], { seconds: when + 4, ground: () => (gone ? -40 : 0), during: (t) => { gone = t > when + 0.3 }, falls: () => { falls++ }, told: () => !falls })
+    assert.deepEqual([falls, never.limp.size, never.did.length], [1, 0, 2], 'they fall once, and are let go when nothing comes of it')
+    assert.ok(never.did[1][1] - when < 1.5, `and not ${(never.did[1][1] - when).toFixed(1)} s later`)
+    ok('who falls as they get up, and of whom the core never tells, is not left standing there')
   }
   // The world is reset, or its worker lost, in the middle of a rise: nobody is limp, and the frames stop asking.
   const reset = lain([0, 2, 0], { seconds: when + 0.5 })

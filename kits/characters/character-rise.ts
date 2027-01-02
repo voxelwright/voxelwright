@@ -125,6 +125,8 @@ export const riseSeconds = ({ on, from, at }: RisePlace): number =>
 
 /** The ground under somebody who gets up may sink by this much before it holds them no longer (cells): a step down. */
 const SINKS = 1.5
+/** Their hips may lie this much higher than their feet will stand (cells), on a hillside. */
+const UPHILL = 8
 /** In so many places on their way up it is known what they began on. */
 const LOOKS = 16
 /** Round the one place that bears them, for a hole too small to fall into (cells). */
@@ -139,10 +141,16 @@ export function riseBorne(place: RisePlace, ground: (x: number, y: number, z: nu
     const [x, y, z] = riseAt(place, k / LOOKS)
     return k / LOOKS < lifts ? [x + c * hips[0] - s * hips[1], y, z + s * hips[0] + c * hips[1]] : [x, y, z]
   }
-  const began = Array.from({ length: LOOKS + 1 }, (_, k) => { const [x, y, z] = bears(k); return ground(x, y + 4, z) })
+  // (Looked down for from the first air over it: uphill that is higher than they lie, and a low ceiling may be just over them.)
+  const began = Array.from({ length: LOOKS + 1 }, (_, k) => {
+    const [x, y, z] = bears(k)
+    let from = y + 0.5, top = ground(x, from, z)
+    while (top > from && from < y + UPHILL) { from++; top = ground(x, from, z) }
+    return { from, top }
+  })
   return (u) => {
-    const k = Math.round(Math.max(0, Math.min(1, u)) * LOOKS), [x, y, z] = bears(k), top = began[k]!
-    return ground(x, y + 4, z) >= top - SINKS || ROUND.some(([dx, dz]) => Math.abs(ground(x + dx, y + 4, z + dz) - top) <= SINKS)
+    const k = Math.round(Math.max(0, Math.min(1, u)) * LOOKS), [x, , z] = bears(k), { from, top } = began[k]!
+    return ground(x, from, z) >= top - SINKS || ROUND.some(([dx, dz]) => Math.abs(ground(x + dx, from, z + dz) - top) <= SINKS)
   }
 }
 

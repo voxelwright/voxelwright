@@ -1616,11 +1616,11 @@ function placeLeft(inst: CharacterAnimInstance, anchor: ArrayLike<number>, since
 }
 
 /** Keeps the placement this frame is drawn with, and how it went since the last. Put down somewhere else, it went
- * nowhere. With time stopped it is as it was. */
-function keepPlacement(inst: CharacterAnimInstance, anchor: ArrayLike<number>, dt: number, teleported: boolean): void {
+ * nowhere. With time stopped it is as it was, and when the same body is only told from another place (`retold`). */
+function keepPlacement(inst: CharacterAnimInstance, anchor: ArrayLike<number>, dt: number, teleported: boolean, retold = false): void {
   for (let k = 0; k < 3; k++) {
     if (teleported || !inst.hasOut) inst.outGoes[k] = 0
-    else if (dt > 1e-3) inst.outGoes[k] = (inst.model[12 + k] + anchor[k] - inst.outModel[12 + k] - inst.outAnchor[k]) / dt
+    else if (dt > 1e-3 && !retold) inst.outGoes[k] = (inst.model[12 + k] + anchor[k] - inst.outModel[12 + k] - inst.outAnchor[k]) / dt
     inst.outAnchor[k] = anchor[k]
   }
   inst.outModel.set(inst.model)
@@ -4419,8 +4419,10 @@ export function stepCharacterAnim(
   writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds, inst.variety.heightScale, inst.facing)
   // A ragdoll begins in the pose that was drawn, but its place is found from its hips: for somebody who lies, or is half up, that is somewhere else and turned
   // another way. Blended from the one place to the other they jerked aside by up to 16 cm in a frame, and back (#1405). So it is told from where they were drawn meanwhile.
-  if (inst.ragdollFromPlace && inst.modelBlendElapsed + dt >= inst.modelBlendDuration) inst.ragdollFromPlace = false
-  if (ragOn && inst.ragdollFromPlace) inst.model.set(placeLeft(inst, anchor, inst.modelBlendElapsed + dt))
+  // (Until every blend that began there is over. That their place changes then is no movement of theirs.)
+  const retold = inst.ragdollFromPlace && (snapImmediate || inst.modelBlendElapsed + dt >= inst.modelBlendDuration && !inst.inertializer.active && !inst.inertializer.pending)
+  if (retold) inst.ragdollFromPlace = false
+  if (inst.ragdollFromPlace) inst.model.set(placeLeft(inst, anchor, inst.modelBlendElapsed + dt))
   if (rag && rig) applyRagdollPose(asset, rig, rag, inst.model, anchor, inst.localT, inst.localR, inst.localS)
   // Set down somewhere else (the hospital, Unstuck), nothing is left to blend from: out of a car's seat they came
   // gliding from where it stands.
@@ -4555,14 +4557,14 @@ export function stepCharacterAnim(
   const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt
   swingArm(inst, dt, snapImmediate || teleported, poseDt)
   if (inst.hasOut && !snapImmediate && !teleported && poseDt > 1e-4) {
-    recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))
+    if (!retold) recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))
   } else if (!inst.hasOut || snapImmediate || teleported) {
     inst.inertializer.hasVelocity = false
   }
   inst.lastFullSeconds = seconds
   inst.wasInCar = Boolean(p.inCar)
   inst.outT.set(inst.localT); inst.outR.set(inst.localR); inst.outS.set(inst.localS)
-  keepPlacement(inst, anchor, dt, teleported)
+  keepPlacement(inst, anchor, dt, teleported, retold)
   inst.hasOut = true
   if (motionOf(asset)) keepToes(inst, anchor, teleported ? 0 : dt)
 

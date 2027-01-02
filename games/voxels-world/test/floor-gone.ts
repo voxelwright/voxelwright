@@ -35,7 +35,7 @@ const flush = () => new Promise<void>((done) => { setTimeout(done, 0) })
 const clock = setActiveSimClock(createSimClock())
 const now = () => clock.nowMs() / 1000
 
-/** A hole in the floor: all of it, or `[x0, x1, z0, z1]` from where they stand, so many cells deep. */
+/** A hole in the floor: all of it, or `[x0, x1, z0, z1]` from the cell that bears them as it opens, so many cells deep. */
 type Hole = { readonly box?: readonly number[]; readonly deep?: number }
 
 /** Somebody of this rig who has stood in the room for a second. */
@@ -60,8 +60,9 @@ function scene(asset: CharacterAsset) {
     }),
     /** The world goes on by a frame, and the page hears of it. */
     async advance() { clock.step(DT); live.ingestPoses(lab.advance(DT).poses, DT); await flush() },
-    cut({ box = [-60, 60, -60, 60], deep = 4 }: Hole) {
-      const words = [5, 1, X + box[0]!, X + box[1]!, FLOOR - deep, FLOOR, Z + box[2]!, Z + box[3]!, AIR], room = core.edits_room(words.length)
+    cut({ box, deep = 4 }: Hole, at: Vec3) {
+      const x = Math.floor(at[0]), z = Math.floor(at[2]), [x0, x1, z0, z1] = box ? [x + box[0]!, x + box[1]!, z + box[2]!, z + box[3]!] : [X - 60, X + 60, Z - 60, Z + 60]
+      const words = [5, 1, x0!, x1!, FLOOR - deep, FLOOR, z0!, z1!, AIR], room = core.edits_room(words.length)
       new Int32Array(core.memory.buffer, room, words.length).set(words)
       core.world_edit(-1)
     },
@@ -78,23 +79,24 @@ interface Course {
   up: number
 }
 
-/** Draws them frame by frame: `frame` says how, and when it is time for the hole. */
-async function watch(s: Scene, hole: Hole | null, frame: () => { p: Person; limp: boolean; cut: boolean; done: boolean }): Promise<Course> {
+/** Draws them frame by frame: `frame` says how, whether the core moves them (`doll`) and has them limp, when it is time for the hole, and what bears them then:
+ * their hips, or once they stand their feet. */
+async function watch(s: Scene, hole: Hole | null, frame: () => { p: Person; doll: boolean; limp: boolean; cut: boolean; stands: boolean; done: boolean }): Promise<Course> {
   const c: Course = { fell: NaN, jump: 0, falls: 0, ends: NaN, up: NaN }
-  let cutAt = NaN, high = 0, was: Vec3[] | null = null, before: Vec3[] | null = null, limp = false
+  let cutAt = NaN, high = 0, was: Vec3[] | null = null, before: Vec3[] | null = null, limp = false, doll = false
   for (let i = 0; i < 60 * 14; i++) {
     await s.advance()
     const f = frame()
     s.draw(f.p)
-    const first = f.limp && !limp
-    if (first) c.falls++
-    limp = f.limp
+    const first = f.doll && !doll
+    if (f.limp && !limp) c.falls++
+    limp = f.limp; doll = f.doll
     const joints = s.joints(), t = now() - cutAt
-    // (From their first limp frame on, and how far each is from where it was going: falling is no jump. In that first frame it is from where it was drawn: a
-    // recorded take's own flick just before it is not the fall's.)
-    if (limp && was && before && t > 0 && t < 0.4) for (const [n, at] of joints.entries()) c.jump = Math.max(c.jump, Math.hypot(...at.map((v, a) => v - was![n]![a]! - (first ? 0 : was![n]![a]! - before![n]![a]!))))
+    // (While the core moves them, and how far each is from where it was going: falling is no jump. In the first such frame it is from where it was drawn: a
+    // recorded take's own flick just before it is not the fall's, #3329.)
+    if (doll && was && before && t > 0 && t < 0.4) for (const [n, at] of joints.entries()) c.jump = Math.max(c.jump, Math.hypot(...at.map((v, a) => v - was![n]![a]! - (first ? 0 : was![n]![a]! - before![n]![a]!))))
     before = was; was = joints
-    if (Number.isNaN(cutAt) && f.cut) { cutAt = now(); high = s.hips()[1]; if (hole) s.cut(hole) }
+    if (Number.isNaN(cutAt) && f.cut) { cutAt = now(); high = s.hips()[1]; if (hole) s.cut(hole, f.stands ? f.p.at as Vec3 : s.hips()) }
     if (Math.abs(t - 0.5) < DT / 2) c.fell = high - s.hips()[1]
     if (f.done && t > 0.6) { c.up = t; c.ends = f.p.at[1] - FLOOR; return c }
   }
@@ -125,7 +127,7 @@ async function onTheStreet(asset: CharacterAsset, push: Vec3, at: number | null,
     folkSeen.set(SEED, p)
     if (tumble && Number.isNaN(rose)) rose = now()
     const u = tumble && 'duration' in tumble ? tumble.t / tumble.duration : 0
-    return { p, limp: !tumble && pose?.mode === RAGDOLL_MODE.FullRagdoll, cut: at === null ? now() - struck > 0.1 : u >= at, done: !s.limp.has(SEED) }
+    return { p, doll: !tumble && Boolean(pose), limp: !tumble && pose?.mode === RAGDOLL_MODE.FullRagdoll, stands: u > 0.6, cut: at === null ? now() - struck > 0.1 : u >= at, done: !s.limp.has(SEED) }
   })
 }
 
@@ -151,7 +153,7 @@ async function thePlayer(asset: CharacterAsset, push: Vec3, at: number, hole: Ho
     last = pose ?? last
     const limp = Boolean(pose && 'limbs' in pose)
     const p = pose && 'limbs' in pose ? { ...s.stands, at: pose.feetPos, yaw: pose.yaw, ragdollPose: pose } : gettingUp(s.stands, last!)
-    return { p, limp, cut: Boolean(pose && 'on' in pose && pose.t / pose.duration >= at), done }
+    return { p, doll: limp, limp, stands: at > 0.6, cut: Boolean(pose && 'on' in pose && pose.t / pose.duration >= at), done }
   })
 }
 
