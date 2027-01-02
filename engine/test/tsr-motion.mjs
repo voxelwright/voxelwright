@@ -1081,8 +1081,17 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   }
   // The same lines keep what they have with no rule for a passing shadow at all, and up to half a level for noise. At 0.67x a
   // rule that only looks for a contrast beside a pixel leaves 9 to 10 by paint and by a shadow, and 18 to 19 by a window.
+  // Slanted lines lie 1.5 to 4.5 px from the contrast, so every distance the rule looks at meets them. Their readings with no rule
+  // (--switch no-light) differ by speed and stand here, so that the half level on top can be checked against them. What keeps
+  // them is that the rule compares one spot of the ground with itself: 0.61 px a frame at 0.67x has the crack by paint at 5.2
+  // with no rule, at 7.0 if the last picture is read right at the spot, and at 5.3 half a pixel nearer the centre.
+  const unruled = {
+    0.67: { 0.61: [5.23, 5.16, 15.91, 10.98], 2.97: [4.20, 4.18, 9.82, 7.91], 4.8: [5.84, 5.76, 13.93, 10.97], 7.74: [6.58, 6.68, 13.99, 12.56] },
+    1: { 0.61: [5.99, 5.94, 12.43, 10.86], 2.97: [3.04, 2.99, 4.55, 5.24], 4.8: [4.40, 4.29, 8.59, 7.59], 7.74: [4.61, 4.59, 9.08, 8.29] },
+  }
   for (const r of report.lines) {
-    const [paint, shadow, roof, window] = r.off.map(v => v.toFixed(2)), most = r.scale < 1 ? [7, 7, 17, 12] : [6.4, 6.4, 10.3, 10.6]
+    const [paint, shadow, roof, window] = r.off.map(v => v.toFixed(2))
+    const most = r.slanted ? unruled[r.scale][r.speed].map(v => v + 0.5) : r.scale < 1 ? [7, 7, 17, 12] : [6.4, 6.4, 10.3, 10.6]
     check(r.off.every((v, i) => v <= most[i]), `${r.path} at ${r.speed} px a frame at ${r.scale}x, a thin line beside something${r.slanted ? ', 1.5 to 4.5 px from it,' : ''} keeps its detail, RMS levels of 255 from 64 samples: crack by paint ${paint}, by a standing shadow ${shadow}, wire by a roof ${roof}, bar by a window frame ${window}`)
   }
   if (only) {

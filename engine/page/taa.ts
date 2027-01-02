@@ -872,7 +872,7 @@ fn leftByMesh(p: vec2i, outMax: vec2i, tag: u32, still: bool) -> bool {
 // tell it by, and from one pixel a crack missed by this frame's samples looks the same. So look to each side, on the same
 // plane only, at the depth it had before the camera moved. Past the edge's own blur, four samples away, the last picture was
 // all brighter, or all darker, than it is here. That is so beside paint and beside a shadow that stands still, too. But only
-// an edge that moved had that light nearer by as well, two or three samples away, where it is gone now.
+// an edge that moved had that light nearer by as well, one to three samples away, where it is gone now.
 const BESIDE = array<vec2f, 8>(vec2f(4.0, 0.0), vec2f(-4.0, 0.0), vec2f(0.0, 4.0), vec2f(0.0, -4.0),
   vec2f(2.83, 2.83), vec2f(-2.83, 2.83), vec2f(2.83, -2.83), vec2f(-2.83, -2.83));
 fn leftByLight(s: Surface, cur: Footprint, depth: f32, prevUV: vec2f, renderPos: vec2f) -> bool {
@@ -889,19 +889,16 @@ fn leftByLight(s: Surface, cur: Footprint, depth: f32, prevUV: vec2f, renderPos:
     let old = y * exposure / den + vec2f(-0.55 / 31.0, 0.55 / 31.0) * exposure / (den * den);
     // An inverted range is a reactive layer's strength, not light.
     if (y.x > y.y || (old.x <= cur.hi.x && old.y >= cur.lo.x)) { continue; }
-    for (var n = 0u; n < 2u; n++) {
-      let tap = clamp(vec2i(floor(renderPos + BESIDE[i] * (0.45 + 0.25 * f32(n)) - jitter)), vec2i(0), renderMax);
+    for (var n = 0u; n < 3u; n++) {
+      let tap = clamp(vec2i(floor(renderPos + BESIDE[i] * (0.3 + 0.25 * f32(n)) - jitter)), vec2i(0), renderMax);
       let now = ycocgLuma(loadKarisClamped(tap, renderMax));
-      if (now >= old.x && now <= old.y) { continue; }
-      // The very spot this sample shows, in the last picture. All four finer samples there must have had the old light, or
-      // the two could lie on two sides of an edge that stands still.
-      let before = ((vec2f(tap) + 0.5 + jitter) * params.renderInfo.zw + s.vel) * params.outputInfo.xy;
+      // The very spot this sample shows, in the last picture, and half a pixel nearer the centre: the stored picture is a pixel
+      // wide, so right beside an edge that stands still it would hold some of the light from the other side.
+      let before = ((vec2f(tap) + 0.5 + jitter) * params.renderInfo.zw + s.vel) * params.outputInfo.xy - BESIDE[i] * 0.125;
       let sub = loadSub(vec2i(floor(before)));
       let lit = sub * exposure / max(1.0 + sub * (exposure - 1.0), vec4f(1e-5));
       let mean = dot(lit, vec4f(0.25));
-      let off = abs(lit - cur.mean.x);
-      let least = min(min(off.x, off.y), min(off.z, off.w));
-      if (mean >= old.x && mean <= old.y && abs(now - cur.mean.x) < 0.75 * least) { return true; }
+      if (mean >= old.x && mean <= old.y && abs(now - cur.mean.x) < 0.75 * abs(mean - cur.mean.x)) { return true; }
     }
   }
   return false;
@@ -1111,10 +1108,10 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     let lo = min(max(cur.lo, cur.mean - gamma * cur.sigma), cur.mean) - eps;
     let hi = max(min(cur.hi, cur.mean + gamma * cur.sigma), cur.mean) + eps;
     let clipped = clipTowardMu(lo, hi, cur.mean, histYcc);
-    // The finer samples are not bounded on plain ground, for a thin feature this frame missed. Where the history is further
-    // off than the ground's grain and a shadow has passed, they hold its old light and would lie there as specks (#3308).
+    // The finer samples are not bounded on plain ground, for a thin feature this frame missed. Where the history is
+    // clearly off from the ground here and a shadow has passed, they hold its old light and would lie there as specks (#3308).
     // Only in motion: under a still view a shadow that goes by still leaves them for a while (#3143).
-    if (DENSE_HISTORY && useDetail > 0.0 && !bounded && motion >= 0.02 && abs(histYcc.x - cur.mean.x) > 0.012 + cur.sigma.x
+    if (DENSE_HISTORY && useDetail > 0.0 && !bounded && motion >= 0.02 && abs(histYcc.x - cur.mean.x) > 0.012
         && leftByLight(s, cur, v.was, prevUV, renderPos)) { useDetail = 0.0; }
     history = yCoCgToRgb(clipped.col);
     let spatial = mix(invalid, 0.75 * smoothstep(0.40, 0.85, v.reject), smoothstep(0.0, 0.05, motion));
