@@ -198,7 +198,7 @@ test('a search result is picked by its name', async () => {
   m.map.search('Bayview Body Works'); m.settle()
   const b = m.name('Bayview Body Works')
   m.press(b[2] - 2, mid(b))
-  assert.equal(m.map.destination?.name, 'Bayview Body Works')
+  assert.deepEqual([m.map.destination?.x, m.map.destination?.z], [60, -60])
 })
 
 test('a finger picks a name, with room round it; a drag, a pinch, a turn and a press taken back pick nothing', async () => {
