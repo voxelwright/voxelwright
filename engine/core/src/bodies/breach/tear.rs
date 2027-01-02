@@ -75,15 +75,62 @@ fn plate([u, y]: [i32; 2], salt: i32) -> ([i32; 2], [f32; 2]) {
     (best.0, best.1)
 }
 
-/// How many cells a wall goes along the way for each across it, going by some of its cells. 0: as good as none.
+/// How many cells a wall goes along the way for each across it, and to which side, going by some of its cells. 0: as good as none.
 fn slant(cells: &[[i32; 3]], a: usize) -> f32 {
     let u = 2 - a;
     let (n, from) = (cells.len() as f32, cells[0]);
     let off = |c: &[i32; 3], k: usize| (c[k] - from[k]) as f32;
     let (along, across) = (cells.iter().map(|c| off(c, a)).sum::<f32>() / n, cells.iter().map(|c| off(c, u)).sum::<f32>() / n);
     let (both, own) = cells.iter().fold((0.0, 0.0), |(b, o), c| (b + (off(c, a) - along) * (off(c, u) - across), o + (off(c, u) - across) * (off(c, u) - across)));
-    let slant = if own > 0.0 { (both / own).abs() } else { 0.0 };
-    if slant < 0.15 { 0.0 } else { slant }
+    let slant = if own > 0.0 { both / own } else { 0.0 };
+    if slant.abs() < 0.15 { 0.0 } else { slant }
+}
+
+/// Whose wall the opening is in: the lot that each of its columns is in, and outside every lot the whole building (`houses`) it is of.
+struct Owners<'a> {
+    opening: &'a [[i32; 3]],
+    lots: Vec<Option<u64>>,
+    /// Asked only when it comes to a column in no lot: it lays out a house to the last moulding.
+    houses: Option<Vec<Option<u32>>>,
+    /// Of each column asked about.
+    known: Map<[i32; 2], bool>,
+}
+
+impl<'a> Owners<'a> {
+    fn of(opening: &'a [[i32; 3]]) -> Self {
+        let mut one = Self { opening, lots: Vec::new(), houses: None, known: Map::default() };
+        one.lots = one.columns().iter().map(|c| breakup::building_of(c[0], c[2])).collect();
+        one.lots.sort_unstable();
+        one.lots.dedup();
+        one
+    }
+
+    /// A cell of each column of the opening.
+    fn columns(&self) -> Vec<[i32; 3]> {
+        let mut all = self.opening.to_vec();
+        all.sort_unstable_by_key(|c| (c[0], c[2], c[1]));
+        all.dedup_by_key(|c| (c[0], c[2]));
+        all
+    }
+
+    /// Whether what stands in a cell is of the same building. (Another's wall is not theirs, however it touches this one.)
+    fn same(&mut self, c: [i32; 3]) -> bool {
+        if let Some(&known) = self.known.get(&[c[0], c[2]]) {
+            return known;
+        }
+        let lot = breakup::building_of(c[0], c[2]);
+        let same = if lot.is_some() {
+            self.lots.contains(&lot)
+        } else {
+            if self.houses.is_none() {
+                self.houses = Some(self.columns().into_iter().map(|c| (c, crate::bay::house_at(c))).filter(|&(c, house)| house.is_some() || breakup::building_of(c[0], c[2]).is_none()).map(|c| c.1).collect());
+            }
+            let house = crate::bay::house_at(c);
+            self.houses.as_ref().is_some_and(|all| all.contains(&house))
+        };
+        self.known.insert([c[0], c[2]], same);
+        same
+    }
 }
 
 impl Bodies {
@@ -102,14 +149,11 @@ impl Bodies {
             c
         };
         let changed = self.changed(at(lo[a] - ALONG - 2 * FOOT, lo[u] - MOST_ASIDE - BESIDE, lo[1] - 1), at(hi[a] + ALONG + 2 * FOOT + 1, hi[u] + MOST_ASIDE + BESIDE + 1, hi[1] + MOST_OVER + BESIDE + 1));
-        // (Another building's wall is not theirs, however it touches this one.)
-        let mut houses: Vec<Option<u32>> = wall.cells.iter().map(|&c| crate::bay::house_at(c)).collect();
-        houses.sort_unstable();
-        houses.dedup();
+        let mut owners = Owners::of(&wall.cells);
         let slant = slant(&wall.cells, a);
         let same_wall = |across: i32, first: i32, last: i32| {
-            let more = DEPTH + (slant * (lo[u] - across).max(across - hi[u]).max(0) as f32).ceil();
-            first as f32 >= lo[a] as f32 - more && last as f32 <= hi[a] as f32 + 1.0 + more
+            let on = slant * (across - across.clamp(lo[u], hi[u])) as f32;
+            first as f32 >= lo[a] as f32 - DEPTH + on.min(0.0).floor() && last as f32 <= hi[a] as f32 + 1.0 + DEPTH + on.max(0.0).ceil()
         };
         let mut opening: Vec<[i32; 3]> = gap.cells.iter().map(|c| c.0).collect();
         opening.sort_unstable();
@@ -147,8 +191,11 @@ impl Bodies {
                     }
                     seen.extend((first..last).map(|k| at(k, across, y)));
                     along = along.max(last);
+                    if !same_wall(across, first, last) || !(first..last).all(|k| owners.same(at(k, across, y))) {
+                        continue;
+                    }
                     let row: Vec<([i32; 3], Kind)> = (first..last).map(|k| { let c = at(k, across, y); (c, self.ground.kind(c[0], c[1], c[2])) }).collect();
-                    if !same_wall(across, first, last) || !self.comes_out(&row, &changed, u) || !row.iter().all(|r| houses.contains(&crate::bay::house_at(r.0))) {
+                    if !self.comes_out(&row, &changed, u) {
                         continue;
                     }
                     let faces = [at(first - 1, across, y), at(last, across, y)];
@@ -167,7 +214,7 @@ impl Bodies {
             torn.cells.extend(cells.iter().copied());
             torn.plates.extend(apart(cells));
         }
-        self.take_islands(&mut torn, &opening, &changed, &houses, u);
+        self.take_islands(&mut torn, &opening, &changed, &mut owners, u);
         let wood: Vec<([i32; 3], Kind, bool)> = torn.cells.iter().map(|&(c, kind)| (c, kind, false)).collect();
         if self.of_trees(&wood, lo[1]) {
             return Tear::default();
@@ -193,7 +240,7 @@ impl Bodies {
 
     /// What the tear leaves hanging on nothing goes with it: a plate between others that went. Left to the support, it fell
     /// on who ran under it. What would not come out as the rest of the wall does is left to that all the same.
-    fn take_islands(&mut self, torn: &mut Tear, opening: &[[i32; 3]], changed: &Changed, houses: &[Option<u32>], u: usize) {
+    fn take_islands(&mut self, torn: &mut Tear, opening: &[[i32; 3]], changed: &Changed, owners: &mut Owners, u: usize) {
         let mut gone: std::collections::HashSet<[i32; 3]> = torn.cells.iter().map(|c| c.0).chain(opening.iter().copied()).collect();
         let mut held: std::collections::HashSet<[i32; 3]> = std::collections::HashSet::default();
         let beside = |c: [i32; 3]| (0..6).map(move |k| { let mut c = c; c[k / 2] += if k % 2 == 0 { 1 } else { -1 }; c });
@@ -216,7 +263,7 @@ impl Bodies {
                 }
                 k += 1;
             }
-            let Some((cells, drawn)) = (if holds { None } else { self.island(&mut island, &gone, changed, houses, u) }) else {
+            let Some((cells, drawn)) = (if holds { None } else { self.island(&mut island, &gone, changed, owners, u) }) else {
                 held.extend(island);
                 continue;
             };
@@ -229,12 +276,12 @@ impl Bodies {
 
     /// An island's cells and what is only drawn on them, if all of it comes out: row by row, as the wall does.
     #[allow(clippy::type_complexity)]
-    fn island(&mut self, island: &mut [[i32; 3]], gone: &std::collections::HashSet<[i32; 3]>, changed: &Changed, houses: &[Option<u32>], u: usize) -> Option<(Vec<([i32; 3], Kind)>, Vec<[i32; 3]>)> {
+    fn island(&mut self, island: &mut [[i32; 3]], gone: &std::collections::HashSet<[i32; 3]>, changed: &Changed, owners: &mut Owners, u: usize) -> Option<(Vec<([i32; 3], Kind)>, Vec<[i32; 3]>)> {
         let a = 2 - u;
         island.sort_unstable_by_key(|c| (c[1], c[u], c[a]));
         let (mut cells, mut drawn) = (Vec::new(), Vec::new());
         for row in island.chunk_by(|p, q| (p[1], p[u], p[a] + 1) == (q[1], q[u], q[a])) {
-            if !row.iter().all(|&c| self.stands(c) && houses.contains(&crate::bay::house_at(c))) {
+            if !row.iter().all(|&c| self.stands(c) && owners.same(c)) {
                 return None;
             }
             let row: Vec<([i32; 3], Kind)> = row.iter().map(|&c| (c, self.ground.kind(c[0], c[1], c[2]))).collect();
@@ -328,7 +375,7 @@ impl Bodies {
         }
     }
 
-    /// How far a slab of these cells can be put out of its wall, along `a` by `way`, and be in nothing: as far as it needs to be clear of
+    /// How far along `a` a slab of these cells can be put out of its wall, to the side of `way`, and be in nothing: as far as it needs to be clear of
     /// it, or up to what stands there. None: not even where it was.
     fn room_for(&mut self, cells: &[([i32; 3], Kind)], a: usize, way: i32) -> Option<i32> {
         let (lo, hi) = bounds(cells.iter().map(|c| c.0));
@@ -341,18 +388,18 @@ impl Bodies {
         let mut others: Vec<(V, V)> = self.list.iter().filter(|b| b.count > 0 && !self.strength.is_piece(b.id)).map(|b| b.aabb()).map(|b| (b.min, b.max)).filter(|o| meets(low, high, o.0, o.1)).collect();
         let bones = self.ragdolls.iter().flat_map(|r| r.ragdoll.bones.iter()).map(|b| ([0, 1, 2].map(|k| b.pos[k] - BONE), [0, 1, 2].map(|k| b.pos[k] + BONE)));
         others.extend(bones.filter(|o| meets(low, high, o.0, o.1)));
-        let cars: Vec<usize> = self.drawn_alone.iter().copied().filter(|&k| self.drawn.car(k).near(low, high, 0.0)).collect();
+        let cars: Vec<usize> = self.drawn_alone.iter().copied().filter(|&k| self.drawn.may_meet(k, low, high)).collect();
         let mut best = None;
         for far in 0..=most {
             let free = cells.iter().all(|&(mut c, _)| {
                 c[a] += way * far;
                 let (of, to) = (corner.corner(c), corner.corner(c.map(|v| v + 1)));
-                !self.ground.stops(c[0], c[1], c[2]) && !others.iter().any(|o| meets(of, to, o.0, o.1)) && !cars.iter().any(|&k| self.drawn.car(k).near(of, to, 0.0))
+                !self.ground.stops(c[0], c[1], c[2]) && !others.iter().any(|o| meets(of, to, o.0, o.1)) && !cars.iter().any(|&k| self.drawn.may_meet(k, of, to))
             });
             if !free {
                 break;
             }
-            best = Some(far);
+            best = Some(way * far);
         }
         best
     }

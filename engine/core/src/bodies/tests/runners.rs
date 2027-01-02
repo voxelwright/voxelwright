@@ -835,22 +835,82 @@ fn after_the_tear_nothing_floats_and_the_way_back_is_open() {
     assert!(ran.end()[0] < FIRST as f32 - 10.0 && ran.strays(1) < 1.5, "back before the first wall: {:?}", ran.end());
 }
 
-/// A fifth of a second after the break nothing of the tear is by them or between them and the camera (3.5 m behind, 0.6 m over).
+/// The ways of a run: how many quarter turns the whole scene is turned, and how far off square they come to the wall (degrees).
+const WAYS: [(i32, f32); 5] = [(0, 0.0), (1, 0.0), (2, 0.0), (3, 0.0), (0, 20.0)];
+
+/// The same scene, turned about the place where they come to the wall.
+fn turned(runs: &[Run], [x, z]: [i32; 2], quarters: i32) -> Vec<Run> {
+    runs.iter().flat_map(|r| (r.x0..r.x1).map(move |x| ([x, r.z], r))).map(|([cx, cz], r)| {
+        let (dx, dz) = (0..quarters).fold((cx - x, cz - z), |(dx, dz), _| (-dz - 1, dx));
+        Run { x0: x + dx, x1: x + dx + 1, z: z + dz, ..*r }
+    }).collect()
+}
+
+/// A run one of those ways to a scene made for the first, which breaks the wall at `x` and tears it. `there`: what else is put there.
+fn torn_along(scene: &[Run], x: i32, (quarters, slant): (i32, f32), mut there: impl FnMut(&mut Ran)) -> Ran {
+    let heading = (quarters as f32 * 90.0 + slant).to_radians();
+    let back = [-34, -1 - (32.0 * slant.to_radians().tan()).round() as i32];
+    let low = turned(&block(x + back[0]..x + back[0] + 4, 1, LINE + back[1]..LINE + back[1] + 3, PLASTER), [x, LINE], quarters);
+    let low = [low.iter().map(|r| r.x0).min().unwrap(), FLOOR + 3, low.iter().map(|r| r.z).min().unwrap()];
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let id = person(&mut bodies, low, SPRINT);
+    bodies.ground.push(sorted(&[&turned(scene, [x, LINE], quarters)]), false, None);
+    bodies.ground.worlds_own = bodies.ground.edits.len();
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    let from = spot(&bodies, id);
+    let mut ran = Ran { bodies, id, from, way: Vec::new(), air: 0, jolt: 0.0 };
+    there(&mut ran);
+    assert!(ran.bodies.smash(id, STRONG) && ran.bodies.rupture(id, true));
+    let body = ran.bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+    body.rouse();
+    body.vel = [heading.cos() * SPRINT, 0.0, heading.sin() * SPRINT];
+    while ran.bodies.smashed(id) == 0 && ran.way.len() < 400 {
+        ran.on(heading, 1);
+        if ran.bodies.smashed(id) == 0 {
+            there(&mut ran);
+        }
+    }
+    assert_eq!(ran.bodies.smashed(id), 1, "{quarters} {slant}: they came to the wall, {:?}", ran.end());
+    ran
+}
+
+/// A fifth of a second after the break nothing of the tear is by them or between them and the camera (3.5 m behind, 0.6 m over),
+/// whichever way they run. (At a slant the last of it is by them for up to 0.05 s more.)
 #[test]
 fn the_slabs_are_out_of_sight_in_a_fifth_of_a_second() {
     let places = (0..7).flat_map(|k| [("plaster", 2, PLASTER, k), ("wood", 3, WOOD, k), ("brick", 1, BRICK, k)]);
-    for (label, thick, stuff, k) in places {
-        let mut ran = ruptured(&wall(FIRST + 32 * k, thick, stuff), true, 0);
-        assert!(k > 0 || !slabs(&ran).is_empty(), "{label}");
+    for ((label, thick, stuff, k), way) in places.flat_map(|p| WAYS.map(|w| (p, w))) {
+        let x = FIRST + 32 * k;
+        let mut ran = torn_along(&wall(x, thick, stuff), x, way, |_| {});
+        let heading = (way.0 as f32 * 90.0 + way.1).to_radians();
+        assert!(k > 0 || !slabs(&ran).is_empty(), "{label} {way:?}");
         for step in 1..90 {
-            ran.on(0.0, 1);
+            ran.on(heading, 1);
             let me = the(&ran.bodies, ran.id).pos;
             for b in slabs(&ran) {
-                let (off, eye) = (sub(b.pos, me), [-35.0, 6.0, 0.0]);
+                let (off, eye) = (sub(b.pos, me), [-35.0 * heading.cos(), 6.0, -35.0 * heading.sin()]);
                 let gap = sub(off, scale(eye, (dot(off, eye) / dot(eye, eye)).clamp(0.0, 1.0)));
                 let near = dot(gap, gap).sqrt() - b.radius;
-                assert!(step < 24 || near > 0.0, "{label}, step {step}: a slab of {} cells comes {near:.1} near the line of sight", b.count);
+                assert!(step < if way.1 == 0.0 { 24 } else { 30 } || near > 0.0, "{label} {way:?} at {x}, step {step}: a slab of {} cells comes {near:.1} near the line of sight", b.count);
             }
+        }
+    }
+}
+
+/// Whichever way they run, a slab starts on the far side of its wall, clear of it.
+#[test]
+fn a_slab_starts_behind_the_wall() {
+    for (k, way) in (0..7).flat_map(|k| WAYS.map(|w| (k, w))) {
+        let x = FIRST + 32 * k;
+        let ran = torn_along(&wall(x, 2, PLASTER), x, way, |_| {});
+        let out = [[1.0f32, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]][way.0 as usize];
+        assert!(!slabs(&ran).is_empty(), "{way:?} at {x}");
+        for b in slabs(&ran) {
+            let (lo, hi) = (ran.bodies.origin.told(b.aabb().min), ran.bodies.origin.told(b.aabb().max));
+            let nearest = [lo, hi].map(|at| (at[0] - x as f32) * out[0] + (at[2] - LINE as f32) * out[1]);
+            let nearest = nearest[0].min(nearest[1]);
+            assert!(nearest > 1.5, "{way:?} at {x}: {} cells start {nearest:.1} from the wall's near face, which is 2 thick", b.count);
         }
     }
 }
@@ -1106,41 +1166,153 @@ fn a_slanting_wall_tears_to_both_sides() {
     }
 }
 
-/// No slab is put into what stands behind the wall, nor into who or what is there.
+/// A car that only the page draws, as it is told: a box of so many cells from its middle on the road.
+fn drawn_car(middle: [f32; 2], half: [f32; 2], high: usize) -> Vec<f32> {
+    let mut words = vec![middle[0], FLOOR as f32, middle[1], 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, high as f32];
+    words.extend([-half[0], half[0], -half[1], half[1]].repeat(high));
+    words
+}
+
+/// No slab is put into what stands behind the wall, nor into who or what is there, whichever way they run.
 #[test]
 fn no_slab_starts_inside_anything() {
     let sides = |x: i32, long: i32, high: i32, stuff| [LINE - 30..LINE - 4, LINE + 5..LINE + 30].into_iter().flat_map(|z| block(x..x + long, high, z, stuff)).collect::<Vec<_>>();
-    for (label, k) in ["a wall", "a step", "a crate", "someone"].into_iter().flat_map(|label| (0..7).map(move |k| (label, k))) {
+    let mut flew = std::collections::BTreeMap::new();
+    for (label, k, way) in ["a wall", "a step", "a crate", "someone", "a drawn car"].into_iter().flat_map(|label| (0..7).flat_map(move |k| WAYS.map(|w| (label, k, w)))) {
+        // (At a slant they would come to what is beside the way.)
+        if way.1 != 0.0 && label != "a step" {
+            continue;
+        }
         let x = FIRST + 32 * k;
-        let (walls, near) = (wall(x, 2, PLASTER), x + 4);
         let behind = match label {
-            "a wall" => sides(near, 1, 30, STEEL),
-            "a step" => sides(near, 20, 4, CONCRETE),
+            "a wall" => sides(x + 4, 1, 30, STEEL),
+            "a step" if way.1 == 0.0 => sides(x + 4, 20, 4, CONCRETE),
+            "a step" => block(x + 4..x + 8, 4, LINE - 30..LINE - 4, CONCRETE),
             _ => Vec::new(),
         };
-        let mut ran = sprint(&[&walls[..], &behind].concat(), STRONG, 0.0, SPRINT, 1);
+        // Where things are put, in the scene as it is for the first way.
+        let bounds = |runs: &[Run]| breach::bounds(turned(runs, [x, LINE], way.0).iter().map(|r| [r.x0, r.y, r.z]));
+        let size = if label == "a drawn car" { [40, 14, 18] } else { [4, 14, 4] };
+        let places = [LINE - 5 - size[2], LINE + 6].map(|z| bounds(&block(x + 3..x + 3 + size[0], size[1], z..z + size[2], STEEL)));
         let mut there = Vec::new();
-        for z in [LINE - 9, LINE + 6] {
-            match label {
-                "a crate" => there.push(ran.bodies.spawn(vec![kind(STEEL, OWN); 4 * 14 * 4], [4, 14, 4], [x + 3, FLOOR, z], false)),
-                "someone" => there.push(person(&mut ran.bodies, [x + 3, FLOOR + 1, z], SPRINT)),
-                _ => {}
+        let ran = torn_along(&[&wall(x, 2, PLASTER)[..], &behind].concat(), x, way, |ran| {
+            let first = there.is_empty();
+            let mut words = Vec::new();
+            for (lo, hi) in places {
+                match label {
+                    "a crate" if first => there.push(ran.bodies.spawn(vec![kind(STEEL, OWN); 4 * 14 * 4], [4, 14, 4], lo, false)),
+                    "someone" if first => there.push(person(&mut ran.bodies, [lo[0], lo[1] + 1, lo[2]], SPRINT)),
+                    "a drawn car" => {
+                        let of = |a: usize| ((lo[a] + hi[a] + 1) as f32 / 2.0, (hi[a] + 1 - lo[a]) as f32 / 2.0);
+                        words.extend(drawn_car([of(0).0, of(2).0], [of(0).1, of(2).1], size[1] as usize));
+                    }
+                    _ => {}
+                }
+            }
+            if !words.is_empty() {
+                assert_eq!(ran.bodies.set_drawn_cars(&words), Some(2));
+            }
+        });
+        let mut of: Vec<([f32; 3], [f32; 3])> = there.iter().map(|&id| the(&ran.bodies, id).aabb()).map(|b| (b.min, b.max)).collect();
+        if label == "a drawn car" {
+            of.extend(places.map(|(lo, hi)| (ran.bodies.origin.corner(lo), ran.bodies.origin.corner(hi.map(|v| v + 1)))));
+        }
+        let behind = turned(&behind, [x, LINE], way.0);
+        // (By the middles of its cells: a step's travel is less than half a cell.)
+        let found: Vec<&Body> = slabs(&ran).into_iter().filter(|b| !there.contains(&b.id)).collect();
+        for b in &found {
+            let [long, _, wide] = b.size;
+            for k in (0..b.cells.len()).filter(|&k| b.cells[k] != 0) {
+                let own = [(k % long) as f32 + 0.5, (k / long / wide) as f32 + 0.5, (k / long % wide) as f32 + 0.5];
+                let at = add(b.pos, turn(b.rot, sub(own, b.com)));
+                assert!(!of.iter().any(|o| (0..3).all(|a| at[a] > o.0[a] && at[a] < o.1[a])), "{label}, {x} {way:?}: a slab at {at:?} in who is there, {of:?}");
+                let c = ran.bodies.origin.told(at).map(|v| v.floor() as i32);
+                assert!(!behind.iter().any(|r| (r.x0, r.y, r.z) == (c[0], c[1], c[2])), "{label}, {x} {way:?}: a slab at {c:?}");
             }
         }
-        assert!(ran.bodies.rupture(ran.id, true));
-        while ran.bodies.smashed(ran.id) == 0 && ran.way.len() < 400 {
+        *flew.entry(label).or_insert(0) += found.len();
+    }
+    eprintln!("slabs flown by what was there: {flew:?}");
+    assert!(flew.values().all(|&n| n > 20), "{flew:?}");
+}
+
+/// Cars were drawn a moment ago and are not now: nothing asks for them any more.
+#[test]
+fn a_wall_tears_after_the_drawn_cars_have_gone() {
+    let (walls, mut told) = (wall(FIRST, 2, PLASTER), 0);
+    let mut ran = torn_along(&walls, FIRST, (0, 0.0), |ran| {
+        let words = if told < 5 { drawn_car([FIRST as f32 - 100.0, LINE as f32 + 60.0], [20.0, 9.0], 14) } else { Vec::new() };
+        assert_eq!(ran.bodies.set_drawn_cars(&words), Some(usize::from(told < 5)));
+        told += 1;
+    });
+    assert!(told > 10 && gone(&mut ran, &walls).len() > 250, "{told}");
+}
+
+/// Two buildings of the town that touch: the tear stops at the line between their lots.
+#[test]
+fn a_tear_stops_at_the_next_lot() {
+    use sim_scenarios::{SyntheticBaySpec, SyntheticBuilding, load_synthetic_bay};
+    let (at, line) = ([600, 760], 600);
+    let mut spec = SyntheticBaySpec::fine_128m(100);
+    for z in [300, line] {
+        spec.buildings.push(SyntheticBuilding { verts: vec![[at[0], z, 3], [at[0] + 300, z, 3], [at[0] + 300, z + 300, 3], [at[0], z + 300, 3 | 4]], roof: 220, wall: kind(PLASTER, OWN), trim: kind(PLASTER, OWN), style: 30 | (30 << 8), base: 100 });
+    }
+    let _bay = load_synthetic_bay(&spec).unwrap();
+    assert!(crate::bay::building_at(at[1], line - 1).is_some() && crate::bay::building_at(at[1], line).is_some());
+    assert_ne!(crate::bay::building_at(at[1], line - 1), crate::bay::building_at(at[1], line));
+    // (A room through both, with a floor of its own, and a wall across it.)
+    let fill = |x: std::ops::Range<i32>, y: std::ops::Range<i32>, stuff: Kind| y.flat_map(|y| (line - 60..line + 60).map(move |z| (y, z))).map(|(y, z)| Run { x0: x.start, x1: x.end, y, z, kind: stuff }).collect::<Vec<_>>();
+    let wall = fill(at[1]..at[1] + 2, 120..150, kind(PLASTER, OWN));
+    for off in [-5, 4] {
+        let mut bodies = Bodies::new();
+        for runs in [fill(640..860, 120..150, 0), fill(640..860, 117..120, kind(CONCRETE, OWN)), wall.clone()] {
+            bodies.ground.push(Edit::Runs(runs), false, None);
+        }
+        bodies.ground.worlds_own = bodies.ground.edits.len();
+        let id = person(&mut bodies, [at[1] - 34, 123, line + off - 1], SPRINT);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        assert!(bodies.smash(id, STRONG) && bodies.rupture(id, true));
+        let from = spot(&bodies, id);
+        let mut ran = Ran { bodies, id, from, way: Vec::new(), air: 0, jolt: 0.0 };
+        while ran.bodies.smashed(id) == 0 && ran.way.len() < 200 {
             ran.on(0.0, 1);
         }
-        let of: Vec<([f32; 3], [f32; 3])> = there.iter().map(|&id| the(&ran.bodies, id).aabb()).map(|b| (b.min, b.max)).collect();
-        // (A step's travel is less than half a cell.)
-        let found: Vec<[[f32; 3]; 2]> = slabs(&ran).iter().filter(|b| !there.contains(&b.id)).map(|b| b.aabb()).map(|b| [b.min.map(|v| v + 0.5), b.max.map(|v| v - 0.5)]).collect();
-        for [lo, hi] in &found {
-            assert!(!of.iter().any(|o| (0..3).all(|a| lo[a] < o.1[a] && hi[a] > o.0[a])), "{label}, {x}: a slab at {lo:?}..{hi:?} in who is there");
-            let (lo, hi) = (ran.bodies.origin.told(*lo).map(|v| v.floor() as i32), ran.bodies.origin.told(*hi).map(|v| v.floor() as i32));
-            let inside = (lo[0]..=hi[0]).flat_map(|x| (lo[1]..=hi[1]).flat_map(move |y| (lo[2]..=hi[2]).map(move |z| [x, y, z]))).filter(|c| behind.iter().any(|r| r.y == c[1] && r.z == c[2] && (r.x0..r.x1).contains(&c[0]))).count();
-            assert_eq!(inside, 0, "{label}, {x}: a slab at {lo:?}..{hi:?}");
+        let all = gone(&mut ran, &wall);
+        let over = all.iter().filter(|c| (c[2] < line) != (off < 0)).count();
+        eprintln!("{off} from the line: {} gone, {over} of them next door", all.len());
+        assert!(all.len() > 200 && over == 0, "{off}: {} gone, {over} of them next door", all.len());
+    }
+}
+
+/// A wall that turns back where they run through it at a slant is not torn on the side it does not go to.
+#[test]
+fn a_slant_widens_the_tear_to_one_side_only() {
+    for x in (0..7).map(|k| FIRST + 32 * k) {
+        let walls: Vec<Run> = (-40..40).flat_map(|k: i32| { let along = if k <= 3 { k.div_euclid(2) } else { 4 - k }; block(x + along..x + along + 2, 30, LINE + k..LINE + k + 1, PLASTER) }).collect();
+        let (mut plain, mut ran) = (ruptured(&walls, false, 0), ruptured(&walls, true, 0));
+        let (from, _) = breach::bounds(gone(&mut plain, &walls).into_iter());
+        let wrong = gone(&mut ran, &walls).iter().filter(|c| c[2] > LINE + 5 && c[0] < from[0] - 2).count();
+        assert_eq!(wrong, 0, "{x}");
+    }
+}
+
+/// No cell is told twice in one change of the world: leaves between two skins of a wall are on a face of both.
+#[test]
+fn a_tear_tells_each_cell_once() {
+    for x in (0..7).map(|k| FIRST + 32 * k) {
+        let walls = [wall(x, 1, PLASTER), wall(x + 1, 1, LEAVES), wall(x + 2, 1, PLASTER)].concat();
+        let ran = ruptured(&walls, true, 0);
+        let mut told = 0;
+        for edit in &ran.bodies.ground.edits[1..] {
+            let (Edit::Runs(rows) | Edit::Rows(rows)) = edit else { continue };
+            let mut cells: Vec<[i32; 3]> = rows.iter().filter(|r| r.kind == 0).flat_map(|r| (r.x0..r.x1).map(|x| [x, r.y, r.z])).collect();
+            let all = cells.len();
+            cells.sort_unstable();
+            cells.dedup();
+            assert_eq!(all, cells.len(), "{x}");
+            told += all;
         }
-        eprintln!("{label}, {x}: {} slabs", found.len());
+        assert!(told > 250, "{x}: {told}");
     }
 }
 

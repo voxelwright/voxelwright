@@ -28,6 +28,10 @@ const PUSHES: f32 = 30.0;
 impl Bodies {
     /// Where the drawn cars are for the step to come, and which of them are not in the solver as well.
     pub(in crate::bodies) fn step_drawn(&mut self, dt: f32) {
+        if self.drawn.is_empty() {
+            // (Those of the step before are none of them.)
+            self.drawn_alone.clear();
+        }
         if self.drawn.is_empty() || !dt.is_finite() || dt <= 0.0 {
             return;
         }

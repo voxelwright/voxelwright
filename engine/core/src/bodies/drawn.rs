@@ -81,6 +81,11 @@ impl DrawnCars {
         &self.cars[k]
     }
 
+    /// Whether a box may be in the car `k`, if that is still told of.
+    pub(super) fn may_meet(&self, k: usize, lo: V, hi: V) -> bool {
+        self.cars.get(k).is_some_and(|car| car.near(lo, hi, 0.0))
+    }
+
     /// The drawn cars told of now, in place of all those told before. Words that are not cars leave none.
     fn tell(&mut self, words: &[f32]) -> Option<usize> {
         self.clear();

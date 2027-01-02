@@ -749,7 +749,8 @@ impl Bodies {
             let more = torn.iter().flat_map(|t| t.cells.iter().map(|c| c.0).chain(t.drawn.iter().copied()));
             let mut runs: Vec<Run> = gap.cells.iter().map(|c| c.0).chain(more).map(|c| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect();
             runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
-            runs.dedup_by(|b, a| a.y == b.y && a.z == b.z && a.x1 == b.x0 && { a.x1 = b.x1; true });
+            // (A cell of the picture may be told twice: it lies on two plates of a tear.)
+            runs.dedup_by(|b, a| a.y == b.y && a.z == b.z && a.x1 >= b.x0 && { a.x1 = a.x1.max(b.x1); true });
             self.change(runs);
             self.crushes += 1;
             let _cause = anomalies::scope_cause(anomalies::CAUSE_POST_SOLVE_CRUSH, gap.car, u32::from(material(gap.face)));
