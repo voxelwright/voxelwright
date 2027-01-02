@@ -653,6 +653,40 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       }
       drift.push({ name, ...plate(12, 100, i => Math.abs(sums[1][i] - sums[0][i])) })
     }
+    // Headlights arrive, or a car's shadow passes, within four frames (#3143). A speck is a pixel 10 levels of 255 from the
+    // same plate in constant light at the same jitter phase: one step like that is plain to see on a still road. Half a
+    // second later next to none may be left. Nothing may flicker in steady light to get there.
+    const sudden = []
+    const ease = (f, from) => Math.min(1, Math.max(0, (f - from) / 4))
+    for (const [name, high, at, gainAt] of [
+      ['light that doubles', 0.3, 67, f => 0.15 * (1 + ease(f, 63))],
+      ['light half as bright again', 0.225, 67, f => 0.15 * (1 + 0.5 * ease(f, 63))],
+      ['shadow that arrives', 0.125, 67, f => 0.25 * (1 - 0.5 * ease(f, 63))],
+      ['shadow that leaves', 0.25, 111, f => 0.25 * (1 - 0.5 * ease(f, 63) + 0.5 * ease(f, 107))],
+    ]) {
+      const picks = [8, 16, 32, 64].map(n => at + n), shots = []
+      for (const gain of [gainAt, () => high]) {
+        const kept = []
+        for (let f = 0; f <= picks[3]; f++) {
+          const data = await render(taa, f, { mode: 22, step: [0, 0], offset: [0, 0], gain: gain(f), scale: 1, jitter: upscaleJitter(f, W, W), voxelHistory: 'steady', reference: false, pixels: picks.includes(f) })
+          if (data) kept.push(data)
+        }
+        shots.push(kept)
+      }
+      const specks = (k, x0, x1) => 100 * plate(x0, x1, i => +(Math.abs(level(shots[0][k], i) - level(shots[1][k], i)) > 10)).mean
+      const always = shots[1]
+      sudden.push({ name, high, held: [[12, 96], [120, 200], [224, 308]].map(([x0, x1]) => plate(x0, x1, i => Math.abs(level(always[3], i) - level(always[2], i))).peak),
+        specks: picks.map((_, k) => [specks(k, 12, 96), specks(k, 120, 200), specks(k, 224, 308)]) })
+      await save(shots[0][2], `sudden-${name.replaceAll(' ', '-')}`)
+    }
+    // Bright constant light, every frame for eight cycles of the jitter. Lettering finer than a sample can look like new
+    // light in a single phase of a cycle, and then one pixel flashes while the mean over the plate stays calm.
+    const swing = { lo: new Float32Array(W * H).fill(1e9), hi: new Float32Array(W * H).fill(-1e9) }
+    for (let f = 0; f < 192; f++) {
+      const data = await render(taa, f, { mode: 22, step: [0, 0], offset: [0, 0], gain: 0.8, scale: 1, jitter: upscaleJitter(f, W, W), voxelHistory: 'steady', reference: false, pixels: f >= 128 })
+      if (data) for (let i = 0; i < W * H; i++) { const v = level(data, i); swing.lo[i] = Math.min(swing.lo[i], v); swing.hi[i] = Math.max(swing.hi[i], v) }
+    }
+    const flash = [[12, 96], [120, 200], [224, 308]].map(([x0, x1]) => plate(x0, x1, i => swing.hi[i] - swing.lo[i]).peak)
     const relightSeconds = (performance.now() - relightStart) / 1000
 
     // Read the stored quartet itself. Bright metal beside dark cloth at a low exposure is where giving rounding back could
@@ -785,7 +819,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     read.destroy(); uniform.destroy(); eye.destroy()
     for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
     const error = await device.popErrorScope()
-    return { relight, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, returned, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+    return { relight, sudden, flash, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, returned, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
   }, Boolean(capture))
   if (capture) {
     mkdirSync(capture, { recursive: true })
@@ -859,6 +893,18 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     check(r.wander.mean <= 0.25 && r.wander.peak <= 3 && r.shimmer <= 0.8,
       `still lettering holds in the ${r.name === 'rise' ? 'brighter' : 'dimmer'} constant light, levels of 255: ${r.wander.mean.toFixed(2)} mean and ${r.wander.peak.toFixed(2)} peak after 40 frames, ${r.shimmer.toFixed(2)} across the jitter`)
   }
+  for (const u of report.sudden) {
+    const at = k => u.specks[k].map(v => `${v.toFixed(1)}%`).join(', ')
+    check(Math.max(u.specks[2][0], u.specks[3][0]) <= 1, `a ${u.name} within four frames leaves no specks on grain after 32, pixels 10 levels of 255 from constant light: ${u.specks.map((v, k) => `${v[0].toFixed(1)}% at ${[8, 16, 32, 64][k]}`).join(', ')}`)
+    // Not solved: detail of high contrast still lags after the change is noticed, so this is only reported.
+    console.log(`info a ${u.name}, the same share on stripes and lettering: ${u.specks.map((v, k) => `${v[1].toFixed(1)}% and ${v[2].toFixed(1)}% at ${[8, 16, 32, 64][k]}`).join(', ')}`)
+    check(Math.max(...u.held) <= 3, `grain, stripes and lettering hold in constant light of ${u.high}, peak change over 32 frames ${u.held.map(v => v.toFixed(2)).join(', ')} levels of 255`)
+  }
+  // Ten levels is the same visible step as for a speck above.
+  check(Math.max(...report.flash) <= 10, `no pixel flashes in bright constant light, peak swing over 64 frames on grain, stripes, lettering: ${report.flash.map(v => v.toFixed(1)).join(', ')} levels of 255`)
+  // Detail of high contrast is slow to follow new light. One pixel in ten a second after is the most it may still be off.
+  const left = report.sudden.find(u => u.name === 'shadow that leaves').specks[3]
+  check(Math.max(left[1], left[2]) <= 10, `a shadow that leaves is gone from stripes and lettering after 64 frames, pixels 10 levels of 255 from constant light: ${left[1].toFixed(1)}%, ${left[2].toFixed(1)}%`)
   const [biasUp, biasDown] = report.levelBias
   // Storage writes that truncate to half float pull it 0.6 of a level down. Where the hardware rounds to nearest by itself
   // this cannot fail, so there it does not guard the shader's own rounding.

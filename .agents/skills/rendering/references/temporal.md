@@ -79,6 +79,11 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   Those pixels get nothing back and can keep old brightness, as before #3121. At low contrast (sigma 0.008 to 0.025)
   the colour only partly takes the quartet's detail, so the return also pulls the quartet a little towards it. Round that colour to the nearest half float in the shader: a storage write may
   truncate, which pulls slow averages towards black. `tsr-motion` relights a still plate over 32 frames.
+  A still view damps both the colour step and the quartet step, and that holds old light after a sudden change.
+  `lightChange` (#3143) finds such a change from the mean over 3×3 samples, scales the history to the new light and
+  lowers its stored confidence, which is what both dampings wait for. Do not remove a damping instead: steady detail shimmers.
+  Strong local contrast switches it off: a false detection returns in the same jitter phase every cycle and flashes one
+  pixel. Measure the swing of each pixel over consecutive frames, since a mean hides it.
   Where luminance predicts chroma in a 3×3 footprint, reconstruct hue from the same recovered detail.
   A luminance-only gain can leave a yellow cast in the grey gap between two painted lines. At rest preserve
   the aligned colour. Check individual channels too. On a thin gold line, blue can be nearly constant while

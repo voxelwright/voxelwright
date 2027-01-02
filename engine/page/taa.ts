@@ -729,7 +729,7 @@ fn accumulateSub(prevUV: vec2f, renderPos: vec2f, taps: vec4f, prior: f32, histY
   let lum = taps / (max(1.0 - taps, vec4f(1e-4)) * workExposure());
   let sum = a * lum.x + b * lum.y + c * lum.z + e * lum.w;
   let w = a + b + c + e;
-  var old = code / max(1.0 - code, vec4f(1.0 / 255.0));
+  var old = subGain * code / max(1.0 - code, vec4f(1.0 / 255.0));
   if (histY >= 0.0 && all(abs(2.0 * fract(prevUV * params.outputInfo.xy) - 1.0) < vec2f(0.002))) {
     let lost = histY / (max(1.0 - histY, 1e-4) * workExposure()) - dot(old, vec4f(0.25));
     // Rounding took at most half a code from each quadrant and never made one
@@ -801,6 +801,43 @@ fn expectedDepth(s: Surface, centerI: vec2i) -> f32 {
     }
   }
   return expected;
+}
+
+// Set by finishTsr where the light jumped, and read by accumulateSub: the gain that brings the stored quadrants to the
+// new light.
+var<private> subGain: f32 = 1.0;
+
+// Did the light on this still surface just change (#3143)? Every sample of the neighbourhood then moves by one gain, on
+// a mixed edge too, so compare the mean of the 3x3 samples of this frame with the mean of the history over the same
+// 3x3 places. Following the jitter keeps one sample's luck out of it. Detail finer than a sample still moves the mean,
+// but only where the samples or the history differ among themselves. In lettering finer than a sample one phase of the
+// jitter can be off by half, each time it comes round, so strong contrast keeps the detector out. Against the history a
+// change of several frames adds up, where validateHistory sees one small step at a time.
+// x: how sure, 0..1. y: the gain of scene luminance to give the history, 1 unless the change is large.
+fn lightChange(cur: Footprint, renderPos: vec2f, vel: vec2f) -> vec2f {
+  let outSize = params.outputInfo.xy;
+  let scale = outSize * params.renderInfo.zw;
+  let at = (floor(renderPos - params.jitterFlags.xy) + 0.5 + params.jitterFlags.xy) * scale + vel * outSize;
+  // Four bilinear taps two thirds of a sample out weigh the nine places alike.
+  var sum = 0.0;
+  var lo = 1.0;
+  var hi = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let tap = at + select(-scale, scale, vec2<bool>((k & 1) != 0, (k & 2) != 0)) * (2.0 / 3.0);
+    let uv = clamp(tap, vec2f(0.5), outSize - 0.5) * params.capInfo.zw;
+    let y = ycocgLuma(histWorkFwd(textureSampleLevel(historyIn, linSamp, uv, 0.0).rgb, workExposure()));
+    sum += y;
+    lo = min(lo, y);
+    hi = max(hi, y);
+  }
+  let was = clamp(0.25 * sum, 1e-4, 0.9999);
+  let now = clamp(cur.mean.x, 1e-4, 0.9999);
+  // On the test plates road and grain stay under 0.28 and 99% of a crosswalk under 0.43. Lettering in constant light
+  // was taken for new light from 0.72.
+  let contrast = max(cur.sigma.x / now, (hi - lo) / was);
+  let calm = 1.0 - smoothstep(0.35, 0.5, contrast);
+  let change = abs(now - was) / max(now, was) - 0.45 * max(cur.sigma.x, hi - lo) / now;
+  return vec2f(calm * smoothstep(0.10, 0.15, change), mix(1.0, now * (1.0 - was) / (was * (1.0 - now)), calm * smoothstep(0.16, 0.24, change)));
 }
 
 struct Validation {
@@ -1030,6 +1067,13 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
       fresh = mix(cur.spatial, yCoCgToRgb(cur.mean), select(0.0, missing * (1.0 - s.reactive), uncovered));
     }
   } else {
+    if (DENSE_HISTORY && !s.divergent && !s.effect && length(s.vel * outSize) < 0.12 && any(abs(params.jitterFlags.xy) > vec2f(1e-4))) {
+      let light = lightChange(cur, renderPos, s.vel);
+      // Bring the history to the new light and count it as two samples. Both dampings of a still view wait for
+      // confidence, so they stay off until the pixel has gathered samples of its own in this light.
+      subGain = light.y;
+      hist = vec4f(hist.rgb * subGain / (1.0 + (subGain - 1.0) * ycocgLuma(hist.rgb)), mix(hist.a, min(hist.a, 2.0 / params.timeInfo.z), light.x));
+    }
     let histYcc = rgbToYCoCg(hist.rgb);
     let v = validateHistory(s, cur, centerI, prevUV, histYcc.x);
     state = v.state;
@@ -1085,7 +1129,7 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     // Once a stationary jittered pixel has settled past initial disocclusion (>= 4 samples), dampen
     // both the color blend alpha and quadrant sub-luminance step (~45-sample effective EMA) so
     // 8-phase Halton jitter on 1-px edges settles cleanly without altering the confidence cap (#2883).
-    if (stillSurface && any(abs(params.jitterFlags.xy) > vec2f(1e-4)) && hist.a > 0.35) {
+    if (stillSurface && any(abs(params.jitterFlags.xy) > vec2f(1e-4)) && hist.a > 0.7) {
       alpha = max(alpha * 0.14, reactiveAlpha);
     }
   }
@@ -1099,7 +1143,7 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     // while the quadrants still cover both sides. Treat the previous
     // grid as at least four samples to limit the influence of one phase.
     var subPrior = max(hist.a * params.timeInfo.z, select(0.0, 4.0, state == 3u && !s.effect));
-    let still = !s.divergent && !s.effect && length(s.vel * outSize) < 0.12 && any(abs(params.jitterFlags.xy) > vec2f(1e-4)) && hist.a > 0.35;
+    let still = !s.divergent && !s.effect && length(s.vel * outSize) < 0.12 && any(abs(params.jitterFlags.xy) > vec2f(1e-4)) && hist.a > 0.7;
     if (still) { subPrior *= 6.5; }
     // A gold line on green can have nearly constant blue. Scaling it by
     // the recovered luminance makes it flash. Convert the fitted slopes
