@@ -144,6 +144,67 @@ test('a building\'s own board has the name of the shop nearest to it, and blades
   assert.deepEqual(ends, [1, 7])
 })
 
+test('a corner building front prefers own-lot tenants, preserves unclaimed fallback, and never steals neighbours (#3231)', () => {
+  // Corner building at x=[21.6..30], z=[0..25] (turn = pi/2):
+  //   k=0: corner front on east street (nx=1, nz=0) centered at z=3.9, w=7.2 (meets corner at z=0.3)
+  //   k=1: corner flank on north street (nx=0, nz=-1) centered at x=27.0, w=4.8 (meets corner at x=29.4)
+  // Plus a separate building further down the north street with an unclaimed front at x=12, z=0.
+  const rows = [
+    [0, 300, 0, 0, Math.PI / 2, 250, 84, 1],
+    [1, 150, 0, 0, 0, 60, 120, 1],
+  ]
+  const fronts = [
+    [
+      [3.9, 0, 0, -1, 7.2, 0, 3.9, 3.0, 0],
+      [0, 3.0, -1, 0, 4.8, 0, 0, 3.0, 3.0],
+    ],
+    [
+      [3.0, 0, 0, -1, 5.0, 0, 3.0, 3.0, 0],
+    ],
+  ]
+  const core = { whole_house: (i, which) => rows[i]?.[which] ?? NaN, whole_house_front: (i, k, which) => fronts[i]?.[k]?.[which] ?? NaN }
+  const told = letFronts(core)
+  const cornerOnSide = { n: 'Trad Bone Broth', x: 30.2, z: 3.9, nx: 1, nz: 0, w: 5.7 }
+  const neighborA = { n: 'French Tulip', x: 20.4, z: 0.4, nx: 0, nz: -1, w: 7.1 }
+  const neighborB = { n: 'Dumpling Kitchen', x: 8.0, z: 0.4, nx: 0, nz: -1, w: 8.1 }
+  const neighborC = { n: 'Mesopotamia Kitchen', x: 3.5, z: 0.4, nx: 0, nz: -1, w: 5.6 }
+  // 1. With only the corner building's fronts: corner tenant claims east bay and reserves its north wraparound
+  //    board so neighboring buildings' shops cannot steal the wraparound or cram into an occupied front.
+  const cornerOnly = tenancies([cornerOnSide, neighborA, neighborB, neighborC], told.slice(0, 2))
+  assert.deepEqual(cornerOnly.get(cornerOnSide)?.board, told[0].board)
+  assert.deepEqual(cornerOnly.get(cornerOnSide)?.wrapBoards, [told[1].board], 'untenanted orthogonal wraparound board carries the corner tenant name')
+  assert.equal(cornerOnly.has(neighborA), false, 'adjacent building shop must not steal the corner shop wraparound board')
+  assert.equal(cornerOnly.has(neighborB), false, 'down-block shop must not cram into an occupied front')
+  assert.equal(cornerOnly.has(neighborC), false, 'down-block shop must not cram into an occupied front')
+  // 2. When a separate building has an unclaimed front within TENANT_REACH, an unseated shop falls back to it
+  //    rather than hanging an orphan wall sign, while the other neighbor still stays unseated.
+  const withFallback = tenancies([cornerOnSide, neighborA, neighborB], told)
+  assert.equal(withFallback.get(neighborA)?.board, told[2].board, 'unseated shop falls back to unclaimed nearby front')
+  assert.equal(withFallback.has(neighborB), false, 'second cross-lot neighbor never crams into the now-occupied front')
+})
+
+test('a corner tenant names its untenanted orthogonal wraparound board deterministically without overwriting a second tenant (#3231)', () => {
+  const rows = [[0, 300, 0, 0, Math.PI / 2, 250, 84, 1]]
+  const fronts = [
+    [3.9, 0, 0, -1, 7.2, 0, 3.9, 3.0, 0],
+    [11.5, 0, 0, -1, 7.2, 0, 11.5, 3.0, 0],
+    [0, 3.0, -1, 0, 4.8, 0, 0, 3.0, 3.0],
+  ]
+  const core = { whole_house: (i, which) => rows[i]?.[which] ?? NaN, whole_house_front: (i, k, which) => fronts[k]?.[which] ?? NaN }
+  const told = letFronts(core)
+  const mainTenant = { n: 'Trad Bone Broth', x: 29.5, z: 0.2, nx: 0, nz: -1, w: 5.7 }
+  const forward = tenancies([mainTenant], told).get(mainTenant)
+  const reversed = tenancies([mainTenant], [...told].reverse()).get(mainTenant)
+  assert.ok(forward?.board, 'corner tenant claims its own main-street board')
+  assert.deepEqual(forward?.wrapBoards, [told[0].board], 'untenanted orthogonal corner-wrap board carries the corner tenant name, not the second bay down the block')
+  assert.deepEqual(reversed?.wrapBoards, forward?.wrapBoards, 'wrapBoards assignment is invariant to front list order')
+
+  const sideTenant = { n: 'Sanchez Espresso', x: 30.2, z: 3.9, nx: 1, nz: 0, w: 6.0 }
+  const bothTenants = tenancies([mainTenant, sideTenant], told)
+  assert.equal(bothTenants.get(mainTenant)?.wrapBoards, undefined, 'when a second tenant occupies the side-street corner bay, it keeps its own board')
+  assert.deepEqual(bothTenants.get(sideTenant)?.board, told[0].board)
+})
+
 test('keep an original listing even when the proposed rectangle ends before it', () => {
   const result = trial([wing(0), wing(600)], [{ x: 20.1, z: 10 }])
   assert.deepEqual(result.homes, [wing(600)])

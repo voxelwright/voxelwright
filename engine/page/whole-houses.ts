@@ -191,11 +191,23 @@ function near<T>(size: number) {
   }
 }
 
+/** A building's footprint box in world metres, for keeping `tenancies` from stealing shops off neighbouring lots (#3231). */
+export interface FrontLot {
+  readonly x: number
+  readonly z: number
+  readonly cos: number
+  readonly sin: number
+  readonly wide: number
+  readonly deep: number
+}
+
 /** A shop front of a building that is let out: its middle in the line of the glass, which way it looks, and its width, metres. */
 export interface LetFront {
   x: number; z: number; nx: number; nz: number; w: number
   /** Where its building hangs the board for a name, in cells, if it does. */
   board?: readonly [number, number, number]
+  /** The owning building's footprint in metres, when read from `HouseCore`. */
+  lot?: FrontLot
 }
 
 function readFrontsOf(core: HouseCore, i: number, fronts: LetFront[]): void {
@@ -203,6 +215,10 @@ function readFrontsOf(core: HouseCore, i: number, fronts: LetFront[]): void {
   const fx = core.whole_house(i, 1), fy = core.whole_house(i, 2), fz = core.whole_house(i, 3), turn = core.whole_house(i, 4)
   if (Number.isNaN(fx)) return
   const cos = Math.cos(turn), sin = Math.sin(turn)
+  const lw = core.whole_house(i, 5), ld = core.whole_house(i, 6)
+  const lot: FrontLot | undefined = Number.isFinite(lw) && Number.isFinite(ld) && lw > 0 && ld > 0
+    ? { x: fx / 10, z: fz / 10, cos, sin, wide: lw / 10, deep: ld / 10 }
+    : undefined
   for (let k = 0; ; k++) {
     const u = core.whole_house_front(i, k, 0)
     if (Number.isNaN(u)) break
@@ -211,6 +227,7 @@ function readFrontsOf(core: HouseCore, i: number, fronts: LetFront[]): void {
     const [bu, by, bw] = [6, 7, 8].map((which) => core.whole_house_front!(i, k, which))
     fronts.push({
       ...(Number.isFinite(bu) ? { board: [fx + (bu * cos - bw * sin) * 10, fy + by * 10, fz + (bu * sin + bw * cos) * 10] as const } : {}),
+      ...(lot ? { lot } : {}),
       x: fx / 10 + u * cos - w * sin,
       z: fz / 10 + u * sin + w * cos,
       nx: nu * cos - nw * sin,
@@ -253,34 +270,137 @@ const BOARD = 0.88
 /** How far out from a front its board hangs when there is a walk between them, metres. */
 const WALKED = 1
 
+/** How far past a building's party wall along a front's tangent a shop can sit and still count as own-lot, metres. */
+const LOT_TANGENT = 0.6
+/** How far out from a building's facade onto the sidewalk a shop can sit and still count as own-lot, metres. */
+const LOT_OUT = 1.8
+/** Maximum gap between the nearest endpoints of two orthogonal fronts of the same wrapping corner shop, metres. */
+const CORNER_WRAP_GAP = 2.8
+
+/** Whether shop `s` lies on `f`'s owning building lot (or right in front of `f`'s own glass). */
+function belongsToFront(s: RawShop, f: LetFront): boolean {
+  const dx = s.x - f.x, dz = s.z - f.z
+  const along = Math.abs(-dx * f.nz + dz * f.nx)
+  const depth = Math.abs(dx * f.nx + dz * f.nz)
+  if (along <= f.w * 0.5 + LOT_TANGENT && depth <= LOT_OUT) return true
+  if (!f.lot) return true
+  const lx = s.x - f.lot.x, lz = s.z - f.lot.z
+  const a = lx * f.lot.cos + lz * f.lot.sin
+  const o = lz * f.lot.cos - lx * f.lot.sin
+  const da = Math.max(0, -a, a - f.lot.wide)
+  const do_ = Math.max(0, -o, o - f.lot.deep)
+  const frontAlongA = Math.abs(f.nx * f.lot.cos + f.nz * f.lot.sin) < 0.5
+  return frontAlongA
+    ? da <= LOT_TANGENT && do_ <= LOT_OUT
+    : do_ <= LOT_TANGENT && da <= LOT_OUT
+}
+
+/** Whether two fronts on the same building lot are orthogonal faces of the same wrapping corner shop (#3231). */
+export function isCornerWrap(a: LetFront, b: LetFront): boolean {
+  if (!a.lot || a.lot !== b.lot) return false
+  if (Math.abs(a.nx * b.nx + a.nz * b.nz) > 0.25) return false
+  const ax = -a.nz * (a.w * 0.5), az = a.nx * (a.w * 0.5)
+  const bx = -b.nz * (b.w * 0.5), bz = b.nx * (b.w * 0.5)
+  let minD = Infinity
+  for (const sa of [-1, 1]) for (const sb of [-1, 1]) {
+    const d = Math.hypot((a.x + sa * ax) - (b.x + sb * bx), (a.z + sa * az) - (b.z + sb * bz))
+    if (d < minD) minD = d
+  }
+  return minD <= CORNER_WRAP_GAP
+}
+
+/** Whether shop `s` sits close enough to an already-occupied front `f` to share it side-by-side. */
+function sharesFront(s: RawShop, f: LetFront): boolean {
+  const dx = s.x - f.x, dz = s.z - f.z
+  const along = Math.abs(-dx * f.nz + dz * f.nx)
+  const depth = Math.abs(dx * f.nx + dz * f.nz)
+  return along <= f.w * 0.5 + 2.0 && depth <= 4.0
+}
+
+function compareFront(a: LetFront, b: LetFront): number {
+  return (a.x - b.x) || (a.z - b.z) || (a.nx - b.nx) || (a.nz - b.nz) || (a.w - b.w)
+}
+
 /**
- * Each shop behind a front of its building: the nearest that looks its way and has no other shop, or where there are more
- * shops than fronts, side by side in the nearest with the fewest. One with no such front keeps the place the directory gives.
+ * Each shop behind a front of its building: own-lot fronts are claimed first, then unseated shops may fall back to
+ * an unclaimed co-facing front within `TENANT_REACH` (never stealing an orthogonal corner-wrap face of a building whose
+ * corner shop is already tenanted, and never cramming a shop from another building into an already-occupied front).
  * The nearest to a front that has a board for a name gets it on that, and no shop there hangs a fascia over the building's own:
  * a blade hangs at the post beside it, or not at all where the board is out over a walk and the front behind its posts.
+ * Where a corner shop wraps onto an orthogonal street face with its own board and no separate directory tenant there, that
+ * wraparound board carries the corner tenant's name too (`wrapBoards`).
  */
 export function tenancies(shops: readonly RawShop[], fronts: readonly LetFront[]): Map<RawShop, RawShop> {
   const by = near<LetFront>(TENANT_REACH), held = new Map<LetFront, RawShop[]>(), seated = new Set<RawShop>()
   for (const f of fronts) by.put(f, f.x - TENANT_REACH, f.z - TENANT_REACH, f.x + TENANT_REACH, f.z + TENANT_REACH)
-  const asked = shops.flatMap((s) => by.at(s.x, s.z).map((f) => ({ s, f, d: Math.hypot(f.x - s.x, f.z - s.z) }))
+  const asked = shops.flatMap((s) => by.at(s.x, s.z).map((f) => ({ s, f, d: Math.hypot(f.x - s.x, f.z - s.z), own: belongsToFront(s, f) ? 0 : 1 }))
     .filter(({ f, d }) => d < TENANT_REACH && f.nx * s.nx + f.nz * s.nz > 0.7))
   asked.sort((a, b) =>
-    (a.d - b.d)
+    (a.own - b.own) || (a.d - b.d)
     || (a.s.x - b.s.x) || (a.s.z - b.s.z) || (a.s.n < b.s.n ? -1 : a.s.n > b.s.n ? 1 : 0)
-    || (a.f.x - b.f.x) || (a.f.z - b.f.z) || (a.f.nx - b.f.nx) || (a.f.nz - b.f.nz) || (a.f.w - b.f.w))
-  for (let most = 1; asked.some(({ s }) => !seated.has(s)); most++) for (const { s, f } of asked) {
-    const those = held.get(f) ?? []
-    if (seated.has(s) || those.length >= most) continue
-    held.set(f, [...those, s])
+    || compareFront(a.f, b.f))
+  // Pass 1a: own-lot shops claim their own building's unclaimed fronts first.
+  for (const { s, f, own } of asked) {
+    if (own !== 0 || seated.has(s) || held.has(f)) continue
+    held.set(f, [s])
     seated.add(s)
+  }
+  // Reserve unclaimed orthogonal wraparound faces of own-lot corner shops so a neighbor from another building
+  // cannot steal the corner shop's side-street board away from its own tenant (#3231).
+  const reservedWrap = new Set<LetFront>()
+  for (const mate of fronts) {
+    if (!mate.board || held.has(mate)) continue
+    for (const f of held.keys()) if (isCornerWrap(f, mate)) { reservedWrap.add(mate); break }
+  }
+  // Pass 1b: unseated shops whose own building has no matching front may claim a nearby unclaimed front.
+  for (const { s, f, own } of asked) {
+    if (own !== 1 || seated.has(s) || held.has(f) || reservedWrap.has(f)) continue
+    held.set(f, [s])
+    seated.add(s)
+  }
+  // Pass 2+: side-by-side sharing on an already-occupied front is restricted to shops on the same lot or bay.
+  for (let most = 2; ; most++) {
+    let placedAny = false
+    for (const { s, f, own } of asked) {
+      const those = held.get(f) ?? []
+      if (seated.has(s) || those.length >= most) continue
+      if (own !== 0 && !sharesFront(s, f)) continue
+      held.set(f, [...those, s])
+      seated.add(s)
+      placedAny = true
+    }
+    if (!placedAny) break
+  }
+  const wrapByFront = new Map<LetFront, (readonly [number, number, number])[]>()
+  for (const mate of fronts) {
+    if (!mate.board || held.has(mate)) continue
+    let best: LetFront | undefined, bestD = Infinity
+    for (const f of held.keys()) {
+      if (!isCornerWrap(f, mate)) continue
+      const d = Math.hypot(f.x - mate.x, f.z - mate.z)
+      if (d < bestD || (d === bestD && best && compareFront(f, best) < 0)) {
+        best = f
+        bestD = d
+      }
+    }
+    if (best) {
+      const arr = wrapByFront.get(best) ?? []
+      arr.push(mate.board)
+      wrapByFront.set(best, arr)
+    }
+  }
+  for (const arr of wrapByFront.values()) {
+    if (arr.length > 1) arr.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]))
   }
   const out = new Map<RawShop, RawShop>()
   for (const [f, those] of held) those.forEach((s, i) => {
     const w = f.w / those.length, along = (i + 0.5) * w - f.w / 2
     const proud = f.board ? (f.board[0] / 10 - f.x) * f.nx + (f.board[2] / 10 - f.z) * f.nz : 0
+    const wrapBoards = i === 0 ? wrapByFront.get(f) : undefined
     out.set(s, {
       ...s, x: f.x - f.nz * along, z: f.z + f.nx * along, nx: f.nx, nz: f.nz, w: Math.min(s.w, w),
       fw: f.board ? 0 : Math.min(4.4, w * BOARD), ...(f.board && i === 0 ? { board: f.board } : {}),
+      ...(wrapBoards?.length ? { wrapBoards } : {}),
       ...(f.board ? { ba: (i % 2 ? -w : w) / 2 } : {}), ...(proud > WALKED ? { bl: 0 } : {}),
     })
   })

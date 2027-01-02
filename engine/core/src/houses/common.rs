@@ -2420,7 +2420,17 @@ fn shop_flank(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &S
     if shopfront::side(b, p, plan, gp, site, side_idx, head_cap) {
         return;
     }
-    let (ref_floor, is_cafe) = gp.side_shop(side_idx);
+    let (zone_floor, is_cafe) = gp.side_shop(side_idx);
+    // `zone_floor` is sampled at the stair-side doorway, up to 10-15 m from the corner street on wide blocks.
+    // When the corner street climbs > 60 cm uphill above `zone_floor`, anchor the wrapping bays to the corner
+    // sidewalk grade so uphill corner storefronts are not dropped to a blank wall + small window (#3231).
+    // Never re-anchor downhill below `zone_floor`, or side display glass would sit below the room's interior floor
+    // slab and look into solid foundation.
+    let corner_grade = round4(site.ground(side_idx, f32::from(corner_pier)) + 1.0);
+    let ref_floor = if corner_grade > zone_floor + 24 { corner_grade } else { zone_floor };
+    // Reserve >= 28 q below `belt_top` so `dress::band(..., belt_top - 4)` always clears `LEAST_BAND` (15 q)
+    // and emits the wrapping joinery, fascia band, signboard, and `b.front` tenancy slot (#3231).
+    let band_head_cap = head_cap.min(belt_top - 28);
     let front_span = (shop_back - corner_pier - 20).max(0);
     let n_front = ((front_span + 18) / 94).clamp(1, 5);
     let pier = if n_front >= 2 { 18 } else { 12 };
@@ -2437,7 +2447,7 @@ fn shop_flank(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &S
         let [low, high] = site.ground_between(side_idx, f32::from(o0), f32::from(o1));
         let local_high = round4(high);
         let local_grade = local_high.max(ref_floor);
-        let side_head = (ref_floor + 112).max(local_grade + 100).min(local_grade + 118).min(head_cap);
+        let side_head = (ref_floor + 112).max(local_grade + 100).min(local_grade + 118).min(band_head_cap);
         let bar = (side_head - 26).max(ref_floor + 68);
         let sill = (ref_floor + if is_cafe { 16 } else { 22 }).max(local_high + if is_cafe { 12 } else { 16 }).min(bar - 24);
         let uphill_sill = sill - ref_floor > 48;
@@ -2491,7 +2501,7 @@ fn shop_flank(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &S
     // Rear side-street stockroom/shop windows behind the front bay so no street-facing flank sits blank.
     let rear_start = shop_back.max(last_o1 + 28);
     if rear.is_empty() && plan.d - rear_start >= 84 {
-        for o in window_centers_in(rear_start + 16, plan.d - 36, 148) {
+        for o in window_centers_in(rear_start + 12, plan.d - 32, 148) {
             let g_hi = round4(site.ground_between(side_idx, f32::from(o - 24), f32::from(o + 24))[1]);
             let sill = (ref_floor + 36).max(g_hi + 28);
             let h = (head_cap - sill).clamp(26, 48);
