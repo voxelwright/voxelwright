@@ -1,3 +1,4 @@
+mod curb_lines;
 mod fit_cache;
 mod lot_ground;
 mod shop_rules;
