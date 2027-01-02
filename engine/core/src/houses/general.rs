@@ -28,6 +28,8 @@ const WALK: i16 = 104;
 const DOOR: i16 = 44;
 const DOOR_HIGH: i16 = 84;
 const WAY_IN: i16 = 92;
+/// Sidewalk surface rise over bare-earth `Corner::ground` (1 cell ground top + 1 cell `PAVEMENT` kerb = 20 cm = 8 q).
+const SIDEWALK: i16 = 8;
 /// The floor of a hall, and of the walk under a building.
 const PAVED: Kind = kind(CONCRETE, colour(2, 8));
 const HALL_PANE: Kind = PANE + (3 << 8);
@@ -365,6 +367,10 @@ struct Let {
     x: [f32; 2],
     wide: i16,
     y: [i16; 2],
+    /// Floor or roof deck level (`f.at(top_k + 1)`) above this front, bounding fascia bands (#3104).
+    cap: i16,
+    /// Outward projection of a 1st-floor belt course (`[cap - 16, cap]`) when present, else 0 (#3104).
+    belt: i16,
     o: i16,
     /// Which end of its side it is at, where that is a square corner with another street.
     at: Option<End>,
@@ -685,7 +691,17 @@ impl<'a> Plan<'a> {
             // The first floor that is a storey like the rest: over the ground all along, or on the roof this wall begins at.
             let first = match wall.from {
                 Some(y) => (1..=m.deck).find(|&k| f.at(k) >= y - 8).unwrap_or(m.deck),
-                None => (1..m.deck).find(|&k| f.at(k) >= highest - 20).unwrap_or(m.deck),
+                None => {
+                    if e.street && d.ground == Ground::Shops && highest > f.ground + 16 {
+                        // Advance `first` per uphill wall only when even reclaiming the frieze beam (`f.at(k) - SLAB - 4`)
+                        // leaves less than `DOOR_HIGH` over the uphill sidewalk (`highest + SIDEWALK`), so sloped side streets
+                        // keep their styled 2nd-floor windows whenever a full doorway fits beneath the belt course (#3104).
+                        let target = highest.saturating_add(SIDEWALK + DOOR_HIGH);
+                        (1..m.deck).find(|&k| f.at(k) - SLAB - 4 >= target).unwrap_or(m.deck)
+                    } else {
+                        (1..m.deck).find(|&k| f.at(k) >= highest - 20).unwrap_or(m.deck)
+                    }
+                }
             };
             let shown = if e.street { i16::MIN } else { e.blind as i16 };
             let open = (first..=m.deck).find(|&k| f.at(k) + f.storey / 2 > shown).unwrap_or(m.deck);
@@ -943,7 +959,9 @@ impl<'a> Plan<'a> {
         for i in 0..fronts {
             let [x0, x1] = [i, i + 1].map(|i| start + f32::from(i * n / fronts) * f32::from(bay));
             let (g0, g1) = (e.ground_at(x0), e.ground_at(x1));
-            let (low, high) = (g0.min(g1), g0.max(g1).ceil() as i16);
+            let curb = if e.street { f32::from(SIDEWALK) } else { 0.0 };
+            let low = g0.min(g1);
+            let high = if e.street { round4(g0.max(g1) + curb - 2.5) } else { g0.max(g1).ceil() as i16 };
             let mut k = 0;
             while f.at(k) > low as i16 + 80 {
                 k -= 1;
@@ -953,12 +971,25 @@ impl<'a> Plan<'a> {
             while let Some(k) = storeys.next() {
                 let under = |k: i16| f.at(k + 1) - SLAB - if k == 0 { 24 } else { 14 };
                 let (mut floor, mut over) = (f.at(k).max(high), under(k));
+                let mut top_k = k;
+                let mid = ((x0 + x1) * 0.5).round();
+                let walk = e.street && d.open_street && k == 0 && e.long > 480.0;
+                let way_in = e.street && i == door && k == street;
                 if e.street && k == street {
                     // What is on the street is entered from it: its floor is the pavement's, whatever the storey's own.
-                    floor = high;
+                    // A lobby entrance takes the pavement at its own door (`mid`) rather than the bay's uphill end (#3104).
+                    floor = if way_in && !walk { round4(e.ground_at(mid) + curb - 2.5) } else { high };
                     if over - floor < WAY_IN && k + 1 < first {
                         storeys.next();
-                        over = under(k + 1);
+                        top_k = k + 1;
+                        over = under(top_k);
+                    }
+                    // When no storey above can be merged into, reclaim decorative frieze room up to
+                    // `f.at(top_k + 1) - SLAB - 4` (clearing the 16 q belt course) so raising to sidewalk grade never
+                    // blanks low buildings and uphill bays on taller ground storeys keep full `WAY_IN` headroom (#3104).
+                    let want = if f.street >= 140 { WAY_IN } else { 64 };
+                    if over - floor < want {
+                        over = (floor + want).min(f.at(top_k + 1) - SLAB - 4).max(over);
                     }
                 }
                 let post = if d.base_storeys > 0 { 34 } else { 24 };
@@ -966,19 +997,19 @@ impl<'a> Plan<'a> {
                 if over - floor < 64 {
                     continue;
                 }
-                let mid = ((x0 + x1) * 0.5).round();
+                let cap = f.at(top_k + 1);
+                let belt = if top_k == 0 && first <= 1 { d.belt.map_or(0, |(_, out)| out + 4) } else { 0 };
                 let high = over - floor;
                 if !e.street {
                     // Over a yard or a square: windows from the waist up, a bay each, and no way in.
                     let n = ((x1 - x0) / f32::from(bay)).round().max(1.0) as i16;
                     let (each, sill) = ((x1 - x0) / f32::from(n), 36);
-                    let part = shop_front(b, d, (each as i16 - post).max(30) & !1, high - sill, None);
+                    let part = shop_front(b, d, (each as i16 - post).max(30) & !1, high - sill, None, 0);
                     for j in 0..n {
                         b.stand(part, (x0 + each * (f32::from(j) + 0.5)).round(), f32::from(floor + sill), 0.0, 0, false);
                     }
                     continue;
                 }
-                let walk = d.open_street && k == 0 && e.long > 480.0;
                 if walk {
                     // Between the posts it is open, and the glass is a walk's width in. Round an outer corner the walk goes on.
                     // (From afar the mass is solid up to its face, and that glass is within it: so the opening is told as glass.)
@@ -1002,13 +1033,13 @@ impl<'a> Plan<'a> {
                     let to = if i == fronts - 1 && e.turns[1] > 0.4 { post(b, e.long - far - thick); x1.min(e.long - far - thick) } else { x1 };
                     let (wide, mid) = ((to - from) as i16 & !1, ((from + to) * 0.5).round());
                     if k == street && i != door && wide > 80 {
-                        self.let_front(b, e, ring, (i, fronts), [from, to], wide, [floor, over], WALK);
+                        self.let_front(b, e, ring, (i, fronts), [from, to], wide, [floor, over, cap, belt], WALK);
                     } else if wide > 40 {
                         self.hall(b, e, ring, i == door, [from, to], [floor, high], WALK);
-                        let part = if i == door { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high, None) };
+                        let part = if i == door { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high, None, 0) };
                         if i == door && wide > 190 {
                             let side = ((wide - 150) / 2) & !1;
-                            let beside = shop_front(b, d, side, high, None);
+                            let beside = shop_front(b, d, side, high, None, 0);
                             for x in [mid - f32::from(75 + side / 2), mid + f32::from(75 + side / 2)] {
                                 b.stand(beside, x, f32::from(floor), f32::from(WALK), 0, false);
                             }
@@ -1021,12 +1052,13 @@ impl<'a> Plan<'a> {
                     continue;
                 }
                 if k == street && i != door && wide > 80 {
-                    self.let_front(b, e, ring, (i, fronts), [x0, x1], wide, [floor, over], 0);
+                    self.let_front(b, e, ring, (i, fronts), [x0, x1], wide, [floor, over, cap, belt], 0);
                     continue;
                 }
-                let way_in = i == door && k == street;
+                let grade = (g0.max(g1) + curb).ceil() as i16;
+                let sill_rise = if k == street && !way_in { (grade - floor).max(0) } else { 0 };
                 self.hall(b, e, ring, way_in, [x0, x1], [floor, high], 0);
-                let part = if way_in { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high, None) };
+                let part = if way_in { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high, None, sill_rise) };
                 b.stand(part, mid, f32::from(floor), 0.0, 0, false);
             }
         }
@@ -1142,11 +1174,11 @@ impl<'a> Plan<'a> {
 
     /// The `i`th of the `n` fronts of a side, let to a shop. One at a square corner waits for its neighbour round that.
     #[expect(clippy::too_many_arguments)]
-    fn let_front(&self, b: &mut Builder, e: &Edge, ring: i16, (i, n): (i16, i16), x: [f32; 2], wide: i16, y: [i16; 2], o: i16) {
+    fn let_front(&self, b: &mut Builder, e: &Edge, ring: i16, (i, n): (i16, i16), x: [f32; 2], wide: i16, [floor, over, cap, belt]: [i16; 4], o: i16) {
         let square = |turn: f32| turn > 0.994;
         let at = if n < 2 { None } else if i == 0 && square(e.turns[0]) { Some(End::First) } else if i == n - 1 && square(e.turns[1]) { Some(End::Last) } else { None };
         let number = |p: [f32; 2], i: i16| ((p[0] * 0.37 + p[1] * 0.73).abs() as usize % 61) * 13 + i as usize;
-        let mut front = Let { edge: *e, ring, unit: number(e.from, i), x, wide, y, o, at };
+        let mut front = Let { edge: *e, ring, unit: number(e.from, i), x, wide, y: [floor, over], cap, belt, o, at };
         if at.is_some() {
             front.unit = number(front.corner(), 12);
             return self.corners.borrow_mut().push(front);
@@ -1193,7 +1225,7 @@ impl<'a> Plan<'a> {
         let (e, o, unit) = (&l.edge, l.o, l.unit);
         let (d, seed, fit) = self.tenant(unit);
         let own = if self.joined() { Design { metal: d.wood, trim: d.wood, ..self.d } } else { self.d };
-        let grade = e.ground_at(l.x[0]).max(e.ground_at(l.x[1])).ceil() as i16;
+        let grade = (e.ground_at(l.x[0]).max(e.ground_at(l.x[1])) + f32::from(SIDEWALK)).ceil() as i16;
         let (mid, half, [most, over]) = (l.mid(), l.wide / 2, l.y);
         // Its door is at the end that is higher up the street, or anywhere on a level one, and its floor at the door's. That
         // of a corner is at the corner, so that both its fronts are at the pavement there.
@@ -1203,38 +1235,58 @@ impl<'a> Plan<'a> {
         let door = match l.at {
             Some(End::First) => ends[0],
             Some(End::Last) => ends[2],
-            None if o == 0 && rise.abs() > 6.0 => ends[if rise > 0.0 { 2 } else { 0 }],
+            None if o == 0 && rise.abs() > 2.0 => ends[if rise > 0.0 { 2 } else { 0 }],
             // (A narrow one's is at an end, or it would have two half windows.)
             None => ends[if l.wide < 210 { seed as usize % 2 * 2 } else { seed as usize % 3 }],
         };
         let door = door_near(l.wide, door, doors);
-        let floor = if o == 0 { round4(e.ground_at(mid + f32::from(door)) + 1.0).min(most) } else { most };
+        let floor = if o == 0 {
+            let at_door = e.ground_at(mid + f32::from(door)) + f32::from(SIDEWALK) - 2.5;
+            round4(at_door).min(most)
+        } else {
+            most
+        };
+        let sill_rise = (grade - floor).max(0);
         let (high, mut at) = (over - floor, None);
         b.at(mid, 0.0, f32::from(o), 0, |b| {
             at = entered.map(|_| door);
-            let part = shop_front(b, &own, l.wide, high, at);
+            let part = shop_front(b, &own, l.wide, high, at, sill_rise);
             b.stand(part, 0.0, f32::from(floor), 0.0, 0, false);
             // Over the doors: on the rail under the upper lights, or on the beam where there are none.
             let rail = rail_of(high);
-            let cap = if rail < high { over } else { over + 24 };
-            let mut board = None;
-            if let Some(band) = dress::band(floor + rail - 4, cap) {
-                b.put(Solid::new(d.wood, [-half, half], band, [-2, 9]).fine().seen(NEAR));
-                b.put(Solid::new(d.wood, [-half, half], band, [-1, THICK]).seen(1 << 2));
-                for y in [band[0], band[1] - 2] {
-                    b.put(Solid::new(d.light, [-half, half], [y, y + 2], [-4, 2]).fine().seen(NEAR));
+            let cap = if rail < high { over } else { (over + 24).min(l.cap) };
+            let normal_band = dress::band(floor + rail - 4, cap);
+            let band = normal_band.or_else(|| {
+                if rail < high {
+                    return None;
                 }
-                if d.shade && o == 0 && self.joined() && dress::clears(band[0], grade) {
+                // Reclaimed fronts whose header sits within 16..19 q of `l.cap` still fit a 15..18 q
+                // fascia band cleanly beneath the floor/deck above, anchored on the head rail (#3104).
+                let from = (cap - 15) & !3;
+                (cap - from >= 15 && from >= over - 2).then_some([from, cap])
+            });
+            let mut board = None;
+            if let Some(band) = band {
+                // When a reclaimed fascia rises into a projecting 1st-floor belt course (`[l.cap - 16, l.cap]`),
+                // mount the fascia panel and signboard proud of the belt course so stone never buries them (#3104).
+                let proud = if o == 0 && l.belt > 0 && band[1] > l.cap - 16 && l.cap - 16 - band[0] < 15 { l.belt } else { 0 };
+                b.put(Solid::new(d.wood, [-half, half], band, [-proud - 2, 9]).fine().seen(NEAR));
+                b.put(Solid::new(d.wood, [-half, half], band, [-proud - 1, THICK]).seen(1 << 2));
+                for y in [band[0], band[1] - 2] {
+                    b.put(Solid::new(d.light, [-half, half], [y, y + 2], [-proud - 4, 2]).fine().seen(NEAR));
+                }
+                if d.shade && o == 0 && proud == 0 && normal_band.is_some() && self.joined() && dress::clears(band[0], grade) {
                     dress::cloth(b, d.cloth, kind(STEEL, grey(11)), [-half, half], band[0], seed as u32);
                 }
                 if o == 0 {
-                    board = dress::board(b, &d, [-half, half], band, -2, fit.name(unit), seed as u32);
+                    board = dress::board(b, &d, [-half, half], band, -proud - 2, fit.name(unit), seed as u32);
                 }
             }
             if o > 0 {
                 // Behind a walk its own front is hidden by the posts to whoever comes along the street: the name is on the
                 // beam between them.
-                board = dress::board(b, &d, [-half, half], [over + 2, over + 18], -o - 1, fit.name(unit), seed as u32);
+                let top = (over + 18).min(l.cap);
+                board = dress::board(b, &d, [-half, half], [top - 16, top], -o - 1, fit.name(unit), seed as u32);
             }
             b.front([-half, half], [floor, over], 0, board);
         });
@@ -1593,12 +1645,20 @@ fn panes(w: i16) -> (i16, i16, i16) {
 }
 
 /// A front of glass on the pavement, its middle at 0. A shop's has a door in it that stands open.
-fn shop_front(b: &mut Builder, d: &Design, w: i16, h: i16, door: Option<i16>) -> u16 {
+/// `sill_rise` is how far the uphill sidewalk climbs above `floor` across this bay so the stall riser clears it (#3104).
+fn shop_front(b: &mut Builder, d: &Design, w: i16, h: i16, door: Option<i16>, sill_rise: i16) -> u16 {
     let d = *d;
-    b.part(format!("street front {w} {h} {} {} {door:?}", d.metal, d.trim), |b| {
-        let (s, bar) = (w / 2, rail_of(h));
+    let bar = rail_of(h);
+    let kick = if sill_rise > 0 {
+        (if h > 100 { 16 } else { 12 }).max(sill_rise + 12).min((bar - 14).max(12))
+    } else if h > 100 {
+        14
+    } else {
+        4
+    };
+    b.part(format!("street front {w} {h} {kick} {} {} {door:?}", d.metal, d.trim), |b| {
+        let s = w / 2;
         b.cut([-s, s], [0, h], [-1, THICK + 1]);
-        let kick = if h > 100 { 14 } else { 4 };
         b.put(Solid::new(d.trim, [-s, s], [0, kick], [2, THICK]).fine().seen(NEAR));
         b.put(Solid::new(d.metal, [-s, s], [kick, h], [5, 9]).fine().seen(NEAR));
         let (n, m, x) = panes(w);

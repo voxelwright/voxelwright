@@ -850,3 +850,360 @@ fn the_first_upright_round_a_corner_is_whole_in_great_cells() {
     }
     assert!(told > 10, "{told} fronts looked at");
 }
+
+/// Regression for #3104 (Vermont St, sf/2101_2848): when a building's longest street front sits downhill
+/// and a sloped side street climbs much higher (2.8..3.6 m above foot), uphill storefront bays must clear
+/// the local uphill sidewalk surface (bare-earth ground + 2-cell / 8 q pavement kerb top) with a full
+/// stall riser/kickplate and walkable doorway headroom while keeping the building's floor datum and
+/// styled 2nd-floor windows intact.
+#[test]
+fn sloped_side_street_storefronts_clear_uphill_sidewalk() {
+    let mut site = super::tests::corner();
+    site.style = HouseStyle::SteppedMasonry as u8;
+    site.trade = HouseTrade::Lobby as u8;
+    site.seed = 3_457_482_746;
+    let ring = Ring::new(vec![vec![
+        Corner { at: [4155, 1264], ground: 20, blind: 0, street: false },
+        Corner { at: [1, 1264], ground: 360, blind: 0, street: true },
+        Corner { at: [0, 124], ground: 282, blind: 0, street: false },
+        Corner { at: [574, 124], ground: 279, blind: 0, street: true },
+        Corner { at: [576, 0], ground: 206, blind: 0, street: true },
+        Corner { at: [4302, 0], ground: -1, blind: 0, street: true },
+        Corner { at: [4299, 891], ground: 37, blind: 0, street: true },
+        Corner { at: [4154, 891], ground: 40, blind: 0, street: true },
+    ]])
+    .expect("valid Vermont St outer ring");
+    site.form = Form::new(Look::default(), vec![ring], vec![Volume { ring: 0, usage: Use::Rooms, top: 243 }]).map(Into::into);
+    let h = make(&site);
+    assert_eq!(h.glass_from, 252, "building-wide floor datum must not shift off the downhill front");
+    assert_eq!(h.fronts.len(), 26, "Vermont St building must keep all 26 storefronts");
+    assert!(
+        h.fronts.iter().all(|f| f.board.is_some()),
+        "every storefront on Vermont St building 168990 must keep its fascia signboard ({}/{})",
+        h.fronts.iter().filter(|f| f.board.is_some()).count(),
+        h.fronts.len()
+    );
+    let fascia_fittings: Vec<_> = h.fittings.iter().filter(|f| f.sort == crate::fittings::Sort::Fascia).collect();
+    assert_eq!(
+        fascia_fittings.len(),
+        h.fronts.len(),
+        "every Vermont St storefront must emit a Fascia fitting"
+    );
+    let mut uphill_fronts = 0usize;
+    for (e, mid, o, f) in fronts_on(&site, &h) {
+        // Focus on the uphill Vermont St edge (ground 282..360 cm = 112.8..144 q).
+        if e.ground[0].max(e.ground[1]) < 120.0 {
+            continue;
+        }
+        uphill_fronts += 1;
+        assert!(f.board.is_some(), "uphill Vermont St storefront at mid={mid:.1} must retain its signboard");
+        let mid_pt = e.at(mid);
+        let fas = fascia_fittings
+            .iter()
+            .min_by(|a, b| {
+                let da = (a.at[0] - mid_pt[0]).hypot(a.at[2] - mid_pt[1]);
+                let db = (b.at[0] - mid_pt[0]).hypot(b.at[2] - mid_pt[1]);
+                da.total_cmp(&db)
+            })
+            .expect("matching uphill fascia fitting");
+        assert!(
+            fas.at[1] <= f32::from(h.glass_from),
+            "uphill signboard top {:.1} q must stay beneath 2nd-floor datum {} q",
+            fas.at[1],
+            h.glass_from
+        );
+        // Signboard face must sit clear of the projecting stone belt course (air in front, solid behind).
+        let board_mid_y = (fas.at[1] - f32::from(fas.size[1]) * 0.5) / Q;
+        let in_front = [(fas.at[0] - e.inward[0] * 3.0) / Q + h.origin[0], (fas.at[2] - e.inward[1] * 3.0) / Q + h.origin[1]];
+        let behind = [(fas.at[0] + e.inward[0] * 2.0) / Q + h.origin[0], (fas.at[2] + e.inward[1] * 2.0) / Q + h.origin[1]];
+        assert_eq!(
+            h.kind_at((in_front[0], in_front[1]), board_mid_y, 0.025),
+            0,
+            "uphill Vermont St signboard at mid={mid:.1} is buried behind the belt course (at={:?})",
+            fas.at
+        );
+        let back_k = h.kind_at((behind[0], behind[1]), board_mid_y, 0.025);
+        assert!(
+            back_k != 0 && !is_window(back_k),
+            "uphill Vermont St signboard at mid={mid:.1} must be backed by solid fascia/wall, got kind {back_k}"
+        );
+        let half = (f.glass.to[0] - f.glass.from[0]).hypot(f.glass.to[1] - f.glass.from[1]) * 0.5;
+        let bay_high = e.ground_at(mid - half).max(e.ground_at(mid + half));
+        // Walkable sidewalk surface sits 2 cells (8 q: bare-earth cell top + 1-cell pavement kerb) over DEM ground.
+        let sidewalk_high = bay_high + 8.0;
+        let floor = f.glass.y[0];
+        let over = f.glass.y[1];
+        assert!(
+            floor >= bay_high + 1.0 && (sidewalk_high - floor).abs() <= 8.0,
+            "storefront floor {floor} q must track uphill sidewalk {sidewalk_high:.1} q (bay_high={bay_high:.1} q)"
+        );
+        assert!(
+            over - floor >= 92.0,
+            "uphill storefront headroom {:.1} q < WAY_IN (92 q) at mid={mid:.1}",
+            over - floor
+        );
+        assert!(
+            over <= f32::from(h.glass_from - 16),
+            "uphill storefront top {over} q must stay beneath the 2nd-floor belt course ({} q)",
+            h.glass_from - 16
+        );
+        // Display window glass must stay at least 20 cm (8 q) above the uphill sidewalk across the entire bay.
+        for step in (-(half as i32) + 8..half as i32 - 8).step_by(8) {
+            let t = mid + step as f32;
+            let p = e.at(t);
+            let at = [0, 1].map(|k| (p[k] + e.inward[k] * (o + 7.0)) / Q + h.origin[k]);
+            for dy in [4.0, 8.0] {
+                let k_at_sw = h.kind_at((at[0], at[1]), (sidewalk_high + dy) / Q, 0.025);
+                assert!(
+                    !is_window(k_at_sw),
+                    "storefront glass dips within {dy:.0} q of uphill sidewalk at t={t:.1} (y={:.1} q, sidewalk={sidewalk_high:.1} q)",
+                    sidewalk_high + dy
+                );
+            }
+        }
+    }
+    assert!(uphill_fronts >= 5, "expected all 5 uphill Vermont St storefront bays, got {uphill_fronts}");
+}
+
+/// Regression for #3104 review Blocker 1: raising street floors for the sidewalk kerb must never blank
+/// low 1-storey flat (`189732`, 100 q) or sloped (`6854`, 116 q) shop buildings, nor exceed `conservative_reach`
+/// (`166775`, 128 q).
+#[test]
+fn low_flat_and_sloped_shops_keep_openings_and_reach() {
+    // House 189732: flat 1-storey building (roof clamped to ground + 100 q, 0 cm relief).
+    let mut flat = super::tests::corner();
+    flat.style = HouseStyle::SteppedMasonry as u8;
+    flat.trade = HouseTrade::Grocery as u8;
+    flat.seed = 2_360_484_816;
+    let ring = Ring::new(vec![vec![
+        Corner { at: [1575, 754], ground: 0, blind: 0, street: false },
+        Corner { at: [1523, 1144], ground: 0, blind: 0, street: false },
+        Corner { at: [1243, 1137], ground: 0, blind: 0, street: false },
+        Corner { at: [1248, 900], ground: 0, blind: 0, street: false },
+        Corner { at: [1067, 899], ground: 0, blind: 0, street: false },
+        Corner { at: [1075, 502], ground: 0, blind: 0, street: false },
+        Corner { at: [819, 503], ground: 0, blind: 0, street: false },
+        Corner { at: [817, 563], ground: 0, blind: 0, street: false },
+        Corner { at: [201, 566], ground: 0, blind: 0, street: false },
+        Corner { at: [212, 348], ground: 0, blind: 0, street: false },
+        Corner { at: [15, 352], ground: 0, blind: 0, street: false },
+        Corner { at: [0, 0], ground: 0, blind: 0, street: true },
+        Corner { at: [1570, 0], ground: 0, blind: 0, street: false },
+    ]])
+    .expect("valid flat low ring");
+    flat.form = Form::new(Look::default(), vec![ring], vec![Volume { ring: 0, usage: Use::Rooms, top: 10 }]).map(Into::into);
+    let h_flat = make(&flat);
+    assert_eq!(h_flat.fronts.len(), 9, "flat 100 q building must keep all 9 let storefronts");
+    assert!(h_flat.fronts.iter().all(|f| f.board.is_some()), "flat 100 q storefronts must keep their signboards");
+
+    // House 6854: sloped low 1-storey building (116 q high, 0..141 cm relief).
+    let mut sloped = super::tests::corner();
+    sloped.style = HouseStyle::BrickCommercial as u8;
+    sloped.trade = HouseTrade::Grocery as u8;
+    sloped.seed = 632_879_323;
+    let ring = Ring::new(vec![vec![
+        Corner { at: [244, 0], ground: 30, blind: 0, street: true },
+        Corner { at: [229, 197], ground: 141, blind: 0, street: true },
+        Corner { at: [6, 193], ground: 30, blind: 0, street: true },
+        Corner { at: [0, 0], ground: 0, blind: 0, street: true },
+    ]])
+    .expect("valid sloped low ring");
+    sloped.form = Form::new(Look::default(), vec![ring], vec![Volume { ring: 0, usage: Use::Rooms, top: 29 }]).map(Into::into);
+    let h_sloped = make(&sloped);
+    assert!(!h_sloped.fronts.is_empty(), "sloped low 116 q building must keep its storefront");
+
+    // House 166775: sloped 128 q building reclaiming frieze room must stay within conservative_reach.
+    let mut reach_site = super::tests::corner();
+    reach_site.style = HouseStyle::SteppedMasonry as u8;
+    reach_site.trade = HouseTrade::Grocery as u8;
+    reach_site.seed = 3_139_983_102;
+    let ring = Ring::new(vec![vec![
+        Corner { at: [88, 424], ground: 10, blind: 0, street: true },
+        Corner { at: [91, 339], ground: 17, blind: 0, street: true },
+        Corner { at: [142, 338], ground: 18, blind: 0, street: true },
+        Corner { at: [143, 239], ground: 29, blind: 0, street: true },
+        Corner { at: [0, 247], ground: 0, blind: 0, street: true },
+        Corner { at: [0, 0], ground: 20, blind: 0, street: true },
+        Corner { at: [392, 0], ground: 80, blind: 0, street: true },
+        Corner { at: [389, 338], ground: 60, blind: 0, street: true },
+        Corner { at: [719, 337], ground: 100, blind: 0, street: true },
+        Corner { at: [711, 442], ground: 94, blind: 59, street: false },
+    ]])
+    .expect("valid reach ring");
+    reach_site.form = Form::new(Look::default(), vec![ring], vec![Volume { ring: 0, usage: Use::Rooms, top: 32 }]).map(Into::into);
+    let h_reach = make(&reach_site);
+    let r = h_reach.reach();
+    let c = reach_site.conservative_reach(h_reach.origin, super::tuning::HouseTuning::DEFAULT);
+    assert!(
+        (0..3).all(|k| c[k] <= r[k] + 1e-3 && c[k + 3] >= r[k + 3] - 1e-3),
+        "reclaimed low storefronts exceeded conservative_reach: reach={r:?} conservative={c:?}"
+    );
+}
+
+/// Regression for #3104 review Blocker 2: a steep uphill street behind a downhill facade (`113133`, 21.9 m relief)
+/// must not shift the building's floor datum or restyle downhill upper-floor windows into stacked plain bands.
+#[test]
+fn steep_hillside_does_not_restyle_downhill_upper_storeys() {
+    let mut site = super::tests::corner();
+    site.style = HouseStyle::SteppedMasonry as u8;
+    site.trade = HouseTrade::Lobby as u8;
+    site.seed = 4_199_860_607;
+    let ring0 = Ring::new(vec![vec![
+        Corner { at: [0, 28], ground: 0, blind: 0, street: true },
+        Corner { at: [223, 28], ground: 52, blind: 0, street: true },
+        Corner { at: [227, 0], ground: 10, blind: 0, street: true },
+        Corner { at: [1561, 0], ground: 53, blind: 0, street: true },
+        Corner { at: [1569, 26], ground: 47, blind: 0, street: true },
+        Corner { at: [1788, 25], ground: 80, blind: 0, street: false },
+        Corner { at: [1794, 633], ground: 793, blind: 145, street: false },
+        Corner { at: [1800, 1309], ground: 1514, blind: 0, street: false },
+        Corner { at: [1801, 1373], ground: 1628, blind: 145, street: false },
+        Corner { at: [1805, 1848], ground: 2191, blind: 0, street: false },
+        Corner { at: [1444, 1849], ground: 2190, blind: 0, street: false },
+        Corner { at: [1424, 1874], ground: 2190, blind: 0, street: false },
+        Corner { at: [1006, 1851], ground: 2199, blind: 0, street: false },
+        Corner { at: [1006, 2394], ground: 2275, blind: 0, street: false },
+        Corner { at: [1391, 2392], ground: 2209, blind: 0, street: false },
+        Corner { at: [1392, 2931], ground: 2191, blind: 0, street: true },
+        Corner { at: [127, 2934], ground: 2010, blind: 0, street: false },
+        Corner { at: [94, 2021], ground: 1866, blind: 0, street: false },
+        Corner { at: [9, 2023], ground: 1860, blind: 0, street: false },
+        Corner { at: [2, 407], ground: 390, blind: 0, street: false },
+    ]])
+    .expect("valid steep ring0");
+    let ring1 = Ring::new(vec![vec![
+        Corner { at: [9, 2023], ground: 1860, blind: 0, street: false },
+        Corner { at: [5, 1214], ground: 1011, blind: 0, street: false },
+        Corner { at: [1799, 1200], ground: 1137, blind: 145, street: false },
+        Corner { at: [1800, 1312], ground: 1526, blind: 0, street: false },
+        Corner { at: [1801, 1372], ground: 1627, blind: 145, street: false },
+        Corner { at: [1805, 1848], ground: 2191, blind: 0, street: false },
+        Corner { at: [1444, 1849], ground: 2190, blind: 0, street: false },
+        Corner { at: [1068, 1854], ground: 2214, blind: 0, street: false },
+        Corner { at: [1006, 1851], ground: 2199, blind: 0, street: false },
+        Corner { at: [1006, 2394], ground: 2257, blind: 0, street: false },
+        Corner { at: [1021, 2932], ground: 2160, blind: 0, street: true },
+        Corner { at: [127, 2934], ground: 2010, blind: 0, street: false },
+        Corner { at: [94, 2021], ground: 1866, blind: 0, street: false },
+    ]])
+    .expect("valid steep ring1");
+    site.form = Form::new(
+        Look::default(),
+        vec![ring0, ring1],
+        vec![Volume { ring: 0, usage: Use::Rooms, top: 132 }, Volume { ring: 1, usage: Use::Rooms, top: 382 }],
+    )
+    .map(Into::into);
+    let h = make(&site);
+    assert_eq!(h.glass_from, 232, "downhill floor datum must stay at 232 q, not lift toward the 21.9 m uphill street");
+    assert_eq!(h.fronts.len(), 8, "downhill storefronts must remain intact without stacked extra bands");
+}
+
+/// Regression for #3104 review Finding 3: a lobby entrance on a sloped street (`23866`, 0.03..0.84 m across
+/// the bay) must take its threshold from the pavement at its own door (`mid`) rather than the bay's uphill end.
+#[test]
+fn sloped_lobby_entrance_sits_at_door_grade() {
+    let mut site = super::tests::corner();
+    site.style = HouseStyle::Edwardian as u8;
+    site.trade = HouseTrade::Grocery as u8;
+    site.seed = 4_154_671_067;
+    let ring = Ring::new(vec![vec![
+        Corner { at: [0, 0], ground: 3, blind: 0, street: true },
+        Corner { at: [308, 0], ground: 84, blind: 0, street: false },
+        Corner { at: [323, 192], ground: 105, blind: 0, street: false },
+        Corner { at: [19, 216], ground: 18, blind: 0, street: false },
+    ]])
+    .expect("valid sloped entrance ring");
+    site.form = Form::new(Look { storeys: 3, ..Look::default() }, vec![ring], vec![Volume { ring: 0, usage: Use::Rooms, top: 37 }]).map(Into::into);
+    let h = make(&site);
+    let e = site.form.as_ref().unwrap().rings[0].edges()[0];
+    let mut walkable = 0usize;
+    for t in (8..e.long as i32 - 8).step_by(8).map(|t| t as f32) {
+        let sw = e.ground_at(t) + 8.0;
+        let kd = |d: f32, y: f32| {
+            let p = e.at(t);
+            let p = [0, 1].map(|k| (p[k] + e.inward[k] * d) / Q + h.origin[k]);
+            h.kind_at((p[0], p[1]), y / Q, 0.05)
+        };
+        if (0..10).all(|d| (3..17).all(|y| kd(d as f32 * 4.0, sw + y as f32 * 4.0) == 0)) {
+            walkable += 1;
+        }
+    }
+    assert!(walkable >= 4, "sloped lobby entrance must remain walkable from door sidewalk grade, got {walkable} columns");
+}
+
+/// Regression for #3104 Round 2 review: clamping `cap` to `f.at(top_k + 1) - SLAB` dropped signboards on
+/// below-grade (`top_k < 0`) and merged (`top_k >= 1`) storeys (whose `under(top_k)` leaves a 14 q beam) as well
+/// as reclaimed fronts whose headers climb into the frieze. Every let storefront must retain a valid fascia
+/// signboard beneath the floor/deck above.
+#[test]
+fn below_grade_and_merged_storefronts_keep_signboards() {
+    // 1. Below-grade storefronts (`top_k == -1`, `high <= 130`): front street sits uphill (`ground = 550 cm = 220 q`),
+    // while a lower street edge drops below `f.ground - 80 q` (`ground = 200..220 cm = 80..88 q`), opening storey
+    // `k = -1` (`over = f.at(0) - SLAB - 14 = 194 q`, `high ~= 102 q <= 130 q`).
+    let mut below = super::tests::corner();
+    below.style = HouseStyle::PostwarGrid as u8;
+    below.trade = HouseTrade::Grocery as u8;
+    below.seed = 1_412_239_126;
+    let ring = Ring::new(vec![vec![
+        Corner { at: [0, 0], ground: 550, blind: 0, street: true },
+        Corner { at: [1440, 0], ground: 550, blind: 0, street: true },
+        Corner { at: [1420, 900], ground: 220, blind: 0, street: true },
+        Corner { at: [20, 900], ground: 200, blind: 0, street: true },
+    ]])
+    .expect("valid below-grade ring");
+    below.form = Form::new(Look::default(), vec![ring], vec![Volume { ring: 0, usage: Use::Rooms, top: 180 }]).map(Into::into);
+    let h_below = make(&below);
+    let below_fronts: Vec<_> = fronts_on(&below, &h_below)
+        .into_iter()
+        .filter(|(_, _, _, f)| f.glass.y[1] < f32::from(h_below.glass_from) - 160.0 && f.glass.y[1] - f.glass.y[0] <= 130.0)
+        .collect();
+    assert!(!below_fronts.is_empty(), "expected below-grade storefronts with high <= 130 q");
+    for (_, _, _, f) in &below_fronts {
+        assert!(
+            f.board.is_some(),
+            "below-grade storefront y={:.0}..{:.0} lost its fascia signboard",
+            f.glass.y[0],
+            f.glass.y[1]
+        );
+    }
+    assert_eq!(
+        h_below.fittings.iter().filter(|f| f.sort == crate::fittings::Sort::Fascia).count(),
+        h_below.fronts.len(),
+        "every storefront on below-grade sloped building must emit a Fascia fitting"
+    );
+
+    // 2. Merged uphill storeys (`top_k >= 1`, `high <= 130`): front street is downhill (`ground = 0`), while the
+    // uphill street climbs to `510..550 cm` (`204..220 q`) so `first` advances to `2` (`f.at(2) = 350 q`,
+    // `under(1) = 324 q`, `high ~= 100 q <= 130 q`).
+    let mut merged = super::tests::corner();
+    merged.style = HouseStyle::SteppedMasonry as u8;
+    merged.trade = HouseTrade::Lobby as u8;
+    merged.seed = 2_080_948_962;
+    let ring = Ring::new(vec![vec![
+        Corner { at: [0, 0], ground: 0, blind: 0, street: true },
+        Corner { at: [1440, 0], ground: 0, blind: 0, street: true },
+        Corner { at: [1420, 900], ground: 550, blind: 0, street: true },
+        Corner { at: [20, 900], ground: 510, blind: 0, street: true },
+    ]])
+    .expect("valid merged-storey ring");
+    merged.form = Form::new(Look::default(), vec![ring], vec![Volume { ring: 0, usage: Use::Rooms, top: 260 }]).map(Into::into);
+    let h_merged = make(&merged);
+    let merged_fronts: Vec<_> = fronts_on(&merged, &h_merged)
+        .into_iter()
+        .filter(|(_, _, _, f)| f.glass.y[1] > f32::from(h_merged.glass_from) && f.glass.y[1] - f.glass.y[0] <= 130.0)
+        .collect();
+    assert!(!merged_fronts.is_empty(), "expected merged uphill storefronts with high <= 130 q");
+    for (_, _, _, f) in &merged_fronts {
+        assert!(
+            f.board.is_some(),
+            "merged uphill storefront y={:.0}..{:.0} lost its fascia signboard",
+            f.glass.y[0],
+            f.glass.y[1]
+        );
+    }
+    assert_eq!(
+        h_merged.fittings.iter().filter(|f| f.sort == crate::fittings::Sort::Fascia).count(),
+        h_merged.fronts.len(),
+        "every storefront on merged-storey sloped building must emit a Fascia fitting"
+    );
+}
