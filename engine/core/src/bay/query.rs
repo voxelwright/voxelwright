@@ -1221,20 +1221,23 @@ impl Pack {
     pub(super) fn fixture_spans(&self, x: i32, z: i32, size: i32) -> Vec<FixtureSpan> {
         let mut spans = Vec::new();
         if size > 8 { return spans; }
-        let (has_platforms, suppress_legacy) = STATE.with(|st| state_with_ref(&st.kerbs, |k| {
-            (!k.platforms.is_empty(), k.platforms.covers_legacy(x, z))
-        }));
+        let mut suppress_legacy: Option<bool> = None;
         if !self.fixtures_near.is_empty() {
             let px = ((x-self.gx0)>>PATCH).clamp(0,self.pw-1);
             let pz = ((z-self.gz0)>>PATCH).clamp(0,self.pw-1);
             for &i in self.fixtures_near.get((pz * self.pw + px) as usize) {
                 let r = self.fixtures[i as usize];
                 if furniture::left_out(&r) { continue; }
-                if suppress_legacy && platforms::Platforms::is_legacy_platform_rod(&r) { continue; }
+                if platforms::Platforms::is_legacy_platform_rod(&r) {
+                    let hide = *suppress_legacy.get_or_insert_with(|| {
+                        STATE.with(|st| state_with_ref(&st.kerbs, |k| k.platforms.covers_legacy(x, z)))
+                    });
+                    if hide { continue; }
+                }
                 spans.extend(rod_span(r, x, z, size));
             }
         }
-        if has_platforms {
+        if STATE.with(|st| state_with_ref(&st.kerbs, |k| k.platforms.near_sized(x, z, size))) {
             let g = self.ground(x + size / 2, z + size / 2);
             STATE.with(|st| state_with_ref(&st.kerbs, |k| k.platforms.spans(x, z, g, size, &mut spans)));
         }

@@ -1,6 +1,7 @@
 """Regression checks for engine/bay/transit_platforms.py (#3193)."""
 
 import gzip
+import importlib.util
 import json
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from pyproj import Transformer
+from shapely.geometry import LineString, Polygon
 
 from transit_platforms import segments
 
@@ -95,6 +97,45 @@ class TransitPlatformsTest(unittest.TestCase):
             railings = [r for r in rods if r[7] == (12 | (10 << 8)) and r[1] > 102]
             self.assertGreater(len(concrete), 0)
             self.assertEqual(len(railings), 0, "center island between two tracks must not block boarding with guardrails")
+
+    def test_street_tags_trims_rail_gauge_open_lanes_and_crosswalk_guardrail_gaps(self):
+        spec = importlib.util.spec_from_file_location(
+            "street_tags", Path(__file__).resolve().parent.parent / "sf/street-tags.py"
+        )
+        st = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(st)
+        # Track runs N-S at x=100; road runs N-S at x=145.
+        tracks = [{"id": 1, "gauge": 1435, "line": [[100, 0], [100, 400]]}]
+        road_lines = [LineString([(145, 0), (145, 400)])]
+        lane_lines = [
+            LineString([(145, 0), (145, 400)]),  # lane right of platform 10
+            LineString([(315, 0), (315, 400)]),  # lane bisecting platform 20
+        ]
+        # Crosswalk crosses platform 10's guardrail at z=200.
+        crossing_lines = [LineString([(80, 200), (180, 200)])]
+        nodes = {
+            # Platform 10: x=[105..135] (5 cells from rail, 10 cells from lane -> trimmed to ~[109..130]), z=[50..350].
+            10: lonlat(105, 50), 11: lonlat(135, 50), 12: lonlat(135, 350), 13: lonlat(105, 350),
+            # Platform 20: x=[305..325] (bisected by lane at x=315 -> omitted), z=[50..250].
+            20: lonlat(305, 50), 21: lonlat(325, 50), 22: lonlat(325, 250), 23: lonlat(305, 250),
+        }
+        tracks.append({"id": 2, "gauge": 1435, "line": [[295, 0], [295, 400]]})
+        platform_ways = {
+            "10": ({"railway": "platform"}, [10, 11, 12, 13, 10]),
+            "20": ({"railway": "platform"}, [20, 21, 22, 23, 20]),
+        }
+        plats = st.extract_platforms(
+            platform_ways, nodes, tracks, road_lines, lane_lines=lane_lines, crossing_lines=crossing_lines
+        )
+        self.assertEqual([p["id"] for p in plats], [10], "bisected platform 20 must be omitted while platform 10 survives")
+        p10 = plats[0]
+        poly = Polygon(p10["poly"])
+        self.assertGreaterEqual(poly.distance(LineString(tracks[0]["line"])), 8.0, "deck must stay clear of active rail gauge")
+        self.assertGreaterEqual(poly.distance(lane_lines[0]), 13.0, "deck must stay clear of open traffic lane")
+        self.assertEqual(len(p10["guards"]), 2, "crosswalk at z=200 must split traffic guardrail into 2 segments with a gap")
+        for g in p10["guards"]:
+            gl = LineString([(g[0], g[1]), (g[2], g[3])])
+            self.assertGreaterEqual(gl.distance(crossing_lines[0]), 14.0, "guardrail must leave a crossing gap")
 
 
 if __name__ == "__main__":

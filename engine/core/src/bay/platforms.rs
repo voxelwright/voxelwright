@@ -48,11 +48,6 @@ pub(super) struct Platforms {
 }
 
 impl Platforms {
-    #[inline]
-    pub(super) fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
     /// Parses an optional `TP01` section at `bytes[*off..]`, advancing `*off`.
     /// Returns `Some(Default)` when no `TP01` header is present, and `None` on malformed bytes.
     pub(super) fn read(bytes: &[u8], off: &mut usize) -> Option<Self> {
@@ -235,6 +230,25 @@ impl Platforms {
         for &idx in self.bucket(x, z) {
             let p = &self.items[idx as usize];
             if x >= p.lo[0] - 2 && x <= p.hi[0] + 2 && z >= p.lo[1] - 2 && z <= p.hi[1] + 2 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// True if `(x + size / 2, z + size / 2)` lies within `size.max(2)` cells of any surveyed
+    /// transit platform AABB (O(1) bucket + AABB early-out before querying `Pack::ground`).
+    #[inline]
+    pub(super) fn near_sized(&self, x: i32, z: i32, size: i32) -> bool {
+        if size > 8 || self.items.is_empty() {
+            return false;
+        }
+        let cx = x + size / 2;
+        let cz = z + size / 2;
+        let pad = size.max(2);
+        for &idx in self.bucket(cx, cz) {
+            let p = &self.items[idx as usize];
+            if cx >= p.lo[0] - pad && cx <= p.hi[0] + pad && cz >= p.lo[1] - pad && cz <= p.hi[1] + pad {
                 return true;
             }
         }

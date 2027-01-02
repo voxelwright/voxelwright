@@ -8772,9 +8772,16 @@ fn transit_platforms_tp01_emit_raised_slab_safety_edge_guardrail_and_reject_malf
     //    - Legacy orphan post at (160, 150) is suppressed (air at g+8, not legacy steel).
     assert_eq!(kind_single(160, 108, 150), 0);
 
-    // 4. Car lane outside the island at (185, 150): completely clear asphalt road.
+    // 4. Car lane outside the island at (185, 150): completely clear asphalt road and AABB early-out skips it.
     assert_eq!(kind_single(185, 101, 150), 0);
     assert!(!solid_single(185, 101, 150));
+    STATE.with(|st| state_with_ref(&st.kerbs, |k| {
+        assert!(k.platforms.near_sized(150, 150, 1));
+        assert!(k.platforms.near_sized(164, 150, 1));
+        assert!(!k.platforms.near_sized(165, 150, 1));
+        assert!(!k.platforms.near_sized(185, 150, 1));
+        assert!(!k.platforms.near_sized(150, 150, 16));
+    }));
 
     // 5. Malformed TP01 payloads return -1 without panicking and leave existing platforms intact.
     for bad_tp in [

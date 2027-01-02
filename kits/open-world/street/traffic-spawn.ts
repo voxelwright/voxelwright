@@ -67,10 +67,12 @@ import {
   StreetMacro,
   alignParkedSlot,
   along,
+  isPlatformCell,
   offLine,
   onLine,
   onlyPolice,
   overlapsLiveVehicle,
+  overlapsPlatformFootprint,
   pickCivilianPaint,
   raceLineNear,
   standsOverKerb,
@@ -248,11 +250,11 @@ export function createTrafficSpawn(tc: TrafficShared) {
         if (gy <= -25) return false
         if (sy <= -1_000_000 && tc.o.land.feet_at(Math.round(cx), Math.round(cz)) - gy > 30) return false
         const refY = sy > -1_000_000 ? sy : (laneGy > -25 ? Math.min(laneGy, gy) : gy)
-        // Sweep the full lateral corridor from the current lane across `shift` so median barriers in between are never jumped.
+        // Sweep the full lateral corridor from the current lane across `shift` so median barriers and raised transit platforms are never mounted.
         for (let li = 0; li <= latSteps; li++) {
           const side = latLo + ((latHi - latLo) * li) / latSteps
           const sx = tc.W.x - tc.W.tz * side, sz = tc.W.z + tc.W.tx * side
-          if (isBarrierAt(sx, refY, sz)) return false
+          if (isBarrierAt(sx, refY, sz) || (sy <= -1_000_000 && isPlatformCell(tc.o.land, sx, sz))) return false
         }
       }
       remaining -= segSpan
@@ -686,6 +688,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
   /** Whether a kerb's slot is on the pavement: a car stood in one across a shop's door, and nobody on foot got in past it (#1924). A mapped lot is laid in what it is laid in. */
   const paved = (x: number, z: number) => tc.o.land.top_at?.(x, z) === PAVEMENT_TOP
   const onPavement = (s: Slot) => !s.mapped && paved(Math.round(s.x), Math.round(s.z))
+  const onPlatform = (x: number, z: number) => isPlatformCell(tc.o.land, x, z)
   const park = (eye: readonly number[], hour: number) => {
     const cars = carModels()
     if (!cars.length) return
@@ -732,7 +735,11 @@ export function createTrafficSpawn(tc: TrafficShared) {
                 const inner = unwrapLifecycle(existing.lifecycle)
                 if (inner.kind === 'parked') inner.fineGround = true
                 const eg = tc.o.land.ground_at(Math.round(s.x), Math.round(s.z))
-                if (eg <= -25 || Math.abs(existing.y + (existing.model.looks[0]?.low[1] ?? 0) - eg) > 8) {
+                if (
+                  eg <= -25
+                  || Math.abs(existing.y + (existing.model.looks[0]?.low[1] ?? 0) - eg) > 8
+                  || overlapsPlatformFootprint(onPlatform, s.x, s.z, s.yaw, existing.model.long, existing.model.wide)
+                ) {
                   tc.parked.delete(i)
                   tc.freeVehicle(existing)
                   if (eg > -25) tc.gone.add(i)
@@ -763,6 +770,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
             if (inLane(s.x, s.z, m.wide / 2) || carInTrack(s.x, s.z, s.yaw, m.long, m.wide)) { tc.gone.add(i); tc.inLanes++; continue }
             // (Its middle is on the road. Where the pavement comes out into the place, a side of it may not be: it stood there on two wheels.)
             if (!s.mapped && standsOverKerb(paved, s.x, s.z, s.yaw, m.long, m.wide)) { tc.gone.add(i); continue }
+            // Never place a parked car (mapped or curbside) on or clipping a raised transit boarding platform (#3193).
+            if (overlapsPlatformFootprint(onPlatform, s.x, s.z, s.yaw, m.long, m.wide)) { tc.gone.add(i); continue }
             spawnBudget--
             const c = tc.vehicles.alloc({
               id: tc.ids++, model: m, paint, kind: 'parked', seed: s.seed,

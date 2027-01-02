@@ -650,6 +650,58 @@ export function standsOverKerb(paved: (x: number, z: number) => boolean, x: numb
   return false
 }
 
+/**
+ * Whether column `(x, z)` sits on a raised surface transit boarding platform (`TP01`, #3193):
+ * `feet_at` rises at least 20 cm above ground (`3..=14` cells, excluding elevated bridge decks),
+ * backed by a solid concrete deck (`7`) at `g + 2` or steel guardrail (`12`) above it.
+ * Cheap O(1) `feet_at - ground_at` early-out avoids any `world_kind` sector build on normal roads.
+ */
+export function isPlatformCell(
+  land: {
+    ground_at(x: number, z: number): number
+    feet_at(x: number, z: number): number
+    world_kind(x: number, y: number, z: number): number
+  },
+  x: number,
+  z: number,
+): boolean {
+  const ix = Math.round(x), iz = Math.round(z)
+  const g = land.ground_at(ix, iz)
+  if (g <= -25) return false
+  const rise = land.feet_at(ix, iz) - g
+  if (rise < 3 || rise > 14) return false
+  const m2 = land.world_kind(ix, g + 2, iz) & 15
+  if (m2 === 7 || m2 === 12) return true
+  return (land.world_kind(ix, g + 7, iz) & 15) === 12
+}
+
+const PLATFORM_CLEAR = 2, PLATFORM_STEP = 5
+/**
+ * Whether a parked vehicle footprint centered at `(x, z)` (with `+PLATFORM_CLEAR` cell margin
+ * around bumper and sides) touches any raised transit boarding platform deck or guardrail (#3193).
+ */
+export function overlapsPlatformFootprint(
+  isPlatform: (x: number, z: number) => boolean,
+  x: number,
+  z: number,
+  yaw: number,
+  long: number,
+  wide: number,
+): boolean {
+  const hx = Math.cos(yaw), hz = Math.sin(yaw)
+  const side = wide / 2 + PLATFORM_CLEAR, end = long / 2 + PLATFORM_CLEAR
+  const rows = Math.max(2, Math.ceil((2 * side) / PLATFORM_STEP))
+  const looks = Math.max(2, Math.ceil((2 * end) / PLATFORM_STEP))
+  for (let i = 0; i <= rows; i++) {
+    const o = side - (2 * side * i) / rows
+    for (let k = 0; k <= looks; k++) {
+      const a = -end + (2 * end * k) / looks
+      if (isPlatform(x + hx * a - hz * o, z + hz * a + hx * o)) return true
+    }
+  }
+  return false
+}
+
 /** How far a place is from a line of x, z pairs (cells). */
 export function offLine(line: ArrayLike<number>, x: number, z: number): number {
   let best = Infinity
