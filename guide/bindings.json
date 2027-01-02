@@ -621,7 +621,7 @@
     ],
     "scripts/docs.ts": "lines:^const usage =|^const schema = ",
     "scripts/doc-coverage.ts": "lines:Docs-unchanged:\\[",
-    "scripts/hygiene.sh": "lines:^REPO=|^WORKTREES=|^fold_case\\(\\)|cannot check file times|^LOG=|^STALE_DAYS=|^GRACE_S=|^MIN_FREE_GIB=|^JUNK=|feature-450|^--dry-run\\)|^--install\\)",
+    "scripts/hygiene.sh": "lines:^REPO=|^WORKTREES=|^fold_case\\(\\)|cannot check file times|^LOG=|^STALE_DAYS=|^GRACE_S=|^BOOT_GRACE_S=|for file in HEAD index logs/HEAD|^MIN_FREE_GIB=|^JUNK=|feature-450|^--dry-run\\)|^--install\\)",
     "scripts/checks.ts": "checks",
     ".githooks/pre-push": "file"
   },
