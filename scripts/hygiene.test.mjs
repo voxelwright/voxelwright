@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -25,6 +25,10 @@ function fixture(t) {
   stub('osascript', 'exit 0')
   stub('df', 'printf "head\\ndisk 1000000000 0 900000000\\n"')
 
+  // Up for a day: a CI machine has often only just booted.
+  const uptime = join(root, 'uptime')
+  writeFileSync(uptime, '86400.00 86400.00\n')
+
   const env = {
     PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
     HOME: home,
@@ -38,6 +42,7 @@ function fixture(t) {
     GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
     VILLAGE_REPO: repo,
     VILLAGE_WORKTREES: trees,
+    VILLAGE_UPTIME_FILE: uptime,
   }
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   const commit = (cwd, file) => {
@@ -51,7 +56,8 @@ function fixture(t) {
   git(repo, 'push', '-q', 'origin', 'HEAD:main')
 
   return {
-    root, trees, env, git, stub,
+    root, trees, env, git, stub, uptime,
+    log: join(home, '.village', 'hygiene.log'),
     // A new branch at origin/main, so already merged.
     merged(name, parent = trees) {
       const path = join(parent, name)
@@ -66,19 +72,26 @@ function fixture(t) {
       return path
     },
     listed: () => git(repo, 'worktree', 'list', '--porcelain'),
-    run(args = [], extra = {}) {
+    run(args = [], extra = {}, status = 0) {
       const r = spawnSync('/bin/bash', [script, ...args], { cwd: root, env: { ...env, ...extra }, encoding: 'utf8' })
-      assert.equal(r.status, 0, r.stdout + r.stderr)
+      assert.equal(r.status, status, r.stdout + r.stderr)
       return r.stdout + r.stderr
     },
   }
 }
 
-// Sets the modification time of a directory and everything in it.
+// The git directory of one linked worktree.
+const gitDir = (path) => readFileSync(join(path, '.git'), 'utf8').trim().replace(/^gitdir: /, '')
+
+// Sets the modification time of a worktree, everything in it, and its own git state.
 function backdate(path, seconds) {
   const when = new Date(Date.now() - seconds * 1000)
   for (const entry of readdirSync(path, { recursive: true })) utimesSync(join(path, entry), when, when)
   utimesSync(path, when, when)
+  for (const name of ['HEAD', 'index', 'logs/HEAD']) {
+    const file = join(gitDir(path), name)
+    if (existsSync(file)) utimesSync(file, when, when)
+  }
 }
 
 test('a worktree changed in the last 2 hours is kept', (t) => {
@@ -205,6 +218,115 @@ test('a worktree a process is working in is kept', async (t) => {
   f.run()
   assert.ok(!existsSync(busy))
   assert.ok(!f.listed().includes(`worktree ${busy}\n`))
+})
+
+test('a file held open from outside keeps the worktree, without lsof on Linux', async (t) => {
+  const f = fixture(t)
+  const held = f.merged('held')
+  const idle = f.merged('idle')
+  backdate(held, 3 * HOUR)
+  backdate(idle, 3 * HOUR)
+  if (process.platform === 'linux') {
+    f.stub('lsof', `touch '${join(f.root, 'lsof-ran')}'`)
+    // What readlink does when a process ends during the scan.
+    f.stub('readlink', '/usr/bin/readlink "$@"\nexit 1')
+  }
+  const fd = openSync(join(held, 'first'), 'r')
+  const child = spawn('/bin/sleep', ['60'], { cwd: f.root, stdio: [fd, 'ignore', 'ignore'] })
+  closeSync(fd)
+  t.after(() => child.kill())
+  await once(child, 'spawn')
+
+  assert.match(f.run(), /^keep held: open in a running process$/m)
+  assert.ok(existsSync(held))
+  assert.ok(!existsSync(idle))
+  assert.ok(!existsSync(join(f.root, 'lsof-ran')))
+
+  child.kill()
+  await once(child, 'exit')
+  f.run()
+  assert.ok(!existsSync(held))
+})
+
+test('a recent checkout keeps a worktree whose files are old', (t) => {
+  const f = fixture(t)
+  const moved = f.merged('moved')
+  backdate(moved, 3 * HOUR)
+  f.git(moved, 'checkout', '-q', '--detach', 'origin/main')
+  assert.match(f.run(), /^keep moved: changed in the last 2h$/m)
+
+  // Each of the three files counts alone.
+  for (const name of ['HEAD', 'index', 'logs/HEAD']) {
+    backdate(moved, 3 * HOUR)
+    utimesSync(join(gitDir(moved), name), new Date(), new Date())
+    assert.match(f.run(), /^keep moved: changed in the last 2h$/m, name)
+  }
+  assert.ok(existsSync(moved))
+
+  // Shared git files do not count: they change whenever any worktree does.
+  backdate(moved, 3 * HOUR)
+  f.git(join(f.root, 'repo'), 'commit', '-q', '--allow-empty', '-m', 'elsewhere')
+  f.run()
+  assert.ok(!existsSync(moved))
+})
+
+test('no worktree is removed in the first 2 hours after a boot', (t) => {
+  const f = fixture(t)
+  const old = f.merged('old')
+  backdate(old, 3 * HOUR)
+  writeFileSync(f.uptime, '55.73 400.10\n')
+
+  const dry = f.run(['--dry-run'])
+  assert.match(dry, /^dry run: skipped worktree cleanup \(host booted 55s ago, grace 7200s\)$/m)
+  assert.match(dry, /^disk ok: /m)
+  assert.ok(!existsSync(f.log))
+
+  // Not even git runs: no fetch, no prune.
+  const ran = join(f.root, 'git-ran')
+  f.stub('git', `touch '${ran}'\nexit 1`)
+  assert.match(f.run(), /^disk ok: /m)
+  assert.match(readFileSync(f.log, 'utf8'), /^\S+ skipped worktree cleanup: host booted 55s ago \(grace 7200s\)\n$/)
+  assert.ok(!existsSync(ran))
+
+  // The disk check still decides the exit status.
+  f.stub('df', 'exit 1')
+  assert.match(f.run([], {}, 1), /disk check failed/)
+  f.stub('df', 'printf "head\\ndisk 1000000000 0 900000000\\n"')
+  rmSync(join(f.root, 'bin', 'git'))
+  assert.ok(existsSync(old))
+
+  writeFileSync(f.uptime, '7200.00 1.00\n')
+  f.run()
+  assert.ok(!existsSync(old))
+})
+
+test('the boot grace can be set or turned off, and an unknown uptime does not stop cleanup', (t) => {
+  const f = fixture(t)
+  backdate(f.merged('old'), 3 * HOUR)
+  const dry = (extra) => f.run(['--dry-run'], extra)
+  writeFileSync(f.uptime, '55.73 400.10\n')
+  assert.match(dry({ VILLAGE_BOOT_GRACE_S: '56' }), /skipped worktree cleanup .*grace 56s/)
+  assert.match(dry({ VILLAGE_BOOT_GRACE_S: '55' }), /^would remove old /m)
+  assert.match(dry({ VILLAGE_BOOT_GRACE_S: '0' }), /^would remove old /m)
+  for (const text of ['', 'soon\n', '-5.00 1.00\n']) {
+    writeFileSync(f.uptime, text)
+    assert.match(dry(), /^would remove old /m, JSON.stringify(text))
+  }
+  assert.match(dry({ VILLAGE_UPTIME_FILE: join(f.root, 'missing') }), /^would remove old /m)
+
+  for (const bad of ['-1', '2h', '1.5']) {
+    const out = f.run([], { VILLAGE_BOOT_GRACE_S: bad }, 2)
+    assert.match(out, /VILLAGE_BOOT_GRACE_S must be a whole number of seconds/)
+  }
+  assert.ok(existsSync(join(f.trees, 'old')))
+})
+
+test('the boot time is read from sysctl on macOS', (t) => {
+  const f = fixture(t)
+  f.stub('uname', 'echo Darwin')
+  f.stub('sysctl', `echo "{ sec = ${Math.floor(Date.now() / 1000) - 100}, usec = 999999 } Sat Jan  2 14:37:39 2027"`)
+  const out = f.run(['--dry-run'], { VILLAGE_UPTIME_FILE: undefined })
+  assert.match(out, /skipped worktree cleanup \(host booted 1\d\ds ago, grace 7200s\)/)
 })
 
 test('a locked detached worktree is kept (#377)', (t) => {
