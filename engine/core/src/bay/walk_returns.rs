@@ -182,7 +182,11 @@ impl Returns {
                 }
                 continue;
             }
-            if k.widths[k.polys[pi].0 as usize + si] < 16 {
+            let width = k.widths[k.polys[pi].0 as usize + si];
+            // DataSF leaves variable or widened blocks unmeasured (0).
+            // Skip only segments explicitly measured narrower than 1.6 m;
+            // unmeasured faces additionally verify a >= 9 m carriageway below.
+            if width != 0 && width < 16 {
                 continue;
             }
             let (u, v) = (e.nz, -e.nx);
@@ -204,11 +208,84 @@ impl Returns {
                 for (a, b, by) in spans.drain(..) {
                     let lo = (a - 35.).max(from);
                     let hi = (b + 35.).min(end);
+                    let run_len = hi - lo;
+                    if width == 0 {
+                        // Keep left and right taper blends local to each end on unmeasured
+                        // segments so a street boundary or tile-collar clip far down the block
+                        // cannot alter the opposite taper across a shared tile seam.
+                        let b_lo = 30_f32
+                            .min(a - lo - 2.)
+                            .max(1.6 * by)
+                            .min(run_len * 0.45);
+                        let b_hi = 30_f32
+                            .min(hi - b - 2.)
+                            .max(1.6 * by)
+                            .min(run_len * 0.45);
+                        let min_b = b_lo.min(b_hi);
+                        if min_b < by.max(5.) {
+                            continue;
+                        }
+                        if (b_lo - b_hi).abs() > 1e-3 && run_len >= 2.0 * b_lo.max(b_hi) + 2.0 {
+                            if b_lo > b_hi {
+                                let base_lo = lo + (b_lo - b_hi);
+                                result.runs.push(Return {
+                                    x: e.ax + base_lo * u,
+                                    z: e.az + base_lo * v,
+                                    u,
+                                    v,
+                                    len: hi - base_lo,
+                                    blend: b_hi,
+                                    shift: by,
+                                });
+                                result.runs.push(Return {
+                                    x: e.ax + lo * u,
+                                    z: e.az + lo * v,
+                                    u,
+                                    v,
+                                    len: 2.0 * b_lo + 2.0,
+                                    blend: b_lo,
+                                    shift: by,
+                                });
+                            } else {
+                                let base_hi = hi - (b_hi - b_lo);
+                                result.runs.push(Return {
+                                    x: e.ax + lo * u,
+                                    z: e.az + lo * v,
+                                    u,
+                                    v,
+                                    len: base_hi - lo,
+                                    blend: b_lo,
+                                    shift: by,
+                                });
+                                let sh_lo = hi - (2.0 * b_hi + 2.0);
+                                result.runs.push(Return {
+                                    x: e.ax + sh_lo * u,
+                                    z: e.az + sh_lo * v,
+                                    u,
+                                    v,
+                                    len: 2.0 * b_hi + 2.0,
+                                    blend: b_hi,
+                                    shift: by,
+                                });
+                            }
+                            continue;
+                        }
+                        result.runs.push(Return {
+                            x: e.ax + lo * u,
+                            z: e.az + lo * v,
+                            u,
+                            v,
+                            len: run_len,
+                            blend: min_b,
+                            shift: by,
+                        });
+                        continue;
+                    }
                     let blend = 30_f32
                         .min(a - lo - 2.)
                         .min(hi - b - 2.)
                         .max(1.6 * by)
-                        .min((hi - lo) * 0.45);
+                        .min(run_len * 0.45);
                     if blend < by.max(5.) {
                         continue;
                     }
@@ -217,11 +294,61 @@ impl Returns {
                         z: e.az + lo * v,
                         u,
                         v,
-                        len: hi - lo,
+                        len: run_len,
                         blend,
                         shift: by,
                     });
                 }
+            };
+            // On unmeasured wide faces (`width == 0`), collect contiguous clear stations and
+            // bridge short recesses (`<= 6.5 m`, strictly within the 7.0 m tile-seam overlap)
+            // via 1D morphological closing so tile seams agree deterministically while avoiding
+            // scalloped curb step-outs between neighboring pinched storefronts.
+            // Keep per-tile raster & building probes within `UNMEASURED_RASTER_MAX = 60` cells
+            // (`60 + KERB_REACH(18) = 78 < 80` tile collar; `in_building(..., 4.0)` stops at 56 so
+            // `56 + 4 = 60`) and verify the full `9.0 m` (`90`-cell) carriageway against the
+            // tile-independent global `Kerbs` index so adjacent tiles never disagree across seams.
+            const UNMEASURED_GAP_STATIONS: usize = 13; // 13 * 5 = 65 cells (6.5 m < 70-cell overlap)
+            const UNMEASURED_RASTER_MAX: i32 = 60;
+            const UNMEASURED_BLDG_MAX: i32 = 56;
+            const UNMEASURED_KERB_MAX: i32 = 90;
+            let mut unmeasured = Vec::<(f32, f32)>::new();
+            let mut trailing_zeros = 0usize;
+            let flush_unmeasured = |end: f32,
+                                    from: f32,
+                                    unmeasured: &mut Vec<(f32, f32)>,
+                                    spans: &mut Vec<(f32, f32, f32)>,
+                                    finish: &mut dyn FnMut(f32, f32, &mut Vec<(f32, f32, f32)>)| {
+                let n = unmeasured.len();
+                if n > 0 {
+                    for i in 0..n {
+                        let (s, raw_i) = unmeasured[i];
+                        let mut rmax = [0.0f32; UNMEASURED_GAP_STATIONS + 1];
+                        let rlim = UNMEASURED_GAP_STATIONS.min(n - 1 - i);
+                        for k in 1..=rlim {
+                            rmax[k] = rmax[k - 1].max(unmeasured[i + k].1);
+                        }
+                        let mut by = raw_i;
+                        let mut lmax = 0.0f32;
+                        for d in 1..=UNMEASURED_GAP_STATIONS.min(i) {
+                            lmax = lmax.max(unmeasured[i - d].1);
+                            by = by.max(lmax.min(rmax[(UNMEASURED_GAP_STATIONS - d).min(rlim)]));
+                        }
+                        if by <= 0. {
+                            continue;
+                        }
+                        if let Some((_, span_end, _)) = spans
+                            .last_mut()
+                            .filter(|(_, b, h)| s - *b <= 12. && *h == by)
+                        {
+                            *span_end = s;
+                        } else {
+                            spans.push((s, s, by));
+                        }
+                    }
+                    unmeasured.clear();
+                }
+                finish(end, from, spans);
             };
             for station in 1..(len / 5.) as i32 {
                 let s = station as f32 * 5.;
@@ -231,6 +358,108 @@ impl Returns {
                     || z < p.gz0 - 70
                     || z > p.gz0 + side + 70
                 {
+                    if width == 0 && !unmeasured.is_empty() {
+                        flush_unmeasured(len, start, &mut unmeasured, &mut spans, &mut finish);
+                        trailing_zeros = 0;
+                    }
+                    continue;
+                }
+                let (wx, wz) = at(s, 10.);
+                if width == 0 {
+                    // If the walk sample or the shared-collar road endpoints lie outside this
+                    // tile's raster, treat the station as collar-clipped rather than a street
+                    // obstruction so diagonal kerbs never synthesize a phantom end wall.
+                    let (nx, nz) = at(s, -8.);
+                    let (fx, fz) = at(s, -(UNMEASURED_RASTER_MAX as f32));
+                    if p.cell(wx, wz).is_none() || p.cell(nx, nz).is_none() || p.cell(fx, fz).is_none()
+                    {
+                        if !unmeasured.is_empty() {
+                            flush_unmeasured(len, start, &mut unmeasured, &mut spans, &mut finish);
+                            trailing_zeros = 0;
+                        }
+                        continue;
+                    }
+                    let clear_cell = |qx: i32, qz: i32| {
+                        if p.building_inside(qx, qz).is_some() {
+                            return false;
+                        }
+                        p.cell(qx, qz).is_some_and(|i| {
+                            p.class[i] & (7 | STEPS) == ROAD
+                                || p.is_restored_sidewalk(i)
+                                || (p.class[i] & (7 | STEPS) == PAVEMENT
+                                    && p.resolve_kerb_global(k, qx, qz).is_some_and(|d| d < 0.))
+                        })
+                    };
+                    // Verify carriageway width unconditionally before checking `outline_idx` so
+                    // `start` never depends on whether `unmeasured` already held stations before
+                    // a neighbor tile's collar began.
+                    let clear_wide = |d: i32| {
+                        let (qx, qz) = at(s, -(d as f32));
+                        if k.signed_distance(qx as f32 + 0.5, qz as f32 + 0.5)
+                            .is_some_and(|sd| sd >= 0.)
+                        {
+                            return false;
+                        }
+                        if d <= UNMEASURED_RASTER_MAX {
+                            if !clear_cell(qx, qz) {
+                                return false;
+                            }
+                            if (16..=UNMEASURED_BLDG_MAX).contains(&d) && p.in_building(qx, qz, 4.0)
+                            {
+                                return false;
+                            }
+                        }
+                        true
+                    };
+                    let (bx, bz) = at(s, -4.);
+                    let span_ok = p.cell(wx, wz).is_some_and(|i| p.class[i] & 7 == PAVEMENT)
+                        && clear_cell(nx, nz)
+                        && p.building_inside(bx, bz).is_none()
+                        && (12..=88)
+                            .step_by(4)
+                            .chain([UNMEASURED_RASTER_MAX, UNMEASURED_KERB_MAX])
+                            .all(clear_wide);
+                    if !span_ok {
+                        flush_unmeasured(s - 3., start, &mut unmeasured, &mut spans, &mut finish);
+                        trailing_zeros = 0;
+                        start = s + 3.;
+                        continue;
+                    }
+                    let needed = match p.outline_idx(wx, wz, true) {
+                        Some((_, q)) if q.inside || q.far <= 3.5 => {
+                            let mut depth = 6.0 + if q.inside { q.far } else { -q.far };
+                            // On unmeasured wide blocks where the curb hugs the storefronts, a narrow
+                            // projecting bay can put a side wall closer to d = 10 than the street front;
+                            // probing closer to the curb tightens the lower bound (`d_wall <= d - q.far`).
+                            if q.inside {
+                                for d in [0.0f32, 3.0, 6.0] {
+                                    let (px, pz) = at(s, d);
+                                    if let Some((_, qd)) = p.outline_idx(px, pz, true) && qd.inside
+                                    {
+                                        depth = depth.max(16.0 - d + qd.far);
+                                    }
+                                }
+                            }
+                            depth.ceil().clamp(4., 16.)
+                        }
+                        _ if !unmeasured.is_empty() => 0.,
+                        _ => continue,
+                    };
+                    let by = if needed > 0. {
+                        (needed / 2.).ceil() * 2.
+                    } else {
+                        0.
+                    };
+                    unmeasured.push((s, by));
+                    if by == 0. {
+                        trailing_zeros += 1;
+                        if trailing_zeros > UNMEASURED_GAP_STATIONS {
+                            flush_unmeasured(len, start, &mut unmeasured, &mut spans, &mut finish);
+                            trailing_zeros = 0;
+                        }
+                    } else {
+                        trailing_zeros = 0;
+                    }
                     continue;
                 }
                 let clear = |d: f32| {
@@ -242,7 +471,6 @@ impl Returns {
                                 && p.resolve_kerb_global(k, x, z).is_some_and(|d| d < 0.))
                     })
                 };
-                let (wx, wz) = at(s, 10.);
                 if !p.cell(wx, wz).is_some_and(|i| p.class[i] & 7 == PAVEMENT)
                     || !clear(8.)
                     || !clear(67.)
@@ -265,10 +493,9 @@ impl Returns {
                 };
                 let needed = match p.outline_idx(wx, wz, true) {
                     Some((_, q)) if q.far <= 6. && post_or_tree(p, tx, tz) && beside(25.) => 14.,
-                    Some((_, q)) if q.inside || q.far <= 3.5 => (6.0
-                        + if q.inside { q.far } else { -q.far })
-                    .ceil()
-                    .clamp(4., 16.),
+                    Some((_, q)) if q.inside || q.far <= 3.5 => {
+                        (6.0 + if q.inside { q.far } else { -q.far }).ceil().clamp(4., 16.)
+                    }
                     _ if post_or_tree(p, wx, wz) && beside(14.) => 9.,
                     _ => continue,
                 };
@@ -289,7 +516,11 @@ impl Returns {
                     spans.push((s, s, by));
                 }
             }
-            finish(len, start, &mut spans);
+            if width == 0 {
+                flush_unmeasured(len, start, &mut unmeasured, &mut spans, &mut finish);
+            } else {
+                finish(len, start, &mut spans);
+            }
         }
         result.index(p);
         result
