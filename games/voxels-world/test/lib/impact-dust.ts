@@ -1,6 +1,7 @@
 // The dust of a powered run's breaks on the page's own puffs, over a stand-in GPU device, and how much of the picture it hides (#2969).
 // Three breaks of the saved line: where the eye and the runner were (every 50 ms), and the cells that went, by the core's own lumps.
 // Places are in cells from `BASE`. Used by `impact-dust.test.ts`.
+import type { Crumbs } from '../../../../engine/page/crumbs.ts'
 import { puffs, type Puffs } from '../../../../engine/page/puffs.ts'
 import { emitToldDustEffects } from '../../places/sf/main/physics-mover-effects.ts'
 
@@ -10,8 +11,8 @@ export type DustRow = Args[0][number]
 export type StruckRow = NonNullable<Args[7]>[number]
 /** What one answer of the mover tells, `after` seconds from the first. */
 export interface Answer { after: number; dust: DustRow[]; struck: StruckRow[] }
-/** `views`: ms, eye, yaw, where the runner is drawn (their soles). */
-export interface Break { name: string; views: number[][]; answers: Answer[]; depth: number }
+/** `views`: ms, eye, yaw, where the runner is drawn (their soles). `slant`: how far the wall is turned from square to the run; `turned`: they steer after it. */
+export interface Break { name: string; views: number[][]; answers: Answer[]; depth: number; slant?: number; turned?: boolean }
 
 export const BASE: P3 = [509152, 0, 706884]
 const PITCH = -0.12, TAN_HALF = Math.tan((75 * Math.PI) / 360), ASPECT = 16 / 9
@@ -45,6 +46,27 @@ export const TORN: Break = {
   ...BREAKS[1], name: 'torn partition',
   answers: [{ ...BREAKS[1].answers[0], dust: [...BREAKS[1].answers[0].dust, ...dustRows(Array.from({ length: 12 }, (_, i) =>
     [274, 156 + (i % 6) * 4.5, -21.3 + (i < 6 ? -1 : 1) * (5 + (i % 5)), 9, 20 + (i * 40) / 11]))] }],
+}
+
+/** `x` and `z` turned by `by` radians, as a yaw turns. */
+const swing = (x: number, z: number, by: number): [number, number] => [x * Math.cos(by) - z * Math.sin(by), x * Math.sin(by) + z * Math.cos(by)]
+/** The same run into a wall that stands at a slant: all the core tells of it is turned about where they met it, `way` (the wall's own face) too. */
+export function slanted(b: Break, degrees: number): Break {
+  const by = (degrees * Math.PI) / 180, hit = b.answers[0].struck[0].at
+  const about = (p: P3): P3 => { const [x, z] = swing(p[0] - hit[0], p[2] - hit[2], by); return [hit[0] + x, p[1], hit[2] + z] }
+  const face = (w: P3): P3 => { const [x, z] = swing(w[0], w[2], by); return [x, w[1], z] }
+  return { ...b, name: `${b.name}, ${degrees} degrees off square`, slant: by, answers: b.answers.map((a) => ({ ...a, dust: a.dust.map((d) => ({ ...d, at: about(d.at) })), struck: a.struck.map((s) => ({ ...s, way: face(s.way) })) })) }
+}
+/** The same break, and the runner and the eye behind them turn by `degrees` in the tenth of a second after it. */
+export function steered(b: Break, degrees: number): Break {
+  const all = (degrees * Math.PI) / 180, at = (ms: number) => all * smooth(0, 100, ms)
+  let [x, z] = [b.views[0][5], b.views[0][7]]
+  const views = b.views.map((v, i) => {
+    const was = b.views[i - 1] ?? v, by = at(v[0]), [dx, dz] = swing(v[5] - was[5], v[7] - was[7], (at(was[0]) + by) / 2), [ex, ez] = swing(v[1] - v[5], v[3] - v[7], by)
+    x += dx; z += dz
+    return [v[0], x + ex, v[2], z + ez, v[4] + by, x, v[6], z]
+  })
+  return { ...b, name: `${b.name}, then ${degrees} degrees to the side`, turned: true, views }
 }
 
 /** A WebGPU device that accepts everything and keeps what is written to its buffers. */
@@ -96,6 +118,16 @@ export function drawn(smoke: Puffs, view: View): Drawn[] {
   for (let o = 0; o + 12 <= w.length; o += 12) out.push({ at: [w[o] + anchor[0], w[o + 1] + anchor[1], w[o + 2] + anchor[2]], r: w[o + 3], colour: [w[o + 4], w[o + 5], w[o + 6]], cover: w[o + 7], age: w[o + 10] })
   return out
 }
+/** What the debris makes of a throw, as the GPU is told it: from where, and how fast. */
+export function made(debris: Crumbs, throws: () => void): { at: P3; vel: P3 }[] {
+  const view = { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 1 }, out: { at: P3; vel: P3 }[] = []
+  throws()
+  writes.length = 0
+  debris.prepare(stub('encoder'), { depth: stub('depth'), size: [1280, 720], format: 'rgba16float' } as never, view as never)
+  const w = writes[0]
+  for (let o = 0; o + 16 <= w.length; o += 16) out.push({ at: [w[o], w[o + 1], w[o + 2]], vel: [w[o + 8], w[o + 9], w[o + 10]] })
+  return out
+}
 /** How thick a puff is at its middle now: the shader's own fade over its life. */
 export const thick = (p: Drawn): number => p.cover * smooth(0, 0.06, p.age) * (1 - smooth(0.55, 1, p.age))
 /** How much a puff hides of a thing at `to`, by the shader's rules (`puffs.ts`, with its noise at its mean). */
@@ -127,12 +159,16 @@ export function runnerPlaces(view: View): P3[] {
 }
 /** The way ahead: the floor and the air over it 12 to 60 cells past the runner; while the eye is outside, only what it sees through the hole. */
 export function routePlaces(b: Break, view: View): P3[] {
-  const out: P3[] = [], wall = b.depth + BASE[0], hole = b.answers[0].struck[0].at, [fx, fz] = [Math.sin(1.491), -Math.cos(1.491)]
+  const out: P3[] = [], hole = b.answers[0].struck[0].at, heading = b.turned ? Math.atan2(view.forward[0], -view.forward[2]) : 1.491, [fx, fz] = [Math.sin(heading), -Math.cos(heading)]
+  const slant = b.slant ?? 0, [nx, nz] = swing(1, 0, slant), deep = b.depth + BASE[0] - hole[0]
+  const past = (p: readonly number[]): number => (p[0] - hole[0]) * nx + (p[2] - hole[2]) * nz - deep
   for (const on of [12, 20, 30, 45, 60]) for (let u = 0; u <= 20; u += 2) for (let s = -6; s <= 6; s++) {
     const at: P3 = [view.runner[0] + fx * on - fz * s, view.runner[1] + u, view.runner[2] + fz * on + fx * s]
-    if (view.eye[0] < wall) {
-      const k = (wall - view.eye[0]) / (at[0] - view.eye[0]), y = view.eye[1] + (at[1] - view.eye[1]) * k, z = view.eye[2] + (at[2] - view.eye[2]) * k
-      if (Math.abs(z - hole[2]) > 3.5 || y < hole[1] - 10 || y > hole[1] + 10) continue
+    if (past(view.eye) < 0) {
+      // (Their way through a wall at a slant is off its foot point, and wider along it.)
+      const k = past(view.eye) / (past(view.eye) - past(at)), y = view.eye[1] + (at[1] - view.eye[1]) * k
+      const along = (view.eye[0] + (at[0] - view.eye[0]) * k - hole[0]) * -nz + (view.eye[2] + (at[2] - view.eye[2]) * k - hole[2]) * nx
+      if (Math.abs(along + deep * Math.tan(slant)) > 3.5 / Math.cos(slant) || y < hole[1] - 10 || y > hole[1] + 10) continue
     }
     out.push(at)
   }
