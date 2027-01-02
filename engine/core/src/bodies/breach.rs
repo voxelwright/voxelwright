@@ -827,10 +827,16 @@ impl Bodies {
             let left = CRASH_LUMPS.saturating_sub(spent);
             // (As far up as that may be, if anything stands on it.)
             let over = if topped { OVER } else { ROUND };
-            // (Under a tear nothing is asked: it took nothing from under the floor, and a floor looked at so far to all sides
-            // was found to carry less than it does.)
-            let under = if torn.is_some() { 0 } else { ROUND };
-            let (wide, below) = ((hi[0] - lo[0]).max(hi[2] - lo[2]) + 1 + 2 * ROUND, hi[1] - lo[1] + 1 + under);
+            if torn.is_some() && self.support_jobs.is_empty() {
+                // As far round it as round an opening, and no farther in front of the wall and behind it: a box as deep as a tear is
+                // wide let a table's top go that had hung there on its own. Nothing under it is asked, for it took nothing from
+                // there, and a floor looked at so far to all sides was found to carry less than it does.
+                let low = [lo[0] - ROUND, lo[1], lo[2] - ROUND];
+                let size = [hi[0] - lo[0] + 1 + 2 * ROUND, hi[1] - lo[1] + 1 + over, hi[2] - lo[2] + 1 + 2 * ROUND].map(|s| s as usize);
+                self.release_from(low, size, ([(lo[0] + hi[0]) / 2, hi[1] + 1, (lo[2] + hi[2]) / 2], 0), left, 0);
+                continue;
+            }
+            let (wide, below) = ((hi[0] - lo[0]).max(hi[2] - lo[2]) + 1 + 2 * ROUND, hi[1] - lo[1] + 1 + if torn.is_some() { 0 } else { ROUND });
             let size = [wide, (below + over).max(2 * below), wide].map(|s| s as usize);
             self.release_box_below_tagged([(lo[0] + hi[0]) / 2, hi[1] + 1, (lo[2] + hi[2]) / 2], 0, size, below, left, 0);
         }

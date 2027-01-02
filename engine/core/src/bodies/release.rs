@@ -639,6 +639,11 @@ impl Bodies {
         };
         let side = size[0];
         let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
+        self.release_from(low, size, (at, radius), max_bodies, crush_tag)
+    }
+
+    /// What nothing holds up in the box of `size` from `low` on comes loose, at once.
+    pub(super) fn release_from(&mut self, low: [i32; 3], size: [usize; 3], (at, radius): ([i32; 3], i32), max_bodies: usize, crush_tag: u32) -> usize {
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
         super::stats::tally(|t| t.sync_releases += 1);
         super::stats::tally(|t| t.sync_cells = t.sync_cells.saturating_add(super::stats::count(size[0] * size[1] * size[2])));

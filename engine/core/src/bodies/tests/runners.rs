@@ -2,7 +2,7 @@
 //! or of concrete or steel, stops them as it stops anyone, and so does everything when they were given none.
 use super::*;
 use crate::kinds::{PLASTER, STEEL};
-use living::tests::{level, person, run, spot, the};
+use living::tests::{level, person, records, run, spot, the};
 
 /// The road of `level` is under this height, and the runner's line along it.
 const FLOOR: i32 = 2400;
@@ -357,7 +357,7 @@ fn a_piece_meets_who_broke_it_out_once_it_has_had_its_time() {
 fn the_floor_under_a_partition_is_never_cut() {
     let storey = FLOOR + 30;
     let row = |x: std::ops::Range<i32>, y: std::ops::Range<i32>, z: std::ops::Range<i32>, stuff| y.flat_map(|y| z.clone().map(move |z| (y, z))).map(|(y, z)| Run { x0: x.start, x1: x.end, y, z, kind: kind(stuff, OWN) }).collect::<Vec<_>>();
-    for seam in 0..4 {
+    for (seam, tears) in [(0, false), (1, false), (2, false), (3, false), (0, true), (1, true)] {
         let slab = |x| row(x, storey - 2..storey, LINE - 11..LINE + 12, WOOD);
         let plank = slab(FIRST..FIRST + 2);
         let walls = [LINE - 14, LINE + 12].map(|z| row(FIRST - 60..FIRST + 100, FLOOR..storey + 24, z..z + 3, CONCRETE)).concat();
@@ -368,6 +368,10 @@ fn the_floor_under_a_partition_is_never_cut() {
         bodies.ground.push(sorted(&[&scene, &partition]), false, None);
         let id = person(&mut bodies, [FIRST - 34, storey + 3, LINE - 1], SPRINT);
         assert!(bodies.smash(id, STRONG));
+        if tears {
+            ground::WORLDS_OWN.with(|n| n.set(bodies.ground.edits.len() as u32));
+            assert!(bodies.rupture(id, true));
+        }
         run(&mut bodies, 1.0, id, [0.0; 3]);
         let from = spot(&bodies, id);
         let mut ran = Ran { bodies, id, from, way: Vec::new(), air: 0, jolt: 0.0 };
@@ -380,6 +384,10 @@ fn the_floor_under_a_partition_is_never_cut() {
         }
         let stub = row(FIRST..FIRST + 2, storey..storey + 19, LINE - 2..LINE + 3, 0);
         assert_eq!(ran.stand(&stub), 0, "{seam} cells of gap: and no stub of the partition is left on it");
+        if tears {
+            assert!(lost(&mut ran, &partition) > 250, "{seam} cells of gap: it is torn");
+            assert_eq!(lost(&mut ran, &scene), 0, "{seam} cells of gap: and the floor under it is whole");
+        }
     }
 }
 
@@ -848,4 +856,46 @@ fn a_tear_is_asked_for_with_every_strength() {
     ran.on(0.0, 120);
     assert_eq!(gone(&mut ran, &walls).len(), cut);
     assert!(ran.bodies.smash(ran.id, 0.0) && !ran.bodies.rupture(ran.id, true) && !ran.bodies.rupture(9999, true));
+}
+
+/// However much comes down, a break is told once, as it is without a tear: sound and dust are made of that.
+#[test]
+fn a_break_with_a_tear_is_told_once() {
+    let walls = [wall(FIRST, 2, PLASTER), wall(SECOND, 1, BRICK)].concat();
+    let told = |tears: bool| {
+        let mut ran = sprint(&walls, STRONG, 0.0, SPRINT, 1);
+        assert!(!tears || ran.bodies.rupture(ran.id, true));
+        let mut told: Vec<Vec<u32>> = Vec::new();
+        for _ in 0..240 {
+            ran.on(0.0, 1);
+            told.extend(records(&ran.bodies.out, STRUCK).iter().filter(|r| r[0] == ran.id && r[1] == 0).map(|r| r.to_vec()));
+        }
+        assert_eq!(ran.bodies.smashed(ran.id), 2);
+        told
+    };
+    let (plain, torn) = (told(false), told(true));
+    assert_eq!(plain.len(), 2, "{plain:?}");
+    assert!(plain == torn, "{plain:?} {torn:?}");
+}
+
+/// What hung there on its own before the break, and not over the tear, hangs there after it: only what the tear held is asked.
+#[test]
+fn what_hung_before_a_torn_wall_still_hangs() {
+    let walls = wall(FIRST, 2, PLASTER);
+    let shelf = above(block(FIRST - 17..FIRST - 14, 14, LINE + 8..LINE + 12, WOOD), 12);
+    let mut ran = ruptured(&[walls.clone(), shelf.clone()].concat(), true, 120);
+    assert!(gone(&mut ran, &walls).len() > 250, "the wall is torn");
+    assert_eq!(ran.stand(&shelf), 24);
+}
+
+/// And what it did hold comes down: a beam that lay on the wall over the tear.
+#[test]
+fn what_stood_on_the_torn_wall_falls() {
+    let walls = block(FIRST..FIRST + 2, 22, LINE - 40..LINE + 40, PLASTER);
+    let beam = above(block(FIRST..FIRST + 2, 23, LINE - 4..LINE + 1, STEEL), 22);
+    let all = [walls, beam.clone()].concat();
+    assert_eq!(ruptured(&all, false, 120).stand(&beam), 10, "it lies over the opening");
+    let mut ran = ruptured(&all, true, 120);
+    assert_eq!(ran.stand(&beam), 0);
+    assert!(ran.end()[0] > FIRST as f32 + 20.0, "and they are through: {:?}", ran.end());
 }
