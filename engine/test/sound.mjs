@@ -194,10 +194,11 @@ console.log('What a powered runner breaks is heard as what it is made of (#2969)
   const asked = (how, file = boom.files[0], seconds = 2.2) => onPage(file, seconds, async (context, made) => {
     const player = createAiAudio(context, { manifestUrl: 'http://here/manifest.json', initialMode: 'ai' })
     await player.ready
+    const had = made.gains.length
     let played = false
     for (let i = 0; i < 100 && !played; i++) { played = player.playSfx('world_boom', { gain: 0.88, pan: 0, lp: 0, when: 0, bus: 0, size: 1, force: 1, ...how }); if (!played) await new Promise((done) => setTimeout(done, 1)) }
     const rate = made.sources.at(-1).playbackRate.value
-    return { played, rate, ends: seconds / rate, events: made.gains.map((g) => g.gain.events).find((e) => e.length) ?? [] }
+    return { played, rate, level: made.gains.find((g, i) => i >= had && g.gain.value !== 1)?.gain.value ?? 1, ends: seconds / rate, events: made.gains.map((g) => g.gain.events).find((e) => e.length) ?? [] }
   })
   const through = async ({ size, force, dur, fade }, file) => {
     const { rate, events: [from, to] } = await asked({ size, force, dur, fade }, file)
@@ -211,6 +212,38 @@ console.log('What a powered runner breaks is heard as what it is made of (#2969)
     for (let n = at + 1; n < steps.length && steps[n - 1] > top - 25; n++) steep = Math.max(steep, steps[n - 1] - steps[n])
     check(at < 2 && top - steps[5] >= 10 && steep <= 15, `the ${what}'s low layer hits and falls away, never swells and is cut (${file.slice(4, -4)}, 50 ms steps: ${steps.map((v) => v.toFixed(0)).join(', ')} dB; loudest in step ${at + 1}, ${(top - steps[5]).toFixed(0)} dB down at 0.25 s, at most ${steep.toFixed(0)} in a step)`)
   }
+  // What comes down after the hit, which runs on into the landings of the pieces: the recording's level in steps of 25 ms
+  // (dBFS RMS) in what is heard as 150 to 1500 Hz at the speed it is played at, kept here as above.
+  const FALLS = {
+    'sfx/break_plaster_0.mp3': { sha: '1e06b01f1b2fa50b', mid: [-13, -22, -18, -27, -33, -41, -43, -43, -49, -48, -56, -53, -60, -62, -62, -46, -58, -55, -49, -62, -68, -68, -70, -70] },
+    'sfx/break_rock_0.mp3': { sha: '8bd2cac1da5aef0e', mid: [-16, -14, -15, -20, -23, -17, -26, -31, -38, -25, -39, -40, -35, -28, -31, -35, -40, -32, -37, -42, -43, -51, -51, -50] },
+    'sfx/break_concrete_0.mp3': { sha: '68bed7aca482a7dd', mid: [-14, -12, -13, -16, -20, -25, -29, -32, -33, -31, -35, -38, -41, -37, -38, -41, -47, -45, -49, -53, -59, -57, -58, -49] },
+    'sfx/break_concrete_1.mp3': { sha: 'ff0ed460eb63e8eb', mid: [-18, -14, -13, -16, -17, -19, -21, -24, -27, -30, -26, -20, -25, -25, -28, -29, -29, -36, -39, -37, -39, -42, -37, -41] },
+  }
+  const cues = JSON.parse(readFileSync(new URL('manifest.json', page), 'utf8')).sfx, takes = (name) => cues[name.replace('break ', 'break_')].files
+  check(['break plaster', 'break rock', 'break concrete'].flatMap(takes).sort().join() === Object.keys(FALLS).sort().join() && Object.entries(FALLS).every(([f, { sha }]) => createHash('sha256').update(readFileSync(new URL(f, page))).digest('hex').startsWith(sha)), 'the recordings of plaster, rock and concrete breaking are those measured here')
+  const falling = (one) => one.filter((p) => p.name.startsWith('break ') && p.name !== 'break glass' && p.name !== 'break wood')
+  /** How loud a wall's break is in each 50 ms from the hit on, by its quietest takes, heard from 4.5 m behind (what is `reach` loud there). */
+  const body = async (one) => {
+    const e = new Array(9).fill(0), fine = 100
+    for (const p of falling(one)) {
+      const each = []
+      for (const file of takes(p.name)) {
+        const { rate, level } = await asked({ size: p.size, force: p.force, gain: p.reach / (p.reach + 4.5) }, file)
+        each.push(e.map((_, n) => { let sum = 0; for (let k = 0; k < fine; k++) { const t = (n + (k + 0.5) / fine) * 0.05 - (p.after ?? 0); if (t >= 0) sum += level ** 2 * 10 ** ((FALLS[file].mid[Math.floor((t * rate) / 0.025)] ?? -99) / 10) } return sum / fine }))
+      }
+      e.forEach((_, n) => { e[n] += Math.min(...each.map((x) => x[n])) })
+    }
+    return e.map((v) => 10 * Math.log10(v + 1e-12))
+  }
+  const first = await body(now[0]), inner = await body(now[2]), loud = (e) => 10 * Math.log10(e.reduce((a, v) => a + 10 ** (v / 10), 0))
+  // (The film's music stepped back for the hit, in that band: -26 to -31 dBFS.)
+  check(Math.min(...first.slice(1)) > -31, `a wall goes on breaking for 0.45 s, over the music all the way into the landings of its pieces (150 to 1500 Hz, 50 ms steps: ${first.map((v) => v.toFixed(0)).join(', ')} dBFS)`)
+  check(loud(first) > loud(inner), `and the outside wall is louder there than the partition (${loud(first).toFixed(1)}, ${loud(inner).toFixed(1)})`)
+  const after = (one) => one.filter((p) => p.after > 0)
+  check([0, 2].every((i) => after(now[i]).length === 2 && after(now[i]).every((p) => p.after >= 0.05 && p.at[0] === 5 && p.at[2] === -5)) && [1, 3, 4, 5].every((i) => !after(now[i]).length), 'what comes down starts after the hit, so that it adds nothing to its peak, and only under a wall: wood, the table, the shopfront and the car have none')
+  const later = (rows) => heard(rows, on).flat().filter((p) => p.after > 0).length
+  check(later([[0, blow(PLASTER, 20, 300)], [16, blow(PLASTER, 46, 1800)]]) === 2 && later([[0, blow(PLASTER, 40, 1000)], [100, blow(PLASTER, 40, 1000, { at: [5, 10, -23] })]]) === 4 && later([[0, blow(GLASS, 30, 400), pane]]) === 0, 'once for a wall told twice, again for the next wall behind it, and never for glass')
   const near = (a, b) => Math.abs(a - b) < 1e-9
   const short = await asked({ dur: 1.1, fade: 1.1 }, boom.files[0], 0.5), [s0, s1] = short.events
   check(short.played && s0?.t === 0 && s1?.ramp === 'dB' && near(s1.t, short.ends) && s1.v < s0.v, `a recording shorter than its \`dur\` fades to its own end (${s1?.t.toFixed(2) ?? 'not at all'} s of ${short.ends.toFixed(2)})`)
@@ -261,7 +294,7 @@ console.log('What a powered runner breaks is heard as what it is made of (#2969)
   const on2 = (a, b) => count([[0, blow(PLASTER, 40, 1000)], [b, blow(PLASTER, 40, 1000, { at: [5, 10, -5 - a] })]], 'break plaster')
   check(on2(18, 100) === 2 && on2(10, 100) === 1 && count([[0, blow(WOOD, 20, 300)], [60, blow(WOOD, 20, 300, { at: [5, 10, -20] })]], 'break wood') === 2, 'another wall or table 1.5 to 2 m further on is heard, 0.1 s after the first; the same one, told again a little on, is not')
   check(count([[0, blow(PLASTER, 20, 300)], [16, blow(PLASTER, 46, 1800)]], 'break plaster') === 1, 'one wall told twice at one spot is heard once, though it is told harder the second time')
-  check(broken(now).slice(0, 5).every((one) => one.filter((p) => p.name !== 'break glass').length === 1), 'and on the saved run each of the five is still heard once')
+  check(broken(now).slice(0, 5).every((one) => one.filter((p) => p.name !== 'break glass' && !p.after).length === 1), 'and on the saved run each of the five is still heard once')
   const still = (s) => JSON.stringify(heard([[0, s]], on)) === JSON.stringify(heard([[0, s]]))
   check(still(blow(PLASTER, 40, 0)) && still(blow(PLASTER, 40, -900)) && count([[0, blow(PLASTER, 40, 0)], [16, blow(PLASTER, 40, 1000)]], 'break plaster') === 1, 'a push of nothing, or less, breaks nothing and hides nothing after it')
   const crowd = Array.from({ length: 300 }, (_, i) => blow(PLASTER, 40, 1000, { a: 100 + i })).flatMap((s, i) => [[i * 0.1, s], [i * 0.1, s]])
@@ -277,7 +310,7 @@ console.log('What a powered runner breaks is heard as what it is made of (#2969)
   const fetched = []
   const ai = { hasCue: () => true, warmup: (cues) => fetched.push(cues), setAmbience() {} }, frames = (h) => { h.frame([0, 0, 0], 0, 0.016); h.frame([0, 0, 0], 0, 0.016) }
   heard([], on, { ai }, frames)
-  const wants = ['break_plaster', 'break_wood', 'break_glass', 'break_leaves', 'hit_wood', 'world_car_bump', 'world_car_crunch', 'world_boom']
+  const wants = ['break_plaster', 'break_wood', 'break_glass', 'break_rock', 'break_concrete', 'break_leaves', 'hit_wood', 'world_car_bump', 'world_car_crunch', 'world_boom']
   check(fetched.length === 1 && wants.every((c) => fetched[0].includes(c)) && fetched[0].every((c) => manifest.sfx[c]?.files.length), `their recordings are there and are fetched once, ahead of the first wall (${fetched[0]?.join(', ')})`)
   fetched.length = 0
   heard([], {}, { ai }, frames)

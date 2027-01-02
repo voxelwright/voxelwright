@@ -180,7 +180,7 @@ check('the hub distinguishes Experimental from More and keeps Powered Strike in 
   const input = { push(mode) { choosing = mode; return () => { choosing = null } } }
   const picker = toolWheel({ ui: { root }, input, tools, wand: { held: false }, experimental: false,
     tool: () => held, pickTool: (i) => { held = i } }, 'wheel', { matches: false }, new El('button'), new El('button'), () => {})
-  const key = (code) => choosing.key(code, {})
+  const key = (code) => choosing.key(code, { preventDefault() {} })
   const page = (caption, bays) => {
     assert.equal(root.querySelector('.middle .of').textContent, caption)
     assert.deepEqual(root.querySelectorAll('.slot .name').map((el) => el.textContent), bays)
