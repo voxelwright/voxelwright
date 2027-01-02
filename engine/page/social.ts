@@ -9,6 +9,7 @@
 //   - Instant 0 ms local barks for solo/offline SF pedestrians + authoritative `POST /world/social`
 //     and lightweight `GET /world/city` polling on shared worlds.
 import { actions, formatKeyCode } from './actions.ts'
+import { claimKey } from './hud-enter.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { HUD_SCALE_EVENT, hudZoom } from './hud-shell.ts'
@@ -1359,9 +1360,13 @@ export function createSocial(opts: SocialOptions): SocialController {
     place(0, 0)
   }
 
+  let enterKey: (() => void) | null = null
   const renderDom = (nowMs: number): void => {
     const off = isDisabled()
     const nowSec = nowMs / 1000
+    // (F stops a witness or calms someone down: a car they do not face gives it up.)
+    const answers = !off && !!target && (target.isWitness || canDefuseActor(target.candidate.id, nowSec))
+    if (answers !== !!enterKey) { enterKey?.(); enterKey = answers ? claimKey('vehicle') : null }
 
     // 1. Living-city Heat & Witness status pill (strictly hidden when calm or disabled)
     const hasHeat = status.heat > 0
@@ -1804,6 +1809,8 @@ export function createSocial(opts: SocialOptions): SocialController {
         pollTimer = null
       }
       popInput?.()
+      enterKey?.()
+      enterKey = null
       unsubActions()
       watch(false)
       statusEl?.remove()

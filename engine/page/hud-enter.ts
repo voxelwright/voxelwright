@@ -3,6 +3,9 @@
 // with a pad nothing but F or Triangle, and a small line at the top left until the player has done it once.
 // The same line names the phone's key until the phone has been opened once (#2061), when no vehicle has it.
 // No label floats over the car. living.ts offers the vehicles that are awake, street.ts the parked and stopped ones.
+// The key works beside a vehicle whichever way the player looks (#3331): the one faced comes first, and one that is not
+// faced gives way to whatever else the same key does just then. The line and the touch key are there for less: once the
+// player has stopped or slowed down by it, and not while it is behind them.
 import { actions } from './actions.ts'
 import { save } from './save.ts'
 
@@ -10,34 +13,65 @@ import { save } from './save.ts'
 export const ENTER_REACH = 20
 /** ... how far above or below it ... */
 export const ENTER_DROP = 25
-/** ... and how far from straight ahead it may be: the cosine of 60 degrees. */
-const LOOKING = 0.5
+/** Up to 60 degrees from straight ahead it is faced, and from 120 on it is behind them (cosines). */
+const FACED = 0.5, BEHIND = -0.5
+/** ... and it is behind them until it is under 115 again: a hand that shakes at the edge changes nothing. */
+const BEHIND_UNTIL = -0.42
+/** Slower than this somebody has come to a vehicle, and is not on their way past it (cells a second). A walk is 15. */
+const STOPPED = 12
 
 /** A vehicle seen from above: its middle (cells), its front (a unit vector in x and z), and half its length and width. */
 export interface Footprint { x: number; y: number; z: number; fx: number; fz: number; halfLong: number; halfWide: number }
 
 /** Looking straight past one vehicle to another counts as this much further from the first (cells): between two cars, the one faced is meant. */
 const PAST = 60
-/**
- * How good a vehicle is to get into from `from`, the least first, or null where the player may not get in: more than two
- * metres from its body, on another floor, or not looking at it. Looking is the nearest part of it, or its middle, being
- * ahead. It is the distance to its body (cells), and more the further from straight ahead it is.
- */
-export function enterRank(from: readonly number[], lookX: number, lookZ: number, car: Footprint): number | null {
-  if (Math.abs(car.y - from[1]) > ENTER_DROP) return null
+/** Where a vehicle is from somebody on foot: ahead of them, at their side, or behind them. */
+export type Bearing = 'ahead' | 'beside' | 'behind'
+/** How far off the vehicle last asked about is (cells), and the cosine of how far from straight ahead. */
+let gap = 0, faced = 1
+/** Measures `car` from `from`. Ahead is its nearest part or its middle, whichever is more so. */
+function measure(from: readonly number[], lookX: number, lookZ: number, car: Footprint): void {
   const dx = from[0] - car.x, dz = from[2] - car.z
   const along = dx * car.fx + dz * car.fz, across = dz * car.fx - dx * car.fz
   const a = Math.max(-car.halfLong, Math.min(car.halfLong, along)), b = Math.max(-car.halfWide, Math.min(car.halfWide, across))
-  const gap = Math.hypot(along - a, across - b)
-  if (gap > ENTER_REACH) return null
+  gap = Math.hypot(along - a, across - b)
   const look = Math.hypot(lookX, lookZ) || 1
   const ahead = (x: number, z: number) => {
     const far = Math.hypot(x, z)
     return far < 1 ? 1 : (x * lookX + z * lookZ) / (far * look)
   }
-  const faced = Math.max(ahead(car.x + car.fx * a - car.fz * b - from[0], car.z + car.fz * a + car.fx * b - from[2]), ahead(-dx, -dz))
-  return faced >= LOOKING ? gap + (1 - faced) * PAST : null
+  faced = Math.max(ahead(car.x + car.fx * a - car.fz * b - from[0], car.z + car.fz * a + car.fx * b - from[2]), ahead(-dx, -dz))
 }
+/**
+ * How good a vehicle is to get into from `from`, the least first, or null where the player may not get in: more than two
+ * metres from its body, or on another floor. It is the distance to its body (cells), and more the further from straight
+ * ahead it is: which way they look says which of two is meant, not whether they may (#3331).
+ */
+export function enterRank(from: readonly number[], lookX: number, lookZ: number, car: Footprint): number | null {
+  if (Math.abs(car.y - from[1]) > ENTER_DROP) return null
+  measure(from, lookX, lookZ, car)
+  return gap > ENTER_REACH ? null : gap + (1 - faced) * PAST
+}
+/** Where a vehicle is from somebody who looks along `lookX`, `lookZ`; `was` is where it was last. */
+export function enterBearing(from: readonly number[], lookX: number, lookZ: number, car: Footprint, was?: Bearing): Bearing {
+  measure(from, lookX, lookZ, car)
+  return faced <= (was === 'behind' ? BEHIND_UNTIL : BEHIND) ? 'behind' : faced >= FACED ? 'ahead' : 'beside'
+}
+
+/** Whether somebody on foot has stopped or slowed down, from where they stand each frame. */
+export function footPace() {
+  let x = NaN, z = NaN, speed = 0
+  return (feet: readonly number[] | null, dt: number): boolean => {
+    if (!feet) { x = NaN; speed = 0; return true }
+    // (Carried somewhere in one frame, they are not running.)
+    if (dt > 0 && x === x) speed += (Math.min(100, Math.hypot(feet[0] - x, feet[2] - z) / dt) - speed) * (1 - Math.exp(-dt / 0.12))
+    if (dt > 0 || x !== x) { x = feet[0]; z = feet[2] }
+    return speed < STOPPED
+  }
+}
+
+/** Said where a vehicle drives by, whoever refuses it. */
+export const TOO_FAST = 'Too fast to get in. Wait for it to slow down.'
 
 /** What may be got into now: the word for it (`drive`, `fly`, `ride`), its name, and what getting in does. */
 export interface EnterOffer {
@@ -48,12 +82,23 @@ export interface EnterOffer {
 /** How long a thumb holds the key before it is a hold (ms). */
 const HOLD_MS = 320
 
+/** How an offered vehicle stands to the player now: its rank (`enterRank`), where it is, and whether they have stopped by it. */
+export interface EnterStand { rank: number; bearing: Bearing; stopped: boolean }
+type By = 'beside' | 'take'
+
 const KEPT = 'vw.enteredVehicle.v1'
-const offers = new Map<'beside' | 'take', EnterOffer>()
+/** What is offered, how it stands, and whether it has been told of: once it has, it is told of for as long as it is the one. */
+const offers = new Map<By, { offer: EnterOffer; rank: number; bearing: Bearing; told: boolean }>()
+/** What else wants a key now: the thing at hand that answers the key for things, the person who answers the enter key. */
+const claims = new Map<symbol, 'interact' | 'vehicle'>()
+/** Why the vehicle beside them cannot be got into, said after the key was pressed for it. */
+let refusal = '', refusalTimer: ReturnType<typeof setTimeout> | undefined
+/** How long that is said (ms). */
+const REFUSAL_MS = 2500
 let interaction: EnterOffer | null = null
 const HAND = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-7 7c-3 0-5-1-7-4l-3-5c-1-2 1-3 2-2l3 3"/></svg>'
 
-/** A nearby action shares the thumb slot with the wheel. A vehicle takes priority. */
+/** A nearby action shares the thumb slot with the wheel. A vehicle takes priority while it is faced. */
 export function offerInteraction(label: string, act: () => void) {
   const offer = { verb: label.split(' ')[0], name: label, enter: act }
   interaction = offer
@@ -75,7 +120,7 @@ const WHEEL = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" strok
 const CSS = `
 .vw-enter-hint { position: fixed; z-index: 6; left: max(18px, env(safe-area-inset-left)); top: calc(max(18px, env(safe-area-inset-top)) + 50px); margin: 0; display: flex; align-items: center; gap: 8px; padding: 7px 12px 7px 8px; border-radius: 8px; background: rgba(12, 16, 24, 0.78); color: #f1f4f8; font: 600 13px/1.2 system-ui, sans-serif; pointer-events: none; }
 .vw-enter-hint kbd { min-width: 22px; padding: 3px 6px; border-radius: 5px; background: #e9edf3; color: #10141c; font: 700 12px/1 system-ui, sans-serif; text-align: center; }
-.vw-enter-hint[hidden], .vw-enter-key[hidden], html.first :is(.vw-enter-hint, .vw-enter-key), html.map-open :is(.vw-enter-hint, .vw-enter-key) { display: none !important; }
+.vw-enter-hint[hidden], .vw-enter-hint kbd[hidden], .vw-enter-key[hidden], html.first :is(.vw-enter-hint, .vw-enter-key), html.map-open :is(.vw-enter-hint, .vw-enter-key) { display: none !important; }
 @media (pointer: coarse) { .vw-enter-hint { top: calc(env(safe-area-inset-top, 0px) + 128px); left: calc(env(safe-area-inset-left, 0px) + 14px); } }
 /* A page with no thumb cluster (play-hud.ts places the key in it): the key stands by itself at the bottom right. */
 body > .vw-enter-key { position: fixed; z-index: 6; right: calc(env(safe-area-inset-right, 0px) + 80px); bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); width: 56px; height: 56px; display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 12px; border: 0; background: #2f5fd0; color: #fff; font: 600 10px/1 system-ui, sans-serif; touch-action: none; }
@@ -87,10 +132,56 @@ export const hasEntered = () => {
   try { return save.prefs.getItem(KEPT) === '1' } catch { return false }
 }
 
-/** Offers a vehicle to get into, or takes the offer back. Called when it changes, not every frame. */
-export function offerEnter(by: 'beside' | 'take', offer: EnterOffer | null) {
-  if (offer) offers.set(by, offer)
+/** Offers a vehicle to get into, or takes the offer back. Called when it changes, not every frame. Without `stand` it is the one in front of them. */
+export function offerEnter(by: By, offer: EnterOffer | null, stand: EnterStand = { rank: 0, bearing: 'ahead', stopped: true }) {
+  if (offer) { offers.set(by, { offer, rank: stand.rank, bearing: stand.bearing, told: stand.stopped && stand.bearing !== 'behind' }); endRefusal() }
   else if (!offers.delete(by)) return
+  show()
+}
+
+/** How the vehicle offered stands now. Called every frame. */
+export function standEnter(by: By, rank: number, bearing: Bearing, stopped: boolean) {
+  const o = offers.get(by)
+  if (!o) return
+  const was = first(), told = bearing !== 'behind' && (o.told || stopped), changed = o.told !== told || o.bearing !== bearing
+  o.rank = rank; o.bearing = bearing; o.told = told
+  if (changed || first() !== was) show()
+}
+
+/** Which of the vehicles offered is meant: the one of the least rank. */
+const first = (): By | null => {
+  const a = offers.get('beside'), b = offers.get('take')
+  return a && (!b || a.rank <= b.rank) ? 'beside' : b ? 'take' : null
+}
+/** Where the vehicle `by` offers was last, or undefined. */
+export const enterSide = (by: By): Bearing | undefined => offers.get(by)?.bearing
+/** The rank of what `by` offers, or null. */
+export const enterStanding = (by: By): number | null => offers.get(by)?.rank ?? null
+/** Whether the player faces the vehicle the enter key is for. */
+export const enterFaced = (): boolean => { const by = first(); return !!by && offers.get(by)!.bearing === 'ahead' }
+const claimed = (key: 'interact' | 'vehicle') => { for (const k of claims.values()) if (k === key) return true; return false }
+/** Whether the enter key is for the vehicle `by` offers: it is the one meant, and nobody they face answers the same key. */
+export const entersBy = (by: By): boolean => first() === by && (enterFaced() || !claimed('vehicle'))
+/** Whether somebody they face answers the enter key, and no vehicle is faced. */
+export const enterClaimed = (): boolean => claimed('vehicle') && !enterFaced()
+/** On a pad one button is both keys. True when it is not for the vehicle: that is not faced, and something else answers the button. */
+export const padYields = (): boolean => claims.size > 0 && !enterFaced()
+
+/** Something the player can use answers a key for as long as this is not called back: a vehicle they do not face gives way to it. */
+export function claimKey(key: 'interact' | 'vehicle'): () => void {
+  const claim = Symbol(key)
+  claims.set(claim, key)
+  show()
+  return () => { if (claims.delete(claim)) show() }
+}
+
+const endRefusal = () => { clearTimeout(refusalTimer); refusal = '' }
+/** Says in the line's place why the vehicle beside them cannot be got into. Only for a press of the key. */
+export function refuseEnter(why: string) {
+  endRefusal()
+  refusal = why
+  refusalTimer = setTimeout(() => { refusal = ''; show() }, REFUSAL_MS)
+  ;(refusalTimer as { unref?(): void }).unref?.()
   show()
 }
 
@@ -118,7 +209,14 @@ export function enteredVehicle() {
   show()
 }
 
-const current = () => offers.get('beside') ?? offers.get('take') ?? interaction
+/** The vehicle that is told of, by the line and the touch key. */
+const toldOf = (): EnterOffer | null => {
+  const by = first(), o = by && offers.get(by)
+  if (!o || !o.told) return null
+  if (o.bearing !== 'ahead' && (interaction || claimed('vehicle') || (claims.size && document.documentElement?.dataset?.input === 'pad'))) return null
+  return o.offer
+}
+const current = () => toldOf() ?? interaction
 
 /** Down on an offer that has a hold: held long enough it is that, let go before it is the tap. */
 function holdKey() {
@@ -176,8 +274,9 @@ function show() {
     key.hidden = false
   } else if (key) key.hidden = true
   const showHint = hand ? input !== 'touch' && (!touch || !!input) : (!touch || pad) && (!!offer?.words || !hasEntered())
-  const phone = phoneLine && !(offer && showHint) && !touch && !pad && input !== 'touch'
-  if (offer && showHint || phone) {
+  const why = offer && showHint ? '' : refusal
+  const phone = phoneLine && !why && !(offer && showHint) && !touch && !pad && input !== 'touch'
+  if (offer && showHint || phone || why) {
     if (!hint) {
       hint = document.createElement('p')
       hint.className = 'vw-enter-hint'
@@ -187,9 +286,10 @@ function show() {
     const home = document.getElementById('over') ?? document.body
     if (hint.parentElement !== home) home.append(hint)
     hint.classList.toggle('to-phone', phone)
+    ;(hint.firstElementChild as HTMLElement).hidden = !!why
     hint.firstElementChild!.textContent = phone ? actions.glyph('phone', 'keyboard') : hand ? actions.glyph('interact', pad ? 'pad' : 'keyboard')
       : pad ? '△ / Y' : actions.glyph('vehicle', 'keyboard')
-    hint.lastElementChild!.textContent = phone ? actions.spec('phone').label : words
+    hint.lastElementChild!.textContent = why || (phone ? actions.spec('phone').label : words)
     hint.hidden = false
   } else if (hint) hint.hidden = true
 }

@@ -18,6 +18,7 @@
 // owner takes it off: one lane taking its mode off (the feet's, as a ride starts or B is pressed) must never take
 // another lane's with it, since that lane would go on thinking its mode is there and its keys would do nothing.
 
+import { padYields } from './hud-enter.ts'
 import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type GamepadRadioHooks, type PadNav, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
 import { getActiveAppHsm, type AppHsm, type KeyEventLike } from '../runtime/app-hsm.ts'
 import { save, type StorageLike } from './save.ts'
@@ -702,7 +703,7 @@ export function input(
     zoom,
     hasFirearm: () => hasFirearmFn?.() ?? false,
     isMounted: () => live('mounted'),
-    isNearVehicle: () => live('beside') || live('take'),
+    isNearVehicle: () => (live('beside') || live('take')) && !padYields(),
     isText: () => !!top()?.text,
     nav,
     touched: () => used('pad'),

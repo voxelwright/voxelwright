@@ -1,7 +1,7 @@
 // Living vehicles runtime controller: physics bridge, mesh car bridge, mount/dismount, damage/repair, touch UI (#1500).
 import { actions, type ActionId } from "../../../engine/page/actions.ts"
 import { getActiveSimClock } from "../../../engine/runtime/sim-clock.ts"
-import { enteredVehicle, offerEnter, type Footprint } from "../../../engine/page/hud-enter.ts"
+import { enteredVehicle, entersBy, offerEnter, type EnterStand, type Footprint } from "../../../engine/page/hud-enter.ts"
 import { brandForVehicle } from "../../../engine/page/brands.ts"
 import { heroControlsOf, huskControlsOf, resolveHeroControls } from "../../../engine/page/vehicle-damage.ts"
 import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.ts"
@@ -497,8 +497,8 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
     mount(thing, { byPlayer: true })
   }
   let reachedWords: string | null = null
-  const reach = (thing: Thing | null) => {
-    if (thing && !ls.beside) ls.beside = o.input.push({ name: 'beside', keepHeld: true, key: (code, e) => { if (!actions.matches('vehicle', code) || !ls.near || ls.riding) return false; if (!e?.repeat) ls.company.press(ls.near); return true } })
+  const reach = (thing: Thing | null, stand?: EnterStand) => {
+    if (thing && !ls.beside) ls.beside = o.input.push({ name: 'beside', keepHeld: true, key: (code, e) => { if (!actions.matches('vehicle', code) || !ls.near || ls.riding || !entersBy('beside')) return false; if (!e?.repeat) ls.company.press(ls.near); return true } })
     else if (!thing && ls.beside) { ls.beside(); ls.beside = null }
     // With someone at the wheel already the offer is a seat beside them, and says whose car it is.
     const words = thing && ls.company.words(thing)
@@ -508,7 +508,7 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
     offerEnter('beside', thing && {
       verb: words ? 'ride' : SCHEMES[thing.controls ?? 'drive'].verb, name: thing.name, enter: () => (words ? ls.company.asPassenger(thing) : ls.company.wheel(thing)),
       ...(words ? { words } : o.world && thing.ref && ls.company.seats(thing).length > 1 ? { hold: () => ls.company.asPassenger(thing) } : {}),
-    })
+    }, stand)
   }
   const where: Living['where'] = (thing, source) => {
     const piece = o.piece(thing.id)

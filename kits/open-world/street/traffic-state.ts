@@ -247,6 +247,8 @@ export interface TrafficShared {
   rail: { x: number; z: number; tx: number; tz: number }[]
 
   cue: Car | null
+  /** Why the nearest car beside the player cannot be got into, where none can: said if they press the key. */
+  refused: string
   beside: (() => void) | null
   outline: Footprint
   movers: Mover[]
@@ -346,7 +348,7 @@ export interface TrafficShared {
   makeEntryTarget: (car: Car, source: "parked" | "depot" | "traffic") => CarEntryTarget
   dropCue: () => void
   gapTo: (c: Car, feet: readonly number[], look: readonly number[]) => number
-  offer: (feet: readonly number[] | null, look: readonly number[]) => void
+  offer: (feet: readonly number[] | null, look: readonly number[], dt: number) => void
   activeCrashLiving: () => number
   makeCrashRoom: (eyeX: number, eyeZ: number) => boolean
   reaches: (m: Mover, c: Car, cfx: number, cfz: number, cHalfL: number, cHalfW: number, ahead: number) => void
@@ -521,7 +523,7 @@ export function createTrafficShared(
     aliveBoxes, liveEntries, meCarScratch,
     cableBases: new Map(), cableDirty: false, cableWarmIdx: 0, cableWarmLeft: 0,
     cableCoordAt: -1, cableWaitSince: -1, timetables, ttScratch, lightsDone, lightsSeen,
-    cableLive, rail, cue: null, beside: null, outline, movers, TOUCH,
+    cableLive, rail, cue: null, refused: '', beside: null, outline, movers, TOUCH,
     // Placeholders populated by submodules below
     releaseParkedSlot: () => {}, stationFactorAt: () => 0, maxStationFactor: () => 0,
     carModels: () => [], mixOf: (_r, cars) => cars[0], isSolidBuildingMat: () => false, isBarrierAt: () => false,

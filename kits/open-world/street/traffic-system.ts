@@ -406,7 +406,7 @@ export function createTrafficSystem(
     lap('wake')
     tc.reachable(feet)
     lap('reachable')
-    tc.offer(feet, view.forward)
+    tc.offer(feet, view.forward, simDt)
     lap('offer')
     models.stepAutoLamps(performance.now())
     const nowShow = simTimeNow()

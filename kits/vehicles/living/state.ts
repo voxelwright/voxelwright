@@ -1,6 +1,6 @@
 // Shared state & internal types for the living vehicles controller.
 import type { PanelCrumbHeat } from "../../../engine/page/crumbs.ts"
-import type { Footprint } from "../../../engine/page/hud-enter.ts"
+import type { EnterStand, Footprint } from "../../../engine/page/hud-enter.ts"
 import type { CoarseOccupancyGrid, VehicleHero, HeroOwnership, HeroSubMeshDescriptor, WornHero } from "../../../engine/page/hero-vehicle.ts"
 import type { cockpit } from "../../../engine/page/cockpit.ts"
 import type { BulletGlassEvent, VehicleDamageSnapshot } from "../../../engine/page/vehicle-damage.ts"
@@ -336,7 +336,7 @@ export interface LivingShared {
   syncRepairBtn: () => void
   showButtons: (scheme: Scheme | null) => void
   enterThing: (thing: Thing) => void
-  reach: (thing: Thing | null) => void
+  reach: (thing: Thing | null, stand?: EnterStand) => void
   rotVecQuat: (q: readonly number[], vx: number, vy: number, vz: number, out: [number, number, number]) => void
   placeOfInto: (thing: Thing, px: number, py: number, pz: number, out: [number, number, number] | [number, number, number, number]) => boolean
   placeOf: (thing: Thing, p: readonly number[]) => [number, number, number] | null

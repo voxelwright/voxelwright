@@ -8,7 +8,7 @@ import { heroes, place } from '../../../../../engine/page/bay.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
 import type { Landmark } from '../../../../../engine/page/bay/context.ts'
 import type { EngineFrame, Feature } from '../../../../../engine/page/feature-registry.ts'
-import { offerInteraction } from '../../../../../engine/page/hud-enter.ts'
+import { claimKey, offerInteraction } from '../../../../../engine/page/hud-enter.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import type { V3 } from '../../../../../engine/page/jetpack.ts'
@@ -150,7 +150,8 @@ function offer() {
   const above = placed([0, 1.15, 0.1])
   const label = touch ? offerInteraction('Take the jetpack', take) : o.hud.cue(`${glyph}  Take the jetpack`, () => above, take).remove
   const key = o.input.push({ name: 'jetpack-case', key: (code, e) => { if (!there || e.repeat || !actions.matches('interact', code)) return false; take(); return true } })
-  offered = () => { label(); key() }
+  const claim = claimKey('interact')
+  offered = () => { label(); key(); claim() }
 }
 
 /** Counts the play without it, and has Mack speak of it. */

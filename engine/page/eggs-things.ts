@@ -5,6 +5,7 @@
 //
 // Nothing here says what an egg is: eggs.ts gives each thing its words and what using it does. Nothing is fetched: the
 // models are made from these lines once the park is shown (main.ts imports eggs.ts then).
+import { claimKey } from './hud-enter.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { View } from './march.ts'
@@ -336,6 +337,7 @@ export function things(o: ThingsPage): Things {
     const size = (s.id === 'plane' ? [13, 17, 13] : born.size.map((v) => v / PER)) as [number, number, number]
     return { ...s, y: s.at[1] as number, found: false, born, look: 0, piece: null as Piece | null, wings: null as Piece | null, rot: [0, Math.sin(a / 2), 0, Math.cos(a / 2)] as [number, number, number, number], size }
   })
+  let claim: (() => void) | null = null
   let near: (typeof placed)[number] | null = null, cue: { text: string; remove(): void } | null = null
   const self: Things = {
     spin: 0,
@@ -376,6 +378,7 @@ export function things(o: ThingsPage): Things {
       }
       if (near !== best) {
         cue?.remove(); cue = null
+        claim?.(); claim = best && claimKey('interact')
         near = best
         if (best) {
           const id = best.id, at = best

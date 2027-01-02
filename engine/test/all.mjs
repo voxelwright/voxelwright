@@ -638,6 +638,7 @@ const ALL_CHECKS = [
   ['phone-refit-oom', 'node', ['../games/voxels-world/test/phone-refit-oom.ts'], false, here, { noCore: true }],
   ['zero-voxel-cars', 'node', ['../kits/test/zero-voxel-cars.mjs'], false],
   ['daylight-beams', 'node', ['--test', '../kits/test/daylight-beams.test.ts'], false, here, { noCore: true }],
+  ['get-in', 'node', ['--test', '../games/voxels-world/test/get-in.test.ts'], false, here, { noCore: true }],
   ['parked-car-stays', 'node', ['--test', '../kits/test/parked-car-stays.test.ts'], false, here, { noCore: true }],
   ['street-car-detail', 'node', ['../kits/test/street-car-detail.mjs'], false, here, { noCore: true }],
   ['husk-materials', 'node', ['test/husk-materials.mjs'], true],

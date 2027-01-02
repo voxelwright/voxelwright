@@ -2,7 +2,7 @@
 import { tyreThrow } from './tyre-throw.ts'
 import { actions } from "../../../engine/page/actions.ts"
 import { getActiveSimClock } from "../../../engine/runtime/sim-clock.ts"
-import { enterRank, type Footprint } from "../../../engine/page/hud-enter.ts"
+import { enterBearing, enterRank, footPace, standEnter, type Bearing, type Footprint } from "../../../engine/page/hud-enter.ts"
 import { damageOf } from "../../../engine/page/vehicle-damage.ts"
 import { AHEAD, clearWay, roomAfter } from "../../../engine/page/eye.ts"
 import { crashGridShown, ENGINE_FIRE, engineLevel } from "../../../engine/page/crash-field.ts"
@@ -90,6 +90,9 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
   const sculptedEngineAnchorScratch = createUnderstructureEffectAnchorsScratch()
   const sculptedPoseOffScratch: [number, number, number] = [0, 0, 0]
   let cockpitWindshieldActive = false
+  const onFoot = footPace()
+  /** The thing last offered, and where it was. */
+  let offered: typeof ls.near = null, offeredSide: Bearing = 'ahead'
   const steamLeft = createSteam()
   const __methods: Pick<Living, "lights" | "frame"> = {
     lights(sink) {
@@ -287,17 +290,16 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           ls.reach(null)
           return false
         }
-        // The nearest thing to get into. On foot that is one within two metres of the body and looked at (#1277), the one
-        // faced before one a little nearer (#2359); with
-        // the free camera, which has no body to stand beside a thing, one within a few steps of the eye.
+        // The nearest thing to get into. On foot that is one within two metres of the body (#1277), whichever way they look
+        // (#3331), the one faced before one a little nearer (#2359); with the free camera, which has no body to stand beside a thing, one within a few steps of the eye.
         const body = ls.o.body?.() ?? null
-        const lookX = Math.sin(ls.o.pose.yaw), lookZ = -Math.cos(ls.o.pose.yaw)
+        const lookX = Math.sin(ls.o.pose.yaw), lookZ = -Math.cos(ls.o.pose.yaw), stopped = onFoot(body, dt)
         ls.near = null
-        let best = Infinity
+        let best = Infinity, bearing: Bearing = 'ahead'
         for (const thing of ls.things) {
           const at = ls.where(thing)
           if (!at) continue
-          let far: number | null
+          let far: number | null, side: Bearing = 'ahead'
           if (body) {
             const alongX = thing.motor.front < 2
             // About the box's middle, not `at.at`: that is the middle of mass, which can sit well off it. The height
@@ -306,13 +308,16 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             ls.outline.x = middle[0]; ls.outline.y = at.at[1]; ls.outline.z = middle[2]; ls.outline.fx = at.front[0]; ls.outline.fz = at.front[2]
             ls.outline.halfLong = thing.size[alongX ? 0 : 2] / 2; ls.outline.halfWide = thing.size[alongX ? 2 : 0] / 2
             far = enterRank(body, lookX, lookZ, ls.outline)
+            if (far !== null && far < best) side = enterBearing(body, lookX, lookZ, ls.outline, thing === offered ? offeredSide : undefined)
           } else {
             far = Math.hypot(at.at[0] - ls.o.pose.x * ls.M, at.at[1] - ls.o.pose.y * ls.M, at.at[2] - ls.o.pose.z * ls.M) - Math.max(...thing.size) / 2
             if (far >= 45) far = null
           }
-          if (far !== null && far < best) { best = far; ls.near = thing }
+          if (far !== null && far < best) { best = far; ls.near = thing; bearing = side }
         }
-        ls.reach(ls.near)
+        offered = ls.near; offeredSide = bearing
+        ls.reach(ls.near, { rank: best, bearing, stopped })
+        if (ls.near) standEnter('beside', best, bearing, stopped)
         ls.company.onFoot(dt)
         return false
       }
