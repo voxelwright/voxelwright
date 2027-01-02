@@ -165,7 +165,8 @@ for (const tool of ['find', 'touch']) {
     const pushed = f.pushed('pushed')
     backdate(old, 4 * DAY)
     backdate(pushed, 4 * DAY)
-    f.stub(tool, 'exit 1')
+    // The scan of /proc also uses find, and has its own tests.
+    f.stub(tool, '[ "$1" = /proc ] && exec /usr/bin/find "$@"\nexit 1')
 
     const out = f.run()
     assert.match(out, /cannot check file times in .*\/old; treating it as changed/)
@@ -228,8 +229,8 @@ test('a file held open from outside keeps the worktree, without lsof on Linux', 
   backdate(idle, 3 * HOUR)
   if (process.platform === 'linux') {
     f.stub('lsof', `touch '${join(f.root, 'lsof-ran')}'`)
-    // What readlink does when a process ends during the scan.
-    f.stub('readlink', '/usr/bin/readlink "$@"\nexit 1')
+    // What the scan does when a process ends during it. The first call only asks what find can do.
+    f.stub('find', `if [ "$1" = /proc ] && [ "$3" != 0 ]; then /usr/bin/find "$@"; touch '${join(f.root, 'scan-failed')}'; exit 1; fi\nexec /usr/bin/find "$@"`)
   }
   const fd = openSync(join(held, 'first'), 'r')
   const child = spawn('/bin/sleep', ['60'], { cwd: f.root, stdio: [fd, 'ignore', 'ignore'] })
@@ -241,11 +242,37 @@ test('a file held open from outside keeps the worktree, without lsof on Linux', 
   assert.ok(existsSync(held))
   assert.ok(!existsSync(idle))
   assert.ok(!existsSync(join(f.root, 'lsof-ran')))
+  if (process.platform === 'linux') assert.ok(existsSync(join(f.root, 'scan-failed')))
 
   child.kill()
   await once(child, 'exit')
   f.run()
   assert.ok(!existsSync(held))
+})
+
+test('a root with pattern characters in its name still finds open worktrees', async (t) => {
+  const f = fixture(t)
+  const trees = join(f.root, 'wt[1]|a.b')
+  const busy = f.merged('busy', trees)
+  const idle = f.merged('idle', trees)
+  backdate(busy, 3 * HOUR)
+  backdate(idle, 3 * HOUR)
+  const child = spawn('/bin/sleep', ['60'], { cwd: busy, stdio: 'ignore' })
+  t.after(() => child.kill())
+  await once(child, 'spawn')
+
+  assert.match(f.run([], { VILLAGE_WORKTREES: trees }), /^keep busy: open in a running process$/m)
+  assert.ok(existsSync(busy))
+  assert.ok(!existsSync(idle))
+})
+
+test('nothing is removed when the list of open files cannot be made', (t) => {
+  const f = fixture(t)
+  const old = f.merged('old')
+  backdate(old, 3 * HOUR)
+  f.stub('sort', 'exit 2')
+  assert.match(f.run([], {}, 1), /cannot list open files/)
+  assert.ok(existsSync(old))
 })
 
 test('a recent checkout keeps a worktree whose files are old', (t) => {
@@ -308,13 +335,13 @@ test('the boot grace can be set or turned off, and an unknown uptime does not st
   assert.match(dry({ VILLAGE_BOOT_GRACE_S: '56' }), /skipped worktree cleanup .*grace 56s/)
   assert.match(dry({ VILLAGE_BOOT_GRACE_S: '55' }), /^would remove old /m)
   assert.match(dry({ VILLAGE_BOOT_GRACE_S: '0' }), /^would remove old /m)
-  for (const text of ['', 'soon\n', '-5.00 1.00\n']) {
+  for (const text of ['', 'soon\n', '-5.00 1.00\n', '55.bad 1.00\n']) {
     writeFileSync(f.uptime, text)
     assert.match(dry(), /^would remove old /m, JSON.stringify(text))
   }
   assert.match(dry({ VILLAGE_UPTIME_FILE: join(f.root, 'missing') }), /^would remove old /m)
 
-  for (const bad of ['-1', '2h', '1.5']) {
+  for (const bad of ['-1', '2h', '1.5', '10000000000000000000']) {
     const out = f.run([], { VILLAGE_BOOT_GRACE_S: bad }, 2)
     assert.match(out, /VILLAGE_BOOT_GRACE_S must be a whole number of seconds/)
   }

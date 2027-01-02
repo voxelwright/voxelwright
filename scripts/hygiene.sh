@@ -77,7 +77,8 @@ case "${1:-}" in
   *) echo "usage: $0 [--dry-run|--install]" >&2; exit 2 ;;
 esac
 
-[[ $BOOT_GRACE_S =~ ^[0-9]+$ ]] || { echo "VILLAGE_BOOT_GRACE_S must be a whole number of seconds, 0 or more; got '$BOOT_GRACE_S'" >&2; exit 2; }
+# At most 15 digits, so that the number cannot overflow.
+[[ $BOOT_GRACE_S =~ ^[0-9]{1,15}$ ]] || { echo "VILLAGE_BOOT_GRACE_S must be a whole number of seconds, 0 or more, in at most 15 digits; got '$BOOT_GRACE_S'" >&2; exit 2; }
 BOOT_GRACE_S=$((10#$BOOT_GRACE_S)) # a leading zero is not octal
 
 DARWIN=0
@@ -110,11 +111,12 @@ host_uptime_s() { # seconds since boot; fails and prints nothing if that cannot 
   if [[ -z ${VILLAGE_UPTIME_FILE+set} ]] && ((DARWIN)); then
     up=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/.*[{ ]sec = \([0-9][0-9]*\).*/\1/p')
     [[ -n $up ]] || return 1
-    up=$(($(date +%s) - up))
+    up=$(($(date +%s) - 10#$up))
   else
     file="${VILLAGE_UPTIME_FILE-$file}" # tests set this; then nothing else is read
     [[ -f $file && -r $file ]] || return 1
     read -r up _ <"$file" || [[ -n $up ]] || return 1
+    [[ $up =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
     up="${up%%.*}"
   fi
   [[ $up =~ ^[0-9]+$ ]] || return 1
@@ -147,19 +149,27 @@ trap 'rm -f "$OPEN" "$REF"' EXIT
 OPEN=$(mktemp) && REF=$(mktemp) || { log "cannot create temporary files"; exit 1; }
 # Every path any running process has open, runs from or uses as its working directory.
 # On Linux /proc takes a fraction of a second, where lsof can take many.
-# Processes end during the scan, and both readlink and lsof then exit non-zero after
-# printing the rest, so only their own exit status is ignored.
+# Processes end during the scan, and both find and lsof then exit non-zero after
+# printing the rest, so only their own exit status is ignored. GNU find prints the link
+# targets itself: not every readlink goes on after one it may not read (Ubuntu 26.04).
 open_paths() {
-  if (( ! DARWIN )) && [[ -d /proc ]]; then
-    find /proc -maxdepth 3 \( -path '/proc/[0-9]*/cwd' -o -path '/proc/[0-9]*/exe' -o -path '/proc/[0-9]*/fd/*' \) \
-      -exec readlink {} + 2>/dev/null || true
+  if (( ! DARWIN )) && [[ -d /proc ]] && find /proc -maxdepth 0 -printf '' 2>/dev/null; then
+    find /proc -maxdepth 3 \( -path '/proc/[0-9]*/task' -o -path '/proc/[0-9]*/ns' \) -prune -o \
+      \( -path '/proc/[0-9]*/cwd' -o -path '/proc/[0-9]*/exe' -o -path '/proc/[0-9]*/fd/*' \) \
+      -printf '%l\n' 2>/dev/null || true
   elif command -v lsof >/dev/null 2>&1; then
     { lsof -n -P -w -Fn 2>/dev/null || true; } | LC_ALL=C sed -n 's/^n//p'
   else
     return 1
   fi
 }
-open_paths | fold_case | LC_ALL=C sed -n "s|^\($ROOT/[^/]*\).*|\1|p" | sort -u >"$OPEN" ||
+# The root is compared as plain text, since a path may hold [ or |.
+open_paths | fold_case | ROOT="$ROOT/" LC_ALL=C awk '
+  index($0, ENVIRON["ROOT"]) == 1 {
+    name = substr($0, length(ENVIRON["ROOT"]) + 1)
+    sub("/.*", "", name)
+    print ENVIRON["ROOT"] name
+  }' | sort -u >"$OPEN" ||
   { log "cannot list open files from /proc or lsof; refusing to remove worktrees"; exit 1; }
 
 git_state_newer() { # $1 worktree; prints one of its own git files that is newer than $REF.
@@ -226,8 +236,8 @@ while IFS=$'\x1f' read -r wt branch locked; do
     fi
   fi
   removed=$((removed + 1))
-done < <(git -C "$REPO" worktree list --porcelain | LC_ALL=C awk -v root="$ROOT/" -v darwin="$DARWIN" '
-  function under_root() { return index(darwin ? tolower(wt) : wt, root) == 1 }
+done < <(git -C "$REPO" worktree list --porcelain | ROOT="$ROOT/" LC_ALL=C awk -v darwin="$DARWIN" '
+  function under_root() { return index(darwin ? tolower(wt) : wt, ENVIRON["ROOT"]) == 1 }
   /^worktree / { wt = substr($0, 10); br = ""; lk = "" }
   /^branch /   { br = substr($0, 8); sub("^refs/heads/", "", br) }
   /^locked/    { lk = "locked" }
