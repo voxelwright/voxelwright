@@ -2,7 +2,7 @@
 // Unit tests + regression tests for PR #2869 review findings (#1-#16) + CLI dispatch tests +
 // live RTX 4090 ISA smoke test for Unified Perf CLI (`cli.mjs`) & Pareto Ceiling Scanner (`ceilings*.mjs`) (#2862).
 //
-// Run: node engine/perf/ceilings.test.mjs [--unit]   (--unit: skips the live Vulkan --isa scan)
+// Run: node engine/perf/ceilings.test.mjs [--unit]   (--unit, or a heavy.ts cpu slot: skips the live Vulkan --isa scan)
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -1290,7 +1290,9 @@ await test('extractIsa ranks all live marchVis entries with per-entry nextComman
 console.log('=== Live RTX 4090 Smoke Test: scanCeilings({ isa: true }) ===')
 
 let hasVulkanIsa = false
-if (!process.argv.includes('--unit')) try {
+if (process.argv.includes('--unit')) { /* Skipped below. */ } else if (process.env.VW_HEAVY_CLASS === 'cpu') {
+  console.log('  skip  live Vulkan --isa scan: VW_HEAVY_CLASS=cpu (run under heavy.ts gpu)')
+} else try {
   const { findNaga, listDevices } = await import('./shader-isa.mjs')
   findNaga()
   const devs = listDevices()

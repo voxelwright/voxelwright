@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 // Unit + live RTX 4090 Vulkan hardware smoke tests for engine/perf/shader-isa.mjs (#2862).
-// Run: node engine/perf/shader-isa.test.mjs [--unit]   (--unit: no Vulkan device is asked for anything)
+// Run: node engine/perf/shader-isa.test.mjs [--unit]   (--unit, or a heavy.ts cpu slot: no Vulkan device is asked for anything)
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ablateFunctions,
   applyWgslReplacements,
+  assertVulkanSlot,
   compareCompilers,
   compileWgslWithTint,
   CORE_ENGINE_PASSES,
@@ -32,9 +33,11 @@ import {
   inspectEnginePass,
   inspectFromFrame,
   inspectMatrix,
+  inspectSpirv,
   inspectVxShader,
   inspectWgsl,
   inspectWgslAsync,
+  isNonNvidiaVulkanEnv,
   listDeclaredOverrides,
   listDevices,
   loadMatrixFile,
@@ -198,6 +201,7 @@ try {
 let hasHw = false
 let hwSkipReason = ''
 if (process.argv.includes('--unit')) hwSkipReason = '--unit'
+else if (process.env.VW_HEAVY_CLASS === 'cpu') hwSkipReason = 'VW_HEAVY_CLASS=cpu (run under heavy.ts gpu for live Vulkan tests)'
 else if (!hasCxx) hwSkipReason = `C++ compiler '${cxx}' not installed`
 else if (!hasVulkanLib) hwSkipReason = 'libvulkan.so not installed'
 else if (!hasNaga) hwSkipReason = 'naga CLI not installed'
@@ -1840,6 +1844,129 @@ await test('CLI exits with code 2 for a missing or unknown compiler, before Vulk
   }
   assert.equal(vulkan.asked(), false)
   assert.throws(() => resolveCompiler('dawn'), (e) => e.exitCode === 2)
+}))
+
+const ICD = '/usr/share/vulkan/icd.d'
+const INTEL = `${ICD}/intel_icd.json`, NVIDIA = `${ICD}/nvidia_icd.json`
+
+await test('isNonNvidiaVulkanEnv takes only manifests known not to be NVIDIA\'s', () => {
+  const list = (...paths) => paths.join(delimiter)
+  for (const name of ['intel_icd.json', 'intel_hasvk_icd.json', 'intel_icd.x86_64.json', 'intel_hasvk_icd.i686.json', 'lvp_icd.json', 'lvp_icd.x86_64.json', 'lavapipe_icd.json', 'vk_swiftshader_icd.json', 'swiftshader.json', 'Intel_ICD.JSON']) {
+    assert.equal(isNonNvidiaVulkanEnv({ VK_DRIVER_FILES: `${ICD}/${name}` }), true, name)
+    assert.equal(isNonNvidiaVulkanEnv({ VK_ICD_FILENAMES: `${ICD}/${name}` }), true, name)
+  }
+  for (const bad of ['', ' ', delimiter, NVIDIA, 'nvidia_icd.json', ICD, `${ICD}/`, '/opt/intel', `${ICD}/intel_icd`, `${ICD}/intel_icd.json.bak`, `${ICD}/intelligent.json`, `${ICD}/radeon_icd.x86_64.json`, '/opt/nvidia/intel_icd.json', list(INTEL, NVIDIA), list(NVIDIA, INTEL), list(INTEL, ICD), '/tmp/intel_icd.json/', 'C:\\vk\\intel_icd.json\\', '\\vk\\intel_icd.json\\']) {
+    assert.equal(isNonNvidiaVulkanEnv({ VK_DRIVER_FILES: bad }), false, JSON.stringify(bad))
+    assert.equal(isNonNvidiaVulkanEnv({ VK_ICD_FILENAMES: bad }), false, JSON.stringify(bad))
+  }
+  assert.equal(isNonNvidiaVulkanEnv({}), false)
+  assert.equal(isNonNvidiaVulkanEnv({ VK_DRIVER_FILES: list('', ` ${INTEL} `, `${ICD}/lvp_icd.x86_64.json`, '') }), true)
+  // The loader reads VK_ICD_FILENAMES only without VK_DRIVER_FILES.
+  assert.equal(isNonNvidiaVulkanEnv({ VK_DRIVER_FILES: NVIDIA, VK_ICD_FILENAMES: INTEL }), false)
+  assert.equal(isNonNvidiaVulkanEnv({ VK_DRIVER_FILES: INTEL, VK_ICD_FILENAMES: NVIDIA }), true)
+  assert.equal(isNonNvidiaVulkanEnv({ VK_DRIVER_FILES: '', VK_ICD_FILENAMES: INTEL }), true)
+  for (const [added, safe] of [['', true], [`${ICD}/lvp_icd.json`, true], [NVIDIA, false], [ICD, false], [list(INTEL, NVIDIA), false], ['/tmp/intel_icd.json/', false], ['C:\\vk\\intel_icd.json\\', false]]) {
+    assert.equal(isNonNvidiaVulkanEnv({ VK_DRIVER_FILES: INTEL, VK_ADD_DRIVER_FILES: added }), safe, added)
+  }
+  assert.equal(isNonNvidiaVulkanEnv({ VK_ADD_DRIVER_FILES: INTEL }), false, 'an added driver leaves the others in')
+})
+
+const refused = (e) => e.exitCode === 2 && /^refusing .* inside a heavy\.ts cpu slot \(VW_HEAVY_CLASS=cpu\): submit via "node engine\/heavy\.ts gpu -- \.\.\." or pin VK_DRIVER_FILES/.test(e.message)
+
+await test('assertVulkanSlot refuses a CPU slot of the heavy queue, unless another driver is pinned', () => {
+  assert.throws(() => assertVulkanSlot('a probe', { env: { VW_HEAVY_CLASS: 'cpu' } }), (e) => refused(e) && e.message.startsWith('refusing a probe inside'))
+  assert.throws(() => assertVulkanSlot(undefined, { env: { VW_HEAVY_CLASS: 'cpu', VK_DRIVER_FILES: NVIDIA } }), refused)
+  assertVulkanSlot('a probe', { env: {} })
+  assertVulkanSlot('a probe', { env: { VW_HEAVY_CLASS: 'gpu' } })
+  assertVulkanSlot('a probe', { env: { VW_HEAVY_CLASS: 'cpu', VK_DRIVER_FILES: INTEL } })
+})
+
+await test('in a CPU slot the CLI exits with code 2 before a compiler or Vulkan runs, and still does what asks no GPU', () => inTempDir((dir) => {
+  const wgsl = join(dir, 'a.wgsl'), spv = join(dir, 'a.spv'), matrix = join(dir, 'm.json')
+  writeFileSync(wgsl, TINT_WGSL)
+  writeFileSync(spv, buildSyntheticSpirv())
+  writeFileSync(matrix, JSON.stringify([{ name: 'a' }, { name: 'b', constants: { FAST: 1 } }]))
+  const capture = join(dir, 'frame.json')
+  writeFileSync(capture, JSON.stringify({ frame: { passes: [{ label: 'p', pipelines: [{ label: 'p', stages: [{ stage: 'compute', entryPoint: 'cs_main', code: TINT_WGSL, constants: {} }] }] }] } }))
+  const vulkan = fakeVulkan(dir)
+  const ran = join(dir, 'a-tool-ran')
+  const spy = (name) => fakeTool(join(dir, 'nothing-here', name), `fs.appendFileSync(${JSON.stringify(ran)}, ${JSON.stringify(`${name}\n`)})`)
+  const spies = { naga: spy('naga'), tint: spy('tint') }
+  spy('spirv-val')
+  const cpu = { VW_HEAVY_CLASS: 'cpu' }
+  const target = ['--wgsl', wgsl, '--entry', 'cs_main']
+  for (const args of [
+    ['--list-devices'], target, [...target, '--compiler', 'naga'], [...target, '--compiler', 'tint'], [...target, '--matrix', matrix], ['--ablate-fns', '--pass', 'marchVis', '--entry', 'cs_vis_flat'],
+    ['--from-frame', capture], ['--pass', 'marchVis'], ['--spv', spv], ['--diff', wgsl, wgsl, '--entry', 'cs_main'], ['--diff', spv, spv], ['--vxshader', join(ENGINE_ROOT, 'shader', 'examples', 'blur.vxshader')],
+  ]) {
+    const res = runCli(dir, args, { ...spies, env: cpu })
+    assert.equal(res.status, 2, `${args.join(' ')}: ${res.status} ${res.stderr}`)
+    assert.match(res.stderr, /shader-isa: refusing .* inside a heavy\.ts cpu slot .*heavy\.ts gpu.*VK_DRIVER_FILES/, args.join(' '))
+    assert.doesNotMatch(res.stderr, /compiling it and/)
+  }
+  assert.equal(existsSync(ran), false, 'no compiler or validator ran')
+  assert.equal(vulkan.asked(), false)
+
+  assert.equal(runCli(dir, ['--help'], { env: cpu }).status, 0)
+  const dumped = runCli(dir, ['--pass', 'puffs', '--dump-wgsl', join(dir, 'dump')], { env: cpu })
+  assert.equal(dumped.status, 0, dumped.stderr)
+  assert.ok(existsSync(join(dir, 'dump', 'manifest.json')))
+  const tools = { naga: fakeNaga(dir), tint: fakeTint(dir).path }
+  const compared = runCli(dir, [...target, '--compare-compilers'], { ...tools, env: cpu })
+  assert.equal(compared.status, 0, compared.stderr)
+  assert.equal(vulkan.asked(), false)
+
+  const pinned = runCli(dir, [...target, '--json'], { ...tools, env: { ...cpu, VK_DRIVER_FILES: INTEL } })
+  assert.equal(pinned.status, 0, pinned.stderr)
+  assert.equal(JSON.parse(pinned.stdout).device, 'fake')
+  assert.equal(vulkan.asked(), true)
+}))
+
+await test('in a CPU slot the library refuses the native tool by default or by path, lets a stand-in and reflection through, and launches with the environment it judged', () => inTempDir(async (dir) => {
+  const cacheDir = join(dir, 'vk-cache')
+  const native = fakeTool(binaryPathFor(SOURCE_PATH, cacheDir), 'console.log(JSON.stringify({ args: argv, drivers: process.env.VK_DRIVER_FILES ?? null }))')
+  const standIn = fakeVulkan(join(dir, 'other')).path
+  const nagaPath = fakeNaga(dir)
+  const spv = join(dir, 'a.spv')
+  writeFileSync(spv, buildSyntheticSpirv())
+  const names = ['VW_HEAVY_CLASS', 'VW_PERF_CACHE_DIR', 'VK_DRIVER_FILES', 'VK_ICD_FILENAMES', 'VK_ADD_DRIVER_FILES']
+  const before = names.map((name) => process.env[name])
+  for (const name of names) delete process.env[name]
+  try {
+    process.env.VW_HEAVY_CLASS = 'cpu'
+    process.env.VW_PERF_CACHE_DIR = cacheDir
+    const link = join(dir, 'link')
+    symlinkSync(native, link)
+    for (const binaryPath of [undefined, native, link]) {
+      // The process is in the slot, whatever the environment for the tool says or leaves out.
+      for (const env of [undefined, {}, { VW_HEAVY_CLASS: 'gpu' }, { VK_DRIVER_FILES: NVIDIA }]) {
+        assert.throws(() => listDevices({ binaryPath, env }), refused)
+        assert.throws(() => inspectSpirv(spv, { binaryPath, env }), refused)
+        assert.throws(() => inspectWgsl(TINT_WGSL, { binaryPath, env, nagaPath, entryPoint: 'cs_main' }), refused)
+      }
+      await assert.rejects(inspectWgslAsync(TINT_WGSL, { binaryPath, nagaPath, entryPoint: 'cs_main' }), refused)
+    }
+    assert.equal(inspectWgsl(TINT_WGSL, { binaryPath: standIn, nagaPath, entryPoint: 'cs_main' }).device, 'fake')
+    assert.equal(reflectSpirv(spv).args[0], '--reflect-only')
+    const env = { ...process.env, VK_DRIVER_FILES: INTEL }
+    assert.equal(listDevices({ env }).drivers, INTEL)
+    // Judged once, launched with the same: this one names NVIDIA's driver from the second read on.
+    const drifting = () => {
+      let reads = 0
+      return Object.defineProperty({ PATH: process.env.PATH }, 'VK_DRIVER_FILES', { enumerable: true, get: () => (reads++ ? NVIDIA : INTEL) })
+    }
+    assert.equal(listDevices({ env: drifting() }).drivers, INTEL)
+    const report = `console.log(JSON.stringify({ device: process.env.VK_DRIVER_FILES, vendorId: 0, driver: 'test', stage: 'compute', entryPoint: 'cs_main', executables: [] }))`
+    fakeTool(native, report)
+    assert.equal(inspectSpirv(spv, { env: drifting() }).device, INTEL)
+    assert.equal(inspectWgsl(TINT_WGSL, { env: drifting(), nagaPath, entryPoint: 'cs_main' }).device, INTEL)
+    assert.equal((await inspectWgslAsync(TINT_WGSL, { env: drifting(), nagaPath, entryPoint: 'cs_main' })).device, INTEL)
+    // A process outside the slot may still judge an environment that is in it.
+    delete process.env.VW_HEAVY_CLASS
+    assert.throws(() => listDevices({ env: { VW_HEAVY_CLASS: 'cpu' } }), refused)
+  } finally {
+    names.forEach((name, i) => { if (before[i] === undefined) delete process.env[name]; else process.env[name] = before[i] })
+  }
 }))
 
 await test('--compare-compilers reports what naga and tint make of the same shaders, with no GPU', () => inTempDir(async (dir) => {

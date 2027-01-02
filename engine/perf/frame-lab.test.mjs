@@ -1,5 +1,5 @@
 // node engine/perf/frame-lab.test.mjs [--unit]
-// Live proof uses the kit's GPU turn for SF startup and all turns for timestamp measurements.
+// --unit, or a heavy.ts cpu slot, leaves out the live proof. Live proof uses the kit's GPU turn for SF startup and all turns for timestamp measurements.
 import { strict as assert } from 'node:assert'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
@@ -1899,7 +1899,7 @@ test('indirect-args and small buffer u32 readback, formatting, and inspect compa
   }
 })
 
-if (!process.argv.includes('--unit')) test('SF GPU timestamps and oracle on a single frozen march-shade pass', async () => {
+if (!process.argv.includes('--unit')) test('SF GPU timestamps and oracle on a single frozen march-shade pass', { skip: process.env.VW_HEAVY_CLASS === 'cpu' && 'VW_HEAVY_CLASS=cpu (run under heavy.ts gpu)' }, async () => {
   await withFrame({ pass: 'march-shade', size: '640x360' }, async (frame, measure) => {
     assert.equal(frame.upgradesPending, 0)
     assert.equal(frame.playCompilesPending, 0)

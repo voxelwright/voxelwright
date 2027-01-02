@@ -38,6 +38,7 @@ import * as agentBridge from '../page/studio/agent-bridge.ts'
 import { StudioExtensionRegistry } from '../page/studio/ext.ts'
 import { registerBuiltInExtensions } from '../page/studio/extensions.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
+import { SOURCE_PATH, binaryPathFor } from '../perf/vk-shader-isa/build.mjs'
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
 import * as kit from './kit.mjs'
@@ -790,6 +791,36 @@ test('play-gate refuses a CPU slot of the heavy queue before a folder, a server,
   assert.match(typo.stderr, /^play-gate: unknown flag --out/)
   assert.ok(!existsSync(join(dir, '.village', 'engine', 'turns')), 'no turn was asked for')
   assert.deepEqual(readdirSync(dir), [])
+})
+
+test('the Perf Lab suites leave their live proofs out of a CPU slot of the heavy queue, without --unit (#3004)', (t) => {
+  // Traps for a suite that asks all the same: a native tool that only leaves a mark, no Chrome, and a home of its own.
+  // Node stands in for the C++ compiler and naga, which are only looked for, so that nothing else keeps Vulkan unasked.
+  const dir = scratch(t), asked = join(dir, 'vulkan-was-asked')
+  writeFileSync(binaryPathFor(SOURCE_PATH, dir), `#!/bin/sh\necho asked >> '${asked}'\nexit 3\n`, { mode: 0o755 })
+  const { NODE_TEST_CONTEXT: _, ...own } = process.env
+  const env = { ...own, HOME: dir, VW_HEAVY_CLASS: 'cpu', VW_PERF_CACHE_DIR: dir, CXX: process.execPath, NAGA_BIN: process.execPath, CHROME_EXECUTABLE_PATH: join(dir, 'no-chrome'), PLAYWRIGHT_BROWSERS_PATH: join(dir, 'no-browsers') }
+  // Only the live tests run, so this takes a second. node:test picks them by name; the suites with a runner of their own get the same filter.
+  const live = '^live |^scanCeilings\\(\\{ isa: true|^SF GPU timestamps|^raw flattened CDP'
+  const only = `import { registerHooks } from 'node:module'
+    registerHooks({ load(url, context, next) {
+      const loaded = next(url, context), runner = 'async function test(name, fn) {\\n'
+      if (!/engine\\/perf\\/[\\w-]+\\.test\\.mjs$/.test(url) || !String(loaded.source).includes(runner)) return loaded
+      return { ...loaded, source: String(loaded.source).replace(runner, () => runner + 'if (!new RegExp(' + ${JSON.stringify(JSON.stringify(live))} + ').test(name)) return\\n') }
+    } })`
+  for (const [suite, skipped] of [
+    ['shader-isa', /skip {2}hardware tests unavailable: VW_HEAVY_CLASS=cpu .*\n[\s\S]*: 0 passed, 7 skipped, 0 failed/],
+    ['ceilings', /skip {2}live Vulkan --isa scan: VW_HEAVY_CLASS=cpu .*\n[\s\S]*: 0 passed, 1 skipped, 0 failed/],
+    ['mcp-perf', /live ISA inspects .*# VW_HEAVY_CLASS=cpu [\s\S]*pass 0\n[\s\S]*skipped 1\n/],
+    ['frame-lab', /SF GPU timestamps .*# VW_HEAVY_CLASS=cpu [\s\S]*pass 0\n[\s\S]*skipped 1\n/],
+    ['mem-ledger', /skip live browser and SF smoke: VW_HEAVY_CLASS=cpu .*\n[\s\S]*: 0 passed, 0 failed/],
+  ]) {
+    const run = node([`--import=data:text/javascript,${encodeURIComponent(only)}`, `--test-name-pattern=${live}`, `engine/perf/${suite}.test.mjs`], { env })
+    assert.equal(run.status, 0, `${suite}: ${run.error ?? run.stdout + run.stderr}`)
+    assert.match(run.stdout, skipped, suite)
+  }
+  assert.ok(!existsSync(asked), 'no suite asked Vulkan')
+  assert.ok(!existsSync(join(dir, '.village')), 'no suite asked for a turn')
 })
 
 test('kit.mjs launches the switches it judged, though the options give others when read again (#3004)', (t) => {

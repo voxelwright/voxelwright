@@ -41,7 +41,8 @@ import {
 } from './mem-ledger.mjs'
 
 const hereDir = resolve(fileURLToPath(new URL('.', import.meta.url)))
-const unitOnly = process.argv.some((a) => a === '--unit' || a === '--unit-only')
+const unitFlag = process.argv.some((a) => a === '--unit' || a === '--unit-only')
+const unitOnly = unitFlag || process.env.VW_HEAVY_CLASS === 'cpu'
 const profileIdx = process.argv.indexOf('--profile')
 const smokeProfile = profileIdx > 0 && process.argv[profileIdx + 1] ? process.argv[profileIdx + 1] : 'desktop'
 
@@ -684,6 +685,7 @@ await test('CLI analyze subcommand parses valid timeline JSON and prints valid J
 })
 
 // ── Browser Tests (real Worker CDP + Live SF smoke) ─────────────────────────────────────────────────────────
+if (unitOnly && !unitFlag) console.log('  skip live browser and SF smoke: VW_HEAVY_CLASS=cpu (run under heavy.ts gpu)')
 if (!unitOnly) {
   console.log('\n=== Browser Worker CDP Test (Blocker #1 regression) ===')
   await test('raw flattened CDP client measures real Worker JS backing + WebAssembly.Memory accurately', async () => {
