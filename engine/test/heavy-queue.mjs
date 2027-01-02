@@ -944,7 +944,7 @@ try {
       appendFileSync(join(dir, 'log.jsonl'), `${JSON.stringify({ id, cls: 'cpu', kind: 'cpu', label: id, submitted: t0, started: t0, ended: t0 + 1000, waitMs: 0, runMs: 1000, code: 3, how: 'failed' })}\n`)
       if (text !== null) { mkdirSync(dirname(of(id)), { recursive: true }); writeFileSync(of(id), text) }
     }
-    const foot = (id) => `\nheavy: ${id} failed (exit 3): waited 0 s, ran 1 s; log ${of(id)}\n`, hint = (id) => `; full output in ${of(id)} or pass --full to heavy.ts wait]\n`
+    const foot = (id) => `\nheavy: ${id} failed (exit 3): waited 0 s, ran 1 s; log ${of(id)}\n`, hint = (id) => `; full output in ${of(id)} or pass --full to heavy.ts wait (or to heavy.ts <kind>)]\n`
     const same = (id, args, want, what) => {
       const r = heavy(env, ['wait', id, ...args])
       check(r.code === 3 && r.stderr === '' && r.stdout === want, `${what} (exit ${r.code}, ${r.stdout.length} characters for ${want.length}, begins ${JSON.stringify(r.stdout.slice(0, 60))})`)
@@ -1005,7 +1005,7 @@ try {
     // A job waited for from its start. (Its runner may add a line of its own to the log once it is logged.)
     const print = ['--', process.execPath, '-e', 'setTimeout(() => { for (let i = 1; i <= 120; i++) console.log(`line ${i}`) }, 1500)']
     const ran = heavy(env, ['cpu', ...print])
-    check(ran.code === 0 && /\n\[heavy: showing last 40 of 12\d lines; full output in \S+out\.log or pass --full to heavy\.ts wait\]\nline 8\d\n/.test(ran.stdout) && ran.stdout.includes('\nline 120\n') && !ran.stdout.includes('\nline 80\n'), 'a job submitted and waited for says so too')
+    check(ran.code === 0 && /\n\[heavy: showing last 40 of 12\d lines; full output in \S+out\.log or pass --full to heavy\.ts wait \(or to heavy\.ts <kind>\)\]\nline 8\d\n/.test(ran.stdout) && ran.stdout.includes('\nline 120\n') && !ran.stdout.includes('\nline 80\n'), 'a job submitted and waited for says so too')
     const { id } = submit(env, ['cpu', ...print]), all = heavy(env, ['wait', id, '--full'])
     check(all.code === 0 && all.stdout.includes(`${numbered(120).join('\n')}\n`) && !all.stdout.includes('showing last'), 'and wait --full prints all of one that was still going')
   }
@@ -1029,8 +1029,18 @@ try {
       const r = at(way, { PATH }), name = args[args.indexOf('--') - 1]
       check(r.code === 2 && r.stdout === '' && r.stderr === hint(name), `${way.join(' ')} is refused with the hint (exit ${r.code}, ${r.stderr.trim()})`)
     }
-    const flag = at(['cpu', '--full', '--', 'echo', 'hi'])
-    check(flag.code === 2 && flag.stdout === '' && flag.stderr.startsWith('heavy: "--full" before "--" is not an executable, nor an option of heavy.ts cpu') && !flag.stderr.includes('--label'), `an option that is none is not taken for a label (${flag.stderr.trim()})`)
+    // The same with more before the --, or none at all; an option that is none is not taken for a label.
+    const noDashes = (name) => hint(name).replace(' before "--"', ''), unknown = (name, kind = 'cpu') => `heavy: unknown option "${name}" for heavy.ts ${kind} (see its --help)\n`
+    for (const [args, says] of [
+      [['cpu', 'my-label', '--ram', '600', '--', 'echo', 'hi'], hint('my-label')], [['gpu', 'my-label', 'echo', '--', 'hi'], hint('my-label')],
+      [['cpu', '3215-review', 'node', '-e', '1'], noDashes('3215-review')], [['ml', '--ram', '600', 'my-label', 'my-tool'], noDashes('my-label')],
+      [['cpu', '--bogus', '--', 'echo', 'hi'], unknown('--bogus')], [['cpu', '--bogus', '--label', 'x', '--', 'echo', 'hi'], unknown('--bogus')], [['cpu', '--bogus', 'echo', 'hi'], unknown('--bogus')],
+      [['gpu', '--label', 'x', '--bogus'], unknown('--bogus', 'gpu')], [['cpu', '--full=1', '--', 'echo', 'hi'], unknown('--full=1')],
+      ...[['cpu'], ['cpu', '--'], ['cpu', '--label', 'x'], ['cpu', '--ram', '600', '--']].map((args) => [args, 'heavy: cpu needs a command after --\n']),
+    ]) for (const way of [args, ['submit', ...args]]) {
+      const r = at(way, { PATH })
+      check(r.code === 2 && r.stdout === '' && r.stderr === says, `${way.join(' ')} is refused (exit ${r.code}, ${r.stderr.trim()})`)
+    }
     check(!existsSync(dir) && !existsSync(join(home, '.cache', 'vw-heavy')), 'none of them made a ticket, a log or a job folder')
 
     for (const [args, says] of [
@@ -1044,6 +1054,53 @@ try {
     check(sent.code === 0 && (await logged(home, 9)).at(-1)?.code === 0, 'and submit takes such a command too')
     // (A file here with no ./ is not what runs, and a command after heavy.ts's own -- is as it was written: the job says so itself.)
     for (const args of [['here-only', '--', 'hi'], ['--', 'my-label', '--', 'hi']]) { const r = at(['cpu', ...args]); check(r.code === 127 && r.stdout.includes('could not start'), `cpu ${args.join(' ')} is left to the job (exit ${r.code})`) }
+    for (const args of [['no-such-tool', '--version'], ['./nothing', 'echo'], ['--', '--weird-exe', 'x']]) { const r = at(['cpu', ...args]); check(r.code === 127 && r.stdout.includes('could not start'), `and so is cpu ${args.join(' ')} (exit ${r.code})`) }
+    // A kind that runs a script of ours hands it an option heavy.ts does not know.
+    for (const [kind, args] of [['bake', ['--bogus', '--id', 'x']], ['capture', ['--bogus', '--', 'x']], ['fair', ['--no-fair', 'echo']]]) {
+      const r = at(['submit', kind, ...args]), id = r.code === 0 ? JSON.parse(r.stdout).id : null
+      if (id) heavy(env, ['cancel', id])
+      let e
+      for (const until = Date.now() + 30_000; id && !(e = log(home).find((o) => o.id === id)) && Date.now() < until;) await sleep(100)
+      check(r.stderr === '' && isDeepStrictEqual(e?.argv.filter((a) => args.includes(a)), args), `${kind} ${args.join(' ')} goes to its script as it is (exit ${r.code}, ${JSON.stringify(e?.argv.slice(1))})`)
+    }
+  }
+
+  // ── `heavy.ts <kind>` waits with --full and --max as `wait` does, and `submit`, which does not wait, refuses them (#3004: two workers' `cpu --full --label …` ran --full as the command) ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const dir = join(home, '.village', 'heavy'), numbers = Array.from({ length: 120 }, (_, i) => `line ${i + 1}`).join('\n')
+    const print = [process.execPath, '-e', 'for (let i = 1; i <= 120; i++) console.log(`line ${i}`)']
+    const max = '--max is a number of seconds above 0', wait = 'is for waiting, and submit does not wait: give it to heavy.ts <kind> or heavy.ts wait <id>'
+    for (const [args, says] of [
+      ...['0', '-5', 'abc', '', 'Infinity', 'NaN', '1e309', '--help', '--'].map((n) => [['cpu', '--max', n, '--', 'echo', 'hi'], `heavy cpu: ${max}, not "${n}"`]), [['cpu', '--max=0', 'echo', 'hi'], `heavy cpu: ${max}, not "0"`], [['fair', '--max'], 'heavy fair: --max needs a value'],
+      [['submit', 'cpu', '--full', '--', 'echo', 'hi'], `heavy submit: --full ${wait}`], [['submit', 'cpu', '--max', '5', '--', 'echo', 'hi'], `heavy submit: --max ${wait}`], [['submit', 'gpu', '--label', 'x', '--max=5', '--full', 'echo'], `heavy submit: --full ${wait}`], [['submit', 'fair', '--max'], `heavy submit: --max ${wait}`],
+      ...[['cpu'], ['submit', 'cpu'], ['bake']].map((cmd) => [[...cmd, '--last', '5', '--', 'echo', 'hi'], `heavy ${cmd[0]}: --last is for heavy.ts status (an option of the job itself goes after --)`]),
+    ]) {
+      const r = heavy(env, args)
+      check(r.code === 2 && r.stdout === '' && r.stderr === `${says}\n`, `${args.join(' ')} is refused (exit ${r.code}, ${r.stderr.trim()})`)
+    }
+    const help = (topic) => heavy(env, ['help', topic]).stdout, cpu = help('cpu'), sub = help('submit')
+    for (const args of [['cpu', '--full', '--help', '--', 'echo', 'hi'], ['cpu', '--max', '5', '-h', 'echo']]) {
+      const r = heavy(env, args)
+      check(r.code === 0 && r.stderr === '' && r.stdout === cpu, `${args.join(' ')} is only asked for help (exit ${r.code})`)
+    }
+    check(/^usage: .* \[--max <seconds>\] \[--full\] \[--\] <args\.\.\.>\n/.test(cpu) && /\n {2}--max <seconds> /.test(cpu) && /\n {2}--full /.test(cpu) && !/--full|--max/.test(sub), 'help cpu has --full and --max, help submit does not')
+    check(heavy(env, ['help']).stdout.includes('<kind> [the options of submit] [--max <seconds>] [--full] [--] <args...>'), 'and the usage has them for a kind')
+    check(!existsSync(dir) && !existsSync(join(home, '.cache', 'vw-heavy')), 'none of them made a ticket, a log or a job folder')
+
+    const ran = heavy(env, ['cpu', '--full', '--label', 'whole', '--ram', '600', '--', ...print]), e = log(home).at(-1)
+    check(ran.code === 0 && ran.stderr === '' && ran.stdout.includes(`\n${numbers}\n`) && !ran.stdout.includes('showing last'), `cpu --full prints all 120 lines of its job (exit ${ran.code})`)
+    check(isDeepStrictEqual(e?.argv, print) && e.label === 'whole' && e.ramMb === 600, `and the job is the command alone (${JSON.stringify(e?.argv)}, label "${e?.label}", ${e?.ramMb} MB)`)
+    const own = heavy(env, ['cpu', '--', 'echo', '--full', '--help'])
+    check(own.code === 0 && own.stdout.includes('\n--full --help\n') && isDeepStrictEqual(log(home).at(-1).argv, ['echo', '--full', '--help']), `a --full after the -- is the job's own (exit ${own.code})`)
+    const json = submit(env, ['cpu', '--json', '--', 'true'])
+    check(typeof json.id === 'string' && (await logged(home, 3)).at(-1).code === 0, 'submit --json, which it prints anyway, is still taken')
+
+    const slow = heavy(env, ['cpu', '--max', '0.5', '--full', '--', process.execPath, '-e', 'setTimeout(() => console.log("slept"), 6000)'])
+    const id = slow.stdout.startsWith('{') ? JSON.parse(slow.stdout.split('\n')[0]).id : ''
+    check(slow.code === 124 && /wait again/.test(slow.stdout) && existsSync(join(dir, 'tickets', `${id}.json`)), `cpu --max hands back with 124 while the job goes on (exit ${slow.code})`)
+    const later = heavy(env, ['wait', id])
+    check(later.code === 0 && later.stdout.includes('\nslept\n'), `and it can be waited for by its id (exit ${later.code})`)
   }
 
   // ── cancel looks for the end of a job that lost its ticket for 2 s by the clock, however long the log takes to read (#3004: 40 looks took 2.6 s) ──

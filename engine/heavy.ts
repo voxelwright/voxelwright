@@ -23,7 +23,7 @@
 //
 //   node engine/heavy.ts submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>
 //   node engine/heavy.ts wait <id> [--max <seconds>] [--full]   # exit 124: still queued or running, wait again; --full: the whole output, not its last 40 lines
-//   node engine/heavy.ts <kind> [...] [--] <args...>      # submit and wait to the end
+//   node engine/heavy.ts <kind> [...] [--max <seconds>] [--full] [--] <args...>   # submit and wait; the last two as for `wait`, and not for `submit`
 //   node engine/heavy.ts status [--last <n>] [--json]
 //   node engine/heavy.ts stats [--since <dur>] [--json]   # queue history and live jobs (default 1h, e.g. 30m, 2.5h, 7d, all)
 //   node engine/heavy.ts overlap <id> [--json]            # which jobs ran beside it, and for how long
@@ -140,7 +140,7 @@ interface SubmitOptions {
 /** The queue's own flags as they were typed. */
 export interface HeavyFlags {
   prio?: string; label?: string; max?: string; last?: string; vram?: string; ram?: string
-  inputs?: string[]; outputs?: string[]; json?: boolean; exclusive?: boolean; alone?: boolean; help?: boolean
+  inputs?: string[]; outputs?: string[]; json?: boolean; full?: boolean; exclusive?: boolean; alone?: boolean; help?: boolean
 }
 
 const SELF = fileURLToPath(import.meta.url)
@@ -810,7 +810,7 @@ function endOfLog(file: string) {
   // (Lines so long that 40 whole ones are not in what was read: the first is cut.)
   const shown = count > TAIL_LINES ? `${TAIL_LINES} lines` : `${TAIL_BYTES / 1024} KB`
   const all = size <= TAIL_BYTES ? `${TAIL_LINES} of ${count} lines` : `${shown} of ${size < 1024 * 1024 ? `${Math.ceil(size / 1024)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`} log`
-  return `[heavy: showing last ${all}; full output in ${file} or pass --full to heavy.ts wait]\n${lines.slice(-TAIL_LINES - atEnd).join('\n')}`
+  return `[heavy: showing last ${all}; full output in ${file} or pass --full to heavy.ts wait (or to heavy.ts <kind>)]\n${lines.slice(-TAIL_LINES - atEnd).join('\n')}`
 }
 /** What the first write of `print` that failed said. */
 let printFailed: Error | null = null
@@ -2162,11 +2162,15 @@ const statusArgs = (argv: string[]) => {
   if (!Number.isSafeInteger(last)) throw new Error(`--last is a whole number, 0 or more, not "${raw}"`)
   return { last, json: given.has('--json') }
 }
+/** What `--max <seconds>` says, in ms; anything but a number of seconds above 0 throws. */
+const maxMsOf = (raw: string | undefined) => {
+  const max = raw !== undefined && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw) ? Number(raw) : NaN
+  if (!(Number.isFinite(max) && max > 0)) throw new Error(raw === undefined ? '--max needs a value' : `--max is a number of seconds above 0, not "${raw}"`)
+  return max * 1000
+}
 const waitArgs = (argv: string[]) => {
-  const given = strictArgs(argv, { values: ['--max'], flags: ['--full'], positional: '<id>' }), raw = given.get('--max')
-  const max = raw === undefined ? Infinity : /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw) ? Number(raw) : NaN
-  if (raw !== undefined && !(Number.isFinite(max) && max > 0)) throw new Error(`--max is a number of seconds above 0, not "${raw}"`)
-  return { id: given.get('<id>')!, maxMs: max * 1000, full: given.has('--full') } // (Without one it has thrown.)
+  const given = strictArgs(argv, { values: ['--max'], flags: ['--full'], positional: '<id>' })
+  return { id: given.get('<id>')!, maxMs: given.has('--max') ? maxMsOf(given.get('--max')) : Infinity, full: given.has('--full') } // (Without one it has thrown.)
 }
 const cancelArgs = (argv: string[]) => {
   const given = strictArgs(argv, { values: ['--reason'], positional: '<id>' }), reason = sanitizeReason(given.get('--reason'))
@@ -2174,7 +2178,7 @@ const cancelArgs = (argv: string[]) => {
   return { id: given.get('<id>')!, reason }
 }
 
-/** Parses `[--prio p] [--label l] [--vram mb] [--ram mb] [--exclusive] [--alone] [--max s] [--last n] [--json] [--help] [--] rest`. What comes after the first word that is none of these is `rest`, so a `--help` there is the job's own. */
+/** Parses `[--prio p] [--label l] [--vram mb] [--ram mb] [--exclusive] [--alone] [--max s] [--full] [--last n] [--json] [--help] [--] rest`. What comes after the first word that is none of these is `rest`, so a `--help` there is the job's own. */
 export function parseHeavyArgs(argv: string[]) {
   const opts: HeavyFlags = {}, rest: string[] = []
   let i = 0, separated = false
@@ -2185,6 +2189,7 @@ export function parseHeavyArgs(argv: string[]) {
     if (name === '--prio' || name === '--label' || name === '--max' || name === '--last' || name === '--vram' || name === '--ram') { opts[name.slice(2) as 'prio' | 'label' | 'max' | 'last' | 'vram' | 'ram'] = given ?? argv[++i]; continue }
     if (name === '--input' || name === '--output') { (opts[`${name.slice(2)}s` as 'inputs' | 'outputs'] ??= []).push(given ?? argv[++i]); continue }
     if (a === '--json') { opts.json = true; continue }
+    if (a === '--full') { opts.full = true; continue }
     if (a === '--exclusive') { opts.exclusive = true; continue }
     if (a === '--alone') { opts.alone = true; continue }
     if (a === '-h' || a === '--help') { opts.help = true; continue }
@@ -2199,14 +2204,34 @@ function runnable(name: string) {
   const executable = (path: string) => { try { accessSync(path, constants.X_OK); return statSync(path).isFile() } catch { return false } }
   return executable(resolve(name)) || (!name.includes('/') && (process.env.PATH ?? '/bin:/usr/bin').split(delimiter).some((dir) => executable(resolve(dir, name))))
 }
-/** What is wrong with `cpu my-label -- <cmd>`, a label without its --label that would be run as the command; or null. After a `--` of heavy.ts's own the command is as it was meant. */
-function strayLabel(kind: string, { rest, separated }: { rest: string[]; separated: boolean }): string | null {
-  const [name] = rest, wholeCommand = KINDS[kind].argv(rest)[0] === name
-  if (separated || !wholeCommand || rest[1] !== '--' || runnable(name)) return null
-  return `heavy: "${name}" before "--" is not an executable${name.startsWith('-') ? `, nor an option of heavy.ts ${kind} (see its --help)` : ` — did you mean --label ${name} -- <cmd>?`}`
+/**
+ * What is wrong with the command of a kind that takes a whole one, or null: none given, or an unknown option or a label
+ * without its --label where the command should be, which would be run as it. After a `--` of heavy.ts's own the command
+ * is as it was meant. A program that is not there, with no other sign of a mistake (`cpu no-such-tool --version`), is
+ * let through: the job says so itself.
+ */
+function strayWord(kind: string, { rest, separated }: { rest: string[]; separated: boolean }): string | null {
+  const [name, next] = rest
+  // (The other kinds run a script of ours, whose own options may come first.)
+  if (KINDS[kind].argv(rest)[0] !== name) return null
+  if (name === undefined) return `heavy: ${kind} needs a command after --`
+  if (separated || runnable(name)) return null
+  if (name.startsWith('-')) return `heavy: unknown option "${name}" for heavy.ts ${kind} (see its --help)`
+  const dashes = rest.includes('--')
+  if (!dashes && (next === undefined || name.includes('/') || !runnable(next))) return null
+  return `heavy: "${name}"${dashes ? ' before "--"' : ''} is not an executable — did you mean --label ${name} -- <cmd>?`
+}
+/** How long `heavy.ts <kind>` waits for its job and how much it prints of it. Throws on what is wrong, or is not for a job (`submit` does not wait). `--json` is let be: what is submitted is printed as JSON anyway. */
+function waitOptions(opts: HeavyFlags, submitOnly: boolean) {
+  const max = Object.hasOwn(opts, 'max')
+  if (submitOnly && (opts.full || max)) throw new Error(`${opts.full ? '--full' : '--max'} is for waiting, and submit does not wait: give it to heavy.ts <kind> or heavy.ts wait <id>`)
+  if (Object.hasOwn(opts, 'last')) throw new Error('--last is for heavy.ts status (an option of the job itself goes after --)')
+  return { maxMs: max ? maxMsOf(opts.max) : Infinity, full: !!opts.full }
 }
 
-const JOB_FLAGS = '[--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>'
+const QUEUE_FLAGS = '[--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]...'
+/** What `submit` takes, and what a kind does, which waits too. */
+const JOB_FLAGS = `${QUEUE_FLAGS} [--] <args...>`, KIND_FLAGS = `${QUEUE_FLAGS} [--max <seconds>] [--full] [--] <args...>`
 const KIND_LIST = Object.entries(KINDS).map(([k, v]) => `${k} (${v.cls}${v.vramMb ? `, ${v.vramMb} MB` : ''}, ram ${v.ramMb} MB)`).join(', ')
 const JOB_HELP = `  --prio high|normal|low   place in line (default normal)
   --label <text>           name of the job; without --ram, its last runs under this label say how much main memory to keep for it
@@ -2219,14 +2244,17 @@ const JOB_HELP = `  --prio high|normal|low   place in line (default normal)
 kinds: ${KIND_LIST}
 bake, capture and fair take their script's arguments; the others take a whole command.`
 
+/** The options of waiting for a job, of `wait` and of a kind. */
+const WAIT_HELP = `  --max <seconds>   give up waiting after that long and exit ${STILL_GOING}: it is still queued or running, so wait again (default: no limit)
+  --full            print all of its output, not the last ${TAIL_LINES} lines (of one over 8 MB only the first and last 2 MB are kept)`
+
 /** Each command's help, and which of its options take a value: see `asksHelp`. */
 const COMMANDS: Record<string, { usage: string[]; about: string; values?: string[] }> = {
   submit: { usage: [`node engine/heavy.ts submit <kind> ${JOB_FLAGS}`], about: `Puts a job in the queue, prints its id as JSON and returns at once.\n${JOB_HELP}` },
   wait: {
     usage: ['node engine/heavy.ts wait <id> [--max <seconds>] [--full]'], values: ['--max'],
     about: `Waits for a job to end, prints the last ${TAIL_LINES} lines of its output and exits with its code.
-  --max <seconds>   give up waiting after that long and exit ${STILL_GOING}: it is still queued or running, so wait again (default: no limit)
-  --full            print all of its output, not the last ${TAIL_LINES} lines (of one over 8 MB only the first and last 2 MB are kept)`,
+${WAIT_HELP}`,
   },
   status: {
     usage: ['node engine/heavy.ts status [--last <n>] [--json]'], values: ['--last'],
@@ -2274,7 +2302,7 @@ const COMMANDS: Record<string, { usage: string[]; about: string; values?: string
 const USAGE = `usage:
   ${COMMANDS.submit.usage[0]}
   ${COMMANDS.wait.usage[0]}   (exit ${STILL_GOING}: still queued or running)
-  node engine/heavy.ts <kind> [the options of submit] [--] <args...>   (submit and wait)
+  node engine/heavy.ts <kind> [the options of submit] [--max <seconds>] [--full] [--] <args...>   (submit and wait)
   ${COMMANDS.status.usage[0]}
   ${COMMANDS.stats.usage[0]}   (default 1h, positive duration in s/m/h/d or all)
   ${COMMANDS.overlap.usage[0]}   (jobs that ran beside it, and for how long)
@@ -2289,7 +2317,7 @@ kinds: ${KIND_LIST}`
 function helpFor(topic: string): string | null {
   if (Object.hasOwn(COMMANDS, topic)) return `usage: ${COMMANDS[topic].usage.join('\n       ')}\n${COMMANDS[topic].about}`
   if (!Object.hasOwn(KINDS, topic)) return null
-  return `usage: node engine/heavy.ts ${topic} ${JOB_FLAGS}\n       node engine/heavy.ts submit ${topic} ...   (the same, without waiting for it)\nPuts a ${topic} job in the queue, waits for it to end and exits with its code.\n${JOB_HELP}`
+  return `usage: node engine/heavy.ts ${topic} ${KIND_FLAGS}\n       node engine/heavy.ts submit ${topic} ...   (without waiting for it, so without --max and --full)\nPuts a ${topic} job in the queue, waits for it to end, prints the last ${TAIL_LINES} lines of its output and exits with its code.\n${WAIT_HELP}\n${JOB_HELP}`
 }
 
 /** What `cmd` is asked help on with a `--help` or `-h` of its own, or null: not one that is an option's value, or the job's. */
@@ -2349,8 +2377,10 @@ async function main() {
   const kind = submitOnly ? argv[0] : cmd
   if (!KINDS[kind]) { console.log(`heavy: unknown command or kind "${kind}"\n${USAGE}`); return 2 }
   const parsed = parseHeavyArgs(submitOnly ? argv.slice(1) : argv), { opts, rest } = parsed
-  const stray = strayLabel(kind, parsed)
+  const stray = strayWord(kind, parsed)
   if (stray) { console.error(stray); return 2 }
+  let waiting: ReturnType<typeof waitOptions>
+  try { waiting = waitOptions(opts, submitOnly) } catch (err) { console.error(`heavy ${cmd}: ${err instanceof Error ? err.message : err}`); return 2 }
   // A capture's asset, so its record names the bake's files it reads.
   let assetId: string | null = null
   if (kind === 'capture' && rest[0]) {
@@ -2380,7 +2410,7 @@ async function main() {
   }
   if (full) console.error(full)
   if (submitOnly) return 0
-  return waitFor(job.id)
+  return waitFor(job.id, waiting.maxMs, waiting.full)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === SELF) {
