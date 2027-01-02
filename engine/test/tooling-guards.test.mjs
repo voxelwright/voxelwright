@@ -13,6 +13,7 @@ import { dirname, join, resolve } from 'node:path'
 import { Writable } from 'node:stream'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createContext, runInContext } from 'node:vm'
 import { brotliCompressSync } from 'node:zlib'
 import ts from 'typescript'
 import { LANDMARK_STUB_STEP } from '../page/bay/landmark-demand.ts'
@@ -38,6 +39,7 @@ import { registerBuiltInExtensions } from '../page/studio/extensions.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
+import * as kit from './kit.mjs'
 import { PRESETS, captureArgs } from '../perf/ab-lib.mjs'
 import { LAPS, PLAY_GATE_FLAGS, PLAY_GATE_USAGE, buildFrameSeries, faultRecord, probeOwnerScreen, validatePlayGateArgs, writeFrameSeries } from './play-gate.mjs'
 import { boundTo } from './lib/bound-city.ts'
@@ -842,8 +844,8 @@ test('the flags play-gate accepts are the ones its code reads, each of its kind 
   const gate = calls('engine/test/play-gate.mjs')
   assert.ok(gate.length > 50, `${gate.length} calls`)
   assert.deepEqual(gate.filter((call) => !call.name), [], 'a flag read by a name this test cannot see')
-  // kit.mjs reads `only` for the check runners alone.
-  const kit = calls('engine/test/kit.mjs').filter((call) => call.name && call.name !== 'only')
+  // kit.mjs reads `only` for the check runners alone, and `dist` and `no-build` for the checks that build SF (`sfDistTarget`).
+  const kit = calls('engine/test/kit.mjs').filter((call) => call.name && !['only', 'dist', 'no-build'].includes(call.name))
   const valued = new Set([...gate, ...kit].filter((call) => call.how === 'arg').map((call) => call.name))
   const used = new Set([...gate, ...kit].map((call) => call.name))
   for (const [, name] of read('engine/test/play-gate.mjs').matchAll(/a\.startsWith\('--([\w-]+)='\)/g)) { valued.add(name); used.add(name) }
@@ -2969,4 +2971,191 @@ test('ffi-abi names the slim browser wasm it found by itself, and how to renew i
   const named = run(3600, '--browser-wasm', slim)
   assert.doesNotMatch(named, older)
   assert.doesNotMatch(named, rebuild)
+})
+
+/** An engine folder whose dist-sf is a link, as in a linked worktree, and an empty folder for temporary builds. */
+function linkedEngine(t) {
+  const root = scratch(t), base = join(root, 'engine'), tmpBase = join(root, 'tmp'), main = join(root, 'main-dist-sf')
+  for (const dir of [base, tmpBase, main]) mkdirSync(dir)
+  writeFileSync(join(main, 'kept'), 'the main checkout\'s build')
+  symlinkSync(main, join(base, 'dist-sf'))
+  return { root, base, tmpBase, main }
+}
+
+test('sfDistTarget builds SF beside a linked dist-sf, and leaves every other choice as it was (#3004)', (t) => {
+  const log = t.mock.method(console, 'log', () => {})
+  const { base, tmpBase, main, root } = linkedEngine(t)
+  const target = (options) => { const { dist, temporary } = kit.sfDistTarget('street', { base, tmpBase, explicit: null, noBuild: false, ...options }); return [dist, temporary] }
+  const real = join(root, 'real'), missing = join(root, 'missing')
+  mkdirSync(join(real, 'dist-sf'), { recursive: true })
+  mkdirSync(missing)
+  assert.deepEqual(target({ base: real }), [join(real, 'dist-sf'), false])
+  assert.deepEqual(target({ base: missing }), [join(missing, 'dist-sf'), false])
+  assert.deepEqual(target({ noBuild: true }), [join(base, 'dist-sf'), false])
+  assert.deepEqual(target({ explicit: 'custom-dist' }), [join(base, 'custom-dist'), false])
+  // (A link the caller names is sf/build.ts's to refuse.)
+  assert.deepEqual(target({ explicit: 'dist-sf' }), [join(base, 'dist-sf'), false])
+  assert.deepEqual(readdirSync(tmpBase), [])
+  assert.equal(log.mock.callCount(), 0)
+
+  const exits = process.listenerCount('exit')
+  const made = kit.sfDistTarget('../Odd Tag', { base, tmpBase, explicit: null, noBuild: false })
+  assert.equal(made.temporary, true)
+  assert.equal(dirname(made.dist), tmpBase)
+  assert.match(made.dist, /\/vw-oddtag-dist-\w+$/)
+  assert.ok(statSync(made.dist).isDirectory())
+  assert.equal(log.mock.callCount(), 1)
+  assert.ok(log.mock.calls[0].arguments[0].includes(made.dist))
+  writeFileSync(join(made.dist, 'built'), '')
+  made.cleanup()
+  made.cleanup()
+  assert.deepEqual(readdirSync(tmpBase), [])
+  assert.equal(process.listenerCount('exit'), exits)
+  const nameless = kit.sfDistTarget('//', { base, tmpBase, explicit: null, noBuild: false })
+  assert.match(nameless.dist, /\/vw-sf-dist-\w+$/)
+  nameless.cleanup()
+  assert.deepEqual(readdirSync(main), ['kept'])
+})
+
+test('a temporary SF build goes with its process, whichever way that exits (#3004)', (t) => {
+  const { base, tmpBase } = linkedEngine(t)
+  for (const [end, status] of [['', 0], ['process.exit(3)', 3], ['throw Error("broke")', 1]]) {
+    const run = node(['--input-type=module', '-e', `
+      import { existsSync } from 'node:fs'
+      import { sfDistTarget } from ${JSON.stringify(pathToFileURL(join(ROOT, 'engine/test/kit.mjs')).href)}
+      const { dist } = sfDistTarget('child', ${JSON.stringify({ base, tmpBase, explicit: null, noBuild: false })})
+      console.log('there', existsSync(dist))
+      ${end}`])
+    assert.equal(run.status, status, run.stderr)
+    assert.match(run.stdout, /there true/)
+    assert.deepEqual(readdirSync(tmpBase), [], end || 'ran out')
+  }
+})
+
+test('street and sf-hud build SF beside a linked dist-sf, and remove it after a failure or a signal (#3004)', async (t) => {
+  // A checkout of links with its own copies of the two checks and of kit.mjs. Its sf/build.ts stands in: it says where it
+  // was told to build, then fails or waits, so neither check gets as far as a browser.
+  const { root, base, tmpBase, main } = linkedEngine(t)
+  const own = { engine: ['sf', 'test', 'dist-sf'], 'engine/sf': ['build.ts'], 'engine/test': ['kit.mjs', 'street.mjs', 'sf-hud.mjs'] }
+  for (const [from, names] of Object.entries(own)) {
+    mkdirSync(join(root, from), { recursive: true })
+    for (const name of readdirSync(join(ROOT, from))) if (!names.includes(name)) symlinkSync(join(ROOT, from, name), join(root, from, name))
+  }
+  symlinkSync(join(ROOT, 'services'), join(root, 'services'))
+  for (const name of own['engine/test']) copyFileSync(join(ROOT, 'engine/test', name), join(base, 'test', name))
+  const told = join(root, 'told')
+  writeFileSync(join(base, 'sf/build.ts'), `import { writeFileSync } from 'node:fs'
+    const out = process.argv[process.argv.indexOf('--out') + 1]
+    writeFileSync(out + '/half-built', '')
+    writeFileSync(${JSON.stringify(told)}, out)
+    if (process.env.STAND_IN_WAITS) setTimeout(() => {}, 60_000)
+    else { console.error('the stand-in build fails'); process.exitCode = 1 }`)
+  const env = { ...process.env, HOME: join(root, 'home'), TMPDIR: tmpBase }
+  const gone = (name) => {
+    const out = readFileSync(told, 'utf8')
+    assert.equal(dirname(out), tmpBase, `${name} builds in a folder of its own`)
+    assert.ok(!existsSync(out), `${name} removes it`)
+    assert.deepEqual(readdirSync(main), ['kept'], `${name} leaves the main checkout's build alone`)
+    rmSync(told)
+  }
+  for (const name of ['street', 'sf-hud']) {
+    const script = join(base, 'test', `${name}.mjs`)
+    const failed = node([script], { env })
+    assert.equal(failed.status, 1, failed.stderr)
+    assert.match(failed.stderr, /the stand-in build fails/)
+    gone(name)
+    // As all.mjs and a terminal do it: the whole group is told.
+    const child = spawn(process.execPath, [script], { env: { ...env, STAND_IN_WAITS: '1' }, detached: true, stdio: 'ignore' })
+    t.after(() => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone, as it should be */ } })
+    const ended = new Promise((done) => child.once('exit', (code, signal) => done(code ?? signal)))
+    for (const until = Date.now() + 30_000; !(existsSync(told) && readFileSync(told, 'utf8'));) {
+      assert.ok(Date.now() < until && child.exitCode === null, `${name} started its build`)
+      await new Promise((done) => setTimeout(done, 20))
+    }
+    process.kill(-child.pid, 'SIGTERM')
+    assert.equal(await ended, 1)
+    gone(name)
+  }
+  // The cars need no build: none is made, nor a folder for one. (Without the library's cars here it may fail after that.)
+  const cars = node([join(base, 'test/street.mjs'), '--parts', 'cars'], { env })
+  assert.match(cars.stdout, /^cars: /m, cars.stderr)
+  assert.doesNotMatch(cars.stdout, /isolated SF dist/)
+  assert.ok(!existsSync(told))
+  // Its pictures are of the same build: street-shots.ts takes the folder whole, wherever it is.
+  assert.match(read('engine/test/street.mjs'), /'sf\/street-shots\.ts'[^\n]*'--dist', dist,/)
+  // The signals sf-hud gets once its browser is up, and its ordinary end, are past the stand-in.
+  const hud = read('engine/test/sf-hud.mjs')
+  assert.match(hud, /process\.on\(signal, [^\n]*cleanupDist\(\); process\.exit\(1\)/)
+  assert.match(hud, /\n\} finally \{\n(?: {2}[^\n]*\n)* {2}cleanupDist\(\)\n\}\n/)
+})
+
+/**
+ * A page for kit.mjs to photograph or film, without a browser. What it is given runs from its source in a context of its
+ * own, as in Chrome, over a document of stand-in canvases that hold one colour each.
+ */
+function standInPage({ world = [0, 0, 0], mirror = null, offscreen = true } = {}) {
+  const canvas = (rgb, more) => {
+    const at = { width: 64, height: 36, rgb, style: {}, dataset: {}, after(node) { laid.push(node) }, remove() { laid.splice(laid.indexOf(at), 1) },
+      offsetLeft: 0, offsetTop: 0, offsetWidth: 64, offsetHeight: 36, matches: () => !!at.dataset.hwOverlay, captureStream: () => { filmed.push(at); return {} },
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 64, bottom: 36, width: 64, height: 36 }), getContext: () => pen(at), nextElementSibling: null, ...more }
+    return at
+  }
+  const pen = (at) => ({ drawImage(from) { copied.push(from); at.rgb = from.rgb }, getImageData: (x, y, w, h) => ({ data: Uint8ClampedArray.from({ length: w * h * 4 }, (_, i) => (i % 4 === 3 ? 255 : at.rgb[i % 4])) }) })
+  const laid = [], copied = [], filmed = []
+  const main = canvas(world), copy = mirror && canvas(mirror, { dataset: { hwOverlay: 'mirror' } })
+  main.nextElementSibling = copy
+  const find = { 'body > canvas': main, canvas: main, 'body > canvas[data-hw-overlay="mirror"]': copy }
+  const context = createContext({
+    document: { querySelector: (selector) => { assert.ok(selector in find, selector); return find[selector] }, querySelectorAll: () => [main, copy].filter(Boolean), createElement: () => canvas([0, 0, 0]) },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', borderRadius: '0', zIndex: 'auto' }),
+    requestAnimationFrame: (done) => setImmediate(() => done(0)), queueMicrotask, setTimeout, clearTimeout, performance, Blob, btoa,
+    innerWidth: 64, innerHeight: 36, HTMLImageElement: class {}, HTMLCanvasElement: class {},
+    MediaRecorder: class { start() {} stop() { this.ondataavailable({ data: new Blob(['film']) }); this.onstop() } },
+    ...(offscreen ? { OffscreenCanvas: class { rgb = [0, 0, 0]; getContext() { return pen(this) } } } : {}),
+  })
+  const evaluate = async (fn, ...args) => runInContext(`(${fn})`, context)(...args)
+  const page = {
+    evaluate, waitForTimeout: async () => {}, screenshot: async () => Buffer.from(`png ${laid.length}`),
+    evaluateHandle: async (fn, ...args) => { const value = await evaluate(fn, ...args); return { evaluate: (fn) => evaluate(fn, value), dispose: async () => {} } },
+  }
+  return { page, main, copy, laid, copied, filmed }
+}
+
+test('shotBuffer says once a page that its world came out black, and refuses it only where a world is required (#3004)', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const warnings = () => { const said = warn.mock.calls.map((call) => call.arguments.join(' ')); warn.mock.resetCalls(); return said }
+  const black = standInPage()
+  await assert.rejects(kit.shotBuffer(black.page, { requireCanvas: true }), /the world came out black.*mirrorPage/)
+  assert.deepEqual(warnings(), [])
+
+  assert.equal(String(await kit.shotBuffer(black.page)), 'png 1')
+  const [said, ...more] = warnings()
+  assert.match(said, /the world came out black.*mirrorPage \(engine\/test\/lib\/mirror\.ts\).*requireCanvas: true/)
+  assert.deepEqual(more, [])
+  // Its copies are taken away again and the world shown, as before.
+  assert.deepEqual(black.laid, [])
+  assert.equal(black.main.style.visibility, '')
+  assert.equal(String(await kit.shotBuffer(black.page)), 'png 1')
+  assert.deepEqual(warnings(), [], 'said once a page')
+  await kit.shotBuffer(standInPage().page)
+  assert.equal(warnings().length, 1, 'another page is told too')
+
+  const lit = standInPage({ world: [0, 0, 9] })
+  assert.equal(String(await kit.shotBuffer(lit.page)), 'png 1')
+  const mirrored = standInPage({ mirror: [90, 90, 90] })
+  assert.equal(String(await kit.shotBuffer(mirrored.page)), 'png 0')
+  assert.deepEqual(mirrored.copied, [], 'a mirrored world is not copied again')
+  // A stand-in document without OffscreenCanvas cannot be judged, and is no reason to fail.
+  assert.equal(String(await kit.shotBuffer(standInPage({ offscreen: false }).page)), 'png 1')
+  assert.deepEqual(warnings(), [])
+})
+
+test('film records the mirror of the world where there is one (#3004)', async () => {
+  for (const mirror of [[90, 90, 90], null]) {
+    const { page, main, copy, filmed } = standInPage({ mirror })
+    const { webm } = await kit.film(page, 0)
+    assert.equal(String(webm), 'film')
+    assert.equal(filmed.length, 1)
+    assert.ok(filmed[0] === (copy ?? main), mirror ? 'the mirror is filmed' : 'the world is filmed')
+  }
 })
