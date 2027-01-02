@@ -488,10 +488,10 @@ export function ramBudget(live: Ticket[], cfgOrOverlap: boolean | Partial<Config
   const reservedToComeMb = live.filter((o) => o.state === 'running').reduce((s, o) => s + ramToCome(o, now, heldRam), 0)
   return { freeMb: ram.freeMb, headroomMb, reservedToComeMb, availableForNewMb: ram.freeMb - headroomMb - reservedToComeMb }
 }
-/** Where the options that begin at `from` end: past each word that starts with `-`, the word after one of `valued` too, and a `--`. */
-function pastOptions(argv: readonly string[], from: number, valued: ReadonlySet<string>) {
+/** Where the options that begin at `from` end: past each word that starts with `-`, the word after one of `valued` too, and a `--`; or at one that `stop` matches. */
+function pastOptions(argv: readonly string[], from: number, valued: ReadonlySet<string>, stop?: RegExp) {
   let i = from
-  for (; i < argv.length && argv[i].startsWith('-'); i++) {
+  for (; i < argv.length && argv[i].startsWith('-') && !stop?.test(argv[i]); i++) {
     if (argv[i] === '--') return i + 1
     if (valued.has(argv[i])) i++
   }
@@ -499,11 +499,13 @@ function pastOptions(argv: readonly string[], from: number, valued: ReadonlySet<
 }
 /** Commands that only run another one, with their options whose value is the next word. */
 const WRAPPERS = new Map<string, ReadonlySet<string>>([
-  ['env', new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string'])],
+  ['env', new Set(['-u', '--unset', '-C', '--chdir'])],
   ['timeout', new Set(['-s', '--signal', '-k', '--kill-after'])],
   ['nice', new Set(['-n', '--adjustment'])],
   ['nohup', new Set()],
 ])
+/** env's option that holds a command, or the beginning of one, in one word: its value, or none where that is the next word. */
+const ENV_SPLIT = /^(?:-[iv0]*S|--split-string(?:=|$))([^]*)$/
 /** Options of npm, pnpm and yarn that say which package is meant, each by one name. */
 const PACKAGE_OPTIONS = new Map([['--prefix', '--prefix'], ['-C', '--prefix'], ['--dir', '--prefix'], ['--cwd', '--prefix'], ['-w', '--workspace'], ['--workspace', '--workspace'], ['-F', '--filter'], ['--filter', '--filter']])
 const PACKAGE_VALUE = new Set(['--loglevel', '--cache', '--registry', '--userconfig'])
@@ -529,7 +531,7 @@ function packageKey(name: string, argv: readonly string[]) {
   const wanted = () => (/^run(?:-script)?$/.test(words[0] ?? '') ? 2 : 1)
   for (let i = 1; i < argv.length && argv[i] !== '--' && (name === 'npm' || words.length < wanted()); i++) {
     if (!argv[i].startsWith('-')) { if (words.length < wanted()) words.push(argv[i]); continue }
-    const eq = argv[i].indexOf('='), option = eq < 0 ? argv[i] : argv[i].slice(0, eq), which = PACKAGE_OPTIONS.get(option)
+    const eq = argv[i].indexOf('='), option = eq < 0 ? argv[i] : argv[i].slice(0, eq), which = name === 'pnpm' && option === '-w' ? undefined : PACKAGE_OPTIONS.get(option) // (pnpm's -w is its root, and has no value)
     const value = eq >= 0 ? argv[i].slice(eq + 1) : which || PACKAGE_VALUE.has(option) ? argv[++i] : undefined
     if (which && value) where.push(which, value)
   }
@@ -562,12 +564,21 @@ function pythonKey(name: string, argv: readonly string[]) {
  * `--dist b` are one. Null where there is no command.
  */
 export function ramCommandKey(argv: readonly string[] | null | undefined): string | null {
-  if (!Array.isArray(argv)) return null
+  // (A log line is taken as it was read: its words may be anything.)
+  if (!Array.isArray(argv) || !argv.every((w) => typeof w === 'string')) return null
   let words: readonly string[] = argv
-  // (Each turn drops a word at least, so it ends.)
+  // (Each turn drops a wrapper or a -S, so it ends.)
   for (let valued; (valued = WRAPPERS.get(basename(words[0] ?? ''))) !== undefined;) {
     const wrapper = basename(words[0])
-    let i = pastOptions(words, 1, valued)
+    let i = pastOptions(words, 1, valued, wrapper === 'env' ? ENV_SPLIT : undefined)
+    const split = wrapper === 'env' ? ENV_SPLIT.exec(words[i] ?? '') : null
+    if (split) {
+      const text = split[1] || (words[i + 1] ?? '')
+      // (What env would unquote or expand is kept as it is.)
+      if (/["'\\$#]/.test(text)) return `env -S ${text}`
+      words = ['env', ...text.split(/\s+/).filter(Boolean), ...words.slice(split[1] ? i + 1 : i + 2)]
+      continue
+    }
     if (wrapper === 'env') while (words[i]?.includes('=')) i++
     words = words.slice(wrapper === 'timeout' ? i + 1 : i)
   }
@@ -585,13 +596,15 @@ export function ramCommandKey(argv: readonly string[] | null | undefined): strin
 /**
  * What the last three measured runs of this command under this kind and label took, MB. Runs of other commands say
  * nothing of it. Lines without a command are asked only where no line has one; without `argv`, all runs of the label count.
+ * A command that has no key has no history, and a line of one is passed over.
  */
 function recentPeaks(kind: string, label: string, entries: LogEntry[], argv: readonly string[] | null | undefined, goodOnly = false) {
   if (!label) return []
-  const runs = eachJob(entries, []).entries.flatMap((e) =>
-    e.kind === kind && e.label === label && e.peakRamMb != null && e.peakRamMb > 0 && (!goodOnly || (e.code === 0 && e.how === 'ok')) ? [{ key: ramCommandKey(e.argv), peakMb: e.peakRamMb }] : [])
-  const want = ramCommandKey(argv), only = runs.some((r) => r.key !== null) ? want : null
-  return (want === null ? runs : runs.filter((r) => r.key === only)).slice(-3).map((r) => r.peakMb)
+  const runs = eachJob(entries, []).entries.flatMap((e) => e.kind === kind && e.label === label && e.peakRamMb != null && e.peakRamMb > 0
+    ? [{ key: ramCommandKey(e.argv), bare: !e.argv?.length, good: e.code === 0 && e.how === 'ok', peakMb: e.peakRamMb }] : [])
+  const want = ramCommandKey(argv), keyed = runs.some((r) => r.key !== null)
+  const own = !argv?.length ? runs : want === null ? [] : runs.filter((r) => (keyed ? r.key === want : r.bare))
+  return own.filter((r) => r.good || !goodOnly).slice(-3).map((r) => r.peakMb)
 }
 /** The most this command took in its last three measured runs under this label, or null. */
 export function ramHistoryMb(kind: string, label: string, entries: LogEntry[], argv?: readonly string[] | null) {

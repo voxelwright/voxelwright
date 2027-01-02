@@ -2644,8 +2644,9 @@ try {
       ['node engine/test/sf-map.mjs', ['node', 'engine/test/sf-map.mjs', '--dist', '/tmp/a'], [process.execPath, 'engine/test/sf-map.mjs', '--dist', '/tmp/b'], ['/usr/bin/node', '--import', './hook.mjs', '--max-old-space-size=4096', 'engine/test/sf-map.mjs', '-e', 'x'],
         ['node', '-r', './a.cjs', '--env_file', '.env', '--max-old-space-size', '4096', '--', 'engine/test/sf-map.mjs'], ['node', '--test', '--test-name-pattern', 'map', 'engine/test/sf-map.mjs'],
         ['env', '-i', '-u', 'HOME', '--chdir=/tmp', 'A=1', 'B=x=y', 'node', 'engine/test/sf-map.mjs'], ['env', '-C', '/tmp', '--', 'A=1', 'timeout', '-k', '15s', '--signal=TERM', '-v', '200s', 'nice', '-n', '10', 'nohup', 'node', 'engine/test/sf-map.mjs'],
+        ['env', '-S', 'FOO=1 node engine/test/sf-map.mjs'], ['env', '--split-string=FOO=1 node engine/test/sf-map.mjs'], ['env', '-S', 'node engine/test/sf-map.mjs', '--dist', '/tmp/a'], ['env', '-i', '-Snode --test', 'engine/test/sf-map.mjs'], ['env', '--split-string', '-u HOME timeout 9 node', 'engine/test/sf-map.mjs', '--dist', '/tmp/b'],
         ['timeout', '--foreground', '--', '9', 'nice', '-19', 'nice', '--adjustment=5', '/usr/bin/env', 'node', 'engine/test/sf-map.mjs']],
-      ['node /x/ferry.ts', ['node', '/x/ferry.ts']],
+      ['node /x/ferry.ts', ['node', '/x/ferry.ts'], ['env', '-S', 'FOO=1 node /x/ferry.ts']], ["env -S node -e 'a b'", ['env', '-S', "node -e 'a b'", '/tmp/a'], ['env', "--split-string=node -e 'a b'"]],
       ['node -e a()', ['node', '-e', 'a()'], ['node', '--input-type=module', '--eval=a()'], ['node', '--eval', 'a()', 'engine/test/sf-map.mjs']],
       ['node -e b()', ['node', '-e', 'b()']],
       ['node -p a()', ['node', '-p', 'a()'], ['node', '--print', 'a()'], ['node', '-pe', 'a()']],
@@ -2654,14 +2655,14 @@ try {
       ['npm --prefix engine run check', ['npm', '--prefix', 'engine', 'run', 'check', '--', '--changed']], ['npm --prefix services/site run check', ['npm', '--prefix', 'services/site', 'run', 'check']],
       ['npm run check', ['npm', 'run', 'check', '--', '--prefix', 'engine'], ['npm', '--no-audit', '--loglevel=warn', 'run', 'check']],
       ['npm --prefix services/deploy test', ['npm', '--prefix', 'services/deploy', 'test', 'one.mjs']], ['npm ci', ['npm', 'ci']], ['npm', ['npm'], ['npm', '--prefix']],
-      ['pnpm --prefix kits run-script build', ['pnpm', '--dir', 'kits', 'run-script', 'build', '--dir', 'theirs']], ['yarn --workspace site test', ['yarn', '--workspace', 'site', 'test']],
+      ['pnpm --prefix kits run-script build', ['pnpm', '--dir', 'kits', 'run-script', 'build', '--dir', 'theirs']], ['pnpm run check', ['pnpm', '-w', 'run', 'check']], ['npm --workspace site run check', ['npm', '-w', 'site', 'run', 'check']], ['yarn --workspace site test', ['yarn', '--workspace', 'site', 'test']],
       ['cargo test', ['cargo', 'test', '--lib'], ['cargo', '+1.96', 'test', 'sky'], ['cargo', '-q', '--color', 'never', '--manifest-path', 'engine/core/Cargo.toml', '--config=x', 'test']], ['cargo clippy', ['cargo', 'clippy']], ['cargo', ['cargo'], ['cargo', '+1.96'], ['cargo', '--color']],
       ['bash script.sh', ['bash', 'script.sh', '-c'], ['/bin/bash', '-eu', '-o', 'pipefail', '+o', 'posix', '--', 'script.sh'], ['bash', '-euo', 'pipefail', '--norc', 'script.sh']],
       ['bash -c make a', ['bash', '-c', 'make a'], ['bash', '-lc', 'make a', '_', 'x'], ['bash', '-euo', 'pipefail', '-c', 'make a'], ['bash', '-c', '-e', 'make a']], ['bash -c make b', ['bash', '-ec', 'make b']], ['sh -c make a', ['sh', '-c', 'make a']], ['bash', ['bash', '-o']],
       ['python3 -m pytest', ['python3', '-m', 'pytest', '-q'], ['python3', '-um', 'pytest'], ['python3', '-mpytest']], ['python3 -c f()', ['python3', '-u', '-c', 'f()']], ['python a.py', ['python', '-W', 'ignore', '-X', 'dev', '-u', 'a.py', '-m', 'x']], ['python3', ['python3']],
       ['blender a.blend', ['/opt/blender', '-b', 'a.blend', '-P', 'x.py']], ['blender', ['blender', '-b']], ['run.sh', ['./run.sh']],
-      [null, null, undefined, [], [''], ['env'], ['env', 'A=1'], ['env', '-u'], ['timeout'], ['timeout', '-k', '5'], ['timeout', '10'], ['nice', '-n'], ['nohup', '--']],
-    ]) { const got = commands.map((c) => ramCommandKey(c)); check(got.length > 0 && got.every((k) => k === want), `${want} is the key of its ${commands.length} command(s) (${JSON.stringify([...new Set(got)])})`) }
+      [null, null, undefined, [], [''], ['env'], ['env', 'A=1'], ['env', '-u'], ['timeout'], ['timeout', '-k', '5'], ['timeout', '10'], ['nice', '-n'], ['nohup', '--'], ['env', '-S'], ['env', '-S', 'A=1'], [123], ['node', null], ['env', null, 'node', 'a.js'], ['npm', {}], 'node a.js'],
+    ]) { const got = commands.map((c) => { try { return ramCommandKey(c) } catch (err) { return `${err}` } }); check(got.length > 0 && got.every((k) => k === want), `${want} is the key of its ${commands.length} command(s) (${JSON.stringify([...new Set(got)])})`) }
 
     let n = 0
     const ran = (argv, peakRamMb, more) => ({ id: `r${n++}`, kind: 'cpu', label: 'shared', code: 0, how: 'ok', peakRamMb, argv, ...more })
@@ -2676,6 +2677,13 @@ try {
     const old = [ran(undefined, 4200), ran(undefined, 100), ran(null, 200), ran([], 300)]
     is([past(old, map), past([...old, ran(ferry, 9000)], map), past([...old, ran(map, 450)], map)], [300, null, 450], 'lines with no command are asked only where no line has one')
     is([past(flushed), past(flushed, null), past(flushed, [])], [1810, 1810, 1810], 'without a command all runs of the label count, as before')
+    is([past(flushed, ['env', 'A=1']), past(old, ['env', 'A=1']), submitRamAdvice('cpu', 'shared', 9000, flushed, ['env', 'A=1'])], [null, null, null], 'a command that cannot be told has no history, rather than that of the whole label')
+    const viaS = (script) => ['env', '-S', `FOO=1 node ${script}`]
+    is([past([ran(viaS('ferry.ts'), 9000)], viaS('sf-map.mjs')), past([ran(viaS('ferry.ts'), 9000), ran(viaS('sf-map.mjs'), 450)], viaS('sf-map.mjs'))], [null, 450], 'two commands in env -S are two')
+    const broken = [ran([123], 9000), ran(['node', null], 9000), ran(['env', null, 'node', 'a.js'], 9000)], safe = (f) => { try { return f() } catch (err) { return `${err}` } }
+    is([safe(() => past([ran(map, 450), ...broken], map)), safe(() => past([...old, ...broken], map)), safe(() => submitRamAdvice('cpu', 'shared', 9000, [ran(map, 450), ...broken], map)?.recentPeakMb)], [450, 300, 450], 'a broken line of the log is passed over')
+    const mixed = [ran(undefined, 300), ran(ferry, 9000, { code: 1, how: 'failed' })]
+    is([past(mixed, map), submitRamAdvice('cpu', 'shared', 9000, mixed, map)], [null, null], 'a failed run with a command also says that the label has commands, to both')
     is([past(flushed, cargo, ''), past(flushed.map((e) => ({ ...e, label: '' })), cargo, ''), past(flushed, cargo, 'other'), past(flushed, cargo, 'shared', 'gpu'), past([ran(map, null), ran(map, 0), ran(map, undefined)], map)], [null, null, null, null, null], 'no label, another label or kind, or unmeasured runs have no history')
     is(past([ran(map, 700, { code: 1, how: 'failed' })], map), 700, 'a failed run that was measured still sizes the next, as before')
 
