@@ -4556,9 +4556,10 @@ export function stepCharacterAnim(
   else dropHold(inst.hold)
   const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt
   swingArm(inst, dt, snapImmediate || teleported, poseDt)
-  if (inst.hasOut && !snapImmediate && !teleported && poseDt > 1e-4) {
-    if (!retold) recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))
-  } else if (!inst.hasOut || snapImmediate || teleported) {
+  // (Told from another place than the frame before, the step between the two is no speed, and the one before is no longer theirs.)
+  if (inst.hasOut && !snapImmediate && !teleported && !retold && poseDt > 1e-4) {
+    recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))
+  } else if (!inst.hasOut || snapImmediate || teleported || retold) {
     inst.inertializer.hasVelocity = false
   }
   inst.lastFullSeconds = seconds

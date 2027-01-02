@@ -277,4 +277,19 @@ for (const [what, top, ceiling] of [['a floor', () => 0, NaN], ['a floor under a
   }
 }
 ok('what bears them as they get up is the ground they lie on, under a low ceiling and on a hillside too')
+
+// Nor is what stands beside them: between walls, or kerbs of 10 and 20 cm, they fall with the floor.
+for (const high of [1, 2, 30]) for (const on of ['prone', 'supine']) for (const yaw of [0, 1.3, Math.PI]) {
+  const at = [10, 0, 10], [hx, hz] = RISES[on].hips, hips = [10 + Math.cos(yaw) * hx - Math.sin(yaw) * hz, 10 + Math.sin(yaw) * hx + Math.cos(yaw) * hz]
+  let dug = 0
+  const free = (x, z) => Math.min(Math.hypot(x + 0.5 - at[0], z + 0.5 - at[2]), Math.hypot(x + 0.5 - hips[0], z + 0.5 - hips[1])) < 1.2
+  const solid = (x, y, z) => free(x, z) ? y < -dug : y < high
+  const ground = (x, y, z) => { const from = Math.floor(y); for (let k = from; k > from - 40; k--) if (solid(Math.floor(x), k, Math.floor(z))) return k + 1; return -99 }
+  const borne = riseBorne({ on, at, from: at, yaw, frame: [0, 0, 0, 1] }, ground)
+  for (const [cells, want] of [[0, true], [1, true], [4, false], [40, false]]) {
+    dug = cells
+    for (let u = 0; u <= 1; u += 0.05) assert.equal(borne(u), want, `${on} beside ${high} cells, turned by ${yaw.toFixed(1)}, with ${cells} cells of the floor gone: ${u.toFixed(2)} into it`)
+  }
+}
+ok('and not the walls or kerbs beside them')
 console.log(`character-rise: ${passed} checks passed`)

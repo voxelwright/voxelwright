@@ -150,7 +150,11 @@ export function riseBorne(place: RisePlace, ground: (x: number, y: number, z: nu
   })
   return (u) => {
     const k = Math.round(Math.max(0, Math.min(1, u)) * LOOKS), [x, , z] = bears(k), { from, top } = began[k]!
-    return ground(x, from, z) >= top - SINKS || ROUND.some(([dx, dz]) => Math.abs(ground(x + dx, from, z + dz) - top) <= SINKS)
+    // (A wall or a kerb beside them is told as ground just over where it was asked from, and nobody lies on that.)
+    return ground(x, from, z) >= top - SINKS || ROUND.some(([dx, dz]) => {
+      const beside = ground(x + dx, from, z + dz)
+      return beside <= from && Math.abs(beside - top) <= SINKS
+    })
   }
 }
 
