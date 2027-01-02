@@ -12,7 +12,8 @@ import type { CharacterModelInfo, CharacterRenderer, CharacterRendererStats } fr
 import { DEVICE } from '../../engine/page/bay.ts'
 import { mySkin, onSkin } from '../../engine/page/player-look.ts'
 import {
-  DEFAULT_CHAR_FETCH_TIMEOUT_MS,
+  CHAR_FETCH_MAX_TOTAL_MS,
+  CHAR_FETCH_STALL_TIMEOUT_MS,
   PHONE_MAX_CHAR_MODELS,
 } from '../../engine/page/character-renderer.ts'
 import type { Person } from '../../engine/page/people.ts'
@@ -33,6 +34,7 @@ import {
   INITIAL_NEARBY_RESERVE_MS_PHONE,
   INITIAL_PLAYER_GATE_WAIT_MS_DESKTOP,
   INITIAL_PLAYER_GATE_WAIT_MS_PHONE,
+  INITIAL_PRELOAD_SLOW_LINK_MAX_MS,
   INITIAL_PRELOAD_TIMEOUT_MS_DESKTOP,
   INITIAL_PRELOAD_TIMEOUT_MS_PHONE,
   INITIAL_SEED_PED_SKINS_DESKTOP,
@@ -125,14 +127,17 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   const { me, hud, canvas, query, resetTaa } = deps
   let { device, march, folk } = deps
   const isPhone = deps.phone ?? (DEVICE === 'phone')
-  // Decouple network fetch abort timeout (`charFetchMs`, generous 60 s default so slow-but-healthy 2.4–4 Mbps links
-  // complete instead of aborting in a loop) from how long initial loading waits before equipping the smaller backup (#3286).
-  const charFetchMs = deps.preloadTimeouts?.charFetchMs ?? DEFAULT_CHAR_FETCH_TIMEOUT_MS
+  // Progress-aware fetch timeouts: inactivity stall timeout (`charFetchMs`, reset on response headers and every
+  // non-empty chunk) plus generous outer safety cap (`charFetchMaxTotalMs = 180 s`) so healthy 1.6–4 Mbps links
+  // finish cleanly without mid-download aborts while true stalls abort promptly (#3286).
+  const charFetchMs = deps.preloadTimeouts?.charFetchMs ?? CHAR_FETCH_STALL_TIMEOUT_MS
+  const charFetchMaxTotalMs = deps.preloadTimeouts?.charFetchMaxTotalMs ?? Math.max(CHAR_FETCH_MAX_TOTAL_MS, charFetchMs)
   const playerGateWaitMs = deps.preloadTimeouts?.playerGateWaitMs
     ?? Math.min(isPhone ? INITIAL_PLAYER_GATE_WAIT_MS_PHONE : INITIAL_PLAYER_GATE_WAIT_MS_DESKTOP, charFetchMs)
   const manifestTimeoutMs = deps.preloadTimeouts?.manifestMs ?? INITIAL_MANIFEST_TIMEOUT_MS
   const totalPreloadMs = deps.preloadTimeouts?.totalMs
     ?? (isPhone ? INITIAL_PRELOAD_TIMEOUT_MS_PHONE : INITIAL_PRELOAD_TIMEOUT_MS_DESKTOP)
+  const slowLinkMaxMs = deps.preloadTimeouts?.slowLinkMaxMs ?? INITIAL_PRELOAD_SLOW_LINK_MAX_MS
   const retryCooldownMs = deps.preloadTimeouts?.retryCooldownMs ?? RETRY_COOLDOWN_MS
   const retryDelayMs = deps.preloadTimeouts?.retryDelayMs ?? 1_000
 
@@ -244,7 +249,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
           try {
             const r = await ensureRenderer()
             if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
-            const loaded = await r.load(body, { timeoutMs: charFetchMs, slotMode: 'decode-only' })
+            const loaded = await r.load(body, { timeoutMs: charFetchMs, maxTotalMs: charFetchMaxTotalMs, slotMode: 'decode-only' })
             if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
             if (body === backup) {
               pinnedBackupSlug = loaded.id
@@ -268,7 +273,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
         try {
           const r = await ensureRenderer()
           if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
-          const loaded = await r.load(target.nameOrUrl, { ...target.opts, timeoutMs: charFetchMs, slotMode: 'decode-only' })
+          const loaded = await r.load(target.nameOrUrl, { ...target.opts, timeoutMs: charFetchMs, maxTotalMs: charFetchMaxTotalMs, slotMode: 'decode-only' })
           if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
           usedBackupForPlayer = false
           await equipOnRenderer(r, target.nameOrUrl, target.opts, gen, loaded.id)
@@ -629,7 +634,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
           const superseded = myRetryGen !== retryGen
           // If a mid-rebind `use(B)` bumped retryGen, only try previously-worn / backup fallbacks without clobbering `B` (#3286).
           if (superseded && candidate.isDesired && candidate.nameOrUrl !== savedPlayerAvatar?.nameOrUrl) continue
-          const loaded = await r.load(candidate.nameOrUrl, { ...candidate.opts, timeoutMs: charFetchMs }).catch(() => null)
+          const loaded = await r.load(candidate.nameOrUrl, { ...candidate.opts, timeoutMs: charFetchMs, maxTotalMs: charFetchMaxTotalMs }).catch(() => null)
           if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
           if (!loaded || hasEquippedPlayer()) {
             if (hasEquippedPlayer()) break
@@ -661,7 +666,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       // Keep the pinned animated backup warm on the replacement GPU in the background if not already loaded (#3286).
       if (pinnedBackupSlug && !r.stats().loadedModels.some((m) => m.id === pinnedBackupSlug)) {
         const keepBackup = pinnedBackupSlug
-        void r.load(keepBackup, { timeoutMs: charFetchMs }).then((info) => {
+        void r.load(keepBackup, { timeoutMs: charFetchMs, maxTotalMs: charFetchMaxTotalMs }).then((info) => {
           if (gen === rebindGen && isCurrentRenderer(r) && !isDetached()) r.setBackupAvatar?.(info.id)
         }).catch(() => {})
       }
@@ -734,6 +739,37 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     }
   }
 
+  /**
+   * Progress-aware bounded wait (#3286):
+   * - Resolves immediately when `work` settles within `baseWaitMs`.
+   * - After `baseWaitMs`, keeps extending in short slices up to `maxWaitMs` ONLY while `isActive()` reports
+   *   active download progress (headers/bytes arriving within the stall window).
+   * - Returns `{ status: 'timeout' }` immediately at `baseWaitMs` on a true stall (`isActive() === false`),
+   *   or at `maxWaitMs` on an adversarial trickle.
+   */
+  const waitProgressAware = async <T>(
+    work: Promise<T>,
+    opts: { readonly baseWaitMs: number; readonly maxWaitMs: number; readonly isActive: () => boolean },
+  ): Promise<{ readonly status: 'ok'; readonly value: T } | { readonly status: 'timeout' }> => {
+    const startMs = performance.now()
+    const baseWait = Math.max(0, opts.baseWaitMs)
+    const hardDeadline = startMs + Math.max(baseWait, opts.maxWaitMs)
+    const first = await waitWithDeadline(work, baseWait)
+    if (first.status === 'ok') return first
+    const pollSliceMs = Math.min(250, Math.max(20, Math.floor(Math.max(baseWait, 80) / 4)))
+    while (performance.now() < hardDeadline) {
+      if (!opts.isActive()) return { status: 'timeout' }
+      const slice = Math.min(pollSliceMs, Math.max(1, hardDeadline - performance.now()))
+      const step = await waitWithDeadline(work, slice)
+      if (step.status === 'ok') return step
+    }
+    return { status: 'timeout' }
+  }
+
+  let backupInFlight = false
+  let backupStartedAt = 0
+  let ensureCallCount = 0
+
   let resolvePlayerEquipped!: () => void
   const phase1PlayerEquippedPromise = wantsAnyPlayer
     ? new Promise<void>((resolve) => { resolvePlayerEquipped = resolve })
@@ -763,12 +799,12 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
           return
         }
 
-        // On desktop, start loading the animated backup in parallel with the primary player skin so both
-        // finish together behind the loader without adding sequential latency. On phone, `slotMode: 'decode-only'`
-        // lets a slow primary download keep running under the 60 s fetch timeout without blocking backup/nearby
-        // fetches, while still serializing CPU parse and GPU texture decode one pack at a time (#544, #3286).
-        const startBackupLoad = (): Promise<CharacterModelInfo | null> =>
-          r.load(backup, { timeoutMs: charFetchMs, slotMode: 'decode-only' }).then((info) => {
+        // Load primary player first with full pipe bandwidth so slow links (1.6–4 Mbps) never split bandwidth
+        // with `style-c` unless primary finishes, fails, or truly stalls with zero progress (#3286).
+        const startBackupLoad = (): Promise<CharacterModelInfo | null> => {
+          backupInFlight = true
+          backupStartedAt = performance.now()
+          return r.load(backup, { timeoutMs: charFetchMs, maxTotalMs: charFetchMaxTotalMs, slotMode: 'decode-only' }).then((info) => {
             if (isCurrentRenderer(r) && !isDetached()) {
               pinnedBackupSlug = info.id
               r.setBackupAvatar?.(info.id)
@@ -780,14 +816,16 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
               console.warn(`backup character "${backup}" preload failed:`, e instanceof Error ? e.message : String(e))
             }
             return null
+          }).finally(() => {
+            backupInFlight = false
           })
-
-        const desktopBackupP: Promise<CharacterModelInfo | null> | null = !isPhone ? startBackupLoad() : null
+        }
 
         let primarySettled = false
         let primaryFailed = false
-        // Start primary load with the generous 60 s `charFetchMs` timeout so slow-but-healthy 2.4–4 Mbps links
-        // finish and automatically upgrade the player even if the loader stopped waiting at `playerGateWaitMs` (#3286).
+        let primaryLeftGate = false
+        // Primary load uses streaming inactivity timeout (`charFetchMs`) + 180 s outer cap (`charFetchMaxTotalMs`)
+        // so healthy 1.6–4 Mbps downloads finish cleanly instead of aborting partway through (#3286).
         const primaryP: Promise<CharacterModelInfo | null> = (async () => {
           let lastErr: unknown = null
           const maxAttempts = initialAvatar ? 1 : 2
@@ -798,11 +836,13 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
               if (!stillMine() || !isCurrentRenderer(r) || isDesiredEquipped()) return null
             }
             try {
-              const loaded = await r.load(slug, { timeoutMs: charFetchMs, slotMode: 'decode-only' })
+              const loaded = await r.load(slug, { timeoutMs: charFetchMs, maxTotalMs: charFetchMaxTotalMs, slotMode: 'decode-only' })
               if (!stillMine() || !isCurrentRenderer(r) || isDesiredEquipped()) return null
               usedBackupForPlayer = false
               await equipOnRenderer(r, slug, undefined, myGen, loaded.id)
-              if (myGen === retryGen && isDesiredEquipped()) stopPlayerRetry()
+              // Only bump `retryGen` via `stopPlayerRetry()` here if primary arrived late in the background after
+              // `phase1PlayerPromise` already fell back; otherwise let `phase1PlayerPromise` finish pinning backup first.
+              if (primaryLeftGate && myGen === retryGen && isDesiredEquipped()) stopPlayerRetry()
               return loaded
             } catch (e: unknown) {
               lastErr = e
@@ -819,8 +859,13 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
           return null
         })().finally(() => { primarySettled = true })
 
-        // Wait up to `playerGateWaitMs` for the primary skin WITHOUT aborting it on timeout (#3286).
-        const racedPrimary = await waitWithDeadline(primaryP, playerGateWaitMs)
+        // Wait for primary player: stay patient up to `slowLinkMaxMs` while bytes are actively arriving,
+        // or immediately fall back to `style-c` at `playerGateWaitMs` if truly stalled with zero progress (#3286).
+        const racedPrimary = await waitProgressAware(primaryP, {
+          baseWaitMs: playerGateWaitMs,
+          maxWaitMs: slowLinkMaxMs,
+          isActive: () => Boolean(stillMine() && isCurrentRenderer(r) && r.hasActiveProgress?.([slug], playerGateWaitMs)),
+        })
         if (!stillMine() || !isCurrentRenderer(r)) {
           markPlayerEquippedSettled()
           return
@@ -829,16 +874,15 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
         if (racedPrimary.status === 'ok' && racedPrimary.value) {
           // Primary player is equipped; unblock nearby preload checks if needed and pin the animated backup.
           markPlayerEquippedSettled()
-          if (desktopBackupP) await desktopBackupP
-          else await startBackupLoad()
+          await startBackupLoad()
           if (myGen === retryGen && isDesiredEquipped()) stopPlayerRetry()
           return
         }
+        primaryLeftGate = true
 
-        // Primary failed early OR is still downloading slowly in the background: load & equip the smaller
-        // animated backup (`style-c`) so the loader finishes promptly without discarding primary progress (#3286).
-        const backupP = desktopBackupP ?? startBackupLoad()
-        const backupInfo = await backupP
+        // Primary failed early OR truly stalled with zero progress: load & equip the smaller animated backup (`style-c`)
+        // so the loader finishes promptly without hanging (#3286).
+        const backupInfo = await startBackupLoad()
         if (!stillMine() || !isCurrentRenderer(r)) {
           markPlayerEquippedSettled()
           return
@@ -926,7 +970,9 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
 
   // ── Phase 2: Gateable initial preload completion (player + pinned backup + nearby pedestrians, #3286) ──
   ctrl.ensureInitialReady = async (opts?: InitialCharacterPreloadOptions): Promise<InitialPreloadStatus> => {
+    const isRetryCall = ++ensureCallCount > 1
     const budgetMs = Math.max(100, opts?.timeoutMs ?? totalPreloadMs)
+    const effectiveSlowLinkMaxMs = Math.max(budgetMs, opts?.slowLinkMaxMs ?? slowLinkMaxMs)
     const deadline = performance.now() + budgetMs
     const remainingMs = (): number => Math.max(0, deadline - performance.now())
     let timedOut = false
@@ -994,9 +1040,27 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
 
     const raceWithBudget = <T>(work: Promise<T>): Promise<'done' | 'timeout'> => raceWithLimit(work, remainingMs())
 
-    // 1. Wait for the player to be equipped (primary or backup) plus manifest & optional npcAvatar within overall budget.
-    const p1Equipped = await raceWithBudget(Promise.all([phase1PlayerEquippedPromise, phase1NpcDefaultPromise, phase1ManifestPromise]))
-    if (p1Equipped === 'timeout') {
+    // 1. Wait for the player to be equipped (primary or backup) plus manifest & optional npcAvatar.
+    // On healthy slow links (1.6–4 Mbps), extend up to `effectiveSlowLinkMaxMs` while primary or backup
+    // is actively receiving bytes so the Retry card NEVER fires on a live download (#3286).
+    const playerProgressIds = [primaryPlayerSlug, backupPlayerSlug].filter((s): s is string => Boolean(s))
+    const backupHeaderGraceMs = Math.min(8_000, Math.max(50, Math.floor(playerGateWaitMs * 0.65)))
+    const isPlayerActivelyDownloading = (): boolean => {
+      if (!wantsAnyPlayer || hasEquippedPlayer() || !renderer || isDetached()) return false
+      if (renderer.hasActiveProgress?.(playerProgressIds, playerGateWaitMs)) return true
+      // Brief grace window when primary just stalled mid-download and handed off to backup so backup can receive headers.
+      if (backupInFlight && backupStartedAt > 0 && performance.now() - backupStartedAt < backupHeaderGraceMs) return true
+      return false
+    }
+    const p1Equipped = await waitProgressAware(
+      Promise.all([phase1PlayerEquippedPromise, phase1NpcDefaultPromise, phase1ManifestPromise]),
+      {
+        baseWaitMs: remainingMs(),
+        maxWaitMs: effectiveSlowLinkMaxMs,
+        isActive: isPlayerActivelyDownloading,
+      },
+    )
+    if (p1Equipped.status === 'timeout') {
       timedOut = true
       return buildStatus([], [])
     }
@@ -1012,9 +1076,9 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     }
     if (isDetached()) return buildStatus([], [])
 
-    // 1b. If called again via `bootGate.retry()` after an initial failure, actively re-attempt missing player/backup/manifest
-    // without passing a short abort timeout that would cancel a healthy slow download (#3286).
-    if (wantsAnyPlayer && remainingMs() > 0 && !isDetached()) {
+    // 1b. When called again via `bootGate.retry()` after an initial failure, actively re-attempt missing player/backup/manifest
+    // with progress-aware waits so a healthy slow retry succeeds while a true stall stays bounded (#3286).
+    if (isRetryCall && wantsAnyPlayer && remainingMs() > 0 && !isDetached()) {
       const r = await ensureRenderer().catch(() => null)
       if (r && isCurrentRenderer(r) && !isDetached()) {
         if (!hasEquippedPlayer() && desiredPlayer) {
@@ -1026,10 +1090,14 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
             : backupPlayerSlug ? [backupPlayerSlug] : []
           for (const cand of candidates) {
             if (remainingMs() <= 0 || isDetached() || hasEquippedPlayer() || myGen !== retryGen) break
-            const loadP = r.load(cand, { ...(cand === wantName ? wantOpts : undefined), timeoutMs: charFetchMs, slotMode: 'decode-only' }).catch(() => null)
-            const outcome = await raceWithBudget(loadP)
-            if (outcome === 'timeout') { timedOut = true; break }
-            const loaded = await loadP
+            const loadP = r.load(cand, { ...(cand === wantName ? wantOpts : undefined), timeoutMs: charFetchMs, maxTotalMs: charFetchMaxTotalMs, slotMode: 'decode-only' }).catch(() => null)
+            const outcome = await waitProgressAware(loadP, {
+              baseWaitMs: remainingMs(),
+              maxWaitMs: effectiveSlowLinkMaxMs,
+              isActive: () => Boolean(isCurrentRenderer(r) && !isDetached() && r.hasActiveProgress?.([cand], playerGateWaitMs)),
+            })
+            if (outcome.status === 'timeout') { timedOut = true; break }
+            const loaded = outcome.value
             if (!loaded || isDetached() || !isCurrentRenderer(r) || hasEquippedPlayer() || myGen !== retryGen) continue
             const isBackup = cand !== wantName
             if (isBackup) {
@@ -1049,7 +1117,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
         const targetBackup = pinnedBackupSlug ?? backupPlayerSlug
         const retryBackupBudget = Math.max(0, remainingMs() - nearbyReserveMs)
         if (targetBackup && !loadedIds.has(targetBackup) && retryBackupBudget > 0 && !isDetached()) {
-          const backupLoadP = r.load(targetBackup, { timeoutMs: charFetchMs, slotMode: 'decode-only' }).catch(() => null)
+          const backupLoadP = r.load(targetBackup, { timeoutMs: charFetchMs, maxTotalMs: charFetchMaxTotalMs, slotMode: 'decode-only' }).catch(() => null)
           if (await raceWithLimit(backupLoadP, retryBackupBudget) === 'done') {
             const loadedBackup = await backupLoadP
             if (loadedBackup && isCurrentRenderer(r) && !isDetached()) {
@@ -1060,7 +1128,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
         }
       }
     }
-    if (wantsResidents && rosterFallback && remainingMs() > 0 && !isDetached()) {
+    if (isRetryCall && wantsResidents && rosterFallback && remainingMs() > 0 && !isDetached()) {
       try {
         const json = await fetchManifestJson(Math.min(manifestTimeoutMs, remainingMs()))
         const { residents, specialists } = sfPackedRoster(json)
@@ -1166,7 +1234,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
             const liveProjected = projectedSlugs()
             if (!liveProjected.has(slug) && liveProjected.size >= PHONE_MAX_CHAR_MODELS) return
           }
-          const loadP = r.load(slug, { timeoutMs: charFetchMs, slotMode: 'decode-only' }).catch((e: unknown) => {
+          const loadP = r.load(slug, { timeoutMs: charFetchMs, maxTotalMs: charFetchMaxTotalMs, slotMode: 'decode-only' }).catch((e: unknown) => {
             initialFailedSkins.add(slug)
             if (isAbortOrTimeout(e) && remainingMs() <= 0) timedOut = true
           })

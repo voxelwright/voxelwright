@@ -55,18 +55,24 @@ export interface InitialCharacterPreloadOptions {
     readonly eye: readonly [number, number, number]
     readonly forward?: readonly [number, number, number]
   }
-  /** Maximum total time (ms) initial preload may hold the loader before returning a bounded fallback status. */
+  /** Base stall budget (ms) for initial preload when downloads are stalled or complete. */
   readonly timeoutMs?: number
+  /** Bounded slow-link ceiling (ms) when primary player or backup downloads are actively receiving bytes (#3286). */
+  readonly slowLinkMaxMs?: number
   /** Maximum distinct nearby pedestrian skins to preload before control handoff (defaults to 4 phone / 8 desktop). */
   readonly maxNearbySkins?: number
 }
 
 /** Optional timeout overrides for initial character preloading and retries (mainly for deterministic tests, #3286). */
 export interface AvatarPreloadTimeouts {
-  /** Bounded wait (ms) for the primary player skin before falling back to animated backup without aborting the in-flight download (#3286). */
+  /** Stall wait (ms) for the primary player skin with zero progress before falling back to animated backup (#3286). */
   readonly playerGateWaitMs?: number
-  /** Network abort timeout (ms) for `.chr` pack fetches (defaults to `DEFAULT_CHAR_FETCH_TIMEOUT_MS = 60_000`). */
+  /** Inactivity/stall timeout (ms) for `.chr` pack fetches, reset on headers and every non-empty chunk (defaults to `CHAR_FETCH_STALL_TIMEOUT_MS = 15_000`, #3286). */
   readonly charFetchMs?: number
+  /** Outer safety cap (ms) across a single `.chr` fetch+read (defaults to `CHAR_FETCH_MAX_TOTAL_MS = 180_000`, #3286). */
+  readonly charFetchMaxTotalMs?: number
+  /** Bounded slow-link ceiling (ms) for initial gate wait while player/backup bytes are actively arriving (defaults to `INITIAL_PRELOAD_SLOW_LINK_MAX_MS = 120_000`, #3286). */
+  readonly slowLinkMaxMs?: number
   readonly manifestMs?: number
   readonly totalMs?: number
   readonly retryCooldownMs?: number

@@ -9,9 +9,9 @@ import type { Person } from '../../engine/page/people.ts'
 import { chance } from '../../engine/page/residents.ts'
 
 /**
- * Bounded gate wait (ms) for the primary player skin before falling back to the animated backup (`style-c`)
- * without aborting the in-flight primary download (#3286). Slow-but-healthy 2.4–4 Mbps links continue
- * downloading under `DEFAULT_CHAR_FETCH_TIMEOUT_MS` (60 s) and upgrade automatically on arrival.
+ * Stall wait (ms) for the primary player skin with zero progress before falling back to the animated backup
+ * (`style-c`, #3286). While headers/bytes are actively arriving on healthy slow links (1.6–4 Mbps), the gate
+ * keeps waiting up to `INITIAL_PRELOAD_SLOW_LINK_MAX_MS` instead of splitting bandwidth or falsely failing.
  */
 export const INITIAL_PLAYER_GATE_WAIT_MS_DESKTOP = 12_000
 export const INITIAL_PLAYER_GATE_WAIT_MS_PHONE = 15_000
@@ -23,9 +23,12 @@ export const INITIAL_NEARBY_RESERVE_MS_PHONE = 6_000
 /** Per-attempt timeout (ms) for `/characters/manifest.json` during initial preload (#3286). */
 export const INITIAL_MANIFEST_TIMEOUT_MS = 8_000
 
-/** Overall bounded deadline (ms) for initial character preload so a stalled network never hangs the loader (#3286). */
+/** Base stall budget (ms) for initial character preload when downloads are stalled so a dead network never hangs the loader (#3286). */
 export const INITIAL_PRELOAD_TIMEOUT_MS_DESKTOP = 20_000
 export const INITIAL_PRELOAD_TIMEOUT_MS_PHONE = 30_000
+
+/** Bounded slow-link ceiling (ms) when primary player or backup downloads are actively receiving bytes (#3286). */
+export const INITIAL_PRELOAD_SLOW_LINK_MAX_MS = 120_000
 
 /**
  * Maximum distinct nearby pedestrian skins preloaded before dismissing the loader (#3286).

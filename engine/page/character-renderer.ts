@@ -84,13 +84,21 @@ export const SELF_LIT_FLOATS = 4 + SELF_LIT_LIMBS * 8
 /** Maximum resident GPU character models kept on phones before LRU eviction of idle skins (#544). */
 export const PHONE_MAX_CHAR_MODELS = 8
 
-/** Default pack fetch + body-read timeout (ms) on both phone and desktop so a hung fetch cannot stall `loading.size === 0` or the phone upload slot forever (#3252, #3286). */
-export const DEFAULT_CHAR_FETCH_TIMEOUT_MS = 60_000
+/** Inactivity/stall timeout (ms) for `.chr` fetches: aborts when zero headers/bytes arrive for this window, reset on headers and every non-empty chunk (#3252, #3286). */
+export const CHAR_FETCH_STALL_TIMEOUT_MS = 15_000
+
+/** Outer safety cap (ms) across a single `.chr` fetch+read so an adversarial trickle cannot hang forever while healthy 1.6 Mbps links (~56 s) finish cleanly (#3286). */
+export const CHAR_FETCH_MAX_TOTAL_MS = 180_000
+
+/** Default pack fetch inactivity/stall timeout (ms) on both phone and desktop (#3252, #3286). */
+export const DEFAULT_CHAR_FETCH_TIMEOUT_MS = CHAR_FETCH_STALL_TIMEOUT_MS
 
 export interface CharacterLoadOptions {
   readonly force?: boolean
-  /** Optional bounded timeout (ms) for this load (aborts fetch/body read and releases the phone load slot on expiry, #3286). */
+  /** Optional inactivity/stall timeout (ms) for this load (reset on response headers and every non-empty chunk; defaults to `CHAR_FETCH_STALL_TIMEOUT_MS`, #3286). */
   readonly timeoutMs?: number
+  /** Optional outer safety cap (ms) across the entire fetch+read (defaults to `CHAR_FETCH_MAX_TOTAL_MS`, #3286). */
+  readonly maxTotalMs?: number
   /** Optional external abort signal for cancelling a load cleanly. */
   readonly signal?: AbortSignal
   /**
@@ -110,6 +118,10 @@ export interface CharacterRenderer {
   donorSlugs?(): readonly string[]
   /** Character ids currently downloading/decoding in-flight so preload budgeting never overshoots phone caps (#3286). */
   inFlightIds?(): readonly string[]
+  /** Timestamp (`performance.now()`, ms) of the last response header or non-empty body chunk received for an in-flight load of `id`, or `null` if idle / no bytes yet (#3286). */
+  lastProgressAt?(id: string): number | null
+  /** True when any id in `ids` is currently in-flight and received headers or body bytes within the last `withinMs` ms (#3286). */
+  hasActiveProgress?(ids: readonly string[], withinMs: number): boolean
   /** True when `p` has a loaded skin AND all clips required right now so `claim(p)` can draw skinned without declining (#3286). */
   canDrawNow?(p: Person): boolean
   /** Synchronously bakes immediately-needed borrowed clips (`phoneRead`, `sit`, `drive`, `walk`) for nearby spawn pedestrians behind the loader (#3286). */

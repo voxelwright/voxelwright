@@ -8,7 +8,7 @@ import type { People } from '../../../../../engine/page/people.ts'
 import { isWebKit } from '../../../../../engine/page/pipeline-registry.ts'
 import { RoadGraphStreamPredictor } from '../../../../../engine/page/road-stream.ts'
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
-import { collectPeopleFromProviders } from '../../../../../kits/characters/initial-preload.ts'
+import { collectPeopleFromProviders, INITIAL_PRELOAD_SLOW_LINK_MAX_MS } from '../../../../../kits/characters/initial-preload.ts'
 import { highwayTest } from '../intro/opening.ts'
 import { createBootGate, DEFAULT_HIDDEN_WARMUP_FRAMES, DEFAULT_SPAWN_RADIUS_M, type BootGateController, type ShaderWarmupProvider } from './boot-gate.ts'
 import { hasSupportedIntroScript } from './boot.ts'
@@ -160,6 +160,8 @@ export function wireTier2BootGate(deps: Tier2BootGateDeps): Tier2BootGateHandle 
     stageTimeoutMs: phone ? 45_000 : 30_000,
     // A cold 25 Mbps load can transfer 170 MB alongside the initial survey and required tiles.
     worldTimeoutMs: STREAM ? 90_000 : undefined,
+    // Healthy 1.6–4 Mbps links extend progress-aware character preload up to 120 s while true stalls stay bounded at 20–30 s (#3286).
+    charactersTimeoutMs: INITIAL_PRELOAD_SLOW_LINK_MAX_MS + 15_000,
     // The boot march is made before this gate starts, so the city can be drawn: a slow driver finishes behind play.
     canDrawWithoutShaders: () => true,
     // Safari compiles a pipeline at its first draw and freezes for it, so a Mac waits longer for its variants behind the loader.

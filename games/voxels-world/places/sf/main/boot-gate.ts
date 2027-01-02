@@ -20,6 +20,7 @@
 // Keeps shader/warmup hooks clean and modular (`ShaderWarmupProvider`) so `#1610` (`pipeline-registry.ts`) can plug
 // directly into the same `'boot'` + `'first5m'` gate without merge churn.
 import type { InitialPreloadStatus } from '../../../../../engine/page/avatar-api.ts'
+import { INITIAL_PRELOAD_SLOW_LINK_MAX_MS } from '../../../../../kits/characters/initial-preload.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import { headway, STALL_MS } from './behind-loader.ts'
@@ -205,6 +206,8 @@ export interface BootGateDeps {
   readonly stageTimeoutMs?: number
   /** Survey and main tile fetches share the streamed world budget. */
   readonly worldTimeoutMs?: number
+  /** Outer safety cap (ms) for initial character preload; allows healthy slow links (1.6–4 Mbps) to finish while `ensureCharactersReady` bounds true stalls (#3286). */
+  readonly charactersTimeoutMs?: number
   readonly shaderTimeoutMs?: number
   /**
    * Whether the city can be drawn with the shaders made so far. Then a slow or failed warmup opens the game with the
@@ -306,6 +309,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
   const stallMs = Math.max(500, deps.stallMs ?? STALL_MS)
   const stageTimeoutMs = Math.max(2000, deps.stageTimeoutMs ?? 30_000)
   const worldTimeoutMs = deps.worldTimeoutMs ?? stageTimeoutMs
+  const charactersTimeoutMs = deps.charactersTimeoutMs ?? Math.max(stageTimeoutMs, INITIAL_PRELOAD_SLOW_LINK_MAX_MS + 15_000)
   const pollMs = Math.max(5, deps.pollMs ?? 40)
 
   const providers = new Map<string, ShaderWarmupProvider>()
@@ -925,7 +929,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         clearNote('characters')
         clearNote('characters-player')
         const charT0 = performance.now()
-        return settleWithTimeout(() => deps.ensureCharactersReady!(), stageTimeoutMs).then((res) => {
+        return settleWithTimeout(() => deps.ensureCharactersReady!(), charactersTimeoutMs).then((res) => {
           if (myAttempt !== attempt) return false
           charactersStageMs = performance.now() - charT0
           if (res.status === 'ok') {

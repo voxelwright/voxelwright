@@ -859,25 +859,55 @@ try {
     }
   }
 
-  // ── 10. Blocker #1: Slow-but-healthy 4 Mbps & 2.4 Mbps downloads must NOT be aborted at 15 s ──
-  console.log('\n10. Bandwidth-limited phone loads (4 Mbps & 2.4 Mbps) finish & equip player-one without 15 s abort loop')
+  // ── 10. Real createBootGate bandwidth-limited slow links (1.6–4 Mbps), true stalls, & rebindGpu abort (#3286) ──
+  console.log('\n10. Real createBootGate across slow links (1.6–4 Mbps), true stalls, double-stall/503, & rebindGpu abort')
   {
-    const createBandwidthFetch = (mbps: number) => {
+    const createBandwidthFetch = (
+      mbps: number,
+      opts?: {
+        readonly stallSlugs?: ReadonlySet<string>
+        readonly fail503Slugs?: ReadonlySet<string>
+        readonly stallAfterBytes?: Readonly<Record<string, number>>
+      },
+    ) => {
       const bytesPerMs = (mbps * 1_000_000) / 8 / 1_000
-      type ActiveTransfer = { remaining: number; done: () => void; fail: (err: unknown) => void; cleanup: () => void }
+      type ActiveTransfer = {
+        readonly slug: string
+        readonly bytes: Uint8Array
+        offset: number
+        readonly controller: ReadableStreamDefaultController<Uint8Array>
+        closed: boolean
+        cleanup: () => void
+      }
       const active = new Set<ActiveTransfer>()
+      const abortedSlugs: string[] = []
+      const startedSlugs: string[] = []
       let ticker: ReturnType<typeof setTimeout> | null = null
       const STEP_MS = 250
       const pump = () => {
         ticker = null
         if (active.size === 0) return
-        const share = (bytesPerMs * STEP_MS) / active.size
+        const share = Math.max(1, Math.floor((bytesPerMs * STEP_MS) / active.size))
         for (const t of [...active]) {
-          t.remaining -= share
-          if (t.remaining <= 0) {
+          if (t.closed) { active.delete(t); continue }
+          const freezeAt = opts?.stallAfterBytes?.[t.slug]
+          if (freezeAt !== undefined && t.offset >= freezeAt) continue
+          const capOffset = freezeAt !== undefined ? Math.min(t.bytes.byteLength, freezeAt) : t.bytes.byteLength
+          const nextOffset = Math.min(capOffset, t.offset + share)
+          const chunk = t.bytes.slice(t.offset, nextOffset)
+          t.offset = nextOffset
+          try {
+            if (chunk.byteLength > 0) t.controller.enqueue(chunk)
+            if (t.offset >= t.bytes.byteLength) {
+              t.closed = true
+              active.delete(t)
+              t.cleanup()
+              t.controller.close()
+            }
+          } catch {
+            t.closed = true
             active.delete(t)
             t.cleanup()
-            t.done()
           }
         }
         if (active.size > 0) {
@@ -893,44 +923,90 @@ try {
           return { ok: true, status: 200, json: async () => manifestJson } as unknown as Response
         }
         const slug = s.split('/').pop()!.replace(/\?.*$/, '')
-        const raw = readFileSync(join(charDir, slug))
-        const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)
+        const id = slug.replace(/\.(chr|glb)$/i, '')
+        startedSlugs.push(id)
         const signal = init?.signal
-        return {
-          ok: true,
-          status: 200,
-          arrayBuffer: () => new Promise<ArrayBuffer>((resolve, reject) => {
-            if (signal?.aborted) { reject(signal.reason); return }
+        if (opts?.fail503Slugs?.has(id)) {
+          return { ok: false, status: 503 } as unknown as Response
+        }
+        if (opts?.stallSlugs?.has(id)) {
+          return abortableHang(signal, () => {
+            signal?.addEventListener('abort', () => { abortedSlugs.push(id) }, { once: true })
+          })
+        }
+        const raw = readFileSync(join(charDir, slug))
+        const bytes = new Uint8Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
+        if (signal?.aborted) {
+          abortedSlugs.push(id)
+          throw signal.reason ?? new DOMException('aborted', 'AbortError')
+        }
+        let entry: ActiveTransfer | null = null
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
             const onAbort = () => {
+              if (!entry || entry.closed) return
+              entry.closed = true
               active.delete(entry)
-              reject(signal?.reason ?? new DOMException('aborted', 'AbortError'))
+              abortedSlugs.push(id)
+              try { controller.error(signal?.reason ?? new DOMException('aborted', 'AbortError')) } catch { /* already closed */ }
             }
-            const entry: ActiveTransfer = {
-              remaining: ab.byteLength,
-              done: () => resolve(ab),
-              fail: reject,
+            entry = {
+              slug: id,
+              bytes,
+              offset: 0,
+              controller,
+              closed: false,
               cleanup: () => signal?.removeEventListener('abort', onAbort),
             }
             signal?.addEventListener('abort', onAbort, { once: true })
             active.add(entry)
             startTicker()
-          }),
-        } as unknown as Response
+          },
+          cancel() {
+            if (!entry || entry.closed) return
+            entry.closed = true
+            active.delete(entry)
+            entry.cleanup()
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-length': String(bytes.byteLength) },
+        })
       }
       return {
         fetch: bwFetch,
+        abortedSlugs,
+        startedSlugs,
+        activeCount: () => active.size,
         clear: () => {
           if (ticker !== null) { clearTimeout(ticker); ticker = null }
-          for (const t of active) t.cleanup()
+          for (const t of active) {
+            t.closed = true
+            t.cleanup()
+            try { t.controller.error(new DOMException('cleared', 'AbortError')) } catch { /* ignore */ }
+          }
           active.clear()
         },
       }
     }
 
-    const runBandwidthScenario = async (mbps: number) => {
-      setBudgetTier('phone')
+    const runBootGateBandwidthScenario = async (cfg: {
+      readonly mbps: number
+      readonly phone: boolean
+      readonly worldStageMs: number
+      readonly maxVirtualMs?: number
+      readonly stallSlugs?: ReadonlySet<string>
+      readonly fail503Slugs?: ReadonlySet<string>
+      readonly stallAfterBytes?: Readonly<Record<string, number>>
+    }) => {
+      setBudgetTier(cfg.phone ? 'phone' : 'desktop')
       const origTimeout = AbortSignal.timeout
-      const bw = createBandwidthFetch(mbps)
+      const bw = createBandwidthFetch(cfg.mbps, {
+        stallSlugs: cfg.stallSlugs,
+        fail503Slugs: cfg.fail503Slugs,
+        stallAfterBytes: cfg.stallAfterBytes,
+      })
       const { device } = createTrackingDevice()
       const march = makeMockMarch(device)
       const realFolk = await people(device, 'rgba8unorm', march)
@@ -938,8 +1014,9 @@ try {
       let fakeNow = 0
       const perfClock = mock.method(performance, 'now', () => fakeNow)
       mock.timers.enable({ apis: ['setTimeout'] })
+      let requiredFailureCalled = false
       try {
-        // Route AbortSignal.timeout through mocked setTimeout so 60 s fetch timeout runs on the same virtual clock.
+        // Route AbortSignal.timeout through mocked setTimeout so fetch caps run on the same virtual clock.
         ;(AbortSignal as unknown as { timeout: (ms: number) => AbortSignal }).timeout = (ms: number) => {
           const ac = new AbortController()
           const t = setTimeout(() => ac.abort(new DOMException(`timed out after ${ms} ms`, 'TimeoutError')), ms)
@@ -958,47 +1035,258 @@ try {
           sfResidents: false,
           defaultResidentSkins: false,
           defaultPlayerAvatar: 'player-one',
-          phone: true,
-          getCharPbrLod: () => 'med',
+          phone: cfg.phone,
+          getCharPbrLod: () => (cfg.phone ? 'med' : 'high'),
           resetTaa() {},
         })
-        const readyP = avatar.ensureInitialReady!()
-        let settledStatus: Awaited<typeof readyP> | null = null
-        void readyP.then((s) => { settledStatus = s })
-        // Advance virtual clock up to 150 s in 250 ms steps (zero real wall-time delay).
-        let equippedAtMs = -1
-        for (let step = 0; step < 600; step++) {
+        const gate = createBootGate({
+          enabled: true,
+          pollMs: 250,
+          stageTimeoutMs: cfg.phone ? 45_000 : 30_000,
+          worldTimeoutMs: 90_000,
+          getSpawnCenterCells: () => [0, 17, 0],
+          checkWorldSectors: () => {
+            const done = fakeNow >= cfg.worldStageMs
+            return { ready: done ? 4 : 2, total: 4, share: done ? 1 : 0.5, done }
+          },
+          isSurveyReady: () => fakeNow >= cfg.worldStageMs,
+          ensureMainTiles: async () => true,
+          ensureFurniture: async () => true,
+          ensureMoverCollision: async () => true,
+          awaitHuskWarm: async () => true,
+          ensureStreetReady: async () => true,
+          ensureCharactersReady: () => avatar.ensureInitialReady!({
+            timeoutMs: cfg.phone ? 30_000 : 20_000,
+          }),
+          awaitUiReady: async () => ({ realmUi: true, playHud: true }),
+          soundEnabled: false,
+          awaitAudioReady: async () => true,
+          warmBootAndFirst5mShaders: async () => {},
+          getShaderStatus: () => ({ ready: true, skipped: false, compiled: 1, total: 1, latePipelineCompiles: 0 }),
+          runHiddenWarmupFrames: async (n) => n,
+          waitGpuWorkDone: async () => {},
+          markPipelinesReadyFinal: () => {},
+          loader: { step() {}, stageProgress() {}, fail() {} },
+          onRequiredFailure: () => { requiredFailureCalled = true },
+        })
+        const runP = gate.run()
+        let snap: Awaited<typeof runP> | null = null
+        let settledAtMs = -1
+        void runP.then((s) => { snap = s; settledAtMs = fakeNow })
+        const maxSteps = Math.ceil((cfg.maxVirtualMs ?? 150_000) / 250)
+        for (let step = 0; step < maxSteps && snap === null; step++) {
           fakeNow += 250
           mock.timers.tick(250)
-          await flushAsync(4)
-          if (equippedAtMs < 0 && avatar.status().playerAvatar === 'player-one') {
-            equippedAtMs = fakeNow
-          }
-          if (equippedAtMs >= 0 && settledStatus !== null) break
+          await flushAsync(6)
         }
         const finalAvatar = avatar.status().playerAvatar
         realFolk.prepare(folkTarget, folkView, fakeNow / 1000)
         const finalClaim = realFolk.characters?.claim(ownPlayer)
-        return { finalAvatar, finalClaim, equippedAtMs, settledStatus }
+        return {
+          snap: snap as Awaited<typeof runP> | null,
+          settledAtMs,
+          finalAvatar,
+          finalClaim,
+          requiredFailureCalled,
+          abortedSlugs: [...bw.abortedSlugs],
+          startedSlugs: [...bw.startedSlugs],
+        }
       } finally {
         bw.clear()
         mock.timers.reset()
         perfClock.mock.restore()
         AbortSignal.timeout = origTimeout
         realFolk.destroy?.()
+        setBudgetTier('phone')
       }
     }
 
-    const r4 = await runBandwidthScenario(4.0)
+    // 10a: Phone 4 Mbps -> BootGate ready with player-one, zero aborts
+    const p4 = await runBootGateBandwidthScenario({ mbps: 4.0, phone: true, worldStageMs: 0 })
     check(
-      r4.finalAvatar === 'player-one' && r4.finalClaim === 'skinned' && r4.equippedAtMs > 0 && r4.equippedAtMs < 60_000,
-      `4 Mbps phone link finishes & equips player-one (not stuck on style-c): avatar=${r4.finalAvatar}, claim=${r4.finalClaim}, at=${r4.equippedAtMs} ms`,
+      Boolean(p4.snap?.stage === 'ready' && p4.snap.ready && !p4.requiredFailureCalled)
+        && p4.finalAvatar === 'player-one' && p4.finalClaim === 'skinned'
+        && !p4.abortedSlugs.includes('player-one'),
+      `10a phone 4 Mbps: BootGate ready with player-one, 0 aborts (stage=${p4.snap?.stage}, avatar=${p4.finalAvatar}, at=${p4.settledAtMs} ms, aborts=${JSON.stringify(p4.abortedSlugs)})`,
     )
 
-    const r24 = await runBandwidthScenario(2.4)
+    // 10b: Phone 2.4 Mbps with 8.7 s world stage -> BootGate ready with player-one, zero Retry card, zero aborts
+    const p24 = await runBootGateBandwidthScenario({ mbps: 2.4, phone: true, worldStageMs: 8_700 })
     check(
-      r24.finalAvatar === 'player-one' && r24.finalClaim === 'skinned' && r24.equippedAtMs > 0 && r24.equippedAtMs <= 150_000,
-      `2.4 Mbps phone link recovers & equips player-one (not null at 150 s): avatar=${r24.finalAvatar}, claim=${r24.finalClaim}, at=${r24.equippedAtMs} ms`,
+      Boolean(p24.snap?.stage === 'ready' && p24.snap.ready && !p24.requiredFailureCalled)
+        && p24.finalAvatar === 'player-one' && p24.finalClaim === 'skinned'
+        && !p24.abortedSlugs.includes('player-one'),
+      `10b phone 2.4 Mbps (8.7 s world): BootGate ready with player-one, 0 Retry/aborts (stage=${p24.snap?.stage}, avatar=${p24.finalAvatar}, at=${p24.settledAtMs} ms, aborts=${JSON.stringify(p24.abortedSlugs)})`,
+    )
+
+    // 10c: Phone 1.6 Mbps -> BootGate ready with player-one, zero 60 s mid-download abort!
+    const p16 = await runBootGateBandwidthScenario({ mbps: 1.6, phone: true, worldStageMs: 0 })
+    check(
+      Boolean(p16.snap?.stage === 'ready' && p16.snap.ready && !p16.requiredFailureCalled)
+        && p16.finalAvatar === 'player-one' && p16.finalClaim === 'skinned'
+        && !p16.abortedSlugs.includes('player-one'),
+      `10c phone 1.6 Mbps: BootGate ready with player-one, 0 60s mid-download abort (stage=${p16.snap?.stage}, avatar=${p16.finalAvatar}, at=${p16.settledAtMs} ms, aborts=${JSON.stringify(p16.abortedSlugs)})`,
+    )
+
+    // 10d: Desktop 4 Mbps (0 s world stage) -> BootGate ready with player-one, zero Retry card!
+    const d4 = await runBootGateBandwidthScenario({ mbps: 4.0, phone: false, worldStageMs: 0 })
+    check(
+      Boolean(d4.snap?.stage === 'ready' && d4.snap.ready && !d4.requiredFailureCalled)
+        && d4.finalAvatar === 'player-one' && d4.finalClaim === 'skinned'
+        && !d4.abortedSlugs.includes('player-one'),
+      `10d desktop 4 Mbps (0 s world): BootGate ready with player-one (stage=${d4.snap?.stage}, avatar=${d4.finalAvatar}, at=${d4.settledAtMs} ms, aborts=${JSON.stringify(d4.abortedSlugs)})`,
+    )
+
+    // 10e: Desktop 2.4 Mbps (8.7 s world stage) -> BootGate ready with player-one, zero Retry card!
+    const d24a = await runBootGateBandwidthScenario({ mbps: 2.4, phone: false, worldStageMs: 8_700 })
+    check(
+      Boolean(d24a.snap?.stage === 'ready' && d24a.snap.ready && !d24a.requiredFailureCalled)
+        && d24a.finalAvatar === 'player-one' && d24a.finalClaim === 'skinned'
+        && !d24a.abortedSlugs.includes('player-one'),
+      `10e desktop 2.4 Mbps (8.7 s world): BootGate ready with player-one (stage=${d24a.snap?.stage}, avatar=${d24a.finalAvatar}, at=${d24a.settledAtMs} ms, aborts=${JSON.stringify(d24a.abortedSlugs)})`,
+    )
+
+    // 10f: Desktop 2.4 Mbps (20 s world stage) -> BootGate ready with player-one, zero 60 s abort!
+    const d24b = await runBootGateBandwidthScenario({ mbps: 2.4, phone: false, worldStageMs: 20_000 })
+    check(
+      Boolean(d24b.snap?.stage === 'ready' && d24b.snap.ready && !d24b.requiredFailureCalled)
+        && d24b.finalAvatar === 'player-one' && d24b.finalClaim === 'skinned'
+        && !d24b.abortedSlugs.includes('player-one'),
+      `10f desktop 2.4 Mbps (20 s world): BootGate ready with player-one (stage=${d24b.snap?.stage}, avatar=${d24b.finalAvatar}, at=${d24b.settledAtMs} ms, aborts=${JSON.stringify(d24b.abortedSlugs)})`,
+    )
+
+    // 10g: True stall on player-one (0 bytes), style-c healthy -> bounded fallback to style-c within ~20–30 s
+    const stallOne = await runBootGateBandwidthScenario({
+      mbps: 20.0,
+      phone: true,
+      worldStageMs: 0,
+      stallSlugs: new Set(['player-one']),
+    })
+    check(
+      Boolean(stallOne.snap?.stage === 'ready' && stallOne.snap.ready && stallOne.snap.characters.usedBackupForPlayer)
+        && stallOne.finalAvatar === 'style-c' && stallOne.finalClaim === 'skinned'
+        && stallOne.settledAtMs > 0 && stallOne.settledAtMs <= 30_000,
+      `10g true stall (player-one 0 bytes, backup healthy): bounded fallback to style-c (stage=${stallOne.snap?.stage}, avatar=${stallOne.finalAvatar}, at=${stallOne.settledAtMs} ms)`,
+    )
+
+    // 10h: True double-stall (0 bytes on both player-one and style-c) -> bounded BootGate failed (required: characters-player)
+    const doubleStall = await runBootGateBandwidthScenario({
+      mbps: 20.0,
+      phone: true,
+      worldStageMs: 0,
+      stallSlugs: new Set(['player-one', 'style-c']),
+    })
+    check(
+      Boolean(doubleStall.snap?.stage === 'failed' && doubleStall.snap.failed && doubleStall.requiredFailureCalled)
+        && doubleStall.snap!.requiredFailed.includes('characters-player')
+        && doubleStall.settledAtMs > 0 && doubleStall.settledAtMs <= 35_000,
+      `10h true double-stall: bounded BootGate failed with characters-player (stage=${doubleStall.snap?.stage}, required=${JSON.stringify(doubleStall.snap?.requiredFailed)}, at=${doubleStall.settledAtMs} ms)`,
+    )
+
+    // 10i: True double-503 (503 on both player-one and style-c) -> fast bounded BootGate failed (required: characters-player)
+    const double503 = await runBootGateBandwidthScenario({
+      mbps: 20.0,
+      phone: false,
+      worldStageMs: 0,
+      fail503Slugs: new Set(['player-one', 'style-c']),
+    })
+    check(
+      Boolean(double503.snap?.stage === 'failed' && double503.snap.failed && double503.requiredFailureCalled)
+        && double503.snap!.requiredFailed.includes('characters-player')
+        && double503.settledAtMs > 0 && double503.settledAtMs <= 5_000,
+      `10i true double-503: fast BootGate failed with characters-player (stage=${double503.snap?.stage}, required=${JSON.stringify(double503.snap?.requiredFailed)}, at=${double503.settledAtMs} ms)`,
+    )
+
+    // 10j: rebindGpu() mid-slow-download aborts the old fetch so it does not compete for bandwidth with the replacement
+    {
+      setBudgetTier('phone')
+      const origTimeout = AbortSignal.timeout
+      const bw = createBandwidthFetch(2.4)
+      const { device } = createTrackingDevice()
+      const march = makeMockMarch(device)
+      const oldFolk = await people(device, 'rgba8unorm', march)
+      const nextFolk = await people(device, 'rgba8unorm', march)
+      oldFolk.from.push(() => [ownPlayer])
+      nextFolk.from.push(() => [ownPlayer])
+      let fakeNow = 0
+      const perfClock = mock.method(performance, 'now', () => fakeNow)
+      mock.timers.enable({ apis: ['setTimeout'] })
+      try {
+        ;(AbortSignal as unknown as { timeout: (ms: number) => AbortSignal }).timeout = (ms: number) => {
+          const ac = new AbortController()
+          const t = setTimeout(() => ac.abort(new DOMException(`timed out after ${ms} ms`, 'TimeoutError')), ms)
+          ;(t as unknown as { unref?: () => void }).unref?.()
+          return ac.signal
+        }
+        globalThis.fetch = bw.fetch
+        const avatar = createAvatarController({
+          device,
+          march,
+          folk: oldFolk,
+          me: makeMockMe(),
+          hud: makeMockHud(),
+          canvas: makeMockCanvas(),
+          query: new URLSearchParams(''),
+          sfResidents: false,
+          defaultResidentSkins: false,
+          defaultPlayerAvatar: 'player-one',
+          phone: true,
+          getCharPbrLod: () => 'med',
+          resetTaa() {},
+        })
+        // Let player-one stream partway through (5 s on 2.4 Mbps -> ~1.5 MB downloaded, still in-flight).
+        for (let s = 0; s < 20; s++) {
+          fakeNow += 250
+          mock.timers.tick(250)
+          await flushAsync(4)
+        }
+        const activeBeforeRebind = bw.activeCount()
+        const abortsBeforeRebind = bw.abortedSlugs.length
+
+        // Device loss -> rebindGpu() MUST abort the old slow fetch immediately so only the replacement downloads!
+        const rebindP = avatar.rebindGpu({ device, march, folk: nextFolk })
+        await flushAsync(6)
+        const abortsRightAfterRebind = bw.abortedSlugs.length
+        const activeRightAfterRebind = bw.activeCount()
+
+        let rebindDone = false
+        void rebindP.then(() => { rebindDone = true })
+        for (let s = 0; s < 240 && !rebindDone; s++) {
+          fakeNow += 250
+          mock.timers.tick(250)
+          await flushAsync(4)
+        }
+        nextFolk.prepare(folkTarget, folkView, fakeNow / 1000)
+        check(
+          activeBeforeRebind === 1 && abortsRightAfterRebind === abortsBeforeRebind + 1
+            && activeRightAfterRebind <= 1 && rebindDone
+            && avatar.status().playerAvatar === 'player-one' && nextFolk.characters?.claim(ownPlayer) === 'skinned',
+          `10j rebindGpu() mid-slow-download aborts old fetch (activeBefore=${activeBeforeRebind}, abortsAfter=${abortsRightAfterRebind}, activeDuringRebind=${activeRightAfterRebind}, avatar=${avatar.status().playerAvatar})`,
+        )
+      } finally {
+        bw.clear()
+        mock.timers.reset()
+        perfClock.mock.restore()
+        AbortSignal.timeout = origTimeout
+        nextFolk.destroy?.()
+        oldFolk.destroy?.()
+        setBudgetTier('phone')
+      }
+    }
+
+    // 10k: Mid-stream stall (headers + 1 MB arrive, then 0 bytes) -> inactivity timeout aborts player-one cleanly and falls back to style-c!
+    const midStall = await runBootGateBandwidthScenario({
+      mbps: 10.0,
+      phone: true,
+      worldStageMs: 0,
+      stallAfterBytes: { 'player-one': 1 * MB },
+    })
+    check(
+      Boolean(midStall.snap?.stage === 'ready' && midStall.snap.ready && midStall.snap.characters.usedBackupForPlayer)
+        && midStall.finalAvatar === 'style-c' && midStall.finalClaim === 'skinned'
+        && midStall.abortedSlugs.includes('player-one')
+        && midStall.settledAtMs > 15_000 && midStall.settledAtMs <= 30_000,
+      `10k mid-stream stall (1 MB then 0 bytes): inactivity timeout aborts player-one & equips style-c (stage=${midStall.snap?.stage}, avatar=${midStall.finalAvatar}, at=${midStall.settledAtMs} ms, aborts=${JSON.stringify(midStall.abortedSlugs)})`,
     )
   }
 

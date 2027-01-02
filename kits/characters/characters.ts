@@ -530,6 +530,8 @@ interface QueuedDraw {
 
 const NO_TAKES = {}
 import {
+  CHAR_FETCH_MAX_TOTAL_MS,
+  CHAR_FETCH_STALL_TIMEOUT_MS,
   DEFAULT_CHAR_FETCH_TIMEOUT_MS,
   PHONE_MAX_CHAR_MODELS,
   SELF_LIT_FLOATS,
@@ -539,7 +541,7 @@ import {
   type CharacterPlacement,
   type CharacterRenderer as Renderer,
 } from '../../engine/page/character-renderer.ts'
-export { DEFAULT_CHAR_FETCH_TIMEOUT_MS, PHONE_MAX_CHAR_MODELS }
+export { CHAR_FETCH_MAX_TOTAL_MS, CHAR_FETCH_STALL_TIMEOUT_MS, DEFAULT_CHAR_FETCH_TIMEOUT_MS, PHONE_MAX_CHAR_MODELS }
 export type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement }
 export interface CharacterRenderer extends Renderer {
   animOf(seed: number): Readonly<CharacterAnimInstance> | undefined
@@ -1106,6 +1108,11 @@ export function createCharacterRenderer(
   const loading = new Map<string, Promise<CharacterModelInfo>>()
   /** Loads that hold the phone fetch slot (default `'full'` mode); `'decode-only'` background player fetches must not block `claim()` resident streaming (#3286). */
   const blockingLoads = new Set<string>()
+  /** Active per-fetch AbortControllers aborted immediately on `destroy()` (e.g. `rebindGpu()` mid-slow-download, #3286). */
+  const activeFetches = new Set<AbortController>()
+  /** Last `performance.now()` timestamp when response headers or a non-empty chunk arrived for an in-flight load (#3286). */
+  const lastProgressById = new Map<string, number>()
+  let destroyed = false
   const animInstances = new Map<number, CharacterAnimInstance>()
   const npcMap = new Map<number, string>()
   const npcClips = new Map<number, CharacterClipOverride>()
@@ -1120,7 +1127,7 @@ export function createCharacterRenderer(
 
   let playerAvatarId: string | null = null
   let backupAvatarId: string | null = null
-  let fetchTimeoutMs = DEFAULT_CHAR_FETCH_TIMEOUT_MS
+  let fetchTimeoutMs = CHAR_FETCH_STALL_TIMEOUT_MS
   let playerEquip = 0
   let npcDefaultId: string | null = null
   let ownSeed = NaN
@@ -2057,70 +2064,138 @@ export function createCharacterRenderer(
   }
 
   async function load(nameOrUrl: string, opts?: CharacterLoadOptions): Promise<CharacterModelInfo> {
+    if (destroyed) throw new DOMException('character renderer destroyed', 'AbortError')
     const { id, url } = resolveCharacterUrl(nameOrUrl)
     const force = Boolean(opts?.force) || /[?&]v=/.test(url)
-    const waitSignals: AbortSignal[] = []
-    if (opts?.signal) waitSignals.push(opts.signal)
-    let timeoutCtrl: AbortController | null = null
-    let timeoutHandle: ReturnType<typeof setTimeout> | null = null
-    const explicitTimeoutMs = opts?.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
-      ? opts.timeoutMs
-      : fetchTimeoutMs !== DEFAULT_CHAR_FETCH_TIMEOUT_MS
-        ? fetchTimeoutMs
-        : null
-    if (explicitTimeoutMs !== null) {
-      timeoutCtrl = new AbortController()
-      timeoutHandle = setTimeout(() => {
-        timeoutHandle = null
-        timeoutCtrl?.abort(new DOMException(`character fetch timed out after ${explicitTimeoutMs} ms: ${url}`, 'TimeoutError'))
-      }, explicitTimeoutMs)
-      waitSignals.push(timeoutCtrl.signal)
-    }
-    const waitSignal = waitSignals.length === 0 ? undefined : waitSignals.length === 1 ? waitSignals[0] : AbortSignal.any(waitSignals)
-    const clearTimer = () => {
-      if (timeoutHandle !== null) {
-        clearTimeout(timeoutHandle)
-        timeoutHandle = null
-      }
-    }
+    const extSignal = opts?.signal
 
     if (!force) {
       const cached = models.get(id)
-      if (cached) { clearTimer(); return modelInfo(cached) }
+      if (cached) return modelInfo(cached)
       const inflight = loading.get(id)
       if (inflight) {
-        if (!waitSignal) { clearTimer(); return inflight }
+        if (!extSignal) return inflight
         return new Promise<CharacterModelInfo>((resolve, reject) => {
-          if (waitSignal.aborted) { clearTimer(); reject(waitSignal.reason); return }
-          const onAbort = () => { clearTimer(); reject(waitSignal.reason) }
-          waitSignal.addEventListener('abort', onAbort, { once: true })
+          if (extSignal.aborted) { reject(extSignal.reason); return }
+          const onAbort = () => reject(extSignal.reason)
+          extSignal.addEventListener('abort', onAbort, { once: true })
           inflight.then(
-            (val) => { waitSignal.removeEventListener('abort', onAbort); clearTimer(); resolve(val) },
-            (err) => { waitSignal.removeEventListener('abort', onAbort); clearTimer(); reject(err) },
+            (val) => { extSignal.removeEventListener('abort', onAbort); resolve(val) },
+            (err) => { extSignal.removeEventListener('abort', onAbort); reject(err) },
           )
         })
       }
     }
+
     const fetchUrl = force && !/[?&]v=/.test(url) ? `${url}${url.includes('?') ? '&' : '?'}v=${Date.now()}` : url
     const decodeOnly = opts?.slotMode === 'decode-only'
+    const stallTimeoutMs = opts?.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : fetchTimeoutMs
+    const maxTotalMs = opts?.maxTotalMs !== undefined && Number.isFinite(opts.maxTotalMs) && opts.maxTotalMs > 0
+      ? opts.maxTotalMs
+      : Math.max(CHAR_FETCH_MAX_TOTAL_MS, stallTimeoutMs)
 
-    const makeFetchSignal = (): AbortSignal | undefined => {
-      const fetchSignals: AbortSignal[] = [...waitSignals]
-      if (!timeoutCtrl && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-        // Bound every pack fetch through arrayBuffer() on both phone and desktop so a stalled response
-        // cannot hold the phone upload slot or permanently block `loading.size === 0` resident claims (#3252, #3286).
-        fetchSignals.push(AbortSignal.timeout(DEFAULT_CHAR_FETCH_TIMEOUT_MS))
+    const fetchCtrl = new AbortController()
+    activeFetches.add(fetchCtrl)
+    let stallTimer: ReturnType<typeof setTimeout> | null = null
+    const clearStallTimer = () => {
+      if (stallTimer !== null) {
+        clearTimeout(stallTimer)
+        stallTimer = null
       }
-      return fetchSignals.length === 0 ? undefined : fetchSignals.length === 1 ? fetchSignals[0] : AbortSignal.any(fetchSignals)
+    }
+    const armStallTimer = () => {
+      clearStallTimer()
+      if (fetchCtrl.signal.aborted) return
+      stallTimer = setTimeout(() => {
+        stallTimer = null
+        fetchCtrl.abort(new DOMException(`character fetch timed out after ${stallTimeoutMs} ms: ${url}`, 'TimeoutError'))
+      }, stallTimeoutMs)
+    }
+    const recordProgress = () => {
+      lastProgressById.set(id, performance.now())
     }
 
-    const fetchPackBuffer = async (fetchSignal: AbortSignal | undefined): Promise<ArrayBuffer> => {
-      const res = await fetch(fetchUrl, { signal: fetchSignal, cache: force ? 'no-store' : 'default' })
-      if (!res.ok) throw new Error(`character fetch failed (${res.status}): ${url}`)
-      return await res.arrayBuffer()
+    const makeFetchSignal = (): AbortSignal => {
+      const fetchSignals: AbortSignal[] = [fetchCtrl.signal]
+      if (extSignal) fetchSignals.push(extSignal)
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        // Generous outer safety cap across fetch+read so an adversarial trickle cannot hang forever
+        // while healthy 1.6 Mbps links finish cleanly in ~56 s (#3252, #3286).
+        fetchSignals.push(AbortSignal.timeout(maxTotalMs))
+      }
+      return fetchSignals.length === 1 ? fetchSignals[0] : AbortSignal.any(fetchSignals)
+    }
+
+    const fetchPackBuffer = async (fetchSignal: AbortSignal): Promise<ArrayBuffer> => {
+      armStallTimer()
+      try {
+        const res = await fetch(fetchUrl, { signal: fetchSignal, cache: force ? 'no-store' : 'default' })
+        if (!res.ok) throw new Error(`character fetch failed (${res.status}): ${url}`)
+        // Headers arrived: mark progress and reset inactivity stall timer (#3286).
+        recordProgress()
+        armStallTimer()
+        if (res.body && typeof res.body.getReader === 'function') {
+          const reader = res.body.getReader()
+          const onAbort = () => { void reader.cancel(fetchSignal.reason).catch(() => {}) }
+          if (fetchSignal.aborted) {
+            onAbort()
+            throw fetchSignal.reason
+          }
+          fetchSignal.addEventListener('abort', onAbort, { once: true })
+          try {
+            const chunks: Uint8Array[] = []
+            let totalBytes = 0
+            for (;;) {
+              fetchSignal.throwIfAborted()
+              const { done, value } = await reader.read()
+              fetchSignal.throwIfAborted()
+              if (done) break
+              if (value && value.byteLength > 0) {
+                chunks.push(value)
+                totalBytes += value.byteLength
+                recordProgress()
+                armStallTimer()
+              }
+            }
+            fetchSignal.throwIfAborted()
+            if (
+              chunks.length === 1 &&
+              chunks[0].byteOffset === 0 &&
+              chunks[0].byteLength === chunks[0].buffer.byteLength &&
+              chunks[0].buffer instanceof ArrayBuffer
+            ) {
+              return chunks[0].buffer
+            }
+            const merged = new Uint8Array(totalBytes)
+            let offset = 0
+            for (let i = 0; i < chunks.length; i++) {
+              merged.set(chunks[i], offset)
+              offset += chunks[i].byteLength
+            }
+            return merged.buffer
+          } finally {
+            fetchSignal.removeEventListener('abort', onAbort)
+            try { reader.releaseLock() } catch { /* already released */ }
+          }
+        }
+        const buf = await res.arrayBuffer()
+        fetchCtrl.signal.throwIfAborted()
+        extSignal?.throwIfAborted()
+        recordProgress()
+        return buf
+      } finally {
+        clearStallTimer()
+      }
     }
 
     const parseAndUpload = async (buf: ArrayBuffer): Promise<CharacterModelInfo> => {
+      if (destroyed) {
+        releaseBuffer(buf)
+        throw new DOMException('character renderer destroyed', 'AbortError')
+      }
+      recordProgress()
       const asset = parseCharacterAuto(buf, { name: id, source: url })
       const byteLength = buf.byteLength
       releaseBuffer(buf)
@@ -2131,13 +2206,15 @@ export function createCharacterRenderer(
 
     let job!: Promise<CharacterModelInfo>
     const runLoad = async (): Promise<CharacterModelInfo> => {
+      const slotSignal = extSignal ? AbortSignal.any([fetchCtrl.signal, extSignal]) : fetchCtrl.signal
       if (decodeOnly) {
         const fetchSignal = makeFetchSignal()
         const buf = await fetchPackBuffer(fetchSignal)
         const discard = () => releaseBuffer(buf)
-        fetchSignal?.addEventListener('abort', discard, { once: true })
+        fetchSignal.addEventListener('abort', discard, { once: true })
         try {
           return await withPhoneCharLoadSlot(async () => {
+            if (destroyed) { discard(); throw new DOMException('character renderer destroyed', 'AbortError') }
             if (!force) {
               const cached = models.get(id)
               if (cached) { discard(); return modelInfo(cached) }
@@ -2145,18 +2222,19 @@ export function createCharacterRenderer(
             return await parseAndUpload(buf)
           }, fetchSignal)
         } finally {
-          fetchSignal?.removeEventListener('abort', discard)
+          fetchSignal.removeEventListener('abort', discard)
           discard()
         }
       }
       return await withPhoneCharLoadSlot(async () => {
+        if (destroyed) throw new DOMException('character renderer destroyed', 'AbortError')
         if (!force) {
           const cached = models.get(id)
           if (cached) return modelInfo(cached)
         }
         const buf = await fetchPackBuffer(makeFetchSignal())
         return await parseAndUpload(buf)
-      }, waitSignal)
+      }, slotSignal)
     }
     if (!decodeOnly) blockingLoads.add(id)
     job = runLoad().catch((e: unknown) => {
@@ -2164,10 +2242,12 @@ export function createCharacterRenderer(
       lastError = e instanceof Error ? e.message : String(e)
       throw e
     }).finally(() => {
-      clearTimer()
+      clearStallTimer()
+      activeFetches.delete(fetchCtrl)
       if (loading.get(id) === job) {
         loading.delete(id)
         blockingLoads.delete(id)
+        lastProgressById.delete(id)
       }
     })
     loading.set(id, job)
@@ -2343,6 +2423,18 @@ export function createCharacterRenderer(
     preferredAvatarFor,
     donorSlugs,
     inFlightIds: () => [...loading.keys()],
+    lastProgressAt: (id) => (loading.has(id) ? (lastProgressById.get(id) ?? null) : null),
+    hasActiveProgress: (ids, withinMs) => {
+      if (!(withinMs > 0)) return false
+      const now = performance.now()
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i]
+        if (!loading.has(id)) continue
+        const last = lastProgressById.get(id)
+        if (last !== undefined && now - last < withinMs) return true
+      }
+      return false
+    },
     canDrawNow,
     prepareInitialClips,
     load,
@@ -2955,6 +3047,13 @@ export function createCharacterRenderer(
       }
     },
     destroy() {
+      destroyed = true
+      for (const ac of activeFetches) {
+        ac.abort(new DOMException('character renderer destroyed', 'AbortError'))
+      }
+      activeFetches.clear()
+      lastProgressById.clear()
+      blockingLoads.clear()
       for (const m of models.values()) destroyModel(m)
       models.clear()
       loading.clear()
