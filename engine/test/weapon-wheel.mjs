@@ -7,7 +7,9 @@
 //   - every picture and word is inside its own bay's glass, and the display's lines are inside it and clear of each other;
 //   - Experimental adds a second page, turned to and back from the hub, and the wheel opens on the first again;
 //   - on a desk the hub names what turns the page (#3317): the keys bound now, a pad's d-pad once a pad is used, nothing by
-//     touch or with one page; each one it names turns the page with the wheel held, latched, and a bay pointed at;
+//     touch or with one page; each one it names turns the page with the wheel held, latched, and a bay pointed at, whatever
+//     it or the wheel's own key is bound to; the emote wheel says the same of a bay with several emotes;
+//   - on a phone with a pad or a keyboard the keys are clear of the page's name, and the room for a thumb stays 44 px;
 //   - every LED is there at rest, and only the bay held and the bay marked are lit;
 //   - in all seven enclosures a lit bay's name stands 4.5:1 off the glow behind it.
 //
@@ -45,10 +47,11 @@ const HARNESS = `<!doctype html>
   })
   const me = { canEmote: false, emote: () => true, on: true, walk() {}, aloft: false, canopy: false, jet: { on: false, stalled: 0 }, lift: null, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, eye: [0, 0, 0], unseen: true }, standOff: 0, back: 0 }
   const wand = { held: false }
-  const hud = playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true, wand, experimental: false })
+  const hud = playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true, wand, experimental: false, emotes: () => window.__said ?? [] })
   window.__hud = hud
   window.__bind = (id, code) => { const done = actions.rebind(id, code); if (!done.ok) throw new Error(done.reason) }
   window.__unbind = () => actions.reset()
+  window.__emotes = (n) => { window.__said = Array.from({ length: n }, (_, i) => ({ name: \`e\${i}\`, label: \`Emote \${i}\` })); me.canEmote = n > 0; hud.emotes(n > 0) }
   // A standard pad: \`__pad(15)\` presses and lets go of button 15.
   const pad = { index: 0, connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }
   window.__pad = (button) => {
@@ -99,13 +102,20 @@ const layout = (page) => page.evaluate(() => {
   return out
 })
 const state = (page) => page.evaluate(() => ({ open: window.__hud.choosing, tool: window.__tool() }))
+/** The room each of the hub's arrows has for a thumb, and how far its key is from the page's name, in CSS px. */
+const arrows = (page) => page.evaluate(() => {
+  const bs = [...document.querySelectorAll('#realm .wheel.had .hub-arrow')], range = document.createRange()
+  range.selectNodeContents(document.querySelector('#realm .wheel.had .of'))
+  const name = range.getBoundingClientRect(), caps = bs.map((b) => b.querySelector('.hub-cap')?.getBoundingClientRect())
+  return { rooms: bs.map((b) => { const r = b.getBoundingClientRect(); return [r.width, r.height] }), gaps: caps[0]?.width ? [name.left - caps[0].right, caps[1].left - name.right] : [] }
+})
 /** What the hub says turns the page, back and on: a key's legend, or the lit arm of a d-pad. */
-const keys = (page) => page.evaluate(() => [...document.querySelectorAll('#realm .wheel.had .hub-arrow')].flatMap((b) => {
+const keys = (page, wheel = '.had') => page.evaluate((wheel) => [...document.querySelectorAll(`#realm .wheel${wheel} .hub-arrow`)].flatMap((b) => {
   const cap = b.querySelector('.hub-cap')
   if (!cap?.checkVisibility()) return []
   const arm = cap.querySelector('svg path:last-child')?.getBBox()
   return [arm ? (arm.x < 8 ? 'pad left' : 'pad right') : cap.textContent]
-}))
+}), wheel)
 const names = (page) => page.evaluate(() => [...document.querySelectorAll('#realm .wheel.had .slot:not(.empty) .name')].map((e) => e.textContent))
 const lights = (page) => page.evaluate(() => { const w = document.querySelector('#realm .wheel.had'), at = (cls) => [...w.querySelectorAll('.led')].flatMap((e, i) => (e.classList.contains(cls) ? [i] : [])); return { all: w.querySelectorAll('.led').length, on: at('on'), mine: at('mine') } })
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
@@ -267,6 +277,17 @@ try {
     if (screen.phone) {
       await page.touchscreen.tap(...await centre(page, '#realm .toolkey')); await page.waitForTimeout(60)
       check((await state(page)).open && same(await keys(page), []), `by touch the hub names no key (${await keys(page)})`)
+      // (A pad, then a keyboard, with a touch screen.)
+      const bare = await arrows(page)
+      for (const [what, want, press] of [['pad', ['pad left', 'pad right'], () => page.evaluate(() => window.__pad(15))], ['keyboard', ['Q', 'E'], () => page.keyboard.press('KeyE')]]) {
+        for (const at of ['one page', 'the other']) {
+          await press(); await page.waitForTimeout(40)
+          const now = await keys(page), off = await layout(page), a = await arrows(page)
+          check(same(now, want) && off.length === 0 && a.gaps.every((g) => g >= 1), `with a ${what}, on ${at}: ${now.join(' and ') || 'no key'}, ${a.gaps.map((g) => g.toFixed(1)).join(' and ')} px clear of the name${off.length ? `: ${off.join('; ')}` : ''}`)
+          check(a.rooms.every(([w, h], k) => w >= bare.rooms[k][0] - 0.1 && h >= bare.rooms[k][1] - 0.1) && bare.rooms.flat().every((v) => v >= 43.9), `and the room for a thumb is no smaller (${a.rooms.map((r) => r.map(Math.round).join(' x ')).join(', ')})`)
+          await shot(`${what}-${at === 'one page' ? 'experimental' : 'arsenal'}`)
+        }
+      }
       await open(false)
     } else {
       const turned = async (press) => { const was = await names(page); await press(); await page.waitForTimeout(40); return !same(await names(page), was) }
@@ -301,12 +322,52 @@ try {
       check(await turned(() => page.evaluate(() => window.__pad(15))) && await turned(() => page.evaluate(() => window.__pad(14))), 'and the d-pad turns the page')
       await page.keyboard.press('ShiftLeft')
       await says(['Q', 'E'], 'a key pressed with the wheel still open')
-      await page.evaluate(() => window.__pad(12))
-      await says(['pad left', 'pad right'], 'and the pad again')
+      const pad = (button) => () => page.evaluate((b) => window.__pad(b), button)
+      check(await turned(pad(15)), "and the pad's first press after it is a pad's: it turns the page")
+      await says(['pad left', 'pad right'], 'and the hub says so')
+      await open(false); await page.evaluate(() => window.__bind('toolWheel', 'ArrowRight'))
+      await pad(4)(); await page.waitForTimeout(40)
+      check(await turned(pad(15)) && await turned(pad(14)), "with the wheel's own key bound to an arrow, the d-pad still turns the page")
       await open(false); await page.keyboard.press('ShiftLeft')
-      await page.evaluate(() => window.__hud.setExperimental(false)); await open(true)
+
+      // Bound to Tab: the page turns, and the focus stays where it was, however long it is held.
+      await page.evaluate(() => { window.__unbind(); window.__bind('interact', 'Tab') }); await open(true)
+      const focused = () => page.evaluate(() => `${document.activeElement?.tagName}.${document.activeElement?.className}`), was = await focused()
+      check(await turned(async () => { await page.keyboard.down('Tab'); await page.keyboard.down('Tab'); await page.keyboard.up('Tab') }) && await focused() === was, `bound to Tab it turns the page and leaves the focus (${was}, ${await focused()})`)
+      await open(false)
+
+      // What a reader is told.
+      const told = () => page.evaluate(() => [...document.querySelectorAll('#realm .wheel.had .hub-arrow')].map((b) => [b.ariaLabel, b.getAttribute('aria-keyshortcuts'), [...b.children].every((e) => e.ariaHidden === 'true') && b.childElementCount === 2]))
+      await page.evaluate(() => window.__unbind()); await open(true)
+      const plain = await told(); await open(false)
+      await page.evaluate(() => { window.__bind('wand', 'Numpad4'); window.__bind('interact', 'ArrowRight') }); await open(true)
+      const odd = await told(); await open(false)
+      check(same(plain, [['Previous page', 'Q', true], ['Next page', 'E', true]]) && same(odd, [['Previous page', null, true], ['Next page', null, true]]), `a reader hears the arrows' names, and a key only where its legend is its name (${JSON.stringify([plain, odd])})`)
+
+      // One page: nothing to turn, so a number still picks its bay and an arrow still steps its own way.
+      await page.evaluate(() => { window.__unbind(); window.__hud.setExperimental(false); window.__take('AK47'); window.__bind('interact', 'Digit3') }); await open(true)
       await says([], 'with one page')
-      await open(false); await page.evaluate(() => window.__hud.setExperimental(true))
+      await page.keyboard.press('Digit3')
+      const picked = await state(page)
+      await page.evaluate(() => { window.__take('AK47'); window.__bind('interact', 'ArrowLeft') }); await open(true)
+      await page.keyboard.press('ArrowLeft')
+      const stepped = (await lights(page)).on
+      check(same(picked, { open: false, tool: ARSENAL[2] }) && same(stepped, [7]), `and there Interact on 3 picks bay 3, and on the left arrow steps left (${JSON.stringify({ picked, stepped })})`)
+      await open(false); await page.evaluate(() => { window.__unbind(); window.__hud.setExperimental(true) })
+
+      // The emote wheel: ten emotes, so the first two bays hold two each.
+      await page.mouse.move(screen.width / 2, screen.height / 2); await page.keyboard.press('ShiftLeft')
+      await page.evaluate(() => { window.__bind('emotes', 'ArrowLeft'); window.__emotes(10) })
+      const emote = () => page.evaluate(() => ({ open: window.__hud.emotesOpen, word: document.querySelector('#realm .wheel.emotes .word').textContent }))
+      const r = screen.height * 0.25, to = async (i) => { const a = -Math.PI / 2 + i * Math.PI / 4; await page.mouse.move(screen.width / 2 + 1, screen.height / 2); await page.mouse.move(screen.width / 2 + Math.cos(a) * r, screen.height / 2 + Math.sin(a) * r, { steps: 4 }); await page.waitForTimeout(40) }
+      await to(4); const single = await keys(page, '.emotes')
+      await to(1); const several = await keys(page, '.emotes'), first = await emote()
+      await page.keyboard.press('KeyE'); const second = await emote()
+      check(same(single, []) && same(several, ['Q', 'E']) && first.word === 'Emote 1' && second.word === 'Emote 9', `on the emote wheel a bay with one shows no key, and one with two the keys that go through them (${JSON.stringify({ single, several, first, second })})`)
+      await pad(14)()
+      await page.waitForFunction(() => document.querySelector('#realm .wheel.emotes .hub-cap svg'), null, { timeout: 2000 }).catch(() => null)
+      check(same(await emote(), { open: true, word: 'Emote 1' }) && same(await keys(page, '.emotes'), ['pad left', 'pad right']), `and with its own key bound to an arrow, the d-pad goes through them too (${JSON.stringify(await emote())})`)
+      await page.evaluate(() => { window.__emotes(0); window.__unbind() })
     }
     await page.evaluate(() => { window.__take('Lightsaber'); window.__hud.setExperimental(false) })
     check(ARSENAL.includes((await state(page)).tool), `switched off, nothing experimental stays in hand (${(await state(page)).tool})`)

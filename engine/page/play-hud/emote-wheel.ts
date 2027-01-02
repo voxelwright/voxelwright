@@ -109,10 +109,11 @@ export function emoteWheel(o: {
     leave = o.input.push({
       name: 'choosing', solid: true, every: true,
       key: (code, e) => {
-        // (Its own key again, after a tap left it open, puts it away.)
-        if (actions.matches('emotes', code)) { e.preventDefault(); if (!e.repeat && !byHold) close(); return true }
+        const isPad = o.input.device === 'pad'
+        // (Its own key again, after a tap left it open, puts it away. A pad's d-pad is the arrows here, and never that key.)
+        if (actions.matches('emotes', code) && !(isPad && code.startsWith('Arrow'))) { e.preventDefault(); if (!e.repeat && !byHold) close(); return true }
         return handleWheelKey(code, e, {
-          byHold, isPad: o.input.device === 'pad', count: BAYS,
+          byHold, isPad, count: BAYS,
           hasSlot: (i) => bays[i].length > 0,
           ensureMarked: () => { if (at < 0) step(1) },
           turns: at >= 0 && bays[at].length > 1,

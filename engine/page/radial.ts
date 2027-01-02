@@ -216,7 +216,19 @@ ${FINISH_CSS}
 /* (A key with a long name, PgUp or R-Shift: the page goes over what the thing is, where the display is wider, and the keys stand for the arrows.) */
 .radial .middle .foot.long-keys .var { order: -1; }
 .radial .middle .foot.long-keys .chevron { display: none; }
-@media (pointer: coarse) { .radial .middle .hub-arrow { min-inline-size: 44px; min-block-size: 44px; margin: -16px -10px; } }
+@media (pointer: coarse) { .radial .middle .hub-arrow { min-inline-size: 44px; min-block-size: 44px; margin: -16px -10px; }
+  /* (A pad or a keyboard with a touch screen: the thumb's room still reaches 10 px over the page's name, the key does not. It stands for the arrow, and the page takes the line of what the thing is: on a display this small there is no room for both.) */
+  .radial .middle .hub-arrow.keyed { min-inline-size: 44px; }
+  .radial .middle .hub-arrow.keyed:first-child { justify-content: flex-end; padding-inline-end: 10px; }
+  .radial .middle .hub-arrow.keyed:last-child { justify-content: flex-start; padding-inline-start: 10px; }
+  .radial .middle .hub-arrow.keyed .chevron { display: none; }
+  .radial .middle .hub-cap { min-inline-size: 1.5em; block-size: 1.5em; }
+  .radial .middle .hub-cap svg { inline-size: 1.5em; block-size: 1.5em; }
+  /* (Out past the line's own column, or it stands off the middle on a narrow phone.) */
+  .radial .middle .foot:has(.keyed) .var { margin-inline: -20px; }
+  .radial .middle .foot:has(.keyed) .cat { display: none; }
+  .radial .middle .foot:has(.keyed) { padding-block-end: 3cqi; }
+}
 @media (hover: hover) and (pointer: fine) { .radial .middle .hub-arrow:hover { color: var(--rw-led); } }
 .radial .middle .hub-arrow:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 1px; }
 .radial .dot { position: absolute; left: 50%; top: 50%; inline-size: 7px; block-size: 7px; margin: -3.5px 0 0 -3.5px; background: var(--rw-led); box-shadow: 0 0 8px var(--rw-led), 0 0 0 1.5px rgb(8 11 14 / 0.75); pointer-events: none; opacity: 0; }
@@ -429,6 +441,8 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     chevron.textContent = glyph
     cap.className = 'hub-cap'
     cap.hidden = true
+    // (The button has a name of its own.)
+    for (const e of [chevron, cap]) e.setAttribute('aria-hidden', 'true')
     if (by < 0) b.append(cap, chevron); else b.append(chevron, cap)
     b.setAttribute('aria-label', name)
     b.tabIndex = -1
@@ -531,7 +545,8 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
         cap.hidden = !key
         b.classList.toggle('keyed', !!key)
         if (key?.icon) cap.innerHTML = key.icon; else cap.textContent = key?.name ?? ''
-        if (key && !key.icon) b.setAttribute('aria-keyshortcuts', key.name); else b.removeAttribute('aria-keyshortcuts')
+        // (Only a letter or a digit is its own name there: `Num 4` and `←` are what is drawn.)
+        if (key && /^[A-Z0-9]$/.test(key.name)) b.setAttribute('aria-keyshortcuts', key.name); else b.removeAttribute('aria-keyshortcuts')
       })
     },
     empty(i, on) {

@@ -45,6 +45,10 @@ export function handleWheelKey(
     readonly close: (pick?: boolean) => void
   },
 ): boolean {
+  // A pad's d-pad is the arrows here (input.ts `nav`): left and right turn the page (or go through an emote bay's
+  // emotes), up and down go round the bays. Asked first: a player may have bound the wheel's own key to an arrow.
+  if (ops.isPad && !e.repeat && (code === 'ArrowRight' || code === 'ArrowLeft')) { ops.ensureMarked(); ops.cycle(code === 'ArrowRight' ? 1 : -1); return true }
+  if (ops.isPad && !e.repeat && (code === 'ArrowDown' || code === 'ArrowUp')) { ops.step(code === 'ArrowDown' ? 1 : -1); return true }
   // (Opened by the keys, toolWheel goes round the wedges and stays in the wheel: the one focused is always the one marked,
   // which Enter picks. Held open by toolWheel, toolWheel is the hold's: its letting go picks.)
   if (actions.matches('toolWheel', code)) {
@@ -52,14 +56,12 @@ export function handleWheelKey(
     if (!e.repeat && !ops.byHold) ops.step(e.shiftKey ? -1 : 1)
     return true
   }
-  if (e.repeat) return true
-  // A pad's d-pad is the arrows here (input.ts `nav`): left and right turn the page (or go through an emote bay's
-  // emotes), up and down go round the bays.
-  if (ops.isPad && (code === 'ArrowRight' || code === 'ArrowLeft')) { ops.ensureMarked(); ops.cycle(code === 'ArrowRight' ? 1 : -1); return true }
-  if (ops.isPad && (code === 'ArrowDown' || code === 'ArrowUp')) { ops.step(code === 'ArrowDown' ? 1 : -1); return true }
   // interact / wand turn the page, or go through an emote bay's emotes. They come before the numbers and the arrows, which
   // a player may have bound them to: a key the hub shows does what it shows (#3317).
   const by = actions.matches('interact', code) ? 1 : actions.matches('wand', code) ? -1 : 0
+  // (Bound to Tab, it must not move the page's focus as well, nor as it repeats.)
+  if (by && ops.turns) e.preventDefault()
+  if (e.repeat) return true
   if (by && ops.turns) { ops.cycle(by); return true }
   // 1 to 8: the slot of that number (an empty one is no choice).
   const d = /^Digit([1-8])$/.exec(code)
