@@ -34,6 +34,7 @@ import { shaderTools } from '../studio/shader.ts'
 import { paceExtension } from '../page/pace-probe.ts'
 import { createRaceTuner, raceTunerExtension } from '../page/race-tuner.ts'
 import { streamExtension } from '../page/stream-probe.ts'
+import * as agentBridge from '../page/studio/agent-bridge.ts'
 import { StudioExtensionRegistry } from '../page/studio/ext.ts'
 import { registerBuiltInExtensions } from '../page/studio/extensions.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
@@ -3165,4 +3166,185 @@ test('film records the mirror of the world where there is one (#3004)', async ()
     assert.equal(filmed.length, 1)
     assert.ok(filmed[0] === (copy ?? main), mirror ? 'the mirror is filmed' : 'the world is filmed')
   }
+})
+
+/** A canvas as `pickRecordingCanvas` reads it. */
+const filmable = (more) => ({ width: 64, height: 36, dataset: {}, nextElementSibling: null, captureStream: () => ({}), ...more })
+const mirrorCopy = (more) => filmable({ dataset: { hwOverlay: 'mirror' }, ...more })
+const MIRROR_SELECTOR = 'body > canvas[data-hw-overlay="mirror"]'
+
+test('a recording takes the mirror of the world where one is laid down and sized, else the world (#3004)', () => {
+  const pick = agentBridge.pickRecordingCanvas
+  const rootOf = (copy) => ({ querySelector: (selector) => { assert.equal(selector, MIRROR_SELECTOR); return copy } })
+  const beside = mirrorCopy(), elsewhere = mirrorCopy()
+  const is = (canvas, root, target, source) => { const got = pick(canvas, root); assert.ok(got.target === target); assert.equal(got.source, source) }
+
+  const world = filmable({ nextElementSibling: beside })
+  is(world, rootOf(elsewhere), beside, 'mirror')
+  is(world, null, beside, 'mirror')
+  for (const next of [null, filmable(), { dataset: {} }, {}]) {
+    const canvas = filmable({ nextElementSibling: next })
+    is(canvas, rootOf(elsewhere), elsewhere, 'mirror')
+    for (const root of [rootOf(null), null, undefined, {}]) is(canvas, root, canvas, 'canvas')
+  }
+  for (const unready of [{ width: 0, height: 0 }, { width: 0 }, { height: 0 }, { captureStream: undefined }]) {
+    const canvas = filmable({ nextElementSibling: mirrorCopy(unready) })
+    is(canvas, rootOf(mirrorCopy(unready)), canvas, 'canvas')
+    is(canvas, rootOf(elsewhere), elsewhere, 'mirror')
+  }
+})
+
+/** The page's own bridge in this process: `send(op)` is a command of the hub, and `filmed` the canvases captured. */
+async function pageBridge(t, { canvas, flush }) {
+  let socket
+  const replies = new Map(), globals = {
+    location: { search: '', pathname: '/city', origin: 'http://x', href: 'http://x/city' }, innerWidth: 64, innerHeight: 36, document: { title: '', querySelector: () => null },
+    addEventListener() {}, removeEventListener() {}, __vwMirrorFlush: flush,
+    MediaRecorder: class { static isTypeSupported = () => true; start() {} stop() { this.onstop?.() } },
+    WebSocket: class extends EventTarget { static OPEN = 1; readyState = 1; constructor() { super(); socket = this } close() {} send(raw) { const m = JSON.parse(raw); replies.get(m.id)?.(m) } },
+  }
+  const before = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
+  const bridge = agentBridge.createAgentBridge({ engine: {}, canvas, bridgeUrl: 'http://x', secret: 's', headless: true, registry: new StudioExtensionRegistry(), getCtx: () => ({}), onControlChange() {}, onAgentActivity() {} })
+  t.after(() => {
+    bridge.dispose()
+    for (const [key, was] of before) { if (was) Object.defineProperty(globalThis, key, was); else delete globalThis[key] }
+  })
+  let id = 0
+  const send = (op, params = {}) => new Promise((done) => {
+    replies.set(++id, done)
+    socket.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify({ type: 'command', id, op, params }) }))
+  })
+  return { bridge, send }
+}
+
+test('the page lays its mirror down before it records it, and the rolling clip films the mirror too (#3004)', async (t) => {
+  const filmed = [], copy = mirrorCopy({ width: 0, height: 0, captureStream: () => { filmed.push('mirror'); return {} } })
+  const canvas = filmable({ nextElementSibling: copy, captureStream: () => { filmed.push('canvas'); return {} } })
+  const waits = []
+  const flush = async (ms) => { waits.push(ms); await nextTurn(); Object.assign(copy, { width: 64, height: 36 }); return true }
+  const { bridge, send } = await pageBridge(t, { canvas, flush })
+  // Two at once: the second came in while the first waited for its frame, and only one may record.
+  const starts = await Promise.all([send('recordStart', { fps: 30 }), send('recordStart')])
+  assert.deepEqual(starts.map(({ ok }) => ok), [true, false])
+  const { ok, recording, fps, source } = starts[0].result
+  assert.deepEqual([ok, recording, fps, source], [true, true, 30, 'mirror'])
+  assert.match(starts[1].error, /already active/)
+  assert.deepEqual([filmed, waits], [['mirror'], [2000, 2000]])
+  assert.equal(bridge.startRollingVideo(), true)
+  assert.deepEqual(filmed, ['mirror', 'mirror'])
+})
+
+test('a page whose mirror gives no frame, or that has none, records its own canvas and says so (#3004)', async (t) => {
+  for (const flush of [async () => { throw Error('device lost') }, async () => false, undefined]) {
+    await t.test(String(flush), async (t) => {
+      const { send } = await pageBridge(t, { canvas: filmable(), flush })
+      const { ok, result } = await send('recordStart')
+      assert.deepEqual([ok, result.source], [true, 'canvas'])
+    })
+  }
+})
+
+const nextTurn = () => new Promise((done) => setImmediate(done))
+/** A hub whose page answers every command as a recording that started, with the order in which mirror and page came. */
+function recordingHub(t, { source, mirrorPage = true } = {}) {
+  const order = []
+  const loadRuntime = async () => ({
+    CHROME: {}, launchChrome: async () => mcp.browser, acquireGpuTurn: async () => { order.push('turn'); return () => {} },
+    ...(mirrorPage ? { mirrorPage: async (context) => { assert.ok(context === mcp.context); await nextTurn(); order.push('mirror') } } : {}),
+  })
+  const mcp = standInHub(t, { answer: async () => ({ ok: true, recording: true, ...(source ? { source } : {}) }), options: { loadRuntime } })
+  const { newPage } = mcp.context
+  mcp.context.newPage = async () => {
+    const page = await newPage(), { goto } = page
+    return Object.assign(page, { goto: async (url) => { order.push('goto'); return goto(url) } })
+  }
+  return Object.assign(mcp, { order })
+}
+
+test('a session spawned with mirror: true is mirrored before its page loads, and records without a warning (#3004)', async (t) => {
+  const mcp = recordingHub(t, { source: 'mirror' })
+  const spawned = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false, mirror: true })).structuredContent
+  assert.deepEqual(mcp.order, ['turn', 'mirror', 'goto'])
+  const { sessions: [listed] } = (await mcp.callTool('game_session_list', {})).structuredContent
+  assert.deepEqual([spawned.mirrored, listed.mirrored], [true, true])
+  const started = (await mcp.callTool('game_record_start', { sessionId: spawned.sessionId })).structuredContent
+  assert.deepEqual([started.ok, started.source, 'warning' in started], [true, 'mirror', false])
+
+  // One that cannot be mirrored is refused before it takes a turn.
+  const bare = recordingHub(t, { mirrorPage: false })
+  const refused = await bare.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false, mirror: true })
+  assert.equal(refused.isError, true)
+  assert.match(refused.content[0].text, /no mirrorPage/)
+  assert.deepEqual(bare.order, [])
+})
+
+test('a session is not mirrored unless asked, and its recording starts with a warning that says how (#3004)', async (t) => {
+  for (const mirror of [undefined, false]) {
+    const mcp = recordingHub(t, { source: 'canvas' })
+    const spawned = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false, mirror })).structuredContent
+    assert.deepEqual(mcp.order, ['turn', 'goto'])
+    const { sessions: [listed] } = (await mcp.callTool('game_session_list', {})).structuredContent
+    assert.deepEqual([spawned.mirrored, listed.mirrored], [false, false])
+    const started = (await mcp.callTool('game_record_start', { sessionId: spawned.sessionId })).structuredContent
+    assert.equal(started.ok, true)
+    assert.match(started.warning, /solid-black WebM.*mirror: true/)
+    assert.equal(mcp.hub.getSession(spawned.sessionId).recording, true)
+    assert.equal('warning' in (await mcp.callTool('game_record_stop', { sessionId: spawned.sessionId })).structuredContent, false)
+  }
+  // A page mirrored by other means says so itself.
+  const mcp = recordingHub(t, { source: 'mirror' })
+  const { sessionId } = (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })).structuredContent
+  assert.equal('warning' in (await mcp.callTool('game_record_start', { sessionId })).structuredContent, false)
+})
+
+test('a live tab records without the headless warning, and is not listed as mirrored or not (#3004)', async (t) => {
+  const hub = new GameSessionHub({ bridgeUrl: 'http://127.0.0.1:1', secret: 'sec' })
+  t.after(() => hub.closeAll())
+  const ws = Object.assign(new EventEmitter(), { open: true, close() {}, sendJson({ type, id }) { if (type === 'command') queueMicrotask(() => ws.emit('message', JSON.stringify({ type: 'response', id, ok: true, result: { ok: true, recording: true, source: 'canvas' } }))) } })
+  hub.attachSocket(ws, { sessionId: 'tab', kind: 'live', agentId: 'mcp' })
+  const mcp = createMcpHandler(hub)
+  const started = (await mcp.callTool('game_record_start', { sessionId: 'tab' })).structuredContent
+  assert.deepEqual([started.ok, 'warning' in started], [true, false])
+  assert.equal('mirrored' in hub.listSessions()[0], false)
+})
+
+test('a composite shot brings a mirrored page\'s copy up to date and lays nothing over it (#3004)', async () => {
+  const shoot = async ({ copy = null, flush, timeoutMs } = {}) => {
+    const did = [], laid = []
+    const world = { toDataURL: () => { did.push('toDataURL'); return 'data:,' }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 64, height: 36 }), after: (node) => laid.push(node) }
+    const context = createContext({
+      document: { querySelector: (selector) => (selector === MIRROR_SELECTOR ? copy : selector === 'canvas' && copy ? assert.fail('the copy may be the first canvas') : world) },
+      requestAnimationFrame: (done) => setImmediate(done),
+      Image: class { style = {}; async decode() {} remove() { did.push('remove'); laid.splice(laid.indexOf(this), 1) } },
+      ...(flush ? { __vwMirrorFlush: (ms) => { did.push(`flush ${ms}`); return flush() } } : {}),
+    })
+    const run = (fn, ...args) => runInContext(`(${fn})`, context)(...args)
+    const page = {
+      evaluateHandle: async (fn, arg) => { const value = await run(fn, arg); return { evaluate: async (fn) => run(fn, value), dispose: async () => {} } },
+      viewportSize: () => null, screenshot: async () => { did.push(`shot over ${laid.length}`); return Buffer.from('png') },
+    }
+    const { canvasLaid } = await compositeShot(page, { timeoutMs })
+    assert.deepEqual(laid, [])
+    return [canvasLaid, did]
+  }
+  const copy = mirrorCopy(), plainShot = ['toDataURL', 'shot over 1', 'remove']
+  assert.deepEqual(await shoot({ copy, flush: async () => true }), [true, ['flush 5000', 'shot over 0']])
+  // A copy that no new frame came to is still the best picture there is.
+  assert.deepEqual(await shoot({ copy, flush: async () => false }), [true, ['flush 5000', 'shot over 0']])
+  const [laid, [flushed]] = await shoot({ copy, flush: async () => { throw Error('device lost') }, timeoutMs: 4000 })
+  assert.equal(laid, true)
+  assert.ok(Number(flushed.split(' ')[1]) <= 2000, `${flushed} leaves no time for the picture`)
+  // Without a copy that holds something, the canvas is laid over itself and taken away, as ever.
+  assert.deepEqual(await shoot(), [true, plainShot])
+  for (const none of [null, mirrorCopy({ width: 0, height: 0 })]) assert.deepEqual(await shoot({ copy: none, flush: async () => false }), [true, ['flush 5000', ...plainShot]])
+})
+
+test('the recording tools say that a headless session has to be mirrored, and an SF page never boots Studio on the copy (#3004)', () => {
+  const tool = (name) => CORE_GAME_TOOLS.find((tool) => tool.name === name)
+  const { type, description } = tool('game_session_spawn').inputSchema.properties.mirror
+  assert.equal(type, 'boolean')
+  assert.match(description, /default false.*perf/)
+  assert.match(tool('game_record_start').description, /mirror: true.*solid black/)
+  assert.match(read('engine/studio/game-hub.ts'), /bootStudio\(\{[^\n]*canvas: document\.querySelector\('body > canvas:not\(\[data-hw-overlay="mirror"\]\)'\)/)
 })

@@ -38,6 +38,28 @@ export function isWorldSettled(engine: {
   return s.wanted === 0 && s.stale === 0 && (s.ready ?? 0) > 0
 }
 
+/** Put on the page by `mirrorPage` (engine/test/lib/mirror.ts), which only a mirrored headless session has. */
+type MirrorFlush = (timeoutMs?: number) => Promise<boolean>
+
+/**
+ * The canvas a video is recorded from. Headless Chrome on an NVIDIA card films a WebGPU canvas black, so where the page is
+ * mirrored it is the 2D copy laid after the world's canvas, once that has a size; else the canvas itself (#3004).
+ */
+export function pickRecordingCanvas(
+  canvas: HTMLCanvasElement,
+  root: ParentNode | null = typeof document !== 'undefined' ? document : null,
+): { target: HTMLCanvasElement; source: 'mirror' | 'canvas' } {
+  const usable = (el: Element | null | undefined): el is HTMLCanvasElement => {
+    const copy = el as HTMLCanvasElement | null | undefined
+    return copy?.dataset?.hwOverlay === 'mirror' && typeof copy.captureStream === 'function' && copy.width > 0 && copy.height > 0
+  }
+  const next = canvas.nextElementSibling
+  if (usable(next)) return { target: next, source: 'mirror' }
+  const laid = root?.querySelector?.('body > canvas[data-hw-overlay="mirror"]')
+  if (usable(laid)) return { target: laid, source: 'mirror' }
+  return { target: canvas, source: 'canvas' }
+}
+
 /** Applies a weather preset through `weather.ts` `sky.set(w)` (falling back to `setWeather` if present). Returns whether applied (#391). */
 export function applyWeather(
   engine: { realmControls?: { sky?: { readonly shared?: boolean; set?(w: string): void; setWeather?(w: string): void } } },
@@ -885,14 +907,21 @@ export function createAgentBridge(opts: {
       case 'recordStart': {
         if (activeRec) throw new Error('A recording is already active.')
         const fps = Math.max(5, Math.min(60, Number(params.fps ?? 24)))
-        const stream = canvas.captureStream(fps)
+        // A mirrored page that has just started, or rests, lays its copy down first: before that there is only the black canvas.
+        const flush = (globalThis as { __vwMirrorFlush?: MirrorFlush }).__vwMirrorFlush
+        if (typeof flush === 'function') {
+          await flush(2000).catch(() => false)
+          if (activeRec) throw new Error('A recording is already active.') // another start came in while this one waited
+        }
+        const { target, source } = pickRecordingCanvas(canvas)
+        const stream = target.captureStream(fps)
         const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm'
         const recorder = new MediaRecorder(stream, { mimeType: mime })
         const chunks: Blob[] = []
         recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data) }
         recorder.start(500)
         activeRec = { recorder, chunks, startedAt: Date.now() }
-        return { ok: true, recording: true, fps, mimeType: mime }
+        return { ok: true, recording: true, fps, mimeType: mime, source }
       }
 
       case 'recordStop': {
@@ -1137,9 +1166,11 @@ export function createAgentBridge(opts: {
   connectWs()
 
   const startRollingVideo = (fps = 12): boolean => {
-    if (rollingRec || typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') return false
+    if (rollingRec || typeof MediaRecorder === 'undefined') return false
+    const { target } = pickRecordingCanvas(canvas)
+    if (typeof target.captureStream !== 'function') return false
     try {
-      const stream = canvas.captureStream(fps)
+      const stream = target.captureStream(fps)
       const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm'
       const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1_200_000 })
       rollingChunks.length = 0
