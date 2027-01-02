@@ -810,6 +810,7 @@ struct Validation {
   keepDetail: f32,
   state: u32,
   left: f32,
+  was: f32, // how deep this surface lay in the last picture
 }
 
 // Jitter can swap the visible side of a corner. Find the same plane at its
@@ -869,29 +870,38 @@ fn leftByMesh(p: vec2i, outMax: vec2i, tag: u32, still: bool) -> bool {
 
 // Whether the light on this ground has just changed: a shadow's edge went over it (#3308). A shadow has no depth or tag to
 // tell it by, and from one pixel a crack missed by this frame's samples looks the same. So look to each side, on the same
-// plane only. Past the edge's own blur, four samples away, the last picture was all brighter, or all darker, than it is here.
-// That is so beside paint and beside a shadow that stands still, too. But only an edge that moved had that light nearer by as
-// well, two or three samples away, where it is gone now.
+// plane only, at the depth it had before the camera moved. Past the edge's own blur, four samples away, the last picture was
+// all brighter, or all darker, than it is here. That is so beside paint and beside a shadow that stands still, too. But only
+// an edge that moved had that light nearer by as well, two or three samples away, where it is gone now.
 const BESIDE = array<vec2f, 8>(vec2f(4.0, 0.0), vec2f(-4.0, 0.0), vec2f(0.0, 4.0), vec2f(0.0, -4.0),
   vec2f(2.83, 2.83), vec2f(-2.83, 2.83), vec2f(2.83, -2.83), vec2f(-2.83, -2.83));
-fn leftByLight(s: Surface, cur: Footprint, prevUV: vec2f, renderPos: vec2f) -> bool {
+fn leftByLight(s: Surface, cur: Footprint, depth: f32, prevUV: vec2f, renderPos: vec2f) -> bool {
   let outMax = vec2i(params.outputInfo.xy) - 1;
+  let renderMax = vec2i(params.renderInfo.xy) - 1;
+  let jitter = params.jitterFlags.xy;
+  let exposure = workExposure();
   for (var i = 0u; i < 8u; i++) {
     let far = (prevUV + BESIDE[i] * params.renderInfo.zw) * params.outputInfo.xy;
     let bits = textureLoad(metaIn, clamp(vec2i(floor(far)), vec2i(0), outMax), 0).x;
-    if (((bits >> 11u) & 255u) != s.tag || abs(f32(bits & 2047u) / 2047.0 - s.depth) > 0.012) { continue; }
+    if (((bits >> 11u) & 255u) != s.tag || abs(f32(bits & 2047u) / 2047.0 - depth) > 0.012) { continue; }
     let y = vec2f(vec2u(bits >> 22u, bits >> 27u) & vec2u(31u)) / 31.0;
-    let den = max(1.0 + y * (workExposure() - 1.0), vec2f(1e-5));
-    let old = y * workExposure() / den;
-    let margin = (0.55 / 31.0) * workExposure() / (den * den);
+    let den = max(1.0 + y * (exposure - 1.0), vec2f(1e-5));
+    let old = y * exposure / den + vec2f(-0.55 / 31.0, 0.55 / 31.0) * exposure / (den * den);
     // An inverted range is a reactive layer's strength, not light.
-    if (y.x > y.y || (old.x - margin.x <= cur.hi.x && old.y + margin.y >= cur.lo.x)) { continue; }
-    for (var near = 0.45; near < 0.8; near += 0.25) {
-      let to = BESIDE[i] * near;
-      let lit = dot(loadSub(vec2i(floor((prevUV + to * params.renderInfo.zw) * params.outputInfo.xy))), vec4f(0.25));
-      let was = lit * workExposure() / max(1.0 + lit * (workExposure() - 1.0), 1e-5);
-      let now = ycocgLuma(loadKarisClamped(vec2i(floor(renderPos + to - params.jitterFlags.xy)), vec2i(params.renderInfo.xy) - 1));
-      if (was >= old.x - margin.x && was <= old.y + margin.y && abs(now - cur.mean.x) < 0.75 * abs(was - cur.mean.x)) { return true; }
+    if (y.x > y.y || (old.x <= cur.hi.x && old.y >= cur.lo.x)) { continue; }
+    for (var n = 0u; n < 2u; n++) {
+      let tap = clamp(vec2i(floor(renderPos + BESIDE[i] * (0.45 + 0.25 * f32(n)) - jitter)), vec2i(0), renderMax);
+      let now = ycocgLuma(loadKarisClamped(tap, renderMax));
+      if (now >= old.x && now <= old.y) { continue; }
+      // The very spot this sample shows, in the last picture. All four finer samples there must have had the old light, or
+      // the two could lie on two sides of an edge that stands still.
+      let before = ((vec2f(tap) + 0.5 + jitter) * params.renderInfo.zw + s.vel) * params.outputInfo.xy;
+      let sub = loadSub(vec2i(floor(before)));
+      let lit = sub * exposure / max(1.0 + sub * (exposure - 1.0), vec4f(1e-5));
+      let mean = dot(lit, vec4f(0.25));
+      let off = abs(lit - cur.mean.x);
+      let least = min(min(off.x, off.y), min(off.z, off.w));
+      if (mean >= old.x && mean <= old.y && abs(now - cur.mean.x) < 0.75 * least) { return true; }
     }
   }
   return false;
@@ -904,6 +914,7 @@ fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, hi
   var keep = 0.0;
   var state = 0u;
   var left = 0.0;
+  var was = s.depth;
   if (DENSE_HISTORY) {
     let outMax = vec2i(params.outputInfo.xy) - 1;
     let texel = clamp(vec2i(floor(prevUV * params.outputInfo.xy)), vec2i(0), outMax);
@@ -911,6 +922,7 @@ fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, hi
     let tag = (bits >> 11u) & 255u;
     let storedZ = f32(bits & 2047u) * (1.0 / 2047.0);
     let expected = expectedDepth(s, centerI);
+    was = expected;
     let gap = abs(expected - storedZ);
     // For small changes d(log z) ~= dz/z. A forward camera move spreads
     // one old sample over a larger footprint on the next frame.
@@ -1010,7 +1022,7 @@ fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, hi
     if (!edge && !s.divergent && (cur.sigma.x >= 0.008 || keep > 0.05) && leftByMesh(texel, outMax, s.tag, stationary)) { left = 1.0; keep = 0.0; }
     if (edge || s.divergent) { state = select(7u, 3u, stillEdge); }
   }
-  return Validation(stretch, reject, shading, keep, state, left);
+  return Validation(stretch, reject, shading, keep, state, left, was);
 }
 
 // No correspondence for a procedural overlay. Reconstruct it at the fixed
@@ -1042,6 +1054,9 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     hist = fetchHistory(prevUV, outSize, params.capInfo.zw, chroma, flat);
   }
 
+  // Bound the finer samples' luminance on mixed layers and strong colour edges. On
+  // a flat footprint keep the brief hold for a missed subpixel feature.
+  let bounded = cur.sigma.x >= 0.008 && (s.span > 0.004 || s.mixed || s.effect || max(cur.sigma.y, cur.sigma.z) > 0.04);
   var history = vec3f(0.0);
   var alpha = 1.0;
   var state = 0u;
@@ -1099,9 +1114,8 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     // The finer samples are not bounded on plain ground, for a thin feature this frame missed. Where the history is further
     // off than the ground's grain and a shadow has passed, they hold its old light and would lie there as specks (#3308).
     // Only in motion: under a still view a shadow that goes by still leaves them for a while (#3143).
-    let mixed = s.span > 0.004 || s.mixed || s.effect || max(cur.sigma.y, cur.sigma.z) > 0.04;
-    if (DENSE_HISTORY && useDetail > 0.0 && !mixed && motion >= 0.02 && abs(histYcc.x - cur.mean.x) > 0.012 + cur.sigma.x
-        && leftByLight(s, cur, prevUV, renderPos)) { useDetail = 0.0; }
+    if (DENSE_HISTORY && useDetail > 0.0 && !bounded && motion >= 0.02 && abs(histYcc.x - cur.mean.x) > 0.012 + cur.sigma.x
+        && leftByLight(s, cur, v.was, prevUV, renderPos)) { useDetail = 0.0; }
     history = yCoCgToRgb(clipped.col);
     let spatial = mix(invalid, 0.75 * smoothstep(0.40, 0.85, v.reject), smoothstep(0.0, 0.05, motion));
     fresh = mix(fresh, cur.spatial, max(spatial * upscale, 0.70 * hold));
@@ -1155,10 +1169,7 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     // lamp also has a flat blue, but too little of it to matter.
     let exact = still && held < 0.05 * cur.mean.x;
     var gathered = accumulateSub(prevUV, renderPos, cur.taps, subPrior, select(-1.0, histY, exact));
-    // Bound the luminance on mixed layers and strong colour edges. On
-    // a flat footprint keep the brief hold for a missed subpixel feature.
-    let mixed = s.span > 0.004 || s.mixed || s.effect || max(cur.sigma.y, cur.sigma.z) > 0.04;
-    if (cur.sigma.x >= 0.008 && mixed) {
+    if (bounded) {
       let y = clamp(vec2f(cur.lo.x, cur.hi.x), vec2f(0.0), vec2f(0.9999));
       let bounds = y / ((1.0 - y) * workExposure());
       gathered = clamp(gathered, vec4f(bounds.x), vec4f(bounds.y));
