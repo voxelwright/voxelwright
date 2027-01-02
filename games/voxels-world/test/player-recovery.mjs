@@ -767,7 +767,12 @@ for (const [outcome, x, z, message, loading] of [
       ['walk', true, lx / 10, lz / 10],
       ['mount', null, { keepEyePosition: true }],
     ])
-    deepEqual(notes, lateMap ? ['Finding the nearest hospital…', message] : [message])
+    const before = lateMap ? ['Finding the nearest hospital…'] : []
+    deepEqual(notes, before, 'where they are is not said behind the black screen (#3323)')
+    while (controller.busy) await new Promise((resolve) => setTimeout(resolve, 20))
+    await setImmediate()
+    equal(elements.get('recovery-fade').classList.has('covered'), false)
+    deepEqual(notes, [...before, message])
   } finally {
     controller.reset()
     delete globalThis.document
@@ -1004,7 +1009,7 @@ function rig(t, { map = { places: [station, clinic] }, tilesLoaded = true, dry =
     me: { on: false, feet: null, walk() {}, down() {} },
     alive: { riding: null },
     pose, home,
-    hud: { notice: (message) => g.notes.push(message) },
+    hud: { notice: (message) => { g.notes.push(message); g.onNote?.() } },
     map: () => g.map,
     ensureMap: async () => { g.mapRequests++; return false },
     available: () => g.available, racing: () => false, promptAllowed: () => true, outcomePending: () => false,
@@ -1069,6 +1074,48 @@ test('an Unstuck request moves idle through fading, searching, staging and placi
   equal(r.g.groundReleased, 1)
   equal(r.g.jumps, 1)
   deepEqual(r.g.notes, ['Moved to clear ground.'])
+})
+
+for (const [kind, says] of [['busted', 'Released at Test Station.'], ['wasted', 'Recovered at Test Clinic.']]) {
+  test(`the line after a ${kind} move is said once the picture is back, not behind the black screen (#3323)`, { timeout: 8000 }, async (t) => {
+    const r = rig(t)
+    const black = []
+    r.g.onNote = () => { black.push(r.covered()) }
+    const placing = r.enter('placing'), idle = r.enter('idle')
+    await startAt(r, 'fading', kind)
+    await placing
+    equal(r.g.jumps, 1, 'the player is already there')
+    deepEqual(r.g.notes, [], 'nothing is said while the screen is black')
+    await idle
+    await setImmediate()
+    deepEqual(r.g.notes, [says])
+    deepEqual(black, [false])
+  })
+}
+
+test('a reset, or a reset and a second death, leaves no old line to come up later (#3323)', { timeout: 12_000 }, async (t) => {
+  const r = rig(t)
+  const placing = r.enter('placing')
+  await startAt(r, 'fading', 'wasted')
+  await placing
+  r.controller.reset()
+  const again = r.enter('placing', true), idle = r.enter('idle', true)
+  await startAt(r, 'fading', 'busted')
+  await again
+  deepEqual(r.g.notes, [])
+  await idle
+  await nap(3000)
+  deepEqual(r.g.notes, ['Released at Test Station.'], 'only where the second move put them')
+})
+
+test('Unstuck says so at once, before the screen is clear (#3323)', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  const placing = r.enter('placing')
+  r.controller.unstuck()
+  await placing
+  ok(r.covered())
+  deepEqual(r.g.notes, ['Moved to clear ground.'])
+  r.controller.reset()
 })
 
 test('an arrest with no map waits for it, then fades once the map names a police station', { timeout: 4000 }, async (t) => {
@@ -1155,7 +1202,8 @@ test('an arrest that comes in during a cooldown does not wait it out', { timeout
   r.g.dry = true
   r.controller.frame(0.02)
   equal(r.controller.state, 'fading')
-  await nap(300)
+  await r.enter('idle', true)
+  await setImmediate()
   equal(r.g.notes.at(-1), 'Released at Test Station.')
 })
 
