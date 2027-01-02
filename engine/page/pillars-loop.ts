@@ -239,7 +239,7 @@ export interface PillarsLoop {
   }
   /** Called once per frame AFTER the main command encoder is submitted so `renderAuxView` never aliases uniforms (2B). */
   afterSubmit(nowMs: number, view: View, flags: number, seconds: number): void
-  /** A blast's fog wake, updraft, flash and people ducking (2C/3A/4A). What it leaves on the world is world-marks.ts. */
+  /** A blast's fog wake, updraft, flash, and who is already limp near it curling up (2C/3A/4A). What it leaves on the world is world-marks.ts. */
   onBlast(at: readonly [number, number, number], radius: number): void
   /** Restores `#snap=` or `#world=` from `location.hash` once initial world state is ready (6A). */
   restoreHashSnapshot(): Promise<boolean>

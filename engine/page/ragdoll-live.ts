@@ -864,7 +864,7 @@ export type RagdollWasmCore =
   Partial<Pick<
     CoreFullExports,
     | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
-    | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_active_reflex' | 'ragdoll_spawn_drawn' | 'edits_room' | 'memory'
+    | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_remove' | 'ragdoll_active_reflex' | 'ragdoll_spawn_drawn' | 'edits_room' | 'memory'
   >>
 
 function toReflexKind(code: number): RagdollReflexKind {
@@ -900,6 +900,7 @@ export function createWasmRagdollCallbacks(
     ragdollReleaseGrab: (id, hand) =>
       core.ragdoll_release_grab ? core.ragdoll_release_grab(id, hand) !== 0 : false,
     ragdollStandUp: (id) => (core.ragdoll_stand_up ? core.ragdoll_stand_up(id) !== 0 : false),
+    ragdollRemove: (id) => { core.ragdoll_remove?.(id) },
     ragdollActiveReflex: (id) => (core.ragdoll_active_reflex ? toReflexKind(core.ragdoll_active_reflex(id)) : RAGDOLL_REFLEX.None),
   }
 }

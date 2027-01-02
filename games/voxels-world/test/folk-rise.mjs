@@ -59,7 +59,7 @@ async function struck({ speed = V, drives = () => speed, parks = null, seconds =
   }, async ({ core, car, fy, step, view, alive, street }) => {
     streetNow = street
     if (!occupied) { alive.riding = null; alive.left = car }
-    const callbacks = { ...createWasmRagdollCallbacks(core), ragdollRemove: (id) => core.ragdoll_remove(id) }
+    const callbacks = createWasmRagdollCallbacks(core)
     const { knockByVehicle } = knocks(limp, rise, live, callbacks)
     const advance = () => {
       const words = core.bodies_advance(DT)
@@ -306,7 +306,8 @@ console.log('8. Who does not get up yet, or at all')
     // Knocked out for half a minute, with no body left in the world, and a blast too weak to fell anybody. The one made
     // for them stood there, was up again at once, and walked off.
     const made = [], out = new RagdollLiveController(), lies = new Map([[7, { age: 29.5, ko: true, token: 1, at: [0, 2, 0] }]])
-    const mover = { ragdollSpawn: () => (made.push(made.length + 1), made.length), ragdollHit: () => true, onSettled: (seed) => lies.delete(seed) }
+    const there = new Set()
+    const mover = { ragdollSpawn: () => (made.push(made.length + 1), there.add(made.length), made.length), ragdollHit: () => true, ragdollRemove: (id) => { there.delete(id) }, onSettled: (seed) => lies.delete(seed) }
     const bones = Array(13).fill([0.5, 0.5, -0.5, 0.5]), row = (id, mode) => ({ id, mode, pelvisPos: [0, 2, 0], missingLimbs: 0, bones })
     const { knock } = knocks(lies, { rises: () => false, stop() {} }, out, mover, null, new Map([[7, { seed: 7, at: [0, 0, 0], yaw: 0 }]]))
     const blast = async (power, mode) => { knock([20, 2, 0], 40, power); for (let k = 0; k < 8; k++) await Promise.resolve(); out.ingestPoses([row(made.length, mode)], DT) }
@@ -319,6 +320,7 @@ console.log('8. Who does not get up yet, or at all')
       if (power === 4) assert.equal(out.poseFor(7)?.mode, RAGDOLL_MODE.FullRagdoll, 'nor stands up in a weak one')
     }
     assert.equal(made.length, 2, 'a strong one throws them again')
+    assert.deepEqual([...there], [2], 'and not with the old one still lying in the new')
     ok('who is knocked out stays so, however long they have lain there')
   }
   {

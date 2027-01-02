@@ -138,7 +138,6 @@ console.log('2. Directional bone impulses, HitReaction stagger, multi-shot downe
   const callbacks = createWasmRagdollCallbacks(core, {
     onSettled: (npcId) => settledIds.push(npcId),
   })
-  callbacks.ragdollRemove = (id) => { core.ragdoll_remove(id) }
   const origStandUp = callbacks.ragdollStandUp
   callbacks.ragdollStandUp = (id) => {
     standUpCalls.push(id)
