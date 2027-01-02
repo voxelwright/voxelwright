@@ -14,14 +14,16 @@
 // after 20 minutes without it), since daemons outside the queue take turns without the lock. Every job:
 //   - runs this worktree's own code in a fresh process (a bake never goes to a daemon; a capture's daemon is its own,
 //     with a state file of the job's, started and stopped by the job);
-//   - has its temp files under ~/.cache/vw-heavy/<id>/tmp (TMPDIR), removed when it ends: /tmp is a 16 GB tmpfs;
+//   - has its temp files under ~/.cache/vw-heavy/<id>/tmp (TMPDIR), as /tmp is a 16 GB tmpfs. That folder is removed when
+//     the job succeeds or a scan yields; of a job that failed or was cancelled, the `*.log` files directly in it are kept
+//     (the 20 newest that are not empty, each trimmed as its output is) until the job's folder goes after three days;
 //   - is stopped by process number with everything it started, whatever way it ends;
 //   - is logged (`~/.village/heavy/log.jsonl`): checkout HEAD, scheduling flags and reservations, place in line,
 //     wait, run time, peak memory and exit code;
 //   - is one command with its host (this machine today) and the files it reads and writes named in its record
 //     (`--input`/`--output`, and a bake's or a capture's own from its arguments), so it can be moved to another host.
 //
-//   node engine/heavy.ts submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>
+//   node engine/heavy.ts submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--cwd <dir>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>
 //   node engine/heavy.ts wait <id> [--max <seconds>] [--full]   # exit 124: still queued or running, wait again; --full: the whole output, not its last 40 lines
 //   node engine/heavy.ts <kind> [...] [--max <seconds>] [--full] [--] <args...>   # submit and wait; the last two as for `wait`, and not for `submit`
 //   node engine/heavy.ts status [--last <n>] [--json]
@@ -51,7 +53,7 @@
 // (sf/source-fair.ts) take that script's arguments; split, cpu, gpu and ml take a whole command.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { accessSync, appendFileSync, closeSync, constants, createReadStream, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { accessSync, appendFileSync, closeSync, constants, createReadStream, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -75,7 +77,7 @@ export interface Ticket {
   /** The memory it is taken to need, MB. */ vramMb?: number; ramMb?: number; ramSource?: RamSource
   exclusive: boolean; alone: boolean
   host?: string; dataRoot?: string; requires?: Requirements
-  /** The checkout it was submitted from, where it was, and its command. */ worktree: string; gitHead?: string | null; cwd: string; argv: string[]
+  /** The checkout whose heavy.ts it was submitted with, the commit of the code it runs (`submit`), the folder it runs in, and its command. */ worktree: string; gitHead?: string | null; cwd: string; argv: string[]
   inputs?: JobFile[]; outputs?: JobFile[]
   /** Completed portions of a cooperative CPU scan. submitted below orders the current portion, even in old runners. */
   slices?: { submitted: number; lockAsked: number; started: number; ended: number }[]
@@ -139,7 +141,7 @@ interface SubmitOptions {
 }
 /** The queue's own flags as they were typed. */
 export interface HeavyFlags {
-  prio?: string; label?: string; max?: string; last?: string; vram?: string; ram?: string
+  prio?: string; label?: string; max?: string; last?: string; vram?: string; ram?: string; cwd?: string
   inputs?: string[]; outputs?: string[]; json?: boolean; full?: boolean; exclusive?: boolean; alone?: boolean; help?: boolean
 }
 
@@ -872,9 +874,10 @@ function lookAround(cls: JobClass, live: Ticket[], cfg: Config, vram = cls === '
   }
 }
 
-function checkoutHead() {
+/** The commit checked out where `dir` is, or null outside a git repository. */
+function checkoutHead(dir = WORKTREE) {
   try {
-    const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: WORKTREE, encoding: 'utf8', timeout: 500, killSignal: 'SIGKILL' })
+    const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8', timeout: 500, killSignal: 'SIGKILL' })
     return git.status === 0 ? git.stdout.trim() : null
   } catch { return null }
 }
@@ -896,7 +899,8 @@ function submit(kind: string, args: string[], { prio = 'normal', label = '', vra
   const ticket: Ticket = {
     id, kind, cls: k.cls, prio: PRIO[prio], label, vramMb: resolvedVram, ramMb: ramMb !== null ? Number(ramMb) : histRam ?? k.ramMb, ramSource: ramMb !== null ? 'flag' : histRam !== null ? 'history' : 'default', exclusive: !!(exclusive || alone), alone: !!alone,
     host: LOCAL_HOST, dataRoot: DATA_ROOT, requires: requirements(kind, label, k.cls),
-    worktree: WORKTREE, gitHead: checkoutHead(), cwd: resolve(cwd), argv, ...jobFiles(kind, args, { inputs, outputs, assetId }, cwd), submitted, state: 'waiting', attempts: 0,
+    // (A kind that runs a script of ours runs this checkout's, wherever it runs; a whole command, what is in its folder.)
+    worktree: WORKTREE, gitHead: checkoutHead(argv === args ? resolve(cwd) : WORKTREE), cwd: resolve(cwd), argv, ...jobFiles(kind, args, { inputs, outputs, assetId }, cwd), submitted, state: 'waiting', attempts: 0,
   }
   ticket.positionAtSubmit = liveTickets().filter((o) => sameLine(o, ticket, cfg.overlap) && order(o, ticket) < 0).length
   mkdirSync(jobDir(id), { recursive: true })
@@ -956,7 +960,38 @@ export function trimLog(file: string) {
   writeFileSync(file, `${head}\n[heavy: ${size - 2 * KEEP_LOG} bytes of output cut here]\n${tail}`)
 }
 
-/** Removes job folders (their output logs) older than three days. */
+/** How many `*.log` files of a failed job's temp folder are kept. */
+const MAX_KEPT_TMP_LOGS = 20
+/**
+ * Empties a job's temp folder as the job ends, and gives the names of what it kept, sorted. With `keepLogs` that is the
+ * newest `*.log` files directly in it, where the job said they are (a check run prints the path of each failed check's
+ * whole output); without one the folder goes too. No link is followed, neither in the folder nor in its place.
+ */
+export function cleanJobTmp(tmp: string, keepLogs: boolean): string[] {
+  const remove = (path: string) => rmSync(path, { recursive: true, force: true })
+  const look = (path: string) => { try { return lstatSync(path) } catch { return null } }
+  if (!keepLogs || !look(tmp)?.isDirectory()) { remove(tmp); return [] }
+  let names: string[]
+  try { names = readdirSync(tmp) } catch { return [] }
+  const logs: { name: string; at: number }[] = []
+  for (const name of names) {
+    const st = name.endsWith('.log') ? look(join(tmp, name)) : null
+    if (st?.isFile() && st.size > 0) logs.push({ name, at: st.mtimeMs })
+    else remove(join(tmp, name))
+  }
+  logs.sort((a, b) => b.at - a.at || (a.name < b.name ? 1 : -1))
+  const kept: string[] = []
+  for (const [i, { name }] of logs.entries()) {
+    const path = join(tmp, name)
+    if (i >= MAX_KEPT_TMP_LOGS) { remove(path); continue }
+    // (One too long that cannot be cut, as it may not be read or written, is not kept whole.)
+    try { trimLog(path); kept.push(name) } catch { remove(path) }
+  }
+  if (!kept.length) remove(tmp)
+  return kept.sort()
+}
+
+/** Removes job folders (their output logs, and the logs a failed job left in its temp folder) older than three days. */
 function pruneJobs() {
   let names: string[] = []
   try { names = readdirSync(JOBS_ROOT) } catch { return }
@@ -1210,10 +1245,11 @@ async function exec(id: string) {
   for (const pid of left) await stopPid(pid)
   if (left.length) console.log(`heavy: ${id} stopped ${left.length} process(es) its job left running: ${left.join(', ')}`)
   back?.()
-  rmSync(tmp, { recursive: true, force: true })
-  for (const f of ['daemon.json', 'daemon.json.starting', 'ram.json']) rmSync(join(dir, f), { force: true })
-  // Its runner logs the job, unless that was killed meanwhile. (A scan that yielded is not over, and nobody is left to go on with it.)
+  // (A scan that yielded is not over, and comes back to an empty temp folder.)
   const yielded = !signalled && code === YIELD_SCAN && t.kind === 'cpu' && !t.exclusive && existsSync(join(dir, 'yield.json'))
+  cleanJobTmp(tmp, !yielded && (signalled !== null || code !== 0))
+  for (const f of ['daemon.json', 'daemon.json.starting', 'ram.json']) rmSync(join(dir, f), { force: true })
+  // Its runner logs the job, unless that was killed meanwhile. (Nobody is left to go on with a scan that yielded.)
   const [exit, how] = signalled ? [143, 'cancelled'] : yielded ? [null, 'lost: its runner ended before its scan was over'] : [code, code === 0 ? 'ok' : 'failed']
   if (endWithoutRunner(id, exit, how, signalled ? readCancelReason(id) : undefined)) console.log(`heavy: ${id} ended ${exit ?? code}; its runner was gone, so it was logged without it`)
   process.exit(signalled ? 143 : code)
@@ -2297,7 +2333,7 @@ const cancelArgs = (argv: string[]) => {
   return { id: given.get('<id>')!, reason }
 }
 
-/** Parses `[--prio p] [--label l] [--vram mb] [--ram mb] [--exclusive] [--alone] [--max s] [--full] [--last n] [--json] [--help] [--] rest`. What comes after the first word that is none of these is `rest`, so a `--help` there is the job's own. */
+/** Parses `[--prio p] [--label l] [--vram mb] [--ram mb] [--cwd dir] [--exclusive] [--alone] [--max s] [--full] [--last n] [--json] [--help] [--] rest`. What comes after the first word that is none of these is `rest`, so a `--help` there is the job's own. */
 export function parseHeavyArgs(argv: string[]) {
   const opts: HeavyFlags = {}, rest: string[] = []
   let i = 0, separated = false
@@ -2305,7 +2341,7 @@ export function parseHeavyArgs(argv: string[]) {
     const a = argv[i]
     if (a === '--') { i++; separated = true; break }
     const [name, given] = a.split(/=(.*)/s)
-    if (name === '--prio' || name === '--label' || name === '--max' || name === '--last' || name === '--vram' || name === '--ram') { opts[name.slice(2) as 'prio' | 'label' | 'max' | 'last' | 'vram' | 'ram'] = given ?? argv[++i]; continue }
+    if (name === '--prio' || name === '--label' || name === '--max' || name === '--last' || name === '--vram' || name === '--ram' || name === '--cwd') { opts[name.slice(2) as 'prio' | 'label' | 'max' | 'last' | 'vram' | 'ram' | 'cwd'] = given ?? argv[++i]; continue }
     if (name === '--input' || name === '--output') { (opts[`${name.slice(2)}s` as 'inputs' | 'outputs'] ??= []).push(given ?? argv[++i]); continue }
     if (a === '--json') { opts.json = true; continue }
     if (a === '--full') { opts.full = true; continue }
@@ -2318,10 +2354,19 @@ export function parseHeavyArgs(argv: string[]) {
   return { opts, rest, separated }
 }
 
-/** Whether a job submitted from here could run `name`: an executable file by its path or in this folder, or a program on PATH. */
-function runnable(name: string) {
+/** The folder a job is to run in: that of `--cwd`, else this one. Throws on a `--cwd` with no folder a job can be started in. */
+function jobCwd(opts: HeavyFlags) {
+  if (!Object.hasOwn(opts, 'cwd')) return process.cwd()
+  // (A `--` is the end of the options, which took the place of a value left out; a folder of that name is ./--.)
+  const given = opts.cwd === '--' ? undefined : opts.cwd, dir = resolve(given ?? '')
+  const usable = () => { try { accessSync(dir, constants.X_OK); return statSync(dir).isDirectory() } catch { return false } }
+  if (!given || !usable()) throw new Error(`--cwd requires an existing directory${given ? `, not "${given}"` : ''}`)
+  return dir
+}
+/** Whether a job could run `name` in `cwd`: an executable file by its path or in that folder, or a program on PATH. */
+function runnable(name: string, cwd: string) {
   const executable = (path: string) => { try { accessSync(path, constants.X_OK); return statSync(path).isFile() } catch { return false } }
-  return executable(resolve(name)) || (!name.includes('/') && (process.env.PATH ?? '/bin:/usr/bin').split(delimiter).some((dir) => executable(resolve(dir, name))))
+  return executable(resolve(cwd, name)) || (!name.includes('/') && (process.env.PATH ?? '/bin:/usr/bin').split(delimiter).some((dir) => executable(resolve(cwd, dir, name))))
 }
 /**
  * What is wrong with the command of a kind that takes a whole one, or null: none given, or an unknown option or a label
@@ -2329,15 +2374,15 @@ function runnable(name: string) {
  * is as it was meant. A program that is not there, with no other sign of a mistake (`cpu no-such-tool --version`), is
  * let through: the job says so itself.
  */
-function strayWord(kind: string, { rest, separated }: { rest: string[]; separated: boolean }): string | null {
+function strayWord(kind: string, { rest, separated }: { rest: string[]; separated: boolean }, cwd: string): string | null {
   const [name, next] = rest
   // (The other kinds run a script of ours, whose own options may come first.)
   if (KINDS[kind].argv(rest)[0] !== name) return null
   if (name === undefined) return `heavy: ${kind} needs a command after --`
-  if (separated || runnable(name)) return null
+  if (separated || runnable(name, cwd)) return null
   if (name.startsWith('-')) return `heavy: unknown option "${name}" for heavy.ts ${kind} (see its --help)`
   const dashes = rest.includes('--')
-  if (!dashes && (next === undefined || name.includes('/') || !runnable(next))) return null
+  if (!dashes && (next === undefined || name.includes('/') || !runnable(next, cwd))) return null
   return `heavy: "${name}"${dashes ? ' before "--"' : ''} is not an executable — did you mean --label ${name} -- <cmd>?`
 }
 /** How long `heavy.ts <kind>` waits for its job and how much it prints of it. Throws on what is wrong, or is not for a job (`submit` does not wait). `--json` is let be: what is submitted is printed as JSON anyway. */
@@ -2348,7 +2393,7 @@ function waitOptions(opts: HeavyFlags, submitOnly: boolean) {
   return { maxMs: max ? maxMsOf(opts.max) : Infinity, full: !!opts.full }
 }
 
-const QUEUE_FLAGS = '[--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]...'
+const QUEUE_FLAGS = '[--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--cwd <dir>] [--exclusive | --alone] [--input <path>]... [--output <path>]...'
 /** What `submit` takes, and what a kind does, which waits too. */
 const JOB_FLAGS = `${QUEUE_FLAGS} [--] <args...>`, KIND_FLAGS = `${QUEUE_FLAGS} [--max <seconds>] [--full] [--] <args...>`
 const KIND_LIST = Object.entries(KINDS).map(([k, v]) => `${k} (${v.cls}${v.vramMb ? `, ${v.vramMb} MB` : ''}, ram ${v.ramMb} MB)`).join(', ')
@@ -2356,6 +2401,7 @@ const JOB_HELP = `  --prio high|normal|low   place in line (default normal)
   --label <text>           name of the job; without --ram, its last runs under this label say how much main memory to keep for it
   --vram <mb>              GPU memory to keep for it (default: its kind's)
   --ram <mb>               main memory to keep for it (default: its label's last runs, else its kind's)
+  --cwd <dir>              the folder it runs in, and that a relative --input or --output is from (default: the current one)
   --exclusive              no other job of its class (gpu or cpu) beside it
   --alone                  no other job of the queue beside it
   --input, --output <path> a file it reads or writes, for its record (repeatable)
@@ -2496,7 +2542,9 @@ async function main() {
   const kind = submitOnly ? argv[0] : cmd
   if (!KINDS[kind]) { console.log(`heavy: unknown command or kind "${kind}"\n${USAGE}`); return 2 }
   const parsed = parseHeavyArgs(submitOnly ? argv.slice(1) : argv), { opts, rest } = parsed
-  const stray = strayWord(kind, parsed)
+  let cwd: string
+  try { cwd = jobCwd(opts) } catch (err) { console.error(`heavy: ${err instanceof Error ? err.message : err}`); return 2 }
+  const stray = strayWord(kind, parsed, cwd)
   if (stray) { console.error(stray); return 2 }
   let waiting: ReturnType<typeof waitOptions>
   try { waiting = waitOptions(opts, submitOnly) } catch (err) { console.error(`heavy ${cmd}: ${err instanceof Error ? err.message : err}`); return 2 }
@@ -2504,8 +2552,8 @@ async function main() {
   let assetId: string | null = null
   if (kind === 'capture' && rest[0]) {
     try {
-      const { resolveWorkbenchSuite }: typeof import('./sf/workbench-suites.ts') = await import(pathToFileURL(join(WORKTREE, 'engine', 'sf', 'workbench-suites.ts')).href)
-      assetId = resolveWorkbenchSuite(rest[0], valueOf(rest, 'shots')).assetId
+      const { WORKBENCH_SUITES, resolveWorkbenchSuite }: typeof import('./sf/workbench-suites.ts') = await import(pathToFileURL(join(WORKTREE, 'engine', 'sf', 'workbench-suites.ts')).href)
+      assetId = resolveWorkbenchSuite(Object.hasOwn(WORKBENCH_SUITES, rest[0]) ? rest[0] : resolve(cwd, rest[0]), valueOf(rest, 'shots')).assetId
     } catch { /* a suite it cannot read: the folder alone */ }
   }
   // Looked at before it is submitted, as it may have begun to fill the card right after.
@@ -2516,7 +2564,7 @@ async function main() {
   const ramBeforeSubmit = ramGiven ? probeRam() : null, heldBefore = ramGiven ? readHeldRam(liveBefore) : undefined
   const job = submit(kind, rest, {
     prio: opts.prio ?? 'normal', label: opts.label ?? '',
-    vramMb: opts.vram !== undefined ? Number(opts.vram) : null, ramMb: opts.ram !== undefined ? Number(opts.ram) : null, exclusive: !!opts.exclusive, alone: !!opts.alone,
+    vramMb: opts.vram !== undefined ? Number(opts.vram) : null, ramMb: opts.ram !== undefined ? Number(opts.ram) : null, exclusive: !!opts.exclusive, alone: !!opts.alone, cwd,
     inputs: opts.inputs ?? [], outputs: opts.outputs ?? [], assetId,
   })
   console.log(JSON.stringify(job))
