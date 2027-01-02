@@ -1005,7 +1005,7 @@ impl<'a> Plan<'a> {
                     let (wide, mid) = ((to - from) as i16 & !1, ((from + to) * 0.5).round());
                     let single = self.site.single_tenant;
                     if k == street && (single || i != door) && wide > 80 {
-                        let named = !single || (is_front && i == door);
+                        let named = !single || (e.street && i == fronts / 2);
                         self.let_front(b, e, ring, (i, fronts), [from, to], wide, [floor, over], WALK, named);
                     } else if wide > 40 {
                         self.hall(b, e, ring, i == door, [from, to], [floor, high], WALK);
@@ -1026,7 +1026,7 @@ impl<'a> Plan<'a> {
                 }
                 let single = self.site.single_tenant;
                 if k == street && (single || i != door) && wide > 80 {
-                    let named = !single || (is_front && i == door);
+                    let named = !single || (e.street && i == fronts / 2);
                     self.let_front(b, e, ring, (i, fronts), [x0, x1], wide, [floor, over], 0, named);
                     continue;
                 }

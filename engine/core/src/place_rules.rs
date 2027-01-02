@@ -24,6 +24,8 @@ const MAX_BUILDING_TRAITS: usize = 524_288;
 const MAX_ANCHOR_HOUSES: usize = 65_536;
 const MAX_PARKING_LOTS: usize = 65_536;
 const MAX_PARKING_VERTS: usize = 64;
+const MAX_PARKING_HOLES: usize = 16;
+const MAX_PARKING_AISLES: usize = 16;
 
 /// Bay window projection form for compositional building traits (`ARC1`, #2580).
 #[repr(u8)]
@@ -336,62 +338,182 @@ pub fn decode_anc1_prefix(bytes: &[u8]) -> Option<(Vec<u64>, &[u8])> {
     Some((out, rest))
 }
 
-/// A surveyed surface parking lot polygon in 10 cm world cells (`PKL1`, #3232).
+/// Point-in-polygon ray test for a closed integer ring in 10 cm world cells.
+#[inline]
+fn point_in_ring(ring: &[[i32; 2]], x: i32, z: i32) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let px = x as f64 + 0.5;
+    let pz = z as f64 + 0.5;
+    let mut inside = false;
+    let mut prev = ring[ring.len() - 1];
+    for &cur in ring {
+        let (ax, az) = (prev[0] as f64, prev[1] as f64);
+        let (bx, bz) = (cur[0] as f64, cur[1] as f64);
+        if (az > pz) != (bz > pz) && px < ax + (pz - az) * (bx - ax) / (bz - az) {
+            inside = !inside;
+        }
+        prev = cur;
+    }
+    inside
+}
+
+/// Minimum squared distance from `(px, pz)` to any edge of a closed ring.
+#[inline]
+fn ring_edge_dist_sq(ring: &[[i32; 2]], px: f32, pz: f32) -> f32 {
+    if ring.len() < 2 {
+        return f32::INFINITY;
+    }
+    let mut best = f32::INFINITY;
+    let mut prev = ring[ring.len() - 1];
+    for &cur in ring {
+        let (ax, az) = (prev[0] as f32, prev[1] as f32);
+        let (dx, dz) = (cur[0] as f32 - ax, cur[1] as f32 - az);
+        let len2 = dx * dx + dz * dz;
+        let t = if len2 > 1e-4 { ((px - ax) * dx + (pz - az) * dz) / len2 } else { 0.0 }.clamp(0.0, 1.0);
+        let ex = px - (ax + dx * t);
+        let ez = pz - (az + dz * t);
+        best = best.min(ex * ex + ez * ez);
+        prev = cur;
+    }
+    best
+}
+
+/// A surveyed surface parking lot polygon in 10 cm world cells (`PKL1`, #3232), preserving
+/// interior rings (`holes` = planted islands / courtyards) and clipped parking aisle centerlines
+/// (`aisles`, used for aligned 10 cm painted stall divider lines).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParkingLot {
     pub low: [i32; 2],
     pub high: [i32; 2],
     pub verts: Vec<[i32; 2]>,
+    pub holes: Vec<Vec<[i32; 2]>>,
+    pub aisles: Vec<([i32; 2], [i32; 2])>,
 }
 
 impl ParkingLot {
-    /// True when world-cell point `(x, z)` lies strictly inside this parking lot polygon.
+    /// True when world-cell point `(x, z)` lies inside this parking lot's paved exterior ring
+    /// and outside every preserved interior island hole.
     #[inline]
     pub fn contains(&self, x: i32, z: i32) -> bool {
         if x < self.low[0] || x > self.high[0] || z < self.low[1] || z > self.high[1] || self.verts.len() < 3 {
             return false;
         }
-        let px = x as f64 + 0.5;
-        let pz = z as f64 + 0.5;
-        let mut inside = false;
-        let mut prev = self.verts[self.verts.len() - 1];
-        for &cur in &self.verts {
-            let (ax, az) = (prev[0] as f64, prev[1] as f64);
-            let (bx, bz) = (cur[0] as f64, cur[1] as f64);
-            if (az > pz) != (bz > pz) && px < ax + (pz - az) * (bx - ax) / (bz - az) {
-                inside = !inside;
-            }
-            prev = cur;
+        point_in_ring(&self.verts, x, z) && !self.holes.iter().any(|h| point_in_ring(h, x, z))
+    }
+
+    /// Minimum squared distance (in cells^2) from `(x, z)` to any exterior or interior island edge.
+    #[inline]
+    pub fn edge_dist_sq(&self, x: i32, z: i32) -> f32 {
+        let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+        let mut best = ring_edge_dist_sq(&self.verts, px, pz);
+        for h in &self.holes {
+            best = best.min(ring_edge_dist_sq(h, px, pz));
         }
-        inside
+        best
+    }
+
+    /// True when 10 cm / 20 cm paved parking lot cell `(x, z)` lies on a painted white parking
+    /// stall divider or back bumper line aligned to the lot's real OSM `parking_aisle` geometry.
+    /// Keeps all drive aisles and aisle intersections unobstructed dark asphalt.
+    #[inline]
+    pub fn is_stall_stripe(&self, x: i32, z: i32, size: i32) -> bool {
+        if size > 2 || self.aisles.is_empty() {
+            return false;
+        }
+        let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+        let mut min_aisle_d2 = f32::INFINITY;
+        let mut best_stall: Option<(f32, f32)> = None;
+        for &(a, b) in &self.aisles {
+            let (ax, az) = (a[0] as f32, a[1] as f32);
+            let (dx, dz) = (b[0] as f32 - ax, b[1] as f32 - az);
+            let len2 = dx * dx + dz * dz;
+            if len2 < 100.0 {
+                continue;
+            }
+            let seg_len = len2.sqrt();
+            let (ux, uz) = (dx / seg_len, dz / seg_len);
+            let rx = px - ax;
+            let rz = pz - az;
+            let t = rx * ux + rz * uz;
+            let tc = t.clamp(0.0, seg_len);
+            let cx = px - (ax + ux * tc);
+            let cz = pz - (az + uz * tc);
+            let d2 = cx * cx + cz * cz;
+            if d2 < min_aisle_d2 {
+                min_aisle_d2 = d2;
+            }
+            if t >= 6.0 && t <= seg_len - 6.0 {
+                let perp = (rx * uz - rz * ux).abs();
+                if (29.0..=80.0).contains(&perp) && best_stall.is_none_or(|(bp, _)| perp < bp) {
+                    best_stall = Some((perp, t));
+                }
+            }
+        }
+        // Keep drive lanes and cross-aisle intersections completely clear of stall paint.
+        if min_aisle_d2 < 29.0 * 29.0 {
+            return false;
+        }
+        let Some((perp, t)) = best_stall else {
+            return false;
+        };
+        if self.edge_dist_sq(x, z) < 8.0 * 8.0 {
+            return false;
+        }
+        let lw = if size <= 1 { 1.35 } else { 2.1 };
+        // Standard 2.7 m (27 cell) stall divider lines running from 3.1 m to 7.75 m off aisle centerline.
+        let phase = (t - 6.0).rem_euclid(27.0);
+        if (phase < lw || 27.0 - phase < lw * 0.25) && (31.0..=77.5).contains(&perp) {
+            return true;
+        }
+        // Back stall bumper/header stripe between opposing rows.
+        perp >= 76.5 && perp <= 76.5 + lw
     }
 }
 
-/// Encodes surface parking lot polygons into a little-endian `PKL1` section (#3232).
+/// Encodes surface parking lot polygons (with interior holes and aisle segments) into `PKL1` (#3232).
 pub fn encode_pkl1(lots: &[ParkingLot]) -> Vec<u8> {
     let n = lots.len().min(MAX_PARKING_LOTS);
-    let mut out = Vec::with_capacity(8 + n * 32);
+    let mut out = Vec::with_capacity(8 + n * 48);
     out.extend_from_slice(&MAGIC_PKL1.to_le_bytes());
     out.extend_from_slice(&(n as u32).to_le_bytes());
+    let delta = |v: i32, lo: i32| (v - lo).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     for lot in &lots[..n] {
         let nv = lot.verts.len().min(MAX_PARKING_VERTS) as u16;
+        let nh = lot.holes.len().min(MAX_PARKING_HOLES) as u8;
+        let na = lot.aisles.len().min(MAX_PARKING_AISLES) as u8;
         out.extend_from_slice(&lot.low[0].to_le_bytes());
         out.extend_from_slice(&lot.low[1].to_le_bytes());
         out.extend_from_slice(&lot.high[0].to_le_bytes());
         out.extend_from_slice(&lot.high[1].to_le_bytes());
         out.extend_from_slice(&nv.to_le_bytes());
+        out.push(nh);
+        out.push(na);
         for v in &lot.verts[..usize::from(nv)] {
-            let dx = (v[0] - lot.low[0]).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-            let dz = (v[1] - lot.low[1]).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-            out.extend_from_slice(&dx.to_le_bytes());
-            out.extend_from_slice(&dz.to_le_bytes());
+            out.extend_from_slice(&delta(v[0], lot.low[0]).to_le_bytes());
+            out.extend_from_slice(&delta(v[1], lot.low[1]).to_le_bytes());
+        }
+        for hole in &lot.holes[..usize::from(nh)] {
+            let hn = hole.len().min(MAX_PARKING_VERTS) as u16;
+            out.extend_from_slice(&hn.to_le_bytes());
+            for v in &hole[..usize::from(hn)] {
+                out.extend_from_slice(&delta(v[0], lot.low[0]).to_le_bytes());
+                out.extend_from_slice(&delta(v[1], lot.low[1]).to_le_bytes());
+            }
+        }
+        for &(a, b) in &lot.aisles[..usize::from(na)] {
+            out.extend_from_slice(&delta(a[0], lot.low[0]).to_le_bytes());
+            out.extend_from_slice(&delta(a[1], lot.low[1]).to_le_bytes());
+            out.extend_from_slice(&delta(b[0], lot.low[0]).to_le_bytes());
+            out.extend_from_slice(&delta(b[1], lot.low[1]).to_le_bytes());
         }
     }
     out
 }
 
 /// Decodes one `PKL1` section at the start of `bytes` and returns the remaining slice.
-/// Rejects truncated buffers, invalid bounds, and out-of-range vertex counts.
+/// Rejects truncated buffers, invalid bounds, and out-of-range counts.
 pub fn decode_pkl1_prefix(bytes: &[u8]) -> Option<(Vec<ParkingLot>, &[u8])> {
     if bytes.len() < 8 {
         return None;
@@ -406,27 +528,65 @@ pub fn decode_pkl1_prefix(bytes: &[u8]) -> Option<(Vec<ParkingLot>, &[u8])> {
     }
     let mut off = 8usize;
     let mut out = Vec::with_capacity(n.min(4096));
+    let decode_ring = |raw: &[u8], lo_x: i32, lo_z: i32, nv: usize| -> Option<Vec<[i32; 2]>> {
+        let mut ring = Vec::with_capacity(nv);
+        for c in raw.as_chunks::<4>().0 {
+            let dx = i32::from(i16::from_le_bytes([c[0], c[1]]));
+            let dz = i32::from(i16::from_le_bytes([c[2], c[3]]));
+            ring.push([lo_x.checked_add(dx)?, lo_z.checked_add(dz)?]);
+        }
+        Some(ring)
+    };
     for _ in 0..n {
-        let head = bytes.get(off..off.checked_add(18)?)?;
-        off += 18;
+        let head = bytes.get(off..off.checked_add(20)?)?;
+        off += 20;
         let lo_x = i32::from_le_bytes([head[0], head[1], head[2], head[3]]);
         let lo_z = i32::from_le_bytes([head[4], head[5], head[6], head[7]]);
         let hi_x = i32::from_le_bytes([head[8], head[9], head[10], head[11]]);
         let hi_z = i32::from_le_bytes([head[12], head[13], head[14], head[15]]);
         let nv = usize::from(u16::from_le_bytes([head[16], head[17]]));
-        if hi_x < lo_x || hi_z < lo_z || !(3..=MAX_PARKING_VERTS).contains(&nv) {
+        let nh = usize::from(head[18]);
+        let na = usize::from(head[19]);
+        if hi_x < lo_x
+            || hi_z < lo_z
+            || !(3..=MAX_PARKING_VERTS).contains(&nv)
+            || nh > MAX_PARKING_HOLES
+            || na > MAX_PARKING_AISLES
+        {
             return None;
         }
         let vbytes = nv.checked_mul(4)?;
         let raw_v = bytes.get(off..off.checked_add(vbytes)?)?;
         off += vbytes;
-        let mut verts = Vec::with_capacity(nv);
-        for c in raw_v.as_chunks::<4>().0 {
-            let dx = i32::from(i16::from_le_bytes([c[0], c[1]]));
-            let dz = i32::from(i16::from_le_bytes([c[2], c[3]]));
-            verts.push([lo_x.checked_add(dx)?, lo_z.checked_add(dz)?]);
+        let verts = decode_ring(raw_v, lo_x, lo_z, nv)?;
+
+        let mut holes = Vec::with_capacity(nh);
+        for _ in 0..nh {
+            let hb = bytes.get(off..off.checked_add(2)?)?;
+            off += 2;
+            let hn = usize::from(u16::from_le_bytes([hb[0], hb[1]]));
+            if !(3..=MAX_PARKING_VERTS).contains(&hn) {
+                return None;
+            }
+            let hbytes = hn.checked_mul(4)?;
+            let raw_h = bytes.get(off..off.checked_add(hbytes)?)?;
+            off += hbytes;
+            holes.push(decode_ring(raw_h, lo_x, lo_z, hn)?);
         }
-        out.push(ParkingLot { low: [lo_x, lo_z], high: [hi_x, hi_z], verts });
+
+        let abytes = na.checked_mul(8)?;
+        let raw_a = bytes.get(off..off.checked_add(abytes)?)?;
+        off += abytes;
+        let mut aisles = Vec::with_capacity(na);
+        for c in raw_a.as_chunks::<8>().0 {
+            let ax = lo_x.checked_add(i32::from(i16::from_le_bytes([c[0], c[1]])))?;
+            let az = lo_z.checked_add(i32::from(i16::from_le_bytes([c[2], c[3]])))?;
+            let bx = lo_x.checked_add(i32::from(i16::from_le_bytes([c[4], c[5]])))?;
+            let bz = lo_z.checked_add(i32::from(i16::from_le_bytes([c[6], c[7]])))?;
+            aisles.push(([ax, az], [bx, bz]));
+        }
+
+        out.push(ParkingLot { low: [lo_x, lo_z], high: [hi_x, hi_z], verts, holes, aisles });
     }
     Some((out, bytes.get(off..)?))
 }
@@ -668,6 +828,18 @@ impl PlaceRules {
             for v in &mut lot.verts {
                 v[0] = v[0].saturating_sub(origin_x);
                 v[1] = v[1].saturating_sub(origin_z);
+            }
+            for hole in &mut lot.holes {
+                for v in hole {
+                    v[0] = v[0].saturating_sub(origin_x);
+                    v[1] = v[1].saturating_sub(origin_z);
+                }
+            }
+            for (a, b) in &mut lot.aisles {
+                a[0] = a[0].saturating_sub(origin_x);
+                a[1] = a[1].saturating_sub(origin_z);
+                b[0] = b[0].saturating_sub(origin_x);
+                b[1] = b[1].saturating_sub(origin_z);
             }
         }
         for ov in &mut self.wall_overrides {
@@ -1083,10 +1255,18 @@ mod tests {
             low: [1000, 2000],
             high: [1400, 2300],
             verts: vec![[1000, 2000], [1400, 2000], [1400, 2300], [1000, 2300]],
+            holes: vec![vec![[1180, 2100], [1240, 2100], [1240, 2200], [1180, 2200]]],
+            aisles: vec![([1080, 2020], [1080, 2280])],
         };
-        assert!(lot.contains(1200, 2150));
+        assert!(lot.contains(1120, 2150));
+        assert!(!lot.contains(1210, 2150), "interior planted island hole must be excluded");
         assert!(!lot.contains(990, 2150));
         assert!(!lot.contains(1200, 2350));
+        assert!(!lot.is_stall_stripe(1080, 2150, 1), "drive aisle centerline stays clean asphalt");
+        assert!(
+            (2030..2260).any(|z| lot.is_stall_stripe(1130, z, 1)),
+            "stall bay flanking aisle must paint periodic stall divider stripes"
+        );
 
         let mut pkl_wire = encode_pkl1(std::slice::from_ref(&lot));
         pkl_wire.extend_from_slice(b"REST");
@@ -1097,7 +1277,12 @@ mod tests {
 
         let mut rules = PlaceRules { parking_lots: dec_lots, anchor_houses: dec_keys, ..PlaceRules::default() };
         rules.apply_origin(500, 0, 1000);
-        assert!(rules.parking_lots[0].contains(700, 1150));
+        assert!(rules.parking_lots[0].contains(620, 1150));
+        assert!(!rules.parking_lots[0].contains(710, 1150), "origin shift preserves interior island hole");
         assert!(!rules.parking_lots[0].contains(1200, 2150));
+        assert!(
+            (1030..1260).any(|z| rules.parking_lots[0].is_stall_stripe(630, z, 1)),
+            "origin shift preserves aisle-aligned stall markings"
+        );
     }
 }

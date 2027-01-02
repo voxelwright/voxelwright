@@ -2144,8 +2144,11 @@ impl GroundPlan {
         let (w, d) = (site.width, site.depth);
         let from = shop_back(d) + PARTITION;
         let room = d - WALL - from;
-        if !matches!(self.trade, HouseTrade::Grocery | HouseTrade::Cafe) || !matches!(choices.ground.side_ground, SideGround::Auto | SideGround::Shop)
-            || from < 170 || room < SIDE_SHOP[0]
+        if site.single_tenant
+            || !matches!(self.trade, HouseTrade::Grocery | HouseTrade::Cafe)
+            || !matches!(choices.ground.side_ground, SideGround::Auto | SideGround::Shop)
+            || from < 170
+            || room < SIDE_SHOP[0]
         {
             return self;
         }
@@ -2407,6 +2410,10 @@ fn shop_unit(zone: usize, half: usize) -> usize {
 /// too steep for a shop front.
 #[allow(clippy::too_many_arguments)]
 fn shop_flank(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site, choices: &HouseChoices, side_idx: usize, [head_cap, belt_top]: [i16; 2]) {
+    if site.single_tenant && gp.zones.iter().all(|z| !matches!(z.usage, ZoneUse::Fitted(_))) {
+        anchor_shop_flank(b, p, plan, gp, site, side_idx, [head_cap, belt_top]);
+        return;
+    }
     let shop_back = plan.shop_back();
     let corner_pier = CORNER_PIER;
     let (wall_x, turn) = if side_idx == LEFT { (0.0f32, 6u8) } else { (f32::from(plan.w), 2) };
@@ -2445,7 +2452,7 @@ fn shop_flank(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &S
     // The corner shop's paint and cloth go round the corner with it.
     if let (Some(first), Some(last)) = (bays.first(), bays.last()) {
         let unit = gp.side_unit(side_idx);
-        let d = if site.single_tenant { Dress::anchor(site, p.body) } else { Dress::of(site, unit, p.body, choices.trim.awning) };
+        let d = Dress::of(site, unit, p.body, choices.trim.awning);
         let own = d.paint(p);
         let [o0, o1] = [first.a[0] - 10, last.a[1] + 10];
         let [low, high] = site.ground_between(side_idx, f32::from(o0), f32::from(o1));
@@ -2467,15 +2474,15 @@ fn shop_flank(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &S
                 dress::cloth(b, d.cloth, p.iron, [-half, half], band[0], site.seed ^ (unit as u32 * 19 + 11 + side_idx as u32));
             }
             // Its name on this street too, or that of a second tenant where the directory has one here.
-            if !site.single_tenant && let Some(band) = band {
+            if let Some(band) = band {
                 let name = dress::name_for(trade, site.seed as usize + unit);
                 let at = dress::board(b, &d, [-half, half], band, -3, name, site.seed ^ (unit as u32 * 3 + 29 + side_idx as u32));
                 b.front([-half, half], [ref_floor, band[1]], 0, at);
             }
         });
     }
-    // The shops behind it, each with its own door and paint (omitted on single-tenant anchor buildings).
-    let rear: Vec<&SideShop> = if site.single_tenant { Vec::new() } else { gp.side_shops.iter().filter(|s| s.side == side_idx).collect() };
+    // The shops behind it, each with its own door and paint.
+    let rear: Vec<&SideShop> = gp.side_shops.iter().filter(|s| s.side == side_idx).collect();
     for s in &rear {
         let use_ = side_shop_use(site, s);
         let face = ShopFace::plan(site, side_idx, [s.o[0] + SHOP_INSET, s.o[1] - SHOP_INSET], s.door, s.floor, use_ == premises::Fit::Cafe, [head_cap, belt_top]);
@@ -2494,6 +2501,163 @@ fn shop_flank(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &S
             }
         }
     }
+}
+
+/// Unified side-street storefront flank for a corner single-tenant anchor commercial building (`ANC1`, #3232).
+/// Wraps the continuous dark architectural joinery, fascia band, glazed display bays, centered side anchor
+/// signboard + `LetFront`, and a grade-matched side entrance door (where level with the sales floor) along the
+/// full side-street wall so corner supermarkets never present a blank plaster flank or unseated wall sign.
+#[allow(clippy::too_many_arguments)]
+fn anchor_shop_flank(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site, side_idx: usize, [head_cap, belt_top]: [i16; 2]) {
+    let Some(zone) = gp.zones.iter().find(|z| if side_idx == LEFT { z.a[0] == WALL } else { z.a[1] == plan.w - WALL }) else {
+        return;
+    };
+    let ref_floor = zone.floor;
+    let shop_back = plan.shop_back();
+    let has_stock = plan.d - WALL - (shop_back + PARTITION) >= 100 && shop_back >= 170;
+    let (wall_x, turn) = if side_idx == LEFT { (0.0f32, 6u8) } else { (f32::from(plan.w), 2) };
+    let flank_lo = CORNER_PIER;
+    let flank_hi = plan.d - 24;
+    if flank_hi - flank_lo < 60 {
+        return;
+    }
+
+    let eff_cap = head_cap.min(belt_top - 28);
+    let door_w = 44i16;
+    let door_h = (eff_cap - ref_floor - 18).clamp(76, 84);
+    let sales_end = if has_stock { shop_back - 14 } else { flank_hi };
+
+    // Place a walkable flush side entrance into the sales floor perimeter aisle when local grade matches `ref_floor`.
+    let mut side_door: Option<i16> = None;
+    if eff_cap - ref_floor >= 94 && sales_end - flank_lo >= 96 {
+        let lo_try = (flank_lo + 48).max(84);
+        let hi_try = (sales_end - 44).min(flank_hi - 44);
+        if lo_try <= hi_try {
+            let prefer = (lo_try + hi_try) / 2;
+            let mut best: Option<(i16, i16, i16)> = None;
+            let mut o = lo_try;
+            while o <= hi_try {
+                let g = round4(site.ground(side_idx, f32::from(o)) + 1.0);
+                let diff = (g - ref_floor).abs();
+                let [g_lo, g_hi] = site.ground_between(side_idx, f32::from(o - 22), f32::from(o + 22));
+                if diff <= 16 && (round4(g_hi) - ref_floor) <= 16 && (ref_floor - round4(g_lo)) <= 20 {
+                    let key = (diff, (o - prefer).abs(), o);
+                    if best.is_none_or(|b| key < b) {
+                        best = Some(key);
+                    }
+                }
+                o += 8;
+            }
+            side_door = best.map(|(_, _, o)| o);
+        }
+    }
+
+    // Partition the side-street wall into glazing spans clear of both the side entrance and the rear stock partition.
+    let mut gspans: Vec<[i16; 2]> = Vec::new();
+    match side_door {
+        Some(d) => {
+            gspans.push([flank_lo, d - door_w / 2 - 14]);
+            gspans.push([d + door_w / 2 + 14, sales_end]);
+        }
+        None => {
+            gspans.push([flank_lo, sales_end]);
+        }
+    }
+    if has_stock && flank_hi - (shop_back + PARTITION + 14) >= 48 {
+        gspans.push([shop_back + PARTITION + 14, flank_hi]);
+    }
+
+    let mut bays: Vec<ShopBay> = Vec::new();
+    let mut fallback_wins: Vec<(i16, i16, i16, i16)> = Vec::new();
+    let mut common_head = if side_door.is_some() { (ref_floor + door_h + 22).min(eff_cap) } else { (ref_floor + 72).min(eff_cap) };
+
+    for gspan in gspans {
+        let gw = gspan[1] - gspan[0];
+        if gw < 38 {
+            continue;
+        }
+        let n_bays = ((gw + 16) / 92).clamp(1, 10);
+        let pier = if n_bays >= 2 && gw >= 116 { 16 } else { 8 };
+        let bw = ((gw - (n_bays - 1) * pier) / n_bays).max(32);
+        for k in 0..n_bays {
+            let b0 = gspan[0] + k * (bw + pier);
+            let b1 = (b0 + bw).min(gspan[1]);
+            if b1 - b0 < 30 {
+                continue;
+            }
+            let [low, high] = site.ground_between(side_idx, f32::from(b0), f32::from(b1));
+            let local_high = round4(high);
+            let local_grade = local_high.max(ref_floor);
+            let min_sill = if b0 >= shop_back { ref_floor + 28 } else { ref_floor + 22 };
+            let sill = min_sill.max(local_high + 16);
+            let target_head = (ref_floor + 112).max(local_grade + 102).min(local_grade + 120);
+            let bay_head = target_head.min(eff_cap);
+            let uphill_sill = sill - ref_floor > 52;
+            let steep_drop = sill - round4(low) > 88;
+            if !uphill_sill && !steep_drop && bay_head <= belt_top - 10 && bay_head - sill >= 36 {
+                let bar = (ref_floor + door_h).max(sill + 42).min(bay_head - 18);
+                if bar - sill >= 24 {
+                    common_head = common_head.max(bay_head);
+                    bays.push(ShopBay { a: [b0, b1], foot: round4(low) - 16, sill, bar, head: bay_head });
+                    continue;
+                }
+            }
+            if eff_cap - sill >= 28 {
+                let wh = (eff_cap - sill).clamp(28, 52);
+                let ww = (b1 - b0).clamp(44, 76) & !1;
+                fallback_wins.push(((b0 + b1) / 2, sill, ww, wh));
+            }
+        }
+    }
+
+    // Place fallback clerestory windows on any steeply sloped segment that could not fit full storefront glazing.
+    for (o, sill, ww, wh) in fallback_wins {
+        let win = grouped_window(b, p, ww, wh, 2, 4);
+        b.at(wall_x, f32::from(sill), f32::from(o), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+    }
+
+    if bays.is_empty() && side_door.is_none() {
+        return;
+    }
+
+    let d = Dress::anchor(site, p.body);
+    let own = d.paint(p);
+    let mut o0 = i16::MAX;
+    let mut o1 = i16::MIN;
+    if let Some(first) = bays.first() {
+        o0 = o0.min(first.a[0] - 10);
+    }
+    if let Some(last) = bays.last() {
+        o1 = o1.max(last.a[1] + 10);
+    }
+    if let Some(dm) = side_door {
+        o0 = o0.min(dm - door_w / 2 - 14);
+        o1 = o1.max(dm + door_w / 2 + 14);
+    }
+    let [low, _] = site.ground_between(side_idx, f32::from(o0), f32::from(o1));
+    let band = dress::band(common_head, belt_top - 4);
+    let mid = (o0 + o1) / 2;
+    let half = (o1 - o0) / 2;
+    let along = |o: i16| if side_idx == LEFT { mid - o } else { o - mid };
+    b.at(wall_x, 0.0, f32::from(mid), turn, |b| {
+        if let Some(band) = band {
+            dress::joinery(b, &d, [-half, half], round4(low) - 16, band, [true, true]);
+        }
+        if let Some(dm) = side_door {
+            let da = along(dm);
+            let entry = street_door(b, &own, door_w, door_h, 1);
+            b.put(Solid::new(p.base, [da - door_w / 2 - 4, da + door_w / 2 + 4], [ref_floor - 20, ref_floor], [-8, 4]).fine());
+            b.stand(entry, f32::from(da), f32::from(ref_floor), 0.0, 0, false);
+        }
+        for s in &bays {
+            let win = s.stand_in(b, &own, false);
+            b.stand(win, f32::from(along((s.a[0] + s.a[1]) / 2)), 0.0, 0.0, 0, false);
+        }
+        if let Some(band) = band {
+            let at = dress::board_anchor(b, &d, [-half, half], band, -3, "MARKET", site.seed ^ (29 + side_idx as u32));
+            b.front([-half, half], [ref_floor, band[1]], 0, at);
+        }
+    });
 }
 
 /// The number of a shop on a side street, and what it sells.
@@ -2726,14 +2890,24 @@ pub fn plan_ground_with_shops(
         let g_hi = ground((w - 24).max(24));
         let spans: Vec<[i16; 2]> = if w >= 400 && (g_lo - g_hi).abs() >= 48 && matches!(trade, HouseTrade::Grocery | HouseTrade::Cafe) {
             let mid = w / 2;
-            vec![[WALL, mid - 3], [mid + 3, w - WALL]]
+            if site.single_tenant {
+                vec![[WALL, mid], [mid, w - WALL]]
+            } else {
+                vec![[WALL, mid - 3], [mid + 3, w - WALL]]
+            }
         } else {
             vec![[WALL, w - WALL]]
+        };
+        let zone_trade = if site.single_tenant && matches!(trade, HouseTrade::Grocery | HouseTrade::Cafe) {
+            HouseTrade::Grocery
+        } else {
+            trade
         };
         for span in spans {
             let wide = span[1] - span[0];
             let mid = (span[0] + span[1]) / 2;
             let door_mid = match trade {
+                HouseTrade::Grocery | HouseTrade::Cafe if site.single_tenant => shop_door(span, mid),
                 HouseTrade::Grocery | HouseTrade::Cafe => (span[0] + wide / 3).clamp(span[0] + 34, span[1] - 34),
                 HouseTrade::Garages => (span[0] + 36).min(mid),
                 HouseTrade::Lobby | HouseTrade::Stoop => mid,
@@ -2743,7 +2917,7 @@ pub fn plan_ground_with_shops(
                 HouseTrade::Lobby => ground(door_mid),
                 HouseTrade::Grocery | HouseTrade::Cafe | HouseTrade::Garages => ground(door_mid),
             };
-            zones.push(GroundZone { usage: ZoneUse::Trade(trade), a: span, floor, door_mid });
+            zones.push(GroundZone { usage: ZoneUse::Trade(zone_trade), a: span, floor, door_mid });
             if trade == HouseTrade::Garages {
                 // Leave a clean side pedestrian door strip on the left so 1-storey garages are 100% walkable!
                 let gar_span = [(span[0] + 72).min(span[1] - 90), span[1]];
@@ -2769,19 +2943,29 @@ pub fn plan_ground_with_shops(
         let inner = [span[0] + 10, span[1] - 10];
         let avail = inner[1] - inner[0];
         let door_w = 46.min((avail - 16).max(32));
-        let door_mid = if span[0] < stair[0] { inner[1] - door_w / 2 - 4 } else { inner[0] + door_w / 2 + 4 };
+        let raw_door_mid = if span[0] < stair[0] { inner[1] - door_w / 2 - 4 } else { inner[0] + door_w / 2 + 4 };
         // Explicit premises use the actual opening for both grade and fit-out. Legacy sites
         // retain their original datum, which can be one quarter cell closer to the stair.
         if shops.is_some() {
-            zones.push(shop_zone(site, trade, span, door_mid));
+            zones.push(shop_zone(site, trade, span, raw_door_mid));
             continue;
         }
+        let zone_trade = if site.single_tenant && matches!(trade, HouseTrade::Grocery | HouseTrade::Cafe) {
+            HouseTrade::Grocery
+        } else {
+            trade
+        };
+        let door_mid = if site.single_tenant && matches!(trade, HouseTrade::Grocery | HouseTrade::Cafe) {
+            shop_door(span, raw_door_mid)
+        } else {
+            raw_door_mid
+        };
         let floor = match trade {
             HouseTrade::Grocery | HouseTrade::Cafe => ground(door_mid),
             HouseTrade::Garages => ground((span[0] + span[1]) / 2),
             HouseTrade::Lobby | HouseTrade::Stoop => lobby,
         };
-        zones.push(GroundZone { usage: ZoneUse::Trade(trade), a: span, floor, door_mid });
+        zones.push(GroundZone { usage: ZoneUse::Trade(zone_trade), a: span, floor, door_mid });
         if trade == HouseTrade::Garages {
             let max_dw = choices.ground.garage_max_w;
             let door_w = (wide - 24).clamp(76, max_dw) & !1;
@@ -3002,45 +3186,42 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                         let primary_pos = valid.iter().enumerate()
                             .min_by_key(|(_, (_, z))| (z.floor, -(z.a[1] - z.a[0])))
                             .map_or(0, |(pos, _)| pos);
-                        let mut planned: Vec<(ShopFace, bool)> = Vec::with_capacity(valid.len());
+                        let mut planned: Vec<ShopFace> = Vec::with_capacity(valid.len());
                         let mut common_head = i16::MIN;
                         let mut low_g = f32::INFINITY;
-                        for (pos, (_, z)) in valid.iter().enumerate() {
+                        for (_, z) in &valid {
                             let inner = [z.a[0] + SHOP_INSET, z.a[1] - SHOP_INSET];
-                            let is_primary = pos == primary_pos;
-                            let door_opt = if is_primary {
-                                let mid = (inner[0] + inner[1]) / 2;
-                                Some(shop_door(z.a, mid))
-                            } else {
-                                None
-                            };
-                            let door_grade = door_opt.map_or(z.floor, |dm| round4(site.ground(FRONT, f32::from(dm)) + 1.0));
+                            // Keep every zone's entrance aligned to `z.door_mid` so interior produce stands never block
+                            // the doorway and every zone (including both flanks across multi-storey stair halls) stays
+                            // 100% walkable from the street (#3232).
+                            let dm = shop_door(z.a, z.door_mid);
+                            let door_grade = round4(site.ground(FRONT, f32::from(dm)) + 1.0);
                             let entry_y = if (door_grade - z.floor).abs() <= 24 { z.floor } else { z.floor.min(door_grade + 12).max(door_grade - 12) };
-                            let face = ShopFace::plan_mode(site, FRONT, inner, door_opt, entry_y, false, [head_cap, belt_top]);
+                            let face = ShopFace::plan_mode(site, FRONT, inner, Some(dm), entry_y, false, [head_cap, belt_top]);
                             common_head = common_head.max(face.head);
                             let [g_lo, _] = site.ground_between(FRONT, f32::from(inner[0] - 10), f32::from(inner[1] + 10));
                             low_g = low_g.min(g_lo);
-                            planned.push((face, is_primary));
+                            planned.push(face);
                         }
                         let band = dress::band(common_head, belt_top - 4);
-                        let outer_lo = planned[0].0.span[0] - 10;
-                        let outer_hi = planned[planned.len() - 1].0.span[1] + 10;
+                        let outer_lo = planned[0].span[0] - 10;
+                        let outer_hi = planned[planned.len() - 1].span[1] + 10;
                         if let Some(band) = band {
                             if gp.single_storey {
                                 dress::joinery(b, &d, [outer_lo, outer_hi], round4(low_g) - 16, band, [true, true]);
                             } else {
-                                for (face, _) in &planned {
+                                for face in &planned {
                                     let outer = [face.span[0] - 10, face.span[1] + 10];
                                     let [g_lo, _] = site.ground_between(FRONT, f32::from(outer[0]), f32::from(outer[1]));
                                     dress::joinery(b, &d, outer, round4(g_lo) - 16, band, [true, true]);
                                 }
                             }
                         }
-                        for (face, is_primary) in &planned {
-                            face.openings_with_door(b, p, &own, choices.entry.recessed_shop_entry, *is_primary);
+                        for face in &planned {
+                            face.openings_with_door(b, p, &own, choices.entry.recessed_shop_entry, true);
                         }
                         if let Some(band) = band {
-                            let primary_face = &planned[primary_pos].0;
+                            let primary_face = &planned[primary_pos];
                             let sign_span = if gp.single_storey { [outer_lo + 10, outer_hi - 10] } else { primary_face.span };
                             let front_span = if gp.single_storey { [outer_lo, outer_hi] } else { [primary_face.span[0] - 10, primary_face.span[1] + 10] };
                             let at = dress::board_anchor(b, &d, sign_span, band, -3, "MARKET", site.seed ^ 17);

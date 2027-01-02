@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from shapely.geometry import LineString, Polygon
 
 import anchor_houses
 import parking_lots
@@ -57,13 +58,24 @@ class TestSupermarketAndParkingLots(unittest.TestCase):
         self.assertEqual(encoded[:4], b"ANC1")
         self.assertEqual(struct.unpack_from("<IQ", encoded, 4), (1, 0x1111))
 
-    def test_encode_pkl1_layout(self):
-        poly = [(1000, 2000), (1400, 2000), (1400, 2300), (1000, 2300)]
-        blob = parking_lots.encode_pkl1([poly])
+    def test_encode_pkl1_preserves_interior_islands_and_aisles(self):
+        # Polygon with an interior planted island hole and one parking aisle centerline.
+        pg = Polygon(
+            [(1000, 2000), (1400, 2000), (1400, 2300), (1000, 2300)],
+            holes=[[(1160, 2100), (1240, 2100), (1240, 2200), (1160, 2200)]],
+        )
+        aisles = [LineString([(1050, 2020), (1050, 2280)])]
+        rec = parking_lots.extract_polygon_record(pg, aisles)
+        self.assertIsNotNone(rec)
+        self.assertEqual(len(rec.holes), 1, "interior planted island ring must be preserved")
+        self.assertEqual(len(rec.aisles), 1, "clipped parking aisle segment must be preserved")
+
+        blob = parking_lots.encode_pkl1([rec])
         self.assertEqual(blob[:4], b"PKL1")
-        count, lx, lz, hx, hz, nv = struct.unpack_from("<IiiiiH", blob, 4)
-        self.assertEqual((count, lx, lz, hx, hz, nv), (1, 1000, 2000, 1400, 2300, 4))
-        self.assertEqual(len(blob), 8 + 18 + 4 * 4)
+        count, lx, lz, hx, hz, nv, nh, na = struct.unpack_from("<IiiiiHBB", blob, 4)
+        self.assertEqual((count, lx, lz, hx, hz, nv, nh, na), (1, 1000, 2000, 1400, 2300, 4, 1, 1))
+        expected_len = 8 + 20 + 4 * 4 + (2 + 4 * 4) + 1 * 8
+        self.assertEqual(len(blob), expected_len)
 
     def test_street_sources_extracts_surface_parking_not_garages(self):
         items = {
@@ -74,7 +86,7 @@ class TestSupermarketAndParkingLots(unittest.TestCase):
         sem = street_sources.extract_semantics(items)
         self.assertEqual([p["id"] for p in sem["parking"]], [1])
 
-    def test_checked_in_sf_tables_cover_3950_24th_st(self):
+    def test_checked_in_sf_tables_cover_3950_24th_st_with_islands_and_aisles(self):
         sf = Path(__file__).resolve().parents[1] / "sf"
         anc = (sf / "anchor-houses.bin").read_bytes()
         self.assertEqual(anc[:4], b"ANC1")
@@ -85,6 +97,22 @@ class TestSupermarketAndParkingLots(unittest.TestCase):
         self.assertEqual(pkl[:4], b"PKL1")
         m = struct.unpack_from("<I", pkl, 4)[0]
         self.assertGreater(m, 500)
+        # Walk binary records and confirm preserved interior islands and aisle segments exist citywide.
+        off = 8
+        total_holes = 0
+        total_aisles = 0
+        for _ in range(m):
+            lx, lz, hx, hz, nv, nh, na = struct.unpack_from("<iiiiHBB", pkl, off)
+            off += 20 + nv * 4
+            total_holes += nh
+            total_aisles += na
+            for _ in range(nh):
+                hn = struct.unpack_from("<H", pkl, off)[0]
+                off += 2 + hn * 4
+            off += na * 8
+        self.assertEqual(off, len(pkl))
+        self.assertGreater(total_holes, 50, "citywide PKL1 must preserve interior planted islands")
+        self.assertGreater(total_aisles, m, "citywide PKL1 must carry aisle segments for stall markings")
 
 
 if __name__ == "__main__":
