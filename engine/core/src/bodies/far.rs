@@ -21,6 +21,41 @@ impl Found {
     }
 }
 
+/// How much wood goes with a pane a blast has emptied (#3175), in cells: the base under it, and the posts beside it.
+/// Joinery is as thick whatever broke it, so these do not grow with the blast.
+const FRAME_UNDER: i32 = 4;
+const FRAME_BESIDE: i32 = 2;
+
+/// How far from a blast the frame of a pane goes with it: 17 cells for a rocket's 12. Wood by itself gives to 12-15 of a
+/// rocket and further the bigger the blast, so this grows as that does, or a bigger charge would leave the frame that a
+/// rocket takes. None under a rocket: a round, a tool or a small charge breaks the glass and leaves the frame.
+fn frame_reach(radius: i32) -> Option<i32> {
+    (radius >= FAR_FROM).then(|| radius.saturating_mul(17) / 12)
+}
+
+/// The most cells of one piece of a broken frame: bigger ones lay across the opening and stopped who ran in (#3175).
+const SPLINTER: usize = 8;
+
+/// A broken frame's cells as pieces of joined cells, none over `SPLINTER`, in an order of their own.
+fn splinters(frame: impl IntoIterator<Item = ([i32; 3], Kind)>) -> Vec<Vec<([i32; 3], Kind)>> {
+    let mut left: std::collections::BTreeMap<[i32; 3], Kind> = frame.into_iter().collect();
+    let mut pieces = Vec::new();
+    while let Some(first) = left.pop_first() {
+        let mut piece = vec![first];
+        let mut i = 0;
+        while let Some(&([x, y, z], _)) = piece.get(i) {
+            for next in [[x + 1, y, z], [x - 1, y, z], [x, y + 1, z], [x, y - 1, z], [x, y, z + 1], [x, y, z - 1]] {
+                if piece.len() < SPLINTER && let Some(joined) = left.remove_entry(&next) {
+                    piece.push(joined);
+                }
+            }
+            i += 1;
+        }
+        pieces.push(piece);
+    }
+    pieces
+}
+
 impl Bodies {
     #[cfg(test)]
     pub(crate) fn has_found_far(&self) -> bool {
@@ -768,6 +803,13 @@ impl Bodies {
         // but never also put those flying bricks straight back in the opening as rubble (#2965).
         let core_r2 = (radius * radius) as f32 * 0.16;
         let wander = |a: i32, b: i32, seed: u32| (hash3(a >> 2, b >> 2, seed as i32, 11) & 3) as i32;
+        let lump_of = |c: [i32; 3]| [
+            (c[0] + wander(c[1], c[2], 1)).div_euclid(wide),
+            (c[1] + wander(c[0], c[2], 2)).div_euclid(tall),
+            (c[2] + wander(c[0], c[1], 3)).div_euclid(wide),
+        ];
+        let frame_reach = frame_reach(radius);
+        let mut panes: Vec<[i32; 3]> = Vec::new();
 
         // A one-cell chip needs the actual material set, including glass in
         // cold sectors. Skipping those sectors would make support depend on cache state.
@@ -786,6 +828,9 @@ impl Bodies {
             if !crate::kinds::rubble(kind) {
                 hit_materials |= 1u16 << material(kind);
             }
+            if material(kind) == GLASS && frame_reach.is_some_and(|r| d2 <= i64::from(r + FRAME_UNDER).pow(2)) && !crate::kinds::rubble(kind) {
+                panes.push(c);
+            }
             if material(kind) == GLASS || charged(kind) {
                 return;
             }
@@ -793,17 +838,21 @@ impl Bodies {
                 loose.push((c, kind));
                 return;
             }
-            let key = [
-                (c[0] + wander(c[1], c[2], 1)).div_euclid(wide),
-                (c[1] + wander(c[0], c[2], 2)).div_euclid(tall),
-                (c[2] + wander(c[0], c[1], 3)).div_euclid(wide),
-            ];
-            lumps.entry(key).or_default().push((c, kind));
+            lumps.entry(lump_of(c)).or_default().push((c, kind));
         };
         if commutes {
             self.ground.blast_stream(at, radius, Some(insert_at), Some(rel_sbox), radius != 1, |c| caught_seeds.push(c), emptied);
         } else {
             self.ground.blast_stream_overlap(at, radius, after, Some(rel_sbox), |c| caught_seeds.push(c), emptied);
+        }
+        // The frame goes with its pane, as an edit of the solver's own: who hears of the blast hears of that after it.
+        if let Some(reach) = frame_reach {
+            let frame = self.frame_round(&panes, at, reach);
+            self.change(frame.iter().map(|&([x, y, z], _)| Run { x0: x, x1: x + 1, y, z, kind: 0 }).collect());
+            // Pieces of its own beside the blast's: no blast has a lump this far out.
+            for (i, piece) in splinters(frame).into_iter().enumerate() {
+                lumps.insert([i32::MAX, i as i32, 0], piece);
+            }
         }
         #[cfg(test)]
         let t1 = std::time::Instant::now();
@@ -837,6 +886,36 @@ impl Bodies {
         let local = (radius == 1 && hit_materials == 0) || Self::fitting_chip(in_shop, hit_materials);
         let size = if local { Self::DISPLAY_SUPPORT } else { rel_size };
         made + self.release_box(at, radius, size, usize::MAX)
+    }
+
+    /// The wood that held the panes a blast has emptied (`panes`): up to `FRAME_UNDER` cells under the glass or
+    /// `FRAME_BESIDE` beside it, no further than `reach` from the blast. In order of height, z and x.
+    fn frame_round(&mut self, panes: &[[i32; 3]], at: [i32; 3], reach: i32) -> Vec<([i32; 3], Kind)> {
+        let Some(&first) = panes.first() else { return Vec::new() };
+        let mut near: Vec<[i32; 3]> = Vec::new();
+        let (lo, hi) = panes.iter().fold((first, first), |(lo, hi), c| ([0, 1, 2].map(|a| lo[a].min(c[a])), [0, 1, 2].map(|a| hi[a].max(c[a]))));
+        // One bit for each cell round the panes, so that each is asked once however much glass it is beside.
+        let low = [lo[0] - FRAME_BESIDE, lo[1] - FRAME_UNDER, lo[2] - FRAME_BESIDE];
+        let size = [hi[0] + FRAME_BESIDE + 1 - low[0], hi[1] + 1 - low[1], hi[2] + FRAME_BESIDE + 1 - low[2]].map(|v| v as usize);
+        let mut seen = vec![0u64; (size[0] * size[1] * size[2]).div_ceil(64)];
+        for &[x, y, z] in panes {
+            for cy in y - FRAME_UNDER..=y {
+                for cz in z - FRAME_BESIDE..=z + FRAME_BESIDE {
+                    for cx in x - FRAME_BESIDE..=x + FRAME_BESIDE {
+                        let i = (cx - low[0]) as usize + size[0] * ((cz - low[2]) as usize + size[2] * (cy - low[1]) as usize);
+                        if seen[i >> 6] >> (i & 63) & 1 != 0 { continue; }
+                        seen[i >> 6] |= 1 << (i & 63);
+                        let d = [cx - at[0], cy - at[1], cz - at[2]].map(i64::from);
+                        if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= i64::from(reach).pow(2) { near.push([cx, cy, cz]); }
+                    }
+                }
+            }
+        }
+        near.sort_unstable_by_key(|c| (c[1], c[2], c[0]));
+        near.into_iter()
+            .map(|c| (c, self.ground.kind(c[0], c[1], c[2])))
+            .filter(|&(_, kind)| material(kind) == WOOD && !crate::kinds::rubble(kind) && !charged(kind))
+            .collect()
     }
 
     /// Check the footprint without scheduling a second collapse on recovery.
