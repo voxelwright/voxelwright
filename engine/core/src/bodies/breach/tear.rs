@@ -30,8 +30,9 @@ const STUD: i32 = 3;
 const STUD_HIGH: i32 = 12;
 /// What hangs together with no more cells than this, and with nothing else, is an island in the tear.
 const ISLAND: usize = 160;
-/// What hangs on nothing and does not come out is followed this far: an awning.
-const LOOSE: usize = 600;
+/// What hangs on nothing and does not come out is followed this far: an awning. One is some 35 cells for each across it, with the
+/// wall left behind it, and no more than 34 across are looked at (an opening 6 wide, and `MOST_ASIDE` and `BESIDE` on either side).
+const LOOSE: usize = 1200;
 /// And it reaches no farther than this past where the tear may be (cells).
 const BESIDE: i32 = 6;
 /// A slab is of so many cells at least; so many fly from one opening, and so many of anybody's are about at once.
@@ -55,8 +56,8 @@ pub(super) struct Tear {
     pub cells: Vec<([i32; 3], Kind)>,
     pub drawn: Vec<[i32; 3]>,
     pub plates: Vec<Vec<([i32; 3], Kind)>>,
-    /// The box round what is left hanging on nothing and is no wall of this kind: it falls by the support, which has to see all of it.
-    pub loose: Option<([i32; 3], [i32; 3])>,
+    /// What is left hanging on nothing and is no wall of this kind: an awning. It falls, and nothing else is asked about for it.
+    pub loose: Vec<[i32; 3]>,
 }
 
 fn share(seed: u32) -> f32 {
@@ -90,43 +91,40 @@ fn slant(cells: &[[i32; 3]], a: usize) -> f32 {
     if slant.abs() < 0.15 { 0.0 } else { slant }
 }
 
-/// Whose wall the opening is in: the lots its columns are in or that reach out to them, and the whole buildings (`houses`) its cells
-/// are of.
+/// Whose wall the opening is in: the lots it is in, and the whole buildings its cells are of. A lot that only reaches out to it is
+/// not taken for its own: it is the next building's as often, and a porch or a fence beside that let the tear into its wall.
 struct Owners<'a> {
     opening: &'a [[i32; 3]],
     lots: Vec<u64>,
     /// The houses of the first so many cells of the opening. No more are asked than it takes: that lays out a house to the last moulding.
     houses: Vec<Option<u32>>,
     asked: usize,
-    /// Of each column asked about: the lot it is in, or else the one that reaches out to it.
-    known: Map<[i32; 2], (Option<u64>, bool)>,
+    /// The lot each column asked about is in, and of those in none, the one that reaches out to it.
+    inside: Map<[i32; 2], Option<u64>>,
+    reaching: Map<[i32; 2], Option<u64>>,
 }
 
 impl<'a> Owners<'a> {
     fn of(opening: &'a [[i32; 3]]) -> Self {
-        let mut one = Self { opening, lots: Vec::new(), houses: Vec::new(), asked: 0, known: Map::default() };
-        let mut lots: Vec<u64> = opening.iter().filter_map(|&c| one.lot(c).0).collect();
-        lots.sort_unstable();
-        lots.dedup();
-        one.lots = lots;
+        let mut one = Self { opening, lots: Vec::new(), houses: Vec::new(), asked: 0, inside: Map::default(), reaching: Map::default() };
+        one.lots = opening.iter().filter_map(|&c| one.lot(c)).collect();
+        one.lots.sort_unstable();
+        one.lots.dedup();
         one
     }
 
-    /// The lot of a cell's column, and whether the column is in it.
-    fn lot(&mut self, c: [i32; 3]) -> (Option<u64>, bool) {
-        *self.known.entry([c[0], c[2]]).or_insert_with(|| match breakup::building_of(c[0], c[2]) {
-            Some(lot) => (Some(lot), true),
-            None => (breakup::building_out_to(c[0], c[2]), false),
-        })
+    /// The lot a cell's column is in.
+    fn lot(&mut self, c: [i32; 3]) -> Option<u64> {
+        *self.inside.entry([c[0], c[2]]).or_insert_with(|| breakup::building_of(c[0], c[2]))
     }
 
-    /// Whether any of the opening is of this house, or with none, of no building at all.
+    /// Whether any of the opening is of this house, or with none, of no house.
     fn of_house(&mut self, house: Option<u32>) -> bool {
         while !self.houses.contains(&house) {
             let Some(&c) = self.opening.get(self.asked) else { return false };
             self.asked += 1;
             let found = crate::bay::house_at(c);
-            if (found.is_some() || self.lot(c).0.is_none()) && !self.houses.contains(&found) {
+            if !self.houses.contains(&found) {
                 self.houses.push(found);
             }
         }
@@ -135,13 +133,16 @@ impl<'a> Owners<'a> {
 
     /// Whether what stands in a cell is of the same building. (Another's wall is not theirs, however it touches this one.)
     fn same(&mut self, c: [i32; 3]) -> bool {
-        let (lot, inside) = self.lot(c);
-        // (What a whole building has outside its lot is its own, whoever's lot is nearest.)
-        let house = if inside { None } else { crate::bay::house_at(c) };
-        match (lot, house) {
-            (_, Some(_)) | (None, None) => self.of_house(house),
-            (Some(lot), None) => self.lots.contains(&lot),
+        if let Some(lot) = self.lot(c) {
+            return self.lots.contains(&lot);
         }
+        let house = crate::bay::house_at(c);
+        // (Of no house and in no lot: nobody's, as the opening's own cells are, or what a building has over the pavement.)
+        if house.is_some() || self.lots.is_empty() {
+            return self.of_house(house);
+        }
+        let reaching = *self.reaching.entry([c[0], c[2]]).or_insert_with(|| breakup::building_out_to(c[0], c[2]));
+        reaching.is_some_and(|lot| self.lots.contains(&lot))
     }
 }
 
@@ -277,8 +278,7 @@ impl Bodies {
             }
             let Some((cells, drawn)) = (if holds || island.len() > ISLAND { None } else { self.island(&mut island, &gone, changed, owners, u) }) else {
                 if !holds {
-                    let (lo, hi) = bounds(island.iter().copied().chain(torn.loose.iter().flat_map(|b| [b.0, b.1])));
-                    torn.loose = Some((lo, hi));
+                    torn.loose.extend(island.iter().copied());
                 }
                 held.extend(island);
                 continue;
