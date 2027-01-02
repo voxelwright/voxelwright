@@ -90,6 +90,7 @@ fn sprint(walls: &[Run], mass: f32, heading: f32, pace: f32, steps: usize) -> Ra
     level(&mut bodies);
     let id = person(&mut bodies, [FIRST - 34, FLOOR + 3, LINE - 1], pace);
     bodies.ground.push(sorted(&[walls]), false, None);
+    ground::WORLDS_OWN.with(|n| n.set(bodies.ground.edits.len() as u32));
     assert!(bodies.smash(id, mass));
     run(&mut bodies, 1.0, id, [0.0; 3]);
     let from = spot(&bodies, id);
@@ -674,4 +675,163 @@ fn strength_that_was_taken_is_not_had_again() {
         ran.on(0.0, 1);
         assert!(ran.bodies.strength_of(i).is_some() || state == "limp", "{state}: and given anew it is there");
     }
+}
+
+/// A run through a wall that stands from before, with its tear or without, and some steps after the break.
+fn ruptured(walls: &[Run], tears: bool, more: usize) -> Ran {
+    let mut ran = sprint(walls, STRONG, 0.0, SPRINT, 1);
+    assert!(!tears || ran.bodies.rupture(ran.id, true));
+    while ran.bodies.smashed(ran.id) == 0 && ran.way.len() < 120 {
+        ran.on(0.0, 1);
+    }
+    ran.on(0.0, more);
+    ran
+}
+
+/// The cells of these that are gone, and the slabs: what flies or lies and is no crumb.
+fn gone(ran: &mut Ran, runs: &[Run]) -> Vec<[i32; 3]> {
+    runs.iter().flat_map(|r| (r.x0..r.x1).map(move |x| [x, r.y, r.z])).filter(|c| !ran.bodies.ground.solid(c[0], c[1], c[2])).collect()
+}
+fn slabs(ran: &Ran) -> Vec<&Body> {
+    ran.bodies.list.iter().filter(|b| b.id != ran.id && b.count > 27).collect()
+}
+
+/// The wall comes down round them, in no straight line, and big pieces of it fly. It costs them nothing, and the opening is in it.
+#[test]
+fn a_wall_tears_open_round_who_breaks_it() {
+    for (label, thick, stuff) in [("plaster", 2, PLASTER), ("wood", 3, WOOD), ("brick", 1, BRICK)] {
+        let walls = wall(FIRST, thick, stuff);
+        let (mut plain, mut torn) = (ruptured(&walls, false, 0), ruptured(&walls, true, 0));
+        let (cut, all) = (gone(&mut plain, &walls), gone(&mut torn, &walls));
+        assert!(cut.iter().all(|c| all.contains(c)), "{label}: the opening is as it was");
+        let wide = |y: i32| { let row = || all.iter().filter(move |c| c[1] == y).map(|c| c[2]); (row().min(), row().max()) };
+        let edges: std::collections::BTreeSet<_> = (FLOOR..FLOOR + 20).map(wide).collect();
+        let (lo, hi) = breach::bounds(all.iter().copied());
+        let (was_lo, was_hi) = breach::bounds(cut.iter().copied());
+        eprintln!("{label}: {} cells cut, {} gone; {}..{} wide was {}..{}, {} high was {}; {} outlines, slabs {:?}", cut.len(), all.len(), lo[2], hi[2], was_lo[2], was_hi[2], hi[1] - FLOOR + 1, was_hi[1] - FLOOR + 1, edges.len(), slabs(&torn).iter().map(|b| b.count).collect::<Vec<_>>());
+        assert!(lo[2] <= was_lo[2] - 2 && hi[2] >= was_hi[2] + 2 && hi[1] >= was_hi[1] + 2, "{label}: wider and higher");
+        assert!(lo[2] >= was_lo[2] - 8 && hi[2] <= was_hi[2] + 8 && hi[1] <= was_hi[1] + 9, "{label}: and no farther than that");
+        assert!(edges.len() > 5, "{label}: no straight edge: {edges:?}");
+        assert!(slabs(&plain).is_empty() && slabs(&torn).len() >= 3, "{label}: slabs fly");
+        plain.on(0.0, 60);
+        torn.on(0.0, 60);
+        let bits = |r: &Ran| r.way.iter().map(|(at, vel)| [*at, *vel].map(|v| v.map(f32::to_bits))).collect::<Vec<_>>();
+        for (k, (a, b)) in plain.way.iter().zip(&torn.way).enumerate() { if a != b { eprintln!("DBG step {k} of {}: {a:?} {b:?}", plain.way.len()); break; } }
+        eprintln!("DBG end {:?} {:?}", plain.way.last(), torn.way.last());
+        assert!(bits(&plain) == bits(&torn), "{label}: they run as they would have, to the bit");
+    }
+}
+
+/// What does not let them through by itself does not come down with what does.
+#[test]
+fn the_tear_ends_at_what_holds() {
+    let between = |r: &Run| !(LINE - 9..LINE + 9).contains(&r.z) || (LINE - 6..LINE + 6).contains(&r.z);
+    let beside = |stuff, thick: i32, wide: i32| [LINE - 6 - wide, LINE + 6].into_iter().flat_map(|z| block(FIRST..FIRST + thick, 30, z..z + wide, stuff)).collect::<Vec<_>>();
+    let charged: Vec<Run> = beside(PLASTER, 2, 2).into_iter().map(|r| Run { kind: r.kind | crate::kinds::CHARGED, ..r }).collect();
+    for (label, holds) in [("steel", beside(STEEL, 2, 1)), ("concrete", beside(CONCRETE, 2, 2)), ("a brick pier", beside(BRICK, 3, 3)), ("a stud", beside(WOOD, 2, 2)), ("charged", charged)] {
+        let plaster: Vec<Run> = wall(FIRST, 2, PLASTER).into_iter().filter(|r| between(r) || !holds.iter().any(|h| (h.y, h.z) == (r.y, r.z))).collect();
+        let whole: usize = holds.iter().map(|r| (r.x1 - r.x0) as usize).sum();
+        let mut ran = ruptured(&[&plaster[..], &holds].concat(), true, 120);
+        assert!(!gone(&mut ran, &plaster).is_empty(), "{label}: they came through");
+        assert_eq!(ran.stand(&holds), whole, "{label} stands whole");
+        let past = gone(&mut ran, &plaster).iter().filter(|c| (c[2] - LINE).abs() > 9).count();
+        assert_eq!(past, 0, "{label}: and so does what is behind it");
+    }
+}
+
+/// What a player put into a wall stays, even of the wall's own stuff.
+#[test]
+fn the_tear_spares_what_somebody_built() {
+    let (plaster, theirs) = (wall(FIRST, 2, PLASTER), block(FIRST..FIRST + 2, 30, LINE + 5..LINE + 20, PLASTER));
+    let mut ran = sprint(&plaster, STRONG, 0.0, SPRINT, 1);
+    ran.bodies.ground.push(sorted(&[&theirs]), true, None);
+    assert!(ran.bodies.rupture(ran.id, true));
+    ran.on(0.0, 120);
+    assert!(gone(&mut ran, &plaster).iter().any(|c| c[2] < LINE - 5), "the world's own side is torn");
+    assert_eq!(lost(&mut ran, &theirs), 0);
+}
+
+/// Nothing hangs in the air over the tear, and what lies there is not in the way back.
+#[test]
+fn after_the_tear_nothing_floats_and_the_way_back_is_open() {
+    let walls = [wall(FIRST, 2, PLASTER), wall(SECOND, 1, BRICK)].concat();
+    let mut ran = sprint(&walls, STRONG, 0.0, SPRINT, 1);
+    for _ in 0..240 {
+        ran.bodies.smash(ran.id, STRONG);
+        ran.bodies.rupture(ran.id, true);
+        ran.on(0.0, 1);
+    }
+    assert!(ran.end()[0] > SECOND as f32 + 20.0, "{:?}", ran.end());
+    assert!(ran.bodies.smash(ran.id, 0.0));
+    for k in 0..10 { eprintln!("DBG {k}: {:?}", slabs(&ran).iter().map(|b| (b.id, b.count, b.size, ran.bodies.origin.told(b.pos).map(|v| v.round()), b.vel.map(|v| v.round()))).collect::<Vec<_>>()); ran.rest(60); }
+    let lit: Vec<[i32;3]> = (FIRST-60..SECOND+80).flat_map(|x| (LINE-4..LINE+5).flat_map(move |z| (FLOOR..FLOOR+12).map(move |y| [x,y,z]))).filter(|c| ran.bodies.ground.kind(c[0],c[1],c[2])!=0).collect();
+    eprintln!("DBG in the lane {} {:?}", lit.len(), lit.iter().take(40).collect::<Vec<_>>());
+    // From the floor and the wall's ends on, what hangs together.
+    let mut left: std::collections::HashSet<[i32; 3]> = walls.iter().flat_map(|r| (r.x0..r.x1).map(move |x| [x, r.y, r.z])).filter(|c| ran.bodies.ground.solid(c[0], c[1], c[2])).collect();
+    let mut next: Vec<[i32; 3]> = left.iter().copied().filter(|c| c[1] == FLOOR).collect();
+    next.iter().for_each(|c| { left.remove(c); });
+    while let Some(c) = next.pop() {
+        for k in 0..6 {
+            let mut to = c;
+            to[k / 2] += if k % 2 == 0 { 1 } else { -1 };
+            if left.remove(&to) {
+                next.push(to);
+            }
+        }
+    }
+    assert!(left.is_empty(), "{} cells in the air: {:?}", left.len(), left.iter().take(5).collect::<Vec<_>>());
+    (ran.way, ran.air) = (Vec::new(), 0);
+    ran.on(std::f32::consts::PI, 420);
+    eprintln!("going back they stray {:.2} up, {:.2} aside, slowest {:.1}", ran.strays(1), ran.strays(2), ran.way.iter().skip(60).map(|w| -w.1[0]).fold(f32::MAX, f32::min));
+    assert!(ran.end()[0] < FIRST as f32 - 10.0 && ran.strays(1) < 1.5, "back before the first wall: {:?}", ran.end());
+}
+
+/// A fifth of a second after the break nothing of the tear is by them or between them and the camera (3.5 m behind, 0.6 m over).
+#[test]
+fn the_slabs_are_out_of_sight_in_a_fifth_of_a_second() {
+    for (label, thick, stuff) in [("plaster", 2, PLASTER), ("wood", 3, WOOD), ("brick", 1, BRICK)] {
+        let mut ran = ruptured(&wall(FIRST, thick, stuff), true, 0);
+        assert!(!slabs(&ran).is_empty(), "{label}");
+        for step in 1..90 {
+            ran.on(0.0, 1);
+            let me = the(&ran.bodies, ran.id).pos;
+            for b in slabs(&ran) {
+                let (off, eye) = (sub(b.pos, me), [-35.0, 6.0, 0.0]);
+                let gap = sub(off, scale(eye, (dot(off, eye) / dot(eye, eye)).clamp(0.0, 1.0)));
+                let near = dot(gap, gap).sqrt() - b.radius;
+                assert!(step < 24 || near > 0.0, "{label}, step {step}: a slab of {} cells comes {near:.1} near the line of sight", b.count);
+            }
+        }
+    }
+}
+
+/// However many walls they run through, no more slabs are about than a phone's world bears.
+#[test]
+fn there_are_never_more_slabs_than_the_most() {
+    let walls: Vec<Run> = (0..8).flat_map(|k| wall(FIRST + 12 * k, 1, PLASTER)).collect();
+    let mut ran = sprint(&walls, 20_000.0, 0.0, SPRINT, 1);
+    let mut most = 0;
+    while ran.end()[0] < (FIRST + 100) as f32 && ran.way.len() < 400 {
+        assert!(ran.bodies.rupture(ran.id, true));
+        let before = ran.bodies.slabs_about();
+        ran.on(0.0, 1);
+        let now = ran.bodies.slabs_about();
+        assert!(now <= before + 6, "{} out of one wall", now - before);
+        most = most.max(now);
+    }
+    eprintln!("{most} slabs at the most");
+    assert!(most > 6 && most <= breach::SLABS_IN_ALL, "{most}");
+}
+
+/// It goes with the strength it was told with, and only who has some is asked.
+#[test]
+fn a_tear_is_asked_for_with_every_strength() {
+    let walls = wall(FIRST, 2, PLASTER);
+    let mut plain = ruptured(&walls, false, 1);
+    let cut = gone(&mut plain, &walls).len();
+    let mut ran = sprint(&walls, STRONG, 0.0, SPRINT, 1);
+    assert!(ran.bodies.rupture(ran.id, true) && ran.bodies.smash(ran.id, STRONG), "given anew, it is without");
+    ran.on(0.0, 120);
+    assert_eq!(gone(&mut ran, &walls).len(), cut);
+    assert!(ran.bodies.smash(ran.id, 0.0) && !ran.bodies.rupture(ran.id, true) && !ran.bodies.rupture(9999, true));
 }

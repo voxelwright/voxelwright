@@ -89,6 +89,11 @@ impl BlastPatch {
 /// Who changed a cell (`changed_by`).
 pub(super) const BUILT: u8 = 1;
 pub(super) const GIVEN: u8 = 2;
+#[cfg(test)]
+thread_local! {
+    /// So many of the first edits are a test's town and nobody's work (`changed_by`).
+    pub(super) static WORLDS_OWN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 
 impl Ground {
     /// Conservative overlay invalidation. A fitted front must yield to the
@@ -148,6 +153,8 @@ impl Ground {
         }
         near.sort_unstable();
         near.dedup();
+        #[cfg(test)]
+        near.retain(|&i| i >= WORLDS_OWN.with(|n| n.get()));
         for i in near {
             let by = if self.edit_roles[i as usize] == EditRole::Ordinary { BUILT } else { GIVEN };
             match &self.edits[i as usize] {
