@@ -159,6 +159,8 @@ export function emitToldDustEffects(
   debris: Crumbs,
   smoke: Puffs,
   fell: FellStats,
+  _struck?: Told['struck'],
+  _rupture?: boolean,
 ): void {
   const hulks = alive.chunks().filter(chunk => chunk.cutKind === 4)
   let impactPuffs = 0

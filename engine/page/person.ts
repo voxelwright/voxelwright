@@ -321,6 +321,11 @@ export interface Me {
   /** Whether the player holds a powered run now (local-strike.ts). At a run their line is then their own: they are led round nothing, and no move
    *  starts that was not asked for. The core decides what gives way and what stops them. Null is as if they never did. */
   powered: (() => boolean) | null
+  /** What the figure and the eye are told of a powered run (`Person.barge`). Looked for once a frame. Undefined from the moment the run ends. */
+  readonly barge: Person['barge']
+  /** Who knows of that (local-strike.ts, only with `?rupture=1`): whether the run goes on, and what is ahead of `feet` at `speed` (cells a second
+   *  of the world), `dt` seconds of the world after the last look. Null, and nobody is told of any. */
+  barging: { on(): boolean; look(dt: number, feet: readonly number[], speed: readonly number[], yaw: number): Person['barge'] } | null
   /** The recordings the figure it has can climb by (#2498, traverse.ts): none, and Space only jumps. */
   takes: () => Takes
   /** How often a shoe of the drawn figure has come down: a footstep is heard as one does. NaN where nothing says, and steps are by the way gone. */
@@ -511,6 +516,8 @@ export function person(o: {
   let spawnRetryMs = 2500
   let footPushOut: Me['footPushOut'] = null
   let wayRound: Me['wayRound'] = null, powered: Me['powered'] = null, ownLine = false
+  let barging: Me['barging'] = null, barge: Person['barge']
+  const bargeNow = () => barging?.on() ? barge : barge = undefined
   const footPushScratch: [number, number, number] = [0, 0, 0]
   let lastFootPushKickAt = 0, hasPrevFoot = false, prevFootX = 0, prevFootZ = 0, estFootVx = 0, estFootVz = 0
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
@@ -603,6 +610,7 @@ export function person(o: {
     shown.down = lying
     shown.ragdollPose = undefined
     shown.inCabin = undefined
+    shown.barge = undefined
     const wasAsked = shown.nearEye !== undefined
     shown.nearEye = undefined
     if (on && tumble) {
@@ -719,6 +727,7 @@ export function person(o: {
     if (!wasAsked || Math.hypot(shown.at[0] - nearAt[0], shown.at[1] - nearAt[1], shown.at[2] - nearAt[2]) > LEAPT) forgetNear()
     for (let a = 0; a < 3; a++) nearAt[a] = shown.at[a]
     shown.sheltered = shelteredAt(shown.at)
+    shown.barge = bargeNow()
     return [shown]
   })
   // What it has on: a rule's look and the thing picked up by its hand. Rebuild when either changes.
@@ -1298,6 +1307,9 @@ export function person(o: {
       o.send({ place: { id, at: to, rot: [0, -Math.sin(heading / 2), 0, Math.cos(heading / 2)] } })
       o.wake()
     },
+    get barge() { return bargeNow() },
+    get barging() { return barging },
+    set barging(port) { barging = port; barge = undefined },
     get powered() { return powered },
     set powered(fn) { powered = fn },
     get wayRound() { return wayRound },
@@ -1422,6 +1434,7 @@ export function person(o: {
     frame(dt) {
       const requested = request
       request = null
+      barge = undefined
       if (!on) return false
       const footY = feet()?.at[1]
       if (footY !== undefined) { if (!off || swim.wet) leftY = peakY = footY; else if (footY > peakY) peakY = footY }
@@ -1775,6 +1788,8 @@ export function person(o: {
         crouchBlend += ((crouching ? 1 : 0) - crouchBlend) * (1 - Math.exp(-dt * 14))
         if (!crouching && crouchBlend < 1e-3) crouchBlend = 0
         shown.at = f.at
+        // (Before the eye and the figure, which both read it: once a frame, for both.)
+        if (barging?.on()) barge = barging.look(dt * scale, f.at, carried ? carried.vel : feltAt, heading + Math.PI / 2)
         // The eye: in the head, or behind and above it, the height eased so that a kerb is not a jolt.
         // The eye's frame comes round to the body's over a fifth of a second: at once, the world snapped a quarter turn.
         const same = tilt[0] * frame[0] + tilt[1] * frame[1] + tilt[2] * frame[2] + tilt[3] * frame[3] < 0 ? -1 : 1, ease = 1 - Math.exp(-dt * 9)

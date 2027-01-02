@@ -5,7 +5,8 @@ import { EVENT_BANNER_SLOT, eventBannerView, renderEventBanner, type EventBanner
 import type { Input, Mode } from '../../../../../engine/page/input.ts'
 import type { Core } from '../../../../../engine/page/main/types.ts'
 import { passiveMode } from '../../../../../engine/page/passive.ts'
-import type { Me } from '../../../../../engine/page/person.ts'
+import { BODY, type Me } from '../../../../../engine/page/person.ts'
+import { traceWorldRay } from '../../../../../engine/page/ray-hit.ts'
 import type { Told } from '../../../../../engine/page/told.ts'
 import { poweredStrike, SUSTAINED_MASS } from '../../../../../kits/combat/powered-strike.ts'
 
@@ -15,7 +16,7 @@ export type Strike = (at: readonly [number, number, number], radius?: number, sp
 
 type Live = Pick<Told['live'][number], 'id' | 'feet' | 'speed' | 'aloft'>
 export interface StrikePort {
-  localStrike?: Pick<ReturnType<typeof localStrike>, 'wantsStep' | 'step' | 'smash' | 'reset' | 'cancel'>
+  localStrike?: Pick<ReturnType<typeof localStrike>, 'wantsStep' | 'step' | 'smash' | 'reset' | 'cancel'> & { readonly rupture?: boolean }
   /** Ends the pose an arrival left the player in (homecoming.ts), if they are still in it and have no phone open. */
   rise?: () => void
 }
@@ -70,6 +71,31 @@ export function strikeHud(notices: HTMLElement, tool: ReturnType<typeof localStr
   }
 }
 
+/** How far ahead a runner is told of what they come to, in seconds at the speed they go. */
+const AHEAD = 0.4
+// Cells over the feet, both counted: what a body runs into (more than its legs step up, to its top), and its shoulders.
+const LEGS = 5, TOP = 16, SHOULDERS: readonly [number, number] = [11, 15]
+/** From the feet to the front of the body (cells), and how near that to a face is against it. */
+const FRONT = BODY[0] / 2, AGAINST = 0.5
+/** Slower than this (cells a second) their way is the one they face: pressed to a wall a body only trembles. */
+const STILL = 5
+
+/**
+ * What stands in the way of a runner: `reach` and `gap` of `Person.barge`. One line of columns along the way they go, as far as
+ * AHEAD takes them, in the world the page has. Loose pieces, cars and people are not in it. It guesses nothing about what will give.
+ */
+export function wayAhead(stops: (x: number, y: number, z: number) => number, feet: readonly number[], speed: readonly number[], yaw: number) {
+  const pace = Math.hypot(speed[0], speed[2]), way = pace < STILL ? [Math.sin(yaw), 0, -Math.cos(yaw)] : [speed[0], 0, speed[2]]
+  const floor = Math.floor(feet[1] + 0.5), from = [feet[0], floor, feet[2]]
+  const face = (far: number, low: number, high: number) => traceWorldRay(from, way, far, {
+    worldKind(x, _y, z) { for (let up = low; up <= high; up++) if (stops(x, floor + up, z)) return 1; return 0 },
+  })?.dist ?? null
+  const far = FRONT + Math.max(AGAINST, pace * AHEAD), gap = face(far, ...SHOULDERS)
+  // (Only what is lower or higher than the shoulders, and nearer.)
+  const most = gap ?? far, low = face(most, LEGS, SHOULDERS[0] - 1), high = face(low ?? most, SHOULDERS[1] + 1, TOP), first = high ?? low ?? gap
+  return { gap, reach: first === null ? null : first <= FRONT + AGAINST ? 0 : (first - FRONT) / pace }
+}
+
 export function localStrike(
   controls: Pick<Input, 'push' | 'live' | 'movementBlocked'>, me: Me,
   core: Pick<Core, 'world_kind' | 'world_stops'>,
@@ -85,6 +111,8 @@ export function localStrike(
     bodies_blast(x, y, z, radius) { strike([x, y, z], radius, false, POWERED_STRIKE); return 0 },
   })
   let leave: (() => void) | null = null
+  // The run they are in (`Person.barge`): which one, what they broke in it, and seconds of the world since. Of a break no frame has shown yet: -1.
+  let run = 0, broke = 0, since: number | null = null
   let grounded = 0, owner = 0, pressed = false, pending = false, thrown = 0
   let result: { id: number; view: EventBannerView; leftMs: number; shown: boolean } | null = null
   const cancel = () => {
@@ -121,12 +149,20 @@ export function localStrike(
   const lost = () => owner !== me.id || !allowed() || advance.carried() && me.thrown !== thrown
   // (Through a step down too, while no strength is sent: a vault begun in it would end the hold.)
   me.powered = () => !!owner && pressed && advance.carried()
+  if (rupture) me.barging = {
+    on: () => !!owner && pressed && advance.carried() && !lost(),
+    look(dt, feet, speed, yaw) {
+      if (since !== null) since = since < 0 ? 0 : since + dt
+      return { run, ...wayAhead((x, y, z) => core.world_stops?.(x, y, z) ?? 0, feet, speed, yaw), broke, since }
+    },
+  }
   const wantsStep = () => {
     if (owner && lost()) cancel()
     return !!owner
   }
   return {
     tool: { name: 'Powered Strike', use: () => null },
+    rupture,
     feedback(gapMs: number) {
       // Only the brief result ages on HUD frames. Neither the hold nor
       // the contact window advances until the mover replies.
@@ -177,7 +213,9 @@ export function localStrike(
       // when the button already came up between two physics replies.
       if (pending && !pressed) advance(dt, true, runner)
       pending = false
-      const event = advance(dt, pressed, runner)
+      const ran = advance.carried(), event = advance(dt, pressed, runner)
+      if (!ran && advance.carried()) { run++; broke = 0; since = null }
+      else if (ran && smashed) { broke += smashed; since = -1 }
       if (!event) return
       cancel()
       // (A run that went through has shown it. It is no second strike.)
