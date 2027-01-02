@@ -797,6 +797,23 @@ fn the_tear_spares_what_somebody_built() {
     assert_eq!(lost(&mut ran, &theirs), 0);
 }
 
+/// The cells of these that stand and hang together with none of them on the floor.
+fn adrift(ran: &mut Ran, walls: &[Run]) -> std::collections::HashSet<[i32; 3]> {
+    let mut left: std::collections::HashSet<[i32; 3]> = walls.iter().flat_map(|r| (r.x0..r.x1).map(move |x| [x, r.y, r.z])).filter(|c| ran.bodies.ground.solid(c[0], c[1], c[2])).collect();
+    let mut next: Vec<[i32; 3]> = left.iter().copied().filter(|c| c[1] == FLOOR).collect();
+    next.iter().for_each(|c| { left.remove(c); });
+    while let Some(c) = next.pop() {
+        for k in 0..6 {
+            let mut to = c;
+            to[k / 2] += if k % 2 == 0 { 1 } else { -1 };
+            if left.remove(&to) {
+                next.push(to);
+            }
+        }
+    }
+    left
+}
+
 /// Nothing hangs in the air over the tear, and what lies there is not in the way back.
 #[test]
 fn after_the_tear_nothing_floats_and_the_way_back_is_open() {
@@ -810,19 +827,7 @@ fn after_the_tear_nothing_floats_and_the_way_back_is_open() {
     assert!(ran.end()[0] > SECOND as f32 + 20.0, "{:?}", ran.end());
     assert!(ran.bodies.smash(ran.id, 0.0));
     ran.rest(600);
-    // From the floor and the wall's ends on, what hangs together.
-    let mut left: std::collections::HashSet<[i32; 3]> = walls.iter().flat_map(|r| (r.x0..r.x1).map(move |x| [x, r.y, r.z])).filter(|c| ran.bodies.ground.solid(c[0], c[1], c[2])).collect();
-    let mut next: Vec<[i32; 3]> = left.iter().copied().filter(|c| c[1] == FLOOR).collect();
-    next.iter().for_each(|c| { left.remove(c); });
-    while let Some(c) = next.pop() {
-        for k in 0..6 {
-            let mut to = c;
-            to[k / 2] += if k % 2 == 0 { 1 } else { -1 };
-            if left.remove(&to) {
-                next.push(to);
-            }
-        }
-    }
+    let left = adrift(&mut ran, &walls);
     assert!(left.is_empty(), "{} cells in the air: {:?}", left.len(), left.iter().take(5).collect::<Vec<_>>());
     (ran.way, ran.air) = (Vec::new(), 0);
     ran.on(std::f32::consts::PI, 420);
@@ -901,14 +906,95 @@ fn a_break_with_a_tear_is_told_once() {
     assert!(plain == torn, "{plain:?} {torn:?}");
 }
 
-/// What hung there on its own before the break, and not over the tear, hangs there after it: only what the tear held is asked.
+/// What hung there on its own before the break, and not over the tear, hangs there after it: a table's top by a shopfront fell
+/// when as much was asked before the wall and behind it as the tear is wide.
 #[test]
 fn what_hung_before_a_torn_wall_still_hangs() {
+    for x in (0..7).map(|k| FIRST + 32 * k) {
+        let walls = wall(x, 2, PLASTER);
+        let shelf = above(block(x - 13..x - 10, 14, LINE + 8..LINE + 12, WOOD), 12);
+        let mut ran = ruptured(&[walls.clone(), shelf.clone()].concat(), true, 120);
+        assert!(gone(&mut ran, &walls).len() > 250, "{x}: the wall is torn");
+        assert_eq!(ran.stand(&shelf), 24, "{x}");
+    }
+}
+
+/// The road under a torn wall stays whole, also while the support of something else is still being asked. It is two cells thick
+/// and lies on nothing: asked as far under the tear as round it, it was found to carry too little, and a hole fell into it.
+#[test]
+fn the_road_under_a_torn_wall_stays() {
+    for (x, busy) in (0..7).flat_map(|k| [(FIRST + 32 * k, false), (FIRST + 32 * k, true)]) {
+        let road: Vec<Run> = (FLOOR - 2..FLOOR).flat_map(|y| (LINE - 40..LINE + 40).map(move |z| Run { x0: x - 40, x1: x + 60, y, z, kind: 0 })).collect();
+        let walls = wall(x, 2, PLASTER);
+        let mut ran = sprint(&walls, STRONG, 0.0, SPRINT, 1);
+        assert!(ran.bodies.rupture(ran.id, true));
+        while ran.bodies.smashed(ran.id) == 0 && ran.way.len() < 400 {
+            if busy && ran.bodies.support_jobs.is_empty() {
+                ran.bodies.release_box_below([x + 400, FLOOR + 40, LINE], 0, [96, 96, 96], 48, 0);
+                assert!(!ran.bodies.support_jobs.is_empty(), "it waits");
+            }
+            ran.on(0.0, 1);
+        }
+        ran.on(0.0, 120);
+        assert!(gone(&mut ran, &walls).len() > 250, "{x}: the wall is torn");
+        assert_eq!(ran.stand(&road), 100 * 2 * 80, "{x}, busy {busy}");
+        assert!(ran.end()[0] > x as f32 + 20.0 && ran.strays(1) < 1.0, "{x}, busy {busy}: {:?}", ran.end());
+    }
+}
+
+/// A slab that flies into something does not break it, as a falling piece of a building would: it has been broken out itself.
+/// (It is made heavier and faster here than any is thrown, or it would break nothing either way.)
+#[test]
+fn a_slab_breaks_nothing_it_flies_into() {
+    let far = block(FIRST + 40..FIRST + 42, 30, LINE - 40..LINE + 40, PLASTER);
+    let mut ran = ruptured(&[wall(FIRST, 2, PLASTER), far.clone()].concat(), true, 0);
+    let breaks = ran.bodies.crushes;
+    let by = ran.id;
+    let slab = ran.bodies.list.iter_mut().filter(|b| b.id != by).max_by_key(|b| b.count).unwrap();
+    assert!(slab.count >= 60, "{}", slab.count);
+    (slab.pos[2], slab.vel, slab.spin, slab.inv_mass) = (slab.pos[2] + 8.0, [150.0, 0.0, 0.0], [0.0; 3], 1.0 / 300.0);
+    ran.rest(60);
+    assert_eq!(lost(&mut ran, &far), 0);
+    assert_eq!(ran.bodies.crushes, breaks);
+}
+
+/// A slab they have just broken out is nothing to stand on, even one that lies under their feet and is heavier than they are.
+#[test]
+fn a_slab_of_their_own_lifts_nobody() {
     let walls = wall(FIRST, 2, PLASTER);
-    let shelf = above(block(FIRST - 17..FIRST - 14, 14, LINE + 8..LINE + 12, WOOD), 12);
-    let mut ran = ruptured(&[walls.clone(), shelf.clone()].concat(), true, 120);
-    assert!(gone(&mut ran, &walls).len() > 250, "the wall is torn");
-    assert_eq!(ran.stand(&shelf), 24);
+    let (mut plain, mut torn) = (ruptured(&walls, false, 20), ruptured(&walls, true, 20));
+    let (me, by) = (the(&torn.bodies, torn.id).pos, torn.id);
+    let slab = torn.bodies.list.iter_mut().filter(|b| b.id != by).max_by_key(|b| b.count).unwrap();
+    (slab.pos, slab.vel, slab.spin, slab.inv_mass) = ([me[0] + 8.0, me[1] - 6.0, me[2]], [0.0; 3], [0.0; 3], 1.0 / 300.0);
+    plain.on(0.0, 60);
+    torn.on(0.0, 60);
+    assert_eq!(torn.strays(1), plain.strays(1));
+}
+
+/// A piece of the wall that the tear leaves on nothing goes with it, in the same step: here the wall stands on a foot as wide as
+/// they are, and the rest of it hangs on that.
+/// (No wider: what reaches the edge of the box in which support is asked is taken for held, with a tear or without.)
+#[test]
+fn what_the_tear_leaves_on_nothing_goes_with_it() {
+    for x in (0..7).map(|k| FIRST + 32 * k) {
+        let walls: Vec<Run> = block(x..x + 2, 24, LINE - 12..LINE + 12, PLASTER).into_iter().filter(|r| r.y >= FLOOR + 3 || (LINE - 3..LINE + 3).contains(&r.z)).collect();
+        let mut ran = ruptured(&walls, true, 0);
+        assert_eq!(adrift(&mut ran, &walls).len(), 0, "{x}");
+    }
+}
+
+/// Leaves that somebody put on a wall keep the wall behind them, though they stop nobody.
+#[test]
+fn the_tear_spares_a_wall_that_somebody_planted() {
+    let walls = wall(FIRST, 2, PLASTER);
+    let ivy: Vec<Run> = block(FIRST + 2..FIRST + 3, 20, LINE + 5..LINE + 8, LEAVES);
+    let mut ran = sprint(&walls, STRONG, 0.0, SPRINT, 1);
+    ran.bodies.ground.push(sorted(&[&ivy]), false, None);
+    assert!(ran.bodies.rupture(ran.id, true));
+    ran.on(0.0, 120);
+    let (all, behind) = (gone(&mut ran, &walls), |c: &[i32; 3]| c[1] < FLOOR + 20 && (LINE + 5..LINE + 8).contains(&c[2]));
+    assert!(all.len() > 250, "torn all the same: {}", all.len());
+    assert_eq!(all.iter().filter(|c| behind(c)).count(), 0);
 }
 
 /// And what it did hold comes down: a beam that lay on the wall over the tear.
