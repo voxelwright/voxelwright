@@ -298,11 +298,10 @@ pub(super) fn build_colored_contact_batches(
     }
     if world_count > 0 {
         for bucket in color_buckets.iter_mut().take(max_c) {
-            let chunks = bucket.chunks_exact(4);
-            let rem = chunks.remainder();
+            let (chunks, rem) = bucket.as_chunks::<4>();
             for ch in chunks {
                 world_batches.push(pack_world_batch4(
-                    [ch[0], ch[1], ch[2], ch[3]],
+                    *ch,
                     touches,
                     ways,
                     inv_weights,
@@ -348,11 +347,10 @@ pub(super) fn build_colored_contact_batches(
     }
     if bb_count > 0 {
         for bucket in color_buckets.iter_mut().take(max_bb_c) {
-            let chunks = bucket.chunks_exact(4);
-            let rem = chunks.remainder();
+            let (chunks, rem) = bucket.as_chunks::<4>();
             for ch in chunks {
                 pair_batches.push(pack_contact_batch4(
-                    [ch[0], ch[1], ch[2], ch[3]],
+                    *ch,
                     touches,
                     ways,
                     inv_weights,

@@ -1386,7 +1386,7 @@ fn fallen_fascia_survives_reload_and_fittings_are_bounded_and_indexed() {
     assert!(n1 > 0);
     let mut found_fallen = false;
     let words = unsafe { std::slice::from_raw_parts(crate::fittings::told(), n1 * crate::fittings::FITTING_STRIDE) };
-    for chunk in words.chunks_exact(crate::fittings::FITTING_STRIDE) {
+    for chunk in words.as_chunks::<{ crate::fittings::FITTING_STRIDE }>().0 {
         if chunk[0] as u32 == first_id {
             let flags = ((chunk[1] as u32) >> 24) as u8;
             assert_ne!(flags & crate::fittings::FLAG_FALLEN, 0, "fallen fascia came back standing after identical reload");
@@ -1428,7 +1428,7 @@ fn fallen_fascia_survives_reload_and_fittings_are_bounded_and_indexed() {
     assert!(n_ret > 0, "returning to house 0 must re-register its unloaded fittings");
     let words_ret = unsafe { std::slice::from_raw_parts(crate::fittings::told(), n_ret * crate::fittings::FITTING_STRIDE) };
     let mut ret_fallen = false;
-    for chunk in words_ret.chunks_exact(crate::fittings::FITTING_STRIDE) {
+    for chunk in words_ret.as_chunks::<{ crate::fittings::FITTING_STRIDE }>().0 {
         if chunk[0] as u32 == first_id {
             let flags = ((chunk[1] as u32) >> 24) as u8;
             assert_ne!(flags & crate::fittings::FLAG_FALLEN, 0, "fallen fascia lost damage after unload+reload");

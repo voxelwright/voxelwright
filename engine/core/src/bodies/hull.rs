@@ -511,12 +511,10 @@ pub(super) fn meet(
         let [r0, r1, r2] = boxed.ways;
         let outer = own.outer_points();
         let mut test_slice = |pts: &[V]| {
-            let chunks = pts.chunks_exact(4);
-            let rem = chunks.remainder();
-            for chunk in chunks {
-                let arr = [chunk[0], chunk[1], chunk[2], chunk[3]];
+            let (chunks, rem) = pts.as_chunks::<4>();
+            for arr in chunks {
                 let (mut mask, froms, locals) = crate::simd::hull_points_filter_4(
-                    apart, other_r2, r0, r1, r2, theirs.mid, theirs.half, &arr,
+                    apart, other_r2, r0, r1, r2, theirs.mid, theirs.half, arr,
                 );
                 while mask != 0 {
                     let lane = mask.trailing_zeros() as usize;
@@ -875,12 +873,10 @@ pub(super) fn meet_body(veh: &Body, hull: &Hull, other: &Body, veh_is_first: boo
     let outer = own_other.outer_points();
     let mid_arr = [own_other.mid];
     let mut test_slice = |pts: &[V]| {
-        let chunks = pts.chunks_exact(4);
-        let rem = chunks.remainder();
-        for chunk in chunks {
-            let arr = [chunk[0], chunk[1], chunk[2], chunk[3]];
+        let (chunks, rem) = pts.as_chunks::<4>();
+        for arr in chunks {
             let (mut mask, froms, locals) = crate::simd::hull_points_filter_4(
-                apart, veh_r2, r0, r1, r2, hull.mid, hull.half, &arr,
+                apart, veh_r2, r0, r1, r2, hull.mid, hull.half, arr,
             );
             while mask != 0 {
                 let lane = mask.trailing_zeros() as usize;

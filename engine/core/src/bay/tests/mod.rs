@@ -2574,7 +2574,7 @@ fn a_measured_walk_cuts_through_short_asphalt_returns_on_an_open_bank() {
     reset();
     let mut raw = pack();
     let cover = 64 + 65 * 65 * 2 + 128 * 128 * 2;
-    for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+    for (i, row) in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let y = 100
             + i % 65
             + match i / 65 {
@@ -2655,7 +2655,7 @@ fn a_measured_walk_cuts_through_short_asphalt_returns_on_an_open_bank() {
 #[test]
 fn a_cut_bank_retains_its_slope_behind_a_level_footway() {
     let mut raw = pack();
-    for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+    for (i, row) in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let bank = ((i / 65).saturating_sub(8) * 6).min(28);
         row.copy_from_slice(&((100 + i % 65 + bank) as i16).to_le_bytes());
     }
@@ -2695,7 +2695,7 @@ fn opposite_roads_on_a_steep_planted_median_keep_their_own_kerbs() {
     reset();
     let mut raw = pack();
     let cover = 64 + 65 * 65 * 2 + 128 * 128 * 2;
-    for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+    for (i, row) in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let y = 100 + i % 65 + match i / 65 { 0..=9 => 0, 10 => 5, 11 => 13, 12 => 25, _ => 39 };
         row.copy_from_slice(&(y as i16).to_le_bytes());
     }
@@ -2734,7 +2734,7 @@ fn two_full_width_walks_on_a_concrete_median_do_not_ramp_between_lanes() {
     reset();
     let mut raw = pack();
     let cover = 64 + 65 * 65 * 2 + 128 * 128 * 2;
-    for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+    for (i, row) in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<2>().0.iter_mut().enumerate() {
         // The bare-earth grid spans 2.4 m of relief in the middle
         // of a 3.4 m paved divider. Both streets climb at 10%.
         let y = 100 + i % 65 + match i / 65 { 0..=10 => 0, 11 => 3, 12 => 20, _ => 24 };
@@ -2782,7 +2782,7 @@ fn a_split_level_median_keeps_two_lanes_and_one_retaining_face() {
     reset();
     let mut raw = pack();
     let cover = 64 + 65 * 65 * 2 + 128 * 128 * 2;
-    for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+    for (i, row) in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<2>().0.iter_mut().enumerate() {
         // The 1 m grid samples halfway down the real concrete divider.
         let y = 100 + i % 65 + match i / 65 { 0..=9 => 14, 10 => 11, 11 => 3, _ => 0 };
         row.copy_from_slice(&(y as i16).to_le_bytes());
@@ -2853,7 +2853,7 @@ fn a_pavement_spanning_a_bank_reads_the_same_gutter_on_both_tiles() {
     assert_eq!(take_kerbs(&edges), 1);
     let mut raw = pack();
     let y = |x: usize, z: usize| (100 + x + if z >= 64 { 12 } else { 0 }) as i16;
-    for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+    for (i, row) in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<2>().0.iter_mut().enumerate() {
         row.copy_from_slice(&y(i % 65, i / 65).to_le_bytes());
     }
     STATE.with(|s| *s.room.borrow_mut() = raw);

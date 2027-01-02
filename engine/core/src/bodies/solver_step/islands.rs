@@ -737,8 +737,7 @@ impl Bodies {
                         sc.body_dtheta[m] = dtheta;
                     }
                     if substeps > 1 {
-                        let chunks = isl_touches.chunks_exact(4);
-                        let rem = chunks.remainder();
+                        let (chunks, rem) = isl_touches.as_chunks::<4>();
                         for ch in chunks {
                             let t0 = &self.touches[ch[0]];
                             let t1 = &self.touches[ch[1]];

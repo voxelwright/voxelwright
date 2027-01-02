@@ -821,7 +821,7 @@ impl PlaceRules {
             return;
         }
         for bounds in &mut self.cleared_lots {
-            for pair in bounds.chunks_exact_mut(2) {
+            for pair in bounds.as_chunks_mut::<2>().0 {
                 pair[0] = pair[0].saturating_sub(origin_x);
                 pair[1] = pair[1].saturating_sub(origin_z);
             }

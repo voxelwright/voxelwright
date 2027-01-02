@@ -388,8 +388,7 @@ fn count_nonzero(cells: &[Kind]) -> usize {
         let zero = u16x8_splat(0);
         let one = u16x8_splat(1);
         let mut total = 0usize;
-        let chunks = cells.chunks_exact(8);
-        let rem = chunks.remainder();
+        let (chunks, rem) = cells.as_chunks::<8>();
         // Accumulate into a u16x8 lane counter in batches of up to 32768 chunks to avoid u16 overflow.
         let mut ptr = cells.as_ptr();
         let mut left = chunks.len();
