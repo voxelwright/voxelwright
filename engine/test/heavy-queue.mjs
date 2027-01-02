@@ -4,7 +4,7 @@
 //   node test/heavy-queue.mjs
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,7 +16,7 @@ import { isDeepStrictEqual } from 'node:util'
 const OUTER = /^(?:VW_DATA_ROOT$|VW_HEAVY_|VW_WORKBENCH_|ENGINE_TURN|ENGINE_QUIET|ENGINE_GPU$|ENGINE_IGPU_TURNS$)/
 const scrub = () => { for (const k of Object.keys(process.env)) if (OUTER.test(k)) delete process.env[k] }
 scrub()
-const { DATA_ROOT, blockedReadyBehind, classifyGpuTurns, explainWait, findJobOverlaps, findWindowOverlaps, formatOutsideGpu, formatOutsideQueue, formatWhere, mayStart, outsideGpuNote, outsideGpuProcs, outsideNoiseNote, outsideQueueProcs, parseDurationMs, parseTimeMs, ramBudget, ramCommandKey, ramHistoryMb, ramOverReserveAdvice, readLoad1m, readProcSnapshot, submitBudgetAdvice, submitRamAdvice, submitVramAdvice, summarizeQueueStats, treeRamMb } = await import('../heavy.ts')
+const { DATA_ROOT, blockedReadyBehind, classifyGpuTurns, cleanJobTmp, explainWait, findJobOverlaps, findWindowOverlaps, formatOutsideGpu, formatOutsideQueue, formatWhere, mayStart, outsideGpuNote, outsideGpuProcs, outsideNoiseNote, outsideQueueProcs, parseDurationMs, parseTimeMs, ramBudget, ramCommandKey, ramHistoryMb, ramOverReserveAdvice, readLoad1m, readProcSnapshot, submitBudgetAdvice, submitRamAdvice, submitVramAdvice, summarizeQueueStats, treeRamMb } = await import('../heavy.ts')
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.ts')
@@ -1102,6 +1102,113 @@ try {
     check(slow.code === 124 && /wait again/.test(slow.stdout) && existsSync(join(dir, 'tickets', `${id}.json`)), `cpu --max hands back with 124 while the job goes on (exit ${slow.code})`)
     const later = heavy(env, ['wait', id])
     check(later.code === 0 && later.stdout.includes('\nslept\n'), `and it can be waited for by its id (exit ${later.code})`)
+  }
+
+  // ── A failed job's *.log files stay in its temp folder, and nothing else does (#3004: a 20-minute check run printed where a failed check's output was, and it was deleted) ──
+  {
+    const { home } = fresh(); homes.push(home)
+    const filled = (name, files) => { const tmp = join(home, name); mkdirSync(tmp); for (const [file, text] of Object.entries(files)) writeFileSync(join(tmp, file), text); return tmp }
+    // (A heavy.ts without it fails these and not the whole run.)
+    const cleaned = (tmp, keep) => { try { return cleanJobTmp(tmp, keep) } catch (e) { return e.message } }
+    const left = (tmp) => { try { return readdirSync(tmp).sort() } catch { return null } }
+
+    const done = filled('done', { 'a.log': 'a' })
+    check(isDeepStrictEqual(cleaned(done, false), []) && !existsSync(done), 'without keepLogs the whole folder goes, its logs too')
+
+    const outside = filled('outside', { 'target.log': 'mine', 'scratch': 'mine' })
+    const mixed = filled('mixed', { 'b.log': 'b', 'a.log': 'a', 'empty.log': '', 'x.tmp': 'x', 'a.log.gz': 'x' })
+    for (const dir of ['profile', 'dir.log']) { mkdirSync(join(mixed, dir)); writeFileSync(join(mixed, dir, 'nested.log'), 'nested') }
+    symlinkSync(join(outside, 'target.log'), join(mixed, 'evil.log')); symlinkSync(outside, join(mixed, 'evil-dir.log')); symlinkSync(join(home, 'nowhere'), join(mixed, 'dangling.log'))
+    spawnSync('mkfifo', [join(mixed, 'pipe.log')])
+    const names = cleaned(mixed, true)
+    check(isDeepStrictEqual(names, ['a.log', 'b.log']) && isDeepStrictEqual(left(mixed), names) && readFileSync(join(mixed, 'a.log'), 'utf8') === 'a', `with it, the plain *.log files that say something stay as they are, and folders, links, pipes, empty logs and other files go (${JSON.stringify(left(mixed))})`)
+    check(isDeepStrictEqual(left(outside), ['scratch', 'target.log']) && readFileSync(join(outside, 'target.log'), 'utf8') === 'mine', 'and what the links led to is untouched')
+
+    const linked = join(home, 'linked'); symlinkSync(outside, linked)
+    check(isDeepStrictEqual(cleaned(linked, true), []) && !lstatSync(linked, { throwIfNoEntry: false }) && left(outside)?.length === 2, 'a link in the place of the folder goes, not what is in the folder it leads to')
+
+    const MB = 1024 * 1024, long = filled('long', { 'long.log': `first${'x'.repeat(9 * MB)}last`, 'whole.log': 'y'.repeat(8 * MB) })
+    cleaned(long, true)
+    const cut = existsSync(join(long, 'long.log')) ? readFileSync(join(long, 'long.log'), 'utf8') : ''
+    check(cut.startsWith('firstx') && cut.endsWith('xlast') && cut.includes('bytes of output cut here]') && cut.length > 4 * MB && cut.length < 4 * MB + 200, `a log over 8 MB keeps its first and last 2 MB (${cut.length} bytes)`)
+    check(existsSync(join(long, 'whole.log')) && statSync(join(long, 'whole.log')).size === 8 * MB, 'and one of 8 MB is whole')
+
+    // (The newest is n00; 19 to 22 are of one time, so their names decide.)
+    const nth = (i) => `n${String(i).padStart(2, '0')}.log`, many = filled('many', Object.fromEntries(Array.from({ length: 25 }, (_, i) => [nth(i), 'x'])))
+    for (let i = 0; i < 25; i++) { const at = 1_700_000_000 - (i >= 19 && i <= 22 ? 19 : i); utimesSync(join(many, nth(i)), at, at) }
+    const newest = [...Array.from({ length: 19 }, (_, i) => nth(i)), nth(22)]
+    check(isDeepStrictEqual(cleaned(many, true), newest) && isDeepStrictEqual(left(many), newest), `of 25 logs the 20 newest stay, and of those of one time the last by name (${left(many)?.length}, ${left(many)?.at(-1)})`)
+
+    const none = filled('none', { 'empty.log': '', 'x.tmp': 'x' })
+    check(isDeepStrictEqual(cleaned(none, true), []) && !existsSync(none), 'with no log to keep the folder goes')
+    check(isDeepStrictEqual(cleaned(join(home, 'never'), true), []) && !existsSync(join(home, 'never')), 'and one that is not there is no error')
+  }
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const text = 'FAIL core: what went wrong\n', tmpOf = (id) => join(home, '.cache', 'vw-heavy', id, 'tmp')
+    const job = (ends) => ['cpu', '--', process.execPath, '-e', `const f = require('fs'), t = process.env.TMPDIR; f.writeFileSync(t + '/engine-check-core-123.log', ${JSON.stringify(text)}); f.mkdirSync(t + '/profile'); f.writeFileSync(t + '/profile/nested.log', 'x'); f.writeFileSync(t + '/scratch.tmp', 'x'); console.log('all of it: ' + t + '/engine-check-core-123.log'); ${ends}`]
+    const only = (id) => { try { return isDeepStrictEqual(readdirSync(tmpOf(id)), ['engine-check-core-123.log']) && readFileSync(join(tmpOf(id), 'engine-check-core-123.log'), 'utf8') === text } catch { return false } }
+    const failed = heavy(env, job('process.exitCode = 3')), id = JSON.parse(failed.stdout.split('\n')[0]).id
+    check(failed.code === 3 && failed.stdout.includes(`all of it: ${join(tmpOf(id), 'engine-check-core-123.log')}\n`) && only(id), `a failed job's log is where the job said, whole, and its folder and scratch file are gone (exit ${failed.code})`)
+    const fine = heavy(env, job('')), fineId = JSON.parse(fine.stdout.split('\n')[0]).id
+    check(fine.code === 0 && existsSync(dirname(tmpOf(fineId))) && !existsSync(tmpOf(fineId)), `of one that succeeded nothing stays (exit ${fine.code})`)
+    const going = submit(env, job('setTimeout(() => {}, 60000)'))
+    for (const until = Date.now() + 20_000; !(existsSync(going.log) && readFileSync(going.log, 'utf8').includes('all of it')) && Date.now() < until;) await sleep(25)
+    heavy(env, ['cancel', going.id])
+    const ended = (await logged(home, 3)).at(-1)
+    check(ended?.how === 'cancelled' && only(going.id), `a cancelled one's log stays as a failed one's does (${ended?.how})`)
+    const yields = heavy(env, ['cpu', '--', process.execPath, '-e', `const f = require('fs'), { join, dirname } = require('path'), t = process.env.TMPDIR, d = dirname(t); if (f.existsSync(join(d, 'resume.json'))) { console.log('back to ' + f.readdirSync(t).length + ' files'); process.exit(0) } f.writeFileSync(join(t, 'part.log'), 'x'); f.writeFileSync(join(d, 'yield.json'), '{}'); process.exit(76)`])
+    check(yields.code === 0 && yields.stdout.includes('\nback to 0 files\n'), `a scan that yields comes back to an empty temp folder (exit ${yields.code})`)
+  }
+
+  // ── --cwd: the folder a job runs in, without a `cd` around heavy.ts (#3004) ──
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const dir = join(home, '.village', 'heavy'), here = join(home, 'here'), repo = join(home, 'repo'), plain = join(home, 'plain')
+    for (const d of [here, repo, plain]) mkdirSync(d)
+    const at = (args, cwd = here) => { const r = spawnSync(process.execPath, [HEAVY, ...args], { env, cwd, encoding: 'utf8', timeout: 60_000 }); return { code: r.status, stdout: r.stdout, stderr: r.stderr } }
+    writeFileSync(join(repo, 'script.sh'), '#!/bin/sh\necho "ran in $(pwd)"\n', { mode: 0o755 })
+    writeFileSync(join(home, 'a-file'), '')
+    const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, env, encoding: 'utf8' })
+    git('init', '-q'); git('commit', '-q', '--allow-empty', '-m', 'x')
+    const head = git('rev-parse', 'HEAD').stdout.trim(), ours = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ENGINE, encoding: 'utf8' }).stdout.trim()
+
+    const needs = 'heavy: --cwd requires an existing directory'
+    for (const [args, says] of [
+      [['submit', 'cpu', '--cwd'], needs], [['cpu', '--cwd'], needs], [['cpu', '--cwd='], needs], [['cpu', '--cwd=', '--', 'echo', 'hi'], needs], [['submit', 'cpu', '--cwd', '', '--', 'echo', 'hi'], needs],
+      [['submit', 'cpu', '--cwd', '--', 'echo', 'hi'], needs], [['cpu', '--cwd', '--', 'echo', 'hi'], needs], [['cpu', '--cwd', '--help', '--', 'echo', 'hi'], `${needs}, not "--help"`], [['cpu', '--cwd', '--label', 'x', '--', 'echo', 'hi'], `${needs}, not "--label"`],
+      ...['/no/such/dir', join(home, 'a-file'), 'no-such'].flatMap((d) => [['submit', 'cpu', '--cwd', d, '--', 'echo', 'hi'], ['cpu', `--cwd=${d}`, 'echo', 'hi'], ['submit', 'bake', '--cwd', d, 'x.glb']].map((args) => [args, `${needs}, not "${d}"`])),
+      [['cpu', '--cwd', plain, './script.sh', '--', 'x'], 'heavy: "./script.sh" before "--" is not an executable — did you mean --label ./script.sh -- <cmd>?'],
+    ]) {
+      const r = at(args)
+      check(r.code === 2 && r.stdout === '' && r.stderr === `${says}\n`, `${args.join(' ')} is refused (exit ${r.code}, ${r.stderr.trim()})`)
+    }
+    for (const args of [['--help'], ['submit', '--help'], ['cpu', '--help']]) check(at(args).stdout.includes('[--cwd <dir>]'), `${args.join(' ')} has --cwd`)
+    for (const args of [['cpu', '--cwd', '/no/such/dir', '--help'], ['cpu', '--cwd=/tmp', '-h'], ['submit', '--cwd', '/tmp', '--help'], ['submit', 'cpu', '--cwd', '/tmp', '--help']]) {
+      const r = at(args)
+      check(r.code === 0 && r.stderr === '' && r.stdout === at(['help', args[0]]).stdout, `${args.join(' ')} is only asked for help (exit ${r.code})`)
+    }
+    check(!existsSync(dir) && !existsSync(join(home, '.cache', 'vw-heavy')), 'none of them made a ticket, a log or a job folder')
+
+    const where = ['--', process.execPath, '-e', 'console.log("in " + process.cwd())']
+    let n = 0
+    for (const [args, cwd, says, gitHead] of [
+      [['cpu', `--cwd=${repo}`, ...where], repo, `in ${repo}`, head], [['cpu', '--cwd', '../repo', ...where], repo, `in ${repo}`, head], [['cpu', '--cwd', repo, './script.sh', '--', 'x'], repo, `ran in ${repo}`, head],
+      [['cpu', '--cwd', plain, ...where], plain, `in ${plain}`, null], [['cpu', '--cwd', ENGINE, ...where], ENGINE, `in ${ENGINE}`, ours], [['cpu', '--cwd', plain, '--', 'echo', '--cwd', '--help'], plain, '--cwd --help', null], [['cpu', ...where], here, `in ${here}`, null],
+    ]) {
+      const r = at(args), e = log(home).at(-1)
+      n++
+      check(r.code === 0 && r.stdout.includes(`\n${says}\n`) && e?.cwd === cwd && e.gitHead === gitHead && log(home).length === n, `${args.slice(0, 3).join(' ')} runs in ${cwd}, and its record has that folder and its commit (exit ${r.code}, ${e?.cwd}, ${e?.gitHead})`)
+    }
+
+    // (Kept in line by a job that never ends, so the tickets can be read.)
+    writeFileSync(join(dir, 'tickets', 'first.json'), JSON.stringify({ id: 'first', kind: 'cpu', cls: 'cpu', label: 'first', prio: 1, exclusive: true, alone: true, worktree: home, cwd: home, argv: ['true'], submitted: Date.now() - 1000, started: Date.now(), turnAt: Date.now(), state: 'running', runner: { pid: process.pid, start: null } }))
+    const ticket = (args) => { const r = at(['submit', ...args]), id = r.code === 0 ? JSON.parse(r.stdout).id : null, t = id && JSON.parse(readFileSync(join(dir, 'tickets', `${id}.json`), 'utf8')); if (id) heavy(env, ['cancel', id]); return t }
+    const t = ticket(['cpu', '--cwd', repo, '--input', 'script.sh', './script.sh', '--', 'x'])
+    check(t?.cwd === repo && t.gitHead === head && isDeepStrictEqual(t.argv, ['./script.sh', '--', 'x']) && t.inputs[0].path === join(repo, 'script.sh'), `submit --cwd too, and a relative --input is from there (${t?.cwd}, ${t?.inputs?.[0]?.path})`)
+    const bake = ticket(['bake', '--cwd', repo, 'x.glb', '--id', 'zz'])
+    check(bake?.cwd === repo && bake.gitHead === ours, `a bake in another repository still runs this checkout's code, and its record says so (${bake?.gitHead})`)
+    rmSync(join(dir, 'tickets', 'first.json'))
   }
 
   // ── cancel looks for the end of a job that lost its ticket for 2 s by the clock, however long the log takes to read (#3004: 40 looks took 2.6 s) ──
