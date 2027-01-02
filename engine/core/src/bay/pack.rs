@@ -1087,6 +1087,8 @@ pub(super) struct Pack {
     pub(super) roofs: Vec<FittedRoof>,
     /// Flat array of clean building-aligned rooftop boxes indexed by `FittedRoof::box_first..+box_count` (#1108).
     pub(super) roof_boxes: Vec<RoofBox>,
+    /// Overlapping surveyed surface parking lot polygons (`PKL1`, #3232) for asphalt + painted stall rendering.
+    pub(super) parking_lots: Vec<crate::place_rules::ParkingLot>,
 }
 
 /// An elevated pedestrian skybridge/overpass merged into a 2D building footprint (e.g. Pier 39 over The Embarcadero):
@@ -1253,6 +1255,7 @@ impl Pack {
         self.apply_cleared_lots(&rules.cleared_lots);
         self.apply_no_shops(rules);
         self.apply_building_traits(&rules.building_traits);
+        self.apply_parking_lots(&rules.parking_lots);
     }
 
     pub(super) fn fit_lots(&mut self, lots: &[Vec<crate::houses::record::LotLine>]) {
@@ -1336,6 +1339,111 @@ impl Pack {
         }
         data.truncate(kept);
         true
+    }
+
+    /// Renders surveyed surface parking lots (`PKL1`, #3232) as paved asphalt lots with painted stalls
+    /// while preserving all lidar-surveyed tree trunks, overhead tree canopies, planted tree wells,
+    /// interior planted islands (`holes`), and landscaped perimeter hedges.
+    fn apply_parking_lots(&mut self, lots: &[crate::place_rules::ParkingLot]) {
+        self.parking_lots.clear();
+        if lots.is_empty() || self.tstep <= 0 || self.tstep > 20 || self.tw <= 0 || self.class.is_empty() {
+            return;
+        }
+        let max_x = self.tx0 + self.tw * self.tstep;
+        let max_z = self.tz0 + self.tw * self.tstep;
+        let overlapping: Vec<&crate::place_rules::ParkingLot> = lots
+            .iter()
+            .filter(|l| l.high[0] >= self.tx0 && l.low[0] <= max_x && l.high[1] >= self.tz0 && l.low[1] <= max_z)
+            .collect();
+        if overlapping.is_empty() {
+            return;
+        }
+        // Keep every surveyed tree trunk alive (never delete lidar-surveyed trees or planted palms) and
+        // collect nearby trunk positions so their planted tree wells and surrounding shrub beds survive.
+        let near_trunks: Vec<[i32; 2]> = self
+            .trunks
+            .iter()
+            .filter(|tr| {
+                tr[2] != i32::from(NONE)
+                    && overlapping.iter().any(|l| {
+                        tr[0] >= l.low[0] - 40
+                            && tr[0] <= l.high[0] + 40
+                            && tr[1] >= l.low[1] - 40
+                            && tr[1] <= l.high[1] + 40
+                    })
+            })
+            .map(|tr| [tr[0], tr[1]])
+            .collect();
+
+        const TREE_WELL_R2: i64 = 16 * 16; // 1.6 m planted bed radius around a surveyed trunk
+        const TRUNK_BED_R2: i64 = 30 * 30; // 3.0 m shrub/verge preservation radius around a trunk
+        const EDGE_HEDGE_R2: f32 = 25.0 * 25.0; // 2.5 m perimeter hedge/verge preservation band
+
+        let tw = self.tw as usize;
+        let half = self.tstep / 2;
+        let lot_grey = repair::YARD_GREYS[1];
+        for lot in &overlapping {
+            let i0 = ((lot.low[0] - self.tx0) / self.tstep).clamp(0, self.tw - 1);
+            let i1 = ((lot.high[0] - self.tx0) / self.tstep).clamp(0, self.tw - 1);
+            let j0 = ((lot.low[1] - self.tz0) / self.tstep).clamp(0, self.tw - 1);
+            let j1 = ((lot.high[1] - self.tz0) / self.tstep).clamp(0, self.tw - 1);
+            for j in j0..=j1 {
+                let sz = self.tz0 + j * self.tstep + half;
+                let row = j as usize * tw;
+                for i in i0..=i1 {
+                    let sx = self.tx0 + i * self.tstep + half;
+                    if !lot.contains(sx, sz) {
+                        continue;
+                    }
+                    // Preserve steep hillside banks (>19% grade) and motorway cut-slopes intact (#3232).
+                    if self.ground_slope_sq(sx, sz) > crate::place_rules::PARKING_MAX_SLOPE_SQ {
+                        continue;
+                    }
+                    let k = row + i as usize;
+                    let c = self.class[k];
+                    if c & (BUILT | STEPS) != 0 || !matches!(c & 7, PAVEMENT | GRASS_HERE | YARD) {
+                        continue;
+                    }
+                    let min_trunk_d2 = near_trunks
+                        .iter()
+                        .map(|t| {
+                            let dx = i64::from(sx - t[0]);
+                            let dz = i64::from(sz - t[1]);
+                            dx * dx + dz * dz
+                        })
+                        .min()
+                        .unwrap_or(i64::MAX);
+                    // Preserve planted soil/grass wells directly around surveyed tree trunks.
+                    if min_trunk_d2 <= TREE_WELL_R2 && (c & 7 == GRASS_HERE || c & CANOPY != 0) {
+                        continue;
+                    }
+                    let has_canopy = c & CANOPY != 0 && k < self.top.len() && self.top[k] != NONE;
+                    let tall = if has_canopy { i32::from(self.top[k]) - self.ground(sx, sz) } else { 0 };
+                    if has_canopy && tall >= 28 {
+                        // Preserve real overhead tree crowns (>= 2.8 m) while clearing false flat grass beneath outer overhang.
+                        self.class[k] = YARD | CANOPY;
+                        self.tint[k] = lot_grey;
+                    } else if has_canopy && (5..28).contains(&tall) {
+                        // Preserve landscaped perimeter hedges and trunk-adjacent shrub beds; clear only
+                        // isolated deep-interior low-canopy artifacts (e.g. parked vehicles misclassified as shrubs).
+                        if min_trunk_d2 <= TRUNK_BED_R2 || lot.edge_dist_sq(sx, sz) <= EDGE_HEDGE_R2 {
+                            continue;
+                        }
+                        self.class[k] = YARD;
+                        self.tint[k] = lot_grey;
+                        self.top[k] = NONE;
+                    } else {
+                        // Paved parking surface (clears false flat meadow grass / wildflowers on stalls).
+                        self.class[k] = YARD;
+                        self.tint[k] = lot_grey;
+                        if k < self.top.len() && c & CANOPY != 0 {
+                            self.top[k] = NONE;
+                        }
+                    }
+                }
+            }
+        }
+        self.parking_lots = overlapping.into_iter().cloned().collect();
     }
 
     /// Takes the shop fronts off buildings that no evidence supports (#2319), as the next bake will. Works after either
@@ -2293,6 +2401,7 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
         }
         Some(())
     };
+    pack.parking_lots.clear();
     read_csr(&mut pack.near, take(n_near_off.checked_mul(4)?)?, take(n_near_dat.checked_mul(4)?)?, n_buildings)?;
     read_csr(&mut pack.stems, take(n_stems_off.checked_mul(4)?)?, take(n_stems_dat.checked_mul(4)?)?, n_trunks)?;
     read_csr(&mut pack.fixtures_near, take(n_fix_off.checked_mul(4)?)?, take(n_fix_dat.checked_mul(4)?)?, n_fixtures)?;
@@ -2647,7 +2756,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             *slot = len;
         }
     }
-    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, generated: head[15] & 2 != 0, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
+    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, generated: head[15] & 2 != 0, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new(), parking_lots: Vec::new() };
     p.read_segments(tail)?;
     clean_ground(&mut p);
     // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).

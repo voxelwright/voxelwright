@@ -7489,7 +7489,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
         restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(),
         pw: 1, lows: vec![100], highs: vec![200], bw: 1,
-        roofs: Vec::new(), roof_boxes: Vec::new(),
+        roofs: Vec::new(), roof_boxes: Vec::new(), parking_lots: Vec::new(),
     };
     // Crown sits slightly offset from trunk (105..120, 95..115), leaving (100, 100) without CANOPY.
     for j in 19..=23usize {
@@ -7569,7 +7569,7 @@ fn clean_ground_heals_road_and_plaza_sinkholes_but_keeps_hills_and_tunnels() {
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
         walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
         skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
-        roofs: Vec::new(), roof_boxes: Vec::new(),
+        roofs: Vec::new(), roof_boxes: Vec::new(), parking_lots: Vec::new(),
     };
     // 1. Enclosed 8x8 m road crater (like 5th St Powell BART sinkhole: 100 -> 14 -> 100) + narrow sidewalk trench.
     for j in 0..tw {
@@ -7619,7 +7619,7 @@ fn level_street_mounds_flattens_compact_lumps_without_potholes_and_preserves_sf_
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
             walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
             skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
-            roofs: Vec::new(), roof_boxes: Vec::new(),
+            roofs: Vec::new(), roof_boxes: Vec::new(), parking_lots: Vec::new(),
         }
     };
 
@@ -8040,7 +8040,7 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
         walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
         skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
-        roofs: Vec::new(), roof_boxes: Vec::new(),
+        roofs: Vec::new(), roof_boxes: Vec::new(), parking_lots: Vec::new(),
     };
     clean_sidewalks(&mut p);
 
@@ -8164,7 +8164,7 @@ fn unmeasured_wide_street_returns_restore_pinched_sidewalks_without_breaking_all
             walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(),
             returns: Default::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(),
             walk_edits: Vec::new(), lot_edits: Default::default(), pw,
-            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(),
+            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(), parking_lots: Vec::new(),
         };
         clean_sidewalks(&mut p);
         p
@@ -8334,7 +8334,7 @@ fn unmeasured_wide_street_returns_reject_road_labeled_opposing_buildings_and_nar
             walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(),
             returns: Default::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(),
             walk_edits: Vec::new(), lot_edits: Default::default(), pw,
-            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(),
+            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(), parking_lots: Vec::new(),
         };
         clean_sidewalks(&mut p);
         let kb = make_kerb(260);
@@ -8387,7 +8387,7 @@ fn unmeasured_wide_street_returns_reject_road_labeled_opposing_buildings_and_nar
             walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(),
             returns: Default::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(),
             walk_edits: Vec::new(), lot_edits: Default::default(), pw,
-            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(),
+            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(), parking_lots: Vec::new(),
         };
         clean_sidewalks(&mut p);
         let kb = make_kerb(261);
@@ -8478,7 +8478,7 @@ fn unmeasured_wide_street_returns_bridge_short_recesses_and_match_across_tile_se
             walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(),
             returns: Default::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(),
             walk_edits: Vec::new(), lot_edits: Default::default(), pw,
-            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(),
+            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(), parking_lots: Vec::new(),
         };
         clean_sidewalks(&mut p);
         p
@@ -8602,7 +8602,7 @@ fn unmeasured_wide_street_returns_match_across_parallel_tile_seams() {
             walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(),
             returns: Default::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(),
             walk_edits: Vec::new(), lot_edits: Default::default(), pw,
-            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(),
+            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(), parking_lots: Vec::new(),
         };
         clean_sidewalks(&mut p);
         p
@@ -8762,7 +8762,7 @@ fn unmeasured_wide_street_returns_match_across_parallel_tile_seams() {
                 walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(),
                 returns: Default::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(),
                 walk_edits: Vec::new(), lot_edits: Default::default(), pw,
-                lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(),
+                lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(), parking_lots: Vec::new(),
             };
             clean_sidewalks(&mut p);
             p

@@ -457,6 +457,8 @@ pub fn load_rules() -> i32 {
     let mut shops = None;
     let mut seen_hsx = false;
     let mut seen_arc1 = false;
+    let mut seen_anc1 = false;
+    let mut seen_pkl1 = false;
     let mut seen_htun = false;
     while !rest.is_empty() {
         let Some(magic) = rest.get(..4) else {
@@ -501,6 +503,22 @@ pub fn load_rules() -> i32 {
                 };
                 parsed.building_traits = decoded;
                 seen_arc1 = true;
+                rest = next;
+            }
+            b"ANC1" if !seen_anc1 => {
+                let Some((decoded, next)) = crate::place_rules::decode_anc1_prefix(rest) else {
+                    return -1;
+                };
+                parsed.anchor_houses = decoded;
+                seen_anc1 = true;
+                rest = next;
+            }
+            b"PKL1" if !seen_pkl1 => {
+                let Some((decoded, next)) = crate::place_rules::decode_pkl1_prefix(rest) else {
+                    return -1;
+                };
+                parsed.parking_lots = decoded;
+                seen_pkl1 = true;
                 rest = next;
             }
             b"HTUN" if !seen_htun => {
@@ -670,6 +688,7 @@ pub fn load_rules() -> i32 {
             form_index,
             keys_sorted,
             key_order,
+            anchor_houses: parsed.anchor_houses.clone(),
         }
     } else {
         crate::houses::store::RawHouses::empty()

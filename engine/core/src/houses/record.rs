@@ -780,6 +780,8 @@ pub struct Site {
     pub extras: HouseExtras,
     /// The outline and the masses of a building that is no plain lot (`HSV1`, form.rs).
     pub form: Option<Arc<Form>>,
+    /// Runtime rule (`ANC1`): wide commercial building occupied by a single anchor tenant (#3232).
+    pub single_tenant: bool,
 }
 
 impl Site {
@@ -791,6 +793,7 @@ impl Site {
             scheme: 255, wall_ci: 0, eave_2dm: 0, detail_flags: 0, seed: 1909, ground: [[0; KNOTS]; 4],
             extras: HouseExtras::DEFAULT,
             form: None,
+            single_tenant: false,
         }
     }
 
@@ -1079,6 +1082,7 @@ impl Site {
             ground,
             extras: HouseExtras::DEFAULT,
             form: None,
+            single_tenant: false,
         };
         let sound = site.width >= 20 && site.depth >= 20
             && HouseStyle::from_u8(site.style).is_some()

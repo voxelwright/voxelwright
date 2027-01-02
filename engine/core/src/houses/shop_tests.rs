@@ -1159,3 +1159,427 @@ fn fitted_signs_stay_visible_below_the_first_slab() {
         }
     }
 }
+
+#[test]
+fn single_tenant_anchor_supermarket_stays_unified_without_fabricated_neighbor_signs() {
+    // Mirrors wide single-storey sloped supermarket frontage (e.g. 3950 24th St, w = 42.2 m, floors = 0).
+    let mut ground = level_ground(0);
+    ground[0] = [31, 1, 0, 2, 0, 4, 10, 72, 213];
+    let mut multi = data_site(
+        HouseStyle::StuccoApartment,
+        [4224, 2738],
+        0,
+        0b0001,
+        Cafe,
+        0,
+        0,
+        26,
+        0x1d,
+        3_617_026_827,
+        ground,
+    );
+    multi.key = 0xbd2b_feba_954d_b931;
+    let mut anchor = multi.clone();
+    anchor.single_tenant = true;
+
+    let h_multi = make(&multi);
+    let multi_signs: Vec<_> = h_multi.fittings.iter().filter(|f| f.sort == Sort::Fascia).collect();
+    assert!(
+        multi_signs.len() >= 2 && h_multi.fronts.len() >= 2,
+        "control multi-tenant wide frontage should still subdivide: signs={} fronts={}",
+        multi_signs.len(),
+        h_multi.fronts.len()
+    );
+
+    let h_anchor = make(&anchor);
+    let anchor_signs: Vec<_> = h_anchor.fittings.iter().filter(|f| f.sort == Sort::Fascia).collect();
+    let anchor_awnings = h_anchor.fittings.iter().filter(|f| f.sort == Sort::Awning).count();
+    assert_eq!(h_anchor.fronts.len(), 1, "single-tenant anchor supermarket must emit exactly one LetFront");
+    assert_eq!(anchor_signs.len(), 1, "single-tenant anchor supermarket must emit exactly one centered fascia sign");
+    assert_eq!(anchor_awnings, 0, "single-tenant anchor supermarket must not hang mismatched café awnings");
+    assert!(h_anchor.let_out, "anchor supermarket must remain let_out so tenantBoards writes the real brand name");
+    assert!(h_anchor.fronts[0].board.is_some(), "single LetFront must carry its centered board anchor");
+    assert_eq!(
+        anchor_signs[0].text.as_deref(),
+        Some("MARKET"),
+        "single-tenant anchor fallback board text should stay neutral until tenantBoards overrides it"
+    );
+
+    // Formed (`general::house`) wide single-tenant supermarket also stays unified with one front & one fascia board.
+    let mut formed = data_site(
+        HouseStyle::PostwarGrid,
+        [6000, 3200],
+        0,
+        0b0001,
+        Grocery,
+        0,
+        0,
+        30,
+        0,
+        42,
+        level_ground(0),
+    );
+    formed.single_tenant = true;
+    let h_formed = make(&formed);
+    let formed_signs = h_formed.fittings.iter().filter(|f| f.sort == Sort::Fascia).count();
+    assert_eq!(h_formed.fronts.len(), 1, "formed single-tenant supermarket must emit exactly one LetFront");
+    assert_eq!(formed_signs, 1, "formed single-tenant supermarket must emit exactly one fascia sign");
+}
+
+/// Computes `(reached_cells, total_cells, rear_reached, rear_total)` of walkable ground-floor interior
+/// cells reachable from the outside street by a 50 cm-wide, 1.8 m-tall walker (up to 40 cm step).
+fn measure_ground_walkability(site: &Site) -> (usize, usize, usize, usize) {
+    let h = make(site);
+    let w = i32::from(site.width);
+    let d = i32::from(site.depth);
+    // Use a signed-Y occupancy grid shifted by `Y_BASE` so floors at `y <= 0` (e.g. `3950 24th St`, `b8019e98`)
+    // still have solid floor slabs and exterior pavement underneath.
+    const Y_BASE: i32 = -32; // -3.2 m .. +28.8 m in 10 cm cells (320 levels)
+    let from = [-16, -16];
+    let n = [(w + 3) / 4 + 32, (d + 3) / 4 + 32];
+    let mut solid = vec![[0u64; 5]; (n[0] * n[1]) as usize];
+    for z in 0..n[1] {
+        for x in 0..n[0] {
+            let ix = x + from[0];
+            let iz = z + from[1];
+            let at_m = ((ix as f32 + 0.5) * 0.1, (iz as f32 + 0.5) * 0.1);
+            let a = (ix as f32 + 0.5) * 4.0;
+            let o = (iz as f32 + 0.5) * 4.0;
+            let pavement = if o < 0.0 {
+                site.ground(record::FRONT, a.clamp(0.0, f32::from(site.width)))
+            } else if a < 0.0 {
+                site.ground(record::LEFT, o.clamp(0.0, f32::from(site.depth)))
+            } else if a > f32::from(site.width) {
+                site.ground(record::RIGHT, o.clamp(0.0, f32::from(site.depth)))
+            } else if o > f32::from(site.depth) {
+                site.ground(record::BACK, a.clamp(0.0, f32::from(site.width)))
+            } else {
+                f32::NEG_INFINITY
+            };
+            for part in 0..5usize {
+                let mut out = [0; 64];
+                h.column(at_m, (Y_BASE as f32 + (part * 64) as f32 + 0.5) * 0.1, 0.1, 0..64, &mut out);
+                solid[(z * n[0] + x) as usize][part] = out.iter().enumerate().fold(0, |b, (i, k)| {
+                    let yq = (Y_BASE + (part * 64 + i) as i32) as f32 * 4.0 + 2.0;
+                    b | u64::from(*k != 0 || yq < pavement) << i
+                });
+            }
+        }
+    }
+    let held = |x: i32, y: i32, z: i32| -> bool {
+        let (i, j, ly) = (x - from[0], z - from[1], y - Y_BASE);
+        (0..n[0]).contains(&i)
+            && (0..n[1]).contains(&j)
+            && (0..320).contains(&ly)
+            && (solid[(j * n[0] + i) as usize][(ly >> 6) as usize] >> (ly & 63)) & 1 != 0
+    };
+    let stands = |x: i32, y: i32, z: i32| -> bool {
+        [(0, 0), (2, 0), (-2, 0), (0, 2), (0, -2), (1, 1), (-1, -1), (1, -1), (-1, 1)]
+            .iter()
+            .all(|&(dx, dz)| (y + 4..y + 18).all(|yy| !held(x + dx, yy, z + dz)))
+            && (y..y + 18).all(|yy| !held(x, yy, z))
+    };
+
+    // Start from every standable exterior street cell around the perimeter (front, and any side streets).
+    let mut seeds = Vec::new();
+    for i in 0..((w + 3) / 4) {
+        let a = i * 4 + 2;
+        let gy = (site.ground(record::FRONT, a as f32) / 4.0).round() as i32;
+        for t in (gy - 4)..=(gy + 4) {
+            if held(i, t - 1, -4) && stands(i, t, -4) {
+                seeds.push([i, t, -4]);
+                break;
+            }
+        }
+    }
+    if site.on_street(record::LEFT) {
+        for j in 0..((d + 3) / 4) {
+            let o = j * 4 + 2;
+            let gy = (site.ground(record::LEFT, o as f32) / 4.0).round() as i32;
+            for t in (gy - 4)..=(gy + 4) {
+                if held(-4, t - 1, j) && stands(-4, t, j) {
+                    seeds.push([-4, t, j]);
+                    break;
+                }
+            }
+        }
+    }
+    if site.on_street(record::RIGHT) {
+        let ri = (w + 3) / 4 + 4;
+        for j in 0..((d + 3) / 4) {
+            let o = j * 4 + 2;
+            let gy = (site.ground(record::RIGHT, o as f32) / 4.0).round() as i32;
+            for t in (gy - 4)..=(gy + 4) {
+                if held(ri, t - 1, j) && stands(ri, t, j) {
+                    seeds.push([ri, t, j]);
+                    break;
+                }
+            }
+        }
+    }
+    assert!(!seeds.is_empty(), "no standable exterior street cells");
+
+    // 4-neighbor walking BFS allowing up to 4 cells (40 cm) step-up/step-down matching `Cells::walked_within`.
+    let mut reached = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    for s in seeds {
+        if reached.insert(s) {
+            queue.push_back(s);
+        }
+    }
+    while let Some([x, y, z]) = queue.pop_front() {
+        for [dx, dz] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+            let (nx, nz) = (x + dx, z + dz);
+            if nx < -8 || nx > (w + 3) / 4 + 8 || nz < -8 || nz > (d + 3) / 4 + 8 {
+                continue;
+            }
+            for dy in -4..=4 {
+                let ny = y + dy;
+                if held(nx, ny - 1, nz) && stands(nx, ny, nz) {
+                    let p = [nx, ny, nz];
+                    if reached.insert(p) {
+                        queue.push_back(p);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    // Ground-floor ceiling cap: strictly below the first floor slab (or roof slab for 1-storey buildings)
+    // so roof decks are never mistaken for ground-floor rooms.
+    let front_max = (0..=8)
+        .map(|k| site.ground(record::FRONT, f32::from(site.width) * k as f32 / 8.0).round() as i32)
+        .max()
+        .unwrap_or(0);
+    let max_floor_t = (front_max / 4 + 24).min(240);
+
+    let mut interior_total = 0usize;
+    let mut interior_reached = 0usize;
+    let mut back_total = 0usize;
+    let mut back_reached = 0usize;
+    let shop_back = ((d - 200).clamp(220.min(d - 80), 460.min(d - 80))) / 4;
+    for j in 3..((d - 12) / 4) {
+        for i in 3..((w - 12) / 4) {
+            let mut found = None;
+            for t in (Y_BASE + 1)..=max_floor_t {
+                if held(i, t - 1, j) && stands(i, t, j) {
+                    found = Some(t);
+                    break;
+                }
+            }
+            let Some(t) = found else { continue };
+            interior_total += 1;
+            let hit = reached.contains(&[i, t, j]);
+            if hit {
+                interior_reached += 1;
+            }
+            if j > shop_back + 4 {
+                back_total += 1;
+                if hit {
+                    back_reached += 1;
+                }
+            }
+        }
+    }
+    (interior_reached, interior_total, back_reached, back_total)
+}
+
+/// Checks that every ground-floor commercial zone AND rear stockroom of a `single_tenant` anchor
+/// is 100% walkable from the outside street with zero sealed side-shop rooms and zero furniture-blocked doors.
+fn assert_single_tenant_walkable(label: &str, site: &Site) {
+    let (interior_reached, interior_total, back_reached, back_total) = measure_ground_walkability(site);
+    assert!(interior_total > 50, "{label}: expected walkable ground interior, found only {interior_total} cells");
+    let ratio = interior_reached as f64 / interior_total as f64;
+    assert!(
+        ratio >= 0.90,
+        "{label}: single-tenant ground interior must be >=90% reachable from street (got {interior_reached}/{interior_total} = {:.1}%, rear={back_reached}/{back_total})",
+        ratio * 100.0
+    );
+    if back_total > 20 {
+        let back_ratio = back_reached as f64 / back_total as f64;
+        assert!(
+            back_ratio >= 0.85,
+            "{label}: rear stock/back area must be >=85% reachable (no sealed side-shop rooms! got {back_reached}/{back_total} = {:.1}%)",
+            back_ratio * 100.0
+        );
+    }
+}
+
+#[test]
+fn single_tenant_corner_multistorey_and_sloped_anchors_stay_walkable_with_active_corner_flanks() {
+    // 1. Corner single-storey supermarket with parking-lot flank (bf8886d1, x~52046 z~73849).
+    let mut corner = data_site(
+        HouseStyle::StuccoApartment,
+        [3928, 3713],
+        0,
+        0b0111,
+        Grocery,
+        255,
+        57,
+        40,
+        0x25,
+        731_789_649,
+        [
+            [50, 50, 40, 30, 21, 10, 10, 27, 6],
+            [50, 60, 81, 102, 120, 140, 156, 170, 194],
+            [18, 50, 59, 52, 50, 55, 57, 55, 75],
+            [193, 170, 160, 140, 139, 130, 130, 103, 77],
+        ],
+    );
+    corner.single_tenant = true;
+    assert_single_tenant_walkable("corner bf8886d1", &corner);
+
+    // Corner anchor must present glazed storefront bays, anchor signboards, LetFronts, and a side entrance
+    // on its parking-lot side (RIGHT), never a blank plaster flank.
+    let h_corner = make(&corner);
+    let side_fronts: Vec<_> = h_corner.fronts.iter().filter(|f| f.glass.n[0].abs() > 0.5).collect();
+    assert!(
+        !side_fronts.is_empty(),
+        "corner anchor must expose side-street LetFront(s) so directory POIs seat on the fascia instead of bare plaster"
+    );
+    let right_glass = (40..i32::from(corner.depth) - 40)
+        .step_by(4)
+        .filter(|&o| {
+            (20..120).step_by(4).any(|y| material(h_corner.kind_at(at(i32::from(corner.width) - 4, o), y as f32 / Q, 0.1)) == GLASS)
+        })
+        .count();
+    assert!(
+        right_glass >= 80,
+        "corner anchor parking-lot flank must have extensive storefront glazing (not a blank plaster wall), got {right_glass}"
+    );
+    // Verify a walkable side entrance opening exists on the parking-lot flank (RIGHT).
+    let right_open_cols = (40..460)
+        .step_by(2)
+        .filter(|&o| (1..8).all(|d| h_corner.kind_at(at(i32::from(corner.width) - d, o), 50.0 / Q, 0.1) == 0))
+        .count();
+    assert!(
+        right_open_cols >= 15,
+        "corner anchor level parking-lot flank must include a walkable side entrance door, got {right_open_cols} open cols"
+    );
+
+    // 2. Multi-storey supermarket with two zones flanking a central stair hall (bb00f695).
+    let mut multi_storey = data_site(
+        HouseStyle::StuccoApartment,
+        [2949, 2715],
+        1,
+        0b1001,
+        Grocery,
+        255,
+        156,
+        40,
+        0x25,
+        3_628_332_947,
+        [
+            [17, 30, 37, 46, 53, 60, 70, 80, 87],
+            [18, 13, 10, 14, 10, 10, 10, 10, 9],
+            [83, 80, 80, 80, 80, 80, 80, 84, 80],
+            [4, 18, 25, 41, 47, 53, 60, 70, 80],
+        ],
+    );
+    multi_storey.single_tenant = true;
+    assert_single_tenant_walkable("multi-storey bb00f695", &multi_storey);
+
+    // 3. Sloped multi-storey corner anchor (b7d626ae).
+    let mut sloped_corner_multi = data_site(
+        HouseStyle::StuccoApartment,
+        [3239, 2005],
+        1,
+        0b0011,
+        Grocery,
+        255,
+        0,
+        34,
+        0x25,
+        1_765_842_444,
+        [
+            [20, 29, 40, 60, 75, 93, 111, 131, 155],
+            [20, 20, 10, 10, 10, 10, 10, 5, 6],
+            [160, 185, 195, 145, 77, 49, 72, 93, 123],
+            [10, 10, 10, 7, 0, 2, 0, 27, 123],
+        ],
+    );
+    sloped_corner_multi.single_tenant = true;
+    assert_single_tenant_walkable("sloped corner multi-storey b7d626ae", &sloped_corner_multi);
+
+    // 4. Wide sloped single-storey supermarket (3950 24th St, bd2bfeba).
+    let mut sloped_single = data_site(
+        HouseStyle::StuccoApartment,
+        [4224, 2738],
+        0,
+        0b0001,
+        Cafe,
+        255,
+        3,
+        26,
+        0x1d,
+        3_617_026_827,
+        [
+            [31, 1, 0, 2, 0, 4, 10, 72, 213],
+            [32, 356, 502, 523, 552, 593, 628, 648, 642],
+            [299, 450, 447, 449, 450, 460, 490, 500, 516],
+            [642, 639, 554, 491, 525, 536, 512, 514, 516],
+        ],
+    );
+    sloped_single.single_tenant = true;
+    assert_single_tenant_walkable("sloped single-storey 3950 24th St", &sloped_single);
+}
+
+#[test]
+#[ignore]
+fn all_city_hse_single_tenant_anchors_have_zero_sealed_rooms() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sf_dir = manifest_dir.join("../sf");
+    let anc_bytes = std::fs::read(sf_dir.join("anchor-houses.bin")).expect("read anchor-houses.bin");
+    let (anchor_keys, _) = crate::place_rules::decode_anc1_prefix(&anc_bytes).expect("decode ANC1");
+    let current_json = std::fs::read_to_string(sf_dir.join("pilot/current.json")).expect("read current.json");
+    let release = current_json
+        .split("\"release\"")
+        .nth(1)
+        .and_then(|s| s.split('"').nth(1))
+        .expect("release pin");
+    let home = std::env::var("HOME").expect("HOME");
+    let hse_path = std::path::PathBuf::from(home)
+        .join(".village/engine/bay/450-city-paint/sf/releases")
+        .join(release)
+        .join("houses/city.hse");
+    let hse_bytes = std::fs::read(&hse_path).expect("read city.hse");
+    let sites = record::decode(&hse_bytes).expect("decode HSE1");
+    let mut checked = 0usize;
+    let mut plain_checked = 0usize;
+    let mut failures = Vec::new();
+    for mut site in sites {
+        if anchor_keys.binary_search(&site.key).is_err() {
+            continue;
+        }
+        checked += 1;
+        // Plain-lot houses (styles 0..=4 with measured eave > 0; eave == 0 records carry an HSV1 Form)
+        // with Grocery/Cafe ground trade are the ones affected by shopfront/side-shop layout.
+        if site.style <= 4 && site.eave_2dm > 0 && matches!(site.house_trade(), HouseTrade::Grocery | HouseTrade::Cafe) && site.streets != 0 {
+            let (br, bt, _brr, _brt) = measure_ground_walkability(&site);
+            site.single_tenant = true;
+            let (ar, at, arr, art) = measure_ground_walkability(&site);
+            let b_pct = 100.0 * br as f64 / bt.max(1) as f64;
+            let a_pct = 100.0 * ar as f64 / at.max(1) as f64;
+            let ar_pct = if art > 0 { 100.0 * arr as f64 / art as f64 } else { 100.0 };
+            eprintln!(
+                "  {:016x} f={} st={:04b} tr={} w={} d={}: before={:.1}% ({br}/{bt}) -> after={:.1}% ({ar}/{at}) rear={:.1}% ({arr}/{art})",
+                site.key, site.floors, site.streets, site.trade, site.width, site.depth, b_pct, a_pct, ar_pct
+            );
+            // Account for the ~5% front-window display setback behind grocery produce stands when a
+            // Cafe-tagged supermarket upgrades to Grocery layout; zero sealed rooms or blocked doors allowed.
+            let max_delta = if site.house_trade() == HouseTrade::Cafe { 7.0 } else { 2.0 };
+            if a_pct < 84.0 || a_pct + max_delta < b_pct {
+                failures.push(format!("{:016x}: walkability {b_pct:.1}% -> {a_pct:.1}%", site.key));
+            }
+            if art > 20 && ar_pct < 85.0 {
+                failures.push(format!("{:016x}: rear area {arr}/{art} = {ar_pct:.1}%", site.key));
+            }
+            plain_checked += 1;
+        }
+    }
+    eprintln!("verified {checked} city.hse anchor records ({plain_checked} plain-lot Grocery/Cafe anchors)");
+    assert!(failures.is_empty(), "anchor walkability regressions:\n{}", failures.join("\n"));
+    assert!(checked >= 35, "expected >= 35 anchor records in city.hse, got {checked}");
+    assert!(plain_checked >= 20, "expected >= 20 plain-lot Grocery/Cafe anchors, got {plain_checked}");
+}

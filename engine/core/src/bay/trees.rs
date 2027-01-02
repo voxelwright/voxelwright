@@ -1100,6 +1100,7 @@ mod tests {
             bw: 5,
             roofs: Vec::new(),
             roof_boxes: Vec::new(),
+            parking_lots: Vec::new(),
         };
         let pcells = (p.pw * p.pw) as usize;
         let patch = |v: i32, o: i32, pw: i32| ((v - o) >> PATCH).clamp(0, pw - 1);

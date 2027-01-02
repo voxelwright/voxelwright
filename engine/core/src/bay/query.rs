@@ -694,10 +694,31 @@ impl Pack {
         strip.filter(|_| road).map(|(_, k)| k)
     }
 
-    /// What a yard is laid with. A sample of the coarsest tiles is 16 m of a town with no walls of its own: roofs, streets
-    /// and gardens in one, and the towns across the bay, all of pale concrete, lay on their hills like snow (#2580).
-    fn yard_kind(&self, x: i32, z: i32, tint: u8) -> Kind {
-        if self.tstep < 160 { return kind(CONCRETE, self.yard_grey(x, z, tint)); }
+    /// True when `(x, z)` lies inside a paved surface parking lot polygon (`PKL1`, #3232).
+    #[inline]
+    pub(super) fn in_parking_lot(&self, x: i32, z: i32) -> bool {
+        !self.parking_lots.is_empty() && self.parking_lots.iter().any(|l| l.contains(x, z))
+    }
+
+    /// What a yard is laid with. Surface parking lots (`PKL1`) on drivable grades (<= 19%) render as dark
+    /// weathered asphalt with crisp aisle-aligned painted stall divider stripes (<= 16%); steep banks keep
+    /// hillside turf/rock/retaining walls, and ordinary yards use settled concrete grey. A sample of
+    /// the coarsest tiles is 16 m of a town with no walls of its own (#2580).
+    pub(super) fn yard_kind(&self, x: i32, z: i32, tint: u8, size: i32) -> Kind {
+        if self.tstep < 160 {
+            if !self.parking_lots.is_empty()
+                && let Some(lot) = self.parking_lots.iter().find(|l| l.contains(x, z))
+            {
+                let slope_sq = self.ground_slope_sq(x, z);
+                if slope_sq <= crate::place_rules::PARKING_MAX_SLOPE_SQ {
+                    if lot.is_stall_stripe(x, z, size, slope_sq) {
+                        return kind(CONCRETE, grey(1));
+                    }
+                    return kind(ASPHALT, MEASURED_ASPHALT);
+                }
+            }
+            return kind(CONCRETE, self.yard_grey(x, z, tint));
+        }
         match hash(x.div_euclid(self.tstep), z.div_euclid(self.tstep), 0x70f2) % 16 {
             0..=5 => kind(GRASS, grass_tint(OWN)),
             6..=8 => kind(ASPHALT, MEASURED_ASPHALT),
@@ -2398,6 +2419,9 @@ pub(super) fn heroes_from_slice(heroes: &[Hero], x: i32, z: i32, size: i32) -> (
 #[inline]
 pub(super) fn apply_steep_slope(p: &Pack, x: i32, z: i32, class: u8, kerb_sdf: Option<f32>, near_motorway: bool, ground: &mut Kind, kerb: &mut i32) {
     let slope_sq = p.ground_slope_sq(x, z);
+    if (class & 7) == YARD && p.in_parking_lot(x, z) && slope_sq <= crate::place_rules::PARKING_MAX_SLOPE_SQ {
+        return;
+    }
     if !near_motorway {
         if (class & 7) == YARD && kerb_sdf.is_none() && slope_sq > 0.0361 {
             *ground = if slope_sq > 1.21 {
@@ -2515,7 +2539,7 @@ pub(super) fn owned_column_with_heroes(
         GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
-        YARD => (p.yard_kind(x, z, tint), 0),
+        YARD => (p.yard_kind(x, z, tint, size), 0),
         _ => (kind(EARTH, OWN), 0),
     };
     if tread.is_none() && hero_n == 0 {
@@ -4046,7 +4070,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         // Elevated inland water (park ponds, lagoons, lakes, rivers): render as real water so it ripples and reflects (#60).
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
-        YARD => (p.yard_kind(x, z, tint), 0),
+        YARD => (p.yard_kind(x, z, tint, size), 0),
         _ => (kind(EARTH, OWN), 0),
     };
     if tread.is_none() && hero_n == 0 {
@@ -4593,7 +4617,14 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
         ROAD if class & 64 != 0 && !marked_place(x, z) => (kind(STEEL, grey(8)), 0),
         ROAD => (kind(ASPHALT, OWN), 0),
         PAVEMENT => (p.paving_kind(x, z, class), 1),
-        YARD => (kind(CONCRETE, OWN), 0),
+        YARD => (
+            if p.in_parking_lot(x, z) && p.ground_slope_sq(x, z) <= crate::place_rules::PARKING_MAX_SLOPE_SQ {
+                kind(ASPHALT, MEASURED_ASPHALT)
+            } else {
+                kind(CONCRETE, OWN)
+            },
+            0,
+        ),
         _ => (kind(EARTH, OWN), 0),
     };
     if hero_n == 0 {

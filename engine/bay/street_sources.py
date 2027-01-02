@@ -28,9 +28,9 @@ POI_HEALTHCARE = {"clinic", "urgent_care"}
 
 
 def extract_semantics(items):
-    """Extract architectural building tags, inland water bodies, and botanical/park gardens from an OSM tile
-    without any extra network requests (#60)."""
-    buildings, water, gardens = {}, [], []
+    """Extract architectural building tags, inland water bodies, surface parking lots, and botanical/park gardens from an OSM tile
+    without any extra network requests (#60, #3232)."""
+    buildings, water, gardens, parking = {}, [], [], []
     for (kind, id_), item in items.items():
         tags = item.get("tags", {})
         if kind == "relation" and tags.get("type") == "multipolygon" and is_water(tags):
@@ -56,7 +56,13 @@ def extract_semantics(items):
             water.append({"id": id_, "nodes": item.get("nodes", []), "tags": {k: tags[k] for k in SEMANTIC_PLACE_TAGS if k in tags}})
         elif tags.get("leisure") in ("garden", "park") or tags.get("landuse") in ("flowerbed", "meadow", "orchard"):
             gardens.append({"id": id_, "nodes": item.get("nodes", []), "tags": {k: tags[k] for k in SEMANTIC_PLACE_TAGS if k in tags}})
-    return {"buildings": buildings, "water": water, "gardens": gardens}
+        elif (
+            tags.get("amenity") == "parking"
+            and tags.get("parking") not in ("underground", "multi-storey", "rooftop")
+            and tags.get("building") in (None, "no")
+        ):
+            parking.append({"id": id_, "nodes": item.get("nodes", []), "tags": {k: tags[k] for k in SEMANTIC_PLACE_TAGS if k in tags}})
+    return {"buildings": buildings, "water": water, "gardens": gardens, "parking": parking}
 
 
 def osm(w, s, e, n):
@@ -168,7 +174,7 @@ def acquire(name, path):
                 }
             )
     semantics = extract_semantics(items)
-    for feat in semantics["water"] + semantics["gardens"]:
+    for feat in semantics["water"] + semantics["gardens"] + semantics["parking"]:
         nodes.update(feat.get("nodes", []))
         for member in feat.get("members", []):
             nodes.update(member["nodes"])

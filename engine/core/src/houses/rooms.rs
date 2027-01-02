@@ -659,7 +659,7 @@ pub fn ground_for_trade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan
             for (idx, zone) in gp.zones.iter().enumerate() {
                 match zone.usage {
                     ZoneUse::Fitted(usage) => fitted_shop(b, p, plan, idx, zone, usage),
-                    ZoneUse::Trade(HouseTrade::Grocery) => grocery_ground(b, p, plan, idx, zone, gp.shop_wall.is_some(), gp.backs_side_shops(zone)),
+                    ZoneUse::Trade(HouseTrade::Grocery) => grocery_ground(b, p, plan, idx, zone, gp.shop_wall.is_some() || site.single_tenant, gp.backs_side_shops(zone)),
                     ZoneUse::Trade(HouseTrade::Cafe) => cafe_ground(b, p, plan, idx, zone, site, gp.backs_side_shops(zone)),
                     _ => unreachable!("only shops can flank a commercial stair"),
                 }
