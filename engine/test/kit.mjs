@@ -1040,9 +1040,11 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
   // Declare a harness hold around the capture so synchronous canvas.toDataURL and headless page.screenshot pauses
   // are never counted as player-facing frame_stall anomalies (#255).
   const holdId = await page.evaluate(() => globalThis.engine?.recorder?.beginHold?.('shotBuffer') ?? null).catch(() => null)
+  // (Once a page has been told, reading its pixels back again would say nothing new.)
+  const probeBlack = requireCanvas || !warnedBlackWorld.has(page)
   let frame = null
   try {
-    frame = await page.evaluateHandle(async ([requireCanvas, within]) => {
+    frame = await page.evaluateHandle(async ([requireCanvas, within, probeBlack]) => {
       const world = document.querySelector('body > canvas') ?? document.querySelector('canvas')
       if (!world || !world.width || !world.height) return null
       // Wait for an actually rendered frame (not a skipped rest rAF) and run in its microtask right after queue.submit().
@@ -1101,10 +1103,12 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
           copy = null
         }
         if (copy) {
-          if (canvas === world && (requireCanvas || typeof OffscreenCanvas === 'function')) {
+          if (canvas === world && probeBlack && (requireCanvas || typeof OffscreenCanvas === 'function')) {
             const probe = new OffscreenCanvas(64, 36).getContext('2d')
-            probe.drawImage(copy, 0, 0, 64, 36)
-            worldBlack = !probe.getImageData(0, 0, 64, 36).data.some((v, i) => i % 4 !== 3 && v > 0)
+            if (probe) {
+              probe.drawImage(copy, 0, 0, 64, 36)
+              worldBlack = !probe.getImageData(0, 0, 64, 36).data.some((v, i) => i % 4 !== 3 && v > 0)
+            }
             if (worldBlack && requireCanvas) throw Error('the world came out black: headless Chrome cannot read a WebGPU canvas on this GPU. Call mirrorPage (engine/test/lib/mirror.ts) before the first goto')
           }
           clones.push({ canvas, box, style, node: copy })
@@ -1136,8 +1140,8 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
         pictures.push({ picture, canvas, prevVis })
       }
       return { pictures, worldBlack }
-    }, [requireCanvas, within])
-    if (!requireCanvas && !warnedBlackWorld.has(page) && await frame.evaluate((f) => Boolean(f?.worldBlack)).catch(() => false)) {
+    }, [requireCanvas, within, probeBlack])
+    if (!requireCanvas && probeBlack && await frame.evaluate((f) => Boolean(f?.worldBlack)).catch(() => false)) {
       warnedBlackWorld.add(page)
       console.warn('shotBuffer: the world came out black in this picture. If it was drawing, headless Chrome cannot read a WebGPU canvas on this GPU: call mirrorPage (engine/test/lib/mirror.ts) before the first goto. Pass { requireCanvas: true } to make this an error. (Said once a page.)')
     }

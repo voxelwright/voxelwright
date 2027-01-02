@@ -3093,7 +3093,7 @@ test('street and sf-hud build SF beside a linked dist-sf, and remove it after a 
  * A page for kit.mjs to photograph or film, without a browser. What it is given runs from its source in a context of its
  * own, as in Chrome, over a document of stand-in canvases that hold one colour each.
  */
-function standInPage({ world = [0, 0, 0], mirror = null, offscreen = true } = {}) {
+function standInPage({ world = [0, 0, 0], mirror = null, offscreen = true, offscreenPen = true } = {}) {
   const canvas = (rgb, more) => {
     const at = { width: 64, height: 36, rgb, style: {}, dataset: {}, after(node) { laid.push(node) }, remove() { laid.splice(laid.indexOf(at), 1) },
       offsetLeft: 0, offsetTop: 0, offsetWidth: 64, offsetHeight: 36, matches: () => !!at.dataset.hwOverlay, captureStream: () => { filmed.push(at); return {} },
@@ -3101,7 +3101,7 @@ function standInPage({ world = [0, 0, 0], mirror = null, offscreen = true } = {}
     return at
   }
   const pen = (at) => ({ drawImage(from) { copied.push(from); at.rgb = from.rgb }, getImageData: (x, y, w, h) => ({ data: Uint8ClampedArray.from({ length: w * h * 4 }, (_, i) => (i % 4 === 3 ? 255 : at.rgb[i % 4])) }) })
-  const laid = [], copied = [], filmed = []
+  const laid = [], copied = [], filmed = [], probes = []
   const main = canvas(world), copy = mirror && canvas(mirror, { dataset: { hwOverlay: 'mirror' } })
   main.nextElementSibling = copy
   const find = { 'body > canvas': main, canvas: main, 'body > canvas[data-hw-overlay="mirror"]': copy }
@@ -3111,14 +3111,14 @@ function standInPage({ world = [0, 0, 0], mirror = null, offscreen = true } = {}
     requestAnimationFrame: (done) => setImmediate(() => done(0)), queueMicrotask, setTimeout, clearTimeout, performance, Blob, btoa,
     innerWidth: 64, innerHeight: 36, HTMLImageElement: class {}, HTMLCanvasElement: class {},
     MediaRecorder: class { start() {} stop() { this.ondataavailable({ data: new Blob(['film']) }); this.onstop() } },
-    ...(offscreen ? { OffscreenCanvas: class { rgb = [0, 0, 0]; getContext() { return pen(this) } } } : {}),
+    ...(offscreen ? { OffscreenCanvas: class { rgb = [0, 0, 0]; constructor() { probes.push(this) } getContext() { return offscreenPen ? pen(this) : null } } } : {}),
   })
   const evaluate = async (fn, ...args) => runInContext(`(${fn})`, context)(...args)
   const page = {
     evaluate, waitForTimeout: async () => {}, screenshot: async () => Buffer.from(`png ${laid.length}`),
     evaluateHandle: async (fn, ...args) => { const value = await evaluate(fn, ...args); return { evaluate: (fn) => evaluate(fn, value), dispose: async () => {} } },
   }
-  return { page, main, copy, laid, copied, filmed }
+  return { page, main, copy, laid, copied, filmed, probes }
 }
 
 test('shotBuffer says once a page that its world came out black, and refuses it only where a world is required (#3004)', async (t) => {
@@ -3135,8 +3135,12 @@ test('shotBuffer says once a page that its world came out black, and refuses it 
   // Its copies are taken away again and the world shown, as before.
   assert.deepEqual(black.laid, [])
   assert.equal(black.main.style.visibility, '')
+  const probed = black.probes.length
+  assert.ok(probed > 0)
   assert.equal(String(await kit.shotBuffer(black.page)), 'png 1')
   assert.deepEqual(warnings(), [], 'said once a page')
+  assert.equal(black.probes.length, probed, 'a page already told is not read back again')
+  await assert.rejects(kit.shotBuffer(black.page, { requireCanvas: true }), /the world came out black/, 'nor let off where a world is required')
   await kit.shotBuffer(standInPage().page)
   assert.equal(warnings().length, 1, 'another page is told too')
 
@@ -3145,7 +3149,10 @@ test('shotBuffer says once a page that its world came out black, and refuses it 
   const mirrored = standInPage({ mirror: [90, 90, 90] })
   assert.equal(String(await kit.shotBuffer(mirrored.page)), 'png 0')
   assert.deepEqual(mirrored.copied, [], 'a mirrored world is not copied again')
-  // A stand-in document without OffscreenCanvas cannot be judged, and is no reason to fail.
+  // A document without OffscreenCanvas, or one that gives no 2D context, cannot be judged, and is no reason to fail.
+  const penless = standInPage({ offscreenPen: false })
+  assert.equal(String(await kit.shotBuffer(penless.page)), 'png 1')
+  assert.equal(penless.probes.length, 1)
   assert.equal(String(await kit.shotBuffer(standInPage({ offscreen: false }).page)), 'png 1')
   assert.deepEqual(warnings(), [])
 })
