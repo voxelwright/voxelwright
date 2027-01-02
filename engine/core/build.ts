@@ -18,7 +18,7 @@
 // deploy, fails without it). Every build is stamped with its profile, compiler and optimiser (page/core-meta.ts), which a flight
 // recorder report carries as `meta.coreBuild` with the file's size and hash (#1924).
 //
-//   npm run core                     (node core/build.ts [--dev | --fast | --release] [--browser] [--symbols] [--out <path>] [--no-cache])
+//   npm run core                     (node core/build.ts [--dev | --fast | --release] [--browser] [--symbols] [--out <path>] [--no-cache] [--help])
 //   npm --prefix engine run core -- --release
 //   npm --prefix engine run core:browser
 import { execFileSync } from 'node:child_process'
@@ -31,6 +31,43 @@ import { largestFunction, stampCore } from '../page/core-meta.ts'
 
 const engine = new URL('..', import.meta.url).pathname, core = join(engine, 'core')
 const args = import.meta.main ? process.argv.slice(2) : []
+const USAGE = `usage: node engine/core/build.ts [--dev | --fast | --release] [--browser] [--symbols] [--out <path>] [--no-cache]
+
+Builds the Rust core as Wasm into engine/page/core.wasm, or copies the kept build of the same committed engine/core/.
+brotli.wasm and engine-sound.wasm are always placed in engine/page/ too.
+
+  --dev          opt-level 1, incremental, with names: the quickest rebuild
+  --fast         opt-level 2, incremental: the default, except in CI
+  --release      LTO, one codegen unit, then wasm-opt where it is on PATH: what a deploy ships, the default in CI
+  --browser      the slim browser core, without offline tools and test exports
+  --symbols      also write the function names beside the Wasm (core.symbols.json)
+  --out <path>   write the core here instead of engine/page/core.wasm
+  --no-cache     build even when this core is kept, and keep nothing
+  --help, -h     print this and build nothing
+
+Environment:
+  CI                        set: --release is the default profile
+  VW_CORE_SYMBOLS=1         the same as --symbols
+  VW_CORE_CACHE=<dir>       where builds are kept (default ~/.village/engine/core-cache)
+  VW_REQUIRE_WASM_OPT=1     a release build fails when wasm-opt is not on PATH`
+const FLAGS = ['--dev', '--fast', '--release', '--browser', '--symbols', '--no-cache']
+/** What is wrong with the command line, or null. */
+const argProblem = (given: string[]): string | null => {
+  let outs = 0
+  for (let i = 0; i < given.length; i++) {
+    const a = given[i]
+    if (FLAGS.includes(a)) continue
+    if (a !== '--out') return a.startsWith('-') ? `unknown option "${a}"` : `unexpected argument "${a}"`
+    const value = given[++i]
+    if (!value || value.startsWith('-')) return `--out requires a file path${value ? `, not "${value}"` : ''}`
+    if (++outs > 1) return '--out is given twice'
+  }
+  return null
+}
+// Before anything is read, built or written: an unknown flag used to start the build it was asked about (#3004).
+if (args.includes('--help') || args.includes('-h')) { console.log(USAGE); process.exit(0) }
+const problem = argProblem(args)
+if (problem) { console.error(`core: ${problem} (see node engine/core/build.ts --help)`); process.exit(2) }
 const profileFlags = ['--dev', '--fast', '--release'].filter((flag) => args.includes(flag))
 if (profileFlags.length > 1) { console.error(`core: pass at most one of --dev, --fast, --release (got ${profileFlags.join(', ')})`); process.exit(2) }
 const profile = args.includes('--release') ? 'release' : args.includes('--dev') ? 'dev-wasm' : args.includes('--fast') ? 'fast-wasm' : process.env.CI ? 'release' : 'fast-wasm'
@@ -38,7 +75,6 @@ const symbols = args.includes('--symbols') || process.env.VW_CORE_SYMBOLS === '1
 const stripArgs = symbols && profile !== 'dev-wasm' ? ['--config', `profile.${profile}.strip="none"`] : []
 const browser = args.includes('--browser')
 const outIdx = args.indexOf('--out')
-if (outIdx !== -1 && !args[outIdx + 1]) { console.error('core: --out requires a file path'); process.exit(2) }
 const out = outIdx !== -1 ? resolve(process.cwd(), args[outIdx + 1]) : join(engine, 'page', 'core.wasm')
 const sidecar = (file: string) => file.replace(/(\.wasm)?$/, '.symbols.json')
 const featureTag = browser ? 'browser' : 'full'
