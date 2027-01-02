@@ -385,7 +385,9 @@ export function createTrafficWake(tc: TrafficShared) {
         if (tc.lastEye && Math.hypot(w.at[0] - tc.lastEye[0], w.at[2] - tc.lastEye[2]) > (crashedAt !== undefined ? 1800 : DRIVEN * 1.5)) sleep(c)
         continue
       }
-      const moved = Math.hypot(w.at[0] - c.x, w.at[2] - c.z) > 25 || tc.o.alive.carved(thing)
+      // (A car with no parking place has nowhere to sleep: `sleep` would take it off the street. One the player got into gave its place up,
+      // and stays as a driven one does, though it never moved and they have no feet for some frames after getting out (#3181).)
+      const moved = c.slot === undefined || Math.hypot(w.at[0] - c.x, w.at[2] - c.z) > 25 || tc.o.alive.carved(thing)
       if (moved || tc.o.alive.riding === thing) {
         tc.releaseParkedSlot(c, true)
         if (tc.o.alive.riding !== thing) {
