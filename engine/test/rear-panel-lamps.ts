@@ -262,6 +262,123 @@ function bonesInYRange(geo: ArrayBuffer, minY: number, maxY: number, zMin = -2, 
   return bones
 }
 
+function bonesInAbsZRange(geo: ArrayBuffer, minAbsZ: number, maxAbsZ: number, minY = -2, maxY = 4): Set<number> {
+  const f32 = new Float32Array(geo)
+  const u8 = new Uint8Array(geo)
+  const nv = geo.byteLength / SCULPTED_VERTEX_STRIDE
+  const bones = new Set<number>()
+  for (let i = 0; i < nv; i++) {
+    const bo = i * SCULPTED_VERTEX_STRIDE
+    if (u8[bo + 43] !== SCULPTED_PART_ID.LAMPS_REAR) continue
+    const y = f32[(bo >> 2) + 1]
+    const az = Math.abs(f32[(bo >> 2) + 2])
+    if (y >= minY && y <= maxY && az >= minAbsZ && az <= maxAbsZ) bones.add(u8[bo + 40])
+  }
+  return bones
+}
+
+function buildSyntheticSplitLiftgateGlb(): ArrayBuffer {
+  const chunks: Uint8Array[] = []
+  let byteOffset = 0
+  const bufferViews: Record<string, unknown>[] = []
+  const accessors: Record<string, unknown>[] = []
+  const pushBuf = (
+    typed: Float32Array | Uint16Array,
+    componentType: number,
+    type: string,
+    count: number,
+  ): number => {
+    const pad = (4 - (byteOffset % 4)) % 4
+    if (pad) {
+      chunks.push(new Uint8Array(pad))
+      byteOffset += pad
+    }
+    const bytes = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength)
+    chunks.push(bytes)
+    const bv = bufferViews.length
+    bufferViews.push({ buffer: 0, byteOffset, byteLength: bytes.byteLength })
+    byteOffset += bytes.byteLength
+    const acc = accessors.length
+    accessors.push({ bufferView: bv, componentType, count, type })
+    return acc
+  }
+  const meshes: Record<string, unknown>[] = []
+  const addMesh = (quads: readonly QuadDef[], matIdx: number, subdiv = 4): number => {
+    const g = makeGridQuad(quads, subdiv, subdiv)
+    const id = meshes.length
+    meshes.push({
+      primitives: [{
+        attributes: {
+          POSITION: pushBuf(g.pos, 5126, 'VEC3', g.pos.length / 3),
+          NORMAL: pushBuf(g.nrm, 5126, 'VEC3', g.nrm.length / 3),
+        },
+        indices: pushBuf(g.idx, 5123, 'SCALAR', g.idx.length),
+        material: matIdx,
+      }],
+    })
+    return id
+  }
+  const nodes: Record<string, unknown>[] = []
+  const addNode = (n: Record<string, unknown>): number => {
+    const id = nodes.length
+    nodes.push(n)
+    return id
+  }
+
+  // Quarter-panel BODY flanks outboard of |z| = 0.635 m (left and right):
+  const bodyMesh = addMesh([
+    { x: -2.32, y0: 0.90, y1: 1.18, z0: 0.635, z1: 0.90 },
+    { x: -2.32, y0: 0.90, y1: 1.18, z0: -0.90, z1: -0.635 },
+  ], 0, 6)
+  // Narrow primary TAILGATE sheet metal spanning |z| <= 0.63 m:
+  const tailgateMesh = addMesh([
+    { x: -2.34, y0: 0.68, y1: 1.24, z0: -0.63, z1: 0.63 },
+  ], 0, 10)
+  // Stray tiny gasket strip tagged TAILGATE wrapping outboard of the liftgate seam (< 2% of liftgate area):
+  const strayGasketMesh = addMesh([
+    { x: -2.33, y0: 0.93, y1: 0.94, z0: 0.64, z1: 0.84 },
+    { x: -2.33, y0: 0.93, y1: 0.94, z0: -0.84, z1: -0.64 },
+  ], 0, 2)
+  // Split rear taillights with a crisp 4 mm liftgate seam at |z| = 0.629..0.633:
+  const innerLampMesh = addMesh([
+    { x: -2.35, y0: 0.94, y1: 1.10, z0: 0.36, z1: 0.628 },
+    { x: -2.35, y0: 0.94, y1: 1.10, z0: -0.628, z1: -0.36 },
+  ], 1, 4)
+  const outerLampMesh = addMesh([
+    { x: -2.33, y0: 0.94, y1: 1.12, z0: 0.634, z1: 0.85 },
+    { x: -2.33, y0: 0.94, y1: 1.12, z0: -0.85, z1: -0.634 },
+  ], 1, 4)
+
+  const ext = addNode({
+    name: 'Exterior',
+    children: [
+      addNode({ name: 'BODY.0', mesh: bodyMesh, extras: { partId: SCULPTED_PART_ID.BODY } }),
+      addNode({ name: 'Liftgate.Skin', mesh: tailgateMesh, extras: { partId: SCULPTED_PART_ID.TAILGATE, pivot: [-1.86, 1.56, 0] } }),
+      addNode({ name: 'TailLamp.Gasket.Stray', mesh: strayGasketMesh, extras: { partId: SCULPTED_PART_ID.TAILGATE, pivot: [-1.86, 1.56, 0] } }),
+      addNode({ name: 'TailLamp.Inner', mesh: innerLampMesh, extras: { partId: SCULPTED_PART_ID.LAMPS_REAR, lightRole: 'tail' } }),
+      addNode({ name: 'TailLamp.Outer', mesh: outerLampMesh, extras: { partId: SCULPTED_PART_ID.LAMPS_REAR, lightRole: 'tail' } }),
+    ],
+  })
+
+  const bin = new Uint8Array(byteOffset)
+  let p = 0
+  for (const c of chunks) { bin.set(c, p); p += c.byteLength }
+  return packGlb({
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [ext] }],
+    buffers: [{ byteLength: byteOffset }],
+    bufferViews,
+    accessors,
+    materials: [
+      { name: 'BodyPaint', pbrMetallicRoughness: { baseColorFactor: [0.42, 0.44, 0.48, 1] } },
+      { name: 'RubyLamp', emissiveFactor: [1, 0.02, 0.01], pbrMetallicRoughness: { baseColorFactor: [0.5, 0.02, 0.02, 1] } },
+    ],
+    meshes,
+    nodes,
+  }, bin)
+}
+
 function packSyntheticVlod(baseTier: { geo: ArrayBuffer; indices: Uint32Array }, rig: readonly {
   index: number
   name: string
@@ -482,6 +599,20 @@ function packSyntheticVlod(baseTier: { geo: ArrayBuffer; indices: Uint32Array },
   ok('coinciding synthetic meshes tie-break cleanly to BODY')
 }
 
+// ── 3b. Synthetic split-liftgate SUV regression (stray tailgate gasket + 4 mm seam) ──
+{
+  const glb = buildSyntheticSplitLiftgateGlb()
+  const dec = await decodeSculptedGlb(glb, { tierKind: 'hero' })
+  assertNoSplitTriangles(dec.geo, dec.indices, 'synthetic split-liftgate GLB')
+  assert.deepEqual([...bonesInAbsZRange(dec.geo, 0.35, 0.63)], [SCULPTED_BONE.PANEL_TAILGATE],
+    'split-liftgate inner taillight half must bind to PANEL_TAILGATE (23)')
+  assert.deepEqual([...bonesInAbsZRange(dec.geo, 0.632, 0.86)], [SCULPTED_BONE.BODY],
+    'split-liftgate outer quarter-panel taillight half must stay on BODY (0) despite stray TAILGATE gasket')
+  assert.equal(dec.parts.find((p) => p.name === 'TailLamp.Inner')?.bone, SCULPTED_BONE.PANEL_TAILGATE)
+  assert.equal(dec.parts.find((p) => p.name === 'TailLamp.Outer')?.bone, SCULPTED_BONE.BODY)
+  ok('synthetic split-liftgate GLB binds inner half to TAILGATE and keeps outer quarter-panel half on BODY')
+}
+
 // ── 4. Shipped SF release fleet audit (when staged locally) ──
 const pinFile = new URL('../sf/pilot/current.json', import.meta.url)
 if (existsSync(pinFile)) {
@@ -514,7 +645,119 @@ if (existsSync(pinFile)) {
       }
     }
 
-    // Valor Duelist: main taillights enclosed inside REAR_BUMPER -> bone 21.
+    // SUV (Richter K3): split liftgate taillight — outer quarter-panel half MUST stay on BODY (0),
+    // inner liftgate half MUST bind to PANEL_TAILGATE (23) across L0..L3, with 0 split triangles on L0..L4.
+    {
+      const rec = loadCar('suv')
+      const manifest = getSculptedCarManifest('suv')!
+      const dec = await decodeSculptedGlb(readAb(join(carsDir, rec.sculpted!.hi!.url)), {
+        materials: manifest.materials, rig: manifest.rig, display: manifest.display, tierKind: 'hero', plates: manifest.plates,
+      })
+      assertNoSplitTriangles(dec.geo, dec.indices, 'suv L0')
+      assert.deepEqual([...bonesInAbsZRange(dec.geo, 0.34, 0.62)], [SCULPTED_BONE.PANEL_TAILGATE],
+        'suv L0 inner liftgate taillight half must bind to PANEL_TAILGATE (23)')
+      assert.deepEqual([...bonesInAbsZRange(dec.geo, 0.64, 0.87)], [SCULPTED_BONE.BODY],
+        'suv L0 outer quarter-panel taillight half must stay on BODY (0)')
+      for (const p of dec.parts) {
+        if (p.partId !== SCULPTED_PART_ID.LAMPS_REAR) continue
+        if (/outer/i.test(p.name)) {
+          assert.equal(p.bone, SCULPTED_BONE.BODY, `suv L0 part "${p.name}" must stay on BODY (0)`)
+        } else if (/inner/i.test(p.name)) {
+          assert.equal(p.bone, SCULPTED_BONE.PANEL_TAILGATE, `suv L0 part "${p.name}" must bind to PANEL_TAILGATE (23)`)
+        }
+      }
+      // Verify sprung & detached tailgate rig behavior on suv: inner lamp lifts/hides, outer lamp stays fixed on BODY.
+      const suvPose: HuskCarPose = {
+        key: 99,
+        pos: [0, 0, 0],
+        rot: [0, 0, 0, 1],
+        size: [47, 17, 20],
+        off: [23.5, 8.5, 10],
+        hide: [],
+      }
+      const sprungOut = new Float32Array(SCULPTED_POSE_WORDS)
+      const detachedOut = new Float32Array(SCULPTED_POSE_WORDS)
+      fillSculptedRig(sprungOut, 0, suvPose, [0, 0, 0], dec.rig, manifest, undefined, 0, null, undefined, 'hero', {
+        panelHealth: [1, 1, 1, 0.15, 1, 1],
+      })
+      fillSculptedRig(detachedOut, 0, suvPose, [0, 0, 0], dec.rig, manifest, undefined, 0, null, undefined, 'hero', {
+        panelHealth: [1, 1, 1, 0, 1, 1],
+        detachedPanels: 1 << 3,
+      })
+      // Sprung: bone 23 differs from BODY while bone 0 stays intact; detached: bone 23 is zeroed while bone 0 stays non-zero.
+      let sprungDiff = 0
+      for (let k = 0; k < 16; k++) {
+        sprungDiff = Math.max(sprungDiff, Math.abs(sprungOut[SCULPTED_BONE.PANEL_TAILGATE * 16 + k] - sprungOut[k]))
+      }
+      assert.ok(sprungDiff > 0.05, `suv sprung tailgate must articulate bone 23 away from BODY (diff=${sprungDiff})`)
+      let tgDetachedMax = 0
+      let bodyDetachedMax = 0
+      for (let k = 0; k < 16; k++) {
+        tgDetachedMax = Math.max(tgDetachedMax, Math.abs(detachedOut[SCULPTED_BONE.PANEL_TAILGATE * 16 + k]))
+        bodyDetachedMax = Math.max(bodyDetachedMax, Math.abs(detachedOut[k]))
+      }
+      assert.equal(tgDetachedMax, 0, 'suv detached tailgate zeroes bone 23 (inner lamp hidden cleanly)')
+      assert.ok(bodyDetachedMax > 0.5, 'suv detached tailgate keeps BODY bone 0 intact (outer quarter-panel lamp stays seated)')
+
+      const vlod = await decodeSculptedVlod(readAb(join(carsDir, rec.sculpted!.base!.url)), { plates: manifest.plates })
+      for (const t of vlod.tiers) {
+        assertNoSplitTriangles(t.geo, t.indices, `suv L${t.level}`)
+        if (t.level <= 3) {
+          assert.deepEqual([...bonesInAbsZRange(t.geo, 0.34, 0.62)], [SCULPTED_BONE.PANEL_TAILGATE],
+            `suv L${t.level} inner liftgate taillight half -> bone 23`)
+          assert.deepEqual([...bonesInAbsZRange(t.geo, 0.64, 0.87)], [SCULPTED_BONE.BODY],
+            `suv L${t.level} outer quarter-panel taillight half -> bone 0`)
+        } else {
+          // L4 (>450 m) has only 8 coarse triangles straddling into the outer lamp; keep outer triangles on BODY.
+          assert.deepEqual([...bonesInAbsZRange(t.geo, 0.71, 0.85)], [SCULPTED_BONE.BODY],
+            'suv L4 outer taillight triangles stay on BODY (0)')
+        }
+      }
+    }
+
+    // Paymo & Jager T-Pose: lower bumper reflectors -> bone 21 (L0..L2); main tailgate taillights -> bone 23 (L0..L4).
+    for (const id of ['paymo', 'jager_t_pose']) {
+      const rec = loadCar(id)
+      const manifest = getSculptedCarManifest(id)!
+      const dec = await decodeSculptedGlb(readAb(join(carsDir, rec.sculpted!.hi!.url)), {
+        materials: manifest.materials, rig: manifest.rig, display: manifest.display, tierKind: 'hero', plates: manifest.plates,
+      })
+      assertNoSplitTriangles(dec.geo, dec.indices, `${id} L0`)
+      assert.deepEqual([...bonesInYRange(dec.geo, 0.30, 0.38)], [SCULPTED_BONE.PANEL_REAR_BUMPER], `${id} L0 lower bumper reflectors -> bone 21`)
+      assert.deepEqual([...bonesInYRange(dec.geo, 0.90, 1.06)], [SCULPTED_BONE.PANEL_TAILGATE], `${id} L0 main taillights -> bone 23`)
+      const vlod = await decodeSculptedVlod(readAb(join(carsDir, rec.sculpted!.base!.url)), { plates: manifest.plates })
+      for (const t of vlod.tiers) {
+        assertNoSplitTriangles(t.geo, t.indices, `${id} L${t.level}`)
+        const lowBones = bonesInYRange(t.geo, 0.30, 0.38)
+        if (lowBones.size > 0) {
+          assert.deepEqual([...lowBones], [SCULPTED_BONE.PANEL_REAR_BUMPER], `${id} L${t.level} lower bumper reflectors -> bone 21`)
+        }
+        assert.deepEqual([...bonesInYRange(t.geo, 0.90, 1.06)], [SCULPTED_BONE.PANEL_TAILGATE], `${id} L${t.level} main taillights -> bone 23`)
+      }
+    }
+
+    // Steiner: rear lightbar embedded in REAR_BUMPER -> bone 21 (L0..L4); center CHMSL on rear deck -> bone 23 (L0..L1).
+    {
+      const rec = loadCar('steiner')
+      const manifest = getSculptedCarManifest('steiner')!
+      const dec = await decodeSculptedGlb(readAb(join(carsDir, rec.sculpted!.hi!.url)), {
+        materials: manifest.materials, rig: manifest.rig, display: manifest.display, tierKind: 'hero', plates: manifest.plates,
+      })
+      assertNoSplitTriangles(dec.geo, dec.indices, 'steiner L0')
+      assert.deepEqual([...bonesInYRange(dec.geo, 0.65, 0.81)], [SCULPTED_BONE.PANEL_REAR_BUMPER], 'steiner L0 rear lightbar -> bone 21')
+      assert.deepEqual([...bonesInYRange(dec.geo, 0.90, 0.96)], [SCULPTED_BONE.PANEL_TAILGATE], 'steiner L0 CHMSL -> bone 23')
+      const vlod = await decodeSculptedVlod(readAb(join(carsDir, rec.sculpted!.base!.url)), { plates: manifest.plates })
+      for (const t of vlod.tiers) {
+        assertNoSplitTriangles(t.geo, t.indices, `steiner L${t.level}`)
+        assert.deepEqual([...bonesInYRange(t.geo, 0.65, 0.81)], [SCULPTED_BONE.PANEL_REAR_BUMPER], `steiner L${t.level} rear lightbar -> bone 21`)
+        const chmslBones = bonesInYRange(t.geo, 0.90, 0.96)
+        if (chmslBones.size > 0) {
+          assert.deepEqual([...chmslBones], [SCULPTED_BONE.PANEL_TAILGATE], `steiner L${t.level} CHMSL -> bone 23`)
+        }
+      }
+    }
+
+    // Valor Duelist: L0 main taillights enclosed inside REAR_BUMPER -> bone 21 (L1..L4 carry no panel partIds in asset).
     {
       const rec = loadCar('valor_duelist')
       const manifest = getSculptedCarManifest('valor_duelist')!
@@ -525,7 +768,7 @@ if (existsSync(pinFile)) {
       assert.deepEqual([...bonesInYRange(dec.geo, 0.75, 0.92)], [SCULPTED_BONE.PANEL_REAR_BUMPER], 'valor_duelist L0 taillights -> bone 21')
     }
 
-    // Hoshi WRT & Toro Furia 6.0: genuinely body-mounted taillights must stay on BODY (bone 0).
+    // Hoshi WRT & Toro Furia 6.0: genuinely body-mounted taillights must stay on BODY (bone 0) across L0..L4.
     for (const id of ['hoshi_wrt', 'toro_furia_60']) {
       const rec = loadCar(id)
       const manifest = getSculptedCarManifest(id)!
@@ -534,8 +777,13 @@ if (existsSync(pinFile)) {
       })
       assertNoSplitTriangles(dec.geo, dec.indices, `${id} L0`)
       assert.deepEqual([...bonesInYRange(dec.geo, 0.45, 1.10)], [SCULPTED_BONE.BODY], `${id} L0 body-mounted taillights must stay on BODY`)
+      const vlod = await decodeSculptedVlod(readAb(join(carsDir, rec.sculpted!.base!.url)), { plates: manifest.plates })
+      for (const t of vlod.tiers) {
+        assertNoSplitTriangles(t.geo, t.indices, `${id} L${t.level}`)
+        assert.deepEqual([...bonesInYRange(t.geo, 0.45, 1.10)], [SCULPTED_BONE.BODY], `${id} L${t.level} body-mounted taillights must stay on BODY`)
+      }
     }
-    ok('pinned SF release fleet (caliber_hawk_patrol, caliber_hawk, valor_duelist, hoshi_wrt, toro_furia_60) passes across L0..L4')
+    ok('pinned SF release fleet (caliber_hawk_patrol, caliber_hawk, suv, paymo, jager_t_pose, steiner, valor_duelist, hoshi_wrt, toro_furia_60) passes across L0..L4')
   }
 }
 

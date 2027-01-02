@@ -1793,6 +1793,11 @@ const REAR_LAMP_CELL_MAX = 1023
 const REAR_LAMP_CELL_CAP = 6
 const REAR_LAMP_SAMPLE_LIMIT = 240
 const REAR_LAMP_TIE_EPS_M = 1e-4
+const REAR_LAMP_TAILGATE_PRIMARY_AREA_FRAC = 0.08
+const REAR_LAMP_SEAM_SCAN_BACK_M = 0.04
+const REAR_LAMP_SEAM_SCAN_AHEAD_M = 0.01
+const REAR_LAMP_SEAM_SCAN_STEP_M = 0.002
+const REAR_LAMP_SEAM_STRADDLE_PAD_M = 0.005
 
 function packSpatialCell(cx: number, cy: number, cz: number): number {
   const bx = cx + REAR_LAMP_CELL_BIAS
@@ -1828,12 +1833,160 @@ interface LampClusterBuild {
   readonly groups: Map<number, number[]>
 }
 
+/**
+ * Detects a split-tailgate rear lamp seam near the primary tailgate lateral edge (`tgMaxAbsZ`):
+ * returns the lateral `|z|` cut plane when substantial `BODY`-bound `LAMPS_REAR` geometry sits
+ * on both sides of the liftgate edge and `< 2%` of lamp vertices belong to triangle-connected
+ * components straddling the cut. Returns `0` when rear lamps do not split across a tailgate seam.
+ */
+function findTailgateLampSeamZ(
+  f32: Float32Array,
+  u8: Uint8Array,
+  nverts: number,
+  indices: Uint32Array,
+  tgMaxAbsZ: number,
+): number {
+  if (!(tgMaxAbsZ > 0.1)) return 0
+  let lampVerts = 0
+  let minLampAbsZ = Infinity
+  let maxLampAbsZ = 0
+  for (let vi = 0; vi < nverts; vi++) {
+    const bo = vi * SCULPTED_VERTEX_STRIDE
+    if (u8[bo + 43] !== SCULPTED_PART_ID.LAMPS_REAR || u8[bo + 40] !== SCULPTED_BONE.BODY) continue
+    const az = Math.abs(f32[(bo >> 2) + 2])
+    if (!Number.isFinite(az)) continue
+    lampVerts++
+    if (az < minLampAbsZ) minLampAbsZ = az
+    if (az > maxLampAbsZ) maxLampAbsZ = az
+  }
+  if (lampVerts === 0) return 0
+  // Require substantial lamp geometry both inboard and well outboard (> 5 cm) of the primary tailgate edge.
+  if (!(minLampAbsZ < tgMaxAbsZ - 0.08 && maxLampAbsZ > tgMaxAbsZ + 0.05)) return 0
+
+  const triParent = new Int32Array(nverts)
+  for (let i = 0; i < nverts; i++) triParent[i] = i
+  for (let i = 0; i + 2 < indices.length; i += 3) {
+    const a = indices[i]
+    const b = indices[i + 1]
+    const c = indices[i + 2]
+    if (u8[a * SCULPTED_VERTEX_STRIDE + 43] !== SCULPTED_PART_ID.LAMPS_REAR || u8[a * SCULPTED_VERTEX_STRIDE + 40] !== SCULPTED_BONE.BODY) {
+      continue
+    }
+    if (u8[b * SCULPTED_VERTEX_STRIDE + 43] === SCULPTED_PART_ID.LAMPS_REAR && u8[b * SCULPTED_VERTEX_STRIDE + 40] === SCULPTED_BONE.BODY) {
+      ufUnion(triParent, a, b)
+    }
+    if (u8[c * SCULPTED_VERTEX_STRIDE + 43] === SCULPTED_PART_ID.LAMPS_REAR && u8[c * SCULPTED_VERTEX_STRIDE + 40] === SCULPTED_BONE.BODY) {
+      ufUnion(triParent, a, c)
+    }
+  }
+
+  interface CompSpan {
+    n: number
+    az0: number
+    az1: number
+    zSum: number
+  }
+  const comps = new Map<number, CompSpan>()
+  for (let vi = 0; vi < nverts; vi++) {
+    const bo = vi * SCULPTED_VERTEX_STRIDE
+    if (u8[bo + 43] !== SCULPTED_PART_ID.LAMPS_REAR || u8[bo + 40] !== SCULPTED_BONE.BODY) continue
+    const az = Math.abs(f32[(bo >> 2) + 2])
+    if (!Number.isFinite(az)) continue
+    const root = ufFind(triParent, vi)
+    let span = comps.get(root)
+    if (!span) {
+      span = { n: 0, az0: Infinity, az1: 0, zSum: 0 }
+      comps.set(root, span)
+    }
+    span.n++
+    if (az < span.az0) span.az0 = az
+    if (az > span.az1) span.az1 = az
+    span.zSum += az
+  }
+
+  const compList = Array.from(comps.values())
+  const lo = Math.max(0.1, tgMaxAbsZ - REAR_LAMP_SEAM_SCAN_BACK_M)
+  const hi = tgMaxAbsZ + REAR_LAMP_SEAM_SCAN_AHEAD_M
+  let bestZ = 0
+  let bestScore = Infinity
+  let bestStraddle = Infinity
+  for (let z = lo; z <= hi + 1e-6; z += REAR_LAMP_SEAM_SCAN_STEP_M) {
+    let straddleVerts = 0
+    let inVerts = 0
+    let outVerts = 0
+    let nearVerts = 0
+    for (let i = 0; i < compList.length; i++) {
+      const c = compList[i]
+      if (c.az0 < z - REAR_LAMP_SEAM_STRADDLE_PAD_M && c.az1 > z + REAR_LAMP_SEAM_STRADDLE_PAD_M) {
+        straddleVerts += c.n
+      } else if (c.zSum / c.n < z) {
+        inVerts += c.n
+      } else {
+        outVerts += c.n
+      }
+      if (c.az0 < z && c.az1 > z) nearVerts += c.n
+    }
+    if (inVerts < lampVerts * 0.12 || outVerts < lampVerts * 0.12) continue
+    const score = straddleVerts * 10 + nearVerts
+    if (score < bestScore) {
+      bestScore = score
+      bestZ = z
+      bestStraddle = straddleVerts
+    }
+  }
+  return bestZ > 0 && bestStraddle <= lampVerts * 0.02 ? bestZ : 0
+}
+
 function clusterBodyRearLampVertices(
   f32: Float32Array,
   u8: Uint8Array,
   nverts: number,
   indices: Uint32Array,
+  seamZ = 0,
 ): LampClusterBuild | null {
+  // When a split-tailgate seam exists, classify every triangle-connected component to one side of the seam
+  // first so spatial cell adjacency never bridges across the liftgate shut line.
+  const vertSide = seamZ > 0 ? new Uint8Array(nverts) : null
+  if (vertSide) {
+    const triParent = new Int32Array(nverts)
+    for (let i = 0; i < nverts; i++) triParent[i] = i
+    for (let i = 0; i + 2 < indices.length; i += 3) {
+      const a = indices[i]
+      const b = indices[i + 1]
+      const c = indices[i + 2]
+      if (u8[a * SCULPTED_VERTEX_STRIDE + 43] !== SCULPTED_PART_ID.LAMPS_REAR || u8[a * SCULPTED_VERTEX_STRIDE + 40] !== SCULPTED_BONE.BODY) {
+        continue
+      }
+      if (u8[b * SCULPTED_VERTEX_STRIDE + 43] === SCULPTED_PART_ID.LAMPS_REAR && u8[b * SCULPTED_VERTEX_STRIDE + 40] === SCULPTED_BONE.BODY) {
+        ufUnion(triParent, a, b)
+      }
+      if (u8[c * SCULPTED_VERTEX_STRIDE + 43] === SCULPTED_PART_ID.LAMPS_REAR && u8[c * SCULPTED_VERTEX_STRIDE + 40] === SCULPTED_BONE.BODY) {
+        ufUnion(triParent, a, c)
+      }
+    }
+    const compStats = new Map<number, { n: number; zSum: number }>()
+    for (let vi = 0; vi < nverts; vi++) {
+      const bo = vi * SCULPTED_VERTEX_STRIDE
+      if (u8[bo + 43] !== SCULPTED_PART_ID.LAMPS_REAR || u8[bo + 40] !== SCULPTED_BONE.BODY) continue
+      const az = Math.abs(f32[(bo >> 2) + 2])
+      if (!Number.isFinite(az)) continue
+      const root = ufFind(triParent, vi)
+      let st = compStats.get(root)
+      if (!st) {
+        st = { n: 0, zSum: 0 }
+        compStats.set(root, st)
+      }
+      st.n++
+      st.zSum += az
+    }
+    for (let vi = 0; vi < nverts; vi++) {
+      const bo = vi * SCULPTED_VERTEX_STRIDE
+      if (u8[bo + 43] !== SCULPTED_PART_ID.LAMPS_REAR || u8[bo + 40] !== SCULPTED_BONE.BODY) continue
+      const st = compStats.get(ufFind(triParent, vi))
+      if (st && st.n > 0) vertSide[vi] = st.zSum / st.n < seamZ ? 0 : 1
+    }
+  }
+
   const cellToId = new Map<number, number>()
   const cellCoords: number[] = []
   const vertCell = new Int32Array(nverts)
@@ -1849,35 +2002,38 @@ function clusterBodyRearLampVertices(
     const cx = Math.floor(x / REAR_LAMP_CLUSTER_CELL_M)
     const cy = Math.floor(y / REAR_LAMP_CLUSTER_CELL_M)
     const cz = Math.floor(z / REAR_LAMP_CLUSTER_CELL_M)
-    const key = packSpatialCell(cx, cy, cz)
-    if (key < 0) continue
+    const baseKey = packSpatialCell(cx, cy, cz)
+    if (baseKey < 0) continue
+    const side = vertSide ? vertSide[vi] : 0
+    const key = baseKey * 2 + side
     let cid = cellToId.get(key)
     if (cid === undefined) {
-      cid = cellCoords.length / 3
+      cid = cellCoords.length / 4
       cellToId.set(key, cid)
-      cellCoords.push(cx, cy, cz)
+      cellCoords.push(cx, cy, cz, side)
     }
     vertCell[vi] = cid
     lampVertCount++
   }
   if (lampVertCount === 0) return null
 
-  const numCells = cellCoords.length / 3
+  const numCells = cellCoords.length / 4
   const parent = new Int32Array(numCells)
   for (let i = 0; i < numCells; i++) parent[i] = i
 
-  // Group multi-layer lamp stacks (housing + reflector + light pipe + lens) within 3x3x3 adjacent cells.
+  // Group multi-layer lamp stacks (housing + reflector + light pipe + lens) within 3x3x3 same-side adjacent cells.
   for (let cid = 0; cid < numCells; cid++) {
-    const cx = cellCoords[cid * 3]
-    const cy = cellCoords[cid * 3 + 1]
-    const cz = cellCoords[cid * 3 + 2]
+    const cx = cellCoords[cid * 4]
+    const cy = cellCoords[cid * 4 + 1]
+    const cz = cellCoords[cid * 4 + 2]
+    const side = cellCoords[cid * 4 + 3]
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
         for (let dz = -1; dz <= 1; dz++) {
           if (dx === 0 && dy === 0 && dz === 0) continue
           const nk = packSpatialCell(cx + dx, cy + dy, cz + dz)
           if (nk < 0) continue
-          const nid = cellToId.get(nk)
+          const nid = cellToId.get(nk * 2 + side)
           if (nid !== undefined) ufUnion(parent, cid, nid)
         }
       }
@@ -1912,28 +2068,37 @@ function clusterBodyRearLampVertices(
 /**
  * Vehicle-agnostic post-decode binding for rear lamp sub-assemblies (`SCULPTED_PART_ID.LAMPS_REAR`)
  * physically embedded inside an articulated `PANEL_REAR_BUMPER` (bone 21) or `PANEL_TAILGATE` (bone 23).
- * Groups `BODY`-bound rear-lamp geometry into cohesive spatial + triangle-connected assemblies and rebinds
- * an assembly to its enclosing articulated panel bone when that panel strictly dominates nearest-shell
- * adjacency (`>= 55%` of votes and `> 1.5x` `BODY` votes), while keeping `partId = LAMPS_REAR` intact
- * for lamp optics and lens-cracking shaders. Returns the number of rebound vertices.
+ * Filters tailgate voting shells to primary sheet-metal/glass components (ignoring stray thin gaskets or
+ * flank vents), detects split-tailgate lamp seams so outer quarter-panel lamps stay on `BODY` while
+ * inner liftgate lamps bind to `PANEL_TAILGATE`, and guarantees 0 split triangles while preserving
+ * `partId = LAMPS_REAR` for lamp optics and lens-cracking shaders. Returns the number of rebound vertices.
  */
 export function bindPanelMountedRearLamps(
   geo: ArrayBuffer,
   indices: Uint32Array,
   rig?: readonly SculptedRigBone[] | null,
 ): number {
+  return bindPanelMountedRearLampsInternal(geo, indices, rig).rebound
+}
+
+function bindPanelMountedRearLampsInternal(
+  geo: ArrayBuffer,
+  indices: Uint32Array,
+  rig?: readonly SculptedRigBone[] | null,
+): { readonly rebound: number; readonly seamZ: number } {
   const hasRearBumperBone = rig ? Boolean(rig[SCULPTED_BONE.PANEL_REAR_BUMPER]?.present) : true
   const hasTailgateBone = rig ? Boolean(rig[SCULPTED_BONE.PANEL_TAILGATE]?.present) : true
-  if (!hasRearBumperBone && !hasTailgateBone) return 0
+  if (!hasRearBumperBone && !hasTailgateBone) return { rebound: 0, seamZ: 0 }
 
   const nverts = Math.floor(geo.byteLength / SCULPTED_VERTEX_STRIDE)
-  if (nverts <= 0) return 0
+  if (nverts <= 0) return { rebound: 0, seamZ: 0 }
   const f32 = new Float32Array(geo)
   const u8 = new Uint8Array(geo)
 
   // Fast pass: compute AABB of BODY-bound LAMPS_REAR and verify at least one rear panel vertex exists.
   let lampCount = 0
   let panelCount = 0
+  let hasTailgateShellVerts = false
   let minX = Infinity, minY = Infinity, minZ = Infinity
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
   for (let vi = 0; vi < nverts; vi++) {
@@ -1951,14 +2116,53 @@ export function bindPanelMountedRearLamps(
       if (y > maxY) maxY = y
       if (z < minZ) minZ = z
       if (z > maxZ) maxZ = z
-    } else if (
-      (hasRearBumperBone && bone === SCULPTED_BONE.PANEL_REAR_BUMPER) ||
-      (hasTailgateBone && (bone === SCULPTED_BONE.PANEL_TAILGATE || bone === SCULPTED_BONE.PANEL_AUX))
-    ) {
+    } else if (hasRearBumperBone && bone === SCULPTED_BONE.PANEL_REAR_BUMPER) {
       panelCount++
+    } else if (hasTailgateBone && (bone === SCULPTED_BONE.PANEL_TAILGATE || bone === SCULPTED_BONE.PANEL_AUX)) {
+      panelCount++
+      hasTailgateShellVerts = true
     }
   }
-  if (lampCount === 0 || panelCount === 0) return 0
+  if (lampCount === 0 || panelCount === 0) return { rebound: 0, seamZ: 0 }
+
+  // Identify primary TAILGATE shell connected components (>= 8% of largest component area) so tiny stray
+  // gasket/outlet slivers tagged TAILGATE cannot pull BODY quarter-panel lamps onto bone 23.
+  let tgParent: Int32Array | null = null
+  let tgCompArea: Map<number, number> | null = null
+  let tgMaxArea = 0
+  let tgMaxAbsZ = 0
+  if (hasTailgateShellVerts) {
+    tgParent = new Int32Array(nverts)
+    for (let i = 0; i < nverts; i++) tgParent[i] = i
+    const isTgShell = (vi: number): boolean => {
+      const bo = vi * SCULPTED_VERTEX_STRIDE
+      const bone = u8[bo + 40]
+      return (bone === SCULPTED_BONE.PANEL_TAILGATE || bone === SCULPTED_BONE.PANEL_AUX) &&
+        u8[bo + 43] !== SCULPTED_PART_ID.LAMPS_REAR
+    }
+    for (let i = 0; i + 2 < indices.length; i += 3) {
+      const a = indices[i], b = indices[i + 1], c = indices[i + 2]
+      if (!isTgShell(a)) continue
+      if (isTgShell(b)) ufUnion(tgParent, a, b)
+      if (isTgShell(c)) ufUnion(tgParent, a, c)
+    }
+    tgCompArea = new Map()
+    for (let i = 0; i + 2 < indices.length; i += 3) {
+      const a = indices[i], b = indices[i + 1], c = indices[i + 2]
+      if (!isTgShell(a)) continue
+      const root = ufFind(tgParent, a)
+      const oa = (a * SCULPTED_VERTEX_STRIDE) >> 2
+      const ob = (b * SCULPTED_VERTEX_STRIDE) >> 2
+      const oc = (c * SCULPTED_VERTEX_STRIDE) >> 2
+      const ux = f32[ob] - f32[oa], uy = f32[ob + 1] - f32[oa + 1], uz = f32[ob + 2] - f32[oa + 2]
+      const vx = f32[oc] - f32[oa], vy = f32[oc + 1] - f32[oa + 1], vz = f32[oc + 2] - f32[oa + 2]
+      const area = 0.5 * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
+      if (!Number.isFinite(area)) continue
+      const next = (tgCompArea.get(root) ?? 0) + area
+      tgCompArea.set(root, next)
+      if (next > tgMaxArea) tgMaxArea = next
+    }
+  }
 
   minX -= REAR_LAMP_SEARCH_RADIUS_M
   minY -= REAR_LAMP_SEARCH_RADIUS_M
@@ -1967,7 +2171,7 @@ export function bindPanelMountedRearLamps(
   maxY += REAR_LAMP_SEARCH_RADIUS_M
   maxZ += REAR_LAMP_SEARCH_RADIUS_M
 
-  // Index nearby shell vertices into 3 owner buckets: 0 = BODY, 1 = REAR_BUMPER, 2 = TAILGATE.
+  // Index nearby shell vertices into 3 owner buckets: 0 = BODY, 1 = REAR_BUMPER, 2 = primary TAILGATE.
   const shellBuckets: readonly [Map<number, number[]>, Map<number, number[]>, Map<number, number[]>] = [
     new Map(),
     new Map(),
@@ -1978,9 +2182,23 @@ export function bindPanelMountedRearLamps(
     const bone = u8[bo + 40]
     const partId = u8[bo + 43]
     let owner = -1
-    if (bone === SCULPTED_BONE.BODY && partId === SCULPTED_PART_ID.BODY) owner = 0
-    else if (hasRearBumperBone && bone === SCULPTED_BONE.PANEL_REAR_BUMPER) owner = 1
-    else if (hasTailgateBone && (bone === SCULPTED_BONE.PANEL_TAILGATE || bone === SCULPTED_BONE.PANEL_AUX)) owner = 2
+    if (bone === SCULPTED_BONE.BODY && partId === SCULPTED_PART_ID.BODY) {
+      owner = 0
+    } else if (hasRearBumperBone && bone === SCULPTED_BONE.PANEL_REAR_BUMPER && partId !== SCULPTED_PART_ID.LAMPS_REAR) {
+      owner = 1
+    } else if (
+      hasTailgateBone &&
+      (bone === SCULPTED_BONE.PANEL_TAILGATE || bone === SCULPTED_BONE.PANEL_AUX) &&
+      partId !== SCULPTED_PART_ID.LAMPS_REAR
+    ) {
+      const keep = !tgParent || !tgCompArea || tgMaxArea === 0 ||
+        (tgCompArea.get(ufFind(tgParent, vi)) ?? 0) >= tgMaxArea * REAR_LAMP_TAILGATE_PRIMARY_AREA_FRAC
+      if (keep) {
+        owner = 2
+        const az = Math.abs(f32[(bo >> 2) + 2])
+        if (Number.isFinite(az) && az > tgMaxAbsZ) tgMaxAbsZ = az
+      }
+    }
     if (owner < 0) continue
 
     const fo = bo >> 2
@@ -2000,10 +2218,11 @@ export function bindPanelMountedRearLamps(
     }
     if (pts.length < REAR_LAMP_CELL_CAP * 3) pts.push(x, y, z)
   }
-  if (shellBuckets[1].size === 0 && shellBuckets[2].size === 0) return 0
+  if (shellBuckets[1].size === 0 && shellBuckets[2].size === 0) return { rebound: 0, seamZ: 0 }
 
-  const clustered = clusterBodyRearLampVertices(f32, u8, nverts, indices)
-  if (!clustered) return 0
+  const seamZ = findTailgateLampSeamZ(f32, u8, nverts, indices, tgMaxAbsZ)
+  const clustered = clusterBodyRearLampVertices(f32, u8, nverts, indices, seamZ)
+  if (!clustered) return { rebound: 0, seamZ }
 
   const nearestDistSq = (owner: 0 | 1 | 2, x: number, y: number, z: number): number => {
     const map = shellBuckets[owner]
@@ -2069,7 +2288,7 @@ export function bindPanelMountedRearLamps(
       rebound += verts.length
     }
   }
-  return rebound
+  return { rebound, seamZ }
 }
 
 /**
@@ -2077,12 +2296,17 @@ export function bindPanelMountedRearLamps(
  * decimated coarser tiers (L2..L4) so rear lamps keep 100% LOD-consistent bone ownership across
  * every LOD transition even when coarse geometry drops detail.
  */
-function propagateRearLampBonesFromTier(srcGeo: ArrayBuffer, dstGeo: ArrayBuffer, dstIndices: Uint32Array): number {
+function propagateRearLampBonesFromTier(
+  srcGeo: ArrayBuffer,
+  dstGeo: ArrayBuffer,
+  dstIndices: Uint32Array,
+  seamZ = 0,
+): number {
   const dstVerts = Math.floor(dstGeo.byteLength / SCULPTED_VERTEX_STRIDE)
   if (dstVerts <= 0) return 0
   const dstF32 = new Float32Array(dstGeo)
   const dstU8 = new Uint8Array(dstGeo)
-  const clustered = clusterBodyRearLampVertices(dstF32, dstU8, dstVerts, dstIndices)
+  const clustered = clusterBodyRearLampVertices(dstF32, dstU8, dstVerts, dstIndices, seamZ)
   if (!clustered) return 0
 
   const srcVerts = Math.floor(srcGeo.byteLength / SCULPTED_VERTEX_STRIDE)
@@ -2473,10 +2697,10 @@ export async function decodeSculptedVlod(
   }
   tiers.sort((a, b) => a.level - b.level)
   if (rig[SCULPTED_BONE.PANEL_REAR_BUMPER]?.present || rig[SCULPTED_BONE.PANEL_TAILGATE]?.present) {
-    const baseRebound = bindPanelMountedRearLamps(tiers[0].geo, tiers[0].indices, rig)
-    if (baseRebound > 0) {
+    const baseRes = bindPanelMountedRearLampsInternal(tiers[0].geo, tiers[0].indices, rig)
+    if (baseRes.rebound > 0) {
       for (let ti = 1; ti < tiers.length; ti++) {
-        propagateRearLampBonesFromTier(tiers[0].geo, tiers[ti].geo, tiers[ti].indices)
+        propagateRearLampBonesFromTier(tiers[0].geo, tiers[ti].geo, tiers[ti].indices, baseRes.seamZ)
       }
     }
   }
