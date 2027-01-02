@@ -248,6 +248,14 @@ console.log('What a powered runner breaks is heard as what it is made of (#2969)
   }
   check(front({}).length === 3 && Math.max(...front({})) === 1, 'the five panes of a torn front are three crashes of glass with it off, as ever')
   check(front(on).length === 1 && front(on)[0] <= 0.6 && front(on, [{ ...pane, at: [205, 10, -5] }]).length === 2, `and one with it on, no louder than the frame it breaks with (${front(on).join(', ')}); a window going elsewhere is its own`)
+  // The farthest a tear reaches: beside the runner and up, where a big front's corner panes are, each 20 to 30 cells from the chest.
+  const corners = [[16, 27, -5], [-6, 27, -5], [22, 30, -5], [-12, 33, -5]].map((at) => ({ ...pane, at, amount: 30 }))
+  const wide = (kindB, speed, push, scene = on) => heard([[0, blow(kindB, speed, push), corners]], scene).flat().filter((p) => p.name === 'break glass').map((p) => p.force)
+  check(wide(WOOD, 60, 689).length === 1 && wide(WOOD, 60, 689)[0] <= 0.6 && wide(GLASS, 60, 400).length === 1 && wide(WOOD, 60, 689, {}).length === 3, `the panes high up and at the corners of a front are of the same one crash (${wide(WOOD, 60, 689).join(', ')}), and still three with it off`)
+  // At a sprint the body's own thud is a low bump too: there is one of them under a break, whoever's it is.
+  const bumps = (kindB, speed, push, more = {}, dust) => heard([[0, blow(kindB, speed, push, more), dust]], on).flat().filter((p) => p.name === 'carBump').length
+  check([50, 60, 70].every((v) => bumps(WOOD, v, 689) === 1 && bumps(GLASS, v, 400) === 1 && bumps(GLASS, v, 400, {}, pane) === 1 && bumps(PLASTER, v, 1785) === 1 && bumps(WOOD, v, 20) === 1), `at a sprint one low bump is heard under what breaks, not two (wood ${bumps(WOOD, 60, 689)}, glass ${bumps(GLASS, 60, 400)}, a wall ${bumps(PLASTER, 60, 1785)}, a thin board ${bumps(WOOD, 60, 20)})`)
+  check(count([[0, blow(WOOD, 30, 689)], [16, blow(WOOD, 70, 689)]], 'carBump') === 1, 'nor two when the same break is told again harder')
   const far = { ...pane, at: [205, 10, -5] }, gone = blow(GLASS, 30, 400)
   check(count([[0, gone, far]], 'break glass') === 2 && count([[0, null, far], [16, gone]], 'break glass') === 2 && count([[0, gone], [16, null, far]], 'break glass') === 2, 'and a window breaking 20 m off at that moment is heard as well')
   const on2 = (a, b) => count([[0, blow(PLASTER, 40, 1000)], [b, blow(PLASTER, 40, 1000, { at: [5, 10, -5 - a] })]], 'break plaster')
