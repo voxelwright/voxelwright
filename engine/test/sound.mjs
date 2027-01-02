@@ -8,6 +8,7 @@
 // What they cannot say: whether any of it sounds like the thing, or is pleasant. That takes ears.
 //
 //   node test/sound.mjs [--out dir]    with --out, a WAV and a picture of each sound are kept there
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +17,7 @@ import { compile, patch, sounds } from '../page/sound/patch.ts'
 import { BREAK, HIT, MATERIALS, WORLD } from '../page/sound/kinds.ts'
 import { worldHushControl } from '../page/sound/sound.ts'
 import { hearing } from '../page/sound/world.ts'
+import { createAiAudio } from '../page/sound/ai.ts'
 import { preflightRecordedOverlay, requiredRecordedOverlayCues, resolveOverlayDir } from '../sound/packs/overlay.ts'
 import * as ears from './ears.mjs'
 import { arg } from './kit.mjs'
@@ -168,7 +170,41 @@ console.log('What a powered runner breaks is heard as what it is made of (#2969)
   check(own.slice(0, 5).every(Boolean) && own[0].force > own[2].force && own[4].force > own[1].force && own[1].force > own[3].force && own[3].force > 0.4, `the back wall breaks harder than the partition, the shopfront than the boards, and the table least and not lost (${own.slice(0, 5).map((p) => p?.force.toFixed(2)).join(', ')})`)
   const weight = (all) => all.map((one) => one.find((p) => p.name === 'boom')), heavy = weight(now)
   check(heavy[0]?.force > 1.5 * heavy[2]?.force && heavy[2].force > 0.2 && [1, 3, 4, 5].every((i) => !heavy[i]), `a wall has a low layer under it, far more the back wall than the partition, and wood, the table and the car have none (${heavy.map((p) => p?.force.toFixed(2) ?? '-').join(', ')})`)
-  check(heavy.filter(Boolean).length === 2 && heavy.filter(Boolean).every((p) => p.dur > 0.1 && p.dur <= 0.3) && !now.flat().some((p) => p.name === 'crack'), `it is let go within 0.3 s (the recording goes on for 2.2), with no crack of a blast (${heavy[0]?.dur} s)`)
+  check(heavy.filter(Boolean).length === 2 && !now.flat().some((p) => p.name === 'crack'), 'and with it no crack of a blast')
+  // How that layer goes: the real sample player's own gain over the recording's level under 120 Hz, kept here in steps
+  // of 25 ms (dBFS RMS) for each take, since Node does not decode an MP3. Another recording asks for new numbers.
+  const TAKES = {
+    'sfx/world_boom_0.mp3': { sha: '4bf82f439d182e72', low: [-14, -9, -6, -13, -22, -16, -14, -15, -11, -14, -17, -17, -16, -16, -17, -16, -15, -21, -20, -24, -24, -30, -21, -20, -20, -23, -29, -28] },
+    'sfx/world_boom_1.mp3': { sha: '185290856aafb90a', low: [-11, -20, -13, -14, -12, -12, -10, -10, -10, -11, -12, -9, -14, -12, -8, -13, -10, -14, -12, -19, -15, -13, -14, -12, -17, -12, -12, -13] },
+  }
+  const page = new URL('../page/sound/ai/', import.meta.url), boom = JSON.parse(readFileSync(new URL('manifest.json', page), 'utf8')).sfx.world_boom
+  check(boom.files.length === 2 && boom.files.every((f) => createHash('sha256').update(readFileSync(new URL(f, page))).digest('hex').startsWith(TAKES[f]?.sha ?? '-')), 'the boom’s recordings are the two measured here')
+  /** One sound through the sample player: the take, its speed and its gain at a moment (s). */
+  const through = async (asked, file) => {
+    const param = () => ({ value: 1, events: [], setValueAtTime(v, t) { this.events.push({ v, t }) }, linearRampToValueAtTime(v, t) { this.events.push({ v, t, ramp: 'line' }) }, exponentialRampToValueAtTime(v, t) { this.events.push({ v, t, ramp: 'dB' }) }, setTargetAtTime() {}, cancelScheduledValues() { this.events.length = 0 } })
+    const made = { gains: [], sources: [] }, node = () => ({ connect() {}, disconnect() {}, gain: param(), pan: param(), frequency: param(), Q: param() })
+    const context = { state: 'running', sampleRate: 48000, currentTime: 0, destination: node(), addEventListener() {}, removeEventListener() {}, createGain() { const n = node(); made.gains.push(n); return n }, createBiquadFilter: node, createStereoPanner: node, createDynamicsCompressor: () => ({ ...node(), threshold: param(), knee: param(), ratio: param(), attack: param(), release: param() }), createBufferSource() { const n = { ...node(), playbackRate: param(), start() {}, stop() {} }; made.sources.push(n); return n }, decodeAudioData: async () => ({ duration: 2.2, length: 97020, numberOfChannels: 2, sampleRate: 44100 }) }
+    const get = globalThis.fetch
+    globalThis.fetch = async (url) => String(url).endsWith('manifest.json')
+      ? { ok: true, status: 200, json: async () => ({ version: 1, music: {}, radio: {}, beds: {}, sfx: { world_boom: { ...boom, files: [file] } } }) }
+      : { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) }
+    try {
+      const player = createAiAudio(context, { manifestUrl: 'http://here/manifest.json', initialMode: 'ai' })
+      await player.ready
+      const how = { gain: 0.88, pan: 0, lp: 0, when: 0, bus: 0, size: asked.size, force: asked.force, dur: asked.dur, fade: asked.fade }
+      for (let i = 0; i < 100 && !player.playSfx('world_boom', how); i++) await new Promise((done) => setTimeout(done, 1))
+      const p = made.gains.map((g) => g.gain).find((g) => g.events.length > 1), rate = made.sources.at(-1).playbackRate.value, [from, to] = p.events
+      return { rate, gain: (t) => { const k = Math.min(1, Math.max(0, (t - from.t) / (to.t - from.t))); return to.ramp === 'dB' ? from.v * (to.v / from.v) ** k : from.v + (to.v - from.v) * k } }
+    } finally { globalThis.fetch = get }
+  }
+  for (const [i, what] of [[0, 'back wall'], [2, 'partition']]) for (const file of boom.files) {
+    const { rate, gain } = await through(heavy[i], file), fine = 200
+    const steps = Array.from({ length: 9 }, (_, n) => { let e = 0; for (let k = 0; k < fine; k++) { const t = (n + (k + 0.5) / fine) * 0.05; e += gain(t) ** 2 * 10 ** ((TAKES[file].low[Math.floor((t * rate) / 0.025)] ?? -99) / 10) } return 10 * Math.log10(e / fine + 1e-12) })
+    const top = Math.max(...steps), at = steps.indexOf(top)
+    let steep = 0
+    for (let n = at + 1; n < steps.length && steps[n - 1] > top - 25; n++) steep = Math.max(steep, steps[n - 1] - steps[n])
+    check(at < 2 && top - steps[5] >= 10 && steep <= 15, `the ${what}'s low layer hits and falls away, never swells and is cut (${file.slice(4, -4)}, 50 ms steps: ${steps.map((v) => v.toFixed(0)).join(', ')} dB; loudest in step ${at + 1}, ${(top - steps[5]).toFixed(0)} dB down at 0.25 s, at most ${steep.toFixed(0)} in a step)`)
+  }
   const alone = (kindB) => weight(heard([[0, blow(kindB, 46.5, 1785)]], on))[0]
   check(alone(MATERIALS.indexOf('brick')) && alone(MATERIALS.indexOf('concrete')) && !alone(GLASS) && !alone(WOOD) && !alone(STEEL), 'brick and concrete have it too; glass, wood and steel do not, however hard')
   check(own[0]?.size > own[2]?.size && own[2]?.size > own[3]?.size, 'and the harder it was, the bigger it sounds')

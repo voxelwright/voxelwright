@@ -108,6 +108,8 @@ export interface AiSfxPlay {
   size: number
   force: number
   dur?: number
+  /** Seconds at the end of `dur` over which it dies away, evenly in dB. Left out: 0.04, straight down. */
+  fade?: number
   pitch?: number
   basePitch?: number
 }
@@ -1537,8 +1539,9 @@ export function createAiAudio(
 
     src.start(startAt)
     if (trimmed) {
-      gain.gain.setValueAtTime(level, Math.max(startAt, stopAt - 0.04))
-      gain.gain.linearRampToValueAtTime(0.0001, stopAt)
+      gain.gain.setValueAtTime(level, Math.max(startAt, stopAt - (o.fade ?? 0.04)))
+      if (o.fade) gain.gain.exponentialRampToValueAtTime(0.0001, stopAt)
+      else gain.gain.linearRampToValueAtTime(0.0001, stopAt)
       src.stop(stopAt + 0.02)
     }
 

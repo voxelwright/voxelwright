@@ -192,15 +192,16 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     const force = Math.min(1, (hard / 80000) ** 0.2), how = { at: s.at, reach: 18, travels: false, sampleOnly: true }
     const wall = WALLS.has(mat)
     // Room is left for what sounds with it: the boom under a wall, the knock and often a pane with wood.
-    const own = wall ? 0.58 * force : mat === 'wood' ? 0.25 + 0.45 * force : force
-    // A wall has weight: the first quarter of a second of the boom's recording, low and let go before it can read as a
-    // blast. It is asked for before the break, so that the break has the last word on how far the music steps back (`ai.ts`).
-    if (wall) voice.play(WORLD.boom, { ...how, force: 0.7 * force ** 4, size: 1.2, dur: 0.26 })
+    const own = wall ? 0.35 * force : mat === 'wood' ? 0.36 + 0.2 * force : force
+    // A wall has weight: the start of the boom's recording, loudest at once and falling away from there (`fade`), some
+    // 15 dB down in a quarter of a second. Left at one level it swelled until it was cut. The music steps back for it
+    // as for any loud hit (`ai.ts`), and nothing else a blast does is done.
+    if (wall) voice.play(WORLD.boom, { ...how, force: 0.66 * force ** 4, size: 1.3, dur: 1.1, fade: 1.1 })
     voice.play(broken, { ...how, force: own, size: 0.8 + 0.7 * force })
     // The recordings of wood breaking are thin and up to 7 dB under the others: the knock on it gives it its body.
     if (mat === 'wood') voice.play(HIT.wood, { ...how, force: own, size: 0.9 + 0.5 * force })
     // Boards at a run are felt as a low thud under it, a table is not.
-    if (!wall && force > 0.5) voice.play(WORLD.carBump, { ...how, force: 0.75 * force ** 3, size: 1.5 })
+    if (!wall && force > 0.5) voice.play(WORLD.carBump, { ...how, force: 0.4 * force ** 3, size: 1.5 })
     count.blows++
   }
 
