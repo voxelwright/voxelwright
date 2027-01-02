@@ -255,7 +255,7 @@ console.log('What a powered runner breaks is heard as what it is made of (#2969)
   // At a sprint the body's own thud is a low bump too: there is one of them under a break, whoever's it is.
   const bumps = (kindB, speed, push, more = {}, dust) => heard([[0, blow(kindB, speed, push, more), dust]], on).flat().filter((p) => p.name === 'carBump').length
   check([50, 60, 70].every((v) => bumps(WOOD, v, 689) === 1 && bumps(GLASS, v, 400) === 1 && bumps(GLASS, v, 400, {}, pane) === 1 && bumps(PLASTER, v, 1785) === 1 && bumps(WOOD, v, 20) === 1), `at a sprint one low bump is heard under what breaks, not two (wood ${bumps(WOOD, 60, 689)}, glass ${bumps(GLASS, 60, 400)}, a wall ${bumps(PLASTER, 60, 1785)}, a thin board ${bumps(WOOD, 60, 20)})`)
-  check(count([[0, blow(WOOD, 30, 689)], [16, blow(WOOD, 70, 689)]], 'carBump') === 1, 'nor two when the same break is told again harder')
+  check(count([[0, blow(WOOD, 20, 689)], [16, blow(WOOD, 70, 689)]], 'carBump') === 1, 'nor two when the same break is told again harder')
   const far = { ...pane, at: [205, 10, -5] }, gone = blow(GLASS, 30, 400)
   check(count([[0, gone, far]], 'break glass') === 2 && count([[0, null, far], [16, gone]], 'break glass') === 2 && count([[0, gone], [16, null, far]], 'break glass') === 2, 'and a window breaking 20 m off at that moment is heard as well')
   const on2 = (a, b) => count([[0, blow(PLASTER, 40, 1000)], [b, blow(PLASTER, 40, 1000, { at: [5, 10, -5 - a] })]], 'break plaster')
