@@ -39,8 +39,6 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
 
   const vehicleAcoustics = query.get('acoustics') !== '0'
   const soundEnabled = query.get('sound') !== '0'
-  // The same switch as the walls that tear open round a powered runner (#2969): what they break is heard as what it is.
-  const breaksHeard = query.get('rupture') === '1'
   const soundQuery = new URLSearchParams(query)
   if (podiumHost) soundQuery.set('radio_providers', 'fm')
   let audioPrefs: AudioPrefs = loadAudioPrefs()
@@ -138,7 +136,9 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
           cabinSeal,
           person: (id) => id !== 0 && id === deps.getPlayHooks()?.me.id,
           crashFelt: () => (deps.getPlayHooks()?.alive.tune.crashFeel ?? 1) >= 0.5,
-          breaksHeard: () => breaksHeard,
+          // What a powered runner breaks is heard as what it is (#2969) where the rest of that is on too: the strike tool, and
+          // `?rupture=1` with it (`local-strike.ts`, which then tells the figure what is ahead).
+          breaksHeard: () => !!deps.getPlayHooks()?.me.barging,
           driving: () => {
             const aliveNow = deps.getPlayHooks()?.alive
             const r = aliveNow?.riding

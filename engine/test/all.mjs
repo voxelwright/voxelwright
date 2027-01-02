@@ -137,7 +137,7 @@ const ALL_CHECKS = [
   ['racing-core', 'node', ['test/racing-core.mjs'], false, here, { noCore: true }],
   ['lane-grid', 'node', ['../kits/test/lane-grid.mjs'], false, here, { noCore: true }],
   ['solo-hurts', 'node', ['../kits/test/solo-hurts.mjs'], false],
-  ['powered-strike', 'node', ['--test', '../kits/test/motion/powered-strike.test.ts', '../kits/test/motion/sustained-run.test.ts', '../games/voxels-world/test/powered-strike.test.ts', '../games/voxels-world/test/powered-line.test.ts', '../games/voxels-world/test/powered-cue.test.ts'], false],
+  ['powered-strike', 'node', ['--test', '../kits/test/motion/powered-strike.test.ts', '../kits/test/motion/sustained-run.test.ts', '../games/voxels-world/test/powered-strike.test.ts', '../games/voxels-world/test/powered-line.test.ts', '../games/voxels-world/test/powered-cue.test.ts', '../games/voxels-world/test/impact-sound-switch.test.ts'], false],
   ['impact-dust', 'node', ['--test', '../games/voxels-world/test/impact-dust.test.ts'], false, here, { noCore: true }],
   ['under-shade', 'node', ['test/under-shade.mjs'], false, here, { noCore: true }],
   ['character-materials', 'node', ['--test', '../kits/test/character-materials.mjs'], false, here, { noCore: true }],
