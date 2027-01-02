@@ -26,7 +26,7 @@ import { SF_REQUIRED_MODULES, walkSfModules } from '../sf/build.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
 import { AUDIO_MCP_TOOLS } from '../sound/workbench/mcp.ts'
 import { DEFAULT_SPAWN_TURN_WAIT_MS, GameSessionHub, STUDIO_MODULE_PREFIX, askedSpawnTimeoutMs, compositeShot, hasOwnLocalSfDist, inspectSfDist, isWorktreeOf, shouldUseSfOverlay, studioModuleHandler } from '../studio/game-hub.ts'
-import { CORE_GAME_TOOLS, compactSessionSummary, compactSnapshotPayload, createMcpHandler, guardStdioJsonRpc, resolveToolTimeoutMs } from '../studio/mcp.ts'
+import { CORE_GAME_TOOLS, compactSessionSummary, compactSnapshotPayload, createMcpHandler, formatMcpText, guardStdioJsonRpc, resolveToolTimeoutMs } from '../studio/mcp.ts'
 import { motionTools } from '../studio/motion.ts'
 import { perfTools } from '../studio/perf.ts'
 import { shaderTools } from '../studio/shader.ts'
@@ -2356,13 +2356,13 @@ test('game_snapshot says where its picture is first, and leaves out what made ag
   const { imageBase64, imageMimeType, ...whole } = busySnapshot()
   assert.ok(pretty(whole).length > 35_000, `${pretty(whole).length} B is no longer the size that was cut off`)
   assert.equal(content.length, 1)
-  assert.ok(content[0].text.length < 16_000, `${content[0].text.length} B`)
+  assert.ok(content[0].text.length < 8_000, `${content[0].text.length} B`)
   assert.deepEqual(Object.keys(payload).slice(0, 3), ['screenshotPath', 'imageKind', 'imageSize'])
   assert.equal(content[0].text.split('\n')[1], `  "screenshotPath": "${SHOT}",`)
-  assert.deepEqual(payload.anomalies[3], { id: 'a3', kind: 'frame-stall', severity: 'warn', t: 3, at: '2027-01-01T00:00:00Z', behindLoader: false, summary: 'Frame took 3 ms' })
-  assert.deepEqual([payload.anomalies.length, payload.anomaliesCompacted], [10, true])
+  assert.deepEqual(payload.anomalies[3], { id: 'a8', kind: 'frame-stall', severity: 'warn', t: 8, at: '2027-01-01T00:00:00Z', behindLoader: false, summary: 'Frame took 8 ms' })
+  assert.deepEqual([payload.anomalies.length, payload.anomaliesTotal, payload.anomaliesCompacted], [5, 10, true])
   assert.match(payload.anomaliesNote, /game_flight_recorder.*verbose: true/)
-  assert.deepEqual([payload.nearbyVehicles, payload.nearbyVehiclesTotal], [whole.nearbyVehicles.slice(0, 10), 24])
+  assert.deepEqual([payload.nearbyVehicles, payload.nearbyVehiclesTotal], [whole.nearbyVehicles.slice(0, 6), 24])
   for (const key of ['status', 'hudControls', 'diagnostics']) assert.deepEqual(payload[key], whole[key])
   assert.deepEqual(raw, busySnapshot(), 'what the hub gave is left alone')
   assert.deepEqual(calls[0].params, { save: true, includeImage: false, radiusM: 50 })
@@ -2383,13 +2383,13 @@ test('game_snapshot with verbose gives anomalies and vehicles whole, and keeps t
 
 test('a compact snapshot takes what is missing, empty or malformed as it is (#3004)', () => {
   const vehicles = busySnapshot().nearbyVehicles
-  for (const same of [{}, { anomalies: [], nearbyVehicles: [] }, { anomalies: null, nearbyVehicles: 'none' }, { nearbyVehicles: vehicles.slice(0, 10) }, { anomalies: [null, 'text', 7, ['a']] }, { anomalies: [{ id: 'a', summary: 'short' }] }]) {
+  for (const same of [{}, { anomalies: [], nearbyVehicles: [] }, { anomalies: null, nearbyVehicles: 'none' }, { nearbyVehicles: vehicles.slice(0, 6) }, { diagnostics: null }, { diagnostics: 'none' }, { diagnostics: { pageErrors: 0, recent: [] } }, { diagnostics: { pageErrors: 0, recent: { consoleErrors: [], pageErrors: null, httpErrors: [null, 'text', { url: 7 }] } } }, { anomalies: [null, 'text', 7, ['a']] }, { anomalies: [{ id: 'a', summary: 'short' }] }]) {
     assert.deepEqual(compactSnapshotPayload(same), same)
   }
   const mixed = compactSnapshotPayload({ anomalies: [null, { id: 'a', severity: undefined, where: {} }, 'text'] })
   assert.deepEqual([mixed.anomalies, mixed.anomaliesCompacted], [[null, { id: 'a' }, 'text'], true])
-  const eleven = compactSnapshotPayload({ nearbyVehicles: vehicles.slice(0, 11) })
-  assert.deepEqual([eleven.nearbyVehicles.length, eleven.nearbyVehiclesTotal], [10, 11])
+  const seven = compactSnapshotPayload({ nearbyVehicles: vehicles.slice(0, 7) })
+  assert.deepEqual([seven.nearbyVehicles.length, seven.nearbyVehiclesTotal], [6, 7])
 })
 
 test('a compact answer says so whatever it leaves out, and only `true` is verbose (#3004)', () => {
@@ -2405,6 +2405,114 @@ test('a compact answer says so whatever it leaves out, and only `true` is verbos
   const inherited = Object.create({ name: 'inherited' })
   const odd = [inherited, { name: '  ' }, { name: '\n\t' }, ' ', { name: 'a' }, 'plain']
   assert.deepEqual(compactSessionSummary({ extensionTools: odd }), { extensionTools: ['a', 'plain'] })
+})
+
+const NIGHT_ORIGIN = 'http://127.0.0.1:43959'
+/** The night street of 2027-01-02 whose compact answer, 15,704 B, agents' programs still moved to a file: sizes and shapes as captured, before compaction. */
+function nightSnapshot() {
+  const where = 'Columbus Ave · 1517 Stockton St', cell = [520181, 274, 662495]
+  const release = `${NIGHT_ORIGIN}/sf/releases/${'081c45d36d9ba182'.repeat(4)}`
+  const view = { hour: 22.5, rain: 0, fog: 0, scale: 1, flags: 3, mode: 'flying' }
+  const tools = ['Pistol', 'Hand cannon', 'Mac-10', 'Rifle', 'Sniper', 'Lightsaber', 'Rocket', 'Laser', 'Charge', 'Big charge', 'Fireball', 'Cleave', 'Torch', 'Golden RPG', 'Drill']
+  const hud = ['Open Phone (Up Arrow)', 'Open', 'DoorSmash', 'Valet', 'Fixer', 'Radio', 'Map', 'Stow phone (Esc)', 'Home', 'Weather, time of day and graphics', 'Tool: Pistol. Tap Tab to holster or hold Tab to choose anothe', 'Rifle, Assault rifle', 'Sniper, Sniper rifle', 'Cannon, Hand cannon', 'Pistol, Pistol', 'Fists, Holster', 'Laser, Heat beam', 'Mac-10, Submachine gun', 'Rocket, Launcher']
+  const notFound = 'Failed to load resource: the server responded with a status of 404 (Not Found)'
+  return {
+    status: {
+      sessionId: 'headless_440f8e98', headless: true, control: { owner: null, agentId: 'mcp', generation: 0, closed: false, humanInControl: false, lastHumanActivityAt: null },
+      url: `${NIGHT_ORIGIN}/sf/index.html?headless=1&fly=0&hour=22.5&weather=clear`, ...view, pose: { x: 52021.46, y: 29.65, z: 66260.03, yawDeg: -17.38, pitchDeg: -11.57 },
+      tool: 'Pistol', tools, settling: false, settled: false, paused: true, coreReverted: false, perf: { frameMs: 16.67, gpuMs: 4.75, totalGpuMs: 6.49, cpuMs: 6.01, fps: 60 },
+      gpuFaults: 0, anomalies: 17, criticalAnomalies: 0, where, explore: 'in', phoneOpen: false, hudMode: 'wheel', viewport: [1280, 720], pageErrors: 0, recentPageErrors: [],
+    },
+    bookmark: { at: [52021.46, 29.65, 66260.03], look: [-17.38, -11.57], ...view, weather: 'clear', realm: null, reproUrl: `${NIGHT_ORIGIN}/sf/index.html?fly=0&at=52021.46%2C29.65%2C66260.03&look=-17.38%2C-11.57&hour=22.5&weather=clear`, where, capturedAt: '2027-01-02T09:05:55.328Z' },
+    crosshairPick: { distanceM: 11.2, cell, material: 6, colour: 9, geo: { cell, tile: '0/208_264', square: '552.0_4183.7', latLon: [37.79965, -122.409127], street: where }, nearVehicle: { id: 575, kind: 'traffic', name: 'Caliber Hawk', distanceM: 2.9 }, farBuildingId: null, farFace: null },
+    nearbyVehicles: Array.from({ length: 19 }, (_, i) => ({ ref: `vehicle:${600 + i}`, id: 600 + i, kind: 'traffic', name: 'Caliber Hawk Patrol', model: 'car', at: [52019.8, 27.6, 66254.9 + i], kmh: 19.6, road: '254756518/6378899308/5610843322', distanceM: 5.4 + i })),
+    hudControls: hud.map((label, i) => ({ ref: `hud:${i}`, label, rect: [1061, 346 + i, 102, 58] })),
+    anomalies: Array.from({ length: 12 }, (_, i) => ({
+      id: `a-${6 + i}-2x3t`, behindLoader: false, t: 136217 + i * 1000, at: `2027-01-02T09:03:${25 + i}.899Z`, kind: 'frame_stall', severity: 'medium',
+      summary: `Frame stall ${750 + i} ms (gpu 6.8 ms, bodies 0; upload sculpted caliber_hawk_patrol hi-tier 204 ms)`,
+      where: { cell, tile: '0/208_264', street: where }, detail: { gapMs: 750 + i, phases: Array.from({ length: 20 }, (__, k) => ({ name: `phase ${k}`, ms: k })) },
+    })),
+    gpuFaults: [],
+    worldStats: {
+      ready: 19294, wanted: 290, stale: 0, flying: 290, poolUsed: 24705024, poolWords: 201326592, made: 44238, makeMs: 184486.90000259876, full: 0, refused: 4, wholeLevels: 7, crashed: 0, lastFailure: null, lacking: 0,
+      boxes: Array.from({ length: 9 }, (_, i) => ({ made: 13112 - i, ms: 52902.299996852875, words: 29232143 - i })),
+      tidiesAway: 0, tidiesKept: 0, tidiesDropped: 0, lateSectorInFrustum: 0, breadcrumbHits: 0, turnBurstCancelled: 94,
+    },
+    diagnostics: {
+      consoleErrors: 9, pageErrors: 0, httpErrors: 20,
+      recent: {
+        consoleErrors: ['/bay/kerbs.bin.br', '/bay/bridges.bin.br', '/page/valet/one.json', '/page/valet/two.json?v=1', '/page/valet/three.json'].map((path, i) => ({ at: `2027-01-02T09:01:0${i}.574Z`, text: notFound, url: NIGHT_ORIGIN + path })),
+        pageErrors: [],
+        httpErrors: Array.from({ length: 5 }, (_, i) => ({ at: `2027-01-02T09:01:2${i}.568Z`, status: 404, method: 'GET', url: `${release}/packs/bay0-99_${128 + i}.pack.br` })),
+      },
+    },
+    imageKind: 'canvas',
+  }
+}
+const NIGHT_SHOT = '/home/somebody/.village/engine/studio/captures/snapshot-2027-01-02T09-05-55-507Z-b49571.png'
+const bytes = (text) => Buffer.byteLength(text)
+
+test('a busy night street in SF answers in under 8 KB, and agents read it in place (#3004)', async () => {
+  const raw = { ...nightSnapshot(), imageBase64: 'data:image/png;base64,AAAA', imageMimeType: 'image/png' }
+  const mcp = createMcpHandler({ findExtensionTool: () => null, invoke: async () => raw, saveCapture: async () => NIGHT_SHOT })
+  const { content, structuredContent } = await mcp.callTool('game_snapshot', { canvasOnly: true, save: true })
+  const whole = { screenshotPath: NIGHT_SHOT, ...nightSnapshot() }
+  assert.ok(bytes(content[0].text) < 8_000, `${bytes(content[0].text)} B`)
+  assert.ok(bytes(pretty(whole)) > 15_000, 'the fixture is as large as what was moved to a file')
+  assert.equal(content.length, 1)
+  assert.equal(content[0].text, formatMcpText(compactSnapshotPayload(whole)))
+  assert.deepEqual(JSON.parse(content[0].text), structuredContent)
+  assert.deepEqual(Object.keys(structuredContent).slice(0, 2), ['screenshotPath', 'imageKind'])
+  for (const key of ['status', 'hudControls', 'worldStats', 'bookmark', 'crosshairPick', 'gpuFaults']) assert.deepEqual(structuredContent[key], whole[key], key)
+})
+
+test('a compact snapshot keeps the newest anomalies and errors, and its input as it was (#3004)', () => {
+  const input = nightSnapshot()
+  input.diagnostics.recent.pageErrors = [{ at: 'x', message: 'boom' }]
+  const before = structuredClone(input)
+  const out = compactSnapshotPayload(input)
+  assert.deepEqual(input, before)
+  assert.deepEqual(out.anomalies.map(({ id }) => id), before.anomalies.slice(-5).map(({ id }) => id))
+  assert.ok(out.anomalies.every((anomaly) => !('detail' in anomaly) && !('where' in anomaly)))
+  assert.deepEqual([out.anomaliesTotal, out.anomaliesCompacted, out.nearbyVehicles.length, out.nearbyVehiclesTotal], [12, true, 6, 19])
+  const { recent, ...counts } = out.diagnostics
+  assert.deepEqual(counts, { consoleErrors: 9, pageErrors: 0, httpErrors: 20, diagnosticsCompacted: true })
+  assert.deepEqual(recent.consoleErrors.map(({ url }) => url), ['/page/valet/one.json', '/page/valet/two.json?v=1', '/page/valet/three.json'])
+  assert.deepEqual(recent.httpErrors, before.diagnostics.recent.httpErrors.slice(-3).map((entry) => ({ ...entry, url: entry.url.slice(NIGHT_ORIGIN.length) })))
+  assert.deepEqual(recent.pageErrors, before.diagnostics.recent.pageErrors)
+
+  // Short anomalies over the cap are marked too, and at the cap nothing is.
+  const short = Array.from({ length: 6 }, (_, i) => ({ id: `a${i}` }))
+  const capped = compactSnapshotPayload({ anomalies: short })
+  assert.deepEqual([capped.anomalies, capped.anomaliesTotal, capped.anomaliesCompacted, typeof capped.anomaliesNote], [short.slice(1), 6, true, 'string'])
+  assert.deepEqual(compactSnapshotPayload({ anomalies: short.slice(1) }), { anomalies: short.slice(1) })
+})
+
+test('a compact snapshot cuts only local URLs to their path (#3004)', () => {
+  const shorten = (url) => compactSnapshotPayload({ diagnostics: { httpErrors: 1, recent: { httpErrors: [{ url }] } } }).diagnostics
+  for (const origin of ['http://127.0.0.1:43959', 'https://localhost', 'http://[::1]:80']) {
+    assert.deepEqual(shorten(`${origin}/a/b.json?c=1#d`), { httpErrors: 1, recent: { httpErrors: [{ url: '/a/b.json?c=1#d' }] }, diagnosticsCompacted: true })
+  }
+  for (const url of ['https://voxels.world/a.json', 'http://localhost.example/a', 'http://127.0.0.1:43959', 'http://x/?u=http://127.0.0.1:1/a']) {
+    assert.deepEqual(shorten(url), { httpErrors: 1, recent: { httpErrors: [{ url }] } })
+  }
+})
+
+test('a verbose snapshot is whole, with its picture first (#3004)', () => {
+  const whole = { ...nightSnapshot(), screenshotPath: NIGHT_SHOT, imageSize: [1280, 720] }
+  const out = compactSnapshotPayload(whole, { verbose: true })
+  assert.deepEqual(out, whole)
+  assert.deepEqual(Object.keys(out).slice(0, 3), ['screenshotPath', 'imageKind', 'imageSize'])
+  assert.deepEqual([out.anomalies.length, out.nearbyVehicles.length, out.diagnostics.recent.httpErrors.length], [12, 19, 5])
+})
+
+test('an answer is indented up to 6,000 characters and on one line above (#3004)', () => {
+  const sized = (length) => ({ text: 'x'.repeat(length - pretty({ text: '' }).length) })
+  const small = sized(6_000), large = sized(6_001)
+  assert.equal(pretty(small).length, 6_000)
+  assert.equal(formatMcpText(small), pretty(small))
+  assert.equal(formatMcpText(large), JSON.stringify(large))
+  for (const value of [small, large]) assert.deepEqual(JSON.parse(formatMcpText(value)), value)
 })
 
 test('a composite shot whose time is up after the picture asks the page nothing more (#3004)', async (t) => {
