@@ -165,7 +165,12 @@ console.log('What a powered runner breaks is heard as what it is made of (#2969)
   check(said(today) === 'bodyBump + carBump | nothing | bodyBump | nothing | break glass + bodyBump | bodyBump' && is(today[0][0], 'bodyBump', bump(46.5)) && is(today[0][1], 'carBump', 6.5 / 90) && is(today[2][0], 'bodyBump', bump(36.9)) && is(today[4][0], 'break glass', 0.72) && is(today[4][1], 'bodyBump', bump(30.1)) && is(today[5][0], 'bodyBump', bump(30)), `left out, it is as it was: ${said(today)}`)
   check(JSON.stringify(off) === JSON.stringify(today), 'and switched off it is the same, sound for sound')
   check(own.slice(0, 5).map((p) => p?.name).join() === 'break plaster,break wood,break plaster,break wood,break wood' && own.slice(0, 5).every((p) => p.at[0] === 5 && p.at[2] === -5), `each of the five is heard breaking as its own stuff, where it broke: ${said(now)}`)
-  check(own.slice(0, 5).every(Boolean) && own[0].force > own[2].force && own[2].force > own[4].force && own[4].force > own[1].force && own[1].force > own[3].force && own[3].force > 0.4, `the back wall is the hardest, the partition less, the table least and not lost (${own.slice(0, 5).map((p) => p?.force.toFixed(2)).join(', ')})`)
+  check(own.slice(0, 5).every(Boolean) && own[0].force > own[2].force && own[4].force > own[1].force && own[1].force > own[3].force && own[3].force > 0.4, `the back wall breaks harder than the partition, the shopfront than the boards, and the table least and not lost (${own.slice(0, 5).map((p) => p?.force.toFixed(2)).join(', ')})`)
+  const weight = (all) => all.map((one) => one.find((p) => p.name === 'boom')), heavy = weight(now)
+  check(heavy[0]?.force > 1.5 * heavy[2]?.force && heavy[2].force > 0.2 && [1, 3, 4, 5].every((i) => !heavy[i]), `a wall has a low layer under it, far more the back wall than the partition, and wood, the table and the car have none (${heavy.map((p) => p?.force.toFixed(2) ?? '-').join(', ')})`)
+  check(heavy.filter(Boolean).length === 2 && heavy.filter(Boolean).every((p) => p.dur > 0.1 && p.dur <= 0.3) && !now.flat().some((p) => p.name === 'crack'), `it is let go within 0.3 s (the recording goes on for 2.2), with no crack of a blast (${heavy[0]?.dur} s)`)
+  const alone = (kindB) => weight(heard([[0, blow(kindB, 46.5, 1785)]], on))[0]
+  check(alone(MATERIALS.indexOf('brick')) && alone(MATERIALS.indexOf('concrete')) && !alone(GLASS) && !alone(WOOD) && !alone(STEEL), 'brick and concrete have it too; glass, wood and steel do not, however hard')
   check(own[0]?.size > own[2]?.size && own[2]?.size > own[3]?.size, 'and the harder it was, the bigger it sounds')
   check(now.every((one, i) => today[i].every((p) => one.some((q) => JSON.stringify(q) === JSON.stringify(p)))), 'the thud of the body stays under it, as it was')
   check(JSON.stringify(now[5]) === JSON.stringify(today[5]), 'the parked car they end on, which broke nothing, is heard as it was')
@@ -182,7 +187,7 @@ console.log('What a powered runner breaks is heard as what it is made of (#2969)
   const asked = []
   const ai = { hasCue: () => true, warmup: (cues) => asked.push(cues), setAmbience() {} }, frames = (h) => { h.frame([0, 0, 0], 0, 0.016); h.frame([0, 0, 0], 0, 0.016) }
   heard([], on, { ai }, frames)
-  const wants = ['break_plaster', 'break_wood', 'break_glass', 'hit_wood', 'world_car_bump']
+  const wants = ['break_plaster', 'break_wood', 'break_glass', 'hit_wood', 'world_car_bump', 'world_boom']
   check(asked.length === 1 && wants.every((c) => asked[0].includes(c)) && asked[0].every((c) => manifest.sfx[c]?.files.length), `their recordings are there and are fetched once, ahead of the first wall (${asked[0]?.join(', ')})`)
   asked.length = 0
   heard([], {}, { ai }, frames)

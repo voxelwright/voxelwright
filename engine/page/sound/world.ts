@@ -89,6 +89,8 @@ const BLOW = 30
 const BLOWS = 5
 /** Seconds for which the same stuff, broken again by the same person, is not heard again. */
 const BREAK_QUIET = 0.22
+/** What walls are made of: broken by someone on foot, these have weight. */
+const WALLS: ReadonlySet<string> = new Set(['plaster', 'brick', 'concrete'])
 /** Acoustic powertrain class for driven vehicles (routes distinct beds, foley, and horns). */
 export type VehiclePowertrain = 'combustion' | 'electric' | 'scooter'
 /** Lifelike exterior & stuck-in-traffic sound events emitted by autonomous Waymo/PayMo robotaxis. */
@@ -188,11 +190,17 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     if (brokeQuiet.size > 256) brokeQuiet.clear()
     if (broken === BREAK.glass) paneQuiet = now + BREAK_QUIET
     const force = Math.min(1, (hard / 80000) ** 0.2), how = { at: s.at, reach: 18, travels: false, sampleOnly: true }
-    voice.play(broken, { ...how, force, size: 0.8 + 0.7 * force })
+    const wall = WALLS.has(mat)
+    // Room is left for what sounds with it: the boom under a wall, the knock and often a pane with wood.
+    const own = wall ? 0.58 * force : mat === 'wood' ? 0.25 + 0.45 * force : force
+    // A wall has weight: the first quarter of a second of the boom's recording, low and let go before it can read as a
+    // blast. It is asked for before the break, so that the break has the last word on how far the music steps back (`ai.ts`).
+    if (wall) voice.play(WORLD.boom, { ...how, force: 0.7 * force ** 4, size: 1.2, dur: 0.26 })
+    voice.play(broken, { ...how, force: own, size: 0.8 + 0.7 * force })
     // The recordings of wood breaking are thin and up to 7 dB under the others: the knock on it gives it its body.
-    if (mat === 'wood') voice.play(HIT.wood, { ...how, force, size: 0.9 + 0.5 * force })
-    // What weighs is felt as a low thud under it, far more for a wall than for boards, and not at all for a table.
-    if (force > 0.5) voice.play(WORLD.carBump, { ...how, force: 0.75 * force ** 3, size: 1.5 })
+    if (mat === 'wood') voice.play(HIT.wood, { ...how, force: own, size: 0.9 + 0.5 * force })
+    // Boards at a run are felt as a low thud under it, a table is not.
+    if (!wall && force > 0.5) voice.play(WORLD.carBump, { ...how, force: 0.75 * force ** 3, size: 1.5 })
     count.blows++
   }
 
@@ -803,7 +811,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       // The clips of what a runner breaks are not among those fetched at the start: fetched here, the first wall is heard too.
       if (!breaksWarm && voice.running && voice.ai?.hasCue('break_plaster') && scene.breaksHeard?.()) {
         breaksWarm = true
-        voice.ai.warmup(['break_plaster', 'break_wood', 'break_glass', 'break_brick', 'break_concrete', 'hit_wood', 'world_car_bump'])
+        voice.ai.warmup(['break_plaster', 'break_wood', 'break_glass', 'break_brick', 'break_concrete', 'hit_wood', 'world_car_bump', 'world_boom'])
       }
       const waiting = scene.entered?.() === false
       if (waiting !== shut) { shut = waiting; if (shut) environment.quiet() }
