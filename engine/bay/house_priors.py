@@ -100,6 +100,14 @@ def estimate_floors(building):
 
     relief = float(facts["site_relief_m"] if facts.get("site_relief_m") is not None else (facts.get("front_rise_m") or 0.0))
     eff_eave = eave - min(max(relief, 0.0), 4.5) * 0.5
+    # Half the fall of the whole lot is a guess at how far the front street stands over the lot's lowest ground. Where the
+    # ground at the front was read (`bake_houses.py`), a home is not marked down for a hill that climbs behind it (#3295).
+    # Against OpenStreetMap's storey counts a home's guess is still the better of the two where the street is higher than
+    # that, and a shop or an office, which can have two storeys of 4.5 m, takes the lower of them.
+    street = facts.get("street_eave_m")
+    if street is not None:
+        higher_of = f["use"] in (*HOMES, "assumed_flats")
+        eff_eave = max(float(street), eff_eave) if higher_of else min(float(street), eff_eave)
     eave_source = facts.get("eave_source") or "street"
     prior_rules = predict_prior(building)["rules"]
     is_shop = f["shopfront"] != "none" or prior_rules["ground"] == "shop"

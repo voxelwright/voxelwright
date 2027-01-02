@@ -4114,3 +4114,90 @@ fn interior_doorways_clear_of_stairs_and_railings() {
     }
     assert!(checked_doors >= 80, "expected to verify >= 80 ground stair-hall doorways across multi-storey matrix, got {checked_doors}");
 }
+
+/// The 1925 corner apartments of #3295 as the pack has them: an eave 9.2 m over the foot, a street 10 cm over it, a hill
+/// that climbs behind, and one storey told over the lobby.
+fn told_a_storey_short() -> ([u8; HOUSE_BYTES], HouseExtras) {
+    let mut b = site([2963, 889], [0b11, record::LOBBY], [
+        [20, 20, 19, 10, 10, 10, 9, 7, 1], [20, 20, 30, 32, 40, 44, 50, 57, 60],
+        [1, 11, 26, 64, 87, 114, 136, 159, 186], [60, 80, 101, 120, 86, 111, 238, 308, 186],
+    ]).encode_record();
+    b[28..30].copy_from_slice(&[HouseStyle::StuccoApartment as u8, 1]);
+    b[34..36].copy_from_slice(&[46, 45]);
+    (b, HouseExtras { yards: 4, ornament2: record::ORN2_BRACKET, ..HouseExtras::DEFAULT })
+}
+
+fn read_back(b: &[u8; HOUSE_BYTES], extras: &HouseExtras) -> Site {
+    Site::decode_from_raw(b, &extras.encode_bytes(), 16, None).expect("sound")
+}
+
+#[test]
+fn a_home_of_nine_metres_before_a_hill_has_three_storeys() {
+    let (b, extras) = told_a_storey_short();
+    let site = read_back(&b, &extras);
+    assert_eq!(site.floors, 2, "two storeys over the lobby");
+    let mut told = site.clone();
+    told.floors = 1;
+    let [now, then] = [&site, &told].map(|s| stucco_apartment::plan_of(s).plan.floors);
+    assert_eq!((now.len(), then.len()), (3, 2));
+    assert_eq!(now.last(), then.last(), "the same roof, at the measured eave: the baked far tiles still fit");
+    assert_eq!(now.last(), Some(&(46 * 8)));
+    assert!(now.windows(2).all(|f| f[1] - f[0] <= 132), "no storey is stretched over 3.3 m: {now:?}");
+    assert!(then[1] - then[0] >= 160, "one of two was: {then:?}");
+
+    // Every way to read a pack counts alike.
+    let mut pack = record::encode(std::slice::from_ref(&told));
+    pack.extend(record::encode_extras(&[extras]));
+    assert_eq!(record::decode(&pack).expect("sound")[0].floors, 2);
+    let tops = |b: &[u8; HOUSE_BYTES]| {
+        let mut out = Vec::new();
+        record::raw_far_walls(b, &extras.encode_bytes(), 16, 0, &[], None, [0, 0], 0.0, None, None, |w| out.push(format!("{w:?}")));
+        out
+    };
+    let mut three = b;
+    three[29] = 2;
+    assert!(!tops(&b).is_empty());
+    assert_eq!(tops(&b), tops(&three));
+}
+
+#[test]
+fn only_a_plain_home_with_room_for_it_gets_the_missed_storey() {
+    let (b, extras) = told_a_storey_short();
+    let floors = |change: &dyn Fn(&mut [u8; HOUSE_BYTES], &mut HouseExtras)| {
+        let (mut b, mut extras) = (b, extras);
+        change(&mut b, &mut extras);
+        read_back(&b, &extras).floors
+    };
+    // What else is a home by its front.
+    assert_eq!(floors(&|b, _| b[31] = record::GARAGES), 2);
+    assert_eq!(floors(&|b, _| b[35] = 2 | 3 << 2 | 1 << 4), 2, "bays over a lobby");
+    // What two storeys can be this tall in.
+    for trade in [record::GROCERY, record::CAFE, record::STOOP] {
+        assert_eq!(floors(&|b, _| b[31] = trade), 1, "trade {trade}");
+    }
+    assert_eq!(floors(&|b, _| b[35] = 1 | 3 << 2 | 1 << 4), 1, "an office: sashes and no bays");
+    assert_eq!(floors(&|b, _| b[35] = 1 | 1 << 2 | 2 << 4), 1, "a flat roof over a lobby");
+    assert_eq!(floors(&|b, _| b[28] = HouseStyle::BrickCommercial as u8), 1);
+    assert_eq!(floors(&|b, _| b[28] = HouseStyle::DarkOffice as u8), 1);
+    // A gable's eave may be its ridge, a wing has the storeys of its building, and a private house is planned for two.
+    assert_eq!(floors(&|_, e| e.single_home = true), 1);
+    assert_eq!(floors(&|_, e| e.roof_extra = RoofExtra::GablePeak as u8), 1);
+    assert_eq!(floors(&|_, e| e.roof_extra = RoofExtra::Mansard as u8), 1);
+    assert_eq!(floors(&|_, e| e.wing_seams = 1 << record::BACK), 1);
+    assert_eq!(floors(&|_, e| e.ornament = record::ORN_SECONDARY_WING), 1);
+    // Under 9 m over the street: a lower eave, or a street that stands over the foot because the lot falls away behind it.
+    assert_eq!(floors(&|b, _| b[34] = 45), 1);
+    assert_eq!(floors(&|b, _| b[34] = 0), 1);
+    let street = |b: &mut [u8; HOUSE_BYTES], cm: [i16; KNOTS]| {
+        for (i, v) in cm.iter().enumerate() {
+            b[40 + i * 2..42 + i * 2].copy_from_slice(&v.to_le_bytes());
+        }
+    };
+    assert_eq!(floors(&|b, _| street(b, [150; KNOTS])), 1);
+    assert_eq!(floors(&|b, _| { street(b, [150; KNOTS]); b[34] = 53 }), 2);
+    // 9 m over the middle of the street, but no room over its high end.
+    assert_eq!(floors(&|b, _| street(b, [0, 0, 0, 0, 10, 20, 40, 60, 80])), 1);
+    // A count that was not two storeys is nobody's mistake.
+    assert_eq!(floors(&|b, _| b[29] = 0), 0);
+    assert_eq!(floors(&|b, _| b[29] = 2), 2);
+}

@@ -156,6 +156,26 @@ class ImprovedPriors(unittest.TestCase):
         )
         self.assertEqual(hp.estimate_floors(short_multi_shop), 2)
 
+    def test_estimate_floors_reads_the_eave_over_the_front_street_not_over_a_hill_behind(self):
+        # The corner apartments of #3295: 9.2 m over the lot's lowest ground, which is the front street's, and a back yard
+        # 1.9 m up the hill. Half that climb off the eave left two storeys of 4.5 m.
+        def apartments(**facts):
+            return building(40, **{**dict(use="apartments", units=7, year_built=1925, storeys_assessor=2, storeys_measured=3, eave_m=9.2, front_rise_m=0.4,
+                                          site_relief_m=1.9, width_m=29.6), **facts})
+
+        self.assertEqual(hp.estimate_floors(apartments()), 2)  # nobody read the ground at the front: the guess stays
+        self.assertEqual(hp.estimate_floors(apartments(street_eave_m=9.1)), 3)
+        # The same lot the other way round, its street at the top of the fall, and one that is lower: two storeys.
+        self.assertEqual(hp.estimate_floors(apartments(street_eave_m=7.3)), 2)
+        self.assertEqual(hp.estimate_floors(apartments(eave_m=8.6, street_eave_m=8.5)), 2)
+        # A shop or an office of two storeys can be this tall, so a hill behind it adds none...
+        self.assertEqual(hp.estimate_floors(apartments(use="office", units=0, street_eave_m=9.1)), 2)
+        self.assertEqual(hp.estimate_floors(apartments(use="shops", units=0, eave_m=10.2, street_eave_m=10.1)), 2)
+        # ...and a street that stands higher than the guess had it takes one off.
+        sloped_shop = dict(use="shops", units=0, eave_m=11.0, site_relief_m=1.7)
+        self.assertEqual(hp.estimate_floors(apartments(**sloped_shop)), 3)
+        self.assertEqual(hp.estimate_floors(apartments(**sloped_shop, street_eave_m=9.4)), 2)
+
 
 class TierBAndHoldoutGuards(unittest.TestCase):
     def setUp(self):

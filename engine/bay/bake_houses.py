@@ -1810,6 +1810,24 @@ def map_house_record(
         eave_m = shared_building["eave_m"]
     else:
         b_enriched = _enrich_building(building, outline_row)
+        # True lidar eave height above BOTH `foot` (wire `eave_2dm`) AND front-street median grade (`street_eave_m`).
+        # Known before the traits are baked, because their storey count reads it too (`hp.estimate_floors`).
+        facts = b_enriched["facts"]
+        eave_m = facts.get("eave_m")
+        base_cells = outline_row.get("base") if outline_row is not None else None
+        front_med_cm = float(np.median(ground.get("front") or [0]))
+        front_med_cells = float(foot) + front_med_cm / 10.0
+        street_eave_m = None
+        eave_abs_cells = None
+        if eave_m is not None and base_cells is not None:
+            eave_abs_cells = int(base_cells) + js_round(float(eave_m) * 10.0)
+            delta_cells = eave_abs_cells - int(foot)
+            eave_2dm = max(1, min(255, js_round(delta_cells / 2.0))) if delta_cells > 0 else 0
+            street_eave_m = (eave_abs_cells - front_med_cells) / 10.0
+            facts["street_eave_m"] = street_eave_m
+        else:
+            eave_2dm = 0
+
         trait_rec, trait_meta = bt.bake_building_trait(
             b_enriched,
             priors_model=priors_model,
@@ -1820,7 +1838,6 @@ def map_house_record(
         )
 
         feat = hp.features(b_enriched)
-        facts = b_enriched["facts"]
         period = feat["period"]
         use = feat["use"]
         skin = trait_meta["skin"]
@@ -1863,22 +1880,6 @@ def map_house_record(
                 sockets.append("fire_escape")
                 if "sockets" not in calibrated_fields:
                     calibrated_fields.append("sockets")
-
-        # Compute true lidar eave height above BOTH `foot` (wire `eave_2dm`) AND front-street median grade (`street_eave_m`).
-        eave_m = facts.get("eave_m")
-        base_cells = outline_row.get("base") if outline_row is not None else None
-        front_knots = ground.get("front") or [0]
-        front_med_cm = float(np.median(front_knots))
-        front_med_cells = float(foot) + front_med_cm / 10.0
-        street_eave_m = None
-        eave_abs_cells = None
-        if eave_m is not None and base_cells is not None:
-            eave_abs_cells = int(base_cells) + js_round(float(eave_m) * 10.0)
-            delta_cells = eave_abs_cells - int(foot)
-            eave_2dm = max(1, min(255, js_round(delta_cells / 2.0))) if delta_cells > 0 else 0
-            street_eave_m = (eave_abs_cells - front_med_cells) / 10.0
-        else:
-            eave_2dm = 0
 
         # Resolve total storey count, guarded against steep-hillside backyard drop inflation (`street_eave_m`).
         trait_floors = int(trait_rec["floors"])
