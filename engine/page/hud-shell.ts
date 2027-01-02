@@ -1026,8 +1026,11 @@ export interface NextTurn { readonly dir: TurnDir; /** Metres along the route fr
  * The first turn on a route polyline ahead of `alongM`: a vertex where the heading over `windowM` before it and after
  * it differs by `minDeg` or more (a gentle bend drawn as many short pieces is not a turn). World x is east and z south,
  * so seen from above a positive cross product of the two headings is a right turn; 150° or more is a U-turn.
+ * A route begins where the car meets the road, so its first `windowM` can be a short piece across or along the cross
+ * street (#3303): with the car's `heading` (radians, 0 north, clockwise) that stretch counts as the car's own heading, fading
+ * into the route's over the next `windowM`. Without one, the route alone decides.
  */
-export function nextTurn(points: ArrayLike<number>, cum: ArrayLike<number>, alongM: number, maxAheadM = 600, minDeg = 35, windowM = 10): NextTurn | null {
+export function nextTurn(points: ArrayLike<number>, cum: ArrayLike<number>, alongM: number, maxAheadM = 600, minDeg = 35, windowM = 10, heading?: number): NextTurn | null {
   const n = Math.min(cum.length, points.length >> 1)
   if (n < 3 || !Number.isFinite(alongM)) return null
   const total = cum[n - 1]
@@ -1039,12 +1042,17 @@ export function nextTurn(points: ArrayLike<number>, cum: ArrayLike<number>, alon
     return [points[(i - 1) * 2] + (points[i * 2] - points[(i - 1) * 2]) * t, points[(i - 1) * 2 + 1] + (points[i * 2 + 1] - points[(i - 1) * 2 + 1]) * t]
   }
   const cosMin = Math.cos((minDeg * Math.PI) / 180), cosU = Math.cos((150 * Math.PI) / 180)
+  const steered = heading !== undefined && Number.isFinite(heading)
+  const hx = steered ? Math.sin(heading) : 0, hz = steered ? -Math.cos(heading) : 0
   for (let i = 1; i < n - 1; i++) {
     const s = cum[i]
     if (s <= alongM) continue
     if (s - alongM > maxAheadM) break
-    const [ax, az] = at(s - windowM), bx = points[i * 2], bz = points[i * 2 + 1], [cx, cz] = at(s + windowM)
-    const ux = bx - ax, uz = bz - az, vx = cx - bx, vz = cz - bz
+    const bx = points[i * 2], bz = points[i * 2 + 1], [cx, cz] = at(s + windowM)
+    // Before the vertex: the route's last `windowM`, but the part of it inside the route's first `windowM` is the heading.
+    const lead = steered ? Math.max(0, Math.min(s, windowM) - Math.max(0, s - windowM)) : 0
+    const [ax, az] = at(steered ? Math.max(s - windowM, Math.min(s, windowM)) : s - windowM)
+    const ux = bx - ax + hx * lead, uz = bz - az + hz * lead, vx = cx - bx, vz = cz - bz
     const lu = Math.hypot(ux, uz), lv = Math.hypot(vx, vz)
     if (lu < 1e-3 || lv < 1e-3) continue
     const cos = (ux * vx + uz * vz) / (lu * lv)

@@ -269,7 +269,7 @@ On phones, every button is a `>= 44 px` frosted octagonal lens kept inside safe-
 
 ## The minimap, the map and GPS
 
-- **Minimap (`engine/page/minimap.ts`, `map-gpu.ts`):** WebGPU 3D extruded map turning with heading, widening from ~132 m on foot up to 1.85× with 52 m look-ahead at 180 km/h, showing your parked car, police cones, active route distance, and upcoming turns (`< 500 ft`) in the integrated top header bar.
+- **Minimap (`engine/page/minimap.ts`, `map-gpu.ts`):** WebGPU 3D extruded map turning with heading, widening from ~132 m on foot up to 1.85× with 52 m look-ahead at 180 km/h, showing your parked car, police cones, active route distance, and upcoming turns (`< 500 ft`) in the integrated top header bar. The route's first 20 m is read against the car's own heading, so the short piece from the car to the road (or along a cross street) is never called as a turn (#3303).
 - **BayOS World Map (`M`, `world-map-ui.ts`, `map-search.ts`):** Full-screen frosted-obsidian 2D/3D map (`MAP1` from `/bay/map.bin` + `/bay/places.json`). Clicking any pin, landmark chip, or street immediately sets an A* GPS route (`engine/page/gps.ts`, reroutes past 48 m off-course) with one-click **Fast Travel**. `/` searches every SF business, park, plaza, garage, landmark, and street (plus a dynamic `DoorSmash` chip on shift).
 - **Notable map spots:** **OpenAI HQ** (Mission Bay — Astra 6.3 & miniature city), **Anthropic HQ** (pier off Marina Green — public reading room, The Spark, roof garden), **The Saved Seat** (Tank Hill bench overlooking the city), and the **Jetpack** case (Golden Gate north tower bay-side balcony).
 
