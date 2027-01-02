@@ -5,7 +5,7 @@ import { loadExperimentalTools } from "../hud-shell.ts"
 import { BAYS, radial } from "../radial.ts"
 import { unlocked, onUnlock } from "../unlocks.ts"
 import { EXPERIMENTAL_TOOLS, FISTS, NONE, WEAPON_CLASS, offered, wheelPages } from "../weapon-roster.ts"
-import { FLICK, TAB_HOLD_MS, TOOL_WHEEL, handleWheelKey, type HudMode } from "./weapons.ts"
+import { FLICK, TAB_HOLD_MS, TOOL_WHEEL, handleWheelKey, pageKeys, type HudMode } from "./weapons.ts"
 import type { HudOptions } from "./context.ts"
 
 /** Inventory, radial selection and input for the tool wheel and the two cycling modes. */
@@ -149,7 +149,7 @@ export function toolWheel(
     }
     page = 0
     open = true; aim = [0, 0]; from = null; moved = false; at = -1
-    pie.mark(-1); paint(); pie.dot(null); pie.show(true); root.classList.add('choosing'); html.classList.add('choosing'); held.setAttribute('aria-expanded', 'true')
+    pie.mark(-1); paint(); pie.keys(pageKeys(o.input.device)); pie.dot(null); pie.show(true); root.classList.add('choosing'); html.classList.add('choosing'); held.setAttribute('aria-expanded', 'true')
     // (One crisp mechanical click as it opens, #1330: the kit's recorded switch at a light cap's mass, silent unless the
     // player's click sounds are on.)
     kitCue('detent')
@@ -167,6 +167,7 @@ export function toolWheel(
         point,
         step,
         cycle: turnPage,
+        turns: pages.length > 1,
         close: (pick = false) => choose(false, pick),
       }),
       // A click while the picture holds the pointer: the wedge pointed at. On none, the wheel stays (it is put away by a choice, Escape or Tab let go).
@@ -359,6 +360,8 @@ export function toolWheel(
     checkInput() {
       // (The wheel's keys are gone from under it, a menu or a death pushed over it: it goes too, and the world's pace with it.)
       if (open && !o.input.live('choosing')) choose(false)
+      // (A pad taken up, or put down for the keys, while it is open.)
+      if (open) pie.keys(pageKeys(o.input.device))
     },
     bindInput,
     aimBy,

@@ -408,6 +408,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       // until it is let go. (Read before the edges below, which keep `prev`.)
       let used = false
       for (let i = 0; i < pad.buttons.length && i < prev.length; i++) if (btnPressed(pad, i) && !prev[i]) used = true
+      // (Said before the press is acted on: a wheel opened by the keys must know this d-pad is a pad's, #3317.)
+      if (used) options.touched?.()
       for (let i = 0; i < taken.length; i++) if (taken[i] && !isButtonDown(pad, i)) taken[i] = 0
       if (wasMounted === null) {
         wasMounted = mounted
@@ -508,8 +510,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       const lxRaw = pad.axes[0] ?? 0
       const lyRaw = pad.axes[1] ?? 0
       const [lx, ly] = radialDeadzone(lxRaw, lyRaw, STICK_DEADZONE)
-      if (lx !== 0 || ly !== 0 || Math.hypot(pad.axes[2] ?? 0, pad.axes[3] ?? 0) > 0.3) used = true
-      if (used) options.touched?.()
+      if (lx !== 0 || ly !== 0 || Math.hypot(pad.axes[2] ?? 0, pad.axes[3] ?? 0) > 0.3) options.touched?.()
       if (text) {
         stick[0] = 0; stick[1] = 0
       } else {

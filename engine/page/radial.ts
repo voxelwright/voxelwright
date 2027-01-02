@@ -4,7 +4,8 @@
 // chassis along its outer rim, dark at rest. The bay of what is in hand keeps its LED lit, and the bay pointed at glows round
 // its walls in the enclosure's accent (Golden Gate Vermilion on Obsidian & Walnut, electric cyan on Atomic Purple). The
 // display says the name, the magazine (`20 / ∞`, only when the game knows it), the silhouette and what it is, and with more
-// than one page which page this is, between arrows. The street behind shows through the glass, frosted.
+// than one page which page this is, between arrows that carry the keys bound to them (#3317). The street behind shows
+// through the glass, frosted.
 // It draws and resolves; who opens it, what each bay holds and what a choice does are the caller's (play-hud/tool-wheel.ts,
 // emote-wheel.ts). A direction picks: from the middle, past the display, anywhere on the screen. While it is open a
 // single-player world runs at `WHEEL_TIME_SCALE` (`wheelTimeScale`, folded into the world's one pace by
@@ -204,7 +205,30 @@ ${FINISH_CSS}
 .radial .middle .var { display: flex; align-items: center; gap: 0.1em; color: #f4f1ec; }
 .radial .middle .var[hidden] { display: none; }
 .radial .middle .hub-arrow { pointer-events: auto; display: grid; place-items: center; inline-size: 4.4cqi; block-size: 4.4cqi; min-inline-size: 26px; min-block-size: 26px; margin-block: -8px; padding: 0; border: 0; background: none; color: inherit; font: 500 1.5em/1 var(--vx-font, system-ui); cursor: pointer; touch-action: manipulation; }
-@media (pointer: coarse) { .radial .middle .hub-arrow { min-inline-size: 44px; min-block-size: 44px; margin: -16px -10px; } }
+.radial .middle .var:has(.keyed) { gap: 0.3em; }
+/* The key that turns the page, on its arrow: the look of every key a HUD line names (.wheel-cue, .vw-enter-hint). */
+.radial .middle .hub-arrow.keyed { display: flex; align-items: center; gap: 0.16em; inline-size: auto; min-inline-size: 0; }
+.radial .middle .hub-cap { display: grid; place-items: center; box-sizing: border-box; min-inline-size: 1.7em; block-size: 1.7em; padding: 0 0.35em; border-radius: 0.36em; background: #e9edf3; color: #10141c; font: 700 clamp(10.5px, 2.05cqi, 18px)/1 system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
+.radial .middle .hub-cap[hidden] { display: none; }
+/* (A pad's is the d-pad itself, its arm lit: on a white tile the cross read as first aid.) */
+.radial .middle .hub-cap:has(svg) { padding: 0; background: none; color: #f4f1ec; }
+.radial .middle .hub-cap svg { inline-size: 1.7em; block-size: 1.7em; fill: currentColor; }
+/* (A key with a long name, PgUp or R-Shift: the page goes over what the thing is, where the display is wider, and the keys stand for the arrows.) */
+.radial .middle .foot.long-keys .var { order: -1; }
+.radial .middle .foot.long-keys .chevron { display: none; }
+@media (pointer: coarse) { .radial .middle .hub-arrow { min-inline-size: 44px; min-block-size: 44px; margin: -16px -10px; }
+  /* (A pad or a keyboard with a touch screen: the thumb's room still reaches 10 px over the page's name, the key does not. It stands for the arrow, and the page takes the line of what the thing is: on a display this small there is no room for both.) */
+  .radial .middle .hub-arrow.keyed { min-inline-size: 44px; }
+  .radial .middle .hub-arrow.keyed:first-child { justify-content: flex-end; padding-inline-end: 10px; }
+  .radial .middle .hub-arrow.keyed:last-child { justify-content: flex-start; padding-inline-start: 10px; }
+  .radial .middle .hub-arrow.keyed .chevron { display: none; }
+  .radial .middle .hub-cap { min-inline-size: 1.5em; block-size: 1.5em; }
+  .radial .middle .hub-cap svg { inline-size: 1.5em; block-size: 1.5em; }
+  /* (Out past the line's own column, or it stands off the middle on a narrow phone.) */
+  .radial .middle .foot:has(.keyed) .var { margin-inline: -20px; }
+  .radial .middle .foot:has(.keyed) .cat { display: none; }
+  .radial .middle .foot:has(.keyed) { padding-block-end: 3cqi; }
+}
 @media (hover: hover) and (pointer: fine) { .radial .middle .hub-arrow:hover { color: var(--rw-led); } }
 .radial .middle .hub-arrow:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 1px; }
 .radial .dot { position: absolute; left: 50%; top: 50%; inline-size: 7px; block-size: 7px; margin: -3.5px 0 0 -3.5px; background: var(--rw-led); box-shadow: 0 0 8px var(--rw-led), 0 0 0 1.5px rgb(8 11 14 / 0.75); pointer-events: none; opacity: 0; }
@@ -246,6 +270,9 @@ export interface RadialOptions {
   readonly thing?: string
 }
 
+/** A key or a button as the hub shows it: its name, and a picture in its place where the name is too long for it. */
+export interface HubKey { readonly name: string; readonly icon?: string }
+
 export interface Radial {
   /** The layer: centred in the safe area, put in place by the caller. */
   readonly el: HTMLElement
@@ -271,6 +298,8 @@ export interface Radial {
   set(i: number, name: string, of?: string): void
   /** The page's name in the hub, between the arrows, or null where there is only one page. */
   page(name: string | null): void
+  /** What is pressed for the arrows, back and on, or null where nothing is (a thumb taps the hub). Seen only while the arrows are. */
+  keys(pair: readonly [HubKey, HubKey] | null): void
   /** A bay with nothing in it: dark glass that cannot be picked. */
   empty(i: number, on: boolean): void
   /** The magazine the hub shows for a bay (`20 / ∞`), or null where the game does not know it. */
@@ -408,13 +437,20 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     const b = document.createElement('button')
     b.type = 'button'
     b.className = 'hub-arrow'
-    b.textContent = glyph
+    const chevron = line('chevron'), cap = document.createElement('kbd')
+    chevron.textContent = glyph
+    cap.className = 'hub-cap'
+    cap.hidden = true
+    // (The button has a name of its own.)
+    for (const e of [chevron, cap]) e.setAttribute('aria-hidden', 'true')
+    if (by < 0) b.append(cap, chevron); else b.append(chevron, cap)
     b.setAttribute('aria-label', name)
     b.tabIndex = -1
     b.addEventListener('click', (e) => { e.stopPropagation(); opts.onCycle?.(by) })
-    return b
+    return { b, cap }
   }
-  varEl.append(arrow(-1, '‹', `Previous ${opts.thing ?? 'page'}`), ofText, arrow(1, '›', `Next ${opts.thing ?? 'page'}`))
+  const arrows = [arrow(-1, '‹', `Previous ${opts.thing ?? 'page'}`), arrow(1, '›', `Next ${opts.thing ?? 'page'}`)]
+  varEl.append(arrows[0].b, ofText, arrows[1].b)
   varEl.hidden = true
   foot.append(cat, varEl)
   middle.append(word, ammoEl, hubIc, foot)
@@ -446,6 +482,7 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
   }
   names.forEach((_, i) => paint(i))
 
+  let keyed = ''
   let marked = -1, inHand = -1, handName = '', hubPic = '', pageName: string | null = null
   const tell = () => {
     const i = marked >= 0 ? marked : inHand, empty = i >= 0 && blank.has(i)
@@ -497,6 +534,21 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
       shown[i] = name; ofs[i] = of; paint(i); tell()
     },
     page(name) { if (name !== pageName) { pageName = name; tell() } },
+    keys(pair) {
+      // (Asked every frame while the wheel is open: written only when a key or the device changes.)
+      const now = pair ? `${pair[0].name}\n${pair[1].name}` : ''
+      if (now === keyed) return
+      keyed = now
+      foot.classList.toggle('long-keys', !!pair?.some((key) => !key.icon && key.name.length > 2))
+      arrows.forEach(({ b, cap }, k) => {
+        const key = pair?.[k]
+        cap.hidden = !key
+        b.classList.toggle('keyed', !!key)
+        if (key?.icon) cap.innerHTML = key.icon; else cap.textContent = key?.name ?? ''
+        // (Only a letter or a digit is its own name there: `Num 4` and `←` are what is drawn.)
+        if (key && /^[A-Z0-9]$/.test(key.name)) b.setAttribute('aria-keyshortcuts', key.name); else b.removeAttribute('aria-keyshortcuts')
+      })
+    },
     empty(i, on) {
       if (blank.has(i) === on) return
       if (on) blank.add(i); else blank.delete(i)

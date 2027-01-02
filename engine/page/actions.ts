@@ -108,6 +108,9 @@ const SPECIAL_LABELS: Readonly<Record<string, string>> = {
   ArrowRight: '→',
   Backspace: '⌫',
   Delete: 'Del',
+  PageUp: 'PgUp',
+  PageDown: 'PgDn',
+  Insert: 'Ins',
 }
 
 /** Human-readable cap glyph for a physical KeyboardEvent.code. */
