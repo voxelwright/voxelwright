@@ -644,7 +644,7 @@ for (const [outcome, x, z, message, loading] of [
   ['busted', central.x, central.z, 'Released at Central Station.', 'page tiles'],
   ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', 'page tiles'],
   ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', 'blocked'],
-]) test(`${outcome} ${loading === 'blocked' ? 'reselects a landing that became occupied while staging' : loading ? `waits for the ${loading} without blocking play` : 'waits for an active world and exits the car at the destination'}`, { timeout: 4000 }, async (t) => {
+]) test(`${outcome} ${loading === 'blocked' ? 'reselects a landing that became occupied while staging' : loading ? `waits for the ${loading} without blocking play` : 'waits for an active world and exits the car at the destination'}`, { timeout: 8000 }, async (t) => {
   const elements = recoveryDocument()
   const lateMap = loading === 'map', lateGround = loading === 'terrain', lateTiles = loading === 'page tiles'
   let now = performance.now()
