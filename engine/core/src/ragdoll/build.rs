@@ -401,6 +401,7 @@ impl Ragdoll {
             broad,
             legs,
             deep: legs.map(|_| [f32::INFINITY; BONE_COUNT]),
+            unborne: 0.0,
             hit_timer: [0.0; BONE_COUNT],
             hit_duration: [0.0; BONE_COUNT],
             hit_min_gain: [1.0; BONE_COUNT],

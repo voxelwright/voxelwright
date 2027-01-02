@@ -190,6 +190,24 @@ const step = (id, dt = DT) => {
   ok('they fall the way they were going, whichever way they faced')
 }
 {
+  // Limp, they are told from where they were drawn and then from where their body is. The step between the two is no speed of
+  // theirs, and what they had before it was told from another place: the next blend begins with neither.
+  for (const asset of packs) {
+    const d = drawnAs(asset, DOING.running, 60), id = spawn(d), { inst } = d
+    core.ragdoll_hit(id, BONE.Chest, 0, 0, 700, 0)
+    const kept = []
+    for (let i = 1; i < 15; i++) {
+      const ragdollPose = poseToLimbTransforms(step(id)), was = inst.ragdollFromPlace
+      stepCharacterAnim(inst, { seed: 11, own: false, walking: 0, running: 0, stride: 0, down: 0, yaw: ragdollPose.yaw, at: ragdollPose.feetPos, time: d.t + i * DT, ragdollPose }, [X - 8, FLOOR, Z - 8], d.t + i * DT)
+      kept.push(was && !inst.ragdollFromPlace ? 'from their body' : inst.inertializer.hasVelocity)
+      if (kept.at(-1) === 'from their body') assert.equal(inst.inertializer.hasVelocity, false, `${asset.name}: a speed from before is kept as they are told from their body`)
+    }
+    core.ragdoll_remove(id)
+    assert.deepEqual([kept.filter((k) => k === 'from their body').length, kept.at(-1)], [1, true], `${asset.name}: once, and then they have a speed again (${kept})`)
+  }
+  ok('no speed is carried over from where they were drawn to where their body is')
+}
+{
   // Put down somewhere else: the body that was drawn is not there, and the way there was no speed of theirs.
   const there = drawnAs(packs[0], DOING.walking, 60)
   assert.equal(drawnWords(there.body, [X + 100, FLOOR, Z]), undefined, 'a body drawn 10 m away is nobody’s here')

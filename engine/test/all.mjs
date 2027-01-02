@@ -515,6 +515,7 @@ const ALL_CHECKS = [
   ['car-bailout', 'node', ['../games/voxels-world/test/car-bailout.mjs'], false, here, { noCore: true }],
   ['folk-rise', 'node', ['../games/voxels-world/test/folk-rise.mjs'], false],
   ['folk-off-car', 'node', ['../games/voxels-world/test/folk-off-car.mjs'], false],
+  ['floor-gone', 'node', ['../games/voxels-world/test/floor-gone.ts'], false],
   ['character-gpu', 'node', ['../kits/test/character-gpu.mjs'], true],
   ['character-shadow', 'node', ['test/character-shadow.mjs'], true],
   ['character-look', 'node', ['test/character-look.mjs'], true],
