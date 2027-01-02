@@ -23,8 +23,7 @@ import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.ts'
 
 const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'make', 'check'))
@@ -38,7 +37,7 @@ mkdirSync(shots, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 const errors = []
 /** What of the maker a page asked for: its module (bundled or unbundled), the modules only it reaches, its shelf. */
 const MAKER = /^\/(page\/maker\.js|assets\/c-maker-[^/]+\.js|make\/|text\.js|sf\/shelf\/)/

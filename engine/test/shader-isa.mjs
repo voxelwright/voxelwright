@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { arg, CHROME, has, loadPlaywright, serve, turn } from './kit.mjs'
+import { arg, CHROME, has, launchChrome, loadPlaywright, serve, turn } from './kit.mjs'
 import { KEEP_LINE, TOLERANCE, compareIsa, improvements, isIntelMesa, parseIsa, summarise } from './shader-isa-lib.mjs'
 
 const BASELINE = new URL('../shader-isa-baseline.json', import.meta.url)
@@ -147,19 +147,18 @@ async function build({ spec, traceSun }) {
 
 /** A browser of the system's Chromium whose stderr, where Mesa prints, is cut down to the statistics lines and kept. */
 async function launch(dir, log) {
-  const { chromium } = await loadPlaywright()
   const wrapper = join(dir, 'chrome-isa.sh')
   if (!existsSync(wrapper)) {
     writeFileSync(wrapper, `#!/bin/bash\nexec "$CHROME_REAL" "$@" 2> >(grep -a -i --line-buffered -E '${KEEP_LINE}' >> "$ISA_LOG")\n`)
     chmodSync(wrapper, 0o755)
   }
   const { channel, ...rest } = CHROME
-  const real = rest.executablePath ?? chromium.executablePath()
-  return chromium.launch({
+  const real = rest.executablePath ?? (await loadPlaywright()).chromium.executablePath()
+  return launchChrome({
     ...rest,
     args: [...rest.args, '--disable-gpu-watchdog'],
     executablePath: wrapper,
-    env: { ...process.env, TMPDIR: tmpdir(), INTEL_DEBUG: 'fs,cs', MESA_SHADER_CACHE_DISABLE: 'true', ISA_LOG: log, CHROME_REAL: real },
+    env: { ...process.env, INTEL_DEBUG: 'fs,cs', MESA_SHADER_CACHE_DISABLE: 'true', ISA_LOG: log, CHROME_REAL: real },
   })
 }
 
@@ -179,6 +178,7 @@ async function capture(name, spec, base, { traceSun }) {
   let browser
   try {
     browser = await launch(dir, log)
+    writeFileSync(log, '')   // what the driver printed while launchChrome warmed the adapter is not this group's
     const page = await browser.newPage()
     page.setDefaultTimeout(600e3)
     const found = {}

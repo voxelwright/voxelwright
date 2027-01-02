@@ -29,15 +29,18 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, sfDistTarget, turn } from './kit.mjs'
 import { plain } from '../player/serve.ts'
 import { TOWERS } from './sf-towers.mjs'
 
-const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'explore', 'check')), mbit = Number(arg('mbit', '25'))
+const { dist, cleanup: cleanupDist } = sfDistTarget('sf-explore')
+const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'explore', 'check')), mbit = Number(arg('mbit', '25'))
 const round = (n, to = 1) => Math.round(n * 10 ** to) / 10 ** to
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+let back = () => {}
+// (Before the build, whose folder a signal must remove too.)
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); cleanupDist(); process.exit(1) })
 if (!has('no-build')) {
   const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
@@ -51,9 +54,8 @@ const HOST = `<!doctype html><meta charset="utf-8"><title>host</title><meta name
 // realm has no GPU, no core and no tile yet), and never again.
 const EARLY = HOST.replace('</script>', ';document.getElementById(\'realm\').addEventListener(\'load\',()=>ask({type:\'explore\'}))</script>')
 const site = await plain(dist, '127.0.0.1', 0, { extra: (req, res) => { const path = new URL(req.url, 'http://x').pathname; if (path !== '/host.html' && path !== '/host-early.html') return false; res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(path === '/host.html' ? HOST : EARLY); return true } })
-const back = await turn()
-for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+back = await turn()
+const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 const results = {}, errors = []
 const mb = (n) => round(n / 1048576, 2)
 const WIDE = { viewport: { width: 1280, height: 720 } }, PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true }
@@ -304,7 +306,7 @@ const thereAndBack = async (options, phone) => {
 
 // `--only back`: that step alone, wide and on a phone.
 if (arg('only') === 'back') {
-  try { await thereAndBack(WIDE, false); await thereAndBack(PHONE, true); check(errors.length === 0, `no errors on any page${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`) } catch (e) { console.log(`  FAIL ${e.message.split('\n')[0]}`); failures.push(e.message.split('\n')[0]) } finally { await browser.close(); site.stop(); back() }
+  try { await thereAndBack(WIDE, false); await thereAndBack(PHONE, true); check(errors.length === 0, `no errors on any page${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`) } catch (e) { console.log(`  FAIL ${e.message.split('\n')[0]}`); failures.push(e.message.split('\n')[0]) } finally { await browser.close(); site.stop(); back(); cleanupDist() }
   console.log(failures.length ? `\nsf-explore --only back: ${failures.length} failed\n${failures.map((f) => `  - ${f}`).join('\n')}` : '\nsf-explore --only back: passed')
   process.exit(failures.length ? 1 : 0)
 }
@@ -672,6 +674,7 @@ try {
   await browser.close()
   site.stop()
   back()
+  cleanupDist()
 }
 writeFileSync(join(shots, 'results.json'), JSON.stringify(results, null, 1))
 console.log(failures.length ? `\nsf-explore: ${failures.length} failed\n${failures.map((f) => `  - ${f}`).join('\n')}` : '\nsf-explore: passed')

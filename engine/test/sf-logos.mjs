@@ -46,8 +46,7 @@ import { homedir } from 'node:os'
 import { existsSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.ts'
 
 const given = arg('dist', 'dist-sf'), dist = isAbsolute(given) ? given : resolve(here, given), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'logos', 'after'))
@@ -69,7 +68,7 @@ const PARK = { x: 51646.7, y: 85.98, z: 66402.3, yaw: 2.09798, pitch: -0.00916 }
 
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { console.error(`stopped by ${signal}`); back(); process.exit(1) })
-const browser = await chromium.launch(CHROME)
+const browser = await launchChrome(CHROME)
 const site = has('built') ? await plain(dist, '127.0.0.1') : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
 console.log(`${has('built') ? 'the built folder as built' : `page code from ${site.code} (${site.commit})`} over ${dist}${query ? `, opened with ?${query}` : ''}`)
 /** Stops the check: nothing was read (the eye is not where a case put it). */

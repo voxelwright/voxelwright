@@ -17,8 +17,7 @@
 //   - BLOG is unlit by day, and by night its letters strike a beat apart and are all lit within four seconds.
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.ts'
 import { voxels } from '../kit/src/core/fonts/index.ts'
 import { block } from '../kit/src/core/fonts/block.ts'
@@ -39,7 +38,7 @@ const FACES = [
 ]
 const site = await plain(dist, '127.0.0.1', 0, {})
 const back = await turn()
-const browser = await chromium.launch(CHROME)
+const browser = await launchChrome(CHROME)
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`
 /** A glyph's cells as a set of "x,y" from its own top left. */
 const shapeOf = (cells) => { const x0 = Math.min(...cells.map((c) => c[0])), y0 = Math.min(...cells.map((c) => c[1])); return new Set(cells.map(([x, y]) => `${x - x0},${y - y0}`)) }

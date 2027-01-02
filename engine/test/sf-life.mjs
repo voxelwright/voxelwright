@@ -18,8 +18,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { brotliCompressSync, constants } from 'node:zlib'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, quiet } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, quiet } from './kit.mjs'
 import { plain } from '../player/serve.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'life')), seconds = Number(arg('seconds', '6')), hour = Number(arg('hour', '12.5'))
@@ -67,7 +66,7 @@ const SPOTS = [
 
 const site = await plain(dist, '127.0.0.1')
 const back = await quiet()
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
 const page = await context.newPage()
 const errors = []
@@ -661,7 +660,7 @@ for (const extra of ['signals', 'lineup', 'in-car', 'drive', 'blast', 'crater'])
 const html = `<!doctype html><meta charset=utf-8><body style="margin:0;background:#15171c;color:#e8ecf1;font:13px system-ui"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:10px">${sheet.map((s) => `<figure style="margin:0"><div style="display:flex;gap:4px">${[s.engine, s.photo].filter(Boolean).map((p) => `<img src="data:image/png;base64,${readFileSync(p).toString('base64')}" style="width:${s.photo ? '50%' : '100%'};display:block">`).join('')}</div><figcaption style="padding:4px 2px"><b>${s.name}</b> · ${s.line}${s.photo ? ` · right: street photograph ${s.photoFar} m away (Mapillary, CC BY-SA)` : ''}</figcaption></figure>`).join('')}</div>`
 writeFileSync(join(shots, 'sheet.html'), html)
 {
-  const b = await chromium.launch(CHROME)
+  const b = await launchChrome(CHROME)
   const p = await (await b.newContext({ viewport: { width: 1600, height: 900 } })).newPage()
   await p.setContent(html)
   await p.screenshot({ path: join(shots, 'sheet.png'), fullPage: true })

@@ -21,8 +21,7 @@
 import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, quiet, shotBuffer } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, quiet, shotBuffer } from './kit.mjs'
 import { plain } from '../player/serve.ts'
 import { watch } from './gpu-watch.mjs'
 
@@ -48,7 +47,7 @@ for (let i = 0; i < spinning; i++) loops.push(spawn('yes', [], { stdio: 'ignore'
 for (let i = 0; i < starting; i++) loops.push(spawn('/bin/sh', ['-c', 'while :; do /bin/ls -la /usr/lib > /dev/null 2>&1; /usr/bin/python3 -c "x=bytearray(64<<20)" 2> /dev/null; done'], { stdio: 'ignore', detached: true }))
 const chrome = { ...CHROME, headless: !has('headed'), args: [...CHROME.args, ...(has('chrome-log') ? ['--enable-logging=stderr', '--v=0'] : [])] }
 let browser = null, context = null
-const open = async () => { browser = await chromium.launch(chrome); context = await browser.newContext(screen); await context.addInitScript(watch) }
+const open = async () => { browser = await launchChrome(chrome); context = await browser.newContext(screen); await context.addInitScript(watch) }
 const shut = async () => { const b = browser; browser = null; context = null; if (b) await Promise.race([b.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]) }
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { rest(); back(); site.stop(); try { browser?.process()?.kill('SIGKILL') } catch { /* gone */ } process.exit(1) })
 

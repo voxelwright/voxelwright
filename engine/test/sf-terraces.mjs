@@ -18,8 +18,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.ts'
 import { decodePng } from '../sf/corridor-shots.ts'
 import { ROAD_WORDS } from '../page/road-surface.ts'
@@ -114,7 +113,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   mkdirSync(shots, { recursive: true })
   const back = await turn()
-  const browser = await chromium.launch(CHROME)
+  const browser = await launchChrome(CHROME)
   const site = await plain(dist, '127.0.0.1')
   const open = async (query) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })
